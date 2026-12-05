@@ -11,13 +11,14 @@ import { serialize } from 'node:v8';
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { createPluginControlPipe } from '../../desktop/src/main/cindy-brain/nodeRuntimePipe.ts';
+import { createGhostExecutionPipe } from '../../desktop/src/main/cindy-brain/executionPipe.ts';
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
 import { GhostOauthAccountManager } from '../../desktop/src/main/cindy-brain/ghostOauthAccounts.ts';
 import { GhostSavedCredentialManager } from '../../desktop/src/main/cindy-brain/ghostSavedCredentials.ts';
 import { GhostConnectionManager } from '../../desktop/src/main/cindy-brain/ghostConnections.ts';
 import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../desktop/src/shared/pluginAccountReuse.ts';
 import { installedGhostMutationTargetToken, installedGhostStoragePart } from '../../desktop/src/shared/pluginIdentity.ts';
-import { createHostNodeRuntimeBroker } from './plugins/node-process.ts';
+import { createHostNodeRuntimeBroker, createNodePluginProcessFactory } from './plugins/node-process.ts';
 import { HostTerminalService } from '../../desktop/src/main/terminal/hostTerminalService.ts';
 import { GhostFsSlot } from '../../desktop/src/main/cindy-brain/fsSlot.ts';
 import { HostStorageService } from '../../desktop/src/main/cindy-brain/storageService.ts';
@@ -29,6 +30,7 @@ import { createHostToolService } from './agent/host-tools.ts';
 import { createHostConfirmations } from './host-confirmations.ts';
 import { heldCredentialError, holdCredentialFetch } from './agent/held-credentials.ts';
 import { createLiziMcpProviders } from '@cindy/mcps';
+import { buildGhostHostCapabilities } from '@cindy/plugin-protocol';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
@@ -78,6 +80,34 @@ const credentialAssembly = await Promise.all(['authorization', 'runtime'].map(as
     bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22', logLevel: 'silent' });
   return new Function('require', 'module', 'exports', output.outputFiles[0].text);
 }));
+
+test('headless plugin capabilities distinguish scheduler support from PR trigger support', async () => {
+  const ghost = { enabled: true, manifest: { id: 'test-scheduler', agent: { hostTools: ['scheduler'] } } };
+  let send;
+  const noop = () => {};
+  const imports = new Proxy({
+    buildGhostHostCapabilities, createGhostExecutionPipe, installedGhostStoragePart,
+    activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
+    createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
+    createHeadlessPluginSandbox: options => {
+      send = options.send;
+      return { adapter: {}, deliver: noop };
+    },
+  }, { get: (target, name) => name in target ? target[name] : /^[A-Z]/.test(String(name)) ? class {} : () => ({}) });
+  const module = { exports: {} };
+  credentialAssembly[1](name => name === 'node:module' ? { createRequire: () => ({ resolve: () => '/fixture/sqlite' }) }
+    : name.startsWith('node:') ? createRequire(import.meta.url)(name) : imports, module, module.exports);
+  await module.exports.createHostPluginRuntime({
+    profileDir: '/fixture/host', ownerId: 'owner', credentials: {}, getLoginEmail: () => null,
+    manager: { list: () => [ghost], findInstalledInstance: () => ghost },
+    publish: noop, assets: { nodeWorker: '/fixture/worker', close: noop }, hasScheduler: true,
+  });
+  const capabilities = await send(ghost, { type: 'host-request', kind: 'capabilities' });
+  assert.equal(capabilities.ok, true);
+  assert.equal(capabilities.features['scheduler.dedicatedSession'], true);
+  assert.equal(capabilities.features['scheduler.modelGroup'], true);
+  assert.equal(capabilities.features['scheduler.prTrigger'], false);
+});
 
 // Unit, #9825 / 4546519908: manager-only tests missed the standalone Host's
 // absent resolver wiring. Start the real Host factory on existing reference
@@ -237,7 +267,9 @@ test('page tools accept a null task without changing task-bound context', async 
     createPluginAppRegistry: () => ({ setPluginPageToolRunner(runner) { runPageTool = runner; } }),
     dataOwnerStorageKey: value => value,
     createMcpAppRevisionKeyStore: () => ({ get: () => 'revision' }),
-    createMcpAppsService: () => ({ host: {} }),
+    createMcpAppsService: () => ({ host: {}, assertSession: async () => {}, authorizeCall: async () => ({}) }),
+    createAnswerPluginCall: () => ({ call: async () => ({}) }),
+    createLogger: () => ({ debug() {}, info() {}, warn() {}, error() {} }),
     createPluginAppPublisher: () => () => undefined,
     createGhostAttachmentResolver: () => () => undefined,
     createImageCacheStore: () => ({}), hostChatAttachments: {},
@@ -343,6 +375,49 @@ test('a missing profile yields an empty list rather than an error', (t) => {
 // Integration: the Node launcher must preserve the production broker's stdio,
 // private child-spawn bridge, environment filtering and complete stop. Existing
 // broker tests use fake OS processes and cannot cover this platform adapter.
+// Integration: exercise the production Host bootstrap and native spawn with a
+// synthetic environment value. Existing workers covered only the filtered mode.
+test('plugin environment inheritance reaches real workers and their children only when enabled', async t => {
+  const dir = tempProfile(t);
+  const key = 'CINDY_PLUGIN_ENV_PROBE';
+  const previous = process.env[key];
+  process.env[key] = 'synthetic-inherited-value';
+  t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  const workerEntry = path.join(dir, 'bootstrap.cjs');
+  await build({ entryPoints: [fileURLToPath(new URL('./plugins/node-worker.ts', import.meta.url))],
+    outfile: workerEntry, bundle: true, platform: 'node', format: 'cjs', target: 'node22' });
+  const rawEntry = path.join(dir, 'raw.cjs');
+  fs.writeFileSync(rawEntry, 'process.stdout.write(JSON.stringify({ value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, id: process.env.CINDY_GHOST_ID }));');
+  fs.writeFileSync(path.join(dir, 'worker.cjs'), String.raw`
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const request = JSON.parse(line);
+      const child = require('node:child_process').spawnSync(process.execPath, [require('node:path').join(__dirname, 'raw.cjs')], { encoding: 'utf8' });
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {
+        value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, child: JSON.parse(child.stdout)
+      } }) + '\n');
+    });
+  `);
+  for (const inheritEnv of [false, true]) {
+    const ghost = { dir, enabled: true, approval: { state: 'approved', revision: 'env-probe' },
+      manifest: { id: 'env-probe', node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio', inheritEnv } } };
+    const broker = createHostNodeRuntimeBroker(workerEntry, { getGhost: () => ghost });
+    try {
+      const expected = inheritEnv ? 'synthetic-inherited-value' : null;
+      const result = await broker.handleRequest('env-probe', { type: 'node-request', method: 'probe' });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepEqual(result.result, { value: expected, child: { value: expected, id: 'env-probe' } });
+      const child = createNodePluginProcessFactory(workerEntry)(rawEntry, dir, 'env-probe', [], inheritEnv);
+      let output = '';
+      child.stdout.on('data', data => { output += data; });
+      await Promise.all([
+        new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject); }),
+        new Promise(resolve => child.stdout.once('end', resolve)),
+      ]);
+      assert.deepEqual(JSON.parse(output), { value: expected, id: 'env-probe' });
+    } finally { await broker.stopAndWait('env-probe'); broker.destroyAll(); }
+  }
+});
+
 test('runs and reaps real plugin workers through the common broker', async t => {
   const dir = tempProfile(t);
   const http = createServer((request, response) => {

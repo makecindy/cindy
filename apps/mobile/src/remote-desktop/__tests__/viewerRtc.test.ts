@@ -102,7 +102,7 @@ function viewer(
   });
   api = vm.runInContext(
     `
-    let pc=null,dc=null,generation=0,epoch='lease',statsTimer=null,statsSample=null;
+    let pc=null,dc=null,generation=0,epoch='lease';
     ${DESKTOP_RTC_SCRIPT}
     trickleIce=${trickle};
     ({start:connect,answer:receiveAnswer,ice:receiveIce,config:receiveIceConfig,fail:failRtc,
@@ -403,6 +403,34 @@ it.each([true, false])(
   },
 );
 
+// Unit (§3.2): browser viewer runtime must forward iceTransportPolicy: 'relay' to RTCPeerConnection
+// and omit it when the bridge does not request relay-only mode.
+it("applies iceTransportPolicy from iceConfig to RTCPeerConnection only when relay", async () => {
+  const h = viewer(true, false);
+  const servers = [
+    {
+      urls: ["turns:relay.example.test:5349?transport=tcp"],
+      username: "u",
+      credential: "c",
+    },
+  ];
+  await h.api.start();
+  const first = h.latest("iceConfig");
+  await h.api.config({ ...first, iceServers: servers, iceTransportPolicy: "relay" });
+  expect(h.peers[0].configuration).toMatchObject({
+    iceServers: servers,
+    iceTransportPolicy: "relay",
+  });
+  h.change("failed");
+  await vi.advanceTimersByTimeAsync(net.retryMs[0]);
+  const second = h.latest("iceConfig");
+  await h.api.config({ ...second, iceServers: servers });
+  expect(h.peers[1].configuration).toMatchObject({ iceServers: servers });
+  expect(h.peers[1].configuration).not.toHaveProperty("iceTransportPolicy");
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it("never starts media after exit while credentials are pending", async () => {
   const h = viewer(true, false);
   await h.api.start();
@@ -481,4 +509,51 @@ it("waits for decoded dimensions before painting when video frame callbacks are 
   expect(h.latest("streaming")).toBeDefined();
   h.api.stop();
   expect(h.paints.size).toBe(0);
+});
+
+it("bundles media on one transport, filters link-local host candidates, and caps excess local candidates", async () => {
+  const h = viewer();
+  await h.api.start();
+  expect(h.peers[0].configuration.bundlePolicy).toBe("max-bundle");
+  await h.answer();
+  await h.reply();
+  h.peers[0].onicecandidate({
+    candidate: {
+      candidate:
+        "candidate:1 1 udp 2122260223 169.254.49.51 60254 typ host generation 0",
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+    },
+  });
+  h.peers[0].onicecandidate({
+    candidate: {
+      candidate:
+        "candidate:2 1 udp 2122260223 fe80::1 60255 typ host generation 0",
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+    },
+  });
+  for (let i = 0; i < net.maxCandidates + 5; i++) {
+    h.peers[0].onicecandidate({
+      candidate: {
+        candidate: `candidate:${i + 10} 1 udp 2122063615 192.168.68.59 ${10000 + i} typ host`,
+        sdpMid: "0",
+        sdpMLineIndex: 0,
+      },
+    });
+  }
+  expect(h.peers[0].close).not.toHaveBeenCalled();
+  expect(h.latest("fallback")).toBeUndefined();
+  const sent: any[] = [];
+  for (let round = 0; round < Math.ceil(net.maxCandidates / net.batchSize) + 1; round++) {
+    await vi.advanceTimersByTimeAsync(net.pollMs);
+    const batch = h.latest("ice");
+    sent.push(...batch.candidates);
+    await h.reply({ complete: false });
+  }
+  expect(sent).toHaveLength(net.maxCandidates);
+  expect(sent.every((c) => !c.candidate.includes("169.254."))).toBe(true);
+  expect(sent.every((c) => !c.candidate.includes("fe80::"))).toBe(true);
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
 });

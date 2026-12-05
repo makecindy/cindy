@@ -39,6 +39,7 @@ import { cn } from '@/lib/utils';
 import { extractUsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import { ErrorBanner } from './ErrorBanner';
+import { errorReasonI18nKey } from './errorReasonI18n';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
@@ -99,6 +100,7 @@ export function InterruptedTurnBanner({
 export const ERROR_TAIL_RETRY_TOKEN = '__xdt_error_tail_continue__';
 
 export function ErrorTailErrorBanner({
+  onReselectFailedModel,
   onChooseComputer,
   errorText,
   onContinue,
@@ -118,6 +120,7 @@ export function ErrorTailErrorBanner({
   forkStripEncryptedRunning,
   onDiagnose,
   errorReason,
+  errorCreatedAt,
   reconnectHandoff,
   toolLoop,
   outputLimit,
@@ -129,11 +132,12 @@ export function ErrorTailErrorBanner({
   /** 持久化 error 行的 **raw** 文案(只解码 bracket code,不 i18n 化)——
    *  ErrorBanner 的不可重试门控靠对原文的正则命中。 */
   errorText: string;
+  onReselectFailedModel?: () => void;
   onChooseComputer?: () => void;
   onContinue: () => Promise<void> | void;
   onDismiss: () => void;
   dismissOnEscape?: boolean;
-  agentKind?: 'cc' | 'codex' | 'pi';
+  agentKind?: 'cc' | 'codex' | 'pi' | 'acp';
   agentDeviceId?: string | null;
   remoteHostId?: string;
   deviceLinkDeviceId?: string | null;
@@ -149,6 +153,8 @@ export function ErrorTailErrorBanner({
   forkStripEncryptedRunning?: boolean;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   errorReason?: string | null;
+  /** 持久化错误行的创建时间（ISO 8601 或 unix ms），用于锚定原文里的相对重置倒计时，避免重开会话后恢复时间不断后移。 */
+  errorCreatedAt?: string | number | null;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
@@ -157,20 +163,33 @@ export function ErrorTailErrorBanner({
   className?: string;
   style?: React.CSSProperties;
 }) {
-  const usageLimitRecovery = useMemo(
-    () => extractUsageLimitRecoveryHint({ message: errorText }),
-    [errorText],
-  );
+  const usageLimitRecovery = useMemo(() => {
+    const parsedCreatedAt =
+      typeof errorCreatedAt === 'number'
+        ? errorCreatedAt
+        : typeof errorCreatedAt === 'string'
+          ? Date.parse(errorCreatedAt)
+          : Number.NaN;
+    const anchorMs = Number.isFinite(parsedCreatedAt) && parsedCreatedAt > 0 ? parsedCreatedAt : Date.now();
+    return extractUsageLimitRecoveryHint(
+      {
+        message: errorText,
+        ...(errorReason ? { reason: errorReason } : {}),
+      },
+      anchorMs,
+    );
+  }, [errorText, errorReason, errorCreatedAt]);
 
   return (
     <ErrorBanner
+      onReselectFailedModel={onReselectFailedModel}
       onChooseComputer={onChooseComputer}
       error={errorText}
       errorReason={errorReason}
       reconnectHandoff={reconnectHandoff}
       toolLoop={toolLoop}
       outputLimit={outputLimit}
-      retryText={ERROR_TAIL_RETRY_TOKEN}
+      retryText={errorReasonI18nKey(errorReason, errorText) === 'chat.errorBanner.contextOverflow' ? undefined : ERROR_TAIL_RETRY_TOKEN}
       onRetry={() => void onContinue()}
       onCancel={onDismiss}
       dismissOnEscape={dismissOnEscape}

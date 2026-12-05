@@ -22,6 +22,7 @@ import type {
 } from '@cindy/maker-core';
 import matter from 'gray-matter';
 
+import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import {
   isRelativeLocalPiPackageSource,
   type PiPackageListResult,
@@ -37,11 +38,15 @@ import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import {
   analyzePiExtensionCompatibility,
   evaluatePiRuntimeRequirements,
+  hasPiRuntimeRequirements,
 } from './pi-package-compatibility.js';
 import {
+  assertStableTreeParent,
   isWithinConfinement,
+  openCanonicalRegularFile,
   openConstrainedRegularFile,
   resolveStablePackagePath,
+  resolveStableTreeEntry,
   sameStableFileIdentity,
 } from './pi-package-file-boundary.js';
 import {
@@ -89,6 +94,10 @@ export interface PiPackageStorePorts {
   updateReadyPiBinary(force: boolean): Promise<string>;
   /** Which stage of that update failed, for the failure record (desktop: pi-self-update.ts). */
   piBinaryUpdateFailureStage(error: unknown): PiManagedCommandFailure['hostStage'];
+  /** Optional write guard (e.g. Node Host profileHold) re-checked before and inside the mutation lock. */
+  assertWritable?: () => void;
+  /** Optional read-only hold probe (e.g. Node Host profileHold): forbids mkdir/spawn during reads. */
+  isProfileHeld?: () => boolean;
 }
 
 /**
@@ -98,7 +107,7 @@ export interface PiPackageStorePorts {
  * starts only when the first listener subscribes, not when the instance is built.
  */
 export function createPiPackageStore(ports: PiPackageStorePorts) {
-const { getUserDataDir, getReadyBinaryPath, updateReadyPiBinary, piBinaryUpdateFailureStage } = ports;
+const { getUserDataDir, getReadyBinaryPath, updateReadyPiBinary, piBinaryUpdateFailureStage, assertWritable, isProfileHeld } = ports;
 
 const log = createLogger('pi-package-store');
 interface PicomatchOptions {
@@ -125,9 +134,22 @@ const MAX_INSPECTION_MS = 2_000;
 const MAX_INSPECTED_PACKAGES = 128;
 const MAX_ALL_INSPECTION_MS = 10_000;
 const MAX_EXTENSION_FILES = 128;
-const INSPECTION_CACHE_MS = 1_000;
+// A fresh inspection walks the whole managed package tree (~8s on a real
+// store), so consecutive startups need to reuse it. The cache identity below
+// binds every mutation edge to the value; a changed token or explicit
+// invalidation wins over this TTL.
+const INSPECTION_CACHE_MS = 30_000;
 const SNAPSHOT_UNAVAILABLE_RETRY_MS = 6 * 60 * 60 * 1_000;
 const SNAPSHOT_COPY_CHUNK_BYTES = 256 * 1024;
+// Measured on the real managed store (10,918 files / 79 MiB, median of 3):
+// tree walk serial 2773ms / 4-way 1491ms / 8-way 1240ms / 16-way 1025ms;
+// full read + SHA-256 serial 2457ms / 4-way 1007ms / 8-way 732ms / 16-way 554ms.
+// Past 8 the extra gain is marginal, so fingerprint I/O is bounded at 8.
+const PI_PACKAGE_FINGERPRINT_CONCURRENCY = 8;
+// Reads are also bounded by buffered bytes: a wave of 8 small files still
+// overlaps, but a directory of large files cannot buffer more than this at
+// once. Bytes are reserved against the package budget before reading.
+const PI_PACKAGE_FINGERPRINT_IN_FLIGHT_BYTES = 8 * 1024 * 1024;
 // A managed npm store keeps every Pi package in one hoisted resolver tree, and
 // `snapshotRootForInstalledPackage` hands that whole tree to inspection, the
 // approval fingerprint and the launch copy. The ceilings therefore cover a
@@ -680,9 +702,52 @@ class PiPackageInspectionLimitError extends Error {
   }
 }
 
+class PiPackageProfileHeldError extends Error {
+  constructor() {
+    super('Pi package probe skipped while profile is held');
+    this.name = 'PiPackageProfileHeldError';
+  }
+}
+
 let mutationTail: Promise<void> = Promise.resolve();
+let pendingMutationCount = 0;
+let storeClosed = false;
+
+function assertMutationAdmitted(): void {
+  if (storeClosed) {
+    throw createIpcError('OWNER_CHANGED', 'Pi extension store is closed');
+  }
+  assertWritable?.();
+}
+
+function isReadProbeHeld(): boolean {
+  return storeClosed || isProfileHeld?.() === true;
+}
+
+function hasActiveMutation(): boolean {
+  return pendingMutationCount > 0;
+}
+
+async function whenMutationsIdle(): Promise<void> {
+  while (pendingMutationCount > 0) {
+    await mutationTail;
+  }
+}
+
+async function close(): Promise<void> {
+  storeClosed = true;
+  changeListeners.clear();
+  stopPiPackageChangeTokenWatcher();
+  await whenMutationsIdle();
+}
 let inspectionPromise: Promise<InspectedPackage[]> | undefined;
-let inspectionCache: { expiresAt: number; value: InspectedPackage[] } | undefined;
+interface InspectionCacheEntry {
+  /** Identity of the package/approval state the value was computed against. */
+  readonly identity: string;
+  readonly expiresAt: number;
+  readonly value: InspectedPackage[];
+}
+let inspectionCache: InspectionCacheEntry | undefined;
 let inspectionGeneration = 0;
 const snapshotUnavailablePackages = new Map<string, SnapshotUnavailablePackageProjection>();
 const pendingEnabledSources = new Set<string>();
@@ -799,6 +864,7 @@ function tryPublishPiPackageRuntimeChangeToken(
 }
 
 async function persistPiPackageChangeToken(runtimeInvalidation: boolean): Promise<void> {
+  if (isProfileHeld?.() === true) return;
   const scope = runtimeInvalidation ? 'runtime' : 'view';
   const token = `${scope}:${Date.now()}-${process.pid}-${randomUUID()}`;
   // Set each local baseline before its synchronous atomic publication so this
@@ -842,15 +908,17 @@ async function withPiPackageMutationLock<T>(
   operation: () => Promise<T>,
   waitMs = PACKAGE_MUTATION_LOCK_WAIT_MS,
 ): Promise<T> {
+  assertMutationAdmitted();
   const lockPath = mutationLockPath();
   await fs.mkdir(path.dirname(lockPath), { recursive: true, mode: 0o700 });
   return withSecurityBoundaryLock(
     lockPath,
-    { label: 'pi-package-mutation', waitMs },
+    { label: 'pi-package-mutation', waitMs, beforeAttempt: assertMutationAdmitted },
     async (status) => {
       if (!status.held) {
         throw new Error('Pi extension store is busy or unavailable');
       }
+      assertMutationAdmitted();
       return operation();
     },
   );
@@ -1062,14 +1130,17 @@ async function readStateWithoutBlockingPi(): Promise<PiPackageState> {
 }
 
 async function writeState(state: PiPackageState): Promise<void> {
+  assertMutationAdmitted();
   await fs.mkdir(packageHome(), { recursive: true, mode: 0o700 });
   const target = statePath();
   const temporary = `${target}.tmp-${process.pid}-${Date.now()}`;
   try {
+    assertMutationAdmitted();
     await fs.writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
       mode: 0o600,
       flag: 'wx',
     });
+    assertMutationAdmitted();
     await fs.rename(temporary, target);
   } finally {
     await fs.rm(temporary, { force: true }).catch(() => undefined);
@@ -1102,6 +1173,7 @@ function replacePendingEnabledSourcesInMemory(sources: ReadonlySet<string>): voi
 }
 
 async function writePendingEnabledSources(sources: ReadonlySet<string>): Promise<boolean> {
+  assertMutationAdmitted();
   const durableSources = new Set([...sources].filter((source) => (
     !projectPackageSource(source).unsafe && !/[?#]/.test(source)
   )));
@@ -1114,10 +1186,12 @@ async function writePendingEnabledSources(sources: ReadonlySet<string>): Promise
   const target = pendingEnablePath();
   const temporary = `${target}.tmp-${process.pid}-${Date.now()}`;
   try {
+    assertMutationAdmitted();
     await fs.writeFile(temporary, `${JSON.stringify([...durableSources].sort())}\n`, {
       mode: 0o600,
       flag: 'wx',
     });
+    assertMutationAdmitted();
     await fs.rename(temporary, target);
     replacePendingEnabledSourcesInMemory(sources);
     return durableSources.size === sources.size;
@@ -1166,6 +1240,8 @@ interface RunPiPackageCommandOptions {
   /** Incremental native projection; returned diagnostic stdout remains bounded. */
   onStdoutChunk?: (chunk: Buffer) => void;
   command?: PiPackageCommandDiagnostic['command'];
+  /** Mutating commands enforce assertWritable immediately before mkdir and process spawn. */
+  requireWritable?: boolean;
 }
 
 function truncateDisplayField(value: string, maxBytes: number): string {
@@ -1311,11 +1387,24 @@ async function runPiPackageCommand(
     : args[0] === 'install' || args[0] === 'update' || args[0] === 'remove' || args[0] === 'list' ? args[0] : undefined;
   const binaryPath = getReadyBinaryPath('pi');
   if (!binaryPath) throw createPiPackageCommandError('Pi is not installed in Cindy', { command, phase: 'prepare', outcome: 'failed' });
+  const isMutating = options.requireWritable === true
+    || command === 'install'
+    || command === 'update'
+    || command === 'remove';
+  const checkGate = (): void => {
+    if (isMutating) {
+      assertMutationAdmitted();
+    } else if (isReadProbeHeld()) {
+      throw new PiPackageProfileHeldError();
+    }
+  };
+  checkGate();
   try {
     await fs.mkdir(packageHome(), { recursive: true, mode: 0o700 });
+    checkGate();
     return await runPackageProcess(binaryPath, args, packageHome(), timeoutMs, { ...options, command });
   } catch (error) {
-    if (piPackageCommandDiagnostic(error)) throw error;
+    if (isIpcError(error) || error instanceof PiPackageProfileHeldError || piPackageCommandDiagnostic(error)) throw error;
     throw createPiPackageCommandError(error instanceof Error ? error.message : '', {
       command, phase: 'prepare', outcome: 'failed',
     });
@@ -1383,19 +1472,26 @@ async function executePiNativeManagementCommand(
     try {
       // Pi --all updates packages first; a package failure never starts a core install.
       if (command.kind === 'all') {
-        await runPiPackageCommand(['update', '--extensions', '--no-approve']);
+        assertMutationAdmitted();
+        await runPiPackageCommand(['update', '--extensions', '--no-approve'], COMMAND_TIMEOUT_MS, { requireWritable: true });
         packagesUpdated = true;
         progress.phase = 'native-core';
       }
       if (core) {
         // Never run an in-place native self-update against a directory used by live tasks.
+        assertMutationAdmitted();
         progress.phase = 'host-binary-update';
         await updateReadyPiBinary(command.force);
         execution = 'host-binary-update';
       } else if (command.kind === 'list') {
-        listedPackages = await runPiPackageListCommand();
+        listedPackages = await runPiPackageListCommand({ bypassCoalesce: true });
       } else {
-        output = await runPiPackageCommand(piNativeManagementArgs(command));
+        if (packages) assertMutationAdmitted();
+        output = await runPiPackageCommand(
+          piNativeManagementArgs(command),
+          COMMAND_TIMEOUT_MS,
+          packages ? { requireWritable: true } : {},
+        );
       }
 
     } catch (error) {
@@ -1465,22 +1561,52 @@ function parsePiPackageListOutput(output: string): ListedPackage[] {
   return packages;
 }
 
-async function runPiPackageListCommand(): Promise<ListedPackage[]> {
-  const decoder = new StringDecoder('utf8');
-  const packages: ListedPackage[] = [];
-  let current: ListedPackage | null = null;
-  let pendingLine = '';
-  const consume = (text: string, complete = false): void => {
-    const lines = `${pendingLine}${text}`.split(/\r?\n/);
-    pendingLine = complete ? '' : lines.pop() ?? '';
-    for (const line of lines) current = appendPiPackageListLine(line, packages, current);
-    if (complete && pendingLine) current = appendPiPackageListLine(pendingLine, packages, current);
+let inFlightPackageList:
+  | { home: string; binary: string; tokenIdentity: string; promise: Promise<ListedPackage[]> }
+  | undefined;
+
+async function runPiPackageListCommand(
+  options: { bypassCoalesce?: boolean; tokenIdentity?: string } = {},
+): Promise<ListedPackage[]> {
+  const run = async (): Promise<ListedPackage[]> => {
+    const decoder = new StringDecoder('utf8');
+    const packages: ListedPackage[] = [];
+    let current: ListedPackage | null = null;
+    let pendingLine = '';
+    const consume = (text: string, complete = false): void => {
+      const lines = `${pendingLine}${text}`.split(/\r?\n/);
+      pendingLine = complete ? '' : lines.pop() ?? '';
+      for (const line of lines) current = appendPiPackageListLine(line, packages, current);
+      if (complete && pendingLine) current = appendPiPackageListLine(pendingLine, packages, current);
+    };
+    await runPiPackageCommand(['list', '--no-approve'], COMMAND_TIMEOUT_MS, {
+      onStdoutChunk: (chunk) => consume(decoder.write(chunk)),
+    });
+    consume(decoder.end(), true);
+    return packages;
   };
-  await runPiPackageCommand(['list', '--no-approve'], COMMAND_TIMEOUT_MS, {
-    onStdoutChunk: (chunk) => consume(decoder.write(chunk)),
-  });
-  consume(decoder.end(), true);
-  return packages;
+  if (options.bypassCoalesce) return run();
+  const home = packageHome();
+  const binary = getReadyBinaryPath('pi') ?? '';
+  const tokenIdentity = options.tokenIdentity ?? await inspectionIdentity();
+  if (
+    inFlightPackageList
+    && inFlightPackageList.home === home
+    && inFlightPackageList.binary === binary
+    && inFlightPackageList.tokenIdentity === tokenIdentity
+  ) {
+    return inFlightPackageList.promise;
+  }
+  const entry = {
+    home,
+    binary,
+    tokenIdentity,
+    promise: run().finally(() => {
+      if (inFlightPackageList === entry) inFlightPackageList = undefined;
+    }),
+  };
+  inFlightPackageList = entry;
+  return entry.promise;
 }
 
 function hasGlob(value: string): boolean {
@@ -1514,7 +1640,7 @@ async function readUtf8FileBounded(
   );
   try {
     if (stat.size > maxBytes) throw new PiPackageInspectionLimitError('bytes');
-    const buffer = Buffer.alloc(maxBytes + 1);
+    const buffer = Buffer.allocUnsafe(Math.min(maxBytes + 1, stat.size + 1));
     let bytes = 0;
     while (bytes < buffer.length) {
       const result = await handle.read(buffer, bytes, buffer.length - bytes, bytes);
@@ -1523,6 +1649,7 @@ async function readUtf8FileBounded(
     }
     if (bytes > maxBytes) throw new PiPackageInspectionLimitError('bytes');
     const after = await handle.stat();
+    if (after.size > maxBytes) throw new PiPackageInspectionLimitError('bytes');
     if (!sameStableFileIdentity(stat, after) || bytes !== after.size) {
       throw new Error('Pi package metadata changed while reading');
     }
@@ -2107,16 +2234,18 @@ async function inspectPackage(
     const compatibilityStartedAt = Date.now();
     let runtimeRequirements;
     try {
-      runtimeRequirements = evaluatePiRuntimeRequirements(
-        manifest.peerDependencies,
-        await getCurrentPiVersion(),
-      ).map((requirement) => ({
-        ...requirement,
-        range: truncateDisplayField(requirement.range, MAX_DISPLAY_NAME_BYTES),
-        ...(requirement.currentVersion
-          ? { currentVersion: truncateDisplayField(requirement.currentVersion, MAX_DISPLAY_VERSION_BYTES) }
-          : {}),
-      }));
+      runtimeRequirements = hasPiRuntimeRequirements(manifest.peerDependencies)
+        ? evaluatePiRuntimeRequirements(
+            manifest.peerDependencies,
+            await getCurrentPiVersion(),
+          ).map((requirement) => ({
+            ...requirement,
+            range: truncateDisplayField(requirement.range, MAX_DISPLAY_NAME_BYTES),
+            ...(requirement.currentVersion
+              ? { currentVersion: truncateDisplayField(requirement.currentVersion, MAX_DISPLAY_VERSION_BYTES) }
+              : {}),
+          }))
+        : [];
     } catch (error) {
       startupTiming?.degradedStages.add('package-compatibility');
       throw error;
@@ -2322,13 +2451,18 @@ async function persistedSnapshotLimitProjection(
 async function inspectAllPackagesUncached(
   options: {
     startupTiming?: PiPackageStartupTiming;
+    identityAtStart?: string;
+    bypassListCoalesce?: boolean;
   } = {},
 ): Promise<InspectedPackage[]> {
   const [listed, stateResult] = await Promise.all([
     measurePiPackageStartupStage(
       options.startupTiming,
       'package-list',
-      () => runPiPackageListCommand(),
+      () => runPiPackageListCommand({
+        ...(options.bypassListCoalesce ? { bypassCoalesce: true } : {}),
+        ...(options.identityAtStart ? { tokenIdentity: options.identityAtStart } : {}),
+      }),
     ),
     readState(),
   ]);
@@ -2418,20 +2552,78 @@ function invalidateInspectionCache(): void {
   inspectionGeneration += 1;
   inspectionCache = undefined;
   inspectionPromise = undefined;
+  inFlightPackageList = undefined;
 }
 
-async function inspectAllPackages(startupTiming?: PiPackageStartupTiming): Promise<InspectedPackage[]> {
-  if (inspectionCache && inspectionCache.expiresAt > Date.now()) return inspectionCache.value;
+/**
+ * Token files are tiny and local. Reading their bytes in addition to the stat
+ * signature closes the same-millisecond same-size rewrite gap; an unreadable
+ * token must never look like an unchanged generation.
+ */
+async function inspectionTokenIdentity(tokenPath: string): Promise<string> {
+  try {
+    const stats = await fs.stat(tokenPath);
+    if (!stats.isFile() || stats.size > 512) {
+      return `invalid:${stats.mtimeMs}:${stats.size}`;
+    }
+    const contents = (await fs.readFile(tokenPath, 'utf8')).trim();
+    return `${stats.mtimeMs}:${stats.size}:${contents}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return 'missing';
+    return `unreadable:${randomUUID()}`;
+  }
+}
+
+async function inspectionIdentity(): Promise<string> {
+  const [runtimeToken, legacyToken, viewToken] = await Promise.all([
+    inspectionTokenIdentity(runtimeChangeTokenPath()),
+    inspectionTokenIdentity(changeTokenPath()),
+    inspectionTokenIdentity(viewChangeTokenPath()),
+  ]);
+  return JSON.stringify([
+    inspectionGeneration,
+    getUserDataDir(),
+    lastObservedRuntimeChangeToken ?? null,
+    lastObservedLegacyChangeToken ?? null,
+    lastObservedViewChangeToken ?? null,
+    runtimeToken,
+    legacyToken,
+    viewToken,
+  ]);
+}
+
+async function inspectAllPackages(
+  startupTiming?: PiPackageStartupTiming,
+  options: { bypassListCoalesce?: boolean } = {},
+): Promise<InspectedPackage[]> {
+  // Keep the handoff to in-flight work synchronous: a startup joining it must
+  // account for the whole wait, not only for the time after token I/O resolves.
   if (inspectionPromise) {
-    // Reusing in-flight work still blocks this startup. Attribute only its wait
-    // to inspection; completed-cache hits above remain skipped.
     const pending = inspectionPromise;
     return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
   }
-  const generation = inspectionGeneration;
-  const pending = inspectAllPackagesUncached({ startupTiming }).then((value) => {
-    if (generation === inspectionGeneration) {
-      inspectionCache = { expiresAt: Date.now() + INSPECTION_CACHE_MS, value };
+  const identityAtStart = await inspectionIdentity();
+  if (inspectionCache && inspectionCache.identity === identityAtStart
+    && inspectionCache.expiresAt > Date.now()) {
+    return inspectionCache.value;
+  }
+  if (inspectionPromise) {
+    const pending = inspectionPromise;
+    return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+  }
+  const pending = inspectAllPackagesUncached({
+    startupTiming,
+    identityAtStart,
+    bypassListCoalesce: options.bypassListCoalesce,
+  }).then(async (value) => {
+    // A mutation or token edge during the walk must not let the stale result
+    // become cacheable under the identity it started with.
+    if (await inspectionIdentity() === identityAtStart) {
+      inspectionCache = {
+        identity: identityAtStart,
+        expiresAt: Date.now() + INSPECTION_CACHE_MS,
+        value,
+      };
     }
     return value;
   }).finally(() => {
@@ -2453,7 +2645,7 @@ async function inspectAllPackagesFreshUnderMutationLock(
   const staleInspection = inspectionPromise;
   if (staleInspection) await staleInspection.catch(() => undefined);
   invalidateInspectionCache();
-  return inspectAllPackages(options.startupTiming);
+  return inspectAllPackages(options.startupTiming, { bypassListCoalesce: true });
 }
 
 async function projectNativePackageViews(
@@ -2486,11 +2678,32 @@ async function projectNativePackageViews(
 
 async function listPiPackagesNow(): Promise<PiPackageListResult> {
   if (!getReadyBinaryPath('pi')) return { available: false, packages: [] };
-  const inspected = await inspectAllPackages();
-  return {
-    available: true,
-    packages: await projectNativePackageViews(inspected),
-  };
+  if (isReadProbeHeld()) {
+    const identityAtStart = await inspectionIdentity();
+    if (
+      inspectionCache
+      && inspectionCache.identity === identityAtStart
+      && inspectionCache.expiresAt > Date.now()
+    ) {
+      return {
+        available: true,
+        packages: await projectNativePackageViews(inspectionCache.value),
+      };
+    }
+    return { available: false, packages: [] };
+  }
+  try {
+    const inspected = await inspectAllPackages();
+    return {
+      available: true,
+      packages: await projectNativePackageViews(inspected),
+    };
+  } catch (error) {
+    if (error instanceof PiPackageProfileHeldError || isReadProbeHeld()) {
+      return { available: false, packages: [] };
+    }
+    throw error;
+  }
 }
 
 async function listPiPackages(): Promise<PiPackageListResult> {
@@ -2977,9 +3190,12 @@ async function resolvePackageMutationTarget(
     if (!requireInstalled) return source;
     try {
       const aliases = new Set(sourceAliases(source));
-      const match = (await runPiPackageListCommand()).find((pkg) => aliases.has(pkg.source));
+      const match = (await runPiPackageListCommand({ bypassCoalesce: true }))
+        .find((pkg) => aliases.has(pkg.source));
       if (match) return match.source;
-    } catch {
+    } catch (error) {
+      if (isIpcError(error)) throw error;
+      if (error instanceof PiPackageProfileHeldError) assertMutationAdmitted();
       // A toggle cannot safely create state for a target whose native roster is
       // unavailable. Keep the public failure stable and free of source details.
     }
@@ -2995,8 +3211,10 @@ async function resolvePackageMutationTarget(
   if (!requireInstalled) return mutationTarget;
   let listed: ListedPackage[];
   try {
-    listed = await runPiPackageListCommand();
-  } catch {
+    listed = await runPiPackageListCommand({ bypassCoalesce: true });
+  } catch (error) {
+    if (isIpcError(error)) throw error;
+    if (error instanceof PiPackageProfileHeldError) assertMutationAdmitted();
     throw new PiPackageStateUnavailableError();
   }
   const match = listed.find((pkg) => (
@@ -3122,6 +3340,8 @@ function enqueueMutation<T>(
   onErrorUnderLock?: (error: unknown) => Promise<void>,
   waitMs = PACKAGE_MUTATION_LOCK_WAIT_MS,
 ): Promise<T> {
+  // Reject new mutations synchronously once the store closes or profileHold is active.
+  assertMutationAdmitted();
   // mutationTail prevents overlapping work inside one Main process. The
   // strict file lock extends the same critical section across packaged, dev,
   // and --passive instances sharing userData. It also recovers abandoned locks
@@ -3134,7 +3354,12 @@ function enqueueMutation<T>(
       throw error;
     }
   };
-  const result = mutationTail.then(() => withPiPackageMutationLock(guardedOperation, waitMs));
+  pendingMutationCount += 1;
+  const result = mutationTail
+    .then(() => withPiPackageMutationLock(guardedOperation, waitMs))
+    .finally(() => {
+      pendingMutationCount = Math.max(0, pendingMutationCount - 1);
+    });
   mutationTail = result.then(() => undefined, () => undefined);
   return result;
 }
@@ -3165,6 +3390,13 @@ const __testing = {
   ): boolean {
     return isDurableInspectionFailure(new PiPackageSnapshotLimitError(scope, reason));
   },
+  /** Narrow seam for the fingerprint budget and ordering contract. */
+  fingerprintPiPackageTree(
+    root: string,
+    limits: PiPackageSnapshotLimits = DEFAULT_SNAPSHOT_LIMITS,
+  ): Promise<string> {
+    return fingerprintPiPackageTree(root, limits);
+  },
 };
 
 interface SnapshotBudgetCounters {
@@ -3177,6 +3409,8 @@ interface SnapshotBudgetCounters {
 interface SnapshotCopyBudget extends SnapshotBudgetCounters {
   activeDirectories: Set<string>;
   aggregate?: SnapshotBudgetCounters;
+  /** Lazily allocated scratch buffer reused across sequential file copies. */
+  copyScratch?: Buffer;
 }
 
 function createSnapshotBudgetCounters(
@@ -3250,54 +3484,201 @@ function sameStableStat(
   return sameStableFileIdentity(before, after);
 }
 
+interface FingerprintFileContribution {
+  readonly field: string;
+  readonly chunks: Buffer[];
+}
+
 /**
  * Hashes the complete tree that Cindy would materialize for a Pi session.
  * Relative names, file modes, and bytes are included in a stable order so an
  * added/removed/replaced module (including an npm-hoisted sibling) changes the
  * approval identity even when the extension entrypoint itself is untouched.
+ *
+ * Path proofs, opens and reads run in bounded waves of
+ * PI_PACKAGE_FINGERPRINT_CONCURRENCY; hash updates and budget accounting stay
+ * in sorted DFS order, so completion order can never change the digest.
  */
+interface StableTreeParent {
+  path: string;
+  stat: Stats;
+}
+
 async function fingerprintPiPackageTree(
   rawRoot: string,
   limits: PiPackageSnapshotLimits = DEFAULT_SNAPSHOT_LIMITS,
   aggregateBudget?: SnapshotBudgetCounters,
 ): Promise<string> {
-  const { canonicalPath: root } = await resolveStablePackagePath(
+  const { canonicalPath: root, stat: rootStat } = await resolveStablePackagePath(
     rawRoot,
     'Pi extension package changed before fingerprinting',
   );
   const budget = createSnapshotCopyBudget(limits, aggregateBudget);
   const hash = createHash('sha256');
   updatePackageFingerprintField(hash, 'cindy-pi-package-fingerprint-v1');
+  const escapedMessage = 'Pi extension fingerprint contains an escaped link';
+  const changedMessage = 'Pi extension package changed before fingerprinting';
 
-  const visit = async (candidate: string, relativePath: string): Promise<void> => {
-    assertSnapshotBudget(budget);
-    const { canonicalPath: canonical, stat: before } = await resolveStablePackagePath(
-      candidate,
-      'Pi extension package changed before fingerprinting',
+  const assertParent = async (parent?: StableTreeParent): Promise<void> => {
+    if (parent) await assertStableTreeParent(root, parent.path, parent.stat, changedMessage);
+  };
+
+  // Only I/O is parallel; each read allocates only the exact bytes needed for
+  // this chunk (using Node's slab pool for small files <= 4 KiB and avoiding a
+  // redundant 256 KiB unpooled scratch allocation + copy per file). At most one
+  // byte-bounded batch of files is ever buffered before committing to the hash.
+  const readFileContribution = async (
+    canonical: string,
+    relativePath: string,
+    before: Stats,
+    parent?: StableTreeParent,
+  ): Promise<FingerprintFileContribution> => {
+    await assertParent(parent);
+    const field = `file:${relativePath}:${before.mode & 0o777}:${before.size}`;
+    const handle = await openCanonicalRegularFile(
+      root,
+      canonical,
+      before,
+      escapedMessage,
+      changedMessage,
     );
-    if (!isWithinConfinement(root, canonical)) {
-      throw new Error('Pi extension fingerprint contains an escaped link');
+    try {
+      const chunks: Buffer[] = [];
+      let position = 0;
+      while (position < before.size) {
+        // Bytes were reserved for `before.size`; never read past it. A writer
+        // appending to the file mid-read must not inflate the buffered chunks
+        // beyond the reserved byte budget.
+        const remaining = before.size - position;
+        const chunkSize = Math.min(SNAPSHOT_COPY_CHUNK_BYTES, remaining);
+        const chunk = Buffer.allocUnsafe(chunkSize);
+        const { bytesRead } = await handle.read(chunk, 0, chunkSize, position);
+        if (bytesRead === 0) break;
+        // The byte budget is already reserved; only the duration and entry
+        // budgets still need a check while streaming this file.
+        assertSnapshotBudget(budget);
+        chunks.push(bytesRead === chunkSize ? chunk : Buffer.from(chunk.subarray(0, bytesRead)));
+        position += bytesRead;
+      }
+      const after = await handle.stat();
+      if (!sameStableStat(before, after) || position !== after.size) {
+        throw new Error('Pi extension package changed while fingerprinting');
+      }
+      await assertParent(parent);
+      return { field, chunks };
+    } finally {
+      await handle.close().catch(() => undefined);
     }
+  };
+
+  // Every entry, including an ordinary file, is counted and budget-checked
+  // exactly once here. File bytes are reserved before the read so concurrent
+  // waves cannot exceed maxBytes while their buffers are still in memory.
+  const accountEntry = (canonical: string, stat: Stats): void => {
+    if (!isWithinConfinement(root, canonical)) throw new Error(escapedMessage);
+    assertSnapshotBudget(budget);
     recordSnapshotEntry(budget);
-    assertSnapshotBudget(budget, before.isFile() ? before.size : 0);
+    if (stat.isFile()) {
+      assertSnapshotBudget(budget, stat.size);
+      recordSnapshotBytes(budget, stat.size);
+    }
+  };
+
+  const commitFileContribution = (contribution: FingerprintFileContribution): void => {
+    assertSnapshotBudget(budget);
+    updatePackageFingerprintField(hash, contribution.field);
+    for (const chunk of contribution.chunks) hash.update(chunk);
+  };
+
+  type PendingFile = {
+    canonical: string;
+    relativePath: string;
+    stat: Stats;
+    parent?: StableTreeParent;
+  };
+  let pendingFiles: PendingFile[] = [];
+  let pendingBytes = 0;
+  const flushPendingFiles = async (): Promise<void> => {
+    if (pendingFiles.length === 0) return;
+    const batch = pendingFiles;
+    pendingFiles = [];
+    pendingBytes = 0;
+    const contributions = await Promise.all(batch.map((file) =>
+      readFileContribution(file.canonical, file.relativePath, file.stat, file.parent)));
+    for (const contribution of contributions) commitFileContribution(contribution);
+  };
+  const queueFile = async (
+    canonical: string,
+    relativePath: string,
+    stat: Stats,
+    parent?: StableTreeParent,
+  ): Promise<void> => {
+    if (pendingFiles.length > 0 && pendingBytes + stat.size > PI_PACKAGE_FINGERPRINT_IN_FLIGHT_BYTES) {
+      await flushPendingFiles();
+    }
+    pendingFiles.push({ canonical, relativePath, stat, parent });
+    pendingBytes += stat.size;
+    if (pendingBytes >= PI_PACKAGE_FINGERPRINT_IN_FLIGHT_BYTES) await flushPendingFiles();
+  };
+
+  const visit = async (
+    canonical: string,
+    relativePath: string,
+    before: Stats,
+    parent?: StableTreeParent,
+  ): Promise<void> => {
+    await assertParent(parent);
+    assertSnapshotBudget(budget);
+    if (!isWithinConfinement(root, canonical)) throw new Error(escapedMessage);
     const name = relativePath || '.';
 
     if (before.isDirectory()) {
+      await assertStableTreeParent(root, canonical, before, changedMessage);
       if (budget.activeDirectories.has(canonical)) {
         throw new Error('Pi extension fingerprint contains a cyclic link');
       }
       budget.activeDirectories.add(canonical);
+      const childParent = { path: canonical, stat: before };
       try {
         updatePackageFingerprintField(hash, `directory:${name}:${before.mode & 0o777}`);
         const entries = (await fs.readdir(canonical)).sort();
-        for (const entry of entries) {
-          await visit(path.join(canonical, entry), relativePath ? path.join(relativePath, entry) : entry);
+        for (
+          let offset = 0;
+          offset < entries.length;
+          offset += PI_PACKAGE_FINGERPRINT_CONCURRENCY
+        ) {
+          await assertParent(childParent);
+          const prepared = await Promise.all(
+            entries.slice(offset, offset + PI_PACKAGE_FINGERPRINT_CONCURRENCY).map(async (entry) => {
+              const child = await resolveStableTreeEntry(
+                root,
+                canonical,
+                entry,
+                changedMessage,
+                escapedMessage,
+              );
+              return {
+                child,
+                childPath: relativePath ? path.join(relativePath, entry) : entry,
+              };
+            }),
+          );
+          await assertParent(childParent);
+          for (const { child, childPath } of prepared) {
+            accountEntry(child.canonicalPath, child.stat);
+            if (child.stat.isFile()) {
+              await queueFile(child.canonicalPath, childPath, child.stat, childParent);
+            } else {
+              await flushPendingFiles();
+              await visit(child.canonicalPath, childPath, child.stat, childParent);
+              await assertParent(childParent);
+            }
+          }
+          await flushPendingFiles();
+          await assertParent(childParent);
         }
-        const [{ stat: after }, finalEntries] = await Promise.all([
-          resolveStablePackagePath(
-            canonical,
-            'Pi extension package changed while fingerprinting',
-          ),
+        const [after, finalEntries] = await Promise.all([
+          fs.lstat(canonical),
           fs.readdir(canonical).then((items) => items.sort()),
         ]);
         if (!sameStableStat(before, after) || entries.join('\0') !== finalEntries.join('\0')) {
@@ -3310,41 +3691,12 @@ async function fingerprintPiPackageTree(
     }
     if (!before.isFile()) throw new Error('Pi extension fingerprint contains a special file');
 
-    updatePackageFingerprintField(
-      hash,
-      `file:${name}:${before.mode & 0o777}:${before.size}`,
-    );
-    const { handle, stat: opened } = await openConstrainedRegularFile(
-      root,
-      canonical,
-      'Pi extension fingerprint contains an escaped link',
-      'Pi extension package changed before fingerprinting',
-    );
-    try {
-      if (!sameStableStat(before, opened)) {
-        throw new Error('Pi extension package changed before fingerprinting');
-      }
-      const chunk = Buffer.allocUnsafe(SNAPSHOT_COPY_CHUNK_BYTES);
-      let position = 0;
-      for (;;) {
-        assertSnapshotBudget(budget);
-        const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
-        if (bytesRead === 0) break;
-        assertSnapshotBudget(budget, bytesRead);
-        hash.update(chunk.subarray(0, bytesRead));
-        recordSnapshotBytes(budget, bytesRead);
-        position += bytesRead;
-      }
-      const after = await handle.stat();
-      if (!sameStableStat(opened, after) || position !== after.size) {
-        throw new Error('Pi extension package changed while fingerprinting');
-      }
-    } finally {
-      await handle.close().catch(() => undefined);
-    }
+    await queueFile(canonical, name, before, parent);
+    await flushPendingFiles();
   };
 
-  await visit(root, '');
+  accountEntry(root, rootStat);
+  await visit(root, '', rootStat);
   return hash.digest('hex');
 }
 
@@ -3423,16 +3775,19 @@ async function copySnapshotEntryBounded(
       throw new Error('Pi extension package changed before copying snapshot');
     }
     targetHandle = await fs.open(targetPath, 'wx', sourceMode);
-    const chunk = Buffer.allocUnsafe(SNAPSHOT_COPY_CHUNK_BYTES);
     let position = 0;
-    for (;;) {
-      assertSnapshotBudget(budget);
-      const { bytesRead } = await sourceHandle.read(chunk, 0, chunk.length, position);
-      if (bytesRead === 0) break;
-      assertSnapshotBudget(budget, bytesRead);
-      await targetHandle.write(chunk, 0, bytesRead, position);
-      recordSnapshotBytes(budget, bytesRead);
-      position += bytesRead;
+    if (opened.size > 0) {
+      budget.copyScratch ??= Buffer.allocUnsafe(SNAPSHOT_COPY_CHUNK_BYTES);
+      const chunk = budget.copyScratch;
+      for (;;) {
+        assertSnapshotBudget(budget);
+        const { bytesRead } = await sourceHandle.read(chunk, 0, chunk.length, position);
+        if (bytesRead === 0) break;
+        assertSnapshotBudget(budget, bytesRead);
+        await targetHandle.write(chunk, 0, bytesRead, position);
+        recordSnapshotBytes(budget, bytesRead);
+        position += bytesRead;
+      }
     }
     const after = await sourceHandle.stat();
     if (!sameStableStat(opened, after) || position !== after.size) {
@@ -3745,6 +4100,7 @@ function mutationCommandSource(
 
 async function buildMissingDeclaredPiExtensions(pkg: InspectedPackage): Promise<boolean> {
   if (!pkg.missingDeclaredExtensions || !pkg.buildScript || !pkg.installedRoot) return false;
+  if (isReadProbeHeld()) return false;
   const npmExecutable = process.platform === 'win32'
     ? (process.env.ComSpec || 'cmd.exe')
     : 'npm';
@@ -3754,6 +4110,7 @@ async function buildMissingDeclaredPiExtensions(pkg: InspectedPackage): Promise<
   // Git sources commonly omit generated build output. This is optional
   // convenience under the user's explicit install authorization; failure is
   // advisory because Pi's own successful install remains the result truth.
+  assertMutationAdmitted();
   await runPackageProcess(
     npmExecutable,
     [...npmPrefix, 'install', '--include=dev', '--no-audit', '--no-fund'],
@@ -3761,6 +4118,7 @@ async function buildMissingDeclaredPiExtensions(pkg: InspectedPackage): Promise<
     COMMAND_TIMEOUT_MS,
     { command: 'dependency-install' },
   );
+  assertMutationAdmitted();
   await runPackageProcess(
     npmExecutable,
     [...npmPrefix, 'run', 'build'],
@@ -3832,14 +4190,17 @@ async function mutatePiPackage(
         ? request.enabled === true
         : Boolean(request.mutationTarget),
     );
+    assertMutationAdmitted();
     const logSource = projectPackageSource(source).displaySource;
     try {
       await reconcilePendingEnabledSources();
-    } catch {
+    } catch (error) {
+      if (isIpcError(error)) throw error;
       // The active journal remains the effective enable source until a later
       // mutation can fold it into the durable disable ledger.
       log.warn('Pi pending enable reconciliation deferred');
     }
+    assertMutationAdmitted();
     // Cindy projection state is optional metadata. Native Pi package commands
     // run before any Cindy inspection; an analyzer timeout or unknown future
     // package shape therefore cannot delay or veto the upstream command.
@@ -3848,12 +4209,14 @@ async function mutatePiPackage(
     let installEnableProjectionUnavailable = false;
     const diagnostics: PiPackageCommandDiagnostic[] = [];
     const runNativeMutationCommand = async (args: string[]): Promise<void> => {
+      assertMutationAdmitted();
       try {
-        await runPiPackageCommand(args);
+        await runPiPackageCommand(args, COMMAND_TIMEOUT_MS, { requireWritable: true });
         nativeCommandSucceeded = true;
         mutationMayHaveChangedState = true;
       } catch (error) {
-        mutationMayHaveChangedState = piPackageCommandDiagnostic(error)?.phase !== 'prepare'
+        mutationMayHaveChangedState = !isIpcError(error)
+          && piPackageCommandDiagnostic(error)?.phase !== 'prepare'
           && piPackageMutationFailureCategory(error) === 'native-command-failed';
         throw error;
       }
@@ -4109,15 +4472,18 @@ async function mutatePiPackage(
           }
         }
         if (pendingChanged) {
+          assertMutationAdmitted();
           try {
             await writePendingEnabledSources(pending);
             mutationMayHaveChangedState = true;
-          } catch {
+          } catch (error) {
+            if (isIpcError(error)) throw error;
             throw new PiPackageStateUnavailableError();
           }
         }
         disabled.add(affectedSource);
       }
+      assertMutationAdmitted();
       await writeState({
         version: STATE_VERSION,
         disabledSources: [...disabled].sort(),
@@ -4252,6 +4618,9 @@ return {
   stageManagedPackageSnapshot,
   piPackageMutationMayHaveChangedState,
   mutatePiPackage,
+  hasActiveMutation,
+  whenMutationsIdle,
+  close,
 };
 }
 

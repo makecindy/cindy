@@ -14,10 +14,15 @@ vi.mock('../logger.js', () => ({
 
 import type { BrowserWindow } from 'electron';
 import {
+  fitMacBackdropToWindow,
   fitWindowsBackdropToWindow,
+  isMacTransparentWindow,
   isWindowsTransparentWindow,
+  markMacTransparentWindow,
   markWindowsTransparentWindow,
+  needsMacTransparentWindow,
   needsWindowsTransparentWindow,
+  resolveMacWindowTransparent,
   resolveVibrancyConfig,
   resolveWindowVibrancyConfig,
   resolveWindowsWindowTransparent,
@@ -301,30 +306,59 @@ describe('Windows transparent window vs system backdrop', () => {
   });
 
   it('creates a regular window whenever a system backdrop is shown', () => {
-    expect(resolveWindowsWindowTransparent(acrylic, undefined, win11)).toBe(false);
-    expect(resolveWindowsWindowTransparent(acrylic, false, win11)).toBe(false);
-    expect(resolveWindowsWindowTransparent(opaque, undefined, win11)).toBe(false);
+    expect(resolveWindowsWindowTransparent(acrylic, undefined)).toBe(false);
+    expect(resolveWindowsWindowTransparent(acrylic, false)).toBe(false);
+    expect(resolveWindowsWindowTransparent(opaque, undefined)).toBe(false);
   });
 
   it('creates a transparent window when the last session needed a clear desktop', () => {
-    expect(resolveWindowsWindowTransparent(acrylic, true, win11)).toBe(true);
-    expect(resolveWindowsWindowTransparent(clearDesktop, undefined, win11)).toBe(true);
-  });
-
-  it('keeps transparent windows where no system backdrop exists', () => {
-    const win10Default = resolveVibrancyConfig('cindy', true, 'win32', win10);
-    expect(win10Default.backgroundMaterial).toBe('none');
-    expect(resolveWindowsWindowTransparent(win10Default, undefined, win10)).toBe(true);
+    expect(resolveWindowsWindowTransparent(acrylic, true)).toBe(true);
+    expect(resolveWindowsWindowTransparent(clearDesktop, undefined)).toBe(true);
   });
 
   it('keeps a regular window frosted when a clear desktop is requested mid-session', () => {
-    expect(fitWindowsBackdropToWindow(clearDesktop, false, win11)).toEqual({
+    expect(fitWindowsBackdropToWindow(clearDesktop, false, true, win11)).toEqual({
       ...clearDesktop,
       backgroundMaterial: 'acrylic',
     });
-    expect(fitWindowsBackdropToWindow(clearDesktop, true, win11)).toBe(clearDesktop);
-    expect(fitWindowsBackdropToWindow(acrylic, false, win11)).toBe(acrylic);
-    expect(fitWindowsBackdropToWindow(opaque, false, win11)).toBe(opaque);
+    expect(fitWindowsBackdropToWindow(clearDesktop, true, true, win11)).toBe(clearDesktop);
+    expect(fitWindowsBackdropToWindow(acrylic, false, true, win11)).toBe(acrylic);
+    expect(fitWindowsBackdropToWindow(opaque, false, true, win11)).toBe(opaque);
+  });
+
+  // Regression (2026-11-26, Windows 10 build 19045 + Komorebi 0.1.41): every Windows 10 window
+  // was created transparent, which strips WS_CAPTION / WS_THICKFRAME (style 0x14030000), so the
+  // tiling manager ignored Cindy. Earlier tests asserted that always-transparent behaviour.
+  describe('without a system backdrop (Windows 10)', () => {
+    const win10Default = resolveVibrancyConfig('cindy', true, 'win32', win10);
+    const win10Clear = resolveVibrancyConfig('cindy', false, 'win32', { ...win10, desktopBlur: 0 });
+    const win10BlurRequested = resolveVibrancyConfig('cindy', true, 'win32', {
+      ...win10,
+      desktopBlur: 8,
+    });
+
+    it('creates a regular window unless a clear desktop is needed', () => {
+      expect(win10Default).toMatchObject({ backgroundMaterial: 'none', backgroundColor: '#1f1f1e' });
+      expect(resolveWindowsWindowTransparent(win10Default, undefined)).toBe(false);
+      expect(resolveWindowsWindowTransparent(win10Default, false)).toBe(false);
+      expect(resolveWindowsWindowTransparent(win10Default, true)).toBe(true);
+      // Desktop blur is unavailable here, so any desktop transparency is a clear desktop.
+      expect(needsWindowsTransparentWindow(win10BlurRequested)).toBe(true);
+      expect(resolveWindowsWindowTransparent(win10Clear, undefined)).toBe(true);
+    });
+
+    it('keeps a regular window opaque when a clear desktop is requested mid-session', () => {
+      expect(fitWindowsBackdropToWindow(win10Clear, false, false, win10)).toEqual({
+        ...win10Clear,
+        backgroundColor: '#f8f8f6',
+      });
+      expect(fitWindowsBackdropToWindow(win10BlurRequested, false, true, win10)).toEqual({
+        ...win10BlurRequested,
+        backgroundColor: '#1f1f1e',
+      });
+      expect(fitWindowsBackdropToWindow(win10Clear, true, false, win10)).toBe(win10Clear);
+      expect(fitWindowsBackdropToWindow(win10Default, false, true, win10)).toBe(win10Default);
+    });
   });
 
   it('remembers which windows were created transparent', () => {
@@ -333,5 +367,69 @@ describe('Windows transparent window vs system backdrop', () => {
     markWindowsTransparentWindow(transparent);
     expect(isWindowsTransparentWindow(transparent)).toBe(true);
     expect(isWindowsTransparentWindow(regular)).toBe(false);
+  });
+});
+
+// Regression (#11670, macOS 27.2.1 + 4K HiDPI): creating every macOS BrowserWindow with
+// `transparent: true` forced NSWindow.backgroundColor to clearColor, causing ~7-10x higher
+// WindowServer GPU usage even for default CINDY vibrancy and opaque themes. Earlier tests only
+// covered vibrancyConfig outputs and Windows window transparency, never macOS window creation
+// or mid-session desktop-blur fallback on a regular window.
+describe('macOS transparent window vs system vibrancy (#11670)', () => {
+  const hud = resolveVibrancyConfig('cindy', true, 'darwin');
+  const opaque = resolveVibrancyConfig('eclipse', true, 'darwin');
+  const wallpaper = resolveVibrancyConfig('cindy', true, 'darwin', { wallpaperCovered: true });
+  const clearDesktop = resolveVibrancyConfig('cindy', true, 'darwin', { desktopBlur: 0 });
+  const blurredDesktop = resolveVibrancyConfig('cindy', true, 'darwin', { desktopBlur: 8 });
+
+  it('only custom desktop-blur or unblurred see-through modes need a transparent window', () => {
+    expect(needsMacTransparentWindow(hud)).toBe(false);
+    expect(needsMacTransparentWindow(opaque)).toBe(false);
+    expect(needsMacTransparentWindow(wallpaper)).toBe(false);
+    expect(needsMacTransparentWindow(clearDesktop)).toBe(true);
+    expect(needsMacTransparentWindow(blurredDesktop)).toBe(true);
+
+    process.env.XDT_VIBRANCY_MATERIAL = 'none';
+    try {
+      const noMaterial = resolveVibrancyConfig('cindy', true, 'darwin');
+      expect(needsMacTransparentWindow(noMaterial)).toBe(true);
+    } finally {
+      delete process.env.XDT_VIBRANCY_MATERIAL;
+    }
+  });
+
+  it('creates a regular window by default for system vibrancy and opaque themes', () => {
+    expect(resolveMacWindowTransparent(hud, undefined)).toBe(false);
+    expect(resolveMacWindowTransparent(hud, false)).toBe(false);
+    expect(resolveMacWindowTransparent(opaque, undefined)).toBe(false);
+  });
+
+  it('creates a transparent window when the last session or creation config needs desktop blur', () => {
+    expect(resolveMacWindowTransparent(hud, true)).toBe(true);
+    expect(resolveMacWindowTransparent(clearDesktop, undefined)).toBe(true);
+    expect(resolveMacWindowTransparent(blurredDesktop, false)).toBe(true);
+  });
+
+  it('falls back to system vibrancy when desktop blur is requested mid-session on a regular window', () => {
+    expect(fitMacBackdropToWindow(clearDesktop, false)).toEqual({
+      vibrancy: 'under-window',
+      backgroundColor: '#00000000',
+    });
+    expect(fitMacBackdropToWindow(blurredDesktop, false)).toEqual({
+      vibrancy: 'under-window',
+      backgroundColor: '#00000000',
+    });
+    expect(fitMacBackdropToWindow(clearDesktop, true)).toBe(clearDesktop);
+    expect(fitMacBackdropToWindow(blurredDesktop, true)).toBe(blurredDesktop);
+    expect(fitMacBackdropToWindow(hud, false)).toBe(hud);
+    expect(fitMacBackdropToWindow(opaque, false)).toBe(opaque);
+  });
+
+  it('remembers which macOS windows were created transparent', () => {
+    const transparent = {} as BrowserWindow;
+    const regular = {} as BrowserWindow;
+    markMacTransparentWindow(transparent);
+    expect(isMacTransparentWindow(transparent)).toBe(true);
+    expect(isMacTransparentWindow(regular)).toBe(false);
   });
 });

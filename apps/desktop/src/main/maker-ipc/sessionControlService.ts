@@ -1,3 +1,4 @@
+import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { formatForwardedRequest, type CapturedAgentRequest } from './forwardedRequest.js';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import type {
@@ -8,13 +9,14 @@ import type {
   SessionGracefulStopResult,
   SessionTurnControlSnapshot,
 } from '@cindy/maker-core';
-import { assertTaskActionCurrent, bindTaskActionInput, captureTaskActionGuard, captureTaskActionDeliveryGuard, combineInputGuards, hasTaskActionAuthorization } from './taskActionAuthorization.js';
+import { assertTaskActionCurrent, bindTaskActionInput, captureTaskActionGuard, captureTaskActionDeliveryGuard, combineInputGuards, hasTaskActionAuthorization, settleTaskActionInput, type TaskActionDeliveryGuard } from './taskActionAuthorization.js';
 import { revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 
 import type {
   PendingSessionRuntimeMutation,
   SessionRuntimeProfile,
+  SessionRuntimeRouteChange,
 } from './sessionRuntimeControl.js';
 
 import {
@@ -25,6 +27,8 @@ import {
 import {
   createSessionQueueControlService,
   type QueuedSteerOutcome,
+  type SessionQueueHoldGate,
+  type SessionQueueHoldReleaseResult,
   type SessionQueueMoveResult,
   type SessionQueueSteerResult,
 } from './sessionQueueControl.js';
@@ -37,6 +41,8 @@ export type SessionQueuedMessageControlResult =
       | 'NOT_FOUND'
       | 'QUEUED_MESSAGE_NOT_FOUND'
       | 'MESSAGE_CONSUMING'
+      | 'MESSAGE_HELD'
+      | 'QUEUE_HELD_BOUNDARY'
       | 'NOT_AUTHORIZED'
       | 'INVALID_ARGS'
       | 'UNSUPPORTED_CAPABILITY'
@@ -63,6 +69,15 @@ export type SessionRuntimePendingProjection =
   | PendingSessionRuntimeMutation
   | { generation: number; source: 'user'; profile: SessionRuntimeProfile };
 
+export interface SessionRuntimeRouteSource {
+  kind: 'local' | 'device' | 'share';
+  providerDeviceId: string;
+  providerDeviceName: string | null;
+  accountId?: string | null;
+  managedBy?: 'model-group' | 'provider-group' | null;
+  modelGroup?: { id: string; name: string } | null;
+}
+
 export interface SessionRuntimeDetails extends SessionActivitySnapshot {
   permissionMode?: PermissionMode;
   runtimeGeneration: number;
@@ -70,6 +85,8 @@ export interface SessionRuntimeDetails extends SessionActivitySnapshot {
   effectiveProfile: SessionRuntimeProfile;
   pendingMutation: SessionRuntimePendingProjection | null;
   fallbackEnabled: boolean;
+  routeSource?: SessionRuntimeRouteSource;
+  lastRouteChange?: SessionRuntimeRouteChange | null;
 }
 
 export type SessionRuntimeResult =
@@ -84,6 +101,7 @@ export type SessionRuntimeSetResult =
       effectiveProfile: SessionRuntimeProfile;
       pendingMutation: SessionRuntimePendingProjection | null;
       permissionMode?: PermissionMode;
+      modelGroup?: string;
     }
   | Failure<'NOT_FOUND' | 'CONFLICT' | 'INVALID_ARGS' | 'ROUTE_UNAVAILABLE' | 'UNSUPPORTED_CAPABILITY' | 'INTERNAL'>;
 
@@ -106,6 +124,27 @@ export interface SessionSteerTurnIdentity {
   beforeMutation?: () => Promise<void>;
 }
 
+/** Host-authenticated remote plugin caller (from maker:session:handoff, never MCP args). */
+export interface SessionControlRemotePluginCaller {
+  source: NonNullable<AgentInputQueuedMessage['sourcePlugin']>;
+  assertCurrent(): void;
+}
+
+/** Host-authenticated remote steer sender (from maker:session:handoff, never MCP args). */
+export type SessionControlRemoteSteerSender =
+  | {
+      kind: 'session';
+      senderSessionId: string;
+      senderSessionTitle?: string;
+      senderMessageClientId?: string;
+      autoReviewUserText: AgentRequestReceipt | string;
+    }
+  | {
+      kind: 'plugin';
+      sourcePlugin: NonNullable<AgentInputQueuedMessage['sourcePlugin']>;
+      autoReviewUserText: string;
+    };
+
 export interface SessionControlServiceDeps {
   /** The gateway supplies the real plugin identity; tool arguments cannot grant this access. */
   getPluginCaller?(): { source: NonNullable<AgentInputQueuedMessage['sourcePlugin']>; assertCurrent(): void } | undefined;
@@ -117,6 +156,11 @@ export interface SessionControlServiceDeps {
     beforeDelivery?: () => Promise<void>;
   }): Promise<{ ok: true; result: unknown } | Failure<string>>;
   sessionExists(sessionId: string): Promise<boolean>;
+  /**
+   * The task runs on a plugin-provided engine (ACP), whose runtime is not controlled here.
+   * Required so both launchers (Desktop and Node Host) wire it.
+   */
+  isPluginEngineTask(sessionId: string): Promise<boolean>;
   getLiveSession(sessionId: string): SessionControlLiveSession | null;
   getSessionActivitySnapshot(sessionId: string): Promise<SessionActivitySnapshot>;
   getSessionRuntimeDetails(sessionId: string): Promise<SessionRuntimeDetails>;
@@ -125,10 +169,13 @@ export interface SessionControlServiceDeps {
     targetSessionId: string;
     expectedGeneration?: number;
     beforeMutation?: () => Promise<void>;
+    /** Host-only: keep/replace model-group binding when switching via a model group. */
+    preserveModelGroupBinding?: boolean;
     patch: {
       harness?: AgentKind;
       agentDeviceId?: string | null;
       model?: string;
+      modelGroup?: string;
       providerId?: string | null;
       effort?: Effort | null;
       fastMode?: boolean | 'ultrafast';
@@ -141,6 +188,8 @@ export interface SessionControlServiceDeps {
     callerSessionId?: string;
     queuedMessageId: string;
     message: string;
+    remoteSender?: SessionControlRemoteSteerSender;
+    taskActionDeliveryGuard?: TaskActionDeliveryGuard;
   }): Promise<AgentInputQueuedMessage>;
   /**
    * The editing task's current request decides whether an edited hand-off still speaks for
@@ -162,6 +211,8 @@ export interface SessionControlServiceDeps {
   removeQueuedMessage(sessionId: string, clientId: string, expected?: AgentInputQueuedMessage): boolean;
   steerStoredQueuedMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
   moveQueuedMessage(sessionId: string, clientId: string, position: number): number | null | 'locked';
+  holdQueuedMessage(sessionId: string, clientId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
+  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
   createId(): string;
 }
 
@@ -172,6 +223,8 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
     removeQueuedMessage: deps.removeQueuedMessage,
     steerQueuedMessage: deps.steerStoredQueuedMessage,
     moveQueuedMessage: deps.moveQueuedMessage,
+    holdQueuedMessage: deps.holdQueuedMessage,
+    releaseQueueHold: deps.releaseQueueHold,
   });
 
   async function ensureTarget(sessionId: string): Promise<Failure<'NOT_FOUND'> | null> {
@@ -188,13 +241,18 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       targetSessionId: string;
       action: 'pause' | 'resume' | 'retry' | 'compact';
       instructions?: string;
+      /** Host-only authorization check after async reads, immediately before mutation. */
+      beforeMutation?: () => Promise<void>;
+      remotePluginCaller?: SessionControlRemotePluginCaller;
     }): Promise<{ ok: true; result: unknown } | Failure<string>> {
-      const plugin = deps.getPluginCaller?.();
+      const plugin = params.remotePluginCaller ?? deps.getPluginCaller?.();
       await assertTaskActionCurrent();
       const actionGuard = captureTaskActionGuard();
       const deliveryGuard = captureTaskActionDeliveryGuard();
-      const beforeMutation = async () => { await actionGuard?.(); plugin?.assertCurrent(); };
-      const beforeDelivery = deliveryGuard ?? beforeMutation;
+      const beforeMutation = async () => { await params.beforeMutation?.(); await actionGuard?.(); plugin?.assertCurrent(); };
+      const beforeDelivery = deliveryGuard
+        ? async () => { await params.beforeMutation?.(); await deliveryGuard(); plugin?.assertCurrent(); }
+        : beforeMutation;
       const missing = await ensureTarget(params.targetSessionId);
       await beforeMutation();
       if (missing) return missing;
@@ -202,7 +260,13 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       await deps.assertExternalInputAllowed(params.targetSessionId);
       await beforeMutation();
       try {
-        return await deps.runSessionAction({ ...params, beforeMutation, beforeDelivery });
+        return await deps.runSessionAction({
+          targetSessionId: params.targetSessionId,
+          action: params.action,
+          ...(params.instructions !== undefined ? { instructions: params.instructions } : {}),
+          beforeMutation,
+          beforeDelivery,
+        });
       } catch (error) {
         const code = error instanceof Error && error.name === 'NotSupportedError' && params.action === 'compact'
           ? 'UNSUPPORTED_CAPABILITY' : (error as { code?: unknown } | null)?.code;
@@ -217,45 +281,64 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       queuedMessageId: string;
       /** Host-only authorization check after async reads, immediately before mutation. */
       beforeMutation?: () => Promise<void>;
+      remotePluginCaller?: SessionControlRemotePluginCaller;
+      remoteCapturedRequest?: AgentRequestReceipt;
+      taskActionDeliveryGuard?: TaskActionDeliveryGuard;
       message: string;
     }): Promise<SessionQueuedMessageControlResult> {
       const missing = await ensureTarget(params.targetSessionId);
       if (missing) return missing;
-      const plugin = params.callerSessionId ? undefined : deps.getPluginCaller?.();
+      const plugin = params.callerSessionId ? undefined : (params.remotePluginCaller ?? deps.getPluginCaller?.());
       const update = {
         sessionId: params.targetSessionId,
         queuedMessageId: params.queuedMessageId,
         message: params.message,
         beforeMutation: combineInputGuards(params.beforeMutation, assertTaskActionCurrent, plugin ? async () => plugin.assertCurrent() : undefined),
       };
+      let previousItem: AgentInputQueuedMessage | undefined;
       if (plugin) {
         const edit = deps.updateQueuedMessageText;
         if (!edit) return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Queued message text editing is unavailable' };
-        return queueControl.update({
+        const result = await queueControl.update({
           ...update,
           authorize: (item) => canEditQueuedMessage(item)
             ? { ok: true }
             : { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'This queued message is not editable in the task interface' },
-          updateText: (expected) => edit(params.targetSessionId, expected, params.message, (updated) => {
-            revokeTrustedDesktopQueuedOrigin(updated);
-            updated.sourcePlugin = plugin.source;
-            updated.autoReviewUserText = { kind: 'agent-request' };
-            bindTaskActionInput(params.targetSessionId, updated);
-            return updated;
-          }),
+          updateText: (expected) => {
+            previousItem = expected;
+            return edit(params.targetSessionId, expected, params.message, (updated) => {
+              revokeTrustedDesktopQueuedOrigin(updated);
+              updated.sourcePlugin = plugin.source;
+              updated.autoReviewUserText = { kind: 'agent-request' };
+              bindTaskActionInput(params.targetSessionId, updated, params.taskActionDeliveryGuard);
+              return updated;
+            });
+          },
         });
+        if (result.ok && previousItem && params.taskActionDeliveryGuard) {
+          await settleTaskActionInput(previousItem).catch(() => undefined);
+        }
+        return result;
       }
-      const captured = params.callerSessionId ? await deps.captureRequest?.(params.callerSessionId, params.message,
-        { sessionId: params.targetSessionId }) : undefined;
-      return queueControl.update({
+      const captured = params.remoteCapturedRequest !== undefined
+        ? { autoReviewUserText: params.remoteCapturedRequest }
+        : params.callerSessionId && !params.callerSessionId.includes('::')
+          ? await deps.captureRequest?.(params.callerSessionId, params.message, { sessionId: params.targetSessionId })
+          : undefined;
+      const result = await queueControl.update({
         ...update,
         authorize: (item) => authorizeSessionQueueItem(item, params.callerSessionId),
         rebuild: (item, message) => {
+          previousItem = item;
           const next = rebuildSessionQueueItem(item, message, captured?.autoReviewUserText);
-          bindTaskActionInput(params.targetSessionId, next);
+          bindTaskActionInput(params.targetSessionId, next, params.taskActionDeliveryGuard);
           return next;
         },
       });
+      if (result.ok && previousItem && params.taskActionDeliveryGuard) {
+        await settleTaskActionInput(previousItem).catch(() => undefined);
+      }
+      return result;
     },
 
     async cancelQueuedMessage(params: {
@@ -264,10 +347,11 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       queuedMessageId: string;
       /** Host-only authorization check after async reads, immediately before mutation. */
       beforeMutation?: () => Promise<void>;
+      remotePluginCaller?: SessionControlRemotePluginCaller;
     }): Promise<SessionQueuedMessageControlResult> {
       const missing = await ensureTarget(params.targetSessionId);
       if (missing) return missing;
-      const plugin = params.callerSessionId ? undefined : deps.getPluginCaller?.();
+      const plugin = params.callerSessionId ? undefined : (params.remotePluginCaller ?? deps.getPluginCaller?.());
       return queueControl.cancel({
         sessionId: params.targetSessionId,
         queuedMessageId: params.queuedMessageId,
@@ -280,14 +364,16 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       callerSessionId?: string;
       targetSessionId: string;
       queuedMessageId: string;
+      beforeMutation?: () => Promise<void>;
+      remotePluginCaller?: SessionControlRemotePluginCaller;
     }): Promise<SessionQueueSteerResult | Failure<'NOT_FOUND'>> {
       const missing = await ensureTarget(params.targetSessionId);
       if (missing) return missing;
-      const plugin = params.callerSessionId ? undefined : deps.getPluginCaller?.();
+      const plugin = params.callerSessionId ? undefined : (params.remotePluginCaller ?? deps.getPluginCaller?.());
       return queueControl.steer({
         sessionId: params.targetSessionId,
         queuedMessageId: params.queuedMessageId,
-        beforeMutation: combineInputGuards(assertTaskActionCurrent, plugin ? async () => plugin.assertCurrent() : undefined),
+        beforeMutation: combineInputGuards(params.beforeMutation, assertTaskActionCurrent, plugin ? async () => plugin.assertCurrent() : undefined),
         authorize: (item) =>
           plugin ? { ok: true } : authorizeSessionQueueReorder(item, params.callerSessionId, params.targetSessionId),
       });
@@ -298,17 +384,68 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       targetSessionId: string;
       queuedMessageId: string;
       position: number;
+      beforeMutation?: () => Promise<void>;
+      remotePluginCaller?: SessionControlRemotePluginCaller;
     }): Promise<SessionQueueMoveResult | Failure<'NOT_FOUND'>> {
       const missing = await ensureTarget(params.targetSessionId);
       if (missing) return missing;
-      const plugin = params.callerSessionId ? undefined : deps.getPluginCaller?.();
+      const plugin = params.callerSessionId ? undefined : (params.remotePluginCaller ?? deps.getPluginCaller?.());
       return queueControl.move({
         sessionId: params.targetSessionId,
         queuedMessageId: params.queuedMessageId,
         position: params.position,
-        beforeMutation: combineInputGuards(assertTaskActionCurrent, plugin ? async () => plugin.assertCurrent() : undefined),
+        beforeMutation: combineInputGuards(params.beforeMutation, assertTaskActionCurrent, plugin ? async () => plugin.assertCurrent() : undefined),
         authorize: (item) =>
           plugin ? { ok: true } : authorizeSessionQueueReorder(item, params.callerSessionId, params.targetSessionId),
+      });
+    },
+
+    /** 把队列停点移到这条消息上；权限口径与插话/排序一致。 */
+    async holdQueuedMessage(params: {
+      callerSessionId?: string;
+      targetSessionId: string;
+      queuedMessageId: string;
+      beforeMutation?: () => Promise<void>;
+      remotePluginCaller?: SessionControlRemotePluginCaller;
+    }): Promise<SessionQueuedMessageControlResult | Failure<'NOT_FOUND'>> {
+      const missing = await ensureTarget(params.targetSessionId);
+      if (missing) return missing;
+      // 插件调用没有自己的队列，与插话/排序一致：停点放到目标队列，由宿主复核插件身份。
+      const plugin = params.callerSessionId ? undefined : (params.remotePluginCaller ?? deps.getPluginCaller?.());
+      return queueControl.hold({
+        sessionId: params.targetSessionId,
+        queuedMessageId: params.queuedMessageId,
+        beforeMutation: combineInputGuards(params.beforeMutation, assertTaskActionCurrent, plugin ? async () => plugin.assertCurrent() : undefined),
+        authorize: (item) =>
+          plugin ? { ok: true } : authorizeSessionQueueReorder(item, params.callerSessionId, params.targetSessionId),
+      });
+    },
+
+    /** 解掉目标队列的停点；session 调用只解自己的队列，插件调用与设置停点同权限。 */
+    async releaseQueueHold(params: {
+      callerSessionId?: string;
+      targetSessionId: string;
+      beforeMutation?: () => Promise<void>;
+      remotePluginCaller?: SessionControlRemotePluginCaller;
+    }): Promise<SessionQueueHoldReleaseResult | Failure<'NOT_FOUND' | 'NOT_AUTHORIZED'>> {
+      const missing = await ensureTarget(params.targetSessionId);
+      if (missing) return missing;
+      // 插件没有自己的队列：与 hold/插话/排序 一致，由宿主复核插件身份。
+      const plugin = params.callerSessionId ? undefined : (params.remotePluginCaller ?? deps.getPluginCaller?.());
+      if (!plugin && params.callerSessionId !== params.targetSessionId) {
+        return {
+          ok: false,
+          errorCode: 'NOT_AUTHORIZED',
+          message: 'only the session that owns the queue can release its stop point',
+        };
+      }
+      return queueControl.releaseHold({
+        sessionId: params.targetSessionId,
+        beforeMutation: combineInputGuards(
+          params.beforeMutation,
+          assertTaskActionCurrent,
+          plugin ? async () => plugin.assertCurrent() : undefined,
+        ),
       });
     },
 
@@ -318,6 +455,8 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       message: string;
       /** Host-owned stable ID; the input coordinator owns acceptance deduplication. */
       queuedMessageId?: string;
+      remoteSender?: SessionControlRemoteSteerSender;
+      taskActionDeliveryGuard?: TaskActionDeliveryGuard;
       beforeMutation?: () => Promise<void>;
     }): Promise<SessionSteerResult> {
       const beforeMutation = combineInputGuards(params.beforeMutation, assertTaskActionCurrent);
@@ -423,11 +562,23 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         deps.getSessionRuntimeDetails(params.targetSessionId),
       ]);
       const control = deps.getLiveSession(params.targetSessionId)?.getTurnControlSnapshot();
+      // Durable turn markers can still describe the previous turn when the
+      // island has no snapshot for this session. Prefer current execution.
+      const runningWithoutSnapshot = control?.active && control.pendingInteractionCount === 0
+        && (activity.source === 'persisted' || activity.source === 'fallback');
       return {
         ok: true,
         runtime: {
           ...details,
           ...activity,
+          ...(runningWithoutSnapshot && {
+            source: 'live',
+            phase: 'running',
+            currentTurnActive: true,
+            currentActionSummary: null,
+            attention: false,
+            lastActivityAtMs: null,
+          }),
           turnGeneration: control?.turnGeneration ?? null,
           gracefulStopState: control?.gracefulStopState ?? 'none',
         },
@@ -438,10 +589,12 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       targetSessionId: string;
       expectedGeneration?: number;
       beforeMutation?: () => Promise<void>;
+      preserveModelGroupBinding?: boolean;
       patch: {
         harness?: AgentKind;
         agentDeviceId?: string | null;
         model?: string;
+        modelGroup?: string;
         providerId?: string | null;
         effort?: Effort | null;
         fastMode?: boolean | 'ultrafast';
@@ -451,6 +604,11 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       const missing = await ensureTarget(params.targetSessionId);
       if (params.beforeMutation) await params.beforeMutation();
       if (missing) return missing;
+      // Plugin-engine tasks have no catalog runtime profile: say so instead of reporting the task missing (#14179).
+      if (await deps.isPluginEngineTask(params.targetSessionId)) {
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: 'This task runs on a plugin engine; set_session_runtime cannot change it. Change its model in the task\'s model picker.' };
+      }
       if (params.patch.permissionMode !== undefined) {
         if (hasTaskActionAuthorization(params.targetSessionId)) {
           return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
@@ -574,6 +732,8 @@ export function sessionQueueOriginForDispatcher(params: {
   dispatcherSessionId?: string;
   /** 来源会话当前标题快照；缺失时接收方 renderer 回退实时查询或通用文案。 */
   dispatcherSessionTitle?: string | null;
+  /** 来源会话发出这条消息所在对话的锚点消息 clientId（仅用于点击定位）。 */
+  dispatcherMessageClientId?: string | null;
   /** 来源会话所属伙伴；有则接收方标签显示「由伙伴「X」发送」。 */
   dispatcherBot?: { id: string; name: string } | null;
   message: string;
@@ -584,9 +744,11 @@ export function sessionQueueOriginForDispatcher(params: {
   if (params.explicitOrigin) return params.explicitOrigin;
   if (!params.dispatcherSessionId) return undefined;
   const senderSessionTitle = params.dispatcherSessionTitle?.trim();
+  const senderMessageClientId = sanitizeSourceMessageClientId(params.dispatcherMessageClientId);
   return {
     kind: 'session',
     senderSessionId: params.dispatcherSessionId,
+    ...(senderMessageClientId ? { senderMessageClientId } : {}),
     displayText: params.message,
     ...(senderSessionTitle ? { senderSessionTitle } : {}),
     ...(params.dispatcherBot

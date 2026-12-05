@@ -1266,6 +1266,10 @@ const GENERATED_DEFAULTS = {
     "light": "var(--error-flat)",
     "dark": "var(--error-flat)"
   },
+  "quota-bar-spare": {
+    "light": "var(--usage-model-1)",
+    "dark": "var(--usage-model-1)"
+  },
   "quota-bar-track": {
     "light": "var(--surface-chip)",
     "dark": "var(--surface-chip)"
@@ -2134,6 +2138,10 @@ const GENERATED_DEFAULTS = {
     "light": "var(--text-secondary-mid)",
     "dark": "var(--text-secondary-mid)"
   },
+  "search-input-bg": {
+    "light": "var(--surface-elevated)",
+    "dark": "var(--surface-elevated)"
+  },
   "slider-track": {
     "light": "var(--border-default)",
     "dark": "var(--border-default)"
@@ -2857,6 +2865,8 @@ registerColor('annotation-accent', {
 registerColor('quota-bar-fill', GENERATED_DEFAULTS["quota-bar-fill"], 'Claude 额度条正常填充(alias 到中性次要文字色)');
 registerColor('quota-bar-warn', GENERATED_DEFAULTS["quota-bar-warn"], 'Claude 额度条警告填充(alias 到已批准 warning 前景)');
 registerColor('quota-bar-crit', GENERATED_DEFAULTS["quota-bar-crit"], 'Claude 额度条临界填充(alias 到已批准 error 前景)');
+// 2026-12-05：配额到重置时用不完的「尽情用」邀请色，各端同一种青绿，不随剩余时间升级成黄红。
+registerColor('quota-bar-spare', GENERATED_DEFAULTS["quota-bar-spare"], '配额「尽情用」邀请色(alias 到用量青绿 usage-model-1)');
 registerColor('quota-bar-track', GENERATED_DEFAULTS["quota-bar-track"], 'Claude 额度条轨道(alias 到中性 chip 表面)');
 
 // Running Status Bar (F-SDK-3)
@@ -3214,6 +3224,9 @@ registerColor('button-danger-solid-pressed', {
 
 // DS-11 readable form help; preserves existing Cindy secondary-information colors.
 registerColor('form-field-hint', GENERATED_DEFAULTS["form-field-hint"], '表单阅读说明；独立于 metadata 与 placeholder，允许主题单独调节');
+
+// SearchInput page fill; defaults to surface-elevated so search fields can be retuned in one place.
+registerColor('search-input-bg', GENERATED_DEFAULTS["search-input-bg"], 'SearchInput page-surface fill; defaults to surface-elevated');
 
 registerColor('slider-track', GENERATED_DEFAULTS["slider-track"], '共享 Slider 组件颜色');
 

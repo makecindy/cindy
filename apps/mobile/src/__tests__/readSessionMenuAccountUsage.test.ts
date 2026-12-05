@@ -52,8 +52,35 @@ describe("existing remote quota compatibility", () => {
     expect(await readSessionMenuAccountUsage(task, r)).toEqual({
       source: 'plugin', plan: null, updatedAt: 2000,
       amounts: [{ id: 'balance', currency: 'EUR', amount: 0 }],
-      windows: [{ id: '0', minutes: null, modelLabel: 'Week', remainingPercent: 0, resetsAt: 1893456000 }],
+      windows: [{ id: '0', minutes: 10080, remainingPercent: 0, resetsAt: 1893456000 }],
     });
+    // Multi-group plugin snapshot without `models[]` (e.g. Antigravity v0.5.0): filters to the
+    // active model's group, orders shortest-to-longest (5h before weekly), and omits redundant
+    // group/period text so sessionUsagePresentation renders clean countdown rows like Claude/ChatGPT.
+    const agyTask = {
+      ...session,
+      agentKind: 'acp',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-4-neon',
+    } as unknown as RemoteSession;
+    const nowMs = Date.now();
+    const agyReader = {
+      ...reader(),
+      getPluginEngineUsage: vi.fn(async () => ({
+        updatedAt: nowMs,
+        windows: [
+          { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 55, resetsAt: nowMs + 6 * 24 * 3_600_000 },
+          { label: 'Claude and GPT models · 5h', windowMinutes: 300, remainingPercent: 12, resetsAt: nowMs + 2 * 3_600_000 },
+          { label: 'Gemini Models · weekly', windowMinutes: 10080, remainingPercent: 95, resetsAt: nowMs + 7 * 24 * 3_600_000 },
+          { label: 'Gemini Models · 5h', windowMinutes: 300, remainingPercent: 80, resetsAt: nowMs + 4 * 3_600_000 },
+        ],
+      })),
+    };
+    const agyUsage = await readSessionMenuAccountUsage(agyTask, agyReader, undefined, 'Gemini 4 Neon');
+    expect(agyUsage.windows).toEqual([
+      { id: '0', minutes: 300, remainingPercent: 80, resetsAt: (nowMs + 4 * 3_600_000) / 1000 },
+      { id: '1', minutes: 10080, remainingPercent: 95, resetsAt: (nowMs + 7 * 24 * 3_600_000) / 1000 },
+    ]);
     // The controlled computer's own task names itself, so an engine with several accounts reports the
     // task's account (plugin engine accounts, 2026-11-23); a task whose Agent runs elsewhere does not.
     expect(r.getPluginEngineUsage).toHaveBeenCalledWith('demo:engine', 's1');
@@ -73,6 +100,49 @@ describe("existing remote quota compatibility", () => {
     r.getAccountUsage.mockClear();
     r.getCodexRateLimits.mockRejectedValue(new Error('legacy host'));
     await expect(readSessionMenuAccountUsage(selected, r, provider)).rejects.toThrow('legacy host');
+    expect(r.getAccountUsage).not.toHaveBeenCalled();
+  });
+
+  it('skips per-provider channels for created subscription pools and synthetic sroute: providers', async () => {
+    const r = reader();
+    const createdOpenAi = {
+      id: 'openai-sub-pool',
+      auth: { method: 'oauth' as const },
+      subscriptionPool: 'openai' as const,
+    };
+    const openAiResult = await readSessionMenuAccountUsage(
+      { ...session, providerId: createdOpenAi.id },
+      r,
+      createdOpenAi,
+    );
+    expect(openAiResult).toMatchObject({ source: 'unavailable', windows: [], amounts: [] });
+    expect(r.getCodexRateLimits).not.toHaveBeenCalled();
+    expect(r.getAccountUsage).not.toHaveBeenCalled();
+
+    const createdAnthropic = {
+      id: 'anthropic-sub-pool',
+      auth: { method: 'oauth' as const },
+      subscriptionPool: 'anthropic' as const,
+    };
+    const claudeResult = await readSessionMenuAccountUsage(
+      { ...session, agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: createdAnthropic.id },
+      r,
+      createdAnthropic,
+    );
+    expect(claudeResult).toMatchObject({ source: 'unavailable', windows: [], amounts: [] });
+    expect(r.getSubscriptionUsage).not.toHaveBeenCalled();
+
+    const synthetic = {
+      id: 'sroute:auto:openai',
+      auth: { method: 'oauth' as const, native: 'codex' as const },
+    };
+    const syntheticResult = await readSessionMenuAccountUsage(
+      { ...session, providerId: synthetic.id },
+      r,
+      synthetic,
+    );
+    expect(syntheticResult).toMatchObject({ source: 'unavailable', windows: [], amounts: [] });
+    expect(r.getCodexRateLimits).not.toHaveBeenCalled();
     expect(r.getAccountUsage).not.toHaveBeenCalled();
   });
   it("reads Codex quota using only the existing transport methods", async () => {

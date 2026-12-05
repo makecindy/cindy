@@ -19,6 +19,12 @@ import {
   isClaudeUsageLimitMessage,
   type UsageLimitRecoveryParseOptions,
 } from '../../shared/usageLimitRecovery.js';
+import {
+  NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS,
+  NETWORK_RECOVERY_MAX_WAIT_MS,
+  NETWORK_RECOVERY_PROBE_BACKOFF_MS,
+  classifyNetworkRecoveryReason,
+} from '../maker-ipc/networkRecoveryAutoResume.js';
 
 /** turn error 的 data 是否表示"账号用量/限流"。 */
 export function classifyTurnUsageLimit(data: unknown): boolean {
@@ -45,6 +51,7 @@ export function classifyTurnUsageLimit(data: unknown): boolean {
   // 结构化 tag(权威)。
   if (d.sdkError === 'rate_limit') return true;
   if (d.codexErrorInfo === 'usageLimitExceeded' || d.codexErrorInfo === 'rateLimitExceeded') return true;
+  if (d.reason === 'acp-usage-limit') return true;
   if (d.usageLimit === true) return true;
   if (d.errorStatus === 429 || d.errorStatus === 529) return true;
   // Codex / 兜底:文本匹配。
@@ -104,7 +111,7 @@ export function classifyTurnOverload(data: unknown): boolean {
   // 静默失效, 而这条判定决定的是「60s 短窗口自动续跑」还是「判 blocked 交回用户」
   // —— 漏判等于把可自愈的容量抖动变成需要人工 resume 的死局。
   if (d.codexErrorInfo === 'serverOverloaded') return true;
-  if (d.reason === UPSTREAM_OVERLOAD_REASON) return true;
+  if (d.reason === UPSTREAM_OVERLOAD_REASON || d.reason === 'acp-overloaded') return true;
   if (d.errorStatus === 529) return true;
   const msg = typeof d.message === 'string' ? d.message : '';
   // `at capacity` 要求精确短语,避免误伤业务文案里的 capacity(缓存/队列容量)。
@@ -141,3 +148,42 @@ export const MAX_CONSECUTIVE_OVERLOAD_TURNS = 3;
  * lastReason 不会，所以判据以它为准。
  */
 export const OVERLOAD_LAST_REASON = 'model service at capacity';
+
+/**
+ * 断网 / 代理不可达置 usageLimited 时写入的 lastReason。
+ * 复用既有 usageLimited 存档状态与 timer；首次失败时刻和在线重试次数随 session_goals
+ * 持久化（0172 迁移），重启后不会补回新的 24h 窗口或重试次数。
+ */
+export const NETWORK_OUTAGE_LAST_REASON = 'network unavailable';
+export const GOAL_NETWORK_RECOVERY_BACKOFF_MS = NETWORK_RECOVERY_PROBE_BACKOFF_MS;
+export const GOAL_NETWORK_RECOVERY_MAX_WAIT_MS = NETWORK_RECOVERY_MAX_WAIT_MS;
+export const GOAL_NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS = NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS;
+
+/** turn error 的 data 是否表示可等待网络恢复的断网 / 代理不可达 / 远端设备离线故障。 */
+export function classifyTurnNetworkOutage(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const d = data as {
+    message?: unknown;
+    reason?: unknown;
+    code?: unknown;
+    sdkError?: unknown;
+    errorStatus?: unknown;
+    codexErrorInfo?: unknown;
+    usageLimit?: unknown;
+    toolLoop?: unknown;
+    outputLimit?: unknown;
+  };
+  return (
+    classifyNetworkRecoveryReason({
+      message: typeof d.message === 'string' ? d.message : undefined,
+      reason: typeof d.reason === 'string' ? d.reason : undefined,
+      code: typeof d.code === 'string' ? d.code : undefined,
+      sdkError: typeof d.sdkError === 'string' ? d.sdkError : undefined,
+      errorStatus: typeof d.errorStatus === 'number' ? d.errorStatus : undefined,
+      codexErrorInfo: typeof d.codexErrorInfo === 'string' ? d.codexErrorInfo : undefined,
+      usageLimit: typeof d.usageLimit === 'boolean' ? d.usageLimit : undefined,
+      toolLoop: d.toolLoop as never,
+      outputLimit: d.outputLimit as never,
+    }) !== null
+  );
+}

@@ -1,9 +1,10 @@
+import { sanitizeModelGroupSelection, type ModelGroupSelection } from '../../shared/modelGroups.js';
 import { normalizeWorkerCreationSelection, type WorkerCreationSelection } from '../../shared/workerCreationSelection.js';
-import { isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId, type NewTaskPluginEngineSelection } from '../../shared/pluginEngines.js';
-import { normalizeCompanionModelRoute, type ModelRoute } from '@cindy/maker-shared/model-route';
+import { isPluginEngineEffort, isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId, type NewTaskPluginEngineSelection } from '../../shared/pluginEngines.js';
+import { normalizeCompanionModelRoute, type CompanionModelRoute, type ModelRoute } from '@cindy/maker-shared/model-route';
+import { EMPTY_APP_DEFAULT_MODEL_OVERLAY, type AppDefaultModelOverlay } from '../../shared/appDefaultModelSelection.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import {
-  DEFAULT_ORCA_WORKER_PERMISSION_MODE,
   resolveOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
 } from '../../shared/orca-worker-permission-mode.js';
@@ -39,7 +40,16 @@ interface VendorPrefsSnapshot {
 export interface NewMakerDraftSnapshot {
   /** Model picker preferences captured in the same owner-fenced envelope. */
   providerModelMemory?: ProviderModelMemorySnapshot;
+  /** Per-remote-device model tuning overrides (effort/fast) captured in the same owner-fenced envelope. */
+  agentDeviceModelMemory?: Record<string, ProviderModelMemorySnapshot>;
+  /** Local built-in fallback route for local task creation, session import, and background fallbacks. */
   selectedRoute?: ModelRoute;
+  /** Effective application default route (plugin engine > remote built-in > local built-in). */
+  selectedAppDefaultRoute?: CompanionModelRoute;
+  /** Mutually exclusive draft overlays (model group / plugin model) for app-default CAS protection. */
+  selectedOverlay?: AppDefaultModelOverlay;
+  selectedModelGroup?: ModelGroupSelection;
+  permissionMode?: string;
   selectedPluginEngine?: NewTaskPluginEngineSelection;
   lastByVendor: Partial<Record<VendorKey, VendorPrefsSnapshot>>;
   /** 每个 vendor 是否由用户在 New Maker picker 明确选过模型；旧 renderer 缺省不提供。 */
@@ -63,7 +73,7 @@ export function subscribeNewMakerDefaults(listener: (confirmedRequestId?: string
 }
 
 export interface WorkerCreationPrefsSnapshot {
-  workerPermissionMode: OrcaWorkerPermissionMode;
+  workerPermissionMode?: OrcaWorkerPermissionMode | null;
   selection?: WorkerCreationSelection | null;
   /** 当前账号的角色清单与每个角色的记忆；供手机与远程控制的电脑读取。 */
   roles?: OrcaWorkerRoles | null;
@@ -110,12 +120,35 @@ export function syncNewMakerDraftCache(
   const record = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value);
   if (!record(p.lastByVendor) || !record(p.fastModeByModel) || !record(p.effortByModel)) return false;
   const route = normalizeCompanionModelRoute(p.selectedRoute);
+  const appDefaultRoute = normalizeCompanionModelRoute(p.selectedAppDefaultRoute);
+  const rawOverlay = record(p.selectedOverlay) ? (p.selectedOverlay as unknown as Record<string, unknown>) : null;
+  const rawPluginModel = rawOverlay && record(rawOverlay.pluginModel)
+    ? (rawOverlay.pluginModel as Record<string, unknown>)
+    : null;
+  const selectedOverlay: AppDefaultModelOverlay | undefined = rawOverlay ? {
+    modelGroupId: typeof rawOverlay.modelGroupId === 'string' && rawOverlay.modelGroupId.trim()
+      && rawOverlay.modelGroupId.trim().length <= 64
+      ? rawOverlay.modelGroupId.trim() : null,
+    pluginModel: rawPluginModel && typeof rawPluginModel.pluginId === 'string' && rawPluginModel.pluginId.trim()
+      && typeof rawPluginModel.modelId === 'string' && rawPluginModel.modelId.trim()
+      ? { pluginId: rawPluginModel.pluginId.trim(), modelId: rawPluginModel.modelId.trim() } : null,
+  } : undefined;
   setNewMakerDraftCache({
     selectedPluginEngine: p.selectedPluginEngine ?? (route?.harness === 'acp' && route.providerId ? {
-      providerId: route.providerId, modelId: route.model, deviceId: route.agentDeviceId ?? undefined,
+      providerId: route.providerId,
+      modelId: route.model,
+      ...(isPluginEngineEffort(route.effort) ? { effort: route.effort } : {}),
+      ...(route.agentDeviceId ? { deviceId: route.agentDeviceId } : {}),
     } : undefined),
-    selectedRoute: route && route.harness !== 'acp' ? route : undefined,
+    // When the renderer separates effective app default from local built-in fallback, never let
+    // a remote route enter selectedRoute (local session creation & session import read selectedRoute).
+    selectedRoute: route && route.harness !== 'acp' && (!appDefaultRoute || !route.agentDeviceId) ? route : undefined,
+    ...(appDefaultRoute ? { selectedAppDefaultRoute: appDefaultRoute } : {}),
+    ...(selectedOverlay ? { selectedOverlay } : {}),
+    selectedModelGroup: sanitizeModelGroupSelection(p.selectedModelGroup) ?? undefined,
+    permissionMode: isPluginEnginePermissionModeId(p.permissionMode) ? p.permissionMode : undefined,
     ...(record(p.providerModelMemory) ? { providerModelMemory: p.providerModelMemory } : {}),
+    ...(record(p.agentDeviceModelMemory) ? { agentDeviceModelMemory: p.agentDeviceModelMemory } : {}),
     lastByVendor: p.lastByVendor!,
     ...(record(p.modelChosenByVendor) ? { modelChosenByVendor: p.modelChosenByVendor } : {}),
     fastModeByModel: p.fastModeByModel!,
@@ -131,13 +164,18 @@ export function setWorkerCreationPrefsCache(snapshot: WorkerCreationPrefsSnapsho
   workerCreationPrefsCache = {
     ...workerCreationPrefsCache,
     ...snapshot,
-    workerPermissionMode: resolveOrcaWorkerPermissionMode(snapshot.workerPermissionMode),
   };
 }
 
 /** 缓存未就绪时使用产品默认 Full access。 */
 export function getWorkerPermissionModeFromCreationPrefs(): OrcaWorkerPermissionMode {
-  return workerCreationPrefsCache?.workerPermissionMode ?? DEFAULT_ORCA_WORKER_PERMISSION_MODE;
+  return resolveOrcaWorkerPermissionMode(workerCreationPrefsCache?.workerPermissionMode);
+}
+
+export function getWorkerPermissionOverrideMirror(owner: DataOwnerPushStamp): OrcaWorkerPermissionMode | null | undefined {
+  const stamp = workerCreationPrefsCache?.ownerStamp;
+  if (stamp?.dataOwnerId === owner.dataOwnerId && stamp?.ownerGeneration === owner.ownerGeneration)
+    return workerCreationPrefsCache?.workerPermissionMode;
 }
 
 /** Renderer push handler 调; 整体替换 providerModelMemory 镜像。 */
@@ -373,9 +411,80 @@ export function getRemoteNewMakerDefaultsByVendor(): {
   };
 }
 
-/** Read only the active owner’s current selection; never reuse another account’s mirror. */
+/** Read only the active owner’s current built-in selection; never reuse another account’s mirror. */
 export function getSelectedNewMakerRoute(ownerScope: string): ModelRoute | undefined {
   return selectedRouteOwner === ownerScope ? cache?.selectedRoute : undefined;
+}
+
+/**
+ * Read the active owner's effective new-task default route, projecting explicit app-default mirrors
+ * (plugin engine > remote built-in > local built-in) without altering built-in-only callers.
+ */
+export function getSelectedAppDefaultRoute(ownerScope: string): CompanionModelRoute | undefined {
+  if (selectedRouteOwner !== ownerScope || !cache) return undefined;
+  if (cache.selectedAppDefaultRoute) return cache.selectedAppDefaultRoute;
+  const plugin = cache.selectedPluginEngine;
+  if (plugin && typeof plugin.providerId === 'string' && pluginEngineKeyFromProviderId(plugin.providerId)
+    && typeof plugin.modelId === 'string' && plugin.modelId.trim()) {
+    const deviceId = typeof plugin.deviceId === 'string' && plugin.deviceId.trim() ? plugin.deviceId.trim() : undefined;
+    return {
+      harness: 'acp',
+      providerId: plugin.providerId,
+      model: plugin.modelId.trim(),
+      effort: isPluginEngineEffort(plugin.effort) ? plugin.effort : '',
+      fastMode: false,
+      ...(deviceId ? { agentDeviceId: deviceId } : {}),
+    };
+  }
+  return cache.selectedRoute;
+}
+
+/** Read mutually exclusive draft overlays (model group / plugin model) for app-default CAS checks. */
+export function getSelectedAppDefaultOverlay(ownerScope: string): AppDefaultModelOverlay {
+  if (selectedRouteOwner !== ownerScope || !cache) return EMPTY_APP_DEFAULT_MODEL_OVERLAY;
+  if (cache.selectedOverlay) return cache.selectedOverlay;
+  const modelGroupId = cache.selectedModelGroup?.id
+    ?? cache.selectedAppDefaultRoute?.modelGroup
+    ?? cache.selectedRoute?.modelGroup
+    ?? null;
+  return modelGroupId ? { modelGroupId, pluginModel: null } : EMPTY_APP_DEFAULT_MODEL_OVERLAY;
+}
+
+/** Read per-remote-device remembered model tuning (effort/Fast) from the same owner-fenced mirror. */
+export function getNewMakerRemoteModelTuning(
+  ownerScope: string,
+  deviceId: string,
+  agent: 'claude-code' | 'codex' | 'pi',
+  providerId: string,
+  model: string,
+): { effort?: string; fastMode?: boolean | 'ultrafast' } {
+  if (selectedRouteOwner !== ownerScope || !cache) return {};
+  const slot = cache.agentDeviceModelMemory?.[deviceId]?.[`${agent}:${providerId}`];
+  if (!slot) return {};
+  const effort = slot.effortByModel?.[model];
+  const fastMode = slot.fastByModel?.[model];
+  return {
+    ...(typeof effort === 'string' ? { effort } : {}),
+    ...((typeof fastMode === 'boolean' || fastMode === 'ultrafast') ? { fastMode } : {}),
+  };
+}
+
+/** Read only the active owner’s selected plugin engine (New Maker default), if any. */
+export function getSelectedNewMakerPluginEngine(ownerScope: string): NewTaskPluginEngineSelection | undefined {
+  return selectedRouteOwner === ownerScope ? cache?.selectedPluginEngine : undefined;
+}
+
+export function getSelectedNewMakerPermissionMode(ownerScope: string): string | undefined {
+  return selectedRouteOwner === ownerScope ? cache?.permissionMode : undefined;
+}
+
+export function getSelectedNewMakerModelGroup(ownerScope: string): ModelGroupSelection | undefined {
+  return selectedRouteOwner === ownerScope ? cache?.selectedModelGroup : undefined;
+}
+
+/** The new-task engine lives on another computer; the group's Cindy runs on the claiming one. */
+export class GroupCindyRemoteEngineError extends Error {
+  constructor() { super('Group Cindy needs an engine on the executing computer'); this.name = 'GroupCindyRemoteEngineError'; }
 }
 
 export function getGroupAssistantPluginSelection(ownerScope: string) {
@@ -385,8 +494,9 @@ export function getGroupAssistantPluginSelection(ownerScope: string) {
     || typeof selection.modelId !== 'string' || !selection.modelId.trim()) {
     throw new Error('Invalid plugin engine selection');
   }
-  // Group execution belongs to the claiming computer. Never substitute a local engine for a remote choice.
-  if (selection.deviceId !== undefined) throw new Error('Group Cindy needs an engine on the executing computer');
+  // Group execution belongs to the claiming computer and never moves to the engine's computer.
+  // The caller answers with one of this computer's models instead (bot-group-chat.md §9).
+  if (selection.deviceId !== undefined) throw new GroupCindyRemoteEngineError();
   return { providerId: selection.providerId, model: selection.modelId,
     effort: typeof selection.effort === 'string' ? selection.effort : '',
     permissionMode: isPluginEnginePermissionModeId(selection.permissionMode) ? selection.permissionMode : undefined };

@@ -5,6 +5,8 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 
 import { listActiveSessions, listRunningSessions } from './sessions.mjs';
+import { createInputQueue } from './agent/input-queue.mjs';
+import { WORKTREE_PROVISIONING_LOCK_ID } from '../../desktop/src/shared/worktreeProvisioning.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
 import { createHostMessageStore, createHostMessageRecovery } from './message-store.ts';
 import { createHostEventPersistence } from './agent/event-persistence.ts';
@@ -13,7 +15,7 @@ import { createInteractionBroker } from './agent/interactions.mjs';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, mediaRefs, sessionPrRefs, migrationMeta } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, mediaRefs, sessionPrRefs, migrationMeta, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
 
 const row = (id, extra = {}) => ({ id, title: id, agentKind: 'claude-code', model: 'm', workDir: `/w/${id}`, updatedAt: 1, ...extra });
 
@@ -48,10 +50,122 @@ test('restores runtime state using session identities and the negotiated snapsho
   assert.deepEqual(listRunningSessions(null), []);
 });
 
+// P1-1 unit: Node Host listRunningSessions must surface provisioning/failed worktree
+// sessions with mobile-compatible activityPhase plus additive worktreeProvisioning* fields,
+// without duplicating sessions already live in Maker.
+test('listRunningSessions surfaces worktree provisioning and failure entries without duplicating live sessions', () => {
+  const maker = { listActiveSessions: () => [
+    { id: 'live-1', agentKind: 'codex', workDir: '/w', capabilities: {}, isTurnRunning: () => true },
+  ] };
+  const snapshots = () => [
+    { sessionId: 'live-1', status: 'provisioning', stage: 'creating', startedAt: 100 },
+    { sessionId: 'prov-1', status: 'provisioning', stage: 'queued', startedAt: 200 },
+    { sessionId: 'fail-1', status: 'failed', startedAt: 300, error: 'git multibox add failed' },
+  ];
+  const v2 = listRunningSessions(maker, { summary: true, snapshotVersion: 2 }, () => new Map(), snapshots);
+  assert.equal(v2.format, 'active-sessions-v2');
+  assert.deepEqual(v2.sessions.map((s) => s.sessionId), ['live-1', 'prov-1', 'fail-1']);
+  assert.equal(v2.sessions[0].worktreeProvisioningStatus, 'provisioning');
+  assert.deepEqual(v2.sessions[1], {
+    sessionId: 'prov-1',
+    agentKind: 'claude-code',
+    workDir: '',
+    capabilities: undefined,
+    isTurnRunning: false,
+    activityPhase: 'running',
+    activityAttention: false,
+    worktreeProvisioningStatus: 'provisioning',
+    worktreeProvisioningStage: 'queued',
+    worktreeProvisioningStartedAt: 200,
+  });
+  assert.deepEqual(v2.sessions[2], {
+    sessionId: 'fail-1',
+    agentKind: 'claude-code',
+    workDir: '',
+    capabilities: undefined,
+    isTurnRunning: false,
+    activityPhase: 'error',
+    activityAttention: true,
+    worktreeProvisioningStatus: 'failed',
+    worktreeProvisioningStartedAt: 300,
+    worktreeProvisioningError: 'git multibox add failed',
+  });
+});
+
+// P1-1 unit: Node Host createInputQueue holds worktree-provisioning locks across commands,
+// refuses direct send/steer and external unlock attempts, and updates queued workingDir on ready.
+test('Host input queue enforces worktree-provisioning lock, blocks direct send, and rewrites queued workingDir', async () => {
+  const owner = { userId: 'u1', clientEpoch: 1 };
+  let blocked = true;
+  let workingDir = '/repo';
+  const sent = [];
+  const queue = createInputQueue({
+    getOwner: () => owner,
+    getMaker: () => ({
+      getSession: () => null,
+      createSession: async (opts) => {
+        sent.push(opts.workingDir);
+        return {
+          id: opts.id,
+          agentKind: opts.agentKind,
+          workDir: opts.workingDir,
+          isTurnRunning: () => false,
+          send: async () => ({ accepted: true }),
+          setEventListener: () => {},
+          setInteractionListener: () => {},
+        };
+      },
+    }),
+    readSession: async (id) => ({
+      id,
+      agentKind: 'codex',
+      model: 'gpt-5',
+      workingDir,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+      status: 'active',
+    }),
+    isWorktreeProvisioningBlocked: (id) => id === 'prov-task' && blocked,
+    loadQueueSnapshot: async () => [],
+    persistQueueSnapshot: async () => {},
+    getPersistedClientIds: async () => new Set(),
+  });
+
+  // External unlock of worktree-provisioning must be refused.
+  await assert.rejects(
+    queue.setInteractionLock('prov-task', WORKTREE_PROVISIONING_LOCK_ID, false),
+    /Worktree provisioning lock is managed by the host/,
+  );
+
+  // Direct send while blocked must be refused before reaching the executor.
+  await assert.rejects(
+    queue.send('prov-task', 'hi', {}, {}),
+    /Worktree is not ready yet/,
+  );
+
+  // Enqueue holds the item without starting the agent while provisioning is blocked.
+  const proj = await queue.enqueue('prov-task', { clientId: 'c1', text: 'first task prompt' });
+  assert.equal(proj.pendingQueue.length, 1);
+  assert.equal(proj.pendingQueue[0].workingDir, '/repo');
+  assert.deepEqual(sent, []);
+
+  // Host updates workingDir on completion and lifts the provisioning lock cleanly.
+  workingDir = '/repo/.cindy-worktrees/fresh-wt';
+  queue.updateQueuedWorkingDir('prov-task', workingDir);
+  const afterRewrite = queue.projection('prov-task');
+  assert.equal(afterRewrite.pendingQueue[0].workingDir, workingDir);
+  assert.equal(afterRewrite.pendingQueue[0].createOpts.workingDir, workingDir);
+
+  blocked = false;
+  queue.setWorktreeProvisioningLock('prov-task', false);
+  const unlocked = queue.projection('prov-task');
+  assert.ok(!unlocked.queueInteractionLocks.includes(WORKTREE_PROVISIONING_LOCK_ID));
+});
+
 function sessionListDb(t) {
   const sqlite = new Database(':memory:');
   t.after(() => { if (sqlite.open) sqlite.close(); });
-  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles]) {
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
       .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
@@ -138,6 +252,25 @@ test('Host message writes invalidate the shared list cache and retain clear/idem
   await assert.rejects(write('task', { ...message, clientId: 'stale' }, { expectedClearBoundaryMs: null }), /REMOTE_OPTIMISTIC_INPUT_CLEARED/);
   const current = await write('task', { ...message, clientId: 'after-clear' }, { expectedClearBoundaryMs: 100 });
   assert.equal(current.clientId, 'after-clear');
+});
+
+// Unit, real Host write and SQL: a late scheduler message cannot hide the
+// manual turn that already won the authoritative task-list projection.
+test('late scheduler input publishes the current user origin on Host', async (t) => {
+  const { sqlite, db } = sessionListDb(t);
+  sqlite.exec(`CREATE UNIQUE INDEX message_delivery ON messages(session_id,client_id);
+    INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES ('task','desktop','active',0,1)`);
+  const owner = { client: createDbClientForHandle({ db: sqlite, drizzle: db }), userId: 'isolated', clientEpoch: 1 };
+  const events = [];
+  const write = createHostMessageStore({ getOwner: () => owner, publish: event => events.push(event) });
+  await write('task', { clientId: 'human', role: 'user', content: 'manual', createdAt: 3 });
+  await write('task', { clientId: 'answer', role: 'assistant', content: 'reply', createdAt: 4 });
+  await write('task', { clientId: 'old', role: 'user', content: 'scheduled', createdAt: 2,
+    agentMeta: { origin: { kind: 'scheduler', scheduleId: 'check-pr' } } });
+  assert.deepEqual(events.at(-1), {
+    type: 'session_changed', sessionId: 'task', patch: { lastUserTurnFromAutomation: false },
+  });
+  assert.equal((await readHostSessionList(db))[0].lastUserTurnFromAutomation, false);
 });
 
 // A byte/ledger failure can follow a committed message insert. Retrying that

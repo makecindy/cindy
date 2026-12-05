@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import type { Transform } from "node:stream";
 
+import fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createResponsesCustomToolFunctionAdapter, normalizeResponsesToolItemIds } from "../custom-tool-function-adapter.js";
@@ -32,6 +33,62 @@ function execRequest() {
 }
 
 describe("legacy Responses tool item ids", () => {
+  /*
+   * 测试价值（properties from fix history）
+   * - 生产入口与可观察结果：normalizeResponsesToolItemIds（发往 Responses 上游的 input[].id）。
+   * - Bug依据：6ea32d46141（legacy call_ 工具项 id 被 ctc/fc 前缀校验拒绝，#4023）、abc4e0284d0（msg_ 工具项 id，
+   *   #9645）、64e865ba5aa（前缀改写把 64 字符 id 撑到 65，超出上游长度上限）。
+   * - 现有覆盖缺口：下面的表驱动用例各钉一种前缀／长度；没有对任意混合历史同时验证方言前缀、长度上限、
+   *   幂等与「只动工具项 id」。
+   * - 最小失败输入：回退 64e865ba5aa → [{type:"custom_tool_call_output", id:"msg_"+60 字符}] 改写后 65 字符；
+   *   回退 abc4e0284d0 → [{type:"function_call", id:"msg_"}] 保持 msg_ 前缀。
+   * - tier：unit。实测耗时：本文件单独运行约 1s。
+   */
+  const DIALECT: Record<string, { own: string; foreign: string }> = {
+    custom_tool_call: { own: "ctc_", foreign: "fc_" },
+    custom_tool_call_output: { own: "ctco_", foreign: "fco_" },
+    function_call: { own: "fc_", foreign: "ctc_" },
+    function_call_output: { own: "fco_", foreign: "ctco_" },
+  };
+  const itemArb = fc.record({
+    type: fc.constantFrom("custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output",
+      "message", "item_reference", "compaction", "reasoning"),
+    id: fc.option(fc.tuple(
+      fc.constantFrom("fc_", "ctc_", "fco_", "ctco_", "call_", "msg_", "rs_", "", "fcx"),
+      // Near the 64-char wire limit too: a prefix change grows or shrinks the id by one character.
+      fc.oneof(fc.stringMatching(/^[A-Za-z0-9_-]{0,8}$/), fc.stringMatching(/^[A-Za-z0-9_-]{55,70}$/)),
+    ).map(([prefix, suffix]) => prefix + suffix), { nil: undefined }),
+    call_id: fc.constantFrom("call_a", "call_b"),
+  }).map(({ id, ...rest }) => (id === undefined ? rest : { ...rest, id }));
+
+  it("property: tool item ids land in their own dialect within 64 chars, idempotently, touching nothing else", () => {
+    fc.assert(fc.property(fc.array(itemArb, { maxLength: 8 }), (input) => {
+      const original = structuredClone(input);
+      const repaired = normalizeResponsesToolItemIds({ model: "m", input });
+      expect(input).toEqual(original);
+      const output = (repaired?.input ?? input) as Array<Record<string, unknown>>;
+      expect(output).toHaveLength(input.length);
+      output.forEach((item, index) => {
+        const before = input[index] as Record<string, unknown>;
+        const { id: idAfter, ...restAfter } = item;
+        const { id: idBefore, ...restBefore } = before;
+        expect(restAfter).toEqual(restBefore);
+        const dialect = DIALECT[before.type as string];
+        const legacy = typeof idBefore === "string" && dialect
+          && [dialect.foreign, "call_", "msg_"].find((prefix) => idBefore.startsWith(prefix));
+        if (!legacy) {
+          expect(idAfter).toBe(idBefore);
+          return;
+        }
+        const rewritten = dialect.own + (idBefore as string).slice(legacy.length);
+        expect(String(idAfter).startsWith(dialect.own)).toBe(true);
+        expect(String(idAfter).length).toBeLessThanOrEqual(64);
+        if (rewritten.length <= 64) expect(idAfter).toBe(rewritten);
+      });
+      expect(normalizeResponsesToolItemIds({ model: "m", input: output })).toBeNull();
+    }), { seed: 0x5e04, numRuns: 400 });
+  });
+
   // #9645: saved msg_ tool items must replay without changing history or invocation pairing.
   // Unit: the public wire normalizer lacked this prefix; ordinary message/reference IDs stay opaque.
   it("repairs message-prefixed tool history while preserving payloads and call_id pairing", () => {

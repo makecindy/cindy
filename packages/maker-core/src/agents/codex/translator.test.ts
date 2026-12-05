@@ -3,7 +3,7 @@
  *
  * 覆盖 fix(desktop,maker-core): 远端 codex daemon 重启 / auth 状态异常的端到端恢复
  * 这一 commit 里 ❶+❹ 修法的核心 invariant (❶ 后经 issue #677 泛化):
- *   1. willRetry=true + transient (非 auth) → 第 1 次 silent; 同 turn 第 2 次透出
+ *   1. willRetry=true + transient (非 auth) → 同一段重试首次透出
  *      **一条**非终止提示 (#677 起不再限定 networkish pattern), 之后静默
  *   2. willRetry=true + auth 关键字 → push 第一条, 同 thread+turn 后续 dedupe
  *   3. willRetry=true + auth + 不同 turn → key reset, 又能 push
@@ -692,7 +692,7 @@ describe('translateErrorNotification', () => {
     expect(JSON.stringify(warnings)).not.toContain('secret-token');
     expect(warnings[0]).toMatchObject({ message: 'Authorization: [REDACTED]' });
   });
-  it('willRetry=true transient → silent (no event pushed)', async () => {
+  it('willRetry=true transient → one non-terminal progress event', async () => {
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
     translateErrorNotification(
@@ -701,7 +701,8 @@ describe('translateErrorNotification', () => {
       makeCtx(rt),
     );
     const events = await collect(q);
-    expect(events).toHaveLength(0);
+    expect(events).toHaveLength(1);
+    expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true });
   });
 
   it('willRetry=true + 401 → push first event', async () => {
@@ -1135,6 +1136,47 @@ describe('translateErrorNotification', () => {
     expect(classified.reason).toBeUndefined();
   });
 
+  it.each([
+    'stream disconnected before completion: stream closed before response.completed',
+    'The request failed during streaming.',
+  ])('classifies Codex stream-interrupt "%s" as upstream-stream-interrupted while preserving reconnect and HTTP 5xx handling', async message => {
+    const q = createAsyncQueue<AgentEvent>();
+    const error = {
+      message,
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } as never,
+    };
+    expect(classifyCodexError(error)).toMatchObject({
+      reason: 'upstream-stream-interrupted',
+      isCapacityError: false,
+      usageLimit: false,
+    });
+    translateErrorNotification(
+      { threadId: 't-sse', turnId: 'turn-sse', willRetry: false, error },
+      q,
+      makeCtx(newCodexRuntimeState()),
+    );
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({
+      type: 'error',
+      data: expect.objectContaining({
+        message: error.message,
+        reason: 'upstream-stream-interrupted',
+        isTerminal: true,
+        willRetry: false,
+      }),
+    })]);
+    // Reconnecting progress must stay on the live reconnect path, and explicit HTTP 502 stays network-recoverable.
+    expect(classifyCodexError({
+      message: `Reconnecting... 1/5 (${message})`,
+    }).reason).toBeUndefined();
+    const with502 = classifyCodexError({
+      message: error.message,
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } as never,
+    });
+    expect(with502.errorStatus).toBe(502);
+    expect(with502.reason).toBeUndefined();
+  });
+
   // #11032: native gateway status must survive the real notification translator;
   // details may contain credentials/user content and are never forwarded (unit).
   it.each(['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts'] as const)(
@@ -1380,6 +1422,40 @@ describe('translateErrorNotification', () => {
     expect(events[0].data).not.toHaveProperty('usageLimit');
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：translateErrorNotification 在 willRetry=true 且携带 serverOverloaded 时首轮显示进行态，记录结构化日志并回调 onCapacityRetry 通知看门狗收紧超时。
+  // - Bug／规则依据：Codex 重试首轮若未走 Reconnecting... N/M 文案，旧实现仅丢弃并丢失 codexErrorInfo 日志，导致看门狗退回 120s 死等。
+  // - 现有覆盖缺口：相邻用例只验证不走 takeOver 且 UI 静默，未验证结构化日志字段与 onCapacityRetry 通知。
+  // - 最小失败输入：willRetry=true、codexErrorInfo='serverOverloaded'、message='Selected model is at capacity.'。
+  // - tier：unit；纯内存转译调用，毫秒级完成。
+  it('willRetry=true 的容量过载错误首轮显示重试进度并通知 onCapacityRetry 并记录 codexErrorInfo 与 reason', async () => {
+    const rt = newCodexRuntimeState();
+    const q = createAsyncQueue<AgentEvent>();
+    const warn = vi.fn();
+    const onCapacityRetry = vi.fn();
+    const ctx = makeCtx(rt);
+    translateErrorNotification(
+      makeParams({
+        willRetry: true,
+        message: 'Selected model is at capacity. Please try a different model.',
+        codexErrorInfo: 'serverOverloaded',
+      }),
+      q,
+      { ...ctx, log: { ...ctx.log, warn }, onCapacityRetry },
+    );
+    const events = await collect(q);
+    expect(events).toHaveLength(1);
+    expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true });
+    expect(onCapacityRetry).toHaveBeenCalledWith({ turnId: 'turn-a' });
+    expect(warn).toHaveBeenCalledWith(
+      'codex error (will retry)',
+      expect.objectContaining({
+        codexErrorInfo: 'serverOverloaded',
+        reason: 'upstream-overload',
+      }),
+    );
+  });
+
   it('对象形态的 codexErrorInfo 取单键作为 tag，且不误判成过载', async () => {
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
@@ -1476,7 +1552,8 @@ describe('translateErrorNotification', () => {
     const events = await collect(q);
     // 双层重试是反模式：server 说自己会重试时我们绝不插手。
     expect(takeOverCalled).toBe(false);
-    expect(events).toHaveLength(0);
+    expect(events).toHaveLength(1);
+    expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true });
   });
 
   it('非容量类的终止错误不触发接管', async () => {
@@ -1551,18 +1628,20 @@ describe('translateErrorNotification', () => {
     );
 
     const events = await collect(q);
-    expect(events).toHaveLength(0);
+    expect(events).toHaveLength(1);
+    expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true });
+    expect(JSON.stringify(events)).not.toContain('secret-token');
+    expect((events[0].data as { message: string }).message).not.toContain('1/5');
   });
 
-  it('willRetry=true 网络类错误同 turn 第 2 次 → 透出一条非终止提示,之后不再发', async () => {
+  it('willRetry=true 网络类错误同一段重试首次透出非终止提示，之后去重', async () => {
     const rt = newCodexRuntimeState();
     const ctx = makeCtx(rt);
     const q = createAsyncQueue<AgentEvent>();
     const message =
       'unexpected status 502 Bad Gateway: upstream unreachable: AggregateError, url: http://127.0.0.1:56928/responses';
-    // 第 1 次:单次抖动,不透出。
+    // 首次显示重试状态，后续相同通知合并。
     translateErrorNotification(makeParams({ willRetry: true, message }), q, ctx);
-    // 第 2 次:daemon 卡 retry-loop 的信号,透出一条(isTerminal:false,不结束 turn)。
     translateErrorNotification(makeParams({ willRetry: true, message }), q, ctx);
     // 第 3、4 次:同 turn 已透出过,防风暴不再发。
     translateErrorNotification(makeParams({ willRetry: true, message }), q, ctx);
@@ -1603,7 +1682,7 @@ describe('translateErrorNotification', () => {
     expect(events).toHaveLength(2);
   });
 
-  it('willRetry=true 非网络非 auth 错误 → 第 2 次同样透出一条(issue #677 泛化),之后静默', async () => {
+  it('willRetry=true 非网络非 auth 错误 → 首次同样透出一条(issue #677 泛化),之后静默', async () => {
     // #677 之前只透 networkish pattern; 但 "rate limit backing off" / 403 /
     // websocket unreachable 这类持续性重试同样是「daemon 空转」信号, 用户必须
     // 能看到一条非终止提示。终局收口由 TurnRetryTracker 升级负责 (不在这里)。
@@ -1623,7 +1702,7 @@ describe('translateErrorNotification', () => {
     expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true });
   });
 
-  it('willRetry=true 远端后端不可达文案 (403 / websocket unreachable) → 第 2 次透出提示', async () => {
+  it('willRetry=true 远端后端不可达文案 (403 / websocket unreachable) → 首次透出提示', async () => {
     // issue #677 的原始断链面: 这两类文案不匹配旧的 networkish pattern,
     // 远端 daemon retry-loop 时 UI 一条事件都收不到。
     const rt = newCodexRuntimeState();
@@ -2257,6 +2336,114 @@ describe('translateItemNotification collabAgentToolCall', () => {
       expect(events[0].data).toMatchObject({ toolUseId: `${tool}-1`, toolName: `collab:${tool}` });
     },
   );
+
+  it('resolves active subagent names for empty-receiver V2 collab:wait and substitutes names in agentsStates', async () => {
+    const rt = newCodexRuntimeState();
+    const q = createAsyncQueue<AgentEvent>();
+    const ctx = makeCtx(rt);
+
+    // Spawn two V2 subagents via subAgentActivity(started)
+    translateItemNotification('started', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'subAgentActivity',
+        id: 'spawn-1',
+        kind: 'started',
+        agentThreadId: '019d8f44-1111-7222-8333-444444444444',
+        agentPath: '/root/scout',
+      },
+    }, q, ctx);
+    translateItemNotification('started', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'subAgentActivity',
+        id: 'spawn-2',
+        kind: 'started',
+        agentThreadId: '019d8f44-2222-7222-8333-444444444444',
+        agentPath: '/root/reviewer',
+      },
+    }, q, ctx);
+
+    // V2 wait_agent arrives with empty receiverThreadIds and empty agentsStates
+    translateItemNotification('started', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'collabAgentToolCall',
+        id: 'wait-1',
+        tool: 'wait',
+        status: 'inProgress',
+        senderThreadId: 'root-1',
+        receiverThreadIds: [],
+        agentsStates: {},
+      },
+    }, q, ctx);
+    translateItemNotification('completed', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'collabAgentToolCall',
+        id: 'wait-1',
+        tool: 'wait',
+        status: 'completed',
+        senderThreadId: 'root-1',
+        receiverThreadIds: [],
+        agentsStates: {},
+      },
+    }, q, ctx);
+
+    // sendInput targeting a known thread resolves name and substitutes it in agentsStates
+    translateItemNotification('completed', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'collabAgentToolCall',
+        id: 'send-1',
+        tool: 'sendInput',
+        status: 'completed',
+        senderThreadId: 'root-1',
+        receiverThreadIds: ['019d8f44-1111-7222-8333-444444444444'],
+        prompt: 'Check edge cases',
+        agentsStates: {
+          '019d8f44-1111-7222-8333-444444444444': { status: 'done' },
+        },
+      },
+    }, q, ctx);
+
+    const events = await collect(q);
+    const waitToolUse = events.find(
+      (event) => event.type === 'tool_use' && (event.data as { toolUseId?: string }).toolUseId === 'wait-1',
+    );
+    expect(waitToolUse?.data).toMatchObject({
+      toolName: 'collab:wait',
+      input: {
+        targets: ['scout', 'reviewer'],
+        targetCount: 2,
+      },
+    });
+    const waitResultFull = events.find(
+      (event) => event.type === 'tool_result_full' && (event.data as { toolUseId?: string }).toolUseId === 'wait-1',
+    );
+    expect(waitResultFull?.data).toMatchObject({ fullText: '', isError: false });
+
+    const sendToolUse = events.find(
+      (event) => event.type === 'tool_use' && (event.data as { toolUseId?: string }).toolUseId === 'send-1',
+    );
+    expect(sendToolUse?.data).toMatchObject({
+      toolName: 'collab:sendInput',
+      input: {
+        targets: ['scout'],
+        targetCount: 1,
+        prompt: 'Check edge cases',
+      },
+    });
+    const sendResultFull = events.find(
+      (event) => event.type === 'tool_result_full' && (event.data as { toolUseId?: string }).toolUseId === 'send-1',
+    );
+    expect(sendResultFull?.data).toMatchObject({ fullText: 'scout: done', isError: false });
+  });
 });
 
 describe('translateItemNotification subAgentActivity', () => {

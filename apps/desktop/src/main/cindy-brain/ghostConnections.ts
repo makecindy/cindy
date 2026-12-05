@@ -59,6 +59,8 @@ export interface GhostConnectionView {
   isDefault: boolean;
   /** token 尾 4 位指纹(帮用户回忆填的是哪个;值太短不产时 null)。 */
   tail: string | null;
+  /** 宿主提供的只读来源(如本机 glab 登录);用户自添连接省略。 */
+  source?: 'glab-cli';
 }
 
 export type GhostConnectionUpsertResult =
@@ -165,6 +167,15 @@ export class GhostConnectionManager {
       isDefault: row.id === manifest.defaultConnectionId,
       tail: this.deps.vault.readTail(ghostId, tokenKey(declKey, row.id)),
     }));
+  }
+
+  /**
+   * 只读连接**元数据**条数(设置页就绪判定等只关心"配了几条"的调用方)。
+   * 与 list 的区别:不查 token 尾码——旧记录缺尾码时 list 会解密主凭证并回写
+   * 指纹,在 profileHold 期间等于密钥读取 + 保管库写入。这里只解析清单本身。
+   */
+  count(ghostId: string, declKey: string): number {
+    return parseManifest(this.deps.vault.read(ghostId, connectionsKey(declKey))).connections.length;
   }
 
   /**

@@ -9,7 +9,15 @@
  * Shares: a share card only names a reply. Its author, text and files always come from
  * the server's copy of that reply, which the server checks against this reader's access.
  */
-import { BOT_GROUP_THREAD_PREVIEW_REPLIES, BOT_GROUP_THREAD_PREVIEW_RESPONDERS, readBotGroupThreadShareCard } from '../../shared/botGroupChat.js';
+import {
+  BOT_GROUP_THREAD_PREVIEW_REPLIES,
+  BOT_GROUP_THREAD_PREVIEW_RESPONDERS,
+  readBotGroupLiveTaskCard,
+  readBotGroupProcessCard,
+  readBotGroupQuoteCard,
+  readBotGroupTaskCard,
+  readBotGroupThreadShareCard,
+} from '../../shared/botGroupChat.js';
 
 export interface ThreadMessage {
   id: string; seq: string; authorId: string; deleted: boolean; threadRootId: string | null;
@@ -31,6 +39,8 @@ const FALLBACK_PAGE = 6;
 /** A thread whose newest replies are mostly deleted reads back at most this far. */
 const FALLBACK_PAGES = 4;
 const SNAPSHOT_WINDOW = 100;
+const SUMMARY_PAGE_LIMIT = 100;
+const SUMMARY_PAGE_CACHE_LIMIT = 120;
 
 async function eachLimited<T>(items: readonly T[], run: (item: T) => Promise<void>) {
   let next = 0;
@@ -47,11 +57,18 @@ async function eachLimited<T>(items: readonly T[], run: (item: T) => Promise<voi
 export function createThreadProjection<M extends ThreadMessage>(io: {
   /** Newest-first page of one thread, optionally before a sequence. */
   threadPage(roomId: string, rootId: string, limit: number, before?: string): Promise<M[]>;
+  /**
+   * Non-blocking newest-first page read for the 话题 index. Defaults to `threadPage`,
+   * allowing callers to bypass serialized disk history queues so summary hydration can
+   * run concurrently without blocking main-chat room mutations.
+   */
+  summaryThreadPage?(roomId: string, rootId: string, limit: number): Promise<M[]>;
   /** One message as this reader may see it; `null` when the server says it is not visible. */
   message(roomId: string, messageId: string): Promise<M | null>;
   filled(roomId: string): void;
 }) {
   const previews = new Map<string, { replyCount: number; replies: M[] }>();
+  const summaryPages = new Map<string, { replyCount: number; replies: M[] }>();
   const sources = new Map<string, M | null>();
   const retryAt = new Map<string, number>();
   const inFlight = new Set<string>();
@@ -99,29 +116,49 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
     retryTimers.clear(); pendingRetries.clear(); failures.clear();
   }
 
-  // A read that was in flight across reset()/invalidate() may carry the old copy. Edits only
-  // raise their own room, so a busy group never discards another group's reads; the sum of
-  // both counters only grows, which keeps a room's version ordered.
+  // A read that was in flight across reset() may carry stale data for any item. A per-message
+  // invalidate() raises the room version and records that message id so only in-flight reads
+  // touching that message are discarded — unrelated threads in an active group keep committing.
   let epoch = 0;
+  const INVALIDATED_IDS_PER_ROOM = 500;
   const roomGenerations = new Map<string, number>();
+  const roomEpochs = new Map<string, number>();
+  const invalidatedIds = new Map<string, Map<string, number>>();
   const generation = (roomId: string) => epoch + (roomGenerations.get(roomId) ?? 0);
   const key = (roomId: string, id: string) => `${roomId}:${id}`;
   const waiting = (cacheKey: string) => inFlight.has(cacheKey) || (retryAt.get(cacheKey) ?? 0) > Date.now();
+  const isStale = (roomId: string, startedEpoch: number, startedRoomEpoch: number, startedGen: number, touchedIds: readonly string[]) => {
+    if (epoch !== startedEpoch || (roomEpochs.get(roomId) ?? 0) !== startedRoomEpoch) return true;
+    if (generation(roomId) === startedGen) return false;
+    const roomInvalidations = invalidatedIds.get(roomId);
+    if (!roomInvalidations) return false;
+    return touchedIds.some(id => (roomInvalidations.get(id) ?? 0) > startedGen);
+  };
 
-  function fill<T>(roomId: string, items: Array<{ cacheKey: string; item: T }>, read: (item: T) => Promise<(() => void) | null>) {
+  function fill<T>(
+    roomId: string,
+    items: Array<{ cacheKey: string; item: T }>,
+    read: (item: T) => Promise<{ commit: () => void; touchedIds: readonly string[] } | null>,
+  ) {
     if (!items.length) return;
     for (const { cacheKey } of items) inFlight.add(cacheKey);
+    const startedEpoch = epoch;
+    const startedRoomEpoch = roomEpochs.get(roomId) ?? 0;
     const started = generation(roomId);
     const task = (async () => {
       let wrote = false;
       await eachLimited(items, async ({ cacheKey, item }) => {
-        // A read that outlived a reset or invalidation, whether it succeeded or failed, is
-        // dropped, and the reader is asked to read again: the refresh in between skipped it.
+        // A read that outlived a reset or a targeted invalidation of its own message(s) is
+        // dropped, and the reader is asked to read again. Unrelated edits in the same room
+        // (such as bots streaming status cards in main chat) do not discard unaffected threads.
         try {
-          const store = await read(item);
+          const outcome = await read(item);
           settledRetry(roomId, cacheKey);
-          if (store) { if (generation(roomId) === started) store(); wrote = true; }
-        } catch { if (generation(roomId) === started) scheduleRetry(roomId, cacheKey); else wrote = true; }
+          if (outcome) {
+            if (!isStale(roomId, startedEpoch, startedRoomEpoch, started, outcome.touchedIds)) outcome.commit();
+            wrote = true;
+          }
+        } catch { if (generation(roomId) === started && (roomEpochs.get(roomId) ?? 0) === startedRoomEpoch) scheduleRetry(roomId, cacheKey); else wrote = true; }
         finally { inFlight.delete(cacheKey); }
       });
       if (wrote) io.filled(roomId);
@@ -163,14 +200,19 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       fill(roomId, missing, async root => {
         const wanted = Math.min(root.replyCount ?? 0, BOT_GROUP_THREAD_PREVIEW_REPLIES);
         const replies: M[] = [];
+        const touchedIds: string[] = [root.id];
         let before: string | undefined;
         for (let pages = 0; pages < FALLBACK_PAGES && replies.length < wanted; pages += 1) {
           const batch = await io.threadPage(roomId, root.id, FALLBACK_PAGE, before);
+          for (const message of batch) touchedIds.push(message.id);
           replies.push(...batch.filter(message => !message.deleted));
           if (batch.length < FALLBACK_PAGE) break;
           before = batch.reduce((min, message) => BigInt(message.seq) < BigInt(min) ? message.seq : min, batch[0]!.seq);
         }
-        return () => previews.set(key(roomId, root.id), { replyCount: root.replyCount ?? 0, replies });
+        return {
+          touchedIds,
+          commit: () => previews.set(key(roomId, root.id), { replyCount: root.replyCount ?? 0, replies }),
+        };
       });
       // Keep the existing read budget: choose distinct authors from all rows already
       // fetched, without reading older pages just to fill the avatar slots.
@@ -205,24 +247,112 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       }
       fill(roomId, [...missing.values()], async messageId => {
         const value = await io.message(roomId, messageId);
-        return () => sources.set(key(roomId, messageId), value);
+        return {
+          touchedIds: [messageId],
+          commit: () => sources.set(key(roomId, messageId), value),
+        };
       });
       return result;
     },
+    /**
+     * Replies for historical or partially windowed Threads in the in-group 话题 index.
+     * Missing threads hydrate in the background (up to 100 replies each) and notify via `filled(roomId)`.
+     */
+    summaryReplies(
+      roomId: string,
+      entries: ReadonlyArray<{ rootId: string; expectedReplyCount?: number; knownReplies: readonly M[] }>,
+      completeSnapshot: boolean,
+    ): Map<string, M[]> {
+      const summaryKey = (id: string) => `${roomId}:summary:${id}`;
+      const result = new Map<string, M[]>();
+      const missing: Array<{ cacheKey: string; item: { rootId: string; target: number } }> = [];
+      for (const { rootId, expectedReplyCount, knownReplies } of entries) {
+        const target = expectedReplyCount ?? 0;
+        if (completeSnapshot || (target > 0 && knownReplies.length >= Math.min(target, SUMMARY_PAGE_LIMIT))) {
+          result.set(rootId, [...knownReplies]);
+          continue;
+        }
+        const cacheKey = summaryKey(rootId);
+        const cached = summaryPages.get(cacheKey);
+        if (cached && (target === 0 || cached.replyCount >= Math.min(target, SUMMARY_PAGE_LIMIT))) {
+          summaryPages.delete(cacheKey);
+          summaryPages.set(cacheKey, cached);
+          result.set(rootId, cached.replies);
+        } else if (!waiting(cacheKey)) {
+          missing.push({ cacheKey, item: { rootId, target } });
+        }
+      }
+      const readSummaryPage = io.summaryThreadPage ?? ((r: string, id: string, limit: number) => io.threadPage(r, id, limit));
+      fill(roomId, missing, async ({ rootId, target }) => {
+        const batch = await readSummaryPage(roomId, rootId, SUMMARY_PAGE_LIMIT);
+        const visible = batch.filter(message => !message.deleted);
+        const touchedIds = [rootId, ...batch.map(message => message.id)];
+        return {
+          touchedIds,
+          commit: () => {
+            const cacheKey = summaryKey(rootId);
+            summaryPages.delete(cacheKey);
+            summaryPages.set(cacheKey, { replyCount: Math.max(target, visible.length), replies: visible });
+            while (summaryPages.size > SUMMARY_PAGE_CACHE_LIMIT) {
+              const oldest = summaryPages.keys().next().value;
+              if (oldest === undefined) break;
+              summaryPages.delete(oldest);
+            }
+          },
+        };
+      });
+      return result;
+    },
+    /** True while any background source/reply hydration for this room is still in flight. */
+    hasPending(roomId: string): boolean {
+      for (const cacheKey of inFlight) if (cacheKey.startsWith(`${roomId}:`)) return true;
+      return false;
+    },
     /** An edited or deleted message may be a cached reply or share source. */
     invalidate(roomId: string, messageId: string) {
-      roomGenerations.set(roomId, (roomGenerations.get(roomId) ?? 0) + 1);
+      const nextGen = (roomGenerations.get(roomId) ?? 0) + 1;
+      roomGenerations.set(roomId, nextGen);
+      let roomInvalidations = invalidatedIds.get(roomId);
+      if (!roomInvalidations) {
+        roomInvalidations = new Map<string, number>();
+        invalidatedIds.set(roomId, roomInvalidations);
+      }
+      roomInvalidations.delete(messageId);
+      roomInvalidations.set(messageId, epoch + nextGen);
+      while (roomInvalidations.size > INVALIDATED_IDS_PER_ROOM) {
+        const oldest = roomInvalidations.keys().next().value;
+        if (oldest === undefined) break;
+        roomInvalidations.delete(oldest);
+      }
       sources.delete(key(roomId, messageId));
+      summaryPages.delete(`${roomId}:summary:${messageId}`);
       // Failed preview pages have no cached replies to identify their root. Invalidate
       // their backoff with this room generation too; other rooms keep their deadlines.
       for (const cacheKey of failures.keys()) if (cacheKey.startsWith(`${roomId}:`)) settledRetry(roomId, cacheKey);
       for (const [cacheKey, entry] of previews)
         if (cacheKey.startsWith(`${roomId}:`) && entry.replies.some(reply => reply.id === messageId)) previews.delete(cacheKey);
+      for (const [cacheKey, entry] of summaryPages)
+        if (cacheKey.startsWith(`${roomId}:summary:`) && entry.replies.some(reply => reply.id === messageId)) summaryPages.delete(cacheKey);
+    },
+    /** Drop all cached sources/previews/summary pages for one room (e.g. history generation reset or access change). */
+    forgetRoom(roomId: string) {
+      const prefix = `${roomId}:`;
+      roomEpochs.set(roomId, (roomEpochs.get(roomId) ?? 0) + 1);
+      roomGenerations.set(roomId, (roomGenerations.get(roomId) ?? 0) + 1);
+      invalidatedIds.delete(roomId);
+      const armed = retryTimers.get(roomId);
+      if (armed) { clearTimeout(armed.timer); retryTimers.delete(roomId); }
+      pendingRetries.delete(roomId);
+      for (const cacheKey of previews.keys()) if (cacheKey.startsWith(prefix)) previews.delete(cacheKey);
+      for (const cacheKey of summaryPages.keys()) if (cacheKey.startsWith(prefix)) summaryPages.delete(cacheKey);
+      for (const cacheKey of sources.keys()) if (cacheKey.startsWith(prefix)) sources.delete(cacheKey);
+      for (const cacheKey of retryAt.keys()) if (cacheKey.startsWith(prefix)) retryAt.delete(cacheKey);
+      for (const cacheKey of failures.keys()) if (cacheKey.startsWith(prefix)) failures.delete(cacheKey);
     },
     /** Pushes may have been missed while disconnected. */
-    reset() { epoch += 1; previews.clear(); sources.clear(); retryAt.clear(); cancelRetries(); },
+    reset() { epoch += 1; previews.clear(); summaryPages.clear(); sources.clear(); invalidatedIds.clear(); roomEpochs.clear(); retryAt.clear(); cancelRetries(); },
     /** The adapter is gone (account switch or quit): no wake-up may outlive it. */
-    dispose() { epoch += 1; cancelRetries(); },
+    dispose() { epoch += 1; invalidatedIds.clear(); roomEpochs.clear(); cancelRetries(); },
     /** Raised by every reset and by invalidations in this room; views checked at an older one may be stale. */
     version(roomId: string) { return generation(roomId); },
     /** Tests: wait for background fills started so far. */
@@ -238,10 +368,19 @@ export function isShareableThreadReply(message: ThreadMessage): boolean {
 
 const THREAD_PREVIEW_TEXT_MAX = 280;
 
-/** Reply text for a one-line preview; files are listed separately. */
+/** Reply text for a one-line preview; quote/process/task/share cards and media are excluded and Markdown links become plain labels. */
 export function threadPreviewText(message: ThreadMessage): string {
-  const text = message.content.flatMap(block => block.type === 'media' ? [] : [block.text ?? block.fallback ?? '']).join(' ')
-    .replace(/\s+/g, ' ').trim();
+  if (readBotGroupThreadShareCard(message)) return '';
+  const text = message.content
+    .flatMap(block => {
+      if (block.type === 'media') return [];
+      if (readBotGroupQuoteCard(block) || readBotGroupProcessCard(block) || readBotGroupTaskCard(block) || readBotGroupLiveTaskCard(block)) return [];
+      return [block.text ?? block.fallback ?? ''];
+    })
+    .join(' ')
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|mailto:)[^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (text.length <= THREAD_PREVIEW_TEXT_MAX) return text;
   // Never split a surrogate pair (emoji and other astral characters are two UTF-16 units).
   const high = text.charCodeAt(THREAD_PREVIEW_TEXT_MAX - 1);

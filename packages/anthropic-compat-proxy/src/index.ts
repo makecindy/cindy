@@ -14,6 +14,7 @@
  */
 
 export { createAnthropicCompatProxy } from './server.js';
+export { createMissingReasoningItemRecoveryRule } from './missing-reasoning-recovery.js';
 export { recoverInlineAttachments, recoverOversizedMessage } from './oversized-attachments.js';
 export type { OversizedBody, RecoveredAttachment, AttachmentKeeper } from './oversized-attachments.js';
 export type { OversizedRequestRecovery } from './types.js';
@@ -22,6 +23,7 @@ export {
   countInlineRequestImages,
   hasRequestMediaMarkers,
   mergeRequestSizeBudgets,
+  readInlineImageBase64Hint,
   requestSizeBudgetAfterRejection,
   requestSizeModelFamily,
   hashImageBytes,
@@ -33,6 +35,7 @@ export {
 } from './request-size-control.js';
 export type {
   ImageRouteInfo,
+  InlineImagePrepareInput,
   InlineImagePreprocessor,
   PreparedImage,
   RequestSizePolicy,
@@ -43,11 +46,13 @@ export type {
 export { classifyRequestSizeError } from './request-size-errors.js';
 export type { RequestSizeError, RequestSizeErrorKind } from './request-size-errors.js';
 export {
+  CINDY_CLI_PROXY_BRIDGE_ENV_KEY,
   createEnvOutboundProxyResolver,
   hasProxyEnvConfig,
   isLoopbackHostname,
   parseOutboundProxyUrl,
   redactProxyUrlForLog,
+  stripInheritedCliProxyBridgeEnv,
   stripIpv6Brackets,
   TunnelingHttpsAgent,
 } from './outbound-proxy.js';

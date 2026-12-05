@@ -31,6 +31,7 @@ import {
   buildRouteDecision,
   getProviderRouteCredentialRevision,
   getSessionRoutingDescriptor,
+  needsClaudeMidConversationSystemFallback,
   resolveSessionRoute,
   resolveCodexLocalAuthPolicy,
   captureCodexLocalAuthPolicy,
@@ -251,6 +252,17 @@ describe('Pi per-model protocol routing', () => {
     },
   });
 
+  // Unit #15359: even a previously selected hosted-search ID must fail before reaching Responses.
+  it('blocks a stored OpenAI search selection at dispatch while retaining ordinary Responses routes', () => {
+    const runtime = { baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses' as const,
+      models: ['gpt-5-search-api', 'gpt-6.2-sol'].map(id => ({ id, name: id })) };
+    const account = buildUserProvider({ id: 'test-search', name: 'OpenAI', runtimes: { codex: runtime, pi: runtime } });
+    for (const agent of ['codex', 'pi'] as const) {
+      expect(() => providerRoutingForModel(account, agent, 'gpt-5-search-api')).toThrow('MODEL_INTERFACE_UNAVAILABLE');
+      expect(providerRoutingForModel(account, agent, 'gpt-6.2-sol')?.upstream).toBe(runtime.baseUrl);
+    }
+  });
+
   it('uses the model override before the provider default', () => {
     expect(providerRoutingForModel(provider, 'pi', 'messages')).toMatchObject({
       upstream: 'https://pi.example.com/anthropic',
@@ -342,6 +354,50 @@ describe('implicit local bridge resume routing', () => {
     await expect(
       resolveImplicitLocalBridgeRoute('claude-retired-live', 'codex'),
     ).resolves.toBeNull();
+  });
+});
+
+// Unit, #14219: exercise the spawn policy against active routing metadata.
+// Connection tests used only a ping and did not distinguish a renamed native
+// Messages connection from a connection with the same model on another transport.
+describe('Claude mid-conversation system fallback routing', () => {
+  const model = 'deepseek/deepseek-v4.1-flash';
+
+  it.each([
+    ['https://api.commandcode.ai/provider/v1', 'anthropic-messages', undefined, true],
+    ['https://api.commandcode.ai/provider', 'anthropic-messages', '/v1/other', false],
+    ['https://api.commandcode.ai/provider', 'openai-chat', undefined, false],
+    ['https://api.commandcode.ai.example.test/provider', 'anthropic-messages', undefined, false],
+  ] as const)('matches only the native Messages route at %s (%s, %s)', async (baseUrl, wireProtocol, requestPath, expected) => {
+    const provider = buildUserProvider({
+      id: 'renamed-connection', name: 'Renamed connection', auth: { method: 'apiKey' },
+      runtimes: { 'claude-code': { baseUrl, wireProtocol, requestPath, models: [{ id: model, name: model }] } },
+    });
+    setCustomProviders([provider]);
+    try {
+      expect(await needsClaudeMidConversationSystemFallback({ providerId: provider.id, wireModel: model })).toBe(expected);
+    } finally {
+      setCustomProviders([]);
+    }
+  });
+
+  it('uses the connected implicit Messages route, but not an ambiguous source', async () => {
+    const providers = [
+      ['command-fixture', 'https://api.commandcode.ai/provider'],
+      ['other-fixture', 'https://other.example.test'],
+    ].map(([id, baseUrl]) => buildUserProvider({
+      id, name: id, auth: { method: 'apiKey' },
+      runtimes: { 'claude-code': { baseUrl, models: [{ id: model, name: model }] } },
+    }));
+    setCustomProviders(providers);
+    try {
+      setProviderViewsReader(async () => buildRegistry(getActiveCatalog(), { 'command-fixture': true }, {}));
+      expect(await needsClaudeMidConversationSystemFallback({ wireModel: model })).toBe(true);
+      setProviderViewsReader(async () => buildRegistry(getActiveCatalog(), { 'command-fixture': true, 'other-fixture': true }, {}));
+      expect(await needsClaudeMidConversationSystemFallback({ wireModel: model })).toBe(false);
+    } finally {
+      setCustomProviders([]);
+    }
   });
 });
 

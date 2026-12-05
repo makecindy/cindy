@@ -1,7 +1,7 @@
 import type { ITheme } from '@xterm/xterm';
 
 /**
- * 右侧栏终端画布的固定深色（DESIGN.md §2「Terminal canvas」）。
+ * 右侧栏终端画布的固定深色（docs/design-rules/exceptions/color.md「Terminal canvas」）。
  *
  * 终端面板是一块固定深色画布，Light / Dark 同值、不跟随主题：这里没有定义 ANSI
  * 16 色，xterm 沿用它按深底调校的默认色板，换成浅底会让黄、青等输出看不清。面板

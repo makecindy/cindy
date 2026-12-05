@@ -59,6 +59,19 @@ it.each(['desktop', 'plugin'] as const)('opens the same normal Session for %s wi
     effort: '', permissionMode: 'ask', source, workingDir: '/dialogue/session' });
   expect(h.run).toHaveBeenCalledOnce();
 });
+// User decision (2026-11-27): opening a pure page does not need execution settings.
+// Unit regression: exercise the real Session writer with a model service that rejects all requests.
+it('persists a page Session without an Agent, model or directory', async () => {
+  const admit = vi.fn(async () => { throw new Error('No models'); });
+  setSessionOpeningModelAdmission(admit);
+  await openSession({ id: 'page', source: 'plugin-page', body: { title: 'Page' } });
+  expect(h.values).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    id: 'page', title: 'Page', source: 'plugin-page', model: '', agentKind: '', workingDir: null,
+    projectDir: null, listMessageCount: 0,
+  }));
+  expect(admit).not.toHaveBeenCalled();
+  expect(h.bootstrap).not.toHaveBeenCalled();
+});
 it('rejects an unavailable route before directory preparation and persistence', async () => {
   await expect(openSession({ body: { ...body, providerId: 'disconnected' } })).rejects.toThrow('供应商');
   expect(h.bootstrap).not.toHaveBeenCalled(); expect(h.values).not.toHaveBeenCalled();

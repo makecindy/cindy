@@ -5,6 +5,12 @@ import type {
   DbSlimmingStartupPhase,
   DbSlimmingStartupProgress,
 } from '../../../shared/localDbMaintenance';
+import {
+  DB_MIGRATION_IMMEDIATE_REVEAL_BYTES,
+  DB_MIGRATION_SMALL_DB_REVEAL_DELAY_MS,
+  type DbMigrationStartupPhase,
+  type DbMigrationStartupProgress,
+} from '../../../shared/localDbMigration';
 import type {
   WorkspaceMigrationStartupPhase,
   WorkspaceMigrationStartupProgress,
@@ -12,6 +18,7 @@ import type {
 import { formatBytes } from '@/components/chat/formatBytes';
 
 import { cn } from '@/lib/utils';
+import { readInitialDesktopOrgSplash } from '@/lib/orgSplash';
 import {
   readSplashPhaseFixture,
   splashPhaseForFixture,
@@ -143,17 +150,31 @@ function workspaceMigrationPhaseTranslationKey(phase: WorkspaceMigrationStartupP
   }
 }
 
+function dbMigrationPhaseTranslationKey(phase: DbMigrationStartupPhase): string {
+  switch (phase) {
+    case 'backing-up':
+      return 'splash.databaseMigration.phase.backingUp';
+    case 'migrating':
+      return 'splash.databaseMigration.phase.migrating';
+    case 'finalizing':
+      return 'splash.databaseMigration.phase.finalizing';
+  }
+}
+
 export function SplashScreen() {
   const { t, i18n } = useTranslation();
   const splash = useSplash();
   const { step, totalSteps } = useEnvCheck();
-  const { coverHeld } = useAppShellCover();
+  const { coverHeld, localDbGateStatus } = useAppShellCover();
   const reducedMotion = useReducedMotion();
   const handoff = useLoginHandoff();
   const [shellCoverFading, setShellCoverFading] = useState(false);
   const [dbCleanupProgress, setDbCleanupProgress] = useState<DbSlimmingStartupProgress | null>(
     null,
   );
+  const [dbMigrationProgress, setDbMigrationProgress] =
+    useState<DbMigrationStartupProgress | null>(null);
+  const [dbMigrationRevealedFor, setDbMigrationRevealedFor] = useState<number | null>(null);
   const [workspaceMigrationProgress, setWorkspaceMigrationProgress] =
     useState<WorkspaceMigrationStartupProgress | null>(null);
   const [dbCleanupNow, setDbCleanupNow] = useState(() => Date.now());
@@ -199,6 +220,57 @@ export function SplashScreen() {
       unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    const dbMigration = window.electronAPI?.localDb?.migration;
+    if (!dbMigration?.onStartupProgress || !dbMigration.getStartupProgress) return;
+    let disposed = false;
+    let receivedPush = false;
+    const unsubscribe = dbMigration.onStartupProgress((progress) => {
+      if (disposed) return;
+      receivedPush = true;
+      setDbMigrationProgress(progress);
+    });
+    void dbMigration.getStartupProgress().then(
+      (progress) => {
+        if (disposed || receivedPush) return;
+        setDbMigrationProgress(progress);
+      },
+      () => {
+        // Startup presentation is best-effort; ensureReady remains the source of truth.
+      },
+    );
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
+  }, []);
+
+  const dbMigrationStartedAt = dbMigrationProgress?.startedAt ?? null;
+  const dbMigrationTotalBytes = dbMigrationProgress?.totalBytes ?? 0;
+
+  // Small databases defer showing the migration panel on the renderer event loop so fast
+  // upgrades do not flicker, while slow synchronous SQLite migrations on Main still reveal
+  // after the delay even if the Main thread is busy running migration SQL.
+  useEffect(() => {
+    if (dbMigrationStartedAt === null) {
+      setDbMigrationRevealedFor(null);
+      return;
+    }
+    if (dbMigrationTotalBytes >= DB_MIGRATION_IMMEDIATE_REVEAL_BYTES) {
+      return;
+    }
+    const elapsedMs = Math.max(0, Date.now() - dbMigrationStartedAt);
+    const remainingDelayMs = Math.max(0, DB_MIGRATION_SMALL_DB_REVEAL_DELAY_MS - elapsedMs);
+    if (remainingDelayMs === 0) {
+      setDbMigrationRevealedFor(dbMigrationStartedAt);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDbMigrationRevealedFor(dbMigrationStartedAt);
+    }, remainingDelayMs);
+    return () => window.clearTimeout(timer);
+  }, [dbMigrationStartedAt, dbMigrationTotalBytes]);
 
   useEffect(() => {
     if (!dbCleanupProgress) return;
@@ -274,7 +346,19 @@ export function SplashScreen() {
     prevCoverHeldRef.current &&
     !coverHeld &&
     (realPhase === 'splash_done' || realPhase === 'splash_skipped');
-  const startupMaintenanceActive = Boolean(workspaceMigrationProgress || dbCleanupProgress);
+  const dbMigrationVisible =
+    dbMigrationProgress !== null &&
+    (dbMigrationProgress.totalBytes >= DB_MIGRATION_IMMEDIATE_REVEAL_BYTES ||
+      dbMigrationRevealedFor === dbMigrationProgress.startedAt);
+  // LocalDbGate only reports ready/fatal after ensureReady (including runMigrations) settles.
+  // Clear migration progress defensively once settled so a dropped IPC push can never trap Splash.
+  const activeDbMigrationProgress =
+    !dbMigrationVisible || localDbGateStatus === 'ready' || localDbGateStatus === 'fatal'
+      ? null
+      : dbMigrationProgress;
+  const startupMaintenanceActive = Boolean(
+    workspaceMigrationProgress || dbCleanupProgress || activeDbMigrationProgress,
+  );
   const splashCanUnmount =
     !fixture &&
     (realPhase === 'splash_done' || realPhase === 'splash_skipped') &&
@@ -333,7 +417,9 @@ export function SplashScreen() {
       : t('splash.workspaceMigration.title')
     : dbCleanupProgress
       ? t('splash.databaseCleanup.title')
-      : splashTitleFor(displayPhase, t, step, totalSteps);
+      : activeDbMigrationProgress
+        ? t('splash.databaseMigration.title')
+        : splashTitleFor(displayPhase, t, step, totalSteps);
   // 进度条仅更新下载态面板形态(updating/downloading);fixture 模式按显示 phase。
   const isDownloading =
     !startupMaintenanceActive &&
@@ -385,8 +471,20 @@ export function SplashScreen() {
           : null;
   const isEnvFailed = displayPhase === 'splash_failed';
   const showSpinner = !startupMaintenanceActive && dialogKind === null && !isEnvFailed;
+  const orgSplash = handoff.startSignals?.splashExitCompleted ? null : readInitialDesktopOrgSplash();
+  const useCompactOrgSplashPill = Boolean(
+    orgSplash
+      && !startupMaintenanceActive
+      && !isDownloading
+      && dialogKind === null
+      && !isEnvFailed
+      && handoff.brandLayout === 'splash',
+  );
   const workspaceMigrationPercent = workspaceMigrationProgress
     ? Math.round(Math.min(100, Math.max(0, workspaceMigrationProgress.progress)))
+    : 0;
+  const dbMigrationPercent = activeDbMigrationProgress
+    ? Math.round(Math.min(100, Math.max(0, activeDbMigrationProgress.progress)))
     : 0;
   const dbCleanupPercent = dbCleanupProgress
     ? Math.round(Math.min(100, Math.max(0, dbCleanupProgress.progress)))
@@ -444,7 +542,35 @@ export function SplashScreen() {
         )}
       </div>
 
-      {/* 1819×2098 设计画布(与 LoginBrandStage/LoginStage 同 desktopScale 对齐) */}
+      {/* 企业定制启动图正常冷启动期：底部轻量化胶囊不遮挡企业主视觉；
+          一旦触发下载更新、数据库迁移或错误重试，自动恢复标准 680×440 交互面板。 */}
+      {useCompactOrgSplashPill ? (
+        <div
+          data-testid="org-splash-status-pill"
+          className="pointer-events-none absolute inset-x-0 bottom-8 flex justify-center px-6"
+        >
+          <div
+            role="status"
+            aria-label={title ?? t('splash.tips.waking')}
+            className="inline-flex items-center gap-2.5 rounded-full border border-[var(--login-panel-border)] bg-[var(--login-panel-bg)]/90 px-4 py-2 backdrop-blur-md"
+          >
+            <span
+              data-testid="splash-loading-ring"
+              className="inline-flex h-4 w-4 animate-spin rounded-full motion-reduce:animate-none"
+              style={{
+                border: '2px solid var(--login-loading-ring-track)',
+                borderTopColor: LOGIN_COLORS.secondaryText,
+              }}
+            />
+            {title !== null && (
+              <span className="text-13 leading-snug text-[var(--login-secondary-text)]">
+                {title}
+              </span>
+            )}
+          </div>
+        </div>
+      ) : (
+      /* 1819×2098 设计画布(与 LoginBrandStage/LoginStage 同 desktopScale 对齐) */
       <div
         data-testid="splash-stage"
         className="absolute left-1/2 top-1/2"
@@ -485,13 +611,15 @@ export function SplashScreen() {
                     ? `${t(workspaceMigrationPhaseTranslationKey(workspaceMigrationProgress.phase))} · ${workspaceMigrationPercent}%`
                     : dbCleanupProgress
                       ? `${t(dbCleanupPhaseTranslationKey(dbCleanupProgress.phase))} · ${dbCleanupPercent}%`
-                      : dialogKind === 'manifest'
-                        ? t('splash.manifestFailed.description')
-                        : dialogKind === 'download'
-                          ? t('splash.downloadFailed.description')
-                          : dialogKind === 'spawn'
-                            ? t('splash.spawnFailed.description')
-                            : undefined
+                      : activeDbMigrationProgress
+                        ? `${t(dbMigrationPhaseTranslationKey(activeDbMigrationProgress.phase))} · ${dbMigrationPercent}%`
+                        : dialogKind === 'manifest'
+                          ? t('splash.manifestFailed.description')
+                          : dialogKind === 'download'
+                            ? t('splash.downloadFailed.description')
+                            : dialogKind === 'spawn'
+                              ? t('splash.spawnFailed.description')
+                              : undefined
                 }
               />
             )}
@@ -655,8 +783,8 @@ export function SplashScreen() {
                   {t('splash.workspaceMigration.safetyHint')}
                 </div>
               </>
-            )}
-
+            )}
+
             {!workspaceMigrationProgress && dbCleanupProgress && (
               <>
                 <div
@@ -742,6 +870,92 @@ export function SplashScreen() {
               </>
             )}
 
+            {!workspaceMigrationProgress && !dbCleanupProgress && activeDbMigrationProgress && (
+              <>
+                <div
+                  role="progressbar"
+                  aria-label={t('splash.databaseMigration.progressLabel')}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={dbMigrationPercent}
+                  data-testid="database-migration-progress-track"
+                  className="absolute overflow-hidden"
+                  style={{
+                    left: SPLASH_PANEL.progress.x,
+                    top: SPLASH_PANEL.databaseCleanup.progressY + 14,
+                    width: SPLASH_PANEL.progress.width,
+                    height: SPLASH_PANEL.progress.height,
+                    borderRadius: SPLASH_PANEL.progress.radius,
+                    background: LOGIN_COLORS.splashProgressTrack,
+                  }}
+                >
+                  <div
+                    data-testid="database-migration-progress-fill"
+                    className="h-full transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-out)] motion-reduce:transition-none"
+                    style={{
+                      width: `${dbMigrationPercent}%`,
+                      borderRadius: SPLASH_PANEL.progress.radius,
+                      background: LOGIN_COLORS.splashProgressFill,
+                    }}
+                  />
+                </div>
+                {activeDbMigrationProgress.phase === 'backing-up' && activeDbMigrationProgress.totalBytes > 0 ? (
+                  <div
+                    data-testid="database-migration-stats"
+                    className="absolute flex items-center justify-center tabular-nums"
+                    style={{
+                      left: SPLASH_PANEL.stats.x,
+                      top: SPLASH_PANEL.databaseCleanup.statsY + 20,
+                      width: SPLASH_PANEL.stats.width,
+                      height: SPLASH_PANEL.stats.height,
+                      fontSize: SPLASH_PANEL.stats.fontSize,
+                      color: LOGIN_COLORS.secondaryText,
+                    }}
+                  >
+                    {formatBytes(activeDbMigrationProgress.copiedBytes)} /{' '}
+                    {formatBytes(activeDbMigrationProgress.totalBytes)}
+                  </div>
+                ) : activeDbMigrationProgress.phase === 'migrating' &&
+                  activeDbMigrationProgress.totalMigrations > 0 ? (
+                  <div
+                    data-testid="database-migration-stats"
+                    className="absolute flex items-center justify-center tabular-nums"
+                    style={{
+                      left: SPLASH_PANEL.stats.x,
+                      top: SPLASH_PANEL.databaseCleanup.statsY + 20,
+                      width: SPLASH_PANEL.stats.width,
+                      height: SPLASH_PANEL.stats.height,
+                      fontSize: SPLASH_PANEL.stats.fontSize,
+                      color: LOGIN_COLORS.secondaryText,
+                    }}
+                  >
+                    {t('splash.databaseMigration.stepCount', {
+                      current: Math.min(
+                        activeDbMigrationProgress.totalMigrations,
+                        activeDbMigrationProgress.completedMigrations + 1,
+                      ),
+                      total: activeDbMigrationProgress.totalMigrations,
+                    })}
+                  </div>
+                ) : null}
+                <div
+                  data-testid="database-migration-safety-hint"
+                  className="absolute flex items-center justify-center text-center [text-wrap:pretty]"
+                  style={{
+                    left: SPLASH_PANEL.databaseCleanup.hint.x,
+                    top: 274,
+                    width: SPLASH_PANEL.databaseCleanup.hint.width,
+                    height: 104,
+                    fontSize: SPLASH_PANEL.stats.fontSize,
+                    lineHeight: 1.45,
+                    color: LOGIN_COLORS.secondaryText,
+                  }}
+                >
+                  {t('splash.databaseMigration.safetyHint')}
+                </div>
+              </>
+            )}
+
             {/* failed(379:655):主按钮「重试」540×80@70,300 → checkEnvironment
                 (useSplash onTipsClick 现网动作,零删改) */}
             {isEnvFailed && (
@@ -770,6 +984,7 @@ export function SplashScreen() {
           </LoginPanel>
         </div>
       </div>
+      )}
     </div>
   );
 }

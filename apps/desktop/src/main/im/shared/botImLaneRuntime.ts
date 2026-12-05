@@ -32,7 +32,8 @@ import type {
   BotImTaskArchiveActivity,
 } from '../../../shared/botImConnection';
 import { archiveBotImTaskRow, listBotImConnections, readBotImConnection, type BotImTaskArchiveCleanup } from './botImConnectionStore';
-import { companionConnectionRouteKeyPrefix } from './imBotBindingRoute';
+export { parseLaneRouteKey } from './imBotBindingRoute';
+import { companionConnectionRouteKeyPrefix, parseLaneRouteKey } from './imBotBindingRoute';
 
 const log = createLogger('im:bot-lanes');
 
@@ -196,26 +197,6 @@ const dbLaneStore: BotImLaneStore = {
 };
 
 let store: BotImLaneStore = dbLaneStore;
-
-type ParsedLane = { kind: Exclude<BotImLaneKind, 'owner-dm'>; chatId: string; threadId: string | null };
-
-/** 拆专线 route key 的尾段(`g:<chatId>[:t:<threadId>]` / `dm:<userId>`); 认不出返回 null。 */
-export function parseLaneRouteKey(prefix: string, routeKey: string | null): ParsedLane | null {
-  if (!routeKey || !routeKey.startsWith(prefix)) return null;
-  const rest = routeKey.slice(prefix.length);
-  if (rest.startsWith('dm:')) {
-    const userId = rest.slice(3);
-    return userId ? { kind: 'guest-dm', chatId: userId, threadId: null } : null;
-  }
-  if (!rest.startsWith('g:')) return null;
-  const group = rest.slice(2);
-  const marker = group.indexOf(':t:');
-  if (marker < 0) return group ? { kind: 'group', chatId: group, threadId: null } : null;
-  const chatId = group.slice(0, marker);
-  const threadId = group.slice(marker + 3);
-  if (!chatId) return null;
-  return threadId ? { kind: 'topic', chatId, threadId } : { kind: 'group', chatId, threadId: null };
-}
 
 type ScopedLink = { sessionId: string; kind: BotImLaneKind; chatId: string | null; threadId: string | null };
 

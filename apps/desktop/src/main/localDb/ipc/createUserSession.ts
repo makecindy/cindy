@@ -11,6 +11,7 @@ import { sessionCreateToRow, sessionToCamel, normalizeRemoteHostId } from '../ma
 import { ensureDialogueWorkspaceDir } from '../dialogueWorkspace.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
+import { projectSessionContextWindow, type ContextWindowSession } from '../../../shared/sessionContextWindow.js';
 import { isRetainableProjectSession } from '../../../shared/sessionSource.js';
 import { requireObject, requireString, throwIpcError } from '../../utils/ipcValidate.js';
 import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
@@ -27,7 +28,27 @@ import { withSessionRouteLock } from '../sessionRouteLock.js';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../worktree/types.js';
 
 const log = createLogger('local-db-sessions');
+// Tracks in-flight localPluginWorktree creations per DB owner snapshot so duplicate
+// concurrent creates for the same session id are rejected immediately without holding
+// the short-lived per-session send/route lock across a multi-minute Git/Multibox checkout.
+const inflightLocalPluginWorktreeCreates = new WeakMap<object, Set<string>>();
+
+function getInflightLocalPluginWorktreeCreates(owner: object): Set<string> {
+  let set = inflightLocalPluginWorktreeCreates.get(owner);
+  if (!set) {
+    set = new Set<string>();
+    inflightLocalPluginWorktreeCreates.set(owner, set);
+  }
+  return set;
+}
+
 export interface UserSessionCreatePorts {
+  /** Optional launcher lifecycle guard, also checked immediately before persistence. */
+  assertCurrent?: () => void;
+  /** Ignore the local New Maker draft when resolving omitted provider/effort. */
+  ignoreLocalDraftDefaults?: boolean;
+  /** Optional context window projector matching `local-db:sessions:get`. */
+  resolveContextWindow?: (session: ContextWindowSession) => number | null;
   senderId: number;
   userDataDir: string;
   notifyPluginSessionCreated(input: { sessionId: string; workdir?: string }): void;
@@ -54,6 +75,7 @@ export async function withWorktreeMutation<T>(resources: string[], task: () => P
 export async function createUserSession(body: unknown, ports: UserSessionCreatePorts) {
     const owner = getCurrentDbClientSnapshot();
     const assertOwner = () => {
+      ports.assertCurrent?.();
       if (!owner || getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Account changed; create the task again');
     };
     assertOwner();
@@ -207,37 +229,65 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     try {
       ({ row: insertRow } = await openSession({ id, now, assertCurrent: assertOwner,
         body: { ...createBody, ...membership, workspaceKind, workingDir },
+        ...(ports.ignoreLocalDraftDefaults ? { ignoreLocalDraftDefaults: true } : {}),
         ...(provisional || worktreeRequest ? { deferGitInit: true } : {}),
       }, async (prepared, assertCurrent) => {
         if (worktreeRequest && worktrees) {
-          // Do not publish a base-repo task while checkout is still in flight.
-          // Model admission is already complete, before the first Git write.
+          // Do not publish a base-repo task while checkout is still in flight, and
+          // do not hold the per-session send/route lock across a potentially
+          // multi-minute Git/Multibox checkout (sendToSessionLock warns at 30s and
+          // bails out at 5 min, which would drop protection before the DB insert).
           const request = worktreeRequest;
+          const ownerInflight = getInflightLocalPluginWorktreeCreates(owner!);
+          const isUnclaimed = async () => {
+            assertCurrent();
+            const [existing] = await db.select({ id: sessions.id }).from(sessions)
+              .where(eq(sessions.id, id)).limit(1);
+            assertCurrent();
+            return !existing;
+          };
           await withSessionRouteLock(id, async () => {
-            const isUnclaimed = async () => {
-              assertCurrent();
-              const [existing] = await db.select({ id: sessions.id }).from(sessions)
-                .where(eq(sessions.id, id)).limit(1);
-              assertCurrent();
-              return !existing;
-            };
-            if (!(await isUnclaimed())) throwIpcError('PRECONDITION_FAILED', 'The task already exists');
+            assertCurrent();
+            if (ownerInflight.has(id) || !(await isUnclaimed())) {
+              throwIpcError('PRECONDITION_FAILED', 'The task already exists');
+            }
+            ownerInflight.add(id);
+          }, undefined, () => 'createUserSession:reserve');
+          try {
             const result = await worktrees.create(request, assertCurrent);
             if (!result.ok) throwIpcError('PRECONDITION_FAILED', 'Could not create the task worktree');
             const worktreePath = normalizeWorkingDirForStorage(result.meta.path)!;
+            const isWorktreeUnclaimed = async () => {
+              assertCurrent();
+              const [existing] = await db.select({
+                id: sessions.id,
+                workingDir: sessions.workingDir,
+                worktreePath: sessions.worktreePath,
+              }).from(sessions).where(eq(sessions.id, id)).limit(1);
+              assertCurrent();
+              if (!existing) return true;
+              return existing.workingDir !== worktreePath && existing.worktreePath !== worktreePath;
+            };
             try {
-              await withWorktreeMutation([worktreePath], async () => {
-                assertCurrent();
-                await db.insert(sessions).values({ ...prepared, workingDir: worktreePath, worktreePath });
-              });
+              await withSessionRouteLock(id, async () => {
+                await withWorktreeMutation([worktreePath], async () => {
+                  assertCurrent();
+                  if (!(await isUnclaimed())) {
+                    throwIpcError('PRECONDITION_FAILED', 'The task already exists');
+                  }
+                  await db.insert(sessions).values({ ...prepared, workingDir: worktreePath, worktreePath });
+                });
+              }, undefined, () => 'createUserSession:commit');
             } catch (error) {
-              // A committed row or an unavailable owner/DB is never safe to discard.
-              await worktrees.discard(id, result.meta.path, isUnclaimed).catch(() => {
+              // A committed row using this worktree or an unavailable owner/DB is never safe to discard.
+              await worktrees.discard(id, result.meta.path, isWorktreeUnclaimed).catch(() => {
                 log.warn('Could not discard an unclaimed plugin task worktree', { sessionId: id });
               });
               throw error;
             }
-          });
+          } finally {
+            ownerInflight.delete(id);
+          }
           return;
         }
         const resource = !prepared.remoteHostId && prepared.workingDir
@@ -277,5 +327,5 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     // 资格过滤(用户主会话)与订阅者快路径都在 cindy-brain 内部,这里零判断。
     ports.notifyPluginSessionCreated({ sessionId: id, ...(row.workingDir ? { workdir: row.workingDir } : {}) });
     // 新建 session 必然无 message，直接拼 0，免一次 join。
-    return sessionToCamel({ ...row, messageCount: 0 });
+    return sessionToCamel(projectSessionContextWindow({ ...row, messageCount: 0 }, ports.resolveContextWindow));
 }

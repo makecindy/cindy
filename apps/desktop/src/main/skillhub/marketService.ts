@@ -1,8 +1,6 @@
-import { ServerApiError, type ApiFetchOptions } from '../serverApiClient.desktop';
-import { skillhubApiFetch } from './hubApi';
+import { ServerApiError, type ApiFetchOptions } from '../serverApiClient';
 import { mapHubSkillInfoToDesktopInfo, type HubSkillInfoForDesktop } from './infoMapping';
 import { buildSkillhubSyncResponse, type SkillhubBatchDetailResponse, type SkillhubSyncRef } from './syncMapping';
-import { assertSkillhubVisibilityAllowed, assertSkillhubWriteAllowed } from './identityPolicy';
 import { registryService } from './registry';
 import { createLogger } from '../logger';
 import { skillhubCatalogKey, withSkillhubCatalogScope, type SkillhubCatalogScope } from '../../shared/skillhubCatalog';
@@ -97,6 +95,10 @@ export interface SkillVisibilityUpdateResult {
  * Keeps broker URL construction, input normalization, and Hub-to-desktop DTO
  * mapping out of Electron IPC registration so it can be tested directly.
  */
+function rejectMarketWrite(): never {
+  throw new ServerApiError('UNSUPPORTED_CAPABILITY', 0, 'SkillHub market writes are not enabled');
+}
+
 export class SkillhubMarketService {
   private readonly fetch: SkillhubMarketFetcher;
   private readonly assertWriteAllowed: () => void | Promise<void>;
@@ -107,10 +109,10 @@ export class SkillhubMarketService {
     previousScope: SkillhubCatalogScope | undefined,
   ) => Promise<void>;
 
-  constructor(options: SkillhubMarketServiceOptions = {}) {
-    this.fetch = options.fetch ?? skillhubApiFetch;
-    this.assertWriteAllowed = options.assertWriteAllowed ?? assertSkillhubWriteAllowed;
-    this.assertVisibilityAllowed = options.assertVisibilityAllowed ?? assertSkillhubVisibilityAllowed;
+  constructor(options: SkillhubMarketServiceOptions & { fetch: SkillhubMarketFetcher }) {
+    this.fetch = options.fetch;
+    this.assertWriteAllowed = options.assertWriteAllowed ?? rejectMarketWrite;
+    this.assertVisibilityAllowed = options.assertVisibilityAllowed ?? rejectMarketWrite;
     this.updateRegistryCatalogScope = options.updateRegistryCatalogScope
       ?? registryService.updateCatalogScopeForSkill;
   }

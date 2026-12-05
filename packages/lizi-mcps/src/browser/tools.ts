@@ -159,7 +159,7 @@ function getRuntime(deps: BrowserMcpDeps, onDispatch?: () => void, scopeIsCurren
   if (!restricted && !onDispatch && !scopeIsCurrent) return runtime;
   // Every path (tool actions, extract, recipes, hints) goes through this check.
   return {
-    call: async (request) => {
+    call: async (request, options) => {
       if (restricted && readsPageState(request)
         && await restricted({
           ...(request.profile ? { profile: request.profile } : {}),
@@ -180,7 +180,7 @@ function getRuntime(deps: BrowserMcpDeps, onDispatch?: () => void, scopeIsCurren
         message: '浏览器后端已切换；请重新观察当前页面后再操作，不要重放写操作。',
       };
       onDispatch?.();
-      return runtime.call(request);
+      return runtime.call(request, options);
     },
   };
 }
@@ -679,7 +679,7 @@ async function screenshotToolResult(
  * network reads, uploads, dialogs or trusted input); the hint tells the model
  * to involve the user rather than switch targets on its own.
  */
-const BACKEND_SWITCH_HINT = '当前浏览器后端不支持此操作。需要时请明确告知用户并建议改用 Cindy 专用浏览器(setBackend external),不要自行切换。';
+const BACKEND_SWITCH_HINT = '当前浏览器后端不支持此操作。请明确告知用户，由用户决定是否在设置中改用 Cindy 专用浏览器；不要自行切换，也不要在 shell 中自行启动 Playwright 或 Chrome 绕过当前浏览器。';
 function unsupportedByBackend(args: Record<string, unknown>, deps: BrowserMcpDeps): string | undefined {
   const caps = deps.backendCapabilities?.();
   if (!caps) return undefined;
@@ -734,7 +734,8 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
   const learningHints = new Set<string>();
   // Suggestions and discovery follow the same gate `recipe` applies before running one.
   const runnable = (recipe: Recipe) => !recipeUnsupportedByBackend(recipe, deps);
-  const textResult = (value: Record<string, unknown>, source?: { profile?: string; targetId?: string }) => resultText(results.digest(value, source));
+  const textResult = (value: Record<string, unknown>, source?: { profile?: string; targetId?: string }, previewSmallSnapshots = true) =>
+    resultText(results.digest(value, source, previewSmallSnapshots));
   // Session-local evidence and repair budget: never share successful trials
   // between agents, and never retain caller inputs or page contents here.
   const verifiedDrafts = new Map<string, { site: string; content: string; profile: string }>();
@@ -800,7 +801,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
     category: 'browser',
     description:
       '浏览器自动化统一入口。通过 action 选择 status/start/tabs/navigate/snapshot/screenshot/act 等操作; ' +
-      'status 返回实际浏览器模式; setBackend 切换并保存全局浏览器模式(内置 rsb-webview / 外置 external / 用户自己的浏览器 user-browser,即「我的浏览器」)。' +
+      'status 返回实际浏览器模式; setBackend 仅在用户明确要求时切换并保存全局浏览器模式(内置 rsb-webview / 外置 external / 用户自己的浏览器 user-browser,即「我的浏览器」),会进入任务审批,不要因报错或断连自行切换,也不要在 shell 中自行启动 Playwright/Chrome。' +
       '只要页面上的文字时用 read:{action:"read",url} 或 pages:[…] 打开、等内容出现、返回可见文字后关闭;{action:"read",targetId} 读已打开的页面。' +
       '优先使用 snapshot 返回的 ref 执行 click/type/press,不要猜测 CSS selector。' +
       'act/open/navigate/upload 可带 afterSnapshot:{}，一次返回动作结果和精简快照；可用 selector 限定区域。' +
@@ -829,7 +830,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
       backend: z
         .enum(['external', 'rsb-webview', 'user-browser'])
         .optional()
-        .describe('仅 action=setBackend: 切换全局自动化目标并保存设置; 会影响其他任务,两种模式的登录态与标签页不互通'),
+        .describe('仅 action=setBackend 且用户明确要求切换时使用: 会进入审批并修改全局持久化设置,影响其他任务; 不要自行切换'),
       proxyServer: z.string().optional().describe(
         'action=start 时使用的代理 URL（如 http://host:port）。**不支持带用户名/密码的认证代理**，带 userinfo 会被直接拒绝',
       ),
@@ -945,7 +946,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
     // `checkOnly` stops right before anything is dispatched: a batch uses it to ask every step the very
     // question the real call would ask, so the two can never disagree about what is a bad step.
     // `readFollows` is set by a batch for a step that has more steps after it.
-    handler: async function handle(args, onTarget?: (targetId: string) => void, checkOnly = false, readFollows = false): Promise<BrowserToolResult> {
+    handler: async function handle(args, onTarget?: (targetId: string) => void, checkOnly = false, batchStep?: { readFollows: boolean }): Promise<BrowserToolResult> {
       try {
         if (args.target === 'user-browser' || args.target === 'external' || args.target === 'rsb-webview') {
           const { target: _browserName, ...rest } = args;
@@ -1006,7 +1007,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             }
             const inherits = current !== undefined && step.targetId === undefined && step.request?.targetId === undefined
               && stepUsesCurrentTab(step);
-            const ran = await handle(inherits ? { ...step, targetId: current } : step, (targetId) => { current = targetId; }, false, index < steps.length - 1);
+            const ran = await handle(inherits ? { ...step, targetId: current } : step, (targetId) => { current = targetId; }, false, { readFollows: index < steps.length - 1 });
             const text = ran.content.find((block): block is { type: 'text'; text: string } => block.type === 'text')?.text;
             let parsed: unknown = text ?? null;
             try { if (text !== undefined) parsed = JSON.parse(text); } catch { /* Keep the raw text. */ }
@@ -1615,6 +1616,13 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             }
           }
           for (const page of out) if (page.requested === page.url) delete page.requested;
+          const first = out[0];
+          if (!addresses.length && args.targetId && !args.selector && args.offset === undefined && args.maxChars === undefined &&
+              first?.ok && typeof first.text === 'string' && first.text.length > 4096) {
+            const source = { profile: args.profile, targetId: args.targetId };
+            const restricted = await deps.pageReadsRestricted?.(source).catch(() => true);
+            if (!restricted && scopeIsCurrent() && !batchStep) out[0] = { ...first, ...results.previewRead(first, source) };
+          }
           const failed = out.filter((page) => !page.ok).length;
           const ok = failed < out.length;
           return {
@@ -1681,7 +1689,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         }
         // Every backend: whatever reads the page next in this same call (the snapshot asked for below, or the
         // next step of a batch) must not find a page that has not shown anything yet.
-        if ((args.action === 'open' || args.action === 'navigate') && result.ok && (args.afterSnapshot || readFollows)) {
+        if ((args.action === 'open' || args.action === 'navigate') && result.ok && (args.afterSnapshot || batchStep?.readFollows)) {
           await waitForPageContent(runtime, args.profile, readTargetId(result) ?? args.targetId, args.action === 'open');
         }
         if (args.action === 'snapshot' && result.ok) {
@@ -1782,7 +1790,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         const advisory = lintBrowserOutput((result.data as { result?: unknown } | undefined)?.result);
         if (advisory.length) result = { ...result, advisory } as typeof result;
         return {
-          content: [{ type: 'text', text: retainResult && scopeIsCurrent() ? textResult(result as unknown as Record<string, unknown>, { profile: args.profile, targetId }) : resultText(result) }],
+          content: [{ type: 'text', text: retainResult && scopeIsCurrent() ? textResult(result as unknown as Record<string, unknown>, { profile: args.profile, targetId }, !batchStep) : resultText(result) }],
           isError: !result.ok || extractFailed,
         };
       } catch (err) {

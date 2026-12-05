@@ -30,6 +30,11 @@ import {
   QuotaWindowSubgridContext,
 } from '@/components/status/QuotaHoverCard';
 import { buildSubscriptionAccountUsageCard } from '@/components/status/usageCardModel';
+import {
+  computeSettingsAccountsPool,
+  PoolQuotaSummaryBanner,
+  SubscriptionCapacityStrip,
+} from './SubscriptionCapacityStrip';
 import { Tip } from '@/components/ui/tooltip';
 import { useGroupMemberAccounts } from '@/features/provider-group/GroupMemberAccounts';
 import { RemoteProviderGroupMembers } from '@/features/provider-group/RemoteProviderGroupMembers';
@@ -37,7 +42,9 @@ import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShar
 import { useOwnedProviderShares } from '@/features/provider-share/useOwnedProviderShares';
 import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
 import { useControllableDevices, type ControllableDevice } from '@/hooks/useControllableDevices';
+import { useDevicesPluginEngines } from '@/hooks/usePluginEngines';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
+import { remotePluginEngineChoices } from '@/lib/pluginEngineSelection';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { providerMonogram } from '@/lib/providerModels';
 import { collectRemoteProviderGroups, remoteProviderEntryKey } from '@/lib/remoteProviderGroups';
@@ -53,6 +60,7 @@ import {
   type SubscriptionProvider,
 } from '../../../shared/subscriptionAccounts';
 
+import { PROVIDER_PANE_HEADER_CLASS } from './ProviderAccountHeader';
 import { ReadOnlyProviderModelSection, readOnlyProviderModels } from './ReadOnlyProviderModels';
 import { useDeviceProviderSubscriptionCard } from './useProviderSubscriptionCard';
 
@@ -137,7 +145,14 @@ export function useOwnRemoteProviderList(): OwnRemoteProviderList {
     }
     return { entries, hiddenShareIds };
   }, [catalogs, devices, localGroups]);
-  const ownedShares = useOwnedProviderShares(entries.map(entry => entry.deviceId));
+  // 只开放了插件引擎的电脑也要读它的分享名单，否则分享出去的引擎分不进「我分享的供应商」。
+  // 引擎列表由设置页的 useOwnRemotePluginEngines 读取，这里只看已读到的结果，不另发请求。
+  const { catalogues: engineCatalogues } = useDevicesPluginEngines(deviceIds);
+  const shareDeviceIds = useMemo(() => [
+    ...entries.map(entry => entry.deviceId),
+    ...remotePluginEngineChoices(devices, engineCatalogues, id => id).flatMap(choice => choice.deviceId ? [choice.deviceId] : []),
+  ], [entries, devices, engineCatalogues]);
+  const ownedShares = useOwnedProviderShares(shareDeviceIds);
   const visibleEntries = useMemo(
     // Merged entries still exist for saved routes. Keep management rows for shares and groups.
     () => entries.filter(({ deviceId, provider, group }) =>
@@ -219,7 +234,18 @@ export function OwnRemoteProviderRows({
               >
                 {name}
               </span>
-              <span className="shrink-0 select-none text-11 tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+              <span
+                className={cn(
+                  'select-none text-11 tabular-nums',
+                  !entry.provider.suspended && entry.group ? 'min-w-0 max-w-[55%] truncate' : 'shrink-0',
+                )}
+                title={
+                  !entry.provider.suspended && entry.group
+                    ? t('settings.providers.remote.groupBadge', { count: providerGroupDeviceCount(entry.group.members) })
+                    : undefined
+                }
+                style={{ color: 'var(--text-tertiary)' }}
+              >
                 {entry.provider.suspended ? t('settings.providers.pill.suspended') : entry.group
                   ? t('settings.providers.remote.groupBadge', { count: providerGroupDeviceCount(entry.group.members) })
                   : t('settings.providers.models.modelCount', {
@@ -257,7 +283,7 @@ export function OwnRemoteProviderDetail({ entry, pendingShareRequests = 0, onMan
   );
   return (
     <div data-testid="own-remote-provider-detail" className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 px-5 py-4">
+      <div className={PROVIDER_PANE_HEADER_CLASS}>
         <div className="flex flex-wrap items-center gap-3 gap-y-2">
           <div className="flex min-w-0 flex-auto basis-[220px] items-center gap-3">
             <div
@@ -297,8 +323,12 @@ export function OwnRemoteProviderDetail({ entry, pendingShareRequests = 0, onMan
                 ? 'settings.providers.pill.hidden'
                 : 'settings.providers.remote.statusReady')}
           </span>
-          {entry.group && onManage && (
-            <ProviderShareEntryButton groupSize={entry.group.members.length} pendingCount={pendingShareRequests} onOpen={onManage} />
+          {onManage && (
+            <ProviderShareEntryButton
+              groupSize={entry.group ? entry.group.members.length : null}
+              pendingCount={pendingShareRequests}
+              onOpen={onManage}
+            />
           )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -464,7 +494,11 @@ function OwnRemoteProviderQuota({ entry }: { entry: OwnRemoteProvider }) {
                 ...(plan ? { planLabel: plan } : {}),
               }}
               nowMs={nowMs}
-            />
+            >
+              {!account.apiKey && account.capacity?.length ? (
+                <SubscriptionCapacityStrip estimates={account.capacity} locale={locale} />
+              ) : null}
+            </QuotaHoverCard>
           </div>
         );
       }
@@ -504,6 +538,14 @@ function OwnRemoteProviderQuota({ entry }: { entry: OwnRemoteProvider }) {
       );
     }
 
+    const remotePool = computeSettingsAccountsPool(
+      accounts.map((item) => item.account),
+      poolKind ?? entry.provider.id,
+      nowMs,
+    );
+    const shareById = new Map(
+      (remotePool?.members ?? []).map((member) => [member.id, member.sharePercent]),
+    );
     return (
       <div
         data-testid="provider-usage-module"
@@ -521,6 +563,7 @@ function OwnRemoteProviderQuota({ entry }: { entry: OwnRemoteProvider }) {
             {accounts.length}
           </span>
         </div>
+        <PoolQuotaSummaryBanner pool={remotePool} nowMs={nowMs} className="mx-4 mb-2 mt-1.5" />
         <QuotaWindowSubgridContext.Provider value={true}>
           <div className={cn('grid gap-x-4 px-1', QUOTA_WINDOW_COLUMNS)}>
             {accounts.map(({ account, number }, index) => {
@@ -559,6 +602,11 @@ function OwnRemoteProviderQuota({ entry }: { entry: OwnRemoteProvider }) {
                     >
                       {accountName}
                     </span>
+                    {remotePool?.hasWeightedCapacity && (shareById.get(account.id) ?? 0) > 0 && (
+                      <span className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]">
+                        {t('modelGroups.balance.memberShare', { percent: shareById.get(account.id)! })}
+                      </span>
+                    )}
                     {status && (
                       <span
                         title={status}
@@ -578,7 +626,11 @@ function OwnRemoteProviderQuota({ entry }: { entry: OwnRemoteProvider }) {
                     )}
                   </div>
                   {hasWindows && usage && (
-                    <QuotaHoverCard variant="embedded" hideIdentity account={usage} nowMs={nowMs} />
+                    <QuotaHoverCard variant="embedded" hideIdentity account={usage} nowMs={nowMs}>
+                      {!account.apiKey && account.capacity?.length ? (
+                        <SubscriptionCapacityStrip estimates={account.capacity} locale={locale} />
+                      ) : null}
+                    </QuotaHoverCard>
                   )}
                 </div>
               );

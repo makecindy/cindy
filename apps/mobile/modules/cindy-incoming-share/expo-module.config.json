@@ -1,6 +1,9 @@
 {
-  "platforms": ["apple"],
+  "platforms": ["apple", "android"],
   "apple": {
     "modules": ["CindyIncomingShareModule"]
+  },
+  "android": {
+    "modules": ["app.cindy.incomingshare.CindyIncomingShareModule"]
   }
 }

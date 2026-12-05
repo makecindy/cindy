@@ -73,6 +73,10 @@ export interface GoalState {
   noProgressStreak: number;
   /** usageLimited 时记录的限额重置时刻(unix ms);到点自动续跑。其它状态为 null。 */
   usageResetAt: number | null;
+  /** 断网恢复预算的首次失败时刻(unix ms)；null 表示当前不在断网恢复周期。 */
+  networkFirstFailedAt: number | null;
+  /** 断网恢复期间已确认联网后仍失败的次数；有进展或手动恢复时清零。 */
+  networkOnlineAttempts: number;
   /** 最近一次裁决 / 守卫给出的理由(UI 展示 + resume 续轮提示)。 */
   lastReason: string | null;
   /** 'acp' = 插件引擎任务(docs/plans/acp-plugin-bridge.md)。 */
@@ -243,6 +247,14 @@ export interface GoalControllerDeps {
    */
   isSessionShared?: (sessionId: string) => boolean;
   /**
+   * 当目标任务即将因账号限额或来源故障停在 usageLimited / blocked 时，尝试按任务绑定的智能路由
+   * 切到组内下一个可用来源(支持跨引擎、跨分享/远程位置)；切换成功返回 true，目标保持 active 立刻续跑。
+   */
+  tryModelGroupRecovery?: (
+    sessionId: string,
+    signals: { message?: string; errorKind?: string; usageLimit?: boolean; reason?: string; errorData?: unknown },
+  ) => Promise<boolean>;
+  /**
    * 读该会话所用账号当前是否受限 + 何时重置。注入端按会话 provider 所属的订阅家族
    * 处理(ChatGPT / Claude / SuperGrok,见 usage/accountUsageLimit.ts)。ChatGPT 成功轮次
    * 不做缓存配额的主动检测,下一轮由上游判断准入;其它订阅仍主动读快照,非订阅的
@@ -259,10 +271,12 @@ export interface GoalControllerDeps {
   ) => Promise<AccountLimitInfo | null>;
   /**
    * 持久化一条 goal 提示记录(注入 createMessage,role:'assistant' + agentMeta.goalNotice)。
-   * 目前用于 usageLimited 到点自动续跑时落一条"用量已恢复,继续目标"。
+   * 目前用于 usageLimited 到点自动续跑时落一条"用量已恢复 / 网络已恢复,继续目标"。
    */
   persistGoalNotice?: (
     sessionId: string,
-    kind: 'usage-resumed' | 'capacity-resumed',
+    kind: 'usage-resumed' | 'capacity-resumed' | 'network-resumed',
   ) => Promise<void>;
+  /** Single shared lightweight connectivity probe for network-outage Goal waits. */
+  probeConnectivity?: () => Promise<boolean>;
 }

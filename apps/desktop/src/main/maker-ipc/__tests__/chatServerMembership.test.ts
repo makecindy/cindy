@@ -12,7 +12,18 @@ vi.mock('../chatInviteShares.js', () => ({ chatInviteShareBase: () => 'https://s
 vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' } }));
-vi.mock('node:fs', () => ({ existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}' }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: () => { throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' }); },
+      existsSync: () => false,
+    },
+    existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}',
+  };
+});
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {
   select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(fixture.profiles), { limit: async () => [{ id: 'existing-local-group' }] }) }) }),
@@ -148,13 +159,28 @@ describe('Chat Server membership notices', () => {
     expect(result.ok && result.group.lastReplyAt).toBe(Date.parse(replyAt));
   });
 
-  it('uses the latest visible topic activity for the sidebar, not snapshot array order or a deleted message', async () => {
+  // Rule: bot-group-chat.md「群里显示什么」第 2 条 (2026-12-01): a newer topic reply no longer becomes the row.
+  it('quotes the newest main-chat message for the sidebar, never a newer topic reply or a deleted message, in any array order', async () => {
     const topic = { ...joined(), id: '40000000-0000-4000-8000-000000000002', seq: '9007199254740993',
       origin: 'user', threadRootId: joined().id, createdAt: '2026-10-09T00:00:00Z',
       content: [{ type: 'text', text: 'Latest topic reply' }] } as unknown as ReturnType<typeof joined>;
     messages = [joined(), { ...joined(), seq: '9007199254740994', deleted: true }, topic];
     const result = await service.getGroup(roomId);
-    expect(result.ok && result.group.lastMessage).toMatchObject({ messageId: topic.id, threadRootId: topic.threadRootId, preview: 'Latest topic reply', createdAt: Date.parse(topic.createdAt) });
+    expect(result.ok && result.group.lastMessage).toMatchObject({ messageId: joined().id, threadRootId: null, noticeCode: 'member-joined' });
+  });
+
+  // Regression (#14252 review): the snapshot keeps the newest 100 messages, topic replies included. A busy
+  // topic can push every main-chat message out of it; the row then quotes the main-chat page instead of
+  // showing an empty group. Minimal input: a snapshot holding only a topic reply.
+  it('quotes the main-chat page when a busy topic has filled the snapshot window', async () => {
+    const reply = { ...joined(), id: '40000000-0000-4000-8000-000000000002', seq: '9007199254740993', origin: 'user',
+      threadRootId: joined().id, createdAt: '2026-10-09T00:00:00Z', content: [{ type: 'text', text: 'Busy topic reply' }] } as unknown as ReturnType<typeof joined>;
+    messages = [reply];
+    const original = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, ...args) => route.includes('/messages?') && !route.includes('threadRootId')
+      ? { body: [joined()] } : original(route, ...args));
+    const result = await service.getGroup(roomId);
+    expect(result.ok && result.group.lastMessage).toMatchObject({ messageId: joined().id, threadRootId: null, noticeCode: 'member-joined' });
   });
 
   it('keeps separate admissions for the same member after leaving and rejoining', async () => {

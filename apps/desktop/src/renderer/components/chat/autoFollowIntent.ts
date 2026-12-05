@@ -567,6 +567,13 @@ export function readFollowLatestRequestKey(sessionId: string | null | undefined)
   return followLatestRequests.get(sessionId) ?? 0;
 }
 
+/** Explicit navigation to a session's latest messages (e.g. clicking a search title card). */
+export function requestFollowLatest(sessionId: string | null | undefined): void {
+  if (!sessionId) return;
+  followLatestRequests.set(sessionId, (followLatestRequests.get(sessionId) ?? 0) + 1);
+  for (const listener of followLatestListeners) listener();
+}
+
 /** Accepted local send from any entry (composer, edit-resend) requests follow. */
 export function tryRequestFollowLatest({
   sourceSessionId,
@@ -588,7 +595,6 @@ export function tryRequestFollowLatest({
     return false;
   }
   if (!sourceSessionId) return false;
-  followLatestRequests.set(sourceSessionId, (followLatestRequests.get(sourceSessionId) ?? 0) + 1);
-  for (const listener of followLatestListeners) listener();
+  requestFollowLatest(sourceSessionId);
   return true;
 }

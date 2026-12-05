@@ -35,6 +35,54 @@ function referenceQuery(db: Database.Database): string {
     + `FROM sessions${hasRemote ? ' WHERE remote_host_id IS NULL' : ''}`;
 }
 
+/** Self-contained so the inline worker can use the same catalog checks. */
+export function scanWorktreeReferenceFiles(
+  filesystem: typeof fs,
+  paths: typeof path,
+  currentPath: string,
+  read: (file: string, isCurrent: boolean) => void,
+): void {
+  const root = paths.dirname(currentPath);
+  const list = () => filesystem.readdirSync(root).filter((name) => /^(?:cindy|xdt)-.+\.db$/.test(name));
+  const names = list();
+  if (!names.includes(paths.basename(currentPath))) throw new Error('unknown task database layout');
+  const sources = new Map<string, fs.BigIntStats>();
+  const checkEmpty = (file: string, stat: fs.BigIntStats) => {
+    filesystem.accessSync(file, filesystem.constants.R_OK);
+    if (file === currentPath || !stat.ino || stat.nlink !== 1n
+      || ['-wal', '-shm', '-journal'].some((suffix) => filesystem.lstatSync(file + suffix, { throwIfNoEntry: false }))) {
+      throw new Error('cannot verify empty task database');
+    }
+  };
+  for (const name of names) {
+    const file = paths.join(root, name);
+    const stat = filesystem.lstatSync(file, { bigint: true });
+    if (!stat.isFile()) throw new Error('task database is not a regular file');
+    sources.set(file, stat);
+    if (stat.size === 0n) checkEmpty(file, stat);
+  }
+  for (const [file, stat] of sources) {
+    if (stat.size !== 0n) read(file, file === currentPath);
+  }
+  const after = list();
+  if (after.length !== names.length || after.some((name) => !sources.has(paths.join(root, name)))) {
+    throw new Error('task database catalog changed during scan');
+  }
+  for (const [file, before] of sources) {
+    const stat = filesystem.lstatSync(file, { bigint: true });
+    if (!stat.isFile() || stat.dev !== before.dev || stat.ino !== before.ino
+      || stat.birthtimeNs !== before.birthtimeNs || (stat.size === 0n && before.size !== 0n)) {
+      throw new Error('task database replaced during scan');
+    }
+    if (before.size === 0n) {
+      checkEmpty(file, stat);
+      if (stat.size !== 0n || stat.ctimeNs !== before.ctimeNs || stat.mtimeNs !== before.mtimeNs) {
+        throw new Error('empty task database changed during scan');
+      }
+    }
+  }
+}
+
 /**
  * Read every known legacy task database through short-lived read-only handles.
  * No migrations, pragmas that write, or owner switching. Any unreadable source
@@ -53,13 +101,8 @@ export function readLocalWorktreeReferences(
   if (fs.existsSync(path.join(root, 'profiles')) && fs.readdirSync(path.join(root, 'profiles')).length) {
     throw new Error('profile database catalog requires a compatible reader');
   }
-  const names = fs.readdirSync(root).filter((name) => /^(?:cindy|xdt)-.+\.db$/.test(name));
-  if (!names.includes(path.basename(currentPath))) throw new Error('unknown task database layout');
   const rows: LocalWorktreeReference[] = [];
-  for (const name of names) {
-    const file = path.join(root, name);
-    if (!fs.lstatSync(file).isFile()) throw new Error('task database is not a regular file');
-    const isCurrent = file === currentPath;
+  scanWorktreeReferenceFiles(fs, path, currentPath, (file, isCurrent) => {
     let db: Database.Database | undefined;
     try {
       db = isCurrent ? current : new DatabaseCtor(file, {
@@ -79,11 +122,6 @@ export function readLocalWorktreeReferences(
     } finally {
       if (!isCurrent) db?.close();
     }
-  }
-  // A source created during the scan has not been checked yet.
-  const after = fs.readdirSync(root).filter((name) => /^(?:cindy|xdt)-.+\.db$/.test(name));
-  if (after.length !== names.length || after.some((name) => !names.includes(name))) {
-    throw new Error('task database catalog changed during scan');
-  }
+  });
   return rows;
 }

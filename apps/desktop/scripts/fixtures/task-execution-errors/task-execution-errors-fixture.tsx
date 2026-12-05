@@ -17,6 +17,7 @@ function Fixture({ kind }: { kind: string }) {
   const [retryCount, setRetryCount] = useState(0);
   const [chooseCount, setChooseCount] = useState(0);
   const onDiagnose = () => setCount((value) => value + 1);
+  const embedded = kind === 'embedded-schedule';
   return (
     <div className="p-4" data-diagnosis-count={count} data-retry-count={retryCount} data-choose-count={chooseCount}>
       {kind.startsWith('review-') ? (
@@ -25,6 +26,10 @@ function Fixture({ kind }: { kind: string }) {
           : kind === 'review-history-narrow'
             ? <ErrorMessageCard message={reviewError} canConfigureAutoReview />
             : <ErrorBanner error={reviewError} />
+      ) : kind.startsWith('plugin-sign-in') ? (
+        <ErrorBanner error="The agent needs you to sign in again." errorReason="acp-auth-required"
+          providerId="acp-plugin:fixture-antigravity:agy" retryText="Continue the task"
+          onRetry={() => setRetryCount((value) => value + 1)} onDiagnose={onDiagnose} />
       ) : kind === 'timeout-live' ? (
         <ErrorBanner error={timeoutError} agentDeviceId="share:timeout-target" retryText="Check task progress first"
           onChooseComputer={() => setChooseCount((value) => value + 1)}
@@ -51,7 +56,8 @@ function Fixture({ kind }: { kind: string }) {
               kind: 'dns', host: 'api.github.com', device: 'Build Mac', failures: 3, retryAt: Date.UTC(2026, 10, 19, 14, 4),
             } }),
           }}
-          onDiagnose={onDiagnose} />
+          allowAiResolve={!embedded}
+          onDiagnose={embedded ? undefined : onDiagnose} />
       )}
     </div>
   );

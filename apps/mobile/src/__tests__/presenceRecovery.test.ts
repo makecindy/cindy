@@ -17,6 +17,7 @@ import {
   resetPresenceAvailabilityEpochs,
   resetPresenceAvailabilityForConnection,
   schedulePresenceWipeTimer,
+  shouldAdvanceDeviceAvailabilityEpoch,
   updatePresenceAvailability,
 } from '@/device-link/presenceRecovery';
 
@@ -121,6 +122,7 @@ describe('unavailable mirror wipe timer', () => {
       clearTimer: clearTimeout,
       wipe,
       isConfirmationInFlight: undefined as (() => boolean) | undefined,
+      isReconnectPending: undefined as (() => boolean) | undefined,
     };
     schedulePresenceWipeTimer(timers, states, 'dev-1', 5_000, deps);
     return { deps, states, timers, wipe };
@@ -244,6 +246,31 @@ describe('unavailable mirror wipe timer', () => {
 
     expect(timers.has('dev-1')).toBe(false);
     expect(wipe).toHaveBeenCalledWith('dev-1');
+    vi.useRealTimers();
+  });
+
+  // Basis: Nara #100 (2026-12-02): an Agent-Net connection drop reports the computer offline while its directory entry stays
+  // online and the socket redials it with backoff (1 s, 2 s, 4 s ...); a redial past the 5 s grace wiped the cached tasks and
+  // catalogs of a computer that was coming back. Gap: no case had a pending redial. Minimal failing input: a redial still
+  // pending at the grace deadline. Contrast: it stops deferring once the redial is no longer pending (offline in the
+  // directory, revoked, control off) and at the first-offline lifetime even while still pending. Tier: unit.
+  it('defers cleanup while the connection is being redialed, up to the first-offline lifetime', () => {
+    const { deps, wipe } = timerHarness();
+    let redialing = true;
+    deps.isReconnectPending = () => redialing;
+    vi.advanceTimersByTime(5_000);
+    expect(wipe).not.toHaveBeenCalled();
+    redialing = false;
+    vi.advanceTimersByTime(1_000);
+    expect(wipe).toHaveBeenCalledWith('dev-1');
+
+    wipe.mockClear();
+    const second = timerHarness();
+    second.deps.isReconnectPending = () => true;
+    vi.advanceTimersByTime(PRESENCE_WIPE_MAX_LIFETIME_MS - 1);
+    expect(second.wipe).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
+    expect(second.wipe).toHaveBeenCalledWith('dev-1');
     vi.useRealTimers();
   });
 
@@ -578,5 +605,84 @@ describe('presence availability epochs', () => {
 
     expect(capturePresenceAvailabilityEpoch(epochs, 'dev-1')).toBe(0);
     expect(epochs.next).toBe(0);
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：shouldAdvanceDeviceAvailabilityEpoch 决定 DeviceLinkContext.getDevicePresenceEpoch 是否推进，
+//   从而控制新建任务页是否触发 worktree 重探与分支偏好缓存清空。
+// - Bug／规则依据：2026-11-29 手机新建页分支来回跳动；快速换连的 hello 可能只改变 busy。
+// - 现有覆盖缺口：在线 WS 快照没有连接代次，不能可靠区分普通更新和快速换连。
+// - 最小失败输入：已在线设备的快速换连只改变 busy，旧逻辑未重探。
+// - tier：unit（纯函数表驱动，零 I/O）。
+describe('shouldAdvanceDeviceAvailabilityEpoch', () => {
+  it.each([
+    {
+      label: 'initial roster confirming already-online peer does not re-probe',
+      input: {
+        previousAvailable: undefined,
+        nextAvailable: true,
+        recovered: false,
+        source: 'roster' as const,
+      },
+      expected: false,
+    },
+    {
+      label: 'cross-connection pending recovery confirmed via roster advances epoch',
+      input: {
+        previousAvailable: undefined,
+        nextAvailable: true,
+        recovered: true,
+        source: 'roster' as const,
+      },
+      expected: true,
+    },
+    {
+      label: 'ws online snapshot before roster advances epoch',
+      input: {
+        previousAvailable: undefined,
+        nextAvailable: true,
+        source: 'ws' as const,
+      },
+      expected: true,
+    },
+    {
+      label: 'online to offline transition advances epoch',
+      input: {
+        previousAvailable: true,
+        nextAvailable: false,
+        source: 'ws' as const,
+      },
+      expected: true,
+    },
+    {
+      label: 'offline to online recovery advances epoch (ws or roster)',
+      input: {
+        previousAvailable: false,
+        nextAvailable: true,
+        source: 'roster' as const,
+      },
+      expected: true,
+    },
+    {
+      label: 'online WS snapshot may be a fast reconnect and advances epoch',
+      input: {
+        previousAvailable: true,
+        nextAvailable: true,
+        source: 'ws' as const,
+      },
+      expected: true,
+    },
+    {
+      label: 'unchanged roster snapshot does not advance epoch',
+      input: {
+        previousAvailable: true,
+        nextAvailable: true,
+        source: 'roster' as const,
+      },
+      expected: false,
+    },
+  ])('$label', ({ input, expected }) => {
+    expect(shouldAdvanceDeviceAvailabilityEpoch(input)).toBe(expected);
   });
 });

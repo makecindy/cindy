@@ -1,12 +1,18 @@
-import { isTeammateOwnInboxTask, taskInboxSection, taskInboxSignalsFromRank, taskSnoozeUntil, teammateInboxSection, type TaskInboxState } from '@cindy/maker-shared/live-task-priority';
+import { isTeammateOwnInboxTask, taskInboxSection, taskInboxSignalsFromRank, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import {
+  isSessionProjectNotificationsMuted,
+  type ProjectAliasesByDevice,
+} from '@cindy/maker-shared/project-alias-sync';
+import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
 import { getMobileOfflineInboxIntent } from './offlineInboxIntents';
-import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { orcaLeadSessionKey } from '@cindy/maker-shared/orca-team';
 import type { HomePinnedSort } from './homeDisplaySettings';
 import { i18n } from '@/i18n';
 import {
   automationGroupKey,
   compareSessionListStrings,
   groupAutomationListItems,
+  isImSidebarSession,
 } from '@cindy/maker-shared/session-list';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import {
@@ -29,6 +35,7 @@ import {
 import {
   moveVisibleProjectOrder,
   normalizeManualProjectOrder,
+  reorderVisibleProjectByDropIndex,
   type HomeProjectOrder,
 } from './homeProjectOrder';
 import {
@@ -45,6 +52,8 @@ export type HomeTaskRow =
   | { key: string; kind: 'cindy-make'; project: MobileHomeProjectGroup }
   /** 「自动化」目录:自动化运行出来的任务(项目里的与对话的),组内同一自动化仍收成一行。 */
   | { key: string; kind: 'automation'; project: MobileHomeProjectGroup }
+  /** 「IM」目录:来自外部 IM 渠道的任务(个人 / 官方 / 伙伴专线 / IM 插件)。 */
+  | { key: string; kind: 'im'; project: MobileHomeProjectGroup }
   | {
       key: string;
       kind: 'session';
@@ -55,26 +64,8 @@ export type HomeTaskRow =
       sourceLabel?: string;
     };
 
-/**
- * Any row of the home list. The inbox adds a teammate's main conversation, drawn from the live
- * roster by key; in a snoozed section `sourceLabel` is its wake time.
- */
-export type HomeRow = HomeTaskRow
-  | { key: string; kind: 'teammate'; teammate: InboxTeammateEntry; sourceLabel?: string };
-
-/** A teammate's main conversation as the inbox sees it (already resolved; no roster objects). */
-export interface InboxTeammateEntry {
-  /** Roster row key. */
-  key: string;
-  /** Resolved with a quiet offline state: an unreachable computer is not a request. */
-  status: TeammateStatus;
-  /** The conversation's snooze; null when the host keeps none (older host, no conversation yet). */
-  snooze: TaskInboxState | null;
-  /** Latest activity (host time), ordering teammate rows among themselves. */
-  activityAt: number;
-  /** True when an offline snooze intent is queued and waiting for the host to reconnect. */
-  pendingSync?: boolean;
-}
+/** Any row of the home list. */
+export type HomeRow = HomeTaskRow;
 
 /** SectionList 的一个分区。title 为 null 的分区不渲染表头。 */
 export type HomeSection<Row extends HomeRow = HomeRow> = { data: Row[]; key: string; title: string | null; count?: number };
@@ -90,6 +81,9 @@ export interface HomeSectionOptions {
   /** 自动化运行的任务收进「自动化」目录(与桌面「分组 → 自动化」同口径)。 */
   groupAutomation?: boolean;
   automationTitle?: string;
+  /** 来自 IM 的任务收进「IM」目录(与桌面「分组 → IM」同口径)。 */
+  groupIm?: boolean;
+  imTitle?: string;
   /** The compact task-switching drawer only renders flat session rows. */
   groupCindyMake?: boolean;
   sortBy?: HomeListSortBy;
@@ -149,7 +143,7 @@ export function buildHomeSections(
         ? null
         : labels.get(id) ?? contents.projects[0]?.deviceName ?? i18n.t('devices.presentation.home.unknownComputer');
       const rows = buildMainRows({ ...home, ...contents }, groupByProject, options).map(row => {
-        if (row.kind !== 'dialogue' && row.kind !== 'automation') return row;
+        if (row.kind !== 'dialogue' && row.kind !== 'automation' && row.kind !== 'im') return row;
         const scopedKey = key + ':' + row.key;
         return { ...row, key: scopedKey, project: { ...row.project, key: scopedKey, deviceId: id || null } };
       });
@@ -167,16 +161,34 @@ function pinnedOrderKey(item: RemoteSessionListItem): string {
   return item.session.id + '\0' + (item.session.pinnedAt ?? '');
 }
 
+function retainActivePinnedOrder(
+  order: readonly string[],
+  current: ReadonlyMap<string, string>,
+): string[] {
+  // Remove superseded generations from the visible scope. Other devices retain their slots.
+  return order.filter(key => {
+    const [taskId] = key.split('\0');
+    return !current.has(taskId) || current.get(taskId) === key;
+  });
+}
+
 export function movePinnedItem(order: readonly string[], visible: readonly RemoteSessionListItem[], id: string, direction: -1 | 1) {
   const current = new Map(visible.map(item => [item.session.id, pinnedOrderKey(item)]));
   const source = current.get(id);
   if (!source) return null;
-  // Remove superseded generations from the visible scope. Other devices retain their slots.
-  const retained = order.filter(key => {
-    const [taskId] = key.split('\0');
-    return !current.has(taskId) || current.get(taskId) === key;
-  });
-  return moveVisibleProjectOrder(retained, [...current.values()], source, direction);
+  return moveVisibleProjectOrder(retainActivePinnedOrder(order, current), [...current.values()], source, direction);
+}
+
+export function reorderPinnedItemByDropIndex(
+  order: readonly string[],
+  visible: readonly RemoteSessionListItem[],
+  id: string,
+  dropIndex: number,
+): string[] | null {
+  const current = new Map(visible.map(item => [item.session.id, pinnedOrderKey(item)]));
+  const source = current.get(id);
+  if (!source) return null;
+  return reorderVisibleProjectByDropIndex(retainActivePinnedOrder(order, current), [...current.values()], source, dropIndex);
 }
 
 export function orderedPinnedItems(items: readonly RemoteSessionListItem[], sort: HomePinnedSort, keys: readonly string[]) {
@@ -189,9 +201,12 @@ export function orderedPinnedItems(items: readonly RemoteSessionListItem[], sort
 }
 
 function buildMainRows(home: MobileHomePresentation, groupByProject: boolean, options: HomeSectionOptions) {
-  const partitioned = options.groupAutomation ? partitionAutomationItems(home) : null;
-  const listHome = partitioned?.home ?? home;
-  const automations = partitioned ? mergeAutomationItems(partitioned.automations) : [];
+  const automationPartitioned = options.groupAutomation ? partitionAutomationItems(home) : null;
+  let listHome = automationPartitioned?.home ?? home;
+  const automations = automationPartitioned ? mergeAutomationItems(automationPartitioned.automations) : [];
+  const imPartitioned = options.groupIm ? partitionImItems(listHome) : null;
+  listHome = imPartitioned?.home ?? listHome;
+  const imItems = imPartitioned?.im ?? [];
   // 跨项目合并会换代表运行;排序档位要按合并后的全部成员重新聚合。
   const rowOptions = automations.length && options.priorityContext
     ? { ...options, priorityContext: withMergedAutomationPriority(options.priorityContext, automations) }
@@ -200,7 +215,10 @@ function buildMainRows(home: MobileHomePresentation, groupByProject: boolean, op
   if (automations.length > 0) {
     rows.push(buildAutomationGroupRow(automations, rowOptions));
   }
-  return partitioned ? sortHomeRows(rows, rowOptions) : rows;
+  if (imItems.length > 0) {
+    rows.push(buildImGroupRow(imItems, rowOptions));
+  }
+  return automationPartitioned || imPartitioned ? sortHomeRows(rows, rowOptions) : rows;
 }
 
 /**
@@ -226,9 +244,9 @@ export function homeRowBefore(
 
 export function isFolderHomeRow(
   row: HomeRow | undefined,
-): row is Extract<HomeRow, { kind: 'project' | 'dialogue' | 'cindy-make' | 'automation' }> {
+): row is Extract<HomeRow, { kind: 'project' | 'dialogue' | 'cindy-make' | 'automation' | 'im' }> {
   return !!row && (row.kind === 'project' || row.kind === 'dialogue' || row.kind === 'cindy-make'
-    || row.kind === 'automation');
+    || row.kind === 'automation' || row.kind === 'im');
 }
 
 function isAutomationItem(item: RemoteSessionListItem): boolean {
@@ -351,6 +369,65 @@ export function withMergedAutomationPriority(
     runningSessionIds: running ?? ctx.runningSessionIds,
     unreadSessionIds: unread ?? ctx.unreadSessionIds,
     waitingSessionIds: waiting ?? ctx.waitingSessionIds,
+  };
+}
+
+/**
+ * 按来源(外部 IM)把任务从项目和对话里抽出;只剩 IM 任务的项目随之消失,
+ * 与自动化 / Cindy Make 目录同口径。Cindy Make 目录不参与。
+ */
+export function partitionImItems(home: MobileHomePresentation): {
+  home: MobileHomePresentation;
+  im: RemoteSessionListItem[];
+} {
+  const im: RemoteSessionListItem[] = [];
+  const projects = home.projects.flatMap((project) => {
+    if (project.kind === 'cindy-make') return [project];
+    const sessions = project.sessions.filter((item) => {
+      if (!isImSidebarSession(item.session)) return true;
+      im.push(item);
+      return false;
+    });
+    if (sessions.length === project.sessions.length) return [project];
+    if (sessions.length === 0) return [];
+    return [{
+      ...project,
+      latestActivityAt: latestActivityAt(sessions),
+      pendingInteractionCount: sessions.reduce((sum, item) => sum + item.pendingInteractionCount, 0),
+      sessionCount: sessions.reduce((sum, item) => sum + (item.automationGroup?.sessionCount ?? 1), 0),
+      sessions,
+    }];
+  });
+  const chats = home.chats.filter((item) => {
+    if (!isImSidebarSession(item.session)) return true;
+    im.push(item);
+    return false;
+  });
+  return { home: { ...home, chats, projects }, im };
+}
+
+/** 「IM」目录行。 */
+export function buildImGroupRow(
+  items: readonly RemoteSessionListItem[],
+  options: HomeSectionOptions = {},
+): HomeTaskRow {
+  const title = options.imTitle ?? i18n.t('devices.list.menu.imFolder');
+  const sessions = sortSessionItems(items, options);
+  return {
+    key: 'im',
+    kind: 'im',
+    project: {
+      deviceId: null,
+      deviceName: '',
+      key: 'im',
+      latestActivityAt: latestActivityAt(sessions),
+      pendingInteractionCount: sessions.reduce((sum, item) => sum + item.pendingInteractionCount, 0),
+      sessionCount: sessions.reduce((sum, item) => sum + (item.automationGroup?.sessionCount ?? 1), 0),
+      sessions,
+      subtitle: '',
+      title,
+      workingDir: '',
+    },
   };
 }
 
@@ -656,8 +733,7 @@ function snoozeLabel(until: number, pendingSync = false): string {
 
 /**
  * Inbox never uses unread as a settled marker. Automation runs are individually actionable.
- * A teammate's main conversation is one row placed by whose turn it is and left out while idle
- * and read (2026-11-20 user decision); teammate rows lead their section, most recent first.
+ * Teammates' main conversations stay in the dedicated top teammates section (2026-11-28 user decision).
  * Tasks within a section follow time alone, newest activity first: unread or waiting decides the
  * section, never the order inside it (2026-11-25 user decision). Snoozed rows wake soonest first.
  */
@@ -666,7 +742,9 @@ export function buildInboxHomeSections(
   collapsed: ReadonlySet<string>,
   priorityContext: HomeListPriorityContext,
   nowMs: number,
-  teammates: readonly InboxTeammateEntry[] = [],
+  extraFollowingSessionKeys?: ReadonlySet<string>,
+  projectAliases?: ProjectAliasesByDevice,
+  inboxCompletePreviewIds?: ReadonlySet<string>,
 ): HomeSection[] {
   const original = buildHomeSections(home, false, true, {
     groupDialogue: false, groupCindyMake: false, sortBy: 'priority', priorityContext,
@@ -687,14 +765,21 @@ export function buildInboxHomeSections(
       if (row.kind !== 'session') continue;
       for (const item of row.item.automationGroup?.items ?? [row.item]) {
         const task = item.session;
+        const canonicalDeviceId = (task as RemoteSession).canonicalDeviceId;
         const group = taskInboxSection(task, {
           ...taskInboxSignalsFromRank(sessionPriorityRank(task.id, ctx), naturalPriorityRankForId(task.id, ctx)),
-          following: item.scheduleInfo?.hasActiveFollowUp === true,
+          following: item.scheduleInfo?.hasActiveFollowUp === true
+            || extraFollowingSessionKeys?.has(orcaLeadSessionKey(task.id, task.deviceLinkDeviceId)) === true
+            || (!!canonicalDeviceId
+              && extraFollowingSessionKeys?.has(orcaLeadSessionKey(task.id, canonicalDeviceId)) === true),
           // A teammate's own conversations and its project's tasks are listed only while they need
           // the user or run (2026-11-18); a task it opened elsewhere is the user's work (2026-11-22).
           teammate: isTeammateOwnInboxTask(task as RemoteSession),
+          turnInboxPolicy: item.liveActivity?.turnInboxPolicy,
+          projectMuted: isSessionProjectNotificationsMuted(task, projectAliases),
         }, nowMs);
         if (!group) continue;
+        if (group === 'inbox' && inboxCompletePreviewIds?.has(task.id)) continue;
         const offlineIntent = getMobileOfflineInboxIntent(
           (task as RemoteSession).canonicalDeviceId ?? task.deviceLinkDeviceId,
           task.id,
@@ -705,7 +790,13 @@ export function buildInboxHomeSections(
             : group === 'archived' && offlineIntent?.kind === 'complete'
               ? i18n.t('devices.list.menu.inbox.pendingArchiveSync')
               : row.sourceLabel;
-        groups.get(group)!.push({ ...row, key: `inbox:${task.deviceLinkDeviceId ?? ''}:${task.id}`, item,
+        const displayActivityAt = group === 'archived'
+          ? (getSessionArchivedActivityAt(task) ?? item.lastActivityAt)
+          : item.lastActivityAt;
+        const rowItem = displayActivityAt !== item.lastActivityAt
+          ? { ...item, lastActivityAt: displayActivityAt }
+          : item;
+        groups.get(group)!.push({ ...row, key: `inbox:${task.deviceLinkDeviceId ?? ''}:${task.id}`, item: rowItem,
           sourceLabel });
       }
     }
@@ -717,11 +808,6 @@ export function buildInboxHomeSections(
         : activityMsFromIso(b.item.lastActivityAt) - activityMsFromIso(a.item.lastActivityAt)
           || compareSessionListStrings(a.item.session.id, b.item.session.id)
       : 0);
-    const listed = teammates.filter(entry => teammateInboxSection(entry.status, entry.snooze, nowMs) === group)
-      .sort((a, b) => (group === 'snoozed' ? taskSnoozeUntil(a.snooze ?? {}) - taskSnoozeUntil(b.snooze ?? {}) : 0)
-        || b.activityAt - a.activityAt || compareSessionListStrings(a.key, b.key));
-    data.unshift(...listed.map((teammate): HomeRow => ({ key: `inbox-teammate:${teammate.key}`, kind: 'teammate', teammate,
-      ...(group === 'snoozed' ? { sourceLabel: snoozeLabel(taskSnoozeUntil(teammate.snooze ?? {}), teammate.pendingSync === true) } : {}) })));
     const key = `inbox-${group}`;
     sections.push({ key, title: i18n.t(`devices.list.menu.inbox.${group}`), count: data.length,
       data: collapsed.has(key) ? [] : data });

@@ -8,7 +8,7 @@ import '../../../src/renderer/themes/colors';
 import '../../../src/renderer/styles/sortable.css';
 import type { ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import i18n from '../../../src/renderer/i18n';
 import { themeService } from '../../../src/renderer/themes/theme-service';
 import { getInitialThemeVariant, ThemeProvider } from '../../../src/renderer/hooks/useTheme';
@@ -93,7 +93,12 @@ export async function mountPage(definition: PageDefinition): Promise<void> {
           <ConfirmDialogProvider>
             <Tooltip.Provider>
               {definition.route ? (
-                <MemoryRouter initialEntries={[definition.route]}>{content}</MemoryRouter>
+                // Data router like the app: components such as SidebarTopNav read useNavigation().
+                <RouterProvider
+                  router={createMemoryRouter([{ path: '*', element: content }], {
+                    initialEntries: [definition.route],
+                  })}
+                />
               ) : (
                 content
               )}
@@ -141,7 +146,7 @@ export function AppFrame({ sidebar, sidebarWidth = 260, header = true, children 
         ) : null}
         <main
           data-ui-frame="content"
-          className="relative flex min-w-[400px] flex-1 flex-col overflow-hidden bg-content-area"
+          className="relative flex min-w-[min(400px,100%)] flex-1 flex-col overflow-hidden bg-content-area"
         >
           {header ? (
             <ContentHeaderSlot

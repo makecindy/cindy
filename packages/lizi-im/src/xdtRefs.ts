@@ -48,9 +48,10 @@ function refStartsAt(text: string, openBracket: number): boolean {
   if (altEnd >= text.length || text[altEnd] === '[') return false;
 
   const urlStart = altEnd + 2;
+  const schemeStart = text.charCodeAt(urlStart) === 0x3c /* < */ ? urlStart + 1 : urlStart;
   return image
-    ? text.startsWith('xdt-image://', urlStart) || text.startsWith('cindy-media://', urlStart)
-    : text.startsWith('xdt-file://', urlStart);
+    ? text.startsWith('xdt-image://', schemeStart) || text.startsWith('cindy-media://', schemeStart)
+    : text.startsWith('xdt-file://', schemeStart);
 }
 
 /**
@@ -68,11 +69,13 @@ function parseXdtRefs(text: string): ParsedXdtRef[] {
   // 一次。没有它, 形如 '[a](xdt-file://x'.repeat(N) + ')' 的对抗输入会让 N 个
   // 候选各自重扫同一个尾括号, 退化成 Θ(n²)(#1856 review 第三轮: 这条平方
   // 向量是畸形恢复引入的, 收敛前的解析器一次扫到 ')' 就整体跳过)。
-  let cachedParen = -2; // -2 = 尚无缓存
-  const nextParen = (from: number): number => {
-    if (cachedParen >= from) return cachedParen;
-    cachedParen = text.indexOf(')', from);
-    return cachedParen;
+  const cachedEnds = { ')': -2, '>': -2 };
+  const nextEnd = (delimiter: keyof typeof cachedEnds, from: number): number => {
+    const cached = cachedEnds[delimiter];
+    if (cached === -1 || cached >= from) return cached;
+    const end = text.indexOf(delimiter, from);
+    cachedEnds[delimiter] = end;
+    return end;
   };
 
   while (cursor < text.length) {
@@ -100,13 +103,15 @@ function parseXdtRefs(text: string): ParsedXdtRef[] {
     if (altEnd >= text.length) break;
 
     const urlStart = altEnd + 2;
+    const angled = text.charCodeAt(urlStart) === 0x3c /* < */;
+    const schemeStart = angled ? urlStart + 1 : urlStart;
     const scheme = image
-      ? text.startsWith('xdt-image://', urlStart)
+      ? text.startsWith('xdt-image://', schemeStart)
         ? 'xdt-image://'
-        : text.startsWith('cindy-media://', urlStart)
+        : text.startsWith('cindy-media://', schemeStart)
           ? 'cindy-media://'
           : null
-      : text.startsWith('xdt-file://', urlStart)
+      : text.startsWith('xdt-file://', schemeStart)
         ? 'xdt-file://'
         : null;
     if (!scheme) {
@@ -114,8 +119,13 @@ function parseXdtRefs(text: string): ParsedXdtRef[] {
       continue;
     }
 
-    const endParen = nextParen(urlStart + scheme.length);
-    if (endParen === -1) break;
+    const contentStart = schemeStart + scheme.length;
+    const urlEnd = nextEnd(angled ? '>' : ')', contentStart);
+    if (urlEnd === -1) {
+      if (!angled) break;
+      cursor = urlStart;
+      continue;
+    }
     // 畸形恢复(#1856 review P2): 未闭合引用会让本候选一路扫到**下一个**引用
     // 的右括号, 把后续合法引用整段吞进自己的 URL —— 收集丢附件, transform 还会
     // 把整段错误改写。判据是 URL 段里出现**构成引用起点**的 '['(#1856 review
@@ -124,15 +134,15 @@ function parseXdtRefs(text: string): ParsedXdtRef[] {
     // 的解析器都接受这类 URL)。命中即放弃本候选、从那个 '[' 恢复前向扫描;
     // 一个都不命中就照常收下, URL 里的 '['/']' 原样保留。
     //
-    // cursor 仍严格前进: recovery ≥ urlStart + scheme.length > openBracket。
+    // cursor 仍严格前进: recovery ≥ schemeStart + scheme.length > openBracket。
     // 恢复判定本身是线性(本解析器防 ReDoS/防回扫的前提): refStartsAt 的 alt
     // 扫描天然停在下一个 '[', 一段里相邻 '[' 的间距之和 ≤ 段长; 且恢复点是本段
     // 第一个引用起点, 下一候选的 URL 段从它之后才开始, 各候选扫过的区间互不
-    // 重叠。恢复带来的 ')' 重复定位由上面的 nextParen 单调缓存兜住。
+    // 重叠。结束符的重复定位由上面的 nextEnd 单调缓存兜住。
     let recovery = -1;
     for (
-      let bracket = text.indexOf('[', urlStart + scheme.length);
-      bracket !== -1 && bracket < endParen;
+      let bracket = text.indexOf('[', contentStart);
+      bracket !== -1 && bracket < urlEnd;
       bracket = text.indexOf('[', bracket + 1)
     ) {
       if (refStartsAt(text, bracket)) {
@@ -144,16 +154,22 @@ function parseXdtRefs(text: string): ParsedXdtRef[] {
       cursor = recovery;
       continue;
     }
-    if (endParen > urlStart + scheme.length) {
+    const url = text.slice(schemeStart, urlEnd);
+    if (angled && (text[urlEnd + 1] !== ')' || /[<\r\n]/.test(url))) {
+      cursor = urlStart;
+      continue;
+    }
+    const end = urlEnd + (angled ? 2 : 1);
+    if (urlEnd > contentStart) {
       refs.push({
         kind: image ? 'image' : 'file',
         alt: text.slice(altStart, altEnd),
-        url: text.slice(urlStart, endParen),
+        url,
         start,
-        end: endParen + 1,
+        end,
       });
     }
-    cursor = endParen + 1;
+    cursor = end;
   }
 
   return refs;

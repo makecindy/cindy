@@ -18,10 +18,19 @@ const decode = (value: string) => {
   const [header, data] = value.split(',');
   return { mime: header.slice(5, header.indexOf(';')), bytes: Buffer.from(data, 'base64') };
 };
+function seededPixels(width: number, height: number): Buffer {
+  const raw = Buffer.alloc(width * height * 3);
+  let seed = 17;
+  for (let i = 0; i < raw.length; i += 3) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    raw.fill(seed >>> 24, i, i + 3);
+  }
+  return raw;
+}
 type Body = { model: string; input: Array<{ role: string; content: Array<{ type: string; image_url?: string; text?: string }> }> };
 const bodyFor = (images: string[]): Body => ({ model: 'gpt-6-astra', input: [{ role: 'user', content: [{ type: 'input_text', text: 'keep this text' }, ...images.map(image_url => ({ type: 'input_image', image_url }))] }] });
 
-async function throughProxy(route: ImageRouteInfo, run: (send: (body: Body) => Promise<Body>, encode: ReturnType<typeof vi.fn<typeof compressImageBuffer>>, prepareCalls: () => number, allowRemovals: Array<boolean | undefined>) => Promise<void>, singleImageMaxBytes?: number, oversizedRequestRecovery?: OversizedRequestRecovery, maxRequestBodyBytes?: number, rejectFirstImageLimit?: number) {
+async function throughProxy(route: ImageRouteInfo, run: (send: (body: object) => Promise<Body>, encode: ReturnType<typeof vi.fn<typeof compressImageBuffer>>, prepareCalls: () => number, allowRemovals: Array<boolean | undefined>) => Promise<void>, singleImageMaxBytes?: number, oversizedRequestRecovery?: OversizedRequestRecovery, maxRequestBodyBytes?: number, rejectFirstImageLimit?: number) {
   const received: Body[] = [];
   const allowRemovals: Array<boolean | undefined> = [];
   const upstream = createServer(async (req, res) => {
@@ -85,13 +94,38 @@ it.each([
     const compressedPng = decode(content[1].image_url!);
     expect(compressedPng.mime).toBe(route.providerId === 'openai' && !route.deniedMimeTypes?.includes('image/webp') ? 'image/webp' : 'image/png');
     expect(compressedPng.bytes.length).toBeLessThanOrEqual(png.length * 0.85);
-    expect(await sharp(compressedPng.bytes).raw().toBuffer()).toEqual(await sharp(png).raw().toBuffer());
+    expect((await sharp(compressedPng.bytes).raw().toBuffer()).equals(await sharp(png).raw().toBuffer())).toBe(true);
     const compressedJpeg = decode(content[2].image_url!);
     expect(compressedJpeg.mime).toBe('image/jpeg');
-    expect(compressedJpeg.bytes).toEqual(jpeg);
+    expect(compressedJpeg.bytes.equals(jpeg)).toBe(true);
     expect(await sharp(compressedJpeg.bytes).metadata()).toMatchObject({ width: 128, height: 96 });
     expect(content[3]).toEqual(original.input[0].content[3]);
     expect(content[0]).toEqual(original.input[0].content[0]);
+  });
+});
+
+// Unit regression: an oversized JPEG used to cross the upstream HTTP boundary
+// unchanged on every tool turn. Exercise a repeated real request with EXIF rotation.
+it('forwards the same bounded, oriented JPEG preview on history replay', async () => {
+  const photo = await sharp(seededPixels(1800, 200), { raw: { width: 1800, height: 200, channels: 3 } })
+    .withMetadata({ orientation: 6 }).jpeg({ quality: 99, chromaSubsampling: '4:4:4' }).toBuffer();
+  expect(photo.length).toBeGreaterThan(300_000);
+  const body = bodyFor([uri(photo, 'image/jpeg')]);
+  await throughProxy({ providerId: 'openai' }, async (send, encode) => {
+    const first = await send(body);
+    const preview = decode(first.input[0].content[1].image_url!);
+    expect(preview.mime).toBe('image/jpeg');
+    expect(preview.bytes.length).toBeLessThanOrEqual(300_000);
+    const meta = await sharp(preview.bytes).metadata();
+    expect(meta.height).toBeLessThanOrEqual(1568);
+    expect(meta.height!).toBeGreaterThan(meta.width!);
+    expect((await send(body)).input).toEqual(first.input);
+    // The same bytes in a tool result retain their coordinate space even
+    // when the attachment version already has a cached preview.
+    const toolOutput = { type: 'function_call_output', call_id: 'screenshot', output: body.input[0].content.slice(1) };
+    const toolRequest = { ...body, input: [toolOutput] };
+    expect(await send(toolRequest)).toEqual(toolRequest);
+    expect(encode).toHaveBeenCalledOnce();
   });
 });
 
@@ -139,12 +173,7 @@ it('honors enable -> disable -> enable through the real proxy and its cache', as
 // Regression: the 400 retry must start from the original of only the image
 // still above the learned limit, not re-encode an already-small prepared image.
 it('retries only the still-oversized image from its original bytes and MIME', async () => {
-  const raw = Buffer.alloc(128 * 96 * 3);
-  let seed = 17;
-  for (let i = 0; i < raw.length; i += 3) {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    raw.fill(seed >>> 24, i, i + 3);
-  }
+  const raw = seededPixels(128, 96);
   const png = await sharp(raw, { raw: { width: 128, height: 96, channels: 3 } }).png({ compressionLevel: 0 }).toBuffer();
   const small = await sharp({ create: { width: 200, height: 120, channels: 3, background: '#572193' } }).png({ compressionLevel: 0 }).toBuffer();
   const limit = 8192;
@@ -160,7 +189,8 @@ it('retries only the still-oversized image from its original bytes and MIME', as
     expect(smallPrepared.bytes.length).toBeLessThanOrEqual(limit);
     const budgetCalls = encode.mock.calls.filter(([input]) => input.budget);
     expect(budgetCalls).toHaveLength(1);
-    expect(budgetCalls[0][0]).toMatchObject({ bytes: png, mimeType: 'image/png', budget: { maxBytes: limit } });
+    expect(budgetCalls[0][0].bytes.equals(png)).toBe(true);
+    expect(budgetCalls[0][0]).toMatchObject({ mimeType: 'image/png', budget: { maxBytes: limit } });
     const content = forwarded.input[0].content;
     expect(content.filter(item => item.type === 'input_image')).toHaveLength(2);
     expect(decode(content[1].image_url!).bytes.length).toBeLessThanOrEqual(limit);
@@ -217,7 +247,7 @@ it('compresses the retained image after legacy ingress recovery with removal dis
       expect(allowRemovals).toEqual([false]);
       expect(prepareCalls()).toBe(1);
       expect(encode).toHaveBeenCalledOnce();
-      expect(encode.mock.calls[0][0].bytes).toEqual(retained);
+      expect(encode.mock.calls[0][0].bytes.equals(retained)).toBe(true);
       const content = result.input[0].content;
       expect(content[1].type).toBe('input_text');
       expect(content[1].text).toContain('Preserved local file:');
@@ -225,7 +255,7 @@ it('compresses the retained image after legacy ingress recovery with removal dis
       expect(compressed.mime).toBe('image/webp');
       expect(compressed.bytes.length).toBeLessThan(retained.length * 0.85);
       expect(await sharp(compressed.bytes).metadata()).toMatchObject({ width: 64, height: 48 });
-      expect(await sharp(compressed.bytes).raw().toBuffer()).toEqual(await sharp(retained).raw().toBuffer());
+      expect((await sharp(compressed.bytes).raw().toBuffer()).equals(await sharp(retained).raw().toBuffer())).toBe(true);
     }, undefined, legacy, maxRequestBodyBytes);
   } finally {
     if (previous === undefined) delete process.env.XDT_REQUEST_SIZE_CONTROL_DISABLE;
@@ -254,5 +284,7 @@ it('budgets forty PNG images after real compression and preserves all of them', 
   const images = (JSON.parse(result!.body.toString()) as Body).input[0].content.filter(item => item.type === 'input_image');
   expect(images).toHaveLength(40);
   for (const item of images) expect(decode(item.image_url!).mime).toBe('image/webp');
-  expect(await sharp(decode(images[0].image_url!).bytes).raw().toBuffer()).toEqual(await sharp(png).raw().toBuffer());
+  // Compare raw pixel bytes via Buffer.equals (native memcmp): Vitest deep toEqual
+  // iterates ~639 KiB element-by-element and can exceed 5000ms under Linux CI load.
+  expect((await sharp(decode(images[0].image_url!).bytes).raw().toBuffer()).equals(await sharp(png).raw().toBuffer())).toBe(true);
 });

@@ -1,10 +1,14 @@
-import { HistoryViewController, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteMessage } from './types';
-import { clearHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
+import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, isHistorySnapshotWritten, parkHistoryDiskWrite, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
 import { clearMessageReadingPositions } from './messageReadingPosition';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+
+const HISTORY_PERSIST_DEBOUNCE_MS = 1_200;
+/** Upper bound before flushing a settled snapshot during continuous streaming refreshes. */
+export const HISTORY_PERSIST_MAX_WAIT_MS = 15_000;
 
 // Data and resident message lists share the same five-task retention policy.
 type Reader = Pick<MobileMakerTransport, 'readHistoryView' | 'readWorkDetails' | 'setHistoryExpanded'>;
@@ -18,7 +22,11 @@ function pruneDetachedViews() {
   for (const [key, entry] of views) {
     // A live route still owns its controller. Release it when that route unmounts;
     // never create a second controller for an existing consumer.
-    if (!entry.consumers && !retained.has(key)) views.delete(key);
+    if (!entry.consumers && !retained.has(key)) {
+      views.delete(key);
+      // Disk is now its only copy. Write a parked snapshot after this navigation commits.
+      setTimeout(() => { void flushParkedHistoryDiskWrites(entry.deviceId, entry.sessionId); }, 0);
+    }
   }
 }
 subscribeRecentTasks(pruneDetachedViews);
@@ -35,7 +43,10 @@ export function isRemoteHistoryViewMounted(deviceId: string, sessionId: string):
 /** A retained, unmounted view's snapshot; it is newer than disk until it is dropped. */
 export function detachedRemoteHistorySnapshot(deviceId: string, sessionId: string) {
   const entry = views.get(keyFor(deviceId, sessionId));
-  return entry && !entry.consumers && entry.view.getSnapshot().ready ? entry.view.getSnapshot() : null;
+  // While a two-phase gap bridge is still pending, disk holds the fuller prior multi-page cache.
+  return entry && !entry.consumers && entry.view.getSnapshot().ready && !entry.view.isBridgingGap()
+    ? entry.view.getSnapshot()
+    : null;
 }
 
 /**
@@ -65,10 +76,22 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
   const entry: Entry = { deviceId, sessionId, reader, consumers: 0,
     view: new HistoryViewController<RemoteMessage>({
       refreshOnResume: false,
+      // Show the fresh latest page immediately on gaps, then silently bridge up to
+      // HISTORY_VIEW_GAP_MAX_PAGES older pages in the background so prior multi-page
+      // cached history stitches back in without blocking display.
+      maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
+      publishLatestBeforeGap: true,
+      fallbackOnGapError: true,
       page: (before) => entry.reader.readHistoryView(sessionId, before),
       details: (ref, after) => entry.reader.readWorkDetails(sessionId, ref, after),
       expanded: (refs) => entry.reader.setHistoryExpanded(sessionId, refs),
-      diagnostic: (event) => mobileDebugLog('debug', 'recovery', 'history view changed', {
+      diagnostic: (event) => mobileDebugLog(
+        event.gap?.capped || event.gap?.fallbackOnError ? 'info' : 'debug',
+        'recovery',
+        'history view changed',
+        { hostRef: deviceId.slice(0, 8), sessionRef: sessionId.slice(0, 8), ...event },
+      ),
+      expansionLoop: (event) => mobileDebugLog('warn', 'recovery', 'history expansion loop stopped', {
         hostRef: deviceId.slice(0, 8), sessionRef: sessionId.slice(0, 8), ...event,
       }),
     }) };
@@ -90,27 +113,77 @@ export function mountRemoteHistoryView(
   let writeAuthority = authority;
   let pendingSnapshot = entry.view.getSnapshot();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const persist = () => {
+  let maxWaitTimer: ReturnType<typeof setTimeout> | undefined;
+  let dirtySince: number | null = null;
+  const clearTimers = () => {
     if (timer) clearTimeout(timer);
     timer = undefined;
+    if (maxWaitTimer) clearTimeout(maxWaitTimer);
+    maxWaitTimer = undefined;
+    dirtySince = null;
+  };
+  const persist = () => {
+    clearTimers();
     void writeHistoryDisk(writeAuthority, pendingSnapshot);
+  };
+  // Leaving (blur or unmount) must not serialize on the navigation path; see parkHistoryDiskWrite.
+  const park = () => {
+    clearTimers();
+    parkHistoryDiskWrite(writeAuthority, pendingSnapshot);
   };
   const onSnapshot = () => {
     if (timer) clearTimeout(timer);
+    timer = undefined;
     const snapshot = entry.view.getSnapshot();
-    if (!snapshot.ready) pendingSnapshot = snapshot;
-    if (!authority.ownerCurrent()) return;
+    if (!snapshot.ready) {
+      clearTimers();
+      pendingSnapshot = snapshot;
+    }
+    if (!authority.ownerCurrent()) {
+      clearTimers();
+      return;
+    }
     if (isHistoryViewUnavailable(snapshot.error)) {
+      clearTimers();
       void clearHistoryDisk(entry.deviceId, entry.sessionId);
       return;
     }
-    if (!snapshot.ready || snapshot.loading || snapshot.error) return;
-    pendingSnapshot = snapshot;
+    // Keep maxWaitTimer armed across `loading: true` transitions so continuous streaming
+    // refreshes cannot indefinitely starve disk persistence of the last settled snapshot.
+    if (!snapshot.ready || snapshot.loading) return;
+    // While a two-phase latest-first refresh is still bridging a gap back to prior cached pages,
+    // do not overwrite or park the Phase-1-only window over a fuller disk snapshot.
+    if (entry.view.isBridgingGap()) {
+      clearTimers();
+      return;
+    }
+    if (!entry.view.isActive() && snapshot.stale && dirtySince !== null
+      && pendingSnapshot.items === snapshot.items && pendingSnapshot.readReceipt === snapshot.readReceipt) {
+      park();
+      return;
+    }
+    pendingSnapshot = snapshot.error ? { ...snapshot, error: null } : snapshot;
     // A new authoritative snapshot after rewind gets new write authority. Old timers/unmounts
     // keep their old authority and cannot repopulate a cleared snapshot.
     writeAuthority = historyDiskAuthority(entry.deviceId, entry.sessionId);
-    if (!entry.view.isActive()) { persist(); return; }
-    timer = setTimeout(persist, 1200);
+    // Avoid re-arming timers or parking when setActive(false) / no-op refreshes republish the
+    // exact same persistable references that are already committed on disk.
+    if (isHistorySnapshotWritten(writeAuthority, snapshot)) {
+      clearTimers();
+      return;
+    }
+    if (!entry.view.isActive()) { park(); return; }
+    const now = Date.now();
+    if (dirtySince === null) dirtySince = now;
+    const elapsed = now - dirtySince;
+    if (elapsed >= HISTORY_PERSIST_MAX_WAIT_MS) {
+      persist();
+      return;
+    }
+    timer = setTimeout(persist, HISTORY_PERSIST_DEBOUNCE_MS);
+    if (!maxWaitTimer) {
+      maxWaitTimer = setTimeout(persist, HISTORY_PERSIST_MAX_WAIT_MS - elapsed);
+    }
   };
   const unsubscribe = entry.view.subscribe(onSnapshot);
   // Retire an existing downgrade (clearing its disk projection), then retry the
@@ -122,7 +195,9 @@ export function mountRemoteHistoryView(
   void entry.view.restoreCachedView(() => readHistoryDisk(authority)).finally(() => onCacheSettled?.());
   return () => {
     unsubscribe();
-    persist();
+    // Only a snapshot still waiting for its debounce/max-wait needs parking; written ones are skipped.
+    if (timer || maxWaitTimer) park();
+    else clearTimers();
     if (--entry.consumers > 0) return;
     entry.view.setActive(false);
     const key = keyFor(entry.deviceId, entry.sessionId);

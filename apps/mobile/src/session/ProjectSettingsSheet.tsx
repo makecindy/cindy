@@ -1,7 +1,9 @@
 import {
   isExplicitProjectRepositoryAddress,
   parseProjectRepository,
-  projectCreationFolderName,
+  projectCreationDirectoryPreview,
+  type ProjectFolderAvailability,
+  type HostProjectAliasesSnapshot,
 } from "@cindy/maker-shared/project-alias-sync";
 import { createMobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import { useOrcaWorkerDirectoryPicker } from "./useOrcaWorkerDirectoryPicker";
@@ -12,11 +14,12 @@ import {
   type ProjectDirectory,
 } from "@cindy/maker-shared/project-alias-sync";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Keyboard, Pressable, StyleSheet, View } from "react-native";
-import { ChevronDown, Pencil, Check, Monitor } from "lucide-react-native";
+import { ActivityIndicator, Alert, Keyboard, Pressable, StyleSheet, View } from "react-native";
+import { Archive, ArchiveRestore, ChevronDown, FolderMinus, Pencil, Check } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
 import {
+  HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_ALIASES_GET_CHANNEL,
   isProjectImage,
   isProjectImageDraft,
@@ -33,10 +36,14 @@ import {
   defaultProjectLetters,
   defaultProjectColor,
   resolveProjectIcon,
+  resolveProjectNotificationsMuted,
+  resolveProjectSettingsNamePatch,
   projectAliasComparisonKey,
   validProjectIcon,
 } from "@cindy/maker-shared/project-alias-sync";
+import { SettingsGroup, SettingsSwitchRow } from "./SettingsGroupRows";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { LinkedMobileDeviceIcon } from "@/device-link/MobileDeviceIcon";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -65,6 +72,8 @@ import {
   projectIconColor,
   useAutomaticProjectIcon,
 } from "./ProjectIcon";
+import { useProjectArchiveAction } from "./useProjectArchiveAction";
+import { removeRemoteRecentWorkdir } from "./remoteRecentWorkdirs";
 
 export function ProjectSettingsSheet({
   deviceId,
@@ -73,11 +82,13 @@ export function ProjectSettingsSheet({
   title,
   directory: initialDirectory,
   create = false,
+  archiveAction = "archive",
   onCreated,
   visible,
   onClose,
 }: {
   create?: boolean;
+  archiveAction?: "archive" | "unarchive";
   onCreated?(directory: string): void;
   deviceId: string;
   deviceName?: string | null;
@@ -108,6 +119,9 @@ export function ProjectSettingsSheet({
     }
   };
   const { invoke } = useDeviceLink();
+  const projectArchive = useProjectArchiveAction();
+  const [removingRecent, setRemovingRecent] = useState(false);
+  const [recentRemoved, setRecentRemoved] = useState(false);
   const [directory, setDirectory] = useState(initialDirectory);
   const projectKey = create ? `local:${directory}` : existingKey;
   const snapshot = useRemoteProjectAliases().get(deviceId);
@@ -132,8 +146,18 @@ export function ProjectSettingsSheet({
   };
   const repositoryCreation = create && (snapshot?.settingsVersion ?? 0) >= 7;
   const automaticDirectory = repositoryCreation && !directory;
+  const [conflict, setConflict] = useState<ProjectFolderAvailability | null>(null);
+  const formEpoch = useRef(0);
+  useEffect(() => {
+    setConflict(null);
+    return () => { formEpoch.current++; };
+  }, [deviceId, name, directory, source, snapshot?.creationRoot, snapshot?.ownerStamp?.ownerGeneration, visible]);
   const directoryPreview = automaticDirectory
-    ? `${snapshot?.creationRoot ?? ""}/${projectCreationFolderName(name || parseProjectRepository(repositoryUrl)?.name || "Project")}`
+    ? projectCreationDirectoryPreview(
+        snapshot?.creationRoot,
+        snapshot?.platform,
+        name || parseProjectRepository(repositoryUrl)?.name || "Project",
+      )
     : directory;
   const changeRepository = (value: string) => {
     const previous = parseProjectRepository(repositoryUrl);
@@ -163,6 +187,9 @@ export function ProjectSettingsSheet({
   const [initialDirectories, setInitialDirectories] = useState<
     readonly ProjectDirectory[]
   >([]);
+  const [notificationsMuted, setNotificationsMuted] = useState(false);
+  const [initialNotificationsMuted, setInitialNotificationsMuted] =
+    useState(false);
   const [icon, setIcon] = useState<string | null>(null);
   const [initial, setInitial] = useState<{
     name: string;
@@ -187,6 +214,9 @@ export function ProjectSettingsSheet({
       const roots = resolveProjectDirectories(snapshot, projectKey) ?? [];
       setDirectories(roots);
       setInitialDirectories(roots);
+      const muted = resolveProjectNotificationsMuted(snapshot, projectKey);
+      setNotificationsMuted(muted);
+      setInitialNotificationsMuted(muted);
     }
   }, [snapshot, initial, title, projectKey]);
   const initializedCreationKey = useRef(projectKey);
@@ -209,6 +239,7 @@ export function ProjectSettingsSheet({
     const savedIcon = resolveProjectIcon(snapshot, projectKey);
     const savedDirectories =
       resolveProjectDirectories(snapshot, projectKey) ?? [];
+    const savedMuted = resolveProjectNotificationsMuted(snapshot, projectKey);
     if (directory) {
       setName((current) =>
         !current.trim() || !nameEdited.current
@@ -222,9 +253,21 @@ export function ProjectSettingsSheet({
         ? savedDirectories
         : current,
     );
+    setNotificationsMuted((current) =>
+      current === initialNotificationsMuted ? savedMuted : current,
+    );
     setInitial({ name: savedName, icon: savedIcon });
     setInitialDirectories(savedDirectories);
-  }, [create, projectKey, directory, snapshot, initial, initialDirectories]);
+    setInitialNotificationsMuted(savedMuted);
+  }, [
+    create,
+    projectKey,
+    directory,
+    snapshot,
+    initial,
+    initialDirectories,
+    initialNotificationsMuted,
+  ]);
   const [stage, setStage] = useState<"profile" | "icon">("profile");
   const [mode, setMode] = useState<"symbols" | "emoji" | "letters" | "image">(
     "symbols",
@@ -261,6 +304,9 @@ export function ProjectSettingsSheet({
       mounted.current = false;
     };
   }, []);
+  const canEditMute =
+    (snapshot?.settingsVersion ?? 0) >=
+    HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
   const available =
     !!initial && (snapshot?.settingsVersion ?? 0) >= (create ? 6 : 2);
   const dirty =
@@ -268,6 +314,7 @@ export function ProjectSettingsSheet({
     ((create && (!!directory.trim() || !!repositoryUrl.trim())) ||
       name.trim() !== initial.name ||
       icon !== initial.icon ||
+      (canEditMute && notificationsMuted !== initialNotificationsMuted) ||
       JSON.stringify(directories) !== JSON.stringify(initialDirectories));
   const disabled = busy || imageBusy || !available;
   const close = () => {
@@ -287,7 +334,10 @@ export function ProjectSettingsSheet({
       { text: label("discard"), style: "destructive", onPress: onClose },
     ]);
   };
-  const save = async () => {
+  const useExisting = () => {
+    if (conflict?.existingKind === "directory") setDirectory(conflict.requestedPath);
+  };
+  const save = async (createNumbered = false) => {
     if (
       lock.current ||
       !available ||
@@ -312,12 +362,22 @@ export function ProjectSettingsSheet({
     const value: {
       name?: string;
       icon?: string | null;
+      notificationsMuted?: boolean;
       directories?: readonly ProjectDirectory[];
     } = {};
-    if (name.trim() !== initial!.name)
-      value.name = name.trim() === defaultName ? "" : name.trim();
-    if (create && !directory && name.trim()) value.name = name.trim();
+    const nextName = resolveProjectSettingsNamePatch({
+      create,
+      directory,
+      name,
+      initialName: initial!.name,
+      defaultName,
+      nameEdited: nameEdited.current,
+    });
+    if (nextName !== undefined) value.name = nextName;
     if (icon !== initial!.icon) value.icon = icon;
+    if (canEditMute && notificationsMuted !== initialNotificationsMuted) {
+      value.notificationsMuted = notificationsMuted;
+    }
     if (
       (create &&
         resolveProjectDirectories(snapshot, projectKey) === undefined) ||
@@ -325,6 +385,20 @@ export function ProjectSettingsSheet({
     )
       value.directories = directories;
     try {
+      if (automaticDirectory && !repositoryExpanded && (snapshot.settingsVersion ?? 0) >= 8 && !createNumbered) {
+        const epoch = formEpoch.current;
+        const reply = (await invoke(deviceId, PROJECT_ALIASES_GET_CHANNEL, [{ previewName: name }])) as HostProjectAliasesSnapshot;
+        if (formEpoch.current !== epoch || !isMobileAuthOwnerCurrent(owner)) return;
+        if (!reply?.folderAvailability || reply.ownerStamp?.dataOwnerId !== snapshot.ownerStamp.dataOwnerId ||
+            reply.ownerStamp?.ownerGeneration !== snapshot.ownerStamp.ownerGeneration) {
+          setError(label("checkLocationFailed"));
+          return;
+        }
+        if (reply.folderAvailability.existingKind) {
+          setConflict(reply.folderAvailability);
+          return;
+        }
+      }
       const result = (await invoke(deviceId, PROJECT_SETTINGS_SET_CHANNEL, [
         {
           create,
@@ -507,7 +581,7 @@ export function ProjectSettingsSheet({
           disabled:
             disabled ||
             (stage === "profile"
-              ? !dirty ||
+              ? !!conflict || !dirty ||
                 (create &&
                   (snapshot?.settingsVersion ?? 0) < 7 &&
                   !directory.trim())
@@ -692,12 +766,32 @@ export function ProjectSettingsSheet({
               )}
               <View style={styles.location}>
                 <View style={styles.computer}>
-                  <Monitor size={iconSize.md} color={colors.textSecondary} />
+                  <LinkedMobileDeviceIcon
+                    deviceId={deviceId}
+                    name={deviceName}
+                    size={iconSize.md}
+                    color={colors.textSecondary}
+                  />
                   <Text style={[styles.note, noteColor]}>
                     {deviceName || label("thisComputer")}
                   </Text>
                 </View>
-                <ProjectDirectoriesEditor
+                {conflict && (
+                  <View style={styles.location}>
+                    <Text selectable style={[styles.note, { color: colors.textPrimary }]}>
+                      {label(conflict.existingKind === "directory" ? "folderExists" : "pathOccupied")} {conflict.requestedPath}
+                    </Text>
+                    <Text selectable style={[styles.note, noteColor]}>{conflict.availablePath}</Text>
+                    {conflict.existingKind === "directory" && (
+                      <MainWindowActionButton action={{ label: label("useExistingFolder"), onPress: useExisting, disabled }} />
+                    )}
+                    <MainWindowActionButton action={{
+                      label: t("settings.projectInfo.createNamedFolder", { name: projectDirectoryName(conflict.availablePath) }),
+                      onPress: () => void save(true), tone: "secondary", disabled,
+                    }} />
+                  </View>
+                )}
+                {!conflict && (<ProjectDirectoriesEditor
                   mainDirectory={directoryPreview}
                   automatic={automaticDirectory}
                   onChooseMainDirectory={
@@ -728,8 +822,167 @@ export function ProjectSettingsSheet({
                       ? undefined
                       : () => browse(directoryPreview ? "additional" : "main")
                   }
-                />
+                />)}
               </View>
+              {canEditMute && (
+                <SettingsGroup footer={label("muteNotificationsHint")}>
+                  <SettingsSwitchRow
+                    label={label("muteNotifications")}
+                    value={notificationsMuted}
+                    onValueChange={setNotificationsMuted}
+                    disabled={disabled}
+                    switchTestID="projectSettings.muteNotificationsSwitch"
+                  />
+                </SettingsGroup>
+              )}
+              {!create && directory && !projectKey.startsWith("remote:") ? (
+                <View
+                  style={[styles.manageSection, { borderTopColor: colors.border }]}
+                  testID="projectSettings.manageSection"
+                >
+                  <Text style={[styles.manageSectionTitle, { color: colors.textTertiary }]}>
+                    {t("devices.list.projectArchive.manageSection")}
+                  </Text>
+                  <View
+                    style={[
+                      styles.manageCard,
+                      {
+                        backgroundColor: colors.surfaceElevated,
+                        borderColor: colors.border,
+                      },
+                    ]}
+                  >
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t(
+                        archiveAction === "unarchive"
+                          ? "devices.list.projectActions.unarchiveAll"
+                          : "devices.list.projectActions.archiveAll",
+                      )}
+                      accessibilityState={{
+                        busy: Boolean(projectArchive.busy),
+                        disabled: (busy || imageBusy || projectArchive.busy) || undefined,
+                      }}
+                      disabled={busy || imageBusy || projectArchive.busy}
+                      onPress={() => {
+                        void projectArchive.run({
+                          deviceId,
+                          deviceName,
+                          directory,
+                          projectTitle: name.trim() || defaultName,
+                          action: archiveAction,
+                          onCompleted: () => onClose(),
+                        });
+                      }}
+                      style={({ pressed }) => [
+                        styles.manageActionRow,
+                        {
+                          opacity:
+                            busy || imageBusy || projectArchive.busy
+                              ? 0.5
+                              : pressed
+                                ? 0.65
+                                : 1,
+                        },
+                      ]}
+                      testID="projectSettings.archiveAllAction"
+                    >
+                      {archiveAction === "unarchive" ? (
+                        <ArchiveRestore size={iconSize.md} color={colors.textSecondary} />
+                      ) : (
+                        <Archive size={iconSize.md} color={colors.textSecondary} />
+                      )}
+                      <Text style={[styles.manageActionLabel, textColor]} numberOfLines={1}>
+                        {t(
+                          archiveAction === "unarchive"
+                            ? "devices.list.projectActions.unarchiveAll"
+                            : "devices.list.projectActions.archiveAll",
+                        )}
+                      </Text>
+                      {projectArchive.busy ? (
+                        <ActivityIndicator size="small" color={colors.textTertiary} />
+                      ) : null}
+                    </Pressable>
+                    <View
+                      style={[
+                        styles.manageDivider,
+                        { backgroundColor: colors.border },
+                      ]}
+                    />
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        recentRemoved
+                          ? t("session.new.recentDirRemoved")
+                          : t("session.new.removeRecentDirTitle")
+                      }
+                      accessibilityState={{
+                        busy: removingRecent || undefined,
+                        disabled:
+                          (busy || imageBusy || removingRecent || recentRemoved) ||
+                          undefined,
+                      }}
+                      disabled={busy || imageBusy || removingRecent || recentRemoved}
+                      onPress={() => {
+                        const projectLabel = name.trim() || defaultName;
+                        Alert.alert(
+                          t("session.new.removeRecentDirTitle"),
+                          t("session.new.removeRecentDirConfirm", { name: projectLabel }),
+                          [
+                            { text: t("shared.cancel"), style: "cancel" },
+                            {
+                              text: t("session.new.removeRecentDirAction"),
+                              style: "destructive",
+                              onPress: () => {
+                                setRemovingRecent(true);
+                                void removeRemoteRecentWorkdir(invoke, deviceId, directory)
+                                  .then((res) => {
+                                    if (!mounted.current) return;
+                                    if (res.ok) setRecentRemoved(true);
+                                    else setError(t("session.new.removeRecentDirFailed"));
+                                  })
+                                  .finally(() => {
+                                    if (mounted.current) setRemovingRecent(false);
+                                  });
+                              },
+                            },
+                          ],
+                        );
+                      }}
+                      style={({ pressed }) => [
+                        styles.manageActionRow,
+                        {
+                          opacity:
+                            busy || imageBusy || removingRecent || recentRemoved
+                              ? 0.5
+                              : pressed
+                                ? 0.65
+                                : 1,
+                        },
+                      ]}
+                      testID="projectSettings.removeRecentDirAction"
+                    >
+                      <FolderMinus size={iconSize.md} color={colors.textSecondary} />
+                      <Text
+                        style={[
+                          styles.manageActionLabel,
+                          recentRemoved ? noteColor : textColor,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {recentRemoved
+                          ? t("session.new.recentDirRemoved")
+                          : t("session.new.removeRecentDirTitle")}
+                      </Text>
+                      {removingRecent ? (
+                        <ActivityIndicator size="small" color={colors.textTertiary} />
+                      ) : recentRemoved ? (
+                        <Check size={iconSize.sm} color={colors.textTertiary} />
+                      ) : null}
+                    </Pressable>
+                  </View>
+                </View>
+              ) : null}
             </>
           ) : (
             <>
@@ -1160,6 +1413,39 @@ const styles = StyleSheet.create({
     borderRadius: radius.container,
   },
   location: { gap: spacing.lg, paddingHorizontal: spacing.sm },
+  manageSection: {
+    gap: spacing.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    marginHorizontal: spacing.sm,
+    paddingTop: spacing.lg,
+  },
+  manageSectionTitle: {
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.semibold,
+  },
+  manageCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.container,
+    overflow: "hidden",
+  },
+  manageActionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+    minHeight: 48,
+    paddingHorizontal: spacing.md,
+  },
+  manageDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: spacing.md + iconSize.md + spacing.md,
+  },
+  manageActionLabel: {
+    flex: 1,
+    fontSize: typeScale.bodySmall,
+    lineHeight: lineHeight.bodySmall,
+    fontWeight: fontWeight.regular,
+  },
   computer: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
   directoryRow: {
     flexDirection: "row",

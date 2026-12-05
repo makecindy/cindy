@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { INDEFINITE_SNOOZE_UNTIL, isTeammateOwnInboxTask, taskSnoozeUntil, LIVE_TASK_PRIORITY, liveTaskPriorityRank, taskInboxSection, teammateInboxSection } from '../liveTaskPriority';
+import { INDEFINITE_SNOOZE_UNTIL, isTeammateOwnInboxTask, taskSnoozeUntil, LIVE_TASK_PRIORITY, liveTaskPriorityRank, taskInboxSection } from '../liveTaskPriority';
 
 describe('liveTaskPriorityRank', () => {
   it('puts waiting (including error) ahead of unread, then running, then rest', () => {
@@ -75,23 +75,6 @@ it('lists a teammate task only while it needs the user or runs', () => {
   expect(taskInboxSection({ status: 'archived' }, teammate, now)).toBe('archived');
 });
 
-// 2026-11-20 user decision: a teammate's main conversation is one inbox row. Idle and read it is
-// left out (the teammate section still lists it); a snooze must not swallow a later request.
-it('lists a teammate conversation by whose turn it is and wakes its snooze on new input', () => {
-  const now = Date.parse('2026-11-20T08:00:00Z');
-  expect(teammateInboxSection('awaiting', null, now)).toBe('inbox');
-  expect(teammateInboxSection('error', null, now)).toBe('inbox');
-  expect(teammateInboxSection('done', null, now)).toBe('inbox');
-  expect(teammateInboxSection('unread', null, now)).toBe('inbox');
-  expect(teammateInboxSection('running', null, now)).toBe('working');
-  expect(teammateInboxSection('idle', null, now)).toBeNull();
-  const snooze = { snoozedAt: new Date(now).toISOString(), snoozedUntil: INDEFINITE_SNOOZE_UNTIL };
-  expect(teammateInboxSection('awaiting', snooze, now + 1)).toBe('snoozed');
-  expect(teammateInboxSection('idle', snooze, now + 1)).toBe('snoozed');
-  expect(teammateInboxSection('awaiting', { ...snooze, userSendAt: new Date(now + 1).toISOString() }, now + 2)).toBe('inbox');
-  expect(teammateInboxSection('idle', { ...snooze, snoozedUntil: new Date(now + 1000).toISOString() }, now + 1000)).toBeNull();
-});
-
 // 2026-11-22 user decision: a task a teammate opened in the owner's project was left out of the
 // inbox with its result, while the hand-off skill told the teammate not to ask for it back: the
 // result was in neither place and work went unfinished. Only the teammate's own conversations and
@@ -118,4 +101,48 @@ it('keeps idle read pins out of Pending until they need attention again', () => 
   expect(taskInboxSection(pin, idle, 0)).toBeNull();
   expect(taskInboxSection(pin, { ...idle, unread: true }, 0)).toBe('inbox');
   expect(taskInboxSection(pin, { ...idle, waiting: true }, 0)).toBe('inbox');
+});
+
+// 2026-12-05 user decision: a PR follow-up task left Pending as soon as it was read, so its updates
+// were never confirmed. Reading never settles a task; only Done (inboxHandledAt) does, until the
+// next visible activity. Minimal failing input before the fix: a read, idle, followed task with
+// inboxHandledAt: null landed in 'working'. Hosts that predate the field (undefined) keep the old rule.
+it('keeps read automation-bound and pinned tasks in Pending until Done covers their latest activity', () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 5, 8, minute)).toISOString();
+  const idle = { running: false, waiting: false };
+  const followed = { ...idle, following: true };
+  const pin = { pinnedAt: at(0) };
+  const cases: Array<[string, object, object, string | null]> = [
+    ['followed, never handled', { lastActivityAt: at(5), inboxHandledAt: null }, followed, 'inbox'],
+    ['followed, Done after the latest activity', { lastActivityAt: at(5), inboxHandledAt: at(6) }, followed, 'working'],
+    ['followed, a new visible round after Done', { lastActivityAt: at(7), inboxHandledAt: at(6) }, followed, 'inbox'],
+    ['followed, only a user send since Done', { userSendAt: at(5), inboxHandledAt: at(5) }, followed, 'working'],
+    ['followed on a host without the field', { lastActivityAt: at(5) }, followed, 'working'],
+    ['unbound task during a silent run', { inboxHandledAt: null }, { ...idle, quietRun: true }, 'working'],
+    ['followed, result still unread', { lastActivityAt: at(5), inboxHandledAt: at(6) }, { ...followed, unread: true }, 'inbox'],
+    ['pinned, never handled', { ...pin, lastActivityAt: at(5), inboxHandledAt: null }, idle, 'inbox'],
+    ['pinned, Done after the latest activity', { ...pin, lastActivityAt: at(5), inboxHandledAt: at(6) }, idle, null],
+    ['pinned, new activity after Done', { ...pin, lastActivityAt: at(7), inboxHandledAt: at(6) }, idle, 'inbox'],
+  ];
+  for (const [name, task, signals, section] of cases) {
+    expect(taskInboxSection(task, signals as Parameters<typeof taskInboxSection>[1], Date.parse(at(10))), name).toBe(section);
+  }
+});
+
+// Unit: Project-level Do-Not-Disturb (Plan B) keeps normal/unread tasks out of Inbox Pending,
+// while running stays in Working and errors / pending interactions (`waiting: true`) still enter Pending.
+it('keeps muted-project tasks out of Pending while preserving Working, Waiting, Snoozed, and Archived', () => {
+  const now = Date.parse('2026-12-04T08:00:00Z');
+  const muted = { running: false, waiting: false, projectMuted: true };
+  expect(taskInboxSection({}, muted, now)).toBeNull();
+  expect(taskInboxSection({}, { ...muted, unread: true }, now)).toBeNull();
+  expect(taskInboxSection({}, { ...muted, unread: true, turnInboxPolicy: 'notify' }, now)).toBe('inbox');
+  const silent = { running: false, waiting: false, turnInboxPolicy: 'silent' as const };
+  expect(taskInboxSection({}, silent, now)).toBeNull();
+  expect(taskInboxSection({}, { ...silent, waiting: true }, now)).toBe('inbox');
+  expect(taskInboxSection({}, { ...muted, running: true }, now)).toBe('working');
+  expect(taskInboxSection({}, { ...muted, waiting: true }, now)).toBe('inbox');
+  expect(taskInboxSection({}, { ...muted, running: true, waiting: true }, now)).toBe('inbox');
+  expect(taskInboxSection({ snoozedUntil: new Date(now + 1000).toISOString() }, muted, now)).toBe('snoozed');
+  expect(taskInboxSection({ status: 'archived' }, muted, now)).toBe('archived');
 });

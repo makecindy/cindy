@@ -1,10 +1,18 @@
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { Copy, Settings, type LucideIcon } from 'lucide-react';
+import { Bell, Copy, ExternalLink, FileText, RefreshCw, RotateCcw, Settings, type LucideIcon } from 'lucide-react';
 import { isGhostCardIconName, type GhostCardIconName } from '../../shared/ghost';
 
 /** 卡内图标位用的就是 App 里的同名 Lucide 图标,不另画一份。 */
-const ICONS = { settings: Settings, copy: Copy } satisfies Record<GhostCardIconName, LucideIcon>;
+const ICONS = {
+  settings: Settings,
+  copy: Copy,
+  'rotate-ccw': RotateCcw,
+  'refresh-cw': RefreshCw,
+  bell: Bell,
+  'file-text': FileText,
+  'external-link': ExternalLink,
+} satisfies Record<GhostCardIconName, LucideIcon>;
 const markup = new Map<LucideIcon, string>();
 
 /**
@@ -32,6 +40,8 @@ export function preloadAppIconMarkup(icons: readonly LucideIcon[]): void {
   for (const Icon of icons) appIconMarkup(Icon);
 }
 
+preloadAppIconMarkup(Object.values(ICONS));
+
 function iconMarkup(name: GhostCardIconName): string {
   return appIconMarkup(ICONS[name]);
 }
@@ -41,7 +51,9 @@ export function fillGhostCardIcons(doc: Document): void {
   doc.querySelectorAll<HTMLElement>('[data-ghost-icon]').forEach((slot) => {
     const name = slot.dataset.ghostIcon ?? '';
     if (!isGhostCardIconName(name) || slot.dataset.xdtIconFilled === name) return;
-    slot.innerHTML = iconMarkup(name);
+    const svg = iconMarkup(name);
+    if (!svg) return;
+    slot.innerHTML = svg;
     slot.dataset.xdtIconFilled = name;
   });
 }

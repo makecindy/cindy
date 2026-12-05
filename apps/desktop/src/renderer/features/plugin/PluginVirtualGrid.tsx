@@ -75,6 +75,14 @@ export function PluginVirtualGrid({ count, scrollRef, renderItem, onRange, cache
     initialOffset: cache?.offset ?? 0,
     onChange: instance => { if (active && cache) cache.offset = instance.scrollOffset ?? 0; },
     initialMeasurementsCache: cache?.measurements });
+  const measureRow = useCallback((element: HTMLDivElement | null) => {
+    rows.measureElement(element);
+    if (!element || !activity.current || !rows.isScrolling) return;
+    // During scrolling the virtualizer defers measurement to ResizeObserver.
+    // Measure a newly mounted row before paint so its estimate cannot leave a gap.
+    const height = element.offsetHeight;
+    if (height > 0) rows.resizeItem(rows.indexFromElement(element), height);
+  }, [rows]);
   const wasActive = useRef(active);
   useLayoutEffect(() => {
     const resume = active && !wasActive.current;
@@ -91,6 +99,15 @@ export function PluginVirtualGrid({ count, scrollRef, renderItem, onRange, cache
     if (previousColumns.current !== columns) rows.measure();
     previousColumns.current = columns;
   }, [columns, rows]);
+  useLayoutEffect(() => {
+    if (!active || !grid) return;
+    // Hidden rows use cached/estimated sizes. On reveal (or remount), read
+    // the visible rows together before updating the virtualizer; its normal
+    // sync measurement otherwise reuses those estimates until a resize fires.
+    const sizes = [...rows.elementsCache.values()].map(element =>
+      [rows.indexFromElement(element), element.offsetHeight] as const);
+    for (const [index, height] of sizes) if (height > 0) rows.resizeItem(index, height);
+  }, [active, grid, columns, rows]);
   const currentColumns = useRef(columns);
   currentColumns.current = columns;
   useLayoutEffect(() => () => {
@@ -120,7 +137,7 @@ export function PluginVirtualGrid({ count, scrollRef, renderItem, onRange, cache
   return <div ref={setGrid} className="plugin-catalog-virtual-grid"
     data-plugin-list-scrolling={active && rows.isScrolling ? true : undefined}
     style={{ height: rows.getTotalSize(), position: 'relative' }}>
-    {visible.map(row => <div key={row.key} ref={rows.measureElement} data-index={row.index}
+    {visible.map(row => <div key={row.key} ref={measureRow} data-index={row.index}
       style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${row.start - margin}px)`,
         display: 'grid', gridTemplateColumns: groups?.[row.index]?.header !== undefined ? '1fr' : `repeat(${columns}, minmax(0, 1fr))`, columnGap: 'var(--space-8)', paddingBottom: 'var(--space-2)' }}>
       {groups?.[row.index]?.header !== undefined ? renderGroup?.(groups[row.index]!.header!) : indices(row.index).map(index =>

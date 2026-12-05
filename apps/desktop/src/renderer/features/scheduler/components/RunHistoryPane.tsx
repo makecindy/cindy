@@ -1,5 +1,5 @@
 import { GithubAppCard } from '@/features/cc-agent/GithubAppCard';
-import { schedulePrTriggers } from '@cindy/maker-scheduler/pr-trigger';
+import { schedulePrTriggers, isGithubPrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../../shared/openPathResult';
 /**
@@ -25,7 +25,7 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
-import type { Schedule, ScheduleAgentKind, ScheduleRun } from '@cindy/maker-scheduler';
+import type { Schedule, ScheduleAgentKind, ScheduleRun, SchedulerDeferredSchedule } from '@cindy/maker-scheduler';
 import { usePluginEngineIdentity } from '@/hooks/usePluginEngines';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useCCSessions } from '@/hooks/useCCSessions';
@@ -37,6 +37,7 @@ import { cronToConfig, formatIntervalDuration, summarizeConfig } from '../lib/cr
 import { describeDestination, humanizeAgentKind } from '../lib/formatters';
 import { useProjectLabel } from '../hooks/useProjectLabel';
 import { groupRunsForHistory } from '../lib/runHistoryGrouping';
+import { deferralReasonKey } from '../lib/deferralReason';
 
 import { RunHistoryCard } from './RunHistoryCard';
 import { WebhookTriggerPanel } from './WebhookTriggerPanel';
@@ -58,6 +59,8 @@ interface Props {
   runNowBusy?: boolean;
   /** The editor owns connection setup while its modal covers this pane. */
   connectionSetupVisible?: boolean;
+  /** 本调度当前连续顺延时的运行期状态。 */
+  deferral?: SchedulerDeferredSchedule;
 }
 
 export function RunHistoryPane({
@@ -68,6 +71,7 @@ export function RunHistoryPane({
   onDelete,
   runNowBusy = false,
   connectionSetupVisible = true,
+  deferral,
 }: Props) {
   const { t } = useTranslation();
   // 插件引擎自动任务按引擎自己的名字显示(插件停用后用通用名称；另一台电脑时从该电脑目录读取)。
@@ -89,6 +93,35 @@ export function RunHistoryPane({
   const [expandedSessionIds, setExpandedSessionIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [feishu, setFeishu] = useState<{ id: string; token?: string; name?: string; state: string } | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const deliveryApi = window.electronAPI?.maker?.schedule?.feishuDelivery;
+  useEffect(() => {
+    if (!s.targetSessionId || !deliveryApi) { setFeishu(null); return; }
+    let generation = 0;
+    const refresh = () => {
+      const request = ++generation;
+      void deliveryApi(s.id).then(view => { if (request === generation) setFeishu(view && { ...view, id: s.id }); })
+        .catch(() => { if (request === generation) setFeishu(null); });
+    };
+    refresh();
+    let lastBinding: string | undefined;
+    const off = window.electronAPI.hookControl?.onStatusChanged?.(({ feishu: lane }) => {
+      const binding = JSON.stringify([lane?.status, lane?.bindings, lane?.binding, lane?.companionBotId]);
+      if (binding !== lastBinding) { lastBinding = binding; refresh(); }
+    });
+    return () => { generation++; off?.(); };
+  }, [s.id, s.targetSessionId, s.updatedAt, deliveryApi]);
+  const grantButton = typeof deliveryApi === 'function' && feishu?.id === s.id && feishu.state === 'confirm' && feishu.name && feishu.token ? (
+    <Button type="button" variant="secondary" size="sm" disabled={confirming} onClick={async () => {
+      setConfirming(true);
+      try {
+        const updated = await deliveryApi(s.id, feishu.token);
+        setFeishu(updated && { ...updated, id: s.id });
+      } catch { toast.error(t('scheduler.feishuConfirmChanged')); }
+      finally { setConfirming(false); }
+    }}>{t('scheduler.feishuConfirm', { name: feishu.name })}</Button>
+  ) : null;
   const { confirm } = useConfirmDialog();
 
   // 历史 cell 上的 agent icon 应反映"这次 run 实际用的 agent"，而不是 schedule 当前选的。
@@ -230,9 +263,12 @@ export function RunHistoryPane({
     ? t('scheduler.detail.manualTrigger')
     : s.intervalMs ? formatIntervalDuration(s.intervalMs, appI18n.language) : summarizeConfig(cronToConfig(s.cronExpr), t);
   const rules = schedulePrTriggers(s);
-  const prText = rules.map(rule => `${rule.url.replace('https://github.com/', '').replace('/pull/', '#').replace('/-/merge_requests/', '!')} · ${t(`scheduler.prTrigger.${rule.change}`)}`).join(', ');
+  // GitHub PR: owner/repo#N; GitLab MR: group/project!N.
+  const prText = rules.map(rule => `${rule.url.replace(/^https:\/\/github\.com\//, '').replace('/pull/', '#')
+    .replace(/^https:\/\/[^/]+\//, '').replace('/-/merge_requests/', '!')} · ${t(`scheduler.prTrigger.${rule.change}`)}`).join(', ');
+  const eventTitle = t(s.webhookTrigger?.source?.preset === 'plugin' ? 'scheduler.webhook.pluginTitle' : 'scheduler.webhook.title');
   const cronText = prText ? (s.manual ? prText : `${timingText} · ${prText}`) : s.webhookTrigger
-    ? s.manual ? t('scheduler.webhook.title') : `${timingText} · ${t('scheduler.webhook.title')}`
+    ? s.manual ? eventTitle : `${timingText} · ${eventTitle}`
     : timingText;
   const agentText = s.agentKind === 'acp'
     ? pluginEngineName ?? t('newChat.pluginEngines.genericName')
@@ -260,6 +296,11 @@ export function RunHistoryPane({
           <h2 className="truncate text-lg font-medium text-[var(--msg-assistant-text)]">
             {s.name}
           </h2>
+          {feishu?.id === s.id && feishu.state !== 'authorized' && (
+            <div className="text-sm text-[var(--text-secondary)]">
+              {grantButton ?? t('scheduler.feishuUnavailable')}
+            </div>
+          )}
           {s.expireAt != null && (
             <p className="text-xs text-[var(--text-secondary)]">
               {t('scheduler.deadline.label')} · {new Date(s.expireAt).toLocaleString(appI18n.language)} · {Intl.DateTimeFormat().resolvedOptions().timeZone}
@@ -286,6 +327,25 @@ export function RunHistoryPane({
               dest.prefix
             )}
           </p>
+          {s.status === 'active' && deferral && deferral.count > 0 && (
+            <p
+              className="truncate text-xs text-[var(--text-secondary)]"
+              title={
+                deferral.lastReason
+                  ? `${new Date(deferral.firstAt).toLocaleString(appI18n.language)} · ${t(`scheduler.deferral.${deferralReasonKey(deferral.lastReason)}`)}`
+                  : new Date(deferral.firstAt).toLocaleString(appI18n.language)
+              }
+            >
+              {t('scheduler.detail.deferredBanner', {
+                count: deferral.count,
+                reason: t(`scheduler.deferral.${deferralReasonKey(deferral.lastReason)}`),
+                since: new Date(deferral.firstAt).toLocaleTimeString(appI18n.language, {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                }),
+              })}
+            </p>
+          )}
         </div>
         {/* 动作区：从「Run now pill + Edit 图标 + ⋯ 溢出菜单」改为一排带图标+文字的 pill，
             语义直达（运行 / 编辑 / 启用·禁用 / 删除），少一次点击、不用猜图标含义。 */}
@@ -330,7 +390,8 @@ export function RunHistoryPane({
 
       {/* 连接引导与执行结果一起滚动，较小窗口仍能看完密钥和测试步骤。 */}
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
-        {rules.length > 0 && connectionSetupVisible && <GithubAppCard automation timedPrCheck={!s.manual} repositories={rules.map(rule => rule.url.split('/').slice(3, 5).join('/'))} />}
+        {rules.some(rule => isGithubPrTriggerUrl(rule.url)) && connectionSetupVisible && <GithubAppCard automation timedPrCheck={!s.manual}
+          repositories={rules.filter(rule => isGithubPrTriggerUrl(rule.url)).map(rule => rule.url.split('/').slice(3, 5).join('/'))} />}
         {s.webhookTrigger && <WebhookTriggerPanel key={s.id} schedule={s} connectionSetupVisible={connectionSetupVisible} />}
 
         {hasLoaded && (
@@ -375,6 +436,7 @@ export function RunHistoryPane({
                     <li key={entry.key}>
                       <RunHistoryCard
                         run={r}
+                        scheduleName={s.name}
                         agentKind={resolveRunAgent(r)}
                         sessionReference={r.sessionId ? sessionReferences.get(r.sessionId) : undefined}
                         onDelete={handleDeleteRun}
@@ -438,6 +500,7 @@ export function RunHistoryPane({
                             <li key={r.id}>
                               <RunHistoryCard
                                 run={r}
+                                scheduleName={s.name}
                                 agentKind={resolveRunAgent(r)}
                                 sessionReference={r.sessionId ? sessionReferences.get(r.sessionId) : undefined}
                                 onDelete={handleDeleteRun}

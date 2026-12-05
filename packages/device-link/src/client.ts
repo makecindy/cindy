@@ -5,9 +5,10 @@ import {
   resolveInvokePriority,
   invokeIntendedHoldMs,
 } from './invokePolicy.js';
+import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
 import { InvokeScheduler } from './invokeScheduler.js';
 import { RemoteListingReadCoalescer, type ListingUnderlyingControls } from './listingReadCoalescer.js';
-import { StallDiagnostics, diagnosticChannel, diagnosticOperation, diagnosticRef, shortDeviceRef } from './stallDiagnostics.js';
+import { RelayHeartbeatMeasurements, StallDiagnostics, diagnosticChannel, diagnosticOperation, diagnosticRef, shortDeviceRef } from './stallDiagnostics.js';
 import { SessionMessageReuse } from './sessionMessageReuse.js';
 import { HistoryViewDeltaCache, isHistoryViewDeltaMiss, type HistoryViewDeltaMiss } from './historyViewDelta.js';
 import {
@@ -46,6 +47,7 @@ import {
   backlogLabel,
   isBacklogChannel,
   summarizeBacklog,
+  summarizeQueuedChannels,
 } from './transportBacklog.js';
 import {
   PROTOCOL_VERSION,
@@ -107,6 +109,8 @@ import {
   type RetransmitEstimate,
 } from './transport.js';
 import { PLUGIN_SYNC_CHANNEL } from './pluginSyncProtocol.js';
+import { SSH_ACCESS_ANNOUNCE_CHANNEL } from './sshAccess.js';
+import { DL_REMOTE_TERMINAL_CHANNEL } from './remoteTerminal.js';
 import { RELAY_AUTH_CHANNEL, relayAuthHandshake } from './selfHostedRelayAuth.js';
 import { DIRECT_LINK_CAPABILITY, DIRECT_LINK_SIGNAL, PROVIDER_SHARE_DIRECT_CAPABILITY, DirectLinkNegotiator, parseDirectSignal,
   type DirectRuntime, type DirectDiagnostic, type DirectDiagnosticReason } from './directNegotiation.js';
@@ -300,11 +304,42 @@ function uuidFromBytes(bytes: Uint8Array): string {
  * Electron-agnostic:WebSocket 实现、token、设备信息全部由 host 注入。
  */
 
+/**
+ * 同进程 Agent-Net socket 给本端 DeviceLinkClient 的本地通知（relay-error 帧，`id` 为原 link-open，无 `src`）：
+ * 这条 link-open 写在对端重拨换掉的连接上，可能随它丢了。不是错误、不上 wire，客户端据此决定是否以原请求号重发，
+ * 从不因它 reject 请求；对端发来的同码帧一律忽略。
+ */
+export const LINK_OPEN_LOST = 'LINK_OPEN_LOST';
+
 // ─── host 注入契约 ────────────────────────────────────────────────────────────
+
+/** Cross-thread SharedArrayBuffer atomic epoch check for guarded outbound frames. */
+export interface WsWireEpochCheck {
+  buffer: SharedArrayBuffer;
+  expected: number;
+}
+
+/**
+ * Authorization guard forwarded down to async encrypted socket queues (e.g. AgentNetWorkerSocket,
+ * PortableSocket.pending, NativeTransport.Outgoing, WASM SendStream) so frames already handed to
+ * `ws.send()` are replaced or dropped right before engine submission if authorization is revoked.
+ */
+export interface WsWireGuard {
+  /** Synchronous in-thread check (optional; used when running in the same thread). */
+  isAuthorized?: () => boolean;
+  /** Atomic SharedArrayBuffer epoch checks (all must match `Atomics.load(view, 0) === expected`). */
+  epochs?: readonly WsWireEpochCheck[];
+  /** Serialized replacement Device Link frame (preserving reliable seq), or null to drop. */
+  replacement: string | null;
+}
 
 /** ws 库风格的最小 socket 接口(host 注入 ctor;测试注入 fake) */
 export interface WsLike {
   send(data: string): void;
+  /** Optional guarded send implemented by async encrypted sockets (AgentNetSocket / AgentNetWorkerSocket). */
+  sendGuarded?(data: string, wireGuard: WsWireGuard): void;
+  /** Optional proactive scrub of buffered guarded frames in async encrypted sockets (e.g. pending capability negotiation). */
+  scrubUnauthorizedPending?(): void;
   close(code?: number, reason?: string): void;
   terminate?(): void;
   /** browser / ws 都提供的发送缓冲字节数；缺省表示 host 无法观测。 */
@@ -350,6 +385,35 @@ export interface DeviceLinkFrameAuth {
   };
 }
 
+export interface OutboundSendGuard {
+  /** Checked immediately before any initial wire write or deferred/retry transmission. */
+  isAuthorized: () => boolean;
+  /**
+   * Optional sanitized replacement payload for `invoke-result` envelopes when authorization
+   * is revoked while queued. When omitted (e.g. for `push` envelopes), a queued reliable slot
+   * is replaced in-place with a transport skip placeholder so the reliable sequence advances
+   * cleanly without writing revoked data.
+   */
+  revokedPayload?: InvokeResultPayload;
+  /**
+   * Optional SharedArrayBuffer atomic epoch checks forwarded to encrypted socket queues
+   * (worker thread / PortableSocket / NativeTransport / WASM SendStream) so frames already
+   * passed to `ws.send()` are revoked before native/WASM engine submission.
+   */
+  wireEpochs?: readonly WsWireEpochCheck[];
+  /**
+   * Marks an already-sanitized revoked replacement frame (e.g. `REMOTE_TERMINAL_DISABLED`)
+   * so async encrypted sockets preserve `handoffOnClose` across non-reliable sends, pending
+   * queues, and channel resets/redials until the complete frame is handed to the core.
+   */
+  handoffOnClose?: boolean;
+}
+
+interface WireFrameSendGuard extends OutboundSendGuard {
+  /** Pre-built replacement wire envelope (e.g. reliable frame at same seq), or null to drop. */
+  replacementEnvelope?: Envelope | null;
+}
+
 interface RelayChallengeQueue {
   session: object;
   id: string;
@@ -357,7 +421,19 @@ interface RelayChallengeQueue {
   startedMonotonicAt: number;
   lastProbeAt: number;
   timer: ReturnType<typeof setTimeout> | null;
-  frames: Map<string, { env: Envelope; bytes: number; pending?: PendingRequest }>;
+  /** True when created or shared by a standalone probe (cold-start verify failure, reliable pending, or probe-only send). */
+  standaloneProbe: boolean;
+  /** Re-arms the queue timer at the ready-drain cadence when BACKPRESSURE defers a post-auth write. */
+  rescheduleReadyDrain: () => void;
+  frames: Map<string, {
+    env: Envelope;
+    bytes: number;
+    pending?: PendingRequest;
+    verifying?: boolean;
+    enqueuedAt: number;
+    enqueuedMonotonicAt: number;
+    sendGuard?: OutboundSendGuard;
+  }>;
 }
 
 export interface DeviceLinkClientOptions {
@@ -391,7 +467,7 @@ export interface DeviceLinkClientOptions {
    * 自建中转的设备签名。每帧取值:返回 null(官方中转)时不签名也不核对,wire 行为与旧版完全相同。
    * host 在官方与自建中转之间切换时与 `getToken` / `authorizationScheme` 同一轮生效。
    */
-  frameAuth?: () => DeviceLinkFrameAuth | null;
+  frameAuth?: (socket: WsLike | null) => DeviceLinkFrameAuth | null;
   /** 每次(重)连时的 hello payload(host 持有 deviceName / 开关 / busy 的真相) */
   getHello(): HelloPayload;
   createWebSocket: WsFactory;
@@ -693,6 +769,11 @@ export interface DeviceLinkPeerTransportReset {
 // A local transport can confirm revocation before it has a socket to emit 4410.
 export class DeviceLinkRegistrationRemovedError extends Error {}
 
+/** Private proof that expiry replaced the original reliable sequence before its first write. */
+class RetiredUnwrittenRequest extends DeviceLinkError {}
+
+const SCHEDULED_MODEL_RETRY_DELAY_MS = 350;
+
 export { DeviceLinkUnsentInvokeError } from './protocol.js';
 
 export function classifyConnectionIssue(
@@ -753,11 +834,20 @@ interface PendingRequest {
   hasWritten(): boolean;
   resolve(env: Envelope): void;
   reject(err: DeviceLinkError): void;
+  /** Caller guard rechecked before queued relay-auth writes and signature recovery resends. */
+  preSend?: () => void;
+  /** Async caller guard (e.g. daemon → desktop bridge) rechecked before deferred writes and resends. */
+  preSendAsync?: () => Promise<void>;
+  /** Guards against overlapping async preSend checks on relay link-open recovery. */
+  relayLinkRetryVerifying?: boolean;
+  failWith?: (err: unknown) => void;
   timer: ReturnType<typeof setTimeout>;
   /** 期望的响应 kind —— 配对时除 id 外还要 kind 一致,挡 id 撞但 kind 不符的帧。 */
   expectKind: 'invoke-result' | 'link-accept';
   /** link-open 的目标设备；显式关闭时据此取消仍在等待的 accept。 */
   dst?: string;
+  /** Outbound invoke channel, used to distinguish lightweight share metadata replies from workload traffic. */
+  channel?: string;
   /** 可靠 invoke 未 ACK 时可跨 relay 短断线继续等；其它请求立即失败。 */
   reliableDst?: string;
   /** 请求真正发出时所属的 peer link 代次，供迟到 relay-error 归属。 */
@@ -766,6 +856,8 @@ interface PendingRequest {
   retryAfterPeerReset?: () => void;
   /** 仅自建中转建链可在对端启动挑战更新后重送；沿用原 id、签名身份与请求期限。 */
   relayLinkRetry?: { envelope: Envelope; session: object };
+  /** link-open 可在其连接被对端重拨换掉后（LINK_OPEN_LOST）以原 id 重发一次；`resent` 记已重发。 */
+  lostLinkOpen?: { envelope: Envelope; resent: boolean };
   /** 幂等只读请求首次写出后的最大剩余等待毫秒数（仅在协商 read-deadline-v1 后附带在可靠层元数据上）。 */
   readDeadlineAfterWriteMs?: number;
   firstWrittenMonotonicAt?: () => number | undefined;
@@ -804,8 +896,12 @@ interface PendingReliableMessage {
   /** Backlog label (kind + allowlisted channel), diagnostics only; see transportBacklog.ts. */
   diagChannel?: string;
   writtenPreviously?: boolean;
+  /** Guards against overlapping async preSend checks before a reliable invoke's first physical write. */
+  verifyingPreSend?: boolean;
   /** Monotonic deadline for read-only invoke-results; past it the controller already timed out. */
   expiresAt?: number;
+  /** Optional pre-wire authorization guard re-evaluated before initial send and every retry. */
+  sendGuard?: OutboundSendGuard;
 }
 
 type ReliableSendPhase = 'down' | 'awaiting-confirm' | 'ready';
@@ -851,6 +947,8 @@ interface PeerTransportState {
   reliable: boolean;
   /** 本机可靠 stream 是否已被对端确认可接收；只控制 local → remote 发送。 */
   sendPhase: ReliableSendPhase;
+  /** The V1 relay lost this device since its last authenticated link handshake. */
+  relayPeerWentOffline?: boolean;
   /** 本机是否已提交对端 stream 基线；只控制 remote → local 接收。 */
   receiveReady: boolean;
   /** 新版入站 accept 等待对端回显 request id；新 offer 会原子替换旧代。 */
@@ -909,6 +1007,11 @@ interface PeerTransportState {
   lastReplayRemoteStreamId: string | null;
   /** Latest duplicate accept whose confirmation may prove a receive gap. */
   duplicateOpenRepair: { requestId: string; headSeq: number; throughSeq: number } | null;
+  /**
+   * 当前入站链路应答过的 link-open 与原样的 accept 帧；同 id 再到时原样重发（sendLinkAccept）。链路断开即清掉；不看
+   * linkGeneration：互控时出站方向的 accept 也会推进它。
+   */
+  acceptedInboundLinkOpen: { requestId: string; envelope: Envelope } | null;
   /** ACK-paced repair, bounded to the backlog captured by the accepted open. */
   confirmedGapRepair: { awaitingSeq: number; throughSeq: number } | null;
   /** One extra repair per sequence, retained across link resets of this stream. */
@@ -1063,10 +1166,8 @@ export class DeviceLinkClient {
   private handshakeTimeoutStreak = 0;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private pongMisses = 0;
-  /** 最近一次写出 ping 的单调时刻；收到 pong 或断线后清空。只用于展示 relay 往返。 */
-  private lastPingSentAt: number | null = null;
-  /** 当前 socket 上最近一次心跳往返样本；断线清零。只用于展示，不参与任何超时判定。 */
-  private lastRelayRttMs: number | null = null;
+  /** Measurement state belongs to one online relay socket. */
+  private relayHeartbeat: RelayHeartbeatMeasurements | null = null;
   /** 最近一次收到任何有效 relay 帧的时刻；避免把有业务流量的 socket 误判为僵死。 */
   private lastInboundAt = 0;
   /**
@@ -1197,6 +1298,7 @@ export class DeviceLinkClient {
       identity: () => this.selfDeviceId,
       peerDeviceId: (id) => parseProviderSharePeer(id)?.deviceId ?? (isScopedPeer(id) ? null : id),
       kind: (id) => isProviderSharePeer(id) ? 'share' : 'device',
+      shareActivityTracked: true,
       isBusy: (id) => {
         const peer = this.peerTransport.get(id);
         return this.opts.isPeerBusy?.(id) === true || !!peer?.pending.size || [...this.pending.values()].some(p => p.dst === id)
@@ -1494,8 +1596,7 @@ export class DeviceLinkClient {
         this.restartConnection('network-probe-timeout');
       }, Math.max(DEFAULT_TIMING.handshakeTimeoutMs, this.timing.handshakeTimeoutMs));
       try {
-        this.sendEnvelope({ v: PROTOCOL_VERSION, kind: 'ping' });
-        this.lastPingSentAt = this.monotonicNow();
+        this.sendHeartbeatPing(startedAt);
       } catch {
         // A full send buffer is not proof of a dead relay. Allow inbound traffic
         // to settle the same bounded probe rather than tearing down immediately.
@@ -1584,13 +1685,19 @@ export class DeviceLinkClient {
       stream.unackedNonPush = false;
     }
     this.delayedAckTimers.clear();
-    this.messageReuse.clear();
-    this.historyViewDelta.clear();
-    if (retainResultCache) this.invokeResultCache.fence();
-    else this.invokeResultCache.clear();
+    if (retainResultCache) {
+      this.messageReuse.fence();
+      this.historyViewDelta.fence();
+      this.invokeResultCache.fence();
+    } else {
+      this.messageReuse.clear();
+      this.historyViewDelta.clear();
+      this.invokeResultCache.clear();
+    }
     this.invokeDeltaBases.clear();
     this.inboundInvokeTransfer.clear();
     this.inboundInvokeChannels.clear();
+    this.outboundLightweightShareInvokes.clear();
     this.inboundInvokeDeadlines.clear();
     this.retiredReadInvokes.clear();
     this.clearSystemSuspendHold();
@@ -1657,7 +1764,7 @@ export class DeviceLinkClient {
   /** Even unlinked reads queue behind a previously negotiated reliable link. */
   needsLinkRecovery(dst: string): boolean {
     const peer = this.peerTransport.get(dst);
-    return !!peer?.reliable && !this.isPeerSendReady(peer);
+    return !!peer?.reliable && (!this.isPeerSendReady(peer) || (peer.relayPeerWentOffline === true && !peer.outboundExplicitlyClosed));
   }
 
   /** Mirror admission uses the existing authorized path; reliable peers still need send readiness. */
@@ -1687,6 +1794,7 @@ export class DeviceLinkClient {
    * 的入站请求不在其中,所以不会把「纯被控端方向」误判成可重开。
    */
   hasPendingRequestsTo(dst: string): boolean {
+    if (this.invokeScheduler.hasQueued(dst)) return true;
     for (const request of this.pending.values()) {
       if (request.dst === dst && request.expectKind === 'invoke-result') return true;
     }
@@ -2025,7 +2133,7 @@ export class DeviceLinkClient {
 
   /** 当前 socket 上最近一次心跳往返；离线或还没测到为 null。只供展示。 */
   getRelayRttMs(): number | null {
-    return this.status === 'online' ? this.lastRelayRttMs : null;
+    return this.relayHeartbeat?.lastRelayRttMs ?? null;
   }
 
   /**
@@ -2231,7 +2339,17 @@ export class DeviceLinkClient {
   }
 
   /** 控制端:向目标设备发起 link-open,等待 link-accept */
-  async openLink(dst: string, payload: unknown, timeoutMs?: number): Promise<LinkAcceptPayload> {
+  async openLink(
+    dst: string,
+    payload: unknown,
+    timeoutMs?: number,
+    options?: { preSend?: () => void; preSendAsync?: () => Promise<void> },
+  ): Promise<LinkAcceptPayload> {
+    options?.preSend?.();
+    if (options?.preSendAsync) {
+      await options.preSendAsync();
+      options?.preSend?.();
+    }
     // 主动开链 = 控制意图续新:清除出站关闭标记,后续 transport-timeout 恢复照常。
     this.getPeerTransport(dst).outboundExplicitlyClosed = false;
     if (this.opts.backoffOfflineLinkOpen) this.admitPeerRequest(dst);
@@ -2242,6 +2360,15 @@ export class DeviceLinkClient {
       { v: PROTOCOL_VERSION, kind: 'link-open', id, dst, payload: attestation && isRecord(linkPayload) ? { ...linkPayload, transportAttestation: attestation } : linkPayload },
       'link-accept',
       timeoutMs,
+      undefined,
+      undefined,
+      undefined,
+      options?.preSend || options?.preSendAsync
+        ? {
+            ...(options.preSend ? { preSend: options.preSend } : {}),
+            ...(options.preSendAsync ? { preSendAsync: options.preSendAsync } : {}),
+          }
+        : undefined,
     );
     // link-accept 在 dispatchEnvelope 中已经原子提交收发方向并只重放一次；
     // 这里不要重复 replay，否则每次重开都会立刻把全部 pending 再发第二遍并消耗重试预算。
@@ -2342,8 +2469,27 @@ export class DeviceLinkClient {
     dst: string,
     payload: InvokePayload,
     timeoutMs?: number,
-    options?: { canRerouteBeforeWrite?: () => boolean; preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile' },
+    options?: { canRerouteBeforeWrite?: () => boolean; preSend?: () => void; preSendAsync?: () => Promise<void>; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
+      /**
+       * Local-only write receipt: runs once, at the first socket write of this call's own invoke request (the same point that
+       * marks its failure `inFlight`), before the call settles. A call that settles without it never wrote its request:
+       * refused by `preSend`, the queue or the route, or expired before writing. A handshake's writes never count.
+       */
+      onRequestWritten?: () => void;
+      /** Local only. Retire this one invoke if cancelled before any command frame is written. */
+      cancelBeforeWrite?: AbortSignal;
+      /** Opt in one scheduled setModel call. Checked again immediately before writing its replacement. */
+      assertScheduledModelCurrent?: () => void;
+      /** The caller owns the single retry; retain the scheduled first-write guard only. */
+      skipScheduledModelRetry?: true;
+      /**
+       * Allow sending on an unlinked/legacy Device Link transport even when this peer's old Device Link
+       * was explicitly closed, used by `routeSessionPeers` only while the peer's active control link is
+       * open on Agent-Net.
+       */
+      allowClosedTargetTransport?: boolean },
   ): Promise<InvokeResultPayload> {
+    options?.cancelBeforeWrite?.throwIfAborted();
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) {
       throw new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
     }
@@ -2358,7 +2504,9 @@ export class DeviceLinkClient {
       wireTimeoutMs: number | undefined,
       hooks: {
         checkBeforeSend: () => void;
+        checkBeforeSendAsync?: () => Promise<void>;
         checkBeforeRetry: () => void;
+        checkBeforeRetryAsync?: () => Promise<void>;
         canRerouteBeforeWrite?: () => boolean;
         setUnderlyingControls?: (controls: ListingUnderlyingControls) => void;
       },
@@ -2367,8 +2515,13 @@ export class DeviceLinkClient {
       const effectiveSlotBudgetMs = Math.min(wireTimeoutMs ?? this.timing.requestTimeoutMs, 30_000);
       const admissionMs = Math.round(this.monotonicNow() - queuedAt);
       // Admission may wait: validate caller ownership/cancellation after dequeue,
-      // synchronously before creating the request or retaining a transport frame.
+      // before creating the request or retaining a transport frame.
       hooks.checkBeforeSend();
+      if (hooks.checkBeforeSendAsync) {
+        await hooks.checkBeforeSendAsync();
+        hooks.checkBeforeSend();
+      }
+      options?.cancelBeforeWrite?.throwIfAborted();
       if (wirePayload.channel === 'git-context:github-read' && !this.getPeerTransport(dst).supportsGithubRead) {
         return { ok: false as const, error: { code: 'IPC_ERROR' as const, message: 'GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries' } };
       }
@@ -2380,7 +2533,28 @@ export class DeviceLinkClient {
       // reads may have filled the existing cache while this one was waiting.
       let decodeStarted = 0;
       let sentId = requestId;
+      let requestWritten = false;
+      const noteRequestWritten = () => {
+        if (requestWritten) return;
+        requestWritten = true;
+        try { options?.onRequestWritten?.(); } catch (error) { this.log.debug('device-link onRequestWritten callback failed', error); }
+      };
       const sentAt = this.monotonicNow();
+      const sentWallAt = Date.now();
+      const command = wirePayload.args?.[0] as { op?: string; method?: string } | undefined;
+      const scheduledGuard = wirePayload.channel === REMOTE_AGENT_CHANNEL && command?.op === 'call' && command.method === 'setModel'
+        ? options?.assertScheduledModelCurrent : undefined;
+      const epoch = this.connEpoch;
+      const transport = this.peerTransport.get(dst);
+      const generation = transport?.linkGeneration;
+      const checkModelRetry = () => {
+        if (this.stopped || epoch !== this.connEpoch || !transport?.reliable
+          || transport !== this.peerTransport.get(dst) || generation !== transport.linkGeneration) {
+          throw new Error('Link changed during scheduled model selection');
+        }
+        options?.preSend?.();
+        scheduledGuard?.();
+      };
       const attempt = async (id: string, fullHistory: boolean, timeout: number | undefined): Promise<InvokeAttempt> => {
         const reuse = this.messageReuse.prepare(dst, wirePayload);
         const delta = isScopedPeer(dst) ? null : this.historyViewDelta.prepare(dst, reuse.payload, fullHistory);
@@ -2400,8 +2574,16 @@ export class DeviceLinkClient {
           timeout, true, { id, admissionMs, source: options?.diagnosticSource ?? 'client', operation: diagnosticOperation(wirePayload) },
           id === requestId ? hooks.canRerouteBeforeWrite : undefined,
           {
-            onFirstWrite: retired && retired.length > 0 ? () => this.retiredReadInvokes.acknowledge(dst, retired) : undefined,
+            onFirstWrite: (retired && retired.length > 0) || options?.onRequestWritten ? () => {
+              if (retired && retired.length > 0) this.retiredReadInvokes.acknowledge(dst, retired);
+              noteRequestWritten();
+            } : undefined,
             onCreatedControls: hooks.setUnderlyingControls,
+            cancelBeforeWrite: options?.cancelBeforeWrite,
+            ...(options?.preSend ? { preSend: hooks.checkBeforeSend } : {}),
+            ...(hooks.checkBeforeSendAsync ? { preSendAsync: hooks.checkBeforeSendAsync } : {}),
+            beforeFirstWrite: id === requestId ? scheduledGuard : scheduledGuard && checkModelRetry,
+            allowClosedTargetTransport: options?.allowClosedTargetTransport === true,
           },
         );
         this.reportInvokeMetric(wirePayload, env.payload as InvokeResultPayload);
@@ -2422,7 +2604,23 @@ export class DeviceLinkClient {
           return { retry: 'full-timeout', error };
         }
       };
-      let outcome = await attempt(requestId, false, wireTimeoutMs);
+      let outcome: InvokeAttempt;
+      try {
+        outcome = await attempt(requestId, false, wireTimeoutMs);
+      } catch (error) {
+        if (!(error instanceof RetiredUnwrittenRequest) || !scheduledGuard || options?.skipScheduledModelRetry) throw error;
+        await new Promise<void>(resolve => setTimeout(resolve, SCHEDULED_MODEL_RETRY_DELAY_MS));
+        const elapsed = Math.max(this.monotonicNow() - sentAt, Date.now() - sentWallAt);
+        const remaining = Math.floor(effectiveSlotBudgetMs - elapsed);
+        if (remaining <= 0) throw error;
+        checkModelRetry();
+        sentId = createRequestId();
+        this.stallDiagnostics.record('send', {
+          outcome: 'retry-retired-before-write', operation: 'call:setModel', dst: diagnosticRef(dst),
+          previousRequest: diagnosticRef(requestId), request: diagnosticRef(sentId), backoffMs: SCHEDULED_MODEL_RETRY_DELAY_MS,
+        });
+        outcome = await attempt(sentId, false, remaining);
+      }
       // 增量还原失败时基准已丢弃，同一次调用里不带基准重发一次（不会再成循环）。重发前与首次发送
       // 一样复核调用方（preSend）：它抛错时调用方拿到这个错误，不再重发。手机把对端误标为不可用
       // （链路其实还通）时这次读取会失败，下一次读取恢复。预算按来源分：
@@ -2435,6 +2633,10 @@ export class DeviceLinkClient {
         const timeout = outcome.retry === 'full-timeout' ? wireTimeoutMs : remainingMs;
         if (outcome.retry === 'full-timeout' || remainingMs >= 100) {
           hooks.checkBeforeRetry();
+          if (hooks.checkBeforeRetryAsync) {
+            await hooks.checkBeforeRetryAsync();
+            hooks.checkBeforeRetry();
+          }
           sentId = createRequestId();
           outcome = await attempt(sentId, outcome.retry === 'full-timeout', timeout);
         }
@@ -2451,8 +2653,8 @@ export class DeviceLinkClient {
       }
       throw error;
     };
-    if (!bypassInvokeScheduling(payload)) {
-      const scopeKey = `${this.connEpoch}\u0000${this.opts.frameAuth?.()?.peerChallenge ? 'signed' : 'plain'}`;
+    if (!bypassInvokeScheduling(payload) && !options?.preSendAsync && !options?.cancelBeforeWrite) {
+      const scopeKey = `${this.connEpoch}\u0000${this.opts.frameAuth?.(this.ws)?.peerChallenge ? 'signed' : 'plain'}`;
       const coalesced = this.listingReadCoalescer.run(
         scopeKey,
         dst,
@@ -2482,23 +2684,39 @@ export class DeviceLinkClient {
     };
     const send = () => executeWire(payload, timeoutMs, {
       checkBeforeSend: directGuards,
+      ...(options?.preSendAsync ? { checkBeforeSendAsync: options.preSendAsync, checkBeforeRetryAsync: options.preSendAsync } : {}),
       checkBeforeRetry: directGuards,
       canRerouteBeforeWrite: options?.canRerouteBeforeWrite,
     });
     return (bypassInvokeScheduling(payload) ? send() : this.invokeScheduler.run(
       dst, priority,
       slotBudgetMs, send, { channel: payload.channel, request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
+      options?.cancelBeforeWrite,
     )).catch(logAdmissionError);
   }
 
   /** 被控端:回 invoke-result(对应入站 invoke 的 id) */
-  sendInvokeResult(dst: string, requestId: string, payload: InvokeResultPayload): void {
+  sendInvokeResult(
+    dst: string,
+    requestId: string,
+    payload: InvokeResultPayload,
+    sendGuard?: OutboundSendGuard,
+    allowClosedLegacyResponse?: boolean,
+  ): void {
     if (this.isInboundReadInvokeExplicitlyRetired(dst, requestId)) {
       this.log.debug(
         `dropping retired read invoke-result before enqueue dst=${shortDeviceRef(dst)} request=${requestId.slice(0, 8)}`,
       );
       this.peerTransport.get(dst)?.unlinkedLegacyResponseIds.delete(requestId);
       return;
+    }
+    if (sendGuard && !sendGuard.isAuthorized()) {
+      if (!sendGuard.revokedPayload) {
+        this.peerTransport.get(dst)?.unlinkedLegacyResponseIds.delete(requestId);
+        return;
+      }
+      payload = sendGuard.revokedPayload;
+      sendGuard = { isAuthorized: () => true, handoffOnClose: true };
     }
     const encodeStarted = this.monotonicNow();
     const transfer = this.opts.transferCodec ? this.inboundInvokeTransfer.get(dst, requestId) : undefined;
@@ -2516,12 +2734,12 @@ export class DeviceLinkClient {
     // 不会重新执行原操作；副本仍受原队列容量、过期和重放预算约束。
     if (peer?.reliable && !this.isPeerSendReady(peer) && this.status === 'online') {
       try {
-        this.sendPeerEnvelope(env);
+        this.sendPeerEnvelope(env, false, undefined, sendGuard);
       } catch (err) {
         if (!(err instanceof DeviceLinkError && err.code === 'BACKPRESSURE')) throw err;
         // 保留副本不能堵住既有死锁绕行；容量耗尽时仍尝试直发，不扩容或驱逐 live 帧。
         try {
-          this.sendBestEffortRoutedEnvelope(env);
+          this.sendBestEffortRoutedEnvelope(env, undefined, sendGuard);
         } catch (directError) {
           // 可分片的大结果只是不适合裸帧；保留队列拥塞错误，让上层 outbox 重试原结果。
           if (directError instanceof DeviceLinkError && directError.code === 'PAYLOAD_TOO_LARGE') throw err;
@@ -2531,7 +2749,7 @@ export class DeviceLinkClient {
         return;
       }
       try {
-        this.sendBestEffortRoutedEnvelope(env);
+        this.sendBestEffortRoutedEnvelope(env, undefined, sendGuard);
         peer.unlinkedLegacyResponseIds.delete(requestId);
       } catch (err) {
         if (!(err instanceof DeviceLinkError && err.code === 'PAYLOAD_TOO_LARGE')) {
@@ -2540,13 +2758,25 @@ export class DeviceLinkClient {
       }
       return;
     }
-    const allowClosedLegacyResponse = peer?.unlinkedLegacyResponseIds.has(requestId) === true;
-    this.sendPeerEnvelope(env, allowClosedLegacyResponse);
-    if (allowClosedLegacyResponse) peer?.unlinkedLegacyResponseIds.delete(requestId);
+    const allowClosed = allowClosedLegacyResponse === true
+      || peer?.unlinkedLegacyResponseIds.has(requestId) === true;
+    this.sendPeerEnvelope(env, allowClosed, undefined, sendGuard);
+    if (peer?.unlinkedLegacyResponseIds.has(requestId)) peer.unlinkedLegacyResponseIds.delete(requestId);
   }
 
-  /** 被控端:回 link-accept */
-  sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): void {
+  /** 被控端:回 link-accept。返回 true 表示这是当前入站链路已应答过的同一 link-open，只原样重发了那个 accept。 */
+  sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
+    // 同一 link-open 又到一份（控制端在对端重拨换掉连接后以原 id 重发，原件也送到了）：当前入站链路已为它应答过，
+    // 原样重发那个 accept，不新开链路代次、不丢可丢弃前缀、不再等新的确认。否则 accept 的 transportBaseSeq 被推高，
+    // 控制端只认第一份应答，本端会一直等不到对新基准的确认。
+    const accepted = this.peerTransport.get(dst);
+    const previousAccept = accepted?.acceptedInboundLinkOpen;
+    if (accepted && previousAccept?.requestId === requestId && accepted.linkAcceptedInbound) {
+      if (this.pendingInboundLinkOffers.get(dst)?.requestId === requestId) this.pendingInboundLinkOffers.delete(dst);
+      this.sendBestEffortRoutedEnvelope(previousAccept.envelope);
+      this.log.info(`device-link re-sent link-accept for a repeated link-open src=${shortDeviceRef(dst)} request=${requestId.slice(0, 8)}`);
+      return true;
+    }
     // 只有控制端在 link-open 明确声明过能力时才回显；否则新被控端若
     // 单方面包 transport，旧控制端会把 wrapper 当成普通 InvokeResult/Push。
     const offer = this.pendingInboundLinkOffers.get(dst);
@@ -2567,12 +2797,12 @@ export class DeviceLinkClient {
     // 线期间堆满的 push 重放洪峰挤在后面，控制端的存活探测因此超时，熔断持续
     // open）。
     if (peerSupportsReliable) {
-      this.retireExpiredInvokeResults(dst, peer);
+      this.retireExpiredInvokeResults(dst, peer, false);
       this.dropDiscardablePendingPrefix(dst, peer, false, 'before link re-establishment replay');
     }
     this.beginRecoveryTrace(dst, requestId);
     const linkGeneration = peer.linkGeneration + 1;
-    const linkAcceptId = this.sendRoutedEnvelope({
+    const accept: Envelope = {
       v: PROTOCOL_VERSION,
       kind: 'link-accept',
       id: requestId,
@@ -2601,7 +2831,8 @@ export class DeviceLinkClient {
             }
           : {}),
       },
-    }, linkGeneration);
+    };
+    const linkAcceptId = this.sendRoutedEnvelope(accept, linkGeneration);
     this.markPeerRouteOnline(dst, linkGeneration);
     this.logRecoveryStage(dst, 'link-accept-sent');
     if (!peerSupportsLinkConfirm && linkAcceptId) {
@@ -2624,6 +2855,7 @@ export class DeviceLinkClient {
     }
     peer.linkAcceptedInbound = true;
     peer.duplicateOpenRepair = null;
+    peer.acceptedInboundLinkOpen = { requestId, envelope: accept };
     if (peerSupportsReliable) {
       const resume = this.planReliableSendResume(peer);
       this.commitReliableReceiveReady(dst, peer);
@@ -2634,6 +2866,7 @@ export class DeviceLinkClient {
         this.commitReliableSendResume(dst, peer, resume);
       }
     }
+    return false;
   }
 
   /** 被控端:广播转发 push 帧(fire-and-forget;失败由上层缓冲策略兜底) */
@@ -2642,7 +2875,10 @@ export class DeviceLinkClient {
     channel: string,
     payload: unknown,
     ownerStamp?: import('./protocol.js').PushOwnerStamp,
+    sendGuard?: OutboundSendGuard,
+    allowClosedLegacyResponse = false,
   ): void {
+    if (sendGuard && !sendGuard.isAuthorized()) return;
     payload = encodeModelSpeedPayload(channel, payload);
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) return;
     let pushPayload: import('./protocol.js').PushPayload = {
@@ -2667,7 +2903,12 @@ export class DeviceLinkClient {
       && !isScopedPeer(dst)) {
       pushPayload = encodePushTransfer(pushPayload, codec, peer.pushDeflateDict);
     }
-    this.sendPeerEnvelope({ v: PROTOCOL_VERSION, kind: 'push', dst, payload: pushPayload });
+    this.sendPeerEnvelope(
+      { v: PROTOCOL_VERSION, kind: 'push', dst, payload: pushPayload },
+      allowClosedLegacyResponse,
+      undefined,
+      sendGuard,
+    );
   }
 
   /**
@@ -2740,7 +2981,16 @@ export class DeviceLinkClient {
     allowPeerResetRetry = true,
     diagnostic?: { id: string; admissionMs: number; source: string; operation: string },
     canRerouteBeforeWrite?: () => boolean,
-    lifecycle?: { onFirstWrite?: () => void; onCreatedControls?: (controls: ListingUnderlyingControls) => void },
+    /** `onFirstWrite` runs once with the first socket write of this request (see `invoke` `onRequestWritten`). */
+    lifecycle?: {
+      cancelBeforeWrite?: AbortSignal;
+      beforeFirstWrite?: () => void;
+      onFirstWrite?: () => void;
+      onCreatedControls?: (controls: ListingUnderlyingControls) => void;
+      preSend?: () => void;
+      preSendAsync?: () => Promise<void>;
+      allowClosedTargetTransport?: boolean;
+    },
   ): Promise<Envelope> {
     if (env.dst && this.remoteControlDisabled.has(env.dst)) {
       return Promise.reject(new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target'));
@@ -2798,8 +3048,21 @@ export class DeviceLinkClient {
     };
 
     return new Promise<Envelope>((resolve, reject) => {
-      const expire = () => {
+      const cancelSignal = lifecycle?.cancelBeforeWrite;
+      const rejectUnwritten = () => {
+        if (firstWriteAt !== undefined || !this.pending.delete(id)) return;
+        detachCancel();
+        clearTimeout(timer);
+        if (env.dst) {
+          this.settleOutboundRouteAttemptsForId(env.dst, id);
+          if (env.kind === 'invoke') this.dropReliablePendingForRequest(env.dst, id);
+        }
+        reject(new DOMException('The request was cancelled before its first write.', 'AbortError'));
+      };
+      const detachCancel = () => cancelSignal?.removeEventListener('abort', rejectUnwritten);
+      const expire = (cancelled = false) => {
         if (!this.pending.delete(id)) return;
+        detachCancel();
         // Retirement replaces the original frame with a small skip and may send
         // it immediately. Preserve the causal evidence before that mutation.
         const transportSnapshot = env.dst ? this.transportDiagnostic(env.dst) : undefined;
@@ -2808,16 +3071,19 @@ export class DeviceLinkClient {
         if (env.kind === 'invoke' && firstWriteAt === undefined) {
           this.stallDiagnostics.countRelayTraffic(backlogLabel(env), 'beforeWriteTimeouts');
         }
+        let retired: { seq: number; gate: string } | undefined;
         if (env.dst && env.kind === 'invoke') {
-          this.dropReliablePendingForRequest(env.dst, id);
+          retired = this.dropReliablePendingForRequest(env.dst, id);
           if (firstWriteAt !== undefined && !isScopedPeer(env.dst) && invokePayload && isPeerResetRetryableReadChannel(invokePayload.channel)) {
             this.retiredReadInvokes.note(env.dst, id);
           }
         }
+        if (retired && transportSnapshot) transportSnapshot.retired = retired;
         logFinished('timeout', undefined, undefined, transportSnapshot);
         // No physical write is local backpressure, not evidence against the peer.
+        const BeforeWriteError = retired && !cancelled ? RetiredUnwrittenRequest : DeviceLinkError;
         const err = firstWriteAt === undefined
-          ? new DeviceLinkError('BACKPRESSURE', `request expired before socket write within ${sendWaitMs}ms`)
+          ? new BeforeWriteError('BACKPRESSURE', `request expired before socket write within ${sendWaitMs}ms`)
           : new DeviceLinkError('INVOKE_TIMEOUT', `no ${expectKind} within ${timeout}ms after first socket write`);
         err.inFlight = firstWriteAt !== undefined;
         reject(err);
@@ -2826,6 +3092,20 @@ export class DeviceLinkClient {
 
       const pendingRequest: PendingRequest = {
         expireIfOverdue: () => {
+          if (firstWriteAt === undefined && lifecycle?.beforeFirstWrite) {
+            try { lifecycle.beforeFirstWrite(); } catch (error) {
+              if (this.pending.delete(id)) {
+                detachCancel();
+                clearTimeout(timer);
+                if (env.dst) {
+                  this.settleOutboundRouteAttemptsForId(env.dst, id);
+                  this.dropReliablePendingForRequest(env.dst, id);
+                }
+                reject(error);
+              }
+              return true;
+            }
+          }
           // Some native monotonic clocks pause in deep sleep. Either elapsed
           // clock reaching the budget retires this request: wall time covers
           // suspension, monotonic time covers wall-clock rollback. A forward
@@ -2838,6 +3118,7 @@ export class DeviceLinkClient {
         noteFirstWrite: () => {
           if (firstWriteAt !== undefined) return;
           firstWriteAt = this.monotonicNow();
+          detachCancel();
           lifecycle?.onFirstWrite?.();
           if (env.kind === 'invoke') this.reportInvokeMetric(env.payload as InvokePayload);
           // Only the first write can move the deadline. Replays and partial writes
@@ -2852,11 +3133,13 @@ export class DeviceLinkClient {
         },
         hasWritten: () => firstWriteAt !== undefined,
         resolve: (frame) => {
+          detachCancel();
           clearTimeout(timer);
           logFinished('ok', undefined, frame);
           resolve(frame);
         },
         reject: (err) => {
+          detachCancel();
           clearTimeout(timer);
           // Batch failures can share an error, but each request has its own
           // delivery status (including partial writes). Never mutate the shared error.
@@ -2865,15 +3148,31 @@ export class DeviceLinkClient {
           logFinished('error', failure);
           reject(failure);
         },
+        preSend: lifecycle?.preSend,
+        preSendAsync: lifecycle?.preSendAsync,
+        failWith: (err) => {
+          clearTimeout(timer);
+          if (err instanceof DeviceLinkError) {
+            const failure = new DeviceLinkError(err.code, err.message);
+            failure.inFlight = firstWriteAt !== undefined;
+            logFinished('error', failure);
+            reject(failure);
+            return;
+          }
+          logFinished('error');
+          reject(err);
+        },
         timer,
         expectKind,
         dst: env.dst,
+        channel: invokePayload?.channel,
         linkGeneration: env.dst ? this.getPeerLinkGeneration(env.dst) : undefined,
       };
-      const relaySigningSession = this.opts.frameAuth?.()?.peerChallenge?.session;
+      const relaySigningSession = this.opts.frameAuth?.(this.ws)?.peerChallenge?.session;
       if (env.kind === 'link-open' && relaySigningSession) {
         pendingRequest.relayLinkRetry = { envelope: { ...env, id }, session: relaySigningSession };
       }
+      if (env.kind === 'link-open') pendingRequest.lostLinkOpen = { envelope: { ...env, id }, resent: false };
       const roundedReadTimeoutMs = Number.isFinite(timeout) ? Math.ceil(timeout) : Number.POSITIVE_INFINITY;
       if (
         env.kind === 'invoke'
@@ -2888,9 +3187,20 @@ export class DeviceLinkClient {
         pendingRequest.firstWrittenMonotonicAt = () => firstWriteAt;
       }
       this.pending.set(id, pendingRequest);
+      if (cancelSignal?.aborted) { rejectUnwritten(); return; }
+      cancelSignal?.addEventListener('abort', rejectUnwritten, { once: true });
+      if (
+        env.kind === 'invoke'
+        && env.dst
+        && isProviderSharePeer(env.dst)
+        && invokePayload
+        && SHARE_LIGHTWEIGHT_INVOKE_CHANNELS.has(invokePayload.channel)
+      ) {
+        this.rememberOutboundLightweightShareInvoke(env.dst, id);
+      }
       lifecycle?.onCreatedControls?.({
         cancel: () => {
-          if (this.pending.get(id) === pendingRequest) expire();
+          if (this.pending.get(id) === pendingRequest) expire(true);
         },
         isInFlight: () => firstWriteAt !== undefined,
       });
@@ -2903,6 +3213,7 @@ export class DeviceLinkClient {
         pendingRequest.retryAfterPeerReset = () => {
           if (this.pending.get(id) !== pendingRequest) return;
           this.pending.delete(id);
+          detachCancel();
           clearTimeout(timer);
           this.settleOutboundRouteAttemptsForId(env.dst!, id);
           this.dropReliablePendingForRequest(env.dst!, id);
@@ -2925,7 +3236,11 @@ export class DeviceLinkClient {
         const outbound = { ...env, id };
         if (outbound.kind === 'link-open' && outbound.dst) this.beginRecoveryTrace(outbound.dst, id);
         if (outbound.kind === 'invoke' && outbound.dst) {
-          const reliable = this.sendPeerEnvelope(outbound, false, canRerouteBeforeWrite);
+          const reliable = this.sendPeerEnvelope(
+            outbound,
+            lifecycle?.allowClosedTargetTransport === true,
+            canRerouteBeforeWrite,
+          );
           if (reliable) {
             const pending = this.pending.get(id);
             if (pending) {
@@ -2940,6 +3255,7 @@ export class DeviceLinkClient {
         }
       } catch (err) {
         this.pending.delete(id);
+        detachCancel();
         clearTimeout(timer);
         if (err instanceof DeviceLinkUnsentInvokeError && env.dst && !pendingRequest.hasWritten()) {
           this.settleOutboundRouteAttemptsForId(env.dst, id);
@@ -3040,16 +3356,81 @@ export class DeviceLinkClient {
     peer.pendingBytes += skipBytes - pending.bytes;
     pending.envelope = skipEnvelope;
     pending.bytes = skipBytes;
+    pending.sendGuard = undefined;
+    pending.expiresAt = undefined;
+    pending.verifyingPreSend = false;
+    resetReliableSendRound(pending);
+    pending.sent = false;
+  }
+
+  /** 原位替换已失效的 invoke-result 载荷为无敏感内容的错误响应，保持可靠序号连续推进。 */
+  private replacePendingInvokeResultPayload(
+    peer: PeerTransportState,
+    seq: number,
+    pending: PendingReliableMessage,
+    payload: InvokeResultPayload,
+  ): void {
+    const nextEnvelope: Envelope = { ...pending.envelope, payload };
+    const nextBytes = this.measureReservedReliableBytes(nextEnvelope, peer.streamId, seq);
+    peer.pendingBytes += nextBytes - pending.bytes;
+    pending.envelope = nextEnvelope;
+    pending.bytes = nextBytes;
+    pending.sendGuard = undefined;
     pending.expiresAt = undefined;
     resetReliableSendRound(pending);
     pending.sent = false;
   }
 
-  private dropReliablePendingForRequest(dst: string, requestId: string): void {
+  /**
+   * 立即复核可靠出站队列与 relay 认证队列中的 sendGuard：
+   * 授权撤销后立刻从内存剥离待发敏感载荷，并按需原位发送无敏感替换帧或 skip 占位以推进可靠序号。
+   */
+  scrubUnauthorizedPending(): void {
+    for (const [dst, peer] of this.peerTransport) {
+      for (const [seq, pending] of peer.pending) {
+        if (!pending.sendGuard || pending.sendGuard.isAuthorized()) continue;
+        if (pending.envelope.kind === 'invoke-result' && pending.sendGuard.revokedPayload) {
+          this.replacePendingInvokeResultPayload(peer, seq, pending, pending.sendGuard.revokedPayload);
+        } else {
+          this.replacePendingWithSkip(peer, seq, pending);
+        }
+        this.sendSkipPlaceholderNow(dst, peer, pending);
+      }
+    }
+    for (const [dst, queue] of this.relayChallenges) {
+      for (const [key, entry] of [...queue.frames.entries()]) {
+        if (!entry.sendGuard || entry.sendGuard.isAuthorized()) continue;
+        if (entry.env.kind === 'invoke-result' && entry.sendGuard.revokedPayload) {
+          // 保留净化后的错误回包，避免控制端在认证恢复后只能干等超时。
+          const nextEnv: Envelope = { ...entry.env, payload: entry.sendGuard.revokedPayload };
+          const nextBytes = byteLength(JSON.stringify(encodeScopedEnvelope(nextEnv, this.scopeSupport())));
+          this.relayChallengeBytes += nextBytes - entry.bytes;
+          queue.frames.set(key, {
+            env: nextEnv,
+            bytes: nextBytes,
+            pending: entry.pending,
+            enqueuedAt: entry.enqueuedAt,
+            enqueuedMonotonicAt: entry.enqueuedMonotonicAt,
+            sendGuard: { isAuthorized: () => true, handoffOnClose: true },
+          });
+        } else {
+          queue.frames.delete(key);
+          this.relayChallengeBytes -= entry.bytes;
+          this.relayChallengeFrames--;
+        }
+      }
+      if (queue.frames.size === 0) this.clearRelayChallenge(dst);
+    }
+    this.ws?.scrubUnauthorizedPending?.();
+  }
+
+  private dropReliablePendingForRequest(dst: string, requestId: string): { seq: number; gate: string } | undefined {
     const peer = this.peerTransport.get(dst);
     if (!peer) return;
     for (const [seq, pending] of peer.pending) {
       if (pending.envelope.id !== requestId) continue;
+      const retired = pending.writtenPreviously || pending.sent || isTransportSkipPayload(pending.envelope.payload)
+        ? undefined : { seq, gate: pending.lastBlockedBy ?? 'none' };
       this.replacePendingWithSkip(peer, seq, pending);
       // **定向**发这一帧,不借道 retryPending:后者从队头遍历,skip 前面若压着超过预算的
       // pending,预算会在到达它之前用完 —— 注释说的「立刻发」就没发生,而接收端正等这个
@@ -3057,7 +3438,7 @@ export class DeviceLinkClient {
       // 其余 pending 照旧由定时趟次按预算推进。生成 skip 不证明对端可达,所以这里也不顺带
       // 触发无预算重放。
       this.sendSkipPlaceholderNow(dst, peer, pending);
-      return;
+      return retired;
     }
   }
 
@@ -3272,9 +3653,6 @@ export class DeviceLinkClient {
     this.trackShortLivedConnection(onlineForMs, code, reason);
     this.onlineSinceAt = null;
     this.clearTimers();
-    // 新 socket 要重新测；旧样本不能挂在下一条连接上。
-    this.lastPingSentAt = null;
-    this.lastRelayRttMs = null;
     this.ws = null;
     const kind = classifyConnectionIssue(code, reason, this.lastSocketErrorMessage);
     this.resetLinkStateForReconnect(kind !== 'auth-failed' && kind !== 'device-removed'
@@ -3453,7 +3831,6 @@ export class DeviceLinkClient {
       this.pingTimer = null;
     }
     this.pongMisses = 0;
-    this.lastPingSentAt = null;
     this.lastInboundAt = this.monotonicNow();
     this.pingTimer = setInterval(() => {
       if (this.status !== 'online') return;
@@ -3483,12 +3860,24 @@ export class DeviceLinkClient {
         return;
       }
       try {
-        this.sendEnvelope({ v: PROTOCOL_VERSION, kind: 'ping' });
-        this.lastPingSentAt = now;
+        this.sendHeartbeatPing(now);
       } catch {
         // 发送失败交给 close 流程
       }
     }, this.timing.pingIntervalMs);
+  }
+
+  private sendHeartbeatPing(sentAt: number): void {
+    // Register before writing: Agent-Net's PortableSocket answers inside send(),
+    // so a later registration would pair every pong with the previous ping.
+    const measurement = this.relayHeartbeat;
+    measurement?.sentPing(sentAt);
+    let written = false;
+    try {
+      written = this.sendEnvelope({ v: PROTOCOL_VERSION, kind: 'ping' });
+    } finally {
+      if (!written) measurement?.cancelPing(sentAt);
+    }
   }
 
   private clearTimers(): void {
@@ -3571,7 +3960,7 @@ export class DeviceLinkClient {
       return;
     }
     // 自建中转:对端帧必须带发送设备的有效签名(在任何解码与分发之前核对,中转改不了内容)。
-    const frameAuth = this.opts.frameAuth?.();
+    const frameAuth = this.opts.frameAuth?.(this.ws);
     if (typeof parsed.src === 'string' && ROUTED_KINDS.has(parsed.kind)) {
       if (frameAuth && !frameAuth.verify(parsed as unknown as Record<string, unknown>)) {
         this.noteRejectedSignature(parsed.src, parsed.kind);
@@ -3579,7 +3968,7 @@ export class DeviceLinkClient {
         // 与设备证书相同的短 ID 边界，避免任意长来源占据探测队列。
         if (parsed.src.length > 0 && parsed.src.length <= 256 && frameAuth.peerChallenge
           && frameAuth.peerChallenge.state(parsed.src) !== 'ready') {
-          try { this.probeRelayChallenge(parsed.src, this.ensureRelayChallenge(parsed.src, frameAuth)); }
+          try { this.probeRelayChallenge(parsed.src, this.ensureRelayChallenge(parsed.src, frameAuth, { standaloneProbe: true })); }
           catch { /* 认证重试有界；失败不触发共享 socket 重连。 */ }
         }
         return;
@@ -3613,6 +4002,7 @@ export class DeviceLinkClient {
     }
     if (validForHeartbeat) {
       this.lastInboundAt = this.monotonicNow();
+      if (env.kind === 'pong') this.relayHeartbeat?.receivedPong(this.lastInboundAt);
       if (env.src && ROUTED_KINDS.has(env.kind)) {
         this.lastPeerInboundAt = this.lastInboundAt;
         // 对端发来的任何路由帧都证明它在线，上线后第一笔调用不再等退避窗口。
@@ -3827,11 +4217,6 @@ export class DeviceLinkClient {
         return true;
       }
       case 'pong':
-        if (this.lastPingSentAt !== null) {
-          this.lastRelayRttMs = Math.max(0, Math.round(this.monotonicNow() - this.lastPingSentAt));
-          // 重复的 pong 不再出第二个样本。
-          this.lastPingSentAt = null;
-        }
         this.pongMisses = 0;
         return true;
       case 'presence-changed': {
@@ -3850,7 +4235,11 @@ export class DeviceLinkClient {
         if (snap.online === false) {
           if (!this.retainDirectPathOnSignalingLoss(snap.deviceId, true)) {
             this.detachDirectPath(snap.deviceId, 'peer-offline');
-            if (!isScopedPeer(snap.deviceId)) this.peerOfflineGate.markOffline(snap.deviceId);
+            if (!isScopedPeer(snap.deviceId)) {
+              this.peerOfflineGate.markOffline(snap.deviceId);
+              const peer = this.peerTransport.get(snap.deviceId);
+              if (peer?.reliable && !this.opts.reliablePeerTransport?.()) peer.relayPeerWentOffline = true;
+            }
           }
         } else {
           this.clearSameAccountDirectGrace(snap.deviceId);
@@ -3922,7 +4311,12 @@ export class DeviceLinkClient {
           }
           if (p.dst && env.id) this.discardOutboundRouteAttemptsForId(p.dst, env.id);
           this.pending.delete(env.id!);
-          if (env.kind === 'invoke-result' && env.src) this.logRecoveryStage(env.src, 'first-response-received');
+          if (env.kind === 'invoke-result' && env.src) {
+            if (isProviderSharePeer(env.src) && this.isDirectActivityEnvelope(env, env.src, p.channel)) {
+              this.directNegotiator?.activity(env.src);
+            }
+            this.logRecoveryStage(env.src, 'first-response-received');
+          }
           p.resolve(env);
           return true;
         }
@@ -3936,6 +4330,11 @@ export class DeviceLinkClient {
       }
       case 'relay-error': {
         const payload = env.payload as RelayErrorPayload;
+        // 本机 Agent-Net socket 的本地通知，不是错误：决定是否重发，从不 reject；对端（带 src）发来的同码帧忽略。
+        if ((payload?.code as string) === LINK_OPEN_LOST) {
+          if (env.id && !env.src && payload.dst) this.resendLostLinkOpen(env.id, payload.dst);
+          return true;
+        }
         // During a rolling deploy, a newer ingress can advertise signaling while an
         // older provider-share relay hop still rejects the scoped push. It is only
         // this best-effort signal that failed, not the already-open reliable link.
@@ -4213,14 +4612,37 @@ export class DeviceLinkClient {
     const segment = meta.segment;
     if (!segment) {
       const bytes = byteLength(parsed.data);
+      const existingAssembly = stream.assemblies.get(meta.seq);
       if (isSkip) {
         this.removeReceiveEntry(stream, meta.seq);
-      } else if (stream.assemblies.has(meta.seq)) {
-        // 同一 seq 只有 timeout / relay-error 生成的 skip 允许从分片消息改成
-        // 单帧。其它 shape 变化保留原重组，避免混入不一致 payload。
-        this.log.warn(`dropping reliable payload with changed segment shape seq=${meta.seq}`);
-        this.sendTransportAck(env.src, meta.streamId, stream.lastDeliveredSeq);
-        return { handled: true };
+      } else if (existingAssembly) {
+        // 同一 seq 的部分分片重组允许被撤权后的单帧错误回包（同 requestId、ok:false）取消，
+        // 避免首片已到达后重发禁用回包被拒导致后续有序消息卡死。
+        let allowErrorSupersede = false;
+        if (
+          env.kind === 'invoke-result'
+          && existingAssembly.kind === 'invoke-result'
+          && env.id
+          && existingAssembly.id === env.id
+          && existingAssembly.src === env.src
+          && existingAssembly.dst === env.dst
+        ) {
+          try {
+            const decoded = decodeTransportJson(parsed.data);
+            allowErrorSupersede = isRecord(decoded) && decoded.ok === false;
+          } catch {
+            allowErrorSupersede = false;
+          }
+        }
+        if (allowErrorSupersede) {
+          this.removeReceiveEntry(stream, meta.seq);
+        } else {
+          // 同一 seq 只有 timeout / relay-error 生成的 skip 或同请求的撤权错误回包允许从分片消息改成
+          // 单帧。其它 shape 变化保留原重组，避免混入不一致 payload。
+          this.log.warn(`dropping reliable payload with changed segment shape seq=${meta.seq}`);
+          this.sendTransportAck(env.src, meta.streamId, stream.lastDeliveredSeq);
+          return { handled: true };
+        }
       }
       const rejection = bytes > MAX_TRANSPORT_CHUNK_BYTES ? 'chunk_too_large'
         : !this.ensureReceiveCapacity(stream, meta.seq, bytes) ? 'receive_capacity_exceeded' : null;
@@ -4482,8 +4904,19 @@ export class DeviceLinkClient {
   private readonly invokeDeltaBases = new InvokeDeltaBases();
   /** Channel of each recent inbound invoke, so a queued reply can be labelled. Diagnostics only. */
   private readonly inboundInvokeChannels = new Map<string, string>();
+  /** Bounded IDs of recent outbound lightweight provider-share invokes, so late replies after timeout stay classified. */
+  private readonly outboundLightweightShareInvokes = new Set<string>();
   /** Monotonic expiry ceiling for recent inbound read-only invokes, bounded alongside inboundInvokeChannels. */
   private readonly inboundInvokeDeadlines = new Map<string, number>();
+
+  private rememberOutboundLightweightShareInvoke(dst: string, id: string): void {
+    const key = `${dst}\u0000${id}`;
+    this.outboundLightweightShareInvokes.delete(key);
+    this.outboundLightweightShareInvokes.add(key);
+    while (this.outboundLightweightShareInvokes.size > 512) {
+      this.outboundLightweightShareInvokes.delete(this.outboundLightweightShareInvokes.values().next().value!);
+    }
+  }
   private readonly backlogWarnings = new BacklogWarnLimiter();
   private readonly pushDecodeWarnings = new BacklogWarnLimiter();
   /** transport-ack-v2 的延后 ACK 定时器及其 stream；连接停止时一并清掉，stream 也复位。 */
@@ -4495,7 +4928,8 @@ export class DeviceLinkClient {
     const channel = (env.payload as { channel?: unknown } | undefined)?.channel;
     // Peer-supplied text: keep only registered channels and normal-length ids, so
     // retained bytes stay bounded. Anything else is labelled result:unknown anyway.
-    if (!isBacklogChannel(channel) || !env.src || !env.id || env.id.length > 128) return;
+    if ((!isBacklogChannel(channel) && !(typeof channel === 'string' && SHARE_LIGHTWEIGHT_INVOKE_CHANNELS.has(channel)))
+      || !env.src || !env.id || env.id.length > 128) return;
     const key = `${env.src}\u0000${env.id}`;
     this.inboundInvokeChannels.delete(key);
     this.inboundInvokeChannels.set(key, channel);
@@ -4552,7 +4986,7 @@ export class DeviceLinkClient {
     return replaced.length;
   }
 
-  private retireExpiredInvokeResults(dst: string, peer: PeerTransportState): number {
+  private retireExpiredInvokeResults(dst: string, peer: PeerTransportState, sendNow = true): number {
     if (peer.pending.size === 0) return 0;
     const now = this.monotonicNow();
     const replaced: PendingReliableMessage[] = [];
@@ -4570,11 +5004,44 @@ export class DeviceLinkClient {
       this.log.debug(
         `retired ${replaced.length} expired read invoke-result(s) into transport-skip for peer ${shortDeviceRef(dst)}`,
       );
-      for (const pending of replaced) {
-        this.sendSkipPlaceholderNow(dst, peer, pending);
+      if (sendNow) {
+        for (const pending of replaced) {
+          this.sendSkipPlaceholderNow(dst, peer, pending);
+        }
       }
     }
     return replaced.length;
+  }
+
+  private trimStalledReliableQueue(dst: string, peer: PeerTransportState, trigger: string): void {
+    this.retireExpiredInvokeResults(dst, peer);
+    if (peer.sendPhase === 'ready') return;
+    const oldest = peer.pending.values().next().value;
+    const cutoff = this.monotonicNow() - this.timing.stalledLinkPendingMaxAgeMs;
+    if (!oldest || oldest.enqueuedAt >= cutoff) return;
+
+    const context = () => `trigger=${trigger} sendPhase=${peer.sendPhase}`
+      + ` queue=[${summarizeQueuedChannels(peer.pending.values())}]`;
+    if (this.isDiscardablePending(oldest)) {
+      this.dropDiscardablePendingPrefix(dst, peer, false, `from stalled queue ${context()}`);
+    }
+
+    // An accept is already on the wire while awaiting confirmation. Age alone
+    // cannot invalidate that handshake or a reply the controller still awaits.
+    // Only a down link with a wholly stalled remainder and no live replies
+    // needs the old abandonment escape hatch. A reply without a negotiated
+    // deadline isn't known expired. The bare result bypass still works even
+    // when the retained replies fill the queue (see sendInvokeResult).
+    if (peer.sendPhase !== 'down' || peer.pending.size === 0) return;
+    for (const pending of peer.pending.values()) {
+      if (pending.enqueuedAt >= cutoff
+        || (pending.envelope.kind === 'invoke-result' && !isTransportSkipPayload(pending.envelope.payload))) return;
+    }
+    this.log.warn(
+      `abandoning ${peer.pending.size} stalled reliable frame(s) for peer ${shortDeviceRef(dst)}`
+      + ` (link down > ${this.timing.stalledLinkPendingMaxAgeMs}ms) ${context()}`,
+    );
+    this.abandonReliablePending(dst, 'reliable link stalled; pending abandoned');
   }
 
   /** Name what fills a peer's reliable queue; rate-limited, never changes sending. */
@@ -4614,8 +5081,8 @@ export class DeviceLinkClient {
       }
       return true;
     }
-    if (env.src) this.directNegotiator?.activity(env.src);
     if (env.kind === 'invoke') this.rememberInboundInvokeChannel(env);
+    if (env.src && this.isDirectActivityEnvelope(env, env.src)) this.directNegotiator?.activity(env.src);
     if (env.kind === 'invoke' && env.src && env.id && !isScopedPeer(env.src)) {
       this.inboundInvokeTransfer.record(env.src, env.id, env.payload);
       const inboundTransfer = this.inboundInvokeTransfer.get(env.src, env.id);
@@ -4632,6 +5099,7 @@ export class DeviceLinkClient {
       if (decoded !== push.payload) env = { ...env, payload: { ...push, payload: decoded } };
       this.messageReuse.receive(env.src!, push.channel, decoded);
       this.historyViewDelta.receive(env.src!, push.channel, decoded);
+      this.listingReadCoalescer.onSourcePush(env.src!, push.channel);
     }
     let ok = true;
     let chain: Promise<void> | null = null;
@@ -4731,10 +5199,34 @@ export class DeviceLinkClient {
     );
   }
 
-  private sendPeerEnvelope(env: Envelope, allowClosedLegacyResponse = false, canRerouteBeforeWrite?: () => boolean): boolean {
-    if (env.dst) this.directNegotiator?.activity(env.dst);
+  private isDirectActivityEnvelope(env: Envelope, peerId: string, knownChannel?: string): boolean {
+    if (!isProviderSharePeer(peerId)) return true;
+    if (env.kind === 'invoke') {
+      const channel = knownChannel ?? (env.payload as { channel?: unknown } | undefined)?.channel;
+      return typeof channel !== 'string' || !SHARE_LIGHTWEIGHT_INVOKE_CHANNELS.has(channel);
+    }
+    if (env.kind === 'push') {
+      const channel = knownChannel ?? (env.payload as { channel?: unknown } | undefined)?.channel;
+      return typeof channel !== 'string' || !SHARE_LIGHTWEIGHT_PUSH_CHANNELS.has(channel);
+    }
+    if (env.kind === 'invoke-result') {
+      const key = env.id ? `${peerId}\u0000${env.id}` : undefined;
+      if (key && this.outboundLightweightShareInvokes.has(key)) return false;
+      const channel = knownChannel ?? (key ? this.inboundInvokeChannels.get(key) : undefined);
+      return typeof channel !== 'string' || !SHARE_LIGHTWEIGHT_INVOKE_CHANNELS.has(channel);
+    }
+    return true;
+  }
+
+  private sendPeerEnvelope(
+    env: Envelope,
+    allowClosedLegacyResponse = false,
+    canRerouteBeforeWrite?: () => boolean,
+    sendGuard?: OutboundSendGuard,
+  ): boolean {
+    if (env.dst && this.isDirectActivityEnvelope(env, env.dst)) this.directNegotiator?.activity(env.dst);
     if (!env.dst || !isReliableKind(env.kind)) {
-      this.sendBestEffortRoutedEnvelope(env);
+      this.sendBestEffortRoutedEnvelope(env, undefined, sendGuard);
       return false;
     }
     const routedEnv: Envelope = env.id ? env : { ...env, id: createRequestId() };
@@ -4748,30 +5240,16 @@ export class DeviceLinkClient {
       throw new DeviceLinkError('LINK_NOT_OPEN', 'control link is closed');
     }
     if (!peer.reliable) {
-      this.sendRoutedEnvelope(routedEnv);
+      this.sendRoutedEnvelope(routedEnv, undefined, false, sendGuard);
       if (!this.pending.has(routedEnv.id!)) {
         this.settleOutboundRouteAttemptsForId(env.dst, routedEnv.id!);
       }
       return false;
     }
 
-    // 死锁兜底:link 断开状态下 pending 冻结(不重试、不清理,只等 link 重建),
-    // 若 link-accept/link-open 丢失则永远等不到,满队列把所有新帧顶成 BACKPRESSURE。
-    // 队头滞留超过阈值即整队放弃 —— push 由重连 resync 补偿,invoke-result 的
-    // 原请求方早已超时;放弃后 baseSeq 前移,对端按新基线跳过这些 seq。
-    if (!this.isPeerSendReady(peer) && peer.pending.size > 0) {
-      const oldest = peer.pending.values().next().value as PendingReliableMessage | undefined;
-      if (
-        oldest
-        && this.monotonicNow() - oldest.enqueuedAt > this.timing.stalledLinkPendingMaxAgeMs
-      ) {
-        this.log.warn(
-          `abandoning ${peer.pending.size} stalled reliable frame(s) for peer ${shortDeviceRef(env.dst)} (link down > ${this.timing.stalledLinkPendingMaxAgeMs}ms)`,
-        );
-        this.abandonReliablePending(env.dst, 'reliable link stalled; pending abandoned');
-      }
-    }
-    this.retireExpiredInvokeResults(env.dst, peer);
+    const replyKey = routedEnv.kind === 'invoke-result' && env.id ? `${env.dst}\u0000${env.id}` : undefined;
+    const diagChannel = backlogLabel(routedEnv, replyKey ? this.inboundInvokeChannels.get(replyKey) : undefined);
+    this.trimStalledReliableQueue(env.dst, peer, diagChannel);
 
     const seq = peer.nextSeq;
     let frames: Envelope[];
@@ -4800,7 +5278,7 @@ export class DeviceLinkClient {
     const additionalFrames = Math.max(1, frames.length);
     const previousBaseSeq = this.getTransportBaseSeq(peer);
     // 走直连的帧不占 relay 的拥塞预算与 socket 缓冲。
-    const viaDirect = this.directChannelForSend(env.dst, peer) !== null;
+    const viaDirect = this.directChannelForSend(env.dst, peer, sendGuard) !== null;
     const burstBudget = this.relayBurstBudgetForSend();
     const burstAllowed = viaDirect || !burstBudget || burstBudget.canTake(
       env.dst, additionalFrames, this.getRelayBurstPeers(env.dst), this.monotonicNow(),
@@ -4848,7 +5326,7 @@ export class DeviceLinkClient {
     }
     if (!hasPendingCapacity()) {
       this.warnSendBacklog(env.dst, peer, 'full');
-      if (routedEnv.kind === 'invoke-result' && this.trySendResultPastStalledWindow(routedEnv, peer)) {
+      if (routedEnv.kind === 'invoke-result' && this.trySendResultPastStalledWindow(routedEnv, peer, sendGuard)) {
         return false;
       }
       throw new DeviceLinkError(
@@ -4866,17 +5344,13 @@ export class DeviceLinkClient {
       lastSentAt: 0,
       sent: false,
       enqueuedAt: this.monotonicNow(),
-      relaySigningSession: this.opts.frameAuth?.()?.peerChallenge?.session,
+      relaySigningSession: this.opts.frameAuth?.(this.ws)?.peerChallenge?.session,
       lastBlockedBy: willSendNow ? undefined : !this.isPeerSendReady(peer) ? 'link'
         : this.isOutsideReceiveWindow(peer, seq) ? 'receive-window'
         : this.shouldHoldRecoverySend(peer, additionalFrames) ? 'recovery-ack' : 'relay-budget',
-      diagChannel: backlogLabel(
-        routedEnv,
-        routedEnv.kind === 'invoke-result' && env.id ? this.inboundInvokeChannels.get(`${env.dst}\u0000${env.id}`) : undefined,
-      ),
-      expiresAt: routedEnv.kind === 'invoke-result' && env.id
-        ? this.inboundInvokeDeadlines.get(`${env.dst}\u0000${env.id}`)
-        : undefined,
+      diagChannel,
+      expiresAt: replyKey ? this.inboundInvokeDeadlines.get(replyKey) : undefined,
+      ...(sendGuard ? { sendGuard } : {}),
     };
     peer.pending.set(seq, pending);
     peer.pendingBytes += reservedBytes;
@@ -4890,7 +5364,7 @@ export class DeviceLinkClient {
     }
     if (willSendNow) {
       try {
-        const sentFrames = this.sendReliableFrames(peer, pending);
+        const sentFrames = this.sendReliableFrames(peer, pending, { preSendVerified: true });
         this.noteRecoveryFrames(peer, sentFrames);
       } catch (err) {
         // 容量预检后的 ws.send 仍可能因 socket 竞态失败。完全未写入时安全回滚；
@@ -4917,10 +5391,19 @@ export class DeviceLinkClient {
   /** A full live window cannot evict its head. Only completed replies may bypass
    * it, using the existing legacy result format that callers pair by request id.
    * Never infer a stalled window from unrelated peer traffic or local pacing. */
-  private trySendResultPastStalledWindow(env: Envelope, peer: PeerTransportState): boolean {
+  private trySendResultPastStalledWindow(
+    env: Envelope,
+    peer: PeerTransportState,
+    sendGuard?: OutboundSendGuard,
+  ): boolean {
     const head = peer.pending.values().next().value;
     if (this.status !== 'online' || !this.isPeerSendReady(peer)
       || !head?.sent || head.firstSentAt === undefined || head.attempts < 2) return false;
+    if (sendGuard && !sendGuard.isAuthorized()) {
+      if (!sendGuard.revokedPayload) return false;
+      env = { ...env, payload: sendGuard.revokedPayload };
+      sendGuard = { isAuthorized: () => true, handoffOnClose: true };
+    }
 
     const dst = env.dst!;
     const bytes = this.measureReliableFrames([env]);
@@ -4949,8 +5432,8 @@ export class DeviceLinkClient {
     }
     try {
       // No reliable slot is retained here, so authentication queuing must not
-      // count as delivery. Keep signing, scoped routing and socket hard caps.
-      const id = this.sendRoutedEnvelope(env, peer.linkGeneration, true);
+      // count as delivery. Keep signing, scoped routing, sendGuard and socket hard caps.
+      const id = this.sendRoutedEnvelope(env, peer.linkGeneration, true, sendGuard);
       written = true;
       if (id) this.settleOutboundRouteAttemptsForId(dst, id);
       peer.lastBusinessSentAt = this.monotonicNow();
@@ -4969,11 +5452,80 @@ export class DeviceLinkClient {
   }
 
   /**
+   * Re-verifies caller preSend / preSendAsync guards before a reliable invoke's
+   * first physical wire write (direct or relay). Returns true when the caller
+   * may proceed synchronously; returns false when cancelled or awaiting an
+   * async authorization check.
+   */
+  private ensureReliableFirstWritePreSend(
+    dst: string,
+    pending: PendingReliableMessage,
+    opts?: { preSendVerified?: boolean },
+  ): boolean {
+    if (
+      opts?.preSendVerified
+      || pending.sent
+      || pending.writtenPreviously
+      || pending.envelope.kind !== 'invoke'
+      || !pending.envelope.id
+      || isTransportSkipPayload(pending.envelope.payload)
+    ) {
+      return true;
+    }
+    const id = pending.envelope.id;
+    const req = this.pending.get(id);
+    if (!req || !req.preSendAsync) return true;
+    if (pending.verifyingPreSend) return false;
+    pending.verifyingPreSend = true;
+    void req.preSendAsync().then(
+      () => {
+        pending.verifyingPreSend = false;
+        if (this.stopped) return;
+        const livePeer = this.peerTransport.get(dst);
+        if (!livePeer || livePeer.pending.get(pending.seq) !== pending) return;
+        if (pending.sent || pending.writtenPreviously || isTransportSkipPayload(pending.envelope.payload)) return;
+        if (this.pending.get(id) !== req || req.expireIfOverdue()) return;
+        const currentSession = this.opts.frameAuth?.(this.ws)?.peerChallenge?.session;
+        if (pending.relaySigningSession !== currentSession) {
+          this.rejectPendingPreSend(
+            dst,
+            id,
+            req,
+            new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'),
+          );
+          this.retryPending(dst, { ignoreInterval: false, onlyUnsent: true });
+          return;
+        }
+        if (req.preSend) {
+          try {
+            req.preSend();
+          } catch (error) {
+            this.rejectPendingPreSend(dst, id, req, error);
+            this.retryPending(dst, { ignoreInterval: false, onlyUnsent: true });
+            return;
+          }
+        }
+        this.retryPending(dst, { ignoreInterval: false, onlyUnsent: true, verifiedSeq: pending.seq });
+      },
+      (error) => {
+        pending.verifyingPreSend = false;
+        this.rejectPendingPreSend(dst, id, req, error);
+        this.retryPending(dst, { ignoreInterval: false, onlyUnsent: true });
+      },
+    );
+    return false;
+  }
+
+  /**
    * 实际写进 ws 的**帧**数(一条逻辑消息可能分多帧)。
    * 一分片都没写出才抛;中途竞态只返回已上网的帧数,让恢复预算能结算部分突发。
    */
-  private sendReliableFrames(peer: PeerTransportState, pending: PendingReliableMessage): number {
-    const frameAuth = this.opts.frameAuth?.();
+  private sendReliableFrames(
+    peer: PeerTransportState,
+    pending: PendingReliableMessage,
+    opts?: { preSendVerified?: boolean },
+  ): number {
+    const frameAuth = this.opts.frameAuth?.(this.ws);
     if (pending.relaySigningSession !== frameAuth?.peerChallenge?.session) {
       pending.relaySigningSession = frameAuth?.peerChallenge?.session;
       const id = pending.envelope.id!;
@@ -4990,6 +5542,24 @@ export class DeviceLinkClient {
     // never retransmit an expired command just because its timer ran late.
     if (pending.envelope.kind === 'invoke' && pending.envelope.id
       && this.pending.get(pending.envelope.id)?.expireIfOverdue()) return 0;
+    if (
+      !opts?.preSendVerified
+      && !pending.sent
+      && !pending.writtenPreviously
+      && pending.envelope.kind === 'invoke'
+      && pending.envelope.id
+      && !isTransportSkipPayload(pending.envelope.payload)
+    ) {
+      const req = this.pending.get(pending.envelope.id);
+      if (req?.preSend) {
+        try {
+          req.preSend();
+        } catch (error) {
+          this.rejectPendingPreSend(pending.envelope.dst!, pending.envelope.id, req, error);
+          return 0;
+        }
+      }
+    }
     if (!pending.sent && this.isOutsideReceiveWindow(peer, pending.seq)) {
       pending.lastBlockedBy = 'receive-window';
       return 0;
@@ -5011,17 +5581,40 @@ export class DeviceLinkClient {
         outboundDeadlineMs = Math.min(MAX_TRANSPORT_READ_DEADLINE_MS, Math.max(1, remaining));
       }
     }
+    // Re-check pre-wire authorization before initial write and every retry/recovery replay.
+    if (pending.sendGuard && !pending.sendGuard.isAuthorized()) {
+      if (pending.envelope.kind === 'invoke-result' && pending.sendGuard.revokedPayload) {
+        this.replacePendingInvokeResultPayload(peer, pending.seq, pending, pending.sendGuard.revokedPayload);
+      } else {
+        this.replacePendingWithSkip(peer, pending.seq, pending);
+      }
+    }
+    const baseSeq = this.getTransportBaseSeq(peer);
     const frames = encodeReliableFrames(
       pending.envelope,
       peer.streamId,
       pending.seq,
-      this.getTransportBaseSeq(peer),
+      baseSeq,
       outboundDeadlineMs,
     );
+    let reliableReplacementFrame: Envelope | null | undefined;
+    if (pending.sendGuard) {
+      const replacementLogicalEnv: Envelope =
+        pending.envelope.kind === 'invoke-result' && pending.sendGuard.revokedPayload
+          ? { ...pending.envelope, payload: pending.sendGuard.revokedPayload }
+          : { ...pending.envelope, payload: makeTransportSkipPayload() };
+      const encodedReplacement = encodeReliableFrames(
+        replacementLogicalEnv,
+        peer.streamId,
+        pending.seq,
+        baseSeq,
+      );
+      reliableReplacementFrame = encodedReplacement.length === 1 ? encodedReplacement[0] : null;
+    }
     const wireBytes = this.measureReliableFrames(frames);
-    const direct = this.directChannelForSend(pending.envelope.dst!, peer);
+    const direct = this.directChannelForSend(pending.envelope.dst!, peer, pending.sendGuard);
     if (direct) {
-      const sentDirect = this.sendReliableFramesDirect(peer, pending, frames, wireBytes, direct);
+      const sentDirect = this.sendReliableFramesDirect(peer, pending, frames, wireBytes, direct, opts);
       // null: 一帧都没写进直连且通道已撤下，本次立即改走 relay。
       if (sentDirect !== null) return sentDirect;
       // 撤下通道可能把更早的 direct 帧也恢复成未发送。先由 detach 安排的恢复
@@ -5036,7 +5629,7 @@ export class DeviceLinkClient {
     if (frameAuth?.peerChallenge && frameAuth.peerChallenge.state(pending.envelope.dst!) !== 'ready') {
       // 逻辑消息保留在已有可靠 pending；分片不能挤进认证队列或被误记为物理已发送。
       const dst = pending.envelope.dst!;
-      this.probeRelayChallenge(dst, this.ensureRelayChallenge(dst, frameAuth));
+      this.probeRelayChallenge(dst, this.ensureRelayChallenge(dst, frameAuth, { standaloneProbe: true }));
       pending.lastBlockedBy = 'link';
       return 0;
     }
@@ -5062,6 +5655,9 @@ export class DeviceLinkClient {
     if (localBudget && !localBudget.canTake(
       pending.envelope.dst!, byteCredits, peers, budgetNow,
     )) { pending.lastBlockedBy = 'socket-budget'; return 0; }
+    if (!this.ensureReliableFirstWritePreSend(pending.envelope.dst!, pending, opts)) {
+      return 0;
+    }
     if (congestionBudget) {
       if (!congestionBudget.take(
         pending.envelope.dst!, frames.length, peers, budgetNow,
@@ -5083,10 +5679,18 @@ export class DeviceLinkClient {
     let writtenBytes = 0;
     try {
       this.assertWebSocketCapacity(wireBytes);
-      for (const frame of frames) {
+      for (let i = 0; i < frames.length; i++) {
+        const frame = frames[i]!;
+        const frameSendGuard: WireFrameSendGuard | undefined = pending.sendGuard
+          ? {
+              isAuthorized: pending.sendGuard.isAuthorized,
+              ...(pending.sendGuard.wireEpochs ? { wireEpochs: pending.sendGuard.wireEpochs } : {}),
+              replacementEnvelope: i === 0 ? (reliableReplacementFrame ?? null) : null,
+            }
+          : undefined;
         // pending 可在 link down 时入队，并在后续 link generation 才首次上网；
         // 路由错误必须归属每次真实物理发送，而不是逻辑消息的入队代次。
-        this.sendRoutedEnvelope(frame, peer.linkGeneration, true);
+        this.sendRoutedEnvelope(frame, peer.linkGeneration, true, frameSendGuard);
         writtenBytes += byteLength(JSON.stringify(encodeScopedEnvelope(frame, ALL_SCOPES)));
         pending.sent = true;
         sent += 1;
@@ -5142,8 +5746,15 @@ export class DeviceLinkClient {
 
   // ─── 内部:直连选路(直连优先、中继兜底) ─────────────────────────────────────
 
-  /** 可靠帧此刻能否走直连：双方已提交可靠链路、本机发送方向就绪且接入了通道。 */
-  private directChannelForSend(dst: string, peer: PeerTransportState): DeviceLinkDirectChannel | null {
+  /** 可靠帧此刻能否走直连：双方已提交可靠链路、本机发送方向就绪且接入了通道。
+   * 携带 `sendGuard`（受保护远程终端输出）的帧不得进入无同步授权校验的直连通道
+   * （如桌面经渲染进程 IPC 写出的 WebRTC `desktopDirectRuntime`），改由 `ws` 路径经 `sendGuarded` 发送。 */
+  private directChannelForSend(
+    dst: string,
+    peer: PeerTransportState,
+    sendGuard?: OutboundSendGuard,
+  ): DeviceLinkDirectChannel | null {
+    if (sendGuard) return null;
     if (!peer.reliable || !this.isPeerSendReady(peer)) return null;
     return this.usableDirectPath(dst);
   }
@@ -5158,6 +5769,7 @@ export class DeviceLinkClient {
     frames: readonly Envelope[],
     wireBytes: number,
     channel: DeviceLinkDirectChannel,
+    opts?: { preSendVerified?: boolean },
   ): number | null {
     this.assertTransportAllowed();
     const dst = pending.envelope.dst!;
@@ -5179,6 +5791,9 @@ export class DeviceLinkClient {
       return 0;
     }
     peer.directBufferWait = undefined;
+    if (!this.ensureReliableFirstWritePreSend(dst, pending, opts)) {
+      return 0;
+    }
     let sent = 0;
     for (const frame of frames) {
       try {
@@ -5405,7 +6020,7 @@ export class DeviceLinkClient {
     const peers = this.getReadyReliablePeers(target).filter(id =>
       id === target || !this.directChannelForSend(id, this.peerTransport.get(id)!));
     if (!peers.includes(target)) peers.push(target);
-    const challenge = this.opts.frameAuth?.()?.peerChallenge;
+    const challenge = this.opts.frameAuth?.(this.ws)?.peerChallenge;
     for (const [dst, queue] of this.relayChallenges) {
       if (queue.frames.size > 0 && challenge?.state(dst) === 'ready' && !peers.includes(dst)) peers.push(dst);
     }
@@ -5415,9 +6030,10 @@ export class DeviceLinkClient {
   private maxRelayBurstHeadFrames(): number {
     let largest = 1;
     for (const [dst, peer] of this.peerTransport) {
-      if (!peer.reliable || !this.isPeerSendReady(peer) || this.directChannelForSend(dst, peer)) continue;
+      if (!peer.reliable || !this.isPeerSendReady(peer)) continue;
       const head = peer.pending.values().next().value;
       for (const pending of peer.pending.values()) {
+        if (this.directChannelForSend(dst, peer, pending.sendGuard)) continue;
         const frames = this.estimateReliableFrameCount(pending);
         if (pending.sent) {
           // A retry already admitted by its original deadline/interval also
@@ -5498,6 +6114,115 @@ export class DeviceLinkClient {
     this.rejectedSignatureCount = 0;
   }
 
+  private rejectPendingPreSend(dst: string, id: string, pending: PendingRequest, error: unknown): void {
+    if (this.pending.get(id) !== pending) return;
+    this.pending.delete(id);
+    this.settleOutboundRouteAttemptsForId(dst, id);
+    this.dropReliablePendingForRequest(dst, id);
+    if (pending.failWith) {
+      pending.failWith(error);
+      return;
+    }
+    pending.reject(
+      error instanceof DeviceLinkError
+        ? error
+        : new DeviceLinkError('LINK_NOT_OPEN', error instanceof Error ? error.message : String(error)),
+    );
+  }
+
+  private isRelayQueuedOneWayExpired(
+    entry: { enqueuedAt: number; enqueuedMonotonicAt: number },
+    now = Date.now(),
+    monoNow = this.monotonicNow(),
+  ): boolean {
+    return now - entry.enqueuedAt >= this.timing.requestTimeoutMs
+      || monoNow - entry.enqueuedMonotonicAt >= this.timing.requestTimeoutMs;
+  }
+
+  private pruneRelayChallengeQueue(dst: string, queue: RelayChallengeQueue, ready = false): boolean {
+    const now = Date.now();
+    const monoNow = this.monotonicNow();
+    for (const [key, entry] of queue.frames) {
+      const { env, bytes, pending } = entry;
+      if (pending && env.id) {
+        if (this.pending.get(env.id) !== pending || pending.expireIfOverdue?.()) {
+          if (queue.frames.delete(key)) {
+            this.relayChallengeBytes -= bytes;
+            this.relayChallengeFrames--;
+          }
+          continue;
+        }
+        if (pending.preSend) {
+          try {
+            pending.preSend();
+          } catch (error) {
+            if (queue.frames.delete(key)) {
+              this.relayChallengeBytes -= bytes;
+              this.relayChallengeFrames--;
+            }
+            this.rejectPendingPreSend(dst, env.id, pending, error);
+          }
+        }
+        continue;
+      }
+      if (ready && this.isRelayQueuedOneWayExpired(entry, now, monoNow)) {
+        if (queue.frames.delete(key)) {
+          this.relayChallengeBytes -= bytes;
+          this.relayChallengeFrames--;
+        }
+      }
+    }
+    if ((!queue.standaloneProbe || ready) && queue.frames.size === 0 && this.relayChallenges.get(dst) === queue) {
+      this.clearRelayChallenge(dst);
+      return false;
+    }
+    return this.relayChallenges.get(dst) === queue;
+  }
+
+  /**
+   * 这条 link-open 写在对端重拨换掉的连接上，可能随它丢了；Device Link 只重放可靠帧，没人会再发它（2026-12-01 Nara：
+   * iPhone 挂起恢复后的 link-open 写在电脑已丢弃的连接上，电脑丢弃全部可靠帧直到 30 秒 SYNC_TIMEOUT）。调用方仍在等时
+   * 以原 id 重发一次：已取消（closeLink 不论 link-close 是否发出都先移除 pending）、已回绝、已应答、按任一时钟已过期或
+   * 已重发过的都不发；首次写出时间不变，不延长预算。
+   */
+  private resendLostLinkOpen(id: string, dst: string): void {
+    const pending = this.pending.get(id);
+    const lost = pending?.lostLinkOpen;
+    if (!pending || !lost || lost.resent || pending.dst !== dst || !pending.hasWritten() || pending.expireIfOverdue()) return;
+    if (pending.preSend) {
+      try {
+        pending.preSend();
+      } catch (error) {
+        this.rejectPendingPreSend(dst, id, pending, error);
+        return;
+      }
+    }
+    lost.resent = true;
+    const dispatchResend = () => {
+      if (this.pending.get(id) !== pending || pending.expireIfOverdue()) return;
+      if (pending.preSend) {
+        try {
+          pending.preSend();
+        } catch (error) {
+          this.rejectPendingPreSend(dst, id, pending, error);
+          return;
+        }
+      }
+      this.log.info(`device-link re-sending link-open lost with a replaced connection dst=${shortDeviceRef(dst)} request=${id.slice(0, 8)}`);
+      try {
+        this.sendRoutedEnvelope(lost.envelope, pending.linkGeneration);
+      } catch { /* 保留原请求期限，照常等应答或超时。 */ }
+    };
+    if (pending.preSendAsync) {
+      void pending.preSendAsync().then(
+        () => dispatchResend(),
+        (error) => this.rejectPendingPreSend(dst, id, pending, error),
+      );
+      return;
+    }
+    dispatchResend();
+  }
+
   private recoverRelayLinkOpen(dst: string, auth: DeviceLinkFrameAuth): void {
     const challenge = auth.peerChallenge;
     if (!challenge || challenge.state(dst) === 'ready') return;
@@ -5510,48 +6235,117 @@ export class DeviceLinkClient {
         pending.reject(new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'));
         continue;
       }
-      try {
-        // 先进入原有认证队列，双方挑战确认后再重签发送；首次写入时间不变，不延长预算。
-        this.sendRoutedEnvelope(retry.envelope, pending.linkGeneration);
-      } catch { /* 保留原请求期限；不扩大到共享 socket 或业务写请求的重试。 */ }
+      if (pending.preSend) {
+        try {
+          pending.preSend();
+        } catch (error) {
+          this.rejectPendingPreSend(dst, id, pending, error);
+          continue;
+        }
+      }
+      const dispatchRecovery = () => {
+        if (this.pending.get(id) !== pending || pending.expireIfOverdue()) return;
+        const liveChallenge = this.opts.frameAuth?.(this.ws)?.peerChallenge;
+        if (!liveChallenge || retry.session !== liveChallenge.session) {
+          this.pending.delete(id);
+          this.settleOutboundRouteAttemptsForId(dst, id);
+          pending.reject(new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'));
+          return;
+        }
+        if (pending.preSend) {
+          try {
+            pending.preSend();
+          } catch (error) {
+            this.rejectPendingPreSend(dst, id, pending, error);
+            return;
+          }
+        }
+        try {
+          // 先进入原有认证队列，双方挑战确认后再重签发送；首次写入时间不变，不延长预算。
+          this.sendRoutedEnvelope(retry.envelope, pending.linkGeneration);
+        } catch { /* 保留原请求期限；不扩大到共享 socket 或业务写请求的重试。 */ }
+      };
+      if (pending.preSendAsync) {
+        if (pending.relayLinkRetryVerifying) continue;
+        pending.relayLinkRetryVerifying = true;
+        void pending.preSendAsync().then(
+          () => {
+            pending.relayLinkRetryVerifying = false;
+            dispatchRecovery();
+          },
+          (error) => {
+            pending.relayLinkRetryVerifying = false;
+            this.rejectPendingPreSend(dst, id, pending, error);
+          },
+        );
+        continue;
+      }
+      dispatchRecovery();
     }
   }
 
-  private ensureRelayChallenge(dst: string, auth: DeviceLinkFrameAuth): RelayChallengeQueue {
+  private ensureRelayChallenge(
+    dst: string,
+    auth: DeviceLinkFrameAuth,
+    options?: { standaloneProbe?: boolean },
+  ): RelayChallengeQueue {
     const session = auth.peerChallenge!.session;
     let queue = this.relayChallenges.get(dst);
     if (queue && queue.session !== session) {
       this.clearRelayChallenge(dst, new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'));
       queue = undefined;
     }
-    if (queue) return queue;
+    if (queue) {
+      if (options?.standaloneProbe) queue.standaloneProbe = true;
+      return queue;
+    }
     if (this.relayChallenges.size >= 32) throw new DeviceLinkError('BACKPRESSURE', 'relay authentication queue is full');
-    queue = { session, id: createRequestId(), startedAt: Date.now(), startedMonotonicAt: this.monotonicNow(),
-      lastProbeAt: -Infinity, timer: null, frames: new Map() };
-    this.relayChallenges.set(dst, queue);
+    const readyDrainDelay = () => Math.min(RELAY_BURST_INTERVAL_MS, this.timing.transportRetryIntervalMs);
     const retry = () => {
       queue!.timer = null;
       if (this.relayChallenges.get(dst) !== queue) return;
-      const current = this.opts.frameAuth?.();
+      const current = this.opts.frameAuth?.(this.ws);
       if (current?.peerChallenge?.session !== session) {
         this.clearRelayChallenge(dst, new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'));
         return;
       }
-      if (Date.now() - queue!.startedAt >= this.timing.requestTimeoutMs
-        || this.monotonicNow() - queue!.startedMonotonicAt >= this.timing.requestTimeoutMs) {
+      const ready = current.peerChallenge?.state(dst) === 'ready';
+      if (!ready
+        && (Date.now() - queue!.startedAt >= this.timing.requestTimeoutMs
+          || this.monotonicNow() - queue!.startedMonotonicAt >= this.timing.requestTimeoutMs)) {
         this.clearRelayChallenge(dst, new DeviceLinkError('BACKPRESSURE', 'relay authentication timed out before socket write'));
         return;
       }
+      if (!this.pruneRelayChallengeQueue(dst, queue!, ready)) return;
       try {
-        if (current.peerChallenge?.state(dst) === 'ready') this.flushRelayChallenge(dst, current);
+        if (ready) this.flushRelayChallenge(dst, current);
         else this.probeRelayChallenge(dst, queue!);
       } catch { /* 有界预算内再试。 */ }
       if (this.relayChallenges.get(dst) !== queue) return;
       const delay = current.peerChallenge?.state(dst) === 'ready'
-        ? Math.min(RELAY_BURST_INTERVAL_MS, this.timing.transportRetryIntervalMs)
+        ? readyDrainDelay()
         : Math.min(1_000, Math.max(100, this.timing.transportRetryIntervalMs));
+      if (queue!.timer) clearTimeout(queue!.timer);
       queue!.timer = setTimeout(retry, delay);
     };
+    const rescheduleReadyDrain = () => {
+      if (this.relayChallenges.get(dst) !== queue) return;
+      if (this.opts.frameAuth?.(this.ws)?.peerChallenge?.state(dst) !== 'ready') return;
+      if (queue!.timer) clearTimeout(queue!.timer);
+      queue!.timer = setTimeout(retry, readyDrainDelay());
+    };
+    queue = {
+      session,
+      id: createRequestId(),
+      startedAt: Date.now(),
+      startedMonotonicAt: this.monotonicNow(),
+      lastProbeAt: -Infinity,
+      timer: null,
+      standaloneProbe: options?.standaloneProbe === true,
+      rescheduleReadyDrain,
+      frames: new Map(),
+    };
+    this.relayChallenges.set(dst, queue);
     queue.timer = setTimeout(retry, Math.min(1_000, Math.max(100, this.timing.transportRetryIntervalMs)));
     return queue;
   }
@@ -5609,9 +6403,17 @@ export class DeviceLinkClient {
       this.relayChallengeBytes -= bytes;
       this.relayChallengeFrames--;
     };
-    for (const [key, { env, bytes, pending }] of queue.frames) {
+    const cleanupQueueIfEmpty = () => {
+      if (this.relayChallenges.get(dst) !== queue || queue.frames.size > 0) return;
+      const currentState = this.opts.frameAuth?.(this.ws)?.peerChallenge?.state(dst);
+      if (!queue.standaloneProbe || currentState === 'ready') {
+        this.clearRelayChallenge(dst);
+      }
+    };
+    for (const [key, entry] of queue.frames) {
+      const { env, bytes, pending, sendGuard } = entry;
       if (this.relayChallenges.get(dst) !== queue) return;
-      if (this.opts.frameAuth?.()?.peerChallenge?.session !== queue.session) {
+      if (this.opts.frameAuth?.(this.ws)?.peerChallenge?.session !== queue.session) {
         this.clearRelayChallenge(dst, new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'));
         return;
       }
@@ -5620,15 +6422,120 @@ export class DeviceLinkClient {
         remove(key, bytes);
         continue;
       }
+      // 无 PendingRequest 的单向帧（如 link-close / 未建链 push / 旧版结果）同样受入队期限约束，
+      // 避免认证响应抢在定时清理前到达时写出过期帧。
+      if (!pending && this.isRelayQueuedOneWayExpired(entry)) {
+        remove(key, bytes);
+        continue;
+      }
+      if (sendGuard && !sendGuard.isAuthorized()) {
+        remove(key, bytes);
+        if (env.kind === 'invoke-result' && sendGuard.revokedPayload) {
+          try {
+            this.sendEnvelope({ ...env, payload: sendGuard.revokedPayload });
+          } catch {
+            // Best-effort sanitized error delivery after revocation.
+          }
+        }
+        continue;
+      }
+      if (pending?.preSend) {
+        try {
+          pending.preSend();
+        } catch (error) {
+          remove(key, bytes);
+          if (env.id) this.rejectPendingPreSend(dst, env.id, pending, error);
+          continue;
+        }
+      }
+      if (pending?.preSendAsync) {
+        if (entry.verifying) continue;
+        entry.verifying = true;
+        const queuedSession = queue.session;
+        void (async () => {
+          try {
+            await pending.preSendAsync!();
+          } catch (error) {
+            entry.verifying = false;
+            if (this.relayChallenges.get(dst) === queue && queue.frames.get(key) === entry) {
+              remove(key, bytes);
+              cleanupQueueIfEmpty();
+            }
+            if (env.id) this.rejectPendingPreSend(dst, env.id, pending, error);
+            return;
+          }
+          entry.verifying = false;
+          if (this.relayChallenges.get(dst) !== queue || queue.frames.get(key) !== entry) return;
+          if (this.pending.get(env.id!) !== pending || pending.expireIfOverdue?.()) {
+            remove(key, bytes);
+            cleanupQueueIfEmpty();
+            return;
+          }
+          if (this.opts.frameAuth?.(this.ws)?.peerChallenge?.session !== queuedSession) {
+            remove(key, bytes);
+            cleanupQueueIfEmpty();
+            if (env.id) {
+              this.rejectPendingPreSend(
+                dst,
+                env.id,
+                pending,
+                new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'),
+              );
+            }
+            return;
+          }
+          if (pending.preSend) {
+            try {
+              pending.preSend();
+            } catch (error) {
+              remove(key, bytes);
+              cleanupQueueIfEmpty();
+              if (env.id) this.rejectPendingPreSend(dst, env.id, pending, error);
+              return;
+            }
+          }
+          try {
+            if (this.sendEnvelope(env, true, sendGuard)) {
+              remove(key, bytes);
+              pending.noteFirstWrite?.();
+              cleanupQueueIfEmpty();
+            }
+          } catch (error) {
+            // Keep unsent data in this existing bounded authentication queue. Its
+            // existing timer resumes draining and re-verifies preSendAsync before
+            // the next write attempt.
+            if (error instanceof DeviceLinkError && error.code === 'BACKPRESSURE') {
+              queue.rescheduleReadyDrain();
+              return;
+            }
+            remove(key, bytes);
+            cleanupQueueIfEmpty();
+            if (this.pending.get(env.id!) === pending) {
+              this.pending.delete(env.id!);
+              this.settleOutboundRouteAttemptsForId(dst, env.id!);
+              this.dropReliablePendingForRequest(dst, env.id!);
+              pending.reject(
+                error instanceof DeviceLinkError
+                  ? error
+                  : new DeviceLinkError('NOT_CONNECTED', 'socket write failed'),
+              );
+            }
+          }
+        })();
+        continue;
+      }
       try {
-        if (this.sendEnvelope(env)) {
+        if (this.sendEnvelope(env, true, sendGuard)) {
           remove(key, bytes);
           pending?.noteFirstWrite?.();
         }
       } catch (error) {
         // Keep unsent data in this existing bounded authentication queue. Its
         // existing timer resumes draining; controls later in the queue may pass.
-        if (error instanceof DeviceLinkError && error.code === 'BACKPRESSURE') continue;
+        if (error instanceof DeviceLinkError && error.code === 'BACKPRESSURE') {
+          queue.rescheduleReadyDrain();
+          continue;
+        }
         remove(key, bytes);
         if (pending && this.pending.get(env.id!) === pending) {
           this.pending.delete(env.id!);
@@ -5648,17 +6555,41 @@ export class DeviceLinkClient {
     }
   }
 
-  private sendEnvelope(env: Envelope, allowAuthenticationQueue = true): boolean {
+  private sendEnvelope(
+    env: Envelope,
+    allowAuthenticationQueue = true,
+    sendGuard?: WireFrameSendGuard,
+  ): boolean {
     this.assertTransportAllowed();
+    const resolveReplacementEnvelope = (guard: WireFrameSendGuard): Envelope | null => {
+      if (guard.replacementEnvelope !== undefined) return guard.replacementEnvelope;
+      if (env.kind === 'invoke-result' && guard.revokedPayload) {
+        return { ...env, payload: guard.revokedPayload };
+      }
+      return null;
+    };
+    let handoffOnClose = sendGuard?.handoffOnClose === true;
+    if (sendGuard && !sendGuard.isAuthorized()) {
+      const replacementEnv = resolveReplacementEnvelope(sendGuard);
+      if (replacementEnv) {
+        env = replacementEnv;
+        sendGuard = undefined;
+        handoffOnClose = true;
+      } else {
+        return false;
+      }
+    }
     const ws = this.ws;
     if (!ws) throw new DeviceLinkError('NOT_CONNECTED', 'no active connection');
     let wire = encodeScopedEnvelope(env, this.scopeSupport());
+    let frameAuthForReplacement: DeviceLinkFrameAuth | null | undefined;
     if (wire.dst && ROUTED_KINDS.has(wire.kind)) {
-      const frameAuth = this.opts.frameAuth?.();
+      const frameAuth = this.opts.frameAuth?.(ws);
+      frameAuthForReplacement = frameAuth;
       if (frameAuth?.peerChallenge && !relayAuthHandshake(wire) && frameAuth.peerChallenge.state(wire.dst) !== 'ready') {
         const bytes = byteLength(JSON.stringify(wire));
         if (bytes > MAX_FRAME_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'frame exceeds relay authentication budget');
-        const queue = this.ensureRelayChallenge(wire.dst, frameAuth);
+        const queue = this.ensureRelayChallenge(wire.dst, frameAuth, !allowAuthenticationQueue ? { standaloneProbe: true } : undefined);
         if (!allowAuthenticationQueue) {
           this.probeRelayChallenge(wire.dst, queue);
           return false;
@@ -5668,7 +6599,18 @@ export class DeviceLinkClient {
           if (this.relayChallengeFrames >= 256 || this.relayChallengeBytes + bytes > 2 * MAX_FRAME_BYTES) {
             throw new DeviceLinkError('BACKPRESSURE', 'relay authentication queue is full');
           }
-          queue.frames.set(key, { env, bytes, pending: env.id ? this.pending.get(env.id) : undefined });
+          queue.frames.set(key, {
+            env,
+            bytes,
+            pending: env.id ? this.pending.get(env.id) : undefined,
+            enqueuedAt: Date.now(),
+            enqueuedMonotonicAt: this.monotonicNow(),
+            ...(sendGuard
+              ? { sendGuard }
+              : handoffOnClose
+                ? { sendGuard: { isAuthorized: () => true, handoffOnClose: true } }
+                : {}),
+          });
           this.relayChallengeFrames++;
           this.relayChallengeBytes += bytes;
         }
@@ -5701,7 +6643,32 @@ export class DeviceLinkClient {
     if (legacyData && burstBudget && !burstBudget.take(peerId, 1, this.getRelayBurstPeers(peerId), this.monotonicNow())) {
       throw new DeviceLinkError('BACKPRESSURE', 'relay frame burst budget is full');
     }
-    try { ws.send(text); }
+    let wireGuard: WsWireGuard | undefined;
+    if (sendGuard && !sendGuard.handoffOnClose) {
+      let replacementText: string | null = null;
+      const replacementEnv = resolveReplacementEnvelope(sendGuard);
+      if (replacementEnv) {
+        let replacementWire = encodeScopedEnvelope(replacementEnv, this.scopeSupport());
+        if (replacementWire.dst && ROUTED_KINDS.has(replacementWire.kind)) {
+          const auth = frameAuthForReplacement?.sign(replacementWire);
+          if (auth !== undefined) replacementWire = { ...replacementWire, auth } as Envelope;
+        }
+        const candidate = JSON.stringify(replacementWire);
+        if (byteLength(candidate) <= MAX_FRAME_BYTES) {
+          replacementText = candidate;
+        }
+      }
+      wireGuard = {
+        isAuthorized: sendGuard.isAuthorized,
+        ...(sendGuard.wireEpochs?.length ? { epochs: sendGuard.wireEpochs } : {}),
+        replacement: replacementText,
+      };
+    }
+    try {
+      if (wireGuard && ws.sendGuarded) ws.sendGuarded(text, wireGuard);
+      else if (handoffOnClose && ws.sendGuarded) ws.sendGuarded(text, { isAuthorized: () => false, replacement: text });
+      else ws.send(text);
+    }
     catch (error) {
       if (legacyData) burstBudget?.refund(peerId, 1);
       throw error;
@@ -5710,16 +6677,21 @@ export class DeviceLinkClient {
     return true;
   }
 
-  private sendRoutedEnvelope(env: Envelope, linkGeneration?: number, requirePhysicalWrite = false): string | undefined {
+  private sendRoutedEnvelope(
+    env: Envelope,
+    linkGeneration?: number,
+    requirePhysicalWrite = false,
+    sendGuard?: WireFrameSendGuard,
+  ): string | undefined {
     if (!env.dst) {
-      this.sendEnvelope(env);
+      this.sendEnvelope(env, true, sendGuard);
       return env.id;
     }
     const routed: Envelope = env.id ? env : { ...env, id: createRequestId() };
     const generation = linkGeneration ?? this.getPeerLinkGeneration(env.dst);
     this.rememberOutboundRouteGeneration(routed.id!, env.dst, generation);
     try {
-      const written = this.sendEnvelope(routed, !requirePhysicalWrite);
+      const written = this.sendEnvelope(routed, !requirePhysicalWrite, sendGuard);
       if (written) this.pending.get(routed.id!)?.noteFirstWrite?.();
       else if (requirePhysicalWrite) throw new DeviceLinkError('BACKPRESSURE', 'awaiting relay authentication');
     } catch (err) {
@@ -5729,8 +6701,12 @@ export class DeviceLinkClient {
     return routed.id;
   }
 
-  private sendBestEffortRoutedEnvelope(env: Envelope, linkGeneration?: number): void {
-    const routedId = this.sendRoutedEnvelope(env, linkGeneration);
+  private sendBestEffortRoutedEnvelope(
+    env: Envelope,
+    linkGeneration?: number,
+    sendGuard?: OutboundSendGuard,
+  ): void {
+    const routedId = this.sendRoutedEnvelope(env, linkGeneration, false, sendGuard);
     if (env.dst && routedId) this.settleOutboundRouteAttemptsForId(env.dst, routedId);
   }
 
@@ -5955,6 +6931,7 @@ export class DeviceLinkClient {
       break;
     }
     peer.duplicateOpenRepair = null;
+    peer.acceptedInboundLinkOpen = null;
     peer.confirmedGapRepair = null;
     if (peer.pendingLinkConfirmation?.timer) {
       clearTimeout(peer.pendingLinkConfirmation.timer);
@@ -5996,6 +6973,7 @@ export class DeviceLinkClient {
         lastReplayEpoch: this.connEpoch,
         lastReplayRemoteStreamId: null,
         duplicateOpenRepair: null,
+        acceptedInboundLinkOpen: null,
         confirmedGapRepair: null,
         lastDuplicateOpenRepairSeq: 0,
         lastDuplicateOpenRepairAt: Number.NEGATIVE_INFINITY,
@@ -6754,7 +7732,7 @@ export class DeviceLinkClient {
    */
   private retryPending(
     dst: string,
-    opts: { ignoreInterval: boolean; onlyUnsent?: boolean },
+    opts: { ignoreInterval: boolean; onlyUnsent?: boolean; verifiedSeq?: number },
   ): void {
     const peer = this.peerTransport.get(dst);
     if (
@@ -6867,7 +7845,11 @@ export class DeviceLinkClient {
       try {
         const previousAttempts = pending.attempts;
         const sinceSendMs = now - pending.lastSentAt;
-        sentFrames = this.sendReliableFrames(peer, pending);
+        sentFrames = this.sendReliableFrames(
+          peer,
+          pending,
+          opts.verifiedSeq === pending.seq ? { preSendVerified: true } : undefined,
+        );
         if (sentFrames > 0 && pending === head && previousAttempts > 0 && pending.bytes > RELIABLE_RETRY_BYTES_PER_INTERVAL) {
           this.log.debug(`reliable head retry dst=${shortDeviceRef(dst)} seq=${pending.seq}`
             + ` request=${pending.envelope.id?.slice(0, 8) ?? 'none'} bytes=${pending.bytes}`
@@ -6878,7 +7860,10 @@ export class DeviceLinkClient {
         this.log.debug(`reliable transport retry failed for ${shortDeviceRef(dst)}`, err);
         break;
       }
-      if (sentFrames === 0) break; // Paced locally: no attempt/ACK failure has occurred.
+      if (sentFrames === 0) {
+        if (isTransportSkipPayload(pending.envelope.payload) && pending.sent) continue;
+        break; // Paced locally: no attempt/ACK failure has occurred.
+      }
       framesSpent += sentFrames;
       // 首趟恢复 replay(ignoreInterval)要把已在途的探针也记进预算,
       // 否则 sent===true 的重放不占额度,新入队帧还能再灌一整批。
@@ -7049,6 +8034,7 @@ export class DeviceLinkClient {
       clearTimeout(peer.pendingLinkConfirmation.timer);
     }
     peer.sendPhase = 'ready';
+    peer.relayPeerWentOffline = false;
     peer.pendingLinkConfirmation = null;
     this.emitPeerSendProgress(dst);
     // Defer until this handshake commits; negotiation never occupies the reliable FIFO.
@@ -7097,7 +8083,7 @@ export class DeviceLinkClient {
     // 它们写进 WebSocket FIFO 就无法撤回，之后的 invoke-result 驱逐救不回已发出
     // 的帧，接收端仍会按 seq 顺序先消化整段重放洪峰。丢弃后重放的第一帧就是最
     // 早的 live 帧。
-    this.retireExpiredInvokeResults(dst, peer);
+    this.retireExpiredInvokeResults(dst, peer, false);
     this.dropDiscardablePendingPrefix(dst, peer, false, 'before link re-establishment replay');
     if (peer.pending.size === 0) return;
     if (resumedLink || peer.lastReplayEpoch !== this.connEpoch) {
@@ -7365,7 +8351,7 @@ export class DeviceLinkClient {
       .map(([id, p]) => ({ peer: diagnosticRef(id), pending: p.pending.size, bytes: p.pendingBytes,
         relayBytes: [...p.pending.values()].reduce((sum, frame) => sum + (frame.path === 'direct' ? 0 : frame.bytes), 0) }))
       .sort((a, b) => b.relayBytes - a.relayBytes || b.bytes - a.bytes);
-    return { stream: diagnosticRef(peer?.streamId), relay: this.status, socketBytes: this.ws?.bufferedAmount ?? 0, directBytes: this.directPaths.get(dst)?.bufferedAmount ?? null,
+    return { stream: diagnosticRef(peer?.streamId), relay: this.status, relayRttMs: this.getRelayRttMs(), socketBytes: this.ws?.bufferedAmount ?? 0, directBytes: this.directPaths.get(dst)?.bufferedAmount ?? null,
       sendPhase: peer?.sendPhase ?? 'absent', ack: peer?.highestAckSeq ?? null, next: peer?.nextSeq ?? null,
       pending: peer?.pending.size ?? 0, bytes: peer?.pendingBytes ?? 0,
       head: [...(peer?.pending.values() ?? [])].slice(0, 3).map(p => ({ seq: p.seq, request: diagnosticRef(p.envelope.id),
@@ -7513,6 +8499,8 @@ export class DeviceLinkClient {
   private setStatus(s: DeviceLinkStatus): void {
     if (this.status === s) return;
     this.status = s;
+    this.relayHeartbeat?.stop();
+    this.relayHeartbeat = s === 'online' ? new RelayHeartbeatMeasurements(this.stallDiagnostics) : null;
     for (const cb of this.statusHandlers) {
       try {
         cb(s);
@@ -7732,6 +8720,8 @@ function isValidInboundEnvelope(value: Envelope): boolean {
       return isRecord(payload)
         && (payload.remoteControlEnabled === undefined
           || typeof payload.remoteControlEnabled === 'boolean')
+        && (payload.remoteDesktopEnabled === undefined
+          || typeof payload.remoteDesktopEnabled === 'boolean')
         && (payload.busy === undefined || typeof payload.busy === 'boolean');
     case 'notify':
       return isRecord(payload)
@@ -7772,6 +8762,25 @@ function isBusinessTraffic(env: Envelope): boolean {
 }
 
 /**
+ * Lightweight catalog/metadata channels on provider-share peers: keep them on the
+ * current path without waking a retired WebRTC slot or refreshing a share slot's
+ * workload idle timer against active `maker:remote-agent:v1` peers.
+ */
+const SHARE_LIGHTWEIGHT_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:list',
+  'maker:get-capabilities',
+  'maker:list-available-agents',
+  'maker:agent:status',
+  'maker:list-plugin-engines',
+  'maker:refresh-plugin-engines',
+  'provider-share:insights:v1',
+  'provider-share:agent-net-link:v1',
+]);
+const SHARE_LIGHTWEIGHT_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:changed',
+]);
+
+/**
  * 这些调用属于 listing/control tier，不需要 streaming link-open。
  * 显式 closeLink() 只应撤掉可靠 streaming 层；列表刷新、能力探针、词典
  * 快照和 topic 订阅仍要沿用旧 envelope 路径，兼容 link-open 之前的既有语义。
@@ -7808,6 +8817,10 @@ const UNLINKED_LEGACY_PUSH_CHANNELS = new Set([
   // The Desktop plugin-sync receiver still checks owner, revocation and capability.
   PLUGIN_SYNC_CHANNEL,
   'device-link:voice:dictionary:snapshot',
+  // SSH access state for the owner's other desktops (sshAccess.ts): the target tells a peer that its revision or that
+  // peer's authorization changed. The receiver acts only for same-account desktops; enrolment still goes through the
+  // allowlisted invoke and its admission checks.
+  SSH_ACCESS_ANNOUNCE_CHANNEL,
 ]);
 
 /** A push that needs no control link (same-account request or sync); every other push arrives only on an open link. */
@@ -7816,9 +8829,16 @@ export function isUnlinkedPushChannel(channel: string): boolean {
 }
 
 function isUnlinkedLegacyEnvelope(env: Envelope): boolean {
-  const payload = env.payload as { channel?: unknown } | undefined;
+  const payload = env.payload as { channel?: unknown; args?: unknown[] } | undefined;
   if (typeof payload?.channel !== 'string') return false;
-  if (env.kind === 'invoke') return UNLINKED_LEGACY_INVOKE_CHANNELS.has(payload.channel);
+  if (env.kind === 'invoke') {
+    if (UNLINKED_LEGACY_INVOKE_CHANNELS.has(payload.channel)) return true;
+    if (payload.channel === DL_REMOTE_TERMINAL_CHANNEL) {
+      const op = (payload.args?.[0] as { op?: unknown } | undefined)?.op;
+      return op === 'status';
+    }
+    return false;
+  }
   if (env.kind === 'push') return UNLINKED_LEGACY_PUSH_CHANNELS.has(payload.channel);
   return false;
 }

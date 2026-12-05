@@ -2,10 +2,14 @@ import { restoreNewSessionDraft } from '@/session/newSessionForm';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { newSessionAttachment } from './fixtures/newSession';
 import { expect, it, vi } from 'vitest';
-import { DEFAULT_NEW_SESSION_DRAFT } from '../session/newSession';
+import {
+  applyPluginEnginePick,
+  buildRemoteCreateSessionOptions,
+  DEFAULT_NEW_SESSION_DRAFT,
+} from '../session/newSession';
 
-// Unit: restore the production form boundary; recovered text, Plan and remote Agent
-// must be available before the next composer event (mobile-development: creation recovery).
+// Unit: restore the production form boundary; recovered text, Plan, remote Agent,
+// and plugin engine must be available before the next composer event (mobile-development: creation recovery).
 function fixture() {
   const state = { draft: { ...DEFAULT_NEW_SESSION_DRAFT }, selection: { start: 0, end: 0 }, plan: false, files: [] as RemoteSerializedAttachment[] };
   const bindings = {
@@ -19,6 +23,7 @@ function fixture() {
     setPlanModeDraftOn: (value: boolean) => { state.plan = value; },
     setDraft: vi.fn((value: typeof state.draft) => { state.draft = value; }),
     setRemoteAgentChoice: vi.fn(),
+    setPluginEngineChoice: vi.fn(),
   };
   const apply = (...args: Parameters<typeof restoreNewSessionDraft> extends [unknown, ...infer Rest] ? Rest : never) =>
     restoreNewSessionDraft(bindings, ...args);
@@ -48,14 +53,113 @@ it.each([true, false])('restores Plan=%s and makes recovered text immediately av
 it('splits a saved remote Agent back into the remote choice and leaves the draft local', () => {
   const f = fixture();
   const saved = { ...DEFAULT_NEW_SESSION_DRAFT, firstMessage: 'hi', agentKind: 'codex' as const, model: 'gpt-5.5',
-    providerId: 'openai', effort: 'high', fastMode: true, agentDeviceId: 'share:s1' };
+    providerId: 'openai', effort: 'high', fastMode: true, agentDeviceId: 'share:s1', pluginEngine: null };
   f.apply(saved, [], undefined, 'controlled-a');
   expect(f.state.draft).not.toHaveProperty('agentDeviceId');
+  expect(f.state.draft).not.toHaveProperty('pluginEngine');
+  expect(f.setPluginEngineChoice).toHaveBeenCalledWith(null);
   expect(f.setRemoteAgentChoice).toHaveBeenCalledWith({
     controlledDeviceId: 'controlled-a',
     pick: { deviceId: 'share:s1', agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high', fastMode: true },
   });
   f.apply({ ...DEFAULT_NEW_SESSION_DRAFT, firstMessage: 'local' }, []);
+  expect(f.setRemoteAgentChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith(null);
+});
+
+// 2026-12-01 回归：远程插件引擎(acp-plugin:...)新建失败返回编辑时，此前 restoreNewSessionDraft 只拆出
+// agentDeviceId、把 pluginEngine 留在 draft 里，导致误识别成「远程内置模型」且后续切内置模型后仍发旧 acp。
+// 最小失败输入：applyPluginEnginePick(builtinDraft, remotePluginEngine) 经 restoreNewSessionDraft 恢复。
+it('splits a saved remote or local plugin engine into pluginEngineChoice without poisoning draft or remoteAgentChoice', () => {
+  const f = fixture();
+  const builtin = {
+    ...DEFAULT_NEW_SESSION_DRAFT,
+    firstMessage: 'run with agy',
+    agentKind: 'codex' as const,
+    model: 'gpt-6.2',
+    providerId: 'openai',
+    effort: 'high',
+    permissionMode: 'bypassPermissions',
+  };
+  const remoteSaved = applyPluginEnginePick(builtin, {
+    providerId: 'acp-plugin:_ns__local__antigravity:antigravity',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    permissionMode: 'bypassPermissions',
+    agentDeviceId: 'mac-studio',
+  });
+  f.apply(remoteSaved, [], undefined, 'mbp-16');
+  expect(f.state.draft).not.toHaveProperty('pluginEngine');
+  expect(f.state.draft).not.toHaveProperty('agentDeviceId');
+  expect(f.setRemoteAgentChoice).toHaveBeenCalledWith(null);
+  expect(f.setPluginEngineChoice).toHaveBeenCalledWith({
+    controlledDeviceId: 'mbp-16',
+    selection: {
+      providerId: 'acp-plugin:_ns__local__antigravity:antigravity',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+      deviceId: 'mac-studio',
+    },
+    permissionMode: 'bypassPermissions',
+    recoveryPending: true,
+  });
+  // 恢复后若用户切回内置模型(pluginEnginePick = null)，发出参数必须走内置模型，不能残留旧 acp。
+  expect(buildRemoteCreateSessionOptions(applyPluginEnginePick(f.state.draft, null))).toMatchObject({
+    agentKind: 'codex',
+    model: 'gpt-6.2',
+    providerId: 'openai',
+  });
+
+  // 本机插件引擎恢复不带 deviceId（即便 agentDeviceId 误写为被控电脑自身）；旧版路由把远程位置只写在顶层 agentDeviceId 时也应还原到 pluginEngineChoice。
+  const localSaved = applyPluginEnginePick(builtin, {
+    providerId: 'acp-plugin:acme:engine',
+    model: '',
+    effort: '',
+    permissionMode: 'default',
+    agentDeviceId: 'mbp-16',
+  });
+  f.apply(localSaved, [], undefined, 'mbp-16');
+  expect(f.setRemoteAgentChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith({
+    controlledDeviceId: 'mbp-16',
+    selection: { providerId: 'acp-plugin:acme:engine', modelId: 'default' },
+    permissionMode: 'default',
+    recoveryPending: true,
+  });
+
+  const legacySmartRoutedRemoteAcp = {
+    ...builtin,
+    agentDeviceId: 'mac-studio',
+    pluginEngine: {
+      providerId: 'acp-plugin:acme:engine',
+      model: 'gemini-3-pro',
+      effort: 'medium',
+      permissionMode: 'default',
+    },
+  };
+  f.apply(legacySmartRoutedRemoteAcp, [], undefined, 'mbp-16');
+  expect(f.setRemoteAgentChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith({
+    controlledDeviceId: 'mbp-16',
+    selection: {
+      providerId: 'acp-plugin:acme:engine',
+      modelId: 'gemini-3-pro',
+      effort: 'medium',
+      deviceId: 'mac-studio',
+    },
+    permissionMode: 'default',
+    recoveryPending: true,
+  });
+
+  // 损坏的 pluginEngine 不得退化成远程内置模型，两个状态都清空。
+  f.apply({
+    ...builtin,
+    agentDeviceId: 'mac-studio',
+    pluginEngine: { providerId: 'not-a-plugin', model: 'x', effort: '', permissionMode: 'default' },
+  }, [], undefined, 'mbp-16');
+  expect(f.state.draft).not.toHaveProperty('pluginEngine');
+  expect(f.state.draft).not.toHaveProperty('agentDeviceId');
+  expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith(null);
   expect(f.setRemoteAgentChoice).toHaveBeenLastCalledWith(null);
 });
 

@@ -26,13 +26,13 @@ vi.mock('../auxiliary-model-settings-store.js', () => ({
 }));
 vi.mock('../../model-groups/store.js', () => ({ readModelGroupsConfig: () => h.config, readModelGroupsConfigForSelected: () => h.config }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner' }));
-vi.mock('../../model-groups/desktopResolver.js', () => ({ resolver: { resolve: h.resolve } }));
+vi.mock('../../model-groups/startBridge.js', () => ({ getModelGroupStartBridge: () => ({ resolve: h.resolve }) }));
 
 import { encodeCatalogModelPin } from '../../../shared/catalogModelPin.js';
 import { buildAuxiliaryRouteOptions } from '../auxiliaryRouteRefs.js';
 import { getEffectiveAuxiliaryModelChain } from '../resolveAuxiliaryModelChain.js';
 
-const pin = (providerId: string, model: string, agentKind: 'codex' | 'claude-code' = 'codex') => encodeCatalogModelPin({ providerId, agentKind, model });
+const pin = (providerId: string, model: string, agentKind: AuxiliaryModelOption['agentKind'] = 'codex') => encodeCatalogModelPin({ providerId, agentKind, model });
 
 const MERGED = {
   id: 'src:auto:openai:luna', name: 'GPT-6 Luna', strategy: 'expiring' as const,
@@ -120,11 +120,74 @@ describe('auxiliary models that point at a smart route', () => {
     expect(options[0]).toMatchObject({ modelName: 'GPT-6 Luna', subscription: true, modelId: 'gpt-6-luna' });
   });
 
+  // #15238：普通任务可选的 Claude 订阅不能直连；两类路由都应展示实际可用的 Pi 来源。
+  it('uses one eligible member for auxiliary engine and model metadata', () => {
+    const api = { agentKind: 'pi' as const, providerId: 'api', model: 'api/haiku' };
+    const candidates = [...MINE.candidates, api];
+    h.config = { routes: [{ ...MERGED, candidates }, { ...MINE, candidates }] };
+    const routing = { pi: { upstream: 'https://api.example', authStrategy: 'api-key-header', wireProtocol: 'anthropic-messages' } } as const;
+    const usable = new Map([[pin(api.providerId, api.model, 'pi'), {
+      modelName: 'Haiku', subscription: false, agentSuffix: 'Pi', routing,
+    }]]);
+
+    const [merged, custom] = buildAuxiliaryRouteOptions(usable, []);
+    const source = { agentKind: 'pi', agentSuffix: 'Pi', subscription: false, available: true };
+    expect(merged).toMatchObject({ ...source, modelName: 'Haiku', modelId: api.model, routing });
+    expect(custom).toMatchObject({ ...source, modelId: MINE.id, modelName: MINE.name });
+    expect(custom).not.toHaveProperty('routing');
+
+    usable.clear();
+    for (const option of buildAuxiliaryRouteOptions(usable, [])) {
+      expect(option).toMatchObject({ agentKind: 'claude-code', agentSuffix: '', available: false });
+      expect(option).not.toHaveProperty('routing');
+    }
+  });
+
   // 2026-11-26 排查：每一格都是已删除的路由时链是空的，标题、摘要一个模型都没有；按没设置处理、用默认的链。
   it('uses the default chain when every slot is a route that is gone', () => {
     h.models = ['route:gone'];
     const chain = getEffectiveAuxiliaryModelChain();
     expect(chain.source).not.toBe('custom');
     expect(chain.refs.length).toBeGreaterThan(0);
+  });
+
+  // 生产入口与可观察结果：getEffectiveAuxiliaryModelChain + buildAuxiliaryRouteOptions 对含 acp 候选的模型组的处理。
+  // 规则依据：2026-11-27 模型组允许 acp 插件引擎，但辅助模型一次性请求直连 HTTP、不拉起 ACP 进程，必须过滤 acp 候选。
+  // 覆盖缺口：此前 ModelGroupAgentKind 不含 'acp'，没有用例验证含插件引擎候选的路由不会污染辅助模型链。
+  // 最小失败输入与 tier：unit，包含 acp 与内置 codex 混合候选的路由 + 仅含 acp 候选的路由。
+  it('filters plugin engine (acp) candidates out of auxiliary chains and route options', () => {
+    const mixed = {
+      id: 'r-mixed-acp',
+      name: '混合路由',
+      strategy: 'order' as const,
+      candidates: [
+        { agentKind: 'acp' as const, providerId: 'acp-plugin:dsh:dsh', model: 'deepseek-v4' },
+        { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6-luna' },
+      ],
+    };
+    const acpOnly = {
+      id: 'r-acp-only',
+      name: '仅插件',
+      strategy: 'order' as const,
+      candidates: [
+        { agentKind: 'acp' as const, providerId: 'acp-plugin:dsh:dsh', model: 'deepseek-v4' },
+      ],
+    };
+    h.config = { routes: [mixed, acpOnly] };
+    h.models = ['route:r-mixed-acp', 'route:r-acp-only'];
+    expect(getEffectiveAuxiliaryModelChain().refs).toEqual([pin('openai', 'gpt-6-luna')]);
+
+    const usable = new Map<string, AuxiliaryModelOption>([
+      [pin('openai', 'gpt-6-luna'), { id: pin('openai', 'gpt-6-luna'), modelName: 'GPT-6 Luna', subscription: true } as AuxiliaryModelOption],
+    ]);
+    const options = buildAuxiliaryRouteOptions(usable, h.models);
+    expect(options.find((o) => o.id === 'route:r-mixed-acp')).toMatchObject({
+      available: true,
+      route: { kind: 'route', name: '混合路由', members: 1 },
+    });
+    expect(options.find((o) => o.id === 'route:r-acp-only')).toMatchObject({
+      available: false,
+      route: { kind: 'route', name: '仅插件', members: 0 },
+    });
   });
 });

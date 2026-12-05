@@ -7,6 +7,7 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom';
 import { ANTIGRAVITY_MARK_PATH } from '@cindy/maker-shared/branding';
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -16,6 +17,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 // The public share action reads the current account; these detail/install cases
 // keep it signed out without loading the application's account lifecycle.
 vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalDataOwnerGeneration: () => 0,
   useAuth: () => ({ isAuthenticated: false, dataOwnerId: null, dataOwnerGeneration: 0 }),
 }));
 
@@ -64,16 +66,19 @@ const detail: PluginMarketDetail = {
   manifest,
 };
 
-const renderDetail = (overrides: Partial<PluginMarketDetail> = {}) =>
-  render(
+const marketDetailElement = (overrides: Partial<PluginMarketDetail> = {}, installedVersion?: string) => (
     <MarketPluginDetailView
       detail={{ ...detail, ...overrides }}
+      installedVersion={installedVersion}
       busy={false}
       onBack={vi.fn()}
       onInstall={vi.fn()}
       onIconLoadError={vi.fn()}
-    />,
-  );
+    />
+);
+
+const renderDetail = (overrides: Partial<PluginMarketDetail> = {}) =>
+  render(<MemoryRouter>{marketDetailElement(overrides)}</MemoryRouter>);
 
 function relatedItem(id: string, overrides: Partial<PluginMarketItem> = {}): PluginMarketItem {
   return { ...marketItemSummary(detail), pluginId: id, ghostId: id, name: id, publisherKind: 'official', ...overrides };
@@ -359,6 +364,126 @@ describe('More plugins', () => {
 });
 
 describe('MarketPluginDetailView', () => {
+  it('keeps the remote marketplace from offering a local review entry', () => {
+    render(<MemoryRouter><MarketPluginDetailView remote detail={{ ...detail, ratingStatistics: { average: 4, count: 1 } }}
+      busy={false} onBack={vi.fn()} onIconLoadError={vi.fn()} /></MemoryRouter>);
+    expect(screen.queryByRole('tab', { name: 'settings.ghosts.reviews.tab' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '4.0 settings.ghosts.reviews.score' })).toBeNull();
+  });
+
+  // Unit: a rated detail without optional download/usage counters must retain
+  // the permission fact that the main-branch hero supplies for sparse metadata.
+  it('keeps the hero permission fact when rating is the only optional statistic', () => {
+    renderDetail({ ratingStatistics: { average: 4, count: 1 } });
+    const hero = screen.getByRole('heading', { name: detail.name }).closest('.plugin-detail-hero-container')! as HTMLElement;
+    expect(within(hero).getByRole('button', { name: '4.0 settings.ghosts.reviews.score' })).toBeTruthy();
+    expect(within(hero.querySelector('dl')!).getByText('settings.ghosts.detail.permissionsTitle')).toBeTruthy();
+  });
+
+  // Unit: a rated uninstalled detail must keep its real header and defer public
+  // reads until a review tab or the score is activated.
+  it('opens reviews in the original market frame and restores the score entry on back', async () => {
+    const summary = { average: 4, count: 1, distribution: { '1': 0, '2': 0, '3': 0, '4': 1, '5': 0 } };
+    const items = [
+      { id: 'stars-only', text: '', anonymous: true, author: { label: 'Hidden' } },
+      { id: 'first', text: 'First public comment', anonymous: true, author: { label: 'Hidden' } },
+      { id: 'second', text: 'Second public comment', anonymous: false, author: { label: 'Public author' } },
+      { id: 'third', text: 'Third public comment', anonymous: false, author: { label: 'Other author' } },
+    ].map(item => ({ stars: 4, version: '1.0.0', createdAt: '2026-07-10T12:00:00Z', updatedAt: '2026-07-10T12:00:00Z', ...item }));
+    const reviews = vi.fn().mockResolvedValue({ summary, items, nextCursor: null });
+    const myReview = vi.fn();
+    vi.stubGlobal('electronAPI', { pluginMarket: {
+      reviewTarget: vi.fn().mockResolvedValue({ pluginId: detail.pluginId, serverRoot: 'https://plugins.invalid',
+        ownerKey: 'detail-review-test', installedVersion: null }),
+      reviews, myReview,
+    } });
+    try {
+      const router = createMemoryRouter([{ path: '/plugins', element: marketDetailElement({
+        ratingStatistics: summary,
+        updates: [{ version: '1.2.0', publishedAt: '2026-07-10T12:00:00Z', releaseNotes: 'Latest update' }],
+      }) }],
+        { initialEntries: ['/plugins'] });
+      render(<RouterProvider router={router} />);
+      const score = screen.getByRole('button', { name: '4.0 settings.ghosts.reviews.score' });
+      const title = screen.getByRole('heading', { name: detail.name, level: 1 });
+      const action = screen.getByRole('button', { name: 'settings.ghosts.market.install' });
+      const reviewTab = screen.getByRole('tab', { name: 'settings.ghosts.reviews.tab' });
+      expect(reviews).not.toHaveBeenCalled();
+      const detailKey = router.state.location.key;
+      fireEvent.click(score);
+      expect(router.state.location.key).not.toBe(detailKey);
+      expect(document.activeElement).toBe(reviewTab);
+      expect(screen.getByRole('heading', { name: detail.name, level: 1 })).toBe(title);
+      expect(screen.getByRole('button', { name: 'settings.ghosts.market.install' })).toBe(action);
+      const panel = screen.getByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' });
+      expect(await within(panel).findByText('First public comment')).toBeTruthy();
+      expect(within(panel).getByText('Third public comment')).toBeTruthy();
+      expect(within(panel).queryByText('Hidden')).toBeNull();
+      expect(reviews).toHaveBeenCalledTimes(1);
+      expect(myReview).not.toHaveBeenCalled();
+      expect(within(panel).queryByRole('button', { name: 'settings.ghosts.reviews.action' })).toBeNull();
+      await act(() => router.navigate(-1));
+      expect(router.state.location.key).toBe(detailKey);
+      expect(document.activeElement).toBe(score);
+      await act(() => router.navigate(1));
+      expect(screen.getByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('tab', { name: 'settings.ghosts.market.details' }));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'settings.ghosts.market.details' })));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  // Unit: the market update leaves this detail and its open review editor mounted.
+  it.each([false, true])('refreshes the installed version after an in-place update and keeps the review draft (retry: %s)', async retry => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    let installedVersion = '1.3.10';
+    let finishRefresh!: () => void;
+    const refresh = new Promise<void>((resolve, reject) => {
+      finishRefresh = () => retry ? reject(new Error('Temporary failure')) : resolve();
+    });
+    const resolveTarget = async () => ({
+      pluginId: detail.pluginId, serverRoot: 'https://plugins.invalid', ownerKey: 'upgraded-review-owner',
+      installedVersion, canReadOwnReview: true,
+    });
+    const reviewTarget = vi.fn(resolveTarget).mockImplementationOnce(resolveTarget)
+      .mockImplementationOnce(async () => { await refresh; return resolveTarget(); });
+    const reviews = vi.fn().mockResolvedValue({
+      items: [], nextCursor: null,
+      summary: { average: null, count: 0, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 } },
+    });
+    vi.stubGlobal('electronAPI', { pluginMarket: {
+      reviewTarget, reviews, myReview: vi.fn().mockResolvedValue({ review: null }),
+    } });
+    const view = render(<MemoryRouter>{marketDetailElement({ installState: 'update-available' }, installedVersion)}</MemoryRouter>);
+    try {
+      fireEvent.click(screen.getByRole('tab', { name: 'settings.ghosts.reviews.tab' }));
+      const panel = within(screen.getByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' }));
+      const action = await panel.findByRole('button', { name: 'settings.ghosts.reviews.action' });
+      await waitFor(() => expect(action.hasAttribute('disabled')).toBe(false));
+      fireEvent.click(action);
+      const draft = await panel.findByRole('textbox') as HTMLTextAreaElement;
+      fireEvent.change(draft, { target: { value: 'Draft before updating' } });
+      expect(panel.getByTitle('v1.3.10')).toBeTruthy();
+
+      installedVersion = '1.3.11';
+      view.rerender(<MemoryRouter>{marketDetailElement({ installState: 'installed' }, installedVersion)}</MemoryRouter>);
+      expect(draft.disabled).toBe(true);
+      finishRefresh();
+      if (retry) {
+        const alert = await panel.findByRole('alert');
+        fireEvent.click(within(alert).getByRole('button', { name: 'settings.ghosts.remote.retry' }));
+      }
+      expect(await panel.findByTitle('v1.3.11')).toBeTruthy();
+      await waitFor(() => expect(draft.disabled).toBe(false));
+      expect(panel.getByRole('textbox')).toBe(draft);
+      expect(draft.value).toBe('Draft before updating');
+      expect(reviewTarget).toHaveBeenCalledTimes(retry ? 3 : 2);
+      expect(reviews).toHaveBeenCalledTimes(retry ? 2 : 1);
+    } finally {
+      view.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
   // Unit / #12735: the real catalog detail receives an official legacy ID with
   // no artwork. Previously the displayed icon was generic. A community item
   // of the same name must still show its own icon rather than the official mark.
@@ -541,19 +666,20 @@ describe('MarketPluginDetailView', () => {
       downloadStatistics: { requestCount: '0' },
       usageStatistics: { usageCount: '8932', usageCountLast7Days: '12', asOf: '2026-10-13T00:00:00Z' },
     });
-    const header = container.querySelector('header');
+    const header = container.querySelector('.plugin-detail-hero-container');
+    const stats = header?.querySelector('dl');
     const banner = header?.querySelector<HTMLElement>('[data-v5-detail-header]')!;
     expect(within(banner).getByRole('button', { name: 'settings.ghosts.market.install' })).toBeTruthy();
     expect(within(banner).queryByRole('switch')).toBeNull();
-    expect(header?.textContent).toContain('v1.3.11');
-    expect(within(header!).getByRole('group', { name: '0 settings.ghosts.usage.downloadsValue' })).toBeTruthy();
-    expect(within(header!).getByRole('group', { name: 'settings.ghosts.detail.heroWeeklyUsage 12' })).toBeTruthy();
+    expect(stats?.textContent).toContain('v1.3.11');
+    expect(within(stats!).getByRole('group', { name: '0 settings.ghosts.usage.downloadsValue' })).toBeTruthy();
+    expect(within(stats!).getByRole('group', { name: 'settings.ghosts.detail.heroWeeklyUsage 12' })).toBeTruthy();
     expect(container.textContent).not.toContain('settings.ghosts.usage.title');
     const source = 'settings.ghosts.detail.publicInstall';
     const publisher = 'settings.ghosts.market.publisherDescription.official';
-    expect(within(header!).queryByText(source)).toBeNull();
-    expect(within(header!).queryByText(publisher)).toBeNull();
-    expect(within(header!).getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
+    expect(within(banner).queryByText(source)).toBeNull();
+    expect(within(banner).queryByText(publisher)).toBeNull();
+    expect(within(banner).getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
     const details = screen.getByText('settings.ghosts.detail.infoTitle');
     fireEvent.click(details);
     expect(within(details.closest('details')!).getByText(source)).toBeTruthy();
@@ -679,7 +805,7 @@ describe('MarketPluginDetailView', () => {
     const notice = screen.getByText('settings.ghosts.market.communityDisclaimer');
     expect(action.getAttribute('aria-describedby')).toBe(notice.id);
     expect(screen.getByText('Connect Google Calendar').compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(notice.parentElement).toBe(action.closest('header'));
+    expect(notice.parentElement).toBe(screen.getByText('Connect Google Calendar').closest('header'));
     expect(screen.queryByText('settings.ghosts.market.publisherDescription.community')).toBeNull();
   });
 
@@ -808,5 +934,46 @@ describe('MarketPluginDetailView', () => {
     expect(action.firstElementChild?.textContent).toContain('settings.ghosts.market.install');
     expect(action.lastElementChild?.getAttribute('aria-hidden')).toBe('true');
     expect(action.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('enables the explicit recovery action when Main projects a same-version mismatch as update-available with updateRequiresConsent, and disables it once installed', () => {
+    const onInstall = vi.fn();
+    const { rerender } = render(
+      <MarketPluginDetailView
+        detail={{
+          ...detail,
+          sourceType: 'git-market',
+          sourceMarketName: 'team-lib',
+          installState: 'update-available',
+          updateRequiresConsent: true,
+        }}
+        busy={false}
+        onBack={vi.fn()}
+        onInstall={onInstall}
+        onIconLoadError={vi.fn()}
+      />,
+    );
+
+    const recoveryButton = screen.getByRole('button', { name: 'settings.ghosts.market.update' });
+    expect(recoveryButton.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(recoveryButton);
+    expect(onInstall).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <MarketPluginDetailView
+        detail={{
+          ...detail,
+          sourceType: 'git-market',
+          sourceMarketName: 'team-lib',
+          installState: 'installed',
+        }}
+        busy={false}
+        onBack={vi.fn()}
+        onInstall={onInstall}
+        onIconLoadError={vi.fn()}
+      />,
+    );
+    const installedButton = screen.getByRole('button', { name: 'settings.ghosts.market.installed' });
+    expect(installedButton.hasAttribute('disabled')).toBe(true);
   });
 });

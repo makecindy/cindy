@@ -1,3 +1,4 @@
+import { createRealtimeVoiceGuides } from './realtimeVoiceGuides.js';
 import { cloudQuotaOwnerKey, noteQuotaCredentialStatus, setQuotaCredentialStatusReader } from './quotaCredentialState.js';
 import { createByokCache } from './byokCache.js';
 import { byokSnapshotSecretIo } from '../secrets/providerSecretStore.js';
@@ -15,6 +16,7 @@ import { isExternalOrganizationByokUser } from './organizationManaged.js';
 import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { getProviderSecretStore } from '../secrets/providerSecretStore.js';
+import { getReadyBinaryPath } from '../agent-binaries/index.js';
 import {
   scheduleCodexGatewayKeyRefresh,
   prepareCodexForCustomProviderHostChange,
@@ -23,15 +25,18 @@ import {
 } from '../maker-host/index.js';
 import {
   getXdGatewayModels,
+  getXdRealtimeVoiceDefaults,
   markXdGatewayModelAccessUnknown,
   setXdGatewayModels,
 } from '../maker-host/active-catalog.js';
+import { clearOpeningGreetingAudioCache } from '../voice-conversation/realtimeSession.js';
 import {
   migrateLegacyNamespacedModelDisableOverrides,
   onProviderDisableChange,
   readModelDisableOverrides,
 } from '../maker-host/model-disable-store.js';
 import { replaceGatewayModelPricing, trackGatewayModelPricingSync } from '../usage/modelPricing.js';
+import { rememberUsdCnyRate } from '../usage/usdCnyRateStore.js';
 import { isPricedGatewayModel } from '../../shared/modelPriceQuote.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
@@ -39,6 +44,7 @@ import {
   type ModelAccessAccountTier,
   type ModelAccessGatewayModel,
   type ModelAccessStatus,
+  type RealtimeVoiceDefaults,
 } from '../../shared/modelAccess.js';
 import { getModelAccessCredentialsStore } from './credentialsStore.js';
 import { getAppCapabilities } from '../appCapabilities.js';
@@ -171,6 +177,7 @@ let lastModelsSyncStartedAt = 0;
 export const XD_MODELS_FOREGROUND_REFRESH_INTERVAL_MS = 5 * 60_000;
 /** 在途目录请求所属的认证世代。 */
 let modelsSyncGen = -1;
+let modelsSyncSilentSwitch = false;
 /** 旧世代请求在途时新账号的补发标记。 */
 let modelsSyncRerunQueued = false;
 /**
@@ -185,7 +192,38 @@ let onXdCindyAutoModelsChanged: (() => void) | null = null;
  */
 let authGeneration = 0;
 let lastAuthUserId: string | null = null;
+const realtimeVoiceGuides = createRealtimeVoiceGuides(
+  () => lastAuthUserId && !isAppSessionBoundaryPending()
+    ? { owner: activeOwnerScopeKey(), catalog: getXdGatewayModels() }
+    : undefined,
+  (path, signal) => serverApiFetch(path, {
+    baseUrl: () => getClientEndpoint('modelAccessApiBaseUrl'),
+    cache: 'no-store', signal, timeoutMs: 5_000,
+  }),
+);
+export function loadGatewayRealtimeGuide(modelId: string, force = false) {
+  if (!getXdGatewayModels().some(model =>
+    model.id === modelId && model.mode === 'realtime' && model.availability === 'available')) {
+    return Promise.resolve(undefined);
+  }
+  return realtimeVoiceGuides.load(modelId, force);
+}
+export function peekGatewayRealtimeGuide(modelId: string) {
+  return realtimeVoiceGuides.peek(modelId);
+}
+
 let lastAuthRealm: ReturnType<typeof authManager.getActiveAuthRealm> | null = null;
+
+function realtimeGatewaySnapshotSignature(
+  models: readonly Pick<ModelAccessGatewayModel, 'id' | 'mode' | 'availability'>[],
+  defaults: RealtimeVoiceDefaults | null | undefined,
+): string {
+  const ids = models
+    .filter((model) => model.mode === 'realtime' && model.availability === 'available')
+    .map((model) => model.id)
+    .sort();
+  return JSON.stringify([ids, defaults?.standard ?? '', defaults?.pro ?? '']);
+}
 
 function applyGatewayModels(
   models: ModelAccessGatewayModel[],
@@ -194,8 +232,15 @@ function applyGatewayModels(
     authoritative?: boolean;
     preservePaymentRequiredRoutes?: boolean;
     suppressEmbeddingFallback?: boolean;
+    realtimeVoiceDefaults?: RealtimeVoiceDefaults | null;
   } = {},
 ): void {
+  const prevRealtimeSig = realtimeGatewaySnapshotSignature(
+    getXdGatewayModels(),
+    getXdRealtimeVoiceDefaults(),
+  );
+  const nextRealtimeDefaults = options.realtimeVoiceDefaults ?? null;
+  const nextRealtimeSig = realtimeGatewaySnapshotSignature(models, nextRealtimeDefaults);
   // 同一次 /models 响应建立 XD 模型与价格投影。空成功响应会同时清空模型和价格；请求失败不会调用本函数，
   // 因而保留上一份完整成功快照。
   const pricing = replaceGatewayModelPricing(models, options.authenticatedUserId);
@@ -231,24 +276,34 @@ function applyGatewayModels(
     });
   }
   resetExecutableMediaModelCache();
+  if (prevRealtimeSig !== nextRealtimeSig) {
+    clearOpeningGreetingAudioCache();
+  }
   setXdGatewayModels(models, {
     authoritative: options.authoritative ?? false,
     preservePaymentRequiredRoutes: options.preservePaymentRequiredRoutes,
     suppressEmbeddingFallback: options.suppressEmbeddingFallback,
+    realtimeVoiceDefaults: nextRealtimeDefaults,
   });
+}
+
+function canSwitchGatewayAutoEngines(): boolean {
+  return Boolean(getReadyBinaryPath('pi') && getReadyBinaryPath('codex'));
 }
 
 async function runModelsSync(
   myGen: number,
   authenticatedUserId: string,
   myAttempt: number,
+  canSwitchAutoEngines: boolean,
 ): Promise<void> {
   // 新请求开始后，旧 LKG 仍可展示但不再能证明“当前账号明确没有某模型”。
   // 只有本次同认证世代的成功响应会重新把三态提升为 authoritative。
   markXdGatewayModelAccessUnknown();
   let models: ModelAccessGatewayModel[];
+  let realtimeVoiceDefaults: RealtimeVoiceDefaults | null = null;
   try {
-    const request = buildModelsSyncRequest(() => getClientEndpoint('modelAccessApiBaseUrl'));
+    const request = buildModelsSyncRequest(() => getClientEndpoint('modelAccessApiBaseUrl'), canSwitchAutoEngines);
     const payload = await withModelsSyncOverallDeadline(
       serverApiFetch<unknown>(request.path, request.options),
     );
@@ -259,24 +314,43 @@ async function runModelsSync(
       });
       if (myGen === authGeneration) {
         setAccountTier(null);
-        setXdGatewayModels(modelsWithoutStalePaymentUpsell(getXdGatewayModels()), {
+        const filtered = modelsWithoutStalePaymentUpsell(getXdGatewayModels());
+        if (
+          realtimeGatewaySnapshotSignature(getXdGatewayModels(), getXdRealtimeVoiceDefaults()) !==
+          realtimeGatewaySnapshotSignature(filtered, null)
+        ) {
+          clearOpeningGreetingAudioCache();
+        }
+        setXdGatewayModels(filtered, {
           authoritative: false,
           preservePaymentRequiredRoutes: true,
+          realtimeVoiceDefaults: null,
         });
       }
       return;
     }
     models = parsed.models;
+    realtimeVoiceDefaults = parsed.realtimeVoiceDefaults ?? null;
     if (myGen === authGeneration) setAccountTier(parsed.accountTier);
+    // 汇率与账号无关；没带时继续用上次保存的值。
+    void rememberUsdCnyRate(parsed.exchangeRate);
   } catch (err) {
     log.warn('xd gateway models fetch failed (keeping executable last valid list)', {
       error: err instanceof Error ? err.message : String(err),
     });
     if (myGen === authGeneration) {
       setAccountTier(null);
-      setXdGatewayModels(modelsWithoutStalePaymentUpsell(getXdGatewayModels()), {
+      const filtered = modelsWithoutStalePaymentUpsell(getXdGatewayModels());
+      if (
+        realtimeGatewaySnapshotSignature(getXdGatewayModels(), getXdRealtimeVoiceDefaults()) !==
+        realtimeGatewaySnapshotSignature(filtered, null)
+      ) {
+        clearOpeningGreetingAudioCache();
+      }
+      setXdGatewayModels(filtered, {
         authoritative: false,
         preservePaymentRequiredRoutes: true,
+        realtimeVoiceDefaults: null,
       });
     }
     return;
@@ -290,13 +364,13 @@ async function runModelsSync(
   };
   if (models.length === 0) {
     log.warn('xd gateway models fetch returned empty list; clearing current list');
-    applyGatewayModels([], { authenticatedUserId, authoritative: true });
+    applyGatewayModels([], { authenticatedUserId, authoritative: true, realtimeVoiceDefaults: null });
     lastModelsSyncSucceededAttempt = myAttempt;
     refreshPoolIfCindyAutoMoved();
     return;
   }
   log.info(`xd gateway models synced: ${models.length}`);
-  applyGatewayModels(models, { authenticatedUserId, authoritative: true });
+  applyGatewayModels(models, { authenticatedUserId, authoritative: true, realtimeVoiceDefaults });
   refreshPoolIfCindyAutoMoved();
   try {
     const availability = await listExecutableMediaModels([], {
@@ -322,7 +396,7 @@ async function runModelsSync(
   lastModelsSyncSucceededAttempt = myAttempt;
 }
 
-/** 触发一次模型目录同步(同世代 single-flight;旧世代在途时为新账号排队补发)。 */
+/** Refreshes once per account and runtime capability, with one follow-up for a change in flight. */
 function scheduleModelsSync(): void {
   if (isProviderDisabled(readModelDisableOverrides(), 'xd')) return;
   const gen = authGeneration;
@@ -334,10 +408,10 @@ function scheduleModelsSync(): void {
     log.warn('xd gateway models sync skipped: authenticated user id unavailable');
     return;
   }
+  const canSwitchAutoEngines = canSwitchGatewayAutoEngines();
   if (modelsSyncInflight) {
-    if (modelsSyncGen === gen) return; // 同账号在途,复用
+    if (modelsSyncGen === gen && modelsSyncSilentSwitch === canSwitchAutoEngines) return;
     if (!modelsSyncRerunQueued) {
-      // 旧账号请求在途:等它结束(其结果会被世代闸丢弃)后为当前账号补发。
       modelsSyncRerunQueued = true;
       void modelsSyncInflight.finally(() => {
         modelsSyncRerunQueued = false;
@@ -347,9 +421,10 @@ function scheduleModelsSync(): void {
     return;
   }
   modelsSyncGen = gen;
+  modelsSyncSilentSwitch = canSwitchAutoEngines;
   const attempt = ++modelsSyncAttempt;
   lastModelsSyncStartedAt = Date.now();
-  modelsSyncInflight = runModelsSync(gen, authenticatedUserId, attempt)
+  modelsSyncInflight = runModelsSync(gen, authenticatedUserId, attempt, canSwitchAutoEngines)
     .catch((err) => {
       log.warn('xd gateway models sync threw', {
         error: err instanceof Error ? err.message : String(err),
@@ -455,6 +530,13 @@ function getSync(): CredentialsSync {
 /** 当前同步状态(renderer 首帧经 IPC 拉;main 内部也可直接读)。 */
 export function getModelAccessStatus(): ModelAccessStatus {
   return statusWithAccountTier(getSync().getStatus());
+}
+
+/** A cold login can fetch the compatible catalog before local binaries finish preparing. */
+export function noteModelAccessAgentBinariesReady(): void {
+  if (lastAuthUserId && modelsSyncSilentSwitch !== canSwitchGatewayAutoEngines() && getSync().getStatus().state === 'ok') {
+    scheduleModelsSync();
+  }
 }
 
 /**
@@ -675,6 +757,7 @@ export function resetModelAccessForTest(): void {
   syncInstance = null;
   modelsSyncInflight = null;
   modelsSyncGen = -1;
+  modelsSyncSilentSwitch = false;
   modelsSyncRerunQueued = false;
   modelsSyncAttempt = 0;
   lastModelsSyncSucceededAttempt = 0;

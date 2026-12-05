@@ -1,7 +1,12 @@
 import { INDEFINITE_SNOOZE_UNTIL, taskSnoozeUntil } from './liveTaskPriority.js';
 import { getSessionListActivityAt } from './sessionActivity.js';
 
-export type OfflineInboxIntentKind = 'snooze' | 'complete';
+/**
+ * - `snooze` / `complete`: the inbox's 「稍后处理」 / 「完成」.
+ * - `archive`: an explicit 「归档」 from the task list, top bar or bulk selection. Unlike
+ *   `complete` it archives pinned tasks too, and never silently turns into 「标为已读」.
+ */
+export type OfflineInboxIntentKind = 'snooze' | 'complete' | 'archive';
 
 export interface OfflineInboxIntent {
   deviceId: string;
@@ -26,6 +31,7 @@ export interface OfflineInboxSessionSnapshot {
   pinnedAt?: string | null;
   snoozedUntil?: string | null;
   snoozedAt?: string | null;
+  archivedAt?: string | null;
   userSendAt?: string | null;
   lastActivityAt?: string | null;
   updatedAt?: string | null;
@@ -53,7 +59,10 @@ export type OfflineInboxReplayRejectReason =
   | 'running'
   | 'attached'
   | 'dirty-worktree'
-  | 'preflight-unknown';
+  | 'complete-failed'
+  | 'preflight-unknown'
+  /** Explicit archive of a task bound to an active automation needs the online confirmation. */
+  | 'automation';
 
 export type OfflineInboxReplayDecision =
   | { action: 'apply-snooze'; snoozedUntil: string | null }
@@ -62,6 +71,11 @@ export type OfflineInboxReplayDecision =
   | { action: 'reject'; reason: OfflineInboxReplayRejectReason };
 
 export const MAX_OFFLINE_INBOX_INTENTS = 200;
+
+/** `complete` and `archive` both project the task as archived until the computer reconnects. */
+export function isOfflineArchiveIntent(intent: Pick<OfflineInboxIntent, 'kind'> | null | undefined): boolean {
+  return intent?.kind === 'complete' || intent?.kind === 'archive';
+}
 const MAX_ID_CHARS = 200;
 const MAX_LABEL_CHARS = 200;
 
@@ -102,7 +116,7 @@ export function normalizeOfflineInboxIntent(raw: unknown): OfflineInboxIntent | 
     return null;
   }
   const kind = record.kind;
-  if (kind !== 'snooze' && kind !== 'complete') return null;
+  if (kind !== 'snooze' && kind !== 'complete' && kind !== 'archive') return null;
   const createdAt = normalizeOptionalIso(record.createdAt);
   if (!createdAt) return null;
   const basedOnActivityAt = normalizeOptionalIso(record.basedOnActivityAt);
@@ -177,11 +191,12 @@ export function captureSessionActivityAnchor(
   };
 }
 
-export function createOfflineCompleteIntent(
+function createOfflineArchiveLikeIntent(
+  kind: 'complete' | 'archive',
   deviceId: string,
   sessionId: string,
   session: OfflineInboxSessionSnapshot,
-  nowIso: string = new Date().toISOString(),
+  nowIso: string,
 ): OfflineInboxIntent {
   const { basedOnActivityAt, basedOnUserSendAt } = captureSessionActivityAnchor(session);
   const sessionTitle = normalizeOptionalLabel(session.title);
@@ -189,13 +204,32 @@ export function createOfflineCompleteIntent(
   return {
     deviceId: deviceId.trim(),
     sessionId: sessionId.trim(),
-    kind: 'complete',
+    kind,
     createdAt: nowIso,
     basedOnActivityAt,
     basedOnUserSendAt,
     ...(sessionTitle ? { sessionTitle } : {}),
     ...(deviceName ? { deviceName } : {}),
   };
+}
+
+export function createOfflineCompleteIntent(
+  deviceId: string,
+  sessionId: string,
+  session: OfflineInboxSessionSnapshot,
+  nowIso: string = new Date().toISOString(),
+): OfflineInboxIntent {
+  return createOfflineArchiveLikeIntent('complete', deviceId, sessionId, session, nowIso);
+}
+
+/** Explicit archive queued while the owning computer is offline. */
+export function createOfflineArchiveIntent(
+  deviceId: string,
+  sessionId: string,
+  session: OfflineInboxSessionSnapshot,
+  nowIso: string = new Date().toISOString(),
+): OfflineInboxIntent {
+  return createOfflineArchiveLikeIntent('archive', deviceId, sessionId, session, nowIso);
 }
 
 /**
@@ -238,12 +272,14 @@ export function projectSessionWithOfflineInboxIntent<T extends OfflineInboxSessi
   intent: OfflineInboxIntent | undefined,
 ): T {
   if (!intent) return session;
-  if (intent.kind === 'complete') {
+  if (isOfflineArchiveIntent(intent)) {
+    const archivedAt = session.status === 'archived' && session.archivedAt ? session.archivedAt : intent.createdAt;
     if (
       session.status === 'archived' &&
       session.pinnedAt == null &&
       session.snoozedUntil == null &&
-      session.snoozedAt == null
+      session.snoozedAt == null &&
+      session.archivedAt === archivedAt
     ) {
       return session;
     }
@@ -253,6 +289,7 @@ export function projectSessionWithOfflineInboxIntent<T extends OfflineInboxSessi
       pinnedAt: null,
       snoozedUntil: null,
       snoozedAt: null,
+      archivedAt,
     };
   }
   const until = intent.snoozedUntil ?? null;
@@ -265,23 +302,6 @@ export function projectSessionWithOfflineInboxIntent<T extends OfflineInboxSessi
   const snoozedAt = maxIsoTimestamp(intent.createdAt, session.userSendAt);
   if (session.snoozedUntil === until && session.snoozedAt === snoozedAt) return session;
   return { ...session, snoozedUntil: until, snoozedAt };
-}
-
-/**
- * Apply an offline snooze/wake intent onto a teammate conversation's `inboxSnooze` snapshot.
- */
-export function projectTeammateSnoozeWithOfflineInboxIntent<
-  T extends { snoozedUntil: string | null; snoozedAt: string | null; userSendAt: string | null },
->(snooze: T | null, intent: OfflineInboxIntent | undefined): T | null {
-  if (!snooze || !intent || intent.kind !== 'snooze') return snooze;
-  const until = intent.snoozedUntil ?? null;
-  if (until === null) {
-    if (snooze.snoozedUntil === null && snooze.snoozedAt === null) return snooze;
-    return { ...snooze, snoozedUntil: null, snoozedAt: null };
-  }
-  const snoozedAt = maxIsoTimestamp(intent.createdAt, snooze.userSendAt);
-  if (snooze.snoozedUntil === until && snooze.snoozedAt === snoozedAt) return snooze;
-  return { ...snooze, snoozedUntil: until, snoozedAt };
 }
 
 /**
@@ -331,7 +351,8 @@ export function evaluateOfflineInboxIntentReplay(
     return { action: 'apply-snooze', snoozedUntil: until };
   }
 
-  // kind === 'complete'
+  // kind === 'complete' | 'archive': same host-side guards; the caller owns the
+  // kind-specific pinned / automation handling before the archive write.
   if (freshSession.status === 'archived' || freshSession.status === 'deleted') {
     return { action: 'drop', reason: 'already-applied' };
   }

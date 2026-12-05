@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT } from '../../shared/workLouderCodex';
+import { createSidebarTaskPublisher } from '../features/cc-agent/lib/sidebarTaskPublication';
 
 const chatInputSource = readFileSync(
   resolve(__dirname, '..', 'components', 'new-chat', 'ChatInput.tsx'),
@@ -96,7 +97,7 @@ describe('ChatInput session switch focus contract', () => {
   ])('hardware ownership with focus=%s route=%s mode=%s visible=%s is %s',
     (paneFocused, ownsRoute, navigationMode, viewVisible, expected) => {
       const predicate = extractBetween(sessionViewSource,
-        'const ownsHardwareTaskActions =', 'const showComposerControlledBanner');
+        'const ownsHardwareTaskActions =', 'const isMac =');
       expect(runInNewContext(
         '(function () { ' + predicate + '; return ownsHardwareTaskActions; })()',
         { paneFocused, ownsRoute, navigationMode, viewVisible, sessionId: 'companion-chat' },
@@ -109,8 +110,9 @@ describe('ChatInput session switch focus contract', () => {
       'const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));',
     );
     expect(sessionViewSource).toContain('focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}');
+    expect(sessionViewSource).toContain('keyboardShortcutsEnabled={ownsHardwareTaskActions}');
     expect(sessionViewSource).toContain(
-      'ownsHardwareComposerActions={ownsHardwareTaskActions && !voiceModeOpen}',
+      'ownsHardwareComposerActions={ownsHardwareTaskActions}',
     );
     expect(chatInputSource).toContain('workLouderVoiceGestureRef.current?.cancelHeldPress();');
     expect(sessionViewSource).toContain(
@@ -228,7 +230,7 @@ describe('ChatInput session switch focus contract', () => {
       'finishAgentSendDispatch();',
     );
     const worktreeSendBlock = extractBetween(
-      newMakerDraftRouteSource,
+      newMakerDraftRouteSource.slice(newMakerDraftRouteSource.indexOf('if (!isRemoteProjectDraft && wt.enabled && wt.baseRepo)')),
       'const accepted = await makerChatStore.sendMessage(',
       'worktreeCreationStore.clear(newSession.id);',
     );
@@ -236,9 +238,7 @@ describe('ChatInput session switch focus contract', () => {
     expect(chatInputSource).toContain('findGhostByCommand(eligibleGhosts, ghostCommandToken.word, ghostCommandToken.namespace)');
     expect(chatInputSource).toContain('onAccepted: markRecentPluginUsage');
     expect(successfulSendBlock).toContain('markRecentPluginUsage();');
-    // 本机首条 / worktree 首条 / 远程普通首条直接发送 / 远程普通视图交接 /
-    // 本机插件引擎首条 / 远程插件引擎首条直接发送 / 远程插件引擎视图交接 七处受理点。
-    expect(newMakerDraftRouteSource.match(/opts\?\.onAccepted\?\.\(\);/g)).toHaveLength(7);
+    expect(newMakerDraftRouteSource.match(/opts\?\.onAccepted\?\.\(\);/g)).toHaveLength(10);
     expect(newMakerDraftRouteSource).toContain('if (accepted) opts?.onAccepted?.();\n              else restoreEngineFirstMessageDraft();');
     expect(newMakerDraftRouteSource).toContain(
       'if (accepted) {\n                remoteProjectsStore.clearCreationPreview(remoteSessionId);\n                opts?.onAccepted?.();\n                return;\n              }',
@@ -472,7 +472,7 @@ it.each([
     // 编译并执行真实发布回调，隔离侧栏组件依赖，检查实际传给 publishTasks 的载荷。
     const callback = extractBetween(
       sidebarUpperSource,
-      'const publishSidebarTasks = useCallback(',
+      'const publishSidebarTasks = useStableCallback(',
       '  useEffect(() => {',
     );
     runInNewContext(
@@ -489,8 +489,10 @@ it.each([
               ? [special]
               : visible.map((row) => row.id),
         isSecondaryWindow: () => false,
-        useCallback: (publish: () => void) => publish,
-        publishedTaskKeyRef: { current: '' },
+        useStableCallback: (publish: () => void) => publish,
+        // 发布器用真实的实现，这样载荷的截断与去重都在沙箱里同样生效。
+        taskPublisherRef: { current: null },
+        createSidebarTaskPublisher,
         WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT,
         window: { electronAPI: { workLouderCodex: { publishTasks } } },
       },

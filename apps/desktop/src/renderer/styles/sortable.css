@@ -107,6 +107,70 @@
   }
 }
 
+/* 设置卡片里可拖动排序的行(components/settings/SortableSettingsRows.tsx)：每一项包在排序用的包裹层里，里面的
+   SettingsRow 总是第一个子元素、自己不画分割线，行间分割线由包裹层画——与 SettingsRow 同一位置(行上方留出的 1px，
+   左右各缩进 16px)、同一个 token。这一组排在卡片最前面时第一行上面没有东西要隔开。只认直接子级：一行里还能再套一组。 */
+.settings-sortable-row {
+  position: relative;
+  margin-top: 1px;
+  /* 只有手柄能起拖，行里的文字(账号邮箱、模型名)照常可以选中复制。 */
+  user-select: text;
+  -webkit-user-select: text;
+}
+.settings-sortable-row::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  right: 1rem;
+  left: 1rem;
+  height: 1px;
+  background-color: var(--settings-theme-card-border);
+  pointer-events: none;
+}
+.settings-sortable-rows:first-child > .settings-sortable-list > .settings-sortable-row:first-child {
+  margin-top: 0;
+}
+.settings-sortable-rows:first-child > .settings-sortable-list > .settings-sortable-row:first-child::before {
+  content: none;
+}
+/* 浮起的 clone 脱离卡片后补回卡片背景，不带分割线；阴影只用主题语义 token，Light / Dark 同源。
+   SortableSettingsRows 的每一种列表(设置卡片里的行、供应商页的账号行)都带 .sortable-settings-clone。 */
+.sortable-settings-clone.xdt-sortable-drag {
+  background-color: var(--settings-theme-card-bg);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-menu);
+}
+.settings-sortable-row.xdt-sortable-drag {
+  margin-top: 0;
+}
+.settings-sortable-row.xdt-sortable-drag::before {
+  content: none;
+}
+/* 供应商页的账号行：只有手柄能起拖，账号邮箱等文字照常可以选中复制。 */
+.provider-account-sortable-row {
+  user-select: text;
+  -webkit-user-select: text;
+}
+/* 账号行平时沿用外层的四列(subgrid：标题 | 进度条 | 百分比 | 重置倒计时，各账号的额度条对齐)。浮起的 clone 挂到 body 上
+   以后没有外层网格可沿用，额度条会塌成一列并溢出到下面一行：给它自己一份同样的四列与列间距
+   (与 components/status/QuotaHoverCard.tsx 的 QUOTA_WINDOW_COLUMNS、账号列表的 gap-x-4 保持一致)。 */
+.provider-account-sortable-row.xdt-sortable-drag {
+  grid-template-columns: minmax(0, max-content) minmax(48px, 1fr) max-content minmax(0, max-content);
+  column-gap: 1rem;
+  overflow: hidden;
+}
+
+/* 供应商页电脑组里的行(电脑、收在电脑下面的账号)：只有手柄能起拖，电脑名、账号名照常可以选中复制。
+   行自己画上方的分割线(第一行没有)；浮起的 clone 不带。 */
+.provider-group-sortable-row {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.provider-group-sortable-row.xdt-sortable-drag > *,
+.provider-group-sortable-row.xdt-sortable-drag > * > * > .border-t {
+  border-top-color: transparent;
+}
+
 /* 右侧栏 tab strip 是面板 chrome,不继承普通 sidebar 行的浮卡背景 / 阴影。
    clone 挂到 body 后补 panel 背景,保持与原 tab 同一视觉层;docs/design-rules/cindy-design-system.md 的 chrome
    仍是纯平面,拖动只靠位置与原位 ghost 表达,不额外制造阴影。 */

@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { INDEFINITE_SNOOZE_UNTIL, taskInboxSection, taskSnoozeUntil } from '../liveTaskPriority.js';
 import {
   captureSessionActivityAnchor,
+  createOfflineArchiveIntent,
   createOfflineCompleteIntent,
   evaluateOfflineInboxIntentReplay,
   normalizeOfflineInboxIntents,
   projectSessionWithOfflineInboxIntent,
-  projectTeammateSnoozeWithOfflineInboxIntent,
   resolveOfflineSnoozeIntent,
 } from '../offlineInboxIntent.js';
 
@@ -25,6 +25,7 @@ describe('offlineInboxIntent', () => {
   const baseSession = {
     id: 'sess-1',
     status: 'active',
+    archivedAt: null as string | null,
     pinnedAt: null as string | null,
     snoozedUntil: null as string | null,
     snoozedAt: null as string | null,
@@ -74,24 +75,15 @@ describe('offlineInboxIntent', () => {
     const intent = createOfflineCompleteIntent('dev-1', 'sess-1', pinnedSnoozed, '2026-11-26T10:10:00.000Z');
     const projected = projectSessionWithOfflineInboxIntent(pinnedSnoozed, intent);
     expect(projected.status).toBe('archived');
+    expect(projected.archivedAt).toBe('2026-11-26T10:10:00.000Z');
     expect(projected.pinnedAt).toBeNull();
     expect(projected.snoozedUntil).toBeNull();
     expect(projected.snoozedAt).toBeNull();
-  });
-
-  it('projects teammate snooze with host clock skew protection', () => {
-    const snooze = { snoozedUntil: null, snoozedAt: null, userSendAt: '2026-11-26T10:05:00.000Z' };
-    const intent = resolveOfflineSnoozeIntent(
-      'dev-1',
-      'bot-sess-1',
-      { userSendAt: snooze.userSendAt, snoozedUntil: null, snoozedAt: null },
-      INDEFINITE_SNOOZE_UNTIL,
-      '2026-11-26T10:00:00.000Z',
-    )!;
-    const projected = projectTeammateSnoozeWithOfflineInboxIntent(snooze, intent);
-    expect(projected?.snoozedUntil).toBe(INDEFINITE_SNOOZE_UNTIL);
-    expect(projected?.snoozedAt).toBe('2026-11-26T10:05:00.000Z');
-    expect(taskSnoozeUntil(projected!)).toBe(Infinity);
+    const alreadyArchived = projectSessionWithOfflineInboxIntent(
+      { ...pinnedSnoozed, status: 'archived', archivedAt: '2026-11-26T08:00:00.000Z' },
+      intent,
+    );
+    expect(alreadyArchived.archivedAt).toBe('2026-11-26T08:00:00.000Z');
   });
 
   it.each([
@@ -186,15 +178,22 @@ describe('offlineInboxIntent', () => {
   it('normalizes, deduplicates by latest createdAt, and drops malformed records', () => {
     const older = resolveOfflineSnoozeIntent('dev-1', 'sess-1', baseSession, '2026-11-26T15:00:00.000Z', '2026-11-26T10:00:00.000Z')!;
     const newer = createOfflineCompleteIntent('dev-1', 'sess-1', baseSession, '2026-11-26T10:05:00.000Z');
+    // Explicit sidebar archive (2026-12-03) must survive the persisted round-trip, or a restart
+    // would silently drop the queued archive and the task would reappear as active.
+    const archive = createOfflineArchiveIntent('dev-1', 'sess-4', baseSession, '2026-11-26T10:01:00.000Z');
     const result = normalizeOfflineInboxIntents([
       null,
       { deviceId: '', sessionId: 'sess-2', kind: 'complete', createdAt: '2026-11-26T10:00:00.000Z' },
       { deviceId: 'dev-1', sessionId: 'sess-3', kind: 'snooze', snoozedUntil: 'not-a-date', createdAt: '2026-11-26T10:00:00.000Z' },
       older,
       newer,
+      archive,
     ]);
-    expect(result).toHaveLength(1);
+    expect(result).toHaveLength(2);
     expect(result[0]).toMatchObject({ deviceId: 'dev-1', sessionId: 'sess-1', kind: 'complete' });
+    expect(result[1]).toEqual(archive);
+    expect(projectSessionWithOfflineInboxIntent({ ...baseSession, pinnedAt: '2026-11-26T09:00:00.000Z' }, archive))
+      .toMatchObject({ status: 'archived', pinnedAt: null });
     expect(captureSessionActivityAnchor(baseSession)).toEqual({
       basedOnActivityAt: '2026-11-26T10:05:00.000Z',
       basedOnUserSendAt: '2026-11-26T10:00:00.000Z',

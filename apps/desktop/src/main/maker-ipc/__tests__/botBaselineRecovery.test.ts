@@ -490,7 +490,9 @@ it.each([
 });
 describe('production restoration rejection classification', () => {
   const throwIpcError = (code: Parameters<typeof createIpcError>[0], message: string): never => { throw createIpcError(code, message); };
-  it.each(['explicit-source-unavailable', 'explicit-source-disabled', 'model-retired', 'payment-required'])('%s retains ordinary semantics and marks only recoverable restoration failures', async (reason) => {
+  // upstream-application-required (BYOK v3 supplier lock) is a lock like payment-required, not a removal:
+  // restoration must keep the saved selection instead of treating it as recoverable.
+  it.each(['explicit-source-unavailable', 'explicit-source-disabled', 'model-retired', 'payment-required', 'upstream-application-required'])('%s retains ordinary semantics and marks only recoverable restoration failures', async (reason) => {
     // assertModelRouteUsable moved out of register.ts (modelRouteAdmission.ts): call it with the verdict as its port.
     const ports: ModelRouteAdmissionPorts = { listSshCodexProviders: vi.fn(),
       verdictForModelRoute: async () => ({ kind: 'reject', reason } as ModelRouteVerdict) };
@@ -498,7 +500,34 @@ describe('production restoration rejection classification', () => {
       unavailableCode?: 'MODEL_SELECTION_UNAVAILABLE') => assertModelRouteUsableWith(ports, agent, model, providerId, remoteHostId, unavailableCode);
     await expect(guard('pi', 'saved', 'old')).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
     await expect(guard('pi', 'saved', 'old', undefined, 'MODEL_SELECTION_UNAVAILABLE')).rejects.toMatchObject({
-      code: reason === 'payment-required' ? 'INVALID_PARAMS' : 'MODEL_SELECTION_UNAVAILABLE',
+      code: reason === 'payment-required' || reason === 'upstream-application-required'
+        ? 'INVALID_PARAMS' : 'MODEL_SELECTION_UNAVAILABLE',
+    });
+  });
+  // Refs #15302: a signed-out provider can still advertise the saved model.
+  // Exercise the restore entry so an IPC downgrade cannot hide an obsolete-binding recovery.
+  it.each([
+    [true, 'active', 'PRECONDITION_FAILED'], [false, 'active', 'REMOTE_AGENT_MODEL_UNAVAILABLE'],
+    [false, 'retired', 'MODEL_SELECTION_UNAVAILABLE'],
+    [false, 'provider-disabled', 'MODEL_SELECTION_UNAVAILABLE'],
+    [false, 'agent-disabled', 'MODEL_SELECTION_UNAVAILABLE'],
+    [false, 'model-disabled', 'MODEL_SELECTION_UNAVAILABLE'],
+  ] as const)('restores a disconnected subscription (device-link: %s, route state: %s)', async (deviceLink, state, code) => {
+    const providerId = 'mac-subscription';
+    const model = 'gpt-6.2-sol';
+    const readUsableAgentDeviceCatalog = registeredFunction('readUsableAgentDeviceCatalog', {
+      throwIpcError, checkDeviceRoute, readDeviceProviderCatalog,
+      isProviderShareAgentDeviceId: () => false, isDeviceLinkInvoke: () => deviceLink, log: { warn: vi.fn() },
+      remoteBackgroundInvoke: async () => ({ ok: true, result: { providers: [{
+        id: providerId, name: 'Subscription', agents: ['codex'], connected: false,
+        remoteInvocationEnabled: true, suspended: state === 'provider-disabled',
+        routing: { codex: { disabled: state === 'agent-disabled' } },
+        models: { codex: [{ id: model, disabled: state === 'model-disabled', ...(state === 'retired' && { status: 'retired' }) }] },
+      }] } }),
+    });
+    const read = registeredFunction('readUsableAgentDeviceProviders', { readUsableAgentDeviceCatalog });
+    await expect(read('device', 'codex', model, providerId, 'MODEL_SELECTION_UNAVAILABLE')).rejects.toMatchObject({
+      code, ...(state === 'active' && { message: expect.stringContaining('(mac-subscription) is disconnected') }),
     });
   });
   it.each(['not-offered', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_PAUSED', 'unreachable', 'REMOTE_AGENT_SHARE_UNAVAILABLE'])(

@@ -186,7 +186,7 @@ App 的完整 CSP，proxy 的资源地址由宿主固定，不能被普通桥消
 同一个 WebView；卡片离屏或实际页面卸载后，先将内容移回屏幕外 host，保留消息回调，
 收到 teardown 响应或满 1 秒后移除 WebView、停止两项资源服务并清理专属缓存。退后台
 关闭旧 View，原生资源最多保留本次后台代次 1 秒；回前台打开新 View，不重放工具调用。
-这改变两端 runtime fingerprint，必须按冷更边界在 PR 中写明原因、存量装机影响与发版节奏，并发布原生新包；不能仅 OTA 交付。
+这改变两端 runtime fingerprint，按冷更边界在 PR 中说明影响平台、体验／能力变化与旧原生包兼容，并随原生新包交付；不能仅 OTA 交付。
 旧安装包缺少 App 承载能力时保留已保存文本并提示更新手机，不回退到同源或 opaque-origin
 `srcdoc`。下次进程首次打开时清理中断遗留的本功能随机目录。iOS 使用非持久 WebView
 数据存储；Android 不使用会清空其他 View cookie 的 incognito 开关，只删除本 View 的
@@ -227,7 +227,7 @@ Cindy 当前没有供 magpie 等外部工具管理自定义 MCP 列表的全局 
 桌面端将服务列表保存在当前账号的本地数据库中。Bearer token 单独保存在安全存储中，
 非空自定义请求头经 Electron `safeStorage` 加密后随配置入库。数据库属于应用内部存储，
 直接修改数据库或复制凭证文件均不属于受支持的配置方式。换电脑时可使用 Cindy 的
-[新设备配置迁移](product-rules/new-device-setup-migration.md)。请求头的保存方式详见[自定义 MCP 请求头](dev-rules/credentials-and-local-storage.md#自定义-mcp-请求头)。
+新设备配置迁移。请求头的保存方式遵循本地加密凭证存储逻辑。
 
 保存后，桌面端刷新 Claude Code、Codex 和 Pi 的工具列表；新建或重启的普通 Agent 会话使用更新后的配置。
 伙伴在本对话的配置表单中添加工具后，下一条消息就可以使用。三个引擎通过 Cindy 的 MCP Apps Host
@@ -365,7 +365,7 @@ pnpm.cmd --filter desktop test:mcp-apps:conformance
 顺序运行协议、连接、授权与 IPC 回归，再分别启动真实 Electron 沙箱加载官方 SDK 申请表
 和独立 JSON-RPC 看板。HTTP/SSE、text/blob、metadata 来源、分页与变更通知、取消、
 销毁、显示、主题和 CSP 都纳入覆盖。前序两种 App 的沙箱检查通过，
-逐项证据与边界见 [本地协议验证记录](./mcp-apps-validation.md)。
+逐项边界由 `packages/lizi-mcps` 与桌面端自动化测试覆盖。
 
 ## 检查入口
 

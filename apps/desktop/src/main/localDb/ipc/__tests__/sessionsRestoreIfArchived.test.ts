@@ -4,6 +4,7 @@
  * 确认框期间会话可能被删除、由其他入口恢复或移动项目；真实 IPC handler 必须用
  * 一条条件 UPDATE 同时校验 archived 状态和项目身份，不能用 get + update 两步校验。
  */
+import { providerShareGuestPeer } from '@cindy/device-link';
 import Database from 'better-sqlite3';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +22,7 @@ const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
   sqlite: null as InstanceType<typeof import('better-sqlite3')> | null,
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  listPluginSessionStatuses: vi.fn<typeof import('../../../maker-ipc/pluginObserveTasks.js').listPluginSessionStatuses>(),
   tapWindowBroadcast: vi.fn(),
   captureOwner: false,
   ownerCurrent: true,
@@ -61,7 +63,10 @@ vi.mock('../../../device-link/broadcast-tap.js', () => ({
   getSafeDataOwnerPushStamp: vi.fn(() => undefined),
   tapWindowBroadcast: h.tapWindowBroadcast,
 }));
-vi.mock('../../agentIslandSessionPatch', () => ({ notifyAgentIslandSessionPatch: vi.fn() }));
+vi.mock('../../agentIslandSessionPatch', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../agentIslandSessionPatch')>(),
+  notifyAgentIslandSessionPatch: vi.fn(),
+}));
 vi.mock('../../../messagePersistBroadcaster.desktop', () => ({ noteSessionClearBoundary: vi.fn() }));
 vi.mock('../../../sessionIds', () => ({ resolveBusinessSessionId: (id: string) => id }));
 vi.mock('../../../worktree/resourceLock', () => ({
@@ -100,13 +105,17 @@ function createDb(): void {
     CREATE TABLE bot_profiles(id TEXT, status TEXT, hidden_at INTEGER);
     CREATE TABLE task_tags(id TEXT PRIMARY KEY,name TEXT,color TEXT,favorite_order INTEGER,sort_order INTEGER,revision INTEGER,name_customized INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE session_task_tags(session_id TEXT,tag_id TEXT);
+    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New CCS',
+      title_source TEXT,
+      im_channel TEXT,
       working_dir TEXT,
       project_dir TEXT,
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
       scheduled_model_baseline TEXT,
+      pending_model_choice TEXT,
       effort TEXT NOT NULL DEFAULT 'high',
       permission_mode TEXT NOT NULL DEFAULT 'ask',
       status TEXT NOT NULL DEFAULT 'active',
@@ -122,7 +131,7 @@ function createDb(): void {
       context_window_runtime INTEGER,
       fast_mode INTEGER NOT NULL DEFAULT 0,
       cleared_at INTEGER,
-      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER,
+      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, inbox_handled_at INTEGER,
       hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
@@ -147,6 +156,7 @@ function createDb(): void {
       remote_host_id TEXT,
       agent_device_id TEXT,
       orca_remote_lead TEXT,
+      created_by_session TEXT,
       codex_history_has_product_prompt INTEGER,
       codex_plan_json TEXT,
       im_bot_context_id TEXT,
@@ -207,7 +217,7 @@ beforeEach(() => {
   h.handlers.clear();
   createDb();
   setSessionRouteLockImplementation(h.routeLock);
-  registerSessionIpc();
+  registerSessionIpc(undefined, { readSessionStatuses: h.listPluginSessionStatuses });
 });
 
 afterEach(() => {
@@ -320,13 +330,16 @@ describe('local-db:sessions:restore-if-archived', () => {
   });
 
   it('restores when archived status and the full project identity still match', async () => {
+    h.sqlite!.prepare("UPDATE sessions SET agent_kind = 'cc', sdk_session_id = 'native-history' WHERE id = 'target'").run();
     const updated = (await restore()) as { id: string; status: string };
 
     expect(updated).toMatchObject({ id: 'target', status: 'active' });
     expect(readStatus()).toBe('active');
+    expect(h.sqlite!.prepare("SELECT sdk_session_id FROM sessions WHERE id = 'target'").get())
+      .toEqual({ sdk_session_id: 'native-history' });
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'target',
-      patch: { status: 'active', snoozedUntil: null, snoozedAt: null },
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null },
     });
   });
 
@@ -457,7 +470,39 @@ describe('bounded reconciliation read', () => {
     const result = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'local-db:sessions:get-many' },
       () => batch({}, ['target', 'missing', 'target']));
     expect(result).toEqual([expected]);
+    // A controller that missed the clear push must still drop any cached route attribution.
+    h.sqlite!.prepare("UPDATE sessions SET cleared_at = 100 WHERE id = 'target'").run();
+    const afterClear = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'local-db:sessions:get-many' },
+      () => batch({}, ['target'])) as Array<Record<string, unknown>>;
+    expect(afterClear[0]).toHaveProperty('runtimeLastRouteChange', null);
   });
+  // DB tier, engineering-conventions §8.1. The legacy array exercises the preview path only.
+  it('reads tagged batches of up to 200 ids over an account-owned link without querying previews', async () => {
+    const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
+    const channel = 'local-db:sessions:get-many';
+    const batch = h.handlers.get(channel)!;
+    const read = (ids: string[], controllerDeviceId = 'desktop') => runDeviceLinkInvokeContext({ controllerDeviceId, channel },
+      () => batch({}, { projection: 'sidebar-status', ids }));
+    const sessions = [{ id: 'target', status: 'awaiting' as const }];
+    h.listPluginSessionStatuses.mockResolvedValueOnce(sessions);
+    const select = vi.spyOn(getDbClient().drizzle, 'select');
+    try {
+      await expect(read(['target', ...Array<string>(199).fill('missing')])).resolves.toEqual({ sessions });
+      await expect(read(Array<string>(201).fill('target'))).rejects.toThrow('[INVALID_PARAMS]');
+      await expect(read(['target'], providerShareGuestPeer('share', 'member', 'desktop'))).rejects.toThrow('[PERMISSION_DENIED]');
+      expect(h.listPluginSessionStatuses).toHaveBeenCalledExactlyOnceWith(['target', 'missing']);
+      expect(select).not.toHaveBeenCalled();
+    } finally {
+      select.mockRestore();
+    }
+  });
+
+  it('returns no running elapsed time for a deleted task with an unmatched start', async () => {
+    const get = h.handlers.get('local-db:sessions:get')!;
+    h.sqlite!.prepare("UPDATE sessions SET status = 'deleted', active_turn_started_at = 301, last_turn_ended_at = 300 WHERE id = 'target'").run();
+    expect(await get({}, 'target')).toMatchObject({ status: 'deleted', turnElapsedMs: null });
+  });
+
   it('rejects untrusted local callers and oversized remote batches before querying', async () => {
     const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
     const batch = h.handlers.get('local-db:sessions:get-many')!;

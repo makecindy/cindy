@@ -100,6 +100,25 @@ describe('XD 网关权威模型清单重建', () => {
     expect(xdModels('codex')).toEqual([]);
   });
 
+  it('offers the only Pi route to the composer when an authoritative directory enables silent switching', () => {
+    const model = {
+      id: 'auto',
+      name: 'Auto',
+      contextWindow: 128_000,
+      agents: ['pi' as const],
+      availability: 'available' as const,
+      silentSwitch: true,
+      perAgent: { pi: { wireProtocol: 'openai-responses' as const } },
+    };
+    setXdGatewayModels([model], { authoritative: false });
+    expect(xdModels('pi').find(row => row.id === model.id)?.silentSwitch).toBeUndefined();
+    setXdGatewayModels([model], { authoritative: true });
+    expect(xdModels('pi').find(row => row.id === model.id)?.silentSwitch).toBe(true);
+    expect(xdModels('codex').some(row => row.id === model.id)).toBe(false);
+    setXdGatewayModels([{ ...model, silentSwitch: undefined }], { authoritative: true });
+    expect(xdModels('pi').find(row => row.id === model.id)?.silentSwitch).toBeUndefined();
+  });
+
   it('刷新失败可隐藏付费行，但派发边界保留最近一次明确拒绝直到成功响应', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     setXdGatewayModels([
@@ -875,6 +894,55 @@ describe('XD 网关权威模型清单重建', () => {
     expect(xdModels('claude-code')).toHaveLength(1);
     setXdGatewayModels([]);
     expect(xdModels('claude-code')).toEqual([]);
+  });
+
+  it('保留 cindy/realtime 与 cindy/realtime-pro 在原始网关快照中计价，但不投影到 xd.audioModels', () => {
+    setActiveCatalog(BUNDLED_CATALOG);
+    // Unit: qualified voice aliases stay in the snapshot, but a colon alone
+    // must not hide an ordinary realtime model from Model Providers.
+    const qualifiedIds = ['cindy/realtime:example', 'cindy/realtime-pro:example', 'gpt-realtime-mini:example'];
+    setXdGatewayModels(
+      [
+        {
+          id: 'cindy/realtime',
+          name: 'Cindy Realtime',
+          mode: 'realtime',
+          agents: [],
+          availability: 'available',
+          currency: 'CNY',
+          inputCostPerAudioToken: 0.00007,
+          outputCostPerAudioToken: 0.00014,
+        },
+        {
+          id: 'cindy/realtime-pro',
+          name: 'Cindy Realtime Pro',
+          mode: 'realtime',
+          agents: [],
+          availability: 'available',
+          currency: 'CNY',
+          inputCostPerAudioToken: 0.000224,
+          outputCostPerAudioToken: 0.000448,
+        },
+        {
+          id: 'gpt-realtime-mini',
+          name: 'GPT Realtime Mini',
+          mode: 'realtime',
+          agents: [],
+          availability: 'available',
+          currency: 'CNY',
+        },
+        ...qualifiedIds.map((id) => ({ id, mode: 'realtime', agents: [] })),
+      ],
+      { authoritative: true },
+    );
+    expect(getXdGatewayModels().map((m) => m.id)).toEqual([
+      'cindy/realtime',
+      'cindy/realtime-pro',
+      'gpt-realtime-mini',
+      ...qualifiedIds,
+    ]);
+    const xd = getActiveCatalog().providers.find((p) => p.id === 'xd');
+    expect(xd?.audioModels?.map((m) => m.id)).toEqual(['gpt-realtime-mini', 'gpt-realtime-mini:example']);
   });
 });
 

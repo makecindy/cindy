@@ -1,6 +1,6 @@
 {
   "source": "apps/desktop/src/renderer/themes/colors.ts",
-  "count": 585,
+  "count": 587,
   "colors": [
     {
       "id": "surface",
@@ -1653,6 +1653,11 @@
       "dark": "var(--error-flat)"
     },
     {
+      "id": "quota-bar-spare",
+      "light": "var(--usage-model-1)",
+      "dark": "var(--usage-model-1)"
+    },
+    {
       "id": "quota-bar-track",
       "light": "var(--surface-chip)",
       "dark": "var(--surface-chip)"
@@ -2766,6 +2771,11 @@
       "id": "form-field-hint",
       "light": "var(--text-secondary-mid)",
       "dark": "var(--text-secondary-mid)"
+    },
+    {
+      "id": "search-input-bg",
+      "light": "var(--surface-elevated)",
+      "dark": "var(--surface-elevated)"
     },
     {
       "id": "slider-track",

@@ -9,6 +9,7 @@ import {
 } from '@cindy/device-link';
 import { INPUT_HANDOFF_ENDED_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
+import type { HostWakeRoute } from '../maker-ipc/channelTurnSignal.js';
 import {
   InputHandoffSession,
   ambiguousWindowTitles,
@@ -22,7 +23,7 @@ import {
 import type { HandoffDriver } from './macDriver.js';
 import { markSecretEntered } from './secretTaint.js';
 import { TerminalPromptSession, type TerminalProgram, type TerminalPromptStep } from './terminalPrompt.js';
-import { ImageQrHandoffSession } from './imageQr.js';
+import { type PictureQr, ImageQrHandoffSession } from './imageQr.js';
 import { qrContent } from './qrCode.js';
 
 /**
@@ -111,8 +112,10 @@ export interface InputHandoffServiceDeps {
   remoteInputAvailable(): boolean;
   /** Whether another device may open a live view of the window (remote desktop allowed here). */
   liveViewAvailable?(): boolean;
+  /** Where the turn that asks is answered (an IM chat, say), so the continuation can return there. */
+  captureWakeRoute(sessionId: string): HostWakeRoute | undefined;
   /** Hidden continuation to the requesting agent; metadata only. */
-  continueAgent(sessionId: string, requestId: string, message: string): Promise<void>;
+  continueAgent(sessionId: string, requestId: string, message: string, route: HostWakeRoute | undefined): Promise<void>;
   /** Owner attention outside the app (mobile push, Agent Island). Never includes values. */
   notifyOwner?(sessionId: string, snapshot: InputHandoffSnapshot): void;
   onClosed?(sessionId: string, requestId: string): void;
@@ -142,6 +145,8 @@ interface Entry {
   silent: boolean;
   /** How it ended; kept for the short retention so a remote answer that finished it can report success. */
   result?: HandoffResult;
+  /** Captured as the agent asks; the continuation answers there. */
+  wakeRoute?: HostWakeRoute;
 }
 
 type StartResult =
@@ -388,6 +393,23 @@ export class InputHandoffService {
     return started.ok ? { ...started, abandon: () => run?.abandon() } : started;
   }
 
+  /** The live engine owns this handoff. Only its provider check may resume the pending turn. */
+  startAccountVerification(request: { sessionId: string; purpose: string; note: string; picture: PictureQr;
+    checkAccount(): void; finished(result: HandoffResult): void }) {
+    const refused = this.admit(request.sessionId);
+    if (refused) return null;
+    let card!: ImageQrHandoffSession;
+    this.launch(request.sessionId, true, (requestId, entry) => {
+      card = new ImageQrHandoffSession({
+        ...request, requestId, remoteInput: this.deps.remoteInputAvailable(), timeoutMs: timeoutMs(undefined),
+        publish: snapshot => this.publish(entry, snapshot),
+        finish: result => { this.finish(entry, result); request.finished(result); },
+      });
+      return card;
+    });
+    return card;
+  }
+
   /** A Main-owned secret input, delivered only to its waiting host operation, never the model. */
   startHostSecretPrompt(request: {
     sessionId: string;
@@ -437,7 +459,8 @@ export class InputHandoffService {
   private launch(sessionId: string, silent: boolean, create: (requestId: string, entry: Entry) => HandoffRun): StartResult {
     this.recentStarts.get(sessionId)?.push(this.now());
     const requestId = randomUUID();
-    const entry: Entry = { sessionId, session: null as unknown as HandoffRun, snapshot: null, shown: false, silent };
+    const entry: Entry = { sessionId, session: null as unknown as HandoffRun, snapshot: null, shown: false, silent,
+      ...(silent ? {} : { wakeRoute: this.deps.captureWakeRoute(sessionId) }) };
     entry.session = create(requestId, entry);
     this.entries.set(requestId, entry);
     this.deps.logger?.info?.('input handoff started', { sessionId, requestId, ...(silent ? { kind: 'terminal' } : {}) });
@@ -630,7 +653,7 @@ export class InputHandoffService {
     }, this.deps.terminalRetentionMs ?? 4000);
     retention.unref?.();
     if (entry.silent) return;
-    void this.deps.continueAgent(entry.sessionId, requestId, buildInputHandoffContinuation(result)).catch((error) => {
+    void this.deps.continueAgent(entry.sessionId, requestId, buildInputHandoffContinuation(result), entry.wakeRoute).catch((error) => {
       this.deps.logger?.warn('input handoff continuation failed', {
         requestId,
         error: error instanceof Error ? error.message : String(error),

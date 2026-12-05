@@ -57,6 +57,10 @@ import {
   CONTEXT_OVERFLOW_REASON,
   isContextOverflowErrorMessage,
 } from '../shared/context-overflow-error.js';
+import {
+  UPSTREAM_STREAM_INTERRUPTED_REASON,
+  isStreamInterruptedErrorMessage,
+} from '../shared/stream-interrupt-error.js';
 import { isRemoteCompactEncryptedContentError, REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON } from '../shared/remote-compact-encrypted-error.js';
 import { commandExecutionDisplayInput, type CommandExecutionDisplayInput } from './command-display.js';
 import { annotateSandboxInitFailure } from './sandbox-init-failure.js';
@@ -157,6 +161,10 @@ export interface CodexRuntimeState {
   pendingWebSearchInput: Map<string, WebSearchInput>;
   /** 已 emit 的 Web Search 输入，用于判断 completed 是否带来权威参数更新。 */
   emittedWebSearchInput: Map<string, WebSearchInput>;
+  /** Bounded fallback map of child threadId -> human subagent name for collab:* target resolution. */
+  subagentNamesByThreadId: Map<string, string>;
+  /** Bounded fallback set of currently active child threadIds for empty-receiver collab:wait calls. */
+  activeSubagentThreadIds: Set<string>;
   /**
    * Auth retry-loop dedupe key (`<threadId>|<turnId>`)。daemon 撞 401 时
    * willRetry=true 通知会按 retry 频率 (~每秒) 持续发, 不 dedupe 会让
@@ -165,15 +173,8 @@ export interface CodexRuntimeState {
    * 让下一个 turn 重新 emit 第一条 auth error。
    */
   lastAuthErrorKey: string | null;
-  /**
-   * 网络类 retry-loop 透出状态 (`<threadId>|<turnId>` → 已见次数)。daemon 撞
-   * 502/连接失败等网络错误时 willRetry=true 默认被吞(瞬时抖动不该打扰用户),
-   * 但网络长时间不通时 daemon 卡在 retry-loop、turn 无限转圈,用户毫无感知。
-   * 同 turn 第 2 次网络类 willRetry 错误时透出**一条**非终止提示(之后同 turn
-   * 不再发,防风暴;恢复后 renderer recoverableError 机制随正常事件自动清)。
-   * turnStarted 时与 lastAuthErrorKey 一起清。
-   */
-  networkRetryNotice: { key: string; count: number; emitted: boolean } | null;
+  /** Dedupe uncounted retry notices until the root turn makes progress. */
+  networkRetryNotice: { key: string; capacityNoticePending: boolean } | null;
 }
 
 export function newCodexRuntimeState(): CodexRuntimeState {
@@ -210,6 +211,8 @@ export function newCodexRuntimeState(): CodexRuntimeState {
     emittedToolUse: new Set(),
     pendingWebSearchInput: new Map(),
     emittedWebSearchInput: new Map(),
+    subagentNamesByThreadId: new Map(),
+    activeSubagentThreadIds: new Set(),
     lastAuthErrorKey: null,
     networkRetryNotice: null,
   };
@@ -541,6 +544,8 @@ export interface CodexTranslateContext {
   previousCompactionModelRejection?: CodexDownshiftModelRejection;
   /** A failed sample cannot remain the adapter's successful final-text fallback. */
   onSamplingAttemptFailed?: () => void;
+  /** Non-terminal capacity retry signal observed on app-server `error` notification (`willRetry: true`). */
+  onCapacityRetry?: (info: { errorStatus?: number; turnId?: string }) => void;
   /**
    * Maker Memory flush 观察器 — codex contextCompaction completed 时调,
    * controller 重置 fired 阈值 (compact 后 context 又有空间, 可重新触发)。
@@ -569,6 +574,18 @@ export interface CodexTranslateContext {
     attempt: number;
     maxAttempts: number;
   } | null;
+  /**
+   * Resolve active or named subagents for parent-thread `collab:*` calls
+   * (especially Codex V2 `wait_agent`, which arrives with `receiverThreadIds: []`).
+   */
+  resolveCollabTargets?: (
+    tool: string,
+    receiverThreadIds: readonly string[],
+  ) => {
+    targets: string[];
+    targetCount: number;
+    namesByThreadId?: ReadonlyMap<string, string>;
+  };
 }
 
 // ── 主入口: 三个 item.* notification 的统一分发 ────────────────────────────────
@@ -1066,6 +1083,13 @@ export function classifyCodexError(
           : rawMessage === 'stream disconnected before completion' && errorInfoTag === 'responseTooManyFailedAttempts' && gatewayStatus === 529
             && errorStatus === undefined && !usageLimit && !hasMissingBearer && !hasAuthErrorMarker
             ? 'UPSTREAM_OVERLOADED'
+          // Codex Responses 客户端在收到 response.completed 等终态事件前遭遇提前闭流，
+          // 或上游流内返回 `The request failed during streaming.` 终态失败事件。
+          // 沿用展示专用 reason，不触发宿主自动续跑，且保留重试与智能路由瞬态切换语义；
+          // 带 HTTP 状态码或限流/鉴权信号时留给原路径。
+          : isStreamInterruptedErrorMessage(message)
+            && errorStatus === undefined && !usageLimit && !hasMissingBearer && !hasAuthErrorMarker
+            ? UPSTREAM_STREAM_INTERRUPTED_REASON
             : undefined;
   return {
     message,
@@ -1103,17 +1127,23 @@ export function translateErrorNotification(
     Object.assign(safeErrorData, { assistantAttemptFailure });
     ctx.onSamplingAttemptFailed?.();
   }
-  // willRetry=true 的暂时错误 (transient API blip / 5xx blip), server 自己会重试 — 默认
-  // 不 emit error event 给 UI,否则会把瞬时错误暴露成用户可见失败。**但** auth 缺失
-  // (401/Unauthorized/Missing bearer) 是 daemon 怎么 retry 也不可能自愈的 —— 必须
-  // 用户介入 (同步 auth 把 auth.json 推到远端 + 重启 daemon) 才能恢复。这种情况下
-  // 不 emit 用户就看不到任何错误,turn 在 daemon retry-loop 里永远 hang。让 error
-  // 透出来并标记 isTerminal=false → renderer 端 ErrorBanner 的 401 识别会触发 →
-  // 显示「同步登录态」button；main 端 active-turn keepalive 继续保持,等待 daemon
-  // retry 或用户修复登录态后的后续事件。
+  // A missing login needs an actionable banner even while the daemon keeps retrying.
   const isAuthMissing = isAuthMissingErrorMessage(safeMessage, errorStatus);
   if (params.willRetry && !isAuthMissing) {
-    ctx.log.warn('codex error (will retry)', { message: safeMessage, threadId: params.threadId, turnId: params.turnId });
+    ctx.log.warn('codex error (will retry)', {
+      message: safeMessage,
+      threadId: params.threadId,
+      turnId: params.turnId,
+      ...(classified.errorInfoTag ? { codexErrorInfo: classified.errorInfoTag } : {}),
+      ...(errorStatus !== undefined ? { errorStatus } : {}),
+      ...(classified.reason ? { reason: classified.reason } : {}),
+    });
+    if (isCapacityError) {
+      ctx.onCapacityRetry?.({
+        ...(errorStatus !== undefined ? { errorStatus } : {}),
+        ...(params.turnId ? { turnId: params.turnId } : {}),
+      });
+    }
     // Codex 自带明确的有限重连进度时，每档都透出，让 UI 从 1/5 持续更新到 5/5。
     // 这是非终止状态：turn 仍由 app-server 继续，不结束也不另起一次不安全的请求重放。
     if (assistantAttemptFailure || parseReconnectAttemptMessage(safeMessage)) {
@@ -1124,25 +1154,16 @@ export function translateErrorNotification(
       });
       return;
     }
-    // 持续重试的错误 = daemon 卡在 retry-loop 里 turn 无限转圈。同 turn 第 2 次时
-    // 透出**一条**非终止提示 (isTerminal:false, renderer 走 recoverableError →
-    // "正在自动重试…" banner, 恢复后随正常事件自动清; 不结束 turn、不落 error 行)。
-    // 第 1 次不透出: 单次抖动 daemon 一次重试就过, 提示只会闪一下徒增噪音。
-    //
-    // 不限定 networkish pattern (issue #677): 远端后端不可达的典型文案
-    // ("unexpected status 403 Forbidden" / "failed to connect to websocket:
-    // Network unreachable") 不命中 networkish, 但同样是「daemon 在空转」的信号,
-    // 用户必须看得到。终局收口由 codex/index.ts 的 TurnRetryTracker 升级负责。
-    const key = `${params.threadId ?? ''}|${params.turnId ?? ''}`;
-    const notice = ctx.rt.networkRetryNotice;
-    const count = notice?.key === key ? notice.count + 1 : 1;
-    const emitted = notice?.key === key ? notice.emitted : false;
-    ctx.rt.networkRetryNotice = { key, count, emitted };
-    if (count >= 2 && !emitted) {
-      ctx.rt.networkRetryNotice = { key, count, emitted: true };
+    // The first uncounted retry is visible immediately. Give channel recovery the same
+    // sustained-capacity signal it previously received on the second notification.
+    const key = `${params.threadId ?? ''}|${params.turnId ?? ''}|${isCapacityError ? 'capacity' : 'retry'}`;
+    const first = ctx.rt.networkRetryNotice?.key !== key;
+    if (first || ctx.rt.networkRetryNotice?.capacityNoticePending) {
+      const earlyCapacity = first && isCapacityError;
+      ctx.rt.networkRetryNotice = { key, capacityNoticePending: earlyCapacity };
       queue.push({
         type: 'error',
-        data: { ...safeErrorData, isTerminal: false, willRetry: true },
+        data: { ...safeErrorData, isTerminal: false, willRetry: true, ...(earlyCapacity ? { retryProgressOnly: true } : {}) },
         source: 'codex',
       });
     }
@@ -2151,7 +2172,8 @@ function handleMcpToolCall(
 
   // completed
   ctx.rt.emittedToolUse.delete(item.id);
-  const isError = !!item.error;
+  // MCP application failures retain result.content; only transport failures carry item.error.
+  const isError = item.status === 'failed' || !!item.error;
   let fullText = '';
   if (item.error?.message) {
     fullText = item.error.message;
@@ -2526,13 +2548,132 @@ function formatCodexAgentStateLabel(state: unknown): string | undefined {
   return undefined;
 }
 
-function formatCodexAgentStatesSummary(states: Record<string, unknown> | null | undefined): string | undefined {
+const MAX_TRACKED_SUBAGENT_NAMES = 128;
+
+function formatCodexSubagentDisplayName(agentPath: string | undefined): string | undefined {
+  const trimmed = agentPath?.trim();
+  if (!trimmed) return undefined;
+  const leaf = /^\/root(?:\/[^/\s]+)+\/?$/.test(trimmed)
+    ? (trimmed.split('/').filter(Boolean).at(-1) ?? trimmed)
+    : trimmed;
+  if (!leaf || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leaf)) {
+    return undefined;
+  }
+  return leaf;
+}
+
+function rememberCodexSubagentName(
+  rt: CodexRuntimeState,
+  threadId: string | undefined,
+  agentPath: string | undefined,
+): void {
+  if (!threadId) return;
+  if (!rt.activeSubagentThreadIds.has(threadId) && rt.activeSubagentThreadIds.size >= MAX_TRACKED_SUBAGENT_NAMES) {
+    const oldest = rt.activeSubagentThreadIds.values().next();
+    if (!oldest.done) rt.activeSubagentThreadIds.delete(oldest.value);
+  }
+  rt.activeSubagentThreadIds.add(threadId);
+  const name = formatCodexSubagentDisplayName(agentPath);
+  if (!name) return;
+  if (!rt.subagentNamesByThreadId.has(threadId) && rt.subagentNamesByThreadId.size >= MAX_TRACKED_SUBAGENT_NAMES) {
+    const oldest = rt.subagentNamesByThreadId.keys().next();
+    if (!oldest.done) rt.subagentNamesByThreadId.delete(oldest.value);
+  }
+  rt.subagentNamesByThreadId.set(threadId, name);
+}
+
+function isTerminalCodexAgentStateLabel(label: string | undefined): boolean {
+  if (!label) return false;
+  const lower = label.trim().toLowerCase();
+  return lower === 'completed'
+    || lower === 'complete'
+    || lower === 'succeeded'
+    || lower === 'done'
+    || lower === 'failed'
+    || lower === 'error'
+    || lower === 'stopped'
+    || lower === 'interrupted'
+    || lower === 'cancelled';
+}
+
+function resolveCollabTargetsFromState(
+  ctx: CodexTranslateContext,
+  item: CollabAgentToolCallItem,
+  phase: ItemPhase,
+): {
+  targets: string[];
+  targetCount: number;
+  namesByThreadId: ReadonlyMap<string, string>;
+} {
+  const fromTracker = ctx.resolveCollabTargets?.(item.tool, item.receiverThreadIds);
+  const mergedNames = new Map<string, string>(ctx.rt.subagentNamesByThreadId);
+  if (fromTracker?.namesByThreadId) {
+    for (const [threadId, name] of fromTracker.namesByThreadId) {
+      mergedNames.set(threadId, name);
+    }
+  }
+
+  let targets: string[] = fromTracker?.targets ? [...fromTracker.targets] : [];
+  let targetCount = fromTracker?.targetCount ?? 0;
+
+  if (!fromTracker) {
+    const sourceThreadIds = item.receiverThreadIds.length > 0
+      ? item.receiverThreadIds
+      : [...ctx.rt.activeSubagentThreadIds];
+    const seen = new Set<string>();
+    for (const threadId of sourceThreadIds) {
+      const name = mergedNames.get(threadId);
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        targets.push(name);
+      }
+    }
+    targetCount = sourceThreadIds.length;
+  } else if (item.receiverThreadIds.length > 0 && targets.length === 0) {
+    const seen = new Set<string>();
+    for (const threadId of item.receiverThreadIds) {
+      const name = mergedNames.get(threadId);
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        targets.push(name);
+      }
+    }
+  }
+
+  if (targetCount === 0 && phase === 'completed' && item.agentsStates) {
+    const stateThreadIds = Object.keys(item.agentsStates);
+    if (stateThreadIds.length > 0) {
+      const seen = new Set<string>();
+      targets = [];
+      for (const threadId of stateThreadIds) {
+        const name = mergedNames.get(threadId);
+        if (name && !seen.has(name)) {
+          seen.add(name);
+          targets.push(name);
+        }
+      }
+      targetCount = stateThreadIds.length;
+    }
+  }
+
+  return {
+    targets: targets.slice(0, 8),
+    targetCount,
+    namesByThreadId: mergedNames,
+  };
+}
+
+function formatCodexAgentStatesSummary(
+  states: Record<string, unknown> | null | undefined,
+  namesByThreadId?: ReadonlyMap<string, string>,
+): string | undefined {
   const entries = Object.entries(states ?? {});
   if (entries.length === 0) return undefined;
   return entries
     .map(([threadId, state]) => {
+      const displayThread = namesByThreadId?.get(threadId) ?? threadId;
       const label = formatCodexAgentStateLabel(state);
-      return label ? `${threadId}: ${label}` : threadId;
+      return label ? `${displayThread}: ${label}` : displayThread;
     })
     .join('\n');
 }
@@ -2554,10 +2695,13 @@ function handleCollabAgentToolCall(
   } else if (phase === 'completed') {
     ctx.rt.collabToolItems.delete(item.id);
   }
+  const resolved = resolveCollabTargetsFromState(ctx, item, phase);
   const input: Record<string, unknown> = {
     senderThreadId: item.senderThreadId,
     receiverThreadIds: item.receiverThreadIds,
   };
+  if (resolved.targets.length > 0) input.targets = resolved.targets;
+  if (resolved.targetCount > 0) input.targetCount = resolved.targetCount;
   if (item.prompt) input.prompt = item.prompt;
   if (item.model) input.model = item.model;
   if (item.reasoningEffort) input.reasoningEffort = item.reasoningEffort;
@@ -2619,8 +2763,22 @@ function handleCollabAgentToolCall(
     });
   }
   ctx.rt.emittedToolUse.delete(item.id);
+  const lowerTool = item.tool.trim().toLowerCase();
+  if (lowerTool === 'close' || lowerTool === 'closeagent' || lowerTool === 'close_agent') {
+    for (const threadId of item.receiverThreadIds) {
+      ctx.rt.activeSubagentThreadIds.delete(threadId);
+    }
+  }
+  if (item.agentsStates) {
+    for (const [threadId, state] of Object.entries(item.agentsStates)) {
+      if (isTerminalCodexAgentStateLabel(formatCodexAgentStateLabel(state))) {
+        ctx.rt.activeSubagentThreadIds.delete(threadId);
+      }
+    }
+  }
   const isError = item.status === 'failed';
-  const fullText = formatCodexAgentStatesSummary(item.agentsStates) ?? (isError ? 'failed' : item.status);
+  const statesSummary = formatCodexAgentStatesSummary(item.agentsStates, resolved.namesByThreadId);
+  const fullText = statesSummary ?? (isError ? 'failed' : (isSpawn ? item.status : ''));
   queue.push({
     type: 'tool_result_full',
     data: { toolUseId: item.id, fullText, isError },
@@ -2745,6 +2903,7 @@ function handleSubAgentActivity(
   // started phase 登记等 completed 清理;只收到 completed(防御)时无后续 phase,不登记。
   if (phase === 'started') ctx.rt.emittedToolUse.add(item.id);
   const agentPath = typeof item.agentPath === 'string' ? item.agentPath : undefined;
+  rememberCodexSubagentName(ctx.rt, item.agentThreadId, agentPath);
   const model = typeof item.model === 'string' && item.model ? item.model : undefined;
   const reasoningEffort = typeof item.reasoningEffort === 'string' && item.reasoningEffort
     ? item.reasoningEffort
