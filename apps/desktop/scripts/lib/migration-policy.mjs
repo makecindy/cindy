@@ -41,7 +41,7 @@ function tokenizeSql(sql) {
     // Line comment: -- ...
     if (ch === '-' && next === '-') {
       const start = i;
-      while (i < len && sql[i] !== '\n' && sql[i] !== '\r') i += 1;
+      while (i < len && sql[i] !== '\n') i += 1;
       tokens.push({ type: 'line_comment', text: sql.slice(start, i), start });
       continue;
     }
@@ -172,47 +172,22 @@ function isCreateTriggerHeader(stmtTokens) {
 }
 
 /**
- * Split non-comment SQL tokens into statements, keeping multi-statement
- * CREATE [TEMP|TEMPORARY] TRIGGER ... BEGIN ... END bodies intact.
+ * Split at SQLite statement boundaries: semicolons in CREATE TRIGGER only
+ * terminate the statement as part of the closing ; END ; sequence.
  */
-function splitSqlStatements(tokens, drizzleBreakpoints) {
+function splitSqlStatements(tokens) {
   const statements = [];
   let current = [];
-  let triggerBodyDepth = 0;
-  let caseDepth = 0;
 
   for (const tok of tokens) {
-    if (drizzleBreakpoints && isDrizzleBreakpoint(tok)) {
-      if (current.length > 0) statements.push(current);
-      current = [];
-      triggerBodyDepth = 0;
-      caseDepth = 0;
-      continue;
-    }
     if (tok.type === 'line_comment' || tok.type === 'block_comment') continue;
 
-    if (tok.type === 'punct' && tok.text === ';' && triggerBodyDepth === 0) {
-      if (current.length > 0) {
-        statements.push(current);
+    if (isSqlPunctuation(tok, ';')) {
+      const triggerEnd = isSqlPunctuation(current.at(-2), ';') && unquotedKeyword(current.at(-1)) === 'END';
+      if (!isCreateTriggerHeader(current) || triggerEnd) {
+        if (current.length > 0) statements.push(current);
         current = [];
-        caseDepth = 0;
-      }
-      continue;
-    }
-
-    const kw = unquotedKeyword(tok);
-    if (triggerBodyDepth === 0) {
-      if (kw === 'BEGIN' && isCreateTriggerHeader(current)) {
-        triggerBodyDepth = 1;
-        caseDepth = 0;
-      }
-    } else if (kw === 'CASE') {
-      caseDepth += 1;
-    } else if (kw === 'END') {
-      if (caseDepth > 0) {
-        caseDepth -= 1;
-      } else {
-        triggerBodyDepth -= 1;
+        continue;
       }
     }
 
@@ -345,9 +320,8 @@ export function findCompanionBasenameViolations(sqlTags, scriptFiles) {
 export function findPersistentUdfViolations(migrationFiles) {
   const violations = [];
   for (const { file, kind, text } of migrationFiles) {
-    const isCompanion = kind === 'ts';
-    const sqlSources = isCompanion ? getCompanionSql(file, text) : [text];
-    for (const stmtTokens of sqlSources.flatMap((sql) => splitSqlStatements(tokenizeSql(sql), !isCompanion))) {
+    const sqlSources = kind === 'ts' ? getCompanionSql(file, text) : [text];
+    for (const stmtTokens of sqlSources.flatMap((sql) => splitSqlStatements(tokenizeSql(sql)))) {
       if (!isPersistentDdlStatement(stmtTokens)) continue;
       for (let i = 0; i < stmtTokens.length - 1; i += 1) {
         const tok = stmtTokens[i];

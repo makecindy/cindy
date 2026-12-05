@@ -165,6 +165,7 @@ test('hasSqlComment handles quotes, comments with apostrophes, and Drizzle state
   assert.equal(hasSqlComment(`SELECT "col--name" FROM b;`), false);
   assert.equal(hasSqlComment(`-- don't allow\nSELECT 1;`), true);
   assert.equal(hasSqlComment('SELECT 1;--> statement-breakpoint\r\nSELECT 2;'), false);
+  assert.equal(hasSqlComment('SELECT 1;--> statement-breakpoint\rSELECT 2;'), true);
   assert.equal(hasSqlComment('SELECT 1; --> statement-breakpoint'), false);
   assert.equal(hasSqlComment('SELECT 1;--> statement-breakpoint extra text'), true);
   assert.equal(hasSqlComment(`/* block */ SELECT 1;`), true);
@@ -177,7 +178,7 @@ test('persistent UDF validation shares SQL rules across files and companion data
   END;`;
   const violations = findPersistentUdfViolations([
     { file: '0172_placeholder.sql', text: 'SELECT 1;' },
-    { file: '0173_split.sql', text: 'SELECT 1\n--> statement-breakpoint\nCREATE VIEW v AS SELECT cjk_seg(content) FROM messages;' },
+    { file: '0173_split.sql', text: 'SELECT 1;--> statement-breakpoint\nCREATE VIEW v AS SELECT cjk_seg(content) FROM messages;' },
     {
       file: 'scripts/0172_placeholder.ts',
       kind: 'ts',
@@ -198,6 +199,26 @@ test('persistent UDF validation shares SQL rules across files and companion data
     ['drizzle/scripts/0172_placeholder.ts', 'cjk_seg'],
     ['drizzle/scripts/0172_placeholder.ts', 'cindy_compact_tool_result'],
   ]);
+});
+
+test('SQL file and companion statement boundaries preserve the whole trigger but not the following backfill', () => {
+  const firstSteps = `CREATE TRIGGER t AFTER INSERT ON messages
+    --> statement-breakpoint
+    BEGIN
+      INSERT INTO fts VALUES (CASE WHEN new.id > 0 THEN new.end ELSE 'END;' END);--> statement-breakpoint
+      INSERT INTO fts VALUES (new.end);
+      --> statement-breakpoint`;
+  const closing = `END;--> statement-breakpoint
+    UPDATE messages SET content = cjk_seg(content);`;
+  for (const kind of ['sql', 'ts']) {
+    const file = kind === 'sql' ? '0174_trigger.sql' : 'scripts/0174_trigger.ts';
+    for (const inside of ['', 'INSERT INTO fts VALUES (cindy_compact_tool_result(new.content));']) {
+      const sql = [firstSteps, inside, closing].join('\n');
+      const text = kind === 'sql' ? sql : 'db.exec(' + JSON.stringify(sql) + ');';
+      const violations = findPersistentUdfViolations([{ file, kind, text }]);
+      assert.deepEqual(violations.map(({ udf }) => udf), inside ? ['cindy_compact_tool_result'] : [], kind);
+    }
+  }
 });
 
 test('findNewMigrationCommentViolations blocks comments in unfrozen migrations and allows frozen history, statement-breakpoint, and regexes', () => {
