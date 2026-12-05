@@ -59,7 +59,7 @@ vi.mock('@/hooks/useClaudeSubscriptionUsage', () => ({ useClaudeSubscriptionUsag
 vi.mock('@/hooks/useXaiSubscriptionUsage', () => ({ useXaiSubscriptionUsage: reads.xai }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, args?: { percent?: number }) =>
+    t: (key: string, args?: { percent?: number; time?: string }) =>
       ({
         'todaySpend.unit.day': '天',
         'todaySpend.unit.hour': '小时',
@@ -67,6 +67,7 @@ vi.mock('react-i18next', () => ({
         'todaySpend.unit.second': '秒',
         'quotaCard.resetPending': reads.pendingLabel,
         'quotaCard.remainingPercent': `剩余 ${args?.percent}%`,
+        'providerAccountUsage.stepFunPlan.expiresIn': `${args?.time}后到期`,
       })[key] ?? key,
   }),
 }));
@@ -159,13 +160,16 @@ describe('model source second line', () => {
     try {
       const view = render(
         <ModelSourceUsageProvider providers={[glm]} scope={local}>
-          {details(glm.id, 'glm-5')}
+          <ModelSourceDetails providerId={glm.id} label="Pi model" modelId="glm-5" agent="pi" />
+          <ModelSourceDetails providerId={glm.id} label="Codex model" modelId="glm-5" agent="codex" />
         </ModelSourceUsageProvider>,
       );
       await act(async () => {});
       expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent)).toEqual(['codex', 'pi']);
-      expect(view.container.textContent).toContain('PRO');
-      expect(view.container.textContent).toContain('75%');
+      const [pi, codex] = view.container.querySelectorAll('[data-model-source-details]');
+      expect(pi.textContent).toContain('PRO');
+      expect(pi.textContent).toContain('75%');
+      expect(codex.textContent).toBe('Codex model');
     } finally {
       cleanup();
       vi.unstubAllGlobals();
@@ -216,7 +220,7 @@ describe('model source second line', () => {
     }
   });
 
-  it('renders Step Plan remaining quota when the local account snapshot arrives', async () => {
+  it('labels Step Plan allowance expiry without a reset and hides the expired quota', async () => {
     const stepPlan: ProviderView = {
       ...provider('stepfun-plan'), auth: { method: 'apiKey' }, agents: ['pi'],
       routing: { pi: { upstream: 'https://api.stepfun.com/step_plan', authStrategy: 'api-key-header' } },
@@ -241,8 +245,10 @@ describe('model source second line', () => {
       await act(async () => {});
       expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
       expect(view.container.textContent).toContain('61%');
+      expect(view.container.textContent).toContain('2秒后到期');
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(view.container.textContent).not.toContain('61%');
+      expect(view.container.textContent).not.toContain('后到期');
     } finally {
       cleanup();
       vi.unstubAllGlobals();

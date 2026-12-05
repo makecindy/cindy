@@ -17,7 +17,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
 import { useModelPickerAccount, type ModelPickerAccountInfo } from './ModelPickerAccount';
-import type { ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { providerUsageReaderSource, providerWeeklyQuotaSource } from '../../../shared/providerQuotaSource';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
@@ -239,6 +239,7 @@ export interface ProviderUsageSnapshots {
   mimoTokenPlan?: MimoTokenPlanUsageSnapshot | null;
   bailianPersonal?: BailianPersonalUsageSnapshot | null;
   zhipuCodingPlan?: ZhipuCodingPlanQuotaSnapshot | null;
+  zhipuQuotaAgent?: AgentKind;
   codex: CodexQuotaView | null;
   claude: ClaudeSubscriptionUsageSnapshot | null;
   xai: XaiSubscriptionUsageSnapshot | null;
@@ -296,7 +297,8 @@ export function useProviderUsageSnapshots(
         const request: ProviderAccountUsageRequest = { ...input, agent };
         const result = await window.electronAPI.maker.fetchProviderAccountUsage(request);
         if (result.status === 'unsupported' || (result.status === 'unavailable' && result.error === 'no-credentials')) continue;
-        return result;
+        // Every request above is pinned to a single runtime, even if the bridge omits the agent.
+        return result.status === 'ready' ? { ...result, agent: result.agent ?? agent } : result;
       }
       return { status: 'unavailable', error: 'no-credentials' };
     };
@@ -344,6 +346,7 @@ export function useProviderUsageSnapshots(
       && accountUsage.result.snapshot.kind === 'bailian-personal-quota' ? accountUsage.result.snapshot : null,
     zhipuCodingPlan: source === 'zhipu-coding-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'zhipu-coding-plan-quota' ? accountUsage.result.snapshot : null,
+    zhipuQuotaAgent: source === 'zhipu-coding-plan' && accountUsage.result?.status === 'ready' ? accountUsage.result.agent : undefined,
     opencodeGo: source === 'opencode-go' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'opencode-go-quota' ? accountUsage.result.snapshot : null,
     codex,

@@ -25,6 +25,7 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import { isUnknownRunNowOutcome } from '../lib/runNowOutcome';
 import type { Schedule, ScheduleAgentKind, ScheduleRun, SchedulerDeferredSchedule } from '@cindy/maker-scheduler';
 import { usePluginEngineIdentity } from '@/hooks/usePluginEngines';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -229,11 +230,17 @@ export function RunHistoryPane({
           await window.electronAPI.maker.schedule.runNow(s.id);
           toast.success(t('scheduler.toast.restarted'));
         } catch (e) {
-          toast.error(
-            t('scheduler.toast.restartFailed', {
-              error: e instanceof Error ? e.message : String(e),
-            }),
-          );
+          // The restart may already be accepted; the run record decides whether
+          // it failed, so a cut-off call is reported as unknown.
+          if (isUnknownRunNowOutcome(e)) {
+            toast.info(t('scheduler.toast.runOutcomeUnknown'));
+          } else {
+            toast.error(
+              t('scheduler.toast.restartFailed', {
+                error: e instanceof Error ? e.message : String(e),
+              }),
+            );
+          }
         }
       });
     },

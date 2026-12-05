@@ -5,7 +5,7 @@ import { opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
-import type { ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
   FIVE_HOUR_WINDOW_MINUTES,
@@ -60,7 +60,7 @@ function SourceUsageProvider({
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, zhipuCodingPlan } = useProviderUsageSnapshots(
+  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, zhipuCodingPlan, zhipuQuotaAgent } = useProviderUsageSnapshots(
     provider,
     scope,
     { web: true },
@@ -68,9 +68,9 @@ function SourceUsageProvider({
   const value = useMemo(() => {
     if (!source) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, zhipuCodingPlan });
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, zhipuCodingPlan, zhipuQuotaAgent });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, zhipuCodingPlan]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, zhipuCodingPlan, zhipuQuotaAgent]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -169,6 +169,7 @@ interface QuotaWindow {
   labelKey?: string;
   usedPercent: number;
   resetsAt?: number | null;
+  expiresAt?: number;
   windowMinutes?: number | null;
 }
 
@@ -199,6 +200,7 @@ function modelSourceQuota(
         labelKey: 'providerAccountUsage.stepFunPlan.allowance',
         usedPercent: window.usedPercent,
         resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
+        ...(window.resetsAt === null ? { expiresAt: window.expiresAt / 1000 } : {}),
       })),
     };
   if (usage.source === 'mimo-token-plan') {
@@ -298,6 +300,7 @@ export function ModelSourceDetails({
   customProviderName,
   accountIdentity,
   modelId,
+  agent,
   className,
 }: {
   providerId: string;
@@ -305,6 +308,7 @@ export function ModelSourceDetails({
   customProviderName?: boolean;
   accountIdentity?: string;
   modelId: string;
+  agent?: AgentKind;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -360,7 +364,12 @@ export function ModelSourceDetails({
         : formatClaudeSubscriptionPlanLabel(account.plan, account.planTier, account.planDisplayName);
     return { percent, title: [name, memberPlan, detail || '—'].filter(Boolean).join(' · ') };
   });
-  const usage = usages.get(providerId);
+  const sourceUsage = usages.get(providerId);
+  // The rail can summarize the connection with one read. A concrete model row
+  // must not display that account's quota when it belongs to a different runtime.
+  const usage = sourceUsage?.source === 'zhipu-coding-plan' && agent && sourceUsage.zhipuQuotaAgent !== agent
+    ? undefined
+    : sourceUsage;
   const quota = modelSourceQuota(usage, modelId, nowMs);
   const { windows } = quota;
   const plan = pickerAccount
@@ -373,7 +382,10 @@ export function ModelSourceDetails({
     .map((window) => {
       const reset = formatCompactTimeUntilReset(window.resetsAt, nowMs, t, window.windowMinutes);
       const label = window.labelKey ? t(window.labelKey) : null;
-      const countdown = reset ?? label;
+      const expiryCountdown = formatCompactTimeUntilReset(window.expiresAt, nowMs, t);
+      const countdown =
+        (expiryCountdown ? t('providerAccountUsage.stepFunPlan.expiresIn', { time: expiryCountdown }) : null) ??
+        reset ?? label;
       const titleLabel = usage?.source === 'zhipu-coding-plan' ? label : null;
       // Do not present the previous period's percentage as a fresh quota.
       const expired =
