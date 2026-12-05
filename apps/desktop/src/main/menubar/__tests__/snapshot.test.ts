@@ -1422,15 +1422,16 @@ describe('buildMenubarView routing tree', () => {
     const partialRouting = routed(partialBlocked, [anthropicRoute]).routing!;
     const partialMerged = partialRouting.nodes['m:auto:anthropic'];
     // While any account is runnable, merged tube stays on cycle capacity (80%) and counts down
-    // to the earliest weekly refill (4d, NOT the child's 2h 5h reset), projecting 90% after 4d.
+    // to the earliest weekly refill (4d, NOT the child's 2h 5h reset); because 4d > 5h, no recovery
+    // waterline is shown so normal distant weekly resets stay clean empty glass.
     expect(partialMerged.cell).toMatchObject({
       value: '80',
       fill: 0.8,
-      cycleFill: 0.9,
       when: '4d',
       whenLevel: 'normal',
       level: 'normal',
     });
+    expect(partialMerged.cell.cycleFill).toBeUndefined();
     // Individual 5h-blocked child still displays dual-layer 0% + 0.80 cycleFill with neutral 5h countdown.
     expect(partialRouting.nodes[partialMerged.childIds[0]!].cell).toMatchObject({
       value: '0', fill: 0, cycleFill: 0.8, when: '2h', whenLevel: 'normal',
@@ -1466,8 +1467,8 @@ describe('buildMenubarView routing tree', () => {
     expect(allMerged.cell.unusedAtReset).toBeUndefined();
   });
 
-  it('shows projected recovery level on cycleFill for weekly-exhausted multi-account pools and single accounts', () => {
-    const staggeredWeekly = [
+  it('shows projected recovery level on cycleFill for weekly resets within 5 hours and omits it beyond 5 hours', () => {
+    const distantWeekly = [
       pooled('anthropic', 'anthropic', 100, {
         family: 'claude', brand: 'Claude', plan: 'Max 20×',
         windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080 }],
@@ -1477,21 +1478,42 @@ describe('buildMenubarView routing tree', () => {
         windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + 1 * DAY, windowMinutes: 10_080 }],
       }),
     ];
-    const routing = routed(staggeredWeekly, [anthropicRoute]).routing!;
-    // In 1d, Max 5× (20% share) refills -> pool recovers from 0% to 20%.
-    expect(routing.nodes['m:auto:anthropic'].cell).toMatchObject({
+    const distantRouting = routed(distantWeekly, [anthropicRoute]).routing!;
+    expect(distantRouting.nodes['m:auto:anthropic'].cell).toMatchObject({
       value: '0',
       fill: 0,
-      cycleFill: 0.2,
       when: '1d',
       whenLevel: 'normal',
     });
-    // Single weekly-exhausted child recovers to 100% at its own weekly reset.
-    expect(routing.nodes[routing.nodes['m:auto:anthropic'].childIds[0]!].cell).toMatchObject({
+    expect(distantRouting.nodes['m:auto:anthropic'].cell.cycleFill).toBeUndefined();
+    expect(distantRouting.nodes[distantRouting.nodes['m:auto:anthropic'].childIds[0]!].cell.cycleFill).toBeUndefined();
+
+    const imminentWeekly = [
+      pooled('anthropic', 'anthropic', 100, {
+        family: 'claude', brand: 'Claude', plan: 'Max 20×',
+        windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080 }],
+      }),
+      pooled('anthropic:account:sub2', 'anthropic', 100, {
+        family: 'claude', brand: 'Claude', plan: 'Max 5×',
+        windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + 3 * HOUR, windowMinutes: 10_080 }],
+      }),
+    ];
+    const imminentRouting = routed(imminentWeekly, [anthropicRoute]).routing!;
+    // Within 5h (3h): Max 5× (20% share) refills -> pool previews recovery from 0% to 20%.
+    expect(imminentRouting.nodes['m:auto:anthropic'].cell).toMatchObject({
+      value: '0',
+      fill: 0,
+      cycleFill: 0.2,
+      when: '3h',
+      whenLevel: 'normal',
+    });
+    // Single imminent weekly-exhausted child previews recovery to 100%, while 5d sibling stays clean.
+    expect(imminentRouting.nodes[imminentRouting.nodes['m:auto:anthropic'].childIds[1]!].cell).toMatchObject({
       value: '0',
       fill: 0,
       cycleFill: 1,
-      when: '5d',
+      when: '3h',
     });
+    expect(imminentRouting.nodes[imminentRouting.nodes['m:auto:anthropic'].childIds[0]!].cell.cycleFill).toBeUndefined();
   });
 });

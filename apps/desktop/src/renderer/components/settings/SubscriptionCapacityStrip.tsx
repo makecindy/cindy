@@ -12,6 +12,7 @@ import {
 } from '@cindy/maker-shared/subscription-capacity';
 import {
   computeWeightedQuotaPool,
+  isImminentRecoveryWindow,
   projectPoolPercentAt,
   type WeightedQuotaPoolResult,
 } from '@cindy/maker-shared/quota-pool-math';
@@ -240,7 +241,9 @@ export function PoolQuotaSummaryBanner({
     || (pool.recovery.cadence.staggeredWavesPerCycle >= 2 && pool.recovery.cadence.averageWaveIntervalMs !== null)
     || (pool.recovery.cadence.shortIntervalMinutes !== null && pool.recovery.cadence.shortTypicalTokens !== null);
   const nextWaveTarget =
-    !hasLockedCycle && pool.recovery.nextWave
+    !hasLockedCycle
+    && pool.recovery.nextWave
+    && isImminentRecoveryWindow(pool.recovery.nextWave.atMs, nowMs)
       ? projectPoolPercentAt(pool, pool.recovery.nextWave.atMs, nowMs)
       : null;
   const barRecoveryTarget = hasLockedCycle

@@ -40,6 +40,7 @@ import {
 } from '@cindy/maker-shared/subscription-capacity';
 import {
   computeWeightedQuotaPool,
+  isImminentRecoveryWindow,
   QUOTA_RECOVERY_CLUSTER_MS,
   summarizePoolExpiring,
   type QuotaPoolMemberInput,
@@ -1381,8 +1382,15 @@ class Builder {
       && cycleLimit.window.resetsAtMs !== null && cycleLimit.window.resetsAtMs > this.input.nowMs;
     const resetsAtMs = seenAtMs !== null ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
     let projectedRemaining: number | null = null;
-    if (!reserve && seenAtMs === null && resetsAtMs !== null && resetsAtMs > this.input.nowMs) {
-      if (limit !== cycleLimit) {
+    const isShortThrottled = limit !== cycleLimit;
+    if (
+      !reserve
+      && seenAtMs === null
+      && resetsAtMs !== null
+      && resetsAtMs > this.input.nowMs
+      && (isShortThrottled || isImminentRecoveryWindow(resetsAtMs, this.input.nowMs))
+    ) {
+      if (isShortThrottled) {
         const cycleAlsoResets =
           cycleLimit.window.resetsAtMs !== null
           && cycleLimit.window.resetsAtMs > this.input.nowMs

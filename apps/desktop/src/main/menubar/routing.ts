@@ -19,6 +19,7 @@ import { averageRemainingPercent, earliestExpiringPerAccount } from '@cindy/make
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import {
   computeWeightedQuotaPool,
+  isImminentRecoveryWindow,
   projectPoolPercentAt,
   summarizePoolExpiring,
   type QuotaPoolMemberInput,
@@ -473,8 +474,10 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
           ? host.shortDuration(nextResetAtMs - host.nowMs)
           : countText;
     const resetsAtMs = showUnlockWhen ? nextUnlockAtMs : (showExpiringOnCell ? earliestExpiringAtMs : nextResetAtMs);
+    const showRecoveryPreview =
+      shortThrottled || isImminentRecoveryWindow(resetsAtMs, host.nowMs);
     const projectedAtT =
-      value !== null && pool && resetsAtMs !== null && resetsAtMs > host.nowMs
+      value !== null && pool && resetsAtMs !== null && resetsAtMs > host.nowMs && showRecoveryPreview
         ? projectPoolPercentAt(pool, resetsAtMs, host.nowMs)
         : null;
     const cycleFill =

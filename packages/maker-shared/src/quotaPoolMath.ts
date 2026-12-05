@@ -47,8 +47,15 @@ const SHORT_WINDOW_MAX_MINUTES = 6 * 60;
 const WEEK_MINUTES = 10_080;
 /** Events within 30 minutes are merged into one user-facing recovery wave. */
 export const QUOTA_RECOVERY_CLUSTER_MS = 30 * MINUTE_MS;
+/** Only show the tube/bar recovery waterline when the next recovery arrives within 5 hours (owner decision 2026-12-05). */
+export const QUOTA_RECOVERY_PREVIEW_WINDOW_MS = 5 * 60 * MINUTE_MS;
 /** Staggered cycle resets more than 6 hours apart count as distinct cadence waves. */
 export const QUOTA_CADENCE_STAGGER_GAP_MS = 6 * 60 * MINUTE_MS;
+
+/** Whether an upcoming reset/recovery timestamp falls within the 5-hour visual preview horizon. */
+export function isImminentRecoveryWindow(atMs: number | null | undefined, nowMs: number): boolean {
+  return typeof atMs === 'number' && Number.isFinite(atMs) && atMs > nowMs && atMs - nowMs <= QUOTA_RECOVERY_PREVIEW_WINDOW_MS;
+}
 
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const clampPercent = (value: number): number => Math.max(0, Math.min(100, value));
