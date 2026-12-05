@@ -16578,7 +16578,7 @@
       "steerAllHint": "把其他任務發來的排隊訊息一起插到目前這一輪，不打斷正在執行的工作",
       "steerAllIncluded": "會插到這一輪（{{count}}）",
       "steerAllExcluded": "繼續排隊（{{count}}）",
-      "steerAllOtherSources": "本人發送或來自其他來源的訊息（{{count}}）",
+      "steerAllOtherSources": "本人傳送或來自其他來源的訊息（{{count}}）",
       "steerAllConfirm": "插話 {{count}} 則",
       "steerAllResult": "已插話 {{steered}} 則，剩下 {{remaining}} 則繼續排隊",
       "steerAllError": "插話失敗",
