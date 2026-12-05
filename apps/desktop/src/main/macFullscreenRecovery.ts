@@ -201,6 +201,41 @@ export function fitBoundsInsideWorkArea(
  * transition animation and strictly ignores simpleFullScreen, hidden/minimized
  * windows, and mid-transition windows to avoid false positives.
  */
+interface SharedEmitter<E extends string> {
+  on(event: E, listener: () => void): unknown;
+  removeListener(event: E, listener: () => void): unknown;
+}
+// App-wide emitters (screen, powerMonitor, app) get one listener per event,
+// shared by every window. One listener per window would grow with open windows
+// and trip Node's MaxListenersExceededWarning (11 'unlock-screen' listeners).
+const sharedListeners = new WeakMap<
+  object,
+  Map<string, { dispatch: () => void; listeners: Set<() => void> }>
+>();
+function subscribeShared<E extends string>(
+  emitter: SharedEmitter<E>,
+  event: E,
+  listener: () => void,
+): () => void {
+  let events = sharedListeners.get(emitter);
+  if (!events) sharedListeners.set(emitter, (events = new Map()));
+  let entry = events.get(event);
+  if (!entry) {
+    const listeners = new Set<() => void>();
+    entry = { listeners, dispatch: () => [...listeners].forEach((notify) => notify()) };
+    events.set(event, entry);
+    emitter.on(event, entry.dispatch);
+  }
+  const current = entry;
+  current.listeners.add(listener);
+  return () => {
+    if (!current.listeners.delete(listener) || current.listeners.size) return;
+    events.delete(event);
+    if (typeof emitter.removeListener === 'function')
+      emitter.removeListener(event, current.dispatch);
+  };
+}
+
 function readOptionalElectronExport<T>(reader: () => T | undefined): T | null {
   try {
     return reader() ?? null;
@@ -518,17 +553,22 @@ export function installMacFullscreenDesyncRecovery(
   win.on('move', onMove);
   win.on('resize', onResize);
 
+  const unsubscribe: Array<() => void> = [];
   if (screenApi && typeof screenApi.on === 'function') {
-    screenApi.on('display-added', onDisplayChanged);
-    screenApi.on('display-removed', onDisplayChanged);
-    screenApi.on('display-metrics-changed', onDisplayChanged);
+    unsubscribe.push(
+      subscribeShared(screenApi, 'display-added', onDisplayChanged),
+      subscribeShared(screenApi, 'display-removed', onDisplayChanged),
+      subscribeShared(screenApi, 'display-metrics-changed', onDisplayChanged),
+    );
   }
   if (powerMonitorApi && typeof powerMonitorApi.on === 'function') {
-    powerMonitorApi.on('resume', onResume);
-    powerMonitorApi.on('unlock-screen', onUnlockScreen);
+    unsubscribe.push(
+      subscribeShared(powerMonitorApi, 'resume', onResume),
+      subscribeShared(powerMonitorApi, 'unlock-screen', onUnlockScreen),
+    );
   }
   if (appApi && typeof appApi.on === 'function') {
-    appApi.on('activate', onAppActivate);
+    unsubscribe.push(subscribeShared(appApi, 'activate', onAppActivate));
   }
 
   if (
@@ -550,18 +590,7 @@ export function installMacFullscreenDesyncRecovery(
     recoveryTimer = clearHandle(recoveryTimer, clearTimer);
     stopPolling();
 
-    if (screenApi && typeof screenApi.removeListener === 'function') {
-      screenApi.removeListener('display-added', onDisplayChanged);
-      screenApi.removeListener('display-removed', onDisplayChanged);
-      screenApi.removeListener('display-metrics-changed', onDisplayChanged);
-    }
-    if (powerMonitorApi && typeof powerMonitorApi.removeListener === 'function') {
-      powerMonitorApi.removeListener('resume', onResume);
-      powerMonitorApi.removeListener('unlock-screen', onUnlockScreen);
-    }
-    if (appApi && typeof appApi.removeListener === 'function') {
-      appApi.removeListener('activate', onAppActivate);
-    }
+    unsubscribe.splice(0).forEach((stop) => stop());
 
     if (!win.isDestroyed()) {
       win.removeListener('enter-full-screen', onEnterFullScreen);

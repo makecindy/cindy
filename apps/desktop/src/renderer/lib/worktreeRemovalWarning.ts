@@ -11,23 +11,59 @@
  * 的 worktree(main 侧只会 auto-stash 兜底,用户拿不到告警和取消机会)。
  * 所以免确认的判据必须是「确认干净」,而不是「不是脏的」。
  */
+import type { WorktreeRemovalPreview } from '../../shared/worktreeRecycle';
+
 export type WorktreeRemovalPreflight =
   | 'clean'
   | 'dirty'
   | 'dirty-discardable'
+  | 'git-operation'
+  | 'git-operation-discardable'
   | 'unmerged'
   | 'unmerged-discardable'
+  | 'timed-out'
   | 'unknown';
 
 export function isDirtyWorktree(preflight: WorktreeRemovalPreflight): boolean {
   return preflight === 'dirty'
     || preflight === 'dirty-discardable'
+    || preflight === 'git-operation'
+    || preflight === 'git-operation-discardable'
     || preflight === 'unmerged'
     || preflight === 'unmerged-discardable';
 }
 
+export function isGitOperationWorktree(preflight: WorktreeRemovalPreflight): boolean {
+  return preflight === 'git-operation' || preflight === 'git-operation-discardable';
+}
+
 export function isUnmergedWorktree(preflight: WorktreeRemovalPreflight): boolean {
   return preflight === 'unmerged' || preflight === 'unmerged-discardable';
+}
+
+export function isUnverifiedWorktree(preflight: WorktreeRemovalPreflight): boolean {
+  return preflight === 'timed-out' || preflight === 'unknown';
+}
+
+export type DeleteWorktreeWarningKey =
+  | 'ccAgent.sidebar.confirmDelete.dirtyWorktreeWarning'
+  | 'ccAgent.sidebar.confirmDelete.gitOperationWorktreeWarning'
+  | 'ccAgent.sidebar.confirmDelete.unknownWorktreeWarning';
+
+/** Map delete preflight to an honest warning i18n key (never labels unknown as uncommitted code). */
+export function deleteWorktreeWarningKey(
+  preflight: WorktreeRemovalPreflight,
+): DeleteWorktreeWarningKey | null {
+  if (isGitOperationWorktree(preflight) || isUnmergedWorktree(preflight)) {
+    return 'ccAgent.sidebar.confirmDelete.gitOperationWorktreeWarning';
+  }
+  if (isDirtyWorktree(preflight)) {
+    return 'ccAgent.sidebar.confirmDelete.dirtyWorktreeWarning';
+  }
+  if (isUnverifiedWorktree(preflight)) {
+    return 'ccAgent.sidebar.confirmDelete.unknownWorktreeWarning';
+  }
+  return null;
 }
 
 async function queryWorktreeRemovalPreflight(
@@ -40,9 +76,23 @@ async function queryWorktreeRemovalPreflight(
           deviceLinkDeviceId,
           'worktree:removal-preview',
           [sessionId],
-        ) as { hasWorktree: boolean; dirty: boolean; unmerged?: true; canDiscardChanges?: true }
+        ) as WorktreeRemovalPreview
       : await window.electronAPI.worktreeRemovalPreview(sessionId);
-    if (!preview.hasWorktree || !preview.dirty) return 'clean';
+    if (!preview || typeof preview !== 'object') return 'unknown';
+    if (preview.hasWorktree === false) return 'clean';
+    if (preview.hasWorktree !== true || typeof preview.dirty !== 'boolean') return 'unknown';
+    if (preview.state === 'clean') return preview.dirty === false ? 'clean' : 'unknown';
+    if (preview.state === 'timed-out') return 'timed-out';
+    if (preview.state === 'check-failed') return 'unknown';
+    if (preview.state === 'git-operation') {
+      return preview.canDiscardChanges === true ? 'git-operation-discardable' : 'git-operation';
+    }
+    if (preview.state === 'dirty') {
+      return preview.canDiscardChanges === true ? 'dirty-discardable' : 'dirty';
+    }
+    if (preview.state !== undefined) return 'unknown';
+    // Legacy peer fallback (no `state` field): honor `{ dirty, unmerged, canDiscardChanges }`.
+    if (preview.dirty === false) return 'clean';
     if (preview.unmerged === true) {
       return preview.canDiscardChanges === true ? 'unmerged-discardable' : 'unmerged';
     }
@@ -148,14 +198,40 @@ export interface WorktreeRemovalTarget {
   deviceLinkDeviceId?: string | null;
 }
 
+export interface WorktreeRemovalSummary {
+  dirtyCount: number;
+  gitOperationCount: number;
+  unverifiedCount: number;
+}
+
+/** 批量删除/归档确认共用的 worktree 状态汇总，区分未提交改动、进行中 Git 操作与未确认状态。 */
+export async function summarizeWorktreesForRemoval(
+  targets: readonly WorktreeRemovalTarget[],
+): Promise<WorktreeRemovalSummary> {
+  const results = await Promise.all(
+    targets.map((target) =>
+      queryWorktreeRemovalPreflight(target.id, target.deviceLinkDeviceId),
+    ),
+  );
+  let dirtyCount = 0;
+  let gitOperationCount = 0;
+  let unverifiedCount = 0;
+  for (const preflight of results) {
+    if (isGitOperationWorktree(preflight) || isUnmergedWorktree(preflight)) {
+      gitOperationCount += 1;
+    } else if (isDirtyWorktree(preflight)) {
+      dirtyCount += 1;
+    } else if (isUnverifiedWorktree(preflight)) {
+      unverifiedCount += 1;
+    }
+  }
+  return { dirtyCount, gitOperationCount, unverifiedCount };
+}
+
 /** 批量删除/归档确认共用的 dirty worktree 计数，保持本机与远程路由口径一致。 */
 export async function countDirtyWorktreesForRemoval(
   targets: readonly WorktreeRemovalTarget[],
 ): Promise<number> {
-  const flags = await Promise.all(
-    targets.map((target) =>
-      fetchDirtyWorktreeForRemoval(target.id, target.deviceLinkDeviceId),
-    ),
-  );
-  return flags.filter(Boolean).length;
+  const { dirtyCount, gitOperationCount } = await summarizeWorktreesForRemoval(targets);
+  return dirtyCount + gitOperationCount;
 }

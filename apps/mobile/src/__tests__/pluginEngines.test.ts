@@ -18,7 +18,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { sharedTaskHostPeer } from '@cindy/device-link';
-import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
+import { ANTIGRAVITY_MARK_DATA_URL, GOOGLE_GEMINI_MARK_DATA_URL, pluginEngineHarnessIconDataUrl, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
@@ -73,11 +73,16 @@ const desktopView = {
 };
 
 // Unit / #12735: old desktops can send generic engine IDs and stale artwork
-// to the model picker and task metadata. The exact engine name identifies the mark.
-it('projects the legacy Antigravity engine mark and preserves other artwork', () => {
+// to the model picker and task metadata. The exact engine name normalizes the
+// provider identity to Google Gemini without changing the task-row harness.
+it('projects the legacy Antigravity engine as Google Gemini and preserves other artwork', () => {
   const legacy = { ...desktopView, providerId: 'acp-plugin:legacy:cli', ghostId: 'legacy', name: 'Antigravity' };
   const [antigravity, other] = normalizePluginEngines([legacy, desktopView]);
-  expect(antigravity?.iconDataUrl).toBe(ANTIGRAVITY_MARK_DATA_URL);
+  expect(antigravity?.name).toBe('Google Gemini');
+  expect(antigravity?.iconDataUrl).toBe(GOOGLE_GEMINI_MARK_DATA_URL);
+  const [roundTripped] = normalizePluginEngines([antigravity]);
+  expect(pluginEngineHarnessName(roundTripped!)).toBe('Antigravity');
+  expect(pluginEngineHarnessIconDataUrl(roundTripped!)).toBe(ANTIGRAVITY_MARK_DATA_URL);
   expect(other?.iconDataUrl).toBe(desktopView.iconDataUrl);
 });
 
@@ -340,6 +345,12 @@ describe('a task running on a plugin engine', () => {
       permissionModes: [{ id: 'default', displayName: 'Default' }, { id: 'bypassPermissions', displayName: 'Allow all' }],
     }]) as [MobilePluginEngine];
     expect(pluginEngineSessionCapabilities(host, withoutPlan, labels).planModeSupported).toBe(false);
+
+    const [fallbackOnly] = normalizePluginEngines([{
+      ...desktopView,
+      permissionModes: [],
+    }]) as [MobilePluginEngine];
+    expect(fallbackOnly.permissionModes.map((m) => m.id)).toEqual(['ask', 'auto', 'bypassPermissions']);
   });
 
   // 2026-11-20 用户反馈：只安装了插件但尚未登录/不可用(unavailable)的引擎不在模型选择器里占位；仅当前已选该引擎时保留提示。
@@ -365,7 +376,7 @@ describe('a task running on a plugin engine', () => {
       '',
       { ...labels, unavailable: (name, hint) => `${name} unavailable: ${hint}` },
     );
-    expect(activeUnavailable[0]?.rows[0]).toMatchObject({ disabled: true, notice: 'Antigravity unavailable: Install agy', selected: true });
+    expect(activeUnavailable[0]?.rows[0]).toMatchObject({ disabled: true, notice: 'Google Gemini unavailable: Install agy', selected: true });
     expect(buildPluginEngineGroups({ engines: [engine], active: null }, 'nothing matches', {
       ...labels, unavailable: () => '',
     })).toEqual([]);
@@ -385,8 +396,8 @@ describe('a task running on a plugin engine', () => {
     const picker = (active: { providerId: string; modelId: string } | null) =>
       buildPluginEngineGroups({ engines: [hidden!, notHidden!], active }, '', { ...labels, unavailable: () => '' })
         .map((group) => group.title);
-    expect(picker(null)).toEqual(['Antigravity']);
-    expect(picker({ providerId: DSH, modelId: 'deepseek-v4' })).toEqual(['DeepSeek Harness', 'Antigravity']);
+    expect(picker(null)).toEqual(['Google Gemini']);
+    expect(picker({ providerId: DSH, modelId: 'deepseek-v4' })).toEqual(['DeepSeek Harness', 'Google Gemini']);
   });
 
   // Unit: Mobile model picker plugin engine group header + Sources quota formatting aligned
@@ -458,11 +469,128 @@ describe('a task running on a plugin engine', () => {
         },
       ],
     });
-    // Model rows follow their own pool (weekly-first on Mobile) and never borrow the other pool.
+    // Focused narrowing for model picker headers: viewing Gemini models surfaces only Gemini,
+    // and an exhausted 5h pool surfaces calm neutral status text instead of hiding behind 50% or red.
+    const partialExhaustedUsage = {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 19, resetsAt: now + 4 * 24 * 3_600_000 },
+        { label: 'Gemini Models · 5h', remainingPercent: 97, resetsAt: now + 3 * 3_600_000 },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 50, resetsAt: now + 6 * 24 * 3_600_000 },
+        { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 92 * 60_000 },
+      ],
+    };
+    expect(formatPluginEnginePickerQuota(
+      partialExhaustedUsage,
+      now,
+      'en-US',
+      countdown,
+      undefined,
+      {
+        models: [
+          { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+          { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' },
+        ],
+        activeModelId: 'gemini-4-neon',
+      },
+    )).toMatchObject({
+      summary: 'Gemini 19%',
+      remaining: 19,
+      level: 'warn',
+      groups: [{ id: 'label:gemini models', label: 'Gemini', remaining: 19 }],
+    });
+    expect(formatPluginEnginePickerQuota(
+      partialExhaustedUsage,
+      now,
+      'en-US',
+      countdown,
+      {
+        formatResetIn: (duration) => `Resets in ${duration}`,
+        exhaustedLabel: 'Quota exhausted',
+        fallbackWindowLabel: (minutes, raw) => (minutes === 300 ? '5 hours' : raw),
+      },
+      {
+        models: [{ id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' }],
+        activeModelId: 'claude-opus-4-6',
+      },
+    )).toMatchObject({
+      summary: 'Claude & GPT · 5 hours · Quota exhausted · Resets in 2h',
+      level: 'normal',
+      groups: [{
+        id: 'label:claude and gpt models',
+        label: 'Claude & GPT',
+        remaining: 50,
+        level: 'normal',
+        statusText: '5 hours · Quota exhausted · Resets in 2h',
+      }],
+    });
+    // Sources page (unfocused) prioritizes still-available pools for bar remaining (Gemini 50%, not exhausted Claude 10%).
+    expect(formatPluginEnginePickerQuota(
+      {
+        updatedAt: now,
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: 50, resetsAt: now + 4 * 24 * 3_600_000 },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 10, resetsAt: now + 6 * 24 * 3_600_000 },
+          { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 92 * 60_000 },
+        ],
+      },
+      now,
+      'en-US',
+      countdown,
+    )).toMatchObject({
+      remaining: 50,
+      level: 'normal',
+    });
+    // When the focused pool has expired while another pool stays live, return undefined instead of leaking the other pool.
+    expect(formatPluginEnginePickerQuota(
+      {
+        updatedAt: now,
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: 19, resetsAt: now - 60_000 },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 50, resetsAt: now + 6 * 24 * 3_600_000 },
+        ],
+      },
+      now,
+      'en-US',
+      countdown,
+      undefined,
+      {
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+        activeModelId: 'gemini-4-neon',
+      },
+    )).toBeUndefined();
+    // Single-pool exhausted window stays calm neutral ('normal'), exposes statusText, and omits reset-soon reminders.
+    expect(formatPluginEnginePickerQuota(
+      {
+        updatedAt: now,
+        windows: [
+          { label: 'Weekly', remainingPercent: 80, resetsAt: now + 24 * 3_600_000 },
+          { label: '5h', remainingPercent: 0, resetsAt: now + 2 * 3_600_000 },
+        ],
+      },
+      now,
+      'en-US',
+      countdown,
+      {
+        formatResetIn: (duration) => `Resets in ${duration}`,
+        exhaustedLabel: 'Quota exhausted',
+        fallbackWindowLabel: (minutes, raw) => (minutes === 300 ? '5 hours' : raw),
+      },
+    )).toEqual({
+      summary: '5 hours · Quota exhausted · Resets in 2h',
+      statusText: '5 hours · Quota exhausted · Resets in 2h',
+      sourceLabel: '5 hours · Quota exhausted · Resets in 2h',
+      remaining: 80,
+      level: 'normal',
+      accessibilityLabel: '5 hours · Quota exhausted · Resets in 2h',
+    });
+
+    // Model rows follow their own pool (weekly-first on Mobile) and surface exhausted 5h windows instead of healthy weekly %.
     expect(formatPluginEngineModelQuota(agyUsage, 'gemini-4-neon', now, countdown, 'Gemini 4 Neon')).toBe('144h · 89%');
     expect(formatPluginEngineModelQuota(agyUsage, 'gemini-pro-orchestrator-neon', now, countdown, 'Orchestrator (Neon)')).toBe('144h · 89%');
     expect(formatPluginEngineModelQuota(agyUsage, 'claude-sonnet-5-5', now, countdown, 'Claude Sonnet 5.5')).toBe('144h · 84%');
     expect(formatPluginEngineModelQuota(agyUsage, 'gpt-oss-120b-medium', now, countdown, 'GPT-OSS 120B (Medium)')).toBe('144h · 84%');
+    expect(formatPluginEngineModelQuota(partialExhaustedUsage, 'claude-opus-4-6', now, countdown, 'Claude Opus 4.6', 'Quota exhausted')).toBe('2h · Quota exhausted');
 
     expect(formatPluginEnginePickerQuota({
       updatedAt: now,
@@ -478,7 +606,7 @@ describe('a task running on a plugin engine', () => {
       updatedAt: now,
       balances: [{ currency: 'CNY', amount: '0' }],
     }, now, 'zh-CN', countdown)).toMatchObject({
-      level: 'crit',
+      level: 'normal',
     });
 
     expect(formatPluginEnginePickerQuota(null, now, 'en-US', countdown)).toBeUndefined();

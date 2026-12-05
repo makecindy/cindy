@@ -1,3 +1,4 @@
+import { validateFeishuCardFrame } from './feishuCards';
 /**
  * slack-hook-protocol/parse.ts
  * ---------------------------------------------------------------------------
@@ -300,6 +301,12 @@ function validateSource(v: unknown): string | null {
           (entry.authorId !== undefined && !isNonEmptyString(entry.authorId)) ||
           (entry.replyToMessageId !== undefined && !isNullableNonEmptyString(entry.replyToMessageId))) {
         return `task.dispatch.source.threadContext[${i}] has invalid message identity`;
+      }
+      if (entry.ownerPrincipalId !== undefined && (!isNonEmptyString(entry.ownerPrincipalId) || entry.ownerPrincipalId.length > 128)) {
+        return `task.dispatch.source.threadContext[${i}].ownerPrincipalId must be a non-empty string of at most 128 chars`;
+      }
+      if (entry.ownerName !== undefined && (!isNonEmptyString(entry.ownerName) || entry.ownerName.length > 128)) {
+        return `task.dispatch.source.threadContext[${i}].ownerName must be a non-empty string of at most 128 chars`;
       }
     }
   }
@@ -1721,6 +1728,18 @@ function validateGroupMessage(p: Record<string, unknown>): string | null {
   if (p.author.username !== undefined && !isGroupMessageAuthorUsername(p.author.username)) {
     return 'group.message.author.username must match [A-Za-z0-9_]{1,32}';
   }
+  if (
+    p.author.ownerPrincipalId !== undefined &&
+    (!isNonEmptyString(p.author.ownerPrincipalId) || p.author.ownerPrincipalId.length > 128)
+  ) {
+    return 'group.message.author.ownerPrincipalId must be a non-empty string of at most 128 chars';
+  }
+  if (
+    p.author.ownerName !== undefined &&
+    (!isNonEmptyString(p.author.ownerName) || p.author.ownerName.length > 128)
+  ) {
+    return 'group.message.author.ownerName must be a non-empty string of at most 128 chars';
+  }
   if (typeof p.text !== 'string' || p.text.length > GROUP_MESSAGE_TEXT_MAX) {
     return `group.message.text must be a string of at most ${GROUP_MESSAGE_TEXT_MAX} chars`;
   }
@@ -1798,6 +1817,10 @@ const PAYLOAD_VALIDATORS: Record<HookMessageType, (p: Record<string, unknown>) =
   'query.response': validateQueryResponse,
   'task.cancel': validateTaskCancel,
   'session.archive': validateSessionArchive,
+  'feishu.card.request': (p) => validateFeishuCardFrame('feishu.card.request', p),
+  'feishu.card.result': (p) => validateFeishuCardFrame('feishu.card.result', p),
+  'feishu.card.submit': (p) => validateFeishuCardFrame('feishu.card.submit', p),
+  'feishu.card.receipt': (p) => validateFeishuCardFrame('feishu.card.receipt', p),
   'interaction.request': validateInteractionRequest,
   'interaction.decision': validateInteractionDecision,
   'interaction.cancel': validateInteractionCancel,

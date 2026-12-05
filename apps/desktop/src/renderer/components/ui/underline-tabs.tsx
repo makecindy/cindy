@@ -109,7 +109,7 @@ export function UnderlineTabs<T extends string>({
             onClick={() => onValueChange(item.value)}
             onKeyDown={(event) => onKeyDown(event, item.value)}
             className={cn(
-              '-mb-px inline-flex min-w-0 select-none items-baseline border-b-2 px-0.5 pb-2.5 pt-1 text-13 font-medium transition-colors',
+              '-mb-px inline-flex min-w-0 select-none items-baseline whitespace-nowrap border-b-2 px-0.5 pb-2.5 pt-1 text-13 font-medium transition-colors',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
               'disabled:cursor-not-allowed disabled:opacity-50',
               selected

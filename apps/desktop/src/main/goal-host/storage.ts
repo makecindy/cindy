@@ -37,6 +37,8 @@ function rowToState(row: GoalRow): GoalState {
     tokensUsed: row.tokensUsed,
     noProgressStreak: row.noProgressStreak,
     usageResetAt: row.usageResetAt,
+    networkFirstFailedAt: row.networkFirstFailedAt,
+    networkOnlineAttempts: row.networkOnlineAttempts,
     lastReason: row.lastReason,
     agentKind: row.agentKind,
     startedAt: row.startedAt,
@@ -56,6 +58,8 @@ function stateToInsert(state: GoalState): GoalInsert {
     tokensUsed: state.tokensUsed,
     noProgressStreak: state.noProgressStreak,
     usageResetAt: state.usageResetAt,
+    networkFirstFailedAt: state.networkFirstFailedAt,
+    networkOnlineAttempts: state.networkOnlineAttempts,
     lastReason: state.lastReason,
     agentKind: state.agentKind,
     startedAt: state.startedAt,
@@ -107,6 +111,8 @@ export class GoalStorage implements GoalStorageLike {
     if (patch.tokensUsed !== undefined) set.tokensUsed = patch.tokensUsed;
     if (patch.noProgressStreak !== undefined) set.noProgressStreak = patch.noProgressStreak;
     if (patch.usageResetAt !== undefined) set.usageResetAt = patch.usageResetAt;
+    if (patch.networkFirstFailedAt !== undefined) set.networkFirstFailedAt = patch.networkFirstFailedAt;
+    if (patch.networkOnlineAttempts !== undefined) set.networkOnlineAttempts = patch.networkOnlineAttempts;
     if (patch.lastReason !== undefined) set.lastReason = patch.lastReason;
     if (patch.updatedAt !== undefined) set.updatedAt = patch.updatedAt;
     if (Object.keys(set).length === 0) return this.get(sessionId);

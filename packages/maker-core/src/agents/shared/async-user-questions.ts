@@ -21,6 +21,7 @@ interface PendingQuestion {
     submissionKey: string;
     text: string;
     displayText: string;
+    autoReviewText: string;
     attachments?: AskUserQuestionImageAttachment[];
   };
 }
@@ -58,6 +59,7 @@ export class AsyncUserQuestions {
       requestId: string,
       displayText: string,
       origin: SendOrigin | null,
+      autoReviewText: string,
       attachments?: AskUserQuestionImageAttachment[],
     ): Promise<void>;
     dismiss(requestId: string, reason: string, withdrawalReason?: string): void;
@@ -99,19 +101,24 @@ export class AsyncUserQuestions {
       entry.submission = this.sendTail.then(async () => {
         if (entry.abort.signal.aborted) throw new Error('Question was dismissed');
         // Retry identity must survive a turn ending after an uncertain receipt.
-        if (entry.deliveryMessage?.submissionKey !== submissionKey) entry.deliveryMessage = {
-          submissionKey,
-          text: formatAsyncQuestionSupplement([entry.question], answers,
-            { late: this.deps.isLateAnswer(entry.generation), hasAttachments }),
-          displayText: formatAsyncQuestionReplyDisplay([entry.question], answers, { hasAttachments }),
-          ...(attachments ? { attachments } : {}),
-        };
+        if (entry.deliveryMessage?.submissionKey !== submissionKey) {
+          const autoReviewText = formatAsyncQuestionReplyDisplay([entry.question], answers);
+          entry.deliveryMessage = {
+            submissionKey,
+            text: formatAsyncQuestionSupplement([entry.question], answers,
+              { late: this.deps.isLateAnswer(entry.generation), hasAttachments }),
+            displayText: autoReviewText || formatAsyncQuestionReplyDisplay([entry.question], answers, { hasAttachments }),
+            autoReviewText,
+            ...(attachments ? { attachments } : {}),
+          };
+        }
         await this.deps.deliver(
           entry.deliveryMessage.text,
           entry.abort.signal,
           requestId,
           entry.deliveryMessage.displayText,
           entry.origin,
+          entry.deliveryMessage.autoReviewText,
           entry.deliveryMessage.attachments,
         );
         entry.delivered = true;

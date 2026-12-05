@@ -168,6 +168,13 @@ interface AgentIslandSessionState {
    * (see setAgentIslandSessionBackgroundWork), not from a turn.
    */
   backgroundWork?: boolean;
+  /**
+   * The background-work signal is on. It is sent only when it changes, and a turn or an
+   * interaction may still hold the session at that moment (a deferred completion, for
+   * example). Kept until the signal goes off so the work takes over once the session is
+   * released (resumeAgentIslandBackgroundWork).
+   */
+  backgroundWorkSignal?: boolean;
   completedUntil: number | null;
   errorUntil: number | null;
   /** Whether this terminal error belongs to a flow that deliberately emits a paired done. */
@@ -280,6 +287,7 @@ export interface AgentIslandState {
    * (进程重启后靠 localDb 兜底补发收尾包)。
    */
   remoteUnreadTerminals: Map<string, AgentIslandRemoteUnreadTerminal>;
+  turnInboxPolicies: Map<string, { policy: 'silent' | 'notify'; at: number }>;
   /**
    * 「消息免打扰」任务：只从**展示面**（岛面 / 菜单栏 / 提示音）排除，不删
    * `state.sessions`、也不影响事件摄取 —— 侧栏卡片的逐步活动、等待交互态与远端
@@ -355,6 +363,7 @@ export function createAgentIslandState(): AgentIslandState {
     strings: { ...DEFAULT_AGENT_ISLAND_STRINGS },
     toolWording: DEFAULT_TOOL_ROW_WORDING,
     remoteUnreadTerminals: new Map(),
+    turnInboxPolicies: new Map(),
     displaySuppressedSessionIds: new Set(),
     sidebarHiddenSessionIds: new Set(),
   };
@@ -391,6 +400,7 @@ export function resetAgentIslandState(state: AgentIslandState): void {
   state.compactCurrentUntil = fresh.compactCurrentUntil;
   state.strings = fresh.strings;
   state.remoteUnreadTerminals = fresh.remoteUnreadTerminals;
+  state.turnInboxPolicies = fresh.turnInboxPolicies;
   // 展示面抑制(静音 / 侧栏规则)跟着账号/数据源一起重置:publish() 会重新对齐。
   state.displaySuppressedSessionIds = fresh.displaySuppressedSessionIds;
   state.sidebarHiddenSessionIds = fresh.sidebarHiddenSessionIds;
@@ -741,6 +751,7 @@ export function applyAgentIslandEvent(
       return true;
     }
     if (isRunning === true) {
+      state.turnInboxPolicies.delete(session.sessionId);
       session.backgroundWork = false;
       if (!session.running) { session.workingPhase = 'thinking'; session.workingTools.clear(); }
       if (isCompactingWorkingStatus(status)) session.workingPhase = 'compacting';
@@ -865,6 +876,13 @@ export function applyAgentIslandEvent(
       suppressAttention: options.suppressCompletionAttention === true,
       preserveAttention: options.preserveCompletionAttention === true,
     });
+    if (session.sourceDeviceId === null && !session.groupChat && session.phase === 'completed') {
+      const policy = event.agentMeta?.turnInboxPolicy;
+      state.turnInboxPolicies.delete(session.sessionId);
+      if (policy === 'silent' || policy === 'notify') {
+        state.turnInboxPolicies.set(session.sessionId, { policy, at: now });
+      }
+    }
     return true;
   }
 
@@ -1049,6 +1067,8 @@ function dismissPendingInteraction(
   // done 会先清死 turn 的 permission，再记 completed。这里若立刻 prune，
   // 后续 complete 只能改到已脱离 state.sessions 的孤儿对象，岛面丢完成态。
   if (options.pruneIfIdle === false) return;
+  // 插件引擎的后台工作信号还开着:留着条目,发布后由 resumeAgentIslandBackgroundWork 接管。
+  if (session.backgroundWorkSignal) return;
   state.sessions.delete(session.sessionId);
 }
 
@@ -1118,7 +1138,7 @@ export function acknowledgeAgentIslandSessionRead(
   if (session.phase === 'error') session.errorUntil = null;
 
   // 其它设备的任务只随同步输入增删;这里删掉的话,下一次同步会把它当作新条目重新挂回未读。
-  if (session.sourceDeviceId === null && !isSessionVisible(session, now)) {
+  if (session.sourceDeviceId === null && canDropIdleSession(session, now)) {
     state.sessions.delete(sessionId);
     return 'cleared';
   }
@@ -1133,6 +1153,11 @@ export function acknowledgeAgentIslandSessionRead(
  * is shown running (sidebar, other devices, phone) with no new reminder; when it ends the
  * session returns to completed silently, keeping whatever unread state the turn's own
  * completion left. A turn starting meanwhile takes the run over through its own status.
+ *
+ * The signal arrives only when it changes. If a turn or an interaction still holds the
+ * session then, the signal is kept and the work takes over once that ends
+ * (resumeAgentIslandBackgroundWork); otherwise a turn end processed later would leave the
+ * session completed for as long as the engine keeps working.
  */
 export function setAgentIslandSessionBackgroundWork(
   state: AgentIslandState,
@@ -1143,19 +1168,18 @@ export function setAgentIslandSessionBackgroundWork(
 ): boolean {
   if (active) {
     const existing = state.sessions.get(meta.sessionId);
-    if (existing?.running || (existing && existing.pendingInteractionIds.size > 0)) return false;
+    if (existing && (existing.running || existing.pendingInteractionIds.size > 0)) {
+      existing.backgroundWorkSignal = true;
+      return false;
+    }
     const session = getOrCreateSession(state, meta, now);
     applyMeta(session, meta);
-    markSessionRunning(state, session, now);
-    session.backgroundWork = true;
-    session.phase = 'running';
-    session.interactionKind = undefined;
-    session.workingPhase = 'processing';
-    session.workingTools.clear();
-    touchSessionActivity(session, now);
+    session.backgroundWorkSignal = true;
+    startSessionBackgroundWork(state, session, now);
     return true;
   }
   const session = state.sessions.get(meta.sessionId);
+  if (session) session.backgroundWorkSignal = false;
   if (!session?.backgroundWork) return false;
   session.backgroundWork = false;
   if (!session.running) return false;
@@ -1171,6 +1195,35 @@ export function setAgentIslandSessionBackgroundWork(
   return completeAgentIslandSessionWithoutAttention(state, meta.sessionId, now, {
     preserveAttention: session.unread,
   });
+}
+
+/**
+ * Background work whose signal is still on takes over sessions that a turn or an
+ * interaction no longer holds. The caller runs this after publishing, so the turn's own
+ * completion and its reminder go out first, the same as when the signal follows the turn end.
+ */
+export function resumeAgentIslandBackgroundWork(state: AgentIslandState, now: number): boolean {
+  let changed = false;
+  for (const session of state.sessions.values()) {
+    if (!session.backgroundWorkSignal || session.running || session.pendingInteractionIds.size > 0) continue;
+    startSessionBackgroundWork(state, session, now);
+    changed = true;
+  }
+  return changed;
+}
+
+function startSessionBackgroundWork(
+  state: AgentIslandState,
+  session: AgentIslandSessionState,
+  now: number,
+): void {
+  markSessionRunning(state, session, now);
+  session.backgroundWork = true;
+  session.phase = 'running';
+  session.interactionKind = undefined;
+  session.workingPhase = 'processing';
+  session.workingTools.clear();
+  touchSessionActivity(session, now);
 }
 
 export function completeAgentIslandSessionWithoutAttention(
@@ -1195,7 +1248,7 @@ export function completeAgentIslandSessionWithoutAttention(
     preserveAttention: options.preserveAttention,
   });
 
-  if (!isSessionVisible(session, now)) {
+  if (canDropIdleSession(session, now)) {
     if (isUnreadTerminalLedger(session)) syncRemoteUnreadTerminal(state, session);
     state.sessions.delete(sessionId);
     removeQueuedTransientReveal(state, sessionId);
@@ -1237,6 +1290,7 @@ function forgetAgentIslandSession(state: AgentIslandState, sessionId: string): v
 }
 
 export function removeAgentIslandSession(state: AgentIslandState, sessionId: string): void {
+  state.turnInboxPolicies.delete(sessionId);
   clearRemoteUnreadTerminal(state, sessionId);
   forgetAgentIslandSession(state, sessionId);
 }
@@ -1522,7 +1576,10 @@ export function closeAgentIslandSessionPreservingUnread(
     return;
   }
   // 进程已经没了,运行态必须落下来,否则 pill 会一直转着 working 动画。
+  // 插件引擎的后台工作也随进程结束,不能在下一帧被 resumeAgentIslandBackgroundWork 点亮回来。
   session.running = false;
+  session.backgroundWork = false;
+  session.backgroundWorkSignal = false;
   session.currentToolUseId = null;
   session.toolDetailUntil = null;
   // pending 交互随进程一起失效(service 侧同时会 deletePermissionRequestsForSession)。
@@ -1656,7 +1713,7 @@ export function pruneAgentIslandSessions(state: AgentIslandState, now: number): 
     // 其它设备的任务不按岛面 TTL 删除:展示面已按 isSessionVisible 隐藏,删掉反而会在
     // 下一次同步时被当作新条目重新出现。
     if (session.sourceDeviceId !== null) continue;
-    if (isSessionVisible(session, now, preserveExpiredTransient)) continue;
+    if (!canDropIdleSession(session, now, preserveExpiredTransient)) continue;
     // 过了岛面 TTL 的未读终态先写入独立账本,再删岛 state。远程绿/红点订账本,
     // 不再跟完整 AgentIslandSessionState(含活动文本)绑在一起。
     if (isUnreadTerminalLedger(session)) syncRemoteUnreadTerminal(state, session);
@@ -1888,8 +1945,31 @@ export function buildAllSessionActivitySnapshots(
   for (const unread of state.remoteUnreadTerminals.values()) {
     if (seen.has(unread.sessionId)) continue;
     snapshots.push(toRemoteUnreadSnapshot(unread));
+    seen.add(unread.sessionId);
   }
-  return snapshots;
+  for (const [sessionId, { policy, at }] of state.turnInboxPolicies) {
+    if (seen.has(sessionId)) continue;
+    snapshots.push({ ...toRemoteUnreadSnapshot({ sessionId, phase: 'completed', lastActivityAt: at }), attention: false });
+  }
+  return snapshots.map(snapshot => {
+    const policy = state.turnInboxPolicies.get(snapshot.sessionId)?.policy;
+    return snapshot.phase === 'completed' && policy ? { ...snapshot, turnInboxPolicy: policy } : snapshot;
+  });
+}
+
+/** Same local activity and unread ledger as the sidebar, without projecting chat previews or activity lines. */
+export function readSessionActivityFlags(state: AgentIslandState, ids: Iterable<string>) {
+  const flags = new Map<string, Pick<AgentIslandSessionSnapshot, 'phase' | 'attention'>>();
+  for (const id of ids) {
+    const session = state.sessions.get(id);
+    if (session?.sourceDeviceId === null && !session.groupChat) {
+      flags.set(id, { phase: session.phase, attention: isAttentionSession(session) });
+    } else {
+      const unread = state.remoteUnreadTerminals.get(id);
+      if (unread) flags.set(id, { phase: unread.phase, attention: true });
+    }
+  }
+  return flags;
 }
 
 /**
@@ -3220,6 +3300,19 @@ function toRemoteUnreadSnapshot(unread: AgentIslandRemoteUnreadTerminal): AgentI
 
 function isUnreadTerminalWithinIslandTtl(session: AgentIslandSessionState, now: number): boolean {
   return isUnreadTerminalLedger(session) && now < terminalRetentionAt(session);
+}
+
+/**
+ * 不再展示的条目可以从 state 删掉 —— 除非插件引擎的后台工作信号还开着。信号只在变化时发一次,
+ * 删掉条目就丢了它;留到发布后由 resumeAgentIslandBackgroundWork 接管为运行中。只管删,不管展示:
+ * 静默完成等不可见条目照旧不上岛面。
+ */
+function canDropIdleSession(
+  session: AgentIslandSessionState,
+  now: number,
+  preserveExpiredTransient = false,
+): boolean {
+  return !session.backgroundWorkSignal && !isSessionVisible(session, now, preserveExpiredTransient);
 }
 
 function isSessionVisible(session: AgentIslandSessionState, now: number, preserveExpiredTransient = false): boolean {

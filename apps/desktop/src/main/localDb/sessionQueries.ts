@@ -4,7 +4,11 @@ import { normalizeTaskTags } from '@cindy/maker-shared';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { DbClient } from './client/DbClient';
 import { imBindings, sessions } from './schema';
-import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource';
+import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
+import {
+  SESSION_LIST_IM_CHANNEL_SQL,
+  SESSION_LIST_LAST_USER_TURN_FROM_AUTOMATION_SQL,
+} from './sessionListProjection.sql';
 import { LIST_PREVIEW_EXTRACT_SQL, LATEST_VISIBLE_PREVIEW_FILTER_SQL } from './sessionListProjection';
 import { sessionToCamel, type SessionRowWithCount } from './mapper';
 import { projectSessionContextWindow, type ContextWindowSession } from '../../shared/sessionContextWindow';
@@ -19,8 +23,7 @@ const OUTER_SESSION_CLEARED_AT_SQL = sql`${sql.identifier('sessions')}.${sql.ide
 /** Main task list: exact teammate lanes join ordinary sources; private chat lanes keep their own entry. */
 export function ordinaryTaskListFilter(): SQL | undefined {
   return and(
-    or(inArray(sessions.source, DESKTOP_TASK_LIST_SESSION_SOURCES),
-      and(eq(sessions.source, 'side-chat'), eq(sessions.sideChatPromoted, true)),
+    or(ordinaryTaskSourceFilter(),
       and(eq(sessions.source, 'bot'), sql`EXISTS (
         SELECT 1 FROM bot_session_links task_link
         JOIN bot_profiles task_bot ON task_bot.id = task_link.bot_id
@@ -100,6 +103,8 @@ export interface SessionListRow {
   latestMessageRole: string | null;
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
+  imChannel?: string | null;
+  lastUserTurnFromAutomation?: number | boolean | null;
   tagsJson?: string;
   companionJson?: string | null;
 }
@@ -114,10 +119,23 @@ export const PLUGIN_SESSION_SOURCE_SQL = sql<string | null>`CASE WHEN sessions.s
   FROM plugin_task_requests r WHERE r.id = sessions.id AND r.operation = 'createPage'
 ) END`.as('plugin_session_json');
 
+export const IM_SESSION_CHANNEL_SQL = sql<string | null>`${sql.raw(SESSION_LIST_IM_CHANNEL_SQL)}`.as('resolved_im_channel');
+
+export const LAST_USER_TURN_FROM_AUTOMATION_SQL = sql<number>`${sql.raw(SESSION_LIST_LAST_USER_TURN_FROM_AUTOMATION_SQL)}`.as('last_user_turn_from_automation');
+
+/** The same persisted origin as sessions:list, for a single session push. */
+export async function readLastUserTurnFromAutomation(client: DbClient, sessionId: string): Promise<boolean | undefined> {
+  const [row] = await client.drizzle.select({ lastUserTurnFromAutomation: LAST_USER_TURN_FROM_AUTOMATION_SQL })
+    .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  return row && Boolean(row.lastUserTurnFromAutomation);
+}
+
 function sessionReadSelection(includePluginSession: boolean) {
   return {
     session: sessions,
     ...(includePluginSession ? { pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL } : {}),
+    imChannel: IM_SESSION_CHANNEL_SQL,
+    lastUserTurnFromAutomation: LAST_USER_TURN_FROM_AUTOMATION_SQL,
     companionJson: historyCompanionJson(OUTER_SESSION_ID_SQL).as('companion_json'),
     tagsJson:
       sql<string>`(SELECT coalesce(json_group_array(json_object('id',t.id,'name',t.name,'nameCustomized',json(CASE WHEN t.name_customized THEN 'true' ELSE 'false' END),'color',t.color,'favoriteOrder',t.favorite_order,'sortOrder',t.sort_order,'revision',t.revision)), '[]') FROM task_tags t JOIN session_task_tags st ON st.tag_id=t.id WHERE st.session_id=${OUTER_SESSION_ID_SQL})`.as(
@@ -131,6 +149,10 @@ function sessionReadSelection(includePluginSession: boolean) {
 
 export function flattenSessionReadRow(row: SessionListRow): SessionRowWithCount {
   return { ...row.session, pluginSessionJson: row.pluginSessionJson,
+    ...(row.imChannel ? { imChannel: row.imChannel } : {}),
+    ...(row.lastUserTurnFromAutomation !== undefined && row.lastUserTurnFromAutomation !== null
+      ? { lastUserTurnFromAutomation: Boolean(row.lastUserTurnFromAutomation) }
+      : {}),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     companion: parseHistoryCompanion(row.companionJson),
     tags: normalizeTaskTags(JSON.parse(row.tagsJson ?? '[]')), messageCount: row.messageCount,

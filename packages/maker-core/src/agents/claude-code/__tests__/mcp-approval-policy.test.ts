@@ -209,6 +209,8 @@ async function startSession(
     reviewAutoPermissionAction?: AgentDeps['reviewAutoPermissionAction'];
     resolveClaudeSubagentModelAccess?: AgentDeps['resolveClaudeSubagentModelAccess'];
     resolveVerifiedContextWindow?: AgentDeps['resolveVerifiedContextWindow'];
+    resolveModelContextLimit?: AgentDeps['resolveModelContextLimit'];
+    subagentModel?: string;
     availableModels?: NonNullable<AgentDeps['capabilityAdditions']>['availableModels'];
     model?: string;
   },
@@ -230,6 +232,8 @@ async function startSession(
   deps.reviewAutoPermissionAction = options?.reviewAutoPermissionAction;
   deps.resolveClaudeSubagentModelAccess = options?.resolveClaudeSubagentModelAccess;
   deps.resolveVerifiedContextWindow = options?.resolveVerifiedContextWindow;
+  deps.resolveModelContextLimit = options?.resolveModelContextLimit;
+  if (options?.subagentModel) deps.runtimeConfig.subagentModel = options.subagentModel;
   deps.capabilityAdditions = options?.availableModels
     ? { availableModels: options.availableModels }
     : undefined;
@@ -499,6 +503,37 @@ describe('ClaudeCodeAgent canUseTool honors the host MCP approval policy', () =>
         },
       },
     });
+    await handle.close();
+  });
+
+  it('uses the 1M subagent wire channel with a 400K working budget', async () => {
+    const subagentModel = 'claude-sonnet-4-6';
+    const { handle, hooks, env } = await startSession(undefined, {
+      subagentModel,
+      resolveVerifiedContextWindow: (_providerId, model, budget) => model === subagentModel
+        ? Math.min(budget ?? 400_000, 1_000_000)
+        : null,
+      resolveModelContextLimit: (_providerId, model) => model === subagentModel ? 400_000 : null,
+      availableModels: [{
+        id: subagentModel,
+        displayName: 'Sonnet 4.6',
+        contextWindow: 400_000,
+        efforts: ['high'],
+        defaultEffort: 'high',
+      }],
+    });
+    const wireModel = `${subagentModel}[1m]`;
+    expect(env?.CLAUDE_CODE_SUBAGENT_MODEL).toBe(wireModel);
+    expect(JSON.parse(env?.XDT_MAKER_MODEL_CONTEXT_WINDOWS ?? '{}')[wireModel]).toBe(400_000);
+    for (const tool of ['Agent', 'Task']) {
+      const hook = hooks?.PreToolUse?.find((entry) => entry.matcher === tool)?.hooks[0];
+      if (!hook) throw new Error('expected subagent model access hook');
+      await expect(hook({
+        hook_event_name: 'PreToolUse',
+        tool_name: tool,
+        tool_input: { model: subagentModel },
+      })).resolves.toMatchObject({ hookSpecificOutput: { updatedInput: { model: wireModel } } });
+    }
     await handle.close();
   });
 

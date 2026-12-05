@@ -1,4 +1,11 @@
 {
+  "avatarConnection": {
+    "label": "电脑通连之状",
+    "connecting": "方连",
+    "waiting": "候可用之电脑",
+    "connected": "已连电脑",
+    "offline": "连接已断"
+  },
   "cachedHistory": {
     "title": "电脑未连",
     "hint": "可览已缓存之内容，余者须待电脑上线后加载。"
@@ -95,6 +102,7 @@
     "linkNotOpen": "与远方之机之连接已断，方重连。",
     "accountChanged": "Codex 名籍或工作区已变，请更察限额后再确认。",
     "offerExpired": "Codex 重设凭证已失效，请更察限额后再确认。",
+    "taskBusyArchiveBlocked": "此差事方行或尚有背景之役未毕，请先止之再封存。",
     "preconditionFailed": "操作条件已变，请更察后再确认。",
     "transient": "网络或远方之机暂不可用，可稍后重新同步。",
     "callFailed": "远程调用未毕。请稍后再试。",

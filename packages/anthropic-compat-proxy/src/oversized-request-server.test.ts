@@ -1,9 +1,11 @@
 import { Agent, createServer, request } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { gzipSync } from 'node:zlib';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createAnthropicCompatProxy } from './server.js';
+import { createAnthropicCompatProxy, ReplaySourceStore, withReplaySpoolRoot } from './server.js';
 import type { LocalRequestHandler, ProxyOptions } from './types.js';
 import { controlRequestSize, type InlineImagePreprocessor } from './request-size-control.js';
 import { recoverInlineAttachments as recover, type RecoveredAttachment } from './oversized-attachments.js';
@@ -782,4 +784,169 @@ it('shrinks a 14 MiB rejection with a misleading 100 MB limit and learns the tig
   const before = received.length;
   expect(await send(text, 413)).toBe(error);
   expect(received).toHaveLength(before + 1); // No retry loop when no image can be removed.
+});
+
+// Regression: distinct >8 MiB replaySource must spill to disk instead of pinning
+// RAM while awaiting upstream response, preserve byte-exact 413 retry recovery,
+// and clean up its temp spool immediately once 2xx response headers arrive.
+it('spools oversized replaySource to disk for 413 retry and releases spool on 2xx streaming headers', async () => {
+  const spoolRoot = await mkdtemp(joinPath(tmpdir(), 'cindy-replay-test-'));
+  cleanup.push(() => rm(spoolRoot, { recursive: true, force: true }));
+  const listReplayDirs = async () => (await readdir(spoolRoot)).filter(name => name.startsWith('cindy-replay-'));
+
+  let mode: '413-then-200' | 'stream-200' = '413-then-200';
+  let releaseStream!: () => void;
+  let notifyStreamHeaders!: () => void;
+  const streamHeadersSent = new Promise<void>(resolve => { notifyStreamHeaders = resolve; });
+  const received: Buffer[] = [];
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(chunk);
+    received.push(Buffer.concat(chunks));
+    if (mode === '413-then-200') {
+      if (received.length === 1) {
+        res.statusCode = 413;
+        res.end('Request size is too large');
+      } else {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end('data: ok\n\n');
+      }
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('event: message_start\ndata: {}\n\n');
+    notifyStreamHeaders();
+    await new Promise<void>(resolve => { releaseStream = resolve; });
+    res.end('event: message_stop\ndata: {}\n\n');
+  });
+  const port = await listenOnAvailableLoopbackPort(upstream);
+  cleanup.push(() => new Promise(resolve => upstream.close(() => resolve())));
+
+  const compressedByAttempt: number[] = [];
+  const preprocessor: InlineImagePreprocessor = {
+    async prepare({ bytes }) {
+      // Shrink 3.3 MiB PNG -> 600 KiB WebP on attempt 1 so replaySource (>8 MiB)
+      // differs from outBody and triggers disk spooling before forwarding.
+      return { bytes: bytes.subarray(0, 600 * 1024), mimeType: 'image/webp', width: 10, height: 10, changed: true, cacheKey: `spool-${bytes[0]}` };
+    },
+  };
+  const proxyOpts: ProxyOptions = {
+    upstream: `http://127.0.0.1:${port}`,
+    transformRequest: [],
+    requestSizeController: {
+      format: () => 'responses',
+      route: () => ({ modelId: 'gpt-spool-test' }),
+      control: (body, format, policy) => {
+        compressedByAttempt.push(body.length);
+        return controlRequestSize(body, format, { ...policy, modelFamily: 'gpt', preprocessor }, async () => '/tmp/spooled-retry.png');
+      },
+    },
+  };
+  const proxy = await withReplaySpoolRoot(proxyOpts, spoolRoot, () => createAnthropicCompatProxy(proxyOpts));
+  cleanup.push(() => proxy.dispose());
+
+  // 3 x 2.25 MiB raw -> ~9.0 MiB JSON (> 8 MiB REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES).
+  const raw = Buffer.from(JSON.stringify({
+    model: 'gpt-spool-test',
+    stream: true,
+    input: Array.from({ length: 3 }, (_, index) => ({
+      role: 'user',
+      content: [{ type: 'input_image', image_url: `data:image/png;base64,${Buffer.alloc(2_350_000, index + 1).toString('base64')}` }],
+    })),
+  }));
+  expect(raw.length).toBeGreaterThan(8 * 1024 * 1024);
+
+  // 1) 413 retry must read back the exact original raw body from the replay spool.
+  const retryResp = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
+  expect(retryResp.status).toBe(200);
+  expect(await retryResp.text()).toBe('data: ok\n\n');
+  expect(received).toHaveLength(2);
+  expect(compressedByAttempt).toEqual([raw.length, raw.length]); // Retry replayed full original from disk spool.
+  expect(received[1].length).toBeLessThan(received[0].length);
+
+  // 2) Active 200 SSE stream must release and delete its replay spool before stream ends.
+  mode = 'stream-200';
+  const streamPromise = fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
+  await streamHeadersSent;
+  await vi.waitFor(async () => {
+    expect(await listReplayDirs()).toEqual([]);
+  });
+  releaseStream();
+  const streamResp = await streamPromise;
+  expect(streamResp.status).toBe(200);
+  await streamResp.text();
+});
+
+// Regression: ReplaySourceStore.release() invoked while a replay spool read or
+// directory deletion is in flight must keep the store registered and wait until
+// both the read and rm complete before resolving (prevents dispose() races).
+it('awaits in-flight replay spool reads and directory deletion before ReplaySourceStore.release resolves', async () => {
+  const spoolRoot = await mkdtemp(joinPath(tmpdir(), 'cindy-replay-test-'));
+  cleanup.push(() => rm(spoolRoot, { recursive: true, force: true }));
+  const listReplayDirs = async () => (await readdir(spoolRoot)).filter(name => name.startsWith('cindy-replay-'));
+
+  let readEntered!: () => void;
+  const readStarted = new Promise<void>(resolve => { readEntered = resolve; });
+  let finishRead!: () => void;
+  const allowReadFinish = new Promise<void>(resolve => { finishRead = resolve; });
+  let rmEntered!: () => void;
+  const rmStarted = new Promise<void>(resolve => { rmEntered = resolve; });
+  let finishRm!: () => void;
+  const allowRmFinish = new Promise<void>(resolve => { finishRm = resolve; });
+
+  const registry = new Set<ReplaySourceStore>();
+  const store = new ReplaySourceStore(registry, {
+    spoolRoot,
+    readSpoolFile: async (filePath, options) => {
+      readEntered();
+      await allowReadFinish;
+      return readFile(filePath, options);
+    },
+    removeSpoolDir: async (dir) => {
+      rmEntered();
+      await allowRmFinish;
+      await rm(dir, { recursive: true, force: true });
+    },
+  });
+  cleanup.push(() => { finishRead(); finishRm(); return store.release(); });
+
+  const big = Buffer.alloc(9 * 1024 * 1024, 0x61);
+  const out = Buffer.from('{"ok":true}');
+  store.setMemory(big);
+  await store.spillIfLarge(out);
+
+  const createdDirs = await listReplayDirs();
+  expect(createdDirs).toHaveLength(1);
+  expect(registry.has(store)).toBe(true);
+
+  const readPromise = store.read();
+  await readStarted;
+
+  let releaseSettled = false;
+  const releasePromise = store.release().then(() => { releaseSettled = true; });
+  // Flush microtasks — release() must remain pending until the active read finishes.
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(releaseSettled).toBe(false);
+  expect(await listReplayDirs()).toEqual(createdDirs);
+
+  // Once the read finishes, rm starts; store must stay in registry until rm completes
+  // so a concurrent dispose() calling release() also awaits the in-flight deletion.
+  finishRead();
+  const readBytes = await readPromise;
+  expect(readBytes?.length).toBe(big.length);
+  await rmStarted;
+  expect(registry.has(store)).toBe(true);
+  let disposeReleaseSettled = false;
+  const disposeReleasePromise = store.release().then(() => { disposeReleaseSettled = true; });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(releaseSettled).toBe(false);
+  expect(disposeReleaseSettled).toBe(false);
+
+  finishRm();
+  await Promise.all([releasePromise, disposeReleasePromise]);
+  expect(releaseSettled).toBe(true);
+  expect(disposeReleaseSettled).toBe(true);
+  expect(registry.has(store)).toBe(false);
+  expect(await listReplayDirs()).toEqual([]);
 });

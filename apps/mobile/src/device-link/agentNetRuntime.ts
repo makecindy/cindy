@@ -11,6 +11,7 @@ import { getOfficialAgentNetApiBaseUrl, getOfficialDeviceLinkApiBaseUrl } from '
 import { apiFetchRaw } from '@/api/client';
 import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration, isAgentNetOnlyRoute, subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
 import { MobileAgentNetEngine } from './agentNetNative';
+import type { createMobileAgentNetWebRtc } from './agentNetWebRtc';
 import { ensureMobileAgentNetIdentity, clearMobileAgentNetIdentity, currentMobileAgentNetIdentity, type MobileAgentNetEnrollmentOptions } from './agentNetIdentity';
 import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption, setMobileAgentNetPreferences, subscribeMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from './agentNetPreferences';
 import { clearMobileAgentNetNotifications, clearMobileAgentNetNotificationDelivery, refreshMobileAgentNetNotificationPreferences,
@@ -29,6 +30,7 @@ import { DeviceLinkRegistrationRemovedError, isScopedPeer } from '@cindy/device-
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 let current: { socket: AgentNetSocket; guard(): void } | null = null;
+let mobileWebRtc: ReturnType<typeof createMobileAgentNetWebRtc>;
 let openAttempt = 0;
 const pendingMediaDirectory = new Set<Promise<unknown>>();
 const mediaWaiters = new Set<() => void>();
@@ -142,9 +144,14 @@ export function mobileAgentNetPeerState(peer: string): 'online' | 'offline' | nu
   if (!socket || !isMobileAgentNetActive() || !socket.knowsPeer(peer)) return null;
   return socket.canConnectSession(peer) ? 'online' : 'offline';
 }
-export function mobileAgentNetPeerRoute(peer: string): { path: 'direct' | 'relay' | null; rttMs: number | null } {
-  const socket = live();
-  return { path: socket?.pathTo(peer) ?? null, rttMs: socket?.peerSnapshot(peer)?.rttMs ?? null };
+export function mobileAgentNetPeerRoute(peer: string, mode?: 'passive') {
+  const snapshot = live()?.peerSnapshot(peer, mode);
+  return {
+    path: snapshot?.path ?? null,
+    rttMs: snapshot?.rttMs ?? null,
+    directTransport: snapshot?.directTransport,
+    peerRelayVia: snapshot?.peerRelayVia,
+  };
 }
 export function mobileAgentNetRelayStalled(peer: string): void {
   if (!isScopedPeer(peer)) live()?.relayStalled();
@@ -156,6 +163,7 @@ export function mobileAgentNetPeerConnectedAt(peer: string): number | null { ret
  */
 export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: boolean }): void {
   if (options?.routeChanged) {
+    mobileWebRtc?.suspend();
     rememberedDirect.clear();
     lastKnownLocalIp = null;
   }
@@ -196,10 +204,10 @@ export function noteMobileAgentNetDeviceList(deviceIds: readonly string[], start
 // A foreground reconnect can reuse both an in-flight lookup and its result.
 const RELAY_INFO_TTL_MS = 10 * 60_000;
 const RELAY_INFO_RETRY_MS = 60_000;
-interface RelayInfo { server: string | null; privateSharing: boolean; }
+interface RelayInfo { server: string | null; privateSharing: boolean; selfHosted: boolean; }
 const relayInfo = new Map<string, RelayInfo & { nextReadAt: number; pending?: Promise<RelayInfo> }>();
 function readRelayInfo(base: string): Promise<RelayInfo> {
-  const entry = relayInfo.get(base) ?? { server: null, privateSharing: false, nextReadAt: 0 };
+  const entry = relayInfo.get(base) ?? { server: null, privateSharing: false, selfHosted: false, nextReadAt: 0 };
   if (entry.pending) return entry.pending;
   if (Date.now() < entry.nextReadAt) return Promise.resolve(entry);
   const abort = new AbortController(), timer = setTimeout(() => abort.abort(), 5_000);
@@ -209,6 +217,7 @@ function readRelayInfo(base: string): Promise<RelayInfo> {
       const response = await fetch(base + '/api/agent-net/info', { signal: abort.signal });
       if (response.ok) {
         const info = await response.json();
+        entry.selfHosted = info?.mode === 'self-hosted';
         entry.server = agentNetStunServer(base, info);
         entry.privateSharing = Array.isArray(info?.features) && info.features.includes('private-sharing-v1');
         interval = RELAY_INFO_TTL_MS;
@@ -321,6 +330,8 @@ export function verifyMobileAgentNetTransportProof(peer: string, requestId: stri
 }
 export function stopMobileAgentNetRuntime(): void {
   openAttempt++;
+  mobileWebRtc?.dispose();
+  mobileWebRtc = undefined;
   pendingMediaDirectory.clear();
   clearMobileAgentNetRefusal();
   const previous = current; current = null;
@@ -344,6 +355,10 @@ installMobileAgentNetPush({ selected: isMobileAgentNetActive, clear: clearMobile
 export function openMobileAgentNetSocket(options: MobileAgentNetEnrollmentOptions): Promise<AgentNetSocket | null> {
   if (!isMobileAgentNetActive()) return Promise.resolve(null);
   const attempt = ++openAttempt;
+  // The old socket is no longer live, even if opening its replacement stalls.
+  peerConnectedAt.clear();
+  mobileWebRtc?.dispose();
+  mobileWebRtc = undefined;
   pendingMediaDirectory.clear();
   const work = openSocket(options, attempt);
   trackMediaDirectory(work);
@@ -488,6 +503,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
   };
   const connectedDuringOpen = new Map<string, number>();
   let openingDirectory = cachedDirectory.map(view => ({ deviceId: view.certificate.deviceId, online: false }));
+  let rtc: ReturnType<typeof createMobileAgentNetWebRtc>;
   try {
     const socket = await AgentNetSocket.openWithBindings({
       client: identity.api, assertCurrent: guard, userId: owner.accountId,
@@ -522,8 +538,16 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
         verifyDelegation: verifyMobileAgentNetDelegation,
         notify: (recipient, payload, signal) => sendMobileAgentNetNotification(identity, recipient, payload, signal, guard),
         createTransport: async transportOptions => {
+          guard();
           const base = identity.api.base;
           const cachedRelay = base && preferences.enabled ? relayInfo.get(base) : undefined;
+          const privateNetwork = preferences.enabled && identity.api.certificate.networkId.startsWith('private:');
+          if (!rtc && official && base && !privateNetwork && !cachedRelay?.selfHosted) {
+            const { createMobileAgentNetWebRtc } = await import('./agentNetWebRtc');
+            guard();
+            rtc ??= createMobileAgentNetWebRtc(options.getAccessToken, guard, async () => !(await readRelayInfo(base)).selfHosted);
+            mobileWebRtc = rtc;
+          }
           const knownServer = cachedRelay && Date.now() < cachedRelay.nextReadAt && cachedRelay.server ? cachedRelay.server : undefined;
           const peerOfficialBase = official && base && preferences.enabled ? getOfficialAgentNetPeerBase(base) : null;
           const cachedPeer = peerOfficialBase ? relayInfo.get(peerOfficialBase) : undefined;
@@ -541,6 +565,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
             engine,
             {
               ...transportOptions,
+              ...(rtc ? { webrtcRuntime: rtc, webrtcRole: 'initiator' } : {}),
               onLog,
               ...(resolveUdpServer ? { resolveUdpServer } : {}),
               ...(knownServer ? { relayUdpServer: knownServer } : {}),
@@ -550,13 +575,13 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
             preferences.enabled,
           );
           const udp = preferences.enabled && (transport.supports('stun') || transport.supports('relay-udp-v2'));
-          const privateNetwork = preferences.enabled && identity.api.certificate.networkId.startsWith('private:');
           let latestPrimary: string | undefined = knownServer;
           let latestPeer: string | undefined = knownPeerServer;
           if (base && (udp || privateNetwork)) {
             // The existing WebSocket/direct connection can start while the optional lookup runs.
             void readRelayInfo(base).then(info => {
               guard();
+              if (info.selfHosted) rtc?.dispose();
               if (privateNetwork) setMobileAgentNetPrivateSharingSupport(base, identity.api.rootPublicKey, info.privateSharing);
               if (udp && info.server && info.server !== latestPrimary) {
                 latestPrimary = info.server;
@@ -585,7 +610,6 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     try { guard(); } catch (error) { socket.close(); throw error; }
     const previous = current; current = { socket, guard };
     previous?.socket.close();
-    peerConnectedAt.clear();
     for (const [id, at] of connectedDuringOpen) peerConnectedAt.set(id, at);
     if (official) {
       socket.restrictPeers(membership.rule());
@@ -618,6 +642,8 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     } });
     schedule();
     socket.once('close', () => {
+      rtc?.dispose();
+      if (mobileWebRtc === rtc) mobileWebRtc = undefined;
       if (renewal) clearTimeout(renewal); foreground.remove();
       if (current?.socket === socket) {
         current = null; peerConnectedAt.clear();
@@ -642,6 +668,8 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     }
     return socket;
   } catch (error) {
+    rtc?.dispose();
+    if (mobileWebRtc === rtc) mobileWebRtc = undefined;
     await engine.destroy();
     if (scopeCurrent() && isMobileIdentityRefusal(error)) noteMobileIdentityRefused(refusalReason(error));
     throw error;

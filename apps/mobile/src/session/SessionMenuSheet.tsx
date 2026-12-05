@@ -1,5 +1,6 @@
 import { useRemoteProjectAliases } from './remoteProjectAliases';
 import { ProjectSettingsSheet } from "./ProjectSettingsSheet";
+import { resolveProjectNotificationsMuted } from "@cindy/maker-shared/project-alias-sync";
 import { sessionProjectDirectory } from "@cindy/maker-shared/worktree-paths";
 import {
   sessionAllowsProjectMove,
@@ -32,6 +33,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   Archive,
   ArchiveRestore,
+  CirclePause,
   Copy,
   Folder,
   Link2,
@@ -44,6 +46,7 @@ import {
   MessageSquarePlus,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react-native';
 import {
   ActivityIndicator,
@@ -86,6 +89,7 @@ import {
 } from '@/session/useSessionMenuUsage';
 import { useSessionMenuContextUsage } from '@/session/useSessionMenuContextUsage';
 import { SessionUsageSummary } from '@/session/SessionUsageSummary';
+import { useSessionMixedBalance } from '@/session/useSessionMixedBalance';
 import {
   addSessionExtraDir,
   aiRenameFailureText,
@@ -121,6 +125,8 @@ export interface SessionExtraDirBrowserState {
 }
 
 export interface SessionMenuWorkerActions {
+  /** 非空闲 Worker 可置为空闲(停止当前轮次或清除完成/出错态，保留对话记录)。 */
+  onIdle?: (onConfirmed: () => void) => void;
   /**
    * 查不到自身记录时为 undefined。确认弹窗在详情面板仍展开时弹出(iOS 原生 sheet 正在收起时
    * 弹 Alert 会丢),确认后由 onConfirmed 收起面板。
@@ -147,6 +153,9 @@ export interface SessionMenuSheetProps {
   messageOnly?: boolean;
   onOpenSearch?: () => void;
   onOpenSideChats?: () => void;
+  /** 关闭当前未提升的侧边追问（含本地未落库草稿）；确认弹窗在面板仍展开时弹出，确认后由 onConfirmed 收起面板。 */
+  onCloseSideChat?: (onConfirmed: () => void) => void;
+  sideChatClosing?: boolean;
   accountProvider?: OpenAiAccountProvider;
   usageReader: SessionMenuUsageReader & Pick<MobileMakerTransport, 'getContextUsage'>;
   /**
@@ -209,6 +218,8 @@ export function SessionMenuSheet({
   messageOnly = false,
   onOpenSearch,
   onOpenSideChats,
+  onCloseSideChat,
+  sideChatClosing = false,
   usageReader,
   accountUsageReader = usageReader,
   accountProvider,
@@ -277,6 +288,11 @@ export function SessionMenuSheet({
     accountUsageReader,
     effectiveModelLabel,
   );
+  // 任务选的是路由或有几个账号的供应商时，用量写它一共剩多少(与模型选择器同一份算法)。
+  const mixedBalance = useSessionMixedBalance(session, visible && !messageOnly, {
+    remoteProvider: (provider) => t('models.unified.remoteProvider', { provider, device: t('models.modelGroups.anotherDevice') }),
+    account: (index) => t('models.unified.accountFallback', { index }),
+  });
   const { height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
 
@@ -634,6 +650,15 @@ export function SessionMenuSheet({
       ? sessionProjectDirectory(session)
       : null;
   const projectInfo = useRemoteProjectAliases().get(tagDeviceId ?? "");
+  const projectHostKeyForMute = projectDirectory
+    ? session.remoteHostId
+      ? `remote:${encodeURIComponent(session.remoteHostId)}:${projectDirectory}`
+      : `local:${projectDirectory}`
+    : null;
+  const projectNotificationsMuted = resolveProjectNotificationsMuted(
+    projectInfo,
+    projectHostKeyForMute,
+  );
   const projectSettingsAvailable =
     (projectInfo?.settingsVersion ?? 0) >= 6 &&
     !!projectDirectory &&
@@ -647,9 +672,16 @@ export function SessionMenuSheet({
   // 协同 Worker 的生命周期只能经所属 Lead 的协同面板(归档 Worker / 结束协同)走 Orca 服务;
   // 通用归档 / 删除会绕过团队状态与焦点收尾。桌面同样不给 Worker 这两个入口。
   const lifecycleHidden = sharedGuest || session.orcaRole === 'worker';
+  // 未提升的侧边追问提供专门的「关闭侧边追问」入口（与桌面关闭标签同协议）；
+  // 通用「归档」不会将其从主任务追问列表移除，仅对历史已归档追问保留「取消归档」。
+  const sideChatCloseMode = !messageOnly
+    && !lifecycleHidden
+    && session.source === 'side-chat'
+    && !session.sideChatPromoted
+    && !!onCloseSideChat;
   const mainActions = messageOnly ? [] : actions.filter((action) => sharedGuest ? action.id === 'copyLink' : action.id !== 'delete' && action.id !== 'archive');
   const listedActions = workerMode ? [] : mainActions;
-  const deleteAction = messageOnly ? undefined : lifecycleHidden ? undefined : actions.find((action) => action.id === 'delete');
+  const deleteAction = messageOnly ? undefined : lifecycleHidden || sideChatCloseMode ? undefined : actions.find((action) => action.id === 'delete');
 
   const confirmCodexReset = useCallback(() => {
     if (!resetSummary?.canReset || codexResetBusy) return;
@@ -754,7 +786,7 @@ export function SessionMenuSheet({
             />
           ) : null}
 
-          {!messageOnly ? <SessionUsageSummary modelLabel={effectiveModelLabel} providerName={effectiveProviderName} session={session} usage={menuUsage} contextUsage={contextUsage} onPress={openInfo} translucent={Platform.OS === 'ios'} /> : null}
+          {!messageOnly ? <SessionUsageSummary modelLabel={effectiveModelLabel} providerName={effectiveProviderName} session={session} usage={menuUsage} mixed={mixedBalance} contextUsage={contextUsage} onPress={openInfo} translucent={Platform.OS === 'ios'} /> : null}
 
           {openEntries?.length && !workerMode ? (
             <View testID="session.openSection">
@@ -868,6 +900,7 @@ export function SessionMenuSheet({
             />
           )}
           {!messageOnly && session.orcaRole !== 'worker' &&
+            !(sideChatCloseMode && session.status !== 'archived') &&
             actions
               .filter((action) => action.id === 'archive')
               .map((action) =>
@@ -895,7 +928,28 @@ export function SessionMenuSheet({
                   </View>
                 ),
               )}
-          {deleteAction ? Platform.OS === 'ios' ? (
+          {sideChatCloseMode && onCloseSideChat ? Platform.OS === 'ios' ? (
+            <SessionDetailsNativeActions
+              actions={[{
+                label: t('session.sideChat.close'),
+                testID: 'session.sideChat.close',
+                disabled: busy || sideChatClosing,
+                danger: true,
+                onPress: () => onCloseSideChat(onClose),
+              }]}
+            />
+          ) : (
+            <View style={styles.actionGroup}>
+              <MenuActionRow
+                danger
+                disabled={busy || sideChatClosing}
+                icon={X}
+                label={t('session.sideChat.close')}
+                onPress={() => onCloseSideChat(onClose)}
+                testID="session.sideChat.close"
+              />
+            </View>
+          ) : deleteAction ? Platform.OS === 'ios' ? (
               <SessionDetailsNativeActions
                 actions={[{ label: deleteAction.label, testID: deleteAction.testID, disabled: deleteAction.disabled, danger: true, onPress: () => handleAction(deleteAction) }]} />
           ) : (
@@ -918,7 +972,7 @@ export function SessionMenuSheet({
   const infoContent = (
     <View style={styles.infoBody} testID="session.infoSheetBody">
       {!sharedGuest && (tagDeviceId ?? session.deviceLinkDeviceId) && <SessionPrLinks key={`${session.id}:${tagDeviceId ?? session.deviceLinkDeviceId}`} sessionId={session.id} deviceId={(tagDeviceId ?? session.deviceLinkDeviceId)!} readOnly={session.source === 'review'} />}
-      <SessionUsageSummary modelLabel={effectiveModelLabel} providerName={effectiveProviderName} session={session} usage={menuUsage} contextUsage={contextUsage} detail translucent={Platform.OS === 'ios'} />
+      <SessionUsageSummary modelLabel={effectiveModelLabel} providerName={effectiveProviderName} session={session} usage={menuUsage} mixed={mixedBalance} contextUsage={contextUsage} detail translucent={Platform.OS === 'ios'} />
       <View style={styles.infoSection}>
         <View style={styles.infoSectionHeader}>
           <Text style={styles.infoSectionTitle}>{t('session.menu.usageSection')}</Text>
@@ -1005,7 +1059,11 @@ export function SessionMenuSheet({
       {projectSettingsAvailable && (
         <View style={styles.infoSection}>
           <MenuPillButton
-            label={t("settings.projectInfo.title")}
+            label={
+              projectNotificationsMuted
+                ? `${t("settings.projectInfo.title")} · ${t("settings.projectInfo.mutedBadge")}`
+                : t("settings.projectInfo.title")
+            }
             onPress={() => {
               pendingProjectSettings.current = true;
               onClose();
@@ -1267,7 +1325,7 @@ function menuActionIcon(action: SessionMenuAction, session: Pick<RemoteSession, 
 }
 
 /**
- * 协同 Worker 任务的详情操作:只有归档 Worker。返回 Lead 走左上角返回与输入框上方的协同条;
+ * 协同 Worker 任务的详情操作:置为空闲(非空闲时)与归档 Worker。返回 Lead 走左上角返回与输入框上方的协同条;
  * 「焦点」只影响电脑端协同面板展开哪个 Worker,手机上不提供。
  */
 function WorkerMenuActions({
@@ -1279,31 +1337,57 @@ function WorkerMenuActions({
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  const onIdle = worker?.onIdle;
   const onArchive = worker?.onArchive;
-  if (!onArchive) return null;
+  if (!onIdle && !onArchive) return null;
+  const idle = onIdle ? () => onIdle(onClose) : undefined;
   // 确认弹窗在面板仍展开时弹出,确认后由 onClose 收起(见 SessionMenuWorkerActions.onArchive)。
-  const archive = () => onArchive(onClose);
+  const archive = onArchive ? () => onArchive(onClose) : undefined;
   if (Platform.OS === 'ios') {
+    // 遵循 ios-native-design.md §4：危险操作（归档 Worker）独立成组，与常规操作（置为空闲）分离。
     return (
-      <SessionDetailsNativeActions
-        actions={[{
-          label: t('session.collab.archiveConfirm'),
-          danger: true,
-          onPress: archive,
-          testID: 'session.workerArchive',
-        }]}
-      />
+      <>
+        {idle ? (
+          <SessionDetailsNativeActions
+            actions={[{
+              label: t('session.collab.idleAction'),
+              onPress: idle,
+              testID: 'session.workerIdle',
+            }]}
+          />
+        ) : null}
+        {archive ? (
+          <SessionDetailsNativeActions
+            actions={[{
+              label: t('session.collab.archiveConfirm'),
+              danger: true,
+              onPress: archive,
+              testID: 'session.workerArchive',
+            }]}
+          />
+        ) : null}
+      </>
     );
   }
   return (
     <View style={styles.actionGroup} testID="session.workerActions">
-      <MenuActionRow
-        danger
-        icon={Archive}
-        label={t('session.collab.archiveConfirm')}
-        onPress={archive}
-        testID="session.workerArchive"
-      />
+      {idle ? (
+        <MenuActionRow
+          icon={CirclePause}
+          label={t('session.collab.idleAction')}
+          onPress={idle}
+          testID="session.workerIdle"
+        />
+      ) : null}
+      {archive ? (
+        <MenuActionRow
+          danger
+          icon={Archive}
+          label={t('session.collab.archiveConfirm')}
+          onPress={archive}
+          testID="session.workerArchive"
+        />
+      ) : null}
     </View>
   );
 }

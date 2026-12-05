@@ -34,9 +34,19 @@ test('while held, reads, stops and answers to the running turn still reach their
   for (const [kind, paths] of Object.entries(HOST_PATHS_ALLOWED_WHILE_HELD)) {
     for (const path of paths) {
       const before = calls.length;
+      if (kind === 'trustedRead') {
+        await assert.rejects(
+          invoke(path, {}, { caller: 'device:test' }),
+          error => error?.code === 'PERMISSION_DENIED',
+          `${kind} ${path} rejects untrusted callers even while held`,
+        );
+      }
       // `confirmed: false`: an install consent is answered only with a refusal while held (test below).
-      const result = await invoke(path, { sessionId: 'task', callId: 'call', agentKind: 'claude-code', request: {},
-        requestId: 'request', confirmed: false }, { caller: 'device:test' });
+      const result = await invoke(
+        path,
+        { sessionId: 'task', callId: 'call', agentKind: 'claude-code', request: {}, requestId: 'request', confirmed: false },
+        { caller: 'device:test', ...(kind === 'trustedRead' ? { trustedNativeClient: true } : {}) },
+      );
       assert.equal(result.status, 200, `${kind} ${path} is answered`);
       assert.ok(calls.length > before, `${kind} ${path} reaches its handler`);
     }
@@ -76,6 +86,7 @@ test('while held, an install consent can be declined but not accepted; a plugin 
 const REFUSED = {
   sends: ['/api/input/enqueue', '/api/input/steer', '/api/input/resume', '/api/input/retry-last-error'],
   'queue edits': ['/api/input/remove', '/api/input/update-text', '/api/input/update-content', '/api/input/move',
+    '/api/input/set-hold',
     '/api/input/clear-session', '/api/input/clear-error', '/api/input/set-interaction-lock', '/api/input/set-edit-lock',
     '/api/input/set-expanded'],
   'tasks': ['/api/sessions/create', '/api/sessions/update', '/api/sessions/delete', '/api/sessions/discard',

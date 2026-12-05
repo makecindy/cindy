@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  Activity,
   Building2,
   Check,
   Flame,
@@ -28,10 +29,16 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { toast } from '@/lib/toast';
+import { extractIpcError, hostProfileHoldI18nKey } from '@/utils/ipcError';
 import type { DesktopSavedAccount } from '@/lib/authService';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { shouldLabelRegion } from '../../../shared/regionCode';
 import { MobileDownloadDialog } from './MobileDownloadDialog';
+import {
+  DeviceConnectionIndicator,
+  useRemoteDeviceSummary,
+} from '@/features/remote-device/DeviceConnectionIndicator';
+import { openDeviceStatusModal } from '@/features/remote-device/deviceStatusModalStore';
 
 interface UserInfoSectionProps {
   isCollapsed: boolean;
@@ -85,6 +92,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
   const { t } = useTranslation();
   const accountsOwnerKey = mode === 'cloud' ? dataOwnerId : null;
   const accountsReadyForOwner = savedAccountsOwnerKey === accountsOwnerKey;
+  const remoteDeviceSummary = useRemoteDeviceSummary();
 
   // 火焰按钮双职责:
   // - 正常情况(无 pending update 或 banner 未 dismiss)→ 弹更新历史 Dialog。
@@ -196,12 +204,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     }
   };
 
-  const confirmRunningTaskInterruption = async (): Promise<boolean> => {
-    const { makerChatStore } = await import('@/lib/makerChatStore');
-    const hasRunningTask = [...makerChatStore.getRunningSnapshot().values()].some(
-      (status) => status.isRunning,
-    );
-    if (!hasRunningTask) return true;
+  const promptRunningTaskInterruption = async (): Promise<boolean> => {
     if (!confirmDialog) return false;
     return confirmDialog.confirm({
       title: t('sidebar.accountSwitcher.runningTaskTitle'),
@@ -211,6 +214,18 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
       confirmVariant: 'destructive',
     });
   };
+
+  const checkLocalRunningTaskInterruption = async (): Promise<'none' | 'confirmed' | 'cancelled'> => {
+    const { makerChatStore } = await import('@/lib/makerChatStore');
+    const hasRunningTask = [...makerChatStore.getRunningSnapshot().values()].some(
+      (status) => status.isRunning,
+    );
+    if (!hasRunningTask) return 'none';
+    return (await promptRunningTaskInterruption()) ? 'confirmed' : 'cancelled';
+  };
+
+  const confirmRunningTaskInterruption = async (): Promise<boolean> =>
+    (await checkLocalRunningTaskInterruption()) !== 'cancelled';
 
   const switchSavedAccount = async (account: DesktopSavedAccount) => {
     if (
@@ -223,12 +238,26 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     setSwitchingAccountKey(account.accountKey);
     let progressToast: string | undefined;
     try {
-      if (!(await confirmRunningTaskInterruption())) return;
+      const localCheck = await checkLocalRunningTaskInterruption();
+      if (localCheck === 'cancelled') return;
       // The menu closes on selection; keep progress visible outside it.
       progressToast = toast.loading(t('sidebar.accountSwitcher.switching'));
-      await switchAccount(account.accountKey);
-    } catch {
-      toast.error(t('sidebar.accountSwitcher.switchFailed'));
+      try {
+        await switchAccount(account.accountKey);
+      } catch (error) {
+        if (extractIpcError(error)?.code !== 'RUNNING_TURNS_CONFIRMATION_REQUIRED') throw error;
+        if (progressToast) {
+          toast.dismiss(progressToast);
+          progressToast = undefined;
+        }
+        const confirmed = localCheck === 'confirmed' || (await promptRunningTaskInterruption());
+        if (!confirmed) return;
+        progressToast = toast.loading(t('sidebar.accountSwitcher.switching'));
+        await switchAccount(account.accountKey, { interruptConfirmed: true });
+      }
+    } catch (error) {
+      const holdKey = hostProfileHoldI18nKey(error);
+      toast.error(t(holdKey ?? 'sidebar.accountSwitcher.switchFailed'));
     } finally {
       if (progressToast) toast.dismiss(progressToast);
       setSwitchingAccountKey(null);
@@ -322,6 +351,32 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
             {addingAccount ? t('sidebar.accountSwitcher.adding') : t('login.signIn')}
           </DropdownMenuItem>
         ) : null}
+        {mode === 'cloud' ? (
+          <DropdownMenuItem
+            onSelect={() => openDeviceStatusModal({ tab: 'devices' })}
+            className="gap-2.5"
+          >
+            <Activity className="h-4 w-4" aria-hidden="true" />
+            <span>{t('remoteDevice.menu.devicesStatus')}</span>
+            <span
+              className={cn(
+                'ml-auto inline-flex min-w-[20px] items-center justify-center rounded-full px-1.5 py-0.5 text-11 font-medium tabular-nums',
+                remoteDeviceSummary.controlledBy.length > 0
+                  ? 'bg-[var(--warning-bg-soft)] text-[var(--warning-accent)]'
+                  : remoteDeviceSummary.onlineCount > 0
+                    ? 'text-[var(--status-success)]'
+                    : 'bg-[var(--surface-chip)] text-[var(--text-tertiary)]',
+              )}
+              style={
+                remoteDeviceSummary.controlledBy.length === 0 && remoteDeviceSummary.onlineCount > 0
+                  ? { backgroundColor: 'color-mix(in srgb, var(--status-success) 14%, transparent)' }
+                  : undefined
+              }
+            >
+              {remoteDeviceSummary.onlineCount}
+            </span>
+          </DropdownMenuItem>
+        ) : null}
         <DropdownMenuItem onSelect={openSettings} className="gap-2.5">
           <Settings className="h-4 w-4" aria-hidden="true" />
           {t('sidebar.user.menuSettings')}
@@ -409,7 +464,11 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
               </button>,
             )}
           </Tip>
-          {mobileDownloadEntry}
+          {remoteAvailable ? (
+            <DeviceConnectionIndicator variant="rail" />
+          ) : (
+            mobileDownloadEntry
+          )}
         </div>
         <MobileDownloadDialog
           open={mobileDownloadOpen}
@@ -433,6 +492,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
           'transition-colors hover:bg-[var(--sidebar-user-card-bg-hover)]',
           'has-[.flame-btn:hover]:bg-[var(--sidebar-user-card-bg)]',
           'has-[.mobile-download-btn:hover]:bg-[var(--sidebar-user-card-bg)]',
+          'has-[.device-status-pill:hover]:bg-[var(--sidebar-user-card-bg)]',
         )}
       >
         {renderMoreMenu(
@@ -513,7 +573,11 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
           </button>,
         )}
 
-        {mobileDownloadEntry}
+        {remoteAvailable ? (
+          <DeviceConnectionIndicator variant="sidebar" />
+        ) : (
+          mobileDownloadEntry
+        )}
 
         {/* Flame icon button — 默认打开更新历史;banner 被 dismiss 且有 pending
           update 时切换为「唤回 banner」入口,视觉涂黑(fill 实心 + foreground 主色)

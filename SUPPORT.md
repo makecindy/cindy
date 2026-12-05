@@ -11,7 +11,7 @@ Cindy 是开源客户端，社区可以帮助确认可复现的问题和改进�
 
 - 安装、依赖和开发环境：先看 [README.zh-CN.md](README.zh-CN.md) 和
   [贡献指南](CONTRIBUTING.md)；
-- 安全漏洞、凭证或可利用细节：按照 [SECURITY.md](SECURITY.md) 私下报告；
+- 尚未公开的高风险安全漏洞、真实凭证或可直接利用细节：按照 [SECURITY.md](SECURITY.md) 私下报告（普通缺陷、本机竞态与常规加固直接提公开 issue 或 PR）；
 - 普通 Bug：提交 GitHub issue，并提供版本、平台、复现步骤和脱敏日志；
 - 功能建议：提交 feature request，说明使用场景和期望结果；
 - 使用问题：用「Usage question / 使用问题」issue 模板提问。

@@ -1,4 +1,5 @@
 import { streamSimple as streamPiChat } from '@earendil-works/pi-ai/api/openai-completions';
+import codexPackage from '../../../../../../tools/codex-package/latest.json';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { readProviderOrder, setProviderOrder, stageProviderOrderClear, __testing as orderTesting } from '../../maker-host/provider-order-store.js';
 import * as customProviderStore from '../../maker-host/custom-provider-store.js';
@@ -6580,13 +6581,16 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
     expect((await getCustomProvider(config.id))!.runtimes.pi!.models[0].discoveredSource?.providerId).toBe('Old');
   });
 
-  it.each([undefined, 'https://relay.example/v1/models?client_version=0.147.0'])
-  ('keeps the discovered source when a Codex manifest falls back (%s)', async modelsUrl => {
+  it.each([
+    { modelsUrl: undefined, fallback: true },
+    { modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0', fallback: true },
+    { modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0', fallback: false },
+  ])('keeps the discovered source after refreshing a saved Sub2API manifest ($modelsUrl, fallback=$fallback)', async ({ modelsUrl, fallback }) => {
     mountDb();
     const config: CustomProviderConfig = { id: 'codex-fallback-source', name: 'Gateway',
       auth: { method: 'apiKey' },
       runtimes: { codex: { baseUrl: 'https://relay.example/v1', wireProtocol: 'openai-responses',
-        modelsUrl,
+        modelsUrl, catalogPresetId: 'sub2api',
         models: [{ id: 'vendor/gpt-6.1-sol-oneai', name: 'GPT', opaqueModelId: true }] } } };
     await createCustomProvider(config);
     const { fetchProviderModels } = await import('../../maker-host/provider-model-fetch');
@@ -6594,10 +6598,13 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
     const harness = new IpcHarness();
     registerProviderHandlers(harness, makeDeps({
       readCustomProviderKeyForMutation: () => 'fixture-key',
-      readSavedProviderRoute: () => ({ baseUrl: config.runtimes.codex!.baseUrl, modelsUrl: config.runtimes.codex!.modelsUrl ?? null }),
-      fetchModels: spec => fetchProviderModels(spec, async () => {
+      readSavedProviderRoute: () => ({ ...config.runtimes.codex!, modelsUrl: modelsUrl ?? null }),
+      fetchModels: spec => fetchProviderModels(spec, async url => {
         calls++;
-        if (calls === 1) return new Response('{}', { status: 404 });
+        if (calls === 1) {
+          expect(new URL(String(url)).searchParams.get('client_version')).toBe(codexPackage.version);
+          if (fallback) return new Response('{}', { status: 404 });
+        }
         return new Response(JSON.stringify({ data: [{ id: 'vendor/gpt-6.1-sol-oneai',
           display_name: 'GPT', owned_by: 'New account', magpie_label: 'GPT · New account' }] }));
       }),
@@ -6607,7 +6614,7 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
       authMethod: 'apiKey', apiKey: 'fixture-key', wireProtocol: 'openai-responses', modelsUrl,
     }) as { ok: boolean; models: DiscoveredModel[] };
     expect(fetched.ok).toBe(true);
-    expect(calls).toBe(2);
+    expect(calls).toBe(fallback ? 2 : 1);
     expect(fetched.models[0].discoveredSource?.providerId).toBe('New account');
     const updated = structuredClone(config);
     updated.runtimes.codex!.models = mergeDiscoveredRuntimeModels(config.runtimes.codex!.models, fetched.models);
@@ -7252,4 +7259,51 @@ describe('receiving-client remote provider disable', () => {
     })).rejects.toThrow(/INVALID_PARAMS/);
     expect(deps.listRemoteProviders).not.toHaveBeenCalled();
   });
+});
+
+// Unit / #15341: a manually configured route absent from discovery has a catalog
+// fallback. The registered tools must distinguish it from the stored window.
+it('reads and clears a manual route context override through the model tools', async () => {
+  const target = { providerId: 'custom', agent: 'pi', modelId: 'group/unlisted' };
+  const model = { id: target.modelId, name: 'Unlisted group', contextWindow: 500_000 };
+  const provider = { ...catalogView(target.providerId, {}), models: { pi: [model], codex: [model] } } as ProviderView;
+  const limits: Record<string, number> = {};
+  const key = (t: typeof target) => `${t.agent}:${t.providerId}:${t.modelId}`;
+  configureModelSettingsActions(registerProviderHandlers(new IpcHarness(), makeDeps({
+    currentOwnerSession: () => ({ dataOwnerId: 'test-user', generation: 1 }),
+    listProviders: async () => [provider],
+    readModelImageInputOverride: () => null,
+    readModelContextLimits: () => limits,
+    readModelContextLimit: t => ({ limit: limits[key(t)] ?? null, isCustomized: key(t) in limits }),
+    writeModelContextLimit: (targets, value) => {
+      for (const t of targets) {
+        if (value === null) delete limits[key(t)];
+        else limits[key(t)] = value;
+      }
+    },
+  })));
+  const server = createXdtHelperMcpServer({ modelSettings: { call: input => manageAppModels(input, async () => {}) } },
+    { agentKind: 'pi', workingDir: '/fixture', sessionId: 'test-task' });
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await server.hostTools.call(name, args);
+    const payload = JSON.parse((result.content as Array<{ text: string }>)[0]!.text);
+    expect(payload.ok).toBe(true);
+    return payload;
+  };
+  const check = async (limit: number | null) => {
+    const list = await call('list_model_providers', { providerId: target.providerId, agent: target.agent, limit: 1 });
+    const config = await call('get_model_configuration', { target });
+    expect(config.context).toMatchObject({ limit, isCustomized: limit !== null });
+    expect(list).toMatchObject({ total: 1, nextOffset: null, models: [{ id: target.modelId, contextWindow: 500_000 }] });
+    expect(list.models[0].contextLimitOverride).toBe(config.context.limit ?? undefined);
+  };
+  try {
+    await check(null);
+    await call('set_model_configuration', { target, change: { setting: 'contextLimit', value: 128_000 } });
+    await check(128_000);
+    const other = await call('list_model_providers', { providerId: target.providerId, agent: 'codex' });
+    expect(other.models[0]).not.toHaveProperty('contextLimitOverride');
+    await call('set_model_configuration', { target, change: { setting: 'contextLimit', value: null } });
+    await check(null);
+  } finally { await server.close(); }
 });

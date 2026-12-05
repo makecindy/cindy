@@ -249,7 +249,7 @@ describe('passive shared-userData instance auth isolation', () => {
 
     // The body moved unchanged into the shared core (release table row 25, 25b); the adapter delegates.
     expect(authAdapterSource).toContain('await this.sharedGlobalSkills.ensureSharedGlobalSkills();');
-    const start = sharedSkillsCoreSource.indexOf('async function runEnsureSharedGlobalSkills(ownerId:');
+    const start = sharedSkillsCoreSource.indexOf('async function runEnsureSharedGlobalSkills(');
     const end = sharedSkillsCoreSource.indexOf('\n  return { ensureSharedGlobalSkills };', start);
     expect(start).toBeGreaterThan(-1);
     const body = sharedSkillsCoreSource.slice(start, end);
@@ -441,7 +441,15 @@ describe('passive shared-userData instance auth isolation', () => {
    * sign-in, logout and projection repair would stop publishing the owner and every Skill projection
    * would stay refused. Minimal failure: a configureProjectionBoundaryOwnerCommit( call in src/main.
    */
-  it('Skill projection boundary: the desktop never injects the owner-commit gate', () => {
+  /**
+   * Skill projection boundary (docs/host/client-mode-account-switch.md §3.2):
+   * outside client mode the desktop must never inject the owner-commit refusal (sign-in, logout
+   * and projection repair publish the owner locally); inside client mode (`installHostClientMode`
+   * in `bootstrap-electron.ts`), the desktop MUST inject `configureProjectionBoundaryOwnerCommit(() => false)`
+   * once so the Host stays the sole durable owner writer.
+   */
+  it('Skill projection boundary: only bootstrap-electron installHostClientMode injects the owner-commit refusal', () => {
+    const bootstrapPath = resolve(process.cwd(), 'src/main/bootstrap-electron.ts');
     const offenders: string[] = [];
     const walk = (dir: string): void => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -451,6 +459,16 @@ describe('passive shared-userData instance auth isolation', () => {
         const text = readFileSync(full, 'utf8');
         const calls = text.match(/configureProjectionBoundaryOwnerCommit\(/g)?.length ?? 0;
         const definitions = text.match(/export function configureProjectionBoundaryOwnerCommit\(/g)?.length ?? 0;
+        if (full === bootstrapPath) {
+          expect(calls).toBe(1);
+          const fnStart = text.indexOf('function installHostClientMode()');
+          const callIdx = text.indexOf('configureProjectionBoundaryOwnerCommit(() => false);');
+          expect(fnStart).toBeGreaterThan(-1);
+          expect(callIdx).toBeGreaterThan(fnStart);
+          // Must occur inside installHostClientMode (before its closing top-level caller).
+          expect(callIdx).toBeLessThan(text.indexOf('if (hostClientMode) installHostClientMode();', fnStart));
+          continue;
+        }
         if (calls > definitions) offenders.push(full);
       }
     };

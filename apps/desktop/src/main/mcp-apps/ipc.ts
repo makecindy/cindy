@@ -46,6 +46,7 @@ import { McpAppsHost, appServerRevision, validateComposerAttachment, type McpApp
 import { readAppServer, setMcpAppsHost } from './runtime.js';
 import { MCP_APPS_INVOKE, MCP_APP_COMPOSER_ATTACHMENT_EVENT, parseMcpAppRecord, type McpAppComposerAttachment } from '../../shared/mcpApps.js';
 import { handleMcpAppOperation, handleMcpAppFrameOperation } from './operations.js';
+import { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
 import { RemoteMcpAppViews } from './remoteViews.js';
 import { createAnswerPluginCall } from './answerPluginCall.js';
 import { runPluginSurfaceTool } from '../mcp-integrations/plugin-app-registry.js';
@@ -191,6 +192,7 @@ export function registerMcpAppsIpc(
       throw new Error(result.error.message);
     },
     openLink: (url) => shell.openExternal(url),
+    cindyLinks: { parse: parseMcpAppCindyLink, open: openMcpAppCindyLink },
   });
   setMcpAppCallerCleanup(async (caller) => {
     slots.cancelCaller(caller);
@@ -307,8 +309,7 @@ export function registerMcpAppsIpc(
             entry.config.plugin!.assertCurrent(sessionId ?? undefined);
             if (scope && sessionId !== null) {
               const latest = await assertSession(sessionId);
-              if (latest.owner !== scope.owner || latest.session.clearedAt !== scope.session.clearedAt || latest.session.remoteHostId ||
-                  dynamic && latest.session.agentDeviceId)
+              if (latest.owner !== scope.owner || latest.session.clearedAt !== scope.session.clearedAt || latest.session.remoteHostId)
                 throw new Error('MCP_APP_SESSION_UNAVAILABLE');
             }
             if (dynamic) {
@@ -395,13 +396,13 @@ export function registerMcpAppsIpc(
             : {
                 resource: async (source, openId) => {
                   const scope = sessionId === null ? undefined : await assertSession(sessionId);
-                  if (scope?.session.remoteHostId || source.composerAction && scope?.session.agentDeviceId)
+                  if (scope?.session.remoteHostId)
                     throw new Error('MCP_APP_OWNER_ONLY');
                   return bindPluginUiResource(caller, sessionId, source.instanceId, source.viewId, config => host.serverRevision(config), async () => {
                     if (!scope || sessionId === null) return;
                     const latest = await assertSession(sessionId);
                     if (latest.owner !== scope.owner || latest.session.clearedAt !== scope.session.clearedAt ||
-                        latest.session.remoteHostId || source.composerAction && latest.session.agentDeviceId)
+                        latest.session.remoteHostId)
                       throw new Error('MCP_APP_SESSION_UNAVAILABLE');
                   }, scope ? { title: scope.session.title, workingDir: scope.session.workingDir, model: scope.session.model } : undefined,
                   source.composerAction && openId ? { ...source.composerAction, openId } : undefined);
@@ -418,6 +419,10 @@ export function registerMcpAppsIpc(
                         assertMcpAppDocumentCaller(document.viewId, boundCaller);
                         await shell.openExternal(url);
                       },
+                      { parse: parseMcpAppCindyLink, open: (target) => {
+                        assertMcpAppDocumentCaller(document.viewId, boundCaller);
+                        openMcpAppCindyLink(target);
+                      } },
                     ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext),
               },
           async id => {
@@ -429,6 +434,7 @@ export function registerMcpAppsIpc(
                   throw new Error('MCP_APP_VIEW_UNAVAILABLE');
               } } : {}) });
           },
+          shared ? undefined : parseMcpAppCindyLink,
         );
       };
       // Slot waits belong to the viewer's process, including detached windows.

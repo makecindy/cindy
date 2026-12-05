@@ -1,4 +1,5 @@
 import { formatCommandArguments } from './commandDisplay.js';
+import { findInlineCodeRanges } from './mathMarkdown.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 export { splitQuestionReferences } from './questionReferences.js';
 
@@ -27,6 +28,73 @@ export interface AskQuestionOption {
   label: string;
   description?: string;
   preview?: string;
+  recommended?: boolean;
+}
+
+const recommendationWord = /recommended|推荐|推薦/i;
+const recommendationPrefix = /^(?:\s*(?:recommended|推荐|推薦)\s*(?:[:：—–]|-[ \t]))+\s*/i;
+const recommendationSuffix = /(?:[ \t]-[ \t]+|[–—·]\s*)(?:recommended|推荐|推薦)\s*$/i;
+const recommendationBrackets: Record<string, string> = { '(': ')', '（': '）', '[': ']', '【': '】', '{': '}' };
+// A bare tag ends at its closing bracket. For a reason, remove just the word and
+// its separator so nested punctuation, code and the original explanation survive.
+const bracketedRecommendation = /([ \t]?)([([（【{])\s*(?:recommended|推荐|推薦)\s*(?:([)\]）】}])([ \t]?)|[,，、:：—–-][ \t]*)/gi;
+
+/** Only paired brackets in prose can enclose a tag; a closing bracket inside code doesn't count. */
+function optionBracketPairs(label: string): Set<number> {
+  const pairs = new Set<number>();
+  const stack: number[] = [];
+  const codeRanges = findInlineCodeRanges(label);
+  let rangeIndex = 0;
+  for (const match of label.matchAll(/[()[\]{}（）【】]/g)) {
+    const bracket = match[0];
+    const index = match.index;
+    while (rangeIndex < codeRanges.length && codeRanges[rangeIndex][1] <= index) rangeIndex++;
+    if (codeRanges[rangeIndex]?.[0] <= index) continue;
+    if (recommendationBrackets[bracket]) {
+      stack.push(index);
+    } else {
+      const open = stack.at(-1);
+      if (open !== undefined && recommendationBrackets[label[open]] === bracket) {
+        pairs.add(open);
+        stack.pop();
+      }
+    }
+  }
+  return pairs;
+}
+
+/** Display projection only. Selection, drafts and answers use the original option.label. */
+export function parseRecommendedOptionLabel(label: string, explicitRecommended = false) {
+  if (!recommendationWord.test(label)) return { displayLabel: label, recommended: explicitRecommended === true };
+
+  const pairs = optionBracketPairs(label);
+  const stripped = label.replace(bracketedRecommendation, (
+    match, left: string, open: string, close: string | undefined, right: string | undefined, offset: number,
+  ) => {
+    if (!pairs.has(offset + left.length) || (close && close !== recommendationBrackets[open])) return match;
+    if (!close) return left + open;
+    const before = label[offset - 1] ?? '';
+    const after = label[offset + match.length] ?? '';
+    if (!before || !after || /^[：:，,.。;；!?！？)）]/.test(after)) return '';
+    const joinsWords = /[a-z0-9]/i.test(before) && /[a-z0-9]/i.test(after);
+    return left || right || joinsWords ? ' ' : '';
+  });
+  const cleaned = stripped.replace(recommendationPrefix, '').replace(recommendationSuffix, '');
+  const detected = cleaned !== label;
+  return { displayLabel: detected ? cleaned.trim() || label : label, recommended: detected || explicitRecommended === true };
+}
+
+/** Only a byte-for-byte match with an offered choice can mark an answer as recommended. */
+export function presentAskAnswerItem(answer: string, options: readonly AskQuestionOption[]) {
+  const option = options.find(({ label }) => label === answer);
+  return option ? parseRecommendedOptionLabel(option.label, option.recommended) : { displayLabel: answer, recommended: false };
+}
+
+/** Prefer a spoken raw label, then its display alias. Callers handle ambiguous aliases explicitly. */
+export function matchSpokenAskOptionIndices(value: string, labels: readonly string[], normalize: (label: string) => string): number[] {
+  const exact = labels.flatMap((label, index) => normalize(label) === value ? [index] : []);
+  return exact.length ? exact : labels.flatMap((label, index) =>
+    normalize(parseRecommendedOptionLabel(label).displayLabel) === value ? [index] : []);
 }
 
 export interface AskQuestionResponder {
@@ -109,11 +177,84 @@ export function isAnsweredAsyncQuestionClientId(clientId: unknown): boolean {
   return typeof clientId === 'string' && clientId.startsWith(ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX);
 }
 
+/** Extract the original question requestId from a persisted answered-reply clientId. */
+export function answeredAsyncQuestionRequestId(clientId: unknown): string | null {
+  if (!isAnsweredAsyncQuestionClientId(clientId)) return null;
+  const rest = (clientId as string).slice(ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX.length);
+  if (!rest) return null;
+  const sep = rest.lastIndexOf(':');
+  return sep > 0 ? rest.slice(0, sep) : rest;
+}
+
+export type AsyncQuestionPlacementRole =
+  | { kind: 'answered-ask'; requestId: string; optimisticTail?: boolean }
+  | { kind: 'answer-reply'; requestId: string }
+  | null;
+
+/**
+ * Async questions persist their `ask_user` row when asked (before any proposal prose or
+ * concurrent work), while the user's answer lands later as a hidden `question-reply:answered:`
+ * row. Move paired answered cards to immediately after their reply slot so the Q/A appears
+ * where the user answered instead of jumping back toward the start of the turn.
+ */
+export function placeAnsweredAsyncQuestionsAtReplies<T>(
+  rows: readonly T[],
+  classify: (row: T) => AsyncQuestionPlacementRole,
+  relocate?: (askRow: T, replyRow: T | null) => T,
+): readonly T[] {
+  const replyIndexByRequestId = new Map<string, number>();
+  const roles = new Array<AsyncQuestionPlacementRole>(rows.length);
+  let hasAnsweredAsk = false;
+  for (let index = 0; index < rows.length; index += 1) {
+    const role = classify(rows[index]);
+    roles[index] = role;
+    if (role?.kind === 'answer-reply' && role.requestId && !replyIndexByRequestId.has(role.requestId)) {
+      replyIndexByRequestId.set(role.requestId, index);
+    } else if (role?.kind === 'answered-ask' && role.requestId) {
+      hasAnsweredAsk = true;
+    }
+  }
+  if (!hasAnsweredAsk) return rows;
+
+  const movedIndexes = new Set<number>();
+  const afterReply = new Map<number, T[]>();
+  const tail: T[] = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const role = roles[index];
+    if (role?.kind !== 'answered-ask' || !role.requestId) continue;
+    const replyIndex = replyIndexByRequestId.get(role.requestId);
+    if (replyIndex !== undefined && replyIndex > index) {
+      movedIndexes.add(index);
+      const bucket = afterReply.get(replyIndex);
+      const placed = relocate ? relocate(rows[index], rows[replyIndex]) : rows[index];
+      if (bucket) bucket.push(placed);
+      else afterReply.set(replyIndex, [placed]);
+    } else if (replyIndex === undefined && role.optimisticTail === true && index < rows.length - 1) {
+      movedIndexes.add(index);
+      tail.push(relocate ? relocate(rows[index], null) : rows[index]);
+    }
+  }
+  if (movedIndexes.size === 0) return rows;
+
+  const result: T[] = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    if (!movedIndexes.has(index)) result.push(rows[index]);
+    const inserted = afterReply.get(index);
+    if (inserted) result.push(...inserted);
+  }
+  if (tail.length > 0) result.push(...tail);
+  return result;
+}
+
 function asyncQuestionReplies(questions: readonly AskQuestion[], answers: Record<string, string>) {
   return questions.flatMap((q) => {
     const answer = answers[answerKey(q)] ?? answers[q.question] ?? (q.header ? answers[q.header] : undefined);
-    return typeof answer === 'string' && answer.trim()
-      ? [{ ...(q.id ? { questionItemId: q.id } : {}), question: q.question, answer: answer.trim() }] : [];
+    if (typeof answer !== 'string' || !answer.trim()) return [];
+    return [{
+      ...(q.id ? { questionItemId: q.id } : {}),
+      question: q.question,
+      answer: q.options?.some(({ label }) => label === answer) ? answer : answer.trim(),
+    }];
   });
 }
 
@@ -154,18 +295,49 @@ export function formatAsyncQuestionReplyDisplay(
   return readableQuestionReplies(resolvedReplies);
 }
 
+/**
+ * Parse a Cindy-wrapped async question reply back to its exact display text and whether
+ * any reply carried user-authored answer text (as opposed to a pure-image quote of only
+ * the agent's question). Returns null when `text` is not a recognized Cindy reply wrapper.
+ */
+export function parseAsyncQuestionReplyWireText(
+  text: string,
+): { displayText: string; hasAuthoredAnswer: boolean; isNativeFormat: boolean } | null {
+  const hasLateContext = text.endsWith(LATE_ANSWER_CONTEXT);
+  const body = hasLateContext ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
+  if (body.startsWith(NATIVE_REPLY_OPEN) && body.endsWith(NATIVE_REPLY_CLOSE)) {
+    try {
+      const replies: unknown = JSON.parse(body.slice(NATIVE_REPLY_OPEN.length, -NATIVE_REPLY_CLOSE.length));
+      if (
+        Array.isArray(replies) &&
+        replies.length > 0 &&
+        replies.every(
+          (reply): reply is { question: string; answer: string } =>
+            isRecord(reply) && typeof reply.question === 'string' && typeof reply.answer === 'string',
+        )
+      ) {
+        return {
+          displayText: readableQuestionReplies(replies),
+          hasAuthoredAnswer: replies.some((reply) => reply.answer.trim().length > 0),
+          isNativeFormat: true,
+        };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  if (!hasLateContext || !body) return null;
+  // Non-native late reply: `> question\n\nanswer`, or `> question` for pure-image attachment.
+  const hasAuthoredAnswer = body.split('\n').some((line) => line.length > 0 && !line.startsWith('> '));
+  return { displayText: body, hasAuthoredAnswer, isNativeFormat: false };
+}
+
 /** Rows saved before the display text existed hold the model's copy; read them back as question and answer. */
 export function asyncQuestionReplyDisplayText(text: string): string {
-  const body = text.endsWith(LATE_ANSWER_CONTEXT) ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
-  if (!body.startsWith(NATIVE_REPLY_OPEN) || !body.endsWith(NATIVE_REPLY_CLOSE)) return body;
-  try {
-    const replies: unknown = JSON.parse(body.slice(NATIVE_REPLY_OPEN.length, -NATIVE_REPLY_CLOSE.length));
-    if (Array.isArray(replies) && replies.length && replies.every((reply): reply is { question: string; answer: string } =>
-      isRecord(reply) && typeof reply.question === 'string' && typeof reply.answer === 'string')) {
-      return readableQuestionReplies(replies);
-    }
-  } catch { /* Not the native reply format: show the text as written. */ }
-  return body;
+  const parsed = parseAsyncQuestionReplyWireText(text);
+  if (parsed) return parsed.displayText;
+  return text.endsWith(LATE_ANSWER_CONTEXT) ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
 }
 
 /** Keep selected choices and typed text editable when an obsolete card becomes a supplement. */
@@ -590,7 +762,7 @@ export function interactionKind(item: PendingInteractionLike): string {
 }
 
 export function interactionDisplayTitle(kind: string, localizer?: PresentationLocalizer): string {
-  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff'];
+  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff', 'phone_diagnostics'];
   const key = known.includes(kind) ? kind : 'fallback';
   const fallback: Record<string, string> = {
     plan_review: '需要确认执行计划',
@@ -599,6 +771,7 @@ export function interactionDisplayTitle(kind: string, localizer?: PresentationLo
     issue_confirm: '需要确认 Issue 内容',
     plugin_setup: '需要在电脑端配置插件',
     input_handoff: '需要你代为输入',
+    phone_diagnostics: '手机诊断日志',
     fallback: '需要处理远程请求',
   };
   return presentationText(localizer, `interaction.kinds.${key}.title`, fallback[key]);
@@ -625,7 +798,7 @@ export function interactionDisplayHint(
 }
 
 export function interactionKindLabel(kind: string, localizer?: PresentationLocalizer): string {
-  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff'];
+  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff', 'phone_diagnostics'];
   const key = known.includes(kind) ? kind : 'fallback';
   const fallback: Record<string, string> = {
     plan_review: '计划',
@@ -634,6 +807,7 @@ export function interactionKindLabel(kind: string, localizer?: PresentationLocal
     issue_confirm: 'Issue',
     plugin_setup: '插件',
     input_handoff: '代输入',
+    phone_diagnostics: '诊断日志',
     fallback: '请求',
   };
   return presentationText(localizer, `interaction.kinds.${key}.label`, fallback[key]);
@@ -659,8 +833,10 @@ export function remoteInteractionHandling(item: PendingInteractionLike): RemoteI
   const kind = interactionKind(item);
   if (REMOTE_RESOLVABLE_KINDS.has(kind)) return 'resolvable';
   if (kind === 'issue_confirm' && item.request.remoteConfirmSupported === true) return 'resolvable';
+  if (kind === 'ghost_grant_confirm' && item.request.remoteConfirmSupported === true) return 'resolvable';
   // 代输入: the controller fills each step through the signed per-step channel
   // and sends value-less decisions (done / cancel / stay / refresh) through resolve.
+  if (kind === 'phone_diagnostics') return 'resolvable';
   if (kind === 'input_handoff') return item.request.terminal === true ? 'desktop-only' : 'resolvable';
   // `cancel-only` 必须与 buildPluginSetupCancelDecision 判定一致,否则调用方只看
   // handling 就以为「能取消」,而实际拿不到 decision(#530 review):
@@ -681,9 +857,9 @@ export function remoteInteractionHandling(item: PendingInteractionLike): RemoteI
  * 死锁:任何被控端新增的 interaction kind 默认都落进「不阻塞」这一侧。
  */
 export function interactionBlocksRemoteComposer(item: PendingInteractionLike | null | undefined): boolean {
-  // Host-owned input and feedback review keep normal conversation available.
-  // Sending a message does not resolve either confirmation.
-  if (item && ['input_handoff', 'issue_confirm'].includes(interactionKind(item))) return false;
+  // Host-owned input, feedback review, and file-grant confirmations keep normal conversation available.
+  // Sending a message does not resolve them, and older remote clients without a file-grant card stay unlocked.
+  if (item && ['input_handoff', 'phone_diagnostics', 'issue_confirm', 'ghost_grant_confirm'].includes(interactionKind(item))) return false;
   return !!item && remoteInteractionHandling(item) === 'resolvable';
 }
 
@@ -1312,8 +1488,8 @@ export function normalizeAskQuestions(value: unknown): AskQuestion[] {
     const options = Array.isArray(item.options)
       ? item.options.flatMap((option) => {
         if (!isRecord(option)) return [];
-        const label = answerConstraints?.choices && typeof option.label === 'string' ? option.label : readString(option.label);
-        if (!label) return [];
+        const label = option.label;
+        if (typeof label !== 'string' || !label || (!answerConstraints?.choices && !label.trim())) return [];
         const description = readString(option.description);
         const preview = typeof option.preview === 'string' && option.preview.trim().length > 0
           ? option.preview
@@ -1322,6 +1498,7 @@ export function normalizeAskQuestions(value: unknown): AskQuestion[] {
           label,
           ...(description ? { description } : {}),
           ...(preview ? { preview } : {}),
+          ...(option.recommended === true ? { recommended: true } : {}),
         }];
       })
       : undefined;
@@ -1462,18 +1639,38 @@ export function buildAskUserQuestionDecision(
   };
 }
 
-export function parseAskAnswerItems(answer: string): string[] {
+/**
+ * Whether an ask_user_question decision closes the card rather than answering it: an
+ * explicit dismissal, or a submission with no answer keys, skipped questions or attachments
+ * (the Close button sends `{}`). The Host persists this verdict, so optimistic client copies
+ * must use the same rule or a closed card first shows as answered and then jumps back.
+ */
+export function isAskUserDecisionCancelled(decision: Record<string, unknown>): boolean {
+  if (decision.dismissed === true) return true;
+  const hasAnswerKeys = Object.keys((decision.answers ?? {}) as object).length > 0;
+  const hasAttachments = Array.isArray(decision.attachments) && decision.attachments.length > 0;
+  return !hasAnswerKeys && !normalizeAskSkippedKeys(decision.skippedKeys)?.length && !hasAttachments;
+}
+
+export function parseAskAnswerItems(answer: string, question?: AskQuestion): string[] {
   const trimmed = answer.trim();
   if (!trimmed) return [];
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (Array.isArray(parsed)) {
-      return parsed.map((it) => String(it).trim()).filter((s) => s !== '');
+      const options = question?.options;
+      if (!question?.multiSelect && options?.length) {
+        // A single choice (or a typed answer) can itself be JSON. Only the
+        // structured [selected option, additional text] form represents two items.
+        const offered = (value: unknown) => options.some(({ label }) => label === value);
+        if (offered(answer) || parsed.length !== 2 || !offered(parsed[0])) return [answer];
+      }
+      return parsed.map(String).filter((s) => s.trim() !== '');
     }
   } catch {
     // Plain single-select label or custom answer string.
   }
-  return [trimmed];
+  return [answer];
 }
 
 /**
@@ -1516,7 +1713,7 @@ export function classifyAskUserCard(input: {
         : (questions.length === 1 && input.questions?.length !== 1 && typeof input.legacyReply === 'string'
           ? input.legacyReply
           : undefined);
-    const answerItems = typeof raw === 'string' ? parseAskAnswerItems(raw) : [];
+    const answerItems = typeof raw === 'string' ? parseAskAnswerItems(raw, question) : [];
 
     let status: AskQuestionItemStatus;
     if (answerItems.length > 0) {

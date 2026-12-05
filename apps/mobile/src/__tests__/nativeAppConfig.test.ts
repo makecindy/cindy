@@ -28,6 +28,7 @@ const managedEnvKeys = [
   'CINDY_SELF_HOST_REGIONS_FILE',
   'CINDY_MOBILE_OTA_NATIVE',
   'CINDY_MOBILE_CARPLAY',
+  'CINDY_MOBILE_WATCH',
   'CINDY_MOBILE_UPDATES_URL',
 ];
 let previousEnv: Record<string, string | undefined>;
@@ -59,7 +60,7 @@ describe('mobile native app config', () => {
     const { getResolvedLocalesAsync } = require(join(dirname(require.resolve('@expo/config-plugins')), 'utils/locales.js'));
     const config = buildConfig();
     const ios = await getResolvedLocalesAsync(process.cwd(), config.locales, 'ios');
-    expect(Object.keys(ios.localesMap).sort()).toEqual(['de', 'en', 'es', 'fr', 'ja', 'ko', 'pt-BR', 'pt-PT', 'zh-Hans', 'zh-Hant']);
+    expect(Object.keys(ios.localesMap).sort()).toEqual(['de', 'en', 'es', 'fr', 'id', 'ja', 'ko', 'pt-BR', 'pt-PT', 'zh-Hans', 'zh-Hant']);
     expect(ios.localesMap.fr.NSCameraUsageDescription).toContain('Cindy');
     expect(ios.localesMap['pt-PT'].NSPhotoLibraryUsageDescription).not.toBe(ios.localesMap.en.NSPhotoLibraryUsageDescription);
     for (const copy of Object.values(ios.localesMap) as Record<string, string>[]) {
@@ -610,6 +611,29 @@ describe('mobile native app config', () => {
     ]);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：解析真实 app.config.js，确认普通构建的 resolved Expo
+  //   config 不含 Apple Watch config plugin，而显式 CINDY_MOBILE_WATCH=1 才注册它。
+  // - Bug／规则依据：docs/dev-rules/mobile-development.md 冷更与签名边界，避免在 Watch
+  //   App ID / provisioning profile 就绪前污染默认 iOS/Android 构建。
+  // - 现有覆盖缺口：此前无 watchOS companion plugin 门控用例。
+  // - 最小失败输入：未设置 CINDY_MOBILE_WATCH 的普通构建仍包含 with-watch-voice。
+  // - tier：unit；仅校验生产配置入口的 resolved plugin 列表。
+  it('keeps the Apple Watch config plugin out of ordinary resolved configs', () => {
+    const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
+    const ordinary = buildConfig();
+    expect(ordinary.plugins).not.toContainEqual(
+      expect.arrayContaining(['./plugins/with-watch-voice']),
+    );
+
+    process.env.CINDY_MOBILE_WATCH = '1';
+    const watchEnabled = buildConfig();
+    expect(watchEnabled.plugins).toContainEqual([
+      './plugins/with-watch-voice',
+      { enabled: true },
+    ]);
+  });
+
   it('keeps audio capture foreground-only in native builds', () => {
     const appJson = JSON.parse(
       readFileSync(resolve(process.cwd(), 'app.json'), 'utf8'),
@@ -732,5 +756,122 @@ end
     );
     expect(upgradedPodfile.match(/arm64 simulator stub linkage v3/g)).toHaveLength(1);
     expect(plugin.injectPostInstallHooks(upgradedPodfile)).toBe(upgradedPodfile);
+  });
+
+  // Contract: with-shortcuts ships all 11 iOS localizations, injects CindyURLScheme,
+  // patches SceneDelegate idempotently, and composes cleanly with CarPlay (no duplicate scene override).
+  it('configures iOS Shortcuts plugin, SceneDelegate adoption, and 11-locale strings cleanly', () => {
+    const shortcutsPlugin = require(
+      resolve(process.cwd(), 'plugins/with-shortcuts.js'),
+    ) as {
+      patchSceneDelegate(source: string): string;
+      mergeStringsContent(existing: string, incoming: string): string;
+      buildAndroidShortcutsXml(androidPackage: string): string;
+      attachAndroidShortcutsMetaData(manifest: unknown): {
+        manifest: {
+          application: Array<{
+            activity: Array<{
+              $: Record<string, string>;
+              'meta-data'?: Array<{ $: Record<string, string> }>;
+            }>;
+          }>;
+        };
+      };
+      LOCALIZATIONS: string[];
+      SOURCES: string[];
+    };
+    const carplayPlugin = require(
+      resolve(process.cwd(), 'plugins/with-carplay.js'),
+    ) as {
+      patchSceneDelegate(source: string, enabled?: boolean): string;
+    };
+
+    const baseScene = `import Expo
+import UIKit
+
+class SceneDelegate: ExpoAppSceneDelegate {
+  // Extension point for config plugins.
+}
+`;
+    const patchedDefault = shortcutsPlugin.patchSceneDelegate(baseScene);
+    expect(patchedDefault).toContain('internal import CindyShortcuts');
+    expect(patchedDefault).toContain('CindyShortcutsBootstrap.adoptIfNeeded');
+    expect(patchedDefault.match(/override func scene\(/g)).toHaveLength(1);
+    expect(shortcutsPlugin.patchSceneDelegate(patchedDefault)).toBe(patchedDefault);
+    // Running disabled CarPlay cleanup after Shortcuts must not strip Shortcuts' import.
+    expect(carplayPlugin.patchSceneDelegate(patchedDefault, false)).toBe(patchedDefault);
+
+    const patchedCarPlay = carplayPlugin.patchSceneDelegate(baseScene, true);
+    expect(patchedCarPlay).toContain('internal import CindyCarPlay');
+    expect(patchedCarPlay).toContain('internal import CindyShortcuts');
+    expect(patchedCarPlay).toContain('CindyShortcutsBootstrap.adoptIfNeeded');
+    expect(patchedCarPlay.match(/override func scene\(/g)).toHaveLength(1);
+    // Running shortcuts patch after CarPlay must stay a no-op (no duplicate override).
+    expect(shortcutsPlugin.patchSceneDelegate(patchedCarPlay)).toBe(patchedCarPlay);
+
+    const merged = shortcutsPlugin.mergeStringsContent(
+      '"Existing" = "Keep";\n"Computer" = "Custom";\n',
+      '"Computer" = "电脑";\n"Voice New Task" = "语音新建任务";\n',
+    );
+    expect(merged).toContain('"Existing" = "Keep";');
+    expect(merged).toContain('"Computer" = "Custom";');
+    expect(merged).toContain('"Voice New Task" = "语音新建任务";');
+
+    expect(shortcutsPlugin.LOCALIZATIONS).toEqual([
+      'en', 'zh-Hans', 'zh-Hant', 'ja', 'ko', 'de', 'es', 'fr', 'pt-BR', 'pt-PT', 'id',
+    ]);
+    for (const lang of shortcutsPlugin.LOCALIZATIONS) {
+      expect(existsSync(resolve(process.cwd(), `plugins/shortcuts/${lang}.lproj/Localizable.strings`))).toBe(true);
+      expect(existsSync(resolve(process.cwd(), `plugins/shortcuts/${lang}.lproj/AppShortcuts.strings`))).toBe(true);
+    }
+    for (const source of shortcutsPlugin.SOURCES) {
+      expect(existsSync(resolve(process.cwd(), `plugins/shortcuts/${source}`))).toBe(true);
+    }
+
+    // Android static shortcuts XML, MainActivity meta-data idempotency, and 11-locale string resources.
+    const cnXml = shortcutsPlugin.buildAndroidShortcutsXml('com.xd.cindycn');
+    expect(cnXml).toContain('android:targetPackage="com.xd.cindycn"');
+    expect(cnXml).toContain('android:targetClass="app.cindy.shortcuts.ShortcutLaunchActivity"');
+    expect(cnXml).toContain('app.cindy.action.VOICE_NEW_TASK');
+    expect(cnXml).toContain('app.cindy.action.VOICE_CALL');
+    expect(cnXml).toContain('app.cindy.action.OPEN_DESTINATION');
+    expect(() => shortcutsPlugin.buildAndroidShortcutsXml('invalid package')).toThrow();
+
+    const fakeManifest = {
+      manifest: {
+        application: [
+          {
+            activity: [
+              {
+                $: { 'android:name': '.MainActivity' },
+                'intent-filter': [
+                  {
+                    action: [{ $: { 'android:name': 'android.intent.action.MAIN' } }],
+                    category: [{ $: { 'android:name': 'android.intent.category.LAUNCHER' } }],
+                  },
+                ],
+                'meta-data': [{ $: { 'android:name': 'existing.meta', 'android:value': '1' } }],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const once = shortcutsPlugin.attachAndroidShortcutsMetaData(fakeManifest);
+    const twice = shortcutsPlugin.attachAndroidShortcutsMetaData(once);
+    const meta = twice.manifest.application[0].activity[0]['meta-data'] ?? [];
+    expect(meta.filter((m) => m.$['android:name'] === 'android.app.shortcuts')).toEqual([
+      { $: { 'android:name': 'android.app.shortcuts', 'android:resource': '@xml/cindy_shortcuts' } },
+    ]);
+    expect(meta.some((m) => m.$['android:name'] === 'existing.meta')).toBe(true);
+
+    for (const valuesDir of [
+      'values', 'values-zh-rCN', 'values-zh-rTW', 'values-ja', 'values-ko',
+      'values-de', 'values-es', 'values-fr', 'values-pt-rBR', 'values-pt-rPT', 'values-in',
+    ]) {
+      expect(
+        existsSync(resolve(process.cwd(), `modules/cindy-shortcuts/android/src/main/res/${valuesDir}/cindy_shortcuts_strings.xml`)),
+      ).toBe(true);
+    }
   });
 });

@@ -73,3 +73,29 @@ it.each([false, true])(
     expect(readViewerPreferences('other')).toMatchObject({ privacyScreen: true, lockOnExit: true });
   },
 );
+
+// Unit (§3.2): per-device connectionRoute overrides default to 'auto', clear from disk when reset,
+// and ignore unrecognized persisted values.
+it('persists per-device connectionRoute, clears default auto, and ignores invalid values', async () => {
+  const file = join(fixture.directory, 'remote-desktop-viewer.json');
+  expect(readViewerPreferences('computer').connectionRoute).toBe('auto');
+  await writeViewerPreferences('computer', { connectionRoute: 'relay' });
+  expect(readViewerPreferences('computer').connectionRoute).toBe('relay');
+  expect(readViewerPreferences('other').connectionRoute).toBe('auto');
+  expect(Object.values(JSON.parse(readFileSync(file, 'utf8')))).toEqual([
+    { connectionRoute: 'relay' },
+  ]);
+  await writeViewerPreferences('computer', { connectionRoute: 'direct' });
+  expect(readViewerPreferences('computer').connectionRoute).toBe('direct');
+  await writeViewerPreferences('computer', { connectionRoute: 'auto' });
+  expect(readViewerPreferences('computer').connectionRoute).toBe('auto');
+  expect(Object.values(JSON.parse(readFileSync(file, 'utf8')))).toEqual([{}]);
+  const stored = JSON.parse(readFileSync(file, 'utf8')) as Record<string, Record<string, unknown>>;
+  const key = Object.keys(stored)[0]!;
+  stored[key] = { connectionRoute: 'bogus' };
+  writeFileSync(file, JSON.stringify(stored));
+  expect(readViewerPreferences('computer').connectionRoute).toBe('auto');
+  await expect(
+    writeViewerPreferences('computer', { connectionRoute: 'bogus' as 'auto' }),
+  ).rejects.toThrow('INVALID_REQUEST');
+});

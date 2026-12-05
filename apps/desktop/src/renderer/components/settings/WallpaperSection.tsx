@@ -487,15 +487,17 @@ export function WallpaperPickerCard({
                 )}
                 aria-describedby={visibilityHintId}
               />
-              <span className="w-10 shrink-0 text-right font-mono text-12 text-[var(--settings-section-sublabel)]">
+              <span className="w-10 shrink-0 text-right text-12 tabular-nums text-[var(--settings-section-sublabel)]">
                 {Math.round(visibility * 100)}%
               </span>
             </div>
             <p id={visibilityHintId} className={SETTINGS_HINT}>
               {t(
-                wallpaperId === 'none'
-                  ? 'settings.appearance.wallpaper.desktopVisibilityHint'
-                  : 'settings.appearance.wallpaper.visibilityHint',
+                desktopBlurSwitch
+                  ? 'settings.appearance.wallpaper.desktopVisibilityHintWindows'
+                  : wallpaperId === 'none'
+                    ? 'settings.appearance.wallpaper.desktopVisibilityHint'
+                    : 'settings.appearance.wallpaper.visibilityHint',
               )}
             </p>
             {!desktopBlurSwitch && (
@@ -530,7 +532,7 @@ export function WallpaperPickerCard({
                     )}
                     aria-describedby={blurHintId}
                   />
-                  <span className="w-10 shrink-0 text-right font-mono text-12 text-[var(--settings-section-sublabel)]">
+                  <span className="w-10 shrink-0 text-right text-12 tabular-nums text-[var(--settings-section-sublabel)]">
                     {wallpaperBlur ?? 0}
                   </span>
                 </div>

@@ -27,6 +27,7 @@ import {
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, modelGroupQuotaKey } from '../resolver.js';
+import { effectiveModelGroupsConfig } from '../sourceRoutes.js';
 import { computeModelGroupSwitchOffer, isModelGroupRecoverySource, type ModelGroupSwitchOfferSessionRow } from '../switchOffer.js';
 
 const paths = vi.hoisted(() => ({ file: '', owner: 'owner-1' as string | null }));
@@ -255,6 +256,14 @@ describe('computeModelGroupSwitchOffer', () => {
       agentDeviceId: 'dev-2',
       crossLocation: true,
     });
+  });
+
+  it('uses the configured recovery route for a local Worker after account exhaustion', async () => {
+    const d = deps({ row: { orcaRole: 'worker' } });
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      visited: new Set(), accountUnavailable: true, recordUnavailable: vi.fn(),
+      current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+    })).toMatchObject({ providerId: 'acct-b' });
   });
 
   it('gives the same answer when asked again (no rotate cursor or decision is advanced)', async () => {
@@ -592,35 +601,59 @@ describe('model group session bindings', () => {
     expect(await readModelGroupBindingForDispatch('other')).toBeNull();
   });
 
-  // 2026-11-29「只改这一个任务」：新建时调过的推理强度记在绑定上。每轮换来源、出错接替都会重绑同一条路由
-  // (不带标记)，标记要留着；改选别的路由时随之清掉。最小失败输入：带标记绑定后同路由重绑。tier: unit(临时目录)。
-  it('keeps the task-effort mark when the same route rebinds and drops it for another route', () => {
-    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 5, { taskEffort: true });
-    expect(readModelGroupSessionBinding('s1')).toMatchObject({ taskEffort: true });
+  // 2026-11-29 / 2026-12-02「只改这一个任务」：记住用户手动选的目标档位（taskEffortLevel），
+  // 同路由重绑（发前重选、出错接替）保留原目标档；显式重选路由（taskEffort: false）或换路由时清掉。
+  it('keeps taskEffortLevel across same-route rebinds, clears on explicit reset or route change', () => {
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 5, { taskEffort: true, taskEffortLevel: 'xhigh' });
+    expect(readModelGroupSessionBinding('s1')).toMatchObject({ taskEffort: true, taskEffortLevel: 'xhigh' });
     bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 6);
-    expect(readModelGroupSessionBinding('s1')).toMatchObject({ at: 6, taskEffort: true });
-    bindModelGroupSession('s1', { type: 'route', id: 'r2' }, CURRENT, 7);
-    expect(readModelGroupSessionBinding('s1')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 7 });
+    expect(readModelGroupSessionBinding('s1')).toMatchObject({ at: 6, taskEffort: true, taskEffortLevel: 'xhigh' });
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 7, { taskEffort: false });
+    expect(readModelGroupSessionBinding('s1')).toEqual({ selection: { type: 'route', id: 'r1' }, pickedKey: CURRENT, at: 7 });
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 8, { taskEffort: true, taskEffortLevel: 'max' });
+    bindModelGroupSession('s1', { type: 'route', id: 'r2' }, CURRENT, 9);
+    expect(readModelGroupSessionBinding('s1')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 9 });
   });
 
-  // 托管中的任务里用户自己调了深度(set-effort 带 taskChoice)：同样记下标记；没有托管绑定时不建绑定。
-  it('marks a managed task when the user changes its effort, and never creates a binding', () => {
-    expect(markModelGroupSessionTaskEffort('none')).toBe(false);
+  // 托管中的任务里用户自己调了深度(set-effort 带 taskChoice)：同样记下标记与目标档位；没有托管绑定时不建绑定。
+  it('marks a managed task and remembers its target effort level, and never creates a binding', () => {
+    expect(markModelGroupSessionTaskEffort('none', 'high')).toBe(false);
     expect(readModelGroupSessionBinding('none')).toBeNull();
     bindModelGroupSession('s2', { type: 'route', id: 'r1' }, CURRENT, 5);
-    expect(markModelGroupSessionTaskEffort('s2')).toBe(true);
-    expect(readModelGroupSessionBinding('s2')).toMatchObject({ pickedKey: CURRENT, taskEffort: true });
+    expect(markModelGroupSessionTaskEffort('s2', 'xhigh')).toBe(true);
+    expect(readModelGroupSessionBinding('s2')).toMatchObject({ pickedKey: CURRENT, taskEffort: true, taskEffortLevel: 'xhigh' });
+    // 投影带出 taskEffort / taskEffortLevel / deferredEffort。
+    expect(projectModelGroupSessionBinding({
+      binding: readModelGroupSessionBinding('s2'),
+      config: { routes: [route('order')] },
+      current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+    })).toMatchObject({
+      routeName: '主力编程',
+      taskEffort: true,
+      taskEffortLevel: 'xhigh',
+    });
+    expect(projectModelGroupSessionBinding({
+      binding: null,
+      deferredRoute: { type: 'route', id: 'r1' },
+      deferredEffort: 'max',
+      config: { routes: [route('order')] },
+      current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+    })).toMatchObject({
+      routeName: '主力编程',
+      pendingSwitch: true,
+      deferredEffort: 'max',
+    });
   });
 
-  // 同上：下一轮发前选路把任务此刻的档位当作「任务自己选的」传给选路，换来源也不退回来源 / 路由的推理强度。
-  it.each([true, false])('passes the task effort to the next turn only for a marked binding (marked=%s)', async (marked) => {
-    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, NOW - 1, marked ? { taskEffort: true } : {});
+  // 多跳换源恢复原目标档位：即使上一跳因模型上限被钳位到 high，发前重选仍按记住的 taskEffortLevel='xhigh' 传给选路。
+  it.each([true, false])('passes stored taskEffortLevel (or current effort) to the next turn only for a marked binding (marked=%s)', async (marked) => {
+    bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, NOW - 1, marked ? { taskEffort: true, taskEffortLevel: 'xhigh' } : {});
     const contexts: unknown[] = [];
     await evaluateModelGroupBeforeSend({
       readBinding: readModelGroupBindingForDispatch, config: () => ({ routes: [route('expiring')] }), now: () => NOW,
       candidateFacts: async (_route, context) => { contexts.push(context); return FACTS; },
     }, 's1', { source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt', effort: 'high' });
-    expect(contexts[0]).toEqual(marked ? { effort: 'high', taskEffort: true } : { effort: 'high' });
+    expect(contexts[0]).toEqual(marked ? { effort: 'xhigh', taskEffort: true } : { effort: 'high' });
   });
 
   it('neither reads nor writes before an account is signed in', () => {
@@ -910,6 +943,78 @@ describe('model group session bindings', () => {
     },
   );
 
+  // Unit, #14225: a deleted choice wedged the original queue head; an existing route
+  // with no usable source must still block it and identify that route.
+  it.each(['missing', 'unavailable'] as const)('handles a saved route resolving to %s', async outcome => {
+    const store = testModelChoiceStore(() => 'owner');
+    const id = 'saved-route';
+    const selection = { type: 'route', id: 'old' } as const;
+    await store.write(id, { kind: 'route', selection, options: {} });
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: outcome === 'missing' ? [] : [{
+        ...route('order'), id: selection.id, name: 'My route', candidates: [{ ...CANDIDATES[0], off: true }],
+      }] }),
+      views: async () => [], agents: () => ['pi'], harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
+    });
+    const send = runModelGroupBeforeSend({
+      readSession: async () => ROW, readDeferredChoice: store.read, clearDeferredChoice: store.clear,
+      resolveDeferredSelection: request => resolver.resolve(request),
+      applySameEngineRoute: vi.fn(), performCrossSwitch: vi.fn(), evaluateTurnRouting: vi.fn(),
+    }, id);
+    if (outcome === 'missing') {
+      await expect(send).resolves.toEqual({ switched: false });
+      expect(await store.read(id)).toBeNull();
+    } else {
+      await expect(send).rejects.toThrow(/My route.*off/);
+      expect((await store.read(id))?.choice.kind).toBe('route');
+    }
+  });
+
+  // #14699 review, unit: the plain-route cases above cannot represent a model
+  // whose expanded entry vanishes while the saved supplier route still exists.
+  // Use the real expansion, resolver and send guard so a disconnect cannot send
+  // the message on the old model or erase a selection that can recover.
+  it('keeps the saved expanded route and blocks sending when its only source disconnects', async () => {
+    const store = testModelChoiceStore(() => 'owner');
+    const id = 'saved-expanded-route';
+    const provider = {
+      id: 'acct-b', name: 'B', source: 'user', connected: true, agents: ['codex'],
+      routing: { codex: { enabled: true } },
+      models: { codex: [{ id: 'gpt', name: 'GPT', efforts: [] }] },
+    } as unknown as ProviderView;
+    const config: ModelGroupsConfig = {
+      routes: [],
+      sourceRoutes: [{ id: 'merged', name: 'Merged', strategy: 'order', sources: [{ providerId: provider.id }] }],
+    };
+    let views = [provider];
+    const readConfig = () => effectiveModelGroupsConfig(config, {
+      views, agents: ['codex'], available: () => true,
+    }, { forSelected: true });
+    const selection = { type: 'route', id: readConfig().routes[0]!.id } as const;
+    const raw = await store.write(id, { kind: 'route', selection, options: {} });
+    views = [{ ...provider, connected: false }];
+    const resolver = createModelGroupResolver({
+      config: readConfig, views: async () => views, agents: () => ['codex'], harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
+    });
+    const applySameEngineRoute = vi.fn(async () => ({}));
+    const send = () => runModelGroupBeforeSend({
+      readSession: async () => ROW, readDeferredChoice: store.read, clearDeferredChoice: store.clear,
+      resolveDeferredSelection: resolver.resolve, applySameEngineRoute,
+      performCrossSwitch: vi.fn(), evaluateTurnRouting: vi.fn(),
+    }, id);
+    await expect(send()).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*Route unavailable:/);
+    expect((await store.read(id))?.raw).toBe(raw);
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+
+    views = [provider];
+    await send();
+    expect(applySameEngineRoute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      providerId: provider.id, modelChoiceCommit: expect.objectContaining({ expected: raw }),
+    }));
+  });
+
   // #13658 review (unit): the task row has only the base route, but recovery needs
   // to recognize the binding and preserve the suffix when the provider has several accounts.
   it('keeps the selected account when matching an ordinary task for recovery', async () => {
@@ -1115,6 +1220,140 @@ describe('model group session bindings', () => {
     }, 'sched-s1', { scheduled: true });
     expect(skipped).toEqual({ switched: false });
     expect(evaluateTurnRouting).not.toHaveBeenCalled();
+  });
+
+  // 测试价值：覆盖失效路由切入新智能路由时的三类主进程回归（tier: unit）：
+  // 1) 旧会话 row.model 为空时，已登记的延迟路由仍应落定；
+  // 2) 同引擎落定继承旧会话 effort/fastMode 时不得标为 effortExplicit/fastExplicit，避免目标模型不支持时抛 INVALID_PARAMS；
+  // 3) handlersCore.resolve 与 bindSession(deferSelection) 遇到展开/远程路由未刷新时主动 waitRemote 刷新再判。
+  it('applies deferred smart route with empty old model and marks inherited effort/fastMode non-explicit', async () => {
+    const applySameEngineRoute = vi.fn(async () => ({}));
+    const commitDeferredSelection = vi.fn();
+    const settleAppliedChoice = vi.fn(async () => {});
+    const choiceRaw = JSON.stringify({ kind: 'route', selection: { type: 'route', id: 'r1' }, options: {} });
+
+    const inherited = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        source: 'desktop',
+        agentKind: 'codex',
+        providerId: 'dead-acct',
+        model: '',
+        effort: 'xhigh',
+        fastMode: true,
+      }),
+      evaluateTurnRouting: vi.fn(),
+      readDeferredChoice: async () => ({
+        raw: choiceRaw,
+        revision: '1',
+        choice: { kind: 'route', selection: { type: 'route', id: 'r1' }, options: {} },
+      }),
+      resolveDeferredSelection: async () => ({
+        outcome: 'routed',
+        groupName: '备用路由',
+        modelName: 'GPT',
+        sourceName: 'B',
+        why: 'order',
+        quota: null,
+        decisionId: 'dec-1',
+        route: { agentKind: 'codex', providerId: 'acct-b', model: 'gpt' },
+        trace: [],
+      }),
+      commitDeferredSelection,
+      settleAppliedChoice,
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    }, 'dead-empty-model-s1');
+
+    expect(inherited.switched).toBe(true);
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'acct-b',
+      model: 'gpt',
+      effort: 'xhigh',
+      fastMode: true,
+      effortExplicit: false,
+      fastExplicit: false,
+    }));
+    expect(commitDeferredSelection).toHaveBeenCalledWith('dec-1');
+    expect(settleAppliedChoice).toHaveBeenCalledWith('dead-empty-model-s1');
+
+    // When the target route explicitly specifies effort and fastMode, keep explicit flags true.
+    applySameEngineRoute.mockClear();
+    const explicit = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        source: 'desktop',
+        agentKind: 'codex',
+        providerId: 'acct-a',
+        model: 'gpt',
+        effort: 'low',
+        fastMode: false,
+      }),
+      evaluateTurnRouting: vi.fn(),
+      readDeferredChoice: async () => ({
+        raw: choiceRaw,
+        revision: '1',
+        choice: { kind: 'route', selection: { type: 'route', id: 'r1' }, options: { effort: 'high', fastMode: true } },
+      }),
+      resolveDeferredSelection: async () => ({
+        outcome: 'routed',
+        groupName: '备用路由',
+        modelName: 'GPT',
+        sourceName: 'B',
+        why: 'order',
+        quota: null,
+        route: { agentKind: 'codex', providerId: 'acct-b', model: 'gpt', effort: 'high', fastMode: true },
+        trace: [],
+      }),
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    }, 'explicit-axes-s1');
+
+    expect(explicit.switched).toBe(true);
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
+      effort: 'high',
+      fastMode: true,
+      effortExplicit: true,
+      fastExplicit: true,
+    }));
+  });
+
+  it('refreshes remote/auto routes when resolve or deferred bindSession initially misses a route', async () => {
+    const sampleRoute = route('order');
+    let refreshed = false;
+    const refreshAutoModelGroupRoutes = vi.fn(async () => {
+      refreshed = true;
+      modelGroupStore.writeModelGroupsConfig({ routes: [sampleRoute] });
+    });
+    const resolve = vi.fn(async () => (refreshed
+      ? { outcome: 'routed' as const, groupName: sampleRoute.name, modelName: 'GPT', sourceName: 'B', why: 'order' as const, quota: null, route: CANDIDATES[3], trace: [] }
+      : { outcome: 'missing' as const, groupName: '', trace: [] }));
+    const saveDeferredRouteChoice = vi.fn(async () => {});
+    modelGroupStore.writeModelGroupsConfig({ routes: [] });
+
+    const handlers = createModelGroupHandlers({
+      runtime: () => ({ resolver: { resolve }, refreshAutoModelGroupRoutes }) as never,
+      isDeviceLink: () => false,
+      deviceLinkOrigin: () => undefined,
+      readSessionTarget: async () => ({ status: 'active', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' }),
+      saveDeferredRouteChoice,
+      routeNotePorts: {} as never,
+    });
+
+    const resolved = await handlers.resolve({ selection: { type: 'route', id: sampleRoute.id }, existingSession: true });
+    expect(resolved).toMatchObject({ outcome: 'routed', supportsDeferredSessionSelection: true });
+    expect(refreshAutoModelGroupRoutes).toHaveBeenCalledWith({ waitRemote: true });
+    expect(resolve).toHaveBeenCalledTimes(2);
+
+    // Deferred bindSession on a cold/stale route config refreshes once before saving.
+    modelGroupStore.writeModelGroupsConfig({ routes: [] });
+    refreshAutoModelGroupRoutes.mockClear();
+    const bound = await handlers.bindSession({
+      sessionId: 'cold-bind-s1',
+      selection: { type: 'route', id: sampleRoute.id },
+      deferSelection: {},
+    });
+    expect(bound).toEqual({ deferred: true });
+    expect(refreshAutoModelGroupRoutes).toHaveBeenCalledWith({ waitRemote: true });
+    expect(saveDeferredRouteChoice).toHaveBeenCalledTimes(1);
   });
 });
 

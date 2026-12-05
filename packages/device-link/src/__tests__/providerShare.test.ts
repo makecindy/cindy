@@ -20,6 +20,28 @@ const frame = (dst: string): Envelope => ({ v: PROTOCOL_VERSION, kind: 'invoke',
 const BOTH = { sharedTask: true, providerShare: true };
 const TOKEN = 'a'.repeat(43);
 
+// G8 / unit: public SDK parsing is the local aggregation boundary. A malformed
+// retention budget must not create an unbounded membership lease. Existing list
+// parsing cases had no freshness metadata; minimal input is an empty list + budget.
+it.each([-1, Number.NaN, Number.POSITIVE_INFINITY, 120_001])('rejects an invalid membership continuity budget (%s)', async remainingMs => {
+  const api = createProviderShareApi({ captureScope: () => ({ isCurrent: () => true }),
+    request: async () => ({ shares: [], shareBudgets: [{ shareId: 'share-1', remainingMs }] }) });
+  await expect(api.listOwned()).rejects.toThrow('Invalid provider share budget');
+});
+
+// Local receipt crosses the real SDK parser, then changes under its consumer.
+// Serializing a roster must still yield only rows, never executable metadata.
+it('preserves a revocable local authority receipt without serializing it', async () => {
+  let current = true;
+  const api = createProviderShareApi({ captureScope: () => ({ isCurrent: () => true }),
+    request: async () => ({ shares: [], authorityCurrent: () => current }) });
+  const snapshot = await api.listOwned();
+  expect(snapshot.authorityCurrent?.()).toBe(true);
+  current = false;
+  expect(snapshot.authorityCurrent?.()).toBe(false);
+  expect(JSON.stringify(snapshot)).toBe('[]');
+});
+
 describe('provider share local handles', () => {
   // Unit: cross-account catalogs must not reveal enterprise membership via the built-in palette or uploaded SVG.
   it('removes organization branding from shared catalogs while preserving ordinary brands', async () => {

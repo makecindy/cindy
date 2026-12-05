@@ -34,6 +34,10 @@ function own() {
   if (!isMobileAuthOwnerCurrent(owner)) { owner = getMobileAuthOwner(); memory.clear(); threadIndexMemory.clear(); revisions.clear(); }
 }
 const keyFor = (roomId: string, threadRootId?: string) => JSON.stringify([roomId, threadRootId ?? null]);
+/** Captured before async work so a later room purge also fences its memory writes. */
+export function chatMessageCacheAuthority(roomId: string, threadRootId?: string) {
+  return historyDiskAuthority(device, keyFor(roomId, threadRootId));
+}
 const threadIndexKeyFor = (roomId: string) => JSON.stringify([roomId, '__thread_index__']);
 function validThreadIndex(value: unknown): value is SerializedChatThreadIndex {
   const e = value as SerializedChatThreadIndex | null;
@@ -131,7 +135,7 @@ export async function readChatMessages(roomId: string, threadRootId?: string): P
 export async function cacheChatMessages(roomId: string, value: CachedChatPage, afterPaint = false): Promise<boolean> {
   own();
   const key = keyFor(roomId, value.page.threadRootId);
-  const authority = historyDiskAuthority(device, key);
+  const authority = chatMessageCacheAuthority(roomId, value.page.threadRootId);
   if (!authority.current()) return false;
   revisions.set(key, (revisions.get(key) ?? 0) + 1);
   memory.set(key, value);

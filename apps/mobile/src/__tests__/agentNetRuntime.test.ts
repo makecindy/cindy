@@ -14,6 +14,7 @@ import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { parseAttachmentOssRef } from '@/session/attachmentOssRef';
 
 const fake = vi.hoisted(() => ({ target: vi.fn(), open: vi.fn(), identity: vi.fn(), enabled: false, agentNetOnly: false,
+  presentation: {} as Record<string, unknown>,
   onlyEncrypted: false, createTransport: vi.fn(), rawFetch: vi.fn(), verifyCertificate: vi.fn(), readDirectory: vi.fn(),
   routeGeneration: 0, preferencesGeneration: 0, preferencesReady: true, readPreferences: vi.fn(async () => {}),
   routeListeners: new Set<() => void>(), preferenceListeners: new Set<() => void>(),
@@ -27,7 +28,8 @@ vi.mock('@/api/client', async original => ({
   ...await original<typeof import('@/api/client')>(), apiFetchRaw: fake.rawFetch,
 }));
 vi.mock('expo-network', () => ({ getIpAddressAsync: vi.fn() }));
-vi.mock('react-native', () => ({ AppState: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) } }));
+vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: vi.fn(() => ({ remove: vi.fn() })) } }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => fake.presentation }));
 vi.mock('@/config/env', () => ({ DEVICE_LINK_API_BASE_URL: 'https://relay.example.test',
   getOfficialDeviceLinkApiBaseUrl: () => 'https://relay.example.test', getOfficialAgentNetApiBaseUrl: () => 'https://agent-net.example.test' }));
 vi.mock('@/device-link/agentNetNative', () => ({
@@ -65,11 +67,12 @@ import type { PortableSocketOptions } from '@cindy/agent-net/portable';
 import * as Network from 'expo-network';
 import { clearMobileAgentNetIdentityRefusal, openMobileAgentNetSocket, isMobileAgentNetActive, mobileAgentNetIdentityRefused,
   mobileAgentNetShouldUseLegacyPeer, mobileAgentNetShouldProbeLegacyPeer,
-  notifyMobileAgentNetNetworkChanged, stopMobileAgentNetRuntime } from '@/device-link/agentNetRuntime';
+  mobileAgentNetPeerConnectedAt, notifyMobileAgentNetNetworkChanged, stopMobileAgentNetRuntime } from '@/device-link/agentNetRuntime';
 import { uploadMobileAttachment, uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { canUploadEncryptedMobileMedia, prepareMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 beforeEach(() => {
+  for (const key of Object.keys(fake.presentation)) delete fake.presentation[key];
   fake.routeGeneration = 0; fake.preferencesGeneration = 0; fake.preferencesReady = true;
   fake.modeIdentity = null;
   fake.nativeLocalIps = null;
@@ -194,7 +197,12 @@ it('uses a cached peer during foreground refresh and keeps a replacement open in
     const replacement = Object.assign(new EventEmitter(), { close(this: EventEmitter) { this.emit('close', 1000); },
       restrictPeers() {}, certificateFor: (id: string) => id === 'replacement-peer' ? {} : undefined });
     fake.open.mockImplementationOnce(() => new Promise(resolve => { finishOpen = () => resolve(replacement); }));
+    const oldPathChanged = fake.open.mock.lastCall![0].onPathChanged;
+    oldPathChanged('cached', 'relay');
+    expect(mobileAgentNetPeerConnectedAt('cached')).toBeTypeOf('number');
     const opening = openMobileAgentNetSocket(options);
+    oldPathChanged('cached', 'direct');
+    expect(mobileAgentNetPeerConnectedAt('cached')).toBeNull();
     let available: boolean | undefined;
     const waiting = prepareMobileAgentNetMedia({ deviceId: 'replacement-peer' }).then(() => { available = canUploadEncryptedMobileMedia('replacement-peer'); });
     socket.close();
@@ -624,7 +632,10 @@ it.each([
 it('supplements peer official region STUN on mobile official network without changing relayUdpServer', async () => {
   fake.enabled = true;
   fake.agentNetOnly = false;
-  const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn() });
+  const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn(), replaceRelayConnection: vi.fn() });
+  const suspend = vi.fn();
+  Object.assign(fake.presentation, { rtcOffer: vi.fn(), rtcAnswer: vi.fn(), rtcSend: vi.fn(), rtcClose: vi.fn(),
+    rtcSuspend: suspend, addListener: () => ({ remove() {} }) });
   socket.close.mockImplementation(() => socket.emit('close', 1000));
   const configureUdpServer = vi.fn(async () => undefined);
   const configureStunServers = vi.fn(async () => undefined);
@@ -662,6 +673,17 @@ it('supplements peer official region STUN on mobile official network without cha
         'agent-net-stun.cindy.app:3479',
       ]);
     });
+    const transportOptions = fake.createTransport.mock.calls[0][1];
+    expect(transportOptions.webrtcRole).toBe('initiator');
+    const closed = vi.fn();
+    transportOptions.webrtcRuntime.create('old-route', { closed });
+    notifyMobileAgentNetNetworkChanged({ routeChanged: true });
+    expect(closed).toHaveBeenCalledOnce();
+    expect(socket.replaceRelayConnection).toHaveBeenCalledOnce();
+    transportOptions.webrtcRuntime.create('new-route', { closed });
+    stopMobileAgentNetRuntime();
+    expect(closed).toHaveBeenCalledTimes(2);
+    expect(suspend).toHaveBeenCalledTimes(2);
   } finally {
     stopMobileAgentNetRuntime();
     vi.unstubAllGlobals();
@@ -745,6 +767,7 @@ it('enumerates multi-interface local candidates with OTA fallback and wires Fake
     await expect(openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' })).resolves.toBe(socket);
     expect(await captured.readAddresses?.()).toEqual(['192.168.1.77']);
     expect(captured.options?.resolveUdpServer).toBeUndefined();
+    expect(captured.options?.webrtcRuntime).toBeUndefined();
   } finally {
     stopMobileAgentNetRuntime();
   }
