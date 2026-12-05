@@ -396,6 +396,13 @@
     "failed": "No se pudieron habilitar las páginas interactivas. Verifica la conexión y la versión del complemento, y vuelve a intentarlo."
   },
   "openLinkHost": "Abrir {{host}}",
+  "structuredStatusRunning": "En curso",
+  "structuredStatusQueued": "En cola",
+  "structuredStatusSuccess": "Correcto",
+  "structuredStatusFailure": "Fallido",
+  "structuredStatusWaiting": "En espera",
+  "structuredStatusCancelled": "Cancelado",
+  "structuredStatusSkipped": "Omitido",
   "prStatus": {
     "checksFailed": "Con errores",
     "checksPending": "En espera",

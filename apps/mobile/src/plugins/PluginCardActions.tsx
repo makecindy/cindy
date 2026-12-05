@@ -68,13 +68,20 @@ import { PluginCardRecipients } from "./PluginCardRecipients";
 import { invokePlugin } from "./pluginClient";
 import { PluginModelPicker } from "./PluginModelPicker";
 import { PluginNativeIntent } from "./PluginNativeIntent";
+import {
+  PluginStructuredCard,
+  parseStructuredActionHints,
+  parseStructuredParts,
+  type StructuredAction,
+  type StructuredParts,
+} from "./PluginStructuredCard";
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { Check, CircleMinus, CircleX, Clock, ExternalLink, GitBranch, RotateCcw, Settings, ChevronDown } from 'lucide-react-native';
 import { prStatusVisual } from '@/session/prStatusVisual';
 import { taskAutoArchive } from './taskAutoArchive';
 import { formatByteSize } from '@cindy/maker-shared/file-preview';
 
-interface Action {
+interface Action extends StructuredAction {
   id: string;
   label: string;
   prompt?: string;
@@ -149,6 +156,7 @@ function parse(value: unknown): {
   prSettings?: PrSettingsMeta;
   prStatus: PrStatusSlot[];
   taskArchive?: TaskArchive;
+  structured?: StructuredParts;
 } | null {
   if (!value || typeof value !== "object") return null;
   const data = value as Record<string, unknown>;
@@ -190,13 +198,16 @@ function parse(value: unknown): {
         typeof rawClear.selected === "boolean"
         ? { id: rawClear.id, label: rawClear.label, selected: rawClear.selected }
         : undefined;
+      const { icon: _icon, iconOnly: _iconOnly, disclosure: _disclosure, zone: _zone, modelSelect: _modelSelect, ...rest } = item;
       return {
-        ...item,
+        ...rest,
+        ...parseStructuredActionHints(item as unknown as Record<string, unknown>),
         displayParts: displayParts?.length ? displayParts : undefined,
         ...(clearAction ? { clearAction } : { clearAction: undefined }),
       };
     });
   const prSettings = parsePrSettingsMeta(data.prSettings);
+  const structured = parseStructuredParts(data.structured);
   return {
     mail: parseMailCard(data.mail),
     legacyMail: data.legacyMail === true,
@@ -211,6 +222,7 @@ function parse(value: unknown): {
     ...(prSettings ? { prSettings } : {}),
     prStatus: parsePrStatusSlots(data.prStatus),
     ...(isTaskArchive(data.taskArchive) ? { taskArchive: { auto: data.taskArchive.auto } } : {}),
+    ...(structured ? { structured } : {}),
   };
 }
 function isTaskArchive(value: unknown): value is TaskArchive {
@@ -261,6 +273,7 @@ function CardControls({
   prSettings,
   prStatus,
   taskArchive,
+  structured,
   deviceId,
   sessionId,
   callId,
@@ -268,6 +281,7 @@ function CardControls({
   onOpenSessionLink,
   text,
 }: {
+  structured?: StructuredParts;
   text?: string;
   live?: string;
   prSettings?: PrSettingsMeta;
@@ -295,6 +309,9 @@ function CardControls({
   // detail lines, and compact buttons. Mail cards keep their editor layout.
   const compact = !mail && !legacyMail;
   const projectedLines = compact && text ? text.split("\n").map((line) => line.trim()).filter(Boolean) : [];
+  // Cards that mark their own structure (status, progress, details) get the native structured
+  // layout. PR status slots and the archive button stay with the regular layout.
+  const structuredCard = compact && !history && !prStatus.length && !taskArchive ? structured : undefined;
   // The GitHub / GitLab card has a stable action vocabulary. Keep its settings and inline
   // follow-up model controls grouped instead of mixing them into the footer. Unknown/legacy
   // cards retain the generic layout.
@@ -817,7 +834,17 @@ function CardControls({
           readMedia={() => Promise.reject(new Error('PLUGIN_PAGE_CLOSED'))}
         />
       ) : null}
-      {lines.length ? (
+      {structuredCard ? (
+        <PluginStructuredCard
+          lines={projectedLines}
+          structured={structuredCard}
+          items={items}
+          liveStatus={live ? <LiveStatus label={live} /> : undefined}
+          busyAction={busyAction}
+          locked={busy || unknown || status !== "online"}
+          choose={choose}
+        />
+      ) : lines.length ? (
         <View style={styles.headerBlock}>
           <View style={styles.headerRow}>
             <View style={[styles.cardHeader, styles.headerContent]}>
@@ -973,7 +1000,7 @@ function CardControls({
           );
         })}
       </View> : null}
-      {(mail && !history) || prStatus.length || buttons.length || live || taskArchive || settingsOpen || items.some((action) => action.toggle) || modelChoices.length || modelPicker ? <View style={mail && !history ? styles.mailFooter : compact ? styles.compactFooter : undefined}>
+      {!structuredCard && ((mail && !history) || prStatus.length || buttons.length || live || taskArchive || settingsOpen || items.some((action) => action.toggle) || modelChoices.length || modelPicker) ? <View style={mail && !history ? styles.mailFooter : compact ? styles.compactFooter : undefined}>
         {mail && !history ? (
           <View style={styles.mailInfo}>
             <Text style={styles.note}>{mail.fromLabel}: {mail.from}</Text>
