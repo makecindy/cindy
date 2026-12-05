@@ -115,6 +115,116 @@ describe('createGhCliTokenSource', () => {
     expect(execFileFn).toHaveBeenCalledTimes(1);
   });
 
+  it('没有 github.com 账号时返回完整的空列表', async () => {
+    // 未登录任何账号时 gh 输出 `{"hosts":{}}` 并正常退出:这是「确实没有」,不是读不到。
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
+        cb(null, JSON.stringify({ hosts: {} }), ''),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins()).toEqual({ logins: [], complete: true });
+  });
+
+  it('零退出但带 state=error 的账号时保留可用账号并标记列表不完整', async () => {
+    // `gh auth status --json` 在个别账号校验失败时仍以 0 退出,只把那个账号标成 error。
+    // 读得到的账号必须照样探测(否则一个无关坏账号会永久拦住恢复);
+    // 同时这份列表不完整,不能据此写「没有账号能读」的失败记忆。
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
+        cb(
+          null,
+          JSON.stringify({
+            hosts: {
+              'github.com': [
+                { login: 'me', state: 'success', active: true },
+                { login: 'work', state: 'error' },
+              ],
+            },
+          }),
+          '',
+        ),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
+  });
+
+  it('没查完的账号(state=timeout)也算列表不完整,不能当成没有账号能读', async () => {
+    // gh 2.101 会给没在规定时间内查完的账号返回 state=timeout。把这种条目当成「读不到」
+    // 会让调用方写出「本机没有账号能读这个仓库」的失败记忆,把一条读得到的 PR 钉成不存在。
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
+        cb(
+          null,
+          JSON.stringify({
+            hosts: {
+              'github.com': [{ login: 'me', state: 'success', active: true }, { login: 'work', state: 'timeout' }],
+            },
+          }),
+          '',
+        ),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
+  });
+
+  it('gh auth status 非零退出时返回 null,不当成空列表', async () => {
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
+        cb(new Error('timeout'), '', ''),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins()).toBeNull();
+  });
+
+  it('gh 二进制不存在(ENOENT)时按读完的空账号列表收口', async () => {
+    // 用插件 PAT / GitHub App 授权、又没装 gh 的机器:本机确实没有本地账号源。
+    // 仍记成「没读准」会让每次刷新都重跑失败的探测,PR 状态停在 fetch-failed。
+    const err = Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) => cb(err, '', ''),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins()).toEqual({ logins: [], complete: true });
+  });
+
+  it('账号列表读准后丢掉已登出账号的 token 缓存', async () => {
+    let now = 0;
+    let hosts = [
+      { login: 'me', state: 'success', active: true },
+      { login: 'work', state: 'success' },
+    ];
+    const execFileFn = vi.fn(
+      (_file: string, args: string[], _opts: { timeout: number }, cb: ExecCb) => {
+        if (args[1] === 'status') {
+          cb(null, JSON.stringify({ hosts: { 'github.com': hosts } }), '');
+          return;
+        }
+        cb(null, `token-${args.at(-1)}`, '');
+      },
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false, now: () => now });
+    const tokenProbes = () =>
+      execFileFn.mock.calls.filter((call) => call[1].includes('--user') && call[1].includes('work')).length;
+
+    expect(await src.listLogins()).toEqual({ logins: ['me', 'work'], complete: true, activeLogin: 'me' });
+    // 读 work 的 token 是在列表快照之后(它的 TTL 比列表晚到期)。
+    now = 5 * 60_000;
+    expect(await src.readTokenForLogin('work')).toBe('token-work');
+    expect(tokenProbes()).toBe(1);
+
+    // work 在 Cindy 外面登出:下一次列表读准后,缓存里不该再留它的 token。
+    hosts = [{ login: 'me', state: 'success', active: true }];
+    now = 11 * 60_000;
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: true, activeLogin: 'me' });
+    expect(await src.readTokenForLogin('work')).toBe('token-work');
+    expect(tokenProbes()).toBe(2);
+  });
+
   it('可用性探测只执行静默账号 API，不读取或污染 token cache', async () => {
     const execFileFn = vi.fn(
       (_file: string, args: string[], opts: { timeout: number }, cb: ExecCb) => {
