@@ -28,33 +28,34 @@ vi.mock('../../appSessionState.js', () => ({
 vi.mock('../../deepLink.js', () => ({ getDeepLinkMainWindow: () => ipc.mainWindow }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: () => undefined,
+  guardTrustedAppRendererIpcOnEvent: () => true,
   isTrustedAppRendererWindow: () => true,
 }));
 
 
 describe('worker creation prefs sync IPC boundary', () => {
-  it('rejects an untrusted sender before parsing or mutating the process-wide cache', () => {
-    const denied = new Error('[PERMISSION_DENIED] untrusted renderer');
-    const assertTrustedSender = vi.fn(() => {
-      throw denied;
-    });
+  // 回归：SYNC_WORKER_CREATION_PREFS 挂载于 ipcMain.on；非可信或销毁期调用必须静默拦截、
+  // 不抛 uncaughtException，且不得修改进程级默认权限缓存。
+  it('drops an untrusted sender without throwing before parsing or mutating the process-wide cache', () => {
+    const isTrustedSender = vi.fn(() => false);
     const setWorkerPermissionMode = vi.fn();
     const handler = createWorkerCreationPrefsSyncHandler({
-      assertTrustedSender,
+      isTrustedSender,
       setWorkerPermissionMode,
     });
 
     expect(() =>
       handler({ sender: 'webview' }, { workerPermissionMode: 'bypassPermissions' }),
-    ).toThrow(denied);
+    ).not.toThrow();
+    expect(isTrustedSender).toHaveBeenCalledTimes(1);
     expect(setWorkerPermissionMode).not.toHaveBeenCalled();
   });
 
   it('accepts only supported permission modes from a trusted renderer', () => {
-    const assertTrustedSender = vi.fn();
+    const isTrustedSender = vi.fn(() => true);
     const setWorkerPermissionMode = vi.fn();
     const handler = createWorkerCreationPrefsSyncHandler({
-      assertTrustedSender,
+      isTrustedSender,
       setWorkerPermissionMode,
     });
 
@@ -62,7 +63,7 @@ describe('worker creation prefs sync IPC boundary', () => {
     handler({ sender: 'app' }, { workerPermissionMode: 'root' });
     handler({ sender: 'app' }, null);
 
-    expect(assertTrustedSender).toHaveBeenCalledTimes(3);
+    expect(isTrustedSender).toHaveBeenCalledTimes(3);
     expect(setWorkerPermissionMode).toHaveBeenCalledTimes(1);
     expect(setWorkerPermissionMode).toHaveBeenCalledWith('bypassPermissions');
   });
@@ -77,7 +78,7 @@ it('fences route and permission snapshots by sender and active owner generation'
   const route = { agent: 'pi', model: 'test-model', effort: 'high', fast: false, providerId: 'test', agentDeviceId: null };
   let trusted = true;
   const handler = createWorkerCreationPrefsSyncHandler({
-    assertTrustedSender: () => { if (!trusted) throw new Error('untrusted'); },
+    isTrustedSender: () => trusted,
     setWorkerPermissionMode, getActiveOwner: () => owner, setSelection,
   });
   handler({}, { workerPermissionMode: 'auto', ownerStamp: owner, selection: route });
@@ -86,7 +87,7 @@ it('fences route and permission snapshots by sender and active owner generation'
   handler({}, { workerPermissionMode: null, ownerStamp: { ...owner, ownerGeneration: 1 }, selection: null });
   handler({}, { workerPermissionMode: null, ownerStamp: { ...owner, dataOwnerId: 'other' }, selection: null });
   trusted = false;
-  expect(() => handler({}, { workerPermissionMode: 'auto', ownerStamp: owner, selection: null })).toThrow('untrusted');
+  expect(() => handler({}, { workerPermissionMode: 'auto', ownerStamp: owner, selection: null })).not.toThrow();
   expect(setSelection).toHaveBeenCalledTimes(1);
   expect(setWorkerPermissionMode.mock.calls).toEqual([['auto']]);
 });
@@ -101,7 +102,7 @@ describe('worker roles remote read/write boundary', () => {
   it('mirrors the role list only for the active owner and drops a list it cannot parse', () => {
     const setSelection = vi.fn();
     const handler = createWorkerCreationPrefsSyncHandler({
-      assertTrustedSender: vi.fn(), setWorkerPermissionMode: vi.fn(), getActiveOwner: () => owner, setSelection,
+      isTrustedSender: vi.fn(() => true), setWorkerPermissionMode: vi.fn(), getActiveOwner: () => owner, setSelection,
     });
     handler({}, { workerPermissionMode: 'auto', ownerStamp: owner, roles });
     expect(setSelection).toHaveBeenLastCalledWith(null, owner, roles);

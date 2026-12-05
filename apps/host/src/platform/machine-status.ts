@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import { promisify } from 'node:util';
-import { buildDeviceInfo } from '../../../desktop/src/main/device-link/deviceInfoCore.js';
+import { buildDeviceInfo, detectDeviceModelLabel } from '../../../desktop/src/main/device-link/deviceInfoCore.js';
 import { readLocalMachineStatusCore } from '../../../desktop/src/main/machines/localStatusCore.js';
 import { normalizeAgentNetReportedName } from '@cindy/device-link';
 
@@ -18,15 +18,16 @@ export function readHostDeviceName(): string {
 
 export async function readHostDeviceInfo() {
   let version = os.release();
-  if (process.platform === 'darwin') {
-    try {
-      const { stdout } = await run('/usr/bin/sw_vers', ['-productVersion'], probe);
-      version = stdout.trim() || version;
-    } catch {
-      // Use the kernel release if the product version is unavailable.
-    }
-  }
-  return buildDeviceInfo(version);
+  const [swVersion, modelLabel] = await Promise.all([
+    process.platform === 'darwin'
+      ? run('/usr/bin/sw_vers', ['-productVersion'], probe)
+          .then(({ stdout }) => stdout.trim() || null)
+          .catch(() => null)
+      : Promise.resolve(null),
+    detectDeviceModelLabel(),
+  ]);
+  if (swVersion) version = swVersion;
+  return buildDeviceInfo(version, { modelLabel });
 }
 
 async function readMacIdleSeconds(): Promise<number | null> {

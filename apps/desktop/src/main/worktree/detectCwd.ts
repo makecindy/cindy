@@ -183,13 +183,13 @@ function recordGitUnavailable(
   detectCwdResultCache.clear();
 }
 
-// Short-TTL stat-validated cache for completed `detectCwd` probes.
-// Eliminates repeated `git` spawns during focus / session-switch / tool-message
-// bursts (where Windows `CreateProcessW` synchronously blocks the main thread)
+// Stat-validated cache for completed `detectCwd` probes.
+// Eliminates repeated `git` spawns across focus / session-switch / draft-submit
+// flows (where Windows `CreateProcessW` synchronously blocks the main thread)
 // while validating cwd directory identity, `.git` stat/content + `HEAD` content
 // (or ancestor absence of `.git`) before every hit so `git checkout`,
 // `git worktree remove`, and `git init` are observed immediately with zero staleness.
-const DETECT_CWD_CACHE_TTL_MS = 5_000;
+const DETECT_CWD_CACHE_TTL_MS = 60_000;
 const DETECT_CWD_CACHE_MAX_ENTRIES = 64;
 const DETECT_CWD_VALIDATION_TIMEOUT_MS = 500;
 const MAX_NON_GIT_ANCESTOR_WALK = 64;
@@ -582,7 +582,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
     // Keep timeout/pool exhaustion unknown; falling back to a symlink spelling
     // could recreate the false linked-worktree result we are trying to avoid.
     if (err?.code === 'WORKDIR_PROBE_TIMEOUT' || err?.code === 'WORKDIR_PROBE_UNAVAILABLE') throw err;
-    if (err?.code === 'ENOENT') return null;
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
     return cwd;
   });
   const out: DetectCwdResp = {
@@ -730,7 +730,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
     }
   }
 
-  // A missing directory can only answer the cwd-independent installation check.
+  // A missing or non-directory path can only answer the cwd-independent installation check.
   if (physicalCwd === null) return out;
 
   // 2. rev-parse --show-toplevel: 拿 repo 根

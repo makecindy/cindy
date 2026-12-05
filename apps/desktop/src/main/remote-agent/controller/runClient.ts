@@ -6,9 +6,10 @@
  * 大载荷先分段上传再引用。
  *
  * 链路抖动由拉取器处理(poll 按游标幂等)；reply / push 链路失败时按同一 id / 序号重试(对方按
- * id 去重，歧义交付不会重复投递)；open / call 不自动重放，结果不明时由调用方决定。对方长时间
+ * id 去重，歧义交付不会重复投递)；open / call 交付不明时不自动重放。定时选模确认未写出才补试一次。对方长时间
  * 不可达时拉取器结束任务并报告原因。
  */
+import { setTimeout as delayFor } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 
@@ -19,10 +20,12 @@ import {
   REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS,
   REMOTE_AGENT_MAX_PAYLOAD_BYTES,
   REMOTE_AGENT_MAX_UPLOAD_CHUNKS,
+  REMOTE_AGENT_PLUGIN_ENGINE_KIND,
   REMOTE_AGENT_UPLOAD_CHUNK_BYTES,
   parseRemoteAgentCaps,
   parseRemoteAgentStreamItem,
   shortDeviceRef,
+  type RemoteAgentWalkApproval,
   type RemoteAgentCaps,
   type RemoteAgentErrorInfo,
   type RemoteAgentEngineKind,
@@ -39,6 +42,7 @@ import { LineSplitter } from '../eventLog';
 import { openPayloadFieldBytes, remoteAgentStartupTiming, type StartupPayloadStats } from '../startupTiming';
 import { isRetryableLinkError, RemoteAgentPoller, type PolledRun, type RemoteAgentInvoke } from './poller';
 import { isDeliveryBackpressure, RemoteAgentDeliveryGate } from './deliveryPressure';
+import { currentScheduledModelDispatch } from './scheduledModelDispatch';
 
 export { isRetryableLinkError, RemoteAgentPoller, type RemoteAgentInvoke } from './poller';
 
@@ -117,12 +121,19 @@ export interface RemoteAgentRunHandlers {
   onClosed(reason: string, error?: RemoteAgentErrorInfo, idleReclaimed?: boolean): void;
   /** 本机还有这个任务的工作在进行、对方看不到(拉取时报 hold，对方不按闲置收回)。 */
   holdsRemote?(): boolean;
+  walkApproval?(): RemoteAgentWalkApproval | undefined;
   onSend?(): void;
-  recoverAuthorization?(): Promise<void>;
+  recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
+  canRecoverAuthorization?(): boolean;
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isUnwrittenBackpressure(error: unknown): boolean {
+  const transport = error instanceof DeviceLinkError ? error : error instanceof Error ? error.cause : undefined;
+  return transport instanceof DeviceLinkError && transport.code === 'BACKPRESSURE' && transport.inFlight === false;
 }
 
 function isInvokeResultTimeout(error: unknown): error is Error {
@@ -159,12 +170,17 @@ export class RemoteAgentRunClient implements PolledRun {
   private pushSeq = 0;
   /** Stop invalidates unsent calls, including those waiting for link admission. */
   private sendGeneration = 0;
+  private modelGeneration = 0;
   /** 在途的 push 批次(含重试中的)。 */
   private pushing = 0;
   /** 正在回答的反向请求(从收到到回包交付完)。 */
   private answering = 0;
   private readonly pendingCalls = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
-  private started: { resolve(handle: Record<string, unknown>): void; reject(error: Error): void } | null = null;
+  private started: {
+    resolve(handle: Record<string, unknown>): void;
+    reject(error: Error): void;
+    replied?: Map<string, AbortController>;
+  } | null = null;
   private readonly splitter = new LineSplitter(MAX_LINE_BYTES);
   private readonly inflight = new Map<string, AbortController>();
   private readonly deliveryAbort = new AbortController();
@@ -191,8 +207,12 @@ export class RemoteAgentRunClient implements PolledRun {
     });
   }
 
-  async recoverAuthorization(): Promise<void> {
-    if (!this.closed) await this.handlers.recoverAuthorization?.();
+  async recoverAuthorization(options?: { force?: boolean }): Promise<void> {
+    if (!this.closed) await this.handlers.recoverAuthorization?.(options);
+  }
+
+  canRecoverAuthorization(): boolean {
+    return !this.closed && (this.handlers.canRecoverAuthorization?.() ?? Boolean(this.handlers.recoverAuthorization));
   }
 
   static async caps(invoke: RemoteAgentInvoke): Promise<RemoteAgentCaps> {
@@ -316,7 +336,11 @@ export class RemoteAgentRunClient implements PolledRun {
       if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
       requireActive?.();
       const started = new Promise<Record<string, unknown>>((resolve, reject) => {
-        this.started = { resolve, reject };
+        this.started = {
+          resolve,
+          reject,
+          ...(agentKind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? { replied: new Map() } : {}),
+        };
       });
       try {
         await timing.measure('open-request', () => {
@@ -349,19 +373,27 @@ export class RemoteAgentRunClient implements PolledRun {
   }
 
   /** 调用对方会话的一个方法，等结果。 */
-  call(method: RemoteAgentMethod, args: unknown[]): Promise<unknown> {
-    return this.callWithId(this.newId(), method, args);
+  call(method: RemoteAgentMethod, args: unknown[], assertScheduledModelCurrent?: () => void): Promise<unknown> {
+    return this.callWithId(this.newId(), method, args, undefined, undefined, assertScheduledModelCurrent);
   }
 
   /** 预先分配的 callId(需要先把回调登记到 callId 上时用)。 */
-  async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal, onDispatch?: () => void): Promise<unknown> {
+  async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal, onDispatch?: () => void, assertScheduledModelCurrent?: () => void): Promise<unknown> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on the other computer.');
     if (method === 'abort' || method === 'requestGracefulStop') this.sendGeneration += 1;
+    if (method === 'setModel') this.modelGeneration += 1;
+    const modelGeneration = this.modelGeneration;
     const generation = this.sendGeneration;
     const requireActive = () => {
       if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
       if (signal?.aborted || ((method === 'send' || method === 'steer') && generation !== this.sendGeneration)) {
         throw new DOMException('The message was cancelled before delivery to the other computer.', 'AbortError');
+      }
+      if (method === 'setModel' && assertScheduledModelCurrent) {
+        if (generation !== this.sendGeneration || modelGeneration !== this.modelGeneration) {
+          throw new DOMException('Model selection superseded', 'AbortError');
+        }
+        assertScheduledModelCurrent();
       }
     };
     const result = new Promise<unknown>((resolve, reject) => {
@@ -375,15 +407,40 @@ export class RemoteAgentRunClient implements PolledRun {
       // Stop can overtake gzip or a chunk acknowledgement, including the final
       // await before dispatch. Never deliver that old send after Stop.
       requireActive();
-      const delivery = this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
+      const schedule = method === 'setModel' ? currentScheduledModelDispatch() : undefined;
+      const retrySignal = schedule?.signal && signal
+        ? AbortSignal.any([schedule.signal, signal])
+        : schedule?.signal ?? signal;
+      const dispatch = (retry: boolean) => this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
+        ...(retry && retrySignal ? { cancelBeforeWrite: retrySignal } : {}),
+        ...(assertScheduledModelCurrent && method === 'setModel' ? {
+          assertScheduledModelCurrent: requireActive,
+          ...(schedule ? { skipScheduledModelRetry: true as const } : {}),
+        } : {}),
         beforeDispatch: () => {
           requireActive();
+          schedule?.signal?.throwIfAborted();
+          schedule?.assertCurrent?.();
+          if (retry && generation !== this.sendGeneration) {
+            throw new DOMException('The scheduled model selection was stopped.', 'AbortError');
+          }
           onDispatch?.();
         },
       });
+      const delivery = async () => {
+        try {
+          await dispatch(false);
+        } catch (error) {
+          if (!schedule || !retrySignal || !isUnwrittenBackpressure(error)) throw error;
+          await delayFor(500, undefined, { signal: retrySignal });
+          requireActive();
+          await dispatch(true);
+        }
+      };
+      const delivered = delivery();
       if (method === 'send') this.handlers.onSend?.();
       try {
-        await delivery;
+        await delivered;
       } catch (error) {
         if (!isInvokeResultTimeout(error)) throw error;
         // The peer may have handled this call already. Keep its callId attached
@@ -436,6 +493,7 @@ export class RemoteAgentRunClient implements PolledRun {
 
   async close(mode: 'close' | 'detach', reason: RemoteAgentTeardownReason): Promise<void> {
     if (this.closed) return;
+    this.modelGeneration += 1;
     let delivered = false;
     try {
       await this.invoke([{ op: 'close', runId: this.runId, mode, reason }]);
@@ -454,6 +512,10 @@ export class RemoteAgentRunClient implements PolledRun {
 
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  walkApproval(): RemoteAgentWalkApproval | undefined {
+    return this.closed ? undefined : this.handlers.walkApproval?.();
   }
 
   holdsRemote(): boolean {
@@ -540,8 +602,9 @@ export class RemoteAgentRunClient implements PolledRun {
         void this.answer(item.requestId, item.request);
         return;
       case 'cancel':
-        this.inflight.get(item.requestId)?.abort();
+        (this.inflight.get(item.requestId) ?? this.started?.replied?.get(item.requestId))?.abort();
         this.inflight.delete(item.requestId);
+        this.started?.replied?.delete(item.requestId);
         return;
       case 'ws':
         this.handlers.onWs(item);
@@ -566,7 +629,11 @@ export class RemoteAgentRunClient implements PolledRun {
       if (this.closed || abort.signal.aborted) return;
       await this.deliverReply(requestId, reply, abort.signal);
     } finally {
-      if (this.inflight.get(requestId) === abort) this.inflight.delete(requestId);
+      if (this.inflight.get(requestId) === abort) {
+        this.inflight.delete(requestId);
+        // 已取消的回包也会收到 RPC 回执。启动结果之前仍须认领事件流中后到的 cancel。
+        if (!abort.signal.aborted) this.started?.replied?.set(requestId, abort);
+      }
       this.answering -= 1;
     }
   }
@@ -667,7 +734,7 @@ function remoteAgentLinkGuidanceCode(code: string | undefined): string | undefin
 /** 生产接线：经设备互联后台链路调用某台电脑的远程 Agent 通道。 */
 export function remoteAgentInvoker(
   deviceId: string,
-  invoke: (deviceId: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void }) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>,
+  invoke: (deviceId: string, channel: string, args: unknown[], options?: Parameters<RemoteAgentInvoke>[1]) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>,
 ): RemoteAgentInvoke {
   return async (args, options) => {
     let result: Awaited<ReturnType<typeof invoke>>;

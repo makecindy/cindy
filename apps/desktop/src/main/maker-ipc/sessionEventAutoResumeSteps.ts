@@ -16,6 +16,7 @@ type AutoResumeStepDeps = Pick<
   | 'silentStopAutoResumeGuard'
   | 'interruptedTurnAutoResumeGuard'
   | 'usageLimitAutoResume'
+  | 'networkRecoveryAutoResume'
 >;
 
 /** A running status of the foreground turn (not idle compaction or late background work). */
@@ -121,6 +122,7 @@ export function noteAutoResumeProgress(
       deps.autoResumeBookkeeping.settleOutcome(session.id, progressAttemptToken, 'succeeded');
     }
     deps.usageLimitAutoResume?.noteProgress(session.id);
+    deps.networkRecoveryAutoResume?.noteProgress(session.id);
   }
 }
 

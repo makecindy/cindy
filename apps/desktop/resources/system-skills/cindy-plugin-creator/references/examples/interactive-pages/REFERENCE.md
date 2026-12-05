@@ -20,7 +20,8 @@
 | tools[工具名].resourceUri | 引用已声明资源；工具也必须在 tools[] 中 |
 | tools[工具名].visibility | model、app 或两者；有 UI 声明时省略代表两者 |
 
-CSP 各 origin 必须符合 network.hosts。只经工具调用后端时，connectDomains 和
+CSP 各 origin 必须符合 network.hosts。普通域名及 `*.domain` 沿用主机名匹配；精确 HTTP(S)/WS(S) origin 按协议、主机和端口匹配（默认端口等价，不能使用通配主机或端口）。
+只经工具调用后端时，connectDomains 和
 resourceDomains 都可为空。标准 SDK 由宿主提供，不必给 CDN 增加白名单。
 mcpApps 是 Cindy 的清单写法；标准页面使用 App SDK，不使用 window.openai。
 

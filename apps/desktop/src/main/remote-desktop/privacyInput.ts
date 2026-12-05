@@ -190,14 +190,18 @@ export interface AwayGuardInputMonitor extends PrivacyInputMonitor {
   lockOnExit(): void;
 }
 
-/** `--away-guard`: the helper itself turns physical input, a missed heartbeat or a
- * dead Main into the system lock. `stop()` releases it without a lock (the screen is
+/** `--away-guard`: the helper itself turns physical input or a dead Main into the system
+ * lock; a slow Main does not lock. `stop()` releases it without a lock (the screen is
  * already locked, or remote desktop takes over the display). `ended` runs once: on the
  * confirmed lock, or when the helper is gone. The helper stops reading input as soon
  * as the lock is up and then exits.
  */
 export async function watchAwayGuardInput(
-  /** `failure` is the helper's fixed word when it reported an unconfirmed lock. */
+  /**
+   * `failure` is the helper's fixed word when it reported an unconfirmed lock, or
+   * `unconfirmed` when it was asked to lock and went away without confirming it. No
+   * failure and no lock: it went away without being asked (crashed, killed).
+   */
   ended: (locked: boolean, failure?: string) => void,
   /** Fixed word naming what made the helper lock (key, click, heartbeat, …), for logs. */
   lockingBecause: (reason: string) => void = () => {},
@@ -217,6 +221,8 @@ export async function watchAwayGuardInput(
   }));
   let locked = false;
   let failure: string | undefined;
+  /** Main asked for the lock; gone without confirming it, that lock failed. */
+  let lockRequested = false;
   let watching = false;
   let reported = false;
   let lockedNow: (() => void) | undefined;
@@ -227,7 +233,7 @@ export async function watchAwayGuardInput(
     if (reported || !watching) return;
     reported = true;
     clearInterval(heartbeat);
-    if (!locked && failure) ended(false, failure);
+    if (!locked && (failure || lockRequested)) ended(false, failure ?? 'unconfirmed');
     else ended(locked);
   };
   let buffer = '';
@@ -293,6 +299,7 @@ export async function watchAwayGuardInput(
   const finish = (command: 'lock' | 'release', timeoutMs: number): Promise<void> => {
     // Once locked, the helper has stopped reading input and is exiting by itself.
     if (locked) return Promise.resolve();
+    if (command === 'lock') lockRequested = true;
     write(command);
     let timer: ReturnType<typeof setTimeout>;
     const timedOut = new Promise<void>((resolve) => {
@@ -327,6 +334,9 @@ export async function watchAwayGuardInput(
       await finish('lock', 8000);
       return locked;
     },
-    lockOnExit: () => write('lock'),
+    lockOnExit: () => {
+      lockRequested = true;
+      write('lock');
+    },
   };
 }

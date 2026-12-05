@@ -32,6 +32,7 @@ import {
   type RegionScreenshotAction,
   type RegionScreenshotBegin,
   type RegionScreenshotBitmap,
+  type RegionScreenshotComposeTarget,
   type RegionScreenshotWindow,
   type RegionScreenshotHit,
 } from '../../shared/regionScreenshot';
@@ -54,6 +55,8 @@ export interface DisplayCapture {
 export interface RegionScreenshotResult {
   translationLanguage?: ScreenshotTranslationLanguage;
   ownerScope?: string;
+  /** 从输入框发起的截图要回到的输入框。 */
+  composerTarget?: RegionScreenshotComposeTarget | null;
   action: RegionScreenshotAction;
   image: NativeImage;
   display: Display;
@@ -83,10 +86,60 @@ export interface RegionScreenshotSessionDeps {
   onRevealed?: () => void;
 }
 
-/** 识别程序的矩形 → 全局 DIP。Windows 程序按物理像素回报, macOS 已是 DIP。 */
-function toGlobalDip([left, top, right, bottom]: SnapshotWindow['rect']): RegionRect {
+/** Linux X11 根窗口像素与 Electron DIP 的映射 (单一缩放 + 全部显示器的左上角)。 */
+export interface X11CoordinateMapping {
+  scale: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * Electron 的 screenToDipPoint / dipToScreenPoint 只在 Windows 上存在。X11 上 Electron 把
+ * 根窗口像素按统一缩放折算成 DIP: 根像素 = (DIP − 全部显示器左上角) × scaleFactor
+ * (与 remote-desktop/linuxInput.ts 的 x11InputGeometry 一致)。各显示器缩放不一致时无法
+ * 无歧义换算, 返回 null, 本次不提供窗口吸附与自动滚动, 而不是吸附到错误位置。
+ */
+export function x11CoordinateMapping(
+  displays: readonly Pick<Display, 'scaleFactor' | 'bounds'>[],
+): X11CoordinateMapping | null {
+  const scale = displays[0]?.scaleFactor;
+  if (scale === undefined || !Number.isFinite(scale) || scale <= 0) return null;
+  if (displays.some((display) => display.scaleFactor !== scale)) return null;
+  return {
+    scale,
+    x: Math.min(...displays.map(({ bounds }) => bounds.x)),
+    y: Math.min(...displays.map(({ bounds }) => bounds.y)),
+  };
+}
+
+/** 识别程序的矩形 → 全局 DIP。Windows / Linux X11 程序按物理像素回报, macOS 已是 DIP。 */
+function toGlobalDip(
+  [left, top, right, bottom]: SnapshotWindow['rect'],
+  x11: X11CoordinateMapping | null,
+): RegionRect {
   const rect = { x: left, y: top, width: right - left, height: bottom - top };
-  return process.platform === 'win32' ? screen.screenToDipRect(null, rect) : rect;
+  if (process.platform === 'win32') return screen.screenToDipRect(null, rect);
+  if (process.platform === 'linux' && x11) {
+    return {
+      x: left / x11.scale + x11.x,
+      y: top / x11.scale + x11.y,
+      width: rect.width / x11.scale,
+      height: rect.height / x11.scale,
+    };
+  }
+  return rect;
+}
+
+/** 全局 DIP 点 → 识别程序坐标系。 */
+function toPhysicalPoint(
+  point: { x: number; y: number },
+  x11: X11CoordinateMapping | null,
+): { x: number; y: number } {
+  if (process.platform === 'win32') return screen.dipToScreenPoint(point);
+  if (process.platform === 'linux' && x11) {
+    return { x: (point.x - x11.x) * x11.scale, y: (point.y - x11.y) * x11.scale };
+  }
+  return point;
 }
 
 function toLocal(rect: RegionRect, display: Display): RegionRect {
@@ -108,7 +161,7 @@ export class RegionScreenshotSession {
   private audioCapture: RecordingAudioHost | null = null;
   private recordingControls: RegionRect | null = null;
   private draggingControls = false;
-  private live: { member: Member; selection: RegionRect; mode: RegionCaptureMode; sampling: boolean; lastSample: number; editing: boolean; layout: ScrollCaptureLayout | null; autoScrollAvailable: boolean; automatic: boolean; target: SnapshotWindow | null; targetResolved: boolean; ignoring: boolean; previewHeight: number } | null = null;
+  private live: { member: Member; selection: RegionRect; mode: RegionCaptureMode; sampling: boolean; lastSample: number; editing: boolean; layout: ScrollCaptureLayout | null; autoScrollAvailable: boolean; automatic: boolean; target: SnapshotWindow | null; targetResolved: boolean; targetLookup: Promise<SnapshotWindow | null> | null; ignoring: boolean; previewHeight: number } | null = null;
   private scrollPointerTimer: ReturnType<typeof setInterval> | null = null;
   private revealTimer: ReturnType<typeof setTimeout> | null = null;
   private revealed = false;
@@ -126,7 +179,18 @@ export class RegionScreenshotSession {
       this.onDisplaysChanged();
   };
 
-  constructor(private readonly deps: RegionScreenshotSessionDeps) {}
+  /** Linux X11 定格时的坐标映射; 显示器变化会直接结束会话, 不需要刷新。 */
+  private readonly x11: X11CoordinateMapping | null;
+  /** 可吸附 / 可滚动的窗口; Linux 缩放无法换算时为空, 退回手动框选。 */
+  private readonly windows: readonly SnapshotWindow[];
+
+  constructor(private readonly deps: RegionScreenshotSessionDeps) {
+    this.x11 = process.platform === 'linux' ? x11CoordinateMapping(screen.getAllDisplays()) : null;
+    this.windows = process.platform === 'linux' && !this.x11 ? [] : deps.windows;
+    if (process.platform === 'linux' && !this.x11 && deps.windows.length > 0) {
+      log.info('mixed X11 display scaling, window snapping and auto scroll disabled');
+    }
+  }
 
   get isClosed(): boolean {
     return this.closed;
@@ -235,11 +299,11 @@ export class RegionScreenshotSession {
     const size = image.getSize();
     const viewport = { width: display.bounds.width, height: display.bounds.height };
     const windows: RegionScreenshotWindow[] = [];
-    this.deps.windows.forEach((window, id) => {
-      const rect = intersectRegion(toLocal(toGlobalDip(window.rect), display), viewport);
+    this.windows.forEach((window, id) => {
+      const rect = intersectRegion(toLocal(toGlobalDip(window.rect, this.x11), display), viewport);
       if (rect) windows.push({ id, rect,
         ...(window.snapRects ? { snapRects: window.snapRects
-          .map((region) => intersectRegion(toLocal(toGlobalDip(region), display), viewport))
+          .map((region) => intersectRegion(toLocal(toGlobalDip(region, this.x11), display), viewport))
           .filter((region): region is RegionRect => region !== null) } : {}),
       });
     });
@@ -316,6 +380,27 @@ export class RegionScreenshotSession {
     }
   }
 
+  private excludedOverlayIds(): number[] {
+    if (process.platform !== 'darwin' && process.platform !== 'linux') return [];
+    const ids: number[] = [];
+    for (const { overlay } of this.members.values()) {
+      if (overlay.window.isDestroyed()) continue;
+      const fromMedia = Number(overlay.window.getMediaSourceId?.().split(':')[1]);
+      if (Number.isSafeInteger(fromMedia) && fromMedia > 0) {
+        ids.push(fromMedia);
+        continue;
+      }
+      if (process.platform === 'linux') {
+        const handle = overlay.window.getNativeWindowHandle?.();
+        if (handle && handle.length >= 4) {
+          const xid = handle.readUInt32LE(0);
+          if (xid > 0) ids.push(xid);
+        }
+      }
+    }
+    return ids;
+  }
+
   async elementsAt(
     sender: WebContents,
     frame: Electron.WebFrameMain | null,
@@ -327,25 +412,21 @@ export class RegionScreenshotSession {
     const member = this.member(sender, frame, token);
     if (!member || !Number.isInteger(windowId)) return null;
     if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x + y)) return null;
-    if (!this.deps.windows[windowId as number]) return null;
+    if (!this.windows[windowId as number]) return null;
     const { display } = member.capture;
     if (x < 0 || y < 0 || x >= display.bounds.width || y >= display.bounds.height) return null;
     const global = { x: x + display.bounds.x, y: y + display.bounds.y };
-    const point = process.platform === 'win32' ? screen.dipToScreenPoint(global) : global;
-    const excluded = process.platform === 'darwin'
-      ? [...this.members.values()].filter(({ overlay }) => !overlay.window.isDestroyed())
-        .map(({ overlay }) => Number(overlay.window.getMediaSourceId().split(':')[1]))
-        .filter((id) => Number.isSafeInteger(id) && id > 0)
-      : [];
-    const window = await this.deps.helper.windowAt(this.deps.windows, point.x, point.y, excluded);
+    const point = toPhysicalPoint(global, this.x11);
+    const excluded = this.excludedOverlayIds();
+    const window = await this.deps.helper.windowAt(this.windows, point.x, point.y, excluded);
     if (this.closed) return null;
     if (!window) return { window: null, rects: [] };
     const hit = await this.deps.helper.elements(window, point.x, point.y);
     if (this.closed) return null;
     return {
-      window: { id: this.deps.windows.indexOf(window), rect: toLocal(toGlobalDip(window.rect), display) },
-      rects: hit.rects.map((rect) => toLocal(toGlobalDip(rect), display)),
-      ...(hit.preferredRect ? { preferredRect: toLocal(toGlobalDip(hit.preferredRect), display) } : {}),
+      window: { id: this.windows.indexOf(window), rect: toLocal(toGlobalDip(window.rect, this.x11), display) },
+      rects: hit.rects.map((rect) => toLocal(toGlobalDip(rect, this.x11), display)),
+      ...(hit.preferredRect ? { preferredRect: toLocal(toGlobalDip(hit.preferredRect, this.x11), display) } : {}),
     };
   }
 
@@ -386,15 +467,27 @@ export class RegionScreenshotSession {
     if (croppedSize.width * croppedSize.height > 32_000_000) return null;
     const helperReady = this.helperAvailable();
     const center = { x: display.bounds.x + selection.x + selection.width / 2, y: display.bounds.y + selection.y + selection.height / 2 };
-    const physical = process.platform === 'win32' ? screen.dipToScreenPoint(center) : center;
+    const physical = toPhysicalPoint(center, this.x11);
     const target = helperReady
-      ? (this.deps.windows.find(({ rect }) => physical.x >= rect[0] && physical.x < rect[2] && physical.y >= rect[1] && physical.y < rect[3]) ?? null)
+      ? (this.windows.find(({ rect }) => physical.x >= rect[0] && physical.x < rect[2] && physical.y >= rect[1] && physical.y < rect[3]) ?? null)
       : null;
     const capabilities: RegionCaptureCapabilities = {
       autoScroll: mode === 'scroll' && helperReady && Boolean(target),
       keys: mode !== 'scroll' && helperReady,
     };
-    this.live = { member, selection, mode: mode as RegionCaptureMode, sampling: false, lastSample: 0, editing: false, layout, autoScrollAvailable: capabilities.autoScroll, automatic: false, target, targetResolved: process.platform !== 'darwin', ignoring: false, previewHeight: layout ? Math.min(layout.preview.height, Math.ceil(croppedSize.height * layout.preview.width / croppedSize.width)) : 0 };
+    this.live = { member, selection, mode: mode as RegionCaptureMode, sampling: false, lastSample: 0, editing: false, layout, autoScrollAvailable: capabilities.autoScroll, automatic: false, target, targetResolved: process.platform !== 'darwin' && process.platform !== 'linux', targetLookup: null, ignoring: false, previewHeight: layout ? Math.min(layout.preview.height, Math.ceil(croppedSize.height * layout.preview.width / croppedSize.width)) : 0 };
+    if (process.platform === 'linux' && capabilities.autoScroll) {
+      // X11 binds the real input owner (through input-shape holes, excluding our
+      // overlays) when scroll capture starts; later frames only verify it, so a
+      // window that closes or moves in between cannot hand wheel input to another app.
+      const excluded = this.excludedOverlayIds();
+      this.live.targetLookup = this.deps.helper.scrollTarget(
+        this.windows,
+        Math.round(physical.x),
+        Math.round(physical.y),
+        ...(excluded.length > 0 ? [excluded] : []),
+      ).catch(() => null);
+    }
     for (const other of this.members.values()) {
       if (other === member) continue;
       hideScreenshotOverlay(other.overlay.window);
@@ -500,13 +593,21 @@ export class RegionScreenshotSession {
       if (live.automatic && live.target) {
         const { display } = member.capture;
         const center = { x: display.bounds.x + live.selection.x + live.selection.width / 2, y: display.bounds.y + live.selection.y + live.selection.height / 2 };
-        const point = process.platform === 'win32' ? screen.dipToScreenPoint(center) : center;
+        const point = toPhysicalPoint(center, this.x11);
+        const excluded = process.platform === 'linux' ? this.excludedOverlayIds() : [];
         // Let native hit-testing see the source, including when Stop is hovered.
         member.overlay.window.setIgnoreMouseEvents(true, { forward: true });
         live.ignoring = true;
         if (!live.targetResolved) {
-          const target = await this.deps.helper.scrollTarget(this.deps.windows, Math.round(point.x), Math.round(point.y));
+          const target = await (live.targetLookup ?? this.deps.helper.scrollTarget(
+            this.windows,
+            Math.round(point.x),
+            Math.round(point.y),
+            ...(excluded.length > 0 ? [excluded] : []),
+          ));
           if (this.closed || this.live !== live || live.editing) return null;
+          // Linux resolved the owner at startLive; the native scroll op then refuses
+          // to inject once the owner under the point is no longer that window.
           if (target) {
             live.target = target;
             live.targetResolved = true;
@@ -516,7 +617,13 @@ export class RegionScreenshotSession {
         }
         // Stop may arrive while the native input target is being resolved.
         if (live.automatic) {
-          const ok = await this.deps.helper.scroll(live.target, Math.round(point.x), Math.round(point.y), -Math.max(1, Math.min(120, Math.floor(live.selection.height / 5))));
+          const ok = await this.deps.helper.scroll(
+            live.target,
+            Math.round(point.x),
+            Math.round(point.y),
+            -Math.max(1, Math.min(120, Math.floor(live.selection.height / 5))),
+            ...(excluded.length > 0 ? [excluded] : []),
+          );
           if (this.closed || this.live !== live || live.editing) return null;
           if (!ok) live.automatic = false;
         }

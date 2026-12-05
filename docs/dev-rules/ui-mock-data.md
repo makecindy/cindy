@@ -124,6 +124,11 @@ pnpm mobile:sim:whoami -- --mock --json
 - 模拟电脑支持协同：任务或新建任务的「+」面板 →「协同模式」可以直接打开开启协同的表单，角色清单
   （含添加、长按移除）读写的是模拟电脑上的那一份，只在本次进程内生效。
 - 生效条件是开发构建（`__DEV__`）；正式包不包含这条路径。
+- 我分享的供应商：另加 `EXPO_PUBLIC_CINDY_PROVIDER_SHARE_DEMO=1`（与 `--mock` 一起传给 Metro）后打开
+  `cindy://provider-shares`，模拟电脑上有一个建了供应商组、分享给三个人的 Anthropic 和一条待处理申请；
+  点「生成分享链接」约 8 秒后出现这条链接带来的申请。数据在 `apps/mobile/src/debug/providerShareVisualFixture.ts`，
+  回包结构与真实电脑相同，页面走生产的解析与读取节奏；生成的链接打不开，同意、拒绝只改本次进程的内存。
+  加了这个开关，模拟电脑目录里的 Anthropic 换成这个建了组的版本；不加时目录与原有场景相同。
 - 复古皮肤：`cindy://retro-skin-preview`，可加 `?skin=thinkpad` 等已有外观标识以直接比较各款键盘；在折叠屏竖向半折叠姿态下，使用正式的外壳、键盘及窗口几何显示原生预览；按键事件仅显示在屏幕内，不连接远程电脑。用于检查屏幕边界、素材拼接及真实触摸反馈，不代表远程连接已验证。
 - 设备画面连接页：`cindy://devices/desktop/cindy-visual-mock-mac?liveScreen=cindy-simulator%7Cpreview`。
   mock provider 保持远程桌面请求等待，真实页面展示连接中、等待较久及原有超时状态，供返回按钮与明暗主题截图；不连接真实电脑。
@@ -206,6 +211,7 @@ pnpm mobile:sim:whoami -- --mock --json
   还没有（只有组件测试）。
 - 邮件阅读页：`cindy://mail-preview?deviceId=cindy-visual-mock-mac&sessionId=visual-running&url=<编码后的地址>`，
   地址取 `apps/mobile/src/debug/mailVisualFixture.ts` 的 `VISUAL_MAIL_URLS`（宽版营销邮件、三封往来邮件），均为合成数据。
+- 任务页关联 PR 横条：`cindy://sessions/ui-mock-pr-card?deviceId=cindy-visual-mock-mac`（「PR 卡片各状态」任务）关联 7 条 PR：开放（含失败 / 进行中检查、合并冲突）、草稿无检查、GitLab MR、已合并、已关闭，输入框上方出现可横向滑动的卡片条；其他模拟任务没有关联 PR，用来看「不占位」。数据在 `apps/mobile/src/debug/prCardVisualFixture.ts`，回包结构与真实电脑相同；点按卡片会尝试打开对应网页。
 - 写邮件卡片：`cindy://sessions/visual-mail-draft?deviceId=cindy-visual-mock-mac`（仅手机端的模拟任务，含一张回复草稿卡）。
 - Agent 安装插件确认卡：`cindy://sessions/visual-plugin-install-card?deviceId=cindy-visual-mock-mac`，与 Host
   `buildGhostInstallConsentInteraction` 同形的 `cindy.plugin.install` 卡（自定义市场首装、长仓库名带 ref），看仓库一行、

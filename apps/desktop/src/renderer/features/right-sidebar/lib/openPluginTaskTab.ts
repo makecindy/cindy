@@ -3,6 +3,8 @@ import { addTab, ensureHydrated, getBucket, patchTabState, setActiveTab } from '
 import type { PluginTaskTabState } from '../plugins/plugin-task';
 import { getTabGroup, setGroupActiveTabId } from '../tabGroups';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
+import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
+import type { PluginViewUsageActivation } from '../../../../shared/pluginUsage';
 import { routeSidebarCommand } from './detachedSidebarRouting';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 
@@ -14,16 +16,23 @@ import { requestRightSidebarVisibility } from './sidebarCommands';
 export async function openPluginTaskTab(
   sessionId: string,
   instanceId: string,
-  options: { userInitiated?: boolean; resourceViewId?: string; resourceInput?: Record<string, unknown>; resourceWorkingDir?: string } = {},
+  options: {
+    userInitiated?: boolean;
+    resourceViewId?: string;
+    resourceInput?: Record<string, unknown>;
+    resourceWorkingDir?: string;
+    usageActivation?: PluginViewUsageActivation;
+  } = {},
 ): Promise<void> {
   const userInitiated = options.userInitiated !== false;
+  const { usageActivation } = options;
   const resource = {
     ...(options.resourceViewId ? { resourceViewId: options.resourceViewId } : {}),
     ...(options.resourceInput ? { resourceInput: options.resourceInput } : {}),
     ...(options.resourceWorkingDir ? { resourceWorkingDir: options.resourceWorkingDir } : {}),
   };
   const route = await routeSidebarCommand(
-    { type: 'open-plugin-task', sessionId, instanceId, ...resource },
+    { type: 'open-plugin-task', sessionId, instanceId, ...resource, ...(usageActivation ? { usageActivation } : {}) },
     { userInitiated },
   );
   if (route === 'attached') {
@@ -57,6 +66,10 @@ export async function openPluginTaskTab(
         }
       }
       requestRevealSessionTab(sessionId, tabId);
+      if (usageActivation?.kind === 'task-view' && usageActivation.instanceId === instanceId &&
+          isDataOwnerPushStampCurrent(usageActivation.owner) && getBucket(sessionId).tabs.some(tab => tab.id === tabId)) {
+        void window.electronAPI?.ghosts?.recordViewActivation?.(usageActivation).catch(() => undefined);
+      }
     }
   }
   if (route === 'attached' || route === 'routed') {

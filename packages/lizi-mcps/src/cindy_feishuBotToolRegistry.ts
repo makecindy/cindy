@@ -8,7 +8,9 @@
  * INVALID_ARGS 时把目标工具的 JSON Schema 一并回吐,模型可以一轮自纠。
  */
 
+import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { z } from 'zod';
+import { ensureZodDefaultLocale } from './shared/zodLocale.js';
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -57,6 +59,8 @@ export interface FeishuBotToolSummary {
 // ── Registry ────────────────────────────────────────────────────────────────
 
 export class FeishuBotToolRegistry {
+  constructor(private readonly invalidArgs = new InvalidArgsFeedback()) {}
+
   private readonly tools = new Map<string, FeishuBotToolDef>();
 
   register<T extends z.ZodRawShape>(def: {
@@ -135,15 +139,10 @@ export class FeishuBotToolRegistry {
     // strict:未知字段直接判失败(而非默默剥掉)。否则 agent 传了拼错 / 不支持的字段会
     // "返回成功、实际忽略",误导其以为生效(典型:camelCase 写成 sessionIds 而非 session_ids)。
     // 失败分支已带 schema + hint,agent 可据此自纠重试。
+    ensureZodDefaultLocale();
     const objSchema = z.strictObject(def.inputShape);
     const parsed = objSchema.safeParse(rawArgs ?? {});
     if (!parsed.success) {
-      let jsonSchema: unknown;
-      try {
-        jsonSchema = z.toJSONSchema(objSchema);
-      } catch {
-        jsonSchema = '<schema serialization failed>';
-      }
       return {
         content: [
           {
@@ -151,17 +150,7 @@ export class FeishuBotToolRegistry {
             text: JSON.stringify({
               ok: false,
               errorCode: 'INVALID_ARGS',
-              data: {
-                tool: name,
-                // received: 回显收到的顶层 keys — 只回 schema 时模型看不出自己是多包了一层信封
-                // (keys=["args"]) 还是拍平了 (keys=参数字段), 实测 2026-10-31 三个会话因此连续盲试。
-                received: rawArgs && typeof rawArgs === 'object'
-                  ? Object.keys(rawArgs as Record<string, unknown>)
-                  : [],
-                validation_errors: parsed.error.issues,
-                schema: jsonSchema,
-                hint: '请按 schema 修正参数后重试',
-              },
+              data: this.invalidArgs.describe(name, rawArgs, parsed.error.issues, objSchema),
             }),
           },
         ],

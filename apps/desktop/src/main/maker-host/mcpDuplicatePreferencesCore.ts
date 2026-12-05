@@ -83,8 +83,13 @@ async function saveMcpDuplicateChoice(id: string, choice: McpDuplicateChoice | n
 
 async function resolveLocalMcpDuplicateChoices(input: { env: NodeJS.ProcessEnv; workingDir: string }) {
   const owner = activeOwnerScopeKey();
+  store.invalidateIfChanged();
+  const savedChoices = store.read().choices;
+  if (!Object.values(savedChoices).some(choice => choice === 'cindy' || choice === 'claude')) {
+    return { skipHostServers: [], denyNativeServers: [], nativeServersToKeep: [] };
+  }
   const report = await listMcpDuplicates(input);
-  if (owner !== activeOwnerScopeKey()) return { skipHostServers: [], denyNativeServers: [] };
+  if (owner !== activeOwnerScopeKey()) return { skipHostServers: [], denyNativeServers: [], nativeServersToKeep: [] };
   const choices = resolveMcpDuplicateChoices(report);
   return { ...choices, nativeServersToKeep: [...new Set(report.connections
     .filter(pair => choices.skipHostServers.includes(pair.cindyId)).map(pair => pair.claudeName))] };

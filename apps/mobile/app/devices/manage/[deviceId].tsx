@@ -323,6 +323,10 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
     pathname: '/devices/desktop/[deviceId]',
     params: { deviceId, deviceName },
   }), [deviceId, deviceName, push]);
+  const openRemoteTerminal = useCallback(() => push({
+    pathname: '/devices/terminal/[deviceId]',
+    params: { deviceId, deviceName },
+  }), [deviceId, deviceName, push]);
   const openImportSessions = () => {
     if (!busy) setSessionImportOpen(true);
   };
@@ -332,6 +336,8 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
       params: { sessionId, deviceId, deviceName },
     });
   }, [deviceId, deviceName, push]);
+  // 这台电脑分享出去的供应商：与设置里的「我分享的供应商」同一页，只看这一台。
+  const openProviderShares = () => push({ pathname: '/provider-shares', params: { deviceId } });
   const onCheckUpdateAgain = () => {
     setUpdateFeedback(null);
     void monitoring.checkUpdate();
@@ -398,7 +404,9 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           subtitle={heroSubtitle}
           statusText={heroStatusText}
           power={powerLabel ? { label: powerLabel, onBattery: liveStatus?.onBattery === true } : null}
+          onOpenRemoteTerminal={canOpen ? openRemoteTerminal : null}
           onImportSessions={canOpen ? openImportSessions : null}
+          onOpenProviderShares={canOpen ? openProviderShares : null}
           update={monitoring.updateEligible ? {
             entry: monitoring.updateEntry,
             feedback: updateFeedback,
@@ -548,12 +556,32 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           <SettingsGroup title={t('devices.management.manageSection')}>
             {canOpen ? (
               <ActionInfoRow
+                accessibilityLabel={t('remoteTerminal.title')}
+                chevron
+                disabled={busy}
+                label={t('remoteTerminal.title')}
+                onPress={openRemoteTerminal}
+                testID="deviceInformation.remoteTerminal"
+              />
+            ) : null}
+            {canOpen ? (
+              <ActionInfoRow
                 accessibilityLabel={t('devices.sessionImport.entry')}
                 chevron
                 disabled={busy}
                 label={t('devices.sessionImport.entry')}
                 onPress={openImportSessions}
                 testID="deviceInformation.sessionImport"
+              />
+            ) : null}
+            {canOpen ? (
+              <ActionInfoRow
+                accessibilityLabel={t('providerShare.manage.list.title')}
+                chevron
+                disabled={busy}
+                label={t('providerShare.manage.list.title')}
+                onPress={openProviderShares}
+                testID="deviceInformation.providerShares"
               />
             ) : null}
             <ActionInfoRow

@@ -2,9 +2,10 @@ import { Directory, File, Paths } from 'expo-file-system';
 import type { HistoryDiskIO } from './historyDiskStore';
 
 /** Discardable private app cache: survives restarts, but the OS may reclaim low-storage caches. */
-export function createHistoryDiskIO(directoryName = 'history-views-v1'): HistoryDiskIO {
+export function createHistoryDiskIO(directoryName = 'history-views-v1'): HistoryDiskIO & { exists(name: string): Promise<boolean> } {
   const directory = new Directory(Paths.cache, directoryName);
   return {
+    async exists(name) { return new File(directory, name).exists; },
     async files() {
       if (!directory.exists) return [];
       return directory.list().filter(item => item instanceof File).map(item => item.name);

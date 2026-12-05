@@ -22,6 +22,7 @@ import messageHooks from '../../../resources/system-skills/cindy-plugin-creator/
 import controlPoints from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-control-points.md?raw';
 import pluginModels from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-models.md?raw';
 import pluginHarnesses from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-harnesses.md?raw';
+import forgeSimulation from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-forge-simulation.md?raw';
 import network from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-network.md?raw';
 import settings from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-settings.md?raw';
 import notifications from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-notifications.md?raw';
@@ -76,6 +77,7 @@ export const FORGE_GUIDE = [
   controlPoints,
   pluginModels,
   pluginHarnesses,
+  forgeSimulation,
   network,
   settings,
   notifications,

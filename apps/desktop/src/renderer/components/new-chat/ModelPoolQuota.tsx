@@ -89,8 +89,8 @@ export function ModelPoolQuotaDetails({ pool, accountInTitle = false }: { pool: 
               ? '—'
               : t('quotaCard.remainingPercent', { percent: member.remaining })}
           </div>}
-          {member.fiveHourLabel && <div className={member.status.limited ? 'text-[var(--quota-bar-crit)]' : member.status.low ? 'text-[var(--quota-bar-warn)]' : undefined}>{member.fiveHourLabel}</div>}
-          {member.recovery && <div className="text-[var(--quota-bar-crit)]">{member.recovery}</div>}
+          {member.fiveHourLabel && <div className={member.status.limited ? 'opacity-70' : member.status.low ? 'text-[var(--quota-bar-warn)]' : undefined}>{member.fiveHourLabel}</div>}
+          {member.recovery && <div className="opacity-70">{member.recovery}</div>}
           {member.reset && (
             <div className={member.resetLevel === 'crit' ? 'text-[var(--quota-bar-crit)]' : member.resetLevel === 'warn' ? 'text-[var(--quota-bar-warn)]' : undefined}>
               {member.resetSoon && <>{t('subscriptionAccounts.quotaResetSoon')} · </>}
@@ -136,7 +136,7 @@ export function ModelPoolQuotaSummary({ providerId, sourceName }: { providerId: 
       >
         {sourceName && <span className="truncate" data-quota-source-name>{sourceName}</span>}
         <span className="tabular-nums">{pool.average === null ? pool.label : `${pool.average}%`}</span>
-        {pool.warningLabel && <span data-quota-warning className={pool.warning?.kind === 'limited' ? 'text-[var(--quota-bar-crit)]' : 'text-[var(--quota-bar-warn)]'}>· {pool.warningLabel}</span>}
+        {pool.warningLabel && <span data-quota-warning className={pool.warning?.kind === 'limited' ? 'text-[var(--text-tertiary)]' : 'text-[var(--quota-bar-warn)]'}>· {pool.warningLabel}</span>}
         {!pool.warningLabel && pool.reset && (
           <span className="inline-flex min-w-0 flex-wrap items-center gap-1 text-left tabular-nums">
             <span aria-hidden>·</span>

@@ -26,6 +26,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 
+import { isStreamingContentOnlyUpdate } from '@/components/chat/streamingMessageProjection';
 import {
   makerChatStore,
   EMPTY_LIGHT_STATE,
@@ -226,6 +227,7 @@ interface UseCCAgentChatReturn {
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   /** 账号限额等待:错误横幅附「将于 X 自动继续 · 取消」。 */
   usageLimitWait: { resumeAt: number } | null;
+  networkRecoveryWait: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
   /** 已离队、正在 coordinator dispatch/turn 边界内的 Continue clientId。 */
   continuationInFlightClientId: string | null;
   /** 当前 vendor turn 的续跑发起项 clientId，steer 后及 Renderer 重载仍保持。 */
@@ -354,6 +356,12 @@ interface UseCCAgentChatOptions {
    * keep advancing in makerChatStore without forcing MessageStream work.
    */
   chatRealtime?: boolean;
+  /**
+   * When false, `useCCAgentChat` suppresses shell re-renders on pure streaming
+   * assistant/thinking text continuation deltas (delegating live message stream
+   * subscription directly to `useLiveChatHeavySnapshot` inside the message list).
+   */
+  streamTextToShell?: boolean;
 }
 
 interface FrozenSnapshotRef {
@@ -361,11 +369,20 @@ interface FrozenSnapshotRef {
   snapshot: SessionChatState;
 }
 
-function useHeavyChatSnapshot(
+export function useLiveChatHeavySnapshot(
   sessionId: string | undefined,
   chatRealtime: boolean,
 ): SessionChatState {
+  return useHeavyChatSnapshot(sessionId, chatRealtime, true);
+}
+
+function useHeavyChatSnapshot(
+  sessionId: string | undefined,
+  chatRealtime: boolean,
+  streamTextToShell: boolean,
+): SessionChatState {
   const frozenRef = useRef<FrozenSnapshotRef | null>(null);
+  const shellMetadataRef = useRef<FrozenSnapshotRef | null>(null);
   const subscribeHeavy = useCallback(
     (cb: () => void) =>
       sessionId && chatRealtime ? makerChatStore.subscribe(sessionId, cb) : NOOP_UNSUBSCRIBE,
@@ -377,29 +394,52 @@ function useHeavyChatSnapshot(
       const frozen = frozenRef.current;
       if (frozen?.sessionId === sessionId) return frozen.snapshot;
     }
-    return makerChatStore.getSnapshot(sessionId);
-  }, [chatRealtime, sessionId]);
+    const live = makerChatStore.getSnapshot(sessionId);
+    if (!streamTextToShell) {
+      const prev = shellMetadataRef.current;
+      if (
+        prev?.sessionId === sessionId &&
+        prev.snapshot.historyLoaded === live.historyLoaded &&
+        prev.snapshot.hasMoreMessages === live.hasMoreMessages &&
+        prev.snapshot.historyReadSource === live.historyReadSource &&
+        prev.snapshot.taskUpdates === live.taskUpdates &&
+        isStreamingContentOnlyUpdate(prev.snapshot.messages, live.messages)
+      ) {
+        return prev.snapshot;
+      }
+      shellMetadataRef.current = { sessionId, snapshot: live };
+    }
+    return live;
+  }, [chatRealtime, sessionId, streamTextToShell]);
   const state = useSyncExternalStore(subscribeHeavy, getHeavySnapshot, getHeavySnapshot);
 
   useLayoutEffect(() => {
     if (!sessionId) {
       frozenRef.current = null;
+      shellMetadataRef.current = null;
       return;
     }
     if (chatRealtime || frozenRef.current?.sessionId !== sessionId) {
       frozenRef.current = { sessionId, snapshot: state };
     }
-  }, [chatRealtime, sessionId, state]);
+    if (streamTextToShell || shellMetadataRef.current?.sessionId !== sessionId) {
+      shellMetadataRef.current = { sessionId, snapshot: state };
+    }
+  }, [chatRealtime, sessionId, state, streamTextToShell]);
 
   return state;
 }
 
 function useLiveChatLightState(sessionId: string | undefined): SessionChatLightState {
-  return useSyncExternalStore(
-    (cb) => (sessionId ? makerChatStore.subscribeLight(sessionId, cb) : NOOP_UNSUBSCRIBE),
-    () => (sessionId ? makerChatStore.getLightSnapshot(sessionId) : EMPTY_LIGHT_STATE),
-    () => (sessionId ? makerChatStore.getLightSnapshot(sessionId) : EMPTY_LIGHT_STATE),
+  const subscribeLight = useCallback(
+    (cb: () => void) => (sessionId ? makerChatStore.subscribeLight(sessionId, cb) : NOOP_UNSUBSCRIBE),
+    [sessionId],
   );
+  const getLightSnapshot = useCallback(
+    () => (sessionId ? makerChatStore.getLightSnapshot(sessionId) : EMPTY_LIGHT_STATE),
+    [sessionId],
+  );
+  return useSyncExternalStore(subscribeLight, getLightSnapshot, getLightSnapshot);
 }
 
 export function useCCAgentChat(
@@ -408,7 +448,8 @@ export function useCCAgentChat(
   options: UseCCAgentChatOptions = {},
 ): UseCCAgentChatReturn {
   const chatRealtime = options.chatRealtime ?? true;
-  const heavyState = useHeavyChatSnapshot(sessionId, chatRealtime);
+  const streamTextToShell = options.streamTextToShell ?? true;
+  const heavyState = useHeavyChatSnapshot(sessionId, chatRealtime, streamTextToShell);
   const lightState = useLiveChatLightState(sessionId);
   const chatDisplaySnapshot = useMemo<ChatDisplaySnapshot>(
     () => ({
@@ -462,7 +503,6 @@ export function useCCAgentChat(
         onInputCreated?: (clientId: string) => void;
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         annotationBurnFailure?: 'abort';
-        sendOrigin?: { x: number; y: number };
       },
     ): Promise<boolean> => {
       if (!sessionId) return Promise.resolve(false);
@@ -965,6 +1005,7 @@ export function useCCAgentChat(
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,
     usageLimitWait: lightState.error ? (lightState.usageLimitWait ?? null) : null,
+    networkRecoveryWait: lightState.error ? (lightState.networkRecoveryWait ?? null) : null,
     continuationInFlightClientId: lightState.continuationInFlightClientId,
     continuationTurnClientId: lightState.continuationTurnClientId,
     continuationInFlightProjectionCapability: lightState.continuationInFlightProjectionCapability,

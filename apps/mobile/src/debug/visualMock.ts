@@ -96,6 +96,7 @@ import { prCardVisualFixture } from '@/debug/prCardVisualFixture';
 import { mailDraftCardFixture, mailVisualFixture, VISUAL_MAIL_DRAFT_CALL_ID, VISUAL_MAIL_DRAFT_SESSION_ID } from '@/debug/mailVisualFixture';
 import { teammateVisualFixture, teammateVisualReplyAt, VISUAL_TEAMMATE_SESSION_ID, VISUAL_TEAMMATE_THREAD_ROOT_ID, visualTeammateThreads } from '@/debug/teammateVisualFixture';
 import { markdownPreviewFixture } from '@/debug/markdownPreviewFixture';
+import { providerShareVisualInvoke, providerShareVisualProviders } from '@/debug/providerShareVisualFixture';
 import type { InputProjection, PendingInteraction, QueuedRemoteMessage, RemoteMessage, RemoteSession } from '@/session/types';
 
 export const VISUAL_MOCK_DEVICE_ID = 'cindy-visual-mock-mac';
@@ -219,6 +220,22 @@ const renamedDevices = new Map<string, string>();
 let workerRoles: Array<{ role: string; [key: string]: unknown }> = [
   { role: 'reviewer' }, { role: 'developer' }, { role: 'tester' },
 ];
+// 模拟电脑上的 Worktree / 分支同步 / Checkout / 最近目录状态，用于 --mock 验收。
+let mockCurrentBranch = 'main';
+let mockBranchBehind = 2;
+let mockCheckoutDirtyFiles = [
+  'apps/mobile/src/session/WorktreeBranchSheet.tsx',
+  'apps/mobile/src/session/ProjectSettingsSheet.tsx',
+];
+let mockCheckoutStashes: Array<{ id: string; branch: string }> = [];
+let mockLastReceipt: { id: string; from: string; to: string; strategy: 'carry' | 'stash'; hadChanges: boolean } | null = null;
+const mockRestoredWorktreeSessions = new Set<string>();
+let mockRecentWorkdirs: Array<{ path: string; lastUsedAt: string; exists: boolean }> = [
+  { path: '/Users/demo/Projects/orbit-garden-zh', lastUsedAt: ISO_NOW, exists: true },
+  { path: '/Users/demo/Projects/cindy-demo', lastUsedAt: ISO_NOW, exists: true },
+  { path: '/Users/demo/Projects/design-system', lastUsedAt: ISO_NOW, exists: true },
+  { path: '/Users/demo/Projects/archived-prototype', lastUsedAt: ISO_NOW, exists: false },
+];
 
 // Extra computers belong to the management screen and its detail route only.
 const managementSamples = [
@@ -321,6 +338,64 @@ function visualMockPeerUpdateStatus(deviceId: string): PeerAppUpdateStatus {
     platform,
   };
 }
+
+const VISUAL_ORCA_REMOTE_DEVICE_ID = VISUAL_MOCK_WINDOWS_DEVICE_ID;
+const VISUAL_ORCA_REMOTE_DEVICE_NAME = 'Windows Work PC';
+const VISUAL_ORCA_REMOTE_WORKER_SESSION_ID = 'visual-orca-remote-worker';
+
+interface VisualMockOrcaWorker {
+  id: string;
+  sessionId: string;
+  role: string;
+  label: string;
+  agentKind: 'claude-code' | 'codex' | 'pi';
+  model: string;
+  status: 'idle' | 'running' | 'done' | 'error';
+  executionDevice?: {
+    deviceId: string;
+    deviceName: string;
+    remoteSessionId: string;
+    workingDir?: string;
+    reachable?: boolean;
+  };
+}
+
+let visualOrcaWorkers: VisualMockOrcaWorker[] = [
+  {
+    id: 'w-local-dev',
+    sessionId: SHARED_REMOTE_CONTROL_FIXTURE.sessions.orcaWorker.id,
+    role: 'developer',
+    label: 'frontend',
+    agentKind: 'codex',
+    model: 'gpt-5.5',
+    status: 'running',
+  },
+  {
+    id: 'w-remote-win',
+    sessionId: 'proxy-remote-win',
+    role: 'tester',
+    label: 'win-e2e',
+    agentKind: 'claude-code',
+    model: 'claude-sonnet-4-6',
+    status: 'done',
+    executionDevice: {
+      deviceId: VISUAL_ORCA_REMOTE_DEVICE_ID,
+      deviceName: VISUAL_ORCA_REMOTE_DEVICE_NAME,
+      remoteSessionId: VISUAL_ORCA_REMOTE_WORKER_SESSION_ID,
+      workingDir: 'D:\\projects\\cindy',
+      reachable: true,
+    },
+  },
+  {
+    id: 'w-local-rev',
+    sessionId: 'visual-orca-worker-review',
+    role: 'reviewer',
+    label: 'api-review',
+    agentKind: 'codex',
+    model: 'gpt-5.5',
+    status: 'error',
+  },
+];
 
 export function visualMockDevices(includeManagementSamples = false): DeviceView[] {
   const realData = realDataSnapshot;
@@ -478,7 +553,7 @@ function resolveVisualMockGitRoot(rawCwd: string): string | null {
   return matched;
 }
 const visualForkReceipts = new Map<string, { fingerprint: string; receipt: ForkReceipt<RemoteSession> }>();
-const visualForkedSessions = new Map<string, RemoteSession>();
+const visualForkedSessions = new Map<string, { session: RemoteSession; messages: RemoteMessage[] }>();
 let visualForkSeq = 0;
 
 function forkVisualSession(
@@ -487,7 +562,11 @@ function forkVisualSession(
   target?: ForkTarget,
 ): RemoteSession {
   const source = visualMockSession(sourceSessionId);
+  const history = visualMockMessages(sourceSessionId);
+  const anchor = messageClientId ? history.findIndex(row => row.clientId === messageClientId) : history.length - 1;
+  if (messageClientId && anchor < 0) throw new DeviceLinkError('NOT_FOUND', 'Fork message not found');
   const id = `visual-fork-${++visualForkSeq}`;
+  const messages = history.slice(0, anchor + 1).map((row, index) => ({ ...row, id: `${id}:${index}`, sessionId: id }));
   const nowIso = new Date().toISOString();
   const agentKind: RemoteSession['agentKind'] = target
     ? (target.agentKind === 'claude-code' ? 'cc' : target.agentKind)
@@ -497,6 +576,7 @@ function forkVisualSession(
     id,
     title: `Fork of ${source.title}`,
     parentSessionId: source.id,
+    _count: { messages: messages.length },
     ...(messageClientId ? { forkedAtMessageId: messageClientId } : {}),
     agentKind,
     ...(target?.model ? { model: target.model } : {}),
@@ -507,7 +587,7 @@ function forkVisualSession(
     createdAt: nowIso,
     updatedAt: nowIso,
   };
-  visualForkedSessions.set(id, forked);
+  visualForkedSessions.set(id, { session: forked, messages });
   return forked;
 }
 
@@ -685,6 +765,11 @@ async function visualMockInvoke<T = unknown>(
       } as T;
     }
     return visualMockPeerUpdateStatus(_deviceId) as T;
+  }
+  // 「我分享的供应商」演示(另加开关才启用)：只接分享管理与组视图，其余 provider-group 请求照旧。
+  if (channel === 'provider-group:remote') {
+    const reply = providerShareVisualInvoke(_deviceId, args[0]);
+    if (reply !== undefined) return reply as T;
   }
   if (channel === DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL && _deviceId === VISUAL_MOCK_DEVICE_ID) {
     const now = new Date();
@@ -970,6 +1055,9 @@ async function visualMockInvoke<T = unknown>(
         projectKey = `local:${baseDir}`;
         recordVisualCreatedDir(baseDir);
         if (request.repositoryUrl) visualMockGitRoots.add(normalizeVisualPosixPath(baseDir));
+        if (!mockRecentWorkdirs.some((row) => row.path === baseDir)) {
+          mockRecentWorkdirs = [{ path: baseDir, lastUsedAt: ISO_NOW, exists: true }, ...mockRecentWorkdirs];
+        }
       }
       if ('name' in changes) {
         if (typeof changes.name !== 'string' || changes.name.trim().length > 80) throw new Error('Invalid name');
@@ -1159,7 +1247,16 @@ async function visualMockInvoke<T = unknown>(
     case 'maker:list-available-agents':
       return ['claude-code', 'codex', 'pi'] as T;
     case 'maker:provider:list':
-      return { providers: realDataSnapshot ? [] : visualPickerProviders() } as T;
+      {
+        // 「我分享的供应商」演示(另加开关才启用)：用它建了组、允许被远程调用的 Anthropic 顶替示例里的同名供应商；
+        // 不开演示时与原来相同(真实数据快照下不放示例供应商)。
+        const listed = realDataSnapshot ? [] : visualPickerProviders();
+        const shared = providerShareVisualProviders() as Array<{ id: string }>;
+        return { providers: [
+          ...listed.map((provider) => shared.find((entry) => entry.id === provider.id) ?? provider),
+          ...shared.filter((entry) => !listed.some((provider) => provider.id === entry.id)),
+        ] } as T;
+      }
     case 'model-groups:get':
       return visualPickerModelGroups() as T;
     case 'model-groups:resolve':
@@ -1226,8 +1323,9 @@ async function visualMockInvoke<T = unknown>(
         isInsideWorktree: normalized.includes('/.cindy-worktrees/'),
         gitInstalled: true,
         repoRoot,
-        currentBranch: 'main',
+        currentBranch: mockCurrentBranch,
         supportsRecoveryKeyDiscard: true,
+        supportsCheckout: true,
       } as T;
     }
     case 'worktree:list-branches': {
@@ -1237,7 +1335,11 @@ async function visualMockInvoke<T = unknown>(
           code: 'NOT_GIT_REPO',
         });
       }
-      return { branches: ['main', 'feat/mobile-worktree', 'release/mobile'], current: 'main' } as T;
+      return {
+        branches: ['main', 'feat/mobile-worktree', 'release/mobile'],
+        current: mockCurrentBranch,
+        remoteDefaultBranch: 'refs/remotes/origin/main',
+      } as T;
     }
     case 'worktree:suggest-name':
       return { name: `demo-worktree-${++visualWorktreeSuggestSeq}` } as T;
@@ -1279,8 +1381,13 @@ async function visualMockInvoke<T = unknown>(
     case 'worktree:discard-precreated':
     case 'worktree:cancel-precreated':
       return { discarded: true, branchDeleted: true } as T;
-    case 'worktree:removal-preview':
-      return { hasWorktree: false, dirty: false } as T;
+    case 'worktree:removal-preview': {
+      const sid = String(args[0] ?? '');
+      return {
+        hasWorktree: sid === 'ui-mock-showcase-review-zh',
+        dirty: sid === 'ui-mock-showcase-review-zh',
+      } as T;
+    }
     case 'maker:list-plugin-engines':
       return visualPickerPluginEngines() as T;
     case 'maker:get-plugin-engine-usage':
@@ -1459,6 +1566,257 @@ async function visualMockInvoke<T = unknown>(
       workerRoles = kind === 'remember' ? [entry, ...rest] : rest;
       return { ok: true } as T;
     }
+    case 'worktree:branch-sync-status': {
+      const req = (args[0] ?? {}) as { branch?: string };
+      const branch = req.branch || mockCurrentBranch;
+      const remoteOnly = branch.startsWith('refs/remotes/');
+      const cleanName = branch.replace(/^refs\/remotes\/origin\//, '');
+      return {
+        branch,
+        remote: 'origin',
+        remoteBranch: cleanName,
+        remoteRef: `refs/remotes/origin/${cleanName}`,
+        remoteOnly,
+        ahead: 0,
+        behind: mockBranchBehind,
+        dirtyFiles: branch === mockCurrentBranch ? mockCheckoutDirtyFiles.length : 0,
+        checkoutPath: branch === mockCurrentBranch ? '/Users/demo/Projects/orbit-garden-zh' : undefined,
+      } as T;
+    }
+    case 'worktree:sync-branch': {
+      const req = (args[0] ?? {}) as { branch?: string };
+      const branch = req.branch || mockCurrentBranch;
+      const updated = mockBranchBehind;
+      mockBranchBehind = 0;
+      const cleanName = branch.replace(/^refs\/remotes\/origin\//, '');
+      return {
+        updated,
+        status: {
+          branch,
+          remote: 'origin',
+          remoteBranch: cleanName,
+          remoteRef: `refs/remotes/origin/${cleanName}`,
+          remoteOnly: branch.startsWith('refs/remotes/'),
+          ahead: 0,
+          behind: 0,
+          dirtyFiles: branch === mockCurrentBranch ? mockCheckoutDirtyFiles.length : 0,
+          checkoutPath: branch === mockCurrentBranch ? '/Users/demo/Projects/orbit-garden-zh' : undefined,
+        },
+      } as T;
+    }
+    case 'worktree:checkout': {
+      const req = (args[0] ?? {}) as {
+        action: 'status' | 'switch' | 'undo' | 'restore' | 'result';
+        branch?: string;
+        strategy?: 'carry' | 'stash';
+        stashId?: string;
+        operationId?: string;
+      };
+      if (req.action !== 'status' && !/^[a-f0-9-]{36}$/.test(String(req.operationId ?? ''))) {
+        throw new Error('INVALID_PARAMS: Invalid operation');
+      }
+      const buildStatus = () => ({
+        current: mockCurrentBranch,
+        head: 'a1b2c3d',
+        files: [...mockCheckoutDirtyFiles],
+        fileDetails: {
+          'apps/mobile/src/session/WorktreeBranchSheet.tsx': { added: 42, removed: 6 },
+          'apps/mobile/src/session/ProjectSettingsSheet.tsx': { added: 28, removed: 2 },
+        },
+        fingerprint: `${mockCurrentBranch}:${mockCheckoutDirtyFiles.length}`,
+        sessions: [{ id: 'ui-mock-showcase-review-zh', name: '代码审查演示', running: false }],
+        occupied: [],
+        carryAllowed: true,
+        stashes: [...mockCheckoutStashes],
+      });
+      if (req.action === 'switch' && req.branch) {
+        const from = mockCurrentBranch;
+        const to = req.branch.replace(/^refs\/remotes\/origin\//, '');
+        const hadChanges = mockCheckoutDirtyFiles.length > 0;
+        const strategy = req.strategy ?? 'carry';
+        if (hadChanges && strategy === 'stash') {
+          mockCheckoutStashes = [
+            { id: `stash-${Date.now()}`, branch: from },
+            ...mockCheckoutStashes,
+          ];
+          mockCheckoutDirtyFiles = [];
+        }
+        mockCurrentBranch = to;
+        mockLastReceipt = { id: `rcpt-${Date.now()}`, from, to, strategy, hadChanges };
+        return {
+          status: buildStatus(),
+          receipt: {
+            ...mockLastReceipt,
+            sessions: [{ id: 'ui-mock-showcase-review-zh', name: '代码审查演示', running: false }],
+          },
+        } as T;
+      }
+      if (req.action === 'undo' && mockLastReceipt) {
+        mockCurrentBranch = mockLastReceipt.from;
+        mockLastReceipt = null;
+        return { status: buildStatus(), undoApplied: true } as T;
+      }
+      if (req.action === 'restore' && req.stashId) {
+        mockCheckoutStashes = mockCheckoutStashes.filter((s) => s.id !== req.stashId);
+        return { status: buildStatus() } as T;
+      }
+      return { status: buildStatus() } as T;
+    }
+    case 'worktree:restore-status': {
+      const sid = String(args[0] ?? '');
+      if (sid === 'ui-mock-showcase-review-zh' && !mockRestoredWorktreeSessions.has(sid)) {
+        return {
+          state: 'restorable',
+          worktreePath: '/Users/demo/Projects/orbit-garden-zh/.cindy-worktrees/review-branch',
+          hasSnapshot: true,
+        } as T;
+      }
+      return { state: 'no-worktree' } as T;
+    }
+    case 'worktree:restore-for-session': {
+      const sid = String(args[0] ?? '');
+      mockRestoredWorktreeSessions.add(sid);
+      return { ok: true, snapshotApplied: true } as T;
+    }
+    case 'local-db:recent-workdirs:list':
+      return [...mockRecentWorkdirs] as T;
+    case 'local-db:recent-workdirs:remove': {
+      const targetPath = String((args[0] as { path?: string } | undefined)?.path ?? '');
+      mockRecentWorkdirs = mockRecentWorkdirs.filter((row) => row.path !== targetPath);
+      return { removed: true } as T;
+    }
+    case 'local-db:sessions:project-archive': {
+      const req = (args[0] ?? {}) as {
+        operation: 'preview' | 'apply';
+        directory: string;
+        action: 'archive' | 'unarchive';
+        sessionId?: string;
+      };
+      const all = visualMockSessions('all');
+      const targetStatus = req.action === 'archive' ? 'active' : 'archived';
+      const matching = all.filter(
+        (s) => s.workspaceKind === 'project' && s.workingDir === req.directory && s.status === targetStatus,
+      );
+      if (req.operation === 'preview') {
+        return matching.map((s) => ({
+          id: s.id,
+          blocked: req.action === 'archive' && s.pinnedAt ? 'pinned' : null,
+          hasWorktree: Boolean(s.worktreePath),
+        })) as T;
+      }
+      if (req.operation === 'apply' && req.sessionId) {
+        const target = matching.find((s) => s.id === req.sessionId);
+        if (!target) return 'changed' as T;
+        if (req.action === 'archive' && target.pinnedAt) return 'pinned' as T;
+        taskMetaOverrides.set(target.id, {
+          ...taskMetaOverrides.get(target.id),
+          status: req.action === 'archive' ? 'archived' : 'active',
+        });
+        return 'updated' as T;
+      }
+      return 'changed' as T;
+    }
+    case 'maker:orca:execution-devices':
+      return {
+        devices: [
+          {
+            deviceId: VISUAL_ORCA_REMOTE_DEVICE_ID,
+            name: VISUAL_ORCA_REMOTE_DEVICE_NAME,
+            platform: 'win32',
+            supported: true,
+            supportsAgentDevice: true,
+            supportsModelGroup: true,
+          },
+          {
+            deviceId: 'cindy-visual-mock-linux',
+            name: 'Ubuntu Build Box',
+            platform: 'linux',
+            supported: true,
+          },
+        ],
+      } as T;
+    case 'maker:collaboration-settings:get':
+      return { workerSoftLimit: 3, workerHardLimit: 6 } as T;
+    case 'local-db:orca-workflows:list-workers-by-lead':
+      return visualOrcaWorkers.map((worker) => ({
+        ...worker,
+        session: {
+          agentKind: worker.agentKind,
+          model: worker.model,
+        },
+      })) as T;
+    case 'local-db:orca-workflows:get-by-worker-session':
+      return { leadSessionId: SHARED_REMOTE_CONTROL_FIXTURE.sessions.orcaLead.id } as T;
+    case 'maker:worker:create': {
+      const body = args[0] as {
+        role?: string;
+        label?: string;
+        agent?: 'claude-code' | 'codex' | 'pi';
+        model?: string;
+        executionDeviceId?: string;
+        workingDir?: string;
+      };
+      const id = `w-created-${Date.now()}`;
+      const sessionId = `visual-orca-created-${Date.now()}`;
+      const created: VisualMockOrcaWorker = {
+        id,
+        sessionId,
+        role: body.role || 'developer',
+        label: body.label || 'worker',
+        agentKind: body.agent || 'codex',
+        model: body.model || 'gpt-5.5',
+        status: 'idle',
+        ...(body.executionDeviceId ? {
+          executionDevice: {
+            deviceId: body.executionDeviceId,
+            deviceName: body.executionDeviceId === VISUAL_ORCA_REMOTE_DEVICE_ID
+              ? VISUAL_ORCA_REMOTE_DEVICE_NAME
+              : 'Ubuntu Build Box',
+            remoteSessionId: VISUAL_ORCA_REMOTE_WORKER_SESSION_ID,
+            ...(body.workingDir ? { workingDir: body.workingDir } : {}),
+            reachable: true,
+          },
+        } : {}),
+      };
+      visualOrcaWorkers = [...visualOrcaWorkers, created];
+      return { ok: true, workerId: id, workerSessionId: sessionId } as T;
+    }
+    case 'maker:worker:update': {
+      const body = args[0] as { workerId: string; role?: string; label?: string };
+      visualOrcaWorkers = visualOrcaWorkers.map((worker) =>
+        worker.id === body.workerId
+          ? {
+              ...worker,
+              ...(body.role !== undefined ? { role: body.role } : {}),
+              ...(body.label !== undefined ? { label: body.label } : {}),
+            }
+          : worker,
+      );
+      return { ok: true, workerId: body.workerId } as T;
+    }
+    case 'maker:worker:idle':
+    case 'maker:worker:acknowledge-done': {
+      const body = args[0] as { workerId: string };
+      visualOrcaWorkers = visualOrcaWorkers.map((worker) =>
+        worker.id === body.workerId ? { ...worker, status: 'idle' } : worker,
+      );
+      return { ok: true, workerId: body.workerId } as T;
+    }
+    case 'maker:worker:dispatch-ui-assignment': {
+      const targetSessionId = String(args[1] ?? '');
+      visualOrcaWorkers = visualOrcaWorkers.map((worker) =>
+        worker.sessionId === targetSessionId ? { ...worker, status: 'running' } : worker,
+      );
+      return { ok: true } as T;
+    }
+    case 'maker:worker:archive': {
+      const body = args[0] as { workerId: string };
+      visualOrcaWorkers = visualOrcaWorkers.filter((worker) => worker.id !== body.workerId);
+      return { ok: true, workerId: body.workerId } as T;
+    }
+    case 'maker:session:enable-orca':
+    case 'maker:session:disable-orca':
+      return { ok: true } as T;
     default:
       return {} as T;
   }
@@ -1598,7 +1956,7 @@ function visualMockSessions(statusFilter?: string): RemoteSession[] {
   const catalogBase = getUiMockRows().sessions.map(catalogSession);
   const richBase = catalogBase.find(session => session.id === 'ui-mock-rich-answer')!;
   const allSessions = [
-    ...[...visualForkedSessions.values()].reverse(),
+    ...[...visualForkedSessions.values()].reverse().map(fork => fork.session),
     visualMockSession(AUDIO_ATTACHMENT_FIXTURE),
     { ...richBase, id: retainedInputSession,
       title: '评审记录', preview: '先核对今天的交付时间。', _count: { messages: 2 } },
@@ -1642,6 +2000,7 @@ function catalogSession(row: UiMockSessionRow): RemoteSession {
     // runtime overlays running/queued state. No extra task titles or private data.
     ...(row.id === 'visual-automation-running' ? { source: 'bot', companion: { id: 'cindy-default', role: 'routine' } } : {}),
     ...(row.id === 'ui-mock-long-title' ? { source: 'bot', companion: { id: 'visual-bot-lizi', role: 'channel', channel: 'telegram' } } : {}),
+    ...(row.id === 'ui-mock-showcase-review-zh' ? { worktreePath: '/Users/demo/Projects/orbit-garden-zh/.cindy-worktrees/review-branch' } : {}),
     pinnedAt: row.pinnedAt === null ? null : iso(row.pinnedAt),
     userSendAt: iso(row.userSendAt),
     createdAt: iso(row.createdAt),
@@ -1654,7 +2013,7 @@ function catalogSession(row: UiMockSessionRow): RemoteSession {
 }
 
 function visualMockSession(id: string): RemoteSession {
-  const forked = visualForkedSessions.get(id);
+  const forked = visualForkedSessions.get(id)?.session;
   if (forked) return { ...forked, ...taskMetaOverrides.get(id) };
   if (id === outboxConfirmationSession || id === outboxFailureSession || id === outboxRetrySession) {
     return { ...visualMockSession('ui-mock-rich-answer'), id,
@@ -1681,6 +2040,23 @@ function visualMockSession(id: string): RemoteSession {
       (thread) => thread.sessionId === id)) return {
     ...visualMockSession('ui-mock-rich-answer'), id, source: 'bot', title: 'Cindy · 演示群任务',
   };
+  if (id === VISUAL_ORCA_REMOTE_WORKER_SESSION_ID) {
+    return {
+      ...sessionFromShared(SHARED_REMOTE_CONTROL_FIXTURE.sessions.orcaWorker),
+      id: VISUAL_ORCA_REMOTE_WORKER_SESSION_ID,
+      title: 'Windows E2E 回归验收',
+      workingDir: 'D:\\projects\\cindy',
+      orcaRole: null,
+      orcaRemoteLead: {
+        leadDeviceId: VISUAL_MOCK_DEVICE_ID,
+        leadDeviceName: VISUAL_MOCK_DEVICE_NAME,
+        leadSessionId: SHARED_REMOTE_CONTROL_FIXTURE.sessions.orcaLead.id,
+        leadTitle: SHARED_REMOTE_CONTROL_FIXTURE.sessions.orcaLead.title,
+        workerLabel: 'win-e2e',
+      },
+      preview: '已完成 Windows 端 E2E 回归并回报 Lead。',
+    };
+  }
   return (
     visualMockSessions('all').find((session) => session.id === id) ?? visualMockSessions()[0]
   );
@@ -1705,9 +2081,7 @@ function sessionFromShared(
 
 function visualMockMessages(sessionId: string): RemoteMessage[] {
   const forked = visualForkedSessions.get(sessionId);
-  if (forked?.parentSessionId) {
-    return visualMockMessages(forked.parentSessionId).map((msg) => ({ ...msg, sessionId }));
-  }
+  if (forked) return forked.messages;
   if (sessionId === 'visual-teammate-handoff') {
     const target = 'ui-mock-showcase-feedback-zh';
     const title = '试玩反馈整理';
@@ -1800,6 +2174,28 @@ function visualMockMessages(sessionId: string): RemoteMessage[] {
     }));
     return sessionId === VISUAL_TEAMMATE_SESSION_ID ? [...messages,
       message(sessionId, VISUAL_TEAMMATE_THREAD_ROOT_ID, 'assistant', '我们在话题里确认移动端样式，主聊天继续处理其他事情。', -300_000)] : messages;
+  }
+  if (sessionId === VISUAL_ORCA_REMOTE_WORKER_SESSION_ID) {
+    return [
+      message(
+        sessionId,
+        'remote-worker-lead-msg',
+        'user',
+        JSON.stringify({
+          orcaSource: 'lead',
+          content: '请在 Windows Work PC 上运行移动端 Orca 团队编排与跨机跳转的 E2E 回归，并回报检查结果。',
+        }),
+        -90_000,
+      ),
+      message(
+        sessionId,
+        'remote-worker-reply',
+        'assistant',
+        '已完成 Windows Work PC 侧编译与回归检查：\n- 团队面板、派发任务、编辑身份与置闲操作全部通过\n- 跨机返回 Lead 导航栈回退正常，无白屏或状态漂移\n\n已通过 `send_to_lead` 自动回报给 Mac Studio 的 Lead。',
+        -30_000,
+        { agentMeta: { assistantPhase: 'final_answer', turnCompleted: true } },
+      ),
+    ];
   }
   if (sessionId === VISUAL_MOCK_SESSION_ID) {
     return SHARED_REMOTE_CONTROL_FIXTURE.rawMessages.map((message) => ({
