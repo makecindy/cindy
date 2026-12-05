@@ -1650,6 +1650,7 @@ describe('chat interaction controls', () => {
       const roster = [
         { botId: 'me', actorId: 'me', name: 'Me', actorKind: 'human' as const, isSelf: true, status: 'active' as const, avatar: '', avatarColor: '' },
         { botId: 'peer-1', actorId: 'peer-1', name: 'Human', actorKind: 'human' as const, isSelf: false, role: 'admin' as const, department: 'Design', status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'peer-2', name: 'Human', actorKind: 'human' as const, status: 'active' as const },
         { botId: 'bot-1', actorId: 'bot-1', name: 'Bo', actorKind: 'bot' as const, isOwned: true, status: 'active' as const, avatar: '', avatarColor: '' },
       ];
       const rootMsg = { ...message, authorBotId: 'peer-1', authorName: 'Human' };
@@ -1668,7 +1669,8 @@ describe('chat interaction controls', () => {
       await screen.findByText('Checking now');
       const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
 
-      // Left-click root author avatar inserts @Human without creating a hover card.
+      // Unit, #15735: a typed namesake must bind to the clicked author before sending.
+      type(input, '@Human ');
       const avatars = screen.getAllByTestId('bot-group-author-avatar-mention');
       fireEvent.pointerMove(avatars[0]!);
       expect(document.querySelector('[data-bot-group-mention-card]')).toBeNull();
@@ -1691,6 +1693,10 @@ describe('chat interaction controls', () => {
       expect(within(menu).getByRole('menuitem', { name: 'bots.groupChat.mention.copyName' })).toBeTruthy();
       fireEvent.click(within(menu).getByRole('menuitem', { name: 'bots.groupChat.mention.openDirectChat' }));
       expect(openBotChat).toHaveBeenCalledWith(expect.objectContaining({ botId: 'bot-1' }));
+      fireEvent.click(screen.getByRole('button', { name: k('sendReply') }));
+      await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({
+        mentions: { all: false, botIds: ['peer-1', 'bot-1'] },
+      })));
     });
 
     it('disables left-click mention in an archived topic while keeping right-click copy name', async () => {

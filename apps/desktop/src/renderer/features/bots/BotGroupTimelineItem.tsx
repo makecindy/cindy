@@ -869,7 +869,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           onClick={mentionAuthor}
           onContextMenu={handleAuthorContextMenu}
           onKeyDown={handleAuthorKeyDown}
-          className="min-w-0 cursor-pointer truncate rounded-lg text-left text-13 font-medium leading-5 text-[var(--text-primary)] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+          className="min-w-0 cursor-pointer truncate rounded-lg text-left text-13 font-medium leading-[1.54] text-[var(--text-primary)] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         >
           {resolvedAuthorName}
         </button>

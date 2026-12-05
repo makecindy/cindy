@@ -392,7 +392,8 @@ export function insertBotGroupMemberMention(
         && text.slice(tokenStart, probeEnd) === `@${label}`
         && endsAtBoundary(label, text[probeEnd])
       ) {
-        return { text, caret: start, tracked: [...tracked], duplicated: true };
+        // The text is already present, but a typed namesake still needs the selected identity.
+        return { text, caret: start, tracked: [...tracked, { botId: member.botId, label, start: tokenStart }], duplicated: false };
       }
     }
   }
