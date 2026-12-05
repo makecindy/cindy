@@ -12,7 +12,7 @@ let bootAtMs = Date.now();
  * Node Host and host client mode register none, so their presentation is unchanged.
  */
 export interface HostAutoContinuePendingRegistry {
-  isPending(sessionId: string): boolean;
+  isPending(sessionId: string, startedAt?: number): boolean;
   /** `lastTurnEndedAt` advanced; true when the outgoing patch must also clear the flag. */
   noteTurnEnded(sessionId: string): boolean;
 }
@@ -23,8 +23,8 @@ export function setHostAutoContinuePendingRegistry(registry: HostAutoContinuePen
   autoContinueRegistry = registry;
 }
 
-export function isHostAutoContinuePending(sessionId: string): boolean {
-  return autoContinueRegistry?.isPending(sessionId) === true;
+export function isHostAutoContinuePending(sessionId: string, startedAt?: number): boolean {
+  return autoContinueRegistry?.isPending(sessionId, startedAt) === true;
 }
 
 export function noteHostAutoContinueTurnEnded(sessionId: string): boolean {
@@ -45,7 +45,8 @@ export function getHostInterruptedTurnStartedAt(
   sessionId?: string,
 ): number | null {
   const started = readBootInterruption(source, session);
-  return started !== null && sessionId !== undefined && mayPresentAutoContinue(source, session, sessionId) ? null : started;
+  return started !== null && sessionId !== undefined && isAutoContinuePresentationRow(source, session)
+    && isHostAutoContinuePending(sessionId) ? null : started;
 }
 
 /** True when this session's pre-boot interruption is being continued automatically. */
@@ -54,16 +55,21 @@ export function getHostAutoContinuePending(
   session: InterruptionPresentationState,
   sessionId: string,
 ): boolean {
-  return readBootInterruption(source, session) !== null && mayPresentAutoContinue(source, session, sessionId);
+  const started = readHostAutoContinueInterruption(source, session);
+  return started !== null && isHostAutoContinuePending(sessionId, started);
 }
 
-function mayPresentAutoContinue(source: SessionSource | null, session: InterruptionPresentationState, sessionId: string): boolean {
-  return source !== null && DESKTOP_TASK_LIST_SESSION_SOURCES.includes(source) && session.hiddenAt == null && isHostAutoContinuePending(sessionId);
+export function readHostAutoContinueInterruption(source: unknown, session: InterruptionPresentationState): number | null {
+  return isAutoContinuePresentationRow(source, session) ? readBootInterruption(source, session) : null;
 }
 
-function readBootInterruption(source: SessionSource | null, session: SessionInterruptionState): number | null {
+function isAutoContinuePresentationRow(source: unknown, session: InterruptionPresentationState): boolean {
+  return session.hiddenAt == null && DESKTOP_TASK_LIST_SESSION_SOURCES.some((candidate) => candidate === source);
+}
+
+function readBootInterruption(source: unknown, session: SessionInterruptionState): number | null {
   const started = session.activeTurnStartedAt;
-  if (started == null || started >= bootAtMs || !source || !DESKTOP_VISIBLE_SESSION_SOURCES.includes(source)) return null;
+  if (started == null || started >= bootAtMs || !DESKTOP_VISIBLE_SESSION_SOURCES.some((candidate) => candidate === source)) return null;
   return hasPendingSessionInterruption({ ...session, interruptedTurnStartedAt: started }) ? started : null;
 }
 

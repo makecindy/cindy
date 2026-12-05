@@ -1538,6 +1538,7 @@ import {
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME, type SavedNetworkRecoveryWait } from './networkRecoveryStore.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { listInterruptedResumeCandidateRows } from '../localDb/interruptedResumeCandidates.js';
+import { readHostAutoContinueInterruption } from '../localDb/sessionInterruptionBoot.js';
 import {
   StartupInterruptedAutoResumeRunner,
   type StartupInterruptedAutoResumeSummary,
@@ -2864,7 +2865,7 @@ export const startupAutoContinuePending = new StartupAutoContinuePending({
   isEnabled: () =>
     readInterruptedTurnAutoResumeSettings().enabled &&
     !(!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1'),
-  listBootInterruptions: (sessionId) => listInterruptedPendingRows({ sessionId }),
+  readBootInterruption: async (sessionId) => (await listInterruptedPendingRows({ sessionId }))[0]?.startedAt ?? null,
   broadcastPatch: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
   setTimer: (fn, delayMs) => {
     const timer = setTimeout(fn, delayMs);
@@ -3063,7 +3064,14 @@ async function resumeStartupInterruptedSessionNow(sessionId: string): Promise<bo
   const isCurrent = () => coordinator === agentInputCoordinatorHolder && scope === activeOwnerScopeKey()
     && coordinator.getGeneration(sessionId) === generation && coordinator.canResumeStartupInterruptedTurn(sessionId);
   const enqueue = (item: AgentInputQueuedMessage) => {
-    if (!isCurrent() || !coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) {
+    if (!isCurrent()) throw new Error('Startup continuation was superseded');
+    const startedAt = readHostAutoContinueInterruption(row.source, {
+      ...row,
+      clearedAt: row.clearedAt == null ? null : new Date(row.clearedAt).toISOString(),
+      hiddenAt: row.hiddenAt == null ? null : new Date(row.hiddenAt).toISOString(),
+    });
+    if (startedAt !== null) startupAutoContinuePending.noteDispatchStarting(sessionId, startedAt);
+    if (!coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) {
       throw new Error('Startup continuation was superseded');
     }
   };
@@ -3123,12 +3131,8 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     },
     isAutoResumeStopped: hasStartupAutoResumeStopped,
     probeConnectivity: probeHostOutboundConnectivity,
-    isStillEligible: async (sessionId) => {
-      if (scope !== activeOwnerScopeKey() || !(await isStartupInterruptedCandidateEligible(sessionId))
-        || scope !== activeOwnerScopeKey()) return false;
-      startupAutoContinuePending.noteDispatchStarting(sessionId);
-      return true;
-    },
+    isStillEligible: async (sessionId) =>
+      scope === activeOwnerScopeKey() && (await isStartupInterruptedCandidateEligible(sessionId)) && scope === activeOwnerScopeKey(),
     resumeSessionNow: resumeStartupInterruptedSessionNow,
     parkForNetworkRecovery: parkInterruptedSessionForNetworkRecovery,
     onBatchScheduled: (sessionIds) => startupAutoContinuePending.decide(scope, sessionIds),

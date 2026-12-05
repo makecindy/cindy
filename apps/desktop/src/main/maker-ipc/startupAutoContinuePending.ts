@@ -6,9 +6,8 @@
  * 手机与远程控制端都据此显示红色。启动自动继续派发需要错峰与模型受理，持久的中断确认
  * （`lastTurnEndedAt`）必须等受理后才写，否则崩溃后无法再次识别中断。这里只改**展示**：
  *
- * - 决定前：总开关开启时，当前账号的启动中断一律先显示为「等待自动继续」，避免启动瞬间闪红。
- * - 决定后：只有在线错峰批次里的任务继续等待；其余中断立刻推送补丁恢复红色。决定最迟
- *   `STARTUP_AUTO_CONTINUE_DECISION_MAX_MS` 后自动落定为空批次。
+ * - 决定前：候选范围内已读到的中断先显示等待，并保留这一轮的中断时间。
+ * - 决定后：批次外或超时的临时等待恢复红色；迟到的批次在派发复核前不隐藏红色。
  * - 派发后：继续等待到模型受理（`lastTurnEndedAt` 补丁，见 `noteTurnEnded`）；派发失败、
  *   被取代或超过 `STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS` 仍未受理时恢复红色。
  *
@@ -20,20 +19,21 @@ export const STARTUP_AUTO_CONTINUE_DECISION_MAX_MS = 60_000;
 /** Longest a dispatched continuation may wait for provider acceptance before showing red again. */
 export const STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS = 120_000;
 
-export interface StartupBootInterruption {
-  sessionId: string;
-  startedAt: number;
-}
-
 export interface StartupAutoContinuePendingDeps {
   currentScope(): string;
   isEnabled(): boolean;
   /** Host truth: the current owner's still-pending interruptions from before this boot. */
-  listBootInterruptions(sessionId?: string): Promise<readonly StartupBootInterruption[]>;
+  readBootInterruption(sessionId: string): Promise<number | null>;
   broadcastPatch(sessionId: string, patch: Record<string, unknown>): void;
   setTimer(fn: () => void, delayMs: number): unknown;
   clearTimer(handle: unknown): void;
   log(message: string, fields?: Record<string, unknown>): void;
+}
+
+interface BatchEntry {
+  waiting: boolean;
+  interruption: number | null;
+  timer?: unknown;
 }
 
 export class StartupAutoContinuePending {
@@ -43,17 +43,23 @@ export class StartupAutoContinuePending {
   private deciding = false;
   private decisionTimedOut = false;
   private decisionTimer: unknown = null;
-  private decisionReveal: Set<string> | null = null;
-  private readonly releases = new Map<string, symbol>();
-  /** Batch members → dispatch acceptance timer (null until dispatched). */
-  private readonly batch = new Map<string, unknown>();
+  private readonly provisional = new Map<string, number | null>();
+  private readonly releases = new Map<string, BatchEntry>();
+  private readonly batch = new Map<string, BatchEntry>();
 
   constructor(private readonly deps: StartupAutoContinuePendingDeps) {}
 
   /** Whether this session's pre-boot interruption is presented as "waiting to continue". */
-  isPending(sessionId: string): boolean {
+  isPending(sessionId: string, startedAt?: number): boolean {
     this.ensureScope();
-    return this.enabled && (this.deciding || this.batch.has(sessionId));
+    if (this.deciding && this.provisional.get(sessionId) !== null) {
+      if (startedAt !== undefined) this.provisional.set(sessionId, startedAt);
+      return true;
+    }
+    const entry = this.batch.get(sessionId);
+    if (!entry?.waiting) return false;
+    if (startedAt !== undefined) entry.interruption = startedAt;
+    return true;
   }
 
   /**
@@ -66,43 +72,55 @@ export class StartupAutoContinuePending {
     if (!this.enabled || this.scope !== scope) return;
     if (!this.deciding) {
       if (this.decisionTimedOut) {
-        for (const sessionId of sessionIds) this.batch.set(sessionId, null);
+        for (const sessionId of sessionIds) {
+          if (!this.batch.has(sessionId)) this.batch.set(sessionId, { waiting: false, interruption: null });
+        }
       }
       return;
     }
     this.deciding = false;
     this.clearDecisionTimer();
-    for (const sessionId of sessionIds) this.batch.set(sessionId, null);
-    // Batch members released before the read completes reveal themselves (see `release`).
-    const decided = new Set(sessionIds);
-    void this.reveal(scope, (sessionId) => !decided.has(sessionId));
+    for (const sessionId of sessionIds) {
+      const observed = this.provisional.get(sessionId);
+      if (observed !== null) this.batch.set(sessionId, { waiting: true, interruption: observed ?? null });
+    }
+    for (const [sessionId, startedAt] of this.provisional) {
+      if (startedAt !== null && !this.batch.has(sessionId)) this.restoreInterruption(sessionId, startedAt);
+    }
+    this.provisional.clear();
   }
 
-  noteDispatchStarting(sessionId: string): void {
-    if (!this.decisionTimedOut || this.scope !== this.deps.currentScope() || !this.batch.has(sessionId)) return;
-    this.deps.broadcastPatch(sessionId, { interruptedTurnStartedAt: null, autoContinuePending: true });
+  noteDispatchStarting(sessionId: string, startedAt: number): void {
+    if (this.scope !== this.deps.currentScope()) return;
+    const entry = this.batch.get(sessionId);
+    if (!entry) return;
+    entry.interruption = startedAt;
+    if (!entry.waiting) {
+      entry.waiting = true;
+      this.deps.broadcastPatch(sessionId, { interruptedTurnStartedAt: null, autoContinuePending: true });
+    }
   }
 
   /** The continuation is queued: keep waiting for provider acceptance, within a bound. */
   noteDispatched(sessionId: string): void {
-    if (this.scope !== this.deps.currentScope() || !this.batch.has(sessionId)) return;
-    this.deps.clearTimer(this.batch.get(sessionId));
-    this.batch.set(
-      sessionId,
-      this.deps.setTimer(() => {
-        this.deps.log('startup auto-continue not accepted in time', { sessionId });
-        this.release(sessionId);
-      }, STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS),
-    );
+    if (this.scope !== this.deps.currentScope()) return;
+    const entry = this.batch.get(sessionId);
+    if (!entry) return;
+    this.deps.clearTimer(entry.timer);
+    entry.timer = this.deps.setTimer(() => {
+      this.deps.log('startup auto-continue not accepted in time', { sessionId });
+      this.release(sessionId);
+    }, STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS);
   }
 
   /** The automatic continuation will not happen (superseded, failed, gave up): show red again. */
   release(sessionId: string): void {
-    if (this.scope !== this.deps.currentScope() || !this.batch.has(sessionId)) return;
-    this.deps.clearTimer(this.batch.get(sessionId));
+    if (this.scope !== this.deps.currentScope()) return;
+    const entry = this.batch.get(sessionId);
+    if (!entry) return;
+    this.deps.clearTimer(entry.timer);
     this.batch.delete(sessionId);
-    const scope = this.scope;
-    if (scope !== null) void this.reveal(scope, (id) => id === sessionId, sessionId);
+    if (entry.interruption !== null) void this.reveal(sessionId, entry);
   }
 
   /**
@@ -111,23 +129,23 @@ export class StartupAutoContinuePending {
    */
   noteTurnEnded(sessionId: string): boolean {
     if (this.scope !== this.deps.currentScope()) return false;
-    this.decisionReveal?.add(sessionId);
+    if (this.deciding) this.provisional.set(sessionId, null);
     const releasing = this.releases.delete(sessionId);
-    const wasInBatch = this.batch.has(sessionId);
-    if (wasInBatch) {
-      this.deps.clearTimer(this.batch.get(sessionId));
+    const entry = this.batch.get(sessionId);
+    if (entry) {
+      this.deps.clearTimer(entry.timer);
       this.batch.delete(sessionId);
     }
-    return wasInBatch || releasing || this.deciding || this.decisionReveal !== null;
+    return !!entry?.waiting || releasing || this.deciding;
   }
 
   /** Owner boundary or quit: the runner is gone; the next owner decides afresh. */
   cancel(): void {
     this.clearDecisionTimer();
-    for (const handle of this.batch.values()) this.deps.clearTimer(handle);
+    for (const { timer } of this.batch.values()) this.deps.clearTimer(timer);
     this.batch.clear();
     this.releases.clear();
-    this.decisionReveal = null;
+    this.provisional.clear();
     this.deciding = false;
     this.decisionTimedOut = false;
     this.scope = null;
@@ -154,43 +172,26 @@ export class StartupAutoContinuePending {
     this.decisionTimer = null;
   }
 
-  private async reveal(
-    scope: string,
-    shouldReveal: (sessionId: string) => boolean,
-    releasedSessionId?: string,
-  ): Promise<void> {
-    const settled = new Set<string>();
-    const releaseToken = Symbol();
-    if (releasedSessionId === undefined) this.decisionReveal = settled;
-    else this.releases.set(releasedSessionId, releaseToken);
-    const isCurrent = () => scope === this.deps.currentScope() && scope === this.scope && (
-      releasedSessionId === undefined
-        ? this.decisionReveal === settled
-        : this.releases.get(releasedSessionId) === releaseToken
-    );
+  private restoreInterruption(sessionId: string, startedAt: number | null): void {
+    this.deps.broadcastPatch(sessionId, startedAt === null
+      ? { autoContinuePending: false }
+      : { interruptedTurnStartedAt: startedAt, autoContinuePending: false });
+  }
+
+  private async reveal(sessionId: string, entry: BatchEntry): Promise<void> {
+    this.releases.set(sessionId, entry);
+    let startedAt = entry.interruption;
     try {
-      const rows = await this.deps.listBootInterruptions(releasedSessionId);
-      if (!isCurrent()) return;
-      for (const { sessionId, startedAt } of rows) {
-        if (!shouldReveal(sessionId) || settled.has(sessionId) || this.isPending(sessionId)) continue;
-        this.deps.broadcastPatch(sessionId, { interruptedTurnStartedAt: startedAt, autoContinuePending: false });
-      }
-      if (releasedSessionId && rows.length === 0 && !this.isPending(releasedSessionId)) {
-        this.deps.broadcastPatch(releasedSessionId, { autoContinuePending: false });
-      }
+      startedAt = await this.deps.readBootInterruption(sessionId);
     } catch (error) {
       this.deps.log('startup auto-continue could not read interruptions', {
         error: error instanceof Error ? error.message : String(error),
       });
-      if (releasedSessionId && isCurrent() && !this.isPending(releasedSessionId)) {
-        this.deps.broadcastPatch(releasedSessionId, { autoContinuePending: false });
-      }
-    } finally {
-      if (releasedSessionId === undefined) {
-        if (this.decisionReveal === settled) this.decisionReveal = null;
-      } else if (this.releases.get(releasedSessionId) === releaseToken) {
-        this.releases.delete(releasedSessionId);
-      }
+    }
+    if (this.releases.get(sessionId) !== entry) return;
+    this.releases.delete(sessionId);
+    if (this.scope === this.deps.currentScope() && !this.batch.get(sessionId)?.waiting) {
+      this.restoreInterruption(sessionId, startedAt);
     }
   }
 }

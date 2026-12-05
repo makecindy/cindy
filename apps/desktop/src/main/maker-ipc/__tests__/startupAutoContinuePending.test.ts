@@ -9,7 +9,6 @@ import {
   STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS,
   StartupAutoContinuePending,
   type StartupAutoContinuePendingDeps,
-  type StartupBootInterruption,
 } from '../startupAutoContinuePending.js';
 
 interface FakeTimer {
@@ -18,7 +17,7 @@ interface FakeTimer {
   cleared: boolean;
 }
 
-function createHarness(interruptions: StartupBootInterruption[], overrides: Partial<StartupAutoContinuePendingDeps> = {}) {
+function createHarness(interruptions: { sessionId: string; startedAt: number }[], overrides: Partial<StartupAutoContinuePendingDeps> = {}) {
   let now = 0;
   let scope = 'owner-a';
   const timers: FakeTimer[] = [];
@@ -26,8 +25,7 @@ function createHarness(interruptions: StartupBootInterruption[], overrides: Part
   const deps: StartupAutoContinuePendingDeps = {
     currentScope: () => scope,
     isEnabled: () => true,
-    listBootInterruptions: vi.fn(async (sessionId?: string) =>
-      sessionId ? interruptions.filter((row) => row.sessionId === sessionId) : interruptions),
+    readBootInterruption: vi.fn(async (sessionId) => interruptions.find((row) => row.sessionId === sessionId)?.startedAt ?? null),
     broadcastPatch: (sessionId, patch) => patches.push([sessionId, patch]),
     setTimer: (fn, delayMs) => {
       const timer: FakeTimer = { fn, fireAt: now + delayMs, cleared: false };
@@ -56,7 +54,9 @@ function createHarness(interruptions: StartupBootInterruption[], overrides: Part
     }
     now = target;
   };
-  return { registry, patches, flush, advanceBy, deps, switchOwner: (next: string) => { scope = next; } };
+  const isPending = (sessionId: string, startedAt = interruptions.find((row) => row.sessionId === sessionId)?.startedAt ?? 1000) =>
+    registry.isPending(sessionId, startedAt);
+  return { registry, isPending, patches, flush, advanceBy, deps, switchOwner: (next: string) => { scope = next; } };
 }
 
 describe('StartupAutoContinuePending', () => {
@@ -68,19 +68,20 @@ describe('StartupAutoContinuePending', () => {
       { sessionId: 'resumed', startedAt: 1000 },
       { sessionId: 'ineligible', startedAt: 900 },
     ]);
-    expect(h.registry.isPending('resumed')).toBe(true);
-    expect(h.registry.isPending('ineligible')).toBe(true);
+    expect(h.isPending('resumed')).toBe(true);
+    expect(h.isPending('ineligible')).toBe(true);
 
     h.registry.decide('owner-a', ['resumed']);
     await h.flush();
-    expect(h.registry.isPending('resumed')).toBe(true);
-    expect(h.registry.isPending('ineligible')).toBe(false);
+    expect(h.isPending('resumed')).toBe(true);
+    expect(h.isPending('ineligible')).toBe(false);
     expect(h.patches).toEqual([['ineligible', { interruptedTurnStartedAt: 900, autoContinuePending: false }]]);
+    expect(h.deps.readBootInterruption).not.toHaveBeenCalled();
 
     // A later outcome (e.g. the runner's final summary) cannot widen the decided batch.
     h.registry.decide('owner-a', []);
     await h.flush();
-    expect(h.registry.isPending('resumed')).toBe(true);
+    expect(h.isPending('resumed')).toBe(true);
     expect(h.patches).toHaveLength(1);
   });
 
@@ -89,10 +90,10 @@ describe('StartupAutoContinuePending', () => {
     h.registry.decide('owner-a', ['resumed']);
     h.registry.noteDispatched('resumed');
     await h.advanceBy(STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS - 1);
-    expect(h.registry.isPending('resumed')).toBe(true);
+    expect(h.isPending('resumed')).toBe(true);
 
     expect(h.registry.noteTurnEnded('resumed')).toBe(true);
-    expect(h.registry.isPending('resumed')).toBe(false);
+    expect(h.isPending('resumed')).toBe(false);
     await h.advanceBy(STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS);
     expect(h.patches).toEqual([]);
     expect(h.registry.noteTurnEnded('resumed')).toBe(false);
@@ -104,21 +105,32 @@ describe('StartupAutoContinuePending', () => {
       { sessionId: 'stuck', startedAt: 1100 },
     ]);
     h.registry.decide('owner-a', ['superseded', 'stuck']);
+    expect(h.isPending('superseded')).toBe(true);
+    expect(h.isPending('stuck')).toBe(true);
     h.registry.release('superseded');
     await h.flush();
     expect(h.patches).toEqual([['superseded', { interruptedTurnStartedAt: 1000, autoContinuePending: false }]]);
 
     h.registry.noteDispatched('stuck');
     await h.advanceBy(STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS);
-    expect(h.registry.isPending('stuck')).toBe(false);
+    expect(h.isPending('stuck')).toBe(false);
     expect(h.patches.at(-1)).toEqual(['stuck', { interruptedTurnStartedAt: 1100, autoContinuePending: false }]);
-    expect(vi.mocked(h.deps.listBootInterruptions).mock.calls).toEqual([[undefined], ['superseded'], ['stuck']]);
+    expect(vi.mocked(h.deps.readBootInterruption).mock.calls).toEqual([['superseded'], ['stuck']]);
   });
 
-  it.each(['batch decision', 'dispatch release'])('does not re-show an interruption acknowledged while reading for %s', async (reason) => {
+  it('does not restore a provisional interruption acknowledged before the decision', () => {
     const h = createHarness([{ sessionId: 'task', startedAt: 1000 }]);
-    h.registry.decide('owner-a', reason === 'batch decision' ? [] : ['task']);
-    if (reason === 'dispatch release') h.registry.release('task');
+    expect(h.isPending('task')).toBe(true);
+    expect(h.registry.noteTurnEnded('task')).toBe(true);
+    h.registry.decide('owner-a', []);
+    expect(h.patches).toEqual([]);
+  });
+
+  it('does not re-show an interruption acknowledged while a dispatch release is reading it', async () => {
+    const h = createHarness([{ sessionId: 'task', startedAt: 1000 }]);
+    h.registry.decide('owner-a', ['task']);
+    expect(h.isPending('task')).toBe(true);
+    h.registry.release('task');
     expect(h.registry.noteTurnEnded('task')).toBe(true);
     await h.flush();
     expect(h.patches).toEqual([]);
@@ -127,6 +139,7 @@ describe('StartupAutoContinuePending', () => {
   it('only drops the flag when a released task is no longer interrupted (it already started)', async () => {
     const h = createHarness([]);
     h.registry.decide('owner-a', ['running']);
+    expect(h.isPending('running')).toBe(true);
     h.registry.release('running');
     await h.flush();
     expect(h.patches).toEqual([['running', { autoContinuePending: false }]]);
@@ -134,37 +147,74 @@ describe('StartupAutoContinuePending', () => {
 
   it('reveals interruptions when no decision arrives, and decides afresh for a new owner', async () => {
     const h = createHarness([{ sessionId: 'a', startedAt: 1000 }]);
-    expect(h.registry.isPending('a')).toBe(true);
+    expect(h.isPending('a')).toBe(true);
     await h.advanceBy(STARTUP_AUTO_CONTINUE_DECISION_MAX_MS);
-    expect(h.registry.isPending('a')).toBe(false);
+    expect(h.isPending('a')).toBe(false);
     expect(h.patches).toEqual([['a', { interruptedTurnStartedAt: 1000, autoContinuePending: false }]]);
 
     h.switchOwner('owner-b');
-    expect(h.registry.isPending('a')).toBe(true);
+    expect(h.isPending('a')).toBe(true);
     // A stale decision for the previous owner does not settle the new one.
     h.registry.decide('owner-a', ['a']);
-    expect(h.registry.isPending('other')).toBe(true);
+    expect(h.isPending('other')).toBe(true);
   });
 
   it('never hides interruptions while automatic continuation is turned off', () => {
     const h = createHarness([{ sessionId: 'a', startedAt: 1000 }], { isEnabled: () => false });
-    expect(h.registry.isPending('a')).toBe(false);
+    expect(h.isPending('a')).toBe(false);
     expect(h.registry.noteTurnEnded('a')).toBe(false);
   });
 
   it('switches a slow startup batch back to waiting before dispatch and ends it on acceptance', async () => {
-    const h = createHarness([{ sessionId: 'late', startedAt: 1000 }]);
-    expect(h.registry.isPending('late')).toBe(true);
+    const h = createHarness([{ sessionId: 'late', startedAt: 1000 }, { sessionId: 'skipped', startedAt: 900 }]);
+    expect(h.isPending('late')).toBe(true);
+    expect(h.isPending('skipped')).toBe(true);
     await h.advanceBy(STARTUP_AUTO_CONTINUE_DECISION_MAX_MS);
-    expect(h.patches).toEqual([['late', { interruptedTurnStartedAt: 1000, autoContinuePending: false }]]);
+    expect(h.patches[0]).toEqual(['late', { interruptedTurnStartedAt: 1000, autoContinuePending: false }]);
 
-    h.registry.decide('owner-a', ['late']);
-    h.registry.noteDispatchStarting('late');
+    h.registry.decide('owner-a', ['late', 'skipped']);
+    expect(h.isPending('late')).toBe(false);
+    expect(h.isPending('skipped')).toBe(false);
+    h.registry.release('skipped');
+    h.registry.noteDispatchStarting('skipped', 900);
+    await h.flush();
+    h.registry.noteDispatchStarting('late', 1000);
+    expect(h.isPending('late')).toBe(true);
     h.registry.noteDispatched('late');
     expect(h.patches.at(-1)).toEqual(['late', { interruptedTurnStartedAt: null, autoContinuePending: true }]);
     expect(h.registry.noteTurnEnded('late')).toBe(true);
     await h.advanceBy(STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS);
-    expect(h.patches).toHaveLength(2);
+    expect(h.patches).toEqual([
+      ['late', { interruptedTurnStartedAt: 1000, autoContinuePending: false }],
+      ['skipped', { interruptedTurnStartedAt: 900, autoContinuePending: false }],
+      ['late', { interruptedTurnStartedAt: null, autoContinuePending: true }],
+    ]);
+  });
+
+  it('restores the hidden interruption when a release read fails, unless it was acknowledged or the owner changed', async () => {
+    const h = createHarness([
+      { sessionId: 'failed', startedAt: 1000 }, { sessionId: 'acknowledged', startedAt: 900 },
+    ], {
+      readBootInterruption: vi.fn(async () => {
+        throw new Error('database temporarily unavailable');
+      }),
+    });
+    h.registry.decide('owner-a', ['failed', 'acknowledged']);
+    expect(h.isPending('failed')).toBe(true);
+    expect(h.isPending('acknowledged')).toBe(true);
+    h.registry.release('failed');
+    h.registry.release('acknowledged');
+    expect(h.registry.noteTurnEnded('acknowledged')).toBe(true);
+    await h.flush();
+    expect(h.patches).toEqual([['failed', { interruptedTurnStartedAt: 1000, autoContinuePending: false }]]);
+
+    h.switchOwner('owner-b');
+    h.registry.decide('owner-b', ['other']);
+    expect(h.isPending('other', 1100)).toBe(true);
+    h.registry.release('other');
+    h.switchOwner('owner-c');
+    await h.flush();
+    expect(h.patches).toHaveLength(1);
   });
 
   // Serialization asks once per interrupted row on every list read; the switch is a settings file.
@@ -172,14 +222,14 @@ describe('StartupAutoContinuePending', () => {
     const isEnabled = vi.fn(() => true);
     const h = createHarness([{ sessionId: 'a', startedAt: 1000 }], { isEnabled });
     h.registry.decide('owner-a', ['a']);
-    for (let i = 0; i < 5; i += 1) h.registry.isPending('a');
+    for (let index = 0; index < 5; index += 1) h.isPending('a');
     // Turning the switch off later does not strand a continuation that is already queued.
     isEnabled.mockReturnValue(false);
-    expect(h.registry.isPending('a')).toBe(true);
+    expect(h.isPending('a')).toBe(true);
     expect(isEnabled).toHaveBeenCalledTimes(1);
 
     h.switchOwner('owner-b');
-    expect(h.registry.isPending('a')).toBe(false);
+    expect(h.isPending('a')).toBe(false);
     expect(isEnabled).toHaveBeenCalledTimes(2);
   });
 });

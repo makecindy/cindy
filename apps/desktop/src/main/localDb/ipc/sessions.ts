@@ -148,7 +148,6 @@ import {
   listErrorTailPendingRows,
   listErrorTailPendingSessionIds,
   listInterruptedPendingRows,
-  listInterruptedPendingSessionIds,
   setOnSessionTurnEndedPersisted,
 } from '../sessionActiveTurn';
 import { listInterruptedResumeCandidateRows } from '../interruptedResumeCandidates';
@@ -592,7 +591,8 @@ export function broadcastSessionPatched(
       ? { ...rawPatch, updatedAt: new Date(rawPatch.updatedAt).toISOString() }
       : rawPatch;
   // A durable turn end resolves the interruption, ending any "waiting to continue" presentation.
-  const patch = ('lastTurnEndedAt' in normalizedPatch || typeof normalizedPatch.clearedAt === 'string')
+  const patch = ('lastTurnEndedAt' in normalizedPatch || typeof normalizedPatch.clearedAt === 'string'
+    || typeof normalizedPatch.hiddenAt === 'string' || normalizedPatch.status === 'archived' || normalizedPatch.status === 'deleted')
     && noteHostAutoContinueTurnEnded(sessionId)
     ? { ...normalizedPatch, autoContinuePending: false }
     : normalizedPatch;
@@ -1326,6 +1326,7 @@ export function registerSessionIpc(
       // not let an untrusted renderer turn the new branch into a full-table
       // session disclosure.
       if (usageHistory) assertTrustedAppRendererEvent(event);
+      const ownerScope = captureOwnerScope();
       const snapshot = readCurrentDbClientSnapshot();
       const db = snapshot?.client.drizzle ?? getDbClient().drizzle;
       const userId = snapshot?.userId ?? readCurrentDbClientUserId();
@@ -1384,6 +1385,7 @@ export function registerSessionIpc(
       const loadRows = async () => {
         if (ids?.length === 0) return [];
         const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true });
+        if (!isOwnerScopeCurrent(ownerScope)) return [];
         scheduleSessionListProjectionBackfill(rows);
         return rows.map((row) =>
           projectSessionReadResult(flattenSessionReadRow(row), opts.resolveContextWindow),
@@ -1466,7 +1468,11 @@ export function registerSessionIpc(
   ipcMain.handle('local-db:sessions:interrupted-pending', async () => {
     // Interruptions being continued automatically after restart are shown as waiting, not red;
     // the registry pushes `interruptedTurnStartedAt` back if that continuation fails.
-    return (await listInterruptedPendingSessionIds()).filter((id) => !isHostAutoContinuePending(id));
+    const ownerScope = captureOwnerScope();
+    const rows = await listInterruptedPendingRows();
+    return isOwnerScopeCurrent(ownerScope)
+      ? rows.filter(({ sessionId, startedAt }) => !isHostAutoContinuePending(sessionId, startedAt)).map(({ sessionId }) => sessionId)
+      : [];
   });
 
   // 启动「继续上次中断的任务」弹窗:同一批中断会话,附中断时间与中断那一轮最后一次
@@ -1621,11 +1627,13 @@ export function registerSessionIpc(
     }
     const ids = [...new Set(value.map((id) => requireString(id, 'sessionId')))];
     if (!ids.length) return [];
+    const ownerScope = captureOwnerScope();
     const db = getDbClient().drizzle;
     const [rows, attachedIds] = await Promise.all([
       selectSessionsByIds(db, ids, true),
       selectImAttachedSessionIds(db, ids),
     ]);
+    if (!isOwnerScopeCurrent(ownerScope)) return [];
     return rows.map((row) => {
       const projected = projectSessionReadResult(row, opts.resolveContextWindow);
       return {
@@ -1642,6 +1650,7 @@ export function registerSessionIpc(
 
   ipcMain.handle('local-db:sessions:get', async (_e, id: unknown) => {
     const sid = requireString(id, 'id');
+    const ownerScope = captureOwnerScope();
     const snapshot = readCurrentDbClientSnapshot();
     const dbClient = snapshot?.client ?? getDbClient();
     const userId = snapshot?.userId ?? readCurrentDbClientUserId();
@@ -1652,7 +1661,7 @@ export function registerSessionIpc(
         selectSessionWithCount(dbClient.drizzle, sid, true),
         isSessionImAttachedInDb(dbClient.drizzle, sid),
       ]);
-      if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
+      if (!row || !isOwnerScopeCurrent(ownerScope)) throwIpcError('NOT_FOUND', 'Session 不存在');
       const timing = getSilentContinuationTiming(sid, row.activeTurnStartedAt, dbClient);
       const projected = projectSessionDetail(row, opts.resolveContextWindow, timing?.startedAt ?? undefined, timing?.settledEndAt);
       // A restarted host has no runtime memory. Reuse this single-session read's
