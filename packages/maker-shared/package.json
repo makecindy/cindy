@@ -59,6 +59,7 @@
     "./goal-verdict": "./src/goalVerdict.ts",
     "./history-gap": "./src/historyGap.ts",
     "./image-annotation": "./src/imageAnnotation.ts",
+    "./upload-image-resize": "./src/uploadImageResize.ts",
     "./interaction": "./src/interaction.ts",
     "./internal-citation": "./src/internalCitation.ts",
     "./task-snooze-options": "./src/taskSnoozeOptions.ts",

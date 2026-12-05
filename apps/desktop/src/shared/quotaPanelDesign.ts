@@ -54,6 +54,12 @@ export const QUOTA_PANEL_DESIGN = {
     codex2: ['#7a9dff73', '#7a9dff66'],
     pi: ['#14b8a6', '#2dd4bf'],
     acp: ['#7c3aed', '#a78bfa'],
+    /** Usage chart categories: the `--usage-model-1` … `--usage-model-5` seed values. */
+    model1: ['#14b8a6', '#2dd4bf'],
+    model2: ['#f43f5e', '#fb7185'],
+    model3: ['#8b5cf6', '#a78bfa'],
+    model4: ['#6366f1', '#818cf8'],
+    model5: ['#f59e0b', '#fbbf24'],
   },
 };
 export type QuotaPanelDesign = typeof QUOTA_PANEL_DESIGN;

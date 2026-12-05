@@ -114,11 +114,6 @@ button:disabled { opacity: .3; cursor: default; }
 .usage strong { font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .chart { height: 30px; width: 100%; overflow: visible; color: var(--ink2); }
 .chart polygon { fill-opacity: .66; }
-.chart .claude { fill: var(--claude); }
-.chart .codex { fill: var(--codex); }
-.chart .pi { fill: var(--pi); }
-.chart .acp { fill: var(--acp); }
-.chart .auxiliary { fill: var(--ink3); }
 .expand { display: inline-flex; align-items: center; color: var(--ink2); font-size: 12px; white-space: nowrap; }
 footer { justify-content: space-between; padding: 8px 10px 12px 12px; }
 footer[hidden] { display: none; }
@@ -222,6 +217,10 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
 .usage-total small, .task-summary b small { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; font-weight: 500; color: var(--ink3); }
 .task-summary b small { font-size: 11.5px; }
 .usage-page > .chart { height: 100px; margin-top: 16px; }
+.usage-page > .tabs.lens { padding: 12px 0 0; }
+.usage-page > .tabs.lens + .chart { margin-top: 8px; }
+.usage-page .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: middle; flex: none; }
+.usage-page > .list-title { margin: 0; padding: 12px 20px 6px; font-size: 12px; font-weight: 500; color: var(--ink); }
 
 /*
  * Motion of the Swift panel (native/menubar/macos-menubar-helper.swift), same curves and

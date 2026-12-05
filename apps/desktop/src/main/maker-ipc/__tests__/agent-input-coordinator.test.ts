@@ -20,7 +20,7 @@ import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, r
 import { createInputEnqueueHarness, createInputRetryHarness, createInputStopHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
-import type { InteractionDecision } from '@cindy/maker-core';
+import type { AgentSessionHandle, InteractionDecision, SessionSendOptions } from '@cindy/maker-core';
 import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/maker-core';
 import { toDesktopSessionDispatchOutcome } from '../../maker-host/send-outcome.js';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop.js';
@@ -51,7 +51,9 @@ import { canRecoverUndeliveredOrcaReport } from '../../../shared/sharedTaskRecov
 import { AutoResumeBookkeeping } from '../autoResumeBookkeeping.js';
 import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResumeHooks.js';
 import { ProviderGroupUsageLimitError, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
-import { SUPERSEDE_ASYNC_QUESTIONS, type Session } from '@cindy/maker-core';
+import { Session, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
+import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
+import { classifyNetworkRecoveryReason } from '../networkRecoveryAutoResume.js';
 import { createSessionBindingLifecycle, createSessionCloseTeardown } from '../sessionBindingLifecycle.js';
 import { captureProductTurnFailureOwner, createDeferredProductTurnFailureGate } from '../productTurnFailureOwner.js';
 import { createProviderGroupHeldRecovery, createProviderGroupHeldTurnErrors } from '../../provider-group/heldTurnErrors.js';
@@ -4076,6 +4078,22 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(expected);
     h.setRunning(false); h.coordinator.onTurnEvent(sid, 'done');
     expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(false);
+  });
+
+  // Unit: the phone request targets the accepted input, never a previous
+  // message or queued future input; existing owner-input tests do not assert devices.
+  it.each([
+    [{ sourceDevice: { deviceId: 'phone1', platform: 'mobile' } }, { kind: 'mobile', device: { deviceId: 'phone1', platform: 'mobile' } }],
+    [{ sourceDevice: { deviceId: 'desktop1', platform: 'desktop' } }, null],
+    [{ sharedTaskAuthor: { sharedTaskId: 't', sessionId: 'phone-input', memberId: 'm', accountId: 'guest', displayName: 'G' } }, { kind: 'guest' }],
+  ])('derives a phone diagnostic target from accepted input %j', async (patch, expected) => {
+    const h = createHarness(), sid = 'phone-input';
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, { ...makeItem('input', 'Diagnose my phone'), autoReviewUserText: 'Diagnose my phone', ...patch } as AgentInputQueuedMessage);
+    await flush();
+    expect(h.coordinator.getPhoneDiagnosticInputSource(sid)).toEqual(expected);
+    h.setRunning(false); h.coordinator.onTurnEvent(sid, 'done');
+    expect(h.coordinator.getPhoneDiagnosticInputSource(sid)).toBeNull();
   });
 
   // Message provenance does not change the current account task's tool permissions.
@@ -17624,6 +17642,330 @@ describe('Orca report durable recovery', () => {
     expect(projection.usageLimitWait ?? null).toBeNull();
     expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
     expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+
+  // Unit, 0.1.157 incident: a Worker report accepted by a live Lead was not
+  // owned by the coordinator. Exercise the real dispatcher and terminal
+  // boundary with one durable report, one failure, and no active queue turn.
+  // Review of 917ce5f8f1: known disconnects alone miss Pi and bridge
+  // terminals. An accepted direct report must still show the original error
+  // with no recovery claim or Continue on these real terminal reasons.
+  // Review of 13553218e9: Claude preserves account-looking text in SDK
+  // exceptions, even when only the bridge input was read, not the report.
+  const directReportInterruptions = [
+    { reason: 'bridge_sdk_stream_crashed', message: 'Claude Code returned an error result: Not logged in' },
+    { reason: 'sdk_stream_crashed', message: "Claude Code returned an error result: You've hit your weekly limit" },
+    { reason: 'pi-rpc-disconnected', message: 'pi RPC disconnected (EOF); tool outcome is unknown' },
+    { reason: 'pi-gateway-drop', message: 'The operation timed out.' },
+    { reason: 'bridge_upstream_response_idle_timeout', message: '上游 API 单次响应已静默 120s, 已自动中断当前 turn 防止卡死。' },
+    { reason: 'bridge_turn_no_event_timeout', message: 'This turn produced no activity at all for 10 minutes; it was interrupted automatically.' },
+  ] as const;
+  // Unit, 3a0d5933c6 review / #15316: existing cases stop at in-memory
+  // failover. A confirmed report with a 401/auth SDK tag but network-looking
+  // text must not survive the quit scan as input to dispatch after restart.
+  it.each(['switch', 'declined', 'ungrouped', 'disconnect', 'stream-end', 'budget-exhausted', 'requeued',
+    'quit-after-account-failure',
+    'queued-report', 'queued-assignment', 'direct-assignment', ...directReportInterruptions.map(({ reason }) => reason)] as const)(
+    'routes an Orca delivery to the correct group recovery (%s)', async mode => {
+      const assignment = mode.endsWith('assignment');
+      const queued = mode.startsWith('queued-');
+      const quitting = mode === 'quit-after-account-failure';
+      const sid = assignment ? 'worker' : 'lead';
+      const candidate = vi.fn<NonNullable<AgentInputCoordinatorDeps['providerGroupSwitchCandidate']>>(
+        (_id, signals) => quitting ? providerGroupSwitchCause(signals, 'run') : mode === 'ungrouped' ? null : 'usage-limit',
+      );
+      const claim = vi.fn(() => mode !== 'budget-exhausted');
+      const h = createHarness({ providerGroupSwitchCandidate: candidate, claimExternalAutomaticRecovery: claim });
+      await h.coordinator.ensureQueueRestored(sid);
+      const runtime = {
+        id: sid, instanceId: 'lead-runtime', agentKind: 'claude-code' as const, getTurnGeneration: () => 1, isTurnRunning: () => false,
+        send: vi.fn(async (_message: unknown, opts?: SessionSendOptions) => {
+          await opts?.onAccepted?.();
+          if (mode === 'requeued') throw new Error('SESSION_RUNNING: competing send');
+          return { accepted: true } as const;
+        }),
+      };
+      h.setTurnSessionIdentity(runtime);
+      h.setTurnGeneration(1);
+      // A tool may have executed before its row is visible to the progress read.
+      h.setHasAssistantProgressAfter(async () => false);
+      const durableWrite = vi.fn(async () => ({}));
+      const queue = vi.fn((id: string, item: AgentInputQueuedMessage, owned?: () => void) => {
+        if (queued) h.coordinator.enqueue(id, item);
+        owned?.();
+      });
+      const rollback = vi.fn();
+      const dispatcher = createOrcaInterAgentDispatcher({
+        directWorkerRecovery: {
+          getInputAbortSignal: (id: string) => h.coordinator.getInputAbortSignal(id),
+          rememberDirectWorkerInput: h.coordinator.rememberDirectWorkerInput.bind(h.coordinator),
+          rememberDirectLeadReport: h.coordinator.rememberDirectLeadReport?.bind(h.coordinator),
+        },
+        createId: () => 'report-input',
+        getSessionMeta: async () => ({}),
+        getSessionRowSnapshot: async () => ({ title: 'Lead', status: 'active', userSendAt: null }),
+        getLiveSession: () => runtime,
+        shouldQueueNewTurn: (id, report) => h.coordinator.shouldQueueNewTurn(id, report),
+        hasSendToSessionLock: () => false,
+        buildCreateOptsForQueuedSession: async () => ({ ...makeItem('unused', '').createOpts, orcaRole: assignment ? 'worker' : 'lead' }),
+        enqueueQueuedMessage: queue,
+        reserveNextQueuedMessage: async () => false,
+        sendToSessionInternal: async () => { throw new Error('unexpected internal send'); },
+        createDbMessage: durableWrite,
+        beginDirectTurnChangeSet: async () => {},
+        abortDirectTurnChangeSet: () => {},
+        resolveWorkerSenderLabel: async (_id, fallback) => fallback,
+        isSessionRunningError: () => false,
+        log: mocks.logger,
+      });
+      const original = 'The development work is ready for review.';
+      h.setRunning(queued);
+      const result = await dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+        targetSessionId: sid, source: assignment ? 'lead' : 'worker', senderLabel: 'dev', workerId: 'worker', rawContent: original,
+        onAccepted: () => {}, onAcceptedRollback: rollback, meta: { source: 'orca', context: 'test' },
+      });
+      expect(result).toMatchObject({ ok: true, mode: mode === 'requeued' || queued ? 'queued' : 'dispatched' });
+      if (queued) {
+        expect(runtime.send).not.toHaveBeenCalled();
+        expect(durableWrite).not.toHaveBeenCalled();
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'done');
+        await flush();
+        expect(h.sendToAgent).toHaveBeenCalledOnce();
+        h.setRunning(false);
+      } else {
+        expect(runtime.send).toHaveBeenCalledOnce();
+        expect(durableWrite).toHaveBeenCalledOnce();
+        if (mode === 'requeued') {
+          expect(rollback).toHaveBeenCalledOnce();
+          expect(queue).toHaveBeenCalledExactlyOnceWith(sid, expect.objectContaining({ clientId: 'report-input' }), expect.any(Function));
+        } else {
+          expect(queue).not.toHaveBeenCalled();
+          expect(rollback).not.toHaveBeenCalled();
+        }
+      }
+
+      const interruption = directReportInterruptions.find(({ reason }) => reason === mode);
+      const message = interruption?.message ?? (quitting ? 'Not logged in: fetch failed'
+        : mode === 'disconnect' ? 'Remote run no longer reachable'
+        : mode === 'stream-end' ? 'Session event loop stopped unexpectedly without a terminal event'
+          : "You've hit your weekly limit");
+      const signals = interruption ? { reason: interruption.reason }
+        : quitting ? { sdkError: 'authentication_failed', errorStatus: 401 }
+        : mode === 'disconnect' ? { reason: 'remote_agent_lost' }
+          : mode === 'stream-end' ? { reason: 'session_event_loop_crashed' }
+            : { sdkError: 'rate_limit', usageLimit: true };
+      const meta = { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 };
+      h.coordinator.onTurnEvent(sid, 'error', message, signals, meta);
+      h.coordinator.onTurnEvent(sid, 'done', undefined, undefined, meta);
+      await flush();
+      expect(h.onResumableTurnError).not.toHaveBeenCalled();
+      if (quitting) {
+        expect(claim).toHaveBeenCalledOnce();
+        expect(h.onUsageLimitedTurnError).toHaveBeenCalledOnce();
+        expect(h.coordinator.getProjection(sid).autoResumePending?.groupSwitchPending?.cause).toBe('auth');
+        const snapshots = h.coordinator.listPendingAutoResumeSnapshots();
+        const restarted = createHarness();
+        restarted.setHasAssistantProgressAfter(async () => false);
+        await restarted.coordinator.ensureQueueRestored(sid);
+        // Exercise the quit classifier on the snapshot's actual fields and
+        // the restart entry points on a deserialized item, not the live object.
+        for (const { sessionId, snapshot } of snapshots) {
+          const reason = classifyNetworkRecoveryReason({
+            message: snapshot.error, reason: snapshot.errorReason, isOffline: true,
+          });
+          if (!reason) continue;
+          const token = restarted.coordinator.restoreNetworkRecovery(sessionId,
+            JSON.parse(JSON.stringify(snapshot)), restarted.coordinator.getGeneration(sessionId));
+          expect(token).not.toBeNull();
+          expect(restarted.coordinator.armNetworkRecoveryWait(sessionId, token!, Date.now() + 60_000, reason)).toBe(true);
+          await restarted.coordinator.continueAfterNetworkRecovery(sessionId, token!, { attempt: 1, maxAttempts: 1, sessionTotal: 1 });
+        }
+        await flush();
+        expect.soft(snapshots).toEqual([]);
+        expect(restarted.sendToAgent).not.toHaveBeenCalled();
+        return;
+      }
+      const eligible = queued || assignment || mode === 'switch' || mode === 'declined' || mode === 'budget-exhausted';
+      expect(claim).toHaveBeenCalledTimes(eligible ? 1 : 0);
+      if (queued || assignment) {
+        expect(h.onUsageLimitedTurnError).toHaveBeenCalledOnce();
+        expect(h.coordinator.getProjection(sid).autoResumePending?.groupSwitchPending?.cause).toBe('usage-limit');
+        return;
+      }
+      if (mode === 'switch' || mode === 'declined') {
+        expect(h.onUsageLimitedTurnError).toHaveBeenCalledOnce();
+        expect(h.coordinator.getProjection(sid)).toMatchObject({
+          error: null, autoResumePending: { groupSwitchPending: { cause: 'usage-limit' } }, usageLimitWait: null,
+        });
+        const token = h.onUsageLimitedTurnError.mock.calls[0]![3];
+        if (mode === 'switch') {
+          const lease = h.coordinator.leaseUsageLimitRecovery(sid, token)!;
+          const continuationToken = h.coordinator.rearmUsageLimitWait(sid, lease, Date.now())!;
+          expect(await h.coordinator.continueAfterProviderGroupRecovery(sid, continuationToken, { attempt: 1, maxAttempts: 1, sessionTotal: 1 }))
+            .toBe('resumed');
+          await flush();
+          expect(h.sendToAgent).toHaveBeenCalledOnce();
+          expect(JSON.stringify(h.sendToAgent.mock.calls[0]?.[1])).toContain(CONTINUE_AFTER_ERROR_PROMPT);
+          expect(JSON.stringify(h.sendToAgent.mock.calls[0]?.[1])).not.toContain(original);
+          return;
+        }
+        expect(h.coordinator.resumeAfterProviderGroupDeclined(sid, token, signals, vi.fn())).toBe(false);
+        h.coordinator.releaseProviderGroupSwitchHold(sid);
+        expect(h.coordinator.armUsageLimitWait(sid, token, Date.now() + 60_000)).toBe(false);
+      } else {
+        expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
+      }
+      expect(h.coordinator.getProjection(sid)).toMatchObject({
+        error: message, recovery: null, usageLimitWait: null,
+      });
+      expect(h.coordinator.getProjection(sid).autoResumePending).toBeFalsy();
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+    },
+  );
+
+  // Unit, 6f28631ec5 review: the real Session can emit a same-generation
+  // terminal before its send returns. Early errors stay visible with the
+  // original send disposition; late running Pi errors can be recovered, but
+  // even a late Codex 429 cannot prove that its input started. In ACP a
+  // successful local send can precede a rejected session/prompt RPC.
+  it.each([
+    ['codex', 'start rejection'],
+    ['codex', 'running before send returns'],
+    ['pi', 'running before send returns'],
+    ['claude-code', 'shared send rejection'],
+    ['codex', 'running after send returns'],
+    ['pi', 'running after send returns'],
+    ['acp', 'prompt rejected after send returns'],
+  ] as const)('settles a direct report terminal from %s (%s)', async (agentKind, scenario) => {
+    const sid = 'lead';
+    const acpRejected = scenario === 'prompt rejected after send returns';
+    const running = scenario.startsWith('running');
+    const accepted = running || acpRejected;
+    const early = !scenario.endsWith('after send returns');
+    const shouldSwitch = !early && agentKind === 'pi';
+    const message = scenario === 'start rejection' ? 'turn/start failed: Error: HTTP 429: rate limit exceeded'
+      : acpRejected ? 'The agent needs you to sign in again.' : "You've hit your weekly limit";
+    const claim = vi.fn(() => true);
+    const h = createHarness({
+      providerGroupSwitchCandidate: (_id, signals) => providerGroupSwitchCause(signals, 'run'),
+      claimExternalAutomaticRecovery: claim,
+    });
+    await h.coordinator.ensureQueueRestored(sid);
+    const events = Promise.withResolvers<AgentEvent[]>();
+    const finished = Promise.withResolvers<void>();
+    const observed = Promise.withResolvers<void>();
+    const allowSendToSettle = Promise.withResolvers<void>();
+    const emitTerminal = () => events.resolve([
+        ...(running ? [{ type: 'status' as const, data: { status: 'Running', isRunning: true }, source: agentKind === 'acp' ? undefined : agentKind }] : []),
+        { type: 'error', data: { message, isTerminal: true, ...(acpRejected ? { reason: 'acp-auth-required' }
+          : !accepted && agentKind === 'claude-code' ? { sdkError: 'rate_limit' } : {}) }, source: agentKind === 'acp' ? undefined : agentKind },
+        ...(scenario !== 'start rejection' && !acpRejected ? [{ type: 'done' as const, data: {}, source: agentKind === 'acp' ? undefined : agentKind }] : []),
+      ]);
+    const send = vi.fn(async () => {
+      if (early) {
+        emitTerminal();
+        await allowSendToSettle.promise;
+      }
+      if (!accepted) throw new Error(message);
+    });
+    const runtime = new Session({
+      id: sid, agentKind, workDir: '/fixture', capabilities: {} as never, logger: { ...mocks.logger, child: () => mocks.logger } as never, turnStallMs: 0,
+      handle: {
+        id: 'native', agentKind, model: 'fixture', send,
+        isTurnRunning: () => false, setInteractionResolver() {},
+        async close() { finished.resolve(); },
+        async *events() { yield* await events.promise; await finished.promise; },
+      } as unknown as AgentSessionHandle,
+    });
+    h.setTurnSessionIdentity(runtime);
+    const trace: string[] = [];
+    const deliver = (event: AgentEvent) => {
+      if (event.type !== 'error' && event.type !== 'done') return;
+      const { message: error, signals } = readTerminalTurnErrorSignals(event, event);
+      h.coordinator.onTurnEvent(sid, event.type, error, signals, event);
+    };
+    const unsubscribe = runtime.onEvent(event => {
+      if (event.type === 'error') trace.push(`error:${event.sessionTurnGeneration}`);
+      deliver(event);
+      if (event.type === (scenario === 'start rejection' || acpRejected ? 'error' : 'done')) observed.resolve();
+    });
+    const persist = vi.fn(async () => ({}));
+    const rollback = vi.fn();
+    const commit = vi.fn();
+    const queue = vi.fn();
+    const dispatcher = createOrcaInterAgentDispatcher({
+      directWorkerRecovery: {
+        getInputAbortSignal: id => h.coordinator.getInputAbortSignal(id),
+        rememberDirectWorkerInput: h.coordinator.rememberDirectWorkerInput.bind(h.coordinator),
+        rememberDirectLeadReport: (session, generation, item, signal) => {
+          trace.push(`receipt:${generation}`);
+          return h.coordinator.rememberDirectLeadReport(session, generation, item, signal);
+        },
+      },
+      createId: () => 'report-input', getSessionMeta: async () => ({}),
+      getSessionRowSnapshot: async () => ({ title: 'Lead', status: 'active', userSendAt: null }),
+      getLiveSession: () => runtime, shouldQueueNewTurn: () => false, hasSendToSessionLock: () => false,
+      buildCreateOptsForQueuedSession: async () => ({ ...makeItem('unused', '').createOpts, agentKind: 'claude-code', orcaRole: 'lead' }),
+      enqueueQueuedMessage: queue, reserveNextQueuedMessage: async () => false,
+      sendToSessionInternal: async () => { throw new Error('unexpected internal send'); },
+      createDbMessage: persist, beginDirectTurnChangeSet: async () => {}, abortDirectTurnChangeSet: () => {},
+      resolveWorkerSenderLabel: async (_id, label) => label, isSessionRunningError: () => false, log: mocks.logger,
+    });
+    try {
+      const dispatch = dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+        targetSessionId: sid, source: 'worker', senderLabel: 'dev', workerId: 'worker', rawContent: 'Report from the worker',
+        onAccepted: () => {}, onAcceptedRollback: rollback, onAcceptedCommit: commit,
+        meta: { source: 'orca', context: 'test' },
+      });
+      if (early) {
+        await observed.promise;
+        expect(h.coordinator.getProjection(sid)).toMatchObject({ error: message, recovery: null });
+        expect(claim).not.toHaveBeenCalled();
+        allowSendToSettle.resolve();
+      }
+      const result = await dispatch;
+      if (!early) {
+        emitTerminal();
+        await observed.promise;
+      }
+      expect(trace).toEqual(['receipt:1', 'error:1']);
+      expect(send).toHaveBeenCalledOnce();
+      expect(persist).toHaveBeenCalledOnce();
+      expect(queue).not.toHaveBeenCalled();
+      expect(result).toMatchObject(accepted ? { ok: true, mode: 'dispatched' }
+        : { ok: false, dispatchOutcome: { kind: 'host-send', code: 'SEND_FAILED' } });
+      expect(rollback).toHaveBeenCalledTimes(accepted ? 0 : 1);
+      expect(commit).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      expect(claim).toHaveBeenCalledTimes(shouldSwitch ? 1 : 0);
+      expect(h.onUsageLimitedTurnError).toHaveBeenCalledTimes(shouldSwitch ? 1 : 0);
+      if (shouldSwitch) {
+        expect(h.coordinator.getProjection(sid).autoResumePending?.groupSwitchPending?.cause).toBe('usage-limit');
+        const token = h.onUsageLimitedTurnError.mock.calls[0]![3];
+        const lease = h.coordinator.leaseUsageLimitRecovery(sid, token)!;
+        const continuation = h.coordinator.rearmUsageLimitWait(sid, lease, Date.now())!;
+        expect(await h.coordinator.continueAfterProviderGroupRecovery(sid, continuation, { attempt: 1, maxAttempts: 1, sessionTotal: 1 }))
+          .toBe('resumed');
+        await flush();
+        expect(h.sendToAgent).toHaveBeenCalledOnce();
+        expect(JSON.stringify(h.sendToAgent.mock.calls[0]?.[1])).toContain(CONTINUE_AFTER_ERROR_PROMPT);
+      } else {
+        expect(h.coordinator.getProjection(sid)).toMatchObject({ error: message, recovery: null });
+        expect(h.coordinator.getProjection(sid).autoResumePending).toBeFalsy();
+        expect(h.sendToAgent).not.toHaveBeenCalled();
+        if (early && accepted) {
+          h.coordinator.enqueue(sid, makeItem('manual-continue', 'Continue'));
+          await flush();
+          expect(h.sendToAgent).toHaveBeenCalledOnce();
+          expect(JSON.stringify(h.sendToAgent.mock.calls[0]?.[1])).toContain('Continue');
+        }
+      }
+    } finally {
+      allowSendToSettle.resolve();
+      unsubscribe();
+      await runtime.close();
+      h.coordinator.onSessionClosed(sid);
+    }
   });
 
   it('promotes a direct Worker overload into the local account-pool recovery path', async () => {
