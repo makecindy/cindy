@@ -91,6 +91,32 @@ function warmingEstimate(overrides: Partial<SubscriptionCapacityEstimate> = {}):
 }
 
 describe('menubar snapshot capacity presentation', () => {
+  it.each([false, true])('pairs a named plugin cycle only with its own short window (independent: %s)', (independent) => {
+    const plugin: MenubarSubscriptionInput = {
+      kind: 'subscription', id: 'engine', providerId: 'engine', family: 'plugin', brand: 'Engine', logoSvg: '',
+      account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW,
+      windows: [
+        { kind: 'week', label: 'Gemini Models · Weekly', models: ['gemini'], usedPercent: 20, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
+        { kind: 'session', label: independent ? 'Gemini Models · 5h' : '5h', ...(independent ? { models: ['other'] } : {}), usedPercent: 75, resetsAtMs: RESET_5H, windowMinutes: 300 },
+      ],
+      capacity: [
+        readyEstimate({ fullTokens: 1_000_000_000 }),
+        readyEstimate({ poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300, fullTokens: 100_000_000 }),
+      ],
+    };
+    const other = { ...plugin, id: 'other', providerId: 'other' };
+    const view = buildMenubarView({ ...makeInput([plugin, other]), routes: [{
+      kind: 'merged', id: 'team', name: 'Team', members: [plugin, other].map(({ providerId, brand }) => ({
+        providerId, name: brand, logoSvg: '',
+      })),
+    }] });
+    expect(view.routing?.nodes['m:team']?.cell.value).toBe(independent ? '25' : '80');
+    if (!independent) expect(view.sources.find((cell) => cell.id === plugin.id)).toMatchObject({ value: '25', cycleFill: 0.8 });
+    const recovery = view.details.engine?.facts.find((fact) => fact.label === 'fact.nextRecovery');
+    expect(recovery?.value).toBe(independent ? 'fact.nextRecoveryRefill(percent=55)' : 'fact.nextRecoveryUnlock(percent=55)');
+    expect(recovery?.sub).toContain(independent ? 'fact.nextRecoverySubPlain' : 'tokens=75M');
+  });
+
   it('keeps generic Codex calibration off the Spark row of a custom route', () => {
     const generic = { id: 'gpt-5.3-codex', name: 'Codex' };
     const spark = { id: 'gpt-5.3-codex-spark', name: 'Spark' };

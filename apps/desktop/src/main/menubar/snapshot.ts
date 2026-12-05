@@ -44,6 +44,7 @@ import {
   computeWeightedQuotaPool,
   isImminentRecoveryWindow,
   isShortQuotaWindow,
+  isSinglePluginQuotaPool,
   quotaLevelAfterResets,
   quotaWindowGroupKey,
   summarizePoolExpiring,
@@ -557,6 +558,14 @@ function periodSortRank(periodRaw: string, window: MenubarWindowInput): number {
   if (window.windowMinutes >= 7 * 24 * 60) return 0;
   if (window.windowMinutes > 0 && window.windowMinutes < 24 * 60) return 1;
   return 2;
+}
+
+function quotaWindowScope(window: MenubarWindowInput) {
+  return { label: window.displayLabel ?? window.label, models: window.models };
+}
+
+function isLiveQuotaWindow(window: MenubarWindowInput, nowMs: number): boolean {
+  return Number.isFinite(window.usedPercent) && (window.resetsAtMs === null || window.resetsAtMs > nowMs);
 }
 
 /**
@@ -1086,9 +1095,7 @@ class Builder {
     ).map(([key]) => key);
     const quotaGroupKey = codexScopedQuotaGroupKey(separateBuckets);
     const pluginGroups = source.family === 'plugin'
-      ? [...new Set(liveWindows.map((window) => quotaWindowGroupKey({
-          label: window.displayLabel ?? window.label, models: window.models,
-        })).filter(Boolean))]
+      ? [...new Set(liveWindows.map((window) => quotaWindowGroupKey(quotaWindowScope(window))).filter(Boolean))]
       : [];
     const capacityGroupOf = (window: MenubarWindowInput | undefined): string | null =>
       parsePluginQuotaWindowLabel(window?.displayLabel ?? window?.label ?? '').groupName;
@@ -1096,11 +1103,11 @@ class Builder {
     // window of the account and not only the ones counted here. An account naming one group at
     // most is one pool; narrowed to a group it reads that group's estimate and no other; read as
     // a whole it reads the group whose cycle governs it when each group is estimated on its own.
-    const accountGroups = source.family === 'plugin'
-      ? source.windows
-          .filter((window) => Number.isFinite(window.usedPercent) && (window.resetsAtMs === null || window.resetsAtMs > this.input.nowMs))
-          .map(capacityGroupOf)
+    const accountWindows = source.family === 'plugin'
+      ? source.windows.filter((window) => isLiveQuotaWindow(window, this.input.nowMs))
       : [];
+    const accountGroups = accountWindows.map(capacityGroupOf);
+    const onePluginPool = source.family === 'plugin' && isSinglePluginQuotaPool(accountWindows.map(quotaWindowScope));
     const capacityGroups = capacityIsOnePool(accountGroups) ? [] : [...new Set(liveWindows.map(capacityGroupOf).filter(Boolean))];
     const capacityGroupName = capacityGroups.length === 1 ? capacityGroups[0]
       : capacityGroups.length > 1 && capacityIsPerQuotaGroup(accountGroups) ? capacityGroupOf(state.cycleLimit?.window) : null;
@@ -1117,8 +1124,8 @@ class Builder {
         windowMinutes: w.windowMinutes,
         kind: w.kind,
         label: w.displayLabel ?? w.label,
-        groupKey: models !== undefined && pluginGroups.length === 1
-          ? '' : quotaWindowGroupKey({ label: w.displayLabel ?? w.label, models: w.models }),
+        groupKey: onePluginPool || (models !== undefined && pluginGroups.length === 1)
+          ? '' : quotaWindowGroupKey(quotaWindowScope(w)),
       })),
       capacity: source.capacity ?? null,
       capacityGroupName,
@@ -2092,6 +2099,9 @@ class Builder {
     scopedPrimary?: SubscriptionCapacityEstimate | null,
   ): MenubarFact | null {
     if (windows.length === 0) return null;
+    const onePluginPool = source.family === 'plugin' && isSinglePluginQuotaPool(windows
+      .filter(({ window }) => isLiveQuotaWindow(window, this.input.nowMs))
+      .map(({ window }) => quotaWindowScope(window)));
     const pool = computeWeightedQuotaPool(
       [{
         id: source.id,
@@ -2105,6 +2115,7 @@ class Builder {
           windowMinutes: entry.window.windowMinutes,
           kind: entry.window.kind,
           label: entry.window.displayLabel ?? entry.window.label,
+          groupKey: onePluginPool ? '' : quotaWindowGroupKey(quotaWindowScope(entry.window)),
         })),
         capacity: scopedPrimary ? [scopedPrimary] : source.capacity ?? null,
       }],

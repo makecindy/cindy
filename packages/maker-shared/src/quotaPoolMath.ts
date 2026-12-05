@@ -108,8 +108,17 @@ function hasSingleQuotaGroup(keys: readonly string[]): boolean {
   return new Set(keys.filter(Boolean)).size <= 1;
 }
 
-function hasSinglePluginModelScope(windows: readonly PluginQuotaWindow[]): boolean {
+function hasSinglePluginModelScope(windows: readonly { models?: readonly string[] | null }[]): boolean {
   return hasSingleQuotaGroup(windows.map(({ models }) => quotaWindowGroupKey({ models })));
+}
+
+export function isSinglePluginQuotaPool(windows: readonly { label?: string | null; models?: readonly string[] | null }[]): boolean {
+  const namedGroups = windows.map(({ label }) => parsePluginQuotaWindowLabel(label ?? '').groupName);
+  return capacityIsOnePool(namedGroups) && hasSinglePluginModelScope(windows)
+    && hasSingleQuotaGroup(windows.map((window, index) => {
+      const name = namedGroups[index];
+      return name ? capacityGroupPoolKey(name) : quotaWindowGroupKey(window);
+    }));
 }
 
 export function quotaUsageBucketKey(
@@ -371,10 +380,7 @@ function extractWindowsFromUsage(
     const accountWindows = reported.filter(isLive);
     const capacityGroups = accountWindows.map((w) => parsePluginQuotaWindowLabel(w.label).groupName);
     const onePool = capacityIsOnePool(capacityGroups);
-    const accountScopeKnown = onePool && hasSinglePluginModelScope(accountWindows) && hasSingleQuotaGroup(accountWindows.map((window, index) => {
-      const name = capacityGroups[index];
-      return name ? capacityGroupPoolKey(name) : quotaWindowGroupKey(window);
-    }));
+    const accountScopeKnown = isSinglePluginQuotaPool(accountWindows);
     const capacityPerGroup = capacityIsPerQuotaGroup(capacityGroups);
     const capacityGroupName = onePool ? null : selected.groupName ?? null;
     const selectedLive = selected.windows.filter(isLive);
