@@ -610,9 +610,6 @@ interface MemberLevel {
 const resetsWithin = (window: { resetsAtMs: number | null } | null, nowMs: number, cutoffMs: number): boolean =>
   window !== null && window.resetsAtMs !== null && window.resetsAtMs > nowMs && window.resetsAtMs <= cutoffMs;
 
-const currentLevels = (members: readonly LevelMember[]): MemberLevel[] =>
-  members.map((member) => ({ cycle: member.cycleRemainingPercent, usable: member.usableNowPercent }));
-
 /** A member's limits; hand-built members carry only their main and short windows. */
 function levelWindowsOf(member: LevelMember): readonly QuotaLevelWindow[] {
   if (member.levelWindows) return member.levelWindows;
@@ -641,12 +638,18 @@ function quotaQuantityAt(
   limits: ReturnType<typeof quotaLimitsAt>,
   full: number | null,
   shortFull: number | null,
+  useShortCapacity = true,
 ): number | null {
   const cycleQuantity = full === null ? null : full * (limits.cycle / 100);
-  if (limits.short === null) return cycleQuantity;
+  if (!useShortCapacity || limits.short === null) return cycleQuantity;
   if (limits.cycle === 0 || limits.short === 0) return 0;
   if (cycleQuantity === null || shortFull === null) return null;
   return Math.min(cycleQuantity, shortFull * (limits.short / 100));
+}
+
+function quotaLevelAtCutoff(windows: readonly QuotaLevelWindow[], cutoff: number, nowMs: number): MemberLevel {
+  const { cycle, short } = quotaLimitsAt(windows, nowMs, cutoff);
+  return { cycle, usable: Math.min(cycle, short ?? 100) };
 }
 
 /**
@@ -659,24 +662,22 @@ export function quotaLevelAfterResets(
   atMs: number,
   nowMs: number,
 ): MemberLevel {
-  const { cycle, short } = quotaLimitsAt(windows, nowMs, atMs + QUOTA_RECOVERY_CLUSTER_MS);
-  return { cycle, usable: Math.min(cycle, short ?? 100) };
+  return quotaLevelAtCutoff(windows, atMs + QUOTA_RECOVERY_CLUSTER_MS, nowMs);
 }
 
-function memberLevelAt(member: LevelMember, atMs: number, nowMs: number): MemberLevel {
+function memberLevelAtCutoff(member: LevelMember, cutoff: number, nowMs: number): MemberLevel {
   const windows = levelWindowsOf(member);
-  const cutoff = atMs + QUOTA_RECOVERY_CLUSTER_MS;
-  if (!windows.some((window) => resetsWithin(window, nowMs, cutoff))) {
+  if (!member.levelWindows?.length && !windows.some((window) => resetsWithin(window, nowMs, cutoff))) {
     return { cycle: member.cycleRemainingPercent, usable: member.usableNowPercent };
   }
-  return quotaLevelAfterResets(windows, atMs, nowMs);
+  return quotaLevelAtCutoff(windows, cutoff, nowMs);
 }
 
 /** The percentage a pool displays for the given member levels (throttle rule of `computeWeightedQuotaPool`). */
 function poolLevelOf(
   members: readonly ProjectableMember[],
   levels: readonly MemberLevel[],
-): { percent: number; throttled: boolean } {
+) {
   let cycleWeighted = 0;
   let usableWeighted = 0;
   let anyRunnable = false;
@@ -685,29 +686,39 @@ function poolLevelOf(
     const level = levels[index]!;
     cycleWeighted += member.share * level.cycle;
     usableWeighted += member.share * level.usable;
-    if (level.usable > 0.5) anyRunnable = true;
-    if (level.cycle - level.usable > 0.5) anyLockedByShort = true;
+    if (roundPercent(level.usable) > 0) anyRunnable = true;
+    if (roundPercent(level.cycle - level.usable) > 0) anyLockedByShort = true;
   });
   const throttled = members.length === 1 ? anyLockedByShort : !anyRunnable && anyLockedByShort;
   const cycle = roundPercent(cycleWeighted);
-  return { percent: throttled ? Math.min(cycle, roundPercent(usableWeighted)) : cycle, throttled };
+  return {
+    cycle,
+    percent: throttled ? Math.min(cycle, roundPercent(usableWeighted)) : cycle,
+    throttled,
+    useShortCapacity: members.length === 1 || throttled,
+  };
 }
 
 /**
  * The percentage the pool displays right after `atMs`, counted up from `usableNowPercent`. Both
- * ends of the difference come from the members' rounded levels, so rounding alone never reads as
- * a recovery, and a pool whose windows have all reset lands on exactly 100.
+ * ends of the difference use the same display rounding, and a pool whose windows have all reset
+ * lands on exactly 100.
  */
+function projectedPercentFromLevels(usableNowPercent: number, base: number, next: number): number {
+  if (next >= 100) return 100;
+  return clampPercent(usableNowPercent + Math.max(0, next - base));
+}
+
 function projectedPoolPercent(
   members: readonly ProjectableMember[],
   usableNowPercent: number,
   atMs: number,
   nowMs: number,
 ): number {
-  const base = poolLevelOf(members, currentLevels(members)).percent;
-  const next = poolLevelOf(members, members.map((member) => memberLevelAt(member, atMs, nowMs))).percent;
-  if (next >= 100) return 100;
-  return clampPercent(usableNowPercent + Math.max(0, next - base));
+  const base = poolLevelOf(members, members.map((member) => memberLevelAtCutoff(member, nowMs, nowMs))).percent;
+  const cutoff = atMs + QUOTA_RECOVERY_CLUSTER_MS;
+  const next = poolLevelOf(members, members.map((member) => memberLevelAtCutoff(member, cutoff, nowMs))).percent;
+  return projectedPercentFromLevels(usableNowPercent, base, next);
 }
 
 /**
@@ -763,19 +774,20 @@ export function computeQuotaRecoveryForecast(
   const displayed = (level: MemberLevel, isThrottled: boolean): number =>
     isThrottled ? level.usable : level.cycle;
   let running = clampPercent(currentUsablePercent);
-  let levels = currentLevels(members);
-  let throttled = poolLevelOf(members, levels).throttled;
+  let levels = members.map((member) => memberLevelAtCutoff(member, nowMs, nowMs));
+  let poolLevel = poolLevelOf(members, levels);
+  const basePercent = poolLevel.percent;
   let cutoff = nowMs;
   const waves: QuotaRecoveryWave[] = [];
   for (const cluster of clusters) {
     const atMs = cluster[0]!.atMs;
     const previousLevels = levels;
-    const previousThrottled = throttled;
+    const previousPoolLevel = poolLevel;
     const previousCutoff = cutoff;
     cutoff = atMs + QUOTA_RECOVERY_CLUSTER_MS;
-    levels = members.map((member) => memberLevelAt(member, atMs, nowMs));
-    throttled = poolLevelOf(members, levels).throttled;
-    const projected = Math.max(running, projectedPoolPercent(members, currentUsablePercent, atMs, nowMs));
+    levels = members.map((member) => memberLevelAtCutoff(member, cutoff, nowMs));
+    poolLevel = poolLevelOf(members, levels);
+    const projected = Math.max(running, projectedPercentFromLevels(currentUsablePercent, basePercent, poolLevel.percent));
     const deltaPercent = Math.round(projected - running);
     if (deltaPercent < 1) continue;
     running = projected;
@@ -783,31 +795,27 @@ export function computeQuotaRecoveryForecast(
     let hasUnlock = false;
     let hasRefill = false;
     let contributors = 0;
-    let deltaTokens: number | null = 0;
-    let deltaUsd: number | null = 0;
+    let deltaTokens: number | null = allMembersCalibrated ? 0 : null;
+    let deltaUsd: number | null = allMembersCalibrated ? 0 : null;
     const memberIds = new Set<string>();
     const memberNames: string[] = [];
-    const useShortCapacity = members.length === 1 || previousThrottled || throttled;
     members.forEach((member, index) => {
       const level = levels[index]!;
       const previousLevel = previousLevels[index]!;
-      const gain = displayed(level, throttled) - displayed(previousLevel, previousThrottled);
+      const gain = displayed(level, poolLevel.throttled) - displayed(previousLevel, previousPoolLevel.throttled);
       const windows = levelWindowsOf(member);
       const beforeLimits = windows.length > 0 ? quotaLimitsAt(windows, nowMs, previousCutoff) : { cycle: previousLevel.cycle, short: null };
       const afterLimits = windows.length > 0 ? quotaLimitsAt(windows, nowMs, cutoff) : { cycle: level.cycle, short: null };
-      if (!useShortCapacity) {
-        beforeLimits.short = null;
-        afterLimits.short = null;
-      }
-      const quantityDelta = (full: number | null, shortFull: number | null): number | null => {
-        if (beforeLimits.cycle === afterLimits.cycle && beforeLimits.short === afterLimits.short) return 0;
-        const before = quotaQuantityAt(beforeLimits, full, shortFull);
-        const after = quotaQuantityAt(afterLimits, full, shortFull);
-        return before === null || after === null ? null : Math.max(0, after - before);
+      const quantityDelta = (full: number | null, shortFull: number | null, round: boolean): number | null => {
+        if (full === null) return null;
+        const before = quotaQuantityAt(beforeLimits, full, shortFull, previousPoolLevel.useShortCapacity);
+        const after = quotaQuantityAt(afterLimits, full, shortFull, poolLevel.useShortCapacity);
+        if (before === null || after === null) return null;
+        return Math.max(0, round ? Math.round(after) - Math.round(before) : after - before);
       };
-      const tokens = quantityDelta(member.fullTokens, member.shortFullTokens);
-      const usd = quantityDelta(member.fullUsd, member.shortFullUsd);
-      deltaTokens = deltaTokens === null || tokens === null ? null : deltaTokens + Math.round(tokens);
+      const tokens = quantityDelta(member.fullTokens, member.shortFullTokens, true);
+      const usd = quantityDelta(member.fullUsd, member.shortFullUsd, false);
+      deltaTokens = deltaTokens === null || tokens === null ? null : deltaTokens + tokens;
       deltaUsd = deltaUsd === null || usd === null ? null : deltaUsd + usd;
       if (gain <= 0.5) return;
       contributors += 1;
@@ -989,16 +997,12 @@ export function computeWeightedQuotaPool(
     })),
   );
 
-  let usableWeighted = 0;
-  let cycleWeighted = 0;
   let calibratedWeight = 0;
   let calibratedMemberCount = 0;
   const distinctWeights = new Set<number>();
 
   const memberDetails = deduped.map(({ input, state }, index) => {
     const resolved = resolvedWeights[index]!;
-    usableWeighted += resolved.share * state.usableNowPercent;
-    cycleWeighted += resolved.share * state.cycleRemainingPercent;
     distinctWeights.add(Number(resolved.weight.toFixed(2)));
 
     const isCalibrated =
@@ -1055,20 +1059,9 @@ export function computeWeightedQuotaPool(
     memberDetails[0]!.sharePercent = 100;
   }
 
-  // Multi-account pools only enter 5h-throttled dual-layer mode when NO active account can run
-  // right now (every account is at 0% usable while cycle quota remains behind 5h). Single-account
-  // pools have no sibling to route to, so any 5h < cycle constraint shows dual-layer immediately.
-  const anyRunnable = memberDetails.some((m) => m.usableNowPercent > 0);
-  const anyLockedByShort = memberDetails.some((m) => m.lockedByShortPercent > 0);
-  const shortThrottled =
-    memberDetails.length === 1
-      ? anyLockedByShort
-      : !anyRunnable && anyLockedByShort;
-
-  const cycleRemainingPercent = roundPercent(cycleWeighted);
-  const usableNowPercent = shortThrottled
-    ? Math.min(cycleRemainingPercent, roundPercent(usableWeighted))
-    : cycleRemainingPercent;
+  const levels = memberDetails.map((member) => memberLevelAtCutoff(member, nowMs, nowMs));
+  const { cycle: cycleRemainingPercent, percent: usableNowPercent, throttled: shortThrottled, useShortCapacity } =
+    poolLevelOf(memberDetails, levels);
   const lockedByShortPercent = shortThrottled
     ? Math.max(0, cycleRemainingPercent - usableNowPercent)
     : 0;
@@ -1090,7 +1083,7 @@ export function computeWeightedQuotaPool(
     ? memberDetails.reduce((sum, m) => sum + (m.fullUsd ?? 0), 0)
     : null;
   const totalRemainingUsd = allHaveUsd
-    ? memberDetails.reduce((sum, m) => sum + (m.fullUsd ?? 0) * (m.cycleRemainingPercent / 100), 0)
+    ? memberDetails.reduce((sum, m, index) => sum + (m.fullUsd ?? 0) * (levels[index]!.cycle / 100), 0)
     : null;
   const totalFullTokens = allHaveTokens
     ? memberDetails.reduce((sum, m) => sum + (m.fullTokens ?? 0), 0)
@@ -1098,7 +1091,7 @@ export function computeWeightedQuotaPool(
   const totalRemainingTokens = allHaveTokens
     ? memberDetails.reduce((sum, m) => sum + (m.remainingTokens ?? 0), 0)
     : null;
-  const totalUsableTokens = memberDetails.length === 1 || shortThrottled
+  const totalUsableTokens = useShortCapacity
     ? (allHaveTokens && memberDetails.every((m) => m.usableTokens !== null)
       ? memberDetails.reduce((sum, m) => sum + (m.usableTokens ?? 0), 0) : null)
     : totalRemainingTokens;
@@ -1135,7 +1128,7 @@ export function computeWeightedQuotaPool(
  * applying the same capacity shares and multi-account `shortThrottled` rule as `computeWeightedQuotaPool`.
  *
  * Any member window resetting at or before `atMs + QUOTA_RECOVERY_CLUSTER_MS` is full again
- * (`memberLevelAt`), so a tube or bar paired with countdown `atMs` always shows:
+ * (`memberLevelAtCutoff`), so a tube or bar paired with countdown `atMs` always shows:
  *   - solid fill = immediately usable right now (`usableNowPercent`)
  *   - upper dashed/hatched recovery layer = projected usable level right after `atMs`
  * and that level equals `projectedPercent` of the recovery wave starting at `atMs`.
@@ -1183,7 +1176,7 @@ export function memberRecoveryTargetPercent(
     .filter((atMs): atMs is number => isImminentRecoveryWindow(atMs, nowMs))
     .sort((a, b) => a - b);
   for (const atMs of imminent) {
-    const next = clampPercent(memberLevelAt(member, atMs, nowMs).usable);
+    const next = clampPercent(memberLevelAtCutoff(member, atMs + QUOTA_RECOVERY_CLUSTER_MS, nowMs).usable);
     if (next > current + 1) return next;
   }
   const cycle = clampPercent(member.cycleRemainingPercent);

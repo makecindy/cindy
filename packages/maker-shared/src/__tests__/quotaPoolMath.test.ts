@@ -452,6 +452,32 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     expect(projectPoolPercentAt(allBlocked, allBlocked.recovery.nextWave!.atMs, NOW)).toBe(70);
   });
 
+  it.each([
+    { shortTokens: 100_000_000, shortUsd: 50 },
+    { shortTokens: null, shortUsd: null },
+  ])('recovery uses the same pool totals as a fresh read when only one member unlocks ($shortTokens)', ({ shortTokens, shortUsd }) => {
+    const membersAt = (firstUsable: number) => [1, 3].map((hours, index) => ({
+      id: String(index), name: String(index), family: 'claude',
+      usage: { claude: {
+        fiveHour: { utilization: index === 0 ? 100 - firstUsable : 100, resetsAt: (NOW + (firstUsable > 0 && index === 0 ? 6 : hours) * HOUR) / 1000 },
+        sevenDay: { utilization: 20, resetsAt: (NOW + 3 * DAY) / 1000 },
+      } },
+      capacity: [
+        readyEst({ fullTokens: 1_000_000_000, fullUsd: 500 }),
+        readyEst({ poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300, fullTokens: shortTokens, fullUsd: shortUsd }),
+      ],
+    }));
+    const before = computeWeightedQuotaPool(membersAt(0), NOW);
+    const after = computeWeightedQuotaPool(membersAt(100), NOW + HOUR);
+    expect(before).toMatchObject({ shortThrottled: true, totalUsableTokens: 0 });
+    expect(after).toMatchObject({ shortThrottled: false, totalUsableTokens: 1_600_000_000 });
+    expect(before.recovery.nextWave).toMatchObject({
+      kind: 'unlock', projectedPercent: after.usableNowPercent, deltaTokens: after.totalUsableTokens, deltaUsd: 800,
+    });
+    expect(before.recovery.waves).toHaveLength(2);
+    expect(before.recovery.waves[1]).toMatchObject({ kind: 'refill', deltaTokens: 400_000_000, deltaUsd: 200 });
+  });
+
   it('keeps recovery rows, the hatched level and the final 100% on one projection', () => {
     // A bare period id is the account's 5h throttle, not a model group of its own
     // (OpenCode Go reports "rolling" / "weekly" / "monthly").
