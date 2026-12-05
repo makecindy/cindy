@@ -3,11 +3,14 @@
  * 测试价值
  * - 生产入口与可观察结果：挂载真实 `WatchVoiceBridge` + `MobileVoiceCallHost` + `MobileVoiceCallController`
  *   + `mobileVoiceCallStore`，并通过 `MockWatchConnectivityBus` 接入 `SimulatedAppleWatchVoiceClient`，
- *   端到端验证 Apple Watch 连续双向语音通话（Watch 16 kHz 采集 -> IMA-ADPCM 上行 -> iPhone 解码 ->
- *   `device-link:voice:call` -> 桌面下行 24 kHz PCM -> iPhone 重采样+编码 -> Watch 播放）、
+ *   端到端验证 Apple Watch V1+V2 完整链路：连续双向语音通话（Watch 16 kHz 采集 -> IMA-ADPCM 上行 ->
+ *   iPhone 解码 -> `device-link:voice:call` -> 桌面下行 24 kHz PCM -> iPhone 重采样+编码 -> Watch 播放）、
  *   锁屏保活、自动语音打断与 `playedMs` 截断回传、静音待机唤醒、落腕低功耗、断线重连与超时清理、
- *   旧桌面 `CHANNEL_NOT_ALLOWED`、账号切换清理、以及旧 iOS 安装包无原生模块时的静默降级。
- * - Bug／规则依据：docs/research/apple-watch-voice-first-version.md 与
+ *   旧桌面 `CHANNEL_NOT_ALLOWED`、账号切换清理、旧 iOS 安装包无原生模块时的静默降级，以及 V2 的
+ *   会话列表/新建/详情/听写续聊、Watch 权限审批（含高风险禁止 always_allow 与重复提交去重）、
+ *   轻量语音设置读写、独立模式 Keychain 凭据同步与自建中转隔离、离机登出吊销清理。
+ * - Bug／规则依据：docs/research/apple-watch-voice-first-version.md、
+ *   docs/research/apple-watch-v2-complete-experience.md 与
  *   docs/dev-rules/protocol-compatibility/mobile-companion-voice-call.md。
  * - 现有覆盖缺口：`carPlayCompanionBridge.test.tsx` 与 `mobileVoiceCallController.test.ts` 未覆盖
  *   WatchConnectivity 配对桥接、`watch_audio` 外部音频句柄转发、IMA-ADPCM 双向链路与 Watch 模拟端闭环。
@@ -28,7 +31,13 @@ const h = vi.hoisted(() => ({
   appStateListeners: new Set<(state: string) => void>(),
   pushListeners: new Set<(deviceId: string, payload: RemoteVoiceCallPushPayload) => void>(),
   disconnectListeners: new Set<(deviceId: string) => void>(),
-  auth: { isAuthenticated: true, user: { id: 'owner' }, accountGeneration: 1 },
+  auth: {
+    isAuthenticated: true,
+    user: { id: 'owner' } as { id: string } | null,
+    accountGeneration: 1,
+    getAccessToken: vi.fn(async () => null as string | null),
+  },
+  selfHostedRelay: null as { url: string; credential: string } | null,
   saved: null as string | null,
   invoke: vi.fn(),
   holdReleases: [] as ReturnType<typeof vi.fn>[],
@@ -139,6 +148,7 @@ vi.mock('expo-router', () => ({
 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ i18n: { language: 'zh-CN' }, t: (key: string) => key }),
+  initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
@@ -151,6 +161,9 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
 vi.mock('@/carplay/native', () => ({ native: null }));
 vi.mock('@/chat/useChatServer', () => ({ useChatClient: () => api }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
+vi.mock('@/device-link/selfHostedRelayRouting', () => ({
+  getActiveSelfHostedRelay: () => h.selfHostedRelay,
+}));
 vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({
     invoke: h.invoke,
@@ -193,6 +206,7 @@ vi.mock('@/voice-call/MobileVoiceSettingsSheet', () => ({
   MobileVoiceSettingsSheet: () => null,
 }));
 
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { MobileVoiceCallHost } from '@/voice-call/MobileVoiceCallHost';
 import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { samplesToPcm16Bytes } from '@/watch-voice/codec';
@@ -246,7 +260,14 @@ beforeEach(() => {
   h.disconnectListeners.clear();
   h.holdReleases = [];
   h.saved = null;
-  h.auth = { isAuthenticated: true, user: { id: 'owner' }, accountGeneration: 1 };
+  h.selfHostedRelay = null;
+  h.auth = {
+    isAuthenticated: true,
+    user: { id: 'owner' },
+    accountGeneration: 1,
+    getAccessToken: vi.fn(async () => null as string | null),
+  };
+  remoteSessionStore.clear();
   api.enabled = true;
   h.invoke.mockImplementation(async (_deviceId, channel, args, options) => {
     options?.preSend?.();
@@ -607,6 +628,354 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     });
     await vi.waitFor(() => expect(watch.getState().phase).toBe('error'));
     expect(watch.getState().error).toBe('unsupported_host');
+    watch.dispose();
+  });
+
+  it('syncs sessions, creates/opens/replies to sessions, enforces permission approval security + dedupe, updates voice settings, and syncs/revokes standalone Keychain auth', async () => {
+    // Prepare a real JWT access token expiring in 1 hour.
+    const expSec = Math.floor((Date.now() + 60 * 60_000) / 1_000);
+    const fakeJwt = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ sub: 'owner', exp: expSec })).toString('base64url')}.sig`;
+    h.auth.isAuthenticated = true;
+    h.auth.user = { id: 'owner' };
+    h.auth.getAccessToken.mockResolvedValue(fakeJwt);
+    h.selfHostedRelay = null;
+
+    // Seed remoteSessionStore with an active session + 2 pending permissions (normal + high-risk).
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('pc', 'Studio Mac', [
+      {
+        id: 'sess-task-1',
+        userId: 'owner',
+        title: 'Release Watch V2',
+        workingDir: '/repo',
+        workspaceKind: 'project',
+        model: 'claude-sonnet',
+        effort: 'medium',
+        permissionMode: 'default',
+        fastMode: false,
+        status: 'active',
+        agentKind: 'cc',
+        preview: 'Ready to run release script',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      } as any,
+    ]);
+    const normalPending = {
+      request: {
+        kind: 'permission',
+        requestId: 'req-allow-session',
+        toolName: 'Bash',
+        input: { command: 'pnpm test' },
+        suggestions: [{ destination: 'session', rule: 'Bash(pnpm test)' }],
+      },
+    };
+    const highRiskPending = {
+      request: {
+        kind: 'permission',
+        requestId: 'req-high-risk',
+        toolName: 'Bash',
+        input: { command: 'rm -rf /tmp/build' },
+        suggestions: [{ destination: 'session', rule: 'Bash(rm -rf *)' }],
+      },
+    };
+    let livePending: any[] = [normalPending, highRiskPending];
+    remoteSessionStore.setPendingInteractions('sess-task-1', livePending, { deviceId: 'pc' });
+
+    const resolvedCalls: Array<{ requestId: string; decision: any }> = [];
+    let voiceSelection: any = null;
+    let dictated = false;
+    let answered = false;
+    let holdHistory: Promise<void> | undefined;
+    h.invoke.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'maker:get-pending-interactions') return livePending;
+      if (channel === 'maker:resolve-interaction') {
+        const [requestId, decision] = args as [string, any];
+        resolvedCalls.push({ requestId, decision });
+        livePending = livePending.filter((item) => item.request.requestId !== requestId);
+        return { accepted: true };
+      }
+      if (channel === 'maker:create-session') {
+        const opts = args?.[0];
+        if (opts?.agentKind !== 'codex' || opts.model !== 'host-default-model') {
+          throw new Error('Host requires a valid engine and model');
+        }
+        return { sessionId: opts.id, workDir: '/new-task' };
+      }
+      if (channel === 'maker:get-new-maker-defaults') {
+        return args?.[0] === 'codex'
+          ? { selectedAgentKind: 'codex', model: 'host-default-model', providerId: 'host-provider' }
+          : { selectedAgentKind: 'codex', model: 'unselected-model' };
+      }
+      if (channel === 'local-db:sessions:get') {
+        return {
+          id: args?.[0], agentKind: 'codex', model: 'host-task-model',
+          workingDir: '/repo', providerId: 'host-provider', sdkSessionId: 'sdk-thread',
+        };
+      }
+      if (channel === 'maker:input:enqueue') {
+        const item = args?.[1];
+        if (typeof item?.persistedContent !== 'string' || !item.chatMessage || item.createOpts?.agentKind !== 'codex') {
+          throw new Error('Host rejected incomplete queue payload');
+        }
+        if (item.clientId === 'watch-init-cr-rejected') throw new Error('Host refused the input');
+        if (item.clientId === 'msg-1') dictated = true;
+        return { ok: true };
+      }
+      if (channel === 'local-db:messages:list') {
+        const history = Array.from({ length: 8 }, (_, index) => ({
+          id: 'msg-history-' + (8 - index),
+          role: index % 2 ? 'user' : 'assistant',
+          content: 'Message ' + (8 - index),
+          createdAt: '2026-12-02T06:00:00.000Z',
+          rowid: 8 - index,
+        }));
+        if (dictated) history.unshift({ id: 'dictated', role: 'user', content: 'Ship it', createdAt: '2026-12-02T06:00:01.000Z', rowid: 9 });
+        if (answered) history.unshift({ id: 'answer', role: 'assistant', content: 'Shipped', createdAt: '2026-12-02T06:00:02.000Z', rowid: 10 });
+        await holdHistory;
+        return history.slice(0, 8);
+      }
+      if (channel === DL_VOICE_CALL_CHANNEL) {
+        const req = args?.[0] as any;
+        if (req?.op === 'get-settings' || req?.op === 'set-settings') {
+          if (req.op === 'set-settings') voiceSelection = req.selection;
+          return {
+            models: [
+              {
+                id: 'cindy/realtime',
+                name: 'Cindy Realtime',
+                providerId: 'xd',
+                providerName: 'Cindy AI',
+                protocol: 'openai-realtime',
+                protocolLocked: true,
+                systemVoices: [
+                  { id: 'marin', name: 'Marin' },
+                  { id: 'cedar', name: 'Cedar' },
+                ],
+              },
+            ],
+            selection: voiceSelection,
+            previousSelection: null,
+            resolvedDefault: {
+              mode: 'realtime',
+              providerId: 'xd',
+              modelId: 'cindy/realtime',
+              voice: 'marin',
+              protocol: 'openai-realtime',
+            },
+          };
+        }
+      }
+      return {};
+    });
+
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    const view = render(
+      <>
+        <MobileVoiceCallHost />
+        <WatchVoiceBridge
+          nativeModule={bus.phoneNativeModule}
+          standaloneRelayWsUrl="wss://relay.cindy.test/api/device-link/ws"
+        />
+      </>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const watch = new SimulatedAppleWatchVoiceClient(bus);
+    await vi.waitFor(() => expect(watch.getState().sessions.length).toBe(1));
+    expect(watch.getState().sessions[0]?.status).toBe('waiting_approval');
+    expect(watch.getState().approvals).toHaveLength(2);
+    // Standalone Keychain auth was automatically provisioned over WatchConnectivity!
+    await vi.waitFor(() =>
+      expect(watch.standaloneAuth.getValidBundle()?.accessToken).toBe(fakeJwt),
+    );
+    expect(watch.standaloneAuth.getValidBundle()?.relayWsUrl).toBe(
+      'wss://relay.cindy.test/api/device-link/ws',
+    );
+
+    // High-risk approval must have canAlwaysAllow = false.
+    const riskCard = watch.getState().approvals.find((a) => a.requestId === 'req-high-risk');
+    expect(riskCard?.canAlwaysAllow).toBe(false);
+    expect(riskCard?.riskSummary).toBeTruthy();
+
+    // Approve normal request with always_allow -> passes authoritative session permissionUpdates.
+    await act(async () => {
+      watch.resolveApproval({
+        deviceId: 'pc',
+        sessionId: 'sess-task-1',
+        requestId: 'req-allow-session',
+        decision: 'always_allow',
+      });
+      // Rapid duplicate tap must NOT trigger a second IPC call.
+      watch.resolveApproval({
+        deviceId: 'pc',
+        sessionId: 'sess-task-1',
+        requestId: 'req-allow-session',
+        decision: 'always_allow',
+      });
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(resolvedCalls).toHaveLength(1));
+    expect(resolvedCalls[0]?.decision).toMatchObject({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [{ destination: 'session', rule: 'Bash(pnpm test)' }],
+    });
+
+    // High-risk request: even if Watch sends always_allow, only allow-once (no permissionUpdates) is dispatched.
+    await act(async () => {
+      watch.resolveApproval({
+        deviceId: 'pc',
+        sessionId: 'sess-task-1',
+        requestId: 'req-high-risk',
+        decision: 'always_allow',
+      });
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(resolvedCalls).toHaveLength(2));
+    expect(resolvedCalls[1]?.decision.permissionUpdates).toBeUndefined();
+    await vi.waitFor(() => expect(watch.getState().approvals).toHaveLength(0));
+
+    // Create new session + open session detail + send dictated message (with clientId dedupe).
+    await act(async () => {
+      watch.createSession({ clientRequestId: 'cr-1', title: 'Quick Note', initialMessage: 'Hello from wrist' });
+      bus.sendCommandFromWatch({ type: 'open_session', deviceId: 'pc', sessionId: 'sess-task-1', focusId: 'watch-detail' });
+    });
+    await vi.waitFor(() => expect(watch.getState().activeSessionDetail?.messages.slice(-4).map((message) => message.id))
+      .toEqual(['msg-history-5', 'msg-history-6', 'msg-history-7', 'msg-history-8']));
+    await act(async () => {
+      watch.sendSessionMessage({ deviceId: 'pc', sessionId: 'sess-task-1', text: 'Ship it', clientId: 'msg-1' });
+      watch.sendSessionMessage({ deviceId: 'pc', sessionId: 'sess-task-1', text: 'Ship it', clientId: 'msg-1' });
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(watch.getState().activeSessionDetail?.messages.at(-1)?.id).toBe('dictated'));
+    await act(async () => {
+      answered = true;
+      remoteSessionStore.applySessionPatch('pc', 'sess-task-1', { lastTurnEndedAt: 1000 });
+    });
+    await vi.waitFor(() => expect(watch.getState().activeSessionDetail?.messages.at(-1)?.id).toBe('answer'));
+    const historyReads = () => h.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:list').length;
+    const readsBeforeSlowRefresh = historyReads();
+    const slowHistory = Promise.withResolvers<void>();
+    holdHistory = slowHistory.promise;
+    await act(async () => {
+      answered = false;
+      remoteSessionStore.applySessionPatch('pc', 'sess-task-1', { lastTurnEndedAt: 2000 });
+      remoteSessionStore.applySessionPatch('pc', 'sess-task-1', { lastTurnEndedAt: 3000 });
+    });
+    expect(historyReads()).toBe(readsBeforeSlowRefresh + 1);
+    await act(async () => {
+      bus.sendCommandFromWatch({ type: 'close_session', focusId: 'watch-detail' });
+      remoteSessionStore.applySessionPatch('pc', 'sess-task-1', { lastTurnEndedAt: 4000 });
+      holdHistory = undefined;
+      slowHistory.resolve();
+    });
+    expect(historyReads()).toBe(readsBeforeSlowRefresh + 1);
+    expect(watch.getState().activeSessionDetail?.messages.at(-1)?.id).toBe('answer');
+    await vi.waitFor(() => expect(watch.getState().sessions).toContainEqual(expect.objectContaining({
+      title: 'Quick Note', preview: 'Hello from wrist', status: 'running',
+    })));
+    expect(h.invoke).toHaveBeenCalledWith('pc', 'maker:input:enqueue', ['sess-task-1', expect.objectContaining({
+      clientId: 'msg-1',
+      chatMessage: expect.objectContaining({ role: 'user', content: 'Ship it' }),
+      createOpts: expect.objectContaining({
+        agentKind: 'codex', model: 'host-task-model', providerId: 'host-provider', resumeSessionId: 'sdk-thread',
+      }),
+    })], { background: true });
+    expect(
+      h.invoke.mock.calls.filter(
+        ([, ch, args]) => ch === 'maker:input:enqueue' && (args?.[1] as any)?.clientId === 'msg-1',
+      ),
+    ).toHaveLength(1);
+
+    const observeMessageResult = vi.fn();
+    const unsubscribe = bus.onWatchEvent((event) => {
+      if (event.type === 'session_message_result') observeMessageResult(event);
+    });
+    await act(async () => {
+      watch.createSession({ clientRequestId: 'cr-rejected', title: 'Unsent Note', initialMessage: 'Not accepted' });
+    });
+    await vi.waitFor(() => expect(observeMessageResult).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: 'watch-init-cr-rejected', ok: false,
+    })));
+    expect(watch.getState().sessions).toContainEqual(expect.objectContaining({
+      title: 'Unsent Note', preview: '', status: 'idle',
+    }));
+    unsubscribe();
+
+    // Voice settings read & update (model + voice + speed).
+    await act(async () => {
+      watch.requestVoiceSettings('cindy');
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(watch.getState().voiceSettings?.models.length).toBe(1));
+    await act(async () => {
+      watch.updateVoiceSettings(
+        {
+          providerId: 'xd',
+          modelId: 'cindy/realtime',
+          voice: 'cedar',
+          protocol: 'openai-realtime',
+          speed: 1.25,
+        },
+        'cindy',
+      );
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(watch.getState().voiceSettings?.selection?.speed).toBe(1.25));
+    expect(watch.getState().voiceSettings?.selection?.voice).toBe('cedar');
+
+    // Self-hosted relay active -> MUST NOT forward official Bearer token; must revoke standalone auth!
+    h.selfHostedRelay = { url: 'wss://self-hosted.example.com/ws', credential: 'self-hosted-cert' };
+    await act(async () => {
+      watch.requestStandaloneAuthSync();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(watch.standaloneAuth.getBundle()).toBeNull());
+    expect(
+      watch.receivedEvents.some(
+        (ev) => ev.type === 'standalone_auth_revoke' && ev.reason === 'self_hosted_relay',
+      ),
+    ).toBe(true);
+    h.selfHostedRelay = null;
+    await act(async () => {
+      watch.requestStandaloneAuthSync();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(watch.standaloneAuth.getValidBundle()?.accessToken).toBe(fakeJwt),
+    );
+
+    // Logout while Watch is away queues revocation via transferUserInfo and wipes Watch Keychain on return!
+    bus.setLinkState({ phoneAway: true, reachable: false });
+    api.enabled = false;
+    h.auth.isAuthenticated = false;
+    h.auth.user = null;
+    h.auth.accountGeneration += 1;
+    view.rerender(
+      <>
+        <MobileVoiceCallHost />
+        <WatchVoiceBridge
+          nativeModule={bus.phoneNativeModule}
+          standaloneRelayWsUrl="wss://relay.cindy.test/api/device-link/ws"
+        />
+      </>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Still away -> queued in transferUserInfo; returning nearby immediately wipes Watch Keychain!
+    bus.setLinkState({ phoneAway: false, reachable: true });
+    expect(watch.standaloneAuth.getBundle()).toBeNull();
+    expect(watch.standaloneAuth.getStatus().provisioned).toBe(false);
+
+    // Restore shared test fixture state.
+    api.enabled = true;
+    h.auth.isAuthenticated = true;
+    h.auth.user = { id: 'owner' };
+    h.auth.getAccessToken.mockResolvedValue(null);
+    remoteSessionStore.clear();
     watch.dispose();
   });
 });

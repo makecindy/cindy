@@ -79,6 +79,18 @@ private final class CindyWatchSessionRelay: NSObject, WCSessionDelegate {
     }
   }
 
+  func transferUserInfo(_ payload: [String: Any]) -> Bool {
+    guard WCSession.isSupported() else { return false }
+    let session = WCSession.default
+    guard session.activationState == .activated,
+          session.isPaired,
+          session.isWatchAppInstalled else {
+      return false
+    }
+    session.transferUserInfo(CindyWatchControlPayload.propertyList(payload))
+    return true
+  }
+
   func sendAudioFrame(base64Frame: String) -> Bool {
     guard WCSession.isSupported(),
           let data = Data(base64Encoded: base64Frame),
@@ -223,6 +235,10 @@ public class CindyWatchVoiceModule: Module {
 
     AsyncFunction("updateApplicationContext") { (payload: [String: Any]) -> Bool in
       self.relay.updateApplicationContext(payload)
+    }
+
+    AsyncFunction("transferUserInfo") { (payload: [String: Any]) -> Bool in
+      self.relay.transferUserInfo(payload)
     }
 
     AsyncFunction("sendAudioFrame") { (base64Frame: String) -> Bool in

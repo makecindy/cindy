@@ -1,4 +1,8 @@
+import type { RemoteVoiceCallProtocol } from '@cindy/device-link';
+
 export const WATCH_VOICE_PROTOCOL_VERSION = 1;
+/** Control-plane protocol revision (append-only over v1; binary "CW" audio frames remain v1). */
+export const WATCH_CONTROL_PROTOCOL_VERSION = 2;
 
 /** Compact binary frame header ("CW" v1, big-endian, 24 bytes fixed). */
 export const WATCH_AUDIO_FRAME_HEADER_BYTES = 24;
@@ -7,6 +11,11 @@ export const WATCH_AUDIO_MAX_PAYLOAD_BYTES = 16_000;
 export const WATCH_AUDIO_MAX_PACKET_BYTES = 16_384;
 export const WATCH_VOICE_MAX_TRANSCRIPT_ITEMS = 8;
 export const WATCH_VOICE_MAX_COMPANIONS = 24;
+export const WATCH_VOICE_MAX_SESSIONS = 16;
+export const WATCH_VOICE_MAX_APPROVALS = 12;
+export const WATCH_VOICE_MAX_DETAIL_MESSAGES = 8;
+export const WATCH_VOICE_MAX_SETTINGS_MODELS = 16;
+export const WATCH_VOICE_MAX_SETTINGS_VOICES = 24;
 
 export const WATCH_AUDIO_MAGIC_0 = 0x43; // 'C'
 export const WATCH_AUDIO_MAGIC_1 = 0x57; // 'W'
@@ -29,6 +38,14 @@ export type WatchPhoneProximity =
   | 'nearby_paired_unreachable'
   | 'away_standalone';
 
+export type WatchTransportMode = 'phone_companion' | 'standalone_direct' | 'offline';
+
+export type WatchSessionStatus = 'running' | 'waiting_approval' | 'idle' | 'error';
+
+export type WatchApprovalDecision = 'allow_once' | 'always_allow' | 'deny';
+
+export type WatchApprovalOutcome = 'resolved' | 'already_resolved' | 'failed';
+
 export type WatchVoicePhase =
   | 'idle'
   | 'connecting'
@@ -45,6 +62,8 @@ export type WatchVoiceErrorCode =
   | 'phone_unreachable'
   | 'phone_away'
   | 'phone_sign_in_required'
+  | 'standalone_auth_expired'
+  | 'standalone_network_unavailable'
   | 'host_offline'
   | 'unsupported_host'
   | 'unsupported_native'
@@ -65,6 +84,8 @@ export type WatchUnavailableReason =
   | 'upgradeHost'
   | 'unsupportedNative'
   | 'phoneAway'
+  | 'standaloneReady'
+  | 'standaloneAuthExpired'
   | 'connectionFailed';
 
 export type WatchCompanionSummary = {
@@ -73,6 +94,124 @@ export type WatchCompanionSummary = {
   monogram: string;
   hostName?: string;
   hostOnline: boolean;
+  /** Optional desktop deviceId & bot externalId so standalone Watch can start calls directly. */
+  deviceId?: string;
+  botId?: string;
+  canonicalSessionId?: string;
+};
+
+export type WatchSessionSummary = {
+  id: string;
+  deviceId: string;
+  hostName?: string;
+  title: string;
+  preview: string;
+  status: WatchSessionStatus;
+  updatedAtMs: number;
+  pendingApprovalCount: number;
+  companionId?: string;
+  unread?: boolean;
+};
+
+export type WatchSessionMessagePreview = {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  time?: string;
+};
+
+export type WatchSessionDetail = {
+  sessionId: string;
+  deviceId: string;
+  title: string;
+  hostName?: string;
+  status: WatchSessionStatus;
+  companionId?: string;
+  messages: WatchSessionMessagePreview[];
+  pendingApprovals: WatchApprovalItem[];
+};
+
+export type WatchApprovalItem = {
+  requestId: string;
+  sessionId: string;
+  deviceId: string;
+  sessionTitle: string;
+  hostName?: string;
+  toolName: string;
+  title: string;
+  detail: string;
+  riskSummary?: string;
+  canAlwaysAllow: boolean;
+  createdAtMs: number;
+};
+
+export type WatchVoiceSettingVoiceOption = {
+  id: string;
+  name: string;
+};
+
+export type WatchVoiceProtocol = RemoteVoiceCallProtocol;
+
+export type WatchVoiceSettingModelOption = {
+  id: string;
+  name: string;
+  providerId: string;
+  providerName: string;
+  agent?: 'claude-code' | 'codex' | 'pi';
+  protocol: WatchVoiceProtocol;
+  voices: WatchVoiceSettingVoiceOption[];
+};
+
+export type WatchVoiceSelection = {
+  providerId: string;
+  agent?: 'claude-code' | 'codex' | 'pi';
+  modelId: string;
+  voice: string;
+  protocol: WatchVoiceProtocol;
+  speed?: number;
+};
+
+export type WatchVoiceSettingsSnapshot = {
+  companionId: string;
+  deviceId: string;
+  models: WatchVoiceSettingModelOption[];
+  selection: WatchVoiceSelection | null;
+  resolvedDefault: WatchVoiceSelection | null;
+  error?: 'unsupported_host' | 'offline' | 'failed';
+};
+
+export type WatchStandaloneKnownHost = {
+  deviceId: string;
+  name: string;
+  online: boolean;
+};
+
+/**
+ * Scoped credential bundle synced over WatchConnectivity to Watch Keychain
+ * (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) so Watch can connect
+ * directly over Wi-Fi / Cellular when iPhone is away. Never carries long-lived
+ * account refresh tokens or model provider API keys.
+ */
+export type WatchStandaloneAuthBundle = {
+  version: 1;
+  accountId: string;
+  realm: 'cn' | 'global' | 'dev';
+  relayWsUrl: string;
+  authScheme: 'Bearer';
+  accessToken: string;
+  issuedAtMs: number;
+  expiresAtMs: number;
+  primaryDeviceId?: string;
+  knownHosts: WatchStandaloneKnownHost[];
+  companions: WatchCompanionSummary[];
+};
+
+export type WatchStandaloneAuthStatus = {
+  provisioned: boolean;
+  valid: boolean;
+  expiresAtMs?: number;
+  realm?: 'cn' | 'global' | 'dev';
+  reason?: 'ready' | 'expired' | 'not_provisioned' | 'self_hosted_relay_unsupported' | 'signed_out';
 };
 
 export type WatchTranscriptItem = {
@@ -107,6 +246,10 @@ export type WatchCapabilities = {
   supportsWatchAudio: boolean;
   supportsHardwareAec: boolean;
   maxPacketBytes: number;
+  supportsApprovals?: boolean;
+  supportsSessions?: boolean;
+  supportsStandaloneDirect?: boolean;
+  supportsVoiceSettings?: boolean;
 };
 
 export type WatchToPhoneCommand =
@@ -129,6 +272,16 @@ export type WatchToPhoneCommand =
       type: 'start_call';
       startRequestId?: string;
       companionId?: string;
+      sessionId?: string;
+      deviceId?: string;
+      audioMode: WatchAudioMode;
+      preferredCodec: WatchAudioCodec;
+      wristState: WatchWristState;
+    }
+  | {
+      type: 'resume_call';
+      startRequestId?: string;
+      companionId?: string;
       audioMode: WatchAudioMode;
       preferredCodec: WatchAudioCodec;
       wristState: WatchWristState;
@@ -149,7 +302,7 @@ export type WatchToPhoneCommand =
   | {
       type: 'end_call';
       callId: string;
-      reason: 'user' | 'wrist_idle' | 'audio_error';
+      reason: 'user' | 'wrist_idle' | 'audio_error' | 'audio_interrupted';
     }
   | {
       type: 'wrist_state';
@@ -175,6 +328,46 @@ export type WatchToPhoneCommand =
       type: 'ping';
       callId?: string;
       sentAtMs: number;
+    }
+  | {
+      type: 'create_session';
+      clientRequestId: string;
+      deviceId?: string;
+      title?: string;
+      initialMessage?: string;
+    }
+  | {
+      type: 'open_session';
+      deviceId: string;
+      sessionId: string;
+      focusId?: string;
+    }
+  | { type: 'close_session'; focusId: string }
+  | {
+      type: 'send_session_message';
+      deviceId: string;
+      sessionId: string;
+      text: string;
+      clientId: string;
+    }
+  | {
+      type: 'resolve_approval';
+      deviceId: string;
+      sessionId: string;
+      requestId: string;
+      decision: WatchApprovalDecision;
+    }
+  | {
+      type: 'get_voice_settings';
+      companionId?: string;
+    }
+  | {
+      type: 'set_voice_settings';
+      companionId?: string;
+      selection: WatchVoiceSelection | null;
+    }
+  | {
+      type: 'request_standalone_auth_sync';
     };
 
 export type PhoneToWatchEvent =
@@ -186,11 +379,17 @@ export type PhoneToWatchEvent =
       reason: WatchUnavailableReason;
       companions: WatchCompanionSummary[];
       selectedCompanionId: string;
+      sessions?: WatchSessionSummary[];
+      approvals?: WatchApprovalItem[];
       call: WatchCallSnapshot | null;
+      standaloneStatus?: WatchStandaloneAuthStatus;
       capabilities: {
         watchAudioSupported: boolean;
-        standaloneSupported: false;
+        standaloneSupported: boolean;
         supportedCodecs: WatchAudioCodec[];
+        approvalsSupported?: boolean;
+        sessionsSupported?: boolean;
+        voiceSettingsSupported?: boolean;
       };
     }
   | {
@@ -219,6 +418,53 @@ export type PhoneToWatchEvent =
       callId?: string;
       sentAtMs: number;
       serverNowMs: number;
+    }
+  | {
+      type: 'sessions_update';
+      sessions: WatchSessionSummary[];
+    }
+  | {
+      type: 'session_detail';
+      detail: WatchSessionDetail;
+      focusId?: string;
+    }
+  | {
+      type: 'session_created';
+      clientRequestId: string;
+      ok: boolean;
+      session?: WatchSessionSummary;
+      error?: string;
+    }
+  | {
+      type: 'session_message_result';
+      clientId: string;
+      sessionId: string;
+      ok: boolean;
+      error?: string;
+    }
+  | {
+      type: 'approval_update';
+      approvals: WatchApprovalItem[];
+    }
+  | {
+      type: 'approval_result';
+      requestId: string;
+      sessionId: string;
+      outcome: WatchApprovalOutcome;
+      message?: string;
+    }
+  | {
+      type: 'voice_settings';
+      settings: WatchVoiceSettingsSnapshot;
+    }
+  | {
+      type: 'standalone_auth_sync';
+      bundle: WatchStandaloneAuthBundle;
+    }
+  | {
+      type: 'standalone_auth_revoke';
+      reason: 'logout' | 'account_switch' | 'revoked' | 'self_hosted_relay';
+      accountId?: string;
     };
 
 export type WatchAudioFrame = {
@@ -263,6 +509,8 @@ const VALID_REASONS = new Set<WatchUnavailableReason>([
   'upgradeHost',
   'unsupportedNative',
   'phoneAway',
+  'standaloneReady',
+  'standaloneAuthExpired',
   'connectionFailed',
 ]);
 const VALID_ERROR_CODES = new Set<WatchVoiceErrorCode>([
@@ -270,6 +518,8 @@ const VALID_ERROR_CODES = new Set<WatchVoiceErrorCode>([
   'phone_unreachable',
   'phone_away',
   'phone_sign_in_required',
+  'standalone_auth_expired',
+  'standalone_network_unavailable',
   'host_offline',
   'unsupported_host',
   'unsupported_native',
@@ -280,6 +530,31 @@ const VALID_ERROR_CODES = new Set<WatchVoiceErrorCode>([
   'invalid_companion',
   'connection',
 ]);
+const VALID_SESSION_STATUSES = new Set<WatchSessionStatus>([
+  'running',
+  'waiting_approval',
+  'idle',
+  'error',
+]);
+const VALID_APPROVAL_DECISIONS = new Set<WatchApprovalDecision>([
+  'allow_once',
+  'always_allow',
+  'deny',
+]);
+const VALID_APPROVAL_OUTCOMES = new Set<WatchApprovalOutcome>([
+  'resolved',
+  'already_resolved',
+  'failed',
+]);
+const VOICE_PROTOCOL_SUPPORT: Record<WatchVoiceProtocol, true> = {
+  'openai-realtime': true,
+  'qwen-audio-realtime': true,
+  'glm-realtime': true,
+  'gemini-live': true,
+};
+const VALID_VOICE_PROTOCOLS = new Set<WatchVoiceProtocol>(Object.keys(VOICE_PROTOCOL_SUPPORT) as WatchVoiceProtocol[]);
+const VALID_VOICE_AGENTS = new Set<'claude-code' | 'codex' | 'pi'>(['claude-code', 'codex', 'pi']);
+const VALID_REALMS = new Set<'cn' | 'global' | 'dev'>(['cn', 'global', 'dev']);
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -421,6 +696,132 @@ export function decodeWatchAudioFrame(bytes: Uint8Array): WatchAudioFrame | null
   };
 }
 
+function parseWatchVoiceSelection(raw: unknown): WatchVoiceSelection | null {
+  if (!isPlainRecord(raw)) return null;
+  const providerId = boundedString(raw.providerId, 128);
+  const modelId = boundedString(raw.modelId, 128);
+  const voice = boundedString(raw.voice, 128);
+  const protocol =
+    typeof raw.protocol === 'string' && VALID_VOICE_PROTOCOLS.has(raw.protocol as WatchVoiceSelection['protocol'])
+      ? (raw.protocol as WatchVoiceSelection['protocol'])
+      : null;
+  if (!providerId || !modelId || !voice || !protocol) return null;
+  const agent =
+    raw.agent === undefined || raw.agent === null
+      ? undefined
+      : typeof raw.agent === 'string' && VALID_VOICE_AGENTS.has(raw.agent as 'claude-code' | 'codex' | 'pi')
+        ? (raw.agent as 'claude-code' | 'codex' | 'pi')
+        : null;
+  if (agent === null) return null;
+  let speed: number | undefined;
+  if (raw.speed !== undefined && raw.speed !== null) {
+    const parsedSpeed = finiteBoundedNumber(raw.speed, 0.25, 1.5);
+    if (parsedSpeed === null || protocol !== 'openai-realtime') return null;
+    speed = Math.round(parsedSpeed * 100) / 100;
+  }
+  return {
+    providerId,
+    ...(agent ? { agent } : {}),
+    modelId,
+    voice,
+    protocol,
+    ...(speed !== undefined ? { speed } : {}),
+  };
+}
+
+function parseWatchCompanion(entry: unknown): WatchCompanionSummary | null {
+  if (!isPlainRecord(entry)) return null;
+  const id = boundedString(entry.id, 128);
+  const name = boundedString(entry.name, 128);
+  const monogram = boundedString(entry.monogram, 4) ?? name?.slice(0, 1) ?? 'C';
+  if (!id || !name) return null;
+  const hostName = optionalBoundedString(entry.hostName, 128);
+  const deviceId = optionalBoundedString(entry.deviceId, 128);
+  const botId = optionalBoundedString(entry.botId, 128);
+  const canonicalSessionId = optionalBoundedString(entry.canonicalSessionId, 128);
+  return {
+    id,
+    name,
+    monogram,
+    ...(hostName ? { hostName } : {}),
+    hostOnline: Boolean(entry.hostOnline),
+    ...(deviceId ? { deviceId } : {}),
+    ...(botId ? { botId } : {}),
+    ...(canonicalSessionId ? { canonicalSessionId } : {}),
+  };
+}
+
+function parseWatchSessionSummary(entry: unknown): WatchSessionSummary | null {
+  if (!isPlainRecord(entry)) return null;
+  const id = boundedString(entry.id, 128);
+  const deviceId = boundedString(entry.deviceId, 128);
+  const title = boundedString(entry.title, 160);
+  const status =
+    typeof entry.status === 'string' && VALID_SESSION_STATUSES.has(entry.status as WatchSessionStatus)
+      ? (entry.status as WatchSessionStatus)
+      : null;
+  const updatedAtMs = finiteBoundedNumber(entry.updatedAtMs, 0, Number.MAX_SAFE_INTEGER);
+  const pendingApprovalCount = nonNegativeSafeInt(entry.pendingApprovalCount, 99);
+  if (!id || !deviceId || !title || !status || updatedAtMs === null || pendingApprovalCount === null) {
+    return null;
+  }
+  const preview = typeof entry.preview === 'string' ? entry.preview.slice(0, 240) : '';
+  const hostName = optionalBoundedString(entry.hostName, 128);
+  const companionId = optionalBoundedString(entry.companionId, 128);
+  return {
+    id,
+    deviceId,
+    ...(hostName ? { hostName } : {}),
+    title,
+    preview,
+    status,
+    updatedAtMs: Math.round(updatedAtMs),
+    pendingApprovalCount,
+    ...(companionId ? { companionId } : {}),
+    ...(entry.unread === true ? { unread: true } : {}),
+  };
+}
+
+function parseWatchApprovalItem(entry: unknown): WatchApprovalItem | null {
+  if (!isPlainRecord(entry)) return null;
+  const requestId = boundedString(entry.requestId, 128);
+  const sessionId = boundedString(entry.sessionId, 128);
+  const deviceId = boundedString(entry.deviceId, 128);
+  const sessionTitle = boundedString(entry.sessionTitle, 160);
+  const toolName = boundedString(entry.toolName, 128);
+  const title = boundedString(entry.title, 200);
+  const detail = typeof entry.detail === 'string' ? entry.detail.slice(0, 320) : '';
+  const createdAtMs = finiteBoundedNumber(entry.createdAtMs, 0, Number.MAX_SAFE_INTEGER);
+  if (
+    !requestId ||
+    !sessionId ||
+    !deviceId ||
+    !sessionTitle ||
+    !toolName ||
+    !title ||
+    typeof entry.canAlwaysAllow !== 'boolean' ||
+    createdAtMs === null
+  ) {
+    return null;
+  }
+  const hostName = optionalBoundedString(entry.hostName, 128);
+  const riskSummary = optionalBoundedString(entry.riskSummary, 240);
+  return {
+    requestId,
+    sessionId,
+    deviceId,
+    sessionTitle,
+    ...(hostName ? { hostName } : {}),
+    toolName,
+    title,
+    detail,
+    ...(riskSummary ? { riskSummary } : {}),
+    // Security invariant: never allow "always_allow" on high-risk commands.
+    canAlwaysAllow: entry.canAlwaysAllow && !riskSummary,
+    createdAtMs: Math.round(createdAtMs),
+  };
+}
+
 export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | null {
   if (!isPlainRecord(raw) || typeof raw.type !== 'string') return null;
   switch (raw.type) {
@@ -453,6 +854,10 @@ export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | nu
           supportsWatchAudio,
           supportsHardwareAec,
           maxPacketBytes,
+          ...(raw.capabilities.supportsApprovals === true ? { supportsApprovals: true } : {}),
+          ...(raw.capabilities.supportsSessions === true ? { supportsSessions: true } : {}),
+          ...(raw.capabilities.supportsStandaloneDirect === true ? { supportsStandaloneDirect: true } : {}),
+          ...(raw.capabilities.supportsVoiceSettings === true ? { supportsVoiceSettings: true } : {}),
         },
         wristState,
         route,
@@ -468,6 +873,8 @@ export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | nu
     case 'start_call': {
       const companionId = optionalBoundedString(raw.companionId, 128);
       const startRequestId = optionalBoundedString(raw.startRequestId, 64);
+      const sessionId = optionalBoundedString(raw.sessionId, 128);
+      const deviceId = optionalBoundedString(raw.deviceId, 128);
       const audioMode = VALID_AUDIO_MODES.has(raw.audioMode as WatchAudioMode)
         ? (raw.audioMode as WatchAudioMode)
         : null;
@@ -480,6 +887,30 @@ export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | nu
       if (!audioMode) return null;
       return {
         type: 'start_call',
+        ...(startRequestId ? { startRequestId } : {}),
+        ...(companionId ? { companionId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(deviceId ? { deviceId } : {}),
+        audioMode,
+        preferredCodec,
+        wristState,
+      };
+    }
+    case 'resume_call': {
+      const startRequestId = optionalBoundedString(raw.startRequestId, 64);
+      const companionId = optionalBoundedString(raw.companionId, 128);
+      const audioMode = VALID_AUDIO_MODES.has(raw.audioMode as WatchAudioMode)
+        ? (raw.audioMode as WatchAudioMode)
+        : null;
+      const preferredCodec = VALID_CODECS.has(raw.preferredCodec as WatchAudioCodec)
+        ? (raw.preferredCodec as WatchAudioCodec)
+        : 'ima_adpcm';
+      const wristState = VALID_WRIST_STATES.has(raw.wristState as WatchWristState)
+        ? (raw.wristState as WatchWristState)
+        : 'raised';
+      if (!audioMode) return null;
+      return {
+        type: 'resume_call',
         ...(startRequestId ? { startRequestId } : {}),
         ...(companionId ? { companionId } : {}),
         audioMode,
@@ -520,7 +951,10 @@ export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | nu
     case 'end_call': {
       const callId = boundedString(raw.callId, 64);
       const reason =
-        raw.reason === 'user' || raw.reason === 'wrist_idle' || raw.reason === 'audio_error'
+        raw.reason === 'user' ||
+        raw.reason === 'wrist_idle' ||
+        raw.reason === 'audio_error' ||
+        raw.reason === 'audio_interrupted'
           ? raw.reason
           : 'user';
       if (!callId) return null;
@@ -578,6 +1012,66 @@ export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | nu
       const callId = optionalBoundedString(raw.callId, 64);
       return { type: 'ping', ...(callId ? { callId } : {}), sentAtMs: Math.round(sentAtMs) };
     }
+    case 'create_session': {
+      const clientRequestId = boundedString(raw.clientRequestId, 128);
+      if (!clientRequestId) return null;
+      const deviceId = optionalBoundedString(raw.deviceId, 128);
+      const title = optionalBoundedString(raw.title, 160);
+      const initialMessage = optionalBoundedString(raw.initialMessage, 2_000);
+      return {
+        type: 'create_session',
+        clientRequestId,
+        ...(deviceId ? { deviceId } : {}),
+        ...(title ? { title } : {}),
+        ...(initialMessage ? { initialMessage } : {}),
+      };
+    }
+    case 'open_session': {
+      const deviceId = boundedString(raw.deviceId, 128);
+      const sessionId = boundedString(raw.sessionId, 128);
+      if (!deviceId || !sessionId) return null;
+      const focusId = optionalBoundedString(raw.focusId, 128);
+      return { type: 'open_session', deviceId, sessionId, ...(focusId ? { focusId } : {}) };
+    }
+    case 'close_session': {
+      const focusId = boundedString(raw.focusId, 128);
+      return focusId ? { type: 'close_session', focusId } : null;
+    }
+    case 'send_session_message': {
+      const deviceId = boundedString(raw.deviceId, 128);
+      const sessionId = boundedString(raw.sessionId, 128);
+      const text = boundedString(raw.text, 2_000);
+      const clientId = boundedString(raw.clientId, 128);
+      if (!deviceId || !sessionId || !text || !clientId) return null;
+      return { type: 'send_session_message', deviceId, sessionId, text, clientId };
+    }
+    case 'resolve_approval': {
+      const deviceId = boundedString(raw.deviceId, 128);
+      const sessionId = boundedString(raw.sessionId, 128);
+      const requestId = boundedString(raw.requestId, 128);
+      const decision =
+        typeof raw.decision === 'string' && VALID_APPROVAL_DECISIONS.has(raw.decision as WatchApprovalDecision)
+          ? (raw.decision as WatchApprovalDecision)
+          : null;
+      if (!deviceId || !sessionId || !requestId || !decision) return null;
+      return { type: 'resolve_approval', deviceId, sessionId, requestId, decision };
+    }
+    case 'get_voice_settings': {
+      const companionId = optionalBoundedString(raw.companionId, 128);
+      return { type: 'get_voice_settings', ...(companionId ? { companionId } : {}) };
+    }
+    case 'set_voice_settings': {
+      const companionId = optionalBoundedString(raw.companionId, 128);
+      const selection = raw.selection === null ? null : parseWatchVoiceSelection(raw.selection);
+      if (raw.selection !== null && !selection) return null;
+      return {
+        type: 'set_voice_settings',
+        ...(companionId ? { companionId } : {}),
+        selection,
+      };
+    }
+    case 'request_standalone_auth_sync':
+      return { type: 'request_standalone_auth_sync' };
     default:
       return null;
   }
@@ -665,19 +1159,50 @@ export function parsePhoneToWatchEvent(raw: unknown): PhoneToWatchEvent | null {
       }
       const companions: WatchCompanionSummary[] = [];
       for (const entry of raw.companions.slice(0, WATCH_VOICE_MAX_COMPANIONS)) {
-        if (!isPlainRecord(entry)) continue;
-        const id = boundedString(entry.id, 128);
-        const name = boundedString(entry.name, 128);
-        const monogram = boundedString(entry.monogram, 4) ?? name?.slice(0, 1) ?? 'C';
-        if (!id || !name) continue;
-        const hostName = optionalBoundedString(entry.hostName, 128);
-        companions.push({
-          id,
-          name,
-          monogram,
-          ...(hostName ? { hostName } : {}),
-          hostOnline: Boolean(entry.hostOnline),
-        });
+        const parsed = parseWatchCompanion(entry);
+        if (parsed) companions.push(parsed);
+      }
+      let sessions: WatchSessionSummary[] | undefined;
+      if (Array.isArray(raw.sessions)) {
+        sessions = [];
+        for (const entry of raw.sessions.slice(0, WATCH_VOICE_MAX_SESSIONS)) {
+          const parsed = parseWatchSessionSummary(entry);
+          if (parsed) sessions.push(parsed);
+        }
+      }
+      let approvals: WatchApprovalItem[] | undefined;
+      if (Array.isArray(raw.approvals)) {
+        approvals = [];
+        for (const entry of raw.approvals.slice(0, WATCH_VOICE_MAX_APPROVALS)) {
+          const parsed = parseWatchApprovalItem(entry);
+          if (parsed) approvals.push(parsed);
+        }
+      }
+      let standaloneStatus: WatchStandaloneAuthStatus | undefined;
+      if (isPlainRecord(raw.standaloneStatus)) {
+        const expiresAtMs =
+          raw.standaloneStatus.expiresAtMs === undefined
+            ? undefined
+            : finiteBoundedNumber(raw.standaloneStatus.expiresAtMs, 0, Number.MAX_SAFE_INTEGER) ?? undefined;
+        const realm =
+          typeof raw.standaloneStatus.realm === 'string' && VALID_REALMS.has(raw.standaloneStatus.realm as 'cn' | 'global' | 'dev')
+            ? (raw.standaloneStatus.realm as 'cn' | 'global' | 'dev')
+            : undefined;
+        const reason =
+          raw.standaloneStatus.reason === 'ready' ||
+          raw.standaloneStatus.reason === 'expired' ||
+          raw.standaloneStatus.reason === 'not_provisioned' ||
+          raw.standaloneStatus.reason === 'self_hosted_relay_unsupported' ||
+          raw.standaloneStatus.reason === 'signed_out'
+            ? raw.standaloneStatus.reason
+            : undefined;
+        standaloneStatus = {
+          provisioned: Boolean(raw.standaloneStatus.provisioned),
+          valid: Boolean(raw.standaloneStatus.valid),
+          ...(expiresAtMs !== undefined ? { expiresAtMs: Math.round(expiresAtMs) } : {}),
+          ...(realm ? { realm } : {}),
+          ...(reason ? { reason } : {}),
+        };
       }
       const call = raw.call === null ? null : parseCallSnapshot(raw.call);
       if (raw.call !== null && !call) return null;
@@ -695,11 +1220,17 @@ export function parsePhoneToWatchEvent(raw: unknown): PhoneToWatchEvent | null {
         reason: raw.reason as WatchUnavailableReason,
         companions,
         selectedCompanionId: raw.selectedCompanionId.slice(0, 128),
+        ...(sessions !== undefined ? { sessions } : {}),
+        ...(approvals !== undefined ? { approvals } : {}),
         call,
+        ...(standaloneStatus ? { standaloneStatus } : {}),
         capabilities: {
           watchAudioSupported: Boolean(raw.capabilities.watchAudioSupported),
-          standaloneSupported: false,
+          standaloneSupported: Boolean(raw.capabilities.standaloneSupported),
           supportedCodecs: supportedCodecs.length ? supportedCodecs : ['ima_adpcm', 'pcm16'],
+          ...(raw.capabilities.approvalsSupported === true ? { approvalsSupported: true } : {}),
+          ...(raw.capabilities.sessionsSupported === true ? { sessionsSupported: true } : {}),
+          ...(raw.capabilities.voiceSettingsSupported === true ? { voiceSettingsSupported: true } : {}),
         },
       };
     }
@@ -779,6 +1310,247 @@ export function parsePhoneToWatchEvent(raw: unknown): PhoneToWatchEvent | null {
         ...(callId ? { callId } : {}),
         sentAtMs: Math.round(sentAtMs),
         serverNowMs: Math.round(serverNowMs),
+      };
+    }
+    case 'sessions_update': {
+      if (!Array.isArray(raw.sessions)) return null;
+      const sessions: WatchSessionSummary[] = [];
+      for (const entry of raw.sessions.slice(0, WATCH_VOICE_MAX_SESSIONS)) {
+        const parsed = parseWatchSessionSummary(entry);
+        if (parsed) sessions.push(parsed);
+      }
+      return { type: 'sessions_update', sessions };
+    }
+    case 'session_detail': {
+      if (!isPlainRecord(raw.detail)) return null;
+      const d = raw.detail;
+      const sessionId = boundedString(d.sessionId, 128);
+      const deviceId = boundedString(d.deviceId, 128);
+      const title = boundedString(d.title, 160);
+      const status =
+        typeof d.status === 'string' && VALID_SESSION_STATUSES.has(d.status as WatchSessionStatus)
+          ? (d.status as WatchSessionStatus)
+          : null;
+      if (!sessionId || !deviceId || !title || !status || !Array.isArray(d.messages)) return null;
+      const messages: WatchSessionMessagePreview[] = [];
+      for (const entry of d.messages.slice(0, WATCH_VOICE_MAX_DETAIL_MESSAGES)) {
+        if (!isPlainRecord(entry)) continue;
+        const id = boundedString(entry.id, 128);
+        const role =
+          entry.role === 'user' || entry.role === 'assistant' || entry.role === 'system'
+            ? entry.role
+            : null;
+        const text = typeof entry.text === 'string' ? entry.text.slice(0, 512) : null;
+        if (!id || !role || text === null) continue;
+        const time = optionalBoundedString(entry.time, 16);
+        messages.push({ id, role, text, ...(time ? { time } : {}) });
+      }
+      const pendingApprovals: WatchApprovalItem[] = [];
+      if (Array.isArray(d.pendingApprovals)) {
+        for (const entry of d.pendingApprovals.slice(0, WATCH_VOICE_MAX_APPROVALS)) {
+          const parsed = parseWatchApprovalItem(entry);
+          if (parsed) pendingApprovals.push(parsed);
+        }
+      }
+      const hostName = optionalBoundedString(d.hostName, 128);
+      const companionId = optionalBoundedString(d.companionId, 128);
+      const focusId = optionalBoundedString(raw.focusId, 128);
+      return {
+        type: 'session_detail',
+        ...(focusId ? { focusId } : {}),
+        detail: {
+          sessionId,
+          deviceId,
+          title,
+          ...(hostName ? { hostName } : {}),
+          status,
+          ...(companionId ? { companionId } : {}),
+          messages,
+          pendingApprovals,
+        },
+      };
+    }
+    case 'session_created': {
+      const clientRequestId = boundedString(raw.clientRequestId, 128);
+      if (!clientRequestId || typeof raw.ok !== 'boolean') return null;
+      const session = raw.session === undefined ? undefined : parseWatchSessionSummary(raw.session) ?? undefined;
+      const error = optionalBoundedString(raw.error, 200);
+      return {
+        type: 'session_created',
+        clientRequestId,
+        ok: raw.ok,
+        ...(session ? { session } : {}),
+        ...(error ? { error } : {}),
+      };
+    }
+    case 'session_message_result': {
+      const clientId = boundedString(raw.clientId, 128);
+      const sessionId = boundedString(raw.sessionId, 128);
+      if (!clientId || !sessionId || typeof raw.ok !== 'boolean') return null;
+      const error = optionalBoundedString(raw.error, 200);
+      return {
+        type: 'session_message_result',
+        clientId,
+        sessionId,
+        ok: raw.ok,
+        ...(error ? { error } : {}),
+      };
+    }
+    case 'approval_update': {
+      if (!Array.isArray(raw.approvals)) return null;
+      const approvals: WatchApprovalItem[] = [];
+      for (const entry of raw.approvals.slice(0, WATCH_VOICE_MAX_APPROVALS)) {
+        const parsed = parseWatchApprovalItem(entry);
+        if (parsed) approvals.push(parsed);
+      }
+      return { type: 'approval_update', approvals };
+    }
+    case 'approval_result': {
+      const requestId = boundedString(raw.requestId, 128);
+      const sessionId = boundedString(raw.sessionId, 128);
+      const outcome =
+        typeof raw.outcome === 'string' && VALID_APPROVAL_OUTCOMES.has(raw.outcome as WatchApprovalOutcome)
+          ? (raw.outcome as WatchApprovalOutcome)
+          : null;
+      if (!requestId || !sessionId || !outcome) return null;
+      const message = optionalBoundedString(raw.message, 200);
+      return {
+        type: 'approval_result',
+        requestId,
+        sessionId,
+        outcome,
+        ...(message ? { message } : {}),
+      };
+    }
+    case 'voice_settings': {
+      if (!isPlainRecord(raw.settings)) return null;
+      const s = raw.settings;
+      const companionId = boundedString(s.companionId, 128);
+      const deviceId = boundedString(s.deviceId, 128);
+      if (!companionId || !deviceId || !Array.isArray(s.models)) return null;
+      const models: WatchVoiceSettingModelOption[] = [];
+      for (const entry of s.models.slice(0, WATCH_VOICE_MAX_SETTINGS_MODELS)) {
+        if (!isPlainRecord(entry)) continue;
+        const id = boundedString(entry.id, 128);
+        const name = boundedString(entry.name, 128);
+        const providerId = boundedString(entry.providerId, 128);
+        const providerName = boundedString(entry.providerName, 128);
+        const protocol =
+          typeof entry.protocol === 'string' && VALID_VOICE_PROTOCOLS.has(entry.protocol as WatchVoiceSelection['protocol'])
+            ? (entry.protocol as WatchVoiceSelection['protocol'])
+            : null;
+        if (!id || !name || !providerId || !providerName || !protocol || !Array.isArray(entry.voices)) {
+          continue;
+        }
+        const agent =
+          typeof entry.agent === 'string' && VALID_VOICE_AGENTS.has(entry.agent as 'claude-code' | 'codex' | 'pi')
+            ? (entry.agent as 'claude-code' | 'codex' | 'pi')
+            : undefined;
+        const voices: WatchVoiceSettingVoiceOption[] = [];
+        for (const v of entry.voices.slice(0, WATCH_VOICE_MAX_SETTINGS_VOICES)) {
+          if (!isPlainRecord(v)) continue;
+          const vid = boundedString(v.id, 128);
+          const vname = boundedString(v.name, 128);
+          if (vid && vname) voices.push({ id: vid, name: vname });
+        }
+        models.push({
+          id,
+          name,
+          providerId,
+          providerName,
+          ...(agent ? { agent } : {}),
+          protocol,
+          voices,
+        });
+      }
+      const selection = s.selection === null || s.selection === undefined ? null : parseWatchVoiceSelection(s.selection);
+      const resolvedDefault =
+        s.resolvedDefault === null || s.resolvedDefault === undefined
+          ? null
+          : parseWatchVoiceSelection(s.resolvedDefault);
+      const error =
+        s.error === 'unsupported_host' || s.error === 'offline' || s.error === 'failed'
+          ? s.error
+          : undefined;
+      return {
+        type: 'voice_settings',
+        settings: {
+          companionId,
+          deviceId,
+          models,
+          selection,
+          resolvedDefault,
+          ...(error ? { error } : {}),
+        },
+      };
+    }
+    case 'standalone_auth_sync': {
+      if (!isPlainRecord(raw.bundle)) return null;
+      const b = raw.bundle;
+      if (b.version !== 1 || b.authScheme !== 'Bearer') return null;
+      const accountId = boundedString(b.accountId, 128);
+      const realm =
+        typeof b.realm === 'string' && VALID_REALMS.has(b.realm as 'cn' | 'global' | 'dev')
+          ? (b.realm as 'cn' | 'global' | 'dev')
+          : null;
+      const relayWsUrl = boundedString(b.relayWsUrl, 512);
+      const accessToken = boundedString(b.accessToken, 4_096);
+      const issuedAtMs = finiteBoundedNumber(b.issuedAtMs, 0, Number.MAX_SAFE_INTEGER);
+      const expiresAtMs = finiteBoundedNumber(b.expiresAtMs, 0, Number.MAX_SAFE_INTEGER);
+      if (!accountId || !realm || !relayWsUrl || !accessToken || issuedAtMs === null || expiresAtMs === null) {
+        return null;
+      }
+      if (!/^wss?:\/\//.test(relayWsUrl)) return null;
+      const primaryDeviceId = optionalBoundedString(b.primaryDeviceId, 128);
+      const knownHosts: WatchStandaloneKnownHost[] = [];
+      if (Array.isArray(b.knownHosts)) {
+        for (const host of b.knownHosts.slice(0, 16)) {
+          if (!isPlainRecord(host)) continue;
+          const deviceId = boundedString(host.deviceId, 128);
+          const name = boundedString(host.name, 128);
+          if (deviceId && name) {
+            knownHosts.push({ deviceId, name, online: Boolean(host.online) });
+          }
+        }
+      }
+      const companions: WatchCompanionSummary[] = [];
+      if (Array.isArray(b.companions)) {
+        for (const entry of b.companions.slice(0, WATCH_VOICE_MAX_COMPANIONS)) {
+          const parsed = parseWatchCompanion(entry);
+          if (parsed) companions.push(parsed);
+        }
+      }
+      return {
+        type: 'standalone_auth_sync',
+        bundle: {
+          version: 1,
+          accountId,
+          realm,
+          relayWsUrl,
+          authScheme: 'Bearer',
+          accessToken,
+          issuedAtMs: Math.round(issuedAtMs),
+          expiresAtMs: Math.round(expiresAtMs),
+          ...(primaryDeviceId ? { primaryDeviceId } : {}),
+          knownHosts,
+          companions,
+        },
+      };
+    }
+    case 'standalone_auth_revoke': {
+      const reason =
+        raw.reason === 'logout' ||
+        raw.reason === 'account_switch' ||
+        raw.reason === 'revoked' ||
+        raw.reason === 'self_hosted_relay'
+          ? raw.reason
+          : null;
+      if (!reason) return null;
+      const accountId = optionalBoundedString(raw.accountId, 128);
+      return {
+        type: 'standalone_auth_revoke',
+        reason,
+        ...(accountId ? { accountId } : {}),
       };
     }
     default:

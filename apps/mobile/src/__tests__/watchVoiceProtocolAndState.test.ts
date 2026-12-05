@@ -513,17 +513,353 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
     expect(second?.finished).toBe(true);
   });
 
-  it('builds valid watchOS Companion App Info.plist via with-watch-voice plugin contract', () => {
+  it('builds valid watchOS App, WidgetKit Complication, Entitlements, and EAS appExtensions via with-watch-voice', () => {
     const withWatch = require(resolve(process.cwd(), 'plugins/with-watch-voice.js')) as {
       watchBundleIdOf(config: { ios: { bundleIdentifier: string } }): string;
+      watchWidgetsBundleIdOf(config: { ios: { bundleIdentifier: string } }): string;
       watchAppInfo(config: { ios: { bundleIdentifier: string } }): Record<string, unknown>;
+      watchWidgetsInfo(config: { ios: { bundleIdentifier: string } }): Record<string, unknown>;
+      watchEntitlements(config: { ios: { bundleIdentifier: string } }): Record<string, unknown>;
+      registerEasWatchExtensions(config: Record<string, unknown>): Record<string, any>;
     };
     const cfg = { ios: { bundleIdentifier: 'com.xd.cindy' } };
     expect(withWatch.watchBundleIdOf(cfg)).toBe('com.xd.cindy.watchkitapp');
+    expect(withWatch.watchWidgetsBundleIdOf(cfg)).toBe('com.xd.cindy.watchkitapp.widgets');
     expect(withWatch.watchAppInfo(cfg)).toMatchObject({
       WKApplication: true,
       WKCompanionAppBundleIdentifier: 'com.xd.cindy',
       WKBackgroundModes: ['audio'],
+      CindyAppGroupId: 'group.com.xd.cindy',
+      CFBundleURLTypes: [
+        { CFBundleURLName: 'com.xd.cindy.watchkitapp', CFBundleURLSchemes: ['cindywatch'] },
+      ],
     });
+    expect(withWatch.watchWidgetsInfo(cfg)).toMatchObject({
+      CindyAppGroupId: 'group.com.xd.cindy',
+      NSExtension: { NSExtensionPointIdentifier: 'com.apple.widgetkit-extension' },
+    });
+    expect(withWatch.watchEntitlements(cfg)).toEqual({
+      'com.apple.security.application-groups': ['group.com.xd.cindy'],
+    });
+    const registered = withWatch.registerEasWatchExtensions(cfg);
+    expect(registered.extra.eas.build.experimental.ios.appExtensions).toEqual([
+      {
+        targetName: 'CindyWatch',
+        bundleIdentifier: 'com.xd.cindy.watchkitapp',
+        entitlements: { 'com.apple.security.application-groups': ['group.com.xd.cindy'] },
+      },
+      {
+        targetName: 'CindyWatchWidgets',
+        bundleIdentifier: 'com.xd.cindy.watchkitapp.widgets',
+        entitlements: { 'com.apple.security.application-groups': ['group.com.xd.cindy'] },
+      },
+    ]);
+  });
+
+  it('validates V2 commands/events, pauses with one-tap Resume on non-resumable audio interruption, clamps Digital Crown volume, and guards approvals', () => {
+    // High-risk approval strips canAlwaysAllow even if malformed input set true.
+    const parsedApproval = parsePhoneToWatchEvent({
+      type: 'approval_update',
+      approvals: [
+        {
+          requestId: 'req-danger',
+          sessionId: 'sess-1',
+          deviceId: 'mac-1',
+          sessionTitle: 'Deploy',
+          toolName: 'Bash',
+          title: 'Run shell',
+          detail: 'rm -rf /tmp/x',
+          riskSummary: 'Destructive command',
+          canAlwaysAllow: true,
+          createdAtMs: 1_700_000_000_000,
+        },
+      ],
+    });
+    expect(parsedApproval?.type).toBe('approval_update');
+    if (parsedApproval?.type === 'approval_update') {
+      expect(parsedApproval.approvals[0]?.canAlwaysAllow).toBe(false);
+    }
+
+    // Rejects invalid speed out of OpenAI Realtime bounds.
+    expect(
+      parseWatchToPhoneCommand({
+        type: 'set_voice_settings',
+        selection: {
+          providerId: 'xd',
+          modelId: 'cindy/realtime',
+          voice: 'marin',
+          protocol: 'openai-realtime',
+          speed: 3.0,
+        },
+      }),
+    ).toBeNull();
+
+    // Gemini Live voice settings from the phone survive wire validation instead of being dropped.
+    const parsedSettings = parsePhoneToWatchEvent({
+      type: 'voice_settings',
+      settings: {
+        companionId: 'cindy',
+        deviceId: 'mac-1',
+        models: [
+          {
+            id: 'gemini/live',
+            name: 'Gemini Live',
+            providerId: 'xd',
+            providerName: 'Cindy AI',
+            protocol: 'gemini-live',
+            voices: [{ id: 'puck', name: 'Puck' }],
+          },
+        ],
+        selection: {
+          providerId: 'xd',
+          modelId: 'gemini/live',
+          voice: 'puck',
+          protocol: 'gemini-live',
+        },
+        resolvedDefault: null,
+      },
+    });
+    expect(parsedSettings?.type).toBe('voice_settings');
+    if (parsedSettings?.type === 'voice_settings') {
+      expect(parsedSettings.settings.models.map((model) => model.protocol)).toEqual(['gemini-live']);
+      expect(parsedSettings.settings.selection?.protocol).toBe('gemini-live');
+    }
+
+    const machine = new WatchVoiceSessionMachine({
+      phoneProximity: 'nearby_reachable',
+      phoneAccountReady: true,
+    });
+    machine.dispatch({ type: 'user_start_call', audioMode: 'watch_audio' });
+    machine.dispatch({
+      type: 'phone_event',
+      event: {
+        type: 'call_state',
+        call: {
+          callId: 'call-v2-1',
+          phase: 'listening',
+          audioMode: 'watch_audio',
+          companionId: 'cindy',
+          companionName: 'Cindy',
+          muted: false,
+          level: 0,
+          playbackGeneration: 1,
+          inputGeneration: 0,
+          reconnecting: null,
+          exitCountdownSeconds: null,
+          speakerFiltered: false,
+          error: null,
+        },
+      },
+    });
+
+    // Digital Crown volume clamping.
+    const vol = machine.dispatch({ type: 'user_set_volume', volume: 0.45 });
+    expect(vol.state.outputVolume).toBe(0.45);
+    expect(vol.effects).toContainEqual({ type: 'set_output_volume', volume: 0.45 });
+
+    // Incoming phone call interruption with shouldResume=false transitions to paused with one-tap Resume.
+    machine.dispatch({ type: 'audio_interrupted_began' });
+    const paused = machine.dispatch({ type: 'audio_interrupted_ended', shouldResume: false });
+    expect(paused.state.phase).toBe('paused');
+    expect(paused.state.canResumeAfterInterruption).toBe(true);
+    expect(paused.effects).toContainEqual({
+      type: 'send_command',
+      command: { type: 'end_call', callId: 'call-v2-1', reason: 'audio_interrupted' },
+    });
+
+    const resumed = machine.dispatch({ type: 'user_resume_call' });
+    expect(resumed.state.phase).toBe('connecting');
+    expect(resumed.effects).toContainEqual(
+      expect.objectContaining({
+        type: 'send_command',
+        command: expect.objectContaining({ type: 'resume_call', audioMode: 'watch_audio' }),
+      }),
+    );
+
+    // Approval dedupe and high-risk always_allow downgrade in state machine.
+    if (parsedApproval) {
+      machine.dispatch({ type: 'phone_event', event: parsedApproval });
+    }
+    const firstResolve = machine.dispatch({
+      type: 'user_resolve_approval',
+      deviceId: 'mac-1',
+      sessionId: 'sess-1',
+      requestId: 'req-danger',
+      decision: 'always_allow',
+    });
+    expect(firstResolve.effects).toContainEqual({
+      type: 'send_command',
+      command: {
+        type: 'resolve_approval',
+        deviceId: 'mac-1',
+        sessionId: 'sess-1',
+        requestId: 'req-danger',
+        decision: 'allow_once',
+      },
+    });
+    // Rapid duplicate click is ignored while in flight.
+    const dupResolve = machine.dispatch({
+      type: 'user_resolve_approval',
+      deviceId: 'mac-1',
+      sessionId: 'sess-1',
+      requestId: 'req-danger',
+      decision: 'deny',
+    });
+    expect(dupResolve.effects).toEqual([]);
+  });
+
+  it('connects standalone Watch directly over Device-Link v1 WebSocket for sessions, approvals, and voice settings', async () => {
+    const {
+      WatchStandaloneAuthManager,
+      WatchStandaloneRelayClient,
+    } = await import('@/watch-voice/standaloneRelay');
+
+    const now = 1_700_000_000_000;
+    const auth = new WatchStandaloneAuthManager(undefined, () => now);
+    auth.store({
+      version: 1,
+      accountId: 'user-1',
+      realm: 'global',
+      relayWsUrl: 'wss://relay.example.com/api/device-link/ws',
+      authScheme: 'Bearer',
+      accessToken: 'watch-short-token',
+      issuedAtMs: now,
+      expiresAtMs: now + 30 * 60_000,
+      primaryDeviceId: 'mac-1',
+      knownHosts: [{ deviceId: 'mac-1', name: 'Studio Mac', online: true }],
+      companions: [],
+    });
+
+    const receivedInvokes: Array<{ channel: string; args: unknown[] }> = [];
+    let authHeaderSeen = '';
+    const client = new WatchStandaloneRelayClient(auth, (_url, headers) => {
+      authHeaderSeen = headers.Authorization ?? '';
+      let onOpenCb: (() => void) | null = null;
+      let onMsgCb: ((data: string) => void) | null = null;
+      let onCloseCb: ((code: number, reason: string) => void) | null = null;
+      const emit = (obj: unknown) => {
+        queueMicrotask(() => onMsgCb?.(JSON.stringify(obj)));
+      };
+      return {
+        onOpen(fn) {
+          onOpenCb = fn;
+          queueMicrotask(() => onOpenCb?.());
+        },
+        onMessage(fn) {
+          onMsgCb = fn;
+        },
+        onClose(fn) {
+          onCloseCb = fn;
+        },
+        onError() {},
+        close(code = 1000, reason = '') {
+          onCloseCb?.(code, reason);
+        },
+        send(raw) {
+          const env = JSON.parse(raw) as { kind: string; id?: string; dst?: string; payload?: any };
+          if (env.kind === 'hello') {
+            emit({
+              v: 1,
+              kind: 'hello-ack',
+              payload: { serverProtocolVersion: 1, deviceId: 'watch-1', userId: 'user-1' },
+            });
+          } else if (env.kind === 'link-open') {
+            emit({
+              v: 1,
+              kind: 'link-accept',
+              src: env.dst,
+              payload: { appVersion: '1.0.0', allowlistHash: 'h' },
+            });
+          } else if (env.kind === 'invoke') {
+            receivedInvokes.push({ channel: env.payload.channel, args: env.payload.args });
+            if (env.payload.channel === 'local-db:sessions:list') {
+              emit({
+                v: 1,
+                kind: 'invoke-result',
+                id: env.id,
+                src: env.dst,
+                payload: {
+                  ok: true,
+                  result: [{ id: 'sess-standalone-1', title: 'CI Fix', preview: 'Running tests', status: 'active' }],
+                },
+              });
+            } else if (env.payload.channel === 'maker:get-pending-interactions') {
+              emit({
+                v: 1,
+                kind: 'invoke-result',
+                id: env.id,
+                src: env.dst,
+                payload: {
+                  ok: true,
+                  result: [
+                    {
+                      request: {
+                        kind: 'permission',
+                        requestId: 'req-standalone-1',
+                        suggestions: [{ destination: 'session', rule: 'Bash(pnpm test)' }],
+                      },
+                    },
+                  ],
+                },
+              });
+            } else if (env.payload.channel === 'maker:resolve-interaction') {
+              emit({ v: 1, kind: 'invoke-result', id: env.id, src: env.dst, payload: { ok: true, result: { accepted: true } } });
+            } else if (env.payload.channel === 'device-link:voice:call') {
+              emit({
+                v: 1,
+                kind: 'invoke-result',
+                id: env.id,
+                src: env.dst,
+                payload: {
+                  ok: true,
+                  result: {
+                    models: [
+                      {
+                        id: 'cindy/realtime',
+                        name: 'Cindy Realtime',
+                        providerId: 'xd',
+                        providerName: 'Cindy AI',
+                        protocol: 'openai-realtime',
+                        systemVoices: [{ id: 'marin', name: 'Marin' }],
+                      },
+                    ],
+                    selection: null,
+                    resolvedDefault: {
+                      providerId: 'xd',
+                      modelId: 'cindy/realtime',
+                      voice: 'marin',
+                      protocol: 'openai-realtime',
+                    },
+                  },
+                },
+              });
+            }
+          }
+        },
+      };
+    });
+
+    expect(await client.connect()).toBe(true);
+    expect(authHeaderSeen).toBe('Bearer watch-short-token');
+    const sessions = await client.listSessions('mac-1');
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.id).toBe('sess-standalone-1');
+
+    const outcome = await client.resolveApproval('mac-1', 'sess-standalone-1', 'req-standalone-1', 'always_allow');
+    expect(outcome).toBe('resolved');
+    const resolveCall = receivedInvokes.find((c) => c.channel === 'maker:resolve-interaction');
+    expect(resolveCall?.args[1]).toMatchObject({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [{ destination: 'session', rule: 'Bash(pnpm test)' }],
+    });
+
+    const settings = await client.getVoiceSettings('mac-1', 'cindy', 'cindy-default');
+    expect(settings.models[0]?.id).toBe('cindy/realtime');
+
+    client.disconnect();
+    // Revoked credentials cannot reconnect.
+    auth.revoke('user-1');
+    expect(await client.connect()).toBe(false);
   });
 });
