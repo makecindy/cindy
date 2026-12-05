@@ -216,12 +216,13 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   useEffect(() => {
     setShowSource(csvTargetLine !== null);
   }, [filePath, csvTargetLine]);
+  const showingCsvTable = isCsv && !showSource;
   const csvTable = useMemo(() => {
-    if (!isCsv || loadState.phase !== 'ready') return null;
+    if (!showingCsvTable || loadState.phase !== 'ready') return null;
     return parseDelimitedPreview(loadState.content, {
       delimiter: delimiterForSpreadsheetPath(filePath),
     });
-  }, [filePath, isCsv, loadState]);
+  }, [filePath, loadState, showingCsvTable]);
   const [wordWrap, setWordWrap] = useState(true);
   const [lineNumbers, setLineNumbers] = useState(true);
   const [search, setSearch] = useState(false);
@@ -465,7 +466,6 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, [filePath, remoteOrigin, sessionFileCtx.workingDir, t, retry, refreshToken]);
 
 
-  const showingCsvTable = isCsv && !showSource;
   useEffect(() => {
     if (loadState.phase !== 'ready' || targetLine === null || showingCsvTable) return;
 

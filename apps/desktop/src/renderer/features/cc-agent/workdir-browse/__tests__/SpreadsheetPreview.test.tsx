@@ -40,11 +40,16 @@ vi.mock('react-i18next', async (importOriginal) => {
   };
 });
 
+vi.mock('../lib/csvParser', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/csvParser')>();
+  return { ...actual, parseDelimitedPreview: vi.fn(actual.parseDelimitedPreview) };
+});
+
 vi.mock('@/components/markdown/PlaintextEditor', async () => {
   const React = await import('react');
   return {
     PlaintextEditor: React.forwardRef(function MockPlaintextEditor(
-      props: { initialValue: string; readOnly?: boolean },
+      props: { initialValue: string; readOnly?: boolean; onChange?: (value: string) => void },
       ref: React.ForwardedRef<unknown>,
     ) {
       React.useImperativeHandle(ref, () => ({
@@ -60,7 +65,12 @@ vi.mock('@/components/markdown/PlaintextEditor', async () => {
           indexOfLine: () => 0,
         },
       }));
-      return <pre data-testid="mock-plaintext-editor">{props.initialValue}</pre>;
+      return <textarea
+        data-testid="mock-plaintext-editor"
+        defaultValue={props.initialValue}
+        readOnly={props.readOnly}
+        onChange={(event) => props.onChange?.(event.currentTarget.value)}
+      />;
     }),
   };
 });
@@ -110,6 +120,7 @@ describe('FileBodyView spreadsheet integration', () => {
   const readSpreadsheetPreviewMock = vi.fn();
 
   beforeEach(() => {
+    vi.mocked(parseDelimitedPreview).mockClear();
     writeFileMock.mockReset();
     readSpreadsheetPreviewMock.mockReset();
     (window as unknown as { electronAPI: unknown }).electronAPI = {
@@ -154,11 +165,60 @@ describe('FileBodyView spreadsheet integration', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: '原文' }));
     expect(screen.queryByRole('table')).toBeNull();
-    expect(screen.getByTestId('mock-plaintext-editor').textContent).toContain('"上海,浦东",2');
+    expect((screen.getByTestId('mock-plaintext-editor') as HTMLTextAreaElement).value).toContain('"上海,浦东",2');
 
+    // PR #15715: source input must not run the real parser synchronously;
+    // switching to Table still shows the unsaved value.
+    vi.mocked(parseDelimitedPreview).mockClear();
+    fireEvent.change(screen.getByTestId('mock-plaintext-editor'), { target: { value: '地点,数量\n成都,3' } });
+    expect(parseDelimitedPreview).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('radio', { name: '表格' }));
-    expect(screen.getByRole('table')).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '成都' })).toBeTruthy();
     expect(writeFileMock).not.toHaveBeenCalled();
+  });
+
+  // PR #15715 round 2. The old last-result guard protected rendering, but
+  // every click still sent IPC. A pending tab behind another unfinished tab
+  // must be replaced by the final selection, which is the only result shown.
+  it.each(['succeeds', 'fails'])('loads only the latest pending sheet when a superseded read %s', async (outcome) => {
+    const data = (sheetIndex: number) => ({
+      sheetNames: ['一月', '二月', '三月', '四月'],
+      sheetIndex,
+      sheetName: String(sheetIndex),
+      rows: [[`结果 ${sheetIndex}`]],
+      totalRows: 1,
+      totalColumns: 1,
+      truncatedRows: false,
+      truncatedColumns: false,
+    });
+    let finishSecondSheet!: () => void;
+    readSpreadsheetPreviewMock.mockImplementation(({ sheetIndex = 0 }: { sheetIndex?: number }) =>
+      sheetIndex === 1
+        ? new Promise<ReturnType<typeof data>>((resolve, reject) => {
+            finishSecondSheet = () => {
+              if (outcome === 'succeeds') resolve(data(1));
+              else reject(new Error('superseded read failed'));
+            };
+          })
+        : Promise.resolve(data(sheetIndex)),
+    );
+    render(<FileBodyView
+      workdir="/workspace"
+      relPath="sample.xlsx"
+      content={{
+        kind: 'binary',
+        stat: { relPath: 'sample.xlsx', type: 'file', size: 7200, mtimeMs: 1000 },
+      }}
+    />);
+    await screen.findByRole('cell', { name: '结果 0' });
+
+    for (const name of ['二月', '三月', '四月']) {
+      fireEvent.click(screen.getByRole('tab', { name }));
+    }
+    expect(readSpreadsheetPreviewMock.mock.calls.map(([request]) => request.sheetIndex)).toEqual([0, 1]);
+    await act(async () => finishSecondSheet());
+    expect(await screen.findByRole('cell', { name: '结果 3' })).toBeTruthy();
+    expect(readSpreadsheetPreviewMock.mock.calls.map(([request]) => request.sheetIndex)).toEqual([0, 1, 3]);
   });
 
   it('renders XLSX preview, switches worksheets with cache reuse, and falls back on error', async () => {
@@ -168,7 +228,7 @@ describe('FileBodyView spreadsheet integration', () => {
       if (sheetIndex === 2) return pendingThirdSheet;
       if (sheetIndex === 0) {
         return {
-          sheetNames: ['一月', '二月', '三月'],
+          sheetNames: ['一月', '二月', '三月', '四月'],
           sheetIndex: 0,
           sheetName: '一月',
           rows: [
@@ -182,7 +242,7 @@ describe('FileBodyView spreadsheet integration', () => {
         };
       }
       return {
-        sheetNames: ['一月', '二月', '三月'],
+        sheetNames: ['一月', '二月', '三月', '四月'],
         sheetIndex: 1,
         sheetName: '二月',
         rows: [
@@ -223,6 +283,7 @@ describe('FileBodyView spreadsheet integration', () => {
     // PR #15715: a late third-sheet response must not undo a cached selection.
     // The previous unit case only switched after each request had finished.
     fireEvent.click(screen.getByRole('tab', { name: '三月' }));
+    fireEvent.click(screen.getByRole('tab', { name: '四月' }));
     fireEvent.click(screen.getByRole('tab', { name: '一月' }));
     await waitFor(() => {
       expect(screen.getByRole('cell', { name: '华东' })).toBeTruthy();
@@ -231,7 +292,7 @@ describe('FileBodyView spreadsheet integration', () => {
 
     await act(async () => {
       finishThirdSheet({
-        sheetNames: ['一月', '二月', '三月'],
+        sheetNames: ['一月', '二月', '三月', '四月'],
         sheetIndex: 2,
         sheetName: '三月',
         rows: [['三月数据']],
@@ -242,6 +303,7 @@ describe('FileBodyView spreadsheet integration', () => {
       });
     });
     expect(screen.getByRole('cell', { name: '华东' })).toBeTruthy();
+    expect(readSpreadsheetPreviewMock).toHaveBeenCalledTimes(3);
 
     // Corrupt workbook falls back cleanly to UnrenderablePlaceholder
     readSpreadsheetPreviewMock.mockRejectedValueOnce(new Error('[INVALID_PARAMS] invalid archive'));

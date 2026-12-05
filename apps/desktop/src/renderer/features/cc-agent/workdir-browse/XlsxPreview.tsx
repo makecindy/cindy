@@ -57,6 +57,23 @@ export function XlsxPreview({
     sheets: new Map(),
   });
   const requestIdRef = useRef(0);
+  const readingRef = useRef(false);
+  const pendingReadRef = useRef<(() => Promise<void>) | null>(null);
+
+  // A preview owns at most one in-flight read and one replaceable selection.
+  const drainReads = useCallback(async () => {
+    if (readingRef.current) return;
+    readingRef.current = true;
+    try {
+      while (pendingReadRef.current) {
+        const read = pendingReadRef.current;
+        pendingReadRef.current = null;
+        await read();
+      }
+    } finally {
+      readingRef.current = false;
+    }
+  }, []);
 
   const showInitialSpinner = useDelayedFlag(state.kind === 'loading');
 
@@ -68,6 +85,7 @@ export function XlsxPreview({
 
       // Cached selections also supersede any worksheet request still in flight.
       const reqId = ++requestIdRef.current;
+      pendingReadRef.current = null;
       const cached = sheetCacheRef.current.sheets.get(sheetIndex);
       if (cached) {
         setState({ kind: 'ready', data: cached, switchingSheet: false });
@@ -88,20 +106,18 @@ export function XlsxPreview({
         return;
       }
 
-      void api({ filePath: absPath, sheetIndex })
-        .then((data) => {
+      pendingReadRef.current = async () => {
+        try {
+          const data = await api({ filePath: absPath, sheetIndex });
           if (requestIdRef.current !== reqId) return;
-          if (sheetCacheRef.current.key === fileKey) {
-            const sheets = sheetCacheRef.current.sheets;
-            if (!sheets.has(data.sheetIndex) && sheets.size >= MAX_CACHED_SHEETS) {
-              const oldest = sheets.keys().next();
-              if (!oldest.done) sheets.delete(oldest.value);
-            }
-            sheets.set(data.sheetIndex, data);
+          const sheets = sheetCacheRef.current.sheets;
+          if (!sheets.has(data.sheetIndex) && sheets.size >= MAX_CACHED_SHEETS) {
+            const oldest = sheets.keys().next();
+            if (!oldest.done) sheets.delete(oldest.value);
           }
+          sheets.set(data.sheetIndex, data);
           setState({ kind: 'ready', data, switchingSheet: false });
-        })
-        .catch((err: unknown) => {
+        } catch (err: unknown) {
           if (requestIdRef.current !== reqId) return;
           log.warn('readSpreadsheetPreview failed, falling back to placeholder', {
             relPath,
@@ -109,9 +125,11 @@ export function XlsxPreview({
             error: err instanceof Error ? err.message : String(err),
           });
           setState({ kind: 'error' });
-        });
+        }
+      };
+      void drainReads();
     },
-    [absPath, fileKey, relPath],
+    [absPath, drainReads, fileKey, relPath],
   );
 
   useEffect(() => {
@@ -119,6 +137,7 @@ export function XlsxPreview({
     loadSheet(0, true);
     return () => {
       requestIdRef.current += 1;
+      pendingReadRef.current = null;
     };
   }, [fileKey, loadSheet]);
 

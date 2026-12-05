@@ -374,17 +374,17 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const isCsv = !!relPath && isCsvPath(relPath);
   const showCsvPreview = isCsv && !csvSource;
   const csvSourceText =
-    isCsv && content.kind === 'text'
+    visible && showCsvPreview && content.kind === 'text'
       ? dirty && csvDraft !== null
         ? csvDraft
         : content.content
       : null;
   const csvTable = useMemo(() => {
-    if (!isCsv || !relPath || csvSourceText === null) return null;
+    if (!relPath || csvSourceText === null) return null;
     return parseDelimitedPreview(csvSourceText, {
       delimiter: delimiterForSpreadsheetPath(relPath),
     });
-  }, [csvSourceText, isCsv, relPath]);
+  }, [csvSourceText, relPath]);
   const isText = content.kind === 'text';
   const isTruncated = content.kind === 'text' && content.truncated;
   // 可编辑条件:文本 + 未截断 + 有 relPath。Truncated 文件保存会把后半段截掉,
