@@ -112,8 +112,8 @@ export function WecomBotSectionView({
   canDisconnect?: boolean;
   controller: Omit<
     ReturnType<typeof useWecomBot>,
-    'lifecycleAnnouncement' | 'setLifecycleAnnouncement' | 'isReconnecting' | 'hasSavedCreds'
-  >;
+    'lifecycleAnnouncement' | 'setLifecycleAnnouncement' | 'isReconnecting' | 'savedBotId' | 'hasSavedCreds'
+  > & { hasSavedCreds?: boolean };
   routeSummary: import('./ImDefaultSettingsSection').ImDefaultSettingsSummary | null;
   defaultSettings: React.ReactNode;
   connectionDetails?: React.ReactNode;
@@ -124,6 +124,7 @@ export function WecomBotSectionView({
 }) {
   const {
     botId,
+    hasSavedCreds = Boolean(botId.trim()),
     setBotId,
     secret,
     setSecret,
@@ -280,7 +281,7 @@ export function WecomBotSectionView({
             </p>
           )}
           <div className="flex flex-wrap gap-2">
-            {botId.trim() && !secret.trim() ? (
+            {hasSavedCreds && !secret.trim() ? (
               <ImReconnectButton
                 variant="cta"
                 size="lg"
@@ -306,7 +307,7 @@ export function WecomBotSectionView({
                 {t('settings.wecomBot.connect')}
               </Button>
             )}
-            {botId.trim() ? (
+            {hasSavedCreds ? (
               <Button data-setting-id={imBotSettings.wecom.id}
                 variant="secondary"
                 size="lg"
@@ -586,7 +587,7 @@ export function WecomBotSettings() {
         <SettingsCard data-wecom-connection-card="">
           <SettingsRow
             wrap
-            title={maskTail(bot.botId)}
+            title={maskTail(bot.savedBotId)}
             hint={<ImBotStatusText tone={STATUS_TONE[displayKind]}>
               {[t(STATUS_KEY[displayKind]), ownerUserId
                 ? t('settings.wecomBot.connected.ownerBound', { ownerUserId })
@@ -637,7 +638,7 @@ function WecomSetupForm({
   onDisconnect: () => Promise<void>;
   onSwitchToQr?: () => void;
 }) {
-  const { botId, setBotId, secret, setSecret, status, validationError, isSaving, isReconnecting, isDisconnecting, canConnect, canReconnect, connect, reconnect } = bot;
+  const { botId, hasSavedCreds, setBotId, secret, setSecret, status, validationError, isSaving, isReconnecting, isDisconnecting, canConnect, canReconnect, connect, reconnect } = bot;
   const [showSecret, setShowSecret] = useState(false);
   const { t } = useTranslation();
   return (
@@ -646,6 +647,7 @@ function WecomSetupForm({
         {t('settings.wecomBot.setupHint')}{' '}
         <button
           type="button"
+          data-settings-search-action="Open the WeCom admin console in the browser"
           onClick={() => void window.electronAPI.openExternal?.(WECOM_ADMIN_CONSOLE_URL)}
           className="cursor-pointer bg-transparent p-0 font-medium text-[var(--settings-source-link)] underline decoration-[var(--settings-source-link)] decoration-1 underline-offset-2"
         >
@@ -692,7 +694,7 @@ function WecomSetupForm({
         <p className="text-12 text-[var(--settings-source-meta)]">{t('settings.wecomBot.ownerHint')}</p>
       )}
       <div className="flex flex-wrap gap-2">
-        {botId.trim() && !secret.trim() ? (
+        {hasSavedCreds && !secret.trim() ? (
           <ImReconnectButton variant="cta" size="lg" compact loading={isReconnecting || status.kind === 'connecting'}
             onReconnect={reconnect} disabled={!canReconnect} className="flex-1">
             {t('settings.wecomBot.reconnect')}
@@ -703,7 +705,7 @@ function WecomSetupForm({
             {t('settings.wecomBot.connect')}
           </Button>
         )}
-        {botId.trim() ? (
+        {hasSavedCreds ? (
           <Button data-setting-id={imBotSettings.wecom.id} variant="secondary" size="lg" compact loading={isDisconnecting}
             type="button" onClick={() => void onDisconnect()} disabled={isDisconnecting} className="flex-1">
             <Trash2 size={13} />
@@ -715,6 +717,7 @@ function WecomSetupForm({
         <div className="flex justify-center pt-1">
           <button
             type="button"
+            data-settings-search-action="Return to WeCom QR onboarding"
             onClick={onSwitchToQr}
             className="cursor-pointer bg-transparent p-0 text-12 font-medium text-[var(--settings-source-link)] underline decoration-[var(--settings-source-link)] decoration-1 underline-offset-2"
           >

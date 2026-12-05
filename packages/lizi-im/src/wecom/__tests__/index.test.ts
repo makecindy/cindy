@@ -1560,6 +1560,89 @@ describe("WecomIM routing and ownership", () => {
     expect(client.sendMessage).not.toHaveBeenCalled();
   });
 
+  // Unit regression for PR #15698: a resumed stream used to consume the pending input of the next turn.
+  it("leaves the next input frame for its own turn when a stream resumes", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    await im.init();
+    const receive = async (id: string) => {
+      const received = new Promise<void>((resolve) => {
+        const unsubscribe = im.onMessage(() => {
+          unsubscribe();
+          resolve();
+        });
+      });
+      client.emit("message.text", {
+        headers: { req_id: id },
+        body: {
+          msgid: id,
+          chattype: "single",
+          from: { userid: "owner-1" },
+          msgtype: "text",
+          text: { content: id },
+        },
+      });
+      await received;
+    };
+    await receive("first");
+    const turn = im.beginOutboundTurn("owner-1");
+    const first = await im.startStreamingText("owner-1", undefined, { turn });
+    first.close();
+    await receive("queued");
+    const resumed = await im.startStreamingText("owner-1", undefined, { turn });
+    await resumed.finalize("resumed answer");
+    expect(client.replyStream.mock.calls.map(([frame]) => frame)).toEqual([
+      expect.objectContaining({ headers: { req_id: "first" } }),
+    ]);
+    expect(client.sendMessage).toHaveBeenCalledWith("owner-1", {
+      msgtype: "markdown", markdown: { content: "resumed answer" },
+    });
+    im.endOutboundTurn(turn);
+
+    const next = im.beginOutboundTurn("owner-1");
+    await im.startStreamingText("owner-1", undefined, { turn: next });
+    expect(client.replyStream.mock.calls.map(([frame]) => frame)).toEqual([
+      expect.objectContaining({ headers: { req_id: "first" } }),
+      expect.objectContaining({ headers: { req_id: "queued" } }),
+    ]);
+    im.endOutboundTurn(next);
+    await im.dispose();
+  });
+
+  // Unit regression for PR #15698: text answers can update a question without a button callback.
+  it("sends the updated question as markdown and rejects a retired card action", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    await im.init();
+    const onAction = vi.fn();
+    im.onCardAction(onAction);
+    const { messageId } = await im.sendInteractiveCard("owner-1", {
+      body: "Pick one", buttons: [{ id: "first", label: "First" }],
+    });
+    const body = "Answer recorded. Reply Q12345678 OK to submit.";
+    await im.updateInteractiveCard(messageId, {
+      body, buttons: [{ id: "submit", label: "Submit" }],
+    });
+    expect(client.sendMessage).toHaveBeenLastCalledWith("owner-1", {
+      msgtype: "markdown", markdown: { content: body },
+    });
+
+    client.emit("event.template_card_event", {
+      headers: { req_id: "stale-click" },
+      body: {
+        msgid: "stale-click",
+        from: { userid: "owner-1" },
+        chattype: "single",
+        event: { task_id: messageId, event_key: "btn:0" },
+      },
+    });
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
   it("handles interactive template cards, pagination, actor authorization, and in-place updates", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner-1");

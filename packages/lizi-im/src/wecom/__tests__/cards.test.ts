@@ -97,17 +97,14 @@ describe("buildWecomTemplateCard", () => {
     });
   });
 
-  it("emits longBodyMarkdown companion when body exceeds template card subtitle limit", () => {
-    const longBody = "```json\n" + "x".repeat(450) + "\n```";
-    const built = buildWecomTemplateCard(
-      {
-        title: "📋 Plan",
-        body: longBody,
-        buttons: [{ id: "approve", label: "Approve", type: "primary" }],
-      },
-      "card_4",
-    );
+  // Unit regression for PR #15698: a long question without buttons was truncated on send.
+  it.each([
+    { buttons: [] },
+    { buttons: [{ id: "approve", label: "Approve", type: "primary" as const }] },
+  ])("keeps full markdown alongside a card with buttons $buttons", ({ buttons }) => {
+    const longBody = "x".repeat(500) + "\nReply Q12345678";
+    const built = buildWecomTemplateCard({ title: "Plan", body: longBody, buttons }, "card_4");
     expect(built.longBodyMarkdown).toBe(longBody);
-    expect((built.card.sub_title_text ?? "").length).toBeLessThanOrEqual(280);
+    expect(built.card.quote_area?.quote_text?.length).toBeLessThanOrEqual(480);
   });
 });

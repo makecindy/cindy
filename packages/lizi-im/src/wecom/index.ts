@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
 import {
   WSClient,
@@ -51,7 +52,6 @@ import {
 import {
   buildWecomTemplateCard,
   parseWecomButtonKey,
-  stripMarkdownForWecomCard,
 } from "./cards.js";
 import {
   chunkWecomMarkdown,
@@ -142,7 +142,7 @@ interface CardRecord {
   deliveredToOwnerDm: boolean;
   questionRespondentId?: string;
   spec: InteractiveCardSpec;
-  page: number;
+  displayedSpec: InteractiveCardSpec;
   pendingEventFrame?: {
     frame: WecomCardEventFrame;
     receivedAt: number;
@@ -196,7 +196,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   private readonly pendingFrames = new Map<string, PendingFrame[]>();
   private readonly pendingResponses = new Map<string, PendingResponse[]>();
   private readonly activeStreams = new Map<string, ActiveStreamState>();
-  private readonly outboundTurns = new Map<OutboundTurnToken, string>();
+  private readonly outboundTurns = new Map<OutboundTurnToken, { userId: string; claimed: boolean }>();
   private readonly cardRegistry = new Map<string, CardRecord>();
   private readonly inboundTails = new Map<string, Promise<void>>();
   private readonly seenMessageIds = new Set<string>();
@@ -605,7 +605,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
 
   beginOutboundTurn(userId: string): OutboundTurnToken {
     const token = `turn:${randomUUID()}`;
-    this.outboundTurns.set(token, userId);
+    this.outboundTurns.set(token, { userId, claimed: false });
     return token;
   }
 
@@ -636,6 +636,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     },
   ): Promise<{ messageId: string }> {
     const client = this.requireConnectedClient();
+    const generation = this.generation;
     const lane = decodeWecomLane(userId);
     const deliverToOwnerDm = Boolean(
       opts?.deliverToOwnerDm && lane.kind === "group" && this.ownerUserId,
@@ -646,20 +647,16 @@ export class WecomIM extends BaseIM implements RichChannelIM {
 
     // Full markdown companion when body is longer than template_card's compact quote area.
     if (built.longBodyMarkdown) {
-      const detailChunks = chunkWecomMarkdown(built.longBodyMarkdown);
-      for (const chunk of detailChunks) {
-        await client.sendMessage(targetId, {
-          msgtype: "markdown",
-          markdown: { content: chunk },
-        });
-      }
+      await this.sendCardMarkdown(client, targetId, built.longBodyMarkdown);
     }
 
+    if (!this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
     await client.sendMessage(targetId, {
       msgtype: "template_card",
       template_card: built.card,
     });
 
+    if (!this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
     this.rememberCard({
       taskId,
       lane: userId,
@@ -670,7 +667,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         ? { questionRespondentId: opts.questionRespondentId }
         : {}),
       spec,
-      page: built.page,
+      displayedSpec: spec,
     });
     return { messageId: taskId };
   }
@@ -687,7 +684,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     const record = this.cardRegistry.get(messageId);
     if (!record) return;
     record.spec = spec;
-    record.page = 0;
     if (opts?.questionRespondentId !== undefined) {
       record.questionRespondentId = opts.questionRespondentId;
     }
@@ -695,16 +691,19 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     const client = this.client;
     if (!client || !client.isConnected) return;
 
+    const generation = this.generation;
     const pendingEvent = record.pendingEventFrame;
+    record.pendingEventFrame = undefined;
+    let updated = false;
     if (
       pendingEvent &&
       this.now() - pendingEvent.receivedAt < CARD_UPDATE_WINDOW_MS &&
       typeof client.updateTemplateCard === "function"
     ) {
-      record.pendingEventFrame = undefined;
       try {
         await client.updateTemplateCard(pendingEvent.frame, built.card);
-        return;
+        record.displayedSpec = spec;
+        updated = true;
       } catch (error) {
         this.log.warn(
           "in-place template card update failed; falling back to status notice",
@@ -713,18 +712,21 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       }
     }
 
-    // WeCom only permits in-place `updateTemplateCard` inside a 5s click-callback window.
-    // When resolved remotely (e.g. from Cindy Desktop) or on timeout, send a concise status notice.
-    if (spec.buttons.length === 0) {
-      const summary = stripMarkdownForWecomCard(spec.body || spec.title || "").trim();
-      if (!summary) return;
-      const chunks = chunkWecomMarkdown(summary);
-      for (const chunk of chunks) {
-        await client.sendMessage(record.targetId, {
-          msgtype: "markdown",
-          markdown: { content: chunk },
-        });
-      }
+    if (record.spec !== spec || !this.isCurrent(client, generation)) return;
+    // Without a live click callback, publish the current body (including the text reply code).
+    // A successful in-place update only needs a companion message when the body was truncated.
+    const markdown = updated ? built.longBodyMarkdown : spec.body.trim() || spec.title;
+    if (markdown) await this.sendCardMarkdown(client, record.targetId, markdown);
+  }
+
+  private async sendCardMarkdown(client: WSClient, targetId: string, markdown: string): Promise<void> {
+    const generation = this.generation;
+    for (const chunk of chunkWecomMarkdown(markdown)) {
+      if (!this.isCurrent(client, generation)) return;
+      await client.sendMessage(targetId, {
+        msgtype: "markdown",
+        markdown: { content: chunk },
+      });
     }
   }
 
@@ -735,9 +737,14 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   ): Promise<StreamingTextHandle> {
     const client = this.requireConnectedClient();
     const generation = this.generation;
-    // Only claim an inbound passive frame when belonging to a turn (or when no unrelated turn is active).
-    const claimFrame =
-      opts?.turn === undefined || this.outboundTurns.get(opts.turn) === userId;
+    // A resumed stream belongs to the same logical turn. It must not consume the next queued input.
+    const turn = opts?.turn === undefined ? undefined : this.outboundTurns.get(opts.turn);
+    const claimFrame = turn
+      ? turn.userId === userId && !turn.claimed
+      : opts?.turn === undefined && ![...this.outboundTurns.values()].some(
+          (activeTurn) => activeTurn.userId === userId,
+        );
+    if (turn && claimFrame) turn.claimed = true;
     const frame = claimFrame ? this.claimOldestFrame(userId) : null;
     const streamId = randomUUID();
     const initialText = initial?.trim()
@@ -1366,10 +1373,11 @@ export class WecomIM extends BaseIM implements RichChannelIM {
 
     if (parsedKey.kind === "page") {
       const built = buildWecomTemplateCard(record.spec, taskId, parsedKey.page);
-      record.page = built.page;
       if (typeof client.updateTemplateCard === "function") {
         try {
+          const spec = record.spec;
           await client.updateTemplateCard(frame, built.card);
+          record.displayedSpec = spec;
         } catch (error) {
           this.log.warn("failed to paginate template card", safeError(error));
         }
@@ -1377,8 +1385,12 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       return;
     }
 
-    const button = record.spec.buttons[parsedKey.index];
-    if (!button) return;
+    // A text-only update leaves the old buttons visible. Only dispatch the action that was
+    // actually shown, and only while the current card still offers that action.
+    const button = record.displayedSpec.buttons[parsedKey.index];
+    if (!button || !record.spec.buttons.some(
+      (candidate) => candidate.id === button.id && isDeepStrictEqual(candidate.payload, button.payload),
+    )) return;
 
     record.pendingEventFrame = { frame, receivedAt: this.now() };
     const event: IMCardActionEvent = {

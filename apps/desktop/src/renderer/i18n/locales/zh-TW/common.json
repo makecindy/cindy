@@ -5479,7 +5479,7 @@
       "saved": {
         "errorHeading": "企業微信機器人連線失敗",
         "conflictNote": "已儲存機器人憑證，但此 Bot ID 目前被其他裝置佔用。",
-        "errorNote": "機器人綁定已保留，目前未能連線，可直接重新連線。",
+        "errorNote": "機器人連結已保留，目前未能連線，可直接重新連線。",
         "reconnect": "重新連線"
       },
       "lifecycleAnnouncement": {
@@ -15139,7 +15139,7 @@
           "lifecycleOnline": "🟢 Cindy 企業微信機器人已上線，傳訊息即可開始對話。",
           "lifecycleOffline": "⚪ Cindy 企業微信機器人已離線。",
           "welcomeBound": "你好！Cindy 企業微信機器人已就緒，直接傳訊息就能開始，傳送 /help 查看全部指令。",
-          "welcomeUnbound": "你好！傳一條訊息即可完成這台電腦的主人綁定並開始使用 Cindy，傳送 /help 查看全部指令。"
+          "welcomeUnbound": "你好！傳一則訊息即可設為這台電腦的機器人主人，開始使用 Cindy，傳送 /help 查看全部指令。"
         }
       },
       "telegram": {

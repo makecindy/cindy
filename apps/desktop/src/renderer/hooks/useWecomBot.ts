@@ -17,7 +17,9 @@ let cachedState: CachedState | null = null;
 
 export function useWecomBot() {
   const { t } = useTranslation();
-  const [botId, setBotId] = useState(() => cachedState?.botId ?? '');
+  const [savedBotId, setSavedBotId] = useState(() => cachedState?.botId ?? '');
+  const [draftBotId, setDraftBotId] = useState<string | null>(null);
+  const botId = draftBotId ?? savedBotId;
   const [secret, setSecret] = useState('');
   const [ownerUserId, setOwnerUserId] = useState(() => cachedState?.ownerUserId ?? '');
   const [status, setStatus] = useState<WecomBotTransportStatus>(
@@ -45,7 +47,7 @@ export function useWecomBot() {
         };
         cachedState = next;
         setStatus(next.status);
-        setBotId(next.botId);
+        setSavedBotId(next.botId);
         setOwnerUserId(next.ownerUserId);
         setLifecycleAnnouncementState(next.lifecycleAnnouncement);
       })
@@ -62,13 +64,13 @@ export function useWecomBot() {
       window.electronAPI.wecomBot.onStatusChange((state) => {
         const next: CachedState = {
           status: state.status,
-          botId: state.botId ?? cachedState?.botId ?? '',
+          botId: state.botId ?? '',
           ownerUserId: state.ownerUserId ?? '',
           lifecycleAnnouncement: state.lifecycleAnnouncement ?? cachedState?.lifecycleAnnouncement ?? true,
         };
         cachedState = next;
         setStatus(next.status);
-        setBotId(next.botId);
+        setSavedBotId(next.botId);
         setOwnerUserId(next.ownerUserId);
         setLifecycleAnnouncementState(next.lifecycleAnnouncement);
         if (next.status.kind === 'connected') setSecret('');
@@ -93,15 +95,16 @@ export function useWecomBot() {
       });
       const next: CachedState = {
         status: result.status,
-        botId: result.botId ?? nextBotId,
+        botId: result.botId ?? '',
         ownerUserId: result.ownerUserId ?? '',
         lifecycleAnnouncement: result.lifecycleAnnouncement ?? cachedState?.lifecycleAnnouncement ?? true,
       };
       cachedState = next;
       setStatus(next.status);
-      setBotId(next.botId);
+      setSavedBotId(next.botId);
       setOwnerUserId(next.ownerUserId);
       setLifecycleAnnouncementState(next.lifecycleAnnouncement);
+      if (!result.saveErrorStatus && next.botId) setDraftBotId(null);
       if (next.status.kind === 'connected') setSecret('');
       if (result.saveErrorStatus?.kind === 'error' || result.status.kind === 'error') {
         toast.error(t('settings.wecomBot.connectFailed'));
@@ -120,20 +123,20 @@ export function useWecomBot() {
   }, [botId, isSaving, secret, t]);
 
   const reconnect = useCallback(async () => {
-    if (isSaving || isReconnecting || !botId.trim()) return false;
+    if (isSaving || isReconnecting || !savedBotId) return false;
     setValidationError(null);
     setIsReconnecting(true);
     try {
       const result = await window.electronAPI.wecomBot.reconnect();
       const next: CachedState = {
         status: result.status,
-        botId: result.botId ?? botId.trim(),
+        botId: result.botId ?? '',
         ownerUserId: result.ownerUserId ?? '',
         lifecycleAnnouncement: result.lifecycleAnnouncement ?? cachedState?.lifecycleAnnouncement ?? true,
       };
       cachedState = next;
       setStatus(next.status);
-      setBotId(next.botId);
+      setSavedBotId(next.botId);
       setOwnerUserId(next.ownerUserId);
       setLifecycleAnnouncementState(next.lifecycleAnnouncement);
       if (result.status.kind === 'error') {
@@ -150,7 +153,7 @@ export function useWecomBot() {
     } finally {
       setIsReconnecting(false);
     }
-  }, [botId, isReconnecting, isSaving, t]);
+  }, [savedBotId, isReconnecting, isSaving, t]);
 
   const disconnect = useCallback(async () => {
     if (isDisconnecting) return;
@@ -165,7 +168,8 @@ export function useWecomBot() {
       };
       cachedState = next;
       setStatus(next.status);
-      setBotId('');
+      setSavedBotId('');
+      setDraftBotId(null);
       setSecret('');
       setOwnerUserId('');
       setLifecycleAnnouncementState(next.lifecycleAnnouncement);
@@ -193,12 +197,13 @@ export function useWecomBot() {
     });
   }, [lifecycleAnnouncement]);
 
-  const hasSavedCreds = Boolean(botId.trim());
+  const hasSavedCreds = Boolean(savedBotId);
 
   return {
     botId,
+    savedBotId,
     setBotId: (value: string) => {
-      setBotId(value);
+      setDraftBotId(value);
       setValidationError(null);
     },
     secret,
@@ -224,7 +229,7 @@ export function useWecomBot() {
         !isDisconnecting,
     ),
     canReconnect: Boolean(
-      botId.trim() &&
+      savedBotId &&
         !secret.trim() &&
         status.kind !== 'connecting' &&
         !isSaving &&

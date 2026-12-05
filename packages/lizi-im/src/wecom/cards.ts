@@ -108,14 +108,13 @@ export function buildWecomTemplateCard(
     plainTitle || bodyLines[0] || 'Cindy',
     MAX_TITLE_CHARS,
   );
-  const bodyForCard = plainTitle
+  const bodyForCard = plainTitle || (bodyLines[0]?.length ?? 0) > MAX_TITLE_CHARS
     ? plainBody
     : bodyLines.slice(1).join('\n').trim();
 
+  const markdownBody = spec.body.trim();
   const longBodyMarkdown =
-    spec.body.trim().length > LONG_BODY_COMPANION_THRESHOLD
-      ? spec.body.trim()
-      : undefined;
+    markdownBody.length > LONG_BODY_COMPANION_THRESHOLD ? markdownBody : undefined;
 
   if (spec.buttons.length === 0) {
     const card: TemplateCard = {
@@ -135,7 +134,12 @@ export function buildWecomTemplateCard(
         : {}),
       task_id: taskId,
     };
-    return { card, page: 0, totalPages: 1 };
+    return {
+      card,
+      page: 0,
+      totalPages: 1,
+      ...(longBodyMarkdown ? { longBodyMarkdown } : {}),
+    };
   }
 
   const paginated = spec.buttons.length > WECOM_CARD_MAX_BUTTONS;
@@ -200,8 +204,9 @@ export function buildWecomTemplateCard(
     : undefined;
 
   const quoteSections: string[] = [];
+  const bodyQuoteLimit = legendLines.length > 0 ? 220 : MAX_QUOTE_CHARS;
   if (bodyForCard && (needsFullOptionLegend || bodyForCard.length > MAX_SUBTITLE_CHARS)) {
-    quoteSections.push(truncateBlock(bodyForCard, legendLines.length > 0 ? 220 : MAX_QUOTE_CHARS));
+    quoteSections.push(truncateBlock(bodyForCard, bodyQuoteLimit));
   }
   if (legendLines.length > 0) {
     quoteSections.push(legendLines.join('\n'));
@@ -235,10 +240,13 @@ export function buildWecomTemplateCard(
     task_id: taskId,
   };
 
+  const companionMarkdown = bodyForCard.length > bodyQuoteLimit
+    ? markdownBody
+    : longBodyMarkdown;
   return {
     card,
     page,
     totalPages,
-    ...(longBodyMarkdown ? { longBodyMarkdown } : {}),
+    ...(companionMarkdown ? { longBodyMarkdown: companionMarkdown } : {}),
   };
 }

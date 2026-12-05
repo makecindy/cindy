@@ -15446,8 +15446,8 @@
       "wecom": {
         "slash": {
           "new": "🌱 新差事已啟，前文已清。",
-          "help": "🤖 Available commands:\n\n/new         Start a new task (clears current context)\n/project     Switch working project directory\n/model       Switch model\n/permission  Switch permission mode\n/session     Recent desktop tasks (quick takeover)\n/ctr         Take over a desktop task by project\n/exctr       Exit current takeover\n/settings    View current project, model, and permission settings\n/stop        Stop the running task\n/help        Show this help\n\nSend `!stop` while a task is running to abort it immediately and clear queued messages.",
-          "unknownCommand": "Unknown command `{{cmd}}`. Available: /new, /project, /model, /permission, /session, /ctr, /exctr, /settings, /stop, /help",
+          "help": "🤖 可用之令：\n\n/new         新開差事\n/project     移至某案之目錄行事（於 bot 此端運行，不接掌桌面端）\n/model       換一模型登場\n/permission  調權柄之式（auto / bypass / ask 等）\n/session     列桌面端近日差事，擇其一即接掌續談\n/ctr         遠端接掌桌面端之某案（接掌中再遣，可徑換差事）\n/exctr       罷接管\n/settings    覽今之案、Agent、模型、思之深淺、權柄\n/stop        止今之差事\n/help        覽說明\n\n差事方行時，遣 `!stop` 可止之，並清待發之訊。",
+          "unknownCommand": "未識之令 `{{cmd}}`。可用之令：/new、/project、/model、/permission、/session、/ctr、/exctr、/settings、/stop、/help",
           "detachedBySlash": "🚪 接管已罷，後訊歸企業微信言談。",
           "detachedByRevoke": "⚠️ 桌面端已收回接管，後訊歸企業微信言談。",
           "notAttached": "今無接管之差事。",
