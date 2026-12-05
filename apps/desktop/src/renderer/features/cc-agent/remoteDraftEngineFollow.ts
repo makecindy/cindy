@@ -52,6 +52,8 @@ export function nextRemoteDraftEngine(args: {
   /** 本次请求/推送已确认默认值；旧缓存不算就绪，旧端无字段仍算确认。 */
   defaultsReady: boolean;
   selectedAgentKind: AgentKind | undefined;
+  /** 退出远控的同一次目标切换里已按目标项目历史恢复引擎(#14669):不要再回退到离开前的本机引擎。 */
+  exitFallbackSuppressed?: boolean;
 }): MakerVendor | null {
   const { ownerId, deviceId, currentVendor } = args;
   if (entry && entry.ownerId !== ownerId) entry = null;
@@ -59,6 +61,7 @@ export function nextRemoteDraftEngine(args: {
   if (!deviceId) {
     const leaving = entry;
     entry = null;
+    if (args.exitFallbackSuppressed) return null;
     // 期间的引擎选择属于那台电脑(已写回那台的新建默认值)，本机恢复自己的引擎。
     return leaving && leaving.localVendor !== currentVendor ? leaving.localVendor : null;
   }

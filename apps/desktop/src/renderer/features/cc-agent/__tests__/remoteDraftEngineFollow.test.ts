@@ -54,3 +54,32 @@ describe('remote draft engine follows the target computer', () => {
     expect(nextRemoteDraftEngine({ ...base, deviceId: null, currentVendor: 'pi' })).toBeNull();
   });
 });
+
+describe('#14669 项目恢复与退出远控回退的协调', () => {
+  beforeEach(() => resetRemoteDraftEngineFollow());
+
+  it('退出远控同一次切换已按项目历史恢复引擎时,不回退到离开前的本机引擎', () => {
+    // 进入远控:记下本机引擎 cc
+    nextRemoteDraftEngine({
+      ownerId: 'o', deviceId: 'dev', currentVendor: 'cc',
+      defaultsReady: true, selectedAgentKind: 'codex',
+    });
+    // 退出远控且目标项目历史恢复为 pi:抑制回退
+    expect(nextRemoteDraftEngine({
+      ownerId: 'o', deviceId: null, currentVendor: 'pi',
+      defaultsReady: false, selectedAgentKind: undefined,
+      exitFallbackSuppressed: true,
+    })).toBeNull();
+  });
+
+  it('没有项目恢复时退出远控仍还原本机引擎(原行为不变)', () => {
+    nextRemoteDraftEngine({
+      ownerId: 'o', deviceId: 'dev', currentVendor: 'cc',
+      defaultsReady: true, selectedAgentKind: 'codex',
+    });
+    expect(nextRemoteDraftEngine({
+      ownerId: 'o', deviceId: null, currentVendor: 'pi',
+      defaultsReady: false, selectedAgentKind: undefined,
+    })).toBe('cc');
+  });
+});

@@ -206,6 +206,7 @@ import {
 import {
   getProviderModelEffort,
   getProviderModelFast,
+  setProviderModelEffort,
   hasAnyProviderModelOverride,
   setProviderModelFast,
   useProviderModelMemoryVersion,
@@ -424,6 +425,7 @@ import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelectio
 import { resolveNewMakerDraftRightSidebar } from './newMakerDraftRightSidebar';
 import { resolveNewMakerDraftEffort, savedDraftModelIssue } from './newMakerDraftModelPrefs';
 import { loadSshSessionModelSelection, SshModelSelectionError } from './sshSessionModelSelection';
+import { projectEngineRestorePatch } from './newMakerDraftProjectEngine';
 import { useSshCodexProviders } from '@/hooks/useSshCodexProviders';
 import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
 import { useSshCodexDraftSelection } from './useSshCodexDraftSelection';
@@ -2093,6 +2095,31 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     providerId: 'openai',
     effort: sshDraftSelection?.effort ?? currentPrefs.effort,
   } : currentPrefs;
+  // #14669:切到 SSH Codex 项目时待播种的恢复组合;主机切换传播后由 seeding effect 消费。
+  const pendingSshRestoreRef = useRef<{
+    hostId: string; model: string; effort: Effort; fastMode: boolean | 'ultrafast';
+  } | null>(null);
+  // #14669:本次目标切换已按项目历史恢复引擎时,退出远控的引擎回退不得覆盖它。
+  const suppressRemoteFollowRef = useRef(false);
+  // #14669 SSH-CODEX-RESTORE-SEED: applyDraftTarget 只登记恢复组合;SSH 的显示/提交读
+  // useSshCodexDraftSelection(组件内 state,按主机+owner 键控),必须等主机切换传播且目录
+  // ready 后在这里播种,hook 会按目标主机目录校准该组合。
+  useEffect(() => {
+    // #14669 SSH-CODEX-RESTORE-SEED
+    const pending = pendingSshRestoreRef.current;
+    if (!pending || pending.hostId !== sshCodexDraftHostId) return;
+    if (sshCodexDraft.status !== 'ready') return;
+    pendingSshRestoreRef.current = null;
+    patchSshDraftSelection({ model: pending.model, effort: pending.effort, fastMode: pending.fastMode });
+  }, [sshCodexDraftHostId, sshCodexDraft.status, patchSshDraftSelection]);
+  // #14669:用户手动改选 SSH 组合即取代尚未播种的历史恢复;否则目录就绪后 seeding 会回放旧组合。
+  const selectSshDraftManually = useCallback(
+    (update: Parameters<typeof patchSshDraftSelection>[0]) => {
+      pendingSshRestoreRef.current = null;
+      patchSshDraftSelection(update);
+    },
+    [patchSshDraftSelection],
+  );
   const draftLocalProviders = useMemo(
     () => sshCodexDraftHostId ? mergeSshCodexCatalog(localProviders, sshCodexDraft.providers) : localProviders,
     [sshCodexDraftHostId, localProviders, sshCodexDraft.providers],
@@ -2450,7 +2477,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       currentVendor: draft.vendor,
       defaultsReady: defaults !== undefined,
       selectedAgentKind: defaults?.selectedAgentKind,
+      exitFallbackSuppressed: suppressRemoteFollowRef.current,
     });
+    suppressRemoteFollowRef.current = false;
     if (next) switchVendor(next, { remoteFollow: true });
   }, [
     dataOwnerId,
@@ -3691,6 +3720,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
    */
   const applyDraftTarget = useCallback(
     (req: DraftTargetRequest) => {
+      // 换目标即取代上一次尚未播种的 SSH 恢复,避免目录就绪后跨目标回放旧组合。
+      pendingSshRestoreRef.current = null;
       const deviceChanged = !isSameNewMakerDevice(req.deviceId, {
         deviceLinkDeviceId: effectiveDeviceLinkDeviceId,
         remoteHostId: effectiveRemoteHostId,
@@ -3831,6 +3862,49 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setWtPreferenceSaving(false);
       }
 
+      // #14669:换项目时按目标项目最近会话恢复引擎/模型/档位/速度,避免全局草稿的本地选择
+      // 被带进 SSH 项目(root + 完全访问时首轮即失败)。无历史时保持当前选择。
+      // 草稿**没有**顶层 model/effort/fastMode —— 页面从 lastByVendor 与逐模型偏好取值,
+      // 所以恢复必须走 store 的规范写入,塞进 patchDraft 不会生效。
+      // 恢复只作用于草稿自己拥有选择权的目标(本机 / SSH)。device-link 与「Agent 在另一台
+      // 电脑」的显示/提交读 dlSel / recallAgentDeviceSelection 等远程 holder,本机偏好写入
+      // 既到不了读源又会污染本机默认 —— 那些目标保持当前选择,由各自的跟随/镜像语义负责。
+      // Agent 归属按**切换后**判定:设备变更或落 SSH 时 store 会清 agentDeviceId,
+      // 用渲染中的旧值会把「device-link(Agent 在 B) 回本机」误判成远程目标而跳过恢复。
+      const agentDeviceAfterSwitch = req.remoteHostId != null
+        ? null
+        : (req.deviceId !== (effectiveDeviceLinkDeviceId ?? null) ? null : (effectiveAgentDeviceId ?? null));
+      const remoteOwnedTarget = req.deviceId != null
+        || (req.remoteHostId == null && agentDeviceAfterSwitch != null);
+      const engineRestore = !remoteOwnedTarget && req.workingDir != null
+        ? projectEngineRestorePatch(
+            {
+              vendor: draft.vendor,
+              model: currentPrefs.model,
+              providerId: currentPrefs.providerId ?? null,
+              effort: draft.effortByModel[currentPrefs.model] ?? currentPrefs.effort,
+              fastMode: getFastModeForModel(currentPrefs.model),
+              workingDir: draft.workingDir,
+              remoteHostId: effectiveRemoteHostId,
+              deviceLinkDeviceId: effectiveDeviceLinkDeviceId,
+              agentDeviceId: effectiveAgentDeviceId ?? null,
+            },
+            {
+              workingDir: req.workingDir,
+              remoteHostId: req.remoteHostId ?? null,
+              deviceLinkDeviceId: req.deviceId ?? null,
+              // 与 store 同口径:换设备或落到 SSH 主机时 agentDeviceId 会被清空。
+              agentDeviceId: deviceChanged || (req.remoteHostId ?? null) != null
+                ? null
+                : (effectiveAgentDeviceId ?? null),
+            },
+            [
+              ...(sessionsStore.getByFilter('active') ?? []),
+              ...(sessionsStore.getByFilter('archived') ?? []),
+              ...(sessionsStore.getByFilter('all') ?? []),
+            ],
+          )
+        : null;
       patchDraft({
         // 设备字段**必须显式带上**:store 的不变量是「改 workingDir 又不带设备字段就清设备」
         // (防本地项目被误当远程),不带就会在换项目时把设备悄悄清回本机。
@@ -3844,14 +3918,82 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         // 同机换项目时不传(store 保持原值):那些目录在这台机器上仍然有效。
         ...(deviceChanged || req.workingDir == null ? { extraDirs: [], writableDirs: [] } : {}),
       });
+      if (engineRestore) {
+        suppressRemoteFollowRef.current = true;
+        // 来源与模型成对恢复:目录能证明历史来源不提供该模型时才归 null(跟随默认路由),
+        // 否则保留历史来源 —— 浅合并留下旧来源会造出「显式但不可路由」的组合,发送入口直接拒。
+        // 校验目录必须取**目标侧**:离开 device-link 回本机时 agentCatalogProviders 仍是
+        // 对端目录,用它裁决会把本机有效的历史来源清成 null,进而静默换账号/计费路径。
+        const restoredSource = resolveDraftProviderForModel(
+          engineRestore.providerId,
+          engineRestore.model,
+          req.remoteSnapshot?.providers
+            ?? (req.remoteHostId != null ? sshCodexDraft.providers : localProviders),
+          dbToMakerAgentKind(engineRestore.vendor),
+        );
+        const sshCodexTarget = req.remoteHostId != null && engineRestore.vendor === 'codex';
+        if (localAlternate) {
+          // 临时替代模式:恢复只落本次 overlay,保持「不改保存默认」语义;
+          // 写 savedDraft/预设会让用户看不到的默认被项目历史永久改写,而 pill 仍用替代模型。
+          setAlternateModel({
+            ...localAlternate,
+            vendor: engineRestore.vendor,
+            prefs: { model: engineRestore.model, providerId: restoredSource, effort: engineRestore.effort },
+            fast: engineRestore.fastMode,
+          });
+        } else {
+          // 内置恢复与普通模型选择同口径:清插件模型/模型组/插件引擎的互斥残留,
+          // 否则 activePluginEngine / handleSend 仍走旧项目的插件引擎,遮住这次恢复。
+          if (getDraft().pluginModel || getDraft().modelGroup || getDraft().pluginEngine || !getDraft().sourcePinned) {
+            patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
+          }
+          if (sshCodexTarget) {
+            // SSH Codex 的显示/提交读 useSshCodexDraftSelection;ChatInput 也禁止 SSH Codex
+            // 读写本机预设。这里只切引擎,模型/档位/Fast 留给主机专用 seeding,不污染控制端。
+            patchVendorPrefs(engineRestore.vendor, {}, { selectVendor: true });
+          } else {
+            patchVendorPrefs(
+              engineRestore.vendor,
+              { model: engineRestore.model, effort: engineRestore.effort, providerId: restoredSource },
+              { selectVendor: true },
+            );
+            setEffortForModel(engineRestore.model, engineRestore.effort);
+            setFastModeForModel(engineRestore.model, engineRestore.fastMode);
+            // pill/发送参数的权威读源是 per-(agent,来源,模型) 预设(getProviderModelEffort/Fast
+            // 优先 per-agent 全局槽);只写旧版逐模型 map 不会生效。
+            const presetSource = restoredSource ?? currentPrefs.providerId ?? engineRestore.providerId;
+            if (presetSource) {
+              const presetAgent = dbToMakerAgentKind(engineRestore.vendor);
+              setProviderModelEffort(presetAgent, presetSource, engineRestore.model, engineRestore.effort);
+              setProviderModelFast(presetAgent, presetSource, engineRestore.model, engineRestore.fastMode);
+            }
+          }
+        }
+        // SSH Codex 的选择在组件内 hook,主机切换传播、目录 ready 后由 seeding effect 校准播种。
+        if (sshCodexTarget) {
+          pendingSshRestoreRef.current = {
+            hostId: req.remoteHostId!,
+            model: engineRestore.model,
+            effort: engineRestore.effort,
+            fastMode: engineRestore.fastMode,
+          };
+        }
+      }
     },
     [
       effectiveDeviceLinkDeviceId,
       effectiveRemoteHostId,
       effectiveAgentDeviceId,
       draft.workingDir,
+      draft.vendor,
+      draft.lastByVendor,
+      draft.effortByModel,
+      localProviders,
+      sshCodexDraft.providers,
       capabilityAgentKind,
       stripProjectRelativeMentions,
+      localAlternate,
+      setAlternateModel,
     ],
   );
 
@@ -4208,7 +4350,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     (newModelId: string) => {
       setRemoteDraftPluginEngine(null);
       if (sshCodexDraftHostId) {
-        patchSshDraftSelection({ model: newModelId, effort: undefined, fastMode: false });
+        selectSshDraftManually({ model: newModelId, effort: undefined, fastMode: false });
         return;
       }
       if (usesDeviceCatalog) {
@@ -4257,6 +4399,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [
       sshCodexDraftHostId,
       patchSshDraftSelection,
+      selectSshDraftManually,
       usesDeviceCatalog,
       capabilities,
       deviceDraftDefaults,
@@ -4270,7 +4413,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const handleFastModeChange = useCallback(
     (enabled: boolean | 'ultrafast') => {
       if (sshCodexDraftHostId) {
-        if (supportsFastMode) patchSshDraftSelection({ fastMode: enabled });
+        if (supportsFastMode) selectSshDraftManually({ fastMode: enabled });
         return;
       }
       if (usesDeviceCatalog) {
@@ -4305,6 +4448,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [
       sshCodexDraftHostId,
       patchSshDraftSelection,
+      selectSshDraftManually,
       usesDeviceCatalog,
       draft.vendor,
       calibratedDraftModel,
@@ -4318,7 +4462,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const handleEffortDidChange = useCallback(
     (newEffort: Effort) => {
       if (sshCodexDraftHostId) {
-        patchSshDraftSelection({ effort: newEffort });
+        selectSshDraftManually({ effort: newEffort });
         return;
       }
       if (usesDeviceCatalog) {
@@ -4331,7 +4475,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (!localAlternate) markDefaultTupleCustomized(false);
       patchActiveTuplePrefs({ effort: newEffort });
     },
-    [sshCodexDraftHostId, patchSshDraftSelection, usesDeviceCatalog, localAlternate, patchActiveTuplePrefs, pushActiveDraftPref],
+    [sshCodexDraftHostId, patchSshDraftSelection, selectSshDraftManually, usesDeviceCatalog, localAlternate, patchActiveTuplePrefs, pushActiveDraftPref],
   );
   // ChatInput 内部决策完 newEffort 时回写这里, 让"每个 modelId 上次的 effort"
   // 跨 ChatInput 实例 / 跨重启保留 (修复: New Maker 先选 Haiku 发完, 再 New Maker
@@ -4659,7 +4803,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return;
       }
       if (effectiveRemoteHostId && !catalogDeviceId && selection.vendor === 'codex') {
-        patchSshDraftSelection({
+        selectSshDraftManually({
           model: selection.modelId,
           effort: selection.effort,
           fastMode: selection.fast,
@@ -4704,6 +4848,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       controlledModelRoute.catalogHostDeviceId,
       effectiveRemoteHostId,
       patchSshDraftSelection,
+      selectSshDraftManually,
       isDeviceLinkDraft,
       effectiveDeviceLinkDeviceId,
       effectiveAgentDeviceId,
