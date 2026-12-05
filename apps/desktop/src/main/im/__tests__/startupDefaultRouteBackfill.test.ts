@@ -16,6 +16,16 @@ const h = vi.hoisted(() => ({
   backfill: vi.fn(),
 }));
 
+vi.mock('../feishu/adapter', () => ({}));
+vi.mock('../discord/index.desktop', () => ({}));
+vi.mock('../telegram/index.desktop.js', () => ({}));
+vi.mock('../shared/runtimePorts.desktop.js', () => ({ bindDesktopImRuntime: vi.fn() }));
+vi.mock('../chatSourcesWiring', () => ({}));
+vi.mock('../shared/botImConnectionRuntime', () => ({}));
+vi.mock('../shared/botImPersonalAdoption', () => ({}));
+vi.mock('../shared/personalChannelIpc', () => ({}));
+vi.mock('../shared/botImFeishuRegistrationIpc', () => ({}));
+vi.mock('../shared/botImWecomRegistrationIpc', () => ({}));
 vi.mock('../../localDb/client/current', () => ({ getDbClient: () => h.db }));
 vi.mock('../../maker-ipc/sessionRuntimeControl.js', () => ({}));
 vi.mock('../host', () => ({}));
@@ -52,6 +62,7 @@ vi.mock('../../logger', () => ({
 vi.mock('../../security/trustedAppRenderer', () => ({}));
 vi.mock('../wechat/channelSettings', () => ({}));
 
+import { setHostClientMode } from '../../host-client-mode.js';
 import { startImConnection } from '../index';
 
 beforeEach(() => {
@@ -65,6 +76,19 @@ beforeEach(() => {
 });
 
 describe('IM startup legacy route backfill', () => {
+  // Unit. A late DB-ready or compatibility callback in client mode may not
+  // start the legacy desktop transport even when the DB fixture is ready.
+  it('leaves local IM inactive in client mode', () => {
+    setHostClientMode(true);
+    try {
+      startImConnection();
+      expect(h.events).toEqual([]);
+      expect(h.backfill).not.toHaveBeenCalled();
+    } finally {
+      setHostClientMode(false);
+    }
+  });
+
   it('starts backfill with current channel config and DB before connecting, without waiting for it', async () => {
     startImConnection();
     expect(h.events).toEqual(['backfill', 'connect']);

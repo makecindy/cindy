@@ -361,6 +361,8 @@ import { createHostAutoTitle } from './agent/auto-title.ts';
 import { createHostModelGroups } from './agent/model-groups.ts';
 import { installTaskTitleWriter } from '../../desktop/src/main/maker-ipc/createdTaskTitles.js';
 import { initializeHostTelegramRuntime, type createHostTelegramRuntime } from './telegram-runtime.js';
+import type { ImControlScope } from './im-control.js';
+import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientControl.js';
 import { runTelegramCommand } from './telegram-cli.mjs';
 import { runFeishuCommand } from './feishu-cli.mjs';
 import { runDiscordCommand } from './discord-cli.mjs';
@@ -1977,12 +1979,18 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     let officialEndpoints: ReturnType<typeof readAuthEndpoints> | undefined;
     const readOfficialEndpoints = () => officialEndpoints ??=
       readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global');
+    const imOwnerStamp = getActiveDataOwnerPushStamp();
     telegram = await initializeHostTelegramRuntime({
       profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
       selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
       feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly, id => taskRestore.restoreArchivedSessionForSend(id)),
       isCurrent: telegramCurrent,
+      onStatusInvalidated: provider => {
+        if (telegramCurrent()) eventHub.publish({
+          type: 'plugin_push', channel: HOST_IM_STATUS_INVALIDATED, ownerStamp: imOwnerStamp, payload: { provider },
+        });
+      },
       assertWritable() {
         const held = inputQueue.profileHoldReason();
         if (held) throw holdError(held);
@@ -2965,6 +2973,8 @@ const serverDeps = {
   // Coexistence plan A: while a desktop uses this profile, only reads, stops and answers reach the
   // handlers (service.mjs HOST_PATHS_ALLOWED_WHILE_HELD). A failed release reports its write error.
   profileHold: inputQueue.profileHoldReason,
+  profileHoldGeneration: inputQueue.profileHoldGeneration,
+  readOwnerStamp: getActiveDataOwnerPushStamp,
   browserBackend: (handler: keyof NonNullable<typeof platformTools>['browserSettings'], payload: unknown) => {
     if (!platformTools) throw new Error('HOST_RUNTIME_NOT_READY');
     return platformTools.browserSettings[handler](undefined, payload);
@@ -3931,17 +3941,17 @@ const loginFlow = createHostLoginFlow({
 
 const service = createHostService(serverDeps);
 const server = createHostServer({ ...serverDeps, service, platformClient: () => platformClient,
-  telegramControl: (body: Record<string, unknown>) => {
+  telegramControl: (body: Record<string, unknown>, scope: ImControlScope) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Telegram is unavailable');
-    return telegram.control(body);
+    return telegram.control(body, scope);
   },
-  feishuControl: (body: Record<string, unknown>) => {
+  feishuControl: (body: Record<string, unknown>, scope: ImControlScope) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Feishu is unavailable');
-    return telegram.feishuControl(body);
+    return telegram.feishuControl(body, scope);
   },
-  discordControl: (body: Record<string, unknown>) => {
+  discordControl: (body: Record<string, unknown>, scope: ImControlScope) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Discord is unavailable');
-    return telegram.discordControl(body);
+    return telegram.discordControl(body, scope);
   },
   remoteControl: async (action: string, body: { deviceId?: string; publicKey?: unknown; label?: unknown; fingerprint?: unknown }) => {
     if (!deviceLink) throw new Error('Sign in and start the Host runtime first');

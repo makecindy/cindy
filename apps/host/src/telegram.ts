@@ -1,4 +1,5 @@
 import path from 'node:path';
+import type { ImControlScope } from './im-control.js';
 import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.js';
 import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerScopedSecretStore.js';
@@ -33,6 +34,7 @@ export interface HostTelegramPorts {
   media: ImHost['media'];
   files: ImHost['files'];
   onDisconnect?(): void;
+  onStatusInvalidated?(): void;
   /** Test seam: direct the same Bot API requests to a loopback HTTP fixture. */
   fetch?: typeof fetch;
 }
@@ -43,12 +45,13 @@ const projectStatus = (status: Status) => ({
   code: status.kind === 'error' ? status.code ?? null : null,
 });
 
-function projectConfig(state: Config) {
+function projectConfig(state: Config, nativeClient?: boolean) {
   const username = state.botUsername;
   return {
     status: projectStatus(state.status),
     botUsername: username && /^[A-Za-z0-9_]{1,32}$/.test(username) ? username : null,
     ownerConfigured: Boolean(state.ownerUserId),
+    ...(nativeClient && { ownerUserId: state.ownerUserId && /^\d{1,20}$/.test(state.ownerUserId) ? state.ownerUserId : null }),
     ...(state.saveErrorStatus && { saveErrorStatus: projectStatus(state.saveErrorStatus) }),
     ...(state.saveTimedOut && { saveTimedOut: true }),
   };
@@ -64,6 +67,7 @@ export function createHostTelegram(ports: HostTelegramPorts) {
     userDataDir: () => ports.profileDir,
     ownerStorageKey: () => available() ? dataOwnerStorageKey(ports.ownerId) : null,
     isAvailable: available,
+    readOnlyRecovery: true,
     encrypt: plaintext => ports.credentials.encrypt(plaintext),
     decrypt: ciphertext => ports.credentials.decrypt(ciphertext),
   });
@@ -85,6 +89,7 @@ export function createHostTelegram(ports: HostTelegramPorts) {
     fetch: ports.fetch ?? ((input, init) => telegramOutbound.outboundFetch(String(input), { ...init, redirect: 'error' })),
   });
   const attached = ports.attach(transport);
+  const unsubscribe = ports.onStatusInvalidated && transport.onStatusChange(() => ports.onStatusInvalidated?.());
   const lifecycle = createSerializedConnectionLifecycle({
     startConnection: () => transport.init(),
     beforeStopConnection: () => attached.drain(),
@@ -95,10 +100,10 @@ export function createHostTelegram(ports: HostTelegramPorts) {
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
     ports.assertWritable();
   };
-  const mutate = <T>(operation: () => Promise<T>) => lifecycle.runWhileStarted(async () => {
+  const mutate = <T>(operation: () => Promise<T>, checkAfter = true) => lifecycle.runWhileStarted(async () => {
     assertCurrent();
     const result = await operation();
-    assertCurrent();
+    if (checkAfter) assertCurrent();
     return result;
   });
   const source: TelegramRemoteSource = {
@@ -119,7 +124,7 @@ export function createHostTelegram(ports: HostTelegramPorts) {
     start: () => lifecycle.start(),
     pause: () => lifecycle.stop(),
     async close() {
-      try { await lifecycle.stop(); } finally { attached.unregister(); }
+      try { await lifecycle.stop(); } finally { unsubscribe?.(); attached.unregister(); }
     },
     source: () => ports.isCurrent() ? source : null,
     async listAdoptable() {
@@ -128,17 +133,22 @@ export function createHostTelegram(ports: HostTelegramPorts) {
         ? [{ channel: 'telegram' as const, identity: state.botUsername ? `@${state.botUsername}` : null }]
         : [] };
     },
-    async control(input: Record<string, unknown>) {
+    async control(input: Record<string, unknown>, scope?: ImControlScope) {
       assertCurrent();
-      if (input.action === 'list') return projectConfig(transport.getConfigState());
+      if (input.action === 'list') return projectConfig(transport.getConfigState(), scope?.nativeClient);
       return mutate(async () => {
+        scope?.assertWritable();
         switch (input.action) {
           case 'connect':
             if (typeof input.token !== 'string' || !/^\d{1,20}:[A-Za-z0-9_-]{1,256}$/.test(input.token) ||
               typeof input.ownerUserId !== 'string' || !/^\d{1,20}$/.test(input.ownerUserId)) {
               throwIpcError('INVALID_PARAMS', 'Invalid Telegram credentials');
             }
-            return projectConfig(await transport.setConfig({ token: input.token, ownerUserId: input.ownerUserId }));
+            const config = await transport.setConfig({ token: input.token, ownerUserId: input.ownerUserId }, () => {
+              assertCurrent();
+              scope?.assertWritable();
+            });
+            return projectConfig(config, scope?.nativeClient);
           case 'remove':
             await transport.disconnect();
             assertCurrent();
@@ -153,8 +163,8 @@ export function createHostTelegram(ports: HostTelegramPorts) {
           default:
             throwIpcError('INVALID_PARAMS', 'Unknown Telegram operation');
         }
-        return projectConfig(transport.getConfigState());
-      });
+        return projectConfig(transport.getConfigState(), scope?.nativeClient);
+      }, input.action !== 'connect');
     },
   };
 }

@@ -6,6 +6,7 @@
 
 export {
   registerHookControlIpc,
+  registerClientHookControlIpc,
   startHookControlAccount,
   stopHookControlAccount,
   resetHookControlOwnerBoundary,

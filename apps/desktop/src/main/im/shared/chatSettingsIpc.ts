@@ -3,6 +3,7 @@
  * 不进 device-link 远程白名单（与「新对话配置」一致，手机与远程控制不能改）。
  */
 
+import { assertDesktopImWritable } from '../clientImControl.js';
 import { ipcMain } from 'electron';
 
 import {
@@ -73,6 +74,7 @@ export function registerImChatSettingsIpc(): void {
       // 写入前复核账号没换(同「新对话配置」): 读项目清单跨 await, 期间切号不能写进新账号。
       const ownerScopeKey = activeOwnerScopeKey();
       const channel = parseChannel(rawChannel);
+      assertDesktopImWritable(channel);
       const chatId = parseChatId(channel, rawChatId);
       let patch: ImChatSettingsPatch;
       try {
@@ -94,6 +96,7 @@ export function registerImChatSettingsIpc(): void {
       assertTrustedAppRendererEvent(event);
       const ownerScopeKey = activeOwnerScopeKey();
       const channel = parseChannel(rawChannel);
+      assertDesktopImWritable(channel);
       const chatId = parseChatId(channel, rawChatId);
       const name = parseName(rawName);
       try {

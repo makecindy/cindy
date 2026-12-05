@@ -17,7 +17,7 @@ import path from 'node:path';
 import type { IpcMainInvokeEvent } from 'electron';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
-import { createIpcError } from '../shared/ipc-errors.js';
+import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
 import { startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 
@@ -85,6 +85,18 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       });
       const text = await response.text();
       if (!response.ok) {
+        if (path.startsWith('/control/im-client/')) {
+          let code: unknown;
+          try { code = (JSON.parse(text) as { error?: unknown } | null)?.error; } catch { /* No typed response. */ }
+          if (code === 'owner_scope_changed') throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
+          if (response.status === 404 && !isIpcErrorCode(code))
+            throw createIpcError('UNSUPPORTED_CAPABILITY', 'This Host cannot manage IM transport from the client');
+          if (code === 'owner_runtime_unavailable' || code === 'host_instance_required')
+            throw createIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
+          if (response.status === 401 || response.status === 403)
+            throw createIpcError('PERMISSION_DENIED', 'The Host refused the IM settings request');
+          throw createIpcError(isIpcErrorCode(code) ? code : 'CONNECTION_FAILED', 'The Host rejected the IM settings request');
+        }
         // Account-switch & in-Host login routes return sanitized `{ error: CODE }` (S5).
         // Preserve fixed uppercase error codes in `[CODE]` format so renderer handlers
         // (e.g. RUNNING_TURNS_CONFIRMATION_REQUIRED §8.5) can react deterministically.

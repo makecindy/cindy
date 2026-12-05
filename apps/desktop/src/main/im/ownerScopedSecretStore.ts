@@ -2,9 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IMHost, IMSecretReadResult } from '@cindy/im';
-import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { atomicWriteFileSync, readAtomicFileSync, renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 
 const SAFE_SECRET_NAME = /^[A-Za-z0-9_-]+$/;
+const TELEGRAM_KEYS = ['telegram-bot-token', 'telegram-owner-user-id', 'telegram-bot-offline'] as const;
+type TelegramKey = typeof TELEGRAM_KEYS[number];
+type TelegramBinding = Record<TelegramKey, string | null>;
+const isTelegramKey = (name: string): name is TelegramKey => TELEGRAM_KEYS.some(key => key === name);
 const SECRET_REVISION = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 interface ImSecretStorePorts {
@@ -15,6 +19,7 @@ interface ImSecretStorePorts {
   decrypt(encoded: string): string;
   claimLegacy?(name: string, target: string): void;
   legacyAbsent?(name: string): boolean;
+  readOnlyRecovery?: boolean;
 }
 
 interface SecretFile {
@@ -59,12 +64,70 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
     return target;
   }
 
+  // This record commits the token, recipient and offline flag together. The
+  // per-key format is still readable for profiles without a committed record.
+  function readTelegramBinding(file: string): { raw: string; values: TelegramBinding } | null {
+    const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!stat) return null;
+    if (!stat.isFile()) throw new Error('IM_BINDING_FILE_INVALID');
+    const raw = fs.readFileSync(file, 'utf8');
+    const scope: unknown = JSON.parse(raw);
+    if (!scope || typeof scope !== 'object' || !('version' in scope) || scope.version !== 1
+      || !('values' in scope) || !scope.values || typeof scope.values !== 'object'
+      || !TELEGRAM_KEYS.every(key => {
+        const value = (scope.values as Partial<TelegramBinding>)[key];
+        return value === null || (typeof value === 'string' && value.length > 0);
+      })) throw new Error('IM_BINDING_FILE_INVALID');
+    return { raw, values: scope.values as TelegramBinding };
+  }
+
+  function bindingPath() {
+    return scopedSecretPath('telegram-bot-binding');
+  }
+
+  function commitTelegramBinding(file: string, previous: string | null, data: string): void {
+    const check = () => {
+      if (bindingPath() !== file || (readTelegramBinding(file)?.raw ?? null) !== previous)
+        throw new Error('IM_BINDING_CHANGED');
+    };
+    check();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const temp = stageExclusiveFileSync(file, data, 0o600);
+    try {
+      check();
+      renameSyncWithRetry(temp, file, true);
+    } finally {
+      try { unlinkIfPresent(temp); } catch { /* Cleanup cannot change the commit result. */ }
+    }
+  }
+
+  function replaceTelegramKey(name: string, ciphertext: string | null): boolean {
+    const file = isTelegramKey(name) ? bindingPath() : null;
+    if (!file || !isTelegramKey(name)) return false;
+    const prior = readTelegramBinding(file);
+    if (!prior) return false;
+    if (prior.values[name] !== ciphertext) {
+      const values = { ...prior.values, [name]: ciphertext };
+      commitTelegramBinding(file, prior.raw, JSON.stringify({ version: 1, values }));
+    }
+    return true;
+  }
+
   function readResult(name: string): IMSecretReadResult {
     try {
       if (!ports.isAvailable()) return { kind: 'error' };
+      const physical = isTelegramKey(name) ? bindingPath() : null;
+      if (physical && isTelegramKey(name)) {
+        const stored = readTelegramBinding(physical);
+        if (stored) {
+          const ciphertext = stored.values[name];
+          return ciphertext === null ? { kind: 'missing' }
+            : { kind: 'value', value: ports.decrypt(ciphertext) };
+        }
+      }
       const target = prepareSecretPath(name);
       if (!target) return { kind: 'error' };
-      const contents = readAtomicFileSync(target);
+      const contents = readAtomicFileSync(target, { repair: !ports.readOnlyRecovery });
       return contents === null ? { kind: 'missing' }
         : { kind: 'value', value: ports.decrypt(readSecretFile(contents).encrypted) };
     } catch (error) {
@@ -79,13 +142,35 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
         if (!ports.isAvailable()) return false;
         const target = prepareSecretPath(name);
         if (!target) return false;
+        const encrypted = ports.encrypt(plaintext);
+        if (replaceTelegramKey(name, encrypted)) return true;
         fs.mkdirSync(path.dirname(target), { recursive: true });
-        const contents: SecretFile = { version: 2, revision: randomUUID(), encrypted: ports.encrypt(plaintext) };
+        const contents: SecretFile = { version: 2, revision: randomUUID(), encrypted };
         atomicWriteFileSync(target, JSON.stringify(contents));
         return true;
       } catch {
         return false;
       }
+    },
+    prepareTelegramBinding(token, ownerUserId) {
+      try {
+        const target = bindingPath();
+        if (!target || !ports.isAvailable()) return null;
+        const previous = readTelegramBinding(target)?.raw ?? null;
+        const values: TelegramBinding = {
+          'telegram-bot-token': ports.encrypt(token),
+          'telegram-owner-user-id': ports.encrypt(ownerUserId),
+          'telegram-bot-offline': null,
+        };
+        const data = JSON.stringify({ version: 1, values });
+        return () => {
+          try {
+            if (!ports.isAvailable()) return false;
+            commitTelegramBinding(target, previous, data);
+            return true;
+          } catch { return false; }
+        };
+      } catch { return null; }
     },
     read(name) {
       const result = readResult(name);
@@ -95,7 +180,10 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
     remove(name) {
       try {
         const target = prepareSecretPath(name);
-        if (target) removeSecretFiles(target);
+        if (target) {
+          removeSecretFiles(target);
+          replaceTelegramKey(name, null);
+        }
       } catch {
         // Legacy callers request best-effort removal.
       }
@@ -105,6 +193,7 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
         const target = prepareSecretPath(name);
         if (!target || ports.legacyAbsent?.(name) === false) return false;
         removeSecretFiles(target);
+        replaceTelegramKey(name, null);
         return true;
       } catch {
         return false;
@@ -119,10 +208,21 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
     revision(name: string): string {
       const target = scopedSecretPath(name);
       if (!target) throw new Error('IM_ACCOUNT_SCOPE_UNAVAILABLE');
-      const contents = readAtomicFileSync(target);
+      const physical = isTelegramKey(name) ? bindingPath() : null;
+      if (physical && isTelegramKey(name)) {
+        const stored = readTelegramBinding(physical);
+        if (stored) {
+          const ciphertext = stored.values[name];
+          return ciphertext === null ? 'missing' : `sha256:${createHash('sha256').update(ciphertext).digest('hex')}`;
+        }
+      }
+      const contents = readAtomicFileSync(target, { repair: !ports.readOnlyRecovery });
       if (contents === null) return 'missing';
       if (!readSecretFile(contents).versioned) {
-        const stat = fs.statSync(target, { bigint: true });
+        const stat = ports.readOnlyRecovery
+          ? fs.statSync(target, { bigint: true, throwIfNoEntry: false })
+            ?? fs.statSync(`${target}.bak`, { bigint: true })
+          : fs.statSync(target, { bigint: true });
         return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
       }
       return `sha256:${createHash('sha256').update(contents).digest('hex')}`;
@@ -131,6 +231,7 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
       const target = prepareSecretPath(name);
       if (!target) throw new Error('IM owner is unavailable');
       unlinkIfPresent(target);
+      replaceTelegramKey(name, null);
     },
   };
 }

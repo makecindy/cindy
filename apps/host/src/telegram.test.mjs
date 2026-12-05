@@ -679,7 +679,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
   assert.deepEqual(await telegram.listAdoptable(), { bots: [{ channel: 'telegram', identity: '@fixture_bot' }] });
   const secretDir = path.join(profile, 'safe-storage');
   const names = await fs.readdir(secretDir);
-  assert.ok(names.some(name => name.endsWith('telegram-bot-token.enc')));
+  assert.equal(names.filter(name => name.endsWith('telegram-bot-binding.enc')).length, 1);
+  assert.equal(names.some(name => /telegram-(bot-token|owner-user-id)\.enc$/.test(name)), false);
   for (const name of names) {
     assert.ok(hasNoCanary(await fs.readFile(path.join(secretDir, name), 'utf8')), 'Persisted IM data includes a clear credential');
   }

@@ -107,9 +107,11 @@ async function startGatewayProxy(t, acceptUpgrade) {
   };
 }
 
-export async function createDiscordPlatformFixture() {
+export async function createDiscordPlatformFixture({ additionalToken, beforeReady } = {}) {
   const token = 'synthetic-discord-bot-canary.0000.connection';
   const rejectedToken = 'synthetic-discord-rejected-canary.0000.connection';
+  const accepts = value => value === token || value === additionalToken && Boolean(additionalToken);
+  const identifiedTokens = [];
   const bot = { id: '222222222222222222', username: 'Fixture Bot', discriminator: '0000', bot: true, avatar: null };
   const owner = { id: '111111111111111111', username: 'Fixture Owner', discriminator: '0000', avatar: null };
   const dm = { id: '333333333333333333', type: 1, recipients: [owner] };
@@ -147,7 +149,7 @@ export async function createDiscordPlatformFixture() {
     restRequests.push({ method: req.method, endpoint });
     const channel = channels.get(endpoint.split('/')[2]);
     let body;
-    if (req.headers.authorization !== 'Bot ' + token) {
+    if (!accepts(req.headers.authorization?.slice(4))) {
       res.statusCode = 401;
       body = { message: `Unauthorized ${rejectedToken}`, code: 0 };
     } else if (endpoint === '/gateway/bot') {
@@ -211,7 +213,7 @@ export async function createDiscordPlatformFixture() {
       const frame = JSON.parse(raw);
       if (frame.op === 1) socket.send(JSON.stringify({ op: 11, d: null }));
       if (frame.op !== 2 && frame.op !== 6) return;
-      assert.equal(frame.d.token === token, true, 'fixture accepts only its synthetic credential');
+      assert.ok(accepts(frame.d.token), 'fixture accepts only its synthetic credentials');
       sockets.set(socket, dispatch);
       if (frame.op === 6) {
         assert.equal(frame.d.session_id, 'fixture-' + opens);
@@ -219,6 +221,12 @@ export async function createDiscordPlatformFixture() {
         dispatch('RESUMED', {});
         return;
       }
+      if (beforeReady) {
+        const closeCode = await beforeReady(frame.d.token);
+        if (socket.readyState !== socket.OPEN) return;
+        if (closeCode) { socket.close(closeCode); return; }
+      }
+      identifiedTokens.push(frame.d.token);
       opens++;
       dispatch('READY', { v: 10, session_id: 'fixture-' + opens, resume_gateway_url: resumeUrl,
         application: { id: bot.id, flags: 0 }, user: bot, guilds: [{ id: guildId, unavailable: true }] });
@@ -235,7 +243,7 @@ export async function createDiscordPlatformFixture() {
   return {
     token, rejectedToken, ownerUserId: owner.id, appId: bot.id,
     guildId, allowedChannelId: allowed.id, blockedChannelId: blocked.id,
-    terminal, unexpected, restRequests,
+    terminal, unexpected, restRequests, identifiedTokens,
     get opens() { return opens; },
     get resumes() { return resumes; },
     get connected() { return sockets.size; },

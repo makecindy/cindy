@@ -61,6 +61,8 @@ import path from 'node:path';
 import { ipcMain, BrowserWindow, dialog, type IpcMainEvent } from 'electron';
 import { and, eq, ne } from 'drizzle-orm';
 
+import { isHostClientMode } from '../host-client-mode.js';
+import { routePersonalImCall } from './clientImControl.js';
 import { getDbClient } from '../localDb/client/current';
 import {
   captureSessionRuntimeControlOwnerEpoch,
@@ -622,8 +624,11 @@ export function startImOrchestrators(): void {
   // Reconnect is account-scoped: serialize it with login/logout so a click
   // racing logout cannot bring the Feishu transport back after the account
   // boundary has closed. Credentials and TOFU owner binding stay untouched.
-  ipcMain.handle('feishuBot:reconnect', async () => {
-    return connectionLifecycle.runWhileStarted(() => feishuIm.reconnect());
+  const reconnectFeishu = routePersonalImCall('feishuBot:reconnect', () =>
+    connectionLifecycle.runWhileStarted(() => feishuIm.reconnect()));
+  ipcMain.handle('feishuBot:reconnect', (event) => {
+    assertTrustedAppRendererEvent(event);
+    return reconnectFeishu(undefined);
   });
 
   // 注册 binding:revoke IPC — desktop UI 上"收回"按钮调它结束接管。
@@ -920,6 +925,7 @@ export async function backfillImDefaultRoutesAtStartup(): Promise<void> {
 }
 
 export function startImConnection(): void {
+  if (isHostClientMode()) return;
   if (connectionLifecycle.isStarted()) {
     log.info('startImConnection: already started, skip');
     return;

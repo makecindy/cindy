@@ -87,6 +87,17 @@ it('reports a refused Telegram persona autosave when settings close', async () =
   expect(errorToast).toHaveBeenCalledExactlyOnceWith('ipcError.PRECONDITION_FAILED');
 });
 
+// Unit. A typed Host refusal on the production persona entry must leave a
+// visible explanation where the editor would otherwise render blank.
+it('explains that the Telegram persona editor is unavailable', async () => {
+  vi.stubGlobal('electronAPI', {
+    telegramBot: { getPersona: vi.fn().mockRejectedValue(new Error('[UNSUPPORTED_CAPABILITY] fixture refusal')) },
+  });
+  render(<TelegramPersonaSettings />);
+  expect((await screen.findByRole('status')).textContent).toBe('logic.errors.remoteCapabilityUnavailable');
+  expect(screen.queryByRole('textbox')).toBeNull();
+});
+
 describe('official Telegram behavior settings', () => {
   it('从 hook-control 读取并写入 emoji / 引用设置', async () => {
     render(<TelegramBehaviorSettings source="official" bindingId="binding-1" />);
