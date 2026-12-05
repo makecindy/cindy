@@ -59,7 +59,7 @@ vi.mock('@/hooks/useClaudeSubscriptionUsage', () => ({ useClaudeSubscriptionUsag
 vi.mock('@/hooks/useXaiSubscriptionUsage', () => ({ useXaiSubscriptionUsage: reads.xai }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, args?: { percent?: number }) =>
+    t: (key: string, args?: { percent?: number; time?: string }) =>
       ({
         'todaySpend.unit.day': '天',
         'todaySpend.unit.hour': '小时',
@@ -67,6 +67,7 @@ vi.mock('react-i18next', () => ({
         'todaySpend.unit.second': '秒',
         'quotaCard.resetPending': reads.pendingLabel,
         'quotaCard.remainingPercent': `剩余 ${args?.percent}%`,
+        'providerAccountUsage.stepFunPlan.expiresIn': `${args?.time}后到期`,
       })[key] ?? key,
   }),
 }));
@@ -139,7 +140,7 @@ afterEach(() => {
 });
 
 describe('model source second line', () => {
-  it('renders Step Plan remaining quota when the local account snapshot arrives', async () => {
+  it('labels Step Plan allowance expiry without a reset and hides the expired quota', async () => {
     const stepPlan: ProviderView = {
       ...provider('stepfun-plan'), auth: { method: 'apiKey' }, agents: ['pi'],
       routing: { pi: { upstream: 'https://api.stepfun.com/step_plan', authStrategy: 'api-key-header' } },
@@ -164,8 +165,10 @@ describe('model source second line', () => {
       await act(async () => {});
       expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
       expect(view.container.textContent).toContain('61%');
+      expect(view.container.textContent).toContain('2秒后到期');
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(view.container.textContent).not.toContain('61%');
+      expect(view.container.textContent).not.toContain('后到期');
     } finally {
       cleanup();
       vi.unstubAllGlobals();
