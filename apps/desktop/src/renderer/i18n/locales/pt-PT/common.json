@@ -26174,6 +26174,7 @@
     "refresh": "Atualizar quota"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "Não é possível gerir contas de subscrição nesta janela.",
     "pluginLoginTimeout": "O tempo para iniciar sessão expirou. Tente novamente.",
     "pluginLoginBusy": "Já está a iniciar sessão. Aguarde a conclusão.",
     "pluginLoginUnsupported": "O plugin não suporta este método de início de sessão.",

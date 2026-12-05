@@ -1,0 +1,470 @@
+/*
+ * 测试价值
+ * - 生产入口与可观察结果：真实 loopback HTTP + createHostIpcProxy + createHostIpcRoute +
+ *   生产 binding（makerSubscriptionAccountsIpcBindings / makerMemoryIpcBindings）+
+ *   真实临时 owner profile 与生产订阅 store 读取。
+ * - Bug／规则依据：Batch 5D 只接 Host 已支持的订阅账号读子集与 Host Maker 记忆运行态；
+ *   客户端模式不得回落到桌面 store，discover/pick/attach 与所有写动作必须类型化拒绝；
+ *   hold 下只读路径零写；读到一半切号返回 409 owner_scope_changed。
+ * - 现有覆盖缺口：ipc-route.test.mjs 只测通用准入；Device Link 测试不覆盖本机 IPC 合同；
+ *   订阅 store 与记忆状态此前没有本机通道。
+ * - 最小失败输入：discover-logins、configure、hold 期间读取、读取中途切号、未知 owner/agent。
+ * - tier：integration（真实 loopback HTTP + 真实临时 profile；Host agent runtime 不在单测里启动，
+ *   memory 用记录型 maker 端口，披露在测试夹具中）。
+ */
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_INSTANCE_HEADER,
+  HOST_IPC_FAMILIES, checkHostIpcValue, hostIpcFingerprint, hostIpcPath,
+} from '@cindy/maker-shared/host-ipc-registry';
+
+import { createHostServer } from '../server.mjs';
+import { createInputQueue } from '../agent/input-queue.mjs';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { mergeHostIpcBindings } from './index.ts';
+import { createHostMemoryStatusReader, makerMemoryIpcBindings } from './maker-memory.ts';
+import { makerSubscriptionAccountsIpcBindings } from './maker-subscription-accounts.ts';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import {
+  accountDirectory,
+  readPool,
+  updatePool,
+  writeAccountBindings,
+} from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { writeSubscriptionAccountName } from '../../../desktop/src/main/subscription-accounts/placement.ts';
+import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
+import { readPluginEnginePoolSnapshot, readPluginEnginePoolView, readPluginEngineSessionAccountSnapshot } from '../../../desktop/src/main/plugin-engine-accounts/runtime.ts';
+import { configurePluginHarnessRegistry, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.ts';
+import { newPluginEngineAccountId } from '../../../desktop/src/main/plugin-engine-accounts/paths.ts';
+import { updatePluginEnginePool, writePluginEngineBindings } from '../../../desktop/src/main/plugin-engine-accounts/store.ts';
+import { validateGhostManifest } from '../../../desktop/src/shared/ghost.ts';
+import {
+  readDefaultSubscriptionPoolView,
+  readDefaultSubscriptionSessionAccount,
+  readDefaultSubscriptionUsage,
+} from '../device-link-usage-plugins.ts';
+
+const TEST_TIMEOUT_MS = 120_000;
+const TOKEN = 'batch5d-test-token';
+const OWNER = 'owner-batch5d';
+const OWNER_B = 'owner-batch5d-b';
+
+const SUBSCRIPTION_ENTRY = HOST_IPC_FAMILIES['maker-subscription-accounts'].find(
+  entry => entry.channel === 'maker:subscription-accounts',
+);
+const MEMORY_ENTRY = HOST_IPC_FAMILIES['maker-memory'].find(
+  entry => entry.channel === 'maker:memory:get',
+);
+assert.ok(SUBSCRIPTION_ENTRY, 'maker:subscription-accounts must be registered');
+assert.ok(MEMORY_ENTRY, 'maker:memory:get must be registered');
+
+/** Every file under the profile with size/mtime/hash, to prove reads wrote nothing. */
+function treeFingerprint(root) {
+  const out = [];
+  const walk = (dir) => {
+    for (const name of fs.readdirSync(dir).sort()) {
+      const file = path.join(dir, name);
+      const stat = fs.statSync(file);
+      if (stat.isDirectory()) walk(file);
+      else out.push(`${path.relative(root, file)}:${stat.size}:${stat.mtimeMs}:${
+        crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')}`);
+    }
+  };
+  if (fs.existsSync(root)) walk(root);
+  return out;
+}
+
+async function createHarness(t) {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch5d-'));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  configureUserDataDir(profileDir);
+  configureHostOwner({ userDataDir: profileDir, ownerId: OWNER });
+  t.after(() => configureHostOwner({ userDataDir: profileDir, ownerId: null }));
+
+  const queue = createInputQueue({
+    getMaker: () => null, hub: { publish() {} }, sent() {}, readSession: async () => null,
+  });
+  let boundaryPending = false;
+  let memoryReady = true;
+  let hasMemoryManager = true;
+  let hasCodexAgent = true;
+  let codexStatus = null;
+  let beforeSubscriptionRead = async () => {};
+  const events = [];
+
+  const claudeStatus = {
+    enabled: true,
+    source: 'agent-default',
+    stats: { entryCount: 3, sizeBytes: 128, storagePath: path.join(profileDir, 'owners', 'memory') },
+  };
+
+
+  const bindings = mergeHostIpcBindings({
+    'maker-memory': makerMemoryIpcBindings({
+      readAgentMemoryStatus: createHostMemoryStatusReader({
+        getRuntime: () => memoryReady ? ({
+          instances: { 'claude-code': {}, codex: hasCodexAgent ? {} : null, pi: {} },
+          codex: { readAppliedMemoryStatus: () => codexStatus },
+          maker: { getAgentMemoryStatus: async kind => {
+            assert.notEqual(kind, 'codex', 'Codex settings read must not start its app-server');
+            return kind === 'pi' ? { enabled: true, source: 'host-runtime', stats: { entryCount: 2 } } : claudeStatus;
+          } },
+        }) : null,
+        hasMemoryManager: () => hasMemoryManager,
+      }),
+    }),
+    'maker-subscription-accounts': makerSubscriptionAccountsIpcBindings({
+      readSession: (provider, query) => readDefaultSubscriptionSessionAccount(provider, query),
+      readPluginEngineSession: readPluginEngineSessionAccountSnapshot,
+      readUsage: readDefaultSubscriptionUsage,
+      readPool: async (providerId, options) => {
+        await beforeSubscriptionRead();
+        return readDefaultSubscriptionPoolView(providerId, options);
+      },
+      readPluginEnginePool: readPluginEnginePoolSnapshot,
+    }),
+  });
+
+  const route = createHostIpcRoute({
+    instanceId: 'host-batch5d',
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: () => boundaryPending,
+    log: event => events.push(event),
+    bindings,
+    entries: [MEMORY_ENTRY, SUBSCRIPTION_ENTRY],
+  });
+  const server = createHostServer({
+    token: TOKEN,
+    instanceId: 'host-batch5d',
+    probe: () => ({ runtime: { state: 'ready' } }),
+    isOwnerReady: () => true,
+    ipcRoute: route,
+    profileHold: queue.profileHoldReason,
+    getAuthState: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections?.();
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  const proxy = createHostIpcProxy({
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
+    token: TOKEN,
+    instanceId: 'host-batch5d',
+    readOwner: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
+    applyAuthState: () => undefined,
+  });
+
+  return {
+    profileDir,
+    events,
+    invokeSubscription: (...args) => proxy.invoke(SUBSCRIPTION_ENTRY, args),
+    invokeMemory: (...args) => proxy.invoke(MEMORY_ENTRY, args),
+    holdForDesktop: () => queue.holdForDesktop('Fixture Desktop owns the profile'),
+    held: queue.isHeldForDesktop,
+    setBoundary: value => { boundaryPending = value; },
+    setMemoryReady: value => { memoryReady = value; },
+    setMemoryManager: value => { hasMemoryManager = value; },
+    setCodexAgent: value => { hasCodexAgent = value; },
+    setCodexStatus: next => { codexStatus = next; },
+    setBeforeSubscriptionRead: hook => { beforeSubscriptionRead = hook; },
+    fingerprint: () => treeFingerprint(profileDir),
+    rawPost: (entry, args, owner) => fetch(`http://127.0.0.1:${server.address().port}${hostIpcPath(entry.channel)}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${TOKEN}`,
+        [HOST_INSTANCE_HEADER]: 'host-batch5d',
+        [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
+        [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'batch5d-document',
+      },
+      body: JSON.stringify({ args, owner }),
+    }),
+  };
+}
+
+async function seedSubscriptionStore(profileDir) {
+  await updatePool('anthropic', pool => ({
+    ...pool,
+    strategy: 'order',
+    accounts: pool.accounts,
+  }));
+  await writeAccountBindings(['task:sess-5d'], 'anthropic', 'default');
+  await writeSubscriptionAccountName('anthropic', ['default'], 'Fixture account');
+  bindNativeProviderAuth('anthropic', {
+    identity: 'fixture@example.test',
+    accountKey: 'fixture-account-key',
+  });
+  return {
+    accountDirectory: accountDirectory('anthropic', 'default'),
+    pool: await readPool('anthropic'),
+  };
+}
+
+test('subscription reads use the Host owner store and write nothing', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  await seedSubscriptionStore(h.profileDir);
+  const before = h.fingerprint();
+
+  const pool = await h.invokeSubscription({ action: 'read', providerId: 'anthropic' });
+  assert.equal(pool.providerId, 'anthropic');
+  assert.equal(pool.kind, 'anthropic');
+  assert.equal(pool.strategy, 'order');
+  assert.equal(pool.accounts.length, 1);
+  assert.equal(pool.accounts[0].status, 'ready');
+  assert.equal(pool.accounts[0].label, 'Fixture account');
+
+  const preview = await h.invokeSubscription({ action: 'preview', providerId: 'openai' });
+  assert.equal(preview.providerId, 'openai');
+  assert.equal(preview.accounts.length, 1);
+
+  const session = await h.invokeSubscription({ action: 'session', providerId: 'anthropic', sessionId: 'sess-5d' });
+  assert.equal(session.state, 'bound');
+  assert.equal(session.account.isDefault, true);
+  assert.equal(session.account.status, 'ready');
+
+  const usage = await h.invokeSubscription({ action: 'usage' });
+  assert.equal(usage.scope, 'local');
+  assert.ok(Array.isArray(usage.accounts));
+
+  const pluginSession = await h.invokeSubscription({
+    action: 'session', providerId: 'acp-plugin:fixture:engine', sessionId: 'sess-5d',
+  });
+  assert.deepEqual(pluginSession, { providerId: 'acp-plugin:fixture:engine', state: 'unavailable' });
+  // A plugin engine's unavailable view carries top-level replacement admission.
+  assert.equal(checkHostIpcValue(SUBSCRIPTION_ENTRY.result, {
+    providerId: 'acp-plugin:fixture:engine', state: 'unavailable', switchAvailable: true,
+  }), null);
+
+  assert.deepEqual(h.fingerprint(), before, 'reads must not write the Host profile');
+  assert.deepEqual(h.events.filter(event => event.outcome === 'result_mismatch'), []);
+});
+
+test('unsupported subscription actions are typed and zero-write, including while held', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  await seedSubscriptionStore(h.profileDir);
+  const before = h.fingerprint();
+  h.holdForDesktop();
+  assert.equal(h.held(), true);
+
+  for (const request of [
+    { action: 'discover-logins', providerId: 'anthropic' },
+    { action: 'pick-login', providerId: 'anthropic' },
+    { action: 'attach-login', providerId: 'anthropic', receipt: '00000000-0000-0000-0000-000000000000' },
+    { action: 'configure', providerId: 'anthropic', accountId: 'default', paused: true },
+    { action: 'login', providerId: 'anthropic', accountId: 'default', loginKey: 'fixture-login' },
+  ]) {
+    await assert.rejects(h.invokeSubscription(request), error => {
+      assert.equal(error.code, 'UNSUPPORTED_CAPABILITY');
+      return true;
+    });
+  }
+
+  // Reads stay available while the desktop holds the profile, and still write nothing.
+  const pool = await h.invokeSubscription({ action: 'read', providerId: 'anthropic' });
+  assert.equal(pool.providerId, 'anthropic');
+  assert.deepEqual(h.fingerprint(), before, 'hold reads and refusal paths must not write the Host profile');
+});
+
+test('memory status maps Host maker state and stays read-only under hold', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const before = h.fingerprint();
+  h.holdForDesktop();
+  assert.equal(h.held(), true);
+
+  const claude = await h.invokeMemory('claude-code');
+  assert.equal(claude.enabled, true);
+  assert.equal(claude.source, 'agent-default');
+  assert.equal(claude.stats.entryCount, 3);
+  await assert.rejects(h.invokeMemory('codex'), { code: 'PRECONDITION_FAILED' });
+  h.setCodexStatus({ enabled: false, source: 'host-runtime' });
+  assert.deepEqual(await h.invokeMemory('codex'), { enabled: false, source: 'host-runtime' });
+  const pi = await h.invokeMemory('pi');
+  assert.equal(pi.enabled, true);
+  assert.equal(pi.source, 'host-runtime');
+  assert.equal(pi.stats.entryCount, 2);
+
+  await assert.rejects(h.invokeMemory('unknown-agent'), error => {
+    assert.equal(error.code, 'INVALID_PARAMS');
+    return true;
+  });
+  h.setCodexAgent(false);
+  await assert.rejects(h.invokeMemory('codex'), { code: 'PRECONDITION_FAILED' });
+  h.setCodexAgent(true);
+  h.setMemoryManager(false);
+  await assert.rejects(h.invokeMemory('codex'), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(h.invokeMemory('pi'), { code: 'PRECONDITION_FAILED' });
+  h.setMemoryManager(true);
+  h.setMemoryReady(false);
+  for (const kind of ['claude-code', 'codex', 'pi']) {
+    await assert.rejects(h.invokeMemory(kind), { code: 'PRECONDITION_FAILED' });
+  }
+
+  assert.deepEqual(h.fingerprint(), before, 'memory reads must not write the Host profile');
+});
+
+test('the held Host reads a native binding backup without repairing it', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  await seedSubscriptionStore(h.profileDir);
+  const file = path.join(h.profileDir, 'native-provider-auth.json');
+  const backup = `${file}.bak`;
+  fs.renameSync(file, backup);
+  h.holdForDesktop();
+  assert.equal(h.held(), true);
+  const before = h.fingerprint();
+
+  const pool = await h.invokeSubscription({ action: 'read', providerId: 'anthropic' });
+  assert.equal(pool.accounts[0].status, 'ready');
+  assert.deepEqual(h.fingerprint(), before);
+  const usage = await h.invokeSubscription({ action: 'usage', providerId: 'anthropic' });
+  assert.equal(usage.accounts.length, 1);
+  assert.deepEqual(h.fingerprint(), before);
+  const session = await h.invokeSubscription({ action: 'session', providerId: 'anthropic', sessionId: 'sess-5d' });
+  assert.equal(session.account.status, 'ready');
+  assert.deepEqual(h.fingerprint(), before);
+
+  const binding = JSON.parse(fs.readFileSync(backup, 'utf8'));
+  fs.writeFileSync(backup, JSON.stringify({ ...binding, revoked: { anthropic: OWNER_B } }));
+  const revoked = h.fingerprint();
+  assert.equal((await h.invokeSubscription({ action: 'read', providerId: 'anthropic' })).accounts[0].status, 'signed-out');
+  assert.deepEqual(h.fingerprint(), revoked);
+});
+
+test('plugin pool and bound session reads never start account or quota probes', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const engineKey = 'fixture:engine';
+  const providerId = `acp-plugin:${engineKey}`;
+  const parsed = validateGhostManifest({
+    schemaVersion: 3, minCindyVersion: '0.1.61', id: 'fixture', name: 'Fixture', version: '1.0.0',
+    entry: 'main.js', node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+    harnesses: [{ id: 'engine', name: 'Engine', protocol: 'acp', entry: 'engine.js' }],
+  });
+  assert.equal(parsed.ok, true);
+  const ghost = {
+    manifest: parsed.manifest, dir: h.profileDir, enabled: true,
+    approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+    approvedHarnesses: ['engine'],
+  };
+  const probes = [];
+  configurePluginHarnessRegistry({
+    listGhosts: () => { probes.push('roster'); return [ghost]; },
+    isAvailable: () => true,
+    readAvailability: () => ({ harnesses: [{
+      id: 'engine', available: true, reportsUsage: true,
+      accounts: { methods: [{ id: 'google', label: 'Google', kind: 'browser' }] },
+    }] }),
+    uiLocale: () => 'en',
+    ownerScopeKey: activeOwnerScopeKey,
+    spawn: async () => assert.fail('read must not start an engine'),
+    callAccount: async (_id, method) => {
+      probes.push(method);
+      return { state: 'signed-in', identity: { email: 'plugin@example.test' } };
+    },
+    readUsage: async () => { probes.push('usage'); return { updatedAt: 1234 }; },
+  });
+  t.after(() => reconcilePluginHarnesses([]));
+  const cold = h.fingerprint();
+  assert.equal((await h.invokeSubscription({ action: 'read', providerId })).configured, false);
+  assert.deepEqual(probes, [], 'cold read must not reconcile installed plugins');
+  assert.deepEqual(h.fingerprint(), cold);
+
+  reconcilePluginHarnesses([ghost]);
+  const pool = await h.invokeSubscription({ action: 'read', providerId });
+  assert.deepEqual(probes, [], 'a published engine must not receive status or usage calls');
+  assert.equal(pool.accounts[0].status, 'unavailable');
+  assert.equal(fs.existsSync(ownerScopedUserDataPath('plugin-engine-accounts.json')), false);
+
+  const secondId = newPluginEngineAccountId();
+  await updatePluginEnginePool(engineKey, current => ({
+    ...current,
+    accounts: [
+      ...current.accounts.map(account => ({ ...account, lastConfirmedIdentity: 'plugin@example.test' })),
+      { id: secondId, paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'plugin@example.test' },
+    ],
+  }));
+  await writePluginEngineBindings(engineKey, ['task:plugin-task'], 'default');
+  const before = h.fingerprint();
+  h.holdForDesktop();
+  const result = await h.invokeSubscription({ action: 'session', providerId, sessionId: 'plugin-task' });
+  assert.deepEqual(probes, [], 'a bound session with another pool member must not start probes');
+  assert.equal(result.state, 'bound');
+  assert.equal(result.account.status, 'unavailable');
+  assert.deepEqual(h.fingerprint(), before);
+
+  // Seed existing evidence through the normal embedded refresh path and verify
+  // the same Host endpoint can reuse it without calling either worker port.
+  await readPluginEnginePoolView(providerId);
+  const confirmed = h.fingerprint();
+  probes.length = 0;
+  const cached = await h.invokeSubscription({ action: 'read', providerId, retryStatus: 'default' });
+  assert.equal(cached.accounts[0].status, 'ready');
+  assert.equal(cached.accounts[0].identity, 'plugin@example.test');
+  assert.deepEqual(probes, []);
+  assert.deepEqual(h.fingerprint(), confirmed);
+
+  configureHostOwner({ userDataDir: h.profileDir, ownerId: OWNER_B });
+  const otherOwner = await h.invokeSubscription({ action: 'read', providerId });
+  assert.deepEqual(otherOwner.accounts, []);
+  assert.deepEqual(probes, []);
+});
+
+test('preview shows the native slot of an older empty pool without saving it', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  await updatePool('anthropic', pool => ({ ...pool, accounts: [] }));
+  const before = h.fingerprint();
+  const read = await h.invokeSubscription({ action: 'read', providerId: 'anthropic' });
+  assert.deepEqual(read.accounts, []);
+  const preview = await h.invokeSubscription({ action: 'preview', providerId: 'anthropic' });
+  assert.deepEqual(preview.accounts.map(account => account.id), ['default']);
+  assert.equal(preview.defaultAdded, false);
+  assert.deepEqual(h.fingerprint(), before);
+});
+
+test('owner switch during a read returns 409 owner_scope_changed', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  await seedSubscriptionStore(h.profileDir);
+
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  h.setBeforeSubscriptionRead(async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  const ownerBefore = { ...getActiveDataOwnerPushStamp() };
+  const pending = h.invokeSubscription({ action: 'read', providerId: 'anthropic' });
+  const rawPending = h.rawPost(SUBSCRIPTION_ENTRY, [{ action: 'read', providerId: 'anthropic' }], ownerBefore);
+  await entered.promise;
+  configureHostOwner({ userDataDir: h.profileDir, ownerId: OWNER_B });
+  release.resolve();
+  // The desktop proxy translates the wire rejection to OWNER_CHANGED and refreshes the owner.
+  await assert.rejects(pending, error => {
+    assert.equal(error.code, 'OWNER_CHANGED');
+    return true;
+  });
+  const raw = await rawPending;
+  assert.equal(raw.status, 409);
+  assert.equal((await raw.json()).error?.code, 'owner_scope_changed');
+  configureHostOwner({ userDataDir: h.profileDir, ownerId: OWNER });
+});
+
+test('boundary pending refuses before touching the Host store', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  await seedSubscriptionStore(h.profileDir);
+  const before = h.fingerprint();
+  h.setBoundary(true);
+  await assert.rejects(h.invokeSubscription({ action: 'read', providerId: 'anthropic' }), error => {
+    assert.equal(error.code, 'OWNER_CHANGED');
+    return true;
+  });
+  assert.deepEqual(h.fingerprint(), before);
+});

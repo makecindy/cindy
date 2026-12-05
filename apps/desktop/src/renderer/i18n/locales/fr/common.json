@@ -26174,6 +26174,7 @@
     "refresh": "Actualiser le quota"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "Les comptes d’abonnement ne peuvent pas être gérés dans cette fenêtre.",
     "pluginLoginTimeout": "Le délai de connexion a expiré. Réessayez de vous connecter.",
     "pluginLoginBusy": "Une connexion est déjà en cours. Attendez la fin de celle-ci.",
     "pluginLoginUnsupported": "Le plugin ne prend pas en charge ce mode de connexion.",

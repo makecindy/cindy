@@ -415,15 +415,19 @@ function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown)
   };
 }
 
-async function readDefaultSubscriptionPoolView(
+export async function readDefaultSubscriptionPoolView(
   providerId: string,
-  taskId?: string,
+  { taskId, previewDefault = false }: { taskId?: string; previewDefault?: boolean } = {},
 ): Promise<SubscriptionPoolView> {
   const ref = resolveSubscriptionPoolProvider(providerId);
   if (!ref) throw new Error('Unknown subscription provider');
   const pool = readPool(ref.kind);
   const effectivePool = pool ?? defaultPool();
-  const members = providerAccounts(ref.kind, effectivePool.accounts, ref.providerId);
+  const providerMembers = providerAccounts(ref.kind, effectivePool.accounts, ref.providerId);
+  const defaultAccount = effectivePool.accounts.find(account => account.id === 'default');
+  const members = previewDefault && !providerMembers.some(account => account.id === 'default')
+    ? [defaultAccount ?? defaultPool().accounts[0]!, ...providerMembers]
+    : providerMembers;
   const isBuiltInDisconnected = Boolean(effectivePool.disconnected && ref.providerId === ref.kind);
   const accounts: SubscriptionAccountView[] = await Promise.all(members.map(async (account) => {
     const label = readSubscriptionAccountName(ref.kind, account.id);
@@ -437,7 +441,7 @@ async function readDefaultSubscriptionPoolView(
     const usage = storedUsageToAccountUsage(ref.kind, stored);
     const accountDisconnected = Boolean(effectivePool.disconnected && accountProviderId(ref.kind, account.id) === ref.kind);
     const authenticated = account.id === 'default'
-      ? !accountDisconnected && isNativeProviderAuthBound(ref.kind)
+      ? !accountDisconnected && isNativeProviderAuthBound(ref.kind, { repair: false })
       : Boolean(account.linkedLogin || account.lastConfirmedIdentity || usage);
     let directory = '';
     try { directory = accountDirectory(ref.kind, account.id); } catch { /* empty */ }
@@ -467,7 +471,11 @@ async function readDefaultSubscriptionPoolView(
   return {
     providerId: ref.providerId,
     kind: ref.kind,
-    configured: Boolean(pool && !isBuiltInDisconnected && members.length > 0),
+    configured: Boolean(pool && !isBuiltInDisconnected && providerMembers.length > 0),
+    ...(previewDefault ? {
+      defaultAdded: !effectivePool.disconnected && !!defaultAccount
+        && accounts.some(account => account.id === 'default' && account.status === 'ready'),
+    } : {}),
     strategy: ref.providerId === ref.kind
       ? effectivePool.strategy
       : (readProviderStrategy(ref.providerId) ?? effectivePool.strategy),
@@ -476,7 +484,7 @@ async function readDefaultSubscriptionPoolView(
   };
 }
 
-async function readDefaultSubscriptionUsage(providerId?: string): Promise<{ scope: 'local'; accounts: unknown[] }> {
+export async function readDefaultSubscriptionUsage(providerId?: string): Promise<{ scope: 'local'; accounts: unknown[] }> {
   const now = Date.now();
   const accounts: unknown[] = [];
   for (const provider of ['anthropic', 'openai'] as const) {
@@ -487,7 +495,7 @@ async function readDefaultSubscriptionUsage(providerId?: string): Promise<{ scop
       // independent created providers stay visible and usable.
       if (pool.disconnected && targetProviderId === provider) continue;
       if (providerId && targetProviderId !== providerId) continue;
-      if (account.id === 'default' && !isNativeProviderAuthBound(provider)) continue;
+      if (account.id === 'default' && !isNativeProviderAuthBound(provider, { repair: false })) continue;
       const legacyKeys = account.id === 'default'
         ? [provider === 'anthropic' ? 'claude-code' : 'codex']
         : [];
@@ -497,7 +505,7 @@ async function readDefaultSubscriptionUsage(providerId?: string): Promise<{ scop
           : null);
       const usage = storedUsageToAccountUsage(provider, stored);
       const authenticated = account.id === 'default'
-        ? isNativeProviderAuthBound(provider)
+        ? isNativeProviderAuthBound(provider, { repair: false })
         : Boolean(account.linkedLogin || account.lastConfirmedIdentity || usage);
       const updatedAt = stored && typeof stored === 'object' && typeof (stored as { updatedAt?: unknown }).updatedAt === 'number'
         ? (stored as { updatedAt: number }).updatedAt
@@ -515,7 +523,7 @@ async function readDefaultSubscriptionUsage(providerId?: string): Promise<{ scop
   return { scope: 'local', accounts };
 }
 
-async function readDefaultSubscriptionSessionAccount(
+export async function readDefaultSubscriptionSessionAccount(
   provider: SubscriptionProvider,
   keys: SubscriptionSessionAccountQuery,
 ): Promise<SubscriptionSessionAccountView> {
@@ -561,7 +569,7 @@ async function readDefaultSubscriptionSessionAccount(
       : null);
   const usage = storedUsageToAccountUsage(provider, stored);
   const authenticated = member.id === 'default'
-    ? isNativeProviderAuthBound(provider)
+    ? isNativeProviderAuthBound(provider, { repair: false })
     : Boolean(member.linkedLogin || member.lastConfirmedIdentity || usage);
   return {
     providerId: provider,
@@ -991,7 +999,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       if (command.action === 'read' || command.action === 'preview') {
         const result = await readDefaultSubscriptionPoolView(
           command.providerId,
-          command.action === 'read' ? command.taskId : undefined,
+          command.action === 'read' ? { taskId: command.taskId } : undefined,
         );
         assertCurrent();
         return result;
