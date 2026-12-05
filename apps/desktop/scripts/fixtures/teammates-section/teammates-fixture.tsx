@@ -1,6 +1,7 @@
 import { AppFrame, ctx, mountPage } from '../../ui-page/harness';
 import { useState } from 'react';
 import { TeammatesSection } from '../../../src/renderer/features/bots/TeammatesSection';
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { sortPinnedSidebarEntries } from '../../../src/renderer/features/cc-agent/lib/pinnedSidebarOrder';
 import { loadPinnedSortBy, persistPinnedSortBy, type PinnedSortBy } from '../../../src/renderer/features/cc-agent/hooks/helpers/sidebarFilterCore';
 
@@ -15,6 +16,7 @@ const pinned = ['版本发布', '周报整理', '方案确认'].map((title, i) =
 import { addSessionAttention } from '../../../src/renderer/lib/sessionAttentionStore';
 if (ctx.data.showPinned) addSessionAttention('pinned-2', 'awaiting');
 const noop = () => {};
+setDataOwnerGeneration('ui-fixture', 1);
 function Sections() {
   const [sortBy, setSortBy] = useState(loadPinnedSortBy);
   const [manualPins, setManualPins] = useState(pinned);

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { readPinnedBotGroups, readTeammatesViewMode, writePinnedBotGroups, writeTeammatesViewMode } from '../teammatesSectionPrefs';
+import { readPinnedBotGroups, readTeammatesViewMode, writePinnedBotGroups, writeTeammatesSectionCollapsed, writeTeammatesViewMode } from '../teammatesSectionPrefs';
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1041,14 +1041,42 @@ describe('group pinning and unpinning', () => {
       throw new DOMException('Storage full', 'QuotaExceededError');
     });
 
-    fireEvent.contextMenu(row);
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    row.focus();
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
+    fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'bots.list.pin' }), { key: 'Enter' });
     expect(error).toHaveBeenCalledWith('bots.list.pinFailed');
     expect(view.container.querySelector('[aria-label="bots.list.pinned"]')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(row));
 
     fireEvent.contextMenu(row);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
     expect(readPinnedBotGroups('owner').g1).toBeGreaterThan(0);
+  });
+
+  it('returns focus to the collapsed section when an unpinned group is no longer visible', async () => {
+    mocks.groups = [group()];
+    writePinnedBotGroups('owner', { g1: 100 });
+    writeTeammatesSectionCollapsed('owner', true);
+    await renderSidebar();
+    const row = screen.getByRole('button', { name: '周末出游' });
+    row.focus();
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
+    fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'bots.list.unpin' }), { key: 'Enter' });
+    expect(readPinnedBotGroups('owner')).toEqual({});
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'bots.title' })));
+  });
+
+  it('discards a group pin action from a menu opened under a stale owner generation', async () => {
+    mocks.groups = [group()];
+    await renderSidebar();
+    const row = screen.getByRole('button', { name: '周末出游' });
+    row.focus();
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
+    const pin = await screen.findByRole('menuitem', { name: 'bots.list.pin' });
+    mocks.ownerGeneration += 1;
+    fireEvent.keyDown(pin, { key: 'Enter' });
+    expect(readPinnedBotGroups('owner')).toEqual({});
+    expect(screen.queryByRole('menuitem', { name: 'bots.list.pin' })).toBeNull();
   });
 
   it('clears a group pin when the group is archived from the context menu', async () => {

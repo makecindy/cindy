@@ -132,6 +132,7 @@ const HEADER_ICON_BUTTON_CLASS =
 /** Icon mode is compact: unchanged 36px portrait, 40px target, 4px gap. */
 const AVATAR_SLOT_PX = 44;
 const CHAT_PREVIEW_LIMIT = 5;
+const groupOrganizationKey = (id: string) => JSON.stringify(['chat-group', id]);
 
 /**
  * 展开时的图标模式只占一行:按宽度计算头像容量(含末尾「+N」)。
@@ -287,6 +288,7 @@ export function TeammatesSection() {
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BotProfile | null>(null);
   const menuOriginRef = useRef<HTMLButtonElement | null>(null);
+  const menuOwnerRef = useRef<ReturnType<typeof getDataOwnerGeneration> | null>(null);
   const menuPointerDownRef = useRef(false);
   const menuRestoreFocusRef = useRef(true);
   const sidebarRef = useRef<HTMLDivElement | null>(null);
@@ -296,6 +298,7 @@ export function TeammatesSection() {
 
   const openContextMenu = (kind: 'bot' | 'remote' | 'group', id: string, origin: HTMLButtonElement, x: number, y: number) => {
     menuOriginRef.current = origin;
+    menuOwnerRef.current = getDataOwnerGeneration();
     menuPointerDownRef.current = false;
     menuRestoreFocusRef.current = true;
     setContextMenu({ kind, id, x, y });
@@ -317,13 +320,16 @@ export function TeammatesSection() {
 
   const setGroupPinned = (groupId: string, pinned: boolean) => {
     if (!pinned) {
-      if (!unpinBotGroup(dataOwnerId, groupId)) toast.error(t('bots.list.pinFailed'));
-      return;
+      if (unpinBotGroup(dataOwnerId, groupId)) return true;
+      toast.error(t('bots.list.pinFailed'));
+      return false;
     }
     const next = readPinnedBotGroups(dataOwnerId);
     const maxPinnedAt = Math.max(0, ...Object.values(next), ...bots.map((bot) => bot.pinnedAt ?? 0));
     next[groupId] = Math.max(Date.now(), maxPinnedAt + 1);
-    if (!writePinnedBotGroups(dataOwnerId, next)) toast.error(t('bots.list.pinFailed'));
+    if (writePinnedBotGroups(dataOwnerId, next)) return true;
+    toast.error(t('bots.list.pinFailed'));
+    return false;
   };
 
   const changeGroupArchive = async (group: BotGroupSummary) => {
@@ -530,7 +536,7 @@ export function TeammatesSection() {
   ];
 
   const organizationKeys = new Map(visibleChats.map(entry => [entry, entry.kind === 'group'
-    ? JSON.stringify(['chat-group', entry.group.id])
+    ? groupOrganizationKey(entry.group.id)
     : entry.kind === 'cindy' ? JSON.stringify(['cindy']) : teammateOrganizationKey(entry.bot, cloud)]));
   const organizationKey = (entry: (typeof visibleChats)[number]) => organizationKeys.get(entry)!;
   const legacyPinnedChats = visibleChats.filter(entry => entry.legacyPinnedAt > 0)
@@ -616,7 +622,9 @@ export function TeammatesSection() {
         className="min-w-40"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          if (menuRestoreFocusRef.current) menuOriginRef.current?.focus({ preventScroll: true });
+          if (menuRestoreFocusRef.current && menuOwnerRef.current && isDataOwnerGenerationCurrent(menuOwnerRef.current)) {
+            menuOriginRef.current?.focus({ preventScroll: true });
+          }
         }}
         onInteractOutside={() => { menuRestoreFocusRef.current = false; }}
         onPointerDownCapture={(event) => {
@@ -655,12 +663,16 @@ export function TeammatesSection() {
     const rowButton = row instanceof HTMLButtonElement ? row : row?.querySelector<HTMLElement>('button');
     (rowButton ?? header ?? avatarOverflowRef.current ?? sidebarRef.current?.querySelector<HTMLElement>('button'))?.focus();
   };
+  const restoreOrganizationMenuFocus = (key?: string, folderId?: string) => {
+    const owner = menuOwnerRef.current;
+    menuRestoreFocusRef.current = false;
+    requestAnimationFrame(() => {
+      if (owner && isDataOwnerGenerationCurrent(owner)) focusOrganization(key, folderId);
+    });
+  };
   const applyOrganization = (action: TeammateOrganizationAction, key?: string, folderId?: string) => {
     if (!updateOrganization(action)) { toast.error(t('bots.folders.saveFailed')); return; }
-    if (folderId || key) {
-      menuRestoreFocusRef.current = false;
-      requestAnimationFrame(() => focusOrganization(key, folderId));
-    }
+    if (folderId || key) restoreOrganizationMenuFocus(key, folderId);
   };
   const organizationMenuItems = (key: string, name: string) => {
     const folderId = organization.membership[key];
@@ -991,7 +1003,13 @@ export function TeammatesSection() {
       })())}
       {renderContextMenu('group', menuGroup?.id ?? '', menuGroup && <>
         {!menuGroup.archived && (
-          <DropdownMenuItem onSelect={() => setGroupPinned(menuGroup.id, !pinnedGroups[menuGroup.id])}>
+          <DropdownMenuItem onSelect={() => {
+            const owner = menuOwnerRef.current;
+            if (!owner || owner.dataOwnerId !== dataOwnerId || !isDataOwnerGenerationCurrent(owner)) return;
+            if (setGroupPinned(menuGroup.id, !pinnedGroups[menuGroup.id])) {
+              restoreOrganizationMenuFocus(groupOrganizationKey(menuGroup.id));
+            }
+          }}>
             <Pin size={14} className="mr-2" />
             {t(pinnedGroups[menuGroup.id] ? 'bots.list.unpin' : 'bots.list.pin')}
           </DropdownMenuItem>
