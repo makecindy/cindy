@@ -180,7 +180,7 @@ interface AdaptedCall {
   callId?: string;
   key: string | undefined;
   arguments: string;
-  input?: string;
+  hasExplicitCompletion: boolean;
 }
 
 type CompletedInput = { spec: ChatBridgeToolSpec; input: string };
@@ -266,8 +266,11 @@ class CustomToolResponseTransform extends Transform {
     const spec = typeof item.name === 'string' ? this.specs.get(item.name) : undefined;
     if (!spec) return null;
     const matching = call?.spec === spec && call.key === callKey(item) ? call : undefined;
-    const input = (completed?.spec === spec ? completed.input : undefined) ?? matching?.input
-      ?? this.restoreInput(completedArguments(item.arguments, matching?.arguments), spec, item.call_id);
+    const argumentsText = completedArguments(item.arguments, matching?.arguments);
+    const savedInput = completed?.spec === spec ? completed.input : undefined;
+    const input = argumentsText || savedInput === undefined
+      ? this.restoreInput(argumentsText, spec, item.call_id)
+      : savedInput;
     const next: Record<string, unknown> = {
       ...item,
       type: 'custom_tool_call',
@@ -279,11 +282,20 @@ class CustomToolResponseTransform extends Transform {
   }
 
   private rememberCompletedInput(key: string, spec: ChatBridgeToolSpec, input: string): void {
-    if (this.completedInputs.has(key) || this.completedInputs.size >= MAX_ACTIVE_RESPONSE_CALLS) return;
-    const bytes = Buffer.byteLength(key, 'utf8') + Buffer.byteLength(input, 'utf8');
-    if (this.completedInputBytes + bytes > MAX_RESPONSE_ARGUMENT_BYTES) return;
+    const previous = this.completedInputs.get(key);
+    if (!previous && this.completedInputs.size >= MAX_ACTIVE_RESPONSE_CALLS) return;
+    const previousBytes = previous ? Buffer.byteLength(previous.input, 'utf8') : 0;
+    const keyBytes = previous ? 0 : Buffer.byteLength(key, 'utf8');
+    const bytes = this.completedInputBytes - previousBytes + keyBytes + Buffer.byteLength(input, 'utf8');
+    if (bytes > MAX_RESPONSE_ARGUMENT_BYTES) {
+      if (previous) {
+        this.completedInputs.delete(key);
+        this.completedInputBytes -= Buffer.byteLength(key, 'utf8') + previousBytes;
+      }
+      return;
+    }
     this.completedInputs.set(key, { spec, input });
-    this.completedInputBytes += bytes;
+    this.completedInputBytes = bytes;
   }
 
   private rewriteEvent(event: unknown): Record<string, unknown>[] | null {
@@ -312,6 +324,7 @@ class CustomToolResponseTransform extends Transform {
         ...(typeof event.item.call_id === 'string' ? { callId: event.item.call_id } : {}),
         key: callKey(event.item),
         arguments: argumentsText,
+        hasExplicitCompletion: false,
       });
       const item: Record<string, unknown> = {
         ...event.item, type: 'custom_tool_call', name: spec.name, input: '',
@@ -322,7 +335,7 @@ class CustomToolResponseTransform extends Transform {
 
     const call = this.calls.get(index);
     if (event.type === 'response.function_call_arguments.delta' && call) {
-      if (typeof event.delta === 'string') {
+      if (!call.hasExplicitCompletion && typeof event.delta === 'string') {
         const deltaBytes = Buffer.byteLength(event.delta, 'utf8');
         if (this.responseArgumentBytes + deltaBytes > MAX_RESPONSE_ARGUMENT_BYTES) {
           throw new Error('adapted custom tool response arguments exceed the 16 MiB limit');
@@ -334,8 +347,16 @@ class CustomToolResponseTransform extends Transform {
     }
     if (event.type === 'response.function_call_arguments.done' && call) {
       const argumentsText = completedArguments(event.arguments, call.arguments);
-      const input = call.input ?? this.restoreInput(argumentsText, call.spec, call.callId);
-      if (argumentsText) call.input = input;
+      if (argumentsText && argumentsText !== call.arguments) {
+        const bytes = this.responseArgumentBytes - Buffer.byteLength(call.arguments, 'utf8') + Buffer.byteLength(argumentsText, 'utf8');
+        if (bytes > MAX_RESPONSE_ARGUMENT_BYTES) {
+          throw new Error('adapted custom tool response arguments exceed the 16 MiB limit');
+        }
+        call.arguments = argumentsText;
+        this.responseArgumentBytes = bytes;
+      }
+      if (typeof event.arguments === 'string' && event.arguments !== '') call.hasExplicitCompletion = true;
+      const input = this.restoreInput(argumentsText, call.spec, call.callId);
       const delta: Record<string, unknown> = {
         ...customToolEvent(event), type: 'response.custom_tool_call_input.delta', delta: input,
       };
@@ -357,7 +378,7 @@ class CustomToolResponseTransform extends Transform {
         this.responseArgumentBytes -= Buffer.byteLength(matching.arguments, 'utf8');
       }
       if (key !== undefined && spec && typeof item.input === 'string'
-        && (matching?.input !== undefined || completedArguments(event.item.arguments, matching?.arguments))) {
+        && completedArguments(event.item.arguments, matching?.arguments)) {
         this.rememberCompletedInput(key, spec, item.input);
       }
       return [{ ...customToolEvent(event), item }];

@@ -488,7 +488,13 @@ describe('request-owned Responses compatibility', () => {
     { label: 'empty arguments-done', deltas: ['{"input":"text(1)"}'], argumentCompletion: '', doneArguments: '', terminalArguments: '' },
     { label: 'malformed delta', deltas: ['{"input":{"code":"text(1)"}}'], doneArguments: '', terminalArguments: '', malformed: true },
     { label: 'literal empty object', deltas: ['{"input":"text(1)"}'], doneArguments: '{}', terminalArguments: '', malformed: true, expectedInput: '{}' },
-  ])('keeps Code Mode input across completion events ($label)', async ({ deltas, argumentCompletion, doneArguments, terminalArguments, malformed, expectedInput }) => {
+    { label: 'partial arguments-done, complete done item', deltas: [], argumentCompletion: '{"input":"te', terminalArguments: '', earlyInput: '{"input":"te' },
+    { label: 'complete arguments-done, corrected done item', deltas: [], argumentCompletion: '{"input":"text(0)"}', terminalArguments: '', earlyInput: 'text(0)' },
+    { label: 'partial done item, complete terminal item', deltas: [], doneArguments: '{"input":"te', earlyItemInput: '{"input":"te' },
+    { label: 'corrected arguments-done', deltas: [], argumentCompletion: '{"input":"te', laterCompletion: '{"input":"text(1)"}', doneArguments: '', terminalArguments: '', earlyInput: '{"input":"te' },
+    { label: 'complete late delta', deltas: ['{"input":"te'], argumentCompletion: '', lateDelta: 'xt(1)"}', doneArguments: '', terminalArguments: '', earlyInput: '{"input":"te' },
+    { label: 'late delta after explicit completion', deltas: [], argumentCompletion: '{"input":"text(1)"}', lateDelta: 'ignored', doneArguments: '', terminalArguments: '' },
+  ])('keeps Code Mode input across completion events ($label)', async ({ deltas, argumentCompletion, doneArguments, terminalArguments, malformed, expectedInput, earlyInput, earlyItemInput, laterCompletion, lateDelta }) => {
     const logger = { warn: vi.fn() };
     const adapter = createCodexResponsesCompatibilityAdapter({ logger });
     const route = { harness: 'codex', protocol: 'openai-responses', upstreamBase: 'https://gateway.example/v1', model: 'deepseek/deepseek-flash' } as const;
@@ -504,6 +510,10 @@ describe('request-owned Responses compatibility', () => {
       ...(argumentCompletion === undefined ? [] : [
         { type: 'response.function_call_arguments.done', output_index: 0, item_id: item.id, arguments: argumentCompletion },
       ]),
+      ...(lateDelta === undefined ? [] : [{ type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta: lateDelta }]),
+      ...(laterCompletion === undefined ? [] : [
+        { type: 'response.function_call_arguments.done', output_index: 0, item_id: item.id, arguments: laterCompletion },
+      ]),
       ...(doneArguments === null ? [] : [
         { type: 'response.output_item.done', output_index: 0, item: { ...item, arguments: doneArguments ?? item.arguments } },
       ]),
@@ -514,13 +524,15 @@ describe('request-owned Responses compatibility', () => {
     const frames = transformed.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
     const restored = { type: 'custom_tool_call', id: 'ctc_a', call_id: 'a', name: 'exec', input: expectedInput ?? (malformed ? deltas[0] : 'text(1)') };
     if (argumentCompletion !== undefined) {
-      expect(frames.find(frame => frame.type === 'response.custom_tool_call_input.done')).toMatchObject({ input: restored.input });
+      expect(frames.filter(frame => frame.type === 'response.custom_tool_call_input.done').map(frame => frame.input))
+        .toEqual(laterCompletion === undefined ? [earlyInput ?? restored.input] : [earlyInput, restored.input]);
     }
     if (doneArguments !== null) {
-      expect(frames.find(frame => frame.type === 'response.output_item.done').item).toEqual(restored);
+      expect(frames.find(frame => frame.type === 'response.output_item.done').item).toEqual({ ...restored, input: earlyItemInput ?? restored.input });
     }
     expect(frames.at(-1).response.output).toEqual([{ ...ordinary, arguments: '{"count":3}' }, restored]);
-    expect(logger.warn).toHaveBeenCalledTimes(malformed ? 1 : 0);
+    const malformedPreview = (earlyInput ?? earlyItemInput)?.startsWith('{');
+    expect(logger.warn).toHaveBeenCalledTimes(malformed || malformedPreview ? 1 : 0);
     if (malformed) expect(logger.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ shape: expectedInput ? 'missing-input' : 'non-string-input' }));
   });
 
