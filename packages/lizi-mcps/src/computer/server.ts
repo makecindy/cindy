@@ -27,7 +27,7 @@ import {
 import { logToolResultErrorCode } from "../tool-error-telemetry.js";
 import type { HostToolMcpServer } from '../host-tool-runtime.js';
 import { WindowSnapshotTracker } from "./snapshot-tracker.js";
-import { computerResultOutcome, isUnavailableDesktopObservation, isUnavailableWindowObservation, normalizeInputFailureAdvice, normalizePointerAdvice } from "./result.js";
+import { computerResultOutcome, isUnavailableDesktopObservation, isUnavailableWindowObservation, normalizeBatchAdvice, normalizeInputFailureAdvice, normalizePointerAdvice, refusalAdvice } from "./result.js";
 import {
   APP_CONTROL_DENIED_HINT,
   canLocateRunningApp,
@@ -221,7 +221,8 @@ interface ReplayTrajectoryAction {
 interface ComputerDispatchOptions {
   pathWorkingDirOverride?: string;
   preAuthorizedOutsidePaths?: Map<string, AuthorizedOutsidePath>;
-  skipAutoPostcheck?: boolean;
+  /** A run_steps step: the batch reads once at the end, so no per-step postcheck or batching advice. */
+  batchStep?: boolean;
 }
 
 type ComputerMcpTextResult = ReturnType<typeof textResult>;
@@ -267,6 +268,16 @@ interface CompatibilityAliasConflict {
   canonicalValue: unknown;
 }
 
+/** Browser KeyboardEvent key names mapped to the driver's physical key names. */
+const BROWSER_KEY_NAMES: Record<string, string> = {
+  arrowdown: 'down', arrowup: 'up', arrowleft: 'left', arrowright: 'right', spacebar: 'space',
+};
+
+function driverKeyName(key: string): string {
+  if (key === ' ') return 'space';
+  return BROWSER_KEY_NAMES[key.trim().toLowerCase()] ?? key;
+}
+
 /**
  * Normalizes only aliases observed in real failed Computer Use calls. An alias
  * is removed only when the canonical arg is absent or equal; conflicting valid
@@ -295,6 +306,15 @@ function normalizeCompatibilityArgs(
         },
       };
     }
+  }
+
+  // Browser KeyboardEvent names are a common guess ("ArrowDown"); cua-driver 0.45
+  // rejects them (2026-11 real task), 0.73 maps them. One physical key, same meaning.
+  if (name === 'press_key' && typeof normalized.key === 'string') {
+    normalized.key = driverKeyName(normalized.key);
+  }
+  if (name === 'hotkey' && Array.isArray(normalized.keys)) {
+    normalized.keys = normalized.keys.map((key) => typeof key === 'string' ? driverKeyName(key) : key);
   }
 
   if (name === 'get_window_state' && normalized.screenshot === true) {
@@ -764,7 +784,7 @@ export function createComputerMcpServer(
       const postcheck =
         !recovery &&
         !observe &&
-        !dispatchOptions?.skipAutoPostcheck &&
+        !dispatchOptions?.batchStep &&
         POSTCHECK_ACTION_TOOLS.has(name as ComputerMcpToolName) &&
         outcome.ok &&
         (postcondition || outcome.outcome?.status === "unknown")
@@ -807,7 +827,20 @@ export function createComputerMcpServer(
           ...outcome,
           tool: name,
           ...(snapshotId ? { snapshot_id: snapshotId } : {}),
-          data: normalizeInputFailureAdvice(name, outcome.ok ? undefined : outcome.errorCode, normalizePointerAdvice(name, withoutDuplicateElements(name, data))),
+          data: withAttachedReadAdvice(
+            normalizeBatchAdvice(
+              withReturnedRefusalHint(
+                name,
+                parsedData,
+                outcome.ok ? undefined : outcome.errorCode,
+                normalizeInputFailureAdvice(name, outcome.ok ? undefined : outcome.errorCode, normalizePointerAdvice(name, withoutDuplicateElements(name, data))),
+              ),
+              dispatchOptions?.batchStep ? 'in_batch' : parsedData,
+            ),
+            observation?.ok === true
+              ? 'observation'
+              : (postcheck as { reusable_snapshot?: unknown } | undefined)?.reusable_snapshot === true ? 'postcheck' : undefined,
+          ),
           ...(recovery ? { recovery } : {}),
           ...(postcheck ? { postcheck } : {}),
           ...(observation ? { observation } : {}),
@@ -861,7 +894,7 @@ export function createComputerMcpServer(
       const observation = observe && shouldObserveUnknownAction
         ? await readActionObservation()
         : undefined;
-      const postcheck = !observe && !dispatchOptions?.skipAutoPostcheck && shouldObserveUnknownAction
+      const postcheck = !observe && !dispatchOptions?.batchStep && shouldObserveUnknownAction
         ? await checkActionState(parsedData, postcondition, {
             ...callContext,
             signal,
@@ -1015,7 +1048,7 @@ export function createComputerMcpServer(
                   hint: unresolvedReason?.hint
                     ?? "Rediscover the target PID/window, then take fresh get_window_state before acting. Do not reuse old element references or automatically switch to a similar window.",
                 }
-              : {}),
+              : withRefusalHint(name, parsedData, errorCode, err instanceof Error ? err.message : String(err))),
           }),
         },
         true,
@@ -1111,6 +1144,10 @@ export function createComputerMcpServer(
       );
     }
     const scope = snapshotTracker.observationScope(context.sessionId, args.pid, args.window_id);
+    // Diff against the exact read the agent holds, so an unchanged row layout can keep its indices.
+    const baseline = postcondition
+      ? undefined
+      : snapshotTracker.latestObservation(context.sessionId, args.pid, args.window_id);
     snapshotTracker.invalidate(context.sessionId, args.pid, args.window_id);
     const tool = postcondition ? "verify_state" : "get_window_state";
     const readArgs = {
@@ -1124,14 +1161,16 @@ export function createComputerMcpServer(
             include_screenshot: false,
           }
         // Automatic evidence must not create unmanaged screenshots of user windows.
-        // It is never reused for element actions, so the compact tree is enough.
+        // The compact Markdown diff is enough: element reuse comes from the baseline.
         : {
             ...scope,
             include_screenshot: false,
             tree_format: "markdown",
-            // CUA 0.37's structured diff fails its own output validation. Only
-            // non-reusable Markdown evidence uses since; actionable reads stay full.
-            ...(scope ? { since: 'latest' } : {}),
+            // CUA 0.37's structured diff fails its own output validation, so
+            // automatic evidence asks for the Markdown diff only.
+            ...(baseline?.driverSnapshotId
+              ? { since: baseline.driverSnapshotId }
+              : scope ? { since: 'latest' } : {}),
           }),
     };
     const read = await readForRecovery(
@@ -1143,23 +1182,57 @@ export function createComputerMcpServer(
     if (tool === "get_window_state" && read.ok) {
       if (isUnavailableWindowObservation(read.data, readArgs))
         return { ...read, ok: false };
-      // This is post-action evidence, not a reusable element observation. Strip
-      // driver snapshot_id / structured elements so callers cannot copy an
-      // unregistered id into a later element_token and hit STALE_SNAPSHOT.
-      let sanitizedData = read.data;
-      if (sanitizedData && typeof sanitizedData === 'object' && !Array.isArray(sanitizedData)) {
-        const { snapshot_id: _snapshotId, elements: _elements, ...rest } = sanitizedData as Record<string, unknown>;
-        sanitizedData = rest;
+      const data = read.data && typeof read.data === 'object' && !Array.isArray(read.data)
+        ? read.data as Record<string, unknown>
+        : undefined;
+      const { snapshot_id: _snapshotId, elements: _elements, ...evidence } = data ?? {};
+      const carried = data && baseline?.driverSnapshotId
+        ? carriedSnapshotId(data, baseline.driverSnapshotId)
+        : undefined;
+      const snapshotId = carried && baseline
+        ? snapshotTracker.carryForward(context.sessionId, baseline.snapshotId, carried)
+        : undefined;
+      if (snapshotId && carried) {
+        const unchanged = data?.since_status === 'no_change';
+        return {
+          ...read,
+          data: { ...evidence, snapshot_id: carried },
+          snapshot_id: snapshotId,
+          reusable_snapshot: true,
+          ...(unchanged ? { no_visible_change: true } : {}),
+          hint: unchanged
+            ? `Nothing in the observed rows changed after this action. Rows do not show selection or focus, so a selection change is not visible here; for any other expected change the input may not have taken effect (or changed something outside this view): check before sending it again. Rows keep their [N]; use snapshot_id ${snapshotId} with element_index, or element_token ${carried}:N.`
+            : `Only row values changed; every row keeps its [N]. Use snapshot_id ${snapshotId} with element_index, or element_token ${carried}:N, without another get_window_state.`,
+        };
       }
+      // Rows were added, removed or shifted (or the driver could not diff): this
+      // read is evidence only. Strip driver snapshot_id / structured elements so
+      // callers cannot copy an unregistered id into a later element_token.
       return {
         ...read,
-        data: sanitizedData,
+        data: data ? evidence : read.data,
         reusable_snapshot: false,
         next_step: "get_window_state",
-        hint: "Post-action evidence only; snapshot_id is omitted because this read is not reusable for element actions. Pass observe:{} on the action or call get_window_state for fresh element tokens.",
+        hint: "Post-action evidence only: rows were added, removed or reindexed (or no diff against your last read was possible), so earlier indices do not carry over and snapshot_id is omitted. Pass observe:{} on the action or call get_window_state for fresh element tokens.",
       };
     }
     return read;
+  }
+
+  /**
+   * The driver's new snapshot id when its diff against `since` proves every row
+   * kept its index: no change, or only changed values with nothing added,
+   * removed or reindexed. Anything else (fallback reads, counts missing) is not
+   * carried, so an index can never silently move to another element.
+   */
+  function carriedSnapshotId(data: Record<string, unknown>, since: string): string | undefined {
+    const snapshotId = data.snapshot_id;
+    if (data.since !== since || typeof snapshotId !== 'string' || snapshotId.length === 0) return undefined;
+    if (data.since_status === 'no_change') return snapshotId;
+    if (data.since_status !== 'diff' || typeof data.tree_diff !== 'string') return undefined;
+    const counts = data.diff_counts as Record<string, unknown> | undefined;
+    if (counts?.added !== 0 || counts.removed !== 0) return undefined;
+    return /^reindexed:/m.test(data.tree_diff) ? undefined : snapshotId;
   }
 
   function invalidateWindowSnapshot(
@@ -1762,6 +1835,7 @@ export function createComputerMcpServer(
       ok: boolean;
       errorCode?: string;
       outcome?: unknown;
+      unverified?: true;
       data?: unknown;
     }> = [];
     let attempted = 0;
@@ -1770,6 +1844,7 @@ export function createComputerMcpServer(
     let firstErrorCode: string | undefined;
     let outcomeUnknownError = false;
     let windowUnresolved = false;
+    const unverifiedSteps: number[] = [];
 
     for (const [index, step] of preparedSteps.entries()) {
       if (signal?.aborted) {
@@ -1796,7 +1871,7 @@ export function createComputerMcpServer(
       attempted += 1;
       const result = await handleCallTool(step.tool, step.args, signal, {
         ...dispatchOptions,
-        skipAutoPostcheck: true,
+        batchStep: true,
       });
       const payload = JSON.parse(result.content[0].text) as {
         ok?: boolean;
@@ -1805,17 +1880,29 @@ export function createComputerMcpServer(
         recovery?: unknown;
         data?: Record<string, unknown>;
       };
-      const stepOutcomeUnknown = payload.outcome?.status === 'unknown' || payload.data?.outcome_unknown === true;
+      const thrownUnknown = payload.data?.outcome_unknown === true;
+      const stepOutcomeUnknown = payload.outcome?.status === 'unknown' || thrownUnknown;
       const remainingChars = typeof payload.data?.remaining_chars === 'number' && payload.data.remaining_chars > 0;
-      const stepFailed = result.isError === true || payload.ok === false || stepOutcomeUnknown || remainingChars;
+      // Delivered in full with nothing refused, partial or suspected of doing nothing;
+      // only its effect is unconfirmed (background keys, most AXPress clicks, a
+      // selection-only row click). The planned next step still runs, as it would
+      // after a single call; the batch then reports unknown and reads once at the end.
+      const deliveredUnverified = result.isError !== true && payload.ok === true
+        && payload.outcome?.status === 'unknown' && !thrownUnknown && !remainingChars
+        && (payload.data?.effect === 'unverifiable' || payload.data?.effect === 'confirmed');
+      const stepFailed = result.isError === true || payload.ok === false
+        || (stepOutcomeUnknown && !deliveredUnverified) || remainingChars;
       stepResults.push({
         step: index,
         tool: step.tool,
         ok: !stepFailed,
         ...(typeof payload.errorCode === 'string' ? { errorCode: payload.errorCode } : {}),
         ...(payload.outcome ? { outcome: payload.outcome } : {}),
-        ...(payload.data !== undefined ? { data: payload.data } : {}),
+        ...(deliveredUnverified ? { unverified: true as const } : {}),
+        // The batch-level hint and final read replace each step's "read before resending" advice.
+        ...(payload.data !== undefined ? { data: deliveredUnverified ? withoutStepAdvice(payload.data) : payload.data } : {}),
       });
+      if (deliveredUnverified) unverifiedSteps.push(index);
       if (stepFailed) {
         failed += 1;
         if (typeof payload.errorCode === 'string') firstErrorCode = payload.errorCode;
@@ -1878,19 +1965,33 @@ export function createComputerMcpServer(
     }
 
     if (failed === 0) {
+      // Without observe, unconfirmed steps get the same one automatic read a single
+      // action would: the diff against the read the batch started from.
+      const postcheck = !observe && unverifiedSteps.length > 0 && !signal?.aborted
+        ? await checkActionState({ pid, window_id: windowId }, undefined, { ...readCallContext(options), signal })
+        : undefined;
       return textResult({
         ok: true,
         tool: 'run_steps',
-        outcome: { status: 'confirmed', next_step: 'done' },
+        outcome: unverifiedSteps.length > 0
+          ? { status: 'unknown', next_step: 'verify_state' }
+          : { status: 'confirmed', next_step: 'done' },
         data: {
           pid,
           window_id: windowId,
           attempted,
           succeeded,
           failed: 0,
+          ...(unverifiedSteps.length > 0
+            ? {
+                unverified_steps: unverifiedSteps,
+                hint: 'Every step was delivered; the listed steps have no confirmed effect. Check the observation or postcheck for the expected result before continuing (a field that took text shows it as = "…"; checkbox, radio and selection states do not appear in text rows, so confirm those with observe:{include_screenshot:true}), and do not resend a step blindly.',
+              }
+            : {}),
           steps: stepResults,
         },
         ...(observation ? { observation } : {}),
+        ...(postcheck ? { postcheck } : {}),
       });
     }
 
@@ -1907,6 +2008,7 @@ export function createComputerMcpServer(
           succeeded,
           failed,
           stopped_at_step: stepResults.length - 1,
+          ...(unverifiedSteps.length > 0 ? { unverified_steps: unverifiedSteps } : {}),
           ...(outcomeUnknownError ? { outcome_unknown: true, next_step: 'fresh_state' } : {}),
           steps: stepResults,
         },
@@ -2287,6 +2389,52 @@ function withoutDuplicateElements(name: string, data: unknown): unknown {
   if (typeof markdown !== 'string' || markdown.trim().length === 0) return data;
   if (!('elements' in data)) return data;
   const { elements: _elements, ...rest } = data as Record<string, unknown>;
+  return rest;
+}
+
+/**
+ * The driver ends an unconfirmed action with next_call get_window_state ("read what changed").
+ * When this result already carries a usable read of that window (an explicit observation or a
+ * carried-forward postcheck), that advice contradicts it: in the 2026-09..12 audit 469 of 1,034
+ * readable action -> same-window re-reads followed an action whose observation was already
+ * attached. Drop that next_call and point at the attached read; other driver advice stays.
+ */
+function withAttachedReadAdvice(data: unknown, attached: 'observation' | 'postcheck' | undefined): unknown {
+  if (!attached || !data || typeof data !== 'object' || Array.isArray(data)) return data;
+  const result = data as Record<string, unknown>;
+  const nextCall = result.next_call as { tool?: unknown } | undefined;
+  if (nextCall?.tool !== 'get_window_state') return data;
+  const { next_call: _nextCall, ...rest } = result;
+  const note = `The ${attached} in this result is that read: act on it and its snapshot_id instead of calling get_window_state again.`;
+  return { ...rest, hint: typeof rest.hint === 'string' && rest.hint.trim() ? `${rest.hint.trim()} ${note}` : note };
+}
+
+function withRefusalHint(
+  name: string,
+  args: Record<string, unknown>,
+  code: string | undefined,
+  message: string,
+): { hint?: string } {
+  const hint = refusalAdvice(name, args, code, message);
+  return hint ? { hint } : {};
+}
+
+function withReturnedRefusalHint(
+  name: string,
+  args: Record<string, unknown>,
+  code: string | undefined,
+  data: unknown,
+): unknown {
+  if (code === undefined || !data || typeof data !== 'object' || Array.isArray(data)) return data;
+  const result = data as Record<string, unknown>;
+  const message = [result.message, result.error, result.summary].find((value) => typeof value === 'string') as string | undefined;
+  const hint = refusalAdvice(name, args, typeof result.code === 'string' ? result.code : code, message ?? '');
+  if (!hint) return data;
+  return { ...result, hint: typeof result.hint === 'string' && result.hint.trim() ? `${result.hint.trim()} ${hint}` : hint };
+}
+
+function withoutStepAdvice(data: Record<string, unknown>): Record<string, unknown> {
+  const { hint: _hint, next_call: _nextCall, ...rest } = data;
   return rest;
 }
 

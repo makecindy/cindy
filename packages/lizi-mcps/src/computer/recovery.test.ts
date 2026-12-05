@@ -95,23 +95,107 @@ describe("bounded Computer Use recovery", () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
-  it('uses a Markdown diff with the prior scope for automatic evidence, never reusing its tokens', async () => {
+  // Bench 2026-12-05: about 30 of 112 calls were full re-reads straight after a postcheck,
+  // because the automatic diff never authorized element actions. Unit MCP entry: a diff that
+  // proves every row kept its index carries the read's tokens (and password-field marks) to
+  // the driver's new snapshot; any added, removed or shifted row, another baseline or a
+  // fallback read does not, so an index can never land on a different element.
+  const unchanged = { since: 's1', since_status: 'no_change', tree_diff: 'no change since s1' };
+  const valuesOnly = {
+    since: 's1', since_status: 'diff', diff_counts: { added: 0, changed: 1, removed: 0 },
+    tree_diff: 'since s1: 0 added, 1 changed, 0 removed.\n~ [0] AXButton "Next" = "2"',
+  };
+  it.each<{ label: string; diff: Record<string, unknown>; reusable: boolean }>([
+    { label: 'no change', diff: unchanged, reusable: true },
+    { label: 'values only', diff: valuesOnly, reusable: true },
+    { label: 'row added', diff: { ...valuesOnly, diff_counts: { added: 1, changed: 0, removed: 0 }, tree_diff: 'since s1: 1 added\n+ [2] AXButton "Back"' }, reusable: false },
+    { label: 'row removed', diff: { ...valuesOnly, diff_counts: { added: 0, changed: 0, removed: 1 }, tree_diff: 'since s1: 1 removed\n- [1] AXSecureTextField' }, reusable: false },
+    { label: 'rows reindexed', diff: { ...valuesOnly, tree_diff: `${valuesOnly.tree_diff}\nreindexed: [1-1] -> [2-2]` }, reusable: false },
+    { label: 'counts missing', diff: { ...valuesOnly, diff_counts: undefined }, reusable: false },
+    { label: 'another baseline', diff: { ...unchanged, since: 's0' }, reusable: false },
+    { label: 'fallback read', diff: { since: 's1', since_status: 'too_much_changed', tree_markdown: '- [0] AXButton Next' }, reusable: false },
+  ])('reuses automatic post-action evidence only when the diff keeps every index ($label)', async ({ diff, reusable }) => {
     let reads = 0;
-    const dispatch = vi.fn(async (name: string) => name === 'click'
+    const dispatch = vi.fn(async (name: string) => name === 'click' || name === 'set_value'
       ? { effect: 'unverifiable' }
       : ++reads === 1
-        ? { snapshot_id: 's1', elements: [{ element_index: 0, element_token: 's1:0' }] }
-        : { snapshot_id: 's2', tree_diff: 'no change since s1', since_status: 'no_change' });
+        ? {
+            snapshot_id: 's1',
+            elements: [
+              { element_index: 0, element_token: 's1:0', role: 'AXButton' },
+              { element_index: 1, element_token: 's1:1', role: 'AXSecureTextField' },
+            ],
+          }
+        : { snapshot_id: 's2', ...diff });
     const call = await harness(dispatch);
     await call('get_window_state', { pid: 1, window_id: 2, query: 'Next', max_elements: 70, max_depth: 6 });
-    expect(await call('click', { pid: 1, element_token: 's1:0' })).toMatchObject({
-      postcheck: { ok: true, reusable_snapshot: false, data: { since_status: 'no_change' } },
-    });
+    const result = await call('click', { pid: 1, element_token: 's1:0' });
+    expect(result.postcheck).toMatchObject({ ok: true, reusable_snapshot: reusable });
     expect(dispatch).toHaveBeenLastCalledWith('get_window_state', {
       pid: 1, window_id: 2, session: 'recovery-test', query: 'Next', max_elements: 70, max_depth: 6,
-      include_screenshot: false, tree_format: 'markdown', since: 'latest',
+      include_screenshot: false, tree_format: 'markdown', since: 's1',
     }, expect.objectContaining({ observationPurpose: 'recovery' }));
-    expect(await call('click', { pid: 1, element_token: 's2:0' })).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
+    expect(await call('click', { pid: 1, element_token: 's1:0' })).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
+    if (!reusable) {
+      expect(result.postcheck).not.toHaveProperty('snapshot_id');
+      expect(result.postcheck.data).not.toHaveProperty('snapshot_id');
+      expect(await call('click', { pid: 1, element_token: 's2:0' })).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
+      return;
+    }
+    expect(result.postcheck).toMatchObject({ snapshot_id: expect.any(String), data: { snapshot_id: 's2' } });
+    expect(await call('set_value', { pid: 1, window_id: 2, element_token: 's2:1', value: 'x' })).toMatchObject({ errorCode: 'SECURE_FIELD' });
+    const before = dispatch.mock.calls.length;
+    expect(await call('click', { pid: 1, snapshot_id: result.postcheck.snapshot_id, element_index: 0 })).toMatchObject({ ok: true });
+    expect(dispatch.mock.calls[before]).toEqual(['click', expect.objectContaining({ element_index: 0, snapshot_id: 's2' }), expect.any(Object)]);
+  });
+
+  // 2026-09..12 audit: 469 of 1,034 readable action -> same-window re-reads came right after an
+  // action that already returned its observation, while the driver's next_call still said to
+  // read again. Unit MCP entry: an attached usable read replaces that advice; evidence-only
+  // postchecks keep it.
+  it.each<{ label: string; args: Record<string, unknown>; diff: Record<string, unknown>; attached?: string }>([
+    { label: 'explicit observation', args: { observe: {} }, diff: { elements: [{ element_index: 0, element_token: 's2:0' }] }, attached: 'observation' },
+    { label: 'carried postcheck', args: {}, diff: unchanged, attached: 'postcheck' },
+    { label: 'evidence-only postcheck', args: {}, diff: { ...valuesOnly, diff_counts: { added: 1, changed: 0, removed: 0 } } },
+  ])('drops the driver re-read advice only when a usable read is attached ($label)', async ({ args, diff, attached }) => {
+    let reads = 0;
+    const nextCall = { tool: 'get_window_state', arguments: { pid: 1, window_id: 2, since: 'latest' } };
+    const dispatch = vi.fn(async (name: string) => name === 'click'
+      ? { effect: 'unverifiable', hint: 'The click was sent but nothing confirmed it. Read what changed before clicking again.', next_call: nextCall }
+      : ++reads === 1
+        ? { snapshot_id: 's1', elements: [{ element_index: 0, element_token: 's1:0', role: 'AXButton' }] }
+        : { snapshot_id: 's2', ...diff });
+    const call = await harness(dispatch);
+    await call('get_window_state', { pid: 1, window_id: 2 });
+    const result = await call('click', { pid: 1, window_id: 2, element_token: 's1:0', ...args });
+    if (!attached) {
+      expect(result.data.next_call).toEqual(nextCall);
+      return;
+    }
+    expect(result.data).not.toHaveProperty('next_call');
+    expect(result.data.hint).toContain('nothing confirmed it');
+    expect(result.data.hint).toContain(`The ${attached} in this result is that read`);
+  });
+
+  // Same bench: without observe, a batch of unconfirmed steps must still leave evidence,
+  // as a single action would. Unit MCP entry: one read after the batch, diffed against the
+  // read the batch started from, never one per step.
+  it('reads once after a run_steps batch whose steps have no confirmed effect', async () => {
+    let reads = 0;
+    const dispatch = vi.fn(async (name: string) => name === 'get_window_state'
+      ? ++reads === 1
+        ? { snapshot_id: 's1', elements: [{ element_index: 0, element_token: 's1:0', role: 'AXButton' }] }
+        : { snapshot_id: 's2', ...valuesOnly }
+      : { effect: 'unverifiable' });
+    const call = await harness(dispatch);
+    await call('get_window_state', { pid: 1, window_id: 2 });
+    const steps = ['1', '2', '3'].map((key) => ({ tool: 'press_key', args: { key } }));
+    const batch = await call('run_steps', { pid: 1, window_id: 2, steps });
+    expect(batch).toMatchObject({
+      ok: true, outcome: { status: 'unknown' }, data: { unverified_steps: [0, 1, 2] },
+      postcheck: { ok: true, reusable_snapshot: true },
+    });
+    expect(dispatch.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'press_key', 'press_key', 'press_key', 'get_window_state']);
   });
 
   it("preserves interrupted typing progress without replaying input", async () => {

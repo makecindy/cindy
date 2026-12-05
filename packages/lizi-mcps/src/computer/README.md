@@ -162,16 +162,93 @@ and explicitly requests structured elements when supported.
 - `run_steps` runs 1 to 8 sequential window-scoped actions against one exact
   `pid`/`window_id` through Cindy's normal per-step dispatch guards (Zod,
   snapshot freshness, password-field refusal, hotkey blocklist, user-input yield)
-  with one optional final `observe` read, halting immediately on the first
-  refusal, error, or uncertain outcome. Desktop targets and nested batches or
-  trajectory replays are rejected before step 0 runs.
+  with one optional final `observe` read, halting on the first refusal, error,
+  partial input or suspected no-op. Desktop targets and nested batches or
+  trajectory replays are rejected before step 0 runs. Delivered steps whose
+  effect cannot be confirmed continue (see below).
 - Automatic post-action evidence (`postcheck`) omits driver `snapshot_id` and
-  structured `elements` so models cannot build unregistered `<snapshot>:<row>`
-  tokens from non-reusable evidence.
+  structured `elements` unless it is a carried-forward read (see below), so
+  models cannot build unregistered `<snapshot>:<row>` tokens from non-reusable
+  evidence.
 - Password-field protection checks observed AX/UIA secure metadata first (across
   all platforms), covers printable `press_key` typing as well as `type_text` and
   `set_value`, and fails closed (`SECURE_FIELD_CHECK_UNAVAILABLE`) if the host
   secure-target probe throws.
+
+## Batching, reusable readback and refusal routes (2026-12-05)
+
+A benchmark against a public Codex/cua-driver comparison and an audit of 116 real
+local tasks (2026-09..12) found: about 99% of window actions return
+`effect: "unverifiable"`; half of all actions were followed by a same-window read
+whose only purpose was fresh tokens; `run_steps` was never used successfully in
+real tasks because every batch stopped at step 1; only 5 of 49
+`select_menu_would_raise_window` refusals moved to `set_value`; browser key names
+(`ArrowDown`) and shifted symbols (`*`) were retried after "Unknown key name".
+The changes are general routing rules, not answers to benchmark items.
+
+- **`run_steps` continues past unconfirmed delivery.** A step that was delivered
+  without a driver failure, with `effect` `unverifiable`, or a selection-only
+  `confirmed` click, no longer stops the batch. Such steps are marked
+  `unverified` (their per-step hint and `next_call` are dropped) and listed in
+  `unverified_steps`; the batch outcome is `unknown` / `verify_state`. Without
+  `observe`, the batch reads once at the end (`postcheck`). Refusals, errors,
+  thrown `outcomeUnknown`, partial input and `suspected_noop` still stop it.
+- **Carried-forward postcheck.** The automatic read after an action asks the
+  driver for a diff against the session's latest observation of that window
+  (`since: <driver snapshot>`). When the driver answers `no_change`, or a diff with
+  zero added and zero removed rows and no `reindexed:` line, every row keeps its
+  index, so the tracker re-registers the previous tokens, frames and secure-field
+  metadata under the new driver snapshot (`WindowSnapshotTracker.carryForward`).
+  The postcheck then returns a usable `snapshot_id` and `reusable_snapshot: true`;
+  `no_visible_change: true` marks `no_change`, with a hint that text rows do not
+  show selection or focus. Anything else (rows added, removed or reindexed, a
+  fallback read, another baseline, or a window already re-read) stays evidence
+  only. Carry-forward never runs when another read has claimed the window since
+  the action invalidated it.
+- **No second read after an attached one.** An unconfirmed driver action ends
+  with `next_call: get_window_state`. When the result already holds a usable
+  read of that window (an `observe` observation or a carried postcheck), Cindy
+  drops that `next_call` and says the attached read is the one to act on. In the
+  real-task audit, 469 of 1,034 readable action → same-window re-reads followed
+  an action whose observation was already attached; another 208 followed a
+  postcheck that the carry-forward rule now makes reusable.
+- **Driver batching nudge.** cua-driver appends "Send known next actions in one
+  run_steps call … Ready: run_steps({…steps:[{click:{role,name}}…]})" to direct
+  action hints. That step shape is rejected by Cindy's `run_steps`, so
+  `normalizeBatchAdvice` ([result.ts](result.ts)) rewrites it in Cindy's
+  `{tool,args}` shape for direct calls and removes it inside a batch.
+- **Refusal routes.** `refusalAdvice` adds a ready call to known refusals:
+  `select_menu_would_raise_window` gets the exact `set_value` call for the same
+  element and "do not click the dropdown again"; an unknown `press_key` name gets
+  the one-physical-key rule (`hotkey` with shift and the base key, `type_text`, or
+  the app's on-screen control). It applies to thrown and returned refusals.
+- **Safari web dropdowns.** cua-driver sets a Safari `<select>` through
+  `osascript do JavaScript`, which Safari refuses unless its "Allow JavaScript
+  from Apple Events" developer setting is on. In the background the opened
+  menu's option is then refused as `element_outside_target_window` (the menu is
+  its own window) and arrow keys do not reach it (verified 2026-12-05).
+  `refusalAdvice` says so and points to the person (turn the setting on, or allow
+  foreground input) instead of a retry loop. Chromium and AppKit popups use the
+  driver's menu route and are unaffected. The same run showed `set_value` on a
+  Safari web text field reported as sent but not applied; the text row then has
+  no `= "…"` value, so the `run_steps` hint tells the Agent where to look.
+- **Key names.** `press_key` and `hotkey` map browser `KeyboardEvent` names
+  (`ArrowDown`, `ArrowUp`, `ArrowLeft`, `ArrowRight`, `Spacebar`, `" "`) to the
+  driver's names before dispatch; cua-driver 0.45 rejects them (0.73 maps them).
+- **AX "may have acted" errors.** `AXUIElementPerformAction` returning -25200,
+  -25205 or -25206 is classified `outcomeUnknown` by the desktop adapter
+  ([computer.ts](../../../../apps/desktop/src/main/mcp-integrations/computer.ts)),
+  matching upstream `press_error_may_have_acted`: Finder's `AXOpen` on a row
+  answers -25205 after it has opened the item, and a blind retry opens it twice.
+- **Multi-select (verified live on Finder, 2026-12-05).** Clicking the first row
+  and sending `press_key` `down` with `modifiers: ["shift"]` extends the selection
+  in the background. Shift/cmd-click needs foreground delivery. Text observations
+  do not show selection, so the postcheck reports `no_change`; confirm selection
+  with a screenshot.
+- **Background save/open panels.** A document app in the background disables
+  its File menu items; `invoke_menu` returns `background_unavailable` with driver
+  prose that explains it, and a synthetic Save As shortcut opens nothing
+  (TextEdit, 2026-12-05). No extra Cindy advice is added.
 
 ## Validation and cost, 2026-10-22
 
