@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { utilityProcess } from 'electron';
-import { adaptPluginNodeProcess, pluginNodeEnvironment } from '../cindy-brain/nodeRuntimeProcessAdapter.js';
+import { adaptPluginNodeProcess, mergeMissingEnv } from '../cindy-brain/nodeRuntimeProcessAdapter.js';
 import { GHOST_NODE_CHILD_MODE_FLAG } from '../../shared/ghost.js';
 import type { FeishuLocalNodeLauncher } from '@cindy/mcps/feishu-local';
 
@@ -19,12 +19,13 @@ export const launchFeishuLocalNodeWithUtilityProcess: FeishuLocalNodeLauncher = 
   cwd,
 ) => {
   const childEnv: Record<string, string> = {};
-  for (const [key, value] of Object.entries(pluginNodeEnvironment(SERVICE_NAME, process.env, true))) {
-    if (typeof value === 'string') childEnv[key] = value;
-  }
   for (const [key, value] of Object.entries(env)) {
     if (typeof value === 'string') childEnv[key] = value;
   }
+  // The shared port has already stripped account-scoped `LARKSUITE_CLI_*`
+  // overrides. Inheriting `process.env` here would restore them; only add the
+  // launcher-owned service identity to the caller's filtered environment.
+  mergeMissingEnv(childEnv, { CINDY_GHOST_ID: SERVICE_NAME });
   const child = utilityProcess.fork(
     path.join(__dirname, 'nodeRuntimeWorkerProcess.desktop.js'),
     [entrypoint, GHOST_NODE_CHILD_MODE_FLAG, ...argv],
