@@ -6,7 +6,7 @@ import {
   teammateFolderOfProjectPath,
 } from '@cindy/maker-shared/teammate-project';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
-import { matchesTaskCreators } from '@/features/bots/botFollowScopes';
+import { matchesSidebarTeammateFilter } from '@/features/bots/botFollowScopes';
 import type { TaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaLeadSession } from '@/lib/orcaSessionIdentity';
@@ -99,7 +99,7 @@ export function filterSidebarTasks(
     && (!hideIm || !isImSidebarSession(session))
     && (!hideTaskCreated || !session.createdBySession)
     && (cutoff === null || sessionActivityMs(session) >= cutoff)
-    && matchesTaskCreators(session, creators, creatorIndex));
+    && matchesSidebarTeammateFilter(session, creators, creatorIndex));
 }
 
 interface PreparedSidebarVisibility {
@@ -201,7 +201,7 @@ function isSessionHiddenWithPrepared(
   if (rules.hideIm && isImSidebarSession(normalized)) return true;
   if (rules.hideTaskCreated && Boolean(normalized.createdBySession)) return true;
   if (cutoff !== null && sessionActivityMs(normalized) < cutoff) return true;
-  if (!matchesTaskCreators(normalized, rules.creators, taskCreatorIndex)) return true;
+  if (!matchesSidebarTeammateFilter(normalized, rules.creators, taskCreatorIndex)) return true;
   if (vendorPredicate && !vendorPredicate(normalized)) return true;
 
   if (projectsSet !== null) {

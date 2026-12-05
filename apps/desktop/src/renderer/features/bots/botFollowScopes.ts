@@ -210,11 +210,11 @@ export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> 
   }, [scopes, profiles, remote, cloud, cindyIds]);
 }
 
-function taskCreatorSessionKey(id: string, deviceId?: string): string {
+export function taskCreatorSessionKey(id: string, deviceId?: string): string {
   return JSON.stringify([deviceId ?? null, id]);
 }
 
-function taskCreatorProjectKey(folder: string, deviceId?: string | null): string {
+export function taskCreatorProjectKey(folder: string, deviceId?: string | null): string {
   return JSON.stringify(['project', deviceId ?? null, folder]);
 }
 
@@ -233,6 +233,18 @@ export function matchesTaskCreators(
       : index.get(taskCreatorSessionKey(session.id, session.deviceLinkDeviceId));
   if (selected === 'none') return !isTeammateTaskSession(session) && folder === null && !creators?.size;
   return selected.some(key => creators?.has(key));
+}
+
+/**
+ * Sidebar「筛选 → 伙伴」只作用于伙伴的内容：不属于任何伙伴的任务始终显示，
+ * 伙伴的任务只在选中该伙伴时显示；「都不显示」隐藏全部伙伴任务。
+ */
+export function matchesSidebarTeammateFilter(
+  session: Session,
+  selected: 'all' | 'none' | readonly string[],
+  index: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  return matchesTaskCreators(session, selected, index) || matchesTaskCreators(session, 'none', index);
 }
 
 function useScopedBots(
