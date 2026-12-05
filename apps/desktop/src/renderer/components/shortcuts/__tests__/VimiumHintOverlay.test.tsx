@@ -22,6 +22,7 @@ vi.mock('react-i18next', () => ({
 import { VimiumHintOverlay } from '../VimiumHintOverlay';
 import { VimShortcutsDialog } from '../VimShortcutsDialog';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
+import { getAppShortcutPlatform } from '@/lib/appShortcutStore';
 import {
   VIM_HINTS_ACTIVE_DATASET_KEY,
   VIM_MODE_DOM_ATTR,
@@ -448,5 +449,51 @@ describe('vimModePreference & VimiumHintOverlay', () => {
     } finally {
       unregister();
     }
+  });
+
+  it('lets non-Vim modified app shortcuts execute on first press while dismissing active hints', () => {
+    const onPalette = vi.fn(() => true);
+    const onAttention = vi.fn(() => true);
+    function ShortcutListeners() {
+      useAppShortcut('command-palette', onPalette, { stopImmediate: true });
+      useAppShortcut('session-next-attention', onAttention);
+      return null;
+    }
+
+    const { getByTestId, queryByTestId } = render(
+      <>
+        <ShortcutListeners />
+        <button data-testid="nav-btn">Settings</button>
+        <VimiumHintOverlay />
+      </>,
+    );
+    mockRect(getByTestId('nav-btn'), 20, 20);
+
+    // Enable Vim mode after ShortcutListeners already registered on window capture
+    act(() => {
+      setVimModeEnabled(true);
+    });
+
+    // Open hints with 'f', then press Ctrl+K / Cmd+K once: command palette must fire immediately and dismiss hints
+    fireEvent.keyDown(document.body, { key: 'f' });
+    expect(queryByTestId('vimium-hints-overlay')).not.toBeNull();
+
+    const isMac = getAppShortcutPlatform() === 'darwin';
+    fireEvent.keyDown(document.body, {
+      key: 'k',
+      code: 'KeyK',
+      ctrlKey: !isMac,
+      metaKey: isMac,
+    });
+    expect(onPalette).toHaveBeenCalledTimes(1);
+    expect(queryByTestId('vimium-hints-overlay')).toBeNull();
+    expect(document.body.dataset[VIM_HINTS_ACTIVE_DATASET_KEY]).toBeUndefined();
+
+    // Open hints again, press Ctrl+U (Vim-owned): must still yield attention shortcut and dismiss hints
+    fireEvent.keyDown(document.body, { key: 'f' });
+    expect(queryByTestId('vimium-hints-overlay')).not.toBeNull();
+    fireEvent.keyDown(document.body, { key: 'u', code: 'KeyU', ctrlKey: true });
+    expect(onAttention).not.toHaveBeenCalled();
+    expect(queryByTestId('vimium-hints-overlay')).toBeNull();
   });
 });

@@ -6,6 +6,7 @@ import { isAppInteractionLocked } from '@/lib/appInteractionLock';
 import {
   VIM_HINTS_ACTIVE_DATASET_KEY,
   clearComposerVimPending,
+  registerVimHintsDismiss,
   useVimModeEnabled,
 } from '@/lib/vimModePreference';
 import {
@@ -231,6 +232,7 @@ export function VimiumHintOverlay() {
       }
     };
 
+    const unregisterHintsDismiss = registerVimHintsDismiss(clearHints);
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('mousedown', onCancel, true);
     window.addEventListener('wheel', onCancel, { capture: true, passive: true });
@@ -238,6 +240,7 @@ export function VimiumHintOverlay() {
     window.addEventListener('blur', onCancel);
 
     return () => {
+      unregisterHintsDismiss();
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('mousedown', onCancel, true);
       window.removeEventListener('wheel', onCancel, true);

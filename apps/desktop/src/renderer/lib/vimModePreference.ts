@@ -88,3 +88,21 @@ export function registerComposerVimPendingClearer(clearer: () => void): () => vo
 export function clearComposerVimPending(): void {
   pendingClearers.forEach((clearer) => clearer());
 }
+
+/**
+ * 提示浮层关闭回调注册表：当早于 `VimiumHintOverlay` 注册的 `useAppShortcut`
+ * （含 `stopImmediate: true`）在提示激活态下直接消费 `Ctrl+K` / `⌘K` 等快捷键时，
+ * 同步关闭提示浮层，避免浮层残留。
+ */
+const hintsDismissers = new Set<() => void>();
+
+export function registerVimHintsDismiss(dismiss: () => void): () => void {
+  hintsDismissers.add(dismiss);
+  return () => {
+    hintsDismissers.delete(dismiss);
+  };
+}
+
+export function dismissVimHints(): void {
+  hintsDismissers.forEach((dismiss) => dismiss());
+}

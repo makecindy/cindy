@@ -13,6 +13,7 @@ import {
 import { isAppInteractionLocked } from '../lib/appInteractionLock';
 import { getTerminalPreferCtrlShortcuts } from '../lib/terminalShortcutPriority';
 import { subscribeForwardedAppShortcut } from '../lib/desktopShortcutCommands';
+import { dismissVimHints, isVimHintsActive } from '../lib/vimModePreference';
 import { shouldYieldAppShortcutToVim } from '../lib/vimiumHints';
 
 export interface UseAppShortcutOptions {
@@ -109,6 +110,9 @@ export function useAppShortcut(
         return;
       }
       if (!handlerRef.current(event)) return;
+      if (isVimHintsActive()) {
+        dismissVimHints();
+      }
       event.preventDefault();
       event.stopPropagation();
       if (stopImmediate) event.stopImmediatePropagation();

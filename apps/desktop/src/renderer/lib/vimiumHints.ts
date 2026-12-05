@@ -472,7 +472,14 @@ export function scrollLeftSidebar(
  */
 export function shouldYieldAppShortcutToVim(event: KeyboardEvent): boolean {
   if (!getVimModeEnabled()) return false;
-  if (isVimHintsActive()) return true;
+  if (isVimHintsActive()) {
+    // 提示层仅消费无修饰键按键（Esc / Backspace / 标签字母）；
+    // 带 Ctrl / Meta / Alt 的应用快捷键（如 Ctrl+K / ⌘K）由提示层关闭后照常执行，
+    // 但若按键本身被 Vim Normal 模式接管（如 Ctrl+U），仍继续走下方判断让位。
+    if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+      return true;
+    }
+  }
   if (!canTriggerVimiumHintsFromTarget(event.target)) return false;
 
   const lowerKey = event.key.toLowerCase();
