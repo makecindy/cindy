@@ -19539,7 +19539,8 @@
         "compactResumeFirst": "먼저 메시지를 보내 작업을 재개한 다음 컨텍스트를 압축하세요.",
         "compactNothing": "아직 압축할 내용이 없습니다",
         "sessionBranches": "세션 분기",
-        "copySessionLink": "세션 링크 복사"
+        "copySessionLink": "세션 링크 복사",
+        "mutedByProject": "프로젝트 따름"
       },
       "sessionBranches": {
         "title": "세션 분기",
@@ -25921,7 +25922,13 @@
     "sourceShort_local": "로컬 폴더",
     "sourceHint_local": "이름을 입력해 새로 만들거나 기존 폴더를 선택하세요.",
     "chooseExistingFolder": "기존 폴더 선택",
-    "changeMainDirectory": "변경"
+    "changeMainDirectory": "변경",
+    "muteNotifications": "알림 끄기",
+    "muteNotificationsHint": "이 프로젝트의 작업은 기본적으로 조용히 완료됩니다. 정상 완료 시 알림과 읽지 않음 표시를 띄우지 않으며 대기함에도 들어가지 않습니다. 오류나 확인 요청은 평소대로 알려줍니다.",
+    "mutedToast": "이 프로젝트의 알림을 껐습니다",
+    "unmutedToast": "이 프로젝트의 알림을 켰습니다",
+    "muteFailed": "프로젝트 알림 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
+    "alreadyMutedByProject": "소속 프로젝트의 알림이 꺼져 있습니다. 프로젝트 설정에서 해제해 주세요."
   },
   "taskManagement": {
     "scope": "이 컴퓨터의 현재 계정에만 적용됩니다.",

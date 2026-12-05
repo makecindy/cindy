@@ -101,6 +101,7 @@ import {
 import { attachedSourceRouteForPluginEngine, isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { MixedBalanceProvider } from './MixedBalance';
 import {
+  applyDraftRouteTaskEffort,
   applyDraftSourceRouteAttach,
   buildPanelModelGroups,
   resolveModelSelectorDeviceGroups,
@@ -6056,19 +6057,31 @@ export function ModelSelector({
           if (session) {
             return session.onSelectEffort ? session.onSelectEffort(value) : session.onSelectModel(modelId, value);
           }
-          const applied = adjust!({
-            providerId: engine.providerId, modelId, effort: value,
-            ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
-          });
-          // 草稿选着合并插件引擎路由时，在胶囊右侧快捷调档必须保持路由附挂，不能退回单成员；
-          // 同时二次校验该路由确含当前插件引擎的 acp 候选，避免把休眠内置模型的路由写回草稿。
-          const verifiedRoute = activeSourceRouteName && effectiveTriggerModelGroup && modelGroups?.onAttach
+          // 二次校验当前路由确含该插件引擎的 acp 候选，避免把休眠内置模型的路由误当成有效合并路由。
+          const verifiedRoute = activeSourceRouteName && effectiveTriggerModelGroup && modelGroups
             ? attachedSourceRouteForPluginEngine(modelGroups.config, effectiveTriggerModelGroup, {
                 providerId: engine.providerId,
                 modelId,
                 deviceId: engine.deviceId,
               })
             : null;
+          // 已提供仅改档位的 onSelectEffort 时，由它单次保留既有 modelGroup 与固定标记，仅同步本窗口任务档位；
+          // 不再紧跟着调 onAttach 二次写回 modelGroup / sourcePinned: false，避免取消另一窗口并发固定的执行来源。
+          if (pluginEngines?.onSelectEffort) {
+            const applied = pluginEngines.onSelectEffort({
+              providerId: engine.providerId, modelId, effort: value,
+              ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+            });
+            return applyDraftRouteTaskEffort(
+              applied,
+              verifiedRoute ? value : undefined,
+              modelGroups?.taskEffort?.onChange,
+            );
+          }
+          const applied = adjust!({
+            providerId: engine.providerId, modelId, effort: value,
+            ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+          });
           return verifiedRoute && modelGroups?.onAttach
             ? applyDraftSourceRouteAttach(applied, verifiedRoute.id, modelGroups.onAttach, value)
             : applied;

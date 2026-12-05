@@ -1278,6 +1278,8 @@ export class Maker {
       sessionInstanceId,
       agentKind: meta.agentKind,
       workDir: startOpts.workingDir,
+      projectDir: meta.projectDir,
+      workspaceKind: meta.workspaceKind,
       handle,
       hostStartupPreferences: opts.hostStartupPreferences,
       beforeTurn: this.lifecycleHooks.beforeTurn,

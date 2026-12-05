@@ -229,6 +229,8 @@ type MakerSendOptions = {
     [FORWARDED_REQUEST_RECEIPT]?: AgentInputQueuedMessage['autoReviewUserText'];
     botTaskCoordination?: AgentInputQueuedMessage['botTaskCoordination'];
     sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
+    /** Host-owned preset-silent marker (excluded from owner intervention SQL & adds wire note). */
+    silentInput?: unknown;
     /** 插件来源(只写入 agentMeta.sourcePlugin 并生成 `[消息来源]`,不传给 maker-core)。 */
     sourcePlugin?: unknown;
     clientId?: unknown;
@@ -653,6 +655,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
   [FORWARDED_REQUEST_RECEIPT]?: AgentInputQueuedMessage['autoReviewUserText'];
   botTaskCoordination?: AgentInputQueuedMessage['botTaskCoordination'];
   sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
+  silentInput?: true;
   sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
   clientId: string;
   content: unknown;
@@ -678,6 +681,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
     ...(persist[FORWARDED_REQUEST_RECEIPT] && typeof persist[FORWARDED_REQUEST_RECEIPT] === 'object' ? { [FORWARDED_REQUEST_RECEIPT]: persist[FORWARDED_REQUEST_RECEIPT] } : {}),
     ...(persist.botTaskCoordination ? { botTaskCoordination: persist.botTaskCoordination } : {}),
     ...(persist.sharedTaskAuthor ? { sharedTaskAuthor: persist.sharedTaskAuthor } : {}),
+    ...(persist.silentInput === true ? { silentInput: true as const } : {}),
     ...(sourcePlugin ? { sourcePlugin } : {}),
     clientId: persist.clientId,
     content: persist.content,
@@ -1841,6 +1845,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             {
               visibleText: reconcilePersistText,
               autoResume: soForReconcile.persistUserMessage?.autoResume === true,
+              silentTurn: soForReconcile.persistUserMessage?.silentInput === true,
               sendToSession: sess.sendToSessionHint,
             },
           )
@@ -2326,6 +2331,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(dispatchRoute ? { dispatchRoute } : {}),
                         ...(persistUserMessage.botTaskCoordination ? { botTaskCoordinationInput: persistUserMessage.botTaskCoordination } : {}),
                         ...(persistUserMessage.sharedTaskAuthor ? { sharedTaskAuthor: persistUserMessage.sharedTaskAuthor } : {}),
+                        ...(persistUserMessage.silentInput ? { silentInput: true } : {}),
                         // 来源标签数据(只用于归属展示,不是权限判据)。
                         ...(sourceDevice ? { sourceDevice } : {}),
                         ...(persistUserMessage.sourcePlugin ? { sourcePlugin: persistUserMessage.sourcePlugin } : {}),
