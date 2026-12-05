@@ -33,6 +33,11 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'database-size-warning:measure': 'c9bd9ed1d781ef24',
   'database-size-warning:reset-settings': '3788a2987f6c1e1b',
   'database-size-warning:set-settings': '243ee38faa168f76',
+  'git-context:find-linked-worktree': 'eb2fe855a52a63ae',
+  'git-context:get': '7201582040c55a24',
+  'git-context:get-for-session': '6defe11d04770846',
+  'git-context:pr-refs:list': 'b6454c820dc514e6',
+  'git-context:pr-refs:list-all': '852e88dca5f3bba3',
   'local-db:bots:model-chain-settings-get': '94e8033fa6152d2f',
   'local-db:bots:model-chain-settings-reset': '756e6e6432337950',
   'local-db:bots:model-chain-settings-set': 'a29019f7370c553e',
@@ -165,6 +170,9 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'skillhub:sync': '9fbdd9c4f261c773',
   'skillhub:validate-frontmatter': '235ac056b3d8e509',
   'skillhub:write-file': 'bfb3922aae6bfb9e',
+  'worktree:branch-sync-status': '79d9ae541aff9460',
+  'worktree:get-for-session': '8077e4ba7b0c00fc',
+  'worktree:list-all': '8efaeb1566d27657',
 };
 
 const sorted = (values: readonly string[]) => [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));

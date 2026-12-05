@@ -94,6 +94,8 @@ export interface MenubarWindowInput {
   /** 0...100 used. */
   usedPercent: number;
   resetsAtMs: number | null;
+  /** Display-only end of a non-resetting allowance. */
+  expiresAtMs?: number;
   windowMinutes: number;
 }
 
@@ -574,7 +576,8 @@ function quotaWindowScope(window: MenubarWindowInput) {
 }
 
 function isLiveQuotaWindow(window: MenubarWindowInput, nowMs: number): boolean {
-  return Number.isFinite(window.usedPercent) && (window.resetsAtMs === null || window.resetsAtMs > nowMs);
+  const deadline = window.resetsAtMs ?? window.expiresAtMs;
+  return Number.isFinite(window.usedPercent) && (deadline === undefined || deadline > nowMs);
 }
 
 /**
@@ -660,6 +663,13 @@ class Builder {
 
   private get t(): MenubarTranslate {
     return this.input.t;
+  }
+
+  private expiryLabel(atMs: number): string {
+    const date = new Intl.DateTimeFormat(this.input.locale, {
+      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+    }).format(atMs);
+    return this.t('cell.expiresAt', { date });
   }
 
   private state(source: MenubarSubscriptionInput): SubscriptionState {
@@ -1472,6 +1482,8 @@ class Builder {
       when = this.ago(seenAtMs);
     } else if (limit.window.resetsAtMs !== null) {
       when = this.shortDuration(limit.window.resetsAtMs - this.input.nowMs);
+    } else if (limit.window.expiresAtMs !== undefined) {
+      when = this.expiryLabel(limit.window.expiresAtMs);
     } else if (cycleLimit.window.resetsAtMs !== null) {
       when = this.shortDuration(cycleLimit.window.resetsAtMs - this.input.nowMs);
     }
@@ -1484,7 +1496,8 @@ class Builder {
     const whenLevel = unusedAtReset ? panelLevel(resetTimeLevel(cycleLimit.leftMs, true)) : 'normal';
     const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
       && cycleLimit.window.resetsAtMs !== null && cycleLimit.window.resetsAtMs > this.input.nowMs;
-    const resetsAtMs = seenAtMs !== null ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
+    const resetsAtMs = seenAtMs !== null || limit.window.expiresAtMs !== undefined
+      ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
     // The hatched level is what can be used right after the countdown shown, drawn only when that
     // is within five hours: every window that has reset by then is full again, every other one
     // still caps (a weekly reset lifts neither the 5h window nor a monthly limit).
@@ -1760,6 +1773,13 @@ class Builder {
     }
     const facts: MenubarFact[] = [];
     for (const window of limits) {
+      if (window.window.expiresAtMs !== undefined) {
+        facts.push({
+          label: this.windowLabel(window.window),
+          value: this.expiryLabel(window.window.expiresAtMs),
+          sub: this.t('fact.timeLeft', { duration: this.duration(window.window.expiresAtMs - this.input.nowMs) }),
+        });
+      }
       if (window.window.resetsAtMs === null) continue;
       facts.push({
         label: window.remaining <= 0 ? this.t('fact.resetsFull') : this.t('fact.windowResets', { window: this.windowLabel(window.window) }),

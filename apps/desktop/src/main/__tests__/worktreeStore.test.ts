@@ -137,10 +137,13 @@ describe('worktreeStore', () => {
 
   it('replaces pooled generations atomically in the registry', async () => {
     const store = await import('../worktree/worktreeStore');
+    const { commitVolatileAppSession } = await import('../appSessionState');
+    commitVolatileAppSession('cloud', 'pool-owner', true);
     const previous: WorktreeMeta = {
       sessionId: 'previous', name: 'old', path: '/repo/.xdt-worktrees/old',
       baseRepo: '/repo', branch: 'xdt/old', sourceBranch: 'main',
       createdAt: '2026-05-26T00:00:00.000Z', ephemeral: true,
+      ownerStamp: { dataOwnerId: 'pool-owner' },
     };
     const next: WorktreeMeta = {
       ...previous, sessionId: 'next', name: 'new', path: '/repo/.xdt-worktrees/new',
@@ -154,6 +157,23 @@ describe('worktreeStore', () => {
     expect(store.get(previous.sessionId)).toBeNull();
     expect(store.get(next.sessionId)).toEqual(next);
     expect(setWorktreePathInDbMock).toHaveBeenCalledWith(next.sessionId, next.path);
+  });
+
+  it.each(['switch', 'return'] as const)('does not publish when an account transition occurs under the write lock (%s)', async (transition) => {
+    const store = await import('../worktree/worktreeStore');
+    const { commitVolatileAppSession } = await import('../appSessionState');
+    commitVolatileAppSession('cloud', 'owner-a', true);
+    const meta: WorktreeMeta = {
+      sessionId: 'stale-owner', name: 'stale-owner', path: path.join(profile, 'checkout'),
+      baseRepo: profile, branch: 'cindy/stale-owner', sourceBranch: 'main',
+      createdAt: '2026-05-26T00:00:00.000Z',
+    };
+    await expect(store.set(meta.sessionId, meta, async () => {
+      commitVolatileAppSession('cloud', 'owner-b', true);
+      if (transition === 'return') commitVolatileAppSession('cloud', 'owner-a', true);
+    })).rejects.toThrow('Worktree ownership changed');
+    expect(store.get(meta.sessionId)).toBeNull();
+    expect(setWorktreePathInDbMock).not.toHaveBeenCalled();
   });
 
   // #15530: cleanup captures an alias before Git removes its directory. Compare
