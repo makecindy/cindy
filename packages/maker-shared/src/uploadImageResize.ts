@@ -6,7 +6,7 @@
  *
  * 超长截图 / 宽幅全景（如 1080×20000）若无视长宽比一律把长边压到 2048，短边会缩到
  * ~100px 导致文字完全不可读。这里按四段连续约束计算缩放比例：
- *  1. 长边 ≤ maxLongEdge(2048) → 不缩（返回 null）；
+ *  1. 长边 ≤ maxLongEdge(2048) 且总像素未超限 → 不缩（返回 null）；
  *  2. 先按 maxLongEdge 缩放；若缩放后短边低于 min(origShort, minShortEdge(800))，
  *     则放宽到保住短边下限（绝不放大窄图）；
  *  3. 总像素上限 maxPixels(12_000_000) 兜底上传体积与解码内存；
@@ -56,19 +56,20 @@ export function planUploadImageResize(
   const h = normalizePositiveDim(height);
   if (w <= 0 || h <= 0) return null;
 
-  const hardMaxLongEdge = Math.floor(
+  const hardMaxLongEdge = Math.max(1, Math.floor(
     normalizePositiveLimit(limits.hardMaxLongEdge, UPLOAD_IMAGE_HARD_MAX_LONG_EDGE),
-  );
+  ));
   const maxLongEdge = Math.min(
     normalizePositiveLimit(limits.maxLongEdge, UPLOAD_IMAGE_MAX_LONG_EDGE),
     hardMaxLongEdge,
   );
   const minShortEdge = normalizePositiveLimit(limits.minShortEdge, UPLOAD_IMAGE_MIN_SHORT_EDGE);
-  const maxPixels = normalizePositiveLimit(limits.maxPixels, UPLOAD_IMAGE_MAX_PIXELS);
+  const maxPixels = Math.max(1, normalizePositiveLimit(limits.maxPixels, UPLOAD_IMAGE_MAX_PIXELS));
 
   const longEdge = Math.max(w, h);
   const shortEdge = Math.min(w, h);
-  if (longEdge <= maxLongEdge) return null;
+  const totalPixels = w * h;
+  if (longEdge <= maxLongEdge && totalPixels <= maxPixels) return null;
 
   // 1) 普通长宽比：把长边压到 maxLongEdge。
   let scale = maxLongEdge / longEdge;
@@ -80,7 +81,6 @@ export function planUploadImageResize(
   }
 
   // 3) 总像素上限兜底：避免极端长图上传体积和解码内存失控。
-  const totalPixels = w * h;
   if (totalPixels * scale * scale > maxPixels) {
     scale = Math.min(scale, Math.sqrt(maxPixels / totalPixels));
   }
@@ -92,12 +92,17 @@ export function planUploadImageResize(
 
   if (scale >= 1) return null;
 
-  const targetLong = Math.min(Math.max(1, Math.round(longEdge * scale)), hardMaxLongEdge);
+  const roundedLong = Math.min(Math.max(1, Math.round(longEdge * scale)), hardMaxLongEdge);
+  // 调用方只传长边，编码器可能把短边向上取整。先用短边的整数上界限制长边，
+  // 再按收紧后的长边重算短边，保证两边的乘积不超过像素预算。
+  const shortUpperBound = Math.max(1, Math.ceil((shortEdge * roundedLong) / longEdge));
+  const targetLong = Math.max(1, Math.min(roundedLong, Math.floor(maxPixels / shortUpperBound)));
   if (targetLong >= longEdge) return null;
 
-  const targetWidth = w >= h ? targetLong : Math.max(1, Math.round((w * targetLong) / h));
-  const targetHeight = h > w ? targetLong : Math.max(1, Math.round((h * targetLong) / w));
-  if (targetWidth >= w && targetHeight >= h) return null;
-
-  return { width: targetWidth, height: targetHeight, longEdge: targetLong };
+  const targetShort = Math.max(1, Math.round((shortEdge * targetLong) / longEdge));
+  return {
+    width: w >= h ? targetLong : targetShort,
+    height: h > w ? targetLong : targetShort,
+    longEdge: targetLong,
+  };
 }
