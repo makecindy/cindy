@@ -640,6 +640,54 @@ it('persists server-switchable realtime tiers without snapshotting modelId and d
   ).toMatchObject({ modelId: 'gpt-realtime-2.2', voice: 'cedar', speed: 1.4 });
 });
 
+it('uses only the effective tier preference when Pro falls back to Standard', () => {
+  const guide = {
+    voices: [{ id: 'longanqian', name: 'longanqian' }],
+    defaultVoiceId: 'longanqian',
+    speed: { min: 0.25, max: 1.5, default: 1.1 },
+    tools: { supported: true },
+    inputTranscription: { supported: false },
+  };
+  const makeModel = (id: string, recommendedTier: 'standard' | 'pro'): RealtimeVoiceModel => ({
+    id,
+    name: id,
+    providerId: 'xd',
+    providerName: 'Cindy AI',
+    protocol: 'openai-realtime',
+    protocolLocked: true,
+    recommendedTier,
+    realtimeVoice: guide,
+  });
+  const standard = makeModel('qwen-audio-3.1-realtime-flash', 'standard');
+  const pro = makeModel('qwen-audio-3.1-realtime-plus', 'pro');
+
+  let settings = normalizeVoiceInputSettings({});
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimeTierPreference(settings, 'pro', { speed: 1.4 }),
+  });
+
+  // The directory temporarily lacks Pro, so the call falls back to Standard's
+  // model and its default preference instead of leaking Pro's speed.
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings,
+      realtimeModels: [standard],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: standard.id, voice: 'longanqian', speed: 1.1 });
+
+  // The Pro preference remains stored and applies once Pro returns.
+  expect(globalVoicePreference(settings).realtimeTierVoicePreferences).toEqual({ pro: { speed: 1.4 } });
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings,
+      realtimeModels: [standard, pro],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: pro.id, voice: 'longanqian', speed: 1.4 });
+});
+
 it('replaces a stale cross-vendor tier voice when only the new speed is saved', () => {
   const makeGuide = (
     voices: string[],

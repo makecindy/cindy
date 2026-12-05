@@ -502,8 +502,11 @@ function resolveCatalogRealtime(
   if (!candidate) return null;
   const protocol = candidate.protocol ?? 'openai-realtime';
   if (candidate.providerId === 'xd') {
+    // The selected tier may fall back to another tier's model. Use only the
+    // effective model's preference so the phone, desktop preview and dial all
+    // agree; the other tier's saved preference stays for when it returns.
     const effectiveTier = candidate.recommendedTier ?? tier;
-    const tierPref = tierVoicePreferences?.[effectiveTier] ?? tierVoicePreferences?.[tier];
+    const tierPref = tierVoicePreferences?.[effectiveTier];
     const { voice, speed } = guidedRealtimeOutput(
       candidate.realtimeVoice,
       tierPref?.voice ?? '',

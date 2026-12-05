@@ -257,9 +257,7 @@ export function VoiceConversationGlobalSettingsCard() {
     const protocol = defaultRealtimeModel.protocol ?? 'openai-realtime';
     if (defaultRealtimeModel.providerId === 'xd') {
       const effectiveTier = defaultRealtimeModel.recommendedTier ?? activeRealtimeTier;
-      const tierPref =
-        pref.realtimeTierVoicePreferences?.[effectiveTier] ??
-        pref.realtimeTierVoicePreferences?.[activeRealtimeTier];
+      const tierPref = pref.realtimeTierVoicePreferences?.[effectiveTier];
       const { voice, speed } = guidedRealtimeOutput(
         defaultRealtimeModel.realtimeVoice,
         tierPref?.voice ?? '',
