@@ -11,7 +11,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
 import { useModelPickerAccount, type ModelPickerAccountInfo } from './ModelPickerAccount';
-import type { ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { providerUsageReaderSource, providerWeeklyQuotaSource } from '../../../shared/providerQuotaSource';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
@@ -209,6 +209,7 @@ export interface ProviderUsageSnapshots {
   stepFunPlan?: StepFunPlanUsageSnapshot | null;
   mimoTokenPlan?: MimoTokenPlanUsageSnapshot | null;
   commandCode?: CommandCodeUsageSnapshot | null;
+  commandCodeRuntime?: AgentKind;
   codex: CodexQuotaView | null;
   claude: ClaudeSubscriptionUsageSnapshot | null;
   xai: XaiSubscriptionUsageSnapshot | null;
@@ -298,6 +299,8 @@ export function useProviderUsageSnapshots(
       && accountUsage.result.snapshot.kind === 'stepfun-plan-quota' ? accountUsage.result.snapshot : null,
     mimoTokenPlan: source === 'mimo-token-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'mimo-token-plan-quota' ? accountUsage.result.snapshot : null,
+    commandCodeRuntime: source === 'command-code' && accountUsage.result?.status === 'ready'
+      ? accountUsage.result.agent : undefined,
     commandCode: source === 'command-code' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'command-code-quota' ? accountUsage.result.snapshot : null,
     opencodeGo: source === 'opencode-go' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale

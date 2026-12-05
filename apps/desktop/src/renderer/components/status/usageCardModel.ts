@@ -483,17 +483,17 @@ export function buildCommandCodeUsageCard(
   nowMs: number,
   locale?: string,
 ): UsageCardAccount {
-  const windows: UsageCardWindow[] = snapshot?.windows.map(window => ({
+  const activeWindows = snapshot?.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs) ?? [];
+  const windows: UsageCardWindow[] = activeWindows.map(window => ({
     key: window.id,
     title: t(COMMAND_CODE_WINDOW_LABELS[window.id]),
     showRemaining: true,
     window: { utilization: window.usedPercent, resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
     paceWindowMinutes: window.id === 'fiveHour' ? 300 : window.id === 'weekly' ? 10_080 : undefined,
-  })) ?? [];
-  const monthly = snapshot?.windows.find(window => window.id === 'monthly');
+  }));
+  const monthly = activeWindows.find(window => window.id === 'monthly');
   const details: string[] = [];
-  if (snapshot && monthly && (monthly.resetsAt === null || monthly.resetsAt > nowMs)
-    && snapshot.monthlyCreditsGranted !== null && snapshot.monthlyCreditsGranted > 0) {
+  if (snapshot && monthly && snapshot.monthlyCreditsGranted !== null && snapshot.monthlyCreditsGranted > 0) {
     const format = new Intl.NumberFormat(locale, { maximumFractionDigits: 4 });
     details.push(t('providerAccountUsage.commandCode.creditsLine', {
       remaining: format.format(snapshot.monthlyCredits),

@@ -546,6 +546,7 @@ it('renders Command Code windows, live countdown, and monthly credits in the tas
   await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
   expect(chip.textContent).toContain('48秒');
   expect(within(card).queryByText('剩余 68.5 / 100 credits')).toBeNull();
+  expect(within(card).getAllByRole('progressbar')).toHaveLength(2);
 });
 
 // #4907: QuotaHoverCard tests cover the threshold, but the real chip never supplied

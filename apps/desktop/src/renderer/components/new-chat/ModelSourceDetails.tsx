@@ -7,7 +7,7 @@ import { opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
-import type { ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
   FIVE_HOUR_WINDOW_MINUTES,
@@ -59,7 +59,7 @@ function SourceUsageProvider({
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, commandCode } = useProviderUsageSnapshots(
+  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, commandCode, commandCodeRuntime } = useProviderUsageSnapshots(
     provider,
     scope,
     { web: true },
@@ -67,9 +67,9 @@ function SourceUsageProvider({
   const value = useMemo(() => {
     if (!source) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, commandCode });
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, commandCode, commandCodeRuntime });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, commandCode]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, commandCode, commandCodeRuntime]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -293,6 +293,7 @@ export function ModelSourceDetails({
   customProviderName,
   accountIdentity,
   modelId,
+  agent,
   className,
 }: {
   providerId: string;
@@ -300,6 +301,7 @@ export function ModelSourceDetails({
   customProviderName?: boolean;
   accountIdentity?: string;
   modelId: string;
+  agent?: AgentKind;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -355,7 +357,13 @@ export function ModelSourceDetails({
         : formatClaudeSubscriptionPlanLabel(account.plan, account.planTier, account.planDisplayName);
     return { percent, title: [name, memberPlan, detail || '—'].filter(Boolean).join(' · ') };
   });
-  const quota = modelSourceQuota(usages.get(providerId), modelId, nowMs);
+  const sourceUsage = usages.get(providerId);
+  // A connection may have separate keys and routes for each runtime.
+  const quota = modelSourceQuota(
+    sourceUsage?.source === 'command-code' && (!agent || sourceUsage.commandCodeRuntime !== agent) ? undefined : sourceUsage,
+    modelId,
+    nowMs,
+  );
   const { windows } = quota;
   const plan = pickerAccount
     ? codex

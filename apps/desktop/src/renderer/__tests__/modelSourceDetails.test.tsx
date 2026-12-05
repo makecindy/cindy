@@ -152,7 +152,7 @@ describe('model source second line', () => {
       access: { kind: 'api' },
     };
     const fetchProviderAccountUsage = vi.fn(async () => ({
-      status: 'ready', stale: false, snapshot: {
+      status: 'ready', stale: false, agent: 'pi', snapshot: {
         kind: 'command-code-quota', planId: 'goat', fetchedAt: now,
         monthlyCredits: 30, monthlyCreditsGranted: 100,
         windows: [
@@ -171,7 +171,8 @@ describe('model source second line', () => {
     try {
       const view = render(<>
         <ModelSourceUsageProvider providers={[commandCode]} scope={local}>
-          {details(commandCode.id, 'command')}
+          <ModelSourceDetails providerId={commandCode.id} label="Command Pi" modelId="command" agent="pi" />
+          <ModelSourceDetails providerId={commandCode.id} label="Other Codex" modelId="other" agent="codex" />
         </ModelSourceUsageProvider>
         <RailQuota deviceId={null} />
       </>);
@@ -179,6 +180,7 @@ describe('model source second line', () => {
       expect(fetchProviderAccountUsage).toHaveBeenCalledWith({ providerId: commandCode.id, agent: 'pi', forceRefresh: false });
       const source = view.container.querySelector('[data-model-source-details]');
       expect(source?.textContent).toContain('GOAT');
+      expect(screen.getByText('Other Codex').closest('[data-model-source-details]')?.getAttribute('title')).toBe('Other Codex');
       expect(source?.getAttribute('title')).toContain('providerAccountUsage.kimi.limit_5h · 20秒 · 剩余 10%');
       expect(source?.getAttribute('title')).toContain('providerAccountUsage.kimi.limit_7d · 剩余 60%');
       expect(source?.getAttribute('title')).toContain('providerAccountUsage.kimi.limit_month_total · 15天 · 剩余 30%');
@@ -189,7 +191,8 @@ describe('model source second line', () => {
       fetchProviderAccountUsage.mockClear();
       view.rerender(<>
         <ModelSourceUsageProvider providers={[commandCode]} scope={{ deviceId: 'another-device' }}>
-          {details(commandCode.id, 'command')}
+          <ModelSourceDetails providerId={commandCode.id} label="Command Pi" modelId="command" agent="pi" />
+          <ModelSourceDetails providerId={commandCode.id} label="Other Codex" modelId="other" agent="codex" />
         </ModelSourceUsageProvider>
         <RailQuota deviceId="another-device" />
       </>);
