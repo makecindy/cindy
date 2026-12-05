@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "套額"
+      "allowance": "套額",
+      "resetsAt": "復期 {{at}}",
+      "expiresAt": "屆期 {{at}}",
+      "expiresIn": "{{time}} 後逾期"
     },
     "bailian": {
       "dashboard": "啟百煉用量頁",
@@ -1680,6 +1683,7 @@
       "lastsDays": "約{{n}}日",
       "lastsDaysShort": "{{n}}日",
       "resetsIn": "{{duration}}後重置",
+      "expiresAt": "{{date}}期滿",
       "credits": "credits"
     },
     "a11y": {
