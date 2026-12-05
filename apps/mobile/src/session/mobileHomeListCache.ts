@@ -365,6 +365,12 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
   // source === null means a confirmed ordinary task; dropping null to undefined forces
   // CindyMakeSessionGate to re-verify against the host on cold start.
   if (typeof item.source === 'string' || item.source === null) session.source = item.source;
+  if (typeof item.imChannel === 'string' && item.imChannel.trim()) {
+    session.imChannel = truncateText(item.imChannel.trim());
+  }
+  if (typeof item.lastUserTurnFromAutomation === 'boolean') {
+    session.lastUserTurnFromAutomation = item.lastUserTurnFromAutomation;
+  }
   if (item.sideChatPromoted === true) session.sideChatPromoted = true;
   session.companion = parseTaskCompanion(item.companion);
   session.taskTeammate = parseTaskTeammate(item.taskTeammate);

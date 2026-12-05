@@ -593,7 +593,9 @@ describe('SubscriptionAccountsSection usage', () => {
     expect(within(second).getByText('providerGroup.member.limitOption')).toBeTruthy();
     expect(within(second).queryByText('providerGroup.member.limitUnlimited')).toBeNull();
   });
-  // The folder path used to be an always-visible disclosure under every account; it is now a menu action.
+  // #15309 review regression, unit: the real menu must expose the visible hooks hint as an
+  // accessible description, while preserving the concise action name, target and error toast.
+  // Previously aria-label hid that information from assistive technology; no copy is locked here.
   it('opens the account folder from the account menu and reports a failure', async () => {
     const openPath = vi.fn(async () => ({ success: false, error: 'missing' }));
     Object.assign(window.electronAPI, { openPath });
@@ -601,7 +603,10 @@ describe('SubscriptionAccountsSection usage', () => {
     render(<SubscriptionAccountsSection providerId="anthropic" />);
     const [, second] = await screen.findAllByRole('button', { name: 'providerGroup.member.moreAria' });
     fireEvent.pointerDown(second, { button: 0, ctrlKey: false, pointerType: 'mouse' });
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.openDirectory' }));
+    fireEvent.click(await screen.findByRole('menuitem', {
+      name: 'subscriptionAccounts.openDirectory',
+      description: 'subscriptionAccounts.claudeSettingsDirectoryHint',
+    }));
     await vi.waitFor(() => expect(openPath).toHaveBeenCalledWith('/home/.claude-second'));
     await vi.waitFor(() => expect(error).toHaveBeenCalledWith('subscriptionAccounts.openDirectoryFailed'));
     expect(screen.queryByText('/home/.claude-second')).toBeNull();
