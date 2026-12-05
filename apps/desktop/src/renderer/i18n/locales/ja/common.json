@@ -46,6 +46,18 @@
     }
   },
   "providerAccountUsage": {
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "プレミアムリクエスト",
+      "chatRequests": "チャットリクエスト",
+      "completions": "コード補完",
+      "used": "使用済み {{value}} {{unit}}",
+      "remaining": "残り {{value}} {{unit}}",
+      "shared": "組織の共有クォータ",
+      "sharedExhausted": "組織の共有クォータを利用できません",
+      "unlimited": "無制限"
+    },
     "stepFunPlan": {
       "allowance": "プランの利用枠"
     },

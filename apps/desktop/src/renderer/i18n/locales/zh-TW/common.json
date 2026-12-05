@@ -46,6 +46,18 @@
     }
   },
   "providerAccountUsage": {
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "進階請求",
+      "chatRequests": "聊天請求",
+      "completions": "程式碼補全",
+      "used": "已用 {{value}} {{unit}}",
+      "remaining": "剩餘 {{value}} {{unit}}",
+      "shared": "組織共享額度",
+      "sharedExhausted": "組織共享額度無法使用",
+      "unlimited": "無限額度"
+    },
     "stepFunPlan": {
       "allowance": "方案額度"
     },

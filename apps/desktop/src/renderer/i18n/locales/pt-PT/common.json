@@ -46,6 +46,18 @@
     }
   },
   "providerAccountUsage": {
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "pedidos premium",
+      "chatRequests": "pedidos de chat",
+      "completions": "conclusões de código",
+      "used": "Usado: {{value}} {{unit}}",
+      "remaining": "Restante: {{value}} {{unit}}",
+      "shared": "Quota partilhada da organização",
+      "sharedExhausted": "Quota partilhada indisponível",
+      "unlimited": "Ilimitado"
+    },
     "stepFunPlan": {
       "allowance": "Quota do plano"
     },

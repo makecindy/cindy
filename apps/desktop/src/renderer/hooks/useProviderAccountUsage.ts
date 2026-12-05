@@ -14,6 +14,7 @@
 
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
+import { isCopilotUsageProvider } from '../../shared/copilotUsage';
 import { isCommandCodeProviderView } from '../../shared/commandCodeUsage';
 import { isKimiCodingProviderView } from '../../shared/kimiCodingUsage';
 import { isStepFunPlanProvider } from '../../shared/stepFunPlanUsage';
@@ -132,11 +133,12 @@ export function useProviderAccountUsage(
   const structuredQuota = kimi || opencodeGo;
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
   const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
-  const watchProviderChanges = structuredQuota || stepFun || mimo || bailian || (commandCode && !deviceId);
+  const copilot = !reader && !deviceId && provider?.connected === true && isCopilotUsageProvider(provider, agent);
+  const watchProviderChanges = copilot || structuredQuota || stepFun || mimo || bailian || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
-    (structuredQuota
+    (copilot || structuredQuota
       || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || stepFun || mimo || hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,

@@ -1,3 +1,5 @@
+import { currentCopilotUsage } from '../../../shared/copilotUsage';
+import { buildCopilotUsageCard } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView } from '../../../shared/mimoTokenPlanUsage';
 import { kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
@@ -196,6 +198,17 @@ function modelSourceQuota(
         resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
       })),
     };
+  if (usage.source === 'copilot') {
+    const current = currentCopilotUsage(usage.copilot, nowMs);
+    return {
+      plan: usage.copilot?.plan.replace(/[_-]/g, ' ') ?? null,
+      windows: current?.percentRemaining == null ? [] : [{
+        labelKey: 'providerAccountUsage.mimo.period',
+        usedPercent: 100 - current.percentRemaining,
+        resetsAt: current.resetsAt === null ? null : current.resetsAt / 1000,
+      }],
+    };
+  }
   if (usage.source === 'mimo-token-plan') {
     const current = currentMimoTokenPlanSnapshot(usage.mimoTokenPlan, nowMs);
     return {
@@ -387,7 +400,10 @@ export function ModelSourceDetails({
     : pickerAccount
       ? pickerAccount.identity
       : accountIdentity;
-  const source = [providerAccountLabel(label, identity, t, customProviderName), plan].filter(Boolean).join(' · ');
+  const copilotUsage = usages?.get(providerId);
+  const copilotDetails = copilotUsage?.source === 'copilot' && copilotUsage.copilot
+    ? buildCopilotUsageCard(copilotUsage.copilot, t, nowMs).details : undefined;
+  const source = [providerAccountLabel(label, identity, t, customProviderName), plan, ...copilotDetails ?? []].filter(Boolean).join(' · ');
   return (
     <div
       data-model-source-details

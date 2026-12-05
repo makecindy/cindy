@@ -406,6 +406,13 @@ function readCachedGenericOAuthAccessToken(
   return readBlob(providerId)?.access_token ?? null;
 }
 
+/** Copilot account reads use its existing GitHub login, not the exchanged inference token. */
+function readCopilotUsageCredential(providerId: string, oauth: OAuthProviderDescriptor): { key: string; generation: number } | null {
+  if (providerOAuthContract(oauth) !== 'copilot') return null;
+  const key = readBlob(providerId)?.refresh_token;
+  return key ? { key, generation: getGenericOAuthLoginGeneration(providerId) } : null;
+}
+
 // ── 登录流 ─────────────────────────────────────────────────────────────────────
 /** 回环回调监听（端口来自描述符；缺省 0 = OS 随机分配）。 */
 class CallbackListener {
@@ -944,5 +951,5 @@ async function discoverGenericOAuthModels(
     ? issueModelSourceSnapshot(models, agent ?? 'claude-code', modelSourceRequestSignature(url, { headers }))
     : null;
 }
-return { readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, configureGenericOAuth, hasGenericOAuthLogin, logoutGenericOAuth, removeGenericOAuthCredentialsReversibly, resetGenericOAuthMemoryCache, refreshGenericOAuthIfNeeded, readCachedGenericOAuthAccessToken, cancelGenericOAuthLogin, stopGenericOAuth, runGenericOAuthLogin, deriveModelsDiscoveryUrl, discoverGenericOAuthModels };
+return { readCopilotUsageCredential, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, configureGenericOAuth, hasGenericOAuthLogin, logoutGenericOAuth, removeGenericOAuthCredentialsReversibly, resetGenericOAuthMemoryCache, refreshGenericOAuthIfNeeded, readCachedGenericOAuthAccessToken, cancelGenericOAuthLogin, stopGenericOAuth, runGenericOAuthLogin, deriveModelsDiscoveryUrl, discoverGenericOAuthModels };
 }

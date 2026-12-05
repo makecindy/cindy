@@ -46,6 +46,18 @@
     }
   },
   "providerAccountUsage": {
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "permintaan premium",
+      "chatRequests": "permintaan chat",
+      "completions": "pelengkapan",
+      "used": "Terpakai {{value}} {{unit}}",
+      "remaining": "Tersisa {{value}} {{unit}}",
+      "shared": "Kuota bersama organisasi",
+      "sharedExhausted": "Kuota bersama tidak tersedia",
+      "unlimited": "Tanpa batas"
+    },
     "stepFunPlan": {
       "allowance": "Kuota paket"
     },

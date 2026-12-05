@@ -46,6 +46,18 @@
     }
   },
   "providerAccountUsage": {
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "Premiumanfragen",
+      "chatRequests": "Chatanfragen",
+      "completions": "Vervollständigungen",
+      "used": "Verbraucht: {{value}} {{unit}}",
+      "remaining": "Verbleibend: {{value}} {{unit}}",
+      "shared": "Geteiltes Organisationskontingent",
+      "sharedExhausted": "Geteiltes Kontingent nicht verfügbar",
+      "unlimited": "Unbegrenzt"
+    },
     "stepFunPlan": {
       "allowance": "Tarifkontingent"
     },

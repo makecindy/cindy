@@ -1,3 +1,4 @@
+import { currentCopilotUsage, isCopilotUsageProvider } from '../../shared/copilotUsage.js';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { currentMimoTokenPlanSnapshot } from '../../shared/mimoTokenPlanUsage.js';
@@ -223,6 +224,11 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       return bailianPersonalSource(provider, result, deps.nowMs) ?? displayedPlan ?? null;
     }
     if (displayedPlan) return displayedPlan;
+    const copilotAgent = PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => isCopilotUsageProvider(provider, agent));
+    if (copilotAgent && deps.readPlanUsage) {
+      const result = await safe(`copilot:${provider.id}`, () => deps.readPlanUsage!(provider.id, copilotAgent), null);
+      return copilotSource(provider, result, deps.nowMs);
+    }
     const kind = providerUsageReaderSource(provider);
     // A Codex account waiting to be reconnected stays in the list without numbers instead
     // of falling into the hidden pay-as-you-go group.
@@ -1539,6 +1545,32 @@ export function stepFunPlanSource(provider: ProviderView, result: ProviderAccoun
       resetsAtMs: bucket.resetsAt, windowMinutes: 0,
     })),
     credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: snapshot?.fetchedAt ?? null,
+  };
+}
+
+export function copilotSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput {
+  const raw = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'copilot-quota' ? result.snapshot : null;
+  const active = currentCopilotUsage(raw, nowMs);
+  return {
+    kind: 'subscription',
+    id: provider.id,
+    providerId: provider.id,
+    family: 'copilot',
+    logoSvg: providerLogo('github-copilot', 'GitHub Copilot', provider.routing),
+    brand: provider.name || 'GitHub Copilot',
+    account: null,
+    plan: raw?.plan.replace(/[_-]/g, ' ') ?? null,
+    windows: active?.percentRemaining == null ? [] : [{
+      kind: 'period',
+      label: 'plan_cycle',
+      usedPercent: 100 - active.percentRemaining,
+      resetsAtMs: active.resetsAt,
+      windowMinutes: 0,
+    }],
+    credits: null,
+    creditsUnlimited: false,
+    prepaidUsd: null,
+    updatedAtMs: active?.fetchedAt ?? null,
   };
 }
 
