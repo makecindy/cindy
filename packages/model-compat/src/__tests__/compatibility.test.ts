@@ -482,10 +482,12 @@ describe('request-owned Responses compatibility', () => {
   // #15835 review, unit: a provider may skip function_call_arguments.done, or stream only part of
   // the arguments before output_item.done. The completed item's arguments are authoritative, so
   // the done item must match the terminal output instead of executing the cached prefix.
+  // An empty completed item must not discard complete cached deltas either.
   it.each([
-    { label: 'none', deltas: [] as string[] },
-    { label: 'partial', deltas: ['{"input":"te'] },
-  ])('restores output_item.done from its own arguments when argument events are incomplete (deltas: $label)', async ({ deltas }) => {
+    { label: 'none', deltas: [] as string[], doneArguments: undefined },
+    { label: 'partial', deltas: ['{"input":"te'], doneArguments: undefined },
+    { label: 'complete, empty done item', deltas: ['{"input":"text(1)"}'], doneArguments: '' },
+  ])('restores output_item.done from its own arguments when argument events are incomplete (deltas: $label)', async ({ deltas, doneArguments }) => {
     const logger = { warn: vi.fn() };
     const adapter = createCodexResponsesCompatibilityAdapter({ logger });
     const route = { harness: 'codex', protocol: 'openai-responses', upstreamBase: 'https://gateway.example/v1', model: 'deepseek/deepseek-flash' } as const;
@@ -494,7 +496,7 @@ describe('request-owned Responses compatibility', () => {
     const events = [
       { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
       ...deltas.map(delta => ({ type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta })),
-      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.output_item.done', output_index: 0, item: { ...item, arguments: doneArguments ?? item.arguments } },
       { type: 'response.completed', response: { output: [item] } },
     ];
     const transformed = await responseText(adapter.createResponseTransform(4, { contentType: 'text/event-stream', contentEncoding: '' })!,

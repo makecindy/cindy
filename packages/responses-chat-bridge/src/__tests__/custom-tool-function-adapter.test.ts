@@ -635,9 +635,16 @@ describe("Responses custom-tool function adapter", () => {
 
   // #15835 review, unit: output_item.done can carry calls that never became active, so neither
   // the active-call limit nor the argument budget bounds them. Diagnostics stop at the same
-  // per-response limit with one summary, while every call is still restored.
+  // per-response limit with one summary, while every call is still restored. The logger is an
+  // exported option, so a method that depends on its receiver must keep working.
   it("bounds malformed-call diagnostics per response", async () => {
-    const logger = { warn: vi.fn() };
+    class RecordingLogger {
+      readonly entries: Array<[string, Record<string, unknown> | undefined]> = [];
+      warn(msg: string, meta?: Record<string, unknown>): void {
+        this.entries.push([msg, meta]);
+      }
+    }
+    const logger = new RecordingLogger();
     const adapter = createResponsesCustomToolFunctionAdapter(["exec"], { logger });
     const functionName = (adapter.adaptRequest(execRequest(), 13) as { tools: Array<{ name: string }> }).tools[0]!.name;
     const calls = Array.from({ length: 300 }, (_, index) => ({
@@ -651,8 +658,8 @@ describe("Responses custom-tool function adapter", () => {
     const items = output.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)).item);
     expect(items).toHaveLength(300);
     expect(items.every(item => item.type === "custom_tool_call" && item.input === "{}")).toBe(true);
-    expect(logger.warn).toHaveBeenCalledTimes(257);
-    expect(logger.warn.mock.calls.at(-1)).toEqual([expect.stringMatching(/limit/), { reqId: 13, limit: 256 }]);
+    expect(logger.entries).toHaveLength(257);
+    expect(logger.entries.at(-1)).toEqual([expect.stringMatching(/limit/), { reqId: 13, limit: 256 }]);
   });
 
   it("restores a JSON function call without arguments as empty custom tool input", async () => {

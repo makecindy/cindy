@@ -164,6 +164,24 @@ function customToolEvent(event: Record<string, unknown>): Record<string, unknown
   return item.id !== event.item_id ? { ...event, item_id: item.id } : event;
 }
 
+function isInputEnvelope(argumentsText: unknown): boolean {
+  // A real envelope's input is strictly shorter than its JSON text; see restoreInput.
+  return typeof argumentsText === 'string' && unwrapFreeformToolInput(argumentsText) !== argumentsText;
+}
+
+/**
+ * Picks the arguments for an output_item.done that arrived without an arguments-done event.
+ * The completed item is authoritative, as event.arguments is for that event, so partial deltas
+ * never win over it. It can still be empty after complete deltas, and the upstream function
+ * repair ahead of this adapter turns that '' into '{}', so a source that is a real envelope wins
+ * first, then a non-empty item, then the cached deltas.
+ */
+function completedArguments(itemArguments: unknown, cached: string | undefined): unknown {
+  if (!cached || isInputEnvelope(itemArguments)) return itemArguments;
+  if (isInputEnvelope(cached)) return cached;
+  return typeof itemArguments === 'string' && itemArguments ? itemArguments : cached;
+}
+
 interface AdaptedCall {
   spec: ChatBridgeToolSpec;
   callId?: string;
@@ -221,14 +239,15 @@ class CustomToolResponseTransform extends Transform {
    * so reports and remembered ids stop at the same per-response bound, with one summary line.
    */
   private reportMalformedArguments(argumentsText: unknown, spec: ChatBridgeToolSpec, callId: unknown): void {
-    const warn = this.logger?.warn;
-    if (!warn) return;
+    // Call through the logger so methods that depend on their receiver keep it.
+    const logger = this.logger;
+    if (!logger?.warn) return;
     const id = typeof callId === 'string' && callId.length <= MAX_DIAGNOSTIC_CALL_ID_LENGTH ? callId : undefined;
     if (id !== undefined && this.reportedCallIds.has(id)) return;
     if (this.malformedReports >= MAX_ACTIVE_RESPONSE_CALLS) {
       if (this.malformedReports === MAX_ACTIVE_RESPONSE_CALLS) {
         this.malformedReports += 1;
-        warn('adapted custom tool call argument diagnostics reached the per-response limit; further malformed calls are not reported', {
+        logger.warn('adapted custom tool call argument diagnostics reached the per-response limit; further malformed calls are not reported', {
           reqId: this.requestId,
           limit: MAX_ACTIVE_RESPONSE_CALLS,
         });
@@ -237,7 +256,7 @@ class CustomToolResponseTransform extends Transform {
     }
     this.malformedReports += 1;
     if (id !== undefined) this.reportedCallIds.add(id);
-    warn('adapted custom tool call arguments are not an {input:string} envelope; restoring them as raw custom tool input', {
+    logger.warn('adapted custom tool call arguments are not an {input:string} envelope; restoring them as raw custom tool input', {
       reqId: this.requestId,
       tool: spec.name,
       ...describeArgumentsShape(argumentsText),
@@ -252,11 +271,7 @@ class CustomToolResponseTransform extends Transform {
       ...item,
       type: 'custom_tool_call',
       name: spec.name,
-      // The completed item's arguments are authoritative, as event.arguments is for the
-      // arguments-done event; cached deltas are only a fallback when the item omits them.
-      input: call?.input ?? this.restoreInput(
-        typeof item.arguments === 'string' ? item.arguments : call?.arguments, spec, item.call_id,
-      ),
+      input: call?.input ?? this.restoreInput(completedArguments(item.arguments, call?.arguments), spec, item.call_id),
     };
     delete next.arguments;
     return normalizeToolItemId(next);
