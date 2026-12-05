@@ -123,9 +123,30 @@ it('refreshes the FLIP baseline when the row wraps internally mid-animation', ()
 
   // Still stacked, but the narrower width wraps the buttons inside the row (30 → 68).
   // The baseline must follow the live layout, not the geometry the animation began with.
-  geometry = { chipsLeft: 0, chipsTop: 60, chipsHeight: 68, contentTop: 143 };
+  // A real in-flight frame measures the animated margin in `content.offsetTop`, so the
+  // fixture reports the 40px the input is currently lifted and the baseline has to
+  // normalize it away; without that the next reversal would animate from 183px.
+  geometry = { chipsLeft: 0, chipsTop: 60, chipsHeight: 68, contentTop: 183 };
+  vi.mocked(window.getComputedStyle).mockImplementation(() => ({
+    marginTop: '40px',
+    transform: 'matrix(1, 0, 0, 1, 0, 40)',
+    getPropertyValue: (property: string) => {
+      if (property === '--motion-base') return '200ms';
+      if (property === '--motion-ease-move') return 'ease';
+      return '';
+    },
+  }) as unknown as CSSStyleDeclaration);
   triggers.at(-1)?.();
   expect(chipsAnimate).toHaveBeenCalledOnce();
+  vi.mocked(window.getComputedStyle).mockImplementation(() => ({
+    marginTop: '0px',
+    transform: 'none',
+    getPropertyValue: (property: string) => {
+      if (property === '--motion-base') return '200ms';
+      if (property === '--motion-ease-move') return 'ease';
+      return '';
+    },
+  }) as unknown as CSSStyleDeclaration);
 
   // Reverse: back beside the logo at the already-grown height.
   geometry = { chipsLeft: 400, chipsTop: 20, chipsHeight: 68, contentTop: 103 };
