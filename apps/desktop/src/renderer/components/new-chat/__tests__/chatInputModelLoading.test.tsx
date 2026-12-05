@@ -38,9 +38,11 @@ import {
   resolvePromptRecommendationPrediction,
 } from '@/lib/promptRecommendationStore';
 
+type ModelSelectorProps = ComponentProps<typeof import('../ModelSelector').ModelSelector>;
+
 const h = vi.hoisted(() => ({ t: (key: string, _options?: { shortcut?: string }) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, voiceDraftText: '', stop: vi.fn().mockResolvedValue(undefined),
   cancel: vi.fn().mockResolvedValue(undefined),
-  setModel: vi.fn(), selectModel: undefined as undefined | ((id: string) => Promise<void | boolean>), selectEffort: undefined as string | null | undefined, selectEffortChange: undefined as undefined | ((effort: string) => Promise<boolean> | void), selectPermissionMode: undefined as undefined | ((mode: string) => Promise<void> | void), remoteProviders: [] as ProviderView[],
+  setModel: vi.fn(), selectModel: undefined as ModelSelectorProps['onModelChange'] | undefined, selectEffort: undefined as string | null | undefined, selectEffortChange: undefined as ModelSelectorProps['onEffortChange'] | undefined, selectPermissionMode: undefined as undefined | ((mode: string) => Promise<void> | void), remoteProviders: [] as ProviderView[],
   setThinkingEnabled: vi.fn(), selectThinking: undefined as undefined | ((enabled: boolean) => void | boolean | Promise<void | boolean>), thinkingValue: undefined as boolean | undefined,
   switchSessionAgent: vi.fn(),
   localProviders: [] as ProviderView[],
@@ -94,7 +96,7 @@ vi.mock('@/components/sidebar/SortableList', () => ({
 }));
 vi.mock('../ModelSelector', async (original) => {
   const actual = await original<typeof import('../ModelSelector')>();
-  return { ...actual, ModelSelector: (props: ComponentProps<typeof actual.ModelSelector>) => {
+  return { ...actual, ModelSelector: (props: ModelSelectorProps) => {
     if (h.renderRealModelSelector) return <actual.ModelSelector {...props} />;
     const { modelId, onModelChange, onEffortChange, disabled, effort, sshCodex, onThinkingChange, thinkingEnabled } = props;
     h.sshCodex = sshCodex;
@@ -797,7 +799,7 @@ it('keeps the next remote picker choice when an earlier task patch arrives befor
     hideRuntimeControls={false} onModelDidChange={onModelDidChange} onSend={vi.fn()} />;
   const view = render(controller('old'));
   let choice: Promise<void | boolean> | undefined;
-  act(() => { choice = h.selectModel!('next'); });
+  act(() => { choice = Promise.resolve(h.selectModel!('next')); });
   await waitFor(() => expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:set-model')).toBe(true));
   expect(screen.getByTestId('model-selector').textContent).toBe('next');
   // The mirror receives an authoritative patch for the previous selection
