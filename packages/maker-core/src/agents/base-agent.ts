@@ -2271,10 +2271,17 @@ export interface StartSessionOptions {
    * 拼接顺序最末（优先级最高），覆盖 engine 与 host 段。空串 / undefined 跳过。
    *
    * 来源：renderer 的 lib/userPromptStore（本地 localStorage，不上服务器）。
-   * 每次 startSession 由 ChatInput 透传当前最新值，达成「实时跟随」语义 ——
-   * 用户改 prompt 后，下一次新 session 立即生效，老 session 维持启动时快照。
+   * 每次 startSession 透传当前最新值；desktop 保存自定义提示词时会退役本机
+   * 存量普通运行时，下一次发送即以新值惰建并凭原生 resume 保留历史。
    */
   userPrompt?: string;
+  /**
+   * Desktop only：桌面 main 在读取 userPrompt 的同一启动边界捕获的
+   * localUserPromptRuntimeGeneration 快照。冷启动预检（本地模型就绪等）可能
+   * 横跨一次保存；携带旧代数的启动在发布点命中栅栏 → 发布后延迟退役，保证
+   * 「重建必读新值」对预检窗口同样成立。缺省 → 捕获调用时的当前代数。
+   */
+  startupUserPromptGeneration?: number;
   /**
    * Plugin engines only (agentKind 'acp'): host text sent ahead of the first message of a newly
    * created engine session. Plugin engines get no Cindy system prompt, so role instructions that

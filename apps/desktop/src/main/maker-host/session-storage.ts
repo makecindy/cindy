@@ -86,6 +86,23 @@ export async function writeCodexHistoryHasProductPrompt(
 }
 
 /**
+ * 列出 product-prompt 标记仍为 true 的 Codex 会话 id。不做冷热与边界过滤 ——
+ * caller 用 getSessionMeta 过滤远程/Review/未知边界；活运行时的标记由退役
+ * 路径单独清（同值幂等）。
+ */
+export async function listCodexSessionsWithProductPromptMarker(): Promise<string[]> {
+  const db = getDbClient().drizzle;
+  const rows = await db
+    .select({ id: sessions.id })
+    .from(sessions)
+    .where(and(
+      eq(sessions.agentKind, 'codex'),
+      eq(sessions.codexHistoryHasProductPrompt, true),
+    ));
+  return rows.map((row) => row.id);
+}
+
+/**
  * 读 sessions.working_dir(既有会话的权威值)。SEND lazy-create 把它当唯一真源直接
  * 采纳(caller 传入的 createOpts.workingDir 可能是陈旧快照 —— 输入队列崩溃回放里
  * 内嵌的老路径,或用户把任务移走后排队/重试项里内嵌的旧目录);rehydrate 在 caller

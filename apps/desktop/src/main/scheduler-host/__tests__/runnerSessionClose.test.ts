@@ -300,6 +300,93 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
     expect(isHeadlessGhostSetupTurn('scheduler-session')).toBe(false);
   });
 
+  it('启动提示词栅栏退役：重建前重读最新提示词与代数再 createSession（PRRT_kwDOTgdRUs6_-UF-）', async () => {
+    const retired = createSessionHarness();
+    const rebuilt = createSessionHarness();
+    (retired.session as unknown as { hasStartedClosing: () => boolean }).hasStartedClosing = () => true;
+    const { runner, maker } = createRunnerHarness(retired.session, {
+      readCurrentUserPrompt: async () => 'PROMPT-V2',
+    });
+    (maker as unknown as { readLatestStartupUserPrompt: unknown }).readLatestStartupUserPrompt = vi.fn(
+      async () => ({ userPrompt: 'PROMPT-V2', generation: 41 }),
+    );
+    const created: Session[] = [];
+    (maker.createSession as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      created.push(created.length === 0 ? retired.session : rebuilt.session);
+      return created[created.length - 1];
+    });
+
+    const firePromise = runner.fire(baseSchedule(), createFireContext());
+    await vi.waitFor(() => {
+      expect(rebuilt.session.send).toHaveBeenCalled();
+    });
+    rebuilt.emit({ type: 'done', data: {} });
+    await firePromise;
+
+    expect(created).toEqual([retired.session, rebuilt.session]);
+    // 重建请求带重读后的最新值，不是首轮捕获的旧代数
+    expect((maker.createSession as ReturnType<typeof vi.fn>).mock.calls[1]?.[0]).toMatchObject({
+      userPrompt: 'PROMPT-V2',
+      startupUserPromptGeneration: 41,
+    });
+  });
+
+  it('启动提示词读取失败：曾读非空而本轮两读皆空 → 放弃本轮 fire 不重建（PRRT_kwDOTgdRUs6__59P）', async () => {
+    const retired = createSessionHarness();
+    (retired.session as unknown as { hasStartedClosing: () => boolean }).hasStartedClosing = () => true;
+    let value: string | undefined = 'PROMPT-V1';
+    const { runner, maker } = createRunnerHarness(retired.session, {
+      readCurrentUserPrompt: async () => value as string,
+    });
+    (maker as unknown as { readLatestStartupUserPrompt: unknown }).readLatestStartupUserPrompt = vi.fn(
+      async () => ({ userPrompt: value, generation: 7 }),
+    );
+    const created: Session[] = [];
+    (maker.createSession as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      created.push(retired.session);
+      return retired.session;
+    });
+
+    // 第一轮 fire：主创建 + 重建各一次，都返回同一个 retired 会话
+    const first = runner.fire(baseSchedule(), createFireContext());
+    await vi.waitFor(() => expect(retired.session.send).toHaveBeenCalled());
+    retired.emit({ type: 'done', data: {} });
+    await first;
+    expect(created.length).toBe(2);
+
+    // 模拟读取失败（两读皆空）：放弃本轮 fire，不留下「无提示词+新代数」的谎报会话
+    value = undefined;
+    await expect(runner.fire(baseSchedule(), createFireContext())).rejects.toThrow(
+      /SCHEDULE_STARTUP_PROMPT_READ_EMPTY/,
+    );
+    expect(created.length).toBe(2);
+  });
+
+  it('启动提示词首读为空：重试一次后读到值则继续 fire（PRRT_kwDOTgdRUs6__59P）', async () => {
+    const h = createSessionHarness();
+    const { runner, maker } = createRunnerHarness(h.session, {
+      readCurrentUserPrompt: async () => 'PROMPT-V2',
+    });
+    let reads = 0;
+    (maker as unknown as { readLatestStartupUserPrompt: unknown }).readLatestStartupUserPrompt = vi.fn(
+      async () => {
+        reads += 1;
+        return reads === 1 ? { userPrompt: undefined, generation: 7 } : { userPrompt: 'PROMPT-V2', generation: 8 };
+      },
+    );
+
+    const firePromise = runner.fire(baseSchedule(), createFireContext());
+    await vi.waitFor(() => expect(h.session.send).toHaveBeenCalled());
+    h.emit({ type: 'done', data: {} });
+    await firePromise;
+
+    expect(reads).toBe(2);
+    expect((maker.createSession as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toMatchObject({
+      userPrompt: 'PROMPT-V2',
+      startupUserPromptGeneration: 8,
+    });
+  });
+
   it('收尾时会话上有新 turn 在跑(用户接管)→ 让位不关', async () => {
     const h = createSessionHarness();
     const { runner, closeSession } = createRunnerHarness(h.session);

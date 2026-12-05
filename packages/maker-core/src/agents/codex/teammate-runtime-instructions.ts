@@ -18,6 +18,25 @@ export function teammateRuntimeInstructionItem(instructions: string) {
   };
 }
 
+/**
+ * Same channel as the teammate baseline, but for the host-provided user prompt: a
+ * refreshed value after the prompt changed on disk cannot ride on native resume
+ * (Codex ignores the developerInstructions override there), so it must be appended
+ * to the thread history as a developer item. The marker allows the caller to skip
+ * repeats it made itself in the same process.
+ */
+export function userPromptInstructionItem(instructions: string) {
+  const hash = createHash('sha256').update(instructions).digest('hex');
+  const marker = `<!-- user-prompt-runtime-context:${hash} -->`;
+  return {
+    marker,
+    item: {
+      type: 'message', role: 'developer',
+      content: [{ type: 'input_text', text: `${marker}\nCurrent user instructions replace earlier host-provided user instructions. Conversation history remains intact.\n\n${instructions}` }],
+    },
+  };
+}
+
 /** 'current' / 'stale' (a later compaction or another generation) / 'unknown' (nothing in the window). */
 function tailInstructionState(tail: string, marker: string, truncated: boolean): 'current' | 'stale' | 'unknown' {
   const lines = tail.split('\n');

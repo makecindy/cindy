@@ -26,12 +26,13 @@ export interface MakerSessionCreateOpts extends CreateSessionOptions {
   /**
    * 用户级 system prompt 末段；renderer 的 userPromptStore 来源，不写 DB。
    * 仅 lazy-create 那一次生效，已 spawn 的 session 走 maker.getSession 直送，
-   * 自然忽略此字段。
+   * 自然忽略此字段。desktop 保存自定义提示词时退役本机存量普通运行时，
+   * 本字段随下次发送重新惰建（maker-host/user-prompt-runtime-invalidation.ts）。
    */
   userPrompt?: string;
   /**
-   * Maker Memory 启用 flag。跟 userPrompt 同语义：老 session 维持启动时快照，
-   * 不 hot-reload。
+   * Maker Memory 启用 flag。老 session 维持启动时快照，不 hot-reload
+   * （userPrompt 已改为保存即退役运行时，两者语义已分叉）。
    */
   makerMemoryEnabled?: boolean;
   /**
