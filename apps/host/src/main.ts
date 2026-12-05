@@ -1979,7 +1979,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     let officialEndpoints: ReturnType<typeof readAuthEndpoints> | undefined;
     const readOfficialEndpoints = () => officialEndpoints ??=
       readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global');
-    const imOwnerStamp = getActiveDataOwnerPushStamp();
     telegram = await initializeHostTelegramRuntime({
       profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
@@ -1988,7 +1987,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       isCurrent: telegramCurrent,
       onStatusInvalidated: provider => {
         if (telegramCurrent()) eventHub.publish({
-          type: 'plugin_push', channel: HOST_IM_STATUS_INVALIDATED, ownerStamp: imOwnerStamp, payload: { provider },
+          type: 'plugin_push', channel: HOST_IM_STATUS_INVALIDATED, ownerStamp: getActiveDataOwnerPushStamp(), payload: { provider },
         });
       },
       assertWritable() {

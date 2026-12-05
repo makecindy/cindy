@@ -604,6 +604,7 @@ interface StopOptions {
   announceOffline?: boolean;
   /** Clear the owner after any offline notice, before broadcasting idle. */
   clearOwnerBeforeIdle?: boolean;
+  assertWritable?: () => void;
   /** Publish the account that will start immediately after this stop completes. */
   nextAccount?: Pick<BotCredentials, 'appId' | 'service'>;
   /** Logical logout/shutdown: old in-flight topic leases must never survive. */
@@ -707,6 +708,7 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
   outbound.unbindClient();
   if (opts.clearOwnerBeforeIdle) {
     S().pendingOfflineNotice = false;
+    opts.assertWritable?.();
     ownerGuard.clear();
   }
   if (!opts.keepStatus) {

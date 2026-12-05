@@ -248,7 +248,6 @@ function broadcastChanged(): void {
 }
 
 function instantiate(record: BotImConnectionRecord): LiveInstance {
-  assertDesktopImWritable(record.channel);
   const transport = requireDeps().create(record);
   const offStatus = transport.im.onStatusChange((status) => {
     // 连上后记下平台身份: 专线 route key 与移除时的归档范围都按它。

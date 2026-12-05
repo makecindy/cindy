@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   db: { owner: 'fake-startup-owner' },
   config: { agentKind: 'claude-code', defaultModel: 'test-model' },
   finishBackfill: (() => undefined) as () => void,
+  runStartup: false,
+  startup: undefined as Promise<void> | undefined,
   backfill: vi.fn(),
 }));
 
@@ -21,14 +23,19 @@ vi.mock('../discord/index.desktop', () => ({}));
 vi.mock('../telegram/index.desktop.js', () => ({}));
 vi.mock('../shared/runtimePorts.desktop.js', () => ({ bindDesktopImRuntime: vi.fn() }));
 vi.mock('../chatSourcesWiring', () => ({}));
-vi.mock('../shared/botImConnectionRuntime', () => ({}));
+vi.mock('../shared/botImConnectionRuntime', () => ({
+  startBotImConnections: async () => { h.events.push('companions'); },
+}));
 vi.mock('../shared/botImPersonalAdoption', () => ({}));
 vi.mock('../shared/personalChannelIpc', () => ({}));
 vi.mock('../shared/botImFeishuRegistrationIpc', () => ({}));
 vi.mock('../shared/botImWecomRegistrationIpc', () => ({}));
 vi.mock('../../localDb/client/current', () => ({ getDbClient: () => h.db }));
 vi.mock('../../maker-ipc/sessionRuntimeControl.js', () => ({}));
-vi.mock('../host', () => ({}));
+vi.mock('../host', () => ({
+  clientModeIm: { init: async () => { h.events.push('desktop-only'); } },
+  im: { init: async () => { h.events.push('all-transports'); } },
+}));
 vi.mock('../feishu', () => ({}));
 vi.mock('../discord', () => ({}));
 vi.mock('../telegram', () => ({}));
@@ -43,12 +50,19 @@ vi.mock('../shared/channelDefaultRouteSync', () => ({
   backfillLegacyImDefaultRoutesAtStartup: h.backfill,
 }));
 vi.mock('../connectionLifecycle', () => ({
-  createSerializedConnectionLifecycle: () => ({
+  createSerializedConnectionLifecycle: ({ startConnection }: { startConnection(): Promise<void> }) => ({
     isStarted: () => h.started,
-    start: () => { h.events.push('connect'); h.started = true; },
+    start: () => {
+      h.events.push('connect');
+      h.started = true;
+      if (h.runStartup) h.startup = startConnection();
+    },
   }),
 }));
-vi.mock('../accountBoundary', () => ({ captureImAccountGeneration: vi.fn() }));
+vi.mock('../accountBoundary', () => ({
+  captureImAccountGeneration: vi.fn(),
+  activateImAccountBoundary: () => { h.events.push('account-active'); },
+}));
 vi.mock('../accountScopeBridge', () => ({ configureImAccountScope: vi.fn() }));
 vi.mock('../binding', () => ({}));
 vi.mock('../../authManager', () => ({}));
@@ -68,6 +82,8 @@ import { startImConnection } from '../index';
 beforeEach(() => {
   h.events.length = 0;
   h.started = false;
+  h.runStartup = false;
+  h.startup = undefined;
   h.relaunching = false;
   h.backfill.mockReset().mockImplementation(() => {
     h.events.push('backfill');
@@ -76,13 +92,13 @@ beforeEach(() => {
 });
 
 describe('IM startup legacy route backfill', () => {
-  // Unit. A late DB-ready or compatibility callback in client mode may not
-  // start the legacy desktop transport even when the DB fixture is ready.
-  it('leaves local IM inactive in client mode', () => {
+  it('starts only desktop transports and existing companion connections in client mode', async () => {
     setHostClientMode(true);
     try {
+      h.runStartup = true;
       startImConnection();
-      expect(h.events).toEqual([]);
+      await h.startup;
+      expect(h.events).toEqual(['connect', 'account-active', 'desktop-only', 'companions']);
       expect(h.backfill).not.toHaveBeenCalled();
     } finally {
       setHostClientMode(false);

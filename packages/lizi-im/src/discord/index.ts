@@ -403,11 +403,11 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       this.questionRespondents.clear();
       wasConnectedBeforeReconnect = this.status.kind === 'connected';
       await this.destroyGateway();
-      store?.assertCurrent();
-      assertCommit?.();
-      if (!deferred) this.ownerUserId = nextOwnerUserId;
-      this.suppressNextOnlineNotice = true;
       try {
+        store?.assertCurrent();
+        assertCommit?.();
+        if (!deferred) this.ownerUserId = nextOwnerUserId;
+        this.suppressNextOnlineNotice = true;
         if (deferred) {
           await this.gateway.connect(token, () => {
             if (!persistConfig()) throw new Error(secretWriteFailedReason());
@@ -419,7 +419,11 @@ export class DiscordIM extends BaseIM implements ChannelIM {
         }
       } catch (err) {
         this.suppressNextOnlineNotice = false;
-        assertCommit?.();
+        try { assertCommit?.(); }
+        catch (refusal) {
+          await this.reconnectPreviousGateway(previousToken);
+          throw refusal;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         this.log.warn(`discord gateway connect failed from set-config: ${msg}`);
         const failedStatus = mapDiscordLoginErrorToStatus(err);

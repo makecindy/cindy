@@ -67,6 +67,7 @@ export function createClientImControl(client: HostClient, readOwner: () => Owner
       `/control/im-client/${provider}`, { ...operation, owner }, AbortSignal.timeout(60_000),
     ) as {
       status: Status; appId?: string | null; botUsername?: string | null; service?: string; ownerUserId?: string | null;
+      ownerOpenId?: string | null;
       saveTimedOut?: boolean; saveErrorStatus?: Status; guilds?: unknown[];
       verdict?: 'connected' | 'conflict' | 'error' | 'pending';
     };
@@ -83,7 +84,7 @@ export function createClientImControl(client: HostClient, readOwner: () => Owner
       return {
         status: state.status.kind === 'connecting' ? 'testing' : state.status.kind,
         appId: state.appId ?? null, appSecret: null, hasSecret: Boolean(state.appId),
-        ownerOpenId: null, lifecycleAnnouncement: false, service: state.service,
+        ownerOpenId: state.ownerOpenId ?? null, lifecycleAnnouncement: false, service: state.service,
       };
     }
     return {
@@ -128,7 +129,14 @@ export function createClientImStatusRelay(
         flight.changed = false;
         const state = await read(provider, stateChannels[provider], undefined).catch(() => undefined);
         if (flights.get(provider) !== flight || !matches(owner, readOwner())) return;
-        if (!flight.changed && state) send(`${provider}Bot:status-change`, state);
+        if (!flight.changed && state) {
+          const update = provider === 'feishu' && 'ownerOpenId' in state
+            ? { status: state.status, error: null, ownerOpenId: state.ownerOpenId }
+            : provider === 'telegram' && 'botUsername' in state
+              ? { status: state.status, botUsername: state.botUsername }
+              : { status: state.status };
+          send(`${provider}Bot:status-change`, update);
+        }
       } while (flight.changed);
     };
     void refresh().finally(() => {

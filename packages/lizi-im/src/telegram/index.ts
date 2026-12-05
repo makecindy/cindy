@@ -853,7 +853,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   ): Promise<TelegramConfigState> {
     const storageFailure = () => {
       const status = { kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' } as const;
-      if (this.status.kind !== 'offline') this.setStatus(status);
+      if (!previousToken && this.status.kind !== 'offline') this.setStatus(status);
       return this.getConfigState(status);
     };
 
@@ -880,14 +880,17 @@ export class TelegramIM extends BaseIM implements ChannelIM {
 
     // The owner/hold check, durable binding and publication share one turn.
     // A refused handoff can resume the old pair because preparation wrote nothing.
-    assertCommit();
-    if (!commit()) {
-      if (previousApi) {
+    let committed = false;
+    try {
+      assertCommit();
+      committed = commit();
+    } finally {
+      if (!committed && previousApi && this.host.secrets.isAvailable()) {
         this.api = previousApi;
         this.startPolling(previousApi);
       }
-      return storageFailure();
     }
+    if (!committed) return storageFailure();
     if (!previousApi) {
       this.configVersion += 1;
       this.questionRespondents.clear();

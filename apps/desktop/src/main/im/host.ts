@@ -427,6 +427,7 @@ wechatCompatibilityPolicy.subscribe((decision) => {
     log.warn('failed to apply personal WeChat compatibility policy');
   });
 });
+export const clientModeIm = createIM([wechatIm, dingtalkIm, wecomIm]);
 export const im = createIM([
   feishuIm,
   discordIm,

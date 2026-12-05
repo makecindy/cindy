@@ -444,8 +444,8 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   }
 
   /** Re-negotiate Feishu permissions while preserving credentials and TOFU owner. */
-  reconnect(): Promise<{ verdict: 'connected' | 'conflict' | 'error' }> {
-    return reconnectSavedCredentials();
+  reconnect(assertWritable?: () => void): Promise<{ verdict: 'connected' | 'conflict' | 'error' }> {
+    return reconnectSavedCredentials(assertWritable);
   }
 
   /**
@@ -458,18 +458,18 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     service: 'feishu' | 'lark';
     /** 已知主人(把个人 bot 移给伙伴时沿用原主人, 不再等首个私聊者认定)。 */
     ownerOpenId?: string;
-  }): Promise<{ verdict: 'connected' | 'conflict' | 'error' | 'pending' }> {
+  }, assertWritable?: () => void): Promise<{ verdict: 'connected' | 'conflict' | 'error' | 'pending' }> {
     return saveAndConnect(
       creds.appId,
       creds.appSecret,
       creds.service,
-      creds.ownerOpenId ? { replacementOwnerOpenId: creds.ownerOpenId } : {},
+      { replacementOwnerOpenId: creds.ownerOpenId, assertWritable },
     );
   }
 
   /** 断开并清除全部凭证与 TOFU 主人(与设置卡 `feishuBot:clear` 同一条路径)。 */
-  clearCredentials(): Promise<void> {
-    return clearAndDisconnect();
+  clearCredentials(assertWritable?: () => void): Promise<void> {
+    return clearAndDisconnect(assertWritable);
   }
 
   // ── inbound subscriptions ───────────────────────────────────────────────────

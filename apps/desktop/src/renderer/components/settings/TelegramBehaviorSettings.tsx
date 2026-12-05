@@ -356,9 +356,9 @@ export function TelegramPersonaSettings({ hideTitle = false }: { hideTitle?: boo
       })
       .catch(error => {
         if (cancelled) return;
-        setLoadError(extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY'
-          ? 'logic.errors.remoteCapabilityUnavailable'
-          : mapIpcErrorToI18nKey(error, { fallback: 'ipcError.INTERNAL' }));
+        if (extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY') {
+          setLoadError('logic.errors.remoteCapabilityUnavailable');
+        }
       });
     return () => {
       cancelled = true;

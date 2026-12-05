@@ -71,6 +71,7 @@ import {
 import { sessions } from '../localDb/schema';
 import {
   im,
+  clientModeIm,
   feishuIm,
   discordIm,
   telegramIm,
@@ -670,6 +671,11 @@ export function startImOrchestrators(): void {
 }
 
 async function initializeImConnection(): Promise<void> {
+  if (isHostClientMode()) {
+    activateImAccountBoundary();
+    await Promise.all([clientModeIm.init(), startBotImConnections()]);
+    return;
+  }
   await reconcileOwnerScopedImWorkingDirs();
   // 个人 Telegram 群窗口不做自动清理(Chris 2026-07-30: 本地群消息库即 bot
   // 的长期记忆, 永久保留, 清理只按用户明确指令执行)。
@@ -838,7 +844,7 @@ const connectionLifecycle = createSerializedConnectionLifecycle({
     try {
       // 伙伴自有连接先放掉(记录保留, 下次登录再起), 再停设置页那份。
       await stopBotImConnections();
-      await im.dispose();
+      await (isHostClientMode() ? clientModeIm : im).dispose();
     } finally {
       bindingStore.resetRuntime();
       // 普通退出、登出、换账号与模式切换都只清内存热缓存, 保留本地 DB 游标；
@@ -925,7 +931,6 @@ export async function backfillImDefaultRoutesAtStartup(): Promise<void> {
 }
 
 export function startImConnection(): void {
-  if (isHostClientMode()) return;
   if (connectionLifecycle.isStarted()) {
     log.info('startImConnection: already started, skip');
     return;
@@ -943,7 +948,7 @@ export function startImConnection(): void {
   // 从未保存/重置过渠道设置的升级老任务等不到设置保存触发回填, 趁当前基线还能
   // 识别先补一次, 不依赖用户以后主动保存(PR #5155 review P2)。后台 best-effort,
   // 不挡连接; DbClient 同样要求 localDb 已 ensureReady, 时序保证同下。
-  void backfillImDefaultRoutesAtStartup();
+  if (!isHostClientMode()) void backfillImDefaultRoutesAtStartup();
   // 先 preload binding 表, 再 init bot WS。preload 必须在 init 之前完成 ——
   // bot 上线后第一个进来的消息会经 runAgentTurn 同步查 bindingStore.get(),
   // 此时 forward map 必须已经填好, 否则会被当成"没接管"误路由到默认 session。

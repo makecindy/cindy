@@ -177,7 +177,10 @@ export function createHostServer(input) {
         }
         return null;
       };
-      const imControl = /^\/control\/(im-client\/)?(telegram|feishu|discord)$/.exec(url.pathname);
+      const imControl = [
+        '/control/telegram', '/control/feishu', '/control/discord',
+        '/control/im-client/telegram', '/control/im-client/feishu', '/control/im-client/discord',
+      ].includes(url.pathname);
       const ownerRequest = imControl || (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
         || ['/control/platform', '/control/remote', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
       if (ownerRequest) {
@@ -225,7 +228,8 @@ export function createHostServer(input) {
         return;
       }
       if (request.method === 'POST' && imControl) {
-        const [, clientCall, provider] = imControl;
+        const clientCall = url.pathname.startsWith('/control/im-client/');
+        const provider = url.pathname.slice(url.pathname.lastIndexOf('/') + 1);
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
         if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
         const control = deps[`${provider}Control`];

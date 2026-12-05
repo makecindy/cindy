@@ -96,16 +96,18 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     assertCurrent();
     return result;
   });
-  const project = () => {
+  const project = (nativeClient = false) => {
     const status = im.getStatus();
     const appId = secrets.read('feishu_bot_app_id');
     const appSecret = secrets.read('feishu_bot_app_secret');
     const service = secrets.read('feishu_bot_service');
+    const ownerOpenId = im.getOwnerOpenId();
     return {
       status: { kind: status.kind, ...(status.kind === 'error' ? { code: 'FEISHU_CONNECTION_FAILED' } : {}) },
       appId: appSecret && storedAppId(appId) ? appId : null,
       service: service === 'lark' ? 'lark' as const : 'feishu' as const,
-      ownerConfigured: Boolean(im.getOwnerOpenId()),
+      ownerConfigured: Boolean(ownerOpenId),
+      ...(nativeClient ? { ownerOpenId: safeOwnerOpenId(ownerOpenId) ? ownerOpenId : null } : {}),
     };
   };
   return {
@@ -124,9 +126,13 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     },
     async control(input: Record<string, unknown>, scope?: ImControlScope) {
       assertCurrent();
-      if (input.action === 'list') return project();
+      if (input.action === 'list') return project(scope?.nativeClient);
       return mutate(async () => {
-        scope?.assertWritable();
+        const assertWritable = () => {
+          assertCurrent();
+          scope?.assertWritable();
+        };
+        assertWritable();
         switch (input.action) {
           case 'connect': {
             const { appId, appSecret, service, ownerOpenId } = input;
@@ -135,16 +141,16 @@ export function createHostFeishu(ports: HostFeishuPorts) {
                 (ownerOpenId !== undefined && !safeOwnerOpenId(ownerOpenId))) {
               throwIpcError('INVALID_PARAMS', 'Invalid Feishu credentials');
             }
-            const { verdict } = await im.saveCredentials({ appId, appSecret, service, ...(ownerOpenId ? { ownerOpenId } : {}) });
+            const { verdict } = await im.saveCredentials({ appId, appSecret, service, ...(ownerOpenId ? { ownerOpenId } : {}) }, assertWritable);
             return { ...project(), verdict };
           }
           case 'remove':
-            await im.clearCredentials();
+            await im.clearCredentials(assertWritable);
             assertCurrent();
             ports.onDisconnect?.();
             break;
           case 'reconnect': {
-            const { verdict } = await im.reconnect();
+            const { verdict } = await im.reconnect(assertWritable);
             return { ...project(), verdict };
           }
           default:

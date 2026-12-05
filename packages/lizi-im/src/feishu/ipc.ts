@@ -210,6 +210,7 @@ export function getPublicState(): FeishuPublicState {
 interface SaveAndConnectOptions {
   /** Owner returned by app registration for the replacement app. */
   replacementOwnerOpenId?: string | null;
+  assertWritable?: () => void;
 }
 
 export async function saveAndConnect(
@@ -222,6 +223,7 @@ export async function saveAndConnect(
   const credentialsUnchanged =
     saved?.appId === appId && saved.appSecret === appSecret && saved.service === service;
   if (credentialsUnchanged && options.replacementOwnerOpenId) {
+    options.assertWritable?.();
     persistReplacementOwner(options.replacementOwnerOpenId);
   }
   if (credentialsUnchanged) {
@@ -234,16 +236,19 @@ export async function saveAndConnect(
       getLog().info(`[feishu/ipc] saveAndConnect skipped: same credentials already ${status}`);
       return { verdict: 'pending' };
     }
-    return reconnectSavedCredentials();
+    return reconnectSavedCredentials(options.assertWritable);
   }
 
+  options.assertWritable?.();
   const ok = storage.writeCredentials({ appId, appSecret, service });
   if (!ok) return { verdict: 'error' };
   await wsClient.stop({
     reason: 'credentials-replaced',
     clearOwnerBeforeIdle: saved?.appId !== appId || saved.service !== service,
     nextAccount: { appId, service },
+    ...(options.assertWritable && { assertWritable: options.assertWritable }),
   });
+  options.assertWritable?.();
   if (options.replacementOwnerOpenId) {
     persistReplacementOwner(options.replacementOwnerOpenId);
   }
@@ -263,7 +268,7 @@ function persistReplacementOwner(ownerOpenId: string): void {
 }
 
 /** Restart the saved WebSocket connection without changing credentials or owner binding. */
-export async function reconnectSavedCredentials(): Promise<{
+export async function reconnectSavedCredentials(assertWritable?: () => void): Promise<{
   verdict: 'connected' | 'conflict' | 'error';
 }> {
   const creds = storage.readCredentials();
@@ -275,6 +280,7 @@ export async function reconnectSavedCredentials(): Promise<{
     reason: 'manual-reconnect',
     nextAccount: { appId: creds.appId, service: creds.service },
   });
+  assertWritable?.();
   const verdict = await wsClient.start(creds, {
     announceLifecycle: false,
     reason: 'manual-reconnect',
@@ -477,13 +483,15 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function clearAndDisconnect(): Promise<void> {
+export async function clearAndDisconnect(assertWritable?: () => void): Promise<void> {
   cancelAppRegistration();
   await wsClient.stop({
     reason: 'credentials-cleared',
     clearOwnerBeforeIdle: true,
     discardPendingTopicLeases: true,
+    ...(assertWritable && { assertWritable }),
   });
+  assertWritable?.();
   // 逻辑凭证清除(而非 transport 重连): 清掉账号态并重置 lastBoundCreds —
   // 之后重新保存相同 appId/service 不会被误判为同账号重连, 登出前的
   // opener/锚点不会被新一轮会话认领。

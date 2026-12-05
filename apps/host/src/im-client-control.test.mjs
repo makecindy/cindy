@@ -233,7 +233,8 @@ test('Telegram keeps the saved pair when a replacement handshake crosses hold', 
   assert.equal(polls.get('bot' + saved.token), 1);
   rejectCredentialWrite = true;
   const failed = await replace(next);
-  assert.equal(failed.status.code, 'secret-unavailable');
+  assert.equal(failed.saveErrorStatus.code, 'secret-unavailable');
+  assert.equal(failed.status.kind, 'connected', 'the saved bot stays connected when only the candidate save fails');
   assert.equal(secrets.read(keys[0]), saved.token);
   assert.equal(secrets.read(keys[1]), saved.ownerUserId);
   assert.equal(polls.get('bot' + saved.token), 1, 'the original Telegram receiver must stay active after a failed save');
@@ -360,7 +361,7 @@ test('an attached settings window receives the late Feishu status and drops stal
       return {
         async init() {}, async pause() {}, async dispose() {},
         async saveCredentials() { transportStatus = { kind: 'connecting' }; return { verdict: 'pending' }; },
-        getStatus: () => transportStatus, getOwnerOpenId: () => null,
+        getStatus: () => transportStatus, getOwnerOpenId: () => 'ou_fixture',
         onStatusChange(listener) { statusListener = listener; return () => { statusListener = undefined; }; },
       };
     },
@@ -372,7 +373,7 @@ test('an attached settings window receives the late Feishu status and drops stal
   });
   const run = createClientImControl(client, () => windowOwner);
   const relay = createClientImStatusRelay(run, () => windowOwner, (channel, state) => {
-    sent.push([channel, state.status]);
+    sent.push([channel, state]);
     nextStatus.resolve();
   });
   const ready = Promise.withResolvers();
@@ -392,7 +393,7 @@ test('an attached settings window receives the late Feishu status and drops stal
   transportStatus = { kind: 'connected' };
   statusListener?.(transportStatus);
   await nextStatus.promise;
-  assert.deepEqual(sent, [['feishuBot:status-change', 'connected']]);
+  assert.deepEqual(sent, [['feishuBot:status-change', { status: 'connected', error: null, ownerOpenId: 'ou_fixture' }]]);
   assert.equal(readCount, 1);
 
   const abort = new AbortController();

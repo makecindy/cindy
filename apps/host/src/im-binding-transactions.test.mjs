@@ -205,8 +205,8 @@ async function fixture(t, provider, phase, fault, { savedState, legacyBackup } =
   if (fault === 'hold' || fault === 'expired-hold') {
     held = true;
     generation++;
-    paused = transport.pause();
     if (fault === 'expired-hold') held = false;
+    else paused = transport.pause();
   } else if (fault === 'owner') {
     owner = { dataOwnerId: 'different-owner', ownerGeneration: 2 };
     paused = transport.pause();
@@ -284,7 +284,7 @@ test('Telegram keeps the committed response through a hold after publication', {
   t => fixture(t, 'telegram', 'drain', 'after-commit-hold'));
 
 // A different hold epoch is still invalid after disk writes become available again.
-test('Telegram rejects an expired hold epoch at the end of drain', { timeout: 8000 },
+test('Telegram rejects an expired hold epoch and resumes the saved poll without lifecycle restart', { timeout: 8000 },
   t => fixture(t, 'telegram', 'drain', 'expired-hold'));
 
 test('Discord keeps the committed response through a hold after publication', { timeout: 8000 },
