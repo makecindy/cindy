@@ -4,6 +4,11 @@ import type { HistoryDetailPage, HistoryMessageSource, HistoryViewPage, HistoryW
 import { renderHistoryView } from '../historyViewRender.js';
 import { HISTORY_WORK_LINE_LIMIT, HISTORY_WORK_LINE_MAX_BYTES, HISTORY_WORK_LINES_MAX_BYTES, projectHistoryWorkLines } from '../historyWorkLines.js';
 
+import {
+  buildWorkRhythm, mergeWorkPhaseSummaries, pickLiveWorkPreview, projectLiveWorkPreview, projectWorkActivities,
+  projectWorkTimeline, summarizeWorkPhase, workBeatForStep, WORK_RHYTHM_MAX_BEATS, type WorkActivityMessageLike,
+} from '../workActivityProjection.js';
+
 let n = 0;
 function row(role: string, content: unknown, extra: Partial<HistoryMessageSource> = {}): HistoryMessageSource {
   n += 1;
@@ -18,7 +23,7 @@ function result(use: HistoryMessageSource, content: string) {
 }
 
 describe('projectHistoryWorkLines', () => {
-  it('uses the shared latest-five projection: Codex split actions and repeated reads', () => {
+  it('uses the shared latest-three projection: Codex split actions and repeated reads', () => {
     const codex = tool('exec', {
       command: 'cat a.ts && rg needle && ls src',
       cwd: '/repo',
@@ -37,6 +42,53 @@ describe('projectHistoryWorkLines', () => {
     ]);
     expect(lines.at(-1)).toMatchObject({ kind: 'tool', status: 'running' });
     expect(lines[0]).toMatchObject({ kind: 'tool', status: 'done', descriptor: { intent: { action: 'search' } } });
+    expect(summarizeWorkPhase(lines).firstStepId).toBe(codex.clientId);
+    const failed = projectHistoryWorkLines([codex, result(codex, 'Exit code 2')], false);
+    expect(summarizeWorkPhase(failed).firstFailure?.stepId).toBe(codex.clientId);
+  });
+
+  // Basis: both renderers use the same nodes for full tool rows and compact Host lines, and the
+  // same slow-call rule (P4-1, xdanger/cindy#118): an older call still running keeps the first row.
+  // Gap: a settled tail used to lose all activity feedback, or push the slower tool out.
+  // Minimum: one executing tool followed by three settled results. Tier: unit.
+  it('keeps outcome and current position consistent across Host previews and expanded activities', () => {
+    const slow = tool('Bash', {}), read = tool('Read', { file_path: '/README.md' }), empty = tool('Bash', {}), failed = tool('Bash', {});
+    const uses = [slow, read, empty, failed];
+    const outputs = new Map([[read.clientId, 'Release notes mention a past error'], [empty.clientId, '  '], [failed.clientId, 'exit code 2']]);
+    const local = () => projectLiveWorkPreview([{
+      kind: 'tools', key: 'group', resultMap: outputs,
+      toolCalls: uses.map(use => {
+        const { toolName, input } = use.content as { toolName: string; input: unknown };
+        return { clientId: use.clientId, content: '', toolName, toolInput: input };
+      }),
+    }], true).activities;
+    const remote = () => projectHistoryWorkLines(uses.flatMap(use =>
+      outputs.has(use.clientId) ? [use, result(use, outputs.get(use.clientId)!)] : [use]), true);
+    const timeline = () => {
+      const nodes = projectWorkTimeline(remote(), true);
+      expect(nodes).toEqual(projectWorkTimeline(local(), true));
+      return [...nodes.values()].map(node => [node.state, node.live, node.last]);
+    };
+
+    // The slow call takes the oldest of the three rows; the newest settled ones follow it.
+    expect(remote().map(line => line.key)).toEqual([slow.clientId, empty.clientId, failed.clientId]);
+    expect(timeline()).toEqual([
+      ['running', true, false], ['empty', false, false], ['error', false, true],
+    ]);
+    outputs.set(slow.clientId, 'ok');
+    expect(remote().map(line => line.key)).toEqual([read.clientId, empty.clientId, failed.clientId]);
+    expect(timeline()).toEqual([
+      ['completed', false, false], ['empty', false, false], ['error', true, true],
+    ]);
+    // A controller applies the same rule to the five lines an older Host sends.
+    const legacyWindow = [slow, read, empty, failed].map(use => ({ kind: 'tool' as const, key: use.clientId,
+      status: use === slow ? 'running' as const : 'done' as const }));
+    expect(pickLiveWorkPreview(legacyWindow).map(line => line.key)).toEqual([slow.clientId, empty.clientId, failed.clientId]);
+    const settled = remote();
+    expect([...projectWorkTimeline(settled, false).values()].some(node => node.live)).toBe(false);
+    // An older Host has no emptyResult fact; missing bytes do not imply an empty result.
+    const legacy = settled.map(line => line.kind === 'tool' ? { ...line, emptyResult: undefined } : line);
+    expect(projectWorkTimeline(legacy, true).get(empty.clientId)?.state).toBe('completed');
   });
 
   it('keeps child-agent rows inside their own card', () => {
@@ -62,7 +114,7 @@ describe('projectHistoryWorkLines', () => {
     expect(line.kind === 'thinking' && line.text.startsWith('first second')).toBe(true);
     const wide = Array.from({ length: 5 }, (_, index) => tool('mcp__srv__do_it', { query: `${index}${'界'.repeat(2000)}` }));
     const lines = projectHistoryWorkLines(wide, true);
-    expect(lines).toHaveLength(5);
+    expect(lines).toHaveLength(HISTORY_WORK_LINE_LIMIT);
     expect(Buffer.byteLength(JSON.stringify(lines), 'utf8')).toBeLessThanOrEqual(HISTORY_WORK_LINES_MAX_BYTES);
   });
 
@@ -74,7 +126,7 @@ describe('projectHistoryWorkLines', () => {
       path: path(index), kind: { type: 'update', move_path: path(index + 100) }, diff: '+x\n'.repeat(500),
     })) });
     const lines = projectHistoryWorkLines([change(20), change(20), change(3), change(20), change(15)], true);
-    expect(lines).toHaveLength(5);
+    expect(lines).toHaveLength(HISTORY_WORK_LINE_LIMIT);
     expect(Buffer.byteLength(JSON.stringify(lines), 'utf8')).toBeLessThanOrEqual(HISTORY_WORK_LINES_MAX_BYTES);
     for (const line of lines) expect(Buffer.byteLength(JSON.stringify(line), 'utf8')).toBeLessThanOrEqual(HISTORY_WORK_LINE_MAX_BYTES);
     const newest = lines.at(-1)!;
@@ -83,12 +135,13 @@ describe('projectHistoryWorkLines', () => {
     expect(newest.descriptor.kind === 'fileChange' ? newest.descriptor.changes.length : newest.descriptor.kind).toBe(15);
   });
 
-  it('lets a line spend its whole byte share without dropping the oldest of five', () => {
+  it('lets a line spend its whole byte share without dropping the oldest of a full window', () => {
     // The id length is the 1-byte knob: a path character costs 4 bytes, so sweeping only
     // the path cannot land on the budget and the fixture would miss the failing byte.
     const id = (length: number) => `cw${'0'.repeat(length)}`;
+    // Two renamed files: one path no longer fills the wider three-line share once cut.
     const wideRow = (pathLength: number, idLength: number, index = 1) => tool('file_change', {
-      changes: [{ path: 'a'.repeat(pathLength), kind: { type: 'update', move_path: 'b'.repeat(pathLength) }, diff: '+x\n'.repeat(400) }],
+      changes: ['a', 'c'].map((letter) => ({ path: letter.repeat(pathLength), kind: { type: 'update', move_path: 'b'.repeat(pathLength) }, diff: '+x\n'.repeat(400) })),
     }, { clientId: id(idLength) + String(index) });
     const lineBytes = (pathLength: number, idLength: number) =>
       Buffer.byteLength(JSON.stringify(projectHistoryWorkLines([wideRow(pathLength, idLength)], true)[0]), 'utf8');
@@ -106,7 +159,7 @@ describe('projectHistoryWorkLines', () => {
     expect(widest.bytes).toBe(HISTORY_WORK_LINE_MAX_BYTES);
     const rows = Array.from({ length: HISTORY_WORK_LINE_LIMIT }, (_entry, index) => wideRow(widest.pathLength, widest.idLength, index + 1));
     const lines = projectHistoryWorkLines(rows, true);
-    // Five lines that each spend the whole share still fit the window, so none is dropped.
+    // A full window of lines that each spend the whole share still fits, so none is dropped.
     expect(lines).toHaveLength(HISTORY_WORK_LINE_LIMIT);
     expect(Buffer.byteLength(JSON.stringify(lines), 'utf8')).toBeLessThanOrEqual(HISTORY_WORK_LINES_MAX_BYTES);
     expect(lines.at(-1)?.key).toBe(rows.at(-1)?.clientId);
@@ -161,6 +214,78 @@ describe('projectHistoryWorkLines', () => {
       false,
     );
     expect(distinctLegacy.map((line) => line.key)).toEqual([legacyA.clientId, legacyB.clientId]);
+  });
+});
+
+// P4-2 rhythm bar: the tick heights and error marks a fold header draws for its steps. The same
+// classification serves expanded projections and Host-projected running lines.
+describe('work rhythm bar', () => {
+  it('grades thinking, looking, acting and editing, and marks failed Host steps', () => {
+    const thought = row('thinking', 'plan the change');
+    const read = tool('Read', { file_path: '/repo/a.ts' });
+    const build = tool('Bash', { command: 'pnpm build' });
+    const edit = tool('Edit', { file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' });
+    const rows = [read, result(read, 'x'), build, result(build, 'Error: exit code 2'), edit, result(edit, 'ok')];
+    const lineBeats = [...projectHistoryWorkLines([thought], false), ...projectHistoryWorkLines(rows, false)].map(workBeatForStep);
+    expect(lineBeats).toEqual([
+      { level: 1, error: false },
+      { level: 2, error: false },
+      { level: 3, error: true },
+      { level: 4, error: false },
+    ]);
+  });
+
+  it('caps the strip at 40 ticks per fold and keeps a merged tick red when any merged step failed', () => {
+    const ok = { level: 2 as const, error: false };
+    const groups = [Array.from({ length: 60 }, (_, index) => index === 7 ? { level: 3 as const, error: true } : ok), [ok, ok]];
+    const rhythm = buildWorkRhythm(groups);
+    expect(rhythm.flat()).toHaveLength(WORK_RHYTHM_MAX_BEATS);
+    expect(rhythm.map((cluster) => cluster.length)).toEqual([38, 2]);
+    expect(rhythm[0].filter((beat) => beat.error)).toEqual([{ level: 3, error: true }]);
+    // At or under the cap every step keeps its own tick; empty groups draw nothing.
+    expect(buildWorkRhythm([[ok], [], [ok, ok]]).map((cluster) => cluster.length)).toEqual([1, 2]);
+    // More groups than ticks: neighbouring steps share ticks in one cluster.
+    expect(buildWorkRhythm(Array.from({ length: 50 }, () => [ok]))).toEqual([Array.from({ length: 40 }, () => ok)]);
+  });
+
+  // 测试价值：summarizeWorkPhase / mergeWorkPhaseSummaries 是节奏条悬停卡片与展开后总览行的数据来源（Desktop、Mobile 共用）。
+  // 依据：卡片与总览必须和竖条出自同一批步骤、同一条失败判定，否则数字与竖条互相矛盾；现有用例只覆盖竖条分级。
+  // 最小输入：一段含思考、读取、失败命令、同一文件两次编辑和一次失败编辑的步骤。unit tier。
+  it('summarises a phase from the same steps as its ticks: counts, edited files and the first failure', () => {
+    const call = (clientId: string, toolName: string, toolInput: unknown): WorkActivityMessageLike => ({ clientId, content: '', toolName, toolInput });
+    const editOf = (clientId: string, file_path: string) => call(clientId, 'Edit', { file_path, old_string: 'a', new_string: 'b' });
+    const steps = projectWorkActivities([
+      { kind: 'thinking', key: 'th', message: { clientId: 'th', content: 'plan the\n change' } },
+      { kind: 'tools', key: 'seg', toolCalls: [
+        call('read', 'Read', { file_path: '/repo/src/a.ts' }), call('build', 'Bash', { command: 'pnpm build' }),
+        editOf('edit', '/repo/src/a.ts'), editOf('again', '/repo/src/a.ts'), editOf('missed', '/repo/src/b.ts'),
+      ], resultMap: new Map([['read', 'x'], ['build', 'Exit code 2\nTS2304'], ['edit', 'ok'], ['again', 'ok'],
+        ['missed', '<tool_use_error>String to replace not found</tool_use_error>']]) },
+    ], false).activities;
+    const phase = summarizeWorkPhase(steps);
+    expect(phase.beats).toEqual(steps.map(workBeatForStep));
+    expect(phase).toMatchObject({
+      counts: { 1: 1, 2: 1, 3: 1, 4: 3 },
+      failedCount: 2,
+      firstFailure: { stepId: 'build', descriptor: { kind: 'command', command: 'pnpm build' } },
+      firstStepId: 'th',
+      // One name per file, and the edit that failed changed nothing.
+      editedFiles: [{ fileName: 'a.ts', path: '/repo/src/a.ts' }],
+      firstThought: 'plan the change',
+    });
+
+    const later = summarizeWorkPhase(projectWorkActivities([{ kind: 'tools', key: 'seg-2', toolCalls: [
+      call('write', 'Write', { file_path: '/repo/test/a.ts', content: 'c' }), editOf('third', '/repo/src/a.ts'),
+      editOf('empty', '/repo/src/empty.ts'), editOf('pending', '/repo/src/pending.ts'),
+    ], resultMap: new Map([['write', 'ok'], ['third', 'ok'], ['empty', '']]) }], true).activities);
+    expect(mergeWorkPhaseSummaries([phase, later])).toMatchObject({
+      counts: { 1: 1, 2: 1, 3: 1, 4: 7 },
+      failedCount: 2,
+      firstFailure: { stepId: 'build' },
+      firstStepId: 'th',
+      editedFiles: [{ fileName: 'a.ts', path: '/repo/src/a.ts' }, { fileName: 'a.ts', path: '/repo/test/a.ts' }],
+    });
+    expect(mergeWorkPhaseSummaries([phase, later]).beats).toHaveLength(10);
   });
 });
 

@@ -18,6 +18,7 @@ import {
   type DeviceLinkReplacedEvent,
   type DeviceLinkStatus,
   type InboundFrameHandler,
+  type OutboundSendGuard,
 } from './client.js';
 import type { DeviceLinkPeerLinkSnapshot } from './directPath.js';
 import {
@@ -68,7 +69,7 @@ export interface LegacyPeerConnectionOptions {
    * `primary` otherwise.
    */
   openOnPrimary?(peer: string, payload: unknown, timeoutMs: number | undefined,
-    primary: () => Promise<LinkAcceptPayload>): Promise<LinkAcceptPayload>;
+    primary: () => Promise<LinkAcceptPayload>, options?: { preSend?: () => void }): Promise<LinkAcceptPayload>;
   options: DeviceLinkClientOptions;
 }
 
@@ -139,6 +140,17 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       entry.live = false;
       this.releaseScopedConnection(connection);
     };
+  }
+
+  /** Removes a mistaken non-host executor pin so a legacy V1 share can route over
+   * the compatibility connection again without restarting or retiring the resource. */
+  releaseScopedConnectionPin(scope: ScopedConnectionScope): void {
+    if (!['shared-task', 'provider-share'].includes(scope.kind) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(scope.resourceId)) return;
+    const key = scope.kind + ':' + scope.resourceId;
+    const previous = this.scopedConnections.get(key);
+    if (!previous) return;
+    this.scopedConnections.delete(key);
+    this.releaseScopedConnection(previous.connection);
   }
 
   private extraScopedConnections(): DeviceLinkClient[] {
@@ -529,26 +541,38 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return compatible.concat(...this.extraScopedConnections().map(connection => connection.getPeerLinkSnapshots().filter(s => this.routed(s.deviceId) === connection)));
   }
 
-  override openLink(dst: string, payload: unknown, timeoutMs?: number): Promise<LinkAcceptPayload> {
+  override openLink(
+    dst: string,
+    payload: unknown,
+    timeoutMs?: number,
+    options?: { preSend?: () => void },
+  ): Promise<LinkAcceptPayload> {
+    options?.preSend?.();
     const route = this.routed(dst);
     if (this.legacyRunning && this.legacy && !isScopedPeer(dst)
       && (route === this.legacy || this.legacyOptions?.probeForPeer?.(dst))) {
-      return this.legacy.openLink(dst, payload, timeoutMs).then((accepted) => {
+      return this.legacy.openLink(dst, payload, timeoutMs, options).then((accepted) => {
         if (this.legacyOptions?.prefersPrimary?.(accepted) ?? (this.legacyOptions?.primaryCapability && accepted.capabilities?.includes(this.legacyOptions.primaryCapability))) {
           this.legacyRoutes.delete(dst); this.legacyPrefersPrimary.add(dst);
           this.routePresence(dst);
           // Close the temporary probe link on the legacy connection so its direct-link
           // negotiator does not stay active retrying WebRTC against an Agent-Net peer.
           this.legacy?.closeLink(dst, 'user');
-          const primary = () => super.openLink(dst, payload, timeoutMs);
-          return this.legacyOptions?.openOnPrimary ? this.legacyOptions.openOnPrimary(dst, payload, timeoutMs, primary) : primary();
+          options?.preSend?.();
+          const primary = () => {
+            options?.preSend?.();
+            return super.openLink(dst, payload, timeoutMs, options);
+          };
+          return this.legacyOptions?.openOnPrimary
+            ? this.legacyOptions.openOnPrimary(dst, payload, timeoutMs, primary, options)
+            : primary();
         }
         this.legacyPrefersPrimary.delete(dst); this.legacyRoutes.add(dst);
         this.routePresence(dst);
         return accepted;
       });
     }
-    return route?.openLink(dst, payload, timeoutMs) ?? super.openLink(dst, payload, timeoutMs);
+    return route?.openLink(dst, payload, timeoutMs, options) ?? super.openLink(dst, payload, timeoutMs, options);
   }
 
   override closeLink(dst: string, reason: LinkClosePayload['reason'], direction?: 'outbound' | 'inbound'): void {
@@ -566,10 +590,16 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(dst)?.invoke(dst, payload, timeoutMs, options) ?? super.invoke(dst, payload, timeoutMs, options);
   }
 
-  override sendInvokeResult(dst: string, requestId: string, payload: InvokeResultPayload): void {
+  override sendInvokeResult(
+    dst: string,
+    requestId: string,
+    payload: InvokeResultPayload,
+    sendGuard?: OutboundSendGuard,
+    allowClosedLegacyResponse?: boolean,
+  ): void {
     const connection = this.legacyReplies.delete(dst + '\0' + requestId) ? this.legacy : this.routed(dst);
-    if (connection) connection.sendInvokeResult(dst, requestId, payload);
-    else super.sendInvokeResult(dst, requestId, payload);
+    if (connection) connection.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
+    else super.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
   }
 
   override sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
@@ -577,9 +607,22 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return connection ? connection.sendLinkAccept(dst, requestId, payload) : super.sendLinkAccept(dst, requestId, payload);
   }
 
-  override sendPush(dst: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+  override sendPush(
+    dst: string,
+    channel: string,
+    payload: unknown,
+    ownerStamp?: PushOwnerStamp,
+    sendGuard?: OutboundSendGuard,
+    allowClosedLegacyResponse?: boolean,
+  ): void {
     const connection = this.routed(dst);
-    if (connection) connection.sendPush(dst, channel, payload, ownerStamp);
-    else super.sendPush(dst, channel, payload, ownerStamp);
+    if (connection) connection.sendPush(dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse);
+    else super.sendPush(dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse);
+  }
+
+  override scrubUnauthorizedPending(): void {
+    super.scrubUnauthorizedPending();
+    this.crossAccount?.scrubUnauthorizedPending();
+    this.legacy?.scrubUnauthorizedPending();
   }
 }

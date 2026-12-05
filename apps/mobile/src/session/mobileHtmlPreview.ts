@@ -361,8 +361,6 @@ async function prepareOnDemand(absPath: string, deps: HtmlPreviewDeps,
   const server = native!;
   assertHtmlSnapshotActive(signal);
   const { root, entry } = htmlSnapshotLocation(absPath);
-  const workdir = deps.ssh?.workdir.replace(/\/$/, '');
-  if (workdir && root !== workdir && !root.startsWith(workdir + '/')) throw new Error('OUTSIDE_WORKDIR');
   sweepInterruptedSnapshots();
   const token = Array.from(getRandomBytes(24), (n) => n.toString(16).padStart(2, '0')).join('');
   const dir = new Directory(Paths.cache, 'html-previews', token);

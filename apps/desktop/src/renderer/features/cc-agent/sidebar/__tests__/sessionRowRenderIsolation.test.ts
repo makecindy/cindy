@@ -313,7 +313,7 @@ describe('SessionItem — 归档视觉', () => {
     expect(archivedRow?.className).not.toContain('text-[var(--sidebar-list-muted)]');
 
     const archivedIconBranch = sessionStatusIconSource.slice(
-      sessionStatusIconSource.indexOf(': isArchived ? ('),
+      sessionStatusIconSource.indexOf(': showArchivedIcon ? ('),
       sessionStatusIconSource.indexOf(') : isOrcaLead ? ('),
     );
     expect(archivedIconBranch).toContain('<Archive');
@@ -545,8 +545,9 @@ describe('SessionItem — 父层与 urgency 隔离', () => {
 //   b) 5 个行级 handler 的 deps 里带着 sessions / sessionsById(它们随每条消息换引用)。
 // 两者都会让 onAction / onMoveSession / onClick 等 prop 每渲染换引用,打穿整表 memo。
 
-/** 取 `const <name> = useCallback(...)` 的 deps 数组文本(括号配平扫描)。 */
+/** 取 `const <name> = useCallback(...)` 的 deps 数组文本(括号配平扫描); `useStableCallback` 等价于 `[]` 恒稳。 */
 function useCallbackDeps(source: string, name: string): string {
+  if (source.includes(`const ${name} = useStableCallback(`)) return '[]';
   const start = source.indexOf(`const ${name} = useCallback(`);
   if (start < 0) throw new Error(`未找到 handler: ${name}`);
   let depth = 0;

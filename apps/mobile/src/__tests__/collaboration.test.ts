@@ -49,4 +49,30 @@ describe('mobile collaboration session fallback', () => {
     expect(sessionCollaborationLabel(session({ orcaRole: null }))).toBeNull();
     expect(isCollaborationSession(session({ orcaRole: null }))).toBe(false);
   });
+
+  // 依据：跨机远端 Worker 在运行设备上需展示来源 Lead 电脑与协同状态；
+  // 缺口：此前仅识别本机 orcaRole，orcaRemoteLead 返回 null；
+  // 最小失败输入：带 active / releasedAt orcaRemoteLead 的会话对象；tier: unit。
+  it('labels active and ended cross-machine remote Worker sessions', () => {
+    const active = session({
+      orcaRole: null,
+      orcaRemoteLead: {
+        leadDeviceId: 'dev-mac',
+        leadDeviceName: 'Mac Studio',
+        leadSessionId: 'lead-1',
+        leadTitle: 'Mobile QA',
+        workerLabel: 'win-e2e',
+      },
+    });
+    const ended = session({
+      orcaRole: null,
+      orcaRemoteLead: {
+        ...active.orcaRemoteLead!,
+        releasedAt: 1700000000000,
+      },
+    });
+
+    expect(sessionCollaborationLabel(active)).toBe('来自 Mac Studio 的协同');
+    expect(sessionCollaborationLabel(ended)).toBe('来自 Mac Studio 的协同已结束');
+  });
 });

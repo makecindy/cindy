@@ -397,6 +397,12 @@ export function ScheduleChip({
     update(patch);
   };
 
+  // 点浮层里的空白收起：两卡之间的间隙与右卡下方的空白都属于承载两卡的横排，
+  // 与外层的空白判定一致(Issue 15195)。卡内的点击不收起。
+  const closeOnBlankPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.target === e.currentTarget) setOpen(false);
+  };
+
   return (
     <Popover open={open} onOpenChange={(v) => !disabled && setOpen(v)}>
       <PopoverTrigger asChild>
@@ -411,9 +417,7 @@ export function ScheduleChip({
       >
         <div
           className="flex flex-col gap-2"
-          onPointerDown={(e) => {
-            if (e.target === e.currentTarget) setOpen(false);
-          }}
+          onPointerDown={closeOnBlankPointerDown}
         >
           <div className="rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-2 shadow-[shadow:var(--shadow-menu)] dark:border-[var(--cmd-palette-border)] dark:bg-[var(--cmd-palette-bg)]">
             <SegmentedControl
@@ -434,7 +438,10 @@ export function ScheduleChip({
               )}
             </p>
           </div>
-          <div className="flex items-start gap-2">
+          <div
+            className="flex items-start gap-2"
+            onPointerDown={closeOnBlankPointerDown}
+          >
             <div className="w-[260px] shrink-0 rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-2 shadow-[shadow:var(--shadow-menu)] dark:border-[var(--cmd-palette-border)] dark:bg-[var(--cmd-palette-bg)]">
               <div className="flex flex-col gap-0.5">
                 {availableModes.map((mode) => {

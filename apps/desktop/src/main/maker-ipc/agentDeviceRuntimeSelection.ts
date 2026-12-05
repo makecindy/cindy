@@ -2,6 +2,7 @@ import type { AgentKind } from '@cindy/maker-core';
 import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import type { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
@@ -95,10 +96,17 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         (previousIntent.targetAgentDeviceId === undefined || previousIntent.targetAgentDeviceId === runtimeStatus.agentDeviceId)
           ? previousIntent.confirmedContextWindow : undefined);
       const deviceLinkModelSelectionOrigin = readDeviceLinkModelSelectionOrigin();
+      const scheduledBaseline = parseScheduledModelBaseline(runtimeStatus.scheduledModelBaseline);
+      const currentAgentDeviceId = runtimeStatus.agentDeviceId ?? null;
+      const projectedAgentDeviceId =
+        scheduledBaseline?.agentDeviceId !== undefined
+          ? scheduledBaseline.agentDeviceId
+          : currentAgentDeviceId;
       const intent = {
         ...(deviceLinkModelSelectionOrigin ? { deviceLinkModelSelectionOrigin } : {}),
         ...(internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
         ...(internalOptions.configStaged === true ? { configStaged: true } : {}),
+        ...(internalOptions.preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
         ...(internalOptions.modelGroupPickedKey ? { modelGroupPickedKey: internalOptions.modelGroupPickedKey } : {}),
         ...(internalOptions.routeChangeAttribution ? { routeChangeAttribution: internalOptions.routeChangeAttribution } : {}),
         sameAgentSelection: true,
@@ -107,6 +115,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         providerId: targetProviderId,
         effort: targetEffort ?? undefined,
         fastMode: targetFastMode,
+        ...(currentAgentDeviceId !== projectedAgentDeviceId ? { targetAgentDeviceId: currentAgentDeviceId } : {}),
         ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
       };
       const remoteChoice = {
@@ -116,7 +125,9 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
           ? { targetAgentDeviceId: runtimeStatus.agentDeviceId, rememberRemoteSelection: true as const }
           : {}),
       };
-      await agentSwitchPending.set(sessionId, remoteChoice);
+      await agentSwitchPending.set(sessionId, remoteChoice, {
+        beforeMutation: internalOptions.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,
+      });
       agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(remoteChoice));
       wakeSessionInputAfterCredentialSwitch(sessionId);
       const response = { deferred: true, superseded: false, pendingUntilSend: true };
@@ -302,6 +313,16 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       // Cold Pi verification can attach a runtime; use that handle for setModel.
       if (verifyWindowOnSend && !rebuiltForWindow) live = maker.getSession(sessionId);
     }
+    const checkFire = internalOptions.assertScheduledModelCurrent;
+    const scheduledModelGuard = checkFire ? {
+      assertScheduledModelCurrent: () => {
+        checkFire();
+        assertRuntimeOwnerCurrent();
+        if (maker.getSession(sessionId) !== live || isSessionInTurn(sessionId)) {
+          throw new Error('Scheduled model selection is no longer current');
+        }
+      },
+    } : undefined;
     if (startSelectedDeviceRuntime) {
       const assertCanApply = () => {
         assertRuntimeOwnerCurrent();
@@ -323,7 +344,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         }, assertCanApply, wireModelId);
       } else if (live) {
         try {
-          await live.setModel(model, { providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes, remoteRuntimeWireModelId: wireModelId,
+          await live.setModel(model, { ...scheduledModelGuard, providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes, remoteRuntimeWireModelId: wireModelId,
             ...(targetEffort ? { effort: targetEffort } : {}) });
         } catch (error) {
           await withRehydrateCloseSuppressed(sessionId, () => maker.closeSessionIfCurrent(live, 'runtime-refresh'));
@@ -346,8 +367,10 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId, 'runtime-refresh'));
       } else {
         if (!axisOnly) await live.setModel?.(model, {
+          ...scheduledModelGuard,
           providerId: targetProviderId,
           ...(targetEffort ? { effort: targetEffort } : {}),
+          ...(agentKind === 'pi' && atomicSelection?.thinking !== undefined ? { thinkingEnabled: atomicSelection.thinking } : {}),
         });
         if (atomicSelection) {
           // Codex setModel changes only the route. Axis-only updates need setEffort for every
@@ -369,13 +392,21 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       if (startSelectedDeviceRuntime || targetEffort !== null) patch.effort = targetEffort;
       patch.fastMode = targetFastMode;
     }
-    await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit
-      ? { modelChoiceCommit: internalOptions.modelChoiceCommit } : undefined);
+    try {
+      await input.applyModelChoicePermission?.();
+      await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit
+        ? { modelChoiceCommit: internalOptions.modelChoiceCommit } : undefined);
+    } catch (error) {
+      const current = internalOptions.modelChoiceCommit && maker.getSession(sessionId);
+      if (current) await withRehydrateCloseSuppressed(sessionId, () => maker.closeSessionIfCurrent(current, 'runtime-refresh'));
+      throw error;
+    }
     if (internalOptions.source === 'user' && !internalOptions.configStaged) {
       await updateScheduledPreference(sessionId, null);
       await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
       if (!internalOptions.preserveModelGroupBinding) {
         unbindModelGroupSession(sessionId);
+        await agentSwitchPending.clearDeferredRoute?.(sessionId);
       }
     }
     if (!internalOptions.applyingUserSelectionOnSend) {

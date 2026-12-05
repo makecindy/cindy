@@ -311,3 +311,21 @@ export interface BotImFeishuRegistrationStatus {
   runId?: number;
   error?: string;
 }
+
+/** 伙伴自有企业微信连接的扫码授权: main 只回验证信息与轮次, 凭证不经过 renderer。 */
+export interface BotImWecomRegistrationBeginResult {
+  ok: boolean;
+  scode?: string;
+  verificationUrl?: string;
+  qrPageUrl?: string;
+  expiresIn?: number;
+  runId?: number;
+  error?: string;
+}
+
+export interface BotImWecomRegistrationStatus {
+  status: 'pending' | 'scanned' | 'success' | 'expired' | 'cancelled' | 'error';
+  /** 产生该结果的授权轮次; renderer 据此丢弃旧轮次。 */
+  runId?: number;
+  error?: string;
+}

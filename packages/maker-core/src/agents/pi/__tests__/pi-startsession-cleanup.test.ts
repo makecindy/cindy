@@ -2976,6 +2976,50 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     } finally { await handle.close(); }
   });
 
+  // The runner exits right after publishing its terminal status (Desktop used to keep every
+  // finished runner resident). A status poll that lands after that exit must defer to the
+  // terminal record instead of reporting the run as dead (pi-harness §11); without a terminal
+  // record the host exit notice still reaches the foreground through the control protocol.
+  it.each([
+    { state: 'completed' as const, expected: { ok: true, confirmed: true } },
+    { state: 'running' as const, expected: { ok: false, exited: true, error: 'Durable runner exited with code 0' } },
+  ])('answers a status poll after the runner exited from the $state record', async ({ state, expected }) => {
+    const runId = '123e4567-e89b-42d3-a456-426614174095';
+    const exitListeners: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = [];
+    const deps = buildDeps();
+    deps.spawnPiSubagentRunner = () => {
+      const runner = {
+        pid: 4322,
+        killed: false,
+        once(event: string, listener: (...args: never[]) => void) {
+          if (event === 'spawn') queueMicrotask(listener as () => void);
+          if (event === 'exit') exitListeners.push(listener as never);
+          return runner;
+        },
+        kill: () => true,
+      };
+      return runner as never;
+    };
+    let record = pendingSubagentRun({}, { runId, state: 'running', tasks: [] });
+    const ownRunRoot = path.join(agentHome, 'runtime', 'pi-subagent-runs', 's1');
+    mockRunDiscovery().mockImplementation(async (root) => (root === ownRunRoot ? [record] : []));
+    const handle = await new PiAgent(deps).startSession(opts());
+    const control = (id: string, action: 'launch' | 'status') => knobs.onEvent?.({
+      type: 'extension_ui_request', id, method: 'input', title: 'cindy:pi-subagent-runner',
+      placeholder: JSON.stringify({ action, runId }),
+    });
+    try {
+      control('launch-runner', 'launch');
+      await vi.waitFor(() => expect(knobs.sent).toContainEqual(expect.objectContaining({
+        id: 'launch-runner', value: JSON.stringify({ ok: true, confirmed: true }) })));
+      record = { ...record, state };
+      for (const listener of exitListeners.splice(0)) listener(0, null);
+      control('status-after-exit', 'status');
+      await vi.waitFor(() => expect(knobs.sent).toContainEqual(expect.objectContaining({
+        id: 'status-after-exit', value: JSON.stringify(expected) })));
+    } finally { await handle.close(); }
+  });
+
   it('revokes the pre-settlement delivery gate when the user stops the parent', async () => {
     const handle = await new PiAgent(buildDeps()).startSession(opts());
     const query = (id: string) => knobs.onEvent?.({ type: 'extension_ui_request', id, method: 'input',

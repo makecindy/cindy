@@ -3,7 +3,7 @@ import type { PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import { useRetainedHomeState, type HomeViewSession } from './homeViewSession';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import {
   CONVERSATION_SEARCH_LIMIT,
@@ -71,7 +71,7 @@ export function useConversationSearch({
   activeFilterCount: number;
   resetFilters: () => void;
 } {
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const pluginSource = useMemo(() => conversationSearchPluginSource(pluginSources), [pluginSources]);
   const { t } = useTranslation();
   const [query, setQuery] = useRetainedHomeState(retainedState, 'search.query', '');

@@ -2,11 +2,13 @@ import { cardPrSlotKey as prSlotKey, cardPrLinkKey as githubPrKey } from '@cindy
 import { GHOST_CARD_ACTION_ID_RE, isGhostCardLinkAllowed, isGhostCardModelSelection, type GhostCardModelSelection } from '../../shared/ghost.js';
 import { readMailCard, readGhostCardSupersededBy, isLegacyMailCard, readGhostCardFormChange, readGhostCardForm, parseGhostCardFormValues, omitGhostCardFormPreview, ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
 import type { GhostCardRow } from './cardService.js';
+import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 import { createHash } from 'node:crypto';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, type RemoteResourceBlock } from '@cindy/device-link';
 import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import type { PrStatusKind, PrStatusResult } from '@cindy/maker-shared';
-import { getGhostCard, upsertGhostCard, type GhostCardRecord } from './cardStoreDb.js';
+import { getGhostCard, listGhostSpawnCallIds, upsertGhostCard, type GhostCardRecord } from './cardStoreDb.js';
+import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost.js';
 import { assertRemoteBotInvocationAllowed } from '../device-link/remoteBotSessionBoundary.js';
 import { remoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../device-link/remoteResourceRegistry.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast, getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
@@ -431,6 +433,7 @@ function mailUploadAction(html: string): RemotePluginCardAction | undefined {
 /** Task-scoped native controls. No plugin scripts or arbitrary host bridge. */
 export function createGhostCardRemoteProvider(deps: {
   readCard: (callId: string) => Promise<GhostCardRecord | null>;
+  listSpawnCallIds?: typeof listGhostSpawnCallIds;
   authorize: (sessionId: string) => Promise<void>;
   captureScope: () => () => boolean;
   interactions?: CardInteractions;
@@ -448,6 +451,7 @@ export function createGhostCardRemoteProvider(deps: {
     sessionId: string,
     options?: { onWarmed?: () => void },
   ) => Promise<{ allMerged: boolean; attached: boolean }>;
+  archiveStatus?: (sessionId: string) => Promise<TaskArchiveSnapshot>;
   /** Emitted once when a cold/stale background PR status warm produces updated state for this card. */
   notifyChanged?: (sessionId: string, callId: string) => void;
 }): RemoteResourceProvider {
@@ -467,8 +471,42 @@ export function createGhostCardRemoteProvider(deps: {
   };
   return {
     collection: { id: COLLECTION, resourceKind: KIND, title: 'Plugin results' },
-    async list() { return { collectionId: COLLECTION, revision: '1', items: [] }; },
+    async list(_context, request) {
+      // Unscoped legacy catalogs stay empty. Only a known, authorized root can
+      // discover its children; every later get still enforces card ownership.
+      if (!request.query || !deps.listSpawnCallIds) return { collectionId: COLLECTION, revision: '1', items: [] };
+      const { card, callId, valid, revision } = await read(request.query);
+      if (ghostCardRootCallId(callId) !== callId) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Expected a root card');
+      const prefix = callId + GHOST_CARD_SPAWN_SEP;
+      const after = request.cursor;
+      if (after && (!after.startsWith(prefix) || after.length > 128))
+        throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid card cursor');
+      const limit = Math.min(200, Math.max(1, Math.floor(request.limit ?? 200)));
+      const ids = await deps.listSpawnCallIds(card.sessionId!, callId, card.ghostId, after, limit + 1);
+      await deps.authorize(card.sessionId!);
+      if (!valid()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Card does not exist');
+      const page = ids.slice(0, limit);
+      return {
+        collectionId: COLLECTION, revision,
+        items: page.map(id => ({ ref: { collectionId: COLLECTION, kind: KIND, id: JSON.stringify([card.sessionId, id]) },
+          display: { title: 'Plugin result' }, links: [], revision: id })),
+        ...(ids.length > limit ? { nextCursor: page[page.length - 1] } : {}),
+      };
+    },
     async get(_context, request) {
+      if (request.query === 'task-auto-archive') {
+        const id = request.ref.id;
+        const current = deps.captureScope();
+        if (!id || id.length > 128 || !deps.archiveStatus)
+          throw new RemoteResourceRegistryError('NOT_FOUND', 'Task archive status unavailable');
+        await deps.authorize(id);
+        if (!current()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Task unavailable');
+        const { status, humanRevision, hasUnmergedPr, optedOut } = await deps.archiveStatus(id);
+        await deps.authorize(id);
+        if (!current()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Task unavailable');
+        return { ref: request.ref, revision: `${status}:${humanRevision ?? ''}${hasUnmergedPr ? ':open' : ''}${optedOut ? ':off' : ''}`, display: { title: 'Task archive' }, links: [],
+          blocks: [{ id: 'archive', primitive: 'plugin-card-actions', fallbackMarkdown: '', data: { archiveStatus: status, humanRevision, ...(hasUnmergedPr ? { hasUnmergedPr } : {}), ...(optedOut ? { optedOut } : {}) } }] };
+      }
       const { card, callId, valid, revision } = await read(request.ref.id);
       const supportsForms = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions') && request.client.primitives.includes('plugin-card-forms');
       // Link addresses leave the text only when an actions block will carry them as controls; a client
@@ -610,13 +648,16 @@ export function registerGhostCardRemoteProvider(
     sessionId: string,
     options?: { onWarmed?: () => void },
   ) => Promise<{ allMerged: boolean; attached: boolean }>,
+  archiveStatus?: (sessionId: string) => Promise<TaskArchiveSnapshot>,
 ): void {
   if (registered) return;
   remoteResourceRegistry.register(createGhostCardRemoteProvider({
     readCard: getGhostCard,
+    listSpawnCallIds: listGhostSpawnCallIds,
     interactions,
     prStatus,
     taskArchive,
+    archiveStatus,
     notifyChanged: notifyGhostCardRemoteChanged,
     authorize: (sessionId) => assertRemoteBotInvocationAllowed([sessionId]),
     captureScope: () => { const scope = captureDataOwnerBroadcastScope(); return () => isDataOwnerBroadcastScopeCurrent(scope); },

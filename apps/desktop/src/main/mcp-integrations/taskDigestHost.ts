@@ -56,6 +56,7 @@ interface RuntimeLike {
     kind?: unknown;
     providerDeviceId?: unknown;
     providerDeviceName?: unknown;
+    modelGroup?: { id?: unknown; name?: unknown } | null;
   };
   lastRouteChange?: unknown;
 }
@@ -135,6 +136,15 @@ function routeFromProfile(
           : describeAgentDevice
             ? describeAgentDevice(rawDeviceId)
             : undefined;
+  const rawModelGroup = routeSource?.modelGroup;
+  const modelGroup = rawModelGroup
+    && typeof rawModelGroup === 'object'
+    && typeof rawModelGroup.id === 'string'
+    && rawModelGroup.id.trim()
+    && typeof rawModelGroup.name === 'string'
+    && rawModelGroup.name.trim()
+    ? { id: rawModelGroup.id.trim(), name: rawModelGroup.name.trim() }
+    : undefined;
   return {
     harness: kind === 'codex' || kind === 'pi' || kind === 'acp' ? kind : 'claude-code',
     model: profile.model,
@@ -148,6 +158,7 @@ function routeFromProfile(
           ...(providerDeviceName !== undefined ? { provider_device_name: providerDeviceName } : {}),
         }
       : {}),
+    ...(modelGroup ? { model_group: modelGroup } : {}),
   };
 }
 
@@ -419,6 +430,8 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
           sessionId?: unknown;
           isTurnRunning?: unknown;
           activityPhase?: unknown;
+          activityStartedAtMs?: unknown;
+          activityLastActivityAtMs?: unknown;
           worktreeProvisioningStatus?: unknown;
           worktreeProvisioningStartedAt?: unknown;
           worktreeProvisioningError?: unknown;
@@ -446,7 +459,13 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
                 : 'Worktree creation failed',
           };
         }
-        return { phase: typeof row.activityPhase === 'string' ? row.activityPhase : row.isTurnRunning === true ? 'running' : 'idle' };
+        const startedAtMs = num(row.activityStartedAtMs);
+        const lastActivityAtMs = num(row.activityLastActivityAtMs);
+        return {
+          phase: typeof row.activityPhase === 'string' ? row.activityPhase : row.isTurnRunning === true ? 'running' : 'idle',
+          ...(startedAtMs !== null ? { startedAtMs } : {}),
+          ...(lastActivityAtMs !== null ? { lastActivityAtMs } : {}),
+        };
       },
       readError: async (deviceId, sessionId, activity, facts) => {
         if (activity?.provisioningError) return activity.provisioningError;

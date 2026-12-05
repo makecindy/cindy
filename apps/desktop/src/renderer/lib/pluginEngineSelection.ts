@@ -12,7 +12,13 @@ import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
   isPluginEngineOfferedRemotely,
+  isPluginEngineSelectable,
+  isPureHostRoutedPluginEngine,
+  isSupportedHostModelProxyProvider,
+  matchingHostRoutedPluginHarnesses,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
+  resolveHostRoutedPluginHarnessModelId,
   type PluginEngineEffort,
   type PluginEngineModel,
   type PluginEnginePermissionMode,
@@ -24,7 +30,14 @@ import { isOrganizationPluginNamespace, parsePluginStoragePart } from '../../sha
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import type { PermissionMode } from '@/lib/userPreferences.types';
 
-export { PLUGIN_ENGINE_DEFAULT_MODEL };
+export {
+  PLUGIN_ENGINE_DEFAULT_MODEL,
+  isPluginEngineSelectable,
+  isPureHostRoutedPluginEngine,
+  isSupportedHostModelProxyProvider,
+  matchingHostRoutedPluginHarnesses,
+  resolveHostRoutedPluginHarnessModelId,
+};
 
 /**
  * An engine a picker offers. `deviceId` is set for an engine that belongs to another computer of
@@ -73,11 +86,6 @@ export interface PluginEngineModelRow {
   /** Levels the engine offers for this model, low → high; empty = none to choose. */
   efforts: readonly PluginEngineEffort[];
   defaultEffort?: PluginEngineEffort;
-}
-
-export function isPluginEngineSelectable(engine: PluginEngineView): boolean {
-  // 'unknown' = the plugin never published a status: allowed, the entry process reports failures.
-  return engine.availability.state !== 'unavailable' && engine.suspended !== true;
 }
 
 /**
@@ -130,9 +138,26 @@ export function sameInstalledPluginHarness(
 export function resolveActivePluginEngine(
   engines: readonly PluginEngineChoice[],
   selection: PluginEngineSelection | null | undefined,
-  fallbackPermissionMode?: PermissionMode | null,
+  draftPermissionMode?: PermissionMode | null,
 ): ActivePluginEngine | null {
-  if (!selection || !pluginEngineKeyFromProviderId(selection.providerId)) return null;
+  const key = selection ? pluginEngineKeyFromProviderId(selection.providerId) : null;
+  if (!selection || !key) return null;
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(selection.providerId);
+  if (hostProviderId) {
+    const engine = engines.find((item) =>
+      item.key === key && (item.deviceId ?? null) === (selection.deviceId ?? null));
+    if (!engine || !isPluginEngineSelectable(engine) || !engine.hostModelRouting?.protocols.length) {
+      return null;
+    }
+    const modelId = selection.modelId?.trim();
+    if (!modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return null;
+    return {
+      engine: { ...engine, providerId: selection.providerId },
+      modelId,
+      permissionMode: pluginEnginePermissionMode(draftPermissionMode ?? selection.permissionMode, engine),
+      effort: isPluginEngineEffort(selection.effort) ? selection.effort : null,
+    };
+  }
   // An engine of another computer never falls back to this computer's engine of the same plugin.
   const engine = engines.find((item) => isSamePluginEngineChoice(item, selection));
   if (!engine || !isPluginEngineSelectable(engine)) return null;
@@ -142,7 +167,7 @@ export function resolveActivePluginEngine(
   return {
     engine,
     modelId,
-    permissionMode: pluginEnginePermissionMode(selection.permissionMode ?? fallbackPermissionMode, engine),
+    permissionMode: pluginEnginePermissionMode(draftPermissionMode ?? selection.permissionMode, engine),
     effort: resolvePluginEngineEffort(engine, modelId, selection.effort),
   };
 }
@@ -224,11 +249,12 @@ export function pluginEngineModelName(
 }
 
 /**
- * Cindy's two modes for plugin engines (main's ACP_PERMISSION_MODES), used when a task's engine
+ * Cindy's generic modes for plugin engines (main's ACP_PERMISSION_MODES), used when a task's engine
  * is no longer listed. The picker localizes them through `newChat.permissionSelector.modes.acp.*`.
  */
 export const PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES: readonly PluginEnginePermissionMode[] = [
   { id: 'ask', displayName: 'Default permissions' },
+  { id: 'auto', displayName: 'Auto-review' },
   { id: 'bypassPermissions', displayName: 'Full access' },
 ];
 

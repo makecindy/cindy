@@ -171,6 +171,150 @@ def validate_appearance(value: object, resources: dict[str, dict]) -> None:
             number(value[field], *bounds, field)
 
 
+# Same character set as the client; whitespace is spelled out because \s differs between Python and JavaScript.
+PATH_DATA = re.compile(r"[ \t\n\r\f]*[Mm][MmLlHhVvCcSsQqTtAaZz0-9eE.,+\- \t\n\r\f]*")
+SIGNATURE_MS = 1800  # writing ends within the shortest startup screen
+SLICE_ART_SIZE = 2048
+DECORATION_ART = {"viewBox", "paths", "fills", "strokeWidth", "color"}
+
+
+def validate_decorations(value: object) -> None:
+    """Mirror of the client's decorations parser, stricter for authors: the
+    client ignores unknown fields and skips an invalid slot (so packages for
+    newer clients still install); here both are errors."""
+
+    def obj(raw: object, fields: set[str], name: str) -> dict:
+        if not isinstance(raw, dict):
+            raise ValueError(f"{name}: expected an object.")
+        unknown = sorted(set(raw) - fields)
+        if unknown:
+            raise ValueError(f"{name}: unsupported fields {', '.join(unknown)}; Cindy would ignore them.")
+        return raw
+
+    def optional(raw: dict, field: str, low: float, high: float, name: str) -> float | None:
+        if field not in raw:
+            return None
+        number(raw[field], low, high, f"{name}.{field}")
+        return raw[field]
+
+    def color(raw: dict, field: str, name: str) -> None:
+        if field in raw and not (isinstance(raw[field], str) and (re.fullmatch(r"#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})", raw[field])
+                                                                or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", raw[field]))):
+            raise ValueError(f"{name}.{field}: use #rrggbb, #rrggbbaa or a color token id such as text-primary.")
+
+    def paths(raw: dict, field: str, maximum: int, name: str) -> bool:
+        if field not in raw:
+            return False
+        items = raw[field]
+        if not isinstance(items, list) or not 1 <= len(items) <= maximum:
+            raise ValueError(f"{name}.{field}: expected 1–{maximum} path strings.")
+        for index, d in enumerate(items):
+            if not isinstance(d, str) or len(d) > 65536 or not PATH_DATA.fullmatch(d):
+                raise ValueError(f"{name}.{field}[{index}]: SVG path data only (commands and numbers, starting with M).")
+        return True
+
+    def view_box(raw: dict, name: str) -> tuple[float, float]:
+        box = raw.get("viewBox")
+        if not isinstance(box, list) or len(box) != 4:
+            raise ValueError(f"{name}.viewBox: expected [x, y, width, height].")
+        for index, n in enumerate(box):
+            number(n, -100000, 100000, f"{name}.viewBox[{index}]")
+        if box[2] <= 0 or box[3] <= 0:
+            raise ValueError(f"{name}.viewBox: width and height must be positive.")
+        return box[2], box[3]
+
+    def art(raw: dict, name: str) -> tuple[float, float]:
+        size = view_box(raw, name)
+        stroked, filled = paths(raw, "paths", 32, name), paths(raw, "fills", 32, name)
+        if not stroked and not filled:
+            raise ValueError(f"{name}: needs paths or fills.")
+        if optional(raw, "strokeWidth", 0.5, 8, name) is not None and not stroked:
+            raise ValueError(f"{name}.strokeWidth requires paths.")
+        color(raw, "color", name)
+        return size
+
+    def corner(raw: dict, size: tuple[float, float], name: str, required: bool) -> None:
+        if "slice" not in raw:
+            if required:
+                raise ValueError(f"{name}.slice: required.")
+            return
+        number(raw["slice"], 1, 100000, f"{name}.slice")
+        if raw["slice"] * 2 >= min(size):
+            raise ValueError(f"{name}.slice: corners must leave a stretchable middle (2 × slice < viewBox width and height).")
+        if max(size) > SLICE_ART_SIZE:
+            raise ValueError(f"{name}.viewBox: 9-slice art renders 1 unit = 1px; keep width and height at most {SLICE_ART_SIZE}.")
+
+    root = obj(value, {"row", "composer", "selection", "signature"}, "decorations")
+    if "row" in root:
+        row = obj(root["row"], {"hover", "selected"}, "decorations.row")
+        for state, raw in row.items():
+            name = f"decorations.row.{state}"
+            placement = raw.get("placement") if isinstance(raw, dict) else None
+            if placement not in ("frame", "underline"):
+                raise ValueError(f"{name}.placement: expected frame or underline.")
+            extra = {"tile", "height", "offset"} if placement == "underline" else {"slice"}
+            if "glideMs" in raw and state != "selected":
+                raise ValueError(f"{name}.glideMs: only row.selected glides between rows.")
+            obj(raw, DECORATION_ART | {"placement", "inset", "revealMs", "fadeMs", "fadeFrom", "glideMs"} | extra, name)
+            size = art(raw, name)
+            corner(raw, size, name, False)
+            if "tile" in raw and type(raw["tile"]) is not bool:
+                raise ValueError(f"{name}.tile: expected true or false.")
+            optional(raw, "inset", *((0, 48) if placement == "underline" else (-8, 16)), name)
+            optional(raw, "height", 2, 24, name)
+            optional(raw, "offset", -8, 16, name)
+            optional(raw, "revealMs", 0, 1000, name)
+            optional(raw, "fadeMs", 0, 1000, name)
+            if optional(raw, "fadeFrom", 0, 1, name) is not None and "fadeMs" not in raw:
+                raise ValueError(f"{name}.fadeFrom requires fadeMs.")
+            optional(raw, "glideMs", 0, 400, name)
+    if "composer" in root:
+        composer = obj(root["composer"], {"rest", "focus"}, "decorations.composer")
+        for state, raw in composer.items():
+            name = f"decorations.composer.{state}"
+            obj(raw, DECORATION_ART | {"slice", "outset"}, name)
+            corner(raw, art(raw, name), name, True)
+            optional(raw, "outset", 0, 8, name)
+    if "selection" in root:
+        name = "decorations.selection"
+        selection = obj(root["selection"], {"style", "color", "background", "thickness"}, name)
+        if selection.get("style") not in ("wavy-underline", "underline", "highlight"):
+            raise ValueError(f"{name}.style: expected wavy-underline, underline or highlight.")
+        color(selection, "color", name)
+        color(selection, "background", name)
+        thickness = optional(selection, "thickness", 1, 4, name)
+        if selection["style"] == "highlight" and (thickness is not None or "background" not in selection):
+            raise ValueError(f"{name}: highlight needs background and takes no thickness.")
+    if "signature" in root:
+        name = "decorations.signature"
+        signature = obj(root["signature"], {"viewBox", "fill", "lines", "lineWidth", "pen", "color", "writeMs"}, name)
+        view_box(signature, name)
+        filled, lined = paths(signature, "fill", 256, name), paths(signature, "lines", 256, name)
+        if not filled and not lined:
+            raise ValueError(f"{name}: needs fill or lines.")
+        if optional(signature, "lineWidth", 0.1, 100, name) is not None and not lined:
+            raise ValueError(f"{name}.lineWidth requires lines.")
+        color(signature, "color", name)
+        if "pen" in signature:
+            pen = signature["pen"]
+            if not isinstance(pen, list) or not 1 <= len(pen) <= 128:
+                raise ValueError(f"{name}.pen: expected 1–128 strokes.")
+            timed = []
+            for index, raw in enumerate(pen):
+                stroke_name = f"{name}.pen[{index}]"
+                stroke = obj(raw, {"d", "width", "delayMs", "durationMs"}, stroke_name)
+                if not isinstance(stroke.get("d"), str) or len(stroke["d"]) > 65536 or not PATH_DATA.fullmatch(stroke["d"]):
+                    raise ValueError(f"{stroke_name}.d: SVG path data only.")
+                optional(stroke, "width", 0.1, 100, stroke_name)
+                timed.append(sum(optional(stroke, field, 0, SIGNATURE_MS, stroke_name) is not None for field in ("delayMs", "durationMs")))
+            if any(timed) and not all(count == 2 for count in timed):
+                raise ValueError(f"{name}.pen: give every stroke both delayMs and durationMs, or none.")
+            if all(timed) and max(stroke["delayMs"] + stroke["durationMs"] for stroke in pen) > SIGNATURE_MS:
+                raise ValueError(f"{name}.pen: writing must end within {SIGNATURE_MS}ms (the shortest startup screen).")
+        if optional(signature, "writeMs", 0, SIGNATURE_MS, name) and not lined and "pen" not in signature:
+            raise ValueError(f"{name}: filled artwork needs pen strokes to write.")
+
+
 def validate_themes(paths: list[Path], package_root: Path | None = None) -> dict:
     report = {"ok": True, "files": [], "errors": [], "warnings": []}
     manifest = None
@@ -266,7 +410,17 @@ def validate_themes(paths: list[Path], package_root: Path | None = None) -> dict
                 validate_appearance(data["appearance"], resources)
             except (ValueError, TypeError) as error:
                 errors.append(f"appearance: {error}")
-        unknown = sorted(set(data) - {"id", "name", "type", "family", "colors", "brand", "appearance"})
+        if "decorations" in data:
+            unchecked.append("Decoration artwork on real rows, the composer and the startup signature")
+            try:
+                if manifest and manifest["formatVersion"] == 1:
+                    raise ValueError("decorations require formatVersion: 2.")
+                validate_decorations(data["decorations"])
+                if package_root is None:
+                    warnings.append("decorations apply only inside a formatVersion: 2 package; loose theme files ignore them.")
+            except (ValueError, TypeError) as error:
+                errors.append(f"decorations: {error}")
+        unknown = sorted(set(data) - {"id", "name", "type", "family", "colors", "brand", "appearance", "decorations"})
         if unknown:
             warnings.append("Fields outside the current local theme contract: " + ", ".join(unknown))
     for entry in report["files"]:

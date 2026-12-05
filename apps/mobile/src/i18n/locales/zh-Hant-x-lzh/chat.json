@@ -205,7 +205,18 @@
   "workGroup": {
     "working": "方勞作…",
     "worked": "已勞作 {{duration}}",
-    "workDetails": "勞作之程"
+    "workDetails": "勞作之程",
+    "rhythm": {
+      "steps_one": "凡 {{count}} 步",
+      "steps_other": "凡 {{count}} 步",
+      "kind": {
+        "thinking": "思",
+        "looking": "閱",
+        "acting": "行",
+        "editing": "改",
+        "failed": "謬"
+      }
+    }
   },
   "geminiRateLimit": {
     "retried": "依 Gemini 所請，已自試",

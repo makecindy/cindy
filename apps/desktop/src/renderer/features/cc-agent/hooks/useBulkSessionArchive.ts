@@ -5,11 +5,16 @@ import type { ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { countDirtyWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
+import { invalidateSessionScrollBookmark } from '@/lib/sessionScrollStore';
+import { summarizeWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
 import { archiveScheduleWarningMany } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
+import {
+  canQueueOfflineSessionArchive,
+  queueOfflineArchiveForSession,
+} from '../lib/offlineSessionArchive';
 
 const log = createLogger('CCAgentSidebarUpper');
 interface Options {
@@ -36,7 +41,9 @@ export function useBulkSessionArchive({
   const { t } = useTranslation();
   return useCallback(async () => {
     if (bulkActionPending !== null) return;
-    if (selectedSessions.some(isRemoteSessionWriteBlocked)) {
+    // Tasks on an offline computer of this account are queued and archived on reconnect.
+    if (selectedSessions.some((session) =>
+      isRemoteSessionWriteBlocked(session) && !canQueueOfflineSessionArchive(session))) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
@@ -71,8 +78,11 @@ export function useBulkSessionArchive({
       return;
     }
 
-    const scheduleWarning = await archiveScheduleWarningMany(t, candidates);
-    const dirtyCount = await countDirtyWorktreesForRemoval(candidates);
+    // The offline computer cannot answer these preflights; its replay re-checks on reconnect.
+    const onlineCandidates = candidates.filter((session) => !canQueueOfflineSessionArchive(session));
+    const scheduleWarning = await archiveScheduleWarningMany(t, onlineCandidates);
+    const { dirtyCount, gitOperationCount, unverifiedCount } =
+      await summarizeWorktreesForRemoval(onlineCandidates);
 
     const skipNotes: string[] = [];
     if (skippedRunning > 0)
@@ -90,15 +100,27 @@ export function useBulkSessionArchive({
         : t('ccAgent.sidebar.bulkSelection.confirmArchive.description', {
             count: candidates.length,
           });
-    const description =
-      baseDescription +
-      (dirtyCount > 0
-        ? ' ' +
-          t('ccAgent.sidebar.bulkSelection.confirmArchive.dirtyWorktreeWarning', {
+    const description = [
+      baseDescription,
+      dirtyCount > 0
+        ? t('ccAgent.sidebar.bulkSelection.confirmArchive.dirtyWorktreeWarning', {
             count: dirtyCount,
           })
-        : '') +
-      (scheduleWarning ? ' ' + scheduleWarning : '');
+        : '',
+      gitOperationCount > 0
+        ? t('ccAgent.sidebar.bulkSelection.confirmArchive.gitOperationWorktreeWarning', {
+            count: gitOperationCount,
+          })
+        : '',
+      unverifiedCount > 0
+        ? t('ccAgent.sidebar.bulkSelection.confirmArchive.unverifiedWorktreeWarning', {
+            count: unverifiedCount,
+          })
+        : '',
+      scheduleWarning,
+    ]
+      .filter(Boolean)
+      .join(' ');
 
     const ok = await confirmDialog({
       title: t('ccAgent.sidebar.bulkSelection.confirmArchive.title'),
@@ -110,19 +132,34 @@ export function useBulkSessionArchive({
 
     setBulkActionPending('archive');
     const failed: string[] = [];
+    let queuedOffline = 0;
     try {
       for (const session of candidates) {
-        makerChatStore.closeSessionQuery(session.id);
+        if (canQueueOfflineSessionArchive(session)) {
+          const queued = (await queueOfflineArchiveForSession(session)) === 'queued';
+          if (queued) {
+            queuedOffline += 1;
+            makerChatStore.purgeSession(session.id);
+          } else {
+            failed.push(session.id);
+          }
+          continue;
+        }
         try {
           // 与单条归档共用同一目标判定,避免复制数据库后的 sticky sessionId 冲突
           // 被误送往已经关闭控制的设备。
           const statusWriteTarget = await sessionService.resolveStatusWriteTarget(session.id);
           await sessionService.setStatus(session.id, 'archived', statusWriteTarget);
+          makerChatStore.closeSessionQuery(session.id, undefined, { onlyIfIdle: true });
           // 乐观本地 patch 只对本机会话;远程会话由隧道广播 sessions:patched → applyPatch 更新远程分片。
           if (statusWriteTarget.kind === 'local') {
             patchLocal(session.id, { status: 'archived', pinnedAt: null });
           }
           makerChatStore.purgeSession(session.id);
+          invalidateSessionScrollBookmark(
+            session.id,
+            statusWriteTarget.kind === 'device-link' ? statusWriteTarget.deviceId : undefined,
+          );
           // Archive is reversible: retain the unsent draft and staged attachments.
         } catch (err) {
           log.error('[bulk session archive]', err);
@@ -148,7 +185,10 @@ export function useBulkSessionArchive({
       setSelectionAnchorSessionId((prev) => (prev && succeededIds.has(prev) ? null : prev));
 
       if (failed.length === 0) {
-        toast.success(t('ccAgent.sidebar.bulkSelection.archived', { count: succeededIds.size }));
+        const archived = t('ccAgent.sidebar.bulkSelection.archived', { count: succeededIds.size });
+        toast.success(queuedOffline > 0
+          ? `${archived} ${t('ccAgent.sidebar.offlineArchive.queuedMany', { count: queuedOffline })}`
+          : archived);
       } else {
         toast.error(
           t('ccAgent.sidebar.bulkSelection.partialArchiveFailure', {

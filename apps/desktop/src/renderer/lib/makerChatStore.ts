@@ -1,3 +1,4 @@
+import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
@@ -15,7 +16,7 @@ import {
   normalizeAskQuestionResponder, normalizeAskSkippedKeys, remoteInteractionHandling,
   type AskQuestionResponder,
 } from '@cindy/maker-shared/interaction';
-import { isComposerTypingRecently } from './composerTypingActivity';
+import { clearComposerTypingActivity, isComposerTypingRecently } from './composerTypingActivity';
 import { findErrorTailMessage } from './errorTailMessage';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { remotePluginSetupErrorCode, type PluginSetupCommandError } from './pluginSetupCommandError';
@@ -118,6 +119,10 @@ import type { AgentMeta, MessageRole, Message, MessageAutomationOrigin } from '@
 import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { cancelPendingGhostCardTaskAutoArchive } from '@/cindy-brain/ghostCardTaskArchive';
 import {
+  clearSilentTurnArchivePending,
+  markSilentTurnArchivePending,
+} from '@/lib/silencedSessionDoneStore';
+import {
   readMessageSourceDevice,
   readMessageDispatchRoute,
   readMessageSourceGroup,
@@ -219,6 +224,7 @@ import {
   markSessionAutomaticHistoryLoadCompleted,
   readSessionScroll,
   resetSessionAutomaticHistoryLoadCompletion,
+  sessionScrollKey,
 } from '@/lib/sessionScrollStore';
 import {
   isInsideMainContiguousRun,
@@ -462,7 +468,9 @@ function liveErrorBannerText(message: string, reason: string | undefined): strin
       ? i18n.t('logic.errors.turnFailed')
       : reason === 'codex-auto-review-unavailable'
         ? i18n.t('logic.errors.codexAutoReviewUnavailable')
-        : remoteErrorMessageForBanner(message);
+        : reason === 'malformed-tool-markup'
+          ? i18n.t('logic.errors.malformedToolMarkup')
+          : remoteErrorMessageForBanner(message);
 }
 // 专门给"出现在用户面前的红色 ErrorBanner"打日志,scope 以 `maker/` 开头
 // 是为了让它落在统一 agent 流(agent-*.ndjson,跟 agent runtime 抛出的底层错误同一份,
@@ -655,6 +663,7 @@ export interface ChatMessage {
   hiddenThinkingAfter?: boolean;
   /** user 消息投递方式:普通新 turn 或运行中 steer。 */
   delivery?: 'turn' | 'steer';
+  queuedBatchHeadClientId?: string;
   /** Hook 来源元数据(IM 平台 + 用户干净原文 + thread 上下文),UserMessage 据此渲染 Cindy 任务卡片。 */
   hookSource?: ImMessageSource;
   /** /goal 目标设定/更新标记:该 user 消息是目标文案,renderer 在气泡上方渲「目标 / 目标已更新」徽标。 */
@@ -2452,6 +2461,8 @@ export function invalidateLiveIngressForDataOwnerBoundary(): void {
   clearTextDeltaFlushTimer();
   pendingTextDeltaBatches.clear();
   pendingThinkingDeltaBatches.clear();
+  clearAllRemoteMessageRepairTimers();
+  remoteHistoryPrefetchedAt.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
   remotePresenceOnlineByDevice.clear();
@@ -2855,6 +2866,7 @@ export interface SessionChatState {
    * 只在 error 仍在时有值;老被控端缺省 = null。
    */
   usageLimitWait: { resumeAt: number } | null;
+  networkRecoveryWait: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
   /**
    * Main coordinator 中已经离开 pendingQueue、但仍占有 dispatch/turn 边界的
    * Continue clientId。用于让中断横幅在「离队 → running/session patch」窗口
@@ -3071,6 +3083,10 @@ export interface SessionChatState {
   lastStopWasIm?: boolean;
   /** The last turn ran in a hidden Bot group lane; the group chat owns its alerts. */
   lastStopWasGroupLane?: boolean;
+  /** The last turn completed under unified turn silence (no alerts, no unread dot, no inbox bump). */
+  lastStopWasSilentCompletion?: boolean;
+  incompleteGroupInput?: string;
+  lastGroupTaskReply?: { clientId: string; content: string; answerId: string };
   /**
    * 后台 subagent「唤醒桥接」标记(claude-code 专用)。
    *
@@ -3171,6 +3187,7 @@ export type SessionChatLightState = Pick<
   | 'disposedErrorPersistId'
   | 'credentialSwitchWait'
   | 'usageLimitWait'
+  | 'networkRecoveryWait'
   | 'continuationInFlightClientId'
   | 'continuationTurnClientId'
   | 'continuationInFlightProjectionCapability'
@@ -3252,6 +3269,7 @@ function createInitialState(): SessionChatState {
     disposedErrorPersistId: null,
     credentialSwitchWait: null,
     usageLimitWait: null,
+    networkRecoveryWait: null,
     continuationInFlightClientId: null,
     continuationTurnClientId: null,
     continuationInFlightProjectionCapability: 'unknown',
@@ -3299,6 +3317,7 @@ function createInitialState(): SessionChatState {
     lastStopWasSideTask: false,
     lastStopWasPrivateReply: false,
     lastStopWasGroupLane: false,
+    lastStopWasSilentCompletion: false,
     pendingTaskWake: 0,
     pendingTaskWakeDuringTurn: 0,
     pendingTaskWakeStarted: false,
@@ -3342,6 +3361,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
+  networkRecoveryWait: null,
   continuationInFlightClientId: null,
   continuationTurnClientId: null,
   continuationInFlightProjectionCapability: 'unknown',
@@ -3531,7 +3551,44 @@ const HIGH_FREQUENCY_NOTIFY_INTERVAL_MS = 32;
 const TYPING_PRIORITY_NOTIFY_INTERVAL_MS = 250;
 const HIGH_FREQUENCY_NOTIFY_MAX_SESSIONS_PER_TICK = 8;
 const pendingDeferredStateNotifications = new Set<string>();
+const pendingDeferredGlobalSessions = new Set<string>();
 let deferredStateNotificationTimer: ReturnType<typeof setTimeout> | null = null;
+
+function didGlobalStatusFieldsChange(prev: SessionChatState, next: SessionChatState): boolean {
+  return (
+    prev.agentStatus !== next.agentStatus ||
+    prev.isStreaming !== next.isStreaming ||
+    prev.error !== next.error ||
+    prev.recoverableError !== next.recoverableError ||
+    prev.lastStopWasSideTask !== next.lastStopWasSideTask ||
+    prev.turnStoppedByUser !== next.turnStoppedByUser ||
+    prev.pendingAskUser !== next.pendingAskUser ||
+    prev.protectedAskUser !== next.protectedAskUser ||
+    prev.parkedProtectedAsks !== next.parkedProtectedAsks ||
+    prev.pendingPermission !== next.pendingPermission ||
+    prev.pendingPlanReview !== next.pendingPlanReview ||
+    prev.pendingPluginSetup !== next.pendingPluginSetup ||
+    prev.pendingPluginSetupQueue !== next.pendingPluginSetupQueue ||
+    prev.pendingInputHandoff !== next.pendingInputHandoff ||
+    prev.pendingIssueConfirm !== next.pendingIssueConfirm ||
+    prev.pendingRenameSessionsConfirm !== next.pendingRenameSessionsConfirm ||
+    prev.pendingGhostGrantConfirm !== next.pendingGhostGrantConfirm ||
+    prev.pendingGhostGrantConfirmQueue !== next.pendingGhostGrantConfirmQueue ||
+    prev.pendingRemoteDesktopConfirmation !== next.pendingRemoteDesktopConfirmation ||
+    prev.pendingRemoteDesktopConfirmationQueue !== next.pendingRemoteDesktopConfirmationQueue ||
+    prev.pendingAppPermissions !== next.pendingAppPermissions ||
+    prev.pendingQueue !== next.pendingQueue ||
+    prev.steeringQueueClientIds !== next.steeringQueueClientIds ||
+    prev.queuePaused !== next.queuePaused ||
+    prev.queueInteractionLocks !== next.queueInteractionLocks ||
+    prev.queueAbortPending !== next.queueAbortPending ||
+    prev.credentialSwitchWait !== next.credentialSwitchWait ||
+    prev._authRetryInFlight !== next._authRetryInFlight ||
+    prev.pendingTaskWake !== next.pendingTaskWake ||
+    prev.taskUpdates !== next.taskUpdates ||
+    prev.remoteHostId !== next.remoteHostId
+  );
+}
 
 function hasDeferredStateWork(): boolean {
   return pendingDeferredStateNotifications.size > 0;
@@ -3565,18 +3622,23 @@ function flushDeferredStateNotifications(): void {
     0,
     HIGH_FREQUENCY_NOTIFY_MAX_SESSIONS_PER_TICK,
   );
-  let stateChanged = false;
+  let shouldNotifyGlobal = false;
   for (const sessionId of sessionIds) {
     if (pendingDeferredStateNotifications.delete(sessionId)) {
+      if (pendingDeferredGlobalSessions.delete(sessionId)) {
+        shouldNotifyGlobal = true;
+      }
       // 把同一 session 已攒批的 text / thinking delta 先合入 state，避免同拍
       // textDeltaFlushTimer 再触发第二次订阅通知。
       flushPendingTextDelta(sessionId, true);
       pendingDeferredStateNotifications.delete(sessionId);
-      stateChanged = true;
+      if (pendingDeferredGlobalSessions.delete(sessionId)) {
+        shouldNotifyGlobal = true;
+      }
       emitStateNotifications(sessionId);
     }
   }
-  if (stateChanged) {
+  if (shouldNotifyGlobal) {
     globalListeners.forEach((cb) => {
       cb();
     });
@@ -3584,14 +3646,18 @@ function flushDeferredStateNotifications(): void {
   if (hasDeferredStateWork()) scheduleDeferredStateNotifications();
 }
 
-function queueDeferredStateNotification(sessionId: string): void {
+function queueDeferredStateNotification(sessionId: string, globalStatusChanged = true): void {
   pendingDeferredStateNotifications.add(sessionId);
+  if (globalStatusChanged) pendingDeferredGlobalSessions.add(sessionId);
   scheduleDeferredStateNotifications();
 }
 
 function discardDeferredStateWork(sessionId: string): void {
   pendingDeferredStateNotifications.delete(sessionId);
-  if (!hasDeferredStateWork()) clearDeferredStateNotificationTimer();
+  pendingDeferredGlobalSessions.delete(sessionId);
+  if (!hasDeferredStateWork()) {
+    clearDeferredStateNotificationTimer();
+  }
 }
 
 /**
@@ -3902,6 +3968,7 @@ function _purgeSession(sessionId: string): void {
   cancelRemoteOptimisticSendsForSessionPurge(sessionId);
   clearWakeBridgeReconcileTimer(sessionId);
   cancelIdlePlanDiscovery(sessionId);
+  cancelRemoteMessageRepair(sessionId);
   sessions.delete(sessionId);
   syncAskUserDraftAttachmentUrls();
   _locallyEngagedSessions.delete(sessionId);
@@ -3922,6 +3989,7 @@ function _purgeSession(sessionId: string): void {
   // 冷缓存 hydrate 的两个守卫随会话一起收掉(会话都没了,守卫留着只是无用条目)。
   _cacheHydrateStarted.delete(sessionId);
   _cacheHydrateSuppressed.delete(sessionId);
+  _viewedSessions.delete(sessionId);
   _lastViewedAt.delete(sessionId);
   _lastInboundEventAt.delete(sessionId);
   _pendingErrorClearOnLeave.delete(sessionId);
@@ -4262,7 +4330,7 @@ function _trimMessagesIfNeeded(): void {
   for (const [id] of recent) {
     if (retained.size >= WARM_READING_WINDOWS) break;
     const state = sessions.get(id);
-    const scroll = readSessionScroll(id);
+    const scroll = readSessionScroll(sessionScrollKey(id, getStickySessionDeviceId(id)));
     if (!state?.historyLoaded || _activeViewSessions.has(id) || _isSessionBusy(id, state) ||
       scroll?.isNearBottom !== false ||
       state.messages.length <= TRIM_THRESHOLD || state.messages.length > WARM_READING_MAX_MESSAGES) continue;
@@ -4282,6 +4350,7 @@ function _trimMessagesIfNeeded(): void {
 
 const LONG_TURN_RECENT_WINDOW = 60;
 const LONG_TURN_COMPACT_PAYLOAD_CHARS = 4 * 1024;
+const LONG_TURN_COMPACT_SESSION_CHARACTERS = 4 * 1024 * 1024;
 const LONG_TURN_COMPACT_RESULT_PREFIX_CHARS = 512;
 const LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS = 256;
 const LONG_TURN_COMPACT_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
@@ -4379,12 +4448,22 @@ function canCompactToolResultContent(content: string): boolean {
  * `tool_result` text) on completed, persisted rows far older than the recent window so V8
  * heap stays bounded; clicking/expanding rehydrates the full row on demand from SQLite.
  */
-function _compactLongTurnToolPayloads(sessionId: string): void {
+function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number): void {
   const state = sessions.get(sessionId);
-  if (!state || state.messages.length <= TRIM_THRESHOLD) return;
-  if (!_rowsAreReloadable(sessionId)) return;
-  const compactableEnd = state.messages.length - LONG_TURN_RECENT_WINDOW;
+  if (!state) return;
+  const recentLimit = state.messages.length - LONG_TURN_RECENT_WINDOW;
+  const compactableEnd =
+    maxCompactEnd === undefined ? recentLimit : Math.min(recentLimit, maxCompactEnd);
   if (compactableEnd <= 0) return;
+  if (state.messages.length <= TRIM_THRESHOLD) {
+    let prefixCharacters = 0;
+    for (let i = 0; i < compactableEnd; i += 1) {
+      prefixCharacters += _messageCharacters(state.messages[i]);
+      if (prefixCharacters >= LONG_TURN_COMPACT_SESSION_CHARACTERS) break;
+    }
+    if (prefixCharacters < LONG_TURN_COMPACT_SESSION_CHARACTERS) return;
+  }
+  if (!_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })) return;
 
   const completedToolUseIds = new Set<string>();
   for (const row of state.messages) {
@@ -4564,7 +4643,38 @@ async function hydrateCompactedMessage(
 
 function _trimSessionMessages(sessionId: string): void {
   const state = sessions.get(sessionId);
-  if (!state || state.messages.length <= TRIM_THRESHOLD) return;
+  if (!state) return;
+  if (state.messages.length <= TRIM_THRESHOLD) {
+    if (state.messages.length > LONG_TURN_RECENT_WINDOW) {
+      const activeViewCount = _activeViewSessions.get(sessionId) ?? 0;
+      if (activeViewCount === 0) {
+        _compactLongTurnToolPayloads(sessionId);
+      } else {
+        const scroll = readSessionScroll(sessionId);
+        // Only compact rows provably outside EVERY mounted view's rendered window.
+        // Consulting per-view render floors (renderFloorsByView) instead of
+        // session-global isNearBottom prevents a tail view saving true from
+        // compacting an older row still visible in another mounted view.
+        const floorIds = scroll?.renderFloorsByView
+          ? Object.values(scroll.renderFloorsByView)
+          : activeViewCount === 1 && scroll?.windowFloorClientId
+            ? [scroll.windowFloorClientId]
+            : [];
+        if (floorIds.length >= activeViewCount) {
+          const floorIdxs = floorIds
+            .map((id) => messageIndexByClientId(state.messages, id))
+            .filter((idx) => idx >= 0);
+          if (floorIdxs.length === floorIds.length && floorIdxs.length > 0) {
+            const deepestFloorIdx = Math.min(...floorIdxs);
+            if (deepestFloorIdx > 0) {
+              _compactLongTurnToolPayloads(sessionId, deepestFloorIdx);
+            }
+          }
+        }
+      }
+    }
+    return;
+  }
   // 裁剪地板集合:所有约束解析成功才允许裁,start 取 min(len - TRIM_TARGET, 各地板)。
   const floors: number[] = [];
   // 正在被看：读者视口必须在窗口尾部（贴底）。但渲染窗口会折叠工具过程、隐藏子代理
@@ -4572,7 +4682,7 @@ function _trimSessionMessages(sessionId: string): void {
   // 所以还必须按「渲染窗口覆盖地板」裁：窗口外的原始行没有 DOM，裁掉才可证不可见；
   // 上翻阅读中不裁；快照缺地板（旧快照/窗口未建立）时无法证明前缀不可见，同样不裁。
   if (_activeViewSessions.has(sessionId)) {
-    const scroll = readSessionScroll(sessionId);
+    const scroll = readSessionScroll(sessionScrollKey(sessionId, getStickySessionDeviceId(sessionId)));
     // 聚合所有挂载视图的地板：同会话双面板（如 Orca worker 面板 + 侧栏）各自记录，
     // 旧快照/未带 viewId 的写入回退到单槽 windowFloorClientId。
     const floorIds = scroll?.renderFloorsByView
@@ -4695,6 +4805,10 @@ const SOFT_EVICTION_CHECK_INTERVAL_MS = 30_000;
 const REMOTE_TASK_SELF_HEAL_IDLE_MS = 5 * 60_000;
 
 const _lastViewedAt = new Map<string, number>();
+// MEM-OPT-3：记录本窗口真正打开过（enterView）的会话，与 _lastViewedAt 解耦。
+// listMessage / prefetch 也会写入 _lastViewedAt 以便超预算软淘汰，但这些会话从未在
+// 本窗口打开过，仍应受 MEM-OPT-3 后台裁剪与 canRetireUnopenedRemote 约束。
+const _viewedSessions = new Set<string>();
 
 /** Retained raw rows can render but cannot confirm a new visit. */
 export type HistoryReadSource = 'outline' | 'raw' | { readonly kind: 'retained' };
@@ -4813,6 +4927,7 @@ function enterView(sessionId: string): () => void {
   if (deviceId) view?.setNetworkAvailable(!isRemoteDeviceMarkedDisconnected(deviceId));
   const resumingHistory = view && !view.isActive();
   view?.setActive(true);
+  _viewedSessions.add(sessionId);
   _activeViewSessions.set(sessionId, (_activeViewSessions.get(sessionId) ?? 0) + 1);
   _lastViewedAt.delete(sessionId);
   _ensureSoftEvictionTimer();
@@ -4937,6 +5052,7 @@ function leaveView(sessionId: string): void {
   const view = getRemoteHistoryView(sessionId);
   view?.setActive(false);
   cancelIdlePlanDiscovery(sessionId);
+  cancelRemoteMessageRepair(sessionId);
   _lastViewedAt.set(sessionId, Date.now());
   if (isRemoteSession(sessionId)) {
     setState(sessionId, (s) => s.historyReadSource === 'outline' && view?.getSnapshot().ready ? s
@@ -4997,7 +5113,7 @@ function pinVisibleSurfaceSession(sessionId: string): () => void {
 /** 这个窗口从没打开、也没亲手碰过的会话：纯后台，可以只留一小段。 */
 function _isBackgroundOnlySession(sessionId: string): boolean {
   if (_activeViewSessions.has(sessionId)) return false;
-  if (_lastViewedAt.has(sessionId)) return false;
+  if (_viewedSessions.has(sessionId)) return false;
   if (_visibleSurfaceSessions.has(sessionId)) return false;
   if (_locallyEngagedSessions.has(sessionId)) return false;
   return true;
@@ -5038,24 +5154,48 @@ function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState)
   if (state.historyLoaded) return;
   // 本地乐观行还没落库：库里取不回来，不能丢（与软淘汰同一条口径）。
   if (state.messages.some((message) => message.isPendingPersist === true)) return;
-  // 正在流式生成的这一行还没落库：文本块落库前库里没有它，丢了用户就看不到
-  // 「正在生成的回复」，而后续增量只会去替换那条已经不存在的行。
-  if (state.streamingClientId !== null) return;
   // 远端行取不回来（设备断开 / 远端视图不能再拉详情）：不能丢。
   if (!_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })) return;
+  const hasStreamingRows =
+    state.streamingClientId !== null ||
+    state.messages.some((message) => message.isStreaming === true);
   let characters = 0;
+  let nonStreamingKept = 0;
+  let nonStreamingBudgetFull = false;
   const kept: ChatMessage[] = [];
   for (let index = state.messages.length - 1; index >= 0; index -= 1) {
     const message = state.messages[index];
     if (!message) continue;
+    // 正在流式生成的行还没落库：文本块落库前库里没有它，后续增量也会去替换那条行，
+    // 必须原样保留；但同会话里更早的已完成/落库行仍须受预算约束，防止长流式 turn
+    // 把几十个后台会话的 tool 行积压成 GiB 级 V8 堆。
+    const isLiveStreamingRow =
+      message.isStreaming === true ||
+      (state.streamingClientId !== null && message.clientId === state.streamingClientId);
+    if (isLiveStreamingRow) {
+      kept.push(message);
+      continue;
+    }
+    if (nonStreamingBudgetFull) {
+      if (!hasStreamingRows) break;
+      continue;
+    }
     const size = _messageCharacters(message);
     // 单行就超过预算：这一行正是内存大户（tool 行带完整 toolInput，Write 可能是一整个
     // 文件），而内容随时能从库里取回 —— 跳过它。
     if (size > UNOPENED_SESSION_CHARACTER_BUDGET) continue;
-    if (characters + size > UNOPENED_SESSION_CHARACTER_BUDGET) break;
+    if (characters + size > UNOPENED_SESSION_CHARACTER_BUDGET) {
+      nonStreamingBudgetFull = true;
+      if (!hasStreamingRows) break;
+      continue;
+    }
     characters += size;
+    nonStreamingKept += 1;
     kept.push(message);
-    if (kept.length >= UNOPENED_SESSION_MESSAGE_CAP) break;
+    if (nonStreamingKept >= UNOPENED_SESSION_MESSAGE_CAP) {
+      nonStreamingBudgetFull = true;
+      if (!hasStreamingRows) break;
+    }
   }
   if (kept.length >= state.messages.length) return;
   cancelIdlePlanDiscovery(sessionId);
@@ -5063,11 +5203,18 @@ function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState)
   // 作废 in-flight 的翻页 / 跳转补齐。
   bumpMessagesEpoch(sessionId);
   const retained = kept.reverse();
+  const inputIndex = state.messages.findLastIndex(row => row.role === 'user');
+  const inputId = state.messages[inputIndex]?.clientId;
+  const groupInput = isBotGroupInTaskClientId(inputId);
+  const retainedRows = groupInput ? new Set(retained) : undefined;
+  const omittedOutput = retainedRows && state.messages.slice(inputIndex + 1).some(row =>
+    row.role !== 'thinking' && !retainedRows.has(row));
   setState(
     sessionId,
     (s) => (s === state ? {
       ...s,
       messages: retained,
+      incompleteGroupInput: omittedOutput ? inputId : s.incompleteGroupInput,
       hasMoreMessages: true,
       oldestMessageId: null,
       isLoadingMore: false,
@@ -5338,20 +5485,30 @@ function setState(
     syncAskUserDraftAttachmentUrls();
   }
   // running-status 快照缓存失效(getRunningSnapshot 纯 getter 契约:只有
-  // mutation 才允许让下一次读重算)。必须在 notify 之前置位。
-  markStatusSnapshotDirty();
+  // 全局状态相关字段 mutation 才允许让下一次读重算)。纯文本/思考增量不会改
+  // 变任何全局运行/待处理状态，跳过置脏与 globalListeners 广播，避免每帧唤醒
+  // 侧栏上百个 subscribeAll 订阅者。必须在 notify 之前置位。
+  const globalStatusChanged = !existing || didGlobalStatusFieldsChange(prev, next);
+  if (globalStatusChanged) {
+    markStatusSnapshotDirty();
+  }
   if (opts.deferNotification) {
-    queueDeferredStateNotification(sessionId);
+    queueDeferredStateNotification(sessionId, globalStatusChanged);
     return;
   }
   // 控制事件优先：当前通知已经包含此前同步写入的所有高频状态，撤掉迟到批次。
   pendingDeferredStateNotifications.delete(sessionId);
-  if (!hasDeferredStateWork()) clearDeferredStateNotificationTimer();
+  const hadDeferredGlobalForSession = pendingDeferredGlobalSessions.delete(sessionId);
+  if (!hasDeferredStateWork()) {
+    clearDeferredStateNotificationTimer();
+  }
   emitStateNotifications(sessionId);
-  // F-SB-7: notify global listeners so Sidebar can track all sessions
-  globalListeners.forEach((cb) => {
-    cb();
-  });
+  // F-SB-7: notify global listeners only when global/sidebar-visible status changed.
+  if (globalStatusChanged || hadDeferredGlobalForSession) {
+    globalListeners.forEach((cb) => {
+      cb();
+    });
+  }
 }
 
 /**
@@ -5688,7 +5845,7 @@ function applyInputProjection(
       s.messages.filter((message) => !message.isPendingPersist).map((message) => message.clientId),
     );
     const authoritativeQueue = projectedQueue.filter(
-      (item) => !persistedMessageIds.has(item.clientId),
+      (item) => item.pendingBatchDispatch || !persistedMessageIds.has(item.clientId),
     );
     // 旧 projection 先到时保留仍在 enqueue RPC 在途中的本地 sending 行；
     // 一旦权威队列出现同 clientId，就由权威条目接管并移除本地标记。
@@ -5908,6 +6065,18 @@ function applyInputProjection(
           ? s.usageLimitWait?.resumeAt === projection.usageLimitWait.resumeAt
             ? s.usageLimitWait
             : { resumeAt: projection.usageLimitWait.resumeAt }
+          : null,
+      networkRecoveryWait:
+        projection.error && projection.networkRecoveryWait
+          ? s.networkRecoveryWait?.expiresAt === projection.networkRecoveryWait.expiresAt &&
+            s.networkRecoveryWait?.reason === projection.networkRecoveryWait.reason
+            ? s.networkRecoveryWait
+            : {
+                expiresAt: projection.networkRecoveryWait.expiresAt,
+                ...(projection.networkRecoveryWait.reason
+                  ? { reason: projection.networkRecoveryWait.reason }
+                  : {}),
+              }
           : null,
       continuationInFlightClientId: projection.continuationInFlightClientId ?? null,
       continuationTurnClientId: projectedContinuationTurnClientId,
@@ -7376,6 +7545,21 @@ export function handleStreamEvent(
             ).messages
           : cleanedMessages;
 
+      // Only a whole, plain-text task result is covered by reading its group copy.
+      const accepted = incomingMeta?.replyToClientId;
+      const answer = doneMessages.at(-1);
+      let groupReply: SessionChatState['lastGroupTaskReply'];
+      if (!terminalCancelled && accepted !== state.incompleteGroupInput && typeof accepted === 'string' && isBotGroupInTaskClientId(accepted)
+        && answer?.role === 'assistant' && answer.replyToClientId === accepted && answer.content
+        && !answer.images?.length && !answer.files?.length && !answer.botStartedTasks?.length
+        && !answer.botTaskResults?.length && !answer.botLearning?.length) {
+        const input = doneMessages.findLastIndex(row => row.role === 'user');
+        if (doneMessages[input]?.clientId === accepted
+          && doneMessages.slice(input + 1, -1).every(row => row.role === 'thinking')) {
+          groupReply = { clientId: accepted, content: answer.content, answerId: answer.clientId };
+        }
+      }
+
       // F1-a Option C: tool-result-image 孤儿 flush(turn 末残留 pendingFullText)已收口
       // main(messagePersistBroadcaster.flushOrphanToolResults),落库后经 onCreated append
       // 到 renderer。renderer done 不再自建 orphan、不再持有 toolUseId/pendingFullText 任何
@@ -7384,6 +7568,7 @@ export function handleStreamEvent(
       return {
         ...finalized,
         messages: [...doneMessages],
+        lastGroupTaskReply: groupReply,
         streamingText: '',
         isStreaming: false,
         recoverableError: null,
@@ -7414,6 +7599,7 @@ export function handleStreamEvent(
         // The next running transition resets this marker for a new App turn.
         lastStopWasIm: event.turnOrigin ? event.turnOrigin.surface === 'im' : state.lastStopWasIm,
         lastStopWasGroupLane: (incomingMeta ?? state.lastAgentMeta)?.botGroupLane === true,
+        lastStopWasSilentCompletion: (incomingMeta ?? state.lastAgentMeta)?.silentCompletion === true,
         // agent-meta: turn 结束清空，下一 turn 重新累积。
         lastAgentMeta: null,
         queueAbortPending: false,
@@ -8418,9 +8604,11 @@ function handleStatusUpdate(
     ...state,
     // 真实 turn 的起/止都把 side-task 标记复位(它只描述「最近一次 stop」)。
     lastStopWasSideTask: false,
+    lastGroupTaskReply: update.isRunning ? undefined : state.lastGroupTaskReply,
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
     lastStopWasIm: update.isRunning ? false : state.lastStopWasIm,
     lastStopWasGroupLane: update.isRunning ? false : state.lastStopWasGroupLane,
+    lastStopWasSilentCompletion: update.isRunning ? false : state.lastStopWasSilentCompletion,
     // 唤醒桥接:仅在 wake turn 真正启动(isRunning:true)时消费一个计数,或 wake turn
     // 失败时消费——后者表现为 Done + !isRunning 且主 turn 已经结束
     // (state.agentStatus.isRunning 已为 false),此时 isTurnStart 永远不会
@@ -8501,7 +8689,7 @@ let globalListenersInitialized = false;
  */
 const ipcUnsubscribers: Array<() => void> = [];
 
-const TEXT_DELTA_BATCH_INTERVAL_MS = 32;
+const TEXT_DELTA_BATCH_INTERVAL_MS = 16;
 // 多个后台 session 同时流式补文本时，单 tick 限流避免同步 store 提交挤占前台交互。
 const TEXT_DELTA_MAX_SESSIONS_PER_FLUSH_TICK = 8;
 
@@ -8617,8 +8805,33 @@ const backgroundTaskReconcileEpoch = new Map<string, number>();
 const REMOTE_MESSAGE_REPAIR_DELAY_MS = 1_500;
 const remoteMessageRepairTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; noticedAt: number }>();
 
+function cancelRemoteMessageRepair(sessionId: string): void {
+  const pending = remoteMessageRepairTimers.get(sessionId);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  remoteMessageRepairTimers.delete(sessionId);
+}
+
+function clearAllRemoteMessageRepairTimers(): void {
+  for (const repair of remoteMessageRepairTimers.values()) clearTimeout(repair.timer);
+  remoteMessageRepairTimers.clear();
+}
+
 function scheduleRemoteMessageRepair(sessionId: string): void {
   if (!sessionId) return;
+  if (!_activeViewSessions.has(sessionId)) {
+    const view = getRemoteHistoryView(sessionId);
+    if (view && !view.isActive()) return;
+    const state = sessions.get(sessionId);
+    if (
+      !view &&
+      _isBackgroundOnlySession(sessionId) &&
+      !state?.historyLoaded &&
+      !_historyFetchInFlight.has(sessionId)
+    ) {
+      return;
+    }
+  }
   const pending = remoteMessageRepairTimers.get(sessionId);
   if (pending) {
     // Debounce stays anchored to the first push, but a later push in the window
@@ -9602,6 +9815,19 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     }
 
     dispatchStreamEventPayload(sessionId, event, persistId, resolvedContent, deferNotification);
+    if (
+      _isBackgroundOnlySession(sessionId) &&
+      (event.type === 'tool_use' ||
+        event.type === 'tool_result' ||
+        event.type === 'tool_result_full' ||
+        isProductTurnDoneEvent(event))
+    ) {
+      const latestState = sessions.get(sessionId);
+      if (latestState) {
+        _ensureSoftEvictionTimer();
+        _capUnopenedSessionMessages(sessionId, latestState);
+      }
+    }
     if (persistDeferredAfterDispatch) {
       persistTurnErrorDeferredTracked(
         sessionId,
@@ -9620,7 +9846,13 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         && event.turnOrigin.surface !== 'im' && state
         && !state.turnStoppedByUser && !state.lastStopWasSideTask
         && !state.lastStopWasPrivateReply && !state.lastStopWasGroupLane
+        && !state.lastStopWasSilentCompletion
         && !hasGithubStarBlockingWork();
+      if (isProductTurnDoneEvent(event) && event.agentMeta?.quietArchivePending === true) {
+        markSilentTurnArchivePending(sessionId);
+      } else if (event.type === 'error' && isTerminalErrorData(event.data)) {
+        clearSilentTurnArchivePending(sessionId);
+      }
       // Main stamps the accepted input before releasing the turn/draining the queue.
       // Never infer ownership from the last bubble: it may be a newer queued/steered input.
       const completedClientId = successful && typeof event.agentMeta?.replyToClientId === 'string'
@@ -10251,7 +10483,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         const nextMessages = userAwaitsHistoryView
           ? reserveEchoedLocalUser(sessionId, s, merged, mapped.clientId)
           : merged;
-        const pendingQueue = s.pendingQueue.filter((item) => item.clientId !== mapped.clientId);
+        const pendingQueue = s.pendingQueue.filter(
+          (item) => item.pendingBatchDispatch || item.clientId !== mapped.clientId,
+        );
         if (nextMessages === s.messages && pendingQueue.length === s.pendingQueue.length) return s;
         return {
           ...s,
@@ -10266,7 +10500,10 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     // 每个会话的消息广播，不压住的话几十个后台任务的 tool 行会把渲染器堆顶到几个 GiB。
     // 放在合并之后：新行本身也要一起过预算（单行超预算的大 tool 行会被丢掉）。
     const mergedState = sessions.get(sessionId);
-    if (mergedState) _capUnopenedSessionMessages(sessionId, mergedState);
+    if (mergedState) {
+      if (_isBackgroundOnlySession(sessionId)) _ensureSoftEvictionTimer();
+      _capUnopenedSessionMessages(sessionId, mergedState);
+    }
   }
 
   // 消息本地删除推送:本机多窗口与 device-link 控制端共用同一 reducer。
@@ -10533,6 +10770,18 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
                 return;
               }
               if (!state.historyLoaded) {
+                // Purely background sessions never opened/prefetched in this window must
+                // not be promoted into full remote history reads (which would also create
+                // an active HistoryViewController that keeps refreshing on every push).
+                if (
+                  !_activeViewSessions.has(sessionId) &&
+                  _isBackgroundOnlySession(sessionId) &&
+                  !_historyFetchInFlight.has(sessionId) &&
+                  !_historyLoadOrigin.has(sessionId)
+                ) {
+                  bumpMessagesEpoch(sessionId);
+                  return;
+                }
                 // A first page captured before the repair must not clear its
                 // meaning. Existing invalidated-load settlement starts one new read.
                 bumpMessagesEpoch(sessionId);
@@ -11132,9 +11381,15 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     (raw: unknown, ownerStamp?: unknown) => {
       if (!isCurrentLocalLiveIngress(ownerStamp)) return;
       if (isSidebarWindow() || isSecondaryWindow()) return;
-      const p = raw as { instanceId?: unknown; sessionId?: unknown; focus?: unknown } | null;
+      const p = raw as {
+        instanceId?: unknown; sessionId?: unknown; focus?: unknown;
+        usageActivation?: import('../../shared/pluginUsage').PluginViewUsageActivation;
+      } | null;
       if (!p || typeof p.instanceId !== 'string' || typeof p.sessionId !== 'string') return;
-      void openPluginTaskTab(p.sessionId, p.instanceId, { userInitiated: p.focus === true }).catch(() => {
+      void openPluginTaskTab(p.sessionId, p.instanceId, {
+        userInitiated: p.focus === true,
+        ...(p.usageActivation ? { usageActivation: p.usageActivation } : {}),
+      }).catch(() => {
         /* 标签落地失败(任务桶异常等)不致命,静默 */
       });
     },
@@ -11190,8 +11445,9 @@ function __teardownGlobalListeners(): void {
   pendingThinkingDeltaBatches.clear();
   for (const timer of backgroundTaskReconcileTimers.values()) clearTimeout(timer);
   backgroundTaskReconcileTimers.clear();
-  for (const repair of remoteMessageRepairTimers.values()) clearTimeout(repair.timer);
-  remoteMessageRepairTimers.clear();
+  clearAllRemoteMessageRepairTimers();
+  remoteHistoryPrefetchedAt.clear();
+  _viewedSessions.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
   _pendingErrorClearOnLeave.clear();
@@ -11400,6 +11656,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     disposedErrorPersistId: state.disposedErrorPersistId,
     credentialSwitchWait: state.credentialSwitchWait,
     usageLimitWait: state.usageLimitWait,
+    networkRecoveryWait: state.networkRecoveryWait,
     continuationInFlightClientId: state.continuationInFlightClientId,
     continuationTurnClientId: state.continuationTurnClientId,
     continuationInFlightProjectionCapability: state.continuationInFlightProjectionCapability,
@@ -11462,6 +11719,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
     a.credentialSwitchWait === b.credentialSwitchWait &&
     a.usageLimitWait === b.usageLimitWait &&
+    a.networkRecoveryWait === b.networkRecoveryWait &&
     a.continuationInFlightClientId === b.continuationInFlightClientId &&
     a.continuationTurnClientId === b.continuationTurnClientId &&
     a.continuationInFlightProjectionCapability === b.continuationInFlightProjectionCapability &&
@@ -14772,6 +15030,7 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
   if (deviceId && isRemoteDeviceMarkedDisconnected(deviceId)) return Promise.resolve(false);
   const view = getRemoteHistoryView(sessionId);
   if (view && (view.getSnapshot().ready || opts?.freshHistory || opts?.repair)) {
+    if (!view.isActive() && !opts?.activationRead) return Promise.resolve(false);
     const runHistoryView = (flight?: HistoryViewForceFlight) => {
       const syncToken = noteRemoteSessionSyncStarted(sessionId);
       // A post-notice read satisfies the "read after the signal" rule below by
@@ -17181,6 +17440,8 @@ function sendMessage(
   // Allow send if there is text OR files
   if ((!text.trim() && (!files || files.length === 0)) || !workingDir)
     return Promise.resolve(false);
+  // 提交瞬间解除 typing-first 限速，让首字流式增量立刻按 16ms/8ms 全速下发。
+  clearComposerTypingActivity();
   // 用户在这个会话里发了消息：它是「用户亲手碰过」的会话，别按后台会话压行（MEM-OPT-3）。
   _locallyEngagedSessions.add(sessionId);
   if (isRemoteDeletedSessionSendBlocked(sessionId)) return Promise.resolve(false);
@@ -18493,7 +18754,11 @@ function clearError(sessionId: string): Promise<boolean> {
   return disposed;
 }
 
-function retryLastError(sessionId: string, expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number }): Promise<void> {
+function retryLastError(
+  sessionId: string,
+  expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number },
+  opts?: { ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+): Promise<void> {
   if (!sessionId) return Promise.resolve();
   // 续跑语义在 main:coordinator 判定失败 turn 已有 assistant 产出时,用共享英文
   // 常量 CONTINUE_AFTER_ERROR_PROMPT 替代重发原文(shared/interruptedTurn.ts),
@@ -18545,7 +18810,19 @@ function retryLastError(sessionId: string, expected?: { expectedQueueHeadClientI
     markLocalSentUserMessage(sessionId, preRetryQueueHeadClientId);
   }
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
-  const retryOpts = expected ? { ...boundaryOpts, ...expected } : boundaryOpts;
+  const confirmedRecoveryClientId = opts?.ownerConfirmed === true
+    && typeof opts.confirmedRecoveryClientId === 'string'
+    && opts.confirmedRecoveryClientId.trim().length > 0
+    ? opts.confirmedRecoveryClientId.trim()
+    : undefined;
+  const ownerConfirmed = opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId);
+  const retryOpts = expected || ownerConfirmed
+    ? {
+        ...boundaryOpts,
+        ...expected,
+        ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
+      }
+    : boundaryOpts;
   return runAgentDispatchProjectionOperation(sessionId, (input) =>
     retryOpts ? input.retryLastError(sessionId, retryOpts) : input.retryLastError(sessionId),
   ).then(
@@ -19005,6 +19282,11 @@ function enqueueCindyMakeCardPersistence(
     })
     .catch((error) => {
       log.warn('Failed to persist Cindy Make card:', error);
+    })
+    .finally(() => {
+      if (cindyMakeCardQueues.get(key) === next) {
+        cindyMakeCardQueues.delete(key);
+      }
     });
   cindyMakeCardQueues.set(key, next);
 }
@@ -20287,12 +20569,18 @@ function setAskUserDraft(sessionId: string, next: AskUserDraft | null): void {
  * Called on session delete/archive. Does NOT clear in-memory chat state
  * (the caller navigates away or refreshes the session list).
  */
-function closeSessionQuery(sessionId: string, origin?: string | null): void {
+function closeSessionQuery(
+  sessionId: string,
+  origin?: string | null,
+  opts?: { onlyIfIdle?: boolean },
+): void {
   if (!sessionId) return;
   const maker = origin === undefined ? makerApiFor(sessionId)
     : origin ? makerApiForDevice(origin) : window.electronAPI.maker;
-  maker.closeSession(sessionId)
-    .catch((err) => log.warn('maker.closeSession failed:', err));
+  const pending = opts?.onlyIfIdle
+    ? maker.closeSession(sessionId, { onlyIfIdle: true })
+    : maker.closeSession(sessionId);
+  pending.catch((err) => log.warn('maker.closeSession failed:', err));
 }
 
 /**
@@ -20831,7 +21119,16 @@ export const makerChatStore = {
   wasLastStopSideTask,
   wasLastStopQuietCompletion: (sessionId: string): boolean => {
     const state = sessions.get(sessionId);
-    return state?.lastStopWasPrivateReply === true || state?.lastStopWasIm === true;
+    return state?.lastStopWasPrivateReply === true
+      || state?.lastStopWasIm === true
+      || state?.lastStopWasSilentCompletion === true;
+  },
+  getLastGroupTaskReply: (sessionId: string) => {
+    const state = sessions.get(sessionId);
+    const source = state?.lastGroupTaskReply;
+    const latest = state?.messages.at(-1);
+    return source && latest?.clientId === source.answerId && latest.content === source.content
+      && !latest.files?.length && !latest.images?.length ? source : undefined;
   },
   wasLastStopGroupLane: (sessionId: string): boolean =>
     sessions.get(sessionId)?.lastStopWasGroupLane === true,
@@ -22164,6 +22461,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(sourceDevice && { sourceDevice }),
         ...(sourcePlugin && { sourcePlugin }),
         ...(delivery === 'turn' || delivery === 'steer' ? { delivery } : {}),
+        ...(typeof m.agentMeta?.queuedBatchHeadClientId === 'string' ? { queuedBatchHeadClientId: m.agentMeta.queuedBatchHeadClientId } : {}),
         ...(goalObjective ? { goalBadge: goalObjective } : {}),
         ...(hookSource ? { hookSource } : {}),
         // 子代理内部的 user 行(SDK parent_tool_use_id):投影给计划归属判定,
