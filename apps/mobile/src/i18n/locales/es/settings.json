@@ -73,6 +73,8 @@
       "saveFailed": "No se pudo guardar el ajuste del fondo de pantalla.",
       "static": "Estático",
       "dynamic": "Dinámico",
+      "visibilityLabel": "Visibilidad del fondo de pantalla",
+      "blurLabel": "Desenfoque del fondo de pantalla",
       "motionLabel": "Visualización",
       "options": {
         "none": "Ninguno",

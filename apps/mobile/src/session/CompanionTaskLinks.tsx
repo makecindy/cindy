@@ -92,9 +92,9 @@ type TaskNavigation = {
 
 function useWallpaperPillFill() {
   const { colors, mode } = useTheme();
-  const { selected } = useWallpaper();
+  const { selected, appearance: paperAppearance } = useWallpaper();
   return selected === 'none' ? undefined : {
-    backgroundColor: wallpaperRaisedFill(colors.surfaceChip, mode),
+    backgroundColor: wallpaperRaisedFill(colors.surfaceChip, mode, paperAppearance),
     borderColor: colors.borderTranslucent,
     borderWidth: StyleSheet.hairlineWidth,
   };

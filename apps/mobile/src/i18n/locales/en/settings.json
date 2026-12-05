@@ -73,6 +73,8 @@
       "saveFailed": "Couldn’t save the wallpaper setting.",
       "static": "Static",
       "dynamic": "Dynamic",
+      "visibilityLabel": "Wallpaper Visibility",
+      "blurLabel": "Wallpaper Blur",
       "motionLabel": "Display",
       "options": {
         "none": "None",

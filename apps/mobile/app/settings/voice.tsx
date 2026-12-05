@@ -121,7 +121,7 @@ export default function VoiceSettingsScreen() {
   const { t } = useTranslation();
   const { accountGeneration } = useAuth();
   const { colors, mode } = useTheme();
-  const { selected: wallpaper } = useAppWallpaper();
+  const { selected: wallpaper, appearance: paperAppearance } = useAppWallpaper();
   const styles = useThemedStyles(makeStyles);
   const { invoke, openLink } = useDeviceLink();
   const billingCurrency: CindyRealtimeCurrency =
@@ -1039,7 +1039,7 @@ export default function VoiceSettingsScreen() {
 
       <SettingsCardFill.Provider
         value={
-          wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode)
+          wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, paperAppearance)
         }
       >
         <ScrollView

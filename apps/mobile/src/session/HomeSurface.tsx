@@ -2,7 +2,7 @@ import { getColdStartScope, putColdStartValue } from './mobileColdStartCache';
 import { homeDeviceRosterPublisher, type HomeDeviceRosterState } from './homeDeviceRosterPublisher';
 import { buildRecentWorkspaceOptions } from './newSession';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { useWallpaper, wallpaperReadingFill, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { useOrcaQuestionRows } from './orcaQuestionRows';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 import { ProjectPickerIcon } from './ProjectPickerIcon';
@@ -6378,7 +6378,7 @@ function HomeSessionRowInner({
   const prepareDisclosure = useDisclosurePrepare();
   const styles = useHomeStyles();
   const { colors, mode } = useTheme();
-  const { selected: wallpaper } = useWallpaper();
+  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
   const { t, i18n } = useTranslation();
   // 运行态走订阅而非命令式读取:行已 memo 化,父层不再逐 emit 重渲染,命令式读取会 stale。
   const latestItem = latestMobileSessionRow(item);
@@ -6519,8 +6519,9 @@ function HomeSessionRowInner({
         onPressIn={dragging ? undefined : group && !groupRowOpensPrimary && !selectionMode ? () => prepareDisclosure(true) : undefined}
         style={({ pressed }) => [
           styles.sessionListRow,
+          wallpaper !== 'none' && { backgroundColor: wallpaperReadingFill(colors.surface, mode, paperAppearance) },
           pinnedView === 'card' && styles.pinnedCard,
-          active && { backgroundColor: wallpaper === 'none' ? colors.surfaceChip : wallpaperRaisedFill(colors.surfaceChip, mode) },
+          active && { backgroundColor: wallpaper === 'none' ? colors.surfaceChip : wallpaperRaisedFill(colors.surfaceChip, mode, paperAppearance) },
           !showPreviewLine && styles.sessionListRowSingleLine,
           pressed && !dragging && styles.pressed,
           dragging && styles.projectRowDragging,
