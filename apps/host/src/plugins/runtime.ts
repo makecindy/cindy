@@ -220,6 +220,18 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const ghost = findGhost(id);
     return ghost && suspended.has(installedGhostStoragePart(ghost)) ? { ...ghost, enabled: false } : ghost;
   };
+  // A cache miss must stay in the read-only projection. The normal fallback
+  // reconciles the identity registry and may quarantine malformed bytes.
+  // One scan serves every lookup of a display query, so they agree with each other.
+  const readOnlyGhostLookup = () => {
+    const ghosts = current() ? options.manager.listReadOnly() : [];
+    return (id: string): InstalledGhost | null => {
+      if (!current()) return null;
+      const ghost = findInstalledGhostByInstanceId(ghosts, id);
+      return ghost ? withSuspension(ghost) : null;
+    };
+  };
+  const getGhostReadOnly = (id: string) => readOnlyGhostLookup()(id);
   const getHostToolGhost = (id: string) => {
     if (!current()) return null;
     const target = options.manager.readInstalledInstanceTarget?.(id);
@@ -1315,7 +1327,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     readPublishedModels: (id: string) => (current() ? models.read(id) : {}),
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
     /**
-     * The two hold-readable mirror routes use these: the same roster rules, with
+     * Held-profile reads use these: the same roster rules, with
      * the instance registry projected in memory so a read cannot rebuild it.
      */
     availableGhostsReadOnly: () => (current()
@@ -1354,7 +1366,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return { state };
     },
     legacyPluginApprovals: () => current() ? legacyApprovals : null,
-    manager: options.manager, getGhost, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
+    manager: options.manager, getGhost, getGhostReadOnly, readOnlyGhostLookup, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
     /** Built-in and approved plugin Skills, as Desktop's listCindyManagedSkills. */
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
     verifySkillSnapshot: async (expected: ApprovedPluginSkillSnapshot) => (await listApprovedPluginSkills(expected)).length === 1,

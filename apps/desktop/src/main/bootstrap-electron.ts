@@ -1467,6 +1467,8 @@ import {
 } from './app-shortcuts/index.js';
 import { installNewMakerWindowShortcut } from './app-shortcuts/new-maker-window-shortcut.js';
 import { registerLayoutIpc } from './layout/index.js';
+import { filterDeferredPluginUiPrompts } from './cindy-brain/pluginUiPreferences.js';
+import type { GhostUiPromptSummary } from './cindy-brain/ghostRuntimeQueriesCore.js';
 import {
   getGhostCindySlot,
   getGhostManager,
@@ -1476,6 +1478,7 @@ import {
   readGitlabPluginToken,
   refreshGhostLocalization,
   registerGhostIpc,
+  noteHostDelegatedGhostWindowFocus,
   setRemotePluginManagementServices,
   runStableOwnerPostCommitTask,
   setGhostNodeRuntimeStartAttemptContextReader,
@@ -1531,6 +1534,7 @@ import { registerPluginContributionsIpc } from './plugin-contributions/registerI
 import { registerPluginPublisherIpc } from './plugin-publisher/registerIpc.js';
 import { registerPluginAuthorIpc } from './plugin-author/registerIpc.js';
 import { handleIncomingCindyFile } from './cindy-brain/openFileInstall.js';
+import { isMainShellWindowUrl } from './cindy-brain/scheduleSlot.js';
 import { registerCindyFileAssociation } from './cindy-brain/fileAssociation.js';
 import { runPluginStorageSmoke } from './smoke/pluginStorageSmoke.js';
 import { runComputerUseSmokeIfRequested } from './smoke/computerUseSmoke.js';
@@ -1722,6 +1726,9 @@ function installHostClientMode(): boolean {
   });
   const routed = registerHostIpcProxies({
     ipcMain,
+    observeEvent: (channel, event, [sessionId]) => {
+      if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
+    },
     trackWebContents(track) {
       // Lifecycle tracking is safe before a window has established sender trust.
       app.on('web-contents-created', (_event, contents) => track(contents));
@@ -1731,6 +1738,9 @@ function installHostClientMode(): boolean {
       ...ipcProxy,
       async invoke(entry, args, document) {
         const result = await ipcProxy.invoke(entry, args, document);
+        if (entry.channel === 'ghosts:ui-prompts') {
+          return filterDeferredPluginUiPrompts(result as GhostUiPromptSummary[]);
+        }
         if (entry.channel === 'skillhub:set-enabled') {
           for (const win of BrowserWindow.getAllWindows()) {
             if (!isTrustedAppRendererWindow(win)) continue;
@@ -1740,7 +1750,18 @@ function installHostClientMode(): boolean {
         return result;
       },
     },
-    admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent },
+    admit: {
+      'trusted-app-renderer': assertTrustedAppRendererEvent,
+      'trusted-main-shell-renderer': (event) => {
+        assertTrustedAppRendererEvent(event);
+        const isMainShell = BrowserWindow.getAllWindows().some(
+          (window) => !window.isDestroyed() && isMainShellWindowUrl(window.webContents.getURL()) && window.webContents === event.sender,
+        );
+        if (!isMainShell) {
+          throwIpcError('PERMISSION_DENIED', 'Use the main window to choose a browser plugin');
+        }
+      },
+    },
   });
   // Registered outside the runtime block by other modules; drop those so the
   // host stays authoritative instead of throwing on a duplicate handler.
@@ -2086,8 +2107,8 @@ function installHostClientMode(): boolean {
   return true;
 }
 
-if (hostClientMode) installHostClientMode();
-else if (ipcUsageReportFile) {
+const hostClientIpcInstalled = hostClientMode && installHostClientMode();
+if (!hostClientMode && ipcUsageReportFile) {
   const channelUsage = createIpcChannelUsage({
     mode: 'embedded',
     file: ipcUsageReportFile,
@@ -3721,7 +3742,7 @@ setRemotePluginManagementServices({
     installedOperations: (items, controller, live) => getPluginMarketService().withInstalledOperationIds(items, controller, live),
   },
 });
-registerGhostIpc(() => hostGhostComposerRead);
+registerGhostIpc(() => hostGhostComposerRead, { sessionFocusDelegated: hostClientIpcInstalled, hostClientMode });
 registerPluginMarketIpc({ hostAttached: hostClientMode });
 configurePluginIdleUpgradeGate({
   // Single-plugin updates only restart that plugin, never the whole Cindy app.

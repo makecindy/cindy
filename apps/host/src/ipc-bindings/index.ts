@@ -27,6 +27,11 @@ import {
   type DatabaseSizeWarningDeps,
 } from './database-size-warning.js';
 import {
+  GHOSTS_RESULT_FIELDS,
+  ghostsIpcBindings,
+  type GhostsIpcDeps,
+} from './ghosts.js';
+import {
   MAKER_BROWSER_RESULT_FIELDS,
   makerBrowserIpcBindings,
   type MakerBrowserDeps,
@@ -146,6 +151,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...BOT_DIRECTORY_RESULT_FIELDS,
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
+  ...GHOSTS_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
   ...MAKER_BINARY_VERSION_RESULT_FIELDS,
   ...MAKER_BROWSER_RESULT_FIELDS,
@@ -178,6 +184,7 @@ export type HostIpcBindingsDeps =
   & BotDirectoryDeps
   & BotImSettingsDeps
   & DatabaseSizeWarningDeps
+  & GhostsIpcDeps
   & GitWorktreeDeps
   & MakerBinaryVersionDeps
   & MakerBrowserDeps
@@ -208,6 +215,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'bot-directory': botDirectoryIpcBindings(deps),
     'bot-im-settings': botImSettingsIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
+    'ghosts': ghostsIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),
     'maker-agent-resource-settings': agentResourceSettingsIpcBindings(deps),
     'maker-binary-version': makerBinaryVersionIpcBindings(deps),

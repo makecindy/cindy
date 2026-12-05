@@ -192,11 +192,15 @@ export function inspectGhostErrandPrefs(root: string) {
 }
 
 // Register owns the runtime catalog; configuration persistence never builds another picker.
-let validateSelection: ((config: PluginTaskConfig) => Promise<void>) | null = null;
-export function setPluginTaskConfigValidator(validator: (config: PluginTaskConfig) => Promise<void>): void {
+let validateSelection: ((config: PluginTaskConfig, previous?: PluginTaskConfig) => Promise<void>) | null = null;
+export function setPluginTaskConfigValidator(
+  validator: (config: PluginTaskConfig, previous?: PluginTaskConfig) => Promise<void>,
+): void {
   validateSelection = validator;
 }
-export async function validatePluginTaskConfig(raw: unknown): Promise<void> {
+// previous = the config already saved for this plugin, when the caller has it. It lets a host
+// without a remote catalog keep an unchanged saved remote route; it never grants a new one.
+export async function validatePluginTaskConfig(raw: unknown, previous?: PluginTaskConfig | null): Promise<void> {
   const config = normalizeConfig(raw);
   if (raw && typeof raw === 'object') {
     for (const key of ['agentKind', 'model', 'providerId', 'agentDeviceId', 'modelGroup', 'effort', 'fastMode', 'permissionMode', 'workingDir'] as const) {
@@ -207,7 +211,7 @@ export async function validatePluginTaskConfig(raw: unknown): Promise<void> {
   }
   if (![config.agentKind, config.model, config.providerId, config.effort, config.fastMode].some(v => v !== undefined)) return;
   if (!validateSelection) throw new Error('模型服务尚未就绪，请稍后重试');
-  await validateSelection(config);
+  await validateSelection(config, previous ?? undefined);
 }
 
 /**
