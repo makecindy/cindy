@@ -328,7 +328,7 @@ MCP App 页面可调用 `cindy.ui.settings({operation:"get"|"update"|"reset",pat
 值仍为原插件 `/kv` 的同名键，不做第二份配置；未登记私有键不进入统一设置，也不会被恢复默认删除。
 `/kv` 整体写入仍保留原语义，已登记字段须满足相同约束；插件读取缺失键时也应应用声明 default。
 
-### 标准 SDK 与宿主能力
+## 插件界面扩展：SDK 与宿主能力
 
 页面在 `connect()` 前注册 `onhostcontextchanged`，通过 `app.getHostContext()` 读取 `cindy`：
 
