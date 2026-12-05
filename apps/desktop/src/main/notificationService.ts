@@ -64,13 +64,18 @@ export function getDesktopNotificationsEnabled(): boolean {
 
 /** A local protection failure can happen while the owner is away. */
 export function showPrivacyScreenNotification(title: string, body: string, openSettings: () => void): void {
+  showSettingsNotification(title, body, openSettings);
+}
+
+/** Background maintenance that needs the owner's action; clicking opens the related settings. */
+export function showSettingsNotification(title: string, body: string, openSettings: () => void): void {
   if (!desktopNotificationsEnabled || isLocalPrivacyScreenActive() || !Notification.isSupported()) return;
   try {
     const notification = new Notification({ title, body });
     notification.on('click', () => openSettings());
     showLocalDesktopNotification(notification);
   } catch (error) {
-    log.warn('Could not show privacy screen notification', error);
+    log.warn('Could not show settings notification', error);
   }
 }
 

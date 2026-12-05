@@ -3273,17 +3273,21 @@
         "localHint": "未登门时不用 Cindy 名籍服务；请连支持实时 ASR 之服务，并设独立语音凭证。",
         "ariaLabel": "择语音服务来源",
         "options": {
-          "cindy": "Cindy 官方服务",
-          "byok": "自定语音服务"
+          "cindy": "Cindy 默认",
+          "byok": "自定"
         },
         "optionDescriptions": {
           "cindy": "用 Cindy 名籍之登门状态，无须设任何密钥",
-          "byok": "用具 ASR 之能之服务及其独立语音凭证"
+          "byok": "自择 Cindy AI 模型或自备实时 ASR 服务",
+          "cindyWithModel": "今用 {{model}} · 无须配钥"
         },
         "asr": {
           "label": "辨声模型",
           "hint": "语音转文字所用之 ASR 模型。",
-          "ariaLabel": "择语音识别模型"
+          "ariaLabel": "择语音识别模型",
+          "byokGroup": "自备服务（BYOK）",
+          "cindyModel": "{{model}} · Cindy AI 网关",
+          "cindyModelWithPrice": "{{model}} · 约 {{price}} / 分"
         },
         "connectionTest": {
           "action": "试连接",
@@ -3358,7 +3362,8 @@
           "codexRealtimeUnsupported": "Codex 登门不可用于实时语音识别，请择受支持之 ASR 服务。"
         },
         "manageProviders": "往模型供方",
-        "reset": "复预设"
+        "reset": "复预设",
+        "activeDefaultHint": "今用 {{model}} · Cindy 自为择优更替默认听写模型，无须配钥。"
       },
       "historyToggle": {
         "show": "展近期历史",
@@ -6601,6 +6606,11 @@
           "action": "新之",
           "updating": "方更新…",
           "installing": "取下已毕，方安装…",
+          "autoUpdated": "已自行更新至 v{{version}}",
+          "permissionNotice": {
+            "title": "代操此机须重新授权",
+            "body": "cua-driver 已自行更新至 v{{version}}，macOS 须重新授权，方可续操此机。点此往规制。"
+          },
           "toast": {
             "success": "cua-driver 已至最新，本姑娘办事，君放心。",
             "failed": "cua-driver 更新未成，请稍后再试"
@@ -9271,6 +9281,10 @@
       "yielded": {
         "shortcut": "预设之键与「{{name}}」相冲而避让，点右可另定",
         "voice": "预设之键与声入捷径相冲而避让，点右可另定"
+      },
+      "openCompanion": {
+        "label": "启同伴之谈",
+        "description": "启此同伴主谈，置游标于书讯处。"
       },
       "quickSwitchRange": {
         "label": "速赴第 1–9 可见差事",
@@ -25622,6 +25636,7 @@
     "failed": "无法读取或更新账号。请检查 CLI 登录和网络连接后重试。",
     "unreachable": "暂时连不上账号服务，无法确认登录状态。请检查网络后重试。",
     "openDirectory": "启账号目录",
+    "claudeSettingsDirectoryHint": "用户钩子，读取此目录之 settings.json。各账号目录间，Cindy 不自动同步钩子，~/.claude 亦然。",
     "openDirectoryFailed": "账号目录未能启，或已移或已删。",
     "loginAgain": "重登",
     "login": "登录",
