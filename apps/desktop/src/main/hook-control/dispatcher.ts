@@ -520,6 +520,7 @@ export interface HookDispatcherDeps {
 }
 
 export interface HookDispatcher {
+  hasBoundFeishuTask?(connectionId: string, sessionId: string): boolean;
   boundFeishuConversation?(connectionId: string, sessionId: string, dir: string, link?: { botId: string; routeKey: string | null }): { key: string; generation: number } | undefined;
   /** transport 收到 task.dispatch 时调用。send 为该连接当前的发送函数。 */
   handleDispatch(
@@ -3510,6 +3511,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
 
   return {
+    hasBoundFeishuTask(connectionId, sessionId) {
+      return !!bindings.findBySession?.(sessionId).some(row => row.connectionId === connectionId);
+    },
     boundFeishuConversation(connectionId, sessionId, dir, link) {
       if (!accountActive) return;
       const matches = bindings.findBySession?.(sessionId, true).filter(row => row.connectionId === connectionId) ?? [];

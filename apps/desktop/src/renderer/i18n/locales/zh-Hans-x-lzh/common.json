@@ -20255,6 +20255,8 @@
     "feishuUnavailable": "其果存于本机。请察飞书连线及所系对话。",
     "feishuConfirmChanged": "计划或所系对话已变，请重启详情确认。",
     "feishuDelivery": {
+      "SILENT": "静默，未发",
+      "boundConversation": "{{name}}所系飞书之谈",
       "owner": "与机器人主人私语",
       "sent": "{{kind}}已达飞书。",
       "failed": "{{kind}}未达飞书。{{reason}}",

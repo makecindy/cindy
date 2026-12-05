@@ -13,9 +13,6 @@ export function ownScheduledFeishuRun(runId: string, delivery: ActiveScheduledDe
   runs.set(runId, delivery);
   return () => { if (runs.get(runId) === delivery) runs.delete(runId); };
 }
-export function ownsScheduledFeishuRun(runId: string | undefined, sessionId: string) {
-  return !!runId && runs.get(runId)?.sessionId === sessionId;
-}
 export function submitScheduledCard(session: Session, input: CardInput, sameInstance: () => boolean) {
   const origin = session.getCurrentTurnOrigin?.();
   if (origin?.kind !== 'scheduler' || !origin.runId) return;

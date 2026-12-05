@@ -20348,6 +20348,8 @@
     "feishuUnavailable": "Hasil tetap di komputer ini. Periksa koneksi Feishu dan percakapan yang ditautkan.",
     "feishuConfirmChanged": "Rencana atau tautannya berubah. Buka kembali detail untuk mengonfirmasi.",
     "feishuDelivery": {
+      "SILENT": "Mode senyap. Tidak ada yang dikirim.",
+      "boundConversation": "Percakapan Feishu yang terhubung ke {{name}}",
       "owner": "Percakapan pribadi dengan pemilik bot",
       "sent": "{{kind}} terkirim ke Feishu.",
       "failed": "{{kind}} tidak terkirim ke Feishu. {{reason}}",

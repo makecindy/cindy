@@ -20255,6 +20255,8 @@
     "feishuUnavailable": "결과는 이 컴퓨터에 보관됩니다. 기존 Feishu 연결과 대화 연결을 확인하세요.",
     "feishuConfirmChanged": "계획이나 연결이 변경되었습니다. 세부 정보를 다시 열어 확인하세요.",
     "feishuDelivery": {
+      "SILENT": "무음 실행으로 전송하지 않았습니다.",
+      "boundConversation": "{{name}}에 연결된 Feishu 대화",
       "owner": "봇 소유자와의 개인 대화",
       "sent": "{{kind}} 전송 완료 (Feishu).",
       "failed": "{{kind}} 전송 실패 (Feishu). {{reason}}",

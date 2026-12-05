@@ -20382,6 +20382,8 @@
     "feishuUnavailable": "Results stay on this computer. Check the original Feishu connection and chat binding.",
     "feishuConfirmChanged": "The plan or its Feishu binding changed. Reopen the details to confirm.",
     "feishuDelivery": {
+      "SILENT": "Silent run. Nothing sent.",
+      "boundConversation": "Feishu chat linked to {{name}}",
       "owner": "Private chat with the bot owner",
       "sent": "{{kind}} delivered to Feishu.",
       "failed": "{{kind}} not delivered to Feishu. {{reason}}",

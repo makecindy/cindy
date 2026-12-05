@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,11 +8,11 @@ import type { Schedule } from '@cindy/maker-scheduler';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { beginChannelToolScope } from '../../im/shared/channelToolScope';
 import { captureFeishuPlanOwner } from '../../im/feishu/scheduledCardTurn';
-import { registerScheduledOfficial, type ScheduledFeishuChannel } from '../../hook-control/taskCards';
+import { registerOfficialBoundTasks, registerScheduledOfficial, type ScheduledFeishuChannel } from '../../hook-control/taskCards';
 import type { FeishuIM } from '@cindy/im';
 import type { FeishuToolTransport } from '../../im/shared/channelToolScope';
 import { attachPersonalCards, runFeishuCard } from '../../im/feishu/personalCards';
-import { authorizeSavedSchedule, beginScheduledFeishuDelivery, confirmFeishuDelivery, feishuDeliveryPreview } from '../feishuDelivery';
+import { authorizeSavedSchedule, beginScheduledFeishuDelivery, confirmFeishuDelivery, feishuDeliveryPreview, scheduledFeishuTarget } from '../feishuDelivery';
 import { deliverySummary, readRunDeliveries } from '../feishuDeliveryStore';
 
 // Unit: the bound runner and the model's real card entry share the same persistent grant.
@@ -19,6 +20,9 @@ import { deliverySummary, readRunDeliveries } from '../feishuDeliveryStore';
 let dir: string;
 let runId = 'first';
 let personal = false;
+let groupName: string | undefined;
+let online = true;
+let planIds = ['plan'];
 let detach: (() => void) | undefined;
 const session = { id: 'task', instanceId: 'instance', getCurrentTurnOrigin: () => ({ kind: 'scheduler', runId }) };
 vi.mock('../../im/shared/runtimePorts.js', () => ({ readImRuntimePorts: () => ({ maker: () => ({ getSession: () => session }) }) }));
@@ -27,9 +31,10 @@ vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (part: string) => path.join(dir, part),
 }));
 const db = { client: { drizzle: { select: (columns: Record<string, unknown>) => {
-  const rows = 'source' in columns ? [{ status: 'active', source: 'feishu', dir: '/test', ...(personal ? { appId: 'app', lane: 'g/group/topic' } : {}) }]
-    : 'name' in columns ? [{ name: '测试群' }] : 'status' in columns ? [{ status: 'active' }] : [];
-  const query = { from: () => query, leftJoin: () => query, where: () => query, orderBy: () => query, limit: () => Promise.resolve(rows) };
+  const rows = 'dir' in columns ? [{ status: 'active', dir: '/test', target: 'task', revision: 1, updatedAt: 1 }]
+    : 'target' in columns ? [{ target: 'task' }] : 'name' in columns && groupName ? [{ name: groupName }] : 'status' in columns ? [{ status: 'active' }] : [];
+  const query = { from: () => 'id' in columns ? Promise.resolve(planIds.map(id => ({ id }))) : query,
+    leftJoin: () => query, where: () => query, orderBy: () => query, limit: () => Promise.resolve(rows) };
   return query;
 } } } };
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => db }));
@@ -44,17 +49,23 @@ const apply = vi.fn();
 beforeEach(async () => {
   configureImText(createMainI18n(() => ['zh-CN']));
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-scheduled-feishu-'));
-  generation = 1; runId = 'first'; personal = false;
+  generation = 1; runId = 'first'; personal = false; groupName = '测试群'; online = true; planIds = ['plan'];
   send.mockReset().mockResolvedValue(undefined); apply.mockReset().mockResolvedValue(undefined);
-  registerScheduledOfficial(() => ({ route, bindingGeneration: generation, sendText: send,
-    caller: requestId => ({ route, requestId, assertCurrent() {}, apply }) }));
+  registerOfficialBoundTasks(id => !personal && id === 'task');
+  registerScheduledOfficial(() => {
+    if (!online) return;
+    const boundAt = generation;
+    const assertCurrent = () => { if (boundAt !== generation) throw new Error('CARD_ROUTE_CHANGED'); };
+    return { route, assertCurrent, bindingGeneration: boundAt, sendText: send,
+      caller: requestId => ({ route, requestId, assertCurrent, apply }) };
+  });
 });
 afterEach(async () => { detach?.(); detach = undefined; await fs.rm(dir, { force: true, recursive: true }); });
 const ownerTurn = (owner: boolean) => beginChannelToolScope({ ...host, scope: {
   channel: 'hook', hookSource: 'feishu', botId: 'connection', laneUserId: route.conversation, chatId: route.conversation,
   chatKind: 'group', requesterIsOwner: owner, companion: false,
 } });
-const begin = async () => (await beginScheduledFeishuDelivery(schedule, runId, new AbortController().signal, async () => schedule))!;
+const begin = async () => (await beginScheduledFeishuDelivery(schedule, runId, new AbortController().signal, async () => schedule, scheduledFeishuTarget(schedule, null)!))!;
 
 it('requires confirmation for an old plan, including after detach and rebind to the same conversation', async () => {
   const guest = ownerTurn(false);
@@ -84,6 +95,36 @@ it('requires confirmation for an old plan, including after detach and rebind to 
   rebind.release();
   expect(send).toHaveBeenCalledTimes(1);
   expect(await feishuDeliveryPreview(schedule)).toMatchObject({ state: 'confirm' });
+});
+
+// Unit: silent completion must persist its disposition without using the outbound transport.
+it('records a silent official run without sending its final text', async () => {
+  await authorizeSavedSchedule(schedule, 'desktop');
+  const run = await begin();
+  try {
+    await expect(run.finish('unpublished final', true)).resolves.toBeUndefined();
+    expect(send).not.toHaveBeenCalled();
+    expect(deliverySummary(readRunDeliveries()(runId)!)).toContain('静默');
+  } finally { run.release(); }
+});
+
+// Unit: using the production confirmation and finish entries, lose the transport after grant,
+// then optionally reconnect before output. Missing display metadata never revokes the binding.
+it.each([false, true])('retains an existing grant while the official channel reconnects (online=%s)', async reconnect => {
+  groupName = undefined;
+  const view = await feishuDeliveryPreview(schedule);
+  expect(view?.name).toContain(schedule.name);
+  await confirmFeishuDelivery(schedule, view!.token!);
+  online = false;
+  const run = await begin();
+  try {
+    online = reconnect;
+    const result = await run.finish('final');
+    if (reconnect) expect(result).toBeUndefined();
+    else expect(result).toContain('连接');
+    expect(readRunDeliveries()(runId)?.text).toBe(reconnect ? 'sent' : 'CONNECTION');
+    expect(send).toHaveBeenCalledTimes(reconnect ? 1 : 0);
+  } finally { run.release(); }
 });
 
 // Unit, #15755: exercise the real card and run completion entries. An unsupported card
@@ -129,6 +170,37 @@ it('reuses both the card and its bound request after an uncertain send across ru
   } finally { resumed.release(); }
 });
 
+// Unit: first confirmation into a full valid ledger used to invalidate all grants.
+it.each([false, true])('bounds the grant ledger after confirmation (orphan present=%s)', async orphan => {
+  const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+  const oldIds = Array.from({ length: 1024 }, (_, index) => 'old-' + index);
+  planIds.push(...oldIds.filter((_, index) => !orphan || index !== 500));
+  const entries = oldIds.map(id => ({ key: hash(id), value: { fingerprint: hash(id), generation: randomUUID() } }));
+  const file = path.join(dir, 'scheduled-feishu-grants.json');
+  await fs.writeFile(file, JSON.stringify({ entries }));
+  const preview = await feishuDeliveryPreview(schedule);
+  await confirmFeishuDelivery(schedule, preview!.token!);
+  const stored = JSON.parse(await fs.readFile(file, 'utf8')).entries.map((entry: { key: string }) => entry.key);
+  expect(stored).toHaveLength(1024);
+  expect(stored).toContain(hash('plan'));
+  expect(stored).not.toContain(hash(orphan ? 'old-500' : 'old-0'));
+  expect(await feishuDeliveryPreview(schedule)).toMatchObject({ state: 'authorized' });
+});
+
+// Unit: a receipt write failure at the Feishu boundary must preserve the original refusal.
+it('retains the card error when the run ledger becomes unreadable before completion', async () => {
+  await authorizeSavedSchedule(schedule, 'desktop');
+  const run = await begin();
+  try {
+    apply.mockImplementationOnce(async () => {
+      await fs.writeFile(path.join(dir, 'scheduled-feishu-runs.json'), '{truncated');
+      throw new Error('NOT_CHAT_MEMBER');
+    });
+    await expect(runFeishuCard(card, host)).rejects.toThrow('NOT_CHAT_MEMBER');
+    await expect(run.finish('')).resolves.toContain('查询群成员');
+  } finally { run.release(); }
+});
+
 it('preserves an unreadable grant file and leaves the scheduled result on the desktop', async () => {
   const file = path.join(dir, 'scheduled-feishu-grants.json');
   await fs.writeFile(file, '{truncated');
@@ -156,8 +228,8 @@ it('sends a desktop-bound plan to the personal topic and refuses to widen the ta
     getBotAppId: () => 'app', getOwnerOpenId: () => 'owner', getStatus: () => ({ kind: 'connected' }),
     cardBindingGeneration: () => 'generation', onStatusChange: () => () => {}, onTaskCardAction: () => () => {},
     callApi: native,
-  } as unknown as FeishuIM, 'personal-test');
-  await authorizeSavedSchedule(schedule, 'desktop');
+  } as unknown as FeishuIM, 'personal-test', undefined, id => id === 'task' ? 'g/group/topic' : undefined);
+  expect(await feishuDeliveryPreview(schedule)).toBeNull();
   const current = await begin();
   try {
     await expect(runFeishuCard(card, host)).resolves.toMatchObject({ revision: 1 });
@@ -165,12 +237,15 @@ it('sends a desktop-bound plan to the personal topic and refuses to widen the ta
   } finally { current.release(); }
   const posts = native.mock.calls.map(([call]) => call).filter(call => call.path.endsWith('/reply'));
   expect(posts.map(call => call.data)).toMatchObject([
-    { msg_type: 'interactive', reply_in_thread: true }, { msg_type: 'text', reply_in_thread: true },
+    { msg_type: 'interactive', reply_in_thread: true },
   ]);
   expect(posts.every(call => call.path === '/open-apis/im/v1/messages/anchor/reply')).toBe(true);
   runId = 'another';
   native.mockClear().mockResolvedValue({ data: { items: [] } });
   const missing = await begin();
-  try { expect(await missing.finish('must stay local')).toContain('没有发到飞书'); } finally { missing.release(); }
-  expect(native.mock.calls.map(([call]) => call.method)).toEqual(['GET']);
+  try {
+    await expect(runFeishuCard(card, host)).rejects.toThrow('BOUND_SCOPE_UNAVAILABLE');
+    expect(await missing.finish('fallback')).toContain('没有发到飞书');
+  } finally { missing.release(); }
+  expect(native.mock.calls.every(([call]) => call.method === 'GET')).toBe(true);
 });

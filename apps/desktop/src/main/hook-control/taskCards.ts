@@ -86,12 +86,22 @@ export function currentOfficialCardRoute(row: CardRecord) {
 export interface ScheduledFeishuChannel {
   bindingGeneration?: number;
   botName?: string;
+  assertCurrent(): void;
   route: CardRecord['route'];
   caller(requestId: string, check: () => Promise<void>): CardCaller;
   sendText(text: string, key: string, check: () => Promise<void>): Promise<void>;
 }
 type ResolveScheduled = (id: string, directory: string, link?: { botId: string; routeKey: string | null }) => ScheduledFeishuChannel | undefined;
 const scheduledOfficial = new WeakMap<object, ResolveScheduled>();
+const boundTasks = new WeakMap<object, (id: string) => boolean>();
+export function registerOfficialBoundTasks(contains: (id: string) => boolean) {
+  const owner = getCurrentDbClientSnapshot();
+  if (owner) boundTasks.set(owner, contains);
+}
+export function hasOfficialBoundTask(id: string) {
+  const owner = getCurrentDbClientSnapshot();
+  return !!owner && !!boundTasks.get(owner)?.(id);
+}
 export function registerScheduledOfficial(resolve: ResolveScheduled) {
   const owner = getCurrentDbClientSnapshot();
   if (owner) scheduledOfficial.set(owner, resolve);

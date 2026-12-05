@@ -20255,6 +20255,8 @@
     "feishuUnavailable": "結果はこの端末に保存されます。元の飛書接続とチャットの紐付けを確認してください。",
     "feishuConfirmChanged": "プランまたは紐付けが変わりました。詳細を開き直してください。",
     "feishuDelivery": {
+      "SILENT": "サイレント実行のため、送信しませんでした。",
+      "boundConversation": "{{name}} に紐づいた Feishu チャット",
       "owner": "ボットの所有者との個別チャット",
       "sent": "{{kind}}を飛書に送信しました。",
       "failed": "{{kind}}を飛書に送信できませんでした。{{reason}}",

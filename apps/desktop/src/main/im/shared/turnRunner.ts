@@ -1,4 +1,3 @@
-import { ownsScheduledFeishuRun } from '../feishu/scheduledCardTurn.js';
 /**
  * main/im/shared/turnRunner.ts
  * ---------------------------------------------------------------------------
@@ -751,6 +750,7 @@ export interface ImTurnRunner {
   detachIdleCompanionGroup(botContextId: string, chatId: string): void;
   disposeOneSession(sessionId: string): Promise<void>;
   /** Get the live Maker Session for a given DB session id, or null. */
+  scheduledOutputTarget?(sessionId: string): string | undefined;
   getMakerSessionById(sessionId: string): MakerSession | null;
   /**
    * 连接已交给的伙伴 id(本渠道支持交给伙伴且有归属记录时); 否则 null。
@@ -3777,8 +3777,7 @@ export function createTurnRunner(
           (event.turnOrigin?.kind === 'scheduler' && (channelOwned || state.attached)) ||
           (channelOwned && state.relayedTurn)
         ) {
-          if (!(channel === 'feishu' && event.turnOrigin?.kind === 'scheduler' &&
-                ownsScheduledFeishuRun(event.turnOrigin.runId, state.makerSession.id))) transpondScheduledEvent(state, event);
+          transpondScheduledEvent(state, event);
         }
         // done / 终止型 error 同时是"session 空闲了"的信号 — 触发排队消息派发。
         // 非终止 error 表示底层仍在自动恢复，不能抢跑下一条消息（放行排队消息会让
@@ -6293,6 +6292,11 @@ export function createTurnRunner(
       for (const [id, state] of states) detachSessionStateNow(id, state);
     },
     disposeOneSession,
+    scheduledOutputTarget(sessionId) {
+      const state = sessionStates.get(sessionId);
+      if (state && !state.queue.length && !state.disposalIntent && (ownsChannelOutput(state) || state.attached) &&
+          state.makerSession === getMaker().getSession(sessionId)) return state.userId;
+    },
     getMakerSessionById,
     vendorOptionsForSession: (sessionId) => {
       const cold = coldWiringVendorOptions.get(sessionId);

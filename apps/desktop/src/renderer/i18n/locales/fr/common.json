@@ -20624,6 +20624,8 @@
     "feishuUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion Feishu et la conversation associée.",
     "feishuConfirmChanged": "Le plan ou son association a changé. Rouvrez les détails.",
     "feishuDelivery": {
+      "SILENT": "Exécution silencieuse. Aucun envoi.",
+      "boundConversation": "Conversation Feishu liée à {{name}}",
       "owner": "Conversation privée avec le propriétaire du bot",
       "sent": "Livraison à Feishu effectuée : {{kind}}.",
       "failed": "Échec de la livraison à Feishu : {{kind}}. {{reason}}",

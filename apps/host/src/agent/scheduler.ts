@@ -1,3 +1,4 @@
+import { scheduledFeishuTarget } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs/promises';
@@ -312,7 +313,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           },
           onSessionCreated: ports.onSessionCreated,
         }, {
-          async beginFeishuDelivery(plan, id, signal, load) {
+          scheduledFeishuTarget, feishuDeliveryUnavailable: () => i18n.t('scheduler.feishuDelivery.CONNECTION'),
+          async beginFeishuDelivery(plan, id, signal, load, kind) {
             const { beginScheduledFeishuDelivery } = await import('../../../desktop/src/main/scheduler-host/feishuDelivery.js');
             assertFireWritable();
             // This launcher masks desktop notifications during fire. Authorize against the persisted setting.
@@ -320,7 +322,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             assertFireWritable();
             if (!saved) return;
             return beginScheduledFeishuDelivery({ ...plan, notify: { ...plan.notify, desktop: saved.notify.desktop } },
-              id, signal, load, assertFireWritable);
+              id, signal, load, kind, assertFireWritable);
           },
           terminalErrorText,
           billingWaitMessage: () => i18n.t('scheduler.billingWait'),

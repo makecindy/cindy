@@ -97,22 +97,30 @@ export function RunHistoryPane({
   const [confirming, setConfirming] = useState(false);
   const deliveryApi = window.electronAPI?.maker?.schedule?.feishuDelivery;
   useEffect(() => {
-    let current = true;
-    if (s.targetSessionId && deliveryApi) {
-      void deliveryApi(s.id).then(view => { if (current) setFeishu(view && { ...view, id: s.id }); })
-        .catch(() => { if (current) setFeishu(null); });
-    } else setFeishu(null);
-    return () => { current = false; };
-  }, [s.id, s.targetSessionId, s.updatedAt, runs, deliveryApi]);
+    if (!s.targetSessionId || !deliveryApi) { setFeishu(null); return; }
+    let generation = 0;
+    const refresh = () => {
+      const request = ++generation;
+      void deliveryApi(s.id).then(view => { if (request === generation) setFeishu(view && { ...view, id: s.id }); })
+        .catch(() => { if (request === generation) setFeishu(null); });
+    };
+    refresh();
+    let lastBinding: string | undefined;
+    const off = window.electronAPI.hookControl?.onStatusChanged?.(({ feishu: lane }) => {
+      const binding = JSON.stringify([lane?.status, lane?.bindings, lane?.binding, lane?.companionBotId]);
+      if (binding !== lastBinding) { lastBinding = binding; refresh(); }
+    });
+    return () => { generation++; off?.(); };
+  }, [s.id, s.targetSessionId, s.updatedAt, deliveryApi]);
   const grantButton = typeof deliveryApi === 'function' && feishu?.id === s.id && feishu.state === 'confirm' && feishu.name && feishu.token ? (
-    <button type="button" disabled={confirming} className="text-sm underline" onClick={async () => {
+    <Button type="button" variant="secondary" size="sm" disabled={confirming} onClick={async () => {
       setConfirming(true);
       try {
         const updated = await deliveryApi(s.id, feishu.token);
         setFeishu(updated && { ...updated, id: s.id });
       } catch { toast.error(t('scheduler.feishuConfirmChanged')); }
       finally { setConfirming(false); }
-    }}>{t('scheduler.feishuConfirm', { name: feishu.name })}</button>
+    }}>{t('scheduler.feishuConfirm', { name: feishu.name })}</Button>
   ) : null;
   const { confirm } = useConfirmDialog();
 
@@ -426,7 +434,6 @@ export function RunHistoryPane({
                   const r = entry.run;
                   return (
                     <li key={entry.key}>
-                      {r.feishuNeedsConfirmation && grantButton}
                       <RunHistoryCard
                         run={r}
                         scheduleName={s.name}
@@ -491,7 +498,6 @@ export function RunHistoryPane({
                         <ul className="ml-3 flex flex-col gap-3 border-l border-[var(--cmd-palette-border)] pl-3">
                           {visibleRuns.map((r) => (
                             <li key={r.id}>
-                              {r.feishuNeedsConfirmation && grantButton}
                               <RunHistoryCard
                                 run={r}
                                 scheduleName={s.name}

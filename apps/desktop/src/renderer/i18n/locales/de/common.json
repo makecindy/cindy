@@ -20384,6 +20384,8 @@
     "feishuUnavailable": "Ergebnisse bleiben auf diesem Computer. Prüfe die Feishu-Verbindung und den zugeordneten Chat.",
     "feishuConfirmChanged": "Plan oder Zuordnung geändert. Öffne die Details erneut.",
     "feishuDelivery": {
+      "SILENT": "Stiller Durchlauf. Nichts gesendet.",
+      "boundConversation": "Mit {{name}} verknüpfter Feishu-Chat",
       "owner": "Privatchat mit dem Bot-Inhaber",
       "sent": "{{kind}} an Feishu zugestellt.",
       "failed": "{{kind}} nicht an Feishu zugestellt. {{reason}}",

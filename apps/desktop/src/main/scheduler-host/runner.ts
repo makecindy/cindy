@@ -1,3 +1,4 @@
+import { isSilencedTurnEvent } from '../maker-ipc/turnNotificationState.js';
 import { scheduledBillingHold, rejectScheduledBilling, claimScheduledBillingNotice } from './billingHolds.js';
 import { isGrokBillingRejection } from '../../shared/usageLimitRecovery.js';
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
@@ -644,6 +645,7 @@ interface TurnCompletionWaiter {
   stopListening: () => void;
   getAssistantText: () => string;
   finalTextMatchesStream: () => boolean;
+  isSilentCompletion: () => boolean;
 }
 
 interface TurnCompletionWaiterOptions {
@@ -669,8 +671,10 @@ interface SchedulerRunContextOwner {
 
 /** Execution ports supplied by the launcher; no desktop imports in the runner. */
 export interface SchedulerRunnerRuntime {
-  beginFeishuDelivery?(schedule: Schedule, runId: string, signal: AbortSignal, reload: () => Promise<Schedule | null>):
-    Promise<{ finish(text: string): Promise<string | undefined>; release(): void } | undefined>;
+  feishuDeliveryUnavailable?(): string;
+  scheduledFeishuTarget?(schedule: Schedule, row: SessionRowSnapshot | null): 'official' | 'personal' | undefined;
+  beginFeishuDelivery?(schedule: Schedule, runId: string, signal: AbortSignal, reload: () => Promise<Schedule | null>, kind: 'official' | 'personal'):
+    Promise<{ finish(text: string, silent?: boolean): Promise<string | undefined>; release(): void } | undefined>;
   remotePiNotFoundHint(): string;
   billingWaitMessage?(): string;
   terminalErrorText(data: unknown): string;
@@ -1332,12 +1336,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       : undefined;
     try {
       throwIfFireAborted(ctx.signal, 'runner entry');
-      if (savedDefinition.targetSessionId && this.scheduler && this.runtime.beginFeishuDelivery &&
-          savedDefinition.executionMode !== 'script') {
-        holder.feishuDelivery = await this.runtime.beginFeishuDelivery(savedDefinition, ctx.runId, ctx.signal,
-          () => this.scheduler!.get(savedDefinition.id));
-      }
-      return await this.fireInner(schedule, ctx, holder, enqueuePrompt);
+      return await this.fireInner(schedule, ctx, holder, enqueuePrompt, savedDefinition);
     } finally {
       holder.feishuDelivery?.release();
       this.rejectedBillingProviders.delete(ctx.runId);
@@ -1386,6 +1385,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     ctx: FireContext,
     holder: EphemeralSessionHolder,
     enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'],
+    savedDefinition = schedule,
   ): Promise<FireResult> {
     const waitingSessionId = await this.deps.findUsageLimitWait?.(schedule.id);
     throwIfFireAborted(ctx.signal, 'quota wait check');
@@ -1427,6 +1427,22 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       if (target && target.status !== 'deleted') {
         await this.runtime.restoreScheduledTarget(schedule.targetSessionId, target, ctx.signal);
+      }
+    }
+
+    if (savedDefinition.targetSessionId && this.scheduler && this.runtime.beginFeishuDelivery &&
+        savedDefinition.executionMode !== 'script') {
+      let matched: 'personal' | 'official' | undefined;
+      try {
+        const row = boundTarget ?? (savedDefinition.source === 'bot'
+          ? await this.runtime.getSessionRowSnapshot(savedDefinition.targetSessionId).catch(() => null) : null);
+        matched = this.runtime.scheduledFeishuTarget?.(savedDefinition, row);
+        if (matched) holder.feishuDelivery = await this.runtime.beginFeishuDelivery(savedDefinition, ctx.runId, ctx.signal,
+          () => this.scheduler!.get(savedDefinition.id), matched);
+      } catch {
+        // Delivery preparation never owns model execution. Surface its failure at completion.
+        this.deps.logger.warn?.('[runner] could not prepare scheduled Feishu delivery');
+        if (matched) holder.feishuDelivery = { release() {}, finish: async () => this.runtime.feishuDeliveryUnavailable?.() ?? 'Feishu delivery unavailable' };
       }
     }
 
@@ -3390,7 +3406,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       session.id,
       runError,
       waiter.getAssistantText(),
-      waiter.finalTextMatchesStream(), holder,
+      waiter.finalTextMatchesStream(), holder, waiter.isSilentCompletion(),
     );
   }
 
@@ -4285,7 +4301,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       sessionId,
       runError,
       assistantText,
-      activeWaiter?.finalTextMatchesStream() ?? false, holder,
+      activeWaiter?.finalTextMatchesStream() ?? false, holder, activeWaiter?.isSilentCompletion(),
     );
   }
 
@@ -4832,9 +4848,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
     assistantText: string,
     finalTextMatchesStream: boolean,
     holder: EphemeralSessionHolder,
+    silentCompletion = false,
   ): Promise<FireResult> {
     if (!ctx.signal.aborted && !this.scheduler?.isRunAbandoned?.(ctx.runId) && sessionId === schedule.targetSessionId && holder.feishuDelivery) {
-      const deliveryError = await holder.feishuDelivery.finish(runError ? '' : assistantText);
+      const silent = !runError && (silentCompletion || !!this.scheduler?.isRunSilenced(ctx.runId));
+      const deliveryError = await holder.feishuDelivery.finish(runError || silent ? '' : assistantText, silent);
       if (deliveryError) runError = [runError, deliveryError].filter(Boolean).join('\n');
     }
     const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
@@ -4997,6 +5015,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const billingOwner = captureDataOwnerBroadcastScope();
     let assistantText = '';
     let finalTextMatchesStream = false;
+    let silentCompletion = false;
     let streamContainsHiddenText = false;
     // A non-empty full-text snapshot (`isFullText`, e.g. a completed Codex or
     // Pi item) is already a sealed transcript row; deltas that follow it start a
@@ -5222,6 +5241,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             );
             return;
           }
+          silentCompletion = isSilencedTurnEvent(sessionId, ev);
           if (isSilentStopDone) {
             this.deps.logger.info?.(
               '[runner] silent-stop done deferred; waiting for auto-resume or settled',
@@ -5356,6 +5376,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         stopListeningTurn = undefined;
       },
       getAssistantText: (): string => assistantText,
+      isSilentCompletion: () => silentCompletion,
       finalTextMatchesStream: (): boolean => finalTextMatchesStream,
     };
   }

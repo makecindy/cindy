@@ -1,3 +1,6 @@
+import { lstatSync } from 'node:fs';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { schedules } from '../localDb/schema.js';
 import { imText } from '../im/shared/imText.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Schedule } from '@cindy/maker-scheduler';
@@ -7,7 +10,7 @@ import { createLogger } from '../logger.js';
 import type { CardRoute } from '../im/feishu/taskCards.js';
 
 const deliveryReasons = [
-  'CONFIRM', 'UNSUPPORTED', 'CARD_SCHEDULE_UNSUPPORTED', 'INVALID_ARGS', 'BINDING_MISMATCH', 'BOUND_SCOPE_UNAVAILABLE',
+  'SILENT', 'CONFIRM', 'UNSUPPORTED', 'CARD_SCHEDULE_UNSUPPORTED', 'INVALID_ARGS', 'BINDING_MISMATCH', 'BOUND_SCOPE_UNAVAILABLE',
   'NOT_CHAT_MEMBER', 'RATE_LIMITED', 'IDEMPOTENCY_CONFLICT', 'CARD_UNAVAILABLE', 'CARD_PERMISSION_MISSING_STORE_APP',
   'CARD_PERMISSION_MISSING_ORG_APP', 'CARD_PERMISSION_MISSING_PERSONAL_APP', 'UNKNOWN', 'FAILED', 'CONNECTION',
 ] as const;
@@ -43,6 +46,7 @@ export function deliverySummary(result: RunDelivery) {
   return (['text', 'card'] as const).flatMap(kind => {
     const outcome = result[kind];
     if (!outcome) return [];
+    if (outcome === 'SILENT') return [reasonText(outcome)];
     const label = imText('scheduler.feishuDelivery.' + kind);
     if (outcome === 'sent' || outcome === 'UNKNOWN')
       return [imText('scheduler.feishuDelivery.' + (outcome === 'sent' ? 'sent' : 'unknown'), { kind: label })];
@@ -75,10 +79,10 @@ function ledger<T>(name: string, cap: number, valid: (value: unknown) => boolean
     },
   });
 }
-type Grant = { fingerprint: string; generation: string };
+type Grant = { fingerprint: string; generation: string; target?: string };
 const grants = ledger<Grant>('grants', 1024, value => {
   const g = value as Grant | null;
-  return !!g && /^[0-9a-f]{64}$/.test(g.fingerprint) && /^[0-9a-f-]{36}$/.test(g.generation);
+  return !!g && (g.target === undefined || /^[0-9a-f]{64}$/.test(g.target)) && /^[0-9a-f]{64}$/.test(g.fingerprint) && /^[0-9a-f-]{36}$/.test(g.generation);
 });
 const runs = ledger<RunDelivery>('runs', 1024, value => !!value && typeof value === 'object' &&
   Object.entries(value).every(([key, v]) => {
@@ -86,15 +90,41 @@ const runs = ledger<RunDelivery>('runs', 1024, value => !!value && typeof value 
       typeof v.requestId === 'string' && v.requestId.length <= 256;
     return (key === 'text' || key === 'card') && (v === 'sent' || isReason(v));
   }));
+let cachedGrants: { identity: string; entries: Map<string, Grant> } | undefined;
 export function readScheduleGrant(id: string) {
-  const snapshot = grants.inspect();
-  return snapshot.status === 'ready' ? snapshot.value.entries.find(e => e.key === digest(id))?.value : undefined;
+  // The ledger writer atomically replaces its file. Recheck identity on every send,
+  // including changes by another process. Only the bounded no-follow reader loads grants.
+  try {
+    const path = ownerScopedUserDataPath('scheduled-feishu-grants.json');
+    const stat = lstatSync(path, { bigint: true });
+    if (!stat.isFile()) return;
+    const identity = JSON.stringify([path, activeOwnerScopeKey(), String(stat.ino), String(stat.ctimeNs), String(stat.mtimeNs), String(stat.size)]);
+    if (cachedGrants?.identity !== identity) {
+      const snapshot = grants.inspect();
+      if (snapshot.status !== 'ready') return;
+      cachedGrants = { identity, entries: new Map(snapshot.value.entries.map(entry => [entry.key, entry.value])) };
+    }
+    return cachedGrants.entries.get(digest(id));
+  } catch { return; }
 }
-export async function writeScheduleGrant(id: string, fingerprint: string | null, check: () => void) {
+export function grantForTarget(schedule: Schedule) {
+  const grant = readScheduleGrant(schedule.id);
+  return grant && (!grant.target || schedule.targetSessionId && grant.target === digest(schedule.targetSessionId)) ? grant : undefined;
+}
+export async function writeScheduleGrant(id: string, fingerprint: string | null, check: () => void, targetSessionId?: string) {
   const key = digest(id);
+  let obsolete: Set<string> | undefined;
+  const before = grants.inspect();
+  if (fingerprint && before.status === 'ready' && before.value.entries.length > 0) {
+    const db = getCurrentDbClientSnapshot()?.client.drizzle;
+    if (!db) throw new Error('CARD_ACCOUNT_CHANGED');
+    const live = new Set((await db.select({ id: schedules.id }).from(schedules)).map(row => digest(row.id)));
+    obsolete = new Set(before.value.entries.filter(e => !live.has(e.key)).map(e => e.value.generation));
+    check();
+  }
   await grants.commitAtomic(({ value }) => {
-    const entries = value.entries.filter(e => e.key !== key);
-    if (fingerprint) entries.push({ key, value: { fingerprint, generation: randomUUID() } });
+    const entries = value.entries.filter(e => e.key !== key && !obsolete?.has(e.value.generation)).slice(fingerprint ? -1023 : -1024);
+    if (fingerprint) entries.push({ key, value: { fingerprint, generation: randomUUID(), ...(targetSessionId && { target: digest(targetSessionId) }) } });
     return { set: { entries } };
   }, { assertCurrent: check });
 }
