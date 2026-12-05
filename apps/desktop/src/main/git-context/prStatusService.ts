@@ -646,10 +646,17 @@ export class PrStatusService {
           `${q.host ?? 'github.com'}/${q.owner}/${q.repo}`.toLowerCase();
         const reads = new Map<string, Awaited<ReturnType<PrStatusServiceDeps['readToken']>>>();
         try {
+          // Distinct repositories resolve their credentials together: the fallback chain
+          // (`gh auth token`, per-login tokens) is slow, and awaiting each repo in turn made
+          // the whole batch as slow as the sum of them (审查 P2).
+          const byRepo = new Map<string, PrStatusQuery>();
           for (const { q } of items) {
             const key = repoKey(q);
-            if (!reads.has(key)) reads.set(key, await this.deps.readToken(q));
+            if (!byRepo.has(key)) byRepo.set(key, q);
           }
+          await Promise.all([...byRepo].map(async ([key, q]) => {
+            reads.set(key, await this.deps.readToken(q));
+          }));
         } catch {
           resolveAll(
             items.map(({ q }) => ({ ok: false, ...prStatusQuery(q), reason: 'no-token' })),
