@@ -515,7 +515,7 @@ describe('LibraryBindingStore', () => {
     expect(await relocateLibraryMetaOwner(root, '_ns__acme__hello', 'hello')).toBe(false);
   });
 
-  it('never touches a concurrent new-generation state file while relocating', async () => {
+  it.each(['state', 'meta'] as const)('preserves the new generation when the library is replaced while preparing %s', async (phase) => {
     const root = path.join(defaultRootBase, 'hello');
     const dir = path.join(root, '.cindy-library');
     const file = path.join(dir, 'meta.json');
@@ -529,27 +529,33 @@ describe('LibraryBindingStore', () => {
     const newStateBytes = JSON.stringify({
       version: 1, ghostId: 'hello', metaCreatedAt: 999, state: 'orphaned', at: 7, name: 'new',
     });
+    const newMetaBytes = JSON.stringify({ version: 1, ghostId: 'hello', createdAt: 999 });
+    const oldDir = path.join(tmp, 'old-library-meta');
+    const targetState = libraryOrphanStateFile(dir, '_ns__acme__hello', 1);
+    const publicationFile = phase === 'meta' ? file : targetState;
     let swapped = false;
     const realOpen = fs.promises.open;
     const spy = vi.spyOn(fs.promises, 'open').mockImplementation((async (target: fs.PathLike, flags: string | number, mode?: number) => {
-      if (!swapped && String(target).endsWith('.tmp') && String(target).includes('cindy-library')) {
+      if (!swapped && String(target).startsWith(publicationFile + '.') && String(target).endsWith('.tmp')) {
         swapped = true;
-        const replacement = path.join(dir, 'concurrent.json');
-        await fs.promises.writeFile(replacement, JSON.stringify({ version: 1, ghostId: 'hello', createdAt: 999 }));
-        await fs.promises.rename(replacement, file);
+        await fs.promises.rename(dir, oldDir);
+        await fs.promises.mkdir(dir);
+        await fs.promises.writeFile(file, newMetaBytes);
         await fs.promises.writeFile(newStateFile, newStateBytes);
       }
       return realOpen(target, flags, mode);
     }) as typeof fs.promises.open);
     try {
-      expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello')).toBe(true);
+      await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello'))
+        .rejects.toMatchObject({ code: 'LIBRARY_META_CHANGED' });
     } finally {
       spy.mockRestore();
     }
     expect(swapped).toBe(true);
-    // 新代次状态文件零触碰；旧代次文件也不会被 unlink（本方案全程零删除）。
+    expect(await fs.promises.readFile(file, 'utf8')).toBe(newMetaBytes);
     expect(await fs.promises.readFile(newStateFile, 'utf8')).toBe(newStateBytes);
-    expect(fs.existsSync(oldStateFile)).toBe(true);
+    expect((await fs.promises.readdir(dir)).sort()).toEqual(['meta.json', path.basename(newStateFile)].sort());
+    await expect(fs.promises.readFile(path.join(oldDir, path.basename(oldStateFile)), 'utf8')).resolves.toContain('old');
   });
 
   it('aborts a clear on an already-moved owner when admission is revoked right after reading state', async () => {

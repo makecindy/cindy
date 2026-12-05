@@ -1329,6 +1329,49 @@ describe('LibraryVault', () => {
       expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: true });
     });
 
+    it.each(['EIO', 'malformed JSON', 'invalid schema'] as const)(
+      'clearOrphaned: meta 读取失败（%s）时保留孤立标记并允许重试', async (failure) => {
+        const vault = makeVault();
+        await vault.open();
+        expect(await vault.markOrphaned('保留的标记')).toBeNull();
+        const metaDir = path.join(libraryRoot, '.cindy-library');
+        const metaPath = path.join(metaDir, 'meta.json');
+        const statePath = libraryOrphanStateFile(metaDir, 'test-ghost', vault.getMeta()!.createdAt);
+        const originalMeta = await fs.promises.readFile(metaPath, 'utf8');
+        const originalState = await fs.promises.readFile(statePath, 'utf8');
+        const realOpen = fs.promises.open;
+        const openSpy = failure === 'EIO' ? vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+          if (args[0] === metaPath) throw Object.assign(new Error(failure), { code: failure });
+          return realOpen(...args);
+        }) : null;
+        if (!openSpy) await fs.promises.writeFile(metaPath, failure === 'malformed JSON' ? '{' : '{}');
+        try {
+          expect(await vault.clearOrphaned()).toMatchObject({ ok: false });
+          expect(vault.getMeta()?.orphaned?.name).toBe('保留的标记');
+          expect(await fs.promises.readFile(statePath, 'utf8')).toBe(originalState);
+        } finally {
+          openSpy?.mockRestore();
+          if (!openSpy) await fs.promises.writeFile(metaPath, originalMeta);
+        }
+        expect(await vault.clearOrphaned()).toBeNull();
+        expect(vault.getMeta()?.orphaned).toBeUndefined();
+        expect(JSON.parse(await fs.promises.readFile(statePath, 'utf8'))).toMatchObject({ state: 'cleared' });
+      },
+    );
+
+    it('clearOrphaned: meta 真正缺失时只清内存，不写入代次状态', async () => {
+      const vault = makeVault();
+      await vault.open();
+      expect(await vault.markOrphaned('已卸载')).toBeNull();
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      const statePath = libraryOrphanStateFile(metaDir, 'test-ghost', vault.getMeta()!.createdAt);
+      const originalState = await fs.promises.readFile(statePath, 'utf8');
+      await fs.promises.unlink(path.join(metaDir, 'meta.json'));
+      expect(await vault.clearOrphaned()).toBeNull();
+      expect(vault.getMeta()?.orphaned).toBeUndefined();
+      expect(await fs.promises.readFile(statePath, 'utf8')).toBe(originalState);
+    });
+
     it('clearOrphaned: 磁盘 meta.json 已换代时零覆写、不删新代次状态文件', async () => {
       const metaDir = path.join(libraryRoot, '.cindy-library');
       const metaPath = path.join(metaDir, 'meta.json');
@@ -2131,6 +2174,36 @@ describe('LibraryVault', () => {
       vi.useRealTimers();
       vi.restoreAllMocks();
       nativeReplace.mockReset();
+    });
+
+    it.each(['clear', 'mark'] as const)('win32 孤立状态 %s 退避期间撤销宿主准入时不发布', async (operation) => {
+      let admitted = true;
+      const assertCurrent = vi.fn(async () => admitted);
+      const vault = makeVault({ assertCurrent });
+      await vault.open();
+      expect(await vault.markOrphaned('原标记')).toBeNull();
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      const statePath = libraryOrphanStateFile(metaDir, 'test-ghost', vault.getMeta()!.createdAt);
+      const originalState = await fs.promises.readFile(statePath, 'utf8');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let attempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        if (to === statePath && ++attempts === 1) throw errno('EPERM');
+        await realRename(from, to);
+      });
+      const timer = watchNextFakeTimer();
+      const result = operation === 'clear' ? vault.clearOrphaned() : vault.markOrphaned('不应发布');
+      await timer.timerScheduled;
+      timer.dispose();
+      admitted = false;
+      await vi.runOnlyPendingTimersAsync();
+      expect(await result).toMatchObject({ ok: false });
+      expect(attempts).toBe(1);
+      expect(vault.getMeta()?.orphaned?.name).toBe('原标记');
+      expect(await fs.promises.readFile(statePath, 'utf8')).toBe(originalState);
+      expect(await fs.promises.readdir(path.join(metaDir, 'tmp'))).toEqual([]);
     });
 
     // r4788359418: first open writes meta.json before usageDirectory exists, so the guard alone

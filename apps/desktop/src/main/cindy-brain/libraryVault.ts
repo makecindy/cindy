@@ -2847,16 +2847,23 @@ export class LibraryVault {
 
   /* ── 生命周期与显式状态控制 ─────────────────────────────────────── */
 
+  private async assertOrphanStateCurrent(): Promise<void> {
+    if (this.invalidating || this.invalidated) {
+      throw Object.assign(new Error('Library 实例已作废'), { code: 'LIBRARY_ABORTED' });
+    }
+    if ((await this.deps.assertCurrent?.()) === false || this.invalidating || this.invalidated) {
+      throw Object.assign(new Error('Library 准入已撤销'), { code: 'LIBRARY_ABORTED' });
+    }
+  }
+
   /** 卸载标记(上层 uninstall 流程调用;数据本体不动,只写独立标记文件)。 */
   async markOrphaned(displayName: string): Promise<LibraryFailure | null> {
     return this.runSerialized(async () => {
       if (!this.meta) return fail('INTERNAL', 'meta 未初始化');
       try {
-        return await this.writeOrphanStateUnlocked(this.meta, { state: 'orphaned', name: displayName }, async () => {
-          if (this.invalidating || this.invalidated) {
-            throw Object.assign(new Error('Library 实例已作废'), { code: 'LIBRARY_ABORTED' });
-          }
-        });
+        return await this.writeOrphanStateUnlocked(
+          this.meta, { state: 'orphaned', name: displayName }, () => this.assertOrphanStateCurrent(),
+        );
       } catch (err) {
         return this.tmpFailure(err, 'Library orphaned 标记写入失败');
       }
@@ -2879,14 +2886,7 @@ export class LibraryVault {
     let admissionError: unknown = null;
     const checkCurrent = async (): Promise<void> => {
       try {
-        if (this.invalidating || this.invalidated) {
-          throw Object.assign(new Error('Library 实例已作废'), { code: 'LIBRARY_ABORTED' });
-        }
-        if (this.deps.assertCurrent) {
-          if ((await this.deps.assertCurrent()) === false) {
-            throw Object.assign(new Error('Library 准入已撤销'), { code: 'LIBRARY_ABORTED' });
-          }
-        }
+        await this.assertOrphanStateCurrent();
         if (opts?.assertCurrent) {
           if ((await opts.assertCurrent()) === false) {
             throw Object.assign(new Error('Library 准入已撤销'), { code: 'LIBRARY_ABORTED' });
@@ -3068,27 +3068,26 @@ export class LibraryVault {
   /**
    * 重装清除卸载标记：只把本代次状态文件原子写成 'cleared'，用它屏蔽老布局 meta.json 里的
    * orphaned 字段。全程零 unlink、零覆写 meta.json：并发换入的新代次（含其状态文件）物理路径
-   * 不同，绝不可能被误删或覆盖。磁盘 meta.json 缺失/损坏/已换代时只清内存态。
+   * 不同，绝不可能被误删或覆盖。磁盘 meta.json 缺失或已换代时只清内存态；读取或写入失败保留原状态。
    */
   async clearOrphaned(): Promise<LibraryFailure | null> {
     return this.runSerialized(async () => {
       if (!this.meta) return fail('INTERNAL', 'meta 未初始化');
-      const mine = { ghostId: this.meta.ghostId, createdAt: this.meta.createdAt };
-      const cleared: LibraryMeta = { version: this.meta.version, ghostId: mine.ghostId, createdAt: mine.createdAt };
-      const rawMeta = await readBoundedSettingsFile(this.metaFile, LIBRARY_META_MAX_BYTES);
-      const disk = rawMeta === null ? null : parseLibraryMeta(rawMeta);
-      if (!disk || disk.ghostId !== mine.ghostId || disk.createdAt !== mine.createdAt) {
-        // 磁盘缺失/损坏/已换代：只清内存态；绝不写任何代次文件，也绝不覆写 meta.json。
-        this.meta = cleared;
-        return null;
-      }
-      const failure = await this.writeOrphanStateUnlocked(this.meta, { state: 'cleared' }, async () => {
-        if (this.invalidating || this.invalidated) {
-          throw Object.assign(new Error('Library 实例已作废'), { code: 'LIBRARY_ABORTED' });
+      const meta = this.meta;
+      try {
+        await this.assertOrphanStateCurrent();
+        const read = await readBoundedSettingsFileStrict(this.metaFile, LIBRARY_META_MAX_BYTES);
+        await this.assertOrphanStateCurrent();
+        const disk = read.kind === 'ok' ? parseLibraryMeta(read.text) : null;
+        if (read.kind === 'ok' && !disk) return fail('LIBRARY_UNAVAILABLE', 'Library meta 损坏，无法清除孤立标记');
+        if (!disk || disk.ghostId !== meta.ghostId || disk.createdAt !== meta.createdAt) {
+          this.meta = { version: meta.version, ghostId: meta.ghostId, createdAt: meta.createdAt };
+          return null;
         }
-      }).catch((err: unknown) => this.tmpFailure(err, 'Library orphaned 标记清理失败'));
-      this.meta = cleared;
-      return failure;
+        return await this.writeOrphanStateUnlocked(meta, { state: 'cleared' }, () => this.assertOrphanStateCurrent());
+      } catch (err) {
+        return this.tmpFailure(err, 'Library orphaned 标记清理失败');
+      }
     });
   }
 

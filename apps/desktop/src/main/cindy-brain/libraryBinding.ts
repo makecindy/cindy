@@ -22,7 +22,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { libraryOrphanStateFile, readBoundedSettingsFile, readEffectiveLibraryOrphanedStrict } from './libraryVault.js';
+import { libraryOrphanStateFile, readBoundedSettingsFileStrict, readEffectiveLibraryOrphanedStrict } from './libraryVault.js';
 
 import { isArchiveInstanceKey, isPluginInstanceKey } from '../../shared/pluginIdentity.js';
 
@@ -108,18 +108,15 @@ function isLibraryBindingRecord(value: unknown): value is LibraryBindingRecord {
 
 const LIBRARY_META_MAX_BYTES = 64 * 1024;
 
-async function readLibraryMeta(root: string): Promise<Record<string, unknown> | null> {
+async function readLibraryMeta(root: string, noFollowFlag?: number | null): Promise<Record<string, unknown> | null> {
   const file = path.join(root, '.cindy-library', 'meta.json');
   // 非阻塞有界读：FIFO/超大文件/符号链接都安全失败，不会无限挂起。
-  const raw = await readBoundedSettingsFile(file, LIBRARY_META_MAX_BYTES);
-  if (raw === null) {
-    if (!fs.existsSync(file)) {
-      if (!fs.existsSync(root)) return null;
-      throw Object.assign(new Error('library meta is unavailable'), { code: 'ENOENT' });
-    }
-    throw new Error('library meta is invalid');
+  const read = await readBoundedSettingsFileStrict(file, LIBRARY_META_MAX_BYTES, { noFollowFlag });
+  if (read.kind === 'missing') {
+    if (!fs.existsSync(root)) return null;
+    throw Object.assign(new Error('library meta is unavailable'), { code: 'ENOENT' });
   }
-  const meta: unknown = JSON.parse(raw);
+  const meta: unknown = JSON.parse(read.text);
   if (!meta || typeof meta !== 'object' || Array.isArray(meta) ||
       (meta as { version?: unknown }).version !== 1 ||
       typeof (meta as { createdAt?: unknown }).createdAt !== 'number' ||
@@ -135,28 +132,26 @@ export async function assertLibraryMetaOwner(root: string, ownerId: string): Pro
   if (meta && meta.ghostId !== ownerId) throw new Error('library meta belongs to a different plugin');
 }
 
-/** 原子写某代次的孤立状态文件；与 meta.json 共用同一条受保护的发布边界，每次跨 await 后复核原资格。 */
-async function writeLibraryOrphanState(
-  metaDir: string,
-  ghostId: string,
-  metaCreatedAt: number,
-  state: { state: 'orphaned'; at: number; name: string } | { state: 'cleared'; at: number },
+async function writeLibraryMetadata(
+  file: string,
+  value: Record<string, unknown>,
   assertCurrent: () => void,
+  assertMetaUnchanged: () => Promise<void>,
 ): Promise<void> {
-  const file = libraryOrphanStateFile(metaDir, ghostId, metaCreatedAt);
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {
     assertCurrent();
     const handle = await fs.promises.open(temporary, 'wx', 0o600);
     try {
       assertCurrent();
-      await handle.writeFile(JSON.stringify({ version: 1, ghostId, metaCreatedAt, ...state }), 'utf8');
+      await handle.writeFile(JSON.stringify(value), 'utf8');
       assertCurrent();
       await handle.sync();
       assertCurrent();
     } finally {
       await handle.close();
     }
+    await assertMetaUnchanged();
     assertCurrent();
     await fs.promises.rename(temporary, file);
     await syncDirectory(path.dirname(file));
@@ -172,7 +167,7 @@ export async function relocateLibraryMetaOwner(
   if (!isLibraryOwnerId(fromId) || !isLibraryOwnerId(toId)) {
     throw new Error('library meta relocate ids are invalid');
   }
-  const meta = await readLibraryMeta(root);
+  const meta = await readLibraryMeta(root, options.noFollowFlag);
   assertCurrent();
   if (!meta) return false;
   const owner = meta.ghostId as string;
@@ -180,6 +175,14 @@ export async function relocateLibraryMetaOwner(
   const clearRequested = options.clearOrphaned === true;
   if (owner !== fromId && owner !== toId) throw new Error('library meta belongs to a different plugin');
   const metaDir = path.join(root, '.cindy-library');
+  const assertMetaUnchanged = async (): Promise<void> => {
+    assertCurrent();
+    const current = await readLibraryMeta(root, options.noFollowFlag);
+    if (!isDeepStrictEqual(current, meta)) {
+      throw Object.assign(new Error('library meta changed during relocation'), { code: 'LIBRARY_META_CHANGED' });
+    }
+  };
+  const targetState = libraryOrphanStateFile(metaDir, toId, metaCreatedAt);
 
   if (owner === toId) {
     // owner 已是目标：只有显式清除还有事可做；纯无操作连状态文件都不读。
@@ -191,7 +194,9 @@ export async function relocateLibraryMetaOwner(
     // 读完状态后跨了 await：发布前复核原资格。
     assertCurrent();
     if (!current) return false;
-    await writeLibraryOrphanState(metaDir, toId, metaCreatedAt, { state: 'cleared', at: Date.now() }, assertCurrent);
+    await writeLibraryMetadata(targetState, {
+      version: 1, ghostId: toId, metaCreatedAt, state: 'cleared', at: Date.now(),
+    }, assertCurrent, assertMetaUnchanged);
     return true;
   }
 
@@ -207,35 +212,15 @@ export async function relocateLibraryMetaOwner(
   const next: Record<string, unknown> = { ...meta, ghostId: toId };
   if (clearRequested || !effective) delete next.orphaned;
   else next.orphaned = effective;
-  await writeLibraryOrphanState(
-    metaDir,
-    toId,
+  await writeLibraryMetadata(targetState, {
+    version: 1,
+    ghostId: toId,
     metaCreatedAt,
-    !clearRequested && effective
+    ...(!clearRequested && effective
       ? { state: 'orphaned', at: effective.at, name: effective.name }
-      : { state: 'cleared', at: Date.now() },
-    assertCurrent,
-  );
-  const file = path.join(metaDir, 'meta.json');
-  const temporary = file + '.' + randomUUID() + '.tmp';
-  try {
-    assertCurrent();
-    const handle = await fs.promises.open(temporary, 'wx', 0o600);
-    try {
-      assertCurrent();
-      await handle.writeFile(JSON.stringify(next), 'utf8');
-      assertCurrent();
-      await handle.sync();
-      assertCurrent();
-    } finally {
-      await handle.close();
-    }
-    assertCurrent();
-    await fs.promises.rename(temporary, file);
-    await syncDirectory(path.dirname(file));
-  } finally {
-    await fs.promises.rm(temporary, { force: true });
-  }
+      : { state: 'cleared', at: Date.now() }),
+  }, assertCurrent, assertMetaUnchanged);
+  await writeLibraryMetadata(path.join(metaDir, 'meta.json'), next, assertCurrent, assertMetaUnchanged);
   return true;
 }
 
