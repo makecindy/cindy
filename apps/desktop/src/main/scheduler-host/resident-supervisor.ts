@@ -66,6 +66,12 @@ export interface ResidentSupervisorDeps {
     method: string;
     params: Record<string, unknown>;
   }): Promise<unknown>;
+  /**
+   * 回收本 run 仍在途的能力写授权（broker.finalizeActiveCalls）。
+   * 事件被取消/超时或执行体退出时调用：这些调用可能永远不交卷，
+   * 不回收会让 callId 的写权跨 run 永久有效。
+   */
+  finalizeCapabilityCalls?: (runId: string) => void;
   logger?: Logger;
   /** 桌面/站内通知；熔断与脚本 notify 共用。 */
   notify?: (input: ResidentSupervisorNotify) => void | Promise<void>;
@@ -249,6 +255,7 @@ export class ResidentSupervisor {
       }
       if (outcome.kind === 'aborted') {
         inst.pendingEvent = null;
+        this.finalizeCapabilityCalls(ctx.runId);
         executor.sendCancel(seq, 'aborted');
         executor.abandonEvent(seq);
         inst.state = 'ready';
@@ -258,6 +265,7 @@ export class ResidentSupervisor {
       }
       if (outcome.kind === 'timeout') {
         // 先发取消，宽限内应答则按该应答收尾；否则按无响应处置（杀树）。
+        this.finalizeCapabilityCalls(ctx.runId);
         executor.sendCancel(seq, 'event hard cap exceeded');
         const grace = await Promise.race([
           eventPromise.then(() => 'answered' as const).catch(() => 'answered' as const),
@@ -783,6 +791,8 @@ export class ResidentSupervisor {
       const pending = inst.pendingEvent;
       inst.pendingEvent = null;
       pending.reject(new Error('执行体在事件完成前结束'));
+      // 事件随执行体一起收尾：在途能力写授权不能留到下一次启动。
+      this.finalizeCapabilityCalls(pending.runId);
     }
     if (unexpected) {
       inst.state = 'completed';
@@ -798,6 +808,18 @@ export class ResidentSupervisor {
       });
     }
     inst.executor?.finishLifecycle();
+  }
+
+  private finalizeCapabilityCalls(runId: string): void {
+    if (!runId) return;
+    try {
+      this.deps.finalizeCapabilityCalls?.(runId);
+    } catch (error) {
+      this.deps.logger?.warn?.('[resident-supervisor] finalize capability calls failed', {
+        runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private handleViolation(inst: Instance, message: string): void {
@@ -823,6 +845,8 @@ export class ResidentSupervisor {
       const pending = inst.pendingEvent;
       inst.pendingEvent = null;
       pending.reject(new Error('执行体已退出'));
+      // 事件带着在途能力调用一起死了：回收写授权，避免下一个执行体沿用。
+      this.finalizeCapabilityCalls(pending.runId);
     }
     if (inst.stopping) {
       inst.state = 'stopped';

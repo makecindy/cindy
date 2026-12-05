@@ -211,6 +211,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         new Set(schedule.scriptConfig?.capabilities ?? []),
         { schedule, runId, generation },
       ),
+      finalizeCapabilityCalls: runId => broker.finalizeActiveCalls(runId),
       expireSchedule: (schedule) => {
         // 复用既有「到期」出口：写过去时刻的截止时间，引擎下一轮 tick 正常过期。
         const scheduler = getSchedulerIfInitialized();

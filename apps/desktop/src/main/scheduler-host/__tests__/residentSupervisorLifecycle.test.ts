@@ -321,6 +321,86 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(supervisor.statusFor(input.id).state).not.toBe('circuit_open');
   });
 
+  it('releases in-flight capability grants when a caller aborts an event', async () => {
+    const finalize = vi.fn();
+    const { supervisor } = harness({
+      fake: { ready: true, sendEvent: () => new Promise(() => {}) },
+      supervisor: { finalizeCapabilityCalls: finalize },
+    });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    const controller = new AbortController();
+    const pending = supervisor.deliver(input, {
+      runId: 'run-abort',
+      firedAt: Date.now(),
+      timed: true,
+      signal: controller.signal,
+    });
+    const assertion = expect(pending).rejects.toThrow(/aborted/);
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await assertion;
+    expect(finalize).toHaveBeenCalledWith('run-abort');
+  });
+
+  it('releases in-flight capability grants when an event exceeds the hard cap', async () => {
+    const finalize = vi.fn();
+    const { supervisor } = harness({
+      fake: { ready: true, sendEvent: () => new Promise(() => {}) },
+      supervisor: { finalizeCapabilityCalls: finalize },
+    });
+    const input = schedule({ residentConfig: config({ eventHardCapMs: 100, stopGraceMs: 50 }) });
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    const pending = supervisor.deliver(input, {
+      runId: 'run-timeout',
+      firedAt: Date.now(),
+      timed: true,
+      signal: signal(),
+    });
+    const assertion = expect(pending).rejects.toThrow(/上限/);
+    await vi.advanceTimersByTimeAsync(150);
+    await assertion;
+    expect(finalize).toHaveBeenCalledWith('run-timeout');
+  });
+
+  it('releases in-flight capability grants when the executor dies mid-event', async () => {
+    const finalize = vi.fn();
+    const { supervisor, fakes } = harness({
+      fake: { ready: true, sendEvent: () => new Promise(() => {}) },
+      supervisor: { finalizeCapabilityCalls: finalize },
+    });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    const pending = supervisor.deliver(input, {
+      runId: 'run-exit',
+      firedAt: Date.now(),
+      timed: true,
+      signal: signal(),
+    });
+    const assertion = expect(pending).rejects.toThrow(/执行体/);
+    await vi.advanceTimersByTimeAsync(0);
+    const executor = fakes[0]!.executor as unknown as { hasExited: boolean };
+    executor.hasExited = true;
+    const options = (fakes[0]!.executor as unknown as { options: ResidentExecutorOptions }).options;
+    options.onExit({ code: 1, signal: null });
+    await assertion;
+    expect(finalize).toHaveBeenCalledWith('run-exit');
+  });
+
+  it('keeps capability grants when an event completes normally', async () => {
+    const finalize = vi.fn();
+    const { supervisor } = harness({ supervisor: { finalizeCapabilityCalls: finalize } });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    await expect(supervisor.deliver(input, {
+      runId: 'run-ok',
+      firedAt: Date.now(),
+      timed: true,
+      signal: signal(),
+    })).resolves.toMatchObject({ resultText: 'ok' });
+    expect(finalize).not.toHaveBeenCalled();
+  });
+
   it('keeps a long event alive while heartbeats keep arriving', async () => {
     let releaseEvent!: (frame: unknown) => void;
     const { supervisor, fakes } = harness({
