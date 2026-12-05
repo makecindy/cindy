@@ -372,7 +372,8 @@ import {
   type RelaunchBusyActivitySources,
 } from './relaunchBusyActivity';
 import { hasPersistedSessionHint } from './authSessionHint';
-import { AUTH_GET_ORG_SPLASH_SYNC_CHANNEL, registerOrgSplashSyncIpc } from './orgSplashCache';
+import { registerAuthStartupHintsIpc } from './orgSplashCache';
+import { AUTH_STARTUP_HINTS_SYNC_CHANNEL } from '../shared/orgSplash';
 import {
   hasExclusiveSharedLegacyUserDataAccess,
   warmStaleProcessProvenance,
@@ -6398,20 +6399,14 @@ const registerIpcHandlers = () => {
 
   // 首启亮色门的同步会话线索(见 authSessionHint.ts):renderer bootstrap 在
   // 任何渲染前判定「真首启」,localStorage 为空但主进程持有存量会话(持久化
-  // refresh token / local 模式)时不得激活亮色门,否则已登录暗色用户会先看到
-  // 亮色首帧。必须 sendSync——判定发生在首帧之前,异步 IPC 赶不上。
-  ipcMain.on('auth:has-persisted-session-hint-sync', (event) => {
-    event.returnValue = hasPersistedSessionHint({ userDataPath: app.getPath('userData') });
-  });
-
-  // 企业定制启动图同步缓存读取(见 orgSplashCache.ts):renderer 首帧挂载 LoginBrandStage
-  // 前必须同步得知是否存在已落盘的企业启动图，否则冷启动会出现 Cindy 默认图→企业图闪切。
-  // 仅回答 Cindy 自有应用窗口顶层页面；非可信或销毁期来源同步回 null，避免同步抛错。
-  registerOrgSplashSyncIpc({
+  // refresh token / local 模式)时不得激活亮色门。企业启动图共享这次同步读取，
+  // 让主窗口能在首帧前决定主题和启动图，避免默认图闪切。
+  registerAuthStartupHintsIpc({
     ipcMain,
     getUserDataPath: () => app.getPath('userData'),
+    hasPersistedSession: (userDataPath) => hasPersistedSessionHint({ userDataPath }),
     isTrustedEvent: (event) =>
-      guardTrustedAppRendererIpcOnEvent(event, AUTH_GET_ORG_SPLASH_SYNC_CHANNEL),
+      guardTrustedAppRendererIpcOnEvent(event, AUTH_STARTUP_HINTS_SYNC_CHANNEL),
   });
 
   ipcMain.on('get-app-display-version-info', (event) => {
