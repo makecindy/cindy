@@ -435,6 +435,7 @@ export async function exerciseHostCompanion(t, ready) {
     unsentInput: { clientId: entry.item.clientId, generation: entry.generation, action },
   }];
   let afterRuntimeClosed;
+  const retiredTaskStates = [];
   const createAssembly = () => createHostCompanionAssembly({
     facts: () => ({ owner: activeOwnerScopeKey(), device: 'node-fixture', endpoint, realm: 'cn',
       snapshot: getCurrentDbClientSnapshot(), remoteIdentityReady: true, authenticated: current,
@@ -455,7 +456,7 @@ export async function exerciseHostCompanion(t, ready) {
       validateTaskModel: async () => true, memory: () => null, remoteControlEnabled: () => true,
       insertHistory: persistMessage, onSessionCreated() {},
       deleteProjectSchedules: scheduler.deleteCompanionProjectSchedules,
-      onRetiredTasksChanged() {},
+      onRetiredTasksChanged(states) { retiredTaskStates.push(...states); },
       onProjectAliasesChanged: () => hub.publish({ type: 'project_aliases_changed' }),
       projectIo: createCompanionProjectIo({
         async prepareProject(id, check) {
@@ -1030,10 +1031,23 @@ export async function exerciseHostCompanion(t, ready) {
     await lstat(definitionPath);
     return { taskId, scheduleId: schedule.id, dir, definitionPath, task };
   };
-  const assertClean = async (id, fixture) => {
+  // A Buddy that was never used leaves a blank task behind: it is soft-deleted
+  // with the Buddy instead of becoming desktop history (#10688), so no client
+  // keeps listing it as a startable task.
+  const blankTask = { status: 'deleted', source: 'bot' };
+  const assertClean = async (id, fixture, expectedTask = { status: 'archived', source: 'desktop' }) => {
     await until(() => !profileRow(id), 'a retired Host profile was not removed');
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM bot_session_links WHERE bot_id=?').get(id).count, 0);
-    assert.deepEqual(fixture.task.get(fixture.taskId), { status: 'archived', source: 'desktop' });
+    assert.deepEqual(fixture.task.get(fixture.taskId), expectedTask);
+    // The removal announcement must carry this task's own committed state, not
+    // the batch status: a blank task announces deleted/bot while a used one
+    // announces archived/desktop.
+    await until(() => retiredTaskStates.some(state => state.id === fixture.taskId), 'retired task was not announced');
+    assert.deepEqual(
+      retiredTaskStates.find(state => state.id === fixture.taskId),
+      { id: fixture.taskId, ...expectedTask },
+      'the retired-task announcement must report the task\'s own committed state',
+    );
     const { items } = await loadAgentInputQueueSnapshotState(fixture.taskId);
     assert.equal(items.filter(item => !item.unsentGeneration).length, 0, 'archiving leaves no runnable input');
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM schedules WHERE id=?').get(fixture.scheduleId).count, 0);
@@ -1198,7 +1212,7 @@ export async function exerciseHostCompanion(t, ready) {
       slowDeletionPlan = undefined;
       await run;
     }
-    await assertClean(id, fixture);
+    await assertClean(id, fixture, blankTask);
   });
 
   await t.test('cleans an already archived copy on startup after offline retirement', async () => {
@@ -1220,7 +1234,7 @@ export async function exerciseHostCompanion(t, ready) {
     entry.invalidate();
     assembly.refresh();
     runtime = assembly.runtime();
-    await assertClean(id, fixture);
+    await assertClean(id, fixture, blankTask);
   });
 
   // #14116, cloud-companions §3, integration: the real merge disables its

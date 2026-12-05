@@ -68,7 +68,7 @@ describe('Bot group lane transactions', () => {
         remote_host_id TEXT, agent_device_id TEXT, provider_id TEXT, source TEXT NOT NULL, created_at INTEGER,
         updated_at INTEGER NOT NULL
       );
-      CREATE TABLE messages (id TEXT PRIMARY KEY);
+      CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE);
       CREATE TABLE mcp_app_view_states (
         message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
         session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -252,16 +252,55 @@ describe('Bot group lane transactions', () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE id LIKE 'lane-%'").get()).toEqual({ n: 0 });
   });
 
+  // #10688: the production bots.deleteProfile transaction must not expose a
+  // never-used canonical task in Mobile's "All tasks" list. Existing deletion
+  // tests only covered hidden lanes. Minimum failure: keepTaskHistory=true with
+  // no user_send_at and no messages. Tier: unit, isolated SQLite.
+  // Measured: 9.57s wall / 179ms tests (existing import graph).
+  it.each([
+    { name: 'empty', userSendAt: null, withMessage: false, source: 'bot', status: 'deleted' },
+    { name: 'sent', userSendAt: 5, withMessage: false, source: 'desktop', status: 'archived' },
+    { name: 'messaged', userSendAt: null, withMessage: true, source: 'desktop', status: 'archived' },
+  ])('keeps only canonical tasks with interaction when history is retained ($name)', ({
+    userSendAt, withMessage, source, status,
+  }) => {
+    if (userSendAt !== null) {
+      db.prepare("UPDATE sessions SET user_send_at = ? WHERE id = 'mimi-main'").run(userSendAt);
+    }
+    if (withMessage) {
+      db.prepare("INSERT INTO messages (id, session_id) VALUES ('main-message', 'mimi-main')").run();
+    }
+    db.exec("UPDATE bot_profiles SET status = 'archived' WHERE id = 'mimi'");
+    expect(tx(db, {
+      name: 'bots.deleteProfile',
+      args: { botId: 'mimi', sessionIds: ['mimi-main'], keepTaskHistory: true, at: 50 },
+    })).toEqual({
+      sessionIds: ['mimi-main'],
+      status: 'archived',
+      sessionStates: [{ id: 'mimi-main', status, source }],
+    });
+    expect(db.prepare("SELECT source, status FROM sessions WHERE id = 'mimi-main'").get())
+      .toEqual({ source, status });
+  });
+
   it('deletes group lanes instead of keeping them as task history when a Bot is deleted', () => {
     tx(db, {
       name: 'bots.createGroupLane',
       args: { botId: 'mimi', groupId: 'g1', routeKey: 'group:g1', session: laneSession('lane-1') },
     });
+    db.prepare("INSERT INTO messages (id, session_id) VALUES ('main-message', 'mimi-main')").run();
     db.exec("UPDATE bot_profiles SET status = 'archived' WHERE id = 'mimi'");
     expect(tx(db, {
       name: 'bots.deleteProfile',
       args: { botId: 'mimi', sessionIds: ['mimi-main', 'lane-1'], keepTaskHistory: true, at: 50 },
-    })).toEqual({ sessionIds: ['mimi-main', 'lane-1'], status: 'archived' });
+    })).toEqual({
+      sessionIds: ['mimi-main', 'lane-1'],
+      status: 'archived',
+      sessionStates: [
+        { id: 'mimi-main', status: 'archived', source: 'desktop' },
+        { id: 'lane-1', status: 'deleted', source: 'bot' },
+      ],
+    });
     expect(db.prepare('SELECT id, source, status FROM sessions ORDER BY id').all()).toEqual([
       { id: 'lane-1', source: 'bot', status: 'deleted' },
       { id: 'mimi-main', source: 'desktop', status: 'archived' },
@@ -346,11 +385,19 @@ describe('Bot group lane transactions', () => {
 
     it('deletes channel lanes instead of keeping them as task history when a Bot is deleted', () => {
       tx(db, { name: 'bots.createChannelLane', args: { botId: 'mimi', routeKey: groupKey, session: laneSession('im-lane-1') } });
+      db.prepare("INSERT INTO messages (id, session_id) VALUES ('main-message', 'mimi-main')").run();
       db.exec("UPDATE bot_profiles SET status = 'archived' WHERE id = 'mimi'");
       expect(tx(db, {
         name: 'bots.deleteProfile',
         args: { botId: 'mimi', sessionIds: ['mimi-main', 'im-lane-1'], keepTaskHistory: true, at: 50 },
-      })).toEqual({ sessionIds: ['mimi-main', 'im-lane-1'], status: 'archived' });
+      })).toEqual({
+        sessionIds: ['mimi-main', 'im-lane-1'],
+        status: 'archived',
+        sessionStates: [
+          { id: 'mimi-main', status: 'archived', source: 'desktop' },
+          { id: 'im-lane-1', status: 'deleted', source: 'bot' },
+        ],
+      });
       expect(db.prepare('SELECT id, source, status FROM sessions ORDER BY id').all()).toEqual([
         { id: 'im-lane-1', source: 'bot', status: 'deleted' },
         { id: 'mimi-main', source: 'desktop', status: 'archived' },

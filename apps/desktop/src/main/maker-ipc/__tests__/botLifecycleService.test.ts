@@ -50,6 +50,7 @@ function createDatabase(): Database.Database {
       source TEXT NOT NULL,
       status TEXT NOT NULL,
       updated_at INTEGER NOT NULL,
+      user_send_at INTEGER,
       working_dir TEXT,
       project_dir TEXT
     );
