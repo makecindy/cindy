@@ -3239,7 +3239,7 @@ interface ElectronAPI {
     previewHtml: (params: {
       origin:
         | { kind: 'local' }
-        | { kind: 'device'; deviceId: string }
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
         | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
@@ -3247,7 +3247,9 @@ interface ElectronAPI {
     }) => Promise<{ ok: true; url: string }>;
     cancelHtmlPreview: (requestId: string) => Promise<{ ok: true }>;
     chatFetch: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       requestId?: string;
@@ -3255,13 +3257,15 @@ interface ElectronAPI {
       | { ok: true; cachePath: string; stale: boolean; size: number }
       | {
           ok: false;
-          code: 'BAD_ARGS' | 'OUTSIDE_WORKDIR' | 'NOT_FOUND' | 'FETCH_FAILED';
+          code: 'BAD_ARGS' | 'OUTSIDE_WORKDIR' | 'FORBIDDEN' | 'NOT_FOUND' | 'FETCH_FAILED';
           message?: string;
         }
     >;
     /** 远程文件 / 文件夹下载到系统「下载」文件夹,返回最终路径(进度经 onTransferProgress)。 */
     chatDownload: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       /** 进度推送回带此 id,用于区分同一路径上的并行请求。 */
@@ -3273,6 +3277,7 @@ interface ElectronAPI {
           code:
             | 'BAD_ARGS'
             | 'OUTSIDE_WORKDIR'
+            | 'FORBIDDEN'
             | 'NOT_FOUND'
             | 'FETCH_FAILED'
             | 'REMOTE_UNSUPPORTED'
@@ -3292,10 +3297,18 @@ interface ElectronAPI {
     >;
     /** 聊天流文件 chip 点亮预检:远端精确 stat。file=点亮;nonfile=保持纯文本;unknown=乐观点亮。 */
     chatStat: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
-    }) => Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'unknown' }>;
+      modifiedWindow?: { startMs: number; endMs: number | null };
+    }) => Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown' }>;
+    /** SSH 会话的 `~` / `~/...` 展开与存在性判定(经远端 statAbs)。 */
+    chatResolveHome?: (params: {
+      origin: { kind: 'ssh'; remoteHostId: string };
+      href: string;
+    }) => Promise<{ status: 'unique' | 'none'; candidates: string[]; kind?: 'file' | 'directory' }>;
   };
   // Project-wide text search (rg-backed). 单 active 策略:start 时若已有 active
   // search 会自动被 cancel。所有结果通过 onEvent 流式回推。

@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "읽어주기",
+    "stopReadAloud": "읽어주기 중지",
+    "readAloudFailed": "읽어주기에 실패했습니다",
     "title": "음성 통화",
     "saved": "기록 저장됨",
     "you": "나",

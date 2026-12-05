@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Ler em voz alta",
+    "stopReadAloud": "Parar leitura",
+    "readAloudFailed": "Não foi possível ler esta resposta em voz alta",
     "title": "Chamada de voz",
     "saved": "Registo guardado",
     "you": "Eu",

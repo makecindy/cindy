@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "朗读",
+    "stopReadAloud": "停止朗读",
+    "readAloudFailed": "朗读失败",
     "title": "语音通话",
     "saved": "记录已保存",
     "you": "你",

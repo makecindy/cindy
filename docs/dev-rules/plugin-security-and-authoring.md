@@ -255,7 +255,7 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   普通定时任务读改不受影响，使用脚本仍需已批准的 `node` 能力；Agent 的工具分类与权限档保持原行为。
   调用方显式为插件实例与请求时 owner 快照，不绑定任务；整体安装批准授予的已声明能力直接进入共享 Host 处理器，不套用 Agent MCP Full/Auto/Ask 逐次策略，不自动弹原生框或插件权限卡，也不另加逐次许可或固定拒绝。真实 Agent 执行继续走自己的既有权限机制。
   每次调用及现有写入、返回和投递边界仍复核账号、安装目录与批准版本、启用状态、声明组和整体安装批准；保留 Host 业务准入，停用、卸载、批准失效与账号变化继续拒绝。
-  每次批准查询均重新读取和验证 receipt，不使用授权缓存或同步段去重。
+  批准事实每次现读盘校验 receipt（优先走单实例轻量目标读），禁止跨调用授权缓存、mtime 缓存或脱离当次调用的授权复用；跨 `await`、写入／变更执行点、返回及延迟投递边界必须重新读盘 fail-closed，同一同步段内（无 `await` 交错）允许复用刚读取并验明的批准事实，避免同段重复读盘（落实 [`host-capabilities-plan.md`](../host-capabilities-plan.md) Phase 2 ③）。
   需要目标任务的工具要求插件显式指定目标。插件用 `history` 读取标签、用 `control` 写入标签，省略必填的 `session_ids` 返回 `INVALID_ARGS`；按任务读取或修改标签时沿用 Agent 的伙伴任务过滤，标签删除确认绑定插件实例标识与账号快照。
   项目管理和应用默认模型以当前账号作用域执行。任务移动和批量改名使用显式 ID 并复用既有写入守卫。
   `set_current_session_title`、`create_task_worktree`、`get_shared_task_state` 和 `create_shared_task_invitation` 仅作用于调用任务，插件调用返回 `UNSUPPORTED_CAPABILITY`。

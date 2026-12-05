@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Bacakan",
+    "stopReadAloud": "Hentikan pembacaan",
+    "readAloudFailed": "Gagal membacakan balasan ini",
     "title": "Panggilan Suara",
     "saved": "Rekaman tersimpan",
     "you": "Kamu",

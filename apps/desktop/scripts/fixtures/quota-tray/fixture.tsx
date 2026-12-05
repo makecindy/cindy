@@ -1,7 +1,7 @@
 import { mountPage } from '../../ui-page/harness';
 import i18n from '../../../src/renderer/i18n';
 import { QuotaTray } from '../../../src/renderer/quota-tray-panel';
-import { buildMenubarView, type MenubarSourceInput } from '../../../src/main/menubar/snapshot';
+import { buildMenubarView, type MenubarSourceInput, type MenubarUsageScopeInput, type MenubarUsageSliceInput } from '../../../src/main/menubar/snapshot';
 import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../../../src/main/menubar/logos';
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarView } from '../../../src/shared/menubarQuota';
 import { QUOTA_PANEL_DESIGN } from '../../../src/shared/quotaPanelDesign';
@@ -31,10 +31,45 @@ mountPage({
       { name: 'GPT-6.2 Sol', harness: 'codex' as const, money: 80, tokens: 22_200_000 },
       { name: 'Gemini 4 Neon', harness: 'acp' as const, money: 0, tokens: 11_700_000 },
     ];
-    const scope = { daily, models: { '7': models, '30': models, '90': models }, devices: [{ name: 'Preview', isSelf: true, syncedAtMs: null }] };
+    const scope: MenubarUsageScopeInput = { daily, models: { '7': models, '30': models, '90': models }, devices: [{ name: 'Preview', isSelf: true, syncedAtMs: null }] };
+    // usage-lens: the chart's model and engine tabs as collect.ts sends them (owner request,
+    // 2026-12-05: models first, each plugin engine by name). Unnamed slices are named by the builder.
+    if (ctx.case === 'usage-lens') {
+      const modelSlices: MenubarUsageSliceInput[] = [
+        { id: 'model:opus', name: 'Opus 5.5', color: 'model1' }, { id: 'model:sol', name: 'GPT-6.2 Sol', color: 'model2' },
+        { id: 'model:neon', name: 'Gemini 4 Neon', color: 'model3' }, { id: 'model:fable', name: 'Fable 5.2', color: 'model4' },
+        { id: 'model:astra', name: 'GPT-6.2 Astra', color: 'model5' }, { id: 'other', color: 'ink2' },
+        { id: 'auxiliary', color: 'ink3' },
+      ];
+      const engineSlices: MenubarUsageSliceInput[] = [
+        { id: 'codex', color: 'codex' }, { id: 'claude-code', color: 'claude' }, { id: 'pi', color: 'pi' },
+        { id: 'engine:acp-plugin:agy', name: 'Antigravity', color: 'acp' }, { id: 'engine:acp-plugin:dsh', name: 'DSH', color: 'model5' },
+        { id: 'auxiliary', color: 'ink3' },
+      ];
+      const activity = [[0, 1, 4], [0, 3, 1], [1, 0, 4], [2, 3, 3], [3, 2, 2], [4, 0, 2], [5, 4, 1], [6, 5, 1]] as const;
+      const modelTokens = days.map(() => modelSlices.map(() => 0));
+      const engineTokens = days.map((_, index) => {
+        const totals = engineSlices.map(() => 0);
+        for (const [model, engine, weight] of activity) {
+          const amount = weight * (1 + index % 3) * 1_000_000;
+          modelTokens[index][model] += amount;
+          totals[engine] += amount;
+        }
+        return totals;
+      });
+      const windows = (slices: MenubarUsageSliceInput[], tokens: number[][]) => ({
+        '7': { slices, tokens: tokens.slice(-7) }, '30': { slices, tokens: tokens.slice(-30) }, '90': { slices, tokens },
+      });
+      scope.daily = daily.map((day, index) => {
+        const [codex, claude, pi, antigravity, dsh, auxiliary] = engineTokens[index];
+        return { ...day, tokens: [claude, codex, pi, auxiliary, antigravity + dsh] };
+      });
+      scope.breakdowns = { models: windows(modelSlices, modelTokens), engines: windows(engineSlices, engineTokens) };
+    }
     let settings = { ...DEFAULT_MENUBAR_SETTINGS };
     let listener: ((view: MenubarView | null) => void) | undefined;
     let unread = true;
+    let devicesListed = true;
     // crowded: nine sources at the widest panel, a balance and a used-up account on credits among
     // them (a Windows screenshot, 2026-11-22: "100" wrapped over its "%" and "¥90.20" ran into
     // the next column).
@@ -150,6 +185,16 @@ mountPage({
             value: 26_221.17, tokens: 0, running: false, startedAtMs: null, idleStatus: '', meta: '' },
         ];
       }
+      // The header's device button and its page: this computer under remote control, two more
+      // online, two offline (folded away until opened).
+      view.devices = !devicesListed ? [] : [
+        { id: 'self', name: 'Studio MacBook Pro', kind: 'laptop', system: 'macOS', online: true, busy: false, isSelf: true, controlling: false, lastSeenAtMs: null },
+        { id: 'air', name: 'MacBook Air', kind: 'laptop', system: 'macOS', online: true, busy: false, isSelf: false, controlling: true, lastSeenAtMs: null },
+        { id: 'phone', name: 'iPhone', kind: 'phone', system: 'iOS', online: true, busy: false, isSelf: false, controlling: false, lastSeenAtMs: null },
+        { id: 'server', name: 'Build server', kind: 'computer', system: 'Linux', online: true, busy: true, isSelf: false, controlling: false, lastSeenAtMs: null },
+        { id: 'office', name: 'Office PC', kind: 'computer', system: 'Windows', online: false, busy: false, isSelf: false, controlling: false, lastSeenAtMs: now - 3 * 3_600_000 },
+        { id: 'ipad', name: 'iPad', kind: 'tablet', system: 'iPadOS', online: false, busy: false, isSelf: false, controlling: false, lastSeenAtMs: now - 2 * 86_400_000 },
+      ];
       view.activities = Array.from({ length: 8 }, (_, i) => ({
         sessionId: 'preview-' + i, title: 'Review task ' + (i + 1), logoSvg: familyLogo('codex'),
         companion: false, attention: unread, phase: 'needs-interaction', preview: 'Review the latest changes',
@@ -169,20 +214,23 @@ mountPage({
         const hide = () => callback(true);
         const show = () => callback(false);
         const toggleUnread = () => { unread = !unread; listener?.(build()); };
+        const toggleDevices = () => { devicesListed = !devicesListed; listener?.(build()); };
         window.addEventListener('fixture-tray-hide', hide);
         window.addEventListener('fixture-tray-show', show);
         window.addEventListener('fixture-toggle-unread', toggleUnread);
+        window.addEventListener('fixture-toggle-devices', toggleDevices);
         callback(false);
         return () => {
           window.removeEventListener('fixture-tray-hide', hide);
           window.removeEventListener('fixture-tray-show', show);
           window.removeEventListener('fixture-toggle-unread', toggleUnread);
+          window.removeEventListener('fixture-toggle-devices', toggleDevices);
         };
       },
       subscribe: callback => { listener = callback; return () => { listener = undefined; }; },
       refresh: () => listener?.(build()), openApp: () => {},
       openSession: id => { document.documentElement.dataset.openedSession = id; }, detailAction: () => {},
-      openProviderSettings: () => {}, openRemoteControlSettings: () => {},
+      openProviderSettings: () => {}, openRemoteControlSettings: () => { document.documentElement.dataset.openedRemoteSettings = 'true'; },
       resize: height => { document.documentElement.dataset.quotaNaturalHeight = String(height); },
       updateSettings: patch => { settings = { ...settings, ...patch }; listener?.(build()); },
     };

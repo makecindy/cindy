@@ -407,7 +407,10 @@ export function createLiziMcpProviders(
     let sharedHostTools: HostToolRuntime | undefined;
     providers.push({
       name: 'cindy_ssh',
-      toHostTools: () => (sharedHostTools ??= createSshHostTools(opts.ssh!)),
+      toHostTools: (ctx) => {
+        sharedHostTools ??= createSshHostTools(opts.ssh!, HOST_TOOLS_ALS_CTX.getSessionContext);
+        return bindHostToolRuntime(sharedHostTools, ctx);
+      },
       // 无 isEnabled 门控:plugin 系统已在 host 层(mcp-providers.ts wrap)按
       // plugin id 'ssh' 包了 isEnabled 检查,这里再加就是双重门(同 cindy_orca)。
       // 启用策略由 host 在 Agent runtime / Codex thread 创建时冻结；SSH server

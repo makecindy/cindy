@@ -3,6 +3,7 @@ import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
+import { InvalidArgsFeedback } from '../shared/invalidArgs.js';
 import { jsonObjectArg } from '../json-object-arg.js';
 import { resolvePathInsideRoot, PathBoundaryError } from '../shared/assertInsidePath.js';
 import {
@@ -242,21 +243,6 @@ function serializeJsonSchema(schema: z.ZodObject<z.ZodRawShape>): unknown {
   } catch {
     return '<schema serialization failed>';
   }
-}
-
-function validationError(name: string, schema: z.ZodObject<z.ZodRawShape>, error: z.ZodError) {
-  return textResult(
-    {
-      ok: false,
-      errorCode: 'INVALID_ARGS',
-      data: {
-        tool: name,
-        validation_errors: error.issues,
-        schema: serializeJsonSchema(schema),
-      },
-    },
-    true,
-  );
 }
 
 /** Values retained so INVALID_ARGS can explain an alias/canonical mismatch. */
@@ -500,6 +486,7 @@ export function createComputerMcpServer(
   // 快照代际状态。claude 路径下每 session 一个 server 实例;codex HTTP bridge 下
   // 单实例跨 session 共享,所以 tracker 内部按 sessionId 分键。
   const snapshotTracker = new WindowSnapshotTracker();
+  const invalidArgs = new InvalidArgsFeedback(options.getSessionContext);
 
   server.tool('list_tools', DESCRIPTION_LIST, {
     names: z.array(z.enum(COMPUTER_TOOL_NAMES)).min(1).max(COMPUTER_TOOL_NAMES.length).optional(),
@@ -558,7 +545,10 @@ export function createComputerMcpServer(
     ensureZodDefaultLocale();
     const parsed = schema.safeParse(normalized.args);
     if (!parsed.success) {
-      return validationError(name, schema, parsed.error);
+      return textResult({
+        ok: false, errorCode: 'INVALID_ARGS',
+        data: invalidArgs.describe(name, args, parsed.error.issues, schema),
+      }, true);
     }
     if (signal?.aborted) return replayCancelledResult();
     const callContext = readCallContext(options);

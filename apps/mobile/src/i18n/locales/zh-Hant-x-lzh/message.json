@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "誦",
+    "stopReadAloud": "止朗讀",
+    "readAloudFailed": "朗讀未成",
     "title": "聲通",
     "saved": "錄已存",
     "you": "君",

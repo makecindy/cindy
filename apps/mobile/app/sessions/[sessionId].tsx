@@ -1,3 +1,5 @@
+import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
+import { useMobileReplyReadAloud } from '@/voice-call/useMobileReplyReadAloud';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
@@ -859,7 +861,8 @@ import {
   type CachedRemoteMediaQueue,
 } from '@/session/cachedRemoteMediaQueue';
 import { ChatFilePathContext, type ChatFilePathContextValue, type ChatFilePathTarget } from '@/session/chatFilePathContext';
-import { pathDisplayName } from '@/session/chatPathCandidate';
+import { pathDisplayName, toWorkdirRel } from '@/session/chatPathCandidate';
+import type { RemoteMediaSshContext } from '@/session/fileBrowserGallery';
 import { fetchRemoteAbsFileToUrl } from '@/session/remoteAbsFileFetch';
 import { showActionMenu, usesSystemActionMenu } from '@/platform/chrome';
 import { ChatFileChipMenuSheet } from '@/session/ChatFileChipMenuSheet';
@@ -6109,6 +6112,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     composerInputRef.current?.applyDocumentAndSetSelectionToEnd(nextDocument);
   }, [applyComposerDocument]);
 
+  const stopReplyForRecording = useRef<(() => void) | null>(null);
   const startVoiceRecording = useCallback(async () => {
     const requestedAt = Date.now();
     if (
@@ -6157,6 +6161,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       voicePermissionRequestInFlightRef.current = true;
       let permissionResult: Awaited<ReturnType<typeof resolveMobileVoiceRecordingPermission>>;
       try {
+        stopReplyForRecording.current?.();
+        if (currentPermissionAbortController.signal.aborted) return;
         permissionResult = await resolveMobileVoiceRecordingPermission({
           getPermission: getRecordingPermissionsAsync,
           requestPermission: requestRecordingPermissionsAsync,
@@ -8898,6 +8904,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     transientNoticeSeqRef.current += 1;
     setTransientNotice({ id: transientNoticeSeqRef.current, message });
   }, []);
+  const replyReadAloud = useMobileReplyReadAloud({
+    deviceId, sessionId, botId: companionChat ? companionDisplay?.ref.id : undefined,
+    enabled: (isCompanionVoiceTarget || isOrdinarySessionVoiceTarget) && !!deviceId && !!sessionId
+      && !isScopedPeer(deviceId) && canUseComposer && appStateActive && liveScreensFocused
+      && !remoteUnavailableReason && !voiceCallState.target && voiceState !== 'listening' && !voiceIsProcessing,
+    stopForRecording: stopReplyForRecording,
+    recordingBusy: () => voicePermissionRequestInFlightRef.current || voiceStartupInFlightRef.current || voiceRecordingActiveRef.current || voiceStopInFlightRef.current,
+    owner: auth.accountGeneration, invoke, failed: () => showTransientNotice(t('message.voiceCall.readAloudFailed')),
+  });
+
   const dismissTransientNotice = useCallback(() => setTransientNotice(null), []);
 
   const resumeQueue = () => {
@@ -11246,6 +11262,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ? { remoteHostId: currentSession.remoteHostId.trim() }
         : {}),
       statPath: async (absPath: string) => {
+        const sshHostId = currentSession?.remoteHostId?.trim();
+        if (sshHostId) {
+          const rel = toWorkdirRel(workdir, absPath);
+          if (rel === null) {
+            // SSH workdir 外路径不能打被控桌面的本地 fs:stat-path(那是另一台机器);
+            // 抛出占位错误让 verdict 层归为 unknown 乐观点亮,点开后由 media:fetch + ssh 取件。
+            throw new Error('SSH_ABS_STAT_UNAVAILABLE');
+          }
+          await ensureLink();
+          try {
+            const st = await maker.fileBrowser.stat(workdir, rel);
+            return { kind: st.type === 'directory' ? 'dir' : 'file', resolvedPath: absPath };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/ENOENT|NOT_FOUND|NO_SUCH|no such file/i.test(msg)) {
+              return { kind: 'missing', resolvedPath: absPath };
+            }
+            linkReady = null;
+            throw err;
+          }
+        }
         await ensureLink();
         try {
           return await maker.fs.statPath(absPath);
@@ -11300,11 +11337,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           baseUrl: deviceLinkMediaApiBaseUrl(key), method: 'DELETE', body: { key },
         }).catch(() => undefined);
       };
+      const remoteHostId = currentSession?.remoteHostId?.trim();
+      const ownerSessionId = target.scope?.sessionId ?? sessionId;
+      const sshContext: RemoteMediaSshContext | null =
+        remoteHostId && ownerSessionId && workdir
+          ? { sessionId: ownerSessionId, remoteHostId, workdir }
+          : null;
       let url: string;
-      if (target.relPath === null) {
+      if (target.relPath === null || sshContext) {
         url = await fetchRemoteAbsFileToUrl(
           { maker, deviceId, openLink, presignGet, stream: false, deleteOssObject },
           target.absPath,
+          sshContext,
         );
       } else {
         url = await exportRemoteFileToUrl(
@@ -11328,7 +11372,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       setChipShareBusy(false);
     }
-  }, [auth, chipShareBusy, currentSession?.workingDir, deviceId, maker, openLink]);
+  }, [auth, chipShareBusy, currentSession?.remoteHostId, currentSession?.workingDir, deviceId, maker, openLink, sessionId]);
 
   /** chip 长按菜单动作分发。除「分享」(异步、行内 busy)外均即时执行并关面板。 */
   const handleChipMenuAction = useCallback((key: ChatFileChipMenuActionKey, target: ChatFilePathTarget) => {
@@ -12784,6 +12828,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 <SessionPluginCallProvider value={canUseComposer && !isSharedTaskPeer(deviceId) ? callAnswerPlugin : null}>
                 <SessionGestureLockProvider value={setAnswerGestureLock}>
                 <SessionQuickSendProvider value={canUseComposer ? quickSendText : null}>
+                <ReplyReadAloudContext.Provider value={replyReadAloud}>
                 <ChatFilePathContext.Provider value={chatFilePathContextValue}>
                   <SessionMessageHistory sessionId={sessionId} parentIsPi={currentSession?.agentKind === 'pi'}
                     companion={companionChat} companionQuote={companionQuoteOptions}
@@ -12973,6 +13018,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     testID="session.messageList"
                   />
                 </ChatFilePathContext.Provider>
+                </ReplyReadAloudContext.Provider>
                 </SessionQuickSendProvider>
                 </SessionGestureLockProvider>
                 </SessionPluginCallProvider>
