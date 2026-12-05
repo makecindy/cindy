@@ -328,6 +328,8 @@ export function createLiziMcpProviders(
         }),
       }),
     });
+  }
+
   if (!opts.feishuBot && opts.feishuInteractiveCard && selected(enabled, 'cindy_feishu_bot')) {
     const run = opts.feishuInteractiveCard;
     providers.push({ name: 'cindy_feishu_bot', isEnabled: opts.feishuInteractiveCardEnabled, toClaudeSdkConfig: ctx => ({
