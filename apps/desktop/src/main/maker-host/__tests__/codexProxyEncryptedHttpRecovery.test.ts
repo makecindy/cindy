@@ -374,7 +374,8 @@ describe('Codex Responses search dialect (Issue 8170)', () => {
     const upstream = createServer(async (req, res) => {
       const body = JSON.parse(await readBody(req));
       sent.push(body);
-      const accepted = req.url === '/v1/responses' && body.tools[1]?.type === 'web_search_preview';
+      const accepted = req.url === '/v1/responses' && body.tools[1]?.type === 'web_search_preview'
+        && (body.tool_choice?.type !== 'allowed_tools' || body.tool_choice.tools[0]?.type === 'web_search_preview');
       res.writeHead(accepted ? 200 : 400, { 'content-type': 'application/json', connection: 'close' });
       res.end(JSON.stringify(accepted ? { id: 'resp_ok', output: [] } : { error: { message: rejected } }));
     });
@@ -403,6 +404,17 @@ describe('Codex Responses search dialect (Issue 8170)', () => {
       expect(await plain.text()).toContain('resp_ok');
       expect(sent).toHaveLength(2);
       expect(sent[1]).toMatchObject({ input: 'hello', tool_choice: 'none', tools: [ordinaryTool, { ...search, filters: {}, type: 'web_search_preview' }] });
+      // A restricted declaration negotiates the dialect. Its allowlist must
+      // select the same tool on retry without widening the domain filter.
+      const restricted = { ...search, filters: { allowed_domains: ['example.org'] } };
+      const choice = { type: 'allowed_tools', mode: 'required', tools: [{ type: 'web_search' }] };
+      const negotiated = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'thread-search' },
+        body: JSON.stringify({ model, input: history, tools: [ordinaryTool, restricted], tool_choice: choice }) });
+      expect(await negotiated.text()).toContain('resp_ok');
+      expect(sent).toHaveLength(4);
+      expect(sent[2]).toMatchObject({ input: history, tools: [ordinaryTool, restricted], tool_choice: choice });
+      expect(sent[3]).toMatchObject({ input: history, tools: [ordinaryTool, { ...restricted, type: 'web_search_preview' }],
+        tool_choice: { ...choice, tools: [{ type: 'web_search_preview' }] } });
     } finally {
       clearSessionProvider('session-search');
       if (frozen) await host.releaseCodexCustomContextProxy('agnes-frozen');
