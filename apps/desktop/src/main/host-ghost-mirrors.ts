@@ -44,18 +44,23 @@ export interface HostGhostMirrorRegistration {
   readonly channel: HostGhostMirrorChannel;
 }
 
-const HOST_GHOST_PREFS_WRITERS: Partial<Record<HostGhostMirrorChannel, string>> = {
-  'ghosts:workdir-prefs': 'ghosts:workdir-prefs:set',
-  'ghosts:errand-prefs': 'ghosts:errand-prefs:set',
-};
+export const HOST_GHOST_MIRROR_WRITERS = [
+  'ghosts:mark-used',
+  'ghosts:clear-unread',
+  'ghosts:workdir-prefs:set',
+  'ghosts:errand-prefs:set',
+  'ghosts:install',
+  'ghosts:install-github-release',
+  'ghosts:update',
+  'ghosts:github-release',
+  'ghosts:uninstall',
+  'ghosts:restore-builtin',
+  'ghosts:set-enabled',
+] as const;
 
 export function selectHostGhostMirrors(hostWriteChannels: readonly string[]): HostGhostMirrorRegistration[] {
-  return HOST_GHOST_MIRROR_CHANNELS
-    .filter((channel) => {
-      const writer = HOST_GHOST_PREFS_WRITERS[channel];
-      return writer === undefined || hostWriteChannels.includes(writer);
-    })
-    .map((channel) => ({ channel }));
+  if (!HOST_GHOST_MIRROR_WRITERS.every((writer) => hostWriteChannels.includes(writer))) return [];
+  return HOST_GHOST_MIRROR_CHANNELS.map((channel) => ({ channel }));
 }
 
 export interface HostGhostMirrorsSnapshot {

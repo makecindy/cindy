@@ -23,6 +23,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { HostClient } from '../host-delegation.js';
 import {
   HOST_GHOST_MIRROR_CHANNELS,
+  HOST_GHOST_MIRROR_WRITERS,
   registerHostGhostMirrors,
   selectHostGhostMirrors,
   type HostGhostMirrorRegistration,
@@ -461,58 +462,35 @@ describe('host ghost sync mirrors', () => {
     });
   });
 
-  it.each([
-    { workdirHost: false, errandHost: false },
-    { workdirHost: false, errandHost: true },
-    { workdirHost: true, errandHost: false },
-    { workdirHost: true, errandHost: true },
-  ])('keeps preference reads with their writer (workdir Host=$workdirHost, task Host=$errandHost)', async ({ workdirHost, errandHost }) => {
+  it('switches all sync mirrors together only when the related Host writers are installed', () => {
+    expect(selectHostGhostMirrors([])).toEqual([]);
+    for (const localWriter of HOST_GHOST_MIRROR_WRITERS) {
+      const hostWriters = HOST_GHOST_MIRROR_WRITERS.filter((writer) => writer !== localWriter);
+      expect(selectHostGhostMirrors(hostWriters), localWriter).toEqual([]);
+    }
+    expect(selectHostGhostMirrors(HOST_GHOST_MIRROR_WRITERS)).toEqual(ALL_MIRRORS);
+  });
+
+  it('does not resurrect a locally cleared badge when a renderer boots after an old Host snapshot', async () => {
     const ipc = createFakeIpc();
-    let localDisabled: string[] = [];
-    let localModel = 'initial-desktop-value';
-    ipc.ipcMain.on('ghosts:workdir-prefs', (event) => {
-      event.returnValue = { disabled: localDisabled, workdirKey: '/project' };
+    const previous = [{ ghostId: 'demo', summary: 'Previously unread', at: 7 }];
+    let localEntries = previous;
+    ipc.ipcMain.on('ghosts:unread', (event) => {
+      event.returnValue = { entries: localEntries };
     });
-    ipc.ipcMain.on('ghosts:errand-prefs', (event) => {
-      event.returnValue = { config: { model: localModel } };
-    });
-    const onErrandPrefsChanged = vi.fn();
-    const mirrors = registerHostGhostMirrors({
-      client: { request: async () => ({
-        ownerStamp: ownerA,
-        workdirPrefs: { disabledByWorkdir: { '/project': ['old-host-value'] } },
-        errandPrefs: { byGhostId: { demo: { model: 'old-host-value' } } },
-      }) },
-      readOwner: () => ownerA,
-      isTrusted: () => true,
-      mirrors: selectHostGhostMirrors([
-        ...(workdirHost ? ['ghosts:workdir-prefs:set'] : []),
-        ...(errandHost ? ['ghosts:errand-prefs:set'] : []),
-      ]),
-      onErrandPrefsChanged,
-      ipcMain: ipc.ipcMain,
-    });
+    const snapshot = deferred<HostGhostMirrorsSnapshot>();
+    const request = vi.fn(() => snapshot.promise);
+    const selected = selectHostGhostMirrors(HOST_GHOST_MIRROR_WRITERS.filter((writer) => writer !== 'ghosts:clear-unread'));
+    const mirrors = selected.length ? registerHostGhostMirrors({
+      client: { request }, readOwner: () => ownerA, isTrusted: () => true,
+      mirrors: selected, ipcMain: ipc.ipcMain,
+    }) : undefined;
 
-    await mirrors.ready;
-    expect(ipc.sendSync('ghosts:workdir-prefs', true, '/project')).toEqual({
-      disabled: workdirHost ? ['old-host-value'] : [], workdirKey: '/project',
-    });
-    expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toMatchObject({
-      config: { model: errandHost ? 'old-host-value' : 'initial-desktop-value' },
-    });
-
-    if (!workdirHost) localDisabled = ['saved-on-desktop'];
-    if (!errandHost) localModel = 'saved-on-desktop';
-    await mirrors.refresh();
-    mirrors.applyPush('ghosts:workdir-prefs-changed', { workdirKey: '/project', disabled: ['saved-on-host'] }, ownerA);
-    mirrors.applyPush('ghosts:errand-prefs-changed', { ghostId: 'demo', config: { model: 'saved-on-host' } }, ownerA);
-    expect(ipc.sendSync('ghosts:workdir-prefs', true, '/project')).toEqual({
-      disabled: [workdirHost ? 'saved-on-host' : 'saved-on-desktop'], workdirKey: '/project',
-    });
-    expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toMatchObject({
-      config: { model: errandHost ? 'saved-on-host' : 'saved-on-desktop' },
-    });
-    expect(onErrandPrefsChanged.mock.calls).toEqual(errandHost ? [[null, ownerA], ['demo', ownerA]] : []);
+    localEntries = [];
+    snapshot.resolve({ ownerStamp: ownerA, unread: { entries: previous } });
+    await mirrors?.ready;
+    expect(ipc.sendSync('ghosts:unread', true)).toEqual({ entries: [] });
+    expect(request).not.toHaveBeenCalled();
   });
 
   it('broadcasts hydrated unread and recent usage with the current owner after a cold renderer read', async () => {

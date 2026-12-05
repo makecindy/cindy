@@ -1773,6 +1773,7 @@ function installHostClientMode(): boolean {
   void hostCapabilities.then((capabilities) => {
     if (!capabilities.has(HOST_CLIENT_CAPABILITIES.ghostMirrors)) return;
     const mirrors = selectHostGhostMirrors([...installed, ...routed]);
+    if (!mirrors.length) return;
     ghostMirrors = registerHostGhostMirrors({
       client: hostClient,
       readOwner: projectWindowOwnerStamp,
