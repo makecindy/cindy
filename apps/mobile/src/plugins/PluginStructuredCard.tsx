@@ -275,13 +275,23 @@ function trailingIcon(action: StructuredAction): boolean {
   return action.icon === 'external-link' || (!!action.url && !action.icon && !!linkHost(action.url));
 }
 
-function linkHost(url: string): string | undefined {
+export function linkHost(url: string): string | undefined {
   try {
     const parsed = new URL(url);
     return ['http:', 'https:'].includes(parsed.protocol) ? parsed.host.replace(/^www\./, '') : undefined;
   } catch {
     return undefined;
   }
+}
+
+export function findCardTitleLink<A extends StructuredAction>(actions: readonly A[], title: string | undefined): { action: A; host: string } | undefined {
+  if (!title) return undefined;
+  for (const action of actions) {
+    if (!action.url || action.disabled || (action.displayParts?.[0] ?? action.label) !== title) continue;
+    const host = linkHost(action.url);
+    if (host) return { action, host };
+  }
+  return undefined;
 }
 
 export function PluginStructuredCard<A extends StructuredAction>({
@@ -313,9 +323,9 @@ export function PluginStructuredCard<A extends StructuredAction>({
     if ('action' in block) placed.add(block.action);
     if ('row' in block && block.row.action) placed.add(block.row.action);
   }
-  const titleLink = lines.length ? items.find(action => action.url && !action.disabled && action.zone !== 'details'
-    && !placed.has(action.id) && (action.displayParts?.[0] ?? action.label) === lines[0]) : undefined;
-  const outside = items.filter(action => action !== titleLink && action.zone !== 'details' && !placed.has(action.id));
+  const outsideDetails = items.filter(action => action.zone !== 'details' && !placed.has(action.id));
+  const titleLink = findCardTitleLink(outsideDetails, lines[0]);
+  const outside = outsideDetails.filter(action => action !== titleLink?.action);
   const settings = outside.find(action => action.iconOnly && action.icon === 'settings');
   const disclosure = outside.find(action => action.disclosure && !action.iconOnly);
   const loose = outside.filter(action => action !== settings && action !== disclosure);
@@ -326,7 +336,7 @@ export function PluginStructuredCard<A extends StructuredAction>({
     .sort((a, b) => Number(!!a.primary) - Number(!!b.primary));
   const units = structured.details ? detailUnits(structured.details, byId) : [];
   // Controls of the details that no block places (e.g. a button inside a row) still show, after the details.
-  const unplaced = items.filter(action => action.zone === 'details' && action !== titleLink && !placed.has(action.id));
+  const unplaced = items.filter(action => action.zone === 'details' && !placed.has(action.id));
   if (unplaced.length) units.push(...controlUnits(unplaced));
   const isDisabled = (action: StructuredAction) => action.disabled || (!action.url && locked);
   const statusLabel = (status: StructuredStatus) => t(`plugins.structuredStatus${status.charAt(0).toUpperCase()}${status.slice(1)}`);
@@ -626,7 +636,6 @@ export function PluginStructuredCard<A extends StructuredAction>({
     </>
   ) : null;
 
-  const host = titleLink?.url ? linkHost(titleLink.url) : undefined;
   const settingsDisabled = settings ? isDisabled(settings) : true;
   const settingsOpen = settings?.disclosure === 'open';
   const hasFooter = iconButtons.length > 0 || buttons.length > 0 || !!liveStatus || (!!disclosure && !progress);
@@ -639,12 +648,12 @@ export function PluginStructuredCard<A extends StructuredAction>({
             <View style={styles.headerStatus}><StatusIcon status={structured.status} size={iconSize.action} label={statusLabel(structured.status)} /></View>
           ) : null}
           <View style={styles.headerText}>
-            {titleLink && host ? (
+            {titleLink ? (
               <Pressable
                 accessibilityRole="link"
-                accessibilityLabel={`${lines[0]}: ${t('plugins.openLinkHost', { host })}`}
+                accessibilityLabel={`${lines[0]}: ${t('plugins.openLinkHost', { host: titleLink.host })}`}
                 hitSlop={{ top: spacing.xs, bottom: spacing.xs }}
-                onPress={() => choose(titleLink)}
+                onPress={() => choose(titleLink.action)}
                 style={({ pressed }) => [styles.titleRow, pressed && styles.pressed]}
               >
                 <Text style={[styles.title, styles.titleText]}>{lines[0]}</Text>

@@ -1460,13 +1460,14 @@ it.each(['background', 'blur', 'offline'])('waits for a fresh preview receipt af
   expect(!!container.querySelector('[data-testid="plugin-preview"]')).toBe(reason === 'offline');
 });
 
-it('opens in-card task links through task navigation without a browser or plugin action', async () => {
+it.each([false, true])('opens a task link that matches the card title in app (structured: %s)', async structured => {
   h.invoke.mockImplementation(async () => ({ result: { confirms: [] } }));
   const onOpenSessionLink = vi.fn();
   const container = document.createElement('div'), root = createRoot(container);
   unmount = () => act(() => root.unmount());
-  await act(async () => root.render(createElement(PluginCardActions, { deviceId: 'device', sessionId: 's', callId: 'c', onOpenSessionLink,
+  await act(async () => root.render(createElement(PluginCardActions, { deviceId: 'device', sessionId: 's', callId: 'c', onOpenSessionLink, text: '打开原任务',
     data: { pluginId: 'github', revision: '1', form: null,
+      ...(structured ? { structured: { status: 'success' } } : {}),
       items: [{ id: 'link:0', label: '打开原任务', url: 'cindy://session/original-task', disabled: false }] } })));
   const { Alert, Linking } = await import('react-native');
   vi.mocked(Linking.openURL).mockClear();

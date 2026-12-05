@@ -70,6 +70,8 @@ import { PluginModelPicker } from "./PluginModelPicker";
 import { PluginNativeIntent } from "./PluginNativeIntent";
 import {
   PluginStructuredCard,
+  findCardTitleLink,
+  linkHost,
   parseStructuredActionHints,
   parseStructuredParts,
   type StructuredAction,
@@ -349,15 +351,14 @@ function CardControls({
   const modelPicker = settingsOpen ? rawModelPicker : undefined;
   const prDetailLines = settingsAction ? lines.slice(2) : [];
   const headerSubLines = settingsAction ? lines.slice(1, 2) : lines.slice(1);
-  const titleLink = lines.length ? items.find((action) => action.url && !action.disabled && action.label === lines[0]) : undefined;
-  const titleHost = titleLink?.url ? linkHost(titleLink.url) : undefined;
+  const titleLink = findCardTitleLink(items, lines[0]);
   // A PR link leads with the app's own PR icon in its status colour (as on the home task row);
   // other links end with a quiet external-link mark.
-  const titleKey = titleLink?.url && cardPrLinkKey(titleLink.url);
-  const titlePr = titleKey ? prStatusVisual(titleLink?.prState ?? prStatus.find(slot => slot.key === titleKey)?.status?.status ?? null, colors) : undefined;
+  const titleKey = titleLink?.action.url && cardPrLinkKey(titleLink.action.url);
+  const titlePr = titleKey ? prStatusVisual(titleLink?.action.prState ?? prStatus.find(slot => slot.key === titleKey)?.status?.status ?? null, colors) : undefined;
   const buttons = (history ? [] : items).filter((action) =>
     !action.toggle &&
-    action !== titleLink &&
+    action !== titleLink?.action &&
     action !== settingsAction &&
     !rawModelChoices.includes(action) &&
     action !== rawModelPicker &&
@@ -849,16 +850,16 @@ function CardControls({
                 status colour, or the branch before a PR exists. Title and repo line up after it. */}
             {titlePr ? (
               <View style={styles.headerMark}><titlePr.Icon size={iconSize.action} strokeWidth={iconStroke.regular} color={titlePr.color} /></View>
-            ) : settingsAction && !(titleLink && titleHost) ? (
+            ) : settingsAction && !titleLink ? (
               <View style={styles.headerMark}><GitBranch size={iconSize.action} strokeWidth={iconStroke.regular} color={colors.textSecondary} /></View>
             ) : null}
             <View style={[styles.cardHeader, styles.headerContent]}>
-              {titleLink && titleHost ? (
+              {titleLink ? (
                 <Pressable
                   accessibilityRole="link"
-                  accessibilityLabel={`${lines[0]}: ${t("plugins.openLinkHost", { host: titleHost })}`}
+                  accessibilityLabel={`${lines[0]}: ${t("plugins.openLinkHost", { host: titleLink.host })}`}
                   hitSlop={{ top: spacing.xs, bottom: spacing.xs }}
-                  onPress={() => choose(titleLink)}
+                  onPress={() => choose(titleLink.action)}
                   style={({ pressed }) => [styles.titleRow, pressed && styles.pressed]}
                 >
                   <Text style={[styles.cardTitle, styles.titleText]}>{lines[0]}</Text>
@@ -1495,16 +1496,6 @@ function modelPickerDisplay(action: Action): { primary: string; secondary?: stri
     if (primary && secondary) return { primary, secondary, extras };
   }
   return { primary: unwrapped, extras };
-}
-
-/** A plugin link reads as "open github.com" instead of repeating the card's title. */
-function linkHost(url: string): string | undefined {
-  try {
-    const parsed = new URL(url);
-    return ["http:", "https:"].includes(parsed.protocol) ? parsed.host.replace(/^www\./, "") : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /** PR checks from the title bar's status (desktop host); the plugin's snapshot otherwise. */
