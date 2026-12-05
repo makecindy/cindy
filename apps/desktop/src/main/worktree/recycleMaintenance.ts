@@ -13,7 +13,7 @@ import {
   type WorktreeRecycleRecord,
 } from './recycleJournal';
 import { listSnapshotRefs, releaseSnapshotRef, SNAPSHOT_REF_PREFIX } from './contentSnapshot';
-import { listEmptiedTreeDirectories } from './emptiedWorktree';
+import { isEmptiedWorktree } from './emptiedWorktree';
 import { gitExec } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { runWithLowPriorityGit } from './gitPriority';
@@ -22,7 +22,7 @@ import { recycleManagedWorktree } from './managedRecycle';
 import { loadWorktreeReferenceDiagnostics, pathKey } from './liveSessionRefs';
 import * as store from './worktreeStore';
 import { physicalWorktreeKey, withWorktreeResourceLock, withWorktreeResourceLocks } from './resourceLock';
-import { formatDirectoryIdentity, isSameDirectoryIdentity } from './resourceSafety';
+import { formatDirectoryIdentity, gitMetadataUsable, isSameDirectoryIdentity } from './resourceSafety';
 import { subscribeWorktreeRecycleEvents } from './recycleEvents';
 import { retryPendingWorktreeRuntimeLeaseReleases } from './runtimeLeases';
 
@@ -88,8 +88,12 @@ function candidateForConflictSnapshotRetry(record: WorktreeRecycleRecord): boole
     && record.reason === 'unmerged-conflict';
 }
 
-function candidateForEmptiedTreeRetry(record: WorktreeRecycleRecord): boolean {
-  return !record.emptiedTreeRetry
+function hasGenericRecycleFailure(record: WorktreeRecycleRecord): boolean {
+  return record.reason === 'ENOENT' || record.reason === 'recycle-failed';
+}
+
+function candidateForMissingGitMaintenance(record: WorktreeRecycleRecord): boolean {
+  return (!record.emptiedTreeRetry || hasGenericRecycleFailure(record))
     && (record.phase === 'pending' || record.phase === 'snapshotted')
     && recyclePolicy(record).state === 'paused'
     && record.reason !== undefined && !unsafeResourceReasons.has(record.reason)
@@ -446,30 +450,32 @@ export class WorktreeRecycleMaintenance {
 
   /**
    * Once per start, retry pauses whose directory a temporary-folder purge has since emptied
-   * down to bare folders, still the same directory. Recycling now finishes such a directory by
-   * removing only its empty folders; one that still holds any file stays paused.
+   * down to bare folders. Other old missing-Git pauses get a specific reason without retrying.
    */
-  private async unpauseEmptiedTreeRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
-    let granted = false;
+  private async reconcileMissingGitPauses(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    let changed = false;
     for (const candidate of records) {
-      if (!candidateForEmptiedTreeRetry(candidate)) continue;
+      if (!candidateForMissingGitMaintenance(candidate)) continue;
       try {
         await withWorktreeResourceLock(candidate.meta.path, async () => {
           const record = await readRecycleRecord(candidate.meta.path);
           if (!record || record.id !== candidate.id || record.generation !== candidate.generation
-            || !candidateForEmptiedTreeRetry(record)) return;
+            || !candidateForMissingGitMaintenance(record)) return;
           let stat;
           try { stat = await fs.lstat(record.meta.path, { bigint: true }); } catch { return; }
           if (!stat.isDirectory() || stat.isSymbolicLink()
-            || !(await isSameDirectoryIdentity(record.directoryIdentity!, formatDirectoryIdentity(stat), record.meta.baseRepo))
-            || !(await listEmptiedTreeDirectories(record.meta.path))) return;
-          record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
-          record.reason = undefined;
-          record.attempts = 0;
-          record.nextAttemptAt = 0;
-          record.emptiedTreeRetry = true;
+            || !(await isSameDirectoryIdentity(record.directoryIdentity!, formatDirectoryIdentity(stat), record.meta.baseRepo))) return;
+          if (!record.emptiedTreeRetry && await isEmptiedWorktree(record.meta.path)) {
+            record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
+            record.reason = undefined;
+            record.attempts = 0;
+            record.nextAttemptAt = 0;
+            record.emptiedTreeRetry = true;
+          } else if (hasGenericRecycleFailure(record) && !(await gitMetadataUsable(record.meta.path))) {
+            record.reason = 'git-metadata-missing';
+          } else return;
           await writeRecycleRecord(record);
-          granted = true;
+          changed = true;
         });
       } catch (error) {
         log.warn('worktree emptied-directory recovery postponed', {
@@ -478,7 +484,7 @@ export class WorktreeRecycleMaintenance {
         });
       }
     }
-    return granted;
+    return changed;
   }
 
   private async releaseObsoleteSnapshots(): Promise<void> {
@@ -511,7 +517,7 @@ export class WorktreeRecycleMaintenance {
       if (await this.unpauseSparseOrSubmoduleRecords(records)) records = await listRecycleRecords();
       if (await this.unpauseAsarRemovalRecords(records)) records = await listRecycleRecords();
       if (await this.unpauseConflictSnapshotRecords(records)) records = await listRecycleRecords();
-      if (await this.unpauseEmptiedTreeRecords(records)) records = await listRecycleRecords();
+      if (await this.reconcileMissingGitPauses(records)) records = await listRecycleRecords();
     }
     if (this.initialPass) await this.releaseObsoleteSnapshots();
     const wakeIds = new Set(this.wakeIds);

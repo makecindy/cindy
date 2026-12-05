@@ -603,7 +603,7 @@ describe('durable worktree maintenance', () => {
   // Requests paused before recycling could finish purged temporary folders (ENOENT on the lost
   // .git, archive retry already spent) stayed paused for good. Unit: real folders, in-memory
   // journal; minimal input is that record whose directory now holds only empty folders.
-  it('retries once a pause whose directory was emptied down to bare folders, and keeps one that still holds a file', async () => {
+  it('retries an emptied worktree once and relabels a missing-Git pause with a surviving file without retrying it', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-emptied-tree-migrate-'));
     try {
       const repoDir = path.join(tmp, 'repo');
@@ -622,7 +622,9 @@ describe('durable worktree maintenance', () => {
         legacyArchiveRetry: true,
         largeListingRetry: true,
       });
-      state.records = [await makePaused('emptied-wt', emptiedPath), await makePaused('filled-wt', filledPath)];
+      state.records = [await makePaused('emptied-wt', emptiedPath), {
+        ...await makePaused('filled-wt', filledPath), emptiedTreeRetry: true,
+      }];
       state.rows = ['emptied-wt', 'filled-wt'].map((id) => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));
       closeAndRecycle.mockImplementation(async (sessionId: string) => {
         const index = state.records.findIndex((item) => item.meta.sessionId === sessionId);
@@ -632,8 +634,10 @@ describe('durable worktree maintenance', () => {
       await maintenance.start();
       expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('emptied-wt', 'archived');
       expect(state.records[0].emptiedTreeRetry).toBe(true);
-      expect(state.records[1].emptiedTreeRetry).toBeUndefined();
-      expect(state.records[1].retryPolicy?.state).toBe('paused');
+      expect(state.records[1]).toMatchObject({
+        reason: 'git-metadata-missing', attempts: 3, emptiedTreeRetry: true,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+      });
       expect(await fs.readFile(path.join(filledPath, 'draft.txt'), 'utf8')).toBe('uncommitted');
 
       // One-shot budget: a later start does not loop if recycling pauses again.

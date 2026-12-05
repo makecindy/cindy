@@ -205,14 +205,28 @@ describe('shared worktree recycling', () => {
     await fs.mkdir(path.join(meta.path, 'src', 'nested'), { recursive: true });
     await fs.mkdir(path.join(meta.path, 'docs'));
   };
-  it('finishes a worktree emptied down to bare folders by removing only those folders', async () => {
+  it('ends the recycle alert for a worktree emptied down to bare folders without deleting or unregistering it', async () => {
     await emptyWorktreeContents();
-    expect(await recycle()).toBe(true);
-    await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await recycle()).toBe(false);
+    expect(await fs.readdir(path.join(meta.path, 'src', 'nested'))).toEqual([]);
     expect(snapshot).not.toHaveBeenCalled();
     expect(physicalRm).not.toHaveBeenCalled();
-    expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
-    expect(state.registry.has(meta.sessionId)).toBe(false);
+    expect(await readRecycleRecord(meta.path)).toMatchObject({
+      phase: 'pending', reason: 'git-metadata-missing', retryPolicy: { state: 'kept' },
+    });
+    expect(state.registry.has(meta.sessionId)).toBe(true);
+  });
+  it('leaves an emptied worktree waiting if the owner no longer allows recycling after inspection', async () => {
+    await emptyWorktreeContents();
+    const canRemove = vi.fn(async () => false).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+    const onRemoved = vi.fn();
+    expect(await recycleManagedWorktree(meta, { canRemove, onRemoved })).toBe(false);
+    expect(await readRecycleRecord(meta.path)).toMatchObject({
+      reason: 'referenced-before-removal', retryPolicy: { state: 'waiting' },
+    });
+    expect(await fs.readdir(path.join(meta.path, 'src', 'nested'))).toEqual([]);
+    expect(state.registry.has(meta.sessionId)).toBe(true);
+    expect(onRemoved).not.toHaveBeenCalled();
   });
   it.each([
     ['a file', (folder: string) => fs.writeFile(path.join(folder, 'notes.txt'), 'still here')],

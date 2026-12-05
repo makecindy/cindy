@@ -13,7 +13,7 @@ import {
   unmergedDiscardHeadAndIndexMatches, worktreeContentMatches, worktreeStagedContentMatches,
   WorktreeUnmergedIndexError,
 } from './contentSnapshot';
-import { listEmptiedTreeDirectories, removeEmptiedTreeDirectories } from './emptiedWorktree';
+import { isEmptiedWorktree } from './emptiedWorktree';
 import { gitExec } from './gitExec';
 import { runWithLowPriorityGit } from './gitPriority';
 import { buildMultiboxGitEnv, buildMultiboxRemoveArgs, probeMultiboxVersion, shouldUseMultibox } from './multibox';
@@ -365,16 +365,16 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       record.directoryIdentity = identity;
       await assertManagedResourcePath(meta, store.getAllPaths());
       // Temporary-folder purges delete old files, .git included, and leave the folders behind.
-      // With no file left there is nothing to recover and the Git link can never be proven
-      // again, so finish like an already-gone directory instead of pausing for the user.
-      if (!(await hasGitLink(meta.path))) {
-        const emptied = await listEmptiedTreeDirectories(meta.path);
-        if (emptied && await directoryIdentity(meta.path) === identity && await removeEmptiedTreeDirectories(emptied)) {
-          await gitExec(['worktree', 'prune'], meta.baseRepo).catch(() => undefined);
-          await finishRemoval(record, record.phase === 'removing');
-          await options.onRemoved?.();
-          await unregisterResource(meta);
-          return true;
+      // Close the alert without deleting unverified paths or unregistering a live resource.
+      if (!(await hasGitLink(meta.path)) && await isEmptiedWorktree(meta.path)) {
+        if (!(await canRemove())) return defer('referenced-before-removal');
+        if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
+        if (!(await hasGitLink(meta.path))) {
+          record.retryPolicy = { ...policy, state: 'kept' };
+          record.reason = 'git-metadata-missing';
+          record.nextAttemptAt = 0;
+          await writeRecycleRecord(record);
+          return false;
         }
       }
       // Once deletion may have started, the directory can be partial (Windows stops at the first
