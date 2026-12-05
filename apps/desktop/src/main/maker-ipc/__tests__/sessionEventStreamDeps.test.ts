@@ -104,6 +104,6 @@ describe('session event persistence dependencies', () => {
       eventAgentMeta: null,
     } as unknown as PreparedSessionEvent);
 
-    expect(captureWorkerText).toHaveBeenCalledWith('session-1', 'worker report', { isFinal: true });
+    expect(captureWorkerText).toHaveBeenCalledWith('session-1', 'worker report', { isFinal: true, isFullText: false });
   });
 });

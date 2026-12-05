@@ -76,6 +76,7 @@ export function persistSessionStreamEventCore(
     if (typeof td?.text === 'string' && event.runtimeRecovery !== true) {
       deps.orcaTeamServiceForEvents?.captureWorkerText(session.id, td.text, {
         isFinal: td.isFinal === true,
+        isFullText: td.isFullText === true,
       });
     }
     const progressInput = prepared.groupLaneInputClientId ?? '';

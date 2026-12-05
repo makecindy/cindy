@@ -1401,7 +1401,7 @@ describe('production Session event pipeline', () => {
     expect(effects.fn('onAssistantTextEvent')).toHaveBeenCalledOnce();
     // Ordinary worker text is still captured.
     h.emit(event('text', { isFinal: true, text: 'real worker reply' }, { source: 'pi' }));
-    expect(h.deps.orcaTeamServiceForEvents.captureWorkerText).toHaveBeenCalledWith('task', 'real worker reply', { isFinal: true });
+    expect(h.deps.orcaTeamServiceForEvents.captureWorkerText).toHaveBeenCalledWith('task', 'real worker reply', { isFinal: true, isFullText: false });
     await h.dispose();
   });
 

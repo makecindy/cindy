@@ -2965,6 +2965,28 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       }
 
       const block = assistantBlocks.get(sessionId);
+      if (block && isFullText && !visible) {
+        // 权威全文为空:已经流出的文字整条作废(例如模型编出来的后台提示)。这一块
+        // 从未落库，丢掉它，并让桌面窗口、手机和个人 IM 已收到的气泡一并撤掉。
+        assistantBlocks.delete(sessionId);
+        if (block.agentMessageId) {
+          const links = assistantItemPersistIds.get(sessionId);
+          if (links?.get(block.agentMessageId) === block.persistId) {
+            links.delete(block.agentMessageId);
+          }
+        }
+        if (stripInternalWebCitations(block.text)) {
+          const clearBoundary = clearBoundaryBySession.get(sessionId);
+          enqueueWrite(`assistant_block_retract:${sessionId}:${block.persistId}`, async (ownerScope) => {
+            if (clearBoundaryBySession.get(sessionId) !== clearBoundary) return;
+            broadcastMessageDeleted(
+              { sessionId, clientId: block.persistId, clientIds: [block.persistId] },
+              ownerScope,
+            );
+          });
+        }
+        return block.persistId;
+      }
       if (block) {
         // 流式确认:不落库,留给边界 flush。显式 isFullText 表示 SDK 权威全文；
         // Claude Code 的 local text block 没有该标记，但在 text_delta 丢失时仍可能携带
