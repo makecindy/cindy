@@ -8,6 +8,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
+  - "apps/desktop/src/renderer/components/settings/ProvidersSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/SubscriptionAccountsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
   - "apps/desktop/src/main/subscription-accounts/"
   - "apps/desktop/src/renderer/i18n/locales/en/common.json"
@@ -29,7 +31,7 @@ verifiedRevision: fa2df5c3dbcf90b2db7ef52b13ebbc13d68885d7
 
 ## 复用已有的 Codex 登录
 
-如果这台电脑的 Codex 已经登录，可以在 **设置 → 模型供应商** 中打开订阅账号添加按钮旁的 **更多添加方式**，选择 **连接已有登录…**。连接前先核对弹窗中的账号和目录。若要使用其他配置目录，先点 **选择其他目录…**，再核对选出的账号和目录；确认是目标账号后才点 **连接**，连接后弹窗会关闭。
+如果这台电脑的 Codex 已经登录，可以打开 **设置 → 模型供应商**，在供应商列表中先选择 **OpenAI**，再打开订阅账号添加按钮旁的 **更多添加方式**，选择 **连接已有登录…**。连接前先核对弹窗中的账号和目录。若要使用其他配置目录，先点 **选择其他目录…**，再核对选出的账号和目录；确认是目标账号后才点 **连接**，连接后弹窗会关闭。
 
 这会让 Cindy 与终端共用所选账号的配置，不是只复制一次登录凭据。在没有单独历史目录的执行路径中，Cindy 创建的任务可能写入同一个 Codex 历史目录，并出现在原生 Codex 的最近会话（Recents）中。任务的工作目录与历史存储目录不同；使用远程工作区或换一个项目目录，并不保证历史隔离。
 

@@ -8,6 +8,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
+  - "apps/desktop/src/renderer/components/settings/ProvidersSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/SubscriptionAccountsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
   - "apps/desktop/src/main/subscription-accounts/"
   - "apps/desktop/src/renderer/i18n/locales/en/common.json"
@@ -29,7 +31,7 @@ Return to a new task, pick a model from this connection and send “Reply with O
 
 ## Reuse an existing Codex login
 
-If Codex is already signed in on this computer, open **Settings → Model Providers**, open **More ways to add an account** beside the subscription account add button and choose **Connect an existing login…**. Review the account and directory before connecting. If you want a different configuration directory, first select **Choose another folder…** and review the resulting account and directory. Select **Connect** only for the intended account; connecting closes the dialog.
+If Codex is already signed in on this computer, open **Settings → Model Providers**, select **OpenAI** in the provider list, then open **More ways to add an account** beside the subscription account add button and choose **Connect an existing login…**. Review the account and directory before connecting. If you want a different configuration directory, first select **Choose another folder…** and review the resulting account and directory. Select **Connect** only for the intended account; connecting closes the dialog.
 
 This shares the selected account's configuration with your CLI; it does not just copy credentials once. On execution paths without a separate history directory, tasks created by Cindy may write to the same Codex history directory and appear in native Codex Recents. A task's working directory and its history storage directory are different: a remote workspace or a different project directory does not guarantee isolated history.
 
