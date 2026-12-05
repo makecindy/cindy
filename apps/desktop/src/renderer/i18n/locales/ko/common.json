@@ -3267,17 +3267,21 @@
         "localHint": "로그인하지 않은 상태에서는 Cindy 계정 서비스를 사용하지 않습니다. 실시간 ASR 지원 서비스와 별도의 음성 인증 정보를 설정하세요.",
         "ariaLabel": "음성 서비스 소스 선택",
         "options": {
-          "cindy": "Cindy 공식 서비스",
-          "byok": "사용자 지정 음성 서비스"
+          "cindy": "Cindy 기본",
+          "byok": "사용자 지정"
         },
         "optionDescriptions": {
           "cindy": "Cindy 로그인 정보를 사용하며 키 설정이 필요 없습니다",
-          "byok": "ASR 지원 서비스와 별도의 음성 인증 정보를 사용합니다"
+          "byok": "Cindy AI 모델 또는 직접 설정한 실시간 ASR 서비스 선택",
+          "cindyWithModel": "현재 {{model}} 사용 중 · 키 설정 불필요"
         },
         "asr": {
           "label": "인식 모델",
           "hint": "음성을 텍스트로 변환하는 ASR 모델.",
-          "ariaLabel": "음성 인식 모델 선택"
+          "ariaLabel": "음성 인식 모델 선택",
+          "byokGroup": "직접 설정 서비스(BYOK)",
+          "cindyModel": "{{model}} · Cindy AI 게이트웨이",
+          "cindyModelWithPrice": "{{model}} · 분당 약 {{price}}"
         },
         "connectionTest": {
           "action": "연결 테스트",
@@ -3352,7 +3356,8 @@
           "codexRealtimeUnsupported": "Codex 로그인은 실시간 음성 인식에 사용할 수 없습니다. 지원되는 ASR 서비스를 선택하세요."
         },
         "manageProviders": "모델 제공자 열기",
-        "reset": "기본값으로 복원"
+        "reset": "기본값으로 복원",
+        "activeDefaultHint": "현재 {{model}} 사용 중 · Cindy가 기본 음성 인식 모델을 자동으로 업데이트하며 별도 키 설정이 필요 없습니다."
       },
       "historyToggle": {
         "show": "최근 기록 펼치기",

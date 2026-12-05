@@ -3302,17 +3302,21 @@
         "localHint": "Ketika belum login, layanan akun Cindy tidak dipakai; hubungkan layanan yang mendukung ASR real-time dan atur kredensial suara terpisah.",
         "ariaLabel": "Pilihan sumber layanan suara",
         "options": {
-          "cindy": "Layanan resmi Cindy",
-          "byok": "Layanan suara kustom"
+          "cindy": "Default Cindy",
+          "byok": "Kustom"
         },
         "optionDescriptions": {
           "cindy": "Memakai login akun Cindy, tidak perlu mengatur kunci apa pun",
-          "byok": "Memakai layanan berkemampuan ASR dan kredensial suaranya sendiri"
+          "byok": "Pilih model Cindy AI atau layanan ASR waktu nyata milik Anda sendiri",
+          "cindyWithModel": "Saat ini {{model}} · Tanpa konfigurasi kunci"
         },
         "asr": {
           "label": "Model pengenalan",
           "hint": "Model ASR yang dipakai untuk ucapan ke teks.",
-          "ariaLabel": "Pilihan model pengenalan suara"
+          "ariaLabel": "Pilihan model pengenalan suara",
+          "byokGroup": "Layanan sendiri (BYOK)",
+          "cindyModel": "{{model}} · Gateway Cindy AI",
+          "cindyModelWithPrice": "{{model}} · Sekitar {{price}} / mnt"
         },
         "connectionTest": {
           "action": "Uji koneksi",
@@ -3387,7 +3391,8 @@
           "codexRealtimeUnsupported": "Login Codex tidak bisa dipakai untuk pengenalan suara real-time. Pilih layanan ASR yang didukung."
         },
         "manageProviders": "Buka penyedia model",
-        "reset": "Pulihkan default"
+        "reset": "Pulihkan default",
+        "activeDefaultHint": "Saat ini menggunakan {{model}} · Cindy mengelola dan memperbarui model pengenalan default secara otomatis, tanpa perlu kunci."
       },
       "historyToggle": {
         "show": "Tampilkan riwayat terbaru",

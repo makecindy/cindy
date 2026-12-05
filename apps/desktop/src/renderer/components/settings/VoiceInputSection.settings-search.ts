@@ -253,6 +253,11 @@ export const voiceInputSettings = defineSettings({
     descriptionKey: 'settings.voiceInput.serviceSource.hint',
     descriptionKeyForContext: ({ mode }) => mode === 'local'
       ? 'settings.voiceInput.serviceSource.localHint' : undefined,
+    keywordKeys: [
+      'settings.voiceInput.serviceSource.localHint',
+      'settings.voiceInput.serviceSource.activeDefaultHint',
+      'settings.voiceInput.serviceSource.optionDescriptions.cindyWithModel',
+    ],
     sectionKey: 'settings.tabs.voiceInput',
     options: [
       {
@@ -276,6 +281,11 @@ export const voiceInputSettings = defineSettings({
     fallbackTargetId: 'settings-panel-voice-input',
     titleKey: 'settings.voiceInput.serviceSource.asr.label',
     descriptionKey: 'settings.voiceInput.serviceSource.asr.hint',
+    keywordKeys: [
+      'settings.voiceInput.serviceSource.asr.byokGroup',
+      'settings.voiceInput.serviceSource.asr.cindyModel',
+      'settings.voiceInput.serviceSource.asr.cindyModelWithPrice',
+    ],
     sectionKey: 'settings.tabs.voiceInput',
   },
   customAsrProtocol: {

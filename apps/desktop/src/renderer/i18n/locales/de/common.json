@@ -3305,17 +3305,21 @@
         "localHint": "Ohne Anmeldung sind die Cindy-Kontodienste nicht verfügbar. Verbinde einen Echtzeit-ASR-Dienst mit separaten Zugangsdaten für die Spracheingabe.",
         "ariaLabel": "Quelle des Sprachdienstes",
         "options": {
-          "cindy": "Offizieller Cindy-Dienst",
-          "byok": "Benutzerdefinierter Sprachdienst"
+          "cindy": "Cindy-Standard",
+          "byok": "Benutzerdefiniert"
         },
         "optionDescriptions": {
           "cindy": "Verwendet deine Cindy-Anmeldung, keine Schlüssel einzurichten",
-          "byok": "Verwendet einen ASR-fähigen Dienst mit eigenen Sprachdienst-Zugangsdaten"
+          "byok": "Cindy-AI-Modell oder eigenen Echtzeit-ASR-Dienst wählen",
+          "cindyWithModel": "Aktuell {{model}} · Keine Schlüssel erforderlich"
         },
         "asr": {
           "label": "Erkennungsmodell",
           "hint": "ASR-Modell zur Umwandlung von Sprache in Text.",
-          "ariaLabel": "Spracherkennungsmodell"
+          "ariaLabel": "Spracherkennungsmodell",
+          "byokGroup": "Eigene Dienste (BYOK)",
+          "cindyModel": "{{model}} · Cindy AI Gateway",
+          "cindyModelWithPrice": "{{model}} · Ca. {{price}} / Min."
         },
         "connectionTest": {
           "action": "Verbindung testen",
@@ -3390,7 +3394,8 @@
           "codexRealtimeUnsupported": "Die Codex-Anmeldung kann nicht für die Echtzeit-Spracherkennung verwendet werden. Wähle einen unterstützten ASR-Dienst."
         },
         "manageProviders": "Modellanbieter öffnen",
-        "reset": "Auf Standard zurücksetzen"
+        "reset": "Auf Standard zurücksetzen",
+        "activeDefaultHint": "Aktuell verwendet: {{model}} · Cindy aktualisiert das Standard-Erkennungsmodell automatisch, ohne Schlüsselkonfiguration."
       },
       "historyToggle": {
         "show": "Letzten Verlauf anzeigen",

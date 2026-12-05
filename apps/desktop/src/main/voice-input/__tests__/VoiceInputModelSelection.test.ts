@@ -18,6 +18,10 @@ import {
   canReuseVoiceInputCustomAsrCredential,
   resolveVoiceInputCustomAsrWebsocketUrl,
 } from '../../../shared/voiceInputCustomAsr.js';
+import {
+  formatVoiceInputAsrPerMinuteUsd,
+  getVoiceInputAsrProfiles,
+} from '../../../shared/voiceInputAsrProfiles.js';
 
 describe('VoiceInputModelSelection', () => {
   describe('serviceMode', () => {
@@ -412,5 +416,16 @@ describe('VoiceInputModelSelection', () => {
         fallback: 'codex-gpt-5.4-mini',
       },
     ]);
+  });
+
+  it('provides transparent display metadata, source classification, and per-minute estimates for ASR profiles', () => {
+    for (const profile of getVoiceInputAsrProfiles()) {
+      expect(profile.displayName.trim().length).toBeGreaterThan(0);
+      expect(['cindy', 'byok', 'local']).toContain(profile.source);
+    }
+    expect(formatVoiceInputAsrPerMinuteUsd({ unit: 'audio-second', usd: 0.00009 })).toBe('$0.005');
+    expect(formatVoiceInputAsrPerMinuteUsd({ unit: 'audio-minute', usd: 0.017 })).toBe('$0.017');
+    expect(formatVoiceInputAsrPerMinuteUsd({ unit: 'audio-minute', usd: 0.12 })).toBe('$0.12');
+    expect(formatVoiceInputAsrPerMinuteUsd(undefined)).toBeNull();
   });
 });
