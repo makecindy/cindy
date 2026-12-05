@@ -18,7 +18,7 @@ import {
   ChevronRight,
   FolderOpen,
 } from 'lucide-react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useBotTranslation } from './botPronounContext';
 
 import { Spinner } from '@/components/ui/spinner';
@@ -700,6 +700,7 @@ export function BotSettings({
                 });
               }}
               expanded={page === 'capabilities'}
+              showCompanionPayloadPlugins={!isRemote}
               backRef={capabilityBackRef}
               leaveRef={capabilityLeaveRef}
               onInputHandoffChange={(allowed) => updateCapability('inputHandoff', allowed)}
@@ -782,6 +783,11 @@ export function BotSettings({
         {page === 'voice' ? (
           <CompanionVoiceSettings botId={bot.id} sessionId={canonicalBotSessionId(bot) ?? undefined}
             beforeLeaveRef={voiceLeaveRef}
+            onOpenGlobalVoiceSettings={isRemote ? undefined : () => {
+              void canLeave().then((allowed) => {
+                if (allowed) navigate('/settings?tab=voice-input');
+              });
+            }}
             // Providers are connected in the settings of the computer the teammate runs on.
             onOpenProviders={isRemote ? undefined : () => {
               void canLeave().then((allowed) => {
@@ -819,6 +825,9 @@ export function BotSettings({
 
 export function BotsHomeView() {
   const { t } = useBotTranslation();
+  const location = useLocation();
+  const locationStateRef = useRef(location.state);
+  locationStateRef.current = location.state;
   const navigate = useNavigate();
   const { botId, sessionId } = useParams();
   const [searchParams] = useSearchParams();
@@ -1036,7 +1045,10 @@ export function BotsHomeView() {
             updatedAt: Date.parse(session.updatedAt) || Date.now(),
           });
           if (!cancelled && sessionId !== session.id) {
-            navigate(`/bots/${selectedBot.id}/session/${session.id}`, { replace: true });
+            navigate(`/bots/${selectedBot.id}/session/${session.id}`, {
+              replace: true,
+              ...(locationStateRef.current ? { state: locationStateRef.current } : {}),
+            });
           }
         })
         .catch(async () => {

@@ -15,6 +15,7 @@ import {
   serializeAuthSessionRecord,
   decodeQrLoginUrl,
   encodeQrLoginUrl,
+  resolveQrLoginBaseUrl,
   SIGNUP_CONFIRMATION_CAPABILITY,
   type AuthFetch,
   type AuthFetchResponse,
@@ -575,11 +576,16 @@ describe("CindyAuthClient", () => {
   it("round-trips QR login links and rejects foreign or tampered codes", () => {
     const id = "A".repeat(22);
     const scanToken = "b".repeat(32);
-    const link = encodeQrLoginUrl("https://cindy.cn/download/", {
+    expect(resolveQrLoginBaseUrl("https://cindy.com.cn")).toBe("https://cindy.cn/app/login");
+    expect(resolveQrLoginBaseUrl("https://www.cindy.com.cn/")).toBe("https://cindy.cn/app/login");
+    expect(resolveQrLoginBaseUrl("https://www.cindy.app")).toBe("https://cindy.app/app/login");
+    expect(resolveQrLoginBaseUrl("http://localhost:3000")).toBe("http://localhost:3000/app/login");
+
+    const link = encodeQrLoginUrl(resolveQrLoginBaseUrl("https://cindy.com.cn"), {
       kind: "handoff", region: "cn", id, scanToken,
       deviceName: "林的 MacBook Pro", platform: "darwin",
     });
-    expect(link.startsWith("https://cindy.cn/download/?cindy_login=")).toBe(true);
+    expect(link.startsWith("https://cindy.cn/app/login?cindy_login=")).toBe(true);
     expect(decodeQrLoginUrl(link)).toEqual({
       kind: "handoff", region: "cn", id, scanToken,
       deviceName: "林的 MacBook Pro", platform: "darwin",
@@ -588,10 +594,20 @@ describe("CindyAuthClient", () => {
       kind: "handoff", region: "global", id, scanToken,
     }))).toEqual({ kind: "handoff", region: "global", id, scanToken });
 
+    // 官网兜底拉起使用的自定义 scheme 与 Universal Link 共享同一解码契约。
+    const encodedParam = new URL(link).searchParams.get("cindy_login")!;
+    for (const scheme of ["cindy", "cindycn", "cindydev"]) {
+      expect(decodeQrLoginUrl(`${scheme}://qr-login?cindy_login=${encodedParam}`)).toEqual({
+        kind: "handoff", region: "cn", id, scanToken,
+        deviceName: "林的 MacBook Pro", platform: "darwin",
+      });
+    }
+
     const tampered = new URL(link);
     tampered.searchParams.set("cindy_login", "eyJ2IjoxLCJrIjoicyIsInIiOiJtYXJzIn0");
     expect(decodeQrLoginUrl(tampered.toString())).toBeNull();
     expect(decodeQrLoginUrl("https://cindy.app/download/")).toBeNull();
+    expect(decodeQrLoginUrl(`javascript://qr-login?cindy_login=${encodedParam}`)).toBeNull();
     expect(decodeQrLoginUrl("WIFI:S:home;T:WPA;P:secret;;")).toBeNull();
   });
 

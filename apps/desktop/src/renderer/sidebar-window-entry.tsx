@@ -25,6 +25,7 @@ import { SidebarTabWindowLayout } from './components/layout/SidebarTabWindowLayo
 import { isSidebarTabWindow } from './lib/sidebarTabWindow';
 import { AuthProvider } from './contexts/AuthContext';
 import { ConfirmDialogProvider } from './components/ui/confirm-dialog-provider';
+import { Tooltip } from './components/ui/tooltip';
 import { applyFontSettings, getInitialAppearanceSettings } from './hooks/useFontSettings';
 import { installAppearancePresenter, presentAppearance } from './appearance/AppearancePresenter';
 import { LocaleProvider, bootstrapInitialLocale } from './hooks/useLocale';
@@ -60,10 +61,12 @@ createRoot(rootElement).render(
     <LocaleProvider>
       <ConfirmDialogProvider>
         <AuthProvider enableSessionExpiredPrompt={false}>
-          <WallpaperSettingsProvider desktopBackground={false} onAppearanceChange={presentAppearance}>
-            {isSidebarTabWindow() ? <SidebarTabWindowLayout /> : <SidebarWindowLayout />}
-            <PluginModelPickerHost bootstrapCatalog />
-          </WallpaperSettingsProvider>
+          <Tooltip.Provider>
+            <WallpaperSettingsProvider desktopBackground={false} onAppearanceChange={presentAppearance}>
+              {isSidebarTabWindow() ? <SidebarTabWindowLayout /> : <SidebarWindowLayout />}
+              <PluginModelPickerHost bootstrapCatalog />
+            </WallpaperSettingsProvider>
+          </Tooltip.Provider>
         </AuthProvider>
       </ConfirmDialogProvider>
     </LocaleProvider>

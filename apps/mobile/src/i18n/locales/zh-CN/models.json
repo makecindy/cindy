@@ -113,20 +113,29 @@
     "quotaUpdating": "余量待更新",
     "quotaResetSoon": "即将重置",
     "quotaResetIn": "{{duration}}后重置",
-    "quotaAverageHint": "周配额 · 按账号等权平均",
-    "quotaResetHint": "按当前使用速度，重置时可能仍有余量：24 小时内为黄色，6 小时内为红色。",
+    "quotaAverageHint": "周配额 · 按套餐容量加权",
+    "quotaResetHint": "按当前使用速度，重置时还会有余量，尽情用。",
     "mixed": {
       "current": "正在用",
       "sources": "全部来源",
-      "expiringShort": "快过期",
-      "expiringTitle_one": "{{count}} 份配额快过期，还没用完",
-      "expiringTitle_other": "{{count}} 份配额快过期，还没用完",
+      "expiringShort": "尽情用",
+      "expiringTitle_one": "{{count}} 份配额即将回满，尽情用",
+      "expiringTitle_other": "{{count}} 份配额即将回满，尽情用",
       "expiringMore_one": "另有 {{count}} 份",
       "expiringMore_other": "另有 {{count}} 份",
-      "expiringHint": "重置后不保留，趁现在多用。",
       "memberNote": "{{name}}：{{note}}",
       "off": "没在用",
-      "unreadable": "读不到余额"
+      "unreadable": "读不到余额",
+      "cycleRemaining": "周期余量 {{percent}}%",
+      "tokensRemaining": "约 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "已校准约 {{remaining}} tokens",
+      "recoveryTitle": "下一阶段恢复",
+      "recoveryKindUnlock": "解锁",
+      "recoveryKindRefill": "重置",
+      "recoveryWaveTokens": "约 {{tokens}} tokens",
+      "memberShare": "占 {{percent}}%",
+      "expiringTotal": "占总量 {{percent}}%",
+      "expiringTotalTokens": "占总量 {{percent}}% · 约 {{tokens}} tokens"
     },
     "brandTabs": "按厂商筛选"
   },
@@ -174,7 +183,9 @@
       "autoBalance": "其他来源配额偏紧或已有任务，优先用它分担",
       "autoBalanceQuota": "综合余量与负载优先选它（还剩 {{left}}% 配额）",
       "lessBusy": "其他来源正在运行任务，先用空闲的它",
-      "paygFallback": "订阅与共享暂不可用，改用按量付费来源兜底"
+      "paygFallback": "主力和备用都不可用，改用按量付费的兜底来源",
+      "secondaryFallback": "主力来源暂不可用或较紧，改用备用来源",
+      "tierFallback": "主力与备用来源暂不可用，改用兜底来源"
     },
     "picker": {
       "switched": "「{{name}}」把这个任务换成了 {{model}}",
@@ -186,8 +197,10 @@
       "detached": "已解除智能路由托管，保留当前模型",
       "autoTab": "自动",
       "routeDefault": "路由默认",
-      "taskEffortHint": "只对当前任务生效，路由「{{name}}」默认不变",
-      "draftEffortHint": "只对这个新任务生效，路由「{{name}}」默认不变"
+      "followRoute": "跟随路由",
+      "taskEffortHint": "仅当前任务",
+      "draftEffortHint": "仅本次任务",
+      "customEffort": "自定义"
     },
     "anotherDevice": "另一台电脑",
     "sourceRouteTitle_one": "{{name}} · 智能路由（{{count}} 个来源）",

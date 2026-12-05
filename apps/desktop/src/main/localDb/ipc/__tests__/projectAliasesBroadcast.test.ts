@@ -19,9 +19,11 @@ const h = vi.hoisted(() => ({
   sheet: vi.fn(),
   assertTrusted: vi.fn(),
   remoteInvoke: false,
+  mutedProjects: [] as string[],
 }));
 vi.mock('../../../appSessionState.js', async (original) => ({ ...await original<typeof import('../../../appSessionState.js')>(), getActiveDataOwnerPushStamp: () => h.ownerStamp, isAppSessionBoundaryPending: () => false }));
 vi.mock('../../../projectDirectoryStore.js', () => ({ readProjectDirectories: () => ({}) }));
+vi.mock('../../../projectNotificationMuteStore.js', () => ({ readMutedProjects: () => h.mutedProjects }));
 vi.mock('../../../projectIconStore.js', () => ({
   readProjectIcons: () => ({}),
   setProjectIcon: vi.fn(),
@@ -67,6 +69,7 @@ describe('project alias remote snapshot and owner boundary', () => {
     vi.clearAllMocks();
     h.scopeCurrent = true;
     h.remoteInvoke = false;
+    h.mutedProjects = [];
     h.assertTrusted.mockReset();
     h.read.mockResolvedValue([]);
     h.tx.mockResolvedValue(null);
@@ -127,11 +130,16 @@ describe('project alias remote snapshot and owner boundary', () => {
       ],
       icons: {},
       settingsSupported: true,
-      settingsVersion: 7,
+      settingsVersion: 10,
       creationRoot: '/Projects',
       directories: {},
       platform: process.platform,
       ownerStamp: h.ownerStamp,
+    });
+    h.mutedProjects = ['local:C:/Repo'];
+    expect(await readHostProjectAliasesSnapshot()).toMatchObject({
+      mutedProjects: ['local:C:/Repo'],
+      settingsVersion: 10,
     });
   });
 

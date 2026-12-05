@@ -66,10 +66,9 @@ export function isOverloadErrorMessage(
  * 解析重投进度后缀 `(auto-retry N/M)`(由 maker-core 的
  * `formatOverloadRetryMessage` 追加,两个 agent 共用同一套编码)。
  *
- * 返回 null = 没有进度后缀,即"已经放弃重试"(退避耗尽后的终止错误,或上游原样
- * 报错)。这个区分决定 banner 显示"正在重试"还是"请改用其它模型"。
+ * 返回 null 表示没有可展示的次数。是否仍在重试由事件的终态标记决定。
  */
-const OVERLOAD_RETRY_PROGRESS_RE = /\(auto-retry\s+(\d+)\s*\/\s*(\d+)\)\s*$/;
+const OVERLOAD_RETRY_PROGRESS_RE = /\(auto-retry\s+(\d+)\s*\/\s*(\d+)\)\s*(?:\(HTTP [1-5]\d{2}\)\s*)?$/;
 
 export function parseOverloadRetryProgress(
   message: string,
@@ -89,6 +88,14 @@ export function parseOverloadRetryProgress(
   return { attempt, maxAttempts };
 }
 
+/** Match the host's original error even when the live banner adds a retry count and HTTP status. */
+export function matchesOverloadRetryError(message: string, reason: string | null | undefined, original: unknown): boolean {
+  if (typeof original !== 'string' || !original.trim() || !isOverloadErrorMessage(message, undefined, reason)) return false;
+  const raw = original.trim();
+  const withoutRetry = message.replace(OVERLOAD_RETRY_PROGRESS_RE, '').trim();
+  return withoutRetry === raw || withoutRetry.replace(/ \(HTTP [1-5]\d{2}\)$/, '').trim() === raw;
+}
+
 /**
  * goal-host 在「上游过载」时写进 GoalState.lastReason 的判据串。
  *
@@ -99,6 +106,7 @@ export function parseOverloadRetryProgress(
  * 两侧改动必须同步。
  */
 export const GOAL_OVERLOAD_LAST_REASON = 'model service at capacity';
+export const GOAL_NETWORK_OUTAGE_LAST_REASON = 'network unavailable';
 
 /**
  * 目标是否正处于「上游过载退避」而非账号限流。
@@ -112,4 +120,11 @@ export function isGoalCapacityBackoff(
   lastReason: string | null | undefined,
 ): boolean {
   return status === 'usageLimited' && lastReason === GOAL_OVERLOAD_LAST_REASON;
+}
+
+export function isGoalNetworkWaiting(
+  status: string | null | undefined,
+  lastReason: string | null | undefined,
+): boolean {
+  return status === 'usageLimited' && lastReason === GOAL_NETWORK_OUTAGE_LAST_REASON;
 }

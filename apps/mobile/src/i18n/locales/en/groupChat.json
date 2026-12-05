@@ -61,7 +61,9 @@
     "all": "Everyone",
     "allHint": "People only",
     "label": "Mention a buddy",
-    "avatarHint": "Mentions this buddy at the end of the draft.",
+    "memberAction": "@ {{name}}",
+    "copyName": "Copy name",
+    "avatarHint": "Opens member actions. Touch and hold to mention this member.",
     "allBots": "All buddies",
     "groupBuddyTag": "Group buddy",
     "allBotsHint": "Buddies only"
@@ -89,6 +91,8 @@
   "timeline": {
     "newMessages_one": "{{count}} new message",
     "newMessages_other": "{{count}} new messages",
+    "today": "Today",
+    "yesterday": "Yesterday",
     "emptyTitle": "No messages in this group yet",
     "emptyDescription": "Say something to get started and your buddies will join in. @ a buddy to have only them reply.",
     "roundEnded": "Buddies are done",
@@ -574,6 +578,7 @@
   "groupSettings": {
     "assistantComputer": "Execution computer",
     "chooseComputer": "Choose a computer",
+    "thisComputer": "This computer",
     "tabSettings": "Settings",
     "youAreOwner": "You’re the owner",
     "youAreAdmin": "You’re an admin",

@@ -824,3 +824,36 @@ describe('resolveImSessionDefaults', () => {
     });
   });
 });
+
+describe('projectImDefaultSettings visibility lookup', () => {
+  it('does not wait for the visibility mirror when all three engines already have a chosen model', async () => {
+    const manual = {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ...IM_DEFAULT_SETTINGS,
+      agents: {
+        ...IM_DEFAULT_SETTINGS.agents,
+        'claude-code': { providerId: 'xd', model: 'claude-opus-4-8', effort: 'high' as const },
+        codex: { providerId: 'openai', model: 'gpt-5.5', effort: 'high' as const },
+        pi: { providerId: 'xd', model: 'pi-chosen', effort: 'high' as const },
+      },
+    };
+    mocks.listProviders.mockResolvedValue([providers[0], providers[1]]);
+    bindImRuntimeFixture({
+      maker: vi.fn(() => ({ getCapabilities: mocks.getCapabilities })) as never,
+      listProviders: mocks.listProviders,
+      readDefaults: mocks.readImDefaultSettings,
+      readRemoteProviderRoute: mocks.readRemoteRoute,
+      prepareModelVisibility: async () => { throw new Error('MODEL_VISIBILITY_NOT_READY'); },
+    });
+    try {
+      await expect(projectImDefaultSettings(manual)).resolves.toEqual(manual);
+    } finally {
+      bindImRuntimeFixture({
+        maker: vi.fn(() => ({ getCapabilities: mocks.getCapabilities })) as never,
+        listProviders: mocks.listProviders,
+        readDefaults: mocks.readImDefaultSettings,
+        readRemoteProviderRoute: mocks.readRemoteRoute,
+      });
+    }
+  });
+});

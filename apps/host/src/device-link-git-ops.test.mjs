@@ -63,6 +63,7 @@ const waitFor = async (condition, label = 'condition') => {
   const deadline = Date.now() + 5_000;
   while (!condition()) {
     if (Date.now() > deadline) throw new Error(`Timed out waiting for ${label}`);
+    // real-wait: poll loopback WebSocket relay frames and OS fs.watch delivery
     await new Promise((resolve) => setTimeout(resolve, 15));
   }
 };
@@ -606,6 +607,7 @@ test('Node Host wires git-review, git-context watch/push/cleanup, and remaining 
   // A transient `transport-timeout` link-close must NOT drop Host-side Git watches.
   assert.equal(unsubscribeCalls, 0);
   ctrlA.client.closeLink('host', 'transport-timeout');
+  // real-wait: let the loopback WebSocket relay deliver transport-timeout and confirm no unsubscribe runs
   await new Promise((resolve) => setTimeout(resolve, 40));
   assert.equal(unsubscribeCalls, 0);
 
@@ -635,7 +637,7 @@ test('createHostNodeGitWatchSubscribe observes HEAD updates and closes cleanly o
   );
   t.after(() => sub.unsubscribe());
 
-  // Allow the OS watcher (especially macOS FSEvents) a tick to attach before mutating.
+  // real-wait: allow the OS fs.watch backend (especially macOS FSEvents) to attach before mutating HEAD
   await new Promise((resolve) => setTimeout(resolve, 30));
 
   // Git updates HEAD atomically via lockfile rename (HEAD.lock -> HEAD),

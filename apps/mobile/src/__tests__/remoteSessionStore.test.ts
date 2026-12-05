@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAKER_EVENT_BATCH_CHANNEL, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import { clampLiveRowCreatedAt } from '@/session/messagePaging';
 import { MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
+import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
 import { remoteSessionStore, resolveSessionWriteDevices, sessionPendingWrites } from '@/session/remoteSessionStore';
 import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSessionLinkDeviceId } from '@/session/sessionLinks';
 import { sessionMenuCopyLink } from '@/session/sessionMenu';
@@ -1591,12 +1592,12 @@ describe('remoteSessionStore', () => {
       notify.mockClear();
 
       pushMakerText('s1', 'persist-1', ' second', false);
-      vi.advanceTimersByTime(40);
+      vi.advanceTimersByTime(20);
       pushMakerText('s1', 'persist-1', ' third', false);
       expect(remoteSessionStore.getMessages('s1')[0]?.content).toBe('first');
       expect(notify).not.toHaveBeenCalled();
 
-      vi.advanceTimersByTime(24);
+      vi.advanceTimersByTime(12);
       expect(remoteSessionStore.getMessages('s1')[0]?.content).toBe('first second third');
       expect(notify).toHaveBeenCalledTimes(1);
     } finally {
@@ -2182,13 +2183,14 @@ describe('remoteSessionStore', () => {
     }
   });
 
-  it('does not finalize streaming when the reconnect pending snapshot is empty', () => {
+  // Diagnostic consent is nonblocking; the previous test only covered an empty snapshot.
+  it.each([[[]], [[pending('phone_diagnostics', 'diag')]]])('does not finalize streaming for a nonblocking snapshot %j', (items) => {
     vi.useFakeTimers();
     try {
       pushMakerText('s1', 'persist-1', 'still generating', false);
       vi.runOnlyPendingTimers();
 
-      remoteSessionStore.setPendingInteractions('s1', [], { finalizeStreaming: true });
+      remoteSessionStore.setPendingInteractions('s1', items, { finalizeStreaming: true });
 
       expect(remoteSessionStore.getMessages('s1')).toMatchObject([{
         clientId: 'persist-1',
@@ -3683,7 +3685,62 @@ describe('remoteSessionStore', () => {
     });
   });
 
+  // Unit, model-groups §4.6: the device-link event can lack a legacy marker and
+  // counter. Check the composer label, final failure, late delivery and a new turn.
+  it('shows an unclassified model retry until the turn ends', () => {
+    const send = (type: string, data: Record<string, unknown>) => remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 's1', event: { type, data },
+    });
+    const retry = { message: 'Unknown provider error', willRetry: true, isTerminal: false };
+    send('error', { ...retry, retryAttempt: 3, maxRetries: 2 });
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 's1', event: { type: 'status', turnScope: 'background', data: { isRunning: true } },
+    });
+    send('account_usage', {});
+    const pending = remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt;
+    expect(pending).toEqual({ kind: 'retry' });
+    expect(remoteRetryLabelKey(pending!)).toBe('chat.routeRecovery.retrying');
+    const sendBackgroundRetry = () => remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 's1', event: { type: 'error', turnScope: 'background', data: {
+        ...retry, retryAttempt: 1, maxRetries: 99,
+      } },
+    });
+    sendBackgroundRetry();
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind: 'retry' });
+    send('error', { ...retry, retryAttempt: 2, maxRetries: 3 });
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind: 'retry', attempt: 2, maxAttempts: 3 });
+    send('error', { message: 'Final failure', isTerminal: true });
+    send('error', retry);
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ isRunning: false, hasTerminalError: true, reconnectAttempt: null });
+    send('status', { isRunning: true });
+    send('error', retry);
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind: 'retry' });
+    pushMakerText('s1', 'recovered', 'answer', false);
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toBeNull();
+    remoteSessionStore.clear();
+    sendBackgroundRetry();
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ isRunning: false, reconnectAttempt: null });
+  });
+
   it('projects the overload auto-retry marker as an overload attempt', () => {
+    // Unit: a live capacity retry without a counter still needs a busy label;
+    // displaying a made-up attempt would misstate the engine's retry budget.
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 's1',
+      event: { type: 'error', data: { reason: 'upstream-overload', message: 'Selected model is at capacity.', willRetry: true } },
+    });
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind: 'overload' });
+
+    // #15777. A new host can send the retry count separately from the message.
+    for (const [reason, kind] of [['upstream-overload', 'overload'], ['terminal-rate-limit-retry', 'rate-limit']]) {
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+        sessionId: 's1', event: { type: 'error', data: {
+          reason, message: 'Provider request failed', willRetry: true, retryAttempt: 1, maxRetries: 3,
+        } },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind, attempt: 1, maxAttempts: 3 });
+    }
+
     // 上游过载退避与传输层重连共用同一个 attempt 字段, 但必须能分辨: 不认
     // `(auto-retry N/M)` 的话, 整个退避窗口(最长约 30s)手机端只显示笼统的「思考中」
     // (review #844 codex P1)。
@@ -3763,7 +3820,7 @@ describe('remoteSessionStore', () => {
         data: { message, isTerminal: false, willRetry: true },
       },
     });
-    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toBeNull();
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind: 'retry' });
 
     remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
       sessionId: 's1',
@@ -3777,7 +3834,7 @@ describe('remoteSessionStore', () => {
         },
       },
     });
-    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toBeNull();
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind: 'retry' });
   });
 
   it('tracks session running state from maker event push boundaries', () => {
@@ -3824,7 +3881,7 @@ describe('remoteSessionStore', () => {
       sessionId: 's1',
       event: { type: 'error', data: { message: 'Waiting before retry', willRetry: true } },
     });
-    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toBeNull();
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind: 'retry' });
 
     remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
       sessionId: 's1',

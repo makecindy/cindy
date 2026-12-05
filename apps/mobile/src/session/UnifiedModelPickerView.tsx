@@ -532,12 +532,14 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             <ModelQuotaBar
               label={item.quota.label}
               remaining={item.quota.remaining}
+              cycleRemaining={item.quota.cycleRemaining ?? item.quota.mixed?.cycleRemaining}
               expiringLeft={item.quota.mixed?.expiringLeft}
               testID={`${p.testID}.source.${item.id}.quota`}
             />
           ) : null}
           {item.quota?.members?.map((member, index) => typeof member.remaining === 'number' ?
             <ModelQuotaBar key={index} label={member.label} remaining={member.remaining}
+              cycleRemaining={member.cycleRemaining}
               testID={`${p.testID}.source.${item.id}.quota.${index}`} /> : null)}
         </View>
       }
@@ -1043,20 +1045,35 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             id: "effort",
             title: menuTitle,
             displayInline: true,
-            subactions: quickEffort.efforts.map((effort) => ({
-              id: effort,
-              title: level(effort),
-              ...(effort === quickEffort.recommendedEffort
-                ? { subtitle: t("models.modelGroups.picker.routeDefault") }
-                : {}),
-              state: effort === quickEffort.effort ? "on" as const : "off" as const,
-              keepPresented: true,
-            })),
+            subactions: [
+              ...(quickEffort.customOption
+                ? [{
+                    id: "__custom__",
+                    title: quickEffort.customOption.label,
+                    state: !quickEffort.effort ? "on" as const : "off" as const,
+                    keepPresented: true,
+                  }]
+                : []),
+              ...quickEffort.efforts.map((effort) => ({
+                id: effort,
+                title: level(effort),
+                ...(effort === quickEffort.recommendedEffort
+                  ? { subtitle: t("models.modelGroups.picker.routeDefault") }
+                  : {}),
+                state: effort === quickEffort.effort ? "on" as const : "off" as const,
+                keepPresented: true,
+              })),
+            ],
           }]}
           disabled={p.busy}
           onAction={(id) => {
+            if (p.busy) return;
+            if (id === "__custom__") {
+              quickEffort.customOption?.onSelect();
+              return;
+            }
             const next = quickEffort.efforts.find((item) => item === id);
-            if (!p.busy && next) quickEffort.onChange(next);
+            if (next) quickEffort.onChange(next);
           }}
           testID={`${p.testID}.modelGroup.${row.id}.quickMenu`}
         >
@@ -1411,7 +1428,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
         {group.quota.reset && <View style={{flexDirection:'row',flexWrap:'wrap',alignItems:'center',gap:4}}>
           <Text style={styles.quotaText}>· {group.quota.reset.remaining}%</Text>
           {!!group.quota.resetParts?.[0] && <Text style={styles.quotaText}>{group.quota.resetParts[0]}</Text>}
-          <Text style={[styles.quotaText,group.quota.reset.level === 'crit' ? styles.quotaResetCrit : group.quota.reset.level === 'warn' ? styles.quotaResetWarn : null]}>{group.quota.reset.time}</Text>
+          <Text style={[styles.quotaText,group.quota.reset.level !== 'normal' ? styles.quotaResetSpare : null]}>{group.quota.reset.time}</Text>
           {!!group.quota.resetParts?.[1] && <Text style={styles.quotaText}>{group.quota.resetParts[1]}</Text>}
         </View>}
       </Pressable>}
@@ -1433,18 +1450,25 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             <View key={item.id} style={styles.pluginQuotaPart}>
               {index > 0 ? <Text style={styles.quotaText}>·</Text> : null}
               <Text style={styles.quotaText}>{item.label}</Text>
-              <Text
-                style={[
-                  styles.quotaText,
-                  item.level === "crit"
-                    ? styles.quotaResetCrit
-                    : item.level === "warn"
-                      ? styles.quotaResetWarn
-                      : null,
-                ]}
-              >
-                {`${item.remaining}%`}
-              </Text>
+              {item.statusText ? (
+                <>
+                  <Text style={styles.quotaText}>·</Text>
+                  <Text style={styles.quotaText}>{item.statusText}</Text>
+                </>
+              ) : (
+                <Text
+                  style={[
+                    styles.quotaText,
+                    item.level === "crit"
+                      ? styles.quotaResetCrit
+                      : item.level === "warn"
+                        ? styles.quotaResetWarn
+                        : null,
+                  ]}
+                >
+                  {`${item.remaining}%`}
+                </Text>
+              )}
             </View>
           ))}
         </Pressable>
@@ -1464,19 +1488,17 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             gap: 4,
           }}
         >
-          <Text
-            style={[
-              styles.quotaText,
-              group.quota.remaining === undefined && group.quota.level === "crit"
-                ? styles.quotaResetCrit
-                : null,
-            ]}
-          >
-            {typeof group.quota.remaining === "number"
-              ? `${group.quota.remaining}%`
-              : group.quota.summary}
+          <Text style={styles.quotaText}>
+            {group.quota.statusText
+              ? group.quota.statusText
+              : typeof group.quota.remaining === "number"
+                ? `${group.quota.remaining}%`
+                : group.quota.summary}
           </Text>
-          {group.quota.reset ? (
+          {group.quota.expiringLeft !== undefined && (
+            <QuotaLeftPie percent={group.quota.expiringLeft} testID={`${p.testID}.group.${group.key}.quota.expiring`} />
+          )}
+          {!group.quota.statusText && group.quota.reset ? (
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
               <Text style={styles.quotaText}>· {group.quota.reset.remaining}%</Text>
               {!!group.quota.resetParts?.[0] && (
@@ -1485,11 +1507,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               <Text
                 style={[
                   styles.quotaText,
-                  group.quota.reset.level === "crit"
-                    ? styles.quotaResetCrit
-                    : group.quota.reset.level === "warn"
-                      ? styles.quotaResetWarn
-                      : null,
+                  group.quota.reset.level !== "normal" ? styles.quotaResetSpare : null,
                 ]}
               >
                 {group.quota.reset.time}
@@ -1783,7 +1801,10 @@ function makeStyles(colors: ThemeColors) {
     pluginQuotaPart: {
       alignItems: "center",
       flexDirection: "row",
+      flexShrink: 1,
+      flexWrap: "wrap",
       gap: spacing.xs,
+      justifyContent: "flex-end",
     },
     groupLabel: {
       color: colors.textTertiary,
@@ -1895,6 +1916,8 @@ function makeStyles(colors: ThemeColors) {
     },
     quotaResetWarn: { color: colors.quotaBarWarn },
     quotaResetCrit: { color: colors.quotaBarCrit },
+    // 到重置时用不完：「尽情用」的邀请色，不随离重置的远近变色。
+    quotaResetSpare: { color: colors.quotaBarSpare },
     quotaText: {
       color: colors.textTertiary,
       fontSize: typeScale.caption,

@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { GitExecError, gitExec } from './gitExec';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
 import {
+  buildMultiboxGitEnv,
   buildMultiboxRestoreArgs,
   isCarriedMultiboxConfig,
   logMultiboxAddResult,
@@ -102,7 +103,7 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
     if ((await fs.readdir(worktreePath)).length !== 0 || !guardHeld()) return false;
     await gitExec(['worktree', 'prune'], record.meta.baseRepo);
     const { stdout } = await withMultiboxHeavyOpQueue(
-      () => gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo),
+      () => gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo, { extraEnv: buildMultiboxGitEnv() }),
       { baseRepo: record.meta.baseRepo },
     );
     const parsed = parseMultiboxAddResult(stdout);

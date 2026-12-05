@@ -25,10 +25,12 @@ import {
 import {
   availableGhostsIn,
   findGhostForInstanceIdIn,
+  findGhostTargetForInstanceIdIn,
   isGhostAvailableForSessionIn,
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
 } from '../ghostAvailability.js';
+import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
   ghostInstallApprovalToken,
@@ -56,9 +58,11 @@ const productionIdentityDeps = {
   // The lookups index.ts delegates to (ghostAvailability.ts).
   availableGhostsIn,
   findGhostForInstanceIdIn,
+  findGhostTargetForInstanceIdIn,
   isGhostAvailableForSessionIn,
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
+  createTrustedBundledIdMatcher,
   libraryRestartRequiredReason: (): string | null => null,
   clearStalePluginPageActivityOnKeyChange,
   getPluginSessionCleanupKey: (): string | undefined => undefined,
@@ -66,6 +70,22 @@ const productionIdentityDeps = {
   pluginPageActivityCleaner: null as ((pluginId: string, sourceKey: string) => Promise<void>) | null,
   // Broadcast refreshes the default-on snapshot the request path reads.
   setRuntimePluginDefaultsFrom: (): void => {},
+  // Host-tool poll guard and idle-reaper hooks added to runtime & host-tool entrypoints.
+  inFlightHostToolCalls: new Map<string, number>(),
+  hostToolPollGuardSingleton: null as { clearPlugin: (id: string) => void; clear: () => void } | null,
+  getHostToolPollGuard: () => ({
+    pace: async () => ({ paced: false, delayMs: 0, suppressInfoLog: false, isIdlePoll: false }),
+    clearPlugin: () => {},
+    clear: () => {},
+  }),
+  getGhostIdleReaper: () => ({
+    onRuntimeStateChanged: () => {},
+    reset: () => {},
+    dispose: () => {},
+  }),
+  noteGhostRuntimeActivity: (): void => {},
+  noteGhostAutonomousActivity: (): void => {},
+  noteGhostInteractiveActivity: (): void => {},
 };
 
 /**
@@ -73,9 +93,14 @@ const productionIdentityDeps = {
  * manager. Tests that inject availableGhosts get the same answer from it.
  */
 function instanceLookupDeps(deps: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  if (deps.findGhostForInstanceId && !deps.findGhostHostToolTargetForInstanceId) {
+    result.findGhostHostToolTargetForInstanceId = deps.findGhostForInstanceId;
+  }
   const availableGhosts = deps.availableGhosts as (() => Array<Parameters<typeof installedGhostStoragePart>[0]>) | undefined;
-  if (!availableGhosts) return {};
+  if (!availableGhosts) return result;
   return {
+    ...result,
     isAppSessionBoundaryPending: () => false,
     isGhostAvailableForActiveSession: () => true,
     getGhostManager: () => ({

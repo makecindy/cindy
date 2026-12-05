@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   pluginOfferedRemotely: new Set<string>(),
   pluginModelTurnedOff: new Set<string>(),
   owner: 'owner-a',
+  order: [] as string[],
   generation: 1,
   bindings: {} as Record<string, { providerId: 'anthropic' | 'openai'; accountId: string; via?: string }>,
   pools: {} as Partial<Record<'anthropic' | 'openai', SubscriptionPoolConfig>>,
@@ -62,8 +63,18 @@ vi.mock('../../appSessionState.js', () => ({
 vi.mock('../../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ warn: h.warn, info: vi.fn(), debug: vi.fn(), error: vi.fn() }) },
 }));
+vi.mock('../../ownerContext.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../ownerContext.js')>(),
+  ownerScopedPath: () => h.owner,
+}));
 vi.mock('../../maker-host/override-settings-file.js', () => ({
-  createOverrideSettingsFile: (options: { label: string }) => options.label === 'subscription-api-key-members'
+  portableOverrideSettings: vi.fn(),
+  createOverrideSettingsFile: (options: { label: string }) => options.label === 'provider-order'
+    ? {
+        readStrict: () => ({ providerOrder: h.order }),
+        writePatch: (patch: { providerOrder: string[] }) => { h.order = patch.providerOrder; },
+      }
+    : options.label === 'subscription-api-key-members'
     ? { invalidateIfChanged: h.apiChecks, read: () => ({ members: h.apiMembers }) }
     : options.label === 'subscription-upgrade-split-repairs'
     ? {
@@ -207,6 +218,7 @@ beforeEach(() => {
   h.remoteModels = null;
   h.placement = {};
   h.accountNames = {};
+  h.order = [];
   h.apiMembers = {};
   h.created = {};
   h.placementUnreadable = false;
@@ -896,6 +908,22 @@ it('validates custom subscription account labels over IPC and stores them in pla
   }).accountNames).toEqual({ [`openai:${accountId}`]: '工作 Pro' });
   await deleteCreatedSubscriptionProvider(created);
   expect(readSubscriptionAccountName('openai', accountId)).toBeUndefined();
+});
+
+// #15376, unit: permanent subscription deletion must remove precisely its display slot.
+// A refused placement write leaves the provider and its previous slot available for retry.
+it('keeps the slot on failed subscription deletion and removes it on retry', async () => {
+  const a = await createSubscriptionProvider('anthropic', 'default', 'A', () => 'aaaaaaaa');
+  const b = await createSubscriptionProvider('openai', 'default', 'B', () => 'bbbbbbbb');
+  h.order = ['xd', b, a, 'hidden'];
+  h.placementWriteFails = true;
+  await expect(deleteCreatedSubscriptionProvider(a)).rejects.toThrow('placement write unavailable');
+  expect(h.order).toEqual(['xd', b, a, 'hidden']);
+  expect(h.created[a]).toBeDefined();
+  h.placementWriteFails = false;
+  await deleteCreatedSubscriptionProvider(a);
+  expect(Object.keys(h.created)).toEqual([b]);
+  expect(h.order).toEqual(['xd', b, 'hidden']);
 });
 
 // 测试价值

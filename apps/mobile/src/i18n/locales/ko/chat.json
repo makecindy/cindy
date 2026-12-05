@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "자동으로 재시도 중",
+    "retryCurrentSource": "현재 소스로 다시 시도 중",
+    "sourceSwitched": "다른 소스로 전환했어요",
+    "tryAnotherSource": "다른 소스로 시도 중…",
+    "retryRecord": "자동 재시도",
+    "retrySucceeded": "자동 재시도 성공",
+    "retryFailed": "자동 재시도 실패"
+  },
   "teammateProcess": {
     "retry": "다시 시도",
     "empty": "이 응답에 표시할 처리 기록이 없습니다",
@@ -205,7 +214,18 @@
   "workGroup": {
     "working": "작업 중…",
     "worked": "{{duration}} 동안 작업함",
-    "workDetails": "작업 내역"
+    "workDetails": "작업 내역",
+    "rhythm": {
+      "steps_one": "총 {{count}}단계",
+      "steps_other": "총 {{count}}단계",
+      "kind": {
+        "thinking": "생각",
+        "looking": "확인",
+        "acting": "실행",
+        "editing": "수정",
+        "failed": "실패"
+      }
+    }
   },
   "geminiRateLimit": {
     "retried": "Gemini의 권장 대기 시간 후 자동으로 재시도했습니다",

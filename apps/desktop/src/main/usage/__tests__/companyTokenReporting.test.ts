@@ -3,7 +3,7 @@ import fs, { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFi
 import os from 'node:os';
 import path from 'node:path';
 import { createCompanyTokenReporting } from '../companyTokenReporting.desktop';
-import { companyExecutionReporting, startCompanyUsage } from '../companyTokenFacts';
+import { beginCompanyTurn, companyExecutionReporting, startCompanyUsage, takeCompanyTurn } from '../companyTokenFacts';
 import { closeLegacyConsentMigration, isAnalyticsAllowed, setAnalyticsEnabled } from '../../analytics-settings-store';
 
 const ports = vi.hoisted(() => ({
@@ -30,6 +30,12 @@ vi.mock('../../maker-host/active-catalog.js', () => ({
   getActiveCatalog: () => ({ providers: [] }),
 }));
 vi.mock('../../model-access/effectiveEndpoint.js', () => ({ effectiveXdGatewayBaseUrl: () => '' }));
+vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
+  getPluginHarnessRegistry: () => ({ list: () => [
+    { key: '_root__cindy-antigravity-acp:agy', reportsUsage: true },
+    { key: 'registered:without-usage', reportsUsage: false },
+  ] }),
+}));
 const org = { id: 'member1', orgId: 'org1', membershipKind: 'org' };
 const state = {
   user: org,
@@ -120,6 +126,35 @@ it('delivers enterprise SSO usage without granting personal analytics consent', 
     expect(batches).toEqual([[{ day: '2026-01-05', model: 'gpt-5', ...counts }]]);
     expect(isAnalyticsAllowed()).toBe(false);
     expect(readFileSync(settingsFile, 'utf8')).toBe(before);
+  } finally { vi.useRealTimers(); }
+});
+
+// Unit, PR #14779: the ACP eligibility test covered an unknown engine, but a known
+// engine without reportsUsage must also be denied before a public model can reach the outbox.
+it('captures only reported public usage from registered ACP engines that declare usage', async () => {
+  const batches: unknown[] = [];
+  ports.fetch.mockImplementation(async (url, options) => {
+    if (url.endsWith('/api/me')) return Response.json(me(true));
+    if (url.endsWith('/batches')) batches.push(JSON.parse(options.body).rows);
+    return new Response(null, { status: 204 });
+  });
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date('2026-01-05T08:00:00Z'));
+    ports.subscribe.mock.lastCall![0]();
+    await vi.advanceTimersByTimeAsync(0);
+    const context = {};
+    beginCompanyTurn(context, 'acp-plugin:unregistered:agy', 'acp');
+    expect(takeCompanyTurn(context)).toBeUndefined();
+    beginCompanyTurn(context, 'acp-plugin:registered:without-usage', 'acp');
+    expect(takeCompanyTurn(context)).toBeUndefined();
+    beginCompanyTurn(context, 'acp-plugin:_root__cindy-antigravity-acp:agy', 'acp');
+    takeCompanyTurn(context)!([{ model: 'openai/gpt-5-high', ...counts }, { model: 'byok-hidden/gpt-5', ...counts }]);
+    expect(takeCompanyTurn(context)).toBeUndefined();
+    vi.setSystemTime(new Date('2026-01-07T08:00:00Z'));
+    service.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(batches).toEqual([[{ day: '2026-01-05', model: 'gpt-5', ...counts }]]);
   } finally { vi.useRealTimers(); }
 });
 

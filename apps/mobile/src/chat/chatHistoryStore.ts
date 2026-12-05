@@ -12,7 +12,7 @@ let io: Promise<HistoryDiskIO> | undefined;
 let epoch = 0;
 let clearing: Promise<void> | undefined;
 const disk = () => io ??= import('@/session/historyDiskStoreExpo')
-  .then(({ createHistoryDiskIO }) => createHistoryDiskIO('chat-history-v1'))
+  .then(({ createHistoryDiskIO }) => createHistoryDiskIO('chat-history-v1', { storage: 'cache' }))
   .catch(error => { io = undefined; throw error; });
 async function persist(operation: () => Promise<void>) {
   try { await operation(); }

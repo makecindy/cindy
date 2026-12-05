@@ -9,9 +9,11 @@ import {
   type PluginQuotaModelRef,
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { quotaLevelFromRemaining, type QuotaLevel } from '@cindy/maker-shared/quota-level';
+import { computeWeightedQuotaPool, type WeightedQuotaPoolResult } from '@cindy/maker-shared/quota-pool-math';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
+import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
 import { handOffTabFromCard } from '@/lib/focusTraversal';
 import {
   registerStatusBarCard,
@@ -333,7 +335,11 @@ export function PluginEngineUsageChip({
   );
 
   // Minute / final-minute second tick cadence aligned with TodaySpendChip.
-  const resetsAtSignature = chipWindows.map((window) => window.resetsAtMs ?? 'na').join(',');
+  const mixedRecoveryAtMs = mixed?.pool?.recovery.nextWave?.atMs ?? null;
+  const resetsAtSignature = [
+    ...chipWindows.map((window) => window.resetsAtMs ?? 'na'),
+    ...(mixedRecoveryAtMs !== null ? [mixedRecoveryAtMs] : []),
+  ].join(',');
   const chipResetsAtMsList = useMemo(
     () =>
       resetsAtSignature === ''
@@ -356,6 +362,12 @@ export function PluginEngineUsageChip({
     if (!hasPendingResetWindow) return;
     refresh.current();
   }, [hasPendingResetWindow, now]);
+
+  const capacityEstimates = useSubscriptionCapacity({
+    providerId: `acp-plugin:${engineKey}`,
+    sessionId,
+    enabled: popoverOpen && !deviceId && !hosted && !mixed,
+  });
 
   // Confetti burst on full recovery, matching TodaySpendChip.
   const chipRef = useRef<HTMLDivElement | null>(null);
@@ -437,7 +449,7 @@ export function PluginEngineUsageChip({
       : [];
   // 路由或有几个账号的引擎：只写成员的平均余额，这一个账号各窗口的数不写(哪个快用完由路由去换)。
   const chipSegments = mixed
-    ? mixedBalanceSegments(mixed, t)
+    ? mixedBalanceSegments(mixed, t, now)
     : windowSegments.length > 0
       ? windowSegments
       : balanceSegments.length > 0
@@ -446,7 +458,7 @@ export function PluginEngineUsageChip({
 
   const title = name || t('quotaCard.usageTitle');
   // 混合余额时卡片最上面是路由一共剩多少，下面仍是正在用的这个引擎账号各窗口的余额。
-  const account = pluginEngineUsageAccount(usage, {
+  const baseAccount = pluginEngineUsageAccount(usage, {
     title: mixed ? t('modelGroups.balance.current') : title,
     now,
     language: i18n.language,
@@ -454,6 +466,32 @@ export function PluginEngineUsageChip({
     model: modelRef,
     ...(mixed ? { identity: title } : {}),
   });
+  const account = !deviceId && !hosted && !mixed
+    ? attachCapacityNotesToCard(baseAccount, capacityEstimates, i18n.language, t)
+    : baseAccount;
+
+  let singleAccountPool: WeightedQuotaPoolResult | null = null;
+  if (!mixed && usage.windows?.length) {
+    const computed = computeWeightedQuotaPool(
+      [
+        {
+          id: engineKey,
+          name: title,
+          family: `acp-plugin:${engineKey}`,
+          capacity: capacityEstimates,
+          usage: { plugin: usage },
+          model: modelRef ?? { id: null },
+        },
+      ],
+      now,
+    );
+    if (
+      computed.shortThrottled
+      || (computed.usableNowPercent !== null && computed.usableNowPercent <= 50 && computed.recovery.waves.length > 0)
+    ) {
+      singleAccountPool = computed;
+    }
+  }
 
   const buttonClass = cn(
     'inline-flex h-5 shrink-0 items-center',
@@ -563,7 +601,7 @@ export function PluginEngineUsageChip({
           }}
           className="w-auto max-w-[calc(100vw-16px)] border-0 bg-transparent p-0 shadow-none"
         >
-          <QuotaHoverCard account={account} nowMs={now}
+          <QuotaHoverCard account={account} pool={singleAccountPool} nowMs={now}
             header={mixed ? <MixedBalanceHeader balance={mixed} t={t} nowMs={now} /> : undefined}
             sections={mixed ? mixedBalanceSections(mixed, t) : undefined} />
         </PopoverContent>

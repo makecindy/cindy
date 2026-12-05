@@ -84,6 +84,11 @@ export interface WorktreeRecycleRecord {
    * recovery snapshots preserved unresolved merge/rebase/cherry-pick conflict state natively.
    */
   conflictSnapshotRetry?: true;
+  /**
+   * The one fresh retry budget for a pause created before recycling finished directories that a
+   * temporary-folder purge had emptied down to bare folders (the missing `.git` paused them).
+   */
+  emptiedTreeRetry?: true;
   /** When deletion was first allowed to start; files written since stop a resumed removal. */
   removingSince?: number;
   /** Ignored and nested paths a snapshot left out, captured when removal began. */
@@ -162,6 +167,7 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
     || (record.sparseOrSubmoduleRetry !== undefined && record.sparseOrSubmoduleRetry !== true)
     || (record.asarRmRetry !== undefined && record.asarRmRetry !== true)
     || (record.conflictSnapshotRetry !== undefined && record.conflictSnapshotRetry !== true)
+    || (record.emptiedTreeRetry !== undefined && record.emptiedTreeRetry !== true)
     || (record.snapshot?.conflictTree !== undefined
       && !isGitObjectId(record.snapshot.conflictTree))
     || (record.discardedSnapshot !== undefined && (

@@ -13,7 +13,7 @@ import { rebroadcastTodaySpend } from './turnUsagePorts.js';
 import { broadcastSessionSpend, broadcastSessionTokens } from './turnUsagePorts.js';
 import { sessionSpendAmounts, normalizeRegionalMoney } from '../../shared/regionalMoney.js';
 import { createLogger } from '../logger.js';
-import { tokenAttribution, piModelBilling, type TurnUsageContext } from './turnUsageContextCore.js';
+import { tokenAttribution, piModelBilling, sshTokenAttribution, type TurnUsageContext } from './turnUsageContextCore.js';
 import type { Session } from '@cindy/maker-core';
 
 const log = createLogger('pi-usage');
@@ -72,10 +72,11 @@ export function recordPiUsageReceipts(session: Session, usage: PiReceiptPayload,
     owner = { ...owner, db: getDbClient(), scope: captureDataOwnerBroadcastScope() };
     owners.set(session, owner);
   }
-  trackPiUsageWrite(persistPiUsageReceipts(owner, sessionId, usage, context, !session.remoteHostId && !session.agentDeviceId));
+  const execution = session.agentDeviceId ? 'peer' : session.remoteHostId ? 'ssh' : 'local';
+  trackPiUsageWrite(persistPiUsageReceipts(owner, sessionId, usage, context, execution));
 }
 
-async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, usage: PiReceiptPayload, context: TurnUsageContext, localExecution: boolean,
+async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, usage: PiReceiptPayload, context: TurnUsageContext, execution: 'local' | 'ssh' | 'peer',
   recovery?: { day: string; current: () => boolean;
     pricing: Awaited<ReturnType<typeof getGatewayModelPricing>>;
     changed: (hasCost: boolean) => void }): Promise<void> {
@@ -84,6 +85,22 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
   context = contexts.get(usage.settlementId) ?? context;
   contexts.set(usage.settlementId, context);
   if (contexts.size > 64) contexts.delete(contexts.keys().next().value!);
+  let initialReferencePricing: ReturnType<typeof getReferenceModelPricing> | null | undefined;
+  const subscriptionCurrencyFor = (model: string) => {
+    if (initialReferencePricing === undefined) {
+      try {
+        initialReferencePricing = getReferenceModelPricing();
+      } catch {
+        initialReferencePricing = null;
+      }
+    }
+    if (!initialReferencePricing) return undefined;
+    return (
+      (context.providerId
+        ? getCodexProviderSubscriptionValuePrice(context.providerId, model, initialReferencePricing, undefined, undefined, 'pi')
+        : undefined) ?? getSubscriptionValuePriceFor('pi', model, initialReferencePricing)
+    )?.currency;
+  };
   const receipts = usage.receipts.flatMap(raw => {
     if (!raw || typeof raw !== 'object') return [];
     const value = raw as Record<string, unknown>;
@@ -94,11 +111,18 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
     const subscription = route === 'subscription';
     const unpriced = value.unpriced === true;
     const needsPricing = !unpriced && (route !== 'provider-api' || context.accessKind === 'managed');
+    // Match the native quote currency when writing subscription tokens so token
+    // ingestion and priced settlement land on the same daily_model_usage row.
+    const rowCurrency = (subscription ? subscriptionCurrencyFor(model) : undefined) ?? tokenCurrency;
     const row: PiUsageWrite = {
-      attribution: localExecution ? tokenAttribution(billing, context) : undefined,
+      attribution: execution === 'local' ? tokenAttribution(billing, context)
+        : execution === 'ssh' ? {
+          ...sshTokenAttribution,
+          ...(segment.modelConfirmed === false ? { modelUnconfirmed: true } : {}),
+        } : undefined,
       sessionId, settlementId: usage.settlementId, receiptId: segment.id,
       recordedAt: Number(value.recordedAt), day: recovery?.day ?? localDayKey(Number(value.recordedAt)),
-      model: subscription ? piSubscriptionUsageModelKey(model) : model, currency: tokenCurrency,
+      model: subscription ? piSubscriptionUsageModelKey(model) : model, currency: rowCurrency,
       inputTokens: segment.inputTokens, outputTokens: segment.outputTokens,
       cacheReadTokens: segment.cacheReadTokens, cacheCreateTokens: segment.cacheCreateTokens,
       amount: needsPricing ? null : 0, approximate: subscription, actualCost: false,
@@ -233,7 +257,7 @@ export function retryPendingPiUsageReceipts(): Promise<void> {
                 || typeof saved.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(saved.day)) continue;
             if (!owner.currency && (saved.currency === 'USD' || saved.currency === 'CNY')) owner.currency = saved.currency;
             await persistPiUsageReceipts(owner, row.sessionId,
-              { settlementId: row.settlementId, receipts: [saved.receipt] }, saved.context, false, {
+              { settlementId: row.settlementId, receipts: [saved.receipt] }, saved.context, 'peer', {
                 day: saved.day, current,
                 pricing: gatewayPricing,
                 changed: hasCost => { changed = true; if (hasCost) changedSessions.add(row.sessionId); },

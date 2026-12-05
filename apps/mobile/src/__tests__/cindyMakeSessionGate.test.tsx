@@ -9,7 +9,9 @@ import type { MainWindowAction } from '@/components/MobilePrimitives';
 
 const state = vi.hoisted(() => ({
   cachedCompanion: false,
-  sessions: [] as Array<{ id: string; source?: string; deviceLinkDeviceId?: string }>,
+  cachedHistory: false,
+  forgetCachedSessionHistory: vi.fn(),
+  sessions: [] as Array<{ id: string; source?: string | null; deviceLinkDeviceId?: string; canonicalDeviceId?: string }>,
   listeners: new Set<() => void>(),
   maker: { getSession: vi.fn() },
   openLink: vi.fn(),
@@ -24,8 +26,13 @@ const state = vi.hoisted(() => ({
   task: null as NewSessionCreationTask | null,
   pendingDialogueCreation: false,
   router: { canGoBack: vi.fn(() => true), back: vi.fn(), replace: vi.fn() },
+  screenOptions: [] as Array<Record<string, unknown>>,
 }));
 vi.mock('@/session/useCachedCompanionSession', () => ({ useCachedCompanionSession: () => state.cachedCompanion ? { ref: { id: 'bot-a' } } : null }));
+vi.mock('@/session/useCachedSessionHistory', () => ({
+  useCachedSessionHistory: (_deviceId: string, _sessionId: string, enabled = true) => enabled && state.cachedHistory,
+  forgetCachedSessionHistory: (...args: unknown[]) => state.forgetCachedSessionHistory(...args),
+}));
 vi.mock('@/device-link/remoteResourceCache', () => ({ forgetRemoteResource: vi.fn() }));
 vi.mock('@/session/newSessionCreation', () => ({
   useNewSessionCreationTask: () => state.task,
@@ -78,6 +85,12 @@ vi.mock('expo-router', () => ({
   useIsFocused: () => state.focused,
   Redirect: ({ href }: { href: string }) => createElement('span', {}, `redirect:${href}`),
   useRouter: () => state.router,
+  Stack: {
+    Screen: ({ options }: { options?: Record<string, unknown> }) => {
+      if (options) state.screenOptions.push(options);
+      return null;
+    },
+  },
 }));
 
 let root: Root;
@@ -87,7 +100,9 @@ let originalActEnvironment: boolean | undefined;
 beforeEach(() => {
   originalActEnvironment = reactActEnvironment.IS_REACT_ACT_ENVIRONMENT;
   reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
-  state.sessions = []; state.cachedCompanion = false;
+  state.sessions = []; state.cachedCompanion = false; state.cachedHistory = false;
+  state.screenOptions = [];
+  state.forgetCachedSessionHistory.mockReset();
   state.maker.getSession.mockReset().mockResolvedValue(null);
   state.openLink.mockReset().mockResolvedValue(undefined);
   state.unsubscribe.mockReset().mockResolvedValue(undefined);
@@ -153,6 +168,82 @@ describe('mobile Cindy Make links', () => {
   it('does not use a saved companion to open file routes before source verification', async () => {
     state.cachedCompanion = true; state.status = 'stopped';
     await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task" deviceId="device-a"><Content /></CindyMakeSessionGate>));
+    expect(container.textContent).toContain('session.entry.loading');
+  });
+
+  it('mounts a previously cached task immediately while offline or verifying, without showing the entry gate', async () => {
+    vi.useFakeTimers();
+    state.cachedHistory = true;
+    state.presence = false;
+    await renderGate();
+    expect(container.textContent).toBe('Composer');
+    expect(state.maker.getSession).not.toHaveBeenCalled();
+
+    // Even after lookup times out while offline, the cached task stays mounted.
+    await act(async () => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS));
+    expect(container.textContent).toBe('Composer');
+
+    // Coming online verifies metadata in the background without unmounting the task.
+    state.presence = true;
+    state.maker.getSession.mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await renderGate();
+    expect(container.textContent).toBe('Composer');
+    expect(state.maker.getSession).toHaveBeenCalledWith('new-task');
+  });
+
+  it.each(['missing', 'ACCESS_REVOKED'] as const)('blocks and forgets cached history when background verification returns %s', async rejection => {
+    state.cachedHistory = true;
+    state.status = 'stopped';
+    await renderGate();
+    expect(container.textContent).toBe('Composer');
+
+    state.status = 'online';
+    if (rejection === 'missing') state.maker.getSession.mockResolvedValue(null);
+    else state.maker.getSession.mockRejectedValue(Object.assign(new Error('revoked'), { code: rejection }));
+    await renderGate();
+    expect(container.textContent).toContain('session.entry.missing');
+    expect(container.textContent).not.toContain('Composer');
+    expect(state.forgetCachedSessionHistory).toHaveBeenCalledExactlyOnceWith('device-a', 'new-task');
+  });
+
+  it('redirects and forgets cached history if background verification discovers a hidden Make source', async () => {
+    state.cachedHistory = true;
+    state.maker.getSession.mockResolvedValue({ id: 'new-task', source: 'cindy-make' });
+    await renderGate();
+    expect(container.textContent).toBe('redirect:/');
+    expect(state.forgetCachedSessionHistory).toHaveBeenCalledExactlyOnceWith('device-a', 'new-task');
+  });
+
+  it.each(['missing', 'FORBIDDEN', 'cindy-make'] as const)('evicts history when %s arrives before the local cache result', async result => {
+    if (result === 'FORBIDDEN') state.maker.getSession.mockRejectedValue(new Error('[FORBIDDEN]'));
+    else state.maker.getSession.mockResolvedValue(result === 'missing' ? null : { id: 'new-task', source: result });
+
+    await renderGate();
+    expect(state.forgetCachedSessionHistory).toHaveBeenCalledExactlyOnceWith('device-a', 'new-task');
+    state.cachedHistory = true;
+    await renderGate();
+    expect(container.textContent).not.toContain('Composer');
+  });
+
+  it('does not use cached history to unlock file routes before source verification', async () => {
+    state.cachedHistory = true;
+    state.status = 'stopped';
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task" deviceId="device-a"><Content /></CindyMakeSessionGate>));
+    expect(container.textContent).toContain('session.entry.loading');
+  });
+
+  it('recognizes confirmed ordinary tasks via canonicalDeviceId and source: null without blocking', async () => {
+    state.sessions = [{ id: 'new-task', deviceLinkDeviceId: 'stale-shard', canonicalDeviceId: 'device-a', source: null }];
+    await renderGate();
+    expect(container.textContent).toBe('Composer');
+    expect(state.maker.getSession).not.toHaveBeenCalled();
+
+    // Plugin pages must still match their physical deviceLinkDeviceId rather than canonicalDeviceId.
+    state.sessions = [{ id: 'page-task', deviceLinkDeviceId: 'stale-shard', canonicalDeviceId: 'device-a', source: 'plugin-page' }];
+    state.maker.getSession.mockReturnValue(new Promise(() => {}));
+    await act(async () => root.render(
+      <CindyMakeSessionGate sessionId="page-task" deviceId="device-a" ownsSessionSubscription><Content /></CindyMakeSessionGate>,
+    ));
     expect(container.textContent).toContain('session.entry.loading');
   });
 
@@ -623,6 +714,23 @@ describe('mobile Cindy Make links', () => {
     await act(async () => resolveSession({ id: 'old-task', source: 'desktop' }));
     expect(container.textContent).toContain('session.entry.loading');
     expect(Content).not.toHaveBeenCalled();
+  });
+
+  it('clears stale native headerTitle options whenever falling back to SessionEntryStatus', async () => {
+    state.cachedHistory = true;
+    let rejectSession!: (error: Error) => void;
+    state.maker.getSession.mockReturnValueOnce(new Promise((_, reject) => { rejectSession = reject; }));
+    await act(async () => root.render(
+      <CindyMakeSessionGate sessionId="cached-task" deviceId="device-a" ownsSessionSubscription>
+        <span>Composer</span>
+      </CindyMakeSessionGate>,
+    ));
+    expect(container.textContent).toBe('Composer');
+    expect(state.screenOptions).toEqual([]);
+
+    await act(async () => rejectSession(Object.assign(new Error('[ACCESS_REVOKED] denied'), { code: 'ACCESS_REVOKED' })));
+    expect(container.textContent).toContain('session.entry.missing');
+    expect(state.screenOptions).toEqual([{ title: '', headerTitle: '', headerRight: undefined }]);
   });
 });
 

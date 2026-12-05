@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import type { ProviderAccountUsageError } from '../../../shared/providerAccountUsage';
 /**
  * ProviderAccountUsageModule —— API Key 计费供应商的余额/额度卡（设置 → 模型供应商详情）。
  *
@@ -17,12 +19,15 @@ import type { ProviderView } from '@cindy/model-providers';
 import {
   getProviderAccountUsageDashboardUrlView,
   hasDeepSeekOfficialRouteView,
+  isMimoTokenPlanProviderView,
   isZhipuCodingPlanProviderView,
+  isBailianPersonalProviderView,
 } from '../../lib/providerAccountUsageView';
+import { isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { useProviderAccountUsage } from '../../hooks/useProviderAccountUsage';
 import { Button } from '../ui/button';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
-import { buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard } from '../status/usageCardModel';
+import { buildBailianPersonalUsageCard, buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildMimoTokenPlanUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildStepFunPlanUsageCard } from '../status/usageCardModel';
 
 export function ProviderAccountUsageModule({
   provider,
@@ -33,23 +38,51 @@ export function ProviderAccountUsageModule({
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
-  const deepSeek = hasDeepSeekOfficialRouteView(provider);
-  const zhipu = isZhipuCodingPlanProviderView(provider);
-  const kimi = isKimiCodingProviderView(provider);
-  const opencodeGo = isOpenCodeGoProviderView(provider);
-  const commandCode = isCommandCodeProviderView(provider);
-  const usage = useProviderAccountUsage(deepSeek || zhipu || kimi || opencodeGo || commandCode ? provider : undefined, undefined, null, {}, reader);
+  const stepFun = !reader && isStepFunPlanProvider(provider);
+  const deepSeek = !stepFun && hasDeepSeekOfficialRouteView(provider);
+  const zhipu = !stepFun && isZhipuCodingPlanProviderView(provider);
+  const mimo = !stepFun && !reader && isMimoTokenPlanProviderView(provider);
+  const kimi = !stepFun && isKimiCodingProviderView(provider);
+  const opencodeGo = !stepFun && isOpenCodeGoProviderView(provider);
+  const commandCode = !stepFun && isCommandCodeProviderView(provider);
+  const bailian = !stepFun && !reader && isBailianPersonalProviderView(provider);
+  const [bailianBusy, setBailianBusy] = useState(false);
+  const [bailianFailure, setBailianFailure] = useState<ProviderAccountUsageError | null>(null);
+  async function setBailianConnection(action: 'connect' | 'disconnect') {
+    if (!provider?.id || bailianBusy) return;
+    setBailianBusy(true);
+    setBailianFailure(null);
+    try {
+      const result = await window.electronAPI.maker.setBailianQuotaConnection({ providerId: provider.id, action });
+      if (result.status === 'unavailable' && (action === 'connect' || result.error !== 'no-credentials')) setBailianFailure(result.error);
+      usage.refresh();
+    } catch {
+      setBailianFailure('unknown');
+    } finally { setBailianBusy(false); }
+  }
+  const usage = useProviderAccountUsage(bailian || deepSeek || zhipu || mimo || kimi || opencodeGo || commandCode || stepFun ? provider : undefined, undefined, null, {}, reader);
   const dashboardUrl = usage.result?.dashboardUrl ?? getProviderAccountUsageDashboardUrlView(provider);
-  if (!deepSeek && !zhipu && !kimi && !opencodeGo && !commandCode) return null;
+  if (!bailian && !deepSeek && !zhipu && !mimo && !kimi && !opencodeGo && !commandCode && !stepFun) return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
-  const errorText =
-    usage.result?.status === 'unavailable'
-      ? t(`providerAccountUsage.${kimi ? 'kimi.' : ''}error.${usage.result.error}`)
+  const errorText = bailian && bailianFailure === 'official-cli-missing'
+    ? t('providerAccountUsage.bailian.cliMissing')
+    : bailian && bailianFailure
+      ? t(`providerAccountUsage.bailian.error.${bailianFailure}`)
+      : bailian && usage.result?.status === 'unavailable'
+        ? t(`providerAccountUsage.bailian.error.${usage.result.error}`)
+      : usage.result?.status === 'unavailable'
+      ? t(`providerAccountUsage.${mimo ? 'mimo.' : kimi ? 'kimi.' : ''}error.${usage.result.error}`)
       : null;
-  const account = kimi
+  const account = bailian
+    ? buildBailianPersonalUsageCard(snapshot?.kind === 'bailian-personal-quota' ? snapshot : null, t)
+    : mimo
+    ? buildMimoTokenPlanUsageCard(snapshot?.kind === 'mimo-token-plan-quota' ? snapshot : null, t, Date.now(), locale)
+    : kimi
     ? buildKimiUsageCard(snapshot?.kind === 'kimi-coding-quota' ? snapshot : null, t)
     : opencodeGo
     ? buildOpenCodeGoUsageCard(snapshot?.kind === 'opencode-go-quota' ? snapshot : null, t)
+    : stepFun
+    ? buildStepFunPlanUsageCard(snapshot?.kind === 'stepfun-plan-quota' ? snapshot : null, t, locale)
     : commandCode
     ? buildCommandCodeUsageCard(snapshot?.kind === 'command-code-quota' ? snapshot : null, t)
     : deepSeek
@@ -57,7 +90,7 @@ export function ProviderAccountUsageModule({
     : buildZhipuUsageCard(snapshot?.kind === 'zhipu-coding-plan-quota' ? snapshot : null, t);
   if (errorText && !snapshot) account.emptyText = errorText;
   // 余额来自哪个引擎的密钥：同一供应商各引擎可用不同账户，标注免得用户误读。
-  if (!kimi && usage.result?.status === 'ready' && usage.result.agent) {
+  if (!bailian && !kimi && usage.result?.status === 'ready' && usage.result.agent) {
     account.identity ??=
       usage.result.agent === 'claude-code'
         ? 'Claude Code'
@@ -66,7 +99,7 @@ export function ProviderAccountUsageModule({
           : 'Pi';
   }
 
-  if ((kimi || opencodeGo || commandCode) && usage.result?.status === 'ready' && usage.result.stale) {
+  if ((bailian || mimo || kimi || opencodeGo || commandCode || stepFun) && usage.result?.status === 'ready' && usage.result.stale) {
     account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
   }
 
@@ -79,10 +112,21 @@ export function ProviderAccountUsageModule({
       <QuotaHoverCard
         variant="embedded"
         account={account}
-        dashboardLabel={opencodeGo || commandCode ? undefined : kimi ? t('providerAccountUsage.kimi.usage') : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
+        dashboardLabel={bailian ? t('providerAccountUsage.bailian.dashboard') : opencodeGo || commandCode ? undefined : mimo ? t('providerAccountUsage.mimo.usage') : kimi ? t('providerAccountUsage.kimi.usage') : stepFun ? 'Step Plan' : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
         onOpenDashboard={!opencodeGo && !commandCode && dashboardUrl ? () => void window.electronAPI.openExternal(dashboardUrl) : undefined}
       >
-        {(kimi || opencodeGo || commandCode) && <div className="px-4 pb-2"><Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button></div>}
+        {bailian && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
+          <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.bailian.note')}</p>
+          {snapshot?.kind === 'bailian-personal-quota' ? <>
+            <Button data-settings-search-action="Refresh the connected Bailian account quota" variant="secondary" tone="quiet" size="sm" disabled={usage.busy || bailianBusy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button>
+            <Button data-settings-search-action="Disconnect the Bailian account quota session" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>
+          </> : <>
+            <Button data-settings-search-action="Connect the Bailian account to read its quota" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('connect')}>{t('providerAccountUsage.bailian.connect')}</Button>
+            {usage.result?.status === 'unavailable' && usage.result.error !== 'no-credentials' &&
+              <Button data-settings-search-action="Disconnect the Bailian account quota session after a failed read" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>}
+          </>}
+        </div>}
+        {(mimo || kimi || opencodeGo || commandCode || stepFun) && <div className="px-4 pb-2"><Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button></div>}
       </QuotaHoverCard>
     </div>
   );

@@ -14,7 +14,7 @@
  *   show, so a Host that switched account rejects instead of answering;
  * - after a lost connection re-attaches once for all waiting calls, and retries
  *   a read only when the same account and the same contract are confirmed.
- *   Writes are never replayed (none exist in batch 1a);
+ *   Writes are never automatically replayed;
  * - when the launcher pinned an instance, never moves to another one: the event
  *   stream and the dedicated routes of this window stay on the pinned instance,
  *   so a replaced Host is CONNECTION_FAILED until the window itself is handed
@@ -26,10 +26,12 @@
 
 import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
 import { createMainI18n } from './i18n.js';
+import { randomUUID } from 'node:crypto';
 import type { IpcMainInvokeEvent } from 'electron';
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER,
+  HOST_IPC_CALLER_DOCUMENT_HEADER,
   HOST_IPC_DEFAULT_TIMEOUT_MS,
   HOST_IPC_ENTRIES,
   HOST_IPC_MANIFEST_PATH,
@@ -64,14 +66,22 @@ export interface HostIpcProxyDeps {
   readonly log?: (message: string, meta?: Record<string, unknown>) => void;
 }
 
+interface CallerDocument { readonly id: string; readonly signal: AbortSignal }
+
 export interface HostIpcProxy {
-  invoke(entry: HostIpcEntry, args: readonly unknown[]): Promise<unknown>;
+  invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): Promise<unknown>;
   /** Forget the negotiated manifest; the next call negotiates again (e.g. after the event stream reconnects). */
   invalidate(): void;
 }
 
 /** Instance changed, the Host is stopping, or the connection failed: the only failures that may re-attach. */
-class ReattachNeeded extends Error {}
+class ReattachNeeded extends Error {
+  readonly instance: string | null;
+  constructor(message: string, instance: string | null) {
+    super(message);
+    this.instance = instance;
+  }
+}
 
 interface Reply { readonly status: number; readonly body: unknown }
 
@@ -87,24 +97,28 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   let instanceId: string | null = pinned;
   let manifest: { instanceId: string; load: Promise<Map<string, string>> } | null = null;
   const mismatched = new Set<string>();
-  let attaching: Promise<boolean> | null = null;
-  let reattaching: Promise<boolean> | null = null;
+  let attaching: Promise<string | null> | null = null;
+  let reattaching: Promise<string | null> | null = null;
   let refreshing: Promise<void> | null = null;
 
   async function post(path: string, body: unknown, options: {
-    timeoutMs: number; instance?: string | null; contract?: string;
+    timeoutMs: number; instance?: string | null; contract?: string; document?: CallerDocument;
   }): Promise<Reply> {
     const controller = new AbortController();
+    const document = options.document;
+    document?.signal.throwIfAborted();
+    const signal = document ? AbortSignal.any([controller.signal, document.signal]) : controller.signal;
     const timer = setTimeout(() => controller.abort(), options.timeoutMs);
     try {
       const response = await doFetch(`${deps.baseUrl}${path}`, {
         method: 'POST',
         redirect: 'error',
-        signal: controller.signal,
+        signal,
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${deps.token}`,
           ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance } : {}),
+          ...(document ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
           ...(options.contract ? { [HOST_IPC_CONTRACT_HEADER]: options.contract } : {}),
         },
         body: JSON.stringify(body ?? null),
@@ -114,38 +128,39 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
       return { status: response.status, body: parsed };
     } catch {
+      document?.signal.throwIfAborted();
       if (controller.signal.aborted) throw createIpcError('CONNECTION_TIMEOUT', 'Host did not answer in time');
-      throw new ReattachNeeded('Host connection failed');
+      throw new ReattachNeeded('Host connection failed', options.instance ?? null);
     } finally {
       clearTimeout(timer);
     }
   }
 
   /** Learn or confirm the Host instance; `ready` is required before anything is forwarded. */
-  function attach(): Promise<boolean> {
+  function attach(): Promise<string | null> {
     attaching ??= (async () => {
       try {
         const reply = await post('/control/attachment', null, { timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS });
         const body = reply.body as { protocol?: unknown; instanceId?: unknown; ready?: unknown } | null;
         if (reply.status !== 200 || body?.protocol !== 1 || typeof body.instanceId !== 'string') {
           deps.log?.('Host attachment unavailable', { status: reply.status });
-          return false;
+          return null;
         }
         if (pinned && body.instanceId !== pinned) {
           // Rebinding is the window's handover, not this proxy's: the rest of the
           // window would still talk to the pinned instance.
           deps.log?.('Host instance changed; staying on the pinned instance', { pinned, attached: body.instanceId });
-          return false;
+          return null;
         }
         if (body.ready !== true) {
           deps.log?.('Host attachment not ready', { instanceId: body.instanceId });
-          return false;
+          return null;
         }
         if (body.instanceId !== instanceId) { manifest = null; mismatched.clear(); }
         instanceId = body.instanceId;
-        return true;
+        return body.instanceId;
       } catch (error) {
-        if (error instanceof ReattachNeeded || (error as { code?: unknown }).code === 'CONNECTION_TIMEOUT') return false;
+        if (error instanceof ReattachNeeded || (error as { code?: unknown }).code === 'CONNECTION_TIMEOUT') return null;
         throw error;
       }
     })().finally(() => { attaching = null; });
@@ -163,8 +178,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       // Throws CONNECTION_TIMEOUT or ReattachNeeded; neither is a definite answer.
       const reply = await post(HOST_IPC_MANIFEST_PATH, null, { timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS, instance });
       const body = reply.body as { protocol?: unknown; instanceId?: unknown; entries?: unknown; error?: unknown } | null;
-      if (reply.status === 409 && body?.error === HOST_IPC_REJECTION.instanceChanged) throw new ReattachNeeded('Host instance changed');
-      if (reply.status === 503 && body?.error === HOST_STOPPING) throw new ReattachNeeded('Host is stopping');
+      if (reply.status === 409 && body?.error === HOST_IPC_REJECTION.instanceChanged) throw new ReattachNeeded('Host instance changed', instance);
+      if (reply.status === 503 && body?.error === HOST_STOPPING) throw new ReattachNeeded('Host is stopping', instance);
       if (reply.status === 404) {
         // An older Host has no route: its dedicated routes keep working.
         deps.log?.('Host IPC manifest not offered', { status: reply.status });
@@ -191,10 +206,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   }
 
   /** Re-read the Host auth state once for all callers and hand it to the windows. */
-  function refreshOwner(): Promise<void> {
+  function refreshOwner(targetInstance: string | null = instanceId): Promise<void> {
     refreshing ??= (async () => {
       try {
-        const reply = await post('/api/auth/state', null, { timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS, instance: instanceId });
+        const reply = await post('/api/auth/state', null, { timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS, instance: targetInstance });
         if (reply.status === 200 && reply.body && typeof reply.body === 'object') deps.applyAuthState(reply.body);
       } catch (error) {
         deps.log?.('Host auth state refresh failed', { reason: error instanceof Error ? error.message : 'unknown' });
@@ -204,18 +219,19 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   }
 
   /** Shared by every call that hit an instance change or a lost connection. */
-  function reattach(): Promise<boolean> {
+  function reattach(): Promise<string | null> {
     reattaching ??= (async () => {
       manifest = null;
       mismatched.clear();
-      if (!(await attach())) return false;
-      await refreshOwner();
-      return true;
+      const attached = await attach();
+      if (!attached) return null;
+      await refreshOwner(attached);
+      return attached;
     })().finally(() => { reattaching = null; });
     return reattaching;
   }
 
-  function interpret(entry: HostIpcEntry, reply: Reply): unknown {
+  function interpret(entry: HostIpcEntry, reply: Reply, instance: string): unknown {
     const body = reply.body as { ok?: unknown; result?: unknown; error?: unknown } | null;
     if (reply.status === 200 && body?.ok === true) return body.result;
     const error = body?.error as { code?: unknown; message?: unknown } | string | undefined;
@@ -224,12 +240,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const message = typeof error === 'object' && typeof error?.message === 'string' ? error.message : `Host rejected ${entry.channel}`;
     switch (code) {
       case HOST_IPC_REJECTION.instanceChanged:
-        throw new ReattachNeeded('Host instance changed');
+        throw new ReattachNeeded('Host instance changed', instance);
       case HOST_STOPPING:
-        throw new ReattachNeeded('Host is stopping');
+        throw new ReattachNeeded('Host is stopping', instance);
       case HOST_IPC_REJECTION.ownerScopeChanged:
         // A missed auth event must not leave this window failing forever.
-        void refreshOwner();
+        void refreshOwner(instance);
         throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
       case HOST_IPC_REJECTION.contractMismatch:
         mismatched.add(entry.channel);
@@ -262,37 +278,68 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     }
   }
 
-  async function attempt(entry: HostIpcEntry, args: readonly unknown[], owner: HostIpcOwnerView): Promise<unknown> {
-    if (!instanceId && !(await attach())) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
-    const instance = instanceId!;
+  async function attempt(
+    entry: HostIpcEntry,
+    args: readonly unknown[],
+    owner: HostIpcOwnerView,
+    document?: CallerDocument,
+    explicitInstance?: string,
+  ): Promise<unknown> {
+    const instance = explicitInstance ?? instanceId ?? (await attach());
+    if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
     const fingerprint = hostIpcFingerprint(entry);
     const offered = await negotiated(instance);
+    document?.signal.throwIfAborted();
     if (offered.get(entry.channel) !== fingerprint || mismatched.has(entry.channel)) throw unsupported(entry);
+    // JSON.stringify turns trailing `undefined` array elements into `null`, which would fail
+    // non-nullable optional trailing positional params on the Host. Trim trailing `undefined`
+    // so calling `fn(a, undefined)` matches omitted optional args `fn(a)`.
+    let wireEnd = args.length;
+    while (wireEnd > 0 && args[wireEnd - 1] === undefined) wireEnd -= 1;
+    const wireArgs = wireEnd === args.length ? args : args.slice(0, wireEnd);
     const reply = await post(hostIpcPath(entry.channel), {
-      args, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
-    }, { timeoutMs: entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS, instance, contract: fingerprint });
-    return interpret(entry, reply);
+      args: wireArgs, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
+    }, { timeoutMs: entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS, instance, contract: fingerprint, document });
+    document?.signal.throwIfAborted();
+    return interpret(entry, reply, instance);
   }
 
   return {
-    async invoke(entry, args) {
+    async invoke(entry, args, document) {
+      document?.signal.throwIfAborted();
       const before = { instanceId, owner: deps.readOwner() };
       try {
-        return await attempt(entry, args, before.owner);
+        return await attempt(entry, args, before.owner, document);
       } catch (error) {
         if (!(error instanceof ReattachNeeded)) throw error;
-        if (entry.access !== 'read' || !(await reattach())) {
+        if (entry.access !== 'read') {
+          // Never replay a write automatically, and only clear cached attachment
+          // state if it still belongs to the failed instance so concurrent calls
+          // that already moved to a newer Host are never clobbered.
+          if (error.instance) {
+            if (manifest?.instanceId === error.instance) manifest = null;
+            if (instanceId === error.instance) {
+              mismatched.clear();
+              if (!pinned) instanceId = null;
+            }
+          }
+          throw createIpcError('CONNECTION_FAILED', 'Lost the connection to the Host; try again');
+        }
+        const attached = await reattach();
+        if (!attached) {
           throw createIpcError('CONNECTION_FAILED', 'Lost the connection to the Host; try again');
         }
         const after = deps.readOwner();
         // Same account required; generations only compare within one Host process
-        // (an unpinned proxy may have followed a replaced Host).
+        // (an unpinned proxy may have followed a replaced Host). Use the actual
+        // attempted instance so cold unpinned calls still detect same-Host bumps.
+        const previousInstance = error.instance ?? before.instanceId;
         const sameAccount = after.canEnterApp && after.dataOwnerId === before.owner.dataOwnerId
-          && (instanceId !== before.instanceId || after.ownerGeneration === before.owner.ownerGeneration);
+          && (attached !== previousInstance || after.ownerGeneration === before.owner.ownerGeneration);
         if (!sameAccount) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
         try {
           // The manifest check inside attempt() refuses a changed or missing contract.
-          return await attempt(entry, args, after);
+          return await attempt(entry, args, after, document, attached);
         } catch (retryError) {
           if (retryError instanceof ReattachNeeded) {
             throw createIpcError('CONNECTION_FAILED', 'Lost the connection to the Host; try again');
@@ -319,19 +366,44 @@ export function registerHostIpcProxies(input: {
   readonly proxy: HostIpcProxy;
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
+  readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => void) => void;
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
   const rawHandle = (target.__originalHandle ?? target.handle).bind(target);
   const entries = input.entries ?? HOST_IPC_ENTRIES;
+  // One signal cancels every in-flight invocation for the old document. The
+  // next document receives a fresh token even when its WebContents is reused.
+  const documents = new WeakMap<IpcMainInvokeEvent['sender'], { id: string; abort: AbortController }>();
+  const newDocument = () => ({ id: randomUUID(), abort: new AbortController() });
+  function currentDocument(sender: IpcMainInvokeEvent['sender']) {
+    let document = documents.get(sender);
+    if (document) return document;
+    document = newDocument();
+    documents.set(sender, document);
+    const revoke = () => documents.get(sender)?.abort.abort(createIpcError('CONNECTION_CANCELLED', 'The window document changed'));
+    sender.once('destroyed', () => { revoke(); documents.delete(sender); });
+    sender.on('did-start-navigation', (details, _url, isInPlace, isMainFrame) => {
+      if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isInPlace)) revoke();
+    });
+    // Until commit, even the outgoing main frame must use the revoked signal.
+    const renew = () => {
+      if (documents.get(sender)?.abort.signal.aborted) documents.set(sender, newDocument());
+    };
+    sender.on('did-navigate', () => { revoke(); documents.set(sender, newDocument()); });
+    sender.on('did-stop-loading', renew); // A cancelled navigation may keep the old frame.
+    return document;
+  }
   for (const entry of entries) {
     if (typeof input.admit[entry.sender] !== 'function') throw new Error(`No sender admission for ${entry.sender}`);
   }
+  input.trackWebContents?.(currentDocument);
   for (const entry of entries) {
     const admit = input.admit[entry.sender];
     input.ipcMain.removeHandler(entry.channel);
     rawHandle(entry.channel, async (event, ...args) => {
       admit(event);
-      return input.proxy.invoke(entry, args);
+      const { id, abort } = currentDocument(event.sender);
+      return input.proxy.invoke(entry, args, { id, signal: abort.signal });
     });
   }
   return entries.map((entry) => entry.channel);

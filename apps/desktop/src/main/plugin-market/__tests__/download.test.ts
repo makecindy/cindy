@@ -21,9 +21,10 @@ vi.mock('../../downloader/retry', async (importOriginal) => {
 
 import { downloadVerifiedPlugin } from '../download';
 import * as downloader from '../../downloader/index';
+import { Scheduler } from '../../downloader/scheduler';
 
 const realSetTimeout = globalThis.setTimeout;
-const realDownload = downloader.download;
+const realEnqueue = Scheduler.prototype.enqueue;
 const controllers: AbortController[] = [];
 const transfers: Promise<unknown>[] = [];
 const retryDelays: number[] = [];
@@ -45,9 +46,9 @@ const files: string[] = [];
 beforeEach(() => {
   host.packaged = false; host.endpoint = 'http://127.0.0.1:43340';
   // Keep the real scheduler, transport and disk writes; own cancellation at the test boundary.
-  vi.spyOn(downloader, 'download').mockImplementation(options => {
+  vi.spyOn(Scheduler.prototype, 'enqueue').mockImplementation(function (this: Scheduler, options) {
     const controller = new AbortController(); controllers.push(controller);
-    const pending = realDownload({ ...options, signal: controller.signal, onRetry: event => {
+    const pending = realEnqueue.call(this, { ...options, signal: controller.signal, onRetry: event => {
       retryDelays.push(event.delayMs); options.onRetry?.(event);
     } });
     transfers.push(pending);
@@ -83,12 +84,48 @@ function expected(bytes: Buffer) {
 }
 
 describe('downloadVerifiedPlugin', () => {
-  it('downloads the exact local development object and still verifies its bytes', async () => {
+  // #15098 (unit): a pending hotfix used to occupy the only slot even for local market packages.
+  it('verifies local market packages in order while a background download is waiting for headers', async ({ signal }) => {
     const bytes = Buffer.from('local fixture');
-    fetchMock.mockResolvedValue(new Response(bytes));
-    const file = target();
-    await downloadVerifiedPlugin('http://127.0.0.1:43340/dev-local/object?key=fixture', expected(bytes), file);
-    expect(fs.readFileSync(file).equals(bytes)).toBe(true);
+    let releaseBackground!: (response: Response) => void;
+    const headers = new Promise<Response>(resolve => { releaseBackground = resolve; });
+    const backgroundStarted = new Promise<void>(resolve => {
+      fetchMock.mockImplementationOnce(() => {
+        resolve();
+        return headers;
+      });
+    });
+    const finishBackground = () => releaseBackground(new Response(bytes));
+    signal.addEventListener('abort', finishBackground, { once: true });
+    fetchMock.mockResolvedValueOnce(new Response(bytes));
+    const background = downloader.download({
+      url: 'https://downloads.example.test/hotfix',
+      targetPath: target(),
+      sha256: expected(bytes).sha256,
+    });
+    const firstFile = target();
+    const secondFile = target();
+    const localUrl = 'http://127.0.0.1:43340/dev-local/object';
+    fetchMock.mockImplementationOnce(() => {
+      // A second market request can start only after the first verified package is published.
+      expect(fs.readFileSync(firstFile)).toEqual(bytes);
+      return new Response(bytes);
+    });
+    try {
+      await backgroundStarted;
+      const packages = await Promise.allSettled([
+        downloadVerifiedPlugin(localUrl + '?key=first', expected(bytes), firstFile),
+        downloadVerifiedPlugin(localUrl + '?key=second', expected(bytes), secondFile),
+      ]);
+      signal.throwIfAborted();
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(packages.map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect(fs.readFileSync(secondFile)).toEqual(bytes);
+    } finally {
+      signal.removeEventListener('abort', finishBackground);
+      finishBackground();
+      await background;
+    }
   });
   it.each(['packaged', 'remote', 'other-port', 'other-path'] as const)('rejects %s HTTP before making a request', async boundary => {
     host.packaged = boundary === 'packaged';
