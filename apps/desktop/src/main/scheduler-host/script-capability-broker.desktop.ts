@@ -51,6 +51,8 @@ export class SchedulerScriptCapabilityBroker extends SharedBroker {
             preSend: () => { guard(); options?.preSend?.(); } }), device, request),
       },
       residentStateStore: resolveStore,
+      // 代次门卫读的就是这份租约存储：漏传会让 STALE_GENERATION 静默失效。
+      residentLeaseStore,
       notifyUser,
     });
   }

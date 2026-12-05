@@ -10,13 +10,13 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 
 import { registerAgentProcess } from '../process-monitor/codex-process-registry.js';
+import { collectDescendantPids, scanOsProcesses } from '../process-monitor/agent-scan.js';
 import { buildScriptEnv } from './script-runner.js';
 import { killProcessTree } from './proc-util.js';
 import {
   SCRIPT_FRAME_CAP,
   SCRIPT_MAX_INFLIGHT_CALLS,
   SCRIPT_PROTOCOL,
-  SCRIPT_RESULT_CAP,
   createScriptFrameSession,
   serializeScriptFrame,
   type EventFrame,
@@ -96,6 +96,10 @@ export class ResidentScriptExecutor {
   private stderrWindowCount = 0;
   private stderrDropped = 0;
   private killFallbackTimer: NodeJS.Timeout | null = null;
+  /** 宿主主动杀过进程树；此时退出清理已由 taskkill/组杀负责，避免重复扫描。 */
+  private hostTerminating = false;
+  /** 已请求 stop/收尾，根进程退出属于预期路径；只对意外退出做后代清扫。 */
+  private exitRequested = false;
   private readonly stderrLinesPerSecond: number;
   private peerProtocol: 'cindy-script/1' | 'xdt-maker-script/1' | null = null;
   private readonly session = createScriptFrameSession({ mode: 'resident' });
@@ -244,11 +248,13 @@ export class ResidentScriptExecutor {
 
   /** Ask the script to exit; it must answer with a final complete. */
   sendStop(reason: string): void {
+    this.exitRequested = true;
     this.writeFrame({ type: 'stop', reason });
   }
 
   /** Close stdin after the final complete and all inflight calls settled. */
   finishLifecycle(): void {
+    this.exitRequested = true;
     const finish = () => {
       try {
         this.child?.stdin?.end();
@@ -271,6 +277,7 @@ export class ResidentScriptExecutor {
   }
 
   kill(): void {
+    this.hostTerminating = true;
     this.unregisterProcess?.();
     this.unregisterProcess = null;
     // 先关 stdin：即使树杀失败，脚本也会看到 EOF 而不是继续挂在管道上。
@@ -409,17 +416,22 @@ export class ResidentScriptExecutor {
     const task = (async () => {
       try {
         const result = await this.options.handleCall(method, params);
-        const serialized = JSON.stringify(result ?? null);
-        if (serialized.length > SCRIPT_RESULT_CAP) {
+        const reply = { type: 'call_result' as const, id, ok: true as const, result: result ?? null };
+        // 上限按「整帧」算，而不是借用一次性的结果摘要上限（SCRIPT_RESULT_CAP，8 KB）：
+        // state.set 能写进去的内容必须还能被 state.get 读回来，否则合法状态写得进读不出。
+        if (serializeScriptFrame(reply as unknown as Record<string, unknown>, SCRIPT_PROTOCOL).length > SCRIPT_FRAME_CAP) {
           this.writeFrame({
             type: 'call_result',
             id,
             ok: false,
-            error: { code: 'RESULT_TOO_LARGE', message: `能力返回值超过 ${SCRIPT_RESULT_CAP} 字节上限` },
+            error: {
+              code: 'RESULT_TOO_LARGE',
+              message: `能力返回值超过单帧 ${SCRIPT_FRAME_CAP} 字符上限`,
+            },
           });
           return;
         }
-        this.writeFrame({ type: 'call_result', id, ok: true, result: result ?? null });
+        this.writeFrame(reply);
       } catch (error) {
         this.writeFrame({
           type: 'call_result',
@@ -447,6 +459,51 @@ export class ResidentScriptExecutor {
     }
   }
 
+  /**
+   * 清理根进程自行退出后遗留的后代。POSIX 直接杀整个进程组（spawn 时 detached），
+   * Windows 的 PPID 在父进程退出后仍保留原值，按快照里的父子链找出孙子再逐个终止。
+   */
+  private async killLeftoverDescendants(): Promise<void> {
+    const pid = this.child?.pid;
+    if (pid == null) return;
+    if (process.platform !== 'win32') {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        // 进程组已不存在（正常收尾）。
+      }
+      return;
+    }
+    const collect = async () => {
+      const snapshot = await scanOsProcesses();
+      const rows = new Map(snapshot.rows.map(row => [row.pid, row]));
+      return {
+        rows,
+        pids: collectDescendantPids(pid, snapshot.childrenByParent).filter(candidate => candidate !== pid),
+      };
+    };
+    try {
+      const first = await collect();
+      if (first.pids.length === 0) return;
+      // 根进程退出后 PID 可能被复用：终止前再扫一次，只杀出生身份仍一致的后代。
+      const second = await collect();
+      for (const candidate of first.pids) {
+        const before = first.rows.get(candidate);
+        const current = second.rows.get(candidate);
+        if (!before || !current || before.startIdentity === null || current.startIdentity !== before.startIdentity) {
+          continue;
+        }
+        try {
+          process.kill(candidate, 'SIGKILL');
+        } catch {
+          // 已退出或无权终止：尽力而为。
+        }
+      }
+    } catch {
+      // 进程扫描失败（worker 崩溃/超时）时降级为不清理。
+    }
+  }
+
   private handleExit(code: number | null, signal: NodeJS.Signals | null, error?: Error): void {
     if (this.exited) return;
     this.exited = true;
@@ -454,21 +511,33 @@ export class ResidentScriptExecutor {
       clearTimeout(this.killFallbackTimer);
       this.killFallbackTimer = null;
     }
-    this.exitInfo = { code, signal, ...(error ? { error } : {}) };
-    // 正常退出同样要撤销进程面板登记，否则面板会留下一个已经不存在的脚本条目。
-    this.unregisterProcess?.();
-    this.unregisterProcess = null;
+    // 根进程退出就标成「已退出」，但脚本起过的后台子孙可能还活着：等清理完成
+    // 再通知监督器，否则旧后台进程会在下一次启动时与新进程撞车。
+    void this.finalizeExit(code, signal, error);
+  }
+
+  private async finalizeExit(code: number | null, signal: NodeJS.Signals | null, error?: Error): Promise<void> {
     try {
-      this.child?.stdin?.destroy();
-    } catch {
-      // ignore
+      // 根进程自行退出时先清完后代再通知监督器；宿主主动 kill / stop / 收尾
+      // 的路径已由 taskkill、进程组杀或脚本自身负责，不再重复扫描。
+      if (!this.hostTerminating && !this.exitRequested) await this.killLeftoverDescendants();
+    } finally {
+      this.exitInfo = { code, signal, ...(error ? { error } : {}) };
+      // 正常退出同样要撤销进程面板登记，否则面板会留下一个已经不存在的脚本条目。
+      this.unregisterProcess?.();
+      this.unregisterProcess = null;
+      try {
+        this.child?.stdin?.destroy();
+      } catch {
+        // ignore
+      }
+      if (this.eventWaiter) {
+        const waiter = this.eventWaiter;
+        this.eventWaiter = null;
+        waiter.reject(new Error(`常驻执行体在事件完成前退出(code=${code ?? 'null'})`));
+      }
+      this.resolveExit(this.exitInfo);
+      this.options.onExit(this.exitInfo);
     }
-    if (this.eventWaiter) {
-      const waiter = this.eventWaiter;
-      this.eventWaiter = null;
-      waiter.reject(new Error(`常驻执行体在事件完成前退出(code=${code ?? 'null'})`));
-    }
-    this.resolveExit(this.exitInfo);
-    this.options.onExit(this.exitInfo);
   }
 }

@@ -1580,6 +1580,16 @@ describe("SchedulerScriptCapabilityBroker state capabilities", () => {
     expect(got).toEqual({ key: "cursor", found: true, value: 7 });
   });
 
+  it("reads back a state value above the one-shot summary cap but within the frame cap", async () => {
+    // PR #15827 review (P1)：16 KB 远低于状态文件 256 KB 上限，get 不能按 8 KB 摘要上限截断。
+    const broker = stateBroker();
+    const value = "x".repeat(16 * 1024);
+    await broker.call({ method: "state.set", params: { key: "blob", value } }, new Set(["state.set"]), { schedule: schedule() });
+    const got = (await broker.call({ method: "state.get", params: { key: "blob" } }, new Set(["state.get"]), { schedule: schedule() })) as { found: boolean; value: unknown };
+    expect(got.found).toBe(true);
+    expect(got.value).toBe(value);
+  });
+
   it("missing keys report found=false; null-valued keys report found=true", async () => {
     const broker = stateBroker();
     const missing = (await broker.call({ method: "state.get", params: { key: "nope" } }, new Set(["state.get"]), { schedule: schedule() })) as { found: boolean };
@@ -1606,6 +1616,22 @@ describe("SchedulerScriptCapabilityBroker state capabilities", () => {
       .rejects.toMatchObject({ code: "UNSUPPORTED_CAPABILITY" });
     await expect(bare.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set(["state.set"]), { schedule: schedule() }))
       .rejects.toMatchObject({ code: "UNSUPPORTED_CAPABILITY" });
+  });
+
+  it("desktop constructor passes the lease store so stale generations are rejected", async () => {
+    // 桌面构造器曾经只把租约存储取出来、没转给 SharedBroker：代次门卫因存储缺失
+    // 直接返回，旧执行体仍可能写状态/发通知（review P1 Security）。
+    const broker = new SchedulerScriptCapabilityBroker({
+      residentStateStore: new ResidentStateStore(dir),
+      residentLeaseStore: {
+        read: async () => ({ scheduleId: "sched-1", generation: 2 }),
+      } as never,
+    });
+    await expect(broker.call(
+      { method: "state.get", params: { key: "k" } },
+      new Set(["state.get"]),
+      { schedule: schedule({ id: "sched-1" }), generation: 1 },
+    )).rejects.toMatchObject({ code: "STALE_GENERATION" });
   });
 
   it("stale resident generations cannot read or write state", async () => {

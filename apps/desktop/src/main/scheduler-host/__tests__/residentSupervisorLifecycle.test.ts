@@ -300,6 +300,27 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(fakes).toHaveLength(1);
   });
 
+  it('still enforces the start deadline after the only caller cancels its wait', async () => {
+    // PR #15827 review (P1)：调用方的取消只结束「等」，启动期限与执行体本身不受影响。
+    const { supervisor, fakes } = harness({ fake: { ready: false } });
+    const input = schedule();
+    const controller = new AbortController();
+    const started = supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: controller.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await expect(started).rejects.toThrow(/aborted/);
+    expect(fakes[0]!.state.killCalls).toBe(0);
+
+    // 没有第二个调用方时，实例级启动期限仍要兜底把起不来的执行体杀掉。
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(fakes[0]!.state.killCalls).toBe(1);
+    expect(supervisor.statusFor(input.id).state).not.toBe('circuit_open');
+  });
+
   it('keeps a long event alive while heartbeats keep arriving', async () => {
     let releaseEvent!: (frame: unknown) => void;
     const { supervisor, fakes } = harness({
@@ -553,6 +574,22 @@ describe('ResidentSupervisor lifecycle', () => {
     });
     await expect(stale.options.handleCall('state.get', { key: 'x' })).rejects.toThrow('代次已失效');
     expect(inst.lastActivityAt).toBe(before);
+  });
+
+  it('skips orphan sweeps entirely on a passive instance', async () => {
+    // PR #15827 review (P1)：双开时被动实例手动 Run now 不能把正式实例的健康租约当孤儿。
+    const { supervisor, leaseStore, fakes } = harness({ supervisor: { isPassive: () => true } });
+    const list = vi.spyOn(leaseStore, 'list');
+    const input = schedule();
+    await supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: signal(),
+    });
+    expect(list).not.toHaveBeenCalled();
+    expect(fakes).toHaveLength(1);
+    expect(await supervisor.sweepOrphans()).toBe(0);
+    expect(list).not.toHaveBeenCalled();
   });
 
   it('cleans up an orphan only after verifying pid start time', async () => {

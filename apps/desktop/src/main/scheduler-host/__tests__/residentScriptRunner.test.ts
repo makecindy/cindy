@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -75,6 +75,51 @@ const silentFixture = `
 const readline = require('node:readline');
 readline.createInterface({ input: process.stdin });
 setInterval(() => {}, 60_000);
+`;
+
+const capabilityCapFixture = `
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+const emit = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
+const pending = new Map();
+rl.on('line', line => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') {
+    emit({ protocol: 'cindy-script/1', type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: frame.heartbeatIntervalMs });
+  } else if (frame.type === 'call_result') {
+    const settle = pending.get(frame.id);
+    if (settle) { pending.delete(frame.id); settle(frame); }
+  } else if (frame.type === 'event') {
+    (async () => {
+      const outcomes = [];
+      for (const method of ['small', 'large']) {
+        const id = 'cap-' + method;
+        const reply = new Promise(resolve => pending.set(id, resolve));
+        emit({ protocol: 'cindy-script/1', type: 'call', id, method, params: {} });
+        const result = await reply;
+        outcomes.push(result.ok ? result.result.value.length : result.error.code);
+      }
+      emit({ protocol: 'cindy-script/1', type: 'event_result', seq: frame.seq, ok: true, summary: JSON.stringify(outcomes) });
+    })();
+  }
+});
+rl.on('close', () => process.exit(0));
+`;
+
+const orphanFixture = (pidFile: string) => `
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const readline = require('node:readline');
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 15000);'], { stdio: 'ignore', detached: process.platform === 'win32' });
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', line => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') {
+    process.stdout.write(JSON.stringify({ protocol: 'cindy-script/1', type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: frame.heartbeatIntervalMs }) + '\\n');
+    setTimeout(() => process.exit(0), 200);
+  }
+});
 `;
 
 const children: ResidentScriptExecutor[] = [];
@@ -177,6 +222,39 @@ describe('ResidentScriptExecutor (real child process)', () => {
     expect(outcomes.slice(0, 10).every((entry) => entry.ok)).toBe(true);
     expect(outcomes[10]).toMatchObject({ ok: false, error: { code: 'RATE_LIMITED' } });
     expect(notifyUser).toHaveBeenCalledTimes(10);
+  });
+
+  it('accepts capability results within the frame cap and rejects only frames above it', async () => {
+    const { instance } = executor(await fixtureCommand(capabilityCapFixture), {
+      handleCall: async method => ({ value: 'x'.repeat(method === 'small' ? 16 * 1024 : 300 * 1024) }),
+    });
+    instance.start();
+    await instance.waitForReady(5_000);
+    const result = await instance.sendEvent(1, { trigger: 'manual' }, Date.now(), 'run-1');
+    expect(JSON.parse(String(result.summary))).toEqual([16 * 1024, 'RESULT_TOO_LARGE']);
+  });
+
+  it('kills descendants left behind when the root exits by itself', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cindy-resident-orphan-'));
+    dirs.push(dir);
+    const pidFile = join(dir, 'grandchild.pid');
+    const { instance, onExit } = executor(await fixtureCommand(orphanFixture(pidFile)));
+    instance.start();
+    await instance.waitForReady(5_000);
+    await vi.waitFor(async () => {
+      await expect(readFile(pidFile, 'utf8')).resolves.toMatch(/^\d+$/);
+    }, { timeout: 5_000 });
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalled(), { timeout: 10_000 });
+    const pid = Number((await readFile(pidFile, 'utf8')).trim());
+    await vi.waitFor(() => {
+      let alive = true;
+      try {
+        process.kill(pid, 0);
+      } catch {
+        alive = false;
+      }
+      expect(alive).toBe(false);
+    }, { timeout: 5_000 });
   });
 
   it('keeps only the newest stderr lines and records restart markers', async () => {

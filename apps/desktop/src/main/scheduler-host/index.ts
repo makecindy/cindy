@@ -195,11 +195,15 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
             : promptRunner.fire(schedule, ctx);
         }),
     };
-    const primaryGuard = withPluginAutomationHost(baseRunner, runtime.automationAccount);
+    // 执行体钩子必须先挂到 runner 再交给包装器：包装器负责按
+    // 插件执行机/伙伴主电脑规则决定能否在本机启动，不能绕过它们直接挂在最外层。
+    const hookedBase: ScheduleRunner = {
+      ...baseRunner,
+      ...(runtime.ensureResidentExecutor ? { ensureResidentExecutor: runtime.ensureResidentExecutor } : {}),
+      ...(runtime.releaseResidentExecutor ? { releaseResidentExecutor: runtime.releaseResidentExecutor } : {}),
+    };
+    const primaryGuard = withPluginAutomationHost(hookedBase, runtime.automationAccount);
     const runner = runtime.wrapRunner ? runtime.wrapRunner(primaryGuard) : primaryGuard;
-    // 包装器只转发 fire；持续运行的两个钩子挂在最外层，引擎才能看见。
-    if (runtime.ensureResidentExecutor) runner.ensureResidentExecutor = runtime.ensureResidentExecutor;
-    if (runtime.releaseResidentExecutor) runner.releaseResidentExecutor = runtime.releaseResidentExecutor;
 
     // 双开让位开关:同一台机器同时跑 dev + release(共用同一 userData/DB)时,
     // 给其中一个实例(通常 dev)设 XDT_SCHEDULER_PASSIVE=1 → 本实例不参与自动触发

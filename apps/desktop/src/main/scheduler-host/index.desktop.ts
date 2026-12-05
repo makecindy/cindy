@@ -203,6 +203,8 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
     });
     const supervisor = new ResidentSupervisor({
       leaseStore,
+      // 被动实例只服务本进程手动 Run now，清扫会把正式实例的健康租约当孤儿。
+      isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
       logger: deps.logger,
       callCapability: ({ schedule, generation, runId, method, params }) => broker.call(
         { method, params },

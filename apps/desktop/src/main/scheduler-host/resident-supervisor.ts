@@ -10,6 +10,9 @@
  * resident-script-runner.ts，能力中介在 script-capability-broker.ts。
  */
 
+import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+
 import {
   resolveResidentConfig,
   SCHEDULER_SUSPEND_GAP_MS,
@@ -28,6 +31,7 @@ import type {
   ResidentLeaseState,
   ResidentLeaseStore,
 } from './resident-lease-store.js';
+import { scanOsProcesses } from '../process-monitor/agent-scan.js';
 import {
   ResidentScriptExecutor,
   type ResidentExecutorOptions,
@@ -78,6 +82,11 @@ export interface ResidentSupervisorDeps {
   /** 进程启动时间（ms，测试注入）；核对不了返回 null。 */
   readProcessStartTime?: (pid: number) => Promise<number | null>;
   killProcessTree?: (pid: number) => void;
+  /**
+   * 本实例是否被动（双开时 dev 让位）。被动实例不抢触发器，也不能在启动时
+   * 按租约杀掉另一个实例正在监督的执行体。
+   */
+  isPassive?: () => boolean;
 }
 
 interface PendingEvent {
@@ -113,6 +122,8 @@ interface Instance {
   circuitUntil: number | null;
   hardCircuit: boolean;
   backoffTimer: ReturnType<typeof setTimeout> | null;
+  /** 启动期限计时器：与「等待方取消」解耦，只有真正就绪/退出才停。 */
+  startDeadlineTimer: ReturnType<typeof setTimeout> | null;
   /** 已为哪一代安排过退避重启；同一代退出与启动等待会同时报错，只能记一次。 */
   restartScheduledGeneration: number | null;
   starting: Promise<void> | null;
@@ -312,6 +323,11 @@ export class ResidentSupervisor {
 
   /** 启动时按租约核对并清理上一代执行体。返回清理数量（测试/日志用）。 */
   async sweepOrphans(): Promise<number> {
+    if (this.deps.isPassive?.()) {
+      // 被动实例与另一个实例共用同一个库：它扫到的 active 租约属于对方，不是孤儿。
+      this.deps.logger?.info?.('[resident-supervisor] orphan sweep skipped: passive instance');
+      return 0;
+    }
     if (this.sweeping) return this.sweeping;
     const job = (async (): Promise<number> => {
       const store = this.deps.leaseStore as ResidentLeaseStore & { list?: () => Promise<ResidentLease[]> };
@@ -413,6 +429,7 @@ export class ResidentSupervisor {
     this.clearWatchdog();
     for (const inst of this.instances.values()) {
       this.clearBackoff(inst);
+      this.clearStartDeadline(inst);
       inst.executor?.kill();
     }
     this.instances.clear();
@@ -453,6 +470,7 @@ export class ResidentSupervisor {
       circuitUntil: null,
       hardCircuit: false,
       backoffTimer: null,
+      startDeadlineTimer: null,
       restartScheduledGeneration: null,
       starting: null,
       attaching: null,
@@ -636,6 +654,7 @@ export class ResidentSupervisor {
       executor.start();
       inst.pid = executor.pid;
       inst.startedAt = executor.startedAt;
+      this.armStartDeadline(inst);
       await this.flushLease(inst, {
         state: 'starting',
         pid: inst.pid,
@@ -675,7 +694,6 @@ export class ResidentSupervisor {
       const finish = (error?: Error) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
         const index = inst.readyWaiters.indexOf(waiter);
         if (index >= 0) inst.readyWaiters.splice(index, 1);
@@ -687,27 +705,38 @@ export class ResidentSupervisor {
         reject: (error: Error) => finish(error),
       };
       const onAbort = () => {
-        // 等待方取消不等于执行体要停：启动继续在后台完成，下一次 ensure 直接复用。
-        // 若启动最终失败，startInstance 的超时/退出路径仍会回收并按策略重启。
+        // 等待方取消（单次触发预算用尽等）不等于执行体要停：启动继续跑完，
+        // 起不来的兜底由实例级启动期限计时器负责，下一次 ensure 直接复用。
         finish(abortError());
       };
-      const timer = setTimeout(() => {
-        if (inst.state === 'ready' || inst.state === 'busy') {
-          finish();
-          return;
-        }
-        inst.lastError = '执行体未在启动超时内就绪';
-        inst.startTimedOut = true;
-        this.killExecutor(inst, 'start-timeout');
-        finish(new Error(inst.lastError));
-      }, inst.config.startTimeoutMs);
       inst.readyWaiters.push(waiter);
       signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
 
+  /** 实例级启动期限：与等待方取消解耦，超时未就绪才杀执行体。 */
+  private armStartDeadline(inst: Instance): void {
+    this.clearStartDeadline(inst);
+    inst.startDeadlineTimer = setTimeout(() => {
+      inst.startDeadlineTimer = null;
+      if (!inst.executor || inst.executor.hasExited) return;
+      if (inst.state === 'ready' || inst.state === 'busy') return;
+      inst.lastError = '执行体未在启动超时内就绪';
+      inst.startTimedOut = true;
+      this.killExecutor(inst, 'start-timeout');
+    }, inst.config.startTimeoutMs);
+    inst.startDeadlineTimer.unref?.();
+  }
+
+  private clearStartDeadline(inst: Instance): void {
+    if (!inst.startDeadlineTimer) return;
+    clearTimeout(inst.startDeadlineTimer);
+    inst.startDeadlineTimer = null;
+  }
+
   private handleReady(inst: Instance): void {
     if (!inst.executor || inst.executor.hasExited) return;
+    this.clearStartDeadline(inst);
     // 退出/收尾之后迟到的 ready 不再复活执行体。
     if (inst.state === 'circuit_open' || inst.state === 'stopping' || inst.state === 'completed') return;
     inst.state = 'ready';
@@ -789,6 +818,7 @@ export class ResidentSupervisor {
       // release 已收口，重复通知无害。
     }
     inst.pid = null;
+    this.clearStartDeadline(inst);
     if (inst.pendingEvent) {
       const pending = inst.pendingEvent;
       inst.pendingEvent = null;
@@ -913,6 +943,7 @@ export class ResidentSupervisor {
 
   private async stopInstance(inst: Instance, signal: AbortSignal, graceMs: number): Promise<void> {
     this.clearBackoff(inst);
+    this.clearStartDeadline(inst);
     let executor = inst.executor;
     if (!executor && inst.starting) {
       await Promise.race([
@@ -1197,7 +1228,6 @@ export function isPidAlive(pid: number): boolean {
 }
 
 async function readProcessStartTime(pid: number): Promise<number | null> {
-  const { execFile } = await import('node:child_process');
   try {
     if (process.platform === 'win32') {
       const output = await new Promise<string>((resolve, reject) => {
@@ -1212,11 +1242,11 @@ async function readProcessStartTime(pid: number): Promise<number | null> {
       return Number.isFinite(parsed) ? parsed : null;
     }
     if (process.platform === 'linux') {
-      const stat = await import('node:fs/promises').then(fs => fs.readFile(`/proc/${pid}/stat`, 'utf8'));
+      const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
       const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
       const startTicks = Number(fields[19]);
       if (!Number.isFinite(startTicks)) return null;
-      const uptime = await import('node:fs/promises').then(fs => fs.readFile('/proc/uptime', 'utf8'));
+      const uptime = await readFile('/proc/uptime', 'utf8');
       const uptimeSec = Number(uptime.split(/\s+/)[0]);
       const bootTime = Date.now() - uptimeSec * 1000;
       return bootTime + startTicks * 10; // USER_HZ=100 on supported platforms
@@ -1238,11 +1268,10 @@ async function sampleRssMb(pid: number): Promise<number | null> {
     const treeMb = await sampleProcessTreeMb(pid);
     if (treeMb !== null) return treeMb;
     if (process.platform === 'linux') {
-      const status = await import('node:fs/promises').then(fs => fs.readFile(`/proc/${pid}/status`, 'utf8'));
+      const status = await readFile(`/proc/${pid}/status`, 'utf8');
       const match = /VmRSS:\s+(\d+) kB/.exec(status);
       return match ? Number(match[1]) / 1024 : null;
     }
-    const { execFile } = await import('node:child_process');
     const output = await new Promise<string>((resolve, reject) => {
       execFile('ps', ['-o', 'rss=', '-p', String(pid)], (error, stdout) => (error ? reject(error) : resolve(stdout)));
     });
@@ -1261,9 +1290,7 @@ async function sampleProcessTreeMb(pid: number): Promise<number | null> {
   if (!processTreeSnapshot || now - processTreeSnapshot.at > 5_000) {
     processTreeSnapshot = {
       at: now,
-      rows: import('../process-monitor/agent-scan.js').then(snapshot =>
-        snapshot.scanOsProcesses().then(result => result.rows),
-      ),
+      rows: scanOsProcesses().then(result => result.rows),
     };
   }
   const rows = await processTreeSnapshot.rows;
@@ -1302,7 +1329,7 @@ function killTree(pid: number): void {
   try {
     if (process.platform === 'win32') {
       // 尽力而为：外层 cmd.exe 的进程树由 taskkill 收；失败由前两道防线兜底。
-      require('node:child_process').execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
       return;
     }
     process.kill(-pid, 'SIGKILL');

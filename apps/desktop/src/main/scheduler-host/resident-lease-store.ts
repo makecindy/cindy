@@ -109,7 +109,22 @@ export class DrizzleResidentLeaseStore implements ResidentLeaseStore {
           .onConflictDoNothing()
           .run();
         const changes = (inserted as unknown as { changes?: number }).changes;
-        if (changes === 1) return this.read(scheduleId);
+        // 返回**本次**写入的代次，而不是再读一次：并发换代时重读可能读到别人的
+        // 更新行，调用方就会拿着别人的代次去写状态（codex P1）。
+        if (changes === 1) {
+          return {
+            scheduleId,
+            generation: 1,
+            state: 'starting',
+            pid: null,
+            startedAt: null,
+            lastActiveAt: now,
+            restartCount: 0,
+            restartTimestamps: [],
+            lastError: null,
+            updatedAt: now,
+          };
+        }
         continue; // 另一进程刚插入，重读再抢
       }
       const nextGeneration = current.generation + 1;
@@ -132,7 +147,20 @@ export class DrizzleResidentLeaseStore implements ResidentLeaseStore {
         )
         .run();
       const changes = (updated as unknown as { changes?: number }).changes;
-      if (changes === 1) return this.read(scheduleId);
+      // CAS 成功就按本次 SET 的值返回：再读一次可能读到别的进程刚写的新代次，
+      // 让本进程拿着不属于自己的代次写租约（codex P1）。
+      if (changes === 1) {
+        return {
+          ...current,
+          generation: nextGeneration,
+          state: 'starting',
+          pid: null,
+          startedAt: null,
+          lastActiveAt: now,
+          lastError: null,
+          updatedAt: now,
+        };
+      }
       // CAS 失败：别的进程抢先换代，本轮放弃（调用方按 GENERATION_CONFLICT 处理）。
     }
     return null;

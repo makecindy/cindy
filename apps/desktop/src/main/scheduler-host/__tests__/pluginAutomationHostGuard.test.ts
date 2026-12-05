@@ -95,3 +95,32 @@ it('rechecks owner scope after acquiring a lease and releases it if the task cha
   expect(fire).not.toHaveBeenCalled();
   expect(grants.mock.calls.map(c => c[0])).toEqual(['acquire', 'release']);
 });
+
+// PR #15827 review (P1): the resident executor was attached at the outermost hook, so a
+// scheduler on the wrong computer started the script before any host check ran.
+it('gates the resident executor behind the same host check as fire', async () => {
+  const fired = vi.fn(async () => ({ sessionId: 'synthetic' }));
+  const started = vi.fn(async () => {});
+  const released = vi.fn(async () => {});
+  const runner = { fire: fired, ensureResidentExecutor: started, releaseResidentExecutor: released };
+  const signal = new AbortController().signal;
+  const input = (overrides: Partial<Schedule>) => ({
+    schedule: { ...schedule, ...overrides } as Schedule,
+    config: {} as never,
+    signal,
+  });
+
+  const offline = withPluginAutomationHost(runner);
+  await offline.ensureResidentExecutor!(input({ primaryHostKey: 'public/cindy-house' }));
+  expect(started).not.toHaveBeenCalled();
+  expect(released).toHaveBeenCalledOnce();
+
+  const remote = withPluginAutomationHost(runner, () => ({ run: async () => ({ granted: true, validForMs: 60_000 }) }));
+  await remote.ensureResidentExecutor!(input({ modelAgentDeviceId: 'studio' }));
+  expect(started).not.toHaveBeenCalled();
+
+  await remote.ensureResidentExecutor!(input({ primaryHostKey: undefined }));
+  await remote.ensureResidentExecutor!(input({}));
+  expect(started).toHaveBeenCalledTimes(2);
+  expect(released).toHaveBeenCalledTimes(2);
+});
