@@ -13,6 +13,7 @@ import { toast } from '@/lib/toast';
 import type { ComponentProps, ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
 import { DOMSerializer, Slice } from '@tiptap/pm/model';
+import { TextSelection } from '@tiptap/pm/state';
 import { serializeEditorSlice } from '../composerContentSerialization';
 import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
@@ -1509,6 +1510,53 @@ it('copies and cuts ranges that contain oversized pasted-text chips as full plai
 });
 
 // 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 在不可编辑状态派发 cut，剪贴板仍收到全文且文档不变。
+// - Bug 依据：PR #14934 review P2；DOM cut hook 可在 Tiptap 非编辑时运行并误删锁定草稿。
+// - 覆盖缺口：现有 copy/cut 用例只覆盖普通可编辑状态。
+// - 最小失败输入与 tier：单个 >2M pasted-text chip 的 NodeSelection；unit。
+// - 性能预算：复用现有组件测试，不额外挂载 editor 或复制第二份大正文。
+it('copies oversized text but refuses to delete it when the composer is locked', async () => {
+  supplyRangeGeometry();
+  renderComposer({
+    sessionId: 'composer-regression',
+    runtimeAgentKind: 'claude-code',
+    vendorKey: 'cc',
+    initialWorkingDir: '/synthetic-workspace',
+    initialModel: 'paste-model',
+    initialProviderId: 'paste-provider',
+    onSend: vi.fn().mockResolvedValue(true),
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  const original = 'locked draft '.repeat(200_001);
+  await act(async () => h.editor!.commands.setContent({
+    type: 'doc',
+    content: [{ type: 'paragraph', content: [{
+      type: 'pastedTextChip', attrs: { text: original, display: 'Pasted text (1 line)' },
+    }] }],
+  }));
+  let chipPosition = -1;
+  h.editor!.state.doc.descendants((node, position) => {
+    if (node.type.name === 'pastedTextChip') chipPosition = position;
+  });
+  await act(async () => h.editor!.commands.setNodeSelection(chipPosition));
+  await act(async () => h.editor!.setEditable(false));
+
+  const clipboardData = { clearData: vi.fn(), setData: vi.fn() };
+  const cutEvent = new Event('cut', { bubbles: true, cancelable: true });
+  Object.defineProperty(cutEvent, 'clipboardData', { value: clipboardData });
+  await act(async () => h.editor!.view.dom.dispatchEvent(cutEvent));
+
+  expect(cutEvent.defaultPrevented).toBe(true);
+  expect(clipboardData.setData).toHaveBeenCalledWith('text/plain', original);
+  let chipRemains = false;
+  h.editor!.state.doc.descendants((node) => {
+    if (node.type.name === 'pastedTextChip') chipRemains = node.attrs.text === original;
+  });
+  expect(chipRemains).toBe(true);
+});
+
+// 测试价值
 // - 生产入口与可观察结果：真实 ChatInput 将内部 copy 的有界 Cindy MIME 重新 paste 并发送，保留文件、
 //   session 和 quote 结构；从超大 chip 开始拖动时，富文本目标拿到完整 text/plain，内部 slice 保留全文。
 // - Bug 依据：PR #14934 当前 P2 线程 4808008293、4808008302；此前的 parser 回归覆盖不了 copy override
@@ -1667,6 +1715,69 @@ it('preserves structured references in an oversized Cindy copy and keeps drags l
   expect(dragData.get('text/html')).toBeUndefined();
   expect(dragData.get('text/plain')).toBe(original);
   expect(editorView.dragging?.slice.content.firstChild?.attrs.text).toBe(original);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 粘贴后发送，保留紧邻的 session 与 `.env` 文件引用。
+// - Bug 依据：PR #14934 review P2；文件 chip 可见标签的句点不属于前一 mention projection。
+// - 覆盖缺口：既有标点测试只覆盖 atom 后面的真实文本标点。
+// - 最小失败输入与 tier：超大 chip、紧邻 session atom 与 `.env` file atom；unit。
+// - 性能预算：2M 正文与当前大输入场景同量级，并复用同一测试文件。
+it('keeps punctuation that belongs to the next atom out of the preceding projection', async () => {
+  supplyRangeGeometry();
+  h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
+  const onSend = vi.fn().mockResolvedValue(true);
+  const view = renderComposer({
+    sessionId: 'composer-regression',
+    runtimeAgentKind: 'claude-code',
+    vendorKey: 'cc',
+    initialWorkingDir: '/synthetic-workspace',
+    initialModel: 'paste-model',
+    initialProviderId: 'paste-provider',
+    onSend,
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  const messageWire = 'cindy://session/rosa-task?message=rosa-message';
+  const agentText = 'referenced message';
+  const schema = h.editor!.view.state.schema;
+  const sourceDoc = schema.nodeFromJSON({
+    type: 'doc',
+    content: [{
+      type: 'paragraph',
+      content: [
+        { type: 'pastedTextChip', attrs: { text: 'x'.repeat(2_000_001), display: 'Pasted text (1 line)' } },
+        { type: 'mentionChip', attrs: { kind: 'session', label: 'Rosa', path: messageWire, agentText } },
+        { type: 'mentionChip', attrs: { kind: 'file', label: '.env', path: '/synthetic-workspace/.env' } },
+      ],
+    }],
+  });
+  const clipboardRoot = document.createElement('div');
+  clipboardRoot.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(sourceDoc.content));
+  const clipboardHtml = clipboardRoot.innerHTML;
+  const clipboardText = serializeEditorSlice(h.editor!, new Slice(sourceDoc.content, 0, 0));
+  expect(clipboardRoot.textContent).toContain('.env');
+
+  const editorView = h.editor!.view;
+  await act(async () => h.editor!.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] }));
+  fireEvent.paste(editorView.dom, {
+    clipboardData: {
+      items: [],
+      getData: (type: string) => type === 'text/html' ? clipboardHtml : type === 'text/plain' ? clipboardText : '',
+    },
+  });
+  await waitFor(() => expect(view.container.querySelectorAll('[data-mention-chip]')).toHaveLength(2));
+
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  await act(async () => fireEvent.click(send));
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  const [sentText, , , , , mentions, options] = onSend.mock.calls[0];
+  expect(sentText).toBe(clipboardText);
+  expect(mentions).toEqual([{ type: 'file', name: '.env', path: '/synthetic-workspace/.env' }]);
+  expect(options.agentReferences).toEqual([
+    expect.objectContaining({ kind: 'message', sessionId: 'rosa-task', messageClientId: 'rosa-message' }),
+  ]);
 });
 
 it('preserves a punctuation-followed file reference after an oversized copied chip', async () => {
@@ -2040,6 +2151,132 @@ it('keeps a repeated file reference aligned after an oversized source list marke
   expect(mentions).toEqual([
     { type: 'file', name: 'target.ts', path: '/synthetic-workspace/target.ts' },
   ]);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 selection.content() 生成开放列表剪贴板，回贴后发送仍携带文件引用。
+// - Bug 依据：PR #14934 review P2；data-pm-slice 保存 list 上下文，但 HTML 不含 ol/li 标签。
+// - 覆盖缺口：现有源列表回归序列化完整列表，没有测试部分列表选区的 slice context。
+// - 最小失败输入与 tier：有序列表项内含重复路径的大 chip 与同路径 file atom；unit。
+// - 性能预算：复用单个 ChatInput，且只创建一份 2M 正文。
+it('preserves references from an open ordered-list clipboard slice', async () => {
+  supplyRangeGeometry();
+  h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
+  const onSend = vi.fn().mockResolvedValue(true);
+  const view = renderComposer({
+    sessionId: 'composer-regression',
+    runtimeAgentKind: 'claude-code',
+    vendorKey: 'cc',
+    initialWorkingDir: '/synthetic-workspace',
+    initialModel: 'paste-model',
+    initialProviderId: 'paste-provider',
+    onSend,
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  const fileWire = '@/synthetic-workspace/target.ts';
+  const referenceBody = `${fileWire} ${'x'.repeat(2_000_001)}`;
+  const schema = h.editor!.view.state.schema;
+  const sourceDoc = schema.nodeFromJSON({
+    type: 'doc',
+    content: [{
+      type: 'orderedList',
+      attrs: { start: 3, marker: ')', separator: '  ' },
+      content: [{
+        type: 'listItem',
+        content: [{
+          type: 'paragraph',
+          content: [
+            { type: 'pastedTextChip', attrs: { text: referenceBody, display: 'Pasted text (1 line)' } },
+            { type: 'text', text: ' ' },
+            { type: 'mentionChip', attrs: { kind: 'file', label: 'target.ts', path: '/synthetic-workspace/target.ts' } },
+          ],
+        }],
+      }],
+    }],
+  });
+  await act(async () => h.editor!.commands.setContent(sourceDoc.toJSON()));
+  let selectionFrom = -1;
+  let selectionTo = -1;
+  h.editor!.state.doc.descendants((node, position) => {
+    if (node.type.name === 'pastedTextChip') selectionFrom = position;
+    if (node.type.name === 'mentionChip') selectionTo = position + node.nodeSize;
+  });
+  expect(selectionFrom).toBeGreaterThanOrEqual(0);
+  expect(selectionTo).toBeGreaterThan(selectionFrom);
+  await act(async () => h.editor!.view.dispatch(
+    h.editor!.state.tr.setSelection(TextSelection.create(h.editor!.state.doc, selectionFrom, selectionTo)),
+  ));
+  const slice = h.editor!.state.selection.content();
+  const serialized = h.editor!.view.serializeForClipboard(slice);
+  const clipboardHtml = serialized.dom.innerHTML;
+  const clipboardText = serializeEditorSlice(h.editor!, slice);
+  expect(clipboardText.startsWith('3)  ')).toBe(true);
+  expect(clipboardHtml).not.toMatch(/<\/?ol\b/i);
+  expect(clipboardHtml).toContain('data-pm-slice=');
+
+  await act(async () => h.editor!.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] }));
+  fireEvent.paste(h.editor!.view.dom, {
+    clipboardData: {
+      items: [],
+      getData: (type: string) => type === 'text/html' ? clipboardHtml : type === 'text/plain' ? clipboardText : '',
+    },
+  });
+  await waitFor(() => expect(view.container.querySelector('[data-mention-chip]')).not.toBeNull());
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  await act(async () => fireEvent.click(send));
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  const [sentText, , , , , mentions] = onSend.mock.calls[0];
+  expect(sentText).toBe(clipboardText);
+  expect(sentText).toContain(referenceBody);
+  expect(mentions).toEqual([{ type: 'file', name: 'target.ts', path: '/synthetic-workspace/target.ts' }]);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 接受 256 个 reference atom 和 >2M chip，并全部保留。
+// - Bug 依据：PR #14934 review P2；旧逻辑对每个 atom 再扫描整段大正文验证唯一性。
+// - 覆盖缺口：既有多引用回归仅有少量 atom，不能覆盖 256 × 大正文扫描。
+// - 最小失败输入与 tier：256 个唯一 file atom，后接 2,000,001 字符正文；unit。
+// - 性能预算：共享现有组件测试收集成本；实现只做一次完整对齐比较，不为每个 atom 重扫正文。
+it('preserves the maximum number of references beside a multi-megabyte chip', async () => {
+  supplyRangeGeometry();
+  const view = renderComposer({
+    sessionId: 'composer-regression',
+    runtimeAgentKind: 'claude-code',
+    vendorKey: 'cc',
+    initialWorkingDir: '/synthetic-workspace',
+    initialModel: 'paste-model',
+    initialProviderId: 'paste-provider',
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  const atomCount = 256;
+  const content: Array<Record<string, unknown>> = Array.from({ length: atomCount }, (_, index) => [
+    { type: 'mentionChip', attrs: {
+      kind: 'file', label: `file-${index}.ts`, path: `/synthetic-workspace/file-${index}.ts`,
+    } },
+    { type: 'text', text: ' ' },
+  ]).flat();
+  content.push({
+    type: 'pastedTextChip',
+    attrs: { text: 'x'.repeat(2_000_001), display: 'Pasted text (1 line)' },
+  });
+  const schema = h.editor!.view.state.schema;
+  const sourceDoc = schema.nodeFromJSON({ type: 'doc', content: [{ type: 'paragraph', content }] });
+  const clipboardRoot = document.createElement('div');
+  clipboardRoot.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(sourceDoc.content));
+  const clipboardHtml = clipboardRoot.innerHTML;
+  const clipboardText = serializeEditorSlice(h.editor!, new Slice(sourceDoc.content, 0, 0));
+
+  await act(async () => h.editor!.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] }));
+  fireEvent.paste(h.editor!.view.dom, {
+    clipboardData: {
+      items: [],
+      getData: (type: string) => type === 'text/html' ? clipboardHtml : type === 'text/plain' ? clipboardText : '',
+    },
+  });
+  await waitFor(() => expect(view.container.querySelectorAll('[data-mention-chip]')).toHaveLength(atomCount));
 });
 
 it('keeps repeated quote references aligned after a large pasted-text chip', async () => {
