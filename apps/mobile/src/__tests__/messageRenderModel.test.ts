@@ -64,6 +64,20 @@ describe('my questions', () => {
     expect(currentMyQuestion(questions, items, { atEnd: false, anchor: { key: 'message-guest', viewportOffset: -20 } })).toBe('first');
     expect(currentMyQuestion(questions, items, { atEnd: true, anchor: null })).toBe('phone');
   });
+  // Unit / iOS native details: a glyph describes an attachment-only question,
+  // not every message that happens to carry an attachment. Mixed files use file glyph.
+  it('distinguishes image-only and mixed attachment previews from text questions', () => {
+    const image = { originalName: 'image.png', url: 'https://example.com/image.png', mimeType: 'image/png' };
+    const file = { originalName: 'notes.md', path: '/tmp/notes.md', mimeType: 'text/markdown' };
+    const items = buildMobileMessageRenderItems([
+      message({ id: 'image', role: 'user', content: { text: '', images: [image], files: [] } }),
+      message({ id: 'mixed', role: 'user', content: { text: '', images: [image], files: [file] } }),
+      message({ id: 'text', role: 'user', content: { text: 'Look at this', images: [image], files: [file] } }),
+    ]);
+    expect(deriveMyQuestions(items).map(q => [q.clientId, q.attachmentKind])).toEqual([
+      ['image', 'image'], ['mixed', 'file'], ['text', undefined],
+    ]);
+  });
 });
 
 describe('messageRenderModel', () => {

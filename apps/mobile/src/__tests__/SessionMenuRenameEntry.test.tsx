@@ -62,6 +62,7 @@ vi.mock("react-native", async () => {
     useWindowDimensions: () => ({ height: 800, width: 400 }),
   };
 });
+vi.mock('@legendapp/list/react-native', async () => ({ LegendList: (await import('react-native')).FlatList }));
 vi.mock("@/components/AppText", async () => {
   const rn = await import("react-native");
   return { Text: rn.Text, TextInput: rn.TextInput };
@@ -74,6 +75,8 @@ vi.mock("lucide-react-native", () =>
       "ChevronRight",
       "Copy",
       "Folder",
+      "File",
+      "FileImage",
       "GitBranch",
       "Link2",
       "List",

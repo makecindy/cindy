@@ -9,6 +9,7 @@ export interface MyQuestion {
   rowKey: string;
   preview: string;
   attachmentsOnly?: number;
+  attachmentKind?: 'image' | 'file';
 }
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -38,12 +39,15 @@ export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): My
     if (!isOwnQuestion({ sourcePlugin: m.sourcePlugin, sharedAuthorName: sharedTaskAuthorName(meta),
       automationOrigin, hookSource }, orca)) continue;
     let preview = promptPreviewLine(resolveUserDisplayText({ content: m.body, hookSource }, orca), true);
+    // Only attachment-only questions get a glyph; mixed attachments use a generic file.
+    const attachmentKind = !preview && m.attachments?.length
+      ? (m.attachments.every(a => a.kind === 'image') ? 'image' : 'file') : undefined;
     if (!preview) preview = (m.attachments ?? []).map(a => a.name).filter(Boolean).join(' · ');
     preview = preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
     const attachments = m.attachments?.length ?? 0;
     if (!preview && !attachments) continue;
     questions.push({ clientId: m.source.clientId, rowKey: item.key, preview,
-      ...(!preview && { attachmentsOnly: attachments }) });
+      ...(attachmentKind && { attachmentKind }), ...(!preview && { attachmentsOnly: attachments }) });
   }
   return questions;
 }

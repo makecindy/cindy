@@ -237,8 +237,11 @@ it('pages the my-questions fixture and excludes messages from other senders', as
     .flatMap(item => item.type === 'messages' ? item.messages : []);
   const currentQuestions = deriveMyQuestions(buildMobileMessageRenderItems(rows(latest)));
   const allQuestions = deriveMyQuestions(buildMobileMessageRenderItems([...rows(older), ...rows(latest)]));
-  expect(currentQuestions.map(q => q.preview)).toContain('白屏截图.png');
-  expect(currentQuestions.map(q => q.preview)).toContain('登录页排查记录.md');
+  expect(currentQuestions).toEqual(expect.arrayContaining([
+    expect.objectContaining({ preview: '白屏截图.png', attachmentKind: 'image' }),
+    expect.objectContaining({ preview: '登录页排查记录.md', attachmentKind: 'file' }),
+  ]));
+  expect(currentQuestions.find(q => q.preview.includes('检查截图中的按钮'))?.attachmentKind).toBeUndefined();
   expect(currentQuestions.some(q => /Worker 的回报|插件来信|已完成桌面侧回归/.test(q.preview))).toBe(false);
   expect(allQuestions.length).toBeGreaterThan(currentQuestions.length);
   expect(allQuestions.slice(-currentQuestions.length).map(q => q.clientId)).toEqual(currentQuestions.map(q => q.clientId));
