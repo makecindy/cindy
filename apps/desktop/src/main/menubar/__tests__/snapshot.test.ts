@@ -4,7 +4,7 @@ import { DEFAULT_MENUBAR_SETTINGS, type MenubarSettings } from '../../../shared/
 import type { SupportedLocale } from '../../../shared/locale';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
-import type { MenubarRouteInput, MenubarRouteMemberInput } from '../routing';
+import { menubarRouteInputs, type MenubarRouteInput, type MenubarRouteMemberInput } from '../routing';
 import {
   buildMenubarView,
   isLowOnEverything,
@@ -1199,6 +1199,40 @@ describe('buildMenubarView routing tree', () => {
     expect(nodes['r:daily/c:0'].cell.accessibilityLabel).not.toContain('%');
     expect(nodes['r:daily/c:0'].cell.resetsAtMs).toBeUndefined();
     expect(nodes['r:daily'].expiringItems).toBeUndefined();
+  });
+
+  // The remote account most recently used Claude, while the open provider is Google Gemini.
+  it('reads the Gemini pool for each computer, its reset, the merged total and the account detail', () => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const parent = { id: 'auto:antigravity', name: 'Google Gemini' };
+    const sources = [{ providerId }, { providerId, agentDeviceId: 'mini' }];
+    const gemini = 'gemini-4-neon';
+    const routes = menubarRouteInputs({
+      sourceRoutes: [{ ...parent, sources, strategy: 'expiring' }],
+      routes: [gemini, fable.id].map(model => ({
+        id: model, name: model, parent, strategy: 'expiring',
+        candidates: sources.map(source => ({ ...source, agentKind: 'acp', model })),
+      })),
+    }, { providers: [], pluginEngines: [], modelName: () => null });
+    const accounts = sources.map(({ agentDeviceId }, index) => {
+      const account = pluginEngineSource({ key: 'agy', name: parent.name, providerId }, {
+        updatedAt: NOW,
+        windows: [
+          { label: 'Gemini Models · weekly', models: [gemini], remainingPercent: index ? 80 : 4, resetsAt: NOW + 3 * DAY, windowMinutes: 10080 },
+          { label: 'Gemini Models · 5h', models: [gemini], remainingPercent: 91, resetsAt: NOW + HOUR, windowMinutes: 300 },
+          { label: 'Claude and GPT models · weekly', models: [fable.id], remainingPercent: 23, resetsAt: NOW + 5 * DAY, windowMinutes: 10080 },
+        ],
+      }, NOW);
+      return { ...account, focusModels: [{ id: fable.id }], ...(agentDeviceId
+        ? { id: 'remote:mini:' + providerId, device: { id: agentDeviceId, name: 'Mac mini' } } : {}) };
+    });
+    const nodes = routed(accounts, routes).routing!.nodes;
+    const merged = nodes['m:auto:antigravity'];
+    expect(merged.cell.value).toBe('42');
+    expect(merged.childIds.map(id => nodes[id].cell.value)).toEqual(['4', '80']);
+    for (const id of merged.childIds) {
+      expect(nodes[id]).toMatchObject({ cell: { resetsAtMs: NOW + 3 * DAY }, detailGroupId: 'gemini models' });
+    }
   });
 
   it('counts an engine that lends same-named models for those models only, and leaves its own tube beside the provider', () => {

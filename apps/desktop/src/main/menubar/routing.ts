@@ -15,6 +15,7 @@
 
 import { averageRemainingPercent, earliestExpiringPerAccount, expiringLeft } from '@cindy/maker-shared/mixed-balance';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
+import { modelBrand } from '@cindy/model-providers/model-brand';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
@@ -29,7 +30,6 @@ import {
   type MenubarSourceCell,
 } from '../../shared/menubarQuota.js';
 import {
-  modelGroupSourceKey,
   type ModelGroupsConfig,
   type ModelGroupSource,
 } from '../../shared/modelGroups.js';
@@ -114,18 +114,20 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
     mergedNames.set(route.id, route.name);
     if (route.hidden) continue;
     const children = expanded.filter((child) => child.parent?.id === route.id);
+    // Antigravity also serves Claude and GPT. Its own merged provider displays Gemini quota.
+    const geminiProvider = route.id === 'auto:antigravity';
     const members = route.sources.filter((source) => !source.off).map((source) => {
-      if (!source.sameModelsOnly) return member(source);
-      // An engine that lends only its same-named models: its balance here is those models' pool.
-      const key = modelGroupSourceKey({ providerId: source.providerId, ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}) });
-      const lent = new Map<string, MenubarRouteModelRef>();
+      if (!source.sameModelsOnly && !geminiProvider) return member(source);
+      const models = new Map<string, MenubarRouteModelRef>();
       for (const child of children) {
         for (const candidate of child.candidates) {
-          if (candidate.off || modelGroupSourceKey({ providerId: candidate.providerId, ...(candidate.agentDeviceId ? { agentDeviceId: candidate.agentDeviceId } : {}) }) !== key) continue;
-          lent.set(candidate.model, modelRef(candidate.model));
+          if (candidate.off || candidate.providerId !== source.providerId || candidate.agentDeviceId !== source.agentDeviceId) continue;
+          if (source.accountId && candidate.accountId !== source.accountId) continue;
+          if (geminiProvider && modelBrand({ id: candidate.model })?.key !== 'google') continue;
+          models.set(candidate.model, modelRef(candidate.model));
         }
       }
-      return member(source, { models: [...lent.values()], partial: true });
+      return member(source, { models: [...models.values()], ...(source.sameModelsOnly ? { partial: true } : {}) });
     });
     if (members.length > 0) routes.push({ kind: 'merged', id: route.id, name: route.name, members });
   }
@@ -305,7 +307,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       emphasized: false,
       ...(isExpiring ? { expiringPercent: Math.round(value) } : {}),
     };
-    const meta = isExpiring ? host.expiringMeta?.(source, models) : undefined;
+    const meta = isExpiring || models?.length ? host.expiringMeta?.(source, models) : undefined;
     const expiring: ExpiringLeaf[] = isExpiring
       ? [{
           key: source.id,
@@ -332,6 +334,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       headlineAlert: false,
       childIds: [],
       detailId: source.id,
+      ...(models?.length && meta?.detailGroupId ? { detailGroupId: meta.detailGroupId } : {}),
     };
     const accountIds = new Set<string>(value !== null && source.kind === 'subscription' ? [source.id] : []);
     return keep({ node, value, backed, accountIds, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });
