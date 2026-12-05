@@ -172,6 +172,50 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     expect(gemini.recovery.nextWave).toMatchObject({ projectedPercent: 90, deltaTokens: 18_000_000, deltaUsd: 9 });
   });
 
+  it.each([false, true])('retains the account calibration for a named plugin window and its shared sibling (reversed: %s)', (reversed) => {
+    const windows = [
+      { label: 'Gemini Models · weekly', models: ['gemini-4-neon'], windowMinutes: 10_080, remainingPercent: 80, resetsAt: NOW + DAY },
+      { label: '5h', windowMinutes: 300, remainingPercent: 25, resetsAt: NOW + HOUR },
+    ];
+    const member = {
+      id: 'engine', name: 'Antigravity', family: 'plugin:agy',
+      usage: { plugin: { windows: reversed ? [...windows].reverse() : windows } },
+      capacity: [
+        readyEst({ fullTokens: 1_000_000_000, fullUsd: 500 }),
+        readyEst({ poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300, fullTokens: 100_000_000, fullUsd: 40 }),
+      ],
+    };
+    for (const model of [undefined, { id: 'gemini-4-neon' }]) {
+      const pool = computeWeightedQuotaPool([{ ...member, model }], NOW);
+      expect(pool).toMatchObject({ usableNowPercent: 25, cycleRemainingPercent: 80, totalUsableTokens: 25_000_000 });
+      expect(pool.recovery.nextWave).toMatchObject({ projectedPercent: 80, deltaTokens: 75_000_000, deltaUsd: 30 });
+    }
+  });
+
+  it('does not apply Claude account calibration to a model-specific denominator', () => {
+    const opus = { id: 'claude-opus-4-6', displayName: 'Opus' };
+    const scoped = { utilization: 90, resetsAt: (NOW + HOUR) / 1000, modelId: opus.id, modelDisplayName: opus.displayName };
+    const member = {
+      id: 'claude', name: 'Claude', family: 'claude', model: opus,
+      usage: { claude: { sevenDay: { utilization: 20, resetsAt: (NOW + DAY) / 1000 }, scoped: [scoped] } },
+      capacity: [readyEst({ fullTokens: 1_000_000_000, fullUsd: 500 })],
+    };
+    const direct = {
+      ...member, usage: undefined, windows: [
+        { kind: 'week' as const, windowMinutes: 10_080, remainingPercent: 80, resetsAtMs: NOW + DAY },
+        { kind: 'scoped' as const, windowMinutes: 10_080, remainingPercent: 10, resetsAtMs: NOW + HOUR },
+      ],
+    };
+    for (const input of [member, direct]) {
+      const pool = computeWeightedQuotaPool([input], NOW);
+      expect(pool).toMatchObject({ usableNowPercent: 10, totalUsableTokens: null, totalRemainingUsd: null });
+      expect(pool.recovery.nextWave).toMatchObject({ deltaPercent: 70, projectedPercent: 80, deltaTokens: null, deltaUsd: null });
+    }
+    const sonnet = computeWeightedQuotaPool([{ ...member, model: { id: 'claude-sonnet-4-6', displayName: 'Sonnet' } }], NOW);
+    expect(sonnet).toMatchObject({ usableNowPercent: 80, totalUsableTokens: 800_000_000 });
+    expect(sonnet.recovery.nextWave).toMatchObject({ deltaPercent: 20, deltaTokens: 200_000_000, deltaUsd: 100 });
+  });
+
   it('models 5h throttling as dual-layer usableNow vs cycleRemaining and forecasts 5h unlock wave', () => {
     const fiveHourEst = readyEst({
       poolKey: CAPACITY_FIVE_HOUR_POOL_KEY,

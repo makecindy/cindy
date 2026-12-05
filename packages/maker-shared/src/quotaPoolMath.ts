@@ -104,6 +104,10 @@ export function quotaWindowGroupKey(window: { label?: string | null; models?: re
   return parts.length >= 2 ? parts[0]!.trim().toLowerCase() : '';
 }
 
+function hasSingleQuotaGroup(keys: readonly string[]): boolean {
+  return new Set(keys.filter(Boolean)).size <= 1;
+}
+
 export function quotaUsageBucketKey(
   usage: BalanceAccountUsage | null | undefined,
   model: PluginQuotaModelRef | null | undefined,
@@ -142,7 +146,7 @@ export interface ExtractedAccountQuotaState {
   shortWindow: QuotaPoolWindow | null;
   /** Every live limit of the account, so a second cycle window keeps capping a projected level. */
   levelWindows: QuotaLevelWindow[];
-  singleCapacityScope: boolean;
+  canReadCapacityAmounts: boolean;
   /** Canonical capacity key for a scoped quota group; null for the whole account. */
   quotaGroupKey: string | null;
   /** Matched primary capacity estimate for this account (and model pool, if applicable). */
@@ -334,7 +338,7 @@ function extractWindowsFromUsage(
   usage: BalanceAccountUsage,
   nowMs: number,
   model?: PluginQuotaModelRef | null,
-): { windows: QuotaPoolWindow[]; pluginGroupName: string | null; capacityPerGroup: boolean; quotaGroupKey?: string | null; singleCapacityScope?: boolean } {
+): { windows: QuotaPoolWindow[]; pluginGroupName: string | null; capacityPerGroup: boolean; quotaGroupKey?: string | null; canReadCapacityAmounts?: boolean } {
   const reported = usage.plugin?.windows;
   if (reported?.length) {
     const isLive = (w: PluginQuotaWindow): boolean =>
@@ -343,10 +347,21 @@ function extractWindowsFromUsage(
       ? selectPluginWindowsForModel(reported, model, nowMs, { strictModelMatch: false, includeExpired: false })
       : { windows: reported, groupName: null };
     // Read over every live window of the account, as the estimator does, not only the selected ones.
-    const capacityGroups = reported.filter(isLive).map((w) => parsePluginQuotaWindowLabel(w.label).groupName);
+    const accountWindows = reported.filter(isLive);
+    const capacityGroups = accountWindows.map((w) => parsePluginQuotaWindowLabel(w.label).groupName);
+    const onePool = capacityIsOnePool(capacityGroups);
+    const accountScopeKnown = onePool && hasSingleQuotaGroup(accountWindows.map((window, index) => {
+      const name = capacityGroups[index];
+      return name ? capacityGroupPoolKey(name) : quotaWindowGroupKey(window);
+    }));
     const capacityPerGroup = capacityIsPerQuotaGroup(capacityGroups);
-    const capacityGroupName = capacityIsOnePool(capacityGroups) ? null : selected.groupName ?? null;
+    const capacityGroupName = onePool ? null : selected.groupName ?? null;
     const selectedLive = selected.windows.filter(isLive);
+    const selectedPoolKey = capacityGroupName ? capacityGroupPoolKey(capacityGroupName) : null;
+    const canReadCapacityAmounts = accountScopeKnown || (capacityPerGroup && selectedPoolKey !== null && selectedLive.every((window) => {
+      const name = parsePluginQuotaWindowLabel(window.label).groupName;
+      return name !== null && capacityGroupPoolKey(name) === selectedPoolKey;
+    }));
     const live = selectedLive
       .map((w): QuotaPoolWindow => {
         const mins = effectivePluginWindowMinutes(w) ?? WEEK_MINUTES;
@@ -357,14 +372,14 @@ function extractWindowsFromUsage(
           kind: mins <= SHORT_WINDOW_MAX_MINUTES ? 'session' : mins >= 6 * 1440 && mins <= 8 * 1440 ? 'week' : 'custom',
           label: w.label,
           // The windows picked for one model all limit that model: one group.
-          groupKey: model ? '' : quotaWindowGroupKey(w),
+          groupKey: model || accountScopeKnown ? '' : quotaWindowGroupKey(w),
         };
       });
     return {
       windows: live,
       pluginGroupName: capacityGroupName,
       capacityPerGroup,
-      singleCapacityScope: new Set(selectedLive.map(quotaWindowGroupKey)).size === 1,
+      canReadCapacityAmounts,
     };
   }
 
@@ -453,7 +468,7 @@ export function extractAccountQuotaState(
   let pluginGroupName = input.capacityGroupName ?? null;
   let scopedQuotaGroupKey = input.quotaGroupKey ?? null;
   let capacityPerGroup = false;
-  let singleCapacityScope = true;
+  let capacityAmountsAllowed: boolean | undefined;
 
   if (input.windows && input.windows.length > 0) {
     rawWindows = input.windows.filter(
@@ -465,7 +480,7 @@ export function extractAccountQuotaState(
     pluginGroupName = extracted.pluginGroupName;
     scopedQuotaGroupKey = extracted.quotaGroupKey ?? null;
     capacityPerGroup = extracted.capacityPerGroup;
-    singleCapacityScope = extracted.singleCapacityScope ?? true;
+    capacityAmountsAllowed = extracted.canReadCapacityAmounts;
   } else if (finite(input.remainingPercent)) {
     const resetsAtMs = finite(input.resetsAtMs) && input.resetsAtMs > 0 ? input.resetsAtMs : null;
     if (resetsAtMs !== null && resetsAtMs <= nowMs) return null;
@@ -551,7 +566,8 @@ export function extractAccountQuotaState(
     mainWindow,
     shortWindow,
     levelWindows,
-    singleCapacityScope: singleCapacityScope && groups.size === 1,
+    canReadCapacityAmounts: (capacityAmountsAllowed ?? (groups.size === 1))
+      && rawWindows.every((window) => window.kind !== 'scoped'),
     quotaGroupKey,
     primaryEstimate,
     shortEstimate,
@@ -975,11 +991,11 @@ export function computeWeightedQuotaPool(
       calibratedMemberCount += 1;
     }
 
-    const fullTokens = state.singleCapacityScope ? resolved.fullTokens : null;
-    const shortFullTokens = state.singleCapacityScope ? resolved.shortFullTokens : null;
+    const fullTokens = state.canReadCapacityAmounts ? resolved.fullTokens : null;
+    const shortFullTokens = state.canReadCapacityAmounts ? resolved.shortFullTokens : null;
     const remainingTokens =
       fullTokens !== null ? Math.round(fullTokens * (state.cycleRemainingPercent / 100)) : null;
-    const usableQuantity = state.singleCapacityScope
+    const usableQuantity = state.canReadCapacityAmounts
       ? quotaQuantityAt(quotaLimitsAt(state.levelWindows, nowMs, nowMs), fullTokens, shortFullTokens)
       : null;
     const usableTokens = usableQuantity === null ? null : Math.round(usableQuantity);
@@ -994,12 +1010,12 @@ export function computeWeightedQuotaPool(
       sharePercent: Math.round(resolved.share * 100),
       share: resolved.share,
       weightSource: resolved.source,
-      fullUsd: state.singleCapacityScope ? resolved.fullUsd : null,
+      fullUsd: state.canReadCapacityAmounts ? resolved.fullUsd : null,
       fullTokens,
       remainingTokens,
       usableTokens,
       shortFullTokens,
-      shortFullUsd: state.singleCapacityScope ? resolved.shortFullUsd : null,
+      shortFullUsd: state.canReadCapacityAmounts ? resolved.shortFullUsd : null,
       mainWindow: state.mainWindow,
       shortWindow: state.shortWindow,
       levelWindows: state.levelWindows,
