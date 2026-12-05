@@ -1405,7 +1405,12 @@ it('copies a standalone oversized pasted-text chip without lossy HTML', async ()
 
   expect(copyEvent.defaultPrevented).toBe(true);
   expect(clipboardData.clearData).toHaveBeenCalledWith('text/html');
-  expect(clipboardData.setData).toHaveBeenCalledOnce();
+  expect(clipboardData.setData).toHaveBeenCalledTimes(2);
+  expect(clipboardData.setData).toHaveBeenCalledWith(
+    'application/x-cindy-composer-clipboard-v1',
+    expect.stringContaining('data-pasted-text-length'),
+  );
+  expect(clipboardData.setData).not.toHaveBeenCalledWith('text/html', expect.anything());
   expect(clipboardData.setData).toHaveBeenCalledWith('text/plain', original);
 
   const cutClipboardData = { clearData: vi.fn(), setData: vi.fn() };
@@ -1415,7 +1420,12 @@ it('copies a standalone oversized pasted-text chip without lossy HTML', async ()
 
   expect(cutEvent.defaultPrevented).toBe(true);
   expect(cutClipboardData.clearData).toHaveBeenCalledWith('text/html');
-  expect(cutClipboardData.setData).toHaveBeenCalledOnce();
+  expect(cutClipboardData.setData).toHaveBeenCalledTimes(2);
+  expect(cutClipboardData.setData).toHaveBeenCalledWith(
+    'application/x-cindy-composer-clipboard-v1',
+    expect.stringContaining('data-pasted-text-length'),
+  );
+  expect(cutClipboardData.setData).not.toHaveBeenCalledWith('text/html', expect.anything());
   expect(cutClipboardData.setData).toHaveBeenCalledWith('text/plain', original);
   let chipRemains = false;
   h.editor!.state.doc.descendants((node) => {
@@ -1431,7 +1441,7 @@ it('copies a standalone oversized pasted-text chip without lossy HTML', async ()
 //   结构化引用偏移仍完整，投影还不能继承粘贴目标的列表编号。
 // - 现有覆盖缺口：没有一次真实入口同时覆盖 >32M 双属性 HTML 的输入、紧凑 HTML 元数据、CRLF 行缩进和重复投影。
 // - 最小失败输入与 tier：>2M 含 CRLF/NUL 与双引号的 pasted-text chip、后续文件/消息/quote 原子；unit。
-// - 性能预算：该文件单独运行实测墙钟 17.80s（collect 8.65s、70 项执行 8.216s）；高耗时来自
+// - 性能预算：该文件单独运行实测墙钟 16.19s（collect 8.71s、75 项执行 6.59s）；高耗时来自
 //   ChatInput 真实组件图的收集与既有整文件场景。此大输入场景执行 1.547s，使用生产 DOMSerializer
 //   只生成一次剪贴板 HTML；不重复把同一正文装入编辑器并调用 serializeForClipboard。
 it('copies and cuts ranges that contain oversized pasted-text chips as full plain text', async () => {
@@ -1473,7 +1483,12 @@ it('copies and cuts ranges that contain oversized pasted-text chips as full plai
 
   expect(copyEvent.defaultPrevented).toBe(true);
   expect(clipboardData.clearData).toHaveBeenCalledWith('text/html');
-  expect(clipboardData.setData).toHaveBeenCalledOnce();
+  expect(clipboardData.setData).toHaveBeenCalledTimes(2);
+  expect(clipboardData.setData).toHaveBeenCalledWith(
+    'application/x-cindy-composer-clipboard-v1',
+    expect.stringContaining('data-pasted-text-length'),
+  );
+  expect(clipboardData.setData).not.toHaveBeenCalledWith('text/html', expect.anything());
   expect(clipboardData.setData).toHaveBeenCalledWith('text/plain', `before ${original} after`);
 
   const cutClipboardData = { clearData: vi.fn(), setData: vi.fn() };
@@ -1483,9 +1498,175 @@ it('copies and cuts ranges that contain oversized pasted-text chips as full plai
 
   expect(cutEvent.defaultPrevented).toBe(true);
   expect(cutClipboardData.clearData).toHaveBeenCalledWith('text/html');
-  expect(cutClipboardData.setData).toHaveBeenCalledOnce();
+  expect(cutClipboardData.setData).toHaveBeenCalledTimes(2);
+  expect(cutClipboardData.setData).toHaveBeenCalledWith(
+    'application/x-cindy-composer-clipboard-v1',
+    expect.stringContaining('data-pasted-text-length'),
+  );
+  expect(cutClipboardData.setData).not.toHaveBeenCalledWith('text/html', expect.anything());
   expect(cutClipboardData.setData).toHaveBeenCalledWith('text/plain', `before ${original} after`);
   expect(h.editor!.state.doc.textContent).toBe('');
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 将内部 copy 的有界 Cindy MIME 重新 paste 并发送，保留文件、
+//   session 和 quote 结构；从超大 chip 开始拖动时，富文本目标拿到完整 text/plain，内部 slice 保留全文。
+// - Bug 依据：PR #14934 当前 P2 线程 4808008293、4808008302；此前的 parser 回归覆盖不了 copy override
+//   删除结构化 HTML，也未经过真实 NodeView 的拖动起始链路。
+// - 最小失败输入与 tier：一个 >2M chip 与 file/session/quote 原子组成全选范围，另对 chip 发起拖动；unit。
+// - 性能预算：该用例单独执行 349ms；复用同一 ChatInput 测试文件的组件图，不另付一次模块收集成本。
+it('preserves structured references in an oversized Cindy copy and keeps drags lossless', async () => {
+  supplyRangeGeometry();
+  h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
+  const onSend = vi.fn().mockResolvedValue(true);
+  const view = renderComposer({
+    sessionId: 'composer-regression',
+    runtimeAgentKind: 'claude-code',
+    vendorKey: 'cc',
+    initialWorkingDir: '/synthetic-workspace',
+    initialModel: 'paste-model',
+    initialProviderId: 'paste-provider',
+    onSend,
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  const original = '"'.repeat(2_000_001);
+  const messageWire = 'cindy://session/rosa-task?message=rosa-message';
+  const agentText = 'quoted message context';
+  const quoteAttrs = {
+    text: 'quoted source context',
+    sourcePath: '/synthetic-workspace/target.ts',
+    startLine: 4,
+    endLine: 5,
+  };
+  const editorView = h.editor!.view;
+  const schema = editorView.state.schema;
+  const sourceDoc = schema.nodeFromJSON({
+    type: 'doc',
+    content: [
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'before ' },
+          { type: 'pastedTextChip', attrs: { text: original, display: 'Pasted text (1 line)' } },
+          { type: 'text', text: ' ' },
+          {
+            type: 'mentionChip',
+            attrs: { kind: 'file', label: 'target.ts', path: '/synthetic-workspace/target.ts' },
+          },
+          { type: 'text', text: ' ' },
+          {
+            type: 'mentionChip',
+            attrs: { kind: 'session', label: 'Rosa', path: messageWire, agentText },
+          },
+          { type: 'text', text: ' after' },
+        ],
+      },
+      { type: 'paragraph', content: [{ type: 'composerQuote', attrs: quoteAttrs }] },
+    ],
+  });
+  await act(async () => h.editor!.commands.setContent(sourceDoc.toJSON()));
+  await act(async () => h.editor!.commands.selectAll());
+
+  const copyData = new Map<string, string>();
+  const copyClipboardData = {
+    clearData: vi.fn((type?: string) => {
+      if (type) copyData.delete(type);
+      else copyData.clear();
+    }),
+    setData: vi.fn((type: string, value: string) => copyData.set(type, value)),
+  };
+  const copyEvent = new Event('copy', { bubbles: true, cancelable: true });
+  Object.defineProperty(copyEvent, 'clipboardData', { value: copyClipboardData });
+  await act(async () => editorView.dom.dispatchEvent(copyEvent));
+
+  expect(copyEvent.defaultPrevented).toBe(true);
+  expect(copyData.get('text/html')).toBeUndefined();
+  expect(copyData.get('application/x-cindy-composer-clipboard-v1')).toContain('data-mention-chip');
+  expect(copyData.get('application/x-cindy-composer-clipboard-v1')).toContain('data-composer-quote');
+  expect(copyData.get('text/plain')).toContain(original);
+
+  await act(async () =>
+    h.editor!.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] }),
+  );
+  const pasteWasCanceled = fireEvent.paste(editorView.dom, {
+    clipboardData: {
+      items: [],
+      getData: (type: string) => copyData.get(type) ?? '',
+    },
+  });
+  expect(pasteWasCanceled).toBe(false);
+  await waitFor(() => {
+    expect(view.container.querySelector('[data-pasted-text-chip]')).not.toBeNull();
+    expect(view.container.querySelectorAll('[data-mention-chip]')).toHaveLength(2);
+    expect(view.container.querySelector('[data-composer-quote]')).not.toBeNull();
+  });
+
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  await act(async () => fireEvent.click(send));
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  const [sentText, , , , , mentions, options] = onSend.mock.calls[0];
+  expect(sentText).toBe(copyData.get('text/plain'));
+  expect(sentText).toContain(original);
+  expect(mentions).toEqual([
+    { type: 'file', name: 'target.ts', path: '/synthetic-workspace/target.ts' },
+  ]);
+  expect(options.agentReferences).toEqual([
+    expect.objectContaining({
+      kind: 'message',
+      sessionId: 'rosa-task',
+      messageClientId: 'rosa-message',
+      text: agentText,
+    }),
+  ]);
+  expect(options.quotesEncoded).toBe(true);
+
+  // Internal editor drops use the structured ProseMirror slice; external rich
+  // targets receive the complete text/plain flavor without lossy chip HTML.
+  await act(async () => h.editor!.commands.setContent(sourceDoc.toJSON()));
+  let chipPosition = -1;
+  editorView.state.doc.descendants((node, position) => {
+    if (node.type.name === 'pastedTextChip') chipPosition = position;
+  });
+  expect(chipPosition).toBeGreaterThanOrEqual(0);
+  await act(async () => h.editor!.commands.setNodeSelection(chipPosition));
+  const chipDOM = editorView.dom.querySelector<HTMLElement>('[data-pasted-text-chip]');
+  expect(chipDOM).not.toBeNull();
+  const dragData = new Map<string, string>();
+  const dataTransfer = {
+    clearData: vi.fn(() => dragData.clear()),
+    setData: vi.fn((type: string, value: string) => dragData.set(type, value)),
+    setDragImage: vi.fn(),
+    effectAllowed: 'uninitialized',
+  };
+  const dragEvent = new Event('dragstart', { bubbles: true, cancelable: true });
+  Object.defineProperty(dragEvent, 'dataTransfer', { value: dataTransfer });
+  const originalElementFromPoint = document.elementFromPoint;
+  Object.defineProperty(document, 'elementFromPoint', {
+    configurable: true,
+    value: () => chipDOM,
+  });
+  try {
+    await act(async () => chipDOM!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+  } finally {
+    if (originalElementFromPoint) {
+      Object.defineProperty(document, 'elementFromPoint', {
+        configurable: true,
+        value: originalElementFromPoint,
+      });
+    } else {
+      Reflect.deleteProperty(document, 'elementFromPoint');
+    }
+  }
+  await act(async () => chipDOM!.dispatchEvent(dragEvent));
+
+  expect(dragEvent.defaultPrevented).toBe(false);
+  expect(dataTransfer.clearData).toHaveBeenCalledOnce();
+  expect(dataTransfer.effectAllowed).toBe('copyMove');
+  expect(dragData.get('text/html')).toBeUndefined();
+  expect(dragData.get('text/plain')).toBe(original);
+  expect(editorView.dragging?.slice.content.firstChild?.attrs.text).toBe(original);
 });
 
 it('preserves a punctuation-followed file reference after an oversized copied chip', async () => {
@@ -1504,6 +1685,7 @@ it('preserves a punctuation-followed file reference after an oversized copied ch
   await waitFor(() => expect(h.editor).not.toBeNull());
 
   const largeBody = 'x'.repeat(2_000_001);
+  const secondWire = '@"/synthetic-workspace/second.ts"';
   const schema = h.editor!.view.state.schema;
   const sourceDoc = schema.nodeFromJSON({
     type: 'doc',
@@ -1517,6 +1699,11 @@ it('preserves a punctuation-followed file reference after an oversized copied ch
           attrs: { kind: 'file', label: 'target.ts', path: '/synthetic-workspace/target.ts' },
         },
         { type: 'text', text: ',' },
+        { type: 'text', text: ` ${secondWire} ` },
+        {
+          type: 'mentionChip',
+          attrs: { kind: 'file', label: 'second.ts', path: '/synthetic-workspace/second.ts' },
+        },
         { type: 'text', text: ' tail' },
       ],
     }],
@@ -1539,7 +1726,7 @@ it('preserves a punctuation-followed file reference after an oversized copied ch
     },
   });
   expect(pasteWasNotCanceled).toBe(false);
-  await waitFor(() => expect(view.container.querySelector('[data-mention-chip]')).not.toBeNull());
+  await waitFor(() => expect(view.container.querySelectorAll('[data-mention-chip]')).toHaveLength(2));
 
   const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
   await waitFor(() => expect(send.disabled).toBe(false));
@@ -1549,6 +1736,7 @@ it('preserves a punctuation-followed file reference after an oversized copied ch
   expect(sentText).toBe(clipboardText);
   expect(mentions).toEqual([
     { type: 'file', name: 'target.ts', path: '/synthetic-workspace/target.ts' },
+    { type: 'file', name: 'second.ts', path: '/synthetic-workspace/second.ts' },
   ]);
 });
 
@@ -1559,7 +1747,7 @@ it('preserves a punctuation-followed file reference after an oversized copied ch
 //   结构化引用偏移仍完整，投影不能继承粘贴目标的列表编号。
 // - 现有覆盖缺口：未覆盖非 Cindy rich-text 目标实际消费系统剪贴板的跨应用行为。
 // - 最小失败输入与 tier：>2M pasted-text chip 混入全选范围后剪切，或后接逗号与文件 atom 后回贴；unit。
-// - 性能预算：全文件 74 项实测总墙钟 17.35s（collect 9.52s、测试执行 6.83s）；开销主要来自 ChatInput
+// - 性能预算：全文件 75 项实测总墙钟 16.19s（collect 8.71s、测试执行 6.59s）；开销主要来自 ChatInput
 //   真实组件图收集。大输入测试每个场景只生成一次剪贴板 HTML，不重复序列化同一正文。
 it('preserves structured references when oversized Cindy text is pasted into an ordered list item', async () => {
   supplyRangeGeometry();
@@ -1770,7 +1958,7 @@ it('preserves structured references when oversized Cindy text is pasted into an 
 // - Bug 依据：#14934 review P2；源列表的编号/缩进必须计入 HTML 与纯文本对齐，重复 wire projection 才能定位到 atom。
 // - 现有覆盖缺口：现有组合回归的 HTML 超过 32M，不能单独锁定小于旧固定上限时的源列表偏移问题。
 // - 最小失败输入与 tier：有序列表中 2M 字符正文先出现文件路径，后有同路径文件 atom；unit。
-// - 性能预算：同文件单独运行实测墙钟 17.80s（collect 8.65s、70 项执行 8.216s）；该回归自身
+// - 性能预算：同文件单独运行实测墙钟 16.19s（collect 8.71s、75 项执行 6.59s）；该回归自身
 //   单独执行 447ms。与相邻真实 ChatInput 用例共用测试文件，避免再付一份组件图收集成本。
 it('keeps a repeated file reference aligned after an oversized source list marker', async () => {
   supplyRangeGeometry();

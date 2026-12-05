@@ -297,7 +297,7 @@ import {
   type Node as ProseMirrorNode,
   type Schema,
 } from '@tiptap/pm/model';
-import { Selection, TextSelection } from '@tiptap/pm/state';
+import { NodeSelection, Selection, TextSelection } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import * as sessionService from '@/lib/sessionService';
 import { classifyCindyMakeCommand, tryStartCindyMakeCommand } from '@/lib/cindyMakeCommand';
@@ -1259,6 +1259,7 @@ function resolveModelThinkingIntent(input: {
 // per source character across both attributes.
 const BASE_OVERSIZED_CLIPBOARD_HTML_CHARS = 32_000_000;
 const OVERSIZED_CLIPBOARD_HTML_CHARS_PER_TEXT_CHAR = 13;
+const CINDY_COMPOSER_CLIPBOARD_MIME = 'application/x-cindy-composer-clipboard-v1';
 const MAX_OVERSIZED_CLIPBOARD_TAGS = 50_000;
 const MAX_OVERSIZED_CLIPBOARD_ATOMS = 256;
 const MAX_OVERSIZED_CLIPBOARD_LIST_DEPTH = 32;
@@ -1822,6 +1823,9 @@ function parseOversizedStructuredClipboard(
   const alignmentEvents = [
     ...atomHtmlTextRanges.map((range, atomIndex) => ({
       ...range,
+      // Punctuation is included in the wire projection below; consume its
+      // source character here so the following alignment events see it once.
+      end: range.end + atomProjectionPunctuation[atomIndex].length,
       kind: 'atom' as const,
       atomIndex,
     })),
@@ -1946,16 +1950,65 @@ function handleOversizedPastedTextChipClipboard(
   const clipboard = event.clipboardData;
   if (!clipboard) return false;
 
-  // The bounded rich representation of an oversized chip contains only its
-  // label and metadata. Copy the selected slice through the existing plain
-  // serializer so range selections stay lossless in rich-text destinations too.
-  const text = view.someProp('clipboardTextSerializer', (serializer) =>
-    serializer(slice, view),
-  ) ?? slice.content.textBetween(0, slice.content.size, '\n\n');
+  // Keep the bounded Cindy representation for an internal round trip while
+  // exposing only the lossless plain flavor to external rich-text targets.
+  const serialized = view.serializeForClipboard(slice);
   event.preventDefault();
   clipboard.clearData('text/html');
-  clipboard.setData('text/plain', text);
+  clipboard.setData(CINDY_COMPOSER_CLIPBOARD_MIME, serialized.dom.innerHTML);
+  clipboard.setData('text/plain', serialized.text);
   if (deleteSelection) view.dispatch(view.state.tr.deleteSelection().scrollIntoView());
+  return true;
+}
+
+function handleOversizedPastedTextChipDrag(view: EditorView, event: DragEvent): boolean {
+  const transfer = event.dataTransfer;
+  const target = event.target;
+  if (!transfer || !(target instanceof Element)) return false;
+
+  let slice: Slice | null = null;
+  let nodeSelection: NodeSelection | null = null;
+  if (!view.state.selection.empty) {
+    const selected = view.state.selection.content();
+    let containsOversizedChip = false;
+    selected.content.descendants((node) => {
+      if (node.type.name === 'pastedTextChip' &&
+          (node.attrs as PastedTextChipAttrs).text.length > LONG_PASTE_MAX_CHARS) {
+        containsOversizedChip = true;
+        return false;
+      }
+      return !containsOversizedChip;
+    });
+    if (containsOversizedChip) slice = selected;
+  }
+
+  if (!slice) {
+    const chip = target.closest<HTMLElement>('[data-pasted-text-chip]');
+    if (!chip) return false;
+    let nodePosition: number | null = null;
+    view.state.doc.descendants((node, position) => {
+      if (node.type.name !== 'pastedTextChip' ||
+          (node.attrs as PastedTextChipAttrs).text.length <= LONG_PASTE_MAX_CHARS) return;
+      const nodeDOM = view.nodeDOM(position);
+      if (nodeDOM === chip || (nodeDOM instanceof HTMLElement && chip.contains(nodeDOM))) {
+        nodePosition = position;
+        return false;
+      }
+      return true;
+    });
+    if (nodePosition === null) return false;
+    nodeSelection = NodeSelection.create(view.state.doc, nodePosition);
+    slice = nodeSelection.content();
+  }
+
+  const serialized = view.serializeForClipboard(slice);
+  const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+  const copyModifier = isMac ? event.altKey : event.ctrlKey;
+  transfer.clearData();
+  transfer.setData(CINDY_COMPOSER_CLIPBOARD_MIME, serialized.dom.innerHTML);
+  transfer.setData('text/plain', serialized.text);
+  transfer.effectAllowed = 'copyMove';
+  view.dragging = { slice: serialized.slice, move: !copyModifier };
   return true;
 }
 
@@ -3347,7 +3400,7 @@ export function ChatInput({
           if (composerMutationLockedRef.current) return true;
           onComposerTypingRef.current?.();
           const structuredSlice = parseOversizedStructuredClipboard(
-            clipboard.getData('text/html'),
+            clipboard.getData(CINDY_COMPOSER_CLIPBOARD_MIME) || clipboard.getData('text/html'),
             text,
             view.state.schema,
             editorRef.current,
@@ -3360,7 +3413,8 @@ export function ChatInput({
           }
           return true;
         },
-        dragstart: (_view, event) => {
+        dragstart: (view, event) => {
+          if (handleOversizedPastedTextChipDrag(view, event as DragEvent)) return true;
           const target = event.target;
           if (!(target instanceof HTMLElement)) return false;
           if (
