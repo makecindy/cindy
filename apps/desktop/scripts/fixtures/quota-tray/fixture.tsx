@@ -87,6 +87,18 @@ mountPage({
       });
       if (ctx.case === 'crowded') sources.unshift({ kind: 'balance', id: 'cindy', logoSvg: MENUBAR_CINDY_LOGO, available: 90.2,
         fullAmount: 100, burnPerDay: 3, observedAtMs: now, currency: 'CNY', quota: null });
+      // two-windows (owner report 2026-12-05): accounts that meter a 5-hour window as well as the
+      // weekly one write one labeled row each under the tube, and the tight 5-hour row colors.
+      if (ctx.case === 'two-windows') {
+        const hourly = [96, 22, 8];
+        for (const [index, source] of sources.entries()) {
+          if (source.kind !== 'subscription') continue;
+          source.windows = [
+            { kind: 'session', usedPercent: hourly[index] ?? 30, resetsAtMs: now + (index + 1) * 3600000, windowMinutes: 300 },
+            ...source.windows,
+          ];
+        }
+      }
       // detail-fit: a plugin engine reporting four windows, as Antigravity does; its detail page has
       // the longest legend and reset sentence (a Windows recording, 2026-11-26: the page jumped up
       // and down nonstop on Antigravity and Grok, never on OpenAI).

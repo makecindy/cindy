@@ -26,6 +26,7 @@ import {
   QUOTA_WARN_REMAINING_PERCENT,
   quotaLevelFromRemaining,
   resetTimeLevel,
+  strongerQuotaLevel,
   willLeaveQuotaUnused,
   type QuotaLevel,
 } from '@cindy/maker-shared/quota-level';
@@ -63,13 +64,15 @@ import {
   type MenubarUsageSlice,
   type MenubarUsageWindow,
   type MenubarView,
+  type MenubarWindowKind,
+  type MenubarWindowReading,
 } from '../../shared/menubarQuota.js';
 
 export type MenubarHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
 export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'bailian-personal' | 'zhipu' | 'plugin' | 'shared';
 
 export interface MenubarWindowInput {
-  kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
+  kind: MenubarWindowKind;
   /** Model name for scoped windows ("Fable"), or plugin-provided label for custom windows. */
   label?: string | null;
   /** Plugin-provided display text kept verbatim after period classification (#14509). */
@@ -1280,6 +1283,12 @@ class Builder {
     const whenLevel = panelLevel(resetTimeLevel(limit.leftMs, unusedAtReset));
     const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
       && limit.window.resetsAtMs !== null && limit.window.resetsAtMs > this.input.nowMs;
+    // The tube keeps reading the weekly window (owner decision 2026-10-31, so accounts compare on
+    // one scale); the rows under it name each window, so a used-up 5-hour limit is readable on the
+    // card too instead of only in the detail page (owner report 2026-12-05).
+    const readings = this.windowReadings(source, modelLimit);
+    const readingsA11y = readings?.map((reading) =>
+      [reading.label, `${reading.remaining}%`, reading.when].filter(Boolean).join(' ')).join(', ') ?? '';
     return {
       ...base,
       name,
@@ -1291,14 +1300,63 @@ class Builder {
       reserve,
       when,
       whenLevel,
+      ...(readings ? { readings } : {}),
       resetsAtMs: seenAtMs !== null ? null : limit.window.resetsAtMs,
       ...(unusedAtReset ? { unusedAtReset: true } : {}),
       ...(isExpiring ? { expiringPercent: Math.round(remaining) } : {}),
       ...(seenAtMs !== null ? { stale: true } : {}),
-      accessibilityLabel: reserve
-        ? `${this.t('a11y.reserve', { name: `${source.brand} ${name}` })} · ${source.creditsUnlimited ? this.t('fact.unlimited') : source.credits?.toLocaleString(this.input.locale, { maximumSignificantDigits: 21 })} ${this.t('cell.credits')}`
-        : this.t('a11y.remaining', { name: source.brand === name ? name : `${source.brand} ${name}`, n: Math.round(remaining) }),
+      accessibilityLabel: (() => {
+        const nameLabel = source.brand === name ? name : `${source.brand} ${name}`;
+        const label = reserve
+          ? `${this.t('a11y.reserve', { name: nameLabel })} · ${source.creditsUnlimited ? this.t('fact.unlimited') : source.credits?.toLocaleString(this.input.locale, { maximumSignificantDigits: 21 })} ${this.t('cell.credits')}`
+          : this.t('a11y.remaining', { name: nameLabel, n: Math.round(remaining) });
+        // The rows are the button's only readable value once they are on screen, so both branches
+        // carry them: an account kept working by credits reads its window names too (review 2026-12-05).
+        return readingsA11y ? `${label} · ${readingsA11y}` : label;
+      })(),
     };
+  }
+
+  /**
+   * Every window a subscription meters, weekly first, as the card's rows read it. Only accounts
+   * with two or more windows get rows: one window is the tube itself. A reading narrowed to models
+   * in use (the routing tree) speaks for those models, not for the account, so it carries none.
+   * Per-model (scoped) windows stay on the detail page, which lists them all.
+   */
+  private windowReadings(source: MenubarSubscriptionInput, modelLimit?: WindowState | null): MenubarWindowReading[] | undefined {
+    if (modelLimit !== undefined) return undefined;
+    const windows = this.state(source).windows.filter((entry) => entry.window.kind !== 'scoped');
+    if (windows.length < 2) return undefined;
+    const rank = (kind: MenubarWindowKind) => kind === 'week' ? 0 : kind === 'session' ? 1 : 2;
+    const seenAtMs = source.lastSeenAtMs ?? null;
+    return windows
+      .map((entry, index) => ({ entry, index }))
+      .sort((a, b) => rank(a.entry.window.kind) - rank(b.entry.window.kind) || a.index - b.index)
+      .map(({ entry }, position) => {
+        // A subscription can meter several windows of one kind (a plugin engine's model pools), so
+        // the row identity is the window itself plus its place, never the kind alone (review 2026-12-05).
+        // An unreachable computer's reading is history: its countdown becomes an age, so the
+        // reset-time rule (a current "use it before the reset" nudge) must not color it either.
+        const unusedAtReset = seenAtMs === null && willLeaveQuotaUnused({
+          usedPercent: 100 - entry.remaining,
+          windowMs: entry.window.windowMinutes * 60_000,
+          leftMs: entry.leftMs,
+        });
+        return {
+          id: `${entry.window.kind}:${entry.window.windowMinutes}:${position}`,
+          kind: entry.window.kind,
+          label: this.windowLabel(entry.window),
+          remaining: Math.round(entry.remaining),
+          // The percentage colors the row, and the reset-time rule raises it: a healthy weekly row
+          // that will reset with quota unused keeps the use-it-now warning the countdown carried.
+          level: panelLevel(strongerQuotaLevel(quotaLevelFromRemaining(entry.remaining), resetTimeLevel(entry.leftMs, unusedAtReset))),
+          // An unreachable computer's reading says how old it is, as the tube's countdown does.
+          when: seenAtMs !== null
+            ? this.ago(seenAtMs)
+            : entry.window.resetsAtMs !== null ? this.shortDuration(entry.leftMs) : '',
+          resetsAtMs: seenAtMs === null ? entry.window.resetsAtMs : null,
+        };
+      });
   }
 
   // ── Details ───────────────────────────────────────────────────────────────

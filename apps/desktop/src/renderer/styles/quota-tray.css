@@ -87,6 +87,15 @@ button:disabled { opacity: .3; cursor: default; }
 .source > .logo { margin: 0 auto 4px; color: var(--ink); }
 .source > span:not(.logo) { color: var(--ink2); font-size: 12px; }
 .source > small { margin-top: 3px; }
+/*
+ * An account with two metered windows writes one row per window under the tube, each labeled, so
+ * the 5-hour limit is not read as the weekly number above it. The rows stay inside the column: a
+ * longer label is cut with an ellipsis here and kept whole in the tooltip and the value's own scale.
+ */
+.source > .windows { margin-top: 3px; }
+.source > .windows small { display: block; font-size: 10px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.source > .windows small[data-level=warn] { color: var(--warn); }
+.source > .windows small[data-level=error] { color: var(--error); }
 .tabs { display: flex; gap: 16px; padding: 12px 20px 6px; flex-wrap: wrap; }
 .tabs button { font-size: 12px; font-weight: 500; color: var(--ink3); position: relative; white-space: nowrap; }
 .tabs small { margin-left: 4px; font-size: inherit; }

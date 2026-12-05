@@ -73,6 +73,28 @@ export type MenubarLevel = 'normal' | 'warn' | 'error';
 
 export type MenubarSourceKind = 'subscription' | 'balance' | 'payg';
 
+export type MenubarWindowKind = 'session' | 'week' | 'scoped' | 'period' | 'custom';
+
+/**
+ * One metered window of a subscription, as the tray card reads it. The card writes one row per
+ * window under its tube, so a 5-hour limit and a weekly one are told apart instead of a single
+ * number standing for both.
+ */
+export interface MenubarWindowReading {
+  /** Stable row identity: the window's kind, its length and its place in the list. */
+  id: string;
+  kind: MenubarWindowKind;
+  /** Localized window name ("5 hours", "Weekly"). */
+  label: string;
+  /** Percentage left, 0–100, rounded. */
+  remaining: number;
+  /** Remaining quota, raised by the reset-time rule when this window will reset with quota unused. */
+  level: MenubarLevel;
+  /** Localized time until this window resets; empty while it has no reset time yet. */
+  when: string;
+  resetsAtMs: number | null;
+}
+
 export interface MenubarSourceCell {
   id: string;
   kind: MenubarSourceKind;
@@ -98,6 +120,12 @@ export interface MenubarSourceCell {
   active: boolean;
   when: string;
   whenLevel: MenubarLevel;
+  /**
+   * Set for a subscription that meters more than one window, weekly first: one row per window, so
+   * the card tells the 5-hour limit and the weekly one apart. Absent for a single window, a
+   * balance or pay-as-you-go, whose `when` already says everything.
+   */
+  readings?: MenubarWindowReading[];
   /** Reset of the window the tube shows; consumers that outlive the build keep `when` current. */
   resetsAtMs?: number | null;
   /** The reading is the last one from a computer that cannot be reached now; `when` says its age. */

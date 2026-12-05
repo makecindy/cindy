@@ -416,6 +416,68 @@ describe('buildMenubarView', () => {
     expect(view.headlineSecondary).toBeNull();
   });
 
+  // Owner report 2026-12-05: the card showed one number for both limit windows, so a used-up
+  // 5-hour limit could not be read there and looked like the weekly one. The tube keeps reading the
+  // weekly window (owner decision 2026-10-31, accounts compare on one scale); the rows under it name
+  // each window, weekly first. Real entry: buildMenubarView. Minimal failing input: one account
+  // metering a 5-hour and a weekly window. Tier: unit.
+  it('names each metered window under the tube so the 5-hour and weekly limits are told apart', () => {
+    const account = codex('alpha', 0, {
+      windows: [
+        { kind: 'session', usedPercent: 95, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 40, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ],
+    });
+    const view = buildMenubarView(input([account], { locale: 'zh-CN' }));
+    // The tube and its countdown still read the weekly window.
+    expect(view.sources[0]).toMatchObject({ value: '60', when: '3天' });
+    // The 5-hour window is the tight one, so it carries its own color.
+    expect(view.sources[0].readings).toEqual([
+      { id: 'week:10080:0', kind: 'week', label: '本周', remaining: 60, level: 'normal', when: '3天', resetsAtMs: NOW + 3 * DAY },
+      { id: 'session:300:1', kind: 'session', label: '5 小时', remaining: 5, level: 'error', when: '2时', resetsAtMs: NOW + 2 * HOUR },
+    ]);
+    // Screen readers hear the rows too, not just the tube's number.
+    expect(view.sources[0].accessibilityLabel).toContain('5 小时 5%');
+    // A healthy weekly row still warns when that window will reset with quota unused (2026-10-31
+    // rule, which the countdown carried before the rows replaced it): 90% left, five hours to go.
+    const expiring = codex('delta', 10, {
+      windows: [
+        { kind: 'session', usedPercent: 20, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 10, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 10_080 },
+      ],
+    });
+    const expiringCell = buildMenubarView(input([expiring])).sources[0];
+    expect(expiringCell.whenLevel).toBe('error');
+    expect(expiringCell.readings?.[0]).toMatchObject({ kind: 'week', remaining: 90, level: 'error' });
+    // An account kept working by credits reads its windows too (review 2026-12-05).
+    const onCredits = codex('epsilon', 100, {
+      credits: 500,
+      windows: [
+        { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 100, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ],
+    });
+    const creditsCell = buildMenubarView(input([onCredits], { locale: 'zh-CN' })).sources[0];
+    expect(creditsCell.reserve).toBe(true);
+    expect(creditsCell.accessibilityLabel).toContain('本周 0%');
+    expect(creditsCell.accessibilityLabel).toContain('5 小时 0%');
+    // One window is the tube itself; a row would only repeat it.
+    expect(buildMenubarView(input([codex('beta', 20)])).sources[0].readings).toBeUndefined();
+    // A reading from an unreachable computer says how old it is and carries no reset of its own.
+    // A reading from an unreachable computer says how old it is and carries no reset of its own, so
+    // an old window that would have reset unused by now never lights up as a current nudge.
+    const offline = codex('gamma', 10, {
+      id: 'remote:dev-2:openai', device: { id: 'dev-2', name: 'Studio' }, lastSeenAtMs: NOW - 3 * HOUR,
+      windows: [
+        { kind: 'session', usedPercent: 20, resetsAtMs: NOW + HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 10, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 10_080 },
+      ],
+    });
+    expect(buildMenubarView(input([offline])).sources[0].readings
+      ?.map((reading) => [reading.level, reading.when, reading.resetsAtMs]))
+      .toEqual([['normal', '3 hr ago', null], ['normal', '3 hr ago', null]]);
+  });
+
   it('shows every account by its weekly window, even when the 5-hour one is tighter or not started', () => {
     const idle = codex('alpha', 0, {
       windows: [

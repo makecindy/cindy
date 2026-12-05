@@ -9,6 +9,7 @@ export default {
     default: { about: 'Eight unread tasks, default clipping, settings, provider details and usage navigation' },
     crowded: { about: 'Nine sources at the widest panel: every value on one line inside its column, tubes level', viewport: { width: 368, height: 700 } },
     'detail-fit': { about: 'A four-window plugin engine detail settles at one height when the window follows the card' },
+    'two-windows': { about: 'Accounts metering a 5-hour and a weekly window write one labeled row each under the tube' },
     'capacity-plans': { about: 'Local subscription capacity FactCard provenance expansion and Usage page Plans ranking tab', viewport: { width: 332, height: 700 } },
     devices: { about: 'Header device button (others online, controlled dot) and the devices page with offline folded away' },
     'usage-lens': { about: 'Usage chart opens on the model tab; the engine tab names each plugin engine', viewport: { width: 332, height: 760 } },
@@ -17,6 +18,7 @@ export default {
     await page.locator('html[data-quota-painted=true]').waitFor();
     if (ui.case === 'usage-money') return checkUsageMoney(page, ui);
     if (ui.case === 'crowded') return checkCrowdedRow(page, ui);
+    if (ui.case === 'two-windows') return checkTwoWindows(page, ui);
     if (ui.case === 'detail-fit') return checkDetailFit(page, ui);
     if (ui.case === 'capacity-plans') return checkCapacityPlans(page, ui);
     if (ui.case === 'devices') return checkDevices(page, ui);
@@ -163,6 +165,36 @@ async function checkUsageMoney(page, ui) {
   await usage.getByText('12.4M', { exact: true }).first().waitFor();
   await usage.getByText(amount(26221.17, 'USD'), { exact: true }).waitFor();
   await ui.capture('usage-task');
+}
+
+/**
+ * Regression (owner report 2026-12-05): the card wrote one number for both limit windows, so a
+ * used-up 5-hour limit read as the weekly one. Each metered window is a labeled row under the tube
+ * now; the rows must say which window they belong to and stay inside their column.
+ */
+async function checkTwoWindows(page, ui) {
+  const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
+  await page.setViewportSize({ width: 332, height: Math.ceil(natural) });
+  await page.evaluate(() => document.fonts.ready);
+  const sources = page.locator('.source');
+  const columns = await sources.count();
+  const rows = page.locator('.source .windows small');
+  if (await rows.count() !== columns * 2) throw new Error('Expected one row per metered window for each of the ' + columns + ' accounts');
+  const clipped = await rows.evaluateAll(nodes => nodes
+    .filter(node => node.scrollWidth > node.clientWidth + 1)
+    .map(node => node.textContent));
+  if (clipped.length) throw new Error('Window rows overflowed their column: ' + clipped.join(' | '));
+  // The tube still reads the weekly window, as the shared rule says, so the weekly row is the one
+  // under the tube's own value; the second row is a different window, not a copy of the first.
+  for (let index = 0; index < columns; index++) {
+    const value = (await sources.nth(index).locator('.value').innerText()).replace(/\D+/g, '');
+    const weekly = (await sources.nth(index).locator('.windows small').first().innerText()).replace(/\s+/g, '');
+    const hourly = (await sources.nth(index).locator('.windows small').nth(1).innerText()).replace(/\s+/g, '');
+    if (!weekly.includes(value + '%')) throw new Error('Weekly row ' + weekly + " does not carry the tube's " + value + '%');
+    if (weekly === hourly) throw new Error('Both rows read the same window: ' + weekly);
+  }
+  await ui.capture('two-windows');
+  await ui.capture('two-windows-sources', { locator: page.locator('.sources') });
 }
 
 /**
