@@ -12,7 +12,6 @@ import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { playHaptic } from '@/platform/haptics';
-import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { MobileVoiceCallBar } from '@/voice-call/MobileVoiceCallBar';
 import {
@@ -811,6 +810,7 @@ import {
 } from '@/session/sessionDrawerNavigation';
 import {
   navigateToCollabSession,
+  resolveOrcaSourceSessionTarget,
   type CollabSessionStateLike,
 } from '@/session/collabSessionNavigation';
 import type { RemoteSessionListItem } from '@/session/sessionList';
@@ -11910,18 +11910,53 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   ]);
 
   // 跨电脑来源按宿主记录的设备打开；无前缀的历史来源仍属于当前任务所在设备。
-  const openOriginSession = useCallback((originSessionId: string) => {
-    const target = parseSourceSessionTarget(originSessionId);
+  const openOriginSession = useCallback((originSessionId: string, focusClientId?: string) => {
+    if (isSharedTaskPeer(deviceId)) return;
+    const target = resolveOrcaSourceSessionTarget(originSessionId, deviceId, collab.team.workers);
     const targetDeviceId = target?.deviceId ?? deviceId;
     if (!target || !targetDeviceId) return;
-    if (target.sessionId === sessionId && targetDeviceId === deviceId) return;
+    if (target.sessionId === sessionId && targetDeviceId === deviceId) {
+      if (focusClientId) {
+        router.setParams({
+          focusClientId,
+          focusRequestKey: String(Date.now()),
+        });
+      }
+      return;
+    }
     const targetDevice = remoteSessionStore.getDeviceIdentity().find((item) => item.deviceId === targetDeviceId);
     pushSessionDrillDown(router, {
       sessionId: target.sessionId,
       deviceId: targetDeviceId,
       deviceName: targetDevice?.name ?? (targetDeviceId === deviceId ? deviceName : targetDeviceId),
+      ...(focusClientId
+        ? {
+            focusClientId,
+            focusRequestKey: String(Date.now()),
+          }
+        : {}),
     });
-  }, [deviceId, deviceName, router, sessionId]);
+  }, [collab.team.workers, deviceId, deviceName, router, sessionId]);
+
+  // 群聊来源标签点击:进入对应群聊并定位到发言或话题（对齐桌面 botGroupSourcePath）。
+  const openSourceGroup = useCallback((group: { groupId: string; messageId?: string; threadRootId?: string }) => {
+    if (isSharedTaskPeer(deviceId)) return;
+    const id = group.groupId.trim();
+    if (!id || id === '.' || id === '..' || id.includes('/') || id.includes('\\')) return;
+    const uuidRe = /^[0-9a-f-]{36}$/i;
+    const messageId = group.messageId?.trim();
+    const validMessageId = messageId && uuidRe.test(messageId) ? messageId : undefined;
+    const threadRootId = group.threadRootId?.trim();
+    const validThreadRootId = validMessageId && threadRootId && uuidRe.test(threadRootId) ? threadRootId : undefined;
+    router.push({
+      pathname: '/companions/groups/[groupId]',
+      params: {
+        groupId: id,
+        ...(validMessageId ? { messageId: validMessageId } : {}),
+        ...(validThreadRootId ? { threadRootId: validThreadRootId } : {}),
+      },
+    });
+  }, [deviceId, router]);
 
   // 「从手机 / 电脑「X」发送」设备标签点击:打开设备详情。设备清单已加载且不含该设备时
   // 直接提示已移除;清单还没拉到时照常进入详情页,由详情页给出「未找到」。
@@ -13074,7 +13109,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     onLoadToolInput={loadToolInput}
                     onRetryImageDelivery={isSharedTaskPeer(deviceId) ? undefined : retryImageDelivery}
                     onOpenForkOrigin={forkOrigin ? openForkOrigin : undefined}
-                    onOpenOriginSession={openOriginSession}
+                    onOpenOriginSession={isSharedTaskPeer(deviceId) ? undefined : openOriginSession}
+                    onOpenSourceGroup={isSharedTaskPeer(deviceId) ? undefined : openSourceGroup}
                     // 设备来源标签只标别的设备发来的消息:本机发出的不标。
                     viewerDeviceId={auth.deviceId}
                     onOpenSourceDevice={openSourceDevice}

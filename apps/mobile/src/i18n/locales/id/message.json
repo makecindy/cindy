@@ -331,6 +331,9 @@
     "groupSentNamed": "Dikirim dari grup “{{name}}”",
     "groupSent": "Dikirim dari grup",
     "sourceGroupId": "ID Grup: {{id}}",
+    "groupRequestSent": "Dari grup “{{group}}” · {{name}}",
+    "groupThreadSent": "Dikirim oleh “{{name}}” di Thread dalam “{{group}}”",
+    "groupViewChat": "Lihat obrolan grup",
     "selectText": "Pilih teks",
     "you": "Kamu",
     "recentActivity": "Aktivitas terbaru"

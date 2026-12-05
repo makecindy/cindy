@@ -426,6 +426,8 @@ export interface AgentInputQueuedMessage {
         displayText?: string;
         /** 发出本条的 Lead / Worker 会话；接收方据此渲染可点击的来源标签。老快照没有。 */
         senderSessionId?: string;
+        /** 发出本条消息时，来源任务中对应那一段对话的锚点消息 clientId（仅用于点击定位）。 */
+        senderMessageClientId?: string;
         autoBridge?: true;
         autoBridgeBatchCount?: number;
       }
@@ -449,6 +451,8 @@ export interface AgentInputQueuedMessage {
          */
         kind: 'session';
         senderSessionId: string;
+        /** 发出本条消息时，来源任务中对应那一段对话的锚点消息 clientId（仅用于点击定位）。 */
+        senderMessageClientId?: string;
         /** 原始可编辑正文；单独保留以兼容未来可能加入的派发包装。 */
         displayText: string;
         /**

@@ -335,9 +335,11 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       }),
       broadcastWorkerChanged: leadSessionId => hub.publish({ type: 'orca_worker_changed', leadSessionId, sessionId: leadSessionId }),
     });
-    orca.bindRemoteWorkerBridge((ctx, tool, args, reportClientId, onReportRejected) =>
+    orca.bindRemoteWorkerBridge((ctx, tool, args, reportClientId, onReportRejected, senderMessageClientId) =>
       mcp.bridge.invokeTool(ctx, tool, args, { manageWorkerStatus: false,
-        ...(reportClientId ? { reportClientId } : {}), onReportRejected }));
+        ...(reportClientId ? { reportClientId } : {}),
+        ...(senderMessageClientId ? { senderMessageClientId } : {}),
+        onReportRejected }));
     const service = createHostService({ getSession: read, devBearerAuthorized: true,
       input: { ...input, enqueue: (id, item, options) => input.enqueue(id, item, undefined, options) },
       listRunningSessions: () => ({ format: 'active-sessions-v2', sessions: maker.listActiveSessions()
@@ -474,14 +476,25 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       proxySessionId: 'desktop-proxy', deviceId: 'host', remoteSessionId: sessionId });
     try {
       const dispatch = await leadRuntime.dispatch({ proxySessionId: 'desktop-proxy', rawContent: 'Check the file',
-        clientId: 'remote-work', initialTask: true });
+        clientId: 'remote-work', initialTask: true, senderMessageClientId: 'desktop-lead-turn-1' });
       assert.equal(dispatch.ok, true, JSON.stringify(dispatch));
       leadRuntime.confirmDispatchAccepted('desktop-proxy', 'remote-work');
       const session = runtime.maker.getSession(sessionId);
       await until(() => session.sent.length === 1);
       assert.equal(session.options.vendorOptions.orcaRemoteWorker, true);
       assert.equal(runtime.input.acceptedInputProvenance(sessionId).authoredText, undefined);
-      assert.equal(runtime.input.acceptedInputProvenance(sessionId).orcaSenderSessionId, 'desktop-lead');
+      assert.equal(runtime.input.acceptedInputProvenance(sessionId).orcaSenderSessionId, 'desktop::desktop-lead');
+      const [persistedUser] = await getCurrentDbClientSnapshot().client.drizzle
+        .select()
+        .from(messages)
+        .where(eq(messages.clientId, 'remote-work'));
+      assert.deepEqual(JSON.parse(persistedUser.agentMeta).origin, {
+        kind: 'orca',
+        senderSessionId: 'desktop::desktop-lead',
+        senderLabel: 'Lead',
+        senderMessageClientId: 'desktop-lead-turn-1',
+        displayText: 'Check the file',
+      });
       await call(desktop, MAKER_INVOKE.INPUT_ENQUEUE, sessionId, {
         clientId: 'remote-work', text: 'Check the file', origin: { kind: 'orca' },
       });

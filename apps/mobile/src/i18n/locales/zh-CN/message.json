@@ -331,6 +331,9 @@
     "groupSentNamed": "从群聊「{{name}}」发送",
     "groupSent": "从群聊发送",
     "sourceGroupId": "群聊 ID：{{id}}",
+    "groupRequestSent": "来自群「{{group}}」· {{name}}",
+    "groupThreadSent": "由「{{name}}」在群聊「{{group}}」的话题里发送",
+    "groupViewChat": "查看群聊",
     "selectText": "选择文字",
     "you": "你",
     "recentActivity": "最近活动"
