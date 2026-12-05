@@ -1978,6 +1978,7 @@ export class AcpSession {
         return;
       default:
         if (STATE_UPDATES.has(update.sessionUpdate)) return;
+        if (this.translator.isRejectedToolUpdate(update)) return;
         if (this.turn?.compaction) {
           // The agent's own compaction turn is not a reply: none of it is shown or saved.
           this.logger?.debug('acp: dropped output of the compaction turn', { update: String(update.sessionUpdate) });
@@ -2873,8 +2874,8 @@ export class AcpSession {
   /**
    * Preserves the real cause of an ACP permission rejection in logs and Cindy's UI notice channel.
    * ACP `session/request_permission` responses only carry an optionId (`reject_once`), so external
-   * engines flatten every rejection into "user denied permission". Only safe IDs, closed enums,
-   * mounted MCP names, and Cindy's fixed policy causes may enter logs or notices.
+   * engines flatten every rejection into "user denied permission". Diagnostics carry
+   * host-authored causes and scope flags.
    */
   private reportPermissionDenial(opts: {
     source: 'auto-review' | 'system' | 'user';
@@ -2882,19 +2883,17 @@ export class AcpSession {
     logLevel: 'info' | 'warn';
     noticeCode?: 'MCP_APPROVAL_AUTO_BLOCKED' | 'MCP_APPROVAL_CONFIRMATION_TIMEOUT' | 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE';
     policyCause?: string;
-    toolCallId?: string;
-    toolKind?: AcpToolCallFields['kind'];
-    mcpTarget?: ResolvedAcpMcpApprovalTarget | null;
-    extraLogFields?: Record<string, unknown>;
+    gateScope?: {
+      hasActiveTurn: boolean;
+      hasBackgroundPermission: boolean;
+      hasRequestTurnId: boolean;
+    };
   }): void {
     const fields: Record<string, unknown> = {
-      ...(opts.toolCallId ? { toolCallId: opts.toolCallId } : {}),
-      ...(opts.toolKind ? { toolKind: opts.toolKind } : {}),
-      ...(opts.mcpTarget ? { mcpServer: opts.mcpTarget.serverName, mcpTool: opts.mcpTarget.toolName } : {}),
       source: opts.source,
       cause: opts.cause,
       ...(opts.policyCause ? { causeDetail: opts.policyCause } : {}),
-      ...(opts.extraLogFields ?? {}),
+      ...opts.gateScope,
     };
     this.logger?.[opts.logLevel]('acp: permission denied', fields);
     if (!opts.noticeCode) return;
@@ -2922,7 +2921,6 @@ export class AcpSession {
     const allowOnce = firstOfKind(options, ['allow_once']);
     const fields = normalizeToolCallFields(params.toolCall);
     const child = this.subagents.get(params.sessionId);
-    const earlyMcpTarget = fields ? resolveAcpMcpApprovalTarget(fields, this.acceptedMcpServers) : null;
     const permission = this.turn ?? this.backgroundPermission;
     const requestGate = asRecord(asRecord(params._meta).permissionGate);
     const settleAlreadyTracked = (denialText: string): void => {
@@ -2961,10 +2959,7 @@ export class AcpSession {
         cause: hasActivePermissionScope ? 'permission-gate-turn-mismatch' : 'permission-gate-no-active-turn',
         logLevel: 'warn',
         ...(hasActivePermissionScope ? { noticeCode: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE' as const } : {}),
-        toolCallId: fields?.toolCallId,
-        toolKind: fields?.kind,
-        mcpTarget: earlyMcpTarget,
-        extraLogFields: {
+        gateScope: {
           hasActiveTurn: this.turn !== null,
           hasBackgroundPermission: this.backgroundPermission !== null,
           hasRequestTurnId: typeof requestGate.turnId === 'string' && requestGate.turnId.length > 0,
@@ -2984,9 +2979,6 @@ export class AcpSession {
         source: 'system',
         cause: 'tools-disabled',
         logLevel: 'info',
-        toolCallId: fields?.toolCallId,
-        toolKind: fields?.kind,
-        mcpTarget: earlyMcpTarget,
       });
       settleAlreadyTracked(formatPermissionDenial('system', 'Tools are disabled for this turn.'));
       return selected(reject);
@@ -3008,9 +3000,6 @@ export class AcpSession {
         cause: 'subagent-directory-mismatch',
         logLevel: 'warn',
         noticeCode: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE',
-        toolCallId: fields?.toolCallId,
-        toolKind: fields?.kind,
-        mcpTarget: earlyMcpTarget,
       });
       return noteAndRejectEarly(
         formatPermissionDenial('system', 'Subagent working directory does not match the session directory scope.'),
@@ -3041,9 +3030,6 @@ export class AcpSession {
         cause: 'missing-allow-option',
         logLevel: 'warn',
         noticeCode: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE',
-        toolCallId: toolCall.toolCallId,
-        toolKind: toolCall.kind,
-        mcpTarget,
       });
       return rejectDecision(formatPermissionDenial('system', 'Agent did not offer an allow option for this tool call.'));
     };
@@ -3061,9 +3047,6 @@ export class AcpSession {
           source: 'system',
           cause: 'review-mode-blocked',
           logLevel: 'info',
-          toolCallId: toolCall.toolCallId,
-          toolKind: toolCall.kind,
-          mcpTarget,
         });
         return rejectDecision(formatPermissionDenial('system', 'Read-only review mode does not allow this tool call.'));
       }
@@ -3088,9 +3071,6 @@ export class AcpSession {
         cause: 'policy-missing-command',
         logLevel: 'warn',
         noticeCode: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE',
-        toolCallId: toolCall.toolCallId,
-        toolKind: toolCall.kind,
-        mcpTarget,
       });
       return rejectDecision(formatPermissionDenial('system', 'Command review needs concrete command text.'));
     }
@@ -3185,9 +3165,6 @@ export class AcpSession {
           logLevel: 'info',
           noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED',
           policyCause,
-          toolCallId: toolCall.toolCallId,
-          toolKind: toolCall.kind,
-          mcpTarget,
         });
         return rejectDecision(formatPermissionDenial('auto', policyCause));
       }
@@ -3222,9 +3199,6 @@ export class AcpSession {
             logLevel: 'info',
             noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED',
             policyCause,
-            toolCallId: toolCall.toolCallId,
-            toolKind: toolCall.kind,
-            mcpTarget,
           });
           return rejectDecision(formatPermissionDenial('auto', decision.reason));
         }
@@ -3243,9 +3217,6 @@ export class AcpSession {
         cause: 'no-resolver',
         logLevel: 'warn',
         ...(autoReviewDecision?.unavailable ? {} : { noticeCode: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE' as const }),
-        toolCallId: toolCall.toolCallId,
-        toolKind: toolCall.kind,
-        mcpTarget,
       });
       return rejectDecision(formatPermissionDenial('system', 'No confirmation handler was available.'));
     }
@@ -3295,9 +3266,6 @@ export class AcpSession {
             cause,
             logLevel: 'warn',
             ...(autoReviewDecision?.unavailable ? {} : { noticeCode: cause }),
-            toolCallId: toolCall.toolCallId,
-            toolKind: toolCall.kind,
-            mcpTarget,
           });
           return rejectDecision(formatPermissionDenial('system', denialReason ?? 'Approval could not be completed.'));
         }
@@ -3305,14 +3273,11 @@ export class AcpSession {
           source: 'user',
           cause: 'user-denied',
           logLevel: 'info',
-          toolCallId: toolCall.toolCallId,
-          toolKind: toolCall.kind,
-          mcpTarget,
         });
         return rejectDecision(formatPermissionDenial('user', denialReason));
       }
       return await allowDecision();
-    } catch (error) {
+    } catch {
       if (controller.signal.aborted) return { outcome: 'cancelled' };
       if (autoReviewDecision?.unavailable) this.autoReviewConfirmUndeliveredNotice.notify();
       this.reportPermissionDenial({
@@ -3320,10 +3285,6 @@ export class AcpSession {
         cause: 'resolver-error',
         logLevel: 'warn',
         ...(autoReviewDecision?.unavailable ? {} : { noticeCode: 'MCP_APPROVAL_CONFIRMATION_UNAVAILABLE' as const }),
-        toolCallId: toolCall.toolCallId,
-        toolKind: toolCall.kind,
-        mcpTarget,
-        extraLogFields: { error: String(error) },
       });
       return rejectDecision(formatPermissionDenial('system', 'Approval could not be completed.'));
     } finally {

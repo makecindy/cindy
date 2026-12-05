@@ -6815,14 +6815,16 @@ describe('AcpSession auto-review and MCP approval policy', () => {
   //   permissionGate turnId 缺失/错配、Auto-Review block（模型自由文本与固定 policyReason）、
   //   确认超时、无确认处理器以及用户显式拒绝时，拒绝仍保持 fail-closed，但用户侧会看到
   //   可解释的 `tool_use` + 失败 `tool_result_full` / 诊断 notice，主日志在 INFO/WARN 级别
-  //   留痕且不泄露工具入参或模型自由文本。
+  //   留痕且不泄露对端自由文本。同调用的迟到结果不得新增工具卡或覆盖宿主失败原因。
   // - Bug／规则依据：内部反馈（ACP 插件引擎调用 cindy_helper 工具被拒批时前端无卡片、无提示、
   //   主日志无记录，引擎侧把 reject_once 压成 "user denied permission"）；
   //   对齐 Codex `MCP_APPROVAL_*` 诊断契约与 log-upload-and-redaction 脱敏边界。
+  //   PR #15713 的评审复现了日志字段泄漏和已拒批调用跨回合重新出现的问题。
   // - 现有覆盖缺口：acp-session.test 此前未覆盖 permissionGate turnId 错配，也未断言
   //   Auto-Review block / 系统拒批会发出可观察的失败工具结果、notice 或 INFO/WARN 日志。
   // - 最小失败输入：带 permissionGate 的会话收到缺/错 turnId 的 `session/request_permission`，
   //   或 auto 档收到被 reviewer block 的 MCP `session/request_permission` 后引擎直接 `end_turn`。
+  //   权限请求夹带任意标识／名称文本，或在 `end_turn` 后补发同一 ID 的失败更新。
   // - tier：unit（内存假 ACP 对端与 spy logger，无子进程或网络）。
   it('leaves a visible failed tool row, notice, and redacted warn log when permissionGate turnId is missing or mismatched', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'acp-gate-mismatch-'));
@@ -6855,12 +6857,13 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       await session.send({ type: 'user', content: 'Send a note to the other project task' });
       await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
 
+      const toolCallId = 'gate-missing-/private/request-id';
       // Missing turnId during an active turn -> rejected fail-closed, yet leaves visible trace & warn log.
       const missingTurnId = await agent.requestPermission({
         toolCall: {
-          toolCallId: 'gate-missing-1',
-          name: 'mcp__cindy_helper__call_tool',
-          title: 'Secret path /Users/alice/private',
+          toolCallId,
+          title: 'mcp__cindy_helper__private tool text',
+          kind: 'private kind text',
           rawInput: { name: 'send_to_session', args: { target_session_id: 'other-proj', message: 'TOP_SECRET_MSG' } },
         },
         options: PERMISSION_OPTIONS,
@@ -6873,11 +6876,11 @@ describe('AcpSession auto-review and MCP approval policy', () => {
 
       const toolUses = events.filter((e) => e.type === 'tool_use');
       expect(toolUses).toHaveLength(1);
-      expect(toolUses[0]!.data).toMatchObject({ toolUseId: 'gate-missing-1' });
+      expect(toolUses[0]!.data).toMatchObject({ toolUseId: toolCallId });
 
-      const failedResult = events.find((e) => e.type === 'tool_result_full' && (e.data as AcpRecord).toolUseId === 'gate-missing-1');
+      const failedResult = events.find((e) => e.type === 'tool_result_full' && (e.data as AcpRecord).toolUseId === toolCallId);
       expect(failedResult?.data).toMatchObject({
-        toolUseId: 'gate-missing-1',
+        toolUseId: toolCallId,
         isError: true,
         fullText: expect.stringContaining('Cindy could not approve this tool call'),
       });
@@ -6888,28 +6891,35 @@ describe('AcpSession auto-review and MCP approval policy', () => {
         && String((e.data as AcpRecord).message).startsWith('[MCP_APPROVAL_CONFIRMATION_UNAVAILABLE]'),
       )).toBe(true);
 
-      // Warn log records safe identifiers without leaking rawInput or title.
+      // Only host-authored denial context can enter logs.
       expect(logger.warn).toHaveBeenCalledWith(
         'acp: permission denied',
-        expect.objectContaining({
-          toolCallId: 'gate-missing-1',
-          mcpServer: 'cindy_helper',
-          mcpTool: 'call_tool',
+        {
           source: 'system',
           cause: 'permission-gate-turn-mismatch',
           hasActiveTurn: true,
+          hasBackgroundPermission: false,
           hasRequestTurnId: false,
-        }),
+        },
       );
-      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('TOP_SECRET_MSG');
-      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('/Users/alice/private');
 
+      // The peer can report the denial while idle, or repeat it during a later turn.
+      const lateFailure = {
+        sessionUpdate: 'tool_call_update',
+        toolCallId,
+        status: 'failed',
+        rawOutput: 'user denied permission',
+      };
+      agent.update(lateFailure);
       // After a cancelled turn clears backgroundPermission, a late request logs warn without creating an unsolicited tool card.
       await session.send({ type: 'user', content: 'Cancel me' });
       await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.update(lateFailure);
       await session.abort();
       agent.prompts[1]!.settle.resolve({ stopReason: 'cancelled' });
       await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+      expect(events.filter((e) => e.type === 'tool_use')).toEqual(toolUses);
+      expect(events.filter((e) => e.type === 'tool_result_full')).toEqual([failedResult]);
 
       const beforeIdleCount = events.length;
       const idleReply = await agent.requestPermission({
@@ -6922,7 +6932,6 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expect(logger.warn).toHaveBeenCalledWith(
         'acp: permission denied',
         expect.objectContaining({
-          toolCallId: 'gate-idle-1',
           cause: 'permission-gate-no-active-turn',
           hasActiveTurn: false,
           hasRequestTurnId: true,
@@ -7086,9 +7095,6 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expect(logFn).toHaveBeenCalledWith(
         'acp: permission denied',
         expect.objectContaining({
-          toolCallId: 'mcp-deny-1',
-          mcpServer: 'cindy_helper',
-          mcpTool: 'call_tool',
           cause: expectCause,
         }),
       );
