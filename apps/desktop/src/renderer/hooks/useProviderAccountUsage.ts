@@ -51,7 +51,7 @@ function observeRemoteUsageInvalidation(
   owner: ReturnType<typeof getDataOwnerGeneration>,
   invalidate: () => void,
 ) {
-  return window.electronAPI.deviceLink.onRemotePush?.((push, stamp) => {
+  return window.electronAPI?.deviceLink?.onRemotePush?.((push, stamp) => {
     if (push.deviceId === deviceId &&
         (push.channel === 'maker:provider:changed' || push.channel === PROVIDER_GROUP_CHANGED_CHANNEL) &&
         isDataOwnerGenerationCurrent(owner) && isDeviceLinkRemotePushCurrent(push, stamp)) invalidate();
@@ -206,7 +206,7 @@ export function useProviderAccountUsage(
         if (live && opencodeGo && !forceRefresh) {
           const observed = observePendingOpenCodeRead(owner, queryIdentity, lifecycle, read, invalidate => {
             if (deviceId) return observeRemoteUsageInvalidation(deviceId, owner, invalidate);
-            return window.electronAPI.maker.onProvidersChanged?.(invalidate);
+            return window.electronAPI?.maker?.onProvidersChanged?.(invalidate);
           });
           sharedRead = observed.pending;
           lifecycle.sharedRead = sharedRead;
@@ -260,8 +260,8 @@ export function useProviderAccountUsage(
       setRevision(value => value + 1);
     };
     if (deviceId) return observeRemoteUsageInvalidation(deviceId, owner, changed);
-    const stop = window.electronAPI.maker.onProvidersChanged?.(changed);
-    const stopBailian = bailian ? window.electronAPI.maker.onBailianQuotaChanged?.(changed) : undefined;
+    const stop = window.electronAPI?.maker?.onProvidersChanged?.(changed);
+    const stopBailian = bailian ? window.electronAPI?.maker?.onBailianQuotaChanged?.(changed) : undefined;
     return () => { stop?.(); stopBailian?.(); };
   }, [watchProviderChanges, deviceId, lifecycle, owner, bailian]);
 
