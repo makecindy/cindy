@@ -77,21 +77,29 @@ vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: () => <
 const imageGuardState = vi.hoisted(() => ({
   calls: 0,
   resolve: null as null | (() => void),
+  outcome: 'applied' as 'applied' | 'busy',
+  settle: null as null | (() => void),
 }));
 vi.mock('@/components/chat/ImageLightbox', async () => {
   const { createElement, useContext, useEffect } = await import('react');
   const { MessageStreamPreviewScope } = await import('@/components/chat/AttachmentCollectionContext');
   return {
-    ImageLightbox: ({ src, leaveGuardRef }: {
+    ImageLightbox: ({ src, leaveGuardRef, onLeaveSettled }: {
       src?: string;
       leaveGuardRef?: { current: unknown };
+      onLeaveSettled?: () => void;
     }) => {
       const scope = useContext(MessageStreamPreviewScope);
       useEffect(() => {
         if (!leaveGuardRef) return;
+        imageGuardState.settle = onLeaveSettled ?? null;
         leaveGuardRef.current = (leave: () => void) =>
           new Promise((resolve) => {
             imageGuardState.calls += 1;
+            if (imageGuardState.outcome === 'busy') {
+              resolve('busy');
+              return;
+            }
             imageGuardState.resolve = () => {
               leave();
               resolve('applied');
@@ -100,7 +108,7 @@ vi.mock('@/components/chat/ImageLightbox', async () => {
         return () => {
           leaveGuardRef.current = null;
         };
-      }, [leaveGuardRef]);
+      }, [leaveGuardRef, onLeaveSettled]);
       return createElement('div', {
         'data-image-lightbox': '',
         'data-src': src ?? '',
@@ -247,6 +255,8 @@ beforeEach(() => {
   notifyStore = null;
   imageGuardState.calls = 0;
   imageGuardState.resolve = null;
+  imageGuardState.outcome = 'applied';
+  imageGuardState.settle = null;
   scrollToLine.mockClear();
   readTextFilePreview.mockReset();
   readTextFilePreview.mockResolvedValue({ success: true, data: 'v1', size: 2 });
@@ -469,6 +479,8 @@ it('keeps the changed prompt when a new edit lands while the refresh is in fligh
 it('settles the image leave guard before switching preview kind', async () => {
   imageGuardState.calls = 0;
   imageGuardState.resolve = null;
+  imageGuardState.outcome = 'applied';
+  imageGuardState.settle = null;
   function Controls() {
     const preview = useFilePreviewLightbox();
     return (
@@ -550,7 +562,69 @@ it('settles the image leave guard before switching preview kind', async () => {
 //   被打上裁窗标记。
 // - 最小失败输入：Provider 子元素读取作用域 + 打开宿主图片预览；修复前两者都为 true。
 // - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
-it('keeps the stable host preview outside the row trim scope', async () => {
+  // 测试价值
+  // - 生产入口与可观察结果：image→document 守卫返回 busy 后，最新文稿请求仍保留；
+  //   独立图片操作完成时 onLeaveSettled 重新结算并显示文稿预览。
+  // - Bug／规则依据：#11952 round 59 review PRRT_kwDOTgdRUs7AGg1G。
+  // - 现有覆盖缺口：既有守卫用例只覆盖 applied / queued image / close，没有 busy cross-kind 逆序。
+  // - 最小失败输入：image A -> document D（guard busy）-> image 操作完成；修复前 D 被清空。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
+  it('retains a cross-kind request when the image leave guard is busy', async () => {
+    imageGuardState.outcome = 'busy';
+    function Controls() {
+      const preview = useFilePreviewLightbox();
+      return (
+        <>
+          <button type="button" onClick={() => preview?.open(imageRequest('a.png'))}>
+            open image
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              preview?.open({
+                kind: 'document',
+                sessionId: SESSION_ID,
+                filePath: FILE_PATH,
+                fileName: 'notes.txt',
+              })
+            }
+          >
+            open document
+          </button>
+        </>
+      );
+    }
+    render(
+      <ChatSessionFileProvider
+        value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: LOCAL_FILE_ORIGIN }}
+      >
+        <FilePreviewLightboxProvider>
+          <Controls />
+        </FilePreviewLightboxProvider>
+      </ChatSessionFileProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'open image' }));
+    await waitFor(() => expect(document.querySelector('[data-image-lightbox]')).toBeTruthy());
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'open document' }));
+    });
+    expect(document.querySelector('[data-text-lightbox-overlay]')).toBeNull();
+    expect(document.querySelector('[data-image-lightbox]')).toBeTruthy();
+
+    await act(async () => {
+      imageGuardState.outcome = 'applied';
+      imageGuardState.settle?.();
+    });
+    await act(async () => {
+      imageGuardState.resolve?.();
+    });
+    await waitFor(() =>
+      expect(document.querySelector('[data-text-lightbox-overlay]')).toBeTruthy(),
+    );
+  });
+
+  it('keeps the stable host preview outside the row trim scope', async () => {
   function ScopeControls() {
     const preview = useFilePreviewLightbox();
     const scope = useContext(MessageStreamPreviewScope);

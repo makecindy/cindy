@@ -177,6 +177,7 @@ function ThumbnailItem({
   //   - other  → TextLightbox (file content / oversize CTA)
   // Lightbox state is local to each item so multiple thumbnails don't fight.
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [imageRequestId, setImageRequestId] = useState(0);
   const [textLightboxOpen, setTextLightboxOpen] = useState(false);
   // 缩略图自然尺寸:标注叠加层的 viewBox 基准(onLoad 取得,换图时重置)。
   const [thumbNaturalSize, setThumbNaturalSize] = useState<{
@@ -212,7 +213,10 @@ function ThumbnailItem({
       // 惰性烧录:托盘附件的 url/base64 恒为原图,已有笔迹由 lightbox 以矢量
       // 叠加显示(可继续编辑/撤销)。
       const src = file.url ?? (file.base64 ? `data:${file.mimeType};base64,${file.base64}` : null);
-      if (src) setLightboxSrc(src);
+      if (src) {
+        setImageRequestId((id) => id + 1);
+        setLightboxSrc(src);
+      }
       return;
     }
     // Historical composer drafts may still contain an executable's original
@@ -394,6 +398,7 @@ function ThumbnailItem({
       {lightboxSrc && (
         <ImageLightbox
           src={lightboxSrc}
+          requestId={imageRequestId}
           initialItemId={file.id}
           onClose={() => setLightboxSrc(null)}
           onSourceChangeCancelled={(displayed) => setLightboxSrc(displayed.src)}

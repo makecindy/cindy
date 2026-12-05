@@ -175,7 +175,7 @@ export function FilePreviewLightboxProvider({ children, messageStreamId = null }
             // queued close still closes it. Cancelled non-image switches drop.
             const pending = pendingPreviewRef.current;
             if (pending === null || pending?.kind === 'image') applyPreview(pending);
-            else pendingPreviewRef.current = undefined;
+            else if (outcome !== 'busy') pendingPreviewRef.current = undefined;
           });
           return;
         }
@@ -184,6 +184,11 @@ export function FilePreviewLightboxProvider({ children, messageStreamId = null }
     },
     [applyPreview, documentHostBlocked],
   );
+  const settlePendingPreviewAfterLeave = useCallback(() => {
+    const pending = pendingPreviewRef.current;
+    if (pending === undefined || pending === null || pending.kind === 'image') return;
+    void open(pending);
+  }, [open]);
 
   const close = useCallback(() => {
     if (guardInFlightRef.current) {
@@ -284,6 +289,7 @@ export function FilePreviewLightboxProvider({ children, messageStreamId = null }
                   {...imageSourceSnapshotFields(preview)}
                   onClose={close}
                   leaveGuardRef={imageLeaveGuardRef}
+                  onLeaveSettled={settlePendingPreviewAfterLeave}
                   onSourceChangeCancelled={(displayed) =>
                     setPreview((current) =>
                       current?.kind === 'image'

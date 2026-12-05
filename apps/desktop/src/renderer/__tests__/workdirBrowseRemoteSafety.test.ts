@@ -55,6 +55,16 @@ const imagePreviewSource = readFileSync(
   'utf8',
 );
 
+const generatedFilesCardSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'GeneratedFilesCard.tsx'),
+  'utf8',
+);
+
+const composerAttachmentsSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'new-chat', 'ComposerAttachments.tsx'),
+  'utf8',
+);
+
 let sessionSeq = 0;
 function session(partial: Partial<Session>): Session {
   sessionSeq += 1;
@@ -289,6 +299,23 @@ describe('workdir browse remote safety', () => {
     );
     expect(fileBodySource).toContain('if (focusAnnotationPreviewForHost(fileBodyHostId)) return;');
     expect(fileBodySource).toContain('setSvgSource((value) => !value)');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：生成文件列表的折叠按钮与托盘缩略图激活分别守住未保存预览、
+  //   分配新 requestId；这两条路径上一轮会直接卸载 chip 或保留旧集合页。
+  // - Bug／规则依据：#11952 round 59 review PRRT_kwDOTgdRUs7AGg05 / PRRT_kwDOTgdRUs7AGg1A。
+  // - 现有覆盖缺口：既有静态守卫只覆盖文件浏览宿主与 Markdown 图片宿主，没有生成文件 / 托盘入口。
+  // - 最小失败输入：展开第七张图并标注后点 Show less；或翻到 B 后重点 A 托盘缩略图。
+  // - tier：guard；本文件集中校验跨兄弟组件的宿主身份契约。
+  it('guards generated-file folds and gives tray activations a fresh request', () => {
+    const foldGuardCalls =
+      generatedFilesCardSource.match(/focusAnnotationPreviewForHost\(generatedFilesHostId\)/g) ?? [];
+    expect(foldGuardCalls.length).toBeGreaterThanOrEqual(3);
+    expect(generatedFilesCardSource).toContain('hostId={generatedFilesHostId}');
+    expect(generatedFilesCardSource).toContain('PreviewHostScope.Provider value={hostId}');
+    expect(composerAttachmentsSource).toContain('setImageRequestId((id) => id + 1)');
+    expect(composerAttachmentsSource).toContain('requestId={imageRequestId}');
   });
 
   it('keeps empty workdir from reading local files', () => {
