@@ -971,6 +971,7 @@ class Builder {
         const picked = selectPluginWindowsForModel([...rows.keys()], { id: model.id, displayName: model.name }, this.input.nowMs, {
           strictModelMatch: true,
           includeExpired: false,
+          knownMultiPool: isAntigravityProviderId(source.providerId, source.brand),
         });
         for (const row of picked.windows) kept.add(rows.get(row)!);
       }

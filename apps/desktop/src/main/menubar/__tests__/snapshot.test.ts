@@ -1235,6 +1235,34 @@ describe('buildMenubarView routing tree', () => {
     }
   });
 
+  // A legacy peer reports only labels. Once its Gemini window expires, the surviving pool
+  // must not become an account-wide weekly quota just because it is the only one left.
+  it.each([
+    { label: 'Claude and GPT models · weekly', expected: null },
+    { label: 'Gemini Models · weekly', expected: '23' },
+    { label: 'weekly', expected: '23' },
+  ])('reads a lone legacy Antigravity window named "$label" for the Gemini member', ({ label, expected }) => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const source = pluginEngineSource({ key: 'agy', name: 'Google Gemini', providerId }, {
+      updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 51, resetsAt: NOW, windowMinutes: 300 },
+        { label, remainingPercent: 23, resetsAt: NOW + DAY, windowMinutes: 10080 },
+      ],
+    }, NOW);
+    const remote = { ...source, id: 'remote:mini:' + providerId, device: { id: 'mini', name: 'Mac mini' } };
+    const nodes = routed([codex('local', 10), remote], [{
+      kind: 'merged', id: 'auto:antigravity', name: 'Google Gemini', members: [
+        member('codex-local'), member(providerId, undefined, {
+          agentDeviceId: 'mini', models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+        }),
+      ],
+    }]).routing!.nodes;
+    const [localId, remoteId] = nodes['m:auto:antigravity'].childIds;
+    expect(nodes[localId].cell.value).toBe('90');
+    expect(nodes[remoteId].cell.value).toBe(expected);
+    if (expected === null) expect(nodes[remoteId].cell.resetsAtMs).toBeUndefined();
+  });
+
   it('counts an engine that lends same-named models for those models only, and leaves its own tube beside the provider', () => {
     const engine: MenubarSubscriptionInput = { ...codex('plugin:antigravity', 0), providerId: 'plugin:antigravity', family: 'plugin', brand: 'Antigravity', windows: [
       { kind: 'week', label: 'Gemini Models', models: ['gemini-4-neon'], usedPercent: 92, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
