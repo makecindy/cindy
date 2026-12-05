@@ -209,7 +209,11 @@ import { createHostUsageRecording } from './agent/usage-recording.ts';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../../desktop/src/shared/modelAccess.js';
 import { createProviderCatalog } from './agent/providers.mjs';
 import { closeCliProxyBridge } from '../../desktop/src/main/maker-host/cli-proxy-bridge.js';
-import { getXdGatewayModels, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../../desktop/src/main/maker-host/active-catalog.js';
+import { getActiveCatalog, getXdGatewayModels, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../../desktop/src/main/maker-host/active-catalog.js';
+import {
+  setClaudeBackgroundActivityBroadcaster,
+  setClaudeBackgroundCommandWorkBroadcaster,
+} from '../../desktop/src/main/maker-host/claude-session-background-activity.js';
 import { buildModelsSyncRequest, parseModelsSyncPayload, withModelsSyncOverallDeadline } from '../../desktop/src/main/model-access/modelsSyncRefresh.js';
 import { createHostProviderConfig } from './agent/provider-config.js';
 import { createProviderRouteResolver } from './agent/provider-credentials.mjs';
@@ -308,6 +312,8 @@ import { isWorktreeCreationQueueBusy } from '../../desktop/src/main/worktree/wor
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { resolveExplicitSourceRef, resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
 import { getForSession, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
+import { isWorktreeDirty } from '../../desktop/src/main/worktree/dirty.js';
+import { createHostQuietRunArchive } from './agent/scheduler-quiet-archive.js';
 import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engineKind.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
 import { messageToCamel, sessionToCamel } from '../../desktop/src/main/localDb/mapper.ts';
@@ -1055,6 +1061,7 @@ const groupI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().
 const hostGroupTools = createHostGroupToolAuthority(groupI18n.t);
 let providerConfig: ReturnType<typeof createHostProviderConfig> | null = null;
 let codexRuntime: ReturnType<typeof createHostCodexRuntime> | null = null;
+let activeCodexBinaryPath: string | null = null;
 let claudeProxy: ReturnType<typeof createHostClaudeProxyRuntime> | null = null;
 let orca: HostOrca | null = null;
 let mcpRuntime: ReturnType<typeof createHostMcpRuntime> | null = null;
@@ -1430,10 +1437,14 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     onProjectsChanged: catalogChanged => eventHub.publish({ type: 'project_aliases_changed', catalogChanged }),
     owner: () => ({ dataOwnerId: getActiveAppSession().dataOwnerId, ownerGeneration: getActiveAppSession().generation }),
     current: toolOwnerCurrent, orca: orcaMcp.deps, getGhost: id => plugins?.getGhost(id) ?? null,
+    getHostToolGhost: id => plugins?.getHostToolGhost(id) ?? null,
     files: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.fsSlot; },
     storage: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.storage; },
     getSession: id => agentGraph?.maker.getSession(id), confirmations: hostConfirmations, t: i18n.t,
     scheduler: hostScheduler.mcp,
+    turnNotification: {
+      setCurrentTurnNotification: ({ sessionId, mode }) => inputQueue.setCurrentTurnNotification(sessionId, mode),
+    },
     getPluginPendingCallLookup: () => plugins?.dispatcher ?? null,
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
@@ -1452,6 +1463,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     hostVersion: layout.version,
     catalogServicesForCapabilities: hostTools.catalogServicesForCapabilities,
     hasScheduler: hostTools.hasScheduler,
+    hasModelRegistry: hostTools.hasModelRegistry,
     onTaskRevealed: (sessionId, time, status) => {
       eventHub.publish({ type: 'session_changed', sessionId, patch: { hiddenAt: null, updatedAt: time } });
       eventHub.publish({
@@ -1617,13 +1629,16 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       control: () => taskPlugins.getGhostRuntimePluginControl(),
       readSettings: (sessionId) => readRuntimePluginSettings(sessionId),
     });
-    if (codexBinary) codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: codexBinary,
+    if (codexBinary) {
+      activeCodexBinaryPath = codexBinary;
+      codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: codexBinary,
       config: providerConfig, modelAccess: modelAccess!, availabilityPolicy: availabilityPolicy!, mcp: mcpRuntime,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
       // Coexistence plan A: the subscription bridge neither reconciles nor renews (agent/codex-runtime.ts).
       isProfileHeld: () => inputQueue.isHeldForDesktop(),
       runtimeModelRequestPolicy: hostModelRequestPolicy,
     });
+    }
     if (claudeBinary || piBinary) {
       claudeProxy = createHostClaudeProxyRuntime({ profileDir: dataDir,
         gateway: () => modelAccess?.gateway ?? null,
@@ -1949,7 +1964,10 @@ const hostProviderBindings = createProviderGroupBindings(hostProviderGroups);
 const assertProviderExecutionSupported = createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups });
 const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true,
   id => !!inputQueue.groupLaneAdmission(id));
-const interactionBroker = createInteractionBroker({ hub: eventHub });
+const interactionBroker = createInteractionBroker({
+  hub: eventHub,
+  onPendingInteraction: (sessionId: string) => inputQueue.wakePresetSilentTurnForInteraction(sessionId),
+});
 const fileConfirmation = new GhostGrantConfirmBridge({
   broadcast: (channel, payload) => eventHub.publish({
     ...(payload as Record<string, unknown>),
@@ -2151,6 +2169,55 @@ const inputQueue = createInputQueue({
     return row.clearedAt;
   },
   touchUserSend,
+  getScheduler: () => hostScheduler.mcp.getScheduler(),
+  onQuietSilentTurnArchive: (
+    sessionId: string,
+    policy: { startedAtMs: number; priorArchivedAt?: number | null },
+  ) => {
+    const owner = getCurrentDbClientSnapshot();
+    const ownerScope = activeOwnerScopeKey();
+    const archive = createHostQuietRunArchive({
+      assertOwner: () => {
+        if (!owner || getCurrentDbClientSnapshot() !== owner || activeOwnerScopeKey() !== ownerScope || isAppSessionBoundaryPending()) {
+          throw new Error('The Host account is not ready');
+        }
+      },
+      isProfileHeld: () => inputQueue.isHeldForDesktop(),
+      lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
+      isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
+      hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
+      flushQueueSnapshots: id => inputQueue.flushQueueSnapshots(id),
+      shouldKeepOpen: async (row) => {
+        if (!row.worktreePath) return false;
+        try {
+          return await isWorktreeDirty(row.worktreePath);
+        } catch {
+          return true;
+        }
+      },
+      publish: (id, archivedAt) => eventHub.publish({
+        type: 'session_changed', action: 'update', sessionId: id, status: 'archived',
+        patch: { status: 'archived', archivedAt: archivedAt === null ? null : new Date(archivedAt).toISOString(),
+          snoozedAt: null, snoozedUntil: null },
+      }),
+    });
+    void archive.archiveIfUntouched(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null)
+      .catch((error: unknown) => {
+        hostLog.warn('host quiet silent-turn archive failed', {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      })
+      .finally(() => {
+        deviceLink?.releaseSilentTurnHold(sessionId);
+      });
+  },
+  onPresetSilentTurnNotified: (sessionId: string) => {
+    void touchUserSend(sessionId).catch(() => undefined);
+  },
+  onSilentTurnSettled: (sessionId: string) => {
+    deviceLink?.releaseSilentTurnHold(sessionId);
+  },
   sent: (sessionId: string) => commitProvisionalSession(sessionId, sessionDraftPorts),
 });
 const scheduleAgentLocation = createHostScheduleAgentLocation(() => deviceLink);
@@ -2238,6 +2305,10 @@ const hostScheduler = createHostScheduler({
         sessionId,
         worktreePath,
       );
+    },
+    modelGroupStart: {
+      prepare: (...args) => hostModelGroups.sessionStart.prepare(...args),
+      attach: (...args) => { hostModelGroups.sessionStart.attach(...args); },
     },
     broadcastCreated: (sessionId) => sessionDraftPorts.emitSessionCreated(sessionId),
   }),
@@ -2465,18 +2536,57 @@ function writeProfileAppearance(patch: unknown) {
 }
 
 const ipcLog = createLogger('host-ipc');
+const assertHostIpcWritable = () => {
+  const held = inputQueue.profileHoldReason();
+  if (held) throw holdError(held);
+};
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createHostIpcRoute({
   instanceId,
-  bindings: createHostIpcBindings({ getLiveSession: id => agentGraph?.maker.getSession(id) }),
+  bindings: createHostIpcBindings({
+    getLiveSession: id => agentGraph?.maker.getSession(id),
+    getContextLiveSession: id => agentGraph?.maker.getSession(id),
+    getUserDataDir: () => profileDir,
+    getCurrentDbPath: () => (runtime.owner ? ownerDatabasePath(profileDir, runtime.owner) : null),
+    getCurrentUserId: () => runtime.owner ?? null,
+    resolveDbPathForUser: userId => ownerDatabasePath(profileDir, userId),
+    onSettingsChanged: () => eventHub.publish({ type: 'plugin_push', channel: 'database-size-warning:changed', payload: undefined }),
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    isOwnerCurrent: ingress => {
+      const now = getActiveDataOwnerPushStamp();
+      return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+    },
+    assertWritable: assertHostIpcWritable,
+    getCodexHome: () => path.join(profileDir, 'codex-home'),
+    getCodexBinaryPath: () => activeCodexBinaryPath,
+    getSelectableCatalog: () => agentGraph?.modelContext.getSelectableCatalog() ?? getActiveCatalog(),
+    resolveContextWindowBounds: input => {
+      if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Host agent runtime is not ready');
+      return agentGraph.modelWindow.resolveSessionContextWindowBounds(input);
+    },
+    listProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+    assertReviewSettingsUnlocked: sessionId => runtimeSelection.assertReviewSettingsUnlocked(sessionId),
+    updateSessionContextWindowBudget: async (sessionId, budget) => {
+      await serverDeps.updateSession(sessionId, { contextWindowBudget: budget });
+    },
+    refreshContextSettings: targets => runtimeSelection.refreshContextSettings(
+      targets,
+      (model, agent) => agentGraph?.modelContext.resolveContextProviderId(getActiveCatalog(), agent, null, model) ?? null,
+    ),
+    broadcastProviderChanged: () => eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.PROVIDER_CHANGED, payload: {} }),
+  }),
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
-  assertWritable: () => {
-    const held = inputQueue.profileHoldReason();
-    if (held) throw holdError(held);
-  },
+  assertWritable: assertHostIpcWritable,
   // Every window call passes here: successes at debug, anything else stays visible.
   log: event => (event.outcome === 'ok' ? ipcLog.debug('ipc call', event) : ipcLog.warn('ipc call', event)),
+});
+
+setClaudeBackgroundActivityBroadcaster((payload) => {
+  eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_BACKGROUND_ACTIVITY_CHANGED, payload });
+});
+setClaudeBackgroundCommandWorkBroadcaster((payload) => {
+  eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_BACKGROUND_WORK_CHANGED, payload });
 });
 
 // The working-directory move's ports (session-move.ts): the desktop's worktree registry (worktrees.json
@@ -3329,6 +3439,7 @@ async function disposeOwnerRuntime(): Promise<void> {
     gitSnapshot = null;
     mcpRuntime = null;
     codexRuntime = null;
+    activeCodexBinaryPath = null;
     claudeProxy = null;
     providerConfig = null;
     agentAuth = null;

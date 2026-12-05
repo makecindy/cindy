@@ -102,3 +102,21 @@ it('keeps idle read pins out of Pending until they need attention again', () => 
   expect(taskInboxSection(pin, { ...idle, unread: true }, 0)).toBe('inbox');
   expect(taskInboxSection(pin, { ...idle, waiting: true }, 0)).toBe('inbox');
 });
+
+// Unit: Project-level Do-Not-Disturb (Plan B) keeps normal/unread tasks out of Inbox Pending,
+// while running stays in Working and errors / pending interactions (`waiting: true`) still enter Pending.
+it('keeps muted-project tasks out of Pending while preserving Working, Waiting, Snoozed, and Archived', () => {
+  const now = Date.parse('2026-12-04T08:00:00Z');
+  const muted = { running: false, waiting: false, projectMuted: true };
+  expect(taskInboxSection({}, muted, now)).toBeNull();
+  expect(taskInboxSection({}, { ...muted, unread: true }, now)).toBeNull();
+  expect(taskInboxSection({}, { ...muted, unread: true, turnInboxPolicy: 'notify' }, now)).toBe('inbox');
+  const silent = { running: false, waiting: false, turnInboxPolicy: 'silent' as const };
+  expect(taskInboxSection({}, silent, now)).toBeNull();
+  expect(taskInboxSection({}, { ...silent, waiting: true }, now)).toBe('inbox');
+  expect(taskInboxSection({}, { ...muted, running: true }, now)).toBe('working');
+  expect(taskInboxSection({}, { ...muted, waiting: true }, now)).toBe('inbox');
+  expect(taskInboxSection({}, { ...muted, running: true, waiting: true }, now)).toBe('inbox');
+  expect(taskInboxSection({ snoozedUntil: new Date(now + 1000).toISOString() }, muted, now)).toBe('snoozed');
+  expect(taskInboxSection({ status: 'archived' }, muted, now)).toBe('archived');
+});

@@ -47,6 +47,7 @@ import {
   type OrcaWorkerPermissionMode,
 } from '@/session/orcaTeam';
 import {
+  isFullAccessLeadPermissionMode,
   normalizeOrcaWorkerLabel,
   normalizeOrcaWorkerRole,
   orcaWorkerTaskAfterRoleChange,
@@ -339,6 +340,8 @@ export function useOrcaWorkerForm(params: {
   connectionEpoch?: number;
   /** Lead 的 Agent 所在电脑(远程供应商)；null / 缺省 = 任务所在电脑。Worker 默认跟它。 */
   leadAgentDeviceId?: string | null;
+  /** Lead 当前权限档；为 `bypassPermissions` 时弹窗默认完全访问，不沿用历史上的 `auto` 偏好。 */
+  leadPermissionMode?: string | null;
   /**
    * 被控电脑支持给 Worker 单独选 Agent 所在电脑(supportsOrcaWorkerAgentDevice)：表单带上位置，
    * 模型选择器列出其他电脑与分享的供应商。不支持时不发送，Worker 跟 Lead。
@@ -458,8 +461,20 @@ export function useOrcaWorkerForm(params: {
   const [restoringPermission, setRestoringPermission] = useState(false);
   const resettingPermission = useRef(false);
   const permissionState = permissionPreference?.scope === permissionScope ? permissionPreference.value : null;
+  const leadFullAccess = isFullAccessLeadPermissionMode(params.leadPermissionMode)
+    && permissionState?.followsLeadPermissionDefault === true;
+  const leadFullAccessRef = useRef(leadFullAccess);
+  leadFullAccessRef.current = leadFullAccess;
   const displayedForm = useMemo(() => {
-    if (!permissionState || permissionChosen) return form;
+    if (permissionChosen) return form;
+    if (leadFullAccess) {
+      return {
+        ...form,
+        permissionMode: 'bypassPermissions' as const,
+        followPermissionDefault: true,
+      };
+    }
+    if (!permissionState) return form;
     const rememberedRoleMode = roleEntries?.find(entry => entry.role === form.role)?.permission;
     const override = permissionState.override;
     return {
@@ -467,7 +482,7 @@ export function useOrcaWorkerForm(params: {
       permissionMode: override === null ? permissionState.defaultMode : rememberedRoleMode ?? override,
       followPermissionDefault: override === null,
     };
-  }, [form, permissionChosen, permissionState, roleEntries]);
+  }, [form, leadFullAccess, permissionChosen, permissionState, roleEntries]);
 
   useEffect(() => {
     if (!active || sshRemote || !prefsScope || !maker.orca?.workerPermissionPreference) return;
@@ -610,7 +625,7 @@ export function useOrcaWorkerForm(params: {
       ...value,
       role,
       initialTask,
-      ...(entry?.permission ? { permissionMode: entry.permission } : {}),
+      ...(entry?.permission && !leadFullAccessRef.current ? { permissionMode: entry.permission } : {}),
     };
     const route = entry?.model;
     if (!route || !roleRouteApplies(next, entry)) return next;
@@ -718,7 +733,7 @@ export function useOrcaWorkerForm(params: {
     if (next === null ? adding : !adding && next === formRef.current.role) return;
     touchedRef.current = true;
     const entries = roleEntriesRef.current ?? BUILTIN_ORCA_ROLE_ENTRIES;
-    if (entries.some(entry => entry.role === next && entry.permission)) setPermissionChosen(true);
+    if (!leadFullAccessRef.current && entries.some(entry => entry.role === next && entry.permission)) setPermissionChosen(true);
     const previousDefault = adding ? '' : defaultRoleTask(formRef.current.role, entries);
     const nextDefault = next === null ? '' : defaultRoleTask(next, entries);
     setCustomRoleMode(next === null);
@@ -961,7 +976,11 @@ export function useOrcaWorkerForm(params: {
   const changePermission = useCallback((mode: OrcaWorkerPermissionMode) => {
     touchedRef.current = true;
     setPermissionChosen(true);
-    setForm((current) => ({ ...current, permissionMode: mode, followPermissionDefault: false }));
+    setForm((current) => ({
+      ...current,
+      permissionMode: mode,
+      followPermissionDefault: false,
+    }));
   }, []);
   const restoreDefaultPermission = async () => {
     if (!permissionState || displayedForm.followPermissionDefault || resettingPermission.current) return;
@@ -1339,6 +1358,7 @@ export function useSessionOrcaCollab(params: {
     setSheetOpen,
     connectionEpoch,
     leadAgentDeviceId: session?.remoteHostId ? null : (session?.agentDeviceId ?? null),
+    leadPermissionMode: session?.permissionMode ?? null,
     agentLocationSelectable: eligible && !session?.remoteHostId && params.workerAgentLocationSelectable === true,
     modelGroupSelectable: eligible && params.workerModelGroupSelectable === true,
     screenFocused: params.screenFocused,

@@ -109,7 +109,7 @@ export type VoiceCallSnapshot = {
   /** Partial question answers must never be concatenated into ordinary chat. */
   questionDraft?: string;
   level: number;
-  error: 'connection' | 'busy' | 'microphone' | 'send' | 'speech' | 'speechTimeout' | null;
+  error: 'connection' | 'busy' | 'quota' | 'microphone' | 'send' | 'speech' | 'speechTimeout' | null;
   muted: boolean;
   microphonePending: boolean;
   microphoneError: boolean;
@@ -304,7 +304,7 @@ export interface VoiceConversationApi {
   /** Explicit message read-aloud: the same TTS lease and queue, without ASR or microphone input. */
   promoteTurn?(callId: string, inputId: string): Promise<boolean>;
   submitTurn?(callId: string, inputId: string, text: string, forceHandoff: boolean): Promise<boolean>;
-  startPlayback(input: VoiceConversationStart): Promise<{ callId: string }>;
+  startPlayback(input: VoiceConversationStart & { messageId?: string }): Promise<{ callId: string; replyText?: string }>;
   /** One finalized ASR utterance, bound to the active local call; never creates a task. */
   classifyExit(
     callId: string,

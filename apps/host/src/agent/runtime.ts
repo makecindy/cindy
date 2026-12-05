@@ -1213,13 +1213,14 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     resolveConfiguredContextWindow: startOptions.resolveConfiguredContextWindow,
     readStoredSessionContextWindowBudget: startOptions.readStoredSessionContextWindowBudget,
     contextWindowBudgetChangesEffectiveWindow: startOptions.contextWindowBudgetChangesEffectiveWindow,
+    resolveSessionContextWindowBounds: startOptions.resolveSessionContextWindowBounds,
   };
   const hasEngine = (kind: EngineKind): boolean => {
     if (kind !== 'acp') return Boolean(agents[kind]);
     try { maker.getCapabilities('acp'); return true; } catch { return false; }
   };
   return { maker, agent, codex, pi, gatewayRestart, capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,
-    contextRecovery, modelWindow, disposePluginEngines, hasEngine,
+    contextRecovery, modelContext, modelWindow, disposePluginEngines, hasEngine,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
     agents: Object.keys(agents) as AgentKind[] };
 }

@@ -1269,6 +1269,7 @@
     "packetLoss": "패킷 손실 {{value}}",
     "shortcut": {
       "open": "원격 데스크톱 열기",
+      "label": "데스크톱",
       "checking": "원격 데스크톱 확인 중…",
       "opening": "원격 데스크톱 여는 중…",
       "unavailable": "원격 데스크톱에 연결할 수 없습니다: {{reason}}",
@@ -1631,24 +1632,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
-    "verdict": {
-      "none": "모두 다 썼어요",
-      "unread": "남은 양을 아직 읽지 못했어요",
-      "empty": "남은 양을 보여 줄 계정이 아직 없어요",
-      "low": "계정 {{n}}개 곧 소진",
-      "usedOne": "{{name}} 다 썼어요",
-      "usedMany": "계정 {{n}}개 다 썼어요",
-      "fineOne": "{{name}} 여유 있어요",
-      "fineBoth": "두 계정 모두 여유 있어요",
-      "fineAll": "계정 {{n}}개 모두 여유 있어요",
-      "count": "계정 {{n}}개"
+    "routing": {
+      "scopeMerged": "제공자",
+      "scopeRoutes": "스마트 라우팅",
+      "left": "{{name}}에 {{n}}% 남았어요.",
+      "unread": "{{name}}의 남은 양을 아직 읽지 못했어요.",
+      "expiring_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringShort": "곧 만료",
+      "expiringBadge_other": "{{count}}개 곧 만료",
+      "accounts_other": "계정 {{count}}개",
+      "sources_other": "소스 {{count}}개",
+      "models_other": "모델 {{count}}개",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "읽지 못함",
+      "a11y": "{{name}}, {{n}}% 남음, {{detail}}"
     },
-    "pool": {
-      "lowAll": "모두 곧 소진",
-      "low": "{{n}}개 곧 소진",
-      "usedAll": "모두 다 씀",
+    "alert": {
+      "none": "모두 다 썼어요",
       "used": "{{n}}개 다 씀",
-      "nextReset": "가장 빠른 초기화"
+      "usedOne": "{{name}} 다 썼어요"
     },
     "cell": {
       "payg": "종량",
@@ -1852,8 +1854,23 @@
       "moreTasks_other": "작업 {{n}}개 더",
       "running": "실행 중",
       "openApp": "Cindy 열기",
-      "remoteControlTitle": "원격 제어 중",
-      "remoteControlBody": "다른 기기에서 이 컴퓨터의 Cindy에 접근하고 있어요.",
+      "devicesTitle": "기기",
+      "devicesOnline": "온라인",
+      "devicesOffline": "오프라인",
+      "devicesOtherOnline_one": "다른 기기 {{n}}대 온라인",
+      "devicesOtherOnline_other": "다른 기기 {{n}}대 온라인",
+      "devicesNoneOnline": "온라인인 다른 기기 없음",
+      "devicesControlledHelp": "{{names}}에서 이 컴퓨터를 원격 제어 중",
+      "deviceThisComputer": "이 컴퓨터",
+      "deviceComputer": "컴퓨터",
+      "devicePhone": "휴대폰",
+      "deviceTablet": "태블릿",
+      "deviceControlling": "이 컴퓨터를 제어 중",
+      "deviceControlledBy": "{{names}}에서 원격 제어 중",
+      "deviceOnline": "온라인",
+      "deviceBusy": "사용 중",
+      "deviceSeen": "마지막 접속: {{time}}",
+      "devicesRemoteSettings": "원격 제어 설정",
       "gateTitle": "로그인하면 남은 양을 볼 수 있어요",
       "gateBody": "Cindy에 로그인하거나 로그인 건너뛰기를 선택하면 여기에 구독 남은 양과 오늘 사용량이 표시돼요.",
       "settings": "관리",
@@ -1880,7 +1897,8 @@
       "range7": "7일",
       "range30": "30일",
       "range90": "90일",
-      "listModels_other": "최근 {{n}}일 모델",
+      "lensModels": "모델",
+      "lensEngines": "엔진",
       "listTasks": "이 기기 오늘",
       "today": "오늘",
       "manageTitle": "관리",
@@ -1905,6 +1923,8 @@
       "reorderHint": "드래그하거나 작업 메뉴로 순서를 바꿔요",
       "moveUp": "위로 이동",
       "moveDown": "아래로 이동",
+      "routingScope": "남은 양 보기 범위",
+      "routingOpenLayer": "{{name}} 구성 보기",
       "needsInput_other": "작업 {{n}}개 확인 대기",
       "unreadCount_other": "읽지 않음 {{n}}개",
       "moreRunning": "+{{n}}개 실행 중",
@@ -5895,6 +5915,7 @@
       },
       "health": {
         "configTitle": "사용할 수 있는 보조 모델이 없습니다",
+        "loopReviewUnavailable": "도구 호출이 반복되어도 모델 검토 없이 작업이 계속될 수 있습니다. 최종 반복 제한은 계속 적용됩니다.",
         "configDescription": "작업 자동 이름 지정, 고정된 작업 요약, Help, 자막 번역 같은 플러그인 작업에 영향을 줍니다. 아래 문제를 해결하거나 「사용자 지정」에서 사용할 수 있는 다른 모델을 선택하세요.",
         "runtimeTitle": "최근 보조 모델 요청이 계속 실패했습니다",
         "runtimeDescription": "네트워크나 서비스가 일시적으로 불안정할 수 있습니다. 요청이 성공하면 이 알림은 자동으로 사라집니다. 계속 표시되면 「사용자 지정」에서 사용할 수 있는 다른 모델을 선택하세요.",
@@ -11204,6 +11225,60 @@
         "openAria": "이 기기의 상세 설정(원격 데스크톱, SSH, 연결 경로) 열기",
         "controlOff": "제어 꺼짐"
       }
+    },
+    "iconEditor": {
+      "title": "기기 아이콘 편집",
+      "edit": "아이콘 편집",
+      "sectionLabel": "아이콘",
+      "default": "기본값으로 복원",
+      "defaultPlatformHint": "기본값(OS 플랫폼)",
+      "defaultCloudHint": "기본값(Cindy 클라우드)",
+      "ownImage": "사용자 지정 이미지",
+      "imageError": "이미지를 읽을 수 없습니다. PNG, JPG 또는 WebP 파일을 선택하세요.",
+      "cancel": "취소",
+      "save": "저장",
+      "presets": {
+        "cindy": "Cindy 클라우드",
+        "laptop": "노트북",
+        "desktop": "데스크톱",
+        "pc-case": "워크스테이션",
+        "server": "서버",
+        "cloud": "클라우드",
+        "smartphone": "휴대폰",
+        "tablet": "태블릿",
+        "terminal": "터미널",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "집",
+        "building": "사무실",
+        "briefcase": "업무",
+        "globe": "해외 리전",
+        "sparkles": "주 기기",
+        "rocket": "빌드 및 배포",
+        "wrench": "개발 및 디버그",
+        "shield": "보안 전용",
+        "bot": "AI 호스트",
+        "gamepad": "테스트 기기",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "미니 PC",
+        "handheld": "핸드헬드"
+      },
+      "defaultDetectedHint": "기본값 · {{label}} 자동 인식"
     }
   },
   "accountDeletion": {
@@ -14707,6 +14782,7 @@
         "busy": "다른 통화, 읽어주기, 미리 듣기 또는 받아쓰기에서 음성을 사용 중입니다. 종료한 후 다시 시도하세요.",
         "connection": "음성 연결이 끊겼습니다. 전송되지 않은 텍스트는 유지됩니다.",
         "microphone": "마이크가 중지되었습니다. 권한과 연결을 확인한 후 계속하세요.",
+        "quota": "할당량 또는 잔액이 부족합니다. 제공자 계정을 확인하거나 다른 모델로 전환하세요.",
         "send": "메시지가 접수되지 않았습니다. 텍스트는 유지됩니다.",
         "speech": "답변을 읽지 못했습니다. 텍스트 답변은 대화에 남아 있습니다.",
         "speechTimeout": "음성 응답 시간이 초과되었습니다"
@@ -17370,6 +17446,27 @@
         "search_other": "{{count}}회 검색",
         "list_one": "{{count}}회 파일 목록 확인",
         "list_other": "{{count}}회 파일 목록 확인"
+      },
+      "rhythm": {
+        "label": "작업 리듬",
+        "phase": "{{total}}개 구간 중 {{index}}번째",
+        "running": "진행 중",
+        "steps_one": "총 {{count}}단계",
+        "steps_other": "총 {{count}}단계",
+        "kind": {
+          "thinking": "생각",
+          "looking": "확인",
+          "acting": "실행",
+          "editing": "수정",
+          "failed": "실패"
+        },
+        "edited": "{{files}} 변경",
+        "editedMore_one": "{{files}} 외 총 {{count}}개 파일 변경",
+        "editedMore_other": "{{files}} 외 총 {{count}}개 파일 변경",
+        "failedStep": "실패: {{step}}",
+        "openPhase": "클릭하여 이 구간 열기",
+        "openFailure": "클릭하여 실패한 단계 보기",
+        "openFirstFailure": "처음 실패한 단계 보기"
       }
     },
     "agentTask": {
@@ -17823,6 +17920,8 @@
       "fetchFailed": "원격에서 파일을 가져오지 못했습니다",
       "notFound": "원격에 파일이 없습니다",
       "outsideWorkdir": "이 파일은 세션 작업 디렉터리 외부에 있어 원격 세션에서는 아직 접근할 수 없습니다. 세션 작업 디렉터리에 사본을 두면 열 수 있습니다",
+      "forbidden": "보안 정책에 따라 이 원격 경로에는 접근할 수 없습니다",
+      "dirOutsideWorkdir": "이 디렉터리는 세션 작업 디렉터리 외부에 있어 사이드바 파일 브라우저에서 열 수 없습니다. 마우스 오른쪽 버튼으로 클릭해 다운로드하세요",
       "staleCopy": "원격 연결을 사용할 수 없어 로컬 캐시 복사본을 표시합니다(최신이 아닐 수 있습니다)",
       "staleBadge": "캐시 복사본",
       "downloadToLocal": "이 컴퓨터로 다운로드",
@@ -19058,7 +19157,7 @@
         "tasksLoadFailed": "지금은 {{device}}의 세션을 불러올 수 없습니다. 자동으로 다시 시도 중…",
         "tasksPartiallyFailed": "지금은 {{device}}의 세션을 불러올 수 없습니다. 자동으로 다시 시도 중이며 불러온 내용만 표시합니다",
         "devicesLoading": "원격 기기를 불러오는 중…",
-        "remoteSettings": "원격 연결 설정",
+        "manageDevices": "기기 관리",
         "multiSelect": "다중 선택",
         "deselect": "선택 해제",
         "menuTrigger": "세션 범위",
@@ -19211,8 +19310,11 @@
       "taskInfoSummarySeparator": ", ",
       "taskInfo": {
         "harness": "Harness 아이콘",
-        "project": "프로젝트 아이콘 및 이름",
+        "project": "프로젝트 아이콘",
+        "projectName": "프로젝트 이름",
+        "automation": "자동화 아이콘",
         "teammate": "동반자 아바타",
+        "remote": "원격 기기 아이콘",
         "time": "시간",
         "pr": "PR 상태",
         "worktree": "worktree",
@@ -19482,7 +19584,8 @@
         "compactResumeFirst": "먼저 메시지를 보내 작업을 재개한 다음 컨텍스트를 압축하세요.",
         "compactNothing": "아직 압축할 내용이 없습니다",
         "sessionBranches": "세션 분기",
-        "copySessionLink": "세션 링크 복사"
+        "copySessionLink": "세션 링크 복사",
+        "mutedByProject": "프로젝트 따름"
       },
       "sessionBranches": {
         "title": "세션 분기",
@@ -19665,7 +19768,40 @@
             "viewAutomations": "자동화 보기",
             "connectGithub": "GitHub 연결",
             "openGithubPlugin": "GitHub 플러그인 열기",
-            "openWorktreeCleanup": "정리 관리"
+            "openWorktreeCleanup": "정리 관리",
+            "resolveWithAi": "AI로 해결"
+          },
+          "automationSubscriptionLimitedUntilDesc": "구독 사용량 한도에 도달했습니다. 예상 초기화: {{resetAt}}.",
+          "automationSubscriptionLimitedDesc": "구독 사용량 한도에 도달했습니다. 다른 모델 소스로 전환하거나 초기화를 기다리세요.",
+          "automationSubscriptionAuthDesc": "연결된 구독 계정에 다시 로그인해야 하거나 현재 사용할 수 없습니다.",
+          "automationPrCheckAuthDesc": "GitHub 로그인이 만료되어 실행 전 검사가 차단되었습니다.",
+          "automationModelUnavailableDesc": "선택한 모델 또는 경로를 현재 사용할 수 없습니다.",
+          "automationSessionRebuildDesc": "이 자동화는 실행 전에 세션을 다시 구성해야 합니다. 「지금 실행」을 선택해 재시도하세요.",
+          "automationPluginEngineDesc": "이 자동화는 플러그인 엔진에서 실행되어 예약 실행을 지원하지 않습니다. 다른 모델로 전환한 뒤 재시도하세요.",
+          "automationAuthExpiredDesc": "작업 권한 승인이 만료되어 다시 확인해야 합니다.",
+          "automationMultiSubscriptionLimitedUntilDesc": "대상: {{names}}. 가장 빠른 초기화 예정: {{resetAt}}.",
+          "automationMultiMixedDesc": "{{reasons}}. 대상: {{names}}.",
+          "reasonSeparator": ", ",
+          "automationMultiSubscriptionLimitedTitle_other": "자동화 {{count}}건이 구독 사용량 한도로 중단되었습니다",
+          "automationMultiSubscriptionAuthTitle_other": "자동화 {{count}}건에 구독 계정 재로그인이 필요합니다",
+          "automationMultiMissingPluginTitle_other": "자동화 {{count}}건에 필요한 플러그인이 없습니다",
+          "automationMultiPrCheckAuthTitle_other": "자동화 {{count}}건이 GitHub 인증 만료로 중단되었습니다",
+          "automationMultiPrecheckTitle_other": "자동화 {{count}}건이 실행 전 검사에서 차단되었습니다",
+          "automationMultiModelUnavailableTitle_other": "자동화 {{count}}건의 모델 경로를 사용할 수 없습니다",
+          "automationMultiSessionRebuildTitle_other": "{{count}}개의 자동화에서 세션 재구성이 필요합니다",
+          "automationMultiPluginEngineTitle_other": "{{count}}개의 자동화는 플러그인 엔진에서 실행할 수 없습니다",
+          "automationMultiAuthExpiredTitle_other": "자동화 {{count}}건의 작업 권한이 만료되었습니다",
+          "automationReasonSegment": {
+            "subscriptionLimited_other": "사용량 한도 {{count}}건",
+            "subscriptionAuth_other": "계정 재로그인 {{count}}건",
+            "missingPlugin_other": "플러그인 누락 {{count}}건",
+            "prCheckAuth_other": "GitHub 인증 {{count}}건",
+            "precheck_other": "사전 검사 {{count}}건",
+            "modelUnavailable_other": "모델 사용 불가 {{count}}건",
+            "sessionRebuild_other": "{{count}}개 세션 재구성",
+            "pluginEngine_other": "{{count}}개 플러그인 엔진 제한",
+            "authExpired_other": "권한 만료 {{count}}건",
+            "execution_other": "실행 실패 {{count}}건"
           }
         }
       },
@@ -21139,6 +21275,10 @@
       "usage": "사용 한도 복구 대기 중",
       "permission": "권한 상태 확인 대기 중",
       "other": "실행 연기됨"
+    },
+    "aiResolve": {
+      "singlePrompt": "중단된 다음 자동화를 점검하여 근본 원인과 사용 가능한 해결 방안을 찾아 주세요.\n\n자동화: {{name}}\n{{details}}\n\n먼저 자동화, 구독 사용량, 제공자, 로그 도구로 현재 상태와 여유 있는 대안을 확인하세요. 자동화 설정 변경, 모델 경로 전환, 재실행은 바로 진행하지 말고 명확한 진단과 선택지를 제시해 한 번에 확인받은 뒤 실행해 주세요.",
+      "multiPrompt_other": "중단된 다음 자동화 {{count}}건을 점검하여 공통 원인과 개별 상태를 정리하고 해결 방안을 찾아 주세요.\n\n{{details}}\n\n먼저 자동화, 구독 사용량, 제공자, 로그 도구로 현재 상태와 여유 있는 대안을 확인하세요. 자동화 설정 변경, 모델 경로 전환, 재실행은 바로 진행하지 말고 명확한 진단과 선택지를 제시해 한 번에 확인받은 뒤 실행해 주세요."
     }
   },
   "issueTracker": {
@@ -25864,7 +26004,13 @@
     "sourceShort_local": "로컬 폴더",
     "sourceHint_local": "이름을 입력해 새로 만들거나 기존 폴더를 선택하세요.",
     "chooseExistingFolder": "기존 폴더 선택",
-    "changeMainDirectory": "변경"
+    "changeMainDirectory": "변경",
+    "muteNotifications": "알림 끄기",
+    "muteNotificationsHint": "이 프로젝트의 작업은 기본적으로 조용히 완료됩니다. 정상 완료 시 알림과 읽지 않음 표시를 띄우지 않으며 대기함에도 들어가지 않습니다. 오류나 확인 요청은 평소대로 알려줍니다.",
+    "mutedToast": "이 프로젝트의 알림을 껐습니다",
+    "unmutedToast": "이 프로젝트의 알림을 켰습니다",
+    "muteFailed": "프로젝트 알림 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
+    "alreadyMutedByProject": "소속 프로젝트의 알림이 꺼져 있습니다. 프로젝트 설정에서 해제해 주세요."
   },
   "taskManagement": {
     "scope": "이 컴퓨터의 현재 계정에만 적용됩니다.",
@@ -25938,19 +26084,30 @@
   "shortcuts": {
     "palette": {
       "title": "명령 팔레트",
-      "placeholder": "작업을 검색하거나 > 입력으로 명령 실행…",
+      "placeholder": "작업과 프로젝트를 검색하거나 > 입력으로 명령 실행…",
+      "projectTasksPlaceholder": "{{project}}에서 작업 검색…",
       "commandsPlaceholder": "실행할 명령 입력…",
       "empty": "일치하는 작업이나 명령이 없습니다",
+      "emptyProjects": "일치하는 프로젝트가 없습니다",
+      "emptyProjectTasks": "이 프로젝트에 일치하는 작업이 없습니다",
       "completeTask": "현재 작업 완료",
       "archiveTask": "현재 작업 보관",
       "openShortcutSettings": "키보드 단축키 사용자 지정",
       "openAutomations": "자동화 열기",
       "openSkills": "스킬 열기",
-      "commandPrefixHint": "> 입력으로 명령 필터",
+      "projectTaskCount_one": "작업 {{count}}개",
+      "projectTaskCount_other": "작업 {{count}}개",
+      "exitProject": "{{project}} 프로젝트에서 나가기",
+      "openProject": "{{project}}의 작업 보기",
+      "prefixHint": "> 입력으로 명령, @ 입력으로 프로젝트 필터",
       "footerNavigate": "이동",
       "footerRun": "실행",
+      "footerLocateProject": "프로젝트로 이동",
+      "footerOpenProject": "작업 보기",
+      "footerBack": "뒤로",
       "footerClose": "닫기",
       "sections": {
+        "projects": "프로젝트",
         "tasks": "작업",
         "commands": "명령"
       }

@@ -3,7 +3,7 @@ import { makeTurnEnd, type HookMessage } from '@cindy/slack-hook-protocol';
 import type { HookSessionRunner } from './dispatcher';
 import type { HookBindingStore } from './bindings';
 import { providerForExternalKey } from './providerRouting.js';
-import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
+import { isSilencedTurnEvent } from '../maker-ipc/turnNotificationState.js';
 import { isRelayedChannelTurnSource, type ChannelTurnSource } from '../maker-ipc/channelTurnSignal.js';
 
 /** Shares the normal observer/final attachment collector; no task replay or outbox. */
@@ -39,10 +39,10 @@ export function createBackgroundResults(deps: {
         sessionId, workingDir,
         isDirAuthorized: (dir) => senders.some((t) => deps.allowed(t.connectionId, dir)),
         onClaim() {}, onProgress() {},
-        onSettling(origin) {
-          relay ??= origin?.kind === 'scheduler'
-            ? (isSilencedSchedulerTurn(origin) ? 'failure' : 'all')
-            : isRelayedChannelTurnSource(source) ? 'all' : 'none';
+        onSettling(origin, completion) {
+          relay ??= isSilencedTurnEvent(sessionId, completion ?? { turnOrigin: origin })
+            ? 'failure'
+            : origin?.kind === 'scheduler' || isRelayedChannelTurnSource(source) ? 'all' : 'none';
           detach();
         },
         onAbandon: () => { state.active = false; detach(); },
