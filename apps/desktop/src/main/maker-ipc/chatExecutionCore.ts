@@ -171,8 +171,8 @@ export interface ChatExecutionRun {
    * exact input settles the execution. Explicit group stops cancel only that input.
    */
   inTask?: boolean;
-  /** The group's teammates, set when this reply may name another with @ (servers with groupTeammateMentions). */
-  mentionable?: BotGroupMentionMember[];
+  /** Resolve names against the joined roster before restricting wakeups to other bots. */
+  mentionable?: { members: BotGroupMentionMember[]; teammateIds: ReadonlySet<string> };
   /** A request to the group's Cindy (always `inTask`). */
   assistant?: true;
   releaseToolAuthority?: () => void;
@@ -707,11 +707,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   }
   function mentionableTeammates(snapshot: Snapshot, speakerId: string) {
     if (!ports.supportsTeammateMentions) return undefined;
-    const bots = snapshot.members.filter(member => member.kind === 'bot' && member.state === 'joined');
-    if (!bots.some(member => member.id !== speakerId)) return undefined;
-    // A teammate may still write 「@伙伴名 (主人)」 from earlier turns, before its own companions dropped the suffix.
-    return bots.map(member => ({ botId: member.id, name: agentMemberName(member, snapshot.members),
-      displayName: member.displayName, nickname: member.nickname, aliases: [publicMemberName(member, snapshot.members)] }));
+    const joined = snapshot.members.filter(member => member.state === 'joined');
+    const teammateIds = new Set(joined.filter(member => member.kind === 'bot' && member.id !== speakerId).map(member => member.id));
+    if (!teammateIds.size) return undefined;
+    // Resolve against the whole roster, including legacy qualified names, before filtering wakeups.
+    const members = joined.map(member => ({ botId: member.id, name: agentMemberName(member, snapshot.members),
+      displayName: member.displayName ?? (isAssistant(member) ? undefined : member.name), nickname: member.nickname,
+      aliases: [publicMemberName(member, snapshot.members)] }));
+    return { members, teammateIds };
   }
 
   /** Only inputs actually handed to this speaker can identify what their public reply answers. */
@@ -740,11 +743,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   }
 
   function replyMention(source: Message, run: Running) {
-    if (!run.mentionable || source.authorId === run.execution.bot_id) return undefined;
-    const sender = run.mentionable.find(member => member.botId === source.authorId);
+    const roster = run.mentionable;
+    if (!roster?.teammateIds.has(source.authorId)) return undefined;
+    const sender = roster.members.find(member => member.botId === source.authorId);
     if (!sender) return undefined;
     const mention = `@${sender.name}`;
-    const { botIds } = resolveBotGroupMentions(mention, { members: run.mentionable, allLabels: [] });
+    const { botIds } = resolveBotGroupMentions(mention, { members: roster.members, allLabels: [] });
     return botIds.length === 1 && botIds[0] === sender.botId ? mention : undefined;
   }
 
@@ -816,8 +820,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const words = bodyText(source).trim();
       let message = formatGroupRequest({ words, heading, background });
       run.mentionable = mentionableTeammates(s, execution.bot_id);
-      if (run.mentionable?.length) {
-        const peers = run.mentionable.filter(member => member.botId !== execution.bot_id);
+      if (run.mentionable) {
+        const { members, teammateIds } = run.mentionable;
+        const peers = members.filter(member => teammateIds.has(member.botId));
         const roster = untrustedJsonBlock({ replyToMention: replyMention(source, run),
           teammates: peers.map(member => ({ name: member.name, description: localBot(member.botId)?.description?.slice(0, 300) })) });
         message = formatGroupRequest({ words, heading, background: [...background, GROUP_TEAMMATE_HANDOFF_GUIDANCE, roster] });
@@ -1361,7 +1366,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           : untrustedJsonBlock({ request: run.plan.request_text, steps: run.plan.steps, yourStep: execution.plan_step })] : []),
         ...(run.plan && !talk ? ['Earlier step artifacts come as attachments; copy needed files into your working directory before editing.'] : []),
         ...(!run.plan || talk ? ['If you have nothing useful to add, reply with exactly NO_REPLY.'] : []),
-        ...(run.mentionable?.length
+        ...(run.mentionable
           ? ['An @name in your final reply wakes that teammate; use currentRequest.replyToMention when present to return your result or blocker. Keep your reply concise.']
           : ['Keep your reply concise. Do not call another participant just to reply.']),
       ].filter(Boolean).join('\n');

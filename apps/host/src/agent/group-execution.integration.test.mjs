@@ -72,7 +72,7 @@ async function until(predicate, label) {
   throw new Error(`Did not observe ${label}`);
 }
 
-async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0 } = {}) {
+async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0, teammateMentions = false } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -114,7 +114,8 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const waiting = new Set();
   const sockets = [];
   const sendCaps = { companionHome: true, workAvailabilityVersion: 1, workNotificationsVersion: 1,
-    groupAssistant: 1, groupAssistantDevice: 1, executionExecutor: 1, groupSingleSpeaker: 1, groupDiscussionParity: 1 };
+    groupAssistant: 1, groupAssistantDevice: 1, executionExecutor: 1, groupSingleSpeaker: 1, groupDiscussionParity: 1,
+    ...(teammateMentions ? { groupTeammateMentions: 1 } : {}) };
   let cursor = 0;
   let authority = true;
   const lostReceipts = new Map(Object.entries(startupLosses ?? {}));
@@ -445,6 +446,31 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     async restart() { await closeRuntime(); launch(); await until(() => bound.executionReady(), 'G2 restart'); },
     revoke: () => { authority = false; },
   };
+}
+
+// #10717 / bot-group-chat.md §4.1: Desktop covers the request body, but the shared execution
+// core is also wired through the Host account feed. Integration: a missing displayName on a joined
+// peer must route its unique short name, while a human's identical full name must win.
+for (const { scenario, humanNamesake, expectedMention } of [
+  { scenario: 'unique short name', humanNamesake: false, expectedMention: true },
+  { scenario: 'human full name takes priority', humanNamesake: true, expectedMention: false },
+]) {
+  test(`routes Host group reply mentions: ${scenario}`, async t => {
+    const f = await fixture(t, { teammateMentions: true });
+    const owner = f.members.find(member => member.id === f.guest.id);
+    owner.name = 'Alice';
+    const peer = f.members.find(member => member.id === f.peerActor);
+    Object.assign(peer, { name: 'Luna', ownerActorId: owner.id });
+    if (humanNamesake) f.members.push({ ...owner, id: randomUUID(), name: 'Luna' });
+
+    const row = f.enqueue(f.say(f.human, 'Ask the other teammate'));
+    await f.advance();
+    const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the Host group input');
+    done(session, '@Luna please take over');
+    await until(() => row.status === 'succeeded', 'the Host group reply');
+    const complete = f.requests.find(request => request.body?.action === 'complete' && request.route.includes(row.id));
+    assert.deepEqual(complete.body.mentions, expectedMention ? [peer.id] : undefined);
+  });
 }
 
 test('uses the account socket and same claim and result receipts on loss and reconnect', async t => {
