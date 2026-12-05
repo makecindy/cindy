@@ -1,6 +1,8 @@
 import { extractIpcError } from '@/utils/ipcError';
+import type { CompanionCloudSnapshot } from '../../../shared/companionCloud';
 import type { BotProfile } from './botStore';
 import { canonicalBotSession } from './botSessionOwners';
+import { localCompanionNeedsRecovery, withoutShadowedBots } from './companionCloudPresentation';
 
 /**
  * Route state for a sidebar open that skipped `/bots/:botId`. If the session
@@ -62,6 +64,78 @@ export function shouldDeferCanonicalBotSessionNavigation(input: {
   addRequested: boolean;
 }): boolean {
   return input.settingsOpen || input.addRequested;
+}
+
+/** Hardware binds ready profiles from the local roster, including legacy profiles. */
+export function canBindBotConversation(bot: BotProfile): boolean {
+  return bot.enabled
+    && (bot.status === undefined || bot.status === 'active')
+    && (!bot.invitation || bot.invitation.stage === 'ready' || !!bot.canonicalSessionId);
+}
+
+/**
+ * Hardware key presses match sidebar clicks for local buddies: paused or error
+ * buddies still open their conversation view so the user can read history or
+ * resume them; archived, deleting, or unfinished-invitation profiles cannot open.
+ */
+export function canOpenHardwareBotConversation(bot: BotProfile): boolean {
+  return bot.status !== 'archived'
+    && bot.status !== 'deleting'
+    && (!bot.invitation || bot.invitation.stage === 'ready' || !!bot.canonicalSessionId);
+}
+
+/**
+ * Resolve where a Work Louder "Open buddy" press navigates.
+ *
+ * - Explicit remote device bindings route through `/bots/remote/:deviceId/:botId`
+ *   (unless the device was revoked, or a cloud buddy moved home back here).
+ * - Cloud buddies whose home moved to another computer or whose local copy needs
+ *   recovery follow `/bots/remote/:homeDeviceId/:botId` instead of failing locally.
+ * - Local buddies open through `botOpenRoute` (including paused/error buddies).
+ */
+export function resolveHardwareBotNavigationTarget(
+  action: { botId: string; deviceId?: string },
+  input: {
+    localBots: readonly BotProfile[];
+    cloud: CompanionCloudSnapshot;
+    revokedDeviceIds: ReadonlySet<string>;
+  },
+): { to: string; state?: typeof BOT_DIRECT_ENTRY_STATE } | null {
+  const { cloud, localBots, revokedDeviceIds } = input;
+  const cloudActor = cloud.enabled
+    ? cloud.actors.find((actor) => actor.externalId === action.botId)
+    : undefined;
+  const cloudHomeDeviceId = cloudActor?.homeDeviceId ?? null;
+  const isLocalRecovery = localCompanionNeedsRecovery(cloud, action.botId);
+
+  if (action.deviceId && action.deviceId !== cloud.selfDeviceId) {
+    if (cloudHomeDeviceId && cloudHomeDeviceId === cloud.selfDeviceId && !isLocalRecovery) {
+      const local = withoutShadowedBots(localBots, cloud).find(
+        (profile) => profile.id === action.botId && canOpenHardwareBotConversation(profile),
+      );
+      if (local) return botOpenRoute(local);
+    }
+    const targetDeviceId =
+      cloudHomeDeviceId && (cloudHomeDeviceId !== cloud.selfDeviceId || isLocalRecovery)
+        ? cloudHomeDeviceId
+        : action.deviceId;
+    if (revokedDeviceIds.has(targetDeviceId)) return null;
+    return {
+      to: `/bots/remote/${encodeURIComponent(targetDeviceId)}/${encodeURIComponent(action.botId)}`,
+    };
+  }
+
+  if (cloudHomeDeviceId && (cloudHomeDeviceId !== cloud.selfDeviceId || isLocalRecovery)) {
+    if (revokedDeviceIds.has(cloudHomeDeviceId)) return null;
+    return {
+      to: `/bots/remote/${encodeURIComponent(cloudHomeDeviceId)}/${encodeURIComponent(action.botId)}`,
+    };
+  }
+
+  const local = withoutShadowedBots(localBots, cloud).find(
+    (profile) => profile.id === action.botId && canOpenHardwareBotConversation(profile),
+  );
+  return local ? botOpenRoute(local) : null;
 }
 
 const DEFAULT_CANONICAL_CREATE_RETRY_DELAYS_MS = [150, 400, 900] as const;

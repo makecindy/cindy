@@ -1,7 +1,8 @@
 import path from 'node:path';
-import { ownerScopedUserDataPath } from '../appSessionState.js';
+import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { normalizeInputDeviceBotAction } from '../../shared/inputDevices.js';
 import {
   cloneXboxGamepadBinding,
   createXboxGamepadDefaultLayout,
@@ -68,7 +69,10 @@ function normalizeStick(raw: unknown, fallback: XboxGamepadStickBinding): XboxGa
         const binding = cloneXboxGamepadBinding(
           isXboxGamepadBinding(rawDirection) ? rawDirection : fallback.directions[direction],
         );
-        return [direction, binding?.type === 'voice' ? null : binding];
+        return [
+          direction,
+          binding?.type === 'voice' || binding?.type === 'bot' ? null : binding,
+        ];
       }),
     ) as XboxGamepadStickBinding['directions'],
   };
@@ -91,13 +95,13 @@ function normalizeLayout(raw: unknown): XboxGamepadLayout {
     buttons: Object.fromEntries(
       XBOX_GAMEPAD_BUTTON_IDS.map((id) => [
         id,
-        cloneXboxGamepadBinding(
-          buttonsRaw[id] === null
-            ? null
-            : isXboxGamepadBinding(buttonsRaw[id])
-              ? buttonsRaw[id]
-              : defaults.buttons[id],
-        ),
+        buttonsRaw[id] === null
+          ? null
+          : isXboxGamepadBinding(buttonsRaw[id])
+            ? buttonsRaw[id].type === 'bot'
+              ? normalizeInputDeviceBotAction(buttonsRaw[id])
+              : cloneXboxGamepadBinding(buttonsRaw[id])
+            : cloneXboxGamepadBinding(defaults.buttons[id]),
       ]),
     ) as XboxGamepadLayout['buttons'],
     sticks: Object.fromEntries(
@@ -136,6 +140,7 @@ function createStore(family: GamepadFamily) {
     },
     log,
     label: `${family} gamepad`,
+    scopeKey: activeOwnerScopeKey,
     maxBytes: 64 * 1024,
   });
 }

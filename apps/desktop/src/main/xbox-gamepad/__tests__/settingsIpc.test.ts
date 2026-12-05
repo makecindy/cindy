@@ -72,6 +72,75 @@ describe('Xbox gamepad settings IPC', () => {
     expect(next.xbox.settings.layout.buttons.a).toEqual({ type: 'command', commandId: 'newTask' });
   });
 
+  it.each(GAMEPAD_FAMILIES)(
+    'accepts local and cross-computer bot bindings on buttons for %s',
+    (family) => {
+      let settings = createXboxGamepadDefaultSettings();
+      const handlers = createXboxGamepadSettingsIpc({
+        assertTrustedSender: vi.fn(),
+        getState: () => accessories(settings),
+        writeSettings: (_family, patch) => {
+          settings = { ...settings, ...patch, layout: patch.layout ?? settings.layout };
+          return settings;
+        },
+        resetSettings: () => settings,
+        applySettings: vi.fn(),
+        probeDevice: vi.fn(),
+        setLayoutPreviewActive: vi.fn(),
+      });
+      const layout = createXboxGamepadDefaultSettings().layout;
+      layout.buttons.a = { type: 'bot', botId: 'bot-local' };
+      layout.buttons.ls = { type: 'bot', botId: 'bot-remote', deviceId: 'mac-studio' };
+      const next = handlers.set({}, family, { layout });
+      expect(next[family].settings.layout.buttons.a).toEqual({ type: 'bot', botId: 'bot-local' });
+      expect(next[family].settings.layout.buttons.ls).toEqual({
+        type: 'bot',
+        botId: 'bot-remote',
+        deviceId: 'mac-studio',
+      });
+    },
+  );
+
+  it('rejects malformed bot bindings and bot bindings on analog stick directions', () => {
+    const writeSettings = vi.fn();
+    const handlers = createXboxGamepadSettingsIpc({
+      assertTrustedSender: vi.fn(),
+      getState: vi.fn(),
+      writeSettings,
+      resetSettings: vi.fn(),
+      applySettings: vi.fn(),
+      probeDevice: vi.fn(),
+      setLayoutPreviewActive: vi.fn(),
+    });
+
+    const badBotLayout = createXboxGamepadDefaultSettings().layout;
+    badBotLayout.buttons.a = { type: 'bot', botId: '' };
+    expect(() => handlers.set({}, 'xbox', { layout: badBotLayout })).toThrow('[INVALID_PARAMS]');
+
+    const badDeviceLayout = createXboxGamepadDefaultSettings().layout;
+    badDeviceLayout.buttons.a = { type: 'bot', botId: 'bot-1', deviceId: '' };
+    expect(() => handlers.set({}, 'playstation', { layout: badDeviceLayout })).toThrow(
+      '[INVALID_PARAMS]',
+    );
+
+    const extraKeyLayout = createXboxGamepadDefaultSettings().layout;
+    (extraKeyLayout.buttons as Record<string, unknown>).a = {
+      type: 'bot',
+      botId: 'bot-1',
+      prompt: 'never',
+    };
+    expect(() => handlers.set({}, 'nintendo', { layout: extraKeyLayout })).toThrow(
+      '[INVALID_PARAMS]',
+    );
+
+    const stickBotLayout = createXboxGamepadDefaultSettings().layout;
+    stickBotLayout.sticks.left.directions.up = { type: 'bot', botId: 'bot-1' };
+    expect(() => handlers.set({}, 'generic', { layout: stickBotLayout })).toThrow(
+      '[INVALID_PARAMS]',
+    );
+    expect(writeSettings).not.toHaveBeenCalled();
+  });
+
   it('rejects unknown settings keys', () => {
     const handlers = createXboxGamepadSettingsIpc({
       assertTrustedSender: vi.fn(),

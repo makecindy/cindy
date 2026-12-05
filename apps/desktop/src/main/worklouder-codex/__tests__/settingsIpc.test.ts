@@ -169,6 +169,28 @@ describe('Work Louder Codex settings IPC business body', () => {
     });
   });
 
+  // Unit, trusted settings IPC. Verifies local and remote (deviceId) bot actions validate
+  // cleanly while empty/overlong IDs or unexpected fields like sessionId are rejected.
+  it('validates companion assignments before writing device settings', () => {
+    const { ipc, writeSettings } = makeIpc();
+    const localAction = { type: 'bot', botId: 'bot_stable' } as const;
+    const remoteAction = { type: 'bot', botId: 'cindy-default', deviceId: 'mac-studio' } as const;
+    const customAgentKeys = [localAction, remoteAction, null, null, null, null];
+    ipc.set(EVENT, 'codex-micro', { customAgentKeys });
+    expect(writeSettings).toHaveBeenCalledWith('codex-micro', { customAgentKeys });
+    for (const invalid of [
+      { ...localAction, botId: '' },
+      { ...localAction, deviceId: '' },
+      { ...localAction, deviceId: 'x'.repeat(257) },
+      { ...localAction, sessionId: 'unsafe' },
+    ]) {
+      expect(() => ipc.set(EVENT, 'codex-micro', {
+        customAgentKeys: [invalid, ...customAgentKeys.slice(1)],
+      })).toThrow();
+    }
+    expect(writeSettings).toHaveBeenCalledOnce();
+  });
+
   it('accepts extra Codex task keys on the layout patch', () => {
     const { ipc, writeSettings } = makeIpc();
     const layout = cloneWorkLouderCodexLayout(DEFAULT_SETTINGS.layout);
@@ -248,7 +270,7 @@ describe('Work Louder Codex settings IPC business body', () => {
     expect(source).toContain('workLouderAccessories.applySettings(model, persisted[model]);');
     expect(source).toContain('workLouderCodexLightingController.start();');
     expect(source).toContain('hostClient.probe()');
-    expect(source).toContain('const win = actionWindowRouter.resolve(action);');
+    expect(source).toContain('resolveWindow: (action) => actionWindowRouter.resolve(action)');
     expect(source).toContain('if (systemFrontmostInput.handle(action)) return;');
     expect(source).toContain('return win === main || isSecondaryAppWindow(win);');
     expect(source.indexOf('workLouderAccessories.applySettings(model, persisted[model]);')).toBeLessThan(
@@ -299,6 +321,32 @@ describe('Work Louder Codex settings IPC business body', () => {
     await ipc.openInputMonitoringSettings(EVENT);
 
     expect(openInputMonitoringSettings).toHaveBeenCalledOnce();
+  });
+
+  it('rejects bot actions on analogStick directions and encoder gestures', () => {
+    const { ipc, writeSettings } = makeIpc();
+    const analogBot = {
+      ...DEFAULT_SETTINGS.layout,
+      analogStick: {
+        ...DEFAULT_SETTINGS.layout.analogStick,
+        up: { type: 'bot' as const, botId: 'bot-1' },
+      },
+    };
+    expect(() => ipc.set(EVENT, 'codex-micro', { layout: analogBot })).toThrow('[INVALID_PARAMS]');
+
+    for (const gesture of ['left', 'right', 'click', 'longPress'] as const) {
+      const encoderBot = {
+        ...DEFAULT_SETTINGS.layout,
+        encoder: {
+          ...DEFAULT_SETTINGS.layout.encoder,
+          [gesture]: { type: 'bot' as const, botId: 'bot-1' },
+        },
+      };
+      expect(() => ipc.set(EVENT, 'creator-micro-2', { layout: encoderBot })).toThrow(
+        '[INVALID_PARAMS]',
+      );
+    }
+    expect(writeSettings).not.toHaveBeenCalled();
   });
 
   it('converts persistence failures to INTERNAL without leaking file paths', () => {

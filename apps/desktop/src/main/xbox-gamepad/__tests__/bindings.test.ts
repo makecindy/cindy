@@ -100,6 +100,44 @@ describe('reduceXboxGamepadFrame', () => {
     expect(reduceXboxGamepadFrame(axes({ ry: 1 }), axes({ ry: 1 }), remapped)).toEqual([]);
   });
 
+  it('emits bot actions once on button rising edges across control kinds and never on stick tilt directions', () => {
+    const remapped = cloneXboxGamepadLayout(layout);
+    remapped.buttons.a = { type: 'bot', botId: 'bot-local' };
+    remapped.buttons.rb = { type: 'bot', botId: 'bot-remote', deviceId: 'mac-studio' };
+    remapped.buttons.lt = { type: 'bot', botId: 'bot-trigger' };
+    remapped.buttons.dpadUp = { type: 'bot', botId: 'bot-dpad' };
+    remapped.buttons.ls = { type: 'bot', botId: 'bot-stick-click' };
+    remapped.sticks.left.mode = 'custom';
+    remapped.sticks.left.directions.up = { type: 'bot', botId: 'bot-disallowed-stick' };
+
+    // First frame while held never fires button edges.
+    expect(reduceXboxGamepadFrame(null, press('a', 'rb'), remapped)).toEqual([]);
+
+    // Rising edge fires once per button kind.
+    expect(reduceXboxGamepadFrame(XBOX_GAMEPAD_EMPTY_FRAME, press('a'), remapped)).toEqual([
+      { type: 'bot', botId: 'bot-local' },
+    ]);
+    expect(reduceXboxGamepadFrame(XBOX_GAMEPAD_EMPTY_FRAME, press('rb'), remapped)).toEqual([
+      { type: 'bot', botId: 'bot-remote', deviceId: 'mac-studio' },
+    ]);
+    expect(reduceXboxGamepadFrame(XBOX_GAMEPAD_EMPTY_FRAME, press('lt'), remapped)).toEqual([
+      { type: 'bot', botId: 'bot-trigger' },
+    ]);
+    expect(reduceXboxGamepadFrame(XBOX_GAMEPAD_EMPTY_FRAME, press('dpadUp'), remapped)).toEqual([
+      { type: 'bot', botId: 'bot-dpad' },
+    ]);
+    expect(reduceXboxGamepadFrame(XBOX_GAMEPAD_EMPTY_FRAME, press('ls'), remapped)).toEqual([
+      { type: 'bot', botId: 'bot-stick-click' },
+    ]);
+
+    // Holding does not repeat and releasing does not emit voice/scroll holds.
+    expect(reduceXboxGamepadFrame(press('a'), press('a'), remapped)).toEqual([]);
+    expect(xboxGamepadHoldReleases(press('a', 'rb'), remapped)).toEqual([]);
+
+    // Analog stick tilt directions never emit bot actions even if present in a raw layout.
+    expect(reduceXboxGamepadFrame(XBOX_GAMEPAD_EMPTY_FRAME, axes({ ly: 1 }), remapped)).toEqual([]);
+  });
+
   it('does not fire unmapped buttons', () => {
     const remapped = cloneXboxGamepadLayout(layout);
     remapped.buttons.x = null;

@@ -94,13 +94,13 @@ export const settingsReadHardwareActionSchema = z.union([
   z.strictObject({ type: z.literal('command'), commandId: z.enum(SETTINGS_READ_COMMAND_IDS) }),
   z.strictObject({ type: z.literal('keycap'), keycapId: z.enum(SETTINGS_READ_WORKLOUDER_KEYCAPS) }),
   z.strictObject({ type: z.literal('voice') }),
-  z.strictObject({ type: z.enum(['task', 'skill', 'composer-text', 'external-url']), configured: z.literal(true) }),
+  z.strictObject({ type: z.enum(['task', 'bot', 'skill', 'composer-text', 'external-url']), configured: z.literal(true) }),
   z.null(),
 ]);
 const gamepadAction = z.union([
   z.strictObject({ type: z.literal('command'), commandId: z.enum(SETTINGS_READ_COMMAND_IDS) }),
   z.strictObject({ type: z.literal('voice') }),
-  z.strictObject({ type: z.literal('skill'), configured: z.literal(true) }),
+  z.strictObject({ type: z.enum(['bot', 'skill']), configured: z.literal(true) }),
   z.null(),
 ]);
 const route = z.strictObject({

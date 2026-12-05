@@ -12,6 +12,7 @@ import {
   canonicalizeWorkLouderCodexKeycapId,
   creatorCommandAssignment,
   isCreatorTaskKey,
+  isWorkLouderBotKey,
   isWorkLouderCodexBlankKeycap,
   isWorkLouderCodexDoubleKeycap,
   isWorkLouderCodexDuplicateBlankKeycap,
@@ -47,12 +48,16 @@ export interface WorkLouderCodexKeyHint {
   name?: string | null;
   /** One line of detail under the name. */
   description?: string | null;
+  /** Marks a bound buddy key whose target is no longer available. */
+  unavailable?: boolean;
 }
 
 export interface WorkLouderCodexKeyboardLayoutProps {
   layout: WorkLouderCodexLayout;
   agentSlots: readonly WorkLouderCodexAgentSlotState[];
   disabled?: boolean;
+  /** Suppresses board hover tooltips while a modal editor sits above the board. */
+  suppressTooltips?: boolean;
   /** Which physical board to draw; the two models do not look alike. */
   model?: WorkLouderModel;
   labels: {
@@ -63,9 +68,8 @@ export interface WorkLouderCodexKeyboardLayoutProps {
   /** Hover copy per part; the board itself carries no lettering. */
   hintFor?(key: WorkLouderCodexEditableKey): WorkLouderCodexKeyHint | null;
   /**
-   * Whether a part has anything of its own to edit. Task keys do not when all
-   * six follow one shared rule, and a key that opens nothing should not look
-   * like a button.
+   * Whether a part has an editor to open; a non-editable part should not look
+   * like a clickable button.
    */
   canEdit?(key: WorkLouderCodexEditableKey): boolean;
   onEditKeycap?(slot: WorkLouderCodexEditableKey): void;
@@ -92,6 +96,7 @@ export function WorkLouderCodexKeyboardLayout({
   layout,
   agentSlots,
   disabled = false,
+  suppressTooltips = false,
   model = 'codex-micro',
   labels,
   hintFor,
@@ -113,6 +118,7 @@ export function WorkLouderCodexKeyboardLayout({
       part={slot}
       hint={hintFor?.(slot) ?? { legend: slot, name: agentSlots[index]?.title ?? null }}
       disabled={disabled}
+      suppressTooltip={suppressTooltips}
       pressed={pressedParts?.has(slot) ?? false}
       onEdit={editHandlerFor(slot)}
       // Default shipped caps: Codex task keys are translucent; Creator's set is
@@ -124,9 +130,50 @@ export function WorkLouderCodexKeyboardLayout({
       }
     >
       {/* Agent keys wear no artwork — just the lit dot that marks a task slot. */}
-      <span aria-hidden="true" className="block size-3 rounded-full bg-[var(--wl-agent-dot)]" />
+      <span
+        aria-hidden="true"
+        data-key-role="task"
+        className="block size-3 rounded-full bg-[var(--wl-agent-dot)]"
+      />
     </BoardPart>
   );
+
+  const renderBotKey = (slot: WorkLouderCreatorProgrammableKey) => {
+    const hint = hintFor?.(slot) ?? { legend: slot };
+    return (
+      <BoardPart
+        key={slot}
+        part={slot}
+        hint={hint}
+        disabled={disabled}
+        suppressTooltip={suppressTooltips}
+        pressed={pressedParts?.has(slot) ?? false}
+        onEdit={editHandlerFor(slot)}
+        className={
+          isCreator
+            ? 'bg-[var(--wl-command-cap)]'
+            : 'bg-[var(--wl-agent-cap)]'
+        }
+      >
+        {hint.unavailable ? (
+          <span
+            aria-hidden="true"
+            data-key-role="bot"
+            data-key-unavailable="true"
+            className="block size-4 rounded-full border-2 border-dashed border-[var(--error-fg)]"
+          />
+        ) : (
+          <span
+            aria-hidden="true"
+            data-key-role="bot"
+            className="flex size-4 items-center justify-center rounded-full border-2 border-[var(--wl-agent-dot)]"
+          >
+            <span className="size-1.5 rounded-full bg-[var(--wl-agent-dot)]" />
+          </span>
+        )}
+      </BoardPart>
+    );
+  };
 
   const renderCommandKey = (
     slot: WorkLouderCodexCommandSlot | WorkLouderCreatorProgrammableKey,
@@ -140,6 +187,7 @@ export function WorkLouderCodexKeyboardLayout({
         part={slot}
         hint={hintFor?.(slot) ?? { legend: keycapId }}
         disabled={disabled}
+        suppressTooltip={suppressTooltips}
         pressed={pressedParts?.has(slot) ?? false}
         onEdit={editHandlerFor(slot)}
         className={cn('bg-[var(--wl-command-cap)]', className)}
@@ -157,7 +205,11 @@ export function WorkLouderCodexKeyboardLayout({
     if (merge?.cover === slot) return null;
     const index = taskKeys.indexOf(slot);
     const key =
-      index >= 0 ? renderAgentKey(slot, index) : renderCommandKey(slot);
+      index >= 0
+        ? renderAgentKey(slot, index)
+        : isWorkLouderBotKey(layout, slot)
+          ? renderBotKey(slot)
+          : renderCommandKey(slot);
     return (
       <div key={slot} style={workLouderGridItemStyle(slot, merge)}>
         {key}
@@ -183,6 +235,7 @@ export function WorkLouderCodexKeyboardLayout({
           part="encoder"
           hint={hintFor?.('encoder') ?? { legend: labels.encoder }}
           disabled={disabled}
+          suppressTooltip={suppressTooltips}
           pressed={pressedParts?.has('encoder') ?? false}
           onEdit={editHandlerFor('encoder')}
           rounded="full"
@@ -196,6 +249,7 @@ export function WorkLouderCodexKeyboardLayout({
           part="analog"
           hint={hintFor?.('analog') ?? { legend: labels.analogStick }}
           disabled={disabled}
+          suppressTooltip={suppressTooltips}
           pressed={pressedParts?.has('analog') ?? false}
           onEdit={editHandlerFor('analog')}
           className="bg-transparent shadow-none"
@@ -289,6 +343,7 @@ function BoardPart({
   children,
   className,
   disabled,
+  suppressTooltip = false,
   pressed = false,
   onEdit,
   rounded = 'xl',
@@ -298,11 +353,12 @@ function BoardPart({
   children: ReactNode;
   className?: string;
   disabled: boolean;
+  suppressTooltip?: boolean;
   pressed?: boolean;
   onEdit?: (part: WorkLouderCodexEditableKey) => void;
   rounded?: 'xl' | 'full';
 }) {
-  const label = [hint.legend, hint.name].filter(Boolean).join(' ');
+  const label = [hint.legend, hint.name, hint.description].filter(Boolean).join(' ');
   const classes = cn(
     'flex h-full min-h-[var(--wl-key-size)] w-full min-w-0 items-center justify-center transition-transform',
     rounded === 'full' ? 'aspect-square rounded-full' : 'rounded-xl',
@@ -332,7 +388,7 @@ function BoardPart({
   );
 
   return (
-    <Tip text={<KeyHint hint={hint} />} side="top">
+    <Tip text={<KeyHint hint={hint} />} side="top" disabled={suppressTooltip}>
       {key}
     </Tip>
   );
@@ -424,6 +480,14 @@ export interface WorkLouderCodexKeycapPickerProps {
   excludeKeycaps?: readonly WorkLouderCodexKeycapId[];
   /** When true, only 2U caps are listed. Defaults to the legacy merged-mic slot. */
   double?: boolean;
+  /** When false, keeps the same Dialog mounted without the keycap grid (task / buddy roles). */
+  showKeycapLibrary?: boolean;
+  /** Avoid stealing keyboard focus from role controls when switching into action mode. */
+  autoFocusSearch?: boolean;
+  /** Disables the Save CTA when the current draft cannot be committed yet. */
+  saveDisabled?: boolean;
+  /** Scrollable body shown instead of the keycap grid when `showKeycapLibrary` is false. */
+  body?: ReactNode;
   /** Extra controls shown under the grid, e.g. the action bound to this key. */
   children?: ReactNode;
   /** Role or other controls that must sit above the keycap library. */
@@ -445,7 +509,7 @@ function keycapPickerLabel(keycapId: WorkLouderCodexKeycapId, blank: string): st
   return isWorkLouderCodexBlankKeycap(canonical) ? blank : canonical;
 }
 
-/** Codex-style visual keycap library used by the keyboard layout editor. */
+/** Unified programmable key editor and visual keycap library. */
 export function WorkLouderCodexKeycapPicker({
   open,
   slot,
@@ -458,6 +522,10 @@ export function WorkLouderCodexKeycapPicker({
   onCancel,
   excludeKeycaps,
   double,
+  showKeycapLibrary = true,
+  autoFocusSearch = true,
+  saveDisabled,
+  body,
   children,
   header,
   copy,
@@ -467,26 +535,32 @@ export function WorkLouderCodexKeycapPicker({
   const selectedCanonical = selectedKeycapId
     ? canonicalizeWorkLouderCodexKeycapId(selectedKeycapId)
     : null;
-  const keycaps = WORKLOUDER_CODEX_KEYCAP_IDS.filter((keycapId) => {
-    if (excludeKeycaps?.includes(keycapId)) return false;
-    if (isWorkLouderCodexDuplicateBlankKeycap(keycapId) || keycapId === 'MIC1') return false;
-    if (keycapId !== 'MIC' && twoUnit !== isWorkLouderCodexDoubleKeycap(keycapId)) return false;
-    const label = keycapPickerLabel(keycapId, copy.blank);
-    return (
-      normalizedQuery.length === 0 ||
-      keycapId.toLowerCase().includes(normalizedQuery) ||
-      label.toLowerCase().includes(normalizedQuery)
-    );
-  }).sort(
-    (left, right) =>
-      Number(isWorkLouderCodexBlankKeycap(right)) - Number(isWorkLouderCodexBlankKeycap(left)),
-  );
+  const keycaps = showKeycapLibrary
+    ? WORKLOUDER_CODEX_KEYCAP_IDS.filter((keycapId) => {
+        if (excludeKeycaps?.includes(keycapId)) return false;
+        if (isWorkLouderCodexDuplicateBlankKeycap(keycapId) || keycapId === 'MIC1') return false;
+        if (keycapId !== 'MIC' && twoUnit !== isWorkLouderCodexDoubleKeycap(keycapId)) return false;
+        const label = keycapPickerLabel(keycapId, copy.blank);
+        return (
+          normalizedQuery.length === 0 ||
+          keycapId.toLowerCase().includes(normalizedQuery) ||
+          label.toLowerCase().includes(normalizedQuery)
+        );
+      }).sort(
+        (left, right) =>
+          Number(isWorkLouderCodexBlankKeycap(right)) - Number(isWorkLouderCodexBlankKeycap(left)),
+      )
+    : [];
+  const isSaveDisabled = saveDisabled ?? (showKeycapLibrary && !selectedKeycapId);
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
-        <Dialog.Content onPointerDownOutside={(event) => event.preventDefault()} className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[min(760px,calc(100vh-48px))] w-[min(720px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden text-[var(--text-primary)] focus:outline-none">
+        <Dialog.Content
+          onPointerDownOutside={(event) => event.preventDefault()}
+          className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[min(760px,calc(100vh-48px))] w-[min(720px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden text-[var(--text-primary)] focus:outline-none"
+        >
           <div className="flex items-start justify-between gap-4 px-6 pb-4 pt-6">
             <div className="min-w-0">
               <Dialog.Title className="text-18 font-medium leading-[1.3]">
@@ -497,47 +571,61 @@ export function WorkLouderCodexKeycapPicker({
               </Dialog.Description>
             </div>
           </div>
-          {header ? <div className="px-6 pb-4">{header}</div> : null}
-          <div className="px-6 pb-4">
-            <SearchInput
-              value={query}
-              onChange={onQueryChange}
-              placeholder={copy.searchPlaceholder}
-              aria-label={copy.searchPlaceholder}
-              autoFocus
-            />
-          </div>
-          <div className="grid min-h-0 flex-1 grid-cols-6 gap-3 overflow-y-auto px-6 pb-6 max-md:grid-cols-4">
-            {keycaps.map((keycapId) => {
-              const label = keycapPickerLabel(keycapId, copy.blank);
-              return (
-                <button
-                  key={keycapId}
-                  type="button"
-                  aria-label={label}
-                  aria-pressed={selectedCanonical === keycapId}
-                  onClick={() => onSelect(canonicalizeWorkLouderCodexKeycapId(keycapId))}
-                  className={cn(
-                    'flex aspect-square min-w-0 flex-col items-center justify-center gap-2 rounded-xl border p-2 text-center transition-colors',
-                    'bg-[var(--settings-theme-card-bg)] text-[var(--text-primary)] shadow-[0_1px_0_var(--settings-theme-card-border)]',
-                    selectedCanonical === keycapId
-                      ? 'border-[var(--focus-ring)] ring-2 ring-[var(--focus-ring-soft)]'
-                      : 'border-[var(--settings-theme-card-border)] hover:border-[var(--focus-ring)] hover:bg-[var(--surface-chip)]',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
-                  )}
-                >
-                  <WorkLouderCodexKeycapGlyph keycapId={keycapId} className="size-[22px]" />
-                  <span className="max-w-full truncate text-11 font-medium tracking-wide">
-                    {label}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          {header ? (
+            <div className={cn('px-6', showKeycapLibrary ? 'pb-2' : 'pb-0')}>
+              {header}
+              {!showKeycapLibrary ? (
+                <div className="h-px bg-[var(--settings-theme-card-border)]" aria-hidden="true" />
+              ) : null}
+            </div>
+          ) : null}
+          {showKeycapLibrary ? (
+            <>
+              <div className="px-6 pb-4 pt-2">
+                <SearchInput
+                  value={query}
+                  onChange={onQueryChange}
+                  placeholder={copy.searchPlaceholder}
+                  aria-label={copy.searchPlaceholder}
+                  autoFocus={autoFocusSearch}
+                />
+              </div>
+              <div className="grid min-h-0 flex-1 grid-cols-6 gap-3 overflow-y-auto px-6 pb-6 max-md:grid-cols-4">
+                {keycaps.map((keycapId) => {
+                  const label = keycapPickerLabel(keycapId, copy.blank);
+                  return (
+                    <button
+                      key={keycapId}
+                      type="button"
+                      aria-label={label}
+                      aria-pressed={selectedCanonical === keycapId}
+                      onClick={() => onSelect(canonicalizeWorkLouderCodexKeycapId(keycapId))}
+                      className={cn(
+                        'flex aspect-square min-w-0 flex-col items-center justify-center gap-2 rounded-xl border p-2 text-center transition-colors',
+                        'bg-[var(--settings-theme-card-bg)] text-[var(--text-primary)] shadow-[0_1px_0_var(--settings-theme-card-border)]',
+                        selectedCanonical === keycapId
+                          ? 'border-[var(--focus-ring)] ring-2 ring-[var(--focus-ring-soft)]'
+                          : 'border-[var(--settings-theme-card-border)] hover:border-[var(--focus-ring)] hover:bg-[var(--surface-chip)]',
+                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
+                      )}
+                    >
+                      <WorkLouderCodexKeycapGlyph keycapId={keycapId} className="size-[22px]" />
+                      <span className="max-w-full truncate text-11 font-medium tracking-wide">
+                        {label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4">{body}</div>
+          )}
           <div className="border-t border-[var(--border-default)] px-6 py-4">
-            {children}
-            <div className="mt-4 flex justify-end gap-2">
+            {showKeycapLibrary ? children : null}
+            <div className={cn('flex justify-end gap-2', showKeycapLibrary && children && 'mt-4')}>
               <Button
+                data-settings-search-action="Cancel editing this device key"
                 variant="secondary"
                 size="md"
                 compact
@@ -550,11 +638,12 @@ export function WorkLouderCodexKeycapPicker({
                 {copy.cancel ?? 'Cancel'}
               </Button>
               <Button
+                data-settings-search-action="Save changes to this device key"
                 variant="cta"
                 size="md"
                 compact
                 type="button"
-                disabled={!selectedKeycapId}
+                disabled={isSaveDisabled}
                 onClick={() => {
                   onSave?.();
                   onOpenChange(false);

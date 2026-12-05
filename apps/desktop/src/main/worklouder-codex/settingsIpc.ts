@@ -28,6 +28,12 @@ import {
   type WorkLouderCodexPublishedTask,
   type WorkLouderModel,
 } from '../../shared/workLouderCodex.js';
+import {
+  parseInputDeviceBotAction,
+  rejectUnknownInputDeviceKeys as rejectUnknownKeys,
+  requireBoundedInputDeviceString as requireBoundedString,
+  requireInputDeviceRecord as requireRecord,
+} from '../input-devices/actionValidation.js';
 import { WORKLOUDER_CODEX_TASK_OPTION_LIMIT } from './taskSlots.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -164,19 +170,25 @@ function parseLayout(value: unknown): WorkLouderCodexLayout {
   const analogRecord = requireRecord(record.analogStick, 'analogStick must be an object');
   rejectUnknownKeys(analogRecord, WORKLOUDER_CODEX_ANALOG_DIRECTIONS, 'analogStick direction');
   const analogStick = Object.fromEntries(
-    WORKLOUDER_CODEX_ANALOG_DIRECTIONS.map((direction) => [
-      direction,
-      parseAction(analogRecord[direction] ?? null, true),
-    ]),
+    WORKLOUDER_CODEX_ANALOG_DIRECTIONS.map((direction) => {
+      const action = parseAction(analogRecord[direction] ?? null, true);
+      if (action?.type === 'bot') {
+        throwIpcError('INVALID_PARAMS', `analogStick ${direction} cannot use bot`);
+      }
+      return [direction, action];
+    }),
   ) as WorkLouderCodexLayout['analogStick'];
 
   const encoderRecord = requireRecord(record.encoder, 'encoder must be an object');
   rejectUnknownKeys(encoderRecord, WORKLOUDER_CODEX_ENCODER_ACTIONS, 'encoder action');
   const encoder = Object.fromEntries(
-    WORKLOUDER_CODEX_ENCODER_ACTIONS.map((action) => [
-      action,
-      parseAction(encoderRecord[action] ?? null, true),
-    ]),
+    WORKLOUDER_CODEX_ENCODER_ACTIONS.map((gesture) => {
+      const action = parseAction(encoderRecord[gesture] ?? null, true);
+      if (action?.type === 'bot') {
+        throwIpcError('INVALID_PARAMS', `encoder ${gesture} cannot use bot`);
+      }
+      return [gesture, action];
+    }),
   ) as WorkLouderCodexLayout['encoder'];
 
   if (!isWorkLouderCodexEncoderMode(record.encoderMode)) {
@@ -237,6 +249,9 @@ function parseAction(value: unknown, nullable: boolean): WorkLouderCodexAction |
   if (record.type === 'task') {
     rejectUnknownKeys(record, ['type', 'sessionId'], 'task action field');
     return { type: 'task', sessionId: requireBoundedString(record.sessionId, 512, 'sessionId') };
+  }
+  if (record.type === 'bot') {
+    return parseInputDeviceBotAction(record);
   }
   if (record.type === 'keycap') {
     rejectUnknownKeys(record, ['type', 'keycapId'], 'keycap action field');
@@ -409,29 +424,6 @@ export function createWorkLouderCodexSettingsIpc(deps: WorkLouderCodexSettingsIp
       );
     },
   };
-}
-
-function requireRecord(value: unknown, message: string): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throwIpcError('INVALID_PARAMS', message);
-  }
-  return value as Record<string, unknown>;
-}
-
-function rejectUnknownKeys(
-  value: Record<string, unknown>,
-  allowed: readonly string[],
-  label: string,
-): void {
-  const unknown = Object.keys(value).find((key) => !allowed.includes(key));
-  if (unknown) throwIpcError('INVALID_PARAMS', `unknown ${label}: ${unknown}`);
-}
-
-function requireBoundedString(value: unknown, max: number, label: string): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > max) {
-    throwIpcError('INVALID_PARAMS', `${label} is invalid`);
-  }
-  return value;
 }
 
 export const __testing = { parseSettingsPatch, parseLayout, parseAction };

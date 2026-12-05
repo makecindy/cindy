@@ -24,6 +24,7 @@ export const WORKLOUDER_CODEX_DEVICE: InputDeviceDescriptor = {
   capabilities: [
     { kind: 'task-slots', count: 6 },
     { kind: 'commands' },
+    { kind: 'bot' },
     { kind: 'voice' },
     { kind: 'encoder' },
     { kind: 'stick' },
@@ -40,6 +41,36 @@ export const WORKLOUDER_CREATOR_MICRO_2_DEVICE: InputDeviceDescriptor = {
 export const WORKLOUDER_DEVICES: Record<WorkLouderModel, InputDeviceDescriptor> = {
   'codex-micro': WORKLOUDER_CODEX_DEVICE,
   'creator-micro-2': WORKLOUDER_CREATOR_MICRO_2_DEVICE,
+};
+
+export type WorkLouderControlKind =
+  | 'programmable-key'
+  | 'analog-stick-direction'
+  | 'encoder-gesture';
+
+export interface WorkLouderControlCapability {
+  kind: WorkLouderControlKind;
+  supportsBot: boolean;
+  supportsVoice: boolean;
+}
+
+/**
+ * Explicit capability boundary for Work Louder controls.
+ * Only discrete programmable physical keys (including 2U merged keys) support
+ * "Open buddy" (`bot`) and hold-to-talk voice; analog stick tilt directions
+ * and encoder turns/gestures intentionally forbid `bot`.
+ */
+export const WORKLOUDER_CONTROL_CAPABILITIES: Record<
+  WorkLouderControlKind,
+  WorkLouderControlCapability
+> = {
+  'programmable-key': { kind: 'programmable-key', supportsBot: true, supportsVoice: true },
+  'analog-stick-direction': {
+    kind: 'analog-stick-direction',
+    supportsBot: false,
+    supportsVoice: false,
+  },
+  'encoder-gesture': { kind: 'encoder-gesture', supportsBot: false, supportsVoice: false },
 };
 
 export function isWorkLouderModel(value: unknown): value is WorkLouderModel {
@@ -818,11 +849,33 @@ export function creatorTaskKeySet(
   return new Set(normalizeWorkLouderCreatorTaskKeys(layout.taskKeys));
 }
 
+export type WorkLouderKeyRole = 'task' | 'action' | 'bot';
+
 export function isCreatorTaskKey(
   layout: Pick<WorkLouderCodexLayout, 'taskKeys'>,
   key: string,
 ): boolean {
   return isWorkLouderCreatorProgrammableKey(key) && creatorTaskKeySet(layout).has(key);
+}
+
+export function isWorkLouderBotKey(
+  layout: WorkLouderCodexLayout,
+  key: string,
+): boolean {
+  return (
+    isWorkLouderCreatorProgrammableKey(key) &&
+    !isCreatorTaskKey(layout, key) &&
+    creatorCommandAssignment(layout, key).action?.type === 'bot'
+  );
+}
+
+export function workLouderKeyRole(
+  layout: WorkLouderCodexLayout,
+  key: WorkLouderCreatorProgrammableKey,
+): WorkLouderKeyRole {
+  if (isCreatorTaskKey(layout, key)) return 'task';
+  if (creatorCommandAssignment(layout, key).action?.type === 'bot') return 'bot';
+  return 'action';
 }
 
 export function assignCreatorHidCodes(

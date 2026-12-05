@@ -1,8 +1,12 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  WORKLOUDER_CODEX_ACTION_CHANNEL,
+} from '../../../shared/workLouderCodex.js';
+import {
   createXboxGamepadDefaultSettings,
   GAMEPAD_FAMILIES,
+  XBOX_GAMEPAD_BUTTON_IDS,
   XBOX_GAMEPAD_GET_STATE_CHANNEL,
   XBOX_GAMEPAD_SET_SETTINGS_CHANNEL,
   XBOX_GAMEPAD_SET_LAYOUT_PREVIEW_CHANNEL,
@@ -18,10 +22,22 @@ const mocks = vi.hoisted(() => ({
   devices: [] as InputDeviceHost[],
   settings: {} as Record<GamepadFamily, XboxGamepadSettings>,
   onMessage: null as ((message: XboxGamepadHostMessage) => void) | null,
+  frontmost: false,
+  boundaryPending: false,
+  ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 3 },
+  focusMainWindow: vi.fn(),
+  mainWindowSend: vi.fn(),
+  mainWindow: null as {
+    isDestroyed(): boolean;
+    webContents: { isDestroyed(): boolean; isLoading(): boolean; send: ReturnType<typeof vi.fn> };
+  } | null,
 }));
 vi.mock('electron', () => ({
   app: { on: vi.fn() },
-  BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => null },
+  BrowserWindow: {
+    getAllWindows: () => [],
+    getFocusedWindow: () => (mocks.frontmost ? mocks.mainWindow : null),
+  },
   ipcMain: {
     handle: (channel: string, handler: (...args: any[]) => any) =>
       mocks.handlers.set(channel, handler),
@@ -29,9 +45,18 @@ vi.mock('electron', () => ({
   shell: { openExternal: vi.fn() },
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), warn: vi.fn() }) }));
-vi.mock('../../deepLink.js', () => ({ getDeepLinkMainWindow: () => null }));
+vi.mock('../../appSessionState.js', () => ({
+  isAppSessionBoundaryPending: () => mocks.boundaryPending,
+  getActiveDataOwnerPushStamp: () => mocks.ownerStamp,
+}));
+vi.mock('../../deepLink.js', () => ({
+  getDeepLinkMainWindow: () => mocks.mainWindow,
+  focusMainWindow: () => mocks.focusMainWindow(),
+}));
 vi.mock('../../secondary-windows.js', () => ({ isSecondaryAppWindow: () => false }));
-vi.mock('../../windowFocusClassifier.js', () => ({ isAppContentWindow: () => false }));
+vi.mock('../../windowFocusClassifier.js', () => ({
+  isAppContentWindow: (win: unknown) => Boolean(win && mocks.frontmost),
+}));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
   isTrustedAppRendererWindow: () => true,
@@ -68,6 +93,16 @@ describe('gamepad helper demand', () => {
     vi.stubGlobal('process', { ...process, platform: 'win32' });
     mocks.handlers.clear();
     mocks.devices.length = 0;
+    mocks.frontmost = false;
+    mocks.boundaryPending = false;
+    mocks.mainWindow = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => false,
+        isLoading: () => false,
+        send: mocks.mainWindowSend,
+      },
+    };
     for (const family of GAMEPAD_FAMILIES)
       mocks.settings[family] = createXboxGamepadDefaultSettings();
   });
@@ -162,4 +197,56 @@ describe('gamepad helper demand', () => {
     sender.emit('destroyed');
     expect(mocks.host.start).toHaveBeenCalledTimes(1);
   });
+
+  it.each(GAMEPAD_FAMILIES)(
+    'dispatches %s bot presses with ownerStamp, focuses main window, and gates account-switch boundary',
+    async (family) => {
+      mocks.settings[family].deviceEnabled = true;
+      mocks.settings[family].layout.buttons.a = {
+        type: 'bot',
+        botId: `bot-${family}`,
+        ...(family === 'playstation' ? { deviceId: 'mac-studio' } : {}),
+      };
+      mocks.frontmost = true;
+      await register();
+
+      const emptyButtons = Object.fromEntries(
+        XBOX_GAMEPAD_BUTTON_IDS.map((id) => [id, false]),
+      ) as Record<(typeof XBOX_GAMEPAD_BUTTON_IDS)[number], boolean>;
+      const frame = (pressed: boolean): XboxGamepadHostMessage => ({
+        kind: 'frame',
+        family,
+        buttons: { ...emptyButtons, a: pressed },
+        axes: { lx: 0, ly: 0, rx: 0, ry: 0 },
+        triggers: { lt: 0, rt: 0 },
+      });
+
+      // Seed baseline frame, then press A -> should dispatch bot action with ownerStamp + focus.
+      mocks.onMessage?.(frame(false));
+      mocks.onMessage?.(frame(true));
+
+      expect(mocks.mainWindowSend).toHaveBeenCalledWith(WORKLOUDER_CODEX_ACTION_CHANNEL, {
+        type: 'bot',
+        botId: `bot-${family}`,
+        ...(family === 'playstation' ? { deviceId: 'mac-studio' } : {}),
+        ownerStamp: mocks.ownerStamp,
+      });
+      expect(mocks.focusMainWindow).toHaveBeenCalledTimes(1);
+
+      // During account switch boundary, subsequent bot presses must be dropped.
+      mocks.mainWindowSend.mockClear();
+      mocks.focusMainWindow.mockClear();
+      mocks.boundaryPending = true;
+      mocks.onMessage?.(frame(false));
+      mocks.onMessage?.(frame(true));
+      expect(mocks.mainWindowSend).not.toHaveBeenCalled();
+      expect(mocks.focusMainWindow).not.toHaveBeenCalled();
+
+      // Disconnect resets edge tracking so reconnecting mid-hold cannot misfire.
+      mocks.boundaryPending = false;
+      mocks.onMessage?.({ kind: 'presence', family, present: false });
+      mocks.onMessage?.(frame(true));
+      expect(mocks.mainWindowSend).not.toHaveBeenCalled();
+    },
+  );
 });

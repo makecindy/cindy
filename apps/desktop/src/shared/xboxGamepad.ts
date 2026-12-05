@@ -1,5 +1,7 @@
 import {
+  isInputDeviceBotAction,
   isInputDeviceCommandId,
+  type InputDeviceBotAction,
   type InputDeviceCommandId,
   type InputDeviceDescriptor,
 } from './inputDevices';
@@ -9,7 +11,12 @@ export const PLAYSTATION_GAMEPAD_DEVICE_ID = 'playstation-gamepad';
 export const NINTENDO_GAMEPAD_DEVICE_ID = 'nintendo-gamepad';
 export const GENERIC_GAMEPAD_DEVICE_ID = 'generic-gamepad';
 
-const GAMEPAD_CAPABILITIES = [{ kind: 'commands' }, { kind: 'voice' }, { kind: 'stick' }] as const;
+const GAMEPAD_CAPABILITIES = [
+  { kind: 'commands' },
+  { kind: 'voice' },
+  { kind: 'bot' },
+  { kind: 'stick' },
+] as const;
 
 export const XBOX_GAMEPAD_DEVICE: InputDeviceDescriptor = {
   id: XBOX_GAMEPAD_DEVICE_ID,
@@ -75,7 +82,58 @@ export type XboxGamepadStickMode = (typeof XBOX_GAMEPAD_STICK_MODES)[number];
 export type XboxGamepadBinding =
   | { type: 'command'; commandId: InputDeviceCommandId }
   | { type: 'skill'; skillId: string; name: string }
-  | { type: 'voice' };
+  | { type: 'voice' }
+  | InputDeviceBotAction;
+
+export type XboxGamepadControlKind =
+  | 'face'
+  | 'shoulder'
+  | 'trigger'
+  | 'dpad'
+  | 'system'
+  | 'stick-click'
+  | 'stick-direction';
+
+export interface XboxGamepadControlCapability {
+  kind: XboxGamepadControlKind;
+  supportsBot: boolean;
+  supportsVoice: boolean;
+}
+
+/**
+ * Explicit capability declaration per gamepad button morphology.
+ * Every discrete physical button (face, shoulder, digitalized trigger, D-pad,
+ * system button, and stick-click L3/R3) can bind "Open buddy" (`bot`) and voice;
+ * continuous analog stick tilt directions (`stick-direction`) intentionally cannot.
+ */
+export const XBOX_GAMEPAD_BUTTON_CAPABILITIES: Record<
+  XboxGamepadButtonId,
+  XboxGamepadControlCapability
+> = {
+  a: { kind: 'face', supportsBot: true, supportsVoice: true },
+  b: { kind: 'face', supportsBot: true, supportsVoice: true },
+  x: { kind: 'face', supportsBot: true, supportsVoice: true },
+  y: { kind: 'face', supportsBot: true, supportsVoice: true },
+  lb: { kind: 'shoulder', supportsBot: true, supportsVoice: true },
+  rb: { kind: 'shoulder', supportsBot: true, supportsVoice: true },
+  lt: { kind: 'trigger', supportsBot: true, supportsVoice: true },
+  rt: { kind: 'trigger', supportsBot: true, supportsVoice: true },
+  view: { kind: 'system', supportsBot: true, supportsVoice: true },
+  menu: { kind: 'system', supportsBot: true, supportsVoice: true },
+  xbox: { kind: 'system', supportsBot: true, supportsVoice: true },
+  ls: { kind: 'stick-click', supportsBot: true, supportsVoice: true },
+  rs: { kind: 'stick-click', supportsBot: true, supportsVoice: true },
+  dpadUp: { kind: 'dpad', supportsBot: true, supportsVoice: true },
+  dpadDown: { kind: 'dpad', supportsBot: true, supportsVoice: true },
+  dpadLeft: { kind: 'dpad', supportsBot: true, supportsVoice: true },
+  dpadRight: { kind: 'dpad', supportsBot: true, supportsVoice: true },
+};
+
+export const XBOX_GAMEPAD_STICK_DIRECTION_CAPABILITY: XboxGamepadControlCapability = {
+  kind: 'stick-direction',
+  supportsBot: false,
+  supportsVoice: false,
+};
 
 export interface XboxGamepadStickBinding {
   mode: XboxGamepadStickMode;
@@ -383,6 +441,7 @@ export function isXboxGamepadBinding(value: unknown): value is XboxGamepadBindin
       record.name.length <= 256
     );
   }
+  if (record.type === 'bot') return isInputDeviceBotAction(value);
   return record.type === 'voice';
 }
 
