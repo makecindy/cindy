@@ -28,7 +28,8 @@ function outline(content: string) {
         headings.push({ section: heading[2]!.replace(/\s+#+$/, '').trim(), depth: heading[1]!.length, line, start: match.index });
       } else if (preceding && /^ {0,3}(?:=+|-+)$/.test(value)) {
         headings.push({ ...preceding, depth: value.trimStart().startsWith('=') ? 1 : 2 });
-      } else if (/^ {0,3}[^\s#>*+-]/.test(value)) {
+      } else if (/^ {0,3}(?![*+-](?:\s|$))[^\s#>]/.test(value) &&
+          !/^([*_-])(?:[ \t]*\1){2,}$/.test(value.trimStart())) {
         previous = { section: value.trim(), line, start: match.index };
       }
     }
