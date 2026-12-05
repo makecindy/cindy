@@ -83,6 +83,7 @@ import {
 } from "@cindy/model-providers/types";
 import type { RewindPreviewPayload } from "@/session/rewindPreview";
 import { normalizePluginEngines, pluginUsageReader, type MobilePluginEngine } from "@/session/pluginEngines";
+import type { RemoteMediaSshContext } from "@/session/fileBrowserGallery";
 import type {
   MobileRemoteMediaFetchOptions,
   MobileRemoteMediaFetchResult,
@@ -997,7 +998,10 @@ export interface MobileMakerTransport {
     listDir(path: string, canonicalDirectory?: boolean): Promise<RemoteDirectoryListResult>;
     statPath(path: string): Promise<RemotePathStatResult>;
     mkdirP(path: string): Promise<{ resolvedPath: string }>;
-    readTextFilePreview(path: string, options?: { allowFileTransfer?: boolean; signal?: AbortSignal }): Promise<RemoteTextFilePreviewResult>;
+    readTextFilePreview(
+      path: string,
+      options?: { allowFileTransfer?: boolean; signal?: AbortSignal; ssh?: RemoteMediaSshContext | null },
+    ): Promise<RemoteTextFilePreviewResult>;
   };
   /** 完整文件浏览(workdir 相对路径语义,被控端 file-browser:remote-op 聚合通道)。 */
   fileBrowser: {
@@ -1026,6 +1030,10 @@ export interface MobileMakerTransport {
       relPath: string,
       opts?: { acceptGzip?: boolean },
     ): Promise<FileBrowserReadFileResult>;
+    stat(
+      workdir: string,
+      relPath: string,
+    ): Promise<{ type: 'file' | 'directory'; size: number; mtimeMs: number }>;
     listAllFiles(
       workdir: string,
       cap?: number,
@@ -1065,6 +1073,8 @@ export interface MobileOrcaEnableOptions {
   executionDeviceId?: string;
   workingDir?: string;
   workerPermissionMode?: OrcaWorkerPermissionMode;
+  /** 表单显示「跟随默认」：被控端按 Lead 权限解析，不用团队级显式权限替换。 */
+  followsWorkerPermissionDefault?: true;
   /** 首个 Worker 的 Agent 所在电脑(远程供应商)；null = 被控电脑。只发给声明 supportsOrcaWorkerAgentDevice 的被控端。 */
   agentDeviceId?: string | null;
 }
@@ -1088,6 +1098,8 @@ export interface MobileOrcaCreateWorkerInput {
   fast?: boolean | 'ultrafast';
   providerId?: string;
   workerPermissionMode?: OrcaWorkerPermissionMode;
+  /** 表单显示「跟随默认」：被控端按 Lead 权限解析，不用团队级显式权限替换。 */
+  followsWorkerPermissionDefault?: true;
   initialTask?: string;
   executionDeviceId?: string;
   workingDir?: string;
@@ -1845,6 +1857,8 @@ export function createMobileMakerTransport({
           relPath,
           ...(opts?.acceptGzip ? { acceptGzip: true } : {}),
         }),
+      stat: (workdir, relPath) =>
+        call("file-browser:remote-op", [{ op: "stat", workdir, relPath }]),
       listAllFiles: (workdir, cap) =>
         call("file-browser:remote-op", [
           { op: "listAllFiles", workdir, ...(cap ? { cap } : {}) },

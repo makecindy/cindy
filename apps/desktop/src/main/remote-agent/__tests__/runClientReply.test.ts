@@ -10,8 +10,100 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker';
 import { RemoteAgentPoller } from '../controller/poller';
 import { remoteAgentInvoker, remoteAgentLinkError, RemoteAgentRunClient } from '../controller/runClient';
+import { withScheduledModelDispatch, withoutScheduledModelDispatch } from '../controller/scheduledModelDispatch';
 
 afterEach(() => vi.useRealTimers());
+
+// #15642: an aborted scheduled switch must not suppress the existing
+// compensating setModel call for the still-live share.
+it('allows the compensating model call outside an aborted scheduled scope', async () => {
+  const paused = new AbortController();
+  const transport = vi.fn(async (_device: string, _channel: string, args: unknown[],
+    options?: { beforeDispatch?: () => void; cancelBeforeWrite?: AbortSignal }) => {
+    options?.beforeDispatch?.();
+    const request = parseRemoteAgentRequest(args[0]);
+    if (request.op !== 'call') throw new Error('expected model call');
+    client.onData(Buffer.from(JSON.stringify({ t: 'result', callId: request.callId, ok: true, value: 'restored' }) + '\n'), false);
+    return { ok: true, result: {} };
+  });
+  const client = new RemoteAgentRunClient(randomUUID(), {
+    invoke: remoteAgentInvoker('host', transport), unregister() {},
+  } as unknown as RemoteAgentPoller, {
+    onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+    onRequest: async () => ({ type: 'callback', value: null }),
+  }, randomUUID);
+  try {
+    await withScheduledModelDispatch({ signal: paused.signal }, async () => {
+      paused.abort();
+      await expect(client.call('setModel', ['new'])).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(withoutScheduledModelDispatch(() => client.call('setModel', ['old']))).resolves.toBe('restored');
+    });
+    expect(transport.mock.calls.filter(([, , , options]) => options?.cancelBeforeWrite)).toHaveLength(0);
+  } finally {
+    client.abandon('fixture-complete');
+  }
+});
+
+describe('scheduled remote setModel pre-write recovery', () => {
+  // #15631: Simulate Device Link admission and report the business execution at
+  // dispatch. A retry that finishes waiting must still be cancellable in admission.
+  it.each(['recovery', 'explicit-guard', 'cancel-at-admission', 'pause-after-admission', 'busy', 'unknown', 'manual', 'no-signal'] as const)(
+    'keeps one bounded attempt at the production dispatch boundary (%s)', async mode => {
+      const abort = new AbortController();
+      const executions = vi.fn();
+      const error = Object.assign(new DeviceLinkError('BACKPRESSURE', 'before socket write'), {
+        inFlight: mode === 'unknown' ? undefined : false,
+      });
+      const transport = vi.fn(async (_device: string, _channel: string, args: unknown[],
+        options?: Parameters<Parameters<typeof remoteAgentInvoker>[1]>[3]) => {
+        if (mode === 'cancel-at-admission' && transport.mock.calls.length === 2) abort.abort();
+        options?.beforeDispatch?.();
+        if (mode === 'explicit-guard') {
+          expect(options?.skipScheduledModelRetry).toBe(true);
+          expect(options?.assertScheduledModelCurrent).toBeTypeOf('function');
+          options?.assertScheduledModelCurrent?.();
+        }
+        if (transport.mock.calls.length === 1 || mode === 'busy') {
+          if (transport.mock.calls.length === 1) expect(options?.cancelBeforeWrite).toBeUndefined();
+          throw error;
+        }
+        expect(options?.cancelBeforeWrite).toBe(abort.signal);
+        if (mode === 'pause-after-admission') {
+          abort.abort();
+          options?.cancelBeforeWrite?.throwIfAborted();
+        }
+        const request = parseRemoteAgentRequest(args[0]);
+        if (request.op !== 'call') throw new Error('expected model call');
+        executions();
+        client.onData(Buffer.from(JSON.stringify({ t: 'result', callId: request.callId, ok: true, value: 'applied' }) + '\n'), false);
+        return { ok: true, result: {} };
+      });
+      const client = new RemoteAgentRunClient(randomUUID(), {
+        invoke: remoteAgentInvoker('host', transport), unregister() {},
+      } as unknown as RemoteAgentPoller, {
+        onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+        onRequest: async () => ({ type: 'callback', value: null }),
+      }, randomUUID);
+      try {
+        // No explicit schedule model: this can be a pending pick on the bound task.
+        const call = () => client.call('setModel', ['bound-task-model'], mode === 'explicit-guard' ? () => {} : undefined);
+        const result = mode === 'manual' ? call()
+          : withScheduledModelDispatch({ signal: mode === 'no-signal' ? undefined : abort.signal }, call);
+        if (mode === 'recovery' || mode === 'explicit-guard') await expect(result).resolves.toBe('applied');
+        else if (mode === 'cancel-at-admission' || mode === 'pause-after-admission') await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+        else await expect(result).rejects.toMatchObject({ code: 'BACKPRESSURE' });
+        expect(transport).toHaveBeenCalledTimes(['manual', 'unknown', 'no-signal'].includes(mode) ? 1 : 2);
+        expect(executions).toHaveBeenCalledTimes((mode === 'recovery' || mode === 'explicit-guard') ? 1 : 0);
+        if (transport.mock.calls.length === 2) {
+          expect(transport.mock.calls[0]![2]).toEqual(transport.mock.calls[1]![2]);
+        }
+      } finally {
+        client.abandon('fixture-complete');
+      }
+    },
+  );
+});
+
 
 // Unit regression: the production open/payload entry must deliver over a slow
 // relay without a single upload/inline request outliving its 30s deadline.
@@ -81,6 +173,43 @@ describe('RemoteAgentRunClient slow payload delivery', () => {
       expect(delivered.filter(id => id === freshId)).toHaveLength(1);
     }
     client.abandon('fixture-complete');
+  });
+
+  // Unit, #15631: transport can prove zero writes but cannot tell whether this run's
+  // model choice was superseded meanwhile. Exercise the production client and invoker.
+  it.each(['new-model', 'stop', 'abandon', 'fire-aborted'] as const)('invalidates scheduled setModel recovery after %s', async change => {
+    const captured = Promise.withResolvers<() => void>();
+    const release = Promise.withResolvers<void>();
+    const fire = new AbortController();
+    const invoke = remoteAgentInvoker('host', async (_device, _channel, args, options) => {
+      const req = parseRemoteAgentRequest(args[0]);
+      if (req.op !== 'call') throw new Error('unexpected fixture operation');
+      if (options?.assertScheduledModelCurrent) {
+        captured.resolve(options.assertScheduledModelCurrent);
+        await release.promise;
+        options.assertScheduledModelCurrent();
+      }
+      client.onData(Buffer.from(JSON.stringify({ t: 'result', callId: req.callId, ok: true, value: null }) + '\n'), false);
+      return { ok: true, result: {} };
+    });
+    const client = new RemoteAgentRunClient(randomUUID(), { invoke, unregister() {} } as unknown as RemoteAgentPoller, {
+      onEvent() {}, onState() {}, onWs() {}, onClosed() {}, onRequest: async () => ({ type: 'callback', value: null }),
+    }, randomUUID);
+    const original = client.call('setModel', ['original'], () => fire.signal.throwIfAborted());
+    try {
+      const check = await captured.promise;
+      expect(check).not.toThrow();
+      if (change === 'new-model') await client.call('setModel', ['replacement']);
+      if (change === 'stop') await client.call('abort', []);
+      if (change === 'abandon') client.abandon('superseded');
+      if (change === 'fire-aborted') fire.abort();
+      expect(check).toThrow();
+      release.resolve();
+      await expect(original).rejects.toThrow();
+    } finally {
+      release.resolve();
+      client.abandon('fixture-complete');
+    }
   });
 
   it.each(['small', 'inline', 'utf8', 'upload', 'large-compatible'] as const)(

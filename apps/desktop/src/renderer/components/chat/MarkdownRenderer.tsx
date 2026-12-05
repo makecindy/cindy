@@ -126,8 +126,8 @@ import { registerMedia } from '@/lib/mediaPlaybackBus';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { SessionHandoffCard } from './SessionHandoffCard';
 import { SessionLinkChip } from './SessionLinkChip';
@@ -1040,20 +1040,7 @@ function LightboxImage({
             if (!open) setMenuPos(null);
           }}
         >
-          <DropdownMenuTrigger asChild>
-            <span
-              aria-hidden
-              data-fixed-menu-anchor
-              style={{
-                position: 'fixed',
-                left: menuPos?.x ?? 0,
-                top: menuPos?.y ?? 0,
-                width: 0,
-                height: 0,
-                pointerEvents: 'none',
-              }}
-            />
-          </DropdownMenuTrigger>
+          <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
           <DropdownMenuContent align="start" sideOffset={2}>
             {src && <DownloadImageMenuItem src={src} />}
             {canCopy && (
@@ -1509,7 +1496,7 @@ async function activateResolvedLocalTarget(
       void window.electronAPI.showItemInFolder({ filePath: target.absPath });
       return;
     }
-    toast.error(i18n.t(ctx.disableFileSidebar ? 'chat.markdownRenderer.fileUnavailable' : 'chat.remoteFile.outsideWorkdir'));
+    toast.error(i18n.t(ctx.disableFileSidebar ? 'chat.markdownRenderer.fileUnavailable' : 'chat.remoteFile.dirOutsideWorkdir'));
     return;
   }
   if (target.localKind === 'image') {
@@ -1674,8 +1661,8 @@ function MarkdownTargetLink({
       try {
         let result: SmartResolveResult;
         if (isRemoteFileOrigin(fileCtx.origin)) {
-          const homeResult = isHomePath(target.href) && fileCtx.origin.kind === 'device'
-            ? await resolveRemoteHomePath(fileCtx.origin.deviceId, workingDir, target.href)
+          const homeResult = isHomePath(target.href)
+            ? await resolveRemoteHomePath(fileCtx.origin, workingDir, target.href)
             : null;
           const absPath = isHomePath(target.href)
             ? homeResult?.absPath
@@ -1689,18 +1676,8 @@ function MarkdownTargetLink({
             workdir: workingDir,
             absPath,
           });
-          if (verdict === 'nonfile') {
-            // 远端工作目录之外的引用:SSH 的文件服务只覆盖任务工作目录,这类路径既取不到
-            // 也验不了,verdict 与「文件不存在」同样回 nonfile。给出「在工作目录之外」
-            // 的真实原因,而不是笼统的「文件不可用」——否则用户只知道自己打不开,
-            // 不知道文件在远端、更不知道该怎么拿到它。
-            const outsideWorkdir =
-              fileCtx.origin.kind === 'ssh' && !toWorkdirRel(workingDir, absPath);
-            toast.error(
-              outsideWorkdir
-                ? t('chat.remoteFile.outsideWorkdir')
-                : t('chat.markdownRenderer.fileUnavailable'),
-            );
+          if (verdict === 'nonfile' || verdict === 'forbidden') {
+            toast.error(t(verdict === 'forbidden' ? 'chat.remoteFile.forbidden' : 'chat.markdownRenderer.fileUnavailable'));
             return;
           }
           // Unknown may mean offline: the existing preview can still serve a
@@ -2051,7 +2028,6 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   // (测试里就是这么替的),把 t 放进 components 的依赖会让 memo 每帧重建,
   // 流式词淡入动画被重置、同名标题的节点被重建。字符串按值比较,依赖稳定。
   const { t } = useTranslation();
-  const remoteOutsideWorkdirText = t('chat.remoteFile.outsideWorkdir');
   const remoteDeviceImageText = t('chat.imageMissing.remote');
   const remoteMediaOrigin = useMemo(
     () =>
@@ -2208,20 +2184,15 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                   />
                 );
               }
-              // 远程来源、但本机取不到字节的图片(如 SSH 远端工作目录之外的图:字节在
-              // 远端 daemon 的数据目录里,file-service 取不到)。这类引用渲染期就没有
-              // 可用地址,继续往下走只会留下一个永远转圈的加载占位——用户既看不到图,
-              // 也拿不到任何原因说明。改成显式占位并说清「字节在远程设备上」。
+              // 远程来源、但本机取不到字节的图片(如不含真实路径的托管图片地址)。
+              // 这类引用渲染期就没有可用地址,继续往下走只会留下一个永远转圈的加载占位——
+              // 改成显式占位并说清「字节在远程设备上」。
               if (mediaOrigin && !normalized) {
                 return (
                   <ImageMissingPlaceholder
                     filename={alt || imageFallbackName(localSrc)}
                     status="unavailable"
-                    message={
-                      mediaOrigin.kind === 'ssh'
-                        ? remoteOutsideWorkdirText
-                        : remoteDeviceImageText
-                    }
+                    message={remoteDeviceImageText}
                   />
                 );
               }
@@ -2394,7 +2365,6 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       clickedOccurrence,
       setLightboxSrc,
       sessionFileCtx.localConfirmed,
-      remoteOutsideWorkdirText,
       remoteDeviceImageText,
     ],
   );

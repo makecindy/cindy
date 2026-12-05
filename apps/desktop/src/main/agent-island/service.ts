@@ -224,6 +224,7 @@ import {
 import { SessionActivityRelay } from './sessionActivityRelay.js';
 import { SilencedRelayHoldRegistry } from './silencedRelayHold.js';
 import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
+import { isEventMarkedSilentCompletion } from '../maker-ipc/turnNotificationState.js';
 import {
   isLocalSessionHiddenByFallbackRules,
   readAgentIslandSessionSidebarFacts,
@@ -1268,6 +1269,7 @@ export class AgentIslandService {
     event: AgentEvent,
   ): void {
     if (this.archivedSessionIds.has(meta.sessionId)) return;
+    if (event.type === 'status' && isCompletionDoneEvent(event) && !isCancelledTerminalEvent(event)) return;
     const hydrated = this.hydrateMeta(meta);
     const providerTurnId = providerTurnIdFromAgentEvent(event);
     const replacementPending =
@@ -1405,6 +1407,11 @@ export class AgentIslandService {
     }
     this.clearStreamingPreviewPublishTimer();
     this.publish();
+  }
+
+  releaseSilentTurnHold(sessionId: string): void {
+    const released = this.silencedRelayHolds.release(sessionId);
+    if (released) this.publish();
   }
 
   handleScheduleEvent(event: SchedulerEvent): void {
@@ -2168,7 +2175,7 @@ export class AgentIslandService {
       || this.isGroupLaneEvent(sessionId, event)
       || event.turnOrigin?.surface === 'im'
       || this.silencedSessionRunIds.has(sessionId)
-      || isSilencedSchedulerTurn(event.turnOrigin);
+      || isEventMarkedSilentCompletion(event);
   }
 
   private getInflightSilencedRunId(sessionId: string, event: AgentEvent): string | null {
@@ -2176,6 +2183,9 @@ export class AgentIslandService {
     if (tracked && !this.silencedRunClearTimers.has(tracked)) return tracked;
     if (isSilencedSchedulerTurn(event.turnOrigin) && event.turnOrigin?.kind === 'scheduler' && event.turnOrigin.runId) {
       return event.turnOrigin.runId;
+    }
+    if (event.agentMeta?.quietArchivePending === true) {
+      return `silent-turn:${sessionId}`;
     }
     return null;
   }

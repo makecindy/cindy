@@ -48,7 +48,7 @@ import { buildMemoryScopeKey, SSH_SCOPE_KEY_PREFIX } from './storage.js';
 const BOT_SCOPE_KEY_PREFIX = 'bot:';
 
 /** git 探测抽象: 跑一条 git 命令, resolve stdout。失败 (非 git 目录/超时/无 git) reject。 */
-export type GitProbe = (args: string[], cwd: string) => Promise<string>;
+export type GitProbe = (args: string[], cwd: string, signal?: AbortSignal) => Promise<string>;
 
 export interface ResolveMemoryScopeKeyDeps {
   /**
@@ -58,6 +58,10 @@ export interface ResolveMemoryScopeKeyDeps {
   execGit?: GitProbe;
   /** 测试注入: 时钟 (TTL 过期路径)。 */
   now?: () => number;
+  /**
+   * 取消信号: 当该 key 下所有等待者都取消时, 中止底层 git 探测且不缓存回落结果。
+   */
+  signal?: AbortSignal;
 }
 
 /** 单次 git 探测超时。会话启动路径, 宁可回落也不卡 spawn。 */
@@ -90,16 +94,18 @@ async function hasGitMarkerUpward(cwd: string): Promise<boolean> {
   }
 }
 
-async function defaultExecGit(args: string[], cwd: string): Promise<string> {
+async function defaultExecGit(args: string[], cwd: string, signal?: AbortSignal): Promise<string> {
   // 用 `git -C <dir>` 而不是 child 的 cwd 选项: Windows 上子进程的 CWD 会锁住
   // 该目录, 会话用临时 cwd 的测试/短命场景在 teardown 删目录时 EPERM。
   // 相对路径输出 (--git-common-dir) 相对 -C 目录解析, 与 cwd 选项语义一致。
-  // 真正的 git 进程仍会切进 -C 目录, 所以它活着时目录照样被占住, 见下方超时处理。
-  if (process.platform === 'win32') return execGitWithTreeTimeout(args, cwd);
+  // 真正的 git 进程仍会切进 -C 目录, 所以它活着时目录照样被占住, 见下方超时/取消处理。
+  if (signal?.aborted) throw new Error('git probe aborted');
+  if (process.platform === 'win32') return execGitWithTreeTimeout(args, cwd, signal);
   const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], {
     timeout: GIT_PROBE_TIMEOUT_MS,
     maxBuffer: 1024 * 1024,
     windowsHide: true,
+    ...(signal ? { signal } : {}),
   });
   return stdout;
 }
@@ -108,24 +114,35 @@ async function defaultExecGit(args: string[], cwd: string): Promise<string> {
  * Windows: `git` is normally the Git for Windows launcher (`cmd\git.exe`), which runs the real
  * `mingw64\bin\git.exe` as its child. execFile's own timeout kills only the launcher, so the real
  * git kept running inside the probed folder, holding it as its current directory: the folder
- * could not be deleted (EBUSY) until that git ended. On timeout the whole tree is ended instead,
- * and the probe settles when its output pipes close, that is once every git in the tree has
- * exited. Should taskkill fail, only the launcher is killed, as before. taskkill is fire-and-forget
- * and a process it missed can keep the pipes open, so the probe also gives up a short while after
- * taskkill answers: it always settles, and the caller falls back to the folder as it is.
+ * could not be deleted (EBUSY) until that git ended. On timeout or abort the whole tree is ended
+ * instead, and the probe settles when its output pipes close, that is once every git in the tree
+ * has exited. Should taskkill fail, only the launcher is killed, as before. taskkill is
+ * fire-and-forget and a process it missed can keep the pipes open, so the probe also gives up a
+ * short while after taskkill answers: it always settles, and the caller falls back to the folder
+ * as it is.
  */
-function execGitWithTreeTimeout(args: string[], cwd: string): Promise<string> {
+function execGitWithTreeTimeout(args: string[], cwd: string, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) return Promise.reject(new Error('git probe aborted'));
   return new Promise((resolve, reject) => {
     let settled = false;
+    let stopping = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let forceSettle: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    const cleanup = () => {
+      clearTimeout(timer);
+      clearTimeout(forceSettle);
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+    };
     const child = execFile('git', ['-C', cwd, ...args], { maxBuffer: 1024 * 1024, windowsHide: true },
       (error, stdout) => {
+        if (settled) return;
         settled = true;
-        clearTimeout(timer);
-        clearTimeout(forceSettle);
+        cleanup();
         if (error) reject(error);
         else resolve(stdout);
       });
+    if (settled) return;
     const killLauncher = () => {
       child.stdout?.destroy();
       child.stderr?.destroy();
@@ -134,11 +151,17 @@ function execGitWithTreeTimeout(args: string[], cwd: string): Promise<string> {
     const settleSoon = () => {
       if (settled) return;
       forceSettle = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         killLauncher();
         reject(new Error(`git probe did not end ${GIT_PROBE_FORCE_SETTLE_MS}ms after it was stopped`));
       }, GIT_PROBE_FORCE_SETTLE_MS);
     };
-    const timer = setTimeout(() => {
+    const stop = () => {
+      if (settled || stopping) return;
+      stopping = true;
+      clearTimeout(timer);
       if (!child.pid || child.exitCode !== null) {
         killLauncher();
         settleSoon();
@@ -149,16 +172,49 @@ function execGitWithTreeTimeout(args: string[], cwd: string): Promise<string> {
           if (error) killLauncher();
           settleSoon();
         });
-    }, GIT_PROBE_TIMEOUT_MS);
+    };
+    onAbort = stop;
+    timer = setTimeout(stop, GIT_PROBE_TIMEOUT_MS);
+    signal?.addEventListener('abort', stop, { once: true });
   });
+}
+
+interface InFlightProbe {
+  controller: AbortController;
+  activeCallers: number;
 }
 
 interface CacheEntry {
   value: Promise<string>;
   expiresAt: number;
+  inFlight?: InFlightProbe;
 }
 
 const scopeKeyCache = new Map<string, CacheEntry>();
+
+function attachInFlightCaller(
+  cacheKey: string,
+  entry: CacheEntry,
+  signal?: AbortSignal,
+): Promise<string> {
+  const inFlight = entry.inFlight;
+  if (!inFlight) return entry.value;
+  inFlight.activeCallers += 1;
+  if (!signal) return entry.value;
+  const onAbort = () => {
+    if (entry.inFlight !== inFlight) return;
+    inFlight.activeCallers -= 1;
+    if (inFlight.activeCallers <= 0) {
+      if (scopeKeyCache.get(cacheKey) === entry) scopeKeyCache.delete(cacheKey);
+      inFlight.controller.abort();
+    }
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  void entry.value.finally(() => {
+    signal.removeEventListener('abort', onAbort);
+  });
+  return entry.value;
+}
 
 /** 测试专用: 清空进程内缓存。生产代码不应调用。 */
 export function __clearMemoryScopeKeyCacheForTests(): void {
@@ -183,26 +239,45 @@ export async function resolveMemoryScopeKey(
   if (workingDir.startsWith(BOT_SCOPE_KEY_PREFIX) || workingDir.startsWith(SSH_SCOPE_KEY_PREFIX)) {
     return workingDir;
   }
+  if (deps?.signal?.aborted) return workingDir;
 
   const execGit = deps?.execGit;
   const now = deps?.now ?? (() => Date.now());
+  const signal = deps?.signal;
   // Windows 路径大小写不敏感, 缓存 key 统一小写 (返回值保留原始大小写)。
   const cacheKey = process.platform === 'win32' ? workingDir.toLowerCase() : workingDir;
   const hit = scopeKeyCache.get(cacheKey);
-  if (hit && hit.expiresAt > now()) return hit.value;
+  if (hit && hit.expiresAt > now()) return attachInFlightCaller(cacheKey, hit, signal);
 
-  const value = (async () => {
-    // 非仓库目录预检 (默认探测路径): 没有 .git 标记时 git rev-parse 必然失败,
-    // 直接回落, 省掉一次进程 spawn (也避开 Windows 临时目录的 EPERM 竞争)。
-    // 注入了 execGit 的调用方显式接管探测, 跳过预检。
-    if (!execGit && !(await hasGitMarkerUpward(path.normalize(workingDir)).catch(() => true))) {
-      return workingDir;
+  const controller = new AbortController();
+  const inFlight: InFlightProbe = { controller, activeCallers: 0 };
+  const entry: CacheEntry = {
+    value: Promise.resolve(workingDir),
+    expiresAt: now() + CACHE_TTL_MS,
+    inFlight,
+  };
+  entry.value = (async () => {
+    try {
+      if (controller.signal.aborted) return workingDir;
+      // 非仓库目录预检 (默认探测路径): 没有 .git 标记时 git rev-parse 必然失败,
+      // 直接回落, 省掉一次进程 spawn (也避开 Windows 临时目录的 EPERM 竞争)。
+      // 注入了 execGit 的调用方显式接管探测, 跳过预检。
+      if (!execGit && !(await hasGitMarkerUpward(path.normalize(workingDir)).catch(() => true))) {
+        return workingDir;
+      }
+      if (controller.signal.aborted) return workingDir;
+      // 任何失败都回落 cwd 原样 — 归一化是纯增强, 绝不让 git 探测故障阻断 memory。
+      const probe: GitProbe = execGit ?? ((args, cwd, sig) => defaultExecGit(args, cwd, sig));
+      return await canonicalizeLocalWorkdir(workingDir, probe, controller.signal).catch(() => workingDir);
+    } finally {
+      entry.inFlight = undefined;
+      if (controller.signal.aborted && scopeKeyCache.get(cacheKey) === entry) {
+        scopeKeyCache.delete(cacheKey);
+      }
     }
-    // 任何失败都回落 cwd 原样 — 归一化是纯增强, 绝不让 git 探测故障阻断 memory。
-    return canonicalizeLocalWorkdir(workingDir, execGit ?? defaultExecGit).catch(() => workingDir);
   })();
-  scopeKeyCache.set(cacheKey, { value, expiresAt: now() + CACHE_TTL_MS });
-  return value;
+  scopeKeyCache.set(cacheKey, entry);
+  return attachInFlightCaller(cacheKey, entry, signal);
 }
 
 /**
@@ -214,7 +289,12 @@ export async function resolveMemoryScopeKey(
  * worktree 内 submodule 后再用一次 `worktree list --porcelain` 取主仓根。
  * 失败抛错由调用方回落。
  */
-async function canonicalizeLocalWorkdir(workingDir: string, execGit: GitProbe): Promise<string> {
+async function canonicalizeLocalWorkdir(
+  workingDir: string,
+  execGit: GitProbe,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (signal?.aborted) return workingDir;
   const cwd = path.normalize(workingDir);
   const out = await execGit(
     [
@@ -225,7 +305,9 @@ async function canonicalizeLocalWorkdir(workingDir: string, execGit: GitProbe): 
       '--show-superproject-working-tree',
     ],
     cwd,
+    signal,
   );
+  if (signal?.aborted) return workingDir;
   const [toplevelRaw, gitDirRaw, commonDirRaw, superRaw] = out.split('\n');
   const toplevel = resolveGitDirOutput(toplevelRaw ?? '', cwd);
   const gitDir = resolveGitDirOutput(gitDirRaw ?? '', cwd);
@@ -246,8 +328,9 @@ async function canonicalizeLocalWorkdir(workingDir: string, execGit: GitProbe): 
   //     basename 恰好也是 `.git`, 不先排除会把主仓根错误推导到 git 存储目录
   //     (Codex review on #2399)。
   const outermostSuper = directSuper
-    ? await walkOutermostSuperproject(directSuper, execGit)
+    ? await walkOutermostSuperproject(directSuper, execGit, signal)
     : null;
+  if (signal?.aborted) return workingDir;
   if (samePath(gitDir, commonDir)) {
     if (!outermostSuper) return workingDir;
   } else if (path.basename(commonDir) !== '.git') {
@@ -270,8 +353,8 @@ async function canonicalizeLocalWorkdir(workingDir: string, execGit: GitProbe): 
   // 跟随 git 的 canonical 答案; 主 checkout 会话按 round-1 契约不归一化,
   // 即该极端布局下主 checkout 与 worktree 的 memory 不共享 (与 PR 前行为
   // 一致, 不回归)。
-  const mainRoot = await resolveMainWorktreeRoot(mappingRoot, execGit);
-  if (!mainRoot) return workingDir;
+  const mainRoot = await resolveMainWorktreeRoot(mappingRoot, execGit, signal);
+  if (!mainRoot || signal?.aborted) return workingDir;
 
   // 防御: 映射根即主仓根时无需归一化 (主仓内 cwd / 主仓内 submodule),
   // 原样返回, 保持「本地原样返回」契约。
@@ -298,8 +381,13 @@ function resolveGitDirOutput(raw: string, cwd: string): string | null {
  * `git worktree list --porcelain` 第一条 `worktree ` 记录 = 主工作树路径
  * (git 保证主工作树排第一)。取不到返 null (调用方回落)。
  */
-async function resolveMainWorktreeRoot(cwd: string, execGit: GitProbe): Promise<string | null> {
-  const out = await execGit(['worktree', 'list', '--porcelain'], cwd);
+async function resolveMainWorktreeRoot(
+  cwd: string,
+  execGit: GitProbe,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (signal?.aborted) return null;
+  const out = await execGit(['worktree', 'list', '--porcelain'], cwd, signal);
   const line = out.split('\n').find((l) => l.startsWith('worktree '));
   if (!line) return null;
   return resolveGitDirOutput(line.slice('worktree '.length), cwd);
@@ -316,10 +404,15 @@ function samePath(a: string, b: string): boolean {
  * scope 映射进 .git 元数据目录 (Codex #2399 P1)。沿链走到没有 superproject
  * 的最外层 (linked worktree 或主仓) 再交给 resolveMainWorktreeRoot。
  */
-async function walkOutermostSuperproject(start: string, execGit: GitProbe): Promise<string> {
+async function walkOutermostSuperproject(
+  start: string,
+  execGit: GitProbe,
+  signal?: AbortSignal,
+): Promise<string> {
   let current = start;
   const seen = new Set<string>();
   for (let i = 0; i < 16; i += 1) {
+    if (signal?.aborted) return current;
     const key = process.platform === 'win32' ? current.toLowerCase() : current;
     if (seen.has(key)) return current;
     seen.add(key);
@@ -335,7 +428,9 @@ async function walkOutermostSuperproject(start: string, execGit: GitProbe): Prom
         '--show-superproject-working-tree',
       ],
       current,
+      signal,
     ).catch(() => '');
+    if (signal?.aborted) return current;
     const parent = resolveGitDirOutput(out.split('\n')[3] ?? '', current);
     if (!parent || samePath(parent, current)) return current;
     current = parent;

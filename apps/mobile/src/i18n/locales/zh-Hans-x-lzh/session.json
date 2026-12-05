@@ -32,7 +32,8 @@
       "failed": "不能更 PR 链接"
     },
     "urlPlaceholder": "GitHub PR 或 GitLab MR 链接",
-    "moveUp": "上移"
+    "moveUp": "上移",
+    "strip": "此差事所系之 PR"
   },
   "paneResize": {
     "label": "分栏之宽",
@@ -59,7 +60,19 @@
     "loadFailed": "旁问未能读取。请察机之连接；旧版电脑端须更新方可用。",
     "createFailed": "旁问未能立，主差事如故。",
     "unsupported": "此机暂不支持旁问，请更新电脑端。",
-    "waitForReply": "请待主差事首则回复毕，再立旁问。"
+    "waitForReply": "请待主差事首则回复毕，再立旁问。",
+    "close": "关闭旁问",
+    "closeShort": "关闭",
+    "closeItem": "关闭{{item}}",
+    "closeConfirmTitle": "关闭此旁问？",
+    "closeConfirmBody": "关闭后将移除此旁问记录，主差事不受影响。",
+    "closePendingBody": "此旁问尚未立成，关闭后将舍弃草稿，主差事不受影响。",
+    "closeConfirmAction": "关闭旁问",
+    "closePromotedTitle": "关闭并归档此旁问？",
+    "closePromotedBody": "差事录中此旁问亦将归档。",
+    "closePromotedRunningBody": "差事录中此旁问亦将归档，协同诸 Worker 将止。",
+    "closePromotedAction": "关闭并归档",
+    "closeFailed": "关闭旁问未成，请稍后再试。"
   },
   "leaveWhileUploading": {
     "title": "弃而不遣？",

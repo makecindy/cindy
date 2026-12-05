@@ -15,6 +15,7 @@ import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import { markModelGroupSessionTaskEffort } from '../model-groups/sessionBindings.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from '../localDb/client/tx/types.js';
 import {
+  resolveDefaultOrcaWorkerPermissionMode,
   resolveOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
 } from '../../shared/orca-worker-permission-mode.js';
@@ -23,6 +24,8 @@ import {
 export interface OrcaTeamSnapshot {
   id: string;
   leadSessionId: string;
+  /** 团队创建时显式指定的 Worker 权限；缺省/ null = 未显式选择。 */
+  workerPermissionMode?: OrcaWorkerPermissionMode | null;
 }
 
 /** 解析 worker 默认 model/effort/fastMode 所需的 lead session 字段。 */
@@ -329,6 +332,11 @@ export interface OrcaWorkerCreateParams {
   /** 显式值用于本次创建；缺省读取全局 Worker 创建偏好。 */
   workerPermissionMode?: OrcaWorkerPermissionMode;
   /**
+   * 表单显示「跟随默认」时置 true：创建端按 Lead 权限与已保存偏好解析，
+   * 不再用团队级显式权限替换，保证弹窗显示的权限就是实际创建的权限。
+   */
+  followsWorkerPermissionDefault?: true;
+  /**
    * 运行设备：同账号另一台电脑的设备 id。指定时 Worker 的任务、目录与命令都在那台；
    * 缺省 = 与 Lead 的任务同一台。SSH Lead 不支持；远程 Agent Lead 可独立选工作电脑。
    */
@@ -366,7 +374,7 @@ export type OrcaRemoteWorkerOpenResult =
 /** enableOrca 已经创建 team 后，可复用同一 worker 创建内核。 */
 export interface OrcaWorkerCreateInTeamParams extends OrcaWorkerCreateParams {
   teamId: string;
-  workerPermissionMode: OrcaWorkerPermissionMode;
+  workerPermissionMode?: OrcaWorkerPermissionMode;
 }
 
 /** creation service 的 I/O 边界；register.ts 负责把 DB、Maker 与 broadcast 注入进来。 */
@@ -1129,10 +1137,9 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     return createWorkerInTeam({
       ...params,
       teamId: team.id,
-      workerPermissionMode:
-        params.workerPermissionMode === undefined
-          ? deps.getWorkerPermissionMode()
-          : resolveOrcaWorkerPermissionMode(params.workerPermissionMode),
+      ...(params.workerPermissionMode !== undefined
+        ? { workerPermissionMode: resolveOrcaWorkerPermissionMode(params.workerPermissionMode) }
+        : {}),
     }, assertCurrent);
   }
 
@@ -1215,6 +1222,15 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     }
     // 同上：给 finishWorkerCreation 用的已确认 Lead。
     const workerLead: OrcaLeadSessionSnapshot = lead;
+    if (workingParams.workerPermissionMode === undefined) {
+      workingParams = {
+        ...workingParams,
+        workerPermissionMode: resolveDefaultOrcaWorkerPermissionMode(
+          deps.getWorkerPermissionMode(),
+          lead.permissionMode,
+        ),
+      };
+    }
     if (workingParams.worktree !== undefined && (!workingParams.worktree || typeof workingParams.worktree !== 'object'
       || Array.isArray(workingParams.worktree) || lead.remoteHostId || workingParams.executionDeviceId !== undefined
       || (lead.workspaceKind === 'dialogue' && workingParams.workingDir === undefined)

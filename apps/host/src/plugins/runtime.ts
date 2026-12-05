@@ -66,6 +66,7 @@ import {
   buildGhostHostCapabilities,
   type GhostHostCapabilitiesResult,
   type GhostHostCatalogServiceEntry,
+  GHOST_FEATURE_MODELS_PUBLIC_PRICES,
 } from '@cindy/plugin-protocol';
 import { createHostNodeRuntimeBroker } from './node-process.js';
 import { createHostPluginSecrets } from './secrets.js';
@@ -109,6 +110,11 @@ interface PluginRuntimeOptions {
   hostVersion?: string;
   catalogServicesForCapabilities?(): readonly GhostHostCatalogServiceEntry[];
   hasScheduler?: boolean;
+  /** Whether a model registry is wired into the ghost host-tool ports. Gates
+   * the 'models.publicPrices' capability bit so plugins can feature-detect
+   * the model-prices channel before calling it. Accepts a lazy getter because
+   * the registry catalog loads after runtime construction. */
+  hasModelRegistry?: boolean | (() => boolean);
   getSession(id: string): Session | undefined;
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
   publish(channel: string, payload: unknown): void;
@@ -184,6 +190,24 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const ghost = findGhost(id);
     return ghost && suspended.has(installedGhostStoragePart(ghost)) ? { ...ghost, enabled: false } : ghost;
   };
+  const getHostToolGhost = (id: string) => {
+    if (!current()) return null;
+    const target = options.manager.readInstalledInstanceTarget?.(id);
+    if (target === null) return null;
+    if (target) {
+      return suspended.has(target.instanceKey) ? { ...target, enabled: false } : target;
+    }
+    return getGhost(id);
+  };
+  const verifyPluginApp = typeof options.manager.readInstalledInstanceAppAuth === 'function'
+    ? (id: string) => {
+        if (!current()) return null;
+        const auth = options.manager.readInstalledInstanceAppAuth(id);
+        if (auth === undefined) return undefined;
+        if (!auth) return null;
+        return suspended.has(id) ? { ...auth, enabled: false } : auth;
+      }
+    : undefined;
   const revision = (ghost: InstalledGhost | null) => ghost
     ? JSON.stringify([ghost.dir, ghost.manifest.version, ghost.enabled, ghostInstallApprovalToken(ghost.approval)]) : '';
   const isCurrent = (ghost: InstalledGhost) => current() && ghost.enabled && revision(getGhost(installedGhostStoragePart(ghost))) === revision(ghost);
@@ -440,6 +464,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             'scheduler.modelGroup': hasScheduler,
             'scheduler.prTrigger': false,
             'models.remoteRoutes': false,
+            [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: typeof options.hasModelRegistry === 'function'
+              ? options.hasModelRegistry()
+              : options.hasModelRegistry === true,
             'tasks.hiddenTasks': false,
             'tasks.pluginDefaultModel': false,
             'card.liveSlots': true,
@@ -969,7 +996,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, cards, library, fsSlot, storage, network, secret, node, authorization,
     browserExtensions, taskPlugins,
     legacyPluginApprovals: () => current() ? legacyApprovals : null,
-    manager: options.manager, getGhost, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
+    manager: options.manager, getGhost, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
     /** Built-in and approved plugin Skills, as Desktop's listCindyManagedSkills. */
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
     identity,

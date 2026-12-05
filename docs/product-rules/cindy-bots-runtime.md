@@ -1,47 +1,9 @@
-# Cindy 伙伴运行时
+# 伙伴工具装配
 
-> **读取时机**：修改伙伴（Bot）的身份、伙伴项目、Session 生命周期、模型 fallback、工作目录、Skill / MCP 装配、
-> 伙伴间协作、伙伴设置、伙伴消息、后台任务或伙伴提示词之前
-> **适用路径**：`apps/desktop/src/main/maker-ipc/**/{bot,teammate,sessionTeammate,remoteBot}*`、
-> `apps/desktop/src/main/localDb/**/{bot,teammate,legacyTeammate}*`、`apps/desktop/src/shared/**/bot*`、
-> `packages/maker-shared/src/**/{bot,teammate}*`、`apps/desktop/src/renderer/features/bots/**`、
-> `apps/mobile/src/session/**/{Companion,companion,useCompanion,Teammate,teammate,useTeammate,HomeTeammates,useHostTeammates}*`、
-> `packages/maker-core/src/agents/**/{bot-,teammate-}*`、
-> `packages/lizi-mcps/src/xdt-helper/{bot_,teammate_,create_teammate,list_teammates}*`、
-> `apps/desktop/src/main/maker-host/**/{bot-model-chain,botMcpCatalog,botToolsetAvailability}*`、
-> `apps/desktop/src/main/im/shared/**/{botIm,imBotBinding}*`、
-> `apps/desktop/src/main/scheduler-host/**/{ownTeammateProject,teammateHomeGuard}*`、
-> `apps/desktop/src/main/bot-import/**`
+> **读取时机**：修改伙伴的 MCP 挂载、工具权限、Codex 能力路由或 IM 连接之前
+> **适用路径**：`packages/maker-core/src/agents/codex/capability-routing.ts`、`apps/desktop/src/main/maker-host/**/{botMcpCatalog,botToolsetAvailability}*`
 
-> 本文是伙伴（Bot）身份、任务、模型路由、工作目录、Skill / MCP、伙伴消息与后台任务的产品契约。
-> 修改伙伴运行时、伙伴设置、伙伴消息、后台任务或伙伴提示词前必须先读本文。
-> 2026-11-05 方向：伙伴的工作方式属于伙伴自己的规则，宿主只保证来源、权限、上限、状态与运行位置。
-> 新增伙伴专属工具或规则前先读 [伙伴专属能力台账](teammate-capability-ledger.md)；本文中与该方向冲突、
-> 待裁决的条款已在原处标注，裁决前照常有效。
-> **2026-11-08 起伙伴 V2**：伙伴 = 一个普通 Cindy 项目（`<ownerRoot>/bots/<伙伴目录>/workspace`，Git 仓库，侧栏
-> 「Teammate <名字>」）+ 它的任务 + 身份（名字、头像、SOUL、IM）。项目规则、技能、自动化与记忆都在项目里（§2、§4）；
-> 协作用普通 `send_to_session`（6.1）。V1 的伙伴待办、工作台与自动跟进、例行任务引擎与系统技能、委派、伙伴私信、
-> 夜间学习 / 学习复盘 / 工作记忆、伙伴专属权限判定与「任务模型」设置已退役；下文保留的 V1 条款在原处标注。
-> 2026-11-09：每个伙伴从创建起就是 V2（新建时立即建项目），项目模式不能再关闭（设置里已无开关；存量关掉的启动时恢复）。
-> 暂停、归档或已删除伙伴的项目自动化运行时记为「跳过」，删除伙伴时同时删掉它项目的调度；跳过导入确认只认本账号真实伙伴的
-> 项目目录，路径长得像的普通项目照常确认。
-> 同一项目的自动化保存、同步和删除共用顺序，删除等待在途创建完成后再清理；已删除伙伴的目录即使尚未移除，也不能被迟到的保存或同步重新建出调度。
-> 该顺序由当前账号的加载器实例维护，不跨客户端进程加锁、不扫描或清理历史残留；普通项目撤销导入后仍可重新确认导入。
-> 实现与竞态回归见 `scheduler-host/project-automation-loader.ts` 及其同名单测。
-> 2026-11-10：删除伙伴时它的项目一起走：项目从项目列表移除；项目里的其他任务（自动化运行、伙伴在自己项目里开的任务）
-> 按删除时「保留任务记录」的同一选择归档或删除，运行中的先停下。伙伴开在别的项目里的任务属于那个项目，不受影响。
-> 2026-11-10：伙伴设置的「自动化」页列出伙伴项目里的自动化（频率、上次 / 下次、已暂停）并可开关，编辑仍去自动化页面；
-> 手机端在伙伴设置里有一行「自动化」，点进去是这一页：列出这些自动化（名称、频率与下次 / 已暂停）并各带开关，拨动即生效（宿主页面
-> `settings:<id>/automations`），不再进一层、不用保存；只能开关这个伙伴项目自己的自动化；暂停有执行中的运行时先确认。
->
-> 2026-11-22：伙伴替用户建自动化时先判断结果给谁看。用户要看结果的（每天查邮件、出汇总、到点提醒），默认用
-> `bindToCurrentSession=true` 绑定到伙伴与用户正在说话的对话，每轮结果回到这条对话（含 IM 专线）；拿不准时先问用户
-> 「以后每次的结果要发到我这里吗？」。只有用户明确不用看结果的后台活才建成伙伴项目里独立运行的自动化，其结果不回对话、
-> 按收件箱规则也不进待处理。建完告诉用户结果出现在哪。起因：用户反馈伙伴开的自动任务做完后不把结果发回伙伴——伙伴照旧说明
-> 建成项目内独立运行的自动化，V1 例行任务的「送达方式（伙伴 / IM / 静默）」在 V2 普通自动化里没有对应项。规则写在伙伴项目的
-> 分层标准技能 hand-off 的「Scheduled work」一节（模板第 10 版，老伙伴升级时整段替换标准、保留「Your own rules」）；V2 伙伴在
-> 项目模式下不加载稳定层的能力说明（`botSystemPrompt.ts` 在 `projectMode` 时提前返回），所以不放那里。「独立运行、结束后把结论
-> 送回伙伴对话」的送达选项尚未提供。
+提示词只能承诺实际挂载的能力。伙伴显式加入 `collab` 工具集时，Codex 线程按 `cindy_orca` 的实际挂载结果开放工具；未加入、目录未记录或标为不可用时不开放。权限审核、Worker 归属及远程设备检查不变，也不新增伙伴聊天的协同界面入口。
 
 桌面一对一的连续语音交互沿用本文件的 canonical 任务与权限边界，具体行为和验证范围见
 [桌面伙伴语音模式](./companion-voice-mode.md)。
@@ -1249,3 +1211,5 @@ Desktop 的 Bot Market 随安装包提供预制原生包入口，复用同一 im
 结果与回复不带用户授权。原话仍作为来源记录保存，启动与重试冻结同一来源；编辑排队中的委派按编辑方这一轮重新决定。
 启动提示保留任务信息，不追加通用行为教程。具体规则、跨电脑兼容及权限边界见
 [消息来源](message-source.md#跨任务委派代办轮的转交带授权正文是原文)。
+
+伙伴可连接多个 IM 平台。飞书／Lark 可扫码或打开授权链接建 App；企业微信可扫码建智能机器人，也可手填 Bot ID 与 Secret。伙伴页和「设置 → IM 机器人」复用各渠道的扫码授权流程，凭证只在主进程落成连接；其他渠道在伙伴的「消息平台」页填写凭证。伙伴连接与独立个人机器人连接保持各自归属，不共用连接。

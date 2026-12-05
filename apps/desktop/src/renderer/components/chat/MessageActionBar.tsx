@@ -98,7 +98,7 @@ interface MessageActionBarProps {
   /** 伙伴对话专属精简态：操作栏常显，隐藏费用和 Fork，并把引用入口外显为“回复”。 */
   simplifiedBotConversation?: boolean;
   /** Only completed companion replies opt in; ordinary task/user messages do not. */
-  readAloudMessage?: { sessionId: string; messageId: string };
+  readAloudMessage?: { sessionId: string; messageId: string; text: string };
   /**
    * 贴在气泡旁的紧凑栏（群聊）：外露引用回复、话题、表情和更多；复制、分享为图片与准确
    * 时间收进更多菜单，让整栏窄到能放在气泡外侧。话题保持外露：关闭话题面板后焦点要回到
@@ -886,8 +886,8 @@ export function MessageActionBar({
     </DropdownMenu>
   );
 
-  const canReadAloud = simplifiedBotConversation && readAloudMessage && readAloud?.available
-    && readAloud.sessionId === readAloudMessage.sessionId && readAloud.canRead(copyText);
+  const canReadAloud = readAloudMessage && readAloud?.available
+    && readAloud.sessionId === readAloudMessage.sessionId && readAloud.canRead(readAloudMessage.text);
   const reading = canReadAloud && readAloud.messageId === readAloudMessage.messageId;
   const readAloudLabel = t(reading ? 'bots.voiceMode.stopReadAloud' : 'bots.voiceMode.readAloud');
   const readAloudBtn = canReadAloud && (
@@ -902,7 +902,7 @@ export function MessageActionBar({
           disabled={readAloud.disabled && !reading}
           onClick={(event) => {
             event.stopPropagation();
-            readAloud.toggle(readAloudMessage.messageId, copyText);
+            readAloud.toggle(readAloudMessage.messageId, readAloudMessage.text);
           }}
         >
           {reading && readAloud.phase === 'preparing' ? (

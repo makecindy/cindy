@@ -1,30 +1,13 @@
-# maker-core 与 Agent 行为可控性
+# maker-core 与 Agent 行为边界
 
-> **状态**：权威开发规则（authoritative）
-> **读取时机**：新增或修改 `packages/maker-core` 中的 Agent 编排、prompt 组装、
-> tool／MCP 暴露、translator、event loop、model 映射、usage／token 计量，或任何会进入
-> 模型 system 段的提示词之前
-> **适用路径**：`packages/maker-core/**`、`apps/desktop/src/main/maker-host/*prompt*.md`、
-> `apps/desktop/src/main/maker-ipc/botSystemPrompt.ts`、`apps/cindy-headless/profiles/**`
+> **读取时机**：修改 `packages/maker-core/**` 或进入模型 system 段的提示词之前
+> **适用路径**：`packages/maker-core/**`、`apps/desktop/src/main/maker-host/*prompt*.md`
 
-本文治理 Cindy 连接 Claude／Codex／Pi／ACP（插件执行引擎）等 Agent 的编排核心
-`packages/maker-core`。它是所有 Agent 会话的事件流与 prompt 组装中枢，这里的改动会在用户
-无感知的情况下影响线上行为与质量。启动失败清理、事件流暂停、上下文溢出续接、后台命令与
-usage 计量须同时兼顾内置三引擎与第四种引擎 `acp`（ACP 不接入 Cindy system prompt，只经 ACP
-`systemPrompt` 协商交出启动时冻结的用户自定义提示词，专用
-协议扩展与不变量见 [`acp-plugin-harness.md`](acp-plugin-harness.md)）。进程边界与 IPC 另见
-[`electron-security-and-process-boundaries.md`](electron-security-and-process-boundaries.md)，
-Orca 多 Agent 协同另见 [`orca-team-architecture.md`](orca-team-architecture.md)。
+确定性流程与权限边界由代码保证，模型只做需要推理的决策；修改进入 system 段的提示词须核对 prompt cache 稳定性并先向用户说明风险。
 
-## 启动失败与工作目录占用
+**后台命令状态**：本机 Claude Code 的后台命令以会话任务快照为准，不依赖开始、结束事件成对到达。后台工作监听将状态同步到 Agent Island 和 Node Host 活动追踪器，因此本机、远程控制端和手机任务列表一致显示运行中；SSH 远程工作区尚未接入。
 
-Claude Code、Codex、Pi 共用 Maker 的启动失败清理契约：只有明确未启动进程或已确认
-进程退出时，adapter 才返回 `AgentStartupStoppedError`；Maker 释放本次启动的目录租约，
-并默认向调用方还原原始错误。宿主可在本次 `CreateSessionOptions` 显式设置
-`preserveStartupStoppedError` 保留真实的退出证明，供自动化首次启动在账号准入确已改变后
-最多重试一次；此标记不进入 adapter 或远程协议，普通错误与清理未完成错误不提供退出证明。
-准备环境失败也必须进入该契约，不能把尚未启动的任务永久
-记为可能仍占用目录。鉴权失败保留原 `AgentNotAuthenticatedError` 类型。
+**Codex 原生审批策略**：线程级 `auto_review.policy` 只覆盖核验过的版本，保留原生租户策略优先权及用户／项目自定义策略，不修改 sandbox、审批者或用户配置。未知版本保留原生策略；升级打包版本时用 `native-auto-review-policy.test.ts` 检查版本表（Codex 0.174.0 已核验，复用 0.153.4 的租户策略）。
 
 共享 Codex 进程可以继续服务健康任务。只有原生卸载确认，或新订阅明确接收资源责任时，未交付
 的任务才可返回 `AgentStartupResourcesReleasedError`；Maker 仅释放这次任务的启动保护，不把它
@@ -1132,3 +1115,5 @@ Desktop 的产品共用正文在 `apps/desktop/src/main/maker-host/host-system-p
 命中 system prompt 未确认、或核心指标路径改动缺实测的 PR 必须阻断。验证命令按
 [`desktop-development.md`](desktop-development.md) 选择；指标类回退无法靠静态检查发现，
 必须以运行时实测数据为准。
+
+**重复工具调用复核**：辅助模型在后台复核，Agent 不暂停；模型回答 STOP 时中断，CONTINUE 时给予 20 次普通结果的宽限。复核缺席、无候选、失败、超时或回答无效时，仅当调度工具连续四次以相同参数收到相同的结构化 `INVALID_ARGS` 拒绝才中断；成功轮询、截图与可恢复错误仍有宽限。每个 turn 最多复核三次（Claude Code 子代理共享），用尽后按复核缺席处理，硬上限仍有效。日志 `outcome` 记录模型判断、失败或跳过原因，`decision` 记录守卫动作。

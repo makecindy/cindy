@@ -21,6 +21,37 @@ function harness() {
 }
 
 describe('permanent Bot model selection', () => {
+  // #15423, unit: reconcile is the production admission before pending apply.
+  // Existing tests only lost a previously nonempty chain. A fresh empty chain
+  // must admit an explicit task pick without granting the stale row/fallback.
+  it('keeps an empty-chain task choice retryable without accepting an old route after cancellation', async () => {
+    const h = harness();
+    h.state.chain = [];
+    h.state.hasRuntimeOverride = true;
+    const state = { ...h.state, hasTaskChoice: true };
+    const saved = new Map<string, string>();
+    const deps = { ownerEpoch: () => 'owner', read: async () => state, apply: h.apply,
+      applied: { get: async (id: string) => saved.get(id), set: async (id: string, key: string) => { saved.set(id, key); } } };
+    const reconcile = createBotModelRouteReconciler(deps);
+    await reconcile('canonical');
+    state.next = { ...state.current, model: 'not-yet-applied' };
+    await reconcile.acceptTaskChoice('canonical');
+    expect(saved.size).toBe(0);
+    state.next = undefined;
+    state.hasTaskChoice = false;
+    await expect(reconcile('canonical')).rejects.toThrow('请先选择已开启的伙伴模型');
+    // Only successful ordinary task selection records ownership across restart.
+    await reconcile.acceptTaskChoice('canonical');
+    await createBotModelRouteReconciler(deps)('canonical');
+    expect(h.apply).not.toHaveBeenCalled();
+    state.chain = [{ harness: 'codex', model: 'recovered-default', providerId: 'xd', effort: '', fastMode: false }];
+    await createBotModelRouteReconciler(deps)('canonical');
+    expect(h.apply).not.toHaveBeenCalled();
+    // An explicit companion save supersedes that task ownership.
+    state.chain = [];
+    await expect(reconcile.profileChanged('canonical')).rejects.toThrow('请先选择已开启的伙伴模型');
+  });
+
   it('hands an existing chat from its current model to the model saved in the companion settings', async () => {
     const h = harness();
     const plugin = { harness: 'acp' as const, model: 'chosen', providerId: 'acp-plugin:sample:engine', effort: 'high', fastMode: false };

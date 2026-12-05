@@ -333,7 +333,11 @@ describe('running work group expansion', () => {
   // P4-2, unit: production normalizer/model/renderer. Before, a running turn listed every
   // finished group and its narration, and the current group drew a second Working header.
   // Minimal failing input: finished group -> narration -> running group.
-  it('folds finished phases under one header with a rhythm bar and a headless current group', () => {
+  // The opened fold starts with the step counts that name the ticks (rhythm redesign): before,
+  // nothing on the phone said what a tick height stood for. Same minimal input: the failed
+  // build and the running test are two "acting" steps, one of them failed.
+  it('folds finished phases under one header with a rhythm bar and a headless current group', async () => {
+    const { i18n } = await import('@/i18n');
     const messages = [msg('u', 'user', 'Fix the build'),
       msg('c1', 'tool_use', { toolName: 'Bash', toolUseId: 'c1', input: { command: 'pnpm build' } }, { toolUseId: 'c1' }),
       msg('r1', 'tool_result', 'Error: exit code 2', { toolUseId: 'c1' }),
@@ -347,10 +351,17 @@ describe('running work group expansion', () => {
     expect(folded).toContain('message.workFoldTail');
     expect(folded).toContain('message.workStep.running.live');
     expect(folded.split('message.workRhythm.error').length - 1).toBe(1);
+    expect(folded).not.toContain('message.workOverview');
     viewportHarness.expanded = true;
     try {
       // Opened: both inner groups keep their own headers inside the summary.
-      expect(toggles(renderClient(<MessageRenderer items={items} isSessionStreaming />))).toBe(3);
+      const opened = renderClient(<MessageRenderer items={items} isSessionStreaming />);
+      expect(toggles(opened)).toBe(3);
+      const overview = opened.slice(opened.indexOf('message.workOverview'));
+      expect(overview).toContain(i18n.t('chat.workGroup.rhythm.steps', { count: 2 }));
+      expect(overview).toContain(`${i18n.t('chat.workGroup.rhythm.kind.acting')} 2`);
+      expect(overview).toContain(`${i18n.t('chat.workGroup.rhythm.kind.failed')} 1`);
+      expect(overview).not.toContain(i18n.t('chat.workGroup.rhythm.kind.editing'));
     } finally {
       viewportHarness.expanded = false;
     }

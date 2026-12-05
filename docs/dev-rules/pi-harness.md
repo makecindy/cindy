@@ -1,23 +1,7 @@
-# PI harness 集成规则与上线清单
+# Pi Harness 集成红线
 
-> 修改 `packages/maker-core/src/agents/pi/**`、`apps/desktop/src/main/maker-host/pi-host.ts`、
-> `apps/desktop/src/main/mcp-integrations/piEnvironment.ts`,或任何 PI 会话行为、权限、
-> 配置、system prompt 之前必读本文件。PI(github.com/earendil-works/pi)被定位为 Cindy
-> 未来的基座 harness,集成原则与其余 harness 有别 —— 详见「设计原则」。
->
-> **读取时机**：修改 PI harness 集成、PI 会话权限／配置／system prompt／桥接，或做 PI 相关的上线判断之前
-> **适用路径**：`packages/maker-core/src/agents/pi/**`、`packages/maker-core/src/types/pi-*`、
-> `packages/maker-pi-manager/**`、`apps/desktop/src/main/maker-host/**/pi*`、
-> `apps/desktop/src/main/mcp-integrations/**/pi*`、
-> `apps/desktop/src/main/maker-ipc/**/pi{-kernel,IdleReleaseWatcher,PackageMutationIpc,UsageReceipts}*`、
-> `apps/desktop/src/main/agent-binaries/**/pi-*`、`apps/host/src/agent/pi-*`、
-> `apps/desktop/src/shared/pi{Packages,Kernel,RuntimeInitialization}.ts`、
-> `apps/desktop/src/renderer/components/settings/**/Pi*`、
-> `packages/lizi-mcps/src/xdt-helper/pi_runtime.ts`、`tools/pi/**`
-> **要点**：**Pi 原生能力非退化是红线**（§3.1）：Pi 原生允许的安装、更新、扩展加载与 Agent 自助修复，
-> Cindy 不得以静态分析、TUI／RPC 兼容提示、内容指纹、宿主审批或新增的“安全增强”为由拒绝、停用或变成
-> 不可逆流程；显式用户命令即授权。Cindy 只能增加可跳过的提示和更顺畅的 GUI，不能让 Cindy Pi 比同版本
-> 原生 Pi 更难用。
+> **读取时机**：修改 Pi harness 集成、权限/配置/system prompt 桥接之前
+> **适用路径**：`packages/maker-core/src/agents/pi/**`、`packages/maker-pi-manager/**`、`apps/desktop/src/main/maker-host/**/pi*`
 
 ## 1. 架构总览
 
@@ -749,3 +733,6 @@ Pi home 复用。settings/packages/extensions 仍属于后续独立安全评审�
   入口呈现见 `apps/mobile/src/session/SessionMenuSheet.tsx`。支持原生分支切换、可选分支摘要、选中 user entry 回填原 prompt、
   SQLite 可见时间线原子重投影与上下文 usage 恢复;device-link / mobile transport
   contract 同步开放。切换不回滚工作区文件。
+
+- Pi 原生允许的安装、更新、扩展加载与 Agent 自助修复，Cindy 不得拒绝、停用或变为不可逆流程（Pi 原生能力非退化）；不确定、超时或遇新格式退回上游原生行为，不把 Cindy 失败伪装成上游不兼容。
+- **零附加确认边界**：对 Pi 包的安装、更新、启用等操作，用户发出的完整确定性命令或精确点击即授权，不再叠加二次确认（仅限同一已验证身份/任务/安装，不继承给共享访客、非主人 IM 参与者或被替换的插件实例；插件更新扩大权限等其他能力仍按各自规则确认）。
