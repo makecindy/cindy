@@ -387,47 +387,63 @@ describe('history read ahead', () => {
     }
   });
 
-  it('keeps the original cache and reuses confirmed progress through a second disjoint tail', async () => {
-    const range = (first: number, last: number) => Array.from({ length: last - first + 1 }, (_, index) => {
-      const id = first + index;
-      return { type: 'work' as const, key: 'w-' + id, summary: { ...summary('w-' + id, 'r1', id), startedAtMs: id } };
+  it.each(['joined', 'capped', 'stalled', 'retry exhausted'] as const)(
+    'settles a second disjoint tail without inventing continuity (%s)', async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        const range = (first: number, last: number) => Array.from({ length: last - first + 1 }, (_, index) => {
+          const id = first + index;
+          return { type: 'work' as const, key: 'w-' + id, summary: { ...summary('w-' + id, 'r1', id), startedAtMs: id } };
+        });
+        const page = (first: number, last: number): HistoryViewPage<HistoryMessageSource> => ({
+          version: 1, items: range(first, last), hasMore: true, nextCursor: String(first),
+        });
+        let releaseOld!: (value: HistoryViewPage<HistoryMessageSource>) => void;
+        let signalOldStarted!: () => void;
+        const oldStarted = new Promise<void>(resolve => { signalOldStarted = resolve; });
+        const olderReads: string[] = [];
+        let latestReads = 0;
+        const controller = new HistoryViewController<HistoryMessageSource>({
+          publishLatestBeforeGap: true, maxGapPages: outcome === 'capped' ? 2 : 4,
+          details: vi.fn(), expanded: vi.fn(async () => undefined),
+          page: async (before) => {
+            if (!before) return latestReads++ === 0 ? page(10, 11) : page(15, 16);
+            olderReads.push(before);
+            if (before === '10') return page(7, 9);
+            if (before === '15') {
+              if (outcome === 'retry exhausted') throw new Error('INVOKE_TIMEOUT');
+              if (outcome === 'stalled') return { ...page(13, 14), nextCursor: '15' };
+              return outcome === 'capped' ? page(13, 14) : page(9, 14);
+            }
+            if (before === '7' && olderReads.length === 2) {
+              return new Promise(resolve => { releaseOld = resolve; signalOldStarted(); });
+            }
+            if (before === '7') return page(4, 6);
+            throw new Error('Unexpected cursor: ' + before);
+          },
+        });
+        await controller.restoreCachedView(async () => ({
+          items: range(1, 4), details: new Map(), expanded: new Set(), ready: true,
+          hasMore: false, nextCursor: null, loading: false, error: null,
+        }));
+        await controller.refresh();
+        await oldStarted;
+        await controller.refresh();
+        await vi.advanceTimersByTimeAsync(outcome === 'retry exhausted' ? 2_400 : 0);
+        expect(controller.isBridgingGap()).toBe(false);
+        expect(olderReads).toEqual(outcome === 'joined' ? ['10', '7', '15', '7']
+          : outcome === 'retry exhausted' ? ['10', '7', '15', '15', '15'] : ['10', '7', '15']);
+        const first = outcome === 'joined' ? 1 : outcome === 'retry exhausted' ? 15 : 13;
+        const expectedKeys = range(first, 16).map(item => item.key);
+        expect(controller.getSnapshot().items.map(item => item.key)).toEqual(expectedKeys);
+        expect(controller.getSnapshot().nextCursor).toBe(outcome === 'joined' ? null : outcome === 'capped' ? '13' : '15');
+        releaseOld(page(2, 3));
+        await Promise.resolve();
+        expect(controller.getSnapshot().items.map(item => item.key)).toEqual(expectedKeys);
+      } finally {
+        vi.useRealTimers();
+      }
     });
-    const page = (first: number, last: number): HistoryViewPage<HistoryMessageSource> => ({
-      version: 1, items: range(first, last), hasMore: true, nextCursor: String(first),
-    });
-    let releaseOld!: (value: HistoryViewPage<HistoryMessageSource>) => void;
-    let signalOldStarted!: () => void;
-    const oldStarted = new Promise<void>(resolve => { signalOldStarted = resolve; });
-    const olderReads: string[] = [];
-    let latestReads = 0;
-    const controller = new HistoryViewController<HistoryMessageSource>({
-      publishLatestBeforeGap: true, maxGapPages: 4, details: vi.fn(), expanded: vi.fn(async () => undefined),
-      page: async (before) => {
-        if (!before) return latestReads++ === 0 ? page(10, 11) : page(15, 16);
-        olderReads.push(before);
-        if (before === '10') return page(7, 9);
-        if (before === '15') return page(9, 14);
-        if (before === '7' && olderReads.length === 2) {
-          return new Promise(resolve => { releaseOld = resolve; signalOldStarted(); });
-        }
-        if (before === '7') return page(4, 6);
-        throw new Error('Unexpected cursor: ' + before);
-      },
-    });
-    await controller.restoreCachedView(async () => ({
-      items: range(1, 4), details: new Map(), expanded: new Set(), ready: true,
-      hasMore: false, nextCursor: null, loading: false, error: null,
-    }));
-    await controller.refresh();
-    await oldStarted;
-    await controller.refresh();
-    await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
-    expect(olderReads).toEqual(['10', '7', '15', '7']);
-    expect(controller.getSnapshot().items.map(item => item.key)).toEqual(range(1, 16).map(item => item.key));
-    releaseOld(page(2, 3));
-    await Promise.resolve();
-    expect(controller.getSnapshot().items.map(item => item.key)).toEqual(range(1, 16).map(item => item.key));
-  });
 
   it('with publishLatestBeforeGap publishes fresh latest immediately without blocking, then bridges the gap and stitches prior cache', async () => {
     const timedWork = (id: number, rev = 'r1'): HistoryViewItem<HistoryMessageSource> => ({

@@ -475,7 +475,6 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         && (this.transport.maxGapPages === undefined || this.transport.maxGapPages > 0);
       let continuous: HistoryViewPage<T> | null;
       if (older) {
-        page = retainHistoryViewPrefix(page, savedGapForOlder?.intermediate);
         if (savedGapForOlder && savedGapForOlder.bridgedPrefix.length > 0 && savedGapForOlder.hasMore) {
           const prefixKeys = new Set(savedGapForOlder.bridgedPrefix.map((item) => item.key));
           page = {
@@ -510,9 +509,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       let restoredPriorDetails: ReadonlyMap<string, HistoryWorkDetailState<T>> | undefined;
       let startGapBridge = false;
       if (older && savedGapForOlder) {
-        const stitched = retainHistoryViewPrefix(retained, savedGapForOlder.prior);
-        if (!historyNeedsGapFill(stitched, savedGapForOlder.prior)) {
-          retained = stitched;
+        retained = this.stitchGapWindow(retained, savedGapForOlder);
+        if (!historyNeedsGapFill(retained, savedGapForOlder.prior)) {
           restoredPriorDetails = savedGapForOlder.prior.details;
           this.pendingGap = null;
         } else {
@@ -635,6 +633,13 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     }
   }
 
+  private stitchGapWindow(
+    window: HistoryViewPage<T>,
+    pending: NonNullable<HistoryViewController<T>['pendingGap']>,
+  ): HistoryViewPage<T> {
+    return retainHistoryViewPrefix(retainHistoryViewPrefix(window, pending.intermediate), pending.prior);
+  }
+
   private commitGapBridge(
     pending: NonNullable<HistoryViewController<T>['pendingGap']>,
     gapDiagnostic?: HistoryViewDiagnostic['gap'],
@@ -650,7 +655,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       hasMore: pending.hasMore,
       nextCursor: pending.nextCursor,
     };
-    const stitched = retainHistoryViewPrefix(windowPage, pending.prior);
+    const stitched = this.stitchGapWindow(windowPage, pending);
     // Preserve current tail item identities (including live applyWorkPatch / streaming refreshes)
     // and prior cached item identities.
     const latestByKey = new Map(this.state.items.map((item) => [item.key, item]));
