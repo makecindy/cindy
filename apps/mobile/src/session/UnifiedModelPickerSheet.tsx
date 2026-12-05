@@ -2160,6 +2160,8 @@ export function UnifiedModelPickerSheet(
           if (reset) delete engines[key];
           else engines[key] = config.agent;
           await prefs.save({ ...prefs.value, engines });
+          // 会话里的档位 / Fast 要写到被控电脑:等它收下才算保存。
+          const writes: (void | Promise<void>)[] = [];
           if (reset) {
             // Reset the model's overrides, including the previous engine's
             // parameters. Other models and saved favorite copies stay intact.
@@ -2174,35 +2176,53 @@ export function UnifiedModelPickerSheet(
               if (p.modelMemory?.clearEffort)
                 p.modelMemory.clearEffort(agent, stored.providerId, modelId);
               else if (effort)
-                p.modelMemory?.setEffort(
-                  agent,
-                  stored.providerId,
-                  modelId,
-                  effort,
+                writes.push(
+                  p.modelMemory?.setEffort(
+                    agent,
+                    stored.providerId,
+                    modelId,
+                    effort,
+                  ),
                 );
               if (p.modelMemory?.clearFast)
                 p.modelMemory.clearFast(agent, stored.providerId, modelId);
               else
-                p.modelMemory?.setFast(agent, stored.providerId, modelId, false);
+                writes.push(
+                  p.modelMemory?.setFast(agent, stored.providerId, modelId, false),
+                );
             }
           } else {
             const targetModelId = isMobileSourceRouteProviderId(row.entry.providerId)
               ? stored.modelId
               : config.modelId;
             if (config.effort)
-              p.modelMemory?.setEffort(
+              writes.push(
+                p.modelMemory?.setEffort(
+                  config.agent,
+                  stored.providerId,
+                  targetModelId,
+                  config.effort,
+                ),
+              );
+            writes.push(
+              p.modelMemory?.setFast(
                 config.agent,
                 stored.providerId,
                 targetModelId,
-                config.effort,
-              );
-            p.modelMemory?.setFast(
-              config.agent,
-              stored.providerId,
-              targetModelId,
-              config.fast,
+                config.fast,
+              ),
             );
           }
+          // 全部落定后再判断:没写到的值已被撤回,这里只负责不提示「已保存」。
+          const landed = await Promise.all(
+            writes.map((write) =>
+              Promise.resolve(write).then(
+                () => true,
+                () => false,
+              ),
+            ),
+          );
+          if (landed.includes(false)) throw new Error("Model parameters not saved");
         } else if (stored?.agentDeviceId && rememberRemote) {
           const memory = remoteAgentModelMemoryFor(stored.agentDeviceId);
           if (reset) {
