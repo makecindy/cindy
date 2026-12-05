@@ -1272,20 +1272,21 @@ describe('buildMenubarView routing tree', () => {
   });
 
   it('counts an engine that lends same-named models for those models only, and leaves its own tube beside the provider', () => {
-    const engine: MenubarSubscriptionInput = { ...codex('plugin:antigravity', 0), providerId: 'plugin:antigravity', family: 'plugin', brand: 'Antigravity', windows: [
-      { kind: 'week', label: 'Gemini Models', models: ['gemini-4-neon'], usedPercent: 92, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+    const providerId = 'acp-plugin:antigravity:agy';
+    const engine: MenubarSubscriptionInput = { ...codex(providerId, 0), providerId, family: 'plugin', brand: 'Google Gemini', windows: [
+      { kind: 'week', label: 'Gemini Models', models: ['gemini-4-neon'], usedPercent: 20, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
       { kind: 'week', label: 'Claude and GPT models', models: [fable.id], usedPercent: 56, resetsAtMs: NOW + 14 * HOUR, windowMinutes: 10_080 },
     ] };
     const routing = routed([codex('anthropic', 50, { providerId: 'anthropic' }), engine], [{
       kind: 'merged', id: 'auto:anthropic', name: 'Anthropic',
-      members: [member('anthropic'), member('plugin:antigravity', undefined, { models: [fable], partial: true })],
+      members: [member('anthropic'), member(providerId, undefined, { models: [fable], partial: true })],
     }]).routing!;
-    expect(routing.scopes[0].nodeIds).toEqual(['m:auto:anthropic', 'a:plugin:antigravity']);
-    // Inside the provider it reads the Claude pool (44% left, expiring in 14h); on its own it reads its tightest pool (8% left, 4d).
+    expect(routing.scopes[0].nodeIds).toEqual(['m:auto:anthropic', 'a:' + providerId]);
     const provider = routing.nodes['m:auto:anthropic'];
     expect(provider.cell).toMatchObject({ value: '47', when: '14h', whenLevel: 'warn', expiringPercent: 44, resetsAtMs: NOW + 14 * HOUR });
     expect(provider.childIds.map((id) => [routing.nodes[id].cell.value, routing.nodes[id].cell.when])).toEqual([['50', '3d'], ['44', '14h']]);
-    expect(routing.nodes['a:plugin:antigravity'].cell).toMatchObject({ value: '8', when: '4d' });
+    expect(routing.nodes['a:' + providerId]).toMatchObject({ cell: { value: '44', when: '14h' } });
+    expect(routing.nodes['a:' + providerId].detailGroupId).toBeUndefined();
     // Even though the engine appears in the merged provider and beside it, the expiring quota is counted once in the scope headline.
     expect(routing.scopes[0]).toMatchObject({
       headlineSecondary: '1 quota expiring unused.',

@@ -494,6 +494,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   };
 
   const covered = new Set<string>();
+  const lending = new Set<string>();
   const mergedBuilt: Built[] = [];
   const routeBuilt: Built[] = [];
   for (const route of routes) {
@@ -519,8 +520,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         continue;
       }
       for (const item of route.members) {
-        if (item.partial) continue;
-        for (const source of host.visible) if (matches(source, item)) covered.add(source.id);
+        const accounts = item.partial ? lending : covered;
+        for (const source of host.visible) if (matches(source, item)) accounts.add(source.id);
       }
       connections.sort((a, b) => a.order - b.order);
       // A single connection with several accounts: the route's next layer is those accounts.
@@ -562,8 +563,10 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const pools = new Map<string, MenubarSourceInput[]>();
   const loose: Built[] = [];
   const standaloneLeaves: { built: Built; providerLabel: string }[] = [];
+  const standaloneModels = (source: MenubarSourceInput) =>
+    lending.has(source.id) ? undefined : standaloneGeminiModels.get(source.id);
   const pushLooseLeaf = (source: MenubarSourceInput): void => {
-    const built = leaf(`a:${source.id}`, source, standaloneGeminiModels.get(source.id));
+    const built = leaf(`a:${source.id}`, source, standaloneModels(source));
     loose.push(built);
     const providerLabel = host.providerName?.(source)?.trim();
     if (providerLabel) standaloneLeaves.push({ built, providerLabel });
@@ -586,7 +589,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const name = first.kind === 'subscription'
       ? [displayName(first.providerName?.trim() || first.brand), first.device?.name].filter(Boolean).join(' · ')
       : '';
-    loose.push(group(id, name, first.logoSvg, members.map((source) => leaf(`${id}/a:${source.id}`, source, standaloneGeminiModels.get(source.id))), 'routing.accounts'));
+    loose.push(group(id, name, first.logoSvg, members.map((source) => leaf(`${id}/a:${source.id}`, source, standaloneModels(source))), 'routing.accounts'));
   }
 
   // On the top row of Providers, a standalone single-account subscription reads by its provider
