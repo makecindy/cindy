@@ -9,6 +9,7 @@ import {
   receiveHostTaskActivity,
 } from '@/widgets/foregroundTaskActivity';
 import { AgentActivityBridge } from '@/widgets/AgentActivityBridge';
+import { cacheCloudHome } from '@/device-link/remoteResourceCache';
 import { saveHomeViewPreferences } from '@/session/homeViewPreferenceStore';
 import { publishHomeTaskFilterMetadata, readHomeTaskFilterMetadata } from '@/session/homeTaskFilterMetadata';
 import { indexOwnedSharedHomeSessions } from '@/session/sharedHomeGroup';
@@ -382,6 +383,62 @@ it.each(['tasks', 'inbox'] as const)('keeps unconfirmed %s content until it expi
   expired = true;
   await act(() => vi.advanceTimersByTimeAsync(60_000));
   expect(mock.native.setState).toHaveBeenCalledExactlyOnceWith(null);
+});
+
+it.each([
+  { mode: 'tasks', identity: 'cloud' },
+  { mode: 'inbox', identity: 'cindy' },
+] as const)('retains offline $mode content as $identity teammate data arrives', async ({ mode, identity }) => {
+  setMobileAuthOwner('account-a', 'global');
+  const botId = 'late-partner';
+  const user = {
+    id: 'account-a', passportId: 'passport-a', name: 'Test account', avatar: null, email: null,
+    membershipKind: 'personal' as const, membershipRole: 'owner' as const, orgId: null, orgName: null, orgLogoUrl: null,
+  };
+  const owner = homeNavigationOwner(user);
+  const select = (...keys: string[]) => saveHomeViewPreferences({
+    taskListMode: mode, teammateFilter: { owner, value: keys },
+  }, mode);
+  const key = JSON.stringify(['desktop', botId]);
+  const emptyRoster = { supported: true, actors: [], deviceNames: [], cindyIds: [] };
+  const row: RemoteSession = {
+    id: 'late-partner-task', userId: '', title: 'Partner task', workingDir: '/example', workspaceKind: 'project',
+    model: 'claude', effort: 'medium', permissionMode: 'default', fastMode: false,
+    status: 'active', agentKind: 'cc', userSendAt: null, taskTeammate: { id: botId, name: 'Partner' },
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  // Match the saved account preference as Home does.
+  mock.auth = { ...mock.auth, user };
+  await cacheCloudHome('account-a', 'global', emptyRoster);
+  await select(key);
+  remoteSessionStore.setDeviceSessions('desktop', 'Example Mac', [row]);
+  remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: row.id, phase: 'running', attention: false,
+  });
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(row.title);
+
+  mock.native.setState.mockClear();
+  mock.link.getConnectionState.mockImplementation(() => ({ status: 'offline' }));
+  mock.link.presenceVersion++;
+  try {
+    await act(() => {
+      remoteSessionStore.markDevicesOffline(['desktop']);
+      root.render(createElement(AgentActivityBridge));
+    });
+    await act(() => cacheCloudHome('account-a', 'global', {
+      ...emptyRoster,
+      actors: [{ id: 'actor-a', kind: 'bot', externalId: botId, name: 'Partner', avatar: null, homeDeviceId: 'desktop' }],
+      cindyIds: identity === 'cindy' ? [botId] : [],
+    }));
+    expect(mock.native.setState).not.toHaveBeenCalled();
+
+    // This is a real selection change even though the same row still matches.
+    await act(() => select(key, JSON.stringify(['desktop', 'another-partner'])));
+    expect(mock.native.setState).toHaveBeenCalledExactlyOnceWith(null);
+  } finally {
+    await act(() => cacheCloudHome('account-a', 'global', emptyRoster));
+  }
 });
 
 // Unit (real bridge): a registered APNs activity used to ignore the host transition after

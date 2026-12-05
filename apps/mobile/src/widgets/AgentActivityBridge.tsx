@@ -159,13 +159,8 @@ export function AgentActivityBridge() {
     [cloudHome],
   );
   const filterScope = useMemo(
-    () =>
-      resolveMobileLiveActivityFilterScope(
-        preferences,
-        cloudTeammateIds,
-        cindyTeammateIds,
-      ),
-    [preferences, cloudTeammateIds, cindyTeammateIds],
+    () => resolveMobileLiveActivityFilterScope(preferences),
+    [preferences],
   );
   const filtersActive = hasActiveMobileLiveActivityFilters(filterScope);
   const filterScopeKey = useMemo(() => JSON.stringify(filterScope), [filterScope]);
@@ -420,13 +415,14 @@ export function AgentActivityBridge() {
       // for a scope. Cached rows can keep that content stale, never republish it
       // or prove that it belongs to a newly selected scope.
       if (state) return JSON.stringify({ accountId: scope, state });
-      if (!narrowed || scopeKey === lastLive?.scopeKey) {
+      const lastLiveInScope = lastLive?.scopeKey === scopeKey ? lastLive : undefined;
+      if (!narrowed || lastLiveInScope) {
         if (!narrowed && status !== "online") return undefined;
         const readCachedVisibleWorkers = () => {
           // Older hosts supply a question only in live state, which is cleared
           // at disconnect. Reuse the last displayed question only to check its
           // visibility below. A known resolved question or cached lead still wins.
-          const rows = lastLive?.workerQuestion && lastLive.scopeKey === scopeKey
+          const rows = lastLiveInScope?.workerQuestion
             ? sessions.map((session) =>
                 !onlineRows.has(session) && session.orcaRole === "worker" &&
                 session.orcaHasPendingQuestion === undefined && isLastLiveRow(session) &&
@@ -502,7 +498,7 @@ export function AgentActivityBridge() {
   useEffect(() => refreshLocal.current(), [
     status, getConnectionState, getPresenceAvailability, getSubscriptionIdentity, presenceVersion,
   ]);
-  // Locale changes refresh labels without resetting the local retention or expiry state.
+  // Roster metadata and labels refresh the projection without changing saved scope identity.
   useEffect(() => refreshLocal.current(true), [
     filterScope, projectAliases, cloudTeammateIds, cindyTeammateIds, t,
   ]);

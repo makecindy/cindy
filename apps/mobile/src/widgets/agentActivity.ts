@@ -80,11 +80,9 @@ function mobileProjectGroupKey(session: RemoteSession): string {
   return `device:${encodeURIComponent(deviceId)}:${normalizeProjectOrderPath(sessionTaskProjectDirectory(session) ?? '__unknown_project__')}`;
 }
 
-/** Resolve the Home filter/hide/device scope active for the current list mode (matching HomeSurface). */
+/** Resolve the saved Home scope. Roster aliases affect matching, not the user's selection. */
 export function resolveMobileLiveActivityFilterScope(
   preferences: HomeViewPreferences,
-  cloudTeammateIds: ReadonlySet<string> = EMPTY_ID_SET,
-  cindyTeammateIds: ReadonlySet<string> = EMPTY_ID_SET,
 ): MobileLiveActivityFilterScope {
   const taskListMode: 'tasks' | 'inbox' = preferences.taskListMode === 'inbox' ? 'inbox' : 'tasks';
   const rawDeviceId = preferences.selectedDevice?.deviceId?.trim() || null;
@@ -104,11 +102,7 @@ export function resolveMobileLiveActivityFilterScope(
       hideAutomations: rawFilters.hideAutomations === true,
       hideIm: rawFilters.hideIm === true,
       hideTaskCreated: rawFilters.hideTaskCreated === true,
-      teammateFilter: normalizeTaskTeammateSelection(
-        rawFilters.teammateFilter,
-        cloudTeammateIds,
-        cindyTeammateIds,
-      ),
+      teammateFilter: rawFilters.teammateFilter,
     },
   };
 }
@@ -147,7 +141,10 @@ export function createMobileLiveActivityScopeMatcher(
   const nowMs = options?.nowMs ?? Date.now();
   const cloudIds = options?.cloudTeammateIds ?? EMPTY_ID_SET;
   const cindyIds = options?.cindyTeammateIds ?? EMPTY_ID_SET;
-  const matchesContent = scope && createHomeTaskContentPredicate(toHomeContentFilters(scope.filters), nowMs);
+  const matchesContent = scope && createHomeTaskContentPredicate({
+    ...toHomeContentFilters(scope.filters),
+    teammates: normalizeTaskTeammateSelection(scope.filters.teammateFilter, cloudIds, cindyIds),
+  }, nowMs);
   return (session: RemoteSession, visibleWorkerIds = options?.visibleWorkerIds): boolean => {
     const deviceId = session.deviceLinkDeviceId;
     if (session.status !== 'active' || session.cacheSeeded || session.pendingLocalCreation || !deviceId) return false;
