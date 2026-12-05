@@ -8377,13 +8377,17 @@ export class PiAgent extends BaseAgent {
       // 重启引擎（createOpts 重新注入），或在预演里判定需要重建后走既有恢复分支。
 // 上游已把压缩预留的重算/比对交给 queryNativeRuntime + liveRuntimeSettings（本次
       // 306 个提交里重构），本 PR 不再自带 projectedReserve 预检，避免两套口径重复。
-      // 思考档位对账必须在同路由 no-op **之前**(与图片能力同一位置):否则用户
-      // 「声明完不动模型」永远走那条早返回,活着的子进程仍是启动时的零档位快照。
+      if (preview.action === 'refresh') await refreshLiveCatalog(model, effectiveProviderId);
+      // 思考档位与图片能力两处对账都必须在同路由 no-op **之前**(否则用户
+      // 「声明完不动模型」永远走那条早返回,活着的子进程仍是启动时的零档位快照),
+      // 又都必须排在 refreshLiveCatalog **之后**:两者内部都按当前快照
+      // resolveProviderForModel 严格校验目标模型,而目录新增的模型要靠 refresh 才进
+      // 快照 —— 旧快照上先校验会让切模在 refresh 之前就抛
+      // "Model 'x' is unavailable"(xai-endpoint-guard 回归:切到刚上线的 grok-4.6 被挡)。
       //
-      // **只算不落定**:这里是切模的最早入口,后面还有目录成员校验 / effort 校验 /
-      // set_model RPC,任何一步失败都会停在旧模型 —— 提前改写快照会让随后的思考开关与
-      // effort 校验按「失败目标」的档位执行。落定交给成功路径,失败则完全不动
-      // (不猜、不回滚,因为从没改过)。
+      // **只算不落定**:后面还有目录成员校验 / effort 校验 / set_model RPC,任何一步
+      // 失败都会停在旧模型 —— 提前改写快照会让随后的思考开关与 effort 校验按
+      // 「失败目标」的档位执行。落定交给成功路径,失败则完全不动(不猜、不回滚,因为从没改过)。
       const pendingThinkingTiers = resolveThinkingTiersForSwitch(model, requestedProviderId);
       if (pendingThinkingTiers) {
         deps.logger.info('pi: thinking tiers will realign from the active catalog', {
@@ -8393,10 +8397,7 @@ export class PiAgent extends BaseAgent {
           to: pendingThinkingTiers.tiers,
         });
       }
-      // 能力对账必须在同路由 no-op **之前**:心跳与「声明后切回同模型」走的都是那条早返回。
-      // 无目录变化时这里只花一次内存查找(见函数注释),心跳不受影响。
       await refreshImageCapabilityOnSwitch(model, requestedProviderId);
-      if (preview.action === 'refresh') await refreshLiveCatalog(model, effectiveProviderId);
       // Never let a requested native source silently fall through to Cindy's
       // gateway when a provider disappeared or a model was removed.
       if (explicitByomUnresolvable(effectiveProviderId, model)) {
