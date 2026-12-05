@@ -6145,15 +6145,14 @@ assertRouteCurrent();
         `Cindy Review requires Codex app-server 0.145.0 or newer for plugin and Skill isolation (current: ${initResp.userAgent ?? 'unknown'})`,
       );
     }
-    // Local custom providers use a dedicated control-plane host so skills/list
-    // cannot reload a reused ChatGPT OAuth session host. Remote sessions must
-    // keep discovery on their daemon because its cwd and CODEX_HOME are remote.
+    // Local custom providers without a scoped runtime home use a control-plane
+    // host so skills/list cannot reload a reused ChatGPT OAuth session host.
+    // A scoped home (including guests) or a remote daemon owns its own catalog.
     // See: https://github.com/makecindy/cindy/issues/3467
-    const useLocalSkillDiscoveryHost = !opts.remoteHostId && sessionCredentialMode === 'provider-oauth';
+    const skillDiscoveryHostKey = !opts.remoteHostId && !sessionStorage && sessionCredentialMode === 'provider-oauth'
+      ? codexLocalAuthHostIdentity(localControlPlaneHostKey('provider-oauth'), 'isolated')
+      : null;
     const listSessionSkills = async (timeoutMs?: number, startupCatalog?: typeof refreshedSkills) => {
-      const skillDiscoveryHostKey = useLocalSkillDiscoveryHost
-        ? codexLocalAuthHostIdentity(localControlPlaneHostKey('provider-oauth'), 'isolated')
-        : null;
       assertCurrentHost('Skill discovery');
       if (skillDiscoveryHostKey === null) {
         // Reuse the force-reloaded catalog just fetched on this same host and
