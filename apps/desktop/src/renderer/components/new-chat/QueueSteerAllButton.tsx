@@ -19,6 +19,7 @@ export function QueueSteerAllButton({ sessionId, queue, available, onRetain }: {
   const api = makerApiForSticky(sessionId).input;
   const eligible = preview?.rows.filter((row) => !row.reason) ?? [];
   const remaining = preview?.rows.filter((row) => row.reason) ?? [];
+  const otherSourceCount = previewQueue.filter((row) => row.origin?.kind !== 'session').length;
   const textFor = (id: string) => {
     const row = previewQueue.find((item) => item.clientId === id);
     if (!row) return '';
@@ -30,7 +31,7 @@ export function QueueSteerAllButton({ sessionId, queue, available, onRetain }: {
     setBusy(true);
     setPreview(null);
     const rows = queue.filter(row => row.origin?.kind === 'session');
-    setPreviewQueue(rows);
+    setPreviewQueue(queue);
     try {
       const result = await api.previewQueueSteer(sessionId);
       // Optimistic local rows are not yet owned by the host; never include them
@@ -73,11 +74,12 @@ export function QueueSteerAllButton({ sessionId, queue, available, onRetain }: {
                 {eligible.map((row) => <div className="truncate text-12" key={row.clientId}>{textFor(row.clientId)}</div>)}
               </div>
               <div className="flex flex-col gap-2">
-                <div className="text-12 font-medium text-[var(--cmd-palette-item-meta)]">{t('newChat.pendingQueue.steerAllExcluded', { count: remaining.length })}</div>
+                <div className="text-12 font-medium text-[var(--cmd-palette-item-meta)]">{t('newChat.pendingQueue.steerAllExcluded', { count: remaining.length + otherSourceCount })}</div>
                 {remaining.map((row) => <div key={row.clientId} className="text-12">
                   <div className="truncate">{textFor(row.clientId)}</div>
                   <div className="text-[var(--text-secondary)]">{t('newChat.pendingQueue.steerAllReason.' + row.reason)}</div>
                 </div>)}
+                {otherSourceCount > 0 && <div className="text-12 text-[var(--text-secondary)]">{t('newChat.pendingQueue.steerAllOtherSources', { count: otherSourceCount })}</div>}
               </div>
               <Button disabled={busy || !available || !preview.token || eligible.length < 2} onClick={() => void confirm()}>{t('newChat.pendingQueue.steerAllConfirm', { count: eligible.length })}</Button>
             </div>

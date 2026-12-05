@@ -16654,6 +16654,7 @@
       "steerAllHint": "Send queued messages from other tasks into the current turn without interrupting ongoing work",
       "steerAllIncluded": "Steer into this turn ({{count}})",
       "steerAllExcluded": "Keep in queue ({{count}})",
+      "steerAllOtherSources": "Your messages and messages from other sources ({{count}})",
       "steerAllConfirm": "Steer {{count}} messages",
       "steerAllResult": "Steered {{steered}} messages; {{remaining}} remain queued",
       "steerAllError": "Could not steer messages",

@@ -377,6 +377,7 @@
     "steerAllHint": "合他差事所遣待發之訊插於今輪，不斷方行之工",
     "steerAllIncluded": "插於此輪（{{count}}）",
     "steerAllExcluded": "仍候（{{count}}）",
+    "steerAllOtherSources": "己所發及他源之訊（{{count}}）",
     "steerAllConfirm": "插話 {{count}} 條",
     "steerAllResult": "已插話 {{steered}} 條，餘 {{remaining}} 條仍候",
     "steerAllError": "插話未成",

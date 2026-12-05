@@ -16656,6 +16656,7 @@
       "steerAllHint": "Die wartenden Nachrichten anderer Aufgaben in den aktuellen Durchlauf einfügen, ohne die laufende Arbeit zu unterbrechen",
       "steerAllIncluded": "Jetzt einfügen ({{count}})",
       "steerAllExcluded": "In Warteschlange lassen ({{count}})",
+      "steerAllOtherSources": "Eigene Nachrichten und Nachrichten aus anderen Quellen ({{count}})",
       "steerAllConfirm": "{{count}} Nachrichten einfügen",
       "steerAllResult": "{{steered}} eingefügt, {{remaining}} bleiben in der Warteschlange",
       "steerAllError": "Einfügen fehlgeschlagen",

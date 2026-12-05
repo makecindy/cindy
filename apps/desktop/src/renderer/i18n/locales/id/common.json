@@ -16639,6 +16639,7 @@
       "steerAllHint": "Sisipkan pesan antrean dari tugas lain ke giliran saat ini tanpa mengganggu pekerjaan yang sedang berlangsung",
       "steerAllIncluded": "Sisipkan ke giliran ini ({{count}})",
       "steerAllExcluded": "Tetap dalam antrean ({{count}})",
+      "steerAllOtherSources": "Pesan Anda dan pesan dari sumber lain ({{count}})",
       "steerAllConfirm": "Sisipkan {{count}} pesan",
       "steerAllResult": "{{steered}} disisipkan, {{remaining}} tetap dalam antrean",
       "steerAllError": "Gagal menyisipkan pesan",

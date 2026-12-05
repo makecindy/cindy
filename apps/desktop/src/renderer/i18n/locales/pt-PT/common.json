@@ -16805,6 +16805,7 @@
       "steerAllHint": "Inserir as mensagens em fila de outras tarefas no turno atual sem interromper o trabalho em curso",
       "steerAllIncluded": "Inserir neste turno ({{count}})",
       "steerAllExcluded": "Manter na fila ({{count}})",
+      "steerAllOtherSources": "As suas mensagens e mensagens de outras origens ({{count}})",
       "steerAllConfirm": "Inserir {{count}} mensagens",
       "steerAllResult": "{{steered}} inseridas, {{remaining}} continuam na fila",
       "steerAllError": "Falha ao inserir mensagens",

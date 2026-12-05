@@ -26,7 +26,7 @@ vi.mock('@/session/NoticeExplainSheet', () => ({
 }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, opts?: { seconds?: number }) => opts?.seconds === undefined ? key : key + ' ' + opts.seconds }),
+  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, opts?: { seconds?: number; count?: number }) => key === 'message.queue.steerAllExcluded' || key === 'message.queue.steerAllOtherSources' ? `${key} ${opts?.count}` : opts?.seconds === undefined ? key : key + ' ' + opts.seconds }),
 }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
@@ -254,4 +254,20 @@ it('retains the batch confirmation until execution settles even if eligibility d
   await act(async () => finish({ steered: 1, remaining: 1 }));
   expect(actions.notice).toHaveBeenCalledWith('message.queue.steerAllResult');
   expect(host.textContent).not.toContain('message.queue.steerAllConfirm');
+});
+
+// Unit: real InlineQueueSection → preview sheet → execute. #15364 mixed-queue
+// dogfood showed 0 remaining despite a queued user row. Existing coverage only
+// checked task rows. Minimum input: task/user/task, host offers both task rows.
+it('counts the user message that stays queued without selecting it for steering', async () => {
+  const user = { ...taskMessage('user-message'), origin: undefined };
+  const live = { ...EMPTY_INPUT_PROJECTION, pendingQueue: [taskMessage('a'), user, taskMessage('b')], queuePaused: false, queueSteerAll: { eligibleCount: 2 } };
+  const actions = { preview: vi.fn(async () => ({ token: 'turn', rows: [{ clientId: 'a', reason: null }, { clientId: 'b', reason: null }] })), execute: vi.fn(async () => ({ steered: 2, remaining: 0 })), notice: vi.fn() };
+  const click = async (label: string) => act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent === label)!.click(); });
+  await show({ projection: live, queueSteerActions: actions });
+  await click('message.queue.steerAll');
+  expect(host.textContent).toContain('message.queue.steerAllExcluded 1');
+  expect(host.textContent).toContain('message.queue.steerAllOtherSources 1');
+  await click('message.queue.steerAllConfirm');
+  expect(actions.execute).toHaveBeenCalledExactlyOnceWith('turn', ['a', 'b']);
 });

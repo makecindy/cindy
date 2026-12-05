@@ -377,6 +377,7 @@
     "steerAllHint": "Insertar los mensajes en cola de otras tareas en el turno actual sin interrumpir el trabajo en curso",
     "steerAllIncluded": "Insertar en este turno ({{count}})",
     "steerAllExcluded": "Mantener en cola ({{count}})",
+    "steerAllOtherSources": "Tus mensajes y mensajes de otras fuentes ({{count}})",
     "steerAllConfirm": "Insertar {{count}} mensajes",
     "steerAllResult": "{{steered}} insertados, {{remaining}} siguen en cola",
     "steerAllError": "No se pudieron insertar los mensajes",

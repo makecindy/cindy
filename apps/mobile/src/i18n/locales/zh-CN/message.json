@@ -377,6 +377,7 @@
     "steerAllHint": "把其他任务发来的排队消息一起插到当前这一轮，不打断正在执行的工作",
     "steerAllIncluded": "会插到这一轮（{{count}}）",
     "steerAllExcluded": "继续排队（{{count}}）",
+    "steerAllOtherSources": "本人发送或来自其他来源的消息（{{count}}）",
     "steerAllConfirm": "插话 {{count}} 条",
     "steerAllResult": "已插话 {{steered}} 条，剩下 {{remaining}} 条继续排队",
     "steerAllError": "插话失败",
