@@ -1,7 +1,7 @@
 # Host 通道覆盖清单（脚本生成）
 
 > 由 `node scripts/host-channel-coverage.mjs` 生成，不要手工修改；行号只在 `--json` 输出里。
-> 生成时的源码提交：`3d99f3b39c`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
+> 生成时的源码提交：`ea76d09a63`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
 
 统计对象是桌面主进程（`apps/desktop/src/main`，不含测试）里所有 `ipcMain.handle/on`
 及其包装函数注册的通道；注册、调用次数和排行均按 `(kind, channel)` 区分。
@@ -15,7 +15,7 @@
 
 | 分类 | 含义 | 通道数 |
 |---|---|---:|
-| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 235（巡检调用 67） |
+| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 239（巡检调用 67） |
 | client | 客户端模式自己的通道（连接状态、重连） | 2（巡检调用 1） |
 | **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 952（巡检调用 95） |
 | **B** | 永久留在窗口：只能在 Electron／图形界面里做 | 395（巡检调用 69） |
@@ -29,7 +29,7 @@
 | 　C-两段式（窗口做界面动作，数据调 Host） | | 58（巡检调用 2） |
 | 　C-窗口本地 | | 11（巡检调用 2） |
 | 　C-专项设计（安全边界） | | 4（巡检调用 0） |
-| 合计 | | 1715 |
+| 合计 | | 1719 |
 
 **窗口类**（B + W + S·本地 + C-窗口本地）在客户端模式下：
 已注册 **371**（其中 10 个只有源码判定，客户端快照里还没有）、未注册 **0**（今天被拒或无人监听，见下文）、快照无法判断 48。
@@ -98,12 +98,12 @@
 | 2 | 任务、消息与输入队列 | 91 | 12 | 74 | maker-ipc 56、localDb 25、bootstrap-electron 5 |
 | 3 | git 与工作树 | 73 | 8 | 72 | git-context 24、git-review 21、worktree 21 |
 | 4 | 设备互联与远程执行 | 95 | 7 | 66 | device-link 61、remote-ssh 29、bootstrap-electron 4 |
-| 5 | 插件、技能与 MCP | 123 | 8 | 64 | cindy-brain 62、plugin-market 25、skillhub 17 |
+| 5 | 插件、技能与 MCP | 119 | 8 | 64 | cindy-brain 62、plugin-market 25、plugin-contributions 13 |
 | 6 | 未登记前缀 | 189 | 16 | 25 | maker-ipc 55、cloud-settings-client 29、billing 28 |
 | 7 | 供应商与模型 | 57 | 6 | 24 | maker-ipc 30、local-model-runtime 19、device-link 5 |
 | 8 | 记忆、学习与钩子 | 46 | 4 | 24 | hook-control 28、maker-ipc 9、learn-host 6 |
 | 9 | 账号与凭据 | 40 | 4 | 17 | bootstrap-electron 31、device-link 7、subscription-accounts 2 |
-| 10 | 设置与偏好 | 31 | 6 | 9 | appearance-settings-ipc 9、maker-ipc 6、analyticsSettingsService 5 |
+| 10 | 设置与偏好 | 35 | 6 | 9 | maker-ipc 10、appearance-settings-ipc 9、analyticsSettingsService 5 |
 | 11 | 自动化 | 31 | 5 | 6 | maker-ipc 31 |
 | 12 | Orca | 28 | 1 | 5 | maker-ipc 23、localDb 5 |
 | 13 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | 8 | 2 | 2 | maker-ipc 8 |
@@ -388,7 +388,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 
 | 模块 | 已代理 | A | B | W | S | R | C | 合计 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| maker-ipc | 96 | 244 | 10 | 0 | 0 | 3 | 15 | 368 |
+| maker-ipc | 96 | 248 | 10 | 0 | 0 | 3 | 15 | 372 |
 | bootstrap-electron | 44 | 110 | 59 | 0 | 0 | 0 | 24 | 237 |
 | im | 0 | 73 | 0 | 0 | 0 | 0 | 1 | 74 |
 | device-link | 0 | 71 | 0 | 0 | 0 | 0 | 4 | 75 |
@@ -403,9 +403,9 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | worktree | 0 | 21 | 0 | 0 | 0 | 0 | 1 | 22 |
 | git-review | 0 | 20 | 0 | 0 | 0 | 0 | 1 | 21 |
 | local-model-runtime | 0 | 19 | 0 | 0 | 0 | 0 | 0 | 19 |
-| skillhub | 24 | 16 | 0 | 0 | 0 | 0 | 2 | 42 |
 | plugin-author | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
 | plugin-contributions | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
+| skillhub | 28 | 12 | 0 | 0 | 0 | 0 | 2 | 42 |
 | appearance-settings-ipc | 2 | 9 | 0 | 0 | 2 | 0 | 6 | 19 |
 | device-terminal-window | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 7 |
 | setup-migration | 0 | 7 | 0 | 0 | 0 | 2 | 0 | 9 |
@@ -1638,6 +1638,10 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `maker:goal:resume` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/goal.ts` |
 | `maker:goal:set` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/goal.ts` |
 | `maker:goal:update` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/goal.ts` |
+| `maker:group-bot-settings:get` | invoke | A（设置与偏好） | 0 | `maker-ipc/register.ts` |
+| `maker:group-bot-settings:list` | invoke | A（设置与偏好） | 0 | `maker-ipc/register.ts` |
+| `maker:group-bot-settings:resume-guests` | invoke | A（设置与偏好） | 0 | `maker-ipc/register.ts` |
+| `maker:group-bot-settings:set` | invoke | A（设置与偏好） | 0 | `maker-ipc/register.ts` |
 | `maker:help:ask` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `maker-ipc/help.ts` |
 | `maker:help:feedback:create` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | 0 | `maker-ipc/help-feedback.ts` |
 | `maker:images:retry` | invoke | A（任务、消息与输入队列） | 0 | `maker-ipc/register.ts` |
@@ -2354,21 +2358,21 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `skillhub:read-raw` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-sibling-file` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-skill` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:reconcile-mine-registry` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:reconcile-mine-registry` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:registry:get-by-name` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:rename-local` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:rename-local` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:retry-uninstall-cleanup` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:scan` | invoke | contract | 2 | `skillhub/registerIpc.ts` |
 | `skillhub:set-enabled` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:set-published-visibility` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:start-scan-poll` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:stop-scan-poll` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:sync` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:sync` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:uninstall` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog、shell；窗口做界面动作，数据那一半调 Host） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:unpublish-published` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:update-published` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:validate-frontmatter` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:write-file` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:write-file` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 
 ### ssh-access
 

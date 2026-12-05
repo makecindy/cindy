@@ -14160,6 +14160,86 @@
             "noneHint": "止本群一切系統告知，未讀之訊仍存。",
             "saving": "正存之…",
             "saveFailed": "告知之設未能存，請再試。"
+          },
+          "botControls": {
+            "runtimeSectionTitle": "本群執行設定",
+            "guestSectionTitle": "群成員提問與權限",
+            "scopeCaption": "修改後會在本群下一則回覆生效，僅套用於目前這台電腦。",
+            "statusPaused": "群成員已暫停",
+            "statusReadOnly": "唯讀綁定專案",
+            "statusAuto": "最高自動核准",
+            "statusSameAsOwner": "同夥伴權限",
+            "statusCustom": "已單獨設定",
+            "project": {
+              "label": "專案",
+              "followWith": "跟隨群組與夥伴（{{name}}）",
+              "followNone": "跟隨群組與夥伴（未綁定專案）",
+              "none": "純對話（不綁定專案）"
+            },
+            "model": {
+              "label": "模型",
+              "followBot": "跟隨夥伴",
+              "resetToBot": "模型改回跟隨夥伴"
+            },
+            "systemPrompt": {
+              "label": "本群系統提示詞",
+              "empty": "未單獨設定（跟隨夥伴人設與規則）",
+              "edit": "設定",
+              "collapse": "收起",
+              "clear": "清除",
+              "placeholder": "例如：回答簡短、不超過 3 句；僅回答 Cindy 相關問題，婉拒無關請求。"
+            },
+            "memory": {
+              "label": "允許群成員讀取夥伴記憶",
+              "hint": "開啟後，群成員提問時會參考 {{name}} 自己的核心記憶（唯讀、不暴露你的個人資料）。夥伴人設與規則始終生效。"
+            },
+            "guestEnabled": {
+              "label": "群成員也能提問",
+              "hint": "開啟後，其他群成員 @ {{name}} 或引用它的訊息也會獲得回答，使用本群的專案、模型與規則。"
+            },
+            "whoCanAsk": {
+              "label": "誰能提問",
+              "allTitle": "所有群成員",
+              "allHint": "群裡任何人 @ 它或引用它的訊息，都會獲得回答。",
+              "trustedTitle": "只有我信任的人",
+              "trustedHint": "僅下列勾選的群成員可提問，其餘人的提問靜默忽略。",
+              "selectedCount": "已選 {{count}} 人",
+              "searchPlaceholder": "搜尋群成員",
+              "empty": "沒有符合的群成員"
+            },
+            "guestPerm": {
+              "label": "群成員的權限",
+              "recommendedTag": "推薦",
+              "chatTitle": "唯言談",
+              "chatHint": "只依夥伴人設、規則與本群提示詞回答，不呼叫工具或讀取檔案。",
+              "readOnlyTitle": "唯讀綁定專案",
+              "readOnlyHint": "可唯讀查閱已綁定專案的程式碼與文件以準確答疑；禁止修改檔案、執行寫入指令或存取私人工具與目錄。",
+              "readOnlyNoProjectHint": "今未繫專案。請於上選定，或先為同伴繫專案，否則唯以純言談相答。",
+              "autoTitle": "最高自動核准",
+              "autoHint": "可使用 {{name}} 的工具，權限上限為自動核准；高風險操作仍受攔截，且不暴露你的個人資料。",
+              "sameAsOwnerTitle": "所有群成員都和我一樣",
+              "sameAsOwnerHint": "允許提問的群成員皆按 {{name}} 自身的權限檔執行，與你本人提問相同。",
+              "sameAsOwnerWarning": "注意：開啟後，允許提問的群成員都能讓 {{name}} 依自身權限在這台電腦上讀寫檔案或執行指令。"
+            },
+            "permissionConfirm": {
+              "confirm": "確認開啟",
+              "auto": {
+                "title": "允許群成員使用 {{name}} 的工具？",
+                "description": "群成員將可在自動核准上限內呼叫 {{name}} 的工具，結果對全群可見。"
+              },
+              "same-as-owner": {
+                "title": "讓群成員擁有與你相同的權限？",
+                "description": "允許提問的群成員將依 {{name}} 自身的權限檔在這台電腦上執行操作。"
+              }
+            },
+            "idleLimit": {
+              "label": "我沒發言時，限制回覆群友",
+              "hint": "你未在群內發言時，連續回覆群友達 {{limit}} 次後自動暫停，待你發言或點「恢復」解除。",
+              "maxLabel": "連續回覆上限",
+              "countOption": "{{count}} 次",
+              "pausedNotice": "已連續回覆群友 {{count}} 次，目前暫停回覆群友。",
+              "resume": "恢復"
+            }
           }
         }
       },

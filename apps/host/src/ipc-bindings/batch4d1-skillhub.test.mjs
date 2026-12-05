@@ -105,6 +105,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     if (route.endsWith('/versions')) return [{ version: '1' }];
     if (route.endsWith('/visibility')) return { visibleDepts: ['d'], sharedTeams: [{ id: 1, slug: 'team', name: 'Team' }] };
     if (route.endsWith('/files')) return { slug: 'fixture', version: '1', files: [packageFile] };
+    if (route.endsWith('/batch-detail')) return { items: [marketItem], availableCount: 1 };
     if (route.endsWith('/file')) return { path: 'SKILL.md', size: 20, language: 'markdown', truncated: false, content: 'fixture' };
     if (route.endsWith('/skills')) return { items: [marketItem], total: 1 };
     assert(['/api/skills-hub/skills/fixture', '/api/skills-hub/skills/private'].includes(route));
@@ -175,6 +176,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
       readTranscriptFile: (file, signal) => readTranscript(file, signal) },
     isOwnerCurrent: stamp => stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
     isOwnerBoundaryPending: () => false, assertWritable, profileHoldGeneration: () => holdGeneration, fetch: () => fetch,
+    onLocalStateChanged: () => {},
     onUsageRefreshed: stamp => { usageRefreshEvents++; usageRefreshed.resolve(stamp); },
   } });
   const logs = [];
@@ -779,6 +781,11 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     ioFault.mock.restore();
   }
   assert.deepEqual(fileTree(root), beforeIoFault);
+  held = true;
+  assert.equal((await invoke('reconcile-mine-registry', [{ items: [] }])).body.error.code, 'PRECONDITION_FAILED');
+  assert.equal((await invoke('write-file', [{ filePath: mdPath, content: '' }])).body.error.code, 'PRECONDITION_FAILED');
+  assert.equal((await invoke('rename-local', [{ ...selection, newName: 'other' }])).body.error.code, 'PRECONDITION_FAILED');
+  assert.equal((await call('sync', { slugs: ['fixture'] })).availableUninstalledCount, 1);
   assert.deepEqual([...exercised].sort(), SKILLHUB_IPC.map(entry => entry.channel));
   assert.deepEqual(logs.filter(event => event.outcome === 'result_mismatch'), []);
 });
