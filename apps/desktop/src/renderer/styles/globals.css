@@ -1095,10 +1095,9 @@ html:lang(ko) {
 
 /* Slash 指令确认胶囊 — doc 里仍是普通 `/command` 文本。字号、字重和文字色
    完全继承 composer 正文;仅用 surface/border/radius 表达“已命中命令”。
-   inline-flex 让 padding 进布局,避免行首悬挂绘制溢出输入卡片。 */
+   使用 inline 让多个装饰片段参与同一行的换行计算。 */
 .ProseMirror .slash-cmd-pill {
-  display: inline-flex;
-  align-items: center;
+  display: inline;
   box-sizing: border-box;
   background: var(--surface-chip);
   border: 1px solid var(--border-default);
@@ -1107,6 +1106,10 @@ html:lang(ko) {
   margin-inline: 0 var(--space-1);
   color: var(--chat-input-text);
   font: inherit;
+  /* 保留胶囊上下边框的行高；超长命令仍可由输入框紧急断行。 */
+  line-height: calc(1lh + 7px);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
@@ -1114,22 +1117,29 @@ html:lang(ko) {
 .ProseMirror .slash-cmd-runtime-prefix {
   display: none;
 }
-/* 隐藏 runtime 前缀后 ProseMirror 会把胶囊切成相邻 span,接缝拼回一颗。 */
-.ProseMirror .slash-cmd-pill:has(+ .slash-cmd-pill),
+/* 标点和隐藏的 runtime 前缀会拆分同一命令;只拼接非新命令的片段。 */
+.ProseMirror .slash-cmd-pill:has(+ .slash-cmd-pill:not(.slash-cmd-start)),
 .ProseMirror .slash-cmd-pill:has(+ .slash-cmd-runtime-prefix) {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-  border-right: 0;
-  margin-right: 0;
-  padding-right: 0;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+  border-inline-end: 0;
+  margin-inline-end: 0;
+  padding-inline-end: 0;
 }
-.ProseMirror .slash-cmd-pill + .slash-cmd-pill,
-.ProseMirror .slash-cmd-runtime-prefix + .slash-cmd-pill {
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  border-left: 0;
-  margin-left: 0;
-  padding-left: 0;
+/* 只连接同一命令的相邻片段，生成字符不进入草稿或复制文本。 */
+.ProseMirror .slash-cmd-pill:has(+ .slash-cmd-pill:not(.slash-cmd-start))::after,
+.ProseMirror .slash-cmd-pill:has(+ .slash-cmd-runtime-prefix)::after,
+.ProseMirror .slash-cmd-join-punctuation::before,
+.ProseMirror .slash-cmd-join-punctuation::after {
+  content: '\2060';
+}
+.ProseMirror .slash-cmd-pill + .slash-cmd-pill:not(.slash-cmd-start),
+.ProseMirror .slash-cmd-runtime-prefix + .slash-cmd-pill:not(.slash-cmd-start) {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-inline-start: 0;
+  margin-inline-start: 0;
+  padding-inline-start: 0;
 }
 
 /* 快速开始预填胶囊 — QuickStartPillMark。点击 New Maker 快速开始卡片后

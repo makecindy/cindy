@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { Schema, type Node as PMNode } from '@tiptap/pm/model';
-import { EditorState } from '@tiptap/pm/state';
+import { EditorState, TextSelection } from '@tiptap/pm/state';
 
 import {
   commandPaletteReplacementNames,
   createSlashCommandPlugin,
   findSlashCommandMatches,
+  getEditedSlashCommandEnd,
   replaceSlashCommandRunWithText,
   resolveSlashCommandRunEnd,
 } from '../components/new-chat/SlashCommandDecoration';
@@ -46,6 +47,65 @@ function decorationRanges(plugin: ReturnType<typeof createSlashCommandPlugin>, s
 }
 
 describe('SlashCommandDecoration', () => {
+  // Regression: after editing an identified skill, selecting another must replace
+  // the old suffix but never consume adjacent prose (unit: real editor transactions).
+  it('tracks an edited skill through multiple edits and forgets it on a cross-boundary edit', () => {
+    const plugin = createSlashCommandPlugin();
+    let state = EditorState.create({ schema, doc: doc(p(txt('/writing-plans prose'))), plugins: [plugin] });
+    state = state.apply(state.tr.setMeta('slashCommandDecoration', [command('writing-plans')]));
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 3, 9)));
+    state = state.apply(state.tr.insertText('ex'));
+    expect(state.doc.textContent).toBe('/wex-plans prose');
+    expect(getEditedSlashCommandEnd(state, 1)).toBe(11);
+    state = state.apply(state.tr.insertText('e'));
+    expect(getEditedSlashCommandEnd(state, 1)).toBe(12);
+    const preview = state.apply(replaceSlashCommandRunWithText(state.tr, schema, 1, getEditedSlashCommandEnd(state, 1)!, 'executing-plans'));
+    expect(preview.doc.textContent).toBe('/executing-plans  prose');
+    state = state.apply(state.tr.delete(5, 14));
+    expect(getEditedSlashCommandEnd(state, 1)).toBeUndefined();
+  });
+
+  it('discards an edited range when the cursor leaves it', () => {
+    const plugin = createSlashCommandPlugin();
+    let state = EditorState.create({ schema, doc: doc(p(txt('/writing-plans /help'))), plugins: [plugin] });
+    state = state.apply(state.tr.setMeta('slashCommandDecoration', [command('writing-plans'), command('help')]));
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 3, 9)));
+    state = state.apply(state.tr.insertText('ex'));
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 16)));
+    expect(getEditedSlashCommandEnd(state, 1)).toBeUndefined();
+  });
+
+  it('preserves a valid edited skill range when the command roster refreshes', () => {
+    const plugin = createSlashCommandPlugin();
+    let state = EditorState.create({ schema, doc: doc(p(txt('/writing-plans prose'))), plugins: [plugin] });
+    state = state.apply(state.tr.setMeta('slashCommandDecoration', [command('writing-plans')]));
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 3, 9)));
+    state = state.apply(state.tr.insertText('ex'));
+    state = state.apply(state.tr.setMeta('slashCommandDecoration', [command('executing-plans')]));
+    const end = getEditedSlashCommandEnd(state, 1);
+    expect(end).toBe(11);
+    state = state.apply(replaceSlashCommandRunWithText(state.tr, schema, 1, end!, 'executing-plans'));
+    expect(state.doc.textContent).toBe('/executing-plans  prose');
+  });
+
+  it('invalidates the edited range when a roster refresh also crosses its boundary', () => {
+    const plugin = createSlashCommandPlugin();
+    let state = EditorState.create({ schema, doc: doc(p(txt('/writing-plans prose'))), plugins: [plugin] });
+    state = state.apply(state.tr.setMeta('slashCommandDecoration', [command('writing-plans')]));
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 3, 9)));
+    state = state.apply(state.tr.insertText('ex'));
+    state = state.apply(state.tr.delete(5, 14).setMeta('slashCommandDecoration', [command('executing-plans')]));
+    expect(getEditedSlashCommandEnd(state, 1)).toBeUndefined();
+  });
+
+  it('does not track a range containing an inserted inline reference', () => {
+    const plugin = createSlashCommandPlugin();
+    let state = EditorState.create({ schema, doc: doc(p(txt('/writing-plans'))), plugins: [plugin] });
+    state = state.apply(state.tr.setMeta('slashCommandDecoration', [command('writing-plans')]));
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 3)));
+    state = state.apply(state.tr.replaceSelectionWith(schema.nodes.mentionChip.create()));
+    expect(getEditedSlashCommandEnd(state, 1)).toBeUndefined();
+  });
   it('只装饰边界合法且完整命中的纯文本指令', () => {
     const commands = [command('skill'), command('help')];
     const source = doc(p(txt('/skill 参数 /unknown /helpful /HELP')), p(txt('正文/help /help')));
@@ -73,11 +133,11 @@ describe('SlashCommandDecoration', () => {
 
     expect(state.doc.firstChild?.firstChild?.isText).toBe(true);
     expect(state.doc.textContent).toBe('/skill ');
-    expect(decorationRanges(plugin, state)).toEqual([{ from: 1, to: 7 }]);
+    expect(decorationRanges(plugin, state)).toEqual([{ from: 1, to: 2 }, { from: 1, to: 7 }]);
 
     state = state.apply(state.tr.delete(7, 8));
     expect(state.doc.textContent).toBe('/skill');
-    expect(decorationRanges(plugin, state)).toEqual([{ from: 1, to: 7 }]);
+    expect(decorationRanges(plugin, state)).toEqual([{ from: 1, to: 2 }, { from: 1, to: 7 }]);
 
     state = state.apply(state.tr.delete(6, 7));
     expect(state.doc.textContent).toBe('/skil');
@@ -163,7 +223,7 @@ describe('SlashCommandDecoration', () => {
 
     expect(state.doc.textContent).toBe('/skill 参数');
     expect(state.doc.firstChild?.firstChild?.isText).toBe(true);
-    expect(decorationRanges(plugin, state)).toEqual([{ from: 1, to: 7 }]);
+    expect(decorationRanges(plugin, state)).toEqual([{ from: 1, to: 2 }, { from: 1, to: 7 }]);
   });
 
   it('matches Pi runtime aliases and hides the skill: prefix', () => {
@@ -190,8 +250,10 @@ describe('SlashCommandDecoration', () => {
     state = state.apply(state.tr.setMeta('slashCommandDecoration', commands));
 
     expect(decorationRanges(plugin, state)).toEqual([
+      { from: 1, to: 2 },
       { from: 1, to: 11 },
       { from: 2, to: 8 },
+      { from: 19, to: 20 },
       { from: 19, to: 23 },
     ]);
   });
