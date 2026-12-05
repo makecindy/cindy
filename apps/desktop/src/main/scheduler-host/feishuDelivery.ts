@@ -1,3 +1,4 @@
+import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { bindingStore } from '../im/binding.js';
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { createLogger } from '../logger.js';
@@ -14,7 +15,7 @@ import { hasOfficialBoundTask, scheduledOfficialChannel, type ScheduledFeishuCha
 import { hasPersonalScheduledTarget, scheduledPersonalChannel } from '../im/feishu/personalCards.js';
 import { operateTaskCard } from '../im/feishu/taskCards.js';
 import { ownScheduledFeishuRun } from '../im/feishu/scheduledCardTurn.js';
-import { deliveryFingerprint, deliverySummary, grantForTarget, readScheduleGrant, reasonOf, readRunDeliveries, saveRunDelivery, writeScheduleGrant, type RunDelivery } from './feishuDeliveryStore.js';
+import { deliveryFingerprint, deliverySummary, grantForTarget, readScheduleGrant, reasonOf, readRunDeliveries, saveRunDelivery, writeScheduleGrant, type DeliveryReason, type RunDelivery } from './feishuDeliveryStore.js';
 
 export type FeishuPlanActor = 'desktop' | { sessionId: string; conversation: string; channel: 'official' | 'personal'; check(): boolean };
 function currentAccount() {
@@ -98,6 +99,17 @@ export async function confirmFeishuDelivery(schedule: Schedule, token: string) {
   channel.assertCurrent();
   await writeScheduleGrant(schedule.id, fingerprint, () => { target.check(); channel.assertCurrent(); }, schedule.targetSessionId);
 }
+export function captureFeishuPlanOwner(context: { sessionId?: string; sessionInstanceId?: string }, current = () => true) {
+  const { sessionId, sessionInstanceId } = context;
+  const scope = readChannelToolScope({ sessionId, sessionInstanceId });
+  if (!current() || !sessionId || !scope?.requesterIsOwner ||
+      !(scope.channel === 'feishu' || scope.channel === 'hook' && scope.hookSource === 'feishu')) return;
+  const actor = { sessionId, conversation: scope.laneUserId,
+    channel: scope.channel === 'feishu' ? 'personal' as const : 'official' as const,
+    check: () => current() && readChannelToolScope({ sessionId, sessionInstanceId }) === scope };
+  return (plan: Schedule) => authorizeSavedSchedule(plan, actor);
+}
+
 /** Invoked only around an explicit local UI or a verified owner mutation; engine bookkeeping never grants access. */
 export async function authorizeSavedSchedule(schedule: Schedule, actor: FeishuPlanActor) {
   if (!actor || !schedule.targetSessionId || actor !== 'desktop' && (!actor.check() || actor.sessionId !== schedule.targetSessionId)) return;
@@ -167,6 +179,18 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
     };
   }
   const report: RunDelivery = snapshot ? { ...readRunDeliveries()(runId) } : {};
+  // A resumed run may have a recorded refusal without an operation ID. A new
+  // operation cannot establish that the earlier card was delivered.
+  const failures = new Map<string | undefined, DeliveryReason>();
+  if (report.card && report.card !== 'sent' && report.card !== 'UNKNOWN') failures.set(undefined, report.card);
+  function cardOutcome() {
+    let fallback: DeliveryReason | 'sent' = 'sent';
+    for (const reason of failures.values()) {
+      if (reason !== 'UNSUPPORTED' && reason !== 'CARD_SCHEDULE_UNSUPPORTED') return reason;
+      fallback = reason;
+    }
+    return fallback;
+  }
   let cardInFlight = false;
   const approved = !!grant && (!initialChannel ||
     grant.fingerprint === deliveryFingerprint(schedule, initialChannel.route, initialChannel.bindingGeneration));
@@ -232,15 +256,21 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
         await caller.apply(state, request, save);
       } }, { ...input, operationId });
       delete report.pending;
-      if (replay || !report.card) report.card = 'sent';
+      failures.delete(operationId);
+      report.card = cardOutcome();
       await record();
       return output;
     } catch (err) {
       // A rejected retry cannot establish the result of the previous attempt.
       const reason = reasonOf(err);
       // The official service can lose the binding after Feishu has accepted the create.
-      report.card = replay || (official && report.pending && reason === 'CARD_UNAVAILABLE') ? 'UNKNOWN' : reason;
-      if (report.card !== 'UNKNOWN') delete report.pending;
+      if (replay || reason === 'UNKNOWN' || (official && report.pending && reason === 'CARD_UNAVAILABLE')) {
+        report.card = 'UNKNOWN';
+      } else {
+        delete report.pending;
+        failures.set(operationId, reason);
+        report.card = cardOutcome();
+      }
       await record();
       throw err;
     } finally { cardInFlight = false; }

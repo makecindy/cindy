@@ -67,6 +67,7 @@ import {
   remapMissingPluginSkillProjection,
   stabilizeHookCommand,
 } from '../scheduler-host/hook-script-generator.js';
+import { authorizeSavedSchedule, confirmFeishuDelivery, feishuDeliveryPreview } from '../scheduler-host/feishuDelivery.js';
 import { resolveScriptCapabilityStatuses } from '../scheduler-host/script-capability-status.js';
 import { getActiveOwnerPluginSkillProjection, getGhostManager } from '../cindy-brain/index.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
@@ -405,10 +406,7 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
         const owner = captureDataOwnerBroadcastScope();
         const saved = await run() as Schedule;
         // Changing another field on an old automation is not consent to begin external delivery.
-        if (saved?.targetSessionId) {
-          const delivery = await import('../scheduler-host/feishuDelivery.js');
-          if (isDataOwnerBroadcastScopeCurrent(owner)) await delivery.authorizeSavedSchedule(saved, 'desktop');
-        }
+        if (saved?.targetSessionId && isDataOwnerBroadcastScopeCurrent(owner)) await authorizeSavedSchedule(saved, 'desktop');
         return saved;
       }
       return run();
@@ -421,13 +419,12 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
     return withScheduler(async ({ scheduler }) => {
       const schedule = await scheduler.get(requireString(id, 'id'));
       if (!schedule) throwIpcError('NOT_FOUND', 'Schedule not found');
-      const delivery = await import('../scheduler-host/feishuDelivery.js');
       if (!isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('INVALID_PARAMS', 'Account changed.');
       if (token !== undefined) {
-        await delivery.confirmFeishuDelivery(schedule, requireString(token, 'token'));
+        await confirmFeishuDelivery(schedule, requireString(token, 'token'));
         broadcastSchedulerChanged(schedule.id);
       }
-      return delivery.feishuDeliveryPreview(schedule);
+      return feishuDeliveryPreview(schedule);
     });
   });
 

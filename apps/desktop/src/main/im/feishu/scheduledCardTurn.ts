@@ -1,5 +1,3 @@
-import type { Schedule } from '@cindy/maker-scheduler';
-import { readChannelToolScope } from '../shared/channelToolScope.js';
 import type { Session } from '@cindy/maker-core';
 import type { CardInput } from './taskCards.js';
 
@@ -24,15 +22,4 @@ export function submitScheduledCard(session: Session, input: CardInput, sameInst
         runs.get(origin.runId!) !== delivery) throw new Error('CARD_ROUTE_CHANGED');
   };
   return delivery.card(input, check);
-}
-
-export function captureFeishuPlanOwner(context: { sessionId?: string; sessionInstanceId?: string }, current = () => true) {
-  const { sessionId, sessionInstanceId } = context;
-  const scope = readChannelToolScope({ sessionId, sessionInstanceId });
-  if (!current() || !sessionId || !scope?.requesterIsOwner ||
-      !(scope.channel === 'feishu' || scope.channel === 'hook' && scope.hookSource === 'feishu')) return;
-  const actor = { sessionId, conversation: scope.laneUserId,
-    channel: scope.channel === 'feishu' ? 'personal' as const : 'official' as const,
-    check: () => current() && readChannelToolScope({ sessionId, sessionInstanceId }) === scope };
-  return async (plan: Schedule) => (await import('../../scheduler-host/feishuDelivery.js')).authorizeSavedSchedule(plan, actor);
 }

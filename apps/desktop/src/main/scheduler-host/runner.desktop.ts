@@ -1,4 +1,4 @@
-import { scheduledFeishuTarget } from './feishuDelivery.js';
+import { beginScheduledFeishuDelivery, scheduledFeishuTarget } from './feishuDelivery.js';
 import { terminalErrorText } from '../im/shared/turnRetryNotice.js';
 import { t } from '../i18n.desktop.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../maker-host/model-route-guard-live.js';
@@ -17,7 +17,7 @@ export class MakerScheduleRunner extends SharedScheduleRunner {
   constructor(deps: MakerScheduleRunnerDeps) {
     super(deps, {
       scheduledFeishuTarget, feishuDeliveryUnavailable: () => t('scheduler.feishuDelivery.CONNECTION'),
-      beginFeishuDelivery: async (...args) => (await import('./feishuDelivery.js')).beginScheduledFeishuDelivery(...args),
+      beginFeishuDelivery: (...args) => beginScheduledFeishuDelivery(...args),
       terminalErrorText: data => terminalErrorText(data),
       billingWaitMessage: () => t('scheduler.billingWait'),
       remotePiNotFoundHint: () => t('scheduler.remotePiNotFoundHint'),

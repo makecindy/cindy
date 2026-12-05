@@ -7,12 +7,11 @@ import { createMainI18n } from '../../i18n';
 import type { Schedule } from '@cindy/maker-scheduler';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { beginChannelToolScope } from '../../im/shared/channelToolScope';
-import { captureFeishuPlanOwner } from '../../im/feishu/scheduledCardTurn';
 import { registerOfficialBoundTasks, registerScheduledOfficial, type ScheduledFeishuChannel } from '../../hook-control/taskCards';
 import type { FeishuIM } from '@cindy/im';
 import type { FeishuToolTransport } from '../../im/shared/channelToolScope';
 import { attachPersonalCards, runFeishuCard } from '../../im/feishu/personalCards';
-import { authorizeSavedSchedule, beginScheduledFeishuDelivery, confirmFeishuDelivery, feishuDeliveryPreview, scheduledFeishuTarget } from '../feishuDelivery';
+import { authorizeSavedSchedule, beginScheduledFeishuDelivery, captureFeishuPlanOwner, confirmFeishuDelivery, feishuDeliveryPreview, scheduledFeishuTarget } from '../feishuDelivery';
 import { deliverySummary, readRunDeliveries } from '../feishuDeliveryStore';
 
 // Unit: the bound runner and the model's real card entry share the same persistent grant.
@@ -217,6 +216,27 @@ it.each([
     expect(send).toHaveBeenCalledTimes(1);
     expect(apply).toHaveBeenCalledTimes(1);
   } finally { current.release(); }
+});
+
+// Unit, #15755: an acknowledged retry clears only that card operation's earlier failure.
+it.each([false, true])('settles a reconnected card operation independently (another failure=%s)', async anotherFailure => {
+  await authorizeSavedSchedule(schedule, 'desktop');
+  online = false;
+  const run = await begin();
+  try {
+    if (anotherFailure) {
+      await expect(runFeishuCard({ ...card, operationId: 'other' }, host)).rejects.toThrow('CARD_CONNECTION_UNAVAILABLE');
+    }
+    await expect(runFeishuCard(card, host)).rejects.toThrow('CARD_CONNECTION_UNAVAILABLE');
+    online = true;
+    await runFeishuCard(card, host);
+    const error = await run.finish('final');
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    const outcome = { card: anotherFailure ? 'CONNECTION' : 'sent', text: 'sent' } as const;
+    expect.soft(readRunDeliveries()(runId)).toEqual(outcome);
+    expect(error).toBe(anotherFailure ? deliverySummary(outcome) : undefined);
+  } finally { run.release(); }
 });
 
 it.each(['OUTCOME_UNKNOWN', 'CARD_UNAVAILABLE'])('reuses the card and bound request after restart when create returns %s', async code => {

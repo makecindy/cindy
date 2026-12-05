@@ -1,4 +1,4 @@
-import { captureFeishuPlanOwner } from '../im/feishu/scheduledCardTurn.js';
+import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import { runFeishuCard } from '../im/feishu/personalCards.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { createProjectToolCallbacks, type ProjectToolPorts } from './projectToolCallbacks.js';
