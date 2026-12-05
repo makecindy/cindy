@@ -600,7 +600,13 @@ export class McpAppsHost {
       throw new Error('MCP_APP_FILES_LOCAL_ONLY');
     const connectionId = record?.connectionId;
     const registered = connectionId ? this.connections.get(connectionId) : undefined;
-    const detached = !registered || registered.owner !== owner || registered.connection.isClosed;
+    // 卡片可能是「删除前的注册」留下的：同名重建后代次变了，那条连接属于已删除的
+    // 服务（端点/凭证是旧的）。方案 A 允许卡片重开，但必须换成当前注册的新连接，
+    // 否则旧上游会话会借着新卡片复活，而 View 又被打上新代次的标签。
+    const staleRegistrationConnection = !!registered
+      && (registered.connection.config?.generation ?? 0) !== (config.generation ?? 0);
+    const detached = !registered || registered.owner !== owner || registered.connection.isClosed
+      || staleRegistrationConnection;
     // An unknown connection belongs to a previous Host lifetime. Its original
     // call cannot finish here, and replaying it could repeat a side effect.
     // Persist the terminal state before reconnecting, even if loading later fails.
@@ -610,11 +616,16 @@ export class McpAppsHost {
       signal.throwIfAborted();
     }
     const connection =
-      registered?.owner === owner && !registered.connection.isClosed
+      registered && !staleRegistrationConnection
+      && registered.owner === owner && !registered.connection.isClosed
         ? registered.connection
         : (this.deps.connection?.(config) ?? (config.plugin ? sharedPluginConnection(config, owner) : new AppConnection(config)));
     const registeredId = this.registerConnection(connection, owner);
     if (detached) this.connections.get(registeredId)!.retired = true;
+    // 旧代次的连接不再属于任何注册：还有别的 View 在用时由 releaseConnection 保留，
+    // 否则连同上游会话一起关掉。
+    if (staleRegistrationConnection && registered)
+      void this.releaseConnection(registered.connection).catch(() => undefined);
     let stopContext: (() => void) | undefined;
     let liveView: View | undefined;
     try {
