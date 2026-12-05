@@ -1654,6 +1654,7 @@
     "routing": {
       "scopeMerged": "プロバイダー",
       "scopeRoutes": "スマートルーティング",
+      "scopeAll": "すべてのモデル",
       "left": "{{name}} は残り {{n}}% です。",
       "unread": "{{name}} はまだ取得できていません。",
       "expiring_other": "{{count}} 件の枠がまもなく満タンに戻ります。思いきり使えます",
@@ -1665,6 +1666,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "未取得",
       "a11y": "{{name}}、残り {{n}}%、{{detail}}"
+    },
+    "verdict": {
+      "none": "すべて使い切りました",
+      "unread": "残りをまだ取得できていません",
+      "empty": "残りを表示できるアカウントがまだありません",
+      "low": "{{n}} 件のアカウントがまもなく上限",
+      "usedOne": "{{name}} は使い切りました",
+      "usedMany": "{{n}} 件のアカウントを使い切りました",
+      "fineOne": "{{name}} は余裕があります",
+      "fineBoth": "どちらのアカウントも余裕があります",
+      "fineAll": "{{n}} 件すべてのアカウントに余裕があります",
+      "count": "{{n}} アカウント"
+    },
+    "pool": {
+      "lowAll": "すべてまもなく上限",
+      "low": "{{n}} 件がまもなく上限",
+      "usedAll": "すべて使い切り",
+      "used": "{{n}} 件使い切り",
+      "nextReset": "最初のリセット"
     },
     "alert": {
       "none": "すべて使い切りました",

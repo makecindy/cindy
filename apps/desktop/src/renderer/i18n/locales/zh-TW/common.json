@@ -1654,6 +1654,7 @@
     "routing": {
       "scopeMerged": "供應商",
       "scopeRoutes": "智慧路由",
+      "scopeAll": "所有模型",
       "left": "{{name}} 還剩 {{n}}%。",
       "unread": "{{name}} 還沒讀到餘量。",
       "expiring_other": "{{count}} 份配額即將回滿，盡情用",
@@ -1665,6 +1666,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "讀不到",
       "a11y": "{{name}}，剩餘 {{n}}%，{{detail}}"
+    },
+    "verdict": {
+      "none": "餘量都用完了",
+      "unread": "還沒讀到餘量",
+      "empty": "還沒有帶餘量的帳號",
+      "low": "{{n}} 個帳號快見底",
+      "usedOne": "{{name}} 用完了",
+      "usedMany": "{{n}} 個帳號用完了",
+      "fineOne": "{{name}} 餘量充足",
+      "fineBoth": "兩個帳號餘量都充足",
+      "fineAll": "{{n}} 個帳號餘量都充足",
+      "count": "{{n}} 個帳號"
+    },
+    "pool": {
+      "lowAll": "都快見底",
+      "low": "{{n}} 個快見底",
+      "usedAll": "都用完了",
+      "used": "{{n}} 個已用完",
+      "nextReset": "最早重置"
     },
     "alert": {
       "none": "餘量都用完了",
