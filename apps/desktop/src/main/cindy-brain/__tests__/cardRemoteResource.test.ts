@@ -12,11 +12,58 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 const uploadFixture = vi.hoisted(() => ({ materialize: vi.fn() }));
 const image = `cindy-media://blobs/${'b'.repeat(64)}.png`;
 const audio = `cindy-media://blobs/${'c'.repeat(64)}.mp3`;
 const request = { ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['s', 'c']) }, client: { protocolVersion: 1, primitives: [] } };
 const context = { controllerDeviceId: 'phone' };
+
+// #14888, unit: a phone that never loaded the card needs the host decision. A later
+// owner change must invalidate the response even if the first permission check passed.
+it('reads only the task archive decision and rechecks access before returning it', async () => {
+  let current = true;
+  const authorize = vi.fn(async () => {});
+  const archiveStatus = vi.fn(async (): Promise<TaskArchiveSnapshot> => ({ status: 'ready', humanRevision: 'rev1' }));
+  const readCard = vi.fn();
+  const provider = createGhostCardRemoteProvider({ readCard, authorize, archiveStatus, captureScope: () => () => current });
+  const query = { ...request, query: 'task-auto-archive', ref: { ...request.ref, id: 's' } };
+  const response = await provider.get!(context, query);
+  expect(response.blocks?.map(block => block.data)).toEqual([{ archiveStatus: 'ready', humanRevision: 'rev1' }]);
+  expect(authorize.mock.calls).toEqual([['s'], ['s']]);
+  expect(readCard).not.toHaveBeenCalled();
+  // Only an explicit opt-out may reset the phone's archived-task cancellation cycle.
+  archiveStatus.mockResolvedValueOnce({ status: 'disabled' }).mockResolvedValueOnce({ status: 'disabled', optedOut: true });
+  const blocked = await provider.get!(context, query);
+  const optedOut = await provider.get!(context, query);
+  expect(blocked.blocks?.[0]?.data).toEqual({ archiveStatus: 'disabled', humanRevision: undefined });
+  expect(optedOut.blocks?.[0]?.data).toEqual({ archiveStatus: 'disabled', humanRevision: undefined, optedOut: true });
+  expect(optedOut.revision).not.toBe(blocked.revision);
+  archiveStatus.mockImplementationOnce(async () => { current = false; return { status: 'ready', humanRevision: 'rev1' }; });
+  await expect(provider.get!(context, query)).rejects.toThrow('Task unavailable');
+});
+
+// #14908, unit: list the persisted children of an authorized root without
+// exporting markup or another task/plugin's cards. Existing get tests cannot
+// detect an unmounted child; the smallest failure is one root and one child.
+it('discovers persisted spawned cards through the scoped resource list', async () => {
+  let current = true;
+  const list = vi.fn(async () => ['c::sp1', 'c::sp2']);
+  const authorize = vi.fn(async () => {});
+  const provider = createGhostCardRemoteProvider({
+    readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'plugin', html: '<p>root</p>', height: 80, v: 1 }),
+    listSpawnCallIds: list,
+    authorize, captureScope: () => () => current,
+  });
+  const query = { client: request.client, collectionId: 'plugin-results', query: '["s","c"]', limit: 1 };
+  const page = await provider.list(context, query);
+  expect(page.items.map(item => item.ref.id)).toEqual(['["s","c::sp1"]']);
+  expect(page.items[0]).not.toHaveProperty('blocks');
+  expect(list).toHaveBeenCalledWith('s', 'c', 'plugin', undefined, 2);
+  expect(authorize).toHaveBeenCalledWith('s');
+  current = false;
+  await expect(provider.list(context, query)).rejects.toThrow('Card does not exist');
+});
 
 // Unit: the same card viewed by old and new phones must expose exactly one usable
 // entry. Host version alone cannot establish the viewing phone's navigation support.

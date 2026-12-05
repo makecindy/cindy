@@ -245,7 +245,7 @@ function WorkerAvatar({
     && (Boolean(provider?.customIcon)
       || (provider?.logoKind ?? resolveProviderLogoKind(providerId ?? '', provider?.routing)) === 'openai-spectrum'));
   const icon = agent === 'acp' && providerId ? (
-    <PluginEngineIcon size={markSize} iconDataUrl={plugin.iconDataUrl} className="text-current" />
+    <PluginEngineIcon size={markSize} iconDataUrl={plugin.providerIconDataUrl} className="text-current" />
   ) : providerId && agent !== 'acp' && (provider || hasProviderLogo(providerId)) ? (
     <ModelIconMark icon={provider ? getModel(provider, worker.model, agent)?.icon : undefined}
       providerId={providerId} name={provider?.name} routing={provider?.routing}

@@ -23,6 +23,7 @@ import type {
 } from '../../shared/processMonitor.js';
 import {
   collectDescendantPids,
+  isElectronNodeUtilityCommandLine,
   type MonitoredAgentKind,
   type OsProcessRow,
   type OsProcessSnapshot,
@@ -50,6 +51,8 @@ export interface ProcessMonitorSamplerDeps {
   /** pid → renderer 展示标签(webContents 标题);查不到返回 null。 */
   describeRendererProcess(pid: number): string | null;
   classify(cmdLineLower: string): MonitoredAgentKind | null;
+  /** 校验 ACP harness 宿主命令行形状(缺省识别 Electron NodeService utilityProcess)。 */
+  isAcpHarnessCommandLine?(cmdLineLower: string): boolean;
   /** 本地根进程的 spawn-generation 登记；未知时返回 null，并按不可终止处理。 */
   resolveAgentProcessRegistration?(pid: number): AgentProcessRegistration | null;
   /**
@@ -76,6 +79,7 @@ const AGENT_KIND_TO_USAGE_KIND: Record<MonitoredAgentKind, ProcessUsageKind> = {
   claude: 'agent-claude',
   codex: 'agent-codex',
   pi: 'agent-pi',
+  acp: 'agent-acp',
 };
 
 export interface ProcessMonitorSampler {
@@ -204,11 +208,14 @@ export function createProcessMonitorSampler(
     const rowByPid = new Map(rows.map((r) => [r.pid, r]));
     const entries: ProcessUsageEntry[] = [];
     const liveSessions = new Set<string>();
+    const isAcpHarnessCmd = deps.isAcpHarnessCommandLine ?? isElectronNodeUtilityCommandLine;
     for (const row of rows) {
       if (row.ppid !== deps.selfPid) continue;
-      const kind = deps.classify(row.cmdLineLower);
-      if (!kind) continue;
       const registration = deps.resolveAgentProcessRegistration?.(row.pid) ?? null;
+      const kind: MonitoredAgentKind | null =
+        deps.classify(row.cmdLineLower) ??
+        (registration?.kind === 'acp' && isAcpHarnessCmd(row.cmdLineLower) ? 'acp' : null);
+      if (!kind) continue;
       const registrationMatchesKind = registration?.kind === kind;
       const registeredRole = registrationMatchesKind ? registration.role : null;
       const agentRole = kind === 'codex' ? registeredRole : null;
@@ -233,7 +240,7 @@ export function createProcessMonitorSampler(
       entries.push({
         pid: row.pid,
         kind: AGENT_KIND_TO_USAGE_KIND[kind],
-        label: null,
+        label: kind === 'acp' && registrationMatchesKind ? registration?.label ?? null : null,
         cpuPercent,
         memoryKb,
         processCount,

@@ -1,3 +1,4 @@
+import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage';
 /**
  * API Key 供应商账户接口的 renderer 侧视图判定（与 main 侧认领规则同口径，见
  * maker-host/provider-account-usage.ts 的 INTEGRATIONS）。
@@ -63,4 +64,9 @@ export function isZhipuCodingPlanProviderView(provider: ProviderView | undefined
       ZHIPU_ANTHROPIC_BASES.includes(upstream)
       || ZHIPU_CODING_PREFIXES.some((prefix) => upstream.startsWith(prefix)),
   );
+}
+
+export function isBailianPersonalProviderView(provider: ProviderView | undefined | null, agent?: AgentKind): boolean {
+  return !!provider && provider.source === 'user' && provider.auth.method === 'apiKey' &&
+    (agent ? [provider.routing[agent]] : Object.values(provider.routing)).some(isBailianPersonalUsageRoute);
 }

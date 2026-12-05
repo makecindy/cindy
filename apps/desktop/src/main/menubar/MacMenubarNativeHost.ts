@@ -14,6 +14,7 @@ import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
 import {
+  MENUBAR_ROUTING_SCOPES,
   MENUBAR_STATUS_TEXT_MODES,
   MENUBAR_USAGE_SCOPES,
   type MenubarHelperMessage,
@@ -383,6 +384,7 @@ function pickSettingsPatch(raw: Record<string, unknown>): MenubarSettingsPatch {
   if (MENUBAR_STATUS_TEXT_MODES.includes(raw.statusText as never)) patch.statusText = raw.statusText as MenubarSettingsPatch['statusText'];
   if (raw.currency === 'USD' || raw.currency === 'CNY' || raw.currency === 'auto') patch.currency = raw.currency;
   if (MENUBAR_USAGE_SCOPES.includes(raw.scope as never)) patch.scope = raw.scope as MenubarSettingsPatch['scope'];
+  if (MENUBAR_ROUTING_SCOPES.includes(raw.routingScope as never)) patch.routingScope = raw.routingScope as MenubarSettingsPatch['routingScope'];
   return patch;
 }
 

@@ -11,6 +11,7 @@ import { iconSize, iconStroke, radius, useTheme } from '@/theme';
 export type CompanionSheetProps = ComposerSheetProps & {
   leadingAction?: MainWindowAction;
   trailingAction?: MainWindowAction;
+  balanceTitleForTrailingAction?: boolean;
   onShow?(): void;
   keyboardAvoidingBehavior?: 'height' | 'padding';
 };
@@ -19,7 +20,7 @@ export type CompanionSheetProps = ComposerSheetProps & {
  * unsaved or a submit is in flight, the backdrop, the grabber and the system back key neither close
  * nor prompt. The system back key stays the in-page Back when a secondary page offers one.
  */
-export function CompanionSheet({ visible, title, onClose, onClosed, onShow, onBack, children, footer, testID, preventDismiss, leadingAction, trailingAction, initialSnap = 'half', keyboardAvoidingBehavior = 'padding' }: CompanionSheetProps) {
+export function CompanionSheet({ visible, title, onClose, onClosed, onShow, onBack, children, footer, testID, preventDismiss, leadingAction, trailingAction, balanceTitleForTrailingAction, initialSnap = 'half', keyboardAvoidingBehavior = 'padding' }: CompanionSheetProps) {
   const { colors } = useTheme();
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -32,6 +33,7 @@ export function CompanionSheet({ visible, title, onClose, onClosed, onShow, onBa
   const heights = useMemo(() => computeContextSheetSnapHeights({ screenHeight: height, safeAreaTopInset: insets.top }), [height, insets.top]);
   return <SheetModal visible={visible} onBackdropPress={() => { if (!preventDismiss) onClose(); }} onRequestClose={requestClose} onClosed={onClosed} onShow={onShow} keyboardAvoiding keyboardAvoidingBehavior={keyboardAvoidingBehavior}>
     <SheetSurface key={surfaceEpoch} title={title} heights={heights} snap={snap} onSnapChange={setSnap} bottomInset={insets.bottom} onClose={dismiss} onBack={onBack} footer={footer} testID={testID}
+      balanceTitleForTrailingAction={balanceTitleForTrailingAction}
       headerLeading={leadingAction ? <Pressable accessibilityRole="button"
         accessibilityLabel={leadingAction.accessibilityLabel ?? leadingAction.label}
         accessibilityState={{ disabled: !!leadingAction.disabled || !!leadingAction.busy }}

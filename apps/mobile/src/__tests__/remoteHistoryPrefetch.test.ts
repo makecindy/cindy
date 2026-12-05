@@ -282,4 +282,17 @@ describe('history read ahead after a list refresh', () => {
     expect(reopened.view.getSnapshot().items).toHaveLength(2);
     expect(reopened.view.getSnapshot().items[0]).toBe(firstItemRef);
   });
+
+  it('skips hidden Make and plugin-page tasks during background history prefetch', async () => {
+    setMobileAuthOwner('user-1');
+    remoteSessionStore.setDeviceSessions(DEVICE, 'Mac', [
+      session('ordinary', '2026-10-11T00:00:09.000Z', { source: 'desktop' }),
+      session('make', '2026-10-11T00:00:10.000Z', { source: 'cindy-make' }),
+      session('make-merge', '2026-10-11T00:00:11.000Z', { source: 'cindy-make-merge' }),
+      session('plugin', '2026-10-11T00:00:12.000Z', { source: 'plugin-page' }),
+    ]);
+    const reader = { readHistoryView: vi.fn(async (_sessionId: string) => page([row('a1', 9)])) };
+    await prefetchRemoteHistories(DEVICE, reader, () => true);
+    expect(reader.readHistoryView.mock.calls.map(([sessionId]) => sessionId)).toEqual(['ordinary']);
+  });
 });

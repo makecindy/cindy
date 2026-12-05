@@ -58,10 +58,11 @@ Host 启动会在当前稳定账号的插件对账中记录缺批准的旧布局
 ## 尚未接通的客户端界面通道
 
 本层的平台 RPC 是后台调用原生能力的入口，不等于已接通所有 Renderer IPC。
-`maker:computer:*` 十个通道、`maker:browser:open-for-login`、`maker:browser:status`、
-`update-relaunch:blocking-activity`、`update-relaunch:blocking-summary` 共十四个通道
-仍仅在 `registerMakerIpcsAfterSplash` 中注册；显式客户端模式跳过该函数，因此均不可用。
-普通 Desktop 仍注册原处理器。Host 通道覆盖工作需另行接线并验证，不能据此开启整机迁移。
+原清单中的十四个通道里：`maker:computer:*` 十个已改为客户端分支窗口本地注册（并将驱动安装、更新与授权引导纳入
+`freeze` 释放检查）；`update-relaunch:blocking-activity` 与 `update-relaunch:blocking-summary` 已接入共享合同并由
+Host 复用桌面同一核心回答（仅向可信本机原生客户端开放，主进程重启探针亦已改走 Host 代理）；
+`maker:browser:open-for-login`、`maker:browser:status` 仍归 Host 浏览器运行时待后续批次接通。
+普通 Desktop 仍注册原处理器。Host 通道覆盖工作需按批次接线并验证，不能据此开启整机迁移。
 
 插件扩展 relay 保留“发送返回 false 后唤醒失败”的 `PLUGIN_UNAVAILABLE` 与 warn；
 发送本身抛错才返回 `PLUGIN_DELIVERY_UNKNOWN`，不重放。等待中账号变化会用旧 bridge

@@ -216,9 +216,10 @@ ns["main"]([])
       timeout: 5_000,
     });
     // Every byte must be pure 7-bit ASCII so arbitrary chunk splits cannot bisect multi-byte UTF-8.
-    for (const byte of rawBuf) {
-      expect(byte).toBeLessThan(0x80);
-    }
+    // Scan the whole buffer and assert once: the escaped payload is ~300 KB, and one matcher call
+    // per byte made this test exceed its 5s budget on loaded Linux CI runners.
+    const firstNonAscii = rawBuf.findIndex((byte) => byte >= 0x80);
+    expect(firstNonAscii).toBe(-1);
 
     // Reproduce computer.ts runProcess per-chunk toString('utf8') across odd 17-byte boundaries.
     let reassembled = '';

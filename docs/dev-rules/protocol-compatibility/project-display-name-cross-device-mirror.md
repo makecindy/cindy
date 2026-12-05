@@ -1,12 +1,22 @@
 # 项目显示名的跨设备镜像
 
+## 项目消息免打扰（settingsVersion 9）
+
+v9 快照增加可选 `mutedProjects?: readonly string[]`（仅含主机 `local:` / `remote:` 身份，按平台与 worktree 归一去重，空时省略），`sidebar-settings:set-project-info` 同步支持独立字段 `field: 'notificationsMuted'`（布尔值）以及 `field: 'profile'` 内的可选 `notificationsMuted?: boolean`（省略保留原值，其他字段失败时原子回滚）。持久化存于账号隔离的 `project-notification-mutes.json`，变更沿既有 `local-db:project-aliases:changed` 广播，不新增 IPC 通道、relay 帧或数据库迁移。开启免打扰的项目按方案 B 默认静默普通完成轮次（不发个人通知/提示音/灵动岛/手机推送，不亮未读绿点，也不进入收件箱「待处理」），出错（红点）与等待用户确认（蓝点）始终照常提醒并进入「待处理」。旧控制端忽略 `mutedProjects`，新控制端连接 `settingsVersion < 9` 的旧主机时隐藏项目免打扰入口。
+
+回归见 `projectAliasSync.test.ts`、`liveTaskPriority.test.ts`、`projectNotificationMuteStore.test.ts`、`projectInfoCore.test.ts`、`projectAliasesBroadcast.test.ts`、`turnNotificationState.test.ts`、`notifier.test.ts`、`ProjectSettingsDialog.test.tsx`、`TaskInbox.test.tsx` 与 `homeSections.test.ts`。
+
+## 创建前检查同名文件夹（settingsVersion 8）
+
+v8 控制端在提交自动创建的本地文件夹前，通过现有 `sidebar-settings:get-project-aliases` 读取一次，带可选 `{ previewName }`。主机自行取得创建根目录并净化名称，只检查对应名称和连续编号项的元数据，返回 `folderAvailability` 的 `requestedPath`、`existingKind` 和 `availablePath`。该结果不产生目录授权。旧端不带参数，旧主机沿用 v7 自动编号；无新增 relay 消息或服务端调用。实际创建仍原子分配并以回执为准。
+
 ## 项目目录与创建（settingsVersion 6 / 7）
 
 v6 的快照增加 `directories`，组合保存支持 `profile.directories`（省略保留，空数组撤销）与 `create: true` 注册已有目录。
 v7 在同一保存通道增加可选 `repositoryUrl`，`create: true` 且 `projectKey: local:` 表示由目标主机分配目录；指定已有 `local:<path>` 时克隆要求目录为空。
 读取快照的 `creationRoot` 只供位置预览；创建成功返回 `createdProjectKey`，控制端必须使用实际主目录打开项目，不能假定预览路径未发生重名编号。
 新控制端面对 v6 继续要求手选已有目录，隐藏仓库字段；v7 主机继续接受旧的已有目录注册请求。Agent 跨电脑遵守相同能力检查。
-克隆五分钟预算，Desktop / Mobile 共享 invoke policy 给该类写入六分钟，不自动重试或合并写入。失败不切换执行电脑。没有新增 channel、relay kind 或数据库 migration；自建中转继续透明转发已有加密 invoke，无需部署服务端变更。
+克隆连续五分钟未报告进展或总耗时达六十分钟时结束，Desktop / Mobile 共享 invoke policy 给该类写入六十一分钟；旧控制端仍按其原有时限等待，不自动重试或合并写入。失败不切换执行电脑。没有新增 channel、relay kind 或数据库 migration；自建中转继续透明转发已有加密 invoke，无需部署服务端变更。
 本机 Renderer 在目录选择与保存时附带可选 `projectGrantScope`，只用于 Main 匹配已保存的窗口／表单／账号选择凭据，不是跨设备授权字段。宿主从真实传输上下文或任务调用边界传入授权，忽略请求伪造的来源。远程 v6／v7 请求形状不变，不增加中转能力或版本号。Node Host 的既有 `project_aliases_changed` 通知在创建／移除时附带 `catalogChanged: true`，此时额外转成现有目录失效 push；仅编辑资料不扫描目录列表。旧客户端忽略可选标记。
 
 回归见 `projectCreation.test.ts`、`projectInfoCore.test.ts`、`projectAliasSync.test.ts`、`invokePolicy.test.ts` 和项目设置真实组件检查。

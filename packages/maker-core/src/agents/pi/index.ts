@@ -28,6 +28,8 @@ import { canonicalSkillPath, snapshotDisabledSkillLaunch, currentDisabledSkillLa
  * 写「尚未支持」。跨设备控制仍走 device-link, 在目标设备本地启动 Pi。
  */
 
+import { detectSupportedImageMime } from '../shared/image-compressor.js';
+import { getDefaultImageResizer } from '../shared/image-resizer.js';
 import { LIBRARY_READ_ROOT, libraryNativeReadContext } from '../shared/library-native-read.js';
 import { completedPiResponsesMessage, type PiResponsesCompletion } from './responses-completion.js';
 import { piCacheRouteKey, type PiCacheCompatibility } from './cache-compatibility.js';
@@ -212,6 +214,7 @@ import {
 } from './context-mode-doctor-path.js';
 import { isDeterministicHostCompactFailure } from '../shared/auto-compact-controller.js';
 import { createAsyncQueue, type AsyncQueue } from '../shared/async-queue.js';
+import { pickTurnStartStatus, type OneShotState } from '../shared/turn-start-phrases.js';
 import { formatManagedImageReferences } from '../shared/managed-image-reference.js';
 import { resolveMcpToolTarget } from '../shared/mcp-tool-target.js';
 import { scanRemotePiSkills } from '../shared/remote-skill-scanner.js';
@@ -274,6 +277,8 @@ import {
   isFailedOrAbortedPiCompaction,
   markPiHostAbortRequested,
   markPiHostTurnStartPending,
+  pushPiTurnStartReset,
+  pushPiTurnStartStatus,
   rollbackPiHostAbortRequest,
   rollbackPiHostTurnStart,
   setPiTranslateModel,
@@ -1708,7 +1713,7 @@ async function buildPiPrompt(message: UserMessage, opts?: { remote?: boolean }):
         // 未 accepted / 事务回滚, 用户看到可恢复错误。
         let data: Buffer;
         try {
-          data = await fs.readFile(block.path);
+          data = await fs.readFile(await getDefaultImageResizer().process(block.path));
         } catch (err) {
           throw new Error(
             `pi: failed to read image attachment ${block.path}: ${err instanceof Error ? err.message : String(err)}`);
@@ -1716,7 +1721,7 @@ async function buildPiPrompt(message: UserMessage, opts?: { remote?: boolean }):
         images.push({
           type: 'image',
           data: data.toString('base64'),
-          mimeType: guessImageMime(block.path, block.mimeType),
+          mimeType: detectSupportedImageMime(data) ?? guessImageMime(block.path, block.mimeType),
         });
         break;
       }
@@ -2383,27 +2388,25 @@ export class PiAgent extends BaseAgent {
     // 远端:baseUrl 用 host 注入的 upstream endpoint(remoteEndpoint,gateway key 同源),
     // 不用本地 loopback compat proxy(远端够不到)。订阅 OAuth 的 loopback 分流远端不可达,
     // 远端恒走 gateway-key(见 docs/research/pi-ssh-remote-feasibility.md §2)。
-    const endpoint = opts.remote ? this.deps.runtimeConfig.remoteEndpoint : this.deps.runtimeConfig.endpoint;
-    if (!endpoint) {
-      // 远端缺 remoteEndpoint(host 未装配/网关凭据未就绪):
-      // - 有 BYOM native provider → 不 throw(BYOM 用自己的 baseUrl + env key 可跑);
-      //   cindy gateway 块写 127.0.0.1:0(无调用方选它, 纯摆设, 与本地缺 endpoint 同款)。
-      // - 纯 gateway(无 BYOM)→ fail-fast,不静默写 127.0.0.1:0 让会话「看似启动、
-      //   首回合网络错误」(对齐 CC 的 [REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE] guard)。
-      // 轮 42 P1(codex-connector):BYOM-only 用户不该被 XD gateway 凭据挡住。
-      if (opts.remote && nativeProviders.length === 0) {
-        throw new Error(
-          '[REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE] Remote Pi sessions need the XD gateway endpoint issued after sign-in (runtimeConfig.remoteEndpoint is empty)',
-        );
-      }
-      this.deps.logger.warn('pi: runtimeConfig.endpoint missing — models.json will have no usable provider');
+    const endpoint = opts.remote
+      ? this.deps.runtimeConfig.remoteEndpoint?.trim()
+      : this.deps.runtimeConfig.endpoint;
+    const remoteGatewayUnavailable = opts.remote && !endpoint;
+    if (remoteGatewayUnavailable && nativeProviders.length === 0) {
+      throw new Error(
+        '[REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE] Remote Pi sessions need the XD gateway endpoint issued after sign-in (runtimeConfig.remoteEndpoint is empty)',
+      );
     }
-    const gatewayModels = opts.omitGatewayModels
+    if (!opts.remote && !endpoint) {
+      this.deps.logger.warn('pi: runtimeConfig.endpoint missing');
+    }
+    const omitGatewayModels = opts.omitGatewayModels || remoteGatewayUnavailable;
+    const gatewayModels = omitGatewayModels
       ? []
       : this.deps.resolvePiRuntimeModels?.() ?? this.capabilities.availableModels;
     const publicModels = opts.allowedModelIds ? gatewayModels.filter(model => opts.allowedModelIds!.includes(model.id)) : gatewayModels;
     const runtimeModels =
-      !opts.omitGatewayModels && retainedRuntimeModel && (!opts.allowedModelIds || opts.allowedModelIds.includes(retainedRuntimeModel.id)) && !publicModels.some((m) => m.id === retainedRuntimeModel.id)
+      !omitGatewayModels && retainedRuntimeModel && (!opts.allowedModelIds || opts.allowedModelIds.includes(retainedRuntimeModel.id)) && !publicModels.some((m) => m.id === retainedRuntimeModel.id)
         ? [...publicModels, retainedRuntimeModel]
         : publicModels;
     const gatewayImageInputByModel = new Map<string, boolean>();
@@ -2476,6 +2479,7 @@ export class PiAgent extends BaseAgent {
       const supportsImageInput = m.supportsImageInput !== false;
       gatewayImageInputByModel.set(m.id, supportsImageInput);
       const thinkingLevelMap = gatewayThinkingLevelMap(m.efforts, resolvedSpec?.thinkingLevelMap);
+      const maxTokens = m.maxOutputTokens && m.maxOutputTokens > 0 ? m.maxOutputTokens : piMaxTokensFallback(m.contextWindow);
       return [{
         id: m.id,
         name: m.displayName,
@@ -2501,7 +2505,9 @@ export class PiAgent extends BaseAgent {
         // Keep request capacity at least as large as the catalog default. A
         // smaller working budget is expressed by native compaction settings.
         contextWindow: Math.max(m.contextWindow, this.deps.resolveModelContextLimit?.(gatewayProviderId ?? 'xd', m.id) ?? 0),
-        maxTokens: m.maxOutputTokens && m.maxOutputTokens > 0 ? m.maxOutputTokens : piMaxTokensFallback(m.contextWindow),
+        // The XD MiniMax M4 Messages route rejects larger requests even when discovery advertises more.
+        maxTokens: m.id === 'minimax/minimax-m4' && api === 'anthropic-messages'
+          ? Math.min(maxTokens, 262_144) : maxTokens,
         // 计费单位与目录一致($/1M tokens);pi 按此自行计价,usage 事件的 cost 才有真值。
         cost: {
           input: m.cost?.input ?? 0,
@@ -2511,8 +2517,9 @@ export class PiAgent extends BaseAgent {
         },
       }];
     });
-    const providers: Record<string, unknown> = {
-      [PI_PROVIDER_ID]: {
+    const providers: Record<string, unknown> = {};
+    if (!remoteGatewayUnavailable) {
+      providers[PI_PROVIDER_ID] = {
         name: 'Cindy AI',
         baseUrl: endpoint ?? 'http://127.0.0.1:0',
         // Structural provider default for Pi's models.json schema only. Every selectable Cindy
@@ -2530,8 +2537,8 @@ export class PiAgent extends BaseAgent {
               },
             }),
         models,
-      },
-    };
+      };
+    }
     for (const np of nativeProviders) {
       if (np.id === PI_PROVIDER_ID) {
         this.deps.logger.warn('pi: native provider id collides with gateway provider "cindy" — skipped', { id: np.id });
@@ -2861,7 +2868,16 @@ export class PiAgent extends BaseAgent {
       if (providerId) {
         const native = nativeProviderForSource(providerId);
         const nativeModel = native ? resolveNativeModelId(native.id, model) : model;
-        return native?.models.some((candidate) => candidate.id === nativeModel) ? native.id : PI_PROVIDER_ID;
+        if (native) {
+          // An explicit source is not interchangeable with the gateway. In
+          // particular, a saved ChatGPT model missing from this account's Pi
+          // catalog must not become cindy/openai-responses on old-task startup.
+          if (!native.models.some((candidate) => candidate.id === nativeModel)) {
+            throw new Error(`Model '${model}' is unavailable in the current Pi catalog.`);
+          }
+          return native.id;
+        }
+        return PI_PROVIDER_ID;
       }
       if (providerId === null) return PI_PROVIDER_ID;
       // 旧会话/旧客户端没有 providerId 时，只能按启动快照做兼容回退。每个 provider
@@ -4366,6 +4382,9 @@ export class PiAgent extends BaseAgent {
       };
     }
     const ctx: PiTranslateContext = createPiTranslateContext(this.deps.logger, { model: initialWireModel });
+    // turn-start 文案的 one-shot 展示计数 / 阶梯保底,与 Claude Code、Codex 用同一套抽样规则。
+    // 和 claude 一样放在 handle 级: 同一任务的多个 send 共享展示与保底进度。
+    const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
     let responsesReceipt: string | undefined;
     let completedResponsesId: string | undefined;
@@ -8424,20 +8443,44 @@ export class PiAgent extends BaseAgent {
       async send(message: UserMessage, sendOpts?: SendOptions): Promise<void> {
         let requestedPlanTurn = !reviewMode && (sendOpts?.planMode ?? armedPlanMode);
         rejectIfCancelled(sendOpts, 'send');
-        await waitForSessionRpcIdle();
-        updateRequestPrefs();
-        rejectIfCancelled(sendOpts, 'send');
-        if (closed || piProcessExited || proc.isClosed) {
-          throw new TurnDispatchRejectedError('Pi RPC is unavailable before prompt dispatch');
+        // 与 Claude Code / Codex 对齐: 一进 send 就推一条带昵称的 turn-start 文案。
+        // 否则从 send 到 pi 第一个事件之间状态条全黑,回来时又只给一句泛化的
+        // Working…,三套 harness 的用户体感不一致。pi 自己的事件一到就会覆盖它。
+        // 必须排在任何等待之前: RPC 链被别的宿主操作占着时也要立刻有反应;后面的
+        // 准备阶段更长(斜杠命令要等运行时目录采集/重试,上限 60s; 远程媒体要取内容;
+        // 宿主包命令要先路由并执行),等它们跑完再推用户看到的仍是空白。抽中 one-shot
+        // 引导也在这里推进展示次数,与 claude-code 的记账时机(取消守卫之后、派发之前)
+        // 一致; 准备阶段失败/取消由下面的 catch 收回。
+        const turnStartPick = pickTurnStartStatus(sendOpts?.userName, oneShotTipState);
+        if (turnStartPick.oneShotId) {
+          const pickedOneShotId = turnStartPick.oneShotId;
+          oneShotTipState.displayed.set(
+            pickedOneShotId,
+            (oneShotTipState.displayed.get(pickedOneShotId) ?? 0) + 1,
+          );
+          oneShotTipState.pity.delete(pickedOneShotId);
         }
-        if (sendOpts) handle.validateSendOptions?.(sendOpts);
+        pushPiTurnStartStatus(queue, ctx, turnStartPick.text);
         const expectedCompat = sendOpts?.[PI_CACHE_RECOVERY_EXPECTATION];
-        if (expectedCompat) {
-          const applied = readCacheCompatibility();
-          if (!sendOpts?.retryTranscriptUserEntryId || !applied?.applied || applied.routeKey !== expectedCompat.routeKey
-            || applied.providerId !== expectedCompat.providerId || applied.wireModelId !== expectedCompat.wireModelId) {
-            throw new TurnDispatchRejectedError('Pi cache compatibility was not applied to the expected route');
+        try {
+          await waitForSessionRpcIdle();
+          updateRequestPrefs();
+          rejectIfCancelled(sendOpts, 'send');
+          if (closed || piProcessExited || proc.isClosed) {
+            throw new TurnDispatchRejectedError('Pi RPC is unavailable before prompt dispatch');
           }
+          if (sendOpts) handle.validateSendOptions?.(sendOpts);
+          if (expectedCompat) {
+            const applied = readCacheCompatibility();
+            if (!sendOpts?.retryTranscriptUserEntryId || !applied?.applied || applied.routeKey !== expectedCompat.routeKey
+              || applied.providerId !== expectedCompat.providerId || applied.wireModelId !== expectedCompat.wireModelId) {
+              throw new TurnDispatchRejectedError('Pi cache compatibility was not applied to the expected route');
+            }
+          }
+        } catch (err) {
+          // 还没派发就失败:状态条必须收回,不能停在昵称文案上。
+          pushPiTurnStartReset(queue, ctx);
+          throw err;
         }
         // 本轮策略覆盖:无策略显式清 null,不继承上一轮渠道策略(§7.2.5);内部续跑
         // (plan 审批实施轮 / 自动继续)不经 send,仍读这份闭包值继承(§7.10)。
@@ -8787,15 +8830,18 @@ export class PiAgent extends BaseAgent {
               autoReviewDecisionCache.clear();
             }
           }
+          // 只有明确拒收才算「这一轮没投出去」: 请求已开始且结果未知时不收状态条,
+          // 那一路下面会改判成 unconfirmed, 留给 pi 事件自己收尾。
+          const dispatchRejected = err instanceof TurnDispatchRejectedError;
+          const dispatchAbortedEarly = !promptRequestStarted;
+          if (!providerAccepted && (dispatchRejected || dispatchAbortedEarly)) {
+            pushPiTurnStartReset(queue, ctx);
+          }
           // Before proc.request the turn is known not to have reached Pi. Once
           // request starts, a transport/write/envelope failure cannot prove
           // whether Pi accepted the prompt; only success:false is an explicit
           // rejection. Fence every other unknown result before Goal may resume.
-          if (
-            promptRequestStarted
-            && !providerAccepted
-            && !(err instanceof TurnDispatchRejectedError)
-          ) {
+          if (promptRequestStarted && !providerAccepted && !dispatchRejected) {
             const detail = err instanceof Error ? err.message : String(err);
             throw new TurnDispatchUnconfirmedError(
               `Pi did not confirm prompt acceptance: ${detail}`,

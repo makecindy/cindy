@@ -35,8 +35,9 @@ import {
   incrementDailySpend,
   localDayKey,
 } from '../dailySpend';
-import { incrementDailyModelUsage } from '../dailyModelUsage';
+import { getModelUsageSince, incrementDailyModelUsage } from '../dailyModelUsage';
 import { __resetUsageHistoryCacheForTesting, readUsageHistory, readUsageHistoryWith } from '../../usage/usageHistory';
+import { USD_TO_CNY_FIXED_RATE } from '../../../shared/regionalMoney';
 import {
   __resetActiveLedgerCurrencyForTesting,
   setActiveLedgerCurrency,
@@ -101,6 +102,28 @@ const cny = (amount: number) => ({
 });
 
 describe('daily ledger multi-currency rows', () => {
+  // Unit, local ledger compatibility: two plugins and a pre-upgrade row with
+  // the same day/model/currency used to upsert into one bucket.
+  it('round-trips independent plugin buckets through the SQLite writer and reader', async () => {
+    const harness = createHarness();
+    try {
+      harness.sqlite.exec(await readFile(new URL('../../../../drizzle/0151_opposite_nightcrawler.sql', import.meta.url), 'utf8'));
+      const delta = { agentKind: 'acp' as const, model: 'gemini-4-neon', inputTokensDelta: 10,
+        outputTokensDelta: 0, cacheReadTokensDelta: 0, cacheCreateTokensDelta: 0 };
+      await incrementDailyModelUsage(delta);
+      await incrementDailyModelUsage({ ...delta, providerId: 'acp-plugin:example:first', engineName: 'Antigravity' });
+      await incrementDailyModelUsage({ ...delta, providerId: 'acp-plugin:example:second', engineName: 'Other engine' });
+      await incrementDailyModelUsage({ ...delta, providerId: 'acp-plugin:example:first', engineName: 'Antigravity' });
+      const rows = await getModelUsageSince('2026-01-01');
+      expect(rows.map(row => [row.model, row.providerId, row.engineName, row.inputTokens])).toEqual(expect.arrayContaining([
+        ['gemini-4-neon', undefined, undefined, 10],
+        ['gemini-4-neon', 'acp-plugin:example:first', 'Antigravity', 20],
+        ['gemini-4-neon', 'acp-plugin:example:second', 'Other engine', 10],
+      ]));
+      expect(rows).toHaveLength(3);
+    } finally { harness.close(); }
+  });
+
   it('never overwrites an existing day total when the ledger currency flips', async () => {
     // 回归护栏。此前 daily_spend 一天只有一行、币种冲突时直接用新金额覆盖旧累计,
     // 于是账本币种每翻转一次(换号、跨租户、上游漏发 currency)就静默丢掉当天已记的
@@ -169,9 +192,17 @@ describe('daily ledger multi-currency rows', () => {
         isModelPricingRefreshInFlight: () => false,
         todayKey: () => localDayKey(),
       });
-      const expected = currency === 'CNY' ? 10 : 4;
+      const expected =
+        currency === 'CNY'
+          ? 10 + 4 * USD_TO_CNY_FIXED_RATE
+          : 4 + 10 / USD_TO_CNY_FIXED_RATE;
       const today = await getTodaySpend();
-      expect(today).toMatchObject({ amount: expected, currency, approximate: false });
+      expect(today).toMatchObject({
+        currency,
+        approximate: true,
+        estimateReasons: ['fixed-fx'],
+      });
+      expect(today.amount).toBeCloseTo(expected);
       expect(today).toEqual((await readHistory()).totals.today);
       expect(rawRows()).toEqual(beforeRead);
 
@@ -182,6 +213,29 @@ describe('daily ledger multi-currency rows', () => {
         expect.objectContaining({ cost_currency: 'CNY', cost_amount: currency === 'CNY' ? 12 : 10, cost_usd: 0, cost_is_approximate: 0 }),
         expect.objectContaining({ cost_currency: 'USD', cost_amount: currency === 'USD' ? 6 : 4, cost_usd: 0, cost_is_approximate: 0 }),
       ]);
+    } finally {
+      harness.close();
+    }
+  });
+
+  // 单测：CN 账本下若当天仅有单一 USD 支出，今日读数与历史汇总保持原生 USD，不误加 fixed-fx 近似标记。
+  it('preserves native single-currency foreign spend in getTodaySpend to match single-currency history', async () => {
+    const harness = createHarness();
+    try {
+      setActiveLedgerCurrency('CNY');
+      await incrementDailySpend(usd(4));
+      const today = await getTodaySpend();
+      const history = await readUsageHistoryWith({
+        getAllSpendDays,
+        getModelUsageSince: async () => [],
+        getGatewayModelPricing: async () => null,
+        getReferenceModelPricing: () => ({}),
+        getModelPriceOverridesSnapshot: () => ({}),
+        isModelPricingRefreshInFlight: () => false,
+        todayKey: () => localDayKey(),
+      });
+      expect(today).toEqual({ amount: 4, currency: 'USD', approximate: false, kind: 'actual-cost' });
+      expect(today).toEqual(history.totals.today);
     } finally {
       harness.close();
     }

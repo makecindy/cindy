@@ -2,9 +2,26 @@ package app.cindy.usagewidgets
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class WidgetDayTest {
+  @Test
+  fun resolvesGoogleLogoForAntigravityPluginSourcesIncludingPooledAndExtractedAccounts() {
+    assertNotNull(WidgetLogos.paths["google"])
+    assertEquals("google", widgetDisplayLogo("acp-plugin:cindy-antigravity-acp:antigravity", "Google Gemini", null))
+    assertEquals("google", widgetDisplayLogo("acp-plugin:_root__cindy-antigravity-acp:antigravity", "alice", null))
+    assertEquals("google", widgetDisplayLogo("acp-plugin:_root__cindy-antigravity-acp:antigravity~ab12cd34", "Work", null))
+    assertEquals("google", widgetDisplayLogo("acp-plugin:_root__cindy-antigravity-acp:antigravity:account:acc-2", "bob", null))
+    assertEquals("google", widgetDisplayLogo("remote:mac-studio:acp-plugin:_root__cindy-antigravity-acp:antigravity:account:acc-2", "bob · Studio", null))
+    assertEquals("google", widgetDisplayLogo("acp-plugin:legacy:cli", "Antigravity", null))
+    assertEquals("google", widgetDisplayLogo("acp-plugin:legacy:cli:account:acc-2", "Google Gemini · Studio", null))
+    assertEquals("google", widgetDisplayLogo("acp-plugin:legacy:cli", "alice", null, detailTitle = "Google Gemini"))
+    assertNull(widgetDisplayLogo("acp-plugin:dsh:dsh", "DSH", null))
+    assertEquals("claude", widgetDisplayLogo("anthropic", "Claude", "claude"))
+  }
+
   // #13283, unit. Decode a stored Mac snapshot through the Android widget reader.
   // A zero quote and a missing quote give the same total but need different labels.
   @Test

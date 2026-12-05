@@ -130,23 +130,23 @@ describe('extractMediaPathQuery / ssh 白名单', () => {
     expect(extractMediaPathQuery('xdt-image://s/x.png')).toBeNull();
   });
 
-  it('isSshRewritableMediaUrl:仅 workdir 内 POSIX 路径;cache-id / 外部 / `..` 一律否', () => {
+  it('isSshRewritableMediaUrl:POSIX 绝对路径(含 workdir 外)放行;cache-id / `..` / 空 workdir 一律否', () => {
     const wd = '/home/u/proj';
     expect(isSshRewritableMediaUrl('xdt-file://local/?path=%2Fhome%2Fu%2Fproj%2Fout%2Fa.png', wd)).toBe(true);
     expect(isSshRewritableMediaUrl('xdt-audio://local/?path=%2Fhome%2Fu%2Fproj%2Fa.mp3', wd)).toBe(true);
-    // workdir 外
-    expect(isSshRewritableMediaUrl('xdt-file://local/?path=%2Ftmp%2Fa.png', wd)).toBe(false);
-    // 前缀相似但不是子路径(/home/u/proj2)
-    expect(isSshRewritableMediaUrl('xdt-file://local/?path=%2Fhome%2Fu%2Fproj2%2Fa.png', wd)).toBe(false);
-    // `..` 逃逸
+    // workdir 外合法 POSIX 绝对路径(由远端 statAbs/readFileChunkAbs 施加敏感路径黑名单)
+    expect(isSshRewritableMediaUrl('xdt-file://local/?path=%2Ftmp%2Fa.png', wd)).toBe(true);
+    expect(isSshRewritableMediaUrl('xdt-file://local/?path=%2Fhome%2Fu%2Fproj2%2Fa.png', wd)).toBe(true);
+    // `..` 路径穿越段拒绝
     expect(
       isSshRewritableMediaUrl('xdt-file://local/?path=%2Fhome%2Fu%2Fproj%2F..%2Fsecret.png', wd),
     ).toBe(false);
     // cache-id 媒体(无路径语义)
     expect(isSshRewritableMediaUrl('xdt-image://sess/a.png', wd)).toBe(false);
     expect(isSshRewritableMediaUrl('xdt-video://sess/b.mp4', wd)).toBe(false);
-    // workdir 自身 / 空 workdir
-    expect(isSshRewritableMediaUrl('xdt-file://local/?path=%2Fhome%2Fu%2Fproj', wd)).toBe(false);
+    // 非 POSIX(Windows 盘符)/ 空 workdir / 裸根 `/`
+    expect(isSshRewritableMediaUrl('xdt-file://local/?path=C%3A%5Ctmp%5Ca.png', wd)).toBe(false);
+    expect(isSshRewritableMediaUrl('xdt-file://local/?path=%2F', wd)).toBe(false);
     expect(isSshRewritableMediaUrl('xdt-file://local/?path=%2Fa.png', '')).toBe(false);
   });
 });
@@ -186,16 +186,35 @@ describe('rewriteToRemoteMediaOrigin(按来源白名单)', () => {
       expect(isRemoteMediaUrl(rewriteToRemoteMediaOrigin(u, DEV))).toBe(true);
     }
   });
-  it('ssh 来源:仅 workdir 内 xdt-file / xdt-audio;cache-id 图/视频不改写', () => {
+  it('ssh 来源:放行带 POSIX 绝对路径的 xdt-file / xdt-audio(含 workdir 外);cache-id 图/视频不改写', () => {
     const inWd = 'xdt-file://local/?path=%2Fhome%2Fu%2Fproj%2Fa.png';
     const out = rewriteToRemoteMediaOrigin(inWd, SSH);
     expect(isRemoteMediaUrl(out)).toBe(true);
     expect(parseRemoteMediaUrl(out)).toEqual({ origin: SSH, origUrl: inWd });
 
+    const outside = 'xdt-file://local/?path=%2Ftmp%2Fa.png';
+    const outOutside = rewriteToRemoteMediaOrigin(outside, SSH);
+    expect(isRemoteMediaUrl(outOutside)).toBe(true);
+    expect(parseRemoteMediaUrl(outOutside)).toEqual({ origin: SSH, origUrl: outside });
+
     expect(rewriteToRemoteMediaOrigin('xdt-image://sess/a.png', SSH)).toBe('xdt-image://sess/a.png');
     expect(rewriteToRemoteMediaOrigin('xdt-video://sess/b.mp4', SSH)).toBe('xdt-video://sess/b.mp4');
-    const outside = 'xdt-file://local/?path=%2Ftmp%2Fa.png';
-    expect(rewriteToRemoteMediaOrigin(outside, SSH)).toBe(outside);
+  });
+  it('device + ssh 二跳来源:为 xdt-file/xdt-audio 附带 sessionId/remoteHostId/workdir', () => {
+    const twoHop: RemoteMediaOrigin = {
+      kind: 'device',
+      deviceId: 'host-desktop',
+      ssh: { sessionId: 'sess-1', remoteHostId: 'ssh-1', workdir: '/home/u/proj' },
+    };
+    const rewritten = rewriteToRemoteMediaOrigin('xdt-file://local/?path=%2Ftmp%2Fchart.png', twoHop);
+    expect(isRemoteMediaUrl(rewritten)).toBe(true);
+    const parsed = parseRemoteMediaUrl(rewritten);
+    expect(parsed?.origin).toEqual({ kind: 'device', deviceId: 'host-desktop' });
+    const inner = new URL(parsed!.origUrl);
+    expect(inner.searchParams.get('path')).toBe('/tmp/chart.png');
+    expect(inner.searchParams.get('sessionId')).toBe('sess-1');
+    expect(inner.searchParams.get('remoteHostId')).toBe('ssh-1');
+    expect(inner.searchParams.get('workdir')).toBe('/home/u/proj');
   });
   it('origin 为空 → 原样', () => {
     expect(rewriteToRemoteMediaOrigin('xdt-image://s/x.png', undefined)).toBe('xdt-image://s/x.png');

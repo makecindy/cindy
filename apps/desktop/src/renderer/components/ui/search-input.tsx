@@ -47,6 +47,11 @@ export interface SearchInputProps extends Omit<
   onClear?: () => void;
   /** 排在清空按钮右侧的行内内容（例如开关按钮），组件负责定位与让位。 */
   trailing?: ReactNode;
+  /**
+   * 排在搜索图标右侧、文字之前的行内内容（例如命令面板进入项目后的项目 chip）。组件负责定位、
+   * 按实际宽度让出文字的左内边距，并把宽度限制在框宽的 45% 以内；在它上面按下鼠标不会让输入框失焦。
+   */
+  leadingAccessory?: ReactNode;
 }
 
 /**
@@ -72,6 +77,10 @@ const CLEAR_COLOR: Record<SearchInputSurface, string> = {
 
 /** 文字与右侧控件之间留的空隙（px），和左侧图标到文字的间隔一致。 */
 const TRAILING_GAP = 6;
+/** Input sm 有 leading 时文字的起点（pl-8）；前置内容从这里开始排。 */
+const LEADING_TEXT_START = 32;
+/** Input sm 没有 trailing 时的右内边距（pr-3）。 */
+const TEXT_EDGE = 12;
 
 function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
   if (typeof ref === 'function') ref(value);
@@ -85,6 +94,7 @@ export function SearchInput({
   onChange,
   onClear,
   trailing,
+  leadingAccessory,
   style,
   ...rest
 }: SearchInputProps) {
@@ -154,6 +164,48 @@ export function SearchInput({
       </span>
     ) : undefined;
 
+  // 前置内容按实际宽度让出文字的左内边距，做法与 trailing 相同。
+  const hasAccessory = leadingAccessory != null && leadingAccessory !== false;
+  const accessory = useRef<HTMLSpanElement>(null);
+  const [accessoryWidth, setAccessoryWidth] = useState(0);
+  useLayoutEffect(() => {
+    const node = accessory.current;
+    if (!hasAccessory || !node) {
+      setAccessoryWidth(0);
+      return;
+    }
+    const measure = () => setAccessoryWidth(node.offsetWidth);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasAccessory]);
+
+  const accessoryNode = hasAccessory ? (
+    <span
+      ref={accessory}
+      className="absolute inset-y-0 left-8 flex max-w-[45%] items-center"
+      // 按在前置内容上不让输入框失焦（里面的按钮照常收到 click），焦点留在输入框。
+      onMouseDown={(event) => {
+        event.preventDefault();
+        field.current?.focus();
+      }}
+    >
+      {leadingAccessory}
+    </span>
+  ) : null;
+
+  const paddingStyle = {
+    ...(trailing && groupWidth ? { paddingRight: groupWidth + 2 + TRAILING_GAP } : null),
+    // 前置内容借 Input 的尾随插槽渲染（它只是放在 input 之后、自行绝对定位的节点）；
+    // 这时 Input 会按「有 trailing」给右侧留 pr-8，没有真正的右侧控件时还原成 pr-3。
+    ...(accessoryNode && !trailingNode ? { paddingRight: TEXT_EDGE } : null),
+    ...(accessoryNode && accessoryWidth
+      ? { paddingLeft: LEADING_TEXT_START + accessoryWidth + TRAILING_GAP }
+      : null),
+  };
+
   return (
     <Input
       {...rest}
@@ -161,8 +213,17 @@ export function SearchInput({
       inputRef={setField}
       onChange={onChange}
       leading={<Search size={14} className={ICON_COLOR[surface]} />}
-      trailing={trailingNode}
-      style={trailing && groupWidth ? { ...style, paddingRight: groupWidth + 2 + TRAILING_GAP } : style}
+      trailing={
+        accessoryNode ? (
+          <>
+            {accessoryNode}
+            {trailingNode}
+          </>
+        ) : (
+          trailingNode
+        )
+      }
+      style={Object.keys(paddingStyle).length > 0 ? { ...style, ...paddingStyle } : style}
       inputClassName={cn('text-13', surface === 'panel' ? PANEL_FIELD : PAGE_FIELD, inputClassName)}
     />
   );

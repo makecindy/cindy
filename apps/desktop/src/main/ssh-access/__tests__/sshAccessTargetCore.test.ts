@@ -23,7 +23,8 @@ vi.mock('../sshAccessTarget.desktop.js', () => ({ currentSshAccessTarget: () => 
 // - 现有覆盖缺口：新模块；文件写入与会话结束各自有单测，这里验证它们在什么时候被触发。
 // - 最小失败输入：恢复默认后仍保留 true；撤销后 authorized_keys 里还有那一行；换账号后旧账号的 key 还在；
 //   另一台设备用同一把 key 登记；关着时对没有 key 的电脑发 announce；启动时把已移除设备的 key 写回云电脑文件；
-//   不能按设备断开会话时（以 root 运行）readLocal 仍说能断开；添加公钥到上限时设置页只拿到「稍后重试」。
+//   不能按设备断开会话时（以 root 运行）readLocal 仍说能断开；添加公钥到上限时设置页只拿到「稍后重试」；
+//   上次读名单之后才登录的设备来登记，要等下一次定期读取（5 分钟上下）才被授权，界面一直「正在设置 SSH…」。
 // - tier：unit（真实 fs 只在 mkdtemp 目录，平台与网络全部注入，announce 去抖用假计时器，单文件约 1s）。
 const KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJfYPtO9L0UmsOJcs+BJ3iMNHFGtQIONiQHLRdZfuvr7';
 const FP_A = 'SHA256:djvBZ5K68oGMBtD5pFWRAPELgttcdadkztqINg63Joc';
@@ -320,6 +321,34 @@ describe('SSH access target: cloud guest boot', () => {
     expect(await readText(cloudFile())).toContain(KEY_A);
     expect(await readText(cloudFile())).not.toContain(KEY_B);
     expect(await readText(`${cloudFile()}.held`)).toBeNull();
+  });
+});
+
+describe('SSH access target: a device that signed in after the last list read', () => {
+  it('is checked against the list at once, within the list\'s minimum interval, not at the next periodic read', async () => {
+    h.cloudGuest = true;
+    h.directory = ['laptop'];
+    const target = makeTarget();
+    await target.activate();
+    // The first device key makes the cloud computer read the account's device list.
+    await enroll(target, 'laptop', KEY_A);
+    // Let the reads that start-up queued finish: studio signs in minutes later, not inside them.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await settle(target);
+    const reads = h.directoryReads;
+    expect(reads).toBeGreaterThanOrEqual(1);
+    // studio signs in after that read; the account's list has it now. Its first enrollment comes right away.
+    h.directory = ['laptop', 'studio'];
+    expect(await enroll(target, 'studio', KEY_B)).toMatchObject({ enabled: true, authorized: false });
+    // Another device the list did not have, in the same interval, shares the one read already waiting.
+    await enroll(target, 'phone', ed25519Key(5));
+    await vi.advanceTimersByTimeAsync(10_000);
+    await settle(target);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.directoryReads).toBe(reads + 1);
+    expect(await readText(cloudFile())).toContain(`${KEY_B} cindy-device:studio`);
+    expect(await readText(cloudFile())).not.toContain(ed25519Key(5));
+    expect(h.announces.filter(([deviceId]) => deviceId === 'studio').at(-1)?.[1]).toMatchObject({ enabled: true, authorized: true });
   });
 });
 

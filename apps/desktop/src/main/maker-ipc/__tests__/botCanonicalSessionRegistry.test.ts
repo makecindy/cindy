@@ -1,16 +1,23 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
+  owner: null as { userId: string; client: { drizzle: ReturnType<typeof drizzle> } } | null,
 }));
 
 vi.mock('../../localDb/client/current.js', () => ({
   getDbClient: () => ({ drizzle: h.db }),
+  getCurrentDbClientSnapshot: () => h.owner,
+}));
+vi.mock('../../ownerContext.js', () => ({
+  activeDataOwnerId: () => 'owner',
+  isOwnerBoundaryPending: () => false,
+  ownerGeneration: () => 1,
 }));
 
-import { resolveBotCanonicalSession } from '../botCanonicalSessionRegistry.js';
+import { captureLocalCompanionConversation, resolveBotCanonicalSession } from '../botCanonicalSessionRegistry.js';
 
 describe('Bot canonical Session registry', () => {
   let sqlite: Database.Database;
@@ -27,6 +34,34 @@ describe('Bot canonical Session registry', () => {
       );
     `);
     h.db = drizzle(sqlite);
+    h.owner = { userId: 'owner', client: { drizzle: h.db } };
+  });
+
+  afterEach(() => {
+    sqlite.close();
+    h.owner = null;
+    h.db = null;
+  });
+
+  // DB boundary: the existing Bot-to-Session lookup cannot prove the inverse
+  // authority for a supplied Session id or detect a stale owner snapshot.
+  it('only proves an active local canonical link in the captured account', async () => {
+    sqlite.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, remote_host_id TEXT, orca_role TEXT);
+      CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT);
+      INSERT INTO bot_profiles VALUES ('bot', 'active');
+      INSERT INTO sessions VALUES ('main', 'active', NULL, NULL), ('other', 'active', NULL, NULL);
+      INSERT INTO bot_session_links VALUES
+        ('main-link', 'bot', 'main', 'canonical', NULL), ('other-link', 'bot', 'other', 'delegation', NULL);
+    `);
+    const read = captureLocalCompanionConversation('main');
+    await expect(read()).resolves.toEqual({ botId: 'bot', linkId: 'main-link' });
+    await expect(captureLocalCompanionConversation('other')()).resolves.toBeUndefined();
+    sqlite.exec("UPDATE bot_session_links SET archived_at = 1 WHERE session_id = 'main'");
+    await expect(read()).resolves.toBeUndefined();
+    sqlite.exec("UPDATE bot_session_links SET archived_at = NULL WHERE session_id = 'main'");
+    h.owner = { ...h.owner!, userId: 'other-owner' };
+    await expect(read()).resolves.toBeUndefined();
   });
 
   it('resolves the canonical link and never consults a profile mirror', async () => {

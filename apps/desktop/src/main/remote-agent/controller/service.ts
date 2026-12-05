@@ -1,3 +1,4 @@
+import { withoutScheduledModelDispatch } from './scheduledModelDispatch.js';
 import { acceptSharedTurnValue } from '../sharedTurnValue.js';
 import { lookupShareAvailability, allocateShareAvailability, reportShareAvailabilityStatus } from '../../device-link/providerShareAvailability.js';
 /**
@@ -52,7 +53,7 @@ import type { GuardedFetch } from '../executor/webFetch';
 import { RemoteConnectionPool } from './connectionPool';
 import { createDirectStatusBatcher } from './directStatusBatch.js';
 import { clearAgentNetStandbyPlacement, readAgentNetStandbyPlacement, rememberAgentNetStandbyPlacement, type AgentNetStandbyPlacement } from './agentNetStandbyPlacement.js';
-import { isRetryableLinkError, isSharedTaskAuthorizationDenied, remoteAgentErrorFrom } from './poller';
+import { isRetryableLinkError, isSharedTaskAuthorizationDenied, remoteAgentErrorFrom, type RemoteAgentInvoke } from './poller';
 import { remoteAgentEventMapper } from './eventMap';
 import {
   collectAncestorInstructionFiles,
@@ -76,7 +77,7 @@ export interface DeviceAgentServiceDeps {
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
-  remoteInvoke(deviceId: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void }): Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
+  remoteInvoke(deviceId: string, channel: string, args: unknown[], options?: Parameters<RemoteAgentInvoke>[1]): Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
   /** Re-open the authenticated share link after a successful lease renewal. */
   renewSharedProviderLink?(peer: string): Promise<unknown>;
   rgPath(): string;
@@ -129,6 +130,8 @@ export interface DeviceAgentServiceDeps {
   backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
   /** 远程执行器上仍会唤醒会话的后台命令有没有(见 StartRemoteAgentDeps.backgroundCommandWork)。 */
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
+  /** 远程插件引擎(ACP)连接释放远端运行实例时清空旧进程遗留的后台活动态。 */
+  onRemotePluginEngineReset?(sessionId: string): void;
   logger: Logger;
 }
 
@@ -834,6 +837,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
               : {}),
           }
         : {}),
+      ...(deps.onRemotePluginEngineReset
+        ? { onRemotePluginEngineReset: (sid: string) => deps.onRemotePluginEngineReset?.(sid) }
+        : {}),
       invoke: poller.invoke,
       poller,
       pool: poolFor(target),
@@ -1382,8 +1388,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
             // The allocate response can be lost after O has already changed M's
             // lease. Reconfirm A even when B's outcome is ambiguous.
             try {
-              await authorizeCurrentExecutor(previousModel);
-              await setModel(previousModel, { providerId: null });
+              await withoutScheduledModelDispatch(async () => {
+                await authorizeCurrentExecutor(previousModel);
+                await setModel(previousModel, { providerId: null });
+              });
             } catch (restoreError) {
               directTasks.delete(taskKey);
               log.warn('shared provider previous model could not be restored', { error: String(restoreError) });

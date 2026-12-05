@@ -119,7 +119,7 @@ export type DeepLinkPayload =
    */
   | {
       type: 'settings';
-      tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot';
+      tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups';
       connect?: string;
       focusDeviceId?: string;
       intent?: 'topup';

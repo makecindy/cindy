@@ -167,6 +167,7 @@ function providerRecoveryHarness() {
     providerShareDirectTargetActive: (target: string) => activeDirectTargets.has(target),
     revokedByRemote: revoked, readDeviceLinkSettings: () => ({ disabledControlDeviceIds: disabled }),
     arbiter: { isOwner: () => owner }, hasOfflineDirectPath: (id: string) => id === retained,
+    isDelegatedToLiveDaemon: () => false, daemonEdgeState: null,
     invalidatePluginOauth: () => {}, handleControllerOffline: () => {}, remoteControlConsent: { peerGone: () => {} },
     broadcast: () => {}, DEVICE_LINK_PUSH, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
     replayActiveSubscriptions: () => {}, deactivateAllControllers: () => {}, transportTimeoutReopen: { disposeWhere: () => {} },
@@ -314,7 +315,15 @@ describe('provider-share recovery bootstrap', () => {
 });
 const dispatchSource = ts.createSourceFile('dispatch.ts',
   readFileSync(resolve(mainRoot, 'device-link/dispatch.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
+function findModernTopicCapabilities(node: ts.Node): ts.VariableStatement | undefined {
+  if (ts.isVariableStatement(node) && node.declarationList.declarations.some((declaration) =>
+    ts.isIdentifier(declaration.name) && declaration.name.text === 'MODERN_TOPIC_CONTROLLER_CAPABILITIES')) return node;
+  return ts.forEachChild(node, findModernTopicCapabilities);
+}
+const modernTopicCapabilities = findModernTopicCapabilities(dispatchSource);
+if (!modernTopicCapabilities) throw new Error('Missing production constant: MODERN_TOPIC_CONTROLLER_CAPABILITIES');
 const inboundDispatch = new Script(ts.transpileModule([
+  modernTopicCapabilities.getText(dispatchSource),
   productionFunction(dispatchSource, 'sanitizeControllerCapabilities'),
   productionFunction(dispatchSource, 'handleLinkOpen'),
   'handleLinkOpen;',
@@ -423,6 +432,10 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Map(),
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
     DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+    CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
+    CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+    CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1: deviceLink.CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
+    CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1: deviceLink.CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
     app: { getVersion: () => 'test' }, computeAllowlistHash: () => 'test', LEGACY_TOPIC: registry.LEGACY_TOPIC,
     markControllerLinkActive: noOp, syncForwarding: noOp, flushRemoteInvokeResultOutbox: noOp,
     flushMakerEventBatchesFor: noOp, drainOfflinePushQueueTo: noOp,
@@ -584,6 +597,8 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       requiresSessionLink, openRemoteLink: (peer: string) => open(a.client, peer),
       DeviceLinkError, DL_SUBSCRIBE_CHANNEL, deviceName: () => 'Desktop A',
       CONTROLLER_CAPABILITIES: [], responsivenessTracker: null,
+      daemonOutboundLinks: new Set<string>(), isDelegatedToLiveDaemon: () => false,
+      invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: null }),
     });
     const remoteSubscribe = remoteSubscribeEntry.runInContext(a.context) as
       (peer: string, topics: string[]) => Promise<InvokeResultPayload>;
@@ -720,13 +735,25 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     const dispatch = readFileSync(resolve(mainRoot, 'device-link/dispatch.ts'), 'utf8')
       .replace(/\r\n/g, '\n');
 
-    const presenceHandler = deviceLinkHost.indexOf('client.onPresenceChanged');
+    // The presence callback is now a shared handler so the daemon inbound
+    // subscription path and the direct client path both use it. Assert the
+    // registration points at that handler and the handler itself applies the
+    // authoritative display name.
+    expect(deviceLinkHost).toContain('client.onPresenceChanged(handlePresenceEvent);');
+    const handlerStart = deviceLinkHost.indexOf(
+      'const handlePresenceEvent = (received: PresenceSnapshot): void => {',
+    );
+    const handlerEnd = deviceLinkHost.indexOf(
+      'onIncomingPresence = handlePresenceEvent;',
+      handlerStart,
+    );
     const applyPresenceName = deviceLinkHost.indexOf(
       'noteControllerDisplayName(snap.deviceId, snap.deviceName,',
-      presenceHandler,
     );
-    expect(presenceHandler).toBeGreaterThanOrEqual(0);
-    expect(applyPresenceName).toBeGreaterThan(presenceHandler);
+    expect(handlerStart).toBeGreaterThanOrEqual(0);
+    expect(handlerEnd).toBeGreaterThan(handlerStart);
+    expect(applyPresenceName).toBeGreaterThan(handlerStart);
+    expect(applyPresenceName).toBeLessThan(handlerEnd);
     const nameUpdater = deviceLinkHost.slice(
       deviceLinkHost.indexOf('export function noteControllerDisplayName('),
       deviceLinkHost.indexOf('async function readSshAccessDeviceDirectory('),

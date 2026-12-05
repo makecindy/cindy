@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import type { ChatActor, ChatSetHomeResult } from './chatServerClient';
 import { useChatClient } from './useChatServer';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { cacheCloudHome, patchCachedCloudHome, peekCachedCloudHome, readCachedCloudHome,
   subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
@@ -21,7 +21,7 @@ const NO_NAMES: ReadonlyMap<string, string> = new Map();
  */
 export function useCloudCompanionHome(enabled: boolean) {
   const api = useChatClient();
-  const { readDeviceList } = useDeviceLink();
+  const { readDeviceList } = useDeviceLinkActions();
   const getSnapshot = useCallback(() => peekCachedCloudHome(api.userId, api.realm), [api.userId, api.realm]);
   const cached = useSyncExternalStore(subscribeRemoteResourceCache, getSnapshot, getSnapshot);
   const deviceNames = useMemo(() => cached ? new Map(cached.deviceNames) : NO_NAMES, [cached]);

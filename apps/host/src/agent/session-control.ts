@@ -24,11 +24,14 @@ import { revokeTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/make
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import { makerToDbAgentKind } from '../../../desktop/src/shared/agentKindConversion.js';
+import { findModelGroupRoute } from '../../../desktop/src/shared/modelGroups.js';
 import { readModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import { readSessionSubscriptionAccountBinding } from '../../../desktop/src/main/subscription-accounts/session.js';
 import { accountIdValid } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { readTaskPoolAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { isPluginEngineTask } from '../../../desktop/src/main/maker-host/engineKind.js';
 import { assertHostTaskExecutionSupported } from './send-preflight.js';
 import { holdError } from './profile-hold.js';
 import { readHostDeviceName } from '../platform/machine-status.js';
@@ -110,6 +113,7 @@ export function createHostSessionControl(ports: {
       }), { resumeInteractions: params.action === 'resume' });
     },
     sessionExists: async id => Boolean(await ports.getMaker()?.getSessionMeta(id)),
+    isPluginEngineTask: async id => isPluginEngineTask(await ports.getMaker()?.getSessionMeta(id)),
     getLiveSession: getLive,
     getSessionActivitySnapshot: activity,
     getSessionRuntimeDetails: async id => {
@@ -127,7 +131,15 @@ export function createHostSessionControl(ports: {
           providerId: profiles.effective.providerId,
         })?.accountId
         : null;
-      const managedBy = readModelGroupSessionBinding(id, { repair: false }) ? 'model-group'
+      const modelGroupBinding = readModelGroupSessionBinding(id, { repair: false });
+      const boundModelGroup = modelGroupBinding
+        ? {
+            id: modelGroupBinding.selection.id,
+            name: findModelGroupRoute(readModelGroupsConfigForSelected(), modelGroupBinding.selection)?.name
+              ?? modelGroupBinding.selection.id,
+          }
+        : null;
+      const managedBy = modelGroupBinding ? 'model-group'
         : ports.readProviderGroupBinding(id) ? 'provider-group' : null;
       return {
         ...state,
@@ -144,6 +156,7 @@ export function createHostSessionControl(ports: {
             : locationKind === 'share' ? null : ports.getKnownDeviceName(effectiveDeviceId),
           ...(accountIdValid(accountId) ? { accountId } : {}),
           managedBy,
+          ...(boundModelGroup ? { modelGroup: boundModelGroup } : {}),
         },
         lastRouteChange: profiles.control.lastRouteChange,
       };
