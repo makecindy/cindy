@@ -41,6 +41,7 @@ import {
   recallMessage,
   getAccountEpoch,
   rearmAnchorToTrigger,
+  type ReplyPin,
 } from './outbound.js';
 import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
 import {
@@ -324,7 +325,8 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         /* swallow */
       }
     }
-    this.buffer = finalText;
+    // 只发结果: 回合中途收段(伙伴先向用户确认)只发这一段写给用户的正文, 不发过程区。
+    this.buffer = this.deps.resultOnly && options?.interimBody !== undefined ? options.interimBody : finalText;
     return this.doFinalize();
   }
 
@@ -574,12 +576,14 @@ function personalDeps(
   opts: { threadTs?: string } | undefined,
   claimedOpener: boolean,
   resultOnly = false,
+  pin: ReplyPin | null = null,
 ): FeishuStreamingDeps {
   const accountEpoch = getAccountEpoch();
   const scope = getScope();
   const log = getLog();
   const isCurrent = (): boolean => getAccountEpoch() === accountEpoch;
   const stay = { ...opts, advanceRound: false };
+  const answerAt = pin ? { ...stay, replyTo: pin } : stay;
   return {
     isCurrent,
     createCard: async (card) => (await sendCardRaw(openId, card, opts)).messageId,
@@ -589,7 +593,7 @@ function personalDeps(
         // 答案作为新消息发出才会提醒; 开场白卡留作话题根, 改成一句收尾。
         let sentId: string;
         try {
-          sentId = (await sendCardRaw(openId, card, stay)).messageId;
+          sentId = (await sendCardRaw(openId, card, answerAt)).messageId;
         } catch (err) {
           if (messageId === null || !isCurrent()) throw err;
           const msg = err instanceof Error ? err.message : String(err);
@@ -655,13 +659,13 @@ export async function start(
   const claimed = opts?.threadTs ? null : claimPatchableOpener(openId);
   const resultOnly = delivery?.resultOnly === true;
   if (claimed) {
-    const openerDeps = personalDeps(openId, opts, true, resultOnly);
+    const openerDeps = personalDeps(openId, opts, true, resultOnly, { messageId: claimed, replyInThread: false });
     return new FeishuStreamingTextHandle(resultOnly ? { ...openerDeps, resultOnly } : openerDeps, claimed, initial);
   }
   if (resultOnly) {
     // 开场不建卡, 但本回合的回复锚点照常在开场领取(群 / 话题的终稿仍挂在本轮触发消息上)。
-    advanceRoundAnchor(openId);
-    return new FeishuStreamingTextHandle({ ...personalDeps(openId, opts, false, true), resultOnly }, null, '');
+    const pin = advanceRoundAnchor(openId) ?? null;
+    return new FeishuStreamingTextHandle({ ...personalDeps(openId, opts, false, true, pin), resultOnly }, null, '');
   }
   const deps = personalDeps(openId, opts, false);
   const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), opts);

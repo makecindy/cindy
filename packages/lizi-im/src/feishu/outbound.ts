@@ -627,6 +627,15 @@ export function rearmAnchorToTrigger(laneUserId: string, expectedOpenerId: strin
   return true;
 }
 
+/**
+ * 某一轮自己的回复目标, 在开场领取时记下。「只发结果」的终稿按它发出, 不再看 lane 此刻
+ * 持有的锚点 — 终稿还在上传附件时下一轮可能已经领走了新锚点。
+ */
+export interface ReplyPin {
+  messageId: string;
+  replyInThread: boolean;
+}
+
 type SendTarget =
   | { kind: 'open_id'; id: string }
   | { kind: 'chat_id'; id: string }
@@ -669,13 +678,14 @@ function threadReplyAllowed(messageId: string): boolean {
  * 不到, 以「流式建卡」为回合锚点领取点在本编排下成立: agent turn 恒以流式卡
  * 开场, 一次性回复(slash 提示等)则一条消息领取一次。
  */
-function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string }): SendTarget | null {
+function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin }): SendTarget | null {
   const lane = decodeLaneUserId(userId);
   if (!lane && opts?.threadTs) {
     if (!opts.threadTs.startsWith('om_')) throw new Error('Invalid Feishu reply message id');
     return replyTarget(opts.threadTs, true);
   }
   if (!lane) return { kind: 'open_id', id: userId };
+  if (opts?.replyTo) return replyTarget(opts.replyTo.messageId, opts.replyTo.replyInThread);
 
   const state = S().laneAnchors.get(userId) ?? {
     queue: [],
@@ -712,10 +722,13 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
 
 /**
  * 不出站地领取本回合锚点(与流式建卡时 advanceRound 的领取规则相同)。「只发结果」的轮次
- * 开场不建卡, 由它在开场领取, 使本轮之后的出站(终稿、中途文件)仍挂在本轮触发消息上。
+ * 开场不建卡, 由它在开场领取, 返回本轮终稿的回复目标。普通群的引用名额同时记为已用:
+ * 与流式建卡一样只有答案引用提问, 中途的附件发群主流, 不会抢走答案的引用。
+ * 队列里没有新锚点时返回 null, 终稿按 lane 现有锚点发送(与原先一致)。
  */
-export function advanceRoundAnchor(userId: string): void {
-  if (!decodeLaneUserId(userId)) return;
+export function advanceRoundAnchor(userId: string): ReplyPin | null {
+  const lane = decodeLaneUserId(userId);
+  if (!lane) return null;
   const state = S().laneAnchors.get(userId) ?? {
     queue: [],
     held: null,
@@ -723,11 +736,12 @@ export function advanceRoundAnchor(userId: string): void {
     inThreadReply: false,
   };
   S().laneAnchors.set(userId, state);
-  if (state.queue.length === 0) return;
+  if (state.queue.length === 0) return null;
   state.held = state.queue.shift() ?? null;
   delete state.heldOpenerTrigger;
-  state.quotedHeld = false;
+  state.quotedHeld = state.held !== null && !lane.threadId;
   state.inThreadReply = false;
+  return state.held ? { messageId: state.held, replyInThread: false } : null;
 }
 
 /**
@@ -810,7 +824,7 @@ export async function sendNotification(userId: string, markdown: string): Promis
   return createMessage({ kind: 'open_id', id: userId }, 'interactive', JSON.stringify(buildInteractiveCardV1({ body: markdown, buttons: [] })));
 }
 
-async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string }): Promise<SendTarget> {
+async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin }): Promise<SendTarget> {
   let target = resolveSendTarget(userId, opts);
   const lane = decodeLaneUserId(userId);
   if (!target && lane?.threadId) {
@@ -845,7 +859,7 @@ async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean
 /** Keep lookup and delivery on the same account across their async boundary. */
 async function withSendTarget<T>(
   userId: string,
-  opts: { advanceRound?: boolean; threadTs?: string } | undefined,
+  opts: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin } | undefined,
   send: (target: SendTarget) => Promise<T>,
 ): Promise<T> {
   return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, async () => {
@@ -1342,7 +1356,7 @@ export async function patchCardRaw(messageId: string, cardJson: unknown): Promis
 export async function sendCardRaw(
   userId: string,
   cardJson: unknown,
-  opts?: { threadTs?: string; advanceRound?: boolean },
+  opts?: { threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin },
 ): Promise<{ messageId: string }> {
   return withSendTarget(userId, { advanceRound: true, ...opts }, (target) => createMessage(
     target,

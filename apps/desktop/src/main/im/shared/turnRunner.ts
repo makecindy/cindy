@@ -4025,14 +4025,19 @@ export function createTurnRunner(
    * 纯文本快答没有 tool_use, renderActivity 返回空串, 视图与旧行为逐字一致。
    */
   function composeStreamingView(turn: TurnState, final = turn.done): string {
-    const rawBody = turn.outputCardPrefix
-      ? turn.outputCardPrefix + turn.presenter.wholeText()
-      : turn.presenter.wholeText();
-    const body = composeOutboundBody(rawBody, final);
+    const body = composeStreamingBody(turn, final);
     if (turn.done) return body;
     // 过程区在上、正文在下的合成骨架与官方 bot 共用(presenter.composeRunning →
     // composeProgressView); 纯文本快答无 tool_use 时过程区为空, 视图与旧行为逐字一致。
     return turn.presenter.composeRunning(body);
+  }
+
+  /** 这一轮写给用户的正文(不含过程区)。 */
+  function composeStreamingBody(turn: TurnState, final = turn.done): string {
+    const rawBody = turn.outputCardPrefix
+      ? turn.outputCardPrefix + turn.presenter.wholeText()
+      : turn.presenter.wholeText();
+    return composeOutboundBody(rawBody, final);
   }
 
   /** Project only the outbound copy; persistence keeps the original component events. */
@@ -5835,7 +5840,8 @@ export function createTurnRunner(
     const view = composeStreamingView(turn);
     if (view.length > 0) {
       try {
-        await turn.streamingHandle.finalize(view);
+        // 「只发结果」的渠道只发这一段的正文, 不把过程区当成一条新消息推给用户。
+        await turn.streamingHandle.finalize(view, { interimBody: composeStreamingBody(turn) });
       } catch (err) {
         log.warn(
           `finalizeActiveStream: finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,

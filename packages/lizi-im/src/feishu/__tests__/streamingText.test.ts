@@ -373,6 +373,27 @@ describe('feishu streaming text', () => {
     expect(mocks.sendText).not.toHaveBeenCalled();
   });
 
+  // 伙伴中途向用户确认(权限 / 提问)前会先收起这一段: 只发结果时不把过程区发进飞书,
+  // 只有这一段里真正写给用户的正文才作为一条消息发出; 没有正文就什么都不发。
+  it('drops the process view when a result-only segment closes before a question', async () => {
+    const quiet = await start('ou_owner', undefined, undefined, { resultOnly: true });
+    await quiet.finalize('⏳ 运行中 · 查数据', { interimBody: ' ' });
+    expect(mocks.sendCardRaw).not.toHaveBeenCalled();
+
+    const spoken = await start('ou_owner', undefined, undefined, { resultOnly: true });
+    await spoken.finalize('⏳ 运行中 · 查数据\n\n先确认一下范围', { interimBody: '先确认一下范围' });
+    expect(mocks.sendCardRaw).toHaveBeenCalledTimes(1);
+    const sent = cardMarkdown(mocks.sendCardRaw.mock.calls[0][1]);
+    expect(sent).toContain('先确认一下范围');
+    expect(sent).not.toContain('运行中');
+  });
+
+  it('keeps the segment view when result-only is off', async () => {
+    const handle = await start('ou_owner');
+    await handle.finalize('⏳ 运行中 · 查数据', { interimBody: '' });
+    expect(markdownContent(mocks.patchCardRaw.mock.calls.at(-1)?.[1])).toContain('运行中');
+  });
+
   it('claims the round anchor up front and replies once in a result-only group turn', async () => {
     const handle = await start('g/oc_chat', 'working', undefined, { resultOnly: true });
     expect(mocks.advanceRoundAnchor).toHaveBeenCalledExactlyOnceWith('g/oc_chat');

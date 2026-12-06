@@ -418,6 +418,32 @@ describe('feishu outbound lane routing', () => {
     expect(larkMocks.patch).not.toHaveBeenCalled();
   });
 
+  // 本轮中途先出站的附件(文件比答案卡先发)不能用掉答案的引用: 答案仍引用本轮提问。
+  it('keeps the result-only answer quoting its question after a mid-turn attachment', async () => {
+    outbound.pushReplyAnchor('g/oc_g', 'om_q1');
+    const handle = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    await outbound.sendText('g/oc_g', 'attachment sent before the answer');
+    await handle.finalize('answer');
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: { message_id: 'om_q1' },
+        data: expect.objectContaining({ msg_type: 'interactive', content: expect.stringContaining('answer') }),
+      }),
+    );
+  });
+
+  // 上一轮的终稿还在上传附件时下一轮已经开工: 两个答案仍各自挂在自己的提问下。
+  it('keeps each result-only answer on its own question when rounds overlap', async () => {
+    outbound.pushReplyAnchor('g/oc_g', 'om_q1');
+    const first = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    outbound.pushReplyAnchor('g/oc_g', 'om_q2');
+    const second = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    await first.finalize('first answer');
+    await second.finalize('second answer');
+    expect(larkMocks.reply.mock.calls.map((call) => (call[0] as { path: { message_id: string } }).path.message_id))
+      .toEqual(['om_q1', 'om_q2']);
+  });
+
   it('delivers permission cards to the owner DM with the note prefixed', async () => {
     outbound.pushReplyAnchor('g/oc_g', 'om_t');
     await outbound.sendInteractive(

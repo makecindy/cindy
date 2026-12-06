@@ -413,6 +413,11 @@ export interface StreamingProcessRecord {
 export interface StreamingFinalizeOptions {
   /** 本轮的过程记录; 没有工作项的快答不带。 */
   process?: StreamingProcessRecord;
+  /**
+   * 回合中途收段(伙伴先向用户确认权限或提问)时, 这一段里写给用户的正文, 不含过程区。
+   * 只在「只发结果」的渠道生效: 它只发这段正文, 为空就不发; 其他情况照常使用 finalText。
+   */
+  interimBody?: string;
 }
 
 /** Handle returned by `startStreamingText`; allows throttled append + finalise. */
