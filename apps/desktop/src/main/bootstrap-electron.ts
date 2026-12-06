@@ -1813,10 +1813,17 @@ function installHostClientMode(): boolean {
       }
     },
     onConnectionState: (state) => {
+      const wasConnected = hostConnectionState?.status === 'connected';
       hostConnectionState = state;
       sendToAllWindows('host-client:connection', state);
       if (state.status !== 'connected') {
         dismissAllPluginConfirmations();
+      } else if (!wasConnected) {
+        const owner = readImOwner();
+        if (owner?.dataOwnerId) {
+          startImConnection();
+          for (const provider of ['telegram', 'feishu', 'discord']) notifyImStatus({ provider }, owner);
+        }
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {

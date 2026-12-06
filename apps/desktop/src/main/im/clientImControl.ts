@@ -102,9 +102,16 @@ export function createClientImBindingReader(client: HostClient, readOwner: () =>
   return async (): Promise<ImBindingSnapshotRow[]> => {
     const owner = readOwner();
     if (!owner?.dataOwnerId) throw createIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
-    const rows = await client.request('/control/im-client/telegram', { action: HOST_IM_LIST_BINDINGS, owner }, AbortSignal.timeout(10_000));
-    const current = readOwner();
-    if (current?.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration) {
+    const ownerIsCurrent = () => {
+      const current = readOwner();
+      return current?.dataOwnerId === owner.dataOwnerId && current.ownerGeneration === owner.ownerGeneration;
+    };
+    const request = () => client.request('/control/im-client/telegram', { action: HOST_IM_LIST_BINDINGS, owner }, AbortSignal.timeout(10_000));
+    const rows = await request().catch(error => {
+      if (ownerIsCurrent() && isTransientImReadError(error)) return request();
+      throw error;
+    });
+    if (!ownerIsCurrent()) {
       throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
     }
     if (!Array.isArray(rows) || rows.some(row => !row || typeof row.channel !== 'string' ||
@@ -115,6 +122,12 @@ export function createClientImBindingReader(client: HostClient, readOwner: () =>
     }
     return rows;
   };
+}
+
+function isTransientImReadError(error: unknown): boolean {
+  const failure = error as { code?: unknown; name?: unknown } | null;
+  return error instanceof TypeError || failure?.name === 'TimeoutError' ||
+    failure?.code === 'CONNECTION_FAILED' || failure?.code === 'PRECONDITION_FAILED';
 }
 
 const stateChannels = {
@@ -144,11 +157,17 @@ export function createClientImStatusRelay(
     }
     const flight = { owner, changed: false };
     flights.set(provider, flight);
+    const isCurrent = () => flights.get(provider) === flight && matches(owner, readOwner());
+    const readState = () => read(provider, stateChannels[provider], undefined);
     const refresh = async () => {
       do {
         flight.changed = false;
-        const state = await read(provider, stateChannels[provider], undefined).catch(() => undefined);
-        if (flights.get(provider) !== flight || !matches(owner, readOwner())) return;
+        const state = await readState().catch(error => {
+          if (isCurrent() && !flight.changed && isTransientImReadError(error)) {
+            return readState().catch(() => undefined);
+          }
+        });
+        if (!isCurrent()) return;
         if (!flight.changed && state) {
           const update = provider === 'feishu' && 'ownerOpenId' in state
             ? { status: state.status, error: null, ownerOpenId: state.ownerOpenId }

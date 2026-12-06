@@ -119,6 +119,7 @@ test('IM settings reject stale owners and hold before writer dispatch and cannot
 // discard the result if the owner changes while awaiting the transport.
 test('a Host binding snapshot is read-only and fenced against owner changes', async t => {
   let owner = oldOwner;
+  let failRead = false;
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
   const row = { channel: 'wecom', botContextId: 'fixture-bot', userId: 'fixture-person',
@@ -128,6 +129,10 @@ test('a Host binding snapshot is read-only and fenced against owner changes', as
     async telegramControl(input, scope) {
       assert.equal(scope.nativeClient, true);
       assert.equal(input.action, HOST_IM_LIST_BINDINGS);
+      if (failRead) {
+        failRead = false;
+        throw createIpcError('PRECONDITION_FAILED', 'Fixture transient failure');
+      }
       entered.resolve();
       await release.promise;
       return [row];
@@ -140,6 +145,7 @@ test('a Host binding snapshot is read-only and fenced against owner changes', as
   release.resolve();
   await pending;
   owner = oldOwner;
+  failRead = true;
   assert.deepEqual(await read(), [row]);
 });
 
@@ -403,7 +409,12 @@ test('an attached settings window receives the late Feishu status and drops stal
   t.after(async () => { await feishu.close(); await rm(profileDir, { recursive: true, force: true }); });
   const { client, baseUrl } = await withIngress(t, {
     events,
-    feishuControl(body, scope) { if (body.action === 'list') readCount++; return feishu.control(body, scope); },
+    feishuControl(body, scope) {
+      if (body.action === 'list' && ++readCount === 1) {
+        throw createIpcError('PRECONDITION_FAILED', 'Fixture transient failure');
+      }
+      return feishu.control(body, scope);
+    },
   });
   const run = createClientImControl(client, () => windowOwner);
   const relay = createClientImStatusRelay(run, () => windowOwner, (channel, state) => {
@@ -428,7 +439,7 @@ test('an attached settings window receives the late Feishu status and drops stal
   statusListener?.(transportStatus);
   await nextStatus.promise;
   assert.deepEqual(sent, [['feishuBot:status-change', { status: 'connected', error: null, ownerOpenId: 'ou_fixture' }]]);
-  assert.equal(readCount, 1);
+  assert.equal(readCount, 2);
 
   const abort = new AbortController();
   try {

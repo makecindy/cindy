@@ -382,8 +382,6 @@ describe('Feishu owner binding updates', () => {
 
   it('keeps the active socket and owner when teardown loses its write admission', async () => {
     mocks.firstAllowed.mockReturnValue('ou_previous_owner');
-    const notice = Promise.withResolvers<{ messageId: string }>();
-    mocks.sendText.mockReturnValueOnce(notice.promise);
     const connecting = wsClient.start(credentials, { announceLifecycle: false });
     latestClient().options.onReady?.();
     await expect(connecting).resolves.toBe('connected');
@@ -391,14 +389,29 @@ describe('Feishu owner binding updates', () => {
     const beforeTeardown = vi.fn(() => { throw refused; });
     const afterTeardown = vi.fn();
     const stop = wsClient.stop({ clearOwnerBeforeIdle: true, beforeTeardown, afterTeardown });
-    expect(mocks.sendText).toHaveBeenCalledOnce();
-    expect(beforeTeardown).not.toHaveBeenCalled();
-    notice.resolve({ messageId: 'om_fixture' });
     await expect(stop).rejects.toBe(refused);
+    expect(beforeTeardown).toHaveBeenCalledOnce();
+    expect(mocks.sendText).not.toHaveBeenCalled();
     expect(mocks.close).not.toHaveBeenCalled();
     expect(mocks.clearOwner).not.toHaveBeenCalled();
     expect(afterTeardown).not.toHaveBeenCalled();
     expect(wsClient.getCurrentStatus()).toBe('connected');
+  });
+
+  it('commits guarded teardown without sending a lifecycle notice or yielding before close', async () => {
+    mocks.firstAllowed.mockReturnValue('ou_previous_owner');
+    const connecting = wsClient.start(credentials, { announceLifecycle: false });
+    latestClient().options.onReady?.();
+    await expect(connecting).resolves.toBe('connected');
+    const afterTeardown = vi.fn(() => expect(mocks.close).toHaveBeenCalledOnce());
+    const stop = wsClient.stop({
+      beforeTeardown: () => expect(mocks.close).not.toHaveBeenCalled(),
+      afterTeardown,
+    });
+    expect(afterTeardown).toHaveBeenCalledOnce();
+    await stop;
+    expect(mocks.sendText).not.toHaveBeenCalled();
+    expect(wsClient.getCurrentStatus()).toBe('idle');
   });
 
   it('clears the owner before broadcasting the credentials-cleared idle state', async () => {

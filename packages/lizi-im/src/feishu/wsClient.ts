@@ -617,38 +617,33 @@ export async function stop(opts: StopOptions = {}): Promise<void> {
   const pendingAccount = opts.nextAccount
     ? { appId: opts.nextAccount.appId, service: opts.nextAccount.service }
     : null;
-  const publishPendingAccount = () => {
+  try {
+    opts.beforeTeardown?.();
     if (opts.discardPendingTopicLeases) S().pendingStartAccount = null;
     else if (pendingAccount) S().pendingStartAccount = pendingAccount;
-  };
-  if (!opts.beforeTeardown) publishPendingAccount();
-  try {
-    await stopCurrentClient(opts, publishPendingAccount);
+    await stopCurrentClient(opts);
   } catch (err) {
     if (pendingAccount && S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
     throw err;
   }
 }
 
-async function stopCurrentClient(opts: StopOptions, publishPendingAccount: () => void): Promise<void> {
+async function stopCurrentClient(opts: StopOptions): Promise<void> {
   const log = getLog();
-  const beginTeardown = () => {
-    S().connectionRetry.reset();
-    S().botOpenIdRetry.reset();
-    S().retryStart = null;
-    if (opts.discardPendingTopicLeases) {
-      S().topicLeaseDiscardThroughGeneration = Math.max(
-        S().topicLeaseDiscardThroughGeneration,
-        S().lifecycleGeneration,
-      );
-    }
-    S().acceptingInbound = false;
-    S().lifecycleGeneration += 1;
-  };
+  S().connectionRetry.reset();
+  S().botOpenIdRetry.reset();
+  S().retryStart = null;
+  if (opts.discardPendingTopicLeases) {
+    S().topicLeaseDiscardThroughGeneration = Math.max(
+      S().topicLeaseDiscardThroughGeneration,
+      S().lifecycleGeneration,
+    );
+  }
   // Close the logical ingress gate before awaiting the offline announcement.
   // Lark may still deliver callbacks while stop is waiting on network I/O;
   // those callbacks must never reach account-scoped host state after logout.
-  if (!opts.beforeTeardown) beginTeardown();
+  S().acceptingInbound = false;
+  S().lifecycleGeneration += 1;
   log.info(
     `[feishu/wsClient] stop requested reason=${opts.reason ?? 'unspecified'} status=${S().currentStatus} hasClient=${S().client ? 'yes' : 'no'} keepStatus=${opts.keepStatus ? 'yes' : 'no'} announceOffline=${opts.announceOffline === false ? 'no' : 'yes'} offlineTimeoutMs=${opts.offlineTimeoutMs ?? DEFAULT_OFFLINE_ANNOUNCE_TIMEOUT_MS}`,
   );
@@ -656,7 +651,7 @@ async function stopCurrentClient(opts: StopOptions, publishPendingAccount: () =>
   // 时 SDK 可能在 close() 之前先记录一条 reconnect 日志, 导致状态切到
   // 'reconnecting', 若只检查 'connected' 则 offline 通知会静默丢失。
   if (
-    opts.announceOffline !== false &&
+    !opts.beforeTeardown && opts.announceOffline !== false &&
     S().client &&
     (S().currentStatus === 'connected' || S().currentStatus === 'reconnecting')
   ) {
@@ -683,11 +678,6 @@ async function stopCurrentClient(opts: StopOptions, publishPendingAccount: () =>
     log.info(
       `[feishu/wsClient] offline announcement skipped status=${S().currentStatus} hasClient=${S().client ? 'yes' : 'no'}`,
     );
-  }
-  if (opts.beforeTeardown) {
-    opts.beforeTeardown();
-    publishPendingAccount();
-    beginTeardown();
   }
   const closingClient = S().client;
   if (closingClient) {
