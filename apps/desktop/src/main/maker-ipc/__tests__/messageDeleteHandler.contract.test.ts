@@ -15,7 +15,7 @@ describe("performMessageDeletion", () => {
       source.indexOf('export function broadcastMessageDeleted'),
     );
 
-    expect(deletionBlock).toContain('const latest = await latestVisiblePreviewRow(sessionId);');
+    expect(deletionBlock).toContain('const latest = await latestVisiblePreviewRow(sessionId, dbClient);');
     expect(deletionBlock).toContain(
       'preview = extractMessagePreview(latest?.content, latest?.role);',
     );

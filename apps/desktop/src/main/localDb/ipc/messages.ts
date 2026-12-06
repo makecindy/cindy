@@ -1007,11 +1007,12 @@ export async function commitMessageDeletion(
   updatedAt: number;
   preview: string | null;
 }> {
+  const dbClient = getDbClient();
   const now = Date.now();
   const result = await (async () => {
     invalidateSessionGetFlight(sessionId);
     try {
-      return await getDbClient().tx('message.delete', {
+      return await dbClient.tx('message.delete', {
         sessionId,
         clientIds,
         ...(subagentTurnWindow ? { subagentTurnWindow } : {}),
@@ -1071,7 +1072,7 @@ export async function commitMessageDeletion(
   // 口径要动得连 maker-shared/sessionList 的 messageCountLabel 一起改。
   let preview: string | null = null;
   try {
-    const latest = await latestVisiblePreviewRow(sessionId);
+    const latest = await latestVisiblePreviewRow(sessionId, dbClient);
     preview = extractMessagePreview(latest?.content, latest?.role);
     // Keep the transaction's invalidation. Only SQL backfill may populate the
     // raw Markdown cache; persisting this display text would parse code literals
@@ -1437,6 +1438,7 @@ export async function createMessage(
     broadcastOwnerScope?: DataOwnerBroadcastScope | null;
   },
 ): Promise<Message> {
+  const ownerScope = opts?.broadcastOwnerScope ?? captureOwnerBroadcastScope();
   const dbClient = getDbClient();
   invalidateSessionGetFlight(sessionId);
   let writeResult: Awaited<ReturnType<typeof writeMessageRow>>;
@@ -1486,9 +1488,9 @@ export async function createMessage(
   // 的 makerChatStore push 到 in-memory state, 让消息流实时刷新。
   // Renderer 自己调 createMessage IPC 时也会触发这个 broadcast, 但因为它已经
   // 主动 push 过, 监听端按 (sessionId, clientId) dedupe 就不会重复显示。
-  if (opts?.shouldBroadcast?.() !== false) {
-    broadcastMessageRow(sessionId, msg, opts?.broadcastOwnerScope);
-    await maybeBroadcastSessionListPreview(sessionId, restoredRow, opts?.broadcastOwnerScope);
+  if (opts?.shouldBroadcast?.() !== false && isOwnerBroadcastScopeCurrent(ownerScope)) {
+    broadcastMessageRow(sessionId, msg, ownerScope);
+    await maybeBroadcastSessionListPreview(sessionId, restoredRow, ownerScope, opts?.shouldBroadcast);
   }
   // chat-history-embedder hook (Phase 1.2) —— fire-and-forget, 不 await。
   // 内部已有 enabled / cutoff / role / size 守卫; 关闭状态下零成本直接 return。
