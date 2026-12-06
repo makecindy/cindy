@@ -4880,6 +4880,18 @@ export function captureLocalWorkerReport(
 }
 
 /**
+ * 跨设备回报（remoteWorkerBridge 的 invokeTool 带 manageWorkerStatus:false）的只落结论
+ * 变体：与本地回执同一条数据路径（latest_report 投影 + 六态映射 + 队列来源登记），
+ * 但不结算欠回报——结算权在持有已回报派活输入的远程运行时（runReportDelivery）。
+ */
+export function persistWorkerReportOutcome(
+  sessionId: string,
+): (accepted: boolean, receipt?: WorkerReportReceipt) => Promise<void> {
+  if (!orcaTeamServiceForEvents) throw new Error('Orca team service is not initialized');
+  return orcaTeamServiceForEvents.persistWorkerReportOutcome(sessionId);
+}
+
+/**
  * 只落库、不派发、不结算的结构化进度回报。progress 走这里，因此不占 Lead 的 turn 或队列。
  * 身份已由 bridge 的 resolveWorkerLink 核实，这里只按 sessionId 找归属 worker。
  */

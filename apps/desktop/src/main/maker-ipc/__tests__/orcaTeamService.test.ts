@@ -2228,6 +2228,29 @@ describe('OrcaTeamService', () => {
     expect(deps.setWorkerLatestReport).toHaveBeenCalledWith('worker-1', expect.objectContaining({ state: 'waiting' }));
   });
 
+  // 跨设备回报（P2 codex-connector 2026-12-07）：跨设备路径（manageWorkerStatus:false）
+  // 之前只渲染不落库——waiting/failed 不映射、dropped 不清未读。persistWorkerReportOutcome
+  // 与本地回执同一条数据路径，但不结算欠回报：结算权在远程运行时（runReportDelivery 的
+  // settleTeam），它持有已回报派活输入。
+  it('persists a cross-device report outcome without settling the lead obligation', async () => {
+    const { deps, getWorker, service } = createDeps();
+    await service.sendToWorker({
+      callerLeadSessionId: 'lead-1',
+      targetSessionId: 'worker-session-1',
+      message: '干活',
+    });
+    await service.persistWorkerReportOutcome('worker-session-1')(true, {
+      delivered: true,
+      report: { state: 'waiting', summary: '做完了，等人工确认' },
+    });
+
+    // 六态映射照常生效：waiting 落 idle，latest_report 带上结构化回报。
+    expect(getWorker().status).toBe('idle');
+    expect(deps.setWorkerLatestReport).toHaveBeenCalledWith('worker-1', expect.objectContaining({ state: 'waiting' }));
+    // 只落结论：欠回报仍未结算（对照 captureLocalWorkerReport 路径的当场结算）。
+    expect(service.hasPendingWorkerReports('lead-1')).toBe(true);
+  });
+
   // A 轮派活的回执在途时用户又发了新消息（直连轮 B）：行已被 B 改回 running，
   // A 的旧回执落地时不得按 A 保存的终态把 B 的 running 覆盖成 done，也不得写 latest_report。
   it('does not let an in-flight dispatch report overwrite a newer direct turn', async () => {

@@ -169,6 +169,16 @@ export interface OrcaBridgeMcpDeps {
     sessionId: string,
   ) => (accepted: boolean, receipt?: OrcaWorkerReportReceipt) => Promise<void>;
   /**
+   * Cross-device variant of the same receipt path (latest_report projection, six-state outcome
+   * mapping, queue-source registration) that does NOT settle the Lead obligation: settlement
+   * of the reported inputs belongs to the remote runtime (runReportDelivery's settleTeam).
+   * P2 2026-12-07: without it a cross-device `manageWorkerStatus:false` report was rendered
+   * but never persisted, so waiting/failed never mapped and dropped never cleared unread.
+   */
+  persistWorkerReportOutcome?: (
+    sessionId: string,
+  ) => (accepted: boolean, receipt?: OrcaWorkerReportReceipt) => Promise<void>;
+  /**
    * Persist a report-only update (progress) without dispatching it to the Lead and
    * without settling the assignment: internal progress must cost neither a model turn
    * nor a queued message.
@@ -1216,8 +1226,9 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
               }
             };
             bindLiveLead();
-            const finishReport = options.manageWorkerStatus !== false
-              ? deps.captureLocalWorkerReport?.(link.workerSessionId) : undefined;
+            const finishReport = options.manageWorkerStatus === false
+              ? deps.persistWorkerReportOutcome?.(link.workerSessionId)
+              : deps.captureLocalWorkerReport?.(link.workerSessionId);
             let accepted = false;
             let reportReceipt: OrcaWorkerReportReceipt = { delivered: false };
             try {
@@ -1287,9 +1298,9 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
           const markLeadDispatchAccepted = prepareLeadAcceptance(liveEntry);
           // Reporting settles the obligation, not the turn. The Host retains its captured
           // identity until the product terminal; execution-device settlement stays separate.
-          const finishReport = options.manageWorkerStatus !== false
-            ? deps.captureLocalWorkerReport?.(link.workerSessionId)
-            : undefined;
+          const finishReport = options.manageWorkerStatus === false
+            ? deps.persistWorkerReportOutcome?.(link.workerSessionId)
+            : deps.captureLocalWorkerReport?.(link.workerSessionId);
           let reportAccepted = false;
           // Queued reports settle the obligation too, but have not reached the Lead yet.
           let reportReceipt: OrcaWorkerReportReceipt = { delivered: false };

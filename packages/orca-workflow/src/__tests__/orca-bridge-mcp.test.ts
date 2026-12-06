@@ -741,6 +741,39 @@ describe('orca_worker_bridge MCP helpers', () => {
     );
   });
 
+  // 跨设备路径（remoteWorkerBridge 的 invokeTool 带 manageWorkerStatus:false）：report
+  // 之前只渲染不落库（P2 codex-connector 2026-12-07）。改走 persistWorkerReportOutcome，
+  // captureLocalWorkerReport 不再参与跨设备回执。
+  it('persists the cross-device report through persistWorkerReportOutcome', async () => {
+    const lead = makeSession('lead-1');
+    const persistOutcome = vi.fn<(accepted: boolean, receipt?: OrcaWorkerReportReceipt) => Promise<void>>(async () => {});
+    const persistWorkerReportOutcome = vi.fn(() => persistOutcome);
+    const h = makeWorkerBridgeLeadHarness(lead, undefined, undefined, { persistWorkerReportOutcome });
+    const report = { state: 'waiting' as const, summary: '做完了，等人工确认' };
+    const ctx = {
+      agentKind: 'claude-code',
+      workingDir: '/repo',
+      mcpCallerKind: 'root' as const,
+      mcpCallerAttested: true,
+      vendorOptions: {
+        orcaRole: 'worker' as const,
+        orcaWorkerId: 'worker-1',
+        orcaWorkerSessionId: 'worker-session-1',
+      },
+    };
+
+    const json = parseToolJson(await h.provider.invokeTool(ctx as never, 'send_to_lead', {
+      worker_id: 'worker-1',
+      message: '做完了，等人工确认',
+      report,
+    }, { manageWorkerStatus: false }));
+
+    expect(json).toMatchObject({ ok: true });
+    expect(h.captureLocalWorkerReport).not.toHaveBeenCalled();
+    expect(persistWorkerReportOutcome).toHaveBeenCalledWith('worker-session-1');
+    expect(persistOutcome).toHaveBeenCalledExactlyOnceWith(true, { delivered: true, report });
+  });
+
   // 桌面实际走的是宿主派发这条路径：回执漏掉 report，captureLocalWorkerReport 就会把它
   // 当成旧自由文本回报，latestReport 与结论状态映射全部丢失（Greptile P1）。
   // 生产入口：send_to_lead handler + dispatchInterAgentMessage；unit tier。

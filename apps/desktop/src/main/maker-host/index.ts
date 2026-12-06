@@ -157,6 +157,7 @@ import {
   captureRemoteWorkerReportSettlement,
   deliverRemoteWorkerReport,
   captureLocalWorkerReport,
+  persistWorkerReportOutcome,
   recordWorkerReport,
   getOrcaWorkerReportQueue,
   getSessionActiveInputClientIds,
@@ -1417,6 +1418,9 @@ export function getMaker(): Maker {
       },
       dispatchInterAgentMessage,
       captureLocalWorkerReport,
+      // 跨设备回报（remoteWorkerBridge 的 invokeTool 带 manageWorkerStatus:false）：
+      // 只落结论投影与六态映射，欠回报结算仍在远程运行时。
+      persistWorkerReportOutcome,
       recordWorkerReport: (sessionId, report) => recordWorkerReport(sessionId, report),
       // 宿主队列服务在 IPC 注册时创建(晚于本 deps 构造, 早于任何 bridge 回调), 调用时再取。
       workerReportQueue: {
