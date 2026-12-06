@@ -1,5 +1,5 @@
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
-import { ImageLightbox } from "./ImageLightbox";
+import { ImageLightbox, type ImageLightboxComparison } from "./ImageLightbox";
 import { buildMediaPayload, type AudioAttachmentPhase } from "./messagePayload";
 import {
   BotGroupTextAttachmentPreview,
@@ -39,6 +39,7 @@ import type { MobileMediaPlayerStatus } from "./mediaPlayerWebViewHtml";
 import { resolvedUrlKind } from "@/debug/fileDiagnostics";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
 import { downloadRemoteMediaShareTemp } from "./remoteMediaDiskCacheExpo";
+import type { ResolveRemoteMediaFn } from "./remoteMedia";
 
 export interface ResolvedPreviewFile {
   url: string;
@@ -50,6 +51,7 @@ export interface ResolvedPreviewFile {
 /** The caller authorizes each open. URLs remain transport references, never share payloads. */
 export function RemoteAttachmentPreview(props: {
   name: string;
+  imageComparison?: ImageLightboxComparison;
   mediaKind?: 'audio' | 'video';
   resolve(signal: AbortSignal, forceRefresh?: boolean): Promise<ResolvedPreviewFile>;
   onAudioPhaseChange?: (phase: AudioAttachmentPhase) => void;
@@ -80,6 +82,14 @@ export function RemoteAttachmentPreview(props: {
       signal?.removeEventListener("abort", abort);
     }
   }, []);
+  const resolveImage = useCallback<ResolveRemoteMediaFn>(async (_media, options) => ({
+    ossKey: "",
+    size: 0,
+    expiresAt: "",
+    mimeType: "application/octet-stream",
+    ...(await resolve(options?.signal, options?.forceRefresh)),
+    previewable: true,
+  }), [resolve]);
   const textKind = props.mediaKind ? null : botGroupTextAttachmentPreviewKind(props.name);
   if (textKind)
     return (
@@ -102,6 +112,7 @@ export function RemoteAttachmentPreview(props: {
   if (!props.mediaKind && attachmentPreviewKind(props.name) === "image")
     return (
       <ImageLightbox
+        imageComparison={props.imageComparison}
         resolveOpaqueSource
         images={[
           {
@@ -115,14 +126,7 @@ export function RemoteAttachmentPreview(props: {
           },
         ]}
         initialUrl={props.name}
-        onResolveRemoteMedia={async (_, options) => ({
-          ossKey: "",
-          size: 0,
-          expiresAt: "",
-          previewable: true,
-          mimeType: "application/octet-stream",
-          ...(await resolve(options?.signal)),
-        })}
+        onResolveRemoteMedia={resolveImage}
         onShareImage={async (_image, uri, mimeType) => {
           const copy = await downloadRemoteMediaShareTemp(
             uri,
