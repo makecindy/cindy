@@ -541,7 +541,8 @@ function hostRoutedPluginEngineModelName(
   hostProviderId: string,
   modelId: string,
 ): string | undefined {
-  if (!engine?.hostModelRouting?.protocols.length) return undefined;
+  const protocols = engine?.hostModelRouting?.protocols;
+  if (!protocols?.length) return undefined;
   const provider = providers.find((item) => item.id === hostProviderId);
   if (!provider) return undefined;
   // Same runtime preference as the ordinary host proxy. Resolve labels without
@@ -555,7 +556,18 @@ function hostRoutedPluginEngineModelName(
   const comparison = modelProtocolComparison(provider, models);
   for (const agent of agents) {
     const protocol = providerWireProtocolForApi(comparison.forAgent(agent)?.outbound);
-    if (engine.hostModelRouting?.protocols.some((supported) => supported === protocol)) return models[agent]?.name;
+    if (protocols.some(supported => supported === protocol)) return models[agent]?.name;
+  }
+  // The active provider interface may declare a wire ID distinct from its
+  // catalog key. Resolve that binding only for an API this engine can use.
+  for (const agent of agents) {
+    const matches = provider.models[agent]?.filter((model) => {
+      const binding = model.selectedInterface;
+      if (binding?.wireModelId !== modelId) return false;
+      const protocol = providerWireProtocolForApi(binding.api);
+      return protocols.some(supported => supported === protocol);
+    });
+    if (matches?.length) return matches.length === 1 ? matches[0]?.name : undefined;
   }
   return undefined;
 }

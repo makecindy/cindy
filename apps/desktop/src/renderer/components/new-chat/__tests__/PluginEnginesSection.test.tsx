@@ -1016,6 +1016,25 @@ describe('host-routed plugin engine trigger', () => {
     expect(trigger.textContent).toBe('Grok 4.7');
   });
 
+  // Codex review #15838, unit/jsdom: the chosen provider's active interface
+  // can use a different ID from the catalog row. The existing cases only
+  // exercise identical IDs. Render the real trigger with a saved wire ID.
+  it('shows the catalog name for the saved wire ID of the host model interface', () => {
+    const wireModelId = 'fixture-wire-id';
+    const provider = source('custom-host', {
+      ...row('fixture-catalog-id', 'Host catalog model'),
+      selectedInterface: {
+        profileId: 'fixture-interface', providerId: 'custom-host', revision: '1',
+        api: 'openai-responses', wireModelId,
+        route: { baseUrl: 'https://fixture.invalid', wireProtocol: 'openai-responses' },
+        defaults: {}, compatibility: [], preferred: true,
+      },
+    }, 'user');
+    renderTrigger(grok, provider.id, wireModelId, [provider]);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Host catalog model' });
+    expect(trigger.textContent).toBe('Host catalog model');
+  });
+
   it('keeps the unavailable label when only another source knows the model', () => {
     const unrelated = source('other-source', row(grokId, 'Wrong source name'), 'user');
     renderTrigger(grok, xai.id, grokId, [unrelated]);
