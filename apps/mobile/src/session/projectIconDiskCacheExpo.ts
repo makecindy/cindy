@@ -121,7 +121,7 @@ export async function openMobileProjectIconDiskCache(
 ): Promise<ProjectIconDiskCache | null> {
   const ownerKey = extractMobileProjectIconOwnerKey(owner);
   if (!ownerKey) return null;
-  if (clearing) return null;
+  while (clearing) await clearing;
   const existing = caches.get(ownerKey);
   if (existing) return existing;
   const factory = customFactory;

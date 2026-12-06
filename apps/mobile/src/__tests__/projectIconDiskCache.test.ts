@@ -6,7 +6,11 @@ import {
   MOBILE_PROJECT_ICON_AUTO_HIT_TTL_MS,
   type ProjectIconDiskCacheIO,
 } from '@/session/projectIconDiskCache';
-import { openMobileProjectIconDiskCache } from '@/session/projectIconDiskCacheExpo';
+import {
+  clearProjectIconDiskCache,
+  openMobileProjectIconDiskCache,
+  setProjectIconDiskCacheFactoryForTests,
+} from '@/session/projectIconDiskCacheExpo';
 
 vi.mock('expo-file-system', () => ({
   Directory: class {},
@@ -54,6 +58,47 @@ describe('createProjectIconDiskCache', () => {
     expect(first).not.toBeNull();
     expect(second).toBe(first);
     expect(other).not.toBe(first);
+  });
+
+  it('waits for account cleanup before opening and persisting icons for the next account', async () => {
+    const previous = createMemoryDiskIO();
+    const next = createMemoryDiskIO();
+    const clearStarted = Promise.withResolvers<void>();
+    const finishClear = Promise.withResolvers<void>();
+    const previousCache = createProjectIconDiskCache({ ...previous.io, async deleteFile(name) {
+      clearStarted.resolve();
+      await finishClear.promise;
+      await previous.io.deleteFile(name);
+    } });
+    const factory = vi.fn((key: string) => key === 'previous'
+      ? previousCache
+      : createProjectIconDiskCache(next.io));
+    setProjectIconDiskCacheFactoryForTests(factory);
+    try {
+      await openMobileProjectIconDiskCache({ accountKey: 'previous' });
+      const sha = imageHash(PNG_A);
+      expect(await previousCache.storeManual('mac-1', sha, PNG_A)).not.toBeNull();
+      const clearing = clearProjectIconDiskCache();
+      await clearStarted.promise;
+      const owner = { accountKey: 'next' };
+      const first = openMobileProjectIconDiskCache(owner);
+      const second = openMobileProjectIconDiskCache(owner);
+      await Promise.resolve();
+      expect(factory.mock.calls).toEqual([['previous']]);
+      finishClear.resolve();
+      await clearing;
+      expect(previous.files.size).toBe(0);
+      const cache = await first;
+      expect(cache).not.toBeNull();
+      expect(await second).toBe(cache);
+      expect(factory.mock.calls).toEqual([['previous'], ['next']]);
+      const uri = await cache!.storeManual('mac-1', sha, PNG_A);
+      expect(uri).not.toBeNull();
+      expect(await createProjectIconDiskCache(next.io).lookupManual('mac-1', sha)).toBe(uri);
+    } finally {
+      finishClear.resolve();
+      setProjectIconDiskCacheFactoryForTests(null);
+    }
   });
 
   it('persists manual blob icons across restarts with no TTL expiry and self-heals missing files', async () => {
