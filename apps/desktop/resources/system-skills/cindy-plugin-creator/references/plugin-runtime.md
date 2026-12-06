@@ -272,11 +272,12 @@ const r = await cindy.send({
   type: 'cindy-request',
   kind: 'oneshot_text',
   prompt: '把下面的反馈按情绪分成 正面/负面/中性,只回类别词:\n' + feedback,
-  // expectJson: true,     // 可选:要求只输出 JSON,主机校验可解析
-  // maxTokens: 256,       // 可选正整数;缺省按模型自然输出,60s 超时兜底
-  callId: msg.callId,      // tool-call 触发时务必带上(归因)
+  // expectJson: true,        // 可选:要求只输出 JSON,主机校验可解析
+  // maxTokens: 256,          // 可选正整数;缺省按模型自然输出,60s 超时兜底
+  // useSessionContext: true, // 可选:静默复用当前核实会话的可执行模型与缓存前缀(须传在途 callId,不向主对话发消息;附带对话摘录需已获批 agent.hostTools:['history'] 或 subscribe.topics:['message'])
+  callId: msg.callId,         // tool-call 触发时务必带上(归因)
 });
-// 成功:{ ok:true, text:'…', model:'…' }(model = 实际应答的通道/型号,仅诊断)
+// 成功:{ ok:true, text:'…', model:'…', usedSessionModel?, usedSessionContext? }
 // 失败:{ ok:false, message, errorCode }
 ```
 

@@ -9336,6 +9336,13 @@ export type GhostPipeCindyRequest =
       expectJson?: boolean;
       /** 回答长度预算(token;1–4096,缺省 1024)。 */
       maxTokens?: number;
+      /**
+       * 可选:复用本次调用所属本机活跃会话的模型与上下文缓存(不向主对话发消息)。
+       * 仅在提供合法在途 callId 且宿主能核实对应本机活跃会话时生效:
+       * - 模型路由需通过 oneshot 可执行与凭证校验,不可路由(如 Claude 订阅 CLI、ACP 或远端会话)时优雅回落原有选型链;
+       * - 附带近期对话摘录(低信任参考输入)须插件额外具备已批准的 `agent.hostTools: ['history']` 或 `subscribe.topics: ['message']`。
+       */
+      useSessionContext?: boolean;
       /** 归因号(同 gen_image 分支)。 */
       callId?: string;
     }
@@ -9556,6 +9563,10 @@ export type GhostPipeModelResult =
       text: string;
       /** 实际应答的供应商/模型标识(轻量链解析结果;仅诊断展示用)。 */
       model?: string;
+      /** 启用 useSessionContext 时,本次是否实际复用了当前会话模型。 */
+      usedSessionModel?: boolean;
+      /** 启用 useSessionContext 时,本次是否附带了当前会话的上下文缓存前缀。 */
+      usedSessionContext?: boolean;
     }
   /**
    * embed_text 成功 —— 两种形态**互斥**,写成两个分支而不是一个"两个字段都可选"

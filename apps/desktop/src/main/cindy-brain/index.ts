@@ -636,6 +636,7 @@ import {
 } from './cindyMediaCatalog.js';
 import { isXdGatewayProviderReady } from './cindyGatewayReadiness.js';
 import {
+  formatSessionOneshotReferenceContext,
   GhostCindySlot,
   type CindyImageCapabilities,
   type CindyVideoCapabilities,
@@ -894,7 +895,7 @@ import { copyPrivateDeviceCode } from '../plugin-oauth/deviceCodeClipboard.js';
 import { hasCodexOAuthLoginReadOnly } from '../maker-host/codex-oauth-readiness.js';
 import { getEffectiveAuxiliaryModelLabel } from '../utility-model/resolveAuxiliaryModelChain.js';
 import { isKnownEmbeddingModel } from '@cindy/embedding-client';
-import { resolveOneshotCatalogModel } from '../utility-model/textOneshotPinOptions.js';
+import { resolveOneshotCatalogModel, resolveOneshotSessionRoute } from '../utility-model/textOneshotPinOptions.js';
 import { hasOneshotProviderCredential } from '../utility-model/oneshotProviderUsability.js';
 import { readGhostCindyInflightLimit, relocateGhostCindyPrefs } from './cindyPrefsStore.js';
 import { createGhostComposerListHandler, withGhostComposerHostRead, type GhostComposerHostRead } from './ghostComposerIpc.js';
@@ -980,7 +981,7 @@ import {
 // 主进程 OOM(2026-07-12 实事故,详见 bootstrap-electron.ts 末尾的缓存自愈注释)。
 import { getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
 import * as localDbSchema from '../localDb/schema.js';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull } from 'drizzle-orm';
 import { requireAppCapability } from '../appCapabilities.js';
 import {
   acknowledgeRecoveredLegacyGhosts,
@@ -7051,7 +7052,7 @@ export function getGhostCindySlot(): GhostCindySlot {
       // 模块顶层读 electron app 路径,静态引入会把这条链拽进所有 import 本
       // 模块的单测(hook-script-generator 同款做法)。失败面折叠成 slot 层
       // 的三档 reason;attempts 细节只进日志,不给沙箱探测面。
-      oneshotText: async ({ prompt, maxTokens, timeoutMs, route, signal }) => {
+      oneshotText: async ({ prompt, maxTokens, timeoutMs, route, systemPrompt, referenceContext, cacheReferenceContext, promptCacheKey, sessionId, signal }) => {
         signal?.throwIfAborted();
         const ownerScope = activeOwnerScopeKey();
         const deadline = performance.now() + timeoutMs;
@@ -7074,8 +7075,13 @@ export function getGhostCindySlot(): GhostCindySlot {
           source: 'plugin-text',
           maxTokens,
           timeoutMs: remainingMs,
+          ...(sessionId ? { sessionId } : {}),
+          ...(systemPrompt ? { systemPrompt } : {}),
+          ...(referenceContext ? { referenceContext } : {}),
+          ...(cacheReferenceContext ? { cacheReferenceContext: true } : {}),
+          ...(promptCacheKey ? { promptCacheKey } : {}),
           ...(signal ? { signal } : {}),
-          // 用户选的模型 / 身份卡声明走显式供应商路径(钉死,不回落);
+          // 用户选的模型 / 当前会话模型 / 身份卡声明走显式供应商路径(钉死,不回落);
           // 缺省 route = 系统辅助模型链。
           ...(route
             ? {
@@ -7119,6 +7125,53 @@ export function getGhostCindySlot(): GhostCindySlot {
           hasOneshotProviderCredential,
         ),
       getPendingCallSignal: (ghostId, callId) => getGhostPipeDispatcher().getPendingCallSignal(ghostId, callId),
+      getPendingCallSessionId: (ghostId, callId) => getGhostPipeDispatcher().getPendingCallSessionId(ghostId, callId),
+      resolveSessionOneshotContext: async (sessionId, options) => {
+        const row = await getSessionRowSnapshot(sessionId);
+        if (!row || row.agentDeviceId || row.remoteHostId) return null;
+
+        const validated = resolveOneshotSessionRoute(
+          getActiveCatalog(),
+          readModelDisableOverrides(),
+          { providerId: row.providerId, agentKind: row.agentKind, model: row.model },
+          readProviderOrder(),
+          hasOneshotProviderCredential,
+        );
+        const route = validated ? { kind: 'catalog' as const, ...validated } : undefined;
+
+        // 仅当调用方已获单独批准读取会话历史时，才读取该会话近期可见对话消息作为
+        // 低信任参考摘录(遵守 /clear 与 rewind 边界,不向会话写入任何消息)。
+        let referenceContext: string | undefined;
+        if (options?.includeTranscript === true) {
+          try {
+            const { messages } = localDbSchema;
+            const conds = [
+              eq(messages.sessionId, sessionId),
+              isNull(messages.rewindAt),
+              inArray(messages.role, ['user', 'assistant']),
+            ];
+            if (typeof row.clearedAt === 'number' && row.clearedAt > 0) {
+              conds.push(gt(messages.createdAt, row.clearedAt));
+            }
+            const recent = await getDbClient()
+              .drizzle.select({ role: messages.role, content: messages.content })
+              .from(messages)
+              .where(and(...conds))
+              .orderBy(desc(messages.createdAt))
+              .limit(16);
+            referenceContext = formatSessionOneshotReferenceContext(recent);
+          } catch {
+            // Non-fatal: still reuse the session model route when available.
+          }
+        }
+
+        if (!route && !referenceContext) return null;
+        return {
+          ...(route ? { route } : {}),
+          ...(referenceContext ? { referenceContext } : {}),
+          promptCacheKey: `cindy-oneshot:${sessionId}`,
+        };
+      },
       // 管子续命挂钩:同步视频代办(署名单)在途期间替 tool-call 续命,
       // 免得分钟级生成被管子 330s 基础窗口掐掉(任务后台继续烧钱、结果作废)。
       // ghostId 由派发器配对验身:冒用他人在途 callId 不能续命/收短别人的卷。

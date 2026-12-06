@@ -10,6 +10,7 @@ import {
   decodeCatalogPin,
   encodeCatalogPin,
   resolveOneshotCatalogModel,
+  resolveOneshotSessionRoute,
 } from '../textOneshotPinOptions';
 
 function chat(id: string, extra: Partial<CatalogModel> = {}): CatalogModel {
@@ -518,4 +519,75 @@ it.each(['xai', 'codex'] as const)('lists an independent %s account using its ow
     expect.objectContaining({ providerId: p.id, id: encodeCatalogPin(p.id, 'codex', 'gpt-5.5') }),
   ]);
   expect(buildTextOneshotPinOptions(catalogOf({ ...p, routing: { codex: { ...p.routing.codex!, disabled: true } } }), undefined)).toEqual([]);
+});
+
+describe('resolveOneshotSessionRoute', () => {
+  it('rejects CLI-only Claude subscription sessions and missing credentials so callers fall back', () => {
+    const catalog = catalogOf(
+      provider({
+        id: 'anthropic',
+        source: 'builtin',
+        agents: ['claude-code'],
+        auth: { method: 'oauth', native: 'claude' },
+        models: { 'claude-code': [chat('claude-opus-4-6')] },
+      }),
+      provider({
+        id: 'xd',
+        source: 'builtin',
+        agents: ['codex', 'claude-code'],
+        models: {
+          codex: [chat('gpt-5.5')],
+          'claude-code': [chat('claude-opus-4-6')],
+        },
+      }),
+      provider({
+        id: 'openai',
+        source: 'builtin',
+        agents: ['codex'],
+        models: { codex: [chat('gpt-5.5')] },
+      }),
+    );
+
+    // 内置 Claude 订阅(cc + anthropic)仅供 CLI 使用，不能钉成 oneshot 路由。
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        undefined,
+        { providerId: 'anthropic', agentKind: 'cc', model: 'claude-opus-4-6' },
+        ['anthropic', 'xd'],
+        (p) => p.id !== 'anthropic',
+      ),
+    ).toBeNull();
+
+    // ACP 插件会话不可走 oneshot HTTP 直连。
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        undefined,
+        { providerId: 'xd', agentKind: 'acp', model: 'claude-opus-4-6' },
+      ),
+    ).toBeNull();
+
+    // 具备凭证且可路由的 cc 会话（如 xd）可通过校验并映射为 claude-code。
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        undefined,
+        { providerId: 'xd', agentKind: 'cc', model: 'claude-opus-4-6' },
+        undefined,
+        () => true,
+      ),
+    ).toEqual({ providerId: 'xd', agentKind: 'claude-code', model: 'claude-opus-4-6' });
+
+    // 缺少凭证时返回 null，避免钉死后返回 NO_CANDIDATE。
+    expect(
+      resolveOneshotSessionRoute(
+        catalog,
+        undefined,
+        { providerId: 'openai', agentKind: 'codex', model: 'gpt-5.5' },
+        undefined,
+        () => false,
+      ),
+    ).toBeNull();
+  });
 });
