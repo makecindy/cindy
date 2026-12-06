@@ -5950,6 +5950,7 @@
       "aria": "Abmelden"
     },
     "memory": {
+      "migrationPending": "Die Speichereinstellungen warten auf die Migration.",
       "title": "Gedächtnis",
       "description": "Ermöglicht arbeitsbereichsbezogene Erinnerungen. Nach einer Einstellungsänderung musst du normalerweise eine neue Agent-Sitzung starten, damit sie wirksam wird. Wenn die Erinnerungsfunktion Probleme macht, klicke auf „Zurücksetzen“ oder schalte sie aus.",
       "maker": {

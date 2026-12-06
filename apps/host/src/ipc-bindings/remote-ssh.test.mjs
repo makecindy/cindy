@@ -23,8 +23,10 @@ import { remoteSshIpcBindings } from './remote-ssh.ts';
 const TOKEN = 'synthetic-host-token';
 const INSTANCE = 'fixture-host';
 const OWNER = { dataOwnerId: 'fixture-owner', ownerGeneration: 1, canEnterApp: true };
-const HOST_KEY = ssh2.utils.generateKeyPairSync('ed25519');
-const CLIENT_KEY = ssh2.utils.generateKeyPairSync('ed25519');
+// ssh2 can truncate Ed25519 keys whose public key starts with a zero byte.
+// These fixtures exercise SSH behavior independently of the key algorithm.
+const HOST_KEY = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
+const CLIENT_KEY = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
 const FIXTURE_PASSPHRASE = 'test-only-private-key-passphrase';
 
 async function profileFingerprint(dir) {
@@ -62,8 +64,8 @@ async function fixture(t, { encrypted = false } = {}) {
   const config = path.join(root, 'config');
   const keyPath = path.join(root, 'identity');
   const knownHosts = path.join(profileDir, 'remote-ssh', 'known-hosts.json');
-  const key = encrypted ? ssh2.utils.generateKeyPairSync('ed25519', {
-    passphrase: FIXTURE_PASSPHRASE, cipher: 'aes256-cbc',
+  const key = encrypted ? ssh2.utils.generateKeyPairSync('ecdsa', {
+    bits: 256, passphrase: FIXTURE_PASSPHRASE, cipher: 'aes256-cbc',
   }) : CLIENT_KEY;
   await fs.writeFile(keyPath, key.private, { mode: 0o600 });
 
