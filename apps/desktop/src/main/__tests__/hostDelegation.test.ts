@@ -469,6 +469,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
           res.write('data: {"seq":11,"type":"right_sidebar_tabs_changed","sessionId":"s1"}\n\n');
           res.write('data: {"seq":12,"type":"plugin_push","channel":"ghosts:changed","payload":{"ghosts":[]}}\n\n');
           res.write('data: {"seq":13,"type":"schedule_event","event":{"type":"fired","scheduleId":"s1","runId":"r1"},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
+          res.write('data: {"seq":14,"type":"group_resource_changed","groupId":"group-fixture","ownerStamp":{"dataOwnerId":"list-owner","ownerGeneration":7}}\n\n');
         } else {
           res.writeHead(404);
           res.end();
@@ -489,7 +490,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
       broadcast: (payload) => broadcasts.push(payload),
       onInputProjection: (payload) => projections.push(payload),
       onInteractionRequest: (payload) => interactions.push(payload),
-      onPluginPush: (channel, payload) => pluginPushes.push({ channel, payload }),
+      onPluginPush: (channel, payload, ownerStamp) => pluginPushes.push({ channel, payload, ownerStamp }),
       onScheduleEvent: (event, ownerStamp) => scheduleEvents.push({ event, ownerStamp }),
       onSettingsChanged: (domain, value) => settingsChanged.push({ domain, value }),
       onSessionChanged: (event) => sessionEvents.push(event),
@@ -509,7 +510,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
 
     // Wait for the stream events to process
     for (let i = 0; i < 20; i++) {
-      if (historyChanges.length >= 3 && sidebarChanges.length && scheduleEvents.length) break;
+      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 2 && scheduleEvents.length) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
 
@@ -520,7 +521,14 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     expect(broadcasts).toEqual([{ seq: 7, type: 'text', sessionId: 's1' }]);
     expect(projections).toEqual([{ sessionId: 's1', turnInProgress: true }]);
     expect(interactions).toEqual([{ sessionId: 's1', request: { requestId: 'r1' } }]);
-    expect(pluginPushes).toEqual([{ channel: 'ghosts:changed', payload: { ghosts: [] } }]);
+    expect(pluginPushes).toEqual([
+      { channel: 'ghosts:changed', payload: { ghosts: [] } },
+      {
+        channel: 'maker:bot-group:changed',
+        payload: { groupId: 'group-fixture', change: 'updated' },
+        ownerStamp: { dataOwnerId: 'list-owner', ownerGeneration: 7 },
+      },
+    ]);
     expect(scheduleEvents).toEqual([{
       event: { type: 'fired', scheduleId: 's1', runId: 'r1' },
       ownerStamp: { dataOwnerId: 'o1', ownerGeneration: 3 },

@@ -1,5 +1,5 @@
 import type { NativeImage } from 'electron';
-import sharp from 'sharp';
+import { getSharp } from '../utils/lazySharp.js';
 
 const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
@@ -21,7 +21,7 @@ export async function encodeScreenshotImage(image: NativeImage, jpeg = false): P
     pixels[i] = (pixel & 0xff00ff00) | ((pixel & 0xff) << 16) | ((pixel >>> 16) & 0xff);
   }
   try {
-    return await sharp(bitmap, { raw: { width, height, channels: 4 } }).removeAlpha().png({ compressionLevel: 3, adaptiveFiltering: true }).toBuffer();
+    return await getSharp()(bitmap, { raw: { width, height, channels: 4 } }).removeAlpha().png({ compressionLevel: 3, adaptiveFiltering: true }).toBuffer();
   } catch {
     // An encoder failure must not break save.
     return image.toPNG();
