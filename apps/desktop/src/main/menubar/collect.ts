@@ -1,3 +1,4 @@
+import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 import { isDisplayOnlyQuota } from './snapshot.js';
@@ -103,6 +104,7 @@ export interface MenubarCollectDeps {
   listProviders(): Promise<ProviderView[]>;
   /** Null means the provider still uses the original single-account reader. */
   readSubscriptionPool?(providerId: string): Promise<SubscriptionPoolView | null>;
+  readQianfanPersonal?(providerId: string): Promise<ProviderAccountUsageResult>;
   readBailianPersonal?(providerId: string): Promise<ProviderAccountUsageResult>;
   readBailianCoding?(providerId: string): Promise<ProviderAccountUsageResult>;
   readKimi?(providerId: string, agent: AgentKind): Promise<ProviderAccountUsageResult>;
@@ -231,6 +233,12 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       const result = await safe('bailian-personal', () => deps.readBailianPersonal!(provider.id), null);
       return bailianPersonalSource(provider, result, deps.nowMs) ?? displayedPlan ?? null;
     }
+    if (deps.readQianfanPersonal && provider.source === 'user' && provider.auth.method === 'apiKey'
+      && Object.values(provider.routing).some(isQianfanPersonalUsageRoute)) {
+      const result = await safe(`qianfan-personal:${provider.id}`, () => deps.readQianfanPersonal!(provider.id), null);
+      const source = qianfanPersonalSource(provider, result, deps.nowMs);
+      if (source) return source;
+    }
     if (displayedPlan) return displayedPlan;
     const kind = providerUsageReaderSource(provider);
     // A Codex account waiting to be reconnected stays in the list without numbers instead
@@ -306,7 +314,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
   }
   const routingSubscriptions: MenubarSubscriptionInput[] = [
     ...sources.filter((source): source is MenubarSubscriptionInput =>
-      source.kind === 'subscription' && !source.routingAgent && source.family !== 'bailian-coding'),
+      source.kind === 'subscription' && !source.routingAgent && !isDisplayOnlyQuota(source.family)),
     ...localPlanReadings.map(source => (source.family === 'zhipu' || source.family === 'mimo-token-plan') ? currentZhipuQuota(source, collectedAt) : source),
     ...currentRemote.filter((source) => source.lastSeenAtMs == null),
   ];
@@ -1510,6 +1518,20 @@ export function pluginEngineSource(
     prepaidUsd: null,
     updatedAtMs: windows.length > 0 || balances.length > 0 ? usage?.updatedAt ?? null : null,
     accountKeys: [`plugin:engine:${scopeKey}:${engine.key}`],
+  };
+}
+
+function qianfanPersonalSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput | null {
+  if (result?.status !== 'ready' || result.stale || result.snapshot.kind !== 'qianfan-personal-quota') return null;
+  const quota = result.snapshot;
+  if (quota.expiresAt <= nowMs) return null;
+  return {
+    kind: 'subscription', id: provider.id, providerId: provider.id, family: 'qianfan-personal',
+    logoSvg: familyLogo('qianfan-personal'), brand: 'Baidu Qianfan Token Plan', account: null, plan: null,
+    windows: [{ kind: 'period', label: 'plan_cycle', usedPercent: 100 * (quota.used / quota.total),
+      resetsAtMs: null, expiresAtMs: quota.expiresAt, windowMinutes: 0,
+      allowance: { remaining: quota.total - quota.used, total: quota.total, unit: quota.unit } }],
+    credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: quota.fetchedAt,
   };
 }
 
