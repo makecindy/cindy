@@ -510,6 +510,28 @@ describe('openAcpSession handshake', () => {
     expect(agent.closedByClient).toBe(true);
   });
 
+  it('names the MCP server by its settings label without putting the label on the wire', async () => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), { code: -32603, data: { details: 'mcp-client(custom_mcp-2): failed' } }); } },
+    });
+    const warn = vi.fn();
+    const logger: Logger = {
+      trace: () => {}, debug: () => {}, info: () => {}, warn, error: () => {}, fatal: () => {}, child: () => logger,
+    };
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, logger,
+      mcpServers: [{ type: 'http', name: 'custom_mcp-2', displayName: '财务工具', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AcpSessionSetupError);
+    expect(failure).toMatchObject({ failedServer: 'custom_mcp-2', failedServerLabel: '财务工具' });
+    expect((failure as Error).message).toContain('MCP server "财务工具"');
+    expect(warn.mock.calls[0]![1]).toMatchObject({ failedServer: 'custom_mcp-2' });
+    expect(agent.sent[1]!.params).toMatchObject({ mcpServers: [{ name: 'custom_mcp-2' }] });
+    expect(JSON.stringify(agent.sent)).not.toContain('财务工具');
+    expect(agent.closedByClient).toBe(true);
+  });
+
   it.each([
     { name: 'a diagnostic that names no server Cindy sent', data: { details: 'Unknown model gpt-x' }, message: 'Internal error', expected: 'AcpRpcError' },
     { name: 'a transient network fault the send path must still retry', data: { details: 'mcp-client(readonly-docs): connect ECONNREFUSED 127.0.0.1:1' }, message: 'connect ECONNREFUSED 127.0.0.1:1', expected: 'AcpRpcError' },
@@ -533,6 +555,8 @@ describe('openAcpSession handshake', () => {
     { name: 'a name with no MCP marker next to it', details: 'cindy_bridge: failed', server: 'cindy_bridge', peerMessage: 'cindy_bridge: failed', rewritten: false },
     { name: 'a presigned S3 URL in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://b.s3.amazonaws.com/x?X-Amz-Credential=AKIA1&X-Amz-Signature=deadbeefcafe1234 failed', rewritten: true },
     { name: 'an Azure SAS signature in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://acct.blob.core.windows.net/c/b?sv=2021&sig=SuperSecretSig123 failed', rewritten: true },
+    { name: 'URL userinfo in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://alice:p4ssw0rd@mcp.example/x failed', rewritten: true },
+    { name: 'the MCP protocol role rather than a server name', details: 'MCP client: Unknown model gpt-x', server: 'client', peerMessage: 'MCP client: Unknown model gpt-x', rewritten: false },
   ])('keeps attribution and credentials out of the failure report: $name', async ({ details, server, peerMessage, rewritten }) => {
     const agent = createFakeAgent({
       agentCapabilities: { mcpCapabilities: { http: true } },
@@ -554,6 +578,7 @@ describe('openAcpSession handshake', () => {
     const logged = JSON.stringify(warn.mock.calls);
     expect(logged).not.toContain('deadbeefcafe1234');
     expect(logged).not.toContain('SuperSecretSig123');
+    expect(logged).not.toContain('p4ssw0rd');
     expect(agent.closedByClient).toBe(true);
   });
 
@@ -3096,12 +3121,14 @@ describe('AcpAgent (the acp engine)', () => {
     expect(acpMcpServersFromBridge({
       mcpBridge: { token: 'tok', servers: [
         { name: 'cindy_tools', url: 'http://127.0.0.1:9/mcp/cindy_tools' },
+        { name: 'custom_mcp-2', displayName: '财务工具', url: 'http://127.0.0.1:9/mcp/custom' },
         { name: 'remote_ok', url: 'https://mcp.example/a', remote: { headerEnvVars: { 'X-Key': 'K1' }, startupTimeoutMs: 1, requestTimeoutMs: 1 } },
         { name: 'remote_missing', url: 'https://mcp.example/b', remote: { headerEnvVars: { 'X-Key': 'K2' }, startupTimeoutMs: 1, requestTimeoutMs: 1 } },
       ] },
       mcpEnv: { K1: 'secret' },
     })).toEqual([
       { type: 'http', name: 'cindy_tools', url: 'http://127.0.0.1:9/mcp/cindy_tools', headers: [{ name: 'Authorization', value: 'Bearer tok' }] },
+      { type: 'http', name: 'custom_mcp-2', displayName: '财务工具', url: 'http://127.0.0.1:9/mcp/custom', headers: [{ name: 'Authorization', value: 'Bearer tok' }] },
     ]);
   });
 

@@ -386,20 +386,34 @@ export function filterMcpServers(
   return { accepted, dropped };
 }
 
+function toWireMcpServer(server: AcpMcpServer): AcpMcpServer {
+  if (!server.displayName) return server;
+  const { displayName: _label, ...wire } = server;
+  return wire as AcpMcpServer;
+}
+
 export class AcpSessionSetupError extends Error {
-  constructor(readonly code: number, readonly failedServer: string, readonly cause?: unknown) {
-    super(`MCP server "${failedServer}" could not connect or sync its tools, so the plugin engine did not start this task. Check that connection in Settings → Tools → External tools, then retry, or run this task with another engine.`);
+  constructor(
+    readonly code: number,
+    readonly failedServer: string,
+    readonly cause?: unknown,
+    readonly failedServerLabel = failedServer,
+  ) {
+    super(`MCP server "${failedServerLabel}" could not connect or sync its tools, so the plugin engine did not start this task. Check that connection in Settings → Tools → External tools, then retry, or run this task with another engine.`);
     this.name = 'AcpSessionSetupError';
   }
 }
 
-function readFailedMcpServer(data: unknown, sent: readonly string[]): string | undefined {
+const MCP_ROLE_WORDS = new Set(['mcp', 'client', 'server']);
+
+function readFailedMcpServer(data: unknown, sent: readonly AcpMcpServer[]): AcpMcpServer | undefined {
   const details = asRecord(data).details;
   if (typeof details !== 'string' || details.length > 2000) return undefined;
   if (!/\bmcp\b/i.test(details)) return undefined;
   return [...sent]
-    .sort((a, b) => b.length - a.length)
-    .find((name) => name.length >= 3 && new RegExp(`(^|[^A-Za-z0-9_-])${escapeRegExp(name)}($|[^A-Za-z0-9_-])`).test(details));
+    .sort((a, b) => b.name.length - a.name.length)
+    .find(({ name }) => name.length >= 3 && !MCP_ROLE_WORDS.has(name.toLowerCase())
+      && new RegExp(`(^|[^A-Za-z0-9_-])${escapeRegExp(name)}($|[^A-Za-z0-9_-])`).test(details));
 }
 
 function escapeRegExp(value: string): string {
@@ -408,6 +422,7 @@ function escapeRegExp(value: string): string {
 
 function redactPeerDiagnostic(text: string): string {
   return redactSensitiveText(text)
+    .replace(/(\/\/)[^/@\s]+@/g, '$1[REDACTED]@')
     .replace(/([?&][^=&#\s]+=)[^\s&#]*/g, '$1[REDACTED]')
     .replace(/#[^\s]*/g, '');
 }
@@ -551,7 +566,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       ? userExtraDirsForHandshake(opts.extraDirs, opts.libraryRoot)
       : [];
     const additionalDirsField = additionalDirs.length > 0 ? { additionalDirectories: additionalDirs } : {};
-    const sessionParams: AcpRecord = { cwd: canonicalAcpCwd(opts.cwd), mcpServers: accepted, ...additionalDirsField };
+    const sessionParams: AcpRecord = { cwd: canonicalAcpCwd(opts.cwd), mcpServers: accepted.map(toWireMcpServer), ...additionalDirsField };
     if (application) {
       sessionParams._meta = { cindy: { hostToolsOnly: true, storageDirectory: application.storageDirectory } };
     }
@@ -617,16 +632,16 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         const mapped = authAware(error, init);
         if (mapped !== error) throw mapped;
         if (!(error instanceof AcpRpcError) || error.code !== JSONRPC_INTERNAL_ERROR || accepted.length === 0) throw error;
-        const failedServer = readFailedMcpServer(error.data, accepted.map((server) => server.name));
-        if (failedServer) {
+        const failed = readFailedMcpServer(error.data, accepted);
+        if (failed) {
           opts.logger?.warn('acp: agent refused session/new naming an MCP server Cindy sent', {
             code: error.code,
-            failedServer,
+            failedServer: failed.name,
             detail: redactPeerDiagnostic(error.peerMessage ?? ''),
           });
         }
-        if (!failedServer || isNetworkishErrorMessage(error.peerMessage ?? '')) throw error;
-        throw new AcpSessionSetupError(error.code, failedServer, error);
+        if (!failed || isNetworkishErrorMessage(error.peerMessage ?? '')) throw error;
+        throw new AcpSessionSetupError(error.code, failed.name, error, failed.displayName || failed.name);
       }
       const created = asNonEmptyString(result.sessionId);
       if (!created) throw new Error('ACP session/new returned no sessionId');

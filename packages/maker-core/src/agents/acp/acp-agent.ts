@@ -213,6 +213,7 @@ export function acpMcpServersFromBridge(extra: PiExtraSpawnConfig | null): AcpMc
   return bridge.servers.filter((server) => !server.remote).map((server) => ({
     type: 'http',
     name: server.name,
+    ...(server.displayName ? { displayName: server.displayName } : {}),
     url: server.url,
     headers: [{ name: 'Authorization', value: `Bearer ${bridge.token}` }],
   }));
