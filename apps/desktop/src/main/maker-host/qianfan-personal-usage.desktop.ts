@@ -136,7 +136,7 @@ export function createQianfanPersonalUsageAdapter(currentOwner: () => string, is
     const binding: Binding = { owner, providerId, browserSession, abort: new AbortController(), connected: false };
     active = binding;
     try {
-      const win = new BrowserWindow({ width: 920, height: 720, show: false, autoHideMenuBar: true,
+      const win = new BrowserWindow({ width: 920, height: 720, title: 'Baidu Qianfan', show: false, autoHideMenuBar: true,
         webPreferences: createSecureWebPreferences({ session: browserSession, webviewTag: false, devTools: false }) });
       binding.window = win;
       const contents = win.webContents;
@@ -180,7 +180,11 @@ export function createQianfanPersonalUsageAdapter(currentOwner: () => string, is
           getOwnerWindow: () => null,
           prewarmWork: false,
           activityChannel: null,
-          resolveNativeTitle: () => 'Baidu Qianfan',
+          openTimeoutMs: LOGIN_TIMEOUT,
+          // After the first presentation, the login attempt owns the window across redirects.
+          transferWindow: (window, trigger) => {
+            if (trigger === 'presentation-ready') window.show();
+          },
           onCloseRequested: () => { controller.close(contents); finish(unavailable('no-credentials')); },
           onUnavailable: () => finish(unavailable('network')),
         });
@@ -197,8 +201,10 @@ export function createQianfanPersonalUsageAdapter(currentOwner: () => string, is
         });
         contents.on('did-finish-load', () => {
           if (!current(binding) || settled) return;
-          controller.markRendererReady(contents);
-          controller.markPresentationReady(contents);
+          if (controller.isOpen()) {
+            controller.markRendererReady(contents);
+            controller.markPresentationReady(contents);
+          }
           void probe();
         });
         if (!controller.open(contents)) { finish(unavailable('network')); return; }

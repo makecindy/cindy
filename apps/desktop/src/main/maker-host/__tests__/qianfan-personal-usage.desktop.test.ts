@@ -6,6 +6,10 @@ const mocks = vi.hoisted(() => ({
   fromPartition: vi.fn(),
   redirect: vi.fn<(event: { preventDefault(): void }, url: string) => void>(),
   crash: vi.fn<() => void>(),
+  completeLoad: vi.fn<() => void>(),
+  deferLoad: false,
+  shown: vi.fn(),
+  destroyed: vi.fn(),
   trackIsolatedRenderer: vi.fn(),
 }));
 
@@ -22,18 +26,19 @@ vi.mock('electron', async () => {
     });
     async loadURL(url: string) {
       this.url = url;
-      this.webContents.emit('did-finish-load');
+      mocks.completeLoad.mockImplementation(() => this.webContents.emit('did-finish-load'));
+      if (!mocks.deferLoad) mocks.completeLoad();
       mocks.redirect.mockImplementation((event, target) => { this.webContents.emit('will-redirect', event, target); });
       mocks.crash.mockImplementation(() => { this.webContents.emit('render-process-gone', {}, { reason: 'crashed' }); });
     }
-    show() { this.visible = true; }
+    show() { this.visible = true; mocks.shown(); }
     hide() { this.visible = false; }
     focus() {}
     isMinimized() { return false; }
     setTitle() {}
     isVisible() { return this.visible; }
     isDestroyed() { return this.destroyed; }
-    destroy() { this.destroyed = true; this.emit('closed'); }
+    destroy() { this.destroyed = true; mocks.destroyed(); this.emit('closed'); }
   }
   mocks.fromPartition.mockImplementation(() => ({
     fetch: mocks.fetch, clearStorageData: mocks.clear,
@@ -52,9 +57,40 @@ function quotaResponse() {
   }] } });
 }
 
-afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); mocks.fetch.mockReset(); });
+afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); mocks.fetch.mockReset(); mocks.deferLoad = false; });
 
 describe('Qianfan console authorization', () => {
+  it('keeps a slow login alive past the auxiliary window readiness timeout', async () => {
+    vi.useFakeTimers();
+    mocks.deferLoad = true;
+    mocks.fetch.mockResolvedValueOnce(quotaResponse());
+    const adapter = createQianfanPersonalUsageAdapter(() => 'owner', () => true);
+    const connecting = adapter.connect('owner', 'a');
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(mocks.destroyed).not.toHaveBeenCalled();
+    expect(mocks.shown).not.toHaveBeenCalled();
+    mocks.completeLoad();
+    await expect(connecting).resolves.toMatchObject({ status: 'ready' });
+    expect(mocks.shown).toHaveBeenCalledOnce();
+    await adapter.clear();
+  });
+
+  it('cleans up exactly once when the login deadline expires and allows retry', async () => {
+    vi.useFakeTimers();
+    mocks.deferLoad = true;
+    const adapter = createQianfanPersonalUsageAdapter(() => 'owner', () => true);
+    const connecting = adapter.connect('owner', 'a');
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await expect(connecting).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+    expect(mocks.destroyed).toHaveBeenCalledOnce();
+    expect(mocks.clear).toHaveBeenCalledOnce();
+    expect(mocks.fromPartition).toHaveBeenCalledOnce();
+    mocks.deferLoad = false;
+    mocks.fetch.mockResolvedValueOnce(quotaResponse());
+    await expect(adapter.connect('owner', 'a')).resolves.toMatchObject({ status: 'ready' });
+    await adapter.clear();
+  });
+
   it('cleans a deleted or ineligible binding before connecting another provider', async () => {
     let eligible = 'old';
     const adapter = createQianfanPersonalUsageAdapter(() => 'owner', id => id === eligible);
