@@ -13,13 +13,14 @@ export type { MediaFetch, MediaFetchResult, ChatThumbnailRenderer } from './medi
 
 /** The desktop's media fetch: its caches, SSH materializer, session snapshots and relay client. */
 export const { resolveAuthorizedMedia, fetchLocalMediaToOss, __testing } = createMediaFetch({
-  imageCacheStore,
-  videoCacheStore,
-  resolveBlob: cindyMediaBlobStore.resolveSafe,
-  materializeSshRemoteMedia,
-  getSessionFsSnapshot,
-  assertSharedTaskMedia,
-  uploadLocalFile,
-  ownerScopeKey: activeOwnerScopeKey,
-  mediaCacheScope: agentNetMediaCacheScope,
+  imageCacheStore: { resolveSafe: (...args) => imageCacheStore.resolveSafe(...args) },
+  videoCacheStore: { resolveSafe: (...args) => videoCacheStore.resolveSafe(...args) },
+  resolveBlob: (...args) => cindyMediaBlobStore.resolveSafe(...args),
+  materializeSshRemoteMedia: (...args) =>
+    materializeSshRemoteMedia(...(args as Parameters<typeof materializeSshRemoteMedia>)),
+  getSessionFsSnapshot: (...args) => getSessionFsSnapshot(...args),
+  assertSharedTaskMedia: (...args) => assertSharedTaskMedia(...args),
+  uploadLocalFile: (...args) => uploadLocalFile(...args),
+  ownerScopeKey: () => activeOwnerScopeKey(),
+  mediaCacheScope: () => agentNetMediaCacheScope(),
 });

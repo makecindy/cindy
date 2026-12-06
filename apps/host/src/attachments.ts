@@ -110,15 +110,22 @@ export function createHostAttachments(deps: {
         }
       },
       materializeRemoteAttachment: async (ref, destination, integrity) => {
-        operation.check();
+        const checkOrRecord = () => {
+          try { operation.check(); }
+          catch (cancelled) { operation.error = cancelled; throw cancelled; }
+          if (operation.signal?.aborted && operation.signal.reason !== undefined) {
+            operation.error = operation.signal.reason;
+            throw operation.signal.reason;
+          }
+        };
+        checkOrRecord();
         try {
           await downloadRemote(ref, destination, integrity, operation.signal);
         } catch (error) {
-          try { operation.check(); }
-          catch (cancelled) { operation.error = cancelled; throw cancelled; }
+          checkOrRecord();
           throw error;
         }
-        operation.check();
+        checkOrRecord();
       },
       removeRemote: key => dropRemote(key),
     };
