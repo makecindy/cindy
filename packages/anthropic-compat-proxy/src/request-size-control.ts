@@ -95,7 +95,6 @@ const MEDIA_MARKER_VALUES = [
   Buffer.from('"document"'),
   Buffer.from('"image_url"'),
 ];
-const MEDIA_MARKER_RE = /"type"\s*:\s*"(?:input_image|input_file|image|document|image_url)"/;
 const EMPTY_JSON_STRING = Buffer.from('""');
 
 // Precomputed lookup table for strict base64 characters [A-Za-z0-9+/].
@@ -157,6 +156,23 @@ function isAsciiWhitespace(byte: number): boolean {
   return byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d || byte === 0x0b || byte === 0x0c;
 }
 
+function skipMarkerWhitespace(body: Buffer, pos: number): number {
+  while (pos < body.length) {
+    const byte = body[pos];
+    if (byte < 0x80) {
+      if (!isAsciiWhitespace(byte)) break;
+      pos++;
+      continue;
+    }
+    // Decode bounded chunks on the uncommon Unicode path. Only consume complete
+    // whitespace characters so a split UTF-8 sequence is retried at its first byte.
+    const whitespace = /^\s+/u.exec(body.toString('utf8', pos, pos + 64));
+    if (!whitespace) break;
+    pos += Buffer.byteLength(whitespace[0]);
+  }
+  return pos;
+}
+
 function bufferStartsWithAt(buf: Buffer, offset: number, needle: Buffer): boolean {
   const end = offset + needle.length;
   if (end > buf.length) return false;
@@ -175,28 +191,22 @@ export function hasRequestMediaMarkers(body: Buffer): boolean {
   while (pos < len) {
     const idx = body.indexOf(TYPE_KEY_BYTES, pos);
     if (idx === -1) return false;
-    let p = idx + TYPE_KEY_BYTES.length;
-    while (p < len && isAsciiWhitespace(body[p])) p++;
-    if (p < len && body[p] >= 0x80) {
-      if (MEDIA_MARKER_RE.test(body.toString('utf8', idx, Math.min(len, idx + 64)))) return true;
-      pos = idx + TYPE_KEY_BYTES.length;
-      continue;
-    }
-    if (p < len && body[p] === 0x3a) { // ':'
-      p++;
-      while (p < len && isAsciiWhitespace(body[p])) p++;
-      if (p < len && body[p] >= 0x80) {
-        if (MEDIA_MARKER_RE.test(body.toString('utf8', idx, Math.min(len, idx + 64)))) return true;
-        pos = idx + TYPE_KEY_BYTES.length;
+    let colon = idx + TYPE_KEY_BYTES.length;
+    if (body[colon] !== 0x3a) {
+      colon = skipMarkerWhitespace(body, colon);
+      if (body[colon] !== 0x3a) {
+        // The closing quote may also open the next key in this textual hint.
+        pos = idx + TYPE_KEY_BYTES.length - 1;
         continue;
       }
-      if (p < len && body[p] === 0x22) { // '"'
-        for (const marker of MEDIA_MARKER_VALUES) {
-          if (bufferStartsWithAt(body, p, marker)) return true;
-        }
-      }
     }
-    pos = idx + TYPE_KEY_BYTES.length;
+    let value = colon + 1;
+    if (body[value] !== 0x22) value = skipMarkerWhitespace(body, value);
+    pos = value;
+    if (body[value] !== 0x22) continue;
+    for (const marker of MEDIA_MARKER_VALUES) {
+      if (bufferStartsWithAt(body, value, marker)) return true;
+    }
   }
   return false;
 }
