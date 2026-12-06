@@ -683,6 +683,7 @@ function draftEnableOrcaOptions(
       workerAgent: preferredAgent,
       role: cfg.role,
       label: createWorkerLabel(cfg.role, []),
+      ...(cfg.botId ? { botId: cfg.botId } : {}),
       model: cfg.model,
       effort: cfg.effort as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined,
       fast: cfg.fast,

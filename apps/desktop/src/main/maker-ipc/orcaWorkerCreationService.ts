@@ -1,4 +1,5 @@
 import { resolveWorkerCreationDefaults, type OrcaWorkerCreateRequest, type WorkerDefaultsResolution } from './orcaWorkerDefaults';
+import type { OrcaRemoteWorkerCompanionSummary } from '@cindy/device-link';
 import type { WorkerCreationSelection } from '../../shared/workerCreationSelection';
 import type { WorkerWorktreeRequest, WorkerOwnedWorktree, WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project';
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
@@ -363,11 +364,12 @@ export type OrcaRemoteWorkerOpenResult =
       workingDir: string;
       agentDeviceId?: string | null;
       providerId?: string | null;
+      companion?: OrcaRemoteWorkerCompanionSummary;
     }
   | {
       ok: false;
       errorCode: Extract<OrcaWorkerCreationErrorCode,
-        `REMOTE_AGENT_${string}` | 'UNSUPPORTED_CAPABILITY' | 'INVALID_PARAMS' | 'DELIVERY_UNKNOWN' | 'INTERNAL' |
+        `REMOTE_AGENT_${string}` | 'UNSUPPORTED_CAPABILITY' | 'INVALID_PARAMS' | 'NOT_FOUND' | 'DELIVERY_UNKNOWN' | 'INTERNAL' |
         'REMOTE_WORKDIR_NOT_FOUND' | 'REMOTE_WORKDIR_NOT_DIRECTORY' | 'REMOTE_WORKDIR_INVALID' | 'REMOTE_WORKDIR_UNAVAILABLE'>;
       message: string;
     };
@@ -509,6 +511,8 @@ export interface OrcaWorkerCreationDeps {
     label: string;
     role: string;
     agent: EngineKind;
+    botId?: string;
+    useCompanionModelDefaults?: boolean;
     model?: string;
     modelGroup?: string;
     providerId?: string;
@@ -532,6 +536,7 @@ export interface OrcaWorkerCreationDeps {
     role: string;
     /** 运行设备上实际使用的工作目录，只做展示。 */
     workingDir?: string;
+    companion?: OrcaRemoteWorkerCompanionSummary;
   }): Promise<void>;
   /** 创建失败时回收：通知运行设备结束协同并归档本机代理行。 */
   discardRemoteWorker?(input: { proxySessionId: string; deviceId: string; remoteSessionId: string }): Promise<void>;
@@ -1069,6 +1074,12 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       await assertCurrent?.();
       let opened: Extract<OrcaRemoteWorkerOpenResult, { ok: true }>;
       try {
+        const trimmedModel = typeof params.model === 'string' && params.model.trim().length > 0
+          ? params.model.trim()
+          : undefined;
+        const useCompanionModelDefaults = Boolean(
+          params.botId && !trimmedModel && !params.modelGroup && !explicitSourceId,
+        );
         const result = await deps.openRemoteWorker({
           deviceId,
           workerId,
@@ -1077,8 +1088,10 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           label,
           role,
           agent: params.agent,
+          ...(params.botId ? { botId: params.botId } : {}),
+          ...(useCompanionModelDefaults ? { useCompanionModelDefaults: true } : {}),
           ...(params.modelGroup ? { modelGroup: params.modelGroup } : {}),
-          ...(params.model !== undefined ? { model: params.model } : {}),
+          ...(trimmedModel !== undefined ? { model: trimmedModel } : {}),
           ...(explicitSourceId ? { providerId: explicitSourceId } : {}),
           ...(params.agentDeviceId !== undefined ? { agentDeviceId: params.agentDeviceId } : {}),
           ...(params.effort !== undefined ? { effort: params.effort } : {}),
@@ -1119,6 +1132,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           label,
           role,
           ...(opened.workingDir ? { workingDir: opened.workingDir } : {}),
+          ...(opened.companion ? { companion: opened.companion } : {}),
         });
       } catch (err) {
         await discard();
@@ -1201,9 +1215,15 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         return { ok: false, errorCode: 'INVALID_PARAMS', message: 'botId must be a non-empty companion id' };
       }
       if (request.executionDeviceId !== undefined) {
-        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'companion Workers currently run on the Lead computer only' };
-      }
-      if (deps.resolveBotWorkerSpec) {
+        // Remote companion Worker: the companion lives on `executionDeviceId`, so do not query
+        // local `bot_profiles`. If the caller did not specify an engine/model override, let the
+        // execution computer resolve the companion's own configured engine/model defaults.
+        request = {
+          ...request,
+          botId,
+          ...(!request.agent && !request.modelGroup ? { agent: 'claude-code' as EngineKind } : {}),
+        };
+      } else if (deps.resolveBotWorkerSpec) {
         const botSpec = await deps.resolveBotWorkerSpec(botId);
         if (!botSpec.ok) return botSpec;
         await assertCurrent?.();

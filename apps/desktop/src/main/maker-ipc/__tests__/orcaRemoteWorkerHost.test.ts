@@ -353,4 +353,110 @@ describe('orca remote worker host', () => {
       sessionId: 'w_remote_1',
     });
   });
+
+  it('advertises companionWorker cap and binds a local companion on remote Worker open', async () => {
+    const events: string[] = [];
+    const resolveBotWorkerSpec = vi.fn(async (botId: string) => ({
+      ok: true as const,
+      botId,
+      displayName: 'Win 测试搭子',
+      avatar: '🧪',
+      avatarColor: '#3b82f6',
+      agent: 'codex' as const,
+      model: 'gpt-6.2-sol',
+      providerId: 'openai',
+      effort: 'high',
+      fast: false,
+    }));
+    const linkBotToCollabSession = vi.fn(async () => {
+      events.push('link');
+      return true;
+    });
+    const unlinkBotCollabSession = vi.fn(async () => {
+      events.push('unlink');
+    });
+    const notifyBotJoinedCollab = vi.fn(async () => {
+      events.push('notify');
+    });
+    const openSession = vi.fn(async (input: { id?: string; body: Record<string, unknown> }, persist: (opened: Record<string, unknown>, assertCurrent: () => void) => Promise<void>) => {
+      const row = {
+        id: input.id ?? 'w_remote_bot_1',
+        workingDir: String(input.body.workingDir ?? '/win/work'),
+        model: String(input.body.model ?? 'gpt-6.2-sol'),
+        agentKind: String(input.body.agentKind ?? 'codex'),
+        effort: String(input.body.effort ?? 'high'),
+        fastMode: Boolean(input.body.fastMode),
+        providerId: input.body.providerId ?? null,
+        agentDeviceId: input.body.agentDeviceId ?? null,
+      };
+      await persist(row, () => {});
+      return { row };
+    });
+    const opener = createOrcaRemoteWorkerSessionOpener({
+      openSession: openSession as never,
+      insertSession: vi.fn(async () => { events.push('insert'); }),
+      bootstrapSession: vi.fn(async () => { events.push('bootstrap'); }),
+      broadcastSessionCreated: vi.fn(),
+      resolveBotWorkerSpec,
+      linkBotToCollabSession,
+      unlinkBotCollabSession,
+      notifyBotJoinedCollab,
+    });
+    const host = createOrcaRemoteWorkerHost({
+      getCaller: () => ({ controllerDeviceId: 'dev-mac', controllerName: 'Mac Studio' }),
+      supportsCompanionWorker: true,
+      readSession: vi.fn(async () => null),
+      openSession: opener,
+      writeRemoteLead: vi.fn(async () => {}),
+      withSessionLock: async (_id, task) => task(),
+      now: () => 2_000,
+    });
+
+    expect(host.caps()).toMatchObject({ version: ORCA_REMOTE_WORKER_VERSION, companionWorker: true });
+
+    const opened = await host.open({
+      ...request,
+      sessionId: 'w_remote_bot_1',
+      botId: 'bot_win_qa',
+      useCompanionModelDefaults: true,
+    });
+    expect(resolveBotWorkerSpec).toHaveBeenCalledWith('bot_win_qa');
+    expect(events).toEqual(['insert', 'link', 'bootstrap', 'notify']);
+    expect(opened).toMatchObject({
+      sessionId: 'w_remote_bot_1',
+      agentKind: 'codex',
+      model: 'gpt-6.2-sol',
+      companion: { id: 'bot_win_qa', name: 'Win 测试搭子', avatar: '🧪', avatarColor: '#3b82f6' },
+    });
+    expect(notifyBotJoinedCollab).toHaveBeenCalledWith({
+      botId: 'bot_win_qa',
+      leadSessionId: 'lead-1',
+      leadTitle: '整理产品访谈报告',
+      workerSessionId: 'w_remote_bot_1',
+    });
+  });
+
+  it('unlinks companion collab binding when remote Worker bootstrap fails', async () => {
+    const unlinkBotCollabSession = vi.fn(async () => {});
+    const opener = createOrcaRemoteWorkerSessionOpener({
+      openSession: (async (input: { id?: string; body: Record<string, unknown> }, persist: (opened: Record<string, unknown>, assertCurrent: () => void) => Promise<void>) => {
+        const row = { id: input.id ?? 'w_fail', workingDir: '/tmp', model: 'm', agentKind: 'cc' };
+        await persist(row, () => {});
+        return { row };
+      }) as never,
+      insertSession: vi.fn(async () => {}),
+      bootstrapSession: vi.fn(async () => { throw new Error('bootstrap boom'); }),
+      broadcastSessionCreated: vi.fn(),
+      resolveBotWorkerSpec: vi.fn(async (botId: string) => ({ ok: true as const, botId, displayName: 'Win 搭子' })),
+      linkBotToCollabSession: vi.fn(async () => true),
+      unlinkBotCollabSession,
+    });
+    await expect(
+      opener(
+        { ...request, sessionId: 'w_fail', agentKind: 'claude-code', permissionMode: 'auto', botId: 'bot_win_1' },
+        { leadDeviceId: 'dev-mac', leadDeviceName: 'Mac', leadSessionId: 'lead-1', leadTitle: 'T', workerLabel: 'w' },
+      ),
+    ).rejects.toThrow('bootstrap boom');
+    expect(unlinkBotCollabSession).toHaveBeenCalledWith('w_fail');
+  });
 });

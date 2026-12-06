@@ -23537,7 +23537,10 @@
       "carrySourceContext": "Inclure les derniers échanges avec {{name}} ({{count}})",
       "companionGoalPlaceholderWithContext": "Décrivez l'objectif ou la tâche (laissez vide pour poursuivre la discussion avec {{name}})",
       "companionGoalPlaceholderNoContext": "Décrivez ce que vous souhaitez accomplir ensemble…",
-      "companionDefaultContinueTask": "Appuyez-vous sur le contexte récent avec {{name}} ci-dessus, proposez vos recommandations ou prochaines étapes et faites un retour à {{name}}."
+      "companionDefaultContinueTask": "Appuyez-vous sur le contexte récent avec {{name}} ci-dessus, proposez vos recommandations ou prochaines étapes et faites un retour à {{name}}.",
+      "companionNeedsUpdate": "Mise à jour requise",
+      "companionNeedsUpdateTip": "Mettez à jour Cindy sur « {{device}} » pour inviter les compagnons de cet ordinateur.",
+      "remoteCompanionHint": "S’exécute en tant que ce compagnon sur « {{device}} », en réutilisant sa mémoire, ses Skills et son modèle."
     },
     "rolePill": {
       "unread": "Mise à jour non lue",

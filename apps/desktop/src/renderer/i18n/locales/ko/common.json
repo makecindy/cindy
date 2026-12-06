@@ -23146,7 +23146,10 @@
       "carrySourceContext": "{{name}}님과의 최근 대화 맥락 포함 ({{count}}개)",
       "companionGoalPlaceholderWithContext": "목표나 역할을 입력하세요 (비워 두면 {{name}}님과의 최근 대화를 이어갑니다)",
       "companionGoalPlaceholderNoContext": "함께 해결할 작업이나 맡길 내용을 입력하세요…",
-      "companionDefaultContinueTask": "위 {{name}}님과의 최근 대화 맥락을 바탕으로 전문 의견이나 다음 단계를 정리해 {{name}}님에게 보고해 주세요."
+      "companionDefaultContinueTask": "위 {{name}}님과의 최근 대화 맥락을 바탕으로 전문 의견이나 다음 단계를 정리해 {{name}}님에게 보고해 주세요.",
+      "companionNeedsUpdate": "업데이트 필요",
+      "companionNeedsUpdateTip": "\"{{device}}\"의 Cindy를 업데이트하면 해당 컴퓨터의 동반자를 협업에 초대할 수 있습니다.",
+      "remoteCompanionHint": "\"{{device}}\"에서 이 동반자로 실행되며 해당 컴퓨터의 기억, Skill 및 모델 설정을 그대로 사용합니다."
     },
     "rolePill": {
       "unread": "읽지 않은 업데이트",

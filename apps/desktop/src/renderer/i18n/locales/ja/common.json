@@ -23146,7 +23146,10 @@
       "carrySourceContext": "{{name}} との直近の会話を引き継ぐ（{{count}} 件）",
       "companionGoalPlaceholderWithContext": "目標や担当内容を記入（空欄の場合は {{name}} との直近の会話を引き継ぎます）",
       "companionGoalPlaceholderNoContext": "一緒に取り組みたい内容や依頼したいことを記入…",
-      "companionDefaultContinueTask": "上記の {{name}} との直近の会話コンテキストを踏まえ、提案や次のステップをまとめて {{name}} に報告してください。"
+      "companionDefaultContinueTask": "上記の {{name}} との直近の会話コンテキストを踏まえ、提案や次のステップをまとめて {{name}} に報告してください。",
+      "companionNeedsUpdate": "要更新",
+      "companionNeedsUpdateTip": "「{{device}}」の Cindy を更新すると、そのパソコンの仲間をコラボレーションに招待できます。",
+      "remoteCompanionHint": "「{{device}}」上でこの仲間として動作し、記憶・Skill・モデル設定をそのまま使います。"
     },
     "rolePill": {
       "unread": "未読の更新",

@@ -23537,7 +23537,10 @@
       "carrySourceContext": "Incluir chat reciente con {{name}} ({{count}} msgs)",
       "companionGoalPlaceholderWithContext": "Describe el objetivo o tarea (déjalo vacío para continuar desde el chat reciente con {{name}})",
       "companionGoalPlaceholderNoContext": "Describe la tarea o lo que quieres asignar…",
-      "companionDefaultContinueTask": "Revisa el contexto reciente con {{name}} arriba, comparte tus recomendaciones o próximos pasos e informa a {{name}}."
+      "companionDefaultContinueTask": "Revisa el contexto reciente con {{name}} arriba, comparte tus recomendaciones o próximos pasos e informa a {{name}}.",
+      "companionNeedsUpdate": "Requiere actualización",
+      "companionNeedsUpdateTip": "Actualiza Cindy en «{{device}}» para invitar Amigos de ese equipo.",
+      "remoteCompanionHint": "Se ejecuta como este Amigo en «{{device}}», reutilizando su memoria, Skills y modelo allí."
     },
     "rolePill": {
       "unread": "Actualización sin leer",

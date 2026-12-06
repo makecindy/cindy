@@ -23146,7 +23146,10 @@
       "carrySourceContext": "携与{{name}}近语脉络（{{count}}则）",
       "companionGoalPlaceholderWithContext": "述此番所谋或所托（留白则承与{{name}}近语续之）",
       "companionGoalPlaceholderNoContext": "述欲共成之事或所托之务…",
-      "companionDefaultContinueTask": "请据上文与{{name}}近语脉络，陈所见与后策，复命于{{name}}。"
+      "companionDefaultContinueTask": "请据上文与{{name}}近语脉络，陈所见与后策，复命于{{name}}。",
+      "companionNeedsUpdate": "须更版",
+      "companionNeedsUpdateTip": "请先更「{{device}}」上之 Cindy，再邀其伙伴共事。",
+      "remoteCompanionHint": "将在「{{device}}」以此伙伴身行之，沿用彼机所存记忆、Skill 与模型之设。"
     },
     "rolePill": {
       "unread": "新报未读",

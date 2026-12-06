@@ -23537,7 +23537,10 @@
       "carrySourceContext": "Incluir conversa recente com {{name}} ({{count}} msgs)",
       "companionGoalPlaceholderWithContext": "Descreva o objetivo ou tarefa (deixe em branco para continuar a conversa recente com {{name}})",
       "companionGoalPlaceholderNoContext": "Descreva o que deseja fazer em conjunto ou delegar…",
-      "companionDefaultContinueTask": "Revise o contexto recente com {{name}} acima, compartilhe suas recomendações ou próximos passos e reporte a {{name}}."
+      "companionDefaultContinueTask": "Revise o contexto recente com {{name}} acima, compartilhe suas recomendações ou próximos passos e reporte a {{name}}.",
+      "companionNeedsUpdate": "Atualização necessária",
+      "companionNeedsUpdateTip": "Atualize o Cindy em “{{device}}” para convidar Buddies desse computador.",
+      "remoteCompanionHint": "Executa como este Buddy em “{{device}}”, reutilizando memória, Skills e modelo de lá."
     },
     "rolePill": {
       "unread": "Atualização não lida",

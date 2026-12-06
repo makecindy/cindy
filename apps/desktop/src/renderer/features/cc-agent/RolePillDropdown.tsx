@@ -253,7 +253,7 @@ function WorkerAvatar({
           running && 'session-status-breathing',
         )}>
           <BotAvatar
-            bot={worker.bot}
+            bot={worker.executionDevice?.deviceId ? { ...worker.bot, deviceId: worker.executionDevice.deviceId } : worker.bot}
             size="xs"
             className={compact ? 'h-4 w-4 text-10' : 'h-[18px] w-[18px] text-10'}
           />

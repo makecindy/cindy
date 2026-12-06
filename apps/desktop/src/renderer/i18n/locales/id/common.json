@@ -23239,7 +23239,10 @@
       "carrySourceContext": "Sertakan percakapan terbaru dengan {{name}} ({{count}} pesan)",
       "companionGoalPlaceholderWithContext": "Jelaskan tujuan atau tugas (biarkan kosong untuk melanjutkan percakapan terbaru dengan {{name}})",
       "companionGoalPlaceholderNoContext": "Jelaskan tugas yang ingin dikerjakan bersama…",
-      "companionDefaultContinueTask": "Tinjau konteks percakapan terbaru dengan {{name}} di atas, berikan saran atau langkah berikutnya, lalu laporkan ke {{name}}."
+      "companionDefaultContinueTask": "Tinjau konteks percakapan terbaru dengan {{name}} di atas, berikan saran atau langkah berikutnya, lalu laporkan ke {{name}}.",
+      "companionNeedsUpdate": "Perlu pembaruan",
+      "companionNeedsUpdateTip": "Perbarui Cindy di \"{{device}}\" untuk mengundang Buddy dari komputer tersebut.",
+      "remoteCompanionHint": "Berjalan sebagai Buddy ini di \"{{device}}\", menggunakan memori, Skill, dan pengaturan model di sana."
     },
     "rolePill": {
       "unread": "Pembaruan belum dibaca",

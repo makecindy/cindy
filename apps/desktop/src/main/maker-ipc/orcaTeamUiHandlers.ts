@@ -136,7 +136,7 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
           delegateTask,
           role: typeof body.role === 'string' ? body.role : undefined,
           label: typeof body.label === 'string' ? body.label : undefined,
-          model: typeof body.model === 'string' ? body.model : undefined,
+          model: typeof body.model === 'string' && body.model.trim().length > 0 ? body.model.trim() : undefined,
           modelGroup: parseWorkerModelGroup(body.modelGroup),
           effort: typeof body.effort === 'string' ? (body.effort as OrcaWorkerEffort) : undefined,
           fast: (typeof body.fast === 'boolean' || body.fast === 'ultrafast') ? body.fast : undefined,

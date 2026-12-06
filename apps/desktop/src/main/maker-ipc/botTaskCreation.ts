@@ -57,7 +57,12 @@ async function readWorkbenchTarget(taskId: string): Promise<{
 } | null> {
   const db = getDbClient().drizzle;
   const [row] = await db
-    .select({ status: sessions.status, remoteHostId: sessions.remoteHostId, orcaRole: sessions.orcaRole })
+    .select({
+      status: sessions.status,
+      remoteHostId: sessions.remoteHostId,
+      orcaRole: sessions.orcaRole,
+      orcaRemoteLead: sessions.orcaRemoteLead,
+    })
     .from(sessions)
     .where(eq(sessions.id, taskId))
     .limit(1);
@@ -69,8 +74,14 @@ async function readWorkbenchTarget(taskId: string): Promise<{
     .limit(1);
   // A companion-led collaboration task (`role === 'collab'`, non-worker) is a desktop task
   // that belongs under its Leader companion's responsibility, unlike native bot chat lanes.
+  // Remote Orca Workers hosted on this computer carry `orcaRemoteLead` and are workers, not leads.
   const isNativeBotLane = Boolean(link && link.role !== 'collab');
-  return { status: row.status, botLinked: isNativeBotLane, remoteHostId: row.remoteHostId ?? null, orcaRole: row.orcaRole ?? null };
+  return {
+    status: row.status,
+    botLinked: isNativeBotLane,
+    remoteHostId: row.remoteHostId ?? null,
+    orcaRole: row.orcaRole ?? (row.orcaRemoteLead ? 'worker' : null),
+  };
 }
 
 /**

@@ -13009,10 +13009,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     supportsModelGroup: true,
     supportsPluginEngines: true,
+    supportsCompanionWorker: true,
+    readExistingCompanion: readExistingCollabCompanion,
     openSession: createOrcaRemoteWorkerSessionOpener({
       openSession,
       modelGroupStart: modelGroupSessionStart,
       isSelfDeviceId: deviceId => deviceId === getSelfDeviceId(),
+      resolveBotWorkerSpec: resolveLocalBotWorkerSpec,
+      linkBotToCollabSession: async (botId, sessionId) => Boolean(await linkBotToCollabSession(botId, sessionId)),
+      unlinkBotCollabSession,
+      notifyBotJoinedCollab: async ({ botId, leadSessionId, leadTitle, workerSessionId }) => {
+        await postCompanionCollabEntryMessage({
+          role: 'worker',
+          botId,
+          leadSessionId,
+          targetSessionId: workerSessionId,
+          titleOverride: leadTitle,
+        });
+      },
       captureOwner: () => {
         const owner = getCurrentDbClientSnapshot();
         return () => { if (getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Worker account changed'); };
@@ -14878,12 +14892,111 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await markOrcaRoleIfNeeded(sessionId, role);
   });
 
+  async function resolveLocalBotWorkerSpec(botId: string) {
+    const db = getDbClient().drizzle;
+    const [row] = await db
+      .select({
+        id: botProfiles.id,
+        displayName: botProfiles.displayName,
+        avatar: botProfiles.avatar,
+        avatarColor: botProfiles.avatarColor,
+        status: botProfiles.status,
+        capabilitiesJson: botProfileVersions.capabilitiesJson,
+      })
+      .from(botProfiles)
+      .innerJoin(
+        botProfileVersions,
+        and(
+          eq(botProfileVersions.botId, botProfiles.id),
+          eq(botProfileVersions.version, botProfiles.currentVersion),
+        ),
+      )
+      .where(eq(botProfiles.id, botId))
+      .limit(1);
+    if (!row || row.status !== 'active') {
+      return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: `companion "${botId}" not found or inactive` };
+    }
+    let caps: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(row.capabilitiesJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) caps = parsed as Record<string, unknown>;
+    } catch {
+      caps = {};
+    }
+    const chain = Array.isArray(caps.modelChain) ? caps.modelChain : [];
+    const firstRoute = chain[0] && typeof chain[0] === 'object' ? (chain[0] as Record<string, unknown>) : null;
+    const rawHarness = typeof firstRoute?.harness === 'string'
+      ? firstRoute.harness
+      : typeof caps.harness === 'string'
+        ? caps.harness
+        : undefined;
+    const agent: EngineKind | undefined =
+      rawHarness === 'claude' || rawHarness === 'claude-code'
+        ? 'claude-code'
+        : rawHarness === 'codex'
+          ? 'codex'
+          : rawHarness === 'pi'
+            ? 'pi'
+            : rawHarness === 'acp'
+              ? 'acp'
+              : undefined;
+    const model = typeof firstRoute?.model === 'string' && firstRoute.model.trim()
+      ? firstRoute.model.trim()
+      : typeof caps.model === 'string' && caps.model.trim()
+        ? caps.model.trim()
+        : undefined;
+    const providerId = typeof firstRoute?.providerId === 'string' && firstRoute.providerId.trim()
+      ? firstRoute.providerId.trim()
+      : typeof caps.providerId === 'string' && caps.providerId.trim()
+        ? caps.providerId.trim()
+        : undefined;
+    const rawEffort = typeof firstRoute?.effort === 'string' ? firstRoute.effort : typeof caps.effort === 'string' ? caps.effort : undefined;
+    const effort: OrcaWorkerEffort | undefined = (rawEffort === 'minimal' || rawEffort === 'low' || rawEffort === 'medium' || rawEffort === 'high' || rawEffort === 'xhigh' || rawEffort === 'max' || rawEffort === 'ultra')
+      ? rawEffort
+      : undefined;
+    const rawFast = firstRoute?.fastMode !== undefined ? firstRoute.fastMode : caps.fastMode;
+    const fast: boolean | 'ultrafast' | undefined = (typeof rawFast === 'boolean' || rawFast === 'ultrafast') ? rawFast : undefined;
+    return {
+      ok: true as const,
+      botId: row.id,
+      displayName: row.displayName,
+      avatar: row.avatar,
+      avatarColor: row.avatarColor,
+      ...(agent ? { agent } : {}),
+      ...(model ? { model } : {}),
+      ...(providerId !== undefined ? { providerId } : {}),
+      ...(effort ? { effort } : {}),
+      ...(fast !== undefined ? { fast } : {}),
+    };
+  }
+
+  async function readExistingCollabCompanion(sessionId: string) {
+    const db = getDbClient().drizzle;
+    const [row] = await db
+      .select({
+        id: botProfiles.id,
+        name: botProfiles.displayName,
+        avatar: botProfiles.avatar,
+        avatarColor: botProfiles.avatarColor,
+      })
+      .from(botSessionLinks)
+      .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+      .where(and(
+        eq(botSessionLinks.sessionId, sessionId),
+        eq(botSessionLinks.role, 'collab'),
+        isNull(botSessionLinks.archivedAt),
+      ))
+      .limit(1);
+    return row ?? null;
+  }
+
   async function postCompanionCollabEntryMessage(params: {
     role: 'lead' | 'worker';
     botId: string;
     leadSessionId: string;
     targetSessionId: string;
     preferredCanonicalSessionId?: string;
+    titleOverride?: string;
   }): Promise<void> {
     const ownerScope = captureDataOwnerBroadcastScope();
     const db = getDbClient().drizzle;
@@ -14910,14 +15023,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!ensured.ok) return;
       canonicalSessionId = ensured.sessionId;
     }
-    const [leadRow] = await db
-      .select({ title: sessions.title })
-      .from(sessions)
-      .where(eq(sessions.id, params.leadSessionId))
-      .limit(1);
+    const trimmedOverride = params.titleOverride?.trim();
+    const leadTitle = trimmedOverride || (
+      await db
+        .select({ title: sessions.title })
+        .from(sessions)
+        .where(eq(sessions.id, params.leadSessionId))
+        .limit(1)
+    )[0]?.title || null;
     const content = formatCompanionCollabEntryMessage({
       role: params.role,
-      title: leadRow?.title ?? null,
+      title: leadTitle,
       targetSessionId: params.targetSessionId,
       locale: getResolvedMainLocale(),
     });
@@ -20912,79 +21028,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     markOrcaRoleIfNeeded: async (sessionId, role) => {
       await markOrcaRoleIfNeeded(sessionId, role);
     },
-    resolveBotWorkerSpec: async (botId) => {
-      const db = getDbClient().drizzle;
-      const [row] = await db
-        .select({
-          id: botProfiles.id,
-          displayName: botProfiles.displayName,
-          status: botProfiles.status,
-          capabilitiesJson: botProfileVersions.capabilitiesJson,
-        })
-        .from(botProfiles)
-        .innerJoin(
-          botProfileVersions,
-          and(
-            eq(botProfileVersions.botId, botProfiles.id),
-            eq(botProfileVersions.version, botProfiles.currentVersion),
-          ),
-        )
-        .where(eq(botProfiles.id, botId))
-        .limit(1);
-      if (!row || row.status !== 'active') {
-        return { ok: false, errorCode: 'NOT_FOUND', message: `companion "${botId}" not found or inactive` };
-      }
-      let caps: Record<string, unknown> = {};
-      try {
-        const parsed = JSON.parse(row.capabilitiesJson);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) caps = parsed as Record<string, unknown>;
-      } catch {
-        caps = {};
-      }
-      const chain = Array.isArray(caps.modelChain) ? caps.modelChain : [];
-      const firstRoute = chain[0] && typeof chain[0] === 'object' ? (chain[0] as Record<string, unknown>) : null;
-      const rawHarness = typeof firstRoute?.harness === 'string'
-        ? firstRoute.harness
-        : typeof caps.harness === 'string'
-          ? caps.harness
-          : undefined;
-      const agent: EngineKind | undefined =
-        rawHarness === 'claude' || rawHarness === 'claude-code'
-          ? 'claude-code'
-          : rawHarness === 'codex'
-            ? 'codex'
-            : rawHarness === 'pi'
-              ? 'pi'
-              : rawHarness === 'acp'
-                ? 'acp'
-                : undefined;
-      const model = typeof firstRoute?.model === 'string' && firstRoute.model.trim()
-        ? firstRoute.model.trim()
-        : typeof caps.model === 'string' && caps.model.trim()
-          ? caps.model.trim()
-          : undefined;
-      const providerId = typeof firstRoute?.providerId === 'string' && firstRoute.providerId.trim()
-        ? firstRoute.providerId.trim()
-        : typeof caps.providerId === 'string' && caps.providerId.trim()
-          ? caps.providerId.trim()
-          : undefined;
-      const rawEffort = typeof firstRoute?.effort === 'string' ? firstRoute.effort : typeof caps.effort === 'string' ? caps.effort : undefined;
-      const effort = (rawEffort === 'minimal' || rawEffort === 'low' || rawEffort === 'medium' || rawEffort === 'high' || rawEffort === 'xhigh' || rawEffort === 'max' || rawEffort === 'ultra')
-        ? rawEffort
-        : undefined;
-      const rawFast = firstRoute?.fastMode !== undefined ? firstRoute.fastMode : caps.fastMode;
-      const fast = (typeof rawFast === 'boolean' || rawFast === 'ultrafast') ? rawFast : undefined;
-      return {
-        ok: true,
-        botId: row.id,
-        displayName: row.displayName,
-        ...(agent ? { agent } : {}),
-        ...(model ? { model } : {}),
-        ...(providerId !== undefined ? { providerId } : {}),
-        ...(effort ? { effort } : {}),
-        ...(fast !== undefined ? { fast } : {}),
-      };
-    },
+    resolveBotWorkerSpec: resolveLocalBotWorkerSpec,
     linkBotToCollabSession: async (botId, sessionId) => Boolean(await linkBotToCollabSession(botId, sessionId)),
     unlinkBotCollabSession,
     notifyBotJoinedCollab: async ({ botId, leadSessionId, workerSessionId }) => {

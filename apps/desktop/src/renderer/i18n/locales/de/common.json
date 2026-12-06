@@ -23276,7 +23276,10 @@
       "carrySourceContext": "Letzten Chat mit {{name}} mitnehmen ({{count}} Nachr.)",
       "companionGoalPlaceholderWithContext": "Ziel oder Aufgabe beschreiben (leer lassen, um den letzten Chat mit {{name}} fortzuführen)",
       "companionGoalPlaceholderNoContext": "Beschreibe das gemeinsame Ziel oder die Aufgabe…",
-      "companionDefaultContinueTask": "Prüfe den obigen Gesprächskontext mit {{name}}, teile deine Empfehlungen oder nächsten Schritte und melde an {{name}} zurück."
+      "companionDefaultContinueTask": "Prüfe den obigen Gesprächskontext mit {{name}}, teile deine Empfehlungen oder nächsten Schritte und melde an {{name}} zurück.",
+      "companionNeedsUpdate": "Update erforderlich",
+      "companionNeedsUpdateTip": "Aktualisiere Cindy auf „{{device}}“, um Buddys von diesem Computer einzuladen.",
+      "remoteCompanionHint": "Läuft als dieser Buddy auf „{{device}}“ und nutzt dort Speicher, Skills und Modelleinstellungen."
     },
     "rolePill": {
       "unread": "Ungelesenes Update",

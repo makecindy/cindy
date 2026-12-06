@@ -241,14 +241,15 @@ export function OrcaWorkerPanel({
   }, [navigate]);
 
   const activeTeamBotIds = useMemo(() => {
-    const ids: string[] = [];
-    if (leadBotId) ids.push(leadBotId);
+    const keys: string[] = [];
+    if (leadBotId) keys.push(`local:${leadBotId}`);
     for (const worker of workers) {
       if (isActiveWorkerStatus(worker.status) && worker.bot?.id) {
-        ids.push(worker.bot.id);
+        const scope = worker.executionDevice?.deviceId ?? 'local';
+        keys.push(`${scope}:${worker.bot.id}`);
       }
     }
-    return ids;
+    return keys;
   }, [leadBotId, workers]);
 
   useEffect(() => {
@@ -376,9 +377,18 @@ export function OrcaWorkerPanel({
             {secondaryWorker && shownWorker ? (
               <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-border/40 px-2.5 text-11 font-medium text-[var(--text-secondary)]">
                 {shownWorker.bot ? (
-                  <BotAvatar bot={shownWorker.bot} size="xs" className="h-4 w-4 text-10" />
+                  <BotAvatar
+                    bot={shownWorker.executionDevice?.deviceId ? { ...shownWorker.bot, deviceId: shownWorker.executionDevice.deviceId } : shownWorker.bot}
+                    size="xs"
+                    className="h-4 w-4 text-10"
+                  />
                 ) : null}
                 <span className="min-w-0 truncate">{shownWorker.bot?.name ?? shownWorker.role}</span>
+                {shownWorker.executionDevice?.deviceName ? (
+                  <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
+                    · {shownWorker.executionDevice.deviceName}
+                  </span>
+                ) : null}
               </div>
             ) : null}
             <div className="min-h-0 flex-1">
@@ -398,9 +408,18 @@ export function OrcaWorkerPanel({
             {secondaryWorker && shownWorker ? (
               <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-border/40 px-2.5 text-11 font-medium text-[var(--text-secondary)]">
                 {shownWorker.bot ? (
-                  <BotAvatar bot={shownWorker.bot} size="xs" className="h-4 w-4 text-10" />
+                  <BotAvatar
+                    bot={shownWorker.executionDevice?.deviceId ? { ...shownWorker.bot, deviceId: shownWorker.executionDevice.deviceId } : shownWorker.bot}
+                    size="xs"
+                    className="h-4 w-4 text-10"
+                  />
                 ) : null}
                 <span className="min-w-0 truncate">{shownWorker.bot?.name ?? shownWorker.role}</span>
+                {shownWorker.executionDevice?.deviceName ? (
+                  <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
+                    · {shownWorker.executionDevice.deviceName}
+                  </span>
+                ) : null}
               </div>
             ) : null}
             <div className="min-h-0 flex-1">
@@ -429,9 +448,18 @@ export function OrcaWorkerPanel({
             <div className="flex h-7 shrink-0 items-center justify-between gap-1.5 border-b border-border/40 px-2.5 text-11 font-medium text-[var(--text-secondary)]">
               <span className="flex min-w-0 items-center gap-1.5 truncate">
                 {secondaryWorker.bot ? (
-                  <BotAvatar bot={secondaryWorker.bot} size="xs" className="h-4 w-4 text-10" />
+                  <BotAvatar
+                    bot={secondaryWorker.executionDevice?.deviceId ? { ...secondaryWorker.bot, deviceId: secondaryWorker.executionDevice.deviceId } : secondaryWorker.bot}
+                    size="xs"
+                    className="h-4 w-4 text-10"
+                  />
                 ) : null}
                 <span className="min-w-0 truncate">{secondaryWorker.bot?.name ?? secondaryWorker.role}</span>
+                {secondaryWorker.executionDevice?.deviceName ? (
+                  <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
+                    · {secondaryWorker.executionDevice.deviceName}
+                  </span>
+                ) : null}
               </span>
               <button
                 type="button"

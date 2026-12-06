@@ -116,7 +116,13 @@ export interface OrcaWorkerRecord {
 type RemoteWorkerStatusProvider = (
   proxySessionId: string,
   deviceId: string,
-) => { deviceName: string; reachable: boolean; workingDir?: string; modelIdentity?: OrcaRemoteWorkerModelIdentity };
+) => {
+  deviceName: string;
+  reachable: boolean;
+  workingDir?: string;
+  modelIdentity?: OrcaRemoteWorkerModelIdentity;
+  bot?: OrcaWorkerBotIdentity;
+};
 
 let remoteWorkerStatusProvider: RemoteWorkerStatusProvider | null = null;
 
@@ -977,7 +983,8 @@ function workerToRecord(
   const execution = worker.executionDeviceId && worker.remoteSessionId
     ? remoteWorkerStatusProvider?.(worker.sessionId, worker.executionDeviceId)
     : undefined;
-  const { modelIdentity, ...executionStatus } = execution ?? {};
+  const { modelIdentity, bot: remoteBot, ...executionStatus } = execution ?? {};
+  const resolvedBot = bot ?? remoteBot;
   const identity = worker.executionDeviceId ? modelIdentity : projectWorkerModelIdentity(session);
   const sourceId = identity ? identity.providerId : session.agentKind === 'acp' ? session.providerId : undefined;
   const modelGroupRouteName = identity?.modelGroupRouteName;
@@ -994,7 +1001,7 @@ function workerToRecord(
     idleSince: msToIso(worker.idleSince),
     createdAt: new Date(worker.createdAt).toISOString(),
     updatedAt: new Date(worker.updatedAt).toISOString(),
-    ...(bot ? { bot } : {}),
+    ...(resolvedBot ? { bot: resolvedBot } : {}),
     session: {
       id: session.id,
       title: session.title,

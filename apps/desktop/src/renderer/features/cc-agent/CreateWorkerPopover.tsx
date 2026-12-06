@@ -123,6 +123,8 @@ import {
   useBotProfiles,
   type BotProfile,
 } from '@/features/bots/botStore';
+import { useRemoteBotsSnapshot } from '@/features/bots/remoteBotsSnapshot';
+import type { RemoteBot } from '@/features/bots/remoteBotRoster';
 import {
   BUILTIN_WORKER_ROLES,
   resolveCustomWorkerRole,
@@ -188,6 +190,7 @@ export interface ExecutionDeviceOption {
   supported: boolean;
   supportsAgentDevice?: boolean;
   supportsModelGroup?: boolean;
+  supportsCompanionWorker?: boolean;
 }
 
 export function parseExecutionDevices(value: unknown): ExecutionDeviceOption[] {
@@ -204,6 +207,7 @@ export function parseExecutionDevices(value: unknown): ExecutionDeviceOption[] {
         supported: row.supported === true,
         ...(row.supportsAgentDevice === true ? { supportsAgentDevice: true } : {}),
         ...(row.supportsModelGroup === true ? { supportsModelGroup: true } : {}),
+        ...(row.supportsCompanionWorker === true ? { supportsCompanionWorker: true } : {}),
       },
     ];
   });
@@ -309,13 +313,14 @@ export function CreateWorkerPopover({
   // 选中的预设角色；null = 「自定义」，角色名取下面的输入。
   const [selectedRole, setSelectedRole] = useState<string | null>(BUILTIN_WORKER_ROLES[0] ?? null);
   const [customRole, setCustomRole] = useState('');
-  const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
+  const [selectedBotKey, setSelectedBotKey] = useState<string | null>(null);
   const [carrySourceContext, setCarrySourceContext] = useState<boolean>(
     Boolean(companionLaunchContext && companionLaunchContext.messageCount > 0),
   );
   const companionLaunchRef = useRef(companionLaunchContext);
   companionLaunchRef.current = companionLaunchContext;
   const allBotProfiles = useBotProfiles();
+  const allRemoteBots = useRemoteBotsSnapshot();
   const [moreSettingsOpen, setMoreSettingsOpen] = useState(false);
   // 远程控制的任务从任务所在电脑读到的记忆；prefs 为 null = 那台读不到角色清单。
   // memory 是「上次选择」记在哪：'host' = 那台电脑上；'controller' = 那台电脑版本太旧，沿用这台
@@ -394,40 +399,110 @@ export function CreateWorkerPopover({
   const localProjectEnabled =
     !!leadSessionId && !leadDeviceId && !sshRemote && !executionDeviceId && !isSidebarWindow();
   const project = useWorkerProjectSelection(open, leadSessionId, localProjectEnabled);
-  const companionPickerEnabled = !leadDeviceId && !sshRemote && !executionDeviceId;
+  const companionPickerEnabled = !leadDeviceId && !sshRemote;
   useEffect(() => {
     if (!open || !companionPickerEnabled || hasLoadedBotProfiles()) return;
     void ensureBotProfilesLoaded().catch(() => {});
   }, [companionPickerEnabled, open]);
   useEffect(() => {
     if (!open || !companionPickerEnabled) {
-      setSelectedBotId(null);
+      setSelectedBotKey(null);
     }
   }, [companionPickerEnabled, open]);
-  const excludedBotIdSet = useMemo(() => {
+  const excludedBotKeySet = useMemo(() => {
     const set = new Set<string>();
-    if (excludeBotId) set.add(excludeBotId);
-    for (const id of excludeBotIds ?? []) {
-      if (id) set.add(id);
-    }
+    const addKey = (raw: string | null | undefined) => {
+      if (!raw) return;
+      if (raw.includes(':')) {
+        set.add(raw);
+      } else {
+        set.add(`local:${raw}`);
+      }
+    };
+    addKey(excludeBotId);
+    for (const id of excludeBotIds ?? []) addKey(id);
     return set;
   }, [excludeBotId, excludeBotIds]);
-  const eligibleBots = useMemo(
-    () =>
-      companionPickerEnabled
-        ? allBotProfiles.filter(
-            (bot) =>
-              (bot.status === undefined || bot.status === 'active')
-              && !bot.hiddenAt
-              && !excludedBotIdSet.has(bot.id),
-          )
-        : [],
-    [allBotProfiles, companionPickerEnabled, excludedBotIdSet],
+  const executionDevicesById = useMemo(
+    () => new Map(executionDevices.map((d) => [d.deviceId, d])),
+    [executionDevices],
   );
-  const selectedBot = useMemo(
-    () => (selectedBotId ? eligibleBots.find((bot) => bot.id === selectedBotId) ?? null : null),
-    [eligibleBots, selectedBotId],
+  type SelectableCompanion =
+    | {
+        key: string;
+        kind: 'local';
+        id: string;
+        name: string;
+        description: string;
+        deviceId: null;
+        deviceName: null;
+        supported: true;
+        bot: BotProfile;
+      }
+    | {
+        key: string;
+        kind: 'remote';
+        id: string;
+        name: string;
+        description: string;
+        deviceId: string;
+        deviceName: string;
+        supported: boolean;
+        bot: RemoteBot;
+      };
+  const eligibleCompanions = useMemo<SelectableCompanion[]>(() => {
+    if (!companionPickerEnabled) return [];
+    const list: SelectableCompanion[] = [];
+    for (const bot of allBotProfiles) {
+      const key = `local:${bot.id}`;
+      if ((bot.status === undefined || bot.status === 'active') && !bot.hiddenAt && !excludedBotKeySet.has(key)) {
+        list.push({
+          key,
+          kind: 'local',
+          id: bot.id,
+          name: bot.name,
+          description: bot.description,
+          deviceId: null,
+          deviceName: null,
+          supported: true,
+          bot,
+        });
+      }
+    }
+    if (executionDevicesEnabled) {
+      for (const bot of allRemoteBots) {
+        if (!bot.online) continue;
+        const execDev = executionDevicesById.get(bot.deviceId);
+        if (!execDev) continue;
+        const key = `${bot.deviceId}:${bot.id}`;
+        if (excludedBotKeySet.has(key)) continue;
+        list.push({
+          key,
+          kind: 'remote',
+          id: bot.id,
+          name: bot.name,
+          description: bot.description,
+          deviceId: bot.deviceId,
+          deviceName: execDev.name || bot.deviceName,
+          supported: execDev.supported && execDev.supportsCompanionWorker === true,
+          bot,
+        });
+      }
+    }
+    return list;
+  }, [
+    allBotProfiles,
+    allRemoteBots,
+    companionPickerEnabled,
+    excludedBotKeySet,
+    executionDevicesById,
+    executionDevicesEnabled,
+  ]);
+  const selectedCompanion = useMemo(
+    () => (selectedBotKey ? eligibleCompanions.find((item) => item.key === selectedBotKey && item.supported) ?? null : null),
+    [eligibleCompanions, selectedBotKey],
   );
+  const selectedRemoteBot = selectedCompanion?.kind === 'remote' ? selectedCompanion : null;
   // 选中的插件引擎；null = 用内置模型。支持本机、同账号其他电脑与分享的插件引擎，也支持被控/远端执行电脑。
   // 被停用、卸载或报告不可用时按没选处理，回到下面的内置模型。
   const [pluginEngine, setPluginEngine] = useState<PluginEngineSelection | null>(null);
@@ -1069,6 +1144,11 @@ export function CreateWorkerPopover({
       setModelGroup(null);
       setModelGroupOrigin(null);
       setExecutionDeviceId(next);
+      setSelectedBotKey((prev) => {
+        if (!prev) return null;
+        const expectedPrefix = next ? `${next}:` : 'local:';
+        return prev.startsWith(expectedPrefix) ? prev : null;
+      });
       setAgentDeviceId(next ? null : leadAgentDeviceIdRef.current);
       setRemoteDirMode('dialogue');
       setRemoteDir('');
@@ -1459,17 +1539,36 @@ export function CreateWorkerPopover({
   const customTemplate = selectedRole === null;
   // 输入的名字与某个预设同名就算继续用那个预设(移除过的内置预设也这样找回来)，不报错。
   // 选中已有伙伴时，直接以该伙伴名字作为角色标识。
-  const activeRole = selectedBot
-    ? (selectedBot.name.trim().slice(0, 32) || 'teammate')
+  const activeRole = selectedCompanion
+    ? (selectedCompanion.name.trim().slice(0, 32) || 'teammate')
     : (selectedRole ?? resolveCustomWorkerRole(customRole, builtinRoleName));
-  const selectBot = useCallback(
-    (bot: BotProfile | null) => {
+  const selectCompanion = useCallback(
+    (choice: SelectableCompanion | null) => {
       interactedRef.current = true;
-      if (!bot) {
-        setSelectedBotId(null);
+      if (!choice) {
+        setSelectedBotKey(null);
         return;
       }
-      setSelectedBotId(bot.id);
+      if (!choice.supported) return;
+      if (choice.kind === 'remote') {
+        if (executionDeviceId !== choice.deviceId) {
+          selectExecutionDevice(choice.deviceId);
+        } else {
+          modelSelectionChosenRef.current = false;
+          restoredModelSelectionRef.current = false;
+          setPluginEngine(null);
+          setPluginEngineOrigin(null);
+          setModelGroup(null);
+          setModelGroupOrigin(null);
+        }
+        setSelectedBotKey(choice.key);
+        return;
+      }
+      if (executionDeviceId !== null) {
+        selectExecutionDevice(null);
+      }
+      setSelectedBotKey(choice.key);
+      const bot = choice.bot;
       const primaryRoute = bot.capabilities?.modelChain?.[0];
       const rawHarness = primaryRoute?.harness ?? bot.capabilities?.harness;
       const nextAgent: 'claude-code' | 'codex' | 'pi' | null =
@@ -1496,7 +1595,7 @@ export function CreateWorkerPopover({
         setFast(nextFast);
       }
     },
-    [],
+    [executionDeviceId, selectExecutionDevice],
   );
   // 一个角色上次提交的模型和权限一起带回；没记过的保持表单当前的选择不动。
   // 选了其他运行设备时模型目录来自那台电脑，记的是任务所在电脑的路线，不套用。
@@ -1652,6 +1751,9 @@ export function CreateWorkerPopover({
     !companionLaunchContext
     || initialTask.trim().length > 0
     || (companionHasContext && carrySourceContext);
+  const usingRemoteCompanionDefaults = Boolean(
+    selectedRemoteBot && !modelSelectionChosenRef.current && !pluginEngine && !customModelGroup,
+  );
   const canCreate =
     !resettingPermission &&
     (!localProjectEnabled || project.ready) &&
@@ -1661,12 +1763,14 @@ export function CreateWorkerPopover({
     activeRole.length <= 32 &&
     !remoteDirInvalid &&
     (!requireWorkerPermissionModeSupport || !remoteWorkerPermissionModeUnsupported) &&
-    // 插件引擎不读内置模型目录与来源，仍须确认所选位置可发送。
-    (pluginEngine
-      ? !!activePluginEngine && !agentLocationUnsendable
-      : customModelGroup
-        ? modelGroupsAllowed && !restoredModelGroupUnavailable && !customModelGroupLoading
-        : !remoteModelListBlocked && !agentLocationUnsendable && !rememberedSourceUnavailable && !!currentModel);
+    // 远端伙伴未显式改模型时由目标电脑按该伙伴自己的模型配置启动，不阻塞于远端通用目录。
+    (usingRemoteCompanionDefaults
+      ? executionDevice?.supportsCompanionWorker === true
+      : pluginEngine
+        ? !!activePluginEngine && !agentLocationUnsendable
+        : customModelGroup
+          ? modelGroupsAllowed && !restoredModelGroupUnavailable && !customModelGroupLoading
+          : !remoteModelListBlocked && !agentLocationUnsendable && !rememberedSourceUnavailable && !!currentModel);
   const resolvedTitle = title ?? t('orca.createWorker.title');
   const resolvedSubmitLabel = submitLabel ?? t('orca.createWorker.submit');
 
@@ -1761,7 +1865,7 @@ export function CreateWorkerPopover({
       builtInLegacy?: { submitProviderId: string | null },
     ) => {
       // 选了已有伙伴或从伙伴聊天发起协同时，不污染临时 Worker 的自定义角色历史或默认模型偏好。
-      if (selectedBot || companionLaunchContext) return;
+      if (selectedCompanion || companionLaunchContext) return;
       const withSubmission = (base: WorkerCreationPrefs): WorkerCreationPrefs => ({
         ...base,
         // 只记手动确认的路线，默认跟随与运行设备的临时目录不固化成模型偏好。
@@ -1888,7 +1992,7 @@ export function CreateWorkerPopover({
         await onCreate({
           ...(localProjectEnabled ? project.fields : {}),
           role: activeRole,
-          ...(selectedBot ? { botId: selectedBot.id } : {}),
+          ...(selectedCompanion ? { botId: selectedCompanion.id } : {}),
           ...(companionLaunchContext ? { carrySourceContext: effectiveCarrySourceContext } : {}),
           agent: 'acp',
           model: activePluginEngine.modelId,
@@ -1952,16 +2056,19 @@ export function CreateWorkerPopover({
         ? effort
         : (submitEffortMeta?.defaultEffort ?? undefined);
     try {
+      const deferModelToRemoteCompanion = Boolean(
+        selectedRemoteBot && !modelSelectionChosenRef.current && !modelGroup,
+      );
       await onCreate({
         ...(localProjectEnabled ? project.fields : {}),
         role: activeRole,
-        ...(selectedBot ? { botId: selectedBot.id } : {}),
+        ...(selectedCompanion ? { botId: selectedCompanion.id } : {}),
         agent,
-        model,
+        model: deferModelToRemoteCompanion ? '' : model,
         ...(modelGroup ? { modelGroup } : {}),
-        effort: submitEffort,
-        fast: currentModelSupportsFast ? fast : undefined,
-        providerId: submitProviderId,
+        effort: deferModelToRemoteCompanion ? undefined : submitEffort,
+        fast: deferModelToRemoteCompanion ? undefined : (currentModelSupportsFast ? fast : undefined),
+        providerId: deferModelToRemoteCompanion ? null : submitProviderId,
         ...(companionLaunchContext ? { carrySourceContext: effectiveCarrySourceContext } : {}),
         initialTask: effectiveInitialTask,
         ...(supportsWorkerPermissionModeSelection && !followingPermission
@@ -2020,7 +2127,8 @@ export function CreateWorkerPopover({
     t,
     leadDeviceId,
     remoteRoles,
-    selectedBot,
+    selectedCompanion,
+    selectedRemoteBot,
     companionLaunchContext,
     companionHasContext,
     carrySourceContext,
@@ -2122,8 +2230,8 @@ export function CreateWorkerPopover({
           </Tip>
         </div>
 
-        {/* 成员来源：本机有已有伙伴时，可直接点选伙伴上岗（复用模型/记忆/技能/能力），也可继续用临时 Worker。 */}
-        {eligibleBots.length > 0 && (
+        {/* 成员来源：可选本机或同账号其他在线电脑上的伙伴上岗（复用模型/记忆/技能/能力），也可继续用临时 Worker。 */}
+        {eligibleCompanions.length > 0 && (
           <div className="mb-4">
             <div
               id={memberLabelId}
@@ -2135,35 +2243,56 @@ export function CreateWorkerPopover({
               <button
                 type="button"
                 role="radio"
-                aria-checked={selectedBot === null}
-                className={cn(choiceChipClass(selectedBot === null), 'max-w-full truncate')}
-                onClick={() => selectBot(null)}
+                aria-checked={selectedCompanion === null}
+                className={cn(choiceChipClass(selectedCompanion === null), 'max-w-full truncate')}
+                onClick={() => selectCompanion(null)}
               >
                 {t('orca.createWorker.temporaryWorker')}
               </button>
-              {eligibleBots.map((bot) => {
-                const active = selectedBot?.id === bot.id;
-                return (
+              {eligibleCompanions.map((item) => {
+                const active = selectedCompanion?.key === item.key;
+                const button = (
                   <button
-                    key={bot.id}
+                    key={item.key}
                     type="button"
                     role="radio"
                     aria-checked={active}
+                    disabled={!item.supported}
                     className={cn(
                       choiceChipClass(active),
                       'inline-flex max-w-full items-center gap-1.5 pl-1.5 pr-3',
+                      !item.supported && 'cursor-not-allowed opacity-55',
                     )}
-                    onClick={() => selectBot(bot)}
+                    onClick={() => selectCompanion(item)}
                   >
-                    <BotAvatar bot={bot} size="xs" className="h-[18px] w-[18px] text-10" />
-                    <span className="min-w-0 truncate">{bot.name}</span>
+                    <BotAvatar bot={item.bot} size="xs" className="h-[18px] w-[18px] text-10" />
+                    <span className="min-w-0 truncate">{item.name}</span>
+                    {item.kind === 'remote' ? (
+                      <span className="shrink-0 truncate text-10 font-normal opacity-70">
+                        · {item.deviceName}
+                        {!item.supported ? ` (${t('orca.createWorker.companionNeedsUpdate')})` : ''}
+                      </span>
+                    ) : null}
                   </button>
                 );
+                if (!item.supported && item.kind === 'remote') {
+                  return (
+                    <Tip
+                      key={item.key}
+                      text={t('orca.createWorker.companionNeedsUpdateTip', { device: item.deviceName })}
+                    >
+                      <span className="inline-flex max-w-full">{button}</span>
+                    </Tip>
+                  );
+                }
+                return button;
               })}
             </div>
-            {selectedBot ? (
+            {selectedCompanion ? (
               <p className="mt-2 text-12 leading-snug text-[var(--text-secondary)]">
-                {selectedBot.description.trim() || t('orca.createWorker.companionHint')}
+                {selectedCompanion.kind === 'remote'
+                  ? t('orca.createWorker.remoteCompanionHint', { device: selectedCompanion.deviceName })
+                  : (selectedCompanion.description.trim() || t('orca.createWorker.companionHint'))}
               </p>
             ) : null}
           </div>
@@ -2172,7 +2301,7 @@ export function CreateWorkerPopover({
         {/* 角色:先选让 Worker 做哪类事,选中即带回这个角色上次用的任务文字、模型和权限;内置的检查类
             角色另带一句现成的任务。顺序是最近使用在前。末尾的加号添加新角色:原地变成输入框,
             创建后它留在这一排。选了已有伙伴时跳过临时角色模板。 */}
-        {!selectedBot && (
+        {!selectedCompanion && (
         <div className="mb-4">
           <div
             id={templateLabelId}
