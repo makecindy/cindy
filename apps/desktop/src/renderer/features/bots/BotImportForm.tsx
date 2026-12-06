@@ -35,7 +35,7 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
   const intent = useRef<CompanionImportSelection | undefined>(undefined);
   const alive = useRef(true);
   const lock = useRef(false);
-  const duplicate = bots.some(bot => bot.id !== result?.botId && bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name));
+  const duplicate = bots.some(bot => bot.id !== result?.botId && !bot.shadowedForLocalNameCheck && bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name));
   useEffect(() => { alive.current = true; void api.sources().then(value => { if (alive.current) setSources(value); }).catch(cause => { if (alive.current) setError(companionImportErrorCode(cause) ?? 'IMPORT_ITEM_FAILED'); }); return () => { alive.current = false; }; }, [api]);
   const act = async (fn: () => Promise<void>) => {
     if (lock.current) return;

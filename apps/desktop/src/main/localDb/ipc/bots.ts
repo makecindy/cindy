@@ -2431,11 +2431,17 @@ export function registerBotIpc(): void {
       }
     }
     const results = [];
+    const shadowedForNameCheck = remote ? new Set<string>() : new Set(companionShadowIdsForLocalNameCheck());
     for (const { id } of profiles) {
       owner.assertCurrent();
-      results.push(await (remote
+      const profile = await (remote
         ? readRemoteBotProfile(client, id)
-        : readProfile(client, id, lastReadAtByBotId.get(id) ?? null)));
+        : readProfile(client, id, lastReadAtByBotId.get(id) ?? null));
+      if (profile) {
+        results.push(remote || !shadowedForNameCheck.has(id)
+          ? profile
+          : { ...profile, shadowedForLocalNameCheck: true });
+      }
     }
     owner.assertCurrent();
     return results.filter((profile) => profile !== null);

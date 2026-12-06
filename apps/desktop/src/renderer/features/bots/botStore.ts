@@ -207,6 +207,8 @@ export interface BotProfile {
   /** Latest durable Hermes-style failure projected by main. */
   failureReason?: BotFailureReason | null;
   needsAttention?: boolean;
+  /** Account-local shadow copies do not reserve names on this computer. */
+  shadowedForLocalNameCheck?: boolean;
   status?: import('../../../shared/botLifecycle').BotProfileLifecycleStatus;
   currentVersion?: number;
   skills: string[];
