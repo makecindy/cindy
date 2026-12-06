@@ -29,7 +29,7 @@ function makeChild(pid = 4321) {
   return child;
 }
 
-function createProcess(onProcessSpawned?: (pid: number) => void | (() => void)) {
+function createProcess(onProcessSpawned?: (pid: number) => void | (() => void), localExtensionDiagnostics = true) {
   const logger = {
     trace: vi.fn(),
     debug: vi.fn(),
@@ -51,6 +51,7 @@ function createProcess(onProcessSpawned?: (pid: number) => void | (() => void)) 
   return new PiRpcProcess({
     transport,
     logger,
+    localExtensionDiagnostics,
     onEvent: vi.fn(),
     onExit: vi.fn(),
   });
@@ -307,6 +308,34 @@ describe('PiRpcProcess startup failure diagnostics (#4625)', () => {
     await expect(proc.request({ type: 'get_state' })).rejects.toThrow(
       'pi process exited (code=1, signal=null)\nPi startup stderr:\nCannot find module placeholder',
     );
+  });
+
+  it('adds temp dir diagnostics when extension loading failed on a write error', async () => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const proc = createProcess();
+    const error = proc.request({ type: 'get_state' }).catch((err: Error) => err);
+    child.stderr.emit('data', Buffer.from(
+      'Error: Failed to load extension "cindy-bridge.ts": Failed to load extension: EDQUOT: unknown error, write\n',
+    ));
+    child.emit('close', 1, null);
+    const result = await error as Error;
+    expect(result.message).toContain('the failing location is unknown');
+    expect(result.message).toContain('Local system temp directory diagnostics');
+    expect(result.message).toContain('write probe');
+  });
+
+  // #14506: a remote error must not attribute the controller's disk state to the executor.
+  it('does not add local filesystem diagnostics for a remote executor', async () => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const proc = createProcess(undefined, false);
+    const error = proc.request({ type: 'get_state' }).catch((err: Error) => err);
+    child.stderr.emit('data', Buffer.from('Failed to load extension: EDQUOT: write\n'));
+    child.emit('close', 1, null);
+    const result = await error as Error;
+    expect(result.message).toContain('EDQUOT');
+    expect(result.message).not.toContain('Local system temp directory diagnostics');
   });
 
   it('redacts complete stderr lines before bounding the diagnostic tail', async () => {
