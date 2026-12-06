@@ -20,6 +20,7 @@ export interface MakerTaskProjectionsDeps {
     readonly commitProvisional: ReturnType<typeof createHostProvisionalSessionCommit>;
     readonly runAutoTitle: ReturnType<typeof createHostAutoTitle>['runAutoTitle'];
     readonly isTurnRunning: (id: string) => boolean;
+    readonly isTurnContinuationPending: (id: string) => boolean;
     readonly isLiveTurnRunning: (id: string) => boolean | undefined;
     readonly capturePiSkillPreparation: (id: string) => () => void;
     readonly preparePiSkillRuntime: (id: string, dir: string, options: {
@@ -102,7 +103,9 @@ export function makerTaskProjectionsIpcBindings({ taskProjections: deps }: Maker
     },
     'maker:session:turn-active': ([sessionId]): TurnActivity => {
       const id = sessionId as string;
-      return { inTurn: deps.isTurnRunning(id) || deps.isLiveTurnRunning(id) === true };
+      return {
+        inTurn: deps.isTurnRunning(id) || deps.isTurnContinuationPending(id) || deps.isLiveTurnRunning(id) === true,
+      };
     },
   };
 }

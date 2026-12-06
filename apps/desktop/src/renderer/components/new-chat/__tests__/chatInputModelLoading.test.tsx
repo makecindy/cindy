@@ -457,6 +457,68 @@ it('hands a disconnected automatic route to the host and gates a subsequent manu
   expect(h.confirm).not.toHaveBeenCalled();
 });
 
+// 测试价值
+// - 生产入口与可观察结果：真实 <ChatInput> 发送按钮；受智能路由自动换源托管的本地任务落在另一台电脑
+//   （agentDevice / catalogDeviceId 非空）时，queue 发送必须携带 managedSourceRecovery: true，
+//   以跳过过期的远程鉴权探测直达宿主发前换源；非托管任务和 steer 不得携带该标记。
+// - Bug／规则依据：2026-12-06 任务「个人版」线上复现——有 catalogDeviceId 时本地断连标记恒为 false，
+//   导致 canRecoverManagedSource 为 false，点发送撞「模型读取失败」弹窗。
+// - 现有覆盖缺口：现有 allowManagedSourceSwitch 用例仅测了本机断连（无 agentDevice），未覆盖远程电脑落点。
+// - 最小失败输入：sessionId 非空、agentDevice={deviceId:'offline-mac'}、allowManagedSourceSwitch=true。
+// - tier：unit。
+it('passes managedSourceRecovery for remote smart-routed tasks on queue send, but not for unmanaged or steer sends', async () => {
+  const onSend = vi.fn().mockResolvedValue(true);
+  const route = {
+    agentKind: 'claude-code' as const,
+    agentDeviceId: 'offline-mac',
+    model: 'claude-opus-5-5',
+    providerId: 'anthropic',
+    effort: 'high' as const,
+    fastMode: false,
+  };
+  const remoteProps = {
+    ...props,
+    deviceLinkDeviceId: null,
+    agentKind: 'claude-code' as const,
+    agentDeviceId: 'offline-mac',
+    initialModel: route.model,
+    initialProviderId: route.providerId,
+    runtimeEffective: route,
+    onSend,
+  };
+  const view = render(<ChatInput {...remoteProps} allowManagedSourceSwitch />);
+  await act(async () => { h.editor!.commands.setContent('<p>Fail over from offline Mac mini</p>'); });
+  const sendBtn = () => screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement;
+  expect(sendBtn().disabled).toBe(false);
+  await act(async () => { fireEvent.click(sendBtn()); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  expect(onSend.mock.calls[0][6]).toMatchObject({ providerId: route.providerId, managedSourceRecovery: true });
+
+  // Unmanaged task pinned to an offline remote device must NOT bypass vendorAuthGate.
+  onSend.mockClear();
+  view.rerender(<ChatInput {...remoteProps} allowManagedSourceSwitch={false} />);
+  await act(async () => { h.editor!.commands.setContent('<p>Pinned remote task</p>'); });
+  await act(async () => { fireEvent.click(sendBtn()); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  expect(onSend.mock.calls[0][6]?.managedSourceRecovery).toBeUndefined();
+
+  // Steer joins the currently running remote turn and must NOT carry managedSourceRecovery.
+  onSend.mockClear();
+  view.unmount();
+  localStorage.setItem(COMPOSER_FOLLOW_UP_STORAGE_KEY, 'steer');
+  _resetComposerFollowUpPreferenceForTests();
+  try {
+    render(<ChatInput {...remoteProps} allowManagedSourceSwitch isStreaming onQueueSteer={vi.fn()} />);
+    await act(async () => { h.editor!.commands.setContent('<p>Steer running turn</p>'); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.steer' })); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][6]?.managedSourceRecovery).toBeUndefined();
+  } finally {
+    localStorage.removeItem(COMPOSER_FOLLOW_UP_STORAGE_KEY);
+    _resetComposerFollowUpPreferenceForTests();
+  }
+});
+
 // #14546 review, unit: the default steer action cannot recover a disconnected
 // source, but both mouse paths to queue must still work without changing that default.
 it('queues a disconnected managed turn from the mouse menu and modifier click when steer is default', async () => {

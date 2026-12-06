@@ -75,7 +75,7 @@ vi.mock('../../client/current', () => ({
   tryGetDbClient: () => h.client,
 }));
 
-import { broadcastMessageRow, createMessage, updateMessageContent } from '../messages';
+import { broadcastMessageRow, createMessage, patchMessageAgentMetaWithResult, updateMessageContent } from '../messages';
 import { messageToCamel } from '../../mapper';
 import { getMessagesForHistory } from '../../chatHistoryReader';
 import { setTaskChangeListener } from '../../taskEvents';
@@ -187,14 +187,16 @@ describe('message write paths avoid large-content readback', () => {
       ['tool', 'tool_result', { pluginProgressInputId: 'plugin-task:one' }],
       ['failed', 'assistant', { pluginProgressInputId: 'plugin-task:one', failedSamplingAttempt: { threadId: 't', turnId: 'u', attempt: 1, itemId: 'x' } }],
       ['progress', 'assistant', { pluginProgressInputId: 'plugin-task:one' }],
+      ['promoted', 'assistant', null],
       ['final', 'assistant', { assistantPhase: 'final_answer' }],
     ] as const) {
       await createMessage('s1', { clientId: id, role, content: id, agentMeta: meta });
     }
+    await patchMessageAgentMetaWithResult('s1', 'promoted', { pluginProgressInputId: 'plugin-task:one' });
     const page = await getMessagesForHistory({ sessionIds: ['s1'], workdir: null, fromMs: null, toMs: null,
-      agentKind: null, roles: null, includeRewound: false, limit: 1, cursor: null, order: 'asc',
+      agentKind: null, roles: null, includeRewound: false, limit: 2, cursor: null, order: 'asc',
       pluginProgressInputId: 'plugin-task:one' });
-    expect(page.items.map(m => m.clientId)).toEqual(['progress']);
+    expect(page.items.map(m => m.clientId)).toEqual(['progress', 'promoted']);
     expect(page.nextCursor).toBeNull();
   });
 
