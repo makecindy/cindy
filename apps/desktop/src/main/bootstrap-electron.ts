@@ -217,6 +217,7 @@ function throwAuthAccountIpcError(error: unknown): never {
     case 'ACCOUNT_REAUTH_REQUIRED':
     case 'REGION_MISMATCH':
     case 'CREDENTIAL_STORE_UNAVAILABLE':
+    case 'SUBAGENT_BOUNDARY_BLOCKED':
     case 'AUTH_FLOW_SUPERSEDED':
       throwIpcError(code, message);
     default:
@@ -801,7 +802,7 @@ import { initAnalyticsSettingsService, noteAuthColdStartState, onAnalyticsPermis
 import { initCrashDiagnosisService } from './crash-diagnosis';
 import { initLogUploadService, scheduleStartupBackfill } from './log-upload';
 import { initPerformanceTraceService } from './performance-trace';
-import { createOpenLogsMenuItem, openLogsDirectory } from './logSupport';
+import { createOpenLogsMenuItem, openLogsDirectory, openSubagentRunsDirectory } from './logSupport';
 import { sidebarWindowExpansion } from './sidebarWindowExpansion';
 import { registerSidebarWindowExpansionIpc } from './sidebarWindowExpansionIpc';
 import { registerWindowMaximizedStateIpc } from './windowMaximizedStateIpc';
@@ -2654,6 +2655,8 @@ async function teardownGhostProjectionBoundary(reason: string): Promise<void> {
  * that block is deliberately non-fatal; this one must abort the handover.
  */
 class PiSubagentAccountBoundaryError extends Error {
+  readonly code = 'SUBAGENT_BOUNDARY_BLOCKED' as const;
+
   constructor(
     reason: string,
     override readonly cause?: unknown,
@@ -3060,7 +3063,16 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
           // credentials from the outgoing account, and those cannot be revoked
           // the way the proxy token can. Escalate to a verified kill rather than
           // logging and handing the account over.
-          { hostPid: process.pid, killUnresponsiveRunners: true },
+          {
+            hostPid: process.pid,
+            killUnresponsiveRunners: true,
+            onCorruptRunRecovered: (event) => {
+              piSubagentLog.warn(
+                `backed up and recovered dead corrupt PI Subagent status on ${reason}: `
+                + `runId=${event.runId} reason=${event.reason} sizeBytes=${event.sizeBytes} backup=${event.backupFileName}`,
+              );
+            },
+          },
         ).catch((err: unknown) => {
           throw new PiSubagentAccountBoundaryError(reason, err);
         });
@@ -8029,7 +8041,14 @@ const registerIpcHandlers = () => {
       return authManager.getAuthState();
     }
     await authManager.waitForSessionInvalidation();
-    return authManager.enterLocalMode();
+    try {
+      return await authManager.enterLocalMode();
+    } catch (error) {
+      if (error instanceof PiSubagentAccountBoundaryError) {
+        throwIpcError(error.code, error.message);
+      }
+      throw error;
+    }
   });
 
   ipcMain.handle('auth:exit-local', async () => {
@@ -9842,6 +9861,14 @@ const registerIpcHandlers = () => {
   ipcMain.handle('app:open-logs-dir', (event): Promise<{ success: boolean }> => {
     assertTrustedAppRendererEvent(event);
     return openLogsDirectory();
+  });
+
+  // Login recovery: open the local PI Subagent runs directory in the OS file manager
+  // so users can inspect or back up damaged run state without guessing paths.
+  // The sender cannot choose a path.
+  ipcMain.handle('app:open-subagent-runs-dir', (event): Promise<{ success: boolean }> => {
+    assertTrustedAppRendererEvent(event);
+    return openSubagentRunsDirectory();
   });
 
   // Settings → Cindy Make: open Cindy's private managed-tool directory.

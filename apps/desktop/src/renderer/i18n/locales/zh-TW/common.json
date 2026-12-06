@@ -11629,6 +11629,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "登入服務暫不可用",
       "AUTH_REQUEST_FAILED": "登入請求失敗，請重試",
       "CREDENTIAL_STORE_UNAVAILABLE": "登入儲存無法使用，請檢視解決方法",
+      "SUBAGENT_BOUNDARY_BLOCKED": "無法確認背景子任務狀態，請檢視解決方法",
       "BROWSER_OPEN_FAILED": "無法開啟瀏覽器，請重試",
       "BROWSER_OPEN_TIMEOUT": "瀏覽器未及時啟動，請重試",
       "NETWORK_ERROR": "網路連線失敗，請檢查網路",
@@ -11662,6 +11663,17 @@
       "intro": "登入服務暫時限制了請求次數。這與本機憑證儲存異常是不同的問題。",
       "guidance": "請等待後再取得驗證碼。重新啟動、重新安裝或切換網路不保證解除限制。",
       "support": "等待後仍無法登入，請將記錄私下寄給 feedback@cindy.app，並提供作業系統、Cindy 版本、出錯時間和下方錯誤碼。請勿公開發布記錄。"
+    },
+    "subagentBoundary": {
+      "title": "背景子任務狀態異常",
+      "subtitle": "有背景子任務可能仍在執行，或其狀態檔案已損壞，Cindy 已暫停切換帳號。",
+      "intro": "為保護你的資料與憑證安全，Cindy 在登入或略過登入前會確認本機背景子任務皆已停止。",
+      "stepRetry": "稍候正在執行的背景子任務結束，或重新啟動 Cindy 後重試。",
+      "stepBackup": "若發生在電腦當機或斷電重開機後，請點擊下方開啟背景子任務目錄，將損壞的子任務目錄先備份移出後再重試。",
+      "stepSupport": "若仍無法登入，請將日誌私下寄至 feedback@cindy.app，並提供作業系統、Cindy 版本、發生時間與下方錯誤碼。",
+      "preserveData": "移出前請先做好備份，請勿直接刪除目錄；你的歷史任務資料仍保留在本機。",
+      "openDir": "開啟子任務目錄",
+      "openDirFailed": "無法開啟背景子任務目錄。"
     },
     "signup": {
       "title": "還沒有 Cindy 帳號",
