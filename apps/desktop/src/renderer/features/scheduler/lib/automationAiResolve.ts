@@ -148,6 +148,7 @@ function extractPlainTextFromDoc(doc: JSONContent | null | undefined): string {
 
 function extractSessionRefTextFromDoc(doc: JSONContent | null | undefined): string {
   if (!doc) return '';
+  if (doc.type === 'hardBreak') return '\n';
   if (doc.type === 'mentionChip') {
     const attrs = doc.attrs as { kind?: unknown; path?: unknown } | undefined;
     return attrs?.kind === 'session' && typeof attrs.path === 'string' ? ` ${attrs.path} ` : '';

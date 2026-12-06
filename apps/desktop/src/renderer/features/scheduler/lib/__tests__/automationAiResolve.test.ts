@@ -188,6 +188,38 @@ describe('openAutomationAiResolve', () => {
     expect(JSON.stringify(getDraft(NEW_MAKER_DRAFT_KEY)?.text)).toBe(firstSnapshot);
   });
 
+  it.each([
+    { addedCount: MAX_SESSION_REFERENCES - 2, keepDeepLinks: true },
+    { addedCount: MAX_SESSION_REFERENCES - 1, keepDeepLinks: false },
+  ])('counts both links around a hard break before appending $addedCount failures', ({ addedCount, keepDeepLinks }) => {
+    const existingParagraph = {
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: 'cindy://session/existing-1' },
+        { type: 'hardBreak' },
+        { type: 'text', text: 'cindy://session/existing-2' },
+      ],
+    };
+    saveDraft(NEW_MAKER_DRAFT_KEY, {
+      text: { type: 'doc', content: [existingParagraph] },
+      attachments: [],
+    });
+
+    const failures = makeFailures(addedCount, (index) => `new-${index + 1}`);
+    openAutomationAiResolve({ failures, t: fakeT, navigate: vi.fn() });
+
+    const content = getDraft(NEW_MAKER_DRAFT_KEY)?.text?.content;
+    expect(content?.[0]).toEqual(existingParagraph);
+    const appended = JSON.stringify(content?.slice(1));
+    if (keepDeepLinks) {
+      expect(appended).toContain('cindy://session/new-1');
+      expect(appended).not.toContain('sessionId: new-1');
+    } else {
+      expect(appended).not.toContain('cindy://session/new-1');
+      expect(appended).toContain('sessionId: new-1');
+    }
+  });
+
   it('returns false and skips navigation when no failures are provided', () => {
     const navigate = vi.fn();
     expect(openAutomationAiResolve({ failures: [], t: fakeT, navigate })).toBe(false);
