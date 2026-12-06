@@ -71,6 +71,9 @@ export const BOT_PROFILES_RESULT_FIELDS = {
       id: 'required', title: 'required', kind: 'required', updatedAt: 'required', status: 'required',
       role: 'required', groupId: 'optional', threadRoot: 'optional', profileVersion: 'required', runtimeSnapshot: 'optional',
     } satisfies WireFields<Session>,
+    'result[].sessions[].threadRoot': {
+      rootSessionId: 'required', rootClientId: 'required',
+    } satisfies ResultFields<NonNullable<Session['threadRoot']>>,
     'result[].sessions[].runtimeSnapshot': {
       profileVersion: 'required', agentKind: 'required', status: 'required', preparedAt: 'required',
       appliedAt: 'optional', failedAt: 'optional', failure: 'optional', configured: 'required', resolved: 'required',
