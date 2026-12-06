@@ -99,7 +99,8 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       ? await ports.cancelDeferredRouteChoice(sessionId, guard)
       : await guard();
     assertCurrent();
-    return { ok: true, unbound: unbindModelGroupSession(sessionId) || canceled === true };
+    const unbound = unbindModelGroupSession(sessionId, undefined, { pendingChoiceChanged: canceled === true });
+    return { ok: true, unbound: unbound || canceled === true };
   });
 
   return {

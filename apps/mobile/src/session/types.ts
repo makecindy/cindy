@@ -172,7 +172,7 @@ export interface RemoteSession {
 }
 
 export interface RemoteSessionModelGroupBinding {
-  selection: { type: 'route'; id: string };
+  selection: { type: 'route'; id: string; deviceId?: string };
   routeName: string;
   parentId?: string;
   parentName?: string;
