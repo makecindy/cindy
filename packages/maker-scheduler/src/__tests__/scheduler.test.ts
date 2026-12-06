@@ -11009,8 +11009,8 @@ describe('resident lifecycle (持续运行)', () => {
       await h.scheduler.start();
     // create 路径的等待预算 = startTimeoutMs（r2 P2-4 同类落点，r3 P1-A 指出
     // create 漏了）：两值都设 5000，假时钟推进触发硬上限；钩子#1 仍挂着
-    //（无视 signal），条目必须保留在 residentEnsureControllers（挂在钩子
-    // settle 而非 race 上），随后编辑仍能经 abortResidentEnsure 中止它。
+    //（无视 signal），条目必须保留在 residentEnsures（挂在钩子 settle 而非
+    // race 上），随后编辑仍能经 abortResidentEnsure 中止它。
     const s = await h.scheduler.create({
       ...residentInput,
       residentConfig: { ...residentInput.residentConfig, eventHardCapMs: 5000, startTimeoutMs: 5000 },
