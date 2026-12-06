@@ -95,7 +95,7 @@ describe('dingtalk turn permission boundary', () => {
     unsupported: [],
   } satisfies IMMessageEvent;
 
-  it('主人私聊遵循 session permissionMode，不叠加与完全访问互斥的逐轮策略', () => {
+  it('本人私聊遵循 session permissionMode，不叠加与完全访问互斥的逐轮策略', () => {
     expect(adapter.turnPermissionPolicyFor?.(baseEvent)).toBeUndefined();
   });
 
@@ -136,7 +136,7 @@ describe('dingtalk teammate-owned connection', () => {
     expect(adapter.companionLane?.('owner-1')).toEqual({ kind: 'owner-dm' });
     expect(adapter.companionLane?.('stranger')).toEqual({ kind: 'guest-dm', userId: 'stranger' });
     expect(adapter.companionLane?.('g/cid%2F1')).toEqual({ kind: 'group', chatId: 'cid/1', threadId: '' });
-    // 还没人私聊过(TOFU 未发生)时谁都不是主人。
+    // 还没人私聊过(TOFU 未发生)时谁都不是用户。
     const unbound = buildDingTalkAdapter({ getOwnerUserId: () => '' } as unknown as DingTalkIM, CONFIG, { companionBotId: 'bot-mia' });
     expect(unbound.companionLane?.('owner-1')).toEqual({ kind: 'guest-dm', userId: 'owner-1' });
   });
@@ -241,7 +241,7 @@ describe('dingtalk group window', () => {
     expect(text).toContain('[李四]');
     expect(text).toContain('我先看下日志');
     expect(text).not.toContain('运行出错');
-    expect(text.endsWith('[发言人] 张三 · id:张三-id · 主人\n结论呢')).toBe(true);
+    expect(text.endsWith('[发言人] 张三 · id:张三-id · 绑定用户\n结论呢')).toBe(true);
     expect(owner?.contextSnapshot?.groupMessageCount).toBe(2);
   });
 });

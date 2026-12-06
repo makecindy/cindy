@@ -14,8 +14,12 @@
  */
 import { and, eq } from 'drizzle-orm';
 import { dbToMakerAgentKind, isPluginEngineKind, makerToDbAgentKind } from '../../shared/agentKindConversion.js';
-import type { ModelGroupSessionBindingView } from '../../shared/modelGroups.js';
-import { parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
+import type { ModelGroupAgentKind, ModelGroupSessionBindingView } from '../../shared/modelGroups.js';
+import {
+  parseScheduledModelBaseline,
+  type ScheduledBaselinePermissionMode,
+  type ScheduledModelBaseline,
+} from '../../shared/scheduledModelBaseline';
 import { getDbClient } from '../localDb/client/current.js';
 import type { SessionRuntimeProjector } from '../localDb/mapper.js';
 import { sessions } from '../localDb/schema.js';
@@ -24,8 +28,10 @@ import type { ScheduledModelPreferencePatch } from './scheduledModelSelection';
 import { clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import {
+  captureSessionRuntimeControlOwnerEpoch,
   clearSessionRuntimeControlState,
   projectSessionRuntimeControl,
+  sessionRuntimeControlOwnerEpochMatches,
   type SessionRuntimeProfile,
 } from './sessionRuntimeControl.js';
 
@@ -58,7 +64,9 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
         agentKind: effective ? makerToDbAgentKind(effective.agentKind) : (projected.agentKind as string | null | undefined),
         providerId: effective ? effective.providerId : (projected.providerId as string | null | undefined),
         model: effective ? effective.model : (projected.model as string | null | undefined),
-        agentDeviceId: (effective?.agentDeviceId ?? (projected.agentDeviceId as string | null | undefined)) ?? null,
+        agentDeviceId: (effective?.agentDeviceId !== undefined
+          ? effective.agentDeviceId
+          : (projected.agentDeviceId as string | null | undefined)) ?? null,
       });
       broadcastSessionPatched(
         sessionId,
@@ -136,7 +144,7 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
       agentKind: makerToDbAgentKind(effective.agentKind),
       providerId: effective.providerId,
       model: effective.model,
-      agentDeviceId: effective.agentDeviceId ?? agentDeviceId ?? null,
+      agentDeviceId: (effective.agentDeviceId !== undefined ? effective.agentDeviceId : agentDeviceId) ?? null,
     });
     const rowRoutePatch = opts?.publishRowRoute
       ? {
@@ -237,13 +245,21 @@ export function createSessionRuntimeProjector(ports: SessionRuntimeProjectorPort
       effort: session.effort as SessionRuntimeProfile['effort'],
       fastMode: session.fastMode,
     }, session.agentDeviceId);
-    const effective = projection.runtimeEffective;
+    const effective = projection.runtimeEffective as SessionRuntimeProfile | null | undefined;
+    const projectedAgentDeviceId =
+      effective?.agentDeviceId !== undefined
+        ? effective.agentDeviceId
+        : projection.agentDeviceId !== undefined
+          ? projection.agentDeviceId
+          : session.agentDeviceId;
     const binding = projectModelGroupBinding?.(session.id, {
       pendingModelChoice: session.pendingModelChoice,
-      agentKind: effective ? makerToDbAgentKind(effective.agentKind) : session.agentKind,
-      providerId: effective ? effective.providerId : session.providerId,
-      model: effective ? effective.model : session.model,
-      agentDeviceId: session.agentDeviceId ?? null,
+      agentKind: effective ? makerToDbAgentKind(effective.agentKind) : (projection.agentKind ?? session.agentKind),
+      providerId: effective
+        ? effective.providerId
+        : (projection.providerId !== undefined ? projection.providerId : session.providerId?.trim() || null),
+      model: effective ? effective.model : (projection.model ?? session.model),
+      agentDeviceId: projectedAgentDeviceId ?? null,
     });
     return { ...projection, ...status, ...(binding ? { modelGroupBinding: binding } : {}) };
   };
@@ -319,4 +335,68 @@ export function createUpdateScheduledPreference(ports: {
     return true;
   };
   return updateScheduledPreference;
+}
+
+export interface RetireScheduledBaselineTarget {
+  agentKind: ModelGroupAgentKind;
+  providerId: string;
+  model: string;
+  agentDeviceId: string | null;
+}
+
+/**
+ * Retire an un-restored scheduled_model_baseline after pre-send smart routing has switched
+ * the task onto an available route candidate. Restores any narrowed permissionMode when the
+ * target harness supports it, then broadcasts the settled row projection.
+ */
+export function createRetireScheduledBaseline(ports: {
+  broadcastSessionRuntimeProjection: ReturnType<typeof createSessionRuntimeProjection>['broadcastSessionRuntimeProjection'];
+  resolvePermissionMode: (
+    target: RetireScheduledBaselineTarget,
+    savedMode: ScheduledBaselinePermissionMode,
+  ) => Promise<ScheduledBaselinePermissionMode | undefined> | ScheduledBaselinePermissionMode | undefined;
+  getLiveSession?: (sessionId: string) => {
+    stablePermissionModeState?: { mode?: string | null } | null;
+    setPermissionMode(mode: ScheduledBaselinePermissionMode): Promise<unknown>;
+  } | null | undefined;
+  closeSession: (sessionId: string) => Promise<unknown>;
+}) {
+  return async (
+    sessionId: string,
+    expectedBaseline: string,
+    target: RetireScheduledBaselineTarget,
+  ): Promise<boolean> => {
+    const owner = captureSessionRuntimeControlOwnerEpoch();
+    const db = getDbClient().drizzle;
+    const [current] = await db.select({
+      baseline: sessions.scheduledModelBaseline,
+      permissionMode: sessions.permissionMode,
+    }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+    if (!current || current.baseline !== expectedBaseline) return false;
+    const savedMode = parseScheduledModelBaseline(expectedBaseline)?.permissionMode;
+    const nextPermissionMode = savedMode === undefined ? undefined : await ports.resolvePermissionMode(target, savedMode);
+    if (!sessionRuntimeControlOwnerEpochMatches(owner)) return false;
+    const updated = await db.update(sessions).set({
+      scheduledModelBaseline: null,
+      ...(nextPermissionMode && nextPermissionMode !== current.permissionMode
+        ? { permissionMode: nextPermissionMode }
+        : {}),
+    }).where(and(
+      eq(sessions.id, sessionId),
+      eq(sessions.status, 'active'),
+      eq(sessions.scheduledModelBaseline, expectedBaseline),
+    )).returning({ id: sessions.id });
+    if (!updated.length) return false;
+    if (nextPermissionMode) {
+      const live = ports.getLiveSession?.(sessionId);
+      if (live && live.stablePermissionModeState?.mode !== nextPermissionMode) {
+        let rejected = false;
+        await live.setPermissionMode(nextPermissionMode).catch(() => { rejected = true; });
+        // The restored mode stands; the next turn must not run on the engine's old one.
+        if (rejected && ports.getLiveSession?.(sessionId) === live) await ports.closeSession(sessionId);
+      }
+    }
+    await ports.broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
+    return true;
+  };
 }

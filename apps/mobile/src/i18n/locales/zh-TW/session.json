@@ -1,10 +1,39 @@
 {
+  "questions": {
+    "title": "提問導航",
+    "current": "正在看",
+    "loadEarlier": "載入更早的提問",
+    "loading": "正在載入…",
+    "count_one": "{{count}} 則",
+    "count_other": "{{count}} 則",
+    "attachments_one": "{{count}} 個附件",
+    "attachments_other": "{{count}} 個附件",
+    "all": "全部",
+    "mine": "我的",
+    "showAll": "顯示全部提問",
+    "onlyMine": "只看我的提問"
+  },
   "githubPrs": {
     "status": {
       "open": "開放中",
       "draft": "草稿",
       "merged": "已合併",
       "closed": "已關閉"
+    },
+    "details": {
+      "comments": "留言",
+      "unresolvedCount": "{{count}} 未解決",
+      "approvals": "審核",
+      "approved": "已核准",
+      "changesRequested": "要求修改",
+      "reviewRequired": "等待審核",
+      "running": "執行中",
+      "queued": "排隊中",
+      "openProvider": "在 {{provider}} 開啟",
+      "checks": "檢查",
+      "passed": "通過",
+      "failed": "失敗",
+      "skipped": "略過或中立"
     },
     "statusUnavailable": "尚未取得狀態",
     "title": "管理 PR 連結",
@@ -316,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "此任務已移到 {{name}} 繼續，這裡唯讀。",
+    "taskMoving": "正在移到 {{name}}…移動結束前不接收新訊息。",
     "thinking": "思考中…",
     "replyStreaming": "正在生成…",
     "tokenCount": "{{tokens}} tok",
@@ -762,7 +793,7 @@
     "MODEL_SELECTION_UNAVAILABLE": "所選模型在該供應商下已無法使用。請在設定中檢查連線，或重新選擇可用模型。",
     "MODEL_CATALOG_UNCONFIRMED": "暫時無法確認模型清單。已保留你選擇的模型，可重新整理模型清單後重試。",
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "未傳送訊息，Cindy 未能及時確認安全記錄",
-    "HARNESS_SWITCH_NOT_READY": "Harness 尚未完成切換。請查看錯誤詳細資訊，待 Harness 就緒後重試。",
+    "HARNESS_SWITCH_NOT_READY": "Harness 尚未完成切換，請稍後重試。",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "此模型的可用帳號已達到用量上限。可改用其他模型，或等配額重置後繼續。",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "電腦組裡的電腦現在都不能執行這個任務：可能都離線、已暫停分配、正在冷卻，或沒有這個模型。可以在電腦上這個供應商的「遠端與分享」頁查看組內電腦。",
     "REMOTE_DAEMON_CLOSED": "遠端連線中斷了，可能正在更新。這一輪已經結束，請重新傳送。",
@@ -810,8 +841,8 @@
     "REMOTE_AGENT_EXPIRED": "這個任務在執行 Agent 的電腦上已經結束。請重新傳送。",
     "REMOTE_AGENT_NOT_FOUND": "這個任務在執行 Agent 的電腦上已經結束。請重新傳送。",
     "REMOTE_AGENT_BUSY": "那臺電腦上同時執行的任務太多。先結束一些任務後再試。",
-    "REMOTE_AGENT_DEVICE_LIMIT": "這台裝置保留的遠端任務數已達上限。可封存暫時不用的任務，或請遠端電腦的主人在「遠端與分享」中提高上限。",
-    "REMOTE_AGENT_TOTAL_LIMIT": "遠端電腦保留的任務總數已達上限。請那台電腦的主人釋放暫時不用的任務，或在「遠端與分享」中提高上限。",
+    "REMOTE_AGENT_DEVICE_LIMIT": "這台裝置保留的遠端任務數已達上限。可封存暫時不用的任務，或請遠端電腦的擁有者在「遠端與分享」中提高上限。",
+    "REMOTE_AGENT_TOTAL_LIMIT": "遠端電腦保留的任務總數已達上限。請那台電腦的擁有者釋放暫時不用的任務，或在「遠端與分享」中提高上限。",
     "REMOTE_AGENT_RESUME_LOST": "之前在那台電腦上的對話沒能接上，Agent 會在沒有之前上下文的情況下繼續。",
     "REMOTE_AGENT_UNSUPPORTED": "那臺電腦上這個 Agent 無法使用。在那臺電腦上安裝或登入後再試，或換一個 Agent。",
     "REMOTE_AGENT_RESUME_UNAVAILABLE": "這臺電腦無法恢復任務原來的執行狀態。請選擇其他電腦或供應商的模型，透過上下文交接繼續；原訊息會保留。",

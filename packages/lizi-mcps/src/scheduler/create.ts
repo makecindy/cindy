@@ -16,7 +16,7 @@
 import { z } from 'zod';
 
 import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
-import { assertCronAndTimezoneValid, buildJsonResult, withScheduler } from './_shared.js';
+import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler } from './_shared.js';
 import { classifySchedulerError } from './errors.js';
 import { isLocalDevice, runOnDevice } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
@@ -248,6 +248,20 @@ export function registerScheduleCreateTool(
         })
         .optional()
         .describe('通知开关。省略时由执行设备的能力决定默认值'),
+      groupDelivery: z
+        .strictObject({
+          groupId: z.string().uuid().describe('目标 Cindy 群聊 ID（UUID，可先用 cindy_helper list_groups 查询）'),
+          threadRootId: z.string().uuid().optional().describe('可选：目标群内话题根消息 ID（UUID）；省略则发到主群时间线'),
+          sender: z
+            .enum(['assistant', 'bot'])
+            .optional()
+            .describe('群内发送身份：assistant=群里 @Cindy，bot=已入群伙伴（伙伴会话里省略时默认 bot 并取当前伙伴，否则默认 assistant）'),
+          botId: z.string().min(1).max(128).optional().describe('sender=bot 时的伙伴 ID；伙伴会话内省略时自动取当前伙伴'),
+          groupName: z.string().min(1).max(128).optional().describe('可选：目标群名称（仅用于离线展示）'),
+        })
+        .nullable()
+        .optional()
+        .describe('可选：将自动化结果自动投递到指定 Cindy 群聊（以群 @Cindy 或已入群伙伴身份发，不借用人类账号）。绑定在群内会话上时即使省略也会自动识别回投原群。'),
       expireAt: z
         .number()
         .int()
@@ -268,6 +282,13 @@ export function registerScheduleCreateTool(
         };
         device?: string;
       };
+      if (rest.groupDelivery) {
+        try {
+          rest.groupDelivery = await resolveGroupDeliveryInput(rest.groupDelivery, deps, getSessionContext?.());
+        } catch (err) {
+          return buildJsonResult({ ok: false, ...classifySchedulerError(err) }, true);
+        }
+      }
       if (!isLocalDevice(device)) {
         try {
         if (bindToCurrentSession) {
@@ -442,6 +463,9 @@ export function registerScheduleCreateTool(
           input = { ...withoutDir, useWorktree: false, targetSessionId: provisioned.sessionId };
         }
         const authorizeDelivery = getSessionContext ? deps.captureFeishuDeliveryOwner?.(getSessionContext()) : undefined;
+        const authorizeGroupDelivery = getSessionContext
+          ? deps.captureCindyGroupDeliveryOwner?.(getSessionContext())
+          : undefined;
         let created;
         try {
           if (input.preRunHook?.command?.trim()) {
@@ -467,6 +491,7 @@ export function registerScheduleCreateTool(
           await provisioned.commit();
         }
         await authorizeDelivery?.(created);
+        await authorizeGroupDelivery?.(created);
         const withWarning = await attachMultiPrSessionWarning(scheduler, created);
         if (!provisioned) return withWarning;
         return {

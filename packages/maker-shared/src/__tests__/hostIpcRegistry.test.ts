@@ -33,12 +33,27 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'database-size-warning:measure': 'c9bd9ed1d781ef24',
   'database-size-warning:reset-settings': '3788a2987f6c1e1b',
   'database-size-warning:set-settings': '243ee38faa168f76',
+  'device-link:cloud-computer-entry': 'f3e8139ca00d2841',
+  'device-link:cloud-computer-list': 'be604065cd19ee93',
+  'device-link:cloud-computer-power': 'd5d8355bd2498ef2',
+  'device-link:cloud-computer-reconnect': 'f84d762562fdcf2d',
+  'git-context:find-linked-worktree': 'eb2fe855a52a63ae',
+  'git-context:get': '7201582040c55a24',
+  'git-context:get-for-session': '6defe11d04770846',
+  'git-context:pr-refs:list': 'b6454c820dc514e6',
+  'git-context:pr-refs:list-all': '852e88dca5f3bba3',
   'local-db:bots:model-chain-settings-get': '94e8033fa6152d2f',
   'local-db:bots:model-chain-settings-reset': '756e6e6432337950',
   'local-db:bots:model-chain-settings-set': 'a29019f7370c553e',
   'local-db:bots:read-state:get': '08320264acce472f',
   'local-db:bots:read-state:update': 'ac5f0de5275860d1',
+  'maker:agent-resource-settings:get': '011f76a065a9992e',
+  'maker:agent-resource-settings:reset': 'e57f23c4f3761241',
+  'maker:agent-resource-settings:set': 'ea0799a30c25603d',
+  'maker:agent:binary-version': 'd8fdbafc936056a4',
   'maker:api-key:present': 'ef683af9a825bba6',
+  'maker:auto-title': '5d5c53c639441fda',
+  'maker:bot-group:list': 'fb06394f1460885c',
   'maker:browser:open-for-login': '2cca4820ab36d7ff',
   'maker:browser:status': '555d8e12d62fe1a1',
   'maker:claude-session-route:get': '5ecd714df283636f',
@@ -52,6 +67,8 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:git-safety:get': '2448cdd9b94fe15e',
   'maker:git-safety:reset': 'f5e26a3943a014d5',
   'maker:git-safety:set': '693f1a219c7ba11b',
+  'maker:goal:get-status': '23027d0fc3db1397',
+  'maker:goal:set': '59174df3fdd20fc5',
   'maker:im-default-settings:get': '192f0ba31601c6c6',
   'maker:im-default-settings:reset': '36b41552f0bc2779',
   'maker:im-default-settings:set': '2f99cf797f957f96',
@@ -62,6 +79,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:mcp:custom:update': '3ed8617b86c6c043',
   'maker:mcp:duplicates:choose': 'b98525e6b15e8015',
   'maker:mcp:duplicates:list': '455e596978b9d85d',
+  'maker:memory:get': 'a08fcf814f1585d5',
   'maker:model-compaction:set': '3c4e3e30f9b5e184',
   'maker:model-context-limit:get': 'f9a43507a388e86c',
   'maker:model-context-limit:reset': '6026794afc913e9f',
@@ -92,6 +110,32 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:provider:presentation:set': '862ca7cebc98e276',
   'maker:provider:remote-access:set': '70a3381cfa421adc',
   'maker:provider:run-location:set': '52420ad15034556f',
+  'maker:remote-ssh:connect': 'a4450a4ba138d3e4',
+  'maker:remote-ssh:disconnect': '13b6980eaef9a2d8',
+  'maker:schedule:create': '9bf501c03524f210',
+  'maker:schedule:create:v2': '085f2245eac16a6e',
+  'maker:schedule:delete': '24b20d52f7849809',
+  'maker:schedule:delete-run': 'cb3562fcf3d63489',
+  'maker:schedule:get': '3d0eb3f60b0459ff',
+  'maker:schedule:get-inflight-count': '1da2f1576b62440f',
+  'maker:schedule:get-runtime-state': '89a69e4e87330873',
+  'maker:schedule:get-unread-count': 'f32165eee50f3ad2',
+  'maker:schedule:get:v2': '5eb0a975abd5f21b',
+  'maker:schedule:group-delivery': 'c7cdd022e41c0864',
+  'maker:schedule:group-delivery-targets': 'f973d2c1516da19b',
+  'maker:schedule:list': 'df31691899fcddf3',
+  'maker:schedule:list-runs': '07e8e689432b99f5',
+  'maker:schedule:list-runs:v2': '2f3b9691d8f68b90',
+  'maker:schedule:list-sidebar-index-runs': '12cb0a130ed97c20',
+  'maker:schedule:list:v2': 'ebf21203dcfb85ef',
+  'maker:schedule:mark-all-runs-read': '5343e92a4e960c7d',
+  'maker:schedule:mark-run-read': 'cb55d676cf3946d6',
+  'maker:schedule:mark-schedule-runs-read': 'b48272f13521e99a',
+  'maker:schedule:pause': 'fb4e7be8a951f77e',
+  'maker:schedule:resume': '94f3761b05fc1c8f',
+  'maker:schedule:run-now': '8dfa62bb5f4f5add',
+  'maker:schedule:update': '01b9504739654441',
+  'maker:schedule:update:v2': '0176707f85dfd9d9',
   'maker:session-background-activity': '271ba90bc46486f6',
   'maker:session-background-activity:list': '7f25b8d92705de17',
   'maker:session-background-tasks:list': '57eb48ca440d1aa0',
@@ -99,6 +143,9 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:session-runtime-fallback:get': '5d6d963faf33b1aa',
   'maker:session-runtime-fallback:reset': 'fb53e85fe7df2f3b',
   'maker:session-runtime-fallback:set': 'd3b1fccf233795fa',
+  'maker:session:commit-provisional': '19226eb0ddd8eefe',
+  'maker:session:prewarm': '4d0bbf416c048ec8',
+  'maker:session:turn-active': 'e557a7145a3ac9d4',
   'maker:set-context-window-budget': 'cd012c3c7c83316e',
   'maker:side-chat:list:v1': '6190d57f7d39b3a1',
   'maker:silent-encrypted-retry:get': '5f92ec46a6a2d3e5',
@@ -107,6 +154,8 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:subagent-model-settings:get': 'd5a7a556909eb5c7',
   'maker:subagent-model-settings:reset': 'ca1fcc8c4d70535b',
   'maker:subagent-model-settings:set': 'dd19495c4ef34a13',
+  'maker:subscription-accounts': '7958ead89bca6f31',
+  'maker:subscription-pool:quota': '0b286ad9b101d0c6',
   'maker:usage:account': 'c0ca3acf0faf705d',
   'maker:usage:claude-subscription': '8817d098961dfe77',
   'maker:usage:codex-rate-limit-reset': '4839da201ee3e621',
@@ -117,6 +166,18 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:usage:subscription-capacity': '238f88262720be64',
   'maker:usage:today': 'e23a90332558ed8c',
   'maker:usage:xai-subscription': '1a15a9912fc4159c',
+  'plugin-author:add-maintainer': '2e8e45658fafd562',
+  'plugin-author:cancel-review': 'fd70fe4d0a11c454',
+  'plugin-author:department-members': '7ecb3e2492edeac8',
+  'plugin-author:departments': '2db8c891c0b34cd9',
+  'plugin-author:list-plugins': 'e674df0635b3253d',
+  'plugin-author:lookup-colleagues': '6a5110bd55988ba4',
+  'plugin-author:maintainers': '9825abcd7d7ba526',
+  'plugin-author:plugin': 'dac57233ded21bdb',
+  'plugin-author:releases': 'b5d50720fb8f0fd5',
+  'plugin-author:remove-maintainer': '79611685eb5f65a6',
+  'plugin-author:search-colleagues': '58953e96ba8aa9c6',
+  'plugin-author:update-plugin': '7cb7254ae4289f13',
   'plugin-market:author-usage': '3f86b60f29787b93',
   'plugin-market:git-preflight': 'c4c81c4f8dc6106e',
   'skillhub:compare-published': '3cfe0733cb3dc4f3',
@@ -142,11 +203,24 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'skillhub:reconcile-mine-registry': '6982686a350efe30',
   'skillhub:registry:get-by-name': '26b41e819ef94abd',
   'skillhub:rename-local': '00208f8b47e7aa93',
+  'skillhub:retry-uninstall-cleanup': '6203b54b223dd493',
   'skillhub:scan': 'e74b6000008e6246',
   'skillhub:set-enabled': '2982343a2e465637',
   'skillhub:sync': '9fbdd9c4f261c773',
+  'skillhub:uninstall': 'a269b4732f1633df',
   'skillhub:validate-frontmatter': '235ac056b3d8e509',
   'skillhub:write-file': 'bfb3922aae6bfb9e',
+  'worktree:branch-sync-status': '79d9ae541aff9460',
+  'worktree:cleanup-candidates': 'bc4f06b973701cd1',
+  'worktree:detect-cwd': '6ff1f227a7c47ac5',
+  'worktree:get-for-session': '8077e4ba7b0c00fc',
+  'worktree:list-all': '8efaeb1566d27657',
+  'worktree:list-branches': 'f41e381617158713',
+  'worktree:provisioning:list': '597de952ca8913bd',
+  'worktree:removal-preview': '2c95f09037da777c',
+  'worktree:storage-overview': 'f0e75df7575604b9',
+  'worktree:suggest-name': '83b05349920f86ac',
+  'worktree:workspace-clutter-summary': '0a95abdb424716a9',
 };
 
 const sorted = (values: readonly string[]) => [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -162,6 +236,17 @@ describe('host IPC registry', () => {
     expect(Object.keys(actual).sort()).toEqual(Object.keys(LOCKED_FINGERPRINTS).sort());
     // Local audience only on the generic route; read and write entries both have defined replay rules.
     expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
+  });
+
+  it('bounds the run-now wait below the transport limit and marks its answer as post-accept', () => {
+    const runNow = findHostIpcEntry('maker:schedule:run-now')!;
+    // Desktop waits for the run's terminal state, but the wait stays finite and
+    // below Node fetch's five-minute response-header limit (reviewer-2 round 9 P1).
+    expect(runNow.timeoutMs).toBe(270_000);
+    expect(runNow.timeoutMs!).toBeLessThan(300_000);
+    expect(runNow.awaitsAcceptedWork).toBe(true);
+    // Waiting policy is not part of the wire contract.
+    expect(hostIpcFingerprint(runNow)).toBe(LOCKED_FINGERPRINTS['maker:schedule:run-now']);
   });
 
   it('keeps every registration point sorted and every channel registered once', () => {
@@ -203,6 +288,44 @@ describe('host IPC registry', () => {
     // An extra field is a shape change the fingerprint does not know about.
     expect(checkHostIpcValue(entry.result, [{ id: 'child-1', title: 'x' }])).toBe('value[0].title is not part of the contract');
     expect(checkHostIpcValue(entry.result, [{}])).toBe('value[0].id must be a string');
+  });
+
+  it('names an unexpected result key but never an unexpected argument key, which is caller data', () => {
+    const entry = findHostIpcEntry('plugin-author:department-members')!;
+    const identity = 'synthetic-person@example.invalid';
+    expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: 1 }])).toBeNull();
+    expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: 1, [identity]: true }]))
+      .toBe('argument 1 has a field that is not part of the contract');
+    // Known keys are contract names and stay in the position of a nested problem.
+    expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: '1' }])).toBe('argument 1.page must be a finite number');
+    expect(checkHostIpcValue({ type: 'object', properties: {} }, { [identity]: 1 }, 'result'))
+      .toBe(`result.${identity} is not part of the contract`);
+  });
+
+  it('checks the plugin author result fields without requiring optional server fields', () => {
+    const member = { membershipId: 'm1', displayName: null, email: null };
+    const colleague = { ...member, active: true };
+    const maintainer = { ...member, id: 'a1', authorizationRole: 'maintainer' };
+    const plugin = { id: 'p1', ghostId: 'fixture.ghost', myRole: 'creator', status: 'active', name: 'Fixture' };
+    const detail = { ...plugin, visibilityAudience: { type: 'all' }, lastRejection: null };
+    const results = {
+      'add-maintainer': maintainer,
+      'department-members': { members: [colleague], total: 1 },
+      departments: [{ id: 'd1', name: 'Design', parentId: null, sortOrder: 0 }],
+      'list-plugins': { plugins: [plugin], nextCursor: null },
+      'lookup-colleagues': [colleague],
+      maintainers: [maintainer],
+      plugin: detail,
+      releases: { releases: [{ id: 'r1', version: '1.0.0' }], nextCursor: null },
+      'search-colleagues': [colleague],
+      'update-plugin': detail,
+    };
+    for (const [channel, payload] of Object.entries(results)) {
+      const { result } = findHostIpcEntry(`plugin-author:${channel}`)!;
+      expect(checkHostIpcValue(result, payload)).toBeNull();
+      const drifted = Array.isArray(payload) ? [{ ...payload[0], unknownField: true }] : { ...payload, unknownField: true };
+      expect(checkHostIpcValue(result, drifted)).toContain('unknownField is not part of the contract');
+    }
   });
 
   it('requires the author usage fields and keeps hidden counts distinct from exact counts', () => {
@@ -334,6 +457,27 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(unionSchema, 'ultrafast')).toBeNull();
     expect(checkHostIpcValue(unionSchema, false)).toBe('value did not match any allowed shape');
     expect(checkHostIpcValue(unionSchema, 'other')).toBe('value did not match any allowed shape');
+
+    const opaque = { type: 'json' as const };
+    expect(checkHostIpcValue(opaque, { nested: { any: ['json', 1, null, true] } })).toBeNull();
+    expect(checkHostIpcValue(opaque, null)).toBeNull();
+    // A shared, non-cyclic reference is JSON; only ancestors count as a cycle.
+    const shared = { value: 1 };
+    expect(checkHostIpcValue(opaque, { first: shared, second: shared })).toBeNull();
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    for (const invalid of [undefined, Number.NaN, Number.POSITIVE_INFINITY, () => 1, Symbol('s'), 10n,
+      new Date(), new Map(), cyclic]) {
+      expect(checkHostIpcValue(opaque, invalid)).toBe('value must be JSON data');
+    }
+    // Depth is bounded so an adversarial nesting cannot exhaust the stack.
+    const nest = (levels: number) => {
+      let value: unknown = 'leaf';
+      for (let i = 0; i < levels; i += 1) value = { value };
+      return value;
+    };
+    expect(checkHostIpcValue(opaque, nest(120))).toBeNull();
+    expect(checkHostIpcValue(opaque, nest(130))).toBe('value must be JSON data');
 
     const syncEntry = findHostIpcEntry('maker:model-visibility:sync')!;
     expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': true }])).toBeNull();

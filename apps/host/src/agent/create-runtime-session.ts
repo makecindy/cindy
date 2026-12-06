@@ -56,7 +56,14 @@ export function throwHostEngineUnavailable(piSelectionInvalid: boolean): never {
   throwIpcError('PRECONDITION_FAILED', 'binary_not_ready: No Agent engine is available on this computer. Install an engine and restart Cindy.');
 }
 
+export function assertHostSshTaskUnsupported(input: unknown): void {
+  if (input && typeof input === 'object' && 'remoteHostId' in input && input.remoteHostId) {
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'Remote SSH tasks are not yet supported in Host client mode');
+  }
+}
+
 export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePorts, input: unknown) {
+  assertHostSshTaskUnsupported(input);
   const { serverDeps, getAgentGraph, assertProviderExecutionSupported, admitLocalRoute, readStoredSession } = ports;
   const initialGraph = getAgentGraph();
   if (!initialGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is not ready');

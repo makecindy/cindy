@@ -23,8 +23,7 @@ export function botSessionInputBlockReason(
   return null;
 }
 
-export const SHADOWED_COMPANION_INPUT_MESSAGE =
-  'This buddy now runs on its main computer; continue it there or take it over on this computer';
+export { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../shared/companionCloud.js';
 
 /**
  * A demoted copy's companion runs on another computer (cloud-companions.md §3): its main

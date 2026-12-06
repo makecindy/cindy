@@ -426,7 +426,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const latestDocument = latestDraft.trim()');
     expect(source).toContain('reconcileComposerProjectedText(composerDocumentRef.current, latestDraft)');
     expect(source).toContain('if (options.sendAfterTranscribe && (composerDocumentHasContent(latestDocument) || attachments.length > 0))');
-    expect(source).toContain('const currentTurnStreaming = useMemo(');
+    expect(source).toContain('() => remoteSessionStore.isCurrentReplyStreaming(sessionId, sideChatBoundary)');
     expect(source).toContain('const canStopCurrentRun = (remoteSessionRunning || currentTurnStreaming)');
     expect(source).toContain('const canStopComposer = canStopQueue || canStopCurrentRun;');
     expect(source).toContain('canStop: canStopComposer,');

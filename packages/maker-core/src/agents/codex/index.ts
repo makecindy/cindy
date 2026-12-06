@@ -653,6 +653,13 @@ function isLocalReviewHostKey(key: string): boolean {
   return key.startsWith(LOCAL_REVIEW_HOST_PREFIX);
 }
 
+function isLocalMemorySessionHostKey(key: string): boolean {
+  return !key.startsWith('remote:') &&
+    !isLocalControlPlaneHostKey(key) &&
+    !isLocalForkHostKey(key) &&
+    !isLocalReviewHostKey(key);
+}
+
 /** Explicit custom windows need a static catalog, so each such session gets its own app-server. */
 const LOCAL_CUSTOM_CONTEXT_HOST_PREFIX = 'local-custom-context:';
 
@@ -2171,7 +2178,7 @@ export class CodexAgent extends BaseAgent {
    *  - host 重建/dispose: server 重启会丢内存 enablement, 清掉对应 key 让下次 ensure 再 push
    *  - setMemory 后立即 RPC 同步所有 live host; 无 live host 时在下一次 startSession ensure 时补齐
    */
-  private memoryOverridePushedByHost = new Map<string, boolean | undefined>();
+  private memoryOverridePushedByHost = new Map<string, { enabled: boolean; process: object }>();
   constructor(deps: AgentDeps) {
     super(deps);
     this.capabilities = this.buildCapabilities(CAPABILITIES);
@@ -9502,7 +9509,7 @@ assertRouteCurrent();
         // auto_review 负责；fallback 路由则由 user reviewer 把越界请求发回客户端，
         // 再由 Cindy reviewer 静默裁决。
         // MCP 的逐次审批标记不能覆盖用户选择的 Full access。
-        // 主人运行中选择 Full access 后，本轮 IM 策略同样跟随当前权限。
+        // 用户运行中选择 Full access 后，本轮 IM 策略同样跟随当前权限。
         if (
           mutablePermissionMode === 'bypassPermissions' &&
           !turnPolicyForcePrompt
@@ -17888,6 +17895,20 @@ assertRouteCurrent();
   // 控制走 experimentalFeature/enablement/set (in-memory 进程级 + 自动热重载所有 live thread),
   // 不写 config.toml 文件; 数据落 <CODEX_HOME>/memories/ + state_*.sqlite。
 
+  /** Read acknowledged local session state without starting or contacting an app-server. */
+  readAppliedMemoryStatus(): MemoryStatus | null {
+    let enabled: boolean | undefined;
+    for (const [key, host] of this.hosts) {
+      if (!host.activeSubscriptions || !isLocalMemorySessionHostKey(key)) continue;
+      const applied = this.memoryOverridePushedByHost.get(key);
+      if (!applied || applied.process !== host.writerCandidate || (enabled !== undefined && enabled !== applied.enabled)) {
+        return null;
+      }
+      enabled = applied.enabled;
+    }
+    return enabled === undefined ? null : { enabled, source: 'host-runtime' };
+  }
+
   async getMemoryStatus(): Promise<MemoryStatus> {
     // config/read 返回的 effective config 已经把 in-memory enablement 合并进去了
     // (config_processor.rs:99-110), 所以 setMemory 后立刻 read 也能看到新值
@@ -17932,13 +17953,7 @@ assertRouteCurrent();
     if (this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)) return { effective: 'next-session' };
     // 立即 push, 让所有 live thread 通过 server 端 reload_user_config 拿到新值
     try {
-      const localSessionHosts = Array.from(this.hosts.entries()).filter(
-        ([key]) =>
-          !key.startsWith('remote:') &&
-          !isLocalControlPlaneHostKey(key) &&
-          !isLocalForkHostKey(key) &&
-          !isLocalReviewHostKey(key),
-      );
+      const localSessionHosts = Array.from(this.hosts.entries()).filter(([key]) => isLocalMemorySessionHostKey(key));
       if (localSessionHosts.length === 0) {
         log.info('setMemory ◀ no live app-server, will apply on next session');
         return { effective: 'next-session' };
@@ -17952,7 +17967,8 @@ assertRouteCurrent();
           await host.request(Method.ExperimentalFeatureEnablementSet, {
             enablement: { memories: enabled },
           });
-          this.memoryOverridePushedByHost.set(key, enabled);
+          const process = host.writerCandidate;
+          if (process) this.memoryOverridePushedByHost.set(key, { enabled, process });
           return key;
         } finally {
           if (this.hostGenerations.get(key) === generation) release();
@@ -18003,11 +18019,13 @@ assertRouteCurrent();
   ): Promise<void> {
     const targetValue = forcedValue ?? this.memoryOverride;
     if (targetValue === undefined) return; // 没设 override 不动 server, 让 server 走自带配置
-    if (this.memoryOverridePushedByHost.get(key) === targetValue) return; // 已 push 同值, no-op
+    const applied = this.memoryOverridePushedByHost.get(key);
+    if (applied?.enabled === targetValue && applied.process === host.writerCandidate) return;
     await host.request(Method.ExperimentalFeatureEnablementSet, {
       enablement: { memories: targetValue },
     });
-    this.memoryOverridePushedByHost.set(key, targetValue);
+    const process = host.writerCandidate;
+    if (process) this.memoryOverridePushedByHost.set(key, { enabled: targetValue, process });
     this.deps.logger.info('codex: memoryOverride pushed to app-server', {
       memories: targetValue,
     });

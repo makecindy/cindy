@@ -528,13 +528,11 @@ describe('commitRewindAtMessage', () => {
     });
     expect(typeof (txCall.args as { now: unknown }).now).toBe('number');
     expect(setLastAssistantTranscriptUuidMock).toHaveBeenCalledWith('sess-1', 'sdk-msg-uuid-prior-asst');
-    expect(remotePush.mock.calls.filter(([channel]) => channel === 'local-db:messages:deleted')).toEqual([
-      ['local-db:messages:deleted', {
-        sessionId: 'sess-1',
-        clientId: 'client-id',
-        clientIds: ['client-id', 'assistant-client-id'],
-      }],
-    ]);
+    expect(remotePush).toHaveBeenCalledExactlyOnceWith('local-db:messages:deleted', {
+      sessionId: 'sess-1',
+      clientId: 'client-id',
+      clientIds: ['client-id', 'assistant-client-id'],
+    });
 
     expect(result.id).toBe('sess-1');
   });
@@ -563,7 +561,7 @@ describe('commitRewindAtMessage', () => {
     const txCall = txCalls.find((c) => c.name === 'rewind.commit');
     if (!txCall) throw new Error('缺少 rewind.commit tx 调用');
     expect(txCall.args).toMatchObject({ requireLatestUser: true });
-    expect(remotePush.mock.calls.filter(([channel]) => channel === 'local-db:messages:deleted')).toEqual([]);
+    expect(remotePush).not.toHaveBeenCalled();
   });
 
   // 测试价值：验证 requireLatestUser 前置守卫跳过隐藏续跑（[UI_ACTION_TRIGGER]、autoResume）、

@@ -1,3 +1,4 @@
+import { REMOTE_SSH_RESULT_FIELDS, remoteSshIpcBindings, type RemoteSshDeps } from './remote-ssh.js';
 /**
  * Host handlers for the registered desktop IPC channels
  * (`@cindy/maker-shared/host-ipc-registry`), one file per registry family.
@@ -12,11 +13,16 @@
  */
 
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { MAKER_BINARY_VERSION_RESULT_FIELDS, makerBinaryVersionIpcBindings, type MakerBinaryVersionDeps } from './maker-binary-version.js';
+import { AGENT_RESOURCE_SETTINGS_RESULT_FIELDS, agentResourceSettingsIpcBindings, type AgentResourceSettingsIpcDeps } from './agent-resource-settings.js';
+import { GIT_WORKTREE_RESULT_FIELDS, gitWorktreeIpcBindings, type GitWorktreeDeps } from './git-worktree.js';
+import { BOT_DIRECTORY_RESULT_FIELDS, botDirectoryIpcBindings, type BotDirectoryDeps } from './bot-directory.js';
 import {
   BOT_IM_SETTINGS_RESULT_FIELDS,
   botImSettingsIpcBindings,
   type BotImSettingsDeps,
 } from './bot-im-settings.js';
+import { CLOUD_COMPUTER_RESULT_FIELDS, cloudComputerIpcBindings, type CloudComputerDeps } from './cloud-computer.js';
 import {
   DATABASE_SIZE_WARNING_RESULT_FIELDS,
   databaseSizeWarningIpcBindings,
@@ -42,11 +48,17 @@ import {
   makerCoreSettingsIpcBindings,
   type MakerCoreSettingsDeps,
 } from './maker-core-settings.js';
+import { MAKER_GOAL_RESULT_FIELDS, makerGoalIpcBindings, type MakerGoalDeps } from './maker-goal.js';
 import {
   MAKER_MCP_RESULT_FIELDS,
   makerMcpIpcBindings,
   type MakerMcpDeps,
 } from './maker-mcp.js';
+import {
+  MAKER_MEMORY_RESULT_FIELDS,
+  makerMemoryIpcBindings,
+  type MakerMemoryDeps,
+} from './maker-memory.js';
 import {
   MAKER_MODEL_FAVORITES_RESULT_FIELDS,
   makerModelFavoritesIpcBindings,
@@ -73,6 +85,11 @@ import {
   type MakerRuntimeRoutesDeps,
 } from './maker-runtime-routes.js';
 import {
+  MAKER_SCHEDULE_RESULT_FIELDS,
+  makerScheduleIpcBindings,
+  type MakerScheduleDeps,
+} from './maker-schedule.js';
+import {
   MAKER_SESSION_BACKGROUND_ACTIVITY_RESULT_FIELDS,
   makerSessionBackgroundActivityIpcBindings,
 } from './maker-session-background-activity.js';
@@ -82,6 +99,17 @@ import {
   type MakerSessionBackgroundTasksDeps,
 } from './maker-session-background-tasks.js';
 import { MAKER_SIDE_CHAT_RESULT_FIELDS, makerSideChatIpcBindings } from './maker-side-chat.js';
+import {
+  MAKER_TASK_PROJECTIONS_RESULT_FIELDS,
+  makerTaskProjectionsIpcBindings,
+  type MakerTaskProjectionsDeps,
+} from './maker-task-projections.js';
+import { PLUGIN_AUTHOR_RESULT_FIELDS, pluginAuthorIpcBindings, type PluginAuthorIpcDeps } from './plugin-author.js';
+import {
+  MAKER_SUBSCRIPTION_ACCOUNTS_RESULT_FIELDS,
+  makerSubscriptionAccountsIpcBindings,
+  type MakerSubscriptionAccountsDeps,
+} from './maker-subscription-accounts.js';
 import {
   PLUGIN_MARKET_RESULT_FIELDS,
   pluginMarketIpcBindings,
@@ -94,6 +122,7 @@ import {
 } from './maker-usage.js';
 
 import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } from './skillhub.js';
+import { SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS, subscriptionPoolQuotaIpcBindings, type SubscriptionPoolQuotaIpcDeps } from './subscription-pool-quota.js';
 
 export type { HostIpcHandlerContext };
 export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext) => unknown;
@@ -115,64 +144,103 @@ export type ResultFields<T> = { readonly [K in keyof T]-?: {} extends Pick<T, K>
 export type HostIpcResultFields = Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, 'optional' | 'required'>>>>>>;
 
 export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
+  ...AGENT_RESOURCE_SETTINGS_RESULT_FIELDS,
+  ...BOT_DIRECTORY_RESULT_FIELDS,
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
+  ...CLOUD_COMPUTER_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
+  ...GIT_WORKTREE_RESULT_FIELDS,
+  ...MAKER_BINARY_VERSION_RESULT_FIELDS,
   ...MAKER_BROWSER_RESULT_FIELDS,
   ...MAKER_COMPACTION_RESULT_FIELDS,
   ...MAKER_CONTEXT_WINDOW_RESULT_FIELDS,
   ...MAKER_CORE_SETTINGS_RESULT_FIELDS,
+  ...MAKER_GOAL_RESULT_FIELDS,
   ...MAKER_MCP_RESULT_FIELDS,
+  ...MAKER_MEMORY_RESULT_FIELDS,
   ...MAKER_MODEL_FAVORITES_RESULT_FIELDS,
   ...MAKER_MODEL_SETTINGS_RESULT_FIELDS,
   ...MAKER_PI_PACKAGES_RESULT_FIELDS,
   ...MAKER_PLUGINS_RESULT_FIELDS,
   ...MAKER_RUNTIME_ROUTES_RESULT_FIELDS,
+  ...MAKER_SCHEDULE_RESULT_FIELDS,
   ...MAKER_SESSION_BACKGROUND_ACTIVITY_RESULT_FIELDS,
   ...MAKER_SESSION_BACKGROUND_TASKS_RESULT_FIELDS,
   ...MAKER_SIDE_CHAT_RESULT_FIELDS,
+  ...MAKER_TASK_PROJECTIONS_RESULT_FIELDS,
+  ...MAKER_SUBSCRIPTION_ACCOUNTS_RESULT_FIELDS,
   ...MAKER_USAGE_RESULT_FIELDS,
+  ...PLUGIN_AUTHOR_RESULT_FIELDS,
   ...PLUGIN_MARKET_RESULT_FIELDS,
+  ...REMOTE_SSH_RESULT_FIELDS,
   ...SKILLHUB_RESULT_FIELDS,
+  ...SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS,
 };
 
 export type HostIpcBindingsDeps =
+  & AgentResourceSettingsIpcDeps
+  & BotDirectoryDeps
   & BotImSettingsDeps
+  & CloudComputerDeps
   & DatabaseSizeWarningDeps
+  & GitWorktreeDeps
+  & MakerBinaryVersionDeps
   & MakerBrowserDeps
   & MakerCompactionDeps
   & MakerContextWindowDeps
   & MakerCoreSettingsDeps
+  & MakerGoalDeps
   & MakerMcpDeps
+  & MakerMemoryDeps
   & MakerModelFavoritesDeps
   & MakerModelSettingsDeps
   & MakerPiPackagesDeps
   & MakerPluginsDeps
   & MakerRuntimeRoutesDeps
+  & MakerScheduleDeps
   & MakerSessionBackgroundTasksDeps
+  & MakerTaskProjectionsDeps
+  & MakerSubscriptionAccountsDeps
   & MakerUsageDeps
+  & PluginAuthorIpcDeps
   & PluginMarketIpcDeps
-  & SkillhubIpcDeps;
+  & RemoteSshDeps
+  & SkillhubIpcDeps
+  & SubscriptionPoolQuotaIpcDeps;
 
 /** Bindings per registry family, keyed by family name (sorted to match HOST_IPC_FAMILIES). */
 export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<string, Record<string, HostIpcBinding>> {
   return {
+    'bot-directory': botDirectoryIpcBindings(deps),
     'bot-im-settings': botImSettingsIpcBindings(deps),
+    'cloud-computer': cloudComputerIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
+    'git-worktree': gitWorktreeIpcBindings(deps),
+    'maker-agent-resource-settings': agentResourceSettingsIpcBindings(deps),
+    'maker-binary-version': makerBinaryVersionIpcBindings(deps),
     'maker-browser': makerBrowserIpcBindings(deps),
     'maker-compaction': makerCompactionIpcBindings(deps),
     'maker-context-window': makerContextWindowIpcBindings(deps),
     'maker-core-settings': makerCoreSettingsIpcBindings(deps),
+    'maker-goal': makerGoalIpcBindings(deps),
     'maker-mcp': makerMcpIpcBindings(deps),
+    'maker-memory': makerMemoryIpcBindings(deps),
     'maker-model-favorites': makerModelFavoritesIpcBindings(deps),
     'maker-model-settings': makerModelSettingsIpcBindings(deps),
     'maker-pi-packages': makerPiPackagesIpcBindings(deps),
     'maker-plugins': makerPluginsIpcBindings(deps),
     'maker-runtime-routes': makerRuntimeRoutesIpcBindings(deps),
+    'maker-schedule': makerScheduleIpcBindings(deps),
     'maker-session-background-activity': makerSessionBackgroundActivityIpcBindings(),
     'maker-session-background-tasks': makerSessionBackgroundTasksIpcBindings(deps),
     'maker-side-chat': makerSideChatIpcBindings(),
+    'maker-subscription-accounts': makerSubscriptionAccountsIpcBindings(deps),
+    'maker-subscription-pool': subscriptionPoolQuotaIpcBindings(deps),
+    'maker-task-projections': makerTaskProjectionsIpcBindings(deps),
     'maker-usage': makerUsageIpcBindings(deps),
+    'plugin-author': pluginAuthorIpcBindings(deps),
     'plugin-market': pluginMarketIpcBindings(deps),
+    'remote-ssh': remoteSshIpcBindings(deps),
     skillhub: skillhubIpcBindings(deps),
   };
 }

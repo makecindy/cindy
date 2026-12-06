@@ -1,8 +1,8 @@
 /**
  * 伙伴跟进时「换哪个模型」的建议(get_task_digest 的 suggested_route)。
  *
- * 伙伴照建议用 set_session_runtime 代主人换模型，没有用户确认，也不会先交接重建上下文，
- * 所以只在换过去确实有用、且换过去装得下时给建议；其余情况不给，由伙伴提醒主人。
+ * 伙伴照建议用 set_session_runtime 代用户换模型，没有用户确认，也不会先交接重建上下文，
+ * 所以只在换过去确实有用、且换过去装得下时给建议；其余情况不给，由伙伴提醒用户。
  * 规则见 docs/product-rules/cindy-bots-runtime.md §6.3。
  */
 import type { TaskDigestFailure } from './taskDigest.js';
@@ -50,7 +50,7 @@ export function suggestFollowUpRoute(input: FollowUpRouteInput): BotModelRoute |
     if (decision.action === 'stay') return null;
   }
   const chain = normalizeBotModelChain(input.chain);
-  // 任务当前路线不在伙伴候选链里(主人自己选的模型)：伙伴的链不是这件任务的备选，不建议换。
+  // 任务当前路线不在伙伴候选链里(用户自己选的模型)：伙伴的链不是这件任务的备选，不建议换。
   // 同一模型换了明确不同的供应商也算链外(候选链自动恢复用的宽松匹配在这里不适用)。
   const index = botModelRouteIndex(chain, input.current);
   if (index < 0) return null;

@@ -43,7 +43,7 @@ function setup(orcaRole: 'lead' | 'worker' | null, supported = true, agentDevice
     capabilities: windowState.relocation ? { supportsOrcaAgentRelocation: true } : null,
     remoteAgentCatalogs: ['current', 'other'].map(deviceId => ({ deviceId, providers: [] })),
     // Built-in tasks only; plugin-engine tasks never reach Orca.
-    pluginEngineTask: false, currentPluginEngine: null, PLUGIN_ENGINE_DEFAULT_MODEL: 'default',
+    pluginEngineTask: false, pluginEngineSwitchIntent: null, currentPluginEngine: null, PLUGIN_ENGINE_DEFAULT_MODEL: 'default',
     resolvePluginEngineEffort: () => null,
     sessionAgentSwitchSupported: supported, sessionAgentKind: windowState.agent ?? 'codex', modelSheetAgentKind: windowState.agent ?? 'codex',
     canUseRemoteSessionControls: true, canConfigureSessionModel: true, controlBusy: false,
@@ -260,6 +260,30 @@ describe('Orca model-only selection', () => {
     h.handlers.changeComposerSelectedFastMode(false);
     expect(h.write).toHaveBeenNthCalledWith(1, { ...h.bindings.agentSwitchIntent, effort: 'medium' });
     expect(h.write).toHaveBeenNthCalledWith(2, { ...h.bindings.agentSwitchIntent, fastMode: false });
+    expect(h.bindings.maker.setEffort).not.toHaveBeenCalled();
+    expect(h.bindings.maker.setFastMode).not.toHaveBeenCalled();
+  });
+
+  it('updates pending claude-code switch intent effort and Fast on a plugin-engine task', () => {
+    const h = setup(null, true, null, { agent: 'claude-code' });
+    h.bindings.pluginEngineTask = true;
+    h.bindings.agentSwitchIntent = { targetAgentKind: 'claude-code', model: 'claude-opus-4', providerId: 'anthropic', effort: 'high', fastMode: false };
+    const compiled = ts.transpileModule(
+      `return {
+        changeComposerSelectedEffort: ${callbacks.get('changeComposerSelectedEffort')},
+        changeComposerSelectedFastMode: ${callbacks.get('changeComposerSelectedFastMode')},
+      };`,
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText;
+    const fns = new Function(
+      ...Object.keys(h.bindings),
+      'orcaModelSelectionUsesIntent',
+      compiled,
+    )(...Object.values(h.bindings), false);
+    fns.changeComposerSelectedEffort('max');
+    fns.changeComposerSelectedFastMode(true);
+    expect(h.write).toHaveBeenNthCalledWith(1, { ...h.bindings.agentSwitchIntent, effort: 'max' });
+    expect(h.write).toHaveBeenNthCalledWith(2, { ...h.bindings.agentSwitchIntent, fastMode: true });
     expect(h.bindings.maker.setEffort).not.toHaveBeenCalled();
     expect(h.bindings.maker.setFastMode).not.toHaveBeenCalled();
   });

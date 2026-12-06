@@ -7,7 +7,12 @@ import {
   type ClaudeUsageWindow,
 } from '@cindy/maker-shared/subscription-usage';
 
-import { codexLimitBucketKey, matchCodexBucketForModel, resolveCodexBucketTable } from '@cindy/maker-shared/codex-usage-buckets';
+import {
+  codexLimitBucketKey,
+  GENERIC_BUCKET_KEYS,
+  matchCodexBucketEntryForModel,
+  resolveCodexBucketTable,
+} from '@cindy/maker-shared/codex-usage-buckets';
 import { accountUsageLimitFromWindows, claudeAccountUsageLimit } from '../../shared/accountUsageLimit.js';
 import type { ProviderGroupMember, ProviderGroupMemberQuota } from '../../shared/providerGroup.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
@@ -69,6 +74,30 @@ function quotaUrgency(window: ProviderGroupMemberQuota, now: number): number | n
 }
 
 /**
+ * 加上账号攒着的 Codex 重置卡(2026-12-06 用户裁决：别的账号先重置几分钟，不能让攒着好几张卡的账号排在后面)。
+ * 一张卡要先把额度用满才能兑出整张的价值，所以每张会过期的卡算作它过期前还要用掉的 100% 额度。按截止时刻依次
+ * 累加：窗口重置前要用掉剩下的额度；第 i 张卡过期前要用掉剩下的额度再加 i 张卡。各档都按「要用掉的 ÷ 剩下的
+ * 时间」(时间按窗口长度折算，远期的卡可超过 100%，不急)，取最急的一档。没有卡时与 quotaUrgency 相同。
+ * `creditExpiries` 为毫秒、升序。
+ */
+function quotaUrgencyWithResetCredits(
+  window: ProviderGroupMemberQuota,
+  now: number,
+  creditExpiries: readonly number[],
+): number | null {
+  const urgency = quotaUrgency(window, now);
+  if (urgency === null || !(window.windowMs > 0)) return urgency;
+  let due = Math.max(0, 100 - window.usedPercent);
+  let most = urgency;
+  for (const expiresAt of creditExpiries) {
+    if (!(expiresAt > now)) continue;
+    due += 100;
+    most = Math.max(most, due / (((expiresAt - now) / window.windowMs) * 100));
+  }
+  return most;
+}
+
+/**
  * 任务进行中换号的门槛(2026-10-21 用户确认「明显不划算才提议」)：换过去，在它重置前比留在原处多用掉这么多个百分点的
  * 配额才提议。换号要把对话交接过去(只带最近几轮与摘要)，差得不多不打扰用户。
  */
@@ -103,10 +132,11 @@ export function providerGroupRebalanceTarget(
 function paceOf(
   windows: readonly ProviderGroupMemberQuota[],
   now: number,
+  creditExpiries: readonly number[],
 ): { urgency: number; window: ProviderGroupMemberQuota } | null {
   let pace: { urgency: number; window: ProviderGroupMemberQuota } | null = null;
   for (const window of windows) {
-    const urgency = quotaUrgency(window, now);
+    const urgency = quotaUrgencyWithResetCredits(window, now, creditExpiries);
     if (urgency === null) return null;
     if (!pace || urgency < pace.urgency) pace = { urgency, window };
   }
@@ -114,8 +144,12 @@ function paceOf(
 }
 
 /** 排序用的急不急，加上算出它的那个窗口；读不到时两者都是 null。 */
-function paceState(windows: readonly ProviderGroupMemberQuota[] | null, now: number) {
-  const pace = windows ? paceOf(windows, now) : null;
+function paceState(
+  windows: readonly ProviderGroupMemberQuota[] | null,
+  now: number,
+  creditExpiries: readonly number[] = [],
+) {
+  const pace = windows ? paceOf(windows, now, creditExpiries) : null;
   return {
     urgency: pace?.urgency ?? null, quota: pace?.window ?? null,
     // 「余量最多的先用」：几个窗口取最紧的那个的剩余占比；读不到为 null。
@@ -233,12 +267,21 @@ export function providerGroupCodexUsageFromReads(account: unknown, rateLimits: u
 }
 
 /** Select a model's own bucket before checking age: fresh unrelated buckets cannot refresh it. */
-function codexUsageState(snapshot: ProviderGroupCodexUsageSnapshot, model: string | null | undefined, now: number, agentKind?: string) {
-  const bucket = snapshot.nativeAccountPool
-    ? matchCodexBucketForModel(snapshot.appServerBuckets, model?.replace(/^chatgpt\//, ''), now)
-    : (agentKind !== undefined && agentKind !== 'codex') || model?.startsWith('chatgpt/')
-      ? snapshot.webSnapshot : matchCodexBucketForModel(snapshot.appServerBuckets, model, now);
+function codexUsageState(
+  snapshot: ProviderGroupCodexUsageSnapshot,
+  model: string | null | undefined,
+  now: number,
+  agentKind?: string,
+  resetCreditExpiries: readonly number[] = [],
+) {
+  const web = !snapshot.nativeAccountPool
+    && ((agentKind !== undefined && agentKind !== 'codex') || model?.startsWith('chatgpt/') === true);
+  const entry = web ? null : matchCodexBucketEntryForModel(snapshot.appServerBuckets,
+    snapshot.nativeAccountPool ? model?.replace(/^chatgpt\//, '') : model, now);
+  const bucket = web ? snapshot.webSnapshot : entry?.[1] ?? null;
   if (!bucket || !currentSnapshot(bucket.updatedAt, now)) return providerGroupUsageState(null, model, now);
+  // 重置卡只重置普通 Codex 额度：模型专属的桶和 web 槽不算卡。
+  const credits = entry && GENERIC_BUCKET_KEYS.has(entry[0]) ? resetCreditExpiries : [];
   const windows = [bucket.primary, bucket.secondary].filter((w): w is CodexUsageWindow => w !== null);
   const limit = accountUsageLimitFromWindows(windows.flatMap((w) => w.usedPercent === undefined
     ? [] : [{ usedPercent: w.usedPercent, resetsAtSec: w.resetsAt }]), now);
@@ -262,7 +305,7 @@ function codexUsageState(snapshot: ProviderGroupCodexUsageSnapshot, model: strin
       ? paced.map((w) => ({
         usedPercent: w.usedPercent!, resetAtMs: w.resetsAt ? w.resetsAt * 1000 : null, windowMs: w.windowMinutes! * 60_000,
       }))
-      : null, now),
+      : null, now, credits),
   };
 }
 
@@ -378,6 +421,8 @@ export function providerGroupMemberUsageState(
   member: {
     claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
     codexUsage?: ProviderGroupCodexUsageSnapshot | null;
+    /** 本机订阅账号池才有：账号攒着的 Codex 重置卡的过期时刻(毫秒，升序)，只参与「快作废的先用」的排序。 */
+    codexResetCreditExpiries?: readonly number[] | null;
     shareQuota?: ProviderGroupShareQuotaSnapshot | null;
   },
   model: string | null | undefined,
@@ -405,7 +450,9 @@ export function providerGroupMemberUsageState(
     }
     return { ...state, limited: true, resetAtMs: nextReset };
   }
-  return member.codexUsage ? codexUsageState(member.codexUsage, model, now, agentKind) : providerGroupUsageState(member.claudeUsage, model, now);
+  return member.codexUsage
+    ? codexUsageState(member.codexUsage, model, now, agentKind, member.codexResetCreditExpiries ?? [])
+    : providerGroupUsageState(member.claudeUsage, model, now);
 }
 
 function windowOf(raw: unknown): ClaudeUsageWindow | null {

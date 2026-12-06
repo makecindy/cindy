@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { InvokeResultPayload } from '@cindy/device-link';
 import type { SessionSendResult } from '@cindy/maker-core';
 import { WechatIlinkError } from '@cindy/wechat-ilink';
 import fs from 'node:fs';
@@ -21,6 +22,7 @@ const mockState = vi.hoisted(() => ({
   collabService: null as null | {
     [key: string]: ReturnType<typeof vi.fn>;
   },
+  movedTaskRejection: vi.fn<typeof import('../../task-migration/moveFence.js').movedTaskRejection>(() => null),
   learnEnabled: true,
   learnController: {} as object | null,
   consumeLearnInvocationGrant: vi.fn(async (
@@ -44,6 +46,12 @@ const mockState = vi.hoisted(() => ({
     sendFile: vi.fn(async () => ({ ok: true, messageId: 'om_companion_file' })),
   },
   wechat: { sendText: vi.fn() },
+  remoteSsh: {
+    getRemoteSshPoolHydrated: vi.fn(),
+    remoteSshConfigProblem: vi.fn(() => null as string | null),
+    isRemoteHostKeyKnown: vi.fn(async (_hostname: string, _port: number, _hostKeyAlias?: string) => false),
+    ensureRemoteHostReady: vi.fn(async (_id: string, _options?: unknown) => undefined),
+  },
 }));
 
 vi.mock('electron', () => ({
@@ -58,6 +66,7 @@ vi.mock('../../logger.js', () => ({
 
 vi.mock('../../maker-ipc/register.js', () => ({
   tryGetOrcaCollabService: () => mockState.collabService,
+  captureSessionAgentRequest: async (_sessionId: string, message: string) => ({ message, autoReviewUserText: { kind: 'agent-request' } }),
   readLocalTaskQueuePaused: () => undefined,
   isSessionInTurn: () => false,
   getTaskActionInputState: () => mockState.invitationInput ?? ({ key: 'owner-input', ownerInput: mockState.invitationOwner, boundary: 'runtime-1' }),
@@ -65,6 +74,11 @@ vi.mock('../../maker-ipc/register.js', () => ({
   isActiveInputAccountScoped: () => mockState.invitationOwner,
   confirmTaskAction: vi.fn(async () => true),
   captureTaskActionPermissionRequest: vi.fn(async () => null),
+}));
+
+vi.mock('../../task-migration/moveFence.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../task-migration/moveFence.js')>()),
+  movedTaskRejection: mockState.movedTaskRejection,
 }));
 
 vi.mock('@cindy/mcps', async (importOriginal) => ({
@@ -148,12 +162,26 @@ vi.mock('../../localDb/chatHistorySearch.js', () => ({
   searchChatHistoryHybrid: vi.fn(),
 }));
 
+vi.mock('../../remote-ssh/index.js', () => ({
+  setRemoteFileBrowserEndpointInvalidator: vi.fn(),
+  redactSshSensitiveText: (_config: unknown, text: string) => text,
+  getRemoteSshPoolHydrated: () => mockState.remoteSsh.getRemoteSshPoolHydrated(),
+  remoteSshConfigProblem: () => mockState.remoteSsh.remoteSshConfigProblem(),
+  isRemoteHostKeyKnown: (hostname: string, port: number, hostKeyAlias?: string) =>
+    mockState.remoteSsh.isRemoteHostKeyKnown(hostname, port, hostKeyAlias),
+  ensureRemoteHostReady: (id: string, options?: unknown) =>
+    mockState.remoteSsh.ensureRemoteHostReady(id, options),
+}));
+
 import {
   logCollabDispatchFailure,
   resolveCollabDispatchResult,
 } from '../../maker-ipc/collabSendOutcome.js';
 import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization.js';
+import { getDeviceId } from '../../authManager.js';
+import { createIpcError } from '../../../shared/ipc-errors.js';
 import { createDesktopMcpProviders } from '../mcp-providers.js';
+import type { RemoteSessionHandoffResult } from '../sessionHandoffRemote.js';
 import * as sessionMeta from '../../localDb/ipc/sessions.js';
 import * as companionCloud from '../../companion-cloud/runtime.js';
 import { createDbClient } from '../../localDb/client/DbClient.js';
@@ -363,6 +391,34 @@ function createCollabService(overrides: Record<string, ReturnType<typeof vi.fn>>
   };
 }
 
+function movedTask(deviceId: string, sessionId: string, deviceName?: string) {
+  return {
+    ok: false as const, errorCode: 'TASK_MOVED' as const,
+    message: `TASK_MOVED: continues at ${deviceId}::${sessionId}`,
+    movedTo: { deviceId, sessionId, deviceName },
+  };
+}
+
+function movedDelivery(remoteResults: Record<string, RemoteSessionHandoffResult>) {
+  const deliveries: string[] = [];
+  const invokeRemote = vi.fn(async (deviceId: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+    const { action, sessionId } = args[0] as { action?: string; sessionId: string };
+    if (action === 'task-action-capability') return { ok: true, result: { taskActionVersion: 1 } };
+    const address = `${deviceId}::${sessionId}`;
+    deliveries.push(address);
+    return { ok: true, result: remoteResults[address] };
+  });
+  const send = vi.fn().mockRejectedValue(new Error('Unexpected local delivery'));
+  mockState.collabService = createCollabService({ sendToSession: send });
+  createDesktopMcpProviders({
+    botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+    pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+    historyRemote: { captureAccess: () => () => {}, listDevices: async () => [], query: async () => ({}) },
+    invokeRemote,
+  });
+  return { helper: mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps, deliveries, send };
+}
+
 describe('collab send outcome semantics', () => {
   afterEach(() => {
     mockState.logger.warn.mockClear();
@@ -372,6 +428,7 @@ describe('collab send outcome semantics', () => {
     mockState.logger.trace.mockClear();
     mockState.logger.fatal.mockClear();
     mockState.collabService = null;
+    mockState.movedTaskRejection.mockReset();
     mockState.learnEnabled = true;
     mockState.learnController = {};
     mockState.consumeLearnInvocationGrant.mockReset();
@@ -409,6 +466,48 @@ describe('collab send outcome semantics', () => {
     await expect(helper.sendToSession!(request)).resolves.toEqual({
       ok: false, errorCode: 'INTERNAL', message: lookalike.message,
     });
+  });
+
+  // PR #15967, unit: provider-level redirects can cross this device or hit the hop cap;
+  // the single-hop transport tests cannot catch a send to a stale copy or a stale receipt.
+  it('follows a moved local copy instead of delivering there', async () => {
+    const { helper, deliveries, send } = movedDelivery({
+      'peer::old': movedTask(getDeviceId(), 'local-copy'),
+      'studio::current': { ok: true, agentKind: 'codex', wakeKind: 'already-active', targetTitle: null, targetLastUserSendAt: null },
+    });
+    mockState.movedTaskRejection.mockReturnValue(movedTask('studio', 'current'));
+
+    await expect(helper.sendToRemoteSession!({ deviceId: 'peer', sessionId: 'old', dispatcherSessionId: 'source', message: 'hello' }))
+      .resolves.toMatchObject({ ok: true, movedTo: { targetSessionId: 'studio::current' } });
+    expect(deliveries).toEqual(['peer::old', 'studio::current']);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('returns the newest address at the shared local and remote hop cap without sending there', async () => {
+    const newest = movedTask('studio', 'current', 'Studio');
+    const { helper, deliveries, send } = movedDelivery({
+      'peer::copy': movedTask(getDeviceId(), 'local-copy'),
+      'peer::last': newest,
+    });
+    mockState.movedTaskRejection
+      .mockReturnValueOnce(movedTask('peer', 'copy'))
+      .mockReturnValueOnce(movedTask('peer', 'last'));
+
+    await expect(helper.sendToSession!({ targetSessionId: 'old', dispatcherSessionId: 'source', message: 'hello' }))
+      .resolves.toEqual({ ok: false, errorCode: 'TASK_MOVED', message: newest.message, movedTo: { targetSessionId: 'studio::current', deviceName: 'Studio' } });
+    expect(deliveries).toEqual(['peer::copy', 'peer::last']);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('preserves a move fence rejection after the local preflight', async () => {
+    const { helper, deliveries, send } = movedDelivery({ 'peer::old': movedTask(getDeviceId(), 'local-copy') });
+    const fence = createIpcError('PRECONDITION_FAILED', movedTask('studio', 'current').message);
+    send.mockRejectedValueOnce(fence);
+
+    await expect(helper.sendToRemoteSession!({ deviceId: 'peer', sessionId: 'old', dispatcherSessionId: 'source', message: 'hello' }))
+      .resolves.toEqual({ ok: false, errorCode: 'TASK_MOVED', message: fence.message });
+    expect(deliveries).toEqual(['peer::old']);
+    expect(send).toHaveBeenCalledOnce();
   });
 
   // #12112, unit: a move requested in chat must surface the same skill and upgrade action as the settings UI.
@@ -1203,5 +1302,76 @@ it('admits only a live owner input targeting its own active private lane', async
     commitVolatileAppSession('signed-out');
     userData.mockRestore();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('forwards HostKeyAlias from remote SSH pool into isRemoteHostKeyKnown without leaking it in list_machines', async () => {
+  const exec = vi.fn(async () => ({
+    stdout: 'os=Linux\narch=x86_64\ncores=8\nMemTotal: 2048 kB\nMemAvailable: 1024 kB\nload=0.10\ndisk=200 100\n',
+  }));
+  const pool = {
+    list: () => [
+      {
+        config: {
+          id: 'cindy-studio',
+          hostname: '203.0.113.7',
+          port: 22,
+          user: 'fixture',
+          hostKeyAlias: 'cindy-device-fixture01',
+        },
+        status: 'ready',
+      },
+      {
+        config: {
+          id: 'plain-box',
+          hostname: '203.0.113.8',
+          port: 2222,
+          user: 'fixture',
+        },
+        status: 'disconnected',
+      },
+    ],
+    get: (id: string) => (id === 'cindy-studio' ? { exec } : undefined),
+  };
+  mockState.remoteSsh.getRemoteSshPoolHydrated.mockResolvedValue(pool);
+  mockState.remoteSsh.remoteSshConfigProblem.mockReturnValue(null);
+  mockState.remoteSsh.ensureRemoteHostReady.mockResolvedValue(undefined);
+  mockState.remoteSsh.isRemoteHostKeyKnown.mockClear();
+  mockState.remoteSsh.isRemoteHostKeyKnown.mockImplementation(
+    async (_hostname: string, _port: number, hostKeyAlias?: string) => hostKeyAlias === 'cindy-device-fixture01',
+  );
+
+  createDesktopMcpProviders({
+    botCapabilities,
+    getMakerMemoryManager: vi.fn(),
+    lspPool: {} as never,
+    pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+    invokeRemote: vi.fn(),
+    machineDirectory: {
+      listDevices: async () => [],
+      invokeStatus: async () => null,
+    },
+  });
+  const xdtHelper = mockState.capturedProvidersConfig?.xdtHelper as {
+    machines: {
+      list: (input: { callerSessionId: string }) => Promise<{
+        ok: boolean;
+        machines?: { ssh: Array<Record<string, unknown>> };
+      }>;
+    };
+  };
+
+  const result = await xdtHelper.machines.list({ callerSessionId: 'owner-session' });
+  expect(result.ok).toBe(true);
+  expect(mockState.remoteSsh.isRemoteHostKeyKnown.mock.calls).toEqual([
+    ['203.0.113.7', 22, 'cindy-device-fixture01'],
+    ['203.0.113.8', 2222, undefined],
+  ]);
+  expect(result.machines?.ssh).toEqual([
+    expect.objectContaining({ id: 'cindy-studio', availability: 'reachable', os: 'Linux', arch: 'x86_64' }),
+    expect.objectContaining({ id: 'plain-box', availability: 'unverified', os: null, arch: null, status: null }),
+  ]);
+  for (const item of result.machines?.ssh ?? []) {
+    expect('hostKeyAlias' in item).toBe(false);
   }
 });

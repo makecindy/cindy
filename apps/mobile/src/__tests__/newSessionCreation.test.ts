@@ -931,16 +931,17 @@ describe('newSessionCreation pipeline', () => {
       ...item,
       trustedSessionReferenceContexts: [{
         sessionId: 'source',
+        messageClientId: 'anchor-1',
         source: 'device-link' as const,
         deviceId: 'dev-source',
         messages: [{ role: 'user' as const, content: 'trusted source' }],
-        range: 'recent' as const,
+        range: 'around-anchor' as const,
         messageCount: 1,
         truncated: false,
       }],
     }));
     startNewSessionCreation(makeParams('s12', maker, {
-      draft: { ...DRAFT, firstMessage: 'review cindy://session/source' },
+      draft: { ...DRAFT, firstMessage: 'review cindy://session/source?message=anchor-1' },
       transport: {
         maker: maker as unknown as MobileMakerTransport,
         openLink: vi.fn(async () => undefined),
@@ -950,21 +951,22 @@ describe('newSessionCreation pipeline', () => {
     }));
 
     expect(remoteSessionStore.getInputProjection('s12').pendingQueue[0]?.sessionRefs)
-      .toEqual([{ sessionId: 'source', deviceId: 'dev-source' }]);
+      .toEqual([{ sessionId: 'source', messageClientId: 'anchor-1', deviceId: 'dev-source' }]);
     remoteSessionStore.setDeviceSessions('dev-source', 'Source Mac', []);
 
     await flushPipeline();
 
     expect(prepareQueuedMessage).toHaveBeenCalledTimes(1);
     expect(prepareQueuedMessage).toHaveBeenCalledWith(expect.objectContaining({
-      sessionRefs: [{ sessionId: 'source', deviceId: 'dev-source' }],
+      sessionRefs: [{ sessionId: 'source', messageClientId: 'anchor-1', deviceId: 'dev-source' }],
     }));
     expect(maker.input.enqueue).toHaveBeenCalledWith(
       's12',
       expect.objectContaining({
-        sessionRefs: [{ sessionId: 'source', deviceId: 'dev-source' }],
+        sessionRefs: [{ sessionId: 'source', messageClientId: 'anchor-1', deviceId: 'dev-source' }],
         trustedSessionReferenceContexts: [expect.objectContaining({
           sessionId: 'source',
+          messageClientId: 'anchor-1',
           deviceId: 'dev-source',
         })],
       }),

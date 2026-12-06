@@ -13,10 +13,14 @@ describe('model row cost tiers',()=>{
   });
 });
 describe('account weekly quota',()=>{
-  it('selects account quota instead of model promotion, exposes dual-layer 5h throttle, and converts used into remaining',()=>{
-    const throttled={limitId:'codex',primary:{windowMinutes:300,usedPercent:95,resetsAt:200},secondary:{windowMinutes:10080,usedPercent:20,resetsAt:1000}};
+  it('selects account quota instead of model promotion, exposes dual-layer 5h throttle only at 0%, and converts used into remaining',()=>{
+    const healthyTight={limitId:'codex',primary:{windowMinutes:300,usedPercent:95,resetsAt:200},secondary:{windowMinutes:10080,usedPercent:20,resetsAt:1000}};
+    expect(mobileWeeklyQuota('codex',{rateLimits:healthyTight,rateLimitsByLimitId:{codex:healthyTight}},100000)).toEqual({
+      remaining:80,resetsAt:1000,windowMinutes:10080,
+    });
+    const throttled={limitId:'codex',primary:{windowMinutes:300,usedPercent:100,resetsAt:200},secondary:{windowMinutes:10080,usedPercent:20,resetsAt:1000}};
     expect(mobileWeeklyQuota('codex',{rateLimits:throttled,rateLimitsByLimitId:{codex:throttled}},100000)).toEqual({
-      remaining:5,resetsAt:200,windowMinutes:300,cycleRemaining:80,cycleResetsAt:1000,shortThrottled:true,
+      remaining:0,resetsAt:200,windowMinutes:300,cycleRemaining:80,cycleResetsAt:1000,shortThrottled:true,
     });
     // Review 2026-12-05: "use freely" reads the weekly window and its own reset, never the 5h countdown shown while throttled.
     expect(mobileCycleQuota(mobileWeeklyQuota('codex',{rateLimits:throttled,rateLimitsByLimitId:{codex:throttled}},100000)!)).toEqual({remaining:80,resetsAt:1000});
@@ -77,4 +81,9 @@ it('names independently connected accounts without duplicating generated identit
   expect(mobileProviderAccountTitle(provider({ name: `OpenAI · ${identity} (2)`, openAiAccount: { identity } }))).toBe(`OpenAI · ${identity} (2)`);
   expect(mobileProviderAccountTitle(provider({ name: 'Work', subscriptionAccount: { identity } }))).toBe(`Work · ${identity}`);
   expect(mobileProviderAccountTitle(provider({ name: 'My API' }))).toBe('My API');
+  // #15663: stale auto-generated "Brand · old@example.com" suffix is stripped before appending the current account email.
+  expect(mobileProviderAccountTitle(provider({ name: 'OpenAI · old@example.com', openAiAccount: { identity } }))).toBe(`OpenAI · ${identity}`);
+  expect(mobileProviderAccountTitle(provider({ name: 'Claude · old@example.com', subscriptionAccount: { identity } }))).toBe(`Claude · ${identity}`);
+  // User-customized name without a generated brand prefix is preserved intact.
+  expect(mobileProviderAccountTitle(provider({ name: 'Studio · Work', openAiAccount: { identity } }))).toBe(`Studio · Work · ${identity}`);
 });

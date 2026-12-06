@@ -408,7 +408,11 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       } catch { /* Relay remains available without a local candidate. */ }
     }
     if (attempt === openAttempt) {
-      lastKnownLocalIp = found.find(ip => isIpv4Literal(ip)) ?? found[0] ?? null;
+      const nextLocalIp = found.find(ip => isIpv4Literal(ip)) ?? found[0] ?? null;
+      if (lastKnownLocalIp && nextLocalIp && lastKnownLocalIp !== nextLocalIp) {
+        rememberedDirect.clear();
+      }
+      lastKnownLocalIp = nextLocalIp;
     }
     return found;
   };
@@ -430,7 +434,10 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       membershipReady = (async () => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          await Promise.race([membership.prime(), new Promise<void>(resolve => { timer = setTimeout(resolve, 3_000); })]);
+          // Bound pre-open wait to 1s so a slow /api/device-link/devices does not stall cold-start
+          // socket open for 3s; the 3s request still finishes in the background and applies via
+          // membership.apply / post-open check if it resolves later.
+          await Promise.race([membership.prime(), new Promise<void>(resolve => { timer = setTimeout(resolve, 1_000); })]);
         } finally { clearTimeout(timer); }
       })();
     }
@@ -533,6 +540,20 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
         if (official && reason === 'AGENT_NET_CLOSED_4410') turnOffMobileAgentNetAfterRemoval();
         return noteMobileIdentityRefused(reason);
       },
+      onRelayClosed: (code, _serverReason, localReason) => {
+        if (attempt !== openAttempt) return;
+        const route = current?.socket.relayRoute?.();
+        mobileDebugLog('info', 'device-link', 'agent-net relay closed', {
+          code,
+          localReason: localReason ?? null,
+          via: route?.via ?? null,
+          udpSuspension: route?.udpSuspension?.reason ?? null,
+        });
+      },
+      onRelayReplaced: () => {
+        if (attempt !== openAttempt) return;
+        mobileDebugLog('warn', 'device-link', 'agent-net relay replaced');
+      },
       bindings: {
         verifyCertificate: verifyMobileAgentNetCertificate,
         verifyDelegation: verifyMobileAgentNetDelegation,
@@ -608,6 +629,16 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       },
     });
     try { guard(); } catch (error) { socket.close(); throw error; }
+    if (official && membership.lists(options.deviceId) === false) {
+      socket.close(4410);
+      if (mobileAgentNetRequiresEncryption()) {
+        noteMobileIdentityRefused('NOT_ON_ACCOUNT_DEVICE_LIST');
+        throw new DeviceLinkRegistrationRemovedError();
+      }
+      turnOffMobileAgentNetAfterRemoval();
+      if (noteMobileIdentityRefused('NOT_ON_ACCOUNT_DEVICE_LIST')) throw new Error('AGENT_NET_IDENTITY_REFUSED');
+      throw new DeviceLinkRegistrationRemovedError();
+    }
     const previous = current; current = { socket, guard };
     previous?.socket.close();
     for (const [id, at] of connectedDuringOpen) peerConnectedAt.set(id, at);

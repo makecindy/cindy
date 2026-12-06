@@ -20,13 +20,6 @@ export const REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX = 'remote-exec-bg:';
 export const INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX = 'input-handoff-result:';
 export const BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX = 'bot-authorization-resume:';
 
-/** These persisted messages report host status and continue the previous input. */
-export const HOST_CONTINUATION_CLIENT_ID_PREFIXES = [
-  REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX,
-  INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
-  BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX,
-] as const;
-
 export function isRemoteExecBackgroundWakeupClientId(clientId: unknown): boolean {
   return typeof clientId === 'string' && clientId.startsWith(REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX);
 }
@@ -133,8 +126,8 @@ export function isContinuationMessage(message: {
 
 /**
  * 代输入结束时给 Agent 的隐藏续接(桌面 input-handoff/service.ts 产出)。它只有
- * 事实没有主人输入的值;两端从同一行派生任务记录里那条可见留痕
- * 「主人在 iPhone 完成了 3 步输入 · <域名> · 时间」。
+ * 事实没有用户输入的值;两端从同一行派生任务记录里那条可见留痕
+ * 「用户在 iPhone 完成了 3 步输入 · <域名> · 时间」。
  */
 export const INPUT_HANDOFF_ENDED_PREFIX = '[Input handoff ended]';
 
