@@ -324,7 +324,9 @@ import {
 } from '@/session/precreatedWorktreeRecovery';
 import { extractMobileSessionReferences, prepareMobileQueuedSessionReferences } from '@/session/sessionReferences';
 import {
+  applyNewSessionModelPreferencePatch,
   saveNewSessionPreferences,
+  type NewSessionPreferencePatch,
 } from '@/session/newSessionPreferenceStore';
 import {
   remoteSessionStore,
@@ -2953,14 +2955,22 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     loadBrowsePath,
   });
 
+  // 同步远程模型 / 插件引擎偏好到页内快照并落盘，避免同页 A→B→A 切回时从挂载旧快照恢复已取消的选择。
+  const persistModelPreferences = useCallback((patch: NewSessionPreferencePatch) => {
+    if (patch.remoteAgentForDevice || patch.pluginEngineForDevice) {
+      setNewSessionPreferences((prev) => (prev ? applyNewSessionModelPreferencePatch(prev, patch) : prev));
+    }
+    void saveNewSessionPreferences(patch);
+  }, []);
+
   // 选回被控电脑自己的模型:不再在下次打开时恢复这个 agent 选过的其他电脑 / 分享来的模型或插件引擎。
   const forgetRemoteAgentPick = useCallback((agentKind: NewSessionAgentKind) => {
     if (!selectedDeviceId) return;
-    void saveNewSessionPreferences({
+    persistModelPreferences({
       remoteAgentForDevice: { deviceId: selectedDeviceId, agentKind, pick: null },
       pluginEngineForDevice: { deviceId: selectedDeviceId, selection: null },
     });
-  }, [selectedDeviceId]);
+  }, [persistModelPreferences, selectedDeviceId]);
 
   // 选「供应商 + 模型」(provider-aware):resolveRowSelection 原子落 model + providerId +
   // effort + fast 四件套(effort 优先级与桌面同源:该来源记忆 → 沿用当前档 → 模型默认;
@@ -3050,7 +3060,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       requestHostChoiceWrite(true);
     }
     // 选其他电脑 / 分享来的模型就记下(下次打开新建页恢复);选回被控电脑自己的就清掉。
-    void saveNewSessionPreferences({
+    persistModelPreferences({
       agentKind: config.agent,
       pluginEngineForDevice: { deviceId: deviceAtStart, selection: null },
       remoteAgentForDevice: {
@@ -3063,7 +3073,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
     });
     return true;
-  }, [creating, selectedDeviceId, maker, executionMakerForDevice, newSessionPreferences, activePluginEngine, draft.agentKind, draft.permissionMode, requestHostChoiceWrite]);
+  }, [creating, selectedDeviceId, maker, executionMakerForDevice, newSessionPreferences, activePluginEngine, draft.agentKind, draft.permissionMode, persistModelPreferences, requestHostChoiceWrite]);
 
   // 扁平回退(被控端 0 供应商):只落 model、清来源(默认路由),effort 跟随 capabilities reconcile。
   // 选中插件引擎的一行：任务将以该引擎运行（本机或远程/共享电脑）；权限模式沿用新建任务跨引擎统一的权限选择
@@ -3084,12 +3094,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         (current?.controlledDeviceId === selectedDeviceId ? current.permissionMode : null)
         ?? carriedPermission,
     }));
-    void saveNewSessionPreferences({
+    persistModelPreferences({
       pluginEngineForDevice: { deviceId: selectedDeviceId, selection },
       remoteAgentForDevice: { deviceId: selectedDeviceId, agentKind: draft.agentKind, pick: null },
     });
     return true;
-  }, [creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.agentKind, draft.permissionMode]);
+  }, [creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.agentKind, draft.permissionMode, persistModelPreferences]);
   const refreshDraftPluginEngines = useCallback(() => {
     pluginEngines.refresh();
     remotePluginEngines.refresh();
@@ -3106,11 +3116,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         (current?.controlledDeviceId === selectedDeviceId ? current.permissionMode : null)
         ?? carriedPermission,
     }));
-    void saveNewSessionPreferences({
+    persistModelPreferences({
       pluginEngineForDevice: { deviceId: selectedDeviceId, selection },
     });
     return true;
-  }, [creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.permissionMode]);
+  }, [creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.permissionMode, persistModelPreferences]);
   const draftPluginEngineOptions = useMemo(() => (
     pluginEngineDraftEligible && allDraftPluginEngines.length
       ? {
@@ -3135,7 +3145,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (creating || !selectedDeviceId) return false;
     userTouchedRuntimeRef.current = true;
     runtimeActionSeqRef.current += 1;
-    void saveNewSessionPreferences({
+    persistModelPreferences({
       pluginEngineForDevice: { deviceId: selectedDeviceId, selection: null },
     });
     setRemoteAgentChoice(null);
@@ -3144,7 +3154,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setPinnedSourceDeviceId(null);
     setModelGroupChoice({ controlledDeviceId: selectedDeviceId, id, ...(effort ? { effort } : {}) });
     return true;
-  }, [creating, selectedDeviceId]);
+  }, [creating, persistModelPreferences, selectedDeviceId]);
   const draftModelGroupRowEffort = useMemo(
     () => hostModelGroupRowEffort(
       hostModelGroups,
@@ -3203,7 +3213,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           effort,
         );
       }
-      void saveNewSessionPreferences({
+      persistModelPreferences({
         remoteAgentForDevice: {
           deviceId: selectedDeviceId,
           agentKind: remoteAgentPick.agentKind,
@@ -3218,7 +3228,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       return { ...current, effort };
     });
     requestHostChoiceWrite(false);
-  }, [draftMemory, remoteAgentModelMemoryFor, remoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
+  }, [draftMemory, persistModelPreferences, remoteAgentModelMemoryFor, remoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
   const changeSelectedFastMode = useCallback((enabled: boolean | 'ultrafast') => {
     userTouchedRuntimeRef.current = true;
     if (remoteAgentPick && selectedDeviceId) {
@@ -3232,7 +3242,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           enabled,
         );
       }
-      void saveNewSessionPreferences({
+      persistModelPreferences({
         remoteAgentForDevice: {
           deviceId: selectedDeviceId,
           agentKind: remoteAgentPick.agentKind,
@@ -3247,7 +3257,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       return { ...current, fastMode: enabled };
     });
     requestHostChoiceWrite(false);
-  }, [draftMemory, remoteAgentModelMemoryFor, remoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
+  }, [draftMemory, persistModelPreferences, remoteAgentModelMemoryFor, remoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
   const changePluginEngineDraftEffort = useCallback((nextEffort: string) => {
     if (creating || !selectedDeviceId || !activePluginEngine) return;
     const validEffort = resolvePluginEngineEffort(activePluginEngine.engine, activePluginEngine.modelId, nextEffort);
@@ -3260,10 +3270,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
     };
     setPluginEngineChoice((current) => (current ? { ...current, selection } : current));
-    void saveNewSessionPreferences({
+    persistModelPreferences({
       pluginEngineForDevice: { deviceId: selectedDeviceId, selection },
     });
-  }, [activePluginEngine, creating, selectedDeviceId]);
+  }, [activePluginEngine, creating, persistModelPreferences, selectedDeviceId]);
   const composerEffortShortcut = useMemo<ComposerEffortShortcut | null>(() => {
     if (draftModelWarning) return null;
     const labelOf = (level: string) => t(`models.options.effortLevels.${level}`, { defaultValue: level });
@@ -3326,7 +3336,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             memory.setFast(remoteAgentPick.agentKind, remoteAgentPick.providerId, remoteAgentPick.model, patch.fastMode);
           }
         }
-        void saveNewSessionPreferences({
+        persistModelPreferences({
           remoteAgentForDevice: {
             deviceId: selectedDeviceId,
             agentKind: remoteAgentPick.agentKind,
@@ -3391,6 +3401,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     changeSelectedEffort,
     changeSelectedFastMode,
     creationPending,
+    persistModelPreferences,
     draft.agentKind,
     draft.effort,
     draft.fastMode,

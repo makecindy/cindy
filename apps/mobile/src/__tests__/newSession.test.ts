@@ -603,6 +603,9 @@ describe('isNewSessionRuntimePending', () => {
     expect(selectDevice).toContain('autoDefaultDeviceRef.current = null;');
     expect(selectDevice).toContain('setRuntimeSettledDeviceId(null);');
     expect(selectDevice).toContain("...(deviceChanged ? { model: '', providerId: null, effort: '', fastMode: false } : {}),");
+    // 页内改选/取消远程模型或插件引擎时同步更新 newSessionPreferences 快照，避免同页 A→B→A 切回恢复已取消选择。
+    expect(source).toContain('applyNewSessionModelPreferencePatch(prev, patch)');
+    expect(source).not.toMatch(/saveNewSessionPreferences\(\{\s*(?:agentKind:[^\n]+\n\s*)?(?:remoteAgentForDevice|pluginEngineForDevice):/);
     // 目标模式是独立创建入口:表单禁用 + 函数内兜底。
     const goalStart = source.indexOf('const createGoalSession = useCallback(');
     expect(source.slice(goalStart, goalStart + 400)).toContain('if (runtimePendingRef.current) return;');
