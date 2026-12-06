@@ -1530,7 +1530,11 @@ export type DbTxResultByName = {
   'bots.resumeLifecycle': undefined;
   'bots.archiveLifecycle': { sessions: number };
   'bots.retireCloudCopy': { changed: boolean };
-  'bots.deleteProfile': { sessionIds: string[]; status: 'archived' | 'deleted' };
+  'bots.deleteProfile': {
+    sessionIds: string[];
+    status: 'archived' | 'deleted';
+    sessionStates: Array<{ id: string; status: 'archived' | 'deleted'; source: string }>;
+  };
   'bots.prepareProfileDeletion': undefined;
   'bots.reconcileLanePermission': { mode: string | null; changed: boolean; canonicalSessionId?: string };
   'bots.persistSessionPermission': { updated: boolean };

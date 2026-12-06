@@ -21,7 +21,7 @@ export function createHostCompanionRemoval(ports: {
   stopTask(id: string, assertCurrent: () => void): Promise<unknown>;
   closeTask(id: string): Promise<unknown>;
   withTaskInputSuspended<T>(ids: string[], work: () => Promise<T>): Promise<T>;
-  tasksChanged(sessionIds: string[], status: 'archived' | 'deleted'): void;
+  tasksChanged(states: Array<{ id: string; status: 'archived' | 'deleted'; source: string }>): void;
   onProjectChanged(): void;
 }) {
   return (botId: string, assertRetired: () => void) => withBotProfileLocks([botId], async () => {
@@ -71,8 +71,13 @@ export function createHostCompanionRemoval(ports: {
             await removeBotProfileFolder(owner.userDataDir, botId);
             const result = await commitBotProfileDeletion({ botId, sessionIds, projectSessionIds, keepTaskHistory: true, assertCurrent });
             owner.assertCurrent();
-            for (const id of result.sessionIds) cleanupSessionRuntimeForTerminalStatus(id, result.status);
-            ports.tasksChanged(result.sessionIds, result.status);
+            // The transaction reports each task's committed state: a blank task
+            // is deleted while a used one is archived, so the batch status
+            // cannot speak for every id.
+            for (const state of result.sessionStates) {
+              cleanupSessionRuntimeForTerminalStatus(state.id, state.status);
+            }
+            ports.tasksChanged(result.sessionStates);
           });
         });
         ports.onProjectChanged();

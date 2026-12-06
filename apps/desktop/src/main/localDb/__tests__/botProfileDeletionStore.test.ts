@@ -42,7 +42,8 @@ describe('Bot profile deletion transaction', () => {
         id TEXT PRIMARY KEY,
         source TEXT NOT NULL,
         status TEXT NOT NULL,
-        updated_at INTEGER NOT NULL
+        updated_at INTEGER NOT NULL,
+        user_send_at INTEGER
       );
       CREATE TABLE bot_session_links (
         bot_id TEXT NOT NULL REFERENCES bot_profiles(id) ON DELETE CASCADE,
@@ -79,9 +80,9 @@ describe('Bot profile deletion transaction', () => {
       CREATE TABLE media_refs (id TEXT PRIMARY KEY, ref_kind TEXT NOT NULL, ref_id TEXT NOT NULL);
       INSERT INTO bot_profiles VALUES ('bot-1', 'archived'), ('bot-2', 'active'), ('bot-3', 'active');
       INSERT INTO sessions VALUES
-        ('canonical', 'bot', 'archived', 1),
-        ('route', 'bot', 'archived', 1),
-        ('ordinary', 'desktop', 'active', 1);
+        ('canonical', 'bot', 'archived', 1, NULL),
+        ('route', 'bot', 'archived', 1, NULL),
+        ('ordinary', 'desktop', 'active', 1, NULL);
       INSERT INTO messages VALUES ('message-1', 'canonical', 'Retained transcript');
       INSERT INTO bot_session_links VALUES
         ('bot-1', 'canonical'),
@@ -240,8 +241,10 @@ describe('Bot profile deletion transaction', () => {
       .toEqual({ id: 'other-ref' });
     expect(sqlite.prepare("SELECT source, status FROM sessions WHERE id = 'canonical'").get())
       .toEqual({ source: 'desktop', status: 'archived' });
+    // #10688: the task that was never used is soft-deleted with its Bot, so no
+    // client keeps listing it as a startable task next to the removed Buddy.
     expect(sqlite.prepare("SELECT source, status FROM sessions WHERE id = 'route'").get())
-      .toEqual({ source: 'desktop', status: 'archived' });
+      .toEqual({ source: 'bot', status: 'deleted' });
     expect(sqlite.prepare('SELECT * FROM messages').all()).toEqual([
       { id: 'message-1', session_id: 'canonical', content: 'Retained transcript' },
     ]);
@@ -266,7 +269,7 @@ describe('Bot profile deletion transaction', () => {
   // Tier: behavior. Deleting a teammate left the tasks in its project (automation runs, tasks it opened
   // there) in the task list under a project that no longer exists (2026-11-10).
   it.each([true, false])('applies the keep-or-delete choice to the teammate project tasks (keep=%s)', async (keepTaskHistory) => {
-    sqlite.exec(`INSERT INTO sessions VALUES ('project-run', 'scheduler', 'active', 1), ('project-gone', 'desktop', 'deleted', 1)`);
+    sqlite.exec(`INSERT INTO sessions VALUES ('project-run', 'scheduler', 'active', 1, NULL), ('project-gone', 'desktop', 'deleted', 1, NULL)`);
     // DB behavior: profile deletion must remove drafts only for tasks it deletes,
     // including hidden group lanes even when ordinary history is kept.
     sqlite.exec("ALTER TABLE bot_session_links ADD COLUMN role TEXT; UPDATE bot_session_links SET role='group' WHERE session_id='route'");
