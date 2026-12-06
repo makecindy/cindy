@@ -5894,6 +5894,7 @@
       "aria": "退出登录"
     },
     "memory": {
+      "migrationPending": "记忆设置等待迁移。",
       "title": "记忆",
       "description": "提供按工作区区分的记忆。修改设置后通常需要新建 Agent 会话才会生效；如果记忆出现异常，可以点击「重置」或将其关闭。",
       "maker": {
@@ -23159,7 +23160,21 @@
         "deviceOutdated": "{{device}} 的 Cindy 版本过旧，更新后才能运行 Worker。",
         "dirRejected": "{{device}} 上找不到这个目录或不允许使用。Worker 没有创建。",
         "dirUnavailable": "{{device}} 上的目录暂时无法访问。请检查连接或网络盘后重试。Worker 没有创建。"
-      }
+      },
+      "memberLabel": "成员",
+      "temporaryWorker": "临时 Worker",
+      "companionHint": "复用该伙伴的模型配置、记忆、技能与能力。",
+      "enableBotCollabTitle": "由 {{name}} 发起协同",
+      "enableBotCollabDescription": "开启一条由 {{name}} 统筹的独立协同任务，并选一位伙伴或临时 Worker 加入。",
+      "companionLeadDefaultTitle": "{{name}} · 协同",
+      "companionGoalLabel": "这次协同要做什么",
+      "carrySourceContext": "带上与 {{name}} 最近的对话上下文（{{count}} 条）",
+      "companionGoalPlaceholderWithContext": "说明本次目标或分工（留空则沿用与 {{name}} 最近的对话继续）",
+      "companionGoalPlaceholderNoContext": "描述这次想一起完成的任务或交给对方做的事…",
+      "companionDefaultContinueTask": "请结合上面与 {{name}} 最近的对话上下文，给出你的专业建议或下一步方案，并向 {{name}} 汇报。",
+      "companionNeedsUpdate": "需更新",
+      "companionNeedsUpdateTip": "请先更新「{{device}}」上的 Cindy，再拉取这台电脑上的伙伴参与协同。",
+      "remoteCompanionHint": "将在「{{device}}」上以该伙伴身份运行，复用那台电脑上的记忆、Skill 与模型配置。"
     },
     "rolePill": {
       "unread": "未读更新",
@@ -23210,7 +23225,11 @@
       "viewWorkerInMainWindow": "在主窗口查看",
       "remoteWorkerLoading": "正在读取 {{device}} 上的任务…",
       "remoteWorkerUnreachable": "{{device}} 当前无法连接，恢复后会自动显示这个 Worker 的任务。",
-      "closeAria": "关闭"
+      "closeAria": "关闭",
+      "leadCompanionLabel": "主伙伴 · {{name}}",
+      "expandSplitWorkers": "并排显示两个协同窗口",
+      "collapseSplitWorkers": "切回单个协同窗口",
+      "carriedSourceContextBadge": "已带入最近对话"
     },
     "workerProject": {
       "missingDirectory": "目录已不存在，请重新选择。",

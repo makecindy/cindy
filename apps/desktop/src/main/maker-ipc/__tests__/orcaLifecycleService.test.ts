@@ -128,6 +128,21 @@ function createDeps(overrides: Partial<OrcaLifecycleDeps> = {}) {
 }
 
 describe('OrcaLifecycleService', () => {
+  it.each([false, true])('publishes a companion entry only after committing the team (failure=%s)', async failure => {
+    const notifyBotJoinedCollab = vi.fn(async () => {});
+    const { service, deps } = createDeps({ notifyBotJoinedCollab });
+    if (failure) vi.mocked(deps.setLeadVendorOptions).mockRejectedValueOnce(new Error('lead setup failed'));
+    const result = await service.enableTeam({
+      leadSessionId: 'lead-1', workerAgent: 'codex', botId: 'buddy',
+      role: 'reviewer', label: 'reviewer', delegateTask: 'Review',
+    });
+    expect(result.ok).toBe(!failure);
+    if (failure) expect(notifyBotJoinedCollab).not.toHaveBeenCalled();
+    else expect(notifyBotJoinedCollab).toHaveBeenCalledWith({
+      botId: 'buddy', leadSessionId: 'lead-1', workerSessionId: 'worker-session-1',
+    });
+  });
+
   // Unit: an admitted dormant built-in Lead has no live handle. A promotion
   // must commit without consulting ACP's briefing or runtime hydration state.
   it('starts a dormant built-in Lead without a second engine or role lookup', async () => {

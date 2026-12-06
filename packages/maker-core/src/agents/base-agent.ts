@@ -3171,7 +3171,13 @@ export abstract class BaseAgent {
    * 子类的 startSession (CC: buildQuery options.settings; Codex: experimentalFeature/enablement/set)
    * 都从这里读, 保证 "构造期 runtimeConfig.memoryEnabled" 与 "运行时 setMemory" 是同一份事实。
    */
-  protected memoryOverride: boolean | undefined;
+  private savedMemoryOverride: boolean | undefined;
+  protected get memoryOverride(): boolean | undefined {
+    return this.deps.runtimeConfig.readNativeMemoryEnabled?.() ?? this.savedMemoryOverride;
+  }
+  protected set memoryOverride(enabled: boolean | undefined) {
+    this.savedMemoryOverride = enabled;
+  }
 
   constructor(protected deps: AgentDeps) {
     // Hosts may supply a live getter: local browsing must work before an

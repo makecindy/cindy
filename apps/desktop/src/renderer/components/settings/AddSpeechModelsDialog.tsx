@@ -20,6 +20,7 @@ import {
   providerRealtimeSetup,
 } from '../../../shared/speechProviderSetup';
 import { SpeechModelChoices, type SpeechModelChoice } from './SpeechModelChoices';
+import { useProvidersPageApi } from './providersPageApi';
 
 type Choice = SpeechModelChoice & { model: ProviderRuntimeModelConfig };
 
@@ -35,6 +36,7 @@ export function AddSpeechModelsDialog({
   onSaved: () => void;
   mode?: 'audio_speech' | 'realtime';
 }) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const dialog = useDialogExit();
   // Keep one connection snapshot for this dialog; a late provider refresh cannot reset choices.
@@ -95,7 +97,7 @@ export function AddSpeechModelsDialog({
         const apiKey = await readCustomProviderKey(config.id, target.agent);
         if (cancelled) return;
         const [result, catalog] = await Promise.all([
-          window.electronAPI.maker.fetchProviderModels({
+          pageApi.maker.fetchProviderModels({
             savedProviderId: config.id,
             agent: target.agent,
             authMethod: 'apiKey',
@@ -104,7 +106,7 @@ export function AddSpeechModelsDialog({
             modelsUrl: runtime.modelsUrl,
             apiKey,
           }),
-          mode === 'realtime' ? window.electronAPI.maker.listProviderPresets().catch(() => undefined) : undefined,
+          mode === 'realtime' ? pageApi.maker.listProviderPresets().catch(() => undefined) : undefined,
         ]);
         if (cancelled) return;
         setFailed(!result.ok);

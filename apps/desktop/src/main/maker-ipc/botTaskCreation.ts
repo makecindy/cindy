@@ -57,13 +57,31 @@ async function readWorkbenchTarget(taskId: string): Promise<{
 } | null> {
   const db = getDbClient().drizzle;
   const [row] = await db
-    .select({ status: sessions.status, remoteHostId: sessions.remoteHostId, orcaRole: sessions.orcaRole })
+    .select({
+      status: sessions.status,
+      remoteHostId: sessions.remoteHostId,
+      orcaRole: sessions.orcaRole,
+      orcaRemoteLead: sessions.orcaRemoteLead,
+    })
     .from(sessions)
     .where(eq(sessions.id, taskId))
     .limit(1);
   if (!row) return null;
-  const [link] = await db.select({ id: botSessionLinks.id }).from(botSessionLinks).where(eq(botSessionLinks.sessionId, taskId)).limit(1);
-  return { status: row.status, botLinked: Boolean(link), remoteHostId: row.remoteHostId ?? null, orcaRole: row.orcaRole ?? null };
+  const [link] = await db
+    .select({ id: botSessionLinks.id, role: botSessionLinks.role })
+    .from(botSessionLinks)
+    .where(and(eq(botSessionLinks.sessionId, taskId), isNull(botSessionLinks.archivedAt)))
+    .limit(1);
+  // A companion-led collaboration task (`role === 'collab'`, non-worker) is a desktop task
+  // that belongs under its Leader companion's responsibility, unlike native bot chat lanes.
+  // Remote Orca Workers hosted on this computer carry `orcaRemoteLead` and are workers, not leads.
+  const isNativeBotLane = Boolean(link && link.role !== 'collab');
+  return {
+    status: row.status,
+    botLinked: isNativeBotLane,
+    remoteHostId: row.remoteHostId ?? null,
+    orcaRole: row.orcaRole ?? (row.orcaRemoteLead ? 'worker' : null),
+  };
 }
 
 /** Creation attribution is not a main-chat check: channel/group conversations can create tasks too. */
@@ -117,4 +135,29 @@ export async function captureBotCreatedTaskResponsibility(callerSessionId?: stri
     // Remote task rows draw the same mark from the teammate roster's links.
     broadcastBotRemoteResourceChanged(botId);
   };
+}
+
+/**
+ * Attribute a companion-led collaboration Lead task directly under its Leader companion
+ * (without requiring a specific caller lane), while strictly excluding Orca Worker rows.
+ */
+export async function recordBotCollabLeadResponsibility(
+  leadBotId: string,
+  leadSessionId: string,
+): Promise<void> {
+  if (!leadBotId || !leadSessionId || isAppSessionBoundaryPending()) return;
+  const scope = activeOwnerScopeKey();
+  const root = ownerScopedUserDataPath();
+  const assertCurrent = () => {
+    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope) throw new Error('OWNER_SCOPE_CHANGED');
+  };
+  assertCurrent();
+  const target = await readWorkbenchTarget(leadSessionId);
+  if (!target || target.status !== 'active' || target.botLinked || target.remoteHostId || target.orcaRole === 'worker') {
+    return;
+  }
+  assertCurrent();
+  await setTaskResponsibility(root, leadBotId, leadSessionId, true, assertCurrent, { created: true });
+  broadcastBotLinkedProjectsChanged(leadBotId);
+  broadcastBotRemoteResourceChanged(leadBotId);
 }

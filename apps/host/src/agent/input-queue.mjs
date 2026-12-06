@@ -1929,7 +1929,10 @@ export function createInputQueue(deps) {
       drainingHold = null;
     }
     // A desktop that came back meanwhile replaced the hold: that one stays.
-    if (sameHold()) profileHold = null;
+    if (sameHold()) {
+      deps.beforeProfileReopen?.();
+      profileHold = null;
+    }
     runtime = createRuntime();
     if (ownerStopping) runtime.beginStop();
     if (profileHold === null) {
