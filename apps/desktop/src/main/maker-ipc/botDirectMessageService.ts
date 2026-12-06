@@ -251,23 +251,24 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
   const pairOf = (left: string, right: string): [string, string] =>
     left.localeCompare(right) <= 0 ? [left, right] : [right, left];
 
-  const hasOtherActiveThreadForPair = async (
+  const hasNewerThreadForPair = async (
     db: ReturnType<typeof getDbClient>['drizzle'],
     threadId: string,
+    createdAt: number,
     leftBotId: string,
     rightBotId: string,
   ): Promise<boolean> => {
     const [botAId, botBId] = pairOf(leftBotId, rightBotId);
-    const [active] = await db.select({ id: botDirectMessageThreads.id })
+    const others = await db.select({ createdAt: botDirectMessageThreads.createdAt })
       .from(botDirectMessageThreads)
       .where(and(
         eq(botDirectMessageThreads.botAId, botAId),
         eq(botDirectMessageThreads.botBId, botBId),
-        eq(botDirectMessageThreads.status, 'active'),
         ne(botDirectMessageThreads.id, threadId),
-      ))
-      .limit(1);
-    return Boolean(active);
+      ));
+    // Closed successors still own the pair cooldown. Reopening an older lane
+    // would bypass the message-limit block even though the successor is no longer active.
+    return others.some((other) => other.createdAt >= createdAt);
   };
 
   // Bind every projection (send, recovery and reply) to the operation's original
@@ -325,6 +326,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
       createdAt: params.createdAt,
       agentMeta,
     }, { broadcastOwnerScope: params.ownerScope });
+    if (anchor.rewindAt !== null) return false;
     let changed = !before;
     const existingMeta = anchor.agentMeta as { botDirectMessage?: { deliveryStatus?: string } } | null;
     if (existingMeta?.botDirectMessage?.deliveryStatus !== deliveryStatus) {
@@ -337,7 +339,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
         : serializedMeta;
       const [updated] = await getDbClient().drizzle.update(messages).set({ agentMeta: nextMeta })
         .where(and(eq(messages.id, anchor.id), eq(messages.sessionId, params.sessionId),
-          eq(messages.clientId, clientId), eq(messages.role, 'assistant')))
+          eq(messages.clientId, clientId), eq(messages.role, 'assistant'), isNull(messages.rewindAt)))
         .returning({ agentMeta: messages.agentMeta });
       if (updated) {
         let projectedMeta: typeof anchor.agentMeta = agentMeta;
@@ -638,7 +640,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
           .where(and(eq(botDirectMessages.threadId, row.threadId), ne(botDirectMessages.deliveryStatus, 'failed')));
         const messageCount = live.filter((item) => receipt || item.id !== row.id).length;
         const hasReplacement = thread.closeReason === 'message-limit' && messageCount < thread.maxMessages
-          ? await hasOtherActiveThreadForPair(db, thread.id, thread.botAId, thread.botBId)
+          ? await hasNewerThreadForPair(db, thread.id, thread.createdAt, thread.botAId, thread.botBId)
           : false;
         await db.update(botDirectMessageThreads).set({
           messageCount,
