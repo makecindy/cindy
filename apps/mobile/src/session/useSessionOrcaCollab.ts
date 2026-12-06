@@ -340,6 +340,14 @@ export interface OrcaWorkerLeadModelDefault {
   modelGroup?: { id: string; name?: string; isSourceRoute?: boolean } | null;
 }
 
+function canFollowBuiltInLeadAgent(
+  agent: OrcaWorkerAgentKind,
+  hostAgents: readonly OrcaWorkerAgentKind[],
+  leadAgentDeviceId: string | null,
+): boolean {
+  return !!leadAgentDeviceId || hostAgents.length === 0 || hostAgents.includes(agent);
+}
+
 export function orcaLeadModelDefaultFromSession(
   session: RemoteSession | null | undefined,
 ): OrcaWorkerLeadModelDefault | null {
@@ -629,7 +637,8 @@ export function useOrcaWorkerForm(params: {
         }
         if (generation !== convergeGenRef.current || makerRef.current !== source) return;
         // Agent 在另一台电脑(远程供应商)时模型属于那台的目录，不按被控电脑的能力收敛。
-        setForm((current) => (current.agent === agent && !current.modelSelectionExplicit && !orcaWorkerAgentElsewhere(current)
+        setForm((current) => (current.agent === agent && !current.modelSelectionExplicit
+          && !orcaWorkerAgentElsewhere(current, leadAgentDeviceIdRef.current)
           ? { ...current, model: convergeOrcaWorkerModel(current.model, capabilities) }
           : current));
       })
@@ -815,7 +824,7 @@ export function useOrcaWorkerForm(params: {
           modelSelectionExplicit: false,
           agentDeviceId: leadLocationSelectableRef.current ? leadLocation : undefined,
         };
-      } else if (lead.agent !== 'acp' && lead.model && (available.length === 0 || available.includes(lead.agent))) {
+      } else if (lead.agent !== 'acp' && lead.model && canFollowBuiltInLeadAgent(lead.agent, available, leadLocation)) {
         leadModelActiveRef.current = true;
         base = {
           ...orcaWorkerFormFromPrefs(prefs, lead.agent),
@@ -987,7 +996,7 @@ export function useOrcaWorkerForm(params: {
           formRef.current.modelSelectionExplicit
           || formRef.current.agent === 'acp'
           || (formRef.current.modelGroup && !formRef.current.model)
-          || orcaWorkerAgentElsewhere(formRef.current)
+          || orcaWorkerAgentElsewhere(formRef.current, leadAgentDeviceIdRef.current)
         ) return;
         const current = formRef.current.agent;
         const remembered = currentPrefs().lastAgent;
@@ -1308,7 +1317,7 @@ export function useOrcaWorkerForm(params: {
           model: { id: lead.model, providerId: lead.providerId!, effort: lead.effort ?? null, fast: false },
           modelGroup: undefined,
         }));
-      } else if (lead && lead.agent !== 'acp' && lead.model && (available.length === 0 || available.includes(lead.agent))) {
+      } else if (lead && lead.agent !== 'acp' && lead.model && canFollowBuiltInLeadAgent(lead.agent, available, leadAgentDeviceIdRef.current)) {
         setForm((current) => ({
           ...current,
           agent: lead.agent,
@@ -1794,7 +1803,9 @@ export function useSessionOrcaCollab(params: {
     setBusy(true);
     setError(null);
     try {
-      const submitted = narrowOrcaWorkerProvider(form, getProvidersRef.current?.() ?? null);
+      const currentSession = sessionRef.current;
+      const submitted = narrowOrcaWorkerProvider(form, getProvidersRef.current?.() ?? null,
+        currentSession?.remoteHostId ? null : currentSession?.agentDeviceId);
       await enableOrcaTeam(makerRef.current, sessionId, buildOrcaEnableOptions(submitted, submitted.initialTask));
       rememberWorkerForm(submitted);
       remoteSessionStore.applySessionPatch(deviceId, sessionId, { orcaRole: 'lead' });
@@ -1819,7 +1830,9 @@ export function useSessionOrcaCollab(params: {
     setBusy(true);
     setError(null);
     try {
-      const submitted = narrowOrcaWorkerProvider(form, getProvidersRef.current?.() ?? null);
+      const currentSession = sessionRef.current;
+      const submitted = narrowOrcaWorkerProvider(form, getProvidersRef.current?.() ?? null,
+        currentSession?.remoteHostId ? null : currentSession?.agentDeviceId);
       await createOrcaWorker(makerRef.current, sessionId, submitted, team.workers);
       rememberWorkerForm(submitted);
       if (sessionGenerationRef.current !== gen) return;

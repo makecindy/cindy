@@ -6,7 +6,7 @@ import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
 import { Alert } from 'react-native';
 import { i18n } from '@/i18n';
-import { buildOrcaEnableOptions } from '@/session/orcaTeam';
+import { buildOrcaEnableOptions, narrowOrcaWorkerProvider } from '@/session/orcaTeam';
 import { parseHostModelGroupSessionBinding } from '@/session/hostModelGroups';
 
 const storage = new Map<string, string>();
@@ -1733,6 +1733,67 @@ it('follows leadModel (built-in, plugin engine, or custom model group) when host
   await act(async () => { latest!.reset(); await flush(); });
   expect(latest!.form.model).toBeNull();
   expect(latest!.form.modelGroup).toEqual({ id: 'route-aesthetic', name: '顶级审美' });
+});
+
+it.each([
+  { leadDeviceId: 'peer-pc', selectable: true, deletedRoute: false, expectedAgent: 'pi', expectedDevice: 'peer-pc' },
+  { leadDeviceId: 'peer-pc', selectable: false, deletedRoute: false, expectedAgent: 'pi', expectedDevice: undefined },
+  { leadDeviceId: 'peer-pc', selectable: true, deletedRoute: true, expectedAgent: 'pi', expectedDevice: 'peer-pc' },
+  { leadDeviceId: null, selectable: true, deletedRoute: false, expectedAgent: 'codex', expectedDevice: null },
+] as const)('checks the Lead Agent against the correct computer ($leadDeviceId, location selectable: $selectable, deleted route: $deletedRoute)', async ({
+  leadDeviceId, selectable, deletedRoute, expectedAgent, expectedDevice,
+}) => {
+  const { setMobileAuthOwner } = await import('@/auth/authOwnerGeneration');
+  const { resetHostModelGroupsCacheForTests } = await import('@/session/hostModelGroups');
+  const host = {
+    ...fakeMaker(),
+    listAvailableAgents: vi.fn(async () => ['codex']),
+    getCapabilities: vi.fn(async () => ({ availableModels: [model('host-model')] })),
+    orca: { ...oldComputer(), getWorkerRoles: async () => ({ roles: [{ role: 'reviewer' }] }) },
+    listModelGroups: vi.fn(async () => ({ routes: [] })),
+    listPluginEngines: vi.fn(async () => []),
+  } as unknown as MobileMakerTransport;
+  function LeadLocationProbe({ connectionEpoch }: { connectionEpoch: number }) {
+    latest = useOrcaWorkerForm({
+      maker: host,
+      prefsScope: 'user-1',
+      taskHostDeviceId: 'host-pc',
+      active: true,
+      setSheetOpen: () => undefined,
+      connectionEpoch,
+      leadAgentDeviceId: leadDeviceId,
+      agentLocationSelectable: selectable,
+      modelGroupSelectable: deletedRoute,
+      leadModel: {
+        agent: 'pi', model: 'peer-model', providerId: 'peer-provider', effort: 'high',
+        modelGroup: deletedRoute ? { id: 'deleted-route' } : undefined,
+      },
+    });
+    return null;
+  }
+
+  if (deletedRoute) setMobileAuthOwner('orca-lead-location');
+  try {
+    await act(async () => { root.render(<LeadLocationProbe connectionEpoch={0} />); await flush(); });
+    await act(async () => { latest!.reset(); await flush(); });
+    await act(async () => { root.render(<LeadLocationProbe connectionEpoch={1} />); await flush(); });
+    expect(latest!.agents).toEqual(['codex']);
+    expect(latest!.form.agent).toBe(expectedAgent);
+    expect(latest!.form.agentDeviceId).toBe(expectedDevice);
+    if (deletedRoute) expect(host.listModelGroups).toHaveBeenCalledTimes(1);
+    if (expectedAgent === 'pi') {
+      const options = buildOrcaEnableOptions(narrowOrcaWorkerProvider(latest!.submission, [], leadDeviceId));
+      expect(options).toMatchObject({ workerAgent: 'pi', model: 'peer-model', providerId: 'peer-provider', effort: 'high' });
+      expect(options).not.toHaveProperty('modelGroup');
+      if (selectable) expect(options.agentDeviceId).toBe('peer-pc');
+      else expect(options).not.toHaveProperty('agentDeviceId');
+    }
+  } finally {
+    if (deletedRoute) {
+      resetHostModelGroupsCacheForTests();
+      act(() => { setMobileAuthOwner(null); });
+    }
+  }
 });
 
 // 回归(unit)：手机端提交插件引擎（含合并来源路由 onAttach 不清空 acp）与自定义智能路由后，
