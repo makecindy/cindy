@@ -16,6 +16,7 @@ import type { EditWorkerForm } from '../EditWorkerPopover';
 import {
   executionDeviceErrorMessage,
   getCollaborationStartErrorMessage,
+  remoteWorkerProjectFailure,
   workerAgentDeviceErrorMessage,
 } from '../collaborationErrors';
 import { createWorkerLabel } from '../workerLabel';
@@ -349,6 +350,8 @@ export function useOrcaWorkerSelection({
             allocatedLabels.push(label);
             continue;
           }
+          // The open project picker owns project-specific recovery; preserve the original IPC error.
+          if (deviceId && remoteWorkerProjectFailure(err, form)) throw err;
           toast.error(
             (form.executionDeviceId &&
               executionDeviceErrorMessage(err, t, form.executionDeviceName, Boolean(form.workingDir)))

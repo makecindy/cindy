@@ -10,6 +10,30 @@ export class RemoteWorkerProjectCapabilityError extends Error {
   }
 }
 
+type WorkerProjectOptions = Pick<Parameters<typeof window.electronAPI.maker.enableOrca>[1], 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree'>;
+
+export function hasWorkerProjectFields(options: WorkerProjectOptions): boolean {
+  return !options.executionDeviceId && (
+    options.workingDir !== undefined || options.projectPath !== undefined || options.worktree !== undefined
+  );
+}
+
+/** The existing host service uses INVALID_PARAMS for both model and project rejections.
+ * Match its specific, path-free project reasons, never the broad code alone. */
+export function remoteWorkerProjectFailure(err: unknown, options: WorkerProjectOptions): 'directory' | 'branch' | null {
+  if (!hasWorkerProjectFields(options)) return null;
+  const ipc = extractIpcError(err);
+  if (ipc?.code !== 'INVALID_PARAMS') return null;
+  // Some IPC adapters preserve the code prefix in the message as well as in err.code.
+  const prefix = '[INVALID_PARAMS] ';
+  const message = ipc.message.startsWith(prefix) ? ipc.message.slice(prefix.length) : ipc.message;
+  if (message === 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started'
+    || message === 'working_dir must be an existing absolute directory on the Worker host'
+    || (options.worktree && message === 'Worker worktree directory does not exist')) return 'directory';
+  if (options.worktree && message === 'Worktree source_branch must reference an existing commit') return 'branch';
+  return null;
+}
+
 interface CollaborationStartErrorOptions {
   continueAsSingleSession?: boolean;
   remoteDevice?: boolean;

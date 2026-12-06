@@ -21,6 +21,7 @@ import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { toast } from '@/lib/toast';
+import { remoteWorkerProjectFailure } from './collaborationErrors';
 import type { WorkerWorktreeRequest } from '../../../shared/orca-worker-project';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -1655,6 +1656,20 @@ export function CreateWorkerPopover({
       }
     }
     setIsSubmitting(true);
+    const submitWorker = async (form: CreateWorkerForm) => {
+      try {
+        await onCreate(form);
+      } catch (error) {
+        const failure = leadDeviceId && projectEnabled && remoteWorkerProjectFailure(error, form);
+        if (!failure) throw error;
+        if (failure === 'directory') {
+          toast.error(t('orca.createWorker.errors.dirRejected', { device: t('orca.createWorker.leadComputer') }));
+          await project.refreshRejectedDirectory();
+        } else {
+          toast.error(t('newChat.checkout.errors.missing'));
+        }
+      }
+    };
     const starterTaskKey = workerStarterTaskKey(activeRole);
     const rememberedTask =
       starterTaskKey && submittedTask === t(starterTaskKey) ? undefined : submittedTask;
@@ -1783,7 +1798,7 @@ export function CreateWorkerPopover({
           : undefined;
       persistSubmittedMemory(rememberedPluginRoute);
       try {
-        await onCreate({
+        await submitWorker({
           ...(projectEnabled ? project.fields : {}),
           role: activeRole,
           agent: 'acp',
@@ -1848,7 +1863,7 @@ export function CreateWorkerPopover({
         ? effort
         : (submitEffortMeta?.defaultEffort ?? undefined);
     try {
-      await onCreate({
+      await submitWorker({
         ...(projectEnabled ? project.fields : {}),
         role: activeRole,
         agent,
@@ -1884,6 +1899,7 @@ export function CreateWorkerPopover({
     projectEnabled,
     modelGroupsAllowed,
     project.fields,
+    project.refreshRejectedDirectory,
     canCreate,
     prefs,
     modelSelectionScope,

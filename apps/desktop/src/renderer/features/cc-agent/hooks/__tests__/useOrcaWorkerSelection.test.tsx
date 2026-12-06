@@ -419,6 +419,28 @@ describe('useOrcaWorkerSelection', () => {
     expect(mocks.toastError).toHaveBeenCalledWith('orca.workerProject.remoteUnsupported');
   });
 
+  it.each([
+    { message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started', fields: { workingDir: '/project' } },
+    { message: 'Worktree source_branch must reference an existing commit', fields: { worktree: { sourceBranch: 'main' } } },
+  ])('passes the original project rejection to the open picker: $message', async ({ message, fields }) => {
+    const error = new Error(`[INVALID_PARAMS] ${message}`);
+    mocks.createWorker.mockRejectedValueOnce(error);
+    const { result } = renderHook(() => useOrcaWorkerSelection({ leadSessionId: 'lead-1', deviceId: 'host-b' }), { wrapper });
+    await act(async () => {
+      await expect(result.current.handleCreateWorker({ role: 'tester', agent: 'codex', model: 'gpt-5.4', providerId: null, initialTask: '', ...fields })).rejects.toBe(error);
+    });
+    expect(mocks.createWorker).toHaveBeenCalledOnce();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+  it.each([{}, { workingDir: '/project' }])('retains the original model error for INVALID_PARAMS with project fields %j', async fields => {
+    mocks.createWorker.mockRejectedValueOnce(new Error('[INVALID_PARAMS] model "gpt-5.4" not available for codex. valid: gpt-5.5'));
+    const { result } = renderHook(() => useOrcaWorkerSelection({ leadSessionId: 'lead-1', deviceId: 'host-b' }), { wrapper });
+    await act(async () => {
+      await result.current.handleCreateWorker({ role: 'tester', agent: 'codex', model: 'gpt-5.4', providerId: null, initialTask: '', ...fields });
+    });
+    expect(mocks.createWorker).toHaveBeenCalledOnce();
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('newChat.collaboration.errors.INVALID_PARAMS_REMOTE');
+  });
   it('does not create a suffixed worker while the same label is still being created', async () => {
     mocks.workers = [];
     mocks.createWorker.mockRejectedValueOnce(

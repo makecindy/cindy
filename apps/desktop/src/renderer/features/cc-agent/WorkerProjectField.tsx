@@ -56,6 +56,13 @@ export function useWorkerProjectSelection(
     failed?: boolean;
   }>();
   const key = JSON.stringify([scope, enabled, directory, retry]);
+  const rejectionScope = useRef({ key, active: true });
+  if (rejectionScope.current.key !== key) rejectionScope.current = { key, active: true };
+  const rejection = rejectionScope.current;
+  useEffect(() => {
+    rejection.active = true;
+    return () => { rejection.active = false; };
+  }, [rejection]);
   useEffect(() => {
     setTarget(undefined);
     setChecked(false);
@@ -171,6 +178,23 @@ export function useWorkerProjectSelection(
     scope,
     useDefault,
     reload: () => setRetry((value) => value + 1),
+    // A failed create is authoritative, but its directory reason also covers policy
+    // denials. Re-probe the selected B directory once to distinguish a missing path.
+    refreshRejectedDirectory: async () => {
+      const isCurrent = () => rejection.active && rejectionScope.current === rejection
+        && isDataOwnerGenerationCurrent(owner);
+      if (!deviceId || !leadSessionId || !context || !isCurrent()) return;
+      try {
+        const selected = await orcaWorkflowsForDevice(deviceId).projectContext(leadSessionId, context.selected.directory);
+        if (!selected || typeof selected.directory !== 'string') throw new Error('Invalid Worker project selection');
+        if (!isCurrent()) return;
+        const refreshed = { ...context, selected };
+        if (directory === undefined) baseSnapshot.current = { scope: baseScope, context: refreshed };
+        setSnapshot({ key, context: refreshed });
+      } catch {
+        if (isCurrent()) setSnapshot({ key, failed: true });
+      }
+    },
     ready: (!!context?.selected.exists && (!checked || (canWorktree && !!branch)))
       || (!!deviceId && failed === true && !explicitSelection),
     select: (value: string, source: FolderPickerSelectSource = 'project') => {

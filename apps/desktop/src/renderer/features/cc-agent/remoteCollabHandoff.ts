@@ -44,7 +44,7 @@ import {
   type DeferredUiAssignment,
 } from './deferredUiAssignment';
 import { buildDraftWorkerInitialTask } from './draftWorkerHandoff';
-import { RemoteWorkerProjectCapabilityError } from './collaborationErrors';
+import { hasWorkerProjectFields, RemoteWorkerProjectCapabilityError } from './collaborationErrors';
 
 const log = createLogger('remoteCollabHandoff');
 
@@ -61,12 +61,6 @@ function assertWorkerModelGroupCapability(raw: unknown): void {
 }
 
 type WorkerProjectOptions = Pick<EnableOrcaOptions, 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree'>;
-
-function hasWorkerProjectFields(options: WorkerProjectOptions): boolean {
-  return !options.executionDeviceId && (
-    options.workingDir !== undefined || options.projectPath !== undefined || options.worktree !== undefined
-  );
-}
 
 function assertWorkerProjectCapability(raw: unknown): void {
   if ((raw as { supportsOrcaWorkerProject?: boolean } | null)?.supportsOrcaWorkerProject !== true)

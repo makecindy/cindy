@@ -110,6 +110,18 @@ describe('enableRemoteCollabForSession', () => {
     expect(enableOrca).toHaveBeenCalledExactlyOnceWith('lead-1', expect.objectContaining(options));
   });
 
+  it.each([
+    'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started',
+    'Worktree source_branch must reference an existing commit',
+  ])('preserves the authoritative project rejection of the first Worker: %s', async message => {
+    const error = new Error(`[INVALID_PARAMS] ${message}`);
+    getCapabilities.mockResolvedValue({ supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerProject: true });
+    enableOrca.mockRejectedValueOnce(error);
+    const options = { ...params.options, workingDir: '/project', worktree: { sourceBranch: 'main' } };
+    await expect(enableRemoteCollabForSession({ ...params, options })).rejects.toBe(error);
+    expect(enableOrca).toHaveBeenCalledExactlyOnceWith('lead-1', expect.objectContaining(options));
+    expect(listWorkersByLead).not.toHaveBeenCalled();
+  });
   it('成功路径:回传 worker session,并 fire-and-forget 刷镜像', async () => {
     enableOrca.mockResolvedValue({
       workerSessionId: 'worker-1',

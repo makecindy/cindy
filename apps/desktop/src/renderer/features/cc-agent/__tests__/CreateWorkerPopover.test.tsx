@@ -5,6 +5,7 @@ import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectF
 import type { WorkerProjectContext } from '../../../../shared/orca-worker-project';
 
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { toast } from '@/lib/toast';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
@@ -3928,6 +3929,46 @@ describe('controlled Lead Worker project selection', () => {
     expect(invoke).toHaveBeenCalledWith('host-b', 'worktree:list-branches', [{ baseRepo: '/other' }]);
     expect(localProjectContext).not.toHaveBeenCalled();
   });
+  it('re-probes a rejected directory once and lets the user explicitly use the Lead default', async () => {
+    const toastError = vi.spyOn(toast, 'error').mockReturnValue('test-toast');
+    onTestFinished(() => toastError.mockRestore());
+    const onCreate = vi.fn().mockRejectedValueOnce(new Error('[INVALID_PARAMS] working_dir is unavailable or collaboration is disabled for that directory; no Worker was started')).mockResolvedValue(undefined);
+    render(<CreateWorkerPopover {...props} onCreate={onCreate} />);
+    await openMoreSettings();
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.workerProject.current' }));
+    fireEvent.click(await screen.findByText('other', { exact: true }));
+    await screen.findByRole('button', { name: 'other' });
+    projectContext.mockResolvedValueOnce({ ...inherited, directory: '/other', baseRepo: null, exists: false });
+    const submit = screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement;
+    fireEvent.click(submit);
+    await screen.findByText('orca.workerProject.missingDirectory');
+    expect(toastError).toHaveBeenCalledExactlyOnceWith('orca.createWorker.errors.dirRejected');
+    expect(onCreate).toHaveBeenCalledOnce();
+    expect(projectContext.mock.calls).toEqual([['lead-1'], ['lead-1', '/other'], ['lead-1', '/other']]);
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.workerProject.useDefault' }));
+    await screen.findByRole('button', { name: 'orca.workerProject.current' });
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
+    await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(2));
+    expect(onCreate.mock.calls[1]![0]).not.toHaveProperty('workingDir');
+    expect(onCreate.mock.calls[1]![0]).not.toHaveProperty('projectPath');
+    expect(projectContext).toHaveBeenCalledTimes(3);
+  });
+  it('reports a deleted worktree source branch without probing or retrying creation', async () => {
+    const toastError = vi.spyOn(toast, 'error').mockReturnValue('test-toast');
+    onTestFinished(() => toastError.mockRestore());
+    const onCreate = vi.fn().mockRejectedValueOnce(new Error('[INVALID_PARAMS] Worktree source_branch must reference an existing commit'));
+    render(<CreateWorkerPopover {...props} onCreate={onCreate} />);
+    await openMoreSettings();
+    await screen.findByRole('button', { name: 'orca.workerProject.current' });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledExactlyOnceWith('newChat.checkout.errors.missing'));
+    expect(onCreate).toHaveBeenCalledOnce();
+    expect(projectContext).toHaveBeenCalledExactlyOnceWith('lead-1');
+    expect(screen.queryByText('orca.workerProject.missingDirectory')).toBeNull();
+  });
   it('uses B’s fixed existing-directory browser without registering a project and resets fields when another execution device is selected', async () => {
     const onCreate = vi.fn();
     mocks.directoryPath = '/browsed';
@@ -4000,6 +4041,33 @@ describe('controlled Lead Worker project selection', () => {
     rerender({ enabled: true });
     await waitFor(() => expect(result.current.fields.workingDir).toBe('/other'));
     expect(projectContext.mock.calls).toEqual([['lead-1'], ['lead-1', '/other'], ['lead-1'], ['lead-1', '/other']]);
+  });
+  it('does not retry the directory probe when the post-rejection read itself fails', async () => {
+    const { result } = renderHook(() => useWorkerProjectSelection(true, 'lead-1', true, { deviceId: 'host-b' }));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    act(() => result.current.select('/other'));
+    await waitFor(() => expect(result.current.fields.workingDir).toBe('/other'));
+    projectContext.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => result.current.refreshRejectedDirectory());
+    expect(result.current.failed).toBe(true);
+    expect(result.current.ready).toBe(false);
+    expect(projectContext.mock.calls).toEqual([['lead-1'], ['lead-1', '/other'], ['lead-1', '/other']]);
+  });
+  it('does not apply a post-rejection directory probe to a different Lead', async () => {
+    const { result, rerender } = renderHook(({ deviceId }) => useWorkerProjectSelection(true, 'lead-1', true, { deviceId }), { initialProps: { deviceId: 'host-b' } });
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    act(() => result.current.select('/other'));
+    await waitFor(() => expect(result.current.fields.workingDir).toBe('/other'));
+    let resolve!: (value: WorkerProjectContext['selected']) => void;
+    projectContext.mockReturnValueOnce(new Promise<WorkerProjectContext['selected']>(done => { resolve = done; }));
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.refreshRejectedDirectory(); });
+    rerender({ deviceId: 'host-c' });
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(async () => { resolve({ ...inherited, directory: '/other', baseRepo: null, exists: false }); await pending; });
+    expect(result.current.fields).toEqual({});
+    expect(result.current.context?.selected.exists).toBe(true);
+    expect(projectContext.mock.calls).toEqual([['lead-1'], ['lead-1', '/other'], ['lead-1', '/other'], ['lead-1']]);
   });
   it('ignores late context and selection replies after changing the controlled Lead', async () => {
     let resolveOld!: (value: WorkerProjectContext['selected']) => void;
