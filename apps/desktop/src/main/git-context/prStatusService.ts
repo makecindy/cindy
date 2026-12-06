@@ -19,10 +19,12 @@
 import { randomUUID } from 'node:crypto';
 import { createLogger } from '../logger.js';
 import type { GhCliTokenReadResult } from './ghCliTokenSource.js';
+import type { RepoAccountRecovery } from './repoAccountResolver.js';
 import {
   prStatusQuery,
   prStatusKey,
   type PrIdentity,
+  type PrStatusFailureReason,
   type PrStatusResult,
 } from '@cindy/maker-shared';
 import type { PrChecksSummary } from '@cindy/maker-shared';
@@ -149,10 +151,21 @@ export interface PrRemoteState {
 }
 
 export interface PrStatusServiceDeps {
-  /** 读本机 gh 登录 / GitHub 凭证,拿不到时带原因(见 readGithubTokenDetailed)。 */
-  readToken: () => Promise<
-    GhCliTokenReadResult & { source?: 'gh-cli' | 'github-app' | 'plugin-pat' }
-  >;
+  /**
+   * 读本机 gh 登录 / GitHub 凭证,拿不到时带原因(见 readGithubTokenDetailed)。
+   * 带 PR 参数是因为同一台电脑可能登录多个账号:私有仓库要用看得到它的那个账号读。
+   */
+  readToken: (
+    q: PrStatusQuery,
+  ) => Promise<GhCliTokenReadResult & { source?: 'gh-cli' | 'github-app' | 'plugin-pat' }>;
+  /**
+   * 这个仓库 404 后,换一个本机能读到它的账号(failedToken 是刚被拒的那份);
+   * `null` = 确定没有别的账号能读,`{ok:false,reason:'unknown'}` = 这次没查成。
+   */
+  recoverToken?: (
+    q: PrStatusQuery,
+    failedToken: string,
+  ) => Promise<RepoAccountRecovery>;
   /** 查单条 PR。404 等错误直接抛(带 status 的错误对象)。 */
   invalidateGithubTokenCache?: () => void;
   readGitlabToken?: (host: string) => Promise<GlabTokenResult>;
@@ -670,43 +683,139 @@ export class PrStatusService {
 
     void (async () => {
       try {
-        let read: Awaited<ReturnType<PrStatusServiceDeps['readToken']>>;
+        // 账号是按仓库选的(见 readToken 的注释),一次批量里的 PR 可能属于不同仓库,
+        // 所以先按仓库取 token,只把同一个 token 的条目并成一次 aliased 查询。
+        const repoKey = (q: PrStatusQuery) =>
+          `${q.host ?? 'github.com'}/${q.owner}/${q.repo}`.toLowerCase();
+        const reads = new Map<string, Awaited<ReturnType<PrStatusServiceDeps['readToken']>>>();
         try {
-          read = await this.deps.readToken();
+          // Distinct repositories resolve their credentials together: the fallback chain
+          // (`gh auth token`, per-login tokens) is slow, and awaiting each repo in turn made
+          // the whole batch as slow as the sum of them (审查 P2).
+          const byRepo = new Map<string, PrStatusQuery>();
+          for (const { q } of items) {
+            const key = repoKey(q);
+            if (!byRepo.has(key)) byRepo.set(key, q);
+          }
+          await Promise.all([...byRepo].map(async ([key, q]) => {
+            // A thrown credential read fails only its own repository, never the batch.
+            try {
+              reads.set(key, await this.deps.readToken(q));
+            } catch {
+              reads.set(key, { ok: false, reason: 'gh-exec-failed' });
+            }
+          }));
         } catch {
           resolveAll(
             items.map(({ q }) => ({ ok: false, ...prStatusQuery(q), reason: 'no-token' })),
           );
           return;
         }
-        if (!read.ok) {
-          if (read.reason === 'gh-missing' || read.reason === 'gh-not-logged-in') {
-            this.hasGithubAuthFailure = true;
-          }
-          const reason =
-            read.reason === 'gh-timeout' || read.reason === 'gh-exec-failed'
+        const byToken = new Map<string, number[]>();
+        /** Only the entries whose own repository had no readable credential. */
+        const unreadable = new Map<number, PrStatusFailureReason>();
+        items.forEach(({ q }, idx) => {
+          const read = reads.get(repoKey(q))!;
+          if (!read.ok) {
+            if (read.reason === 'gh-missing' || read.reason === 'gh-not-logged-in') {
+              this.hasGithubAuthFailure = true;
+            }
+            unreadable.set(idx, read.reason === 'gh-timeout' || read.reason === 'gh-exec-failed'
               ? 'no-token'
-              : read.reason;
-          resolveAll(items.map(({ q }) => ({ ok: false, ...prStatusQuery(q), reason })));
+              : read.reason);
+            return;
+          }
+          const group = byToken.get(read.token) ?? [];
+          group.push(idx);
+          byToken.set(read.token, group);
+        });
+        if (byToken.size === 0) {
+          resolveAll(items.map(({ q }, idx) => ({
+            ok: false, ...prStatusQuery(q), reason: unreadable.get(idx) ?? 'no-token',
+          })));
           return;
         }
-
-        let mapped: Array<{ result: PrStatusResult; forbiddenBackoff?: boolean }>;
-        try {
-          const batchResults = await fetchPrBatch(
-            read.token,
-            items.map((item) => item.q),
-          );
-          mapped = items.map(({ q }, idx) => {
-            const item = batchResults[idx];
-            if (!item)
-              return { result: { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' } };
-            return item.ok
-              ? { result: this.buildOkResult(q, item.remote) }
-              : this.mapFetchError(q, item.error, read.source);
-          });
-        } catch (err) {
-          mapped = items.map(({ q }) => this.mapFetchError(q, err, read.source));
+        const readSource = (q: PrStatusQuery) => reads.get(repoKey(q))!.source;
+        const mapped: Array<{ result: PrStatusResult; forbiddenBackoff?: boolean }> =
+          new Array(items.length);
+        /** Batch 404s, kept per repository so one alternate-token read serves them all. */
+        const recoverable = new Map<string, { token: string; entries: Array<{ idx: number; error: unknown }> }>();
+        const mapOne = (
+          idx: number,
+          item: { ok: true; remote: PrRemoteState } | { ok: false; error: unknown } | undefined,
+        ) => {
+          const { q } = items[idx]!;
+          if (!item) {
+            mapped[idx] = { result: { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' } };
+            return;
+          }
+          if (item.ok) {
+            mapped[idx] = { result: this.buildOkResult(q, item.remote) };
+            return;
+          }
+          mapped[idx] = this.mapFetchError(q, item.error, readSource(q));
+        };
+        // Groups are independent accounts: run them together instead of one after another,
+        // so one slow account does not delay the repositories of the others (审查 P2).
+        await Promise.all([...byToken].map(async ([token, indexes]) => {
+          try {
+            const batchResults = await fetchPrBatch(token, indexes.map((idx) => items[idx]!.q));
+            indexes.forEach((idx, n) => {
+              const { q } = items[idx]!;
+              const item = batchResults[n];
+              // A batch 404 is the same evidence a single read gets: a private repository the
+              // active account cannot see. Collect it per repository instead of re-reading
+              // each PR with the rejected token first (审查 P2).
+              if (
+                item && !item.ok
+                && (item.error as { status?: unknown } | undefined)?.status === 404
+                && q.provider !== 'gitlab'
+              ) {
+                const key = repoKey(q);
+                const group = recoverable.get(key) ?? { token, entries: [] };
+                group.entries.push({ idx, error: item.error });
+                recoverable.set(key, group);
+                return;
+              }
+              mapOne(idx, item);
+            });
+          } catch (err) {
+            // A failing group fails only its own entries; the other accounts still read.
+            for (const idx of indexes) mapped[idx] = this.mapFetchError(items[idx]!.q, err, readSource(items[idx]!.q));
+          }
+        }));
+        // One account recovery per repository, then one batch read with the recovered token.
+        await Promise.all([...recoverable].map(async ([, { token, entries }]) => {
+          const { q } = items[entries[0]!.idx]!;
+          const alt = await this.deps.recoverToken?.(q, token).catch(() => null);
+          if (alt && !alt.ok) {
+            // Inconclusive probe: retryable, never cached as "not found".
+            for (const { idx } of entries) {
+              mapped[idx] = {
+                result: { ok: false, ...prStatusQuery(items[idx]!.q), reason: 'fetch-failed' },
+              };
+            }
+            return;
+          }
+          if (!alt) {
+            for (const { idx, error } of entries) {
+              mapped[idx] = this.mapFetchError(items[idx]!.q, error, readSource(items[idx]!.q));
+            }
+            return;
+          }
+          try {
+            const recovered = await fetchPrBatch(alt.token, entries.map(({ idx }) => items[idx]!.q));
+            entries.forEach(({ idx }, n) => mapOne(idx, recovered[n]));
+          } catch (err) {
+            for (const { idx } of entries) {
+              mapped[idx] = this.mapFetchError(items[idx]!.q, err, readSource(items[idx]!.q));
+            }
+          }
+        }));
+        // A repository whose credential could not be read keeps its own failure: another
+        // repository's `gh auth token` timeout must not blank a readable PR beside it.
+        for (const [idx, reason] of unreadable) {
+          mapped[idx] = { result: { ok: false, ...prStatusQuery(items[idx]!.q), reason } };
         }
 
         const hasCacheable = mapped.some(
@@ -817,7 +926,7 @@ export class PrStatusService {
     try {
       read = gitlab
         ? ((await this.deps.readGitlabToken?.(q.host ?? '')) ?? { ok: false, reason: 'no-token' })
-        : await this.deps.readToken();
+        : await this.deps.readToken(q);
     } catch {
       return { result: { ok: false, ...base, reason: 'no-token' } };
     }
@@ -844,10 +953,33 @@ export class PrStatusService {
     try {
       const fetchPr = gitlab ? this.deps.fetchGitlab : this.deps.fetchPr;
       if (!fetchPr) return { result: { ok: false, ...base, reason: 'unsupported' } };
-      const remote = await fetchPr(token, q);
+      const remote = await this.fetchRemote(fetchPr, q, token, gitlab);
       return { result: this.buildOkResult(q, remote) };
     } catch (err) {
       return this.mapFetchError(q, err, credentialSource);
+    }
+  }
+
+  /**
+   * 私有仓库对没权限的账号回 404 而不是 403,所以 404 时按仓库换本机另一个已登录账号再读一次。
+   * 401/403 与其它错误原样上抛:凭证失效、限流不能当成「换个账号就好」。
+   */
+  private async fetchRemote(
+    fetchPr: (token: string, q: PrStatusQuery) => Promise<PrRemoteState>,
+    q: PrStatusQuery,
+    token: string,
+    gitlab: boolean,
+  ): Promise<PrRemoteState> {
+    try {
+      return await fetchPr(token, q);
+    } catch (err) {
+      if (gitlab || (err as { status?: unknown })?.status !== 404) throw err;
+      const alt = await this.deps.recoverToken?.(q, token).catch(() => null);
+      // 没查成本机是否有别的账号能读这个仓库:这次 404 不能当成「PR 不存在」记进缓存
+      // (fetchOne 只缓存 ok / not-found),抛可重试的失败,下一次刷新重新探测。
+      if (alt && !alt.ok) throw new Error('repo account recovery was inconclusive');
+      if (!alt) throw err;
+      return await fetchPr(alt.token, q);
     }
   }
 }

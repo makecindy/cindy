@@ -31,6 +31,7 @@ import {
   type PrRemoteState,
 } from '../git-context/prStatusService';
 import type { GhCliTokenReadResult } from '../git-context/ghCliTokenSource';
+import { createRepoAccountResolver } from '../git-context/repoAccountResolver';
 import {
   PR_GRAPHQL_BATCH_MAX,
   fetchPrRemoteBatchWithFallback,
@@ -550,6 +551,85 @@ describe('PrStatusService', () => {
       },
     });
     expect((await svcNet.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+  });
+
+  it('换账号没查成时不把这次 404 缓存成 not-found', async () => {
+    // 预检/账号列表没给出结论(限流、钥匙串读不到)时,不能把「PR 不存在」钉进缓存:
+    // 那会让本机另一个能读的账号在 60 秒内都看不到这条 PR。
+    const fetchPr = vi.fn(async () => {
+      throw Object.assign(new Error('nf'), { status: 404 });
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      recoverToken: async () => ({ ok: false, reason: 'unknown' }),
+      fetchPr,
+    });
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    // 不缓存:下一次查询立即重新探测。
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(fetchPr).toHaveBeenCalledTimes(2);
+  });
+
+  it('账号列表先超时后成功时,第二次查询能换到能读的账号', async () => {
+    // issue #12854 的验收口径:预检拒绝活跃账号 A、第一次列账号只拿到不完整结果(B 超时),
+    // 第二次列账号成功且 B 能读这条 PR。两次普通 getStatuses 之间不强刷、不推进时钟:
+    // 第一次必须是 fetch-failed(不能把 404 缓存成 not-found),第二次要真的换成 B。
+    const listLogins = vi.fn()
+      .mockResolvedValueOnce({ logins: [], complete: false })
+      .mockResolvedValue({ logins: ['work'], complete: true });
+    const resolver = createRepoAccountResolver({
+      readToken: TOKEN_OK,
+      listLogins,
+      readTokenForLogin: async (login: string) => (login === 'work' ? 'work-token' : null),
+      repoAccess: async (token: string) => token === 'work-token',
+    });
+    const fetchPr = vi.fn(async (token: string) => {
+      if (token !== 'work-token') throw Object.assign(new Error('nf'), { status: 404 });
+      return remote({});
+    });
+    const svc = new PrStatusService({
+      readToken: resolver.tokenFor,
+      recoverToken: resolver.recover,
+      fetchPr,
+    });
+
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    expect(listLogins).toHaveBeenCalledTimes(2);
+    expect(fetchPr.mock.calls.map(([token]) => token)).toEqual(['ghp_x', 'ghp_x', 'work-token']);
+  });
+
+  it('活跃账号 404 时换本机另一个账号再读,读不到仍是 not-found', async () => {
+    // 私有仓库对没权限的账号回 404;同机另一个 gh 账号能看到它。
+    const fetchPr = vi.fn(async (token: string) => {
+      if (token !== 'work-token') throw Object.assign(new Error('nf'), { status: 404 });
+      return remote({});
+    });
+    const recoverToken = vi.fn(async () => ({ ok: true as const, token: 'work-token' }));
+    const svc = new PrStatusService({ readToken: TOKEN_OK, recoverToken, fetchPr });
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    expect(fetchPr.mock.calls.map(([token]) => token)).toEqual(['ghp_x', 'work-token']);
+
+    const none = new PrStatusService({
+      readToken: TOKEN_OK,
+      recoverToken: async () => null,
+      fetchPr: async () => {
+        throw Object.assign(new Error('nf'), { status: 404 });
+      },
+    });
+    expect((await none.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'not-found' });
+
+    // 403/限流不换账号:凭证与配额问题不能靠换身份掩盖。
+    const recover403 = vi.fn(async () => ({ ok: true as const, token: 'work-token' }));
+    const blocked = new PrStatusService({
+      readToken: TOKEN_OK,
+      recoverToken: recover403,
+      fetchPr: async () => {
+        throw Object.assign(new Error('rate'), { status: 403 });
+      },
+    });
+    expect((await blocked.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(recover403).not.toHaveBeenCalled();
   });
 
   it('批量查询上限 10 条,超出忽略', async () => {
@@ -2526,6 +2606,134 @@ describe('PR follow watch', () => {
     expect(batchSpy.mock.calls[0]?.[1]).toHaveLength(PR_GRAPHQL_BATCH_MAX);
     expect(batchSpy.mock.calls[1]?.[1]).toHaveLength(2);
     expect(singleSpy).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：`refreshGithubPrEvents` 的批量分支；一次批量里有不同仓库时,
+  //   每个仓库用自己账号的 token 各发一次 aliased 查询。
+  // - Bug／规则依据：#12767 按仓库选账号 + 主干把批量读并入一次 GraphQL 查询,两者合并后
+  //   不能把一个仓库的 token 用到另一个仓库（否则私有仓库 404）。
+  // - 现有覆盖缺口：既有批量用例都在单仓库,只验证合批次数,没有跨仓库 token 的断言。
+  // - 最小失败输入：两个仓库各两条 PR 事件,`readToken` 按 owner/repo 返回不同 token。
+  // - tier：unit（纯内存替身）。
+  it('batches per repo account instead of reusing one token across repos', async () => {
+    const batchSpy = vi.fn(async (token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ title: `by-${token}-${q.prNumber}`, head_sha: `h-${q.prNumber}` }) })),
+    );
+    const seen: string[] = [];
+    const svc = new PrStatusService({
+      readToken: async (q) => {
+        seen.push(`${q.owner}/${q.repo}`);
+        return { ok: true, token: q.repo === 'cindy' ? 'ghp_cindy' : 'ghp_other' };
+      },
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+    });
+    const urls = [1, 2].map((n) => `https://github.com/makecindy/cindy/pull/${n}`)
+      .concat([3, 4].map((n) => `https://github.com/makecindy/other/pull/${n}`));
+    await refreshGithubPrEvents(
+      svc,
+      { notify: vi.fn(async () => {}), observedSignature: () => undefined },
+      urls,
+      () => true,
+      { reason: 'overflow', notify: urls },
+    );
+    expect(seen).toEqual(expect.arrayContaining(['makecindy/cindy', 'makecindy/other']));
+    expect(batchSpy.mock.calls.map((call) => call[0]).sort()).toEqual(['ghp_cindy', 'ghp_other']);
+    expect(batchSpy.mock.calls.map((call) => call[1].map((q) => q.repo).sort()))
+      .toEqual([['cindy', 'cindy'], ['other', 'other']]);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：`refreshGithubPrEvents` 的批量分支；一个仓库取不到凭证时,
+  //   同批里另一个仓库的 PR 仍要读到（不能整批降级成 no-token）。
+  // - Bug／规则依据：#12767 审查 P2：按仓库取 token 后,单个仓库的 `gh auth token` 超时
+  //   只应影响它自己的条目。
+  // - 现有覆盖缺口：既有批量用例只覆盖单仓库或全部成功的路径。
+  // - 最小失败输入：两个仓库各两条 PR 事件,其中一个仓库的 `readToken` 拒绝。
+  // - tier：unit（纯内存替身）。
+  it('keeps a readable repository when the other repository has no credential', async () => {
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })),
+    );
+    const svc = new PrStatusService({
+      readToken: async (q) => q.repo === 'available'
+        ? { ok: true, token: 'ghp_available' }
+        : { ok: false, reason: 'gh-timeout' },
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+    });
+    const queries = [1, 2].map((n) => ({ owner: 'makecindy', repo: 'available', prNumber: n }))
+      .concat([3, 4].map((n) => ({ owner: 'makecindy', repo: 'unreadable', prNumber: n }))) as never;
+    const results = await svc.getStatuses(queries);
+    expect(results.map((r) => r.ok)).toEqual([true, true, false, false]);
+    expect(results[2]).toMatchObject({ reason: 'no-token' });
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    expect(batchSpy.mock.calls[0]?.[1].map((q) => q.repo)).toEqual(['available', 'available']);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：`getStatuses` 的批量分支；批量查询对私有仓库返回 404 时,
+  //   要像单条读一样换本机另一个账号再读,不能直接记成 not-found。
+  // - Bug／规则依据：#12767 审查 P2：批量路径绕过了 `fetchOne` 的账号恢复。
+  // - 现有覆盖缺口：既有批量用例只覆盖成功、凭证缺失与跨仓库 token；没有 404 恢复。
+  // - 最小失败输入：批量对 cindy 的 PR 回 404,`recoverToken` 提供可读的另一个账号。
+  // - tier：unit（纯内存替身）。
+  it('recovers a batched 404 through another local account instead of caching not-found', async () => {
+    const batchSpy = vi.fn(async (token: string, qs: readonly typeof Q[]) => qs.map(() => (
+      token === 'ghp_other'
+        ? { ok: true as const, remote: remote({ title: 'read by the other account' }) }
+        : { ok: false as const, error: Object.assign(new Error('Not Found'), { status: 404 }) }
+    )));
+    const singleSpy = vi.fn(async (token: string) => {
+      if (token === 'ghp_active') throw Object.assign(new Error('Not Found'), { status: 404 });
+      return remote({ title: 'read by the other account' });
+    });
+    const svc = new PrStatusService({
+      readToken: async () => ({ ok: true, token: 'ghp_active', source: 'gh-cli' }),
+      fetchPr: singleSpy,
+      fetchPrBatch: batchSpy,
+      recoverToken: async () => ({ ok: true, token: 'ghp_other' }),
+    });
+    const results = await svc.getStatuses([
+      { owner: 'makecindy', repo: 'cindy', prNumber: 7 },
+      { owner: 'makecindy', repo: 'cindy', prNumber: 8 },
+    ] as never);
+    expect(results.map((r) => r.ok)).toEqual([true, true]);
+    expect(results[0].ok && results[0].title).toBe('read by the other account');
+    // One batch per account: the rejected token, then the recovered one — not one single read
+    // per 404 with the rejected token first.
+    expect(batchSpy.mock.calls.map((call) => call[0])).toEqual(['ghp_active', 'ghp_other']);
+    expect(batchSpy.mock.calls[1]?.[1]).toHaveLength(2);
+    expect(singleSpy).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：`getStatuses` 的批量分支；一个仓库的凭证读取抛错时
+  //   只影响它自己的条目，另一个仓库照常读到。
+  // - Bug／规则依据：#12767 审查 P2：凭证解析并发后，单个 rejection 不能把整批变成 no-token。
+  // - 现有覆盖缺口：既有用例只覆盖「返回 ok:false」的凭证失败，没有 throw。
+  // - 最小失败输入：两个仓库各一条 PR，其中一个 `readToken` 抛错。
+  // - tier：unit（纯内存替身）。
+  it('keeps other repositories when one credential read throws', async () => {
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })),
+    );
+    const svc = new PrStatusService({
+      readToken: async (q) => {
+        if (q.repo === 'throws') throw new Error('gh blew up');
+        return { ok: true, token: 'ghp_ok' };
+      },
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+    });
+    const results = await svc.getStatuses([
+      { owner: 'makecindy', repo: 'readable', prNumber: 1 },
+      { owner: 'makecindy', repo: 'throws', prNumber: 2 },
+    ] as never);
+    expect(results.map((r) => r.ok)).toEqual([true, false]);
+    expect(results[1]).toMatchObject({ reason: 'no-token' });
+    expect(batchSpy).toHaveBeenCalledTimes(1);
   });
 
   // 测试价值
