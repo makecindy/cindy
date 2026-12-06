@@ -20,7 +20,9 @@ export function stageMacOwnerPromptBundle(options: {
   hostPlatform?: NodeJS.Platform;
 }): string[] {
   const { buildPath, sourceRoot, platform, hostPlatform = process.platform } = options;
-  if (platform !== 'darwin' || hostPlatform !== 'darwin') return [];
+  // `mas` is a macOS target too (forge's isMacForgePlatform): the MAS package ships the
+  // same Contents/ layout, so skipping it there silently downgraded every owner check.
+  if ((platform !== 'darwin' && platform !== 'mas') || hostPlatform !== 'darwin') return [];
   const source = path.join(sourceRoot, OWNER_PROMPT_BUNDLE);
   if (!fs.existsSync(path.join(source, 'Contents', 'MacOS', OWNER_PROMPT_EXECUTABLE))) {
     throw new Error('[forge:postPackage] prePackage did not build CindyOwnerPrompt.app');

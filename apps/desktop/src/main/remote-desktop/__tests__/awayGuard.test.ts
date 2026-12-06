@@ -103,9 +103,9 @@ describe('AwayGuardController', () => {
     guard.ownerPresent();
     expect(guard.masked).toBe(false);
     expect(state.events).toEqual(['show', 'hide']);
-    expect(state.awake).toBe(false);
-    // The enabled privacy screen re-arms the display on the next tick
-    // (user decision 2026-12-01: stay awake while it is on).
+    // The assertion stays held: the biometric return usually lands after the display-idle
+    // threshold, and dropping it for one tick let macOS sleep or lock in the gap.
+    expect(state.awake).toBe(true);
     await away(1_000);
     expect(guard.masked).toBe(false);
     expect(state.awake).toBe(true);

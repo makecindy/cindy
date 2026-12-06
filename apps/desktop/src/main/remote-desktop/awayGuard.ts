@@ -219,7 +219,10 @@ export class AwayGuardController {
       this.deps.hideMasks();
       this.deps.log('masks released', { reason: 'verified' });
     }
-    this.deps.keepDisplayAwake(false);
+    // 「摸一下就回桌面」的验证发生在系统熄屏阈值之后：先松掉 display-sleep 断言、等下一次
+    // evaluate() 再重新拿，中间那几秒足以让 macOS 休眠/锁屏。接下来 tick 的结论本来就是
+    // 「开着隐私屏就保持唤醒」，这里直接对齐它。(#11076 审查 P2)
+    this.deps.keepDisplayAwake(this.deps.enabled());
   }
 
   /** The masks or the helper went away on their own (input lock, a cover that could not be kept). */

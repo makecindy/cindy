@@ -78,6 +78,32 @@ describe('macOS owner prompt bundle packaging', () => {
     ).toBe(false);
   });
 
+  it('stages the bundle for MAS builds as well', () => {
+    const root = tempDir('owner-prompt-mas-');
+    const sourceRoot = path.join(root, 'desktop');
+    const source = path.join(
+      sourceRoot,
+      OWNER_PROMPT_BUNDLE,
+      'Contents',
+      'MacOS',
+      OWNER_PROMPT_EXECUTABLE,
+    );
+    fs.mkdirSync(path.dirname(source), { recursive: true });
+    fs.writeFileSync(source, 'helper-bytes');
+    const buildPath = path.join(root, 'out');
+    fs.mkdirSync(path.join(buildPath, 'Cindy.app', 'Contents'), { recursive: true });
+
+    const staged = stageMacOwnerPromptBundle({
+      buildPath,
+      sourceRoot,
+      platform: 'mas',
+      hostPlatform: 'darwin',
+    });
+
+    expect(staged).toHaveLength(1);
+    expect(fs.existsSync(staged[0]!)).toBe(true);
+  });
+
   it('fails the package when prePackage did not build the bundle', () => {
     const root = tempDir('owner-prompt-missing-');
     const buildPath = path.join(root, 'out');
