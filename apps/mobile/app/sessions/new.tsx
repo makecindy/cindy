@@ -78,7 +78,6 @@ import { seedOutboxSessionHandoff } from '@/session/mobileOutboxSessionAdapter';
 
 import {
   needsHostCreation,
-  nextMonotonicOutboxCreatedAt,
   type DurableCreationModelRouteIntent,
   type DurableCreationWorktreeIntent,
   type DurableOutboxRecord,
@@ -5525,7 +5524,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               version: 1,
               accountId: authOwnerAtCreate.accountKey,
               deviceId: deviceAtCreate,
-              createdAt: nextMonotonicOutboxCreatedAt(getCurrentMobileOutboxRecords(), startedAt),
+              createdAt: startedAt,
               state: 'queued',
               uploads: [],
               creation: {

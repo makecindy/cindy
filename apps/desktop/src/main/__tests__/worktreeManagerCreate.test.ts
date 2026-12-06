@@ -1209,6 +1209,9 @@ describe('createWorktree naming authority', () => {
   // failed background checkout when awaitFullCheckout is set, and refuse mismatched keys
   // or cross-owner records. Unit tier, fake Git I/O.
   it('reuses an existing worktree idempotently on matching (sessionId, recoveryKey) and rejects mismatches', async () => {
+    storeSetMock.mockImplementation(async (sessionId: string, meta: WorktreeMeta) => {
+      storeMap.set(sessionId, { ...meta, ownerStamp: { dataOwnerId: owner.stamp.dataOwnerId } });
+    });
     const previousGit = gitExecMock.getMockImplementation()!;
     let worktreeAddCount = 0;
     gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: unknown) => {
@@ -1242,7 +1245,8 @@ describe('createWorktree naming authority', () => {
       sourceBranch: 'main',
       recoveryKey,
     });
-    expect(replay).toEqual({ ok: true, meta: first.meta });
+    const registered = { ...first.meta, ownerStamp: { dataOwnerId: owner.stamp.dataOwnerId } };
+    expect(replay).toEqual({ ok: true, meta: registered });
     expect(worktreeAddCount).toBe(1);
 
     // Different recoveryKey for the same sessionId is rejected without clobbering.
@@ -1255,7 +1259,7 @@ describe('createWorktree naming authority', () => {
     });
     expect(wrongKey).toMatchObject({ ok: false });
     expect(worktreeAddCount).toBe(1);
-    expect(storeMap.get('idem-session')).toEqual(first.meta);
+    expect(storeMap.get('idem-session')).toEqual(registered);
 
     // Different sourceBranch with same recoveryKey is also rejected without clobbering.
     const wrongBranch = await manager.createWorktree({
@@ -1266,6 +1270,18 @@ describe('createWorktree naming authority', () => {
       recoveryKey,
     });
     expect(wrongBranch).toMatchObject({ ok: false });
+    expect(worktreeAddCount).toBe(1);
+
+    fs.rmdirSync(first.meta.path);
+    const noCheckout = await manager.createWorktree({ sessionId: 'idem-session', baseRepo, name: '', sourceBranch: 'main', recoveryKey }, { awaitFullCheckout: true });
+    expect(noCheckout).toMatchObject({ ok: false });
+    expect(worktreeAddCount).toBe(1);
+    expect(storeMap.get('idem-session')).toEqual(registered);
+    fs.mkdirSync(first.meta.path);
+
+    storeMap.set('idem-session', { ...registered, ownerStamp: undefined });
+    const unstamped = await manager.createWorktree({ sessionId: 'idem-session', baseRepo, name: '', sourceBranch: 'main', recoveryKey });
+    expect(unstamped).toMatchObject({ ok: false });
     expect(worktreeAddCount).toBe(1);
 
     // Cross-owner record must never be replayed across accounts.

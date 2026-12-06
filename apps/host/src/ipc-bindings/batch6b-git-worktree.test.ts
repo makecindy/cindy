@@ -454,7 +454,7 @@ test('Host detect-cwd bounds linked checkout metadata and keeps normal results',
   const detect = () => read('detect-cwd', { cwd: linked });
   const expected = {
     isGitRepo: true, isInsideWorktree: true, gitInstalled: true,
-    supportsRecoveryKeyDiscard: true, supportsIdempotentCreate: true, supportsCheckout: false, repoRoot: linked, currentBranch: 'cindy/linked',
+    supportsRecoveryKeyDiscard: true, supportsCheckout: false, repoRoot: linked, currentBranch: 'cindy/linked',
   };
   assert.deepEqual(await detect(), expected);
   assert.deepEqual(await detect(), expected);

@@ -133,7 +133,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
     result: {
       isGitRepo: 'required', isInsideWorktree: 'required', gitInstalled: 'required',
       currentBranch: 'optional', repoRoot: 'optional', supportsRecoveryKeyDiscard: 'optional',
-      supportsIdempotentCreate: 'optional', supportsCheckout: 'optional',
+      supportsCheckout: 'optional',
     } satisfies ResultFields<DetectCwdResp>,
   },
   'worktree:list-branches': {
@@ -553,7 +553,7 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
       }
       ctx.signal.throwIfAborted();
       const detected = await detectHostWorktreeForRead(physical, input.budget);
-      return { ...detected, supportsRecoveryKeyDiscard: true, supportsIdempotentCreate: true, supportsCheckout: false };
+      return { ...detected, supportsRecoveryKeyDiscard: true, supportsCheckout: false };
     }),
     'worktree:list-branches': (args, ctx) => withRepository(args, ctx, (repo, input) =>
       deps.getWorktree().browse.listBranches(repo.physical, input.budget), { allowRegisteredProjects: true }),

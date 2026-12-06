@@ -6,7 +6,7 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { getCurrentMobileOutboxRecords, mobileDurableOutbox } from './mobileDurableOutbox';
 import { endOutboxBackgroundSend } from './outboxBackgroundSend';
-import { hasUncreatedHostSession, isDurableOutboxUnsent } from './durableOutbox';
+import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableOutboxUnsent } from './durableOutbox';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { PendingSendBubbleActions } from './PendingSendBubble';
 import type { QueuedRemoteMessage } from './types';
@@ -67,6 +67,7 @@ export function usePendingOutboxActions({
     if (!record || record.historyConfirmation === 'requested') return;
     const unconfirmed = record.historyConfirmation === 'unconfirmed';
     const uncreatedSession = hasUncreatedHostSession(record);
+    if (uncreatedSession && !canDiscardUncreatedSession(record)) return;
     const owner = getMobileAuthOwner();
     // 删除发送失败的消息不可撤销:先确认(破坏性按钮),确认后才真正移除。
     const confirmRemove = () => {
@@ -78,7 +79,7 @@ export function usePendingOutboxActions({
           const sameSessionRecords = getCurrentMobileOutboxRecords().filter(
             (entry) => entry.deviceId === deviceId && entry.item.sessionId === sessionId && !entry.cleanupOutcome,
           );
-          for (const entry of sameSessionRecords) {
+          for (const entry of [record, ...sameSessionRecords.filter((entry) => entry !== record)]) {
             endOutboxBackgroundSend(entry);
             await mobileDurableOutbox.update(entry, {
               state: 'host-owned',

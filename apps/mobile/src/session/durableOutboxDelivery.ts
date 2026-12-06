@@ -599,16 +599,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if (!current(record)) return;
         const prepared = await deps.prepare(record, session);
         if (!current(record)) return;
-        const maxPriorSendAtMs = deps.store.getSnapshot()
-          .filter(
-            (r) =>
-              r !== record
-              && r.deviceId === record.deviceId
-              && r.item.sessionId === record.item.sessionId
-              && typeof r.sendAtMs === 'number'
-              && Number.isFinite(r.sendAtMs),
-          )
-          .reduce((max, r) => Math.max(max, r.sendAtMs!), 0);
         preparation = {
           prepared: {
             ...prepared,
@@ -624,7 +614,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           enqueueStarted: record.enqueueStarted ?? (record.sendAtMs === undefined ? false : undefined),
           clearBoundaryMs: projection.clearBoundaryMs !== undefined
             ? projection.clearBoundaryMs : record.clearBoundaryMs,
-          sendAtMs: record.sendAtMs ?? Math.max(Date.now(), maxPriorSendAtMs + 1),
+          sendAtMs: record.sendAtMs ?? Date.now(),
         };
         // A resource check can fail independently; keep its prepared input cancellable.
         if (record.resourceRef) {

@@ -17,7 +17,6 @@ import {
   hasUncreatedHostSession,
   isDurableOutboxUnsent,
   isPendingHostCreation,
-  nextMonotonicOutboxCreatedAt,
   observeDurableOutboxSending,
   type DurableHistoryAnchor,
   type DurableOutboxRecord,
@@ -704,7 +703,8 @@ describe('disabled Cindy Make outbox recovery', () => {
 
   it.each(['offline', 'missing', 'mismatch'])('retains an unknown record on %s and resumes ordinary delivery after recovery', async (failure) => {
     const { store, storage, deps } = await setup();
-    await store.add(message());
+    const original = message();
+    await store.add(original);
     const readSession = vi.fn<() => Promise<{ id: string; source?: string } | null>>()
       .mockResolvedValue({ id: 'session-a', source: 'cc' });
     if (failure === 'offline') readSession.mockRejectedValueOnce(new Error('offline'));
@@ -715,12 +715,12 @@ describe('disabled Cindy Make outbox recovery', () => {
       }),
     });
     await delivery.run();
-    expect(store.getSnapshot()).toEqual([message()]);
+    expect(store.getSnapshot()).toEqual([original]);
     expect(deps.projection).not.toHaveBeenCalled();
     expect(deps.cleanup).not.toHaveBeenCalled();
     const coldStart = createDurableOutbox(storage);
     await coldStart.activate('alice');
-    expect(coldStart.getSnapshot()).toEqual([message()]);
+    expect(coldStart.getSnapshot()).toEqual([original]);
     delivery.wake();
     await delivery.run();
     expect(deps.enqueue).toHaveBeenCalledOnce();
@@ -757,7 +757,8 @@ describe('disabled Cindy Make outbox recovery', () => {
 
   it('does not consume a record after the owner changes during metadata lookup', async () => {
     const { store, deps, deactivate } = await setup();
-    await store.add(message());
+    const original = message();
+    await store.add(original);
     await createDurableOutboxDelivery({ ...deps,
       sessionPolicy: (record) => cindyMakeOutboxPolicy(record, {
         knownSession: () => undefined,
@@ -765,7 +766,7 @@ describe('disabled Cindy Make outbox recovery', () => {
         isCurrent: deps.isCurrent,
       }),
     }).run();
-    expect(store.getSnapshot()).toEqual([message()]);
+    expect(store.getSnapshot()).toEqual([original]);
     expect(deps.cleanup).not.toHaveBeenCalled();
     expect(deps.enqueue).not.toHaveBeenCalled();
   });
@@ -2209,24 +2210,20 @@ it('frees each delivery slot as soon as that delivery settles, not when its whol
 });
 
 describe('offline durable creation, monotonic ordering, and peer wake gating', () => {
-  it('assigns monotonic createdAt and sendAtMs even under clock skew or same-ms bursts', async () => {
-    const { store, runner } = await setup();
-    const firstAt = nextMonotonicOutboxCreatedAt(store.getSnapshot(), 5_000);
-    await store.add({ ...message('m1', 'session-order'), createdAt: firstAt });
-    // Backward clock jump (4_000 < 5_000) must still advance strictly past firstAt.
-    const secondAt = nextMonotonicOutboxCreatedAt(store.getSnapshot(), 4_000);
-    await store.add({ ...message('m2', 'session-order'), createdAt: secondAt });
-    expect(secondAt).toBeGreaterThan(firstAt);
-    expect(store.getSnapshot().map((r) => r.item.clientId)).toEqual(['m1', 'm2']);
+  it('preserves FIFO after a clock correction and restart without inflating timestamps', async () => {
+    const storage = disk();
+    const first = await setup(storage);
+    await first.store.add({ ...message('m1', 'session-order'), createdAt: 30_000, sendAtMs: 30_000 });
+    const { store, runner } = await setup(storage);
+    await store.add({ ...message('m2', 'session-order'), createdAt: 4_000 });
+    expect(store.getSnapshot().map(({ item, createdAt, localSeq }) => [item.clientId, createdAt, localSeq]))
+      .toEqual([['m1', 30_000, 1], ['m2', 4_000, 2]]);
 
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(5_000);
     try {
       await runner.run();
       await runner.run();
-      const [r1, r2] = store.getSnapshot();
-      expect(typeof r1?.sendAtMs).toBe('number');
-      expect(typeof r2?.sendAtMs).toBe('number');
-      expect(r2!.sendAtMs!).toBeGreaterThan(r1!.sendAtMs!);
+      expect(store.getSnapshot().map(({ sendAtMs }) => sendAtMs)).toEqual([30_000, 5_000]);
     } finally {
       nowSpy.mockRestore();
     }

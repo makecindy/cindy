@@ -239,13 +239,14 @@ export function MobileOutboxBridge() {
         if (hidden(record)) return false;
         let currentRecord = record;
         let effectiveDraft = currentRecord.creation!.draft;
-        const host = maker(currentRecord);
+        let host = maker(currentRecord);
         const persistCreation = async (
           patch: Partial<NonNullable<DurableOutboxRecord['creation']>>,
         ) => {
           currentRecord = await updateRecord({
             creation: { ...currentRecord.creation!, ...patch },
           });
+          host = maker(currentRecord);
           return currentRecord;
         };
 
@@ -368,7 +369,7 @@ export function MobileOutboxBridge() {
             let createdAt = wt.createdAt ?? Date.now();
             // On old hosts lacking idempotent worktree:create replay, discard any uncertain
             // prior create attempt before rotating recoveryKey and retrying.
-            if (wt.createStarted && detected.supportsIdempotentCreate !== true) {
+            if (wt.createStarted) {
               let discardAck: unknown;
               try {
                 discardAck = await host.worktree.discardPrecreated({
@@ -442,13 +443,6 @@ export function MobileOutboxBridge() {
               throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeCleanupPending'));
             }
             if (!createResp.ok) {
-              await forgetPendingPrecreatedWorktree(wt.worktreeAccountId, {
-                sessionId: currentRecord.item.sessionId,
-                recoveryKey,
-                createdAt,
-              }).catch(() => undefined);
-              wt = { ...wt, createStarted: false };
-              await persistCreation({ worktree: wt });
               throw new OutboxCreationError('worktree', formatWorktreeCreateFailure(createResp.error));
             }
             await registerPendingPrecreatedWorktree(wt.worktreeAccountId, {
@@ -471,9 +465,27 @@ export function MobileOutboxBridge() {
               projectDir: wt.workingDir,
             });
           }
-        } else if (wt?.fallbackToBaseDir && effectiveDraft.workingDir !== wt.workingDir) {
+        } else if (wt?.fallbackToBaseDir) {
+          if (wt.createStarted) {
+            try {
+              const ack = await host.worktree.discardPrecreated({
+                sessionId: currentRecord.item.sessionId,
+                recoveryKey: wt.recoveryKey,
+              });
+              if (!parseDiscardPrecreatedAck(ack)) {
+                throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeCleanupPending'));
+              }
+            } catch (error) {
+              if (isAutoRecoveringRemoteError(error)) throw error;
+              throw new OutboxCreationError('worktree', i18n.t('session.new.worktreeCleanupPending'), error);
+            }
+          }
           effectiveDraft = { ...effectiveDraft, workingDir: wt.workingDir };
-          await persistCreation({ draft: effectiveDraft, originalWorkingDir: undefined });
+          await persistCreation({
+            draft: effectiveDraft,
+            originalWorkingDir: undefined,
+            worktree: { ...wt, createStarted: false, createdPath: undefined },
+          });
         }
 
         if (!canRun(currentRecord) || hidden(currentRecord)) return false;
@@ -484,6 +496,8 @@ export function MobileOutboxBridge() {
         const projectDir = currentRecord.creation?.worktree && !currentRecord.creation.worktree.fallbackToBaseDir
           ? currentRecord.creation.originalWorkingDir ?? currentRecord.creation.worktree.workingDir
           : undefined;
+        if (!currentRecord.creation?.hostCreateStarted) await persistCreation({ hostCreateStarted: true });
+        if (!canRun(currentRecord) || hidden(currentRecord)) return false;
         const result = normalizeCreateSessionResult(await host.createSession({
           ...buildRemoteCreateSessionOptions(effectiveDraft, projectDir),
           id: currentRecord.item.sessionId,
@@ -526,7 +540,6 @@ export function MobileOutboxBridge() {
       },
       afterHostSessionReady: async (record, updateRecord) => {
         let currentRecord = record;
-        const host = maker(currentRecord);
         const wt = currentRecord.creation?.worktree;
         if (wt?.worktreeAccountId && wt.recoveryKey) {
           await forgetPendingPrecreatedWorktree(wt.worktreeAccountId, {
@@ -546,7 +559,7 @@ export function MobileOutboxBridge() {
               ?? i18n.t('models.modelGroups.anotherDevice'),
           );
           await applyHostModelGroupResult(
-            host,
+            maker(currentRecord),
             currentRecord.item.sessionId,
             modelRoute.routeId,
             modelRoute.resolvedResult,
@@ -565,7 +578,7 @@ export function MobileOutboxBridge() {
         const orcaEnable = currentRecord.creation?.orcaEnable;
         if (orcaEnable && !currentRecord.creation?.collabApplied) {
           try {
-            await enableOrcaTeam(host, currentRecord.item.sessionId, orcaEnable);
+            await enableOrcaTeam(maker(currentRecord), currentRecord.item.sessionId, orcaEnable);
           } catch (error) {
             rememberOrcaStartFailure(
               currentRecord.item.sessionId,

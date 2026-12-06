@@ -92,7 +92,7 @@ export function createHostWorktreeLifecycle(profileDir: string) {
       readHostWorktreeRestoreStatus(profileDir, sessionId, input),
     async detect(cwd: string, options?: ReadOnlyGitBudget) {
       const result = await detectCwd(cwd, options);
-      return { ...result, supportsRecoveryKeyDiscard: true, supportsIdempotentCreate: true, supportsCheckout: false };
+      return { ...result, supportsRecoveryKeyDiscard: true, supportsCheckout: false };
     },
     async listBranches(baseRepo: string, options?: ReadOnlyGitBudget) {
       const budget = createReadOnlyGitBudget(options);

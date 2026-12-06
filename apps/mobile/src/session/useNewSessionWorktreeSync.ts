@@ -106,7 +106,7 @@ export function useNewSessionWorktreeSync({
   worktreeBranchTargetRef,
   worktreeEligibilityRef,
   worktreeSourceBranchRef,
-  allowDeferred = true,
+  allowDeferred = false,
 }: NewSessionWorktreeSyncInput) {
   const worktreePreference =
     useRemoteNewMakerWorktreePreference(selectedDeviceId);
@@ -200,7 +200,7 @@ export function useNewSessionWorktreeSync({
     }) ||
     (worktreeEnabled &&
       (worktreeBranchPreferenceSaving ||
-        (!allowDeferred &&
+        ((!allowDeferred || deviceLinkStatus === "online") &&
           worktreeEligibility.status === "eligible" &&
           !worktreeBranchPreferenceReady) ||
         (worktreeBranchPreferenceTransactionRef.current?.key ===
@@ -334,7 +334,7 @@ export function useNewSessionWorktreeSync({
       if (intent.eligibility.status === "ineligible") {
         return worktreeEligibilityRef.current.status === "ineligible";
       }
-      if (allowDeferred) {
+      if (allowDeferred && (deviceLinkStatusRef.current !== "online" || intent.eligibility.status !== "eligible")) {
         if (
           intent.eligibility.status === "unsupported" ||
           intent.eligibility.status === "detect-failed"

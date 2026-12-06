@@ -56,7 +56,7 @@ import {
 import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { getCurrentMobileOutboxRecords, holdDurableOutboxCreation, isDurableOutboxCreationHeld, mobileDurableOutbox, persistCancelledCreationDraft, suspendCreationDraftForCleanup } from './mobileDurableOutbox';
-import { isDurableCreationDraft, isDurableOutboxSettled, isDurableOutboxUnsent, isInterruptedCreationDraft, isUnclaimedFailedCreation, isPendingHostDialogueCreation, needsHostCreation, type DurableOutboxRecord } from './durableOutbox';
+import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxSettled, isDurableOutboxUnsent, isInterruptedCreationDraft, isUnclaimedFailedCreation, isPendingHostDialogueCreation, needsHostCreation, type DurableOutboxRecord } from './durableOutbox';
 import { isMissingRemoteSessionRow } from './newSessionWorktree';
 import { mergeAttachmentsWithinLimit } from './attachments';
 import { composerDocumentProjectedText, textComposerDocument } from './composerDocument';
@@ -791,6 +791,10 @@ export async function withNewSessionCreationRemoval<T>(
     dismissRecoveredPrecreatedSession({ sessionId, deviceId });
   };
   try {
+    const unresolvedCreation = getCurrentMobileOutboxRecords().some(record => record.deviceId === deviceId
+      && record.item.sessionId === sessionId && hasUncreatedHostSession(record)
+      && !canDiscardUncreatedSession(record) && !isDurableOutboxSettled(record));
+    if (unresolvedCreation) throw new Error(i18n.t('session.new.worktreeCleanupPending'));
     const prepared = localFailure ? await prepareNewSessionCreationForEdit(sessionId) : null;
     if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
     if (!isCurrent()) return;

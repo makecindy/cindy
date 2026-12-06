@@ -1370,7 +1370,7 @@ async function createWorktreeInner(
     if (recoveryKey) {
       const existing = store.get(req.sessionId);
       if (existing) {
-        const sameOwner = !existing.ownerStamp || existing.ownerStamp.dataOwnerId === owner.dataOwnerId;
+        const sameOwner = existing.ownerStamp?.dataOwnerId === owner.dataOwnerId;
         const sameKey = sameOwner && existing.recoveryKey === recoveryKey;
         const sameRepo = sameKey && (await sameNormalizedPath(existing.baseRepo, baseRepo));
         const sameBranch = sameKey
@@ -1385,20 +1385,21 @@ async function createWorktreeInner(
           worktreeManagerPorts().assertPrecreatedSessionNotCancelled(req.sessionId);
           options?.assertCurrent?.();
           const latest = store.get(req.sessionId);
-          if (latest && latest.recoveryKey === recoveryKey && !latest.quarantinePath && (await pathExists(latest.path))) {
+          if (latest && latest.ownerStamp?.dataOwnerId === owner.dataOwnerId
+            && latest.recoveryKey === recoveryKey && latest.path === existing.path
+            && latest.baseRepo === existing.baseRepo && latest.sourceBranch === existing.sourceBranch
+            && !latest.quarantinePath && (await pathExists(latest.path))) {
             log.info(`[worktree:create] idempotent replay reused existing worktree for session ${req.sessionId}`);
             return { ok: true, meta: latest };
           }
         }
-        if (!sameKey || !sameRepo || !sameBranch || existing.quarantinePath) {
-          return {
-            ok: false,
-            error: {
-              kind: 'unknown',
-              message: '该任务已关联其他 worktree',
-            },
-          };
-        }
+        return {
+          ok: false,
+          error: {
+            kind: 'unknown',
+            message: '该任务已关联其他 worktree，或其目录已不可用',
+          },
+        };
       }
     }
 

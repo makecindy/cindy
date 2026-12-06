@@ -42,7 +42,7 @@ export interface DurableCreationWorktreeIntent {
   worktreeAccountId: string;
   createdPath?: string;
   createdAt?: number;
-  /** Set before worktree:create so legacy hosts without supportsIdempotentCreate can safely discard before retry. */
+  /** Set before worktree:create so recovery can discard uncertain work before retry. */
   createStarted?: boolean;
   /** User chose in-place fallback to project folder after a git/worktree conflict. */
   fallbackToBaseDir?: boolean;
@@ -127,6 +127,7 @@ export interface DurableOutboxRecord {
     needsHostCreation?: true;
     /** Host task creation was confirmed by outbox recovery before the first input was prepared. */
     hostCreated?: true;
+    hostCreateStarted?: true;
     originalWorkingDir?: string;
     cancelled?: true;
     /** Creation was handed back to the editor; restore its entry after restart. */
@@ -171,6 +172,11 @@ export function hasUncreatedHostSession(record: DurableOutboxRecord): boolean {
   return !!record.creation && !record.creation.hostCreated
     && !record.prepared && !record.template
     && !isDurableOutboxSettled(record);
+}
+
+export function canDiscardUncreatedSession(record: DurableOutboxRecord): boolean {
+  return hasUncreatedHostSession(record)
+    && !record.creation?.hostCreateStarted && !record.creation?.worktree?.createStarted;
 }
 
 function isUnconfirmedOrdinaryCreation(record: DurableOutboxRecord): boolean {
@@ -227,23 +233,14 @@ export function needsHostCreation(record: DurableOutboxRecord): boolean {
     && !isDurableOutboxSettled(record) && isDurableOutboxUnsent(record);
 }
 
-export function nextMonotonicOutboxCreatedAt(
-  records: readonly Pick<DurableOutboxRecord, 'createdAt'>[],
-  now = Date.now(),
-): number {
-  let max = 0;
-  for (const record of records) {
-    if (Number.isFinite(record.createdAt) && record.createdAt > max) {
-      max = record.createdAt;
-    }
-  }
-  return max > 0 ? Math.max(now, max + 1) : now;
-}
-
 function compareOutboxRecords(a: DurableOutboxRecord, b: DurableOutboxRecord): number {
   const aSeq = typeof a.localSeq === 'number' && Number.isFinite(a.localSeq) ? a.localSeq : null;
   const bSeq = typeof b.localSeq === 'number' && Number.isFinite(b.localSeq) ? b.localSeq : null;
-  if (aSeq !== null && bSeq !== null && aSeq !== bSeq) return aSeq - bSeq;
+  if (aSeq !== null || bSeq !== null) {
+    if (aSeq === null) return -1;
+    if (bSeq === null) return 1;
+    if (aSeq !== bSeq) return aSeq - bSeq;
+  }
   return a.createdAt - b.createdAt;
 }
 
@@ -268,6 +265,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
   let writes: Promise<unknown> = Promise.resolve();
   let ready: Promise<void> = Promise.resolve();
   let activationFailed = false;
+  let lastSequence = 0;
   const listeners = new Set<() => void>();
   const emit = () => {
     for (const listener of listeners) listener();
@@ -299,7 +297,8 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       if (editing ? (!current || current.item.sessionId !== record.item.sessionId || !isDurableCreationDraft(current))
         : adding ? current !== undefined : current !== record)
         throw new Error("OUTBOX_STALE_WRITE");
-      const next = editing ? change(current!) : change;
+      const next = editing ? change(current!)
+        : adding && change ? Object.assign(change, { localSeq: ++lastSequence }) : change;
       if (expectedRecords.some((expected) => !records.includes(expected)))
         throw new Error("OUTBOX_STALE_WRITE");
       if (next && keyFor(next) !== keyFor(record)) throw new Error("OUTBOX_IDENTITY_CHANGED");
@@ -391,6 +390,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         }
         assertOwner(owner, epoch);
         records = loaded.sort(compareOutboxRecords);
+        lastSequence = loaded.reduce((max, record) => Math.max(max, record.localSeq ?? 0), 0);
         emit();
       }).catch((error: unknown) => {
         if (owner === accountId && epoch === generation) activationFailed = true;

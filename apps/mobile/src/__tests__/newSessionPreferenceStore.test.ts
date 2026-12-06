@@ -115,6 +115,7 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      runtimeByDevice: {},
     });
     expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({
       agentKind: 'codex',
@@ -145,6 +146,7 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      runtimeByDevice: {},
     });
 
     store.set(__testing.storageKey, '{broken');
@@ -157,6 +159,7 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      runtimeByDevice: {},
     });
 
     await saveNewSessionPreferences({
@@ -171,6 +174,7 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      runtimeByDevice: {},
     });
   });
 
@@ -202,6 +206,7 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      runtimeByDevice: {},
     });
 
     // 插件引擎写入 lastPermissionMode 时同步保留给内置与插件引擎沿用（default -> ask）。
@@ -224,6 +229,7 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      runtimeByDevice: {},
     });
   });
 
@@ -253,6 +259,7 @@ describe('newSessionPreferenceStore', () => {
       workspaceKindByDevice: { devA: 'project', devB: 'project', devC: 'project' },
       remoteAgentByDevice: {},
       pluginEngineByDevice: {},
+      runtimeByDevice: {},
     });
     expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({
       workspaceKind: 'dialogue',

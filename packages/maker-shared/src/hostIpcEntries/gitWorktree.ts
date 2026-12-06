@@ -153,7 +153,6 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     currentBranch: optional(text),
     repoRoot: optional(text),
     supportsRecoveryKeyDiscard: optional(boolean),
-    supportsIdempotentCreate: optional(boolean),
     supportsCheckout: optional(boolean),
   }) },
   { ...read, channel: 'worktree:get-for-session', params: [sessionId], result: nullable(worktreeMeta) },

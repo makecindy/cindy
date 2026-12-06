@@ -833,6 +833,12 @@ it('retries failed uncreated-session outbox records in place without navigating 
       }),
     );
     expect(deleted).toHaveBeenCalledOnce();
+    outbox.update.mockClear();
+    outbox.alert.mockClear();
+    outbox.records = [{ ...uncreated, creation: { ...uncreated.creation!, hostCreateStarted: true } }];
+    act(() => hooks.removeOutboxItem('a'));
+    expect(outbox.alert).not.toHaveBeenCalled();
+    expect(outbox.update).not.toHaveBeenCalled();
   } finally {
     outbox.records = [];
     remoteSessionStore.clear();

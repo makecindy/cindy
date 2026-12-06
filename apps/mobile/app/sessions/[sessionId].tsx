@@ -88,7 +88,7 @@ import {
   reconcileMobileOutboxDrafts,
 } from '@/session/mobileDurableOutbox';
 import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
-import { hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, nextMonotonicOutboxCreatedAt, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
@@ -2106,8 +2106,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setRewindState({ kind: 'idle' });
     setMessageActionBusy(null);
     setForkModelPickerOpen(false);
-    setPendingCreationModelPickerOpen(false);
     setLoading(false);
+    setPendingCreationModelPickerOpen(false);
     rewindRequestSeqRef.current += 1;
   }
   // 账号级限额快照(`maker:usage:account` 原始返回):账号级数据本身跨会话共享,但
@@ -6984,7 +6984,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         historyConfirmation: record.historyConfirmation,
         waitingForPrevious: head !== -1 && index > head && !isDurableOutboxHandedOff(record),
         ...(ownedByCreationNotice ? { hideFailureNotice: true } : {}),
-        canCancel: !record.historyConfirmation };
+        canCancel: !record.historyConfirmation
+          && (!hasUncreatedHostSession(record) || canDiscardUncreatedSession(record)) };
     });
     if (entry?.attachmentPreview && !items.some(item => item.clientId === entry.firstMessageClientId)) {
       items.unshift({ ...outboxDisplayItem({ ...entry.attachmentPreview,
@@ -7980,7 +7981,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const clearedAt = currentSession.clearedAt ? Date.parse(currentSession.clearedAt) : null;
           record = {
             version: 1, accountId: ownerAtSend.accountKey, deviceId, item,
-            createdAt: nextMonotonicOutboxCreatedAt(getCurrentMobileOutboxRecords(), clickedAt),
+            createdAt: clickedAt,
             ...(readRouteParam(params.resourceKind) === 'bot' && readRouteParam(params.resourceCollectionId) && readRouteParam(params.resourceId)
               ? { resourceRef: { collectionId: readRouteParam(params.resourceCollectionId)!, kind: 'bot', id: readRouteParam(params.resourceId)! } } : {}),
             ...(!independent ? { draftHandoff: { before: documentBeforeSend, after: documentAfterOptimisticClear } } : {}),
@@ -14382,11 +14383,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           testID="session.creationFailure.changeModel"
                         />
                       ) : null}
-                      <ErrorNoticeAction
+                      {canDiscardUncreatedSession(failedCreationRecord) && <ErrorNoticeAction
                         label={t('session.common.delete')}
                         onPress={() => removeOutboxItem(failedCreationRecord.item.clientId)}
                         testID="session.creationFailure.delete"
-                      />
+                      />}
                     </>}
                   />
                 );

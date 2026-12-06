@@ -120,12 +120,6 @@ export interface DetectCwdResp {
    * 旧 Desktop 会省略该字段；控制端必须在创建副作用前把省略视为不支持。
    */
   supportsRecoveryKeyDiscard?: boolean;
-  /**
-   * 当前被控端是否支持按 (sessionId, recoveryKey) 幂等重放 worktree:create：
-   * 弱网/断链丢失回执时控制端复用原 key 重试，直接返回已建目录而不重复创建。
-   * 旧端省略该字段，控制端降级为先按 recoveryKey 回收再重建。
-   */
-  supportsIdempotentCreate?: boolean;
   /** Explicit opt-in for switching the main checkout; old hosts omit this. */
   supportsCheckout?: boolean;
 }
