@@ -35,7 +35,7 @@ import path from 'node:path';
 import { app } from 'electron';
 
 import { readModelContextLimit, resolveModelCompactionPct } from './model-context-limit-store.js';
-import { resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow';
+import { clampManagedOllamaContextWindow, resolvePiNativeModelContextCapacity, resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow';
 import { toolchainThreadCapEnv } from './toolchain-thread-cap.js';
 import { inputHandoffTaskShellEnv } from '../input-handoff/askpass/index.js';
 
@@ -1448,9 +1448,11 @@ export function buildPiNativeProvidersFromConfigs(
           // Pi treats contextWindow as native output capacity and subtracts a
           // 4K safety margin. Keep Ollama's model capacity here; its smaller
           // num_ctx working window is enforced by resolveModelContextLimit.
-          contextWindow: resolvedProvider?.id === MANAGED_OLLAMA_PROVIDER_ID
-            ? resolved.contextWindowMax ?? resolved.contextWindow
-            : resolved.contextWindow,
+          contextWindow: resolvePiNativeModelContextCapacity(
+            resolvedProvider?.id ?? '',
+            resolved.contextWindow,
+            resolved.contextWindowMax,
+          ),
           contextWindowMax: resolved.contextWindowMax ?? configuredModel.contextWindowMax,
           // A same-id built-in row is only a fallback. A user projection already
           // includes form edits and the higher-priority local catalog overrides.
@@ -2022,9 +2024,7 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
       // Pi's model-level compaction budget must use the same effective Ollama
       // window as task budget projections. A stale/manual model limit must not
       // keep a 64K context after the request itself is bounded to num_ctx=32K.
-      return source === MANAGED_OLLAMA_PROVIDER_ID && bounds?.maxWindow && configured
-        ? Math.min(configured, bounds.maxWindow)
-        : configured;
+      return clampManagedOllamaContextWindow(source, configured, bounds?.maxWindow);
     },
     resolveModelCompactionPct: (providerId, modelId) => {
       const source = resolveModelContextProviderId(getActiveCatalog(), 'pi', providerId, modelId);
