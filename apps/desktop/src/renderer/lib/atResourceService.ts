@@ -112,7 +112,7 @@ function desktopWindowReference(
 
 function oneLineText(value: unknown, maxLength: number): string {
   return typeof value === 'string'
-    ? value.replace(/\s+/g, ' ').trim().slice(0, maxLength)
+    ? value.replace(/\s+/g, ' ').trim().slice(0, maxLength).replace(/[\uD800-\uDBFF]$/u, '')
     : '';
 }
 

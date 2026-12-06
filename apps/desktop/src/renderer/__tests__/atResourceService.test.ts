@@ -421,6 +421,26 @@ describe('scanAtResources context providers', () => {
     expect(window.electronAPI.localDb.sessions.list).toHaveBeenCalledWith(100, 'active');
   });
 
+  it('clips historical task search titles without splitting emoji', async () => {
+    const emoji = '\u{1F642}';
+    const splitPrefix = 'a'.repeat(239);
+    const fitPrefix = 'b'.repeat(238);
+    stubApi({
+      taskSearch: {
+        results: [
+          { session: { id: 'split', title: splitPrefix + emoji + ' notes', status: 'active' } },
+          { session: { id: 'fit', title: fitPrefix + emoji + ' notes', status: 'active' } },
+        ],
+      },
+    });
+
+    const result = await scanAtResources('', 'codex', 2000, 'notes', undefined, {
+      includeTaskHistory: true,
+    });
+
+    expect(result.items.map(item => item.name)).toEqual([splitPrefix, fitPrefix + emoji]);
+  });
+
   it('lists device-link task history on the controlled device and freezes its device id', async () => {
     stubApi({
       deviceTasks: [{
