@@ -20415,6 +20415,16 @@
         "unresolvedLabel": "Ungelöste Review-Threads",
         "checks": "Prüfungen",
         "following": "Wird verfolgt",
+        "comments": "Kommentare",
+        "unresolvedCount": "{{count}} ungeklärt",
+        "approvals": "Freigaben",
+        "running": "Läuft",
+        "queued": "In der Warteschlange",
+        "review": {
+          "approved": "Genehmigt",
+          "changesRequested": "Änderungen angefordert",
+          "reviewRequired": "Review erforderlich"
+        },
         "checksTotal": "Insgesamt {{count}}",
         "failed": "Fehlgeschlagen",
         "passed": "Bestanden",

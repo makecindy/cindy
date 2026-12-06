@@ -20379,6 +20379,16 @@
         "unresolvedLabel": "Komentar review yang belum selesai",
         "checks": "Pemeriksaan",
         "following": "Ditindaklanjuti",
+        "comments": "Komentar",
+        "unresolvedCount": "{{count}} belum selesai",
+        "approvals": "Persetujuan",
+        "running": "Berjalan",
+        "queued": "Dalam antrean",
+        "review": {
+          "approved": "Disetujui",
+          "changesRequested": "Perubahan diminta",
+          "reviewRequired": "Perlu ditinjau"
+        },
         "checksTotal": "Total {{count}}",
         "failed": "Gagal",
         "passed": "Lulus",

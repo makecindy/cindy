@@ -20287,6 +20287,16 @@
         "unresolvedLabel": "未解決のレビューコメント",
         "checks": "チェック",
         "following": "フォロー中",
+        "comments": "コメント",
+        "unresolvedCount": "未解決 {{count}} 件",
+        "approvals": "レビュー",
+        "running": "実行中",
+        "queued": "待機中",
+        "review": {
+          "approved": "承認済み",
+          "changesRequested": "変更をリクエスト",
+          "reviewRequired": "レビューが必要"
+        },
         "checksTotal": "全 {{count}} 件",
         "failed": "失敗",
         "passed": "成功",

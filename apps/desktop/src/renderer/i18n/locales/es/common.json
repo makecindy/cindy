@@ -20654,6 +20654,16 @@
         "unresolvedLabel": "Hilos de revisión sin resolver",
         "checks": "Verificaciones",
         "following": "En seguimiento",
+        "comments": "Comentarios",
+        "unresolvedCount": "{{count}} sin resolver",
+        "approvals": "Aprobaciones",
+        "running": "En curso",
+        "queued": "En cola",
+        "review": {
+          "approved": "Aprobado",
+          "changesRequested": "Cambios solicitados",
+          "reviewRequired": "Revisión necesaria"
+        },
         "checksTotal": "{{count}} en total",
         "failed": "Con errores",
         "passed": "Con éxito",

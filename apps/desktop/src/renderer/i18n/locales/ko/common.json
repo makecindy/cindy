@@ -20287,6 +20287,16 @@
         "unresolvedLabel": "미해결 리뷰 코멘트",
         "checks": "검사",
         "following": "팔로우 중",
+        "comments": "댓글",
+        "unresolvedCount": "미해결 {{count}}개",
+        "approvals": "승인",
+        "running": "실행 중",
+        "queued": "대기 중",
+        "review": {
+          "approved": "승인됨",
+          "changesRequested": "변경 요청됨",
+          "reviewRequired": "검토 필요"
+        },
         "checksTotal": "총 {{count}}개",
         "failed": "실패",
         "passed": "통과",

@@ -20654,6 +20654,16 @@
         "unresolvedLabel": "Fils de revue non résolus",
         "checks": "Vérifications",
         "following": "Suivi en cours",
+        "comments": "Commentaires",
+        "unresolvedCount": "{{count}} en suspens",
+        "approvals": "Approbations",
+        "running": "En cours",
+        "queued": "En attente",
+        "review": {
+          "approved": "Approuvé",
+          "changesRequested": "Modifications demandées",
+          "reviewRequired": "Revue requise"
+        },
         "checksTotal": "{{count}} au total",
         "failed": "En échec",
         "passed": "Réussies",
