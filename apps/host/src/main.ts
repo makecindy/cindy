@@ -109,6 +109,8 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import WebSocket from 'ws';
 import { createHostWebSocketAgent, hostOutbound } from './outbound.mjs';
+import { DownloadError } from '../../desktop/src/main/downloader/types.js';
+import { createDownloader } from '../../desktop/src/main/downloader/service.js';
 import { getDefaultVoiceInputSettings } from '../../desktop/src/shared/voiceInputData.ts';
 import { DEFAULT_APPEARANCE_SETTINGS } from '../../desktop/src/shared/appearanceSettings.ts';
 import { createDefaultLayout } from '../../desktop/src/shared/layoutTree.ts';
@@ -303,7 +305,8 @@ import {
 } from './profile-settings.mjs';
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
-import { createHostSshPool } from './ssh/pool.js';
+import { createHostSshRuntime } from './ssh/runtime.js';
+import { createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
 import { createSnapshotProcess } from './snapshot-process.mjs';
 import { configureGhostSnapshotProcess, stopGuardedGhostSnapshotWrites } from '../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -743,6 +746,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       usageRecording.onProfileReleased();
       recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
       modelAccess?.resumeAfterProfileHold();
+      recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
@@ -1188,7 +1192,7 @@ const listProviders = createProviderCatalog({
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
 });
 let stopPluginAuthorization: (() => void) | null = null;
-let hostSshPool: ReturnType<typeof createHostSshPool> | null = null;
+let hostSsh: ReturnType<typeof createHostSshRuntime> | null = null;
 let platformClient: ReturnType<typeof createPlatformClientBridge> | null = null;
 let platformTools: ReturnType<typeof createHostPlatformTools> | null = null;
 let plugins: Awaited<ReturnType<typeof createHostPluginRuntime>> | null = null;
@@ -1726,7 +1730,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       return meta?.workDir && !meta.remoteHostId ? [meta.workDir] : [];
     },
   });
-  hostSshPool = createHostSshPool({
+  hostSsh = createHostSshRuntime({
     profileDir: dataDir,
     owner: getActiveDataOwnerPushStamp,
     db: getCurrentDbClientSnapshot,
@@ -1770,6 +1774,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     if (codexBinary) {
       activeCodexBinaryPath = codexBinary;
       codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: codexBinary,
+      sshCodex: hostSsh.codex,
       config: providerConfig, modelAccess: modelAccess!, availabilityPolicy: availabilityPolicy!, mcp: mcpRuntime,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
       // Coexistence plan A: the subscription bridge neither reconciles nor renews (agent/codex-runtime.ts).
@@ -1808,6 +1813,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       },
       toolLifecycleControl: taskPlugins.ghostToolLifecycleControl,
       codexRuntime,
+      sshCodex: hostSsh.codex,
       claudeProxy,
       providerConfig,
       mcpRuntime,
@@ -2079,6 +2085,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   });
   runtime.state = 'ready';
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
+  recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
   runtime.unavailable = null;
   telegram?.start();
   if (agentGraph && toolOwnerCurrent()) void ownerOrca.restoreReportQueues();
@@ -2652,6 +2659,7 @@ const runtimeSelection = createHostRuntimeSelection({
   createDbMessage: (sessionId, body) => insertSessionMessage(sessionId, body),
   pendingHandoff,
   listProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+  getSshCodex: () => hostSsh?.codex,
   userDataDir: profileDir,
   resolveConfiguredContextWindow: (...args) => {
     if (!agentGraph) throw new Error('agent runtime is not ready');
@@ -2752,9 +2760,13 @@ function writeProfileAppearance(patch: unknown) {
 let recoverNativeSkillUninstalls: ReturnType<typeof import('./skills/skillhub-uninstall.js').createSkillhubUninstall>['recover'] | undefined;
 let nativeSkillHandoff: ReturnType<typeof import('./skills/skillhub-uninstall.js').createSkillhubUninstall>['handoff'] | undefined;
 let nativeSkillDraining: ReturnType<typeof import('./skills/skillhub-uninstall.js').createSkillhubUninstall>['isDraining'] | undefined;
+let recoverSkillInstalls: ReturnType<typeof import('./skills/skillhub-install.js').createSkillhubInstall>['recover'] | undefined;
+let drainSkillInstalls: (() => Promise<void>) | undefined;
+const downloadSkillPackage = createDownloader();
 async function withNativeSkillHandoff<T>(transition: () => T, kind: 'owner' | 'profile' = 'owner'): Promise<T> {
-  if (nativeSkillHandoff) return nativeSkillHandoff(kind, transition, stopGuardedGhostSnapshotWrites);
-  await stopGuardedGhostSnapshotWrites();
+  const stopWriters = async () => { await Promise.all([stopGuardedGhostSnapshotWrites(), drainSkillInstalls?.()]); };
+  if (nativeSkillHandoff) return nativeSkillHandoff(kind, transition, stopWriters);
+  await stopWriters();
   return transition();
 }
 async function beginHostOwnerHandoff(): Promise<() => void> {
@@ -2767,7 +2779,7 @@ async function beginHostOwnerHandoff(): Promise<() => void> {
     throw error;
   }
 }
-const reportSkillRecoveryError = () => hostLog.warn('Skill uninstall recovery remains pending');
+const reportSkillRecoveryError = () => hostLog.warn('Skill install or uninstall recovery remains pending');
 
 const hostGoal = createHostGoalRuntime({
   input: {
@@ -2792,7 +2804,6 @@ const hostGoal = createHostGoalRuntime({
   }),
   logger: createLogger('goal-host'),
 });
-
 const ipcLog = createLogger('host-ipc');
 /** `pluginApiBaseUrl` of the current endpoint manifest; empty when the manifest has none. */
 const pluginMarketBaseUrl = () => {
@@ -2920,7 +2931,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
         } };
       },
     },
-    getSshPool: () => hostSshPool,
+    getSshRuntime: () => hostSsh,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],
     taskProjections: {
@@ -2940,6 +2951,13 @@ const ipcRoute = createSkillhubHostIpcRoute({
       registerUninstallRecovery: recovery => { recoverNativeSkillUninstalls = recovery; },
       registerUninstallHandoff: (handoff, draining) => { nativeSkillHandoff = handoff; nativeSkillDraining = draining; },
       getProjectSkillMaker: () => agentGraph?.maker,
+      registerInstallRecovery: (recovery, drain) => { recoverSkillInstalls = recovery; drainSkillInstalls = drain; },
+      installProgress: ({ document, owner }, progress) => eventHub.publishNativeProgress({ document, ownerStamp: owner, progress }),
+      installDownload: (options, check) => downloadSkillPackage({ ...options,
+        request: (url, init) => hostOutbound.guardedOutboundFetch(url, { ...init, credentials: 'omit' }, () => {
+          try { check(); }
+          catch { throw new DownloadError('URL_POLICY', 'Skill download authorization changed'); }
+        }) }),
       onUninstallRecoveryError: reportSkillRecoveryError,
       getMaker: () => {
         if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is not ready');
@@ -3145,8 +3163,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
   allowOwnerDrainSettlement: () => nativeSkillDraining?.('owner') ?? false,
   assertWritable: assertHostIpcWritable,
-  // Every window call passes here: successes at debug, anything else stays visible.
-  log: event => (event.outcome === 'ok' ? ipcLog.debug('ipc call', event) : ipcLog.warn('ipc call', event)),
+  log: createHostIpcLogger(ipcLog),
 });
 
 setClaudeBackgroundActivityBroadcaster((payload) => {
@@ -4005,8 +4022,8 @@ async function disposeOwnerRuntime(): Promise<void> {
     // Settle disconnected platform calls before Maker awaits task-close hooks.
     // Client-owned OS sessions are released by its authenticated socket teardown.
     platformClient?.close();
-    await attempt(() => hostSshPool?.close());
-    hostSshPool = null;
+    await attempt(() => hostSsh?.close());
+    hostSsh = null;
     await attempt(() => drainingOrca);
     await attempt(() => inputQueue.dispose());
     await attempt(() => (agentGraph?.maker as { shutdown?: () => Promise<void> } | undefined)?.shutdown?.());
@@ -4158,6 +4175,7 @@ const accountSwitcher = createHostAccountSwitcher({
       releaseBoundary();
       if (!isAppSessionBoundaryPending() && runtime.state === 'ready') {
         recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
+        recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
       }
     }
   },
@@ -4169,6 +4187,7 @@ const accountSwitcher = createHostAccountSwitcher({
       releaseBoundary();
       if (!isAppSessionBoundaryPending() && runtime.state === 'ready') {
         recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
+        recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
       }
     }
   },

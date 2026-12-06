@@ -120,6 +120,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:provider:run-location:set': '52420ad15034556f',
   'maker:remote-ssh:connect': 'a4450a4ba138d3e4',
   'maker:remote-ssh:disconnect': '13b6980eaef9a2d8',
+  'maker:remote-ssh:list-codex-models': '9eb252ac436accfd',
   'maker:schedule:create': '9bf501c03524f210',
   'maker:schedule:create:v2': '085f2245eac16a6e',
   'maker:schedule:delete': '24b20d52f7849809',
@@ -188,6 +189,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'plugin-author:update-plugin': '7cb7254ae4289f13',
   'plugin-market:author-usage': '3f86b60f29787b93',
   'plugin-market:git-preflight': 'c4c81c4f8dc6106e',
+  'skillhub:cancel-install': '65f66f1507878b01',
   'skillhub:compare-published': '3cfe0733cb3dc4f3',
   'skillhub:get-folder-hash': '249470689289b225',
   'skillhub:get-my-depts': 'a323bdd45ebc0efe',
@@ -198,12 +200,16 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'skillhub:get-usage-diagnosis-context': 'e35d9cbd861d2b20',
   'skillhub:get-usage-summary': '54e54d36a3b4d037',
   'skillhub:has-snapshot': '0f894eb27ccd3620',
+  'skillhub:import-local': '6823f4b174a8a23d',
   'skillhub:info': '7139ecd3847c903a',
+  'skillhub:install': '21eb37dc25a0a5f6',
   'skillhub:list-categories': 'c8f9fdee5fd3649a',
   'skillhub:list-children': 'ea808ab26eb3e3fa',
   'skillhub:list-market': '88c8882b3c191ac5',
   'skillhub:list-published-versions': '10e66a1b5d83548b',
   'skillhub:list-user-teams': '2d7e36a4e5fddb35',
+  'skillhub:pick-destination': '54461f3d315154d4',
+  'skillhub:pick-local': 'ff28300a85a37cf3',
   'skillhub:read-published-file': 'c94886f23059d0de',
   'skillhub:read-raw': 'd2f898d2e34c0d1c',
   'skillhub:read-sibling-file': '6e7ded08e392f115',
@@ -226,6 +232,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'worktree:list-branches': 'f41e381617158713',
   'worktree:provisioning:list': '597de952ca8913bd',
   'worktree:removal-preview': '2c95f09037da777c',
+  'worktree:restore-status': 'e38a96ac12e9e491',
   'worktree:storage-overview': 'f0e75df7575604b9',
   'worktree:suggest-name': '83b05349920f86ac',
   'worktree:workspace-clutter-summary': '0a95abdb424716a9',
@@ -308,6 +315,29 @@ describe('host IPC registry', () => {
     expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: '1' }])).toBe('argument 1.page must be a finite number');
     expect(checkHostIpcValue({ type: 'object', properties: {} }, { [identity]: 1 }, 'result'))
       .toBe(`result.${identity} is not part of the contract`);
+  });
+
+  it('validates the SSH Codex provider and its nested model projection', () => {
+    const { result } = findHostIpcEntry('maker:remote-ssh:list-codex-models')!;
+    const model = {
+      id: 'fixture-model', name: 'Fixture', group: 'gpt', sortOrder: 0, contextWindow: 272_000,
+      efforts: [], defaultEffort: null, status: 'active', defaultEnabled: true,
+      supportsUltrafastMode: false, discoveredMetadata: { defaultEffort: 'minimal' },
+    };
+    const provider = {
+      id: 'openai', name: 'Codex', source: 'builtin', connected: true, agents: ['codex'],
+      auth: { method: 'oauth', native: 'codex' },
+      routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
+      models: { codex: [model] },
+    };
+    expect(checkHostIpcValue(result, [provider])).toBeNull();
+    expect(checkHostIpcValue(result, [{ id: 'openai' }])).toBe('value[0].name must be a string');
+    expect(checkHostIpcValue(result, [{ ...provider, models: { codex: [{}] } }]))
+      .toBe('value[0].models.codex[0].id must be a string');
+    expect(checkHostIpcValue(result, [{ ...provider, models: { codex: [{ ...model, effort: 'low' }] } }]))
+      .toBe('value[0].models.codex[0].effort is not part of the contract');
+    expect(checkHostIpcValue(result, [{ ...provider, models: { codex: [{ ...model, defaultEffort: 'minimal' }] } }]))
+      .toBe('value[0].models.codex[0].defaultEffort is not an allowed value');
   });
 
   it('checks the plugin author result fields without requiring optional server fields', () => {

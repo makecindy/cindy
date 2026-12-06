@@ -1106,7 +1106,7 @@
 | `maker:remote-ssh:has-any-auto-connect-host` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:install-agent` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:list` | invoke | A（设备互联与远程执行） | — | 7 | `remote-ssh/index.ts` |
-| `maker:remote-ssh:list-codex-models` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
+| `maker:remote-ssh:list-codex-models` | invoke | contract | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:list-local-keys` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:list-remote-dir` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:mkdir-p-remote` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
@@ -1537,7 +1537,7 @@
 | `sidebar-tab-window:presentation-ready` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `sidebar-tab-window/ipc.ts` |
 | `sidebar-tab-window:renderer-ready` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 1 | `sidebar-tab-window/ipc.ts` |
 | `sidebar-tab-window:teardown-done` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `sidebar-tab-window/ipc.ts` |
-| `skillhub:cancel-install` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:cancel-install` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:cancel-publish` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:compare-published` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:delete-published` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
@@ -1550,15 +1550,16 @@
 | `skillhub:get-usage-diagnosis-context` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:get-usage-summary` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:has-snapshot` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:import-local` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:import-local` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:info` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:install` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:install` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:list-categories` | invoke | contract | — | 1 | `skillhub/registerIpc.ts` |
 | `skillhub:list-children` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:list-market` | invoke | contract | — | 1 | `skillhub/registerIpc.ts` |
 | `skillhub:list-published-versions` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:list-user-teams` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:pick-local` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:pick-destination` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:pick-local` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:publish` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-published-file` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-raw` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
@@ -1803,7 +1804,7 @@
 | `worktree:provisioning:retry` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:removal-preview` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:restore-for-session` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:restore-status` | invoke | A（git 与工作树） | — | 15 | `worktree/index.ts` |
+| `worktree:restore-status` | invoke | contract | — | 15 | `worktree/index.ts` |
 | `worktree:reveal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `worktree/index.ts` |
 | `worktree:set-auto-cleanup-policy` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:storage-overview` | invoke | contract | — | 0 | `worktree/index.ts` |

@@ -30,6 +30,7 @@ import type {
   UserMessage,
 } from '@cindy/maker-core';
 
+import { sharedTurnRejectionDiagnostic } from '../sharedTurnRejection';
 import type { ExecutorAction } from '../executor/gate';
 import type { ExecutorConfirmation } from '../executor/executor';
 import type { ExecutorWorkspace } from '../executor/workspace';
@@ -586,7 +587,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
             sendOwnerOptions = previousOwnerOptions;
           }
           if (rejected) {
-            throw new TurnDispatchRejectedError(error.message, { cause: error });
+            throw new TurnDispatchRejectedError(error.message, {
+              cause: error,
+              diagnostic: sharedTurnRejectionDiagnostic(error.message),
+            });
           }
         }
         throw error;
