@@ -12,7 +12,7 @@ import {
   AwayGuardController,
   awayGuardFailure,
   consoleSessionLocked,
-  hasExternalDisplaySleepAssertion,
+  parseExternalDisplaySleepAssertion,
   parseWindowsDisplayOffMs,
 } from './awayGuard';
 import {
@@ -133,17 +133,17 @@ function collectOwnPids(): Set<number> {
   return pids;
 }
 
-/** Fail-safe: return false on unsupported platforms, command errors, timeouts, or unparseable output. */
-async function readExternalDisplaySleepAssertion(): Promise<boolean> {
-  if (process.platform !== 'darwin') return false;
+/** Fail-safe: return null on unsupported platforms, command errors, timeouts, or unparseable output. */
+async function readExternalDisplaySleepAssertion(): Promise<boolean | null> {
+  if (process.platform !== 'darwin') return null;
   try {
     const { stdout } = await exec('/usr/bin/pmset', ['-g', 'assertions'], {
       timeout: 5000,
       maxBuffer: 256 * 1024,
     });
-    return hasExternalDisplaySleepAssertion(stdout, collectOwnPids());
+    return parseExternalDisplaySleepAssertion(stdout, collectOwnPids());
   } catch {
-    return false;
+    return null;
   }
 }
 

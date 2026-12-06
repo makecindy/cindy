@@ -21,7 +21,7 @@ import {
   AWAY_GUARD_RETRY_MS,
   AwayGuardController,
   consoleSessionLocked,
-  hasExternalDisplaySleepAssertion,
+  parseExternalDisplaySleepAssertion,
   parseWindowsDisplayOffMs,
   type AwayGuardDeps,
 } from '../awayGuard';
@@ -444,21 +444,28 @@ describe('AwayGuardController', () => {
     expect(guard.masked).toBe(false);
   });
 
-  it('fails safe and still covers when external assertion probing throws, even after an active assertion', async () => {
-    let mode: 'active' | 'throw' = 'active';
-    const { state, guard, away } = setup({
-      externalDisplaySleepPrevented: async () => {
-        if (mode === 'throw') throw new Error('pmset timeout');
-        return true;
-      },
-    });
-    await away(AWAY_GUARD_ASSERTION_CHECK_MS);
-    expect(state.events).toEqual([]);
-    mode = 'throw';
-    await away(AWAY_MS);
-    expect(state.events).toEqual(['show']);
-    expect(guard.masked).toBe(true);
-  });
+  it.each(['throw', 'null'] as const)(
+    'fails safe without extending the away timer when probing fails (%s) after an active assertion',
+    async (failureMode) => {
+      let failed = false;
+      const { state, guard, away } = setup({
+        externalDisplaySleepPrevented: async () => {
+          if (!failed) return true;
+          if (failureMode === 'throw') throw new Error('pmset timeout');
+          return null;
+        },
+      });
+      await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+      expect(state.events).toEqual([]);
+      // Probe fails at the next periodic interval: must NOT move ownerInputAt forward.
+      failed = true;
+      await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+      expect(state.events).toEqual([]);
+      await away(AWAY_MS - AWAY_GUARD_ASSERTION_CHECK_MS);
+      expect(state.events).toEqual(['show']);
+      expect(guard.masked).toBe(true);
+    },
+  );
 
   it('re-reads owner input after an in-flight probe so resumed input is not covered and unreadable input releases awake', async () => {
     let resolveProbe!: (value: boolean) => void;
@@ -530,7 +537,7 @@ describe('AwayGuardController', () => {
 });
 
 // Issue #15997: parse macOS `pmset -g assertions` for external display-sleep preventers.
-describe('hasExternalDisplaySleepAssertion', () => {
+describe('parseExternalDisplaySleepAssertion', () => {
   const OWN_PIDS = [38138, 38441];
   const SYSTEM_HEADER = [
     '2026-12-06 14:50:48 +0800 ',
@@ -630,10 +637,10 @@ describe('hasExternalDisplaySleepAssertion', () => {
       false,
       [...SYSTEM_HEADER, ...KERNEL_FOOTER].join('\n'),
     ],
-    ['empty output (fail-safe)', false, ''],
-    ['unparseable output (fail-safe)', false, 'pmset: error reading assertions\nPreventUserIdleDisplaySleep 1'],
+    ['empty output (fail-safe null)', null, ''],
+    ['unparseable output (fail-safe null)', null, 'pmset: error reading assertions\nPreventUserIdleDisplaySleep 1'],
   ])('%s -> %s', (_label, expected, output) => {
-    expect(hasExternalDisplaySleepAssertion(output, OWN_PIDS)).toBe(expected);
+    expect(parseExternalDisplaySleepAssertion(output, OWN_PIDS)).toBe(expected);
   });
 });
 

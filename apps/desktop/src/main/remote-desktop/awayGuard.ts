@@ -35,12 +35,14 @@ export interface AwayGuardDeps {
    */
   msSinceOwnerInput(): number | null;
   /**
-   * Optional: true while another app (excluding Cindy itself) holds a display-sleep
-   * prevention assertion (e.g. video playback, presentation, meeting). While true,
-   * the automatic away cover defers and refreshes the absence baseline; manual
-   * preview and remote-exit covers are unaffected. Fail-safe: errors return false.
+   * Optional: whether another app (excluding Cindy itself) holds a display-sleep
+   * prevention assertion (e.g. video playback, presentation, meeting), or null when
+   * the assertion list cannot be read. While true, the automatic away cover defers
+   * and refreshes the absence baseline; a confirmed false after an active assertion
+   * restarts the away countdown; null or errors fail safe without delaying cover.
+   * Manual preview and remote-exit covers are unaffected.
    */
-  externalDisplaySleepPrevented?(): boolean | Promise<boolean>;
+  externalDisplaySleepPrevented?(): boolean | null | Promise<boolean | null>;
   /** Owner absence after which the cover goes up. */
   awayAfterMs(): number;
   keepDisplayAwake(awake: boolean): void;
@@ -90,12 +92,13 @@ const PMSET_CREATED_FOR_PID = /^\s+Created for PID:\s*(\d+)\b/i;
  * outside `ownPids`. System-internal assertions (`InternalPreventDisplaySleep`,
  * `powerd` without an external target PID) and non-display assertions
  * (`PreventUserIdleSystemSleep`, `NoIdleSleepAssertion`, `UserIsActive`) are ignored.
- * Fail-safe: empty or unreadable output returns false.
+ * Returns null when the owning-process section is missing or unreadable so callers can
+ * distinguish a failed/empty read from a confirmed absence of external assertions.
  */
-export function hasExternalDisplaySleepAssertion(
+export function parseExternalDisplaySleepAssertion(
   pmsetAssertions: string,
   ownPids: Iterable<number>,
-): boolean {
+): boolean | null {
   const excluded = new Set<number>();
   for (const pid of ownPids) {
     if (Number.isInteger(pid) && pid > 0) excluded.add(pid);
@@ -137,6 +140,7 @@ export function hasExternalDisplaySleepAssertion(
       if (createdFor) current.createdForPid = Number.parseInt(createdFor[1], 10);
     }
   }
+  if (!inOwningSection) return null;
   return isExternalDisplayAssertion(current);
 }
 
@@ -464,10 +468,12 @@ export class AwayGuardController {
     }
   }
 
-  /** Fail-safe: any error probing external assertions returns false so protection is never skipped. */
+  /** Fail-safe: null or any error probing external assertions never skips or delays protection. */
   private async readExternalDisplaySleepPrevented(): Promise<{ prevented: boolean; failed: boolean }> {
     try {
-      return { prevented: (await this.deps.externalDisplaySleepPrevented?.()) === true, failed: false };
+      const result = await this.deps.externalDisplaySleepPrevented?.();
+      if (result === null || result === undefined) return { prevented: false, failed: true };
+      return { prevented: result, failed: false };
     } catch {
       return { prevented: false, failed: true };
     }
