@@ -49,9 +49,59 @@ describe("dingtalk inbound normalization", () => {
     );
     expect(audio && parseInboundContent(audio).text).toBe("明天提醒我");
 
+    // 没有下载凭据的视频仍然只能如实标不支持。
     const video = parseInboundEnvelope(envelope({ msgtype: "video" }));
     expect(video && parseInboundContent(video).unsupported).toEqual([
-      { type: "video", label: "视频" },
+      { type: "video", label: "视频（没有可用的下载凭据）" },
+    ]);
+  });
+
+  // #14765: 钉钉在「人与机器人单聊」里支持文件 / 视频, 回调已经带 downloadCode,
+  // 以前被直接标成不支持丢掉。群聊里平台不投递这些类型, 收到也要如实回执。
+  it("keeps downloadable files and videos from direct chats", () => {
+    const file = parseInboundEnvelope(
+      envelope({
+        msgtype: "file",
+        content: { downloadCode: "file-1", fileName: "报价.xlsx" },
+      }),
+    );
+    expect(file && parseInboundContent(file)).toMatchObject({
+      text: "",
+      downloadCodes: [],
+      files: [
+        { downloadCode: "file-1", fileName: "报价.xlsx", kind: "file" },
+      ],
+      unsupported: [],
+    });
+
+    const video = parseInboundEnvelope(
+      envelope({
+        msgtype: "video",
+        content: { downloadCode: "video-1", fileName: "clip.mp4" },
+      }),
+    );
+    expect(video && parseInboundContent(video).files).toEqual([
+      { downloadCode: "video-1", fileName: "clip.mp4", kind: "video" },
+    ]);
+  });
+
+  it("reports group chats and missing download codes as unsupported", () => {
+    const group = parseInboundEnvelope(
+      envelope({
+        conversationType: "2",
+        msgtype: "file",
+        content: { downloadCode: "file-1", fileName: "报价.xlsx" },
+      }),
+    );
+    expect(group && parseInboundContent(group).unsupported).toEqual([
+      { type: "file", label: "文件（群聊不支持）" },
+    ]);
+
+    const noCode = parseInboundEnvelope(
+      envelope({ msgtype: "file", content: { fileName: "报价.xlsx" } }),
+    );
+    expect(noCode && parseInboundContent(noCode).unsupported).toEqual([
+      { type: "file", label: "文件（没有可用的下载凭据）" },
     ]);
   });
 

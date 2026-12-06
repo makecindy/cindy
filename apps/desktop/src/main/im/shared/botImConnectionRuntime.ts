@@ -301,6 +301,19 @@ export async function stopBotImConnections(): Promise<void> {
   for (const live of [...instances.values()]) await releaseInstance(live);
 }
 
+/**
+ * 账号边界: 立刻中止伙伴连接里在途的入站下载。
+ *
+ * 伙伴连接各有一份自己的传输层实例, 设置页那份单例的中止覆盖不到它们。
+ * 不中止的话登出／换号时序列化账号作用域要等这段下载跑完(最长 30s / 30MiB),
+ * 事件最后又会被账号门丢弃 —— 白等, 还可能留下没人认领的写入。
+ */
+export function abortBotImInboundDownloads(): void {
+  for (const live of instances.values()) {
+    if (live.transport.kind === 'dingtalk') live.transport.im.abortInboundDownloads();
+  }
+}
+
 /** Match an existing session link against the verified, currently connected direct chat. */
 export function getBotIMessageDirectTarget(botId: string, routeKey: string | null) {
   const target = resolveBotIMessageTarget(botId, routeKey);

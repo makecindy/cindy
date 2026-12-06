@@ -86,12 +86,14 @@ function validCredentialFetcher() {
   );
 }
 
-describe('DingTalk connection recovery', () => {
-  it('backs off repeated failures and cancels retries when credentials are cleared', async () => {
+describe("DingTalk connection recovery", () => {
+  it("backs off repeated failures and cancels retries when credentials are cleared", async () => {
     vi.useFakeTimers();
-    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
     const { host } = makeHost();
-    const fetcher = vi.fn<typeof fetch>().mockRejectedValue(new Error('offline'));
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockRejectedValue(new Error("offline"));
     const im = new DingTalkIM(host, { fetcher });
     try {
       await im.init();
@@ -104,7 +106,7 @@ describe('DingTalk connection recovery', () => {
       await im.clearCredentials();
       await vi.advanceTimersByTimeAsync(60_000);
       expect(fetcher).toHaveBeenCalledTimes(3);
-      expect(im.getStatus().kind).toBe('idle');
+      expect(im.getStatus().kind).toBe("idle");
     } finally {
       await im.dispose();
       random.mockRestore();
@@ -112,13 +114,17 @@ describe('DingTalk connection recovery', () => {
     }
   });
 
-  it('recovers a dropped stream without enabling the SDK retry loop', async () => {
+  it("recovers a dropped stream without enabling the SDK retry loop", async () => {
     vi.useFakeTimers();
     const { host } = makeHost();
     const clients: FakeClient[] = [];
     const im = new DingTalkIM(host, {
       fetcher: validCredentialFetcher(),
-      clientFactory: () => { const client = new FakeClient(); clients.push(client); return client; },
+      clientFactory: () => {
+        const client = new FakeClient();
+        clients.push(client);
+        return client;
+      },
     });
     const received = vi.fn();
     im.onMessage(received);
@@ -131,56 +137,330 @@ describe('DingTalk connection recovery', () => {
       clients[0].connected = false;
       await vi.advanceTimersByTimeAsync(3_000);
       expect(clients).toHaveLength(2);
-      expect(im.getStatus().kind).toBe('connected');
+      expect(im.getStatus().kind).toBe("connected");
       clients[1].emit(directMessage());
-      clients[0].emit(directMessage({ msgId: 'stale-client' }));
+      clients[0].emit(directMessage({ msgId: "stale-client" }));
       await vi.advanceTimersByTimeAsync(0);
       expect(received).toHaveBeenCalledOnce();
-      clients[1].emit(directMessage({ msgId: 'new-message' }));
+      clients[1].emit(directMessage({ msgId: "new-message" }));
       await vi.advanceTimersByTimeAsync(0);
       expect(received).toHaveBeenCalledTimes(2);
       await im.dispose();
       await vi.advanceTimersByTimeAsync(60_000);
       expect(clients).toHaveLength(2);
-    } finally { await im.dispose(); vi.useRealTimers(); }
-  });
-
-  it('does not open a socket when disposed during credential validation', async () => {
-    const { host } = makeHost();
-    let resolve!: (response: Response) => void;
-    const fetcher = vi.fn<typeof fetch>(() => new Promise((done) => { resolve = done; }));
-    const clientFactory = vi.fn(() => new FakeClient());
-    const im = new DingTalkIM(host, { fetcher, clientFactory });
-    const starting = im.init();
-    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
-    await im.dispose();
-    resolve(new Response(JSON.stringify({ accessToken: 'token', expireIn: 7200 })));
-    await starting;
-    expect(clientFactory).not.toHaveBeenCalled();
-    expect(im.getStatus().kind).toBe('idle');
-  });
-
-  it.each(['recover', 'dispose', 'auth'])('handles startup failure: %s', async (outcome) => {
-    vi.useFakeTimers();
-    const { host } = makeHost();
-    const fetcher = validCredentialFetcher();
-    if (outcome === 'auth') {
-      fetcher.mockResolvedValueOnce(new Response('{}', { status: 401 }));
-    } else {
-      fetcher.mockRejectedValueOnce(new Error('network down'));
-    }
-    const im = new DingTalkIM(host, { fetcher, clientFactory: () => new FakeClient() });
-    try {
-      await im.init();
-      if (outcome === 'dispose') await im.dispose();
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(fetcher).toHaveBeenCalledTimes(outcome === 'recover' ? 2 : 1);
-      if (outcome === 'recover') expect(im.getStatus().kind).toBe('connected');
     } finally {
       await im.dispose();
       vi.useRealTimers();
     }
   });
+
+  // Issue #15314: a same-generation reconnect swaps the API client but keeps
+  // the connection generation, so an in-flight inbound download must survive
+  // it: the parked request is neither cancelled nor lost.
+  it("keeps an in-flight download alive across a same-generation reconnect", async () => {
+    vi.useFakeTimers();
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const fileBytes = Uint8Array.from([0x50, 0x4b, 0x03, 0x04]);
+    const fetchRemoteImage = vi.fn(async () => ({
+      buffer: fileBytes,
+      mimeType: "application/octet-stream",
+    }));
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => {
+        throw new Error("unexpected image cache");
+      }),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    const stage = vi.fn(async () => ({
+      absPath: "/staging/quote.xlsx",
+      discard: async () => {},
+    }));
+    host.files = { stage };
+
+    let calls = 0;
+    let signedUrlSignal: AbortSignal | null | undefined;
+    let releaseSignedUrl!: (response: Response) => void;
+    const fetcher = vi.fn<typeof fetch>(async (_input, init) => {
+      calls += 1;
+      if (calls === 1)
+        return new Response(
+          JSON.stringify({ accessToken: "token", expireIn: 7200 }),
+        );
+      if (calls === 2) {
+        // 取签名链接这一步挂起，直到同代重连之后再放行。
+        signedUrlSignal = init?.signal;
+        return await new Promise<Response>((resolve, reject) => {
+          releaseSignedUrl = resolve;
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new Error("signed url request aborted")),
+            { once: true },
+          );
+        });
+      }
+      // 同代重连后的令牌刷新。
+      return new Response(
+        JSON.stringify({ accessToken: "token-2", expireIn: 7200 }),
+      );
+    });
+
+    const clients: FakeClient[] = [];
+    const im = new DingTalkIM(host, {
+      clientFactory: () => {
+        const client = new FakeClient();
+        clients.push(client);
+        return client;
+      },
+      fetcher,
+    });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    try {
+      await im.init();
+      clients[0].emit(
+        directMessage({
+          msgId: "file-reconnect",
+          msgtype: "file",
+          content: { downloadCode: "download-file", fileName: "quote.xlsx" },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      // 流断了：同代自动重连（连接代次不变）。
+      clients[0].connected = false;
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(clients).toHaveLength(2);
+      expect(im.getStatus().kind).toBe("connected");
+
+      // 同代重连不得取消在途下载。
+      expect(signedUrlSignal?.aborted).toBe(false);
+
+      releaseSignedUrl(
+        new Response(
+          JSON.stringify({
+            downloadUrl: "https://temporary-media.example-cdn.net/signed/file",
+          }),
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(received).toHaveLength(1);
+      expect(received[0]?.attachments).toEqual([
+        expect.objectContaining({
+          kind: "file",
+          absPath: "/staging/quote.xlsx",
+          originalName: "quote.xlsx",
+        }),
+      ]);
+      expect(received[0]?.unsupported).toEqual([]);
+    } finally {
+      await im.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  // Issue #15314, queued case: while the replacement client is still being
+  // validated, the lane queue can start the next accepted file envelope. It
+  // must use the API that accepted it, not `this.api`, which is null in that
+  // same-generation reconnect window.
+  it("runs a queued file download on the API that accepted it during a reconnect window", async () => {
+    vi.useFakeTimers();
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const fileBytes = Uint8Array.from([0x50, 0x4b, 0x03, 0x04]);
+    const fetchRemoteImage = vi.fn(async () => ({
+      buffer: fileBytes,
+      mimeType: "application/octet-stream",
+    }));
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => {
+        throw new Error("unexpected image cache");
+      }),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    let staged = 0;
+    const stage = vi.fn(async () => {
+      staged += 1;
+      return {
+        absPath: `/staging/quote-${staged}.xlsx`,
+        discard: async () => {},
+      };
+    });
+    host.files = { stage };
+
+    let calls = 0;
+    let releaseSignedUrl!: (response: Response) => void;
+    let releaseReconnectToken!: (response: Response) => void;
+    const fetcher = vi.fn<typeof fetch>(async (_input, init) => {
+      calls += 1;
+      if (calls === 1)
+        return new Response(
+          JSON.stringify({ accessToken: "token", expireIn: 7200 }),
+        );
+      if (calls === 2) {
+        // 第一条文件消息的签名 URL 挂起，覆盖第二条消息的排队窗口。
+        return await new Promise<Response>((resolve, reject) => {
+          releaseSignedUrl = resolve;
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new Error("signed url request aborted")),
+            { once: true },
+          );
+        });
+      }
+      if (calls === 3) {
+        // 同代重连卡在凭证校验：旧 API 槽位已被清空，替代客户端还没装上。
+        return await new Promise<Response>((resolve) => {
+          releaseReconnectToken = resolve;
+        });
+      }
+      // 排队中的第二条消息继续用被绑定旧 API 的已缓存令牌取签名链接。
+      return new Response(
+        JSON.stringify({
+          downloadUrl: "https://temporary-media.example-cdn.net/signed/file",
+        }),
+      );
+    });
+
+    const clients: FakeClient[] = [];
+    const im = new DingTalkIM(host, {
+      clientFactory: () => {
+        const client = new FakeClient();
+        clients.push(client);
+        return client;
+      },
+      fetcher,
+    });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    try {
+      await im.init();
+      clients[0].emit(
+        directMessage({
+          msgId: "queued-file-1",
+          msgtype: "file",
+          content: { downloadCode: "download-file-1", fileName: "quote.xlsx" },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      // 第一条还在下载时，同 lane 第二条已经排队并被旧 API 接受。
+      clients[0].emit(
+        directMessage({
+          msgId: "queued-file-2",
+          msgtype: "file",
+          content: { downloadCode: "download-file-2", fileName: "quote.xlsx" },
+        }),
+      );
+
+      clients[0].connected = false;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(clients).toHaveLength(1);
+      expect(fetcher).toHaveBeenCalledTimes(3);
+
+      // 在替代客户端装好前放行第一条；完成后 lane 立即启动第二条。
+      releaseSignedUrl(
+        new Response(
+          JSON.stringify({
+            downloadUrl: "https://temporary-media.example-cdn.net/signed/file",
+          }),
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(received).toHaveLength(2);
+      expect(fetcher).toHaveBeenCalledTimes(4);
+
+      releaseReconnectToken(
+        new Response(JSON.stringify({ accessToken: "token-2", expireIn: 7200 })),
+      );
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(clients).toHaveLength(2);
+      expect(im.getStatus().kind).toBe("connected");
+
+      expect(received.map((event) => event.messageId)).toEqual([
+        "queued-file-1",
+        "queued-file-2",
+      ]);
+      expect(received.map((event) => event.unsupported)).toEqual([[], []]);
+      expect(received.map((event) => event.attachments)).toEqual([
+        [
+          expect.objectContaining({
+            kind: "file",
+            absPath: "/staging/quote-1.xlsx",
+            originalName: "quote.xlsx",
+          }),
+        ],
+        [
+          expect.objectContaining({
+            kind: "file",
+            absPath: "/staging/quote-2.xlsx",
+            originalName: "quote.xlsx",
+          }),
+        ],
+      ]);
+    } finally {
+      await im.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not open a socket when disposed during credential validation", async () => {
+    const { host } = makeHost();
+    let resolve!: (response: Response) => void;
+    const fetcher = vi.fn<typeof fetch>(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    const clientFactory = vi.fn(() => new FakeClient());
+    const im = new DingTalkIM(host, { fetcher, clientFactory });
+    const starting = im.init();
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    await im.dispose();
+    resolve(
+      new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+    );
+    await starting;
+    expect(clientFactory).not.toHaveBeenCalled();
+    expect(im.getStatus().kind).toBe("idle");
+  });
+
+  it.each(["recover", "dispose", "auth"])(
+    "handles startup failure: %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const { host } = makeHost();
+      const fetcher = validCredentialFetcher();
+      if (outcome === "auth") {
+        fetcher.mockResolvedValueOnce(new Response("{}", { status: 401 }));
+      } else {
+        fetcher.mockRejectedValueOnce(new Error("network down"));
+      }
+      const im = new DingTalkIM(host, {
+        fetcher,
+        clientFactory: () => new FakeClient(),
+      });
+      try {
+        await im.init();
+        if (outcome === "dispose") await im.dispose();
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(fetcher).toHaveBeenCalledTimes(outcome === "recover" ? 2 : 1);
+        if (outcome === "recover")
+          expect(im.getStatus().kind).toBe("connected");
+      } finally {
+        await im.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 function outboundImageFetcher() {
@@ -399,10 +679,13 @@ describe("DingTalkIM", () => {
   it.each(['', ' \n '])('does not send an empty final %j', async (text) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
-    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const im = new DingTalkIM(host, {
+      clientFactory: () => new FakeClient(),
+      fetcher,
+    });
     await im.init();
     fetcher.mockClear();
-    await im.commitFinal({ userId: 'owner-1', text, terminal: 'done' });
+    await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
     expect(fetcher).not.toHaveBeenCalled();
     await im.dispose();
   });
@@ -421,7 +704,9 @@ describe("DingTalkIM", () => {
     await vi.waitFor(() => expect(received).toHaveLength(1));
     let decide!: (value: string) => void;
     const shared = {
-      result: new Promise<string>((resolve) => { decide = resolve; }),
+      result: new Promise<string>((resolve) => {
+        decide = resolve;
+      }),
       decide: vi.fn(() => true),
     };
     const prompt = "**Confirm**";
@@ -695,6 +980,7 @@ describe("DingTalkIM", () => {
     expect(fetchRemoteImage).toHaveBeenCalledWith(
       "https://temporary-media.example-cdn.net/signed/image",
       20 * 1024 * 1024,
+      { signal: expect.any(AbortSignal) },
     );
     expect(received[0]?.attachments).toEqual([
       expect.objectContaining({
@@ -703,6 +989,568 @@ describe("DingTalkIM", () => {
         mimeType: "image/png",
       }),
     ]);
+  });
+
+  // Codex P1（#14801 复审）：缓存命中也要按 staging 复用 —— 命中即 pin 会在
+  // 消息落库前把 blob 固定成用户附件；这条投递随后被丢弃（换代／去重／账号门）
+  // 时仓里留下没有 session owner 的孤儿 blob，回收器永远清不掉。
+  // 最小失败输入：去掉 getCachedImage 的 staging: true，本用例会看到 options 里没有它。
+  it("keeps a cached inbound image staged until message persistence", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const getCachedImage = vi.fn(async () => ({
+      absPath: "/media/cached.png",
+      url: "cindy-media://cached.png",
+      mimeType: "image/png",
+    }));
+    const fetchRemoteImage = vi.fn(async () => ({
+      buffer: Uint8Array.from([0x89, 0x50, 0x4e, 0x47]),
+      mimeType: "image/png",
+    }));
+    host.media = {
+      getCachedImage,
+      cacheImage: vi.fn(async () => ({
+        absPath: "/media/unreachable.png",
+        url: "cindy-media://unreachable.png",
+      })),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, {
+      clientFactory: () => client,
+      fetcher: validCredentialFetcher(),
+    });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "picture-cache-hit",
+        msgtype: "picture",
+        content: { downloadCode: "download-cached" },
+      }),
+    );
+
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(getCachedImage).toHaveBeenCalledWith("dingtalk", "download-cached", {
+      staging: true,
+      shouldReuse: expect.any(Function),
+    });
+    // 命中就不该再下载，也不该再写一次仓。
+    expect(fetchRemoteImage).not.toHaveBeenCalled();
+    expect(host.media?.cacheImage).not.toHaveBeenCalled();
+    expect(received[0]?.attachments).toEqual([
+      expect.objectContaining({ kind: "image", absPath: "/media/cached.png" }),
+    ]);
+  });
+
+  // #14765: 私聊里的文件消息(回调已带 downloadCode)要真正交给 agent, 而不是像
+  // 以前那样被标成不支持丢掉。最小失败输入: 把 file 解析回 unsupported 即可复现。
+  it("hands a direct-chat file to the host file staging", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const fileBytes = Uint8Array.from([0x50, 0x4b, 0x03, 0x04]);
+    const fetchRemoteImage = vi.fn(async () => ({
+      buffer: fileBytes,
+      mimeType: "application/octet-stream",
+    }));
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => ({
+        absPath: "/media/image.png",
+        url: "cindy-media://image.png",
+      })),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    const stage = vi.fn(async () => ({
+      absPath: "/staging/quote.xlsx",
+      discard: async () => {},
+    }));
+    host.files = { stage };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            downloadUrl: "https://temporary-media.example-cdn.net/signed/file",
+          }),
+        ),
+      );
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "file-1",
+        msgtype: "file",
+        content: { downloadCode: "download-file", fileName: "quote.xlsx" },
+      }),
+    );
+
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(stage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        integration: "dingtalk",
+        fileName: "quote.xlsx",
+        buffer: fileBytes,
+      }),
+    );
+    expect(received[0]?.attachments).toEqual([
+      expect.objectContaining({
+        kind: "file",
+        absPath: "/staging/quote.xlsx",
+        originalName: "quote.xlsx",
+        mimeType: "application/octet-stream",
+      }),
+    ]);
+    expect(received[0]?.unsupported).toEqual([]);
+  });
+
+  it("does not download a direct-chat file when the host cannot store it", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const fetcher = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+    );
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "file-no-store",
+        msgtype: "file",
+        content: { downloadCode: "download-file", fileName: "quote.xlsx" },
+      }),
+    );
+
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://api.dingtalk.com/v1.0/oauth2/accessToken",
+    ]);
+    expect(received[0]?.attachments).toEqual([]);
+    expect(received[0]?.unsupported).toEqual([
+      { type: "file", label: "quote.xlsx（当前环境不支持保存）" },
+    ]);
+  });
+
+  it("stores a file-message image through the media cache as staging", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const fetchRemoteImage = vi.fn(async () => ({
+      buffer: Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      mimeType: "application/octet-stream",
+    }));
+    const cacheImage = vi.fn(async () => ({
+      absPath: "/media/photo.png",
+      url: "cindy-media://photo.png",
+      mimeType: "image/png",
+      discard: async () => {},
+    }));
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage,
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            downloadUrl: "https://temporary-media.example-cdn.net/signed/image",
+          }),
+        ),
+      );
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "file-image-1",
+        msgtype: "file",
+        content: { downloadCode: "download-image", fileName: "photo.png" },
+      }),
+    );
+
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(cacheImage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        integration: "dingtalk",
+        token: "download-image",
+        mimeType: "image/png",
+        staging: true,
+      }),
+    );
+    expect(received[0]?.attachments).toEqual([
+      expect.objectContaining({ kind: "image", originalName: "photo.png" }),
+    ]);
+  });
+
+  // Unit regression #14801: an extensionless file needs the guarded response MIME
+  // to reach media storage; the existing video-msgtype case cannot cover this path.
+  it("routes an extensionless file using its guarded response MIME", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const cacheMedia = vi.fn(async () => ({
+      absPath: "/media/clip.mp4",
+      url: "cindy-media://clip",
+      mimeType: "video/mp4",
+    }));
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => {
+        throw new Error("unexpected image");
+      }),
+      cacheMedia,
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage: vi.fn(async (_url, _maxBytes, options) => ({
+        buffer: Uint8Array.from([0, 0, 0, 24]),
+        ...(options?.includeNonImageMime ? { mimeType: "video/mp4" } : {}),
+      })),
+    };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            downloadUrl: "https://temporary-media.example-cdn.net/signed/file",
+          }),
+        ),
+      );
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+    client.emit(
+      directMessage({
+        msgId: "file-video",
+        msgtype: "file",
+        content: { downloadCode: "download-video", fileName: "clip" },
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]?.attachments).toEqual([
+      expect.objectContaining({
+        originalName: "clip",
+        url: "cindy-media://clip",
+        mimeType: "video/mp4",
+      }),
+    ]);
+  });
+
+  it("routes a direct-chat video to the media cache", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const fetchRemoteImage = vi.fn(async () => ({
+      buffer: Uint8Array.from([0x00, 0x00, 0x00, 0x18]),
+      mimeType: "application/octet-stream",
+    }));
+    const cacheMedia = vi.fn(async () => ({
+      absPath: "/media/clip.mp4",
+      url: "cindy-media://clip.mp4",
+      mimeType: "video/mp4",
+      discard: async () => {},
+    }));
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => {
+        throw new Error("unexpected image cache");
+      }),
+      cacheMedia,
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            downloadUrl: "https://temporary-media.example-cdn.net/signed/video",
+          }),
+        ),
+      );
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "video-1",
+        msgtype: "video",
+        content: { downloadCode: "download-video", fileName: "clip" },
+      }),
+    );
+
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(cacheMedia).toHaveBeenCalledWith(
+      expect.objectContaining({
+        integration: "dingtalk",
+        token: "download-video",
+        mimeType: "video/mp4",
+      }),
+    );
+    expect(received[0]?.attachments).toEqual([
+      expect.objectContaining({
+        kind: "file",
+        originalName: "clip",
+        mimeType: "video/mp4",
+      }),
+    ]);
+  });
+
+  it("discards a staged file when the connection is replaced during staging", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const fetchRemoteImage = vi.fn(async () => ({
+      buffer: Uint8Array.from([0x50, 0x4b, 0x03, 0x04]),
+      mimeType: "application/octet-stream",
+    }));
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => {
+        throw new Error("unexpected image cache");
+      }),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    const discard = vi.fn(async () => {});
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            downloadUrl: "https://temporary-media.example-cdn.net/signed/file",
+          }),
+        ),
+      );
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    const stage = vi.fn(async () => {
+      await im.dispose();
+      return { absPath: "/staging/quote.xlsx", discard };
+    });
+    host.files = { stage };
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "file-stale",
+        msgtype: "file",
+        content: { downloadCode: "download-file", fileName: "quote.xlsx" },
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(discard).toHaveBeenCalledOnce();
+      expect(received).toHaveLength(0);
+    });
+  });
+
+  // Unit regression #14801: a download still running when the connection is
+  // replaced must stop, otherwise a disconnected client keeps reading bytes
+  // whose result is discarded anyway.
+  it("aborts an in-flight file download when the connection is replaced", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    let observedSignal: AbortSignal | undefined;
+    const fetchRemoteImage = vi.fn(
+      async (
+        _url: string,
+        _maxBytes: number,
+        options?: { signal?: AbortSignal },
+      ) =>
+        await new Promise<{ buffer: Uint8Array; mimeType: string }>(
+          (_resolve, reject) => {
+            observedSignal = options?.signal;
+            options?.signal?.addEventListener(
+              "abort",
+              () => reject(new Error("download aborted")),
+              { once: true },
+            );
+          },
+        ),
+    );
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => {
+        throw new Error("unexpected image cache");
+      }),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            downloadUrl: "https://temporary-media.example-cdn.net/signed/file",
+          }),
+        ),
+      );
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    host.files = {
+      stage: vi.fn(async () => ({
+        absPath: "/staging/quote.xlsx",
+        discard: async () => {},
+      })),
+    };
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "file-abort",
+        msgtype: "file",
+        content: { downloadCode: "download-abort", fileName: "quote.xlsx" },
+      }),
+    );
+
+    await vi.waitFor(() => expect(fetchRemoteImage).toHaveBeenCalled());
+    expect(observedSignal?.aborted).toBe(false);
+
+    await im.dispose();
+
+    expect(observedSignal?.aborted).toBe(true);
+    expect(received).toHaveLength(0);
+  });
+
+  it("does not download picture or file attachments without a media store", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+      );
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "picture-no-store",
+        msgtype: "picture",
+        content: { downloadCode: "download-picture" },
+      }),
+    );
+    client.emit(
+      directMessage({
+        msgId: "file-no-store",
+        msgtype: "file",
+        content: { downloadCode: "download-file", fileName: "quote.xlsx" },
+      }),
+    );
+
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(received[0]?.unsupported).toEqual([
+      { type: "picture", label: "图片（当前环境不支持保存）" },
+    ]);
+    expect(received[1]?.unsupported).toEqual([
+      { type: "file", label: "quote.xlsx（当前环境不支持保存）" },
+    ]);
+  });
+
+  it("aborts downloads and discards completed staging when the account boundary closes", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const discard = vi.fn(async () => {});
+    const fetchRemoteImage = vi.fn(async () => ({
+      buffer: Uint8Array.from([0x50, 0x4b, 0x03, 0x04]),
+      mimeType: "application/octet-stream",
+    }));
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => {
+        throw new Error("unexpected image cache");
+      }),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: "token", expireIn: 7200 })),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            downloadUrl: "https://temporary-media.example-cdn.net/signed/file",
+          }),
+        ),
+      );
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher });
+    let accountCurrent = true;
+    host.accountScope = {
+      capture: () => "account-1",
+      isCurrent: () => accountCurrent,
+      run: (_token, operation) => operation(),
+    };
+    host.files = {
+      stage: vi.fn(async () => {
+        // The account gate closes while the host write is in flight. The
+        // transport must reject the result before the lifecycle reaches dispose.
+        accountCurrent = false;
+        im.abortInboundDownloads();
+        return { absPath: "/staging/quote.xlsx", discard };
+      }),
+    };
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "file-account-stale",
+        msgtype: "file",
+        content: { downloadCode: "download-file", fileName: "quote.xlsx" },
+      }),
+    );
+
+    await vi.waitFor(() => expect(discard).toHaveBeenCalledOnce());
+    expect(received).toHaveLength(0);
+    await im.dispose();
   });
 
   it("accepts an unmentioned owner reply for a pending group interaction", async () => {
@@ -1046,7 +1894,10 @@ describe("DingTalkIM", () => {
     const received: IMMessageEvent[] = [];
     im.onMessage((event) => received.push(event));
     await im.init();
-    expect(im.getStatus()).toMatchObject({ kind: "connected", appId: "app-key-2" });
+    expect(im.getStatus()).toMatchObject({
+      kind: "connected",
+      appId: "app-key-2",
+    });
     client.emit({ ...directMessage(), robotCode: "app-key-2" });
     await vi.waitFor(() => expect(received).toHaveLength(1));
     // TOFU 用户也落在前缀键下, 设置页那份键名不受影响。

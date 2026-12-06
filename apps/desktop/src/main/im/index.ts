@@ -106,6 +106,7 @@ import { resetTelegramGroupContextCursors } from './telegram/groupWindow';
 import { resetChannelGroupContextCursors } from './shared/channelGroupWindow';
 import { getImOrchestrator, listImOrchestrators } from './shared/orchestrator';
 import {
+  abortBotImInboundDownloads,
   configureBotImConnectionRuntime,
   setWechatCompanionBinding,
   registerBotImConnectionIpc as registerBotImConnectionRuntimeIpc,
@@ -829,6 +830,8 @@ const connectionLifecycle = createSerializedConnectionLifecycle({
     // before retaining outbound clients for the bounded card expiry attempt.
     const closingGeneration = captureImAccountGeneration();
     deactivateImAccountBoundary();
+    dingtalkIm.abortInboundDownloads();
+    abortBotImInboundDownloads();
     if (closingGeneration !== null) {
       await waitForImAccountGenerationIdle(closingGeneration);
     }
@@ -971,6 +974,11 @@ export async function stopImConnection(reason: string): Promise<void> {
   // transport stop: queued/late SDK callbacks are dropped immediately.
   const closingGeneration = captureImAccountGeneration();
   deactivateImAccountBoundary();
+  // The ingress queue may still be draining downloads. Fence them before
+  // waiting so account replacement cannot finish writing stale attachments.
+  dingtalkIm.abortInboundDownloads();
+  // 伙伴连接各有自己的传输层实例, 设置页那份单例的中止覆盖不到它们。
+  abortBotImInboundDownloads();
   if (closingGeneration !== null) {
     // Handlers that passed ingress may still be awaiting DB/session work.
     // Drain their complete account scope before runtime caches and DbClient

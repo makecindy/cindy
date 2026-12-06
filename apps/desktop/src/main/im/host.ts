@@ -164,7 +164,7 @@ const host: IMHost = {
     get: (...args) => integrationCacheGet(...args),
     pin: hash => pinBlob(hash),
     resolveImage: resolveManagedImageAbsPath,
-    fetchPublicImage: (url, maxBytes) => fetchPublicImageBytes(url, maxBytes),
+    fetchPublicImage: (url, maxBytes, options) => fetchPublicImageBytes(url, maxBytes, undefined, options),
   }),
   // 入站非媒体文件: 按账号暂存, 路由到任务后由 turnRunner 移入任务附件目录;
   // 不再写下方 paths 里的 cc-agent/*-media(冻结的历史兼容层, 仅供读取旧消息)。
