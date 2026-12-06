@@ -1748,6 +1748,96 @@ describe('ImageLightbox annotate mode', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：两个兄弟编辑器从同一已保存笔迹 X 撤销后先后重做 X；
+  //   第二个重做遇到 parentBase 已恢复 X 时不得再追加一份，最终草稿仍只有一条 X。
+  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7APerJ。
+  // - 现有覆盖缺口：旧用例覆盖「本地 Undo + 兄弟新增 Y」的重做栈，未覆盖两边重做同一 X 的合并路径。
+  // - 最小失败输入：saved X -> A Undo -> B Undo -> A Redo -> B Redo；修复前发布 [X, X]。
+  // - tier：unit；复用现有 jsdom 双编辑器 fixture，单独运行低于 5s。
+  it('does not duplicate a restored stroke when sibling editors redo the same undo', async () => {
+    const savedStroke: Stroke = {
+      points: [{ x: 0.12, y: 0.12 }, { x: 0.32, y: 0.32 }],
+    };
+    const onDraftChange = vi.fn();
+    function Host() {
+      const [strokes, setStrokes] = useState<Stroke[]>([savedStroke]);
+      const annotationEdit = {
+        initialStrokes: strokes,
+        onDraftChange: ({ strokes: next }: { strokes: Stroke[] }) => {
+          onDraftChange({ strokes: next });
+          setStrokes(next);
+        },
+        onSave: vi.fn(),
+      };
+      return (
+        <ConfirmDialogProvider>
+          <ImageLightbox
+            src={SRC}
+            onClose={vi.fn()}
+            initialStrokes={strokes}
+            annotationEdit={annotationEdit}
+          />
+          <ImageLightbox
+            src={SRC}
+            onClose={vi.fn()}
+            initialStrokes={strokes}
+            annotationEdit={annotationEdit}
+          />
+        </ConfirmDialogProvider>
+      );
+    }
+    render(<Host />);
+    const images = Array.from(document.body.querySelectorAll<HTMLImageElement>('img'));
+    expect(images).toHaveLength(2);
+    images.forEach(loadImage);
+    const panels = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[data-lightbox-layer]'),
+    );
+    expect(panels).toHaveLength(2);
+    fireEvent.click(within(panels[0]).getByRole('button', { name: label('chat.media.annotate') }));
+    fireEvent.click(within(panels[1]).getByRole('button', { name: label('chat.media.annotate') }));
+
+    await act(async () => {
+      fireEvent.click(
+        within(panels[0]).getByRole('button', { name: label('chat.media.annotateUndo') }),
+      );
+    });
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toEqual([]),
+    );
+    await act(async () => {
+      fireEvent.click(
+        within(panels[1]).getByRole('button', { name: label('chat.media.annotateUndo') }),
+      );
+    });
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toEqual([]),
+    );
+
+    const redoFirst = within(panels[0]).getByRole('button', {
+      name: label('chat.media.annotateRedo'),
+    });
+    const redoSecond = within(panels[1]).getByRole('button', {
+      name: label('chat.media.annotateRedo'),
+    });
+    expect(redoFirst.getAttribute('aria-disabled')).toBeNull();
+    expect(redoSecond.getAttribute('aria-disabled')).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(redoFirst);
+    });
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toEqual([savedStroke]),
+    );
+    await act(async () => {
+      fireEvent.click(redoSecond);
+    });
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toEqual([savedStroke]),
+    );
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：两个兄弟编辑器从已保存 X 打开，A 先撤销 X、B 再新增 Y；
   //   A 放弃应恢复 X 并保留 Y，第二次 Discard 不能把 X 当作外部删除。
   // - Bug／规则依据：#11952 round 74 review PRRT_kwDOTgdRUs7ANOy8。

@@ -1292,7 +1292,12 @@ function ImageLightboxContent({
             !baselineStrokesRef.current.some((saved) => sameStrokePoints(saved, stroke)),
         ),
       ];
-      reconciled = [...parentBase, ...added];
+      reconciled = [
+        ...parentBase,
+        ...added.filter(
+          (stroke) => !parentBase.some((base) => sameStrokePoints(base, stroke)),
+        ),
+      ];
       baselineStrokesRef.current = savedBaseline;
       // External strokes rebase the shared draft, but a local undo/redo has just
       // written the redo entry for this action and must keep it usable.

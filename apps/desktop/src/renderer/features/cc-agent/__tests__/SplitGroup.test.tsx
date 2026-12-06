@@ -187,6 +187,59 @@ describe('SplitGroup', () => {
     expect(view.container.querySelector('[data-split-drop-target="single"]')).toBeTruthy();
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：单栏拖入另一个任务会首次创建分栏并把 children 替换为 SplitGroupActive；
+  //   当前会话有未保存图片标注时，创建分栏前应先聚焦浮窗并保持单栏。
+  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7APerD。
+  // - 现有覆盖缺口：旧守卫只存在于已挂载的 SplitGroupActive，覆盖不到首次进入分栏的过渡。
+  // - 最小失败输入：single drop target + session-a 的未保存预览 -> 拖入 session-b；修复前直接 addSession。
+  // - tier：unit；复用现有 jsdom 拖放置，单独运行低于 5s。
+  it('首次拖入分栏前保留单栏会话的未保存标注预览', async () => {
+    const view = renderSplitGroup('session-a');
+    const dropTarget = view.container.querySelector('[data-split-drop-target="single"]');
+    if (!(dropTarget instanceof HTMLElement)) throw new Error('single drop target missing');
+    vi.spyOn(dropTarget, 'getBoundingClientRect').mockReturnValue({
+      left: 100,
+      right: 500,
+      top: 50,
+      bottom: 350,
+      width: 400,
+      height: 300,
+      x: 100,
+      y: 50,
+      toJSON: () => ({}),
+    });
+    const marker = document.body.appendChild(document.createElement('div'));
+    marker.dataset.testid = 'unsaved-pane-preview';
+    marker.dataset.previewAnnotationUnsaved = 'true';
+    marker.dataset.previewHost = 'session-a';
+    marker.tabIndex = -1;
+    const dataTransfer = {
+      types: ['application/x-cindy-session-id'],
+      dropEffect: 'none',
+      getData: (format: string) => (format === 'application/x-cindy-session-id' ? 'session-b' : ''),
+    };
+
+    await act(async () => {
+      fireEvent.dragOver(screen.getByTestId('route-outlet'), {
+        clientX: 490,
+        clientY: 200,
+        dataTransfer,
+      });
+      fireEvent.drop(screen.getByTestId('route-outlet'), {
+        clientX: 490,
+        clientY: 200,
+        dataTransfer,
+      });
+      await Promise.resolve();
+    });
+
+    expect(getSplitPanes(splitGroupStore.getSnapshot().root)).toEqual([]);
+    expect(view.container.querySelector('[data-split-drop-target="single"]')).toBeTruthy();
+    expect(resolveSessionRouteMock).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(marker);
+  });
+
   it('会话目录加载完成后清理已删除 session 的持久化 pane', async () => {
     useCCSessionsMock.mockReturnValue({
       sessions: [{ id: 'session-a', title: 'Session A', status: 'active' }],

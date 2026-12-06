@@ -599,6 +599,21 @@ describe('workdir browse remote safety', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：兄弟编辑器合并草稿时，本地重做只补齐 parentBase 尚不存在的笔迹；
+  //   同一笔迹被第一个编辑器恢复后，第二个编辑器不得重复发布。
+  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7APerJ。
+  // - 现有覆盖缺口：旧源码契约只断言外部删除来自 last published snapshot，没有约束 parentBase + added 的并集。
+  // - 最小失败输入：saved X -> 两编辑器 Undo -> 先后 Redo；修复前 reconciled 为 [X, X]。
+  // - tier：guard；复用本文件已读取的 imageLightboxSource，不新增 sourceReads。
+  it('deduplicates reconciled strokes against the parent base', () => {
+    expect(imageLightboxSource).toContain('...added.filter(');
+    expect(imageLightboxSource).toContain(
+      '!parentBase.some((base) => sameStrokePoints(base, stroke))',
+    );
+    expect(imageLightboxSource).not.toContain('reconciled = [...parentBase, ...added];');
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：运行摘要的 tail 模式切换先查 persistent narration 专属守卫；
   //   正文导航守卫仍从当前路径解析 session owner，避免 companion 路由出现身份空洞。
   // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7AN6q_ / AN6rC。

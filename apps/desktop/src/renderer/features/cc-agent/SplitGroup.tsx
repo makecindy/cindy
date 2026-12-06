@@ -154,6 +154,9 @@ export function SplitGroup({ children, activeSessionId }: SplitGroupProps) {
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
         dataAttribute="single"
         onSessionDropped={(sessionId, side) => {
+          // Entering split mode replaces this single-pane subtree with SplitGroupActive;
+          // protect the current session's portaled annotation editor before that remount.
+          if (focusAnnotationPreviewForHosts([activeSessionId])) return;
           if (splitGroupStore.addSession(sessionId, activeSessionId, side)) {
             focusSession(sessionId);
           } else {
