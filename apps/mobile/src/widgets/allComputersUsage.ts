@@ -40,11 +40,12 @@ function snapshotFreshness(snapshot: Snapshot): number {
   return snapshot.updatedAtMs ?? snapshot.generatedAtMs;
 }
 
-function remotePeerDeviceId(sourceId: string): string | null {
+function parseRemoteSourceId(sourceId: string): { peerId: string; localId: string } | null {
   if (!sourceId.startsWith('remote:')) return null;
   const rest = sourceId.slice('remote:'.length);
   const separator = rest.indexOf(':');
-  return separator > 0 ? rest.slice(0, separator) : null;
+  if (separator <= 0 || separator === rest.length - 1) return null;
+  return { peerId: rest.slice(0, separator), localId: rest.slice(separator + 1) };
 }
 
 function isAccountWideBalance(source: Source): boolean {
@@ -65,8 +66,9 @@ function compareTokenCardCandidate(a: SnapshotEntry, b: SnapshotEntry): number {
  * Pure projection of a v2 `UsageWidgetStore` into the "All computers" foreground view:
  * - Preserves each computer's own local subscription plans in its own section so identical
  *   provider IDs with distinct OAuth accounts on different machines are never merged.
- * - Drops `remote:<peerId>:*` mirror cards when `<peerId>` already has its own snapshot section,
- *   while keeping retained remote readings for offline peers without their own snapshot.
+ * - Drops a `remote:<peerId>:<localId>` mirror card only when `<peerId>`'s own snapshot already
+ *   contains `<localId>`, keeping mirrors for offline peers or newly added plans missing from a
+ *   stale peer cache (deduplicated across multiple mirrors by freshest reading).
  * - Deduplicates cloud-shared (`share:*`) plans and account-wide Cindy balance by freshest reading.
  * - Selects a single Token usage card preferring `usage.scope === 'all'` and the newest timestamp.
  */
@@ -112,22 +114,38 @@ export function buildAllComputersUsageView(store: UsageWidgetStore | null): AllC
     }
   }
 
-  const snapshotDeviceIds = new Set(snapshotEntries.map(entry => entry.deviceId));
+  // Exact local subscription IDs present on each computer's own snapshot, so `remote:<peer>:<id>`
+  // is dropped only when `<peer>` actually carries `<id>` itself.
+  const localSubscriptionIdsByDevice = new Map<string, Set<string>>();
+  for (const entry of snapshotEntries) {
+    const ids = new Set<string>();
+    for (const source of entry.snapshot.sources) {
+      if (source.kind === 'subscription' && !source.id.startsWith('remote:')) {
+        ids.add(source.id);
+      }
+    }
+    localSubscriptionIdsByDevice.set(entry.deviceId, ids);
+  }
 
-  // Cloud-shared subscriptions (`share:<id>`) are identical across computers on the same account;
-  // assign each share ID to the freshest snapshot that reported it so it renders once.
-  const shareOwner = new Map<string, { deviceId: string; freshness: number; receivedAtMs: number }>();
+  // Cloud-shared (`share:<id>`) and uncovered remote mirror (`remote:<peer>:<id>`) subscriptions
+  // represent the same upstream source when multiple computers report the identical id; assign each
+  // id to the freshest snapshot that reported it so it renders once.
+  const dedupedOwner = new Map<string, { deviceId: string; freshness: number; receivedAtMs: number }>();
   for (const entry of snapshotEntries) {
     const freshness = snapshotFreshness(entry.snapshot);
     for (const source of entry.snapshot.sources) {
-      if (source.kind !== 'subscription' || !source.id.startsWith('share:')) continue;
-      const existing = shareOwner.get(source.id);
+      if (source.kind !== 'subscription') continue;
+      const remote = parseRemoteSourceId(source.id);
+      const isUncoveredRemote = remote != null
+        && !(remote.peerId !== entry.deviceId && localSubscriptionIdsByDevice.get(remote.peerId)?.has(remote.localId));
+      if (!source.id.startsWith('share:') && !isUncoveredRemote) continue;
+      const existing = dedupedOwner.get(source.id);
       if (
         !existing
         || freshness > existing.freshness
         || (freshness === existing.freshness && entry.receivedAtMs > existing.receivedAtMs)
       ) {
-        shareOwner.set(source.id, { deviceId: entry.deviceId, freshness, receivedAtMs: entry.receivedAtMs });
+        dedupedOwner.set(source.id, { deviceId: entry.deviceId, freshness, receivedAtMs: entry.receivedAtMs });
       }
     }
   }
@@ -136,11 +154,14 @@ export function buildAllComputersUsageView(store: UsageWidgetStore | null): AllC
   for (const entry of snapshotEntries) {
     const sources = entry.snapshot.sources.filter((source) => {
       if (source.kind !== 'subscription') return false;
-      const remotePeer = remotePeerDeviceId(source.id);
-      if (remotePeer && remotePeer !== entry.deviceId && snapshotDeviceIds.has(remotePeer)) {
-        return false;
+      const remote = parseRemoteSourceId(source.id);
+      if (remote) {
+        if (remote.peerId !== entry.deviceId && localSubscriptionIdsByDevice.get(remote.peerId)?.has(remote.localId)) {
+          return false;
+        }
+        return dedupedOwner.get(source.id)?.deviceId === entry.deviceId;
       }
-      if (source.id.startsWith('share:') && shareOwner.get(source.id)?.deviceId !== entry.deviceId) {
+      if (source.id.startsWith('share:') && dedupedOwner.get(source.id)?.deviceId !== entry.deviceId) {
         return false;
       }
       return true;

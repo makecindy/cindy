@@ -63,6 +63,28 @@ export function onUsageWidgetBackgroundRefresh(refresh: () => Promise<boolean>):
 let currentStore: UsageWidgetStore | null | undefined;
 const listeners = new Set<() => void>();
 
+/**
+ * Shared monotonic write coordinator for both `refreshUsageWidgets` (UsageWidgetBridge) and
+ * `refreshAllUsageWidgetComputers` (UsageScreen), scoped per account so an older in-flight
+ * refresh never overwrites a newer computer roster or newer per-device reading.
+ */
+interface AccountSyncWatermark {
+  accountId: string;
+  rosterSeq: number;
+  onAccount: ReadonlySet<string>;
+  deviceSeq: Map<string, number>;
+}
+
+let nextSyncSeq = 0;
+let syncWatermark: AccountSyncWatermark | null = null;
+
+function watermarkForAccount(accountId: string): AccountSyncWatermark {
+  if (!syncWatermark || syncWatermark.accountId !== accountId) {
+    syncWatermark = { accountId, rosterSeq: 0, onAccount: new Set(), deviceSeq: new Map() };
+  }
+  return syncWatermark;
+}
+
 function publishStore(store: UsageWidgetStore | null) {
   currentStore = store;
   for (const listener of listeners) listener();
@@ -91,6 +113,7 @@ export function readUsageWidgetStore(): UsageWidgetStore | null {
 }
 
 export function clearUsageWidgetState(): void {
+  syncWatermark = null;
   native?.clearSnapshot();
   publishStore(null);
 }
@@ -139,6 +162,112 @@ function isSnapshot(value: unknown): value is MobileUsageWidgetSnapshot {
     && !!snapshot.usage && Array.isArray(snapshot.usage.daily) && Array.isArray(snapshot.usage.days);
 }
 
+interface UsageWidgetDelta {
+  accountId: string;
+  rosterSeq: number;
+  computers: { id: string; name: string }[];
+  onAccount: ReadonlySet<string>;
+  updates?: ReadonlyMap<string, { seq: number; state: UsageWidgetState }>;
+  autoDeviceId?: string | null;
+  autoOnlyFallback?: boolean;
+}
+
+function sameComputerList(
+  left: readonly { id: string; name: string }[],
+  right: readonly { id: string; name: string }[],
+): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((item, index) => item.id === right[index]?.id && item.name === right[index]?.name);
+}
+
+/**
+ * Merges a refresh delta into the live v2 store for `accountId` without letting an older
+ * overlapping refresh roll back a newer computer roster or newer per-device reading.
+ */
+function commitUsageWidgetDelta(delta: UsageWidgetDelta): {
+  store: UsageWidgetStore;
+  persisted: boolean;
+  changed: boolean;
+} {
+  const watermark = watermarkForAccount(delta.accountId);
+  const live = usageWidgetStoreForAccount(readUsageWidgetStore(), delta.accountId);
+  const rosterIsFresh = delta.rosterSeq >= watermark.rosterSeq;
+  if (rosterIsFresh) {
+    watermark.rosterSeq = delta.rosterSeq;
+    watermark.onAccount = new Set(delta.onAccount);
+  }
+  const activeAccountDevices = rosterIsFresh ? delta.onAccount : watermark.onAccount;
+
+  const computers = rosterIsFresh || !live ? delta.computers : live.computers;
+  const states: Record<string, UsageWidgetState> = {};
+  for (const [id, state] of Object.entries(live?.states ?? {})) {
+    if (!rosterIsFresh || activeAccountDevices.has(id)) {
+      states[id] = state;
+    }
+  }
+  if (rosterIsFresh) {
+    for (const id of [...watermark.deviceSeq.keys()]) {
+      if (!activeAccountDevices.has(id)) watermark.deviceSeq.delete(id);
+    }
+  }
+
+  let appliedAnyUpdate = false;
+  if (delta.updates) {
+    for (const [id, { seq, state }] of delta.updates) {
+      if (!activeAccountDevices.has(id)) continue;
+      const committedSeq = watermark.deviceSeq.get(id) ?? 0;
+      if (seq < committedSeq) continue;
+      const existing = states[id];
+      if (
+        seq === committedSeq
+        && existing?.kind === 'snapshot'
+        && state.kind === 'snapshot'
+        && state.receivedAtMs < existing.receivedAtMs
+      ) {
+        continue;
+      }
+      states[id] = state;
+      watermark.deviceSeq.set(id, seq);
+      appliedAnyUpdate = true;
+    }
+  }
+
+  let autoDeviceId = live?.autoDeviceId && (!rosterIsFresh || activeAccountDevices.has(live.autoDeviceId))
+    ? live.autoDeviceId
+    : null;
+  const candidateAuto = delta.autoDeviceId && (delta.autoDeviceId in states) ? delta.autoDeviceId : null;
+  if (candidateAuto) {
+    const liveHasSnapshot = autoDeviceId != null && states[autoDeviceId]?.kind === 'snapshot';
+    const candidateHasSnapshot = states[candidateAuto]?.kind === 'snapshot';
+    if (!autoDeviceId) {
+      autoDeviceId = candidateAuto;
+    } else if (!liveHasSnapshot && candidateHasSnapshot) {
+      autoDeviceId = candidateAuto;
+    } else if (!delta.autoOnlyFallback && rosterIsFresh && candidateHasSnapshot) {
+      autoDeviceId = candidateAuto;
+    }
+  }
+
+  const next: UsageWidgetStore = {
+    version: 2,
+    accountId: delta.accountId,
+    autoDeviceId,
+    computers,
+    states,
+  };
+
+  const droppedAny = live ? Object.keys(live.states).some(id => !(id in states)) : false;
+  const changed = !live
+    ? (computers.length > 0 || Object.keys(states).length > 0)
+    : (appliedAnyUpdate || droppedAny || !sameComputerList(live.computers, computers) || live.autoDeviceId !== autoDeviceId);
+
+  if (!changed) {
+    return { store: live ?? next, persisted: native !== null, changed: false };
+  }
+  const persisted = writeUsageWidgetStore(next);
+  return { store: next, persisted, changed: true };
+}
+
 /**
  * Asks the computers the widgets need: for "automatic", the one that answered last and then
  * the others until one answers; plus every computer a widget is set to. A computer that does
@@ -151,6 +280,7 @@ export async function refreshUsageWidgetStore(
   pinned: readonly string[] = [],
   nowMs: () => number = Date.now,
   isCurrent: () => boolean = () => true,
+  capturedUpdates?: Map<string, { seq: number; state: UsageWidgetState }>,
 ): Promise<UsageWidgetStore> {
   const computers = devices.filter(isWidgetComputer);
   // A reading is dropped only when its computer has left the account. Right after the phone
@@ -163,10 +293,13 @@ export async function refreshUsageWidgetStore(
   }
   let autoDeviceId = previous?.autoDeviceId && onAccount.has(previous.autoDeviceId) ? previous.autoDeviceId : null;
   const outcomes = new Map<string, 'answered' | 'too-old' | 'failed'>();
+  const deviceSeq = new Map<string, number>();
   /** Why each request ended, for the phone's debug log only. */
   const reasons: string[] = [];
   const ask = async (device: DeviceView) => {
     if (!isCurrent()) throw new Error('Widget refresh expired');
+    const seq = ++nextSyncSeq;
+    deviceSeq.set(device.deviceId, seq);
     let outcome: 'answered' | 'too-old' | 'failed' = 'failed';
     let reason = 'unavailable';
     try {
@@ -174,9 +307,11 @@ export async function refreshUsageWidgetStore(
         device.deviceId, DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL, [],
       );
       if (result?.ok === true && isSnapshot(result.snapshot)) {
-        states[device.deviceId] = {
+        const nextState: UsageWidgetState = {
           kind: 'snapshot', receivedAtMs: nowMs(), deviceName: device.selfName || device.name, snapshot: result.snapshot,
         };
+        states[device.deviceId] = nextState;
+        capturedUpdates?.set(device.deviceId, { seq, state: nextState });
         outcome = 'answered';
         reason = 'answered';
       }
@@ -209,7 +344,9 @@ export async function refreshUsageWidgetStore(
   if (allTooOld) autoDeviceId = candidates[0]!.deviceId;
   for (const [id, outcome] of outcomes) {
     if (outcome === 'too-old' && (allTooOld || pinned.includes(id))) {
-      states[id] = { kind: 'update-desktop', receivedAtMs: nowMs() };
+      const nextState: UsageWidgetState = { kind: 'update-desktop', receivedAtMs: nowMs() };
+      states[id] = nextState;
+      capturedUpdates?.set(id, { seq: deviceSeq.get(id) ?? ++nextSyncSeq, state: nextState });
     }
   }
   mobileDebugLog('info', 'recovery', 'usage-widget-refresh', {
@@ -226,7 +363,7 @@ export async function refreshUsageWidgetStore(
   };
 }
 
-/** Refresh one account, fencing every request and the final write after waits. */
+/** Refresh one account, fencing every request and merging into the live store after waits. */
 export async function refreshUsageWidgets(
   latest: { readonly current: {
     readDeviceList: () => Promise<{ devices: DeviceView[] }>;
@@ -236,20 +373,32 @@ export async function refreshUsageWidgets(
   } },
   generation: number,
   active: () => boolean,
+  nowMs: () => number = Date.now,
 ): Promise<boolean> {
   const isCurrent = () => active() && latest.current.accountGeneration === generation;
   if (!isCurrent()) return false;
+  const initialAccountId = latest.current.userId;
+  if (!initialAccountId) return false;
   const { devices } = await latest.current.readDeviceList();
-  if (!isCurrent()) return false;
-  const accountId = latest.current.userId;
-  if (!accountId) return false;
-  const stored = readUsageWidgetStore();
+  if (!isCurrent() || latest.current.userId !== initialAccountId) return false;
+  const isSameAccount = () => isCurrent() && latest.current.userId === initialAccountId;
+  const rosterSeq = ++nextSyncSeq;
+  const stored = usageWidgetStoreForAccount(readUsageWidgetStore(), initialAccountId);
+  const capturedUpdates = new Map<string, { seq: number; state: UsageWidgetState }>();
   const store = await refreshUsageWidgetStore(
-    stored?.accountId === accountId ? stored : null, devices, latest.current.invoke,
-    readPinnedUsageWidgetDevices(), Date.now, isCurrent,
+    stored, devices, latest.current.invoke,
+    readPinnedUsageWidgetDevices(), nowMs, isSameAccount, capturedUpdates,
   );
-  if (!isCurrent()) return false;
-  return writeUsageWidgetStore({ ...store, accountId });
+  if (!isSameAccount()) return false;
+  const onAccount = new Set(devices.filter(device => !device.isSelf).map(device => device.deviceId));
+  return commitUsageWidgetDelta({
+    accountId: initialAccountId,
+    rosterSeq,
+    computers: store.computers,
+    onAccount,
+    updates: capturedUpdates,
+    autoDeviceId: store.autoDeviceId,
+  }).persisted;
 }
 
 /** Max concurrent peer snapshot RPCs for the foreground Usage overview screen. */
@@ -261,14 +410,8 @@ export interface RefreshAllUsageOptions {
   isCurrent?: () => boolean;
   /** Called immediately as the roster syncs or each computer settles, preventing head-of-line blocking. */
   onStoreUpdate?: (store: UsageWidgetStore) => void;
-}
-
-function sameComputerList(
-  left: readonly { id: string; name: string }[],
-  right: readonly { id: string; name: string }[],
-): boolean {
-  if (left.length !== right.length) return false;
-  return left.every((item, index) => item.id === right[index]?.id && item.name === right[index]?.name);
+  /** Internal coordinated commit hooks used by `refreshAllUsageWidgetComputers`. */
+  onDelta?: (delta: Omit<UsageWidgetDelta, 'accountId' | 'rosterSeq'>) => UsageWidgetStore | null;
 }
 
 /**
@@ -287,6 +430,7 @@ export async function refreshAllUsageWidgetStore(
     nowMs = Date.now,
     isCurrent = () => true,
     onStoreUpdate,
+    onDelta,
   } = options;
   if (!isCurrent()) return null;
 
@@ -334,14 +478,19 @@ export async function refreshAllUsageWidgetStore(
     };
   };
 
-  const before = getStore();
-  let latestStore = mergeStore();
-  const droppedAny = Object.keys(before?.states ?? {}).some(id => !onAccount.has(id));
-  const rosterChanged = !before
-    ? computers.length > 0
-    : !sameComputerList(before.computers, computers) || droppedAny || before.autoDeviceId !== latestStore.autoDeviceId;
-  if (rosterChanged) {
-    onStoreUpdate?.(latestStore);
+  let latestStore: UsageWidgetStore;
+  if (onDelta) {
+    latestStore = onDelta({ computers, onAccount }) ?? mergeStore();
+  } else {
+    const before = getStore();
+    latestStore = mergeStore();
+    const droppedAny = Object.keys(before?.states ?? {}).some(id => !onAccount.has(id));
+    const rosterChanged = !before
+      ? computers.length > 0
+      : !sameComputerList(before.computers, computers) || droppedAny || before.autoDeviceId !== latestStore.autoDeviceId;
+    if (rosterChanged) {
+      onStoreUpdate?.(latestStore);
+    }
   }
 
   const candidates = usageWidgetCandidates(devices, latestStore.autoDeviceId);
@@ -351,6 +500,7 @@ export async function refreshAllUsageWidgetStore(
 
   const ask = async (device: DeviceView) => {
     if (!isCurrent()) return;
+    const seq = ++nextSyncSeq;
     let outcome: 'answered' | 'too-old' | 'failed' = 'failed';
     let reason = 'unavailable';
     let nextState: UsageWidgetState | null = null;
@@ -385,8 +535,19 @@ export async function refreshAllUsageWidgetStore(
     outcomes.set(device.deviceId, outcome);
     reasons.push(`${device.deviceId.slice(0, 8)}:${reason}`);
     if (nextState) {
-      latestStore = mergeStore({ deviceId: device.deviceId, state: nextState });
-      onStoreUpdate?.(latestStore);
+      if (onDelta) {
+        const committed = onDelta({
+          computers,
+          onAccount,
+          updates: new Map([[device.deviceId, { seq, state: nextState }]]),
+          autoDeviceId: nextState.kind === 'snapshot' ? device.deviceId : null,
+          autoOnlyFallback: true,
+        });
+        if (committed) latestStore = committed;
+      } else {
+        latestStore = mergeStore({ deviceId: device.deviceId, state: nextState });
+        onStoreUpdate?.(latestStore);
+      }
     }
   };
 
@@ -405,8 +566,18 @@ export async function refreshAllUsageWidgetStore(
 
   const allTooOld = candidates.length > 0 && candidates.every(device => outcomes.get(device.deviceId) === 'too-old');
   if (allTooOld && !latestStore.autoDeviceId) {
-    latestStore = mergeStore({ fallbackAutoDeviceId: candidates[0]!.deviceId });
-    onStoreUpdate?.(latestStore);
+    if (onDelta) {
+      const committed = onDelta({
+        computers,
+        onAccount,
+        autoDeviceId: candidates[0]!.deviceId,
+        autoOnlyFallback: true,
+      });
+      if (committed) latestStore = committed;
+    } else {
+      latestStore = mergeStore({ fallbackAutoDeviceId: candidates[0]!.deviceId });
+      onStoreUpdate?.(latestStore);
+    }
   }
 
   mobileDebugLog('info', 'recovery', 'usage-all-computers-refresh', {
@@ -420,8 +591,9 @@ export async function refreshAllUsageWidgetStore(
 }
 
 /**
- * Foreground all-computer refresh with strict accountGeneration + accountId fencing so
- * switching accounts or signing out immediately discards any in-flight responses.
+ * Foreground all-computer refresh with strict accountGeneration + accountId fencing and shared
+ * monotonic store merging so switching accounts or overlapping with `UsageWidgetBridge` never
+ * drops newer snapshots or rolls back a newer computer roster.
  */
 export async function refreshAllUsageWidgetComputers(
   latest: { readonly current: {
@@ -441,6 +613,7 @@ export async function refreshAllUsageWidgetComputers(
   const { devices } = await latest.current.readDeviceList();
   if (!isCurrent() || latest.current.userId !== initialAccountId) return false;
   const isSameAccount = () => isCurrent() && latest.current.userId === initialAccountId;
+  const rosterSeq = ++nextSyncSeq;
   const result = await refreshAllUsageWidgetStore(
     () => usageWidgetStoreForAccount(readUsageWidgetStore(), initialAccountId),
     devices,
@@ -449,9 +622,13 @@ export async function refreshAllUsageWidgetComputers(
       concurrency: options?.concurrency,
       nowMs: options?.nowMs,
       isCurrent: isSameAccount,
-      onStoreUpdate: (store) => {
-        if (!isSameAccount()) return;
-        writeUsageWidgetStore({ ...store, accountId: initialAccountId });
+      onDelta: (delta) => {
+        if (!isSameAccount()) return null;
+        return commitUsageWidgetDelta({
+          ...delta,
+          accountId: initialAccountId,
+          rosterSeq,
+        }).store;
       },
     },
   );

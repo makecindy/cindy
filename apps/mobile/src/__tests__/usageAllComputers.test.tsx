@@ -47,8 +47,19 @@ vi.mock('@/widgets/usageWidgetSync', () => ({
   refreshAllUsageWidgetComputers: (...args: unknown[]) => storeMock.refreshAll(...args),
 }));
 
+const navState = vi.hoisted(() => ({ focused: true }));
+const appStateMock = vi.hoisted(() => ({
+  currentState: 'active' as 'active' | 'background' | 'inactive',
+  listeners: new Set<(state: 'active' | 'background' | 'inactive') => void>(),
+  emit(next: 'active' | 'background' | 'inactive') {
+    appStateMock.currentState = next;
+    for (const listener of [...appStateMock.listeners]) listener(next);
+  },
+}));
+
 vi.mock('expo-router', () => ({
   useRouter: () => ({ back: vi.fn(), canGoBack: () => true, replace: vi.fn() }),
+  useIsFocused: () => navState.focused,
   Stack: { Toolbar: Object.assign(({ children }: { children?: ReactNode }) => children, { Button: () => null }) },
 }));
 vi.mock('react-native-safe-area-context', () => ({
@@ -121,6 +132,13 @@ vi.mock('@/components/AppText', () => ({
   Text: ({ children, testID }: { children?: ReactNode; testID?: string }) => <span data-testid={testID}>{children}</span>,
 }));
 vi.mock('react-native', () => ({
+  AppState: {
+    get currentState() { return appStateMock.currentState; },
+    addEventListener: (_event: string, listener: (state: 'active' | 'background' | 'inactive') => void) => {
+      appStateMock.listeners.add(listener);
+      return { remove: () => { appStateMock.listeners.delete(listener); } };
+    },
+  },
   Platform: { OS: 'ios', Version: '18.0' },
   View: ({ children, testID, accessibilityLabel }: { children?: ReactNode; testID?: string; accessibilityLabel?: string }) => (
     <div data-testid={testID} aria-label={accessibilityLabel}>{children}</div>
@@ -290,6 +308,52 @@ describe('buildAllComputersUsageView & AllComputersUsageDashboard', () => {
     expect(doc.querySelector('[data-testid="usage.all.outdatedNotice"]')?.textContent).toContain('Old Desktop');
     expect(doc.querySelector('[data-testid="usage.all.waitingNotice"]')?.textContent).toContain('Sleeping Mini');
   });
+
+  // Regression (review P1): a stale cached snapshot on peer B might predate a newly added plan
+  // on B. If B's direct refresh fails while A returns `remote:B:anthropic`, keep the uncovered
+  // mirror so the newly added plan is not dropped; still drop mirrors already present on B, and
+  // deduplicate identical uncovered mirrors across multiple peers by freshest reading.
+  it('retains remote mirror plans missing from a stale peer snapshot while dropping covered or duplicate mirrors', () => {
+    const now = Date.now();
+    const stalePc = makeSnapshot({
+      updatedAtMs: now - 2 * 3_600_000,
+      sources: [makeSource({ id: 'kimi-coding', name: 'Kimi', value: '50', fill: 0.5 })],
+    });
+    const freshMac = makeSnapshot({
+      updatedAtMs: now - 60_000,
+      sources: [
+        makeSource({ id: 'remote:pc:kimi-coding', name: 'Kimi · Office PC', value: '55', fill: 0.55 }),
+        makeSource({ id: 'remote:pc:anthropic', name: 'Claude · Office PC', value: '82', fill: 0.82 }),
+      ],
+    });
+    const olderLinux = makeSnapshot({
+      updatedAtMs: now - 10 * 60_000,
+      sources: [
+        makeSource({ id: 'remote:pc:anthropic', name: 'Claude · Office PC', value: '70', fill: 0.7 }),
+      ],
+    });
+
+    const view = buildAllComputersUsageView({
+      version: 2,
+      accountId: 'user-a',
+      autoDeviceId: 'mac',
+      computers: [
+        { id: 'mac', name: 'Mac Studio' },
+        { id: 'linux', name: 'Linux Box' },
+        { id: 'pc', name: 'Office PC' },
+      ],
+      states: {
+        mac: { kind: 'snapshot', receivedAtMs: now - 60_000, deviceName: 'Mac Studio', snapshot: freshMac },
+        linux: { kind: 'snapshot', receivedAtMs: now - 10 * 60_000, deviceName: 'Linux Box', snapshot: olderLinux },
+        pc: { kind: 'snapshot', receivedAtMs: now - 2 * 3_600_000, deviceName: 'Office PC', snapshot: stalePc },
+      },
+    });
+
+    expect(view.planSections.map(s => [s.deviceId, s.sources.map(src => [src.id, src.value])])).toEqual([
+      ['mac', [['remote:pc:anthropic', '82']]],
+      ['pc', [['kimi-coding', '50']]],
+    ]);
+  });
 });
 
 // UsageScreen interactive tests (unit, jsdom): verifies single-computer hides the switcher,
@@ -305,6 +369,9 @@ describe('UsageScreen scope switching', () => {
     auth.isAuthenticated = true;
     auth.accountGeneration = 1;
     auth.user = { id: 'user-a', membershipKind: 'personal' };
+    navState.focused = true;
+    appStateMock.currentState = 'active';
+    appStateMock.listeners.clear();
     storeMock.refreshAll.mockClear();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -387,5 +454,37 @@ describe('UsageScreen scope switching', () => {
     expect(container.querySelector('[data-testid="usage.scopeSwitcher"]')).toBeNull();
     expect(container.querySelector('[data-testid="usage.waiting"]')).not.toBeNull();
     expect(container.textContent).not.toContain('Claude Mac');
+  });
+
+  // Regression (review P2): returning to the foreground while DeviceLink stayed online must
+  // trigger a fresh silent all-computer refresh when this screen is focused, and moving to the
+  // background or blurring the screen must invalidate any in-flight refresh.
+  it('refreshes on foreground resume while focused and invalidates in-flight refreshes on background or blur', () => {
+    const activeChecks: (() => boolean)[] = [];
+    storeMock.refreshAll.mockImplementation(async (...args: unknown[]) => {
+      activeChecks.push(args[2] as () => boolean);
+      return true;
+    });
+
+    act(() => { root.render(<UsageScreen />); });
+    expect(storeMock.refreshAll).toHaveBeenCalledTimes(1);
+    expect(activeChecks[0]!()).toBe(true);
+
+    // Backgrounding invalidates the in-flight refresh.
+    act(() => { appStateMock.emit('background'); });
+    expect(activeChecks[0]!()).toBe(false);
+
+    // Returning to foreground while still online & focused triggers a new silent refresh.
+    act(() => { appStateMock.emit('active'); });
+    expect(storeMock.refreshAll).toHaveBeenCalledTimes(2);
+    expect(activeChecks[1]!()).toBe(true);
+
+    // Navigating away (blur) invalidates in-flight refresh and suppresses foreground resumes.
+    navState.focused = false;
+    act(() => { root.render(<UsageScreen />); });
+    expect(activeChecks[1]!()).toBe(false);
+    act(() => { appStateMock.emit('background'); });
+    act(() => { appStateMock.emit('active'); });
+    expect(storeMock.refreshAll).toHaveBeenCalledTimes(2);
   });
 });

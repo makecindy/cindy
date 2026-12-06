@@ -325,4 +325,106 @@ describe('refreshAllUsageWidgetStore', () => {
     expect(usageWidgetStoreForAccount(readUsageWidgetStore(), 'account-b')?.accountId).toBe('account-b');
     expect(usageWidgetStoreForAccount(readUsageWidgetStore(), 'account-a')).toBeNull();
   });
+
+  // Regression (review P1): UsageWidgetBridge (`refreshUsageWidgets`) and UsageScreen
+  // (`refreshAllUsageWidgetComputers`) can overlap while online or reconnecting. Neither
+  // entry may overwrite a newer per-device reading, drop another computer's snapshot, or
+  // roll back a newer computer roster when an older RPC resolves late.
+  it('coordinates interleaved refreshUsageWidgets and refreshAllUsageWidgetComputers without losing or regressing snapshots', async () => {
+    clearUsageWidgetState();
+    const bridgeGateA = deferred<{ ok: boolean; snapshot: typeof snapshot }>();
+    const snapA100 = { ...snapshot, generatedAtMs: 100 };
+    const snapA200 = { ...snapshot, generatedAtMs: 200 };
+    const snapB200 = { ...snapshot, generatedAtMs: 200 };
+
+    const bridgeLatest = {
+      current: {
+        readDeviceList: async () => ({ devices: [device('a', { name: 'Mac A' })] }),
+        invoke: vi.fn(async () => bridgeGateA.promise) as never,
+        accountGeneration: 1,
+        userId: 'account-a' as string | null,
+      },
+    };
+    const pageLatest = {
+      current: {
+        readDeviceList: async () => ({
+          devices: [device('a', { name: 'Mac A Renamed' }), device('b', { name: 'Office PC', platform: 'win32' })],
+        }),
+        invoke: vi.fn(async (deviceId: string) => ({
+          ok: true,
+          snapshot: deviceId === 'a' ? snapA200 : snapB200,
+        })) as never,
+        accountGeneration: 1,
+        userId: 'account-a' as string | null,
+      },
+    };
+
+    // 1. Bridge starts first with older roster [a] and suspends on RPC a.
+    const bridgeRun = refreshUsageWidgets(bridgeLatest, 1, () => true, () => 100);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 2. Usage page runs with newer roster [a, b] and commits a=200, b=200.
+    expect(await refreshAllUsageWidgetComputers(pageLatest, 1, () => true, { nowMs: () => 200 })).toBe(true);
+    expect(readUsageWidgetStore()?.states).toMatchObject({
+      a: { kind: 'snapshot', receivedAtMs: 200 },
+      b: { kind: 'snapshot', receivedAtMs: 200 },
+    });
+
+    // 3. Bridge's older RPC a resolves late -> must NOT erase b, regress a, or roll back roster.
+    bridgeGateA.resolve({ ok: true, snapshot: snapA100 });
+    await bridgeRun;
+    const afterBridge = readUsageWidgetStore();
+    expect(afterBridge?.computers).toEqual([
+      { id: 'a', name: 'Mac A Renamed' },
+      { id: 'b', name: 'Office PC' },
+    ]);
+    expect(afterBridge?.states.a).toMatchObject({ kind: 'snapshot', receivedAtMs: 200, snapshot: snapA200 });
+    expect(afterBridge?.states.b).toMatchObject({ kind: 'snapshot', receivedAtMs: 200, snapshot: snapB200 });
+
+    // 4. Symmetric race: page starts first with slow a (200) and fast unpinned c (260); Bridge starts
+    //    later and finishes faster a (300) without querying unpinned c. Bridge must keep c (260),
+    //    and slow page a must not regress a (300).
+    const slowPageA = deferred<{ ok: boolean; snapshot: typeof snapshot }>();
+    const snapA300 = { ...snapshot, generatedAtMs: 300 };
+    const snapC260 = { ...snapshot, generatedAtMs: 260 };
+    const symmetricPageLatest = {
+      current: {
+        readDeviceList: async () => ({
+          devices: [device('a', { name: 'Mac A Renamed' }), device('c', { name: 'Linux Box', platform: 'linux' })],
+        }),
+        invoke: vi.fn(async (deviceId: string) => (
+          deviceId === 'a' ? slowPageA.promise : { ok: true, snapshot: snapC260 }
+        )) as never,
+        accountGeneration: 1,
+        userId: 'account-a' as string | null,
+      },
+    };
+    const fastBridgeLatest = {
+      current: {
+        readDeviceList: async () => ({
+          devices: [device('a', { name: 'Mac A Renamed' }), device('c', { name: 'Linux Box', platform: 'linux' })],
+        }),
+        invoke: vi.fn(async (deviceId: string) => {
+          expect(deviceId).toBe('a');
+          return { ok: true, snapshot: snapA300 };
+        }) as never,
+        accountGeneration: 1,
+        userId: 'account-a' as string | null,
+      },
+    };
+
+    const slowPageRun = refreshAllUsageWidgetComputers(symmetricPageLatest, 1, () => true, { nowMs: () => 260 });
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    expect(readUsageWidgetStore()?.states.c).toMatchObject({ kind: 'snapshot', receivedAtMs: 260, snapshot: snapC260 });
+
+    await refreshUsageWidgets(fastBridgeLatest, 1, () => true, () => 300);
+    expect(readUsageWidgetStore()?.states.a).toMatchObject({ kind: 'snapshot', receivedAtMs: 300, snapshot: snapA300 });
+    expect(readUsageWidgetStore()?.states.c).toMatchObject({ kind: 'snapshot', receivedAtMs: 260, snapshot: snapC260 });
+
+    slowPageA.resolve({ ok: true, snapshot: snapA200 });
+    await slowPageRun;
+    expect(readUsageWidgetStore()?.states.a).toMatchObject({ kind: 'snapshot', receivedAtMs: 300, snapshot: snapA300 });
+    expect(readUsageWidgetStore()?.states.c).toMatchObject({ kind: 'snapshot', receivedAtMs: 260, snapshot: snapC260 });
+  });
 });

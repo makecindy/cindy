@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Stack, useRouter } from 'expo-router';
-import { Platform, RefreshControl, ScrollView, StyleSheet } from 'react-native';
+import { Stack, useIsFocused, useRouter } from 'expo-router';
+import { AppState, Platform, RefreshControl, ScrollView, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
@@ -29,12 +29,14 @@ export default function UsageScreen() {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const router = useRouter();
+  const screenFocused = useIsFocused();
   const { isAuthenticated, accountGeneration, user } = useAuth();
   const { invoke, readDeviceList, status } = useDeviceLink();
   const userId = user?.id ?? null;
   const store = useUsageWidgetStore();
   const [selectedScope, setSelectedScope] = useState<string>(ALL_SCOPE);
   const [refreshing, setRefreshing] = useState(false);
+  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
 
   const mountedRef = useRef(true);
   const refreshSeqRef = useRef(0);
@@ -45,8 +47,19 @@ export default function UsageScreen() {
     userId,
     isAuthenticated,
     status,
+    screenFocused,
+    appActive,
   });
-  latestRef.current = { invoke, readDeviceList, accountGeneration, userId, isAuthenticated, status };
+  latestRef.current = {
+    invoke,
+    readDeviceList,
+    accountGeneration,
+    userId,
+    isAuthenticated,
+    status,
+    screenFocused,
+    appActive,
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -57,12 +70,27 @@ export default function UsageScreen() {
   }, []);
 
   useEffect(() => {
+    setAppActive(AppState.currentState === 'active');
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      setAppActive(nextState === 'active');
+    });
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
     setSelectedScope(ALL_SCOPE);
   }, [accountGeneration, userId]);
 
   const runRefresh = useCallback(async (showSpinner: boolean) => {
     const current = latestRef.current;
-    if (Platform.OS === 'web' || !current.isAuthenticated || !current.userId || current.status !== 'online') {
+    if (
+      Platform.OS === 'web'
+      || !current.isAuthenticated
+      || !current.userId
+      || current.status !== 'online'
+      || !current.screenFocused
+      || !current.appActive
+    ) {
       return;
     }
     const generation = current.accountGeneration;
@@ -84,13 +112,22 @@ export default function UsageScreen() {
   }, []);
 
   useEffect(() => {
-    if (Platform.OS === 'web' || !isAuthenticated || !userId || status !== 'online') return;
+    if (
+      Platform.OS === 'web'
+      || !isAuthenticated
+      || !userId
+      || status !== 'online'
+      || !screenFocused
+      || !appActive
+    ) {
+      return;
+    }
     void runRefresh(false);
     return () => {
       refreshSeqRef.current += 1;
       setRefreshing(false);
     };
-  }, [isAuthenticated, accountGeneration, userId, status, runRefresh]);
+  }, [isAuthenticated, accountGeneration, userId, status, screenFocused, appActive, runRefresh]);
 
   const handlePullRefresh = useCallback(() => {
     void runRefresh(true);
