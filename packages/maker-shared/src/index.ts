@@ -9,7 +9,9 @@ export * from './commandIntent.js';
 export * from './commandDisplay.js';
 export * from './cindyMakeFeature.js';
 export * from './composerPalette.js';
+export * from './dataUrl.js';
 export * from './deviceList.js';
+export * from './deviceIcons.js';
 export * from './fileBrowser.js';
 export * from './fileBrowserGrid.js';
 export * from './filePreview.js';
@@ -67,6 +69,8 @@ export * from './workActivityProjection.js';
 export * from './worktreePaths.js';
 export * from './sessionPrRefs.js';
 export * from './githubRead.js';
+export * from './prDetails.js';
+export * from './externalLink.js';
 export * from './taskTags';
 
 export * from './workingStatus.js';
@@ -77,3 +81,15 @@ export * from './userBubbleAppearance.js';
 export type { BotDmThreadSummary } from './botDmThread.js';
 
 export { parseOutputLimitDetails, isReasoningDominatedOutputLimit, type OutputLimitDetails } from './outputLimitError.js';
+export {
+  estimateRealtimePerMinuteFromModelPricing,
+  getCindyRealtimeTier,
+  formatCindyRealtimePerMinuteRange,
+  resolveCindyRealtimePerMinuteRange,
+  getCindyRealtimePerMinuteEstimate,
+  type CindyRealtimeTier,
+  type CindyRealtimeCurrency,
+  type CindyRealtimePerMinuteEstimate,
+  type RealtimeDisplayPricingItem,
+  type RealtimeVoicePricingInput,
+} from './realtimeVoicePricing.js';

@@ -8,7 +8,29 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// 归属解析与项目模式在本单测全部经 deps 注入，不触碰 localDb；桩掉重型 DB 图避免
+// collect 阶段在 Linux 并发 shard 下把整套 drizzle / localDb 拉进共享 Vite transform。
+vi.mock('drizzle-orm', () => ({
+  and: () => ({}),
+  eq: () => ({}),
+}));
+vi.mock('../../localDb/client/current.js', () => ({
+  getDbClient: () => {
+    throw new Error('localDb should not be touched in botSkillService unit tests');
+  },
+}));
+vi.mock('../../localDb/schema.js', () => ({
+  botProfiles: {},
+  botSessionLinks: {},
+  sessions: {},
+}));
+vi.mock('../botWorkspaceRuntime.js', () => ({
+  readTeammateProjectMode: async () => {
+    throw new Error('botWorkspaceRuntime should not be touched in botSkillService unit tests');
+  },
+}));
 
 import {
   collectBotOwnSkillMounts,
@@ -18,20 +40,24 @@ import {
   readBotSkillForBot,
   saveBotSkillForSession,
 } from '../botSkillService';
-import {
-  beginChannelToolScope,
-  readChannelToolScope,
-  type LaneTurnScope,
-} from '../../im/shared/channelToolScope';
 
+// 文件级 temp 根 + 每例独立子目录：保持完整用例隔离，消除 15 轮 per-test mkdtemp / rm -rf hook I/O。
+let suiteRoot = '';
+let caseIndex = 0;
 let userDataDir = '';
 
-beforeEach(async () => {
-  userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-bot-skill-svc-'));
+beforeAll(async () => {
+  suiteRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-bot-skill-svc-'));
 });
 
-afterEach(async () => {
-  await fs.rm(userDataDir, { recursive: true, force: true });
+beforeEach(() => {
+  userDataDir = path.join(suiteRoot, `case-${++caseIndex}`);
+});
+
+afterAll(async () => {
+  if (suiteRoot) {
+    await fs.rm(suiteRoot, { recursive: true, force: true });
+  }
 });
 
 const depsFor = (botId: string) => ({

@@ -83,6 +83,7 @@ function PlayingWallpaper({
   const playingRef = useRef(playing);
   playingRef.current = playing;
   const syncPlaybackRef = useRef<() => void>(() => {});
+  const syncCanvasPumpRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     if (active) return;
@@ -110,6 +111,7 @@ function PlayingWallpaper({
 
   useEffect(() => {
     syncPlaybackRef.current();
+    syncCanvasPumpRef.current();
     if (!playing && (ref.current?.readyState ?? 0) >= 2) setReady(true);
   }, [playing]);
 
@@ -125,6 +127,12 @@ function PlayingWallpaper({
       return;
     }
 
+    let frameRequest: number | undefined;
+    let lastPresentedFrames: number | undefined;
+    const isHidden = () =>
+      document.hidden || document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR);
+    const shouldPump = () => playingRef.current && !isHidden();
+
     const paintFrame = () => {
       const { videoWidth, videoHeight } = video;
       if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !videoWidth || !videoHeight)
@@ -133,18 +141,59 @@ function PlayingWallpaper({
       if (canvas.height !== videoHeight) canvas.height = videoHeight;
       context.drawImage(video, 0, 0);
     };
-    const onFrame = () => {
-      paintFrame();
-      frameRequest = video.requestVideoFrameCallback(onFrame);
+    const cancelPump = () => {
+      if (frameRequest !== undefined) {
+        video.cancelVideoFrameCallback(frameRequest);
+        frameRequest = undefined;
+      }
     };
-    let frameRequest = video.requestVideoFrameCallback(onFrame);
+    const onFrame: VideoFrameRequestCallback = (_now, metadata) => {
+      frameRequest = undefined;
+      if (!shouldPump()) return;
+      const presentedFrames = metadata?.presentedFrames;
+      if (typeof presentedFrames !== 'number' || presentedFrames !== lastPresentedFrames) {
+        lastPresentedFrames = presentedFrames;
+        paintFrame();
+      }
+      if (shouldPump()) {
+        frameRequest = video.requestVideoFrameCallback(onFrame);
+      }
+    };
+    const syncPump = () => {
+      if (shouldPump()) {
+        if (frameRequest === undefined) {
+          frameRequest = video.requestVideoFrameCallback(onFrame);
+        }
+      } else {
+        cancelPump();
+      }
+    };
+    syncCanvasPumpRef.current = syncPump;
     // A custom video in static mode needs its first decoded frame even without playback.
-    video.addEventListener('loadeddata', paintFrame);
-    video.addEventListener('playing', paintFrame);
+    const onLoadedData = () => {
+      lastPresentedFrames = undefined;
+      paintFrame();
+    };
+    const onPlaying = () => {
+      paintFrame();
+      syncPump();
+    };
+    const onPause = () => {
+      // Media pause events queue asynchronously; ignore a stale pause after a
+      // rapid resume already re-armed playback and the frame pump.
+      if (video.paused || !shouldPump()) cancelPump();
+    };
+    video.addEventListener('loadeddata', onLoadedData);
+    video.addEventListener('playing', onPlaying);
+    video.addEventListener('pause', onPause);
+    if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) paintFrame();
+    syncPump();
     return () => {
-      video.cancelVideoFrameCallback(frameRequest);
-      video.removeEventListener('loadeddata', paintFrame);
-      video.removeEventListener('playing', paintFrame);
+      syncCanvasPumpRef.current = () => {};
+      cancelPump();
+      video.removeEventListener('loadeddata', onLoadedData);
+      video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('pause', onPause);
     };
   }, [failed]);
 
@@ -241,6 +290,7 @@ function PlayingWallpaper({
           }
         });
       }
+      syncCanvasPumpRef.current();
     };
     syncPlaybackRef.current = sync;
     for (const event of ['waiting', 'emptied', 'stalled'])

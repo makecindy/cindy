@@ -627,6 +627,47 @@ describe('Codex archive synchronization', () => {
       expect(createdTransports[0].closed).toBe(true);
     } finally { await agent.dispose(); }
   });
+
+  // 运行日志回归：createHost 在鉴权或前置准备失败时未构造/登记 AppServerHost，
+  // 此前提前递增 createHostSeqByKey 导致后续每次重试都误报 ERROR（seq=2..51, hadHost=false）。
+  it('does not poison createHost seq or log ERROR when host creation fails before registration', async () => {
+    MockCodexTransport.onCreate = transport => transport.setMockResponse('thread/read', { result: {
+      thread: { id: 'archived-thread', path: '/history/archived_sessions/rollout.jsonl' },
+    } });
+    let authenticated = false;
+    const deps = createDeps({}, {
+      resolveCodexThreadStorage: async () => ({ historyHome: '/history', sqliteHome: '/state' }),
+    });
+    deps.auth.getState = vi.fn(async () => (
+      authenticated
+        ? { authenticated: true, authSource: 'api-key' as const }
+        : { authenticated: false, errorReason: 'no_credentials' }
+    ));
+    const infoSpy = vi.spyOn(deps.logger, 'info');
+    const errorSpy = vi.spyOn(deps.logger, 'error');
+    const agent = new CodexAgent(deps);
+    try {
+      await expect(
+        agent.syncThreadArchiveState({ threadId: 'archived-1', archived: true, assertCurrent: () => {} }),
+      ).rejects.toThrow(/codex not authenticated/);
+      await expect(
+        agent.syncThreadArchiveState({ threadId: 'archived-2', archived: true, assertCurrent: () => {} }),
+      ).rejects.toThrow(/codex not authenticated/);
+      expect(createdTransports).toHaveLength(0);
+      expect(errorSpy).not.toHaveBeenCalledWith('codex createHost: spawning app-server', expect.anything());
+      expect(infoSpy).not.toHaveBeenCalledWith('codex createHost: spawning app-server', expect.anything());
+
+      authenticated = true;
+      await agent.syncThreadArchiveState({ threadId: 'archived-thread', archived: true, assertCurrent: () => {} });
+      expect(createdTransports).toHaveLength(1);
+      expect(infoSpy).toHaveBeenCalledWith(
+        'codex createHost: spawning app-server',
+        expect.objectContaining({ seq: 1, hadHost: false }),
+      );
+      expect(errorSpy).not.toHaveBeenCalledWith('codex createHost: spawning app-server', expect.anything());
+      await agent.releaseArchiveHosts();
+    } finally { await agent.dispose(); }
+  });
 });
 
 describe('Codex official OAuth host isolation', () => {
@@ -1901,6 +1942,7 @@ function installFakeHost(
     userAgent?: string;
     codexHome?: string;
     activeThreadIds?: string[];
+    nativeRequestCatalog?: ReturnType<AppServerHost['getNativeRequestCatalog']>;
     buildSessionMcpConfig?: (sessionInstanceId?: string) => Record<string, unknown>;
   } = {},
 ) {
@@ -1909,7 +1951,8 @@ function installFakeHost(
     ...(opts.codexHome ? { codexHome: opts.codexHome } : {}),
   }));
   let threadHandlers: LooseThreadEventHandlers | null = null;
-  const request = vi.fn(async (method: string, params: unknown): Promise<unknown> => {
+  const request = vi.fn(async (method: string, params: unknown, options?: { beforeDispatch?: () => void }): Promise<unknown> => {
+    if (method === Method.ThreadSettingsUpdate) options?.beforeDispatch?.();
     if (requestImpl) {
       const response = await requestImpl(method, params);
       if (response !== undefined) return response;
@@ -1955,6 +1998,7 @@ function installFakeHost(
     return { release: vi.fn() };
   });
   const unsubscribeThread = vi.fn(async () => {});
+  const getNativeRequestCatalog = vi.fn(() => opts.nativeRequestCatalog ?? { kind: 'unconfirmed' });
   const hasThreadSubscription = vi.fn((threadId: string) =>
     opts.activeThreadIds?.includes(threadId) === true,
   );
@@ -2022,6 +2066,7 @@ function installFakeHost(
     request,
     subscribeThread,
     unsubscribeThread,
+    getNativeRequestCatalog,
     hasThreadSubscription,
     captureThreadResumeOwnership: vi.fn((threadId: string) => () => !hasThreadSubscription(threadId)),
     isCodexProxyActive,
@@ -2570,6 +2615,53 @@ describe('CodexAgent permissions', () => {
     await handle.close();
   });
 
+  it('keeps a group read-only scope when starting a turn with linked projects', async () => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-group-workspace-'));
+    const reference = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-group-reference-'));
+    tempRoots.push(workspace, reference);
+    const referenceRoot = await fs.realpath(reference);
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(
+      agent,
+      (method) => {
+        if (method === Method.ConfigRead) return { config: {} };
+        if (method === Method.McpServerStatusList) return { data: [], nextCursor: null };
+        if (method === Method.SkillsList) return { data: [] };
+        if (method === Method.TurnStart) return { turn: { id: 'turn-group-readonly' } };
+        return undefined;
+      },
+      { userAgent: 'mock-codex/0.156.0' },
+    );
+    const handle = await agent.startSession({
+      sessionId: 'group-readonly', model: 'gpt-5.5', workingDir: workspace,
+      extraDirs: [reference], readOnlyTools: true, permissionMode: 'bypassPermissions',
+    });
+    try {
+      const thread = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
+      expect(thread).toMatchObject({
+        permissions: 'cindy-review-readonly',
+        approvalPolicy: 'never',
+        runtimeWorkspaceRoots: [workspace],
+        config: {
+          'permissions.cindy-review-readonly': {
+            filesystem: {
+              ':root': 'deny',
+              ':workspace_roots': { '.': 'read' },
+              [referenceRoot]: { '.': 'read' },
+            },
+            network: { enabled: false },
+          },
+        },
+      });
+      await handle.send({ type: 'user', content: 'Summarize the linked project.' });
+      const turn = host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1];
+      expect(turn).toMatchObject({ approvalPolicy: 'never', runtimeWorkspaceRoots: [workspace] });
+      expect(turn).not.toHaveProperty('sandboxPolicy');
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('fails closed when Review sees an unknown runtime-only MCP server', async () => {
     const reviewDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-review-runtime-mcp-'));
     tempRoots.push(reviewDir);
@@ -3085,6 +3177,90 @@ describe('CodexAgent capability routing', () => {
     await startHandle.close();
     await resumeHandle.close();
   });
+
+  // Startup perf regression: when prepareCodexSkills already reloaded skills/list (forceReload: true)
+  // on the same session host, capability routing must reuse that snapshot instead of issuing a second
+  // skills/list RPC on every local Codex session start. Unit tier.
+  it.each(['start', 'resume'] as const)(
+    'reuses the freshly reloaded skills/list snapshot for capability routing on %s instead of querying twice',
+    async (operation) => {
+      const restrictedSkillPath =
+        '/home/dash/.codex/plugins/cache/openai-bundled/computer-use/1.0.0/skills/computer-use/SKILL.md';
+      const brokenRestrictedPath =
+        '/home/dash/.codex/plugins/cache/openai-bundled/computer-use/1.0.0/skills/broken/SKILL.md';
+      const disabledUserSkillPath = '/home/dash/.codex/skills/disabled-user-skill/SKILL.md';
+      const prepareCodexSkills = vi.fn(async () => {});
+      const agent = new CodexAgent(createDeps({}, { capabilityRouting, prepareCodexSkills }));
+      const host = installFakeHost(
+        agent,
+        (method, params) => {
+          if (method !== Method.SkillsList) return undefined;
+          const { cwds = ['/repo'] } = params as { cwds?: string[] };
+          return {
+            data: cwds.map((cwd) => ({
+              cwd,
+              skills: [
+                {
+                  name: 'computer-use:computer-use',
+                  description: 'Control local Mac apps',
+                  path: restrictedSkillPath,
+                  scope: 'user',
+                  enabled: true,
+                },
+                {
+                  name: 'disabled-user-skill',
+                  description: 'Already disabled by the user',
+                  path: disabledUserSkillPath,
+                  scope: 'user',
+                  enabled: false,
+                },
+              ],
+              errors: [{ path: brokenRestrictedPath, message: 'invalid metadata' }],
+            })),
+          };
+        },
+        {
+          codexHome: '/tmp/mock-codex-home',
+          userAgent: 'mock-codex/0.145.0',
+        },
+      );
+      try {
+        const handle = await agent.startSession({
+          sessionId: `session-capability-reuse-${operation}`,
+          model: 'gpt-5.4',
+          workingDir: '/repo',
+          ...(operation === 'resume'
+            ? { resumeSessionId: '123e4567-e89b-12d3-a456-426614174000' }
+            : {}),
+        });
+        const skillsListCalls = host.request.mock.calls.filter(
+          ([method]) => method === Method.SkillsList,
+        );
+        expect(prepareCodexSkills).toHaveBeenCalledTimes(1);
+        expect(skillsListCalls).toHaveLength(1);
+        expect(skillsListCalls[0]?.[1]).toEqual({
+          cwds: ['/repo'],
+          forceReload: true,
+          perCwdExtraUserRoots: null,
+        });
+        const threadMethod = operation === 'resume' ? Method.ThreadResume : Method.ThreadStart;
+        const threadParams = host.request.mock.calls.find(
+          ([method]) => method === threadMethod,
+        )?.[1] as { config?: Record<string, unknown> };
+        expect(threadParams.config).toMatchObject({
+          'plugins."computer-use@openai-bundled".enabled': false,
+          'skills.config': [
+            { path: brokenRestrictedPath, enabled: false },
+            { path: restrictedSkillPath, enabled: false },
+            { path: disabledUserSkillPath, enabled: false },
+          ],
+        });
+        await handle.close();
+      } finally {
+        await agent.dispose();
+      }
+    },
+  );
 
   it('keeps the plugin enabled when Cindy Computer Use is unavailable but hides its incompatible Skill', async () => {
     const compatibilityOnlyRouting = {
@@ -6160,6 +6336,12 @@ describe('CodexAgent.startSession developerInstructions', () => {
   // wording, authentication failures and a wrong process route stay errors.
   it.each([
     { code: -32600, data: undefined },
+    ...[
+      'thread/resume error -32600: failed to load configuration: missing provider declaration',
+      "thread/start error -32600: failed to load configuration: Cannot change this thread's model provider from `cindy_gateway` to `cindy_openai` on resume.",
+      "thread/resume error -32600: failed to load configuration: Cannot change this thread's model provider from `cindy_openai` to `cindy_gateway` on resume.",
+      "thread/resume error -32600: failed to load configuration: Cannot change this thread's model provider from `cindy_gateway` to `another_provider` on resume.",
+    ].map(reason => ({ code: -32600, data: undefined, message: `codex app-server ${reason}` })),
     { code: -32600, data: { type: 'modelProviderMismatch', modelProvider: 'cindy_openai', currentModelProvider: 'cindy_gateway' } },
     { code: -32600, data: { type: 'modelProviderMismatch', modelProvider: 'cindy_openai', currentModelProvider: 'cindy_openai' } },
     { code: -32000, data: { type: 'modelProviderMismatch', modelProvider: 'cindy_gateway', currentModelProvider: 'cindy_openai' } },
@@ -7607,6 +7789,114 @@ describe('CodexAgent fast mode service tier', () => {
   });
 });
 
+describe('hosted Codex native runtime confirmation', () => {
+  // Unit regression for #14827. The production adapter must use the reply to
+  // this particular start/resume, including its model and explicitly disabled Fast.
+  it.each([Method.ThreadStart, Method.ThreadResume])('reports the applied model from %s', async nativeMethod => {
+    const agent = new CodexAgent(createDeps());
+    const threadId = '11111111-1111-4111-8111-111111111111';
+    const host = installFakeHost(agent, (method) => method === nativeMethod ? {
+      thread: { id: threadId }, model: 'gpt-5.4-wire', modelProvider: 'openai',
+      cwd: '/repo', reasoningEffort: 'high', serviceTier: null,
+    } : undefined);
+    const handle = await agent.startSession({
+      workingDir: '/repo', model: 'gpt-5.4', effort: 'high', fastMode: false,
+      confirmHostedRuntimeSelection: true,
+      ...(nativeMethod === Method.ThreadResume ? { resumeSessionId: threadId } : {}),
+    });
+    try {
+      expect(host.request.mock.calls.find(([method]) => method === nativeMethod)?.[1])
+        .toMatchObject({ model: 'gpt-5.4', config: { model_reasoning_effort: 'high' } });
+      expect(handle.appliedHostedStartupSelection).toEqual({ model: 'gpt-5.4-wire', effort: 'high', fastMode: false });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each([false, true])('checks native dispatch capability before confirming cold Fast=%s', async supported => {
+    const readTier = vi.fn(async () => supported);
+    const agent = new CodexAgent({ ...createDeps(), supportsCodexNativeRequestTier: readTier });
+    installFakeHost(agent, (method) => method === Method.ThreadStart ? {
+      thread: { id: 'start-thread-id' }, model: 'fixture-wire-model', modelProvider: 'openai',
+      cwd: '/repo', reasoningEffort: 'high', serviceTier: 'ultrafast',
+    } : undefined, { codexHome: '/repo/route-home', nativeRequestCatalog: { kind: 'default' } });
+    const handle = await agent.startSession({
+      workingDir: '/repo', model: 'fixture-model', effort: 'high', fastMode: 'ultrafast',
+      confirmHostedRuntimeSelection: true,
+    });
+    try {
+      expect(readTier).toHaveBeenCalledExactlyOnceWith({
+        codexHome: '/repo/route-home', model: 'fixture-wire-model', tier: 'ultrafast',
+      });
+      expect(handle.appliedHostedStartupSelection).toEqual(supported
+        ? { model: 'fixture-wire-model', effort: 'high', fastMode: 'ultrafast' }
+        : undefined);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  // Unit regression for #14827. A rejected native Fast mutation used to leave
+  // the optimistic getter enabled. The same update must still work on success.
+  it.each(['refused', 'applied', 'ack only', 'tier omitted', 'tier undeclared', 'different provider', 'unbound catalog'])('checks a hosted Fast update with native result %s', async result => {
+    const readTier = vi.fn(async () => result !== 'tier undeclared');
+    const agent = new CodexAgent({ ...createDeps(), supportsCodexNativeRequestTier: readTier });
+    const settings = { model: 'gpt-5.4', modelProvider: 'openai', effort: 'high', serviceTier: 'priority' };
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.ConfigRead) return { config: {
+        model_provider: result === 'different provider' ? 'other-provider' : 'openai',
+        model_catalog_json: '/repo/pinned-catalog.json',
+      } };
+      if (method !== Method.ThreadSettingsUpdate) return undefined;
+      if (result === 'refused') throw new Error('native Fast update refused');
+      if (result === 'ack only') return {};
+      if (result === 'tier omitted') {
+        host.getThreadHandlers()!.warning!({ threadId: 'start-thread-id',
+          message: 'Configured service tier priority is not advertised as supported for model gpt-5.4 and will be omitted from requests.' });
+      }
+      host.getThreadHandlers()!.threadSettingsUpdated!({ threadId: 'another-thread', threadSettings: { ...settings, serviceTier: null } });
+      host.getThreadHandlers()!.threadSettingsUpdated!({ threadId: 'start-thread-id', threadSettings: settings });
+      return {};
+    }, {
+      codexHome: '/repo/route-home',
+      nativeRequestCatalog: result === 'unbound catalog'
+        ? { kind: 'unconfirmed' } : { kind: 'pinned', catalogPath: '/repo/pinned-catalog.json', extraArgs: [] },
+    });
+    const handle = await agent.startSession({ workingDir: '/repo', model: 'gpt-5.4', effort: 'high', fastMode: false, confirmHostedRuntimeSelection: true });
+    try {
+      if (result === 'ack only') {
+        // A snapshot seen before dispatch cannot confirm this new write.
+        host.getThreadHandlers()!.threadSettingsUpdated!({ threadId: 'start-thread-id', threadSettings: settings });
+        vi.useFakeTimers();
+      }
+      const operation = handle.applyHostedRuntimeSelection!('gpt-5.4', { providerId: 'fp', effort: 'high', fastMode: true });
+      if (result === 'applied') {
+        await expect(operation).resolves.toEqual({ model: 'gpt-5.4', effort: 'high', fastMode: true });
+      } else if (result === 'refused') {
+        await expect(operation).rejects.toThrow('native Fast update refused');
+        expect(handle.getFastMode?.()).toBe(false);
+      } else {
+        const rejected = expect(operation).rejects.toThrow('Codex did not confirm');
+        if (result === 'ack only') await vi.advanceTimersByTimeAsync(2_000);
+        await rejected;
+      }
+      expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadSettingsUpdate).map(([, params]) => params))
+        .toEqual([{ threadId: 'start-thread-id', model: 'gpt-5.4', effort: 'high', serviceTier: 'fast' }]);
+      if (result === 'applied' || result === 'tier undeclared') {
+        expect(readTier).toHaveBeenCalledExactlyOnceWith({
+          codexHome: '/repo/route-home', model: 'gpt-5.4', pinnedCatalogPath: '/repo/pinned-catalog.json', tier: 'priority',
+        });
+      } else {
+        expect(readTier).not.toHaveBeenCalled();
+      }
+      expect(host.request.mock.calls.every(([method]) => method !== Method.ModelList)).toBe(true);
+    } finally {
+      if (result === 'ack only') vi.useRealTimers();
+      await handle.close();
+    }
+  });
+});
+
 describe('CodexAgent thread/settings/update channel', () => {
   // Unit regression for #6894: use the real adapter + send policy wrapper.
   // Previous tests had no descendant when enforcing a prohibition. V2 rejects
@@ -7713,7 +8003,7 @@ describe('CodexAgent thread/settings/update channel', () => {
     await expect(handle.setFastMode?.(false)).rejects.toThrow('native unavailable');
     await handle.close();
   });
-  const settingsCalls = (host: { request: { mock: { calls: Array<[string, unknown]> } } }) =>
+  const settingsCalls = (host: ReturnType<typeof installFakeHost>) =>
     host.request.mock.calls.filter(([m]) => m === Method.ThreadSettingsUpdate).map(([, p]) => p);
 
   it('setFastMode mid-session pushes thread/settings/update (fast then null)', async () => {
@@ -8502,8 +8792,45 @@ describe('CodexAgent MCP thread context hooks', () => {
     expect(createdTransports[0].closed).toBe(true);
   });
 
+  it('keeps isolated Review hosts out of the ordinary task memory snapshot', async () => {
+    MockCodexTransport.userAgent = 'mock-codex/0.156.0';
+    MockCodexTransport.onCreate = transport => transport.setMockResponse(Method.ConfigRead, {
+      result: { config: { cli_auth_credentials_store: 'ephemeral', mcp_servers: { node_repl: { command: 'synthetic-node-repl' } } } },
+    });
+    const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-review-memory-'));
+    const agent = new CodexAgent(createDeps());
+    try {
+      await expect(agent.setMemory(true)).resolves.toEqual({ effective: 'next-session' });
+      const review = await agent.startSession({
+        sessionId: 'memory-review', model: 'gpt-5.4', workingDir, reviewMode: true,
+      });
+      expect(review.codexHostKey).toBe('local-review:memory-review');
+      const reviewTransport = createdTransports[0];
+      const reviewWrites = () => reviewTransport.lines.filter(line => line.includes(Method.ExperimentalFeatureEnablementSet));
+      expect(reviewWrites().map(line => JSON.parse(line).params)).toEqual([{ enablement: { memories: false } }]);
+      expect(agent.readAppliedMemoryStatus()).toBeNull();
+
+      const task = await agent.startSession({ sessionId: 'memory-task', model: 'gpt-5.4', workingDir });
+      expect(agent.readAppliedMemoryStatus()).toEqual({ enabled: true, source: 'host-runtime' });
+      await expect(agent.setMemory(false)).resolves.toEqual({ effective: 'immediate' });
+      expect(agent.readAppliedMemoryStatus()).toEqual({ enabled: false, source: 'host-runtime' });
+      expect(reviewWrites()).toHaveLength(1);
+      await task.close();
+      expect(agent.readAppliedMemoryStatus()).toBeNull();
+      await review.close();
+    } finally {
+      await agent.dispose();
+      await fs.rm(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps utility calls on the task host and account RPCs on an isolated control-plane host', async () => {
     const agent = new CodexAgent(createDeps());
+
+    // An acknowledged runtime value is a read-only snapshot, even with a saved intent.
+    await agent.setMemory(true);
+    expect(agent.readAppliedMemoryStatus()).toBeNull();
+    expect(createdTransports).toHaveLength(0);
 
     const handle = await agent.startSession({
       sessionId: 'session-utility-host',
@@ -8526,6 +8853,9 @@ describe('CodexAgent MCP thread context hooks', () => {
     };
 
     await agent.setMemory(true);
+    const requests = createdTransports[0].lines.length;
+    expect(agent.readAppliedMemoryStatus()).toEqual({ enabled: true, source: 'host-runtime' });
+    expect(createdTransports[0].lines).toHaveLength(requests);
     const pushCountAfterSet = createdTransports[0].lines
       .filter((line) => line.includes('experimentalFeature/enablement/set'))
       .length;
@@ -9069,6 +9399,75 @@ describe('CodexAgent MCP thread context hooks', () => {
     },
   );
 
+  // 依据：远程 / 独立账号任务的技能目录只在该任务自己的 app-server 上；用全局工具主机解析
+  // 斜杠会找不到技能（原样发文本）或多起一个本机 app-server。
+  // 最小失败输入：远程或 account-b 任务发送 `/release ...`，旧实现第二个 transport 出现且输入为纯文本。tier: unit。
+  it.each(['remote', 'account'] as const)('resolves slash Skills on the active %s host without starting a utility server', async (kind) => {
+    const cwd = '/isolated/project';
+    const skillPath = '/isolated/skills/release/SKILL.md';
+    const agent = new CodexAgent(createDeps({}, {
+      isCodexAccountProvider: id => id === 'account-b',
+      getRemoteCodexTransport: () => {
+        const transport = new MockCodexTransport();
+        createdTransports.push(transport);
+        return transport;
+      },
+    }));
+    try {
+      const handle = await agent.startSession({ sessionId: `slash-${kind}`, model: 'gpt-5.4', workingDir: cwd,
+        ...(kind === 'remote' ? { remoteHostId: 'remote-skills' } : { providerId: 'account-b' }) });
+      expect(createdTransports).toHaveLength(1);
+      const transport = createdTransports[0]!;
+      transport.setMockResponse(Method.SkillsList, { result: { data: [{ cwd, skills: [{
+        name: 'release', description: 'Release this project', path: skillPath, scope: 'user', enabled: true,
+      }], errors: [] }] } });
+      transport.setMockResponse(Method.TurnStart, { result: { turn: { id: 'slash-turn' } } });
+      await handle.send({ type: 'user', content: '/release Prepare release notes' });
+      const turn = transport.lines.map(line => JSON.parse(line)).find(item => item.method === Method.TurnStart);
+      expect(turn.params.input).toEqual([
+        { type: 'skill', name: 'release', path: skillPath },
+        { type: 'text', text: 'Prepare release notes' },
+      ]);
+      expect(createdTransports).toHaveLength(1);
+      await handle.close();
+    } finally { await agent.dispose(); }
+  });
+
+  it('resolves local provider OAuth slash Skills without listing on the live task host', async () => {
+    const cwd = '/repo-xai';
+    const skillPath = '/skills/release/SKILL.md';
+    const agent = new CodexAgent(createDeps({}, {
+      prepareCodexExtraSpawnConfig: async (_providers, context) => ({
+        extraArgs: [],
+        extraEnv: {},
+        codexProxyActive: context.credentialMode === 'provider-oauth',
+      }),
+    }));
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'slash-local-provider-oauth', providerId: 'xai', model: 'xai/grok-4.3', workingDir: cwd,
+      });
+      expect(createdTransports).toHaveLength(1);
+      const taskTransport = createdTransports[0]!;
+      MockCodexTransport.onCreate = (transport) => {
+        transport.setMockResponse(Method.SkillsList, { result: { data: [{ cwd, skills: [{
+          name: 'release', description: 'Release this project', path: skillPath, scope: 'user', enabled: true,
+        }], errors: [] }] } });
+      };
+
+      await handle.send({ type: 'user', content: '/release Prepare release notes' });
+
+      const taskRequests = taskTransport.lines.map(line => JSON.parse(line));
+      expect(taskRequests.some(request => request.method === Method.SkillsList)).toBe(false);
+      expect(taskRequests.find(request => request.method === Method.TurnStart)?.params.input).toEqual([
+        { type: 'skill', name: 'release', path: skillPath },
+        { type: 'text', text: 'Prepare release notes' },
+      ]);
+      expect(createdTransports).toHaveLength(2);
+      await handle.close();
+    } finally { await agent.dispose(); }
+  });
+
   it('lists remote skills through the target remote app-server host', async () => {
     const remoteWorkingDir = '/srv/project';
     MockCodexTransport.onCreate = (transport) => {
@@ -9548,20 +9947,86 @@ describe('CodexAgent MCP thread context hooks', () => {
   // Regression (2026-11-22, teammate iMessage lane): a subscription-account session's host key carries
   // the account, the writer check did not, so the session's own host looked like another writer and every
   // explicit route apply closed and relinked an unchanged session (provider-thread-relink, same provider).
-  it('treats the subscription account host of the same session as the target, not another writer', async () => {
+  it.each([['openai', false], ['openai-old', true]] as const)('checks the real subscription writer for %s', async (providerId, transferRequired) => {
     const profile: NativeSubscriptionAccount = { id: 'pooled', configDir: '/fixture/.codex-pooled',
       assertCurrent() {}, readState: async () => ({ authenticated: true }) };
-    const deps = createDeps();
+    const deps = createDeps({}, { isCodexAccountProvider: (id) => id === 'openai-old' });
     deps.auth.getAuthEnv = async options => ({ CODEX_HOME: options?.nativeSubscriptionAccount?.configDir ?? '/fixture/legacy' });
     const agent = new CodexAgent(deps);
     try {
       const handle = await agent.startSession({ sessionId: 'lane', providerId: 'openai', model: 'gpt-5.4', workingDir: '/repo', [NATIVE_SUBSCRIPTION_ACCOUNT]: profile });
       createdTransports[0].setMockResponse('thread/loaded/list', { result: { data: [handle.id], nextCursor: null } });
-      const query = { sessionId: 'lane', threadId: handle.id, model: 'gpt-5.4', providerId: 'openai' };
-      expect(await agent.requiresCodexThreadHostTransfer({ ...query, [NATIVE_SUBSCRIPTION_ACCOUNT]: profile })).toBe(false);
+      const query = { sessionId: 'lane', threadId: handle.id, model: 'gpt-5.4', providerId };
+      expect(await agent.requiresCodexThreadHostTransfer({ ...query, [NATIVE_SUBSCRIPTION_ACCOUNT]: profile })).toBe(transferRequired);
+      // A different subscription account must not be treated as the same writer.
+      const otherProfile = { ...profile, id: 'other-account', configDir: '/fixture/.codex-other' };
+      expect(await agent.requiresCodexThreadHostTransfer({ ...query, [NATIVE_SUBSCRIPTION_ACCOUNT]: otherProfile })).toBe(true);
       // A route without that account still has to move the writer.
       expect(await agent.requiresCodexThreadHostTransfer(query)).toBe(true);
       await handle.close();
+    } finally { await agent.dispose(); }
+  });
+
+  // Regression (2026-12-01, PR follow-up heartbeat): a fresh session created via thread/start runs on
+  // the un-suffixed host key, then records its rollout location; once resolveCodexThreadStorage
+  // returns that storage, requiresCodexThreadHostTransfer mistook the session's own live host for
+  // another writer and closed/relinked an unchanged route (provider-thread-relink, same provider).
+  it.each(['openai-old', 'openai'] as const)(
+    'does not treat a fresh live %s session host as another writer once its storage is indexed',
+    async (providerId) => {
+      const profile: NativeSubscriptionAccount = {
+        id: 'pooled', configDir: '/fixture/.codex-pooled',
+        assertCurrent() {}, readState: async () => ({ authenticated: true }),
+      };
+      const indexed = new Map<string, { historyHome: string; sqliteHome: string }>();
+      const deps = createDeps({}, {
+        isCodexAccountProvider: (id) => id === 'openai-old',
+        resolveCodexThreadStorage: async (threadId) => indexed.get(threadId),
+      });
+      deps.auth.getAuthEnv = async (options) => ({
+        CODEX_HOME: options?.nativeSubscriptionAccount?.configDir ?? '/fixture/legacy',
+      });
+      const agent = new CodexAgent(deps);
+      try {
+        const handle = await agent.startSession({
+          sessionId: 'fresh-lane', providerId, model: 'gpt-5.4', workingDir: '/repo',
+          [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+        });
+        createdTransports[0].setMockResponse('thread/loaded/list', { result: { data: [handle.id], nextCursor: null } });
+        // Simulate recordCodexThreadLocation after thread/start materialized the rollout.
+        indexed.set(handle.id, { historyHome: profile.configDir, sqliteHome: profile.configDir });
+        const query = { sessionId: 'fresh-lane', threadId: handle.id, model: 'gpt-5.4', providerId };
+        // Same live route must stay on its host without closing or relinking.
+        expect(await agent.requiresCodexThreadHostTransfer({ ...query, [NATIVE_SUBSCRIPTION_ACCOUNT]: profile })).toBe(false);
+        // Switching provider or subscription account still requires writer transfer.
+        expect(await agent.requiresCodexThreadHostTransfer({
+          ...query, providerId: providerId === 'openai' ? 'openai-old' : 'openai', [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+        })).toBe(true);
+        const otherProfile = { ...profile, id: 'other-account', configDir: '/fixture/.codex-other' };
+        expect(await agent.requiresCodexThreadHostTransfer({ ...query, [NATIVE_SUBSCRIPTION_ACCOUNT]: otherProfile })).toBe(true);
+        await handle.close();
+      } finally { await agent.dispose(); }
+    },
+  );
+
+  it('still requires writer transfer after a fresh shared-host session closes with its thread retained', async () => {
+    const indexed = new Map<string, { historyHome: string; sqliteHome: string }>();
+    const agent = new CodexAgent(createDeps({}, {
+      resolveCodexThreadStorage: async (threadId) => indexed.get(threadId),
+    }));
+    try {
+      const source = await agent.startSession({ sessionId: 'source', providerId: 'openai', model: 'gpt-5.4', workingDir: '/repo' });
+      const sibling = await agent.startSession({ sessionId: 'unrelated', providerId: 'openai', model: 'gpt-5.4', workingDir: '/repo' });
+      createdTransports[0].setMockResponse('thread/loaded/list', { result: { data: [source.id, sibling.id], nextCursor: null } });
+      indexed.set(source.id, { historyHome: '/fixture/.codex', sqliteHome: '/fixture/.codex' });
+      const query = { sessionId: 'source', threadId: source.id, model: 'gpt-5.4', providerId: 'openai' };
+      // While source is live on the shared host, unchanged route stays in place.
+      expect(await agent.requiresCodexThreadHostTransfer(query)).toBe(false);
+      // Once source closes, its next resume will open a storage-keyed host, so the retained
+      // thread on the un-suffixed shared host must be transferred.
+      await source.close();
+      expect(await agent.requiresCodexThreadHostTransfer(query)).toBe(true);
+      await sibling.close();
     } finally { await agent.dispose(); }
   });
 
@@ -11669,11 +12134,18 @@ describe('CodexAgent MCP thread context hooks', () => {
   it.each([{ resume: false, remote: false }, { resume: true, remote: false }, { resume: false, remote: true }, { resume: true, remote: true }])('registers discovery identity around native startup ($resume, $remote)', async ({ resume, remote }) => {
     const order: string[] = [];
     const deps = createDeps();
+    // #14411: a mounted server can initialize immediately after native startup.
+    // The previous RPC-order check missed the interval with neither binding.
+    let boundInstance: string | undefined;
+    deps.registerCodexMcpThreadContext = (ctx) => { boundInstance = ctx.sessionInstanceId; };
     deps.withCodexMcpDiscoveryContext = async (ctx, run) => {
       expect(ctx).toMatchObject({ sessionId: 'bot-parent', sessionInstanceId: 'bot-instance' });
       expect(ctx.remoteHostId).toBe(remote ? 'remote-bot-host' : undefined);
       order.push('discovery');
-      try { return await run(); } finally { order.push('released'); }
+      const result = await run();
+      order.push('released');
+      if (!resume) expect(boundInstance).toBe(ctx.sessionInstanceId);
+      return result;
     };
     const agent = new CodexAgent(deps);
     const host = installFakeHost(agent);
@@ -13245,6 +13717,95 @@ describe('CodexAgent MCP thread context hooks', () => {
         ).toHaveLength(2);
         expect(handle.getCurrentTurnId?.()).toBe('turn-2');
       });
+      expect(armCodexHttpRecovery).toHaveBeenCalledTimes(1);
+      await handle.close();
+    });
+
+    it('continues native history with empty input once when unsupported_persisted_item_context occurs after partial output', async () => {
+      const RUSTPONSES_ERROR = JSON.stringify({
+        type: 'error',
+        error: {
+          message: 'Persisted response contains hosted-tool, compaction, or unverifiable hidden reasoning state that Rustponses cannot replay. Start a new response or use the Python Responses service for this continuation.',
+          type: 'invalid_request_error',
+          param: 'previous_response_id',
+          code: 'unsupported_persisted_item_context',
+        },
+        status: 400,
+      });
+      const armCodexHttpRecovery = vi.fn(() => 'unsupported_persisted_item_context');
+      const agent = new CodexAgent(createDeps({}, { armCodexHttpRecovery }));
+      const host = installRecoveryHost(agent);
+      const handle = await agent.startSession({
+        sessionId: 'session-ws-rustponses-continue',
+        model: 'gpt-6.1-sol',
+        workingDir: '/repo',
+      });
+      const events: AgentEvent[] = [];
+      void (async () => {
+        for await (const event of handle.events()) events.push(event);
+      })();
+
+      await handle.send({ type: 'user', content: '继续排查' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.error || !handlers.turnCompleted || !handlers.agentMessageDelta) {
+        throw new Error('expected handlers');
+      }
+
+      // Simulate Step 1 producing commentary/tool output before Step 2 (previous_response_id) fails.
+      handlers.agentMessageDelta({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'msg-1',
+        delta: '我查一下前端配置。',
+      });
+      handlers.error({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: false,
+        error: {
+          message: RUSTPONSES_ERROR,
+          codexErrorInfo: 'other',
+        },
+      });
+      handlers.turnCompleted({
+        threadId: 'start-thread-id',
+        turn: {
+          id: 'turn-1',
+          status: 'failed',
+          error: { message: RUSTPONSES_ERROR, codexErrorInfo: 'other' },
+        },
+      });
+
+      await waitForExpectation(() => {
+        const turnStarts = host.request.mock.calls.filter(([method]) => method === Method.TurnStart);
+        expect(turnStarts).toHaveLength(2);
+        // Must continue from persisted native history without replaying the original user prompt.
+        expect(turnStarts[1]?.[1]).toMatchObject({ threadId: 'start-thread-id', input: [] });
+        expect(handle.getCurrentTurnId?.()).toBe('turn-2');
+      });
+      expect(armCodexHttpRecovery).toHaveBeenCalledTimes(1);
+      expect(events.some((event) => event.type === 'error' && event.data.isTerminal === true)).toBe(false);
+
+      // A second failure in the same logical send must not loop; it surfaces cleanly.
+      handlers.error({
+        threadId: 'start-thread-id',
+        turnId: 'turn-2',
+        willRetry: false,
+        error: { message: RUSTPONSES_ERROR, codexErrorInfo: 'other' },
+      });
+      handlers.turnCompleted({
+        threadId: 'start-thread-id',
+        turn: {
+          id: 'turn-2',
+          status: 'failed',
+          error: { message: RUSTPONSES_ERROR, codexErrorInfo: 'other' },
+        },
+      });
+
+      await waitForExpectation(() => {
+        expect(events.some((event) => event.type === 'error' && event.data.isTerminal === true)).toBe(true);
+      });
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(2);
       expect(armCodexHttpRecovery).toHaveBeenCalledTimes(1);
       await handle.close();
     });
@@ -21091,6 +21652,219 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.close();
   });
 
+  it('reconciles dropped/out-of-order usage frames, late post-turn usage, subagent usage (with fork replay guard), terminal errors, and manual compact', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.ThreadCompactStart) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-codex-usage-completeness',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const handlers = host.getThreadHandlers();
+    if (
+      !handlers?.turnStarted ||
+      !handlers.tokenUsageUpdated ||
+      !handlers.turnCompleted ||
+      !handlers.descendantThreadStarted ||
+      !handlers.descendantNotification ||
+      !handlers.error
+    ) {
+      throw new Error('expected codex usage handlers');
+    }
+    const events: AgentEvent[] = [];
+    void (async () => {
+      for await (const event of handle.events()) events.push(event);
+    })();
+
+    // 1. Out-of-order & dropped frame reconciliation:
+    // Frame 1 (total 100) -> Frame 2 (total 200) dropped/delayed -> Frame 3 (total 300, last 100)
+    // -> delayed Frame 2 (total 200) arrives late and must be ignored.
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'turn-ooo' } });
+    handlers.tokenUsageUpdated({
+      threadId: 'start-thread-id',
+      turnId: 'turn-ooo',
+      tokenUsage: {
+        total: { totalTokens: 100, inputTokens: 80, cachedInputTokens: 20, outputTokens: 20, reasoningOutputTokens: 5 },
+        last: { totalTokens: 100, inputTokens: 80, cachedInputTokens: 20, outputTokens: 20, reasoningOutputTokens: 5 },
+      },
+    });
+    handlers.tokenUsageUpdated({
+      threadId: 'start-thread-id',
+      turnId: 'turn-ooo',
+      tokenUsage: {
+        total: { totalTokens: 300, inputTokens: 240, cachedInputTokens: 60, outputTokens: 60, reasoningOutputTokens: 15 },
+        last: { totalTokens: 100, inputTokens: 80, cachedInputTokens: 20, outputTokens: 20, reasoningOutputTokens: 5 },
+      },
+    });
+    // Delayed Frame 2 must be ignored without double-counting.
+    handlers.tokenUsageUpdated({
+      threadId: 'start-thread-id',
+      turnId: 'turn-ooo',
+      tokenUsage: {
+        total: { totalTokens: 200, inputTokens: 160, cachedInputTokens: 40, outputTokens: 40, reasoningOutputTokens: 10 },
+        last: { totalTokens: 100, inputTokens: 80, cachedInputTokens: 20, outputTokens: 20, reasoningOutputTokens: 5 },
+      },
+    });
+    // 2. Descendant subagent with fork/resume replay frame before live turn/started:
+    handlers.descendantThreadStarted({
+      thread: { id: 'child-sub-1', parentThreadId: 'start-thread-id', model: 'gpt-5.3-codex-spark' },
+    });
+    // Replay frame (parent-turn-old not observed live) anchors baseline=10_000 and must NOT bill.
+    handlers.descendantNotification('child-sub-1', 'thread/tokenUsage/updated', {
+      threadId: 'child-sub-1',
+      turnId: 'parent-turn-old',
+      tokenUsage: {
+        total: { totalTokens: 10_000, inputTokens: 9_000, cachedInputTokens: 5_000, outputTokens: 1_000, reasoningOutputTokens: 0 },
+        last: { totalTokens: 2_000, inputTokens: 1_800, cachedInputTokens: 1_000, outputTokens: 200, reasoningOutputTokens: 0 },
+      },
+    });
+    // Live child turn: must bill ONLY the 500 delta under child model, without altering root contextTokens (80).
+    handlers.descendantNotification('child-sub-1', 'turn/started', {
+      threadId: 'child-sub-1',
+      turn: { id: 'child-live-turn' },
+    });
+    handlers.descendantNotification('child-sub-1', 'thread/tokenUsage/updated', {
+      threadId: 'child-sub-1',
+      turnId: 'child-live-turn',
+      tokenUsage: {
+        total: { totalTokens: 10_500, inputTokens: 9_400, cachedInputTokens: 5_100, outputTokens: 1_100, reasoningOutputTokens: 10 },
+        last: { totalTokens: 500, inputTokens: 400, cachedInputTokens: 100, outputTokens: 100, reasoningOutputTokens: 10 },
+      },
+    });
+
+    handlers.turnCompleted({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-ooo', status: 'completed' },
+    });
+    await waitForExpectation(() =>
+      expect(events.some((event) => event.type === 'done')).toBe(true),
+    );
+    const done = events.find((event) => event.type === 'done');
+    expect((done?.data as { usage?: unknown }).usage).toMatchObject({
+      promptTokens: 180,
+      completionTokens: 60,
+      reasoningTokens: 15,
+      cachedTokens: 60,
+      cacheCreationTokens: 0,
+      segments: [
+        expect.objectContaining({ id: expect.stringMatching(/^codex:/), inputTokens: 60, outputTokens: 20, cacheReadTokens: 20 }),
+        expect.objectContaining({ id: expect.stringMatching(/^codex:/), inputTokens: 60, outputTokens: 20, cacheReadTokens: 20, requestBoundaryUnknown: true }),
+        expect.objectContaining({ id: expect.stringMatching(/^codex:/), inputTokens: 60, outputTokens: 20, cacheReadTokens: 20 }),
+      ],
+    });
+    // Root context gauge stays at root `last` (80), NOT child (400) or gap+last (160).
+    const doneStatus = [...events].reverse().find(
+      (e) => e.type === 'status' && (e.data as { isRunning?: boolean }).isRunning === false,
+    );
+    expect((doneStatus?.data as { contextTokens?: number }).contextTokens).toBe(80);
+    // Cumulative requestUsage includes BOTH root (gpt-5.4) and subagent (gpt-5.3-codex-spark).
+    expect((done?.data as { requestUsage?: { models: unknown[] } }).requestUsage?.models).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ model: 'gpt-5.4', inputTokens: 180, outputTokens: 60, cacheReadTokens: 60 }),
+        expect.objectContaining({ model: 'gpt-5.3-codex-spark', inputTokens: 300, outputTokens: 100, cacheReadTokens: 100 }),
+      ]),
+    );
+
+    // 3. Late thread/tokenUsage/updated after turn/completed still emits a codex/usage_receipt.
+    handlers.tokenUsageUpdated({
+      threadId: 'start-thread-id',
+      turnId: 'turn-ooo',
+      tokenUsage: {
+        total: { totalTokens: 400, inputTokens: 320, cachedInputTokens: 80, outputTokens: 80, reasoningOutputTokens: 20 },
+        last: { totalTokens: 100, inputTokens: 80, cachedInputTokens: 20, outputTokens: 20, reasoningOutputTokens: 5 },
+      },
+    });
+
+    // 4. Terminal error (no done) still emits codex/usage_receipt for tokens consumed before failure.
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'turn-err' } });
+    handlers.tokenUsageUpdated({
+      threadId: 'start-thread-id',
+      turnId: 'turn-err',
+      tokenUsage: {
+        total: { totalTokens: 550, inputTokens: 440, cachedInputTokens: 100, outputTokens: 110, reasoningOutputTokens: 25 },
+        last: { totalTokens: 150, inputTokens: 120, cachedInputTokens: 20, outputTokens: 30, reasoningOutputTokens: 5 },
+      },
+    });
+    handlers.error({
+      threadId: 'start-thread-id',
+      turnId: 'turn-err',
+      willRetry: false,
+      error: { message: 'upstream crashed' },
+    });
+
+    // 5. Manual compact emits codex/usage_receipt for the billable summarization call,
+    // refreshes contextTokens on the context-only frame, and emits NO extra done.
+    const compactPromise = handle.compactSession!();
+    handlers.turnStarted({ threadId: 'start-thread-id', turn: { id: 'turn-compact' } });
+    handlers.tokenUsageUpdated({
+      threadId: 'start-thread-id',
+      turnId: 'turn-compact',
+      tokenUsage: {
+        total: { totalTokens: 700, inputTokens: 560, cachedInputTokens: 120, outputTokens: 140, reasoningOutputTokens: 30 },
+        last: { totalTokens: 150, inputTokens: 120, cachedInputTokens: 20, outputTokens: 30, reasoningOutputTokens: 5 },
+      },
+    });
+    handlers.tokenUsageUpdated({
+      threadId: 'start-thread-id',
+      turnId: 'turn-compact',
+      tokenUsage: {
+        total: { totalTokens: 700, inputTokens: 560, cachedInputTokens: 120, outputTokens: 140, reasoningOutputTokens: 30 },
+        last: { totalTokens: 25, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 },
+      },
+    });
+    handlers.turnCompleted({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-compact', status: 'completed' },
+    });
+    await compactPromise;
+
+    await waitForExpectation(() => {
+      const receipts = events.filter(
+        (e) => e.type === 'account_usage' && (e.data as { type?: string }).type === 'codex/usage_receipt',
+      );
+      expect(receipts).toHaveLength(3);
+    });
+    const receipts = events.filter(
+      (e) => e.type === 'account_usage' && (e.data as { type?: string }).type === 'codex/usage_receipt',
+    );
+    const subagentReceipts = receipts.filter((e) => (e.data as { isSubagent?: boolean }).isSubagent === true);
+    expect(subagentReceipts).toHaveLength(1);
+    expect((subagentReceipts[0]?.data as { usage?: unknown }).usage).toMatchObject({
+      execution: expect.objectContaining({ model: 'gpt-5.3-codex-spark' }),
+      promptTokens: 300,
+      completionTokens: 100,
+      cachedTokens: 100,
+    });
+    // Terminal error (turn-err, no done) carries its 150 unsettled tokens directly on error.data.usage.
+    const terminalErr = events.find(
+      (e) => e.type === 'error' && (e.data as { message?: string }).message?.includes('upstream crashed'),
+    );
+    expect((terminalErr?.data as { usage?: unknown }).usage).toMatchObject({
+      promptTokens: 100,
+      completionTokens: 30,
+      cachedTokens: 20,
+    });
+    const sumTokens = (u: { promptTokens: number; completionTokens: number; cachedTokens: number }) =>
+      u.promptTokens + u.completionTokens + u.cachedTokens;
+    const receiptTokens = receipts.reduce(
+      (sum, e) => sum + sumTokens((e.data as { usage: { promptTokens: number; completionTokens: number; cachedTokens: number } }).usage),
+      0,
+    );
+    const doneTokens = sumTokens((done?.data as { usage: { promptTokens: number; completionTokens: number; cachedTokens: number } }).usage);
+    const errorTokens = sumTokens((terminalErr?.data as { usage: { promptTokens: number; completionTokens: number; cachedTokens: number } }).usage);
+    // Root total=700 (300 turn-ooo on done + 100 late receipt + 150 turn-err on error + 150 manual compact receipt) + subagent 500 = 1200.
+    expect(doneTokens).toBe(300);
+    expect(errorTokens).toBe(150);
+    expect(receiptTokens).toBe(750);
+    expect(doneTokens + errorTokens + receiptTokens).toBe(1_200);
+    // Only turn-ooo emitted a done (neither terminal error nor manual compact emitted done).
+    expect(events.filter((e) => e.type === 'done')).toHaveLength(1);
+    await handle.close();
+  });
+
   it('replays 108 audited usage notifications as 92 billable request segments', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent);
@@ -21603,7 +22377,15 @@ describe('CodexAgent MCP thread context hooks', () => {
       }],
     }, { requestId: 'req-native-descendant' });
 
-    expect(result).toEqual({ answers: {} });
+    expect(result).toEqual({
+      answers: {
+        direction: {
+          answers: [
+            '[System — not a user answer] User questions are only available to the root agent. Report the question to the parent agent, which can decide whether to ask the user.',
+          ],
+        },
+      },
+    });
     expect(resolveInteraction).not.toHaveBeenCalled();
     await handle.close();
   });
@@ -29372,7 +30154,13 @@ describe('CodexAgent turn lifecycle', () => {
       requestId: 'child-input-request',
     });
     await expect(childInputPromise).resolves.toEqual({
-      answers: {},
+      answers: {
+        continue: {
+          answers: [
+            '[System — not a user answer] User questions are only available to the root agent. Report the question to the parent agent, which can decide whether to ask the user.',
+          ],
+        },
+      },
     });
     await expect(handlers.dynamicToolCall({
       ...child,
@@ -31638,6 +32426,10 @@ describe('CodexAgent turn lifecycle', () => {
     });
     expect(handle.isTurnRunning?.()).toBe(true);
 
+    expect(await nextEvent(iterator)).toMatchObject({
+      type: 'error', data: { isTerminal: false, willRetry: true, message: 'temporary upstream error' },
+    });
+
     handlers.turnCompleted?.({
       threadId: 'start-thread-id',
       turn: {
@@ -33818,6 +34610,50 @@ describe('CodexAgent reconnect-stall watchdog', () => {
           errorStatus: 503,
           isTerminal: true,
         }),
+      }));
+      expect(handle.isTurnRunning?.()).toBe(false);
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：CodexAgent 收到 willRetry=true 的 serverOverloaded 通知（无 proxy 推送且非 Reconnecting... 文案）时在 30s 内收口为 upstream-overload。
+  // - Bug／规则依据：当 proxy 侧未观察到信号时，旧 observeReconnectStallEvent 仅匹配 Reconnecting... N/M，导致容量重试退化为 120s codex_reconnect_stalled。
+  // - 现有覆盖缺口：相邻用例只覆盖 proxy 推送/拉取或 Reconnecting... 2/5 文案。
+  // - 最小失败输入：error notification(willRetry=true, codexErrorInfo='serverOverloaded', message='Selected model is at capacity.') + 推进假时钟 30s。
+  // - tier：unit；使用 fake timers，毫秒级完成。
+  it('arms 30s capacity stall watchdog on willRetry serverOverloaded notification without Reconnecting text', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps());
+      const { handle, handlers, seen } = await startReconnectTurn(
+        agent,
+        'session-capacity-will-retry-notification',
+      );
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: true,
+        error: {
+          message: 'Selected model is at capacity. Please try a different model.',
+          codexErrorInfo: 'serverOverloaded',
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({
+          reason: 'upstream-overload',
+          codexErrorInfo: 'serverOverloaded',
+          isTerminal: true,
+        }),
+      }));
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'codex_reconnect_stalled' }),
       }));
       expect(handle.isTurnRunning?.()).toBe(false);
       await handle.close();
@@ -37333,7 +38169,8 @@ describe('CodexAgent compaction storm escalation', () => {
     expect(reason).toBe('codex_compaction_not_converging');
     expect(message).not.toContain('switched model');
     // 落到不猜原因的兜底文案。
-    expect(message).toContain('system prompt and tool definitions');
+    expect(message).toContain('The cause has not been determined');
+    expect(message).not.toMatch(/system prompt|tool definitions|[Ss]tart a new task/);
   });
 
   // A→B→C: from 保持最初的 A(codex 一直按它算窗口), to 是最新的 C。
@@ -38231,6 +39068,69 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
   });
 });
 
+// #11335, unit: resume a Lead whose helper is healthy but whose thread lacks
+// Orca. Exercise the send boundary and retry budget without real timers or I/O.
+describe('resumed Orca Lead readiness', () => {
+  it.each(['ready', 'failed', 'persistent', 'absent', 'disabled', 'ordinary', 'orca-probe-error', 'promoted', 'timeout'] as const)(
+    'scopes recovery and dispatch to the original thread (%s)', async mode => {
+      const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+      const agent = new CodexAgent(createDeps());
+      let resumes = 0;
+      let now = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      const probes: string[] = [];
+      const host = installFakeHost(agent, (method, params) => {
+        if (method === Method.ThreadResume) {
+          resumes++;
+          expect(params).toMatchObject({ threadId });
+          return { thread: { id: threadId }, model: 'gpt-5.4' };
+        }
+        if (method === Method.McpServerStatusList) {
+          const { serverName } = params as { serverName: string };
+          expect(params).toMatchObject({ threadId });
+          probes.push(serverName);
+          if (mode === 'timeout' && serverName === 'cindy_orca') throw new Error('Orca status unavailable');
+          if (mode === 'orca-probe-error') {
+            if (serverName === 'cindy_orca') throw new Error('Orca status unavailable');
+            if (resumes === 1) return { data: [{ name: serverName, runtimeStatus: 'failed', tools: {} }], nextCursor: null };
+          }
+          if (serverName === 'cindy_orca' && (mode === 'persistent' || (['failed', 'promoted'].includes(mode) && resumes === 1))) {
+            return { data: [{ name: serverName, runtimeStatus: 'failed', tools: {} }], nextCursor: null };
+          }
+          if (serverName === 'cindy_orca' && mode === 'absent') return { data: [], nextCursor: null };
+          const tools = serverName === 'cindy_orca' ? { send_to_worker: {}, get_workspace_info: {} } : { list_tools: {}, call_tool: {} };
+          return { data: [{ name: serverName, runtimeStatus: 'connected', tools }], nextCursor: null };
+        }
+        if (method === Method.ThreadBackgroundTerminalsList) return { data: [], nextCursor: null };
+        if (method === Method.TurnStart) return { turn: { id: 'lead-turn' } };
+        return undefined;
+      }, { buildSessionMcpConfig: () => ({
+        'mcp_servers.cindy_helper.command': 'helper',
+        'mcp_servers.cindy_orca.command': 'orca',
+        ...(mode === 'disabled' ? { 'mcp_servers.cindy_orca.enabled': false } : {}),
+      }) });
+      try {
+        const handle = await agent.startSession({ sessionId: 'orca-readiness', resumeSessionId: threadId,
+          vendorOptions: ['ordinary', 'promoted'].includes(mode) ? {} : { orcaRole: 'lead' }, model: 'gpt-5.4', workingDir: '/repo' });
+        if (mode === 'promoted') await handle.setVendorOptions?.({ orcaRole: 'lead' });
+        const inputs = ['first', 'second', 'third', 'fourth'];
+        const resumeCounts = [];
+        for (const content of inputs) {
+          await handle.send({ type: 'user', content });
+          resumeCounts.push(resumes);
+          host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'lead-turn', status: 'completed' } });
+          if (content !== 'first') now += 60_000;
+        }
+        expect(resumeCounts).toEqual(mode === 'persistent' ? [2, 2, 3, 3] : Array(4).fill(['failed', 'orca-probe-error', 'promoted'].includes(mode) ? 2 : 1));
+        expect(probes.filter(name => name === 'cindy_orca')).toHaveLength(
+          { ready: 1, failed: 3, absent: 1, persistent: 5, disabled: 0, ordinary: 0, 'orca-probe-error': 4, promoted: 2, timeout: 3 }[mode]);
+        expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart).map(([, params]) => params))
+          .toMatchObject(inputs.map(text => ({ threadId, input: [{ type: 'text', text }] })));
+        await handle.close();
+      } finally { await agent.dispose(); }
+    });
+});
+
 describe('expected helper runtime lifecycle', () => {
   // #10499 review: scheduler recovery and helper diagnostics share a cold resume.
   // Unit tier, real Agent lifecycle; no timers/processes. Warn once for a
@@ -38304,4 +39204,219 @@ describe('expected helper runtime lifecycle', () => {
     ]);
     await agent.dispose();
   });
+});
+
+describe('Codex startup memory preparation overlap', () => {
+  // Startup perf regression: maker memory scope/index loading (which may spawn git rev-parse
+  // on Windows) must overlap with host startup/initialize instead of blocking getHost(), while
+  // still delivering rules/index to thread/start and scopeKey to MCP context. Unit tier.
+  it('overlaps maker memory loading with host startup and injects the resolved context before thread/start', async () => {
+    let releaseMemory!: () => void;
+    const memoryGate = new Promise<void>((resolve) => { releaseMemory = resolve; });
+    let markEnsureStarted!: () => void;
+    const ensureStartedReached = new Promise<void>((resolve) => { markEnsureStarted = resolve; });
+    let memoryStarted = false;
+    const registerCodexMcpThreadContext = vi.fn();
+    const agent = new CodexAgent(
+      createDeps(
+        { makerMemoryEnabled: true },
+        {
+          registerCodexMcpThreadContext,
+          makerMemory: {
+            async getStore(scopeKey: string) {
+              memoryStarted = true;
+              await memoryGate;
+              return { async getIndex() { return `# Index for ${scopeKey}`; } };
+            },
+          },
+        } as never,
+      ),
+    );
+    const host = installFakeHost(agent, undefined, { codexHome: '/tmp/mock-codex-home' });
+    host.ensureStartedWithTimeout.mockImplementationOnce(async () => {
+      markEnsureStarted();
+      return { userAgent: 'mock-codex/0.144.6', codexHome: '/tmp/mock-codex-home' };
+    });
+    try {
+      const startPromise = agent.startSession({
+        sessionId: 'memory-overlap-session',
+        sessionInstanceId: 'memory-overlap-inst',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        makerMemoryScopeKey: '/repo',
+      });
+      await ensureStartedReached;
+      const startedBeforeMemoryDone = {
+        memoryStarted,
+        getHostCalled: host.getHost.mock.calls.length > 0,
+        ensureStartedCalled: host.ensureStartedWithTimeout.mock.calls.length > 0,
+        threadStartCalled: host.request.mock.calls.some(([method]) => method === Method.ThreadStart),
+      };
+      releaseMemory();
+      const handle = await startPromise;
+      expect(startedBeforeMemoryDone).toEqual({
+        memoryStarted: true,
+        getHostCalled: true,
+        ensureStartedCalled: true,
+        threadStartCalled: false,
+      });
+      const threadStartParams = host.request.mock.calls.find(
+        ([method]) => method === Method.ThreadStart,
+      )?.[1] as { developerInstructions?: string };
+      expect(threadStartParams.developerInstructions).toContain('# Index for /repo');
+      expect(registerCodexMcpThreadContext).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: 'memory-overlap-session',
+          memoryScopeKey: '/repo',
+        }),
+      );
+      await handle.close();
+    } finally {
+      releaseMemory();
+      await agent.dispose();
+    }
+  });
+
+  // Startup perf regression: when host initialization fails while background memory prep is
+  // still pending or rejects later, startSession must surface the host error cleanly without
+  // leaking an unhandled rejection, and dispose() must wait for an already in-flight store
+  // open before returning. Unit tier.
+  it('drains in-flight memory load on dispose and does not leak an unhandled rejection after early host failure', async () => {
+    let failMemory!: (err: Error) => void;
+    let settledMemory = false;
+    const memoryGate = new Promise<never>((_resolve, reject) => {
+      failMemory = (err: Error) => {
+        if (settledMemory) return;
+        settledMemory = true;
+        reject(err);
+      };
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    const agent = new CodexAgent(
+      createDeps(
+        { makerMemoryEnabled: true },
+        {
+          makerMemory: {
+            async getStore() {
+              await memoryGate;
+              return { async getIndex() { return ''; } };
+            },
+          },
+        } as never,
+      ),
+    );
+    const host = installFakeHost(agent);
+    host.ensureStartedWithTimeout.mockRejectedValueOnce(new Error('app-server failed to start'));
+    try {
+      await expect(agent.startSession({
+        sessionId: 'memory-overlap-host-fail',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        makerMemoryScopeKey: '/repo',
+      })).rejects.toThrow('app-server failed to start');
+
+      // dispose() must wait for the already in-flight loadMemoryContext() to settle
+      // so Maker.shutdown() cannot dispose MakerMemoryManager while getStore() is running.
+      let disposeFinished = false;
+      const disposePromise = agent.dispose().then(() => { disposeFinished = true; });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(disposeFinished).toBe(false);
+
+      failMemory(new Error('late memory io error'));
+      await disposePromise;
+      // Wait an explicit macrotask turn so Node would emit unhandledRejection if uncaptured.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      failMemory(new Error('cleanup'));
+      process.off('unhandledRejection', onUnhandled);
+      await agent.dispose();
+    }
+  });
+
+  // Startup perf regression (PR #15451 Greptile P1 + Codex P2): when host startup fails or
+  // dispose() runs before git scope resolution finishes, CodexAgent must abort the scope probe's
+  // signal, wait for the probe to settle before startSession()/dispose() returns (so Windows
+  // worktree cleanup never races with git -C <workdir>), and never open MakerMemoryManager. Unit tier.
+  it.each(['early-host-failure', 'dispose'] as const)(
+    'aborts and drains scope resolution and skips opening the memory store after %s',
+    async (trigger) => {
+      let resolveScope!: (scopeKey: string) => void;
+      const scopeGate = new Promise<string>((resolve) => { resolveScope = resolve; });
+      let receivedSignal: AbortSignal | undefined;
+      const getStore = vi.fn(async () => ({ async getIndex() { return ''; } }));
+      const agent = new CodexAgent(
+        createDeps(
+          { makerMemoryEnabled: true },
+          {
+            makerMemory: { getStore },
+          } as never,
+        ),
+      );
+      Object.defineProperty(agent, 'resolveMemoryScopeKeyForStart', {
+        value: (_workingDir: string, _remoteHostId?: string, signal?: AbortSignal) => {
+          receivedSignal = signal;
+          return scopeGate;
+        },
+      });
+      const host = installFakeHost(agent);
+      let markEnsureStarted!: () => void;
+      const ensureStartedReached = new Promise<void>((resolve) => { markEnsureStarted = resolve; });
+      if (trigger === 'early-host-failure') {
+        host.ensureStartedWithTimeout.mockRejectedValueOnce(new Error('app-server failed to start'));
+      } else {
+        host.ensureStartedWithTimeout.mockImplementationOnce(async () => {
+          markEnsureStarted();
+          return { userAgent: 'mock-codex/0.144.6', codexHome: '/tmp/mock-codex-home' };
+        });
+      }
+      try {
+        const startPromise = agent.startSession({
+          sessionId: `memory-cancel-${trigger}`,
+          model: 'gpt-5.4',
+          workingDir: '/repo',
+        });
+        if (trigger === 'early-host-failure') {
+          let startSettled = false;
+          const handledStart = startPromise.then(
+            () => { startSettled = true; },
+            (err) => { startSettled = true; return err; },
+          );
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(receivedSignal?.aborted).toBe(true);
+          // startSession() must wait for the aborted git scope probe to exit before rejecting.
+          expect(startSettled).toBe(false);
+          resolveScope('/repo');
+          const err = await handledStart;
+          expect(err).toBeInstanceOf(Error);
+          expect((err as Error).message).toContain('app-server failed to start');
+          await agent.dispose();
+        } else {
+          await ensureStartedReached;
+          let disposeSettled = false;
+          const disposePromise = agent.dispose().then(() => { disposeSettled = true; });
+          let startSettled = false;
+          const handledStart = startPromise.then(
+            () => { startSettled = true; },
+            (err) => { startSettled = true; return err; },
+          );
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(receivedSignal?.aborted).toBe(true);
+          // Neither dispose() nor startSession() may return while the aborted scope probe is still pending.
+          expect(disposeSettled).toBe(false);
+          expect(startSettled).toBe(false);
+          resolveScope('/repo');
+          await disposePromise;
+          expect(await handledStart).toBeInstanceOf(Error);
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(getStore).not.toHaveBeenCalled();
+      } finally {
+        resolveScope('/repo');
+        await agent.dispose();
+      }
+    },
+  );
 });

@@ -1,7 +1,9 @@
+import { useLiveQuotaForeground } from '@/hooks/useLiveQuotaForeground';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import { isKimiCodingProviderView } from '../../../shared/kimiCodingUsage';
 import { isOpenCodeGoProviderView } from '../../../shared/opencodeGoUsage';
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
+import { useMinuteClock } from '@/hooks/useMinuteClock';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { ProviderView } from '@cindy/model-providers';
@@ -21,8 +23,6 @@ import {
   useRemoteClaudeSubscriptionUsage,
   requestRemoteClaudeSubscriptionRefresh,
 } from '@/hooks/useRemoteClaudeSubscriptionUsage';
-import { useDocumentVisible } from '@/hooks/useWindowVisible';
-import { HIDDEN_ANIMATION_ATTR } from '@/lib/hiddenAnimationGate';
 import { useDeviceLinkReconnectEpoch } from '@/features/device-link/useDeviceLinkReconnectEpoch';
 import {
   selectRemoteCodexAccountUsage,
@@ -122,12 +122,7 @@ export function useProviderSubscriptionCard(
   );
   const claude = useClaudeSubscriptionUsage(source === 'claude', providerId, options);
   const xai = useXaiSubscriptionUsage(source === 'xai', providerId, options);
-  const [nowMs, setNowMs] = useState(Date.now);
-  useEffect(() => {
-    if (!source) return;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, [source]);
+  const nowMs = useMinuteClock(!!source);
   useEffect(() => {
     if (!options.live && source === 'xai' && !isXaiWeeklyUsageCurrent(xai, nowMs)) requestXaiSubscriptionRefresh(providerId);
   }, [source, xai, nowMs, providerId, options.live]);
@@ -168,12 +163,7 @@ function useRemoteProviderSubscriptionCard(
   const limits = useRemoteCodexRateLimits(groupLive && source === 'codex' ? deviceId : null, providerId);
   const claude = useRemoteClaudeSubscriptionUsage(source === 'claude' ? deviceId : null, providerId, liveObservation);
   const xai = useRemoteXaiSubscriptionUsage(source === 'xai' ? deviceId : null, providerId, liveObservation);
-  const [nowMs, setNowMs] = useState(Date.now);
-  useEffect(() => {
-    if (!source) return;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, [source]);
+  const nowMs = useMinuteClock(!!source);
   if (source === 'codex') {
     const account = selectRemoteCodexAccountUsage(codex, 'app-server');
     if (!groupLive) {
@@ -194,24 +184,8 @@ function useRemoteProviderSubscriptionCard(
 }
 
 /** 一个供应商连接的订阅额度卡；展开的组成员用 live 开启前台刷新，收起卸载时停止。 */
-/** Foreground gate for live quota reads: both a hidden document and the host's hide/minimize gate stop them. */
-export function useLiveQuotaForeground(live: boolean): boolean {
-  const visible = useDocumentVisible(live);
-  const [nativeVisible, setNativeVisible] = useState(
-    () => typeof document === 'undefined' || !document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR),
-  );
-  useEffect(() => {
-    if (!live) return;
-    // Electron may keep visibilityState visible while an active turn disables
-    // throttling. Observe the existing host hide/minimize gate as well.
-    const update = () => setNativeVisible(!document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR));
-    update();
-    const observer = new MutationObserver(update);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: [HIDDEN_ANIMATION_ATTR] });
-    return () => observer.disconnect();
-  }, [live]);
-  return visible && nativeVisible;
-}
+// The foreground gate lives in its own small module so light callers (the routing map) need not load this one.
+export { useLiveQuotaForeground };
 
 export function useDeviceProviderSubscriptionCard(
   provider: ProviderView | undefined,

@@ -22,8 +22,11 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import enCommon from './locales/en/common.json';
 import enAiRename from './locales/en/aiRename.json';
 import { withCloudLoader, withEnglishCloudStrings } from './cloudStrings';
+import { getCrossLocaleString } from './crossLocale';
+import { installI18nHotPathCache } from './hotPathCache';
 import { GHOST_OFFICIAL_ID_PREFIX } from '../../shared/ghost';
-import { DEFAULT_LOCALE, type SupportedLocale } from '../../shared/locale';
+import { setForwardedRequestCopyTable, type ForwardedRequestCopy, type ForwardedRequestCopyTable } from '../../shared/forwardedRequest';
+import { DEFAULT_LOCALE, SUPPORTED_LOCALES, type SupportedLocale } from '../../shared/locale';
 import { createLogger } from '../lib/logger';
 import { getEffectiveLocale, LOCALE_STORAGE_KEY, restoreStoredLocale } from '../lib/localePreference';
 
@@ -78,6 +81,10 @@ const LOCALE_LOADERS: Record<LazyLocale, Record<Namespace, () => Promise<JsonMod
   'pt-BR': {
     common: () => import('./locales/pt-BR/common.json'),
     aiRename: () => import('./locales/pt-BR/aiRename.json'),
+  },
+  'id': {
+    common: () => import('./locales/id/common.json'),
+    aiRename: () => import('./locales/id/aiRename.json'),
   },
   'zh-Hant-x-lzh': {
     common: () => import('./locales/zh-Hant-x-lzh/common.json'),
@@ -138,58 +145,62 @@ const lazyLocaleBackend: BackendModule = {
   },
 };
 
-const initialize = () => i18n
-  .use(lazyLocaleBackend)
-  .use(initReactI18next)
-  .init({
-    resources: {
-      en: {
-        common: withLocaleOverrides('en', 'common', withEnglishCloudStrings(enCommon)),
-        aiRename: enAiRename,
+const initialize = () => {
+  const ready = i18n
+    .use(lazyLocaleBackend)
+    .use(initReactI18next)
+    .init({
+      resources: {
+        en: {
+          common: withLocaleOverrides('en', 'common', withEnglishCloudStrings(enCommon)),
+          aiRename: enAiRename,
+        },
       },
-    },
-    // 英文之外的语言由 lazyLocaleBackend 补齐。
-    partialBundledLanguages: true,
-    // 翻译资源热更新会重新执行本模块，不能把用户已选语言重置为默认英文。
-    lng: getEffectiveLocale(),
-    // 缺 key 回退英文。
-    // 文言版缺 key 先落其现代底本（繁體 / 简体），再落英文。
-    fallbackLng: {
-      'zh-Hant-x-lzh': ['zh-TW', DEFAULT_LOCALE],
-      'zh-Hans-x-lzh': ['zh-CN', DEFAULT_LOCALE],
-      default: [DEFAULT_LOCALE],
-    },
-    defaultNS: 'common',
-    ns: ['common', 'aiRename'],
-    interpolation: {
-      escapeValue: false, // React 已转义
-      // 品牌名单一事实源:locale 文案里的 {{appName}} 全部由此注入,改名只改
-      // @cindy/maker-shared/branding 的 BRAND_NAME(见该文件对"不跟随改名"标识符的说明)。
-      //
-      // pronoun:伙伴文案里指代该伙伴的第三人称。具体视图可按当前伙伴传入；这里给
-      // 一个通用兜底，避免漏传时把 `{{pronoun}}` 原样显示给用户。
-      // 用户装入通道只保留 cindy-。官方运行时前缀仍在 GHOST_OFFICIAL_ID_PREFIXES。
-      defaultVariables: {
-        appName: BRAND_NAME,
-        pronoun: '这位伙伴',
-        reservedGhostIdPrefixes: GHOST_OFFICIAL_ID_PREFIX,
+      // 英文之外的语言由 lazyLocaleBackend 补齐。
+      partialBundledLanguages: true,
+      // 翻译资源热更新会重新执行本模块，不能把用户已选语言重置为默认英文。
+      lng: getEffectiveLocale(),
+      // 缺 key 回退英文。
+      // 文言版缺 key 先落其现代底本（繁體 / 简体），再落英文。
+      fallbackLng: {
+        'zh-Hant-x-lzh': ['zh-TW', DEFAULT_LOCALE],
+        'zh-Hans-x-lzh': ['zh-CN', DEFAULT_LOCALE],
+        default: [DEFAULT_LOCALE],
       },
-    },
-    parseMissingKeyHandler(key: string, defaultValue?: string) {
-      if (
-        (key.startsWith('ipcError.') || key.startsWith('chat.remoteError.')) &&
-        key !== 'ipcError.INTERNAL'
-      ) {
-        const lng = i18n.resolvedLanguage || i18n.language;
-        const fallback =
-          i18n.getResource(lng, 'common', 'ipcError.INTERNAL') ??
-          i18n.getResource('en', 'common', 'ipcError.INTERNAL');
-        if (typeof fallback === 'string') return fallback;
-      }
-      return defaultValue ?? key;
-    },
-    returnNull: false,
-  });
+      defaultNS: 'common',
+      ns: ['common', 'aiRename'],
+      interpolation: {
+        escapeValue: false, // React 已转义
+        // 品牌名单一事实源:locale 文案里的 {{appName}} 全部由此注入,改名只改
+        // @cindy/maker-shared/branding 的 BRAND_NAME(见该文件对"不跟随改名"标识符的说明)。
+        //
+        // pronoun:伙伴文案里指代该伙伴的第三人称。具体视图可按当前伙伴传入；这里给
+        // 一个通用兜底，避免漏传时把 `{{pronoun}}` 原样显示给用户。
+        // 用户装入通道只保留 cindy-。官方运行时前缀仍在 GHOST_OFFICIAL_ID_PREFIXES。
+        defaultVariables: {
+          appName: BRAND_NAME,
+          pronoun: '这位伙伴',
+          reservedGhostIdPrefixes: GHOST_OFFICIAL_ID_PREFIX,
+        },
+      },
+      parseMissingKeyHandler(key: string, defaultValue?: string) {
+        if (
+          (key.startsWith('ipcError.') || key.startsWith('chat.remoteError.')) &&
+          key !== 'ipcError.INTERNAL'
+        ) {
+          const lng = i18n.resolvedLanguage || i18n.language;
+          const fallback =
+            i18n.getResource(lng, 'common', 'ipcError.INTERNAL') ??
+            i18n.getResource('en', 'common', 'ipcError.INTERNAL');
+          if (typeof fallback === 'string') return fallback;
+        }
+        return defaultValue ?? key;
+      },
+      returnNull: false,
+    });
+  installI18nHotPathCache(i18n);
+  return ready;
+};
 
 /**
  * 初始语言（含回退链）已加载完成。加载失败也会 resolve，此时回退英文显示。
@@ -200,6 +211,27 @@ export const i18nReady: Promise<void> = (restoring ? restoring.then(initialize) 
   () => undefined,
   () => undefined,
 );
+
+const FORWARDED_REQUEST_COPY_FIELDS = ['sourcePresent', 'sourceMissing', 'userPrefix', 'agentPrefix'] as const;
+
+// Persisted hand-off receipts are compared byte-for-byte, so the shared formatter needs every
+// historical dialect, not just this window's catalog. The generated cross-locale table carries
+// those four strings (a few KB); loading 12 more catalogs here would undo the lazy bundles.
+function forwardedRequestCopyTable(): ForwardedRequestCopyTable {
+  const table = {} as ForwardedRequestCopyTable;
+  for (const locale of SUPPORTED_LOCALES) {
+    const copy = {} as ForwardedRequestCopy;
+    for (const field of FORWARDED_REQUEST_COPY_FIELDS) {
+      const value = getCrossLocaleString(locale, `forwardedRequest.${field}`);
+      if (value === undefined) throw new Error(`forwardedRequest.${field} missing in ${locale}`);
+      copy[field] = value;
+    }
+    table[locale] = copy;
+  }
+  return table;
+}
+
+setForwardedRequestCopyTable(forwardedRequestCopyTable());
 
 // 只记语言与 namespace，不记错误文本（其中可能带安装路径）。
 i18n.on('failedLoading', (lng: string, ns: string) => {

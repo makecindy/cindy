@@ -54,6 +54,7 @@ import {
   registerMergeQueuedMessagesTool,
   registerSteerQueuedMessageTool,
   registerMoveQueuedMessageTool,
+  registerHoldQueuedMessageTool,
   registerIdleWorkerTool,
   registerEndTeamTool,
   registerArchiveWorkerTool,
@@ -107,6 +108,7 @@ export interface OrcaMcpDeps {
     agent?: ControlWorkerEngine;
     model?: string;
     providerId?: string;
+    modelGroup?: string;
     effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
     fast?: boolean | 'ultrafast';
     label: string;
@@ -117,12 +119,7 @@ export interface OrcaMcpDeps {
     agentDeviceId?: string | null;
     initialTask?: string;
     initialTaskImages?: string[];
-  }) => Promise<
-    ControlResult<
-      import('../xdt-helper/create_worker.js').CreateWorkerSuccessData,
-      'INVALID_PARAMS' | 'NOT_FOUND' | 'WORKER_LIMIT_HARD_EXCEEDED' | 'DUPLICATE_LABEL' | 'WORKER_CREATION_IN_PROGRESS' | 'BUDGET_MODEL_REQUIRES_API_MODE' | 'NO_PROVIDER_FOR_AGENT' | 'PROVIDER_ROUTE_UNAVAILABLE' | 'REMOTE_AGENT_DEVICE_UNREACHABLE' | 'REMOTE_AGENT_SHARE_PAUSED' | 'REMOTE_AGENT_SHARE_REMOVED' | 'REMOTE_AGENT_SHARE_UNAVAILABLE' | 'REMOTE_AGENT_SHARE_LEGACY_DISABLED' | 'UNSUPPORTED_CAPABILITY'
-    >
-  >;
+  }) => Promise<import('../xdt-helper/create_worker.js').CreateWorkerControlResult>;
   /** 列出当前 workflow 所有 worker。 */
   listWorkers: (params: { leadSessionId: string }) => Promise<
     ControlResult<{ workers: WorkerSummary[] }>
@@ -156,7 +153,7 @@ export interface OrcaMcpDeps {
         /** 这次派发取代并撤下的、Lead 还没读到的该 worker 异常终止回报。 */
         supersededFailureNotices?: SupersededFailureNotice[];
       },
-      'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS'
+      'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS' | 'DELIVERY_UNKNOWN'
     >
   >;
   /** 原子预留替换输入并请求优雅停止当前 worker turn。 */
@@ -176,7 +173,7 @@ export interface OrcaMcpDeps {
         | 'unsupported';
       queuePaused: boolean;
       supersededFailureNotices?: SupersededFailureNotice[];
-    }>
+    }, 'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS' | 'DELIVERY_UNKNOWN'>
   >;
   /** 列出 worker 输入队列中排队的消息;省略 workerRef 时列出调用方自身输入队列。 */
   listWorkerQueuedMessages: (params: {
@@ -195,7 +192,7 @@ export interface OrcaMcpDeps {
         queuePaused: boolean;
         messages: WorkerQueuedMessageEntry[];
       },
-      'WORKER_NOT_FOUND'
+      'WORKER_NOT_FOUND' | 'UNSUPPORTED_CAPABILITY'
     >
   >;
   /** 修改一条尚未被消费的 lead 排队消息(整条正文替换)。 */
@@ -262,6 +259,18 @@ export interface OrcaMcpDeps {
       QueuedMessageControlErrorCode
     >
   >;
+  /** 把队列停点挂到一条排队协同消息上;workerRef 省略时操作调用方自身队列。 */
+  holdWorkerQueuedMessage: (params: {
+    callerLeadSessionId: string;
+    workerRef?: string;
+    queuedMessageId: string;
+  }) => Promise<
+    ControlResult<{ workerId: string | null; queuedMessageId: string }, QueuedMessageControlErrorCode>
+  >;
+  /** 解掉调用方自己队列上的停点(worker 队列上的停点由用户解除)。 */
+  releaseOwnQueueHold: (params: { callerLeadSessionId: string }) => Promise<
+    ControlResult<{ released: true }, QueuedMessageControlErrorCode>
+  >;
   /** 主动将 worker 设为 idle。 */
   idleWorker: (params: { callerLeadSessionId: string; workerId: string }) => Promise<
     ControlResult<{ workerId: string }, 'WORKER_NOT_FOUND' | 'ALREADY_IDLE'>
@@ -310,6 +319,8 @@ export interface OrcaWorkspaceInfo {
   } | null;
   ui_capacity: number;
   worker_count: number;
+  /** Internal provenance used by the host's approval context. Omitted from the tool payload. */
+  executionDirectoryAuthoritative?: true;
   workers: Array<{
     worker_id: string;
     session_id: string;
@@ -353,6 +364,10 @@ export interface OrcaWorkerDiagnosticStatus {
   session_status: string;
   idle_ms: number | null;
   restored_from_storage: boolean;
+  /** Missing/null on older hosts or when execution-device activity is unavailable. */
+  activity_phase?: string | null;
+  waiting_for_user?: boolean | null;
+  interaction_kind?: string | null;
 }
 
 export interface OrcaWorkerDiagnosticOutput extends OrcaWorkerDiagnosticStatus {
@@ -485,6 +500,9 @@ function registerOrcaDiagnosticTools(
         session_status: result.session_status,
         idle_ms: result.idle_ms,
         restored_from_storage: result.restored_from_storage,
+        activity_phase: result.activity_phase ?? null,
+        waiting_for_user: result.waiting_for_user ?? null,
+        interaction_kind: result.interaction_kind ?? null,
       });
     },
   });
@@ -509,6 +527,9 @@ function registerOrcaDiagnosticTools(
         idle_ms: result.idle_ms,
         restored_from_storage: result.restored_from_storage,
         result: result.result,
+        activity_phase: result.activity_phase ?? null,
+        waiting_for_user: result.waiting_for_user ?? null,
+        interaction_kind: result.interaction_kind ?? null,
         // 诊断的意义就在这一项:本轮以 terminal error 收尾时把它交给 Lead,
         // 上一版只复制到 result,新增的 turnError 在 MCP 出口被丢掉了。
         turnError: result.turnError ?? null,
@@ -587,6 +608,11 @@ export function createOrcaMcpServer(
   registerMoveQueuedMessageTool(sink, {
     getSessionContext,
     moveWorkerQueuedMessage: deps.moveWorkerQueuedMessage,
+  });
+  registerHoldQueuedMessageTool(sink, {
+    getSessionContext,
+    holdWorkerQueuedMessage: deps.holdWorkerQueuedMessage,
+    releaseOwnQueueHold: deps.releaseOwnQueueHold,
   });
   registerIdleWorkerTool(sink, {
     getSessionContext,

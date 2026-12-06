@@ -51,6 +51,13 @@ export interface MobileAgentCapabilities {
   supportsOrcaRemoteWorkerAgentRelocation?: boolean;
   /** host 是否支持定时任务保存模型的运行位置(`modelAgentDeviceId`)；旧 host 缺省 false，会静默丢掉该字段。 */
   supportsScheduleAgentDeviceSelection?: boolean;
+  /** Older hosts omit this and must not receive a model group schedule. */
+  supportsScheduleModelGroup?: boolean;
+  supportsScheduleGroupDelivery?: boolean;
+  /** Host supports setting or clearing the schedule model on this execution device. */
+  supportsScheduleLocalModelSelection?: boolean;
+  /** False on a device without desktop notifications; omitted by older Desktop versions. */
+  supportsScheduleDesktopNotification?: boolean;
   /** host 是否在 set-model 内执行强制模型窗口保护；旧 host 缺省 false。 */
   supportsModelWindowSwitchGuard?: boolean;
   /** Owner Device Link selections can rebuild at dispatch using the host's verified window. */
@@ -194,6 +201,11 @@ export function normalizeMobileAgentCapabilities(value: unknown): MobileAgentCap
     supportsOrcaAgentRelocation: value.supportsOrcaAgentRelocation === true,
     supportsOrcaRemoteWorkerAgentRelocation: value.supportsOrcaRemoteWorkerAgentRelocation === true,
     supportsScheduleAgentDeviceSelection: value.supportsScheduleAgentDeviceSelection === true,
+    supportsScheduleModelGroup: value.supportsScheduleModelGroup === true,
+    supportsScheduleGroupDelivery: value.supportsScheduleGroupDelivery === true,
+    supportsScheduleLocalModelSelection: value.supportsScheduleLocalModelSelection === true,
+    ...(typeof value.supportsScheduleDesktopNotification === 'boolean'
+      ? { supportsScheduleDesktopNotification: value.supportsScheduleDesktopNotification } : {}),
   };
 }
 

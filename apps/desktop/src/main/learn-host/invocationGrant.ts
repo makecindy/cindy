@@ -112,19 +112,41 @@ export function createLearnInvocationGrantConsumer(
       };
     }
     const invocation = latest ? parseDirectLearnInvocation(latest.text) : null;
-    if (
-      !latest
-      || !invocation
-      || !sessionInstanceId
-      || latest.grant?.version !== 1
-      || latest.grant.sessionInstanceId !== sessionInstanceId
-      || !latest.grant.resolvedSkillPath
-      || !matchesInvocation(invocation, request)
-    ) {
+    if (!latest || !invocation) {
       return {
         ok: false,
         errorCode: 'USER_REQUEST_REQUIRED',
         message: 'Start Learn by invoking /learn directly in the current task.',
+      };
+    }
+    if (!sessionInstanceId) {
+      return {
+        ok: false,
+        errorCode: 'USER_REQUEST_REQUIRED',
+        message: 'Cindy Learn authorization failed: missing live task session instance.',
+      };
+    }
+    if (latest.grant?.version !== 1 || !latest.grant.resolvedSkillPath) {
+      return {
+        ok: false,
+        errorCode: 'USER_REQUEST_REQUIRED',
+        message:
+          'Cindy Learn authorization grant was not generated for this /learn message (the built-in learn Skill may be missing, disabled, shadowed, duplicated, or blocked by a Skill discovery error).',
+      };
+    }
+    if (latest.grant.sessionInstanceId !== sessionInstanceId) {
+      return {
+        ok: false,
+        errorCode: 'USER_REQUEST_REQUIRED',
+        message:
+          'Cindy Learn authorization grant belongs to a different task session instance; invoke /learn again in the current task.',
+      };
+    }
+    if (!matchesInvocation(invocation, request)) {
+      return {
+        ok: false,
+        errorCode: 'USER_REQUEST_REQUIRED',
+        message: 'The start_skill_learning arguments do not match the latest /learn command in this task.',
       };
     }
     let consumed: boolean;

@@ -511,6 +511,19 @@ describe('shouldCloseSessionForCredentialSwitch Pi routing', () => {
 });
 
 describe('shouldCloseSessionForCredentialSwitch', () => {
+  it('restarts Claude when switching between custom connections with different deferred tool support', () => {
+    const providers = [false, true].map(supportsDeferredTools => buildUserProvider({
+      id: supportsDeferredTools ? 'deferred' : 'inline', name: 'Messages', runtimes: { 'claude-code': {
+        baseUrl: 'https://example.test', models: [{ id: 'local', name: 'Local' }], supportsDeferredTools,
+      } },
+    }));
+    setActiveCatalog({ ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, ...providers] });
+    const input = { agentKind: 'claude-code' as const,
+      currentProviderId: providers[1]!.id, nextProviderId: providers[0]!.id, currentModel: 'local', nextModel: 'local',
+    };
+    expect(shouldCloseSessionForCredentialSwitch(input)).toBe(true);
+    expect(shouldCloseSessionForCredentialSwitch({ ...input, appliedClaudeToolSearch: 'auto:10' })).toBe(false);
+  });
   it('closes local Claude sessions when switching from XD key to Anthropic OAuth', () => {
     expect(shouldCloseSessionForCredentialSwitch({
       agentKind: 'claude-code',

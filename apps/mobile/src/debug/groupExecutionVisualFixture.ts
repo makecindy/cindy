@@ -1,7 +1,7 @@
 /** Synthetic group execution states in the existing __DEV__ --mock host only.
  * /companions/groups/execution-qa?deviceId=cindy-visual-mock-mac
  * No server, model, real account or permission is contacted. */
-import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_CLIENT_ID, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_CLIENT_ID, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
 import type { PendingInteraction } from '@/session/types';
 
 const GROUP = 'execution-qa';
@@ -42,9 +42,20 @@ export function groupExecutionVisualFixture(channel: string, args: unknown[]): u
       ] : [])];
   }
   const groupId = request?.ref?.id ?? request?.resourceRef?.id;
-  if (!groupId || ![GROUP, `${GROUP}-work`, `${GROUP}-talk`, `${GROUP}-member`, `${GROUP}-legacy`, `${GROUP}-requesters`, `${GROUP}-peer`].includes(groupId)) return undefined;
+  if (!groupId || ![GROUP, `${GROUP}-work`, `${GROUP}-cloud`, `${GROUP}-talk`, `${GROUP}-member`, `${GROUP}-legacy`, `${GROUP}-requesters`, `${GROUP}-peer`, `${GROUP}-read-only`].includes(groupId)) return undefined;
   if (channel === 'maker:remote-resources:invoke') { if (request?.actionId === 'stop') { running = false; if (request.input?.scope === 'all') othersRunning = false; } return { effects: [] }; }
   if (channel !== 'maker:remote-resources:get') return undefined;
+  if (groupId.endsWith('-read-only')) return {
+    ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: groupId },
+    revision: 'read-only', display: { title: 'Design review' }, actions: [], links: [],
+    blocks: [{ id: 'chat', primitive: BOT_GROUP_READ_ONLY_PRIMITIVE, fallbackMarkdown: '', data: {
+      id: groupId, name: 'Design review', serverBacked: true, supportsGroupExecution: false, replyMode: 'mentioned',
+      speakingMode: 'auto', members: [], plans: [], createdAt: NOW - 50_000, updatedAt: NOW,
+      messages: [{ id: 'qa-read-only-message', sequence: 1, kind: 'message', authorKind: 'user', authorName: 'Alex',
+        isSelf: false, content: 'The updated layouts are ready for review.', createdAt: NOW - 25_000 }],
+      round: { status: 'idle', canContinue: false, canStop: false, speakers: [] },
+    } }],
+  };
   if (groupId.endsWith('-requesters')) return { ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: groupId },
     revision: 'requester-attribution', display: { title: 'Cindy · 请求归属验收' }, actions: [], links: [], blocks: [{ id: 'chat', primitive: BOT_GROUP_CHAT_PRIMITIVE, fallbackMarkdown: '', data: {
       id: groupId, name: 'Cindy · 请求归属验收', serverBacked: true, replyMode: 'mentioned', speakingMode: 'auto',
@@ -57,8 +68,10 @@ export function groupExecutionVisualFixture(channel: string, args: unknown[]): u
       ] },
     } }] };
 
-  if (groupId.endsWith('-work') || groupId.endsWith('-talk')) {
+  const cloud = groupId.endsWith('-cloud');
+  if (cloud || groupId.endsWith('-work') || groupId.endsWith('-talk')) {
     const talk = groupId.endsWith('-talk');
+    const title = cloud ? '云端伙伴分工' : talk ? '讨论 · 模拟数据' : '分工 · 模拟数据';
     const steps = members.map((member, index) => ({ position: index, botId: member.botId, botName: member.name,
       task: talk ? '说说看法' : ['整理完整的调研结果，保留每项结论及其依据，让长步骤在窄屏上也能完整阅读。',
         '核对三位伙伴的进展，确认权限卡与提问卡完整可操作，并检查 Light 与 Dark 两种模式。', '复核交付与恢复操作。'][index],
@@ -68,8 +81,9 @@ export function groupExecutionVisualFixture(channel: string, args: unknown[]): u
       organizerBotId: members[0].botId, organizerName: members[0].name, steps, currentStep: talk ? 0 : 1,
       canManage: true, supportsPendingSkip: talk, createdAt: NOW - 90_000, updatedAt: NOW - 20_000 };
     return { ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: groupId }, revision: '1',
-      display: { title: talk ? '讨论 · 模拟数据' : '分工 · 模拟数据' }, actions: [], links: [], blocks: [{ id: 'chat', primitive: BOT_GROUP_CHAT_PRIMITIVE, fallbackMarkdown: '', data: {
-        id: groupId, name: talk ? '讨论 · 模拟数据' : '分工 · 模拟数据', serverBacked: true, replyMode: 'mentioned', speakingMode: 'auto',
+      display: { title }, actions: [], links: [], blocks: [{ id: 'chat', primitive: cloud ? BOT_GROUP_EXECUTION_PRIMITIVE : BOT_GROUP_CHAT_PRIMITIVE, fallbackMarkdown: '', data: {
+        id: groupId, name: title, serverBacked: true, replyMode: 'mentioned', speakingMode: 'auto',
+        ...(cloud ? { supportsGroupExecution: true } : {}),
         members, plans: [plan], openPlan: { ...plan, stepCount: 3 }, createdAt: NOW, updatedAt: NOW,
         messages: [{ id: 'qa-card', sequence: 1, kind: 'plan', planId: plan.id, authorKind: 'bot', authorBotId: members[0].botId,
           authorName: members[0].name, content: '', createdAt: NOW - 90_000 },

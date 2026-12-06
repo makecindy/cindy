@@ -82,6 +82,19 @@ vi.mock('../../../maker-ipc/register', () => ({
 
 import { ui } from '../../feishu/uiText';
 import { enqueueAskCardPatch } from '../askCardPatchQueue';
+import * as control from '../../../maker-ipc/register';
+import { getMaker } from '../../../maker-host';
+import { resolveLenientSessionRoute, resolveNewTaskDefaultModelRoute } from '../../../maker-host/model-route-guard-live';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  maker: getMaker,
+  sessionControl: control,
+  resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
+  resolveNewTaskDefaultModelRoute: (...args) => resolveNewTaskDefaultModelRoute(...args),
+  createSession: options => getMaker().createSession(options),
+});
+
 import { createCardActionHandler } from '../cardActionHandler';
 import { createCardBuilders } from '../cardBuilders';
 import { cancelPending, lookupPending, registerPending } from '../pendingInteractions';

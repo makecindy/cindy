@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createDirectRuntimeBridge, type DirectRuntimeCommand } from '../directRuntimeBridge.js';
-import { DirectLinkNegotiator, parseDirectSignal, type DirectRuntimeEvents, type DirectRuntime,
-  type DirectDiagnostic, type DirectSignal } from '../directNegotiation.js';
+import { DirectLinkNegotiator, parseDirectSignal, DIRECT_LINK_SHARE_IDLE_MS, DIRECT_LINK_SHARE_STANDBY_IDLE_MS,
+  type DirectRuntimeEvents, type DirectRuntime, type DirectDiagnostic, type DirectSignal } from '../directNegotiation.js';
 import { createDirectRuntimeHost } from '../directRuntimeBridge.js';
 import { createDirectRtcRuntime } from '../directRtcRuntime.js';
 
@@ -240,7 +240,7 @@ it('reclaims only long-idle channels under pressure and wakes them on later busi
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it('keeps an idle reserved channel when releasing it cannot admit the waiting class', async () => {
+  it('keeps an idle reserved channel when releasing it cannot admit the waiting class', async () => {
   vi.useFakeTimers();
   const f = capacityFixture(4, 1), devices = f.makeController('device', 'a', undefined, () => true), shares = f.makeController('share');
   try {
@@ -251,6 +251,150 @@ it('keeps an idle reserved channel when releasing it cannot admit the waiting cl
     expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 1 });
     expect(f.diagnostics.filter(e => e.reason === 'idle-retired')).toEqual([]);
   } finally { devices.clear(); shares.clear(); f.dispose(); }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：DirectLinkNegotiator + DirectCapacityPool 的按需空闲 share 槽位回收；验证目录态 standby share 优先于负载后空闲 share 被即时回收、活跃/isBusy 通道绝不被误踢、同账号 reservedPeers 与共享池跨类预留不受破坏、无负载 ready 不主动驱逐。
+// - Bug／规则依据：B7（大组组主机 share 槽位被低活跃/仅拉目录访客占满导致频繁 capacity-full）；docs/dev-rules/protocol-compatibility/device-link-lan-first-direct.md。
+// - 现有覆盖缺口：既有测试仅覆盖 60s 周期 watchIdle 回收 device 通道，未覆盖满额即时回收 share 通道的优先级、isBusy 保护、reservedPeers 保护与旧端空闲重试 offer 防 ping-pong。
+// - 最小失败输入：4/1 池占满（standby share + workload share + busy share + reserved device），15s / 60s 后新负载请求或入站 offer 到达。
+// - tier：unit（内存 bridge + fake timers，<50ms）。
+it('reclaims standby share slots before post-workload share slots on demand while protecting busy channels and reserved device slots', async () => {
+  vi.useFakeTimers();
+  const f = capacityFixture(4, 1);
+  const busyPeers = new Set(['b-s-busy']);
+  const shares = f.makeController('share', 'a', undefined, id => busyPeers.has(id));
+  const devices = f.makeController('device', 'a');
+  try {
+    shares.ready('b-s-busy');
+    shares.ready('b-s-workload');
+    shares.ready('b-s-standby');
+    devices.ready('b-d-reserved');
+    await vi.advanceTimersByTimeAsync(0);
+    for (const events of f.sessions.values()) events.open();
+    shares.activity('b-s-busy');
+    shares.activity('b-s-workload');
+
+    // Before the standby threshold (15s), even a workload share peer must wait instead of evicting.
+    await vi.advanceTimersByTimeAsync(DIRECT_LINK_SHARE_STANDBY_IDLE_MS - 1);
+    shares.activity('b-s-new1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 1, share: 3, device: 1 });
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired')).toEqual([]);
+
+    // Once standby reaches 15s, watchIdle retires only the standby share channel and admits the waiter.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['b-s-standby']);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 0, share: 3, device: 1 });
+    for (const events of f.sessions.values()) events.open();
+
+    // Advance to 60s since b-s-workload was active; b-s-new1 is only 45s old and b-s-busy is busy.
+    await vi.advanceTimersByTimeAsync(DIRECT_LINK_SHARE_IDLE_MS - DIRECT_LINK_SHARE_STANDBY_IDLE_MS);
+    // A non-workload catalog-only ready must not trigger synchronous eviction.
+    shares.ready('b-s-catalog-only');
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['b-s-standby']);
+    shares.forget('b-s-catalog-only');
+
+    // A workload share peer immediately reclaims b-s-workload without waiting for a 60s sweep.
+    shares.activity('b-s-new2');
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['b-s-standby', 'b-s-workload']);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 0, share: 3, device: 1 });
+    for (const events of f.sessions.values()) events.open();
+
+    // Even after the reserved device channel sits idle for >5m, a busy share waiter cannot evict it
+    // while all 3 share slots are busy (share === limit - reserved).
+    busyPeers.add('b-s-new1');
+    busyPeers.add('b-s-new2');
+    busyPeers.add('b-s-blocked');
+    await vi.advanceTimersByTimeAsync(6 * 60_000);
+    shares.activity('b-s-blocked');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['b-s-standby', 'b-s-workload']);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 1, share: 3, device: 1 });
+  } finally { shares.clear(); devices.clear(); f.dispose(); }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('reclaims an idle share slot immediately for an active incoming offer and suppresses stale retired-share retries', async () => {
+  vi.useFakeTimers();
+  const f = capacityFixture(2);
+  const controller = f.makeController('share', 'z');
+  const offer = (id: string): DirectSignal => ({ action: 'offer', id, stream: 'remote', targetStream: 'local', sdp: 'sdp' });
+  try {
+    controller.receive('a-idle1', offer('idle-1'));
+    await vi.advanceTimersByTimeAsync(1_000);
+    controller.receive('a-idle2', offer('idle-2'));
+    await vi.advanceTimersByTimeAsync(0);
+    for (const events of f.sessions.values()) events.open();
+
+    // After 20s both standby share slots are eligible, with a-idle1 older (LRU).
+    await vi.advanceTimersByTimeAsync(20_000);
+    // An incoming offer arriving just before the first remote-agent invoke parks without evicting.
+    controller.receive('a-active', offer('active-offer'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 2, queued: 1 });
+    expect(f.sessions.has('active-offer')).toBe(false);
+
+    // 50ms later business workload arrives: immediately reclaims oldest idle share and accepts the parked offer.
+    await vi.advanceTimersByTimeAsync(50);
+    controller.activity('a-active');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['a-idle1']);
+    expect(f.sessions.has('active-offer')).toBe(true);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 2, queued: 0 });
+    f.sessions.get('active-offer')!.open();
+
+    // Simulate an older idle guest blindly retrying an offer 5s after our idle-retired close:
+    // under full share capacity with no new workload, drop it without evicting a-idle2 or queueing.
+    await vi.advanceTimersByTimeAsync(5_000);
+    const fullBefore = f.diagnostics.filter(e => e.reason === 'capacity-full').length;
+    controller.receive('a-idle1', offer('stale-retry'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.sessions.has('stale-retry')).toBe(false);
+    expect(f.sessions.has('idle-2')).toBe(true);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 2, queued: 0 });
+    expect(f.diagnostics.filter(e => e.reason === 'capacity-full')).toHaveLength(fullBefore);
+
+    // Once that guest actually starts workload and sends a new offer, it immediately reclaims idle a-idle2.
+    controller.activity('a-idle1');
+    controller.receive('a-idle1', offer('resumed-workload'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['a-idle1', 'a-idle2']);
+    expect(f.sessions.has('resumed-workload')).toBe(true);
+  } finally { controller.clear(); f.dispose(); }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('reclaims an idle share slot across shared-pool clients for a same-account device without breaking share reservations', async () => {
+  vi.useFakeTimers();
+  const f = capacityFixture(4, 1);
+  const shares = f.makeController('share', 'a');
+  const devices = f.makeController('device', 'a');
+  try {
+    shares.ready('b-s1');
+    shares.ready('b-s2');
+    shares.ready('b-s3');
+    devices.ready('b-d1');
+    await vi.advanceTimersByTimeAsync(0);
+    for (const events of f.sessions.values()) events.open();
+
+    await vi.advanceTimersByTimeAsync(DIRECT_LINK_SHARE_STANDBY_IDLE_MS);
+    devices.ready('b-d2');
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['b-s1']);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 0, share: 2, device: 2 });
+
+    // Admit a 3rd device (reclaiming b-s2), leaving share at its 1 reserved slot (b-s3).
+    devices.ready('b-d3');
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 0, share: 1, device: 3 });
+    for (const events of f.sessions.values()) events.open();
+
+    // A 4th device hits device === limit - reserved and must NOT reclaim share's reserved slot.
+    devices.ready('b-d4');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.bridge.runtime.capacity!.snapshot()).toMatchObject({ active: 4, queued: 1, share: 1, device: 3 });
+    expect(f.diagnostics.filter(e => e.reason === 'idle-retired').map(e => e.peer)).toEqual(['b-s1', 'b-s2']);
+  } finally { shares.clear(); devices.clear(); f.dispose(); }
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it('admits the desktop budget through the browser host while retaining a bounded mobile default', async () => {
@@ -333,16 +477,17 @@ it('spreads simultaneous failed peers across the first retry window', async () =
   } finally { fixture.controller.clear(); }
 });
 
-// Keep retries bounded at one minute: receiver-side network changes cannot wake
-// the initiator through the existing protocol, so a larger cap delays recovery.
-it.each([0, 0.999999])('bounds jittered exponential retries through the capped stage (random=%s)', async random => {
+// Transient failures back off quickly up to one minute (5s..60s); sustained failures
+// (e.g. cellular symmetric NAT) keep ramping up to 10 minutes to avoid battery churn,
+// while local network changes still reset backoff immediately below.
+it.each([0, 0.999999])('bounds jittered exponential retries through the extended ceiling (random=%s)', async random => {
   vi.useFakeTimers();
   vi.spyOn(Math, 'random').mockReturnValue(random);
   const fixture = negotiationFixture('a', () => true);
   fixture.create.mockImplementation(() => { throw new Error('runtime unavailable'); });
   try {
     fixture.controller.ready('b');
-    for (const base of [5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000, 60_000]) {
+    for (const base of [5_000, 10_000, 20_000, 40_000, 60_000, 160_000, 320_000, 600_000, 600_000]) {
       const before = fixture.create.mock.calls.length;
       const delay = Math.floor(base * (0.8 + random * 0.2));
       await vi.advanceTimersByTimeAsync(delay - 1);

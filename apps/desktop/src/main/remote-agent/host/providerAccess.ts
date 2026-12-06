@@ -17,6 +17,7 @@ import { isMemberBudgetPaused } from '../../../shared/providerShareBudget.js';
 import { getSessionSubscriptionAccount, readPoolExecutionRoute } from '../../subscription-accounts/session.js';
 import { sharedCodexTurnValue } from './sharedCodexTurnValue.js';
 import type { RemoteAgentHostDeps } from './runHost.js';
+import { resolveSessionRuntimeAxes } from '../../maker-ipc/sessionRuntimeControl.js';
 
 /** Shared users and same-account group relays both need a guest-isolated proxy binding. */
 export function createGuestProviderRouteBinder(deps: {
@@ -128,7 +129,23 @@ export function resolveSharedProviderId(
   kind: AgentKind,
   model: string,
   providerId: string | null | undefined,
+  context: { runtimeAxes?: Pick<Parameters<typeof resolveSessionRuntimeAxes>[0], 'effort' | 'fastMode'>; actualModel?: string } = {},
 ): string | null {
+  if (context.runtimeAxes) {
+    const candidates = views.filter(view => (!providerId || view.id === providerId) && isAllowed(view.id));
+    const selected = effectiveSourceIdForModel(candidates, providerId, model, kind);
+    if (selected) {
+      const offered = findCatalogModel(candidates.find(view => view.id === selected), model, kind, { exact: true });
+      if (!offered) return null;
+      if (context.actualModel !== undefined && context.actualModel !== offered.id &&
+          context.actualModel !== offered.selectedInterface?.wireModelId) return null;
+      const axes = resolveSessionRuntimeAxes({ model: offered, ...context.runtimeAxes, effortExplicit: true, fastExplicit: true });
+      if (!axes.ok) {
+        throw new Error(`[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] The execution computer does not support this model's ${axes.reason === 'effort-unavailable' ? 'effort' : 'Fast setting'}.`);
+      }
+    }
+    return selected;
+  }
   if (providerId) {
     return isAllowed(providerId) && views.some((view) => view.id === providerId) ? providerId : null;
   }

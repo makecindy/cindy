@@ -1,5 +1,33 @@
 import type { BotGroupErrorCode, BotGroupFailure } from '../../shared/botGroupChat.js';
 
+export class ChatResponseError extends Error {
+  constructor(code: string, readonly status: number, readonly retryAt?: number, readonly details?: unknown,
+    readonly serviceRetryAt?: number) { super(code); }
+}
+
+export function rateLimitDeadline(error: unknown, fallbackMs: number, now = Date.now()): number | undefined {
+  if (!(error instanceof ChatResponseError) || error.status !== 429) return undefined;
+  return Math.max(now + 1_000, error.retryAt ?? now + fallbackMs);
+}
+
+export const CHAT_AUTH_RETRY_MS = 60_000;
+export const CHAT_REFRESHABLE_ERROR_CODES = new Set(['TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED']);
+export const recoverableAuth = (error: ChatResponseError) => error.status === 401
+  && (CHAT_REFRESHABLE_ERROR_CODES.has(error.message) || error.message === 'INVALID_CHAT_RESPONSE');
+export const retryableResponse = (error: ChatResponseError) => recoverableAuth(error)
+  || error.status >= 500 || [408, 429].includes(error.status);
+/** A file this computer will never be able to send (chatServerMedia): retrying cannot help. */
+export const LOCAL_FILE_REFUSALS = new Set(['ATTACHMENT_TOO_LARGE', 'ATTACHMENT_UNAVAILABLE']);
+/** Filesystem failures that may clear on their own; any other local read failure is permanent for this delivery. */
+const TRANSIENT_FS_CODES = new Set(['EAGAIN', 'EBUSY', 'EINTR', 'EMFILE', 'ENFILE', 'ENOMEM', 'EIO']);
+/** A delivery file this computer cannot read or send: refused once, never retried. */
+export function fileRefusedHere(error: unknown): boolean {
+  if (!(error instanceof Error) || error instanceof ChatResponseError) return false;
+  if (LOCAL_FILE_REFUSALS.has(error.message)) return true;
+  const { code, syscall } = error as { code?: unknown; syscall?: unknown };
+  return typeof syscall === 'string' && typeof code === 'string' && !TRANSIENT_FS_CODES.has(code);
+}
+
 /** Keep diagnostic codes and HTTP status, never exception text, URLs, paths or response bodies. */
 export function chatErrorDiagnostic(error: unknown): { code: string; status?: number } {
   const value = error as { code?: unknown; message?: unknown; status?: unknown; name?: unknown } | null;
@@ -125,7 +153,7 @@ export function chatGroupFailure(error: unknown): BotGroupFailure {
   const { code: raw, status } = chatErrorDiagnostic(error);
   const code = missingGroupCode(raw);
   let errorCode: BotGroupErrorCode;
-  if (['PLAN_OPEN', 'PLAN_CLOSED', 'TURN_ALREADY_STARTED', 'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'MEMBER_LIMIT', 'MEMBER_UNAVAILABLE', 'HOST_NOT_READY',
+  if (['PLAN_OPEN', 'PLAN_CLOSED', 'TURN_ALREADY_STARTED', 'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'MEMBER_LIMIT', 'MEMBER_UNAVAILABLE', 'HOST_NOT_READY',
     'INVALID_ATTACHMENT', 'ATTACHMENT_UNAVAILABLE', 'ATTACHMENT_TOO_LARGE', 'MEDIA_UPLOAD_FAILED',
     'LIFECYCLE_UNAVAILABLE', 'LAST_OWNER', 'AUTH_REQUIRED', 'IMPORT_PENDING', 'REQUEST_TIMEOUT', 'REVISION_CONFLICT', 'QUOTE_UNAVAILABLE',
     'STOP_OWNERSHIP_UNKNOWN', 'NOTHING_TO_STOP'].includes(code)) errorCode = code as BotGroupErrorCode;

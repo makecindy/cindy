@@ -104,7 +104,7 @@ describe('RemoteHost concurrent connect preserves resolveAuth error code', () =>
     const cause = Object.assign(new Error('Failed to connect to agent'),
       stage === 'ssh2' ? { level: 'agent' } : { code: 'SSH_AGENT_UNAVAILABLE' });
     if (stage === 'preflight') vi.mocked(resolveAuth).mockRejectedValueOnce(cause);
-    else vi.mocked(resolveAuth).mockResolvedValueOnce({ agent: 'test-agent', label: 'agent' });
+    else vi.mocked(resolveAuth).mockResolvedValueOnce({ agent: 'test-agent', label: 'agent', pinnedIdentityFiles: [] });
     h.connectError = cause;
     const guidance = '本机 SSH 密钥代理（ssh-agent）不可用。请检查 ssh-add -l。';
     const host = new RemoteHost({ ...HOST_CONFIG, authMethod: 'agent' }, {
@@ -122,7 +122,7 @@ describe('RemoteHost concurrent connect preserves resolveAuth error code', () =>
   });
 
   it('does not treat message text from other SSH failures as a local agent failure', async () => {
-    vi.mocked(resolveAuth).mockResolvedValueOnce({ agent: 'test-agent', label: 'agent' });
+    vi.mocked(resolveAuth).mockResolvedValueOnce({ agent: 'test-agent', label: 'agent', pinnedIdentityFiles: [] });
     h.connectError = new Error('Failed to connect to agent');
     const host = new RemoteHost({ ...HOST_CONFIG, authMethod: 'agent' }, { logger: noopLogger });
     const error = await host.connect().catch((err: unknown) => err);
@@ -141,7 +141,7 @@ describe('RemoteHost concurrent connect preserves resolveAuth error code', () =>
       if (reason === 'endpoint-unavailable') {
         // Windows validates a named pipe inside ssh2, after resolveAuth succeeds.
         cause = Object.assign(new Error('Failed to connect to agent'), { level: 'agent' });
-        vi.mocked(resolveAuth).mockResolvedValueOnce({ agent: 'test-agent', label: 'agent' });
+        vi.mocked(resolveAuth).mockResolvedValueOnce({ agent: 'test-agent', label: 'agent', pinnedIdentityFiles: [] });
         h.connectError = cause;
       } else {
         vi.stubEnv('CINDY_TEST_IDENTITY_AGENT', reason === 'environment-unset' ? undefined : '');

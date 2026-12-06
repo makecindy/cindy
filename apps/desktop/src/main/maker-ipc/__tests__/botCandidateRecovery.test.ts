@@ -2,10 +2,21 @@ import { describe, expect, it, vi } from 'vitest';
 import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
 import {
   canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
-  modelGroupFailureScope,
+  modelGroupFailureScope, modelGroupSwitchCause,
 } from '../botCandidateRecovery';
-import { InterruptedTurnAutoResumeGuard, isInterruptedTurnError, isContinuationOnlyAutoResumeReason } from '../interruptedTurnAutoResume';
-import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResumeHooks';
+import {
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  InterruptedTurnAutoResumeGuard,
+  isInterruptedTurnError,
+  isContinuationOnlyAutoResumeReason,
+  shouldPreserveRuntimeFallbackAutoResume,
+  shouldPreserveWaitingRuntimeRebuildAutoResume,
+} from '../interruptedTurnAutoResume';
+import {
+  ACCOUNT_SWITCH_RESUME_DELAY_MS,
+  createInterruptedTurnAutoResumeHooks,
+} from '../interruptedTurnAutoResumeHooks';
 
 
 /** Execute the production auto-resume hooks (interruptedTurnAutoResumeHooks.ts) without starting Electron or touching accounts. */
@@ -155,7 +166,7 @@ describe('Bot candidate recovery', () => {
     expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
     expect(h.onResumableTurnError('s', signals, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledTimes(outcome === 'switched' ? 1 : 0);
     if (outcome !== 'switched') expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
   });
@@ -199,7 +210,7 @@ describe('Bot candidate recovery', () => {
     expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
     expect(h.onResumableTurnError('s', signals, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -217,7 +228,7 @@ describe('Bot candidate recovery', () => {
     expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
     expect(h.onResumableTurnError('s', signals, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledTimes(outcome === 'switched' ? 1 : 0);
     if (outcome === 'exhausted') expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
   });
@@ -284,7 +295,7 @@ describe('Bot candidate recovery', () => {
     expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
     expect(h.onResumableTurnError('s', signals, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledTimes(outcome === 'switched' ? 1 : 0);
     if (outcome !== 'switched') expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
   });
@@ -300,7 +311,7 @@ describe('Bot candidate recovery', () => {
     expect(bot.onResumableTurnError('s', drop, bot.item)).not.toBeNull();
     expect(bot.resume).not.toHaveBeenCalled();
     await bot.run();
-    expect(bot.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(bot.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, 'pi-gateway-drop');
     expect(bot.resume).toHaveBeenCalledWith('s', 1);
   });
 
@@ -316,9 +327,9 @@ describe('Bot candidate recovery', () => {
   it('retains ordinary network auto-resume without requiring a route change', async () => {
     const h = harness(false);
     h.fallback.mockResolvedValue({ session: null, outcome: 'unchanged' });
-    h.onResumableTurnError('s', { message: 'Connection error.' }, h.item);
+    expect(h.onResumableTurnError('s', { message: 'Connection error.' }, h.item)).toMatchObject({ recoveryAction: 'retry' });
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, false, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, false, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -366,7 +377,7 @@ describe('Bot candidate recovery', () => {
     // The dead remote Session closes right after this error; its scheduled resume must outlive that close.
     expect(h.rebuildLeases.get(h.liveSession)).toBe(1);
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, 'remote_agent_closed');
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -386,7 +397,7 @@ describe('Bot candidate recovery', () => {
     h.groupMayHandle.mockReturnValue(true);
     expect(h.onResumableTurnError('s', remoteClosed, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, 'remote_agent_closed');
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -396,7 +407,7 @@ describe('Bot candidate recovery', () => {
     h.fallback.mockResolvedValue({ session: null, outcome: 'unchanged' });
     expect(h.onResumableTurnError('s', overload, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, 'upstream-overload');
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -432,13 +443,37 @@ it.each([
 it.each([
   [{ reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' }, true],
   [{ reason: 'acp-auth-required', message: 'The agent needs you to sign in again.' }, true],
+  [{ reason: 'acp-overloaded', errorStatus: 529, message: 'The plugin engine service is currently overloaded.' }, true],
   [{ reason: 'acp-request-failed', errorStatus: 429, message: 'Rate limit exceeded' }, true],
+  [{ reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, true],
+  [{ reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, true],
+  [{ reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): Resource not found' }, false],
   [{ reason: 'acp-request-failed', message: 'User denied permission' }, false],
   [{ reason: 'acp-request-failed', message: 'Prompt too long for context window' }, false],
 ] as const)('classifies plugin engine failure %j for companion candidate fallback = %s', async (signals, expected) => {
   expect(isBotCandidateUnavailable(signals)).toBe(expected);
   const h = harness();
   expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(expected);
+});
+
+// 生产入口与可观察结果：createInterruptedTurnAutoResumeHooks.onResumableTurnError 接管 ACP 中断时交给 coordinator 的
+// autoResumePending.reason（决定 CONTINUE-only），以及当前 Session 是否拿到跨 unexpected close 的续跑 lease。
+// Bug 依据：2026-12-03 个人版实机故障——Antigravity 上游瞬时 404 已排期续跑，但 ACP 报错后没有成对 done，
+// 250ms terminal-error drain 关掉 Session 时 reason 仍是 acp-request-failed，续跑被 teardown 撤掉、错误落成「回复未完成」。
+// 现有覆盖缺口：上方用例只测这类错误“可以续跑”，没测续跑能否跨过随后的 drain close。
+// 最小失败输入与 tier：unit，下表第一行的 404 信号；503 这行守住普通 acp-request-failed 仍克隆重发、不跟重建走。
+it.each([
+  ['the Antigravity upstream transient 404',
+    { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' },
+    ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON, 1],
+  ['an ACP gateway 503',
+    { reason: 'acp-request-failed', errorStatus: 503, message: 'ACP session/prompt failed (-32603): 503 Service Unavailable' },
+    'acp-request-failed', undefined],
+] as const)('records %s so its resume follows the drain close only when CONTINUE-only', (_label, signals, reason, lease) => {
+  const h = harness(false);
+  expect(h.onResumableTurnError('s', signals, h.item)).toMatchObject({ reason, error: signals.message });
+  expect(isContinuationOnlyAutoResumeReason(reason)).toBe(lease !== undefined);
+  expect(h.rebuildLeases.get(h.liveSession)).toBe(lease);
 });
 
 // model-groups.md §4.1 (2026-11-24): a model-group task retries a transient failure on the same source twice, then
@@ -448,11 +483,16 @@ it.each([
 describe('model group failure handling', () => {
   it.each([
     ['a gateway 503', { errorStatus: 503 }, 'transient'],
-    ['an overload', { reason: 'upstream-overload' }, 'transient'],
+    ['an overload', { reason: 'upstream-overload' }, 'overload'],
+    ['an ACP overload', { reason: 'acp-overloaded', errorStatus: 529 }, 'overload'],
+    ['a Codex serverOverloaded tag', { codexErrorInfo: 'serverOverloaded' }, 'overload'],
+    ['an HTTP 529 overload', { errorStatus: 529 }, 'overload'],
+    ['a capacity message', { message: 'Selected model is at capacity. Please try a different model.' }, 'overload'],
     ['a provider 5xx', { reason: 'provider_server_error' }, 'transient'],
     ['an idle upstream', { reason: 'upstream_response_idle_timeout' }, 'transient'],
     ['a turn without events', { reason: 'turn_no_event_timeout' }, 'transient'],
     ['a stalled Codex reconnect', { reason: 'codex_reconnect_stalled' }, 'transient'],
+    ['an ACP agent exit mid-turn', { reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' }, 'transient'],
     ['a short rate limit', { errorStatus: 429, sdkError: 'rate_limit' }, 'transient'],
     ['a short rate limit enriched with usageLimit by translator', { errorStatus: 429, sdkError: 'rate_limit', usageLimit: true, message: '429 Too Many Requests: rate_limit_exceeded' }, 'transient'],
     ['a Codex rateLimitExceeded tag', { codexErrorInfo: 'rateLimitExceeded', errorStatus: 429, usageLimit: true, message: 'Too Many Requests' }, 'transient'],
@@ -464,6 +504,9 @@ describe('model group failure handling', () => {
     ['a Claude subscription window limit with usageResetAt', { sdkError: 'rate_limit', usageLimit: true, usageResetAt: 1_900_000_000_000, message: "You've hit your session limit" }, 'connection'],
     ['a Codex usageLimitExceeded tag', { codexErrorInfo: 'usageLimitExceeded', errorStatus: 429, usageLimit: true, message: 'usage_limit_reached' }, 'connection'],
     ['a dead login', { reason: 'provider_auth_or_access' }, 'connection'],
+    // 2026-11-27: a Claude account on hold was sorted transient, so the task retried the held account twice.
+    ['a Claude account on hold', { sdkError: 'account_on_hold',
+      message: "Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted" }, 'connection'],
     ['an unauthorized key', { errorStatus: 401 }, 'connection'],
     ['an ACP agent quota', { reason: 'acp-usage-limit' }, 'connection'],
     // Seen on a Pi task with a dead Agnes AI key: the status only exists as the text's prefix.
@@ -473,8 +516,22 @@ describe('model group failure handling', () => {
     ['an OpenAI account pool with no account left', { message: 'No subscription account is available' }, 'connection'],
     ['every pooled account limited for this model', { message: '[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model' }, 'connection'],
     ['every pooled account busy', { message: '[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account has reached its concurrency limit' }, 'connection'],
+    // 2026-11-29: a shared Antigravity whose account had to sign in again kept a routed task on the error.
+    ['a task account that must sign in again', { message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The plugin engine account requires login' }, 'connection'],
+    ['a task account still signing in', { message: '[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in' }, 'connection'],
+    ['a startup refused for a login', { reason: 'LAZY_CREATE_FAILED', message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login' }, 'connection'],
+    ['a startup refused for quota', { reason: 'REHYDRATE_FAILED', message: '[SUBSCRIPTION_ACCOUNT_LIMITED] The plugin engine account has reached its usage limit' }, 'connection'],
+    ['a source that would not start for another reason', { reason: 'LAZY_CREATE_FAILED', message: 'spawn antigravity ENOENT' }, 'model'],
+    // The coordinator hands a startup failure on as `<host code>: <message>` (sendFailureMessage).
+    ['a resume the host asks to retry shortly', { reason: 'REHYDRATE_FAILED', message: "REHYDRATE_FAILED: [CODEX_RESUME_NOT_READY] Codex can't resume this task right now. Try again shortly." }, 'transient'],
+    ['a prefixed startup refused for a login', { reason: 'LAZY_CREATE_FAILED', message: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login' }, 'connection'],
+    ['a startup with a prompt too long for any source', { reason: 'LAZY_CREATE_FAILED', message: 'prompt too long' }, null],
+    ['a missing working directory', { reason: 'WORKDIR_MISSING', message: 'working directory is missing' }, null],
+    ['a busy credential switch', { reason: 'CREDENTIAL_SWITCH_BUSY', message: 'another Codex task is running' }, null],
     ['a removed model', { reason: 'model_unavailable' }, 'model'],
+    ['a restarted remote agent that did not recover', { reason: 'remote_agent_restarted' }, 'model'],
     ['Pi giving up after its own retries', { reason: 'pi-gateway-drop' }, 'model'],
+    ['Pi certificate verification failed after native retries', { reason: 'tls-certificate-error' }, 'connection'],
     ['an engine that would not start', { reason: 'agent-start-failed' }, 'model'],
     ['a prompt too long for any source', { errorStatus: 400, message: 'prompt too long' }, null],
     ['a structured context error', { reason: 'turn-failed', codexErrorInfo: 'contextWindowExceeded' }, null],
@@ -482,6 +539,8 @@ describe('model group failure handling', () => {
     ['a misalignment policy block', { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403 }, null],
     ['a provider safety refusal reason', { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Output blocked by content filtering policy' }, null],
     ['a rejected approval', { reason: 'acp-request-failed', message: 'User denied permission' }, null],
+    ['a transient ACP upstream entity-not-found 404 without status', { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, 'transient'],
+    ['a transient ACP upstream entity-not-found 404 with status', { reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, 'transient'],
     ['a local permission denial', { sdkError: 'permission_error' }, null],
     ['a provider permission denial', { sdkError: 'permission_error', errorStatus: 403 }, 'model'],
     ['a malformed request', { reason: 'turn-failed', errorStatus: 422 }, null],
@@ -490,8 +549,10 @@ describe('model group failure handling', () => {
     expect(modelGroupFailureScope(signals as never)).toBe(scope);
   });
 
-  function groupHarness(policy: 'enabled' | 'disabled' = 'enabled', interruptedResumeEnabled = true) {
+  function groupHarness(policy: 'enabled' | 'disabled' = 'enabled', interruptedResumeEnabled = true, isBot = false) {
     const item = { clientId: 'input', createOpts: {} };
+    const botFallbackInputs = new WeakSet<object>();
+    if (isBot) botFallbackInputs.add(item.createOpts);
     const scheduled: Array<() => Promise<void>> = [];
     const delays: number[] = [];
     const fallback = vi.fn(async (..._args: unknown[]): Promise<Record<string, unknown>> => ({ session: null, outcome: 'unchanged' }));
@@ -525,7 +586,7 @@ describe('model group failure handling', () => {
       getStableSessionForTurnBoundary: () => ({}),
       pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
       log,
-      botFallbackInputs: new WeakSet(),
+      botFallbackInputs,
       modelGroupInputs: {
         get: (opts: object) => opts === item.createOpts ? policy : undefined,
         isInterruptedTurnAutoResumeEnabled: () => interruptedResumeEnabled,
@@ -542,9 +603,9 @@ describe('model group failure handling', () => {
       if (!progress) return null;
       await scheduled.shift()!();
       const call = fallback.mock.calls.at(-1)!;
-      return { requireRouteChange: call[3], recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean } };
+      return { progress, requireRouteChange: call[3], recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean } };
     };
-    return { fail, fallback, delays, resume, finalize, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
+    return { fail, fallback, delays, resume, finalize, log, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
   }
 
   // Unit: an accepted CONTINUE that stalls again gets another chance only after
@@ -594,12 +655,12 @@ describe('model group failure handling', () => {
   ] as const)('retries twice and then switches on %s', async (_name, signals) => {
     const h = groupHarness('enabled', false);
     for (let retry = 0; retry < 2; retry += 1) {
-      expect(await h.fail(signals)).toMatchObject({ requireRouteChange: false, recovery: { retrySameSource: true } });
+      expect(await h.fail(signals)).toMatchObject({ requireRouteChange: false, progress: { recoveryAction: 'retry-source', attempt: retry + 1, maxAttempts: 2 }, recovery: { retrySameSource: true } });
     }
     h.fallback.mockResolvedValueOnce({
       session: null, outcome: 'switched', sourceSwitch: { from: 'Model · A', to: 'Model · B' },
     });
-    expect(await h.fail(signals)).toMatchObject({ requireRouteChange: true, recovery: { retrySameSource: false } });
+    expect(await h.fail(signals)).toMatchObject({ requireRouteChange: true, progress: { recoveryAction: 'switch-source' }, recovery: { retrySameSource: false } });
     expect(h.delays).toEqual([3000, 6000, 0]);
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
       agentSwitch: { from: 'Model · A', to: 'Model · B', cause: 'failed' },
@@ -622,6 +683,7 @@ describe('model group failure handling', () => {
     for (let retry = 0; retry < 2; retry += 1) {
       expect(await h.fail(rateLimitSignals)).toMatchObject({
         requireRouteChange: false,
+        progress: { recoveryAction: 'retry-source', attempt: retry + 1, maxAttempts: 2 },
         recovery: { retrySameSource: true, accountUnavailable: false },
       });
     }
@@ -630,6 +692,7 @@ describe('model group failure handling', () => {
     });
     expect(await h.fail(rateLimitSignals)).toMatchObject({
       requireRouteChange: true,
+      progress: { recoveryAction: 'switch-source' },
       recovery: { retrySameSource: false, accountUnavailable: false },
     });
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
@@ -681,6 +744,7 @@ describe('model group failure handling', () => {
 
   it.each([
     ['a removed model', { reason: 'model_unavailable' }, false],
+    ['Pi certificate verification failed', { reason: 'tls-certificate-error' }, true],
     ['out of credit', { errorStatus: 402 }, true],
   ] as const)('switches source at once on %s, skipping the connection only when it is the connection that failed', async (_name, signals, wholeConnection) => {
     const h = groupHarness();
@@ -695,10 +759,12 @@ describe('model group failure handling', () => {
     ['a dead login', { reason: 'provider_auth_or_access' }, 'auth'],
     ['a removed model', { reason: 'model_unavailable' }, 'unavailable'],
     ['a dead key reported only as text', { message: '401: {"message":"Invalid token"}' }, 'auth'],
+    ['a task account that must sign in again', { reason: 'LAZY_CREATE_FAILED', message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] requires login' }, 'auth'],
+    ['a task account at its limit', { reason: 'REHYDRATE_FAILED', message: '[SUBSCRIPTION_ACCOUNT_LIMITED] usage limit' }, 'usage-limit'],
   ] as const)('says on the continuation which source it moved to after %s', async (_name, signals, cause) => {
     const h = groupHarness();
     h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched', sourceSwitch: { from: 'Claude · A', to: 'GPT · B' } });
-    await h.fail(signals);
+    expect(await h.fail(signals)).toMatchObject({ progress: { recoveryAction: 'switch-source' } });
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1, { agentSwitch: { from: 'Claude · A', to: 'GPT · B', cause } }]);
   });
 
@@ -706,5 +772,488 @@ describe('model group failure handling', () => {
     const h = groupHarness();
     await h.fail({ errorStatus: 503 });
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1]);
+  });
+
+  // 测试价值：依据 model-groups.md §4.1（2026-12-01），过载（529 / upstream-overload / acp-overloaded）
+  // 应先留在同模型原地重试最多两次，仍过载后再由智能路由 0ms 立即切到下一个可用来源（不封禁整条连接、活动行记为
+  // overload）；新来源获得独立的两轮重试预算，所有候选耗尽后才停下报错。
+  // 生产入口 createInterruptedTurnAutoResumeHooks / modelGroupFailureScope；最小失败输入为 upstream-overload；tier: unit。
+  it('retries the same model twice on overload before switching with cause overload, then gives the next source its own retries', async () => {
+    const h = groupHarness('enabled', false);
+    const signals = { reason: 'upstream-overload', message: 'Selected model is at capacity. Please try a different model.' };
+
+    // First two overload failures stay on the same model/source with exponential backoff.
+    for (let retry = 0; retry < 2; retry += 1) {
+      expect(await h.fail(signals)).toMatchObject({
+        progress: { recoveryAction: 'retry-source', attempt: retry + 1, maxAttempts: 2 },
+        requireRouteChange: false,
+        recovery: { retrySameSource: true, accountUnavailable: false },
+      });
+    }
+    expect(h.delays).toEqual([3000, 6000]);
+
+    // Third consecutive overload switches immediately at 0ms to the next Smart Routing source.
+    h.fallback.mockResolvedValueOnce({
+      session: null, outcome: 'switched', sourceSwitch: { from: 'GPT · A', to: 'GPT · B' },
+    });
+    expect(await h.fail(signals)).toMatchObject({
+      progress: { recoveryAction: 'switch-source' },
+      requireRouteChange: true,
+      recovery: { retrySameSource: false, accountUnavailable: false },
+    });
+    expect(h.delays).toEqual([3000, 6000, 0]);
+    expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
+      agentSwitch: { from: 'GPT · A', to: 'GPT · B', cause: 'overload' },
+    }]);
+
+    // Second source gets its own two same-source retries before failing over / exhausting.
+    for (let retry = 0; retry < 2; retry += 1) {
+      expect(await h.fail(signals)).toMatchObject({
+        requireRouteChange: false,
+        recovery: { retrySameSource: true, accountUnavailable: false },
+      });
+    }
+    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'exhausted' });
+    await h.fail(signals);
+    expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
+    expect(h.resume).toHaveBeenCalledTimes(5);
+    expect(h.finalize).toHaveBeenCalledWith('s', 6, { surfaceBanner: true });
+  });
+
+  it.each(['exhausted', 'unchanged'] as const)(
+    'retries a sole source twice on overload then surfaces the error when route returns %s',
+    async outcome => {
+      const h = groupHarness('enabled', false);
+      const signals = { reason: 'upstream-overload', errorStatus: 529 };
+      h.fallback.mockResolvedValue({ session: null, outcome });
+
+      // Attempts 1 and 2 retry in place with backoff.
+      await h.fail(signals);
+      await h.fail(signals);
+      expect(h.resume).toHaveBeenCalledTimes(2);
+      expect(h.resume.mock.calls[0]).toEqual(['s', 1]);
+      expect(h.resume.mock.calls[1]).toEqual(['s', 2]);
+      expect(h.delays).toEqual([3000, 6000]);
+
+      // Attempt 3 tries to switch at 0ms, finds no other source, and surfaces the error cleanly.
+      await h.fail(signals);
+      expect(h.resume).toHaveBeenCalledTimes(2);
+      expect(h.delays).toEqual([3000, 6000, 0]);
+      expect(h.finalize).toHaveBeenCalledWith('s', 3, { surfaceBanner: true });
+
+      // Substantive progress on a sole source restores same-source retry budget.
+      const progressed = groupHarness('enabled', false);
+      progressed.fallback.mockResolvedValue({ session: null, outcome });
+      await progressed.fail(signals);
+      await progressed.fail(signals);
+      expect(progressed.noteProgress()).toBe(true);
+      await progressed.fail(signals);
+      expect(progressed.resume).toHaveBeenCalledTimes(3);
+      expect(progressed.finalize).not.toHaveBeenCalled();
+    },
+  );
+
+  // 生产入口与可观察结果：createInterruptedTurnAutoResumeHooks / modelGroupFailureScope 在模型组无其他可用来源时，
+  // 遇到 acp-agent-exited（例如插件热更新重启引擎进程）必须按 transient 先原地退避续跑两次而非 0ms 秒判 exhausted
+  // 弹红框；且日志 interrupted-turn auto-resume scheduled 的 delayMs 与实际 schedule 延迟一致（原地重试记退避、切源记 0）。
+  // Bug／规则依据：2026-12-02 实机故障（Antigravity 更新重启导致 6 个模型组任务在 11ms 内全部放弃自愈）与 model-groups.md §4.1。
+  // 现有覆盖缺口：此前 acp-agent-exited 归在 model scope 触发 0ms 强切源，无唯一来源原地退避与日志延迟一致性回归。
+  // 最小失败输入与 tier：unit，{ reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' } + fallback exhausted。
+  it('retries acp-agent-exited in place with backoff on a sole model-group source and logs the effective schedule delay', async () => {
+    const h = groupHarness('enabled', false);
+    const signals = { reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' };
+    h.fallback.mockResolvedValue({ session: null, outcome: 'exhausted' });
+
+    await h.fail(signals);
+    await h.fail(signals);
+    expect(h.resume).toHaveBeenCalledTimes(2);
+    expect(h.finalize).not.toHaveBeenCalled();
+    expect(h.delays).toEqual([3000, 6000]);
+
+    // Third consecutive exit tries to switch at 0ms and surfaces the error when no other candidate exists.
+    await h.fail(signals);
+    expect(h.resume).toHaveBeenCalledTimes(2);
+    expect(h.delays).toEqual([3000, 6000, 0]);
+    expect(h.finalize).toHaveBeenCalledWith('s', 3, { surfaceBanner: true });
+
+    const loggedDelays = h.log.info.mock.calls
+      .filter(([msg]) => msg === 'interrupted-turn auto-resume scheduled')
+      .map(([, meta]) => (meta as { delayMs?: number })?.delayMs);
+    expect(loggedDelays).toEqual([3000, 6000, 0]);
+  });
+
+  // Same-pool account failover (both ordinary tasks and Smart Routing during its same-model
+  // retry attempts): when an overload error can immediately move to another healthy sibling
+  // account in the same pool, shorten the 3s–20s backoff to ACCOUNT_SWITCH_RESUME_DELAY_MS.
+  it.each([
+    ['expedites when a sibling account is ready', undefined, () => Promise.resolve(true), 1, 1],
+    ['keeps normal backoff when no sibling account is ready', undefined, () => Promise.resolve(false), 1, 0],
+    ['keeps normal backoff when the probe rejects', undefined, () => Promise.reject(new Error('probe failed')), 1, 0],
+    ['expedites same-model sibling account switch during Smart Routing same-source overload retries', 'enabled' as const, () => Promise.resolve(true), 1, 1],
+  ])('%s on upstream overload', async (_label, modelGroupPolicy, probeFactory, expectedProbes, expectedReschedules) => {
+    const canSwitchAccountNow = vi.fn(() => probeFactory());
+    const rescheduleWaitingDelay = vi.fn(() => true);
+    const guard = new InterruptedTurnAutoResumeGuard({
+      isEnabled: () => true,
+      log: { debug: vi.fn(), warn: vi.fn() },
+      random: () => 0.5,
+    });
+    const item = { clientId: 'i1', createOpts: {} } as never;
+    const modelGroupMap = new WeakMap<object, 'enabled' | 'disabled'>();
+    if (modelGroupPolicy) modelGroupMap.set((item as { createOpts: object }).createOpts, modelGroupPolicy);
+    const hooks = createInterruptedTurnAutoResumeHooks({
+      inputCoordinator: {
+        isExecutionPaused: () => false,
+        isAutoResumeAttemptCurrent: () => true,
+        autoRetryLastError: vi.fn(async () => 'resumed' as const),
+      },
+      interruptedTurnAutoResumeGuard: guard,
+      autoResumeBookkeeping: {
+        takeDeferredError: vi.fn(() => null),
+        surfaceSuppressedError: vi.fn(() => false),
+        flushSuppressedError: vi.fn(() => false),
+        beginAttempt: vi.fn(),
+        schedule: vi.fn(),
+        rescheduleWaitingDelay,
+        finalizeSuppressedError: vi.fn(() => true),
+        abandonUnconfirmedPersistedResume: vi.fn(() => true),
+        surfaceSuppressedErrorForRetry: vi.fn(() => true),
+      },
+      botFallbackInputs: new WeakSet<object>(),
+      ...(modelGroupPolicy ? {
+        modelGroupInputs: {
+          get: (createOpts: object) => modelGroupMap.get(createOpts),
+          isInterruptedTurnAutoResumeEnabled: () => true,
+        },
+      } : {}),
+      canSwitchAccountNow,
+      saveTurnStartedAtForDeferred: vi.fn(),
+      beginSchedulerAutoResume: vi.fn(),
+      getStableSessionForTurnBoundary: () => null,
+      pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
+      maybeApplySessionRuntimeFallback: vi.fn(async () => ({ session: null, outcome: 'unchanged' as const })),
+      pendingSessionRuntimeFallbackRebuilds: new WeakMap(),
+      providerGroupHeldErrors: { stash: vi.fn() },
+      providerGroupHeldTerminals: { stash: vi.fn() },
+      pendingSchedulerAutoResumeRunBySession: new Map(),
+      notifySchedulerAutoResumeFailed: vi.fn(),
+      autoResumeAttemptToken: () => null,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    const result = hooks.onResumableTurnError(
+      's1',
+      { reason: 'upstream-overload', message: 'Selected model is at capacity.' },
+      item,
+    );
+    expect(result).toBeTruthy();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(canSwitchAccountNow).toHaveBeenCalledTimes(expectedProbes);
+    expect(rescheduleWaitingDelay).toHaveBeenCalledTimes(expectedReschedules);
+    if (expectedReschedules > 0) {
+      expect(rescheduleWaitingDelay).toHaveBeenCalledWith('s1', 1, ACCOUNT_SWITCH_RESUME_DELAY_MS);
+    }
+  });
+
+  // Basis: model-groups.md (autoSwitch=false forbids switching; companion must not fall into a same-source retry loop on quota/auth errors; REMOTE_AGENT_GROUP_USAGE_LIMIT & provider-rejected-before-dispatch must classify properly).
+  // Coverage gap: previous tests only ran groupHarness('disabled') with isBot=false, and omitted providerGroupUsageLimit / provider-rejected-before-dispatch classification.
+  // Minimal failing input: companion turn with modelGroupPolicy='disabled' receiving 429 usageLimit or 401 auth error; providerGroupUsageLimit object; provider-rejected-before-dispatch with 429 vs acp-image-prompt-too-large. Tier: unit.
+  it.each([
+    ['usage limit', { reason: 'rate_limit', errorStatus: 429, usageLimit: true }],
+    ['auth failure', { sdkError: 'authentication_failed', errorStatus: 401 }],
+  ])('does not loop same-source retries for a companion when Smart Routing autoSwitch is disabled (%s)', async (_label, signals) => {
+    const h = groupHarness('disabled', true, true);
+    expect(await h.fail(signals)).toBeNull();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
+    expect(h.delays).toEqual([]);
+  });
+
+  it('classifies REMOTE_AGENT_GROUP_USAGE_LIMIT and provider-rejected-before-dispatch accurately', () => {
+    expect(modelGroupFailureScope({
+      reason: 'turn-failed',
+      providerGroupUsageLimit: { resetAtMs: null },
+      message: 'all computers limited',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'turn-failed',
+      message: '[REMOTE_AGENT_GROUP_USAGE_LIMIT] exhausted',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'provider-rejected-before-dispatch',
+      errorStatus: 429,
+      usageLimit: true,
+      message: 'quota exceeded',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'provider-rejected-before-dispatch',
+      message: 'acp-image-prompt-too-large',
+    })).toBeNull();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：isBotCandidateUnavailable 与 modelGroupFailureScope；Antigravity ACP
+  //   遇到 `NOT_FOUND (code 404): Requested entity was not found.` 时可触发 Bot 候选回退并划为瞬时错误
+  //   （transient：同源重试后再切源），而显式控制/非回退拒绝（user_denied）与 thread not found 保持拦截。
+  // - Bug／规则依据：makecindy/cindy#14975，404 与 `Requested entity was not found.` 未进入
+  //   isBotCandidateUnavailable，导致同源重试耗尽或仅配置主备候选时无法自动切换。
+  // - 现有覆盖缺口：现有用例仅测 `401/402/403/429/503` 与 `model ... does not exist`，未覆盖 404 entity not found。
+  // - 最小失败输入：`{ reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }`。
+  // - tier：unit。
+  it('treats ACP 404 Requested entity was not found as recoverable transient candidate failure', () => {
+    const withStatus = {
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+    };
+    const statusless = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+    };
+    expect(isBotCandidateUnavailable(withStatus)).toBe(true);
+    expect(isBotCandidateUnavailable(statusless)).toBe(true);
+    expect(isBotCandidateUnavailable({
+      reason: 'user_denied',
+      errorStatus: 404,
+      message: 'Requested entity was not found.',
+    })).toBe(false);
+    expect(isBotCandidateUnavailable({ message: 'thread not found' })).toBe(false);
+    expect(modelGroupFailureScope(withStatus)).toBe('transient');
+    expect(modelGroupFailureScope({
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      message: 'HTTP 404: model does not exist',
+    })).toBe('model');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：createInterruptedTurnAutoResumeHooks + InterruptedTurnAutoResumeGuard +
+  //   shouldPreserveWaitingRuntimeRebuildAutoResume / shouldPreserveRuntimeFallbackAutoResume；
+  //   验证单来源 Antigravity ACP 瞬态 404 的端到端续跑、250ms drain 关闭保活、未关闭旧进程时主动销毁重建
+  //   （不在坏进程原地重试）、连续 2 次 404 后快速止损停下，以及全新首拍 404 零重试直接拒绝。
+  // - Bug／规则依据：2026-12-02 ~ 12-03 Antigravity ACP 瞬态 404 现场（mid-turn 与已建立会话重连首拍）。
+  // - 现有覆盖缺口：此前缺少对 Antigravity 404 的钩子层连续上限（2 次）、旧进程销毁重建与 250ms drain 保活验证。
+  // - 最小失败输入：单来源 Antigravity ACP item 收到 `acp-request-failed` + `NOT_FOUND (code 404): Requested entity was not found.`。
+  // - tier：unit（内存 fake + 同步回调，无真实定时器等待）。
+  it('rebuilds broken Antigravity ACP runtime and stops after 2 consecutive transient 404s', async () => {
+    const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const AGY_404_MSG = 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.';
+    const sid = 'agy-s1';
+    const guard = new InterruptedTurnAutoResumeGuard({
+      isEnabled: () => true,
+      log: { debug: vi.fn(), warn: vi.fn() },
+      now: () => 10_000,
+      random: () => 0.5,
+    });
+    const pendingRuntimeRebuildAutoResumes = new WeakMap<object, number>();
+    const pendingSessionRuntimeFallbackRebuilds = new WeakMap<object, number>();
+    let liveSession: { id: string; incarnation: number } | null = { id: sid, incarnation: 1 };
+    const closedIncarnations: number[] = [];
+    const resumedOnIncarnations: Array<{ incarnation: number | null; resumeSessionId: string }> = [];
+    const scheduledRuns: Array<{ token: number; run: () => Promise<void> }> = [];
+    let currentToken: number | null = null;
+    let liveScheduleToken: number | null = null;
+
+    const closeSessionForRebuild = vi.fn(async () => {
+      const closing = liveSession;
+      if (!closing) return;
+      // Verify the exact-instance rebuild lease protects the auto-resume while closing the broken run.
+      expect(shouldPreserveRuntimeFallbackAutoResume({
+        closeReason: 'runtime-refresh',
+        leasedAttemptToken: pendingSessionRuntimeFallbackRebuilds.get(closing),
+        guardIsCurrentAttempt: currentToken !== null && guard.isCurrentAttempt(sid, currentToken),
+        bookIsCurrentAttempt: currentToken !== null,
+        coordinatorAttemptToken: currentToken,
+        isAutoResumePending: true,
+        hasLiveSchedule: liveScheduleToken === currentToken,
+      })).toBe(true);
+      closedIncarnations.push(closing.incarnation);
+      liveSession = null;
+    });
+
+    const hooks = createInterruptedTurnAutoResumeHooks<{ id: string; incarnation: number }>({
+      inputCoordinator: {
+        isExecutionPaused: () => false,
+        isAutoResumeAttemptCurrent: (_id, token) => token === currentToken,
+        autoRetryLastError: vi.fn(async () => {
+          // Broken runtime must already be gone so lazy-create spawns a fresh ACP run with sdkSessionId.
+          expect(liveSession).toBeNull();
+          const nextIncarnation = closedIncarnations.length + 1;
+          liveSession = { id: sid, incarnation: nextIncarnation };
+          resumedOnIncarnations.push({ incarnation: nextIncarnation, resumeSessionId: 'agy-native-1' });
+          return 'resumed' as const;
+        }),
+      },
+      interruptedTurnAutoResumeGuard: guard,
+      autoResumeBookkeeping: {
+        takeDeferredError: vi.fn(),
+        surfaceSuppressedError: vi.fn(),
+        flushSuppressedError: vi.fn(),
+        beginAttempt: (_id, token) => { currentToken = token; },
+        schedule: (_id, token, _delay, run) => {
+          liveScheduleToken = token;
+          scheduledRuns.push({
+            token,
+            run: async () => {
+              await run?.({ isCurrent: () => currentToken === token });
+              if (liveScheduleToken === token) liveScheduleToken = null;
+            },
+          });
+        },
+        finalizeSuppressedError: vi.fn(),
+        abandonUnconfirmedPersistedResume: vi.fn(),
+        surfaceSuppressedErrorForRetry: vi.fn(),
+      },
+      botFallbackInputs: new WeakSet(),
+      saveTurnStartedAtForDeferred: vi.fn(),
+      beginSchedulerAutoResume: vi.fn(),
+      getStableSessionForTurnBoundary: () => liveSession,
+      pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
+      pendingRuntimeRebuildAutoResumes,
+      closeSessionForRebuild,
+      maybeApplySessionRuntimeFallback: vi.fn(async () => ({ session: null, outcome: 'unchanged' as const })),
+      pendingSessionRuntimeFallbackRebuilds,
+      providerGroupHeldErrors: { stash: vi.fn() },
+      providerGroupHeldTerminals: { stash: vi.fn() },
+      pendingSchedulerAutoResumeRunBySession: new Map(),
+      notifySchedulerAutoResumeFailed: vi.fn(),
+      autoResumeAttemptToken: () => null,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const freshItem = {
+      clientId: 'u-fresh',
+      createOpts: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, workingDir: '/w', model: 'gemini-4-neon' },
+    } as never;
+    // 1) Brand-new session first beat (hasRecoverableSessionContext=false, no resumeSessionId): refused immediately.
+    expect(hooks.canRecoverTurn({ reason: 'acp-request-failed', message: AGY_404_MSG, hasRecoverableSessionContext: false }, freshItem)).toBe(false);
+    expect(hooks.onResumableTurnError!(sid, { reason: 'acp-request-failed', message: AGY_404_MSG, hasRecoverableSessionContext: false }, freshItem)).toBeNull();
+
+    // 2) Attempt 1: established session (hasRecoverableSessionContext=true) hits transient 404.
+    const attempt1 = hooks.onResumableTurnError!(
+      sid,
+      { reason: 'acp-request-failed', message: AGY_404_MSG, hasRecoverableSessionContext: true },
+      freshItem,
+    );
+    expect(attempt1).toMatchObject({
+      reason: ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
+      attempt: 1,
+      maxAttempts: ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+    });
+    // Simulate 250ms Session terminal-error drain closing incarnation 1 before the backoff timer fires.
+    const drainingSession = liveSession!;
+    expect(shouldPreserveWaitingRuntimeRebuildAutoResume({
+      closeReason: 'unexpected',
+      closedByRuntime: true,
+      leasedAttemptToken: pendingRuntimeRebuildAutoResumes.get(drainingSession),
+      guardIsCurrentAttempt: guard.isCurrentAttempt(sid, 1),
+      bookIsCurrentAttempt: currentToken === 1,
+      coordinatorAttemptToken: currentToken,
+      hasLiveSchedule: liveScheduleToken === 1,
+    })).toBe(true);
+    closedIncarnations.push(drainingSession.incarnation);
+    liveSession = null;
+
+    await scheduledRuns.shift()!.run();
+    expect(closeSessionForRebuild).not.toHaveBeenCalled();
+    expect(resumedOnIncarnations).toEqual([{ incarnation: 2, resumeSessionId: 'agy-native-1' }]);
+
+    // 3) Attempt 2: incarnation 2 also hits 404 AND is still alive when timer fires -> force-closed before retry!
+    guard.noteAttemptEvent(sid, 1);
+    guard.noteAttemptSettled(sid, 1);
+    const resumedItem = {
+      clientId: 'u-resumed',
+      createOpts: {
+        agentKind: 'acp' as const,
+        providerId: AGY_PROVIDER,
+        workingDir: '/w',
+        model: 'gemini-4-neon',
+        resumeSessionId: 'agy-native-1',
+      },
+    } as never;
+    const attempt2 = hooks.onResumableTurnError!(
+      sid,
+      { reason: 'acp-request-failed', message: AGY_404_MSG, hasRecoverableSessionContext: false },
+      resumedItem,
+    );
+    expect(attempt2).toMatchObject({
+      reason: ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
+      attempt: 2,
+      maxAttempts: ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+    });
+    await scheduledRuns.shift()!.run();
+    expect(closeSessionForRebuild).toHaveBeenCalledTimes(1);
+    expect(closedIncarnations).toEqual([1, 2]);
+    expect(resumedOnIncarnations).toEqual([
+      { incarnation: 2, resumeSessionId: 'agy-native-1' },
+      { incarnation: 3, resumeSessionId: 'agy-native-1' },
+    ]);
+
+    // 4) 3rd consecutive 404 with zero progress: exhausted immediately (no loop).
+    guard.noteAttemptEvent(sid, 2);
+    guard.noteAttemptSettled(sid, 2);
+    expect(hooks.onResumableTurnError!(sid, { reason: 'acp-request-failed', message: AGY_404_MSG }, resumedItem)).toBeNull();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：isBotCandidateUnavailable、modelGroupFailureScope、modelGroupSwitchCause 与
+  //   createInterruptedTurnAutoResumeHooks；验证仅在正文包含 `model_not_found`（无 sdkError）且同时带有
+  //   `NOT_FOUND (code 404): Requested entity was not found` 时，禁止同源重试，但仍保留 Bot 备用候选切源与
+  //   model-group 立即切源（scope = 'model', cause = 'unavailable'），且无可切候选时不回落重试同一模型。
+  // - Bug／规则依据：PR #15022 Codex P2 review 指出 `isAcpTransientEntityNotFoundError` 排除正文 `model_not_found`
+  //   后，无 sdkError 的 404 文本会因 `isBotCandidateUnavailable` 不认 `404` 和下划线 token `model_not_found` 而被彻底拒绝切源。
+  // - 现有覆盖缺口：既有测试仅覆盖带空格的 `model does not exist` 或显式 `sdkError: 'model_not_found'`。
+  // - 最小失败输入：`{ reason: 'acp-request-failed', errorStatus: 404, message: 'NOT_FOUND (code 404): Requested entity was not found (model_not_found)' }`。
+  // - tier：unit（内存 harness + vi.fn，无外部依赖）。
+  it('preserves Bot and model-group fallback for text-only model_not_found alongside 404 entity-not-found', async () => {
+    const signals = {
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found (model_not_found)',
+    };
+    const textOnlySignals = {
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      message: 'HTTP 404: model_not_found',
+    };
+
+    expect(isInterruptedTurnError(signals)).toBe(false);
+    expect(isInterruptedTurnError(textOnlySignals)).toBe(false);
+    expect(isBotCandidateUnavailable(signals)).toBe(true);
+    expect(isBotCandidateUnavailable(textOnlySignals)).toBe(true);
+    expect(modelGroupFailureScope(signals)).toBe('model');
+    expect(modelGroupFailureScope(textOnlySignals)).toBe('model');
+    expect(modelGroupSwitchCause(signals, 'model')).toBe('unavailable');
+    expect(modelGroupSwitchCause(textOnlySignals, 'model')).toBe('unavailable');
+
+    const switched = harness(true);
+    expect(switched.isResumableTurnErrorCandidate(signals, switched.item)).toBe(true);
+    expect(switched.onResumableTurnError('s-bot-model-not-found', signals, switched.item)).not.toBeNull();
+    await switched.run();
+    expect(switched.fallback).toHaveBeenCalledWith(
+      's-bot-model-not-found',
+      1,
+      1,
+      true,
+      expect.any(Function),
+      undefined,
+      'acp-request-failed',
+    );
+    expect(switched.resume).toHaveBeenCalledTimes(1);
+
+    const unchanged = harness(true);
+    unchanged.fallback.mockResolvedValueOnce({ session: null, outcome: 'unchanged' });
+    expect(unchanged.onResumableTurnError('s-bot-unchanged', signals, unchanged.item)).not.toBeNull();
+    await unchanged.run();
+    expect(unchanged.fallback).toHaveBeenCalledWith(
+      's-bot-unchanged',
+      1,
+      1,
+      true,
+      expect.any(Function),
+      undefined,
+      'acp-request-failed',
+    );
+    expect(unchanged.resume).not.toHaveBeenCalled();
   });
 });

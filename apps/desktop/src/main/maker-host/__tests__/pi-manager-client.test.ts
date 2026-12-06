@@ -20,14 +20,20 @@ const {
   mockProbePiManager,
   mockInstallPiManagerBundle,
   mockEnsurePiManagerDaemon,
+  mockTailDaemonLog,
   mockStatSync,
   realShellQuoteRef,
 } = vi.hoisted(() => ({
   mockProbePiManager: vi.fn(),
   mockInstallPiManagerBundle: vi.fn(),
   mockEnsurePiManagerDaemon: vi.fn(),
+  mockTailDaemonLog: vi.fn(),
   mockStatSync: vi.fn(),
   realShellQuoteRef: { fn: null as null | ((s: string) => string) },
+}));
+
+vi.mock('../../remote-ssh/agent-proxy.js', () => ({
+  getInstallerProxySetup: () => undefined,
 }));
 
 vi.mock('electron', () => ({
@@ -44,13 +50,14 @@ vi.mock('@cindy/maker-remote-ssh', () => ({
   probePiManager: mockProbePiManager,
   installPiManagerBundle: mockInstallPiManagerBundle,
   ensurePiManagerDaemon: mockEnsurePiManagerDaemon,
+  tailDaemonLog: mockTailDaemonLog,
   shellQuote: (s: string) => realShellQuoteRef.fn!(s),
   // 轮 22:pi 独立化 —— node 自动安装脚本与版本(测试只断言脚本被 exec)。
   BUNDLED_NODE_INSTALL_SH: 'NODE_INSTALL_START ${NODE_VER}\nNODE_INSTALL_DONE 22.13.0\n',
   BUNDLED_NODE_VERSION: '22.13.0',
 }));
 
-import { shellQuote as realShellQuote } from '../pi-remote-transport.js';
+import { shellQuote as realShellQuote, killRemotePiManagerSession } from '../pi-remote-transport.js';
 realShellQuoteRef.fn = realShellQuote;
 
 // 轮 7 CRITICAL #1:mock 只覆盖需要替换的部分, PROTOCOL_VERSION 等常量从
@@ -60,7 +67,6 @@ vi.mock('@cindy/maker-pi-manager', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-pi-manager')>();
   return {
     ...actual,
-    RpcClient: vi.fn(),
     PI_MANAGER_BUNDLE_VERSION: '0.1.0',
     METHODS: {
       PROTOCOL_HELLO: 'protocol/hello',
@@ -129,6 +135,7 @@ const FULL_PROBE = {
 };
 
 const PROBE_NO_NODE = { ...FULL_PROBE, nodeReady: false };
+
 const PROBE_NO_MGR = { ...FULL_PROBE, piManagerInstalled: false, piManagerVersion: null, piManagerProtocolVersion: null };
 const PROBE_STALE_VERSION = { ...FULL_PROBE, piManagerVersion: '0.0.9' };
 // 轮 14 GAP-5:版本匹配但协议不兼容(bundle 版本同号、protocolVersion 漂移)。
@@ -172,8 +179,8 @@ describe('ensurePiManagerInstalled (post-retirement: pi-manager only)', () => {
 
     // 自动装 node:exec 被调用且脚本来自 BUNDLED_NODE_INSTALL_SH
     expect(host.exec).toHaveBeenCalledWith(
-      expect.stringContaining('NODE_INSTALL_START'),
-      expect.objectContaining({ label: 'pi-manager-node-install' }),
+      'bash -s',
+      expect.objectContaining({ label: 'pi-manager-node-install', input: expect.stringContaining('NODE_INSTALL_START') }),
     );
     // 之后正常走 install + ensure daemon(不再抛「先装 CC/CX」)
     expect(mockProbePiManager).toHaveBeenCalledTimes(2);
@@ -486,4 +493,56 @@ describe('killRemotePiManagerDaemon (round 18-U3: identity binding)', () => {
 
     await expect(killRemotePiManagerDaemon(host)).rejects.toThrow(/force-kill failed/);
   });
+});
+
+// ---------------------------------------------------------------------------
+// withPiManagerRpc — attaching the daemon log tail must not erase the
+// structured error code.
+//
+// Upstream #12243: a terminated SSH pi session is cleaned up by pi/kill, and
+// the remote registry answers SESSION_NOT_FOUND for a session it no longer
+// holds. The caller treats that as idempotent success ("nothing left to
+// kill"), so the task can be rebuilt. The RPC wrapper attached a daemon log
+// tail to failures — and built a *plain* Error for that, dropping the
+// structured `code`. The caller could no longer recognise the answer, so the
+// cleanup failed and lazy-create died with LAZY_CREATE_FAILED.
+//
+// Test value: production entry = withPiManagerRpc → piManagerKill →
+// killRemotePiManagerSession; observable result = the cleanup resolves for
+// SESSION_NOT_FOUND (with and without a log tail) and still fails for errors
+// that do not prove the remote session is gone.
+// ---------------------------------------------------------------------------
+
+// #15012: exercise cleanup through the real RPC client; only the SSH peer is simulated.
+it.each([
+  ['SESSION_NOT_FOUND', 'daemon diagnostic'],
+  ['SESSION_NOT_FOUND', ''],
+  ['RPC_TIMEOUT', 'daemon diagnostic'],
+])('handles pi/kill %s with daemon tail %j', async (code, tail) => {
+  mockTailDaemonLog.mockResolvedValueOnce(tail);
+  mockProbePiManager.mockResolvedValueOnce(FULL_PROBE);
+  let receive!: (chunk: Buffer) => void;
+  const methods: string[] = [];
+  const host = makeHost('remote');
+  host.execStream = vi.fn().mockResolvedValue({
+    onStdoutBytes(callback: typeof receive) { receive = callback; },
+    onStderr: vi.fn(), onClose: vi.fn(), onError: vi.fn(), kill: vi.fn(),
+    write(chunk: Buffer) {
+      const { id, method } = JSON.parse(chunk.toString());
+      methods.push(method);
+      const reply = method === 'protocol/hello'
+        ? { result: { protocolVersion: 1 } }
+        : { error: { code, message: 'kill failed', data: { sessionId: 'original' } } };
+      receive(Buffer.from(JSON.stringify({ type: 'response', id, ...reply }) + '\n'));
+    },
+  });
+  const cleanup = killRemotePiManagerSession(host, 'original', makeLogger());
+  if (code === 'SESSION_NOT_FOUND') {
+    await expect(cleanup).resolves.toBeUndefined();
+  } else {
+    await expect(cleanup).rejects.toMatchObject({
+      code, data: { sessionId: 'original' }, message: 'RPC_TIMEOUT: kill failed\ndaemon log tail: daemon diagnostic',
+    });
+  }
+  expect(methods).toEqual(['protocol/hello', 'pi/kill']);
 });

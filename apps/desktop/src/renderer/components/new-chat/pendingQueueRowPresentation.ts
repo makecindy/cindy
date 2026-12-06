@@ -1,8 +1,8 @@
-import { isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId } from '@cindy/maker-shared/interaction';
+import { isAsyncQuestionReplyClientId } from '@cindy/maker-shared/interaction';
 import { forwardedRequestDisplayText, isHookSchedulerOrigin } from '@cindy/maker-shared/message-source';
 import i18n from '@/i18n';
 import { isOrcaAutoBridgeBatch } from '@/lib/messageAutomationOrigin';
-import { queueItemVisibleSource, queueItemVisibleText } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, queueItemVisibleSource, queueItemVisibleText } from '@cindy/maker-shared/queue';
 import { UI_ACTION_TRIGGER_PREFIX, type QueuedMessage } from '@/lib/makerChatStore';
 import { stripChatQuoteMarkerLines } from '@/lib/chatQuotes';
 import { canEditQueuedMessage } from '../../../shared/agentInputQueue';
@@ -79,7 +79,7 @@ export function getPendingQueueRowPresentation(entry: QueuedMessage): PendingQue
   // Hook 渠道条目同属机器投递(渠道原话),不显示来源行但同样不可编辑/插话。
   const isMachineGenerated = isOrca || isScheduler || isSession || isPlugin || isHookOrigin;
   const isSyntheticTrigger = entry.text.startsWith(UI_ACTION_TRIGGER_PREFIX);
-  const isAnswered = isAnsweredAsyncQuestionClientId(entry.clientId);
+  const isHiddenQueueItem = isHiddenPendingQueueClientId(entry.clientId);
   const isContinueTrigger =
     entry.text === CONTINUE_AFTER_APP_EXIT_PROMPT || entry.text === CONTINUE_AFTER_ERROR_PROMPT;
   const isPendingEnqueue = entry.isPendingEnqueue === true;
@@ -123,7 +123,7 @@ export function getPendingQueueRowPresentation(entry: QueuedMessage): PendingQue
     canEdit: canEditQueuedMessage(entry),
     // 协同或其他任务消息可以转为插话:插话不改正文与来源,主进程在接受后结清协同回报。
     // An answer already shown on its question card has no row, so no shortcut may act on it either.
-    canSteer: !isPendingEnqueue && (isOrca || isSession || !isMachineGenerated) && !isSyntheticTrigger && !isAnswered,
+    canSteer: !isPendingEnqueue && (isOrca || isSession || !isMachineGenerated) && !isSyntheticTrigger && !isHiddenQueueItem,
     isSyntheticTrigger,
     syntheticKind: isSyntheticTrigger ? (isContinueTrigger ? 'continue' : 'generic') : null,
   };

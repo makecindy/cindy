@@ -14,7 +14,10 @@ import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import { remoteCredentials as native } from "../../modules/cindy-remote-credentials/src";
 import { configureCredentialIdentity } from "./credentialIdentity";
 import { credentialStep } from "./credentialDiagnostics";
-import { supportsAutoUnlock } from "./autoUnlockSupport";
+import {
+  biometricVerificationLabelKey,
+  supportsAutoUnlock,
+} from "./autoUnlockSupport";
 import {
   credentialErrorKey,
   RemoteDesktopCredentialSession,
@@ -56,6 +59,7 @@ export function useAutoUnlockSettings(
   const changeSettled = useRef<Promise<void>>(Promise.resolve());
   const transaction = useRef<RemoteDesktopCredentialSession | null>(null);
   const owner = getMobileAuthOwner();
+  const hostPlatform = getHostPlatform();
   useEffect(() => {
     mounted.current = true;
     epoch.current++;
@@ -64,17 +68,20 @@ export function useAutoUnlockSettings(
     attempted.current = false;
     setSettings(defaults);
     setNotice(null);
-    if (active)
-      void read().catch(() => {
-        if (mounted.current)
-          setNotice(t("remoteDesktop.autoUnlockUnavailable"));
-      });
     return () => {
       mounted.current = false;
       epoch.current++;
       transaction.current?.close();
     };
   }, [target, owner.generation, available, active]);
+  useEffect(() => {
+    if (!active || !available || !supportsAutoUnlock(hostPlatform)) return;
+    let current = true;
+    void read().catch(() => {
+      if (current) setNotice(t("remoteDesktop.autoUnlockUnavailable"));
+    });
+    return () => { current = false; };
+  }, [target, owner.generation, available, active, hostPlatform]);
 
   async function scope() {
     const generation = epoch.current;
@@ -115,10 +122,14 @@ export function useAutoUnlockSettings(
     requestBiometric = false,
     beforeAuthentication?: () => Promise<void>,
   ) {
-    const current = await credentialStep("scope", scope),
-      token = await credentialStep("access-token", () => auth.getAccessToken());
+    const current = await credentialStep("scope", scope);
+    let token = "";
+    if (!native?.localUnlockIdentity) {
+      const accessToken = await credentialStep("access-token", () => auth.getAccessToken());
+      if (!accessToken) throw new Error("CREDENTIAL_INVALID_IDENTITY");
+      token = accessToken;
+    }
     current.check();
-    if (!token) throw new Error("CREDENTIAL_INVALID_IDENTITY");
     const invoke: typeof link.invoke = (...args) => {
       current.check();
       return link.invoke(...args);
@@ -239,6 +250,7 @@ export function useAutoUnlockSettings(
   return {
     ...settings,
     busy,
+    isAuthenticating: () => pending.current,
     available,
     notice,
     clearNotice: () => setNotice(null),
@@ -266,7 +278,7 @@ export function useAutoUnlockSettings(
           ),
         );
         current.check();
-      }, t("remoteDesktop.faceIdVerification"));
+      }, t(biometricVerificationLabelKey()));
     },
     // A deliberate new connection may try again; media retries and iOS
     // inactive transitions (including Face ID) retain attempt suppression.

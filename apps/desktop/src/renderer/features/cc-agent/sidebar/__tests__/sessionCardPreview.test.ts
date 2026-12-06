@@ -1,6 +1,23 @@
 import { describe, expect, it } from 'vitest';
 
 import { resolveSessionCardBody } from '../sessionCardPreview';
+import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
+import { projectSidebarSessionActivity, resolveSidebarRightStatus } from '../sidebarRightStatus';
+
+// The row takes phase/progress from a Session patch, and attention from the
+// existing ledger. In particular a new running state cannot erase an old error.
+it('feeds plugin activity into the desktop row status without changing ordinary rows', () => {
+  const page = { id: 'page', source: 'plugin-page', pluginPageActivityPhase: 'running', preview: 'Working' } as const;
+  const running = resolvePluginPageListActivity(page, null);
+  expect(running).toMatchObject({ phase: 'running', compactDetail: 'Working', attention: false });
+  const errorUnread = { sessionId: page.id, phase: 'error', attention: true, compactDetail: '' } as const;
+  const status = projectSidebarSessionActivity({
+    sessionId: page.id, liveActivity: resolvePluginPageListActivity(page, errorUnread),
+    hasAttentionNotification: false, isRunning: false, isUrgentFromContext: false, attentionKind: undefined,
+  });
+  expect(resolveSidebarRightStatus(status)).toBe('error');
+  expect(resolvePluginPageListActivity({ ...page, source: 'desktop' }, null)).toBeNull();
+});
 
 describe('resolveSessionCardBody', () => {
   it('list 模式只用最近消息,即使有摘要', () => {

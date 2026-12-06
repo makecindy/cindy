@@ -2,7 +2,12 @@
  * 自建中转服务:main / preload / renderer 共用的 IPC 契约。
  * 方案见 docs/self-hosted-relay-plan.md。只接受本机应用窗口调用,不经设备互联代理。
  */
-import type { AgentNetSwitchDisableBlock, PeerAppUpdateRequest, RelayJoinErrorCode } from '@cindy/device-link';
+import {
+  parsePeerAppUpdateRequest,
+  type AgentNetSwitchDisableBlock,
+  type PeerAppUpdateRequest,
+  type RelayJoinErrorCode,
+} from '@cindy/device-link';
 export type { PeerAppUpdateRequest };
 
 export const SELF_HOSTED_RELAY_IPC = {
@@ -43,10 +48,10 @@ export type SelfHostedRelayCommand =
   | { type: 'refresh-account-relays' }
   /** 加入同账号另一台电脑的中转:不用链接,那台电脑自动放行。 */
   | { type: 'join-account-relay'; ownerDeviceId: string; relayId: string }
-  /** 主人:不再把中转分享给这个账号(它在中转上的网络连同设备一起删掉)。`tenantId` 是那个网络 ID。 */
+  /** 用户:不再把中转分享给这个账号(它在中转上的网络连同设备一起删掉)。`tenantId` 是那个网络 ID。 */
   | { type: 'revoke-tenant'; tenantId: string }
   | { type: 'cancel-join' }
-  /** 切回 Cindy 官方中转(成员退出中转;主人停用本机中转;服务器上的中转继续运行)。 */
+  /** 切回 Cindy 官方中转(成员退出中转;用户停用本机中转;服务器上的中转继续运行)。 */
   | { type: 'use-official' }
   /**
    * 部署到自己的服务器(经已配置的 SSH 主机)。`address` 是其他设备访问用的域名或公网 IP,证书签给它。
@@ -69,7 +74,7 @@ export type SelfHostedRelayCommand =
   | { type: 'check-server'; sshHostId: string }
   /** 关掉一次没改动过服务器的失败部署(检查阶段就停下的)。 */
   | { type: 'dismiss-deploy-job' }
-  /** 以主人身份读取服务器中转的状态(在线、设备数、证书到期);结果在 `deploymentStatus` 里。 */
+  /** 以用户身份读取服务器中转的状态(在线、设备数、证书到期);结果在 `deploymentStatus` 里。 */
   | { type: 'deployment-status'; relayId: string };
 
 /** 部署的步骤(界面逐步展示)。`finish` 只出现在日志里。 */
@@ -140,7 +145,7 @@ export type SelfHostedRelayErrorCode =
   | 'EXTERNAL_URL_REQUIRED'
   /** 申请里的配对证明对不上这台电脑生成的加入链接:不能同意。 */
   | 'PAIR_PROOF_INVALID'
-  /** 只有主人电脑能做这件事。 */
+  /** 只有所有者电脑能做这件事。 */
   | 'NOT_OWNER'
   /** 已有部署任务在进行。 */
   | 'BUSY'
@@ -169,7 +174,7 @@ export interface SelfHostedRelayPairRequestView {
   accountName?: string;
 }
 
-/** 主人:这条中转分享给了哪些账号(每个账号在中转上有自己的网络,互相看不到)。 */
+/** 用户:这条中转分享给了哪些账号(每个账号在中转上有自己的网络,互相看不到)。 */
 export interface SelfHostedRelayTenantView {
   tenantId: string;
   accountName: string;
@@ -278,6 +283,8 @@ export interface SelfHostedRelayState {
    * 开关下面写「由谁在几点打开」;这台电脑自己再改开关后清除。旧版主进程不提供。
    */
   agentNetChangedBy?: { deviceId: string; deviceName: string; at: number; enabled: boolean } | null;
+  /** 开关关着，是因为这台电脑在账号里被移除过而自动关掉的；重新打开即可重新加入。旧版主进程不提供。 */
+  agentNetRemoved?: boolean;
   /** 已登录且系统安全存储可用。 */
   available: boolean;
   mode: 'official' | 'self-hosted';
@@ -295,7 +302,7 @@ export interface SelfHostedRelayState {
   accountRelays?: SelfHostedRelayAccountRelayView[];
   /** 这台电脑现在的主连接:Agent-Net(对方也开启时端到端加密)或 Device Link。旧版主进程不提供。 */
   connection?: 'agent-net' | 'device-link';
-  /** 主人:这条中转分享给了哪些账号;不支持或不是主人时不提供。 */
+  /** 用户:这条中转分享给了哪些账号;不支持或不是用户时不提供。 */
   tenants?: SelfHostedRelayTenantView[];
   /** 自建模式下的连接情况:设备被移出中转 / 凭证被拒。 */
   issue: 'removed' | 'unauthorized' | null;
@@ -368,19 +375,6 @@ function parsePeerAgentNetRequest(raw: unknown): PeerAgentNetRequest | null {
   return null;
 }
 
-function parseLocalPeerAppUpdateRequest(raw: unknown): PeerAppUpdateRequest | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
-  if (r.action === 'status') return { action: 'status' };
-  if (r.action === 'install') {
-    const expectedVersion = typeof r.expectedVersion === 'string' ? r.expectedVersion.trim() : '';
-    if (!expectedVersion || expectedVersion.length > 64) return null;
-    if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(expectedVersion)) return null;
-    return { action: 'install', expectedVersion };
-  }
-  return null;
-}
-
 export function parseSelfHostedRelayCommand(raw: unknown): SelfHostedRelayCommand | null {
   if (!isRecord(raw) || typeof raw.type !== 'string') return null;
   switch (raw.type) {
@@ -404,11 +398,11 @@ export function parseSelfHostedRelayCommand(raw: unknown): SelfHostedRelayComman
     }
     case 'peer-app-update': {
       const deviceId = typeof raw.deviceId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(raw.deviceId) ? raw.deviceId : null;
-      const request = parseLocalPeerAppUpdateRequest(raw.request);
+      const request = parsePeerAppUpdateRequest(raw.request);
       return deviceId && request ? { type: 'peer-app-update', deviceId, request } : null;
     }
     case 'self-app-update': {
-      const request = parseLocalPeerAppUpdateRequest(raw.request);
+      const request = parsePeerAppUpdateRequest(raw.request);
       return request ? { type: 'self-app-update', request } : null;
     }
     case 'join-account-relay': {
@@ -492,9 +486,17 @@ export interface SelfHostedRelayCommandResult {
   check?: SelfHostedRelayServerCheck;
   /** 只有 `deployment-status` 返回。 */
   deploymentStatus?: SelfHostedRelayDeploymentStatus;
+  /** 只有本机 `set-agent-net` 打开、且官方 Agent-Net 说这台被移除过时返回：开关先替它「重新加入」的结果。 */
+  rejoin?: AgentNetSwitchRejoin;
 }
 
-/** 服务器中转的实时状态;`online: false` 表示这台电脑现在连不上它(或它不认这台电脑的主人凭证)。 */
+/**
+ * 打开开关前的「重新加入」（selfHostedRelayRuntime.ts）：`agent-net-unavailable` 是 Device Link 已回来、Agent-Net 暂未恢复，
+ * 这次运行走 Device Link；`unsupported` 是服务端还没有重新加入的接口；`failed` 是这次没成（开关照样打开）。
+ */
+export type AgentNetSwitchRejoin = 'rejoined' | 'agent-net-unavailable' | 'unsupported' | 'failed';
+
+/** 服务器中转的实时状态;`online: false` 表示这台电脑现在连不上它(或它不认这台电脑的拥有者凭证)。 */
 export interface SelfHostedRelayDeploymentStatus {
   online: boolean;
   /** 已加入的设备数(含这台电脑)。 */

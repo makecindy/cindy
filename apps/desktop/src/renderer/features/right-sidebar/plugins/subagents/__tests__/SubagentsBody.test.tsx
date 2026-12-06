@@ -15,9 +15,16 @@ import {
   __testing as dataOwnerTesting,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import {
+  COMPOSER_SEND_SHORTCUT_STORAGE_KEY,
+  _resetComposerSendShortcutPreferenceForTests,
+} from '@/hooks/useComposerSendShortcutPreference';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, options?: Record<string, unknown>) =>
+      options?.shortcut ? `${key} ${String(options.shortcut)}` : key,
+  }),
 }));
 
 // The stubs record `allowPrivilegedLinks` so the remote boundary can be asserted
@@ -56,6 +63,9 @@ vi.mock('@/components/chat/AssistantMessage', () => ({
 
 import { SubagentsBody } from '../SubagentsBody';
 import { prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
+import { toast } from '@/lib/toast';
+
+vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn() } }));
 
 vi.mock('@/lib/errorDiagnosisPrompt', () => ({
   buildErrorDiagnosisPrompt: (_t: unknown, url: string, source: { details: string }) => `${url}\n${source.details}`,
@@ -521,7 +531,7 @@ describe('SubagentsBody', () => {
     expect(listCalls).toBe(afterUnmount);
   }, 15_000);
 
-  it('does not expose Claude or Codex runs through the new remote PI path', async () => {
+  it('shows the remote Codex run in the connected device list', async () => {
     currentDetail = { ...detail('remote codex'), provider: 'codex', title: 'Remote Codex run' };
     render(
       <SubagentsBody
@@ -534,7 +544,7 @@ describe('SubagentsBody', () => {
       />,
     );
     await waitFor(() => expect(deviceInvoke).toHaveBeenCalled());
-    expect(screen.queryByText('Remote Codex run')).toBeNull();
+    expect(await screen.findByText('Remote Codex run')).toBeTruthy();
   });
 
   it('renders the detail with the normal Session message components', async () => {
@@ -647,8 +657,73 @@ describe('SubagentsBody', () => {
     expect(screen.queryByText('rightSidebar.subagents.controlActions.follow_up')).toBeNull();
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：真实子代理 DetailView 输入框在 smart 模式下，单行草稿 title 提示显示 Enter，输入两行后只显示平台组合键（Ctrl+Enter / ⌘+Enter），与按 Enter 换行而非发送的行为一致。
+  // - Bug／规则依据：PR #15190 review（zqchris）指出子代理输入框此前在多行草稿下仍显示 `Enter / 组合键`。
+  // - 现有覆盖缺口：此前 SubagentsBody.test.tsx 未测试 smart 模式下单行切多行后的 sendShortcutHint 更新。
+  // - 最小失败输入：smart 模式下分别在 win32 / darwin 渲染子代理输入框，从单行切到两行后检查 textarea title 与 Enter 行为。
+  // - tier：unit/jsdom。
+  it.each([
+    { platform: 'win32', modifierLabel: 'Ctrl+Enter' },
+    { platform: 'darwin', modifierLabel: '⌘+Enter' },
+  ] as const)(
+    'updates the subagent composer send hint from Enter to $modifierLabel when switching to multiline in smart mode ($platform)',
+    async ({ platform, modifierLabel }) => {
+      localStorage.clear();
+      _resetComposerSendShortcutPreferenceForTests();
+      localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'smart');
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        value: {
+          ...window.electronAPI,
+          platform,
+        },
+      });
+      currentDetail = {
+        ...detail('still wrapping up'),
+        capabilities: { ...detail('unused').capabilities, viewFullTranscript: true, steer: true },
+        children: [{
+          id: 'child-1', role: 'worker', title: 'Active worker', status: 'running',
+        }],
+      };
+      try {
+        render(
+          <SubagentsBody
+            state={{ selectedRunId: 'run-1', selectedProvider: 'pi' }}
+            ctx={{
+              tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace',
+              remoteHostId: null, deviceLinkDeviceId: null, patchState: vi.fn(),
+              onVisibilityChange: vi.fn(), setCloseInterceptor: vi.fn(() => () => undefined),
+            }}
+          />,
+        );
+        const input = (await screen.findByLabelText(
+          'rightSidebar.subagents.sendDirection',
+        )) as HTMLTextAreaElement;
+
+        fireEvent.change(input, { target: { value: 'Single line' } });
+        expect(input.title).toBe('rightSidebar.subagents.sendShortcutHint Enter');
+
+        fireEvent.change(input, { target: { value: 'Line 1\nLine 2' } });
+        expect(input.title).toBe(`rightSidebar.subagents.sendShortcutHint ${modifierLabel}`);
+
+        // Multiline plain Enter must not submit; modifier+Enter submits.
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(controlPiSubagent).not.toHaveBeenCalled();
+        fireEvent.keyDown(
+          input,
+          platform === 'darwin' ? { key: 'Enter', metaKey: true } : { key: 'Enter', ctrlKey: true },
+        );
+        await waitFor(() => expect(controlPiSubagent).toHaveBeenCalledTimes(1));
+      } finally {
+        localStorage.clear();
+        _resetComposerSendShortcutPreferenceForTests();
+      }
+    },
+  );
+
   it.each(['claude-code', 'codex'] as const)(
-    'does not expose a persisted %s selection through the Pi-only sidebar',
+    'restores the supported read-only provider detail for a persisted %s selection',
     async (provider) => {
       currentDetail = {
         ...detail('legacy summary'),
@@ -669,14 +744,10 @@ describe('SubagentsBody', () => {
           }}
         />,
       );
-      await screen.findByText('rightSidebar.subagents.empty');
-      expect(container.querySelector('[data-subagent-detail-mode="legacy"]')).toBeNull();
-      expect(screen.queryByText('legacy assignment')).toBeNull();
-      expect(screen.queryByText('legacy result')).toBeNull();
-      expect(screen.queryByTestId('session-user-message')).toBeNull();
-      expect(screen.queryByTestId('session-assistant-message')).toBeNull();
+      expect(await screen.findByText('legacy assignment')).toBeTruthy();
+      expect(screen.getByText('legacy result')).toBeTruthy();
+      expect(container.querySelector('[data-subagent-detail-mode="legacy"]')).toBeTruthy();
       expect(screen.queryByLabelText('rightSidebar.subagents.sendDirection')).toBeNull();
-      expect(container.textContent).not.toContain('$9.99');
     },
   );
 
@@ -1501,6 +1572,40 @@ describe('SubagentsBody', () => {
     expect(await screen.findByText('rightSidebar.subagents.completedNoReply')).toBeTruthy();
   });
 
+  // Component regression: a Claude tool result can change while its rowid is unchanged.
+  it('reloads a revised Claude transcript from the first page and skips unchanged history', async () => {
+    currentDetail = {
+      ...detail('running'), provider: 'claude-code', transcriptRevision: 'before',
+      capabilities: { ...detail('running').capabilities, viewFullTranscript: true },
+    };
+    loadTranscript.mockResolvedValueOnce({
+      supported: true, entries: [entry({ id: 'e1', content: 'Old summary' })], tailCursor: '5',
+    }).mockResolvedValueOnce({
+      supported: true, entries: [entry({ id: 'e1', content: 'Completed output' })], tailCursor: '5',
+    });
+    render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'claude-code' }}
+      ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: null, patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+    expect(await screen.findByText('Old summary')).toBeTruthy();
+    const changed = () => act(() => onChanged({
+      sessionId: 'session-1', runId: 'run-1', created: false, firstForSession: false,
+    }, OWNER_STAMP));
+    const initialDetailReads = loadDetail.mock.calls.length;
+    changed();
+    await waitFor(() => expect(loadDetail.mock.calls.length).toBeGreaterThan(initialDetailReads));
+    expect(loadTranscript).toHaveBeenCalledTimes(1);
+    currentDetail = { ...currentDetail, transcriptRevision: 'after' };
+    changed();
+    expect(await screen.findByText('Completed output')).toBeTruthy();
+    expect(screen.queryByText('Old summary')).toBeNull();
+    expect(loadTranscript).toHaveBeenNthCalledWith(2, {
+      sessionId: 'session-1', provider: 'claude-code', runIdOrAlias: 'run-1', limit: 200,
+    });
+  });
+
   it('appends from tailCursor after a change instead of duplicating entries', async () => {
     currentDetail = {
       ...detail('running'),
@@ -2069,6 +2174,61 @@ describe('SubagentsBody', () => {
     });
     expect(stopAgentTask).not.toHaveBeenCalled();
   });
+
+  /*
+   * Production entry: the real panel sends Pi control over Device Link.
+   * An old channel refusal needs upgrade guidance, while a channel that is
+   * present can still refuse the current operation (UNSUPPORTED_CAPABILITY).
+   * Minimal input: one remote running Pi run and one refused write. Preserve
+   * drafts and running state in both cases, and keep stop retryable.
+   * Tier: renderer integration, with the production panel and transport stub.
+   */
+  it.each([
+    ['CHANNEL_NOT_ALLOWED', 'commands.toast.remoteUnsupported'],
+    ['DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'commands.toast.remoteUnsupported'],
+    ['UNSUPPORTED_CAPABILITY', 'rightSidebar.subagents.controlFailed'],
+  ] as const)(
+    'explains remote Pi control refusal (%s) without clearing the draft', async (code, notice) => {
+      currentDetail = { ...detail('still running'),
+        capabilities: { ...detail('unused').capabilities, viewFullTranscript: true, steer: true, stop: true } };
+      deviceInvoke.mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'maker:pi-subagent:control') throw new Error(`[${code}] unavailable`);
+        return defaultDeviceInvoke(_deviceId, channel);
+      });
+      render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'pi' }} ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: 'device-1', patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+      const input = await screen.findByPlaceholderText('rightSidebar.subagents.composerPlaceholders.runningWithSteer');
+      fireEvent.change(input, { target: { value: 'keep this draft' } });
+      fireEvent.click(screen.getByLabelText('rightSidebar.subagents.controlActions.follow_up'));
+      expect((await screen.findByRole('alert')).textContent).toBe(notice);
+      expect((input as HTMLTextAreaElement).value).toBe('keep this draft');
+      expect(screen.getByText(/chat.agentTask.status.running · Pi/)).toBeTruthy();
+    },
+  );
+
+  it.each(['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'])(
+    'explains old Host Pi stop refusal (%s) and keeps the run retryable', async code => {
+      currentDetail = { ...detail('still running'),
+        capabilities: { ...detail('unused').capabilities, viewFullTranscript: true, stop: true } };
+      deviceInvoke.mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'maker:pi-subagent:control') throw new Error(`[${code}] unavailable`);
+        return defaultDeviceInvoke(_deviceId, channel);
+      });
+      render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'pi' }} ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: 'device-1', patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+      await screen.findByText('still running');
+      fireEvent.click(screen.getByLabelText('chat.agentTask.stop'));
+      await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('chat.backgroundActivity.remoteStopUnsupported'));
+      expect(screen.getByText(/chat.agentTask.status.running · Pi/)).toBeTruthy();
+      await waitFor(() => expect((screen.getByLabelText('chat.agentTask.stop') as HTMLButtonElement).disabled).toBe(false));
+    },
+  );
 
   it('removes stale list and detail content after a session boundary invalidation', async () => {
     render(

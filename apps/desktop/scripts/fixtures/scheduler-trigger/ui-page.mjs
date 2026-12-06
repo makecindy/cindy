@@ -5,7 +5,9 @@ export default {
   real: 'ScheduleFormDialog, form state, Webhook fields, Collapse, segmented controls, dialog positioning and theme',
   notCovered: 'Fixture catalogs/account; model and project picker buttons are placeholders. No server writes.',
   stubs: {
-    'src/renderer/contexts/AuthContext': { partial: 'export const useOptionalDataOwnerGeneration = () => 0; export const useOptionalAuthUser = () => null;' },
+    'src/renderer/contexts/AuthContext': {
+      partial: 'export const useAuth = () => ({ mode: "local", user: null, deviceId: null, dataOwnerId: null, dataOwnerGeneration: 0 });',
+    },
     'src/renderer/hooks/useAgentCapabilities': {
       partial: `export { getCachedCapabilities, evictDeviceCapabilities, prefetchDeviceCapabilities,
         refreshLocalCapabilities, useAgentCapabilities } from './scripts/fixtures/scheduler-trigger/catalog-hooks';`,

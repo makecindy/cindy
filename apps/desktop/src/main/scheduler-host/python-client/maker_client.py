@@ -115,15 +115,20 @@ def sessions_dispatch(
     message: str,
     title: str = "",
     target_session_id: str | None = None,
+    silent: bool | None = None,
 ) -> dict:
     """创建或唤醒 Cindy 会话并投递消息。
 
-    只允许这三个参数——新会话的 agent/model/目录等配置由宿主从任务本身派生,
+    只允许这些受限参数——新会话的 agent/model/目录等配置由宿主从任务本身派生,
     dispatcher_session_id / use_worktree 等 host-owned 参数脚本传了会被直接拒绝
-    (INVALID_ARGS),这是防冒充设计,不是遗漏。"""
+    (INVALID_ARGS),这是防冒充设计,不是遗漏。
+    silent=True 时本轮默认静默:正常完成不通知、不亮未读、不进收件箱「待处理」,
+    新建的静默会话或被唤醒的已归档会话正常完成后自动归档;出错或需要用户交互时仍正常提醒。"""
     params: dict[str, Any] = {"message": message}
     if title:
         params["title"] = title
     if target_session_id:
         params["target_session_id"] = target_session_id
+    if silent is not None:
+        params["silent"] = silent
     return call_rpc("sessions.dispatch", params)

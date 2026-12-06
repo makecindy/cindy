@@ -107,6 +107,25 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
     }
     return apis;
   }
+  function responsesOptions(model: any, options: any) {
+    if (model.api !== 'openai-responses') return options;
+    const functionCalls = new Set<unknown>();
+    return { ...options, onProviderStreamEvent: async (event: any, requestModel: any) => {
+      // Pi awaits this native hook before normalizing the event. Diagnose the
+      // actual field here, without guessing from an unrelated parser TypeError
+      // or repairing arguments that could then execute a different tool call.
+      if (event?.type === 'response.output_item.added') {
+        if (event.item?.type === 'function_call') functionCalls.add(event.output_index);
+        else if (['message', 'reasoning', 'custom_tool_call'].includes(event.item?.type)) functionCalls.delete(event.output_index);
+      }
+      if (event?.type === 'response.function_call_arguments.done'
+        && functionCalls.has(event.output_index) && typeof event.arguments !== 'string') {
+        throw new Error('Invalid OpenAI Responses event response.function_call_arguments.done: arguments must be a string');
+      }
+      if (event?.type === 'response.output_item.done') functionCalls.delete(event.output_index);
+      await options?.onProviderStreamEvent?.(event, requestModel);
+    } };
+  }
   function registerAliases(models: any[], currentAliases: CindyAdapterAlias[], ctx: any) {
     if (!apis) throw new Error('Native provider adapter is unavailable');
     const { lazyStream, envApiKeyAuth, getApiProvider } = apis;
@@ -155,7 +174,9 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
             },
           };
         }
-        const invoke = (requestOptions: any) => simple ? api.streamSimple(nativeModel, nativeContext, requestOptions) : api.stream(nativeModel, nativeContext, requestOptions);
+        const invoke = (requestOptions: any) => simple
+          ? api.streamSimple(nativeModel, nativeContext, responsesOptions(nativeModel, requestOptions))
+          : api.stream(nativeModel, nativeContext, responsesOptions(nativeModel, requestOptions));
         const events = cacheRecovery ? cacheRecovery.wrap(model, nativeOptions, invoke, nativeModel.provider) : invoke(nativeOptions);
         return (async function* () {
           for await (const event of events) yield { ...event,
@@ -219,24 +240,25 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
     // erase config registrations and their request-time model headers.
     const registry = ctx.modelRegistry;
     const runtime = registry?.runtime;
-    if (!cacheRecovery || typeof runtime?.prepareRequest !== 'function'
+    if (typeof runtime?.prepareRequest !== 'function'
       || typeof registry.getProvider !== 'function' || typeof registry.getRegisteredNativeProvider !== 'function') return;
     if (cacheRuntime === runtime && runtime.prepareRequest === wrappedPrepare) return;
     const prepare = runtime.prepareRequest;
     wrappedPrepare = async function(this: any, ...args: any[]) {
       const prepared = await prepare.apply(this, args);
-      const wrapCache = cacheRecovery.accepts(prepared.model)
+      const wrapCache = cacheRecovery?.accepts(prepared.model)
         && !aliases.some(alias => alias.id === prepared.model.provider);
+      const validateResponses = prepared.model.api === 'openai-responses';
       const observeResponses = process.env.CINDY_PI_TURN_TOOL_POLICY && !CINDY_HOSTED
         && prepared.model.api === 'openai-responses'
         && /^https:\/\/api\.openai\.com\/v1\/?$/.test(prepared.model.baseUrl);
-      if (!wrapCache && !observeResponses) return prepared;
+      if (!wrapCache && !observeResponses && !validateResponses) return prepared;
       const original = prepared.provider;
       if (typeof original?.stream !== 'function' || typeof original.streamSimple !== 'function') return prepared;
       const provider = new Proxy({}, { get(_target, property) {
         if (property === 'stream' || property === 'streamSimple') {
           return (model: any, context: any, options: any) => {
-            const invoke = (next: any) => original[property].call(original, model, context, next);
+            const invoke = (next: any) => original[property].call(original, model, context, responsesOptions(model, next));
             const request = (next: any) => observeResponses ? observeResponsesRequest(model, next, invoke, ctx) : invoke(next);
             return wrapCache ? apis!.lazyStream(model, async () =>
               cacheRecovery.wrap(model, options, request, original.id)) : request(options);
@@ -249,13 +271,13 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
     };
     runtime.prepareRequest = wrappedPrepare;
     cacheRuntime = runtime;
-    cacheRecovery.ownRegistry(registry);
+    cacheRecovery?.ownRegistry(registry);
   }
   if (aliases.length) await loadApis();
   pi.on('session_start', async (_event: any, ctx: any) => {
     const models = ctx.modelRegistry.getAll();
-    if (aliases.length || cacheRecovery && models.some((model: any) => cacheRecovery.accepts(model)
-      || (model.api === 'openai-responses' && /^https:\/\/api\.openai\.com\/v1\/?$/.test(model.baseUrl)))) {
+    if (aliases.length || models.some((model: any) => cacheRecovery?.accepts(model)
+      || model.api === 'openai-responses')) {
       if (!apis) await loadApis();
       registerAliases(models, aliases, ctx);
       installCacheRequests(ctx);

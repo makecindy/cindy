@@ -13,7 +13,11 @@
  *
  * 列表按电脑缓存在内存里：打开模型选择器时读一次并请那台的插件重新上报模型，不轮询。
  */
-import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityEngine } from '@cindy/maker-shared/branding';
+import {
+  GOOGLE_GEMINI_MARK_DATA_URL,
+  isAntigravityEngine,
+  normalizeAntigravityProviderName,
+} from '@cindy/maker-shared/branding';
 import {
   isSharedTaskPeer,
   parseAgentDeviceFavoriteSource,
@@ -22,7 +26,19 @@ import {
   type ProviderShareFavoriteSource,
 } from '@cindy/device-link';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { quotaLevelFromRemaining, type QuotaLevel } from '@cindy/maker-shared/quota-level';
+import {
+  clampPluginQuotaPercent,
+  effectivePluginWindowMinutes,
+  parsePluginQuotaWindowLabel,
+  pickActivePluginEngineQuotaPool,
+  pickPluginEngineQuotaPools,
+  pickPluginEngineWeeklyQuota,
+  pickPluginModelPickerWindow,
+  type PluginEngineQuotaOverview,
+  type PluginQuotaModelRef,
+} from '@cindy/maker-shared/plugin-engine-quota';
+import { quotaLevelFromRemaining, strongerQuotaLevel, type QuotaLevel } from '@cindy/maker-shared/quota-level';
+import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import { createPluginHarnessUsageReader, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 
@@ -55,7 +71,9 @@ export interface MobilePluginEngine {
   reportsUsage?: true;
   /** 任务的 providerId：`acp-plugin:<key>`。 */
   providerId: string;
+  ghostId?: string;
   name: string;
+  harnessBrand?: 'antigravity';
   description?: string;
   /** 插件图标(data URL)；缺省 = 通用引擎标识。 */
   iconDataUrl?: string;
@@ -74,6 +92,13 @@ export interface MobilePluginEngine {
   deviceName?: string;
   /** Favorite identity supplied by the task computer for a shared plugin engine. */
   favoriteSource?: ProviderShareFavoriteSource;
+  /** Account-pool parent provider key when this engine is a split-out account entry. */
+  accountProviderOf?: string;
+  /** Host-routed plugin harness capability: pairs with Cindy's own providers over local model proxy. */
+  hostModelRouting?: {
+    protocols: ('openai-responses' | 'openai-chat' | 'anthropic-messages')[];
+    providers?: string[];
+  };
   models: MobilePluginEngineModel[];
   permissionModes: { id: string; displayName: string }[];
   defaultPermissionMode: string;
@@ -81,6 +106,8 @@ export interface MobilePluginEngine {
 
 /** 已建任务下一条消息要切到的插件引擎(desktop 意图投影 targetAgentKind = 'acp')。 */
 export interface MobilePluginEngineSwitchIntent {
+  preparation?: 'preparing' | 'failed';
+  preparationError?: string;
   providerId: string;
   model: string;
   effort?: string;
@@ -138,12 +165,140 @@ export function isPluginEngineEffort(value: unknown): value is PluginEngineEffor
   return typeof value === 'string' && (PLUGIN_ENGINE_EFFORTS as readonly string[]).includes(value);
 }
 
-/** `acp-plugin:<插件>:<引擎>` 才是插件引擎标识。 */
+// eslint-disable-next-line no-control-regex
+const HOST_PROVIDER_ID_RE = /^[^\s\u0000-\u001f\u007f@]{1,128}$/;
+
+/** `(<ghostId>:<harnessId>, <hostProviderId>)` → `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>`. */
+export function pluginEngineHostRoutedProviderId(key: string, hostProviderId: string): string {
+  return `${PLUGIN_ENGINE_PROVIDER_PREFIX}${key}@${hostProviderId}`;
+}
+
+/** `acp-plugin:<ghostId>:<harnessId>` (or `…@<hostProviderId>`) → `<ghostId>:<harnessId>`, else null. */
+export function pluginEngineKeyFromProviderId(providerId: string | null | undefined): string | null {
+  if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
+  const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
+  const at = raw.indexOf('@');
+  if (at >= 0) {
+    const base = raw.slice(0, at);
+    const hostProvider = raw.slice(at + 1);
+    if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+    const separator = base.lastIndexOf(':');
+    if (separator <= 0 || separator >= base.length - 1) return null;
+    const harness = base.slice(separator + 1);
+    return harness.includes('~') ? null : base;
+  }
+  const separator = raw.lastIndexOf(':');
+  if (separator <= 0 || separator >= raw.length - 1) return null;
+  return raw;
+}
+
+/** `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` → `<hostProviderId>`, else null. */
+export function pluginEngineHostProviderIdFromProviderId(providerId: string | null | undefined): string | null {
+  if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
+  const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
+  const at = raw.indexOf('@');
+  if (at <= 0) return null;
+  const base = raw.slice(0, at);
+  const hostProvider = raw.slice(at + 1);
+  if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+  const separator = base.lastIndexOf(':');
+  if (separator <= 0 || separator >= base.length - 1) return null;
+  const harness = base.slice(separator + 1);
+  return harness.includes('~') ? null : hostProvider;
+}
+
+/** `acp-plugin:<插件>:<引擎>` (含 `@<hostProviderId>`) 才是插件引擎标识。 */
 export function isPluginEngineProviderId(providerId: unknown): providerId is string {
-  if (typeof providerId !== 'string' || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return false;
-  const key = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
-  const separator = key.lastIndexOf(':');
-  return separator > 0 && separator < key.length - 1;
+  return typeof providerId === 'string' && pluginEngineKeyFromProviderId(providerId) !== null;
+}
+
+/** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog). */
+export function isPureHostRoutedPluginEngine(
+  engine: Pick<MobilePluginEngine, 'hostModelRouting' | 'models'>,
+): boolean {
+  return Boolean(engine.hostModelRouting?.protocols.length && engine.models.length === 0);
+}
+
+export function isSupportedHostModelProxyProvider(
+  providerId: string,
+  provider?: { source?: string; auth?: { native?: string | null } } | null,
+): boolean {
+  if (provider) {
+    if (provider.auth?.native === 'xai') return true;
+    if (provider.source === 'user' && !provider.auth?.native) return true;
+    return false;
+  }
+  return providerId === 'xai' || providerId.startsWith('xai-') || providerId.startsWith('xai~');
+}
+
+function outboundApiProtocols(api: string | null | undefined): readonly string[] {
+  if (!api) return [];
+  return api === 'openai-completions' ? ['openai-completions', 'openai-chat'] : [api];
+}
+
+export function matchingHostRoutedPluginHarnesses<
+  T extends Pick<MobilePluginEngine, 'key' | 'availability' | 'hidden' | 'accountProviderOf' | 'hostModelRouting' | 'deviceId'>,
+>(
+  engines: readonly T[],
+  entry: {
+    providerId: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; nativeApi?: string | null }>>;
+  },
+  deviceId?: string | null,
+  provider?: { source?: string; auth?: { native?: string | null } } | null,
+): T[] {
+  if (deviceId != null) return [];
+  if (!isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
+  const entryProtocols = new Set<string>();
+  for (const cap of Object.values(entry.capabilities)) {
+    for (const protocol of outboundApiProtocols(cap?.outboundApi)) {
+      entryProtocols.add(protocol);
+    }
+  }
+  if (entryProtocols.size === 0) return [];
+  const isXaiSubscription = provider
+    ? provider.auth?.native === 'xai'
+    : entry.providerId === 'xai' || entry.providerId.startsWith('xai-') || entry.providerId.startsWith('xai~');
+  return engines.filter((engine) => {
+    if (!engine.hostModelRouting?.protocols.length) return false;
+    if (engine.deviceId) return false;
+    if (engine.accountProviderOf || engine.key.includes('~')) return false;
+    if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
+    const allowedProviders = engine.hostModelRouting.providers;
+    if (allowedProviders?.length) {
+      const providerMatches = allowedProviders.some((slug) =>
+        entry.providerId === slug || (slug === 'xai' && isXaiSubscription));
+      if (!providerMatches) return false;
+    }
+    return engine.hostModelRouting.protocols.some((protocol) => entryProtocols.has(protocol));
+  });
+}
+
+export function resolveHostRoutedPluginHarnessModelId(
+  engine: Pick<MobilePluginEngine, 'hostModelRouting'>,
+  entry: {
+    modelId: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; wireModelId?: string | null }>>;
+  },
+  preferredAgent?: string | null,
+  fallbackModelId?: string | null,
+): string {
+  const supported = engine.hostModelRouting?.protocols;
+  if (!supported?.length) return fallbackModelId ?? entry.modelId;
+  const supportedSet = new Set<string>(supported);
+  const matches = (cap: { outboundApi?: string | null; wireModelId?: string | null } | undefined): boolean =>
+    Boolean(cap && outboundApiProtocols(cap.outboundApi).some((protocol) => supportedSet.has(protocol)));
+  if (preferredAgent && matches(entry.capabilities[preferredAgent])) {
+    return entry.capabilities[preferredAgent]?.wireModelId ?? fallbackModelId ?? entry.modelId;
+  }
+  for (const agent of ['codex', 'pi', 'claude-code']) {
+    const cap = entry.capabilities[agent];
+    if (matches(cap)) return cap?.wireModelId ?? entry.modelId;
+  }
+  for (const cap of Object.values(entry.capabilities)) {
+    if (matches(cap)) return cap?.wireModelId ?? entry.modelId;
+  }
+  return fallbackModelId ?? entry.modelId;
 }
 
 /** sessions.agent_kind 是否为插件引擎任务(RemoteSession.agentKind 的类型只列内置值，运行时可能是 'acp')。 */
@@ -212,12 +367,18 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
           return [{ id, displayName: text((mode as Record<string, unknown>).displayName, 64) ?? id }];
         })
       : [];
-    const fallbackModes = [{ id: 'ask', displayName: 'Default permissions' }, { id: 'bypassPermissions', displayName: 'Full access' }];
+    const fallbackModes = [
+      { id: 'ask', displayName: 'Default permissions' },
+      { id: 'auto', displayName: 'Auto-review' },
+      { id: 'bypassPermissions', displayName: 'Full access' },
+    ];
     const modes = permissionModes.length ? permissionModes : fallbackModes;
     const requestedDefault = text(item.defaultPermissionMode, 64);
     const ghostId = typeof item.ghostId === 'string' ? item.ghostId : undefined;
-    const iconDataUrl = isAntigravityEngine({ ghostId, providerId, name })
-      ? ANTIGRAVITY_MARK_DATA_URL
+    const isAntigravity = isAntigravityEngine({ ghostId, providerId, name, harnessBrand: item.harnessBrand });
+    const displayName = isAntigravity ? normalizeAntigravityProviderName(name) : name;
+    const iconDataUrl = isAntigravity
+      ? GOOGLE_GEMINI_MARK_DATA_URL
       : typeof item.iconDataUrl === 'string' && item.iconDataUrl.startsWith('data:image/')
       ? item.iconDataUrl
       : undefined;
@@ -234,17 +395,35 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
             : {}),
         }
       : undefined;
+    const rawRouting = item.hostModelRouting && typeof item.hostModelRouting === 'object' && !Array.isArray(item.hostModelRouting)
+      ? item.hostModelRouting as Record<string, unknown>
+      : null;
+    const validProtocols = Array.isArray(rawRouting?.protocols)
+      ? rawRouting.protocols.filter((p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' =>
+          p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages')
+      : [];
+    const validProviders = Array.isArray(rawRouting?.providers)
+      ? rawRouting.providers.filter((s): s is string => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(s))
+      : undefined;
+    const hostModelRouting = validProtocols.length > 0
+      ? { protocols: validProtocols, ...(validProviders?.length ? { providers: validProviders } : {}) }
+      : undefined;
+    const accountProviderOf = text(item.accountProviderOf, 128);
     engines.push({
       key: providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length),
       ...(item.reportsUsage === true ? { reportsUsage: true as const } : {}),
       providerId,
-      name,
+      ...(ghostId ? { ghostId } : {}),
+      name: displayName,
+      ...(isAntigravity ? { harnessBrand: 'antigravity' as const } : {}),
       ...(description ? { description } : {}),
       ...(iconDataUrl ? { iconDataUrl } : {}),
       availability: { state, ...(message ? { message } : {}) },
       ...(item.hidden === true ? { hidden: true as const } : {}),
       ...(item.defaultModelAllowed === false ? { defaultModelAllowed: false as const } : {}),
       ...(remoteUse ? { remoteUse } : {}),
+      ...(accountProviderOf ? { accountProviderOf } : {}),
+      ...(hostModelRouting ? { hostModelRouting } : {}),
       models,
       permissionModes: modes,
       defaultPermissionMode: requestedDefault && modes.some((mode) => mode.id === requestedDefault)
@@ -261,10 +440,17 @@ export function findPluginEngine(
   deviceId?: string | null,
 ): MobilePluginEngine | null {
   if (!providerId) return null;
+  const hostRoutedKey = pluginEngineHostProviderIdFromProviderId(providerId)
+    ? pluginEngineKeyFromProviderId(providerId)
+    : null;
   if (deviceId !== undefined) {
-    return engines.find((engine) => isSamePluginEngineChoice(engine, { providerId, deviceId })) ?? null;
+    return engines.find((engine) => isSamePluginEngineChoice(engine, { providerId, deviceId }))
+      ?? (hostRoutedKey && !deviceId
+        ? engines.find((engine) => !engine.deviceId && engine.key === hostRoutedKey) ?? null
+        : null);
   }
   return engines.find((engine) => engine.providerId === providerId && !engine.deviceId)
+    ?? (hostRoutedKey ? engines.find((engine) => !engine.deviceId && engine.key === hostRoutedKey) : undefined)
     ?? engines.find((engine) => engine.providerId === providerId)
     ?? null;
 }
@@ -284,6 +470,29 @@ export function pluginEngineModelRows(
   const defaultRow = { id: PLUGIN_ENGINE_DEFAULT_MODEL, displayName: '', efforts: [], isDefault: true };
   if (models.length === 0) return [defaultRow];
   return activeModelId === PLUGIN_ENGINE_DEFAULT_MODEL ? [defaultRow, ...models] : models;
+}
+
+export function resolveNewSessionPluginEngineSelection(
+  engines: readonly MobilePluginEngine[],
+  selection: MobilePluginEngineSelection,
+  permissionMode: string | null,
+) {
+  const engine = findPluginEngine(engines, selection.providerId, selection.deviceId ?? null);
+  if (!engine || !isPluginEngineSelectable(engine)) return null;
+  const hostRouted = pluginEngineHostProviderIdFromProviderId(selection.providerId) !== null;
+  if (hostRouted && (!engine.hostModelRouting || !selection.modelId || selection.modelId === PLUGIN_ENGINE_DEFAULT_MODEL)) return null;
+  const modelId = hostRouted || pluginEngineModelRows(engine, selection.modelId).some((row) => row.id === selection.modelId)
+    ? selection.modelId
+    : PLUGIN_ENGINE_DEFAULT_MODEL;
+  return {
+    engine,
+    providerId: hostRouted ? selection.providerId : engine.providerId,
+    modelId,
+    effort: hostRouted
+      ? (isPluginEngineEffort(selection.effort) ? selection.effort : null)
+      : resolvePluginEngineEffort(engine, modelId, selection.effort),
+    permissionMode: pluginEnginePermissionMode(permissionMode, engine),
+  };
 }
 
 /** 该模型实际使用的思考深度：选中的档位在它列出的档位里就用，否则用它的默认档；没有档位为 null。 */
@@ -392,9 +601,16 @@ export function normalizePluginEngineSwitchIntent(value: unknown): MobilePluginE
   return {
     providerId: item.providerId,
     model: item.model,
+    ...(item.preparation === 'preparing' || item.preparation === 'failed' ? { preparation: item.preparation } : {}),
+    ...(typeof item.preparationError === 'string' ? { preparationError: item.preparationError.slice(0, 4000) } : {}),
     ...(typeof item.effort === 'string' && item.effort ? { effort: item.effort } : {}),
     ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
   };
+}
+
+/** 任务来源是否允许在已有任务内切到 / 换出插件引擎（与 Desktop shared/pluginEngines 保持一致：除 review 外全开放）。 */
+export function isPluginEngineSwitchSourceAllowed(source: string | null | undefined): boolean {
+  return source !== 'review';
 }
 
 /** The pending target has priority over the saved execution location, including an explicit return home. */
@@ -422,6 +638,8 @@ export interface UnifiedMobilePluginEngineRow {
   /** 引擎不可用时插件给的说明。 */
   notice?: string;
   iconDataUrl?: string;
+  /** true → 合并后的插件引擎智能路由，图标叠细线空心星角标。 */
+  routed?: boolean;
   /** 这一行将使用的思考深度(没有可选档位时为 null)。 */
   effort: PluginEngineEffort | null;
   efforts: PluginEngineEffort[];
@@ -433,11 +651,37 @@ export interface UnifiedMobilePluginEngineRow {
   favorite?: MobileModelFavorite;
 }
 
+/** One independent model pool of an engine (e.g. Antigravity's Gemini or Claude & GPT pool). */
+export interface UnifiedMobilePluginEngineQuotaGroup {
+  id: string;
+  label: string;
+  remaining: number;
+  level: QuotaLevel;
+  reset: string | null;
+  summary: string;
+  /** Calm neutral exhausted status text when a window in this pool is exhausted (replaces weekly %). */
+  statusText?: string;
+  accessibilityLabel: string;
+}
+
 export interface UnifiedMobilePluginEngineQuota {
   summary: string;
+  /** Calm neutral exhausted status text for single-pool headers (replaces weekly %). */
+  statusText?: string;
+  /** Sources page label aligned with built-in sourceQuota (e.g. "7d · 95% left"). */
+  sourceLabel?: string;
   remaining?: number;
   level: QuotaLevel;
   accessibilityLabel: string;
+  /** Pool-total expiring unused % for mixed-balance multi-account plugin headers (renders QuotaLeftPie). */
+  expiringLeft?: number;
+  resetSoon?: boolean;
+  reset?: { remaining: number; time: string; level: 'normal' | 'warn' | 'crit' };
+  resetParts?: string[];
+  resetDescription?: string;
+  /** True when the engine meters 2+ separate model pools; `groups` then lists each pool. */
+  isMultiGroup?: boolean;
+  groups?: UnifiedMobilePluginEngineQuotaGroup[];
 }
 
 export interface UnifiedMobilePluginEngineGroup {
@@ -450,29 +694,183 @@ export interface UnifiedMobilePluginEngineGroup {
   rows: UnifiedMobilePluginEngineRow[];
 }
 
-/** Formats a plugin engine's usage snapshot into a single-line picker header readout. */
+export interface PluginEnginePickerQuotaLabels {
+  formatRemaining?: (percent: number) => string;
+  formatResetIn?: (duration: string) => string;
+  resetSoonLabel?: string;
+  exhaustedLabel?: string;
+  fallbackWindowLabel?: (windowMinutes: number | null, rawLabel: string) => string;
+}
+
+export interface PluginEnginePickerQuotaFocus {
+  models?: readonly PluginQuotaModelRef[];
+  activeModelId?: string | null;
+}
+
+function extractPluginWindowPeriod(rawLabel: string): string {
+  const parsed = parsePluginQuotaWindowLabel(rawLabel);
+  if (parsed.periodText) return parsed.periodText;
+  const trimmed = rawLabel.trim();
+  const separator = trimmed.lastIndexOf(' · ');
+  return separator >= 0 ? trimmed.slice(separator + 3).trim() : trimmed;
+}
+
+function formatMobileExhaustedStatus(
+  overview: PluginEngineQuotaOverview,
+  now: number,
+  countdown: (resetsAtSeconds: number, now: number, windowMinutes?: number | null) => string | null,
+  labels?: PluginEnginePickerQuotaLabels,
+): string | null {
+  if (!overview.limited) return null;
+  const exhaustedWindow = overview.exhaustedWindow;
+  const windowMinutes = exhaustedWindow ? effectivePluginWindowMinutes(exhaustedWindow) : null;
+  const rawPeriod = exhaustedWindow ? extractPluginWindowPeriod(exhaustedWindow.label) : '';
+  const windowLabel = exhaustedWindow
+    ? labels?.fallbackWindowLabel
+      ? labels.fallbackWindowLabel(windowMinutes, rawPeriod)
+      : rawPeriod
+    : null;
+  const resetDuration =
+    overview.recoveryResetsAt !== null
+      ? countdown(overview.recoveryResetsAt / 1000, now, windowMinutes)
+      : null;
+  const resetText = resetDuration
+    ? labels?.formatResetIn
+      ? labels.formatResetIn(resetDuration)
+      : resetDuration
+    : null;
+  const exhaustedText = labels?.exhaustedLabel ?? '0%';
+  return [windowLabel, exhaustedText, resetText].filter(Boolean).join(' · ');
+}
+
+/**
+ * Formats a plugin engine's usage snapshot into picker group header + Sources page readouts,
+ * aligned with built-in subscription providers (weekly primary %, reset-soon countdown, and
+ * `[countdown, remaining]` on Sources). When `focus` is supplied on a multi-pool engine, only
+ * the single pool matching the active/visible models is returned so viewing Gemini never surfaces
+ * unrelated Claude & GPT balances. Exhausted pools stay calm neutral (`level: 'normal'`).
+ */
 export function formatPluginEnginePickerQuota(
   usage: GhostHarnessUsage | null | undefined,
   now: number,
   language: string,
-  countdown: (resetsAtSeconds: number, now: number) => string | null,
+  countdown: (resetsAtSeconds: number, now: number, windowMinutes?: number | null) => string | null,
+  labels?: PluginEnginePickerQuotaLabels,
+  focus?: PluginEnginePickerQuotaFocus,
 ): UnifiedMobilePluginEngineQuota | undefined {
   if (!usage) return undefined;
-  const current = (usage.windows ?? []).filter((row) => !row.resetsAt || row.resetsAt > now);
-  const first = current.reduce<(typeof current)[number] | undefined>(
-    (lowest, row) => (!lowest || row.remainingPercent < lowest.remainingPercent ? row : lowest),
-    undefined,
-  );
-  if (first) {
-    const remaining = Math.round(first.remainingPercent);
-    const percent = `${remaining}%`;
-    const reset = first.resetsAt ? countdown(first.resetsAt / 1000, now) : null;
-    const summary = reset ? `${percent} · ${reset}` : percent;
+  const formatPercent = labels?.formatRemaining ?? ((percent: number) => `${percent}%`);
+  // Separate model pools (Antigravity: Gemini vs Claude & GPT) are shown per pool, each with its
+  // own weekly-first value; they are never merged into one engine-wide number.
+  const allPools = pickPluginEngineQuotaPools(usage, now);
+  if (allPools) {
+    let pools = allPools;
+    if (focus) {
+      const focused = pickActivePluginEngineQuotaPool(
+        usage,
+        allPools,
+        focus.models,
+        focus.activeModelId,
+        now,
+      );
+      if (!focused) return undefined;
+      pools = [focused];
+    }
+    const groups: UnifiedMobilePluginEngineQuotaGroup[] = pools.map((pool) => {
+      const exhaustedStatus = formatMobileExhaustedStatus(pool.overview, now, countdown, labels);
+      const resetsAt = pool.overview.primary?.resetsAt;
+      const reset = typeof resetsAt === 'number' && Number.isFinite(resetsAt) && resetsAt > 0
+        ? countdown(resetsAt / 1000, now, pool.overview.primaryWindowMinutes)
+        : null;
+      const summary = exhaustedStatus ?? [`${pool.remaining}%`, reset].filter(Boolean).join(' · ');
+      return {
+        id: pool.id,
+        label: pool.label,
+        remaining: pool.remaining,
+        level: pool.level,
+        reset,
+        summary,
+        ...(exhaustedStatus ? { statusText: exhaustedStatus } : {}),
+        accessibilityLabel: exhaustedStatus
+          ? [pool.label, exhaustedStatus].filter(Boolean).join(' · ')
+          : [pool.label, formatPercent(pool.remaining), reset].filter(Boolean).join(' · '),
+      };
+    });
+    const availablePools = pools.filter((pool) => !pool.overview.limited);
+    const barPools = availablePools.length > 0 ? availablePools : pools;
+    const summary = groups
+      .map((group) => (group.statusText ? `${group.label} · ${group.statusText}` : `${group.label} ${group.remaining}%`))
+      .join(' · ');
     return {
       summary,
+      sourceLabel: groups
+        .map((group) => (group.statusText ? `${group.label} · ${group.statusText}` : `${group.label} ${formatPercent(group.remaining)}`))
+        .join(' · '),
+      remaining: Math.min(...barPools.map((pool) => pool.remaining)),
+      level: strongerQuotaLevel(...groups.map((group) => group.level)),
+      accessibilityLabel: groups.map((group) => group.accessibilityLabel).join(' · '),
+      isMultiGroup: true,
+      groups,
+    };
+  }
+  const overview = pickPluginEngineWeeklyQuota(usage, now);
+  if (overview.primary) {
+    const primary = overview.primary;
+    const remaining = Math.round(clampPluginQuotaPercent(primary.remainingPercent));
+    const exhaustedStatus = formatMobileExhaustedStatus(overview, now, countdown, labels);
+    if (exhaustedStatus) {
+      return {
+        summary: exhaustedStatus,
+        statusText: exhaustedStatus,
+        sourceLabel: exhaustedStatus,
+        remaining,
+        level: 'normal',
+        accessibilityLabel: exhaustedStatus,
+      };
+    }
+    const resetsAtSec =
+      typeof primary.resetsAt === 'number' && Number.isFinite(primary.resetsAt) && primary.resetsAt > 0
+        ? primary.resetsAt / 1000
+        : null;
+    const resetText = resetsAtSec !== null ? countdown(resetsAtSec, now, overview.primaryWindowMinutes) : null;
+    const subOverview = subscriptionQuotaOverview(
+      [{ remaining, resetsAt: resetsAtSec }],
+      now,
+    );
+    const formatRemaining = labels?.formatRemaining ?? ((percent: number) => `${percent}%`);
+    const fallbackLabel = labels?.fallbackWindowLabel
+      ? labels.fallbackWindowLabel(overview.primaryWindowMinutes, primary.label)
+      : primary.label;
+    const sourceLabel = [resetText ?? fallbackLabel, formatRemaining(remaining)]
+      .filter(Boolean)
+      .join(' · ');
+    const resetParts = labels?.formatResetIn
+      ? labels.formatResetIn('{time}').split('{time}')
+      : undefined;
+    const resetDescription =
+      subOverview.reset && resetText
+        ? [
+            labels?.formatResetIn ? labels.formatResetIn(resetText) : resetText,
+            formatRemaining(subOverview.reset.remaining),
+          ].join(' · ')
+        : undefined;
+    return {
+      summary: `${remaining}%`,
+      sourceLabel,
       remaining,
-      level: quotaLevelFromRemaining(first.remainingPercent),
-      accessibilityLabel: [first.label, summary].filter(Boolean).join(' · '),
+      level: remaining <= 0 ? 'normal' : quotaLevelFromRemaining(remaining),
+      ...(subOverview.resetSoonCount > 0 ? { resetSoon: true } : {}),
+      ...(subOverview.reset ? { reset: subOverview.reset } : {}),
+      ...(resetParts ? { resetParts } : {}),
+      ...(resetDescription ? { resetDescription } : {}),
+      accessibilityLabel: [
+        primary.label,
+        formatRemaining(remaining),
+        subOverview.resetSoonCount > 0 ? labels?.resetSoonLabel : null,
+        resetText ? (labels?.formatResetIn ? labels.formatResetIn(resetText) : resetText) : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
     };
   }
   const balance = (usage.balances ?? []).find((row) => Number.isFinite(Number(row.amount)));
@@ -490,33 +888,60 @@ export function formatPluginEnginePickerQuota(
   }
   return {
     summary: formatted,
-    level: amount <= 0 ? 'crit' : 'normal',
+    sourceLabel: formatted,
+    level: 'normal',
     accessibilityLabel: formatted,
   };
 }
 
-/** Formats per-model quota when a plugin engine publishes model-scoped usage windows. */
+/**
+ * Formats per-model quota for a plugin engine row, aligned with built-in `modelQuotaLabel`
+ * (prefers weekly window when present, supports explicit `models[]`, single-group, and
+ * multi-group label matching like Antigravity). When any live window for the model is exhausted,
+ * surfaces that exhausted window's reset countdown instead of hiding behind a healthy weekly %.
+ */
 export function formatPluginEngineModelQuota(
   usage: GhostHarnessUsage | null | undefined,
   modelId: string,
   now: number,
-  countdown: (resetsAtSeconds: number, now: number) => string | null,
+  countdown: (resetsAtSeconds: number, now: number, windowMinutes?: number | null) => string | null,
+  modelName?: string | null,
+  exhaustedLabel?: string,
 ): string | null {
   if (!usage?.windows?.length || !modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return null;
-  const matching = usage.windows.filter(
+  const { primary, windows } = pickPluginModelPickerWindow(
+    usage,
+    { id: modelId, displayName: modelName },
+    now,
+    { prefer: 'weekly' },
+  );
+  if (!primary) return null;
+  const exhausted = windows.filter(
     (row) =>
-      (!row.resetsAt || row.resetsAt > now)
-      && Array.isArray(row.models)
-      && row.models.includes(modelId),
+      row.remainingPercent <= 0 &&
+      !(typeof row.resetsAt === 'number' && Number.isFinite(row.resetsAt) && row.resetsAt > 0 && row.resetsAt <= now),
   );
-  if (matching.length === 0) return null;
-  const first = matching.reduce<(typeof matching)[number] | undefined>(
-    (lowest, row) => (!lowest || row.remainingPercent < lowest.remainingPercent ? row : lowest),
-    undefined,
-  );
-  if (!first) return null;
-  const reset = first.resetsAt ? countdown(first.resetsAt / 1000, now) : null;
-  return [reset, `${Math.round(first.remainingPercent)}%`].filter(Boolean).join(' · ');
+  if (exhausted.length > 0) {
+    const validResetMs = (value: number | undefined): number =>
+      typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : Number.POSITIVE_INFINITY;
+    const latest = exhausted.reduce((best, row) =>
+      validResetMs(row.resetsAt) >= validResetMs(best.resetsAt) ? row : best,
+    );
+    const resetsAtSec =
+      typeof latest.resetsAt === 'number' && Number.isFinite(latest.resetsAt) && latest.resetsAt > 0
+        ? latest.resetsAt / 1000
+        : null;
+    const reset = resetsAtSec !== null ? countdown(resetsAtSec, now, effectivePluginWindowMinutes(latest)) : null;
+    return [reset, exhaustedLabel ?? '0%'].filter(Boolean).join(' · ');
+  }
+  const resetsAtSec =
+    typeof primary.resetsAt === 'number' && Number.isFinite(primary.resetsAt) && primary.resetsAt > 0
+      ? primary.resetsAt / 1000
+      : null;
+  const reset = resetsAtSec !== null ? countdown(resetsAtSec, now, effectivePluginWindowMinutes(primary)) : null;
+  return [reset, `${Math.round(clampPluginQuotaPercent(primary.remainingPercent))}%`]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 /** 插件引擎分组：引擎名命中搜索时整组列出，否则只列命中的模型；不可用的引擎可见但不能选。 */
@@ -528,7 +953,7 @@ export function buildPluginEngineGroups(
     effort(id: PluginEngineEffort): string;
     unavailable(name: string, hint?: string): string;
     remoteTitle?(engineName: string, deviceName: string): string;
-    modelQuota?(engine: MobilePluginEngine, modelId: string): string | null;
+    modelQuota?(engine: MobilePluginEngine, modelId: string, modelName?: string): string | null;
   },
 ): UnifiedMobilePluginEngineGroup[] {
   const needle = query.trim().toLowerCase();
@@ -554,7 +979,7 @@ export function buildPluginEngineGroups(
       .map((model): UnifiedMobilePluginEngineRow => {
         const selected = !!active && active.modelId === model.id;
         const effort = resolvePluginEngineEffort(engine, model.id, selected ? active?.effort : undefined);
-        const quotaLabel = labels.modelQuota?.(engine, model.id) ?? null;
+        const quotaLabel = labels.modelQuota?.(engine, model.id, model.isDefault ? undefined : model.displayName) ?? null;
         return {
           key: `${choiceKey}#${model.id}`,
           providerId: engine.providerId,
@@ -567,6 +992,7 @@ export function buildPluginEngineGroups(
           engineName: engine.name,
           ...(!selectable ? { notice: labels.unavailable(engine.name, engine.availability.message) } : {}),
           ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}),
+          ...(engine.providerId.startsWith('sroute:') ? { routed: true } : {}),
           effort,
           efforts: [...model.efforts],
           ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
@@ -600,7 +1026,7 @@ export function resolveMobilePluginEngineFavorite(
   labels: {
     defaultModel: string;
     effort(id: PluginEngineEffort): string;
-    modelQuota?(engine: MobilePluginEngine, modelId: string): string | null;
+    modelQuota?(engine: MobilePluginEngine, modelId: string, modelName?: string): string | null;
   },
 ): UnifiedMobilePluginEngineRow | null {
   let engine: MobilePluginEngine | undefined;
@@ -641,7 +1067,7 @@ export function resolveMobilePluginEngineFavorite(
   }
   const effort = resolvePluginEngineEffort(engine, item.modelId, item.effort);
   const deviceLabel = engine.deviceId ? (engine.deviceName ?? engine.deviceId) : null;
-  const quotaLabel = labels.modelQuota?.(engine, item.modelId) ?? null;
+  const quotaLabel = labels.modelQuota?.(engine, item.modelId, item.modelId === PLUGIN_ENGINE_DEFAULT_MODEL ? undefined : title) ?? null;
   return {
     key: item.uid,
     providerId: engine.providerId,
@@ -686,15 +1112,119 @@ const EMPTY_ENGINES: MobilePluginEngine[] = [];
 const EMPTY_ENTRY: CacheEntry = { engines: EMPTY_ENGINES, supported: false };
 const cache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<void>>();
+const deviceInvalidationGen = new Map<string, number>();
+const deviceLoadedGen = new Map<string, number>();
+const rereadAfterInFlight = new Set<string>();
 const controlledCache = new Map<string, CacheEntry>();
 const controlledInFlight = new Map<string, Promise<void>>();
 const controlledLastReadAt = new Map<string, number>();
+const controlledSourceInvalidationGen = new Map<string, number>();
+const controlledSourceLoadedGen = new Map<string, number>();
+const controlledRereadAfterInFlight = new Set<string>();
 const controlledLocationsCache = new Map<string, ControlledPluginEngineLocation[]>();
 const controlledLocationsInFlight = new Map<string, Promise<ControlledPluginEngineLocation[]>>();
 const controlledLocationsReadAt = new Map<string, number>();
+const controlledHostInvalidationGen = new Map<string, number>();
+const controlledLocationsInvalidationGen = new Map<string, number>();
+const controlledLocationsLoadedGen = new Map<string, number>();
+const controlledLocationsRereadAfterInFlight = new Set<string>();
 const CONTROLLED_REREAD_MS = 15_000;
+/** Short per-device coalescing window for rapid `maker:plugin-engines:changed` push bursts. */
+export const MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS = 250;
+const pushNotifyTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const trailingReadTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const deviceNotifyVersion = new Map<string, number>();
+const controlledNotifyVersion = new Map<string, number>();
+const activeDeviceReaders = new Map<string, number>();
+const activeControlledReaders = new Map<string, number>();
 const listeners = new Set<() => void>();
+const invalidationListeners = new Set<() => void>();
 let version = 0;
+
+function retainCount(map: Map<string, number>, key: string): () => void {
+  map.set(key, (map.get(key) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (map.get(key) ?? 0) - 1;
+    if (next <= 0) map.delete(key);
+    else map.set(key, next);
+  };
+}
+
+export function retainActivePluginEngineReader(deviceId: string): () => void {
+  if (!deviceId) return () => {};
+  return retainCount(activeDeviceReaders, deviceId);
+}
+
+export function retainActiveControlledPluginEngineReader(controlledDeviceId: string): () => void {
+  if (!controlledDeviceId) return () => {};
+  return retainCount(activeControlledReaders, controlledDeviceId);
+}
+
+export function hasActiveDeviceReader(deviceId: string): boolean {
+  return (activeDeviceReaders.get(deviceId) ?? 0) > 0;
+}
+
+export function hasActiveControlledReader(controlledDeviceId: string): boolean {
+  return (activeControlledReaders.get(controlledDeviceId) ?? 0) > 0;
+}
+
+function isPluginEngineCacheStale(deviceId: string): boolean {
+  return (deviceInvalidationGen.get(deviceId) ?? 0) > (deviceLoadedGen.get(deviceId) ?? 0);
+}
+
+function controlledReadGen(controlledDeviceId: string, agentDeviceId: string): number {
+  const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
+  return (controlledHostInvalidationGen.get(controlledDeviceId) ?? 0)
+    + (controlledSourceInvalidationGen.get(key) ?? 0);
+}
+
+function isControlledPluginEngineCacheStale(controlledDeviceId: string, agentDeviceId: string): boolean {
+  const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
+  return controlledReadGen(controlledDeviceId, agentDeviceId) > (controlledSourceLoadedGen.get(key) ?? 0);
+}
+
+function controlledLocationsReadGen(controlledDeviceId: string): number {
+  return (controlledHostInvalidationGen.get(controlledDeviceId) ?? 0)
+    + (controlledLocationsInvalidationGen.get(controlledDeviceId) ?? 0);
+}
+
+function isControlledLocationsCacheStale(controlledDeviceId: string): boolean {
+  return controlledLocationsReadGen(controlledDeviceId)
+    > (controlledLocationsLoadedGen.get(controlledDeviceId) ?? 0);
+}
+
+function clearPushNotifyTimers(): void {
+  for (const timer of pushNotifyTimers.values()) clearTimeout(timer);
+  pushNotifyTimers.clear();
+  for (const timer of trailingReadTimers.values()) clearTimeout(timer);
+  trailingReadTimers.clear();
+}
+
+function scheduleTrailingRead(key: string, work: () => void): void {
+  if (trailingReadTimers.has(key)) return;
+  const timer = setTimeout(() => {
+    if (trailingReadTimers.get(key) === timer) trailingReadTimers.delete(key);
+    work();
+  }, MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+  (timer as unknown as { unref?: () => void })?.unref?.();
+  trailingReadTimers.set(key, timer);
+}
+
+function scheduleCoalescedInvalidationNotify(key: string, bumpTargets: () => void): void {
+  // Keep the first deadline so continuous bursts refresh every 250ms instead of stalling.
+  if (pushNotifyTimers.has(key)) return;
+  const timer = setTimeout(() => {
+    if (pushNotifyTimers.get(key) === timer) pushNotifyTimers.delete(key);
+    bumpTargets();
+    for (const listener of invalidationListeners) listener();
+    publish();
+  }, MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+  (timer as unknown as { unref?: () => void })?.unref?.();
+  pushNotifyTimers.set(key, timer);
+}
 
 export interface ControlledPluginEngineLocation {
   agentDeviceId: string;
@@ -861,7 +1391,12 @@ export function loadControlledPluginEngines(
   controlledDeviceId: string,
   agentDeviceId: string,
   invoke: RemoteInvoke,
-  options?: { force?: boolean; deviceName?: string; favoriteSource?: ProviderShareFavoriteSource },
+  options?: {
+    force?: boolean;
+    deviceName?: string;
+    favoriteSource?: ProviderShareFavoriteSource;
+    isActive?: () => boolean;
+  },
 ): Promise<void> {
   ensureOwnerSubscription();
   const owner = getMobileAuthOwner();
@@ -873,9 +1408,11 @@ export function loadControlledPluginEngines(
   if (existing) return existing;
   const now = Date.now();
   const lastRead = controlledLastReadAt.get(key) ?? 0;
-  if (!options?.force && controlledCache.has(key) && now - lastRead < CONTROLLED_REREAD_MS) {
+  const stale = isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId);
+  if (!options?.force && !stale && controlledCache.has(key) && now - lastRead < CONTROLLED_REREAD_MS) {
     return Promise.resolve();
   }
+  const startGen = controlledReadGen(controlledDeviceId, agentDeviceId);
   const run = invoke<unknown>(controlledDeviceId, 'maker:model-catalog:read', [{
     op: 'read',
     agentDeviceId,
@@ -884,7 +1421,9 @@ export function loadControlledPluginEngines(
   }])
     .then((raw) => {
       if (!isMobileAuthOwnerCurrent(owner)) return;
-      controlledLastReadAt.set(key, Date.now());
+      const currentGen = controlledReadGen(controlledDeviceId, agentDeviceId);
+      controlledSourceLoadedGen.set(key, Math.max(controlledSourceLoadedGen.get(key) ?? 0, startGen));
+      if (currentGen === startGen) controlledLastReadAt.set(key, Date.now());
       const offered = normalizeOfferedRemotePluginEngines(raw, {
         deviceId: agentDeviceId,
         deviceName: options?.deviceName,
@@ -894,33 +1433,64 @@ export function loadControlledPluginEngines(
     })
     .catch((error: unknown) => {
       if (!isMobileAuthOwnerCurrent(owner)) return;
-      controlledLastReadAt.set(key, Date.now());
-      if (shouldEvictControlledCatalogError(error) || !controlledCache.has(key)) {
+      if (shouldEvictControlledCatalogError(error)) {
+        if (controlledReadGen(controlledDeviceId, agentDeviceId) === startGen) {
+          controlledLastReadAt.set(key, Date.now());
+        }
+        setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
+      } else if (!controlledCache.has(key)) {
         setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
       }
     })
     .finally(() => {
-      if (controlledInFlight.get(key) === run) controlledInFlight.delete(key);
+      if (controlledInFlight.get(key) === run) {
+        controlledInFlight.delete(key);
+        const checkActive = options?.isActive ?? (() => hasActiveControlledReader(controlledDeviceId));
+        if (
+          controlledRereadAfterInFlight.delete(key)
+          && isMobileAuthOwnerCurrent(owner)
+          && checkActive()
+        ) {
+          scheduleTrailingRead(`controlled:${key}`, () => {
+            if (
+              isMobileAuthOwnerCurrent(owner)
+              && checkActive()
+              && isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)
+            ) {
+              void loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
+            }
+          });
+        }
+      }
     });
   controlledInFlight.set(key, run);
   return run;
 }
 
-/** Prefetch a remote/shared plugin engine catalog once for task list icon resolution. */
+/** Prefetch a remote/shared plugin engine catalog once (or when invalidated) for task list icon resolution. */
 export function prefetchControlledPluginEngineIcons(
   controlledDeviceId: string,
   agentDeviceId: string,
   invoke: RemoteInvoke,
+  options?: { isActive?: () => boolean; onlyStale?: boolean },
 ): Promise<void> {
-  return getCachedControlledPluginEngines(controlledDeviceId, agentDeviceId).length
+  if (options?.onlyStale) {
+    return isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)
+      ? loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options)
+      : Promise.resolve();
+  }
+  const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
+  return Boolean(controlledCache.get(key)?.engines.length)
+    && !isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)
     ? Promise.resolve()
-    : loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke);
+    : loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
 }
 
 function loadControlledPluginEngineLocations(
   controlledDeviceId: string,
   invoke: RemoteInvoke,
   force = false,
+  isActive?: () => boolean,
 ): Promise<ControlledPluginEngineLocation[]> {
   ensureOwnerSubscription();
   const owner = getMobileAuthOwner();
@@ -931,9 +1501,11 @@ function loadControlledPluginEngineLocations(
   if (existing) return existing;
   const now = Date.now();
   const lastRead = controlledLocationsReadAt.get(controlledDeviceId) ?? 0;
-  if (!force && controlledLocationsCache.has(controlledDeviceId) && now - lastRead < CONTROLLED_REREAD_MS) {
+  const stale = isControlledLocationsCacheStale(controlledDeviceId);
+  if (!force && !stale && controlledLocationsCache.has(controlledDeviceId) && now - lastRead < CONTROLLED_REREAD_MS) {
     return Promise.resolve(controlledLocationsCache.get(controlledDeviceId) ?? []);
   }
+  const startGen = controlledLocationsReadGen(controlledDeviceId);
   const run = invoke<unknown>(controlledDeviceId, 'maker:model-catalog:read', [{ op: 'locations' }])
     .then((raw) => {
       if (!isMobileAuthOwnerCurrent(owner)) return [];
@@ -942,7 +1514,9 @@ function loadControlledPluginEngineLocations(
         raw && typeof raw === 'object' && !Array.isArray(raw)
         && (raw as { status?: unknown }).status === 'degraded'
       );
-      controlledLocationsReadAt.set(controlledDeviceId, Date.now());
+      const currentGen = controlledLocationsReadGen(controlledDeviceId);
+      controlledLocationsLoadedGen.set(controlledDeviceId, Math.max(controlledLocationsLoadedGen.get(controlledDeviceId) ?? 0, startGen));
+      if (currentGen === startGen) controlledLocationsReadAt.set(controlledDeviceId, Date.now());
       const previous = controlledLocationsCache.get(controlledDeviceId);
       const changed = !previous || JSON.stringify(previous) !== JSON.stringify(parsed);
       if (changed) controlledLocationsCache.set(controlledDeviceId, parsed);
@@ -954,8 +1528,10 @@ function loadControlledPluginEngineLocations(
     })
     .catch((error: unknown) => {
       if (!isMobileAuthOwnerCurrent(owner)) return [];
-      controlledLocationsReadAt.set(controlledDeviceId, Date.now());
       if (shouldEvictControlledCatalogError(error)) {
+        if (controlledLocationsReadGen(controlledDeviceId) === startGen) {
+          controlledLocationsReadAt.set(controlledDeviceId, Date.now());
+        }
         const previous = controlledLocationsCache.get(controlledDeviceId);
         const changed = !previous || previous.length > 0;
         controlledLocationsCache.set(controlledDeviceId, []);
@@ -971,6 +1547,30 @@ function loadControlledPluginEngineLocations(
     .finally(() => {
       if (controlledLocationsInFlight.get(controlledDeviceId) === run) {
         controlledLocationsInFlight.delete(controlledDeviceId);
+        const checkActive = isActive ?? (() => hasActiveControlledReader(controlledDeviceId));
+        if (
+          controlledLocationsRereadAfterInFlight.delete(controlledDeviceId)
+          && isMobileAuthOwnerCurrent(owner)
+          && checkActive()
+        ) {
+          scheduleTrailingRead(`locations:${controlledDeviceId}`, () => {
+            if (
+              !isMobileAuthOwnerCurrent(owner)
+              || !checkActive()
+              || !isControlledLocationsCacheStale(controlledDeviceId)
+            ) return;
+            void loadControlledPluginEngineLocations(controlledDeviceId, invoke, false, isActive).then((nextLocs) => {
+              if (!isMobileAuthOwnerCurrent(owner) || nextLocs.length === 0) return;
+              // Wake active `useControlledRemotePluginEngines` so any newly discovered locations
+              // immediately load their plugin engine catalogues.
+              controlledNotifyVersion.set(
+                controlledDeviceId,
+                (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1,
+              );
+              for (const listener of invalidationListeners) listener();
+            });
+          });
+        }
       }
     });
   controlledLocationsInFlight.set(controlledDeviceId, run);
@@ -1020,14 +1620,89 @@ export function usePluginEngineCacheVersion(): number {
   return useSyncExternalStore(subscribe, getVersion, getVersion);
 }
 
+function subscribeInvalidations(listener: () => void): () => void {
+  invalidationListeners.add(listener);
+  return () => { invalidationListeners.delete(listener); };
+}
+
+export function usePluginEngineInvalidationVersion(deviceId: string | null | undefined): number {
+  const getSnapshot = useCallback(
+    () => (deviceId ? deviceNotifyVersion.get(deviceId) ?? 0 : 0),
+    [deviceId],
+  );
+  return useSyncExternalStore(subscribeInvalidations, getSnapshot, getSnapshot);
+}
+
+export function useControlledPluginEngineInvalidationVersion(controlledDeviceId: string | null | undefined): number {
+  const getSnapshot = useCallback(
+    () => (controlledDeviceId ? controlledNotifyVersion.get(controlledDeviceId) ?? 0 : 0),
+    [controlledDeviceId],
+  );
+  return useSyncExternalStore(subscribeInvalidations, getSnapshot, getSnapshot);
+}
+
+export function usePluginEnginesInvalidationSignature(
+  localDeviceIds: readonly string[],
+  remoteHostDeviceIds: readonly string[],
+): string {
+  const localKey = localDeviceIds.join('\n');
+  const remoteKey = remoteHostDeviceIds.join('\n');
+  const getSnapshot = useCallback(() => {
+    const locals = localKey
+      ? localKey.split('\n').map((id) => `${deviceNotifyVersion.get(id) ?? 0}`).join(',')
+      : '';
+    const remotes = remoteKey
+      ? remoteKey.split('\n').map((id) => `${controlledNotifyVersion.get(id) ?? 0}`).join(',')
+      : '';
+    return `${locals}|${remotes}`;
+  }, [localKey, remoteKey]);
+  return useSyncExternalStore(subscribeInvalidations, getSnapshot, getSnapshot);
+}
+
+const pendingAffectedHostsBySource = new Map<string, Set<string>>();
+let mobileAppForeground = true;
+const appForegroundListeners = new Set<() => void>();
+
+/** Driven by DeviceLinkContext's AppState listener so every plugin-engine hook pauses push refreshes in background. */
+export function setMobileAppForegroundForPluginEngines(active: boolean): void {
+  if (mobileAppForeground === active) return;
+  mobileAppForeground = active;
+  for (const listener of appForegroundListeners) listener();
+}
+
+function useMobileAppForeground(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      appForegroundListeners.add(listener);
+      return () => { appForegroundListeners.delete(listener); };
+    },
+    () => mobileAppForeground,
+    () => mobileAppForeground,
+  );
+}
+
 /** 退出账号 / 切换账号时清掉，不把上一个账号的电脑引擎带过去。 */
 export function clearPluginEngineCache(): void {
+  clearPushNotifyTimers();
+  pendingAffectedHostsBySource.clear();
+  deviceNotifyVersion.clear();
+  controlledNotifyVersion.clear();
   lastRefreshAt.clear();
   inFlight.clear();
+  deviceInvalidationGen.clear();
+  deviceLoadedGen.clear();
+  rereadAfterInFlight.clear();
   controlledInFlight.clear();
   controlledLastReadAt.clear();
+  controlledSourceInvalidationGen.clear();
+  controlledSourceLoadedGen.clear();
+  controlledRereadAfterInFlight.clear();
   controlledLocationsInFlight.clear();
   controlledLocationsReadAt.clear();
+  controlledHostInvalidationGen.clear();
+  controlledLocationsInvalidationGen.clear();
+  controlledLocationsLoadedGen.clear();
+  controlledLocationsRereadAfterInFlight.clear();
   const hadData = cache.size > 0 || controlledCache.size > 0 || controlledLocationsCache.size > 0;
   if (!hadData) return;
   cache.clear();
@@ -1036,38 +1711,171 @@ export function clearPluginEngineCache(): void {
   publish();
 }
 
+/**
+ * Mark a computer's cached plugin engines stale after a `maker:plugin-engines:changed` push.
+ * Retains the last known list until re-read so UI labels/icons do not flicker, preserves the
+ * 60s picker refresh cooldown, and coalesces rapid push bursts for only affected consumers.
+ */
+export function invalidatePluginEnginesCache(deviceId: string): void {
+  if (!deviceId) return;
+  deviceInvalidationGen.set(deviceId, (deviceInvalidationGen.get(deviceId) ?? 0) + 1);
+  if (inFlight.has(deviceId)) rereadAfterInFlight.add(deviceId);
+  let pendingHosts = pendingAffectedHostsBySource.get(deviceId);
+  if (!pendingHosts) {
+    pendingHosts = new Set<string>();
+    pendingAffectedHostsBySource.set(deviceId, pendingHosts);
+  }
+  const controlledKeys = new Set([
+    ...controlledLastReadAt.keys(),
+    ...controlledCache.keys(),
+    ...controlledInFlight.keys(),
+  ]);
+  for (const key of controlledKeys) {
+    try {
+      const pair = JSON.parse(key) as unknown;
+      if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string' && pair[1] === deviceId) {
+        controlledSourceInvalidationGen.set(key, (controlledSourceInvalidationGen.get(key) ?? 0) + 1);
+        controlledLastReadAt.delete(key);
+        pendingHosts.add(pair[0]);
+        if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
+      }
+    } catch {
+      // ignore malformed key
+    }
+  }
+  scheduleCoalescedInvalidationNotify(`device:${deviceId}`, () => {
+    deviceNotifyVersion.set(deviceId, (deviceNotifyVersion.get(deviceId) ?? 0) + 1);
+    const hosts = pendingAffectedHostsBySource.get(deviceId);
+    pendingAffectedHostsBySource.delete(deviceId);
+    if (hosts) {
+      for (const hostId of hosts) {
+        controlledNotifyVersion.set(hostId, (controlledNotifyVersion.get(hostId) ?? 0) + 1);
+      }
+    }
+  });
+}
+
+/** Mark routed plugin-engine caches stale for a controlled task computer (scoped to one source when provided). */
+export function invalidateControlledPluginEnginesCache(controlledDeviceId: string, sourceDeviceId?: string): void {
+  if (!controlledDeviceId) return;
+  if (sourceDeviceId) {
+    const key = controlledPluginEngineCacheKey(controlledDeviceId, sourceDeviceId);
+    controlledSourceInvalidationGen.set(key, (controlledSourceInvalidationGen.get(key) ?? 0) + 1);
+    controlledLastReadAt.delete(key);
+    if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
+    const knownLocations = controlledLocationsCache.get(controlledDeviceId);
+    if (!knownLocations || !knownLocations.some((loc) => loc.agentDeviceId === sourceDeviceId)) {
+      controlledLocationsInvalidationGen.set(
+        controlledDeviceId,
+        (controlledLocationsInvalidationGen.get(controlledDeviceId) ?? 0) + 1,
+      );
+      controlledLocationsReadAt.delete(controlledDeviceId);
+      if (controlledLocationsInFlight.has(controlledDeviceId)) {
+        controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
+      }
+    }
+    scheduleCoalescedInvalidationNotify(`controlled:${controlledDeviceId}`, () => {
+      controlledNotifyVersion.set(controlledDeviceId, (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1);
+    });
+    return;
+  }
+  controlledHostInvalidationGen.set(
+    controlledDeviceId,
+    (controlledHostInvalidationGen.get(controlledDeviceId) ?? 0) + 1,
+  );
+  controlledLocationsReadAt.delete(controlledDeviceId);
+  if (controlledLocationsInFlight.has(controlledDeviceId)) {
+    controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
+  }
+  const controlledKeys = new Set([
+    ...controlledLastReadAt.keys(),
+    ...controlledCache.keys(),
+    ...controlledInFlight.keys(),
+  ]);
+  for (const key of controlledKeys) {
+    try {
+      const pair = JSON.parse(key) as unknown;
+      if (Array.isArray(pair) && pair.length === 2 && pair[0] === controlledDeviceId) {
+        controlledLastReadAt.delete(key);
+        if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
+      }
+    } catch {
+      // ignore malformed key
+    }
+  }
+  scheduleCoalescedInvalidationNotify(`controlled:${controlledDeviceId}`, () => {
+    controlledNotifyVersion.set(controlledDeviceId, (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1);
+  });
+}
+
 export interface PluginEngineReader {
   listPluginEngines(): Promise<MobilePluginEngine[]>;
   refreshPluginEngines(): Promise<void>;
 }
 
 /** 同一台电脑并发只读一次；临时断开时保留最后一次读到的引擎。 */
-export function loadPluginEngines(deviceId: string, reader: PluginEngineReader): Promise<void> {
+export function loadPluginEngines(
+  deviceId: string,
+  reader: PluginEngineReader,
+  options?: { isActive?: () => boolean },
+): Promise<void> {
   ensureOwnerSubscription();
   const owner = getMobileAuthOwner();
   if (!owner.accountId) return Promise.resolve();
   const existing = inFlight.get(deviceId);
   if (existing) return existing;
+  const startGen = deviceInvalidationGen.get(deviceId) ?? 0;
   const run = reader.listPluginEngines()
     .then((engines) => {
-      if (isMobileAuthOwnerCurrent(owner)) setCachedPluginEngines(deviceId, engines, true);
+      if (!isMobileAuthOwnerCurrent(owner)) return;
+      deviceLoadedGen.set(deviceId, Math.max(deviceLoadedGen.get(deviceId) ?? 0, startGen));
+      setCachedPluginEngines(deviceId, engines, true);
     })
     .catch(() => {
-      // 旧电脑没有这个 channel，或读失败：保留已读到的列表，从没读到时就是空列表。
+      // 旧电脑没有这个 channel，或读失败：保留已读到的列表与失效标记以便下次重试。
       if (isMobileAuthOwnerCurrent(owner) && !cache.has(deviceId)) {
         setCachedPluginEngines(deviceId, [], false);
       }
     })
     .finally(() => {
-      if (inFlight.get(deviceId) === run) inFlight.delete(deviceId);
+      if (inFlight.get(deviceId) === run) {
+        inFlight.delete(deviceId);
+        const checkActive = options?.isActive ?? (() => hasActiveDeviceReader(deviceId));
+        if (
+          rereadAfterInFlight.delete(deviceId)
+          && isMobileAuthOwnerCurrent(owner)
+          && checkActive()
+        ) {
+          scheduleTrailingRead(`device:${deviceId}`, () => {
+            if (
+              isMobileAuthOwnerCurrent(owner)
+              && checkActive()
+              && isPluginEngineCacheStale(deviceId)
+            ) {
+              void loadPluginEngines(deviceId, reader, options);
+            }
+          });
+        }
+      }
     });
   inFlight.set(deviceId, run);
   return run;
 }
 
-/** Lists with plugin tasks share one initial catalogue read per device. */
-export function prefetchPluginEngineIcons(deviceId: string, reader: PluginEngineReader): Promise<void> {
-  return getCachedPluginEngines(deviceId).length ? Promise.resolve() : loadPluginEngines(deviceId, reader);
+/** Lists with plugin tasks share one initial catalogue read per device (and re-read when invalidated). */
+export function prefetchPluginEngineIcons(
+  deviceId: string,
+  reader: PluginEngineReader,
+  options?: { isActive?: () => boolean; onlyStale?: boolean },
+): Promise<void> {
+  if (options?.onlyStale) {
+    return isPluginEngineCacheStale(deviceId)
+      ? loadPluginEngines(deviceId, reader, options)
+      : Promise.resolve();
+  }
+  return Boolean(cache.get(deviceId)?.engines.length) && !isPluginEngineCacheStale(deviceId)
+    ? Promise.resolve()
+    : loadPluginEngines(deviceId, reader, options);
 }
 
 /** 插件重新上报模型需要一点时间：请求后只再读一次，不轮询。 */
@@ -1083,16 +1891,27 @@ function ensureOwnerSubscription(): void {
 }
 
 /** 模型选择器打开：读当前列表，并请那台电脑的插件重新上报模型(那台按插件冷却)。 */
-export function refreshPluginEnginesForPicker(deviceId: string, reader: PluginEngineReader, now = Date.now()): void {
+export function refreshPluginEnginesForPicker(
+  deviceId: string,
+  reader: PluginEngineReader,
+  now = Date.now(),
+  options?: { isActive?: () => boolean },
+): void {
   const owner = getMobileAuthOwner();
-  void loadPluginEngines(deviceId, reader).then(() => {
-    if (!isMobileAuthOwnerCurrent(owner) || !cache.get(deviceId)?.engines.length) return;
+  void loadPluginEngines(deviceId, reader, options).then(() => {
+    if (
+      !isMobileAuthOwnerCurrent(owner)
+      || !(options?.isActive?.() ?? true)
+      || !cache.get(deviceId)?.engines.length
+    ) return;
     const last = lastRefreshAt.get(deviceId) ?? 0;
     if (now - last < REFRESH_MIN_INTERVAL_MS) return;
     lastRefreshAt.set(deviceId, now);
     void reader.refreshPluginEngines().catch(() => undefined);
     setTimeout(() => {
-      if (isMobileAuthOwnerCurrent(owner)) void loadPluginEngines(deviceId, reader);
+      if (isMobileAuthOwnerCurrent(owner) && (options?.isActive?.() ?? true)) {
+        void loadPluginEngines(deviceId, reader, options);
+      }
     }, REFRESH_REREAD_DELAY_MS);
   });
 }
@@ -1124,16 +1943,28 @@ export function usePluginEngines(
   reader: PluginEngineReader | null,
   deviceId: string | null | undefined,
   enabled: boolean,
+  pushRefreshActive: boolean,
 ): { engines: readonly MobilePluginEngine[]; refresh(): void } {
   useSyncExternalStore(subscribe, getVersion, getVersion);
+  const currentInvalidationVersion = usePluginEngineInvalidationVersion(deviceId);
+  const appForeground = useMobileAppForeground();
   const active = enabled && !!deviceId && !!reader;
+  const visible = active && pushRefreshActive && appForeground;
   useEffect(() => {
-    if (!active || cache.has(deviceId!)) return;
-    void loadPluginEngines(deviceId!, reader!);
-  }, [active, deviceId, reader]);
+    if (!visible) return;
+    return retainActivePluginEngineReader(deviceId!);
+  }, [visible, deviceId]);
+  useEffect(() => {
+    if (!visible || (cache.get(deviceId!)?.supported === true && !isPluginEngineCacheStale(deviceId!))) return;
+    void loadPluginEngines(deviceId!, reader!, { isActive: () => hasActiveDeviceReader(deviceId!) });
+  }, [visible, deviceId, reader, currentInvalidationVersion]);
   const refresh = useCallback(() => {
-    if (active) refreshPluginEnginesForPicker(deviceId!, reader!);
-  }, [active, deviceId, reader]);
+    if (visible) {
+      refreshPluginEnginesForPicker(deviceId!, reader!, Date.now(), {
+        isActive: () => hasActiveDeviceReader(deviceId!),
+      });
+    }
+  }, [visible, deviceId, reader]);
   return { engines: active ? getCachedPluginEngines(deviceId) : EMPTY_ENGINES, refresh };
 }
 
@@ -1144,8 +1975,11 @@ export function usePluginEngines(
 export function useControlledRemotePluginEngines(input: {
   controlledDeviceId: string | null | undefined;
   enabled: boolean;
+  /** False when the hosting screen is covered or the app is backgrounded; pauses push refreshes until visible. */
+  pushRefreshActive: boolean;
   /** True when the model picker is open and should discover all remote/shared sources. */
   discoverAll?: boolean;
+  refreshOnDiscoveryOpen?: boolean;
   invoke: RemoteInvoke | null;
   remoteCatalogs?: readonly RemoteAgentCatalog[];
   keepDeviceIds?: readonly string[];
@@ -1157,21 +1991,36 @@ export function useControlledRemotePluginEngines(input: {
 } {
   const snapshotVersion = useSyncExternalStore(subscribe, getVersion, getVersion);
   const controlledDeviceId = input.controlledDeviceId || '';
+  const currentInvalidationVersion = useControlledPluginEngineInvalidationVersion(controlledDeviceId);
+  const appForeground = useMobileAppForeground();
   const active = input.enabled && !!controlledDeviceId && !!input.invoke && !isSharedTaskPeer(controlledDeviceId);
+  const visible = active && input.pushRefreshActive !== false && appForeground;
   const discoverAll = input.discoverAll === true;
   const keepKey = (input.keepDeviceIds ?? []).filter(Boolean).join('\n');
   const [locationsSettled, setLocationsSettled] = useState(false);
   const remoteCatalogsRef = useRef(input.remoteCatalogs);
   remoteCatalogsRef.current = input.remoteCatalogs;
 
-  const fetchAll = useCallback((force: boolean) => {
+  useEffect(() => {
+    if (!visible) return;
+    return retainActiveControlledPluginEngineReader(controlledDeviceId);
+  }, [visible, controlledDeviceId]);
+
+  const fetchAll = useCallback((
+    force: boolean,
+    isActive?: () => boolean,
+    onlyStale = false,
+  ) => {
     if (!active || !input.invoke) return;
     const invoke = input.invoke;
     const keepIds = keepKey ? keepKey.split('\n') : [];
     const loadSources = async () => {
-      const locations = discoverAll
-        ? await loadControlledPluginEngineLocations(controlledDeviceId, invoke, force)
+      const shouldReadLocations = discoverAll
+        && (!onlyStale || !controlledLocationsCache.has(controlledDeviceId) || isControlledLocationsCacheStale(controlledDeviceId));
+      const locations = shouldReadLocations
+        ? await loadControlledPluginEngineLocations(controlledDeviceId, invoke, force, isActive)
         : (controlledLocationsCache.get(controlledDeviceId) ?? []);
+      if (isActive && !isActive()) return;
       const targets = new Map<string, ControlledPluginEngineLocation>();
       if (discoverAll) {
         for (const loc of locations) targets.set(loc.agentDeviceId, loc);
@@ -1187,28 +2036,49 @@ export function useControlledRemotePluginEngines(input: {
           });
         }
       }
+      const toRead = onlyStale
+        ? [...targets.values()].filter((loc) =>
+          !controlledCache.has(controlledPluginEngineCacheKey(controlledDeviceId, loc.agentDeviceId))
+          || isControlledPluginEngineCacheStale(controlledDeviceId, loc.agentDeviceId))
+        : [...targets.values()];
       await Promise.all(
-        [...targets.values()].map((loc) =>
+        toRead.map((loc) =>
           loadControlledPluginEngines(controlledDeviceId, loc.agentDeviceId, invoke, {
             force,
             deviceName: loc.name,
             favoriteSource: loc.favoriteSource,
+            isActive,
           }),
         ),
       );
-      setLocationsSettled(true);
+      if (!isActive || isActive()) setLocationsSettled(true);
     };
     void loadSources();
   }, [active, controlledDeviceId, discoverAll, input.invoke, keepKey]);
 
+  const lastInvalidationVersionRef = useRef(currentInvalidationVersion);
+  const openDiscoveryDevice = useRef<string | null>(null);
   useEffect(() => {
-    if (!active) return;
-    fetchAll(false);
-  }, [active, fetchAll, input.connectionEpoch]);
+    const openingDevice = visible && discoverAll && input.refreshOnDiscoveryOpen ? controlledDeviceId : null;
+    const force = openingDevice !== null && openingDevice !== openDiscoveryDevice.current;
+    openDiscoveryDevice.current = openingDevice;
+    if (!visible) return;
+    fetchAll(force, () => hasActiveControlledReader(controlledDeviceId), false);
+    lastInvalidationVersionRef.current = currentInvalidationVersion;
+  }, [visible, controlledDeviceId, fetchAll, input.connectionEpoch, discoverAll, input.refreshOnDiscoveryOpen]);
+
+  useEffect(() => {
+    if (!visible) return;
+    if (currentInvalidationVersion === lastInvalidationVersionRef.current) return;
+    lastInvalidationVersionRef.current = currentInvalidationVersion;
+    // Push-driven invalidations only re-read the affected stale route(s) without forcing
+    // a TTL locations/all-sources sweep across unrelated execution computers.
+    fetchAll(false, () => hasActiveControlledReader(controlledDeviceId), true);
+  }, [visible, controlledDeviceId, fetchAll, currentInvalidationVersion]);
 
   const refresh = useCallback(() => {
-    fetchAll(true);
-  }, [fetchAll]);
+    if (visible) fetchAll(true, () => hasActiveControlledReader(controlledDeviceId));
+  }, [visible, controlledDeviceId, fetchAll]);
 
   const engines = useMemo(() => {
     if (!active) return EMPTY_ENGINES;
@@ -1263,6 +2133,14 @@ export function usePluginEngineFor(
   agentDeviceId?: string | null,
 ): MobilePluginEngine | null {
   useSyncExternalStore(subscribe, getVersion, getVersion);
+  return resolveCachedPluginEngine(deviceId, providerId, agentDeviceId);
+}
+
+export function resolveCachedPluginEngine(
+  deviceId: string | null | undefined,
+  providerId: string | null | undefined,
+  agentDeviceId?: string | null,
+): MobilePluginEngine | null {
   if (agentDeviceId && deviceId && agentDeviceId !== deviceId) {
     const controlled = findPluginEngine(
       getCachedControlledPluginEngines(deviceId, agentDeviceId),

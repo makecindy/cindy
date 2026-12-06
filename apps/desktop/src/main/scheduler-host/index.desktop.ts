@@ -1,6 +1,7 @@
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
 import { app } from 'electron';
+import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
 import type { BrowserWindow } from 'electron';
 import { eq } from 'drizzle-orm';
@@ -11,7 +12,7 @@ import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace';
 import { sessions } from '../localDb/schema.js';
 import { getDbClient } from '../localDb/client/current';
 import { startRewoundSchedulerPromptCleanup, stopRewoundSchedulerPromptCleanup } from './rewoundSchedulerPromptCleanup.js';
-import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.js';
+import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import {
   resolveDefaultScheduleRoute,
   resolveRouteCopyCapabilities,
@@ -24,6 +25,7 @@ import {
   applyPiImModelSelectionUnderLock,
   acquirePendingAgentSwitchForDirectSend,
   prepareScheduledModelPreferencesUnderLock,
+  resolveScheduledBillingFallback,
   recordDispatchedModel,
   broadcastSessionCreated,
   bootstrapScheduledSession,
@@ -45,9 +47,11 @@ import {
 import { DrizzleScheduleStorage } from './storage.desktop';
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
+import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { MakerScheduleRunner } from './runner.desktop';
 import { captureScheduledOwnerGuard } from '../maker-ipc/scheduledSessionBootstrap.js';
 import { readAutoReviewHistoryPage } from '../localDb/ipc/messages.js';
+import { touchUserSendInDb } from '../localDb/ipc/sessions.js';
 import { drainPersistQueue } from '../messagePersistBroadcaster.desktop.js';
 import { ScriptScheduleRunner } from './script-runner.desktop';
 import { SchedulerScriptCapabilityBroker } from './script-capability-broker.desktop';
@@ -59,7 +63,12 @@ import { ownTeammateProjectPrimaryModel, ownTeammateProjectState } from './ownTe
 import { readEffectiveBotModelChain } from '../maker-host/bot-model-chain-settings-store.js';
 import { resolveTeammateScheduleModel } from './teammateScheduleModel.js';
 import { withQuietRunArchive } from './quietRunArchive.js';
-import { archiveQuietScheduledTarget, readScheduledTargetStatus } from './quietRunArchive.desktop.js';
+import {
+  archiveQuietScheduledTarget,
+  deleteUnusedScheduledTask,
+  readScheduledTargetArchivedAt,
+  readScheduledTargetStatus,
+} from './quietRunArchive.desktop.js';
 import { createLogger } from '../logger';
 import type { ScheduleRunner } from '@cindy/maker-scheduler';
 import { pluginAutomationAccount } from '../device-link/pluginAutomationHost.desktop.js';
@@ -101,6 +110,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       notifier,
       logger: deps.logger,
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
+      resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
       beforeDispatchUserTurn: deps.beforeDispatchUserTurn,
       readAutoReviewHistory: async (sessionId) => {
         await drainPersistQueue();
@@ -112,8 +122,12 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         isOwnProject: async dir => (await ownTeammateProjectState(dir)) !== null,
         primaryModel: dir => ownTeammateProjectPrimaryModel(dir, readEffectiveBotModelChain),
       }),
+      resolveBillingFallback: resolveScheduledBillingFallback,
       findUsageLimitWait: findSchedulerUsageLimitWait,
-      acquirePendingAgentSwitch: acquirePendingAgentSwitchForDirectSend,
+      acquirePendingAgentSwitch: (sessionId, signal, selection, scheduledModelOverride, assertModelCurrent) =>
+        acquirePendingAgentSwitchForDirectSend(
+          sessionId, signal, selection, scheduledModelOverride, { scheduled: true, assertModelCurrent },
+        ),
       prepareModelPreferences: prepareScheduledModelPreferencesUnderLock,
       onModelDispatched: recordDispatchedModel,
       applyPiModelSelectionUnderLock: applyPiImModelSelectionUnderLock,
@@ -148,7 +162,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         if (deviceId) {
           return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId));
         }
-        return admitPluginEngineSwitchTarget(target, listPluginEngineViews());
+        return admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides());
       },
       // 心跳撞忙排队桥:实现挂在 maker-ipc/register.ts 的 coordinator 装配处
       // 先恢复快照再判忙闲；holder 未就绪时恢复返回 false，由 runner 顺延。
@@ -177,6 +191,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       notifier,
       getDb: deps.getDb,
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
+      resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
     });
     return { notifier, promptRunner, scriptRunner };
   },
@@ -188,14 +203,19 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
     withTeammateHomeGuard(runner, () => companionHomes.snapshot().demotedBotIds, ownTeammateProjectState),
     {
       targetStatus: readScheduledTargetStatus,
+      targetArchivedAt: readScheduledTargetArchivedAt,
       isRunSilenced: (runId): boolean => getSchedulerIfInitialized()?.isRunSilenced(runId) ?? false,
+      isRunQuietFailure: (runId): boolean => getSchedulerIfInitialized()?.isRunQuietFailure(runId) ?? false,
       archiveIfUntouched: archiveQuietScheduledTarget,
+      deleteUnusedIfUntouched: deleteUnusedScheduledTask,
       warn: (message, meta) => quietRunLog.warn(message, meta),
     },
   ),
   getTeammateProjectState: ownTeammateProjectState,
+  touchUserSendInDb: (...args) => touchUserSendInDb(...args),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
+  beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),
   onStarted(scheduler, deps, passive) {
     startRewoundSchedulerPromptCleanup({ logger: deps.logger });
     if (!passive) void startScheduleWebhooks(scheduler, deps.logger).catch(error =>

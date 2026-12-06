@@ -51,6 +51,7 @@ import {
   blocksText,
   firstNonEmpty,
   hasCindyInjection,
+  isCindyToolName,
   isInjectedContextText,
   isRecord,
   makeTitle,
@@ -173,9 +174,11 @@ async function summaryFromRollout(file: string, mtimeMs: number): Promise<{
         if (hasCindyInjection(raw)) cindy = true;
         const text = stripCindyInjection(raw).trim();
         if (!title && text && !isInjectedContextText(text)) title = makeTitle(text, '');
+      } else if ((payload.type === 'function_call' || payload.type === 'custom_tool_call') && isCindyToolName(str(payload.name))) {
+        cindy = true;
       }
     }
-    if ((threadId && title && conversation) || n > 400) break;
+    if ((threadId && title && conversation && (cindy || n >= 40)) || n > 400) break;
   }
   if (!threadId) return null;
   return { threadId: threadId.toLowerCase(), cwd, createdAt: createdAt || mtimeMs, title, internal, conversation, cindy };
@@ -267,7 +270,7 @@ async function list(): Promise<SourceListResult> {
       if (needsConversationCheck && summary && !summary.conversation) continue;
       const cwd = rowCwd.trim() ? rowCwd : str(summary?.cwd).trim();
       const firstMessage = str(row.first_user_message);
-      const ranByCindy = hasCindyInjection(firstMessage) || hasCindyInjection(str(row.title));
+      const ranByCindy = Boolean(summary?.cindy) || hasCindyInjection(firstMessage) || hasCindyInjection(str(row.title));
       const title = ranByCindy
         ? makeTitle(firstNonEmpty(thread.title.startsWith('[UI language]') ? '' : stripCindyInjection(thread.title), stripCindyInjection(firstMessage)), 'Codex Session')
         : thread.title;

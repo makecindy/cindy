@@ -1,22 +1,48 @@
+/**
+ * 手机模型面板(iOS，原生 SwiftUI)。和 Desktop 的选择器同一副骨架，按手机的手指和屏幕重排：
+ *
+ * - 顶上固定三层：搜索框 → 来源栏(横向一排，对应 Desktop 左边那一列：全部、智能路由、各来源，图标下是额度条，
+ *   选中的一格反色) → 页签(全部 / 收藏、智能路由里的各条路由、按厂商分)。换来源一下就到，不再进一页「来源」。
+ * - 每行只有一个行尾控件：能就地调的行是一枚只写档位的胶囊，点开是系统菜单，就地调推理强度和速度，最后一项是「更多设置」
+ *   (引擎、收藏、恢复推荐在详情页)。不能就地调的行(收藏的副本、没有档位的模型)行尾是一枚圆，直接进详情页。
+ *   引擎小标跟在模型名字后面，不进行尾。
+ * - 分组标题右边是这一来源的额度，点开就地展开账号明细，不跳页。
+ *
+ * 规则见 docs/product-rules/model-selector-unified.md。
+ */
 import { NativeErrorNotice } from "@/components/NativeErrorNotice.ios";
+import { quotaLevelFromRemaining } from "@cindy/maker-shared/quota-level";
 import { ModelSpeedIcon } from "./ModelSpeedIcon";
-import { ModelQuotaBar } from "./ModelQuotaBar";
+import { QuotaLeftPie } from "./QuotaLeftPie";
+import { quickSpeedFast, quickSpeedOf, subtitleWithoutEffort } from "./modelQuickConfig";
 import {
   Button,
+  Capsule,
+  Divider,
   HStack,
+  Menu,
   Picker,
   RNHostView,
+  ScrollView,
+  Section as MenuSection,
   Spacer,
   VStack,
   Text,
   TextField,
   Toggle,
+  ZStack,
   useNativeState,
 } from "@expo/ui/swift-ui";
 import {
+  accessibilityAddTraits,
+  accessibilityElement,
+  accessibilityHidden,
   accessibilityLabel,
+  background,
   buttonStyle,
+  contentShape,
   disabled,
+  shapes,
   font,
   foregroundStyle,
   frame,
@@ -27,49 +53,73 @@ import {
   autocorrectionDisabled,
   textInputAutocapitalization,
   lineLimit,
+  listRowBackground,
+  listRowInsets,
+  listRowSeparator,
+  multilineTextAlignment,
+  opacity,
+  submitLabel,
   id,
 } from "@expo/ui/swift-ui/modifiers";
-import {
-  Check,
-  SlidersHorizontal,
-  Star,
-  Zap,
-  Search,
-  X,
-  LayoutGrid,
-  Waypoints,
-} from "lucide-react-native";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
-import { iconSize, useTheme } from "@/theme";
+import { iconSize, iconStroke, radius, useTheme } from "@/theme";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  LayoutGrid,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  X,
+  type LucideIcon,
+} from "lucide-react-native";
 import { MobileAgentMark } from "@/components/MobileAgentMark";
 import { ComposerSheet } from "./ComposerSheet";
 import { ComposerNativeSection as Section } from "./ComposerNativeSection";
 import { ComposerNativeRow } from "./ComposerNativeRow";
 import { MobileModelIconMark, MobileProviderMark } from "./MobileProviderMark";
 import { groupSourceFilters } from "./remoteSourceFilters";
+import { modelPickerGroupLayout, pluginEngineRowDetails } from "./modelPickerGroupLayout";
 import { mobileAgentLabel } from "./sessionAgentSwitch";
 import type {
   UnifiedMobileGroup,
+  UnifiedMobileModelGroupRow,
   UnifiedMobilePickerViewProps,
   UnifiedMobilePluginEngineRow,
+  UnifiedMobileQuota,
   UnifiedMobileRow,
+  UnifiedMobileSubTab,
 } from "./UnifiedModelPickerSheet";
+import { MODEL_GROUPS_FILTER_ID } from "./sourceRouteProviders";
 import { PluginEngineMark } from "./PluginEngineMark";
 
-function NativeMark({ children }: { children: ReactNode }) {
+type SourceFilter = UnifiedMobilePickerViewProps["filters"][number];
+
+/** 来源栏一格的边长(点按范围 44)；里面那块底 40×40，选中时反色，图标和额度条都不挪位。 */
+const SOURCE_TILE = 44;
+const SOURCE_FILL = 40;
+/** 页签上品牌标占的方块(与供应商标的盒子同大，字形本身 13)。 */
+const SUB_TAB_MARK = 18;
+/** 行高：一行字的模型行。带说明的行自己撑高。 */
+const ROW_MIN_HEIGHT = 50;
+/** 行首图标占的宽度：各行的名字从同一条线起。 */
+const ROW_LEADING = 24;
+const QUOTA_BAR_HEIGHT = 3;
+/** 行尾那枚控件看得见的高度(点按范围仍是整行高)。 */
+const ROW_END_CHIP = 30;
+
+function RowLeading({ children }: { children: ReactNode }) {
   return (
     <RNHostView matchContents>
       <View
         pointerEvents="none"
-        style={{
-          width: 24,
-          height: 24,
-          alignItems: "center",
-          justifyContent: "center",
-        }}
+        style={{ width: ROW_LEADING, height: ROW_LEADING, alignItems: "center", justifyContent: "center" }}
       >
         {children}
       </View>
@@ -77,26 +127,111 @@ function NativeMark({ children }: { children: ReactNode }) {
   );
 }
 
-/** 来源格的供应商 mark;另一台电脑上的供应商带远程标记(右上角一道波纹加一个点)。 */
-function ProviderSourceMark({
-  filter,
-}: {
-  filter: UnifiedMobilePickerViewProps["filters"][number] | undefined;
+/** 行内的小标(引擎、速度)：跟着旁边那行字的大小，不撑高这一行。 */
+function InlineMark({ children, size }: { children: ReactNode; size: number }) {
+  return (
+    <RNHostView matchContents>
+      <View pointerEvents="none" style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+        {children}
+      </View>
+    </RNHostView>
+  );
+}
+
+/**
+ * 与 Desktop 同一份 lucide 图形(DESIGN「Cross-platform action icons must match exactly」)：「全部」的格子、
+ * 智能路由的星光、收藏的星、搜索、对勾、箭头都用同名 glyph，不拿意思相近的 SF Symbol 代替。SwiftUI 里托管 RN 视图来画。
+ */
+function Glyph({ icon: Icon, size, color, filled = false, strokeWidth = iconStroke.regular }: {
+  icon: LucideIcon;
+  size: number;
+  color: string;
+  filled?: boolean;
+  strokeWidth?: number;
 }) {
-  if (filter?.pluginEngineMark) {
+  return (
+    <InlineMark size={size}>
+      <Icon color={color} size={size} strokeWidth={strokeWidth} fill={filled ? color : "none"} />
+    </InlineMark>
+  );
+}
+
+/**
+ * 额度条(原生画的)：真实的剩余比例，不设最小宽度(和 `ModelQuotaBar` 同口径)。30% 以下黄、10% 以下红，
+ * 其余跟着所在位置的文字色(`fill`)。底槽用文字色压淡：面板是半透明玻璃，深色下底色随位置变，
+ * 固定的描边色会在偏亮的地方看不见，只剩一个孤零零的色点。
+ */
+const QUOTA_TRACK_OPACITY = 0.28;
+const QUOTA_CYCLE_OPACITY = 0.38;
+function QuotaBar({
+  remaining,
+  cycleRemaining,
+  width,
+  fill,
+  track,
+  warn,
+  crit,
+  testID,
+}: {
+  remaining: number;
+  cycleRemaining?: number | null;
+  width: number;
+  fill: string;
+  track: string;
+  warn: string;
+  crit: string;
+  testID?: string;
+}) {
+  const now = Math.max(0, Math.min(100, remaining));
+  const cycle =
+    typeof cycleRemaining === "number" && Number.isFinite(cycleRemaining)
+      ? Math.max(0, Math.min(100, cycleRemaining))
+      : null;
+  const showCycle = cycle !== null && cycle > now + 1;
+  const level = quotaLevelFromRemaining(now);
+  return (
+    <ZStack alignment="leading" modifiers={[frame({ width, height: QUOTA_BAR_HEIGHT }), accessibilityHidden(true)]} testID={testID}>
+      <Capsule modifiers={[foregroundStyle(track), opacity(QUOTA_TRACK_OPACITY), frame({ width, height: QUOTA_BAR_HEIGHT })]} />
+      {showCycle ? (
+        <Capsule
+          modifiers={[
+            foregroundStyle(fill),
+            opacity(QUOTA_CYCLE_OPACITY),
+            frame({ width: (width * cycle) / 100, height: QUOTA_BAR_HEIGHT }),
+          ]}
+        />
+      ) : null}
+      {now > 0 ? (
+        <Capsule
+          modifiers={[
+            foregroundStyle(level === "crit" ? crit : level === "warn" ? warn : fill),
+            frame({ width: (width * now) / 100, height: QUOTA_BAR_HEIGHT }),
+          ]}
+        />
+      ) : null}
+    </ZStack>
+  );
+}
+
+/** 来源格的供应商 mark；另一台电脑上的供应商带远程标记(右上角一道波纹加一个点)。 */
+function ProviderSourceMark({ filter, color }: { filter: SourceFilter; color: string }) {
+  if (filter.pluginEngineMark) {
     return (
       <PluginEngineMark
         iconDataUrl={filter.pluginEngineMark.iconDataUrl}
+        glyphColor={color}
         remote={filter.remote != null}
+        routed={filter.pluginEngineMark.routed}
         size={iconSize.action}
       />
     );
   }
   return (
     <MobileProviderMark
-      {...filter?.providerMark}
-      name={filter?.providerMark?.name ?? ""}
-      remote={filter?.remote != null}
+      {...filter.providerMark}
+      name={filter.providerMark?.name ?? filter.label}
+      color={color}
+      remote={filter.remote != null}
     />
   );
 }
@@ -104,19 +239,20 @@ function ProviderSourceMark({
 export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const [page, setPage] = useState<"sources" | "harness" | null>(null);
+  const [page, setPage] = useState<"harness" | null>(null);
+  /** 哪一组的额度明细展开着(分组 key)；换来源、搜索时收起。 */
+  const [quotaOpen, setQuotaOpen] = useState<string | null>(null);
   useEffect(() => {
     setPage(null);
   }, [p.visible, p.options?.row.key, p.pluginEngineOptions?.row.key]);
-  const mark = (Icon: typeof Star, filled = false) => (
-    <NativeMark>
-      <Icon
-        size={iconSize.action}
-        color={colors.textSecondary}
-        fill={filled ? colors.textSecondary : "none"}
-      />
-    </NativeMark>
-  );
+  useEffect(() => {
+    setQuotaOpen(null);
+  }, [p.visible, p.filter, p.query]);
+  /** 打开以后用户自己换过来源、页签或搜过没有。没换过才滚到选中的那一行；换过以后每个视图都从头看。 */
+  const [navigated, setNavigated] = useState(false);
+  useEffect(() => {
+    setNavigated(false);
+  }, [p.visible]);
   const search = useNativeState(p.query);
   useEffect(() => {
     if (search.get() !== p.query) search.set(p.query);
@@ -125,258 +261,833 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
   const pluginOptions = p.pluginEngineOptions;
   const isFavorite = options?.isFavorite ?? !!options?.row.favorite;
   const config = options?.row.config;
+  const searching = !!p.query.trim();
   const favoritesGroup = p.groups.find((group) => group.key === "favorites");
   const otherGroups = p.groups.filter((group) => group.key !== "favorites");
-  const level = (id: string) =>
-    t(`models.options.effortLevels.${id}`, { defaultValue: id });
-  const listHeader = (
-    <HStack spacing={12} modifiers={[padding({ horizontal: 20, bottom: 4 })]}>
-      {mark(Search)}
-      <TextField
-        text={search}
-        onTextChange={p.onQuery}
-        placeholder={t("models.picker.searchPlaceholder")}
-        modifiers={[
-          frame({ maxWidth: Infinity, minHeight: 44 }),
-          autocorrectionDisabled(),
-          textInputAutocapitalization("never"),
-        ]}
-        testID={`${p.testID}.search`}
-      />
-      {p.query ? (
-        <Button
-          onPress={() => p.onQuery("")}
-          modifiers={[
-            buttonStyle("plain"),
-            accessibilityLabel(t("devices.detail.search.clearA11y")),
-          ]}
-        >
-          <HStack modifiers={[frame({ width: 44, height: 44 })]}>
-            {mark(X)}
-          </HStack>
-        </Button>
-      ) : null}
+  const level = (value: string) => t(`models.options.effortLevels.${value}`, { defaultValue: value });
+  /** 行里的说明字。身份、来源这类一行写完；「为什么用不了」这类要读完的话给两行。 */
+  const secondary = (value: string, key?: string, lines = 1) => (
+    <Text
+      key={key}
+      modifiers={[
+        font({ textStyle: "caption" }),
+        foregroundStyle(colors.textSecondary),
+        lineLimit(lines),
+        multilineTextAlignment("leading"),
+      ]}
+    >
+      {value}
+    </Text>
+  );
+  const quotaBar = (remaining: number, width: number, testID?: string, inverted = false, cycleRemaining?: number | null) => (
+    <QuotaBar
+      testID={testID}
+      remaining={remaining}
+      cycleRemaining={cycleRemaining}
+      width={width}
+      fill={inverted ? colors.ctaText : colors.textSecondary}
+      track={inverted ? colors.ctaText : colors.textTertiary}
+      warn={colors.quotaBarWarn}
+      crit={colors.quotaBarCrit}
+    />
+  );
+
+  // ── 顶上固定的三层：搜索框、来源栏、页签 ───────────────────────────────────────────────
+  // 搜索跨所有来源：有搜索词时来源栏停在「全部」上；这时点某一格 = 不搜了，去看那个来源。
+  const activeFilter = searching ? "all" : p.filter;
+  const sources = groupSourceFilters(p.filters);
+  const sourceIcon = (item: SourceFilter, ink: string) =>
+    item.id === "all" ? (
+      <Glyph icon={LayoutGrid} size={iconSize.lg} color={ink} />
+    ) : item.id === MODEL_GROUPS_FILTER_ID ? (
+      <Glyph icon={Sparkles} size={iconSize.lg} color={ink} />
+    ) : (
+      <InlineMark size={iconSize.action}>
+        <ProviderSourceMark filter={item} color={ink} />
+      </InlineMark>
+    );
+  const sourceTile = (item: SourceFilter) => {
+    const selected = activeFilter === item.id;
+    const remaining = item.quota?.remaining;
+    return (
       <Button
-        onPress={() => setPage("sources")}
+        key={item.id}
+        onPress={() => {
+          setNavigated(true);
+          if (searching) p.onQuery("");
+          p.onFilter(item.id);
+        }}
+        testID={`${p.testID}.source.${item.id}`}
         modifiers={[
           buttonStyle("plain"),
-          frame({ maxWidth: 120, minHeight: 44 }),
-          accessibilityLabel(t("models.unified.source")),
+          accessibilityLabel([item.label, item.quota?.summary ?? item.quota?.label.split("\n")[0], item.sourceUnavailableReason].filter(Boolean).join(", ")),
+          accessibilityAddTraits(selected ? ["isSelected"] : []),
         ]}
-        testID={`${p.testID}.filter`}
       >
-        <HStack>
-          {p.filter === "favorites" ? (
-            mark(Star, true)
-          ) : p.filter === "all" ? (
-            mark(LayoutGrid)
-          ) : (
-            <NativeMark>
-              <ProviderSourceMark
-                filter={p.filters.find((item) => item.id === p.filter)}
-              />
-            </NativeMark>
-          )}
-          <Text modifiers={[lineLimit(1)]}>
-            {p.filters.find((item) => item.id === p.filter)?.label}
-          </Text>
-        </HStack>
-      </Button>
-    </HStack>
-  );
-  const renderPluginEngineRow = (groupKey: string, row: UnifiedMobilePluginEngineRow) => {
-    const onPluginOptions = !row.disabled ? p.pluginEngines?.onOptions : undefined;
-    return (
-      <ComposerNativeRow
-        key={row.key}
-        modifiers={[id(`${groupKey}:${row.key}`)]}
-        title={row.title}
-        subtitle={[row.remoteDevice?.name, row.effortLabel, row.subtitle, row.quotaLabel, row.notice].filter(Boolean).join(" · ")}
-        subtitleContent={row.subtitle || row.quotaLabel || row.notice ? (
-          <VStack alignment="leading" spacing={2}>
-            {row.subtitle ? (
-              <Text modifiers={[font({ textStyle: "caption" }), foregroundStyle(colors.textSecondary)]}>
-                {row.subtitle}
-              </Text>
-            ) : null}
-            {row.quotaLabel ? (
-              <Text modifiers={[font({ textStyle: "caption2" }), foregroundStyle(colors.textTertiary)]}>
-                {row.quotaLabel}
-              </Text>
-            ) : null}
-            {row.notice ? (
-              <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.textSecondary)]}>
-                {row.notice}
-              </Text>
-            ) : null}
-          </VStack>
-        ) : undefined}
-        titleAccessory={row.effortLabel ? (
-          <Text modifiers={[font({ textStyle: "caption" }), foregroundStyle(colors.textSecondary)]}>
-            {row.effortLabel}
-          </Text>
-        ) : undefined}
-        leading={
-          <RNHostView matchContents>
-            <View style={{ width: 28, height: 28, justifyContent: "center" }}>
-              <PluginEngineMark iconDataUrl={row.iconDataUrl} remote={row.remoteDevice != null} size={iconSize.action} />
-            </View>
-          </RNHostView>
-        }
-        optionsIcon={onPluginOptions ? mark(SlidersHorizontal) : undefined}
-        selectionIcon={mark(Check)}
-        accessory={row.favorite ? mark(Star, true) : undefined}
-        selected={row.selected}
-        disabled={p.busy || row.disabled}
-        onPress={() => p.pluginEngines?.onSelect(row)}
-        onOptions={onPluginOptions ? () => onPluginOptions(row) : undefined}
-        optionsLabel={t("models.picker.configureAccessibility", {
-          model: row.title,
-        })}
-        testID={`${p.testID}.pluginEngine.${row.key}`}
-      />
-    );
-  };
-  const renderModelRow = (groupKey: string, row: UnifiedMobileRow) => (
-    <ComposerNativeRow
-      key={row.key}
-      modifiers={[id(`${groupKey}:${row.key}`)]}
-      title={row.entry.displayName}
-      subtitle={[
-        mobileAgentLabel(row.config.agent),
-        row.subtitle,
-        row.sourceUnavailableReason,
-        row.quotaLabel,
-      ]
-        .filter(Boolean)
-        .join(" · ")}
-      titleAccessory={
-        <HStack spacing={4}>
-          {row.costMarks ? (
-            <Text
-              modifiers={[
-                font({ textStyle: "caption" }),
-                foregroundStyle(colors.textSecondary),
-              ]}
-            >
-              {row.costMarks}
-            </Text>
-          ) : null}
-          <RNHostView matchContents>
-            <View
-              pointerEvents="none"
-              style={{ width: iconSize.sm, height: iconSize.sm }}
-            >
-              <MobileAgentMark
-                agentKind={row.config.agent}
-                color={colors.textSecondary}
-              />
-            </View>
-          </RNHostView>
-          {row.effortLabel ? (
-            <Text
-              modifiers={[
-                font({ textStyle: "caption" }),
-                foregroundStyle(colors.textSecondary),
-              ]}
-            >
-              {row.effortLabel}
-            </Text>
-          ) : null}
-          {row.config.fast ? (
-            <NativeMark>
-              <ModelSpeedIcon
-                mode={row.config.fast}
-                color={colors.textSecondary}
-              />
-            </NativeMark>
-          ) : null}
-        </HStack>
-      }
-      subtitleContent={
-        <VStack alignment="leading" spacing={2}>
-          <Text
+        {/* 图标永远在格子正中；额度条贴在格子下沿，选中只反色不出名字、不挪位置。 */}
+        <HStack modifiers={[frame({ width: SOURCE_TILE, height: SOURCE_TILE }), contentShape(shapes.rectangle())]}>
+          <ZStack
+            alignment="bottom"
             modifiers={[
-              font({ textStyle: "caption" }),
-              foregroundStyle(colors.textSecondary),
+              frame({ width: SOURCE_FILL, height: SOURCE_FILL }),
+              ...(selected
+                ? [background(colors.cta, shapes.roundedRectangle({ cornerRadius: radius.container, roundedCornerStyle: "continuous" }))]
+                : []),
             ]}
           >
-            {row.subtitle}
-          </Text>
-          {row.sourceUnavailableReason ? (
-            <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.textSecondary)]}>
-              {row.sourceUnavailableReason}
-            </Text>
-          ) : null}
-          {row.quotaLabel ? (
+            <HStack modifiers={[frame({ width: SOURCE_FILL, height: SOURCE_FILL })]}>
+              {sourceIcon(item, selected ? colors.ctaText : colors.textPrimary)}
+            </HStack>
+            {typeof remaining === "number" ? (
+              <HStack modifiers={[padding({ bottom: 4 })]}>
+                {quotaBar(
+                  remaining,
+                  20,
+                  `${p.testID}.source.${item.id}.quota`,
+                  selected,
+                  item.quota?.cycleRemaining ?? item.quota?.mixed?.cycleRemaining,
+                )}
+              </HStack>
+            ) : null}
+          </ZStack>
+        </HStack>
+      </Button>
+    );
+  };
+  const sourceRail = (
+    <ScrollView axes="horizontal" showsIndicators={false}>
+      <HStack spacing={2} modifiers={[padding({ horizontal: 14 }), frame({ height: SOURCE_TILE })]}>
+        {[...sources.pinned, ...sources.routes, ...sources.local].map(sourceTile)}
+        {/* 其他电脑的来源：每台电脑一小段，段首写电脑名。 */}
+        {sources.devices.map((device) => (
+          <HStack key={device.deviceId} spacing={2}>
+            <Divider modifiers={[frame({ height: 20 }), padding({ horizontal: 8 })]} />
             <Text
               modifiers={[
                 font({ textStyle: "caption2" }),
                 foregroundStyle(colors.textTertiary),
+                lineLimit(1),
+                frame({ maxWidth: 88 }),
+                padding({ trailing: 4 }),
               ]}
             >
-              {row.quotaLabel}
+              {device.name}
+            </Text>
+            {device.filters.map(sourceTile)}
+          </HStack>
+        ))}
+      </HStack>
+    </ScrollView>
+  );
+  /** 页签名字前的图标(与 Desktop 同一套)：格子、星、星光，或 App 里的品牌标。 */
+  const subTabIcon = (tab: UnifiedMobileSubTab, ink: string, active: boolean) =>
+    tab.symbol === "all" ? (
+      <Glyph icon={LayoutGrid} size={iconSize.sm} color={ink} />
+    ) : tab.symbol === "favorites" ? (
+      <Glyph icon={Star} size={iconSize.sm} color={ink} filled={active} />
+    ) : tab.symbol === "routes" ? (
+      <Glyph icon={Sparkles} size={iconSize.sm} color={ink} />
+    ) : tab.pluginEngineMark ? (
+      <InlineMark size={SUB_TAB_MARK}>
+        <PluginEngineMark
+          iconDataUrl={tab.pluginEngineMark.iconDataUrl}
+          glyphColor={ink}
+          routed={tab.pluginEngineMark.routed}
+          size={iconSize.sm}
+        />
+      </InlineMark>
+    ) : tab.providerMark ? (
+      <InlineMark size={SUB_TAB_MARK}>
+        <MobileProviderMark {...tab.providerMark} color={ink} />
+      </InlineMark>
+    ) : null;
+  const subTabs = p.subTabs && !searching ? (
+    <ScrollView axes="horizontal" showsIndicators={false}>
+      <HStack spacing={2} modifiers={[padding({ horizontal: 14 }), frame({ height: 36 })]}>
+        {p.subTabs.tabs.map((tab) => {
+          const active = tab.key === p.subTabs?.active;
+          const ink = active ? colors.textPrimary : colors.textSecondary;
+          const icon = subTabIcon(tab, ink, active);
+          return (
+            <Button
+              key={tab.key}
+              onPress={() => {
+                setNavigated(true);
+                p.subTabs?.onSelect(tab.key);
+              }}
+              testID={`${p.testID}.subTabs.${tab.key}`}
+              modifiers={[
+                buttonStyle("plain"),
+                disabled(p.busy),
+                accessibilityLabel(tab.label),
+                accessibilityAddTraits(active ? ["isSelected"] : []),
+              ]}
+            >
+              <HStack
+                spacing={5}
+                modifiers={[
+                  padding({ leading: icon ? 9 : 12, trailing: 12 }),
+                  frame({ height: 30 }),
+                  ...(active ? [background(colors.surfaceChip, shapes.capsule())] : []),
+                  contentShape(shapes.capsule()),
+                ]}
+              >
+                {icon}
+                <Text
+                  modifiers={[
+                    font({ textStyle: "footnote", weight: active ? "semibold" : "regular" }),
+                    foregroundStyle(ink),
+                    lineLimit(1),
+                  ]}
+                >
+                  {tab.label}
+                </Text>
+              </HStack>
+            </Button>
+          );
+        })}
+      </HStack>
+    </ScrollView>
+  ) : null;
+  const listHeader = (
+    <VStack spacing={8} modifiers={[padding({ top: p.onBack ? 0 : 22, bottom: 6 })]}>
+      <HStack
+        spacing={8}
+        modifiers={[
+          padding({ leading: 12, trailing: 4 }),
+          frame({ height: 40 }),
+          background(colors.surfaceChip, shapes.roundedRectangle({ cornerRadius: radius.container, roundedCornerStyle: "continuous" })),
+          padding({ horizontal: 16 }),
+        ]}
+      >
+        <Glyph icon={Search} size={iconSize.md} color={colors.textTertiary} />
+        <TextField
+          text={search}
+          onTextChange={(value) => {
+            if (value !== p.query) setNavigated(true);
+            p.onQuery(value);
+          }}
+          placeholder={t("models.picker.searchPlaceholder")}
+          modifiers={[
+            frame({ maxWidth: Infinity, minHeight: 40 }),
+            autocorrectionDisabled(),
+            textInputAutocapitalization("never"),
+            submitLabel("search"),
+          ]}
+          testID={`${p.testID}.search`}
+        />
+        {p.query ? (
+          <Button
+            onPress={() => p.onQuery("")}
+            testID={`${p.testID}.search.clear`}
+            modifiers={[buttonStyle("plain"), accessibilityLabel(t("devices.detail.search.clearA11y"))]}
+          >
+            <HStack modifiers={[frame({ width: 40, height: 40 }), contentShape(shapes.rectangle())]}>
+              <Glyph icon={X} size={iconSize.md} color={colors.textTertiary} />
+            </HStack>
+          </Button>
+        ) : (
+          <Spacer modifiers={[frame({ width: 8 })]} />
+        )}
+      </HStack>
+      {sourceRail}
+      {subTabs}
+    </VStack>
+  );
+
+  // ── 行 ─────────────────────────────────────────────────────────────────────────
+  const rowInsets = listRowInsets({ top: 0, bottom: 0, leading: 16, trailing: 6 });
+  /**
+   * 行尾那一枚控件。能就地调的行(`menu`)是一枚浅色胶囊，只写档位(开了快速再跟一个速度标)和一个向下的小箭头，点开是系统菜单；
+   * 只能进详情页的行(`detail`)是同一种底、同一个高度的一枚圆，档位(有的话)写在它左边，不进圆里。
+   * 引擎小标不在这里，跟在模型名字后面：一串「引擎 · 档位 · 箭头 · 对勾」挤在行尾很乱。
+   */
+  const speedMark = (fast: boolean | "ultrafast", color: string) => (
+    <InlineMark size={iconSize.xs}>
+      <ModelSpeedIcon mode={fast} color={color} size={iconSize.xs} />
+    </InlineMark>
+  );
+  /** 行尾的一枚圆：和胶囊同底同高，里面一个小图标。 */
+  const chipIcon = (icon: LucideIcon, color: string, filled = false) => (
+    <HStack modifiers={[frame({ width: ROW_END_CHIP, height: ROW_END_CHIP }), background(colors.surfaceChip, shapes.circle())]}>
+      <Glyph icon={icon} size={iconSize.md} color={color} filled={filled} />
+    </HStack>
+  );
+  const trailingChip = (parts: { text?: string; fast?: boolean | "ultrafast" }, kind: "menu" | "detail") => (
+    <HStack
+      spacing={8}
+      modifiers={[
+        frame({ minWidth: 44, minHeight: ROW_MIN_HEIGHT, alignment: "trailing" }),
+        padding({ leading: 8, trailing: 10 }),
+        contentShape(shapes.rectangle()),
+      ]}
+    >
+      {kind === "menu" ? (
+        <HStack
+          spacing={4}
+          modifiers={[
+            padding({ leading: 11, trailing: 9 }),
+            frame({ height: ROW_END_CHIP }),
+            background(colors.surfaceChip, shapes.capsule()),
+          ]}
+        >
+          {parts.text ? (
+            <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.textPrimary), lineLimit(1)]}>
+              {parts.text}
             </Text>
           ) : null}
-        </VStack>
-      }
-      leading={
-        <RNHostView matchContents>
-          <View
-            style={{
-              width: 28,
-              height: 28,
-              justifyContent: "center",
-            }}
-          >
-            <MobileModelIconMark
-              icon={row.entry.icon}
-              {...row.providerMark}
-              color={colors.textSecondary}
-              remote={row.remoteDevice != null}
-            />
-          </View>
-        </RNHostView>
-      }
-      optionsIcon={mark(SlidersHorizontal)}
-      selectionIcon={mark(Check)}
-      accessory={row.favorite ? mark(Star, true) : undefined}
-      selected={row.selected}
-      disabled={p.busy || row.disabled}
-      onPress={() => p.onSelect(row)}
-      onOptions={() => p.onOptions(row)}
-      optionsLabel={t("models.picker.configureAccessibility", {
-        model: row.entry.displayName,
-      })}
-      testID={`${p.testID}.model.${row.key}`}
+          {parts.fast ? speedMark(parts.fast, colors.textPrimary) : null}
+          <Glyph icon={ChevronDown} size={iconSize.xs} color={colors.textTertiary} />
+        </HStack>
+      ) : (
+        <>
+          {parts.text ? (
+            <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.textSecondary), lineLimit(1)]}>
+              {parts.text}
+            </Text>
+          ) : null}
+          {parts.fast ? speedMark(parts.fast, colors.textSecondary) : null}
+          {/* 进详情页 = Desktop 行尾的「自定义」按钮，同一个滑杆图形。 */}
+          {chipIcon(SlidersHorizontal, colors.textSecondary)}
+        </>
+      )}
+    </HStack>
+  );
+  /** 一行的主体：图标、名字(选中的加粗)、可有可无的说明；点它 = 选这一行。行尾控件另给，不跟着这一下点按。 */
+  const pickerRow = (row: {
+    key: string;
+    scrollId?: string;
+    leading?: ReactNode;
+    title: string;
+    titleAccessory?: ReactNode;
+    details?: ReactNode;
+    accessibility: string;
+    selected: boolean;
+    disabled: boolean;
+    onPress(): void;
+    trailing?: ReactNode;
+    testID: string;
+  }) => (
+    <HStack key={row.key} spacing={0} modifiers={[rowInsets, ...(row.scrollId ? [id(row.scrollId)] : [])]}>
+      <Button
+        onPress={row.onPress}
+        testID={row.testID}
+        modifiers={[
+          buttonStyle("plain"),
+          disabled(row.disabled),
+          frame({ maxWidth: Infinity }),
+          accessibilityLabel(row.accessibility),
+          accessibilityAddTraits(row.selected ? ["isSelected"] : []),
+        ]}
+      >
+        <HStack
+          spacing={12}
+          modifiers={[
+            frame({ maxWidth: Infinity, minHeight: ROW_MIN_HEIGHT }),
+            contentShape(shapes.rectangle()),
+          ]}
+        >
+          {row.leading}
+          <VStack alignment="leading" spacing={2} modifiers={[padding({ vertical: row.details ? 8 : 0 })]}>
+            <HStack spacing={6}>
+              <Text modifiers={[font({ textStyle: "body", weight: row.selected ? "semibold" : "regular" }), lineLimit(1)]}>
+                {row.title}
+              </Text>
+              {row.titleAccessory}
+            </HStack>
+            {row.details}
+          </VStack>
+          <Spacer />
+          {row.selected ? (
+            <Glyph icon={Check} size={iconSize.md} color={colors.textPrimary} strokeWidth={iconStroke.medium} />
+          ) : null}
+        </HStack>
+      </Button>
+      {row.trailing ?? <Spacer modifiers={[frame({ width: 10 })]} />}
+    </HStack>
+  );
+  const moreSettingsItem = (onPress: () => void, testID: string) => (
+    // 系统菜单画不了 lucide 图形，不拿 SF Symbol 顶替：只写字(Desktop 的菜单项也只有字)。
+    <Button
+      label={t("models.unified.moreSettings")}
+      onPress={onPress}
+      testID={testID}
     />
   );
-  const renderModelGroup = (group: UnifiedMobileGroup) => (
-    <Section key={group.key} title={group.title} header={group.quota?.summary ? (
-      <HStack spacing={8}>
-        <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textTertiary)]}>{group.title}</Text>
-        <Spacer/>
-        <Button onPress={() => setPage('sources')} testID={`${p.testID}.group.${group.key}.quota`}
-          modifiers={[buttonStyle('plain'), accessibilityLabel([group.quota.summary, group.quota.resetSoon ? t('models.unified.quotaResetSoon') : null, group.quota.resetDescription].filter(Boolean).join(' · '))]}>
-          <HStack spacing={4}>
-            <Text modifiers={[font({ textStyle: 'caption' }), foregroundStyle(colors.textSecondary)]}>{typeof group.quota.remaining === 'number' ? `${group.quota.remaining}%` : group.quota.summary}</Text>
-            {group.quota.reset && <HStack spacing={4}>
-              <Text modifiers={[font({ textStyle: 'caption' }), foregroundStyle(colors.textSecondary)]}>· {group.quota.reset.remaining}%</Text>
-              {!!group.quota.resetParts?.[0] && <Text modifiers={[font({ textStyle: 'caption' }), foregroundStyle(colors.textSecondary)]}>{group.quota.resetParts[0]}</Text>}
-              <Text modifiers={[font({ textStyle: 'caption' }), foregroundStyle(group.quota.reset.level === 'crit' ? colors.quotaBarCrit : group.quota.reset.level === 'warn' ? colors.quotaBarWarn : colors.textSecondary)]}>{group.quota.reset.time}</Text>
-              {!!group.quota.resetParts?.[1] && <Text modifiers={[font({ textStyle: 'caption' }), foregroundStyle(colors.textSecondary)]}>{group.quota.resetParts[1]}</Text>}
-            </HStack>}
+  const engineMark = (row: UnifiedMobileRow) => (
+    <InlineMark size={iconSize.sm}>
+      <MobileAgentMark agentKind={row.config.agent} color={colors.textTertiary} />
+    </InlineMark>
+  );
+  /**
+   * 模型行。`mixed`：收藏、推荐这类混着几个来源的分组，说明行写来源；来源自己的分组里，账号写在分组标题上，
+   * 这一行不重复。`showQuota`：这一组里各模型的额度不一样(各算各的桶)时才逐行写。
+   */
+  const renderModelRow = (groupKey: string, row: UnifiedMobileRow, layout: { mixed: boolean; showQuota: boolean }) => {
+    const quick = p.rowQuick?.optionsOf(row) ?? null;
+    const identity = subtitleWithoutEffort(row.subtitle, row.effortLabel);
+    const origin = layout.mixed
+      ? [row.originLabel ?? row.providerMark.name, identity].filter(Boolean).join(" · ")
+      : "";
+    const quota = layout.showQuota ? row.quotaLabel : null;
+    const hasDetails = !!(origin || row.sourceUnavailableReason || quota);
+    // 胶囊里只写档位；没有档位、只能调速度的模型写速度那一档的名字。
+    const parts = quick
+      ? row.effortLabel
+        ? { text: row.effortLabel, fast: row.config.fast }
+        : { text: t(`models.options.speed.${quickSpeedOf(row.config.fast)}`) }
+      : { text: row.effortLabel, fast: row.config.fast };
+    const rowDisabled = p.busy || row.disabled;
+    const testID = `${p.testID}.model.${row.key}`;
+    return pickerRow({
+      key: row.key,
+      scrollId: `${groupKey}:${row.key}`,
+      testID,
+      title: row.entry.displayName,
+      titleAccessory: (
+        <>
+          {engineMark(row)}
+          {row.costMarks ? (
+            <Text modifiers={[font({ textStyle: "caption" }), foregroundStyle(colors.textTertiary)]}>{row.costMarks}</Text>
+          ) : null}
+        </>
+      ),
+      details: hasDetails ? (
+        <VStack alignment="leading" spacing={2}>
+          {origin ? secondary(origin) : null}
+          {row.sourceUnavailableReason ? secondary(row.sourceUnavailableReason, undefined, 2) : null}
+          {quota ? (
+            <Text modifiers={[font({ textStyle: "caption" }), foregroundStyle(colors.textTertiary)]}>{quota}</Text>
+          ) : null}
+        </VStack>
+      ) : undefined,
+      accessibility: [
+        row.entry.displayName,
+        mobileAgentLabel(row.config.agent),
+        row.subtitle,
+        row.sourceUnavailableReason,
+        row.quotaLabel,
+      ].filter(Boolean).join(", "),
+      leading: (
+        <RowLeading>
+          <MobileModelIconMark
+            icon={row.entry.icon}
+            {...row.providerMark}
+            color={colors.textSecondary}
+            remote={row.remoteDevice != null}
+          />
+        </RowLeading>
+      ),
+      selected: row.selected,
+      disabled: rowDisabled,
+      onPress: () => p.onSelect(row),
+      // 能就地调的行：系统菜单里调推理强度和速度，不选中这一行、不收面板；菜单最后一项进详情页。
+      trailing: quick ? (
+        <Menu
+          testID={`${testID}.quick`}
+          label={trailingChip(parts, "menu")}
+          modifiers={[
+            disabled(rowDisabled),
+            accessibilityLabel([
+              t("models.picker.configureAccessibility", { model: row.entry.displayName }),
+              mobileAgentLabel(row.config.agent),
+              row.effortLabel,
+            ].filter(Boolean).join(", ")),
+          ]}
+        >
+          {quick.efforts.length ? (
+            <MenuSection title={t("models.options.reasoningEffort")}>
+              <Picker
+                label={t("models.options.reasoningEffort")}
+                selection={row.config.effort}
+                onSelectionChange={(effort: string) => {
+                  if (quick.efforts.includes(effort)) p.rowQuick?.onChange(row, { ...row.config, effort });
+                }}
+                modifiers={[pickerStyle("inline")]}
+                testID={`${testID}.quick.effort`}
+              >
+                {quick.efforts.map((effort) => (
+                  <Text key={effort} modifiers={[tag(effort)]}>
+                    {level(effort)}
+                  </Text>
+                ))}
+              </Picker>
+            </MenuSection>
+          ) : null}
+          {quick.speeds.length ? (
+            <MenuSection title={t("models.options.speed.label")}>
+              <Picker
+                label={t("models.options.speed.label")}
+                selection={quickSpeedOf(row.config.fast)}
+                onSelectionChange={(speed: string) => {
+                  const next = quick.speeds.find((item) => item === speed);
+                  if (next) p.rowQuick?.onChange(row, { ...row.config, fast: quickSpeedFast(next) });
+                }}
+                modifiers={[pickerStyle("inline")]}
+                testID={`${testID}.quick.speed`}
+              >
+                {quick.speeds.map((speed) => (
+                  <Text key={speed} modifiers={[tag(speed)]}>
+                    {t(`models.options.speed.${speed}`)}
+                  </Text>
+                ))}
+              </Picker>
+            </MenuSection>
+          ) : null}
+          <MenuSection>{moreSettingsItem(() => p.onOptions(row), `${testID}.optionsButton`)}</MenuSection>
+        </Menu>
+      ) : (
+        <Button
+          onPress={() => p.onOptions(row)}
+          testID={`${testID}.optionsButton`}
+          modifiers={[
+            buttonStyle("plain"),
+            disabled(rowDisabled),
+            accessibilityLabel(t("models.picker.configureAccessibility", { model: row.entry.displayName })),
+          ]}
+        >
+          {trailingChip(parts, "detail")}
+        </Button>
+      ),
+    });
+  };
+  const renderPluginEngineRow = (groupKey: string, row: UnifiedMobilePluginEngineRow, mixed = false) => {
+    const onPluginOptions = !row.disabled ? p.pluginEngines?.onOptions : undefined;
+    // 行尾就地调：插件引擎的模型只有强度；至少两档、不是收藏那一行才给。
+    const onQuickEffort = !row.disabled && !row.favorite && row.efforts.length >= 2 ? p.pluginEngines?.onQuickEffort : undefined;
+    const details = pluginEngineRowDetails(row, mixed);
+    const testID = `${p.testID}.pluginEngine.${row.key}`;
+    const parts = { text: row.effortLabel };
+    return pickerRow({
+      key: row.key,
+      scrollId: `${groupKey}:${row.key}`,
+      testID,
+      title: row.title,
+      details: details || row.quotaLabel || row.notice ? (
+        <VStack alignment="leading" spacing={2}>
+          {details ? secondary(details) : null}
+          {row.quotaLabel ? (
+            <Text modifiers={[font({ textStyle: "caption" }), foregroundStyle(colors.textTertiary)]}>{row.quotaLabel}</Text>
+          ) : null}
+          {row.notice ? secondary(row.notice, undefined, 2) : null}
+        </VStack>
+      ) : undefined,
+      accessibility: [row.title, row.remoteDevice?.name, row.effortLabel, row.subtitle, row.quotaLabel, row.notice].filter(Boolean).join(", "),
+      leading: (
+        <RowLeading>
+          <PluginEngineMark iconDataUrl={row.iconDataUrl} remote={row.remoteDevice != null} routed={row.routed} size={iconSize.action} />
+        </RowLeading>
+      ),
+      selected: row.selected,
+      disabled: p.busy || row.disabled,
+      onPress: () => p.pluginEngines?.onSelect(row),
+      trailing: onQuickEffort ? (
+        <Menu
+          testID={`${testID}.quick`}
+          label={trailingChip(parts, "menu")}
+          modifiers={[
+            disabled(p.busy),
+            accessibilityLabel(`${t("models.options.reasoningEffortAccessibility", { label: row.effortLabel })}, ${row.title}`),
+          ]}
+        >
+          <MenuSection title={t("models.options.reasoningEffort")}>
+            <Picker
+              label={t("models.options.reasoningEffort")}
+              selection={row.effort ?? row.efforts[0]!}
+              onSelectionChange={(effort: string) => {
+                const next = row.efforts.find((item) => item === effort);
+                if (next) onQuickEffort(row, next);
+              }}
+              modifiers={[pickerStyle("inline")]}
+              testID={`${testID}.quick.effort`}
+            >
+              {row.efforts.map((effort) => (
+                <Text key={effort} modifiers={[tag(effort)]}>
+                  {level(effort)}
+                </Text>
+              ))}
+            </Picker>
+          </MenuSection>
+          {onPluginOptions ? (
+            <MenuSection>{moreSettingsItem(() => onPluginOptions(row), `${testID}.optionsButton`)}</MenuSection>
+          ) : null}
+        </Menu>
+      ) : onPluginOptions ? (
+        <Button
+          onPress={() => onPluginOptions(row)}
+          testID={`${testID}.optionsButton`}
+          modifiers={[
+            buttonStyle("plain"),
+            disabled(p.busy),
+            accessibilityLabel(t("models.picker.configureAccessibility", { model: row.title })),
+          ]}
+        >
+          {trailingChip(parts, "detail")}
+        </Button>
+      ) : row.effortLabel ? (
+        <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.textSecondary), padding({ leading: 8, trailing: 16 })]}>
+          {row.effortLabel}
+        </Text>
+      ) : undefined,
+    });
+  };
+  /**
+   * 自己排的智能路由。行尾的强度胶囊写一个具体档位(不写「自定义」)：正在用的那条写这个任务的档，就地调；
+   * 没选中的写路由默认档，挑一档 = 选中它并只给这个任务定这一档。每条都能收藏(收在行尾菜单里，或单独一颗星)。
+   */
+  const renderModelGroupRow = (groupKey: string, row: UnifiedMobileModelGroupRow, inFavorites = false) => {
+    const quickEffort = !inFavorites && row.selected && p.modelGroups?.quickEffort && p.modelGroups.quickEffort.efforts.length >= 2
+      ? p.modelGroups.quickEffort
+      : null;
+    const rowEffort = !inFavorites && !row.selected && row.effort && row.effortLabel && p.modelGroups?.rowEffort
+      ? p.modelGroups.rowEffort
+      : null;
+    const effortMenu = quickEffort
+      ? {
+          label: quickEffort.effortLabel || level(quickEffort.efforts[0]!),
+          efforts: quickEffort.efforts,
+          selection: quickEffort.effort || (quickEffort.customOption ? "__custom__" : quickEffort.efforts[0]!),
+          recommended: quickEffort.recommendedEffort,
+          hint: quickEffort.hint,
+          followLabel: quickEffort.customOption?.label,
+          onFollow: () => quickEffort.customOption?.onSelect(),
+          onChange: (effort: string) => quickEffort.onChange(effort),
+        }
+      : rowEffort
+        ? {
+            label: row.effortLabel!,
+            efforts: rowEffort.efforts,
+            selection: row.followRouteLabel ? "__custom__" : row.effort!,
+            recommended: row.effort,
+            hint: rowEffort.hint,
+            followLabel: row.followRouteLabel,
+            onFollow: () => rowEffort.onPick(row.id, null),
+            onChange: (effort: string) => rowEffort.onPick(row.id, effort),
+          }
+        : null;
+    const onToggleFav = p.modelGroups?.onToggleFavorite;
+    const favoriteLabel = t(row.favorited ? "models.unified.removeFavorite" : "models.unified.addFavorite");
+    const testID = inFavorites ? `${p.testID}.favorite.modelGroup.${row.id}` : `${p.testID}.modelGroup.${row.id}`;
+    return pickerRow({
+      key: `${groupKey}:${row.id}`,
+      scrollId: `${groupKey}:${row.id}`,
+      testID,
+      title: row.title,
+      details: row.subtitle ? secondary(row.subtitle) : undefined,
+      accessibility: [row.title, row.subtitle, effortMenu?.label].filter(Boolean).join(", "),
+      leading: (
+        <RowLeading>
+          <Sparkles color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+        </RowLeading>
+      ),
+      selected: row.selected,
+      disabled: p.busy,
+      onPress: () => p.modelGroups?.onSelect(row.id),
+      trailing: effortMenu ? (
+        <Menu
+          testID={`${p.testID}.modelGroup.${row.id}.quick`}
+          label={trailingChip({ text: effortMenu.label }, "menu")}
+          modifiers={[
+            disabled(p.busy),
+            accessibilityLabel(`${t("models.options.reasoningEffortAccessibility", { label: effortMenu.label })}, ${row.title}`),
+          ]}
+        >
+          <MenuSection
+            title={effortMenu.hint
+              ? `${t("models.options.reasoningEffort")} · ${effortMenu.hint}`
+              : t("models.options.reasoningEffort")}
+          >
+            <Picker
+              label={t("models.options.reasoningEffort")}
+              selection={effortMenu.selection}
+              onSelectionChange={(effort: string) => {
+                if (effort === "__custom__") {
+                  effortMenu.onFollow();
+                  return;
+                }
+                if (effortMenu.efforts.includes(effort)) effortMenu.onChange(effort);
+              }}
+              modifiers={[pickerStyle("inline")]}
+              testID={`${p.testID}.modelGroup.${row.id}.quick.effort`}
+            >
+              {effortMenu.followLabel ? (
+                <Text key="__custom__" modifiers={[tag("__custom__")]}>
+                  {effortMenu.followLabel}
+                </Text>
+              ) : null}
+              {effortMenu.efforts.map((effort) => (
+                <Text key={effort} modifiers={[tag(effort)]}>
+                  {effort === effortMenu.recommended
+                    ? `${level(effort)} · ${t("models.modelGroups.picker.routeDefault")}`
+                    : level(effort)}
+                </Text>
+              ))}
+            </Picker>
+          </MenuSection>
+          {onToggleFav ? (
+            <MenuSection>
+              <Button
+                label={favoriteLabel}
+                onPress={() => onToggleFav(row.id)}
+                testID={`${p.testID}.modelGroup.${row.id}.quick.favorite`}
+              />
+            </MenuSection>
+          ) : null}
+        </Menu>
+      ) : onToggleFav ? (
+        <Button
+          onPress={() => onToggleFav(row.id)}
+          testID={`${p.testID}.modelGroup.${row.id}.favorite`}
+          modifiers={[buttonStyle("plain"), disabled(p.busy), accessibilityLabel(favoriteLabel)]}
+        >
+          <HStack
+            modifiers={[
+              frame({ minWidth: 44, minHeight: ROW_MIN_HEIGHT, alignment: "trailing" }),
+              padding({ leading: 8, trailing: 10 }),
+              contentShape(shapes.rectangle()),
+            ]}
+          >
+            {chipIcon(Star, row.favorited ? colors.textPrimary : colors.textSecondary, row.favorited)}
           </HStack>
         </Button>
-      </HStack>
-    ) : undefined}>
-      {(group.items ?? group.rows.map((row) => ({ kind: "model" as const, row }))).map((item) =>
-        item.kind === "pluginEngine"
-          ? renderPluginEngineRow(group.key, item.row)
-          : renderModelRow(group.key, item.row),
-      )}
-    </Section>
+      ) : undefined,
+    });
+  };
+
+  // ── 分组 ────────────────────────────────────────────────────────────────────────
+  const headerText = (value: string, emphasized = false) => (
+    <Text
+      modifiers={[
+        font({ textStyle: "footnote", weight: emphasized ? "medium" : "regular" }),
+        foregroundStyle(emphasized ? colors.textSecondary : colors.textTertiary),
+        lineLimit(1),
+      ]}
+    >
+      {value}
+    </Text>
   );
+  const resetTone = (tone: "normal" | "warn" | "crit" | undefined) =>
+    tone === "crit" ? colors.quotaBarCrit : tone === "warn" ? colors.quotaBarWarn : colors.textTertiary;
+  /** 分组标题：左边来源名(账号跟在后面)，右边这一来源的额度；有账号明细时右边是个按钮，点开就地展开。 */
+  const groupHeader = (group: { key: string; title: string }, extra: { identity?: string; trailing?: ReactNode; details?: boolean; accessibility?: string }) => {
+    const open = quotaOpen === group.key;
+    const trailing = extra.trailing ? (
+      <HStack spacing={5}>
+        {extra.trailing}
+        {extra.details ? (
+          <Glyph icon={open ? ChevronUp : ChevronDown} size={iconSize.xs} color={colors.textTertiary} />
+        ) : null}
+      </HStack>
+    ) : null;
+    return (
+      <HStack spacing={6}>
+        {headerText(group.title, true)}
+        {extra.identity ? headerText(extra.identity) : null}
+        <Spacer />
+        {trailing && extra.details ? (
+          <Button
+            onPress={() => setQuotaOpen(open ? null : group.key)}
+            testID={`${p.testID}.group.${group.key}.quota`}
+            modifiers={[
+              buttonStyle("plain"),
+              accessibilityLabel(extra.accessibility ?? group.title),
+              accessibilityAddTraits(open ? ["isSelected"] : []),
+            ]}
+          >
+            {trailing}
+          </Button>
+        ) : trailing ? (
+          <HStack
+            testID={`${p.testID}.group.${group.key}.quota`}
+            modifiers={extra.accessibility ? [accessibilityElement("ignore"), accessibilityLabel(extra.accessibility)] : []}
+          >
+            {trailing}
+          </HStack>
+        ) : null}
+      </HStack>
+    );
+  };
+  const quotaDetailRow = (key: string, lines: string[], members?: UnifiedMobileQuota["members"]) => (
+    <VStack
+      key={`${key}:quota`}
+      alignment="leading"
+      spacing={6}
+      // 左边和分组标题的字对齐：它是标题上那个额度的展开。
+      modifiers={[listRowInsets({ top: 12, bottom: 12, leading: 20, trailing: 20 }), frame({ maxWidth: Infinity, alignment: "leading" })]}
+      testID={`${p.testID}.group.${key}.quotaDetails`}
+    >
+      {members?.length
+        ? members.map((member, index) => (
+            <HStack key={index} spacing={8}>
+              <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.textSecondary), lineLimit(1)]}>
+                {member.label}
+              </Text>
+              <Spacer />
+              {typeof member.remaining === "number"
+                ? quotaBar(member.remaining, 44, `${p.testID}.group.${key}.quota.member.${index}`, false, member.cycleRemaining)
+                : null}
+            </HStack>
+          ))
+        : null}
+      {lines.map((line, index) => (
+        <Text key={index} modifiers={[font({ textStyle: "footnote" }), foregroundStyle(members?.length ? colors.textTertiary : colors.textSecondary)]}>
+          {line}
+        </Text>
+      ))}
+    </VStack>
+  );
+  const renderModelGroup = (group: UnifiedMobileGroup) => {
+    const items = group.items ?? group.rows.map((row) => ({ kind: "model" as const, row }));
+    // 哪些话提到标题上写一次、哪些留在每一行里：两端共用一套摆法(modelPickerGroupLayout)。
+    const { mixed, identity, quota, summary, showRowQuota, detailLines: memberLines, hasDetails } = modelPickerGroupLayout(group, p.filters);
+    return (
+      <Section
+        key={group.key}
+        title={group.title}
+        header={groupHeader(group, {
+          identity: identity ? `· ${identity}` : undefined,
+          details: hasDetails,
+          accessibility: quota
+            ? [quota.sourceName, quota.summary ?? summary, quota.resetSoon ? t("models.unified.quotaResetSoon") : null, quota.resetDescription].filter(Boolean).join(" · ")
+            : undefined,
+          trailing: quota ? (
+            <HStack spacing={5}>
+              {quota.sourceName ? headerText(quota.sourceName) : null}
+              {typeof quota.remaining === "number"
+                ? quotaBar(quota.remaining, 28, undefined, false, quota.cycleRemaining ?? quota.mixed?.cycleRemaining)
+                : null}
+              {headerText(summary)}
+              {quota.mixed?.expiringLeft !== undefined ? (
+                <RNHostView matchContents>
+                  <QuotaLeftPie percent={quota.mixed.expiringLeft} testID={`${p.testID}.group.${group.key}.quota.expiring`} />
+                </RNHostView>
+              ) : null}
+              {quota.reset ? (
+                <HStack spacing={3}>
+                  {headerText(`· ${quota.reset.remaining}%`)}
+                  {quota.resetParts?.[0] ? headerText(quota.resetParts[0]) : null}
+                  <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(quota.reset.level !== "normal" ? colors.quotaBarSpare : colors.textTertiary)]}>
+                    {quota.reset.time}
+                  </Text>
+                  {quota.resetParts?.[1] ? headerText(quota.resetParts[1]) : null}
+                </HStack>
+              ) : null}
+            </HStack>
+          ) : undefined,
+        })}
+      >
+        {hasDetails && quotaOpen === group.key ? quotaDetailRow(group.key, memberLines, quota?.members) : null}
+        {items.map((item) =>
+          item.kind === "pluginEngine"
+            ? renderPluginEngineRow(group.key, item.row, true)
+            : item.kind === "modelGroup"
+              ? renderModelGroupRow(group.key, item.row, true)
+              : renderModelRow(group.key, item.row, { mixed, showQuota: showRowQuota }),
+        )}
+      </Section>
+    );
+  };
+  const plainRow = [listRowBackground("transparent"), listRowSeparator("hidden"), listRowInsets({ top: 0, bottom: 0, leading: 4, trailing: 4 })];
   const listContent = (
     <>
       {p.error ? (
@@ -384,150 +1095,247 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
           <NativeErrorNotice message={p.error} />
         </Section>
       ) : null}
-      {favoritesGroup ? renderModelGroup(favoritesGroup) : null}
-      {/* 模型组(被控电脑上的)：一段，列在收藏之后、插件引擎与内置模型之前；点了由被控电脑按组的规则选来源。 */}
-      {p.modelGroups?.rows.length ? (
-        <Section title={p.modelGroups.title}>
-          {p.modelGroups.rows.map((row) => (
-            <ComposerNativeRow
-              key={row.id}
-              modifiers={[id(`model-group:${row.id}`)]}
-              title={row.title}
-              subtitle={row.subtitle}
-              leading={
-                <RNHostView matchContents>
-                  <View style={{ width: 28, height: 28, justifyContent: "center" }}>
-                    <Waypoints color={colors.textSecondary} size={iconSize.action} />
-                  </View>
-                </RNHostView>
-              }
-              selectionIcon={mark(Check)}
-              selected={row.selected}
-              disabled={p.busy}
-              onPress={() => p.modelGroups?.onSelect(row.id)}
-              testID={`${p.testID}.modelGroup.${row.id}`}
-            />
-          ))}
+      {p.warningNotice ? (
+        <Section>
+          <Text
+            modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.errorText)]}
+            testID={`${p.testID}.warningNotice`}
+          >
+            {p.warningNotice}
+          </Text>
         </Section>
       ) : null}
-      {/* 插件引擎：每个引擎一段，列在内置模型之前；选中且有档位时下面是思考深度。 */}
-      {(p.pluginEngines?.groups ?? []).map((group) => (
-        <Section
-          key={group.key}
-          title={group.title}
-          header={group.quota?.summary ? (
-            <HStack spacing={6}>
-              <Text modifiers={[font({ textStyle: "caption", weight: "medium" }), foregroundStyle(colors.textSecondary)]}>
-                {group.title}
-              </Text>
-              <Spacer />
-              <Text
-                modifiers={[
-                  font({ textStyle: "caption" }),
-                  foregroundStyle(
-                    group.quota.level === "crit"
-                      ? colors.quotaBarCrit
-                      : group.quota.level === "warn"
-                        ? colors.quotaBarWarn
-                        : colors.textSecondary,
-                  ),
-                  accessibilityLabel(group.quota.accessibilityLabel),
-                ]}
-              >
-                {group.quota.summary}
-              </Text>
-            </HStack>
-          ) : undefined}
-        >
-          {group.rows.flatMap((row) => [
-            renderPluginEngineRow(group.key, row),
-            row.selected && !row.favorite && row.efforts.length ? (
-              <Picker
-                key={`${row.key}:effort`}
-                label={t("models.options.reasoningEffort")}
-                selection={row.effort ?? row.efforts[0]!}
-                onSelectionChange={(effort: string) => {
-                  const next = row.efforts.find((item) => item === effort);
-                  if (next) p.pluginEngines?.onSelect(row, next);
-                }}
-                modifiers={[pickerStyle("menu"), disabled(p.busy)]}
-                testID={`${p.testID}.pluginEngine.${row.key}.effort`}
-              >
-                {row.efforts.map((effort) => (
-                  <Text key={effort} modifiers={[tag(effort)]}>
-                    {level(effort)}
-                  </Text>
-                ))}
-              </Picker>
-            ) : null,
-          ])}
-        </Section>
-      ))}
-      {otherGroups.map(renderModelGroup)}
-      {!p.groups.length && !p.pluginEngines?.groups.length && !p.modelGroups?.rows.length ? (
+      {p.fallbackOption ? (
         <Section>
-          <Text modifiers={[foregroundStyle(colors.textSecondary)]}>
+          {pickerRow({
+            key: "fallback",
+            testID: `${p.testID}.fallbackOption`,
+            title: p.fallbackOption.title,
+            details: p.fallbackOption.subtitle ? secondary(p.fallbackOption.subtitle) : undefined,
+            accessibility: [p.fallbackOption.title, p.fallbackOption.subtitle].filter(Boolean).join(", "),
+            selected: p.fallbackOption.selected,
+            disabled: p.busy,
+            onPress: p.fallbackOption.onSelect,
+          })}
+        </Section>
+      ) : null}
+      {favoritesGroup ? renderModelGroup(favoritesGroup) : null}
+      {/* 智能路由持续托管(存在时置顶在路由区，可一键解除但保留当前模型)。 */}
+      {p.modelGroups?.managedMeta ? (
+        <Section>
+          {pickerRow({
+            key: "model-group-managed",
+            testID: `${p.testID}.modelGroupDetach`,
+            title: t("models.modelGroups.picker.managedBy", { name: p.modelGroups.managedMeta.routeName }),
+            details: p.modelGroups.onDetach ? secondary(t("models.modelGroups.picker.detach")) : undefined,
+            accessibility: t("models.modelGroups.picker.managedBy", { name: p.modelGroups.managedMeta.routeName }),
+            leading: (
+              <RowLeading>
+                <Sparkles color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+              </RowLeading>
+            ),
+            selected: false,
+            disabled: p.busy || !p.modelGroups.onDetach,
+            onPress: () => p.modelGroups?.onDetach?.(),
+          })}
+        </Section>
+      ) : null}
+      {/* 自己排的路由(被控电脑上的)：一段，列在收藏之后、插件引擎与内置模型之前；点了由被控电脑按路由的规则选来源。 */}
+      {p.modelGroups && (p.modelGroups.rows.length || p.modelGroups.unsupportedNotice) ? (
+        <Section
+          title={p.modelGroups.title}
+          header={p.modelGroups.title ? groupHeader({ key: "model-group", title: p.modelGroups.title }, {}) : undefined}
+        >
+          {p.modelGroups.unsupportedNotice ? (
+            <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.textSecondary)]}>
+              {p.modelGroups.unsupportedNotice}
+            </Text>
+          ) : null}
+          {p.modelGroups.rows.map((row) => renderModelGroupRow("model-group", row))}
+        </Section>
+      ) : null}
+      {/* 插件引擎：每个引擎一段，列在内置模型之前；标题与内置订阅供应商同构。 */}
+      {(p.pluginEngines?.groups ?? []).map((group) => {
+        const quota = group.quota;
+        return (
+          <Section
+            key={group.key}
+            title={group.title}
+            header={groupHeader(group, {
+              trailing: quota?.isMultiGroup && quota.groups?.length ? (
+                <HStack spacing={4}>
+                  {quota.groups.map((item, index) => (
+                    <HStack key={item.id} spacing={4}>
+                      {index > 0 ? headerText("·") : null}
+                      {headerText(item.label)}
+                      {item.statusText ? headerText(item.statusText) : (
+                        <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(resetTone(item.level === "crit" ? "crit" : item.level === "warn" ? "warn" : "normal"))]}>
+                          {`${item.remaining}%`}
+                        </Text>
+                      )}
+                    </HStack>
+                  ))}
+                </HStack>
+              ) : quota?.summary ? (
+                <HStack spacing={5}>
+                  {!quota.statusText && typeof quota.remaining === "number" ? quotaBar(quota.remaining, 28) : null}
+                  {headerText(quota.statusText
+                    ? quota.statusText
+                    : typeof quota.remaining === "number"
+                      ? `${quota.remaining}%`
+                      : quota.summary)}
+                  {quota.expiringLeft !== undefined ? (
+                    <RNHostView matchContents>
+                      <QuotaLeftPie percent={quota.expiringLeft} testID={`${p.testID}.group.${group.key}.quota.expiring`} />
+                    </RNHostView>
+                  ) : null}
+                  {!quota.statusText && quota.reset ? (
+                    <HStack spacing={3}>
+                      {headerText(`· ${quota.reset.remaining}%`)}
+                      {quota.resetParts?.[0] ? headerText(quota.resetParts[0]) : null}
+                      <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(quota.reset.level !== "normal" ? colors.quotaBarSpare : colors.textTertiary)]}>
+                        {quota.reset.time}
+                      </Text>
+                      {quota.resetParts?.[1] ? headerText(quota.resetParts[1]) : null}
+                    </HStack>
+                  ) : null}
+                </HStack>
+              ) : undefined,
+            })}
+          >
+            {group.rows.map((row) => renderPluginEngineRow(group.key, row))}
+          </Section>
+        );
+      })}
+      {otherGroups.map(renderModelGroup)}
+      {p.otherModels ? (
+        <Section>
+          {pickerRow({
+            key: "other-models",
+            testID: `${p.testID}.otherModels`,
+            title: t("models.picker.hiddenModels", {
+              count: p.otherModels.count,
+              defaultValue: t("models.picker.otherModels", { count: p.otherModels.count }),
+            }),
+            accessibility: t("models.picker.hiddenModels", {
+              count: p.otherModels.count,
+              defaultValue: t("models.picker.otherModels", { count: p.otherModels.count }),
+            }),
+            selected: false,
+            disabled: false,
+            onPress: p.otherModels.onToggle,
+            trailing: (
+              <HStack modifiers={[frame({ width: 36, height: ROW_MIN_HEIGHT })]}>
+                <Glyph icon={p.otherModels.expanded ? ChevronDown : ChevronRight} size={iconSize.xs} color={colors.textTertiary} />
+              </HStack>
+            ),
+          })}
+        </Section>
+      ) : null}
+      {p.otherModels?.groups.map(renderModelGroup)}
+      {!p.fallbackOption && !p.otherModels && !p.groups.length && !p.pluginEngines?.groups.length && !p.modelGroups?.rows.length && !p.modelGroups?.managedMeta && !p.modelGroups?.unsupportedNotice ? (
+        <Section>
+          <Text
+            modifiers={[
+              font({ textStyle: "subheadline" }),
+              foregroundStyle(colors.textTertiary),
+              multilineTextAlignment("center"),
+              // 一句话的提示(「还没有收藏……」)要折行：两边留白，不贴着面板边。
+              padding({ horizontal: 28 }),
+              frame({ maxWidth: Infinity, minHeight: 88 }),
+              ...plainRow,
+            ]}
+            testID={`${p.testID}.empty`}
+          >
             {p.loading ? t("models.picker.loadingDefault") : p.emptyHint}
+          </Text>
+        </Section>
+      ) : null}
+      {p.catalogDeviceLabel ? (
+        <Section>
+          <Text
+            modifiers={[
+              font({ textStyle: "caption" }),
+              foregroundStyle(colors.textTertiary),
+              multilineTextAlignment("center"),
+              frame({ maxWidth: Infinity }),
+              ...plainRow,
+            ]}
+            testID={`${p.testID}.catalogDevice`}
+          >
+            {t("models.unified.catalogDevice", { device: p.catalogDeviceLabel })}
           </Text>
         </Section>
       ) : null}
     </>
   );
-  const sourceRow = (item: (typeof p.filters)[number]) => (
-    <ComposerNativeRow
-      key={item.id}
-      title={item.remote?.providerLabel ?? item.label}
-      subtitle={[item.quota?.label, item.sourceUnavailableReason].filter(Boolean).join(" · ")}
-      subtitleContent={item.sourceUnavailableReason ? (
-        <VStack alignment="leading" spacing={2}>
-          {item.quota?.label ? (
-            <Text modifiers={[font({ textStyle: "caption" }), foregroundStyle(colors.textSecondary)]}>{item.quota.label}</Text>
-          ) : null}
-          <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.textSecondary)]}>
-            {item.sourceUnavailableReason}
-          </Text>
-        </VStack>
-      ) : undefined}
-      testID={`${p.testID}.source.${item.id}`}
-      selected={p.filter === item.id}
-      selectionIcon={mark(Check)}
-      leading={
-        item.providerMark || item.pluginEngineMark ? (
-          <VStack spacing={2}>
-            <NativeMark>
-              <ProviderSourceMark filter={item} />
-            </NativeMark>
-            {typeof item.quota?.remaining === 'number' ? (
-              <RNHostView matchContents>
-                <ModelQuotaBar
-                  remaining={item.quota.remaining}
-                  label={item.quota.label}
-                  testID={`${p.testID}.source.${item.id}.quota`}
-                />
-              </RNHostView>
-            ) : null}
-            {item.quota?.members?.map((member, index) => typeof member.remaining === 'number' ? (
-              <RNHostView matchContents key={index}>
-                <ModelQuotaBar remaining={member.remaining} label={member.label}
-                  testID={`${p.testID}.source.${item.id}.quota.${index}`} />
-              </RNHostView>
-            ) : null)}
-          </VStack>
-        ) : (
-          mark(
-            item.id === "favorites" ? Star : LayoutGrid,
-            item.id === "favorites" && p.filter === "favorites",
-          )
-        )
-      }
-      onPress={() => {
-        p.onFilter(item.id);
-        setPage(null);
-      }}
-    />
+
+  // ── 详情页(更多设置)：引擎、推理强度、速度、恢复推荐、收藏 ─────────────────────────────────
+  /** 详情页行首 / 选中标：对勾与收藏星，与 Desktop 同一份 lucide 图形。 */
+  const symbol = (name: "check" | "star" | "star.fill", filled = false) => (
+    <RowLeading>
+      {name === "check" ? (
+        <Check color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.medium} />
+      ) : (
+        <Star
+          color={filled ? colors.textPrimary : colors.textSecondary}
+          size={iconSize.lg}
+          strokeWidth={iconStroke.regular}
+          fill={name === "star.fill" ? colors.textPrimary : "none"}
+        />
+      )}
+    </RowLeading>
   );
-  // 来源页分块:被控电脑自己的格一块,其他电脑每台一块。
-  const sourceGroups = groupSourceFilters(p.filters);
+  const hint = (value: string, testID?: string) => (
+    <Text testID={testID} modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.textSecondary)]}>
+      {value}
+    </Text>
+  );
+  /** 详情页分区上下的小字：上面写这是哪个来源的哪个模型，下面写这一区现在的状态或这个操作的后果。不占一张卡片。 */
+  const sectionNote = (value: string, testID?: string) => (
+    <Text
+      testID={testID}
+      modifiers={[
+        font({ textStyle: "footnote" }),
+        foregroundStyle(colors.textTertiary),
+        multilineTextAlignment("leading"),
+        frame({ maxWidth: Infinity, alignment: "leading" }),
+      ]}
+    >
+      {value}
+    </Text>
+  );
+  const rootActive = !options && !pluginOptions && !page;
+  // 打开时滚到当前选中的那一行。它本来就在头几行里时不滚：滚了反而把分组标题顶到固定的那几层下面。
+  const initialScrollTargetId = (() => {
+    let before = (p.fallbackOption ? 1 : 0) + (p.modelGroups?.managedMeta ? 1 : 0);
+    const visit = (groupKey: string, rows: readonly { key: string; selected: boolean }[]) => {
+      for (const row of rows) {
+        if (row.selected) return `${groupKey}:${row.key}`;
+        before += 1;
+      }
+      return null;
+    };
+    let found = favoritesGroup
+      ? visit(
+          favoritesGroup.key,
+          (favoritesGroup.items ?? favoritesGroup.rows.map((row) => ({ kind: "model" as const, row }))).map((item) =>
+            item.kind === "modelGroup"
+              ? { key: item.row.id, selected: item.row.selected }
+              : { key: item.row.key, selected: item.row.selected },
+          ),
+        )
+      : null;
+    if (!found && p.modelGroups?.rows.length) {
+      found = visit(
+        "model-group",
+        p.modelGroups.rows.map((row) => ({ key: row.id, selected: row.selected })),
+      );
+    }
+    for (const group of p.pluginEngines?.groups ?? []) found ??= visit(group.key, group.rows);
+    for (const group of otherGroups) found ??= visit(group.key, group.rows);
+    return !navigated && found && before >= 4 ? found : undefined;
+  })();
   return (
     <ComposerSheet
       nativeContent
@@ -536,25 +1344,16 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
       onClose={p.onClose}
       onBack={page ? () => setPage(null) : p.onBack}
       backLabel={t("models.picker.backToModels")}
-      title={
-        page === "sources"
-          ? t("models.unified.source")
-          : page === "harness"
-            ? t("models.unified.harness")
-            : p.title
-      }
+      // 列表页不占一行标题：搜索框就是这一页的头。详情页与上一级带返回的入口照旧有标题。
+      title={page === "harness" ? t("models.unified.harness") : rootActive && !p.onBack ? "" : p.title}
       testID={p.testID}
       nativeRoot={{
-        active: !options && !pluginOptions && !page,
+        active: rootActive,
         header: listHeader,
         content: listContent,
-        initialScrollTargetId:
-          p.groups.flatMap(group =>
-            group.rows.filter(row => row.selected).map(row => `${group.key}:${row.key}`)
-          )[0] ??
-          (p.pluginEngines?.groups ?? []).flatMap(group =>
-            group.rows.filter(row => row.selected).map(row => `${group.key}:${row.key}`)
-          )[0],
+        initialScrollTargetId,
+        // 换来源、换页签、进出搜索都从头看起，不留着上一个视图滚到一半的位置。
+        scrollResetKey: searching ? "search" : `${p.filter}/${p.subTabs?.active ?? ""}`,
       }}
     >
       {p.error ? (
@@ -562,60 +1361,63 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
           <NativeErrorNotice message={p.error} />
         </Section>
       ) : null}
-      {page === "sources" ? (
-        <>
-          <Section>{sourceGroups.local.map(sourceRow)}</Section>
-          {/* 其他电脑的供应商:每台电脑单独一块,块标题是电脑名。 */}
-          {sourceGroups.devices.map((device) => (
-            <Section key={device.deviceId} title={device.name}>
-              {device.filters.map(sourceRow)}
-            </Section>
-          ))}
-        </>
-      ) : page === "harness" && options && config ? (
-        <Section>
-          {options.agents.map((agent) => (
-            <ComposerNativeRow
-              key={agent}
-              title={mobileAgentLabel(agent)}
-              leading={
-                <NativeMark>
-                  <MobileAgentMark
-                    agentKind={agent}
-                    color={colors.textSecondary}
-                  />
-                </NativeMark>
-              }
-              selected={config.agent === agent}
-              selectionIcon={mark(Check)}
-              disabled={p.busy}
-              onPress={() => {
-                const cap = options.row.entry.capabilities[agent];
-                if (!cap) return;
-                options.onChange({
-                  ...config,
-                  agent,
-                  modelId: cap.wireModelId,
-                  effort: cap.defaultEffort ?? cap.efforts[0] ?? "",
-                  fast: false,
-                });
-                setPage(null);
-              }}
-            />
-          ))}
-        </Section>
-      ) : options && config ? (
+      {page === "harness" && options && config ? (
         <>
           <Section>
-            <Text
-              modifiers={[
-                foregroundStyle(colors.textSecondary),
-                font({ textStyle: "footnote" }),
-              ]}
-            >
-              {options.context}
-            </Text>
+            {options.agents.map((agent) => (
+              <ComposerNativeRow
+                key={agent}
+                title={mobileAgentLabel(agent)}
+                leading={
+                  <RowLeading>
+                    <MobileAgentMark agentKind={agent} color={colors.textSecondary} size={iconSize.lg} />
+                  </RowLeading>
+                }
+                selected={config.agent === agent && !(options.hostRoutedHarnesses?.some((h) => h.selected))}
+                selectionIcon={symbol("check", true)}
+                disabled={p.busy}
+                onPress={() => {
+                  const cap = options.row.entry.capabilities[agent];
+                  if (!cap) return;
+                  options.onChange({
+                    ...config,
+                    agent,
+                    modelId: cap.wireModelId,
+                    effort: cap.defaultEffort ?? cap.efforts[0] ?? "",
+                    fast: false,
+                  });
+                  setPage(null);
+                }}
+                testID={`${p.testID}.harness.${agent}`}
+              />
+            ))}
           </Section>
+          {options.hostRoutedHarnesses?.length ? (
+            <Section title={t("models.unified.hostRoutedHarness")}>
+              {options.hostRoutedHarnesses.map((harness) => (
+                <ComposerNativeRow
+                  key={harness.key}
+                  title={harness.name}
+                  leading={
+                    <RowLeading>
+                      <PluginEngineMark iconDataUrl={harness.iconDataUrl} size={iconSize.action} />
+                    </RowLeading>
+                  }
+                  selected={harness.selected}
+                  selectionIcon={symbol("check", true)}
+                  disabled={p.busy}
+                  onPress={() => {
+                    harness.onSelect();
+                    setPage(null);
+                  }}
+                  testID={`${p.testID}.harness.plugin.${harness.key}`}
+                />
+              ))}
+            </Section>
+          ) : null}
+        </>
+      ) : options && config ? (
+        <>
           {options.onEditFavorite ? (
             <Section>
               <ComposerNativeRow
@@ -626,34 +1428,39 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               />
             </Section>
           ) : null}
-          {options.editingFavorite ? (
-            <Section>
-              <Text
-                modifiers={[
-                  font({ textStyle: "footnote" }),
-                  foregroundStyle(colors.textSecondary),
-                ]}
-              >
-                {t("models.unified.editFavoriteHint")}
-              </Text>
-            </Section>
-          ) : null}
-          <Section>
-            <ComposerNativeRow
-              title={t("models.unified.harness")}
-              subtitle={mobileAgentLabel(config.agent)}
-              leading={
-                <NativeMark>
-                  <MobileAgentMark
-                    agentKind={config.agent}
-                    color={colors.textSecondary}
-                  />
-                </NativeMark>
-              }
+          {/* 参数这一区：上面写来源和上下文，下面写现在是推荐设置还是改过了。 */}
+          <Section
+            header={sectionNote(options.context)}
+            footer={sectionNote(
+              options.editingFavorite
+                ? t("models.unified.editFavoriteHint")
+                : t(options.canReset ? "models.unified.customized" : "models.unified.usingRecommended"),
+              options.editingFavorite ? undefined : `${p.testID}.configState`,
+            )}
+          >
+            <Button
               onPress={() => setPage("harness")}
-              disabled={p.busy}
               testID={`${p.testID}.harness`}
-            />
+              modifiers={[
+                buttonStyle("plain"),
+                disabled(p.busy),
+                accessibilityLabel(`${t("models.unified.harness")}, ${mobileAgentLabel(config.agent)}`),
+                // 和下面两行系统控件等高，整行都能点。
+                listRowInsets({ top: 0, bottom: 0, leading: 20, trailing: 20 }),
+              ]}
+            >
+              <HStack spacing={6} modifiers={[frame({ maxWidth: Infinity, minHeight: ROW_MIN_HEIGHT }), contentShape(shapes.rectangle())]}>
+                <Text modifiers={[font({ textStyle: "body" })]}>{t("models.unified.harness")}</Text>
+                <Spacer />
+                <InlineMark size={iconSize.md}>
+                  <MobileAgentMark agentKind={config.agent} color={colors.textSecondary} size={iconSize.md} />
+                </InlineMark>
+                <Text modifiers={[font({ textStyle: "body" }), foregroundStyle(colors.textPrimary), lineLimit(1)]}>
+                  {mobileAgentLabel(config.agent)}
+                </Text>
+                <Glyph icon={ChevronRight} size={iconSize.xs} color={colors.textTertiary} />
+              </HStack>
+            </Button>
             {options.row.entry.capabilities[config.agent]?.efforts.length ? (
               <Picker
                 label={t("models.options.reasoningEffort")}
@@ -661,7 +1468,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                 onSelectionChange={(effort: string) =>
                   options.onChange({ ...config, effort })
                 }
-                modifiers={[pickerStyle("menu"), disabled(p.busy)]}
+                modifiers={[pickerStyle("menu"), disabled(p.busy), tint(colors.textSecondary)]}
                 testID={`${p.testID}.effort`}
               >
                 {options.row.entry.capabilities[config.agent]!.efforts.map(
@@ -678,13 +1485,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               ?.supportsUltrafastMode ? (
               <Picker
                 label={t("models.options.speed.label")}
-                selection={
-                  config.fast === "ultrafast"
-                    ? "ultrafast"
-                    : config.fast
-                      ? "fast"
-                      : "standard"
-                }
+                selection={quickSpeedOf(config.fast)}
                 onSelectionChange={(value: string) =>
                   options.onChange({
                     ...config,
@@ -692,7 +1493,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                       value === "ultrafast" ? "ultrafast" : value === "fast",
                   })
                 }
-                modifiers={[pickerStyle("menu"), disabled(p.busy)]}
+                modifiers={[pickerStyle("menu"), disabled(p.busy), tint(colors.textSecondary)]}
                 testID={`${p.testID}.speed`}
               >
                 {(["standard", "fast", "ultrafast"] as const).map((value) => (
@@ -702,61 +1503,23 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                 ))}
               </Picker>
             ) : options.fastCapable ? (
-              <HStack>
-                {mark(Zap, true)}
-                <Toggle
-                  label={t("models.options.fastMode")}
-                  isOn={!!config.fast}
-                  onIsOnChange={(fast) => options.onChange({ ...config, fast })}
-                  modifiers={[disabled(p.busy), tint(colors.inputCaret)]}
-                  testID={`${p.testID}.fast`}
-                />
-              </HStack>
+              <Toggle
+                label={t("models.options.fastMode")}
+                isOn={!!config.fast}
+                onIsOnChange={(fast) => options.onChange({ ...config, fast })}
+                modifiers={[disabled(p.busy), tint(colors.inputCaret)]}
+                testID={`${p.testID}.fast`}
+              />
             ) : null}
           </Section>
-          {!options.editingFavorite ? (
-            <Section>
-              <Text
-                testID={`${p.testID}.configState`}
-                modifiers={[
-                  font({ textStyle: "footnote" }),
-                  foregroundStyle(colors.textSecondary),
-                ]}
-              >
-                {t(
-                  options.canReset
-                    ? "models.unified.customized"
-                    : "models.unified.usingRecommended",
-                )}
-              </Text>
-              {options.canReset ? (
-                <ComposerNativeRow
-                  title={t("models.unified.restoreRecommended")}
-                  onPress={options.onReset}
-                  disabled={p.busy}
-                  testID={`${p.testID}.reset`}
-                />
-              ) : null}
-              <Text
-                modifiers={[
-                  font({ textStyle: "footnote" }),
-                  foregroundStyle(colors.textSecondary),
-                ]}
-              >
-                {t("models.unified.resetScopeHint")}
-              </Text>
-            </Section>
-          ) : null}
-          {options.price ? (
-            <Section>
-              <Text
-                modifiers={[
-                  font({ textStyle: "footnote" }),
-                  foregroundStyle(colors.textSecondary),
-                ]}
-              >
-                {options.price}
-              </Text>
+          {!options.editingFavorite && options.canReset ? (
+            <Section footer={sectionNote(t("models.unified.resetScopeHint"))}>
+              <ComposerNativeRow
+                title={t("models.unified.restoreRecommended")}
+                onPress={options.onReset}
+                disabled={p.busy}
+                testID={`${p.testID}.reset`}
+              />
             </Section>
           ) : null}
           {options.editingFavorite ? (
@@ -775,7 +1538,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               />
             </Section>
           ) : (
-            <Section title={t("models.unified.currentConfiguration")}>
+            <Section footer={sectionNote(t(isFavorite ? "models.unified.removeFavoriteHint" : "models.unified.saveFavoriteHint"))}>
               <ComposerNativeRow
                 title={t(
                   isFavorite
@@ -783,51 +1546,18 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                     : "models.unified.favoriteConfiguration",
                 )}
                 subtitle={options.configurationSummary}
-                leading={mark(Star, isFavorite)}
+                leading={symbol(isFavorite ? "star.fill" : "star", isFavorite)}
                 disabled={p.busy || options.favoritesDisabled}
                 onPress={options.onFavorite}
                 testID={`${p.testID}.favorite`}
               />
-              <Text
-                modifiers={[
-                  font({ textStyle: "footnote" }),
-                  foregroundStyle(colors.textSecondary),
-                ]}
-              >
-                {t(
-                  isFavorite
-                    ? "models.unified.removeFavoriteHint"
-                    : "models.unified.saveFavoriteHint",
-                )}
-              </Text>
             </Section>
           )}
-          {options.notice ? (
-            <Section>
-              <Text
-                testID={`${p.testID}.notice`}
-                modifiers={[
-                  font({ textStyle: "footnote" }),
-                  foregroundStyle(colors.textSecondary),
-                ]}
-              >
-                {options.notice}
-              </Text>
-            </Section>
-          ) : null}
+          {options.price ? <Section>{hint(options.price)}</Section> : null}
+          {options.notice ? <Section>{hint(options.notice, `${p.testID}.notice`)}</Section> : null}
         </>
       ) : pluginOptions ? (
         <>
-          <Section>
-            <Text
-              modifiers={[
-                foregroundStyle(colors.textSecondary),
-                font({ textStyle: "footnote" }),
-              ]}
-            >
-              {pluginOptions.context}
-            </Text>
-          </Section>
           {pluginOptions.onEditFavorite ? (
             <Section>
               <ComposerNativeRow
@@ -838,20 +1568,11 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               />
             </Section>
           ) : null}
-          {pluginOptions.editingFavorite ? (
-            <Section>
-              <Text
-                modifiers={[
-                  font({ textStyle: "footnote" }),
-                  foregroundStyle(colors.textSecondary),
-                ]}
-              >
-                {t("models.unified.editFavoriteHint")}
-              </Text>
-            </Section>
-          ) : null}
           {pluginOptions.efforts.length > 1 ? (
-            <Section>
+            <Section
+              header={sectionNote(pluginOptions.context)}
+              {...(pluginOptions.editingFavorite ? { footer: sectionNote(t("models.unified.editFavoriteHint")) } : {})}
+            >
               <Picker
                 label={t("models.options.reasoningEffort")}
                 selection={pluginOptions.effort ?? pluginOptions.efforts[0]!}
@@ -859,7 +1580,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                   const next = pluginOptions.efforts.find((item) => item === effort);
                   if (next) pluginOptions.onChangeEffort(next);
                 }}
-                modifiers={[pickerStyle("menu"), disabled(p.busy)]}
+                modifiers={[pickerStyle("menu"), disabled(p.busy), tint(colors.textSecondary)]}
                 testID={`${p.testID}.effort`}
               >
                 {pluginOptions.efforts.map((effort) => (
@@ -869,7 +1590,10 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                 ))}
               </Picker>
             </Section>
-          ) : null}
+          ) : (
+            // 没有可调的强度：这一页只剩收藏，来源那行字照样写在最上面。
+            <Section>{hint(pluginOptions.context)}</Section>
+          )}
           {pluginOptions.editingFavorite ? (
             <Section>
               <ComposerNativeRow
@@ -886,7 +1610,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               />
             </Section>
           ) : (
-            <Section title={t("models.unified.currentConfiguration")}>
+            <Section footer={sectionNote(t(pluginOptions.isFavorite ? "models.unified.removeFavoriteHint" : "models.unified.saveFavoriteHint"))}>
               <ComposerNativeRow
                 title={t(
                   pluginOptions.isFavorite
@@ -894,38 +1618,14 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                     : "models.unified.favoriteConfiguration",
                 )}
                 subtitle={pluginOptions.configurationSummary}
-                leading={mark(Star, pluginOptions.isFavorite)}
+                leading={symbol(pluginOptions.isFavorite ? "star.fill" : "star", pluginOptions.isFavorite)}
                 disabled={p.busy || pluginOptions.favoritesDisabled}
                 onPress={pluginOptions.onFavorite}
                 testID={`${p.testID}.favorite`}
               />
-              <Text
-                modifiers={[
-                  font({ textStyle: "footnote" }),
-                  foregroundStyle(colors.textSecondary),
-                ]}
-              >
-                {t(
-                  pluginOptions.isFavorite
-                    ? "models.unified.removeFavoriteHint"
-                    : "models.unified.saveFavoriteHint",
-                )}
-              </Text>
             </Section>
           )}
-          {pluginOptions.notice ? (
-            <Section>
-              <Text
-                testID={`${p.testID}.notice`}
-                modifiers={[
-                  font({ textStyle: "footnote" }),
-                  foregroundStyle(colors.textSecondary),
-                ]}
-              >
-                {pluginOptions.notice}
-              </Text>
-            </Section>
-          ) : null}
+          {pluginOptions.notice ? <Section>{hint(pluginOptions.notice, `${p.testID}.notice`)}</Section> : null}
         </>
       ) : null}
     </ComposerSheet>

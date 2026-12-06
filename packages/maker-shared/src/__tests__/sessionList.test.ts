@@ -1,5 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 import {
   compareSessionListStrings,
   buildRemoteSessionListContext,
@@ -8,7 +9,10 @@ import {
   buildSessionMessagePreviewIndex,
   buildSessionScheduleIndex,
   deviceSessionEmptyState,
+  getImSidebarSessionChannel,
   getRemoteSessionPreviewCollapse,
+  isAutomationHiddenSidebarSession,
+  isImSidebarSession,
   remoteSessionControlsSummary,
   remoteSessionFilterLabel,
   remoteSessionOverviewCopy,
@@ -1251,4 +1255,177 @@ it('derives an active follow-up from active current targets, independently of th
   const retargeted = buildSessionScheduleIndex([{ ...bound, targetSessionId: 'new-task' }, stopped], runs);
   expect(retargeted.get('s1')?.hasActiveFollowUp).toBe(false);
   expect(retargeted.get('new-task')).toMatchObject({ hasActiveFollowUp: true, running: false, latestRunAt: 0 });
+});
+
+/*
+ * 测试价值（修复历史 → 性质）
+ * - 生产入口与可观察结果：buildRemoteSessionSections / summarizeRemoteSessionOverview /
+ *   buildSessionMessagePreviewIndex；用户看到的是手机与远程列表里的项目分区数、分区标题、
+ *   概览「N 个项目」以及任务行的附件预览。
+ * - Bug 依据：e35ad04219c（Windows 路径不同写法拆成多个分区、项目数重复计数）、
+ *   04949fb1bb1（Windows worktree 容器目录大小写没折叠）、5f00bbfc11c（带空白的目录标题变空白）、
+ *   1604b4f21a9（POSIX 上以反斜杠开头的路径被当成 Windows 折叠大小写）、
+ *   83ecbbb543c（Windows 附件预览露出整段路径）、06dd3e38857（搜索/状态筛选后项目别名变化）。
+ * - 现有覆盖缺口：上方用例各钉一对写法；修复反复出现在「同一项目的另一种拼写」上，这里对
+ *   分隔符、大小写、尾斜杠、外围空白、worktree 容器与筛选条件生成组合。
+ * - 最小失败输入：`C:\Repo\App` 与 `c:/repo/app/`、` /repo/app/ `、`C:\work\report.pdf`。
+ * - tier：unit（纯数据）。实测耗时：新增块约 0.3 秒。
+ */
+describe('properties from fix history', () => {
+  const now = new Date('2026-01-01T00:10:00.000Z').getTime();
+  const opts = (seed: number, numRuns = 150) => ({ seed, numRuns });
+  const seg = fc.constantFrom('Repo', 'app', 'Work Space', '项目', 'a.b', 'X1');
+  const projectSections = (sections: ReturnType<typeof buildRemoteSessionSections>) =>
+    sections.filter((section) => section.key.startsWith('project:'));
+  const randomCase = (text: string, flips: boolean[]) =>
+    [...text].map((ch, i) => (flips[i % flips.length] ? ch.toUpperCase() : ch.toLowerCase())).join('');
+  // One Windows project spelled the many ways hosts, shells and agents report it.
+  const windowsSpelling = fc.record({
+    sep: fc.constantFrom('\\', '/'),
+    flips: fc.array(fc.boolean(), { minLength: 1, maxLength: 5 }),
+    trailing: fc.constantFrom('', '\\', '/', '//'),
+    pad: fc.constantFrom('', ' ', '  \t'),
+    worktree: fc.option(fc.tuple(fc.constantFrom('.cindy-worktrees', '.xdt-worktrees', '.worktrees'), fc.constantFrom('brave-turing', 'x')), { nil: undefined }),
+  });
+  const spell = (drive: string, segs: string[], w: { sep: string; flips: boolean[]; trailing: string; pad: string; worktree?: [string, string] }) => {
+    const parts = [`${drive}:`, ...segs, ...(w.worktree ?? [])];
+    return `${w.pad}${randomCase(parts.join(w.sep), w.flips)}${w.trailing}${w.pad}`;
+  };
+
+  it('every spelling of one Windows project lands in exactly one section, counted once', () => {
+    fc.assert(
+      fc.property(fc.constantFrom('C', 'd'), fc.array(seg, { minLength: 1, maxLength: 3 }), fc.array(windowsSpelling, { minLength: 2, maxLength: 5 }), (drive, segs, spellings) => {
+        const sessions = spellings.map((w, i) => session(`s${i}`, { workingDir: spell(drive, segs, w) }));
+        const sections = projectSections(buildRemoteSessionSections(sessions, now));
+        expect([sessions.map((row) => row.workingDir), sections.length]).toEqual([sessions.map((row) => row.workingDir), 1]);
+        expect(sections[0].data.length).toBe(sessions.length);
+        expect(summarizeRemoteSessionOverview(sessions, new Map(), new Map()).projectCount).toBe(1);
+        // The title is the project folder name, never blank and never a worktree name.
+        expect(sections[0].title.toLowerCase()).toBe(segs.at(-1)!.toLowerCase());
+      }),
+      opts(0x4e01),
+    );
+  });
+
+  it('the overview project count always equals the number of project sections', () => {
+    const dir = fc.oneof(
+      fc.tuple(fc.constantFrom('C', 'd'), fc.array(seg, { minLength: 1, maxLength: 2 }), windowsSpelling).map(([d, segs, w]) => spell(d, segs, w)),
+      fc.tuple(fc.array(seg, { minLength: 1, maxLength: 2 }), fc.constantFrom('', '/'), fc.constantFrom('', ' ')).map(([segs, t, pad]) => `${pad}/${segs.join('/')}${t}${pad}`),
+      fc.array(seg, { minLength: 1, maxLength: 2 }).map((segs) => `\\${segs.join('\\')}`),
+    );
+    fc.assert(
+      fc.property(fc.array(fc.tuple(dir, fc.option(dir, { nil: undefined })), { minLength: 1, maxLength: 8 }), (rows) => {
+        const sessions = rows.map(([workingDir, projectDir], i) => session(`s${i}`, { workingDir, ...(projectDir ? { projectDir } : {}) }));
+        const sections = projectSections(buildRemoteSessionSections(sessions, now));
+        expect(summarizeRemoteSessionOverview(sessions, new Map(), new Map()).projectCount).toBe(sections.length);
+        for (const section of sections) expect(section.title.trim()).not.toBe('');
+      }),
+      opts(0x4e02),
+    );
+  });
+
+  // 1604b4f21a9: only drive / UNC spellings are Windows; POSIX names stay case-sensitive.
+  it('POSIX paths (including a leading single backslash) keep case-distinct projects apart', () => {
+    fc.assert(
+      fc.property(fc.array(seg, { minLength: 1, maxLength: 3 }), fc.constantFrom('/', '\\'), (segs, lead) => {
+        fc.pre(segs.join('') !== segs.join('').toLowerCase());
+        const path = `${lead}${segs.join(lead)}`;
+        const sessions = [session('upper', { workingDir: path }), session('lower', { workingDir: path.toLowerCase() })];
+        expect(projectSections(buildRemoteSessionSections(sessions, now))).toHaveLength(2);
+        expect(summarizeRemoteSessionOverview(sessions, new Map(), new Map()).projectCount).toBe(2);
+      }),
+      opts(0x4e03),
+    );
+  });
+
+  // 83ecbbb543c: attachment previews show only the file name, whatever the host's separator.
+  it('attachment previews show only the basename for any path spelling', () => {
+    const name = fc.tuple(fc.constantFrom('report', '报告 final', 'a.b'), fc.constantFrom('.pdf', '.png', '')).map(([b, e]) => `${b}${e}`);
+    fc.assert(
+      fc.property(fc.array(seg, { maxLength: 3 }), name, fc.constantFrom('C:\\', '/', '\\\\nas\\share\\', ''), fc.constantFrom('\\', '/'), fc.constantFrom('path', 'name', 'fileName'), (segs, file, root, sep, key) => {
+        const full = `${root}${[...segs, file].join(sep)}`;
+        const index = buildSessionMessagePreviewIndex(['s'], () => [
+          message('s', 'm1', 'user', { files: [{ [key]: full }] }, '2026-01-01T00:01:00.000Z'),
+        ]);
+        expect(index.get('s')).toBe(`附件 ${file}`);
+      }),
+      opts(0x4e04),
+    );
+  });
+
+  // 06dd3e38857: a project's alias is resolved from all of its members, so search and status
+  // filters can hide rows but never rename the project.
+  it('project titles do not change under search or status filters', () => {
+    const projectAliases = new Map([['device:computer-a:/repo/Alpha', 'Alias Alpha']]);
+    const row = fc.record({
+      dir: fc.constantFrom('/repo/Alpha', '/repo/Alpha/', '/repo/Alpha/.cindy-worktrees/w1', '/repo/Beta'),
+      ssh: fc.boolean(),
+      archived: fc.boolean(),
+      title: fc.constantFrom('one', 'two', 'three'),
+    });
+    fc.assert(
+      fc.property(fc.array(row, { minLength: 1, maxLength: 6 }), fc.constantFrom('', 'one', 'two'), fc.constantFrom('all', 'active', 'archived'), (rows, searchQuery, statusFilter) => {
+        const sessions = rows.map((r, i) => session(`s${i}`, {
+          title: r.title,
+          workingDir: r.dir,
+          deviceLinkDeviceId: 'computer-a',
+          status: r.archived ? 'archived' : 'active',
+          ...(r.ssh ? { remoteHostId: 'ssh-a' } : {}),
+        } as Partial<RemoteSession>));
+        const unfiltered = new Map(projectSections(buildRemoteSessionSections(sessions, now, { projectAliases })).map((section) => [section.key, section.title]));
+        const filtered = projectSections(buildRemoteSessionSections(sessions, now, {
+          projectAliases,
+          searchQuery,
+          statusFilter: statusFilter as 'all' | 'active' | 'archived',
+        }));
+        for (const section of filtered) expect([section.key, section.title]).toEqual([section.key, unfiltered.get(section.key)]);
+      }),
+      opts(0x4e05),
+    );
+  });
+});
+
+// Unit: unified IM task classifier covers built-in personal/official channels (incl. X), companion IM lanes,
+// and host-projected plugin/Slack imChannel while excluding internal companion groups, ordinary plugins, and desktop tasks.
+describe('isImSidebarSession / getImSidebarSessionChannel', () => {
+  it.each([
+    ['personal wechat', { source: 'wechat' }, 'wechat'],
+    ['personal feishu', { source: 'feishu' }, 'feishu'],
+    ['official X', { source: 'x' }, 'x'],
+    ['official discord-hook', { source: 'discord-hook' }, 'discord'],
+    ['official slack projected via imChannel', { source: 'desktop', imChannel: 'slack' }, 'slack'],
+    ['IM plugin projected via imChannel', { source: 'plugin', imChannel: 'wechat' }, 'wechat'],
+    ['IM plugin via imProject fallback', { source: 'plugin', imChannel: 'im' }, 'im'],
+    ['companion IM channel with channel name', { source: 'bot', companion: { id: 'b1', role: 'channel', channel: 'telegram' } }, 'telegram'],
+    ['companion IM channel from older host without channel field', { source: 'bot', companion: { id: 'b1', role: 'channel' } }, 'im'],
+    ['ordinary desktop task', { source: 'desktop' }, null],
+    ['ordinary plugin task without imChannel', { source: 'plugin' }, null],
+    ['plugin page', { source: 'plugin-page' }, null],
+    ['scheduler task', { source: 'scheduler' }, null],
+    ['internal companion group chat', { source: 'bot', companion: { id: 'b1', role: 'group' } }, null],
+    ['companion routine', { source: 'bot', companion: { id: 'b1', role: 'routine', routineId: 'r1' } }, null],
+  ] as const)('classifies %s', (_label, input, expectedChannel) => {
+    expect(getImSidebarSessionChannel(input)).toBe(expectedChannel);
+    expect(isImSidebarSession(input)).toBe(expectedChannel !== null);
+  });
+});
+
+// Unit: unified hideAutomations classifier aligns with "Sent by automation task" turns and older-host active follow-ups
+// while keeping canonical companion chats and human-replied tasks visible.
+describe('isAutomationHiddenSidebarSession', () => {
+  it('hides automation-generated, automation-sent, and older-host active follow-up tasks without hiding human or canonical chats', () => {
+    const activeRun = { hasActiveFollowUp: true, latestRunAt: 1_700_000_000_000 };
+    const unrunFollowUp = { hasActiveFollowUp: true, latestRunAt: 0 };
+    const pausedRun = { hasActiveFollowUp: false, latestRunAt: 1_700_000_000_000 };
+
+    expect(isAutomationHiddenSidebarSession({ source: 'scheduler', title: 'Daily' })).toBe(true);
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#15717', lastUserTurnFromAutomation: true })).toBe(true);
+    // New host explicitly reports human latest turn -> stays visible even if an active schedule is still attached.
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#15717', lastUserTurnFromAutomation: false }, activeRun)).toBe(false);
+    // Older host omits lastUserTurnFromAutomation -> falls back to active follow-up that has actually fired.
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#1961' }, activeRun)).toBe(true);
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: 'Group chat' }, unrunFollowUp)).toBe(false);
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: 'Paused human chat' }, pausedRun)).toBe(false);
+    expect(isAutomationHiddenSidebarSession({ source: 'bot', title: 'Cindy', companion: { role: 'canonical' } }, activeRun)).toBe(false);
+  });
 });

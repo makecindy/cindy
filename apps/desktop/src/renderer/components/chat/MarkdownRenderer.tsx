@@ -1,5 +1,7 @@
 import { DownloadImageMenuItem } from '@/components/chat/DownloadImageMenuItem';
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
+import { describeExternalLink, externalLinkLabel } from '@cindy/maker-shared/external-link';
+import { GITHUB_LINK_CHIP_CLASS, GithubLinkChipBody, type GithubLinkInfo } from './GithubLinkChip';
 import { SettingsLinkChip } from './SettingsLinkChip';
 import '@/styles/chatContentDirection.css';
 import { VideoSitePreview } from './VideoSitePreview';
@@ -28,6 +30,8 @@ import { CHAT_CODE_CLASS, CHAT_CODE_SURFACE_CLASS, CHAT_ICON_BUTTON_CLASS } from
 import { createElement, memo, useId, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo, isValidElement, type HTMLAttributes, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { remarkGroupMessageLines } from './remarkGroupMessageLines';
+import { remarkUnicodeListMarkers } from './remarkUnicodeListMarkers';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkMath from 'remark-math';
 import { rehypeHighlightShared } from './rehypeHighlightShared';
@@ -99,7 +103,7 @@ import {
   isDeepLinkProtocol,
   isDeepLinkUrl,
 } from '../../../shared/deepLinkSchemes';
-import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
+import { rewriteToRemoteMediaOrigin, REMOTE_MEDIA_SCHEME, type RemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { toast } from '@/lib/toast';
@@ -123,8 +127,8 @@ import { registerMedia } from '@/lib/mediaPlaybackBus';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { SessionHandoffCard } from './SessionHandoffCard';
 import { SessionLinkChip } from './SessionLinkChip';
@@ -138,6 +142,8 @@ import { ChatVideoView } from './ChatVideoView';
 import { isManagedMarkdownVideoUrl, markdownMediaFilename } from './markdownMedia';
 import { MarkdownDiffBlock } from './MarkdownDiffBlock';
 import { MarkdownMermaidBlock } from './MarkdownMermaidBlock';
+import { MarkdownCarouselBlock } from './MarkdownCarouselBlock';
+import { isCarouselFenceLanguage } from '@cindy/maker-shared/markdown-carousel';
 import { TextLightbox } from './lazyPreviewLightboxes';
 import { ModelLightbox } from './ModelLightbox';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
@@ -198,6 +204,18 @@ function isMermaidCodeChild(child: ReactNode): boolean {
   return /\b(language-)?mermaid\b/.test(className);
 }
 
+function isCarouselCodeChild(child: ReactNode): boolean {
+  if (!isValidElement(child)) return false;
+  const className = (child.props as { className?: string })?.className ?? '';
+  for (const token of className.split(/\s+/)) {
+    if (token.startsWith('language-') && isCarouselFenceLanguage(token.slice('language-'.length))) {
+      return true;
+    }
+    if (isCarouselFenceLanguage(token)) return true;
+  }
+  return false;
+}
+
 // Module-level constants — defined once, never recreated across renders.
 // Passing inline arrays ([remarkGfm], [rehypeHighlight]) would create a new
 // array reference on every render, causing react-markdown to re-parse the
@@ -236,6 +254,7 @@ function isMermaidCodeChild(child: ReactNode): boolean {
 // to preserve their local destinations. remarkHtmlText runs last: restored HTML
 // prose must not enter path/session-link discovery or create active nodes.
 export const REMARK_PLUGINS: PluggableList = [
+  remarkUnicodeListMarkers,
   [remarkGfm, { singleTilde: false }],
   remarkCjkFriendly,
   remarkMath,
@@ -248,6 +267,7 @@ export const REMARK_PLUGINS: PluggableList = [
   remarkHtmlText,
 ];
 export const REMARK_PLUGINS_PRIVILEGED: PluggableList = [
+  remarkUnicodeListMarkers,
   [remarkGfm, { singleTilde: false }],
   remarkCjkFriendly,
   remarkMath,
@@ -282,6 +302,7 @@ const REHYPE_PLUGINS: PluggableList = [
 ];
 // 流式分片各自解析，rehype-slug 的去重计数跨不了分片：同一位置改为只记录标题文本，
 // 提交后由 assignStreamingHeadingIds 按文档顺序统一分配 id（见 streamingHeadingIds.ts）。
+
 const STREAMING_REHYPE_PLUGINS: PluggableList = REHYPE_PLUGINS.map((plugin) =>
   plugin === rehypeSlug ? rehypeMarkHeadingSlugText : plugin,
 );
@@ -384,6 +405,7 @@ const allowlistedImageUrlTransform: UrlTransform = (url, key) => {
 };
 
 interface MarkdownRendererProps {
+  preserveGroupMessageLines?: boolean;
   renderRichAnswers?: boolean;
   /**
    * The reply's client id. With it, an image shown more than once in the reply
@@ -428,6 +450,12 @@ interface MarkdownRendererProps {
    */
   resolveImageSrc?: (src: string) => string | null;
   /**
+   * 群聊正文：裸写的 http(s) 链接（链接文字就是地址本身）改显示短标签——GitHub 用
+   * `owner/repo#12` 等官方短写法，其它站点显示站点加缩短后的路径；悬停 title 给完整地址。
+   * 作者手写的 `[文字](地址)` 不受影响。只从地址推导，不发任何请求。
+   */
+  readableBareLinks?: boolean;
+  /**
    * doc 模式专用 opt-in: 在每个 block 元素根上写入 `data-source-line="<N>"`,
    * N = 该节点在源码里的 1-based 起始行号 (取自 mdast `node.position.start.line`)。
    * 用于 doc 模式下 preview ↔ edit 切换时锚定 viewport 位置 —— FileBodyView 在切
@@ -439,6 +467,18 @@ interface MarkdownRendererProps {
    * 方案 A 的安全前提)。
    */
   emitSourceLines?: boolean;
+  /**
+   * Explicit remote-media origin for document previews (e.g. TextLightbox) that
+   * render files from a remote device/SSH session without acting as a chat reply.
+   */
+  remoteMediaOrigin?: RemoteMediaOrigin;
+  /**
+   * Enable gallery navigation (`←`/`→`) when clicking embedded images inside a
+   * standalone Markdown document preview wrapped with ImageGalleryContext.
+   */
+  enableDocumentGallery?: boolean;
+  /** Internal recursion guard: carousel slides render nested carousels as plain code. */
+  insideCarousel?: boolean;
   /** Notifies host cards when an in-app image, text or 3D preview lightbox opens or closes. */
   onPreviewOpenChange?: (open: boolean) => void;
 }
@@ -875,6 +915,19 @@ export function markdownImageAddress(
 }
 
 /**
+ * 图片引用的兜底文件名(取路径末段;percent 编码解不开时按原样显示)。
+ * 占位卡与「远程取不到」占位共用同一口径。
+ */
+function imageFallbackName(src: string | undefined): string {
+  const name = src?.split(/[\\/]/).pop() ?? 'image';
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
+
+/**
  * LightboxImage — module-level component for react-markdown img renderer.
  * Tracks per-image load errors; broken images get no zoom-in cursor or click.
  */
@@ -884,6 +937,8 @@ function LightboxImage({
   onZoom,
   streaming = false,
   allowLocalFileOpen = false,
+  documentPreview = false,
+  insideCarousel = false,
   ...props
 }: {
   src?: string;
@@ -891,10 +946,17 @@ function LightboxImage({
   onZoom: (src: string) => void;
   streaming?: boolean;
   allowLocalFileOpen?: boolean;
+  documentPreview?: boolean;
+  insideCarousel?: boolean;
   [key: string]: unknown;
 }) {
   const { t } = useTranslation();
   const { status: imageStatus, onError, canRetry, retry } = useImageLoadFailure(src, streaming);
+  // 远程来源的图片:字节在另一台机器上(经 cindy-remote-media 中转取回)。取回失败时
+  // 说明「图片在远程设备上」,而不是笼统的「图片暂时无法显示」——否则用户只看到一
+  // 张坏图,既不知道为什么,也会以为文件损坏或链接写错。
+  // 仍在自动重试(loading)时不用这句:那时结论还没定,说了等于提前判失败。
+  const isRemoteSrc = typeof src === 'string' && src.startsWith(`${REMOTE_MEDIA_SCHEME}:`);
   // Right-click → custom popover menu. We track cursor pos so a 0×0 virtual
   // trigger can anchor the Radix DropdownMenu wherever the user clicked.
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
@@ -914,12 +976,12 @@ function LightboxImage({
   // xdt-image:// 404, etc.), swap to the friendly placeholder card. The
   // filename is best-effort: derive it from the URL's last segment.
   if (imageStatus) {
-    let fallbackName = src?.split(/[\\/]/).pop() ?? 'image';
-    try { fallbackName = decodeURIComponent(fallbackName); } catch { /* malformed link */ }
+    const fallbackName = imageFallbackName(src);
     return (
       <ImageMissingPlaceholder
         filename={alt || fallbackName}
         status={imageStatus}
+        message={isRemoteSrc && imageStatus !== 'loading' ? t('chat.imageMissing.remote') : undefined}
         onRetry={canRetry ? retry : undefined}
         onOpen={allowLocalFileOpen && src?.startsWith('xdt-file://')
           ? () => void openLocalImage(src)
@@ -948,7 +1010,7 @@ function LightboxImage({
         aria-label={zoomLabel}
         title={t('chat.media.clickToZoom')}
         disabled={!src}
-        style={{ cursor: src ? 'pointer' : undefined, marginTop: 18, marginBottom: 18, padding: 0, border: 0, background: 'transparent', lineHeight: 0 }}
+        style={{ cursor: src ? 'pointer' : undefined, marginTop: insideCarousel ? 0 : 18, marginBottom: insideCarousel ? 0 : 18, padding: 0, border: 0, background: 'transparent', lineHeight: 0 }}
         onClick={() => {
           if (src) onZoom(src);
         }}
@@ -962,7 +1024,11 @@ function LightboxImage({
         <ChatLoadingImage
           src={src}
           alt={alt ?? ''}
-          style={{ maxWidth: 'min(100%, 50vw, 480px)', maxHeight: 'min(40vh, 420px)', height: 'auto' }}
+          style={{
+            maxWidth: documentPreview ? '100%' : 'min(100%, 50vw, 480px)',
+            maxHeight: documentPreview ? '65vh' : 'min(40vh, 420px)',
+            height: 'auto',
+          }}
           onError={onError}
           {...props}
         />
@@ -974,20 +1040,7 @@ function LightboxImage({
             if (!open) setMenuPos(null);
           }}
         >
-          <DropdownMenuTrigger asChild>
-            <span
-              aria-hidden
-              data-fixed-menu-anchor
-              style={{
-                position: 'fixed',
-                left: menuPos?.x ?? 0,
-                top: menuPos?.y ?? 0,
-                width: 0,
-                height: 0,
-                pointerEvents: 'none',
-              }}
-            />
-          </DropdownMenuTrigger>
+          <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
           <DropdownMenuContent align="start" sideOffset={2}>
             {src && <DownloadImageMenuItem src={src} />}
             {canCopy && (
@@ -1074,7 +1127,7 @@ function FileTargetChip({
     return rewritten === localUrl ? null : rewritten;
   }, [chipRemoteOrigin, fileCtx.origin, fileCtx.workingDir, localKind, resolvedAbsPath]);
   const htmlWithSession =
-    localKind !== 'directory' && isHtmlFilePath(resolvedAbsPath) && sessionId ? sessionId : undefined;
+    !fileCtx.disableFileSidebar && localKind !== 'directory' && isHtmlFilePath(resolvedAbsPath) ? sessionId : undefined;
   const sidebarTargetSessionId = useSidebarTargetSessionId(htmlWithSession);
   const ctxMenu = useFileChipContextMenu({
     fileName: resolvedAbsPath,
@@ -1191,7 +1244,7 @@ function ResolvedLocalLink({
   // 与「在侧边栏浏览器中打开」并入右键菜单;其余文件左键直开预览。
   const fileCtx = useChatSessionFile();
   const htmlWithSession =
-    localKind !== 'directory' && isHtmlFilePath(resolvedAbsPath) && sessionId ? sessionId : undefined;
+    !fileCtx.disableFileSidebar && localKind !== 'directory' && isHtmlFilePath(resolvedAbsPath) ? sessionId : undefined;
   const sidebarTargetSessionId = useSidebarTargetSessionId(htmlWithSession);
   const ctxMenu = useFileChipContextMenu({
     fileName: resolvedAbsPath,
@@ -1329,7 +1382,7 @@ function useResolvedMarkdownTarget(
   // 外保持纯文本(与本机"存在且唯一才点亮"的语义对齐);链路断等无法判定时
   // 乐观点亮,点击链路自带 NOT_FOUND / stale 兜底。不做远程 BFS(monorepo 裸
   // 文件名自动搜子包是本机专属能力,远程按 join 结果判定)。
-  const { origin: fileOrigin } = useChatSessionFile();
+  const { origin: fileOrigin, disableFileSidebar } = useChatSessionFile();
   const remoteOrigin = isRemoteFileOrigin(fileOrigin) ? fileOrigin : null;
   const remoteHomePath = useRemoteHomePath(
     fileOrigin, workingDir, !isStreaming && target.kind === 'local-candidate' ? target.href : null,
@@ -1410,6 +1463,9 @@ function useResolvedMarkdownTarget(
   // A reused component can switch device/workdir with the same authored href.
   // Never expose the previous owner's resolved path while its effect catches up.
   const resolved = resolveFromCache();
+  if (remoteOrigin && disableFileSidebar && resolved?.kind === 'resolved-local' && resolved.localKind === 'directory') {
+    return { kind: 'plain-text', href: resolved.href, reason: 'not-a-target' };
+  }
   return isResolvedForTarget(resolved, target) ? resolved : target;
 }
 
@@ -1418,8 +1474,8 @@ async function activateResolvedLocalTarget(
   ctx: {
     origin: SessionFileOrigin;
     workingDir: string;
-    sessionId?: string;
     sidebarTargetSessionId?: string;
+    disableFileSidebar?: boolean;
   },
   setLightboxSrc: (src: string) => void,
   setTextLightboxFile: (file: { path: string; name: string; line?: number } | null) => void,
@@ -1431,7 +1487,7 @@ async function activateResolvedLocalTarget(
   // 明确提示;无会话上下文(理论不可达,防御)同样走本地定位兜底。
   if (target.localKind === 'directory') {
     const rel = toWorkdirRel(ctx.workingDir, target.absPath);
-    const sidebarTargetSessionId = ctx.sidebarTargetSessionId ?? ctx.sessionId;
+    const { sidebarTargetSessionId } = ctx;
     if (rel && sidebarTargetSessionId) {
       await openDirInSidebarFileBrowser(sidebarTargetSessionId, rel);
       return;
@@ -1440,7 +1496,7 @@ async function activateResolvedLocalTarget(
       void window.electronAPI.showItemInFolder({ filePath: target.absPath });
       return;
     }
-    toast.error(i18n.t('chat.remoteFile.outsideWorkdir'));
+    toast.error(i18n.t(ctx.disableFileSidebar ? 'chat.markdownRenderer.fileUnavailable' : 'chat.remoteFile.dirOutsideWorkdir'));
     return;
   }
   if (target.localKind === 'image') {
@@ -1525,6 +1581,18 @@ export function QuestionReferenceText({ text, onPreviewOpenChange }: { text: str
   </>;
 }
 
+/**
+ * An autolinked URL whose text is the address itself: GitHub objects become an inline chip,
+ * other sites a short label. null keeps the author's own text.
+ */
+function readableBareLink(href: string, children: ReactNode): { label: string; github: GithubLinkInfo | null } | null {
+  const text = nodeToText(children).trim();
+  if (text !== href && `http://${text}` !== href && `https://${text}` !== href) return null;
+  const info = describeExternalLink(href);
+  if (!info) return null;
+  return { label: externalLinkLabel(info), github: info.kind === 'github' ? info : null };
+}
+
 function MarkdownTargetLink({
   href,
   children,
@@ -1540,6 +1608,7 @@ function MarkdownTargetLink({
   remoteMediaOrigin,
   sessionId,
   showFileIcon,
+  githubChip,
 }: {
   href?: string;
   children: ReactNode;
@@ -1563,6 +1632,8 @@ function MarkdownTargetLink({
   remoteMediaOrigin?: RemoteMediaOrigin;
   /** 当前会话 id;就位时外链 / html 文件左键弹"打开方式"菜单。 */
   sessionId?: string;
+  /** Bare GitHub URL rendered as an inline chip (readableBareLinks); the anchor keeps every action. */
+  githubChip?: GithubLinkInfo | null;
 }) {
   const { t } = useTranslation();
   const openWith = useOpenWithMenu({ sessionId });
@@ -1570,6 +1641,7 @@ function MarkdownTargetLink({
   // 走远程分流(取回缓存副本 / URL 改写),与 remoteMediaOrigin 的媒体改写同源。
   const fileCtx = useChatSessionFile();
   const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId ?? fileCtx.sessionId);
+  const fileSidebarTargetSessionId = fileCtx.disableFileSidebar ? undefined : sidebarTargetSessionId;
   const initialTarget = useMemo(() => {
     const target = classifyMarkdownLinkTarget(href, localFileRefs);
     return allowPrivilegedLinks ? target : stripPrivilegedMarkdownTarget(target);
@@ -1589,8 +1661,8 @@ function MarkdownTargetLink({
       try {
         let result: SmartResolveResult;
         if (isRemoteFileOrigin(fileCtx.origin)) {
-          const homeResult = isHomePath(target.href) && fileCtx.origin.kind === 'device'
-            ? await resolveRemoteHomePath(fileCtx.origin.deviceId, workingDir, target.href)
+          const homeResult = isHomePath(target.href)
+            ? await resolveRemoteHomePath(fileCtx.origin, workingDir, target.href)
             : null;
           const absPath = isHomePath(target.href)
             ? homeResult?.absPath
@@ -1604,8 +1676,8 @@ function MarkdownTargetLink({
             workdir: workingDir,
             absPath,
           });
-          if (verdict === 'nonfile') {
-            toast.error(t('chat.markdownRenderer.fileUnavailable'));
+          if (verdict === 'nonfile' || verdict === 'forbidden') {
+            toast.error(t(verdict === 'forbidden' ? 'chat.remoteFile.forbidden' : 'chat.markdownRenderer.fileUnavailable'));
             return;
           }
           // Unknown may mean offline: the existing preview can still serve a
@@ -1626,13 +1698,13 @@ function MarkdownTargetLink({
           toast.error(t('chat.markdownRenderer.fileUnavailable'));
           return;
         }
-        if (resolved.localKind !== 'directory' && isHtmlFilePath(resolved.absPath) && sidebarTargetSessionId) {
+        if (resolved.localKind !== 'directory' && isHtmlFilePath(resolved.absPath) && fileSidebarTargetSessionId) {
           await openHtmlFileByPreference(
-            sidebarTargetSessionId, resolved.absPath, t, fileCtx, browserTarget,
+            fileSidebarTargetSessionId, resolved.absPath, t, fileCtx, browserTarget,
           );
         } else {
           await activateResolvedLocalTarget(
-            resolved, { ...fileCtx, sidebarTargetSessionId },
+            resolved, { ...fileCtx, sidebarTargetSessionId: fileSidebarTargetSessionId },
             setLightboxSrc, setTextLightboxFile, setModelLightboxPath,
           );
         }
@@ -1675,7 +1747,7 @@ function MarkdownTargetLink({
     const openResolvedTarget = () =>
       activateResolvedLocalTarget(
         target,
-        { ...fileCtx, sidebarTargetSessionId },
+        { ...fileCtx, sidebarTargetSessionId: fileSidebarTargetSessionId },
         setLightboxSrc,
         setTextLightboxFile,
         setModelLightboxPath,
@@ -1724,10 +1796,11 @@ function MarkdownTargetLink({
   const prLink =
     allowPrivilegedLinks && target.kind === 'external' ? parsePrLinkUrl(target.href) : null;
   const effectiveSessionId = sessionId ?? fileCtx.sessionId;
+  const chip = githubChip && target.kind === 'external' ? githubChip : null;
   const renderAnchor = (prHoverProps?: PrLinkHoverTriggerProps) => (
     <a
       href={target.href}
-      className={MARKDOWN_LINK_CLASS}
+      className={chip ? GITHUB_LINK_CHIP_CLASS : MARKDOWN_LINK_CLASS}
       onKeyDown={activateInlineLinkFromKeyboard}
       onClick={(event) => {
         prHoverProps?.onDismiss();
@@ -1745,6 +1818,8 @@ function MarkdownTargetLink({
         else inlineMenu.onContextMenu(e);
       }}
       {...anchorProps}
+      // The PR hover popover already shows the details; a native tooltip would stack on it.
+      title={prLink ? undefined : (anchorProps.title as string | undefined)}
       onPointerEnter={(event) => {
         (anchorProps.onPointerEnter as ((e: React.PointerEvent<HTMLAnchorElement>) => void) | undefined)?.(event);
         prHoverProps?.onPointerEnter(event);
@@ -1758,7 +1833,7 @@ function MarkdownTargetLink({
         prHoverProps?.onPointerDown(event);
       }}
     >
-      {children}
+      {chip ? <GithubLinkChipBody link={chip} sessionId={effectiveSessionId} /> : children}
     </a>
   );
 
@@ -1802,7 +1877,7 @@ function InlineCodeWithTarget({
 }) {
   // remote 时激活动作走远程分流(同 MarkdownTargetLink)。
   const fileCtx = useChatSessionFile();
-  const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId ?? fileCtx.sessionId);
+  const sidebarTargetSessionId = useSidebarTargetSessionId(fileCtx.disableFileSidebar ? undefined : sessionId ?? fileCtx.sessionId);
   const initialTarget = useMemo(() => classifyInlineCodeTarget(text), [text]);
   const target = useResolvedMarkdownTarget(
     initialTarget ?? { kind: 'plain-text', href: text, reason: 'not-a-target' },
@@ -1846,6 +1921,7 @@ function InlineCodeWithTarget({
 }
 
 const MarkdownRendererBase = memo(function MarkdownRendererBase({
+  preserveGroupMessageLines,
   workingDir,
   content,
   isStreaming = false,
@@ -1856,15 +1932,23 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   currentSessionTitle,
   allowPrivilegedLinks = true,
   resolveImageSrc,
+  readableBareLinks = false,
   emitSourceLines = false,
+  remoteMediaOrigin: remoteMediaOriginProp,
+  enableDocumentGallery = false,
+  insideCarousel = false,
   gallerySection,
   onPreviewOpenChange,
 }: MarkdownRendererProps) {
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
   // 流式节奏由外层 MarkdownRenderer 的 useStreamingReveal 统一负责（匀速放出 +
-  // 按渲染耗时退避，DESIGN.md §14.4 Stream pacing）。这里不再叠加固定节流：
+  // 按渲染耗时退避，docs/design-rules/chat-surfaces.md「Stream pacing」）。这里不再叠加固定节流：
   // 叠加会把逐帧放出重新压回 ~10Hz 的成块跳变。
   const throttledContent = content;
+  const remarkPlugins = useMemo(() => {
+    const plugins = allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS;
+    return preserveGroupMessageLines ? [...plugins, remarkGroupMessageLines] : plugins;
+  }, [allowPrivilegedLinks, preserveGroupMessageLines]);
   // 流式逐词淡入（DESIGN.md §14.4）：消息级 state 跨 parse / remount 保留，
   // 各稳定 Markdown 分片只维护自己的内容匹配状态，但共享同一条连续时间线。
   // isStreaming 翻 false 时整段回落到普通 Markdown，终版没有流式 span 包装。
@@ -1913,12 +1997,20 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   const setLightboxSrc = useCallback((src: string | null) => setLightbox(src ? { src } : null), []);
   // Which repeat of an image was clicked, in the reply section the gallery lists it
   // under. Read at click time: positions refer to the rendered text.
-  const occurrenceSourceRef = useRef({ section: gallerySection, rendered: repairedContent });
-  occurrenceSourceRef.current = { section: gallerySection, rendered: repairedContent };
+  const occurrenceSourceRef = useRef({
+    section: gallerySection,
+    rendered: repairedContent,
+    preserveLineCount: emitSourceLines,
+  });
+  occurrenceSourceRef.current = {
+    section: gallerySection,
+    rendered: repairedContent,
+    preserveLineCount: emitSourceLines,
+  };
   const clickedOccurrence = useCallback((target: string, offset: number | undefined) => {
-    const { section, rendered } = occurrenceSourceRef.current;
+    const { section, rendered, preserveLineCount } = occurrenceSourceRef.current;
     if (offset === undefined || section === undefined) return undefined;
-    const index = markdownImageOccurrence(rendered, target, offset);
+    const index = markdownImageOccurrence(rendered, target, offset, preserveLineCount);
     return index === undefined ? undefined : { section, index };
   }, []);
   // 远程入方向:远程会话里 markdown 的图片/音频 URL 指向远端机器,按来源改写到
@@ -1926,17 +2018,25 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   // 会话 → undefined,改写为 no-op。origin 从 ChatSessionFileContext 取(provider
   // 在 MessageStream 顶层统一订阅 remoteProjectsStore,origin-injection race 在那里
   // 处理;context 更新穿透 MessageItem/AssistantMessage 的 memo,deviceId 一就位本
-  // 气泡即重渲)。门控 currentSessionId:TextLightbox 等挂在聊天树内、但渲染的是
-  // "文件内容"而非会话消息的调用方不传 currentSessionId,此时不做远程改写,与引入
-  // context 前行为一致。ssh 的 workdir 取 context 的 workingDir(与 props 的
+  // 气泡即重渲)。门控 currentSessionId:TextLightbox 等渲染"文件内容"的调用方不传
+  // currentSessionId(避免触发聊天专属的 workspace BFS 与深链),如需远程媒体改写则显式
+  // 传入 remoteMediaOrigin prop。ssh 的 workdir 取 context 的 workingDir(与 props 的
   // workingDir 同源,聊天调用方都由 session 传入)。
   const sessionFileCtx = useChatSessionFile();
+  // 占位文案(远程取不到时说明原因)要在 components 闭包里取。
+  // 先在顶层算成字符串再进闭包:useTranslation 的 t 在每次渲染都可能是新引用
+  // (测试里就是这么替的),把 t 放进 components 的依赖会让 memo 每帧重建,
+  // 流式词淡入动画被重置、同名标题的节点被重建。字符串按值比较,依赖稳定。
+  const { t } = useTranslation();
+  const remoteDeviceImageText = t('chat.imageMissing.remote');
   const remoteMediaOrigin = useMemo(
     () =>
-      currentSessionId
-        ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir)
-        : undefined,
-    [currentSessionId, sessionFileCtx],
+      remoteMediaOriginProp !== undefined
+        ? remoteMediaOriginProp
+        : currentSessionId
+          ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir)
+          : undefined,
+    [remoteMediaOriginProp, currentSessionId, sessionFileCtx],
   );
   // 本机会话消息里的相对媒体路径，直接拼接找不到时按任务目录搜索（见 useWorkspaceMediaPath）。
   // 不传 currentSessionId 的调用方渲染的是文件内容而非会话消息，保持原拼接行为。
@@ -1967,22 +2067,93 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       // renderer 整体替换成带 data-source-line 注入的版本。chat 调用方不传 prop
       // → 默认 false → 整段是 falsy 短路, components 对象与之前完全一致。
       ...(emitSourceLines ? makeSourceLineWrappers() : {}),
+      pre: ({ children, node, ...props }) => {
+        const lineAttr = emitSourceLines ? lineAttrFor(node) : {};
+        const firstChild = Array.isArray(children) ? children[0] : children;
+        if (!insideCarousel && isCarouselCodeChild(firstChild)) {
+          const codeChildren = (firstChild as { props: { children?: ReactNode } }).props.children;
+          const raw = nodeToText(codeChildren);
+          const carouselOffset = node?.position?.start.offset ?? 0;
+          const fallback = (
+            <CodeBlockPre {...props} {...lineAttr}>
+              {children}
+            </CodeBlockPre>
+          );
+          return (
+            <MarkdownCarouselBlock
+              raw={raw}
+              sourceLine={lineAttr['data-source-line']}
+              fallback={fallback}
+              renderSlide={(slideMarkdown, slideIndex) => (
+                <MarkdownRendererBase
+                  workingDir={workingDir}
+                  content={slideMarkdown}
+                  isStreaming={false}
+                  mediaStreaming={embeddedMediaStreaming}
+                  localFileRefs={localFileRefs}
+                  currentSessionId={currentSessionId}
+                  currentSessionTitle={currentSessionTitle}
+                  allowPrivilegedLinks={allowPrivilegedLinks}
+                  resolveImageSrc={resolveImageSrc}
+                  remoteMediaOrigin={remoteMediaOriginProp}
+                  enableDocumentGallery={enableDocumentGallery}
+                  gallerySection={
+                    gallerySection !== undefined
+                      ? `${gallerySection}\u0000carousel:${carouselOffset}:${slideIndex}`
+                      : undefined
+                  }
+                  insideCarousel
+                  onPreviewOpenChange={onPreviewOpenChange}
+                />
+              )}
+            />
+          );
+        }
+        if (isMermaidCodeChild(firstChild)) {
+          const codeChildren = (firstChild as { props: { children?: ReactNode } }).props.children;
+          const raw = nodeToText(codeChildren);
+          return <MarkdownMermaidBlock raw={raw} streaming={isStreaming} />;
+        }
+        const basePre = baseComponents.pre;
+        return basePre
+          ? (basePre as unknown as (p: Record<string, unknown>) => ReactNode)({
+              node,
+              children,
+              ...props,
+              ...lineAttr,
+            })
+          : (
+              <CodeBlockPre {...props} {...lineAttr}>
+                {children}
+              </CodeBlockPre>
+            );
+      },
       img: ({ src, alt, node, ...props }) => {
         const rawLocalSrc = node?.properties?.[RAW_LOCAL_IMAGE_SRC_PROP];
         const rawTarget = node?.properties?.[RAW_IMAGE_TARGET_PROP];
         const imageProps = { ...props };
         delete (imageProps as Record<string, unknown>)[RAW_LOCAL_IMAGE_SRC_PROP];
         delete (imageProps as Record<string, unknown>)[RAW_IMAGE_TARGET_PROP];
-        // Task reply images browse the task's image gallery, identified by the
-        // destination as written (`src` arrives re-encoded for URLs). File
-        // previews (no task id) keep the single-image viewer.
+        // Task reply images and document previews (enableDocumentGallery) browse
+        // their surface's image gallery, identified by the destination as written
+        // (`src` arrives re-encoded for URLs). Other callers keep single-image zoom.
         const galleryTarget =
-          currentSessionId && typeof rawTarget === 'string' && rawTarget ? rawTarget : undefined;
+          (currentSessionId || enableDocumentGallery) && typeof rawTarget === 'string' && rawTarget
+            ? rawTarget
+            : undefined;
         const sourceOffset = node?.position?.start.offset;
         if (resolveImageSrc) {
           const resolved = typeof src === 'string' && src ? resolveImageSrc(src) : null;
           return resolved ? (
-            <LightboxImage streaming={false} src={resolved} alt={alt} onZoom={setLightboxSrc} {...imageProps} />
+            <LightboxImage
+              streaming={false}
+              src={resolved}
+              alt={alt}
+              onZoom={setLightboxSrc}
+              documentPreview={enableDocumentGallery}
+              insideCarousel={insideCarousel}
+              {...imageProps}
+            />
           ) : null;
         }
         const writtenSrc = typeof rawLocalSrc === 'string' ? rawLocalSrc : src;
@@ -2000,6 +2171,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                 remoteMediaOrigin,
                 ownershipPending: Boolean(currentSessionId) && sessionFileCtx.localConfirmed !== true,
               });
+              if (!allowPrivilegedLinks && !normalized) return alt || null;
               if (isManagedMarkdownVideoUrl(normalized)) {
                 // 远程会话里视频 URL 同样指向远端机器，先按来源改写到 cindy-remote-media://
                 // 再交给 ChatVideoView(与下面的图片分支同一条改写路径)。
@@ -2009,6 +2181,18 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                     filename={markdownMediaFilename(normalized, alt)}
                     variant="tool-output"
                     sessionId={currentSessionId}
+                  />
+                );
+              }
+              // 远程来源、但本机取不到字节的图片(如不含真实路径的托管图片地址)。
+              // 这类引用渲染期就没有可用地址,继续往下走只会留下一个永远转圈的加载占位——
+              // 改成显式占位并说清「字节在远程设备上」。
+              if (mediaOrigin && !normalized) {
+                return (
+                  <ImageMissingPlaceholder
+                    filename={alt || imageFallbackName(localSrc)}
+                    status="unavailable"
+                    message={remoteDeviceImageText}
                   />
                 );
               }
@@ -2023,6 +2207,8 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                       galleryTarget,
                       galleryOccurrence: galleryTarget ? clickedOccurrence(galleryTarget, sourceOffset) : undefined,
                     })}
+                  documentPreview={enableDocumentGallery}
+                  insideCarousel={insideCarousel}
                   {...imageProps}
                   allowLocalFileOpen={resolveMediaInWorkspace && !mediaOrigin}
                 />
@@ -2136,6 +2322,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
             />
           );
         }
+        const bare = readableBareLinks && href ? readableBareLink(href, children) : null;
         return (
           <MarkdownTargetLink
             href={targetHref}
@@ -2145,13 +2332,14 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
             setLightboxSrc={setLightboxSrc}
             setTextLightboxFile={setTextLightboxFile}
             setModelLightboxPath={setModelLightboxPath}
-            anchorProps={safeProps}
+            anchorProps={bare ? { ...safeProps, title: href } : safeProps}
+            githubChip={bare?.github}
             allowPrivilegedLinks={allowPrivilegedLinks}
             fromBarePath={fromBarePath}
             remoteMediaOrigin={remoteMediaOrigin}
             sessionId={currentSessionId}
           >
-            {children}
+            {bare ? bare.label : children}
           </MarkdownTargetLink>
         );
       },
@@ -2165,9 +2353,19 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       currentSessionTitle,
       allowPrivilegedLinks,
       resolveImageSrc,
+      readableBareLinks,
       remoteMediaOrigin,
+      remoteMediaOriginProp,
       resolveMediaInWorkspace,
       embeddedMediaStreaming,
+      enableDocumentGallery,
+      gallerySection,
+      insideCarousel,
+      onPreviewOpenChange,
+      clickedOccurrence,
+      setLightboxSrc,
+      sessionFileCtx.localConfirmed,
+      remoteDeviceImageText,
     ],
   );
   const markdownRootRef = useRef<HTMLDivElement>(null);
@@ -2175,7 +2373,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   // 顺序重排 id。只查询带 data-slug-text 的标题，开销与标题数成正比。
   useLayoutEffect(() => {
     if (isStreaming && markdownRootRef.current) assignStreamingHeadingIds(markdownRootRef.current);
-  });
+  }, [isStreaming, renderedContent]);
   const urlTransform = resolveImageSrc
     ? allowlistedImageUrlTransform
     : allowPrivilegedLinks ? trustedUrlTransform : previewSafeUrlTransform;
@@ -2188,9 +2386,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
             key={chunk.start}
             sourceKey={String(chunk.start)}
             content={chunk.content}
-            remarkPlugins={
-              allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS
-            }
+            remarkPlugins={remarkPlugins}
             rehypePlugins={STREAMING_REHYPE_PLUGINS}
             components={components}
             urlTransform={urlTransform}
@@ -2201,7 +2397,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         ))
       ) : (
         <ReactMarkdown
-          remarkPlugins={allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS}
+          remarkPlugins={remarkPlugins}
           rehypePlugins={REHYPE_PLUGINS}
           components={components}
           urlTransform={urlTransform}
@@ -2260,11 +2456,9 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(incoming: Markdow
   );
   const section = (partKey: number, nodeId?: string) =>
     props.galleryMessageKey === undefined ? undefined : replySectionId(props.galleryMessageKey, partKey, nodeId);
-  const renderMediaFor = (partKey: number) => (node: RichNode) => {
-    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} />;
-    const raw = richMediaSource(node);
-    if (!raw) return null;
-    if (node.kind === 'video' && youtubeVideo(raw)) return <VideoSitePreview src={raw} title={richString(node, 'alt', 'YouTube')} />;
+  // One path for every answer media source: workspace-relative files, remote source devices
+  // and managed media resolve exactly as Markdown images do.
+  const resolveMediaFor = (raw: string, kind: 'image' | 'video' | 'audio', render: (src: string, remote: boolean) => ReactNode): ReactNode => {
     const allowPrivilegedLinks = props.allowPrivilegedLinks !== false;
     // 与 Markdown 图片同一条判定：只在本机会话消息里按任务目录搜索相对路径。
     const resolveInWorkspace = Boolean(props.currentSessionId) && allowPrivilegedLinks && sessionFileCtx.localConfirmed === true;
@@ -2278,19 +2472,26 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(incoming: Markdow
           // Local audio has its own extension-checked protocol; xdt-file serves
           // images/documents/video and rejects MP3. Preserve the encoded path and
           // select the handler before wrapping the URL for a remote source device.
-          const playable = node.kind === 'audio' ? normalized.replace(/^xdt-file:/, 'xdt-audio:') : normalized;
-          const src = rewriteToRemoteMediaOrigin(playable, mediaOrigin);
-          // ChatVideoView 会按 sessionId 再改写一次;不改写的来源(file://host)不能让它补上。
-          return node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={mediaOrigin ? props.currentSessionId : undefined} />;
+          const playable = kind === 'audio' ? normalized.replace(/^xdt-file:/, 'xdt-audio:') : normalized;
+          return render(rewriteToRemoteMediaOrigin(playable, mediaOrigin), Boolean(mediaOrigin));
         }}
       </WorkspaceMediaSrc>
     );
+  };
+  const renderMediaFor = (partKey: number) => (node: RichNode) => {
+    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} />;
+    const raw = richMediaSource(node);
+    if (!raw) return null;
+    if (node.kind === 'video' && youtubeVideo(raw)) return <VideoSitePreview src={raw} title={richString(node, 'alt', 'YouTube')} />;
+    return resolveMediaFor(raw, node.kind === 'audio' ? 'audio' : 'video', (src, remote) =>
+      // ChatVideoView 会按 sessionId 再改写一次;不改写的来源(file://host)不能让它补上。
+      node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
   };
   const parts = useMemo(() => props.renderRichAnswers ? splitRichAnswer(source) : [], [source, props.renderRichAnswers]);
   // A reply without component blocks is one plain part starting at offset 0.
   if (!parts.some(part => part.kind === 'rich')) return <MarkdownRendererBase {...props} content={source} gallerySection={section(0)} />;
   return <div className="rich-answer-body">{parts.map(part => part.kind === 'rich'
-    ? <RichAnswer renderMedia={renderMediaFor(part.key)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
+    ? <RichAnswer renderMedia={renderMediaFor(part.key)} resolveImage={(raw, render) => resolveMediaFor(raw, 'image', render)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
         stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(content, id) => <MarkdownRendererBase {...props} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />
     : <MarkdownRendererBase {...props} key={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />)}</div>;

@@ -9,12 +9,25 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const htmlToImageMocks = vi.hoisted(() => ({
+  getFontEmbedCSS: vi.fn(async () => '@font-face { font-family: "Test"; }'),
+  toBlob: vi.fn(async () => new Blob(['png'], { type: 'image/png' })),
+}));
+
+vi.mock('html-to-image', () => ({
+  getFontEmbedCSS: htmlToImageMocks.getFontEmbedCSS,
+  toBlob: htmlToImageMocks.toBlob,
+}));
+
 import {
   EXPORT_MAX_EDGE_PX,
   EXPORT_MAX_OUTPUT_PIXELS,
   EXPORT_PNG_SCALE,
+  FONT_EMBED_CSS_IDLE_TTL_MS,
+  clearCachedFontEmbedCssForTest,
   computeExportScale,
   copyPngBlobToClipboard,
+  domToPngBlob,
   parseSvgIntrinsicSize,
   resolveExportBackground,
   svgToPngBlob,
@@ -206,5 +219,48 @@ describe('resolveExportBackground', () => {
 
     expect(resolveExportBackground(el)).toBe('rgb(253, 253, 248)');
     expect(getContext).not.toHaveBeenCalled();
+  });
+});
+
+describe('domToPngBlob font embed CSS idle eviction', () => {
+  const originalFontsDescriptor = Object.getOwnPropertyDescriptor(document, 'fonts');
+
+  afterEach(() => {
+    clearCachedFontEmbedCssForTest();
+    htmlToImageMocks.getFontEmbedCSS.mockClear();
+    htmlToImageMocks.toBlob.mockClear();
+    if (originalFontsDescriptor) {
+      Object.defineProperty(document, 'fonts', originalFontsDescriptor);
+    } else {
+      delete (document as { fonts?: unknown }).fonts;
+    }
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('reuses font embed CSS across consecutive exports and evicts it after the idle TTL', async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: { ready: Promise.resolve() },
+    });
+    const node = document.createElement('div');
+    Object.defineProperty(node, 'scrollWidth', { configurable: true, value: 320 });
+    Object.defineProperty(node, 'scrollHeight', { configurable: true, value: 120 });
+
+    await domToPngBlob(node, { background: '#ffffff' });
+    await vi.advanceTimersByTimeAsync(FONT_EMBED_CSS_IDLE_TTL_MS - 1_000);
+    await domToPngBlob(node, { background: '#ffffff' });
+    expect(htmlToImageMocks.getFontEmbedCSS).toHaveBeenCalledTimes(1);
+
+    // The second export resets the idle TTL, so another export before the refreshed deadline still hits cache.
+    await vi.advanceTimersByTimeAsync(FONT_EMBED_CSS_IDLE_TTL_MS - 1_000);
+    await domToPngBlob(node, { background: '#ffffff' });
+    expect(htmlToImageMocks.getFontEmbedCSS).toHaveBeenCalledTimes(1);
+
+    // Once idle past the TTL, the cached CSS string is dropped so memory can be reclaimed.
+    await vi.advanceTimersByTimeAsync(FONT_EMBED_CSS_IDLE_TTL_MS + 1);
+    await domToPngBlob(node, { background: '#ffffff' });
+    expect(htmlToImageMocks.getFontEmbedCSS).toHaveBeenCalledTimes(2);
   });
 });

@@ -93,21 +93,21 @@ describe('createAgentNetNode', () => {
     expect(records.size).toBe(2);
   });
 
-  it('renews within a day of expiry and keeps the current certificate when renewal fails before it expires', async () => {
+  it('exports a renewed certificate without opening a node, keeping the valid one during a transient failure', async () => {
     const { state, ports } = fixture();
     state.lifetimeMs = 60 * 60_000;
     const short = await createAgentNetNode(ports).member();
     // Renewal is due (an hour left) but the service is down: the still-valid certificate keeps working.
     state.failEnrollment = true;
-    const kept = await createAgentNetNode(ports).member();
+    const kept = await createAgentNetNode(ports).exportEnrolledIdentity();
     expect(state.enrollments).toBe(2);
-    expect(kept.certificate.signature).toBe(short.certificate.signature);
+    expect(kept?.certificate.signature).toBe(short.certificate.signature);
     // Next time it renews, with the same keys.
     state.failEnrollment = false; state.lifetimeMs = 7 * 24 * 60 * 60_000;
-    const renewed = await createAgentNetNode(ports).member();
+    const renewed = await createAgentNetNode(ports).exportEnrolledIdentity();
     expect(state.enrollments).toBe(3);
-    expect(renewed.certificate.expiresAt).toBeGreaterThan(short.certificate.expiresAt);
-    expect(renewed.identity.signingKey).toBe(short.identity.signingKey);
+    expect(renewed?.certificate.expiresAt).toBeGreaterThan(short.certificate.expiresAt);
+    expect(renewed?.certificate.signingKey).toBe(short.identity.signingKey);
   });
 
   it('signs relay links with its stored identity while Agent-Net is off, and signs nothing it has no identity for', async () => {

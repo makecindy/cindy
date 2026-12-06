@@ -46,7 +46,7 @@ import type { DocsMcpDeps, DocsMcpSessionCtx } from './cindy-docs/types.js';
 import { resolveLiziMcpSessionContext } from './session-context.js';
 import { logToolResultErrorCode } from './tool-error-telemetry.js';
 import type { LiziMcpLogger } from './types.js';
-import type { HostToolMcpServer } from './host-tool-runtime.js';
+import type { HostToolMcpServer, HostToolRuntime } from './host-tool-runtime.js';
 
 /**
  * 每个工具描述末尾都带的共同约束。顶层暴露后没有 call_tool 那段总说明可挂,
@@ -178,11 +178,10 @@ function registerTopLevelTools(
   }
 }
 
-export function createCindyDocsMcpServer(
+function createCindyDocsRegistry(
   deps: DocsMcpDeps,
   sessionCtx: DocsMcpSessionCtx,
-): HostToolMcpServer {
-  const server = new McpServer({ name: 'cindy_docs', version: '1.0.0' });
+): DocsToolRegistry {
   const registry = new DocsToolRegistry();
 
   if (deps.writeDocsOutput) {
@@ -204,6 +203,37 @@ export function createCindyDocsMcpServer(
   if (deps.inspectPdf) {
     registerInspectPdfTool(registry, sessionCtx, deps.inspectPdf);
   }
+  return registry;
+}
+
+function buildCindyDocsHostTools(
+  registry: DocsToolRegistry,
+  close: () => Promise<void>,
+): HostToolRuntime {
+  return {
+    list: () => registry.list().map(({ name, category }) => ({ name, category })),
+    describe: (name: string) => {
+      const tool = registry.get(name);
+      return tool ? { name: tool.name, category: tool.category } : undefined;
+    },
+    call: (name: string, args?: Record<string, unknown>) => registry.call(name, args),
+    close,
+  };
+}
+
+export function createCindyDocsHostTools(
+  deps: DocsMcpDeps,
+  sessionCtx: DocsMcpSessionCtx,
+): HostToolRuntime {
+  return buildCindyDocsHostTools(createCindyDocsRegistry(deps, sessionCtx), async () => {});
+}
+
+export function createCindyDocsMcpServer(
+  deps: DocsMcpDeps,
+  sessionCtx: DocsMcpSessionCtx,
+): HostToolMcpServer {
+  const server = new McpServer({ name: 'cindy_docs', version: '1.0.0' });
+  const registry = createCindyDocsRegistry(deps, sessionCtx);
 
   registerTopLevelTools(server, registry, {
     ...(deps.logger ? { logger: deps.logger } : {}),
@@ -212,12 +242,7 @@ export function createCindyDocsMcpServer(
     getSessionId: () => resolveLiziMcpSessionContext(sessionCtx).sessionId,
   });
 
-  return Object.assign(server, { hostTools: {
-    list: () => registry.list().map(({ name, category }) => ({ name, category })),
-    describe: (name: string) => registry.list().find(tool => tool.name === name),
-    call: (name: string, args?: Record<string, unknown>) => registry.call(name, args),
-    close: () => server.close(),
-  } });
+  return Object.assign(server, { hostTools: buildCindyDocsHostTools(registry, () => server.close()) });
 }
 
 export type { DocsMcpDeps, DocsMcpSessionCtx } from './cindy-docs/types.js';

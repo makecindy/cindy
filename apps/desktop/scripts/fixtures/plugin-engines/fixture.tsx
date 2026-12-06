@@ -1,6 +1,9 @@
+import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import { useState } from 'react';
 import type { ProviderView } from '@cindy/model-providers';
 import { mountPage, subscription } from '../../ui-page/harness';
+import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
+import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import { ModelSelector, ModelSelectorContent } from '../../../src/renderer/components/new-chat/ModelSelector';
 import type { PluginEngineView } from '../../../src/shared/pluginEngines';
 import type { PluginEngineSelection } from '../../../src/renderer/lib/pluginEngineSelection';
@@ -85,7 +88,7 @@ function DraftPicker({ selected }: { selected: boolean }) {
   return (
     <main className="mx-auto w-full max-w-[720px] p-3">
       <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-primary)] p-2">
-        <ModelSelectorContent
+        <ModelSelectorContent purpose="chat"
           providersOverride={providers}
           providersOverrideState={{ status: 'ready', refresh: () => {} }}
           modelId="claude-opus-5"
@@ -106,7 +109,7 @@ function TaskTrigger({ engineGone }: { engineGone: boolean }) {
   const engine = engineGone ? null : engines[1]!;
   return (
     <main className="flex w-full justify-end p-3 pt-[360px]">
-      <ModelSelector
+      <ModelSelector purpose="chat"
         modelId="oc-large"
         effort="medium"
         onModelChange={() => {}}
@@ -176,11 +179,126 @@ function AgentModes() {
   );
 }
 
+const antigravityEngines: PluginEngineView[] = [
+  {
+    key: '_root__cindy-antigravity-acp:agy',
+    providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    ghostId: '_root__cindy-antigravity-acp',
+    harnessId: 'agy',
+    name: 'Antigravity',
+    iconDataUrl: ANTIGRAVITY_MARK_DATA_URL,
+    reportsUsage: true,
+    availability: { state: 'available', version: '0.5.0' },
+    models: [
+      { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+      { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { id: 'gpt-oss-120b-medium', displayName: 'GPT-OSS 120B (Medium)' },
+    ],
+    permissionModes: modes,
+    defaultPermissionMode: 'ask',
+  },
+  {
+    ...engines[0]!,
+    reportsUsage: true,
+  },
+];
+
+function AntigravityQuotaPicker({ quick = false }: { quick?: boolean }) {
+  const [active, setActive] = useState<PluginEngineSelection | null>({
+    providerId: antigravityEngines[0]!.providerId,
+    modelId: 'gemini-4-neon',
+    effort: 'high',
+  });
+  return (
+    <main className="mx-auto w-full max-w-[720px] p-3">
+      <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-primary)] p-2">
+        <ModelSelectorContent purpose="chat"
+          modelId="claude-opus-5"
+          effort="medium"
+          currentProviderId="anthropic"
+          onModelChange={() => {}}
+          onEffortChange={() => {}}
+          onUnifiedSelect={() => {}}
+          pluginEngines={{ engines: antigravityEngines, active, onSelect: setActive }}
+          remoteAgent={undefined}
+          {...(quick ? { quickConfig: {} } : {})}
+        />
+      </div>
+    </main>
+  );
+}
+
+/** 输入框入口里一个跑在 Antigravity 上的任务:面板与统一面板同宽,胶囊右侧的强度按钮调这个模型的档位。 */
+function AntigravityTask() {
+  const [state, setState] = useState<{ modelId: string; effort: string }>({ modelId: 'gemini-4-neon', effort: 'high' });
+  return (
+    <main className="flex w-full justify-end p-3 pt-[360px]">
+      <ModelSelector purpose="chat"
+        modelId={state.modelId}
+        effort={state.effort}
+        onModelChange={() => {}}
+        onEffortChange={() => {}}
+        actualRoute
+        remoteAgent={undefined}
+        quickConfig={{}}
+        useMorphPopover
+        showEffortShortcut
+        pluginEngineSession={{
+          providerId: antigravityEngines[0]!.providerId,
+          engine: antigravityEngines[0]!,
+          engineName: 'Antigravity',
+          modelId: state.modelId,
+          effort: state.effort,
+          onSelectModel: async (modelId, effort) => {
+            setState({ modelId, effort: effort ?? state.effort });
+            return true;
+          },
+        }}
+      />
+    </main>
+  );
+}
+
+const owner = getDataOwnerGeneration();
+const providerSnapshot = {
+  dataOwnerId: owner.dataOwnerId,
+  ownerGeneration: owner.generation,
+  providers,
+  providerOrder: providers.map((provider) => provider.id),
+};
+commitProvidersSnapshot(beginProvidersRefresh(), providerSnapshot);
+
 void mountPage({
   host: {
     maker: {
+      listProviders: async () => providerSnapshot,
+      requestProviderModelsAutoRefresh: async () => undefined,
+      listAvailableAgents: async () => ['claude-code'],
       getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }),
       onProvidersChanged: subscription('providersChanged'),
+      getPluginEngineUsage: async (engineKey: string) => {
+        const now = Date.now();
+        if (engineKey === '_root__cindy-antigravity-acp:agy') {
+          return {
+            updatedAt: now,
+            windows: [
+              { label: 'Gemini Models · weekly', remainingPercent: 19, resetsAt: now + 93 * 3_600_000, windowMinutes: 10080 },
+              { label: 'Gemini Models · 5h', remainingPercent: 97, resetsAt: now + 184 * 60_000, windowMinutes: 300 },
+              { label: 'Claude and GPT models · weekly', remainingPercent: 50, resetsAt: now + 164 * 3_600_000, windowMinutes: 10080 },
+              { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 92 * 60_000, windowMinutes: 300 },
+            ],
+          };
+        }
+        if (engineKey === 'dsh-plugin:dsh') {
+          return {
+            updatedAt: now,
+            windows: [
+              { label: 'Weekly', remainingPercent: 78, resetsAt: now + 4 * 86_400_000, windowMinutes: 10080 },
+            ],
+          };
+        }
+        return null;
+      },
       getCapabilities: async () => ({
         hasFastMode: false,
         availableModels: [],
@@ -190,7 +308,13 @@ void mountPage({
     },
   },
   render: (ctx) =>
-    ctx.case === 'task-icons'
+    ctx.case === 'antigravity-quota'
+      ? <AntigravityQuotaPicker />
+      : ctx.case === 'quick-draft'
+      ? <AntigravityQuotaPicker quick />
+      : ctx.case === 'quick-task'
+      ? <AntigravityTask />
+      : ctx.case === 'task-icons'
       ? <TaskIcons />
       : ctx.case === 'agent-modes'
       ? <AgentModes />

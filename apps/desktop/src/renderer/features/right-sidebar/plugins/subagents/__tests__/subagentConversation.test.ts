@@ -32,6 +32,15 @@ describe('buildSubagentConversation', () => {
     expect(conversation.system.map((item) => item.id)).toEqual(['b']);
   });
 
+  // Unit — a parallel overview may contain the same native tool id in both threads.
+  it('pairs tool results within the child that executed the call', () => {
+    const tool = (id: string, childId: string, toolPhase: 'start' | 'end') =>
+      entry({ id, childId, role: 'tool', toolPhase, toolCallId: '1', content: id });
+    const { items } = buildSubagentConversation([tool('a', 'x', 'start'), tool('b', 'y', 'start'),
+      tool('result-a', 'x', 'end'), tool('result-b', 'y', 'end')]);
+    expect(items).toMatchObject([{ id: 'a', result: 'result-a' }, { id: 'b', result: 'result-b' }]);
+  });
+
   it('pairs a tool call by toolCallId into one settled card', () => {
     const conversation = buildSubagentConversation([
       entry({

@@ -53,6 +53,8 @@ export function createChatHistory(input: {
    * dropped and restored from the store on their next use; nothing durable is lost. Leave
    * unset where callers read the in-memory state directly (cursor, committedSnapshot). */
   maxIdleMessages?: number;
+  /** Maximum `/changes` catch-up pages before falling back to a fresh `/snapshot` bootstrap (default 20). */
+  maxCatchUpPages?: number;
 }) {
   const chains = new Map<string, Promise<unknown>>();
   // coalesceWrites: the room state awaiting its single commit, and what may run only after it.
@@ -230,24 +232,40 @@ export function createChatHistory(input: {
           }
         }
         if (change.type === 'message.created') {
+          const seq = BigInt(message.seq);
           for (const key of Object.keys(state.pages)) {
             const query = new URLSearchParams(key);
-            if (query.has('before')) continue;
+            const before = query.get('before');
+            if (before !== null && seq >= BigInt(before)) continue;
             if (query.get('all') !== 'true' && (query.get('threadRootId') ?? null) !== (message.threadRootId ?? null)) continue;
             const ids = state.pages[key]!;
+            const after = query.get('after');
+            if (after !== null) {
+              if (seq <= BigInt(after)) continue;
+              // Forward windows keep the first rows after their cursor in ascending order.
+              // A new tail message cannot displace a full unread page.
+              const limit = Number(query.get('limit') ?? 100);
+              const last = ids.at(-1);
+              if (last && ids.length >= limit && seq > BigInt(state.messages[last]!.seq)) continue;
+              state.pages[key] = [...new Set([...ids, message.id])]
+                .sort((a, b) => BigInt(state.messages[a]!.seq) < BigInt(state.messages[b]!.seq) ? -1 : 1)
+                .slice(0, limit);
+              continue;
+            }
             // Preserve the old window as bounded coverage: new arrivals shift pagination
             // boundaries, but must not make every older page download again.
             const first = ids[0] && state.messages[ids[0]];
-            if (first) {
+            if (before === null && first && seq > BigInt(first.seq)) {
               query.set('before', String(BigInt(first.seq) + 1n)); state.pages[query.toString()] = ids;
               if (state.stalePages?.includes(key)) stale(state, query.toString());
             }
-            if (query.has('after')) { delete state.pages[key]; continue; }
-            // The authorized change body is enough to maintain the latest page.
-            // Keep the old bounded range for pagination without re-downloading the head.
+            // Exact hits and stitched reads both depend on each window retaining its top rows.
+            const limit = Number(query.get('limit') ?? 100);
+            const last = ids.at(-1);
+            if (last && ids.length >= limit && seq <= BigInt(state.messages[last]!.seq)) continue;
             state.pages[key] = [...new Set([message.id, ...ids])]
               .sort((a, b) => BigInt(state.messages[a]!.seq) > BigInt(state.messages[b]!.seq) ? -1 : 1)
-              .slice(0, Number(query.get('limit') ?? 100));
+              .slice(0, limit);
           }
         }
       } else if (!['execution.changed', 'plan.changed'].includes(change.type)) state.metadataDirty = true;
@@ -336,7 +354,8 @@ export function createChatHistory(input: {
     dirty.delete(room);
     try {
       // Bound one catch-up. A compacted or exceptionally long backlog is cheaper to rebootstrap.
-      for (let page = 0; page < 20; page++) {
+      const catchUpLimit = Math.max(1, input.maxCatchUpPages ?? 20);
+      for (let page = 0; page < catchUpLimit; page++) {
         const batch = await input.api<ChatHistoryBatch>(`/changes?scope=conversation:${room}&after=${state.cursor}&limit=100`);
         if (batch.hasMore && batch.cursor === state.cursor) throw new Error('CHAT_SYNC_STALLED');
         const moved = batch.cursor !== state.cursor;
@@ -450,6 +469,14 @@ export function createChatHistory(input: {
       const state = await ensure(room);
       return { ...state.snapshot, cursor: state.cursor, cacheGeneration: state.generation } as S & { cacheGeneration: string };
     }),
+    hasCachedPage: (room: string, query: URLSearchParams): boolean => {
+      assertCurrent();
+      const state = states.get(room);
+      if (!state) return false;
+      const key = query.toString();
+      if (!state.stalePages?.includes(key) && state.pages[key]) return true;
+      return coveredPage(state, query) !== undefined;
+    },
     page: <M extends ChatHistoryMessage>(room: string, query: URLSearchParams): Promise<M[]> => serial(room, async () => {
       let state = await ensure(room);
       const key = query.toString();
@@ -497,6 +524,12 @@ export function createChatHistory(input: {
     },
     cursor(room: string) { return states.get(room)?.cursor; },
     generation(room: string) { return states.get(room)?.generation; },
+    /** Read-only view of messages already loaded in memory for this room (zero I/O). */
+    cachedMessages: <M extends ChatHistoryMessage>(room: string): M[] => {
+      assertCurrent();
+      const state = states.get(room);
+      return state ? Object.values(state.messages) as M[] : [];
+    },
     projection: <M extends ChatHistoryMessage>(room: string, ids: string[]) => serial(room, async () => {
       let state = await ensure(room);
       if (state.staleAggregates?.some(id => ids.includes(id))) state = await refreshAggregates(room, state, ids);

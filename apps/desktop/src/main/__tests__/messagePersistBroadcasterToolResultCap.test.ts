@@ -51,7 +51,18 @@ import {
   onToolResultEvent,
   onToolResultFullEvent,
   onToolUseEvent,
+  preserveTurnPersistStateForBackground,
+  resetTurnPersistState,
 } from '../messagePersistBroadcaster.desktop.js';
+import { createMessagePersistence } from '../messagePersistBroadcaster.js';
+import {
+  __resetMediaToolResultPoolForTesting,
+  recordMediaToolResult,
+} from '../mcp-integrations/mediaToolResultFallback.js';
+import {
+  __resetHostMcpPresentationReceiptsForTesting,
+  recordHostMcpPresentationReceipt,
+} from '../mcp-integrations/hostMcpPresentationStore.js';
 import {
   TOOL_RESULT_PERSIST_CONTENT_LIMIT,
   TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX,
@@ -162,5 +173,248 @@ describe('tool_result persistence cap', () => {
     const persisted = createdToolResultBodies()[0]?.content as string;
     expect(persisted.length).toBeLessThanOrEqual(TOOL_RESULT_PERSIST_CONTENT_LIMIT);
     expect(persisted.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX)).toBe(true);
+  });
+
+  // Regression (P0-3.1): tool_result_full > 64KB must stay deduplicated without retaining
+  // unbounded multi-MB strings in toolResultContentByClientId across long turns.
+  it('deduplicates repeated oversized >64KB tool_result_full via hash without redundant UPDATEs', async () => {
+    onToolUseEvent(SESSION, { toolUseId: 't-big', toolName: 'Bash', input: { command: 'x'.repeat(100_000) } }, null);
+    onToolResultEvent(SESSION, { summary: 'short', toolUseIds: ['t-big'] }, null);
+    const huge = 'z'.repeat(90_000);
+    const first = onToolResultFullEvent(SESSION, { toolUseId: 't-big', fullText: huge }, null);
+    expect(first?.content).toBe(huge);
+    // Exact duplicate returns null (idempotent) even though raw >64KB string was not retained.
+    expect(onToolResultFullEvent(SESSION, { toolUseId: 't-big', fullText: huge }, null)).toBeNull();
+    // Growth beyond the 8KB DB cap still skips redundant DB UPDATE.
+    const grown = onToolResultFullEvent(SESSION, { toolUseId: 't-big', fullText: `${huge}!` }, null);
+    expect(grown?.content).toBe(`${huge}!`);
+    await flushWrites();
+    expect(updateMessageContent).toHaveBeenCalledTimes(1);
+  });
+
+  // Regression (PR #13388 review): normal `tool_use -> tool_result_full (>64KB) -> tool_result (summary)`
+  // ordering must NOT overwrite the renderer's full >64KB display with the 8KB capped cache entry.
+  // Production entries: onToolUseEvent + onToolResultFullEvent + onToolResultEvent (unit tier).
+  it('returns null on a trailing summary after an oversized >64KB tool_result_full so full display is not overwritten', async () => {
+    onToolUseEvent(SESSION, { toolUseId: 't-full-first', toolName: 'Bash', input: {} }, null);
+    const huge = 'q'.repeat(90_000);
+    const full = onToolResultFullEvent(SESSION, { toolUseId: 't-full-first', fullText: huge }, null);
+    expect(full?.content).toBe(huge);
+    const summary = onToolResultEvent(
+      SESSION,
+      { summary: 'short summary', toolUseIds: ['t-full-first'] },
+      null,
+    );
+    expect(summary).toBeNull();
+    await flushWrites();
+    expect(createdToolResultBodies()).toHaveLength(1);
+    expect(updateMessageContent).not.toHaveBeenCalled();
+  });
+
+  // Regression (P0-3.1): pruning non-media tool inputs must preserve mediaToolResultFallback reclaim.
+  it('still reclaims orphan media tool results via mediaToolResultFallback while dropping non-media inputs', async () => {
+    __resetMediaToolResultPoolForTesting();
+    recordMediaToolResult({
+      args: { jobId: 'job-42' },
+      resultText: 'media-reclaimed-output',
+    });
+    onToolUseEvent(
+      SESSION,
+      { toolUseId: 'tu-mivo', toolName: 'mcp__lizi_mivo__poll', input: { args: { jobId: 'job-42' } } },
+      null,
+    );
+    flushOrphanToolResults(SESSION, null);
+    await flushWrites();
+    expect(createdToolResultBodies().some((b) => b.content === 'media-reclaimed-output')).toBe(true);
+    __resetMediaToolResultPoolForTesting();
+  });
+
+  // Regression (P0-3.1): backgroundTurnPersistStatesBySession must enforce per-session cap and TTL
+  // so unresolved collab:* tool calls cannot leak background snapshots across turns forever.
+  it('caps and expires backgroundTurnPersistStatesBySession snapshots', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-06-01T00:00:00.000Z'));
+      // Push 20 dangling collab turns; cap is 16, so the oldest 4 must be evicted.
+      for (let i = 0; i < 20; i += 1) {
+        onToolUseEvent(SESSION, { toolUseId: `collab-${i}`, toolName: 'collab:spawn', input: {} }, null);
+        preserveTurnPersistStateForBackground(SESSION);
+        resetTurnPersistState(SESSION);
+      }
+      expect(
+        onToolResultEvent(SESSION, { summary: 'too-old', toolUseIds: ['collab-0'] }, null, 'background'),
+      ).toBeNull();
+      expect(
+        onToolResultEvent(SESSION, { summary: 'still-kept', toolUseIds: ['collab-19'] }, null, 'background'),
+      ).not.toBeNull();
+
+      // Advance past the 30-minute TTL; remaining snapshots must expire.
+      vi.advanceTimersByTime(31 * 60 * 1000);
+      expect(
+        onToolResultEvent(SESSION, { summary: 'expired', toolUseIds: ['collab-18'] }, null, 'background'),
+      ).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Regression (P0-3.1): failedWrites must be bounded so prolonged SQLite failures do not leak RAM.
+  it('caps failedWrites queue when persistence fails continuously', async () => {
+    let shouldFail = true;
+    let succeededCount = 0;
+    const broadcaster = createMessagePersistence({
+      onPersistenceError: vi.fn(),
+      onErrorPersisted: vi.fn(),
+      assistantSamplingSettlements: {
+        put: vi.fn((entry) => entry),
+        acknowledge: vi.fn(),
+        list: vi.fn(() => []),
+        clear: vi.fn(),
+      } as never,
+      broadcastMessageDeleted: vi.fn(),
+      discardPersistedAssistantMessage: vi.fn(async () => false),
+      broadcastMessageAgentMetaUpdate: vi.fn(async () => true),
+      broadcastMessageRow: vi.fn(),
+      createDbMessage: vi.fn(async () => {
+        if (shouldFail) throw new Error('SQLITE_FULL');
+        succeededCount += 1;
+        return {} as never;
+      }),
+      findVisibleToolUseMessageByAliases: vi.fn(async () => null),
+      patchMessageAgentMetaWithResult: vi.fn(async () => null),
+      updateDbMessageContent: vi.fn(async () => null),
+      broadcastTap: {
+        captureDataOwnerBroadcastScope: () => ({ dataOwnerId: null, ownerGeneration: 0 }) as never,
+        isDataOwnerBroadcastScopeCurrent: () => true,
+      },
+      commitMessageMediaRefs: vi.fn(async () => null),
+      materializeToolProcessMedia: vi.fn(async () => []),
+    });
+
+    for (let i = 0; i < 600; i += 1) {
+      broadcaster.onToolUseEvent(SESSION, { toolUseId: `fw-${i}`, toolName: 'Bash', input: {} }, null);
+    }
+    await broadcaster.drainPersistQueue();
+    expect(broadcaster.hasFailedWrites()).toBe(true);
+
+    shouldFail = false;
+    await broadcaster.retryFailedWrites();
+    expect(broadcaster.hasFailedWrites()).toBe(false);
+    expect(succeededCount).toBe(512);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：onToolUseEvent + onToolResultFullEvent + persistableToolResultContent；
+  //   验证 Claude Code `<persisted-output>` 落盘改写（按精确 toolUseId）和 Codex 截断改写（按 MCP 工具名+入参）
+  //   均从 hostMcpPresentationStore 无损恢复带 xdt_card_id / xdt_card_turn_end / xdt_media_produced 的权威回执，
+  //   实时返回给渲染层并按 8KB 合法 JSON 落库；完整输出和错误输出不误覆盖且正常退役回执。
+  // - Bug／规则依据：外部引擎改写大 MCP 输出后，渲染层与 8KB 落库压缩因 JSON 解析失败同时丢失卡片和媒体令牌。
+  // - 现有覆盖缺口：此前仅测试完整 JSON 落库截断与 mediaToolResultFallback 缺 echo 兜底，未覆盖引擎截断恢复。
+  // - 最小失败输入与 tier：unit；带 xdt_card_id 的 20KB Host 回执 + Claude `<persisted-output>` / Codex 截断串。
+  it('recovers Host presentation tokens in onToolResultFullEvent when Claude Code or Codex truncates MCP output', async () => {
+    __resetHostMcpPresentationReceiptsForTesting();
+    try {
+      const blob = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+      const authoritativeMail = JSON.stringify({
+        ok: true,
+        xdt_card_id: 'card-cc-persisted',
+        xdt_card_turn_end: true,
+        xdt_media_produced: [blob],
+        result: { draftId: 'r-cc', bodyHtml: '<p>long mail</p>'.repeat(1200) },
+      });
+
+      // 1. Claude Code `<persisted-output>` spillover (matched by exact toolUseId).
+      recordHostMcpPresentationReceipt({
+        sessionId: SESSION,
+        toolUseId: 'toolu_cc_persisted',
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+        fullText: authoritativeMail,
+      });
+      onToolUseEvent(
+        SESSION,
+        {
+          toolUseId: 'toolu_cc_persisted',
+          toolName: 'mcp__cindy__ghost_call',
+          input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+        },
+        null,
+      );
+      const ccPersisted = '<persisted-output>\nOutput too large (62KB). Full output saved to: /tmp/toolu_cc_persisted.txt\n</persisted-output>';
+      const ccFull = onToolResultFullEvent(
+        SESSION,
+        { toolUseId: 'toolu_cc_persisted', fullText: ccPersisted, isError: false },
+        null,
+      );
+      expect(ccFull?.content).toBe(authoritativeMail);
+      await flushWrites();
+      const storedCc = createdToolResultBodies().at(-1)?.content as string;
+      expect(JSON.parse(storedCc)).toMatchObject({
+        ok: true,
+        truncated: true,
+        xdt_card_id: 'card-cc-persisted',
+        xdt_card_turn_end: true,
+        xdt_media_produced: [blob],
+      });
+      expect(commitMessageMediaRefs).toHaveBeenCalledWith({
+        sessionId: SESSION,
+        role: 'tool_result',
+        content: authoritativeMail,
+      });
+
+      // 2. Codex truncated MCP output (matched by mcp:cindy:ghost_call + input).
+      const authoritativeCodex = JSON.stringify({
+        ok: true,
+        xdt_card_id: 'card-codex-trunc',
+        result: { draftId: 'r-codex', bodyHtml: '<p>thread</p>'.repeat(1200) },
+      });
+      recordHostMcpPresentationReceipt({
+        sessionId: SESSION,
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+        fullText: authoritativeCodex,
+      });
+      onToolUseEvent(
+        SESSION,
+        {
+          toolUseId: 'codex_call_1',
+          toolName: 'mcp:cindy:ghost_call',
+          input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+        },
+        null,
+      );
+      const codexFull = onToolResultFullEvent(
+        SESSION,
+        { toolUseId: 'codex_call_1', fullText: '{"ok":true [... 900 tokens truncated ...]', isError: false },
+        null,
+      );
+      expect(codexFull?.content).toBe(authoritativeCodex);
+
+      // 3. Engine-reported error is never overwritten by a succeeded Host receipt, and retires it.
+      recordHostMcpPresentationReceipt({
+        sessionId: SESSION,
+        toolUseId: 'toolu_cc_err',
+        serverName: 'cindy',
+        toolName: 'ghost_call',
+        input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: {} },
+        fullText: authoritativeMail,
+      });
+      onToolUseEvent(
+        SESSION,
+        { toolUseId: 'toolu_cc_err', toolName: 'mcp__cindy__ghost_call', input: {} },
+        null,
+      );
+      const errFull = onToolResultFullEvent(
+        SESSION,
+        { toolUseId: 'toolu_cc_err', fullText: 'User cancelled tool execution', isError: true },
+        null,
+      );
+      expect(errFull?.content).toBe('<tool_use_error>User cancelled tool execution</tool_use_error>');
+    } finally {
+      clearSessionPersistState(SESSION);
+      __resetHostMcpPresentationReceiptsForTesting();
+    }
   });
 });

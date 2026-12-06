@@ -36,7 +36,7 @@ import type { ExecutorWorkspace } from '../executor/workspace';
 import { resolveExecutorShell } from '../executor/shell';
 import { describePermissionAction } from '@cindy/maker-shared';
 import { isProviderShareCredentialSessionApproval } from '../../../shared/providerShareCredentialConsent';
-import { encodeSendOptions, encodeUserMessage } from '../wire';
+import { assertRemoteRuntimeSelectionReceipt, encodeSendOptions, encodeUserMessage } from '../wire';
 import { isRetryableLinkError, RemoteAgentRemoteError, type RemoteAgentRunClient } from './runClient';
 import { localPlanReview, RemoteEventProjection } from './eventProjection';
 import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
@@ -253,6 +253,7 @@ export interface SharedReconnectSendEvidence {
 }
 
 export interface RemoteHandleDeps {
+  runtimeSelectionDeviceId?: string;
   sharedReconnectSendEvidence?(): SharedReconnectSendEvidence | undefined;
   getExecutorCwd?(): string;
   /** 缺省时用 `client` 作为固定连接。 */
@@ -263,6 +264,8 @@ export interface RemoteHandleDeps {
   recordApproval(action: ExecutorAction): void;
   /** 用户停止或关闭时立即收起本机确认，不等远端 RPC 返回。 */
   cancelPendingConfirmations?(): void;
+  /** 用户主动停止当前回合时触发（用于抑制本轮之前启动的后台命令完成唤醒）。 */
+  onAbort?(): void;
   onInvalidResumeSession?: (expectedSdkSessionId: string) => Promise<boolean>;
   /** 读本机图片(随消息带给对方)。 */
   readImage?: (path: string) => Promise<Buffer>;
@@ -289,6 +292,12 @@ export interface RemoteHandleDeps {
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
   /** 供应商组(分享的人)：这次发送要不要告诉对方开始新的一轮(用户亲自接手过)。 */
   takeGroupNewRound?(): boolean;
+  /** 本机执行器(cindy_exec)中仍在运行的后台命令快照（并入 listBackgroundTasks，不阻断远端名额让出）。 */
+  listLocalBackgroundTasks?(): BackgroundTaskSnapshot[];
+  /** 停止本机执行器管理的一条后台命令；不属于本执行器时返回 false。 */
+  stopLocalBackgroundTask?(taskId: string): boolean;
+  /** 远端重连成功后读取一次性本机后台命令说明；仅在 send 被确认受理后调用 consume() 消费。 */
+  peekReconnectLocalBackgroundJobsNote?(): { note: string; consume(): void } | undefined;
 }
 
 /** 本机自己发起的确认的内容(确认卡上显示的工具、参数与说明)。 */
@@ -297,6 +306,8 @@ export type LocalConfirmation = Omit<Extract<InteractionRequest, { kind: 'permis
 export interface RemoteAgentHandleController {
   handle: AgentSessionHandle;
   onEvent(event: unknown): void;
+  /** 推送控制端本机产生的事件（如本机 cindy_exec 后台任务的 agent_task_update），无需远端路径反投影。 */
+  emitLocalEvent(event: AgentEvent): void;
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest): Promise<RemoteAgentReply> | null;
   onClosed(reason: string, message?: string, runId?: string): void;
@@ -304,6 +315,8 @@ export interface RemoteAgentHandleController {
   onInterrupted(close: { reason: string; runId: string }, onUnsettled?: () => void): void;
   /** Decide idle reclaim only after the owning Session consumes queued events. */
   onIdleReclaimed(onDrained: (unfinished: boolean) => void): void;
+  /** Run a callback in FIFO order after the owning Session consumes all currently queued events. */
+  afterQueuedEvents(onDrained: () => void): void;
   hasActiveTurn(): boolean;
   /**
    * 本机自己发起的确认(不是 Agent 发来的)：走与 Agent 确认同一个确认卡通道，桌面、手机远控与 IM 都能
@@ -334,10 +347,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   const eventSource: AgentKind | undefined = started.agentKind === 'acp' ? undefined : started.agentKind;
   let resolver: InteractionResolver | null = null;
   const capabilityListeners = new Set<(capabilities: Capabilities) => void>();
-  const notifyCapabilitiesIfChanged = (previous: unknown, next: unknown) => {
+  const notifyCapabilitiesIfChanged = (previous: unknown, next: unknown, force = false) => {
     if (!next || typeof next !== 'object' || Array.isArray(next)) return;
     if (capabilityListeners.size === 0) return;
-    if (JSON.stringify(previous) === JSON.stringify(next)) return;
+    if (!force && JSON.stringify(previous) === JSON.stringify(next)) return;
     const caps = next as Capabilities;
     for (const listener of capabilityListeners) {
       try {
@@ -355,7 +368,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     onInteractionStateChange?: (state: 'waiting' | 'resolved' | 'cancelled') => void;
   }>();
   const readImage = deps.readImage ?? ((file: string) => fsp.readFile(file));
-  const supported = new Set(started.methods);
+  let supported = new Set(started.methods);
   /** 连回后的新进程还没报过有内容的用量：先保留上一次的读数，界面不清零。 */
   let carriedUsage: unknown;
   /** 回到某条消息后、下一轮跑完前(Claude Code 要到下一次发送才在对方截断)：不能让出名额。 */
@@ -368,6 +381,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let abortRequested = false;
   let activeTurn = state.turnRunning === true;
   let interruption = 0;
+  let lastCloseDiagnostic: { reason: string; runId?: string } | null = null;
 
   const hasActiveProductTurn = () => !abortRequested
     && (readSessionSendTerminalStatus(sendOwnerOptions) === 'unsettled' || activeTurn);
@@ -451,6 +465,15 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     }
   };
 
+  let confirmedExtraDirs: {
+    client: RemoteAgentRunClient;
+    dirs: string[];
+    root: string | null | undefined;
+  } | undefined;
+  const clientsWithUnconfirmedExtraDirs = new WeakSet<RemoteAgentRunClient>();
+  let extraDirsSequence = 0;
+  let pendingExtraDirs = 0;
+
   async function sendLike(method: 'send' | 'steer', message: UserMessage, opts?: SendOptions): Promise<void> {
     const encoded = await encodeSendOptions(opts, readImage);
     const wireMessage = await encodeUserMessage(message, readImage);
@@ -503,6 +526,21 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     }
     // 连回成功后才取供应商组的「新一轮」标记：连不回时消息没发出，标记要留给重试。
     if (method === 'send' && deps.takeGroupNewRound?.()) encoded.wire.groupNewRound = true;
+    // 远端重连后若本机执行器仍有活跃或未读后台命令，随首条 send 附一次性客观说明，避免远端引擎的
+    // "server restart" 提示误导模型重复启动或误判本机命令已被中断；仅在 send 确认受理后消费，常态零开销。
+    const localBackgroundNotice = method === 'send'
+      ? deps.peekReconnectLocalBackgroundJobsNote?.()
+      : undefined;
+    if (localBackgroundNotice) {
+      // 追加在消息末尾，避免打断开头的斜杠命令或前缀解析。
+      if (typeof wireMessage.content === 'string') {
+        wireMessage.content = wireMessage.content
+          ? `${wireMessage.content}\n\n${localBackgroundNotice.note}`
+          : localBackgroundNotice.note;
+      } else {
+        wireMessage.content = [...wireMessage.content, { type: 'text', text: localBackgroundNotice.note }];
+      }
+    }
     // 连回之后才转换路径：让出期间改过的目录要等连回补发后才有虚拟路径。
     projectMessage(wireMessage);
     if (encoded.wire.cindy?.autoReviewSourceContent) projectMessage(encoded.wire.cindy.autoReviewSourceContent);
@@ -520,7 +558,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       // Keep Session cancellation and delivery evidence local.
       await client.callWithId(callId, method, [wireMessage, encoded.wire], opts?.signal,
         evidence && (() => { evidence.handedToTransport = true; }));
-      if (method === 'send') terminalOwnership.acceptSend(callId);
+      if (method === 'send') {
+        terminalOwnership.acceptSend(callId);
+        localBackgroundNotice?.consume();
+      }
     } catch (error) {
       const rejected = error instanceof RemoteAgentRemoteError && error.info.code === 'TURN_DISPATCH_REJECTED';
       if (evidence?.handedToTransport) {
@@ -562,8 +603,154 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     }
   }
 
-  const optional = <K extends keyof AgentSessionHandle>(method: RemoteAgentMethod, fn: AgentSessionHandle[K]) =>
-    (supported.has(method) ? { [method]: fn } : {}) as Partial<AgentSessionHandle>;
+  const optionalMethods: Partial<Record<Exclude<RemoteAgentMethod, 'send' | 'steer' | 'abort' | 'setVendorOptions'>, unknown>> = {
+    requestGracefulStop: async () => {
+      await callIfLive('requestGracefulStop');
+    },
+    setModel: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['setModel']>>[1]) => {
+      const end = link.begin();
+      try {
+        const live = await link.live();
+        const { remoteRuntimeWireModelId, assertScheduledModelCurrent, ...settings } = opts ?? {};
+        const receipt = live && await live.call('setModel', [model, opts && settings], assertScheduledModelCurrent);
+        if (opts?.remoteRuntimeAxes) {
+          assertRemoteRuntimeSelectionReceipt(receipt, {
+            deviceId: deps.runtimeSelectionDeviceId, providerId: opts.providerId, requestedModel: model,
+            wireModelId: remoteRuntimeWireModelId, ...opts.remoteRuntimeAxes,
+          });
+          if (opts.remoteRuntimeAxes.effort !== null) deps.onEffort?.(opts.remoteRuntimeAxes.effort);
+          deps.onFastMode?.(opts.remoteRuntimeAxes.fastMode);
+        } else if (!live) {
+          state = { ...state, model, ...(opts?.effort ? { effort: opts.effort } : {}) };
+        }
+      } finally {
+        end();
+      }
+      deps.onModel?.(model, opts);
+      if (opts?.thinkingEnabled !== undefined) deps.onThinkingEnabled?.(opts.thinkingEnabled);
+    },
+    // 已让出名额时下一次连回本来就是带新模型的冷启动接回，不用另外重建。
+    requiresModelSwitchRebuild: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['requiresModelSwitchRebuild']>>[1]) => {
+      const end = link.begin();
+      try {
+        const live = await link.live();
+        return live ? (await live.call('requiresModelSwitchRebuild', [model, opts])) === true : Boolean(opts?.remoteRuntimeAxes);
+      } finally {
+        end();
+      }
+    },
+    previewModelSwitch: (async (model: string, opts?: { providerId?: string | null }) =>
+      call('previewModelSwitch', model, opts)) as AgentSessionHandle['previewModelSwitch'],
+    setPermissionMode: async (mode: string) => {
+      await callIfLive('setPermissionMode', mode);
+      deps.onPermissionMode?.(mode);
+    },
+    setEffort: async (effort: Effort) => {
+      if (!await callIfLive('setEffort', effort)) state = { ...state, effort };
+      deps.onEffort?.(effort);
+    },
+    setFastMode: async (enabled: boolean | 'ultrafast') => {
+      if (!await callIfLive('setFastMode', enabled)) state = { ...state, fastMode: enabled };
+      deps.onFastMode?.(enabled);
+    },
+    setPlanMode: async (enabled: boolean) => {
+      if (!await callIfLive('setPlanMode', enabled)) {
+        state = {
+          ...state,
+          planMode: enabled,
+          ...('executionPlanMode' in state ? { executionPlanMode: enabled } : {}),
+        };
+      }
+      deps.onPlanMode?.(enabled);
+    },
+    setThinkingEnabled: async (enabled: boolean) => {
+      await callIfLive('setThinkingEnabled', enabled);
+      deps.onThinkingEnabled?.(enabled);
+    },
+    setExtraDirs: async (
+      dirs: string[],
+      libraryRoot?: string | null,
+      _remote?: Parameters<NonNullable<AgentSessionHandle['setExtraDirs']>>[2],
+      options?: Parameters<NonNullable<AgentSessionHandle['setExtraDirs']>>[3],
+    ) => {
+      deps.onExtraDirs?.(dirs, libraryRoot);
+      const end = link.begin();
+      try {
+        const live = await link.live();
+        if (!live) {
+          confirmedExtraDirs = undefined;
+          return;
+        }
+        const virtualDirs = deps.workspace.virtualizeDirs(dirs);
+        const virtualRoot = libraryRoot ? deps.workspace.virtualizeDirs([libraryRoot])[0] : null;
+        if (!options?.rollback && confirmedExtraDirs?.client === live
+          && confirmedExtraDirs.root === virtualRoot
+          && confirmedExtraDirs.dirs.length === virtualDirs.length
+          && confirmedExtraDirs.dirs.every((dir, index) => dir === virtualDirs[index])) return;
+
+        confirmedExtraDirs = undefined;
+        const sequence = ++extraDirsSequence;
+        const canConfirm = pendingExtraDirs++ === 0;
+        let dispatched = false;
+        try {
+          await live.callWithId(deps.newId(), 'setExtraDirs', [virtualDirs, virtualRoot], undefined, () => {
+            dispatched = true;
+          });
+          if (canConfirm && sequence === extraDirsSequence && !clientsWithUnconfirmedExtraDirs.has(live)) {
+            confirmedExtraDirs = { client: live, dirs: virtualDirs, root: virtualRoot };
+          }
+        } catch (error) {
+          const transport = error instanceof DeviceLinkError ? error : error instanceof Error ? error.cause : undefined;
+          const notWritten = transport instanceof DeviceLinkError && transport.inFlight === false;
+          if (dispatched && !notWritten && !(error instanceof RemoteAgentRemoteError)) {
+            // A later acknowledgement (even for rollback) cannot order this write.
+            clientsWithUnconfirmedExtraDirs.add(live);
+          }
+          throw error;
+        } finally {
+          pendingExtraDirs -= 1;
+        }
+      } finally {
+        end();
+      }
+    },
+    setWritableDirs: async (dirs: string[]) => {
+      await callIfLive('setWritableDirs', deps.workspace.virtualizeDirs(dirs));
+      // 对方成功后才更新本机执行器的根目录：新建的可写目录在本机也能过 root 判定，
+      // 撤掉的不再被本机上限当可信根；失败时两边都保持原状。
+      deps.onWritableDirs?.(dirs);
+    },
+    // 已让出名额时对方进程里没有后台任务(有后台任务时不会让)；本机执行器里的后台命令直接在本机结束。
+    stopBackgroundTask: async (taskId: string) => {
+      if (deps.stopLocalBackgroundTask?.(taskId)) return;
+      if (!supported.has('stopBackgroundTask')) {
+        throw Object.assign(new Error("Capability 'stopBackgroundTask' not supported"), {
+          name: 'NotSupportedError',
+          capability: 'stopBackgroundTask',
+        });
+      }
+      await callIfLive('stopBackgroundTask', taskId);
+    },
+    resumeBackgroundTask: async (taskId: string, message: string, childId?: string) => {
+      await call('resumeBackgroundTask', taskId, message, childId);
+    },
+    compactSession: (async (instructions?: string) =>
+      call('compactSession', instructions)) as AgentSessionHandle['compactSession'],
+    getContextUsage: (async () => call('getContextUsage')) as AgentSessionHandle['getContextUsage'],
+    getCodexContextWindowInfo: (async () =>
+      call('getCodexContextWindowInfo')) as AgentSessionHandle['getCodexContextWindowInfo'],
+    useCindyAutoReviewFallback: async () => {
+      await callIfLive('useCindyAutoReviewFallback');
+      deps.onAutoReviewFallback?.();
+    },
+    previewRewindFiles: (async (userUuid: string) =>
+      call('previewRewindFiles', userUuid)) as AgentSessionHandle['previewRewindFiles'],
+    commitRewindFiles: (async (userUuid: string, priorAssistantUuid: string, opts?: unknown) => {
+      const result = await call('commitRewindFiles', userUuid, priorAssistantUuid, opts ?? null);
+      rewindPending = true;
+      return result;
+    }) as AgentSessionHandle['commitRewindFiles'],
+  };
 
   const handle: AgentSessionHandle = {
     get id() {
@@ -611,11 +798,21 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       abortRequested = true;
       activeTurn = false;
       deps.cancelPendingConfirmations?.();
+      deps.onAbort?.();
       await callIfLive('abort');
     },
     close: (opts?: AgentSessionTeardownOptions) => teardown('close', opts),
     detach: (opts?: AgentSessionTeardownOptions) => teardown('detach', opts),
     events: () => queue,
+    getCloseDiagnostics: () => ({
+      remote: true,
+      disposed,
+      teardownRequested,
+      abortRequested,
+      terminalEventDelivered,
+      remoteCloseReason: lastCloseDiagnostic?.reason ?? null,
+      remoteRunId: lastCloseDiagnostic?.runId ?? null,
+    }),
     getUsageSnapshot: () => (state.usage && typeof state.usage === 'object'
       ? state.usage as UsageSnapshot
       : { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
@@ -626,91 +823,60 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     isPreparingUserTurn: () => state.preparing === true,
     getCurrentTurnId: () => (typeof state.currentTurnId === 'string' ? state.currentTurnId : null),
     getPlanMode: () => (typeof state.planMode === 'boolean' ? state.planMode : null),
-    getExecutionPlanMode: () => (typeof state.executionPlanMode === 'boolean' ? state.executionPlanMode : null),
+    // Remote ACP handles only implement getPlanMode(); an omitted executionPlanMode falls back to planMode,
+    // while an explicit executionPlanMode: null keeps the fail-closed unknown state.
+    getExecutionPlanMode: () => {
+      if ('executionPlanMode' in state) {
+        return typeof state.executionPlanMode === 'boolean' ? state.executionPlanMode : null;
+      }
+      return typeof state.planMode === 'boolean' ? state.planMode : null;
+    },
     getFastMode: () => state.fastMode === 'ultrafast' ? 'ultrafast' : state.fastMode === true,
     getEffort: () => (typeof state.effort === 'string' ? state.effort as Effort : null),
-    listBackgroundTasks: () => (Array.isArray(state.backgroundTasks) ? state.backgroundTasks as BackgroundTaskSnapshot[] : []),
+    listBackgroundTasks: () => {
+      const remote = Array.isArray(state.backgroundTasks) ? state.backgroundTasks as BackgroundTaskSnapshot[] : [];
+      const local = deps.listLocalBackgroundTasks?.() ?? [];
+      if (local.length === 0) return remote;
+      if (remote.length === 0) return local;
+      const seen = new Set(remote.map((task) => task.taskId));
+      return [...remote, ...local.filter((task) => !seen.has(task.taskId))];
+    },
     countPendingWakeContinuations: () => (typeof state.pendingWake === 'number' ? state.pendingWake : 0),
-    ...optional('requestGracefulStop', async () => {
-      await callIfLive('requestGracefulStop');
-    }),
-    ...optional('setModel', async (model: string, opts?: { providerId?: string | null; effort?: Effort }) => {
-      if (!await callIfLive('setModel', model, opts)) {
-        state = { ...state, model, ...(opts?.effort ? { effort: opts.effort } : {}) };
+    requiresRuntimeRecycleForExtraDirs: () => {
+      if (typeof state.requiresRuntimeRecycleForExtraDirs === 'boolean') {
+        return state.requiresRuntimeRecycleForExtraDirs;
       }
-      deps.onModel?.(model, opts);
-    }),
-    // 已让出名额时下一次连回本来就是带新模型的冷启动接回，不用另外重建。
-    ...optional('requiresModelSwitchRebuild', async (model: string, opts?: { providerId?: string | null }) => {
-      const end = link.begin();
-      try {
-        const live = await link.live();
-        return live ? (await live.call('requiresModelSwitchRebuild', [model, opts])) === true : false;
-      } finally {
-        end();
-      }
-    }),
-    ...optional('previewModelSwitch', (async (model: string, opts?: { providerId?: string | null }) =>
-      call('previewModelSwitch', model, opts)) as AgentSessionHandle['previewModelSwitch']),
-    ...optional('setPermissionMode', async (mode: string) => {
-      await callIfLive('setPermissionMode', mode);
-      deps.onPermissionMode?.(mode);
-    }),
-    ...optional('setEffort', async (effort: Effort) => {
-      if (!await callIfLive('setEffort', effort)) state = { ...state, effort };
-      deps.onEffort?.(effort);
-    }),
-    ...optional('setFastMode', async (enabled: boolean | 'ultrafast') => {
-      if (!await callIfLive('setFastMode', enabled)) state = { ...state, fastMode: enabled };
-      deps.onFastMode?.(enabled);
-    }),
-    ...optional('setPlanMode', async (enabled: boolean) => {
-      if (!await callIfLive('setPlanMode', enabled)) state = { ...state, planMode: enabled };
-      deps.onPlanMode?.(enabled);
-    }),
-    ...optional('setThinkingEnabled', async (enabled: boolean) => {
-      await callIfLive('setThinkingEnabled', enabled);
-      deps.onThinkingEnabled?.(enabled);
-    }),
-    ...optional('setExtraDirs', async (dirs: string[], libraryRoot?: string | null) => {
-      deps.onExtraDirs?.(dirs, libraryRoot);
-      await callIfLive('setExtraDirs', deps.workspace.virtualizeDirs(dirs), libraryRoot ? deps.workspace.virtualizeDirs([libraryRoot])[0] : null);
-    }),
-    ...optional('setWritableDirs', async (dirs: string[]) => {
-      await callIfLive('setWritableDirs', deps.workspace.virtualizeDirs(dirs));
-      // 对方成功后才更新本机执行器的根目录：新建的可写目录在本机也能过 root 判定，
-      // 撤掉的不再被本机上限当可信根；失败时两边都保持原状。
-      deps.onWritableDirs?.(dirs);
-    }),
+      // Older remote hosts omit this boolean; preserve the pre-PR recycle rule
+      // for ACP sessions unless negotiatedCapabilities proves extraDirs unsupported.
+      return started.agentKind === 'acp'
+        && (handle.negotiatedCapabilities?.extraDirs?.supported ?? true);
+    },
     // 本机 MCP 身份(协同等工具)必须立即看到改动；对方不支持时也照样更新本机这一份。
     setVendorOptions: async (patch: Record<string, unknown>) => {
       deps.onVendorOptions?.(patch ?? {});
       if (supported.has('setVendorOptions')) await callIfLive('setVendorOptions', JSON.parse(JSON.stringify(patch ?? {})));
     },
-    // 已让出名额时对方进程里没有后台任务(有后台任务时不会让)。
-    ...optional('stopBackgroundTask', async (taskId: string) => {
-      await callIfLive('stopBackgroundTask', taskId);
-    }),
-    ...optional('resumeBackgroundTask', async (taskId: string, message: string, childId?: string) => {
-      await call('resumeBackgroundTask', taskId, message, childId);
-    }),
-    ...optional('compactSession', (async (instructions?: string) =>
-      call('compactSession', instructions)) as AgentSessionHandle['compactSession']),
-    ...optional('getContextUsage', (async () => call('getContextUsage')) as AgentSessionHandle['getContextUsage']),
-    ...optional('getCodexContextWindowInfo', (async () =>
-      call('getCodexContextWindowInfo')) as AgentSessionHandle['getCodexContextWindowInfo']),
-    ...optional('useCindyAutoReviewFallback', async () => {
-      await callIfLive('useCindyAutoReviewFallback');
-      deps.onAutoReviewFallback?.();
-    }),
-    ...optional('previewRewindFiles', (async (userUuid: string) =>
-      call('previewRewindFiles', userUuid)) as AgentSessionHandle['previewRewindFiles']),
-    ...optional('commitRewindFiles', (async (userUuid: string, priorAssistantUuid: string, opts?: unknown) => {
-      const result = await call('commitRewindFiles', userUuid, priorAssistantUuid, opts ?? null);
-      rewindPending = true;
-      return result;
-    }) as AgentSessionHandle['commitRewindFiles']),
   };
+
+  /**
+   * 同步远端当前支持的可选方法到 handle。执行电脑升级、降级或重连到不同版本对端后，
+   * `next.methods` 与 `negotiatedCapabilities` 必须保持一致，避免能力宣称支持而方法缺失。
+   */
+  const syncOptionalMethods = (methods: readonly string[]): boolean => {
+    const previous = supported;
+    const next = new Set(methods);
+    supported = next;
+    const mutable = handle as unknown as Record<string, unknown>;
+    for (const [method, impl] of Object.entries(optionalMethods)) {
+      if (next.has(method) || (method === 'stopBackgroundTask' && deps.stopLocalBackgroundTask)) {
+        mutable[method] = impl;
+      } else {
+        delete mutable[method];
+      }
+    }
+    return previous.size !== next.size || [...next].some((method) => !previous.has(method));
+  };
+  syncOptionalMethods(started.methods);
 
   async function answerInteraction(request: InteractionRequest): Promise<RemoteAgentReply> {
     if (!resolver) {
@@ -757,6 +923,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
 
   return {
     handle,
+    emitLocalEvent(event) {
+      if (disposed) return;
+      queue.push(event);
+    },
     onEvent(event) {
       if (disposed) return;
       if (!event || typeof event !== 'object' || typeof (event as AgentEvent).type !== 'string') return;
@@ -799,14 +969,19 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     onReconnected(next) {
       terminalOwnership = new RemoteTurnTerminalOwnership();
       imessageSendContext = next.imessageSendContext === true;
+      const methodsChanged = syncOptionalMethods(next.methods);
       const previousUsage = state.usage;
       const previousCapabilities = state.negotiatedCapabilities;
-      state = { ...state, ...next.state };
+      const nextState: Record<string, unknown> = { ...state, ...next.state };
+      if (!('requiresRuntimeRecycleForExtraDirs' in next.state)) {
+        delete nextState.requiresRuntimeRecycleForExtraDirs;
+      }
+      state = nextState;
       if (!isEmptyUsage(previousUsage) && isEmptyUsage(state.usage) && state.turnRunning !== true) {
         carriedUsage = previousUsage;
         state = { ...state, usage: previousUsage };
       }
-      notifyCapabilitiesIfChanged(previousCapabilities, state.negotiatedCapabilities);
+      notifyCapabilitiesIfChanged(previousCapabilities, state.negotiatedCapabilities, methodsChanged);
     },
     notifyResumeLost() {
       if (disposed) return;
@@ -863,6 +1038,14 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         return [];
       });
     },
+    afterQueuedEvents(onDrained) {
+      if (disposed) return;
+      for (const projected of projection.flush()) queue.push(projected);
+      queue.push(() => {
+        if (!disposed) onDrained();
+        return [];
+      });
+    },
     onInterrupted({ reason, runId }, onUnsettled) {
       if (disposed) return;
       const ownerOptions = sendOwnerOptions;
@@ -900,6 +1083,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     },
     onClosed(reason, message, runId = deps.client?.runId) {
       if (disposed) return;
+      lastCloseDiagnostic = { reason, ...(runId ? { runId } : {}) };
       for (const projected of projection.flush()) queue.push(projected);
       // Preserve upstream close-vs-RPC ordering: the queued terminal owns this send.
       if (!teardownRequested && hasActiveProductTurn()) interruption += 1;

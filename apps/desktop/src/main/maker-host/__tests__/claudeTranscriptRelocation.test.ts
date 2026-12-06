@@ -89,6 +89,38 @@ describe('relocateClaudeTranscriptsForSessionMove', () => {
     expect(closeSession).not.toHaveBeenCalled();
     expect(h.relocate).not.toHaveBeenCalled();
   });
+
+  // #14452 P1, unit: disabling a plugin after its resume-ID update is queued
+  // must preserve the previous ID and never close or relocate the task.
+  // The existing owner-change test stops before enqueue. One live ID is enough.
+  it('retains the old resume ID when a queued plugin move is revoked', async () => {
+    const queued = Promise.withResolvers<void>();
+    const dispatch = Promise.withResolvers<void>();
+    const closeSession = vi.fn(async () => {});
+    let enabled = true;
+    let sdkSessionId = DB_ID;
+    const assertCurrent = () => { if (!enabled) throw new Error('Plugin disabled'); };
+    h.queryOne.mockImplementationOnce(async () => ({ sdkSessionId }));
+    h.exec.mockImplementation(async (_sql, [id], preSend) => {
+      queued.resolve();
+      await dispatch.promise;
+      preSend?.();
+      sdkSessionId = id;
+      return { changes: 1 };
+    });
+    setLiveCcSessionBridge({ resolveSdkSessionId: () => LIVE_ID, closeSession });
+    const client = { queryOne: h.queryOne, exec: h.exec } as unknown as DbClient;
+    const result = relocateClaudeTranscriptsForSessionMove('s1', '/old/dir', '/new/dir', {
+      client, assertCurrent, preSend: assertCurrent,
+    });
+    await queued.promise;
+    enabled = false;
+    dispatch.resolve();
+    expect(await result).toEqual({ persistedSdkSessionId: null });
+    expect(sdkSessionId).toBe(DB_ID);
+    expect(closeSession).not.toHaveBeenCalled();
+    expect(h.relocate).not.toHaveBeenCalled();
+  });
   // Standard regression: moving a task must copy each native id inside its own profile.
   // The relocation adapter's projectsRoot is the filesystem write destination contract.
   it.each([false, true])('unions DB sdk_session_id, message agent_meta ids and the live in-memory id (secondary=%s)', async (secondary) => {

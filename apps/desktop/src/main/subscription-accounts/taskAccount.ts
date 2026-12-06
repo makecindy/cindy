@@ -12,7 +12,6 @@
  * its executing computer instead (`needsSubscriptionAccountHandoff`).
  */
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
-import { subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { readAccountBinding } from './store.js';
 import { accountProviderId, pinnedOwnAccount, resolveSubscriptionPoolProvider } from './placement.js';
 import { legacyApiKeyPoolBinding } from './apiKeyMembers.js';
@@ -65,13 +64,4 @@ export function readTaskPoolAccount(sessionId: string, row: TaskAccountSession, 
   const providerId = accountProviderId(provider, accountId);
   return { provider, providerId, accountId,
     ...(ref.providerId !== providerId ? { previousProviderId: ref.providerId } : {}) };
-}
-
-/**
- * A task leaving a merged connection continues on the account's current provider. Moving must not
- * widen access: that provider's own provider and model switches still apply (the replacement
- * account's own grants are checked separately when it is selected).
- */
-export function taskPoolRouteAllowsModel(task: TaskPoolAccount, model: string | undefined): boolean {
-  return subscriptionRouteAllowsModel(task.providerId, model);
 }

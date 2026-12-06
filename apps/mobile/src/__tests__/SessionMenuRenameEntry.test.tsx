@@ -1,5 +1,13 @@
 // @vitest-environment jsdom
+import { createElement } from 'react';
 const projectMove = vi.hoisted(() => ({ allowed: false, open: vi.fn(), parentClosed: vi.fn() }));
+// 小饼图(QuotaLeftPie)用到的 SVG 库拖着 react-native 的 Flow 语法，node 里读不了：换成普通元素。
+// 混合余额是菜单用量的辅助读取，不在这几条用例的范围里：读不到时菜单照旧按单个账号显示。
+vi.mock('@/session/useSessionMixedBalance', () => ({ useSessionMixedBalance: () => null }));
+vi.mock('react-native-svg', () => ({
+  default: ({ children, ...props }: any) => createElement('svg', props, children),
+  Circle: (props: any) => createElement('circle', props),
+}));
 vi.mock('@/session/SessionProjectMoveSheet', () => ({
   sessionAllowsProjectMove: () => projectMove.allowed,
   useSessionProjectMoveSheet: () => ({ ...projectMove, sheet: null }),
@@ -69,6 +77,7 @@ vi.mock("lucide-react-native", () =>
       "Link2",
       "LogOut",
       "Monitor",
+      "X",
       "Pencil",
       "Pin",
       "PinOff",
@@ -257,6 +266,46 @@ it("Worker details hide ordinary actions and wait for archive confirmation befor
     await act(async () => onArchive.mock.calls[0]![0]());
     expect(props.onClose).toHaveBeenCalledOnce();
   } finally { await act(async () => root.unmount()); }
+});
+
+it("unpromoted side-chat details show a dedicated close entry instead of active archive/delete and wait for confirmation before closing", async () => {
+  const onCloseSideChat = vi.fn();
+  const baseSideChat = {
+    id: "side-1",
+    parentSessionId: "main-1",
+    source: "side-chat",
+    title: "Side chat",
+    status: "active",
+  } as SessionMenuSheetProps["session"];
+  const props = baseProps({ initialView: "menu", onCloseSideChat, session: baseSideChat });
+  const { host, root, click } = await renderSheet(props);
+  try {
+    expect(host.querySelector('[data-testid="session.sideChat.close"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="session.archiveButton"]')).toBeNull();
+    expect(host.querySelector('[data-testid="session.deleteButton"]')).toBeNull();
+    await click("session.sideChat.close");
+    expect(onCloseSideChat).toHaveBeenCalledExactlyOnceWith(props.onClose);
+    expect(props.onClose).not.toHaveBeenCalled();
+    await act(async () => onCloseSideChat.mock.calls[0]![0]());
+    expect(props.onClose).toHaveBeenCalledOnce();
+
+    // Legacy archived side chats keep restore alongside close.
+    await act(async () => root.render(
+      <SessionMenuSheet {...props} session={{ ...baseSideChat, status: "archived" }} />,
+    ));
+    expect(host.querySelector('[data-testid="session.restoreButton"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="session.sideChat.close"]')).not.toBeNull();
+
+    // Promoted side chats return to ordinary task lifecycle actions.
+    await act(async () => root.render(
+      <SessionMenuSheet {...props} session={{ ...baseSideChat, sideChatPromoted: true }} />,
+    ));
+    expect(host.querySelector('[data-testid="session.sideChat.close"]')).toBeNull();
+    expect(host.querySelector('[data-testid="session.archiveButton"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="session.deleteButton"]')).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
 });
 
 // Unit: connect the task-details entry to the same delayed move flow as the task list.

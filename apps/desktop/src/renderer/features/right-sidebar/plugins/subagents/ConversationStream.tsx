@@ -19,6 +19,7 @@ import { SubagentToolCard } from './SubagentToolCard';
 import { Badge } from '@/components/ui/badge';
 
 interface ConversationStreamProps {
+  agentKind?: 'cc' | 'pi' | 'codex' | 'acp';
   items: readonly SubagentConversationItem[];
   workdir: string;
   /**
@@ -41,6 +42,7 @@ function isoTime(occurredAt: number): string | undefined {
 
 export function ConversationStream({
   items,
+  agentKind = 'pi',
   workdir,
   allowPrivilegedLinks,
   actionBarItemId = null,
@@ -91,7 +93,7 @@ export function ConversationStream({
             allowPrivilegedLinks={allowPrivilegedLinks}
             content={item.content}
             createdAt={isoTime(item.occurredAt)}
-            agentKind="pi"
+            agentKind={agentKind}
             showActionBar={item.id === actionBarItemId}
           />
         );

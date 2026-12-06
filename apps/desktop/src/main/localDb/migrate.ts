@@ -36,6 +36,10 @@ import {
   officialProfileWriterMigrationMessage,
   shouldRefuseOfficialProfileWriterMigration,
 } from './officialProfileMigrationPolicy';
+import {
+  beginDbMigrationStartupProgress,
+  hasDbMigrationStartupProgressListeners,
+} from './dbMigrationStartupState';
 import { getMigrationRuntimeConfig } from './migrationRuntime';
 
 const log = createLogger('migrate');
@@ -112,103 +116,154 @@ export async function runMigrations(
     );
   }
 
-  // 备份前先做磁盘侧准备：腾旧备份预算 + 剩余空间预检。
-  // 背景（2026-07 用户现场）：旧流程只在迁移成功后清理旧备份——一旦备份把磁盘
-  // 吃满，下次启动"备份失败 → 阻断启动"，而能清理的代码永远走不到，死锁只能
-  // 靠用户手动删文件解开。现在每次备份前先清理，失败路径也能自愈。
-  const diskHint = prepareBackupDiskSpace(dbFilePath);
-
-  // 备份失败 → throw 阻断启动（开战前的备份步骤失败，不进入后续任何 apply）
-  const backupResult = await backupDb(db, dbFilePath);
-  // A live worker can quarantine this file while the online backup yields.
-  // Reject before apply's catch/restore path: no SQL or backup restoration is
-  // appropriate for work that was never admitted after corruption.
-  assertConnectionAvailable?.();
-  if (backupResult === null) {
-    throw new Error(`schema migration 前的备份失败，阻断启动${diskHint}`);
-  }
-  // 'NO_DB_TO_BACKUP' 表示首次启动 db 文件不存在 —— 没有数据可丢，继续。
-  // 此时 backupResult 不是 string，无法回滚——但也无需回滚，因为没有旧数据。
-  const backupPath = typeof backupResult === 'string' ? backupResult : null;
-  log.info(
-    JSON.stringify({
-      event: 'localDb.migrate.backup',
-      backupPath: backupPath ?? '<no-db-to-backup>',
-    }),
-  );
+  const dbSizeBytes = estimateDbSizeBytes(dbFilePath);
+  const progressJob = beginDbMigrationStartupProgress({
+    totalBytes: dbSizeBytes,
+    totalMigrations: pending.length,
+  });
 
   try {
-    const apply = () =>
-      runMigrationReplay(db, {
-        drizzleDir,
-        currentVersion,
-        onMigrationStart: (m) => {
-          log.info(
-            JSON.stringify({
-              event: 'localDb.migrate.apply.begin',
-              seq: m.seq,
-              fileName: m.fileName,
-              hasTsScript: !!m.tsScriptPath,
-            }),
-          );
-        },
-        onMigrationApplied: (m, durationMs) => {
-          log.info(
-            JSON.stringify({
-              event: 'localDb.migrate.apply.ok',
-              seq: m.seq,
-              fileName: m.fileName,
-              durationMs,
-            }),
-          );
-        },
-        onMigrationHistoryWriteFailed: (failure) => {
-          log.warn(
-            JSON.stringify({
-              event: 'localDb.migrate.history.writeFailed',
-              seq: failure.seq,
-              fileName: failure.fileName,
-              error: failure.error instanceof Error ? failure.error.message : String(failure.error),
-            }),
-          );
-        },
-      });
-    if (currentVersion < 110) {
-      // Commit the first tag catalog together with its schema version. A crash
-      // must not leave the temporary color seeds marked as fully initialized.
-      db.transaction(() => {
-        apply();
-        initializeTaskTagPresets(db);
-      })();
-    } else {
-      apply();
+    // 备份前先做磁盘侧准备：腾旧备份预算 + 剩余空间预检。
+    // 背景（2026-07 用户现场）：旧流程只在迁移成功后清理旧备份——一旦备份把磁盘
+    // 吃满，下次启动"备份失败 → 阻断启动"，而能清理的代码永远走不到，死锁只能
+    // 靠用户手动删文件解开。现在每次备份前先清理，失败路径也能自愈。
+    const diskHint = prepareBackupDiskSpace(dbFilePath);
+
+    // 备份失败 → throw 阻断启动（开战前的备份步骤失败，不进入后续任何 apply）
+    const backupResult = await backupDb(db, dbFilePath, {
+      onProgress: ({ totalPages, remainingPages }) => {
+        if (totalPages <= 0) return;
+        const completedPages = Math.max(0, totalPages - remainingPages);
+        const fraction = Math.min(1, completedPages / totalPages);
+        progressJob.update({
+          phase: 'backing-up',
+          progress: Math.round(fraction * 85),
+          copiedBytes: Math.round(fraction * dbSizeBytes),
+        });
+      },
+    });
+    // A live worker can quarantine this file while the online backup yields.
+    // Reject before apply's catch/restore path: no SQL or backup restoration is
+    // appropriate for work that was never admitted after corruption.
+    assertConnectionAvailable?.();
+    if (backupResult === null) {
+      throw new Error(`schema migration 前的备份失败，阻断启动${diskHint}`);
     }
-  } catch (err) {
-    log.error(
+    // 'NO_DB_TO_BACKUP' 表示首次启动 db 文件不存在 —— 没有数据可丢，继续。
+    // 此时 backupResult 不是 string，无法回滚——但也无需回滚，因为没有旧数据。
+    const backupPath = typeof backupResult === 'string' ? backupResult : null;
+    log.info(
       JSON.stringify({
-        event: 'localDb.migrate.apply.failed',
-        message: err instanceof Error ? err.message : String(err),
-        backupPath,
+        event: 'localDb.migrate.backup',
+        backupPath: backupPath ?? '<no-db-to-backup>',
       }),
     );
-    // F3 验收条件：apply 失败 → 自动用本次 apply 前的备份回滚 db 文件。
-    // 事务 DDL rollback 只保证单次 SQL 级别；物理 db 文件若中途被破坏
-    // （以及多条 migration 扩展后的中间版本状态）仍需 fallback 到备份文件。
-    if (backupPath) {
-      restoreDbFromBackup(db, dbFilePath, backupPath, err);
-    }
-    throw err;
-  }
 
-  // F3 V0.4：仅清理 .bak.{ISO}，.bak.clean 配额完全独立
-  pruneMigrationBackupsToBudget(dbFilePath);
-  log.info(
-    JSON.stringify({
-      event: 'localDb.migrate.done',
-      finalVersion: pending[pending.length - 1].seq,
-      applied: pending.length,
-    }),
-  );
+    progressJob.update({
+      phase: 'migrating',
+      progress: 86,
+      copiedBytes: dbSizeBytes,
+      completedMigrations: 0,
+    });
+    if (hasDbMigrationStartupProgressListeners()) {
+      // Flush the phase transition over IPC before synchronous SQL / TS scripts run,
+      // even for small DBs whose renderer-side anti-flicker timer may fire mid-migration.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assertConnectionAvailable?.();
+    }
+
+    let appliedCount = 0;
+    try {
+      const apply = () =>
+        runMigrationReplay(db, {
+          drizzleDir,
+          currentVersion,
+          onMigrationStart: (m) => {
+            log.info(
+              JSON.stringify({
+                event: 'localDb.migrate.apply.begin',
+                seq: m.seq,
+                fileName: m.fileName,
+                hasTsScript: !!m.tsScriptPath,
+              }),
+            );
+          },
+          onMigrationApplied: (m, durationMs) => {
+            appliedCount += 1;
+            progressJob.update({
+              phase: 'migrating',
+              completedMigrations: appliedCount,
+              progress: 86 + Math.round((appliedCount / pending.length) * 11),
+            });
+            log.info(
+              JSON.stringify({
+                event: 'localDb.migrate.apply.ok',
+                seq: m.seq,
+                fileName: m.fileName,
+                durationMs,
+              }),
+            );
+          },
+          onMigrationHistoryWriteFailed: (failure) => {
+            log.warn(
+              JSON.stringify({
+                event: 'localDb.migrate.history.writeFailed',
+                seq: failure.seq,
+                fileName: failure.fileName,
+                error:
+                  failure.error instanceof Error ? failure.error.message : String(failure.error),
+              }),
+            );
+          },
+        });
+      if (currentVersion < 110) {
+        // Commit the first tag catalog together with its schema version. A crash
+        // must not leave the temporary color seeds marked as fully initialized.
+        db.transaction(() => {
+          apply();
+          initializeTaskTagPresets(db);
+        })();
+      } else {
+        apply();
+      }
+    } catch (err) {
+      log.error(
+        JSON.stringify({
+          event: 'localDb.migrate.apply.failed',
+          message: err instanceof Error ? err.message : String(err),
+          backupPath,
+        }),
+      );
+      // F3 验收条件：apply 失败 → 自动用本次 apply 前的备份回滚 db 文件。
+      // 事务 DDL rollback 只保证单次 SQL 级别；物理 db 文件若中途被破坏
+      // （以及多条 migration 扩展后的中间版本状态）仍需 fallback 到备份文件。
+      if (backupPath) {
+        restoreDbFromBackup(db, dbFilePath, backupPath, err);
+      }
+      throw err;
+    }
+
+    progressJob.update({
+      phase: 'finalizing',
+      progress: 98,
+      completedMigrations: pending.length,
+    });
+    if (hasDbMigrationStartupProgressListeners()) {
+      // Flush the finalizing transition before synchronous old-backup unlink.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    // F3 V0.4：仅清理 .bak.{ISO}，.bak.clean 配额完全独立
+    pruneMigrationBackupsToBudget(dbFilePath);
+    log.info(
+      JSON.stringify({
+        event: 'localDb.migrate.done',
+        finalVersion: pending[pending.length - 1].seq,
+        applied: pending.length,
+      }),
+    );
+  } finally {
+    progressJob.finish();
+  }
 }
 
 /** 磁盘预检时在 db 本体之外额外要求的余量（WAL 增长 / 迁移临时空间）。 */

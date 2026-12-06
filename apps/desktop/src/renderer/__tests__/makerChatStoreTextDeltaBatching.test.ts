@@ -6,6 +6,9 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { handleInvoke, type DeviceLinkIpcDeps } from '../../main/device-link/ipc';
+import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
+import { extractIpcError } from '../../shared/ipcError';
 import { GHOST_SETUP_MAX_INTERACTION_STEPS, GHOST_SETUP_MAX_STEPS } from '../../shared/ghost';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { Message, Session } from '@/lib/ccAgent.types';
@@ -172,7 +175,7 @@ const getPendingInteractions = vi.fn<
   >
 >(async () => []);
 const deviceLinkInvoke =
-  vi.fn<(deviceId: string, channel: string, args: unknown[]) => Promise<unknown>>();
+  vi.fn<(deviceId: string, channel: string, args: unknown[], scheduling?: unknown) => Promise<unknown>>();
 
 const input = {
   getProjection: vi.fn(async (sessionId: string) => projection(sessionId)),
@@ -713,6 +716,24 @@ describe('makerChatStore text delta batching', () => {
     for (const sessionId of MULTI_SESSION_IDS) makerChatStore.purgeSession(sessionId);
     for (const sessionId of LRU_SESSION_IDS) makerChatStore.purgeSession(sessionId);
     vi.useRealTimers();
+  });
+
+  // Unit, #15551: establish the source from the unopened task's persisted rows
+  // and terminal event. A separate task update must keep its completion badge.
+  it.each(['none', 'update', 'large-update', 'file'] as const)('scopes a group task completion with task-only output=%s', extra => {
+    const clientId = 'group-cindy:execution-1:1';
+    emitDbMessageCreated({ clientId, role: 'user', content: 'Question', createdAt: '2026-10-01T00:00:01Z' });
+    if (extra === 'file') emitDbMessageCreated({ clientId: 'write', role: 'tool_use', toolUseId: 'write-file',
+      content: JSON.stringify({ toolName: 'Write', toolInput: { file_path: '/work/report.txt', content: 'Report' } }),
+      createdAt: '2026-10-01T00:00:02Z' });
+    if (extra === 'update' || extra === 'large-update') emitDbMessageCreated({ clientId: 'report', role: 'assistant',
+      content: extra === 'large-update' ? 'x'.repeat(150_000) : 'Private report',
+      createdAt: '2026-10-01T00:00:02Z' });
+    emitDbMessageCreated({ clientId: 'result', role: 'assistant', content: 'Answer',
+      createdAt: '2026-10-01T00:00:03Z', agentMeta: { replyToClientId: clientId, turnCompleted: true } });
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'done', source: 'codex',
+      agentMeta: { replyToClientId: clientId }, data: {} } });
+    expect(makerChatStore.getLastGroupTaskReply(SESSION_ID)).toEqual(extra === 'none' ? { clientId, content: 'Answer', answerId: 'result' } : undefined);
   });
 
   // #11113 / unit: terminal events can arrive without a running render or text.
@@ -2629,7 +2650,7 @@ describe('makerChatStore text delta batching', () => {
     ]);
   });
 
-  it('keeps 1000 ordinary text deltas batched to at most two store commits after the 32ms timer', () => {
+  it('keeps 1000 ordinary text deltas batched to at most two store commits after the 16ms timer', () => {
     let notifyCount = 0;
     const unsubscribe = makerChatStore.subscribe(SESSION_ID, () => {
       notifyCount += 1;
@@ -2639,7 +2660,7 @@ describe('makerChatStore text delta batching', () => {
       emitTextDelta('x');
     }
 
-    vi.advanceTimersByTime(31);
+    vi.advanceTimersByTime(15);
     expect(notifyCount).toBe(0);
     expect(makerChatStore.getSnapshot(SESSION_ID).messages).toHaveLength(0);
 
@@ -2654,6 +2675,44 @@ describe('makerChatStore text delta batching', () => {
     ]);
 
     unsubscribe();
+  });
+
+  it('does not wake global subscribeAll listeners on pure streaming text continuation deltas', () => {
+    // Establish initial session slice and running status first.
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: { type: 'status', source: 'codex', data: { isRunning: true } },
+    });
+    emitTextDelta('Hello');
+    vi.advanceTimersByTime(16);
+
+    let globalNotifies = 0;
+    let sessionNotifies = 0;
+    const unsubGlobal = makerChatStore.subscribeAll(() => {
+      globalNotifies += 1;
+    });
+    const unsubSession = makerChatStore.subscribe(SESSION_ID, () => {
+      sessionNotifies += 1;
+    });
+
+    emitTextDelta(' world');
+    vi.advanceTimersByTime(16);
+    emitTextDelta('!');
+    vi.advanceTimersByTime(16);
+
+    expect(sessionNotifies).toBe(2);
+    expect(globalNotifies).toBe(0);
+    expect(makerChatStore.getSnapshot(SESSION_ID).streamingText).toBe('Hello world!');
+
+    // Terminal / status transitions must still wake global listeners immediately.
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: { type: 'done', source: 'codex', data: {} },
+    });
+    expect(globalNotifies).toBeGreaterThanOrEqual(1);
+
+    unsubGlobal();
+    unsubSession();
   });
 
   it('coalesces 1000 high-frequency thinking updates into one subscriber notification', () => {
@@ -2682,13 +2741,13 @@ describe('makerChatStore text delta batching', () => {
     }
 
     expect(notifyCount).toBe(0);
+
+    vi.advanceTimersByTime(32);
+    expect(notifyCount).toBe(1);
     expect(makerChatStore.getSnapshot(SESSION_ID).messages[0]).toMatchObject({
       clientId: 'thinking-flood',
       content: 'x'.repeat(999),
     });
-
-    vi.advanceTimersByTime(32);
-    expect(notifyCount).toBe(1);
     unsubscribe();
   });
 
@@ -2850,6 +2909,94 @@ describe('makerChatStore text delta batching', () => {
       expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(30);
     });
 
+    // 远端设备在线时，本窗口从未打开过的远程会话（尚未建 remoteHistoryView）首次打开会从
+    // 远端主库拉取完整历史，必须同样走 MEM-OPT-3 裁剪，避免后台远端任务长跑泄漏内存。
+    it('caps the rows of an unopened remote session while its device is online', () => {
+      const sessionId = backgroundSession('background-remote-online');
+      remoteProjectsStore.setDeviceSessions('device-1', 'Test Mac', [
+        { id: sessionId, status: 'active', title: 'Online remote task' } as Session,
+      ]);
+
+      broadcastRow(sessionId, 'bg-remote-huge', 'x'.repeat(300 * 1024), 0);
+      for (let index = 1; index <= 30; index += 1) {
+        broadcastRow(sessionId, `bg-row-${index}`, `row-${index}`, index);
+      }
+
+      const rows = makerChatStore.getSnapshot(sessionId).messages;
+      expect(rows.length).toBeLessThanOrEqual(10);
+      expect(rows.some((row) => typeof row.content === 'string' && row.content.length > 100 * 1024)).toBe(false);
+      expect(rows[rows.length - 1]?.content).toBe('row-30');
+    });
+
+    it('retires durable Read tool pairs for an unopened online remote session during maintenance', () => {
+      const onlineSessionId = backgroundSession('background-remote-retire-online');
+      const offlineSessionId = backgroundSession('background-remote-retire-offline');
+      const anchorSessionId = backgroundSession('maintenance-anchor');
+      remoteProjectsStore.setDeviceSessions('device-1', 'Online Mac', [
+        { id: onlineSessionId, status: 'active', title: 'Online remote task' } as Session,
+      ]);
+      remoteProjectsStore.setDeviceSessions('device-offline', 'Offline Mac', [
+        { id: offlineSessionId, status: 'active', title: 'Offline remote task' } as Session,
+      ]);
+      remoteProjectsStore.markDeviceDisconnected('device-offline');
+
+      const seedStreamingWithReadPair = (sessionId: string) => {
+        emitTextDelta('streaming reply', sessionId, 'stream-row');
+        vi.advanceTimersByTime(32);
+        emitDbMessageCreated({
+          id: `${sessionId}-use`,
+          clientId: `${sessionId}-use`,
+          role: 'tool_use',
+          content: { toolUseId: 'tu-read-1', toolName: 'Read', input: { file_path: '/tmp/a.ts' } },
+          toolUseId: 'tu-read-1',
+          createdAt: '2026-11-12T00:00:01.000Z',
+        }, sessionId);
+        emitDbMessageCreated({
+          id: `${sessionId}-res`,
+          clientId: `${sessionId}-res`,
+          role: 'tool_result',
+          content: 'line 1\nline 2',
+          toolUseId: 'tu-read-1',
+          createdAt: '2026-11-12T00:00:02.000Z',
+        }, sessionId);
+      };
+
+      seedStreamingWithReadPair(onlineSessionId);
+      seedStreamingWithReadPair(offlineSessionId);
+      const leaveAnchor = makerChatStore.enterView(anchorSessionId);
+      try {
+        vi.advanceTimersByTime(31_000);
+      } finally {
+        leaveAnchor();
+      }
+
+      expect(makerChatStore.getSnapshot(onlineSessionId).messages.some((m) => m.toolUseId === 'tu-read-1')).toBe(false);
+      expect(makerChatStore.getSnapshot(offlineSessionId).messages.filter((m) => m.toolUseId === 'tu-read-1')).toHaveLength(2);
+    });
+
+    it('does not materialize an unopened remote session slice on remote sessions:patched', () => {
+      const sessionId = backgroundSession('background-remote-patched');
+      remoteProjectsStore.setDeviceSessions('device-1', 'Test Mac', [
+        { id: sessionId, status: 'active', title: 'Remote task', fastMode: false } as Session,
+      ]);
+
+      onRemotePush?.({
+        deviceId: 'device-1',
+        channel: 'local-db:sessions:patched',
+        payload: {
+          sessionId,
+          patch: { fastMode: true, agentKind: 'codex', providerId: 'openai', planModeEnabled: true },
+        },
+      });
+
+      expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      expect(remoteProjectsStore.getDeviceSessions('device-1')[0]).toMatchObject({
+        id: sessionId,
+        fastMode: true,
+        agentKind: 'codex',
+      });
+    });
+
     // 群专线面板的 BotGroupProcessNotes 直接读这个会话的 messages —— 那是用户正在看的
     // 界面内容，不是「打开时能重读」的历史。
     it('keeps the rows of a session a visible surface is consuming', () => {
@@ -2868,6 +3015,103 @@ describe('makerChatStore text delta batching', () => {
       // 登记撤销后，这个会话回到「纯后台」口径：新行一落库就重新裁剪。
       broadcastRow(sessionId, 'bg-row-30', 'row-30', 31);
       expect(makerChatStore.getSnapshot(sessionId).messages.length).toBeLessThanOrEqual(10);
+    });
+
+    // listMessage:true 的远端后台推送过去会写 _lastViewedAt，误把未打开会话当成「用户看过」
+    // 从而彻底绕过 MEM-OPT-3。修复后必须照常按 10 条 / 128KB 裁剪，同时保留 _lastViewedAt 供软淘汰回收。
+    it('still caps unopened online remote sessions that receive listMessage pushes', () => {
+      const sessionId = backgroundSession('background-remote-list-msg');
+      remoteProjectsStore.setDeviceSessions('device-1', 'Online Mac', [
+        { id: sessionId, status: 'active', title: 'Remote list task' } as Session,
+      ]);
+
+      onRemotePush?.({
+        deviceId: 'device-1',
+        channel: 'local-db:messages:created',
+        payload: {
+          sessionId,
+          listMessage: true,
+          message: serverMessage({
+            id: 'list-huge',
+            clientId: 'list-huge',
+            sessionId,
+            role: 'assistant',
+            content: 'x'.repeat(300 * 1024),
+            createdAt: new Date(Date.UTC(2026, 10, 12, 0, 0, 0)).toISOString(),
+          }),
+        },
+      });
+      for (let index = 1; index <= 30; index += 1) {
+        onRemotePush?.({
+          deviceId: 'device-1',
+          channel: 'local-db:messages:created',
+          payload: {
+            sessionId,
+            listMessage: true,
+            message: serverMessage({
+              id: `list-row-${index}`,
+              clientId: `list-row-${index}`,
+              sessionId,
+              role: 'assistant',
+              content: `list-${index}`,
+              createdAt: new Date(Date.UTC(2026, 10, 12, 0, 0, index)).toISOString(),
+            }),
+          },
+        });
+      }
+
+      const rows = makerChatStore.getSnapshot(sessionId).messages;
+      expect(makerChatStore.__activeViewTest.getLastViewedAt(sessionId)).toBeDefined();
+      expect(rows.length).toBeLessThanOrEqual(10);
+      expect(rows.some((row) => typeof row.content === 'string' && row.content.length > 100 * 1024)).toBe(false);
+      expect(rows[rows.length - 1]?.content).toBe('list-30');
+    });
+
+    // 后台流式生成期间（streamingClientId !== null）必须保住当前流式气泡，
+    // 但不能豁免前面堆积的已完成历史/大体积工具行，否则多任务并发流式会把渲染器堆顶爆。
+    it('caps older completed rows while preserving the active streaming row on an unopened session', () => {
+      const sessionId = backgroundSession('background-streaming-cap');
+      emitTextDelta('partial-reply', sessionId, 'stream-row');
+      vi.advanceTimersByTime(32);
+
+      const after = Date.now() + 60_000;
+      broadcastRow(sessionId, 'bg-huge-while-streaming', 'x'.repeat(300 * 1024), 0, new Date(after).toISOString());
+      for (let index = 1; index <= 30; index += 1) {
+        broadcastRow(sessionId, `bg-row-${index}`, `row-${index}`, index, new Date(after + index).toISOString());
+      }
+
+      const rows = makerChatStore.getSnapshot(sessionId).messages;
+      expect(rows.some((row) => row.clientId === 'stream-row')).toBe(true);
+      expect(rows.length).toBeLessThanOrEqual(11);
+      expect(rows.some((row) => typeof row.content === 'string' && row.content.length > 100 * 1024)).toBe(false);
+      expect(rows[rows.length - 1]?.content).toBe('row-30');
+    });
+
+    // 后台未打开会话连续收到实时 tool_use / tool_result（maker:event）时同样需要即时裁剪，
+    // 不能等到下一条非流式 DB 回声才回收。
+    it('caps live maker:event tool bursts on an unopened background session', () => {
+      const sessionId = backgroundSession('background-live-tools');
+
+      for (let index = 0; index < 25; index += 1) {
+        onEvent?.({
+          sessionId,
+          persistId: `live-tool-${index}`,
+          event: {
+            type: 'tool_use',
+            source: 'codex',
+            data: {
+              toolUseId: `tu-${index}`,
+              toolName: 'Write',
+              input: { file_path: `/tmp/f-${index}.ts`, content: index === 0 ? 'y'.repeat(300 * 1024) : `body-${index}` },
+            },
+          },
+        });
+      }
+
+      const rows = makerChatStore.getSnapshot(sessionId).messages;
+      expect(rows.length).toBeLessThanOrEqual(10);
+      expect(rows.some((row) => row.clientId === 'live-tool-0')).toBe(false);
+      expect(rows[rows.length - 1]?.clientId).toBe('live-tool-24');
     });
   });
 
@@ -2904,7 +3148,7 @@ describe('makerChatStore text delta batching', () => {
       emitTextDelta(`s${index}`, sessionId);
     }
 
-    vi.advanceTimersByTime(32);
+    vi.advanceTimersByTime(16);
 
     const flushedAfterFirstTick = MULTI_SESSION_IDS.filter(
       (sessionId) => makerChatStore.getSnapshot(sessionId).messages.length > 0,
@@ -2914,7 +3158,7 @@ describe('makerChatStore text delta batching', () => {
       expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(0);
     }
 
-    vi.advanceTimersByTime(32);
+    vi.advanceTimersByTime(16);
     for (const [index, sessionId] of MULTI_SESSION_IDS.entries()) {
       expect(makerChatStore.getSnapshot(sessionId).messages).toEqual([
         expect.objectContaining({
@@ -3048,7 +3292,7 @@ describe('makerChatStore text delta batching', () => {
 
     makerChatStore.stopSession(SESSION_ID);
 
-    expect(input.stop).toHaveBeenCalledWith(SESSION_ID, undefined);
+    expect(input.stop).toHaveBeenCalledWith(SESSION_ID, { stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/) });
     expect(order[0]).toBe('ipc');
     expect(order).toContain('notify');
     expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.isRunning).toBe(false);
@@ -3270,13 +3514,40 @@ describe('makerChatStore text delta batching', () => {
 
     const snap = makerChatStore.getSnapshot(SESSION_ID);
     expect(snap.error).toBeNull();
-    expect(snap.recoverableError).toBe('transient retry');
+    expect(snap.recoverableError).toBeNull();
+    expect(snap.messages).toContainEqual(expect.objectContaining({
+      systemCardType: 'auto-resume-pending',
+      systemCardData: expect.objectContaining({ recoveryAction: 'retry' }),
+    }));
     expect(snap.agentStatus.isRunning).toBe(true);
     expect(snap.pendingQueue).toHaveLength(1);
     expect(snap.messages.some((m) => m.role === 'user' && m.content === 'next')).toBe(false);
   });
 
-  it('does not flip product isRunning for background compact status', () => {
+  it('projects an active Codex manual compaction until its foreground status ends', () => {
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'status',
+        source: 'codex',
+        data: {
+          status: 'Compacting context…', isRunning: true, manualCompact: true,
+          tokenUsage: 0, contextTokens: 415010, contextWindow: 500000,
+        },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.manualCompact).toBe(true);
+
+    emitStatus({ status: 'Done', isRunning: false });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.manualCompact).toBeUndefined();
+  });
+
+  // ACP sends the manual marker on a background status. The picker wait
+  // behavior in model-selector-unified.md only uses the foreground Codex status.
+  it.each([
+    { source: 'pi', compactFields: { tokenUsage: 0 } },
+    { source: 'acp', compactFields: { manualCompact: true } },
+  ])('keeps $source background compaction out of the foreground turn state', ({ source, compactFields }) => {
     emitStatus({ status: 'Done', isRunning: false });
     expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.isRunning).toBe(false);
 
@@ -3284,12 +3555,12 @@ describe('makerChatStore text delta batching', () => {
       sessionId: SESSION_ID,
       event: {
         type: 'status',
-        source: 'pi',
+        source,
         turnScope: 'background',
         data: {
           status: 'Compacting context…',
           isRunning: true,
-          tokenUsage: 0,
+          ...compactFields,
           contextTokens: 415010,
           contextWindow: 500000,
         },
@@ -3298,6 +3569,7 @@ describe('makerChatStore text delta batching', () => {
 
     const snap = makerChatStore.getSnapshot(SESSION_ID);
     expect(snap.agentStatus.isRunning).toBe(false);
+    expect(snap.agentStatus.manualCompact).toBeUndefined();
     expect(snap.agentStatus.status).toBe('Compacting context…');
     expect(snap.agentStatus.contextTokens).toBe(415010);
     expect(snap.agentStatus.contextWindow).toBe(500000);
@@ -3396,6 +3668,7 @@ describe('makerChatStore text delta batching', () => {
       preserveWorkspace: true,
     });
     expect(input.retryLastError).toHaveBeenCalledOnce();
+    expect(input.retryLastError).toHaveBeenCalledWith(SESSION_ID);
     expect(input.enqueue).not.toHaveBeenCalled();
     expect(input.persistTurnErrorDeferred).not.toHaveBeenCalled();
     expect(makerChatStore.getSnapshot(SESSION_ID).error).toBeNull();
@@ -3704,6 +3977,25 @@ describe('makerChatStore text delta batching', () => {
     makerChatStore.purgeSession(SESSION_ID);
     await reloadHistory([errorTailUserRow, persistedErrorRow('legacy-timeout', 'upstream timed out', { dismissed: true }), errorTailLocationRow]);
     expect(findErrorTailMessage(makerChatStore.getSnapshot(SESSION_ID).messages)).toBeNull();
+  });
+
+  // 测试价值：验证未绑定 errorPersistId 的实时错误横幅在历史尚未加载完前被用户关闭后，
+  // 历史加载完成时会同步把匹配的尾部 error 行标 dismissed，不会再弹出第二层 ErrorTailErrorBanner；
+  // 此前 _disposedLiveErrorIntents 只在 error-persisted 脏信号到达时消费，忽略已经落库的首次历史加载；
+  // 生产入口 makerChatStore.clearError + ensureInitialMessages + findErrorTailMessage；
+  // 最小失败输入为未带 errorPersistId 的投影 -> clearError -> reloadHistory；tier: unit。
+  it('disposes a matching persisted tail error when history finishes loading after an unbound live dismiss', async () => {
+    const error = persistedErrorRow('already-persisted-overload', 'Selected model is at capacity.');
+    onInputProjection?.(projection(SESSION_ID, { error: 'Selected model is at capacity.' }));
+    expect(makerChatStore.getSnapshot(SESSION_ID).historyLoaded).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).errorPersistId).toBeNull();
+
+    makerChatStore.clearError(SESSION_ID);
+    await reloadHistory([errorTailUserRow, error]);
+
+    const state = makerChatStore.getSnapshot(SESSION_ID);
+    expect(messageService.dismissError).toHaveBeenCalledWith(SESSION_ID, 'already-persisted-overload');
+    expect(findErrorTailMessage(state.messages, state.disposedErrorPersistId)).toBeNull();
   });
 
   it('keeps a newer same-text failure while an exact-ID dismissal is pending across a location record', async () => {
@@ -4924,10 +5216,10 @@ describe('makerChatStore text delta batching', () => {
     ).resolves.toBe(true);
     await flushPromises();
 
-    // pinSessionOrigin starts the normal remote-origin reconciliation probe;
-    // the outbox itself must reuse the hydrated token rather than issue another
-    // probe before enqueue.
-    expect(projectionProbes).toBe(1);
+    // The outbox reuses the hydrated clear token without issuing a probe before
+    // enqueue, and origin reconciliation must not trigger a spurious reload on a
+    // session that never loaded history.
+    expect(projectionProbes).toBe(0);
     expect(enqueueOpts).toEqual(
       expect.objectContaining({ expectedClearBoundaryMs: clearBoundaryMs }),
     );
@@ -5256,9 +5548,10 @@ describe('makerChatStore text delta batching', () => {
     expect(sentTexts).toEqual(['before clear', 'after clear']);
   });
 
-  // Unit regression: a controller's own queued send can be withdrawn on the host.
-  // A missed withdrawal push must also clear the provisional bubble on the next snapshot.
-  it.each(['dispatch', 'withdraw', 'late withdrawal', 'missed withdrawal'] as const)('reconciles a remote queue head after %s', async (outcome) => {
+  // Unit regression: a missed withdrawal push must clear the provisional bubble
+  // after a queue snapshot and an exact history miss. Exercise the real desktop
+  // invoke adapter so a structured Host miss cannot turn into INTERNAL.
+  it.each(['dispatch', 'withdraw', 'late withdrawal', 'missed withdrawal', 'Host history miss'] as const)('reconciles a remote queue head after %s', async (outcome) => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
       sessionId: SESSION_ID,
@@ -5269,12 +5562,33 @@ describe('makerChatStore text delta batching', () => {
       isRunning: true,
     });
     let queued: AgentInputQueuedMessage | undefined;
-    deviceLinkInvoke.mockImplementation(async (_deviceId, channel, args) => {
+    let historyError: ReturnType<typeof extractIpcError> = null;
+    const missedWithdrawal = outcome === 'missed withdrawal' || outcome === 'Host history miss';
+    deviceLinkInvoke.mockImplementation(async (deviceId, channel, args) => {
       if (channel === 'maker:input:enqueue') {
         queued = args[1] as AgentInputQueuedMessage;
         return projection(SESSION_ID, { pendingQueue: [queued] });
       }
-      if (channel === 'local-db:messages:around-client-id') throw new Error('[NOT_FOUND] Message 不存在');
+      if (channel === 'local-db:messages:around-client-id') {
+        const deps = {
+          getState: () => ({ disabledControlDeviceIds: [] }),
+          invoke: async () => ({
+            ok: false,
+            error: {
+              code: outcome === 'Host history miss' ? 'NOT_FOUND' : 'IPC_ERROR',
+              message: '[NOT_FOUND] Message 不存在',
+            },
+          }),
+        } as unknown as DeviceLinkIpcDeps;
+        try {
+          return await handleInvoke(deps, deviceId, channel, args);
+        } catch (error) {
+          // Electron's invoke bridge transports the message, not custom Error fields.
+          const received = new Error(`Error invoking remote method: ${String(error)}`);
+          historyError = extractIpcError(received);
+          throw received;
+        }
+      }
       if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
       throw new Error(`unexpected remote channel: ${channel}`);
     });
@@ -5293,14 +5607,15 @@ describe('makerChatStore text delta batching', () => {
     expect(clientId).toBeTruthy();
 
     if (outcome === 'late withdrawal') onInputProjection?.(projection(SESSION_ID));
-    onInputProjection?.(projection(SESSION_ID, outcome === 'missed withdrawal' ? {
+    onInputProjection?.(projection(SESSION_ID, missedWithdrawal ? {
       queueSnapshot: { host: 'restarted', sequence: 1, dispatchClientId: null },
     } : outcome === 'dispatch' ? {} : {
       withdrawnQueueClientIds: [clientId!],
     }));
-    if (outcome === 'missed withdrawal') {
+    if (missedWithdrawal) {
       vi.advanceTimersByTime(10_000);
       await flushPromises();
+      expect(historyError).toEqual({ code: 'NOT_FOUND', message: 'Message 不存在' });
     }
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toHaveLength(0);
     if (outcome !== 'dispatch') {
@@ -5320,6 +5635,147 @@ describe('makerChatStore text delta batching', () => {
     const messages = makerChatStore.getSnapshot(SESSION_ID).messages;
     expect(messages.filter((message) => message.clientId === clientId)).toHaveLength(1);
     expect(messages[0]?.isPendingPersist).toBeUndefined();
+  });
+
+  // Unit regression through the real desktop outbox and main invoke decoder.
+  // One uncertain input and its successor distinguish a wire miss from the old
+  // IPC_ERROR envelope; deleting the local row must never resend it.
+  it.each(['delete', 'structured miss', 'occupied projection', 'legacy miss', 'v1 retry', 'legacy history'] as const)(
+    'keeps remote outbox FIFO and the original client ID on %s', async (scenario) => {
+      remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+      const enqueued: AgentInputQueuedMessage[] = [];
+      let wireMiss = false;
+      let legacyEnvelope = false;
+      const legacyRead = vi.fn();
+      const makeProjection = () => projection(SESSION_ID, {
+        ...(scenario === 'v1 retry' ? { inputDeliveryVersion: 1 } : {}),
+        ...(scenario === 'occupied projection' && wireMiss && enqueued[0] ? {
+          queueSnapshot: { host: 'host', sequence: 1, dispatchClientId: enqueued[0].clientId },
+        } : {}),
+      });
+      deviceLinkInvoke.mockImplementation(async (device, channel, args, scheduling) => {
+        if (channel === 'maker:input:get-projection') return makeProjection();
+        if (channel === 'maker:input:enqueue') {
+          enqueued.push(args[1] as AgentInputQueuedMessage);
+          if (enqueued.length === 1) throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] enqueue reply lost');
+          return makeProjection();
+        }
+        if (channel === 'local-db:messages:around-client-id') {
+          if (!wireMiss) throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] lookup reply lost');
+          const deps = {
+            getState: () => ({ disabledControlDeviceIds: [] }),
+            invoke: async () => ({ ok: false, error: {
+              code: scenario === 'legacy history' ? 'CHANNEL_NOT_ALLOWED' : legacyEnvelope ? 'IPC_ERROR' : 'NOT_FOUND',
+              message: scenario === 'legacy history' ? "channel 'local-db:messages:around-client-id' not allowed remotely" : '[NOT_FOUND] Message 不存在',
+            } }),
+          } as unknown as DeviceLinkIpcDeps;
+          return handleInvoke(deps, device, channel, args, scheduling);
+        }
+        if (channel === 'local-db:messages:view') {
+          legacyRead();
+          if (scenario !== 'legacy history' || !wireMiss || !enqueued[0]) return null;
+          const row = { id: 'stored-row', sessionId: SESSION_ID, clientId: enqueued[0].clientId,
+            role: 'user', rowid: 1, content: 'first', createdAt: '2026-10-01T00:00:01.000Z' };
+          return { version: 1, hasMore: true, nextCursor: 'older', items: [
+            { type: 'messages', messages: [{ ...row, sessionId: 'other-task' }, row] },
+          ] };
+        }
+        throw new Error(`unexpected remote channel: ${channel}`);
+      });
+      const send = (text: string) => makerChatStore.sendMessage(SESSION_ID, text, MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+      await send('first');
+      await flushPromises();
+      await send('second');
+      await flushPromises();
+      const id = enqueued[0]!.clientId;
+      const draft = () => makerChatStore.getSnapshot(SESSION_ID).pendingQueue;
+      if (scenario === 'v1 retry') {
+        // Fresh v1 projection permits one automatic retry of the original ID.
+        // A lost first reply must not leave the successor waiting forever.
+        expect(enqueued.map(item => item.text)).toEqual(['first', 'first', 'second']);
+        expect(enqueued[1]?.clientId).toBe(id);
+        expect(enqueued[1]?.durableDelivery).toBe(true);
+        expect(draft().some(row => row.clientId === id && row.remoteDelivery?.state === 'unconfirmed')).toBe(false);
+        return;
+      }
+      expect(enqueued.map(item => item.text)).toEqual(['first']);
+      expect(draft().map(row => row.remoteDelivery?.state)).toEqual(['unconfirmed', 'waiting']);
+
+      if (scenario === 'delete') {
+        makerChatStore.discardRemotePendingMessage(SESSION_ID, id, { state: 'unconfirmed' });
+        expect(enqueued.map(item => item.text)).toEqual(['first']);
+        const delivery = draft()[0]!.remoteDelivery!;
+        expect(delivery.state).toBe('unconfirmed');
+        if (delivery.state === 'unconfirmed') makerChatStore.discardRemotePendingMessage(SESSION_ID, id, delivery);
+        await flushPromises();
+        expect(enqueued.map(item => item.text)).toEqual(['first', 'second']);
+        expect(draft().some(row => row.clientId === id)).toBe(false);
+        emitDbMessageCreated({ clientId: id, role: 'user', content: 'first', createdAt: '2026-10-01T00:00:01.000Z' });
+        expect(makerChatStore.getSnapshot(SESSION_ID).messages.filter(row => row.clientId === id)).toHaveLength(1);
+        return;
+      }
+
+      const legacyReadsBeforeRecheck = legacyRead.mock.calls.length;
+      wireMiss = true;
+      legacyEnvelope = scenario === 'legacy miss';
+      await makerChatStore.retryRemotePendingMessage(SESSION_ID, id);
+      if (scenario === 'legacy history') {
+        await flushPromises();
+        expect(enqueued.map(item => item.text)).toEqual(['first', 'second']);
+        expect(draft().some(row => row.clientId === id)).toBe(false);
+        expect(makerChatStore.getSnapshot(SESSION_ID).messages.filter(row => row.clientId === id)).toHaveLength(1);
+        return;
+      }
+      if (scenario === 'occupied projection' || scenario === 'legacy miss') {
+        expect(draft()[0]?.remoteDelivery?.state).toBe('unconfirmed');
+        expect(enqueued.map(item => item.text)).toEqual(['first']);
+        expect(legacyRead).toHaveBeenCalledTimes(legacyReadsBeforeRecheck);
+        return;
+      }
+      expect(draft()[0]?.remoteDelivery?.state).toBe('failed');
+      expect(enqueued.map(item => item.text)).toEqual(['first']);
+      await makerChatStore.retryRemotePendingMessage(SESSION_ID, id);
+      await flushPromises();
+      expect(enqueued.map(item => item.text)).toEqual(['first', 'first', 'second']);
+      expect(enqueued[1]?.clientId).toBe(id);
+      expect(legacyRead).toHaveBeenCalledTimes(legacyReadsBeforeRecheck);
+    },
+  );
+
+  it('keeps a definitive rejection with its reason ahead of the next remote message', async () => {
+    const sent: string[] = [];
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    deviceLinkInvoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+      if (channel === 'maker:input:enqueue') {
+        const text = (args[1] as AgentInputQueuedMessage).text;
+        sent.push(text);
+        if (text === 'first') throw new Error("Error invoking remote method 'device-link:invoke': Error: session is not active");
+        return projection(SESSION_ID);
+      }
+      throw new Error(`unexpected remote channel: ${channel}`);
+    });
+    const send = (text: string) => makerChatStore.sendMessage(SESSION_ID, text, MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    await send('first');
+    await flushPromises();
+    await send('second');
+    const [head, tail] = makerChatStore.getSnapshot(SESSION_ID).pendingQueue;
+    expect(head?.remoteDelivery).toEqual({ state: 'failed', refusal: 'taskInactive' });
+    expect(tail?.remoteDelivery).toEqual({ state: 'waiting' });
+    expect(sent).toEqual(['first']);
+  });
+
+  it('shows the existing localized explanation for another pre-accept refusal', async () => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    deviceLinkInvoke.mockImplementation(async (_device, channel) => {
+      if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+      if (channel === 'maker:input:enqueue') throw new Error('[REMOTE_DISABLED] control is closed');
+      throw new Error(`unexpected remote channel: ${channel}`);
+    });
+    await makerChatStore.sendMessage(SESSION_ID, 'first', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.remoteDelivery)
+      .toEqual({ state: 'failed', refusal: 'other' });
   });
 
   // Unit regression: restart notifications can arrive during the initial read.
@@ -5346,6 +5802,23 @@ describe('makerChatStore text delta batching', () => {
     reads[0]({ ...old, queueSnapshot: { host: 'old', sequence: 2 } });
     await flushPromises();
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toEqual([]);
+  });
+
+  // #14549, unit: controls in the remote Worker view must address its pinned device and actual session.
+  it.each(['retry', 'withdraw'] as const)('routes a Worker queue-head %s to its execution device', async action => {
+    remoteProjectsStore.pinSessionOrigin('windows-worker', SESSION_ID);
+    const head = activeTurnRecoveryItem('A', 'a');
+    const next = activeTurnRecoveryItem('B', 'b');
+    onInputProjection?.(projection(SESSION_ID, {
+      pendingQueue: [head, next], recovery: { kind: 'queue-head', clientId: head.clientId },
+    }));
+    deviceLinkInvoke.mockResolvedValue(projection(SESSION_ID, { pendingQueue: [next] }));
+    if (action === 'retry') await makerChatStore.retryLastError(SESSION_ID);
+    else await makerChatStore.removeFromQueue(SESSION_ID, head.clientId);
+    const channel = action === 'retry' ? 'maker:input:retry-last-error' : 'maker:input:remove';
+    expect(deviceLinkInvoke.mock.calls.filter(([, name]) => name === channel)).toMatchObject([
+      ['windows-worker', channel, expect.arrayContaining(action === 'retry' ? [SESSION_ID] : [SESSION_ID, head.clientId])],
+    ]);
   });
 
   // Unit regression: remove B captured A before a second device withdrew A.
@@ -5683,6 +6156,23 @@ describe('makerChatStore text delta batching', () => {
       expect.objectContaining({ clientId, content: 'materialized steer' }),
     ]);
     expect(makerChatStore.getSnapshot(SESSION_ID).messages[0]?.isPendingPersist).toBeUndefined();
+  });
+
+  // #15619: a staged transcript row can arrive on either side of the recovery projection.
+  it.each(['history-first', 'queue-first'])('keeps a paused batch actionable until host removal (%s)', order => {
+    const item = { ...activeTurnRecoveryItem(), pendingBatchDispatch: true as const };
+    const publishQueue = () => onInputProjection?.(projection(SESSION_ID, { pendingQueue: [item], queuePaused: true }));
+    const publishHistory = () => emitDbMessageCreated({
+      clientId: item.clientId, role: 'user', content: item.text, createdAt: '2026-08-02T00:00:00.000Z',
+    });
+    if (order === 'history-first') { publishHistory(); publishQueue(); }
+    else { publishQueue(); publishHistory(); }
+    const state = makerChatStore.getSnapshot(SESSION_ID);
+    expect(state.pendingQueue.map(row => row.clientId)).toEqual([item.clientId]);
+    expect(state.queuePaused).toBe(true);
+    expect(state.messages.filter(row => row.clientId === item.clientId)).toHaveLength(1);
+    onInputProjection?.(projection(SESSION_ID));
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toEqual([]);
   });
 
   it('ignores a stale device-link queue projection after the DB message persists', async () => {
@@ -6114,10 +6604,11 @@ describe('makerChatStore text delta batching', () => {
     expect(queued).toBeUndefined();
   });
 
-  it('rolls back only the failed device-link optimistic item when reconciliation is empty', async () => {
+  it('keeps an ambiguous input without repeating the write after reconnect', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    const enqueue = vi.fn(() => { throw new Error('[DEVICE_LINK_NOT_CONNECTED] reply lost'); });
     deviceLinkInvoke.mockImplementation(async (_deviceId, channel) => {
-      if (channel === 'maker:input:enqueue') throw new Error('definitely failed');
+      if (channel === 'maker:input:enqueue') return enqueue();
       if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
       throw new Error(`unexpected remote channel: ${channel}`);
     });
@@ -6133,12 +6624,16 @@ describe('makerChatStore text delta batching', () => {
       ),
     ).resolves.toBe(true);
     await flushPromises();
-    expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toHaveLength(0);
+    onDeviceLinkStatusChanged?.({ status: 'online' });
+    await flushPromises();
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.remoteDelivery)
+      .toEqual({ state: 'unconfirmed' });
     expect(makerChatStore.getSnapshot(SESSION_ID).messages).toHaveLength(0);
-    expect(makerChatStore.getSnapshot(SESSION_ID).error).toBe('definitely failed');
+    expect(makerChatStore.getSnapshot(SESSION_ID).error).toBeNull();
   });
 
-  it('keeps a remote message locally on NOT_CONNECTED and pumps it after relay recovery', async () => {
+  it('keeps a remote message locally when known offline and pumps it after relay recovery', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
       sessionId: SESSION_ID,
@@ -6156,7 +6651,7 @@ describe('makerChatStore text delta batching', () => {
       if (channel === 'maker:input:enqueue') {
         enqueueCount += 1;
         queued = args[1] as AgentInputQueuedMessage;
-        if (!online) throw new Error('[NOT_CONNECTED] target offline');
+        if (!online) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] target offline');
         return projection(SESSION_ID, { pendingQueue: [queued] });
       }
       if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
@@ -6199,7 +6694,6 @@ describe('makerChatStore text delta batching', () => {
 
   // #6530: the specific source-access error must release the outbox into editable draft recovery.
   it.each([
-    ['permission denied', false],
     ['[DEVICE_LINK_MEDIA_ACCESS_DENIED] Cannot read the source attachment.', false],
     // #6530 / r4322420405: the source failure proves no dispatch even if the target goes offline.
     ['[DEVICE_LINK_MEDIA_ACCESS_DENIED] Cannot read the source attachment.', true],
@@ -6225,7 +6719,7 @@ describe('makerChatStore text delta batching', () => {
       if (channel === 'maker:input:enqueue') {
         enqueueAttempts += 1;
         queued = args[1] as AgentInputQueuedMessage;
-        if (enqueueAttempts === 1) throw new Error('[NOT_CONNECTED] target offline');
+        if (enqueueAttempts === 1) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] target offline');
         throw new Error(failure);
       }
       if (channel === 'maker:input:get-projection') {
@@ -6673,7 +7167,7 @@ describe('makerChatStore text delta batching', () => {
     ]);
   });
 
-  it('settles multiple permanent failures through composer callbacks in FIFO order', async () => {
+  it('settles multiple attachment preparation failures through composer callbacks in FIFO order', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     let enqueueAttempts = 0;
     const permanentlyFailedClientIds: string[] = [];
@@ -6681,9 +7175,9 @@ describe('makerChatStore text delta batching', () => {
     deviceLinkInvoke.mockImplementation(async (_deviceId, channel, args) => {
       if (channel === 'maker:input:enqueue') {
         enqueueAttempts += 1;
-        if (enqueueAttempts === 1) throw new Error('[NOT_CONNECTED] target offline');
+        if (enqueueAttempts === 1) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] target offline');
         permanentlyFailedClientIds.push((args[1] as AgentInputQueuedMessage).clientId);
-        throw new Error('permission denied');
+        throw new Error('[DEVICE_LINK_MEDIA_ACCESS_DENIED] Cannot read the source attachment.');
       }
       if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
       throw new Error(`unexpected remote channel: ${channel}`);
@@ -7826,7 +8320,7 @@ describe('makerChatStore text delta batching', () => {
       expect(deviceId).toBe('device-1');
       if (channel === 'maker:input:enqueue') {
         const item = args[1] as AgentInputQueuedMessage;
-        if (!online) throw new Error('[DEVICE_OFFLINE] target offline');
+        if (!online) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] target offline');
         sentTexts.push(item.text);
         return projection(SESSION_ID, { pendingQueue: [item] });
       }
@@ -8026,7 +8520,7 @@ describe('makerChatStore text delta batching', () => {
   it('hydrates existing runtime messages with authoritative DB-created timestamps', () => {
     vi.setSystemTime(new Date('2026-06-15T00:00:30.000Z'));
     emitTextDelta('draft');
-    vi.advanceTimersByTime(32);
+    vi.advanceTimersByTime(16);
 
     const runtime = makerChatStore.getSnapshot(SESSION_ID).messages[0];
     expect(runtime).toEqual(
@@ -8034,7 +8528,7 @@ describe('makerChatStore text delta batching', () => {
         clientId: 'assistant-1',
         role: 'assistant',
         content: 'draft',
-        createdAt: '2026-06-15T00:00:30.032Z',
+        createdAt: '2026-06-15T00:00:30.016Z',
       }),
     );
 
@@ -8615,6 +9109,71 @@ describe('makerChatStore text delta batching', () => {
       }),
     );
     expect(hydrated.remoteContentTruncated).toBeUndefined();
+  });
+
+  // #15873: an old controller fallback may omit ACP locations. Select the same
+  // authoritative row for input and presentation on duplicate or out-of-order pages.
+  it('keeps ACP locations with retained full input and accepts later full corrections', () => {
+    const map = (path: string | null | undefined, truncated: boolean, kind: string | null = 'read') => makerChatStore.__mapServerMessagesForTest([{
+      id: 'm', clientId: 'c', sessionId: SESSION_ID, role: 'tool_use', toolUseId: 'r',
+      content: { toolName: 'File', ...(kind ? { acpKind: kind } : {}), ...(path === undefined ? {} : { acpLocations: path === null ? [] : [{ path }] }),
+        input: { path: '/repo/wrong.js' } },
+      agentMeta: truncated ? { remoteContentTruncated: true } : null, createdAt: '2026-06-15T00:00:00Z',
+    }])[0];
+    const merge = makerChatStore.__hydratePersistedMessageForTest;
+    const oldPage = map(undefined, true);
+    const exact = '/repo/' + 'a'.repeat(1032) + '.js';
+    const withLateKind = merge(map(exact, false, null), oldPage);
+    const withLatePath = merge(map(undefined, false), map('/late.js', true, null));
+    for (const [merged, path] of [[withLateKind, exact], [withLatePath, '/late.js']] as const) {
+      expect(describeToolUse('File', merged.toolInput, merged)).toMatchObject({ kind: 'file', filePath: path });
+    }
+    expect(merge(map(null, false, null), map('/stale.js', true)).acp).toEqual({ kind: 'read', path: null });
+    let row = map('/repo/first.js', false);
+    for (const incoming of [oldPage, oldPage]) {
+      row = merge(row, incoming);
+      expect(row.acp?.path).toBe('/repo/first.js');
+    }
+    const late = map('/repo/late.js', true);
+    for (const cached of [{ ...row, acp: undefined }, map(undefined, false)]) {
+      const filled = merge(cached, late);
+      expect(filled.acp).toEqual(late.acp);
+      expect(filled.toolInput).toBe(cached.toolInput);
+      expect(merge(filled, late).acp).toEqual(late.acp);
+    }
+    const edit = { ...row, acp: { kind: 'edit' } };
+    expect(merge(edit, late).acp).toEqual(edit.acp);
+    const mcp = { ...row, acp: undefined, mcpToolName: 'mcp:server:original' };
+    expect(merge(mcp, late).acp).toBeUndefined();
+    expect(merge(mcp, { ...late, mcpToolName: 'mcp:server:stale' }).mcpToolName).toBe(mcp.mcpToolName);
+    const excerpt = { ...late, toolInput: { argument: 'x'.repeat(4096) } };
+    const updated = { ...excerpt, acp: { kind: 'edit', path: '/current.js' } };
+    for (const prior of [oldPage, late]) {
+      const accepted = merge(prior, updated);
+      expect(accepted.toolInput).toBe(updated.toolInput);
+      expect(accepted.acp).toEqual(updated.acp);
+      expect(merge(accepted, late).acp).toEqual(updated.acp);
+    }
+    expect(merge(late, { ...excerpt, acp: { kind: 'read', path: null } }).acp?.path).toBeNull();
+    const detail = merge({ ...mcp, payloadCompacted: true }, excerpt, { explicitDetail: true });
+    expect(detail.mcpToolName).toBe(mcp.mcpToolName);
+    expect(detail.toolInput).toBe(excerpt.toolInput);
+    expect(detail.payloadCompacted).toBeUndefined();
+    expect(merge(mcp, map(undefined, false)).mcpToolName).toBeUndefined();
+    const slim = merge({ ...row, payloadCompacted: true }, oldPage);
+    expect(slim.payloadCompacted).toBe(true);
+    expect(slim.acp?.path).toBe('/repo/first.js');
+    row = merge(slim, map('/repo/new.js', false));
+    expect(row.payloadCompacted).toBeUndefined();
+    expect(merge(row, map('/repo/first.js', true)).acp?.path).toBe('/repo/new.js');
+    expect(merge(row, map(undefined, false)).acp?.path).toBeUndefined();
+    row = merge(row, map(null, false));
+    for (const incoming of [late, late]) {
+      row = merge(row, incoming);
+      expect(describeToolUse('File', row.toolInput, { acp: row.acp })).toMatchObject({ filePath: '/repo/wrong.js' });
+      expect(describeToolUse('File', {}, { acp: row.acp })).toMatchObject({ filePath: '' });
+    }
+    expect(merge(row, map('/repo/replacement.js', false)).acp?.path).toBe('/repo/replacement.js');
   });
 
   it('allows richer truncated tool_use input to replace forced compact history', () => {

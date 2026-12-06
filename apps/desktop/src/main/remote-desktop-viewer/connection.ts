@@ -19,7 +19,6 @@ import type {
 } from '../../shared/remoteDesktopViewer.js';
 import {
   DEFAULT_VIEWER_PREFERENCES,
-  sameViewerScope,
   parseRememberedViewerResolution,
   parseRemoteViewerChannelOutcome,
   type RemoteViewerChannelOutcome,
@@ -85,9 +84,9 @@ export class RemoteViewerConnection {
   ) {}
   bind(target: RemoteViewerTarget): void {
     const owner = this.deps.owner();
-    const sameScope = this.owner === owner && sameViewerScope(this.target, target);
+    const samePeer = this.owner === owner && this.target?.deviceId === target.deviceId;
     this.deactivate();
-    if (!sameScope) this.lifecycle = null;
+    if (!samePeer) this.lifecycle = null;
     this.owner = owner;
     this.target = target;
     this.attempted = false;
@@ -96,6 +95,12 @@ export class RemoteViewerConnection {
       ...DEFAULT_VIEWER_PREFERENCES,
     };
     this.safetyState.invalidate(true);
+  }
+  isCurrentOwner(): boolean {
+    return this.owner === this.deps.owner();
+  }
+  updateTargetName(name: string): void {
+    if (this.target) this.target = { ...this.target, name };
   }
   snapshot(): RemoteViewerState {
     return {
@@ -126,10 +131,13 @@ export class RemoteViewerConnection {
     )
       throw new Error('DESKTOP_STOPPED');
   }
-  beginMedia(generation: number, attempt: unknown): void {
+  beginMedia(generation: number, attempt: unknown): string {
     this.check(generation);
-    if (!this.lease || !isDesktopAttemptId(attempt)) throw new Error('DESKTOP_VIDEO_STOPPED');
+    const target = this.target;
+    if (!target || !this.lease || !isDesktopAttemptId(attempt))
+      throw new Error('DESKTOP_VIDEO_STOPPED');
     this.mediaAttempt = attempt;
+    return target.deviceId;
   }
   checkMedia(generation: number, attempt: unknown): void {
     this.check(generation);
@@ -292,6 +300,7 @@ export class RemoteViewerConnection {
                   .catch(() => {});
               throw new Error('DESKTOP_STOPPED');
             }
+            if (this.lease !== lease.lease) this.mediaAttempt = null;
             this.lease = lease.lease;
           }
           this.check(generation);
@@ -309,7 +318,10 @@ export class RemoteViewerConnection {
               result.controlling === true;
             if (wasControlling && !this.controlling) this.safetyState.invalidate();
           }
-          if (request.op === 'stop' && this.lease === request.lease) this.lease = null;
+          if (request.op === 'stop' && this.lease === request.lease) {
+            this.lease = null;
+            this.mediaAttempt = null;
+          }
           return result;
         };
         const result = await (isStart || request.op === 'stop'
@@ -417,9 +429,13 @@ export class RemoteViewerConnection {
       if (!this.deps.savePreferences) throw new Error('DESKTOP_UNAVAILABLE');
       const value = await this.deps.savePreferences(this.target!.deviceId, patch);
       this.check(generation);
+      const safetyChanged =
+        value.privacyScreen !== this.preferencesValue.privacyScreen ||
+        value.hostMute !== this.preferencesValue.hostMute ||
+        value.clipboardSync !== this.preferencesValue.clipboardSync;
       const reset = value.clipboardSync !== this.preferencesValue.clipboardSync;
       this.preferencesValue = value;
-      this.safetyState.invalidate(reset);
+      if (safetyChanged) this.safetyState.invalidate(reset);
       if (
         (patch.lockOnExit !== undefined || patch.idleTimeoutMinutes !== undefined) &&
         this.lease
@@ -584,12 +600,14 @@ export class RemoteViewerConnection {
       },
     );
   }
-  close(generation: number, forceLock = false): void {
+  close(generation: number): void {
     this.check(generation);
+    // Every end, including this computer locking or sleeping, protects the remote one
+    // only as 「退出后保护电脑」 says; the host covers rather than locks where it can.
     const lockScreen =
       !this.target?.handoff &&
       !this.target?.screen &&
-      (forceLock || this.preferencesValue.lockOnExit) &&
+      this.preferencesValue.lockOnExit &&
       this.caps?.lockOnExit === true;
     // A start reply may arrive after close. Its own cleanup must retain the
     // explicit exit policy even if this window has already opened a new target.

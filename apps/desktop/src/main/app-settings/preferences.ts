@@ -5,7 +5,7 @@ import { APP_PREFERENCE_REQUEST, APP_PREFERENCE_REPLY, appPreferenceSchema,
   type AppPreferenceRequest } from '../../shared/appPreferenceControl.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getDeepLinkMainWindow } from '../deepLink.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { guardTrustedAppRendererIpcOnEvent } from '../security/trustedAppRenderer.js';
 
 const replySchema = z.strictObject({ requestId: z.string().uuid(), ok: z.boolean(), code: z.literal('CONFLICT').optional(),
   state: appPreferenceSchema.required().optional(), themeFamilies: z.array(z.string().max(256)).max(256).optional(),
@@ -16,7 +16,7 @@ const replySchema = z.strictObject({ requestId: z.string().uuid(), ok: z.boolean
 const pending = new Map<string, { senderId: number; settle: (value: unknown) => void }>();
 export function registerPreferenceControlIpc(): void {
   ipcMain.on(APP_PREFERENCE_REPLY, (event, raw: unknown) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, APP_PREFERENCE_REPLY)) return;
     const parsed = replySchema.safeParse(raw);
     if (!parsed.success) return;
     const request = pending.get(parsed.data.requestId);

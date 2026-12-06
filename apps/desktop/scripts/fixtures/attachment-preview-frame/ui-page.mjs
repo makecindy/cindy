@@ -40,7 +40,7 @@ export default {
       'export function DrawioPreview() { throw new Error("draw.io is outside this fixture"); }',
   },
   cases: {
-    default: { about: 'A spreadsheet that cannot be previewed opens in a compact centered panel over the dimmed conversation' },
+    default: { about: 'An archive that cannot be previewed opens in a compact centered panel over the dimmed conversation' },
     markdown: { about: 'A Markdown document in the same floating panel' },
     'html-content': { about: '#10888: HTML-block text remains readable without executing HTML or loading its resources' },
     'html-lines': {

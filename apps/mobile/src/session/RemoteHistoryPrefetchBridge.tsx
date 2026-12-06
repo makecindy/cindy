@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { mergeHistoryPrefetchRequest, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { prefetchRemoteHistories } from './remoteHistoryPrefetch';
 import { remoteSessionStore } from './remoteSessionStore';
@@ -11,7 +11,7 @@ const PREFETCH_DELAY_MS = 1500;
 
 /** Coalesces reconnect and completed-task read ahead (renders nothing). */
 export function RemoteHistoryPrefetchBridge() {
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const { accountGeneration } = useAuth();
   const latest = useRef({ invoke, accountGeneration });
   latest.current = { invoke, accountGeneration };

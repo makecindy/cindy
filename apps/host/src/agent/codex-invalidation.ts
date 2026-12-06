@@ -30,6 +30,13 @@ const markerSystemPath = (codexHome: string, systemAuthPath: string | null | und
   systemAuthPath ?? path.join(codexHome, NO_SYSTEM_CODEX_AUTH);
 type CredentialScope = 'instance-isolated' | 'system-shared' | 'unknown';
 
+export function readHostCodexDisconnectReason(codexHome: string, systemAuthPath?: string | null): string | undefined {
+  const marker = getActiveInvalidatedSystemCodexAuthMarker(
+    codexHome, markerSystemPath(codexHome, systemAuthPath), path.join(codexHome, 'auth.json'),
+  );
+  return marker?.reason === CODEX_USER_DISCONNECT_REASON ? marker.reason : undefined;
+}
+
 export type HostCodexInvalidationResult = 'invalidated' | 'stale' | 'unproven' | 'not-native' | 'failed';
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);

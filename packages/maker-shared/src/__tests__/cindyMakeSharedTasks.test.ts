@@ -116,3 +116,19 @@ it('does not revoke a membership identified after an account change', async () =
   expect(await filterCindyMakeSharedTasks([task], reader)).toEqual([]);
   expect(reader.onHiddenTask).not.toHaveBeenCalled();
 });
+
+// Unit, A4 5.1: server-supplied sessionSource short-circuits cross-device RPC
+// for both ordinary and hidden Cindy Make tasks without probing the host.
+it('uses server-provided sessionSource without probing the host', async () => {
+  const reader = options();
+  const desktopTask = { ...task, sessionId: 'desktop-task', sessionSource: 'desktop' as string | null };
+  const nullSourceTask = { ...task, sessionId: 'null-task', sessionSource: null as string | null };
+  const hiddenTask = { ...task, sessionId: 'hidden-task', sessionSource: 'cindy-make' as string | null };
+  const visible = await filterCindyMakeSharedTasks([desktopTask, nullSourceTask, hiddenTask], reader);
+  expect(visible).toEqual([
+    { ...desktopTask, source: 'desktop' },
+    { ...nullSourceTask, source: null },
+  ]);
+  expect(reader.readSession).not.toHaveBeenCalled();
+  expect(reader.onHiddenTask).toHaveBeenCalledExactlyOnceWith(hiddenTask);
+});

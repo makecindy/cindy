@@ -18,6 +18,7 @@ import type { DbClient } from './DbClient.js';
 import { tx as runInprocTx } from '../worker/opHandlers/tx.js';
 import type { LocalWorktreeReference } from '../worker/worktreeReferences.js';
 import { readLocalWorktreeReferences } from '../worker/worktreeReferences.js';
+import { invalidateSessionGetFlight, sqlMayAffectSessionGet } from '../ipc/sessionGetSingleFlight.js';
 
 export interface DbHandleClientDeps {
   /** The live connection this client speaks through. */
@@ -54,19 +55,30 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
         if (typeof member !== 'function') return member;
         if (typeof value === 'function') return guard(member);
         return (...args: unknown[]) => run(() => {
-          if (prop === 'transaction' && typeof args[0] === 'function') {
-            const callback = args[0] as (...values: unknown[]) => unknown;
-            args = [(...values: unknown[]) => {
-              const result = callback(...values);
-              // A swallowed corruption must roll back, never commit a
-              // partially executed transaction. Native rollback is cleanup.
-              boundary.assertAvailable();
-              return result;
-            }, ...args.slice(1)];
+          const stmtSource =
+            (prop === 'run' || prop === 'all' || prop === 'get') &&
+            typeof (value as { source?: unknown }).source === 'string'
+              ? (value as { source: string }).source
+              : null;
+          const affectsSessionGet = stmtSource !== null && sqlMayAffectSessionGet(stmtSource);
+          if (affectsSessionGet) invalidateSessionGetFlight();
+          try {
+            if (prop === 'transaction' && typeof args[0] === 'function') {
+              const callback = args[0] as (...values: unknown[]) => unknown;
+              args = [(...values: unknown[]) => {
+                const result = callback(...values);
+                // A swallowed corruption must roll back, never commit a
+                // partially executed transaction. Native rollback is cleanup.
+                boundary.assertAvailable();
+                return result;
+              }, ...args.slice(1)];
+            }
+            const result = Reflect.apply(member, value, args);
+            return result === value || prop === 'prepare' || prop === 'transaction' || prop === 'iterate'
+              ? guard(result) : result;
+          } finally {
+            if (affectsSessionGet) invalidateSessionGetFlight();
           }
-          const result = Reflect.apply(member, value, args);
-          return result === value || prop === 'prepare' || prop === 'transaction' || prop === 'iterate'
-            ? guard(result) : result;
         });
       },
       apply(_target, receiver, args) {
@@ -84,9 +96,26 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
       run(() => guard(deps.db).prepare(sql).all(...params) as T[]),
     queryOne: async <T = unknown>(sql: string, params: unknown[] = []) =>
       run(() => guard(deps.db).prepare(sql).get(...params) as T | undefined),
-    exec: async (sql: string, params: unknown[] = []) => run(() => guard(deps.db).prepare(sql).run(...params)),
-    tx: (async (name: string, args: unknown) =>
-      run(() => runInprocTx(guard(deps.db), { name, args }))) as DbClient['tx'],
+    exec: async (sql, params = [], preSend) => run(() => {
+      const affectsSessionGet = sqlMayAffectSessionGet(sql);
+      if (affectsSessionGet) invalidateSessionGetFlight();
+      try {
+        preSend?.();
+        return guard(deps.db).prepare(sql).run(...params);
+      } finally {
+        if (affectsSessionGet) invalidateSessionGetFlight();
+      }
+    }),
+    tx: (async (name: string, args: unknown, _transferList?: unknown[], preSend?: () => void) =>
+      run(() => {
+        invalidateSessionGetFlight();
+        try {
+          preSend?.();
+          return runInprocTx(guard(deps.db), { name, args });
+        } finally {
+          invalidateSessionGetFlight();
+        }
+      })) as DbClient['tx'],
     get drizzle() {
       // Preserve native synchronous Drizzle semantics while sharing the same
       // connection and isolation boundary as RPC/transaction consumers.
@@ -100,6 +129,7 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
     dispose: async () => {
       if (disposed) return;
       disposed = true;
+      invalidateSessionGetFlight();
       await deps.dispose?.();
     },
   };

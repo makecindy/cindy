@@ -1,9 +1,9 @@
 /**
  * CloudComputerRow —— 「远程连接 → 我的设备」里的「云主机」一行。
  * ---------------------------------------------------------------------------
- * 用户裁决(2026-11-25):云主机的添加和管理放进设备管理,侧栏机器范围菜单里的入口保留不动。
- * 开通、进度以及开关机、续费、重装和删除都在网页上完成;这里与侧栏菜单读同一份入口
- * (features/device-link/cloudComputerEntry),没有入口的账号整行不显示。开好的云主机
+ * 用户裁决(2026-11-25,2026-11-27 纠正):云主机的添加和管理放在设备管理里,侧栏机器范围菜单
+ * 不再放云主机入口。开通、进度以及开关机、续费、重装和删除都在网页上完成;通过
+ * features/device-link/cloudComputerEntry 读取入口,没有入口的账号整行不显示。开好的云主机
  * 作为普通设备出现在设备列表里。
  */
 
@@ -15,23 +15,43 @@ import {
   cloudComputerActions,
   openCloudComputerPage,
   useCloudComputerEntry,
+  type CloudComputerEntry,
 } from '@/features/device-link/cloudComputerEntry';
 import { toast } from '@/lib/toast';
 import { remoteControlSettings } from './RemoteControlSection.settings-search';
 
-export function CloudComputerRow() {
+export function CloudComputerRow({
+  entry: providedEntry,
+  hasMachines = false,
+}: {
+  /** Optional shared entry read by parent so RemoteControlSection does not fetch twice. */
+  entry?: CloudComputerEntry | null;
+  /** True once Cloud Computer cards are already rendered above; suppresses redundant 「管理云主机」 row. */
+  hasMachines?: boolean;
+} = {}) {
   const { t } = useTranslation();
-  const entry = useCloudComputerEntry();
+  const fetchedEntry = useCloudComputerEntry(providedEntry === undefined);
+  const entry = providedEntry !== undefined ? providedEntry : fetchedEntry;
   if (!entry) return null;
+  const actions = hasMachines
+    ? 'canAdd' in entry && entry.canAdd
+      ? (['addCloud'] as const)
+      : []
+    : cloudComputerActions(entry);
+  if (actions.length === 0) return null;
   return (
     <SettingsCard>
       <SettingsRow
         title={t(remoteControlSettings.cloudComputer.titleKey)}
-        hint={t(`settings.remoteControl.cloudComputer.hint.${entry.action}`)}
+        hint={t(
+          hasMachines
+            ? 'settings.remoteControl.cloudComputer.hint.add'
+            : `settings.remoteControl.cloudComputer.hint.${entry.action}`,
+        )}
         wrap
         trailing={
           <div className="flex shrink-0 flex-wrap gap-2">
-            {cloudComputerActions(entry).map((action) => (
+            {actions.map((action) => (
               <Button
                 key={action}
                 data-setting-id={remoteControlSettings.cloudComputer.id}

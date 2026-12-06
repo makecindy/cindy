@@ -51,6 +51,7 @@ class RawPeer {
   readonly hostRequests: Rpc[] = [];
   readonly links: string[] = [];
   linkSuccess = true;
+  replyToTeardown = true;
   private nextId = 1;
   private active = true;
   private readonly pending = new Map<
@@ -137,6 +138,7 @@ class RawPeer {
         if ('method' in message) {
           if ('id' in message) {
             this.hostRequests.push(message);
+            if (message.method === 'ui/resource-teardown' && !this.replyToTeardown) continue;
             await this.host.dispatch('renderer:conformance', 'task', this.viewId, {
               jsonrpc: '2.0',
               id: message.id,
@@ -593,8 +595,11 @@ describe('2026-01-26 MCP Apps conformance against an independent local server', 
     await rejection;
     expect((await f.state()).slowStarted).toBe(1);
   });
-  it('completes the standard teardown handshake before the View is released', async () => {
+  // Real loopback peer. A closed document may disappear before replying, so
+  // verify the same View becomes unavailable even when teardown is unanswered.
+  it.each([true, false])('releases the View after teardown (peer replies: %s)', async reply => {
     const f = await fixture();
+    f.peer.replyToTeardown = reply;
     await f.host.teardown('renderer:conformance', 'task', f.document.viewId);
     expect(f.peer.hostRequests).toEqual([
       expect.objectContaining({ method: 'ui/resource-teardown' }),

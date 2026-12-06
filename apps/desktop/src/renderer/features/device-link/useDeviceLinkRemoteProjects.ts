@@ -34,7 +34,12 @@ import { evictTaskTagCatalog } from '../task-tags/taskTagEvents';
  */
 
 import { useEffect, useRef } from 'react';
-import { isSharedTaskPeer, readProviderMetadataContinuity } from '@cindy/device-link';
+import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  isSharedTaskPeer,
+  readProviderMetadataContinuity,
+} from '@cindy/device-link';
 import {
   isPatchableSkippedScheduleEvent,
   projectScheduleEvent,
@@ -96,6 +101,8 @@ import {
   evictRemotePluginEngines,
   hasRemotePluginEngineSubscribers,
   markRemotePluginEnginesStale,
+  notifyControlledPluginEnginesChanged,
+  notifyRemotePluginEnginesChanged,
   prefetchRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
 import { isPluginEngineKind } from '../../../shared/pluginEngines';
@@ -895,8 +902,10 @@ export function useDeviceLinkRemoteProjects(
         if (action === 'disconnect') {
           remoteProjectsStore.markDeviceDisconnected(d.deviceId);
           remoteProjectAliases.suspend(d.deviceId);
-          // 离线期间保留已读到的插件引擎图标，重连后再刷新一次。
+          // 离线期间保留已读到的插件引擎图标与有界模型目录，重连后再静默刷新，避免所有模型突然消失。
           markRemotePluginEnginesStale(d.deviceId);
+          evictDeviceCapabilities(d.deviceId, { retainDisplaySnapshot: true, keepIdle: true });
+          evictDeviceProviders(d.deviceId, { retainDisplaySnapshot: true, keepIdle: true });
         } else {
           remoteProjectsStore.removeDevice(d.deviceId);
           remoteProjectAliases.remove(d.deviceId);
@@ -907,9 +916,9 @@ export function useDeviceLinkRemoteProjects(
           clearCachedDevice(d.deviceId);
           void clearOfflineInboxIntentsForDevice(d.deviceId);
           evictRemotePluginEngines(d.deviceId);
+          evictDeviceCapabilities(d.deviceId);
+          evictDeviceProviders(d.deviceId);
         }
-        evictDeviceCapabilities(d.deviceId);
-        evictDeviceProviders(d.deviceId);
         evictDeviceGitSafetySettings(d.deviceId);
       }
     };
@@ -1056,6 +1065,8 @@ export function useDeviceLinkRemoteProjects(
               cacheHydrationBlocked.add(deviceId);
               clearCachedDevice(deviceId);
               void clearOfflineInboxIntentsForDevice(deviceId);
+              evictDeviceCapabilities(deviceId);
+              evictDeviceProviders(deviceId);
             }
             // 拿到新目录:目录重读退避到此为止,下一次目录不可用时再从头开始。
             stopDirectoryRetry();
@@ -1470,6 +1481,18 @@ export function useDeviceLinkRemoteProjects(
         invalidateDetachedControlledModelLocations(push.deviceId, readReceivedCatalogChangeSequence(push.payload));
         return;
       }
+      if (push.channel === PLUGIN_ENGINES_CHANGED_CHANNEL) {
+        notifyRemotePluginEnginesChanged(push.deviceId);
+        return;
+      }
+      if (push.channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL) {
+        const sourceDeviceId = push.payload && typeof push.payload === 'object'
+          && typeof (push.payload as { sourceDeviceId?: unknown }).sourceDeviceId === 'string'
+          ? (push.payload as { sourceDeviceId: string }).sourceDeviceId
+          : undefined;
+        notifyControlledPluginEnginesChanged(push.deviceId, sourceDeviceId);
+        return;
+      }
       // Main fences in-flight catalog reads for each of these source changes.
       // Advance the renderer generation and queue the latest read as well, or a
       // late 'Metadata scope changed' can leave the selector in a terminal error.
@@ -1585,6 +1608,8 @@ export function useDeviceLinkRemoteProjects(
       if (offline) {
         directDataDevices.delete(deviceId);
         remoteProjectsStore.markDeviceDisconnected(deviceId);
+        evictDeviceCapabilities(deviceId, { retainDisplaySnapshot: true, keepIdle: true });
+        evictDeviceProviders(deviceId, { retainDisplaySnapshot: true, keepIdle: true });
       }
       remoteProjectAliases.suspend(deviceId);
       if (!disposed && !offline) void refreshAliases(deviceId);

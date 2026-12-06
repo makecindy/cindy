@@ -129,7 +129,9 @@ describe('ScriptScheduleRunner', () => {
 
   // PR #9059 / unit: hook outcomes were covered, but a deadline becoming invalid
   // during preparation was not. The real fire entry must start no host process.
-  it.each(['before-hook', 'after-hook'])('defers an invalidated script dispatch (%s)', async (boundary) => {
+  it.each([
+    ['before-hook', false], ['after-hook', false], ['before-hook', true], ['after-hook', true],
+  ] as const)('settles an invalidated script dispatch (%s, manual project %s)', async (boundary, manual) => {
     let allowed = boundary === 'after-hook';
     executePreRunHookMock.mockImplementation(async () => {
       allowed = false;
@@ -137,10 +139,12 @@ describe('ScriptScheduleRunner', () => {
     });
     spawnMock.mockImplementation(() => { throw new Error('script must not start'); });
     const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
-    await expect(runner.fire({ ...schedule(), preRunHook: { command: 'check' } }, {
+    await expect(runner.fire({ ...schedule(), ...(manual ? { manual, source: 'project' } as const : {}),
+      preRunHook: { command: 'check' } }, {
       runId: 'run-deadline', firedAt: 1, signal: new AbortController().signal,
       canDispatch: () => allowed,
-    })).resolves.toMatchObject({ sessionId: '', deferred: true });
+      ...(manual ? { confirmDispatch: async () => allowed } : {}),
+    })).resolves.toMatchObject(manual ? { sessionId: '', skipped: true } : { sessionId: '', deferred: true });
     expect(executePreRunHookMock).toHaveBeenCalledTimes(boundary === 'after-hook' ? 1 : 0);
     expect(spawnMock).not.toHaveBeenCalled();
   });
@@ -448,6 +452,60 @@ describe('ScriptScheduleRunner', () => {
         errorMsg: 'pre-run hook failed with exit code 1',
       }),
     );
+  });
+
+  it.each([
+    { name: 'skips external notification when quietFailure is true', quietFailure: true },
+    { name: 'notifies with preRunHookResult when quietFailure is false', quietFailure: false },
+  ])('pre-run hook transient block in script mode: $name', async ({ quietFailure }) => {
+    const rateLimitHook = {
+      status: 'failed' as const,
+      decision: 'block' as const,
+      exitCode: 1,
+      timedOut: false,
+      aborted: false,
+      durationMs: 8,
+      stdout: '',
+      stderr: 'GitHub API rate limit reached',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      prCheckDiagnosis: { kind: 'rate-limit', device: 'Mac', failures: 1, retryAt: 50_000 },
+    };
+    executePreRunHookMock.mockResolvedValue(rateLimitHook);
+    const notifier = { notify: vi.fn(async () => undefined) };
+    const onPreRunHookCompleted = vi.fn(async () => ({ quietFailure }));
+    const runner = new ScriptScheduleRunner({
+      broker: { call: vi.fn() },
+      logger: {},
+      notifier,
+    });
+
+    await expect(
+      runner.fire(
+        { ...schedule(), preRunHook: { command: 'node check.mjs' } },
+        {
+          runId: quietFailure ? 'run-hook-quiet' : 'run-hook-escalated',
+          firedAt: 100,
+          signal: new AbortController().signal,
+          onPreRunHookCompleted,
+        },
+      ),
+    ).rejects.toThrow('pre-run hook failed with exit code 1');
+
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(onPreRunHookCompleted).toHaveBeenCalledTimes(1);
+    if (quietFailure) {
+      expect(notifier.notify).not.toHaveBeenCalled();
+    } else {
+      expect(notifier.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'script-schedule' }),
+        expect.objectContaining({
+          id: 'run-hook-escalated',
+          status: 'failed',
+          preRunHookResult: rateLimitHook,
+        }),
+      );
+    }
   });
 
   it('does not finalize a run while a host call is still in flight (codex review #966)', async () => {
@@ -1142,6 +1200,8 @@ describe('ScriptScheduleRunner', () => {
       PATH: '/bin',
       HOME: '/home/user',
       USERPROFILE: 'C:\\Users\\X',
+      SystemDrive: 'D:',
+      ProgramData: 'D:\\ProgramData',
       APPDATA_TOKEN: 'secret',
       PATH_KEY: 'secret',
       XDT_TEST_TOKEN: 'secret',
@@ -1155,6 +1215,8 @@ describe('ScriptScheduleRunner', () => {
       PATH: '/bin',
       HOME: '/home/user',
       USERPROFILE: 'C:\\Users\\X',
+      SystemDrive: 'D:',
+      ProgramData: 'D:\\ProgramData',
       // 新旧协议标记恒注入:Python 客户端凭它在 import 期做 fd 级 stdout 接管。
       CINDY_SCRIPT_PROTOCOL: '1',
       XDT_MAKER_SCRIPT_PROTOCOL: '1',

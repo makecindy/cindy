@@ -5,6 +5,13 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { unifiedModelEntries, type ProviderView } from '@cindy/model-providers';
 import dictionary from '../../../i18n/locales/zh-CN/common.json';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  matchingHostRoutedPluginHarnesses,
+  pluginEngineSessionCreateFields,
+  resolveActivePluginEngine,
+  resolveHostRoutedPluginHarnessModelId,
+  type PluginEngineChoice,
+} from '@/lib/pluginEngineSelection';
 import { ModelHarnessPicker } from '../ModelHarnessPicker';
 import { ModelConfigFlyout } from '../ModelConfigFlyout';
 
@@ -224,5 +231,209 @@ describe('model harness choices', () => {
       expect((button as HTMLButtonElement).disabled).toBe(true);
     }
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  // 测试价值(2026-12-04)：宿主路由插件 Harness 出现在统一模型选择器的引擎列表里，
+  // 点击时触发插件引擎选择且不会误触发内置引擎 onChange。tier: unit (jsdom)。
+  it('renders and selects compatible host-routed plugin harnesses alongside built-in engines', () => {
+    const onChange = vi.fn();
+    const onSelectPlugin = vi.fn();
+    const grokEngine = {
+      key: '_root__grok-acp:grok',
+      providerId: 'acp-plugin:_root__grok-acp:grok',
+      ghostId: '_root__grok-acp',
+      harnessId: 'grok',
+      name: 'Grok',
+      availability: { state: 'available' as const },
+      models: [],
+      permissionModes: [{ id: 'default' as const, displayName: 'Default' }],
+      defaultPermissionMode: 'default' as const,
+      hostModelRouting: { protocols: ['openai-responses' as const] },
+    };
+    render(
+      <ModelHarnessPicker
+        entry={entry()}
+        value="pi"
+        onChange={onChange}
+        pluginHarnesses={[{
+          engine: grokEngine,
+          active: false,
+          onSelect: onSelectPlugin,
+        }]}
+      />,
+    );
+    const grokBtn = screen.getByRole('button', { name: 'Grok' });
+    fireEvent.click(grokBtn);
+    expect(onSelectPlugin).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalled();
+
+    // Selecting the host-routed providerId resolves back to an active draft preserving @<hostProviderId> and concrete model.
+    const active = resolveActivePluginEngine([grokEngine], {
+      providerId: 'acp-plugin:_root__grok-acp:grok@xai',
+      modelId: 'grok-4.6',
+      effort: 'high',
+      permissionMode: 'default',
+    });
+    expect(active).not.toBeNull();
+    expect(pluginEngineSessionCreateFields(active!)).toEqual({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__grok-acp:grok@xai',
+      model: 'grok-4.6',
+      effort: 'high',
+    });
+    expect(resolveActivePluginEngine([grokEngine], {
+      providerId: 'acp-plugin:_root__grok-acp:grok@xai',
+      modelId: 'default',
+    })).toBeNull();
+
+    // Only providers supported by the host model proxy (xAI subscriptions and user BYOM providers)
+    // match host-routed plugin harnesses; unsupported built-in providers (openai, xd, anthropic) do not.
+    const responsesCaps = { codex: { outboundApi: 'openai-responses', nativeApi: 'openai-responses' } };
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'openai', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'openai' } },
+      ),
+    ).toEqual([]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'xd', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: null } },
+      ),
+    ).toEqual([]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'xai~acc2', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([grokEngine]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'my-openrouter', capabilities: responsesCaps },
+        null,
+        { source: 'user', auth: { native: null } },
+      ),
+    ).toEqual([grokEngine]);
+
+    // Taken-out separate account provider views (`~suffix` / `accountProviderOf`) must never appear
+    // as host-routed harness candidates; only the underlying harness does.
+    const takenOutAccountView = {
+      ...grokEngine,
+      key: '_root__grok-acp:grok~abcd1234',
+      providerId: 'acp-plugin:_root__grok-acp:grok~abcd1234',
+      accountProviderOf: '_root__grok-acp:grok',
+    };
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine, takenOutAccountView],
+        { providerId: 'xai', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([grokEngine]);
+
+    // Matching uses the provider's actual `outboundApi`, never the model vendor's `nativeApi`.
+    const anthropicHarness = {
+      ...grokEngine,
+      key: '_root__claude-acp:claude',
+      providerId: 'acp-plugin:_root__claude-acp:claude',
+      hostModelRouting: { protocols: ['anthropic-messages' as const] },
+    };
+    const chatHarness = {
+      ...grokEngine,
+      key: '_root__chat-acp:chat',
+      providerId: 'acp-plugin:_root__chat-acp:chat',
+      hostModelRouting: { protocols: ['openai-chat' as const] },
+    };
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [anthropicHarness, chatHarness],
+        {
+          providerId: 'my-chat-relay',
+          capabilities: {
+            pi: { outboundApi: 'openai-completions', nativeApi: 'anthropic-messages' },
+          },
+        },
+        null,
+        { source: 'user', auth: { native: null } },
+      ),
+    ).toEqual([chatHarness]);
+
+    // Host-routed harnesses are local-only (not offered on remote device rows or remote engines).
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'xai', capabilities: responsesCaps },
+        'remote-device-1',
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [{ ...grokEngine, deviceId: 'remote-device-1' }],
+        { providerId: 'xai', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([]);
+
+    // Provider allowlist matches exact id or xAI subscription accounts, never arbitrary `xai-*` custom providers.
+    const xaiOnlyHarness = {
+      ...grokEngine,
+      hostModelRouting: { protocols: ['openai-responses' as const], providers: ['xai'] },
+    };
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [xaiOnlyHarness],
+        { providerId: 'xai-api', capabilities: responsesCaps },
+        null,
+        { source: 'user', auth: { native: null } },
+      ),
+    ).toEqual([]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [xaiOnlyHarness],
+        { providerId: 'xai~acc2', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([xaiOnlyHarness]);
+
+    // Standalone ChatGPT/Codex subscription accounts (`source: 'user'` + `auth.native: 'codex'`) are excluded.
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'codex-account-2', capabilities: responsesCaps },
+        null,
+        { source: 'user', auth: { native: 'codex' } },
+      ),
+    ).toEqual([]);
+
+    // When a model row maps different runtimes to different wire IDs and protocols,
+    // pick the wire model id from a capability compatible with the chosen plugin harness.
+    const multiRuntimeEntry = {
+      modelId: 'gpt-x',
+      capabilities: {
+        codex: { outboundApi: 'openai-responses', wireModelId: 'gpt-x' },
+        'claude-code': { outboundApi: 'anthropic-messages', wireModelId: 'chatgpt/gpt-x' },
+      },
+    };
+    const messagesOnlyHarness: PluginEngineChoice = {
+      ...grokEngine,
+      hostModelRouting: { protocols: ['anthropic-messages'] },
+    };
+    expect(
+      resolveHostRoutedPluginHarnessModelId(messagesOnlyHarness, multiRuntimeEntry, 'codex', 'gpt-x'),
+    ).toBe('chatgpt/gpt-x');
+    expect(
+      resolveHostRoutedPluginHarnessModelId(grokEngine, multiRuntimeEntry, 'codex', 'gpt-x'),
+    ).toBe('gpt-x');
   });
 });

@@ -167,6 +167,18 @@ test('while a desktop uses the profile, reading the Codex state does not reconci
   const systemAuth = path.join(root, 'fake-home', '.codex', 'auth.json');
   fs.mkdirSync(path.dirname(systemAuth), { recursive: true });
   fs.writeFileSync(systemAuth, authJson('system-token-held'), { mode: 0o600 });
+  // Probe in the isolated fixture, independently of reconciliation's own verdict.
+  let canLink = true;
+  if (process.platform === 'win32') {
+    const probe = path.join(codexHome, 'link-probe');
+    try {
+      fs.symlinkSync(systemAuth, probe, 'file');
+    } catch (error) {
+      if (!['EPERM', 'EACCES'].includes(error.code)) throw error;
+      canLink = false;
+    }
+    if (canLink) fs.unlinkSync(probe);
+  }
   const real = createHostCodexSystemLogin({ codexHome, systemAuthPath: systemAuth, loginActive: () => false });
   let reconciles = 0;
   const systemLogin = { ...real, reconcile: (...args) => { reconciles++; return real.reconcile(...args); } };
@@ -186,9 +198,12 @@ test('while a desktop uses the profile, reading the Codex state does not reconci
     return out;
   };
   const before = snapshot();
+  const sharedLoginBefore = fs.readFileSync(systemAuth);
   // auth-state, then status: both read the state without options.
   await auth.getState();
+  assert.deepEqual(fs.readFileSync(systemAuth), sharedLoginBefore);
   await auth.getState();
+  assert.deepEqual(fs.readFileSync(systemAuth), sharedLoginBefore);
   assert.equal(reconciles, 0, 'no reconciliation while held');
   assert.deepEqual(snapshot(), before, 'nothing under the profile changed');
   assert.equal(isNativeProviderAuthBound('openai'), false, 'the login was not bound to the account');
@@ -196,6 +211,13 @@ test('while a desktop uses the profile, reading the Codex state does not reconci
   held = false;
   const state = await auth.getState();
   assert.ok(reconciles > 0);
+  if (!canLink) {
+    assert.equal(real.sharedAuthLinkUnavailable(), true);
+    assert.equal(state.authenticated, false);
+    assert.equal(isNativeProviderAuthBound('openai'), false);
+    assert.deepEqual(snapshot(), before);
+    return;
+  }
   assert.notDeepEqual(snapshot(), before);
   assert.equal(isNativeProviderAuthBound('openai'), true);
   assert.equal(state.authenticated, true);
@@ -727,7 +749,7 @@ test('suppressed reconcile and explicit logout detach a legacy hardlink only whe
   heldDisconnect.held = false;
   assert.deepEqual(await disc.auth.getState({ credentialMode: 'oauth-bearer' }), {
     authenticated: false,
-    errorReason: 'no_oauth',
+    errorReason: 'user_disconnected',
   });
   assert.equal(fs.existsSync(disc.localAuth), false);
   assert.equal(fs.statSync(systemAuth, { bigint: true }).nlink, 1n);

@@ -306,6 +306,15 @@ describe('沙箱页明暗档下发(color-scheme,双模式门槛)', () => {
     );
   });
 
+  it('lets the plugin detail card show through the default guest canvas', () => {
+    withDomStubs(() => {
+      const detail = buildGhostPluginSettingsThemeCss();
+      expect(detail).toContain(':where(html, body) { background-color: transparent; }');
+      expect(detail).not.toContain('background:');
+      expect(buildGhostSettingsThemeCss()).toContain('background: var(--settings-theme-card-bg, var(--surface))');
+    });
+  });
+
   it('token 全空也不产出空变量块:卡片 srcDoc 按非空决定是否注 <style>,空了明暗档就丢', () => {
     withDomStubs(
       () => {

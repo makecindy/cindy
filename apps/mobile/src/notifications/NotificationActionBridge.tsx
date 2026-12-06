@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { setNotificationActionTransport, type NotificationActionTransport } from './notificationActionRunner';
 
@@ -8,7 +8,7 @@ import { setNotificationActionTransport, type NotificationActionTransport } from
  * A button press is handled outside this tree and waits here for the connection layer.
  */
 export function NotificationActionBridge() {
-  const { invoke, holdBackgroundConnection } = useDeviceLink();
+  const { invoke, holdBackgroundConnection } = useDeviceLinkActions();
   useEffect(() => {
     const transport: NotificationActionTransport = {
       makerFor: (deviceId, preSend) => createMobileMakerTransport({

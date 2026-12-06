@@ -833,4 +833,54 @@ describe('push notification realm routing', () => {
     expect(apiFetch).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it('logs allowlisted push failure codes without raw secrets and applies cooldown to automatic recovery on persistent server config errors', async () => {
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const { installMobileAgentNetPush } = await import('@/device-link/agentNetPushRegistry');
+    const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => logs.push({ level, scope, args }));
+    const mutate = vi.fn(async () => {
+      throw new Error('NOTIFICATION_PROVIDER_NOT_CONFIGURED');
+    });
+    installMobileAgentNetPush({
+      selected: () => true,
+      mutate,
+      clear: () => {},
+      scope: () => 'scope-1',
+      refreshPreferences: async () => {},
+    });
+    const nowSpy = vi.spyOn(Date, 'now');
+    let now = 5_000_000;
+    nowSpy.mockImplementation(() => now);
+    try {
+      await writePushEnabled(true);
+      await expect(syncPushRegistration({ enabled: true, apiFetch: vi.fn() })).rejects.toThrow('NOTIFICATION_PROVIDER_NOT_CONFIGURED');
+      expect(mutate).toHaveBeenCalledTimes(1);
+      expect(logs).toContainEqual(expect.objectContaining({
+        level: 'warn',
+        scope: 'network',
+        args: ['push registration', { stage: 'failed', code: 'NOTIFICATION_PROVIDER_NOT_CONFIGURED' }],
+      }));
+      // Automatic foreground/profile recovery skips during the 15-minute cooldown.
+      await expect(syncPushRegistration({ enabled: true, apiFetch: vi.fn(), skipConfirmed: true })).resolves.toBe('skipped');
+      expect(mutate).toHaveBeenCalledTimes(1);
+      // Explicit retry (skipConfirmed omitted) still attempts immediately.
+      await expect(syncPushRegistration({ enabled: true, apiFetch: vi.fn() })).rejects.toThrow('NOTIFICATION_PROVIDER_NOT_CONFIGURED');
+      expect(mutate).toHaveBeenCalledTimes(2);
+      // After cooldown expires, automatic recovery attempts again.
+      now += 15 * 60_000 + 1;
+      await expect(syncPushRegistration({ enabled: true, apiFetch: vi.fn(), skipConfirmed: true })).rejects.toThrow('NOTIFICATION_PROVIDER_NOT_CONFIGURED');
+      expect(mutate).toHaveBeenCalledTimes(3);
+    } finally {
+      nowSpy.mockRestore();
+      setMobileDebugSink(undefined);
+      installMobileAgentNetPush({
+        selected: () => false,
+        mutate: async () => {},
+        clear: () => {},
+        scope: () => null,
+        refreshPreferences: async () => {},
+      });
+    }
+  });
 });

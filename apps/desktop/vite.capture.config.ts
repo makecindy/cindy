@@ -9,7 +9,7 @@ export default defineConfig({
   cacheDir: path.resolve(__dirname, 'node_modules/.vite/desktop-capture'),
   // These workspace packages expose ESM TypeScript, including a transitive
   // protocol package. Resolve them from source rather than relocating imports.
-  optimizeDeps: { exclude: ['@cindy/device-link', '@cindy/device-link-protocol'] },
+  optimizeDeps: { exclude: ['@cindy/device-link', '@cindy/device-link-protocol', '@cindy/agent-net'] },
   server: { hmr: false },
   build: {
     emptyOutDir: true,

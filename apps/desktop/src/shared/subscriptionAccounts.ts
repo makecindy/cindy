@@ -1,9 +1,17 @@
 import type { GhostHarnessAccountMethod, GhostHarnessUsage } from '@cindy/plugin-protocol';
+import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 import type { RouteStrategy } from './routeStrategy.js';
 import type { ClaudeSubscriptionUsageSnapshot } from './claudeSubscriptionUsage.js';
 import type { OpenAiGroupAccount } from './openAiAccountGroup.js';
 
 export const SUBSCRIPTION_ACCOUNTS_CHANNEL = 'maker:subscription-accounts';
+/** Fixed reasons carried by SUBSCRIPTION_ACCOUNT_FAILED for local plugin sign-ins. */
+export const pluginLoginErrorKeys = new Map([
+  ['timeout', 'subscriptionAccounts.pluginLoginTimeout'],
+  ['login_in_progress', 'subscriptionAccounts.pluginLoginBusy'],
+  ['login_unsupported', 'subscriptionAccounts.pluginLoginUnsupported'],
+  ['login_invalid_secret', 'subscriptionAccounts.pluginLoginInvalidSecret'],
+]);
 export const SUBSCRIPTION_ACCOUNTS_CHANGED = 'subscription-accounts:changed';
 /** Appended to legacy remote quota queries when the caller needs the CLI default account itself. */
 export const DEFAULT_ACCOUNT_USAGE_SCOPE = 'default-subscription-account';
@@ -67,6 +75,36 @@ export interface LinkedLogin {
   /** Codex also pins the ChatGPT workspace. */
   accountKey?: string;
 }
+/**
+ * Owner-local notes about a Claude account's long-lived token (`claude setup-token`). Never the
+ * token: that stays in the account's own Claude config directory, read by the official CLI only.
+ */
+export interface SubscriptionLongLivedTokenRecord {
+  /** When Cindy created the token on this computer (ms epoch); absent for a token placed by hand. */
+  mintedAt?: number;
+  /**
+   * Whether the token's quota windows matched the account's ordinary login. A token carries no
+   * identity, so this is how the account it belongs to is checked. Absent until a task has run.
+   */
+  verification?: 'verified' | 'mismatch';
+  /** Plan last reported by the ordinary login, shown after that login has ended. */
+  plan?: string;
+  planTier?: string;
+  planDisplayName?: string;
+}
+export interface SubscriptionLongLivedTokenView {
+  /** ISO estimate, one year after Cindy created the token; absent when the creation time is unknown. */
+  expiresAt?: string;
+  /** The ordinary login beside the token is still signed in (identity and quota can be read live). */
+  storedLogin: boolean;
+  verification: 'pending' | 'verified' | 'mismatch';
+  /**
+   * The token is in the account's Claude user settings (Windows). Tasks that do not load user
+   * settings (device-hosted tasks, isolated teammates, reviews) cannot use it once the ordinary
+   * login has ended.
+   */
+  settingsOnly?: true;
+}
 export interface SubscriptionAccountConfig {
   linkedLogin?: LinkedLogin;
   id: string;
@@ -74,6 +112,8 @@ export interface SubscriptionAccountConfig {
   lastConfirmedIdentity?: string;
   /** Owner-local recovery guard for an explicitly requested Claude re-login. No credentials. */
   reloginIdentity?: string;
+  /** 2026-11-24: the account runs on a long-lived token. Notes only, no credentials. */
+  longLivedToken?: SubscriptionLongLivedTokenRecord;
   paused: boolean;
   /** Stored value; the enforced limit comes from effectiveConcurrencyLimit (unset = unlimited). */
   limit: number;
@@ -120,10 +160,12 @@ export interface SubscriptionAccountUsage {
     credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null;
   };
 }
-export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig, 'lastConfirmedIdentity' | 'reloginIdentity' | 'linkedLogin'> {
+export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig, 'lastConfirmedIdentity' | 'reloginIdentity' | 'linkedLogin' | 'longLivedToken'> {
   apiKey?: { connectionId: string; checks: NonNullable<OpenAiGroupAccount['checks']> };
   /** Owner-only verified account/workspace digest, for duplicate quota presentation. */
   accountKey?: string;
+  /** Optional owner-chosen display label for this account; never replaces `identity`. */
+  label?: string;
   legacy?: boolean;
   identity?: string;
   plan?: string;
@@ -133,14 +175,37 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   planType?: string;
   /** Advisory ISO date reported by this account's official CLI; older hosts omit it. */
   loginExpiresAt?: string;
+  /**
+   * 2026-11-24: tasks of this account run on a long-lived token; `loginExpiresAt` then describes the
+   * ordinary login kept beside it. Older hosts omit it and never run accounts on such a token.
+   */
+  longLivedToken?: SubscriptionLongLivedTokenView;
   /** Host-selected reset target. Imported accounts retain their original connection and settings. */
   codexResetProviderId?: string;
   directory: string;
   status: 'ready' | 'signed-out' | 'unavailable' | 'limited';
   /** Advisory diagnosis only; absent on older hosts. Never includes CLI output. */
-  authIssue?: 'codex-provider-managed-auth' | 'claude-account-mismatch' | 'account-mismatch';
+  authIssue?: 'codex-provider-managed-auth' | 'claude-account-mismatch' | 'account-mismatch'
+    /** 2026-11-24: the long-lived token appears to belong to another account than this one. */
+    | 'claude-token-account-mismatch'
+    /**
+     * 2026-11-29: a plugin engine account is signed in, but its provider wants it verified in a
+     * browser first (status `unavailable` for older views). `verificationUrl` is the page to open.
+     */
+    | 'verification-required';
+  /** https page that finishes `verification-required`; opened only by an explicit click. */
+  verificationUrl?: string;
+  /**
+   * 2026-11-29, plugin engines: with `account-mismatch`, the account the CLI is signed in as now;
+   * `identity` then stays the account this row stands for. Older hosts omit it.
+   */
+  signedInIdentity?: string;
   running: number;
   usage?: SubscriptionAccountUsage;
+  /** Local API-equivalent weekly/pool capacity estimates for this account. Older hosts omit it. */
+  capacity?: SubscriptionCapacityEstimate[];
+  /** Active failure/limit cooldowns by normalized cooling scope (`''` = account-wide, else `claude:<family>` / `model:<id>`) → expiry ms. Older hosts omit it. */
+  coolingScopes?: Record<string, number>;
 }
 export interface SubscriptionPoolView {
   /**
@@ -173,9 +238,10 @@ export interface PluginEnginePoolInfo {
   methods: GhostHarnessAccountMethod[];
   /** A provider the user took an account out into. */
   separate?: true;
+  statusReadOnly?: true;
 }
 export type SubscriptionAccountCommand =
-  | { action: 'read'; providerId: string; taskId?: string }
+  | { action: 'read'; providerId: string; taskId?: string; retryStatus?: true | string }
   /** Advisory login presentation only; never binds detected system credentials. */
   | { action: 'preview'; providerId: SubscriptionProvider }
   /**
@@ -193,8 +259,9 @@ export type SubscriptionAccountCommand =
   /**
    * 2026-11-13: sign in another account as a separate provider (the wizard's default). Older hosts
    * reject the action instead of adding the account to the built-in provider.
+   * 2026-12-03: also accepted for multi-account plugin engines (with optional `methodId` / `secret`).
    */
-  | { action: 'create'; providerId: SubscriptionProvider; loginKey: string }
+  | { action: 'create'; providerId: string; loginKey: string; methodId?: string; secret?: string }
   /** 2026-11-13: move one account to another provider of the same kind, or out on its own (`target: null`). */
   | { action: 'place'; providerId: string; accountId: string; target: string | null }
   /** 2026-11-13: move every account of a provider into another provider of the same kind. */
@@ -203,6 +270,13 @@ export type SubscriptionAccountCommand =
   | { action: 'remove-provider'; providerId: string }
   | { action: 'login'; providerId: string; accountId: string; loginKey: string; methodId?: string; secret?: string }
   | { action: 'cancel'; providerId: string; loginKey: string }
+  /**
+   * 2026-11-24: move a signed-in Claude account onto a long-lived token (the official
+   * `claude setup-token`, authorized in the browser on the executing computer), or take the token
+   * away again. Older hosts reject both actions.
+   */
+  | { action: 'token-login'; providerId: string; accountId: string; loginKey: string }
+  | { action: 'token-remove'; providerId: string; accountId: string }
   | { action: 'remove'; providerId: string; accountId: string }
   | { action: 'reorder'; providerId: string; accountIds: string[] }
   | {
@@ -214,6 +288,8 @@ export type SubscriptionAccountCommand =
       /** null clears the setting: unlimited concurrency. */
       limit?: number | null;
       weight?: number;
+      /** null clears the custom display label and restores the default account identity. */
+      label?: string | null;
     };
 
 /**
@@ -237,7 +313,45 @@ export interface SubscriptionSessionAccountQuery {
   /** Actual task source, resolved on the executing computer; echoed before a new controller acts. */
   routeProviderId?: string;
 }
+/**
+ * Read-only (2026-11-28): whether a remote same-account plugin engine task's bound account can
+ * take its model right now, or whether the executing computer can hand it to another account on
+ * the next fresh start. Sent on the existing owner-only account channel; older hosts reject
+ * plugin engine provider ids with INVALID_PARAMS and callers keep the previous no-handoff path.
+ */
+export interface PluginEngineSessionAccountQuery {
+  action: 'session';
+  providerId: string;
+  /** The task id on the executing computer (absent on another computer). */
+  sessionId?: string;
+  /** The task's native ACP session id. */
+  nativeSessionId?: string;
+  /** The task model; when absent, account-wide blocks and engine-default quota still apply. */
+  model?: string;
+}
+export interface PluginEngineSessionAccount {
+  isDefault: boolean;
+  /** 1-based pool position within the account's current provider; never carries identity or paths. */
+  number: number;
+  paused: boolean;
+  status: SubscriptionAccountView['status'];
+  /** The bound account cannot take the task model now (cooling, exhausted quota, or signed out). */
+  blocked?: true;
+  /** Whether the executing computer can select another account for this route and model right now. */
+  switchAvailable?: boolean;
+}
+export type PluginEngineSessionAccountView =
+  | { providerId: string; state: 'legacy' | 'unassigned' }
+  | {
+      providerId: string;
+      state: 'unavailable';
+      /** Present only when the bound account was removed from an active pool; reports replacement admission. */
+      switchAvailable?: boolean;
+    }
+  | { providerId: string; state: 'bound'; account: PluginEngineSessionAccount };
 export interface SubscriptionSessionAccount {
+  /** Member bound by the OpenAI pool. Older hosts omit this field. */
+  kind?: OpenAiGroupAccount['kind'];
   isDefault: boolean;
   /** 1-based pool position, shown as 「账号 N」 when the identity is unknown. */
   number: number;
@@ -317,6 +431,8 @@ export function parseSubscriptionSessionAccountView(
     ...route,
     ...replacement,
     account: {
+      ...(providerId === 'openai' && (account.kind === 'apiKey' || account.kind === 'subscription')
+        ? { kind: account.kind } : {}),
       isDefault: account.isDefault,
       number: account.number as number,
       ...(text(account.identity) ? { identity: text(account.identity) } : {}),
@@ -336,6 +452,46 @@ export function parseSubscriptionSessionAccountView(
         ? { switchAvailable: account.switchAvailable } : {}),
       ...(isSubscriptionPoolProviderIdShape(account.ownerProviderId) && account.ownerProviderId !== providerId
         ? { ownerProviderId: account.ownerProviderId } : {}),
+    },
+  };
+}
+
+/** Validates an executing host's plugin engine task-account reply; null when unrecognized. */
+export function parsePluginEngineSessionAccountView(
+  raw: unknown,
+  providerId: string,
+): PluginEngineSessionAccountView | null {
+  if (!isPluginEngineProviderIdShape(providerId)) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const view = raw as Record<string, unknown>;
+  if (view.providerId !== providerId) return null;
+  if (view.state === 'legacy' || view.state === 'unassigned') return { providerId, state: view.state };
+  if (view.state === 'unavailable') {
+    return {
+      providerId,
+      state: 'unavailable',
+      ...(typeof view.switchAvailable === 'boolean' ? { switchAvailable: view.switchAvailable } : {}),
+    };
+  }
+  if (view.state !== 'bound') return null;
+  const account = view.account as Record<string, unknown> | null | undefined;
+  if (!account || typeof account !== 'object' || Array.isArray(account)) return null;
+  if (typeof account.isDefault !== 'boolean' || !Number.isSafeInteger(account.number) || (account.number as number) < 1)
+    return null;
+  if (!SESSION_ACCOUNT_STATUSES.has(account.status)) return null;
+  const paused = account.paused === true;
+  const blocked = account.blocked === true && !paused;
+  return {
+    providerId,
+    state: 'bound',
+    account: {
+      isDefault: account.isDefault,
+      number: account.number as number,
+      paused,
+      status: account.status as SubscriptionAccountView['status'],
+      ...(blocked ? { blocked: true as const } : {}),
+      ...((blocked || paused) && typeof account.switchAvailable === 'boolean'
+        ? { switchAvailable: account.switchAvailable } : {}),
     },
   };
 }

@@ -21,6 +21,7 @@ import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { setFeishuNotificationsEnabled } from '@/hooks/useFeishuNotificationSettings';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { isFeishuAppId } from '../../shared/feishuAppId';
 
 const log = createLogger('useFeishuBot');
 
@@ -66,8 +67,6 @@ export interface UseFeishuBotReturn {
   reconnect: () => Promise<boolean>;
   clear: () => Promise<void>;
 }
-
-const APP_ID_PATTERN = /^cli_[A-Za-z0-9]{10,30}$/;
 
 // Module-level cache so re-mounting (e.g. switching settings tabs) doesn't
 // flash the default `idle` state for one frame before IPC getState() resolves.
@@ -247,7 +246,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       setValidationError(t('logic.validation.feishuFieldsRequired'));
       return false;
     }
-    if (!APP_ID_PATTERN.test(trimmedAppId)) {
+    if (!isFeishuAppId(trimmedAppId)) {
       setValidationError(t('logic.validation.feishuAppIdFormat'));
       return false;
     }

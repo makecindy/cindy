@@ -514,6 +514,58 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent abort stops background wake tasks', () => {
+  // #14996, unit: real adapter Stop output, rather than a tracker helper. Earlier
+  // coverage never folded a UUID-stamped steer into a still-running tool turn.
+  // Minimal failure: consume A in this turn, buffer B, Stop must return only B.
+  it.each(['assistant', 'stream_event', 'singular', 'batch', 'sidechain', 'unrelated', 'untagged-new-turn', 'request-receipt', 'request-reused-id', 'request-old-frame', 'request-only', 'request-sidechain', 'request-result', 'request-missing'] as const)('reclaims only unacknowledged steers after a %s consumption receipt', async (mode) => {
+    const { handle, stream, events, collected } = await startSessionWithStream();
+    try {
+      await handle.send({ type: 'user', content: 'start' });
+      stream.emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'request-1' } } });
+      stream.emit(assistantText('initial response ready'));
+      await waitFor(() => events.some(e => e.type === 'text' && JSON.stringify(e.data).includes('initial response ready')), 'initial response');
+      await handle.steer!({ type: 'user', content: 'consumed' }, { messageUuid: 'steer-a' });
+      if (mode !== 'request-reused-id') await handle.steer!({ type: 'user', content: 'buffered' }, { messageUuid: 'steer-b' });
+      const frame = mode !== 'stream_event' && mode !== 'request-reused-id'
+        ? assistantText('acknowledged')
+        : { type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start', message: { id: 'request-2' } } };
+      if (mode.startsWith('request-')) {
+        stream.emit({ type: 'system', subtype: 'status', status: 'requesting', ...(mode === 'request-missing' ? {} : { user_message_uuids: ['steer-a'] }),
+          ...(mode === 'request-sidechain' ? { parent_tool_use_id: 'child-tool' } : {}),
+        });
+        if (mode !== 'request-only' && mode !== 'request-reused-id') frame.message = { ...(frame.message as Record<string, unknown>), id: mode === 'request-old-frame' ? 'request-1' : 'request-2' };
+        // #15185 review: a gateway may reuse its placeholder response ID.
+        // Only the new request's start may acknowledge its captured UUIDs;
+        // the old full-envelope case above must still preserve both steers.
+        if (mode === 'request-reused-id') {
+          await handle.steer!({ type: 'user', content: 'buffered' }, { messageUuid: 'steer-b' });
+          frame.event = { type: 'message_start', message: { id: 'request-1' } };
+        }
+      }
+      if (mode === 'untagged-new-turn' || mode === 'request-result') stream.emit(turnResult());
+      const receipt = mode === 'untagged-new-turn' || mode.startsWith('request-') ? {}
+        : mode === 'singular' ? { user_message_uuid: 'steer-a' }
+        : mode === 'batch' ? { user_message_uuids: ['steer-a', 'steer-b'] }
+        : mode === 'assistant' ? { user_message_uuid: 'unknown-input', user_message_uuids: ['steer-a'] }
+        : { user_message_uuid: mode === 'unrelated' ? 'unknown-input' : 'steer-a' };
+      stream.emit({ ...frame, ...receipt,
+        ...(mode === 'sidechain' ? { parent_tool_use_id: 'child-tool' } : {}),
+      });
+      stream.emit(assistantText('receipt drained'));
+      await waitFor(() => events.some(e => e.type === 'text' && JSON.stringify(e.data).includes('receipt drained')), 'receipt forwarded');
+      const terminalsBeforeStop = events.filter(e => e.type === 'done').length;
+      await handle.abort();
+      await waitFor(() => events.filter(e => e.type === 'done').length > terminalsBeforeStop, 'stop terminal');
+      const discarded = events.flatMap(e => (e.data as { discardedSteerMessageUuids?: string[] })?.discardedSteerMessageUuids ?? []);
+      expect(discarded).toEqual(mode === 'batch' ? []
+        : ['sidechain', 'unrelated', 'untagged-new-turn', 'request-old-frame', 'request-only', 'request-sidechain', 'request-result', 'request-missing'].includes(mode) ? ['steer-a', 'steer-b'] : ['steer-b']);
+    } finally {
+      stream.end();
+      await handle.close();
+      await collected;
+    }
+  });
+
   it('graceful stop cancels a Session send while Claude is still converting attachments', async () => {
     const { handle, stream, fakeQuery } = await startSessionWithStream();
     const session = wrapInSession(handle);
@@ -568,7 +620,9 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       await waitFor(() => seen.some((event) => event.turnContinuationId !== undefined), 'awaiting background');
       await session.steer('reload the save without restarting');
       await waitFor(() => submitted.length === 2, 'steer accepted once');
-      expect(submitted[1]).toMatchObject({ message: { content: 'reload the save without restarting' } });
+      expect(submitted[1]).toMatchObject({ message: {
+        content: expect.stringMatching(/^reload the save without restarting\n\n---\n\(Steer note: This message arrived during the current turn\.[\s\S]*Do not silently omit either\.\)$/),
+      } });
       expect(handle.listBackgroundTasks?.().map((task) => task.taskId)).toEqual(['worker']);
       expect(fakeQuery.interrupt).not.toHaveBeenCalled();
       expect(fakeQuery.stopTask).not.toHaveBeenCalled();

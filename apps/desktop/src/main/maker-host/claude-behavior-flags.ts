@@ -25,6 +25,12 @@
 
 const STATIC_CLAUDE_BEHAVIOR_FLAGS: Readonly<Record<string, string>> = {
   CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS: '1',
+  // 计划工具(TaskCreate/TaskUpdate/TaskList/TaskGet)在 CLI 内按模型白名单开启:
+  // 网关模型(qwen/deepseek/…)以及 claude-opus-5、*-latest 等较新的 Claude 模型都
+  // 不在名单里,计划面板因此静默收不到步骤(#11024、#9871)。宿主显式 opt-in 后仍由
+  // 工具自身的可用性判断决定是否暴露,已原生支持的模型不受影响。值用 '1' 与相邻
+  // 行为开关一致(CLI 已按布尔真值解析)。
+  CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
 };
 
 /**
@@ -40,9 +46,10 @@ export function claudeToolSearchMode(
   providerId: string | null | undefined,
   credentialMode?: string,
   nativeAuth?: string,
+  supportsDeferredTools?: boolean,
 ): 'true' | 'false' {
   const provider = providerId?.trim() || null;
-  if (provider) return provider === 'xd' || provider === 'anthropic' || nativeAuth === 'claude' ? 'true' : 'false';
+  if (provider) return provider === 'xd' || provider === 'anthropic' || nativeAuth === 'claude' || supportsDeferredTools === true ? 'true' : 'false';
   return credentialMode === 'provider-oauth' ? 'false' : 'true';
 }
 
@@ -52,6 +59,7 @@ export interface ClaudeSpawnFlagsContext {
   /** 本次 spawn 的会话来源。null/undefined = 隐式默认路由。 */
   providerId?: string | null;
   nativeAuth?: string;
+  supportsDeferredTools?: boolean;
   /** 是否连了 Claude.ai 订阅。惰性回调:gateway-key 分支不调用、不产生钥匙串读。 */
   oauthConnected: () => boolean;
   /**
@@ -77,7 +85,7 @@ export function claudeBehaviorFlagsForSpawn(ctx: ClaudeSpawnFlagsContext): Recor
     // 用户显式配置优先:否则 Cindy 的 'false' 默认会静默覆盖 settings.json 里的选择(#7524)。
     // 默认值仍是 #2929 的 fail-closed 防线,只有用户明确写了才放开。
     ENABLE_TOOL_SEARCH:
-      ctx.userToolSearch?.() ?? claudeToolSearchMode(ctx.providerId, ctx.credentialMode, ctx.nativeAuth),
+      ctx.userToolSearch?.() ?? claudeToolSearchMode(ctx.providerId, ctx.credentialMode, ctx.nativeAuth, ctx.supportsDeferredTools),
     CLAUDE_CODE_ATTRIBUTION_HEADER: keepAttribution ? '1' : '0',
   };
 }

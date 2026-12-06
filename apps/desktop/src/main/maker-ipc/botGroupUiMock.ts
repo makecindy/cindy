@@ -91,6 +91,7 @@ export function withBotGroupUiMock(service: BotGroupChatService, deps: BotGroupC
       }, reply: async request => request.groupId === groupId && read()?.data.composer
         ? accept(request) : chat.reply(request) };
     },
+    get agentTools() { return service.agentTools; },
     listGroups: async () => {
       const fixture = read();
       return fixture ? { ok: true, groups: [project(fixture.data)] } : service.listGroups();

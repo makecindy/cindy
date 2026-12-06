@@ -3,6 +3,20 @@ const { getDefaultConfig } = require('expo/metro-config');
 
 const config = getDefaultConfig(__dirname);
 config.transformer.babelTransformerPath = require.resolve('./babel-transformer');
+// Delay top-level evaluation of heavy/infrequently used modules (such as the
+// ~14 MiB offline PDF/Drawio/3D/Mermaid/KaTeX preview bundles and cold screens)
+// until first access, reducing cold-start JS evaluation time and baseline RAM.
+const defaultGetTransformOptions = config.transformer.getTransformOptions;
+config.transformer.getTransformOptions = async (...args) => {
+  const base = defaultGetTransformOptions ? await defaultGetTransformOptions(...args) : {};
+  return {
+    ...base,
+    transform: {
+      ...base?.transform,
+      inlineRequires: true,
+    },
+  };
+};
 const workspaceRoot = path.resolve(__dirname, '../..');
 // Shared endpoint discovery bundles the public manifests from the repository config directory.
 config.watchFolders = [...config.watchFolders, path.join(workspaceRoot, 'config')];

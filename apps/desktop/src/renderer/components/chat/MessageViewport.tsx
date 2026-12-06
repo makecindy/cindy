@@ -1,7 +1,7 @@
 import { useCallback, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useMessageViewport } from './useMessageViewport';
 
-export type MessageViewportApi = Pick<ReturnType<typeof useMessageViewport>, 'syncViewport' | 'reconcileViewport' | 'getViewportTopRow'> & {
+export type MessageViewportApi = Pick<ReturnType<typeof useMessageViewport>, 'syncViewport' | 'reconcileViewport' | 'getViewportTopRow' | 'writeOwnedScrollTop'> & {
   connect: () => void;
 };
 
@@ -32,7 +32,8 @@ export function MessageViewport({ apiRef, options, children }: {
     syncViewport: viewport.syncViewport,
     reconcileViewport: viewport.reconcileViewport,
     getViewportTopRow: viewport.getViewportTopRow,
+    writeOwnedScrollTop: viewport.writeOwnedScrollTop,
     connect,
-  }), [viewport.syncViewport, viewport.reconcileViewport, viewport.getViewportTopRow, connect]);
+  }), [viewport.syncViewport, viewport.reconcileViewport, viewport.getViewportTopRow, viewport.writeOwnedScrollTop, connect]);
   return children(viewport);
 }

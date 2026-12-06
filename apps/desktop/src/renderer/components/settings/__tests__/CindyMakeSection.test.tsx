@@ -17,6 +17,10 @@ import type {
   MakeSourceStatus,
 } from '../../../../shared/cindyMakeDoctor';
 
+vi.mock('@cindy/maker-shared/cindy-make-feature', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@cindy/maker-shared/cindy-make-feature')>()),
+  CINDY_MAKE_ENABLED: true,
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     i18n: { language: 'en' },

@@ -49,6 +49,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import { discoverSubagentDefinitions } from './subagent-definitions.js';
 import { spawnObservedClaudeProcess } from './local-process-spawn.js';
+import { claudeLongLivedTokenFile, claudeLongLivedTokenFileVersion } from './cli-login-status.js';
 import { claudeMcpServerToolsReport, type ClaudeMcpServerStatusEntry } from './mcp-server-tools.js';
 import { callClaudeToolCatalog } from './native-tool-catalog.js';
 import {
@@ -93,6 +94,7 @@ import { resolveMemoryScopeKey } from '../../memory/scope-resolver.js';
 import type {
   Capabilities,
   EffortDescriptor,
+  ModelDescriptor,
   PermissionModeDescriptor,
 } from '../../types/capabilities.js';
 import type {
@@ -177,6 +179,7 @@ import {
   isSystemPermissionDenialReason,
   formatPermissionDenial,
   resolveAutoReviewDecision,
+  sameAutoReviewAuthority,
   withAutoReviewContext,
   toolAutoReviewAction,
   type AutoReviewDecision,
@@ -188,7 +191,11 @@ import {
 } from '../credential-mode.js';
 import { repairForkedClaudeSessionJsonl, type RepairForkedClaudeJsonlResult } from './fork-jsonl-repair.js';
 import { ensureClaudeTranscriptInWorkingDir } from './transcript-relocation.js';
-import { findClaudeSessionJsonl } from './claude-projects-fs.js';
+import {
+  findClaudeSessionJsonl,
+  normalizedExistingPath,
+  parseClaudeToolResultPath,
+} from './claude-projects-fs.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
 import { translateSdkMessage, newRuntimeState, type TurnState, type RuntimeState } from './translator.js';
@@ -250,6 +257,68 @@ import { isSensitiveCredentialPath } from '../shared/sensitive-credential-paths.
 import { classifyShellCommand } from '../shared/auto-review.js';
 
 type ClaudeSdkEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+/**
+ * 识别 Claude Code CLI 在 `--resume` 启动期偶发吐出的空零轮 success result
+ * （`num_turns === 0`、`stop_reason === null`、`duration_api_ms === 0`、无文本/无 usage/无费用）。
+ * 这类消息出现在真实模型轮次开始之前，不能当成业务 turn 终态发给上层。
+ */
+function isEmptyZeroTurnSuccessResult(rawMsg: unknown): boolean {
+  if (!rawMsg || typeof rawMsg !== 'object') return false;
+  const msg = rawMsg as {
+    type?: unknown;
+    subtype?: unknown;
+    is_error?: unknown;
+    num_turns?: unknown;
+    stop_reason?: unknown;
+    terminal_reason?: unknown;
+    duration_api_ms?: unknown;
+    result?: unknown;
+    total_cost_usd?: unknown;
+    usage?: {
+      input_tokens?: unknown;
+      output_tokens?: unknown;
+      cache_read_input_tokens?: unknown;
+      cache_creation_input_tokens?: unknown;
+    } | null;
+  };
+  if (msg.type !== 'result') return false;
+  if (msg.is_error === true) return false;
+  if (msg.subtype !== undefined && msg.subtype !== 'success') return false;
+  if (msg.num_turns !== 0) return false;
+  if (msg.stop_reason !== undefined && msg.stop_reason !== null) return false;
+  if (msg.terminal_reason !== undefined && msg.terminal_reason !== null) return false;
+  if (typeof msg.duration_api_ms === 'number' && msg.duration_api_ms > 0) return false;
+  if (typeof msg.result === 'string' && msg.result.trim().length > 0) return false;
+  if (typeof msg.total_cost_usd === 'number' && msg.total_cost_usd > 0) return false;
+  if (msg.usage && typeof msg.usage === 'object') {
+    const { usage } = msg;
+    if (
+      (typeof usage.input_tokens === 'number' && usage.input_tokens > 0) ||
+      (typeof usage.output_tokens === 'number' && usage.output_tokens > 0) ||
+      (typeof usage.cache_read_input_tokens === 'number' && usage.cache_read_input_tokens > 0) ||
+      (typeof usage.cache_creation_input_tokens === 'number' && usage.cache_creation_input_tokens > 0)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isSlashCommandUserContent(content: string | ClaudeSdkContentBlock[] | undefined): boolean {
+  if (typeof content === 'string') return content.trimStart().startsWith('/');
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      if (block && typeof block === 'object' && 'type' in block && block.type === 'text' && 'text' in block) {
+        const text = block.text;
+        if (typeof text === 'string' && text.trim().length > 0) {
+          return text.trimStart().startsWith('/');
+        }
+      }
+    }
+  }
+  return false;
+}
 
 export function buildClaudeSystemPromptAppend(parts: {
   makerMemoryRules?: string;
@@ -886,19 +955,25 @@ export function setClaudeSupportedModelsListener(
  * 5h / 7d 余量改由 CLI 自己上报的 SDK `rate_limit_event` 提供。只对本机订阅会话
  * (nativeCliAuth)转发;listener 抛错不影响会话。
  */
-let rateLimitInfoListener: ((info: unknown, account?: NativeSubscriptionAccount) => void) | null = null;
+let rateLimitInfoListener: ((info: unknown, account?: NativeSubscriptionAccount, longLivedTokenVersion?: string | null) => void) | null = null;
 
 /** host 注入订阅会话 rate_limit_event 捕获回调;传 null 解除。 */
-export function setClaudeRateLimitInfoListener(listener: ((info: unknown, account?: NativeSubscriptionAccount) => void) | null): void {
+export function setClaudeRateLimitInfoListener(
+  listener: ((info: unknown, account?: NativeSubscriptionAccount, longLivedTokenVersion?: string | null) => void) | null,
+): void {
   rateLimitInfoListener = listener;
 }
 
-function notifyRateLimitInfo(rawMsg: unknown, account?: NativeSubscriptionAccount): void {
+function notifyRateLimitInfo(
+  rawMsg: unknown,
+  account?: NativeSubscriptionAccount,
+  longLivedTokenVersion: string | null = null,
+): void {
   if (!rateLimitInfoListener) return;
   const info = (rawMsg as { rate_limit_info?: unknown } | null)?.rate_limit_info;
   if (!info || typeof info !== 'object') return;
   try {
-    rateLimitInfoListener(info, account);
+    rateLimitInfoListener(info, account, longLivedTokenVersion);
   } catch {
     /* listener 异常不得打断事件循环 */
   }
@@ -1038,16 +1113,27 @@ export class ClaudeCodeAgent extends BaseAgent {
   }
 
   /**
-   * catalog id → SDK wire 串,[1m] 由目录 contextWindow 驱动(见 toSdkModelString)。
-   * 模型不在 capabilities(目录外/host 未注入)时窗口传 undefined → 走 legacy 兜底链。
+   * catalog id → SDK wire 串,[1m] 由目录物理容量（contextWindowMax ?? contextWindow）驱动
+   * (见 toSdkModelString)。工作默认（如 Claude 400K）通过 CLAUDE_CODE_AUTO_COMPACT_WINDOW
+   * 收紧自动压缩,绝不能把 1M 通道型号（如 claude-opus-4-6 / claude-sonnet-4-6）的 [1m]
+   * 剥掉导致 CLI 硬限到 200K。模型不在 capabilities 时传 undefined → 走 legacy 兜底链。
    */
   private sdkModelFor(model: string): string {
     const descriptor = this.capabilities.availableModels.find((m) => m.id === model);
-    const window =
+    return toSdkModelString(model, this.catalogModelCapacity(descriptor));
+  }
+
+  private catalogModelCapacity(descriptor: ModelDescriptor | undefined): number | undefined {
+    const contextWindow =
       descriptor && Number.isFinite(descriptor.contextWindow) && descriptor.contextWindow > 0
         ? descriptor.contextWindow
-        : undefined;
-    return toSdkModelString(model, window);
+        : 0;
+    const contextWindowMax =
+      descriptor && Number.isFinite(descriptor.contextWindowMax) && (descriptor.contextWindowMax ?? 0) > 0
+        ? descriptor.contextWindowMax!
+        : 0;
+    const capacity = Math.max(contextWindow, contextWindowMax);
+    return capacity > 0 ? capacity : undefined;
   }
 
   /**
@@ -1121,6 +1207,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         nativeCliAuth: true,
         subagentModel: null,
       });
+      const probeTokenFile = claudeLongLivedTokenFile(env.CLAUDE_CONFIG_DIR);
       q = sdkQuery({
         prompt: idleInput as unknown as Parameters<typeof sdkQuery>[0]['prompt'],
         options: {
@@ -1128,6 +1215,10 @@ export class ClaudeCodeAgent extends BaseAgent {
           cwd: probeDir,
           pathToClaudeCodeExecutable: this.deps.binaryPath,
           env,
+          // An account on a long-lived token is probed with the credential its tasks use.
+          ...(probeTokenFile
+            ? { spawnClaudeCodeProcess: (spawnOptions) => spawnObservedClaudeProcess({ spawnOptions, oauthTokenFile: probeTokenFile }) }
+            : {}),
         },
       });
       const query = q;
@@ -1164,8 +1255,11 @@ export class ClaudeCodeAgent extends BaseAgent {
    * Skill 扫描 —— 走 scanClaudeSlashCommands (扫 ~/.claude/{commands,skills}),
    * 包装成新的 AgentSkillCommand 形状(kind='agent-skill')。
    */
-  private async managedSkillCommands(nativeNames: readonly string[] = []) {
-    const managed = await this.deps.getManagedSkills?.() ?? [];
+  private async managedSkillCommands(
+    nativeNames: readonly string[] = [],
+    preloadedManaged?: Awaited<ReturnType<NonNullable<AgentDeps['getManagedSkills']>>>,
+  ) {
+    const managed = preloadedManaged ?? await this.deps.getManagedSkills?.() ?? [];
     const counts = new Map<string, number>();
     for (const name of [...nativeNames, ...managed.map((skill) => skill.name)]) {
       counts.set(name, (counts.get(name) ?? 0) + 1);
@@ -1184,9 +1278,12 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (!fileOps) throw new Error('Claude Code remote Skill discovery requires remote file operations');
       return scanRemoteClaudeSkills({ fileOps, workingDir: opts.workingDir });
     }
-    const raw = await scanClaudeSlashCommands(opts.workingDir);
+    const [raw, managed] = await Promise.all([
+      scanClaudeSlashCommands(opts.workingDir),
+      this.deps.getManagedSkills?.(),
+    ]);
     return {
-      skills: [...await this.managedSkillCommands(raw.map((item) => item.name)), ...raw.map((c) => ({
+      skills: [...await this.managedSkillCommands(raw.map((item) => item.name), managed), ...raw.map((c) => ({
         kind: 'agent-skill' as const,
         name: c.name,
         description: c.description,
@@ -1418,6 +1515,8 @@ export class ClaudeCodeAgent extends BaseAgent {
     const sid = opts.sessionId ?? '';
     const log = this.deps.logger.child(sid ? `s:${sid}/claude-code` : 'claude-code');
     const reviewMode = opts.reviewMode === true;
+    const readOnlyTools = opts.readOnlyTools === true;
+    const hardReadOnly = reviewMode || readOnlyTools;
     // The routing policy this session actually runs under: user-registered MCP denials
     // (cua-driver → cindy_computer) apply to local runtimes only; see withoutUserMcpRoutes.
     const capabilityRouting = opts.remoteHostId
@@ -1440,9 +1539,12 @@ export class ClaudeCodeAgent extends BaseAgent {
       throw new Error('[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] this provider is not allowed for remote use on this computer');
     }
     let reviewReadGrants: Awaited<ReturnType<typeof buildReviewReadGrants>> = [];
-    if (reviewMode) {
+    if (hardReadOnly) {
       try {
-        reviewReadGrants = await buildReviewReadGrants(opts.workingDir, opts.reviewReadPaths ?? []);
+        reviewReadGrants = await buildReviewReadGrants(
+          opts.workingDir,
+          reviewMode ? (opts.reviewReadPaths ?? []) : (opts.extraDirs ?? []),
+        );
       } catch (error) {
         // Claude has not spawned a CLI process before review grants are validated.
         throw new AgentStartupStoppedError(error);
@@ -1562,6 +1664,21 @@ export class ClaudeCodeAgent extends BaseAgent {
         mirrorOneMillionSuffix: false,
       };
     })();
+    const resolveSubagentModelCapacity = (model: string): number | undefined => {
+      const exact = model.trim();
+      const normalized = normalizeClaudeSubagentModel(exact);
+      try {
+        const resolveVerified = this.deps.resolveVerifiedContextWindow;
+        const verified = resolveVerified?.(opts.providerId ?? null, exact, Number.MAX_SAFE_INTEGER)
+          ?? (exact === normalized ? null : resolveVerified?.(opts.providerId ?? null, normalized, Number.MAX_SAFE_INTEGER));
+        if (typeof verified === 'number' && Number.isFinite(verified) && verified > 0) return verified;
+      } catch {
+        // Fall back to catalog metadata when route verification is unavailable.
+      }
+      const models = this.capabilities.availableModels;
+      return this.catalogModelCapacity(models.find((item) => item.id === exact)
+        ?? models.find((item) => normalizeClaudeSubagentModel(item.id) === normalized));
+    };
     const configuredWindows = [...new Set([...this.capabilities.availableModels.map((model) => model.id), opts.model])]
       .flatMap((model) => {
         // 任务级预算优先于模型级上限：本任务的窗口就是预算（host 已收敛），
@@ -1570,7 +1687,11 @@ export class ClaudeCodeAgent extends BaseAgent {
           ? mutableContextWindowBudget
           : this.deps.resolveModelContextLimit?.(opts.providerId, model);
         return typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0
-          ? [{ id: sdkModelFor(model), contextWindow: limit, mirrorOneMillionSuffix: false as const }]
+          ? [{
+            id: model === opts.model ? sdkModel : toSdkModelString(model, resolveSubagentModelCapacity(model)),
+            contextWindow: limit,
+            mirrorOneMillionSuffix: false as const,
+          }]
           : [];
       });
     const modelContextWindows = [...new Map([
@@ -1605,6 +1726,27 @@ export class ClaudeCodeAgent extends BaseAgent {
       // 拿到这份 env 之后做 —— 扫描需要 env 里的 CLAUDE_CONFIG_DIR 才能找对目录。
       subagentModel: null,
     });
+    const hostedClaudeConfigDirs: string[] = [];
+    const hostedShadowCwds: string[] = [];
+    const recordHostedClaudeConfigDir = (dir: string): void => {
+      const trimmed = dir.trim();
+      if (!trimmed || !path.isAbsolute(trimmed)) return;
+      const resolved = path.resolve(trimmed);
+      if (!hostedClaudeConfigDirs.includes(resolved)) hostedClaudeConfigDirs.push(resolved);
+      hosted?.onClaudeConfigDir?.(resolved);
+    };
+    if (hosted) {
+      const rawConfigDir = env.CLAUDE_CONFIG_DIR?.trim()
+        || process.env.CLAUDE_CONFIG_DIR?.trim()
+        || path.join(os.homedir(), '.claude');
+      recordHostedClaudeConfigDir(rawConfigDir);
+      const realConfigDir = await normalizedExistingPath(path.resolve(rawConfigDir));
+      if (!hostedClaudeConfigDirs.includes(realConfigDir)) hostedClaudeConfigDirs.push(realConfigDir);
+      const resolvedShadow = path.resolve(opts.workingDir);
+      hostedShadowCwds.push(resolvedShadow);
+      const realShadow = await normalizedExistingPath(resolvedShadow);
+      if (realShadow !== resolvedShadow) hostedShadowCwds.push(realShadow);
+    }
 
     // 「Subagent 模型」设置的默认值语义(见 subagent-model-default.ts):
     // 平台的 CLAUDE_CODE_SUBAGENT_MODEL 是最高优先级**强制覆盖**,会静默盖掉用户手写
@@ -1682,33 +1824,13 @@ export class ClaudeCodeAgent extends BaseAgent {
           model,
         })
       : undefined;
-    const resolveSubagentModelContextWindow = (model: string): number | undefined => {
-      const normalized = normalizeClaudeSubagentModel(model);
-      const resolveVerified = this.deps.resolveVerifiedContextWindow;
-      if (resolveVerified) {
-        try {
-          const verified = resolveVerified(opts.providerId ?? null, normalized);
-          if (typeof verified === 'number' && Number.isFinite(verified) && verified > 0) {
-            return verified;
-          }
-        } catch {
-          // Fall back to catalog metadata when route verification is unavailable.
-        }
-      }
-      const descriptor = this.capabilities.availableModels.find(
-        (item) => normalizeClaudeSubagentModel(item.id) === normalized,
-      );
-      return descriptor && Number.isFinite(descriptor.contextWindow) && descriptor.contextWindow > 0
-        ? descriptor.contextWindow
-        : undefined;
-    };
     // Claude Code only recognizes the 1M wire suffix for native context-window
     // accounting. Normalize the process-level default too; explicit Agent/Task
     // calls are normalized by the PreToolUse hook below.
     const wireSubagentDefault = subagentDefault.envSubagentModel
       ? claudeSubagentModelWithContextWindow(
         subagentDefault.envSubagentModel,
-        resolveSubagentModelContextWindow(subagentDefault.envSubagentModel),
+        resolveSubagentModelCapacity(subagentDefault.envSubagentModel),
       )
       : null;
     // 判定落到 env(唯一写入点,见 env-builder.applySubagentModelEnv)。
@@ -1821,6 +1943,29 @@ export class ClaudeCodeAgent extends BaseAgent {
     let memoryFlushController: MemoryFlushController | null = null;
     let mutableModel = opts.model;
     let mutableProviderId = opts.providerId ?? null;
+    let midConversationSystemProviderId = opts.providerId;
+    const modelCapabilitiesKey = 'CLAUDE_CODE_MODEL_CAPABILITIES';
+    let appliedMidConversationSystemFallback: string | undefined;
+    const toolSearchNeedsRebuild = async (model: string, providerId: string | null) => {
+      const resolve = this.deps.runtimeConfig.resolveClaudeToolSearch;
+      if (!resolve) return false;
+      const target = await resolve({
+        credentialMode: opts.remoteHostId && !providerId ? 'gateway-key'
+          : resolveAgentCredentialMode({ agentKind: 'claude-code', providerId, model }),
+        sessionProviderId: providerId, spawnMode: opts.remoteHostId ? 'remote' : 'local',
+      });
+      return target !== (remoteEnv ?? env).ENABLE_TOOL_SEARCH;
+    };
+    const midConversationSystemFallbackFor = async (wireModel: string, providerId?: string | null) => {
+      // Claude strips its long-context suffix before looking up capabilities.
+      const selector = wireModel.replace(/\[1m\]$/, '');
+      // Do not interpret model IDs containing selector syntax as CLI patterns.
+      if (opts.remoteHostId || hosted?.guest || nativeCliAuth || reviewMode ||
+        env[modelCapabilitiesKey] !== undefined || !/^[a-z\d._:/@-]+$/i.test(selector)) return;
+      if (await this.deps.runtimeConfig.needsClaudeMidConversationSystemFallback?.({
+        sessionId: opts.sessionId, providerId, wireModel,
+      })) return `${selector}=-mid_conv_system`;
+    };
     const getAutoCompactThresholdPct = (
       model = mutableModel,
       provider = mutableProviderId,
@@ -1877,10 +2022,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
     }
 
-    const mcpProviders = reviewMode ? [] : this.deps.mcpProviders ?? [];
+    const mcpProviders = hardReadOnly ? [] : this.deps.mcpProviders ?? [];
     // host-owned 只读白名单在 session 启动时快照; 与 hooks / MCP 注册同样保持整条
     // 会话稳定, 避免中途改数组导致 CLI 权限规则与 prompt cache 前缀漂移。
-    const claudeAllowedTools = reviewMode
+    const claudeAllowedTools = hardReadOnly
       ? [...READ_ONLY_CLAUDE_TOOLS]
       : this.deps.claudeAllowedTools?.length
         ? [...this.deps.claudeAllowedTools]
@@ -2217,8 +2362,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
           permissionDecision: 'deny',
-          permissionDecisionReason:
-            'Cindy Review only permits read-only access to this task and its explicit artifacts.',
+          permissionDecisionReason: reviewMode
+            ? 'Cindy Review only permits read-only access to this task and its explicit artifacts.'
+            : 'Read-only project mode only permits reading files inside the authorized project directories.',
         },
       };
     };
@@ -2302,7 +2448,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (mcpPolicy === 'prompt-each-time') return decide('ask', 'This tool requires Cindy confirmation.');
       return { continue: true };
     };
-    const localClaudeHooks = reviewMode
+    const localClaudeHooks = hardReadOnly
       ? mergeClaudeHookSets(
           { PreToolUse: [{ hooks: [reviewReadOnlyHook] }] },
           nativeCliAuth ? workspaceSettingsConfigChangeHooks : undefined,
@@ -2338,7 +2484,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             (model) => {
               log.warn('subagent model denied by account access preflight', { model });
             },
-            resolveSubagentModelContextWindow,
+            resolveSubagentModelCapacity,
           ),
           buildClaudeOrcaCallerProvenanceHooks(),
           buildClaudeAskUserQuestionCallerProvenanceHooks(),
@@ -2395,8 +2541,12 @@ export class ClaudeCodeAgent extends BaseAgent {
     };
     const pendingInteractions = new Map<string, PendingEntry>();
 
+    const CLAUDE_ASK_USER_QUESTION_DISMISSED_MESSAGE =
+      'The question was dismissed before the user answered it. Do not assume an answer or proceed as if the user approved; ask again if needed or wait for the user.';
+
     function safeDefaultDecision(kind: InteractionRequest['kind'], reason: string): InteractionDecision {
-      if (kind === 'ask_user_question') return { kind: 'ask_user_question', answers: {} };
+      if (kind === 'ask_user_question') return { kind: 'ask_user_question', answers: {}, dismissed: true };
+      if (kind === 'plan_review') return { kind: 'plan_review', behavior: 'deny', reason, dismissed: true };
       return { kind, behavior: 'deny', reason } as InteractionDecision;
     }
 
@@ -2462,7 +2612,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         const dismissedPayload: InteractionDismissedEvent = {
           requestId,
           reason,
-          resolvedAs: resolveAs,
+          resolvedAs: entry.kind === 'ask_user_question' ? 'deny' : resolveAs,
         };
         eventQueue.push({ type: 'interaction_dismissed', data: dismissedPayload, source: 'claude-code' });
       }
@@ -2475,8 +2625,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       entry.settled = true;
       pendingInteractions.delete(requestId);
       entry.resolve(safeDefaultDecision(entry.kind, reason));
-      const resolvedAs = entry.kind === 'ask_user_question' ? 'allow' : 'deny';
-      eventQueue.push({ type: 'interaction_dismissed', data: { requestId, reason, resolvedAs }, source: 'claude-code' });
+      eventQueue.push({ type: 'interaction_dismissed', data: { requestId, reason, resolvedAs: 'deny' }, source: 'claude-code' });
     }
 
     function dismissDirectorySensitivePending(reason: string): void {
@@ -2566,6 +2715,12 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (decision.kind !== 'ask_user_question') {
           log.warn('AskUserQuestion got mismatched decision', { decKind: decision.kind });
           return { behavior: 'deny', message: 'resolver kind mismatch' };
+        }
+        if (decision.dismissed === true) {
+          return {
+            behavior: 'deny',
+            message: CLAUDE_ASK_USER_QUESTION_DISMISSED_MESSAGE,
+          };
         }
         // 澄清答案同样改变本轮授权范围(用户把范围从 src/ 收窄到 build/ 后,后续 `rm -rf src` 必须按
         // 澄清后的意图裁决)→ 并入有界 review intent 并清空决策缓存,否则 reviewer 仍按原含糊请求
@@ -2869,7 +3024,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       const readRoots = [hosted.workingDir, ...mutableExtraDirs, ...mutableWritableDirs];
       switch (builtin) {
         case 'Read':
-          return hostedInside(input.file_path, readRoots);
+          return hostedInside(input.file_path, readRoots)
+            || (typeof input.file_path === 'string'
+              && parseClaudeToolResultPath(input.file_path, hostedClaudeConfigDirs, hostedShadowCwds) !== null);
         case 'BashOutput':
         case 'KillShell':
           return true;
@@ -2982,7 +3139,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     const managedSkillGrants = snapshotManagedSkillGrants(isolatedBotProfile(opts.botRuntimeProfile)?.skillPolicy);
     // 受邀者(另一个账号)的托管会话不读本机用户的技能偏好。
     const launchDisabledSkillPaths = opts.remoteHostId || reviewMode || hosted?.guest
-      ? [] : [...(this.deps.getDisabledSkillPaths?.() ?? [])];
+      ? [] : [...(await this.deps.getDisabledSkillPaths?.() ?? [])];
     const managedDisabledSkillLaunch = snapshotDisabledSkillLaunch(launchDisabledSkillPaths);
     const disabledSkillPaths = isolatedBotProfile(opts.botRuntimeProfile) ? [] : launchDisabledSkillPaths;
     const disabledSkillLaunch = snapshotDisabledSkillLaunch(disabledSkillPaths);
@@ -2997,13 +3154,15 @@ export class ClaudeCodeAgent extends BaseAgent {
       const settings = buildClaudeFlagSettings({
         showThinkingSummaries,
         availableModels: currentAvailableSdkModels(mutableModel),
-        // Bots keep memory in their own Cindy scope, including remote sessions.
-        // For ordinary sessions, do not carry native-memory suppression across the
-        // SSH boundary: the remote host retains its own Claude memory
-        // configuration. Maker Memory on remote sessions is injected via the
-        // host bridge (prompt + http MCP), which coexists with — but does not
-        // rewrite — the remote machine's native memory settings.
-        memoryOverride: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? false : opts.remoteHostId ? undefined : this.memoryOverride,
+        // Bots (both V1 and V2 project teammates, including remote sessions) keep memory
+        // in their own Cindy scope, never in Claude's native ~/.claude/projects/.../memory/
+        // directory.
+        // For ordinary non-bot sessions, do not carry native-memory suppression across the
+        // SSH boundary: the remote host retains its own Claude memory configuration. Maker
+        // Memory on ordinary remote sessions is injected via the host bridge (prompt + http
+        // MCP), which coexists with — and does not rewrite — the remote machine's native
+        // memory settings.
+        memoryOverride: reviewMode || opts.botRuntimeProfile || opts.makerMemorySwitchOwned ? false : opts.remoteHostId ? undefined : this.memoryOverride,
         // Fast 模式:进 flag settings 层(= --settings),解锁 cc 二进制在 Agent SDK 通道下的
         // fast(否则二进制按 "Agent SDK 不可用" 拒绝)。是否 Opus/官方/firstParty 由二进制把关,
         // agent 层不重复硬判(规则 9:确定性逻辑就近,但 fast 的最终门槛是二进制 + 配置门控)。
@@ -3041,7 +3200,8 @@ export class ClaudeCodeAgent extends BaseAgent {
         // 受邀者不走订阅直连，env 里有 CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST，CLI 会从所有
         // settings 来源的 env 里剥掉 ANTHROPIC_CUSTOM_HEADERS（见 env-builder 第三道防线）。
       }
-      if (!reviewMode) return settings;
+      // Read-only group sessions share Review's tool set and need the same credential filter.
+      if (!hardReadOnly) return settings;
       return {
         ...settings,
         permissions: {
@@ -3083,7 +3243,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         : undefined);
     // Authorization belongs to the accepted input, not the foreground policy's lifetime.
     let currentAutoReviewAuthority: ReturnType<typeof autoReviewContext>;
-    const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : JSON.stringify(currentAutoReviewAuthority ?? null) === JSON.stringify(autoReviewContext() ?? null) ? currentAutoReviewIntent : '';
+    const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : sameAutoReviewAuthority(currentAutoReviewAuthority, autoReviewContext()) ? currentAutoReviewIntent : '';
     const autoReviewDecisionCache = new Map<string, Promise<AutoReviewDecision>>();
     // Claude's native OAuth Auto classifier bypasses canUseTool. Local sessions keep it with
     // host MCPs attached: nativeAutoPolicyHook (PreToolUse) still runs for every call and
@@ -3102,7 +3262,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       && !activeQueryHasDirectoryGrants;
     // A synthetic continuation is not new user input, so it must not move the reply the user answered.
     const setAutoReviewIntent = (content: AutoReviewUserIntent, source = { authority: currentAutoReviewAuthority }, newUserInput = true): void => {
-      autoReviewActionContext.advance(typeof content !== 'string' && JSON.stringify(currentAutoReviewAuthority ?? null) === JSON.stringify(source.authority ?? null));
+      autoReviewActionContext.advance(typeof content !== 'string' && sameAutoReviewAuthority(currentAutoReviewAuthority, source.authority));
       if (newUserInput) autoReviewAgentText.beginUserInput();
       currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
       autoReviewIntentInitialized = true;
@@ -3259,12 +3419,12 @@ export class ClaudeCodeAgent extends BaseAgent {
     };
     let mutableEffort: Effort = opts.effort ?? 'high';
     let mutablePermissionMode: PermissionMode =
-      reviewMode ? 'ask' : opts.permissionMode ?? 'default';
+      hardReadOnly ? 'ask' : opts.permissionMode ?? 'default';
     // 计划模式(与 permissionMode 正交, **一次性选择**): mutablePlanMode 是 UI 勾选的
     // "武装"态 —— send 消耗它并立即 emit plan_mode_changed(false) 让勾选熄灭;
     // 本轮 plan turn 由 planTurnActive 承载(SDK 保持 plan 档): ExitPlanMode 批准
     // 提前切回底层档, 否则(取消 / 模型没提交计划)在 turn 结束时收尾。
-    let mutablePlanMode = !reviewMode && opts.planMode === true;
+    let mutablePlanMode = !hardReadOnly && opts.planMode === true;
     let planTurnActive = false;
     // SDK 当前是否处于 plan 档(跟踪我们最后一次 push / buildQuery 的档位)。
     // setPlanMode 在 turn 流式中递延 push(避免改写 in-flight turn 的工具权限),
@@ -3289,6 +3449,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     // retrying that no-op and treating a transport failure as fatal would close
     // an otherwise safe session.
     const nativeAutoQueries = new WeakSet<Query>();
+    const queryLongLivedTokenVersions = new WeakMap<Query, { version: string | null }>();
 
     /**
      * **本次 turn** 目标 SDK 权限档: 只看 `planTurnActive`(本轮是否 plan turn), **不含**
@@ -3398,6 +3559,8 @@ export class ClaudeCodeAgent extends BaseAgent {
     const beginNewTurn = (priceVariant: 'standard' | 'priority' = mutableFastMode ? 'priority' : 'standard'): void => {
       // usageTracker.beginTurn() 只清 usage 桶；translator 的 turnState 也要在新 turn
       // 开始时清掉，避免上一轮 abnormal/abort 没走 result 时污染下一轮状态。
+      turnState.subagentTasks?.clear();
+      turnState.messageIdBySegment?.clear();
       usageTracker.beginTurn();
       resetClaudeGenerationTiming(runtimeState.generation);
       runtimeState.activeUsageSegmentByParent.clear();
@@ -3477,6 +3640,10 @@ export class ClaudeCodeAgent extends BaseAgent {
     // resumed queries may include prior transcript usage and must establish a
     // baseline unless request segments prove the delta independently.
     const modelUsageStartsAtZeroQueries = new WeakSet<Query>();
+    // Claude Code CLI 在 `--resume` 启动期偶发先吐一条空的零轮 success result，
+    // 再处理紧随其后的首条用户消息。按 Query 追踪一次性启动窗口，避免误把该空终态
+    // 当成本轮结束；见到任何真实模型活动或消耗一次后即移除。
+    const resumedStartupQueries = new WeakSet<Query>();
     function restoreBridgeAutoCompactSnapshot(reason: string): void {
       const snapshot = bridgeCompactUsageSnapshot;
       bridgeCompactUsageSnapshot = null;
@@ -3530,8 +3697,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       let awaitingToolResult = false;
       try {
         const result = await approve();
-        const decision = result as { kind?: string; behavior?: string } | null;
-        awaitingToolResult = decision?.behavior === 'allow' || decision?.kind === 'ask_user_question';
+        const decision = result as { kind?: string; behavior?: string; dismissed?: boolean } | null;
+        awaitingToolResult = decision?.behavior === 'allow'
+          || (decision?.kind === 'ask_user_question' && decision?.behavior !== 'deny' && decision?.dismissed !== true);
         return result;
       } finally {
         // Allowed tools stay protected until tool_result. Denial / failure may
@@ -3825,6 +3993,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (override) throw new Error(workspaceSettingsOverrideMessage(override));
       }
       const currentSdkModel = sdkModelFor(mutableModel);
+      const spawnMidConversationSystemProviderId = midConversationSystemProviderId;
       const workingWindow = resolveModelContextWindow(mutableModel);
       appliedContextWindow = workingWindow;
       applyClaudeContextWindow(env, workingWindow, getAutoCompactThresholdPct());
@@ -4116,7 +4285,22 @@ export class ClaudeCodeAgent extends BaseAgent {
                 questions: (params.questions ?? askInput.questions ?? []) as AskUserQuestionItem[],
               });
               if (decision.kind !== 'ask_user_question') {
-                return { kind: 'ask_user_question', answers: {} };
+                return {
+                  kind: 'ask_user_question',
+                  behavior: 'deny',
+                  answers: {},
+                  dismissed: true,
+                  reason: 'resolver kind mismatch',
+                };
+              }
+              if (decision.dismissed === true) {
+                return {
+                  kind: 'ask_user_question',
+                  behavior: 'deny',
+                  answers: {},
+                  dismissed: true,
+                  reason: CLAUDE_ASK_USER_QUESTION_DISMISSED_MESSAGE,
+                };
               }
               // 远端澄清同样改变本轮授权范围(用户把范围从 src/ 收窄到 build/)→ 与本地 AskUserQuestion
               // 分支一致地并入有界 review intent 并清空裁决缓存,否则后续工具仍按澄清前的意图裁决、
@@ -4405,6 +4589,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
         if (finalRemotePermissionMode === 'auto') nativeAutoQueries.add(remoteQuery);
         if (modelUsageCumulativeStartsAtZero) modelUsageStartsAtZeroQueries.add(remoteQuery);
+        if (resumeSdkSid) resumedStartupQueries.add(remoteQuery);
         return remoteQuery;
       }
 
@@ -4562,6 +4747,16 @@ export class ClaudeCodeAgent extends BaseAgent {
         await mcpSelectionReady;
         yield* inputQueue;
       };
+      const localSettingSources: ('user' | 'project' | 'local')[] =
+        reviewMode || !!isolatedBotProfile(opts.botRuntimeProfile) || opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly
+          ? []
+          : hosted ? ['project', 'local'] : ['user', 'project', 'local'];
+      const localQueryTokenRef: { version: string | null } = { version: null };
+      // A child-only default. Claude still applies env from its own settings,
+      // and the task's original env stays clean for later query rebuilds.
+      appliedMidConversationSystemFallback = await midConversationSystemFallbackFor(
+        currentSdkModel, spawnMidConversationSystemProviderId,
+      );
       const createLocalQueryArgs = (): Parameters<typeof sdkQuery>[0] => ({
         prompt: (requestedHostSkips.length ? selectedInput() : inputQueue) as unknown as Parameters<typeof sdkQuery>[0]['prompt'],
         options: {
@@ -4623,12 +4818,34 @@ export class ClaudeCodeAgent extends BaseAgent {
           enableFileCheckpointing: enableFileCheckpointing && !hosted,
           ...(finalResumeAt ? { resumeSessionAt: finalResumeAt } : {}),
           ...(finalFork ? { forkSession: true } : {}),
-          env,
-          ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile
+          // Snapshot the child env only after applyModelOutputEnv has updated
+          // or restored the output limit for this spawn.
+          env: appliedMidConversationSystemFallback
+            ? { ...env, [modelCapabilitiesKey]: appliedMidConversationSystemFallback }
+            : env,
+          ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile || nativeCliAuth
             ? {
-                spawnClaudeCodeProcess: (spawnOptions) =>
-                  spawnObservedClaudeProcess({
+                spawnClaudeCodeProcess: (spawnOptions) => {
+                  if (hosted && spawnOptions.env.CLAUDE_CONFIG_DIR) {
+                    recordHostedClaudeConfigDir(spawnOptions.env.CLAUDE_CONFIG_DIR);
+                  }
+                  if (nativeCliAuth && process.platform === 'win32') {
+                    localQueryTokenRef.version = localSettingSources.includes('user')
+                      ? claudeLongLivedTokenFileVersion('settings', spawnOptions.env.CLAUDE_CONFIG_DIR) ?? null
+                      : null;
+                  }
+                  return spawnObservedClaudeProcess({
                     spawnOptions,
+                    // 订阅账号改用长期令牌后,每次拉起 CLI(含会话中途重建)都把令牌文件的句柄交给它;
+                    // 不依赖用户级设置,设备托管与隔离伙伴会话同样拿得到。本进程不读令牌内容。
+                    ...(nativeCliAuth
+                      ? {
+                          oauthTokenFile: claudeLongLivedTokenFile(spawnOptions.env.CLAUDE_CONFIG_DIR),
+                          ...(process.platform !== 'win32'
+                            ? { onOAuthTokenVersion: (version: string | null) => { localQueryTokenRef.version = version; } }
+                            : {}),
+                        }
+                      : {}),
                     registerProcess: (pid) =>
                       this.deps.registerLocalAgentProcess?.({
                         pid,
@@ -4654,7 +4871,8 @@ export class ClaudeCodeAgent extends BaseAgent {
                         log.info('Claude Code SDK process exited', details);
                       }
                     },
-                  }),
+                  });
+                },
               }
             : {}),
           // 订阅 token 到期续命回调 —— 仅当本次 spawn 实际注入了订阅 OAuth token
@@ -4694,9 +4912,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             ? { tools: [...DEVICE_HOSTED_GUEST_CLAUDE_TOOLS] } : {}),
           // 设备托管：个人配置(用户级设置、hooks)属于任务所在电脑，不加载本机用户级设置；
           // 项目级设置来自同步过来的影子目录(只保留权限规则)。
-          settingSources: reviewMode || !!isolatedBotProfile(opts.botRuntimeProfile) || opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly
-            ? []
-            : hosted ? ['project', 'local'] : ['user', 'project', 'local'],
+          settingSources: localSettingSources,
           // Settings (SDK "flag settings" 层, 优先级最高 — 覆盖 user/project/local 文件层):
           //  - showThinkingSummaries        : reasoning summary 展示开关
           //  - autoMemoryEnabled / autoDream: memory 联动 (host 通过 runtimeConfig.memoryEnabled 或
@@ -4777,8 +4993,10 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
         };
       }
+      queryLongLivedTokenVersions.set(query, localQueryTokenRef);
       if (sdkStartPermissionMode === 'auto') nativeAutoQueries.add(query);
       if (modelUsageCumulativeStartsAtZero) modelUsageStartsAtZeroQueries.add(query);
+      if (resumeSdkSid) resumedStartupQueries.add(query);
       if (nativeCliAuth && typeof query.applyFlagSettings === 'function') {
         // 切模型 / effort / fast 走 applyFlagSettings,CLI 会借机全量重读设置(不经 ConfigChange):
         // 先复查工作区,命中就结束会话而不是把设置应用进去。
@@ -4895,11 +5113,38 @@ export class ClaudeCodeAgent extends BaseAgent {
       bridgeSuppressedDoneData = { ...(data as Record<string, unknown>) };
     }
 
+    function attachUnsettledUsageToSyntheticDone(
+      doneData?: Record<string, unknown>,
+    ): Record<string, unknown> | undefined {
+      if (doneData && (doneData.modelUsage !== undefined || doneData.usageSegments !== undefined)) {
+        return doneData;
+      }
+      const turnUsageSegments = usageTracker.getTurnUsageSegments();
+      if (turnUsageSegments.length === 0) return doneData;
+      const turnTotals = usageTracker.getTurnUsage();
+      usageTracker.endTurn();
+      runtimeState.activeUsageSegmentByParent.clear();
+      runtimeState.usageSegmentIdByRequest.clear();
+      return {
+        ...(doneData ?? {}),
+        usage: {
+          input_tokens: turnTotals.input,
+          output_tokens: turnTotals.output,
+          cache_read_input_tokens: turnTotals.cacheRead,
+          cache_creation_input_tokens: turnTotals.cacheCreate,
+        },
+        requestUsage: usageTracker.getRequestMetering(),
+        usageSegments: turnUsageSegments,
+        usageSegmentsComplete: turnUsageSegments.every((seg) => seg.complete === true),
+      };
+    }
+
     function emitTurnBoundary(
       reason: string,
       doneData?: Record<string, unknown>,
       trackContinuationTerminal = false,
     ): boolean {
+      const settledDoneData = attachUnsettledUsageToSyntheticDone(doneData);
       eventQueue.push({
         type: 'status',
         data: { status: 'Done', ...usageTracker.snapshot(), isRunning: false },
@@ -4907,7 +5152,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       });
       const doneEvent: AgentEvent = {
         type: 'done',
-        data: { ...(doneData ?? {}), reason },
+        data: { ...(settledDoneData ?? {}), reason },
         source: 'claude-code',
       };
       if (trackContinuationTerminal) {
@@ -4928,6 +5173,20 @@ export class ClaudeCodeAgent extends BaseAgent {
     }
 
     const canceledBridgeQueries = new WeakSet<Query>();
+    // Stop 正在退休该 Query 期间（如先发 wake stopTask + interrupt），禁止 startForwardLoop
+    // 为残留流启动自动续跑 turn。
+    const stopRetiringQueries = new WeakSet<Query>();
+    // 本 Query 上最近一次通过 steer() 推入消息时的 turnState.generation。
+    // Claude CLI 可能把 steer 缓存在 stdin 里，直到工具/当前 turn 结束才消费；
+    // 用户按 Stop 时若只调 q.interrupt()，CLI 会在中断旧 turn 后立刻消费缓冲 steer 拉起新 turn。
+    let lastSteerTurnGeneration: number | null = null;
+    // Await an input-specific native consumption receipt. A new API request or
+    // product generation alone cannot identify which buffered steers it used.
+    // Keep the Query retirement marker above until replacement/Stop, including
+    // UUID-less input: interrupt must not release buffered stdin into a new turn.
+    let unconsumedSteeredMessageUuids: string[] = [];
+    let lastTopLevelApiMessageId: string | null = null;
+    let requestingSteers: { uuids: string[]; afterApiMessageId: string | null } | null = null;
     // RemoteQuery.close() is asynchronous. User Stop records the in-flight
     // close promise here so an immediate send/rewind can wait for the remote
     // session to become dead before creating its replacement Query.
@@ -5409,12 +5668,13 @@ export class ClaudeCodeAgent extends BaseAgent {
     const emitCancelledContinuationBoundary = (
       claim: ContinuationClaim,
       reason: string,
+      doneData?: Record<string, unknown>,
     ): void => {
       log.info('emitting terminal boundary for cancelled turn continuation', {
         reason,
         continuationId: claim.id,
       });
-      if (emitTurnBoundary('turn_continuation_cancelled', undefined, true)) {
+      if (emitTurnBoundary('turn_continuation_cancelled', doneData, true)) {
         // 这一代的终态已经出去了 —— accept 阶段的 send 醒来后不要再补一个。
         stopTerminalEmittedGeneration = turnState.generation;
         // Install the cancelled-tail fence at the same enqueue boundary as
@@ -5932,6 +6192,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       // 残留的 interruptRequested 会错误抑制新 q 首个真实 is_error 终态 —— 兜底清。
       turnState.interruptRequested = false;
       continuationCancellationGeneration = null;
+      lastSteerTurnGeneration = null;
+      unconsumedSteeredMessageUuids = [];
+      lastTopLevelApiMessageId = null;
+      requestingSteers = null;
       // Any successfully installed replacement Query isolates the cancelled
       // provider tail. This also covers rewind / invalid-resume rebuilds, so a
       // later send must not create a redundant intermediate Query.
@@ -5950,7 +6214,9 @@ export class ClaudeCodeAgent extends BaseAgent {
             const rawSubtype = (rawMsg as { subtype?: string } | null)?.subtype;
             const rawStatus = (rawMsg as { status?: string } | null)?.status;
             // 只旁路取值,消息照常往下走(与改动前的处理顺序一致)。
-            if (rawType === 'rate_limit_event' && nativeCliAuth) notifyRateLimitInfo(rawMsg, nativeSubscriptionAccount);
+            if (rawType === 'rate_limit_event' && nativeCliAuth) {
+              notifyRateLimitInfo(rawMsg, nativeSubscriptionAccount, queryLongLivedTokenVersions.get(currentQ)?.version ?? null);
+            }
             const isTerminalTaskNotification =
               rawType === 'system' &&
               rawSubtype === 'task_notification' &&
@@ -6061,9 +6327,94 @@ export class ClaudeCodeAgent extends BaseAgent {
             )?.parent_tool_use_id;
             const isTopLevelProviderActivity =
               typeof rawParentToolUseId !== 'string' || rawParentToolUseId.length === 0;
+            if (isTopLevelProviderActivity && rawType === 'system' && rawSubtype === 'status' && rawStatus === 'requesting') {
+              // A typed initial prompt is stamped only once on reply frames.
+              // Later tool-loop requests instead expose the cumulative input
+              // UUIDs here (CLI 2.1.321). Snapshot only these specific steers;
+              // requesting alone is not yet proof that a model responded.
+              const inputUuids = (rawMsg as { user_message_uuids?: unknown }).user_message_uuids;
+              requestingSteers = {
+                uuids: Array.isArray(inputUuids)
+                  ? unconsumedSteeredMessageUuids.filter(id => inputUuids.includes(id)) : [],
+                afterApiMessageId: lastTopLevelApiMessageId,
+              };
+            }
+            if (isTopLevelProviderActivity && rawType === 'result') requestingSteers = null;
+            if (
+              isTopLevelProviderActivity &&
+              (rawType === 'assistant' || rawType === 'stream_event')
+            ) {
+              const frame = rawMsg as {
+                user_message_uuid?: unknown; user_message_uuids?: unknown;
+                message?: { id?: unknown };
+                event?: { type?: unknown; message?: { id?: unknown } };
+              };
+              const rawApiId = rawType === 'assistant' ? frame.message?.id
+                : frame.event?.type === 'message_start' ? frame.event.message?.id : undefined;
+              const apiId = typeof rawApiId === 'string' && rawApiId.length > 0 ? rawApiId : null;
+              // Native requesting precedes this request's streamed start. A
+              // proxy may reuse the previous response ID, so the paired start
+              // is also a receipt; a late full envelope with that old ID is not.
+              const startsRequestedResponse = rawType === 'stream_event' && frame.event?.type === 'message_start';
+              const requestReceipt = requestingSteers && apiId &&
+                (apiId !== requestingSteers.afterApiMessageId || startsRequestedResponse)
+                ? requestingSteers : null;
+              // Consume only native input receipts, never all steers merely
+              // because a new request/generation starts. A late old-request
+              // frame or a steer submitted after requesting cannot consume it.
+              if (unconsumedSteeredMessageUuids.length > 0 &&
+                  (requestReceipt || typeof frame.user_message_uuid === 'string' || Array.isArray(frame.user_message_uuids))) {
+                const consumed = new Set(requestReceipt?.uuids);
+                if (Array.isArray(frame.user_message_uuids)) {
+                  for (const id of frame.user_message_uuids) if (typeof id === 'string') consumed.add(id);
+                }
+                if (typeof frame.user_message_uuid === 'string') consumed.add(frame.user_message_uuid);
+                unconsumedSteeredMessageUuids = unconsumedSteeredMessageUuids.filter(id => !consumed.has(id));
+              }
+              if (requestReceipt) requestingSteers = null;
+              if (apiId) lastTopLevelApiMessageId = apiId;
+              resumedStartupQueries.delete(currentQ);
+            }
+            const noTurnProgress =
+              turnState.apiCalls === 0 &&
+              turnState.toolUses === 0 &&
+              !turnState.sawCompactBoundary &&
+              !turnState.hasEmittedText &&
+              turnState.text.length === 0;
+            const noExpectedContinuation =
+              activeContinuationClaim()?.state !== 'awaiting' &&
+              !hasPendingBashContinuation() &&
+              !bashContinuationInFlight;
+            if (
+              rawType === 'result' &&
+              !turnState.interruptRequested &&
+              queuedBridgeTurns === 0 &&
+              !hostAutoCompactInFlight &&
+              noTurnProgress &&
+              noExpectedContinuation &&
+              isEmptyZeroTurnSuccessResult(rawMsg)
+            ) {
+              const isResumedStartupFlush =
+                resumedStartupQueries.has(currentQ) &&
+                (sendInAcceptPhase || !isSlashCommandUserContent(replayableUserInput?.message.content));
+              if (!turnInFlight || isResumedStartupFlush) {
+                resumedStartupQueries.delete(currentQ);
+                log.debug('ignoring unsolicited empty zero-turn result from Claude SDK', {
+                  turnInFlight,
+                  sendInAcceptPhase,
+                  resumedStartupFlush: isResumedStartupFlush,
+                  sdkSessionId,
+                });
+                continue;
+              }
+            }
+            if (rawType === 'result') {
+              resumedStartupQueries.delete(currentQ);
+            }
             if (
               !turnInFlight &&
               !turnState.interruptRequested &&
+              !stopRetiringQueries.has(currentQ) &&
               queuedBridgeTurns === 0 &&
               (
                 ((rawType === 'assistant' || rawType === 'stream_event') &&
@@ -6139,10 +6490,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               onSubagentTaskLaunched: (task) => {
                 registerClaudeSubagentTask?.(task);
               },
-              getSubagentTaskUsage: (taskId) => {
-                const usage = getClaudeSubagentTaskUsage?.(taskId);
-                return usage ? { totalTokens: usage.totalTokens } : undefined;
-              },
+              getSubagentTaskUsage: (taskId, sdkId) => getClaudeSubagentTaskUsage?.(taskId, opts.remoteHostId ? undefined : sdkId),
               onTurnEnd: () => {
                 if (deferResumeFailureBoundary) {
                   deferredResumeTurnEnd = true;
@@ -6214,7 +6562,11 @@ export class ClaudeCodeAgent extends BaseAgent {
           flushDeferredResumeFailure();
           log.debug('event loop done (stream_end)');
           if (closed) {
-            eventQueue.push({ type: 'done', data: { reason: 'stream_end' }, source: 'claude-code' });
+            eventQueue.push({
+              type: 'done',
+              data: { ...(attachUnsettledUsageToSyntheticDone() ?? {}), reason: 'stream_end' },
+              source: 'claude-code',
+            });
           } else if (pendingRewindTo || rewindTransitionQueries.has(currentQ) || canceledBridgeQueries.has(currentQ)) {
             // 非 closed 退出 = rewind/bridge cancel 期间旧 q 被 close, 不发 done (新 q 即将接管,
             // 或 bridge cancel 已由 abort/watchdog 直接推过 terminal 事件)。
@@ -6281,7 +6633,11 @@ export class ClaudeCodeAgent extends BaseAgent {
               },
               source: 'claude-code',
             });
-            eventQueue.push({ type: 'done', data: { reason: 'remote_daemon_closed' }, source: 'claude-code' });
+            eventQueue.push({
+              type: 'done',
+              data: { ...(attachUnsettledUsageToSyntheticDone() ?? {}), reason: 'remote_daemon_closed' },
+              source: 'claude-code',
+            });
             // 完整 close 副作用 — 跟 handle.close() 保持一致 (见 teardownDeadHandle 文档)。
             teardownDeadHandle('U2 fallback');
           }
@@ -6511,6 +6867,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       inputQueue = createAsyncQueue<SdkUserInput>();
       abortController = new AbortController();
       runtimeState.lastResultUsageAggregate = null;
+      runtimeState.settledProxyUsage = undefined;
       // 快照 rebuild 起点档位 — 与 rewind rebuild 同款:await buildQuery 期间到达的
       // runtime setter 会被 controlRequestsBlocked() 短路成只改闭包(远端分支的
       // remoteCcQueryFactory RPC 往返是真实窗口),重建后按快照 diff 回放漂移,
@@ -6739,6 +7096,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         inputQueue = createAsyncQueue<SdkUserInput>();
         abortController = new AbortController();
         runtimeState.lastResultUsageAggregate = null;
+        runtimeState.settledProxyUsage = undefined;
         rewindTransitionQueries.add(staleQuery);
         const recordedClose = canceledQueryClosePromises.get(staleQuery);
         if (recordedClose) {
@@ -6818,8 +7176,11 @@ export class ClaudeCodeAgent extends BaseAgent {
         source: 'claude-code',
       });
     };
+    // Only the execution-side hosted operation requests the strict SDK path.
+    const requireNativeModel = Symbol('requireNativeModel');
     const handle: AgentSessionHandle = {
       disabledSkillPaths: disabledSkillSnapshot,
+      appliedClaudeToolSearch: opts.remoteHostId ? undefined : env.ENABLE_TOOL_SEARCH,
       // IM turn policies carry requester authority the native classifier cannot see.
       getAutoReviewOwner: () => usesNativeClaudeAutoReview() && !activeTurnPermissionPolicy ? 'native' : 'cindy',
       reviewAutoPermissionAction: async (action) => {
@@ -6836,6 +7197,38 @@ export class ClaudeCodeAgent extends BaseAgent {
       get requestSessionId() { return sdkSessionId ?? '<pending>'; },
       agentKind: 'claude-code',
       get model() { return mutableModel; },
+
+      async applyHostedRuntimeSelection(model, { providerId, effort, fastMode }) {
+        const query = q;
+        const assertLiveQuery = () => {
+          if (closed || reviewMode || query !== q || controlRequestsBlocked()) {
+            throw new Error('Claude could not confirm settings on the current native session');
+          }
+        };
+        assertLiveQuery();
+        if (fastMode === 'ultrafast' || (fastMode && opts.fastModePolicy?.isAllowed() === false)) {
+          throw new Error('Claude cannot apply the requested Fast setting');
+        }
+        const sdkEffort = effort === null ? undefined : getSdkEffortForModel(model, effort, providerId);
+        if (effort !== null && sdkEffort !== clampEffortForClaude(effort)) {
+          throw new Error('Claude cannot apply the requested effort');
+        }
+        const options = { providerId, [requireNativeModel]: true as const };
+        await handle.setModel!(model, options);
+        assertLiveQuery();
+        if (sdkEffort !== undefined) {
+          const applied = await applyClaudeEffortFlagSettings(query, sdkEffort, getSdkMaxEffortFallbackForModel(model, providerId));
+          if (applied !== sdkEffort) throw new Error('Claude applied a different effort than requested');
+        }
+        assertLiveQuery();
+        await query.applyFlagSettings({ fastMode });
+        assertLiveQuery();
+        if (effort !== null) mutableEffort = effort;
+        mutableFastMode = fastMode;
+        // setModel's successful SDK control response proves the native model ID
+        // produced by the adapter's existing model mapping.
+        return { model, effort, fastMode };
+      },
 
       validateSendOptions(sendOpts: SendOptions) {
         if (sendOpts.toolsDisabled && opts.remoteHostId) {
@@ -7055,6 +7448,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           // QueryEngine 的 result.usage 是单个 SDK query 内的累计值。rewind 会重建
           // query 并从 0 重新累计, 因此必须清掉旧 query 的 aggregate 基线。
           runtimeState.lastResultUsageAggregate = null;
+          runtimeState.settledProxyUsage = undefined;
           // 快照 rebuild 起点的运行时档位 — buildQuery 的同步头部读的就是此刻的
           // 闭包值; await 期间若有切换到达(被 controlRequestsBlocked() 短路成"只更新闭包"),
           // 下方 diff 重放据此识别漂移项。
@@ -7093,7 +7487,10 @@ export class ClaudeCodeAgent extends BaseAgent {
                 : {}),
               permissionMode: snapSdkPermissionMode,
             });
-            if (resolveMaxOutputTokens(mutableModel) === appliedMaxOutputTokens || sendOpts?.signal?.aborted || closed) break;
+            if (sendOpts?.signal?.aborted || closed) break;
+            if (resolveMaxOutputTokens(mutableModel) === appliedMaxOutputTokens
+              && await midConversationSystemFallbackFor(sdkModelFor(mutableModel), midConversationSystemProviderId)
+                === appliedMidConversationSystemFallback) break;
             // Native MCP selection can still await after spawn. A setter in
             // that window must rebuild before this send reaches the old env.
             rewindTransitionQueries.add(q);
@@ -7354,6 +7751,10 @@ export class ClaudeCodeAgent extends BaseAgent {
           // received it.
           throw new Error('No active Claude turn to steer: input queue is closed');
         }
+        lastSteerTurnGeneration = turnState.generation;
+        if (sendOpts?.messageUuid) {
+          unconsumedSteeredMessageUuids.push(sendOpts.messageUuid);
+        }
         const awaitingClaim = activeContinuationClaim();
         if (awaitingClaim?.state === 'awaiting') {
           // This input belongs to the already claimed next segment, not another
@@ -7453,6 +7854,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           restoreBridgeAutoCompactSnapshot('bridge_aborted');
           autoCompactController?.onCompactCanceled('bridge_aborted');
           const suppressedDoneData = takeBridgeSuppressedDoneData();
+          const discardedBridgeSteers = unconsumedSteeredMessageUuids;
+          unconsumedSteeredMessageUuids = [];
+          lastSteerTurnGeneration = null;
           clearBridgeState();
           inputQueue.clear();
           try {
@@ -7480,7 +7884,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           preserveBridgeRetryTarget(abortedBridgeKind, abortedRewindResumeAt);
           emitTurnBoundary(
             'bridge_aborted',
-            suppressedDoneData,
+            discardedBridgeSteers.length > 0
+              ? { ...(suppressedDoneData ?? {}), discardedSteerMessageUuids: discardedBridgeSteers }
+              : suppressedDoneData,
             cancelledContinuation !== null,
           );
           return;
@@ -7517,6 +7923,78 @@ export class ClaudeCodeAgent extends BaseAgent {
         // (同一控制通道按序处理)。interrupt 用 5s 超时防止 SDK retry backoff 死等；
         // 超时或失败时关 query 让下次 send 走 lazy rebuild。
         const stopRequests = stopRunningWakeBackgroundTasks('user_stop');
+        const hasPendingSteeredInput = lastSteerTurnGeneration !== null;
+        const takeDiscardedSteerDoneData = (): Record<string, unknown> | undefined => {
+          if (unconsumedSteeredMessageUuids.length === 0) return undefined;
+          const discardedSteerMessageUuids = unconsumedSteeredMessageUuids;
+          unconsumedSteeredMessageUuids = [];
+          return { discardedSteerMessageUuids };
+        };
+        const emitDiscardedSteersStatusIfNeeded = (
+          steerDoneData: Record<string, unknown> | undefined,
+        ): void => {
+          if (!steerDoneData) return;
+          // 前台 turn 刚结束（无须再补重复 done），但缓冲 steer 在拉起新 turn 前被 Stop 截停：
+          // 用非终态 status 把 discardedSteerMessageUuids 通知给宿主，把未消费消息退回暂停队列。
+          eventQueue.push({
+            type: 'status',
+            data: {
+              status: 'Done',
+              ...usageTracker.snapshot(),
+              isRunning: false,
+              ...steerDoneData,
+            },
+            source: 'claude-code',
+          });
+        };
+        // 本 Query 曾推入 steer 时，必须直接关闭 Query，即使同时有后台 wake 任务，
+        // 而非先 await q.interrupt()：Claude CLI 收到 interrupt 结束当前 turn 后会在 q.close()
+        // 到达前立刻消费 stdin 缓冲里的 steer 发起新一轮模型调用，违背 Stop 全部停下的语义。
+        if (hasPendingSteeredInput) {
+          // stopTask 已经按顺序发出，但不能等待它或 q.interrupt() 再关闭 Query。
+          // 关闭旧 Query 先阻断 provider 消费缓冲 steer，stopTask 继续完成其后台清理。
+          void settleWakeStopRequests(stopRequests);
+          const cancelledQuery = q;
+          const cancelledContinuation = cancelActiveContinuation('user_stop');
+          const steerDoneData = takeDiscardedSteerDoneData();
+          log.info('abort with pending steered input — closing query so buffered steer cannot start a new turn', {
+            generation: turnState.generation,
+            lastSteerTurnGeneration,
+            queuedInput: inputQueue.pending,
+            discardedSteers: Array.isArray(steerDoneData?.discardedSteerMessageUuids)
+              ? steerDoneData.discardedSteerMessageUuids.length
+              : 0,
+          });
+          canceledBridgeQueries.add(cancelledQuery);
+          continuationCancellationGeneration = turnState.generation;
+          continuationCancellationRequiresQueryRebuild = true;
+          lastSteerTurnGeneration = null;
+          if (cancelledContinuation) {
+            retireContinuationTasks(cancelledContinuation);
+            emitCancelledContinuationBoundary(cancelledContinuation, 'user_stop', steerDoneData);
+          } else if (foregroundWasInFlight && !sendInAcceptPhase) {
+            emitTurnBoundary('user_stop_steered_query', steerDoneData);
+          } else {
+            emitDiscardedSteersStatusIfNeeded(steerDoneData);
+          }
+          inputQueue.clear();
+          try {
+            inputQueue.end();
+          } catch (e) {
+            log.warn('user_stop steered cancellation: inputQueue.end threw', { error: String(e) });
+          }
+          recordCanceledQueryClose(cancelledQuery, 'user_stop steered cancellation');
+          runningBackgroundTasks.clear();
+          clearPendingBashContinuations();
+          terminalBackgroundTaskIds.clear();
+          if (!sendInAcceptPhase) turnInFlight = false;
+          turnState.interruptRequested = false;
+          return;
+        }
+        const abortingQuery = q;
+        if (hasPendingSteeredInput) {
+          stopRetiringQueries.add(abortingQuery);
+        }
         const ABORT_INTERRUPT_TIMEOUT_MS = 5_000;
         try {
           await Promise.race([
@@ -7557,7 +8035,8 @@ export class ClaudeCodeAgent extends BaseAgent {
           const shouldRetireQuery =
             stopRequests.length > 0 ||
             cancelledContinuation ||
-            hasUnconfirmedWakeTasks;
+            hasUnconfirmedWakeTasks ||
+            hasPendingSteeredInput;
           if (shouldRetireQuery) {
             // All cancellation sources share one terminal state: a cancelled
             // continuation claim, an unconfirmed wake task, or a rejected stop
@@ -7565,6 +8044,8 @@ export class ClaudeCodeAgent extends BaseAgent {
             // the per-query marker, then the next send/rewind installs a fresh
             // Query.
             const cancelledQuery = q;
+            const steerDoneData = takeDiscardedSteerDoneData();
+            lastSteerTurnGeneration = null;
             // 用 Stop 之前的 turnInFlight 快照判定 foreground 是否需要终态。
             // close-query 分支需要旧值决定是否补 boundary。
             canceledBridgeQueries.add(cancelledQuery);
@@ -7578,7 +8059,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               // The successful Stop revokes the continuation contract. Retire
               // its task ledger before closing the provider process.
               retireContinuationTasks(cancelledContinuation);
-              emitCancelledContinuationBoundary(cancelledContinuation, 'user_stop');
+              emitCancelledContinuationBoundary(cancelledContinuation, 'user_stop', steerDoneData);
             } else {
               log.info('closing Query after user Stop with unconfirmed wake tasks', {
                 generation: turnState.generation,
@@ -7591,7 +8072,9 @@ export class ClaudeCodeAgent extends BaseAgent {
               // 它醒来后按 signal.aborted / push 失败走到自己的 boundary。这里
               // 抢发会重复——一次 Stop 冒出两个终态。
               if (foregroundWasInFlight && !sendInAcceptPhase) {
-                emitTurnBoundary('user_stop_unconfirmed_wake_tasks');
+                emitTurnBoundary('user_stop_unconfirmed_wake_tasks', steerDoneData);
+              } else {
+                emitDiscardedSteersStatusIfNeeded(steerDoneData);
               }
             }
             inputQueue.clear();
@@ -7628,9 +8111,13 @@ export class ClaudeCodeAgent extends BaseAgent {
               sdkSessionId,
             });
             const cancelledContinuation = cancelActiveContinuation('user_stop');
+            const steerDoneData = takeDiscardedSteerDoneData();
+            lastSteerTurnGeneration = null;
             if (cancelledContinuation) {
               retireContinuationTasks(cancelledContinuation);
-              emitCancelledContinuationBoundary(cancelledContinuation, 'user_stop');
+              emitCancelledContinuationBoundary(cancelledContinuation, 'user_stop', steerDoneData);
+            } else {
+              emitDiscardedSteersStatusIfNeeded(steerDoneData);
             }
             continuationCancellationGeneration = turnState.generation;
             continuationCancellationRequiresQueryRebuild = true;
@@ -7649,6 +8136,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             // push 会失败并走 finishSendBeforeUserInput)。
             if (!sendInAcceptPhase) turnInFlight = false;
           } else {
+            stopRetiringQueries.delete(abortingQuery);
             // interrupt 真正抛错(非超时)，回收标记防误抑制(同 watchdog)。
             turnState.interruptRequested = false;
             if (!sendInAcceptPhase) turnInFlight = false;
@@ -7736,6 +8224,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
       async close() {
         if (closed) return;
+        runtimeState.settledProxyUsage = undefined;
         // Closing/dead sessions settle through Session status (or their queued
         // terminal event), never through the successful task-stop path.
         resetClaudeGenerationTiming(runtimeState.generation);
@@ -7860,7 +8349,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       // buildQuery 重建时读的就是 mutableModel / mutableEffort / mutableFastMode /
       // effectiveSdkPermissionMode() 的最新值, 新设置会自然带上。
 
-      requiresModelSwitchRebuild: (model, target) => {
+      requiresModelSwitchRebuild: async (model, target) => {
         const provider = target?.providerId !== undefined ? target.providerId : mutableProviderId;
         const window = resolveModelContextWindow(model, provider);
         const expected: Record<string, string> = {};
@@ -7869,7 +8358,11 @@ export class ClaudeCodeAgent extends BaseAgent {
         const liveEnv = opts.remoteHostId ? remoteEnv : env;
         return expected.CLAUDE_CODE_AUTO_COMPACT_WINDOW !== liveEnv?.CLAUDE_CODE_AUTO_COMPACT_WINDOW
           || expected.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE !== liveEnv?.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
-          || resolveMaxOutputTokens(model, provider) !== appliedMaxOutputTokens;
+          || resolveMaxOutputTokens(model, provider) !== appliedMaxOutputTokens
+          || await toolSearchNeedsRebuild(model, provider)
+          || (await midConversationSystemFallbackFor(
+            sdkModelFor(model), target?.providerId !== undefined ? target.providerId : midConversationSystemProviderId,
+          )) !== appliedMidConversationSystemFallback;
       },
 
       async setModel(
@@ -7878,6 +8371,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           providerId?: string | null;
           effort?: Effort;
           contextWindowBudget?: number | null;
+          [requireNativeModel]?: true;
         },
       ) {
         if (reviewMode) return;
@@ -7887,6 +8381,10 @@ export class ClaudeCodeAgent extends BaseAgent {
         const targetProviderId = setModelOpts?.providerId !== undefined
           ? setModelOpts.providerId
           : mutableProviderId;
+        if (await toolSearchNeedsRebuild(newModel, targetProviderId)) {
+          const code = opts.remoteHostId ? 'REMOTE_MODEL_SWITCH_ROUTE_CHANGE' : 'CLAUDE_MODEL_SWITCH_REQUIRES_REBUILD';
+          throw Object.assign(new Error(`[${code}] Tool Search changed; switching models requires a session rebuild`), { code });
+        }
         // 远端会话切换模型/来源:远端 env 在 spawn 时已烤进 daemon,无法热改。若新
         // 模型/来源解析出的路由与当前不一致(路由类型或 env 内容变化),继续用旧
         // env 会以错误 endpoint/凭证打新模型(401/404/错租户)。重新解析比对,
@@ -7980,6 +8478,8 @@ export class ClaudeCodeAgent extends BaseAgent {
           );
         }
         const isControlBlocked = controlRequestsBlocked();
+        const strict = setModelOpts?.[requireNativeModel] === true;
+        if (strict && (closed || isControlBlocked)) throw new Error('Claude native model control is unavailable');
         const liveEnv = opts.remoteHostId ? remoteEnv : env;
         const exploreInheritCapNeedsRebuild = liveEnv
           ? exploreInheritCapEnvNeedsSync(liveEnv, sdkModel)
@@ -8007,18 +8507,21 @@ export class ClaudeCodeAgent extends BaseAgent {
             availableModels: currentAvailableSdkModels(newModel),
           });
           await q.setModel(sdkModel);
-          // 切模已生效:档位重下发失败只 warn,不把整个 setModel 报成失败(同下方 auto 审查重配)。
-          await applyRouteEffort(newModel, setModelOpts?.effort ?? mutableEffort, targetProviderId ?? null)
-            .catch((e) => {
-              log.warn('setModel: effort reapply for target model failed; model switch kept', {
-                model: newModel,
-                error: String(e),
+          if (!strict) {
+            // Local model changes retain the existing best-effort effort reapply.
+            await applyRouteEffort(newModel, setModelOpts?.effort ?? mutableEffort, targetProviderId ?? null)
+              .catch((e) => {
+                log.warn('setModel: effort reapply for target model failed; model switch kept', {
+                  model: newModel,
+                  error: String(e),
+                });
               });
-            });
+          }
         }
         if (setModelOpts?.effort) mutableEffort = setModelOpts.effort;
         const usedNativeAutoReview = usesNativeClaudeAutoReview();
         mutableProviderId = targetProviderId ?? null;
+        if (setModelOpts?.providerId !== undefined) midConversationSystemProviderId = setModelOpts.providerId;
         mutableAutoReviewCredentialMode = resolveEffectiveCredentialModeFromAuthSource(
           resolveAgentCredentialMode({
             agentKind: 'claude-code',
@@ -8069,7 +8572,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           autoCompactController?.onContextWindowChanged(newContextWindow);
           // control request 被阻塞时的 inputQueue 会在下一次 send 重建时被丢弃, 此时不能注入
           // /compact 或置 turnInFlight; 重建后 forward loop 的 usage 更新会重新判定。
-          if (!isControlBlocked) {
+          if (!isControlBlocked && !strict) {
             triggerAutoCompactIfNeeded();
           }
         }
@@ -8144,10 +8647,11 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async setPermissionMode(newMode) {
-        if (reviewMode) {
+        if (hardReadOnly) {
           log.debug('setPermissionMode ignored for host-owned hard read-only session', {
             requested: newMode,
             reviewMode,
+            readOnlyTools,
           });
           return;
         }

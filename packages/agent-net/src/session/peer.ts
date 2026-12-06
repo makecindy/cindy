@@ -22,7 +22,7 @@ type Message =
   | { t: 'invoke'; id: string; channel: string; args: unknown[]; x?: Record<string, unknown>; at?: number; ms?: number; deadline?: number }
   /** The caller gave up on this request (its time limit passed): if it has not been handed to the business yet, it never is. */
   | { t: 'cancel'; id: string }
-  | { t: 'result'; id: string; result: SessionResult }
+  | { t: 'result'; id: string; result: SessionResult; at?: number }
   | { t: 'push'; channel: string; payload: unknown }
   | { t: 'presence'; payload: unknown };
 
@@ -106,6 +106,7 @@ export type SessionHandle = Pick<SessionPeer, 'open' | 'accept' | 'reject' | 'cl
 
 interface Pending {
   resolve(result: SessionResult): void; timer: ReturnType<typeof setTimeout> | null; written: boolean;
+  sentAt: number;
   /** Session v2: when bytes of its result last arrived; set once the result started arriving on a body stream. */
   progressAt?: number;
   /** Session v2: all of its result arrived; it may still wait for messages before it on its lane (v1 order). */
@@ -122,6 +123,12 @@ export const RESULT_STALL_MS = 15_000;
 
 /** Cancelled request ids kept until the request arrives; one entry per timed-out request, oldest dropped first. */
 const MAX_CANCELLED_REQUESTS = 1024;
+/**
+ * Maximum round-trip duration for a `result` sample to establish an initial or re-anchored clock bound.
+ * Prevents a slow v2 body stream or head-of-line delayed reply (whose `at` was stamped before streaming)
+ * from anchoring `peerClockLowerBound` with a huge negative bias that would prematurely expire later requests.
+ */
+const MAX_RESULT_CLOCK_ANCHOR_RTT_MS = 2_000;
 
 let nextId = 0;
 const newId = () => `s${Date.now().toString(36)}-${(++nextId).toString(36)}`;
@@ -131,7 +138,7 @@ export const newSessionRequestId = newId;
 export class SessionPeer {
   private readonly lanes: SessionLanes;
   private readonly pending = new Map<string, Pending>();
-  private readonly opening = new Map<string, { resolve(payload: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
+  private readonly opening = new Map<string, { resolve(payload: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>; sentAt: number }>();
   /** Lane each inbound request arrived on, so its result goes back on the same lane. */
   private readonly inboundLane = new Map<string, SessionLane>();
   private broken: string | null = null;
@@ -146,7 +153,7 @@ export class SessionPeer {
    * (a stalled path, a retransmission, a wait in this side's lane queue); neither clock has to agree with the other.
    */
   private lagFloor: number | null = null;
-  /** Receiver clock minus sender clock, measured from an authenticated link acceptance. Travel time makes this a lower bound. */
+  /** Receiver clock minus sender clock, measured from authenticated peer replies. Travel time makes this a lower bound. */
   private peerClockLowerBound: number | undefined;
 
   constructor(private readonly options: SessionPeerOptions) {
@@ -175,8 +182,9 @@ export class SessionPeer {
     return new Promise((resolve, reject) => {
       const accepted = (opened: unknown) => { onSettled?.({ opened }); resolve(opened); };
       const refused = (error: Error) => { onSettled?.({ error }); reject(error); };
+      const sentAt = performance.now();
       const timer = setTimeout(() => { this.opening.delete(id); refused(new SessionError('LINK_TIMEOUT', 'no answer to session open')); }, timeoutMs);
-      this.opening.set(id, { resolve: accepted, reject: refused, timer });
+      this.opening.set(id, { resolve: accepted, reject: refused, timer, sentAt });
       try {
         this.send('control', 'control', { t: 'open', id, payload });
       } catch (error) {
@@ -208,19 +216,23 @@ export class SessionPeer {
     if (this.pending.has(id)) return settled(failure('NOT_SENT', 'request id already in flight on this session'));
     const lane = options.lane ?? this.options.laneFor(channel, options.background);
     return new Promise<SessionResult>((done) => {
+      const now = performance.now();
       const resolve = (result: SessionResult) => { options.onSettled?.(result); done(result); };
-      const entry: Pending = { resolve, timer: null, written: false };
+      const entry: Pending = { resolve, timer: null, written: false, sentAt: now };
       const timeoutMs = options.timeoutMs;
       if (timeoutMs !== undefined) {
         entry.timer = setTimeout(() => this.expire(id, entry, `no result within ${timeoutMs}ms`), timeoutMs);
       }
       this.pending.set(id, entry);
       try {
-        const now = performance.now();
         const deadline = timeoutMs !== undefined && this.peerClockLowerBound !== undefined
           ? now + timeoutMs + this.peerClockLowerBound : undefined;
+        // Always stamp `at` and `deadline` (when anchored) so §5.4 late-invoke protection is never weakened,
+        // including after NTP adjustments or against older peers that do not echo `result.at`.
         this.send(lane, 'request', { t: 'invoke', id, channel, args, ...(options.extra ? { x: options.extra } : {}),
-          at: Math.round(now), ...(timeoutMs !== undefined ? { ms: timeoutMs } : {}), ...(deadline !== undefined ? { deadline } : {}) },
+          at: Math.round(now),
+          ...(timeoutMs !== undefined ? { ms: timeoutMs } : {}),
+          ...(deadline !== undefined ? { deadline } : {}) },
         { unordered: options.unordered });
         entry.written = true;
       } catch (error) {
@@ -232,7 +244,7 @@ export class SessionPeer {
   respond(id: string, result: SessionResult): void {
     if (this.cancelledInFlight.delete(id)) { this.inboundLane.delete(id); return; }
     const lane = this.inboundLane.get(id) ?? 'normal';
-    this.send(lane, 'result', { t: 'result', id, result }, { id });
+    this.send(lane, 'result', { t: 'result', id, result, at: performance.now() }, { id });
     this.inboundLane.delete(id);
   }
 
@@ -280,12 +292,13 @@ export class SessionPeer {
     if (this.broken) return;
     this.broken = code;
     this.lanes.close();
+    const writtenCode = code === 'SESSION_REPLACED' ? 'SESSION_REPLACED' : 'DEVICE_OFFLINE';
     for (const [id, entry] of this.pending) {
       if (entry.timer) clearTimeout(entry.timer);
       this.pending.delete(id);
-      entry.resolve(failure(entry.written ? 'DEVICE_OFFLINE' : 'NOT_SENT', `session ${code}`));
+      entry.resolve(failure(entry.written ? writtenCode : 'NOT_SENT', `session ${code}`));
     }
-    for (const [id, open] of this.opening) { clearTimeout(open.timer); this.opening.delete(id); open.reject(new SessionError('DEVICE_OFFLINE', `session ${code}`)); }
+    for (const [id, open] of this.opening) { clearTimeout(open.timer); this.opening.delete(id); open.reject(new SessionError(writtenCode, `session ${code}`)); }
     this.inboundLane.clear();
     this.cancelledInFlight.clear();
     this.options.onBroken?.(code);
@@ -302,9 +315,42 @@ export class SessionPeer {
     return role === 'both' || SENDS[role].has(type);
   }
 
-  /** The caller cancelled this request, or its time limit passed before it got here (see `lagFloor`). */
-  private lateOrCancelled(message: { id: string; at?: unknown; ms?: unknown; deadline?: unknown }): boolean {
-    if (this.cancelled.delete(message.id)) return true;
+  /**
+   * Refine `peerClockLowerBound` from an authenticated peer timestamp (`accept` or `result`).
+   * Because `peerAt <= H(recvMono)`, `peerAt - recvMono` is always a valid lower bound on `H - C`
+   * (tightening upward whenever a lower-latency reply or expired-invoke feedback arrives). When `sentMono`
+   * is known, `peerAt - sentMono` is an upper bound on `H - C`; if our stored lower bound exceeds it, the
+   * remote monotonic clock paused relative to ours and we tighten downward without ever clearing `deadline`
+   * protection. Establishing an initial bound from `result` requires a tight RTT so slow streaming bodies or
+   * HOL-delayed results never inject a large negative bias into subsequent deadlines.
+   */
+  private observePeerClock(
+    source: 'accept' | 'result',
+    peerAt: unknown,
+    recvMono: number,
+    sentMono?: number,
+  ): void {
+    if (typeof peerAt !== 'number' || !Number.isFinite(peerAt)) return;
+    const sampleLower = peerAt - recvMono;
+    const sampleUpper = sentMono !== undefined ? peerAt - sentMono : undefined;
+    const tightSample = sentMono !== undefined && recvMono - sentMono <= MAX_RESULT_CLOCK_ANCHOR_RTT_MS;
+    if (this.peerClockLowerBound !== undefined && sampleUpper !== undefined && this.peerClockLowerBound > sampleUpper) {
+      // Remote monotonic clock paused relative to ours: always re-anchor with `sampleLower` (a proven
+      // lower bound <= H - C), never `sampleUpper`, so `deadline` can never slip late and violate §5.4.
+      this.peerClockLowerBound = sampleLower;
+      return;
+    }
+    if (this.peerClockLowerBound === undefined) {
+      if (source === 'accept' || tightSample) this.peerClockLowerBound = sampleLower;
+      return;
+    }
+    if (sampleLower > this.peerClockLowerBound) {
+      this.peerClockLowerBound = sampleLower;
+    }
+  }
+
+  /** The request's time limit passed before it got here (see `lagFloor` and `deadline`). */
+  private isExpired(message: { id: string; at?: unknown; ms?: unknown; deadline?: unknown }): boolean {
     if (typeof message.deadline === 'number' && Number.isFinite(message.deadline)) {
       return performance.now() >= message.deadline;
     }
@@ -330,13 +376,32 @@ export class SessionPeer {
       case 'invoke': {
         if (typeof message.id !== 'string' || typeof message.channel !== 'string' || !Array.isArray(message.args)) return;
         // The caller has already given up: it reported a timeout (`INVOKE_TIMEOUT`, may have run), so nothing waits for a result.
-        if (this.lateOrCancelled(message)) return;
+        if (this.cancelled.delete(message.id)) return;
+        if (this.isExpired(message)) {
+          // Still never execute late requests (§5.4), but reply with a fresh clock sample so a skewed caller self-heals
+          // in one RTT instead of silently hanging until timeout on every subsequent request.
+          if (this.maySend('result') && !this.broken) {
+            try {
+              this.send(arrivedOn, 'result', {
+                t: 'result', id: message.id,
+                result: failure('INVOKE_TIMEOUT', 'request expired before delivery'),
+                at: performance.now(),
+              });
+            } catch { /* session is closing or cannot write */ }
+          }
+          return;
+        }
         // The result goes back on the lane the request came on: the caller chose it (including its background hint).
         this.inboundLane.set(message.id, arrivedOn);
         const extra = message.x && typeof message.x === 'object' && !Array.isArray(message.x) ? message.x : undefined;
         return this.options.onRequest?.({ id: message.id, channel: message.channel, args: message.args, lane: arrivedOn, ...(extra ? { extra } : {}) });
       }
-      case 'result': this.settle(message.id, message.result); return;
+      case 'result': {
+        const entry = this.pending.get(message.id);
+        this.observePeerClock('result', message.at, performance.now(), entry?.sentAt);
+        this.settle(message.id, message.result);
+        return;
+      }
       case 'push': return this.options.onPush?.(message.channel, message.payload);
       case 'open': return this.options.onOpen?.(message.id, message.payload);
       case 'accept': case 'reject': {
@@ -345,8 +410,7 @@ export class SessionPeer {
         this.opening.delete(message.id);
         clearTimeout(open.timer);
         if (message.t === 'accept') {
-          this.peerClockLowerBound = typeof message.at === 'number' && Number.isFinite(message.at)
-            ? message.at - performance.now() : undefined;
+          this.observePeerClock('accept', message.at, performance.now(), open.sentAt);
           open.resolve(message.payload);
         } else open.reject(new SessionError(message.code, message.message));
         return;

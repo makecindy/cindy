@@ -4,12 +4,17 @@ import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-tr
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.desktop.js';
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from '../makerSendTransaction.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
-import { isAutomaticInputOriginKind, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import { isAutomaticInputOriginKind, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.js';
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
+import { classifyNetworkRecoveryReason, isHardOfflineFailure } from '../networkRecoveryAutoResume.js';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
 import { MAKER_INVOKE } from '../channels.js';
+import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
+import { stampSharedTaskInput } from '../sharedTaskInput.js';
+import { applySessionExecutionPause } from '../sessionExecutionActions.js';
+import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 
 // Execute the production IPC handler while injecting only its host services.
 // Shared by queue tests and the real scheduler-runner continuation regression.
@@ -23,7 +28,7 @@ const compiled = transpileModule(source.slice(enqueueStart, enqueueEnd + '\n  );
 }).outputText;
 
 // Run the production terminal-error wiring, not a copy of its scheduler branch.
-const quotaHandlerStart = source.indexOf('    onUsageLimitedTurnError: (sessionId, signals, item, candidateToken) => {');
+const quotaHandlerStart = source.indexOf('    onUsageLimitedTurnError: (sessionId, signals, item, candidateToken');
 const quotaHandlerEnd = source.indexOf('    onResumableTurnErrorDiscarded:', quotaHandlerStart);
 if (quotaHandlerStart < 0 || quotaHandlerEnd < quotaHandlerStart) throw new Error('Quota terminal handler not found');
 const compiledQuotaHandler = transpileModule(`return ({${source.slice(quotaHandlerStart, quotaHandlerEnd)}}).onUsageLimitedTurnError;`, {
@@ -38,10 +43,17 @@ const compiledGroupFallback = transpileModule(
 ).outputText;
 
 export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unknown>) {
-  const fallback = new Function(...Object.keys(bindings), compiledGroupFallback)(...Object.values(bindings)) as UsageLimitAutoResume['onTurnError'];
+  const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, ...bindings };
+  const fallback = new Function(...Object.keys(fallbackPorts), compiledGroupFallback)(...Object.values(fallbackPorts)) as UsageLimitAutoResume['onTurnError'];
   // These fixtures exercise the ordinary scheduler/group quota route, not the
   // account-pool-specific replay fence. Leave the host port replaceable.
-  const ports = { mixedProviderCanRetryTurn: () => true, ...bindings, waitForUsageLimitAfterGroup: fallback };
+  const ports = {
+    mixedProviderCanRetryTurn: () => true,
+    workerInputs: new WeakSet<object>(),
+    modelGroupInputs: new WeakMap<object, string>(),
+    ...bindings,
+    waitForUsageLimitAfterGroup: fallback,
+  };
   const handler = new Function(...Object.keys(ports), compiledQuotaHandler)(...Object.values(ports)) as
     NonNullable<ConstructorParameters<typeof AgentInputCoordinator>[0]['onUsageLimitedTurnError']>;
   return Object.assign(handler, { fallback });
@@ -100,7 +112,26 @@ export function createInputRetryHarness(coordinator: AgentInputCoordinator) {
   return (sessionId: string, options: unknown) => handler({}, sessionId, options);
 }
 
-export function createInputStopHarness(coordinator: AgentInputCoordinator, options: {
+export function createInputResumeHarness(coordinator: AgentInputCoordinator, sharedTask = false) {
+  const end = source.indexOf('  ipcMain.handle(MAKER_INVOKE.IMAGES_RETRY,', stopEnd);
+  if (end < stopEnd) throw new Error('INPUT_RESUME handler not found');
+  const program = transpileModule(source.slice(stopEnd, end), {
+    compilerOptions: { target: ScriptTarget.ES2022 },
+  }).outputText;
+  type Handler = (event: unknown, sessionId: string, options?: unknown) => Promise<AgentInputProjection>;
+  let handler!: Handler;
+  const bindings = {
+    ipcMain: { handle: (_channel: string, callback: Handler) => { handler = callback; } },
+    MAKER_INVOKE, inputCoordinator: coordinator, requireSessionId: (id: string) => id,
+    isDeviceLinkInvoke: () => sharedTask, assertRemoteInputControlBoundary: async () => {},
+    getDeviceLinkInvokeContext: () => ({ sharedTask }), applySessionExecutionPause,
+    sessionExecutionInteractions: undefined,
+  };
+  new Function(...Object.keys(bindings), program)(...Object.values(bindings));
+  return (sessionId: string, options?: unknown) => handler({}, sessionId, options);
+}
+
+export function createInputStopHarness(harness: { coordinator: AgentInputCoordinator; abortSession: (id: string) => Promise<void> }, options: {
   remote?: boolean;
   awaitQueuePersistence?: (sid: string) => Promise<void>;
   savedQuotaWait?: { id: string; sessionId: string };
@@ -112,10 +143,12 @@ export function createInputStopHarness(coordinator: AgentInputCoordinator, optio
   const bindings = {
     ipcMain: { handle: (_name: string, fn: typeof stop) => { stop = fn; } },
     MAKER_INVOKE: { INPUT_STOP: 'maker:input:stop' },
-    inputCoordinator: coordinator,
+    inputCoordinator: harness.coordinator,
     requireSessionId: (sid: string) => sid,
     isDeviceLinkInvoke: () => options.remote ?? true,
     assertRemoteInputControlBoundary: async () => {},
+    receiveExplicitStop: () => noop,
+    abortInputSession: harness.abortSession,
     interruptUpstreamMergeTurn: async () => {},
     reviewRunControl: { noteReviewerStopRequested: noop },
     notePromptPredictionSessionStopped: noop,
@@ -133,6 +166,7 @@ export function createInputStopHarness(coordinator: AgentInputCoordinator, optio
       take: options.cancelQuotaWait ?? (async () => true),
     },
     throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
+    turnNotificationRegistry: { clearSession: noop, onUserAction: noop },
     log: { warn: noop },
   };
   new Function(...Object.keys(bindings), compiledStop)(...Object.values(bindings));
@@ -142,6 +176,10 @@ export function createInputStopHarness(coordinator: AgentInputCoordinator, optio
 export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, options: {
   remote?: boolean;
   mobile?: boolean;
+  controllerDeviceId?: string;
+  sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
+  awaitQueuePersistence?: (sid: string) => Promise<void>;
+  getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
 } = {}) {
@@ -160,6 +198,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   });
   const bindings = {
     inputCoordinator: coordinator,
+    handoffProvisioningHolder: null,
     CONTINUE_AFTER_APP_EXIT_PROMPT,
     markManualSchedulerContinuation,
     resumeInterruptedScheduleRun,
@@ -174,9 +213,17 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     log: { warn: noop },
     requireSessionId: (id: string) => id,
     requireQueuedMessage: sameItem,
-    prepareSharedTaskInput: (_sid: string, item: AgentInputQueuedMessage) => item,
+    prepareSharedTaskInput: (_sid: string, item: AgentInputQueuedMessage) =>
+      options.sharedTask
+        ? stampSharedTaskInput(item, options.sharedTask.capture, options.sharedTask.task)
+        : item,
     getCurrentDbClientSnapshot: () => owner,
     isDeviceLinkInvoke: () => remote,
+    getDeviceLinkInvokeContext: () => remote ? {
+      controllerDeviceId: options.controllerDeviceId ?? 'lead-computer',
+      sharedTask: options.sharedTask?.capture,
+    } : null,
+    parseOrcaRemoteLead,
     isMobileControllerInvoke: () => mobile,
     readDeviceLinkInvokeSourceDevice: () => mobile
       ? { deviceId: 'phone', name: 'Phone', platform: 'android' }
@@ -185,11 +232,13 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     readClaimedClassicalStyle: noop,
     getResolvedMainLocale: () => 'zh-CN',
     getMainClassicalStyle: () => 'prose',
-    getInputSessionRow: async () => ({ clearedAt: null }),
+    getInputSessionRow: options.getInputSessionRow ?? (async () => ({ clearedAt: null })),
+    withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(),
     getMakerIfReady: () => null,
     beginRemoteSendTrace: noop,
     remoteInputClientIdWasPersisted: () => false,
     hasInputDeliveryCancellation: () => false,
+    awaitAgentInputQueueSnapshotPersistence: options.awaitQueuePersistence ?? noop,
     materializeQueuedOssAttachmentsDeferred: (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
     hydrateQueuedAgentReferences: sameItem,
     stampTurnUiLanguage: sameItem,
@@ -202,7 +251,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
     ...Object.fromEntries([
       'assertReviewExternalInputAllowed', 'assertTrustedAppRendererEvent', 'withSessionPermissionChange',
-      'awaitAgentInputQueueSnapshotPersistence', 'assertRemoteInputClearNotInFlight',
+      'assertRemoteInputClearNotInFlight',
       'readRemoteInputClearBoundaryPrecondition', 'observeLocalInputClearBoundary',
       'assertExpectedRemoteInputClearBoundary', 'registerQueuedAttachmentOwnership',
       'discardSpecificQueuedAttachmentOwnership', 'markQueuedAttachmentDurableAfterSnapshot',

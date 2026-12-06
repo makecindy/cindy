@@ -3,6 +3,7 @@ import type {
   BrowserControlRuntime,
 } from '@cindy/browser-control-runtime';
 import type { AgentKind } from '@cindy/maker-core';
+import type { ScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
 
 import type { Recipe, SiteGuide } from './browser/recipe-loader.js';
 
@@ -158,20 +159,21 @@ export interface FeishuBotLaneScope {
   /** 话题 id;非话题为空串。 */
   threadId: string;
   chatKind: 'direct' | 'group';
-  /** 触发本轮的是不是主人(Main 校验过的身份)。 */
+  /** 触发本轮的是不是用户(Main 校验过的身份)。 */
   requesterIsOwner: boolean;
   /** 触发消息的 message_id(回复 / 表情的默认目标)。 */
   triggerMessageId: string;
   /** 伙伴自有连接(true)还是设置页个人 bot(false)。 */
   companion: boolean;
   /**
-   * 当前任务工作目录(来自本次 tool-call 的 session ctx,不来自模型参数);非主人触发的
+   * 当前任务工作目录(来自本次 tool-call 的 session ctx,不来自模型参数);非本人触发的
    * 轮次 send_file 只能发这里面的文件,缺省时一律拒绝。
    */
   workingDir?: string;
 }
 
 export interface FeishuBotMcpHostDeps {
+  interactiveCard?(input: import('./feishuCardTool.js').FeishuCardToolInput, session: FeishuBotHostSession): Promise<unknown>;
   /**
    * 读取当前 session 的飞书逐轮作用域;非飞书轮次 / 轮次已结束返回 null。宿主实现
    * 用 `session.sessionId` + `sessionInstanceId` 查租约(旧实例借不到新实例权限)。
@@ -259,7 +261,21 @@ export type SlackToolBridgeResult =
  * status 工具必须带 teamId, server 拒绝猜测(AMBIGUOUS_TEAM)。旧 host 实现
  * 可能缺这两个字段, 消费方按 undefined 宽松处理。
  */
+export type SlackUploadConsentResult = 'authorized' | 'denied' | 'expired' | 'cancelled' | 'account_changed' | 'unavailable';
+export interface SlackUploadConsent {
+  current(): boolean;
+  sessionId: string;
+  teamId: string;
+  slackUserId: string;
+  filename?: string;
+  channelId?: string;
+  channelName?: string;
+  threadTs?: string;
+  signal: AbortSignal;
+}
+
 export interface SlackToolBridgeLike {
+  authorizeUpload?(input: SlackUploadConsent): Promise<SlackUploadConsentResult>;
   availability(): {
     connected: boolean;
     bound: boolean;
@@ -279,7 +295,20 @@ export interface SlackToolBridgeLike {
  * dispose 时为 null, 工具 fail-closed); workingDir 由 provider 从 ctx 绑定
  * (大结果落盘的钳制根)。
  */
+export interface SlackShareJournal {
+  lookup(key: string): Promise<string | null>;
+  claim(key: string): Promise<boolean>;
+  confirm(key: string, fileId: string): Promise<void>;
+}
+
 export interface SlackHookMcpDeps {
+  /** Proxy-aware fetch for local Slack byte uploads (the desktop passes outboundFetch). Defaults to the global fetch. */
+  outboundFetch?: import('@cindy/remote-file-service/slack-upload').SlackUploadFetch;
+  remoteFile?: {
+    inspect(host: string, root: string, file: string, beforeSend: () => Promise<void>): Promise<import('@cindy/remote-file-service/slack-upload').SlackFileSnapshot>;
+    post(host: string, root: string, file: string, snapshot: import('@cindy/remote-file-service/slack-upload').SlackFileSnapshot, url: string, beforeSend: () => Promise<void>): Promise<void>;
+  };
+  captureFileAction?(context: LiziMcpSessionContext): { key: string; current(): boolean; journal?: SlackShareJournal };
   compressInlineImage?: CompressInlineImageFn;
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   getSessionContext?: () => LiziMcpSessionContext;
@@ -300,14 +329,85 @@ export interface SlackHookMcpDeps {
  * coupling stays one-way (@cindy/mcps → @cindy/maker-scheduler types only;
  * @cindy/maker-scheduler still has zero runtime deps per Phase 1).
  */
+/**
+ * Dedicated-session provisioning request for `schedule_create({ dedicatedSession })`.
+ * Creates a new Cindy session (DB row + optional isolated git worktree, zero LLM turn)
+ * inheriting workspace, permissionMode, and default route from `sourceSessionId`, then binds
+ * the newly created schedule to that session atomically.
+ */
+export interface DedicatedScheduleSessionRequest {
+  sourceSessionId: string;
+  title?: string;
+  /**
+   * - `'auto'` (default): create an isolated git worktree when the resolved workingDir is a git repo;
+   *   when the resolved workingDir is not a git repo (e.g. a multi-repo workspace folder) or the source
+   *   session is a dialogue task, open a dedicated session directly without failing. Still fails closed
+   *   when git worktree creation fails on a git repo or an unregistered worktree.
+   * - `true`: strictly require an isolated git worktree (fail closed with WORKTREE_UNAVAILABLE otherwise).
+   * - `false`: open a dedicated session without creating a worktree.
+   */
+  useWorktree?: boolean | 'auto';
+  workingDir?: string;
+  baseRef?: string;
+  /** Optional Smart Routing model group from `schedule_create.modelGroup` to resolve and bind onto the dedicated session. */
+  modelGroup?: string;
+  /** Optional schedule-level fallback route & context when provisioning a dedicated session with `modelGroup`. */
+  modelRoute?: {
+    agentKind?: 'claude-code' | 'codex' | 'pi' | 'acp';
+    model?: string;
+    providerId?: string;
+    effort?: string;
+    fastMode?: boolean | 'ultrafast';
+    agentDeviceId?: string;
+    localOnly?: boolean;
+  };
+}
+
+export interface ProvisionedDedicatedScheduleSession {
+  sessionId: string;
+  title: string | null;
+  worktreeStatus?: 'ready' | 'skipped-non-git';
+  worktreePath?: string | null;
+  /** Invoked after `scheduler.create()` succeeds (e.g. to broadcast the newly created session). */
+  commit?: () => Promise<void> | void;
+  /** Invoked when pre-create stabilization or `scheduler.create()` fails, cleaning up session & worktree. */
+  rollback: () => Promise<void>;
+}
+
 export interface SchedulerMcpDeps {
   getSessionProject?: (sessionId: string) => Promise<{ projectDir: string | null; remoteHostId: string | null }>;
+  /**
+   * Optional host callback for `schedule_create({ dedicatedSession })`: provisions an empty
+   * dedicated session (inheriting config & permissionMode from `sourceSessionId`, plus optional
+   * isolated worktree) without running an LLM turn. Omitted = returns UNSUPPORTED_CAPABILITY.
+   */
+  provisionDedicatedSession?: (
+    request: DedicatedScheduleSessionRequest,
+  ) => Promise<ProvisionedDedicatedScheduleSession>;
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   /** Live per-call check (Bot main tasks may change automations only on their owner's own turn). */
   authorizeCall?: import('./tool-call-authority.js').ToolCallAuthorizer;
+  /** Captured before an explicit create/update. Only the verified Feishu owner may grant delivery. */
+  captureFeishuDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
+  /** Captured before an explicit create/update. Only a verified owner-authored turn may grant Cindy group delivery. */
+  captureCindyGroupDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
+  /** Resolves the active companion botId when the caller session belongs to a companion. */
+  resolveCallerCompanionBotId?(sessionId: string): Promise<string | undefined>;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
+  /** Live physical device ID, for matching qualified local task references without device discovery. */
+  getLocalDeviceId?: () => string | null;
+  /** A Host without a desktop notifier opts out of the local create default. */
+  supportsScheduleDesktopNotification?: boolean;
+  describeUnsupportedReason?: (reason: ScheduleUnsupportedReason) => string;
   /** Host approval snapshot for the current schedule mutation, if one exists. */
   getApprovedScheduleGuard?: () => import('@cindy/maker-scheduler').ScheduleMutationGuard | undefined;
+  /**
+   * Host-attested session IDs currently awaiting an in-flight tool call into the
+   * calling plugin. Used only by `schedule_delete` / `schedule_pause` so a plugin
+   * finishing or pausing its own schedule inside a scheduled run does not abort
+   * the run blocked waiting for that plugin tool call to return.
+   */
+  getPluginPendingCallSessionIds?: (pluginId: string) => readonly string[];
   /**
    * 同账号其它电脑上的定时任务(host 注入,desktop 经既有 `maker:schedule:*` 远程控制通道)。
    * 缺省 = host 未接 → 工具的 `device` 只接受 local,其它值返 REMOTE_UNSUPPORTED。
@@ -317,7 +417,7 @@ export interface SchedulerMcpDeps {
    * 前置检查脚本(preRunHook)统一安装服务(host 注入,desktop 实现为
    * scheduler-host/hook-script-generator.installHookScript):落盘路径规范、
    * 命令拼装、落盘后自测全部由 host 代码保证,agent 不允许绕开它手写脚本文件。
-   * 缺省 = host 未接 → schedule_set_pre_run_hook 工具不注册
+   * 只提供路径稳定化时可保存已有检查命令，不注册 schedule_set_pre_run_hook
    * (同 MemoryMcpDeps.searchSessions 模式)。
    */
   hookScript?: SchedulerHookScriptService;
@@ -329,6 +429,9 @@ export interface SchedulerMcpDeps {
     lastReceivedAt?: number;
     received: number;
     ignored: number;
+    dispatched?: number;
+    maxRuns?: number;
+    limitReachedAt?: number;
     connected?: boolean;
     problem?: string;
     quotaLimit?: number;
@@ -377,7 +480,7 @@ export interface SchedulerHookScriptService {
    * 缺少原 cwd 或文件不存在时必须报错，避免改绑后以 fail-open 静默绕过 hook。
    */
   stabilizeCommand?(input: { command: string; workingDir?: string }): Promise<string>;
-  install(input: {
+  install?(input: {
     /** agent 写好的脚本内容(Node ESM);与 description 至少给一个,都给时 script 优先。 */
     script?: string;
     /** 自然语言需求,由 host 侧 utility model 生成脚本(与 UI「AI 生成」同通道)。 */
@@ -776,6 +879,10 @@ export type ComputerMcpToolName =
   | 'press_key'
   | 'hotkey'
   | 'scroll'
+  | 'invoke_menu'
+  | 'bring_to_front'
+  | 'set_window_frame'
+  | 'run_steps'
   | 'zoom'
   | 'get_screen_size'
   | 'get_cursor_position'

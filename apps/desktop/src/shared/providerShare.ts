@@ -35,6 +35,13 @@ export interface ProviderShareReceivedSnapshot {
   active?: boolean;
   /** Per-region remaining display budget measured by Main's wall and monotonic clocks. */
   regionBudget?: Partial<Record<ProviderShareReceived['owner']['region'], ProviderShareRegionBudget>>;
+  /**
+   * Main -> renderer only. Maps shares whose authoritative directory bucket
+   * differs from `share.owner.region` (for example a peer-region Agent-Net
+   * share polled by the local received-list runtime). Omitted when every share
+   * uses its own owner region.
+   */
+  shareBudgetRegions?: Readonly<Record<string, ProviderShareReceived['owner']['region']>>;
   unavailableShareIds?: readonly string[];
 }
 
@@ -64,6 +71,9 @@ export interface ProviderShareFavoriteRecovery {
 export const PROVIDER_SHARE_IPC = {
   /** Renderer → Main：管理命令通道。 */
   COMMAND: 'provider-share:command',
+  READ_NOTES: 'provider-share:read-received-notes',
+  SET_NOTE: 'provider-share:set-received-note',
+  NOTES_CHANGED: 'provider-share:received-notes-changed',
   /** 仅本机应用窗口可请求原生另存为；不进入远程管理通道。 */
   EXPORT_ROSTER: 'provider-share:export-roster',
   /** 分享者：分享快照变化(管理页按当前时间段重新读取)。 */

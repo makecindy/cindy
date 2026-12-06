@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator, Pressable, StyleSheet } from 'react-native';
 import { Check, CircleAlert, Copy } from 'lucide-react-native';
+import { playHaptic } from '@/platform/haptics';
 import { writeClipboardText, type CopyMessageStatus } from '@/session/messageActions';
 import {
   iconSize,
@@ -44,6 +45,7 @@ export function MarkdownBlockCopyButton({ text, kind = 'code' }: { text: string;
 
   const copyBlock = useCallback(() => {
     if (!text.trim() || state === 'copying') return;
+    playHaptic('selection');
     const operation = ++operationRef.current;
     setState('copying');
     void writeClipboardText(text).then(() => {

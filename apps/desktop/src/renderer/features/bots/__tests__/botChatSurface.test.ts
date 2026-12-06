@@ -30,9 +30,10 @@ describe('Bot 对话的判定条件', () => {
     expect(sessionView).toContain('<BotAvatar bot={botChatIdentity} size="sm" />');
   });
 
-  it('伙伴对话换占位符并启用轻量输入框', () => {
+  it('伙伴对话换占位符并保留模型/智能路由切换控件', () => {
     expect(sessionView).toContain('botComposerPlaceholderKey(botChatIdentity.name)');
-    expect(sessionView).toContain('hideRuntimeControls={Boolean(botChatIdentity)}');
+    // 2026-11-27 用户裁决：伙伴对话支持中途切换模型与智能路由，不再隐藏运行时模型选择器。
+    expect(sessionView).not.toContain('hideRuntimeControls={Boolean(botChatIdentity)}');
     // 普通任务仍走原来的占位符。
     expect(sessionView).toContain("t('ccAgent.layout.chatPlaceholder')");
   });
@@ -79,9 +80,12 @@ describe('消息流的头像挂载', () => {
 describe('伙伴输入框只保留对话动作', () => {
   it('语音对话入口接入输入框，并传递可用与通话状态', () => {
     expect(sessionView).toContain('onStartVoiceConversation={voiceModeAvailable ? startVoiceMode : undefined}');
-    expect(sessionView).toContain('readVoiceCallConfiguration(voice, bot.id)');
+    expect(sessionView).toContain('readVoiceCallConfiguration(voice, bot?.id)');
     expect(sessionView).toContain('voiceConversationDisabled={voiceModeBlocked || voiceCall.open}');
     expect(sessionView).toContain('voiceConversationActive={voiceModeOpen}');
+    // 通话期间不锁定或隐藏输入框，允许用户正常打字、附带文件、发送与调节运行时控件。
+    expect(sessionView).not.toContain('inert={voiceModeOpen && voiceSurfaceAvailable}');
+    expect(sessionView).not.toContain("t('bots.voiceMode.composerPaused')");
     const voiceGate = sessionView.match(/const voiceModeBlocked = Boolean\([\s\S]*?\);/)?.[0];
     expect(voiceGate).toContain('pendingInputHandoff');
   });

@@ -17,6 +17,7 @@ import {
 } from '@cindy/maker-shared/message-render';
 import type { AgentTaskStatus, AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import type { MobilePendingSendItem } from '@/session/pendingSendItems';
+import type { MobileBotStartedTask } from '@/session/companionStartedTasks';
 import { normalizeRemoteMessages, type NormalizedRemoteMessage } from '@/session/messageNormalize';
 import type { RemoteMessage } from '@/session/types';
 import {
@@ -27,7 +28,9 @@ import {
 
 const MAX_VALID_DATE_MS = 8.64e15;
 export type MobileTodoItem = MessageRenderTodoItem;
-export type MobileMessageItem = MessageRenderMessageItem<NormalizedRemoteMessage>;
+export type MobileMessageItem = MessageRenderMessageItem<NormalizedRemoteMessage> & {
+  historyConfirmation?: import('./durableOutbox').OutboxHistoryConfirmation;
+};
 export type MobileThinkingItem = MessageRenderThinkingItem<NormalizedRemoteMessage>;
 export type MobileToolGroupItem = MessageRenderToolGroupItem<NormalizedRemoteMessage>;
 export type MobileToolMediaItem = MessageRenderToolMediaItem<NormalizedRemoteMessage>;
@@ -43,6 +46,7 @@ export type MobileWorkGroupItem = MessageRenderWorkGroupItem<NormalizedRemoteMes
  */
 export interface MobileSubagentGroupItem {
   type: 'subagent_group';
+  runAlias?: string;
   sourceClientId?: string;
   deferred?: DeferredHistoryWork;
   key: string;
@@ -63,6 +67,13 @@ export interface MobileForkOriginItem {
   forkedAtMessageId: string;
 }
 
+/** Teammate chat: tasks started/handed to in a turn that has no visible reply yet. */
+export interface MobileBotStartedTasksItem {
+  type: 'bot_started_tasks';
+  key: string;
+  tasks: readonly MobileBotStartedTask[];
+}
+
 export interface MobileForkOrigin {
   parentSessionId: string;
   forkedAtMessageId: string;
@@ -70,9 +81,11 @@ export interface MobileForkOrigin {
 }
 
 export type MobileMessageRenderItem =
-  | MessageRenderItem<NormalizedRemoteMessage>
+  | Exclude<MessageRenderItem<NormalizedRemoteMessage>, MessageRenderMessageItem<NormalizedRemoteMessage>>
+  | MobileMessageItem
   | MobileSubagentGroupItem
   | MobileForkOriginItem
+  | MobileBotStartedTasksItem
   // 待发送气泡(排队 / 落定 / 本地 outbox)也是消息流的一等项:与正式消息同容器同 key,
   // 回流时原地变实,不再跨 footer↔data 搬家(见 pendingSendItems.ts 的说明)。
   | MobilePendingSendItem;

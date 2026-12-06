@@ -1,19 +1,175 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
-import { gitExec } from './gitExec';
+import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
+import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
+import { SnapshotOperationDeadlineError } from '../utils/operationBudget';
 import { createLogger } from '../logger';
 
 const log = createLogger('worktree:dirty');
 
+const UNMERGED_PORCELAIN_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+
+export type WorktreeStatusInspection =
+  | { status: 'clean' }
+  | { status: 'dirty' }
+  | { status: 'unmerged' }
+  | { status: 'timed-out' }
+  | { status: 'error' };
+
+function isTimedOutOrAbortedError(error: unknown): boolean {
+  if (error instanceof SnapshotOperationDeadlineError) return true;
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { timedOut?: unknown; aborted?: unknown; name?: unknown };
+  return candidate.timedOut === true || candidate.aborted === true || candidate.name === 'AbortError';
+}
+
+/**
+ * Single-pass read-only `git status --porcelain` inspection distinguishing clean, uncommitted
+ * changes, unmerged index conflicts, budget timeouts/cancellations, and Git execution errors.
+ * Uses `GIT_OPTIONAL_LOCKS=0` so read-only probes never contend on `.git/index.lock`.
+ */
+export async function inspectWorktreeStatus(
+  worktreePath: string,
+  opts?: Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'repairSafeDirectory'>,
+): Promise<WorktreeStatusInspection> {
+  try {
+    const { stdout } = await gitExec(['status', '--porcelain'], worktreePath, {
+      ...opts,
+      extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
+    });
+    if (stdout.trim().length === 0) return { status: 'clean' };
+    for (const line of stdout.split(/\r?\n/)) {
+      if (line.length >= 2 && UNMERGED_PORCELAIN_CODES.has(line.slice(0, 2))) {
+        return { status: 'unmerged' };
+      }
+    }
+    return { status: 'dirty' };
+  } catch (error) {
+    if (isTimedOutOrAbortedError(error)) {
+      return { status: 'timed-out' };
+    }
+    return { status: 'error' };
+  }
+}
+
+/**
+ * Single-pass `git status --porcelain` inspection returning both dirty and unmerged-conflict state.
+ * Fails closed to `{ dirty: true, unmerged: false }` if git fails or times out.
+ */
+export async function inspectWorktreeDirtyState(
+  worktreePath: string,
+): Promise<{ dirty: boolean; unmerged: boolean }> {
+  const inspection = await inspectWorktreeStatus(worktreePath);
+  if (inspection.status === 'clean') return { dirty: false, unmerged: false };
+  if (inspection.status === 'unmerged') return { dirty: true, unmerged: true };
+  return { dirty: true, unmerged: false };
+}
+
 /** git status --porcelain 非空 = dirty。git 执行失败时保守视为 dirty（不删）。 */
 export async function isWorktreeDirty(worktreePath: string): Promise<boolean> {
+  return (await inspectWorktreeDirtyState(worktreePath)).dirty;
+}
+
+async function hasInitializedSubmodule(
+  worktreePath: string,
+  indexEnv: Record<string, string>,
+): Promise<boolean> {
+  const { stdout: gitDirRaw } = await gitExec(
+    ['rev-parse', '--path-format=absolute', '--git-dir'],
+    worktreePath,
+    { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } },
+  );
+  const gitDir = gitDirRaw.trim();
+  if (!gitDir) return true;
   try {
-    const { stdout } = await gitExec(['status', '--porcelain'], worktreePath);
-    return stdout.trim().length > 0;
+    await fs.lstat(path.join(gitDir, 'modules'));
+    // Initialized submodule gitdirs under `<gitdir>/modules` would be deleted by
+    // `git worktree remove --force`, including child-only commits and ignored files.
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return true;
+  }
+
+  const { stdout: stageEntries } = await gitExec(
+    ['ls-files', '--stage', '-z'],
+    worktreePath,
+    { extraEnv: indexEnv, maxBuffer: GIT_LISTING_MAX_BUFFER },
+  );
+  const worktreeRoot = path.resolve(worktreePath);
+  for (const entry of stageEntries.split('\0')) {
+    if (!entry.startsWith('160000 ')) continue;
+    const tabIdx = entry.indexOf('\t');
+    if (tabIdx < 0) return true;
+    const relpath = entry.slice(tabIdx + 1);
+    const subPath = path.resolve(worktreeRoot, relpath);
+    if (!subPath.startsWith(`${worktreeRoot}${path.sep}`)) return true;
+    try {
+      const stat = await fs.lstat(subPath);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) return true;
+      const children = await fs.readdir(subPath);
+      if (children.length > 0) return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Check whether a worktree whose initial staged background checkout never completed
+ * has any real user modifications, staged additions/edits, untracked files, or
+ * initialized submodules.
+ *
+ * `git worktree add --no-checkout` followed by an aborted or failed background
+ * `git checkout HEAD -- .` leaves `.git/index` empty/partial, so plain
+ * `git status --porcelain` reports every unchecked-out tracked file as `D ` and
+ * partially unpacked HEAD files as `??`. Without mutating the real index:
+ *  1. Verify the real index has no staged additions/modifications (`AMCRTU`).
+ *  2. Populate a temporary `GIT_INDEX_FILE` from `HEAD` via `git read-tree HEAD`.
+ *  3. Reject any initialized submodule (`<gitdir>/modules` or non-empty gitlink dir).
+ *  4. Run `git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none`
+ *     against that temporary index and accept only working-tree-missing tracked files
+ *     (` D <path>`).
+ * Any modified/untracked/staged/unmerged/submodule entry or git error fails closed (`true`).
+ */
+export async function isIncompleteCheckoutWorktreeDirty(worktreePath: string): Promise<boolean> {
+  let tmpDir: string | null = null;
+  try {
+    const cached = await gitExec(
+      ['diff', '--cached', '--diff-filter=AMCRTU', '--name-only'],
+      worktreePath,
+      { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } },
+    );
+    if (cached.stdout.trim().length > 0) return true;
+
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-wt-index-'));
+    const tmpIndex = path.join(tmpDir, 'index');
+    const indexEnv = {
+      LC_ALL: 'C',
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_INDEX_FILE: tmpIndex,
+    };
+    await gitExec(['read-tree', 'HEAD'], worktreePath, { extraEnv: indexEnv });
+    if (await hasInitializedSubmodule(worktreePath, indexEnv)) return true;
+    const { stdout } = await gitExec(
+      ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'],
+      worktreePath,
+      { extraEnv: indexEnv, maxBuffer: GIT_LISTING_MAX_BUFFER },
+    );
+    for (const entry of stdout.split('\0')) {
+      if (!entry) continue;
+      if (!entry.startsWith(' D ')) return true;
+    }
+    return false;
   } catch {
     return true;
+  } finally {
+    if (tmpDir) {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 }
 
@@ -73,6 +229,7 @@ export async function listNonReproducibleIgnoredFiles(
   const { stdout } = await gitExec(
     ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
     worktreePath,
+    { maxBuffer: GIT_LISTING_MAX_BUFFER },
   );
   const ignored = stdout.split('\0').filter(Boolean);
   const nonReproducible: string[] = [];
@@ -101,20 +258,41 @@ function consumedSnapshotRefForSession(sessionId: string): string {
   return `refs/xdt/snapshots-consumed/${sessionId}`;
 }
 
+interface SnapshotProbeOptions {
+  /** Preserve probe failures and disable automatic Git trust changes. */
+  strict?: boolean;
+}
+
 /** 读取会话快照 commit sha；无快照返回 null。repoPath 传 baseRepo 或 worktree 均可（refs 共享）。 */
 export async function getSnapshotSha(
   repoPath: string,
   sessionId: string,
+  options?: SnapshotProbeOptions,
+): Promise<string | null> {
+  return readSnapshotRef(repoPath, snapshotRefForSession(sessionId), options);
+}
+
+async function readSnapshotRef(
+  repoPath: string,
+  ref: string,
+  options?: SnapshotProbeOptions,
 ): Promise<string | null> {
   try {
     const { stdout } = await gitExec(
-      ['rev-parse', '--verify', '--quiet', snapshotRefForSession(sessionId)],
+      ['rev-parse', '--verify', '--quiet', ref],
       repoPath,
+      options?.strict ? { repairSafeDirectory: false } : undefined,
     );
-    const sha = stdout.trim();
-    return sha || null;
-  } catch {
-    return null;
+    return stdout.trim() || null;
+  } catch (error) {
+    // A quiet lookup of a missing ref exits 1 without output. Other failures
+    // leave the snapshot state unknown.
+    if (!options?.strict || (
+      error instanceof GitExecError && error.exitCode === 1
+      && !error.stdout.trim() && !error.stderr.trim()
+      && !error.timedOut && !error.aborted && !error.cleanupUnconfirmed
+    )) return null;
+    throw error;
   }
 }
 
@@ -122,10 +300,11 @@ export async function getSnapshotSha(
 export async function getRestorableSnapshotSha(
   repoPath: string,
   sessionId: string,
+  options?: SnapshotProbeOptions,
 ): Promise<string | null> {
-  const sha = await getSnapshotSha(repoPath, sessionId);
+  const sha = await getSnapshotSha(repoPath, sessionId, options);
   if (!sha) return null;
-  const consumedSha = await getConsumedSnapshotSha(repoPath, sessionId);
+  const consumedSha = await readSnapshotRef(repoPath, consumedSnapshotRefForSession(sessionId), options);
   return consumedSha === sha ? null : sha;
 }
 
@@ -163,8 +342,13 @@ function withStashLock<T>(fn: () => Promise<T>): Promise<T> {
 /** `git stash list` 解析为 [{sha, subject}]。 */
 async function listStashEntries(
   worktreePath: string,
+  options?: SnapshotProbeOptions,
 ): Promise<Array<{ sha: string; subject: string }>> {
-  const { stdout } = await gitExec(['stash', 'list', '--format=%H%x09%gs'], worktreePath);
+  const { stdout } = await gitExec(
+    ['stash', 'list', '--format=%H%x09%gs'],
+    worktreePath,
+    options?.strict ? { repairSafeDirectory: false } : undefined,
+  );
   return stdout
     .split('\n')
     .filter(Boolean)
@@ -178,9 +362,10 @@ export async function getAutoStashSha(
   repoPath: string,
   sessionId: string,
   worktreeName?: string,
+  options?: SnapshotProbeOptions,
 ): Promise<string | null> {
   try {
-    const entries = await listStashEntries(repoPath);
+    const entries = await listStashEntries(repoPath, options);
     if (worktreeName) {
       const marker = `xdt-auto-stash: session ${sessionId} worktree=${worktreeName}`;
       return entries.find((e) => e.subject.endsWith(marker))?.sha ?? null;
@@ -188,6 +373,7 @@ export async function getAutoStashSha(
     const marker = `xdt-auto-stash: session ${sessionId} worktree=`;
     return entries.find((e) => e.subject.includes(marker))?.sha ?? null;
   } catch (err) {
+    if (options?.strict) throw err;
     log.warn(
       `[dirty] stash fallback lookup failed for session ${sessionId}:`,
       err instanceof Error ? err.message : String(err),
@@ -200,27 +386,12 @@ export async function getRestorableAutoStashSha(
   repoPath: string,
   sessionId: string,
   worktreeName?: string,
+  options?: SnapshotProbeOptions,
 ): Promise<string | null> {
-  const sha = await getAutoStashSha(repoPath, sessionId, worktreeName);
+  const sha = await getAutoStashSha(repoPath, sessionId, worktreeName, options);
   if (!sha) return null;
-  const consumedSha = await getConsumedSnapshotSha(repoPath, sessionId);
+  const consumedSha = await readSnapshotRef(repoPath, consumedSnapshotRefForSession(sessionId), options);
   return consumedSha === sha ? null : sha;
-}
-
-async function getConsumedSnapshotSha(
-  repoPath: string,
-  sessionId: string,
-): Promise<string | null> {
-  try {
-    const { stdout } = await gitExec(
-      ['rev-parse', '--verify', '--quiet', consumedSnapshotRefForSession(sessionId)],
-      repoPath,
-    );
-    const sha = stdout.trim();
-    return sha || null;
-  } catch {
-    return null;
-  }
 }
 
 export async function markSnapshotConsumed(

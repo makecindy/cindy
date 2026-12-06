@@ -1,9 +1,13 @@
 /** Unit: public reads preserve independent cursors across restart; errors never acknowledge work.
  * Existing badge tests cover summary caching, not the durable read protocol. Minimal change: one edited comment.
  */
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { GithubReadService, type Journal } from '../githubReadService';
 import { GithubReadTransport } from '../githubReadTransport';
+import { createSharedGithubRateLimitStore } from '../sharedGithubRateLimit';
 import { parseGithubPr } from '@cindy/maker-shared';
 
 const host = vi.hoisted(() => ({
@@ -13,10 +17,8 @@ const host = vi.hoisted(() => ({
 vi.mock('../../authManager', () => ({ getDeviceId: () => 'computer' }));
 vi.mock('../../localDb/client/current', () => ({ getCurrentDbClientSnapshot: () => host.account }));
 vi.mock('../../maker-host/outbound-fetch.desktop', () => ({ outboundFetch: host.fetch }));
-vi.mock('../ghCliTokenSource', () => ({
-  getSharedGhCliTokenSource: () => ({
-    readTokenDetailed: async () => ({ ok: true, token: 'fake' }),
-  }),
+vi.mock('../githubToken.desktop.js', () => ({
+  readGithubTokenDetailed: async () => ({ ok: true, token: 'fake', source: 'gh-cli' }),
 }));
 
 function setup() {
@@ -429,6 +431,29 @@ it('follows outer and nested review pagination without modifying shared cached r
   expect(b.observed_at).toBe(a.observed_at);
 });
 
+it('bounds panel reviews to three GitHub pages and omits review bodies and threads', async () => {
+  const { readGithubDetails } = await import('../githubPrDetails');
+  let pages = 0;
+  const fetcher = vi.fn(async (_input, init) => {
+    const { query } = JSON.parse(init.body);
+    expect(query).toContain('reviews(first:100');
+    expect(query).not.toMatch(/(body|reviewThreads|comments)/);
+    pages += 1;
+    return Response.json({ data: { repository: { pullRequest: { reviews: {
+      nodes: Array.from({ length: 100 }, () => ({ state: 'APPROVED', author: { login: 'reviewer' } })),
+      pageInfo: { hasNextPage: true, endCursor: String(pages) },
+    } } } } });
+  });
+  const details = await readGithubDetails({
+    transport: new GithubReadTransport(fetcher as typeof fetch),
+    scope: 'test', token: 'fake', pr: { owner: 'o', repo: 'r', prNumber: 1 },
+    kind: 'reviews', head: 'abc', base: 'main', view: 'panel',
+  });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(details.items).toHaveLength(300);
+  expect(details).toMatchObject({ partial: true, errors: ['PAGE_LIMIT_REACHED'] });
+});
+
 it('rejects an in-flight response after authorization invalidation', async () => {
   let finish!: (response: Response) => void;
   const fetcher = vi.fn(
@@ -641,4 +666,367 @@ it('enforces maxCacheEntries when a 304 revalidation reinserts an entry evicted 
     { path: '/repos/o/r/pulls/1', inm: 'W/"/repos/o/r/pulls/1"' },
     { path: '/repos/o/r/pulls/3', inm: null },
   ]);
+});
+
+// 测试价值：
+// - 防退化点：GitHub GraphQL 限流返回 HTTP 200 + errors[RATE_LIMITED] 时，若只识别 HTTP 429/403，
+//   会导致 transport 不进入退避、反复打 /graphql 且把错误体写进缓存。
+// - 触发条件：向 /graphql 依次返回 (1) HTTP 200 主限流（remaining=0 + RATE_LIMITED）、
+//   (2) HTTP 200 次级限流（remaining>0 + retry-after + RATE_LIMITED）、
+//   (3) HTTP 200 正常响应但消耗完最后 1 点配额（remaining=0）。
+// - 生产入口与可观察结果：GithubReadTransport.read，断言抛出 GITHUB_RATE_LIMITED、不缓存错误体、
+//   按 bucket 熔断后续 /graphql 请求且不阻塞 REST、以及到重置时间后自动恢复。
+// - 依赖策略：内存 fake fetch 与可控虚拟时钟，无网络和真实等待（unit tier）。
+// - 对应规则或根因：线上 PR 巡检 GraphQL 配额打满实测（HTTP 200 + X-Ratelimit-Remaining: 0）。
+it('arms GraphQL rate-limit backoff on HTTP 200 RATE_LIMITED errors and exhausted remaining headers without caching errors', async () => {
+  let now = 1_700_000_000_000;
+  const fetcher = vi
+    .fn()
+    // 1) GraphQL HTTP 200 primary exhaustion with RATE_LIMITED error payload.
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          errors: [{ type: 'RATE_LIMITED', message: 'API rate limit already exceeded for user' }],
+        }),
+        {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(Math.floor((now + 600_000) / 1000)),
+          },
+        },
+      ),
+    )
+    // 2) REST read while GraphQL bucket is rate-limited must still work.
+    .mockResolvedValueOnce(Response.json({ ok: 'rest-ok' }))
+    // 3) After GraphQL reset, GraphQL returns HTTP 200 secondary rate limit (remaining > 0, retry-after: 45).
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          errors: [{ type: 'RATE_LIMITED', message: 'You have exceeded a secondary rate limit.' }],
+        }),
+        {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'retry-after': '45',
+            'x-ratelimit-remaining': '4500',
+            'x-ratelimit-reset': String(Math.floor((now + 4_200_000) / 1000)),
+          },
+        },
+      ),
+    )
+    // 4) After 45s secondary backoff, valid HTTP 200 GraphQL response uses the very last quota point (remaining=0).
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: { viewer: { login: 'dash' } } }), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'x-ratelimit-remaining': '0',
+          'x-ratelimit-reset': String(Math.floor((now + 900_000) / 1000)),
+        },
+      }),
+    )
+    // 5) After that reset passes, GraphQL resumes normally.
+    .mockResolvedValueOnce(Response.json({ data: { viewer: { login: 'dash-recovered' } } }));
+
+  const transport = new GithubReadTransport(fetcher as typeof fetch, () => now);
+  const queryA = { body: { query: '{ viewer { login } }' }, ttl: 60_000 };
+  const queryB = { body: { query: '{ viewer { id } }' }, ttl: 60_000 };
+
+  await expect(transport.read('acct', 'tok', '/graphql', queryA)).rejects.toThrow('GITHUB_RATE_LIMITED');
+  // Same query must not hit cache and must fail fast with 0 extra network requests before reset.
+  now += 120_000;
+  await expect(transport.read('acct', 'tok', '/graphql', queryA)).rejects.toThrow('GITHUB_RATE_LIMITED');
+  await expect(transport.read('acct', 'tok', '/graphql', queryB)).rejects.toThrow('GITHUB_RATE_LIMITED');
+  // REST bucket stays unaffected.
+  await expect(transport.read('acct', 'tok', '/repos/o/r/pulls/1')).resolves.toEqual({ ok: 'rest-ok' });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+
+  // Past 10m GraphQL reset -> hits secondary 45s rate limit on HTTP 200.
+  now += 500_000;
+  await expect(transport.read('acct', 'tok', '/graphql', queryA)).rejects.toThrow('GITHUB_RATE_LIMITED');
+  now += 30_000;
+  await expect(transport.read('acct', 'tok', '/graphql', queryB)).rejects.toThrow('GITHUB_RATE_LIMITED');
+  expect(fetcher).toHaveBeenCalledTimes(3);
+
+  // Past 45s retry-after (still well before the 1h primary reset) -> succeeds on final point,
+  // returning valid data while arming GraphQL bucket backoff until its reset.
+  now += 20_000;
+  await expect(transport.read('acct', 'tok', '/graphql', queryA)).resolves.toEqual({
+    data: { viewer: { login: 'dash' } },
+  });
+  await expect(transport.read('acct', 'tok', '/graphql', queryB)).rejects.toThrow('GITHUB_RATE_LIMITED');
+  expect(fetcher).toHaveBeenCalledTimes(4);
+
+  // Past final reset -> GraphQL recovers cleanly.
+  now += 300_000;
+  await expect(transport.read('acct', 'tok', '/graphql', queryB)).resolves.toEqual({
+    data: { viewer: { login: 'dash-recovered' } },
+  });
+  expect(fetcher).toHaveBeenCalledTimes(5);
+});
+
+// 测试价值：
+// - 防退化点：仅在剩余配额归零（HTTP 403/429）时才限流会导致后台轮询直接打穿配额；需要在低配额阶段渐进降频并在窗口重置后自动恢复。
+// - 触发条件：连续响应返回 remaining=900/5000（low）、remaining=100/5000（critical）、时钟跨过 resetAt（恢复 normal）、invalidate 清除状态。
+// - 生产入口与可观察结果：GithubReadTransport.read + getRateLimitPressure + getCombinedRateLimitPressure。
+// - 依赖策略：纯内存 fake fetch 与可控 now 时钟。
+// - 对应规则或根因：docs/dev-rules/server-channel-review.md（GitHub API 低配额自适应降频与自动恢复）。
+it('tracks x-ratelimit pressure per resource bucket and auto-recovers after resetAt or invalidate', async () => {
+  let now = 1_700_000_000_000;
+  const resetSec = String(Math.floor((now + 1_800_000) / 1000));
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({ ok: 1 }, {
+        headers: {
+          'x-ratelimit-resource': 'core',
+          'x-ratelimit-limit': '5000',
+          'x-ratelimit-remaining': '900',
+          'x-ratelimit-reset': resetSec,
+        },
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ data: { ok: 2 } }, {
+        headers: {
+          'x-ratelimit-resource': 'graphql',
+          'x-ratelimit-limit': '5000',
+          'x-ratelimit-remaining': '100',
+          'x-ratelimit-reset': resetSec,
+        },
+      }),
+    );
+  const transport = new GithubReadTransport(fetcher as typeof fetch, () => now);
+  expect(transport.getCombinedRateLimitPressure('acct')).toBe('normal');
+
+  await transport.read('acct', 'tok', '/repos/o/r/pulls/1', { ttl: 0 });
+  expect(transport.getRateLimitPressure('acct', 'rest')).toMatchObject({ level: 'low', remaining: 900, limit: 5000 });
+  expect(transport.getRateLimitPressure('acct', 'graphql').level).toBe('normal');
+  expect(transport.getCombinedRateLimitPressure('acct')).toBe('low');
+
+  await transport.read('acct', 'tok', '/graphql', { body: { query: '{ viewer { login } }' }, ttl: 0 });
+  expect(transport.getRateLimitPressure('acct', 'graphql')).toMatchObject({ level: 'critical', remaining: 100, limit: 5000 });
+  expect(transport.getCombinedRateLimitPressure('acct')).toBe('critical');
+
+  // Once the reset window passes, pressure returns to normal automatically without needing a network probe.
+  now += 1_801_000;
+  expect(transport.getRateLimitPressure('acct', 'rest').level).toBe('normal');
+  expect(transport.getRateLimitPressure('acct', 'graphql').level).toBe('normal');
+  expect(transport.getCombinedRateLimitPressure('acct')).toBe('normal');
+
+  // invalidate() also drops recorded quota state immediately (e.g. account switch).
+  now -= 1_000_000;
+  expect(transport.getCombinedRateLimitPressure('acct')).toBe('critical');
+  transport.invalidate();
+  expect(transport.getCombinedRateLimitPressure('acct')).toBe('normal');
+});
+
+// 测试价值
+// - 生产入口与可观察结果：createSharedGithubRateLimitStore + GithubReadTransport.read/getRateLimitPressure；
+//   验证桌面宿主与外部进程（cindy-github 插件 / pr-heartbeat-gate.mjs）通过分桶 `.rate-limit.json` 互相感知
+//   GraphQL/REST 限流与水位，REST 限流不污染顶层 `until`（向后兼容旧 gate），GraphQL 限流同步顶层 `until`，
+//   文件只写数值与通用标签（无 token/用户名），并具备 0o700/0o600 权限、读缓存、普通水位写节流及坏文件静默降级。
+// - Bug／规则依据：线上三端配额不共享导致 GraphQL 5000 点打满；docs/dev-rules/server-channel-review.md 与
+//   docs/dev-rules/credentials-and-local-storage.md。
+// - 现有覆盖缺口：既有测试均为纯内存 GithubReadTransport，未覆盖跨进程共享限流文件读写与兼容语义。
+// - 最小失败输入：外部写入旧版/分桶 `.rate-limit.json` 后本机发 GraphQL/REST 请求；本机触发 GraphQL/REST 403(remaining=0) 后检查落盘结构。
+// - tier：unit（临时目录 mkdtemp + 纯内存 fake fetch + 虚拟时钟，不触碰本机真实 ~/.cache/cindy-pr）。
+it('syncs bucketed cross-process .rate-limit.json across GraphQL and REST without leaking secrets or breaking legacy gates', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-shared-'));
+  const filePath = path.join(tmpDir, '.rate-limit.json');
+  try {
+    let now = 1_700_000_000_000;
+
+    // 1. Legacy gate file (top-level `until` only, no `buckets`) blocks GraphQL but leaves REST usable.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        until: now + 600_000,
+        reportedAt: now - 1_000,
+        reportedBy: 'external-gate',
+        summary: 'GitHub GraphQL API rate limit reached',
+        updatedAt: now - 1_000,
+      }),
+      'utf8',
+    );
+    const fetcherA = vi.fn(async () =>
+      Response.json(
+        { ok: 'rest-ok' },
+        {
+          headers: {
+            'x-ratelimit-resource': 'core',
+            'x-ratelimit-limit': '5000',
+            'x-ratelimit-remaining': '4200',
+            'x-ratelimit-reset': String(Math.floor((now + 1_800_000) / 1000)),
+          },
+        },
+      ),
+    );
+    const transportA = new GithubReadTransport(fetcherA as typeof fetch, () => now, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir: tmpDir }),
+    });
+    await expect(
+      transportA.read('acct', 'ghp_secret_token_never_persisted', '/graphql', {
+        body: { query: '{ viewer { login } }' },
+        ttl: 0,
+      }),
+    ).rejects.toThrow('GITHUB_RATE_LIMITED');
+    expect(fetcherA).toHaveBeenCalledTimes(0);
+    expect(transportA.getRateLimitPressure('acct', 'graphql').level).toBe('exhausted');
+    expect(transportA.getRateLimitPressure('acct', 'rest').level).toBe('normal');
+    await expect(
+      transportA.read('acct', 'ghp_secret_token_never_persisted', '/repos/o/r/pulls/1', { ttl: 0 }),
+    ).resolves.toEqual({ ok: 'rest-ok' });
+    await transportA.flushSharedRateLimitWrites();
+    expect(fetcherA).toHaveBeenCalledTimes(1);
+
+    // 2. REST-only exhaustion writes `buckets.rest.until` WITHOUT polluting top-level `until` (when GraphQL is healthy).
+    now += 700_000; // past legacy GraphQL until
+    const restResetMs = now + 900_000;
+    const fetcherB = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 403,
+          headers: {
+            'x-ratelimit-resource': 'core',
+            'x-ratelimit-limit': '5000',
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(Math.floor(restResetMs / 1000)),
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }],
+          }),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'x-ratelimit-resource': 'graphql',
+              'x-ratelimit-limit': '5000',
+              'x-ratelimit-remaining': '0',
+              'x-ratelimit-reset': String(Math.floor((now + 1_200_000) / 1000)),
+            },
+          },
+        ),
+      );
+    const transportB = new GithubReadTransport(fetcherB as typeof fetch, () => now, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir: tmpDir }),
+    });
+    await expect(
+      transportB.read('acct', 'ghp_secret_token_never_persisted', '/repos/o/r/pulls/2', { ttl: 0 }),
+    ).rejects.toThrow('GITHUB_HTTP_403');
+    await transportB.flushSharedRateLimitWrites();
+
+    const afterRestRaw = await fs.readFile(filePath, 'utf8');
+    expect(afterRestRaw).not.toContain('ghp_secret_token_never_persisted');
+    expect(afterRestRaw).not.toContain('acct');
+    const afterRest = JSON.parse(afterRestRaw) as Record<string, unknown>;
+    expect(afterRest.until).toBe(0);
+    expect((afterRest.buckets as Record<string, Record<string, unknown>>).rest).toMatchObject({
+      until: Math.floor(restResetMs / 1000) * 1000,
+      remaining: 0,
+      limit: 5000,
+    });
+
+    // 3. GraphQL exhaustion syncs BOTH `buckets.graphql` AND top-level `until` (preserving legacy gate compatibility)
+    // and preserves existing `buckets.rest`.
+    await expect(
+      transportB.read('acct', 'ghp_secret_token_never_persisted', '/graphql', {
+        body: { query: '{ viewer { id } }' },
+        ttl: 0,
+      }),
+    ).rejects.toThrow('GITHUB_RATE_LIMITED');
+    await transportB.flushSharedRateLimitWrites();
+    const afterGql = JSON.parse(await fs.readFile(filePath, 'utf8')) as {
+      until: number;
+      bucket: string;
+      reportedBy: string;
+      buckets: { graphql: { until: number; remaining: number }; rest: { until: number; remaining: number } };
+    };
+    expect(afterGql.until).toBe(Math.floor((now + 1_200_000) / 1000) * 1000);
+    expect(afterGql.bucket).toBe('graphql');
+    expect(afterGql.reportedBy).toBe('cindy-desktop');
+    expect(afterGql.buckets.graphql).toMatchObject({ until: afterGql.until, remaining: 0 });
+    expect(afterGql.buckets.rest).toMatchObject({
+      until: Math.floor(restResetMs / 1000) * 1000,
+      remaining: 0,
+    });
+
+    if (process.platform !== 'win32') {
+      const fileStat = await fs.stat(filePath);
+      expect(fileStat.mode & 0o777).toBe(0o600);
+    }
+
+    // 4. Another transport observes both buckets after its 5s read cache refreshes, and account invalidate()
+    // ignores pre-invalidation external entries.
+    const transportC = new GithubReadTransport(vi.fn(async () => Response.json({ ok: true }, {
+      headers: {
+        'x-ratelimit-resource': 'graphql',
+        'x-ratelimit-limit': '5000',
+        'x-ratelimit-remaining': '4800',
+        'x-ratelimit-reset': String(afterGql.until / 1000),
+      },
+    })) as typeof fetch, () => now, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir: tmpDir }),
+    });
+    await transportC.refreshSharedRateLimit(true);
+    expect(transportC.getRateLimitPressure('acct', 'graphql').level).toBe('exhausted');
+    expect(transportC.getRateLimitPressure('acct', 'rest').level).toBe('exhausted');
+    now += 1_000;
+    transportC.invalidate();
+    await transportC.refreshSharedRateLimit(true);
+    expect(transportC.getCombinedRateLimitPressure('acct')).toBe('normal');
+    // #14157: an independent successful read in the same reset window must
+    // not merge the previous account's old deadline back into the new bucket.
+    await transportC.read('new-acct', 'fake-token', '/graphql', { body: { query: '{}' }, ttl: 0 });
+    await transportC.flushSharedRateLimitWrites();
+    await transportC.refreshSharedRateLimit(true);
+    expect(transportC.getCombinedRateLimitPressure('new-acct')).toBe('normal');
+    expect(JSON.parse(await fs.readFile(filePath, 'utf8'))).toMatchObject({
+      until: 0,
+      buckets: { graphql: { until: 0, remaining: 4800 } },
+    });
+
+    // 5. Corrupt shared file degrades silently without blocking valid requests.
+    await fs.writeFile(filePath, '{corrupt json', 'utf8');
+    const okFetcher = vi.fn(async () => Response.json({ ok: 'survived-corrupt' }));
+    const transportD = new GithubReadTransport(okFetcher as typeof fetch, () => now, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir: tmpDir }),
+    });
+    await expect(transportD.read('acct', 'tok', '/repos/o/r/pulls/9', { ttl: 0 })).resolves.toEqual({
+      ok: 'survived-corrupt',
+    });
+    expect(okFetcher).toHaveBeenCalledTimes(1);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// #14157 review: two independent store writers must preserve both buckets
+// when recording simultaneously into an empty directory (unit, local I/O).
+it('preserves simultaneous GraphQL and REST observations from two stores', async () => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-writers-'));
+  try {
+    const writerA = createSharedGithubRateLimitStore({ stateDir });
+    const writerB = createSharedGithubRateLimitStore({ stateDir });
+    const now = Date.now();
+    const until = now + 60_000;
+    await Promise.all([
+      writerA.record({ bucket: 'graphql', now, until, immediate: true }),
+      writerB.record({ bucket: 'rest', now, remaining: 4000, immediate: true }),
+    ]);
+    expect(await writerA.refresh(now, true)).toMatchObject({
+      until,
+      buckets: { graphql: { until }, rest: { remaining: 4000 } },
+    });
+  } finally {
+    await fs.rm(stateDir, { recursive: true, force: true });
+  }
 });

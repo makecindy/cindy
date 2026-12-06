@@ -96,6 +96,13 @@ function anthropicErrorType(status: number): string {
   return 'api_error';
 }
 
+/** Raised by the local protocol translator before sending an upstream request. */
+export class LocalUnsupportedFeatureError extends Error {
+  constructor(readonly feature: string, message: string) {
+    super(message);
+  }
+}
+
 function writeJson(res: ServerResponse, status: number, body: unknown): void {
   const buf = Buffer.from(JSON.stringify(body), 'utf8');
   res.writeHead(status, { 'content-type': 'application/json', 'content-length': String(buf.length) });
@@ -425,6 +432,13 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
     } catch (err) {
       if (abort.signal.aborted) {
         diagnostics?.finish({ reason: 'client-aborted-before-upstream-response' });
+        return;
+      }
+      if (err instanceof LocalUnsupportedFeatureError) {
+        diagnostics?.finish({ status: 400, reason: 'unsupported-feature' });
+        writeJson(res, 400, { type: 'error', error: {
+          type: 'invalid_request_error', code: 'unsupported_feature', feature: err.feature, message: err.message,
+        } });
         return;
       }
       diagnostics?.finish({ reason: 'upstream-fetch-error' });

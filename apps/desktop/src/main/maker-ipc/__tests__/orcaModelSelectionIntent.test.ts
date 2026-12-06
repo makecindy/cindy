@@ -9,8 +9,11 @@ import { effectiveSourceIdForModel, findCatalogModel, isModelSelectableForNewRou
 import { resolveSessionRuntimeAxes, acceptSessionRuntimeMutation, captureSessionRuntimeControlOwnerEpoch,
   sessionRuntimeControlOwnerEpochMatches, getSessionRuntimeControlSnapshot, remapSessionRuntimeProvider,
   clearSessionRuntimeControlState, applySessionRuntimeOverrideForStart } from '../sessionRuntimeControl';
+import { resolveCatalogRuntimeAxes } from '../sessionControlRuntimeWriter';
+import { modelGroupCandidateKey } from '../../../shared/modelGroups';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline';
 import { createScheduledModelScope, type ScheduledModelSelection } from '../scheduledModelSelection';
+import { withScheduledModelDispatch } from '../../remote-agent/controller/scheduledModelDispatch';
 
 // Execute the actual picker admission branches (local and agent-device), with
 // everything after admission represented by applyLive. No Electron bootstrap.
@@ -30,6 +33,7 @@ let archivedAdmission = '';
 let terminalGuard = '';
 let stageAxisAdapter = '';
 let scheduledAxisAdapter = '';
+let workerRuntimeAdapter = '';
 function visit(node: ts.Node) {
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'readSubscriptionRuntimeSession') {
     subscriptionRuntimeRead = node.getText(source);
@@ -67,6 +71,7 @@ function visit(node: ts.Node) {
     terminalGuard = node.getText(source);
   }
   if (ts.isPropertyAssignment(node)) {
+    if (node.name.getText(source) === 'setWorkerRuntime') workerRuntimeAdapter = node.initializer.getText(source);
     if (node.name.getText(source) === 'confirmedTargetPressure' && node.initializer.getText(source).includes('localWindowRebuild')) {
       confirmationChecks.push(node.initializer.getText(source));
     }
@@ -98,6 +103,10 @@ function landingSelectionAdapter(): string {
   return adapter;
 }
 applySelectionAdapter = landingSelectionAdapter();
+// The agent-device branch runs in the shared Desktop/Host picker before the local branch.
+source = ts.createSourceFile('agentDeviceRuntimeSelection.ts',
+  readFileSync(new URL('../agentDeviceRuntimeSelection.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+visit(source);
 // handleSetModel moved verbatim into sessionRuntimeSelectionApply.ts. Walking it after register.ts
 // collects its branches in the order they had there (everything else stays before its old place).
 source = ts.createSourceFile('sessionRuntimeSelectionApply.ts',
@@ -120,7 +129,10 @@ function compile(expression: string, bindings: Record<string, unknown>) {
   const context = {
     readDeviceLinkModelSelectionOrigin: () => undefined,
     isProviderShareAgentDeviceId: () => false,
-    getSessionRowSnapshotStrict: async () => null, ...bindings,
+    getSessionRowSnapshotStrict: async () => null,
+    runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
+    withScheduledModelDispatch,
+    ...bindings,
   };
   return new Function(...Object.keys(context), js)(...Object.values(context));
 }
@@ -138,6 +150,58 @@ function axisCatalogBindings(row: object = {}) {
     throwIpcError: (code: string, message: string) => { throw new Error(`[${code}] ${message}`); },
   };
 }
+
+describe('Worker model-group account handoff', () => {
+  function setup() {
+    const settleAppliedModelChoice = vi.fn();
+    const performSessionAgentSwitch = vi.fn(async () => ({ switched: true }));
+    const keepSessionTaskChoice = vi.fn();
+    const bindModelGroupSession = vi.fn();
+    const readChoice = vi.fn(async () => ({ choice: { kind: 'applied' } }));
+    const setWorkerRuntime = compile(workerRuntimeAdapter, {
+      ...axisCatalogBindings(),
+      captureOrcaTaskAuthority: async () => ({ assertCurrent: async () => {} }),
+      orcaTeamService: { resolveWorkerSession: async () => ({ ok: true, sessionId: 'worker-s1', workerId: 'w1' }) },
+      orcaRemoteWorkersForHost: undefined,
+      getSessionRowSnapshot: async () => ({ agentKind: 'codex' }),
+      getSessionRuntimeControlSnapshot: () => ({ generation: 1 }),
+      sessionRuntimeGenerationMatches: () => true,
+      refreshAutoModelGroupRoutes: async () => {},
+      desktopModelGroupRuntime: { resolver: { resolve: async () => ({ outcome: 'routed', route: {
+        agentKind: 'codex', model: 'target', providerId: 'provider', accountId: 'next', effort: 'high',
+      } }) } },
+      withSendToSessionLock, readSessionBoundSubscriptionAccount: () => 'previous',
+      getMaker: () => ({ getSession: () => undefined }), isSessionInTurn: () => false,
+      modelChoiceStore: { read: readChoice }, settleAppliedModelChoice,
+      resolveCatalogRuntimeAxes, modelGroupCandidateKey, performSessionAgentSwitch,
+      routedLocalAccountStep: vi.fn(), keepSessionTaskChoice, bindModelGroupSession,
+      recordUserSessionRuntimeMutation: () => 2,
+    });
+    return { setWorkerRuntime, readChoice, settleAppliedModelChoice, performSessionAgentSwitch, keepSessionTaskChoice, bindModelGroupSession };
+  }
+
+  it.each([
+    { axes: { effort: 'max' }, reason: 'effort-unavailable' },
+    { axes: { fastMode: 'ultrafast' }, reason: 'fast-unavailable' },
+  ])('rejects $reason before touching the old choice or starting a handoff', async ({ axes, reason }) => {
+    const h = setup();
+    expect(await h.setWorkerRuntime({ callerLeadSessionId: 'lead', workerId: 'w1', patch: { modelGroup: 'group', ...axes } }))
+      .toEqual({ ok: false, errorCode: 'INVALID_ARGS', message: `target model runtime axes unavailable: ${reason}` });
+    expect(h.readChoice).not.toHaveBeenCalled();
+    expect(h.performSessionAgentSwitch).not.toHaveBeenCalled();
+    expect(h.bindModelGroupSession).not.toHaveBeenCalled();
+  });
+
+  it('reports the same explicit axes it passes to the account handoff', async () => {
+    const h = setup();
+    const axes = { effort: 'low', fastMode: false };
+    expect(await h.setWorkerRuntime({ callerLeadSessionId: 'lead', workerId: 'w1', patch: { modelGroup: 'group', ...axes } }))
+      .toMatchObject({ ok: true, status: 'applied', effectiveProfile: axes });
+    expect(h.performSessionAgentSwitch).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining(axes));
+    expect(h.settleAppliedModelChoice).toHaveBeenCalledExactlyOnceWith('worker-s1');
+    expect(h.keepSessionTaskChoice).toHaveBeenCalledOnce();
+  });
+});
 
 describe('owner settings during an automatic turn', () => {
   it.each([{ effort: 'high' as const }, { fastMode: true }])('saves %j against the owner model', async (patch) => {
@@ -307,7 +371,7 @@ describe('complete selection commit boundaries', () => {
     acceptSessionRuntimeMutation({ sessionId: id, source: 'agent', profile, deferred: false });
     const persist = vi.fn(async (_id: string, patch: object) => Object.assign(saved, patch));
     const setProvider = vi.fn();
-    const bindings = { getSessionRowSnapshotStrict: async () => ({ ...saved }), dbToMakerAgentKind: (kind: string) => kind,
+    const bindings = { getSessionRowSnapshotStrict: async () => ({ ...saved }), dbToMakerEngineKind: (kind: string) => kind,
       captureSessionRuntimeControlOwnerEpoch, sessionRuntimeControlOwnerEpochMatches, getSessionRuntimeControlSnapshot,
       remapSessionRuntimeProvider, persistSessionFields: persist, setSessionProvider: setProvider };
     try {
@@ -344,6 +408,7 @@ describe('complete selection commit boundaries', () => {
       getSessionRowSnapshotStrict: async () => row, dbToMakerEngineKind: (kind: string) => kind,
       isProviderShareAgentDeviceId: () => false, readMergedProviderAccount: () => 'account-a',
       resolveSubscriptionPoolProviderRef: () => ({ kind: 'openai' }), accountProviderId: () => target,
+      readAccountBinding: () => undefined,
       legacyCodexAccountCanRun: () => true, findCatalogModel, isModelSelectableForNewRoute,
       readDeviceProviderViews: async () => [{ id: original, subscriptionPoolAlias: true,
         ...(target === 'openai' ? {} : { subscriptionPoolTarget: target }),
@@ -398,6 +463,7 @@ describe('complete selection commit boundaries', () => {
         readMergedProviderAccount: () => (mode === 'local-restored' ? undefined : 'account-a'),
         resolveSubscriptionPoolProviderRef: () => ({ kind: 'openai' }),
         accountProviderId: () => mode === 'local-wrong-target' ? 'different-target' : 'openai-sub-target',
+        readAccountBinding: () => undefined,
         legacyCodexAccountCanRun: () => mode !== 'local-model-disabled',
         readDeviceProviderViews: async () => [{ id: 'openai-old', subscriptionPoolAlias: mode !== 'remote-not-alias',
           subscriptionPoolTarget: mode === 'remote-missing-target' ? undefined : mode === 'remote-wrong-target' ? 'different-target' : 'openai-sub-target',
@@ -406,6 +472,31 @@ describe('complete selection commit boundaries', () => {
       });
       expect(await resolve('migrated', selection)).toBe(selection);
     });
+
+  // Regression (unit): when a migrated local task restores to another engine/provider baseline
+  // between scheduled fires (or was left on the merged alias after a failed fire), resolve the
+  // merged alias to the canonical target via the task binding without weakening model grants.
+  it.each([
+    ['cross-engine-baseline', { agentKind: 'claude-code', providerId: 'anthropic', agentDeviceId: null }, 'openai-sub-target', { accountId: 'account-b', via: 'openai-sub-target' }, 'openai-sub-target'],
+    ['stuck-on-alias', { agentKind: 'codex', providerId: 'openai-old', agentDeviceId: null }, 'openai-sub-target', { accountId: 'account-b', via: 'openai-sub-target' }, 'openai-sub-target'],
+    ['builtin-target-default-via', { agentKind: 'claude-code', providerId: 'anthropic', agentDeviceId: null }, 'openai', { accountId: 'account-b' }, 'openai'],
+    ['unmigrated-alias-binding', { agentKind: 'claude-code', providerId: 'anthropic', agentDeviceId: null }, 'openai-sub-target', { accountId: 'account-a', via: 'openai-old' }, 'openai-old'],
+    ['moved-bound-account', { agentKind: 'claude-code', providerId: 'anthropic', agentDeviceId: null }, 'openai-sub-target', { accountId: 'account-moved', via: 'openai-sub-target' }, 'openai-old'],
+    ['model-disabled', { agentKind: 'claude-code', providerId: 'anthropic', agentDeviceId: null }, 'openai-sub-target', { accountId: 'account-b', via: 'openai-sub-target' }, 'openai-old'],
+  ] as const)('resolves migrated local alias across baseline switches (%s)', async (mode, row, target, binding, expectedProvider) => {
+    const selection: ScheduledModelSelection = { agentKind: 'codex', model: 'gpt-5', providerId: 'openai-old', effort: 'high', fastMode: false, agentDeviceId: null };
+    const resolve = compile(scheduledExecutionSelection, {
+      getSessionRowSnapshotStrict: async () => row,
+      dbToMakerEngineKind: (kind: string) => kind, isProviderShareAgentDeviceId: () => false,
+      readMergedProviderAccount: () => 'account-a',
+      resolveSubscriptionPoolProviderRef: () => ({ kind: 'openai' }),
+      accountProviderId: (_kind: string, id: string) => (id === 'account-moved' ? 'different-target' : target),
+      readAccountBinding: (key: string, kind: string) => (key === 'task:s1' && kind === 'openai' ? binding : undefined),
+      legacyCodexAccountCanRun: () => mode !== 'model-disabled',
+    });
+    const resolved = await resolve('s1', selection);
+    expect(resolved.providerId).toBe(expectedProvider);
+  });
 
   // Unit #10271: execute the actual bootstrap preparation adapter, with no DB row
   // for a new per-fire task. Existing tests covered only already-saved task sends.
@@ -515,6 +606,28 @@ describe('complete selection commit boundaries', () => {
     expect(profile.model).toBe(route === 'ordinary' ? owner.model : automatic.model);
     expect(baseline === null).toBe(route === 'ordinary');
     expect(recoverRenamedSessionModelOnSend).toHaveBeenCalledTimes(route === 'ordinary' ? 1 : 0);
+
+    // P1-1 regression: retry paths that call prepareUnhealthySessionForSend(id, retryOption)
+    // themselves under the lock pass skipPrepareUnhealthySession so the adapter does not run
+    // an unparameterized recovery first.
+    if (route === 'ordinary') {
+      const prepareSpy = vi.fn(async () => false);
+      const skipAdapter = compile(directSendAdapter, {
+        takeOverLocalAgentVisibleSession, scheduledModelScope: { restoreBeforeSend: vi.fn(async () => {}), begin: vi.fn() },
+        acquireSendToSessionLock, agentSwitchPending: new Map(),
+        isUserPendingAgentSwitchIntent, reconcileBotModelRoute: vi.fn(),
+        applyPendingAgentSwitchIfIdle: vi.fn(), agentSwitchDeps: {},
+        recoverRenamedSessionModelOnSend: vi.fn(),
+        applyScheduledProfile: vi.fn(), prepareUnhealthySessionForSend: prepareSpy,
+        replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
+        runDesktopModelGroupBeforeSend: vi.fn(async () => {}),
+      });
+      const skipDirectSend = compile(directSendEntry, { pendingAgentSwitchApplyHolder: skipAdapter });
+      const skipLease = await skipDirectSend('retry-task', undefined, undefined, undefined, { skipPrepareUnhealthySession: true });
+      if (typeof skipLease === 'function') skipLease();
+      else skipLease.release();
+      expect(prepareSpy).not.toHaveBeenCalled();
+    }
   });
 
   // Unit: execute the production direct-send adapter with the real send lock.
@@ -531,7 +644,7 @@ describe('complete selection commit boundaries', () => {
     const rebuild = vi.fn(async () => {});
     const adapter = compile(directSendAdapter, {
       takeOverLocalAgentVisibleSession, acquireSendToSessionLock,
-      scheduledModelScope: { restore }, agentSwitchPending: new Map(),
+      scheduledModelScope: { restoreBeforeSend: restore }, agentSwitchPending: new Map(),
       isUserPendingAgentSwitchIntent, reconcileBotModelRoute: vi.fn(),
       applyPendingAgentSwitchIfIdle: rebuild, agentSwitchDeps: {},
       recoverRenamedSessionModelOnSend: vi.fn(),
@@ -578,7 +691,7 @@ describe('complete selection commit boundaries', () => {
       bootstrapSwitchedSession: vi.fn(), log: { warn: vi.fn() } } as unknown as MakerSessionAgentSwitchHandlerDeps;
     const directSend = compile(directSendAdapter, { agentSwitchPending: pending, acquireSendToSessionLock,
       takeOverLocalAgentVisibleSession,
-      scheduledModelScope: { restore: vi.fn(async () => {}) },
+      scheduledModelScope: { restoreBeforeSend: vi.fn(async () => {}) },
       restoreArchivedSessionForSend: async () => { status = 'active'; },
       reconcileBotModelRoute: vi.fn(), applyPendingAgentSwitchIfIdle, isUserPendingAgentSwitchIntent,
       recoverRenamedSessionModelOnSend: vi.fn(async () => {}),
@@ -681,7 +794,7 @@ describe('Orca model-only picker intent admission', () => {
       log: { info: vi.fn(), warn: vi.fn() } } as unknown as MakerSessionAgentSwitchHandlerDeps;
     const directSend = compile(directSendAdapter, {
       takeOverLocalAgentVisibleSession,
-      scheduledModelScope: { restore: vi.fn(async () => {}) },
+      scheduledModelScope: { restoreBeforeSend: vi.fn(async () => {}) },
       agentSwitchPending: pending, restoreArchivedSessionForSend: restore,
       acquireSendToSessionLock: acquire, reconcileBotModelRoute: vi.fn(),
       applyPendingAgentSwitchIfIdle, isUserPendingAgentSwitchIntent, agentSwitchDeps: deps, prepareUnhealthySessionForSend: vi.fn(async () => false),
@@ -763,6 +876,8 @@ describe('Orca model-only picker intent admission', () => {
         projectPendingAgentSwitchIntent: (intent: unknown) => intent,
         wakeSessionInputAfterCredentialSwitch: vi.fn(),
         isDeviceLinkInvoke: () => true, readDeviceLinkModelSelectionOrigin: () => undefined,
+        parseScheduledModelBaseline,
+        parsedScheduledBaseline: null,
         markRemoteSettingPersistedInsideHandler: vi.fn(), applyLive,
       };
       const compiled = ts.transpileModule(`return async () => { ${branch}; return applyLive(); };`,
@@ -831,12 +946,15 @@ describe('Orca model-only picker intent admission', () => {
     for (const expression of confirmationChecks) {
       const check = new Function('internalOptions', 'isDeviceLinkInvoke',
         'confirmedContextWindow', 'targetContextWindow', 'finalPiWindow',
-        'modelSelectionOrigin', 'ownerWindowRebuild', 'localWindowRebuild', `return ${expression};`);
+        'modelSelectionOrigin', 'ownerWindowRebuild', 'localWindowRebuild', 'unattendedWindowRebuild', `return ${expression};`);
       const applying = { source: 'user', applyingUserSelectionOnSend: true };
-      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, false)).toBe(confirmed === 200000);
-      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false)).toBe(true);
-      expect(check(applying, () => false, confirmed, 200000, 200000, 'scoped', false, false)).toBe(false);
-      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, true)).toBe(true);
+      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, false, false)).toBe(confirmed === 200000);
+      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false, false)).toBe(true);
+      expect(check(applying, () => false, confirmed, 200000, 200000, 'scoped', false, false, false)).toBe(false);
+      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, true, false)).toBe(true);
+      // A trusted saved automation route is accepted only on the local,
+      // non-Orca path; it is not a remote/IPC-confirmable window receipt.
+      expect(check({ source: 'agent' }, () => false, undefined, 200000, 200000, undefined, false, true, true)).toBe(true);
     }
   });
 

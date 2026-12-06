@@ -38,6 +38,7 @@ import {
   DEVICE_LINK_VOICE_DICTIONARY_LEARNING_CHANNEL,
   DEVICE_LINK_VOICE_TRANSCRIBE_CHANNEL,
   MOBILE_REMOTE_INVOKE_CHANNELS,
+  formatRemoteError,
 } from "@cindy/maker-shared/device-link-contract";
 import {
   providerPickerListArgs,
@@ -45,6 +46,7 @@ import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
   ORCA_WORKER_ROLES_APPLY,
   ORCA_WORKER_ROLES_GET,
+  ORCA_WORKER_PERMISSION_PREFERENCE,
   isSharedTaskPeer,
   readDeviceFile,
   FILE_PEER_MAX_BYTES,
@@ -81,6 +83,7 @@ import {
 } from "@cindy/model-providers/types";
 import type { RewindPreviewPayload } from "@/session/rewindPreview";
 import { normalizePluginEngines, pluginUsageReader, type MobilePluginEngine } from "@/session/pluginEngines";
+import type { RemoteMediaSshContext } from "@/session/fileBrowserGallery";
 import type {
   MobileRemoteMediaFetchOptions,
   MobileRemoteMediaFetchResult,
@@ -113,6 +116,8 @@ export interface SendOptions {
 }
 
 export interface CreateSessionOptions {
+  /** New hosts may persist ordinary dialogues without waiting for Agent startup. */
+  deferRuntimeStart?: boolean;
   /**
    * 'acp' = 插件引擎(Desktop docs/plans/acp-plugin-bridge.md)：必须同时带 `acp-plugin:` providerId，
    * 且不带远程字段；只用于从 listPluginEngines 读到的引擎(旧电脑没有该 channel，手机不会发出)。
@@ -143,6 +148,8 @@ export interface CreateSessionOptions {
 
 export interface CreateSessionResult {
   sessionId: string;
+  /** Authoritative task from deferred creation; older hosts omit it. */
+  session?: RemoteSession;
   agentKind?: string;
   workDir?: string;
   capabilities?: unknown;
@@ -452,12 +459,15 @@ export interface MobileWorktreeDetectCwdResult {
    * 字段却不把它写入元数据，因此省略必须在副作用前视为不支持。
    */
   supportsRecoveryKeyDiscard?: boolean;
+  /** Explicit opt-in for switching the main checkout; old hosts omit this. */
+  supportsCheckout?: boolean;
 }
 
-/** 工作端 worktree:list-branches 回包(本地分支列表 + 当前 HEAD 分支)。 */
+/** 工作端 worktree:list-branches 回包(本地分支列表 + 当前 HEAD 分支 + 可选远端默认分支)。 */
 export interface MobileWorktreeListBranchesResult {
   branches: string[];
   current: string;
+  remoteDefaultBranch?: string;
 }
 
 /** 工作端 worktree:create 元信息(形状对齐被控端 WorktreeMeta)。 */
@@ -516,17 +526,32 @@ export interface MobileMakerTransport {
   refreshPluginEngines(): Promise<void>;
   /**
    * 被控电脑的模型组配置(model-groups.md §6.3)。旧电脑没有该 channel 时返回 null(不显示模型组)。
+   * 新电脑传 `{ includeSourceRoutes: true }` 以同时取回供应商合并路由与展开路由；旧电脑忽略该参数。
    * 内容按不可信数据交给调用方解析。
    */
   listModelGroups(): Promise<unknown | null>;
   /** 请被控电脑按它的模式选来源；返回那台的选路结果(按不可信数据解析)。 */
-  resolveModelGroup(request: { selection: { type: 'route'; id: string }; context?: { hasImages?: boolean }; location?: { agentDeviceId: string | null } }): Promise<unknown>;
+  resolveModelGroup(request: {
+    existingSession?: true;
+    selection: { type: 'route'; id: string };
+    context?: { hasImages?: boolean; effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast' };
+    location?: { agentDeviceId: string | null; sshHostId?: string };
+  }): Promise<unknown>;
   commitModelGroupDecision(decisionId: string): Promise<void>;
   bindModelGroupSession(request: {
     sessionId: string;
     selection: { type: 'route'; id: string };
-    route: { agentKind: 'cc' | 'codex' | 'pi'; providerId: string; model: string; agentDeviceId?: string };
-  }): Promise<void>;
+    route?: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; model: string; agentDeviceId?: string; accountId?: string };
+    taskEffort?: boolean;
+    taskEffortLevel?: string;
+    deferSelection?: { effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } };
+  }): Promise<unknown>;
+  /** 解除该任务的智能路由持续托管绑定(保留当前模型)；旧电脑没有该 channel 时返回 { unbound: false }。 */
+  unbindModelGroupSession(sessionId: string): Promise<{ unbound: boolean }>;
+  /** 读取该任务的智能路由绑定投影；旧电脑没有该 channel 时返回 null。 */
+  getModelGroupSessionBinding(sessionId: string): Promise<unknown | null>;
+  /** 任务出错时向被控电脑询问同一路由内的下一个可用来源；旧电脑返回 null。 */
+  getModelGroupSwitchOffer(sessionId: string, options?: { providerGroupExhausted?: boolean }): Promise<unknown | null>;
   /** 请被控电脑在任务里写模型组那一行说明(远程不能裸写消息)。 */
   writeModelGroupRouteNote(request: { sessionId: string; note: Record<string, unknown> }): Promise<void>;
   getSessionTree(sessionId: string): Promise<unknown | null>;
@@ -618,7 +643,7 @@ export interface MobileMakerTransport {
     sessionId: string,
     model: string,
     providerId?: string,
-    selection?: { effort: string | null; fastMode: boolean | 'ultrafast' },
+    selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; taskChoice?: true },
   ): Promise<{ deferred?: boolean; superseded?: boolean } | undefined>;
   /**
    * 登记跨 Agent 切换意图；真正切换在下一条消息发送时由 desktop main 执行。
@@ -639,7 +664,7 @@ export interface MobileMakerTransport {
   getSessionAgentSwitchIntent(
     sessionId: string,
   ): Promise<MobileSessionAgentSwitchIntent | null>;
-  setEffort(sessionId: string, effort: string): Promise<void>;
+  setEffort(sessionId: string, effort: string, options?: { taskChoice?: true }): Promise<void>;
   setPermissionMode(sessionId: string, mode: string): Promise<void>;
   /** 计划模式一级开关(#494 新协议,capabilities.planMode.supported 时可用);
    *  被控端武装 live 会话并持久化 planModeEnabled,一次性消耗后经 sessions:patched 回流。 */
@@ -737,6 +762,11 @@ export interface MobileMakerTransport {
         | { sessionId: string; path: string; recoveryKey?: never }
         | { sessionId: string; recoveryKey: string; path?: never },
     ): Promise<{ discarded: true; branchDeleted?: boolean }>;
+    branchSyncStatus?(req: import('@/session/useMobileBranchSync').MobileBranchSyncRequest): Promise<import('@/session/useMobileBranchSync').MobileBranchSyncStatus>;
+    syncBranch?(req: import('@/session/useMobileBranchSync').MobileBranchSyncRequest): Promise<import('@/session/useMobileBranchSync').MobileBranchSyncReply>;
+    checkout?(req: import('@/session/useMobileCheckout').MobileCheckoutRequest): Promise<import('@/session/useMobileCheckout').MobileCheckoutReply>;
+    restoreStatus?(sessionId: string): Promise<import('@/session/worktreeRestoreBannerModel').MobileWorktreeRestoreStatus>;
+    restoreForSession?(sessionId: string): Promise<import('@/session/worktreeRestoreBannerModel').MobileWorktreeRestoreResult>;
   };
   listAgentCommands(
     agentKind: MobileAgentKind,
@@ -785,6 +815,8 @@ export interface MobileMakerTransport {
     sourceSessionId: string,
     messageClientId: string,
   ): Promise<RemoteSession>;
+  getForkCapabilities(): Promise<{ forkRequestVersion?: number; historyHandoff?: boolean }>;
+  requestFork(request: import('@cindy/maker-shared/fork-request').ForkRequest): Promise<import('@cindy/maker-shared/fork-request').ForkReceipt<RemoteSession>>;
   forkStripEncrypted(sourceSessionId: string): Promise<RemoteSession>;
   rewindPreview(
     sessionId: string,
@@ -794,7 +826,7 @@ export interface MobileMakerTransport {
     sessionId: string,
     clientId: string,
     /** requireLatestUser:编辑最后一条消息专用,被控端权威核对目标仍是最新用户消息。 */
-    opts?: { allowFileRestore?: boolean; requireLatestUser?: boolean },
+    opts?: { allowFileRestore?: boolean; requireLatestUser?: boolean; confirmedBatchClientIds?: readonly string[] },
   ): Promise<RemoteSession>;
   deleteMessage(
     sessionId: string,
@@ -813,11 +845,20 @@ export interface MobileMakerTransport {
     enable(leadSessionId: string, options: MobileOrcaEnableOptions): Promise<MobileOrcaEnableResult>;
     disable(leadSessionId: string): Promise<unknown>;
     createWorker(input: MobileOrcaCreateWorkerInput): Promise<MobileOrcaCreateWorkerResult>;
+    dispatchUiAssignment(
+      leadSessionId: string,
+      workerSessionId: string,
+      initialTask: string,
+      snapshotBeforeMs: number,
+      waitForLeadHistory?: boolean,
+    ): Promise<unknown>;
     listWorkers(leadSessionId: string): Promise<unknown>;
     getTeamByWorkerSession(workerSessionId: string): Promise<unknown>;
     switchFocus(leadSessionId: string, workerIdOrLabel: string): Promise<unknown>;
+    idleWorker(leadSessionId: string, workerId: string): Promise<unknown>;
     acknowledgeDone(leadSessionId: string, workerId: string): Promise<unknown>;
     archiveWorker(leadSessionId: string, workerId: string): Promise<unknown>;
+    updateWorker(input: MobileOrcaUpdateWorkerInput): Promise<unknown>;
     getCollaborationSettings(): Promise<unknown>;
     /**
      * 创建 Worker 的角色清单与每个角色记的任务、权限、模型：只存在任务所在的电脑上，手机不留副本。
@@ -825,6 +866,7 @@ export interface MobileMakerTransport {
      */
     getWorkerRoles(): Promise<unknown>;
     applyWorkerRoles(mutation: OrcaWorkerRolesMutation): Promise<unknown>;
+    workerPermissionPreference(request?: { kind: 'reset'; confirmedFullAccess: boolean }): Promise<unknown>;
   };
   /**
    * 会话未读已读回执:手机端真实展示会话内容后,清掉被控端该会话的未读态
@@ -855,7 +897,10 @@ export interface MobileMakerTransport {
   };
   schedule: {
     listSidebarIndexRuns?(): Promise<{ runs?: unknown[] }>;
-    list(filter?: ScheduleListFilter): Promise<RemoteSchedule[]>;
+    list(
+      filter?: ScheduleListFilter,
+      options?: { sessionBindings?: boolean; summaryOnly?: boolean },
+    ): Promise<RemoteSchedule[]>;
     get(id: string): Promise<RemoteSchedule>;
     listTemplates(): Promise<RemoteScheduleTemplate[]>;
     createFromTemplate(
@@ -906,13 +951,17 @@ export interface MobileMakerTransport {
       sessionId: string,
       opts?: { keepQueue?: boolean; pauseQueue?: boolean },
     ): Promise<InputProjection>;
-    resume(sessionId: string): Promise<InputProjection>;
+    resume(sessionId: string, opts?: { resumeExecution?: boolean }): Promise<InputProjection>;
     retryImageDelivery(sessionId: string, imageId: string): Promise<void>;
-    retryLastError(sessionId: string): Promise<InputProjection>;
+    retryLastError(
+      sessionId: string,
+      opts?: { ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+    ): Promise<InputProjection>;
     clearError(sessionId: string): Promise<InputProjection>;
     /** 取消账号限额重置后的自动继续;老被控端没有该通道时会被拒(调用方只在投影带等待时显示入口)。 */
     cancelUsageLimitWait(sessionId: string): Promise<InputProjection>;
     remove(sessionId: string, clientId: string): Promise<InputProjection>;
+    mutateUnsent(sessionId: string, mutation: UnsentInputMutation): Promise<InputProjection>;
     updateText(
       sessionId: string,
       clientId: string,
@@ -949,7 +998,10 @@ export interface MobileMakerTransport {
     listDir(path: string, canonicalDirectory?: boolean): Promise<RemoteDirectoryListResult>;
     statPath(path: string): Promise<RemotePathStatResult>;
     mkdirP(path: string): Promise<{ resolvedPath: string }>;
-    readTextFilePreview(path: string, options?: { allowFileTransfer?: boolean; signal?: AbortSignal }): Promise<RemoteTextFilePreviewResult>;
+    readTextFilePreview(
+      path: string,
+      options?: { allowFileTransfer?: boolean; signal?: AbortSignal; ssh?: RemoteMediaSshContext | null },
+    ): Promise<RemoteTextFilePreviewResult>;
   };
   /** 完整文件浏览(workdir 相对路径语义,被控端 file-browser:remote-op 聚合通道)。 */
   fileBrowser: {
@@ -978,6 +1030,10 @@ export interface MobileMakerTransport {
       relPath: string,
       opts?: { acceptGzip?: boolean },
     ): Promise<FileBrowserReadFileResult>;
+    stat(
+      workdir: string,
+      relPath: string,
+    ): Promise<{ type: 'file' | 'directory'; size: number; mtimeMs: number }>;
     listAllFiles(
       workdir: string,
       cap?: number,
@@ -1016,7 +1072,9 @@ export interface MobileOrcaEnableOptions {
   delegateTask?: string;
   executionDeviceId?: string;
   workingDir?: string;
-  workerPermissionMode: OrcaWorkerPermissionMode;
+  workerPermissionMode?: OrcaWorkerPermissionMode;
+  /** 表单显示「跟随默认」：被控端按 Lead 权限解析，不用团队级显式权限替换。 */
+  followsWorkerPermissionDefault?: true;
   /** 首个 Worker 的 Agent 所在电脑(远程供应商)；null = 被控电脑。只发给声明 supportsOrcaWorkerAgentDevice 的被控端。 */
   agentDeviceId?: string | null;
 }
@@ -1039,7 +1097,9 @@ export interface MobileOrcaCreateWorkerInput {
   effort?: string;
   fast?: boolean | 'ultrafast';
   providerId?: string;
-  workerPermissionMode: OrcaWorkerPermissionMode;
+  workerPermissionMode?: OrcaWorkerPermissionMode;
+  /** 表单显示「跟随默认」：被控端按 Lead 权限解析，不用团队级显式权限替换。 */
+  followsWorkerPermissionDefault?: true;
   initialTask?: string;
   executionDeviceId?: string;
   workingDir?: string;
@@ -1052,6 +1112,14 @@ export interface MobileOrcaCreateWorkerResult {
   workerId?: string;
   workerSessionId?: string;
   softLimitExceeded?: boolean;
+}
+
+/** `maker:worker:update` 的 body：只传实际改过的字段，避免覆盖 Lead 期间做的修改。 */
+export interface MobileOrcaUpdateWorkerInput {
+  leadSessionId: string;
+  workerId: string;
+  role?: string;
+  label?: string;
 }
 
 export type SessionMetaPatch = Partial<
@@ -1277,14 +1345,39 @@ export function createMobileMakerTransport({
           throw error;
         }),
     listModelGroups: () =>
-      call<unknown>("model-groups:get", [])
+      call<unknown>("model-groups:get", [{ includeSourceRoutes: true }])
         .catch((error: unknown) => {
-          if (isPluginCatalogUnsupportedError(error)) return null;
+          const reason = formatRemoteError(error).replace(/^\[IPC_ERROR\]\s*/, '').trim();
+          // A local transport or shared-scope refusal doesn't prove the computer lacks model groups.
+          if (/^\[UNSUPPORTED_CAPABILITY\](?:\s|$)/.test(reason)
+            || /^\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\] channel 'model-groups:get' not allowed remotely$/.test(reason)
+            || reason === "[NOT_FOUND] no local IPC handler for channel 'model-groups:get'") return null;
           throw error;
         }),
     resolveModelGroup: (request) => call<unknown>("model-groups:resolve", [request]),
     commitModelGroupDecision: async (decisionId) => { await call("model-groups:commit", [decisionId]); },
-    bindModelGroupSession: async (request) => { await call("model-groups:bind-session", [request]); },
+    bindModelGroupSession: (request) => call<unknown>("model-groups:bind-session", [request]),
+    unbindModelGroupSession: (sessionId) =>
+      call<{ unbound: boolean }>("model-groups:unbind-session", [{ sessionId }])
+        .catch((error: unknown) => {
+          if (isPluginCatalogUnsupportedError(error)) return { unbound: false };
+          throw error;
+        }),
+    getModelGroupSessionBinding: (sessionId) =>
+      call<unknown | null>("model-groups:get-session-binding", [{ sessionId }])
+        .catch((error: unknown) => {
+          if (isPluginCatalogUnsupportedError(error)) return null;
+          throw error;
+        }),
+    getModelGroupSwitchOffer: (sessionId, options) =>
+      call<unknown | null>("model-groups:switch-offer", [{
+        sessionId,
+        ...(options?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+      }])
+        .catch((error: unknown) => {
+          if (isPluginCatalogUnsupportedError(error)) return null;
+          throw error;
+        }),
     writeModelGroupRouteNote: async (request) => { await call("model-groups:route-note", [request]); },
     getPluginEngineUsage: async (key, sessionId) => {
       if (isSharedTaskPeer(deviceId) || !isCurrent()) return null;
@@ -1397,8 +1490,8 @@ export function createMobileMakerTransport({
       ),
     getSessionAgentSwitchIntent: (sessionId) =>
       call("maker:get-session-agent-switch-intent", [sessionId]),
-    setEffort: (sessionId, effort) =>
-      call("maker:set-effort", [sessionId, effort]),
+    setEffort: (sessionId, effort, options) =>
+      call("maker:set-effort", options?.taskChoice ? [sessionId, effort, { taskChoice: true }] : [sessionId, effort]),
     setPermissionMode: (sessionId, mode) =>
       call("maker:set-permission-mode", [sessionId, mode]),
     setPlanMode: (sessionId, enabled) =>
@@ -1499,6 +1592,12 @@ export function createMobileMakerTransport({
         call("worktree:discard-precreated", [input]),
       cancelPrecreated: (input) =>
         call("worktree:cancel-precreated", [input]),
+      branchSyncStatus: (req) => call("worktree:branch-sync-status", [req]),
+      syncBranch: (req) => call("worktree:sync-branch", [req]),
+      checkout: (req) => call("worktree:checkout", [req]),
+      restoreStatus: (sessionId) => call("worktree:restore-status", [sessionId]),
+      restoreForSession: (sessionId) =>
+        call("worktree:restore-for-session", [sessionId]),
     },
     listAgentCommands: (agentKind, opts) =>
       call("maker:list-agent-commands", opts ? [agentKind, opts] : [agentKind]),
@@ -1526,6 +1625,8 @@ export function createMobileMakerTransport({
       call("maker:get-context-usage", [sessionId, createOpts]),
     fork: (sourceSessionId, messageClientId) =>
       call("maker:fork", [sourceSessionId, messageClientId]),
+    getForkCapabilities: () => call('maker:fork', [{ action: 'capabilities' }]),
+    requestFork: (request) => call('maker:fork', [request]),
     forkStripEncrypted: (sourceSessionId) =>
       call("maker:fork-strip-encrypted", [sourceSessionId]),
     rewindPreview: (sessionId, clientId) =>
@@ -1546,19 +1647,37 @@ export function createMobileMakerTransport({
         call("maker:session:enable-orca", [leadSessionId, options]),
       disable: (leadSessionId) => call("maker:session:disable-orca", [leadSessionId]),
       createWorker: (input) => call("maker:worker:create", [input]),
+      dispatchUiAssignment: (
+        leadSessionId,
+        workerSessionId,
+        initialTask,
+        snapshotBeforeMs,
+        waitForLeadHistory = false,
+      ) =>
+        call("maker:worker:dispatch-ui-assignment", [
+          leadSessionId,
+          workerSessionId,
+          initialTask,
+          snapshotBeforeMs,
+          waitForLeadHistory,
+        ]),
       listWorkers: (leadSessionId) =>
         call("local-db:orca-workflows:list-workers-by-lead", [leadSessionId]),
       getTeamByWorkerSession: (workerSessionId) =>
         call("local-db:orca-workflows:get-by-worker-session", [workerSessionId]),
       switchFocus: (leadSessionId, workerIdOrLabel) =>
         call("maker:worker:switch-focus", [{ leadSessionId, workerIdOrLabel }]),
+      idleWorker: (leadSessionId, workerId) =>
+        call("maker:worker:idle", [{ leadSessionId, workerId }]),
       acknowledgeDone: (leadSessionId, workerId) =>
         call("maker:worker:acknowledge-done", [{ leadSessionId, workerId }]),
       archiveWorker: (leadSessionId, workerId) =>
         call("maker:worker:archive", [{ leadSessionId, workerId }]),
+      updateWorker: (input) => call("maker:worker:update", [input]),
       getCollaborationSettings: () => call("maker:collaboration-settings:get"),
       getWorkerRoles: () => call(ORCA_WORKER_ROLES_GET),
       applyWorkerRoles: (mutation) => call(ORCA_WORKER_ROLES_APPLY, [mutation]),
+      workerPermissionPreference: (request) => call(ORCA_WORKER_PERMISSION_PREFERENCE, request ? [request] : []),
     },
     clearSessionAttention: (sessionId, intent) =>
       call("notification:clear-session-attention", [sessionId, intent]),
@@ -1574,7 +1693,11 @@ export function createMobileMakerTransport({
     schedule: {
       listSidebarIndexRuns: () =>
         call("maker:schedule:list-sidebar-index-runs"),
-      list: (filter) => call("maker:schedule:list", filter ? [filter] : []),
+      list: (filter, options) =>
+        call(
+          "maker:schedule:list",
+          options ? [filter ?? null, options] : filter ? [filter] : [],
+        ),
       get: (id) => call("maker:schedule:get", [id]),
       listTemplates: () => call("maker:schedule:list-templates"),
       createFromTemplate: (input) =>
@@ -1615,16 +1738,31 @@ export function createMobileMakerTransport({
         if (!isCurrent()) throw new Error('Message steer superseded');
         return call("maker:input:steer", [sessionId, expanded, opts]);
       },
-      stop: (sessionId, opts) => call("maker:input:stop", [sessionId, opts]),
-      resume: (sessionId) => call("maker:input:resume", [sessionId]),
+      stop: (sessionId, opts) => {
+        const stopRequestId = Math.floor(Math.random() * 0x1_0000_0000).toString(16).padStart(8, '0');
+        mobileDebugLog("info", "device-link", "explicit stop sent", { request: stopRequestId });
+        return call("maker:input:stop", [sessionId, { ...opts, stopRequestId }]);
+      },
+      resume: (sessionId, opts) => call("maker:input:resume", opts === undefined ? [sessionId] : [sessionId, opts]),
       retryImageDelivery: (sessionId, imageId) => call("maker:images:retry", [sessionId, imageId]),
-      retryLastError: (sessionId) =>
-        call("maker:input:retry-last-error", [sessionId]),
+      retryLastError: (sessionId, opts) => {
+        const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === "string"
+          ? opts.confirmedRecoveryClientId.trim()
+          : undefined;
+        return call(
+          "maker:input:retry-last-error",
+          opts?.ownerConfirmed === true && confirmedRecoveryClientId
+            ? [sessionId, { ownerConfirmed: true, confirmedRecoveryClientId }]
+            : [sessionId],
+        );
+      },
       clearError: (sessionId) => call("maker:input:clear-error", [sessionId]),
       cancelUsageLimitWait: (sessionId) =>
         call("maker:input:cancel-usage-limit-wait", [sessionId]),
       remove: (sessionId, clientId) =>
         call("maker:input:remove", [sessionId, clientId]),
+      mutateUnsent: (sessionId, unsentInput) =>
+        call("maker:input:remove", [sessionId, null, { unsentInput }]),
       updateText: async (
         sessionId,
         clientId,
@@ -1719,6 +1857,8 @@ export function createMobileMakerTransport({
           relPath,
           ...(opts?.acceptGzip ? { acceptGzip: true } : {}),
         }),
+      stat: (workdir, relPath) =>
+        call("file-browser:remote-op", [{ op: "stat", workdir, relPath }]),
       listAllFiles: (workdir, cap) =>
         call("file-browser:remote-op", [
           { op: "listAllFiles", workdir, ...(cap ? { cap } : {}) },
@@ -1746,3 +1886,4 @@ export function createMobileMakerTransport({
     },
   };
 }
+import type { UnsentInputMutation } from '@cindy/device-link';

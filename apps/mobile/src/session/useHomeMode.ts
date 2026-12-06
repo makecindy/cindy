@@ -2,7 +2,7 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { useAuth, type MobileUser } from '@/auth/AuthContext';
 import {
   readHomeNavigationPreferences, saveHomeNavigationPreferences,
-  type HomeNavigationPreferences, type LastTeammateIdentity,
+  type HomeNavigationPreferences, type HomeTeammatesViewMode, type LastTeammateIdentity,
 } from './homeViewPreferenceStore';
 import { startBoundedStartupRead } from './mobileHomeStartup';
 
@@ -14,10 +14,18 @@ interface Snapshot {
   hydrated: boolean;
   lastTeammate: LastTeammateIdentity | null;
   teammatesCollapsed: boolean;
+  teammatesViewMode: HomeTeammatesViewMode;
   showCollapsedTeammateAvatars: boolean;
   inboxShowCollapsedTeammateAvatars: boolean;
 }
-const initial: Snapshot = { hydrated: false, lastTeammate: null, teammatesCollapsed: false, showCollapsedTeammateAvatars: true, inboxShowCollapsedTeammateAvatars: true };
+const initial: Snapshot = {
+  hydrated: false,
+  lastTeammate: null,
+  teammatesCollapsed: false,
+  teammatesViewMode: 'list',
+  showCollapsedTeammateAvatars: true,
+  inboxShowCollapsedTeammateAvatars: true,
+};
 type NavigationPatch = Partial<Omit<Snapshot, 'hydrated'>>;
 interface Entry { snapshot: Snapshot; edits: NavigationPatch; loading?: Promise<void> }
 const entries = new Map<string, Entry>();
@@ -73,9 +81,18 @@ export function useHomeMode(mode: 'tasks' | 'inbox' = 'tasks') {
   }, [entry, owner]);
   const selectTeammate = useCallback((identity: LastTeammateIdentity) => update({ lastTeammate: identity }), [update]);
   const setTeammatesCollapsed = useCallback((teammatesCollapsed: boolean) => update({ teammatesCollapsed }), [update]);
+  const setTeammatesViewMode = useCallback((teammatesViewMode: HomeTeammatesViewMode) => update({ teammatesViewMode }), [update]);
   const avatarKey = mode === 'inbox' ? 'inboxShowCollapsedTeammateAvatars' : 'showCollapsedTeammateAvatars';
   const setShowCollapsedTeammateAvatars = useCallback((enabled: boolean) => update({ [avatarKey]: enabled }), [avatarKey, update]);
-  return { ...snapshot, showCollapsedTeammateAvatars: snapshot[avatarKey], owner, selectTeammate, setTeammatesCollapsed, setShowCollapsedTeammateAvatars };
+  return {
+    ...snapshot,
+    showCollapsedTeammateAvatars: snapshot[avatarKey],
+    owner,
+    selectTeammate,
+    setTeammatesCollapsed,
+    setTeammatesViewMode,
+    setShowCollapsedTeammateAvatars,
+  };
 }
 
 /** Hold the startup splash until the home's teammate section knows its stored collapse state. */

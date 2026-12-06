@@ -34,6 +34,8 @@ export type RemoteMessageRole =
   | 'agent_switch';
 
 export interface RemoteSession {
+  pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
+  pluginPageActivityPhase?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['pluginPageActivityPhase'];
   /** Explicit host project membership; older hosts fall back to workingDir. */
   projectDir?: string | null;
   tags?: import('@cindy/maker-shared').TaskTag[];
@@ -51,8 +53,8 @@ export interface RemoteSession {
   fastMode: boolean | 'ultrafast';
   /** Temporary host runtime route; optional for older controlled Desktop versions. */
   runtimeGeneration?: number;
-  runtimeBaseline?: RemoteSessionRuntimeProfile;
-  runtimeEffective?: RemoteSessionRuntimeProfile;
+  runtimeBaseline?: RemoteSessionRuntimeProfile | null;
+  runtimeEffective?: RemoteSessionRuntimeProfile | null;
   runtimePending?: RemoteSessionRuntimePending | null;
   /** 计划模式一级开关(#494,与 permissionMode 正交)。被控端 sessionToCamel 带出,
    *  一次性消耗(plan_mode_changed)后经 sessions:patched 回流置 false;老被控端缺省。 */
@@ -91,8 +93,14 @@ export interface RemoteSession {
    * 内置引擎的展示与切换链路只读 agentSwitchIntent，插件引擎由模型选择器单独呈现。
    */
   pluginEngineSwitchIntent?: import('./pluginEngines').MobilePluginEngineSwitchIntent | null;
+  /** 智能路由持续托管投影(旧电脑缺省，解除托管时为 null)。 */
+  modelGroupBinding?: RemoteSessionModelGroupBinding | null;
   /** 任务来源；null = 已确认是普通任务，缺省 = 来源未知（任务入口须先向电脑核对）。 */
   source?: string | null;
+  /** 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。 */
+  imChannel?: string | null;
+  /** 最近一条有效 user 消息是否由自动化任务发出（不含官方 IM hook）。旧主机缺省。 */
+  lastUserTurnFromAutomation?: boolean;
   sideChatPromoted?: true;
   companion?: import("./teammateTaskSource").TaskCompanion;
   taskTeammate?: import("./teammateTaskSource").TaskTeammate | null;
@@ -110,6 +118,17 @@ export interface RemoteSession {
     workerLabel: string;
     releasedAt?: number;
   } | null;
+  /** 由另一个任务通过 send_to_session（create 模式）新建时的来源任务元数据。旧端缺省。 */
+  createdBySession?: {
+    kind: 'session';
+    sessionId: string;
+    messageClientId?: string;
+    title?: string;
+    deviceId?: string;
+    deviceName?: string;
+    botId?: string;
+    botName?: string;
+  } | null;
   parentSessionId?: string | null;
   forkedAtMessageId?: string | null;
   pinnedAt?: string | null;
@@ -117,6 +136,13 @@ export interface RemoteSession {
   /** Host-authoritative IM attachment flag returned by `local-db:sessions:get`. */
   imAttached?: boolean;
   snoozedAt?: string | null;
+  /** Host time when the task was explicitly archived (ISO 8601). Missing on older hosts and legacy/idle-archived rows. */
+  archivedAt?: string | null;
+  /**
+   * Host time of the last inbox Done on a task that stays open (active automation or pin), ISO 8601.
+   * null = never handled; missing = the host predates it, so reading still settles the task.
+   */
+  inboxHandledAt?: string | null;
   userSendAt: string | null;
   lastActivityAt?: string | null;
   createdAt: string;
@@ -139,8 +165,28 @@ export interface RemoteSession {
    *  createSession 还没确认,会话页据此禁发(输入可编辑存草稿)、syncSession 守卫
    *  跳过 NOT_FOUND。fresh 对象来自服务器,天然无此标记,权威 upsert 后自净。 */
   pendingLocalCreation?: boolean;
+  /** A phone-only preview until its host confirms creation. Never belongs in the cold task list. */
+  creationPreviewOnly?: boolean;
   /** Local retry state for a side chat whose fork has not been acknowledged. */
   sideChatCreationError?: 'session.sideChat.unsupported' | 'session.sideChat.waitForReply' | 'session.sideChat.createFailed';
+}
+
+export interface RemoteSessionModelGroupBinding {
+  selection: { type: 'route'; id: string; deviceId?: string };
+  routeName: string;
+  parentId?: string;
+  parentName?: string;
+  isSourceRoute?: true;
+  autoSwitch: boolean;
+  pendingSwitch?: true;
+  /** 用户在本任务内手动调过思考强度；发前/换源时沿用目标档位（不支持时就近钳位）。 */
+  taskEffort?: true;
+  /** 用户手动选定的目标思考强度（多跳换源时按原目标就近钳位）。 */
+  taskEffortLevel?: string;
+  /** 路由处于 pendingSwitch 延迟选源态时用户已选的思考强度。 */
+  deferredEffort?: string;
+  /** 路由处于 pendingSwitch 延迟选源态时用户已选的速度档位。 */
+  deferredFastMode?: boolean | 'ultrafast';
 }
 
 export interface RemoteSessionRuntimeProfile {
@@ -313,6 +359,8 @@ export type ContinuationInFlightProjectionCapability = 'unknown' | 'legacy' | 's
 export interface InputProjection {
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];
+  unsentInputs?: UnsentInput<QueuedRemoteMessage>[];
+  withdrawnQueueClientIds?: string[];
   /** 当前会话的实时引擎不支持同轮插话（老被控端缺省 = 按支持处理）。 */
   steerUnsupported?: boolean;
   steeringQueueClientIds: string[];
@@ -349,6 +397,11 @@ export interface InputProjection {
    * 无人处理时桌面端自动继续。老被控端缺省 = 无等待。
    */
   usageLimitWait?: { resumeAt: number } | null;
+  /**
+   * 断网/远端设备不可达持久化等待(对齐桌面 AgentInputProjection.networkRecoveryWait)。
+   * 老被控端缺省 = 无等待。
+   */
+  networkRecoveryWait?: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
 }
 
 export interface PendingInteraction {
@@ -361,3 +414,4 @@ export interface PendingInteraction {
   };
   persistId?: string;
 }
+import type { UnsentInput } from '@cindy/device-link';

@@ -34,6 +34,8 @@ import {
   type GhostPipeEventPush,
   type InstalledGhost,
 } from '../../../shared/ghost';
+import { createModelRequestPayloadRunner } from '../../maker-ipc/runtimeModelRequestCore.js';
+import { createToolResultRetention } from '../toolResultRetention.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 import { createSubscriptionGatewayReader } from '../runtimePluginHostCore.js';
@@ -2337,6 +2339,78 @@ describe('control points', () => {
     await vi.advanceTimersByTimeAsync(0);
     gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[1].payload as { hookId: string }).hookId, action: 'route', route: { agentKind: 'pi' } });
     expect(await invalid).toMatchObject({ action: 'skip', failure: true });
+  });
+
+  // Unit boundary: one scoped payload, including its preview and token, must never
+  // reach transport after revocation. Ordinary runtime approval tests cannot catch this.
+  it('checks companion scope before payload delivery and again before accepting a transform', async () => {
+    const point = 'will-model-request' as const;
+    const { gw, sent, running } = makeGateway({
+      listGhosts: () => [{ ...ghost('r1', { hooks: [point] }), approvedControlPoints: [point] }],
+    });
+    running.add('r1');
+    const data = {
+      sessionId: 'companion-chat',
+      phase: 'payload' as const,
+      route: { agentKind: 'pi' as const, model: 'm1', providerId: 'p' },
+      request: { model: 'm1', input: '__cindy_retained__:aaaaaaaaaaaaaaaa' },
+      retained: [{ token: 'aaaaaaaaaaaaaaaa', chars: 6, preview: 'marker' }],
+    };
+    let granted = false;
+    const onDispatch = vi.fn();
+    const target = { pluginId: 'r1', onFailure: 'allow' as const,
+      payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => granted, prepareDelivery: onDispatch } };
+    await expect(gw.screenControlPoint(point, data, target)).resolves.toEqual({ action: 'allow' });
+    expect(sent).toHaveLength(0);
+    expect(onDispatch).not.toHaveBeenCalled();
+
+    granted = true;
+    const pending = gw.screenControlPoint(point, data, target);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toHaveLength(1);
+    expect(onDispatch).toHaveBeenCalledOnce();
+    granted = false;
+    gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId,
+      action: 'transform', request: { model: 'm1', input: 'rewritten' } });
+    await expect(pending).resolves.toEqual({ action: 'allow' });
+  });
+
+  // Unit: the runner and delivery gateway must agree on the plugin-visible
+  // token, while Pi receives its own placeholder back for native rehydration.
+  it('delivers only the companion alias and restores the bridge placeholder in the verdict', async () => {
+    const point = 'will-model-request' as const;
+    const { gw, sent, running } = makeGateway({
+      listGhosts: () => [{ ...ghost('r1', { hooks: [point] }), approvedControlPoints: [point] }],
+    });
+    running.add('r1');
+    const control = createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true,
+      screen: (...args) => gw.screenControlPoint(...args) });
+    const runner = createModelRequestPayloadRunner({
+      control: () => control, readSettings: () => undefined, retention: createToolResultRetention(),
+      rootDir: '.', readOwnerId: () => 'owner',
+    });
+    const token = 'aaaaaaaaaaaaaaaa';
+    const placeholder = `__cindy_retained__:${token}`;
+    const pending = runner.runPayload({
+      sessionId: 'main', route: { agentKind: 'pi', providerId: 'p', model: 'm1' },
+      request: { model: 'm1', input: placeholder },
+      preRetained: [{ token, preview: 'marker', chars: 6 }],
+      companionPayloadTargets: [{ pluginId: 'r1', onFailure: 'allow',
+        payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => true } }],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const { hookId, data } = sent[0].payload as unknown as {
+      hookId: string;
+      data: { retained: Array<{ token: string }>; request: { input: string } };
+    };
+    const alias = data.retained[0].token;
+    expect(alias).not.toBe(token);
+    expect(data.request.input).toBe(`__cindy_retained__:${alias}`);
+    gw.handleVerdict('r1', { type: 'event-verdict', hookId, action: 'transform',
+      request: { model: 'm1', input: data.request.input, max_tokens: 100 } });
+    await expect(pending).resolves.toEqual({
+      kind: 'transformed', request: { model: 'm1', input: placeholder, max_tokens: 100 },
+    });
   });
 
   it('rejects a runtime answer from an installation replaced during the ask', async () => {

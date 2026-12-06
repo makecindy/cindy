@@ -4,10 +4,27 @@
  */
 import { useSyncExternalStore } from 'react';
 
+import type {
+  SetupMigrationChecklistItem,
+  SetupMigrationFirstRunGuide,
+} from '../../../shared/setupMigration';
+
+export interface SetupMigrationOpenOptions {
+  /** Pre-selected source device id (e.g. from the get-started guide's detected source). */
+  initialDeviceId?: string;
+  /** Display name of `initialDeviceId` so the reading/error state never flashes an empty name. */
+  initialSourceName?: string;
+  /** Skip the source picker and read/review `initialDeviceId` immediately. */
+  autoPreview?: boolean;
+}
+
 export interface SetupMigrationDialogState {
   open: boolean;
   /** Bumps on every open so the dialog restarts from a clean state. */
   session: number;
+  initialDeviceId?: string;
+  initialSourceName?: string;
+  autoPreview?: boolean;
 }
 
 let state: SetupMigrationDialogState = { open: false, session: 0 };
@@ -18,12 +35,18 @@ function emit(next: SetupMigrationDialogState): void {
   for (const listener of listeners) listener();
 }
 
-export function openSetupMigration(): void {
-  emit({ open: true, session: state.session + 1 });
+export function openSetupMigration(options?: SetupMigrationOpenOptions): void {
+  emit({
+    open: true,
+    session: state.session + 1,
+    ...(options?.initialDeviceId ? { initialDeviceId: options.initialDeviceId } : {}),
+    ...(options?.initialSourceName ? { initialSourceName: options.initialSourceName } : {}),
+    ...(options?.autoPreview ? { autoPreview: true } : {}),
+  });
 }
 
 export function closeSetupMigration(): void {
-  if (state.open) emit({ ...state, open: false });
+  if (state.open) emit({ open: false, session: state.session });
 }
 
 export function subscribeSetupMigration(listener: () => void): () => void {
@@ -103,5 +126,57 @@ export function useSetupMigrationWalkthrough(): SetupMigrationWalkthroughState |
       };
     },
     getSetupMigrationWalkthrough,
+  );
+}
+
+/**
+ * Non-intrusive bottom offer banner used when:
+ * - sign-in detection finishes while the user is already typing/working elsewhere;
+ * - a previously unreachable old computer comes online on a later launch (`pending-offer`);
+ * - the window just reloaded after applying interface preferences while checklist items remain.
+ */
+export type SetupMigrationOfferBannerState =
+  | {
+      kind: 'returning-offer';
+      /** True when triggered from a deferred pending-offer check (dismiss persists to Main). */
+      persistent: boolean;
+      guide: SetupMigrationFirstRunGuide;
+    }
+  | {
+      kind: 'post-reload-checklist';
+      sourceName: string;
+      pendingCount: number;
+      checklist: SetupMigrationChecklistItem[];
+    };
+
+let offerBanner: SetupMigrationOfferBannerState | null = null;
+const offerBannerListeners = new Set<() => void>();
+
+function emitOfferBanner(next: SetupMigrationOfferBannerState | null): void {
+  offerBanner = next;
+  for (const listener of offerBannerListeners) listener();
+}
+
+export function showSetupMigrationOfferBanner(next: SetupMigrationOfferBannerState): void {
+  emitOfferBanner(next);
+}
+
+export function clearSetupMigrationOfferBanner(): void {
+  if (offerBanner !== null) emitOfferBanner(null);
+}
+
+export function getSetupMigrationOfferBanner(): SetupMigrationOfferBannerState | null {
+  return offerBanner;
+}
+
+export function useSetupMigrationOfferBanner(): SetupMigrationOfferBannerState | null {
+  return useSyncExternalStore(
+    (listener) => {
+      offerBannerListeners.add(listener);
+      return () => {
+        offerBannerListeners.delete(listener);
+      };
+    },
+    getSetupMigrationOfferBanner,
   );
 }

@@ -37,7 +37,7 @@ export function FastModeToggle({
     <button
       type="button"
       className={cn(
-        'flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-2',
+        'flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-2',
         'bg-transparent transition-colors hover:bg-[var(--model-trigger-hover)]',
       )}
       onClick={onToggle}

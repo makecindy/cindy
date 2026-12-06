@@ -1,5 +1,5 @@
 /*
- * 远程连接 V2 拓扑(DESIGN.md §4「Remote connection V2 topology」)。
+ * 远程连接 V2 拓扑(docs/design-rules/remote-connection-v2.md)。
  * 图块是 --surface-chip 底上的单色系统标志,平时 --text-secondary,悬停 / 浮层打开 / 有消息在走时
  * 提到 --text-primary;离线整块降到一半不透明。状态只用颜色(拓扑容器上定义):绿 --rcv2-ok 连着没消息
  * (实线、图块描边与图标绿)、蓝 --rcv2-live 有消息在走(蓝色流动虚线、图块描边与图标蓝并带柔光)、

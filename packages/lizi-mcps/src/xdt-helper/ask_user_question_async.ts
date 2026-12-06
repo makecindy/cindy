@@ -99,7 +99,7 @@ export function registerAsyncQuestionTool(
         const receipt = ask(context, questions);
         return okPayload({ ...receipt, status: 'pending' });
       } catch {
-        return errorPayload('QUESTION_UNAVAILABLE', 'No active task with question UI and same-turn input support.');
+        return errorPayload('QUESTION_UNAVAILABLE', 'No active task with question UI and answer delivery support.');
       }
     },
   });

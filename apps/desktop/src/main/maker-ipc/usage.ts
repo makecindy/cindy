@@ -6,6 +6,7 @@
  * handler 时拉起 Electron / runtime config 副作用。
  */
 
+import { captureScheduledBillingRecovery } from '../scheduler-host/billingHolds.js';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 import type { XaiSubscriptionUsageSnapshot } from '../../shared/xaiSubscriptionUsage.js';
 import { createHash } from 'node:crypto';
@@ -39,7 +40,8 @@ import {
   CodexWebUsageUnauthorizedError,
   fetchCodexWebUsageSnapshot,
 } from '../usage/codexWebUsage.js';
-import { app, powerMonitor } from 'electron';
+import { app } from 'electron';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { requireAppCapability } from '../appCapabilities.js';
 import { emptyUsageHistoryPayload, readUsageHistory } from '../usage/usageHistory.js';
 import { createUsageTaskDeltaCache, readUsageDeviceRows } from '../usage/usageDeviceRows.js';
@@ -77,6 +79,7 @@ import { peekClaudeCliLoginStatus } from '../maker-host/claude-native-cli-status
 import { readClaudeCliPlanUsage } from '../maker-host/claude-native-cli.desktop.js';
 import {
   codexPoolResetAccountGone,
+  codexResetProviderIdForAccount,
   observeSubscriptionAccountUsage,
   onSubscriptionAccountsChanged,
   pooledCodexResetTarget,
@@ -87,7 +90,7 @@ import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import {
   CodexResetAutoUse,
   parseCodexResetAutoUse,
-  shouldResetCodexAutoUseBackoffForAccountChange,
+  resolveCodexAutoUseAccountChangeAction,
 } from '../usage/codexResetAutoUse.js';
 import {
   detachedDefaultCodexHome,
@@ -102,6 +105,15 @@ import { createCodexRateLimitResetService } from '../usage/codexRateLimitReset.j
 
 import { createElectronIpcHandlerRegistry } from './electronIpcRegistry.js';
 import { registerMakerUsageHandlers } from './usageHandlers.js';
+import {
+  clearClaudeAccountCapacity,
+  clearCodexProviderCapacityQuota,
+  flushSubscriptionCapacityStore,
+  observeClaudeCapacityQuota,
+  observeCodexProviderCapacityQuota,
+  observeXaiCapacityQuota,
+  readSubscriptionCapacityForTarget,
+} from '../usage/subscriptionCapacityQuota.js';
 
 const log = createLogger('maker-ipc:usage');
 
@@ -134,8 +146,14 @@ const claudeSubscriptionUsageReader = createClaudeSubscriptionUsageReader({
     const planDisplayName = peekClaudeCliLoginStatus()?.planDisplayName ?? null;
     return { ...snapshot, ...(subscriptionType ? { subscriptionType } : {}), ...(planTier ? { planTier } : {}), planDisplayName };
   },
-  recordSnapshot: recordClaudeSubscriptionUsageSnapshot,
-  clearSnapshot: clearClaudeSubscriptionUsageSnapshot,
+  recordSnapshot: async (snapshot) => {
+    observeClaudeCapacityQuota('default', snapshot, snapshot.updatedAt ?? Date.now());
+    await recordClaudeSubscriptionUsageSnapshot(snapshot);
+  },
+  clearSnapshot: async () => {
+    clearClaudeAccountCapacity('default');
+    await clearClaudeSubscriptionUsageSnapshot();
+  },
   readCachedSnapshot: readClaudeSubscriptionUsageSnapshot,
   now: () => Date.now(),
   onRefreshError: (err) => {
@@ -183,13 +201,17 @@ async function readXaiCredentialsInfo(): Promise<{ accessToken: string } | null>
 }
 
 const xaiSubscriptionUsageReader = createXaiSubscriptionUsageReader({
+  captureBillingRecovery: () => captureScheduledBillingRecovery('xai'),
   readCredentials: readXaiCredentialsInfo,
   fetchSnapshot: (credentials) =>
     fetchXaiSubscriptionUsageSnapshot({
       accessToken: credentials.accessToken,
       fetchFn: outboundFetch,
     }),
-  recordSnapshot: recordXaiSubscriptionUsageSnapshot,
+  recordSnapshot: async (snapshot) => {
+    observeXaiCapacityQuota('xai', snapshot, snapshot.updatedAt ?? Date.now());
+    await recordXaiSubscriptionUsageSnapshot(snapshot);
+  },
   clearSnapshot: clearXaiSubscriptionUsageSnapshot,
   readCachedSnapshot: readXaiSubscriptionUsageSnapshot,
   now: () => Date.now(),
@@ -272,8 +294,16 @@ export function readCodexAccountUsageSnapshotWithWebRefresh(
       return credentials;
     },
     fetchWebUsageSnapshot: fetchCodexWebUsageSnapshot,
-    recordSnapshot: (snapshot) => scope === activeOwnerScopeKey() ? recordCodexAccountUsageSnapshot(snapshot, providerId) : Promise.resolve(),
-    clearSnapshot: () => scope === activeOwnerScopeKey() ? clearCodexAccountUsageSnapshot(providerId) : Promise.resolve(),
+    recordSnapshot: (snapshot) => {
+      if (scope !== activeOwnerScopeKey()) return Promise.resolve();
+      observeCodexProviderCapacityQuota(providerId, snapshot, snapshot.updatedAt ?? Date.now());
+      return recordCodexAccountUsageSnapshot(snapshot, providerId);
+    },
+    clearSnapshot: () => {
+      if (scope !== activeOwnerScopeKey()) return Promise.resolve();
+      clearCodexProviderCapacityQuota(providerId);
+      return clearCodexAccountUsageSnapshot(providerId);
+    },
     readCachedSnapshot: () => !isAppSessionBoundaryPending() && scope === activeOwnerScopeKey() ? readCodexAccountUsageSnapshot(providerId) : Promise.resolve(null),
     now: () => Date.now(),
     isUnauthorizedError: (err) => err instanceof CodexWebUsageUnauthorizedError,
@@ -361,7 +391,14 @@ export function registerMakerUsageIpc(maker: Maker): void {
       assertScope();
       return { email: identity, accountId };
     },
-    recordRateLimitSnapshot: (snapshot) => scope === activeOwnerScopeKey() ? recordCodexAccountUsageSnapshot(snapshot, providerId) : Promise.resolve(),
+    recordRateLimitSnapshot: (snapshot) => {
+      if (scope !== activeOwnerScopeKey()) return Promise.resolve();
+      if (snapshot && typeof snapshot === 'object') {
+        const typed = snapshot as Parameters<typeof observeCodexProviderCapacityQuota>[1] & { updatedAt?: number };
+        observeCodexProviderCapacityQuota(providerId, typed, typed.updatedAt ?? Date.now());
+      }
+      return recordCodexAccountUsageSnapshot(snapshot, providerId);
+    },
   };
   // The built-in target follows the current authorization for the pool's default account.
   const service = createCodexRateLimitResetService(pooledCodexResetTarget(key)
@@ -405,6 +442,17 @@ export function registerMakerUsageIpc(maker: Maker): void {
   };
   codexRateLimitsReader = readCodexRateLimits;
 
+  const selfRefreshingProviders = new Map<string, number>();
+  const withSelfRefresh = async (providerId: string, fn: () => Promise<void>) => {
+    selfRefreshingProviders.set(providerId, (selfRefreshingProviders.get(providerId) ?? 0) + 1);
+    try {
+      await fn();
+    } finally {
+      const remaining = (selfRefreshingProviders.get(providerId) ?? 1) - 1;
+      if (remaining > 0) selfRefreshingProviders.set(providerId, remaining);
+      else selfRefreshingProviders.delete(providerId);
+    }
+  };
   const automatic = new CodexResetAutoUse({
     scope: activeOwnerScopeKey, now: Date.now, read: providerId => readCodexRateLimits(providerId, true),
     authorized: (providerId, snapshot) => {
@@ -414,29 +462,51 @@ export function registerMakerUsageIpc(maker: Maker): void {
     },
     consume: (providerId, key, authorized) => getResetService(providerId).consume(key, authorized),
     record: (providerId, snapshot, at) => codexResetAutoUseStore.record(providerId, snapshot.autoUse!.accountKey, at),
-    refreshWeb: async (providerId) => {
-      const pooled = pooledCodexResetTarget(providerId);
-      if (pooled) await pooled.refresh();
-      else await readCodexAccountUsageSnapshotWithWebRefresh(providerId, { fresh: true });
+    refreshWeb: async (providerId, options) => {
+      await withSelfRefresh(providerId, async () => {
+        const pooled = pooledCodexResetTarget(providerId);
+        if (pooled) await pooled.refresh({ announceReset: options?.redeemed === true });
+        else await readCodexAccountUsageSnapshotWithWebRefresh(providerId, { fresh: true });
+      });
     },
     restored: async (providerId) => {
       for (const listener of resetRestoredListeners) await listener(providerId);
     },
-    warn: () => log.warn('Codex automatic reset check could not complete'),
+    warn: (info) => {
+      if (!info) {
+        log.warn('Codex automatic reset check could not complete');
+        return;
+      }
+      log.warn('Codex automatic reset check could not complete', {
+        providerKind: info.providerId.startsWith('openai-account:')
+          ? 'pooled'
+          : info.providerId === 'openai'
+            ? 'default'
+            : 'legacy',
+        stage: info.stage,
+        category: info.category,
+        failures: info.failures,
+        backoffMs: info.backoffMs,
+      });
+    },
   });
+  const checkProvider = (providerId: string) => {
+    if (isAppSessionBoundaryPending()) return;
+    // 已删除的订阅池账号(#12390):探针永远失败且不会自愈,按退避上限(15 分钟)持续产生
+    // 失败与告警。发现即清掉残留规则并退订,不再调度。
+    if (codexPoolResetAccountGone(providerId)) {
+      log.info('dropping stale Codex auto-reset rule for a deleted pool account', { providerId });
+      codexResetAutoUseStore.remove(providerId)
+        .then(() => automatic.resetFailureBackoff(providerId))
+        .catch(() => { /* 属主切换时 updateAtomic 会拒写;下一轮枚举自然再清。 */ });
+      return;
+    }
+    void automatic.check(providerId);
+  };
   const checkEnabled = () => {
     if (isAppSessionBoundaryPending()) return;
     for (const providerId of codexResetAutoUseStore.providers()) {
-      // 已删除的订阅池账号(#12390):探针永远失败且不会自愈,按退避上限(15 分钟)持续产生
-      // 失败与告警。发现即清掉残留规则并退订,不再调度。
-      if (codexPoolResetAccountGone(providerId)) {
-        log.info('dropping stale Codex auto-reset rule for a deleted pool account', { providerId });
-        codexResetAutoUseStore.remove(providerId)
-          .then(() => automatic.resetFailureBackoff(providerId))
-          .catch(() => { /* 属主切换时 updateAtomic 会拒写;下一轮枚举自然再清。 */ });
-        continue;
-      }
-      void automatic.check(providerId);
+      checkProvider(providerId);
     }
   };
   // Checks run on the execution computer even with no renderer or remote phone connected.
@@ -444,17 +514,29 @@ export function registerMakerUsageIpc(maker: Maker): void {
   timer.unref();
   const unobserve = observeUsageChanges(kind => { if (kind === 'codex') checkEnabled(); });
   const unobservePool = onSubscriptionAccountsChanged((provider, resetAccountId, change) => {
-    if (shouldResetCodexAutoUseBackoffForAccountChange(provider, resetAccountId, change)) {
-      automatic.resetFailureBackoff();
+    const action = resolveCodexAutoUseAccountChangeAction(
+      provider,
+      resetAccountId,
+      change,
+      codexResetProviderIdForAccount,
+    );
+    if (action.kind === 'ignore') return;
+    if (action.kind === 'reset-provider') {
+      if (selfRefreshingProviders.has(action.providerId)) return;
+      automatic.resetFailureBackoff(action.providerId);
+      if (codexResetAutoUseStore.providers().includes(action.providerId)) {
+        checkProvider(action.providerId);
+      }
+      return;
     }
-    if (provider === 'openai' && resetAccountId) checkEnabled();
+    automatic.resetFailureBackoff();
   });
   const onResume = () => {
     automatic.resetFailureBackoff();
     checkEnabled();
   };
-  powerMonitor.on('resume', onResume);
-  app.once('will-quit', () => { clearInterval(timer); unobserve(); unobservePool(); powerMonitor.removeListener('resume', onResume); });
+  const stopResume = onPowerMonitorEvent('resume', onResume);
+  app.once('will-quit', () => { clearInterval(timer); unobserve(); unobservePool(); stopResume(); flushSubscriptionCapacityStore(); });
   checkEnabled();
 
   const usageTaskDeltaCache = createUsageTaskDeltaCache();
@@ -503,6 +585,7 @@ export function registerMakerUsageIpc(maker: Maker): void {
     readReferenceModelPricing: getDisplayReferenceModelPricing,
     readUsageHistory,
     emptyUsageHistory: emptyUsageHistoryPayload,
+    readSubscriptionCapacity: (query) => readSubscriptionCapacityForTarget(query),
     readUsageDeviceRows: (request) =>
       readUsageDeviceRows(
         {
@@ -539,8 +622,8 @@ export function registerMakerUsageIpc(maker: Maker): void {
 
   // 订阅会话的 CLI 在会话里上报 SDK rate_limit_event → 落库 + 广播(maker-core 只对本机
   // Claude 订阅会话转发)。事件晚于登出 / 断开到达时丢弃,不复活刚清掉的快照。
-  setClaudeRateLimitInfoListener((info, account) => {
-    if (account) { observeSubscriptionAccountUsage(account, info); return; }
+  setClaudeRateLimitInfoListener((info, account, longLivedTokenVersion) => {
+    if (account) { observeSubscriptionAccountUsage(account, info, { claudeTokenVersion: longLivedTokenVersion }); return; }
     if (!hasClaudeNativeLogin()) return;
     const snapshot = parseClaudeSdkRateLimitInfo(info, Date.now());
     if (!snapshot) return;
@@ -549,13 +632,15 @@ export function registerMakerUsageIpc(maker: Maker): void {
     const subscriptionType = peekClaudeCliLoginStatus()?.subscriptionType;
     const planTier = peekClaudeCliLoginStatus()?.planTier;
     const planDisplayName = peekClaudeCliLoginStatus()?.planDisplayName ?? null;
-    void recordClaudeSubscriptionUsageSnapshot({
+    const fullSnapshot = {
       ...snapshot,
       ...(fingerprint ? { accountFingerprint: fingerprint } : {}),
       ...(subscriptionType ? { subscriptionType } : {}),
       ...(planTier ? { planTier } : {}),
       planDisplayName,
-    });
+    };
+    observeClaudeCapacityQuota('default', fullSnapshot, fullSnapshot.updatedAt ?? Date.now());
+    void recordClaudeSubscriptionUsageSnapshot(fullSnapshot);
   });
 
   log.info('maker usage IPC handlers registered');

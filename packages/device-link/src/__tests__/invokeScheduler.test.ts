@@ -18,6 +18,33 @@ const flush = async () => {
 };
 afterEach(() => vi.useRealTimers());
 
+// #15631: a paused automation must release its send lease immediately, even
+// when the target's foreground admission slots remain full.
+it('removes only the cancelled guarded retry while waiting for admission', async () => {
+  const scheduler = new InvokeScheduler();
+  const gate = deferred();
+  const active = Array.from({ length: 12 }, () => scheduler.run('peer', 'foreground', 30_000, () => gate.promise));
+  const cancelled = new AbortController();
+  const retry = vi.fn(async () => 'stale');
+  const other = vi.fn(async () => 'healthy');
+  const queued = scheduler.run('peer', 'foreground', 30_000, retry, undefined, cancelled.signal);
+  const sibling = scheduler.run('peer', 'foreground', 30_000, other);
+  const result = expect(queued).rejects.toMatchObject({ name: 'AbortError' });
+  try {
+    expect(scheduler.snapshot('peer')).toMatchObject({ active: 12, queued: 2 });
+    cancelled.abort();
+    await result;
+    expect(scheduler.snapshot('peer')).toMatchObject({ active: 12, queued: 1 });
+    expect(retry).not.toHaveBeenCalled();
+    expect(other).not.toHaveBeenCalled();
+  } finally {
+    gate.resolve();
+    await Promise.all(active);
+    await expect(sibling).resolves.toBe('healthy');
+  }
+  expect(retry).not.toHaveBeenCalled();
+});
+
 describe("invoke admission", () => {
   // Unit: a full ordinary waiting queue used to reject Stop before checking
   // its idle interactive slot. Existing coverage saturated active slots only.
@@ -373,5 +400,26 @@ describe("invoke admission", () => {
     expect(bypassInvokeScheduling({ channel: "maker:send", args: [] })).toBe(
       false,
     );
+  });
+
+  // Unit: reports queued calls per scoped peer even when sibling shares hold all physical host slots.
+  it("reports hasQueued per scoped peer across shared physical host capacity", async () => {
+    const scheduler = new InvokeScheduler();
+    const shareA = providerShareHostPeer("share-a", "host-1");
+    const shareB = providerShareHostPeer("share-b", "host-1");
+    const slots = Array.from({ length: 12 }, deferred);
+    const runningA = slots.map((d) => scheduler.run(shareA, "foreground", 30_000, () => d.promise));
+    expect(scheduler.hasQueued(shareA)).toBe(false);
+    expect(scheduler.hasQueued(shareB)).toBe(false);
+
+    const queuedB = scheduler.run(shareB, "foreground", 30_000, async () => "ok");
+    expect(scheduler.hasQueued(shareA)).toBe(false);
+    expect(scheduler.hasQueued(shareB)).toBe(true);
+
+    slots[0].resolve();
+    await expect(queuedB).resolves.toBe("ok");
+    expect(scheduler.hasQueued(shareB)).toBe(false);
+    slots.slice(1).forEach((d) => d.resolve());
+    await Promise.all(runningA);
   });
 });

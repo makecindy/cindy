@@ -47,6 +47,12 @@ export interface ProviderUsageTotals {
   amount: ProviderShareMoney | null;
   /** 缓存读取 ÷(输入 + 缓存读取 + 缓存写入)，与设置 → 用量同口径；没有输入时为 null。 */
   cacheHitRate: number | null;
+  /**
+   * 综合单价的分子分母：只算同时有 token 和估算金额的行。估不出金额的行(token 会压低单价)、
+   * 只有金额没有 token 的行(金额会抬高单价)都不计入；币种不一致时金额为 null。
+   */
+  pricedTokens: number;
+  pricedAmount: ProviderShareMoney | null;
 }
 
 function computerOf(memberKey: string | null, aliases?: ReadonlyMap<string, string>): string | null {
@@ -116,8 +122,12 @@ export function summarizeUsageRows(rows: readonly ProviderUsageRow[]): ProviderU
     cacheCreateTokens: 0,
     amount: null,
     cacheHitRate: null,
+    pricedTokens: 0,
+    pricedAmount: null,
   };
   let mixedCurrency = false;
+  // 单价只看有 token 的行，币种是否一致单独判断：只有金额的行换了币种不影响单价。
+  let pricedMixedCurrency = false;
   for (const row of rows) {
     totals.inputTokens += Math.max(0, row.inputTokens);
     totals.outputTokens += Math.max(0, row.outputTokens);
@@ -128,9 +138,17 @@ export function summarizeUsageRows(rows: readonly ProviderUsageRow[]): ProviderU
     if (!totals.amount) totals.amount = { ...row.amount };
     else if (totals.amount.currency === row.amount.currency) totals.amount.amount += row.amount.amount;
     else mixedCurrency = true;
+    const rowTokens = Math.max(0, row.inputTokens) + Math.max(0, row.outputTokens)
+      + Math.max(0, row.cacheReadTokens) + Math.max(0, row.cacheCreateTokens);
+    if (rowTokens === 0) continue;
+    totals.pricedTokens += rowTokens;
+    if (!totals.pricedAmount) totals.pricedAmount = { ...row.amount };
+    else if (totals.pricedAmount.currency === row.amount.currency) totals.pricedAmount.amount += row.amount.amount;
+    else pricedMixedCurrency = true;
   }
   totals.tokens = modelTokenTotal(totals);
   if (mixedCurrency) totals.amount = null;
+  if (pricedMixedCurrency) totals.pricedAmount = null;
   const prompt = totals.inputTokens + totals.cacheReadTokens + totals.cacheCreateTokens;
   totals.cacheHitRate = prompt > 0 ? totals.cacheReadTokens / prompt : null;
   return totals;

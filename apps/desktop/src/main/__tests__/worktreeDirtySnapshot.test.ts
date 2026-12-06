@@ -19,10 +19,18 @@ import {
   getAutoStashSha,
   getRestorableAutoStashSha,
   getSnapshotSha,
+  inspectWorktreeStatus,
+  isIncompleteCheckoutWorktreeDirty,
   listNonReproducibleIgnoredFiles,
   restoreAutoStashToPreservedWorktree,
   snapshotRefForSession,
 } from '../worktree/dirty';
+import {
+  hasActiveGitOperationInDir,
+  hasPreservableGitDirStateInDir,
+  inspectGitOperationStateInDir,
+} from '../worktree/conflictSnapshot';
+import { SnapshotOperationDeadlineError } from '../utils/operationBudget';
 
 const WT = '/repo/.xdt-worktrees/wt1';
 const SHA = 'a'.repeat(40);
@@ -330,5 +338,147 @@ describe('getSnapshotSha / snapshotRefForSession', () => {
       .mockResolvedValueOnce({ stdout: `${SHA}\n`, stderr: '' });
 
     await expect(getRestorableAutoStashSha('/repo', 's1', 'wt1')).resolves.toBeNull();
+  });
+
+  // Incomplete staged checkout (--no-checkout + aborted/failed background checkout)
+  // leaves missing tracked files as ` D <path>` against a temp HEAD index. Any real
+  // user modification, untracked file, staged addition, initialized submodule, or
+  // git error must fail closed.
+  it('treats only missing-from-checkout entries (and uninitialized submodules) as clean in isIncompleteCheckoutWorktreeDirty', async () => {
+    const tmpWt = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-wt-dirty-'));
+    const gitDir = path.join(tmpWt, '.git-meta');
+    fs.mkdirSync(gitDir, { recursive: true });
+    try {
+      gitExecMock
+        .mockResolvedValueOnce({ stdout: '', stderr: '' }) // diff --cached
+        .mockResolvedValueOnce({ stdout: '', stderr: '' }) // read-tree HEAD
+        .mockResolvedValueOnce({ stdout: `${gitDir}\n`, stderr: '' }) // rev-parse --git-dir
+        .mockResolvedValueOnce({ stdout: '160000 1111111111111111111111111111111111111111 0\tlibs/sub\0', stderr: '' }) // ls-files --stage
+        .mockResolvedValueOnce({ stdout: ' D README.md\0 D libs/sub\0', stderr: '' }); // status
+
+      await expect(isIncompleteCheckoutWorktreeDirty(tmpWt)).resolves.toBe(false);
+      const readTreeCall = gitExecMock.mock.calls[1];
+      const statusCall = gitExecMock.mock.calls[4];
+      expect(readTreeCall?.[0]).toEqual(['read-tree', 'HEAD']);
+      expect(statusCall?.[0]).toEqual([
+        'status',
+        '--porcelain=v1',
+        '-z',
+        '--untracked-files=all',
+        '--ignore-submodules=none',
+      ]);
+      const indexPath = (readTreeCall?.[2] as { extraEnv?: Record<string, string> })?.extraEnv?.GIT_INDEX_FILE;
+      expect(indexPath).toBeTruthy();
+      expect((statusCall?.[2] as { extraEnv?: Record<string, string> })?.extraEnv?.GIT_INDEX_FILE).toBe(indexPath);
+      expect(fs.existsSync(path.dirname(indexPath!))).toBe(false);
+    } finally {
+      fs.rmSync(tmpWt, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['untracked file', '', ' D README.md\0?? user-notes.txt\0'],
+    ['modified file', '', ' M README.md\0 D src/app.ts\0'],
+    ['staged addition', 'added.ts\n', ''],
+  ])('fails closed when incomplete checkout contains %s', async (_label, cachedStdout, statusStdout) => {
+    const tmpWt = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-wt-dirty-'));
+    const gitDir = path.join(tmpWt, '.git-meta');
+    fs.mkdirSync(gitDir, { recursive: true });
+    try {
+      gitExecMock.mockReset();
+      gitExecMock
+        .mockResolvedValueOnce({ stdout: cachedStdout, stderr: '' })
+        .mockResolvedValueOnce({ stdout: '', stderr: '' })
+        .mockResolvedValueOnce({ stdout: `${gitDir}\n`, stderr: '' })
+        .mockResolvedValueOnce({ stdout: '', stderr: '' })
+        .mockResolvedValueOnce({ stdout: statusStdout, stderr: '' });
+
+      await expect(isIncompleteCheckoutWorktreeDirty(tmpWt)).resolves.toBe(true);
+    } finally {
+      fs.rmSync(tmpWt, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when incomplete checkout has an initialized submodule even if status ignores it', async () => {
+    const tmpWt = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-wt-submod-'));
+    const gitDir = path.join(tmpWt, '.git-meta');
+    fs.mkdirSync(path.join(gitDir, 'modules', 'libs', 'sub'), { recursive: true });
+    try {
+      gitExecMock.mockReset();
+      gitExecMock
+        .mockResolvedValueOnce({ stdout: '', stderr: '' }) // diff --cached
+        .mockResolvedValueOnce({ stdout: '', stderr: '' }) // read-tree HEAD
+        .mockResolvedValueOnce({ stdout: `${gitDir}\n`, stderr: '' }); // rev-parse --git-dir (modules/ exists)
+
+      await expect(isIncompleteCheckoutWorktreeDirty(tmpWt)).resolves.toBe(true);
+
+      // Even without `<gitdir>/modules`, a populated gitlink directory must fail closed.
+      fs.rmSync(path.join(gitDir, 'modules'), { recursive: true, force: true });
+      fs.mkdirSync(path.join(tmpWt, 'libs', 'sub'), { recursive: true });
+      fs.writeFileSync(path.join(tmpWt, 'libs', 'sub', 'user.txt'), 'precious');
+      gitExecMock.mockReset();
+      gitExecMock
+        .mockResolvedValueOnce({ stdout: '', stderr: '' })
+        .mockResolvedValueOnce({ stdout: '', stderr: '' })
+        .mockResolvedValueOnce({ stdout: `${gitDir}\n`, stderr: '' })
+        .mockResolvedValueOnce({ stdout: '160000 1111111111111111111111111111111111111111 0\tlibs/sub\0', stderr: '' });
+
+      await expect(isIncompleteCheckoutWorktreeDirty(tmpWt)).resolves.toBe(true);
+    } finally {
+      fs.rmSync(tmpWt, { recursive: true, force: true });
+    }
+  });
+});
+
+// Protects archive preflight classification: distinguishes real file edits, unmerged conflicts,
+// budget timeouts, Git errors, orphan REBASE_HEAD markers, and true active Git operations.
+describe('inspectWorktreeStatus and Git operation state classification', () => {
+  beforeEach(() => {
+    gitExecMock.mockReset();
+  });
+
+  it.each([
+    ['clean working tree', async () => ({ stdout: '', stderr: '' }), { status: 'clean' }],
+    ['uncommitted file change', async () => ({ stdout: ' M src/index.ts\n', stderr: '' }), { status: 'dirty' }],
+    ['unmerged conflict entry', async () => ({ stdout: 'UU src/conflict.ts\n', stderr: '' }), { status: 'unmerged' }],
+    ['operation budget deadline', async () => { throw new SnapshotOperationDeadlineError(); }, { status: 'timed-out' }],
+    ['git subprocess timeout', async () => { throw Object.assign(new Error('timeout'), { timedOut: true }); }, { status: 'timed-out' }],
+    ['git subprocess abort', async () => { throw Object.assign(new Error('aborted'), { aborted: true }); }, { status: 'timed-out' }],
+    ['git non-zero error', async () => { throw new Error('fatal: not a git repository'); }, { status: 'error' }],
+  ] as const)('classifies %s accurately with GIT_OPTIONAL_LOCKS=0', async (_label, impl, expected) => {
+    gitExecMock.mockImplementationOnce(impl);
+    await expect(inspectWorktreeStatus(WT, { repairSafeDirectory: false })).resolves.toEqual(expected);
+    expect(gitExecMock).toHaveBeenCalledWith(
+      ['status', '--porcelain'],
+      WT,
+      expect.objectContaining({
+        repairSafeDirectory: false,
+        extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
+      }),
+    );
+  });
+
+  it.each([
+    ['empty gitdir', [], [], 'none', false, false],
+    ['orphan REBASE_HEAD only', ['REBASE_HEAD'], [], 'orphan-rebase-head', false, true],
+    ['active rebase-merge with REBASE_HEAD', ['REBASE_HEAD'], ['rebase-merge'], 'active', true, true],
+    ['active rebase-apply', [], ['rebase-apply'], 'active', true, true],
+    ['active sequencer', [], ['sequencer'], 'active', true, true],
+    ['active MERGE_HEAD', ['MERGE_HEAD'], [], 'active', true, true],
+    ['active MERGE_AUTOSTASH', ['MERGE_AUTOSTASH'], [], 'active', true, true],
+    ['active CHERRY_PICK_HEAD', ['CHERRY_PICK_HEAD'], [], 'active', true, true],
+    ['active REVERT_HEAD', ['REVERT_HEAD'], [], 'active', true, true],
+  ] as const)('classifies gitdir state for %s', async (_label, files, dirs, expectedKind, expectedActive, expectedPreservable) => {
+    const gitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-gitdir-state-'));
+    try {
+      for (const file of files) fs.writeFileSync(path.join(gitDir, file), `${SHA}\n`);
+      for (const dir of dirs) fs.mkdirSync(path.join(gitDir, dir));
+
+      await expect(inspectGitOperationStateInDir(gitDir)).resolves.toBe(expectedKind);
+      await expect(hasActiveGitOperationInDir(gitDir)).resolves.toBe(expectedActive);
+      await expect(hasPreservableGitDirStateInDir(gitDir)).resolves.toBe(expectedPreservable);
+    } finally {
+      fs.rmSync(gitDir, { recursive: true, force: true });
+    }
   });
 });

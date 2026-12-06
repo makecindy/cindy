@@ -219,7 +219,9 @@ describe('TodaySpendChip dashboard routing', () => {
     expect(compact(source)).toContain(compact("'claude-5h'"));
     expect(compact(source)).toContain(compact('claude-weekly:'));
     // tick effect 依赖以值签名 memo 的 reset 时点列表, 动画帧不得重建定时器
-    expect(compact(source)).toContain(compact('const resetsAtSignature = chipWindows'));
+    expect(compact(source)).toContain(compact('const resetsAtSignature = ['));
+    expect(compact(source)).toContain(compact("...chipWindows.map((window) => window.resetsAtMs ?? 'na'),"));
+    expect(compact(source)).toContain(compact('[resetsAtSignature],'));
   });
 
   it('shows a suspense "resetting…" segment while waiting for the post-reset snapshot', () => {

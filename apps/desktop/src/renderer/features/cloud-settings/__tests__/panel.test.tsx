@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { REMOTE_RESOURCE_GET_CHANNEL } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest';
 import { CLOUD_SYNC_DEBOUNCE_MS } from '../cloudSettingsSync';
 import { CLOUD_RECONNECT_DELAYS_MS, CloudSettingsPanel } from '../CloudSettingsView';
@@ -15,6 +16,8 @@ import {
   type CloudSettingsDomain,
 } from '../../../../shared/cloudSettings';
 import { SETTINGS_DISPLAY_LOCALES } from '../../../../shared/settingsReadCatalog';
+import { CLOUD_SETTINGS_LOCALES } from '../../../../shared/settingsEditableCatalog';
+import { languageSettings } from '../../../components/settings/LanguageSection.settings-search';
 import {
   CLOUD_SETTINGS_ALL_SECTIONS,
   CLOUD_SETTINGS_VISIBILITY,
@@ -26,6 +29,7 @@ vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
   // Search reads its text with an empty default and skips anything that is still a key.
   useTranslation: () => ({
+    i18n: { language: 'en' },
     t: (key: string, options?: { defaultValue?: string; names?: string }) =>
       options?.defaultValue === ''
         ? `text ${key}`
@@ -72,6 +76,23 @@ vi.stubGlobal(
   },
 );
 afterEach(cleanup);
+
+it('keeps About available and reads Pi status for a Host with no settings domains', async () => {
+  const client = createTrialCloudSettingsClient();
+  vi.spyOn(client, 'connect').mockResolvedValue({
+    version: 1, deviceId: 'host', runtimeId: 'host-runtime', ownerGeneration: 1,
+    runtimeKind: 'host', domains: [],
+  });
+  const invoke = vi.fn().mockResolvedValue({
+    blocks: [{ id: 'state', data: { state: { currentVersion: '1.2.3' } } }],
+  });
+  Object.assign(window, { electronAPI: { deviceLink: { invoke } } });
+  render(<CloudSettingsPanel name="Host" client={client} online onBack={vi.fn()} initialTab="about" ignoreCisPause />);
+  expect(await screen.findByRole('region', { name: 'cloudSettings.piKernel.title' })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'settings.tabs.about' }).getAttribute('aria-selected')).toBe('true');
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('host', REMOTE_RESOURCE_GET_CHANNEL, expect.any(Array));
+});
+
 function setup(
   configure?: (client: CloudSettingsClient) => void,
   visibility: CloudSettingsVisibility = CLOUD_SETTINGS_ALL_SECTIONS,
@@ -377,10 +398,15 @@ describe('shared native cloud settings', () => {
       });
       return screen.getAllByRole('option').map((option) => option.textContent);
     };
+    const baseLanguageValues = new Set<string>(CLOUD_SETTINGS_LOCALES);
+    const baseMenus = languageSettings.language.options
+      .filter((option) => baseLanguageValues.has(option.value))
+      .map((option) => option.labelKey);
+    const listedMenus = languageSettings.language.options
+      .filter((option) => !baseLanguageValues.has(option.value))
+      .map((option) => option.labelKey);
     setup();
-    expect(await menu()).toEqual(
-      ['system', 'en', 'zh-CN', 'zh-TW', 'ja', 'ko'].map((l) => `settings.language.options.${l}`),
-    );
+    expect(await menu()).toEqual(baseMenus);
     cleanup();
     setup((client) => {
       const read = client.read;
@@ -397,11 +423,7 @@ describe('shared native cloud settings', () => {
             : s,
         );
     });
-    expect((await menu()).slice(6)).toEqual(
-      ['es', 'fr', 'de', 'pt-PT', 'pt-BR', 'classical'].map(
-        (l) => `settings.language.options.${l}`,
-      ),
-    );
+    expect((await menu()).slice(baseMenus.length)).toEqual(listedMenus);
   });
   // The instance may use a display language outside the cloud wire.
   it('sends an unrepresentable instance language to the cloud desktop', async () => {

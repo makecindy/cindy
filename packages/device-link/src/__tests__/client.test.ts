@@ -7,7 +7,7 @@ import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-prot
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, it, expect, vi } from 'vitest';
 import { REMOTE_AGENT_CHANNEL, REMOTE_AGENT_READ_WAIT_MS } from '../remoteAgent.js';
-import { DeviceLinkClient, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike } from '../client.js';
+import { DeviceLinkClient, LINK_OPEN_LOST, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
 import {
   PROTOCOL_VERSION,
   DeviceLinkError,
@@ -7060,11 +7060,15 @@ describe('DeviceLinkClient', () => {
     h.client.stop();
   });
 
-  it('未连接时 invoke 直接 NOT_CONNECTED', async () => {
+  // #12684 O-3: refused before its queue, so no write receipt; the phone's DeviceLinkContext reads "settled without a
+  // receipt" as "never written" (existing behaviour, now relied on). Tier: unit.
+  it('未连接时 invoke 直接 NOT_CONNECTED，且不给写出回执', async () => {
     const h = makeHarness();
-    await expect(h.client.invoke('dev-b', { channel: 'x', args: [] })).rejects.toMatchObject({
+    const receipt = vi.fn();
+    await expect(h.client.invoke('dev-b', { channel: 'x', args: [] }, undefined, { onRequestWritten: receipt })).rejects.toMatchObject({
       code: 'NOT_CONNECTED',
     });
+    expect(receipt).not.toHaveBeenCalled();
   });
 
   it('帧大小按 UTF-8 字节判定:CJK 帧码元数未超但字节数超 → PAYLOAD_TOO_LARGE', async () => {
@@ -7335,6 +7339,183 @@ describe('DeviceLinkClient', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // Unit, 12-01 relay incident: the single-pong topology test misses overlapping
+  // probes. Drive actual socket writes/replies and inspect public RTT and INFO evidence.
+  it('relay heartbeat pairs late pongs across timer and network probes even if logging throws', async () => {
+    vi.useFakeTimers();
+    const info = vi.fn((line: string) => {
+      if (line.includes('"stage":"heartbeat"')) throw new Error('log sink unavailable');
+    });
+    const h = makeHarness({ logger: { info, debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      timing: { pingIntervalMs: 20_000, requestTimeoutMs: 5_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current(); ws.ack();
+      await vi.advanceTimersByTimeAsync(40_500);
+      h.client.notifyNetworkChanged({ urgent: true });
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(ws.sent.filter(e => e.kind === 'ping')).toHaveLength(3);
+      for (const rtt of [23_000, 3_000, 2_500]) {
+        ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+        expect(h.client.getRelayRttMs()).toBe(rtt);
+      }
+      expect(info.mock.calls.filter(([line]) => line.includes('"stage":"heartbeat"'))).toHaveLength(4);
+      const request = h.client.invoke('abcdef12', { channel: 'maker:session:messages:view', args: [] });
+      const sent = ws.sent.find(e => e.kind === 'invoke')!;
+      await vi.advanceTimersByTimeAsync(1_000);
+      ws.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', id: sent.id, src: sent.dst, payload: { ok: true, result: 1 } });
+      await expect(request).resolves.toMatchObject({ ok: true, result: 1 });
+      const record = info.mock.calls.find(([line]) => line.includes('"stage":"request"'))![0];
+      expect(JSON.parse(record.slice('device-link diagnostic '.length)).transport.relayRttMs).toBe(2_500);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  function makeHeartbeatHarness(pingIntervalMs: number) {
+    const info = vi.fn<(line: string) => void>();
+    const h = makeHarness({ logger: { info, debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      timing: { pingIntervalMs } });
+    const records = (stage: string) => info.mock.calls.filter(([line]) => line.startsWith('device-link diagnostic '))
+      .map(([line]) => JSON.parse(line.slice('device-link diagnostic '.length))).filter(row => row.stage === stage);
+    return { ...h, records };
+  }
+
+  it('relay heartbeat counts overflow without mispairing pongs and summarizes populated windows', async () => {
+    vi.useFakeTimers();
+    const h = makeHeartbeatHarness(900_000);
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current(); ws.ack();
+      for (let i = 0; i < 10; i++) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        h.client.notifyNetworkChanged({ urgent: true }); await vi.advanceTimersByTimeAsync(0);
+        ws.push({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId: 'dev-b', online: true } });
+      }
+      expect(ws.sent.filter(e => e.kind === 'ping')).toHaveLength(10);
+      for (const rtt of [null, null, 7_000, 6_000, 5_000, 4_000, 3_000, 2_000, 1_000, 0]) {
+        ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+        expect(h.client.getRelayRttMs()).toBe(rtt);
+      }
+      const overdue = h.records('heartbeat').filter(row => row.outcome === 'overdue');
+      const slow = h.records('heartbeat').filter(row => row.outcome === 'slow');
+      expect(overdue).toHaveLength(4);
+      expect(overdue[0]).toMatchObject({ oldestTrackedAgeMs: 1_000, pending: 1 });
+      expect(slow).toHaveLength(4);
+      expect(slow[0]).toMatchObject({ rttMs: 7_000, pending: 7 });
+      await vi.advanceTimersByTimeAsync(289_999);
+      expect(h.records('suppressed')).toMatchObject([{ counts: { 'heartbeat:slow': 1, 'heartbeat:overdue': 5 } }]);
+      expect(h.records('heartbeat-summary')).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.records('heartbeat-summary')).toMatchObject([{ samples: 8, medianMs: 3_500, maxMs: 7_000, overdue: 9, dropped: 2 }]);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(h.records('heartbeat-summary')).toHaveLength(1);
+      h.client.notifyNetworkChanged({ urgent: true }); await vi.advanceTimersByTimeAsync(0);
+      ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      h.client.stop();
+      expect(h.records('heartbeat-summary')).toHaveLength(2);
+      expect(h.records('heartbeat-summary')[1]).toMatchObject({ samples: 1, medianMs: 0, maxMs: 0, overdue: 0, dropped: 0 });
+      h.client.stop();
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(h.records('heartbeat-summary')).toHaveLength(2);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it.each(['close', 'restart'] as const)('relay heartbeat isolates late pongs after %s', async action => {
+    vi.useFakeTimers();
+    const h = makeHeartbeatHarness(20_000);
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0);
+      const old = h.current(); old.ack();
+      await vi.advanceTimersByTimeAsync(20_123);
+      old.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      await vi.advanceTimersByTimeAsync(20_001);
+      old.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      await vi.advanceTimersByTimeAsync(20_000); // Leave a ping outstanding on the old socket.
+      if (action === 'restart') h.client.restartConnection('test');
+      else old.close(1006);
+      expect(h.records('heartbeat-summary')).toMatchObject([{ samples: 2, medianMs: 124, maxMs: 124, overdue: 0, dropped: 0 }]);
+      await vi.advanceTimersByTimeAsync(10);
+      const ws = h.current(); ws.ack();
+      expect(h.client.getRelayRttMs()).toBeNull();
+      ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(h.client.getRelayRttMs()).toBeNull();
+      await vi.advanceTimersByTimeAsync(20_321);
+      old.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(h.client.getRelayRttMs()).toBeNull();
+      ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(h.client.getRelayRttMs()).toBe(321);
+      h.client.stop();
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(h.records('heartbeat-summary')).toMatchObject([{ samples: 2 }, { samples: 1, medianMs: 321 }]);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  // Unit, 12-01 outage: two unanswered pings are evidence even when the socket
+  // yields no RTT at all. Check the periodic window and a disconnect before it ends.
+  it.each(['periodic', 'stop'])('relay heartbeat reports overdue with no pongs on %s flush', async flush => {
+    vi.useFakeTimers();
+    const h = makeHeartbeatHarness(120_000);
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0);
+      h.current().ack();
+      await vi.advanceTimersByTimeAsync(240_000);
+      expect(h.records('heartbeat-summary')).toHaveLength(0);
+      if (flush === 'periodic') await vi.advanceTimersByTimeAsync(60_000);
+      else h.client.stop();
+      expect(h.records('heartbeat-summary')).toMatchObject([{ samples: 0, medianMs: null, maxMs: null, overdue: 1, dropped: 0 }]);
+      h.client.stop(); // Following a periodic flush the window is empty.
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(h.records('heartbeat-summary')).toHaveLength(1);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  // Unit, PR #14543 review: Agent-Net's PortableSocket replies to ping inside send().
+  // Registering after the write paired each pong with the previous ping (~20s "slow").
+  it('relay heartbeat pairs a pong delivered synchronously inside send', async () => {
+    vi.useFakeTimers();
+    const h = makeHeartbeatHarness(20_000);
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current(); ws.ack();
+      const write = ws.send.bind(ws);
+      ws.send = (data: string) => {
+        write(data);
+        if ((JSON.parse(data) as Envelope).kind === 'ping') ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      };
+      await vi.advanceTimersByTimeAsync(60_000);
+      h.client.notifyNetworkChanged({ urgent: true }); await vi.advanceTimersByTimeAsync(0);
+      expect(ws.sent.filter(e => e.kind === 'ping')).toHaveLength(4);
+      expect(h.client.getRelayRttMs()).toBe(0);
+      expect(h.records('heartbeat')).toHaveLength(0);
+      h.client.stop();
+      expect(h.records('heartbeat-summary')).toMatchObject([{ samples: 4, medianMs: 0, maxMs: 0, overdue: 0, dropped: 0 }]);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('relay heartbeat withdraws a ping that was never written', async () => {
+    vi.useFakeTimers();
+    const h = makeHeartbeatHarness(20_000);
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current(); ws.ack();
+      const write = ws.send.bind(ws);
+      let failNextPing = true;
+      ws.send = (data: string) => {
+        if (failNextPing && (JSON.parse(data) as Envelope).kind === 'ping') {
+          failNextPing = false;
+          throw new Error('socket write failed');
+        }
+        write(data);
+      };
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(ws.sent.filter(e => e.kind === 'ping')).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      // A stale registration would pair this pong with the failed ping (21s) and flag it overdue.
+      expect(h.client.getRelayRttMs()).toBe(1_000);
+      expect(h.records('heartbeat')).toHaveLength(0);
+    } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
   it('非 pong 的有效入站流量也能阻止心跳误判共享连接', async () => {
@@ -8754,7 +8935,7 @@ describe('DeviceLinkClient', () => {
       }
     });
 
-    it('A:link 断开状态下 pending 滞留超阈值 → 新帧入队前整队放弃,不再 BACKPRESSURE', async () => {
+    it('A:link 断开状态下陈旧的 push 前缀腾出空间,不再 BACKPRESSURE', async () => {
       const proto = DeviceLinkClient.prototype as unknown as { monotonicNow(): number };
       let nowMs = 1_000_000;
       const clock = vi.spyOn(proto, 'monotonicNow').mockImplementation(() => nowMs);
@@ -8773,11 +8954,145 @@ describe('DeviceLinkClient', () => {
         // 第 65 条:队头未过滞留阈值 → latest-wins 驱逐最旧 push 腾位入队,
         // 不再 BACKPRESSURE(link 恢复后仍可交付较新镜像)
         expect(() => h.client.sendPush('ctrl-1', 'maker:event', { overflow: true })).not.toThrow();
-        // 滞留超阈值后:入队前整队放弃,新帧不再被顶回
+        // 滞留超阈值后:入队前移除可丢弃的队头,新帧不再被顶回
         nowMs += 51;
         expect(() => h.client.sendPush('ctrl-1', 'maker:event', { after: true })).not.toThrow();
         h.client.stop();
       } finally {
+        clock.mockRestore();
+      }
+    });
+
+    // Unit, two controllers on one relay. A current reply must survive a queue
+    // older than 60s both before and during relink, without making B reconnect.
+    // Minimal regression: abandon the queue when the live reply passes 60s.
+    it.each(['down', 'awaiting-confirm'] as const)('keeps live replies past 60s in %s and replays them in order', async phase => {
+      const warn = vi.fn();
+      const h = makeHarness({
+        logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
+        timing: { pingIntervalMs: 600_000, requestTimeoutMs: 600_000, transportRetryIntervalMs: 600_000 },
+      });
+      let nowMs = 1_000_000;
+      const clock = vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow')
+        .mockImplementation(() => nowMs);
+      h.client.start();
+      try {
+        await tick();
+        const ws = h.current();
+        ws.ack();
+        const abilities = [
+          DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+          DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM,
+          DEVICE_LINK_CAPABILITY_READ_DEADLINE_V1,
+        ];
+        const reopen = async () => {
+          await establishInboundReliableLink(h, 'a-stream', 1, 'peer-a', abilities);
+          return ws.sent.filter(frame => frame.kind === 'link-accept' && frame.dst === 'peer-a').at(-1)!;
+        };
+        const ack = (accept: Envelope, ackSeq = ((accept.payload as LinkAcceptPayload).transportBaseSeq ?? 1) - 1) => {
+          ws.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'peer-a',
+            payload: { channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+              payload: { streamId: (accept.payload as LinkAcceptPayload).transportStreamId, ackSeq, linkRequestId: accept.id } } });
+        };
+        const receive = (seq: number, id: string, channel: string, deadlineMs?: number) => {
+          const [frame] = encodeReliableFrames({
+            v: PROTOCOL_VERSION, kind: 'invoke', id, dst: 'dev-self', payload: { channel, args: [] },
+          }, 'a-stream', seq, 1, deadlineMs);
+          ws.push({ ...frame!, src: 'peer-a' });
+        };
+        ack(await reopen());
+        await establishInboundReliableLink(h, 'b-stream', 1, 'peer-b');
+        const neighborGeneration = h.client.getPeerLinkGeneration('peer-b');
+        const neighbor = h.client.invoke('peer-b', { channel: 'local-db:sessions:list', args: [1] });
+        const neighborRequest = ws.sent.find(frame => frame.kind === 'invoke' && frame.dst === 'peer-b')!;
+
+        receive(1, 'expired-read', 'local-db:messages:view', 10_000);
+        receive(2, 'live-read', 'local-db:sessions:list', 90_000);
+        await tick();
+        h.client.sendInvokeResult('peer-a', 'expired-read', { ok: true, result: 'private-fixture-result' });
+        h.client.sendInvokeResult('peer-a', 'live-read', { ok: true, result: ['live'] });
+        const expired = ws.sent.find(frame => frame.id === 'expired-read')!;
+        const live = ws.sent.find(frame => frame.id === 'live-read')!;
+        expect(parseTransportPayload(expired.payload)?.meta.seq).toBe(1);
+        expect(parseTransportPayload(live.payload)?.meta.seq).toBe(2);
+        ws.push({ v: PROTOCOL_VERSION, kind: 'relay-error', id: expired.id,
+          payload: { code: 'DEVICE_OFFLINE', message: 'fixture peer offline', dst: 'peer-a' } });
+        expect(h.client.isLinkReady('peer-a')).toBe(false);
+        const offlineStart = ws.sent.length;
+        nowMs += 60_001;
+        ws.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', src: 'peer-b', id: neighborRequest.id,
+          payload: { ok: true, result: ['neighbor-ok'] } });
+        await expect(neighbor).resolves.toEqual({ ok: true, result: ['neighbor-ok'] });
+
+        if (phase === 'down') {
+          h.client.sendPush('peer-a', 'private-fixture-channel', { text: 'private-fixture-payload' });
+        }
+        expect(ws.sent.slice(offlineStart).filter(frame => frame.dst === 'peer-a')).toEqual([]);
+        const accept = await reopen();
+        receive(3, 'subscribe', 'device-link:subscribe');
+        await tick();
+        h.client.sendInvokeResult('peer-a', 'subscribe', { ok: true, result: { topics: ['sessions'] } });
+        // The existing legacy result bypass still answers before confirmation.
+        const bare = ws.sent.find(frame => frame.id === 'subscribe');
+        expect(bare?.payload).toEqual({ ok: true, result: { topics: ['sessions'] } });
+        const replayStart = ws.sent.length;
+        ack(accept);
+        const replayed = ws.sent.slice(replayStart).filter(frame => frame.dst === 'peer-a' && frame.kind === 'invoke-result');
+        expect(replayed.map(frame => [frame.id, parseTransportPayload(frame.payload)?.meta.baseSeq]))
+          .toEqual([['live-read', 2], ['subscribe', 2]]);
+        expect((accept.payload as LinkAcceptPayload).transportBaseSeq).toBe(2);
+        const last = parseTransportPayload(replayed.at(-1)?.payload)!;
+        ack(accept, last.meta.seq);
+        expect(h.client.getReliableSendQueueDepth('peer-a')).toBe(0);
+        expect(h.client.getPeerLinkGeneration('peer-b')).toBe(neighborGeneration);
+        expect(h.client.isLinkReady('peer-b')).toBe(true);
+        expect(h.sockets).toEqual([ws]);
+        const warnings = warn.mock.calls.map(([line]) => String(line)).join('\n');
+        if (phase === 'down') {
+          expect(warnings).toContain('trigger=push:unknown sendPhase=down');
+          expect(warnings).toContain('result:local-db:messages:view=1');
+          expect(warnings).toContain('result:local-db:sessions:list=1');
+        }
+        expect(warnings).not.toContain('private-fixture');
+      } finally {
+        h.client.stop();
+        clock.mockRestore();
+      }
+    });
+
+    // Unit, same real send path. Preserve the legacy escape hatch for a down
+    // link with only stale traffic. Dropping only pushes leaves the invoke
+    // frozen at the front and never settles its caller.
+    it('abandons an all-stale down queue with no live replies', async () => {
+      const warn = vi.fn();
+      const h = makeHarness({
+        logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
+        timing: { pingIntervalMs: 600_000, requestTimeoutMs: 600_000, transportRetryIntervalMs: 600_000 },
+      });
+      let nowMs = 1_000_000;
+      const clock = vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow')
+        .mockImplementation(() => nowMs);
+      h.client.start();
+      try {
+        await tick();
+        const ws = h.current();
+        ws.ack();
+        await establishInboundReliableLink(h, 'peer-stream', 1, 'peer-a');
+        const invoke = h.client.invoke('peer-a', { channel: 'local-db:sessions:list', args: [] });
+        const rejected = expect(invoke).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+        h.client.sendPush('peer-a', 'maker:event', { event: 'fixture' });
+        const push = ws.sent.find(frame => frame.kind === 'push' && frame.dst === 'peer-a')!;
+        ws.push({ v: PROTOCOL_VERSION, kind: 'relay-error', id: push.id,
+          payload: { code: 'DEVICE_OFFLINE', message: 'fixture peer offline', dst: 'peer-a' } });
+        nowMs += 60_001;
+        h.client.sendPush('peer-a', 'maker:event', { event: 'new' });
+        await rejected;
+        expect(h.client.getReliableSendQueueDepth('peer-a')).toBe(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(
+          'trigger=push:maker:event sendPhase=down queue=[invoke:local-db:sessions:list=1,push:maker:event=1]',
+        ));
+      } finally {
+        h.client.stop();
         clock.mockRestore();
       }
     });
@@ -10014,6 +10329,95 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
     controller.stop();
   }, 10_000);
 
+  it('retains historyViewDelta bases and messageReuse bodies across stop({ retainResultCache: true }) and clears them on full stop()', async () => {
+    const relay = new MemoryRelay();
+    const host = makeRelayClient(relay, 'desktop');
+    const controller = makeRelayClient(relay, 'ios');
+    const versionA = 'a'.repeat(64);
+    const seenHistoryBases: Array<string | undefined> = [];
+    const seenKnownBodies: Array<Array<[string, string]>> = [];
+    const offHost = host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        host.sendLinkAccept(env.src, env.id, { appVersion: '1', allowlistHash: 'hash' });
+      }
+      if (env.kind === 'invoke' && env.src && env.id) {
+        const payload = env.payload as InvokePayload;
+        const opts = (payload.args?.[1] ?? {}) as {
+          historyDelta?: { version: number; base?: string };
+          messageBodies?: { version: number; known?: Array<[string, string]> };
+        };
+        if (payload.channel === 'local-db:messages:view') {
+          seenHistoryBases.push(opts.historyDelta?.base);
+          host.sendInvokeResult(env.src, env.id, {
+            ok: true,
+            result: {
+              version: 1,
+              items: opts.historyDelta?.base === 'tok-1'
+                ? [{ type: 'same', from: 0, count: 1 }]
+                : [{ type: 'messages', key: 'm1', messages: [{ id: 'm1', role: 'assistant', content: 'hi', remoteBodyVersion: versionA }] }],
+              hasMore: false,
+              nextCursor: null,
+              historyDelta: { version: 1, token: 'tok-1', ...(opts.historyDelta?.base === 'tok-1' ? { base: 'tok-1' } : {}) },
+            },
+          });
+        } else if (payload.channel === 'local-db:messages:list') {
+          seenKnownBodies.push(opts.messageBodies?.known ?? []);
+          host.sendInvokeResult(env.src, env.id, {
+            ok: true,
+            result: [{ id: 'm1', role: 'assistant', content: 'hi', remoteBodyVersion: versionA }],
+          });
+        }
+      }
+    });
+    host.start();
+    controller.start();
+    await relay.settleUntil(() => host.getStatus() === 'online' && controller.getStatus() === 'online');
+    await Promise.all([controller.openLink('desktop', { controllerName: 'iPhone', protocolVersion: 1, appVersion: '1' }, 500), relay.settle()]);
+
+    const invokeView = async () => {
+      const pending = controller.invoke('desktop', { channel: 'local-db:messages:view', args: ['s1', { lazyDetails: true }] }, 1_000);
+      await relay.settle();
+      return pending;
+    };
+    const invokeList = async () => {
+      const pending = controller.invoke('desktop', { channel: 'local-db:messages:list', args: ['s1', {}] }, 1_000);
+      await relay.settle();
+      return pending;
+    };
+
+    await expect(invokeView()).resolves.toMatchObject({ ok: true });
+    await expect(invokeList()).resolves.toMatchObject({ ok: true });
+
+    // Temporary background stop retains both historyViewDelta base and messageReuse known bodies.
+    controller.stop({ retainResultCache: true });
+    controller.start();
+    await relay.settleUntil(() => controller.getStatus() === 'online');
+    await Promise.all([controller.openLink('desktop', { controllerName: 'iPhone', protocolVersion: 1, appVersion: '1' }, 500), relay.settle()]);
+
+    await expect(invokeView()).resolves.toMatchObject({
+      ok: true,
+      result: { items: [{ type: 'messages', key: 'm1', messages: [{ id: 'm1', content: 'hi' }] }] },
+    });
+    await expect(invokeList()).resolves.toMatchObject({ ok: true });
+    expect(seenHistoryBases).toEqual([undefined, 'tok-1']);
+    expect(seenKnownBodies[1]).toEqual([['m1', versionA]]);
+
+    // Full stop (logout / account switch) clears both caches.
+    controller.stop();
+    controller.start();
+    await relay.settleUntil(() => controller.getStatus() === 'online');
+    await Promise.all([controller.openLink('desktop', { controllerName: 'iPhone', protocolVersion: 1, appVersion: '1' }, 500), relay.settle()]);
+    // Call list before view so view's full response doesn't repopulate messageReuse beforehand.
+    await expect(invokeList()).resolves.toMatchObject({ ok: true });
+    await expect(invokeView()).resolves.toMatchObject({ ok: true });
+    expect(seenKnownBodies[2]).toEqual([]);
+    expect(seenHistoryBases[2]).toBeUndefined();
+
+    offHost();
+    host.stop();
+    controller.stop();
+  }, 10_000);
+
   it('invoke 结果传输编码:未注入编码器的旧控制端收到的结果与 wire 格式都不变', async () => {
     const relay = new MemoryRelay();
     const host = makeRelayClient(relay, 'desktop', undefined, {
@@ -10817,10 +11221,11 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
   async function withFakeTimers(
     fn: (h: Harness, advance: (ms: number) => Promise<void>) => Promise<void>,
     timing: NonNullable<Parameters<typeof makeHarness>[0]>['timing'],
+    logger?: NonNullable<Parameters<typeof makeHarness>[0]>['logger'],
   ): Promise<void> {
     vi.useFakeTimers();
     try {
-      const h = makeHarness({ timing });
+      const h = makeHarness({ timing, logger });
       const advance = async (ms: number): Promise<void> => {
         await vi.advanceTimersByTimeAsync(ms);
       };
@@ -10836,6 +11241,131 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
       vi.useRealTimers();
     }
   }
+
+  // Unit, #15631: a healthy socket can hold both controls behind recovery ACK credit.
+  // The earlier socket-pressure fixture did not exercise this sequence, late ACK or guarded retry.
+  it.each(['timely', 'unattended', 'unscoped', 'caller-retries', 'cancelled', 'replaced', 'exhausted', 'written', 'remote-error'] as const)(
+    'orders remote controls behind a fragmented push and retires expired calls (%s)', async mode => {
+      const info = vi.fn();
+      await withFakeTimers(async (h, advance) => {
+        const ws = h.current();
+        const runId = '00000000-0000-0000-0000-000000000001';
+        const callId = '00000000-0000-0000-0000-000000000002';
+        const invoke = (input: unknown, options?: Parameters<DeviceLinkClient['invoke']>[3]) =>
+          h.client.invoke('dev-b', { channel: REMOTE_AGENT_CHANNEL, args: [input] }, 30_000, options)
+            .catch((error: unknown) => error);
+        const direct = h.client.attachDirectPath('dev-b', { send() {}, close() {} });
+        const push = invoke({ op: 'push', runId, seq: 1, frames: ['a', 'b'].map(connId => ({
+          connId, kind: 'message', data: 'x'.repeat(1_021_750),
+        })) });
+        await advance(1);
+        direct.closed();
+        await advance(1);
+        const head = ws.sent.find(e => e.kind === 'invoke')!;
+        const meta = parseTransportPayload(head.payload)!.meta;
+        const ack = (seq: number) => ws.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b',
+          payload: { channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId: meta.streamId, ackSeq: seq } } });
+        let replySeq = 1;
+        const respond = (frame: Envelope, payload: InvokeResultPayload = { ok: true, result: null }) => encodeReliableFrames({
+          v: PROTOCOL_VERSION, kind: 'invoke-result', src: 'dev-b', id: frame.id, payload,
+        }, 'remote-stream', replySeq++).forEach(f => ws.push(f));
+        const tailFrames = () => ws.sent.filter(e => e.dst === 'dev-b' && e.kind === 'invoke' && e.id !== head.id);
+        const receipts: string[] = [];
+        let valid = true;
+        const poll = invoke({ op: 'poll', runs: [{ runId, cursor: 0 }] }, { onRequestWritten: () => receipts.push('poll') });
+        const model = invoke({ op: 'call', method: 'setModel', runId, callId, payload: { json: ['fixture'] } }, {
+          onRequestWritten: () => receipts.push('setModel'),
+          ...(mode === 'caller-retries' ? { skipScheduledModelRetry: true } : {}),
+          ...(mode === 'unscoped' ? {} : { assertScheduledModelCurrent: () => {
+            if (!valid) throw new Error('fixture invalidated');
+          } }),
+        });
+        await advance(1);
+        expect(tailFrames()).toHaveLength(0);
+        const timely = mode === 'timely' || mode === 'written' || mode === 'remote-error';
+        if (!timely) {
+          await advance(10_288);
+          expect(await poll).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+          expect(receipts).toEqual([]);
+          if (mode === 'unattended') {
+            const healthy = h.client.invoke('dev-c', { channel: 'local-db:sessions:list', args: [] });
+            const request = ws.sent.find(e => e.dst === 'dev-c' && e.kind === 'invoke')!;
+            ws.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', src: 'dev-c', id: request.id,
+              payload: { ok: true, result: ['healthy'] } });
+            expect(await healthy).toMatchObject({ ok: true, result: ['healthy'] });
+            expect(ws.sent.filter(e => e.dst === 'dev-c' && e.kind === 'invoke')).toHaveLength(1);
+          }
+          if (mode === 'cancelled') valid = false;
+          if (mode === 'replaced' || mode === 'exhausted') {
+            await advance(350);
+            if (mode === 'exhausted') await advance(10_000);
+            valid = false;
+          }
+        }
+        ack(meta.seq);
+        respond(head);
+        await advance(500);
+        const business: Envelope[] = [];
+        const skips = new Set<number>();
+        for (const frame of tailFrames()) {
+          const parsed = parseTransportPayload(frame.payload)!;
+          const body = JSON.parse(parsed.data);
+          if (isTransportSkipPayload(body)) skips.add(parsed.meta.seq);
+          else business.push(frame);
+        }
+        const successful = timely || mode === 'unattended';
+        expect(receipts).toEqual(timely ? ['poll', 'setModel'] : successful ? ['setModel'] : []);
+        expect(business.map(f => parseTransportPayload(f.payload)!.meta.seq)).toEqual(
+          timely ? [meta.seq + 1, meta.seq + 2] : successful ? [meta.seq + 3] : [],
+        );
+        if (!timely) {
+          const expectedSkips = [meta.seq + 1, meta.seq + 2];
+          if (mode === 'exhausted' || mode === 'replaced') expectedSkips.push(meta.seq + 3);
+          expect([...skips].sort()).toEqual(expectedSkips);
+        }
+        for (const frame of business) {
+          const command = JSON.parse(parseTransportPayload(frame.payload)!.data).args[0];
+          if (command.op === 'call') {
+            expect(command).toMatchObject({ method: 'setModel', callId });
+            if (mode === 'written') continue;
+            if (mode === 'remote-error') {
+              respond(frame, { ok: false, error: { code: 'BACKPRESSURE', message: 'unknown delivery' } });
+              continue;
+            }
+          }
+          respond(frame);
+        }
+        const finalSeq = Math.max(...tailFrames().map(f => parseTransportPayload(f.payload)!.meta.seq));
+        ack(finalSeq);
+        expect(h.client.getReliableSendQueueDepth('dev-b')).toBe(0);
+        if (mode === 'written') {
+          await advance(30_500);
+          expect(await model).toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
+          expect(tailFrames()).toHaveLength(2);
+        } else if (mode === 'remote-error') {
+          expect(await model).toMatchObject({ ok: false, error: { code: 'BACKPRESSURE' } });
+          await advance(500);
+          expect(tailFrames()).toHaveLength(2);
+        } else if (successful) expect(await model).toMatchObject({ ok: true });
+        else if (mode === 'unscoped' || mode === 'caller-retries' || mode === 'exhausted') expect(await model).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+        else expect(await model).toMatchObject({ message: 'fixture invalidated' });
+        if (mode === 'unattended') {
+          const rows = info.mock.calls.map(([line]) => String(line))
+            .filter(line => line.startsWith('device-link diagnostic '))
+            .map(line => JSON.parse(line.slice('device-link diagnostic '.length)));
+          expect(rows).toContainEqual(expect.objectContaining({ stage: 'request', operation: 'call:setModel',
+            outcome: 'timeout', firstWriteWaitMs: null, transport: expect.objectContaining({
+              retired: { seq: meta.seq + 2, gate: 'recovery-ack' },
+            }),
+          }));
+          expect(rows).toContainEqual(expect.objectContaining({ outcome: 'retry-retired-before-write', backoffMs: 350 }));
+        }
+        if (timely) expect(await poll).toMatchObject({ ok: true });
+        expect(await push).toMatchObject({ ok: true });
+      }, { pingIntervalMs: 600_000, transportRetryPassBudget: 4, transportRetryIntervalMs: 20_000 },
+      { info, debug: vi.fn(), warn: vi.fn(), error: vi.fn() });
+    },
+  );
 
   it('expires an unsent request as local backpressure and never replays its command', async () => {
     await withFakeTimers(async (h, advance) => {
@@ -10859,6 +11389,55 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
       await expect(healthy).resolves.toMatchObject({ result: ['healthy'] });
       expect(reset).not.toHaveBeenCalled();
       expect(socket.closed).toBeNull();
+    }, { pingIntervalMs: 600_000 });
+  });
+
+  // Plugin management on the phone (#12684, maintainer review 09:30): a caller tells "never written" from "written,
+  // result unknown" by this call's own write receipt. It runs once, at the first socket write of the invoke itself
+  // (the point that also marks a failure inFlight), before the call settles; a refusal, a route yield or an expiry
+  // before that write never runs it. Minimal failing input: the receipt is missing, or runs for an unwritten request.
+  // Gap: inFlight alone cannot tell a caller's own refusal or a handshake from this request. Tier: unit (fake socket).
+  it('runs the write receipt once at the first socket write of the request itself, never for an unwritten one', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const socket = h.current();
+      const invokes = () => socket.sent.filter(env => env.kind === 'invoke' && env.dst === 'dev-b');
+      // Refused by the caller's last check: nothing written, no receipt.
+      const refusedReceipt = vi.fn();
+      const cancelled = new Error('stopped before the write');
+      await expect(h.client.invoke('dev-b', { channel: 'maker:send', args: ['refused'] }, 5_000,
+        { preSend: () => { throw cancelled; }, onRequestWritten: refusedReceipt })).rejects.toBe(cancelled);
+      expect(refusedReceipt).not.toHaveBeenCalled();
+      // Expired before the first write (local backpressure): not in flight, no receipt.
+      const expiredReceipt = vi.fn();
+      socket.bufferedAmount = 700 * 1024;
+      const expired = h.client.invoke('dev-b', { channel: 'maker:send', args: ['expired'] }, 59_000,
+        { onRequestWritten: expiredReceipt }).catch((error: unknown) => error);
+      await advance(10_000);
+      expect(await expired).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+      expect(expiredReceipt).not.toHaveBeenCalled();
+      socket.bufferedAmount = 0;
+      await advance(250);
+      // Written, then no reply: the receipt ran at the write, once, and the failure is in flight.
+      const before = invokes().length;
+      const writtenReceipt = vi.fn(() => { expect(invokes().length).toBeGreaterThan(before); });
+      const written = h.client.invoke('dev-b', { channel: 'maker:send', args: ['written'] }, 1_000,
+        { onRequestWritten: writtenReceipt }).catch((error: unknown) => error);
+      await advance(1);
+      expect(writtenReceipt).toHaveBeenCalledTimes(1);
+      await advance(2_000);
+      expect(await written).toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
+      expect(writtenReceipt).toHaveBeenCalledTimes(1);
+      // A reply: the receipt ran before the result.
+      const order: string[] = [];
+      const replied = h.client.invoke('dev-b', { channel: 'local-db:sessions:list', args: [] }, 5_000,
+        { onRequestWritten: () => order.push('written') }).then(() => order.push('result'));
+      await advance(1);
+      const request = invokes().at(-1)!;
+      encodeReliableFrames({ v: PROTOCOL_VERSION, kind: 'invoke-result', src: 'dev-b', id: request.id,
+        payload: { ok: true, result: [] } }, 'remote-stream', 1).forEach(frame => socket.push(frame));
+      await advance(1);
+      await replied;
+      expect(order).toEqual(['written', 'result']);
     }, { pingIntervalMs: 600_000 });
   });
 
@@ -11105,6 +11684,63 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
       h.client.sendInvokeResult('healthy', 'healthy-result', { ok: true, result: null });
       expect(ws.sent.some(e => e.id === 'healthy-result')).toBe(true);
       expect(h.client.isLinkReady('healthy')).toBe(true);
+    }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
+  });
+
+  // #15631: the scheduler's pause signal reaches a retry already admitted
+  // to the reliable queue. Opening the window sends only a sequence skip.
+  it('does not send a queued scheduled setModel after pause, even when ACK advances', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const ws = h.current();
+      const healthy = establishInboundReliableLink(h, 'healthy-stream', 1, 'healthy');
+      await advance(1);
+      await healthy;
+      for (let i = 0; i < 16; i++) h.client.sendInvokeResult('dev-b', `held-${i}`, { ok: true, result: null });
+      const paused = new AbortController();
+      const admitted = vi.fn();
+      const written = vi.fn();
+      const retry = h.client.invoke('dev-b', {
+        channel: 'maker:remote-agent:v1', args: [{ op: 'call', method: 'setModel', callId: 'retry-model' }],
+      }, 30_000, { beforeDispatch: admitted, onRequestWritten: written, cancelBeforeWrite: paused.signal })
+        .catch((error: unknown) => error);
+      await advance(1);
+      expect(admitted).toHaveBeenCalledOnce();
+      expect(written).not.toHaveBeenCalled();
+      paused.abort();
+      expect(await retry).toMatchObject({ name: 'AbortError' });
+      h.client.sendInvokeResult('healthy', 'healthy-result', { ok: true, result: null });
+      expect(ws.sent.some(e => e.id === 'healthy-result')).toBe(true);
+      const meta = parseTransportPayload(ws.sent.find(e => e.id === 'held-15')!.payload)!.meta;
+      ws.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b', payload: {
+        channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId: meta.streamId, ackSeq: meta.seq },
+      } });
+      await advance(2_000);
+      const tail = ws.sent.filter(e => e.kind === 'invoke' && e.dst === 'dev-b');
+      expect(tail.length).toBeGreaterThan(0);
+      for (const env of tail) {
+        const frame = parseTransportPayload(env.payload)!;
+        expect(frame.meta.seq).toBe(meta.seq + 1);
+        expect(frame.data).toBe(JSON.stringify(makeTransportSkipPayload()));
+      }
+      expect(written).not.toHaveBeenCalled();
+      expect(h.client.isLinkReady('healthy')).toBe(true);
+    }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
+  });
+
+  it('keeps the result of a guarded invoke that was already written when paused', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const ws = h.current();
+      const paused = new AbortController();
+      const written = vi.fn();
+      const result = h.client.invoke('dev-b', { channel: 'maker:list-active', args: [] }, 30_000,
+        { onRequestWritten: written, cancelBeforeWrite: paused.signal });
+      await advance(1);
+      expect(written).toHaveBeenCalledOnce();
+      const request = ws.sent.find(e => e.kind === 'invoke')!;
+      paused.abort();
+      ws.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', src: 'dev-b', id: request.id,
+        payload: { ok: true, result: 'already executed' } });
+      await expect(result).resolves.toMatchObject({ ok: true, result: 'already executed' });
     }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
   });
 
@@ -12578,11 +13214,11 @@ describe('confirmed duplicate-open gap repair', () => {
       };
       await open(phone); await open(healthy);
       // Twelve requests are sent; two remain locally queued and must be cancelled on reconnect.
-      // This fixture exercises ordinary-slot gap repair, not metadata prefetch.
-      // Keep its original 12 sent / 2 unsent boundary after catalog reads default
-      // to background, using the existing explicit foreground caller override.
+      // This fixture exercises ordinary-slot gap repair, not metadata prefetch or coalescing.
+      // Keep its original 12 sent / 2 unsent boundary after catalog reads default to background
+      // and join controller single-flight coalescing, using explicit foreground + noResultCache.
       for (let i = 0; i < 12; i++) relay.dropNext((sender, env) => sender === 'desktop' && env.dst === 'phone' && env.kind === 'invoke-result');
-      const old = Promise.all(Array.from({ length: 14 }, () => phone.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 60000, { background: false }).catch(e => e)));
+      const old = Promise.all(Array.from({ length: 14 }, () => phone.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 60000, { background: false, noResultCache: true }).catch(e => e)));
       await pump(); await vi.advanceTimersByTimeAsync(1000);
       phone.restartConnection('phone-only-reconnect');
       await vi.advanceTimersByTimeAsync(1); await pump(); await open(phone);
@@ -12717,6 +13353,100 @@ describe('confirmed duplicate-open gap repair', () => {
       f.ack(undefined, 1);
       expect(copies()).toBe(1);
     } finally { f.h.client.stop(); vi.useRealTimers(); }
+  });
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：被控端 DeviceLinkClient 对同一 link-open 再到一份时写出的 link-accept 与链路状态。
+ * - Bug／规则依据：2026-12-01 Nara SYNC_TIMEOUT 的修复会让控制端以原 id 重发 link-open，原件也可能送到；第二次应答若
+ *   推高 transportBaseSeq，控制端只认第一份，被控端等不到确认，发往控制端的推送停住。
+ * - 现有覆盖缺口：只覆盖了换 id 的重复 open，没有同 id 的重复 link-open。
+ * - 最小失败输入：open-1 建链确认、排一条 push、本机再向对端建好出站链路（互控）后，又收到 open-1；第二次应答须与第一次相同，并向调用方报告是重发。
+ * - tier：unit，真实 DeviceLinkClient，fake socket 与 fake 计时器。 */
+describe('repeated link-open on the controlled device', () => {
+  const payload = { controllerName: 'Viewer', protocolVersion: 1, appVersion: '1' };
+
+  it('answers a repeated link-open with the accept it already sent, without moving its baseline', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack();
+      const replayed: boolean[] = [];
+      h.client.onFrame(e => {
+        if (e.kind === 'link-open' && e.id && e.src) replayed.push(h.client.sendLinkAccept(e.src, e.id, { appVersion: '1', allowlistHash: 'hash' }));
+      });
+      const open = async (id: string) => {
+        h.current().push({ v: PROTOCOL_VERSION, kind: 'link-open', id, src: 'phone', payload: {
+          ...payload, transportStreamId: 'phone-stream', transportBaseSeq: 1,
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM],
+        } });
+        await vi.advanceTimersByTimeAsync(1);
+      };
+      const accepts = () => h.current().sent.filter(e => e.kind === 'link-accept');
+      await open('open-1');
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'push', src: 'phone', payload: { channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+        payload: { streamId: (accepts()[0]!.payload as { transportStreamId: string }).transportStreamId, ackSeq: 0, linkRequestId: 'open-1' } } });
+      h.client.sendPush('phone', 'test:state', { n: 1 });
+      // 互控：本机对 phone 的出站链路在两份之间建好，也推进同一个 peer 的链路代次。
+      const outbound = h.client.openLink('phone', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const outboundId = h.current().sent.filter(e => e.kind === 'link-open').at(-1)!.id;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: outboundId, src: 'phone', payload: { appVersion: '1', allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'phone-stream', transportBaseSeq: 1 } });
+      await outbound;
+      await open('open-1');
+      expect(accepts()).toHaveLength(2);
+      expect(accepts()[1]).toEqual(accepts()[0]);
+      expect(replayed).toEqual([false, true]);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：控制端 DeviceLinkClient 收到本机 Agent-Net socket 的 LINK_OPEN_LOST 通知后写出的 link-open。
+ * - Bug／规则依据：2026-12-01 Nara SYNC_TIMEOUT：link-open 写在对端重拨换掉的连接上随它丢了，被控端把可靠帧当作
+ *   建链前丢弃，直到 30 秒请求超时。
+ * - 现有覆盖缺口：没有覆盖 link-open 本身丢失后的重发。
+ * - 最小失败输入：一次 openLink 后收到通知；对照：对端发来的同码帧、已重发过、已取消和睡眠后按墙钟已过期的不重发。
+ * - tier：unit，真实 DeviceLinkClient，fake socket 与 fake 计时器。 */
+describe('link-open lost with a replaced connection', () => {
+  const payload = { controllerName: 'Viewer', protocolVersion: 1, appVersion: '1' };
+  const opens = (h: Harness) => h.current().sent.filter(e => e.kind === 'link-open').map(e => e.id);
+  const lost = (h: Harness, id: string, src?: string) => h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id,
+    ...(src ? { src } : {}), payload: { code: LINK_OPEN_LOST, message: 'lost', dst: 'desktop' } });
+
+  it('re-sends it once with its id while the caller still waits, never after a cancel or timeout', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, requestTimeoutMs: 1_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(1); h.current().ack(); await vi.advanceTimersByTimeAsync(1);
+      const waiting = h.client.openLink('desktop', payload);
+      await vi.advanceTimersByTimeAsync(1);
+      const [first] = opens(h);
+      lost(h, first!, 'desktop');
+      expect(opens(h)).toEqual([first]);
+      lost(h, first!); lost(h, first!);
+      expect(opens(h)).toEqual([first, first]);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: first, src: 'desktop', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(waiting).resolves.toMatchObject({ appVersion: '1' });
+
+      const cancelled = h.client.openLink('desktop', payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const second = opens(h).at(-1)!;
+      h.client.closeLink('desktop', 'user');
+      lost(h, second);
+      expect(opens(h).filter(id => id === second)).toHaveLength(1);
+      expect(await cancelled).toMatchObject({ code: 'LINK_NOT_OPEN' });
+
+      // 设备睡眠：墙钟已过请求期限，超时计时器还没来得及触发。
+      const slept = h.client.openLink('desktop', payload).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1);
+      const third = opens(h).at(-1)!;
+      vi.setSystemTime(Date.now() + 1_500);
+      lost(h, third);
+      expect(opens(h).filter(id => id === third)).toHaveLength(1);
+      expect(await slept).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+    } finally { h.client.stop(); vi.useRealTimers(); }
   });
 });
 
@@ -13205,11 +13935,104 @@ describe('automatic LAN connection through platform bridges', () => {
       await pump(); await oa;
       const ob = b.openLink('host-2', { controllerName: 'Controller', protocolVersion: 1, appVersion: '1' });
       await pump(); await ob;
-      await vi.advanceTimersByTimeAsync(5 * 60_000); await pump();
+      await vi.advanceTimersByTimeAsync(15_000); await pump();
       expect(b.getPeerPath('host-2')).toBe('direct');
       expect(a.getPeerPath(hostPeer)).toBe('relay');
     } finally {
       off1(); off2(); for (const client of [a, b, h1, h2]) client.stop(); vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：DeviceLinkClient.invoke / sendPush / DirectLinkNegotiator 联动；验证 provider-share 的轻量目录/能力/变更推送不续命、不唤醒已回收的 WebRTC 直连，活跃 remote-agent 访客可即时抢占空闲目录访客槽位并留在 direct。
+  // - Bug／规则依据：B7（大组主机 56 share 槽位被低活跃目录拉取访客占满导致 90%+ remote-agent 流量回退 Relay）；docs/dev-rules/protocol-compatibility/device-link-lan-first-direct.md。
+  // - 现有覆盖缺口：client.test.ts 既有直连测试未区分 provider-share 目录流量与 remote-agent 负载流量。
+  // - 最小失败输入：maxPeers=1 的主机先接 catalogGuest 并持续收发 maker:provider:list / maker:get-capabilities / maker:provider:changed，16s 后 activeGuest 发起 maker:remote-agent:v1。
+  // - tier：unit（内存 relay + 内存 RTC bridge + fake timers，<100ms）。
+  it('does not let provider-share catalog traffic pin or wake direct slots against an active remote-agent guest', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay(true), rtc = new MemoryDirectRuntime();
+    const host = makeRelayClient(relay, 'm-host', undefined, { directRuntime: rtc.createRuntime({ maxPeers: 1 }) });
+    // 'a-catalog' < 'm-host' so catalogGuest is the WebRTC offerer and would immediately
+    // re-negotiate on any false activity() (including a late reply after invoke timeout).
+    const catalogGuest = makeRelayClient(relay, 'a-catalog', undefined, { directRuntime: rtc.createRuntime() });
+    const activeGuest = makeRelayClient(relay, 'z-active', undefined, { directRuntime: rtc.createRuntime() });
+    const catalogHostPeer = providerShareHostPeer('share-1', 'm-host');
+    const activeHostPeer = providerShareHostPeer('share-2', 'm-host');
+    const catalogGuestPeer = providerShareGuestPeer('share-1', 'member', 'a-catalog');
+    const activeGuestPeer = providerShareGuestPeer('share-2', 'member', 'z-active');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    let holdCatalogReply = false;
+    let delayedReply: (() => void) | null = null;
+    const off = host.onFrame(env => {
+      if (env.kind === 'link-open') host.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
+      if (env.kind === 'invoke') {
+        if (holdCatalogReply && env.src === catalogGuestPeer) {
+          delayedReply = () => host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'late-ok' });
+          return;
+        }
+        host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'ok' });
+      }
+    });
+    try {
+      for (const client of [host, catalogGuest, activeGuest]) client.start();
+      await pump();
+      const o1 = catalogGuest.openLink(catalogHostPeer, { controllerName: 'Catalog', protocolVersion: 1, appVersion: '1' });
+      await pump(); await o1;
+      expect(catalogGuest.getPeerPath(catalogHostPeer)).toBe('direct');
+      expect(host.getPeerPath(catalogGuestPeer)).toBe('direct');
+
+      // Lightweight catalog reads & provider-changed pushes at t=10s must NOT refresh standby idle time.
+      await vi.advanceTimersByTimeAsync(10_000);
+      await pump();
+      const listRes = catalogGuest.invoke(catalogHostPeer, { channel: 'maker:provider:list', args: [] });
+      const capRes = catalogGuest.invoke(catalogHostPeer, { channel: 'maker:get-capabilities', args: ['claude-code'] });
+      host.sendPush(catalogGuestPeer, 'maker:provider:changed', { revision: 2 });
+      await pump();
+      await expect(listRes).resolves.toEqual({ ok: true, result: 'ok' });
+      await expect(capRes).resolves.toEqual({ ok: true, result: 'ok' });
+
+      // Total elapsed since open = 16s (>= 15s standby), only 6s since catalog traffic.
+      await vi.advanceTimersByTimeAsync(6_000);
+      const o2 = activeGuest.openLink(activeHostPeer, { controllerName: 'Active', protocolVersion: 1, appVersion: '1' });
+      await pump(); await o2;
+      // Opening without workload does not immediately displace catalogGuest; starting remote-agent does.
+      const runRes = activeGuest.invoke(activeHostPeer, { channel: 'maker:remote-agent:v1', args: [{ op: 'open' }] });
+      await pump();
+      await expect(runRes).resolves.toEqual({ ok: true, result: 'ok' });
+      expect(activeGuest.getPeerPath(activeHostPeer)).toBe('direct');
+      expect(host.getPeerPath(activeGuestPeer)).toBe('direct');
+      expect(catalogGuest.getPeerPath(catalogHostPeer)).toBe('relay');
+      expect(host.getPeerPath(catalogGuestPeer)).toBe('relay');
+
+      // Subsequent catalog refreshes from catalogGuest stay on relay and do not disturb activeGuest.
+      const relayedBefore = reliableKinds(relay.deliveredTo.get('m-host'), 'invoke', activeGuestPeer);
+      const listAfter = catalogGuest.invoke(catalogHostPeer, { channel: 'maker:provider:list', args: [] });
+      const pollAfter = activeGuest.invoke(activeHostPeer, { channel: 'maker:remote-agent:v1', args: [{ op: 'poll' }] });
+      await pump();
+      await expect(listAfter).resolves.toEqual({ ok: true, result: 'ok' });
+      await expect(pollAfter).resolves.toEqual({ ok: true, result: 'ok' });
+      expect(catalogGuest.getPeerPath(catalogHostPeer)).toBe('relay');
+      expect(activeGuest.getPeerPath(activeHostPeer)).toBe('direct');
+      expect(reliableKinds(relay.deliveredTo.get('m-host'), 'invoke', activeGuestPeer)).toBe(relayedBefore);
+
+      // Even after activeGuest leaves (freeing the host slot), a late reply to a timed-out
+      // catalog invoke must NOT wake catalogGuest's retired WebRTC direct path.
+      activeGuest.closeLink(activeHostPeer, 'user');
+      await pump();
+      holdCatalogReply = true;
+      const timedOut = catalogGuest.invoke(catalogHostPeer, { channel: 'maker:provider:list', args: [] }, 500);
+      const timedOutRejection = expect(timedOut).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+      await pump();
+      await vi.advanceTimersByTimeAsync(500);
+      await timedOutRejection;
+      expect(delayedReply).not.toBeNull();
+      delayedReply!();
+      await pump();
+      expect(catalogGuest.getPeerPath(catalogHostPeer)).toBe('relay');
+      expect(host.getPeerPath(catalogGuestPeer)).toBe('relay');
+    } finally {
+      off(); for (const client of [host, catalogGuest, activeGuest]) client.stop(); vi.useRealTimers();
     }
   });
 
@@ -14952,6 +15775,139 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：DeviceLinkClient.invoke -> RemoteListingReadCoalescer。
+  //   并发的 maker:get-capabilities / maker:provider:list（模拟多窗口并发读取）按 (dst, channel, args)
+  //   合并为单次线上调用并向各等待者返回独立克隆副本；不同 args、noResultCache 显式实时探测与
+  //   provider-share scoped peer 严格隔离；在途收到全部 4 类目录失效推送（maker:provider:changed /
+  //   maker:agents:changed / provider-group:changed / maker:model-catalog:changed）后新读取开新单飞
+  //   不复用旧航班，而无关推送（local-db:sessions:changed）不打断合并。
+  // - Bug／规则依据：2026-11-30 供应商组多窗口同机并发重复发送 maker:get-capabilities / maker:provider:list；
+  //   CONTROLLER_COALESCIBLE_LISTING_CHANNELS 此前遗漏这两个通道。
+  // - 现有覆盖缺口：此前仅覆盖 local-db:sessions:list，未覆盖 maker:get-capabilities / maker:provider:list
+  //   的跨窗口单飞合并、noResultCache 绕过、source-change push 翻代及 scoped peer 隔离。
+  // - 最小失败输入：同 peer 同参并发两次 maker:get-capabilities(['claude-code']) 与 maker:provider:list([])。
+  // - tier：unit（内存 relay + fake timers，<40ms）。
+  it('coalesces concurrent maker:get-capabilities and maker:provider:list reads while isolating args, live noResultCache, source pushes and scoped peers', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const host = makeRelayClient(relay, 'desktop');
+    const controller = makeRelayClient(relay, 'ios');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const pendingHostReplies: Array<{ src: string; id: string; payload: InvokePayload }> = [];
+    host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        host.sendLinkAccept(env.src, env.id, { appVersion: '1', allowlistHash: 'hash' });
+      }
+      if (env.kind === 'invoke' && env.src && env.id) {
+        pendingHostReplies.push({ src: env.src, id: env.id, payload: env.payload as InvokePayload });
+      }
+    });
+    try {
+      host.start();
+      controller.start();
+      await pump();
+      const opening = controller.openLink('desktop', { controllerName: 'Desktop', protocolVersion: 1, appVersion: '1' }, 500);
+      await pump();
+      await opening;
+
+      // 1) Multi-window concurrent capability & provider list reads coalesce per (channel, args).
+      const capWin1 = controller.invoke('desktop', { channel: 'maker:get-capabilities', args: ['claude-code'] }, 5_000);
+      const capWin4 = controller.invoke('desktop', { channel: 'maker:get-capabilities', args: ['claude-code'] }, 5_000);
+      const capCodex = controller.invoke('desktop', { channel: 'maker:get-capabilities', args: ['codex'] }, 5_000);
+      const provWin1 = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+      const provWin4 = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+      // Explicit live probe (noResultCache: true) must bypass coalescing and issue its own wire invoke.
+      const provLive = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000, { noResultCache: true });
+      await pump();
+
+      // 4 wire invokes total: claude-code (1), codex (1), coalesced provider:list (1), live noResultCache provider:list (1).
+      expect(pendingHostReplies).toHaveLength(4);
+      const [claudeWire, codexWire, provCoalescedWire, provLiveWire] = pendingHostReplies;
+
+      // 2) Free one background scheduler slot (cap is 4) while provCoalescedWire stays in flight,
+      //    then push maker:provider:changed -> subsequent provider:list read must start a fresh flight (v2).
+      host.sendInvokeResult(claudeWire!.src, claudeWire!.id, { ok: true, result: { availableModels: [{ id: 'claude-opus' }] } });
+      host.sendPush('ios', 'maker:provider:changed', {});
+      await pump();
+      const provAfterPush = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+      await pump();
+      expect(pendingHostReplies).toHaveLength(5);
+
+      const provAfterPushWire = pendingHostReplies[4]!;
+      host.sendInvokeResult(codexWire!.src, codexWire!.id, { ok: true, result: { availableModels: [{ id: 'gpt-5' }] } });
+      host.sendInvokeResult(provCoalescedWire!.src, provCoalescedWire!.id, { ok: true, result: { providers: [{ id: 'v1' }] } });
+      host.sendInvokeResult(provLiveWire!.src, provLiveWire!.id, { ok: true, result: { providers: [{ id: 'live' }] } });
+      host.sendInvokeResult(provAfterPushWire.src, provAfterPushWire.id, { ok: true, result: { providers: [{ id: 'v2' }] } });
+      await pump();
+
+      const [resCap1, resCap4, resCodex, resProv1, resProv4, resProvLive, resProvAfter] = await Promise.all([
+        capWin1, capWin4, capCodex, provWin1, provWin4, provLive, provAfterPush,
+      ]);
+      expect(resCap1).toEqual({ ok: true, result: { availableModels: [{ id: 'claude-opus' }] } });
+      expect(resCap4).toEqual({ ok: true, result: { availableModels: [{ id: 'claude-opus' }] } });
+      expect(resCap1.ok && resCap4.ok && resCap1.result !== resCap4.result).toBe(true);
+      expect(resCodex).toEqual({ ok: true, result: { availableModels: [{ id: 'gpt-5' }] } });
+      expect(resProv1).toEqual({ ok: true, result: { providers: [{ id: 'v1' }] } });
+      expect(resProv4).toEqual({ ok: true, result: { providers: [{ id: 'v1' }] } });
+      expect(resProv1.ok && resProv4.ok && resProv1.result !== resProv4.result).toBe(true);
+      expect(resProvLive).toEqual({ ok: true, result: { providers: [{ id: 'live' }] } });
+      expect(resProvAfter).toEqual({ ok: true, result: { providers: [{ id: 'v2' }] } });
+
+      // 2b) All remaining catalog invalidation push channels (provider-group:changed,
+      //     maker:model-catalog:changed, maker:agents:changed) must also advance catalogEpoch
+      //     so post-push reads open fresh flights instead of joining pre-push ones,
+      //     while unrelated pushes (local-db:sessions:changed) keep coalescing intact.
+      for (const [idx, pushChannel] of (['provider-group:changed', 'maker:model-catalog:changed', 'maker:agents:changed'] as const).entries()) {
+        const beforeCount = pendingHostReplies.length;
+        const preFlight = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+        await pump();
+        expect(pendingHostReplies).toHaveLength(beforeCount + 1);
+
+        // Unrelated push does not bump catalogEpoch -> joins preFlight.
+        host.sendPush('ios', 'local-db:sessions:changed', {});
+        await pump();
+        const sameEpochJoin = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+        await pump();
+        expect(pendingHostReplies).toHaveLength(beforeCount + 1);
+
+        // Catalog invalidation push bumps catalogEpoch -> opens a fresh flight.
+        host.sendPush('ios', pushChannel, {});
+        await pump();
+        const postPushFlight = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+        await pump();
+        expect(pendingHostReplies).toHaveLength(beforeCount + 2);
+
+        const oldWire = pendingHostReplies[beforeCount]!;
+        const freshWire = pendingHostReplies[beforeCount + 1]!;
+        host.sendInvokeResult(oldWire.src, oldWire.id, { ok: true, result: { rev: `old-${idx}` } });
+        host.sendInvokeResult(freshWire.src, freshWire.id, { ok: true, result: { rev: `fresh-${idx}` } });
+        await pump();
+        expect(await preFlight).toEqual({ ok: true, result: { rev: `old-${idx}` } });
+        expect(await sameEpochJoin).toEqual({ ok: true, result: { rev: `old-${idx}` } });
+        expect(await postPushFlight).toEqual({ ok: true, result: { rev: `fresh-${idx}` } });
+      }
+
+      // 3) Scoped peers (provider-share) never enter RemoteListingReadCoalescer.
+      const coalescer = new RemoteListingReadCoalescer(() => 0);
+      const scopedRun = coalescer.run(
+        'scope',
+        providerShareHostPeer('share-1', 'desktop'),
+        { channel: 'maker:get-capabilities', args: ['claude-code'] },
+        'background',
+        5_000,
+        undefined,
+        (_p, _b, exec) => exec(),
+        async () => ({ ok: true, result: {} }),
+      );
+      expect(scopedRun).toBeNull();
+    } finally {
+      controller.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：RemoteListingReadCoalescer.run 与 DeviceLinkClient.invoke。
   //   两次同参读取超时分别为 350ms 与 1500ms、间隔 5ms、响应耗时 600ms 时，350ms 调用在 ~350ms 超时，1500ms 调用按精确剩余预算（1155ms）续读并在 ~950ms 成功返回；
   //   当剩余预算仅 35ms（<100ms）而响应需 90ms 时，wire 元数据 deadlineMs 为精确 35ms 且在 ~385ms 准时超时，绝不被 100ms 下限延长至 450ms；若响应仅需 20ms 则在 370ms 成功。
@@ -15440,6 +16396,133 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：DeviceLinkClient 建链重放前缀清理（sendLinkAccept / replayPending -> retireExpiredInvokeResults -> dropDiscardablePendingPrefix）。
+  //   队头只读回包（seq=1）在 sendLinkAccept 与 link-confirm（进入 replayPending）之间到期时，必须在 dropDiscardablePendingPrefix 丢弃队头前不提前写出多余的 transport-skip 帧，
+  //   确认后仅重放存活的 seq=2 回包并携带推进后的 baseSeq=2。
+  // - Bug／规则依据：排查 reconnect.test.ts 断链重放用例时发现 replayPending 在 sendPhase='ready' 后先调 retireExpiredInvokeResults（触发 sendSkipPlaceholderNow）再调 dropDiscardablePendingPrefix，导致队头已到期只读回包多发一帧将被 baseSeq 跳过的 skip。
+  // - 现有覆盖缺口：既有 read-deadline-v1 测试在链路保持 ready 时验证退役，未覆盖 link-accept 已发但尚未收到 link-confirm 期间队头到期的重放路径。
+  // - 最小失败输入：peer 断链期间排队 seq=1（300ms 读回包）与 seq=2（8000ms 读回包）；t=200ms 重开 link-open/link-accept（未到期），t=400ms 收到 link-confirm 触发 replayPending。
+  // - tier：unit（fake timers + FakeWebSocket，<20ms）。
+  it('drops a head read that expires between link-accept and link-confirm without emitting a redundant transport-skip frame', async () => {
+    vi.useFakeTimers();
+    let nowMs = 1_000;
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000, transportMaxRetryAttempts: 20 } });
+    vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow').mockImplementation(() => nowMs);
+    const advance = async (ms: number) => {
+      nowMs += ms;
+      await vi.advanceTimersByTimeAsync(ms);
+    };
+    try {
+      h.client.start();
+      await advance(1);
+      const ws = h.current();
+      ws.ack();
+      await advance(1);
+
+      const caps = [
+        DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+        DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM,
+        DEVICE_LINK_CAPABILITY_READ_DEADLINE_V1,
+      ];
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        src: 'phone',
+        id: 'open-1',
+        payload: {
+          controllerName: 'phone',
+          protocolVersion: 1,
+          appVersion: '1',
+          capabilities: caps,
+          transportStreamId: 'phone-stream',
+          transportBaseSeq: 1,
+        },
+      });
+      await advance(1);
+      h.client.sendLinkAccept('phone', 'open-1', { appVersion: '1', allowlistHash: 'hash' });
+      const firstAccept = ws.sent.find((e) => e.kind === 'link-accept' && e.id === 'open-1')!;
+      const hostStreamId = (firstAccept.payload as LinkAcceptPayload).transportStreamId!;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'phone',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: hostStreamId, ackSeq: 0, linkRequestId: 'open-1' },
+        },
+      });
+      await advance(1);
+
+      const pushInvoke = (seq: number, id: string, channel: string, deadlineMs: number) => {
+        const [frame] = encodeReliableFrames(
+          { v: PROTOCOL_VERSION, kind: 'invoke', id, dst: 'self', payload: { channel, args: [] } },
+          'phone-stream',
+          seq,
+          1,
+          deadlineMs,
+        );
+        ws.push({ ...frame!, src: 'phone' });
+      };
+      pushInvoke(1, 'expired-read', 'local-db:messages:list', 300);
+      pushInvoke(2, 'live-read', 'maker:input:get', 8_000);
+      await advance(1);
+      h.client.sendInvokeResult('phone', 'expired-read', { ok: true, result: [{ id: 'm1' }] });
+      h.client.sendInvokeResult('phone', 'live-read', { ok: true, result: { queuePaused: false } });
+      await advance(1);
+
+      // Simulate controller disconnect via relay DEVICE_OFFLINE so host keeps both pending replies while link is down.
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'relay-error',
+        id: 'expired-read',
+        payload: { code: 'DEVICE_OFFLINE', message: 'offline', dst: 'phone' },
+      });
+      await advance(1);
+      expect(h.client.isLinkReady('phone')).toBe(false);
+
+      // Relink begins at +200ms (before the 300ms deadline expires): link-accept still sees seq=1 live.
+      await advance(200);
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        src: 'phone',
+        id: 'open-2',
+        payload: {
+          controllerName: 'phone',
+          protocolVersion: 1,
+          appVersion: '1',
+          capabilities: caps,
+          transportStreamId: 'phone-stream',
+          transportBaseSeq: 3,
+        },
+      });
+      await advance(1);
+      h.client.sendLinkAccept('phone', 'open-2', { appVersion: '1', allowlistHash: 'hash' });
+
+      // Deadline expires before link-confirm arrives (+200ms more => +400ms total > 300ms).
+      await advance(200);
+      const sentBeforeConfirm = ws.sent.length;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'phone',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: hostStreamId, ackSeq: 0, linkRequestId: 'open-2' },
+        },
+      });
+      await advance(1);
+
+      const replayed = ws.sent.slice(sentBeforeConfirm).filter((e) => e.kind === 'invoke-result');
+      expect(replayed.map((e) => e.id)).toEqual(['live-read']);
+      expect(parseTransportPayload(replayed[0]!.payload)?.meta.baseSeq).toBe(2);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：DeviceLinkClient 分片大回包中途同 seq 退役（ingestTransportEnvelope + replacePendingWithSkip）与 6 笔并发/重刷弱网量化路径。
   //   被控端 240 KiB 分片回包（seq=1，共 2 片）仅首片到达控制端、第 2 片丢包阻塞了后续写结果（seq=2）时，控制端超时重读捎带 transfer.retired，
   //   被控端将 seq=1 原位替换为单帧 transport-skip 重发；控制端清掉 seq=1 半截重组缓冲，按序连续交付 seq=2 写结果与 seq=3 新列表结果。
@@ -15860,6 +16943,808 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       await expect(fragmentedWrite).resolves.toEqual({ ok: true, result: { sent: 'frag-write' } });
     } finally {
       controller.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('replaces queued reliable invoke-result and push payloads on sendGuard revocation across toggle OFF->ON without stalling sequence numbers', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const host = makeRelayClient(relay, 'desktop-host', {
+      pingIntervalMs: 60_000,
+      transportRetryIntervalMs: 500,
+    });
+    const phone = makeRelayClient(relay, 'mobile-ctrl', {
+      pingIntervalMs: 60_000,
+      transportRetryIntervalMs: 500,
+    });
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+
+    const phonePushes: Array<{ channel: string; payload: unknown }> = [];
+    const seenHostInvokes: Envelope[] = [];
+    const wireFrames: string[] = [];
+
+    host.onFrame((env) => {
+      if (env.kind === 'link-open') {
+        host.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
+      }
+      if (env.kind === 'invoke') {
+        seenHostInvokes.push(env);
+      }
+    });
+    phone.onFrame((env) => {
+      if (env.kind === 'push') {
+        const p = env.payload as { channel?: string; payload?: unknown };
+        if (typeof p?.channel === 'string') {
+          phonePushes.push({ channel: p.channel, payload: p.payload });
+        }
+      }
+    });
+
+    try {
+      host.start();
+      phone.start();
+      await pump();
+
+      const opening = phone.openLink('desktop-host', {
+        controllerName: 'Phone',
+        protocolVersion: 1,
+        appVersion: '1',
+      });
+      await pump();
+      await opening;
+
+      // Capture wire frames from host -> phone and temporarily hold ACKs from phone -> host
+      // so the host's receive window fills and subsequent guarded frames stay unsent in peer.pending.
+      const heldAcks: Array<() => void> = [];
+      let holdPhoneAcks = true;
+      const origRoute = relay.route.bind(relay);
+      vi.spyOn(relay, 'route').mockImplementation((senderId, ws, env) => {
+        if (senderId === 'desktop-host') {
+          wireFrames.push(JSON.stringify(env));
+        }
+        if (holdPhoneAcks && senderId === 'mobile-ctrl' && parseTransportAck(env) !== null) {
+          heldAcks.push(() => origRoute(senderId, ws, env));
+          return;
+        }
+        origRoute(senderId, ws, env);
+      });
+
+      // Phone sends a remote terminal read invoke and write invoke; host receives both.
+      const readPromise = phone.invoke('desktop-host', {
+        channel: 'device-link:remote-terminal:v1',
+        args: [{ op: 'read', sessionId: 'term_12345678', cursor: 0 }],
+      });
+      const writePromise = phone.invoke('desktop-host', {
+        channel: 'device-link:remote-terminal:v1',
+        args: [{ op: 'write', sessionId: 'term_12345678', data: 'echo ok\r' }],
+      });
+      await pump();
+      const readReq = seenHostInvokes.find(
+        (env) => ((env.payload as { args?: Array<{ op?: string }> })?.args?.[0]?.op) === 'read',
+      )!;
+      const writeReq = seenHostInvokes.find(
+        (env) => ((env.payload as { args?: Array<{ op?: string }> })?.args?.[0]?.op) === 'write',
+      )!;
+      expect(readReq).toBeDefined();
+      expect(writeReq).toBeDefined();
+
+      // Fill the reliable receive window (32 un-ACKed messages) so the next reliable enqueue
+      // is accepted into peer.pending without writing a single byte to the wire.
+      for (let i = 0; i < 32; i += 1) {
+        host.sendPush('mobile-ctrl', 'maker:event', { filler: i });
+      }
+      await pump();
+
+      let terminalEnabled = true;
+      let authEpoch = 1;
+      const capturedEpoch = authEpoch;
+      const isAuthCurrent = () => terminalEnabled && authEpoch === capturedEpoch;
+      const revokedPayload: InvokeResultPayload = {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer',
+        },
+      };
+
+      // Enqueue output-bearing read reply & terminal data push while receive window is full.
+      host.sendInvokeResult(
+        'mobile-ctrl',
+        readReq.id!,
+        {
+          ok: true,
+          result: {
+            chunks: [{ seq: 1, data: 'RELIABLE_WINDOW_SECRET_REPLY' }],
+          },
+        },
+        { isAuthorized: isAuthCurrent, revokedPayload },
+      );
+      host.sendPush(
+        'mobile-ctrl',
+        'device-link:remote-terminal:event',
+        {
+          sessionId: 'term_12345678',
+          generation: 'g1',
+          event: { type: 'data', seq: 2, chunk: 'RELIABLE_WINDOW_SECRET_PUSH' },
+        },
+        undefined,
+        { isAuthorized: isAuthCurrent },
+      );
+
+      // Unguarded write reply is also queued in the full window and must still deliver intact.
+      host.sendInvokeResult('mobile-ctrl', writeReq.id!, { ok: true, result: { ok: true } });
+
+      // Neither secret frame has hit the wire because the receive window is full.
+      expect(wireFrames.join('\n')).not.toContain('RELIABLE_WINDOW_SECRET_REPLY');
+      expect(wireFrames.join('\n')).not.toContain('RELIABLE_WINDOW_SECRET_PUSH');
+
+      // Toggle OFF (increment epoch) and immediately toggle BACK ON before ACKs drain.
+      terminalEnabled = false;
+      authEpoch += 1;
+      // Enqueue unguarded closed(disabled) notification AFTER the revoked frames.
+      host.sendPush('mobile-ctrl', 'device-link:remote-terminal:event', {
+        sessionId: 'term_12345678',
+        generation: 'g1',
+        event: { type: 'closed', reason: 'disabled' },
+      });
+      terminalEnabled = true;
+
+      // Release ACKs so receive window opens and host transmits the queued reliable sequence.
+      holdPhoneAcks = false;
+      for (const release of heldAcks.splice(0)) release();
+      await pump();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await pump();
+
+      // Secrets from the revoked epoch must NEVER have been written onto the wire.
+      expect(wireFrames.join('\n')).not.toContain('RELIABLE_WINDOW_SECRET_REPLY');
+      expect(wireFrames.join('\n')).not.toContain('RELIABLE_WINDOW_SECRET_PUSH');
+
+      // Controller receives the sanitized disabled error for read, intact ok for write, and the subsequent closed(disabled) push.
+      await expect(readPromise).resolves.toEqual(revokedPayload);
+      await expect(writePromise).resolves.toEqual({ ok: true, result: { ok: true } });
+      expect(
+        phonePushes.some(
+          (p) =>
+            p.channel === 'device-link:remote-terminal:event' &&
+            (p.payload as { event?: { type?: string; reason?: string } })?.event?.type === 'closed' &&
+            (p.payload as { event?: { reason?: string } })?.event?.reason === 'disabled',
+        ),
+      ).toBe(true);
+    } finally {
+      phone.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves sanitized revoked invoke-result in relayChallenges queue during scrubUnauthorizedPending and delivers it once relay auth completes', async () => {
+    vi.useFakeTimers();
+    let challengeReady = false;
+    const session = {};
+    const h = makeHarness({
+      frameAuth: () => ({
+        sign: () => ({ signature: 'unit' }),
+        verify: () => true,
+        peerChallenge: {
+          session,
+          state: () => (challengeReady ? 'ready' : 'needed'),
+        },
+      }),
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack();
+      const ws = h.current();
+
+      let authorized = true;
+      const revokedPayload: InvokeResultPayload = {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer',
+        },
+      };
+
+      // Legacy/unlinked peer: both invoke-result and push enter relayChallenges queue while auth is pending.
+      h.client.sendInvokeResult(
+        'legacy-peer',
+        'req-auth-queue',
+        { ok: true, result: { chunks: [{ seq: 1, data: 'AUTH_QUEUE_SECRET_REPLY' }] } },
+        { isAuthorized: () => authorized, revokedPayload },
+      );
+      h.client.sendPush(
+        'legacy-peer',
+        'device-link:remote-terminal:event',
+        { sessionId: 'term_12345678', generation: 'g1', event: { type: 'data', seq: 1, chunk: 'AUTH_QUEUE_SECRET_PUSH' } },
+        undefined,
+        { isAuthorized: () => authorized },
+      );
+
+      const challenge = ws.sent.find(
+        (env) => env.kind === 'push' && (env.payload as { channel?: string })?.channel === RELAY_AUTH_CHANNEL,
+      )!;
+      expect(challenge).toBeDefined();
+      expect(JSON.stringify(ws.sent)).not.toContain('AUTH_QUEUE_SECRET_REPLY');
+      expect(JSON.stringify(ws.sent)).not.toContain('AUTH_QUEUE_SECRET_PUSH');
+
+      // Revoke and eagerly scrub BEFORE relay authentication completes.
+      authorized = false;
+      h.client.scrubUnauthorizedPending();
+
+      // Complete relay authentication -> flushRelayChallenge runs.
+      challengeReady = true;
+      ws.push({
+        v: 1,
+        kind: 'push',
+        src: 'legacy-peer',
+        id: challenge.id,
+        payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+
+      // Revoked secrets never hit the wire, data push was dropped, and sanitized disabled reply IS delivered.
+      expect(JSON.stringify(ws.sent)).not.toContain('AUTH_QUEUE_SECRET_REPLY');
+      expect(JSON.stringify(ws.sent)).not.toContain('AUTH_QUEUE_SECRET_PUSH');
+      const sentReply = ws.sent.find((env) => env.kind === 'invoke-result' && env.id === 'req-auth-queue');
+      expect(sentReply?.payload).toEqual(revokedPayload);
+      expect(
+        ws.sent.some(
+          (env) =>
+            env.kind === 'push' &&
+            (env.payload as { channel?: string })?.channel === 'device-link:remote-terminal:event',
+        ),
+      ).toBe(false);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：可靠队列已满且队头多次未获 ACK 触发 `trySendResultPastStalledWindow` 绕行裸帧时，
+   *   仍把 `sendGuard`（含 `SharedArrayBuffer` 代次与禁用替代帧）交给 `ws.sendGuarded`；在加密 socket 排队期间
+   *   关闭再开启终端，实际提交给底层传输的是 `[REMOTE_TERMINAL_DISABLED]` 而非旧输出。
+   * - Bug 依据：PR #15381 评审（#6184555863 第 1 项），绕行路径此前未透传 `sendGuard`。
+   * - 现有覆盖缺口：既有可靠队列撤权单测未填满窗口触发绕行。
+   * - 最小失败输入：填满 `MAX_TRANSPORT_PENDING_MESSAGES` 并让队头重发到 `attempts >= 2`，随后发送受保护 `read` 回包并在 socket 队列释放前撤权。
+   * - tier：unit，真实 `DeviceLinkClient` 状态机 + 模拟异步加密 socket `sendGuarded`。
+   */
+  it('preserves sendGuard and wireGuard on stalled-window bypass invoke-results across encrypted socket queuing and toggle OFF->ON', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const socketQueue: Array<{ data: string; wireGuard?: WsWireGuard }> = [];
+    let holdHostSocket = false;
+    let hostWsRef: WsLike | null = null;
+    const wireFlushed: Envelope[] = [];
+
+    const host = new DeviceLinkClient({
+      getWsUrl: () => 'wss://relay.test',
+      getToken: async () => 'tok-host',
+      getHello: () => ({
+        deviceId: 'host',
+        deviceName: 'Host',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }),
+      createWebSocket: () => {
+        const rawWs = relay.makeWebSocket('host');
+        const wrapped: WsLike = {
+          send(data: string) {
+            if (holdHostSocket) {
+              socketQueue.push({ data });
+              return;
+            }
+            wireFlushed.push(JSON.parse(data) as Envelope);
+            rawWs.send(data);
+          },
+          sendGuarded(data: string, wireGuard: WsWireGuard) {
+            if (holdHostSocket) {
+              socketQueue.push({ data, wireGuard });
+              return;
+            }
+            wireFlushed.push(JSON.parse(data) as Envelope);
+            rawWs.send(data);
+          },
+          close(code?: number, reason?: string) { rawWs.close(code, reason); },
+          on: rawWs.on.bind(rawWs),
+        };
+        hostWsRef = wrapped;
+        return wrapped;
+      },
+      timing: {
+        reconnectBaseMs: 5,
+        reconnectMaxMs: 20,
+        pingIntervalMs: 60_000,
+        pongMissLimit: 4,
+        requestTimeoutMs: 2_000,
+        transportRetryIntervalMs: 50,
+      },
+    });
+    const phone = makeRelayClient(relay, 'phone', { transportRetryIntervalMs: 50 });
+
+    const seenHostInvokes: Envelope[] = [];
+    try {
+      host.onFrame((env) => {
+        if (env.kind === 'link-open' && env.src && env.id) {
+          host.sendLinkAccept(env.src, env.id, {
+            appVersion: '1.0.0',
+            allowlistHash: 'hash',
+            capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+          });
+        }
+        if (env.kind === 'invoke') seenHostInvokes.push(env);
+      });
+
+      host.start();
+      phone.start();
+      await pump();
+      const openPromise = phone.openLink('host', {
+        controllerName: 'Phone',
+        protocolVersion: 1,
+        appVersion: '1.0.0',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }, 2_000);
+      await pump();
+      await openPromise;
+
+      // Drop all phone ACKs so host's reliable head stalls and reaches attempts >= 2 while filling the pending queue.
+      const origRoute = relay.route.bind(relay);
+      vi.spyOn(relay, 'route').mockImplementation((senderId, ws, env) => {
+        if (senderId === 'phone' && parseTransportAck(env) !== null) return;
+        origRoute(senderId, ws, env);
+      });
+
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+        host.sendInvokeResult('phone', `filler-${i}`, { ok: true, result: { n: i } });
+      }
+      await vi.advanceTimersByTimeAsync(200);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(MAX_TRANSPORT_PENDING_MESSAGES);
+
+      const phoneInvoke = phone.invoke('host', {
+        channel: 'device-link:remote-terminal:v1',
+        args: [{ op: 'read', sessionId: 'term-1', cursor: 0 }],
+      }, 5_000);
+      await pump();
+      const bypassReqId = seenHostInvokes.at(-1)!.id!;
+
+      // Hold the encrypted socket queue so the bypassed reply sits in the socket BEFORE submission.
+      holdHostSocket = true;
+      const wireEpoch = new Int32Array(new SharedArrayBuffer(4));
+      const expectedEpoch = Atomics.load(wireEpoch, 0);
+      let terminalEnabled = true;
+      const revokedPayload: InvokeResultPayload = {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer',
+        },
+      };
+
+      // Queue is full & head stalled (attempts >= 2): sendInvokeResult takes trySendResultPastStalledWindow!
+      host.sendInvokeResult(
+        'phone',
+        bypassReqId,
+        { ok: true, result: { chunks: [{ seq: 1, data: 'BYPASS_SECRET_99' }], cursor: 1 } },
+        {
+          isAuthorized: () => terminalEnabled && Atomics.load(wireEpoch, 0) === expectedEpoch,
+          revokedPayload,
+          wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: expectedEpoch }],
+        },
+      );
+
+      // Confirm the bypassed reply entered ws.sendGuarded with a wireGuard (never dropped the guard!).
+      const queuedBypass = socketQueue.find((item) => item.data.includes(bypassReqId));
+      expect(queuedBypass).toBeDefined();
+      expect(queuedBypass!.wireGuard).toBeDefined();
+      expect(queuedBypass!.wireGuard!.epochs).toHaveLength(1);
+      expect(queuedBypass!.wireGuard!.replacement).toContain('REMOTE_TERMINAL_DISABLED');
+
+      // Toggle OFF then immediately BACK ON before the socket flushes to the engine.
+      terminalEnabled = false;
+      Atomics.add(wireEpoch, 0, 1);
+      host.scrubUnauthorizedPending();
+      terminalEnabled = true;
+
+      // Flush the encrypted socket queue evaluating wireGuard just before wire submission.
+      holdHostSocket = false;
+      expect(hostWsRef).not.toBeNull();
+      for (const item of socketQueue.splice(0)) {
+        let out: string | null = item.data;
+        if (item.wireGuard) {
+          const ok =
+            (!item.wireGuard.isAuthorized || item.wireGuard.isAuthorized())
+            && (item.wireGuard.epochs ?? []).every((c) => Atomics.load(new Int32Array(c.buffer), 0) === c.expected);
+          if (!ok) out = item.wireGuard.replacement;
+        }
+        if (out !== null) hostWsRef!.send(out);
+      }
+      await pump();
+
+      const resolved = await phoneInvoke;
+      expect(resolved).toEqual(revokedPayload);
+      expect(JSON.stringify(wireFlushed)).not.toContain('BYPASS_SECRET_99');
+    } finally {
+      phone.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：超分片阈值（如大量控制字符经 JSON 转义超过 `MAX_TRANSPORT_CHUNK_BYTES`）的可靠 `read` 回包，
+   *   在首片（segment 0/2）已到达手机端建立部分重组后发生撤权；宿主用单帧禁用错误替换该 `seq` 并重发，手机端清除该序号的
+   *   部分重组、向原 `read` 调用返回 `REMOTE_TERMINAL_DISABLED`、推进有序序号并正常交付后续 `write` 回包与 `closed(disabled)` 推送。
+   * - Bug 依据：PR #15381 评审（#6184555863 第 3 项），此前接收端只允许 `transport-skip` 覆盖部分重组，导致禁用回包被丢弃且序号卡死。
+   * - 现有覆盖缺口：既有撤权用例均为单帧回包，不触发多片分片与部分重组冲突。
+   * - 最小失败输入：30,000 个 `\\u001b` 控制字符（JSON 约 180 KB > 128 KB 分片阈值）放行第 0 片、拦截第 1 片后撤权。
+   * - tier：unit，双端真实 `DeviceLinkClient` + `MemoryRelay`。
+   */
+  it('cancels partial multi-chunk read assembly on revocation so disabled reply, subsequent write reply, and closed(disabled) push all advance in order', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const host = makeRelayClient(relay, 'host', { transportRetryIntervalMs: 500 });
+    const phone = makeRelayClient(relay, 'phone', { transportRetryIntervalMs: 500 });
+
+    const phonePushes: Array<{ channel: string; payload: unknown }> = [];
+    phone.onFrame((env) => {
+      if (env.kind === 'push') {
+        phonePushes.push(env.payload as { channel: string; payload: unknown });
+      }
+    });
+
+    const inboundRequests: Envelope[] = [];
+    host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        host.sendLinkAccept(env.src, env.id, {
+          appVersion: '1.0.0',
+          allowlistHash: 'hash',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        });
+      }
+      if (env.kind === 'invoke') inboundRequests.push(env);
+    });
+
+    try {
+      host.start();
+      phone.start();
+      await pump();
+      const openPromise = phone.openLink('host', {
+        controllerName: 'Phone',
+        protocolVersion: 1,
+        appVersion: '1.0.0',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }, 2_000);
+      await pump();
+      await openPromise;
+
+      const readPromise = phone.invoke('host', {
+        channel: 'device-link:remote-terminal:v1',
+        args: [{ op: 'read', sessionId: 'term-chunk', cursor: 0 }],
+      }, 5_000);
+      const writePromise = phone.invoke('host', {
+        channel: 'device-link:remote-terminal:v1',
+        args: [{ op: 'write', sessionId: 'term-chunk', data: 'ok\n' }],
+      }, 5_000);
+      await pump();
+      expect(inboundRequests).toHaveLength(2);
+      const readReqId = inboundRequests[0]!.id!;
+      const writeReqId = inboundRequests[1]!.id!;
+
+      // Drop only trailing segments (index > 0) of the chunked read reply so segment 0/N arrives and
+      // creates a partial assembly on `phone`, while trailing segments are held before revocation.
+      let chunk0Delivered = false;
+      let dropTrailingSegments = true;
+      const origRoute = relay.route.bind(relay);
+      vi.spyOn(relay, 'route').mockImplementation((senderId, ws, env) => {
+        if (dropTrailingSegments && senderId === 'host' && env.kind === 'invoke-result' && env.id === readReqId) {
+          const parsed = parseTransportPayload(env.payload);
+          if (parsed?.meta.segment) {
+            if (parsed.meta.segment.index === 0) {
+              chunk0Delivered = true;
+            } else {
+              return;
+            }
+          }
+        }
+        origRoute(senderId, ws, env);
+      });
+
+      let authorized = true;
+      const disabledPayload: InvokeResultPayload = {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer',
+        },
+      };
+      // 30,000 ESC control chars escape to ~180 KB JSON (> 128 KB MAX_TRANSPORT_CHUNK_BYTES -> 2 segments).
+      const escapedControlOutput = '\u001b'.repeat(30_000);
+      host.sendInvokeResult(
+        'phone',
+        readReqId,
+        { ok: true, result: { chunks: [{ seq: 1, data: escapedControlOutput }], cursor: 1 } },
+        { isAuthorized: () => authorized, revokedPayload: disabledPayload },
+      );
+      host.sendInvokeResult('phone', writeReqId, { ok: true, result: { acceptedBytes: 3 } });
+      host.sendPush('phone', 'device-link:remote-terminal:event:v1', {
+        sessionId: 'term-chunk',
+        generation: 'g1',
+        event: { type: 'closed', reason: 'disabled' },
+      });
+
+      await pump();
+      expect(chunk0Delivered).toBe(true);
+
+      // Chunk 0 arrived on phone, creating a partial assembly that blocks seq; subsequent write & closed are still waiting.
+      expect(phonePushes).toHaveLength(0);
+
+      // Revoke and scrub: host replaces the multi-chunk pending entry at `seq` with single-frame REMOTE_TERMINAL_DISABLED
+      // and sends it immediately. Phone must cancel the partial assembly, deliver disabled result, and drain write + closed.
+      dropTrailingSegments = false;
+      authorized = false;
+      host.scrubUnauthorizedPending();
+      await pump();
+      await vi.advanceTimersByTimeAsync(600);
+      await pump();
+
+      await expect(readPromise).resolves.toEqual(disabledPayload);
+      await expect(writePromise).resolves.toEqual({ ok: true, result: { acceptedBytes: 3 } });
+      expect(
+        phonePushes.some(
+          (p) =>
+            p.channel === 'device-link:remote-terminal:event:v1'
+            && (p.payload as { event?: { type?: string; reason?: string } })?.event?.type === 'closed'
+            && (p.payload as { event?: { reason?: string } })?.event?.reason === 'disabled',
+        ),
+      ).toBe(true);
+    } finally {
+      phone.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：桌面兼容连接启用真实 `createDirectRuntimeBridge` + `createDirectRuntimeHost`
+   *   WebRTC 直连后，验证普通未受保护回包继续走直连（保留现有直连优先传输策略），而携带 `sendGuard` 的远程终端
+   *   `read` 回包与 `data` 推送不进入无同步代次校验的直连桥、改走带 `sendGuarded` 门禁的承载路径；在排队期间发生
+   *   撤权并立即重新开启（OFF→ON）后，直连桥与主承载均不写出任何旧输出，且 `[REMOTE_TERMINAL_DISABLED]` 与
+   *   `closed(disabled)` 均正常送达。
+   * - Bug 依据：PR #15381 评审（#6185010398 第 1 项），桌面兼容连接走 `desktopDirectRuntime` 渲染进程 IPC 写出时
+   *   缺少终端撤权代次校验。
+   * - 现有覆盖缺口：既有直连单测与终端撤权单测分离，未在真实桌面直连桥活跃状态下验证撤权门禁。
+   * - 最小失败输入：双端经 `createDirectRuntimeBridge` 建立直连，在 `ws.sendGuarded` 排队期间入队受保护 `read` 回包与 `data` 推送并撤权。
+   * - tier：unit，双端真实 `DeviceLinkClient` + 真实 `createDirectRuntimeBridge` / `createDirectRuntimeHost`。
+   */
+  it('routes guarded remote-terminal frames away from unguarded desktop direct WebRTC bridge while preserving direct transport for normal traffic', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const directFabric = new MemoryDirectRuntime();
+    const directBridgeFrames: string[] = [];
+    const origCreateRuntime = directFabric.createRuntime.bind(directFabric);
+    const instrumentedHostRuntime = (): DirectRuntime => {
+      const inner = origCreateRuntime();
+      return {
+        ...inner,
+        create(id, events, options) {
+          const session = inner.create(id, events, options);
+          return {
+            ...session,
+            send(text: string) {
+              directBridgeFrames.push(text);
+              session.send(text);
+            },
+          };
+        },
+      };
+    };
+
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const socketQueue: Array<{ data: string; wireGuard?: WsWireGuard }> = [];
+    let holdHostSocket = false;
+    let hostWsRef: WsLike | null = null;
+    const wireFlushed: string[] = [];
+
+    const host = new DeviceLinkClient({
+      getWsUrl: () => 'ws://test/api/device-link/ws',
+      getToken: async () => 'jwt-token',
+      getHello: () => ({
+        deviceName: 'z-host',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }),
+      directRuntime: instrumentedHostRuntime(),
+      createWebSocket: () => {
+        const rawWs = relay.makeWebSocket('z-host');
+        const wrapped: WsLike = {
+          send(data: string) {
+            if (holdHostSocket) {
+              socketQueue.push({ data });
+              return;
+            }
+            wireFlushed.push(data);
+            rawWs.send(data);
+          },
+          sendGuarded(data: string, wireGuard: WsWireGuard) {
+            if (holdHostSocket) {
+              socketQueue.push({ data, wireGuard });
+              return;
+            }
+            wireFlushed.push(data);
+            rawWs.send(data);
+          },
+          close(code?: number, reason?: string) { rawWs.close(code, reason); },
+          on: rawWs.on.bind(rawWs),
+        };
+        hostWsRef = wrapped;
+        return wrapped;
+      },
+      timing: {
+        reconnectBaseMs: 5,
+        reconnectMaxMs: 20,
+        pingIntervalMs: 60_000,
+        pongMissLimit: 4,
+        requestTimeoutMs: 5_000,
+        transportRetryIntervalMs: 500,
+      },
+    });
+    const phone = makeRelayClient(
+      relay,
+      'a-phone',
+      { requestTimeoutMs: 5_000, transportRetryIntervalMs: 500 },
+      { directRuntime: directFabric.createRuntime() },
+    );
+
+    const seenHostInvokes: Envelope[] = [];
+    const phonePushes: Array<{ channel: string; payload: unknown }> = [];
+    host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        host.sendLinkAccept(env.src, env.id, {
+          appVersion: '1.0.0',
+          allowlistHash: 'hash',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        });
+      }
+      if (env.kind === 'invoke') seenHostInvokes.push(env);
+    });
+    phone.onFrame((env) => {
+      if (env.kind === 'push') {
+        phonePushes.push(env.payload as { channel: string; payload: unknown });
+      }
+    });
+
+    try {
+      host.start();
+      phone.start();
+      await pump();
+      const openPromise = phone.openLink('z-host', {
+        controllerName: 'Phone',
+        protocolVersion: 1,
+        appVersion: '1.0.0',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      }, 2_000);
+      await pump();
+      await openPromise;
+      // Wait for automatic LAN/WebRTC direct channel upgrade via real createDirectRuntimeBridge.
+      await vi.advanceTimersByTimeAsync(200);
+      await pump();
+      expect(host.getPeerPath('a-phone')).toBe('direct');
+
+      const writeReq = phone.invoke('z-host', {
+        channel: 'device-link:remote-terminal:v1',
+        args: [{ op: 'write', sessionId: 'term-direct', data: 'ok\n' }],
+      }, 5_000);
+      const readReq = phone.invoke('z-host', {
+        channel: 'device-link:remote-terminal:v1',
+        args: [{ op: 'read', sessionId: 'term-direct', cursor: 0 }],
+      }, 5_000);
+      await pump();
+      const hostWrite = seenHostInvokes.find((e) => (e.payload as { args?: Array<{ op?: string }> })?.args?.[0]?.op === 'write')!;
+      const hostRead = seenHostInvokes.find((e) => (e.payload as { args?: Array<{ op?: string }> })?.args?.[0]?.op === 'read')!;
+      expect(hostWrite).toBeDefined();
+      expect(hostRead).toBeDefined();
+
+      // Normal unguarded write reply continues to use the direct WebRTC bridge (existing transport policy preserved).
+      const directCountBefore = directBridgeFrames.length;
+      host.sendInvokeResult('a-phone', hostWrite.id!, { ok: true, result: { acceptedBytes: 3 } });
+      await pump();
+      await expect(writeReq).resolves.toEqual({ ok: true, result: { acceptedBytes: 3 } });
+      expect(directBridgeFrames.length).toBeGreaterThan(directCountBefore);
+
+      // Hold guarded ws carrier to simulate async submission queue while direct bridge stays active.
+      holdHostSocket = true;
+      const wireEpoch = new Int32Array(new SharedArrayBuffer(4));
+      const expectedEpoch = Atomics.load(wireEpoch, 0);
+      let terminalEnabled = true;
+      const disabledPayload: InvokeResultPayload = {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: '[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer',
+        },
+      };
+      const guard = {
+        isAuthorized: () => terminalEnabled && Atomics.load(wireEpoch, 0) === expectedEpoch,
+        revokedPayload: disabledPayload,
+        wireEpochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected: expectedEpoch }],
+      };
+
+      host.sendInvokeResult(
+        'a-phone',
+        hostRead.id!,
+        { ok: true, result: { chunks: [{ seq: 1, data: 'DIRECT_BRIDGE_SECRET_REPLY' }], cursor: 1 } },
+        guard,
+      );
+      host.sendPush(
+        'a-phone',
+        'device-link:remote-terminal:event:v1',
+        { sessionId: 'term-direct', generation: 'g1', event: { type: 'data', seq: 2, chunk: 'DIRECT_BRIDGE_SECRET_PUSH' } },
+        undefined,
+        { isAuthorized: guard.isAuthorized, wireEpochs: guard.wireEpochs },
+      );
+
+      // Guarded frames MUST NOT enter the unguarded desktop direct bridge; both wait in ws.sendGuarded.
+      expect(directBridgeFrames.join('\n')).not.toContain('DIRECT_BRIDGE_SECRET_REPLY');
+      expect(directBridgeFrames.join('\n')).not.toContain('DIRECT_BRIDGE_SECRET_PUSH');
+      expect(socketQueue.some((item) => item.wireGuard !== undefined && item.data.includes(hostRead.id!))).toBe(true);
+
+      // Revoke (toggle OFF -> ON) and send unguarded closed(disabled) notification.
+      terminalEnabled = false;
+      Atomics.add(wireEpoch, 0, 1);
+      host.scrubUnauthorizedPending();
+      host.sendPush('a-phone', 'device-link:remote-terminal:event:v1', {
+        sessionId: 'term-direct',
+        generation: 'g1',
+        event: { type: 'closed', reason: 'disabled' },
+      });
+      terminalEnabled = true;
+
+      // Flush guarded ws queue evaluating wireGuard at actual submission time.
+      holdHostSocket = false;
+      for (const item of socketQueue.splice(0)) {
+        let out: string | null = item.data;
+        if (item.wireGuard) {
+          const ok =
+            (!item.wireGuard.isAuthorized || item.wireGuard.isAuthorized())
+            && (item.wireGuard.epochs ?? []).every((c) => Atomics.load(new Int32Array(c.buffer), 0) === c.expected);
+          if (!ok) out = item.wireGuard.replacement;
+        }
+        if (out !== null) hostWsRef!.send(out);
+      }
+      await pump();
+      await vi.advanceTimersByTimeAsync(600);
+      await pump();
+
+      // Zero sensitive output ever touched EITHER the direct WebRTC bridge OR the ws wire.
+      expect(directBridgeFrames.join('\n')).not.toContain('DIRECT_BRIDGE_SECRET_REPLY');
+      expect(directBridgeFrames.join('\n')).not.toContain('DIRECT_BRIDGE_SECRET_PUSH');
+      expect(wireFlushed.join('\n')).not.toContain('DIRECT_BRIDGE_SECRET_REPLY');
+      expect(wireFlushed.join('\n')).not.toContain('DIRECT_BRIDGE_SECRET_PUSH');
+
+      // Sanitized disabled reply and closed(disabled) push both deliver cleanly.
+      await expect(readReq).resolves.toEqual(disabledPayload);
+      expect(
+        phonePushes.some(
+          (p) =>
+            p.channel === 'device-link:remote-terminal:event:v1'
+            && (p.payload as { event?: { type?: string; reason?: string } })?.event?.type === 'closed'
+            && (p.payload as { event?: { reason?: string } })?.event?.reason === 'disabled',
+        ),
+      ).toBe(true);
+    } finally {
+      phone.stop();
       host.stop();
       vi.useRealTimers();
     }

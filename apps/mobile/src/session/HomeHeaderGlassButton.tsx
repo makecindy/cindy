@@ -10,6 +10,7 @@ import { navigationChrome, radius } from "@/theme/tokens";
 
 export function HomeHeaderGlassButton({
   accessibilityLabel,
+  accessibilityValue,
   children,
   onPress,
   testID,
@@ -19,6 +20,7 @@ export function HomeHeaderGlassButton({
   size = navigationChrome.target,
 }: {
   accessibilityLabel: string;
+  accessibilityValue?: string;
   children: ReactNode;
   onPress(): void;
   testID: string;
@@ -35,6 +37,7 @@ export function HomeHeaderGlassButton({
   return (
     <Pressable
       accessibilityLabel={accessibilityLabel}
+      accessibilityValue={accessibilityValue ? { text: accessibilityValue } : undefined}
       accessibilityRole="button"
       disabled={disabled}
       accessibilityState={{ disabled }}

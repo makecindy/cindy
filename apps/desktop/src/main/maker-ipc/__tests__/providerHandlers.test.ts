@@ -1,5 +1,7 @@
 import { streamSimple as streamPiChat } from '@earendil-works/pi-ai/api/openai-completions';
+import codexPackage from '../../../../../../tools/codex-package/latest.json';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
+import { readProviderOrder, setProviderOrder, stageProviderOrderClear, __testing as orderTesting } from '../../maker-host/provider-order-store.js';
 import * as customProviderStore from '../../maker-host/custom-provider-store.js';
 import { configureModelSettingsActions, manageAppModels } from '../../app-settings/models';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -147,6 +149,7 @@ function makeDeps(over: Partial<ProviderHandlerDeps> = {}): ProviderHandlerDeps 
     listProviderIds: () => [],
     setProviderOrder: vi.fn(() => true),
     getProviderOrder: () => [],
+    stageClearProviderOrder: vi.fn(() => () => true),
     listPresets: () => [],
     getModelCatalog: () => BUNDLED_CATALOG,
     testConnection: vi.fn(async () => ({ ok: true, latencyMs: 1 })),
@@ -1187,9 +1190,10 @@ describe('provider:models-rediscover handler', () => {
     await vi.waitFor(() => expect(deps.refreshBuiltinModels).toHaveBeenCalledWith('anthropic'));
     expect(settled).toBe(false);
     finish();
-    expect(await result).toMatchObject({ providers: [{ models: {
-      'claude-code': [{ id: 'claude-fable-5-2' }],
-    } }] });
+    // Agent-facing mutation receipts now return the affected provider's compact model page.
+    // The newly discovered model must be visible there after the SDK discovery completes.
+    expect(await result).toMatchObject({ providers: [{ models: { 'claude-code': 1 } }],
+      models: [{ agent: 'claude-code', id: 'claude-fable-5-2' }] });
     expect(deps.rediscoverModels).not.toHaveBeenCalled();
   });
 
@@ -4159,6 +4163,79 @@ describe('provider:custom:* CRUD handlers', () => {
     expect((await listCustomProviders())[0]?.name).toBe('Second edit');
   });
 
+  // #15376, unit: the subscription command has its own deletion path. Read its result
+  // through the agent's provider-list action with isolated owner preferences.
+  it('drops a deleted subscription from the agent provider list and preserves the other slots', async () => {
+    mountDb();
+    raw!.exec('CREATE TABLE account_usage_snapshots (agent_kind TEXT PRIMARY KEY, snapshot TEXT, updated_at INTEGER)');
+    const { createSubscriptionProvider, orderableProviderIds, readCreatedSubscriptionProviders } = await import('../../subscription-accounts/placement.js');
+    const { readAccountBinding, readPool, updatePool, writeAccountBindings } = await import('../../subscription-accounts/store.js');
+    const { runSubscriptionAccountCommand } = await import('../../subscription-accounts/runtime.js');
+    const { DEFAULT_SUBSCRIPTION_ACCOUNT } = await import('../../../shared/subscriptionAccounts.js');
+    const accountA = 'cindy-123456789abc-11111111-1111-4111-8111-111111111111';
+    const accountB = 'cindy-123456789abc-22222222-2222-4222-8222-222222222222';
+    await updatePool('anthropic', pool => ({
+      ...pool, accounts: [accountA, accountB].map(id => ({ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id })),
+    }));
+    const a = await createSubscriptionProvider('anthropic', accountA, 'A', () => 'aaaa0001');
+    const b = await createSubscriptionProvider('anthropic', accountB, 'B', () => 'bbbb0002');
+    await writeAccountBindings(['task:retained'], 'anthropic', accountA, a);
+    onTestFinished(() => { orderTesting.reset(); });
+    setProviderOrder(['xd', b, a, 'hidden']);
+    const harness = new IpcHarness();
+    const published = [a, b].map(id => ({ id, subscriptionPool: 'anthropic' as const }));
+    configureModelSettingsActions(registerProviderHandlers(harness, makeDeps({
+      listProviders: async () => Object.keys(readCreatedSubscriptionProviders()).map(id => fakeView(id, true)),
+      listProviderIds: () => orderableProviderIds(published),
+      setProviderOrder,
+      getProviderOrder: readProviderOrder,
+    })));
+    const list = () => manageAppModels({ operation: 'list' }, async () => {});
+    expect(await list()).toMatchObject({ providers: [{ id: a }, { id: b }], providerOrder: ['xd', b, a, 'hidden'] });
+    await runSubscriptionAccountCommand({ action: 'remove-provider', providerId: a });
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_ORDER_SET, {
+      dataOwnerId: null, ownerGeneration: 0, providerIds: [a, b],
+    })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(await list()).toMatchObject({ providers: [{ id: b }], providerOrder: ['xd', b, 'hidden'] });
+    expect(readPool('anthropic')?.accounts.map(account => account.id)).toEqual([accountB]);
+    expect(readAccountBinding('task:retained', 'anthropic')).toMatchObject({ accountId: accountA, via: a });
+  });
+
+  // #14211, unit: deleting a connection used to leave its display slot in the owner file.
+  // Exercise the real order store and deletion IPC, including a DB refusal after staging.
+  it.each([false, true])('removes only the deleted provider order slot (DB failure: %s)', async fail => {
+    mountDb();
+    await createCustomProvider(validConfig);
+    const harness = new IpcHarness();
+    let catalog = ['xd', validConfig.id];
+    let staleOrder: Promise<unknown> | undefined;
+    registerProviderHandlers(harness, makeDeps({
+      stageClearProviderOrder: stageProviderOrderClear,
+      setProviderOrder,
+      listProviderIds: () => catalog,
+      refreshCatalog: async () => {
+        staleOrder = harness.invoke(MAKER_INVOKE.PROVIDER_ORDER_SET, {
+          dataOwnerId: null, ownerGeneration: 0, providerIds: catalog,
+        }).catch(error => error);
+        catalog = ['xd'];
+      },
+    }));
+    onTestFinished(() => { orderTesting.reset(); });
+    setProviderOrder(['xd', validConfig.id, 'hidden']);
+    if (fail) raw!.exec("CREATE TRIGGER refuse BEFORE DELETE ON custom_providers BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    const deletion = harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, validConfig.id);
+    if (fail) {
+      await expect(deletion).rejects.toThrow();
+      expect(readProviderOrder()).toEqual(['xd', validConfig.id, 'hidden']);
+    } else {
+      await expect(deletion).resolves.toEqual({ ok: true });
+      expect(await staleOrder).toMatchObject({ code: 'INVALID_PARAMS' });
+      expect(readProviderOrder()).toEqual(['xd', 'hidden']);
+      setProviderOrder([validConfig.id]);
+      expect(readProviderOrder()).toEqual(['xd', 'hidden', validConfig.id]);
+    }
+  });
+
   // PR #7460 P1: the old delete transaction cleaned prices/disable flags only.
   // Unit: delete + recreate must not revive a saved percentage; failed deletion
   // must preserve it. Existing deletion tests never supplied compaction state.
@@ -4225,6 +4302,31 @@ describe('provider:custom:* CRUD handlers', () => {
     await expect(disable).resolves.toEqual({ ok: true });
     expect(await getCustomProvider('openrouter')).toBeNull();
     expect(deps.setModelsDisabled).toHaveBeenCalled();
+  });
+
+  // PR #13558 review (P1), unit: clearing a deleted provider's custom name read the presentation
+  // file strictly; an unreadable file threw after credentials were already removed, skipping
+  // the catalog refresh and provider-group cleanup. Real entry: PROVIDER_CUSTOM_DELETE.
+  // Minimal failing input: one custom provider and an unreadable presentation store. Tier: unit.
+  it('finishes provider deletion when the presentation file is unreadable', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const kickProviderGroupReshare = vi.fn();
+    const deps = makeDeps({ kickProviderGroupReshare });
+    registerProviderHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, validConfig, { codex: 'delete-me' });
+    const read = vi.spyOn(providerPresentation, 'readProviderPresentation').mockImplementation(() => {
+      throw new Error('PROVIDER_PRESENTATION_UNREADABLE');
+    });
+    try {
+      await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'openrouter')).resolves.toEqual({ ok: true });
+      expect(read).toHaveBeenCalled();
+      expect(await listCustomProviders()).toEqual([]);
+      expect(deps.broadcastPricingChanged).toHaveBeenCalled();
+      expect(kickProviderGroupReshare).toHaveBeenCalledWith('provider-delete');
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('deletes (idempotent) + broadcasts; bad providerId → INVALID_PARAMS', async () => {
@@ -6517,13 +6619,16 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
     expect((await getCustomProvider(config.id))!.runtimes.pi!.models[0].discoveredSource?.providerId).toBe('Old');
   });
 
-  it.each([undefined, 'https://relay.example/v1/models?client_version=0.147.0'])
-  ('keeps the discovered source when a Codex manifest falls back (%s)', async modelsUrl => {
+  it.each([
+    { modelsUrl: undefined, fallback: true },
+    { modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0', fallback: true },
+    { modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0', fallback: false },
+  ])('keeps the discovered source after refreshing a saved Sub2API manifest ($modelsUrl, fallback=$fallback)', async ({ modelsUrl, fallback }) => {
     mountDb();
     const config: CustomProviderConfig = { id: 'codex-fallback-source', name: 'Gateway',
       auth: { method: 'apiKey' },
       runtimes: { codex: { baseUrl: 'https://relay.example/v1', wireProtocol: 'openai-responses',
-        modelsUrl,
+        modelsUrl, catalogPresetId: 'sub2api',
         models: [{ id: 'vendor/gpt-6.1-sol-oneai', name: 'GPT', opaqueModelId: true }] } } };
     await createCustomProvider(config);
     const { fetchProviderModels } = await import('../../maker-host/provider-model-fetch');
@@ -6531,10 +6636,13 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
     const harness = new IpcHarness();
     registerProviderHandlers(harness, makeDeps({
       readCustomProviderKeyForMutation: () => 'fixture-key',
-      readSavedProviderRoute: () => ({ baseUrl: config.runtimes.codex!.baseUrl, modelsUrl: config.runtimes.codex!.modelsUrl ?? null }),
-      fetchModels: spec => fetchProviderModels(spec, async () => {
+      readSavedProviderRoute: () => ({ ...config.runtimes.codex!, modelsUrl: modelsUrl ?? null }),
+      fetchModels: spec => fetchProviderModels(spec, async url => {
         calls++;
-        if (calls === 1) return new Response('{}', { status: 404 });
+        if (calls === 1) {
+          expect(new URL(String(url)).searchParams.get('client_version')).toBe(codexPackage.version);
+          if (fallback) return new Response('{}', { status: 404 });
+        }
         return new Response(JSON.stringify({ data: [{ id: 'vendor/gpt-6.1-sol-oneai',
           display_name: 'GPT', owned_by: 'New account', magpie_label: 'GPT · New account' }] }));
       }),
@@ -6544,7 +6652,7 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
       authMethod: 'apiKey', apiKey: 'fixture-key', wireProtocol: 'openai-responses', modelsUrl,
     }) as { ok: boolean; models: DiscoveredModel[] };
     expect(fetched.ok).toBe(true);
-    expect(calls).toBe(2);
+    expect(calls).toBe(fallback ? 2 : 1);
     expect(fetched.models[0].discoveredSource?.providerId).toBe('New account');
     const updated = structuredClone(config);
     updated.runtimes.codex!.models = mergeDiscoveredRuntimeModels(config.runtimes.codex!.models, fetched.models);
@@ -7167,4 +7275,73 @@ describe('receiving-client remote provider disable', () => {
     await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { ...command, disabled: false });
     expect(deps.setProviderDisabled).toHaveBeenCalledWith(remoteProviderDisableKey('peer', 'missing'), false);
   });
+  // 测试价值(2026-11-27)：同账号另一台电脑的插件引擎在设置页提供隐藏／停用菜单，此前 MODEL_DISABLE_SET 只查
+  // listRemoteProviders 会以 unknown providerId 拒绝 acp-plugin:*。生产入口：真实 registerProviderHandlers +
+  // MODEL_DISABLE_SET。最小失败输入：peer 上存在一个 acp-plugin:* 引擎、listRemoteProviders 为空。tier: unit。
+  it('validates hiding and disabling a remote plugin engine against listRemotePluginEngines', async () => {
+    const harness = new IpcHarness();
+    const setProviderHidden = vi.fn();
+    const providerId = 'acp-plugin:agy:antigravity';
+    const deps = makeDeps({
+      listRemoteProviders: vi.fn(async () => []),
+      listRemotePluginEngines: vi.fn(async () => [{ providerId }]),
+      setProviderHidden,
+    });
+    registerProviderHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider-hidden', providerId, remoteDeviceId: 'peer', hidden: true });
+    expect(setProviderHidden).toHaveBeenLastCalledWith(remoteProviderDisableKey('peer', providerId), true);
+    await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider', providerId, remoteDeviceId: 'peer', disabled: true });
+    expect(deps.setProviderDisabled).toHaveBeenLastCalledWith(remoteProviderDisableKey('peer', providerId), true);
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'provider', providerId: 'acp-plugin:agy:missing', remoteDeviceId: 'peer', disabled: true,
+    })).rejects.toThrow(/INVALID_PARAMS/);
+    expect(deps.listRemoteProviders).not.toHaveBeenCalled();
+  });
+});
+
+// Unit / #15341: a manually configured route absent from discovery has a catalog
+// fallback. The registered tools must distinguish it from the stored window.
+it('reads and clears a manual route context override through the model tools', async () => {
+  const target = { providerId: 'custom', agent: 'pi', modelId: 'group/unlisted' };
+  const model = { id: target.modelId, name: 'Unlisted group', contextWindow: 500_000 };
+  const provider = { ...catalogView(target.providerId, {}), models: { pi: [model], codex: [model] } } as ProviderView;
+  const limits: Record<string, number> = {};
+  const key = (t: typeof target) => `${t.agent}:${t.providerId}:${t.modelId}`;
+  configureModelSettingsActions(registerProviderHandlers(new IpcHarness(), makeDeps({
+    currentOwnerSession: () => ({ dataOwnerId: 'test-user', generation: 1 }),
+    listProviders: async () => [provider],
+    readModelImageInputOverride: () => null,
+    readModelContextLimits: () => limits,
+    readModelContextLimit: t => ({ limit: limits[key(t)] ?? null, isCustomized: key(t) in limits }),
+    writeModelContextLimit: (targets, value) => {
+      for (const t of targets) {
+        if (value === null) delete limits[key(t)];
+        else limits[key(t)] = value;
+      }
+    },
+  })));
+  const server = createXdtHelperMcpServer({ modelSettings: { call: input => manageAppModels(input, async () => {}) } },
+    { agentKind: 'pi', workingDir: '/fixture', sessionId: 'test-task' });
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await server.hostTools.call(name, args);
+    const payload = JSON.parse((result.content as Array<{ text: string }>)[0]!.text);
+    expect(payload.ok).toBe(true);
+    return payload;
+  };
+  const check = async (limit: number | null) => {
+    const list = await call('list_model_providers', { providerId: target.providerId, agent: target.agent, limit: 1 });
+    const config = await call('get_model_configuration', { target });
+    expect(config.context).toMatchObject({ limit, isCustomized: limit !== null });
+    expect(list).toMatchObject({ total: 1, nextOffset: null, models: [{ id: target.modelId, contextWindow: 500_000 }] });
+    expect(list.models[0].contextLimitOverride).toBe(config.context.limit ?? undefined);
+  };
+  try {
+    await check(null);
+    await call('set_model_configuration', { target, change: { setting: 'contextLimit', value: 128_000 } });
+    await check(128_000);
+    const other = await call('list_model_providers', { providerId: target.providerId, agent: 'codex' });
+    expect(other.models[0]).not.toHaveProperty('contextLimitOverride');
+    await call('set_model_configuration', { target, change: { setting: 'contextLimit', value: null } });
+    await check(null);
+  } finally { await server.close(); }
 });

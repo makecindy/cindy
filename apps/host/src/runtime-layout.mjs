@@ -65,6 +65,8 @@ export function hostRuntimeLayout() {
     proxyWorker: release?.electronBinary ? path.join(root, 'bin', 'chromium-proxy-worker.cjs') : null,
     electronBinary: release?.electronBinary ? path.join(root, release.electronBinary) : null,
     chromiumExecutable: release?.chromiumExecutable ? path.join(root, release.chromiumExecutable) : null,
+    chromiumInventory: release?.chromiumExecutable
+      ? { inventory: path.join(root, 'SHA256SUMS.json'), entry: release.chromiumExecutable } : undefined,
     harnessRoot: release ? resource('harnesses') : path.join(root, 'apps'),
   };
 }

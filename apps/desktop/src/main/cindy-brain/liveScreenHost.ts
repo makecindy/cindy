@@ -174,7 +174,21 @@ function parseScreens(plugin: InstalledGhost, value: unknown): RemoteLiveScreen[
 }
 
 export class LiveScreenHost {
+  private readonly openScreens = new Map<string, Set<string>>();
+
   constructor(private readonly deps: LiveScreenHostDeps) {}
+
+  hasActiveScreenFor(plugin: string): boolean {
+    return (this.openScreens.get(plugin)?.size ?? 0) > 0;
+  }
+
+  clearPlugin(plugin: string): void {
+    this.openScreens.delete(plugin);
+  }
+
+  clearAll(): void {
+    this.openScreens.clear();
+  }
 
   private providers(): InstalledGhost[] {
     return this.deps
@@ -253,6 +267,9 @@ export class LiveScreenHost {
     const screen = parseLiveScreenDescriptor(result.screen);
     if (!isLiveScreenFrameUrl(result.url) || !screen)
       throw new LiveScreenError('DESKTOP_SCREEN_FAILED');
+    const active = this.openScreens.get(plugin) ?? new Set<string>();
+    active.add(id);
+    this.openScreens.set(plugin, active);
     return { url: result.url, screen };
   }
 
@@ -275,6 +292,14 @@ export class LiveScreenHost {
   }
 
   async close(plugin: string, id: string, identity?: string): Promise<void> {
-    await this.call(plugin, 'liveScreen.close', { id }, INPUT_TIMEOUT_MS, identity);
+    try {
+      await this.call(plugin, 'liveScreen.close', { id }, INPUT_TIMEOUT_MS, identity);
+    } finally {
+      const active = this.openScreens.get(plugin);
+      if (active) {
+        active.delete(id);
+        if (active.size === 0) this.openScreens.delete(plugin);
+      }
+    }
   }
 }

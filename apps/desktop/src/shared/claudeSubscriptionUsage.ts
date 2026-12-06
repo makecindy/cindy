@@ -28,6 +28,7 @@ import {
   type ClaudeSubscriptionUsageSnapshot,
   type ClaudeUsageWindow,
 } from '@cindy/maker-shared/subscription-usage';
+import { claudeOveragePlanReset } from './accountUsageLimit.js';
 
 // 快照契约与模型窗口匹配在 maker-shared,mobile 任务菜单复用同一份口径。
 export type {
@@ -250,8 +251,9 @@ export function parseClaudeUnifiedRateLimitHeaders(
  * 解析 Claude Code SDK 的 `rate_limit_event.rate_limit_info`(CLI 从同一组 unified headers
  * 解析出的额度信息;订阅会话由 CLI 直连 Anthropic,host 只能从这里拿到余量)。
  *
- * 每条事件只描述一个窗口(rateLimitType);只认 5h / 7d 总窗口,分模型周窗口与 overage
- * 不在 headers 口径内,跳过。按 headers 源(`unified-headers`)的增量语义合并。
+ * 旧版每条事件只描述一个窗口(rateLimitType);新版在 unifiedWindows 里同时给出 5h / 7d。
+ * 只认这两个总窗口,分模型周窗口与 overage 不在 headers 口径内,跳过。按 headers 源
+ * (`unified-headers`)的增量语义合并。
  * utilization 与 headers 同为 0.0-1.0 分数(>1 时按已是百分比处理);resetsAt 为 epoch
  * 秒(误给毫秒时折算)。无可用窗口也无状态时返回 null。
  */
@@ -271,14 +273,38 @@ export function parseClaudeSdkRateLimitInfo(
     ? null
     : Math.floor(rawResetsAt > 1e12 ? rawResetsAt / 1000 : rawResetsAt);
   const window = utilization === null ? null : { utilization, resetsAt };
-  const fiveHour = rateLimitType === 'five_hour' ? window : null;
-  const sevenDay = rateLimitType === 'seven_day' ? window : null;
-  if (!fiveHour && !sevenDay && !status) return null;
+  // CLI 2.1.321 起事件不再带顶层 utilization,5h / 7d 两个窗口各自的用量与重置时刻放在
+  // unifiedWindows 里(实测)。有就以它为准:一条事件同时更新两个窗口。
+  const unified = isPlainObject(info.unifiedWindows) ? info.unifiedWindows : null;
+  const unifiedWindow = (name: 'five_hour' | 'seven_day') => {
+    const entry = unified?.[name];
+    if (!isPlainObject(entry)) return null;
+    const used = toFiniteNumber(entry.utilization);
+    if (used === null) return null;
+    const reset = toFiniteNumber(entry.resetsAt);
+    return {
+      utilization: clampPercent(used <= 1 ? used * 100 : used),
+      resetsAt: reset === null || reset <= 0 ? null : Math.floor(reset > 1e12 ? reset / 1000 : reset),
+    };
+  };
+  const fiveHour = unifiedWindow('five_hour') ?? (rateLimitType === 'five_hour' ? window : null);
+  const sevenDay = unifiedWindow('seven_day') ?? (rateLimitType === 'seven_day' ? window : null);
+  const overageStatus = toOptionalString(info.overageStatus);
+  // Claude Extra Usage / Usage Credits: once the plan window is exhausted and Anthropic falls back
+  // to paid overage billing, SDK rate_limit_event may report isUsingOverage / overageInUse /
+  // rateLimitType='overage' (or plan status='rejected' with overageStatus present) without returning 429.
+  const usingOverage: boolean | undefined = info.isUsingOverage === true || info.overageInUse === true
+    || rateLimitType === 'overage'
+    || (status === 'rejected' && overageStatus !== null)
+    ? true
+    : (info.isUsingOverage === false || info.overageInUse === false ? false : undefined);
+  if (!fiveHour && !sevenDay && !status && usingOverage === undefined) return null;
   return {
     fiveHour,
     sevenDay,
     rateLimitStatus: status,
     representativeClaim: rateLimitType === 'five_hour' || rateLimitType === 'seven_day' ? rateLimitType : null,
+    ...(usingOverage !== undefined ? { usingOverage } : {}),
     source: 'unified-headers',
     updatedAt: now,
   };
@@ -291,6 +317,8 @@ function mergeHeaderWindow(
   incoming: ClaudeUsageWindow | null | undefined,
   updatedAt: number | null | undefined,
   previousSource: ClaudeSubscriptionUsageSnapshot['source'],
+  /** When the event did not already mark this exact window rejected, a 100% reading (e.g. Extra Usage active) must override a stale <100% endpoint reading. */
+  overrideOnExhaustion = false,
 ): ClaudeUsageWindow | null | undefined {
   const authority = previous?.utilizationSource ?? previousSource;
   const known: ClaudeUsageWindow | null | undefined = previous && (authority === 'oauth-endpoint' || authority === 'unified-headers')
@@ -303,6 +331,17 @@ function mergeHeaderWindow(
     && previous.resetsAt * 1000 <= updatedAt;
   if (!previous || changedWindow || expiredWindow)
     return { ...incoming, utilizationSource: 'unified-headers' };
+  // Never suppress an exhaustion (100%) reading from live SDK events with an older
+  // non-exhausted oauth-endpoint percentage when status is not already rejecting this window:
+  // accounts with Extra Usage enabled stay 'allowed' at 100% and silently burn paid credits.
+  if (overrideOnExhaustion && incoming.utilization >= 100 && previous.utilization < 100) {
+    return {
+      ...incoming,
+      utilizationSource: 'unified-headers',
+      resetsAt: incoming.resetsAt ?? previous.resetsAt,
+      severity: incoming.severity ?? previous.severity,
+    };
+  }
   // The endpoint owns percentages for a known live window. SDK events may use
   // a different precision; alternating those values makes remaining quota jump.
   // Status is still merged immediately below, independently of this percentage.
@@ -349,16 +388,28 @@ export function mergeClaudeSubscriptionUsageSnapshot(
       && incoming.updatedAt < prev.updatedAt) return prev;
 
   if (incoming.source === 'unified-headers') {
+    const alreadyRejected = (claim: 'five_hour' | 'seven_day') =>
+      incoming.rateLimitStatus === 'rejected' && incoming.representativeClaim === claim;
+    const nextFiveHour = mergeHeaderWindow(
+      prev.fiveHour, incoming.fiveHour, incoming.updatedAt, prev.source, !alreadyRejected('five_hour'),
+    );
+    const nextSevenDay = mergeHeaderWindow(
+      prev.sevenDay, incoming.sevenDay, incoming.updatedAt, prev.source, !alreadyRejected('seven_day'),
+    );
+    const overageReset = prev.usingOverage === true ? claudeOveragePlanReset(prev) : null;
+    const usingOverage = incoming.usingOverage ?? (overageReset !== null && overageReset * 1000 <= (incoming.updatedAt ?? 0)
+      ? false : prev.usingOverage);
     return {
       ...prev,
-      fiveHour: mergeHeaderWindow(prev.fiveHour, incoming.fiveHour, incoming.updatedAt, prev.source),
-      sevenDay: mergeHeaderWindow(prev.sevenDay, incoming.sevenDay, incoming.updatedAt, prev.source),
+      fiveHour: nextFiveHour,
+      sevenDay: nextSevenDay,
       rateLimitStatus: incoming.rateLimitStatus ?? prev.rateLimitStatus,
       // A new status owns its claim, including an unknown/null claim. Reusing
       // an older shared-window claim misattributes a later model-only rejection.
       representativeClaim: incoming.rateLimitStatus != null
         ? incoming.representativeClaim ?? null
         : incoming.representativeClaim ?? prev.representativeClaim,
+      ...(usingOverage !== undefined ? { usingOverage } : {}),
       updatedAt: incoming.updatedAt ?? prev.updatedAt,
       accountFingerprint: incoming.accountFingerprint ?? prev.accountFingerprint,
       // Quota-only events omit the label; an attached status may explicitly clear it.
@@ -412,6 +463,7 @@ export function mergeClaudeSubscriptionUsageDuringRead(
     sevenDay: deltaWindow('sevenDay'),
     rateLimitStatus: oldClaim ? undefined : latest.rateLimitStatus,
     representativeClaim: oldClaim ? undefined : latest.representativeClaim,
+    ...(latest.usingOverage !== before?.usingOverage && !oldClaim ? { usingOverage: latest.usingOverage } : {}),
   });
 }
 

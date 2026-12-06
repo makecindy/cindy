@@ -17,6 +17,7 @@
 import type { InteractiveCardSpec, StreamingProcessRecord } from '../types.js';
 import { collectXdtImageRefs } from '../xdtRefs.js';
 import { messages as transportMessages } from './messages.js';
+import { spaceReplyEmphasis } from './replyEmphasis.js';
 
 /**
  * 去掉 markdown inline code 的反引号，保留 fenced code block（```）不动。
@@ -166,17 +167,25 @@ export function buildInteractiveCardV1(spec: InteractiveCardSpec): unknown {
  * Build a feishu v2 markdown-only card. Used by streamingText for high-frequency
  * patches (v2 is more efficient for pure-text rendering).
  */
-export function buildMarkdownCardV2(text: string): unknown {
+export function buildMarkdownCardV2(text: string, footerNote?: string): unknown {
+  const elements: unknown[] = [
+    {
+      tag: 'markdown',
+      content: stripInlineCode(spaceReplyEmphasis(text)),
+    },
+  ];
+  if (footerNote) {
+    elements.push({
+      tag: 'markdown',
+      content: `<font color='grey'>${footerNote.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</font>`,
+      text_size: 'notation',
+    });
+  }
   return {
     schema: '2.0',
     config: { update_multi: true },
     body: {
-      elements: [
-        {
-          tag: 'markdown',
-          content: stripInlineCode(text),
-        },
-      ],
+      elements,
     },
   };
 }
@@ -277,17 +286,20 @@ export interface ReplyCardSpec {
   process?: StreamingProcessRecord;
   /** 分条送达时每张卡片底部的页码附注。 */
   partNote?: string;
+  /** 共享官方 Bot 群聊卡片底部的归属署名附注（私聊与个人 Bot 省略）。 */
+  footerNote?: string;
 }
 
 /**
- * 终稿卡片: [过程记录(折叠)] + 正文 + [页码附注]。没有过程记录、图片也不分条时,
- * 结果与 buildMarkdownCardV2 完全一致。
+ * 终稿卡片: [过程记录(折叠)] + 正文 + [页码附注] + [共享 Bot 归属署名]。
+ * 没有过程记录、图片、署名也不分条时, 结果与 buildMarkdownCardV2 完全一致。
  */
 export function buildReplyCardV2(spec: ReplyCardSpec): unknown {
+  const text = spaceReplyEmphasis(spec.text);
   const body =
     spec.imageMap === null && !spec.appendImageKeys?.length
-      ? [{ tag: 'markdown', content: stripInlineCode(spec.text) }]
-      : mixedBodyElements(spec.text, spec.imageMap ?? new Map(), spec.appendImageKeys);
+      ? [{ tag: 'markdown', content: stripInlineCode(text) }]
+      : mixedBodyElements(text, spec.imageMap ?? new Map(), spec.appendImageKeys);
   if (body.length === 0) body.push({ tag: 'markdown', content: transportMessages.streaming.emptyReply });
   const elements: unknown[] = [];
   if (spec.process) elements.push(processPanelElement(spec.process));
@@ -296,6 +308,13 @@ export function buildReplyCardV2(spec: ReplyCardSpec): unknown {
     elements.push({
       tag: 'markdown',
       content: `<font color='grey'>${spec.partNote}</font>`,
+      text_size: 'notation',
+    });
+  }
+  if (spec.footerNote) {
+    elements.push({
+      tag: 'markdown',
+      content: `<font color='grey'>${spec.footerNote.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</font>`,
       text_size: 'notation',
     });
   }

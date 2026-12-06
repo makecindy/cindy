@@ -59,6 +59,8 @@ export interface ClaudeSubscriptionUsageSnapshot {
   rateLimitStatus?: string | null;
   /** headers 源:当前代表性(最紧)窗口名,如 'five_hour' / 'seven_day'。 */
   representativeClaim?: string | null;
+  /** headers/SDK 源:套餐窗口已耗尽并切入 Extra Usage / overage 计费。 */
+  usingOverage?: boolean | null;
   extraUsage?: ClaudeExtraUsageSnapshot | null;
   source?: 'oauth-endpoint' | 'unified-headers' | string | null;
   /** 快照生成时间(ms epoch)。 */

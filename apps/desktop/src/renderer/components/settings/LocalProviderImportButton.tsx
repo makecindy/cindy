@@ -165,12 +165,14 @@ export function LocalProviderImportButton({ onImported }: { onImported: (ids: st
         type="button"
         variant="secondary"
         size="lg"
-        className="w-full"
+        compact
+        title={localImportSetting.title}
+        className="w-full min-w-0"
         disabled={busy}
         onClick={() => void start()}
       >
         <Monitor size={15} />
-        {localImportSetting.title}
+        <span className="min-w-0 truncate">{localImportSetting.title}</span>
       </Button>
       <ConfirmDialog
         open={open && !editing}

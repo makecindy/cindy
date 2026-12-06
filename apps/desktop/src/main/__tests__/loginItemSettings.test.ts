@@ -208,7 +208,10 @@ describe('native login startup preference', () => {
     async (platform, packaged) => {
       const { service, app } = fixture(platform, packaged);
       expect((await service.read()).available).toBe(false);
-      expect(() => service.set(true)).toThrow('[UNSUPPORTED_CAPABILITY]');
+      // Linux settings are asynchronous; IPC treats a throw and a rejection alike.
+      await expect(Promise.resolve().then(() => service.set(true))).rejects.toThrow(
+        '[UNSUPPORTED_CAPABILITY]',
+      );
       expect(app.getLoginItemSettings).not.toHaveBeenCalled();
       expect(app.setLoginItemSettings).not.toHaveBeenCalled();
     },

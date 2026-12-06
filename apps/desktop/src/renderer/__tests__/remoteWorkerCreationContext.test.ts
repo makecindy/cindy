@@ -72,7 +72,13 @@ describe('remote Orca Worker creation context', () => {
     );
 
     expect(sessionView).toContain('deviceId={remoteDeviceId}');
+    expect(sessionView).toContain(
+      "pluginEnginesEnabled={Boolean(remoteDeviceId || (session && !session.deviceLinkDeviceId)) && !session?.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')}",
+    );
     expect(workerPanel).toContain('deviceId={deviceId ?? undefined}');
+    expect(workerPanel).toContain(
+      "pluginEnginesEnabled={deviceId !== undefined && !sshRemote && !isSharedTaskPeer(deviceId ?? '')}",
+    );
     expect(workersTabBody).toContain('deviceId: ctx.deviceLinkDeviceId');
   });
 
@@ -89,9 +95,7 @@ describe('remote Orca Worker creation context', () => {
     expect(selector).toContain("if (isCustomRoutedProvider(provider)) return false;");
     expect(selector).toContain('return isCodexGatewayWireModel(id) && !hasSavedKey;');
     expect(selector).toContain("if (remoteModelListStatus !== 'ready') return true;");
-    expect(selector).toContain(
-      'if (remoteProviders.error) return remoteProviders.unsupported ? false : true;',
-    );
+    // The old-host fallback is covered through the rendered picker in offlineAgentModelPanel.test.tsx.
     expect(selector).toContain('const rowAgentKind = rowAgent ?? resolveVisibleModelAgentKind({');
     expect(selector).toContain('providerOffersModel(provider, id, rowAgentKind)');
   });
