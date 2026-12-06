@@ -2078,7 +2078,7 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
 
     render(<HookConnectionsSection />);
     await expandChannelCard(TELEGRAM_CARD);
-    // 不常改的设置默认收起(2026-11-30 主人: 官方那堆展开的设置收起来), 点「更多设置」才出现。
+    // 不常改的设置默认收起(2026-11-30 产品决策： 官方那堆展开的设置收起来), 点「更多设置」才出现。
     expect(screen.queryByTestId('telegram-behavior')).toBeNull();
     fireEvent.click(screen.getByText('settings.imBot.sections.more').closest('button')!);
     expect(screen.getByTestId('telegram-behavior').getAttribute('data-binding-id')).toBe(

@@ -192,9 +192,9 @@ export interface ImSessionNamespace {
 
 /**
  * 连接交给伙伴后, 一个入站 userId 落在伙伴的哪条任务上:
- *   - owner-dm: 已验证的主人私聊 → 伙伴主任务(canonical);
+ *   - owner-dm: 已验证的本人私聊 → 伙伴主任务(canonical);
  *   - group: 群 / 话题 → 伙伴的 `channel` 专线(按 chat + topic 一条);
- *   - guest-dm: 获准的非主人私聊 → 伙伴的 `channel` 专线(按 userId 一条)。
+ *   - guest-dm: 获准的非本人私聊 → 伙伴的 `channel` 专线(按 userId 一条)。
  */
 export type ImCompanionLane =
   | { kind: 'owner-dm' }
@@ -215,7 +215,7 @@ export interface ImChannelAdapter {
   requiresCompanionLane?(userId: string): boolean;
   /**
    * 公共对话(服务器频道 / thread)不接入本机桌面任务与项目: /ctr /exctr /session /project 及其卡片
-   * 按钮对这个 userId 一律不执行。接管会把主人私人桌面任务挂到公共场合, 与频道隔离的承诺冲突。
+   * 按钮对这个 userId 一律不执行。接管会把用户私人桌面任务挂到公共场合, 与频道隔离的承诺冲突。
    */
   blocksLocalTaskAccess?: (userId: string) => boolean;
   /** Resolve an authenticated private notification topic before any default-session or command routing. */
@@ -421,7 +421,7 @@ export interface ImUiTextPack {
     detachedBySlash: string;
     detachedByRevoke: string;
     notAttached: string;
-    /** 连接已交给伙伴时, 主人私聊里 `/new` 的提示(伙伴主任务不轮换)。缺省回 `new`。 */
+    /** 连接已交给伙伴时, 本人私聊里 `/new` 的提示(伙伴主任务不轮换)。缺省回 `new`。 */
     companionDmNew?: string;
     /** 连接已交给伙伴时, 群 / 话题里 `/new` 换了一条新专线后的提示。缺省回 `new`。 */
     companionLaneNew?: string;

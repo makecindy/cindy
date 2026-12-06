@@ -34,7 +34,7 @@ describe('botGroupMentionMember', () => {
 
   // bot-group-chat.md「群里显示什么」: alone with the group Cindy my own Cindy reads 「Cindy」, while a
   // message (old, or a teammate naming it apart) says 「@Cindy (Me)」. That spelling opens my companion.
-  it('opens my own companion for its 「伙伴名 (主人)」 spelling beside a namesake', () => {
+  it('opens my own companion for its 「伙伴名 (所属用户)」 spelling beside a namesake', () => {
     const mine = { ...member('mine', 'Cindy'), actorKind: 'bot', isOwned: true, ownerName: 'Me' } as BotGroupMemberView;
     const groupCindy = { ...member('cindy', 'Cindy'), actorKind: 'bot', assistant: true } as BotGroupMemberView;
     const mentions = { all: false, botIds: ['mine', 'cindy'] };

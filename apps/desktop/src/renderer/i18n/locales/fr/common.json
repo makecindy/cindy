@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "Confirmer le compte associé",
+    "bailianCodingNote": "Confirmez que cette connexion utilise le Coding Plan du compte Bailian connecté. Le quota provient du compte associé pendant cette session.",
     "stepFunPlan": {
       "allowance": "Quota du forfait",
       "resetsAt": "Réinitialisation le {{at}}",
@@ -13716,7 +13718,7 @@
       },
       "migrationPending": "Une partie de l'historique antérieur est encore en cours d'envoi. Une nouvelle tentative aura lieu automatiquement ; cette conversation reste disponible.",
       "memberSeparator": ", ",
-      "ownerOf": "Propriétaire de {{name}}",
+      "ownerOf": "Avec {{name}}",
       "elapsed": {
         "seconds": "{{count}} s",
         "minutes": "{{count}} min",

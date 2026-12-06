@@ -215,7 +215,7 @@ describe('applyPluginTaskModelRoute', () => {
 
   // 测试价值
   // - 生产入口与可观察结果：applyPluginTaskModelRoute 在同引擎或跨引擎 ACP 路径上提交权限模式遇到 NotSupportedError 时，返回 UNSUPPORTED_CAPABILITY 而不是误报为 ROUTE_UNAVAILABLE。
-  // - 规则依据：2026-12-04 故障复盘（权限不支持被吞成 ROUTE_UNAVAILABLE 导致微信插件向群与主人误报「当前模型暂不可用」）。
+  // - 规则依据：2026-12-04 故障复盘（权限不支持被吞成 ROUTE_UNAVAILABLE 导致微信插件向群与用户误报「当前模型暂不可用」）。
   // - 最小失败输入与 tier：unit，commitPermissionMode 抛 name='NotSupportedError' 错误。
   it.each(['same-acp', 'cross-acp'] as const)(
     'maps NotSupportedError from commitPermissionMode to UNSUPPORTED_CAPABILITY instead of ROUTE_UNAVAILABLE (%s)',
