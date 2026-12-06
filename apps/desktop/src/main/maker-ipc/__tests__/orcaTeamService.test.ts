@@ -4099,6 +4099,46 @@ describe('OrcaTeamService out-of-turn worker report', () => {
     ]);
   });
 
+  // 资格存在 ⇔ 这次派单还可能写出要回传给 Lead 的回合外最终回答。派单 A 的轮末回报被拒收后
+  // `pending` 仍是 true；用户直发的新回合 B 没有向 Lead 回报的义务，但它之后的文字会以 A 的
+  // 资格送出去，还能把 A 结清。两种宿主都覆盖：Desktop 在新回合起点作废（handleWorkerTurnStarted），
+  // 随后 B 的终态又会重新登记一份绑在 A 上的资格；Host 根本没有这个钩子，A 的资格一直挂着
+  // （#12206 Codex P2）。
+  it.each([{ turnStart: true }, { turnStart: false }])(
+    'does not relay a later product turn\'s text as the old assignment\'s result: turnStart=%s',
+    async ({ turnStart }) => {
+      const rejected: string[] = [];
+      let generation = 1;
+      const runtime = { isTurnRunning: () => true, getTurnGeneration: () => generation };
+      const { service } = createDeps({
+        sendAutoBridgeToLead: vi.fn(async (_leadSessionId: string, message: string) => {
+          rejected.push(message);
+          return { accepted: false };
+        }),
+        getLiveSession: () => runtime,
+      });
+
+      await service.sendToWorker({
+        callerLeadSessionId: 'lead-1',
+        targetSessionId: 'worker-session-1',
+        message: '派子代理跑这件事',
+      });
+      // A 的轮末回报被拒收：这次派单仍欠着 Lead，`pending` 与资格都还在。
+      await service.handleWorkerTerminalTurn({ sessionId: 'worker-session-1', status: 'error', finalText: '' });
+      expect(service.hasPendingWorkerReports('lead-1')).toBe(true);
+      const beforeB = rejected.length;
+      generation++;
+      if (turnStart) {
+        await service.handleWorkerTurnStarted('worker-session-1');
+        // Desktop 的 B 终态会再走一次 capture，试图重新登记一份绑在 A 上的资格。
+        service.captureWorkerTerminalTurn('worker-session-1');
+      }
+      await service.reportOutOfTurnWorkerText('worker-session-1', 'B 的回合外定稿');
+
+      expect(rejected.slice(beforeB)).toEqual([]);
+    },
+  );
+
   it('does not relay an out-of-turn answer after the worker reported on its own', async () => {
     const { leadMessages, sendAutoBridgeToLead } = createLeadMessages();
     const { service } = createDeps({ sendAutoBridgeToLead });

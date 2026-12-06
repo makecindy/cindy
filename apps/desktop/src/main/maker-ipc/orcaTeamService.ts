@@ -2671,6 +2671,18 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       // 等的过程中主动回报可能被接受，那份资格已经被清掉。
       if (outOfTurnReportTargets.get(sessionId)?.dispatch !== target.dispatch) return;
       if (deps.getManualInterrupt(sessionId)) return;
+      // 送之前再确认这段文字仍是这份派单的：派单的产品终态记下了它那一轮的 runtime/generation，
+      // 后来的一轮（用户直发 B）对不上就不是 A 的补充结果。两端都靠这一处判定——Host 没有
+      // turn-start 钩子，Desktop 的 turn-start 作废也只是提前做同一件事（#12206 Codex P2）。
+      const productTerminal = target.dispatch.productTerminal;
+      if (productTerminal) {
+        const live = deps.getLiveSession(sessionId);
+        if (productTerminal.runtime !== live
+          || productTerminal.turnGeneration !== live?.getTurnGeneration?.()) {
+          if (outOfTurnReportTargets.get(sessionId) === target) outOfTurnReportTargets.delete(sessionId);
+          return;
+        }
+      }
       let accepted = false;
       let deliveryUnknown = false;
       try {
