@@ -7,7 +7,8 @@ import { REMOTE_RESOURCE_STARTUP_TIMEOUT_MS } from '@/device-link/remoteResource
 const h = vi.hoisted(() => ({
   auth: { user: { id: 'owner' }, accountGeneration: 1 }, focused: true,
   link: { connectionEpoch: 1, status: 'online', presenceVersion: 1, getPresenceAvailability: vi.fn((_deviceId: string) => true as boolean | null),
-    getSubscriptionIdentity: vi.fn(() => 1 as number | null), invoke: vi.fn(), openLink: vi.fn(), onRemoteResourceChanged: vi.fn((_listener: (deviceId: string, payload: { collectionId: string }) => void) => () => {}), subscribe: vi.fn(async () => undefined), unsubscribe: vi.fn(async () => undefined) },
+    getSubscriptionIdentity: vi.fn(() => 1 as number | null), invoke: vi.fn(), openLink: vi.fn(), onRemoteResourceChanged: vi.fn((_listener: (deviceId: string, payload: { collectionId: string }) => void) => () => {}),
+    subscribe: vi.fn<(owner: string, deviceId: string, topics: string[]) => Promise<void>>(async () => undefined), unsubscribe: vi.fn(async () => undefined) },
   app: { currentState: 'active', listeners: new Set<(state: string) => void>() },
   translation: { t: (key: string) => key, i18n: { language: 'en' } },
   list: vi.fn(), cached: [] as HostedRemoteCollectionItem[], persist: vi.fn(), snapshot: vi.fn(),
@@ -57,6 +58,18 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
 describe('shared real resource list', () => {
+  it('re-registers focused topics after an account switch with the same hosts', async () => {
+    await render(true, 'bot-groups');
+    const before = h.link.subscribe.mock.calls.slice();
+    h.auth.accountGeneration++;
+    h.auth.user.id = 'next-owner';
+    await render(true, 'bot-groups');
+    const after = h.link.subscribe.mock.calls.slice(before.length);
+    expect(before).toHaveLength(4);
+    expect(after.map(call => call.slice(1))).toEqual(before.map(call => call.slice(1)));
+    expect(after.map(call => call[0])).not.toEqual(before.map(call => call[0]));
+    expect(h.link.unsubscribe.mock.calls).toEqual(expect.arrayContaining(before));
+  });
   it('holds group list interest only during a focused foreground interval', async () => {
     vi.useFakeTimers();
     await render(true, 'bot-groups');
@@ -222,6 +235,28 @@ it('drops queued invalidations when the picker closes', async () => {
   await act(async () => settle({ items: [item('late')] }));
   expect(h.list).toHaveBeenCalledTimes(2);
   expect(result.items).toEqual([]);
+});
+
+it('rechecks only the notified host when a newer change read is interrupted by blur', async () => {
+  await render();
+  h.list.mockClear();
+  let finishFirst!: (value: unknown) => void;
+  let finishInterrupted!: (value: unknown) => void;
+  h.list.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }));
+  h.list.mockImplementationOnce(() => new Promise(resolve => { finishInterrupted = resolve; }));
+  h.list.mockResolvedValue({ items: [item('latest')] });
+  const notify = h.link.onRemoteResourceChanged.mock.calls.at(-1)![0];
+  await act(async () => notify('mac', { collectionId: 'teammates' }));
+  await act(async () => notify('mac', { collectionId: 'teammates' }));
+  await act(async () => finishFirst({ items: [item('before-newer-change')] }));
+  expect(h.list.mock.calls.map(([, host]) => host.deviceId)).toEqual(['mac', 'mac']);
+  h.focused = false;
+  await render();
+  h.focused = true;
+  await render();
+  await act(async () => finishInterrupted({ items: [item('late')] }));
+  expect(h.list.mock.calls.map(([, host]) => host.deviceId)).toEqual(['mac', 'mac', 'mac']);
+  expect(result.items.map(row => row.item.ref.id)).toEqual(['latest']);
 });
 
 it('reuses unchanged rows on return, refreshes a hidden invalidation, and retains an empty result', async () => {

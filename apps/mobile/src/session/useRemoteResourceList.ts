@@ -57,7 +57,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   const focusController = useRef(new AbortController());
   const recovery = useRef<ReturnType<typeof createRemoteReadRecovery> | null>(null);
   const failedHosts = useRef(new Set<string>());
-  const changedHosts = useRef(new Set<string>());
+  const changedHosts = useRef(new Map<string, symbol>());
   const settledRef = useRef(false);
   settledRef.current = state.binding === binding && state.settled;
   const presenceKey = targets.map((target) => `${target.deviceId}:${getPresenceAvailability(target.deviceId)}`).join('|');
@@ -141,7 +141,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const expected = ++generation.current;
     const changeAtStart = changes.current;
     const subscriptionAtStart = subscriptionStamp();
-    validatedRead.current = null;
     const signal = focusController.current.signal;
     const current = () => !run.isStale() && !signal.aborted && generation.current === expected
       && bindingRef.current === binding && active.current && AppState.currentState === 'active';
@@ -152,12 +151,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
       && settledRef.current
       && completedFullRead.current === readKey;
     const nowAtStart = Date.now();
-    const pendingChangedIds = readChangedHosts ? new Set(changedHosts.current) : null;
-    if (pendingChangedIds) {
-      for (const id of pendingChangedIds) changedHosts.current.delete(id);
-    } else if (!retryOnly && !focusOnly) {
-      changedHosts.current.clear();
-    }
     const retryRequested = run.reasons.includes('retry');
     const focusSelected = focusOnly
       ? targets.filter(host => !isHostValidated(host, nowAtStart)
@@ -167,9 +160,11 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const selected = retryOnly
       ? targets.filter(host => failedHosts.current.has(host.deviceId))
       : readChangedHosts
-        ? targets.filter(host => pendingChangedIds?.has(host.deviceId)
+        ? targets.filter(host => changedHosts.current.has(host.deviceId)
           || (retryRequested && failedHosts.current.has(host.deviceId)))
         : focusSelected ?? targets;
+    if (readChangedHosts && selected.length === 0) return;
+    validatedRead.current = null;
     const selectedIds = new Set(selected.map(host => host.deviceId));
     const targetIds = new Set(targets.map(host => host.deviceId));
     if (run.reasons.includes('visible')) validatedHosts.current.clear();
@@ -199,7 +194,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
         error: Object.values(deviceErrors).slice(0, 2).join('\n') || null, deviceErrors };
     });
     const failures: Array<{ deviceId: string; error: unknown }> = [];
-    const completedIds = new Set<string>();
     let offset = 0;
     // Two workers, committing each host as it answers. A slow peer does not
     // hold successful shards or the next free worker behind a batch barrier.
@@ -207,18 +201,24 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
       while (offset < selected.length && current()) {
         const host = selected[offset++];
         const hostSubAtStart = subscriptionReader.current?.(host.deviceId, ['sessions']) ?? null;
+        const change = changedHosts.current.get(host.deviceId);
+        const validateHost = () => {
+          if (changedHosts.current.get(host.deviceId) !== change) return;
+          changedHosts.current.delete(host.deviceId);
+          const hostSubAfter = subscriptionReader.current?.(host.deviceId, ['sessions']) ?? null;
+          validatedHosts.current.set(host.deviceId, {
+            hostKey: hostReadKey(host),
+            at: Date.now(),
+            changes: changeAtStart,
+            subscription: hostSubAtStart === hostSubAfter ? hostSubAtStart : null,
+          });
+        };
         try {
           if (status !== 'online') throw new Error(t('devices.resources.hostOffline'));
           // An explicitly offline peer is an expected cached shard, not a failed
           // refresh of the whole roster. Presence changes already schedule a read.
           if (getPresenceAvailability(host.deviceId) === false) {
-            completedIds.add(host.deviceId);
-            validatedHosts.current.set(host.deviceId, {
-              hostKey: hostReadKey(host),
-              at: Date.now(),
-              changes: changeAtStart,
-              subscription: hostSubAtStart === (subscriptionReader.current?.(host.deviceId, ['sessions']) ?? null) ? hostSubAtStart : null,
-            });
+            validateHost();
             continue;
           }
           const response = await retryRemoteSyncRead({ signal, isStale: () => !current() }, async () => {
@@ -230,14 +230,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
           const next = normalizeRemoteCollectionItems(response, collectionId).map(item => ({ host, item,
             key: JSON.stringify([host.deviceId, item.ref.collectionId, item.ref.kind, item.ref.id]) }));
           freshHosts.current.ids.add(host.deviceId);
-          completedIds.add(host.deviceId);
-          const hostSubAfter = subscriptionReader.current?.(host.deviceId, ['sessions']) ?? null;
-          validatedHosts.current.set(host.deviceId, {
-            hostKey: hostReadKey(host),
-            at: Date.now(),
-            changes: changeAtStart,
-            subscription: hostSubAtStart !== null && hostSubAtStart === hostSubAfter ? hostSubAtStart : null,
-          });
+          validateHost();
           setState(old => ({ ...old,
             items: mergeRemoteCollectionHostShards(old.items, next, new Set([host.deviceId]), targets),
             replies: { ...old.replies, [host.deviceId]: connectionEpoch },
@@ -252,14 +245,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
       }
     };
     await Promise.all([worker(), worker()]);
-    if (!current()) {
-      if (pendingChangedIds) {
-        for (const id of pendingChangedIds) {
-          if (!completedIds.has(id)) changedHosts.current.add(id);
-        }
-      }
-      return;
-    }
+    if (!current()) return;
     if (!partialRead || focusOnly) completedFullRead.current = readKey;
     const deviceErrors = { ...preservedErrors,
       ...Object.fromEntries(failures.map(({ deviceId, error }) => [deviceId, formatRemoteError(error)])) };
@@ -294,7 +280,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const off = onRemoteResourceChanged((deviceId, payload) => {
       if (payload.collectionId !== collectionId || !targets.some(host => host.deviceId === deviceId)) return;
       validatedHosts.current.delete(deviceId);
-      changedHosts.current.add(deviceId);
+      changedHosts.current.set(deviceId, Symbol());
       if (active.current && AppState.currentState === 'active') {
         void requestRefresh({ reason: 'changed-host' });
       } else {
@@ -321,6 +307,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
         () => active.current && status === 'online' && AppState.currentState === 'active');
       if (active.current && (
         validatedRead.current !== readKey
+        || targets.some(host => changedHosts.current.has(host.deviceId))
         || validatedChanges.current !== changes.current
         || validatedSubscription.current === null
         || validatedSubscription.current !== subscriptionStamp()
@@ -332,16 +319,21 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     start();
     const foreground = AppState.addEventListener('change', (value) => { stop(); if (value === 'active') start(); });
     return () => { stop(); foreground.remove(); };
-  }, [collectionId, enabled, read, readKey, requestRefresh, status]));
+  }, [collectionId, enabled, read, readKey, requestRefresh, status, targets]));
   // Keep `sessions` topic interest stable across cache hydration and read-key updates.
   useFocusEffect(useCallback(() => {
     if (!enabled) return;
-    const cleanups = targets.map((target) => startFocusedTopicSubscription({
-      deviceId: target.deviceId, owner: `remote-collection:${collectionId}:${target.deviceId}`,
-      subscribe, topic: 'sessions', unsubscribe,
-    }));
-    return () => { cleanups.forEach((cleanup) => cleanup()); };
-  }, [collectionId, enabled, subscribe, targets, unsubscribe]));
+    let cancelled = false;
+    let cleanups: Array<() => void> = [];
+    queueMicrotask(() => {
+      if (cancelled) return;
+      cleanups = targets.map((target) => startFocusedTopicSubscription({
+        deviceId: target.deviceId, owner: `remote-collection:${collectionId}:${target.deviceId}`,
+        subscribe, topic: 'sessions', unsubscribe,
+      }));
+    });
+    return () => { cancelled = true; cleanups.forEach((cleanup) => cleanup()); };
+  }, [binding, collectionId, enabled, subscribe, targets, unsubscribe]));
   // A roster refresh or disk hydration does not change which page the user is viewing.
   useFocusEffect(useCallback(() => {
     if (!enabled || status !== 'online' || collectionId !== BOT_GROUP_REMOTE_COLLECTION_ID) return;
@@ -355,10 +347,11 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
       } else stop();
     };
     const stop = () => { releaseViews.forEach(release => release()); releaseViews = []; };
-    sync();
+    let cancelled = false;
+    queueMicrotask(() => { if (!cancelled) sync(); });
     const foreground = AppState.addEventListener('change', sync);
-    return () => { foreground.remove(); stop(); };
-  }, [collectionId, enabled, status, subscribe, targets, unsubscribe]));
+    return () => { cancelled = true; foreground.remove(); stop(); };
+  }, [binding, collectionId, enabled, status, subscribe, targets, unsubscribe]));
   const ownState = state.binding === binding;
   const visibleItems = useMemo(() => revoked.size ? state.items.filter(row => !revoked.has(row.host.deviceId)) : state.items, [state.items, revoked]);
   const isOnline = useCallback((host: RemoteResourceHostTarget) => ownState && isRemoteResourceHostOnline(

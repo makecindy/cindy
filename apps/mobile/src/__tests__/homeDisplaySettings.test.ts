@@ -787,6 +787,16 @@ describe('home PR cache', () => {
     expect(runRefresh(86_000, 'v1', { eventful: true, reuseRecentStatuses: true })).toBe(0);
     await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(3));
     expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+    invoke.mockClear();
+
+    expect(runRefresh(136_000, 'v2')).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(4));
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list']);
+    invoke.mockClear();
+
+    expect(runRefresh(151_000, 'v2', { eventful: true, reuseRecentStatuses: true })).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(5));
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
   });
 
   // Unit: the interval reuses confirmed merges only, including in mixed-provider menus.

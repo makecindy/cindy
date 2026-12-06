@@ -129,7 +129,9 @@ export function refreshHomeSessionPr(
     const taskChanged = entry.refreshKey !== options.refreshKey;
     const homeResumeOnly = options.eventful === true && options.reuseRecentStatuses === true && !taskChanged;
     const eventful = options.eventful === true || taskChanged;
-    if (homeResumeOnly && age < HOST_STATUS_CACHE_MS) {
+    const statusAt = entry.value ? entry.statusAt : entry.confirmed ? entry.fetchedAt : undefined;
+    if (homeResumeOnly && age < HOST_STATUS_CACHE_MS
+      && statusAt !== undefined && options.now - statusAt < HOST_STATUS_CACHE_MS) {
       return 0;
     }
     if (entry.inflight) return eventful ? Math.max(MIN_REFETCH_MS - age, IN_FLIGHT_RETRY_MS) : 0;
