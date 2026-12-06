@@ -238,15 +238,14 @@ function mentionCandidates(text: string, format: 'text' | 'markdown', escapes?: 
   let tagEnds: Map<number, number> | undefined;
   const lastTagEnd = text.lastIndexOf('>');
   const lineEnd = /[ \t]*\r?\n/y;
-  const tokens = /(`{3,}|~{3,})|<at\b|\]\(|(\*{1,3}|_{1,3})?@(?=\S)/gimu;
+  const tokens = /(`{3,}|~{3,})|<at\b|\]\(|@(?=\S)/gimu;
   const boundary = /^$|[\s([{（【,，。！？、：;；>|]/u;
   const candidates: Array<{ start: number; limit: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
-    const addressOffset = match[2] ? tokens.lastIndex - 1 : match.index;
-    while (addressIndex < addresses.length && addresses[addressIndex].end <= addressOffset) addressIndex++;
+    while (addressIndex < addresses.length && addresses[addressIndex].end <= match.index) addressIndex++;
     const address = addresses[addressIndex];
-    if (address && address.start <= addressOffset) {
+    if (address && address.start <= match.index) {
       tokens.lastIndex = address.end;
       continue;
     }
@@ -292,17 +291,15 @@ function mentionCandidates(text: string, format: 'text' | 'markdown', escapes?: 
       const paragraph = paragraphs.at(-1);
       lineEnd.lastIndex = tokens.lastIndex;
       if (paragraph && paragraph.start <= match.index && lineEnd.test(text)) tokens.lastIndex = paragraph.end;
-    } else if (match[0] === '@' || (format === 'markdown' && match[2])) {
-      const at = tokens.lastIndex - 1;
+    } else if (match[0] === '@') {
+      const at = match.index;
       while (textSpans.length && textSpans[textSpans.length - 1].end <= at) textSpans.pop();
       const span = textSpans.at(-1);
       let left = at;
       while (hiddenBefore.has(left)) left = hiddenBefore.get(left)!;
       const previous = characterBefore(text, left, format);
-      if (text[match.index - 1] === '|' && cell?.contentStart !== match.index) continue;
-      if (match[2] && skipHiddenMarkdown(match.index, syntax?.hiddenMarkdown) !== at) continue;
+      if (text[left - 1] === '|' && cell?.contentStart !== left) continue;
       if (!boundary.test(previous)) continue;
-      if (left !== match.index && !boundary.test(characterBefore(text, match.index, format))) continue;
       // A display name can contain punctuation, but never consume a link,
       // HTML tag or inline code adjacent to the visible @.
       if (syntax && (!span || span.start > at || span.end === at + 1)) continue;

@@ -705,6 +705,24 @@ describe('feishu outbound lane routing', () => {
     expect(larkMocks.create.mock.calls[0][0].data.content).toBe(JSON.stringify({ text: '@Alex' }));
   });
 
+  // #14337: nested emphasis changes the source prefix but not the visible name boundary.
+  it.each(['create', 'reply', 'finalize'])('checks the visible prefix across nested emphasis on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const protectedText = ' / team**_@Alex_** / **_@Alex_**ander';
+    const input = '**_@Alex_** / _**@Alex**_' + protectedText;
+    if (route === 'create') {
+      const im = new FeishuIM({} as IMHost, { ipc: false });
+      runInScope(im.scope, () => outbound.bindClient(creds));
+      await im.sendMarkdownText('g/oc_here', input);
+    } else if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'create' ? larkMocks.create : route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const card = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
+    const content = route === 'create' ? card.elements[0].text.content : card.body.elements[0].content;
+    const mention = '<at id="ou_a"></at>';
+    expect(content).toBe('**_' + mention + '_** / _**' + mention + '**_' + protectedText);
+  });
+
   // #14337 (unit): Markdown emphasis can continue a visible name or surround
   // the whole sentence. Verify the recipient and source in the outgoing card.
   it.each([
