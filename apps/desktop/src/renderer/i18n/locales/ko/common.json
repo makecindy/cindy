@@ -19295,7 +19295,7 @@
       "unknown": "데이터 없음",
       "continueHint": "계속 대화하세요. 아직 조정할 필요가 없습니다.",
       "unknownHint": "모델이 사용량을 보고하면 현재 사용량이 표시됩니다.",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · {{remaining}} 남음",
       "compact": "컨텍스트 압축",
       "compactHelp": "이전 내용을 요약해 공간을 확보합니다. 일부 세부 내용은 생략될 수 있습니다.",
       "adjust": "창 조정",

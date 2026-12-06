@@ -149,6 +149,7 @@ import {
   type AutoReviewDecision,
 } from '../shared/auto-review-decision.js';
 import type { ReviewableAction } from '../shared/auto-review.js';
+import { CONTEXT_OVERFLOW_REASON, llamaContextSizeRejection } from '../shared/context-overflow-error.js';
 import { UsageTracker, type UsageSegment } from '../shared/usage-tracker.js';
 import { attachLiveGeneration } from '../shared/live-generation-snapshot.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
@@ -4221,6 +4222,13 @@ assertRouteCurrent();
     }
     const usageTracker = new UsageTracker();
     const translatorRt: CodexRuntimeState = newCodexRuntimeState();
+    const recordRejectedContext = (reason: unknown, message: unknown): boolean => {
+      if (reason !== CONTEXT_OVERFLOW_REASON || typeof message !== 'string') return false;
+      const measured = llamaContextSizeRejection(message);
+      if (!measured) return false;
+      usageTracker.markContextOverflow(measured);
+      return true;
+    };
     const liveUsageSnapshot = () => {
       const speed = codexSpeedSnapshot(translatorRt);
       return attachLiveGeneration({ ...usageTracker.snapshot(), requestUsage: usageTracker.getRequestMetering() }, {
@@ -12908,6 +12916,9 @@ assertRouteCurrent();
         currentTurnPlanModeActive = false;
         if (turn.error?.message) {
           const classified = classifyCodexError(turn.error, downshiftRejection);
+          if (turn.status === 'failed' && recordRejectedContext(classified.reason, classified.message)) {
+            eventQueue.push({ type: 'status', data: { status: 'Done', ...liveUsageSnapshot(), isRunning: false }, source: 'codex' });
+          }
           eventQueue.push({
             type: 'error',
             data: {
@@ -14183,6 +14194,8 @@ assertRouteCurrent();
           // the true latest request context size while turn totals match `delta`.
           // Root foreground segments settle at turn boundary (`done`, terminal `error`,
           // or non-done flush) rather than emitting an extra event per intermediate frame.
+          const hadRequestThisTurn = usageTracker.getCacheStats().turn.apiCalls > 0;
+          const previousContextTokens = usageTracker.snapshot().contextTokens;
           for (const seg of acceptedSegments) {
             usageTracker.ingestApiCallUsage(seg);
           }
@@ -14196,7 +14209,11 @@ assertRouteCurrent();
           }
           // The tool can run for minutes with no further delta to flush this settlement, and a
           // request's own reading must not wait for the next request's events (at most one a request).
-          if (last.outputTokens > 0 && (translatorRt.generationPendingToolIds.size > 0 || settledReading)) pushStatus(lastStatusText);
+          // A new request can consume a large tool result without producing a speed sample.
+          // Publish its context once while this turn is active, even if no text delta follows.
+          const contextChanged = isTurnInFlight && currentTurnId === params.turnId
+            && hadRequestThisTurn && totalInput > 0 && totalInput !== previousContextTokens;
+          if (contextChanged || (last.outputTokens > 0 && (translatorRt.generationPendingToolIds.size > 0 || settledReading))) pushStatus(lastStatusText);
           else maybePushUsageRefresh();
           // Maker Memory flush 观察 (A 轻版: 只打日志). makerMemoryEnabled 关时 controller 为 null。
           if (memoryFlushController) {
@@ -14973,6 +14990,8 @@ assertRouteCurrent();
           ...eventQueue,
           push(ev: AgentEvent): boolean {
             if (ev.type === 'error' && isTerminalAgentErrorEvent(ev)) {
+              const data = ev.data as { reason?: unknown; message?: unknown };
+              recordRejectedContext(data?.reason, data?.message);
               const unsettledUsage = takeUnsettledTurnUsage(effectiveParams.turnId || currentTurnId || undefined);
               if (unsettledUsage && ev.data && typeof ev.data === 'object') {
                 return eventQueue.push({

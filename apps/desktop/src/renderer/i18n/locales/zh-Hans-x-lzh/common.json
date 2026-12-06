@@ -19295,7 +19295,7 @@
       "unknown": "尚无所记",
       "continueHint": "但续言谈无妨，暂不必调。",
       "unknownHint": "得模型之耗用数据后，此处将示今之所占。",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · 余 {{remaining}}",
       "compact": "缩上下文",
       "compactHelp": "概括较早之内容，以腾余地。或略去若干细节。",
       "adjust": "调窗口",

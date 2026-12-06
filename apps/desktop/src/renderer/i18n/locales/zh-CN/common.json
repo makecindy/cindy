@@ -19295,7 +19295,7 @@
       "unknown": "尚无数据",
       "continueHint": "可以继续对话，暂时无需调整。",
       "unknownHint": "收到模型的用量数据后，这里会显示当前占用。",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · 剩余 {{remaining}}",
       "compact": "压缩上下文",
       "compactHelp": "概括较早内容，腾出空间。部分细节可能省略。",
       "adjust": "调整窗口",
