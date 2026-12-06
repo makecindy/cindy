@@ -15187,6 +15187,26 @@
       "aria": "夥伴桌布選擇",
       "followApp": "跟隨應用程式",
       "followAppHint": "目前跟隨應用程式桌布：{{name}}"
+    },
+    "buddySets": {
+      "new": "新增夥伴集",
+      "rename": "重新命名夥伴集",
+      "addBuddy": "加入夥伴",
+      "nameLabel": "名稱",
+      "namePlaceholder": "為夥伴集命名",
+      "createTitle": "新增夥伴集",
+      "renameTitle": "重新命名夥伴集",
+      "createAction": "建立夥伴集",
+      "saveAction": "儲存名稱",
+      "cancel": "取消",
+      "loadFailed": "夥伴集載入失敗",
+      "saveFailed": "夥伴集變更未儲存",
+      "retry": "重試",
+      "retrySave": "重試儲存",
+      "collapse": "收起夥伴集",
+      "expand": "展開夥伴集",
+      "actions": "夥伴集操作",
+      "deleteBuddySet": "刪除夥伴集"
     }
   },
   "common": {

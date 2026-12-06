@@ -1042,7 +1042,22 @@
     "mrCount_one": "MR {{count}} 件",
     "prMrCount_one": "PR {{count}} 件",
     "mrCount_other": "MR {{count}} 件",
-    "prMrCount_other": "PR {{count}} 件"
+    "prMrCount_other": "PR {{count}} 件",
+    "buddySets": {
+      "new": "新しい仲間グループ",
+      "createTitle": "新しい仲間グループ",
+      "renameTitle": "仲間グループの名前を変更",
+      "nameLabel": "名前",
+      "namePlaceholder": "仲間グループに名前を付ける",
+      "membersLabel": "仲間",
+      "save": "仲間グループを保存",
+      "close": "キャンセル",
+      "collapse": "仲間グループを折りたたむ",
+      "expand": "仲間グループを展開",
+      "limitReached": "仲間グループの上限に達しました",
+      "saveFailed": "仲間グループの変更は保存されませんでした",
+      "deleteBuddySet": "仲間グループを削除"
+    }
   },
   "companionProfile": {
     "avatar": "アバター",

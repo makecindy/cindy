@@ -15257,6 +15257,26 @@
       "aria": "Auswahl des Hintergrundbilds für den Freund",
       "followApp": "Wie App",
       "followAppHint": "Folgt derzeit dem App-Hintergrundbild: {{name}}"
+    },
+    "buddySets": {
+      "new": "Neue Freundesgruppe",
+      "rename": "Freundesgruppe umbenennen",
+      "addBuddy": "Freund hinzufügen",
+      "nameLabel": "Name",
+      "namePlaceholder": "Dieser Freundesgruppe einen Namen geben",
+      "createTitle": "Neue Freundesgruppe",
+      "renameTitle": "Freundesgruppe umbenennen",
+      "createAction": "Freundesgruppe erstellen",
+      "saveAction": "Name speichern",
+      "cancel": "Abbrechen",
+      "loadFailed": "Freundesgruppen konnten nicht geladen werden",
+      "saveFailed": "Änderungen an der Freundesgruppe wurden nicht gespeichert",
+      "retry": "Erneut versuchen",
+      "retrySave": "Speichern erneut versuchen",
+      "collapse": "Freundesgruppe einklappen",
+      "expand": "Freundesgruppe ausklappen",
+      "actions": "Freundesgruppen-Aktionen",
+      "deleteBuddySet": "Freundesgruppe löschen"
     }
   },
   "common": {

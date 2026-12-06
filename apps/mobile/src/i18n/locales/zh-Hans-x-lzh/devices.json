@@ -1042,7 +1042,22 @@
     "mrCount_one": "MR {{count}} 个",
     "prMrCount_one": "PR {{count}} 个",
     "mrCount_other": "MR {{count}} 个",
-    "prMrCount_other": "PR {{count}} 个"
+    "prMrCount_other": "PR {{count}} 个",
+    "buddySets": {
+      "new": "增同伴之集",
+      "createTitle": "增同伴之集",
+      "renameTitle": "易同伴之集名",
+      "nameLabel": "名",
+      "namePlaceholder": "为此同伴之集命名",
+      "membersLabel": "同伴",
+      "save": "存同伴之集",
+      "close": "罢",
+      "collapse": "敛同伴之集",
+      "expand": "展同伴之集",
+      "limitReached": "同伴之集之数已盈",
+      "saveFailed": "同伴之集之更未存",
+      "deleteBuddySet": "删同伴之集"
+    }
   },
   "companionProfile": {
     "avatar": "肖像",

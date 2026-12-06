@@ -15187,6 +15187,26 @@
       "aria": "伙伴壁纸选择",
       "followApp": "跟随应用",
       "followAppHint": "当前跟随应用壁纸：{{name}}"
+    },
+    "buddySets": {
+      "new": "新建伙伴集",
+      "rename": "重命名伙伴集",
+      "addBuddy": "添加伙伴",
+      "nameLabel": "名称",
+      "namePlaceholder": "为伙伴集命名",
+      "createTitle": "新建伙伴集",
+      "renameTitle": "重命名伙伴集",
+      "createAction": "创建伙伴集",
+      "saveAction": "保存名称",
+      "cancel": "取消",
+      "loadFailed": "伙伴集加载失败",
+      "saveFailed": "伙伴集更改未保存",
+      "retry": "重试",
+      "retrySave": "重试保存",
+      "collapse": "收起伙伴集",
+      "expand": "展开伙伴集",
+      "actions": "伙伴集操作",
+      "deleteBuddySet": "删除伙伴集"
     }
   },
   "common": {

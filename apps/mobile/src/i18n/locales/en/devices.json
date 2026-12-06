@@ -1042,7 +1042,22 @@
     "mrCount_one": "{{count}} MR",
     "prMrCount_one": "{{count}} PR",
     "mrCount_other": "{{count}} MRs",
-    "prMrCount_other": "{{count}} PRs"
+    "prMrCount_other": "{{count}} PRs",
+    "buddySets": {
+      "new": "New buddy set",
+      "createTitle": "New buddy set",
+      "renameTitle": "Rename buddy set",
+      "nameLabel": "Name",
+      "namePlaceholder": "Name this buddy set",
+      "membersLabel": "Buddies",
+      "save": "Save buddy set",
+      "close": "Cancel",
+      "collapse": "Collapse buddy set",
+      "expand": "Expand buddy set",
+      "limitReached": "Buddy set limit reached",
+      "saveFailed": "Buddy set changes were not saved",
+      "deleteBuddySet": "Delete buddy set"
+    }
   },
   "companionProfile": {
     "avatar": "Avatar",

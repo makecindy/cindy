@@ -15392,6 +15392,26 @@
       "aria": "Seleção de papel de parede do amigo",
       "followApp": "Seguir o app",
       "followAppHint": "Seguindo o papel de parede do app no momento: {{name}}"
+    },
+    "buddySets": {
+      "new": "Novo grupo de amigos",
+      "rename": "Renomear grupo de amigos",
+      "addBuddy": "Adicionar amigo",
+      "nameLabel": "Nome",
+      "namePlaceholder": "Dê um nome a este grupo de amigos",
+      "createTitle": "Novo grupo de amigos",
+      "renameTitle": "Renomear grupo de amigos",
+      "createAction": "Criar grupo de amigos",
+      "saveAction": "Salvar nome",
+      "cancel": "Cancelar",
+      "loadFailed": "Não foi possível carregar os grupos de amigos",
+      "saveFailed": "As alterações do grupo de amigos não foram salvas",
+      "retry": "Tentar novamente",
+      "retrySave": "Tentar salvar novamente",
+      "collapse": "Recolher grupo de amigos",
+      "expand": "Expandir grupo de amigos",
+      "actions": "Ações do grupo de amigos",
+      "deleteBuddySet": "Excluir grupo de amigos"
     }
   },
   "common": {

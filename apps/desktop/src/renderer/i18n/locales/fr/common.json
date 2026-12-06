@@ -15392,6 +15392,26 @@
       "aria": "Sélection du fond d'écran de l'ami",
       "followApp": "Suivre l'app",
       "followAppHint": "Suit actuellement le fond d'écran de l'application : {{name}}"
+    },
+    "buddySets": {
+      "new": "Nouveau groupe d’amis",
+      "rename": "Renommer le groupe d’amis",
+      "addBuddy": "Ajouter un ami",
+      "nameLabel": "Nom",
+      "namePlaceholder": "Nommer ce groupe d’amis",
+      "createTitle": "Nouveau groupe d’amis",
+      "renameTitle": "Renommer le groupe d’amis",
+      "createAction": "Créer le groupe d’amis",
+      "saveAction": "Enregistrer le nom",
+      "cancel": "Annuler",
+      "loadFailed": "Les groupes d’amis n’ont pas pu être chargés",
+      "saveFailed": "Les modifications du groupe d’amis n’ont pas été enregistrées",
+      "retry": "Réessayer",
+      "retrySave": "Réessayer l’enregistrement",
+      "collapse": "Réduire le groupe d’amis",
+      "expand": "Développer le groupe d’amis",
+      "actions": "Actions du groupe d’amis",
+      "deleteBuddySet": "Supprimer le groupe d’amis"
     }
   },
   "common": {

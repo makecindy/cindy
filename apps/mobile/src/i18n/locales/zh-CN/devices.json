@@ -1042,7 +1042,22 @@
     "mrCount_one": "{{count}} 个 MR",
     "prMrCount_one": "{{count}} 个 PR",
     "mrCount_other": "{{count}} 个 MR",
-    "prMrCount_other": "{{count}} 个 PR"
+    "prMrCount_other": "{{count}} 个 PR",
+    "buddySets": {
+      "new": "新建伙伴集",
+      "createTitle": "新建伙伴集",
+      "renameTitle": "重命名伙伴集",
+      "nameLabel": "名称",
+      "namePlaceholder": "为伙伴集命名",
+      "membersLabel": "伙伴",
+      "save": "保存伙伴集",
+      "close": "取消",
+      "collapse": "收起伙伴集",
+      "expand": "展开伙伴集",
+      "limitReached": "伙伴集数量已达上限",
+      "saveFailed": "伙伴集更改未保存",
+      "deleteBuddySet": "删除伙伴集"
+    }
   },
   "companionProfile": {
     "avatar": "头像",

@@ -145,6 +145,83 @@ describe('伙伴行的间距基线', () => {
   });
 });
 
+/**
+ * 「添加伙伴」子菜单的高度上限:跨文件几何契约(DESIGN.md §8 主窗口最小 800×600)。
+ * 失效后果:成员上限 200 的子菜单不限高时,面板超过 600px 窗口高度,末尾伙伴
+ * 既看不见也滚不到;必须与加入群聊子菜单保持同一有界可滚动面板。jsdom 量不出
+ * Tailwind max-h 的真实像素,因此把这条契约钉在 guard tier(本文件已在
+ * scripts/test-workspaces.config.mjs 的 guard allowlist 中,由 pnpm test:guard 跑)。
+ * 评审依据:PR #11701 的 P2「为添加伙伴子菜单设置可滚动的高度上限」。
+ */
+describe('伙伴集菜单在最小窗口内的可达性', () => {
+  const buddySetGroupsSource = readFileSync(resolve(__dirname, '..', 'BuddySetGroups.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  const addToGroupSource = readFileSync(resolve(__dirname, '..', 'BotAddToGroupMenu.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  const BOUNDED_SUBMENU = 'className="max-h-72 max-w-64 overflow-y-auto"';
+
+  it('添加伙伴子菜单沿用加入群聊子菜单的有界可滚动面板', () => {
+    expect(buddySetGroupsSource).toContain(`<DropdownMenuSubContent ${BOUNDED_SUBMENU}>`);
+    expect(addToGroupSource).toContain(`<DropdownMenuSubContent ${BOUNDED_SUBMENU}>`);
+  });
+
+  // §2 checkpoint, family B (DESIGN.md §14.6): every control scoped to a named
+  // set must carry the set name in its accessible name, and icon-only controls
+  // also need a visible Tip. Failure consequence: with several sets, every pencil
+  // is announced as the same "Buddy set actions", so a screen-reader user cannot
+  // tell which set the action menu will rename or delete — the same ambiguity the
+  // fold button had before the last round. jsdom cannot measure an accessible name
+  // through Radix's Tip/DropdownMenuTrigger, so this cross-file contract stays in
+  // guard tier (this file is in scripts/test-workspaces.config.mjs's allowlist).
+  it('集头动作图标带可见 Tip,折叠按钮与动作入口的可访问名称都保留集名', () => {
+    expect(buddySetGroupsSource).toContain('const actionsLabel = `${set.name}, ${copy.actions}`;');
+    expect(buddySetGroupsSource).toContain('<Tip text={actionsLabel} side="bottom">');
+    expect(buddySetGroupsSource).toContain('aria-label={actionsLabel}');
+    expect(buddySetGroupsSource).not.toContain('aria-label={copy.actions}');
+    expect(buddySetGroupsSource).toContain('aria-label={`${set.name}, ${collapsed ? copy.expand : copy.collapse}`}');
+    expect(buddySetGroupsSource).not.toContain('aria-label={collapsed ? copy.expand : copy.collapse}');
+    // Symmetric half on mobile: the section header must name its set too.
+    const mobileSource = readFileSync(resolve(__dirname, '..', '..', '..', '..', '..', '..', 'mobile', 'src', 'session', 'BuddySetGroups.tsx'), 'utf8').replace(/\r\n/g, '\n');
+    expect(mobileSource).toContain('accessibilityLabel={`${set.name}, ${collapsed ? copy.expand : copy.collapse}`}');
+  });
+});
+
+// DESIGN.md §14.6 键盘可达性:Radix 的 typeahead 用菜单项文本匹配。失效后果:
+// 同名设备级伙伴的电脑名若不进入 textValue / aria-label,键盘与读屏用户仍无法
+// 区分两条同名成员。textValue 把检索文本与装饰内容解耦,并显示消歧来源。
+describe('伙伴集菜单的键盘检索文本', () => {
+  const buddySetGroupsSource = readFileSync(resolve(__dirname, '..', 'BuddySetGroups.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  it('成员菜单项用姓名与来源作 textValue', () => {
+    expect(buddySetGroupsSource).toContain("const label = [buddy.name, buddy.device].filter(Boolean).join(' · ');");
+    expect(buddySetGroupsSource).toContain('textValue={label}');
+    expect(buddySetGroupsSource).toContain('aria-label={label}');
+    expect(buddySetGroupsSource).toContain('title={buddy.device}');
+  });
+});
+
+/**
+ * 测试价值(集头键盘焦点可见性 guard)
+ * - 生产入口与可观察结果:BuddySetGroups 的两个原生集头按钮在 Tab 聚焦时显示
+ *   `--focus-ring` 焦点圈,键盘用户能辨认即将折叠/操作哪个伙伴集。
+ * - Bug／规则依据:PR #11701 的 P2 review thread r4766204664;DESIGN.md §14.2
+ *   「Controls use ... focus-visible ring」;globals.css 用 !important 禁用 outline。
+ * - 现有覆盖缺口:invisibleFocus guard 只拦截写错的 outline,不能发现完全没写焦点圈的按钮;
+ *   jsdom 也无法量出 Tailwind `focus-visible` 的 box-shadow,因此保留为 guard tier 静态契约。
+ * - 最小失败输入:集头任一原生 `<button>` 的 className 不含焦点圈;失效后果是键盘焦点不可见。
+ * - tier:guard,本文件已在 scripts/test-workspaces.config.mjs 的 guard allowlist。
+ * - 实测耗时:沿用本文件既有静态 guard,不另开文件。
+ */
+describe('伙伴集集头的键盘焦点', () => {
+  const buddySetGroupsSource = readFileSync(resolve(__dirname, '..', 'BuddySetGroups.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]';
+
+  it('折叠按钮与动作入口都使用可见的 focus-visible 焦点圈', () => {
+    const buttonClasses = [...buddySetGroupsSource.matchAll(/<button\b[\s\S]*?className="([^"]+)"/g)]
+      .map((match) => match[1]!);
+    expect(buttonClasses).toHaveLength(2);
+    for (const className of buttonClasses) expect(className).toContain(FOCUS_RING);
+    expect(buddySetGroupsSource).toContain('rounded-lg');
+  });
+});
+
 describe('群聊与伙伴行同一套几何', () => {
   const groupRow = readFileSync(
     resolve(__dirname, '..', 'BotGroupSidebarRow.tsx'),
@@ -159,5 +236,21 @@ describe('群聊与伙伴行同一套几何', () => {
     expect(groupRow).toContain('min-w-0 truncate text-14 leading-5');
     expect(groupRow).toContain("'min-w-0 flex-1 truncate text-12 leading-4'");
     expect(groupRow).toContain("'ml-auto min-w-10 shrink-0 whitespace-nowrap text-right text-11 leading-4 tabular-nums'");
+  });
+});
+
+// DESIGN.md §8: set headers may have their own treatment, but grouped chat /
+// session rows keep the pinned row margin. Extra child-row padding shifts the
+// avatar and text relative to flat rows on both clients.
+describe('伙伴集分组成员行对齐', () => {
+  const desktopSource = readFileSync(resolve(__dirname, '..', 'BuddySetGroups.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  const mobileSource = readFileSync(
+    resolve(__dirname, '..', '..', '..', '..', '..', '..', 'mobile', 'src', 'session', 'BuddySetGroups.tsx'),
+    'utf8',
+  ).replace(/\r\n/g, '\n');
+
+  it('桌面与手机都不给分组行叠加左侧缩进', () => {
+    expect(desktopSource).not.toContain('className="flex flex-col gap-0.5 pl-2"');
+    expect(mobileSource).not.toContain('rows: { paddingLeft: spacing.md }');
   });
 });

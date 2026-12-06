@@ -1042,7 +1042,22 @@
     "mrCount_one": "{{count}} MR",
     "prMrCount_one": "{{count}} PR",
     "mrCount_other": "{{count}} MR",
-    "prMrCount_other": "{{count}} PR"
+    "prMrCount_other": "{{count}} PR",
+    "buddySets": {
+      "new": "Grup Rekan baru",
+      "createTitle": "Grup Rekan baru",
+      "renameTitle": "Ubah nama grup Rekan",
+      "nameLabel": "Nama",
+      "namePlaceholder": "Beri nama grup Rekan ini",
+      "membersLabel": "Rekan",
+      "save": "Simpan grup Rekan",
+      "close": "Batal",
+      "collapse": "Ciutkan grup Rekan",
+      "expand": "Bentangkan grup Rekan",
+      "limitReached": "Batas jumlah grup Rekan tercapai",
+      "saveFailed": "Perubahan grup Rekan tidak tersimpan",
+      "deleteBuddySet": "Hapus grup Rekan"
+    }
   },
   "companionProfile": {
     "avatar": "Avatar",

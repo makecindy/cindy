@@ -15187,6 +15187,26 @@
       "aria": "동반자 배경화면 선택",
       "followApp": "앱 따르기",
       "followAppHint": "현재 앱 배경화면을 따르는 중: {{name}}"
+    },
+    "buddySets": {
+      "new": "새 동반자 그룹",
+      "rename": "동반자 그룹 이름 변경",
+      "addBuddy": "동반자 추가",
+      "nameLabel": "이름",
+      "namePlaceholder": "동반자 그룹 이름 지정",
+      "createTitle": "새 동반자 그룹",
+      "renameTitle": "동반자 그룹 이름 변경",
+      "createAction": "동반자 그룹 만들기",
+      "saveAction": "이름 저장",
+      "cancel": "취소",
+      "loadFailed": "동반자 그룹을 불러오지 못했습니다",
+      "saveFailed": "동반자 그룹 변경 내용이 저장되지 않았습니다",
+      "retry": "다시 시도",
+      "retrySave": "저장 다시 시도",
+      "collapse": "동반자 그룹 접기",
+      "expand": "동반자 그룹 펼치기",
+      "actions": "동반자 그룹 작업",
+      "deleteBuddySet": "동반자 그룹 삭제"
     }
   },
   "common": {

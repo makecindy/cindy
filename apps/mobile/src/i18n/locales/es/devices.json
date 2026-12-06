@@ -1050,7 +1050,22 @@
     "mrCount_other": "{{count}} MRs",
     "prMrCount_other": "{{count}} PRs",
     "mrCount_many": "{{count}} MRs",
-    "prMrCount_many": "{{count}} PRs"
+    "prMrCount_many": "{{count}} PRs",
+    "buddySets": {
+      "new": "Nuevo grupo de amigos",
+      "createTitle": "Nuevo grupo de amigos",
+      "renameTitle": "Renombrar grupo de amigos",
+      "nameLabel": "Nombre",
+      "namePlaceholder": "Pon un nombre a este grupo de amigos",
+      "membersLabel": "Amigos",
+      "save": "Guardar grupo de amigos",
+      "close": "Cancelar",
+      "collapse": "Contraer grupo de amigos",
+      "expand": "Expandir grupo de amigos",
+      "limitReached": "Se alcanzó el límite de grupos de amigos",
+      "saveFailed": "Los cambios del grupo de amigos no se guardaron",
+      "deleteBuddySet": "Eliminar grupo de amigos"
+    }
   },
   "companionProfile": {
     "avatar": "Avatar",

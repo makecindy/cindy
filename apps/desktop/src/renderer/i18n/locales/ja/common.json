@@ -15187,6 +15187,26 @@
       "aria": "仲間の壁紙を選択",
       "followApp": "アプリに従う",
       "followAppHint": "現在はアプリの壁紙に従っています：{{name}}"
+    },
+    "buddySets": {
+      "new": "新しい仲間グループ",
+      "rename": "仲間グループの名前を変更",
+      "addBuddy": "仲間を追加",
+      "nameLabel": "名前",
+      "namePlaceholder": "仲間グループに名前を付ける",
+      "createTitle": "新しい仲間グループ",
+      "renameTitle": "仲間グループの名前を変更",
+      "createAction": "仲間グループを作成",
+      "saveAction": "名前を保存",
+      "cancel": "キャンセル",
+      "loadFailed": "仲間グループを読み込めませんでした",
+      "saveFailed": "仲間グループの変更は保存されませんでした",
+      "retry": "再試行",
+      "retrySave": "保存を再試行",
+      "collapse": "仲間グループを折りたたむ",
+      "expand": "仲間グループを展開",
+      "actions": "仲間グループの操作",
+      "deleteBuddySet": "仲間グループを削除"
     }
   },
   "common": {

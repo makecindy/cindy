@@ -490,6 +490,10 @@ Auto-* 前缀家族合并裁决（与 Auto-connect / Auto-added / Auto-learning 
 
 Cindy 在 X 上发出的那条公开回复。zh-CN 取「回帖」以强调它是**一条公开帖子**而不是私聊消息——这正是 X 与 Slack / Telegram 的性质差异, 也是风险告知的核心。与「消息」区分开: 后者按 task-and-conversation-naming 只用于任务内的单条往来。proposed 同上。
 
+### buddy set
+
+伙伴侧栏里按账号分组伙伴私聊的可折叠容器；只影响本机展示偏好，不是群聊、项目或任务。英文在句中小写 buddy set，标题与按钮按文案语气使用句首大写。先登记为 proposed，待双端文案走查后裁决。
+
 ### Security check
 
 登录邮箱发码前的 CAPTCHA(Cloudflare Turnstile)挑战。中文用「安全验证」(腾讯/阿里系产品的通行叫法,2026-08-19 用户反馈弃用「人机验证」;与「验证码」= verification code 消歧——后者已被 login.codePlaceholder 占用指 6 位数字码);en 用 Security check 而非品牌词 Turnstile 或缩写 CAPTCHA。消费处:login.captcha.* 与 login.errors.CAPTCHA_*(desktop 五语 + mobile 影子 catalog)。

@@ -1042,7 +1042,22 @@
     "mrCount_one": "MR {{count}}개",
     "prMrCount_one": "PR {{count}}개",
     "mrCount_other": "MR {{count}}개",
-    "prMrCount_other": "PR {{count}}개"
+    "prMrCount_other": "PR {{count}}개",
+    "buddySets": {
+      "new": "새 동반자 그룹",
+      "createTitle": "새 동반자 그룹",
+      "renameTitle": "동반자 그룹 이름 변경",
+      "nameLabel": "이름",
+      "namePlaceholder": "동반자 그룹 이름 지정",
+      "membersLabel": "동반자",
+      "save": "동반자 그룹 저장",
+      "close": "취소",
+      "collapse": "동반자 그룹 접기",
+      "expand": "동반자 그룹 펼치기",
+      "limitReached": "동반자 그룹 개수 제한에 도달했습니다",
+      "saveFailed": "동반자 그룹 변경 내용이 저장되지 않았습니다",
+      "deleteBuddySet": "동반자 그룹 삭제"
+    }
   },
   "companionProfile": {
     "avatar": "아바타",
