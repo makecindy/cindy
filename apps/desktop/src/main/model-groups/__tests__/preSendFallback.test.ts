@@ -332,7 +332,7 @@ describe('smart routing pre-send fallback', () => {
     ];
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
     const readBotProfileModelGroup = vi.fn(async () => null);
-    const retireScheduledBaseline = vi.fn(async () => {});
+    const retireScheduledBaseline = vi.fn(async () => true);
     const baseline = { ...healthyClaude, agentKind: 'claude-code', agentDeviceId: null, scopeId: 'prior-run', effort: null, fastMode: false };
     const priorBaseline = JSON.stringify(baseline);
     const runRecovery = (scheduledModelBaseline: string, forceCurrentUnavailable = true, fallbackId = route.id) =>
