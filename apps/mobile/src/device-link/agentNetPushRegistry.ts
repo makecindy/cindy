@@ -8,14 +8,24 @@ interface Backend {
 }
 let backend: Backend | null = null;
 const listeners = new Set<() => void>();
+const reconcilers = new Set<() => void>();
 export function installMobileAgentNetPush(value: Backend): void { backend = value; }
 export function mobileAgentNetPushSelected(): boolean { return backend?.selected() ?? false; }
 export function clearMobileAgentNetPush(): void { backend?.clear(); }
 export async function refreshMobileAgentNetPushPreferences(): Promise<void> { await backend?.refreshPreferences(); }
 export function mobileAgentNetPushScope(): string | null { return backend?.scope() ?? null; }
 export function publishMobileAgentNetPushScope(): void { for (const listener of listeners) listener(); }
-export function subscribeMobileAgentNetPushScope(listener: () => void): () => void {
-  listeners.add(listener); return () => { listeners.delete(listener); };
+export function hasMobileAgentNetPushReconciler(): boolean { return reconcilers.size > 0; }
+export function subscribeMobileAgentNetPushScope(
+  listener: () => void,
+  options?: { reconcilesRegistration?: boolean },
+): () => void {
+  listeners.add(listener);
+  if (options?.reconcilesRegistration) reconcilers.add(listener);
+  return () => {
+    listeners.delete(listener);
+    reconcilers.delete(listener);
+  };
 }
 export async function mutateMobileAgentNetPush(method: 'PUT' | 'DELETE', body?: unknown): Promise<boolean> {
   if (!backend?.selected()) return false;

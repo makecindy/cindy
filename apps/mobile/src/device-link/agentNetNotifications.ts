@@ -13,7 +13,7 @@ import { AUTH_REGION } from '@/config/env';
 import { Platform } from 'react-native';
 import type { PreparedMobileAgentNetIdentity } from './agentNetIdentity';
 import { getMobileAgentNetPreferences } from './agentNetPreferences';
-import { publishMobileAgentNetPushScope } from './agentNetPushRegistry';
+import { hasMobileAgentNetPushReconciler, publishMobileAgentNetPushScope } from './agentNetPushRegistry';
 import { verifyMobileAgentNetCertificate } from './agentNetProtocol';
 
 interface Active {
@@ -140,12 +140,25 @@ export function updateMobileAgentNetNotificationTrust(
   }
   const value = active;
   void (async () => {
-    const { readPushEnabled, shouldDeferAutomaticPushRegistration, noteAutomaticPushRegistrationFailure } = await import('@/notifications/pushNotifications');
+    const {
+      isPushRegistrationInFlight,
+      noteAutomaticPushRegistrationFailure,
+      readPushEnabled,
+      shouldDeferAutomaticPushRegistration,
+    } = await import('@/notifications/pushNotifications');
     if (!await readPushEnabled()) return;
     assertCurrent(value);
     await persist(value);
-    // No permission prompt on reconnect. The Settings workflow owns first-time permission.
-    if (registeringFor === value || value.registered || shouldDeferAutomaticPushRegistration()) return;
+    // When PushNotificationsBridge is mounted, publishMobileAgentNetPushScope() already drives
+    // serialized registration for both Agent-Net and chat endpoints. Avoid running a second
+    // concurrent getDevicePushTokenAsync() + PUT that echoes extra iOS token-listener events.
+    if (
+      hasMobileAgentNetPushReconciler()
+      || isPushRegistrationInFlight()
+      || registeringFor === value
+      || value.registered
+      || shouldDeferAutomaticPushRegistration()
+    ) return;
     registeringFor = value;
     try {
       if ((await Notifications.getPermissionsAsync()).status !== 'granted') return;

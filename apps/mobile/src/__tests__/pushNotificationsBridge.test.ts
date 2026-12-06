@@ -198,3 +198,37 @@ it('finds a later offline opt-out on same-account profile recovery', async () =>
     state.auth = auth;
   }
 });
+
+// Regression: when Agent-Net push is selected but its trust scope has not booted yet,
+// native token-listener events must wait instead of firing a doomed AGENT_NET_NOT_READY upload.
+it('ignores early native token callbacks until the Agent-Net push scope is ready', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const { installMobileAgentNetPush, publishMobileAgentNetPushScope } = await import('@/device-link/agentNetPushRegistry');
+  let scope: string | null = null;
+  installMobileAgentNetPush({
+    selected: () => true,
+    mutate: async () => {},
+    clear: () => {},
+    scope: () => scope,
+    refreshPreferences: async () => {},
+  });
+  const root = createRoot(document.createElement('div'));
+  roots.push(root);
+  try {
+    await act(async () => { root.render(createElement(PushNotificationsBridge)); });
+    expect(state.uploads).toEqual([]);
+    await act(async () => { state.listener?.({ type: 'ios', data: 'early-token' }); });
+    expect(state.uploads).toEqual([]);
+    scope = 'scope-ready';
+    await act(async () => { publishMobileAgentNetPushScope(); });
+    expect(state.uploads).toContain('initial-token');
+  } finally {
+    installMobileAgentNetPush({
+      selected: () => false,
+      mutate: async () => {},
+      clear: () => {},
+      scope: () => null,
+      refreshPreferences: async () => {},
+    });
+  }
+});
