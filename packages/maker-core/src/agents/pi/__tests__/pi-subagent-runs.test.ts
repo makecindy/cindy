@@ -1958,6 +1958,37 @@ describe('PI durable subagent run store', () => {
           },
         );
 
+        it('leaves the original status in place if recovery stops before publishing the replacement', async () => {
+          usePlatform('win32');
+          const payload = Buffer.alloc(13_724);
+          const { agentHome, dir } = await crashedRunHome(
+            (runDir) => writeFile(path.join(runDir, 'status.json'), payload),
+          );
+          const statusFile = path.join(dir, 'status.json');
+          const scope = { hostPid: process.pid };
+          let interrupted: { original: Buffer | null; backup: Buffer } | undefined;
+          fsKnobs.onOpen = async (file) => {
+            if (!file.startsWith(`${statusFile}.tmp-`)) return;
+            fsKnobs.onOpen = null;
+            const backupName = (await readdir(dir)).find((name) => name.startsWith('status.json.corrupt-'));
+            if (!backupName) throw new Error('Backup not published before replacement');
+            interrupted = {
+              original: await readFile(statusFile).catch(() => null),
+              backup: await readFile(path.join(dir, backupName)),
+            };
+            throw Object.assign(new Error('Simulated interruption before replacing status'), { code: 'EIO' });
+          };
+
+          await expect(stopAllPiSubagentRunsForExit(agentHome, 0, scope)).resolves.toBe(false);
+          // Inspect the crash window itself. A rollback that runs only on
+          // caught errors cannot help if the process ends at this point.
+          expect(interrupted).toEqual({ original: payload, backup: payload });
+          await expect(stopAllPiSubagentRunsForExit(agentHome, 0, scope)).resolves.toBe(true);
+          expect(await listPiSubagentRuns(path.dirname(dir))).toContainEqual(expect.objectContaining({
+            runId, state: 'failed',
+          }));
+        });
+
         it.each(['runner', 'orphan child'] as const)(
           'refuses recovery and keeps status untouched while matching %s is still alive',
           async (kind) => {

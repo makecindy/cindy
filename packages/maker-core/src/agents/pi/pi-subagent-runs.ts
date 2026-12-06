@@ -2201,8 +2201,8 @@ export async function readPiSubagentTranscriptPage(
   };
 }
 
-async function fsyncTempFile(file: string): Promise<void> {
-  const handle = await fs.open(file, 'r+');
+async function syncRunPath(file: string, flags: 'r' | 'r+'): Promise<void> {
+  const handle = await fs.open(file, flags);
   try {
     await handle.sync();
   } catch (error) {
@@ -2213,17 +2213,22 @@ async function fsyncTempFile(file: string): Promise<void> {
   }
 }
 
-async function writeAtomicJson(file: string, value: unknown): Promise<void> {
+async function writeAtomicRunFile(
+  file: string,
+  contents: string | Buffer,
+  beforePublish?: () => Promise<void>,
+): Promise<void> {
   const temp = `${file}.tmp-${process.pid}-${randomUUID()}`;
-  await fs.writeFile(temp, `${JSON.stringify(value)}\n`, { mode: 0o600 });
+  await fs.writeFile(temp, contents, { mode: 0o600 });
   try {
     // Flush data blocks before rename so an OS crash/power loss cannot journal
     // the replaced directory entry while leaving zero-filled extents on disk.
-    await fsyncTempFile(temp);
+    await syncRunPath(temp, 'r+');
     // Windows cannot replace a file another process has open: a runner reading
     // permission.json (or an AV scanner) turns this into a transient
     // EPERM/EACCES/EBUSY rather than a durable failure, so retry briefly.
     for (let attempt = 0; ; attempt += 1) {
+      await beforePublish?.();
       try {
         await fs.rename(temp, file);
         break;
@@ -2242,6 +2247,10 @@ async function writeAtomicJson(file: string, value: unknown): Promise<void> {
     await fs.rm(temp, { force: true }).catch(() => undefined);
     throw error;
   }
+}
+
+async function writeAtomicJson(file: string, value: unknown): Promise<void> {
+  await writeAtomicRunFile(file, `${JSON.stringify(value)}\n`);
 }
 
 async function ensureExistingPrivateDirectory(parent: string, directory: string): Promise<void> {
@@ -3548,15 +3557,18 @@ async function quarantineAndRecoverCorruptStatus(
         endedAt: now,
       })),
     };
-    if (!parseStatus(recoveredStatus, runId)
-      || Buffer.byteLength(JSON.stringify(recoveredStatus)) + 1 > MAX_STATUS_BYTES) return false;
-    await fs.rename(statusFile, backupFile);
-    try {
-      await writeAtomicJson(statusFile, recoveredStatus);
-    } catch {
-      await fs.rename(backupFile, statusFile).catch(() => undefined);
-      return false;
-    }
+    const replacement = `${JSON.stringify(recoveredStatus)}\n`;
+    if (!parseStatus(recoveredStatus, runId) || Buffer.byteLength(replacement) > MAX_STATUS_BYTES) return false;
+    // Publish a copy of the verified bytes. Until the replacement rename,
+    // every interruption leaves status.json in place for the next sweep.
+    await writeAtomicRunFile(backupFile, current.bytes);
+    if (process.platform !== 'win32') await syncRunPath(runDir, 'r');
+    await writeAtomicRunFile(statusFile, replacement, async () => {
+      const latest = await inspectCorruptStatusFile(statusFile, runId);
+      if (!latest || !sameCorruptSnapshot(current, latest)) {
+        throw new Error('PI Subagent status changed during recovery');
+      }
+    });
     try {
       scope.onCorruptRunRecovered?.({
         runId,
