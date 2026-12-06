@@ -4,7 +4,7 @@ import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { createBailianPersonalUsageAdapter } from '../maker-host/bailian-personal-usage.desktop.js';
 import { createQianfanPersonalUsageAdapter } from '../maker-host/qianfan-personal-usage.desktop.js';
-import { mutateBailianPersonalUsage, readQianfanPersonalUsage, setBailianPersonalUsageAdapter, setQianfanPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
+import { isQianfanPersonalUsageProviderId, mutateBailianPersonalUsage, readQianfanPersonalUsage, setBailianPersonalUsageAdapter, setQianfanPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
@@ -9611,7 +9611,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const qianfanUsage = createQianfanPersonalUsageAdapter(() => {
     const session = getActiveAppSession();
     return JSON.stringify({ dataOwnerId: session.dataOwnerId, generation: session.generation });
-  });
+  }, isQianfanPersonalUsageProviderId);
   setQianfanPersonalUsageAdapter(qianfanUsage);
   onAppSessionInvalidated(() => { void bailianUsage.clear(); void qianfanUsage.clear(); });
 
@@ -9645,7 +9645,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     finalizeCodexCustomProviderHostChange: finalizeCodexAfterAuthModeChange,
     cancelCodexCustomProviderHostChange: cancelCodexAuthModeChange,
     beginRouteMutation: (providerId) => beginProviderRouteMutation(providerId),
-    broadcastChanged: () => { invalidateKimiAccountUsage(); broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {}); },
+    broadcastChanged: () => { invalidateKimiAccountUsage(); void qianfanUsage.clearIneligible(); broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {}); },
     kickProviderGroupReshare: (reason) => providerGroupReshare.kick(reason),
     listProviderIds: () => orderableProviderIds(getDesktopSelectableCatalog().providers),
     setProviderOrder: (providerIds) => setProviderOrder(providerIds),

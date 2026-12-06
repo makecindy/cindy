@@ -176,6 +176,10 @@ function isQianfanPersonalProvider(provider: Provider | undefined, agent?: Agent
     && (agent ? [provider.routing[agent]] : Object.values(provider.routing)).some(isQianfanPersonalUsageRoute);
 }
 
+export function isQianfanPersonalUsageProviderId(providerId: string): boolean {
+  return isQianfanPersonalProvider(providerReader(providerId));
+}
+
 export async function readQianfanPersonalUsage(request: ProviderAccountUsageRequest, action?: 'connect' | 'disconnect'): Promise<ProviderAccountUsageResult> {
   const owner = ownerStampReader();
   const scope = JSON.stringify(owner);

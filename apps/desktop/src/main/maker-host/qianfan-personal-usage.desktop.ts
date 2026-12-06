@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { BrowserWindow, session, type Session } from 'electron';
 import type { ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { QIANFAN_PERSONAL_DASHBOARD } from '../../shared/qianfanPersonalUsage.js';
-import { onQuit } from '../lifecycle.js';
+import { onQuit, trackIsolatedRenderer } from '../lifecycle.js';
+import { ResourceUsageWindowController } from '../resource-usage-window/controller.js';
 import { createSecureWebPreferences } from '../security/secureWebPreferences.js';
 import { parseQianfanPersonalQuota } from './qianfan-personal-usage.js';
 
@@ -13,6 +14,7 @@ const REQUEST_TIMEOUT = 10_000;
 const LOGIN_TIMEOUT = 5 * 60_000;
 const TTL = 5 * 60_000;
 const MIN_RETRY = 15_000;
+const MAX_RESPONSE_BYTES = 64 * 1024;
 type Result = ProviderAccountUsageResult;
 type Failure = Extract<Result, { status: 'unavailable' }>;
 
@@ -24,9 +26,34 @@ interface Binding {
   browserSession: Session;
   abort: AbortController;
   window?: BrowserWindow;
+  controller?: ResourceUsageWindowController;
   connected: boolean;
   pending?: Promise<Result>;
   cache?: { result: Result; fetchedAt: number; until: number };
+}
+
+async function readQuotaPayload(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > MAX_RESPONSE_BYTES) {
+        void reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(chunk.value);
+    }
+    return JSON.parse(Buffer.concat(chunks, bytes).toString('utf8')) as unknown;
+  } catch {
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 async function fetchQuota(binding: Binding): Promise<Result> {
@@ -40,7 +67,7 @@ async function fetchQuota(binding: Binding): Promise<Result> {
       || response.status === 401 || response.status === 403) return unavailable('auth');
     if (!response.ok) return unavailable(response.status === 429 ? 'rate-limited' : 'server');
     if (!response.headers.get('content-type')?.toLowerCase().includes('application/json')) return unavailable('invalid-response');
-    const payload: unknown = await response.json().catch(() => null);
+    const payload = await readQuotaPayload(response);
     const snapshot = parseQianfanPersonalQuota(payload, Date.now());
     return snapshot ? { status: 'ready', snapshot, stale: false } : unavailable('invalid-response');
   } catch {
@@ -49,16 +76,17 @@ async function fetchQuota(binding: Binding): Promise<Result> {
 }
 
 /** The console session lives only in this dedicated in-memory partition. */
-export function createQianfanPersonalUsageAdapter(currentOwner: () => string) {
+export function createQianfanPersonalUsageAdapter(currentOwner: () => string, isEligible: (providerId: string) => boolean) {
   let active: Binding | undefined;
   let clearing: Promise<void> | undefined;
-  const current = (binding: Binding) => active === binding && binding.owner === currentOwner();
+  const current = (binding: Binding) => active === binding && binding.owner === currentOwner() && isEligible(binding.providerId);
 
   function clear(): Promise<void> {
     const binding = active;
     if (!binding) return clearing ?? Promise.resolve();
     active = undefined;
     binding.abort.abort();
+    binding.controller?.dispose();
     if (binding.window && !binding.window.isDestroyed()) binding.window.destroy();
     const operation = binding.browserSession.clearStorageData().catch(() => {}).finally(() => {
       if (clearing === operation) clearing = undefined;
@@ -92,7 +120,8 @@ export function createQianfanPersonalUsageAdapter(currentOwner: () => string) {
   }
 
   async function connect(owner: string, providerId: string): Promise<Result> {
-    if (owner !== currentOwner()) return unavailable('no-credentials');
+    if (active && !current(active)) await clear();
+    if (owner !== currentOwner() || !isEligible(providerId)) return unavailable('no-credentials');
     if (active) {
       if (!current(active) || active.providerId !== providerId) return unavailable('updating');
       if (active.connected) return read(owner, providerId, true);
@@ -111,6 +140,7 @@ export function createQianfanPersonalUsageAdapter(currentOwner: () => string) {
         webPreferences: createSecureWebPreferences({ session: browserSession, webviewTag: false, devTools: false }) });
       binding.window = win;
       const contents = win.webContents;
+      trackIsolatedRenderer(contents, 'Qianfan quota login');
       contents.setWindowOpenHandler(() => ({ action: 'deny' }));
       const checkOrigin = (event: { preventDefault(): void }, target: string) => {
         const url = URL.parse(target);
@@ -144,25 +174,50 @@ export function createQianfanPersonalUsageAdapter(currentOwner: () => string) {
             finish(result);
           } else if (recheck) { recheck = false; void probe(); }
         };
+        const controller = new ResourceUsageWindowController({
+          createWindow: () => win,
+          isOpenSender: sender => sender === contents && current(binding),
+          getOwnerWindow: () => null,
+          prewarmWork: false,
+          activityChannel: null,
+          resolveNativeTitle: () => 'Baidu Qianfan',
+          onCloseRequested: () => { controller.close(contents); finish(unavailable('no-credentials')); },
+          onUnavailable: () => finish(unavailable('network')),
+        });
+        binding.controller = controller;
         win.once('closed', () => finish(unavailable('no-credentials')));
-        contents.once('render-process-gone', () => finish(unavailable('network')));
+        const failWindow = () => {
+          finish(unavailable('network'));
+          // Never recreate a failed authorization page without a fresh user action.
+          controller.dispose();
+        };
+        contents.once('render-process-gone', failWindow);
+        contents.on('did-fail-load', (_event, code, _reason, _url, isMainFrame) => {
+          if (isMainFrame && code !== -3) failWindow();
+        });
         contents.on('did-finish-load', () => {
           if (!current(binding) || settled) return;
-          if (!win.isVisible()) win.show();
+          controller.markRendererReady(contents);
+          controller.markPresentationReady(contents);
           void probe();
         });
-        void win.loadURL(QIANFAN_PERSONAL_DASHBOARD).catch(() => finish(unavailable('network')));
+        if (!controller.open(contents)) { finish(unavailable('network')); return; }
+        void win.loadURL(QIANFAN_PERSONAL_DASHBOARD).catch(failWindow);
       });
     } catch {
       return unavailable('unknown');
     } finally {
-      if (current(binding) && !binding.connected) await clear();
+      binding.controller?.dispose();
+      binding.controller = undefined;
+      if (active === binding && (!current(binding) || !binding.connected)) await clear();
       else if (binding.window && !binding.window.isDestroyed()) binding.window.destroy();
       binding.window = undefined;
     }
   }
 
-  return { read, connect, clear, async disconnect(owner: string, providerId: string): Promise<Result> {
+  return { read, connect, clear, clearIneligible() {
+    if (active && !current(active)) return clear();
+  }, async disconnect(owner: string, providerId: string): Promise<Result> {
     if (active && current(active) && active.owner === owner && active.providerId === providerId) await clear();
     return unavailable('no-credentials');
   } };
