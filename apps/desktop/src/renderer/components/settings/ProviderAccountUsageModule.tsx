@@ -109,7 +109,7 @@ export function ProviderAccountUsageModule({
           : 'Pi';
   }
 
-  if ((bailian || mimo || kimi || opencodeGo || commandCode || stepFun) && usage.result?.status === 'ready' && usage.result.stale) {
+  if ((bailian || bailianCoding || mimo || kimi || opencodeGo || commandCode || stepFun) && usage.result?.status === 'ready' && usage.result.stale) {
     account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
   }
 

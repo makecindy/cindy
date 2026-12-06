@@ -1870,6 +1870,7 @@ export function TodaySpendChip({
       && !usesStepFunPlanForm
       && !usesOpenCodeGoForm
       && !usesBailianPersonalForm
+      && !usesBailianCodingForm
       && !quotaPopoverOpen
       && mixedRecoveryAtMs === null
     ) {
@@ -1891,6 +1892,7 @@ export function TodaySpendChip({
     usesStepFunPlanForm,
     usesOpenCodeGoForm,
     usesBailianPersonalForm,
+    usesBailianCodingForm,
     quotaPopoverOpen,
     mixedRecoveryAtMs,
     windowLabelNowMs,
