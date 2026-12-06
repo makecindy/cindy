@@ -388,6 +388,7 @@ function makeTrayStyles(colors: ThemeColors) {
       flexDirection: 'row' as const,
       flexShrink: 1,
       gap: spacing.sm,
+      minHeight: 44,
     },
     chipText: {
       color: colors.textPrimary,
