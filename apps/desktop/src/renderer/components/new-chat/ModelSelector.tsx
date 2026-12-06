@@ -1452,8 +1452,11 @@ function ModelSelectorContentView({
   // SSH 目录里 Codex 来自远端主机：本机账号用量、本机供应商组都不能代表它。
   const sshCodexActive = sshCodex !== undefined;
   const mixedCatalog = !!providersOverride || sshCodexActive;
+  // Account pools belong to the local source. A remote catalog may be displayed
+  // while this machine has Anthropic configured, but its pool cannot describe that
+  // remote device's runtime account selection.
   const poolAttributionEnabled =
-    !taskStarted && !mixedCatalog && localProviders.providers.some((provider) => provider.id === 'anthropic');
+    !deviceId && !taskStarted && !mixedCatalog && localProviders.providers.some((provider) => provider.id === 'anthropic');
   const poolAttributionScope = poolAttributionEnabled
     ? `local-new:${localProviders.providers.map((provider) => provider.id).join(',')}`
     : 'legacy';
