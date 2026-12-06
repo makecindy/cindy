@@ -38,13 +38,15 @@ vi.mock('lucide-react-native', () => ({ ChevronLeft: () => null, Settings2: () =
 vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, children, disabled }: any) =>
   createElement('button', { onClick: onPress, disabled, 'data-testid': testID }, children) }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: ({ active }: any) => active ? createElement('i', { 'data-testid': 'ring' }) : null }));
-vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string) => ({
-  value: channel === 'local-db:bots:get' ? { dmThreadsSupported: true, canonicalSessionId: 's1' }
-    : channel === 'local-db:bots:dm-thread:list' ? [
-      { sessionId: 'topic', rootSessionId: 's1', rootClientId: 'old-message', replyCount: 3 },
-      { sessionId: 'elsewhere', rootSessionId: 'another-chat', rootClientId: 'wrong', replyCount: 1 },
-    ] : { id: 'topic', source: 'bot', status: 'active', title: 'Trip budget' }, online: true,
-}) }));
+vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string, args: string[]) => {
+  const topic = (id: string, rootSessionId: string) => ({ id, role: 'thread', status: 'active',
+    threadRoot: { rootSessionId, rootClientId: 'same-message' } });
+  const sessions = args[0] === 'bot' ? [topic('trip', 'previous'), topic('current', 's1'),
+    { ...topic('archived', 'previous'), status: 'archived' }] : [topic('unrelated', 's1')];
+  return { online: true, value: channel === 'local-db:bots:get'
+    ? { dmThreadsSupported: true, canonicalSessionId: 's1', sessions }
+    : { id: args[0], source: 'bot', status: 'active', title: args[0] } };
+} }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { upsertDeviceSession: vi.fn() } }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: ({ children, visible, onClosed }: any) => {
   h.sheetClosed = onClosed;
@@ -96,18 +98,27 @@ it('hosts the companion identity and actions in the system bar while keeping the
 });
 
 // #15991: enter through the chat header with no old root message on screen.
-it('resumes only the selected companion topic after its index sheet closes', async () => {
-  await act(async () => root.render(<CompanionHeader topicsEnabled sessionId="s1" resource={resource}
-    deviceId="pc" deviceName="PC" online onBack={() => {}} onSearch={() => {}} />));
+it.each(['resume', 'device', 'companion', 'account'])('selects a historical topic across main chats and fences dismissal (%s)', async change => {
+  const chat = (deviceId: string, botId: string) => <CompanionHeader topicsEnabled sessionId="s1"
+    resource={{ ...resource, ref: { ...resource.ref, id: botId } }} deviceId={deviceId} deviceName="PC"
+    online onBack={() => {}} onSearch={() => {}} />;
+  await act(async () => root.render(chat('pc', 'bot')));
   await act(async () => button('companion.threadsButton').click());
-  const rows = [...host.querySelectorAll('button')].filter(row => row.textContent?.includes('Trip budget'));
-  expect(rows).toHaveLength(1);
-  await act(async () => rows[0]!.click());
+  const rows = [...host.querySelectorAll('button')];
+  expect(rows.some(row => row.textContent === 'current')).toBe(true);
+  expect(rows.some(row => row.textContent === 'unrelated')).toBe(false);
+  expect(rows.some(row => row.textContent === 'archived')).toBe(false);
+  await act(async () => rows.find(row => row.textContent === 'trip')!.click());
   expect(h.push).not.toHaveBeenCalled();
-  await act(async () => h.sheetClosed!());
-  expect(h.push).toHaveBeenCalledWith({ pathname: '/sessions/[sessionId]', params: {
-    sessionId: 'topic', deviceId: 'pc', deviceName: 'PC', resourceId: 'bot', resourceKind: 'bot',
-    resourceCollectionId: 'teammates', resourceThreadRootSessionId: 's1', resourceThreadRootClientId: 'old-message',
+  const delayed = h.sheetClosed!;
+  if (change === 'account') h.auth.accountGeneration++;
+  if (change !== 'resume') await act(async () => root.render(chat(change === 'device' ? 'other-pc' : 'pc',
+    change === 'companion' ? 'other-bot' : 'bot')));
+  await act(async () => delayed());
+  if (change !== 'resume') expect(h.push).not.toHaveBeenCalled();
+  else expect(h.push).toHaveBeenCalledWith({ pathname: '/sessions/[sessionId]', params: {
+    sessionId: 'trip', deviceId: 'pc', deviceName: 'PC', resourceId: 'bot', resourceKind: 'bot',
+    resourceCollectionId: 'teammates', resourceThreadRootSessionId: 'previous', resourceThreadRootClientId: 'same-message',
   } });
 });
 

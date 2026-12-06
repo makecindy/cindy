@@ -847,6 +847,7 @@ async function readProfile(
           ...(groupId ? { groupId } : {}),
           // 私聊话题没有自己的页面:通知等入口据此打开私聊并展开这个话题。
           ...(threadRoot ? { threadRoot } : {}),
+          ...(threadRoot && link.archivedAt !== null ? { threadLinkArchived: true } : {}),
           profileVersion: link.profileVersion,
           runtimeSnapshot: runtimeBySession.has(row.id)
             ? (() => {
@@ -942,7 +943,7 @@ async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botI
       inArray(botSessionLinks.role, ['canonical', 'history', 'thread']),
       or(ne(botSessionLinks.role, 'thread'), isNull(botSessionLinks.archivedAt)),
       ne(sessions.status, 'deleted'),
-    ));
+    )).orderBy(desc(sessions.updatedAt));
   owner.assertCurrent();
   const { hiddenAt: _hiddenAt, ...visibleProfile } = profile;
   return {

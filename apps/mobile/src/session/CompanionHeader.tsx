@@ -8,7 +8,7 @@ import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { iconSize, radius, spacing, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { CHAT_HEADER_GLYPH_STROKE, CHAT_HEADER_MARK_SIZE, ChatIdentityHeader, ChatIdentitySubtitle } from './ChatIdentityHeader';
 import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
-import { CompanionThreadIndex } from './CompanionThreadIndex';
+import { CompanionThreadIndex, type ProfileSession } from './CompanionThreadIndex';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import { CompanionGlanceSheet } from './CompanionGlanceSheet';
 import { CompanionPresenceRing } from './CompanionPresenceRing';
@@ -55,7 +55,7 @@ function CompanionHeaderContent({ nativeHeader, topicsEnabled = false, resource,
   const homed = Boolean(
     cloud.supported && cloud.actors.some(actor => actor.kind === 'bot' && actor.externalId === resource.ref.id && actor.homeDeviceId === deviceId),
   );
-  const profileQuery = useRemoteCompanionQuery<{ dmThreadsSupported?: boolean; canonicalSessionId?: string }>(
+  const profileQuery = useRemoteCompanionQuery<{ dmThreadsSupported?: boolean; canonicalSessionId?: string; sessions?: ProfileSession[] }>(
     deviceId, 'local-db:bots:get', [resource.ref.id], { enabled: topicsEnabled });
   const canBrowse = topicsEnabled && profileQuery.value?.dmThreadsSupported === true && profileQuery.value.canonicalSessionId === sessionId;
   const [topics, setTopics] = useState(false);
@@ -95,8 +95,8 @@ function CompanionHeaderContent({ nativeHeader, topicsEnabled = false, resource,
       onOpenIdentity={() => setGlance(true)}
       onOpenSettings={() => { setInitialPage('home'); setProfile(true); }}
       settingsLabel={t('devices.companionProfile.settingsTitle')} />
-    {canBrowse && <CompanionThreadIndex key={sessionId} deviceId={deviceId} deviceName={deviceName}
-      botId={resource.ref.id} sessionId={sessionId} visible={topics} onClose={() => setTopics(false)} />}
+    {canBrowse && <CompanionThreadIndex key={JSON.stringify([deviceId, resource.ref.id, sessionId])} deviceId={deviceId} deviceName={deviceName}
+      botId={resource.ref.id} sessions={profileQuery.value?.sessions ?? []} online={online && profileQuery.online && !profileQuery.error} visible={topics} onClose={() => setTopics(false)} />}
     <CompanionGlanceSheet visible={glance} onClose={() => setGlance(false)} name={name} avatar={resource.display.avatar} botId={resource.ref.id}
       deviceId={deviceId} deviceName={deviceName} sessionId={sessionId} online={online} cloudHome={homed}
       onOpenTask={(taskId, taskDeviceId) => router.push({ pathname: '/sessions/[sessionId]', params: { sessionId: taskId, deviceId: taskDeviceId ?? deviceId } })}

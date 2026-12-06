@@ -167,6 +167,7 @@ export interface BotSessionProjection {
   groupId?: string;
   /** Private-chat topic only: the main-chat message the topic was opened on. */
   threadRoot?: { rootSessionId: string; rootClientId: string };
+  threadLinkArchived?: boolean;
   profileVersion?: number;
   runtimeSnapshot?: {
     profileVersion: number;

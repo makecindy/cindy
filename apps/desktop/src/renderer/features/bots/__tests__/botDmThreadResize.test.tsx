@@ -90,6 +90,7 @@ const AVAILABLE = 1200;
 let restoreGeometry: (() => void) | undefined;
 
 beforeEach(() => {
+  h.params = new URLSearchParams();
   h.profiles = [];
   h.detached = false;
   h.ensure.mockReset().mockResolvedValue({ ok: true, sessionId: 'thread-1', created: true });
@@ -139,13 +140,14 @@ afterEach(() => {
 
 describe('private topic panel resize', () => {
   it.each([true, false])('browses only this companion chat and resumes the original session (native sidebar=%s)', async native => {
-    const topic = (id: string, rootSessionId: string) => ({ id, title: id, role: 'thread', status: 'active',
+    const topic = (id: string, rootSessionId: string) => ({ id, title: id, role: 'thread', status: 'active', updatedAt: 1000,
       threadRoot: { rootSessionId, rootClientId: 'old-message' } });
+    h.snapshots.set('previous', { messages: [] });
     h.profiles = [
-      { id: 'bot', sessions: [topic('Trip budget', 'chat'), topic('Other chat', 'other')] },
+      { id: 'bot', sessions: [topic('Trip budget', 'previous'), topic('Current topic', 'chat'), { ...topic('Archived', 'chat'), status: 'archived' },
+        { ...topic('Unlinked', 'previous'), threadLinkArchived: true }] },
       { id: 'other-bot', sessions: [topic('Other companion', 'chat')] },
     ] as unknown as typeof h.profiles;
-    h.list.mockResolvedValue([{ sessionId: 'Trip budget', rootSessionId: 'chat', rootClientId: 'old-message', replyCount: 2 }]);
     function HeaderAction() {
       const topics = useBotDmThreads();
       return <button onClick={topics?.toggleIndex}>Topics</button>;
@@ -155,18 +157,32 @@ describe('private topic panel resize', () => {
       <HeaderAction />
     </BotDmThreadHost></RightSidebarHostProvider>);
     fireEvent.click(screen.getByText('Topics'));
-    expect(screen.queryByText('Other chat')).toBeNull();
+    expect(screen.getByText('Current topic')).toBeTruthy();
+    expect(screen.queryByText('Archived')).toBeNull();
+    expect(screen.queryByText('Unlinked')).toBeNull();
     expect(screen.queryByText('Other companion')).toBeNull();
     fireEvent.click(await screen.findByText('Trip budget'));
     expect(h.list).toHaveBeenCalledWith({ botId: 'bot', rootSessionId: 'chat' });
     if (native) {
-      expect(h.openTab).toHaveBeenCalledWith({ botId: 'bot', rootSessionId: 'chat', rootClientId: 'old-message',
+      expect(h.openTab).toHaveBeenCalledWith({ botId: 'bot', sidebarSessionId: 'chat', rootSessionId: 'previous', rootClientId: 'old-message',
         threadSessionId: 'Trip budget', title: 'Trip budget' });
     } else {
       await waitFor(() => expect(view.container.querySelector('[data-thread-session]')).not.toBeNull());
-      expect(h.around).toHaveBeenCalledWith('chat', 'old-message', { radius: 0 });
+      expect(h.around).toHaveBeenCalledWith('previous', 'old-message', { radius: 0 });
     }
     expect(h.ensure).not.toHaveBeenCalled();
+  });
+
+  it('keeps the existing main-chat deep link behavior for archived topic projections', async () => {
+    h.params.set('thread', 'archived');
+    h.profiles = [{ id: 'bot', sessions: [{ id: 'archived', role: 'thread', status: 'archived',
+      threadRoot: { rootSessionId: 'chat', rootClientId: 'c1' } }] }] as unknown as typeof h.profiles;
+    render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
+      <span>Chat</span>
+    </BotDmThreadHost>);
+    await waitFor(() => expect(h.ensure).toHaveBeenCalledWith(expect.objectContaining({
+      botId: 'bot', rootSessionId: 'chat', rootClientId: 'c1',
+    })));
   });
 
   it('fetches just the old root when a detached topic becomes visible', async () => {

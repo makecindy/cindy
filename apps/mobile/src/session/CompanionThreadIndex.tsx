@@ -1,8 +1,8 @@
-import { useRef } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { useLayoutEffect, useRef } from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { useIsFocused, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import type { BotDmThreadSummary } from '@cindy/maker-shared';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { Text } from '@/components/AppText';
 import { spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
 import { CompanionSheet } from './CompanionSheet';
@@ -11,49 +11,57 @@ import { companionThreadRoute } from './companionThreadRoute';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { RemoteSession } from './types';
 
+export interface ProfileSession {
+  id: string;
+  role: string;
+  status: string;
+  threadRoot?: { rootSessionId: string; rootClientId: string } | null;
+}
+
 function TopicRow({ deviceId, thread, onSelect }: {
-  deviceId: string; thread: BotDmThreadSummary; onSelect(task: RemoteSession): void;
+  deviceId: string; thread: ProfileSession; onSelect(task: RemoteSession): void;
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   // The existing reader batches task titles, including on hosts whose topic summaries omit titles.
-  const task = useRemoteCompanionQuery<RemoteSession>(deviceId, 'local-db:sessions:get', [thread.sessionId]);
+  const task = useRemoteCompanionQuery<RemoteSession>(deviceId, 'local-db:sessions:get', [thread.id]);
   const session = task.value;
-  const available = task.online && !task.error && session?.id === thread.sessionId && session.source === 'bot' && session.status === 'active';
+  const available = task.online && !task.error && session?.id === thread.id && session.source === 'bot' && session.status === 'active';
   return <Pressable accessibilityRole="button" disabled={!available} style={styles.row}
     onPress={() => { if (available) onSelect(session); }}>
     <Text numberOfLines={2} style={styles.title}>{session?.title || t('groupChat.thread.title')}</Text>
-    <Text style={styles.meta}>{t('groupChat.thread.replyCount', { count: thread.replyCount })}</Text>
+    {session?.updatedAt && <Text style={styles.meta}>{new Date(session.updatedAt).toLocaleDateString()}</Text>}
   </Pressable>;
 }
 
-export function CompanionThreadIndex({ deviceId, deviceName, botId, sessionId, visible, onClose }: {
-  deviceId: string; deviceName: string; botId: string; sessionId: string; visible: boolean; onClose(): void;
+export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, online, visible, onClose }: {
+  deviceId: string; deviceName: string; botId: string; sessions: readonly ProfileSession[]; online: boolean; visible: boolean; onClose(): void;
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const focused = useIsFocused();
-  const list = useRemoteCompanionQuery<BotDmThreadSummary[]>(deviceId, 'local-db:bots:dm-thread:list',
-    [{ botId, rootSessionId: sessionId }], { active: visible });
-  const selection = useRef<{ task: RemoteSession; thread: BotDmThreadSummary } | null>(null);
-  const rows = (list.value ?? []).filter(row => row.rootSessionId === sessionId)
-    .sort((a, b) => (b.lastReplyAt ?? b.createdAt) - (a.lastReplyAt ?? a.createdAt));
+  const rows = sessions.filter(row => row.role === 'thread' && row.status === 'active' && row.threadRoot);
+  const selection = useRef<{ task: RemoteSession; thread: ProfileSession; owner: ReturnType<typeof getMobileAuthOwner> } | null>(null);
+  // A native sheet may finish dismissing after the original chat header has unmounted.
+  useLayoutEffect(() => () => { selection.current = null; }, [deviceId, botId, focused, online]);
   return <CompanionSheet visible={visible} onClose={onClose} initialSnap="full" title={t('groupChat.thread.indexTitle')}
     onClosed={() => {
       const selected = selection.current;
       selection.current = null;
-      if (!selected || !focused || !list.online || list.error) return;
+      if (!selected || !focused || !online || !isMobileAuthOwnerCurrent(selected.owner)
+        || !selected.thread.threadRoot) return;
       remoteSessionStore.upsertDeviceSession(deviceId, deviceName, selected.task);
-      router.push(companionThreadRoute(deviceId, deviceName, botId, selected.task.id, sessionId, selected.thread.rootClientId));
+      router.push(companionThreadRoute(deviceId, deviceName, botId, selected.task.id,
+        selected.thread.threadRoot.rootSessionId, selected.thread.threadRoot.rootClientId));
     }}>
-    {visible && rows.map(thread => <TopicRow key={thread.sessionId} deviceId={deviceId} thread={thread} onSelect={task => {
-      selection.current = { task, thread };
+    {visible && rows.map(thread => <TopicRow key={thread.id} deviceId={deviceId} thread={thread} onSelect={task => {
+      selection.current = { task, thread, owner: getMobileAuthOwner() };
       onClose();
     }} />)}
-    {rows.length === 0 && <View style={styles.row}>{list.error || !list.online
-      ? <Text accessibilityRole="alert" style={styles.meta}>{t('groupChat.thread.openFailed')}</Text>
-      : list.value ? <Text style={styles.meta}>{t('groupChat.thread.indexEmptySearch')}</Text> : <ActivityIndicator />}</View>}
+    {rows.length === 0 && <View style={styles.row}><Text style={styles.meta}>
+      {t('groupChat.thread.indexEmptySearch')}
+    </Text></View>}
   </CompanionSheet>;
 }
 

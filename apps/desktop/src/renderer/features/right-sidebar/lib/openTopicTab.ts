@@ -297,12 +297,13 @@ export async function toggleGroupThreadListTab(
  */
 export async function openDmThreadTab(opts: {
   botId: string;
+  sidebarSessionId?: string;
   rootSessionId: string;
   rootClientId: string;
   threadSessionId?: string | null;
   title?: string;
 }): Promise<string> {
-  const sessionId = opts.rootSessionId;
+  const sessionId = opts.sidebarSessionId ?? opts.rootSessionId;
   const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId);
 
   await ensureSidebarTabWindowsStateReady();
@@ -321,7 +322,7 @@ export async function openDmThreadTab(opts: {
   const existing = bucket.tabs.find((tab) => {
     if (tab.kind !== 'dm-thread') return false;
     const state = hydrateDmThreadTabState(tab.state);
-    return state.rootClientId === opts.rootClientId;
+    return (state.rootSessionId || sessionId) === opts.rootSessionId && state.rootClientId === opts.rootClientId;
   });
 
   if (existing) {
