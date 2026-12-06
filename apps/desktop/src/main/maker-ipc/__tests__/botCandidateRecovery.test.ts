@@ -216,6 +216,9 @@ describe('Bot candidate recovery', () => {
 
   it.each([
     { reason: 'user_denied' }, { reason: 'context_overflow' },
+    // A timeout with no output and a locally rejected oversized body must stay on
+    // the user's route: switching models cannot shrink the request or add information.
+    { reason: 'pi-request-timeout' }, { reason: 'request-too-large' },
     { sdkError: 'invalid_request' },
   ])('preserves explicit failures despite session-limit text %j', (override) => {
     expect(isBotCandidateUnavailable({ message: "You've hit your session limit", ...override })).toBe(false);

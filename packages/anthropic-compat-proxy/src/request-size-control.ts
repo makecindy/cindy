@@ -79,7 +79,43 @@ export interface RequestSizeResult {
 }
 
 const MiB = 1024 * 1024;
-export const DEFAULT_REQUEST_SIZE_TRIGGER = 32 * MiB;
+/**
+ * Hard ceiling for one model request's final wire body.
+ *
+ * Deliberately below the historical 32 MiB ingress guard: a body that large can
+ * spend the whole request timeout uploading, and a text-only body cannot be shrunk
+ * by attachment recovery. 16 MiB keeps the observed working size as headroom.
+ * Override with `XDT_REQUEST_MAX_BYTES`; see docs/dev-rules/media-storage-and-protocols.md.
+ */
+export const DEFAULT_REQUEST_SIZE_TRIGGER = 16 * MiB;
+export const REQUEST_SIZE_MAX_BYTES_ENV = 'XDT_REQUEST_MAX_BYTES';
+export const REQUEST_TEXT_TOO_LARGE_MESSAGE = 'REQUEST_TEXT_TOO_LARGE';
+/** Smallest accepted override (1 MiB), independent of the 4 MiB quick path. */
+const MINIMUM_REQUEST_SIZE_BYTES = 1 * MiB;
+
+/** Validate the hidden request-size override; invalid values keep the default. */
+export function resolveRequestSizeBytes(value: string | undefined): number {
+  const parsed = Number(value);
+  // Below 1 MiB the cap would reject ordinary requests, so treat it as invalid.
+  return Number.isFinite(parsed) && parsed >= MINIMUM_REQUEST_SIZE_BYTES
+    ? Math.floor(parsed)
+    : DEFAULT_REQUEST_SIZE_TRIGGER;
+}
+
+/** A text-only request that cannot be made smaller without dropping context. */
+export class RequestTextTooLargeError extends Error {
+  readonly code = 'request_text_too_large';
+
+  constructor(readonly bytes: number, readonly limitBytes: number) {
+    super(REQUEST_TEXT_TOO_LARGE_MESSAGE);
+    this.name = 'RequestTextTooLargeError';
+  }
+}
+
+export function isRequestTextTooLargeError(error: unknown): error is RequestTextTooLargeError {
+  return error instanceof RequestTextTooLargeError
+    || (error instanceof Error && error.message === REQUEST_TEXT_TOO_LARGE_MESSAGE);
+}
 export const DEFAULT_REQUEST_SIZE_TARGET = 14 * MiB;
 export const DEFAULT_QUICK_PATH_BYTES = 4 * MiB;
 
@@ -1042,7 +1078,7 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
 
   const scanned = new BufferJsonMediaScanner(body).scan([format]).get(format)!;
   const rawCandidates = scanned.candidates;
-  if (body.length > trigger && rawCandidates.length === 0) throw new Error('REQUEST_TEXT_TOO_LARGE');
+  if (body.length > trigger && rawCandidates.length === 0) throw new RequestTextTooLargeError(body.length, trigger);
 
   const shouldYield = body.length >= YIELD_MIN_BODY_BYTES;
   let sliceStart = shouldYield ? performance.now() : 0;
@@ -1169,7 +1205,7 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
     prepared.set(index, next);
   }
 
-  if (body.length > trigger && occurrences.length === 0) throw new Error('REQUEST_TEXT_TOO_LARGE');
+  if (body.length > trigger && occurrences.length === 0) throw new RequestTextTooLargeError(body.length, trigger);
 
   // Serialize only prepared image blocks. All byte ledgers use these exact wire
   // bytes (including MIME/JSON overhead), as if preprocessing ran before replay.
@@ -1256,7 +1292,7 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
   }
   prefixBytes += body.length - prefixEnd;
   await compactPrefix(scanned.assistantCount);
-  if (prefixBytes > trigger) throw new Error('REQUEST_TEXT_TOO_LARGE');
+  if (prefixBytes > trigger) throw new RequestTextTooLargeError(prefixBytes, trigger);
   if (rewrites.size === 0) return null;
 
   const replacements = [...rewrites.values()].sort((a, b) => a.start - b.start);
@@ -1279,7 +1315,7 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
     totalBytes += tail.length;
   }
   if (totalBytes > trigger) {
-    throw new Error('REQUEST_TEXT_TOO_LARGE');
+    throw new RequestTextTooLargeError(totalBytes, trigger);
   }
   const result = Buffer.concat(segments, totalBytes);
 

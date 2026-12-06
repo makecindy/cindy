@@ -5,7 +5,7 @@ import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from '
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
-import { requestSizeBudgetAfterRejection, requestSizeModelFamily, countInlineRequestImages, hasRequestMediaMarkers, DEFAULT_REQUEST_SIZE_TRIGGER, controlRequestSize, recoverInlineAttachments, type ImageRouteInfo, type InlineImagePreprocessor, type OversizedRequestRecovery, type RequestSizeController } from '@cindy/anthropic-compat-proxy';
+import { requestSizeBudgetAfterRejection, requestSizeModelFamily, countInlineRequestImages, hasRequestMediaMarkers, DEFAULT_REQUEST_SIZE_TARGET, DEFAULT_REQUEST_SIZE_TRIGGER, isRequestTextTooLargeError, RequestTextTooLargeError, resolveRequestSizeBytes, REQUEST_SIZE_MAX_BYTES_ENV, controlRequestSize, recoverInlineAttachments, type ImageRouteInfo, type InlineImagePreprocessor, type OversizedRequestRecovery, type RequestSizeController } from '@cindy/anthropic-compat-proxy';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions, mediaRefs } from '../localDb/schema.js';
 import { addRef, removeRefById } from '../cindy-media/ledger.js';
@@ -161,6 +161,15 @@ function createRequestSizeController(
   preprocessor: InlineImagePreprocessor = { prepare: async () => null },
   resolveProvider?: (headers: Record<string, string>, modelId: string) => string | null | undefined,
 ): RequestSizeController {
+  const maxRequestBytes = resolveRequestSizeBytes(process.env[REQUEST_SIZE_MAX_BYTES_ENV]);
+  const effectivePolicy = (policy: Parameters<RequestSizeController['control']>[2]) => {
+    const triggerBytes = Math.min(policy.triggerBytes ?? maxRequestBytes, maxRequestBytes);
+    return {
+      ...policy,
+      triggerBytes,
+      targetBytes: Math.min(policy.targetBytes ?? DEFAULT_REQUEST_SIZE_TARGET, triggerBytes),
+    };
+  };
   const controller: RequestSizeController = {
     enabled: () => process.env.XDT_REQUEST_SIZE_CONTROL_DISABLE !== '1',
     format: ctx => ctx.url.includes('/responses') ? 'responses' : ctx.url.includes('/messages') ? 'anthropic' : ctx.url.includes('/chat/completions') ? 'chat' : null,
@@ -207,14 +216,15 @@ function createRequestSizeController(
       return result?.body ?? null;
     },
     control: async (body, format, policy) => {
+      const effective = effectivePolicy(policy);
       // Ordinary text traffic must not touch session storage, scratch directories
       // or INFO logging. Do this before resolving any attachment ownership.
       if (!hasRequestMediaMarkers(body)) {
         // Text cannot be offloaded. Retain the route's byte ceiling without
         // consulting ownership or storage; the kill switch keeps legacy limits.
-        if (controller.enabled?.() !== false && policy.allowRemoval !== false
-          && body.length > (policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER)) {
-          throw new Error('REQUEST_TEXT_TOO_LARGE');
+        if (controller.enabled?.() !== false && effective.allowRemoval !== false
+          && body.length > (effective.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER)) {
+          throw new RequestTextTooLargeError(body.length, effective.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER);
         }
         return null;
       }
@@ -238,7 +248,7 @@ function createRequestSizeController(
       });
       const compressOnly = async (reason: string) => {
         const result = await controlRequestSize(body, format,
-          { ...policy, preprocessor: countingPreprocessor, allowRemoval: false },
+          { ...effective, preprocessor: countingPreprocessor, allowRemoval: false },
           async () => { throw new Error('Image preservation unavailable'); });
         skipped(reason);
         return result;
@@ -248,8 +258,8 @@ function createRequestSizeController(
         // keeps persistence scoped to the current DB owner and never exposes a path to the model.
         const hostedId = resolveSession(policy.context?.headers ?? {});
         const hosted = hostedId ? hostedAttachmentPreservation(hostedId) : undefined;
-        if (hosted) return await hosted(policy.signal, preserve => controlRequestSize(
-          body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve,
+        if (hosted) return await hosted(effective.signal, preserve => controlRequestSize(
+          body, format, { ...effective, modelFamily: requestSizeModelFamily(effective.route.modelId), preprocessor: countingPreprocessor }, preserve,
         ));
         const snapshot = getCurrentDbClientSnapshot();
         if (!snapshot) return await compressOnly('no-db');
@@ -268,11 +278,11 @@ function createRequestSizeController(
             throw new Error('Attachment recovery owner changed');
           }
         };
-        return await attachmentPreservation(sessionId, assertCurrent)(policy.signal, preserve => controlRequestSize(
-          body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve,
+        return await attachmentPreservation(sessionId, assertCurrent)(effective.signal, preserve => controlRequestSize(
+          body, format, { ...effective, modelFamily: requestSizeModelFamily(effective.route.modelId), preprocessor: countingPreprocessor }, preserve,
         ));
       } catch (error) {
-        if (error instanceof Error && error.message === 'REQUEST_TEXT_TOO_LARGE') throw error;
+        if (isRequestTextTooLargeError(error)) throw error;
         skipped('error', error);
         return null;
       }
