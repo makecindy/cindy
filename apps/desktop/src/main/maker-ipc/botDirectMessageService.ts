@@ -251,6 +251,25 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
   const pairOf = (left: string, right: string): [string, string] =>
     left.localeCompare(right) <= 0 ? [left, right] : [right, left];
 
+  const hasOtherActiveThreadForPair = async (
+    db: ReturnType<typeof getDbClient>['drizzle'],
+    threadId: string,
+    leftBotId: string,
+    rightBotId: string,
+  ): Promise<boolean> => {
+    const [botAId, botBId] = pairOf(leftBotId, rightBotId);
+    const [active] = await db.select({ id: botDirectMessageThreads.id })
+      .from(botDirectMessageThreads)
+      .where(and(
+        eq(botDirectMessageThreads.botAId, botAId),
+        eq(botDirectMessageThreads.botBId, botBId),
+        eq(botDirectMessageThreads.status, 'active'),
+        ne(botDirectMessageThreads.id, threadId),
+      ))
+      .limit(1);
+    return Boolean(active);
+  };
+
   // Bind every projection (send, recovery and reply) to the operation's original
   // owner. createMessage retains that scope across its own asynchronous DB write
   // and drops stale broadcasts rather than stamping them as the next account.
@@ -537,10 +556,13 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
           const live = await db.select({ id: botDirectMessages.id }).from(botDirectMessages)
             .where(and(eq(botDirectMessages.threadId, row.threadId), ne(botDirectMessages.deliveryStatus, 'failed')));
           const messageCount = live.filter((item) => receipt || queued || item.id !== row.id).length;
+          const hasReplacement = thread.closeReason === 'message-limit' && messageCount < thread.maxMessages
+            ? await hasOtherActiveThreadForPair(db, thread.id, thread.botAId, thread.botBId)
+            : false;
           assertOwner();
           await db.update(botDirectMessageThreads).set({
             messageCount,
-            ...(thread.closeReason === 'message-limit' && messageCount < thread.maxMessages
+            ...(thread.closeReason === 'message-limit' && messageCount < thread.maxMessages && !hasReplacement
               ? { status: 'active' as const, closeReason: null, blockedUntil: null, closedAt: null } : {}),
           }).where(eq(botDirectMessageThreads.id, row.threadId));
         }
@@ -615,9 +637,12 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
         const live = await db.select({ id: botDirectMessages.id }).from(botDirectMessages)
           .where(and(eq(botDirectMessages.threadId, row.threadId), ne(botDirectMessages.deliveryStatus, 'failed')));
         const messageCount = live.filter((item) => receipt || item.id !== row.id).length;
+        const hasReplacement = thread.closeReason === 'message-limit' && messageCount < thread.maxMessages
+          ? await hasOtherActiveThreadForPair(db, thread.id, thread.botAId, thread.botBId)
+          : false;
         await db.update(botDirectMessageThreads).set({
           messageCount,
-          ...(thread.closeReason === 'message-limit' && messageCount < thread.maxMessages
+          ...(thread.closeReason === 'message-limit' && messageCount < thread.maxMessages && !hasReplacement
             ? { status: 'active' as const, closeReason: null, blockedUntil: null, closedAt: null } : {}),
         }).where(eq(botDirectMessageThreads.id, row.threadId));
       }
