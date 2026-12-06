@@ -402,11 +402,21 @@ export function createHostServer(input) {
           ...(versioned ? { 'x-cindy-event-protocol': '2' } : {}),
         });
         const native = isTrustedNativeClient();
+        const requestedOwner = request.headers['x-cindy-host-owner'];
+        const requestedGeneration = Number(request.headers['x-cindy-host-owner-generation']);
         const writeEvent = event => {
           // Preserve the shared cursor sequence without disclosing a private channel or payload.
           // SkillHub local-state pushes stay visible to web clients but never carry the owner stamp.
-          const visible = !native && event.type === 'plugin_push'
-            && (isHostGhostMirrorPush(event.channel) || event.channel === 'maker:goal:status-changed')
+          const owner = event.ownerStamp;
+          const privateEvent = deps.requiresNativeOwnerEvent?.(event) === true;
+          const current = privateEvent && native ? deps.readSessionOwnerStamp?.() : undefined;
+          const hideOwnerEvent = privateEvent && (
+            !native || !requestedOwner || owner?.dataOwnerId !== requestedOwner
+            || owner?.ownerGeneration !== requestedGeneration || current?.dataOwnerId !== requestedOwner
+            || current?.ownerGeneration !== requestedGeneration
+          );
+          const visible = hideOwnerEvent || (!native && event.type === 'plugin_push'
+            && (isHostGhostMirrorPush(event.channel) || event.channel === 'maker:goal:status-changed'))
             ? { type: 'host_event_hidden', seq: event.seq }
             : !native && event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED
               ? { ...event, ownerStamp: undefined } : event;
