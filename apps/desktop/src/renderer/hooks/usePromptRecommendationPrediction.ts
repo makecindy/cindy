@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 import {
   beginPromptRecommendationPrediction,
   isPromptRecommendationPredictionCurrent,
+  recoverPromptRecommendation,
   resolvePromptRecommendationPrediction,
   type PromptRecommendationSnapshot,
 } from '@/lib/promptRecommendationStore';
@@ -13,14 +14,20 @@ export function usePromptRecommendationPrediction({
   recommendation,
   canPredict,
   predict,
+  snapshotRevision,
 }: {
   sessionId: string | undefined;
   recommendation: PromptRecommendationSnapshot | undefined;
   canPredict: boolean;
+  snapshotRevision?: number;
   predict: (revision: number, isCurrent: () => boolean) => Promise<string | null>;
 }): void {
   const predictRef = useRef(predict);
   predictRef.current = predict;
+
+  useEffect(() => {
+    if (sessionId && canPredict && snapshotRevision) recoverPromptRecommendation(sessionId, snapshotRevision);
+  }, [sessionId, canPredict, snapshotRevision]);
 
   useEffect(() => {
     if (!sessionId || !canPredict || recommendation?.phase !== 'candidate') return;

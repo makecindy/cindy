@@ -787,6 +787,8 @@ interface ChatInputProps {
   steeringQueueClientIds?: string[];
   /** Chat messages — used to derive user message history for ↑/↓ navigation. */
   messages?: Array<{ role: string; content: string; quotesEncoded?: boolean }>;
+  /** An idle task snapshot, or null while the latest message is awaiting a reply. */
+  completedReplyRevision?: number | null;
   /** Custom placeholder text. Defaults to "今天我们做点什么呢~" */
   placeholder?: string;
   /**
@@ -1328,6 +1330,7 @@ export function ChatInput({
   onQueueSteer,
   steeringQueueClientIds = [],
   messages,
+  completedReplyRevision,
   placeholder,
   previewPrompt,
   onMutationLockChange,
@@ -1478,7 +1481,8 @@ export function ChatInput({
   const recommendation = usePromptRecommendation(sessionId);
   // 推荐词渲染成一层 overlay 盖在编辑器上(原生 placeholder 由 CSS 隐藏)——
   // Tiptap Placeholder 的文本在 extension 创建时定型,运行期改不动,所以不走它。
-  const recommendedPrompt = recommendation?.phase === 'ready' ? recommendation.prompt : null;
+  const matchesCompletedReply = completedReplyRevision === undefined || completedReplyRevision === recommendation?.revision;
+  const recommendedPrompt = matchesCompletedReply && recommendation?.phase === 'ready' ? recommendation.prompt : null;
   // handleKeyDown 是稳定闭包,读不到本轮 render,走 ref 取当前 session 的值。
   const recommendedPromptRef = useRef<string | null>(null);
   recommendedPromptRef.current = recommendedPrompt;
@@ -9618,6 +9622,7 @@ export function ChatInput({
   usePromptRecommendationPrediction({
     sessionId,
     recommendation,
+    snapshotRevision: completedReplyRevision ?? undefined,
     canPredict:
       recommendationComposerReady && !!editor && !editor.isDestroyed &&
       deviceLinkDeviceId !== undefined && predictionAgentKind != null &&

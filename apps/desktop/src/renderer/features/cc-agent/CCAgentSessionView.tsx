@@ -8009,6 +8009,10 @@ function CCAgentSessionContent({
                   // Without same-turn input (or while execution-paused), Enter and Cmd/Ctrl+Enter both queue and the send tip offers no steer.
                   onQueueSteer={steerUnsupported || executionPaused ? undefined : steerQueuedMessage}
                   steeringQueueClientIds={steeringQueueClientIds}
+                  completedReplyRevision={viewVisible && session?.id === sessionId && session?.lastTurnEndedAt
+                    && (session.activeTurnStartedAt ?? 0) < session.lastTurnEndedAt
+                    && sideChatMessages.findLast(m => m.role === 'user' || m.role === 'assistant' || m.role === 'error')?.role === 'assistant'
+                    ? session.lastTurnEndedAt : null}
                   messages={sideChatMessages}
                   placeholder={
                     botChatIdentity
