@@ -2,6 +2,7 @@ import { deviceDisplayName } from '@/lib/deviceName';
 import type { CompanionCloudSnapshot } from '../../../shared/companionCloud';
 import type { BotProfile } from './botStore';
 import { isRemoteBotUnread, taskBotKey, type RemoteBot } from './remoteBotRoster';
+import { withoutCloudCompanions } from './companionCloudPresentation';
 
 export type CindyDeviceBot = BotProfile | RemoteBot;
 
@@ -36,6 +37,18 @@ export function taskCreatorFilterKey(
 
 export function cindyDeviceKey(bot: { id: string; deviceId?: string }): string {
   return JSON.stringify([bot.deviceId ?? null, bot.id]);
+}
+
+export function legacyCindyDeviceOptions(
+  cloud: CompanionCloudSnapshot,
+  bots: readonly BotProfile[],
+  remoteBots: readonly RemoteBot[],
+  devices: Parameters<typeof cindyDeviceOptions>[2] = [],
+  unreadByBotId: Readonly<Record<string, number>> = {},
+  localLabel = '',
+): CindyDeviceOption[] {
+  return cindyDeviceOptions(withoutCloudCompanions(bots, cloud), withoutCloudCompanions(remoteBots, cloud),
+    devices, unreadByBotId, localLabel);
 }
 
 /** Presentation only: every option retains its original device and Bot route. */
