@@ -911,6 +911,31 @@ it('drops the image-input declaration when set back to undeclared', async () => 
   } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
 });
 
+it('provides an image override target for media-only custom models', async () => {
+  const update = vi.fn(async (..._args: unknown[]) => ({ ok: true }));
+  const previous = window.electronAPI;
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+  try {
+    const built = buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' },
+      runtimes: { pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'img-1', name: 'Image 1', mode: 'image_generation', modalities: { input: ['text'], output: ['image'] },
+      }] } } });
+    const routing = (built as unknown as { routing?: Record<string, Record<string, unknown> | undefined> }).routing;
+    const source = { ...built, connected: true,
+      routing: { ...routing, pi: { ...routing?.pi, imageApi: 'openai-images' } } } as unknown as ProviderView;
+    render(<ModelAdvancedDrawer provider={source} row={{ id: 'img-1', name: 'Image 1', avail: ['pi'],
+      byAgent: { pi: source.models.pi![0] } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
+      onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+    expect(mocks.imageTarget).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'relay', agent: 'pi', modelId: 'img-1',
+    }));
+    const trigger = screen.getByRole('button', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.supported' }));
+    await waitFor(() => expect(update).toHaveBeenCalledOnce());
+  } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
+});
+
 it('keeps built-in providers\' image input read-only', () => {
   draw();
   expect(screen.queryByRole('button', { name: 'settings.providers.custom.fields.modelSupportsImageInput' })).toBeNull();
