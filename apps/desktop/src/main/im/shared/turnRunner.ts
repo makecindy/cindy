@@ -676,6 +676,13 @@ export interface ImTurnRunner {
     modes: readonly PermissionModeDescriptor[];
     confirmedFullAccess?: boolean;
   }): Promise<PermissionModeChangeResult>;
+  /** Reconcile a reused Maker session even when the channel runner cache was disposed. */
+  changePermissionModeForRouteRecovery?(args: {
+    sessionId: string;
+    mode: PermissionMode;
+    modes: readonly PermissionModeDescriptor[];
+    confirmedFullAccess?: boolean;
+  }): Promise<PermissionModeChangeResult>;
   /**
    * `!stop` 控制指令入口: 中止该路由 (bot, user[, scopeKey]) 对应 session 上
    * 正在跑的 turn, 并丢弃 sendQueue 里尚未派发的排队消息 — 不清队的话, abort
@@ -4579,6 +4586,16 @@ export function createTurnRunner(
         ...args,
         readPreviousMode: () => readPermissionMode(args.sessionId),
         getLiveSession: () => getMakerSessionById(args.sessionId),
+        persist: (mode) => updatePermissionMode(args.sessionId, mode),
+      }),
+    changePermissionModeForRouteRecovery: (args) =>
+      changeSessionPermissionMode({
+        ...args,
+        readPreviousMode: () => readPermissionMode(args.sessionId),
+        // /stop all disposes the channel runner state but Maker may retain and
+        // reuse this session instance. Route recovery must update that instance
+        // before the next createSession(id) returns it.
+        getLiveSession: () => getMaker().getSession(args.sessionId) ?? null,
         persist: (mode) => updatePermissionMode(args.sessionId, mode),
       }),
     stopActiveTurn,

@@ -123,6 +123,7 @@ async function reconcileWechatRoutePermission(
     | 'getTurnPermissionPolicyUnsupportedModes'
     | 'getMakerSessionById'
     | 'changePermissionMode'
+    | 'changePermissionModeForRouteRecovery'
   >,
 ): Promise<RouteTarget | null> {
   if (!target || target.attached || target.botOwned) return target;
@@ -133,7 +134,9 @@ async function reconcileWechatRoutePermission(
 
   const modes = runner.getPermissionModes(target.row.agentKind);
   if (!modes.some((mode) => mode.id === 'auto')) return target;
-  const result = await runner.changePermissionMode({
+  const changePermissionMode = runner.changePermissionModeForRouteRecovery
+    ?? runner.changePermissionMode;
+  const result = await changePermissionMode({
     sessionId: target.row.id,
     mode: 'auto',
     modes,
