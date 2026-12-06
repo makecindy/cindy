@@ -6771,7 +6771,7 @@
         "tenants": {
           "title": "分享給的帳號",
           "devices_one": "{{count}} 台裝置",
-          "devices_other": "{{count}} 臺裝置",
+          "devices_other": "{{count}} 台裝置",
           "online": "線上",
           "offline": "離線",
           "revoke": "停止分享",
