@@ -63,6 +63,11 @@ const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置�
 export const OWNERSHIP_RULES = [
   {
     owner: 'B',
+    reason: '插件 UI 提示的稍后状态随桌面进程退出清空',
+    channel: /^ghosts:defer-ui-prompt$/,
+  },
+  {
+    owner: 'B',
     reason: '窗口外壳、窗口布局与多窗口',
     channel: /^(window[-:]|window$|win:|titlebar|fullscreen|toggle-fullscreen|get-fullscreen-state|get-window-maximized-state|find-in-page|page-zoom|theme:|app-menu:|app-locale:|startup-gate|maker:open-session-in-new-window|maker:session-drag-preview|maker:sidebar-tab-drag-preview|maker:sidebar-tab-window|sidebar-tab-window|maker:rsb-window|rsb-window|resource-usage-window|agent-island|menubar)/,
     module: /^(sidebar-tab-window|sidebarWindowExpansionIpc|right-sidebar-window|resource-usage-window|agent-island|menubar|windowMaximizedStateIpc)\b/,

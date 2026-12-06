@@ -24,6 +24,38 @@ export function isPluginTaskAgentDeviceId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value) && value !== 'local';
 }
 
+/** The saved model fields that decide what runs where; every other field is a preference. */
+export interface PluginTaskSavedModelRoute {
+  agentKind?: string | null;
+  providerId?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  fastMode?: boolean | 'ultrafast' | null;
+  modelGroup?: string | null;
+  agentDeviceId?: string | null;
+}
+
+function normalizedSavedModelRoute(route: PluginTaskSavedModelRoute): string {
+  const agentKind = route.agentKind === 'claude-code' ? 'cc' : route.agentKind ?? '';
+  const fastMode = route.fastMode === 'ultrafast' ? 'ultrafast' : route.fastMode === true ? 'fast' : '';
+  // Empty effort means the remote catalog default, exactly like an explicit route with ''.
+  return JSON.stringify([agentKind, route.providerId ?? '', route.model ?? '', route.effort ?? '', fastMode, route.modelGroup ?? '']);
+}
+
+/**
+ * A process that cannot revalidate a remote catalog may still keep an already-saved route:
+ * the same computer and the same complete model choice, with only other preferences edited.
+ * Anything that changes where or what runs is a new remote choice and fails closed.
+ */
+export function isUnchangedSavedRemotePluginTaskRoute(
+  previous: PluginTaskSavedModelRoute | null | undefined,
+  next: PluginTaskSavedModelRoute | null | undefined,
+): boolean {
+  if (!previous || !next) return false;
+  if (!isPluginTaskAgentDeviceId(next.agentDeviceId) || previous.agentDeviceId !== next.agentDeviceId) return false;
+  if (!previous.agentKind || !previous.providerId || !previous.model) return false;
+  return normalizedSavedModelRoute(previous) === normalizedSavedModelRoute(next);
+}
 export const PLUGIN_TASK_PERMISSION_MODES = ['ask', 'auto', 'bypassPermissions'] as const;
 export type PluginTaskPermissionMode = (typeof PLUGIN_TASK_PERMISSION_MODES)[number];
 export function isPluginTaskPermissionMode(value: unknown): value is PluginTaskPermissionMode {

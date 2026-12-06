@@ -34,6 +34,7 @@ import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
 import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
 import { CLOUD_COMPUTER_IPC } from './hostIpcEntries/cloudComputer.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
+import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
 import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
 import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
@@ -90,7 +91,7 @@ export interface HostIpcHandlerContext {
  * check the embedded handler uses, or a stricter one where the embedded handler
  * has none, so client mode is never looser.
  */
-export type HostIpcSenderKind = 'trusted-app-renderer';
+export type HostIpcSenderKind = 'trusted-app-renderer' | 'trusted-main-shell-renderer';
 
 export type HostIpcSchema = (
   | {
@@ -147,6 +148,8 @@ export interface HostIpcEntry {
   readonly contractVersion: number;
   readonly audience: readonly HostIpcAudience[];
   readonly access: HostIpcAccess;
+  /** Desktop Electron transport shape; defaults to `'invoke'` (`ipcMain.handle`). `'event'` registers a one-way `ipcMain.on` proxy. */
+  readonly ipcKind?: 'invoke' | 'event';
   readonly sender: HostIpcSenderKind;
   /** Positional renderer arguments, checked on the Host before the handler runs. */
   readonly params: readonly HostIpcSchema[];
@@ -215,6 +218,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'bot-profiles': BOT_PROFILES_IPC,
   'cloud-computer': CLOUD_COMPUTER_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
+  'ghosts': GHOSTS_IPC,
   'git-worktree': GIT_WORKTREE_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
   'maker-binary-version': MAKER_BINARY_VERSION_IPC,

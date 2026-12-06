@@ -861,6 +861,7 @@ const fanOutLayoutChanged = createIpcFanOut('layout:changed');
 const fanOutRetirementOpen = createIpcFanOut('ghosts:retirement-open');
 const fanOutGithubPluginReleaseProgress = createIpcFanOut('ghosts:github-release:progress');
 const fanOutGhostsChanged = createIpcFanOut('ghosts:changed');
+const fanOutGhostUiPromptsChanged = createIpcFanOut('ghosts:ui-prompts-changed');
 const fanOutGhostWorkdirPrefsChanged = createIpcFanOut('ghosts:workdir-prefs-changed');
 // Client mode: the Host mirror's errand slice became authoritative (or one plugin changed).
 const fanOutGhostErrandPrefsChanged = createIpcFanOut('ghosts:errand-prefs-changed');
@@ -1803,6 +1804,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:set-enabled', id, enabled, expectedInstalledApproval),
     uiPrompts: (): Promise<Array<{id: string; name: string; version: string}>> => ipcRenderer.invoke('ghosts:ui-prompts'),
     deferUiPrompt: (id: string, version: string): Promise<void> => ipcRenderer.invoke('ghosts:defer-ui-prompt', id, version),
+    onUiPromptsChanged: (callback: () => void): (() => void) => fanOutGhostUiPromptsChanged(callback),
     requestUiApproval: (id: string): Promise<{ granted: boolean }> => ipcRenderer.invoke('ghosts:request-ui-approval', id),
     requestTaskApproval: (id: string, capability?: 'observe' | 'companions' | 'checks'): Promise<{ granted: boolean }> =>
       ipcRenderer.invoke('ghosts:request-task-approval', id, capability),
