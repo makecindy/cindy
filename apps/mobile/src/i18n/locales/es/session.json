@@ -1,7 +1,7 @@
 {
   "questions": {
-    "title": "Navegación de prompts",
-    "current": "Viendo",
+    "title": "Navegación de preguntas",
+    "current": "Actual",
     "loadEarlier": "Cargar preguntas anteriores",
     "loading": "Cargando…",
     "count_one": "{{count}} pregunta",

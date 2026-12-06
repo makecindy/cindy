@@ -1,7 +1,7 @@
 {
   "questions": {
-    "title": "Prompt navigation",
-    "current": "Watching",
+    "title": "Question navigation",
+    "current": "Current",
     "loadEarlier": "Load earlier questions",
     "loading": "Loading…",
     "count_one": "{{count}} question",
