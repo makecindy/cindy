@@ -472,8 +472,10 @@ test('Host window owns group delivery consent; remote or edited content requires
   const h = await createProductionSchedulerHarness(t, {
     getGroupChatService: () => service,
     listScheduleGroupRooms: async () => [
-      { id: groupId, name: 'Fixture Group', members: [local, remote] },
-      { id: 'other', name: 'Other', assistantEnabled: false, members: [remote] },
+      { id: groupId, name: 'Fixture Group', supportsGroupAssistant: true, assistantEnabled: true, members: [local, remote] },
+      { id: 'other', name: 'Other', supportsGroupAssistant: true, assistantEnabled: false, members: [remote] },
+      { id: 'legacy-with-companion', name: 'Legacy group with a companion', members: [local] },
+      { id: 'legacy-without-sender', name: 'Legacy group without a sender', members: [remote] },
     ],
   });
   const writes = h.runtime.localWriteOperations;
@@ -493,9 +495,11 @@ test('Host window owns group delivery consent; remote or edited content requires
     ...CREATE_INPUT, groupDelivery, notify: { desktop: false, feishu: false },
   });
   assert.equal((await read(remotePlan.id)).state, 'confirm');
-  assert.deepEqual(await h.runtime.localOperations['maker:schedule:group-delivery-targets'](), [{
-    id: groupId, name: 'Fixture Group', assistantEnabled: true, eligibleBuddies: [{ botId: local.botId, name: local.name }],
-  }]);
+  const companions = [{ botId: local.botId, name: local.name }];
+  assert.deepEqual(await h.runtime.localOperations['maker:schedule:group-delivery-targets'](), [
+    { id: groupId, name: 'Fixture Group', assistantEnabled: true, eligibleBuddies: companions },
+    { id: 'legacy-with-companion', name: 'Legacy group with a companion', assistantEnabled: false, eligibleBuddies: companions },
+  ]);
 });
 
 test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread channels with zero result_mismatch', { timeout: TEST_TIMEOUT_MS }, async t => {

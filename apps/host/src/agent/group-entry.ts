@@ -484,7 +484,11 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     // Internal action preflights do not create a viewing lease.
     if (!summaryOnly && !writeAuthority.getStore()) changes?.watchRoom(person.self, id, s.cursor);
     return {
-      ...projection.summary(s, false, includeExecution ? { ...person.capabilities, groupAssistant: person.assistant !== null } : person.capabilities),
+      // The internal list backs both the schedule picker and the restricted resource list.
+      // Keep the server capability in the shared cache and restrict it at the resource boundary.
+      ...projection.summary(s, false, summaryOnly || includeExecution
+        ? { ...person.capabilities, groupAssistant: person.assistant !== null }
+        : person.capabilities),
       ...(!summaryOnly ? projection.readPosition(s) : {}),
       projectDir: null, speakingBotIds: [], planningBotId: null, openPlan: null,
       messages, hasMoreBefore: !summaryOnly && page.length === MAX_MESSAGES,
@@ -514,7 +518,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     reads.set(id, entry);
     return entry.promise;
   };
-  const listGroups = () => fresh(listRead) ?? (listRead = startRead(async () => {
+  const listGroupSummaries = () => fresh(listRead) ?? (listRead = startRead(async () => {
     const rooms = await cachedRooms();
     const visible = new Set(rooms.map(room => room.id));
     for (const id of summaryReads.keys()) if (!visible.has(id)) summaryReads.delete(id);
@@ -668,10 +672,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     },
     listGroups: () => safe(async () => {
       const current = captureScope();
-      const [groups, person] = await Promise.all([listGroups(), identity()]);
+      const [groups, person] = await Promise.all([listGroupSummaries(), identity()]);
       if (!current()) throw new Error('OWNER_CHANGED');
       changes?.watchList(person.self, groups.map(group => group.id));
-      return { groups };
+      return { groups: groups.map(({ supportsGroupAssistant: _supports, assistantEnabled: _enabled, ...room }) => room) };
     }),
     getGroup: id => safe(async () => ({ group: await detail(chatId.parse(id), false) })),
     getExecutionGroup: id => safe(async () => ({ group: await detail(chatId.parse(id), false, true) })),
@@ -835,7 +839,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     async listScheduleGroupRooms() {
       const current = captureScope();
       await ensureAgentToolsReady();
-      const groups = await listGroups();
+      const groups = await listGroupSummaries();
       if (!current()) throw new Error('OWNER_CHANGED');
       return groups.filter(group => !personalList.hidden(group.id));
     },
