@@ -37,7 +37,7 @@ it("shares image downloads and never displays bytes belonging to the previous ow
   const element = document.createElement("div");
   const root = createRoot(element);
   const icon = `cindy-media://blobs/${"a".repeat(64)}.png`;
-  const image = "data:image/png;base64,YQ==";
+  const image = "data:image/webp;base64,UklGRg==";
   const props = {
     value: icon,
     projectKey: "local:/repo",
@@ -57,7 +57,12 @@ it("shares image downloads and never displays bytes belonging to the previous ow
     h.read.mockResolvedValue(image);
     await render();
     expect(h.read).toHaveBeenCalledTimes(1);
-    expect(element.querySelectorAll("img")).toHaveLength(2);
+    expect(h.read).toHaveBeenCalledWith("pc", "sidebar-settings:get-project-icon-image", [
+      { projectKey: "local:/repo", format: "webp", maxSize: 96 },
+    ]);
+    const imgs = element.querySelectorAll("img");
+    expect(imgs).toHaveLength(2);
+    expect(imgs[0]?.getAttribute("src")).toBe(image);
     let resolve!: (data: string) => void;
     h.read.mockImplementation(
       () =>

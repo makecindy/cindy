@@ -68,7 +68,7 @@ describe('useAutomaticProjectIcon caching', () => {
 
   it('retains a resolved automatic project icon for 15 minutes across remounts and clears on owner change', async () => {
     const icon: AutomaticProjectIcon = {
-      image: 'data:image/png;base64,AAAA',
+      image: 'data:image/webp;base64,UklGRg==',
       source: 'local',
       kind: 'local',
       candidate: false,
@@ -78,7 +78,9 @@ describe('useAutomaticProjectIcon caching', () => {
     const first = mountHook();
     await first.render();
     expect(invokeMock).toHaveBeenCalledTimes(1);
-    expect(invokeMock).toHaveBeenCalledWith('mac-1', PROJECT_AUTO_ICON_CHANNEL, [{ projectKey: 'local:/repo/cindy' }]);
+    expect(invokeMock).toHaveBeenCalledWith('mac-1', PROJECT_AUTO_ICON_CHANNEL, [
+      { projectKey: 'local:/repo/cindy', format: 'webp', maxSize: 96 },
+    ]);
     expect(first.latest()?.result).toEqual(icon);
     await first.unmount();
 

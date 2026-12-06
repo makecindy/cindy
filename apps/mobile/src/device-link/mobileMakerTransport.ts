@@ -10,7 +10,19 @@ import {
 import { withTransientRemoteRetry } from "./remoteRetry";
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from '@cindy/maker-shared/ghost-command';
-import { composerPluginListSchema, isComposerPluginCatalogUnsupportedError as isPluginCatalogUnsupportedError, type ComposerPlugin } from '@/session/remoteComposerPlugins';
+import {
+  buildComposerPluginListOptions,
+  composerPluginListSchema,
+  getComposerPluginCatalogGeneration,
+  isComposerPluginCatalogUnsupportedError as isPluginCatalogUnsupportedError,
+  isComposerPluginInvalidParamsError,
+  isLegacyComposerPluginDevice,
+  markLegacyComposerPluginDevice,
+  readCachedComposerPluginCommands,
+  rememberComposerPluginCommands,
+  resolveComposerPluginIcons,
+  type ComposerPlugin,
+} from '@/session/remoteComposerPlugins';
 import type { OrcaWorkerAgentKind, OrcaWorkerPermissionMode } from "@cindy/maker-shared/orca-team";
 import { fetchAgentCapabilities } from "@/session/agentCapabilitiesCache";
 import {
@@ -1154,16 +1166,44 @@ export function createMobileMakerTransport({
       return Promise.reject(new Error("remote device id is required"));
     return invoke<T>(deviceId, channel, args);
   };
-  const listComposerPlugins = async (workingDir?: string): Promise<ComposerPlugin[]> => {
+  const fetchComposerPlugins = async (
+    workingDir: string | undefined,
+    opts?: { omitIcons?: boolean },
+  ): Promise<ComposerPlugin[]> => {
     if (!isCurrent()) throw new Error('Plugin catalog read superseded');
-    const result = await call('ghosts:composer-list', workingDir ? [workingDir] : []);
+    const capturedGeneration = getComposerPluginCatalogGeneration(deviceId);
+    const legacyArgs = workingDir ? [workingDir] : [];
+    const useLegacy = isLegacyComposerPluginDevice(deviceId, fileOwner);
+    const wireArgs = useLegacy
+      ? legacyArgs
+      : [workingDir ?? '', buildComposerPluginListOptions(deviceId, fileOwner, opts)];
+    let result: unknown;
+    try {
+      result = await call('ghosts:composer-list', wireArgs);
+    } catch (error) {
+      if (useLegacy || !isComposerPluginInvalidParamsError(error)) throw error;
+      if (!isCurrent()) throw new Error('Plugin catalog read superseded');
+      result = await call('ghosts:composer-list', legacyArgs);
+      if (!isCurrent()) throw new Error('Plugin catalog read superseded');
+      markLegacyComposerPluginDevice(deviceId, fileOwner);
+    }
     if (!isCurrent()) throw new Error('Plugin catalog read superseded');
-    return composerPluginListSchema.parse(result);
+    const parsed = composerPluginListSchema.parse(result);
+    const resolved = resolveComposerPluginIcons(deviceId, parsed, fileOwner);
+    rememberComposerPluginCommands(deviceId, workingDir, resolved, fileOwner, capturedGeneration);
+    return resolved;
   };
+  const listComposerPlugins = (workingDir?: string): Promise<ComposerPlugin[]> =>
+    fetchComposerPlugins(workingDir);
   const expandPluginText = async (text: string, workingDir?: string): Promise<string> => {
     if (isSharedTaskPeer(deviceId) || !parseGhostCommandWord(text) || splitGhostDirective(text)) return text;
+    const cached = readCachedComposerPluginCommands(deviceId, workingDir, fileOwner);
+    if (cached) {
+      if (!isCurrent()) throw new Error('Plugin catalog read superseded');
+      return expandGhostCommand(text, cached);
+    }
     try {
-      return expandGhostCommand(text, await listComposerPlugins(workingDir));
+      return expandGhostCommand(text, await fetchComposerPlugins(workingDir, { omitIcons: true }));
     } catch (error) {
       if (isPluginCatalogUnsupportedError(error)) return text;
       throw error;

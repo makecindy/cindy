@@ -71,9 +71,9 @@ export function ProjectIcon({
     let active = true;
     const owner = getMobileAuthOwner();
     void sharedIconRequest(imageIdentity, () =>
-      invoke(deviceId, PROJECT_ICON_IMAGE_CHANNEL, [{ projectKey }]).then(
-        (data) => (typeof data === "string" ? data : null),
-      ),
+      invoke(deviceId, PROJECT_ICON_IMAGE_CHANNEL, [
+        { projectKey, ...MOBILE_PROJECT_ICON_OPTIONS },
+      ]).then((data) => (typeof data === "string" ? data : null)),
     )
       .promise.then((data) => {
         if (
@@ -226,8 +226,9 @@ export function projectIconColor(
 }
 
 // Shared by list and settings previews: one host request per account/device/project.
-// Successful icon images (often ~100-200 KB base64 PNGs) stay cached for 15 minutes
-// across Home remounts and scrolling; failed/empty lookups retry after 60 seconds.
+// Mobile renders project icons at 18-32pt, so request compact 96px WebP thumbnails
+// (3x retina); older hosts ignore the extra fields and return the original PNG.
+const MOBILE_PROJECT_ICON_OPTIONS = { format: "webp", maxSize: 96 } as const;
 const ICON_CACHE_SUCCESS_TTL_MS = 15 * 60_000;
 const ICON_CACHE_FAILURE_TTL_MS = 60_000;
 const iconCache = new Map<
@@ -261,7 +262,9 @@ export function useAutomaticProjectIcon(
     setState({ identity, result: null, loading: true });
     const item = sharedIconRequest(identity, () =>
       Promise.resolve(
-        invoke(deviceId!, PROJECT_AUTO_ICON_CHANNEL, [{ projectKey }]),
+        invoke(deviceId!, PROJECT_AUTO_ICON_CHANNEL, [
+          { projectKey, ...MOBILE_PROJECT_ICON_OPTIONS },
+        ]),
       ).then(parseAutomaticProjectIcon),
     );
     void item.promise.then((result) => {
