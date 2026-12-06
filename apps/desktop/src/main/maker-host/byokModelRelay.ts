@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
+import { MIMEType } from 'node:util';
 
 import { AcpConnectionClosedError, AgentStartupStoppedError } from '@cindy/maker-core';
 import { createAnthropicCompatProxy } from '@cindy/anthropic-compat-proxy';
@@ -28,7 +29,7 @@ type ErrorType = typeof ERROR_TYPES[number];
 
 type HeaderEntries = Iterable<readonly [string, string]>;
 
-// These content codings are decoded by both the Node and Undici Fetch paths.
+// Only used to preserve the existing framing of successful non-SSE replies.
 const FETCH_DECODED_CODINGS = new Set(['gzip', 'x-gzip', 'deflate', 'br', 'zstd']);
 const HOP_BY_HOP = [
   'connection', 'keep-alive', 'proxy-connection', 'proxy-authenticate', 'proxy-authorization',
@@ -62,39 +63,78 @@ function hexPattern(hex: string): string {
   return hex.replace(/[a-f]/gi, letter => '[' + letter.toLowerCase() + letter.toUpperCase() + ']');
 }
 
+function percentDecoded(value: string): string {
+  // An unrelated malformed escape must not stop inspection of valid escapes.
+  return value.replace(/(?:%[0-9a-f]{2})+/gi, bytes =>
+    Buffer.from(bytes.replaceAll('%', ''), 'hex').toString('utf8'));
+}
+
+function jsonUnescaped(value: string): string {
+  return value.replace(/\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})/g, escape => JSON.parse('"' + escape + '"') as string);
+}
+
 function upstreamCredentialRedactor(key: string) {
-  function pattern(encode: (value: string) => string) {
-    const alternatives = new Set<string>();
-    for (const secret of key ? ['Bearer ' + key, key] : []) {
-      alternatives.add(escapePattern(encode(secret)));
-      // JSON may escape even ordinary ASCII and may spell solidus as \/.
-      // Match only encodings of the exact key, never other key-shaped strings.
-      alternatives.add(Array.from(secret, char => {
-        const native = escapePattern(encode(JSON.stringify(char).slice(1, -1)));
-        const unicode = char.split('').map(unit =>
-          '\\\\u' + hexPattern(unit.charCodeAt(0).toString(16).padStart(4, '0')),
-        ).join('');
-        return '(?:' + native + (char === '/' ? '|\\\\/' : '') + '|' + unicode + ')';
-      }).join(''));
-      const form = new URLSearchParams({ key: secret }).toString().slice('key='.length);
-      for (const encoded of [encodeURIComponent(secret), form]) {
-        alternatives.add(encoded.split(/(%[0-9A-F]{2})/).map(part =>
-          /^%[0-9A-F]{2}$/.test(part) ? hexPattern(part) : escapePattern(part),
-        ).join(''));
+  const alternatives = new Set<string>();
+  for (const secret of key ? ['Bearer ' + key, key] : []) {
+    alternatives.add(escapePattern(secret));
+    // JSON may escape even ordinary ASCII and may spell solidus as \/.
+    // Match only encodings of the exact key, never other key-shaped strings.
+    alternatives.add(Array.from(secret, char => {
+      const native = escapePattern(JSON.stringify(char).slice(1, -1));
+      const unicode = char.split('').map(unit =>
+        '\\\\u' + hexPattern(unit.charCodeAt(0).toString(16).padStart(4, '0')),
+      ).join('');
+      return '(?:' + native + (char === '/' ? '|\\\\/' : '') + '|' + unicode + ')';
+    }).join(''));
+    const form = new URLSearchParams({ key: secret }).toString().slice('key='.length);
+    for (const encoded of [encodeURIComponent(secret), form]) {
+      alternatives.add(encoded.split(/(%[0-9A-F]{2})/).map(part =>
+        /^%[0-9A-F]{2}$/.test(part) ? hexPattern(part) : escapePattern(part),
+      ).join(''));
+    }
+  }
+  const pattern = alternatives.size ? new RegExp([...alternatives].join('|'), 'g') : null;
+  return (value: string): string | undefined => {
+    if (!pattern) return value;
+    const redacted = value.replace(pattern, '[REDACTED]');
+    if (redacted.includes(key)) return undefined;
+    const json = jsonUnescaped(redacted);
+    if (json.includes(key)) return undefined;
+    // These are detection views only. Never forward the decoded text, or
+    // attempt to rewrite an ambiguous span in the original.
+    for (const source of [redacted, json]) {
+      for (const input of [source, source.replaceAll('+', ' ')]) {
+        const percent = percentDecoded(input);
+        if (percent.includes(key) || jsonUnescaped(percent).includes(key)) return undefined;
       }
     }
-    return alternatives.size ? new RegExp([...alternatives].join('|'), 'g') : null;
-  }
-  const textPattern = pattern(value => value);
-  const bytesPattern = pattern(value => Buffer.from(value, 'utf8').toString('latin1'));
-  return {
-    text: (value: string) => textPattern ? value.replace(textPattern, '[REDACTED]') : value,
-    // A one-byte view lets us redact exact UTF-8 sequences without re-encoding
-    // other bytes, changing a BOM, or replacing an invalid UTF-8 byte.
-    bytes: (value: Buffer) => bytesPattern
-      ? Buffer.from(value.toString('latin1').replace(bytesPattern, '[REDACTED]'), 'latin1')
-      : value,
+    return redacted;
   };
+}
+
+function hasInspectableCharset(contentType: string | null): boolean {
+  if (!contentType) return true;
+  try {
+    const declarations = [...contentType.matchAll(/(?:^|;)[\t ]*charset[\t ]*=/gi)];
+    const charset = new MIMEType(contentType).params.get('charset')?.toLowerCase();
+    // Do not rely on differently implemented parsers choosing the same
+    // charset when the declaration is malformed or duplicated.
+    return declarations.length <= 1
+      && (charset === undefined ? declarations.length === 0 : charset === 'utf-8' || charset === 'us-ascii');
+  } catch {
+    return false;
+  }
+}
+
+function inspectedErrorBody(body: Buffer, redact: (value: string) => string | undefined): Buffer | undefined {
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body);
+    // Unlabelled UTF-16 without a BOM can look like valid UTF-8 with NULs.
+    if (text.includes('\0')) return undefined;
+    const checked = redact(text);
+    if (checked !== undefined) return Buffer.from(checked, 'utf8');
+  } catch { /* The bytes are not inspectable UTF-8. */ }
+  return undefined;
 }
 
 async function readBoundedErrorBody(body: Response['body']): Promise<Buffer | undefined> {
@@ -389,25 +429,24 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
             const responseHeaders = relayHeaders(response.headers, 'response');
             for (const [name, value] of Object.entries(responseHeaders)) {
               // An upstream might reflect authorization even in a header.
-              if (redact.text(name) !== name) delete responseHeaders[name];
-              else responseHeaders[name] = redact.text(value);
+              const checked = redact(value);
+              if (redact(name) !== name || checked === undefined) delete responseHeaders[name];
+              else responseHeaders[name] = checked;
             }
             const codings = response.headers.get('content-encoding')?.toLowerCase().split(',')
-              .map(coding => coding.trim()).filter(Boolean) ?? [];
-            const decoded = codings.length > 0 && codings.every(coding => FETCH_DECODED_CODINGS.has(coding));
-            if (decoded) {
-              delete responseHeaders['content-encoding'];
-              delete responseHeaders['content-length'];
-            }
+              .map(coding => coding.trim()) ?? [];
+            // Empty and unknown coding items are not identity. Fetch may return
+            // their original compressed bytes instead of telling us it skipped decoding.
+            const identity = codings.every(coding => coding === 'identity');
+            const contentType = response.headers.get('content-type');
             if (!response.ok) {
               const { status } = response;
-              // Do not expose an opaque encoded error we cannot inspect for the key.
-              const readable = !response.body || decoded || codings.every(coding => coding === 'identity');
+              const readable = identity && hasInspectableCharset(contentType);
               const body = readable ? await readBoundedErrorBody(response.body) : undefined;
               if (!readable) await response.body?.cancel();
               authorizeForward(signal);
-              if (body !== undefined) {
-                const outgoing = redact.bytes(body);
+              const outgoing = body && inspectedErrorBody(body, redact);
+              if (outgoing !== undefined) {
                 if (!response.body) delete responseHeaders['content-length'];
                 else if (responseHeaders['content-length'] !== undefined) {
                   responseHeaders['content-length'] = String(outgoing.byteLength);
@@ -434,12 +473,19 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
               fail(res, 502, 'api_error', 'The enterprise BYOK model supplier returned no response.');
               return;
             }
-            const contentType = response.headers.get('content-type') ?? 'application/json';
-            const sse = /^text\/event-stream\b/i.test(contentType);
-            if (sse) delete responseHeaders['content-length'];
+            const sse = /^text\/event-stream\b/i.test(contentType ?? '');
+            if (sse && (!identity || !hasInspectableCharset(contentType))) {
+              await response.body.cancel();
+              authorizeForward(signal);
+              fail(res, 502, 'api_error', 'The enterprise BYOK model stream was interrupted.');
+              return;
+            }
+            const decoded = codings.length > 0 && codings.every(coding => FETCH_DECODED_CODINGS.has(coding));
+            if (decoded) delete responseHeaders['content-encoding'];
+            if (sse || decoded) delete responseHeaders['content-length'];
             const reader = response.body.getReader();
             // SSE ignores one BOM at the start only, even when it arrives in chunks.
-            const decoder = new TextDecoder('utf8', { ignoreBOM: !sse });
+            const decoder = new TextDecoder('utf8', { ignoreBOM: !sse, fatal: sse });
             const usage: Usage = {};
             let observation = '';
             const jsonUsage = sse ? undefined : observeJsonUsage();
@@ -476,7 +522,8 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
                 if (parsed?.type === 'error' || /^event: ?error$/m.test(frame)) {
                   terminalEvent = true;
                   if (pendingStart < frameStart) await write(observation.slice(pendingStart, frameStart));
-                  await write(redact.text(observation.slice(frameStart, frameEnd)));
+                  const checked = redact(observation.slice(frameStart, frameEnd));
+                  await write(checked ?? sseErrorFrame('api_error', 'The enterprise BYOK model supplier reported an error.'));
                   pendingStart = frameEnd;
                 } else {
                   if (parsed?.type === 'message_stop' || /^event: ?message_stop$/m.test(frame)) terminalEvent = true;
