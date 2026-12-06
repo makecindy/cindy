@@ -360,6 +360,7 @@ export function withMobileSourceRouteProviders(
       suspended: undefined,
       removed: undefined,
       subscriptionAccountKeys: undefined,
+      subscriptionPool: undefined,
       subscriptionPoolAlias: undefined,
       subscriptionPoolTarget: undefined,
       subscriptionAccountPool: undefined,

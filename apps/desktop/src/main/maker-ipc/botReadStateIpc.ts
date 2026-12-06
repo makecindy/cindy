@@ -13,25 +13,16 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { broadcastBotGroupRemoteResourceChanged } from './botGroupRemoteResourceInvalidation.js';
 import { broadcastBotRemoteResourceChanged } from './botRemoteResourceInvalidation.js';
 import {
+  applyBotReadStateUpdate,
   loadBotReadState,
   loadAcknowledgedBotReadState,
-  markBotReadPositions,
   onBotReadStateChanged,
-  pruneBotReadState,
-  seedBotReadPositions,
   type BotReadStateMap,
 } from './botReadStateStore.js';
 
 const log = createLogger('maker-ipc:bot-read-state');
 
 export const BOT_READ_STATE_CHANGED_CHANNEL = 'local-db:bots:read-state:changed';
-
-const MAX_PRUNE_IDS = 5000;
-
-function idList(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value.slice(0, MAX_PRUNE_IDS).filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 160);
-}
 
 /**
  * The renderer names the account it shows. A request from a window that has not caught up with
@@ -94,14 +85,7 @@ export function registerBotReadStateIpc(): void {
     assertTrustedAppRendererEvent(event);
     const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
     if (!isRequestOwnerCurrent(body.ownerId)) return snapshot();
-    if (body.mark !== undefined) markBotReadPositions(body.mark);
-    if (body.seed !== undefined) seedBotReadPositions(body.seed);
-    const prune = body.prune && typeof body.prune === 'object' ? body.prune as Record<string, unknown> : null;
-    if (prune) {
-      const botIds = idList(prune.botIds);
-      const groupIds = idList(prune.groupIds);
-      if (botIds || groupIds) pruneBotReadState({ ...(botIds ? { botIds } : {}), ...(groupIds ? { groupIds } : {}) });
-    }
+    applyBotReadStateUpdate(body);
     return snapshot();
   });
 }

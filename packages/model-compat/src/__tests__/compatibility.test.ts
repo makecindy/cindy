@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { createCodexResponsesCompatibilityAdapter, normalizeProviderRequest, prepareResponsesCompatibility, resolveProviderCompatibilityProfile, sanitizeXaiTools, hasCacheOnlySearchProhibition } from '../index';
+import { createResponsesCustomToolFunctionAdapter } from '../cindy/custom-tool-function-adapter';
 
 async function responseText(transform: NodeJS.ReadWriteStream, text: string) {
   const output: Buffer[] = [];
@@ -14,6 +15,29 @@ async function responseText(transform: NodeJS.ReadWriteStream, text: string) {
 }
 
 describe('request-owned Responses compatibility', () => {
+  // #15403, unit: exercise the outbound Codex policy with a self-configured Agnes URL.
+  // A gateway rejecting the standard search declaration also needs matching forced/allowed selectors.
+  it('sends the preview search dialect only to Agnes while preserving callable tools and history', () => {
+    const route = { harness: 'codex', protocol: 'openai-responses', model: 'agnes-3.0-flash',
+      upstreamBase: 'https://apihub.agnes-ai.com/v1/' } as const;
+    const fn = { type: 'function', name: 'web_search' };
+    const input = [{ type: 'web_search_call', id: 'ws_1', status: 'completed' }];
+    const search = { type: 'web_search', search_context_size: 'low' };
+    const preview = { ...search, type: 'web_search_preview' };
+    for (const restriction of [{ external_web_access: false }, { filters: { allowed_domains: ['example.org'] } }]) {
+      const restricted = { tools: [{ ...search, ...restriction }], tool_choice: { type: 'web_search' } };
+      expect(normalizeProviderRequest(restricted, route)).toBe(restricted);
+    }
+    for (const [choice, expected] of [
+      [{ type: 'web_search' }, { type: 'web_search_preview' }],
+      [{ type: 'allowed_tools', mode: 'required', tools: [fn, { type: 'web_search' }] },
+        { type: 'allowed_tools', mode: 'required', tools: [fn, { type: 'web_search_preview' }] }],
+    ]) {
+      const body = { tools: [fn, search], input, tool_choice: choice };
+      expect(normalizeProviderRequest(body, route)).toEqual({ tools: [fn, preview], input, tool_choice: expected });
+      expect(normalizeProviderRequest(body, { ...route, upstreamBase: 'https://api.openai.com/v1' })).toEqual(body);
+    }
+  });
   // #14563 review, unit: an unselected x.x must not shadow the selected bare x
   // during provider echo repair. Cover both call kinds and selector forms through
   // the production JSON/SSE pipeline; selected namespace and auto are controls.
@@ -419,6 +443,241 @@ describe('request-owned Responses compatibility', () => {
     expect(response.output[0]).toMatchObject({ type: 'custom_tool_call', call_id: 'a', name: 'exec', input: 'text("你好")' });
     expect(response.output[1]).toMatchObject({ type: 'function_call', call_id: 'b', namespace: 'files', name: 'read' });
     expect(input.tools[1]!.type).toBe('namespace');
+  });
+
+  // Fingerprint 5f6758cf87bdd605, unit: a function-only gateway model returned the Code Mode
+  // call with an object `input`. The production chain must hand it to Codex as raw custom input
+  // instead of failing the stream mid-response, and report its shape once through the logger.
+  it.each(['application/json', 'text/event-stream'])('restores malformed Code Mode arguments without failing the response (%s)', async contentType => {
+    const logger = { warn: vi.fn() };
+    const adapter = createCodexResponsesCompatibilityAdapter({ logger });
+    const route = { harness: 'codex', protocol: 'openai-responses', upstreamBase: 'https://gateway.example/v1', model: 'deepseek/deepseek-flash' } as const;
+    const request = adapter.adaptRequest({ model: route.model, tools: [
+      { type: 'custom', name: 'exec', description: 'Run JavaScript' },
+      { type: 'custom', name: 'apply_patch', description: 'Apply a patch' },
+    ] }, 3, route, true) as { tools: Array<{ name: string }> };
+    const args = '{"input":{"code":"text(1)"}}';
+    const item = { type: 'function_call', id: 'fc_a', call_id: 'a', name: request.tools[0]!.name, arguments: args };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+      { type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta: args },
+      { type: 'response.function_call_arguments.done', output_index: 0, item_id: item.id, arguments: args },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { output: [item] } },
+    ];
+    const sse = contentType === 'text/event-stream';
+    const wire = sse ? events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('') : JSON.stringify({ output: [item] });
+    const transformed = await responseText(adapter.createResponseTransform(3, { contentType, contentEncoding: '' })!, wire);
+    const restored = { type: 'custom_tool_call', id: 'ctc_a', call_id: 'a', name: 'exec', input: args };
+    if (sse) {
+      const frames = transformed.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+      expect(frames.find(frame => frame.type === 'response.custom_tool_call_input.done')).toMatchObject({ item_id: 'ctc_a', input: args });
+      expect(frames.at(-1).response.output).toEqual([restored]);
+    } else {
+      expect(JSON.parse(transformed).output).toEqual([restored]);
+    }
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn.mock.calls[0]![1]).toMatchObject({ reqId: 3, tool: 'exec', shape: 'non-string-input', fields: ['input:object(1)'] });
+  });
+
+  it.each([
+    { label: 'no deltas', deltas: [] as string[] },
+    { label: 'partial delta', deltas: ['{"input":"te'] },
+    { label: 'empty done item', deltas: ['{"input":"text(1)"}'], doneArguments: '' },
+    { label: 'empty terminal item', deltas: ['{"input":"text(1)"}'], doneArguments: '', terminalArguments: '' },
+    { label: 'no done item', deltas: ['{"input":"text(1)"}'], doneArguments: null, terminalArguments: '' },
+    { label: 'empty arguments-done', deltas: ['{"input":"text(1)"}'], argumentCompletion: '', doneArguments: '', terminalArguments: '' },
+    { label: 'malformed delta', deltas: ['{"input":{"code":"text(1)"}}'], doneArguments: '', terminalArguments: '', malformed: true },
+    { label: 'literal empty object', deltas: ['{"input":"text(1)"}'], doneArguments: '{}', terminalArguments: '', malformed: true, expectedInput: '{}' },
+    { label: 'partial arguments-done, complete done item', deltas: [], argumentCompletion: '{"input":"te', terminalArguments: '', earlyInput: '{"input":"te' },
+    { label: 'complete arguments-done, corrected done item', deltas: [], argumentCompletion: '{"input":"text(0)"}', terminalArguments: '', earlyInput: 'text(0)' },
+    { label: 'partial done item, complete terminal item', deltas: [], doneArguments: '{"input":"te', earlyItemInput: '{"input":"te' },
+    { label: 'corrected arguments-done', deltas: [], argumentCompletion: '{"input":"te', laterCompletion: '{"input":"text(1)"}', doneArguments: '', terminalArguments: '', earlyInput: '{"input":"te' },
+    { label: 'complete late delta', deltas: ['{"input":"te'], argumentCompletion: '', lateDelta: 'xt(1)"}', doneArguments: '', terminalArguments: '', earlyInput: '{"input":"te' },
+    { label: 'late delta after explicit completion', deltas: [], argumentCompletion: '{"input":"text(1)"}', lateDelta: 'ignored', doneArguments: '', terminalArguments: '' },
+  ])('keeps Code Mode input across completion events ($label)', async ({ deltas, argumentCompletion, doneArguments, terminalArguments, malformed, expectedInput, earlyInput, earlyItemInput, laterCompletion, lateDelta }) => {
+    const logger = { warn: vi.fn() };
+    const adapter = createCodexResponsesCompatibilityAdapter({ logger });
+    const route = { harness: 'codex', protocol: 'openai-responses', upstreamBase: 'https://gateway.example/v1', model: 'deepseek/deepseek-flash' } as const;
+    const request = adapter.adaptRequest({ model: route.model, tools: [
+      { type: 'custom', name: 'exec', description: 'Run JavaScript' },
+      { type: 'function', name: 'count', parameters: { type: 'object', properties: { count: { type: 'integer' } } } },
+    ] }, 4, route, true) as { tools: Array<{ name: string }> };
+    const item = { type: 'function_call', id: 'fc_a', call_id: 'a', name: request.tools[0]!.name, arguments: '{"input":"text(1)"}' };
+    const ordinary = { type: 'function_call', id: 'fc_b', call_id: 'b', name: 'count', arguments: '{"count":3.0}' };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+      ...deltas.map(delta => ({ type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta })),
+      ...(argumentCompletion === undefined ? [] : [
+        { type: 'response.function_call_arguments.done', output_index: 0, item_id: item.id, arguments: argumentCompletion },
+      ]),
+      ...(lateDelta === undefined ? [] : [{ type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta: lateDelta }]),
+      ...(laterCompletion === undefined ? [] : [
+        { type: 'response.function_call_arguments.done', output_index: 0, item_id: item.id, arguments: laterCompletion },
+      ]),
+      ...(doneArguments === null ? [] : [
+        { type: 'response.output_item.done', output_index: 0, item: { ...item, arguments: doneArguments ?? item.arguments } },
+      ]),
+      { type: 'response.completed', response: { output: [ordinary, { ...item, arguments: terminalArguments ?? item.arguments }] } },
+    ];
+    const transformed = await responseText(adapter.createResponseTransform(4, { contentType: 'text/event-stream', contentEncoding: '' })!,
+      events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+    const frames = transformed.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const restored = { type: 'custom_tool_call', id: 'ctc_a', call_id: 'a', name: 'exec', input: expectedInput ?? (malformed ? deltas[0] : 'text(1)') };
+    if (argumentCompletion !== undefined) {
+      expect(frames.filter(frame => frame.type === 'response.custom_tool_call_input.done').map(frame => frame.input))
+        .toEqual(laterCompletion === undefined ? [earlyInput ?? restored.input] : [earlyInput, restored.input]);
+    }
+    if (doneArguments !== null) {
+      expect(frames.find(frame => frame.type === 'response.output_item.done').item).toEqual({ ...restored, input: earlyItemInput ?? restored.input });
+    }
+    expect(frames.at(-1).response.output).toEqual([{ ...ordinary, arguments: '{"count":3}' }, restored]);
+    const malformedPreview = (earlyInput ?? earlyItemInput)?.startsWith('{');
+    expect(logger.warn).toHaveBeenCalledTimes(malformed || malformedPreview ? 1 : 0);
+    if (malformed) expect(logger.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ shape: expectedInput ? 'missing-input' : 'non-string-input' }));
+  });
+
+  it.each([
+    { label: 'missing names', doneName: undefined, terminalName: undefined },
+    { label: 'changed names', doneName: 'provider_alias', terminalName: 'provider_alias' },
+    { label: 'active terminal without a name', doneName: null, terminalName: undefined },
+  ])('recovers the adapted tool identity across completion events ($label)', async ({ doneName, terminalName }) => {
+    const adapter = createCodexResponsesCompatibilityAdapter();
+    const request = adapter.adaptRequest({ tools: [
+      { type: 'custom', name: 'exec', description: 'Run JavaScript' },
+      { type: 'function', name: 'ordinary' },
+    ] }, 5) as { tools: Array<{ name: string }> };
+    const item = { type: 'function_call', id: 'fc_a', call_id: 'call_a', name: request.tools[0]!.name, arguments: '' };
+    const unrelated = { type: 'function_call', id: 'fc_b', call_id: 'call_b', name: 'ordinary', arguments: '{}' };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item },
+      { type: 'response.function_call_arguments.done', output_index: 0, item_id: item.id, arguments: '{"input":"text(1)"}' },
+      { type: 'response.output_item.done', output_index: 0, item: unrelated },
+      ...(doneName === null ? [] : [{ type: 'response.output_item.done', output_index: 0, item: { ...item, name: doneName } }]),
+      { type: 'response.completed', response: { output: [unrelated, { ...item, name: terminalName }] } },
+    ];
+    const output = await responseText(adapter.createResponseTransform(5, { contentType: 'text/event-stream', contentEncoding: '' })!,
+      events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+    const frames = output.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const restored = { type: 'custom_tool_call', id: 'ctc_a', call_id: 'call_a', name: 'exec', input: 'text(1)' };
+    expect(frames.filter(frame => frame.type === 'response.output_item.done').map(frame => frame.item))
+      .toEqual(doneName === null ? [unrelated] : [unrelated, restored]);
+    expect(frames.at(-1).response.output).toEqual([unrelated, restored]);
+  });
+
+  it.each([
+    { label: 'output_item.done', itemDone: true, direct: false },
+    { label: 'response.completed', itemDone: false, direct: false },
+    { label: 'arguments without identity', itemDone: true, direct: true },
+  ])('does not match calls without identity ($label)', async ({ itemDone, direct }) => {
+    const adapter = direct ? createResponsesCustomToolFunctionAdapter(['exec']) : createCodexResponsesCompatibilityAdapter();
+    const request = adapter.adaptRequest({ tools: [
+      { type: 'custom', name: 'exec', description: 'Run JavaScript' },
+      { type: 'function', name: 'ordinary' },
+    ] }, 5) as { tools: Array<{ name: string }> };
+    const item = { type: 'function_call', name: request.tools[0]!.name, arguments: '' };
+    const unrelated = { type: 'function_call', name: 'ordinary', arguments: '{}' };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item },
+      ...(itemDone ? [{ type: 'response.output_item.done', output_index: 0, item: unrelated }] : []),
+      ...(direct ? [{ type: 'response.function_call_arguments.done', output_index: 0, arguments: '{"input":"text(1)"}' }] : []),
+      { type: 'response.completed', response: { output: [unrelated, { ...item, arguments: '{"input":"text(2)"}' }] } },
+    ];
+    const output = await responseText(adapter.createResponseTransform(5, { contentType: 'text/event-stream', contentEncoding: '' })!,
+      events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+    const frames = output.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    if (itemDone) {
+      expect(frames.find(frame => frame.type === 'response.output_item.done').item).toEqual(unrelated);
+    }
+    if (direct) {
+      expect(frames.some(frame => frame.type === 'response.custom_tool_call_input.done')).toBe(false);
+    }
+    expect(frames.at(-1).response.output).toEqual([unrelated, { type: 'custom_tool_call', name: 'exec', input: 'text(2)' }]);
+  });
+
+  it.each([
+    { label: 'active at terminal', itemDone: false },
+    { label: 'completed at terminal', itemDone: true },
+  ])('uses only inline input when anonymous Code Mode calls share a tool name ($label)', async ({ itemDone }) => {
+    const adapter = createCodexResponsesCompatibilityAdapter();
+    const request = adapter.adaptRequest({ tools: [
+      { type: 'custom', name: 'exec', description: 'Run JavaScript' },
+      { type: 'function', name: 'ordinary' },
+    ] }, 6) as { tools: Array<{ name: string }> };
+    const item = { type: 'function_call', name: request.tools[0]!.name, arguments: '' };
+    const explicit = { ...item, arguments: '{"input":"text(2)"}' };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '{"input":"text(1)"}' } },
+      { type: 'response.output_item.added', output_index: 1, item: explicit },
+      { type: 'response.output_item.done', output_index: 1, item: explicit },
+      ...(itemDone ? [{ type: 'response.output_item.done', output_index: 0, item }] : []),
+      { type: 'response.completed', response: { output: [explicit, item] } },
+    ];
+    const output = await responseText(adapter.createResponseTransform(6, { contentType: 'text/event-stream', contentEncoding: '' })!,
+      events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+    const frames = output.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const restored = { type: 'custom_tool_call', name: 'exec', input: '' };
+    const explicitRestored = { ...restored, input: 'text(2)' };
+    expect(frames.filter(frame => frame.type === 'response.output_item.done').map(frame => frame.item))
+      .toEqual(itemDone ? [explicitRestored, restored] : [explicitRestored]);
+    expect(frames.at(-1).response.output).toEqual([explicitRestored, restored]);
+  });
+
+  it.each([
+    { label: 'matching ids', itemId: 'fc_a', argumentId: 'fc_a', matches: true },
+    { label: 'missing id on arguments', itemId: 'fc_a', argumentId: undefined, matches: true },
+    { label: 'missing id on item', itemId: undefined, argumentId: 'fc_a', matches: true },
+    { label: 'both ids missing', itemId: undefined, argumentId: undefined, matches: true },
+    { label: 'conflicting ids', itemId: 'fc_a', argumentId: 'fc_other', matches: false },
+  ])('routes streamed Code Mode arguments without crossing item identities ($label)', async ({ itemId, argumentId, matches }) => {
+    const adapter = createResponsesCustomToolFunctionAdapter(['exec']);
+    const request = adapter.adaptRequest({ tools: [{ type: 'custom', name: 'exec' }] }, 7) as { tools: Array<{ name: string }> };
+    const item = { type: 'function_call', name: request.tools[0]!.name, id: itemId, call_id: 'call_a', arguments: '' };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item },
+      { type: 'response.function_call_arguments.delta', output_index: 0, item_id: itemId, delta: '{"input":"text(' },
+      { type: 'response.function_call_arguments.delta', output_index: 0, item_id: argumentId, delta: '1)"}' },
+      { type: 'response.function_call_arguments.done', output_index: 0, item_id: argumentId, arguments: '' },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { output: [item] } },
+    ];
+    const output = await responseText(adapter.createResponseTransform(7, { contentType: 'text/event-stream', contentEncoding: '' })!,
+      events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+    const frames = output.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const input = matches ? 'text(1)' : '{"input":"text(';
+    if (matches) {
+      const restoredEvent = frames.find(frame => frame.type === 'response.custom_tool_call_input.done');
+      expect(restoredEvent?.input).toBe(input);
+      expect(restoredEvent?.item_id).toBe(itemId || argumentId ? 'ctc_a' : undefined);
+      expect(frames.some(frame => frame.type.startsWith('response.function_call_arguments.'))).toBe(false);
+    } else {
+      expect(frames).toContainEqual(events[2]);
+      expect(frames).toContainEqual(events[3]);
+    }
+    const restored = { type: 'custom_tool_call', name: 'exec', ...(itemId ? { id: 'ctc_a' } : {}), call_id: 'call_a', input };
+    expect(frames.find(frame => frame.type === 'response.output_item.done').item).toEqual(restored);
+    expect(frames.at(-1).response.output).toEqual([restored]);
+  });
+
+  it.each(['nameless', 'anonymous'])('releases %s completed calls before accepting more active calls', async (kind) => {
+    const adapter = createCodexResponsesCompatibilityAdapter();
+    const request = adapter.adaptRequest({ tools: [{ type: 'custom', name: 'exec', description: 'Run JavaScript' }] }, 6) as { tools: Array<{ name: string }> };
+    const events = Array.from({ length: 257 }, (_, outputIndex) => {
+      const item = {
+        type: 'function_call',
+        ...(kind === 'nameless' ? { call_id: String(outputIndex) } : { name: request.tools[0]!.name }),
+        arguments: '',
+      };
+      return [
+        { type: 'response.output_item.added', output_index: outputIndex, item: { ...item, name: request.tools[0]!.name } },
+        { type: 'response.output_item.done', output_index: outputIndex, item },
+      ];
+    }).flat();
+    const output = await responseText(adapter.createResponseTransform(6, { contentType: 'text/event-stream', contentEncoding: '' })!,
+      events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+    const frames = output.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    expect(frames.filter(frame => frame.type === 'response.output_item.done').map(frame => frame.item.type))
+      .toEqual(Array(257).fill('custom_tool_call'));
   });
 
   it('keeps native GPT namespaces and no-op response bodies unchanged', () => {

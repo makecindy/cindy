@@ -396,7 +396,8 @@ export async function resolveDeviceModelGroup(
   selection: ModelGroupSelection,
   context?: ModelGroupResolveRequest['context'],
   location?: ModelGroupResolveRequest['location'],
-  options?: { remoteInvocableOnly?: boolean; sshHostId?: string; existingSession?: true; dryRun?: boolean },
+  /** throwOnError: the caller tells the user why routing failed instead of treating it as "no source". */
+  options?: { remoteInvocableOnly?: boolean; sshHostId?: string; existingSession?: true; dryRun?: boolean; throwOnError?: true },
 ): Promise<ModelGroupResolveResult | null> {
   try {
     const request: ModelGroupResolveRequest = {
@@ -412,6 +413,7 @@ export async function resolveDeviceModelGroup(
     return result && typeof result === 'object' ? modelGroupResolveResultFromRemote(result) : result;
   } catch (err) {
     log.warn('device model group resolve failed', err);
+    if (options?.throwOnError) throw err;
     return null;
   }
 }
@@ -445,16 +447,20 @@ export async function bindDeviceModelGroupSession(
   if (!binding?.deferred && result && 'outcome' in result) commitDeviceModelGroupDecision(deviceId, result);
 }
 
+/** Whether a route was staged for the task's next send; `error` is the refusal, when there was one. */
+export type ModelGroupStageOutcome = { staged: true } | { staged: false; error?: unknown };
+
 export async function stageDeviceSessionModelGroup(
   deviceId: string, sessionId: string,
   selection: ModelGroupSelection,
   deferSelection: ModelGroupDeferredChoice,
-): Promise<boolean> {
+): Promise<ModelGroupStageOutcome> {
   try {
     const response = await invoke<ModelGroupBindSessionResult>(deviceId, MODEL_GROUPS_IPC.BIND_SESSION, [{ sessionId, selection: modelGroupSelectionForOwner(selection), deferSelection }]);
-    return response?.deferred === true;
-  } catch {
-    return false;
+    return response?.deferred === true ? { staged: true } : { staged: false };
+  } catch (error) {
+    log.warn('device model group session stage failed', { deviceId, sessionId, error });
+    return { staged: false, error };
   }
 }
 

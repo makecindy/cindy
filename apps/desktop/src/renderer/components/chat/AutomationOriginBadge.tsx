@@ -26,7 +26,7 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 
-import { buildSessionDeepLink } from '@/lib/deepLink';
+import { buildSessionDeepLink, buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { useSessionLinkTarget } from './SessionLinkChip';
 
 import { imLabel } from './HookTaskCard';
@@ -128,9 +128,17 @@ export function AutomationOriginBadge({
   const reportSessionNavigation = useSessionNavigationIntent();
   const senderSessionId =
     automationOrigin.kind === 'session' ? automationOrigin.senderSessionId : undefined;
+  const senderMessageClientId =
+    automationOrigin.kind === 'session' ? automationOrigin.senderMessageClientId : undefined;
   const sourceTarget = parseSourceSessionTarget(senderSessionId);
   const { openTarget: openCrossDeviceTarget } = useSessionLinkTarget(
-    sourceTarget?.deviceId ? buildSessionDeepLink(sourceTarget.sessionId, { deviceId: sourceTarget.deviceId }) : '',
+    sourceTarget?.deviceId
+      ? senderMessageClientId
+        ? buildSessionMessageDeepLink(sourceTarget.sessionId, senderMessageClientId, {
+            deviceId: sourceTarget.deviceId,
+          })
+        : buildSessionDeepLink(sourceTarget.sessionId, { deviceId: sourceTarget.deviceId })
+      : '',
   );
   const botProfiles = useBotProfiles();
   // 远程任务的来源任务与伙伴资料都在那台设备上，本机同 id 资料不可信（与 BotDirectMessageCard 同口径）。
@@ -158,8 +166,12 @@ export function AutomationOriginBadge({
     automationOrigin.kind === 'session' ? automationOrigin : {};
   const groupOrigin = groupRequest ?? groupThread;
   if (groupOrigin) {
-    const groupPath = botGroupSourcePath(groupOrigin.groupId);
-    const interactive = navigationMode !== 'sidebar-embedded' && groupPath !== null;
+    const groupBasePath = botGroupSourcePath(groupOrigin.groupId);
+    const groupJumpPath = botGroupSourcePath(groupOrigin.groupId, {
+      messageId: groupOrigin.messageId,
+      threadRootId: groupOrigin.threadRootId,
+    });
+    const interactive = navigationMode !== 'sidebar-embedded' && groupBasePath !== null && groupJumpPath !== null;
     return (
       <MessageSourceLabelShell
         kind={groupRequest ? 'group-request' : 'group-thread'}
@@ -183,8 +195,8 @@ export function AutomationOriginBadge({
         onOpen={
           interactive
             ? () => {
-                reportSessionNavigation?.(groupPath, groupPath);
-                navigate(groupPath);
+                reportSessionNavigation?.(groupBasePath, groupBasePath);
+                navigate(groupJumpPath);
               }
             : null
         }
@@ -232,7 +244,23 @@ export function AutomationOriginBadge({
       ? () => {
           // 其余来源任务与当前任务在同一台设备上：远程任务的来源任务也在那台设备上。
           if (hostDeviceId) remoteProjectsStore.pinSessionOrigin(hostDeviceId, targetSessionId);
-          navigate(`/cc-agent/${encodeURIComponent(targetSessionId)}`);
+          reportSessionNavigation?.(targetSessionId, targetSessionId);
+          const route = `/cc-agent/${encodeURIComponent(targetSessionId)}`;
+          if (senderMessageClientId) {
+            navigate(route, {
+              state: {
+                searchJump: {
+                  kind: 'conversation-search',
+                  sessionId: targetSessionId,
+                  messageId: senderMessageClientId,
+                  messageIdKind: 'clientId',
+                  messageClientId: senderMessageClientId,
+                },
+              },
+            });
+            return;
+          }
+          navigate(route);
         }
       : null;
   } else {

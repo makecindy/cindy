@@ -113,4 +113,27 @@ describe('GhostInstallConsentWindowBridge', () => {
     await expect(bridge.request(target(5, false).target, REQUEST)).rejects.toThrow();
     expect(bridge.pendingCount).toBe(0);
   });
+
+  it('returns defer only when Main explicitly allowed deferAfterEngineTurns', async () => {
+    const bridge = new GhostInstallConsentWindowBridge();
+    const window = target(7);
+
+    const allowed = bridge.requestOutcome(window.target, {
+      ...REQUEST,
+      allowDeferAfterEngineTurns: true,
+    });
+    expect(bridge.resolve(7, window.sent[0]!.requestId, true, { deferAfterEngineTurns: true })).toBe(true);
+    await expect(allowed).resolves.toBe('defer');
+
+    const spoofed = bridge.requestOutcome(window.target, REQUEST);
+    expect(bridge.resolve(7, window.sent[1]!.requestId, true, { deferAfterEngineTurns: true })).toBe(true);
+    await expect(spoofed).resolves.toBe(true);
+
+    const denied = bridge.requestOutcome(window.target, {
+      ...REQUEST,
+      allowDeferAfterEngineTurns: true,
+    });
+    expect(bridge.resolve(7, window.sent[2]!.requestId, false, { deferAfterEngineTurns: true })).toBe(true);
+    await expect(denied).resolves.toBe(false);
+  });
 });

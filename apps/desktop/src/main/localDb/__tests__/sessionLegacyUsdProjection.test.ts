@@ -8,12 +8,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { sessionToCamel, setSessionRuntimeProjector, type SessionRowWithCount } from '../mapper';
-import { setSessionInterruptionBootAtForTests } from '../sessionInterruptionBoot';
+import { setHostAutoContinuePendingRegistry, setSessionInterruptionBootAtForTests } from '../sessionInterruptionBoot';
 import { projectSessionActivity } from '@cindy/maker-shared/session-activity';
 import { createSessionRuntimeProjector, createSessionRuntimeProjection } from '../../maker-ipc/sessionRuntimeProjection';
 
 afterEach(() => {
   setSessionRuntimeProjector(null);
+  setHostAutoContinuePendingRegistry(null);
   setSessionInterruptionBootAtForTests(Date.now());
 });
 
@@ -41,6 +42,42 @@ describe('host interruption evidence on serialized session rows', () => {
       phase: 'idle',
       attention: false,
     });
+  });
+
+  // Production entry: the session serialization every desktop window, phone and remote controller
+  // reads. Rule: 2026-12-05 owner request — a task being continued after restart must not look
+  // failed. Minimal failing input: a pre-boot interruption in the startup batch was serialized
+  // with `interruptedTurnStartedAt`, forcing the shared projection to a red error.
+  it('serves an interruption that is being continued automatically as waiting, and as red once released', () => {
+    setSessionInterruptionBootAtForTests(2000);
+    const pending = new Set(['s-1']);
+    setHostAutoContinuePendingRegistry({ isPending: (id) => pending.has(id), noteTurnEnded: () => false, noteVisibilityLost: () => false });
+    const row = sessionRow({ source: 'desktop', activeTurnStartedAt: 1000, lastTurnEndedAt: 900 });
+
+    const waiting = sessionToCamel(row);
+    expect(waiting).toMatchObject({ interruptedTurnStartedAt: null, autoContinuePending: true });
+    expect(projectSessionActivity({ sessionId: 's-1', interruption: waiting, attention: false }))
+      .toMatchObject({ phase: 'idle', attention: false });
+    // The registry only affects real pre-boot interruptions.
+    expect(sessionToCamel(sessionRow({ source: 'desktop', activeTurnStartedAt: 1000, lastTurnEndedAt: 1000 })).autoContinuePending)
+      .toBeUndefined();
+
+    pending.clear();
+    const released = sessionToCamel(row);
+    expect(released.interruptedTurnStartedAt).toBe(1000);
+    expect(released.autoContinuePending).toBeUndefined();
+  });
+
+  it.each([
+    { source: 'side-chat', sideChatPromoted: true },
+    { source: 'review' },
+    { source: 'desktop', hiddenAt: 950 },
+  ] as const)('preserves interruption evidence for sessions outside the auto-continue list: %j', (patch) => {
+    setSessionInterruptionBootAtForTests(2000);
+    setHostAutoContinuePendingRegistry({ isPending: () => true, noteTurnEnded: () => false, noteVisibilityLost: () => false });
+    const session = sessionToCamel(sessionRow({ activeTurnStartedAt: 1000, lastTurnEndedAt: 900, ...patch }));
+    expect(session.interruptedTurnStartedAt).toBe(1000);
+    expect(session.autoContinuePending).toBeUndefined();
   });
 
   it.each([

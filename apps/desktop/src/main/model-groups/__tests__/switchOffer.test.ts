@@ -1355,6 +1355,36 @@ describe('model group session bindings', () => {
     expect(refreshAutoModelGroupRoutes).toHaveBeenCalledWith({ waitRemote: true });
     expect(saveDeferredRouteChoice).toHaveBeenCalledTimes(1);
   });
+
+  // unit: picking a route in an archived task stages it for the next send, which restores
+  // the task first; only a deleted or missing task is refused (#15910).
+  it('stages a route for an archived task and refuses only a deleted or missing one', async () => {
+    const sampleRoute = route('order');
+    modelGroupStore.writeModelGroupsConfig({ routes: [sampleRoute] });
+    let target: { status: 'active' | 'archived' | 'deleted'; agentKind: 'codex'; providerId: string; model: string } | null =
+      { status: 'archived', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' };
+    const saveDeferredRouteChoice = vi.fn(async () => {});
+    const handlers = createModelGroupHandlers({
+      runtime: () => ({ refreshAutoModelGroupRoutes: vi.fn(async () => {}) }) as never,
+      isDeviceLink: () => false,
+      deviceLinkOrigin: () => undefined,
+      readSessionTarget: async () => target,
+      saveDeferredRouteChoice,
+      routeNotePorts: {} as never,
+    });
+    const stage = () => handlers.bindSession({
+      sessionId: 'archived-s1', selection: { type: 'route', id: sampleRoute.id }, deferSelection: {},
+    });
+
+    await expect(stage()).resolves.toEqual({ deferred: true });
+    expect(saveDeferredRouteChoice).toHaveBeenCalledExactlyOnceWith('archived-s1', { type: 'route', id: sampleRoute.id }, {});
+
+    target = { status: 'deleted', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' };
+    await expect(stage()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    target = null;
+    await expect(stage()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(saveDeferredRouteChoice).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('evaluateModelGroupBeforeSend', () => {

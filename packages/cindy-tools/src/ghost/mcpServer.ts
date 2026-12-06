@@ -32,6 +32,9 @@ import { parseForgeSimulationScenario } from "./forgeSimulationSchema.js";
  * server.tool 只做注册接线。
  */
 
+// Advertise an opaque JSON input to model providers while validating every nested value on write.
+const pluginSettingValue = z.unknown().pipe(z.json()).describe("JSON value matching the setting's declared write schema.");
+
 const ghostNamespaceInput = z
   .union([z.string().min(1).max(128), z.null()])
   .optional()
@@ -1489,7 +1492,7 @@ export function createCindyGhostsMcpServer(
       operation: z.discriminatedUnion("action", [
         z.object({ action: z.literal("list") }).strict(),
         z.object({ action: z.literal("get"), key: z.string().min(1).max(64) }).strict(),
-        z.object({ action: z.literal("update"), key: z.string().min(1).max(64), value: z.json(), revision: z.string().min(1).max(128) }).strict(),
+        z.object({ action: z.literal("update"), key: z.string().min(1).max(64), value: pluginSettingValue, revision: z.string().min(1).max(128) }).strict(),
       ]),
     },
     async ({ ghost_id, namespace, device, operation }, extra) => {
