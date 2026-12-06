@@ -209,6 +209,77 @@ describe('historical schedule failure notice', () => {
       ).toBe(false);
     }
   });
+
+  // Unit regression: an expired one-shot schedule has no future fire that could be blocked
+  // by a route/model/precheck error, so once the bound session completes a strictly newer
+  // clean turn the banner retires while active schedules keep surfacing persistent blockers.
+  it('retires expired schedule route/precheck failures after a newer clean turn while keeping active ones visible', () => {
+    const cleanSession = {
+      userSendAt: 170,
+      activeTurnStartedAt: 205,
+      lastTurnEndedAt: 290,
+      hasErrorTail: false,
+    };
+    const priorSession = {
+      userSendAt: 80,
+      activeTurnStartedAt: 85,
+      lastTurnEndedAt: 95,
+      hasErrorTail: false,
+    };
+    const routeFailureRun: RemoteScheduleRun = {
+      id: 'expired-route-fail',
+      scheduleId: 'one-shot',
+      sessionId: 's',
+      status: 'failed',
+      firedAt: 100,
+      finishedAt: 200,
+      readAt: 201,
+      errorMsg: 'schedule route unavailable: Antigravity 当前没有开放这个模型。请重新选择模型。',
+    };
+    const expiredLatest = buildSessionScheduleIndex(
+      [{ id: 'one-shot', name: 'One-shot review', status: 'expired', targetSessionId: 's' }],
+      new Map([['one-shot', [routeFailureRun]]]),
+    ).get('s')!.latestFailedRun!;
+    expect(expiredLatest.scheduleStatus).toBe('expired');
+    // Still shown before a newer clean turn completes, or if the newer turn is incomplete/errored.
+    expect(shouldShowFailedScheduleNotice({ ...visible, latestFailedRun: expiredLatest, ...priorSession })).toBe(true);
+    expect(shouldShowFailedScheduleNotice({
+      ...visible,
+      latestFailedRun: expiredLatest,
+      activeTurnStartedAt: 205,
+      lastTurnEndedAt: 200,
+    })).toBe(true);
+    expect(isScheduleFailureSupersededBySession(expiredLatest, { ...cleanSession, hasErrorTail: true })).toBe(false);
+    // Retired once a strictly newer turn completes cleanly.
+    expect(shouldShowFailedScheduleNotice({ ...visible, latestFailedRun: expiredLatest, ...cleanSession })).toBe(false);
+    // Precheck failure on an expired schedule also retires after a clean turn.
+    expect(isScheduleFailureSupersededBySession(
+      { finishedAt: 200, failureKind: 'precheck', preRunBlocked: true, errorMsg: 'pre-run hook failed', scheduleStatus: 'expired' },
+      cleanSession,
+    )).toBe(true);
+    // Active schedules keep surfacing persistent route/precheck blockers across clean turns.
+    const activeLatest = buildSessionScheduleIndex(
+      [{ id: 'one-shot', name: 'Recurring review', status: 'active', targetSessionId: 's' }],
+      new Map([['one-shot', [routeFailureRun]]]),
+    ).get('s')!.latestFailedRun!;
+    expect(activeLatest.scheduleStatus).toBe('active');
+    expect(shouldShowFailedScheduleNotice({ ...visible, latestFailedRun: activeLatest, ...cleanSession })).toBe(true);
+  });
+  it.each([
+    { errorMsg: 'scheduled task auto-resume failed: upstream 503' },
+    { errorMsg: 'scheduled task auto-resume failed: schedule route unavailable: provider disabled' },
+    { errorMsg: 'scheduled task auto-resume failed: TASK_ACTION_AUTHORIZATION_EXPIRED' },
+    { errorMsg: 'scheduled task auto-resume failed: pre-run hook failed', failureKind: 'precheck', preRunBlocked: true } as const,
+  ])('keeps an expired failure visible until a newer turn finishes: $errorMsg', (failure) => {
+    const latestFailedRun = { ...visible.latestFailedRun, ...failure, scheduleStatus: 'expired' as const, finishedAt: 200 };
+    const queued = { ...visible, latestFailedRun, userSendAt: 210, lastTurnEndedAt: 180 };
+    const started = { ...queued, activeTurnStartedAt: 220 };
+    expect(shouldShowFailedScheduleNotice(queued)).toBe(true);
+    expect(shouldShowFailedScheduleNotice(started)).toBe(true);
+    const completed = { ...started, lastTurnEndedAt: 230 };
+    expect(isScheduleFailureSupersededBySession(latestFailedRun, { ...completed, hasErrorTail: true })).toBe(false);
+    expect(shouldShowFailedScheduleNotice(completed)).toBe(false);
+  });
   it.each([
     ['Selected model is at capacity. Please try a different model.', true],
     ['scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.', true],

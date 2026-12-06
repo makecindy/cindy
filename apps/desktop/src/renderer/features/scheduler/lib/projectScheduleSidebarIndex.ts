@@ -25,6 +25,7 @@ export function projectScheduleSidebarIndex(
     if (activeFailures.has(run.runId)) {
       const candidate = {
         runId: run.runId, firedAt: run.firedAt ?? 0, scheduleId: run.scheduleId,
+        ...(run.scheduleStatus ? { scheduleStatus: run.scheduleStatus } : {}),
         finishedAt: run.finishedAt,
         nextFireAt: run.scheduleStatus === 'active' ? run.nextFireAt : undefined,
         failureKind: run.failureKind,
