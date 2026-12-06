@@ -67,6 +67,7 @@ import type {
 import { isRealAutomationOrigin, orcaMessageSender } from '@/lib/messageAutomationOrigin';
 import { SHARE_SOURCE_ATTR } from '@/lib/shareConversationImage';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
+import { LONG_PASTE_MAX_CHARS } from '@/components/new-chat/longPasteText';
 import type { AgentInputReference } from '../../../shared/agentInputQueue';
 import {
   buildRewindDraftAttachments,
@@ -806,7 +807,7 @@ export function renderContent(
           key={`pasted-chip-${index}`}
           label={token.display}
           icon={<FileText aria-hidden />}
-          tooltip={token.text}
+          tooltip={token.text.length > LONG_PASTE_MAX_CHARS ? token.display : token.text}
           tooltipMono
           tooltipContentClassName="max-h-64 w-80 max-w-[70vw] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]"
           ariaLabel={token.display}

@@ -556,9 +556,14 @@ export function serializeEditorContent(editor: Editor): SerializedComposerConten
  * Serialize a selected editor fragment for plain-text clipboard consumers.
  * Replacing an empty document with the open slice lets ProseMirror retain
  * surrounding structure; ordered-list context is rebuilt below when an
- * inline-only slice omits it.
+ * inline-only slice omits it. Callers reconstructing a paste independently of
+ * its destination can disable that selection-derived context explicitly.
  */
-export function serializeEditorSlice(editor: Editor | null, slice: Slice): string {
+export function serializeEditorSlice(
+  editor: Editor | null,
+  slice: Slice,
+  options: { includeSelectionListContext?: boolean } = {},
+): string {
   if (!editor) {
     return slice.content.textBetween(0, slice.content.size, '\n');
   }
@@ -570,7 +575,11 @@ export function serializeEditorSlice(editor: Editor | null, slice: Slice): strin
     const { $from } = editor.state.selection;
     let sourceList: ProseMirrorNode | null = null;
     let sourceListDepth: number | null = null;
-    for (let depth = $from.depth; depth > 0; depth -= 1) {
+    for (
+      let depth = options.includeSelectionListContext === false ? 0 : $from.depth;
+      depth > 0;
+      depth -= 1
+    ) {
       const list = $from.node(depth);
       if (list.type.name !== 'orderedList') continue;
       sourceList = list;

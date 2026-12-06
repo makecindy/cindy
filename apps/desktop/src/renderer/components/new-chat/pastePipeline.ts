@@ -38,13 +38,37 @@ export { LONG_PASTE_LINE_THRESHOLD, LONG_PASTE_CHAR_THRESHOLD, LONG_PASTE_MAX_CH
  * atom chip 在 text/plain 里没有文本投影,任何「取 text/plain 处理」的分支
  * (长文本折叠 / 深链分段 / 强制纯文本)都会把 chip 的 payload 整个丢掉
  * (review P2:复制「请看 <粘贴文本 chip>」再粘回,折叠原文只存在于 HTML
- * 的 data-pasted-text 里)。标记是本产品 toDOM 专属,外部网页不会携带。
+ * 的 data-pasted-text 里)。此结构标记可在 HTML 中伪造,因此超限纯文本会先
+ * 在 DOM paste handler 中折叠;本判断只供尚未超过上限的内容回环使用。
  */
 export function htmlCarriesOwnChipMarkup(html: string): boolean {
   return /data-(?:mention-chip|pasted-text-chip|composer-quote|quick-start-pill)/.test(html);
 }
 
-
+/**
+ * Resolve a projection by a unique plain-text occurrence or by an exact HTML
+ * prefix recorded at that atom's clipboard position.
+ */
+export function findPasteAtomOffset(
+  text: string,
+  projection: string,
+  from: number,
+  htmlText?: string,
+  htmlOffset?: number,
+): number | null {
+  if (!projection) return null;
+  const first = text.indexOf(projection, from);
+  if (first >= 0 && text.indexOf(projection, first + 1) < 0) return first;
+  if (
+    typeof htmlText !== 'string' ||
+    typeof htmlOffset !== 'number' ||
+    !Number.isInteger(htmlOffset) ||
+    htmlOffset < from ||
+    text.slice(0, htmlOffset) !== htmlText.slice(0, htmlOffset) ||
+    !text.startsWith(projection, htmlOffset)
+  ) return null;
+  return htmlOffset;
+}
 
 export type PastedContentSegment =
   | { kind: 'text'; text: string }

@@ -9,12 +9,21 @@ import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tip
 import { FileText } from 'lucide-react';
 
 import { InlineReferenceChip } from '@/components/chat/InlineReferenceChip';
+import { LONG_PASTE_MAX_CHARS } from './longPasteText';
 
 export interface PastedTextChipAttrs {
   /** Full original text, inlined unchanged when the message is sent. */
   text: string;
   /** Localized compact label, including line count. */
   display: string;
+}
+
+function countLineBreaks(text: string): number {
+  let count = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text.charCodeAt(index) === 10) count += 1;
+  }
+  return count;
 }
 
 /** Update or delete one captured long-paste atom without touching neighbours. */
@@ -78,12 +87,13 @@ export function replacePastedTextChipWithPlainText(
 
 function PastedTextChipNodeView({ node, selected }: NodeViewProps) {
   const attrs = node.attrs as PastedTextChipAttrs;
+  const oversized = attrs.text.length > LONG_PASTE_MAX_CHARS;
 
   return (
     <NodeViewWrapper
       as="span"
       data-pasted-text-chip=""
-      data-pasted-text={attrs.text}
+      data-pasted-text={oversized ? undefined : attrs.text}
       data-display={attrs.display}
       data-drag-handle=""
       draggable={true}
@@ -94,7 +104,7 @@ function PastedTextChipNodeView({ node, selected }: NodeViewProps) {
       <InlineReferenceChip
         label={attrs.display}
         icon={<FileText aria-hidden />}
-        tooltip={attrs.text}
+        tooltip={oversized ? attrs.display : attrs.text}
         tooltipMono
         tooltipContentClassName="max-h-64 w-80 max-w-[70vw] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]"
         ariaLabel={attrs.display}
@@ -119,10 +129,37 @@ export const PastedTextChipNode = Node.create<Record<string, never>, Record<stri
     return {
       text: {
         default: '',
-        // Clipboard serialization must carry the full bounded payload so
-        // copying and pasting this atom does not silently drop text.
-        parseHTML: (element) => element.getAttribute('data-pasted-text') ?? '',
-        renderHTML: (attrs) => ({ 'data-pasted-text': attrs.text }),
+        // ProseMirror serializes from the document when copying. Keep the
+        // payload in that HTML even when the live NodeView omits it.
+        parseHTML: (element) => {
+          const encoded = element.getAttribute('data-pasted-text-json');
+          if (encoded !== null) {
+            try {
+              const text: unknown = JSON.parse(encoded);
+              if (typeof text === 'string') return text;
+            } catch {
+              // Fall back to the original attribute for external markup.
+            }
+          }
+          return element.getAttribute('data-pasted-text') ?? '';
+        },
+        renderHTML: (attrs) => {
+          const text = (attrs as PastedTextChipAttrs).text;
+          if (text.length > LONG_PASTE_MAX_CHARS) {
+            // The copy handler writes the complete payload to text/plain. Keep
+            // rich HTML bounded so quote-heavy input is not duplicated into
+            // large, entity-escaped attributes.
+            return {
+              'data-pasted-text-length': text.length,
+              'data-pasted-text-line-breaks': countLineBreaks(text),
+            };
+          }
+          // HTML parsing normalizes CR and null characters in attributes.
+          // Keep the old attribute readable by older clients.
+          return /[\r\u0000]/.test(text)
+            ? { 'data-pasted-text': text, 'data-pasted-text-json': JSON.stringify(text) }
+            : { 'data-pasted-text': text };
+        },
       },
       display: {
         default: '',

@@ -298,13 +298,19 @@ import {
 import {
   applyPastedTextChipEdit,
   PastedTextChipNode,
-  replacePastedTextChipWithPlainText,
   type PastedTextChipAttrs,
 } from './PastedTextChipNode';
 import { QuickStartPillMark } from './QuickStartPillMark';
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
-import { Fragment, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model';
-import { Selection, TextSelection } from '@tiptap/pm/state';
+import {
+  DOMParser as ProseMirrorDOMParser,
+  Fragment,
+  Slice,
+  type Node as ProseMirrorNode,
+  type Schema,
+} from '@tiptap/pm/model';
+import { NodeSelection, Selection, TextSelection } from '@tiptap/pm/state';
+import type { EditorView } from '@tiptap/pm/view';
 import * as sessionService from '@/lib/sessionService';
 import { classifyCindyMakeCommand, tryStartCindyMakeCommand } from '@/lib/cindyMakeCommand';
 import {
@@ -1265,6 +1271,894 @@ function resolveModelThinkingIntent(input: {
     memory?.getThinking?.(kind, providerId, modelId) ??
     (!deviceLinkDeviceId ? getProviderModelThinking(kind, providerId, modelId) : undefined);
   return remembered ?? true;
+}
+
+// A pasted-text chip that contains CR or NUL emits both its legacy text
+// attribute and a JSON-preserving attribute. Bound the scan proportionally to
+// the plain-text payload: valid quoted content can expand to 13 HTML characters
+// per source character across both attributes.
+const BASE_OVERSIZED_CLIPBOARD_HTML_CHARS = 32_000_000;
+const OVERSIZED_CLIPBOARD_HTML_CHARS_PER_TEXT_CHAR = 13;
+const CINDY_COMPOSER_CLIPBOARD_MIME = 'application/x-cindy-composer-clipboard-v1';
+const MAX_OVERSIZED_CLIPBOARD_TAGS = 50_000;
+const MAX_OVERSIZED_CLIPBOARD_ATOMS = 256;
+const MAX_OVERSIZED_CLIPBOARD_LIST_DEPTH = 32;
+// The supported session-message reference payload is 12K characters. Its
+// clipboard HTML may expand each character several-fold through entity
+// escaping, so the per-tag cap must cover that payload while remaining bounded.
+const MAX_OVERSIZED_CLIPBOARD_ATOM_TAG_LENGTH = 96_000;
+// A 12K agent-text reference may take about 72K after HTML escaping. Permit
+// multiple such references while keeping the temporary DOM parse bounded.
+const MAX_OVERSIZED_CLIPBOARD_ATOM_BYTES = 2_000_000;
+
+interface OversizedClipboardListItem {
+  marker: string;
+  continuationIndent: string;
+  firstParagraph: boolean;
+}
+
+interface OversizedClipboardList {
+  name: 'ol' | 'ul';
+  indent: string;
+  start: number;
+  marker: string;
+  separator: string;
+  itemCount: number;
+  currentItem: OversizedClipboardListItem | null;
+}
+
+function getOversizedClipboardHtmlBudget(textLength: number): number {
+  return Math.max(
+    BASE_OVERSIZED_CLIPBOARD_HTML_CHARS,
+    (textLength + MAX_OVERSIZED_CLIPBOARD_ATOM_BYTES) *
+      OVERSIZED_CLIPBOARD_HTML_CHARS_PER_TEXT_CHAR,
+  );
+}
+
+function getOpenClipboardListContext(
+  html: string,
+  text: string,
+): OversizedClipboardList | null {
+  const firstTagStart = html.indexOf('<');
+  if (firstTagStart < 0) return null;
+  const firstTag = readClipboardHTMLTag(html, firstTagStart);
+  if (!firstTag || firstTag.closing) return null;
+  const sliceData = readClipboardTagAttributes(firstTag).get('data-pm-slice');
+  const match = sliceData && /^(\d+) (\d+)(?: -(\d+))? (.+)$/.exec(sliceData);
+  if (!match || Number(match[1]) < 1 || Number(match[2]) < 1) return null;
+
+  let context: unknown;
+  try {
+    context = JSON.parse(match[4]);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(context)) return null;
+  let listName: 'ol' | 'ul' | null = null;
+  for (let index = 0; index < context.length; index += 2) {
+    if (context[index] === 'orderedList') listName = 'ol';
+    else if (context[index] === 'bulletList') listName = 'ul';
+  }
+  if (!listName) return null;
+
+  // Open ProseMirror slices omit the source list tags. The paired plain-text
+  // flavor still carries the selected item's exact marker and indentation.
+  const markerMatch = listName === 'ol'
+    ? /^([ \t]*)(\d+)([.)])([ \t]+)|^([ \t]*)(\d+)(、)/.exec(text)
+    : /^([ \t]*)([+*•-])([ \t]+)/.exec(text);
+  if (!markerMatch) return null;
+  const marker = markerMatch[0];
+  const isCjkOrderedMarker = listName === 'ol' && markerMatch[7] !== undefined;
+  const listMarker = listName === 'ol'
+    ? (isCjkOrderedMarker ? markerMatch[7] : markerMatch[3])
+    : markerMatch[2];
+  const start = listName === 'ol'
+    ? Number(isCjkOrderedMarker ? markerMatch[6] : markerMatch[2])
+    : 1;
+  if (!Number.isSafeInteger(start) || start < 1) return null;
+  const indent = listName === 'ol'
+    ? (isCjkOrderedMarker ? markerMatch[5] : markerMatch[1])
+    : markerMatch[1];
+  const separator = listName === 'ol'
+    ? (isCjkOrderedMarker ? '' : markerMatch[4])
+    : markerMatch[3];
+  return {
+    name: listName,
+    indent,
+    start,
+    marker: listMarker,
+    separator,
+    itemCount: 1,
+    currentItem: {
+      marker,
+      continuationIndent: ' '.repeat(expandedClipboardIndentWidth(marker)),
+      firstParagraph: true,
+    },
+  };
+}
+
+function expandedClipboardIndentWidth(text: string): number {
+  let column = 0;
+  for (const character of text) {
+    column += character === '\t' ? 4 - (column % 4) : 1;
+  }
+  return column;
+}
+
+interface ClipboardHTMLTag {
+  end: number;
+  name: string;
+  closing: boolean;
+  raw: string;
+}
+
+/** Read a single HTML tag without treating `>` inside quoted attributes as its end. */
+function readClipboardHTMLTag(html: string, start: number): ClipboardHTMLTag | null {
+  if (html[start] !== '<' || html.startsWith('<!--', start)) return null;
+  let index = start + 1;
+  while (/\s/.test(html[index] ?? '')) index += 1;
+  const closing = html[index] === '/';
+  if (closing) index += 1;
+  const nameStart = index;
+  while (/[A-Za-z0-9:-]/.test(html[index] ?? '')) index += 1;
+  if (index === nameStart) return null;
+  const name = html.slice(nameStart, index).toLowerCase();
+  let quote = '';
+  for (; index < html.length; index += 1) {
+    const character = html[index];
+    if (quote) {
+      if (character === quote) quote = '';
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      continue;
+    }
+    if (character === '>') {
+      const raw = html.slice(start, index + 1);
+      return {
+        end: index + 1,
+        name,
+        closing,
+        raw,
+      };
+    }
+  }
+  return null;
+}
+
+function decodeClipboardHTMLAttribute(value: string): string {
+  const decoder = document.createElement('textarea');
+  decoder.innerHTML = value;
+  return decoder.value;
+}
+
+function escapeClipboardHTMLAttribute(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+function readClipboardTagAttributes(
+  tag: ClipboardHTMLTag,
+  names?: Set<string>,
+): Map<string, string> {
+  const nameMatch = /^<\s*[A-Za-z0-9:-]+/.exec(tag.raw);
+  const attributes = new Map<string, string>();
+  if (!nameMatch) return attributes;
+  const source = tag.raw.slice(nameMatch[0].length, -1);
+  let index = 0;
+  while (index < source.length) {
+    while (/\s|\//.test(source[index] ?? '')) index += 1;
+    const nameStart = index;
+    while (/[A-Za-z0-9_:-]/.test(source[index] ?? '')) index += 1;
+    if (index === nameStart) {
+      index += 1;
+      continue;
+    }
+    const name = source.slice(nameStart, index).toLowerCase();
+    while (/\s/.test(source[index] ?? '')) index += 1;
+    let value = '';
+    if (source[index] === '=') {
+      index += 1;
+      while (/\s/.test(source[index] ?? '')) index += 1;
+      const quote = source[index] === '"' || source[index] === "'" ? source[index++] : '';
+      const valueStart = index;
+      if (quote) {
+        while (index < source.length && source[index] !== quote) index += 1;
+        value = source.slice(valueStart, index);
+        if (source[index] === quote) index += 1;
+      } else {
+        while (index < source.length && !/[\s>]/.test(source[index])) index += 1;
+        value = source.slice(valueStart, index);
+      }
+    }
+    if (!attributes.has(name) && (!names || names.has(name))) {
+      attributes.set(name, decodeClipboardHTMLAttribute(value));
+    }
+  }
+  return attributes;
+}
+
+const MENTION_CLIPBOARD_ATTRIBUTES = new Set([
+  'data-mention-chip',
+  'data-kind',
+  'data-label',
+  'data-path',
+  'data-titled',
+  'data-agent-text',
+  'data-agent-text-truncated',
+  'data-source-label',
+  'data-source-description',
+  'data-plugin-id',
+]);
+const QUOTE_CLIPBOARD_ATTRIBUTES = new Set([
+  'data-composer-quote',
+  'data-quote-text',
+  'data-source-path',
+  'data-start-line',
+  'data-end-line',
+]);
+const CLIPBOARD_MENTION_KINDS = new Set([
+  'agent',
+  'bot',
+  'browser-tab',
+  'desktop-window',
+  'dir',
+  'file',
+  'plugin-capability',
+  'plugin-resource',
+  'project',
+  'session',
+  'slash',
+  'todo',
+]);
+
+/**
+ * Rebuild only supported reference atoms from oversized clipboard HTML.
+ * The HTML parser never sees the original large body: a bounded tag scan extracts
+ * a small allowlisted atom set, and ordinary text remains in pasted-text chips.
+ */
+function parseOversizedStructuredClipboard(
+  html: string,
+  text: string,
+  schema: Schema,
+  editor: Editor | null,
+  displayForText: (text: string) => string,
+): Slice | null {
+  const htmlBudget = getOversizedClipboardHtmlBudget(text.length);
+  if (!html || html.length > htmlBudget || !editor) return null;
+
+  const atomTags: string[] = [];
+  const atomHtmlTextRanges: Array<{
+    start: number;
+    end: number;
+    order: number;
+    quoteSeparatorBefore?: boolean;
+    quoteSeparatorAfter?: boolean;
+  }> = [];
+  type PastedTextProjection =
+    | { kind: 'text'; text: string }
+    | { kind: 'plain-clipboard'; textLength: number; lineBreaks: number; continuationIndent: string };
+  const pastedTextHtmlRanges: Array<{
+    start: number;
+    end: number;
+    order: number;
+    projection: PastedTextProjection;
+  }> = [];
+  const clipboardLists: OversizedClipboardList[] = [];
+  const openListContext = getOpenClipboardListContext(html, text);
+  if (openListContext) clipboardLists.push(openListContext);
+  const openListContextDepth = clipboardLists.length;
+  const clipboardTextParts: string[] = [];
+  const pendingClipboardText: string[] = [];
+  let clipboardTextLength = 0;
+  let paragraphCount = 0;
+  let paragraphSeparatorIndex: number | null = null;
+  let paragraphHasContent = false;
+  let paragraphIsQuoteOnly = false;
+  let previousParagraphIsQuote = false;
+  let pendingInlineQuoteAtomIndex: number | null = null;
+  let alignmentOrder = 0;
+  let clipboardTextDecoder: HTMLTextAreaElement | null = null;
+  const flushClipboardText = (): boolean => {
+    if (pendingClipboardText.length === 0) return true;
+    try {
+      const decoder = clipboardTextDecoder ?? (clipboardTextDecoder = document.createElement('textarea'));
+      decoder.innerHTML = pendingClipboardText.join('');
+      const decoded = decoder.value;
+      clipboardTextParts.push(decoded);
+      clipboardTextLength += decoded.length;
+      pendingClipboardText.length = 0;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  let atomBytes = 0;
+  let tagCount = 0;
+  let activeAtom: { name: string; depth: number; index: number; textStart: number } | null = null;
+  let activePastedText: {
+    name: string;
+    depth: number;
+    textStart: number;
+    order: number;
+    projection: PastedTextProjection;
+  } | null = null;
+  let index = 0;
+  while (index < html.length) {
+    const start = html.indexOf('<', index);
+    if (start < 0) {
+      if (html.slice(index) && !activeAtom && !activePastedText) {
+        if (pendingInlineQuoteAtomIndex !== null) {
+          const quoteRange = atomHtmlTextRanges[pendingInlineQuoteAtomIndex];
+          if (quoteRange) quoteRange.quoteSeparatorAfter = true;
+          pendingInlineQuoteAtomIndex = null;
+        }
+        paragraphHasContent = true;
+        paragraphIsQuoteOnly = false;
+      }
+      pendingClipboardText.push(html.slice(index));
+      break;
+    }
+    if (start > index) {
+      if (!activeAtom && !activePastedText) {
+        if (pendingInlineQuoteAtomIndex !== null) {
+          const quoteRange = atomHtmlTextRanges[pendingInlineQuoteAtomIndex];
+          if (quoteRange) quoteRange.quoteSeparatorAfter = true;
+          pendingInlineQuoteAtomIndex = null;
+        }
+        paragraphHasContent = true;
+        paragraphIsQuoteOnly = false;
+      }
+      pendingClipboardText.push(html.slice(index, start));
+    }
+    if (html.startsWith('<!--', start)) {
+      const endComment = html.indexOf('-->', start + 4);
+      if (endComment < 0) return null;
+      index = endComment + 3;
+      continue;
+    }
+    const tag = readClipboardHTMLTag(html, start);
+    if (!tag) return null;
+    index = tag.end;
+    tagCount += 1;
+    if (tagCount > MAX_OVERSIZED_CLIPBOARD_TAGS) return null;
+    if (activePastedText) {
+      if (!tag.closing && tag.name === activePastedText.name) {
+        activePastedText.depth += 1;
+      } else if (tag.closing && tag.name === activePastedText.name) {
+        activePastedText.depth -= 1;
+        if (activePastedText.depth === 0) {
+          if (!flushClipboardText()) return null;
+          pastedTextHtmlRanges.push({
+            start: activePastedText.textStart,
+            end: clipboardTextLength,
+            order: activePastedText.order,
+            projection: activePastedText.projection,
+          });
+          activePastedText = null;
+        }
+      }
+      continue;
+    }
+    if (activeAtom) {
+      if (!tag.closing && tag.name === activeAtom.name) {
+        activeAtom.depth += 1;
+      } else if (tag.closing && tag.name === activeAtom.name) {
+        activeAtom.depth -= 1;
+        if (activeAtom.depth === 0) {
+          if (!flushClipboardText()) return null;
+          const atomRange = atomHtmlTextRanges[activeAtom.index];
+          if (!atomRange) return null;
+          atomRange.start = activeAtom.textStart;
+          atomRange.end = clipboardTextLength;
+          activeAtom = null;
+        }
+      }
+      if (activeAtom) continue;
+    }
+    if (tag.closing && tag.name === 'li') {
+      const currentList = clipboardLists.at(-1);
+      if (currentList) currentList.currentItem = null;
+    } else if (tag.closing && (tag.name === 'ol' || tag.name === 'ul')) {
+      const currentList = clipboardLists.at(-1);
+      if (!currentList || currentList.name !== tag.name) return null;
+      if (clipboardLists.length > openListContextDepth) clipboardLists.pop();
+    } else if (!tag.closing && (tag.name === 'ol' || tag.name === 'ul')) {
+      if (clipboardLists.length >= MAX_OVERSIZED_CLIPBOARD_LIST_DEPTH) return null;
+      const parentItem = clipboardLists.at(-1)?.currentItem;
+      const listAttrs = readClipboardTagAttributes(
+        tag,
+        new Set(['start', 'data-marker', 'data-separator']),
+      );
+      const isOrdered = tag.name === 'ol';
+      const parsedStart = Number(listAttrs.get('start'));
+      const startNumber =
+        Number.isSafeInteger(parsedStart) && parsedStart > 0 ? parsedStart : 1;
+      const rawMarker = listAttrs.get('data-marker');
+      const marker = isOrdered
+        ? rawMarker === ')' || rawMarker === '、'
+          ? rawMarker
+          : '.'
+        : rawMarker === '+' || rawMarker === '*' || rawMarker === '•'
+          ? rawMarker
+          : '-';
+      const rawSeparator = listAttrs.get('data-separator');
+      const separator =
+        isOrdered && marker === '、'
+          ? ''
+          : rawSeparator && /^[ \t]+$/.test(rawSeparator)
+            ? rawSeparator
+            : ' ';
+      clipboardLists.push({
+        name: tag.name,
+        indent: parentItem?.continuationIndent ?? '',
+        start: startNumber,
+        marker,
+        separator,
+        itemCount: 0,
+        currentItem: null,
+      });
+    } else if (!tag.closing && tag.name === 'li') {
+      const currentList = clipboardLists.at(-1);
+      if (!currentList) return null;
+      const itemNumber = currentList.start + currentList.itemCount;
+      if (!Number.isSafeInteger(itemNumber) || itemNumber < 1) return null;
+      currentList.itemCount += 1;
+      const itemMarker =
+        currentList.name === 'ol' ? `${itemNumber}${currentList.marker}` : currentList.marker;
+      const marker = `${currentList.indent}${itemMarker}${currentList.separator}`;
+      currentList.currentItem = {
+        marker,
+        continuationIndent: ' '.repeat(expandedClipboardIndentWidth(marker)),
+        firstParagraph: true,
+      };
+    }
+    if (!tag.closing && tag.name === 'p') {
+      paragraphSeparatorIndex = null;
+      paragraphHasContent = false;
+      paragraphIsQuoteOnly = false;
+      if (paragraphCount > 0) {
+        paragraphSeparatorIndex = pendingClipboardText.length;
+        pendingClipboardText.push(previousParagraphIsQuote ? '\n\n' : '\n');
+      }
+      paragraphCount += 1;
+      const listItem = clipboardLists.at(-1)?.currentItem;
+      if (listItem) {
+        pendingClipboardText.push(
+          listItem.firstParagraph ? listItem.marker : listItem.continuationIndent,
+        );
+        listItem.firstParagraph = false;
+      }
+    } else if (tag.closing && tag.name === 'p') {
+      previousParagraphIsQuote = paragraphIsQuoteOnly;
+      paragraphSeparatorIndex = null;
+      pendingInlineQuoteAtomIndex = null;
+    } else if (!tag.closing && tag.name === 'br') {
+      if (pendingInlineQuoteAtomIndex !== null) {
+        const quoteRange = atomHtmlTextRanges[pendingInlineQuoteAtomIndex];
+        if (quoteRange) quoteRange.quoteSeparatorAfter = true;
+        pendingInlineQuoteAtomIndex = null;
+      }
+      paragraphHasContent = true;
+      pendingClipboardText.push('\n');
+      const listItem = clipboardLists.at(-1)?.currentItem;
+      if (listItem) pendingClipboardText.push(listItem.continuationIndent);
+    }
+    if (tag.closing || (tag.name !== 'span' && tag.name !== 'div')) continue;
+
+    const isMention = /\bdata-mention-chip(?:\s|=|\/|>)/i.test(tag.raw);
+    const isQuote = /\bdata-composer-quote(?:\s|=|\/|>)/i.test(tag.raw);
+    const isPastedTextChip = /\bdata-pasted-text-chip(?:\s|=|\/|>)/i.test(tag.raw);
+    if (!isMention && !isQuote && !isPastedTextChip) continue;
+    if (isPastedTextChip) {
+      if (pendingInlineQuoteAtomIndex !== null) {
+        const quoteRange = atomHtmlTextRanges[pendingInlineQuoteAtomIndex];
+        if (quoteRange) quoteRange.quoteSeparatorAfter = true;
+        pendingInlineQuoteAtomIndex = null;
+      }
+      paragraphHasContent = true;
+      if (tag.name !== 'span' || tag.raw.length > htmlBudget) return null;
+      const attributes = readClipboardTagAttributes(
+        tag,
+        new Set([
+          'data-pasted-text-json',
+          'data-pasted-text-length',
+          'data-pasted-text-line-breaks',
+        ]),
+      );
+      let pastedText: string | undefined;
+      const jsonText = attributes.get('data-pasted-text-json');
+      if (jsonText !== undefined) {
+        try {
+          const parsed: unknown = JSON.parse(jsonText);
+          if (typeof parsed === 'string') pastedText = parsed;
+        } catch {
+          return null;
+        }
+      } else {
+        pastedText = readClipboardTagAttributes(
+          tag,
+          new Set(['data-pasted-text']),
+        ).get('data-pasted-text');
+      }
+      if (pastedText !== undefined && pastedText.length > text.length) return null;
+      if (!flushClipboardText()) return null;
+      const textStart = clipboardTextLength;
+      const order = alignmentOrder++;
+      const listItem = clipboardLists.at(-1)?.currentItem;
+      let projection: PastedTextProjection;
+      if (pastedText !== undefined) {
+        projection = {
+          kind: 'text',
+          text: listItem
+            ? pastedText.replace(/\n/g, `\n${listItem.continuationIndent}`)
+            : pastedText,
+        };
+      } else {
+        const rawLength = attributes.get('data-pasted-text-length');
+        const rawLineBreaks = attributes.get('data-pasted-text-line-breaks');
+        if (
+          rawLength === undefined ||
+          rawLineBreaks === undefined ||
+          !/^(?:0|[1-9]\d*)$/.test(rawLength) ||
+          !/^(?:0|[1-9]\d*)$/.test(rawLineBreaks)
+        ) {
+          return null;
+        }
+        const textLength = Number(rawLength);
+        const lineBreaks = Number(rawLineBreaks);
+        if (
+          !Number.isSafeInteger(textLength) ||
+          !Number.isSafeInteger(lineBreaks) ||
+          textLength <= LONG_PASTE_MAX_CHARS ||
+          textLength > text.length ||
+          lineBreaks < 0 ||
+          lineBreaks > textLength
+        ) {
+          return null;
+        }
+        projection = {
+          kind: 'plain-clipboard',
+          textLength,
+          lineBreaks,
+          continuationIndent: listItem?.continuationIndent ?? '',
+        };
+      }
+      if (!tag.raw.endsWith('/>')) {
+        activePastedText = {
+          name: tag.name,
+          depth: 1,
+          textStart,
+          order,
+          projection,
+        };
+      } else {
+        pastedTextHtmlRanges.push({
+          start: textStart,
+          end: textStart,
+          order,
+          projection,
+        });
+      }
+      continue;
+    }
+    if (isMention && tag.name !== 'span') return null;
+    if (tag.raw.length > MAX_OVERSIZED_CLIPBOARD_ATOM_TAG_LENGTH) return null;
+
+    const quoteSeparatorBefore =
+      isQuote && paragraphHasContent && clipboardLists.length === 0;
+    if (isQuote && !paragraphHasContent && clipboardLists.length === 0) {
+      paragraphIsQuoteOnly = true;
+      if (paragraphSeparatorIndex !== null) {
+        pendingClipboardText[paragraphSeparatorIndex] = '\n\n';
+      }
+    } else {
+      paragraphHasContent = true;
+      paragraphIsQuoteOnly = false;
+    }
+
+    const attributes = readClipboardTagAttributes(tag);
+    const allowed = isMention ? MENTION_CLIPBOARD_ATTRIBUTES : QUOTE_CLIPBOARD_ATTRIBUTES;
+    const safeAttributes = [...attributes]
+      .filter(([name]) => allowed.has(name))
+      .map(([name, value]) => ` ${name}="${escapeClipboardHTMLAttribute(value)}"`)
+      .join('');
+    if (isMention) {
+      const kind = attributes.get('data-kind');
+      if (!kind || !CLIPBOARD_MENTION_KINDS.has(kind) || !attributes.get('data-path')) return null;
+    } else if (!attributes.has('data-quote-text')) {
+      return null;
+    }
+    if (isMention && pendingInlineQuoteAtomIndex !== null) {
+      const quoteRange = atomHtmlTextRanges[pendingInlineQuoteAtomIndex];
+      if (quoteRange) quoteRange.quoteSeparatorAfter = true;
+      pendingInlineQuoteAtomIndex = null;
+    }
+    const safeTag = `<span${safeAttributes}></span>`;
+    atomBytes += safeTag.length;
+    if (!flushClipboardText()) return null;
+    const atomIndex = atomTags.length;
+    atomTags.push(`<p>${safeTag}</p>`);
+    atomHtmlTextRanges.push({
+      start: clipboardTextLength,
+      end: clipboardTextLength,
+      order: alignmentOrder++,
+      ...(quoteSeparatorBefore ? { quoteSeparatorBefore: true } : {}),
+    });
+    if (isQuote && clipboardLists.length === 0) pendingInlineQuoteAtomIndex = atomIndex;
+    if (!tag.raw.endsWith('/>')) {
+      activeAtom = { name: tag.name, depth: 1, index: atomIndex, textStart: clipboardTextLength };
+    }
+    if (atomTags.length > MAX_OVERSIZED_CLIPBOARD_ATOMS || atomBytes > MAX_OVERSIZED_CLIPBOARD_ATOM_BYTES) {
+      return null;
+    }
+  }
+
+  if (atomTags.length === 0) return null;
+  if (activeAtom) return null;
+  if (activePastedText) return null;
+  if (clipboardLists.length > openListContextDepth) return null;
+  if (!flushClipboardText()) return null;
+  const htmlClipboardText = clipboardTextParts.join('');
+  let atomSlice: Slice;
+  try {
+    const container = document.createElement('div');
+    container.innerHTML = atomTags.join('');
+    atomSlice = ProseMirrorDOMParser.fromSchema(schema).parseSlice(container);
+  } catch {
+    return null;
+  }
+
+  const atoms: ProseMirrorNode[] = [];
+  atomSlice.content.descendants((node) => {
+    if (node.type.name === 'mentionChip' || node.type.name === 'composerQuote') atoms.push(node);
+  });
+  if (atoms.length !== atomTags.length) return null;
+
+  const atomProjections: string[] = [];
+  const atomProjectionPunctuation: string[] = [];
+  for (const [atomIndex, atom] of atoms.entries()) {
+    const htmlRange = atomHtmlTextRanges[atomIndex];
+    if (!htmlRange) return null;
+    const projectionNodes = [atom];
+    let punctuation = '';
+    if (atom.type.name === 'mentionChip') {
+      const nextCodePoint = htmlClipboardText.codePointAt(htmlRange.end);
+      if (nextCodePoint !== undefined) {
+        const nextCharacter = String.fromCodePoint(nextCodePoint);
+        const belongsToFollowingAtom = atomHtmlTextRanges.some(
+          (range, candidateIndex) => candidateIndex !== atomIndex && range.start === htmlRange.end,
+        );
+        if (!belongsToFollowingAtom && /^\p{P}/u.test(nextCharacter)) {
+          punctuation = nextCharacter;
+          projectionNodes.push(schema.text(punctuation));
+        }
+      }
+    }
+    atomProjectionPunctuation.push(punctuation);
+    const paragraph = schema.nodes.paragraph?.create(null, Fragment.fromArray(projectionNodes));
+    if (!paragraph) return null;
+    try {
+      const projection = serializeEditorSlice(
+        editor,
+        new Slice(Fragment.from(paragraph), 0, 0),
+        { includeSelectionListContext: false },
+      );
+      if (!projection) return null;
+      atomProjections.push(projection);
+    } catch {
+      return null;
+    }
+  }
+
+  // Replace each atom's visible label in the extracted HTML text with its
+  // plain-text wire projection. Subsequent offsets then remain aligned even
+  // when an atom's display label differs in length from its serialized value.
+  const alignedClipboardParts: string[] = [];
+  const alignedAtomOffsets: number[] = Array(atoms.length);
+  const alignmentEvents = [
+    ...atomHtmlTextRanges.map((range, atomIndex) => ({
+      ...range,
+      // Punctuation is included in the wire projection below; consume its
+      // source character here so the following alignment events see it once.
+      end: range.end + atomProjectionPunctuation[atomIndex].length,
+      kind: 'atom' as const,
+      atomIndex,
+    })),
+    ...pastedTextHtmlRanges.map((range) => ({ ...range, kind: 'pasted-text' as const })),
+  ].sort((left, right) => left.start - right.start || left.end - right.end || left.order - right.order);
+  let htmlTextCursor = 0;
+  let alignedTextLength = 0;
+  for (const event of alignmentEvents) {
+    const range = event;
+    if (!range || range.start < htmlTextCursor || range.end < range.start) return null;
+    const precedingText = htmlClipboardText.slice(htmlTextCursor, range.start);
+    alignedClipboardParts.push(precedingText);
+    alignedTextLength += precedingText.length;
+    if (event.kind === 'atom') {
+      if (event.quoteSeparatorBefore) {
+        alignedClipboardParts.push('\n\n');
+        alignedTextLength += 2;
+      }
+      alignedAtomOffsets[event.atomIndex] = alignedTextLength;
+      const projection = atomProjections[event.atomIndex];
+      alignedClipboardParts.push(projection);
+      alignedTextLength += projection.length;
+      if (event.quoteSeparatorAfter) {
+        alignedClipboardParts.push('\n\n');
+        alignedTextLength += 2;
+      }
+    } else {
+      if (event.projection.kind === 'text') {
+        alignedClipboardParts.push(event.projection.text);
+        alignedTextLength += event.projection.text.length;
+      } else {
+        const projectedLength =
+          event.projection.textLength + event.projection.lineBreaks * event.projection.continuationIndent.length;
+        const projectedText = text.slice(alignedTextLength, alignedTextLength + projectedLength);
+        if (projectedText.length !== projectedLength) return null;
+        let lineBreakCount = 0;
+        for (let index = 0; index < projectedText.length; index += 1) {
+          if (projectedText.charCodeAt(index) === 10) lineBreakCount += 1;
+        }
+        if (lineBreakCount !== event.projection.lineBreaks) return null;
+        alignedClipboardParts.push(projectedText);
+        alignedTextLength += projectedText.length;
+      }
+    }
+    htmlTextCursor = range.end;
+  }
+  alignedClipboardParts.push(htmlClipboardText.slice(htmlTextCursor));
+  const alignedClipboardText = alignedClipboardParts.join('');
+  // Verify the whole document once, then trust these HTML-derived offsets. A
+  // per-atom uniqueness scan would revisit the multi-megabyte body up to 256
+  // times for an otherwise valid clipboard.
+  if (alignedClipboardText !== text) return null;
+
+  const output: ProseMirrorNode[] = [];
+  const createPastedTextCard = (value: string): ProseMirrorNode | null => {
+    if (!value) return null;
+    const nodeType = schema.nodes.pastedTextChip;
+    return nodeType ? nodeType.create({ text: value, display: displayForText(value) }) : null;
+  };
+  let cursor = 0;
+  for (const [atomIndex, atom] of atoms.entries()) {
+    const projection = atomProjections[atomIndex];
+    const atomStart = alignedAtomOffsets[atomIndex];
+    if (
+      !Number.isInteger(atomStart) ||
+      atomStart < cursor ||
+      !text.startsWith(projection, atomStart)
+    ) return null;
+
+    let textEnd = atomStart;
+    let nextCursor = atomStart + projection.length;
+    if (atom.type.name === 'composerQuote') {
+      // A standalone quote serializes as a separate block. Those separators are
+      // supplied by the serializer when the atom is reconstructed below.
+      if (textEnd >= cursor + 2 && text.slice(textEnd - 2, textEnd) === '\n\n') textEnd -= 2;
+      if (text.slice(nextCursor, nextCursor + 2) === '\n\n') nextCursor += 2;
+    }
+    const textPart = text.slice(cursor, textEnd);
+    if (textPart) {
+      const card = createPastedTextCard(textPart);
+      if (!card) return null;
+      output.push(card);
+    }
+    output.push(atom);
+    if (atomProjectionPunctuation[atomIndex]) {
+      output.push(schema.text(atomProjectionPunctuation[atomIndex]));
+    }
+    cursor = nextCursor;
+  }
+
+  const tail = text.slice(cursor);
+  if (tail) {
+    const card = createPastedTextCard(tail);
+    if (!card) return null;
+    output.push(card);
+  }
+
+  if (!output.some((node) => node.type.name === 'pastedTextChip')) return null;
+  const paragraph = schema.nodes.paragraph?.create(null, Fragment.fromArray(output));
+  if (!paragraph) return null;
+  const candidate = new Slice(Fragment.from(paragraph), 0, 0);
+  if (
+    serializeEditorSlice(editor, candidate, { includeSelectionListContext: false }) !== text
+  )
+    return null;
+  // The paragraph is only a serialization context. Keep its contents open so
+  // the paste joins an existing paragraph at the caret like a pasted inline
+  // chip, rather than splitting the surrounding paragraph into blocks.
+  return new Slice(candidate.content, 1, 1);
+}
+
+function handleOversizedPastedTextChipClipboard(
+  view: EditorView,
+  event: ClipboardEvent,
+  deleteSelection: boolean,
+  allowDeleteSelection = true,
+): boolean {
+  const { selection } = view.state;
+  if (selection.empty) return false;
+  const slice = selection.content();
+  let containsOversizedPastedText = false;
+  slice.content.descendants((node) => {
+    if (
+      node.type.name === 'pastedTextChip' &&
+      (node.attrs as PastedTextChipAttrs).text.length > LONG_PASTE_MAX_CHARS
+    ) {
+      containsOversizedPastedText = true;
+      return false;
+    }
+    return !containsOversizedPastedText;
+  });
+  if (!containsOversizedPastedText) return false;
+  const clipboard = event.clipboardData;
+  if (!clipboard) return false;
+
+  // Keep the bounded Cindy representation for an internal round trip while
+  // exposing only the lossless plain flavor to external rich-text targets.
+  const serialized = view.serializeForClipboard(slice);
+  event.preventDefault();
+  clipboard.clearData('text/html');
+  clipboard.setData(CINDY_COMPOSER_CLIPBOARD_MIME, serialized.dom.innerHTML);
+  clipboard.setData('text/plain', serialized.text);
+  if (deleteSelection && allowDeleteSelection) {
+    view.dispatch(view.state.tr.deleteSelection().scrollIntoView());
+  }
+  return true;
+}
+
+function handleOversizedPastedTextChipDrag(view: EditorView, event: DragEvent): boolean {
+  const transfer = event.dataTransfer;
+  const target = event.target;
+  if (!transfer || !(target instanceof Element)) return false;
+
+  let slice: Slice | null = null;
+  let nodeSelection: NodeSelection | null = null;
+  if (!view.state.selection.empty) {
+    const selected = view.state.selection.content();
+    let containsOversizedChip = false;
+    selected.content.descendants((node) => {
+      if (node.type.name === 'pastedTextChip' &&
+          (node.attrs as PastedTextChipAttrs).text.length > LONG_PASTE_MAX_CHARS) {
+        containsOversizedChip = true;
+        return false;
+      }
+      return !containsOversizedChip;
+    });
+    if (containsOversizedChip) slice = selected;
+  }
+
+  if (!slice) {
+    const chip = target.closest<HTMLElement>('[data-pasted-text-chip]');
+    if (!chip) return false;
+    let nodePosition: number | null = null;
+    view.state.doc.descendants((node, position) => {
+      if (node.type.name !== 'pastedTextChip' ||
+          (node.attrs as PastedTextChipAttrs).text.length <= LONG_PASTE_MAX_CHARS) return;
+      const nodeDOM = view.nodeDOM(position);
+      if (nodeDOM === chip || (nodeDOM instanceof HTMLElement && chip.contains(nodeDOM))) {
+        nodePosition = position;
+        return false;
+      }
+      return true;
+    });
+    if (nodePosition === null) return false;
+    nodeSelection = NodeSelection.create(view.state.doc, nodePosition);
+    slice = nodeSelection.content();
+  }
+
+  const serialized = view.serializeForClipboard(slice);
+  const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+  const copyModifier = isMac ? event.altKey : event.ctrlKey;
+  transfer.clearData();
+  transfer.setData(CINDY_COMPOSER_CLIPBOARD_MIME, serialized.dom.innerHTML);
+  transfer.setData('text/plain', serialized.text);
+  transfer.effectAllowed = 'copyMove';
+  view.dragging = { slice: serialized.slice, move: !copyModifier };
+  return true;
 }
 
 export function ChatInput({
@@ -2570,6 +3464,14 @@ export function ChatInput({
     },
     [],
   );
+  const insertPastedTextChip = (view: EditorView, text: string) => {
+    const display = tRef.current('newChat.pastedText.chipLabel', {
+      lines: countPasteLines(text),
+    });
+    const node = view.state.schema.nodes.pastedTextChip.create({ text, display });
+    view.dispatch(view.state.tr.replaceSelectionWith(node).scrollIntoView());
+  };
+
   const editor = useEditor({
     // React receives only the narrow snapshots above; Tiptap keeps ordinary
     // transactions inside its editor view instead of rerendering ChatInput.
@@ -2658,7 +3560,44 @@ export function ChatInput({
         ),
       },
       handleDOMEvents: {
-        dragstart: (_view, event) => {
+        copy: (view, event) => handleOversizedPastedTextChipClipboard(view, event, false),
+        cut: (view, event) => handleOversizedPastedTextChipClipboard(
+          view,
+          event,
+          true,
+          view.editable && !composerMutationLockedRef.current,
+        ),
+        paste: (view, event) => {
+          const clipboard = event.clipboardData;
+          if (!clipboard || view.composing || !view.editable) return false;
+          const text = clipboard.getData('text/plain');
+          if (
+            text.length <= LONG_PASTE_MAX_CHARS ||
+            Array.from(clipboard.items).some((item) => item.kind === 'file')
+          ) return false;
+
+          // Never hand multi-megabyte clipboard HTML to ProseMirror. A bounded
+          // extractor can preserve Cindy reference atoms while ordinary text
+          // stays folded in the existing paste-card node.
+          event.preventDefault();
+          if (composerMutationLockedRef.current) return true;
+          onComposerTypingRef.current?.();
+          const structuredSlice = parseOversizedStructuredClipboard(
+            clipboard.getData(CINDY_COMPOSER_CLIPBOARD_MIME) || clipboard.getData('text/html'),
+            text,
+            view.state.schema,
+            editorRef.current,
+            (value) => tRef.current('newChat.pastedText.chipLabel', { lines: countPasteLines(value) }),
+          );
+          if (structuredSlice) {
+            view.dispatch(view.state.tr.replaceSelection(structuredSlice).scrollIntoView());
+          } else {
+            insertPastedTextChip(view, text);
+          }
+          return true;
+        },
+        dragstart: (view, event) => {
+          if (handleOversizedPastedTextChipDrag(view, event as DragEvent)) return true;
           const target = event.target;
           if (!(target instanceof HTMLElement)) return false;
           if (
@@ -2773,11 +3712,7 @@ export function ChatInput({
         // 1. 长文本 → 折叠为 PastedTextChip(点击预览,发送时原文内联)。
         if (text && isLongPasteText(text)) {
           event.preventDefault();
-          const display = tRef.current('newChat.pastedText.chipLabel', {
-            lines: countPasteLines(text),
-          });
-          const node = view.state.schema.nodes.pastedTextChip.create({ text, display });
-          view.dispatch(view.state.tr.replaceSelectionWith(node).scrollIntoView());
+          insertPastedTextChip(view, text);
           return true;
         }
 
@@ -3490,18 +4425,6 @@ export function ChatInput({
     (text: string) => {
       const currentEditor = editorRef.current;
       if (!currentEditor || !pastedTextEditTarget) return;
-
-      // PastedTextChip 把原文写进 data-pasted-text 以支持复制回环；编辑后
-      // 超过同一硬上限时降级为普通文本，避免超大 DOM attribute 重新引入卡顿。
-      if (text.length > LONG_PASTE_MAX_CHARS) {
-        replacePastedTextChipWithPlainText(
-          currentEditor,
-          pastedTextEditTarget.nodePos,
-          pastedTextEditTarget.originalText,
-          text,
-        );
-        return;
-      }
 
       const nextAttrs =
         text.length === 0
