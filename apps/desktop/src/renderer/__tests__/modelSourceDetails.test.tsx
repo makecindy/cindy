@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useProviderWeeklyQuota } from '@/components/new-chat/useProviderWeeklyQuota';
 import React from 'react';
 import en from '../i18n/locales/en/common.json';
 import zhCN from '../i18n/locales/zh-CN/common.json';
@@ -75,7 +76,6 @@ import {
   ModelSourceDetails,
   ModelSourceUsageProvider,
 } from '@/components/new-chat/ModelSourceDetails';
-import { useProviderWeeklyQuota } from '@/components/new-chat/useProviderWeeklyQuota';
 import { SessionSubscriptionAccountProvider } from '@/components/new-chat/SessionSubscriptionAccount';
 import { withSourceRouteProviders } from '@/features/model-groups/sourceRouteProviders';
 
@@ -141,6 +141,138 @@ afterEach(() => {
 });
 
 describe('model source second line', () => {
+  it.each([true, false])('keeps the GLM row independent of Step Plan (GLM ready: %s)', async glmReady => {
+    const mixed: ProviderView = {
+      ...provider('mixed-step-glm'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: {
+        pi: { upstream: 'https://api.stepfun.com/step_plan', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://api.z.ai/api/coding/paas/v4', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => agent === 'codex'
+      ? glmReady ? {
+          status: 'ready', stale: false, snapshot: {
+            kind: 'zhipu-coding-plan-quota', level: 'pro', noPlan: false, fetchedAt: now,
+            fiveHour: { usedPercent: 25, resetsAt: null }, weekly: null,
+          },
+        } : { status: 'unavailable', error: 'no-credentials' }
+      : {
+          status: 'ready', stale: false, snapshot: {
+            kind: 'stepfun-plan-quota', fetchedAt: now,
+            buckets: [{ total: '100', remaining: '61', usedPercent: 39, resetsAt: null, expiresAt: now + 2000 }],
+          },
+        });
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[mixed]} scope={local}>
+          <ModelSourceDetails providerId={mixed.id} label="GLM model" modelId="glm-5" agent="codex" />
+          <ModelSourceDetails providerId={mixed.id} label="Step model" modelId="step-5" agent="pi" />
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent)).toEqual([undefined, 'codex']);
+      const [glm, step] = view.container.querySelectorAll('[data-model-source-details]');
+      expect(glm.textContent).not.toContain('61%');
+      if (glmReady) {
+        expect(glm.textContent).toContain('PRO');
+        expect(glm.textContent).toContain('75%');
+      } else {
+        expect(glm.textContent).toBe('GLM model');
+      }
+      expect(step.textContent).toContain('61%');
+      expect(step.textContent).not.toContain('PRO');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([false, true])('shows each GLM runtime only its own quota (Codex has key: %s)', async codexHasKey => {
+    const glm: ProviderView = {
+      ...provider('mixed-glm'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: {
+        'claude-code': { upstream: 'https://api.deepseek.com/anthropic', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://api.z.ai/api/coding/paas/v4', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://api.z.ai/api/coding/paas/v4', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) =>
+      agent === 'pi' || (agent === 'codex' && codexHasKey) ? {
+        status: 'ready', stale: false, snapshot: {
+          kind: 'zhipu-coding-plan-quota', level: agent === 'pi' ? 'pro' : 'lite', noPlan: false, fetchedAt: now,
+          fiveHour: { usedPercent: agent === 'pi' ? 25 : 60, resetsAt: null }, weekly: null,
+        },
+      } : { status: 'unavailable', error: 'no-credentials' });
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[glm]} scope={local}>
+          <ModelSourceDetails providerId={glm.id} label="Pi model" modelId="glm-5" agent="pi" />
+          <ModelSourceDetails providerId={glm.id} label="Codex model" modelId="glm-5" agent="codex" />
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent)).toEqual(['codex', 'pi']);
+      const [pi, codex] = view.container.querySelectorAll('[data-model-source-details]');
+      expect(pi.textContent).toContain('PRO');
+      expect(pi.textContent).toContain('75%');
+      if (codexHasKey) {
+        expect(codex.textContent).toContain('LITE');
+        expect(codex.textContent).toContain('40%');
+      } else {
+        expect(codex.textContent).toBe('Codex model');
+      }
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['lite', 'pro', 'max'])('shows the returned GLM %s tier and both reset windows', async level => {
+    const glm: ProviderView = {
+      ...provider('glm-plan'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { codex: { upstream: 'https://api.z.ai/api/coding/paas/v4', authStrategy: 'api-key-header' } },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'zhipu-coding-plan-quota', level, noPlan: false, fetchedAt: now,
+        fiveHour: { usedPercent: 90, resetsAt: now + 2_000 },
+        weekly: { usedPercent: 50, resetsAt: now + 259_200_000 },
+      },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[glm]} scope={local}>
+          {details(glm.id, 'glm-5')}
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      const row = view.container.querySelector('[data-model-source-details]');
+      expect(row?.textContent).toContain(level.toUpperCase());
+      expect(row?.textContent).toContain('2秒 10%');
+      expect(row?.getAttribute('title')).toContain('quotaCard.fiveHourLabel · 2秒 · 剩余 10%');
+      expect(row?.getAttribute('title')).toContain('quotaCard.weeklyLabel · 3天 · 剩余 50%');
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(row?.textContent).toContain('3天 50%');
+      expect(row?.getAttribute('title')).not.toContain('剩余 10%');
+      view.unmount();
+      render(
+        <ModelSourceUsageProvider providers={[glm]} scope={{ deviceId: 'remote-peer' }}>
+          {details(glm.id, 'glm-5')}
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(new RegExp(level.toUpperCase()))).toBeNull();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   // Unit/jsdom: model details and the rail both use the local official route, never
   // its remote namesake, and the rail falls back to the next live limit after reset.
   it('shows Command Code plan and all windows locally and excludes expired windows from the rail', async () => {
