@@ -21,7 +21,13 @@ import { MessageReadAloudContext } from '@/components/chat/MessageReadAloudConte
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
-import { isHiddenPendingQueueClientId, mapVisibleQueueTargetIndex } from '@cindy/maker-shared/queue';
+import {
+  hasBlockingQueueInteractionLock,
+  isExecutionPausedLocks,
+  isHiddenPendingQueueClientId,
+  isQueueEffectivelyPaused,
+  mapVisibleQueueTargetIndex,
+} from '@cindy/maker-shared/queue';
 import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 /**
  * CCAgentSessionView
@@ -304,6 +310,9 @@ import {
   resolveManualCompactChannel,
   useAgentCapabilities,
 } from '@/hooks/useAgentCapabilities';
+import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud';
+import { RejectedCompanionSessionBanner } from '@/features/bots/CompanionShadowBanner';
+import { refreshCompanionCloud } from '@/features/bots/companionCloudStore';
 import { useLiveErrorSourceProvider } from '@/hooks/useLiveErrorSourceProvider';
 import { resolveFastSupported } from '@/lib/providerModels';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
@@ -2282,6 +2291,11 @@ function CCAgentSessionContent({
   });
   // 待切到插件引擎(docs/plans/acp-plugin-bridge.md)的意图只交给模型选择器呈现；内置引擎的展示、
   // 能力、登录检查与发送只看切到内置引擎的意图，与没有插件引擎时一致。
+  const rejectedByCompanionHome = !!error?.includes(SHADOWED_COMPANION_INPUT_MESSAGE);
+  useEffect(() => {
+    // The queue projection and the companion-home notification arrive independently.
+    if (rejectedByCompanionHome && !remoteDeviceId) refreshCompanionCloud();
+  }, [rejectedByCompanionHome, remoteDeviceId, sessionId]);
   const agentSwitchIntent = builtinAgentSwitchIntent(storedAgentSwitchIntent);
   const pluginEngineSwitchIntent = pluginEngineAgentSwitchIntent(storedAgentSwitchIntent);
   useBotIslandVisibleSession(
@@ -3097,15 +3111,18 @@ function CCAgentSessionContent({
     () => hasTurnResponse(messages, startingInputClientId), [messages, startingInputClientId],
   );
   const receivedTerminalStatus = Boolean(sessionId && hasStartingTerminal(sessionId));
+  const executionPaused = isExecutionPausedLocks(queueInteractionLocks);
+  const effectiveQueuePaused = isQueueEffectivelyPaused({ queuePaused, queueInteractionLocks });
+  const hasBlockingQueueLock = hasBlockingQueueInteractionLock(queueInteractionLocks);
   // A retained error belongs to the previous turn until running clears it.
   // Only a newly received terminal event may settle this send's preparation.
   const settledStartingSessions = useMemo(() => new Set(
     statusAgentDeviceId && sessionId && (agentStatus.isRunning || receivedRemoteResponse || receivedTerminalStatus
-      || queuePaused || credentialSwitchWait
+      || effectiveQueuePaused || credentialSwitchWait
       || pendingPermission || pendingAskUser || pendingPluginSetup || pendingPlanReview)
       ? [sessionId] : [],
   ), [statusAgentDeviceId, sessionId, agentStatus.isRunning, receivedRemoteResponse, receivedTerminalStatus,
-    queuePaused, credentialSwitchWait,
+    effectiveQueuePaused, credentialSwitchWait,
     pendingPermission, pendingAskUser, pendingPluginSetup, pendingPlanReview]);
   const startingSessions = useStartingSessionIds(settledStartingSessions);
   const waitingRemoteStart = Boolean(statusAgentDeviceId && sessionId
@@ -5897,7 +5914,7 @@ function CCAgentSessionContent({
   const voiceModeBlocked = Boolean(pendingPermission || pendingPlanReview
     || pendingPluginSetup || pendingIssueConfirm || pendingRenameSessionsConfirm
     || pendingGhostGrantConfirm || pendingRemoteDesktopConfirmation || pendingInputHandoff || sessionBinding.attached
-    || remoteHandoffPreparing || cindyMakeInputLocked || queuePaused);
+    || remoteHandoffPreparing || cindyMakeInputLocked || effectiveQueuePaused);
   // The host reads these live through the composer slot, so a pause cannot be undone by Resume.
   const voicePageBlocked = remoteHandoffPreparing || cindyMakeInputLocked;
   // A settings drawer or a secondary window can cover the card: then it takes no spoken answer.
@@ -6983,6 +7000,8 @@ function CCAgentSessionContent({
   const reselectFailedModel = !readOnly && !remoteWritesBlocked && session?.source !== 'review'
     ? sharedTaskRecovery.openModelPicker : undefined;
   const queueNotices = <>
+            {rejectedByCompanionHome && sessionId && !remoteDeviceId && !botChatIdentity && !readOnly
+              ? <RejectedCompanionSessionBanner sessionId={sessionId} /> : null}
             {/* Error display.
               - agentKind 传到 ErrorBanner 让 codex 401 / Missing bearer 不仅在远端
                 能 hide Retry (走 syncCodexAuth 引导), 本地 codex session 401 也能
@@ -7192,11 +7211,18 @@ function CCAgentSessionContent({
       footer={<>
         {queueNotices}
         {queueAbortPending && <div role="status" className="flex min-h-8 items-center gap-2 text-12 text-[var(--text-secondary)]"><Spinner size={14} />{t('newChat.pendingQueue.stopping')}</div>}
-        {queuePaused && visiblePendingQueue.length > 0 && !queueAbortPending && <div className="flex items-center justify-between gap-2 py-2 text-12 text-[var(--text-secondary)]">
-          <span>{t('newChat.pendingQueue.pausedFooter')}</span>
-          <button type="button" disabled={readOnly} onClick={resumeQueue} className="min-h-8 rounded-lg px-2 hover:bg-[var(--surface-hover)]">{t('newChat.pendingQueue.resumeAction')}</button>
+        {effectiveQueuePaused && visiblePendingQueue.length > 0 && !queueAbortPending && <div className="flex items-center justify-between gap-2 py-2 text-12 text-[var(--text-secondary)]">
+          <span>{t(queuePaused ? 'newChat.pendingQueue.pausedFooter' : 'newChat.pendingQueue.executionPausedFooter')}</span>
+          <button
+            type="button"
+            disabled={readOnly || hasBlockingQueueLock}
+            onClick={resumeQueue}
+            className="min-h-8 rounded-lg px-2 enabled:hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:opacity-50"
+          >
+            {t('newChat.pendingQueue.resumeAction')}
+          </button>
         </div>}
-        {steerUnsupported && visiblePendingQueue.length > 0 && agentStatus.isRunning && !queuePaused && !queueAbortPending && (
+        {steerUnsupported && visiblePendingQueue.length > 0 && agentStatus.isRunning && !effectiveQueuePaused && !queueAbortPending && (
           <div role="status" className="flex min-h-8 items-center py-2 text-12 text-[var(--text-secondary)]">
             {t('newChat.pendingQueue.steerUnsupportedNotice')}
           </div>
@@ -7980,9 +8006,13 @@ function CCAgentSessionContent({
                   queueEditingClientId={activeQueueComposerEdit?.clientId ?? null}
                   onQueueEditSubmit={submitQueueComposerEdit}
                   onQueueEditCancel={cancelQueueComposerEdit}
-                  // Without same-turn input, Enter and Cmd/Ctrl+Enter both queue and the send tip offers no steer.
-                  onQueueSteer={steerUnsupported ? undefined : steerQueuedMessage}
+                  // Without same-turn input (or while execution-paused), Enter and Cmd/Ctrl+Enter both queue and the send tip offers no steer.
+                  onQueueSteer={steerUnsupported || executionPaused ? undefined : steerQueuedMessage}
                   steeringQueueClientIds={steeringQueueClientIds}
+                  completedReplyRevision={viewVisible && session?.id === sessionId && session?.lastTurnEndedAt
+                    && (session.activeTurnStartedAt ?? 0) < session.lastTurnEndedAt
+                    && sideChatMessages.findLast(m => m.role === 'user' || m.role === 'assistant' || m.role === 'error')?.role === 'assistant'
+                    ? session.lastTurnEndedAt : null}
                   messages={sideChatMessages}
                   placeholder={
                     botChatIdentity

@@ -15,7 +15,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { isShareableThreadReply } from '../../../desktop/src/main/maker-ipc/chatServerThreads.js';
 import { createChatGroupQuote } from '../../../desktop/src/main/maker-ipc/chatGroupQuote.js';
-import { createChatServerAgentTools } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
+import { createChatServerAgentTools, type GroupMessageWriteGuard } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import { CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFailure, rateLimitDeadline, retryableResponse } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { chatWorkBackoffMs } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import type { BotGroupLaneTerminal } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
@@ -75,7 +75,7 @@ type DesktopGroupList = { self: string; rooms: DesktopGroupRead[] };
 
 export interface HostGroupEntryPorts {
   request<T>(route: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string,
-    beforeHop?: () => void, readOnly?: boolean): Promise<T>;
+    beforeHop?: () => void, readOnly?: boolean, prepareHop?: () => Promise<void> | void): Promise<T>;
   captureAccess(peer: string, write: boolean): () => void;
   hasViewer?(groupId?: string): boolean;
   hasDesktopViewer?(): boolean;
@@ -89,6 +89,7 @@ export interface HostGroupEntryPorts {
   subscribeAuth?(listener: () => void): () => void;
   execution?: {
     deviceId(): string | null;
+    companionCanClaim?(botId: string): boolean;
     bind(scope: HostGroupExecutionScope): HostGroupExecutionBindings;
     log(error: ReturnType<typeof chatErrorDiagnostic>): void;
   };
@@ -483,7 +484,11 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     // Internal action preflights do not create a viewing lease.
     if (!summaryOnly && !writeAuthority.getStore()) changes?.watchRoom(person.self, id, s.cursor);
     return {
-      ...projection.summary(s, false, includeExecution ? { ...person.capabilities, groupAssistant: person.assistant !== null } : person.capabilities),
+      // The internal list backs both the schedule picker and the restricted resource list.
+      // Keep the server capability in the shared cache and restrict it at the resource boundary.
+      ...projection.summary(s, false, summaryOnly || includeExecution
+        ? { ...person.capabilities, groupAssistant: person.assistant !== null }
+        : person.capabilities),
       ...(!summaryOnly ? projection.readPosition(s) : {}),
       projectDir: null, speakingBotIds: [], planningBotId: null, openPlan: null,
       messages, hasMoreBefore: !summaryOnly && page.length === MAX_MESSAGES,
@@ -513,7 +518,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     reads.set(id, entry);
     return entry.promise;
   };
-  const listGroups = () => fresh(listRead) ?? (listRead = startRead(async () => {
+  const listGroupSummaries = () => fresh(listRead) ?? (listRead = startRead(async () => {
     const rooms = await cachedRooms();
     const visible = new Set(rooms.map(room => room.id));
     for (const id of summaryReads.keys()) if (!visible.has(id)) summaryReads.delete(id);
@@ -667,10 +672,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     },
     listGroups: () => safe(async () => {
       const current = captureScope();
-      const [groups, person] = await Promise.all([listGroups(), identity()]);
+      const [groups, person] = await Promise.all([listGroupSummaries(), identity()]);
       if (!current()) throw new Error('OWNER_CHANGED');
       changes?.watchList(person.self, groups.map(group => group.id));
-      return { groups };
+      return { groups: groups.map(({ supportsGroupAssistant: _supports, assistantEnabled: _enabled, ...room }) => room) };
     }),
     getGroup: id => safe(async () => ({ group: await detail(chatId.parse(id), false) })),
     getExecutionGroup: id => safe(async () => ({ group: await detail(chatId.parse(id), false, true) })),
@@ -719,32 +724,41 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       return {};
     }),
   };
-  const agentRequest: ChatRequest = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string): Promise<T> => {
+  const agentRequest = async <T>(
+    route: string, method = 'GET', body?: unknown, actorId?: string, guard?: GroupMessageWriteGuard,
+  ): Promise<T> => {
     const current = captureScope();
     const assertCurrent = () => {
       if (!current() || (method !== 'GET' && ports.profileHeld())) throw new Error('OWNER_CHANGED');
     };
     assertCurrent();
-    const result = await ports.request<T>(route, new AbortController().signal, method, body, actorId, assertCurrent);
+    const result = await ports.request<T>(route, new AbortController().signal, method, body, actorId, () => {
+      assertCurrent();
+      guard?.check?.();
+    }, undefined, guard?.prepare ? () => {
+      assertCurrent();
+      return guard.prepare?.();
+    } : undefined);
     assertCurrent();
     return result;
   };
+  async function ensureAgentToolsReady() {
+    const nextIdentity = await identity();
+    if (latestIdentity && latestIdentity.self !== nextIdentity.self) {
+      personalList = createConversationListState();
+      personalListSyncedAt = -Infinity;
+    }
+    latestIdentity = nextIdentity;
+    if (
+      chatGroupCapabilities(latestIdentity.me).supportsListRemoval &&
+      now() - personalListSyncedAt >= LIST_TTL_MS
+    ) {
+      await personalList.sync((route, method, body) => agentRequest(route, method, body));
+      personalListSyncedAt = now();
+    }
+  }
   const agentTools = createChatServerAgentTools({
-    async ensureReady() {
-      const nextIdentity = await identity();
-      if (latestIdentity && latestIdentity.self !== nextIdentity.self) {
-        personalList = createConversationListState();
-        personalListSyncedAt = -Infinity;
-      }
-      latestIdentity = nextIdentity;
-      if (
-        chatGroupCapabilities(latestIdentity.me).supportsListRemoval &&
-        now() - personalListSyncedAt >= LIST_TTL_MS
-      ) {
-        await personalList.sync((route, method, body) => agentRequest(route, method, body));
-        personalListSyncedAt = now();
-      }
-    },
+    ensureReady: ensureAgentToolsReady,
     selfId: () => latestIdentity?.self ?? '',
     supportsMessageSearch: () => (latestIdentity?.me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1,
     supportsListRemoval: () => latestIdentity ? chatGroupCapabilities(latestIdentity.me).supportsListRemoval : false,
@@ -759,6 +773,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       };
     },
     api: agentRequest,
+    postMessage: (roomId, body, actorId, guard) =>
+      agentRequest(`/conversations/${roomId}/messages`, 'POST', body, actorId, guard),
     changed: emitChanged,
     isHiddenRoom: roomId => personalList.hidden(roomId),
     recentSnapshot: id => validatedSnapshot(agentRequest, id),
@@ -772,7 +788,22 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
     },
     localBot: actorId => latestIdentity?.executionDirectory.localBot(actorId),
-    assistantSessions: () => ({}),
+    assistantActorId: () => latestIdentity?.assistant ?? null,
+    canPostAsBot: actorId => {
+      const actor = latestIdentity?.directory.get(actorId);
+      if (!actor || actor.kind !== 'bot' || actor.disabled) return false;
+      const profile = latestIdentity?.executionDirectory.localBot(actorId);
+      if (!profile || profile.status !== 'active') return false;
+      const deviceId = ports.execution?.deviceId();
+      return !!deviceId && actor.homeDeviceId === deviceId
+        && ports.execution?.companionCanClaim?.(profile.id) === true;
+    },
+    async ensureAssistantSessionsReady() {
+      if (execution?.current()) return;
+      if (!starting) refreshExecution();
+      await starting;
+    },
+    assistantSessions: () => (execution?.current() ? execution.assistantSessions() : {}),
     taskCards: () => ({}),
   });
   const hostAgentTools: typeof agentTools = {
@@ -805,6 +836,13 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   });
   return { ...provider, refreshExecution, stopExecution, listDesktopGroups,
     agentTools: hostAgentTools,
+    async listScheduleGroupRooms() {
+      const current = captureScope();
+      await ensureAgentToolsReady();
+      const groups = await listGroupSummaries();
+      if (!current()) throw new Error('OWNER_CHANGED');
+      return groups.filter(group => !personalList.hidden(group.id));
+    },
     executionReady: () => execution?.current() === true,
     settleLaneTurn: (terminal: BotGroupLaneTerminal) => execution?.settleLaneTurn(terminal),
     isTaskCardOpener: (taskId: string, openerTaskId: string) => execution?.isTaskCardOpener(taskId, openerTaskId) === true,

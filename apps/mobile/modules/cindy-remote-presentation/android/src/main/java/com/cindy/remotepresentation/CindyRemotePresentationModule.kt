@@ -16,6 +16,7 @@ import kotlinx.coroutines.withContext
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import java.util.concurrent.atomic.AtomicLong
 import android.text.Html
 import androidx.core.content.FileProvider
@@ -79,6 +80,7 @@ class CindyRemotePresentationModule : Module() {
     }
     // Android WebView owns playback; only iOS needs an AVAudioSession override.
     AsyncFunction("playback") { _: Boolean -> Unit }
+    Function("thermalState") { thermalState() }
     AsyncFunction("clipboardVersion") { foreground(); clipboardVersion() }.runOnQueue(Queues.MAIN)
     AsyncFunction("readClipboard") Coroutine { ->
       val clip = withContext(Dispatchers.Main.immediate) {
@@ -95,6 +97,21 @@ class CindyRemotePresentationModule : Module() {
 
   private fun foreground() {
     if (appContext.currentActivity?.hasWindowFocus() != true) throw Exception("CLIPBOARD_NOT_ALLOWED")
+  }
+
+  private fun thermalState(): String? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+    val manager = appContext.reactContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return null
+    return when (manager.currentThermalStatus) {
+      PowerManager.THERMAL_STATUS_NONE -> "nominal"
+      PowerManager.THERMAL_STATUS_LIGHT -> "fair"
+      PowerManager.THERMAL_STATUS_MODERATE -> "serious"
+      PowerManager.THERMAL_STATUS_SEVERE,
+      PowerManager.THERMAL_STATUS_CRITICAL,
+      PowerManager.THERMAL_STATUS_EMERGENCY,
+      PowerManager.THERMAL_STATUS_SHUTDOWN -> "critical"
+      else -> "unknown"
+    }
   }
 
   // Poll only a change token, never primaryClip or item text/HTML/URI. The

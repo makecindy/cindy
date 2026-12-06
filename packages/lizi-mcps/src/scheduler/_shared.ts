@@ -23,12 +23,32 @@ import {
   parseCron,
   SCHEDULER_RUN_ID_VENDOR_OPTION,
   type Scheduler,
+  type ScheduleGroupDelivery,
 } from '@cindy/maker-scheduler';
 import { formatScheduleUnsupportedMessage, parseScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
 
 import type { SchedulerToolResult } from '../cindy_schedulerToolRegistry.js';
 import type { LiziMcpSessionContext, SchedulerMcpDeps } from '../types.js';
 import { classifySchedulerError } from './errors.js';
+
+type GroupDeliveryInput = Omit<ScheduleGroupDelivery, 'sender'> & Pick<Partial<ScheduleGroupDelivery>, 'sender'>;
+
+export async function resolveGroupDeliveryInput(
+  input: GroupDeliveryInput,
+  deps: SchedulerMcpDeps,
+  context: LiziMcpSessionContext | undefined,
+): Promise<ScheduleGroupDelivery> {
+  const sessionId = context?.sessionId;
+  const callerBotId = sessionId && (!input.sender || (input.sender === 'bot' && !input.botId))
+    ? await deps.resolveCallerCompanionBotId?.(sessionId)
+    : undefined;
+  const { sender = callerBotId ? 'bot' : 'assistant', botId: explicitBotId, ...rest } = input;
+  const botId = sender === 'bot' ? explicitBotId ?? callerBotId : undefined;
+  if (sender === 'bot' && !botId) {
+    throw new Error('invalid request: groupDelivery.sender="bot" 需要指定 botId（或在伙伴会话中省略由宿主自动填充）');
+  }
+  return { ...rest, sender, ...(botId ? { botId } : {}) };
+}
 
 /**
  * Resolve the possible owners of a scheduler MCP call in priority order.

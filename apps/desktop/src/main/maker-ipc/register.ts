@@ -4,7 +4,7 @@ import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { createBailianPersonalUsageAdapter } from '../maker-host/bailian-personal-usage.desktop.js';
 import { invalidateBailianCodingSession, invalidateChangedBailianCodingBinding, mutateBailianPersonalUsage, setBailianCodingUsageAdapter, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
-import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
+import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoice, type SessionModelChoiceCommit, type StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -480,10 +480,12 @@ import {
   deriveAutoTitleSeed,
   isAutomaticInputOriginKind,
   normalizeAgentInputClearBoundaryMs,
+  sanitizeSessionRefDevices,
   serializeSessionReferencePayload,
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
   HOST_ONLY_AGENT_PREFIX,
   type AgentInputClearBoundaryOpts,
+  type AgentInputTextEditOpts,
   type AgentInputCreateOpts,
   type AgentInputQueuedMessage,
   type AgentInputSessionRef,
@@ -612,7 +614,7 @@ import {
   sessionQueueOriginForDispatcher,
   type SessionControlRemotePluginCaller,
 } from './sessionControlService.js';
-import { runSessionExecutionAction } from './sessionExecutionActions.js';
+import { applySessionExecutionPause, runSessionExecutionAction } from './sessionExecutionActions.js';
 import {
   createQueueReorderAdapter,
   type SessionQueueControlResult,
@@ -1718,6 +1720,7 @@ import {
   readModelGroupSessionBinding,
   subscribeModelGroupSessionBindings,
   persistAppliedModelGroupBinding,
+  targetMatchesPickedKey,
   unbindModelGroupSession,
 } from '../model-groups/sessionBindings.js';
 import { readSessionRuntimeFallbackSettings } from '../maker-host/session-runtime-fallback-store.js';
@@ -1895,7 +1898,12 @@ import {
   type MainOwnedInputBoundaryStamp,
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
-import { resolveAgentSendToSessionHint, type AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import {
+  resolveAgentSendToSessionHint,
+  resolveAgentSessionReadHint,
+  type AgentSendToSessionHint,
+  type AgentSessionReadHint,
+} from '@cindy/maker-shared/agent-input-projection';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../i18n.desktop.js';
 import {
   buildUiLanguageErrorNote,
@@ -8809,6 +8817,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         binding: entry,
         deferredRoute: saved?.kind === 'route' ? saved.selection : undefined,
         deferredEffort: saved?.kind === 'route' ? saved.options.effort : undefined,
+        deferredFastMode: saved?.kind === 'route' ? saved.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current: target,
         pending: readPendingModelGroupTarget?.(sessionId) ?? null,
@@ -9385,6 +9394,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       supportsScheduleWebhookMaxRuns: true,
       // 定时任务能存模型组(模式)；旧端会丢掉 modelGroup 后照样报成功，调用方须先看到此能力。
       supportsScheduleModelGroup: true,
+      supportsScheduleGroupDelivery: true,
       // Remote schedule_create checks workingDir on this computer before insert.
       // Older peers accept maker:schedule:create without that check; callers must
       // see this flag or refuse instead of storing a missing path.
@@ -11719,6 +11729,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         reviewMode: o.reviewMode,
         supportsRemote: options.supportsRemoteSessionHandoff === true,
       }),
+      sessionReadHint: resolveAgentSessionReadHint({
+        agentKind: o.agentKind,
+        remoteHostId: o.remoteHostId,
+        reviewMode: o.reviewMode,
+        supportsRemote: true,
+        supportsTaskDigest: true,
+        hasHelperMcp: o.agentKind === 'acp'
+          ? session.hasAcceptedMcpServer('cindy_helper') === true
+          : Boolean(o.remoteHostId && o.botRuntimeProfile),
+        selfDeviceId: getSelfDeviceId(),
+      }),
     });
     wireSessionToIpc(session);
     markOrcaMcpHydratedIfNeeded(session.id, o);
@@ -13874,12 +13895,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     scopeKey: () => !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
     onDeferredRouteCleared: (sessionId) => { void broadcastSessionRuntimeProjection(sessionId).catch(() => {}); },
   });
-  const settleAppliedModelChoice = async (sessionId: string) => {
+  const settleAppliedModelChoice = async (sessionId: string, knownChoice?: StoredSessionModelChoice, assertCurrent?: () => void) => {
     const owner = captureSessionRuntimeControlOwnerEpoch();
     await finalizeAppliedSessionModelChoice(modelChoiceStore, sessionId, (binding) => {
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
+      assertCurrent?.();
       persistAppliedModelGroupBinding(sessionId, binding);
-    });
+    }, knownChoice);
   };
   readPendingModelGroupTarget = (sessionId) => projectPendingModelGroupTarget(agentSwitchPending.get(sessionId));
   registerModelGroupPendingSelection({
@@ -13937,6 +13959,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ): AgentSendToSessionHint | undefined {
     const hint = (maker.getSession(sessionId) as { sendToSessionHint?: AgentSendToSessionHint } | null | undefined)
       ?.sendToSessionHint;
+    const pending = receiver === 'send' ? agentSwitchPending.get(sessionId) : undefined;
+    return pending && pending.targetAgentKind !== hint?.agentKind ? undefined : hint;
+  }
+  function confirmedSessionReadHint(
+    sessionId: string,
+    receiver: 'live' | 'send' = 'send',
+  ): AgentSessionReadHint | undefined {
+    const hint = (maker.getSession(sessionId) as { sessionReadHint?: AgentSessionReadHint } | null | undefined)
+      ?.sessionReadHint;
     const pending = receiver === 'send' ? agentSwitchPending.get(sessionId) : undefined;
     return pending && pending.targetAgentKind !== hint?.agentKind ? undefined : hint;
   }
@@ -14367,7 +14398,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       agentHandoffPending.set(sessionId, handoff, expectedGeneration),
     readPendingHandoffGeneration: (sessionId) => agentHandoffPending.readGeneration(sessionId),
     onCommitted: (
-      { sessionId, deletedClientIds, subagentRunIds, updatedAt, preview, lastUserTurnFromAutomation },
+      { sessionId, deletedClientIds, subagentRunIds, updatedAt, preview },
       requestedClientId,
     ) => {
       broadcastMessageDeleted({
@@ -14385,7 +14416,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sdkSessionId: null,
         updatedAt: new Date(updatedAt).toISOString(),
         preview,
-        ...(lastUserTurnFromAutomation !== undefined ? { lastUserTurnFromAutomation } : {}),
       });
     },
     withCloseSuppressed: withRehydrateCloseSuppressed,
@@ -14678,6 +14708,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return resolveBuiltinPermissionMode(agent, savedMode);
     },
     getLiveSession: (sid) => maker.getSession(sid),
+    closeSession: (sid) => maker.closeSession(sid, 'runtime-refresh'),
   });
   const updateSavedScheduledAxis = createUpdateSavedScheduledAxis({
     readUsableAgentDeviceProviders, updateScheduledPreference, getDesktopProviderService,
@@ -21247,7 +21278,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           eq(sessions.source, 'bot'),
           eq(sessions.status, 'active'),
         )).limit(1);
-      if (!row) return null;
+      // Displaying route choices is read-only. Applying one can rebuild the engine and
+      // hand off history, so a companion already running elsewhere must skip reconciliation.
+      if (!row || (purpose === 'apply' && isShadowedCompanionSession(row, isCompanionShadowed))) return null;
       const groupRoute = groupModelOverrideForLane(row);
       const selection = groupRoute
         ? { chain: [groupBotModelRoute(groupRoute)], followsCindyDefault: false }
@@ -21265,6 +21298,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(modelGroupsSignature !== undefined ? { modelGroupsSignature } : {}),
         scheduledModelBaseline: row.scheduledModelBaseline,
         followsCindyDefault: selection.followsCindyDefault,
+        isReadOnlyCopy: () => isShadowedCompanionSession(row, isCompanionShadowed),
         current: {
           agentDeviceId: row.agentDeviceId,
           agentKind: currentAgentKind,
@@ -21904,17 +21938,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       cancelPendingRemoteStart(sessionId, new Error(PROVIDER_GROUP_SUPERSEDED_ERROR));
     },
   });
+  const sessionExecutionInteractions = {
+    pending: pendingInteractionResolvers,
+    resolve: (requestId: string, decision: InteractionDecision) => {
+      resolvePendingInteraction(requestId, decision, true);
+    },
+    resumeTimeout: (requestId: string) => {
+      const entry = pendingInteractionResolvers.get(requestId);
+      if (entry) schedulePendingPermissionTimeout(requestId, entry);
+    },
+  };
   const sessionControlService = createSessionControlService({
     runSessionAction: params => runSessionExecutionAction(params, {
       coordinator: inputCoordinator, persist: awaitAgentInputQueueSnapshotPersistence,
-      interactions: {
-        pending: pendingInteractionResolvers,
-        resolve: (requestId, decision) => { resolvePendingInteraction(requestId, decision, true); },
-        resumeTimeout: requestId => {
-          const entry = pendingInteractionResolvers.get(requestId);
-          if (entry) schedulePendingPermissionTimeout(requestId, entry);
-        },
-      },
+      interactions: sessionExecutionInteractions,
       compact: async (id, instructions, beforeMutation, beforeDelivery) => {
         const createOpts = await readSharedTaskTaskCreateOpts(id);
         await beforeMutation();
@@ -25050,6 +25087,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
     sendToSessionHint: confirmedSendToSessionHint,
+    sessionReadHint: confirmedSessionReadHint,
     workerInputs,
     sendToAgent: async (sessionId, message, createOpts, sendOpts) => {
       try {
@@ -26109,6 +26147,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     delete normalized.uiLanguage;
     delete normalized.classicalStyle;
     const refs = requireSessionRefs(normalized.sessionRefs);
+    const sanitizedRefDevices = sanitizeSessionRefDevices(normalized.sessionRefDevices);
+    if (sanitizedRefDevices) normalized.sessionRefDevices = sanitizedRefDevices;
+    else delete normalized.sessionRefDevices;
     if (!isDeviceLinkInvoke()) {
       // preload/renderer 不属于可信边界，不能直接注入历史正文。
       delete normalized.trustedSessionReferenceContexts;
@@ -26457,7 +26498,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // owning computer instead of serializing them over the shared connection.
     if (!deliveryClientIds && options && typeof options === 'object'
       && !Array.isArray(options) && (options as { summary?: unknown }).summary === true) {
-      return { queuedCount: projection.pendingQueue.length, queuePaused: projection.queuePaused };
+      return { queuedCount: projection.pendingQueue.length, queuePaused: inputCoordinator.isQueuePaused(sid) };
     }
     return {
       ...projection,
@@ -27108,6 +27149,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(MAKER_INVOKE.INPUT_RESUME, async (_e, sessionId: unknown, opts?: unknown) => {
     const sid = requireSessionId(sessionId);
     await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
+    await inputCoordinator.ensureQueueRestored(sid);
+    const resumeExecution = opts && typeof opts === 'object' && 'resumeExecution' in opts && opts.resumeExecution === true;
+    if (resumeExecution && !getDeviceLinkInvokeContext()?.sharedTask && inputCoordinator.isExecutionPaused(sid)) {
+      applySessionExecutionPause(sid, false, {
+        coordinator: inputCoordinator,
+        interactions: sessionExecutionInteractions,
+      });
+    }
     return inputCoordinator.resume(sid);
   });
 
@@ -27322,6 +27371,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         contexts,
         remote,
         (updated) => stampQueuedEditProvenance(sid, updated, remote, editor),
+        sanitizeSessionRefDevices((opts as AgentInputTextEditOpts | null)?.sessionRefDevices),
       );
     },
   );
@@ -27940,6 +27990,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const handleSetModel = createHandleSetModel(() => ({
     maker,
+    updateRouteEffort,
     agentSwitchPending,
     broadcastSessionRuntimeProjection,
     assertReviewSettingsUnlocked,
@@ -28044,28 +28095,97 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     agentSwitchDeps, readUsableAgentDeviceProviders, agentSwitchPending, getDesktopProviderService,
     persistSessionFields, wakeSessionInputAfterCredentialSwitch,
   });
-  const updateDeferredRouteEffort = async (
+  const updateDeferredRouteAxes = async (
     sessionId: string,
-    effort: string,
+    update: (choice: Extract<SessionModelChoice, { kind: 'route' }>) =>
+      { effort: string } | Promise<{ fastMode: boolean | 'ultrafast' }>,
     assertCurrent: () => void,
+    ifSettled?: (saved: StoredSessionModelChoice | null) => Promise<boolean>,
   ): Promise<boolean> => {
     const saved = await modelChoiceStore.read(sessionId);
-    if (saved?.choice.kind !== 'route') return false;
+    if (saved?.choice.kind !== 'route') return ifSettled ? ifSettled(saved) : false;
+    const patch = await update(saved.choice);
     assertCurrent();
+    const options = { ...saved.choice.options };
+    if ('effort' in patch) {
+      delete options.effort;
+      delete options.taskEffort;
+      if (patch.effort) {
+        options.effort = patch.effort;
+        options.taskEffort = true;
+      }
+    } else {
+      options.fastMode = patch.fastMode;
+    }
     await modelChoiceStore.write(
       sessionId,
-      { kind: 'route', selection: saved.choice.selection, options: { ...saved.choice.options, effort, taskEffort: true } },
+      { ...saved.choice, options },
       saved.raw,
     );
     return true;
   };
+  const readSettledRouteEffortTarget = async (sessionId: string) => {
+    const [row] = await getDbClient().drizzle.select({
+      status: sessions.status, pendingModelChoice: sessions.pendingModelChoice,
+      scheduledModelBaseline: sessions.scheduledModelBaseline, agentKind: sessions.agentKind,
+      model: sessions.model, providerId: sessions.providerId,
+      agentDeviceId: sessions.agentDeviceId, fastMode: sessions.fastMode,
+    }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+    return row;
+  };
+  const updateRouteEffort: NonNullable<Parameters<typeof createSetSessionEffort>[0]['updateRouteEffort']> =
+    (sessionId, effort, assertCurrent) => updateDeferredRouteAxes(sessionId, () => ({ effort }), assertCurrent, async (saved) => {
+      if (saved?.choice.kind === 'manual') return false;
+      const receipt = saved?.choice.kind === 'applied' ? saved.choice : null;
+      if (!receipt && effort !== '') return false;
+      const row = await readSettledRouteEffortTarget(sessionId);
+      assertCurrent();
+      if (!row || (row.status !== 'active' && row.status !== 'archived')) return false;
+      if (row.pendingModelChoice !== (saved?.raw ?? null)) {
+        throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
+      }
+      if (row.scheduledModelBaseline || pendingCredentialSwitchHolder?.has(sessionId)) return false;
+      const target = receipt ? receipt.binding : peekModelGroupSessionBinding(sessionId);
+      if (!target || !targetMatchesPickedKey(target.pickedKey, row)
+          || !findModelGroupRoute(readModelGroupsConfigForSelected(), target.selection)) return false;
+      if (saved?.choice.kind === 'applied') {
+        await settleAppliedModelChoice(sessionId, saved, assertCurrent);
+        assertCurrent();
+      }
+      if (effort !== '') return false;
+      if (!peekModelGroupSessionBinding(sessionId)?.taskEffort) return true;
+      await modelChoiceStore.write(sessionId, {
+        kind: 'route', selection: target.selection,
+        options: { location: { agentDeviceId: row.agentDeviceId ?? null }, fastMode: row.fastMode ?? false },
+      }, null);
+      return true;
+    });
+  const updateDeferredRouteFastMode: NonNullable<Parameters<typeof createSetSessionFastMode>[0]['updateDeferredRouteFastMode']> =
+    (sessionId, fastMode, assertCurrent, isFastAllowed, sshHostId) =>
+      updateDeferredRouteAxes(sessionId, async ({ selection, options }) => {
+        if (!fastMode) return { fastMode: false };
+        const result = await desktopModelGroupRuntime.resolver.resolve({
+          selection, dryRun: true, cachedQuota: true, passiveQuota: true,
+          ...(sshHostId ? { sshHostId } : {}),
+          location: options.location,
+          context: { effort: options.effort, taskEffort: options.taskEffort, fastMode },
+        });
+        if (result.outcome !== 'routed') {
+          throwIpcError('PRECONDITION_FAILED', 'The selected route has no available source');
+        }
+        if (!isFastAllowed(result.route)) return { fastMode: false };
+        if (fastMode === 'ultrafast' && result.route.fastMode !== fastMode) {
+          throwIpcError('PRECONDITION_FAILED', 'Ultrafast is unavailable for the selected account and model');
+        }
+        return { fastMode: result.route.fastMode ?? false };
+      }, assertCurrent);
   const handleSetSessionEffort = createSetSessionEffort({
     maker, updateScheduledPreference, agentSwitchPending, stagePendingUserRuntimeAxis, updateSavedScheduledAxis,
     resolvePendingRuntimeAxisPatch, readSessionRuntimeProfiles, recoverRemoteRuntimeAxisPersistence,
     assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection, captureSharedTaskSettingGuard,
     markRemoteSettingPersistedInsideHandler, persistSessionFields,
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder,
-    updateDeferredRouteEffort,
+    updateRouteEffort,
     rememberTaskEffort: markModelGroupSessionTaskEffort,
     log,
   });
@@ -28075,6 +28195,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     recoverRemoteRuntimeAxisPersistence, assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection,
     captureSharedTaskSettingGuard, markRemoteSettingPersistedInsideHandler, persistSessionFields,
     getDesktopProviderService, createSubscriptionFastPolicy,
+    updateDeferredRouteFastMode,
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder, log,
   });
   const handleSetSessionThinkingEnabled = createSetSessionThinkingEnabled({

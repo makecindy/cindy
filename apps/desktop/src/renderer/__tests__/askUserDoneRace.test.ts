@@ -375,13 +375,16 @@ describe('ask_user 与 done 的时序', () => {
     expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
   });
 
-  it.each(['close', 'stop', 'accepted-elsewhere', 'unknown'] as const)('handles protected reply boundaries: %s', async (action) => {
+  it.each(['close', 'stop', 'execution-pause', 'accepted-elsewhere', 'unknown'] as const)('handles protected reply boundaries: %s', async (action) => {
     emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
     makerChatStore.setAskUserDraft(SESSION_ID, { requestId: 'async-1', currentIndex: 0, answers: {}, started: true });
-    if (action === 'stop') {
+    if (action === 'stop' || action === 'execution-pause') {
       makerChatStore.stopSession(SESSION_ID);
       await vi.waitFor(() => expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.resumeOnSubmit).toBe(true));
-      vi.mocked(window.electronAPI.maker.input.enqueue).mockResolvedValueOnce({ ...emptyProjection(SESSION_ID), queuePaused: true } as never);
+      vi.mocked(window.electronAPI.maker.input.enqueue).mockResolvedValueOnce({
+        ...emptyProjection(SESSION_ID), queuePaused: true,
+        queueInteractionLocks: action === 'execution-pause' ? ['execution-pause'] : [],
+      } as never);
     } else {
       onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1', reason: 'turn_completed' });
     }
@@ -400,8 +403,11 @@ describe('ask_user 与 done 的时序', () => {
     } else {
       await vi.waitFor(() => expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull());
     }
-    expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledTimes(action === 'stop' ? 1 : 0);
+    expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledTimes(action === 'stop' || action === 'execution-pause' ? 1 : 0);
     expect(window.electronAPI.maker.input.resume).toHaveBeenCalledTimes(action === 'stop' ? 1 : 0);
+    if (action === 'stop') {
+      expect(window.electronAPI.maker.input.resume).toHaveBeenCalledWith(SESSION_ID, { resumeExecution: false });
+    }
   });
 
   it('keeps the same delivery ID when a supplemental receipt is lost and retried', async () => {
@@ -806,7 +812,9 @@ describe('ask_user 与 done 的时序', () => {
       askUserAnsweredBy: { kind: 'shared_member', displayName: 'Fico' },
     });
 
-    // Follow-up against an expired card sends a delayed ordinary user message carrying original question.
+    vi.mocked(window.electronAPI.maker.input.enqueue).mockResolvedValueOnce({
+      ...emptyProjection(SESSION_ID), queuePaused: true, queueInteractionLocks: ['execution-pause'],
+    } as never);
     const sent = await makerChatStore.followUpExpiredAskUser(SESSION_ID, {
       requestId: 'async-keep',
       questions: [{ question: 'Keep alive?' }],
@@ -814,6 +822,7 @@ describe('ask_user 与 done 的时序', () => {
     });
     expect(sent).toBe(true);
     expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledOnce();
+    expect(window.electronAPI.maker.input.resume).not.toHaveBeenCalled();
     const queued = vi.mocked(window.electronAPI.maker.input.enqueue).mock.calls[0][1];
     expect(queued.clientId).toContain('question-reply:followup:async-keep:');
     expect(queued.text).toContain('<cindy_question_context>');

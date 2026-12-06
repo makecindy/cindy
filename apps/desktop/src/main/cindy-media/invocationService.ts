@@ -36,6 +36,7 @@ import {
 } from '../model-access/mediaModels.js';
 import * as blobStore from './blobStore.desktop.js';
 import { ingestMedia } from './ingest.js';
+import { resolveImageResultUrl } from './imageResultUrl.js';
 import { downloadMediaResult, MediaDownloadError, type MediaDownloadContext } from './mediaDownload.js';
 import { mediaErrorForLog, mediaErrorStackForLog, mediaRequestParamsForLog, mediaRequestUrlForLog } from './mediaRequestLog.js';
 import {
@@ -118,7 +119,6 @@ interface MediaAuthScope {
   dbOwnerId: string;
   generation: number;
   downloadContext?: MediaDownloadContext;
-  imageResultOrigin?: string;
   assertSourceCurrent?(): void;
   taskContent?: { connection: ProviderVideoConnection; taskId: string; contentPath?: string; resultHosts?: string[] };
 }
@@ -842,14 +842,6 @@ function assertResultMime(kind: MediaResultKind, mimeType: string): void {
   }
 }
 
-function resolveImageResultUrl(raw: string, origin: string | undefined): string {
-  if (!origin || raw !== raw.trim() || /^[a-z][a-z\d+.-]*:/i.test(raw) ||
-      /^[?#]/.test(raw) || raw.startsWith('//') || raw.includes('\\')) return raw;
-  // Tabs and line breaks are stripped by URL parsing and may disguise an authority.
-  if (/[\t\r\n]/.test(raw)) return raw;
-  return origin + (raw.startsWith('/') ? raw : '/' + raw);
-}
-
 async function mediaBytes(
   raw: string,
   extractor: MediaResultExtractor,
@@ -861,7 +853,7 @@ async function mediaBytes(
     const downloaded = scope.taskContent && isVideoTaskContentRef(raw, scope.taskContent.taskId, scope.taskContent.connection.baseUrl, scope.taskContent.contentPath)
       ? await fetchVideoTaskContent(scope.taskContent.connection, scope.taskContent.taskId, scope.downloadContext?.signal, scope.taskContent.contentPath)
       : await downloadMediaResult({
-      raw: extractor.kind === 'image' ? resolveImageResultUrl(raw, scope.imageResultOrigin) : raw,
+      raw,
       allowedHosts: [...(extractor.allowedUrlHosts ?? []), ...(scope.taskContent?.resultHosts ?? [])],
       context: scope.downloadContext,
       assertActive: () => assertAuthScope(scope),
@@ -922,6 +914,7 @@ async function materializeResults(
   scope: MediaAuthScope,
   db: DbClient,
   binding: MediaInvocationBinding,
+  imageBaseUrl?: string,
 ): Promise<Record<string, unknown>> {
   const found: Array<{ raw: string; extractor: MediaResultExtractor }> = [];
   const seen = new Set<string>();
@@ -955,7 +948,9 @@ async function materializeResults(
       // A local Guide describes the response; it cannot approve its own CDN.
       const extractor = 'guideSource' in binding && binding.guideSource === 'custom'
         ? { ...item.extractor, allowedUrlHosts: [] } : item.extractor;
-      media = await mediaBytes(item.raw, extractor, scope);
+      const raw = imageBaseUrl && extractor.kind === 'image' && extractor.encoding === 'url'
+        ? resolveImageResultUrl(item.raw, imageBaseUrl) : item.raw;
+      media = await mediaBytes(raw, extractor, scope);
     } catch (error) {
       // 账号切换与下载失败同时发生时，账号边界优先，避免旧账号结果继续落状态。
       assertAuthScope(scope);
@@ -1262,24 +1257,24 @@ async function materializeSyncInvocation(
   response: unknown,
   scope: MediaAuthScope,
   db: DbClient,
-  verifiedBaseUrl?: string,
+  connection?: MediaConnection,
 ): Promise<Record<string, unknown>> {
   const responseGuide = invocation.guide.response;
   if (responseGuide.mode !== 'sync') {
     throw new MediaInvocationError('MEDIA_RESULT_INVALID', '同步媒体调用缺少同步响应说明');
   }
   try {
-    if (verifiedBaseUrl && invocation.guide.binding.executor === 'provider-http' &&
-        (invocation.capability === 'image.generate' || invocation.capability === 'image.edit')) {
-      scope.imageResultOrigin = new URL(verifiedBaseUrl).origin;
-    }
     // Client channels may return an arbitrary CDN URL. Keep it out of the
     // persisted server-guide contract, which requires a trusted host list.
     // With no trusted hosts, the existing download gate requires approval.
     const extractors: readonly MediaResultExtractor[] = isClientProviderInvocation(invocation)
       ? [{ path: ['url'], encoding: 'url', kind: 'image' }, ...responseGuide.media]
       : responseGuide.media;
-    const media = await materializeResults(response, extractors, scope, db, invocation.guide.binding);
+    const { binding } = invocation.guide;
+    const imageBaseUrl = binding.executor === 'provider-http' &&
+      (invocation.capability === 'image.generate' || invocation.capability === 'image.edit')
+      ? connection?.baseUrl : undefined;
+    const media = await materializeResults(response, extractors, scope, db, binding, imageBaseUrl);
     assertAuthScope(scope, invocation.owner);
     return persistCompletedInvocation(invocation, media, scope, db);
   } catch (error) {
@@ -1611,6 +1606,12 @@ async function submitInvocation(
       return failure('MEDIA_RESULT_INVALID', '第三方媒体调用保存的结果不合法');
     }
     if ('url' in media) {
+      // Older channel receipts saved the path alone. Today's model connection
+      // cannot establish which origin actually handled the paid request.
+      if (typeof media.url === 'string' && media.url.startsWith('/') && !media.url.startsWith('//')) {
+        return { ...failure('MEDIA_RESULT_INVALID', '这份回执只有相对路径，无法确认原供应商源站。已保留原结果，请勿重复生成', false),
+          invocation_id: invocation.id };
+      }
       return materializeSyncInvocation(invocation, media, scope, db);
     }
     return persistCompletedInvocation(invocation, media as Record<string, unknown>, scope, db);
@@ -1620,13 +1621,13 @@ async function submitInvocation(
     invocation.guide.response.mode === 'sync' &&
     invocation.responseJson
   ) {
+    let connection: MediaConnection | undefined;
     if (usesProviderReceipt(invocation)) {
-      const connection = await resolveInvocationConnection(invocation);
+      connection = await resolveInvocationConnection(invocation);
       scope.assertSourceCurrent = connection.assertCurrent;
       assertAuthScope(scope, invocation.owner);
-      return materializeSyncInvocation(invocation, persistedResponse(invocation), scope, db, connection.baseUrl);
     }
-    return materializeSyncInvocation(invocation, persistedResponse(invocation), scope, db);
+    return materializeSyncInvocation(invocation, persistedResponse(invocation), scope, db, connection);
   }
   if (invocation.state !== 'prepared') {
     return failure(
@@ -1780,7 +1781,7 @@ async function submitInvocation(
           response,
           scope,
           db,
-          connection.baseUrl,
+          connection,
         );
       }
       const responseJson = usesProviderReceipt(invocation)

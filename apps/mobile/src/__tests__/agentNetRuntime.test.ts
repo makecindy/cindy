@@ -504,6 +504,8 @@ it('starts the official device-list check in parallel with identity setup and sc
     const second = await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'token-1' });
     expect(openedOptions[1]?.deferRelay).toBe(true);
     expect(openedOptions[1]?.initialCandidates?.get('desktop-lan')).toEqual({ address: '192.168.1.10', port: 41000 });
+    // Public direct candidates remembered on Wi-Fi must also clear when the local route IP changes (e.g. Wi-Fi -> 5G).
+    openedOptions[1]?.onDirectAddress?.('desktop-lan', { address: '203.0.113.10', port: 41000 });
     second?.close();
 
     vi.mocked(Network.getIpAddressAsync).mockResolvedValue('192.168.2.88');

@@ -397,6 +397,7 @@ export function startNewSessionCreation(params: NewSessionCreationParams): void 
   const firstMessageSessionRefs = extractMobileSessionReferences(
     params.draft.firstMessage,
     remoteSessionStore.getSessionDeviceId,
+    params.attachmentEntry?.preview.sessionRefs,
   );
   const session = synthesizeSession(params);
   remoteSessionStore.upsertDeviceSession(params.deviceId, params.deviceName, { ...session, creationPreviewOnly: true });
