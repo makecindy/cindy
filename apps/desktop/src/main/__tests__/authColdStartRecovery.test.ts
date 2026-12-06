@@ -295,7 +295,7 @@ function setup(random = 0) {
     AuthApiError,
     retryAfterDeadline,
     authServerUrl: () => 'https://auth.example.invalid',
-    net: { fetch: vi.fn() },
+    cookielessNetFetch: vi.fn(),
     requestErrorMessage: String,
     ColdStartAuthFallbackRegistry,
     commitColdStartRefreshIfCurrent,
@@ -745,7 +745,7 @@ describe('saved login recovery after startup network failure', () => {
       const h = setup(0.5);
       // Exercise HTTP header parsing too: the old path dropped Retry-After on
       // 503, so injecting retryAt directly would miss the premature retry bug.
-      h.deps.net.fetch.mockResolvedValue(
+      h.deps.cookielessNetFetch.mockResolvedValue(
         new Response('{}', {
           status,
           headers: serverWait === undefined ? {} : { 'Retry-After': String(serverWait / 1000) },

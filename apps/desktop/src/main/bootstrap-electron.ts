@@ -1,3 +1,4 @@
+import { cookielessNetFetch } from './cookielessNetFetch.js';
 import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
@@ -8309,7 +8310,7 @@ const registerIpcHandlers = () => {
     uploadAvatar: async ({ buffer, mimeType }) => {
       const result = await uploadPublicAsset(
         {
-          fetchImpl: (input, init) => net.fetch(input, init),
+          fetchImpl: cookielessNetFetch,
           getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'),
           getToken: () => authManager.getAccessToken(),
           onError: (stage, message) => publicUploadLog.warn('avatar upload failed', stage, message),

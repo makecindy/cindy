@@ -45,7 +45,7 @@ describe('authManager 注入点(静态源码断言)', () => {
     expect(authManagerSource).toMatch(
       /fetch:\s*withProviderResponseDiagnostics\(\s*scenarioFetch \?\? desktopAuthFetch/,
     );
-    expect(authManagerSource).toMatch(/const desktopAuthFetch[^=]*= [^\n]+net\.fetch\(/);
+    expect(authManagerSource).toMatch(/const desktopAuthFetch[^=]*= cookielessNetFetch;/);
     // 不替换 client、不 fake 方法:注入点仍是唯一的 new CindyAuthClient 构造
     expect(authManagerSource.match(/new CindyAuthClient\(/g)).toHaveLength(1);
   });
