@@ -93,6 +93,20 @@ function recordCandidateKind(
     else if (kind === 'relay') counts.remoteRelay++;
   }
 }
+
+function recordRemoteCandidate(
+  counts: DesktopHostCandidateCounts,
+  counted: Set<string>,
+  candidate: string,
+): void {
+  const fields = candidate.trim().split(/\s+/, 8);
+  if (fields.length !== 8 || !fields[0].startsWith('candidate:') || fields[6] !== 'typ') return;
+  fields[2] = fields[2].toLowerCase();
+  const key = fields.join(' ');
+  if (counted.has(key)) return;
+  counted.add(key);
+  recordCandidateKind(counts, 'remote', key);
+}
 import {
   desktopEncoderLimits,
   desktopVideoFramerate,
@@ -177,6 +191,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let attemptId: string | undefined;
   let localCandidates: RemoteDesktopIceCandidate[] = [];
   let remoteCandidates = new Set<string>();
+  let countedRemoteCandidates = new Set<string>();
   let candidateCounts = emptyCandidateCounts();
   let disconnectedTimer: ReturnType<typeof setTimeout> | undefined;
   let gatheringTimer: ReturnType<typeof setTimeout> | undefined;
@@ -234,6 +249,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     attemptId = undefined;
     localCandidates = [];
     remoteCandidates = new Set();
+    countedRemoteCandidates = new Set();
     candidateCounts = emptyCandidateCounts();
     latestCursor = undefined;
     if (cursorTimer) clearInterval(cursorTimer);
@@ -289,6 +305,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       }
       exchanging = true;
       const seen = remoteCandidates;
+      const counted = countedRemoteCandidates;
       const counts = candidateCounts;
       void (async () => {
         if (
@@ -309,7 +326,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
           await rtc.addIceCandidate(candidate);
           seen.add(key);
-          recordCandidateKind(counts, 'remote', candidate.candidate);
+          recordRemoteCandidate(counts, counted, candidate.candidate);
         }
         if (current !== generation) throw new Error('DESKTOP_VIDEO_STOPPED');
         const candidates = localCandidates.slice(
@@ -548,6 +565,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         });
         peer = rtc;
         const counts = candidateCounts;
+        const counted = countedRemoteCandidates;
         const reportDiagnostic = (entry: DesktopHostDiagnostic) => {
           if (current !== generation || !api.diagnostic) return;
           void api.diagnostic(lease, entry).catch(() => {});
@@ -630,11 +648,13 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                     (row) =>
                       row.type === 'transport' && typeof row.selectedCandidatePairId === 'string',
                   );
-            const pair =
+            const selectedPairId =
               typeof transportStat?.selectedCandidatePairId === 'string'
-                ? (stats.get(transportStat.selectedCandidatePairId) as
-                    | Record<string, unknown>
-                    | undefined)
+                ? transportStat.selectedCandidatePairId
+                : undefined;
+            const pair =
+              selectedPairId !== undefined
+                ? (stats.get(selectedPairId) as Record<string, unknown> | undefined)
                 : rows.find(
                     (row) =>
                       row.type === 'candidate-pair' &&
@@ -674,6 +694,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                   : 'video';
             if (transport === 'video' && !localType && !remoteType) return;
             const signature = [
+              selectedPairId ?? (typeof pair?.id === 'string' ? pair.id : ''),
               transport,
               localType ?? '',
               remoteType ?? '',
@@ -953,6 +974,9 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               ? withDesktopBitrateHints(command.sdp, profile)
               : command.sdp,
         });
+        for (const line of command.sdp?.split(/\r?\n/) ?? []) {
+          if (line.startsWith('a=candidate:')) recordRemoteCandidate(counts, counted, line.slice(2));
+        }
         const preferred = command.settings
           ? await preferHardwareH264(
               rtc,

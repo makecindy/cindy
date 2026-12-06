@@ -321,12 +321,13 @@ it('reports deduplicated host route, connection states, candidate counts and san
     diagnostic,
   };
   disposers.push(startDesktopCaptureHost(api as any));
+  const offeredCandidate = 'candidate:8 1 udp 2122260223 192.0.2.8 5000 typ host';
   await act(async () =>
     command({
       op: 'offer',
       id: 'offer',
       lease: 'lease',
-      sdp: 'offer',
+      sdp: ['v=0', 'm=video 9 UDP/TLS/RTP/SAVPF 96', 'a=' + offeredCandidate, ''].join('\r\n'),
       sourceId: 'screen:1',
       attemptId: 'attempt-route-1',
     }),
@@ -354,22 +355,6 @@ it('reports deduplicated host route, connection states, candidate counts and san
       sdpMLineIndex: 0,
     },
   });
-  await act(async () =>
-    command({
-      op: 'ice',
-      id: 'ice-1',
-      lease: 'lease',
-      attemptId: 'attempt-route-1',
-      after: 0,
-      candidates: [
-        {
-          candidate: 'candidate:9 1 udp 41885439 203.0.113.5 5003 typ relay raddr 0.0.0.0 rport 0',
-          sdpMid: '0',
-          sdpMLineIndex: 0,
-        },
-      ],
-    }),
-  );
 
   // Ice candidate errors are sanitized (no raw URL) and deduplicated per (code, serverKind, transportKind).
   peer.onicecandidateerror({ errorCode: 701, url: 'turns:secret-turn.example:5349?transport=tcp' });
@@ -414,10 +399,10 @@ it('reports deduplicated host route, connection states, candidate counts and san
       localRelay: 0,
       localLinkLocalSkipped: 1,
       localCapped: 0,
-      remoteHost: 0,
+      remoteHost: 1,
       remoteSrflx: 0,
       remotePrflx: 0,
-      remoteRelay: 1,
+      remoteRelay: 0,
     },
   });
   expect(diagnostic).toHaveBeenCalledWith('lease', {
@@ -437,10 +422,10 @@ it('reports deduplicated host route, connection states, candidate counts and san
       localRelay: 0,
       localLinkLocalSkipped: 1,
       localCapped: 0,
-      remoteHost: 0,
+      remoteHost: 1,
       remoteSrflx: 0,
       remotePrflx: 0,
-      remoteRelay: 1,
+      remoteRelay: 0,
     },
   });
 
@@ -448,6 +433,50 @@ it('reports deduplicated host route, connection states, candidate counts and san
   const callsBeforeTick = diagnostic.mock.calls.length;
   await act(() => vi.advanceTimersByTimeAsync(2000));
   expect(diagnostic.mock.calls.length).toBe(callsBeforeTick);
+
+  await act(async () =>
+    command({
+      op: 'ice',
+      id: 'ice-1',
+      lease: 'lease',
+      attemptId: 'attempt-route-1',
+      after: 0,
+      candidates: [
+        {
+          candidate: offeredCandidate.replace(' udp ', ' UDP ') + ' ufrag duplicate',
+          sdpMid: '0',
+          sdpMLineIndex: 0,
+        },
+        {
+          candidate: 'candidate:9 1 udp 41885439 203.0.113.5 5003 typ relay raddr 0.0.0.0 rport 0',
+          sdpMid: '0',
+          sdpMLineIndex: 0,
+        },
+      ],
+    }),
+  );
+  statsMap.set('t1', { type: 'transport', selectedCandidatePairId: 'relay-pair-2' });
+  statsMap.set('relay-pair-2', {
+    type: 'candidate-pair',
+    localCandidateId: 'lc1',
+    remoteCandidateId: 'rc2',
+    currentRoundTripTime: 0.031,
+  });
+  statsMap.set('rc2', { type: 'remote-candidate', candidateType: 'relay' });
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(diagnostic).toHaveBeenCalledTimes(callsBeforeTick + 1);
+  expect(diagnostic).toHaveBeenLastCalledWith(
+    'lease',
+    expect.objectContaining({
+      event: 'route',
+      transport: 'relay',
+      localType: 'srflx',
+      remoteType: 'relay',
+      latencyMs: 31,
+      candidates: expect.objectContaining({ remoteHost: 1, remoteRelay: 1 }),
+    }),
+  );
+  expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/relay-pair-2|192\.0\.2\.8/);
 
   // Pair upgrade to direct reports once with updated transport and types.
   statsMap = new Map<string, any>([
