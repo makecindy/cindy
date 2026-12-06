@@ -21099,7 +21099,10 @@
         "finishSendToFeishu": "Kirim hasil ke bot Feishu",
         "finishSendToWecomGroup": "Kirim hasil ke grup WeCom",
         "configWecomGroup": "Atur notifikasi grup WeCom",
-        "configFeishu": "Atur bot Feishu"
+        "configFeishu": "Atur bot Feishu",
+        "finishSendToGroup": "Kirim ke grup Cindy",
+        "groupPickerPlaceholder": "Pilih grup",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "Jalankan sesi",
@@ -21731,6 +21734,26 @@
       "usage": "Menunggu batas pemakaian reset",
       "permission": "Menunggu status izin",
       "other": "Eksekusi ditunda"
+    },
+    "groupConfirm": "Kirim hasil berikutnya ke {{name}}",
+    "groupUnavailable": "Hasil tetap disimpan di komputer ini. Periksa koneksi dan akses ke grup Cindy.",
+    "groupConfirmChanged": "Automasi atau tautan grupnya berubah. Buka kembali detail untuk mengonfirmasi.",
+    "groupDeliveryBadge": "Kirim ke {{name}} sebagai {{sender}}",
+    "groupDelivery": {
+      "SILENT": "Jalan senyap, tidak dikirim ke grup",
+      "boundGroup": "grup Cindy yang terhubung ke {{name}}",
+      "sent": "Terkirim ke grup Cindy",
+      "failed": "Tidak dapat mengirim ke grup Cindy. {{reason}}",
+      "unknown": "Status pengiriman tidak diketahui. Periksa grup.",
+      "CONFIRM": "Pengiriman belum diizinkan atau tautan grup berubah. Konfirmasi di detail automasi.",
+      "CONNECTION": "Koneksi ke grup Cindy tidak tersedia.",
+      "GROUP_UNAVAILABLE": "Grup tujuan diarsipkan, dibubarkan, atau tidak tersedia.",
+      "NOT_GROUP_MEMBER": "Rekan yang dipilih bukan anggota grup ini.",
+      "ASSISTANT_DISABLED": "@Cindy dinonaktifkan di grup ini.",
+      "BOT_UNAVAILABLE": "Rekan yang dipilih tidak dapat mengirim pesan dari komputer ini.",
+      "RATE_LIMITED": "Pengiriman terlalu sering.",
+      "UNKNOWN": "Pengiriman tidak dapat dikonfirmasi.",
+      "FAILED": "Layanan grup menolak pesan ini."
     }
   },
   "issueTracker": {

@@ -1426,6 +1426,7 @@ interface ElectronAPI {
   localThemes: {
     listSync: () => LocalThemesResult;
     list: () => Promise<LocalThemesResult>;
+    whenReady?: () => Promise<void>;
     write: (req: LocalThemeWriteRequest) => Promise<LocalThemeWriteResult>;
     openDir: () => Promise<LocalThemeOpenDirResult>;
     /** 导入 VSCode / Obsidian 主题文件；对话框与读文件都在 main 侧。 */
@@ -2084,6 +2085,10 @@ interface ElectronAPI {
         'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
     } | null;
     getModelSelection: () => Promise<VoiceInputModelSelectionResultData>;
+    getOverlayStartChecks?: () => Promise<{
+      accessibility: ReturnType<ElectronAPI['voiceInput']['getSystemPermissionsCached']>['accessibility'];
+      readiness: ReturnType<ElectronAPI['voiceInput']['getReadinessCached']>;
+    }>;
     setModelSelection: (patch: {
       serviceMode?: VoiceInputServiceModeData | null;
       asrProvider?: string | null;
@@ -2145,6 +2150,8 @@ interface ElectronAPI {
     getHistory: (limit?: number) => VoiceInputHistoryEntryData[];
     getHistoryForRefinement: () => VoiceInputHistoryEntryData[];
     recordHistory: (text: string) => string | null;
+    recordOverlayHistory?: (text: string) => Promise<import('../shared/voiceInputData').VoiceInputHistoryWriteReceipt | null>;
+    updateOverlayHistory?: (receipt: import('../shared/voiceInputData').VoiceInputHistoryWriteReceipt, text: string, rawText?: string) => Promise<void>;
     updateHistoryEntry: (id: string, text: string, rawText?: string) => void;
     deleteHistoryEntry: (id: string) => void;
     onDataChanged: (callback: (payload: VoiceInputDataSnapshot) => void) => () => void;
@@ -8293,6 +8300,8 @@ interface ElectronAPI {
         | UtilityTextFailure
       >;
       feishuDelivery: (id: string, token?: string) => Promise<{ state: 'confirm' | 'authorized' | 'unavailable'; name?: string; token?: string } | null>;
+      groupDeliveryTargets: () => Promise<import('@cindy/maker-shared/schedule-types').ScheduleGroupDeliveryTarget[]>;
+      groupDelivery: (id: string, token?: string) => Promise<{ state: 'confirm' | 'authorized' | 'unavailable'; name?: string; senderName?: string; sender?: 'assistant' | 'bot'; reason?: string; token?: string } | null>;
       listRuns: (id: string, limit?: number) => Promise<unknown[]>;
       /** { runs, inflightRunIds, inflightPolicies } —— 形态见 features/scheduler/lib/scheduleSidebarIndexRuns。 */
       listSidebarIndexRuns: () => Promise<unknown>;

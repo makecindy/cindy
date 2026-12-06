@@ -21131,7 +21131,10 @@
         "finishSendToFeishu": "Ergebnis an FeishuBot senden",
         "finishSendToWecomGroup": "Ergebnis an WeCom-Gruppe senden",
         "configWecomGroup": "WeCom-Gruppenbenachrichtigungen konfigurieren",
-        "configFeishu": "FeishuBot konfigurieren"
+        "configFeishu": "FeishuBot konfigurieren",
+        "finishSendToGroup": "An Cindy-Gruppe senden",
+        "groupPickerPlaceholder": "Gruppe auswählen",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "Ausführungssitzung",
@@ -21768,6 +21771,26 @@
       "singlePrompt": "Untersuche diese blockierte Automatisierung, ermittle die Ursache und verfügbare Lösungen:\n\nAutomatisierung: {{name}}\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder die Automatisierung neu startest.",
       "multiPrompt_one": "Untersuche diese blockierte Automatisierung, ermittle die Ursache und verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder die Automatisierung neu startest.",
       "multiPrompt_other": "Untersuche diese {{count}} blockierten Automatisierungen, fasse gemeinsame sowie einzelne Ursachen zusammen und ermittle verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder sie neu startest."
+    },
+    "groupConfirm": "Künftige Ergebnisse an {{name}} senden",
+    "groupUnavailable": "Die Ergebnisse bleiben auf diesem Computer. Prüfe die Gruppenverbindung und den Mitgliederzugriff.",
+    "groupConfirmChanged": "Die Automatisierung oder ihre Gruppenverknüpfung wurde geändert. Öffne die Details erneut, um sie zu bestätigen.",
+    "groupDeliveryBadge": "Sendet als {{sender}} an {{name}}",
+    "groupDelivery": {
+      "SILENT": "Stiller Lauf, nicht an die Gruppe gesendet",
+      "boundGroup": "die mit {{name}} verknüpfte Cindy-Gruppe",
+      "sent": "An Cindy-Gruppe gesendet",
+      "failed": "Nicht an Cindy-Gruppe gesendet. {{reason}}",
+      "unknown": "Zustellung unbekannt. Prüfe die Gruppe.",
+      "CONFIRM": "Nicht freigegeben oder Gruppenverknüpfung geändert. Bestätige den Versand in den Details.",
+      "CONNECTION": "Die Verbindung zur Cindy-Gruppe ist nicht verfügbar.",
+      "GROUP_UNAVAILABLE": "Die Zielgruppe ist archiviert, aufgelöst oder nicht verfügbar.",
+      "NOT_GROUP_MEMBER": "Der ausgewählte Freund ist nicht Mitglied dieser Gruppe.",
+      "ASSISTANT_DISABLED": "@Cindy ist in dieser Gruppe deaktiviert.",
+      "BOT_UNAVAILABLE": "Der ausgewählte Freund kann von diesem Computer aus nicht senden.",
+      "RATE_LIMITED": "Zu viele Nachrichten in kurzer Zeit.",
+      "UNKNOWN": "Die Zustellung konnte nicht bestätigt werden.",
+      "FAILED": "Der Gruppendienst hat die Nachricht abgelehnt."
     }
   },
   "issueTracker": {

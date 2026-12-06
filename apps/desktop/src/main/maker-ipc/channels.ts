@@ -697,6 +697,8 @@ export const MAKER_INVOKE = {
   SCHEDULE_SCRIPT_CAPABILITY_STATUS: 'maker:schedule:script-capability-status',
   SCHEDULE_WEBHOOK_STATUS: 'maker:schedule:webhook-status',
   SCHEDULE_FEISHU_DELIVERY: 'maker:schedule:feishu-delivery',
+  SCHEDULE_GROUP_DELIVERY: 'maker:schedule:group-delivery',
+  SCHEDULE_GROUP_DELIVERY_TARGETS: 'maker:schedule:group-delivery-targets',
   /** 这台电脑现在能不能接收 Webhook：决定是否显示开关。 */
   SCHEDULE_WEBHOOK_RECEIVER: 'maker:schedule:webhook-receiver',
   SCHEDULE_WEBHOOK_SET_SECRET: 'maker:schedule:webhook-set-secret',
