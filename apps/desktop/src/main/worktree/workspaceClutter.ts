@@ -6,6 +6,7 @@ import {
   type WorkspaceClutterSummary,
 } from '../../shared/worktreeWorkspaceClutter';
 import { getDbClient } from '../localDb/client/current';
+import { resolveExistingDirectory } from './existingDirectory';
 import { gitExec } from './gitExec';
 import { estimateDirectoryDiskBytes } from './idleWorktreeCleanup';
 import { listRecycleRecords } from './recycleJournal';
@@ -108,7 +109,16 @@ export async function readWorkspaceClutterSummary(
   const readActive = deps?.readActiveWorktreePaths ?? defaultReadActiveWorktreePaths;
   const readFailedRecycles = deps?.listFailedRecyclePaths ?? defaultListFailedRecyclePaths;
 
-  const physicalRepo = await safeRealpath(baseRepo, realpathFn);
+  let physicalRepo: string;
+  if (deps?.realpath) {
+    physicalRepo = await deps.realpath(baseRepo);
+  } else {
+    const resolved = await resolveExistingDirectory(baseRepo);
+    if (!resolved) {
+      throw Object.assign(new Error(`Repository directory does not exist: ${baseRepo}`), { code: 'ENOENT' });
+    }
+    physicalRepo = resolved;
+  }
   const repoRootKey = normalizePathKey(physicalRepo);
 
   const [branchesRes, worktreesRes, activePathsRaw, failedRecyclePathsRaw] = await Promise.all([

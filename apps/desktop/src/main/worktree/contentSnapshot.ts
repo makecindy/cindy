@@ -90,19 +90,39 @@ async function* pathsMaskedByIndex(
   exec: typeof gitExec = gitExec,
 ): AsyncGenerator<string> {
   const deadline = opts.timeoutMs === undefined ? Infinity : performance.now() + opts.timeoutMs;
-  const { stdout } = await exec(['ls-files', '-v', '-z'], worktreePath, opts);
-  for (const entry of stdout.split('\0')) {
-    const tag = entry[0];
-    if (!tag || entry[1] !== ' ' || (tag === tag.toUpperCase() && tag !== 'S')) continue;
-    const file = entry.slice(2);
-    if (tag.toUpperCase() === 'S') {
+  const { stdout } = await exec(['ls-files', '-v', '-z'], worktreePath, {
+    ...opts,
+    maxBuffer: opts.maxBuffer ?? GIT_LISTING_MAX_BUFFER,
+  });
+  let cursor = 0;
+  let scanned = 0;
+  while (cursor < stdout.length) {
+    const nul = stdout.indexOf('\0', cursor);
+    const end = nul === -1 ? stdout.length : nul;
+    const len = end - cursor;
+    const nextCursor = nul === -1 ? stdout.length : nul + 1;
+    if (++scanned % 4_096 === 0) {
       if (performance.now() >= deadline) throw new Error('Timed out reading masked worktree paths');
-      try { await fs.lstat(path.join(worktreePath, file)); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-        throw error;
+      await setImmediate();
+    }
+    if (len >= 2 && stdout[cursor + 1] === ' ') {
+      const tag = stdout[cursor];
+      if (tag !== tag.toUpperCase() || tag === 'S') {
+        const file = stdout.slice(cursor + 2, end);
+        if (tag.toUpperCase() === 'S') {
+          if (performance.now() >= deadline) throw new Error('Timed out reading masked worktree paths');
+          try { await fs.lstat(path.join(worktreePath, file)); } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              cursor = nextCursor;
+              continue;
+            }
+            throw error;
+          }
+        }
+        yield file;
       }
     }
-    yield file;
+    cursor = nextCursor;
   }
 }
 
