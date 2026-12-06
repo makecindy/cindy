@@ -1,3 +1,4 @@
+import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage';
 import { isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage';
 import { isMimoTokenPlanUsageProviderView } from '../../shared/mimoTokenPlanUsage';
@@ -71,6 +72,11 @@ export function isZhipuCodingPlanProviderView(provider: ProviderView | undefined
 export function isBailianPersonalProviderView(provider: ProviderView | undefined | null, agent?: AgentKind): boolean {
   return !!provider && provider.source === 'user' && provider.auth.method === 'apiKey' &&
     (agent ? [provider.routing[agent]] : Object.values(provider.routing)).some(isBailianPersonalUsageRoute);
+}
+
+export function isQianfanPersonalProviderView(provider: ProviderView | undefined | null, agent?: AgentKind): boolean {
+  return !!provider && provider.source === 'user' && provider.auth.method === 'apiKey' &&
+    (agent ? [provider.routing[agent]] : Object.values(provider.routing)).some(isQianfanPersonalUsageRoute);
 }
 
 export function isBailianCodingProviderView(provider: ProviderView | undefined | null, agent?: AgentKind): boolean {
