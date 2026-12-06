@@ -38,6 +38,7 @@ import {
   isHostModelGroupTaskMissing,
   cachedHostModelGroups,
   cachedHostModelGroupsPayload,
+  confirmMissingHostModelGroup,
   hostModelGroupHint,
   markHostModelGroupsStale,
   parseHostModelGroupResult,
@@ -103,6 +104,33 @@ describe('the host computer\'s model groups over device-link', () => {
       expect(cachedHostModelGroups('desk')?.map((group) => group.id)).toEqual(['daily']);
     } finally {
       vi.useRealTimers();
+      resetHostModelGroupsCacheForTests();
+      authOwnerTesting.reset();
+    }
+  });
+
+  it('confirms absence only after a new valid catalog, not a cached miss or a failed refresh', async () => {
+    setMobileAuthOwner('account-a');
+    const listModelGroups = vi.fn()
+      .mockResolvedValueOnce({ routes: [] })
+      .mockRejectedValueOnce(new Error('disconnected'))
+      .mockResolvedValueOnce({ unexpected: true })
+      .mockResolvedValueOnce({ routes: [{ id: 'new-route', name: 'New Route' }] })
+      .mockResolvedValue({ routes: [] });
+    const maker = { listModelGroups };
+    const deviceId = 'desk';
+    const confirm = () => confirmMissingHostModelGroup(deviceId, maker, 'new-route', () => true);
+    try {
+      expect(await readHostModelGroups(deviceId, maker)).toBe(true);
+      expect(await confirm()).toBe(false);
+      expect(await confirm()).toBe(false);
+      expect(await confirm()).toBe(false);
+      expect(cachedHostModelGroups(deviceId)?.[0]?.id).toBe('new-route');
+      markHostModelGroupsStale(deviceId);
+      await readHostModelGroups(deviceId, maker);
+      expect(await confirm()).toBe(true);
+      expect(listModelGroups).toHaveBeenCalledTimes(6);
+    } finally {
       resetHostModelGroupsCacheForTests();
       authOwnerTesting.reset();
     }

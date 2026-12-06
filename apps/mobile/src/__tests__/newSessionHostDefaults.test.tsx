@@ -284,7 +284,7 @@ it('syncs selectedModelGroup from live host reads, preserves old-host undefined,
   expect(page.bindings.maker.applyNewMakerDraftPref).toHaveBeenLastCalledWith(
     expect.objectContaining({ active: true, markModelChoice: true, modelGroup: null }),
   );
-  expect(page.state.liveModelGroup).toEqual({ deviceId: 'route-desktop', selection: null });
+  expect(page.state.liveModelGroup).toEqual({ deviceId: 'route-desktop', selection: null, locallyApplied: true });
 
   // 2) 旧主机不返回 selectedModelGroup（undefined）→ hostLiveModelGroup 保持 null（不误清本地记忆）。
   const legacy = mount('legacy-desktop', 'codex');
@@ -307,6 +307,7 @@ it('syncs selectedModelGroup from live host reads, preserves old-host undefined,
   expect(racing.state.liveModelGroup).toEqual({
     deviceId: 'racing-desktop',
     selection: { type: 'route', id: 'route-custom' },
+    locallyApplied: true,
   });
   expect(getNewSessionHostDefaults('racing-desktop')?.selectedModelGroup).toEqual({
     type: 'route',
@@ -350,6 +351,15 @@ it.each([{ type: 'route', id: 'route-current' } as const, null])(
     const appliedKey = nextHostModelGroupSyncKey(ignoredKey, deviceId, pushed!, true);
     expect(appliedKey).toEqual(expect.any(String));
     expect(nextHostModelGroupSyncKey(appliedKey, deviceId, pushed!, true)).toBe(appliedKey);
-    expect(nextHostModelGroupSyncKey(appliedKey, deviceId, initial!, true)).toBeNull();
+    expect(nextHostModelGroupSyncKey(appliedKey, deviceId, initial!, true)).toBe(appliedKey);
+    const localSelection = selection ? null : { type: 'route' as const, id: 'local-route' };
+    act(() => page.state.writeModelGroup(localSelection?.id ?? null));
+    const localUpdate = page.state.liveModelGroup;
+    expect(localUpdate).toEqual({ deviceId, selection: localSelection, locallyApplied: true });
+    const localKey = nextHostModelGroupSyncKey(appliedKey, deviceId, localUpdate!, true);
+    expect(localKey).not.toBe(appliedKey);
+    act(() => applyNewSessionHostModelGroupPush(deviceId, { codex: { selectedModelGroup: localSelection } }));
+    expect(nextHostModelGroupSyncKey(localKey, deviceId, page.state.liveModelGroup!, true)).toBe(localKey);
+    expect(nextHostModelGroupSyncKey(localKey, deviceId, pushed!, true)).toBe(appliedKey);
   },
 );

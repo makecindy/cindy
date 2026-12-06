@@ -26,6 +26,7 @@ export interface HostLiveModelGroupState {
   deviceId: string;
   selection: { type: 'route'; id: string } | null;
   pushed?: true;
+  locallyApplied?: true;
 }
 
 export function nextHostModelGroupSyncKey(
@@ -35,7 +36,7 @@ export function nextHostModelGroupSyncKey(
   userTouchedRuntime: boolean,
 ): string | null {
   if (update.deviceId !== selectedDeviceId) return currentKey;
-  if (userTouchedRuntime && !update.pushed) return null;
+  if (userTouchedRuntime && !update.pushed && !update.locallyApplied) return currentKey;
   return JSON.stringify([selectedDeviceId, update.selection?.id ?? null]);
 }
 
@@ -242,7 +243,7 @@ export function useNewSessionHostDefaults({
       clearModelGroup ? { selectedModelGroup: null } : undefined,
     );
     if (clearModelGroup) {
-      setHostLiveModelGroup({ deviceId: selectedDeviceId, selection: null });
+      setHostLiveModelGroup({ deviceId: selectedDeviceId, selection: null, locallyApplied: true });
     }
   }, [draft, hostChoiceRequest, maker, remoteAgentChoice, selectedDeviceId]);
   const writeHostModelGroupChoice = useCallback((id: string | null) => {
@@ -258,7 +259,7 @@ export function useNewSessionHostDefaults({
       hostDraftDefaultsRef.current = next;
       return next;
     });
-    setHostLiveModelGroup({ deviceId, selection });
+    setHostLiveModelGroup({ deviceId, selection, locallyApplied: true });
     void maker.applyNewMakerDraftPref({
       active: true,
       modelGroup: selection,

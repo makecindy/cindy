@@ -2209,8 +2209,8 @@ describe('newSessionCreation pipeline', () => {
       ]);
     });
 
-    it('writes routed fields back to remoteSessionStore when getSession fails and retries null transient route resolution', async () => {
-      let failCreateOnce = true;
+    it.each([true, false])('retries transient route resolution (explicit custom route: %s)', async (explicitCustomRoute) => {
+      let failCreateOnce = !explicitCustomRoute;
       let routeCalls = 0;
       const maker = makeMaker({
         createSession: vi.fn(async (opts: Record<string, unknown>) => {
@@ -2244,6 +2244,7 @@ describe('newSessionCreation pipeline', () => {
         };
       });
       const params = makeParams('deferred-route-fallback', maker, {
+        ...(explicitCustomRoute ? { draft: { ...DRAFT, model: '', modelGroup: { id: 'daily' } } } : {}),
         resolveModelRoute,
       });
       startNewSessionCreation(params);
@@ -2251,6 +2252,7 @@ describe('newSessionCreation pipeline', () => {
 
       expect(getNewSessionCreationTask('deferred-route-fallback')?.status).toBe('create-failed');
       expect(resolveModelRoute).toHaveBeenCalledTimes(1);
+      if (explicitCustomRoute) expect(maker.createSession).not.toHaveBeenCalled();
 
       retryNewSessionCreation('deferred-route-fallback');
       await flushPipeline();

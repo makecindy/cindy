@@ -306,6 +306,7 @@ import { newSessionText } from '@/session/newSessionMessages';
 import { i18n } from '@/i18n';
 import {
   getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
   subscribeMobileAuthOwner,
 } from '@/auth/authOwnerGeneration';
 import { useTranslation } from 'react-i18next';
@@ -451,6 +452,7 @@ import {
   applyHostModelGroupRoute,
   buildDraftModelGroupQuickEffort,
   buildHostModelGroupRouteNote,
+  confirmMissingHostModelGroup,
   hostModelGroupRowEffort,
   hostModelGroupUnavailableText,
   resolveHostModelGroup,
@@ -895,6 +897,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // 沿用时的原模型。按账号与被控电脑记住(仅路由身份与展示名，不含一次性任务强度覆盖)，并与支持同步的主机默认对齐；
   // 换了电脑或那台删了这个模式就不再生效。与插件引擎、另一台电脑的模型互斥；开启协同时同样给新建的 Lead 选路。
   const [modelGroupChoice, setModelGroupChoice] = useState<NewSessionModelGroupChoice>(null);
+  const modelGroupChoiceRef = useRef(modelGroupChoice);
+  modelGroupChoiceRef.current = modelGroupChoice;
   const [attachedSourceRouteChoice, setAttachedSourceRouteChoice] = useState<{ controlledDeviceId: string; id: string } | null>(null);
   // 用户在某个供应商自己那一项里选的模型(「只用这一家」，2026-11-30 用户裁决，与 Desktop 草稿的 sourcePinned 同一件事)：
   // 它已并进一条合并的供应商时也不交给那条路由。只管这一次的草稿；没有这个标记的(记住的旧选择)照旧算作交给路由。
@@ -916,10 +920,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       && modelGroupChoice.controlledDeviceId === selectedDeviceId
       && !activeHostModelGroup
       && !hostModelGroupsUnsupported
-      && hostModelGroups === null
         ? modelGroupChoice
         : null),
-    [modelGroupChoice, selectedDeviceId, activeHostModelGroup, hostModelGroupsUnsupported, hostModelGroups],
+    [modelGroupChoice, selectedDeviceId, activeHostModelGroup, hostModelGroupsUnsupported],
   );
   const effectiveModelGroupId = activeHostModelGroup?.id ?? pendingModelGroupChoice?.id ?? null;
   const effectiveModelGroupName =
@@ -3071,7 +3074,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const previousKey = hostModelGroupSyncKeyRef.current;
     const syncKey = nextHostModelGroupSyncKey(previousKey, selectedDeviceId, hostLiveModelGroup, userTouchedRuntimeRef.current);
     hostModelGroupSyncKeyRef.current = syncKey;
-    if (syncKey === null || syncKey === previousKey) return;
+    if (syncKey === null || syncKey === previousKey || hostLiveModelGroup.locallyApplied) return;
     const liveSelection = hostLiveModelGroup.selection;
     if (liveSelection) {
       setPluginEngineChoice((current) => current?.controlledDeviceId === selectedDeviceId ? null : current);
@@ -3136,7 +3139,25 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     selectedDeviceId,
   ]);
 
-  // 自定义路由列表返回后核对已恢复/已选路由：改名则同步更新本地展示名；已删除则清除选择与本地记忆；
+  const possiblyMissingModelGroupId = hostModelGroups !== null ? pendingModelGroupChoice?.id : undefined;
+  useEffect(() => {
+    if (!possiblyMissingModelGroupId || !selectedDeviceId || deviceLinkStatus !== 'online') return;
+    let cancelled = false;
+    const wanted = () => !cancelled && isMobileAuthOwnerCurrent(outboxOwner)
+      && selectedDeviceRef.current === selectedDeviceId
+      && modelGroupChoiceRef.current?.controlledDeviceId === selectedDeviceId
+      && modelGroupChoiceRef.current.id === possiblyMissingModelGroupId;
+    void confirmMissingHostModelGroup(selectedDeviceId, maker, possiblyMissingModelGroupId, wanted).then((missing) => {
+      if (!missing || !wanted()) return;
+      setModelGroupChoice(null);
+      if (newSessionPreferencesRef.current?.modelGroupByDevice?.[selectedDeviceId]?.id === possiblyMissingModelGroupId) {
+        persistModelPreferences({ modelGroupForDevice: { deviceId: selectedDeviceId, selection: null } });
+      }
+    });
+    return () => { cancelled = true; };
+  }, [possiblyMissingModelGroupId, selectedDeviceId, deviceLinkStatus, outboxOwner, maker, persistModelPreferences]);
+
+  // 自定义路由列表返回后同步已恢复/已选路由的展示名；
   // 旧电脑不支持模型组时仅清内存展示态、保留记忆待升级后恢复。
   useEffect(() => {
     if (!modelGroupChoice || modelGroupChoice.controlledDeviceId !== selectedDeviceId) return;
@@ -3146,15 +3167,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     }
     if (hostModelGroups === null) return;
     const matched = hostModelGroups.find((group) => group.id === modelGroupChoice.id);
-    if (!matched) {
-      setModelGroupChoice(null);
-      if (newSessionPreferences?.modelGroupByDevice?.[selectedDeviceId]?.id === modelGroupChoice.id) {
-        persistModelPreferences({
-          modelGroupForDevice: { deviceId: selectedDeviceId, selection: null },
-        });
-      }
-      return;
-    }
+    if (!matched) return;
     if (modelGroupChoice.name !== matched.name) {
       setModelGroupChoice((current) => (
         current && current.controlledDeviceId === selectedDeviceId && current.id === matched.id
@@ -5627,11 +5640,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   ? { effort: customRouteTaskEffortAtSend, taskEffort: true as const }
                   : isSourceRouteAtSend && draftEffortAtSend ? { effort: draftEffortAtSend } : {}),
                 ...(isSourceRouteAtSend && !baseDraft.pluginEngine && baseDraft.fastMode ? { fastMode: baseDraft.fastMode } : {}),
-              });
+              }, undefined, undefined, isSourceRouteAtSend ? undefined : { throwOnError: true });
               if (!isCurrentOwner() || !ensureDeviceAlive()) return null;
-              // Transport/transient failures return null from resolveHostModelGroup;
-              // return null here so the pipeline does not latch modelRouteResolved=true
-              // and retry can still resolve and bind the model group once the link recovers.
               if (!modelGroupResult) return null;
               const routedDraft = applyHostModelGroupRoute(baseDraft, modelGroupResult);
               if (modelGroupResult.outcome !== 'routed' && !routedDraft.pluginEngine && !routedDraft.model.trim()) {

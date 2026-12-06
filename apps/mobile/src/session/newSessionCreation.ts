@@ -1589,6 +1589,9 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
         }
       }
     }
+    if (task.draft.modelGroup && !task.modelRouteResolved) {
+      throw new Error(i18n.t('session.screen.createFailedDefault'));
+    }
     const freshUnauthenticated = (async (): Promise<{ unauthenticated: boolean; fresh: DeviceProvidersPayload | null } | null> => {
       if (!isTaskOwnerCurrent(task)) return null;
       try {
