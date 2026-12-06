@@ -6,14 +6,25 @@
  * 登记在母版上,由 PowerPoint 自己递增。
  */
 
+import { createRequire } from 'node:module';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import JSZip from 'jszip';
 import * as pptxgenModule from 'pptxgenjs';
 import type pptxgen from 'pptxgenjs';
-import sharp from 'sharp';
+import type sharp from 'sharp';
 import { z } from 'zod';
+
+type SharpFactory = typeof sharp;
+let cachedSharp: SharpFactory | null = null;
+function getSharp(): SharpFactory {
+  if (!cachedSharp) {
+    const req: NodeJS.Require = typeof require === 'function' ? require : createRequire(import.meta.url);
+    cachedSharp = req('sharp') as SharpFactory;
+  }
+  return cachedSharp;
+}
 
 import type { DocsToolRegistry } from '../cindy_docsToolRegistry.js';
 import {
@@ -251,7 +262,7 @@ export function detectPptxImageMime(bytes: Buffer): PptxImageMime | null {
  */
 export async function validateDecodablePptxImage(bytes: Buffer): Promise<boolean> {
   try {
-    const decoded = await sharp(bytes, { limitInputPixels: PPTX_MAX_IMAGE_PIXELS })
+    const decoded = await getSharp()(bytes, { limitInputPixels: PPTX_MAX_IMAGE_PIXELS })
       .ensureAlpha()
       .png()
       .toBuffer({ resolveWithObject: true });

@@ -1,5 +1,16 @@
+import { createRequire } from 'node:module';
 import { z } from 'zod';
-import sharp from 'sharp';
+import type sharp from 'sharp';
+
+type SharpFactory = typeof sharp;
+let cachedSharp: SharpFactory | null = null;
+function getSharp(): SharpFactory {
+  if (!cachedSharp) {
+    const req: NodeJS.Require = typeof require === 'function' ? require : createRequire(import.meta.url);
+    cachedSharp = req('sharp') as SharpFactory;
+  }
+  return cachedSharp;
+}
 import {
   INLINE_IMAGE_TARGET_BYTES,
   type AndroidDeviceStateResult,
@@ -98,6 +109,7 @@ async function compressInlineScreenshot(data: AndroidDeviceStateResult): Promise
     return { data: data.screenshot_base64, mimeType: data.screenshot_mime_type };
   }
 
+  const sharp = getSharp();
   let smallest: Buffer | null = null;
   for (const side of INLINE_SCREENSHOT_SIDES) {
     for (const quality of INLINE_SCREENSHOT_QUALITIES) {

@@ -67,9 +67,9 @@ vi.mock('@/features/cc-agent/hooks/useOrcaLeadWorkerMap', () => ({
 vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: (options: { includeArchived: string }) => ({
     sessions:
-      options.includeArchived === 'all' ? (state.history ?? state.sessions) : state.sessions,
-    isLoading: options.includeArchived === 'all' ? state.historyLoading : state.isLoading,
-    error: options.includeArchived === 'all' ? state.historyError : null,
+      options.includeArchived === 'archived' ? (state.history ?? state.sessions) : state.sessions,
+    isLoading: options.includeArchived === 'archived' ? state.historyLoading : state.isLoading,
+    error: options.includeArchived === 'archived' ? state.historyError : null,
   }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
