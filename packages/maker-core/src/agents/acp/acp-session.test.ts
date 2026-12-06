@@ -559,6 +559,7 @@ describe('openAcpSession handshake', () => {
     { name: 'an Azure SAS signature in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://acct.blob.core.windows.net/c/b?sv=2021&sig=SuperSecretSig123 failed', rewritten: true },
     { name: 'URL userinfo in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://alice:p4ssw0rd@mcp.example/x failed', rewritten: true },
     { name: 'a capability URL whose path is the credential', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'POST https://hooks.slack.com/services/T000/B000/xoxb-path-secret failed', rewritten: true },
+    { name: 'an unlabelled provider token with no URL around it', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'Slack authentication failed for xoxb-1234567890-abcdefghij and ghp_AbCdEfGhIjKlMnOpQrStUvWx', rewritten: true },
     { name: 'the MCP protocol role rather than a server name', details: 'MCP client: Unknown model gpt-x', server: 'client', peerMessage: 'MCP client: Unknown model gpt-x', rewritten: false },
   ])('keeps attribution and credentials out of the failure report: $name', async ({ details, server, peerMessage, rewritten }) => {
     const agent = createFakeAgent({
@@ -573,16 +574,20 @@ describe('openAcpSession handshake', () => {
       transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, logger,
       mcpServers: [{ type: 'http', name: server, url: 'http://127.0.0.1:1/mcp', headers: [] }],
     }).catch((error: unknown) => error);
-    if (rewritten) expect(failure).toBeInstanceOf(AcpSessionSetupError);
-    else {
+    const logged = JSON.stringify(warn.mock.calls);
+    if (rewritten) {
+      expect(failure).toBeInstanceOf(AcpSessionSetupError);
+      expect(logged).toContain('"failedServer":"cindy"');
+    } else {
       expect(failure).not.toBeInstanceOf(AcpSessionSetupError);
       expect((failure as Error).name).toBe('AcpRpcError');
     }
-    const logged = JSON.stringify(warn.mock.calls);
     expect(logged).not.toContain('deadbeefcafe1234');
     expect(logged).not.toContain('SuperSecretSig123');
     expect(logged).not.toContain('p4ssw0rd');
     expect(logged).not.toContain('xoxb-path-secret');
+    expect(logged).not.toContain('xoxb-1234567890');
+    expect(logged).not.toContain('ghp_AbCdEfGhIjKlMnOpQrStUvWx');
     expect(logged).not.toMatch(/https?:\/\//);
     expect(agent.closedByClient).toBe(true);
   });

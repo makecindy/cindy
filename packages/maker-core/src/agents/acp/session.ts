@@ -25,7 +25,6 @@ import {
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
-  redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
@@ -422,10 +421,6 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function redactPeerDiagnostic(text: string): string {
-  return redactSensitiveText(text).replace(/\b[a-z][a-z0-9+.-]+:\/\/[^\s"'<>]+/gi, '[REDACTED_URL]');
-}
-
 function authAware(error: unknown, init: AcpInitializeResult): unknown {
   const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
   if (classified?.kind === 'network-error') return new AcpNetworkError(classified, error);
@@ -636,7 +631,6 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           opts.logger?.warn('acp: agent refused session/new naming an MCP server Cindy sent', {
             code: error.code,
             failedServer: failed.name,
-            detail: redactPeerDiagnostic(error.peerMessage ?? ''),
           });
         }
         if (!failed || isNetworkishErrorMessage(error.peerMessage ?? '')) throw error;
