@@ -1,4 +1,3 @@
-import { readLastUserTurnFromAutomation } from '../../desktop/src/main/localDb/sessionQueries.js';
 import { createMessageClearRecovery } from '../../desktop/src/main/localDb/messageClearRecovery.js';
 import { supersedeRetriedUserTurnWithPorts } from '../../desktop/src/main/localDb/retriedUserTurnSupersede.js';
 import { readVisiblePiUserEntry, patchMessageAgentMetaWithResultRow } from '../../desktop/src/main/localDb/messageMutations.js';
@@ -21,7 +20,6 @@ export function createHostMessageStore(deps: {
   publish: (event: unknown) => void;
   commitMediaRefs?: typeof hostChatAttachments.commitMessageMediaRefs;
 }) {
-  const log = createLogger('host/message-store');
   const pendingPublication = new WeakMap<
     CurrentDbClientSnapshot["client"],
     Set<string>
@@ -93,16 +91,6 @@ export function createHostMessageStore(deps: {
       if (deps.getOwner() !== owner) throw new Error("message owner changed");
     }
     const message = messageToCamel(row);
-    const meta = message.agentMeta as { autoResume?: unknown } | null | undefined;
-    let lastUserTurnFromAutomation: boolean | undefined;
-    if (pending.has(row.id) && options?.shouldBroadcast?.() !== false && row.role === "user" && meta?.autoResume !== true) {
-      try {
-        lastUserTurnFromAutomation = await readLastUserTurnFromAutomation(owner.client, sessionId);
-      } catch (error) {
-        log.warn('message list origin refresh failed', { sessionId, error: String(error) });
-      }
-      if (deps.getOwner() !== owner) throw new Error("message owner changed");
-    }
     const publishing = pending.has(row.id);
     if (publishing && options?.shouldBroadcast?.() !== false) {
       deps.publish({
@@ -111,13 +99,6 @@ export function createHostMessageStore(deps: {
         messageId: message.id,
         message,
       });
-      if (lastUserTurnFromAutomation !== undefined) {
-        deps.publish({
-          type: "session_changed",
-          sessionId,
-          patch: { lastUserTurnFromAutomation },
-        });
-      }
     }
     // The desktop createMessage hook (localDb/ipc/messages.ts): every published row records its PR
     // references, broadcast or not, without waiting; corrections settle it first (messagePrRefs.ts).
