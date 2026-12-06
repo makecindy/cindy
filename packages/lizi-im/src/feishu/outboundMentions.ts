@@ -171,7 +171,8 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
   // A single forward cursor handles quoted local parts, with or without comments.
   let open = -1;
   for (let i = 0; i < text.length; i++) {
-    if (text[i] === '\r' || text[i] === '\n') open = -1;
+    if (text.startsWith('\r\n', i) && (text[i + 2] === ' ' || text[i + 2] === '\t')) i++;
+    else if (text[i] === '\r' || text[i] === '\n') open = -1;
     else if (open >= 0 && text[i] === '\\' && text[i + 1] !== '\r' && text[i + 1] !== '\n') i++;
     else if (text[i] === '"') open = open >= 0 && recordLocal(open, i + 1, true) ? -1 : i;
   }
