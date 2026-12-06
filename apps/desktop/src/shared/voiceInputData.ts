@@ -1,7 +1,11 @@
 import {
+  normalizeRealtimeTierVoicePreferences,
   normalizeRealtimeVoicePreferences,
   normalizeRealtimeVoiceSelection,
+  normalizeRealtimeVoiceTier,
   type RealtimeVoiceSelection,
+  type RealtimeVoiceTier,
+  type RealtimeVoiceTierVoicePreferences,
 } from './realtimeVoice.js';
 import {
   normalizeCompanionVoiceOverrides,
@@ -108,7 +112,11 @@ export interface VoiceInputDictionaryCandidate {
 export interface VoiceInputSettings {
   /** App-wide default voice conversation mode override; absent follows DEFAULT_VOICE_CALL_MODE ('realtime'). */
   voiceCallMode?: VoiceCallMode | null;
-  /** App-wide global realtime voice selection override; absent follows the available catalog. */
+  /** Server-switchable recommended realtime tier override ('pro'); absent follows 'standard'. */
+  defaultRealtimeTier?: RealtimeVoiceTier | null;
+  /** Per-tier voice/speed preferences while following recommended tiers (never snapshots modelId). */
+  realtimeTierVoicePreferences?: RealtimeVoiceTierVoicePreferences;
+  /** App-wide global realtime voice selection override (Custom mode); absent follows recommended tiers. */
   defaultRealtimeSelection?: RealtimeVoiceSelection | null;
   /** Last saved global realtime selection when cleared/switched, for picker continuity. */
   previousDefaultRealtimeSelection?: RealtimeVoiceSelection | null;
@@ -195,6 +203,11 @@ export interface VoiceInputHistoryEntry {
   /** Local-only raw ASR transcript before refinement, when different from `text`. Never sent to refiner or cloud. */
   rawText?: string;
   createdAt: number;
+}
+
+export interface VoiceInputHistoryWriteReceipt {
+  id: string;
+  ownerGeneration: number;
 }
 
 export interface VoiceInputDataSnapshot {
@@ -381,6 +394,50 @@ const VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT = '--cindy-voice-global-shortcut-
  */
 export function createVoiceGlobalShortcutSupportedArgument(supported: boolean): string {
   return `${VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT}${supported ? '1' : '0'}`;
+}
+
+const VOICE_OVERLAY_OS_RELEASE_ARGUMENT = '--cindy-voice-overlay-os-release=';
+const VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT = '--cindy-voice-overlay-preferred-locale=';
+const VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT = '--cindy-voice-overlay-auth-persisted-hint=';
+
+export function createVoiceOverlayOsReleaseArgument(release: string): string {
+  return `${VOICE_OVERLAY_OS_RELEASE_ARGUMENT}${release}`;
+}
+
+export function readVoiceOverlayOsReleaseFromArgv(argv: readonly string[]): string {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_OS_RELEASE_ARGUMENT)) continue;
+    return argument.slice(VOICE_OVERLAY_OS_RELEASE_ARGUMENT.length);
+  }
+  return '';
+}
+
+export function createVoiceOverlayPreferredLocaleArgument(locale: string): string {
+  return `${VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT}${locale}`;
+}
+
+export function readVoiceOverlayPreferredLocaleFromArgv(argv: readonly string[]): string | null {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT)) continue;
+    const raw = argument.slice(VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT.length).trim();
+    return raw || null;
+  }
+  return null;
+}
+
+export function createVoiceOverlayAuthPersistedHintArgument(persisted: boolean): string {
+  return `${VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT}${persisted ? '1' : '0'}`;
+}
+
+export function readVoiceOverlayAuthPersistedHintFromArgv(argv: readonly string[]): boolean {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT)) continue;
+    return argument.slice(VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT.length) === '1';
+  }
+  return false;
 }
 
 /**
@@ -665,6 +722,11 @@ export function normalizeVoiceInputSettings(
   if (!raw || typeof raw !== 'object') return defaults;
   const candidate = raw as Partial<VoiceInputSettings>;
   const voiceCallMode = normalizeVoiceCallMode(candidate.voiceCallMode);
+  const rawRealtimeTier = normalizeRealtimeVoiceTier(candidate.defaultRealtimeTier);
+  const defaultRealtimeTier = rawRealtimeTier === 'pro' ? 'pro' : undefined;
+  const realtimeTierVoicePreferences = normalizeRealtimeTierVoicePreferences(
+    candidate.realtimeTierVoicePreferences,
+  );
   const defaultRealtimeSelection = normalizeRealtimeVoiceSelection(candidate.defaultRealtimeSelection);
   const previousDefaultRealtimeSelection = normalizeRealtimeVoiceSelection(
     candidate.previousDefaultRealtimeSelection,
@@ -690,6 +752,8 @@ export function normalizeVoiceInputSettings(
       : defaults.shortcut;
   return {
     ...(voiceCallMode ? { voiceCallMode } : {}),
+    ...(defaultRealtimeTier ? { defaultRealtimeTier } : {}),
+    ...(Object.keys(realtimeTierVoicePreferences).length ? { realtimeTierVoicePreferences } : {}),
     ...(defaultRealtimeSelection ? { defaultRealtimeSelection } : {}),
     ...(previousDefaultRealtimeSelection ? { previousDefaultRealtimeSelection } : {}),
     ...(defaultSentencePlaybackOverride !== undefined ? { defaultSentencePlaybackOverride } : {}),

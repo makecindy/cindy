@@ -1,4 +1,4 @@
-import { appendFile, chmod, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -112,6 +112,7 @@ const fsKnobs = vi.hoisted(() => ({
   rmAttempts: 0,
   /** Intercepts `fs.open` for targeted race/sharing-conflict regression tests. */
   onOpen: null as null | ((file: string) => Promise<void> | void),
+  runDirectoryHandle: null as null | { path: string; sync: () => Promise<void> },
   /** Receipt tests stub OS inventory; never mix it with the CI host's procfs. */
   isolateProcfs: false,
 }));
@@ -136,6 +137,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
   const open: typeof actual.open = async (...args) => {
     await fsKnobs.onOpen?.(String(args[0]));
+    const directory = fsKnobs.runDirectoryHandle;
+    if (directory && args[0] === directory.path && args[1] === 'r') {
+      return { sync: directory.sync, close: async () => {} } as Awaited<ReturnType<typeof actual.open>>;
+    }
     return actual.open(...args);
   };
   const rm: typeof actual.rm = async (...args) => {
@@ -213,6 +218,7 @@ afterEach(async () => {
   fsKnobs.rmFailures = null;
   fsKnobs.rmAttempts = 0;
   fsKnobs.onOpen = null;
+  fsKnobs.runDirectoryHandle = null;
   fsKnobs.isolateProcfs = false;
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
@@ -1854,9 +1860,312 @@ describe('PI durable subagent run store', () => {
         // fixture's malformed status bytes to the independent result file.
         await write(dir);
         const bytes = await readFile(path.join(dir, 'status.json')).catch(() => null);
+        await rm(path.join(dir, 'status.json'), { force: true });
         if (bytes) await writeFile(path.join(dir, 'result.json'), bytes);
         await expect(stopAllPiSubagentRunsForExit(agentHome, 0, { killUnresponsiveRunners: true }))
           .resolves.toBe(false);
+      });
+
+      describe('corrupt status without a terminal receipt (crash/power-loss recovery)', () => {
+        async function crashedRunHome(
+          writeStatusBytes: (dir: string) => Promise<void>,
+          configPatch: Record<string, unknown> = {},
+        ) {
+          fsKnobs.isolateProcfs = true;
+          childProcess.spawnSync.mockImplementation(() => ({
+            status: 0,
+            stdout: inventory(['node unrelated.js']),
+          }));
+          const agentHome = await homeWithUnreadableRun(writeStatusBytes);
+          const root = piSubagentRunRoot(agentHome, 'session-1');
+          const dir = path.join(root, runId);
+          const task = { childId: `${runId}-1`, sessionId: `${runId}-1`, agent: 'scout', title: 'secret user title' };
+          const config = {
+            version: 1,
+            runId,
+            runDir: dir,
+            taskId: 'tool-crash-1',
+            parentSessionId: 'session-1',
+            cwd: dir,
+            binary: 'pi',
+            title: 'secret task title',
+            description: 'secret prompt body',
+            tasks: [task],
+            ...configPatch,
+          };
+          await writeFile(path.join(dir, 'config.json'), JSON.stringify(config));
+          await writeFile(path.join(dir, 'transcript.jsonl'), 'original transcript\n');
+          return { agentHome, root, dir, config };
+        }
+
+        const corruptPayloads: Array<[string, 'all-zero' | 'empty' | 'invalid-json' | 'invalid-schema', Buffer]> = [
+          ['all-zero bytes (13,724 NULs)', 'all-zero', Buffer.alloc(13_724)],
+          ['empty file (0 bytes)', 'empty', Buffer.alloc(0)],
+          ['truncated JSON', 'invalid-json', Buffer.from('{"version":1,"runId":', 'utf8')],
+          ['invalid JSON', 'invalid-json', Buffer.from('{broken', 'utf8')],
+          ['invalid status schema', 'invalid-schema', Buffer.from('{"version":999}', 'utf8')],
+        ];
+
+        it.each(corruptPayloads.flatMap(([label, reason, payload]) =>
+          (['linux', 'win32'] as const).map((platform) => [platform, label, reason, payload] as const),
+        ))(
+          'on %s backs up and recovers %s without result.json when no matching process is running',
+          async (platform, _label, expectedReason, payload) => {
+            usePlatform(platform);
+            if (platform === 'linux' && process.geteuid === undefined) {
+              Object.defineProperty(process, 'geteuid', { configurable: true, value: () => 1000 });
+              restores.push(() => { Reflect.deleteProperty(process, 'geteuid'); });
+            }
+            const { agentHome, dir } = await crashedRunHome(async (runDir) => {
+              await writeFile(path.join(runDir, 'status.json'), payload);
+            });
+            // Emulating Linux must also emulate its directory handle. On a
+            // Windows test host, opening the directory natively fails even
+            // though the runner inventory above is already stubbed as Linux.
+            const syncDirectory = vi.fn(async () => {});
+            fsKnobs.runDirectoryHandle = { path: dir, sync: syncDirectory };
+            const recovered: Array<{ runId: string; reason: string; sizeBytes: number; backupFileName: string }> = [];
+
+            await expect(
+              stopAllPiSubagentRunsForExit(agentHome, 0, {
+                hostPid: process.pid,
+                killUnresponsiveRunners: true,
+                onCorruptRunRecovered: (info) => recovered.push(info),
+              }),
+            ).resolves.toBe(true);
+            expect(syncDirectory).toHaveBeenCalledTimes(platform === 'linux' ? 1 : 0);
+
+            // Original corrupt file preserved as a backup (never deleted)
+            const entries = await readdir(dir);
+            const backupNames = entries.filter((name) => name.startsWith('status.json.corrupt-'));
+            expect(backupNames).toHaveLength(1);
+            const backupBytes = await readFile(path.join(dir, backupNames[0]!));
+            expect(backupBytes.equals(payload)).toBe(true);
+
+            // Replacement status.json is valid terminal failed state
+            const nextStatus = JSON.parse(await readFile(path.join(dir, 'status.json'), 'utf8')) as PiSubagentRunStatus;
+            expect(nextStatus.state).toBe('failed');
+            expect(nextStatus.runId).toBe(runId);
+            expect(nextStatus.taskId).toBe('tool-crash-1');
+            expect(nextStatus.tasks).toHaveLength(1);
+            expect(nextStatus.tasks[0]?.status).toBe('failed');
+
+            // Transcript & config remain intact
+            expect(await readFile(path.join(dir, 'transcript.jsonl'), 'utf8')).toBe('original transcript\n');
+
+            // Both async and sync active checks now report idle
+            await expect(hasActivePiSubagentRuns(agentHome, { hostPid: process.pid })).resolves.toBe(false);
+            expect(hasActivePiSubagentRunsSync(agentHome, { hostPid: process.pid })).toBe(false);
+
+            // Redacted callback carries only non-sensitive metadata
+            expect(recovered).toEqual([
+              {
+                runId,
+                reason: expectedReason,
+                sizeBytes: payload.byteLength,
+                backupFileName: backupNames[0]!,
+              },
+            ]);
+            expect(JSON.stringify(recovered)).not.toContain('secret');
+          },
+        );
+
+        it('leaves the original status in place if recovery stops before publishing the replacement', async () => {
+          usePlatform('win32');
+          const payload = Buffer.alloc(13_724);
+          const { agentHome, dir } = await crashedRunHome(
+            (runDir) => writeFile(path.join(runDir, 'status.json'), payload),
+          );
+          const statusFile = path.join(dir, 'status.json');
+          const scope = { hostPid: process.pid };
+          let interrupted: { original: Buffer | null; backup: Buffer } | undefined;
+          fsKnobs.onOpen = async (file) => {
+            if (!file.startsWith(`${statusFile}.tmp-`)) return;
+            fsKnobs.onOpen = null;
+            const backupName = (await readdir(dir)).find((name) => name.startsWith('status.json.corrupt-'));
+            if (!backupName) throw new Error('Backup not published before replacement');
+            interrupted = {
+              original: await readFile(statusFile).catch(() => null),
+              backup: await readFile(path.join(dir, backupName)),
+            };
+            throw Object.assign(new Error('Simulated interruption before replacing status'), { code: 'EIO' });
+          };
+
+          await expect(stopAllPiSubagentRunsForExit(agentHome, 0, scope)).resolves.toBe(false);
+          // Inspect the crash window itself. A rollback that runs only on
+          // caught errors cannot help if the process ends at this point.
+          expect(interrupted).toEqual({ original: payload, backup: payload });
+          await expect(stopAllPiSubagentRunsForExit(agentHome, 0, scope)).resolves.toBe(true);
+          expect(await listPiSubagentRuns(path.dirname(dir))).toContainEqual(expect.objectContaining({
+            runId, state: 'failed',
+          }));
+        });
+
+        it.each(['runner', 'orphan child'] as const)(
+          'refuses recovery and keeps status untouched while matching %s is still alive',
+          async (kind) => {
+            usePlatform('linux');
+            const payload = Buffer.alloc(13_724);
+            const { agentHome, dir, config } = await crashedRunHome(async (runDir) => {
+              await writeFile(path.join(runDir, 'status.json'), payload);
+            });
+            const liveCmd = kind === 'runner'
+              ? `node ${dir}/runner.cjs ${dir}/config.json`
+              : `pi --mode rpc --session-id ${config.tasks[0]!.sessionId}`;
+            childProcess.spawnSync.mockImplementation(() => ({
+              status: 0,
+              stdout: inventory([liveCmd]),
+            }));
+
+            await expect(
+              stopAllPiSubagentRunsForExit(agentHome, 0, {
+                hostPid: process.pid,
+                killUnresponsiveRunners: true,
+              }),
+            ).resolves.toBe(false);
+
+            const entries = await readdir(dir);
+            expect(entries.some((name) => name.startsWith('status.json.corrupt-'))).toBe(false);
+            expect((await readFile(path.join(dir, 'status.json'))).equals(payload)).toBe(true);
+          },
+        );
+
+        it('refuses recovery when the OS process inventory fails', async () => {
+          usePlatform('linux');
+          const payload = Buffer.alloc(13_724);
+          const { agentHome, dir } = await crashedRunHome(async (runDir) => {
+            await writeFile(path.join(runDir, 'status.json'), payload);
+          });
+          childProcess.spawnSync.mockImplementation(() => ({ status: 1, stdout: '' }));
+
+          await expect(
+            stopAllPiSubagentRunsForExit(agentHome, 0, {
+              hostPid: process.pid,
+              killUnresponsiveRunners: true,
+            }),
+          ).resolves.toBe(false);
+
+          const entries = await readdir(dir);
+          expect(entries.some((name) => name.startsWith('status.json.corrupt-'))).toBe(false);
+          expect((await readFile(path.join(dir, 'status.json'))).equals(payload)).toBe(true);
+        });
+
+        it('refuses recovery when config.parentPid is still a live matching parent process', async () => {
+          usePlatform('linux');
+          const payload = Buffer.alloc(13_724);
+          const ownStartSec = Math.round(Date.now() / 1000 - process.uptime());
+          const { agentHome, dir } = await crashedRunHome(
+            async (runDir) => {
+              await writeFile(path.join(runDir, 'status.json'), payload);
+            },
+            { parentPid: process.pid, parentStartTimeSec: ownStartSec },
+          );
+
+          await expect(
+            stopAllPiSubagentRunsForExit(agentHome, 0, {
+              hostPid: process.pid,
+              killUnresponsiveRunners: true,
+            }),
+          ).resolves.toBe(false);
+
+          const entries = await readdir(dir);
+          expect(entries.some((name) => name.startsWith('status.json.corrupt-'))).toBe(false);
+        });
+
+        it('skips a corrupt run owned by another live Cindy host without mutating its files', async () => {
+          usePlatform('linux');
+          const payload = Buffer.alloc(13_724);
+          const foreignPid = process.ppid > 0 && process.ppid !== process.pid ? process.ppid : 1;
+          const { agentHome, dir } = await crashedRunHome(
+            async (runDir) => {
+              await writeFile(path.join(runDir, 'status.json'), payload);
+            },
+            { runtimeOwnerId: `${foreignPid}:foreign-scope` },
+          );
+
+          await expect(
+            stopAllPiSubagentRunsForExit(agentHome, 0, {
+              hostPid: process.pid,
+              killUnresponsiveRunners: true,
+            }),
+          ).resolves.toBe(true);
+
+          const entries = await readdir(dir);
+          expect(entries.some((name) => name.startsWith('status.json.corrupt-'))).toBe(false);
+          expect((await readFile(path.join(dir, 'status.json'))).equals(payload)).toBe(true);
+        });
+
+        it('still refuses when both status.json and config.json are damaged', async () => {
+          usePlatform('linux');
+          const payload = Buffer.alloc(13_724);
+          const { agentHome, dir } = await crashedRunHome(async (runDir) => {
+            await writeFile(path.join(runDir, 'status.json'), payload);
+          });
+          await writeFile(path.join(dir, 'config.json'), Buffer.alloc(512));
+
+          await expect(
+            stopAllPiSubagentRunsForExit(agentHome, 0, {
+              hostPid: process.pid,
+              killUnresponsiveRunners: true,
+            }),
+          ).resolves.toBe(false);
+
+          const entries = await readdir(dir);
+          expect(entries.some((name) => name.startsWith('status.json.corrupt-'))).toBe(false);
+        });
+
+        it.each([
+          { childId: undefined, sessionId: 'previous-generation-session', agent: 'scout' },
+          { childId: 'child-1', sessionId: { invalid: true }, agent: 'scout' },
+          { childId: 'child-1', sessionId: 'previous-generation-session', agent: undefined },
+        ])('does not authorize handover or replace status with invalid task identities (%j)', async (task) => {
+          usePlatform('win32');
+          const payload = Buffer.alloc(32);
+          const { agentHome, dir } = await crashedRunHome(
+            (runDir) => writeFile(path.join(runDir, 'status.json'), payload),
+            { tasks: [task] },
+          );
+
+          await expect(stopAllPiSubagentRunsForExit(agentHome, 0, {
+            hostPid: process.pid,
+            killUnresponsiveRunners: true,
+          })).resolves.toBe(false);
+          expect(await readFile(path.join(dir, 'status.json'))).toEqual(payload);
+          expect((await readdir(dir)).filter((name) => name.startsWith('status.json.corrupt-'))).toEqual([]);
+        });
+
+        it('does not replace a completed newer generation with the recovered older generation', async () => {
+          usePlatform('win32');
+          const { agentHome, root, dir, config } = await crashedRunHome(
+            (runDir) => writeFile(path.join(runDir, 'status.json'), Buffer.alloc(32)),
+          );
+          const now = Math.floor(Date.now() / 1000) * 1000;
+          const oldLaunch = new Date(now - 60_000);
+          await utimes(path.join(dir, 'config.json'), oldLaunch, oldLaunch);
+          const newerRunId = '123e4567-e89b-42d3-a456-426614174077';
+          await writeStatus(root, {
+            version: 1,
+            runId: newerRunId,
+            taskId: config.taskId,
+            parentSessionId: config.parentSessionId,
+            runnerInstanceId: 'resumed-runner',
+            startedAt: now - 40_000,
+            updatedAt: now - 20_000,
+            state: 'completed',
+            tasks: [{ ...config.tasks[0]!, childId: `${newerRunId}-1`, status: 'completed' }],
+          });
+
+          await expect(stopAllPiSubagentRunsForExit(agentHome, 0, {
+            hostPid: process.pid,
+            killUnresponsiveRunners: true,
+          })).resolves.toBe(true);
+          const latest = [];
+          for await (const run of scanPiSubagentRuns(root, { latestPerTask: true })) latest.push(run);
+          expect(latest).toEqual([expect.objectContaining({ runId: newerRunId, state: 'completed' })]);
+          expect(await listPiSubagentRuns(root)).toContainEqual(expect.objectContaining({
+            runId, state: 'failed', startedAt: oldLaunch.getTime(),
+          }));
+        });
       });
 
       it('still reports success once every run is readable and reclaimed', async () => {

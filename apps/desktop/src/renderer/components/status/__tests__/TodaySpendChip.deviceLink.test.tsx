@@ -218,6 +218,7 @@ vi.mock('@/components/chat/ChatDisplaySnapshotContext', () => ({
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
     getSnapshot: () => mocks.displaySnapshot,
+    hasClearedHistory: () => false,
     subscribe: () => () => undefined,
   },
 }));
@@ -1208,5 +1209,29 @@ describe('TodaySpendChip SSH remote Codex usage chip (#12149)', () => {
 
     expect(container.textContent).toContain('暂无用量');
     expect(container.textContent?.trim()).not.toMatch(/^[¥$]$/);
+  });
+
+  // Regression (unit): created OpenAI subscription pool providers (`openai-sub-*`, marked by
+  // subscriptionPool) are not accepted by local per-provider maker:usage:account / codex-rate-limits.
+  it('created OpenAI subscription provider without task account does not query local per-provider Codex channels', () => {
+    mocks.localProviders = [
+      {
+        id: 'openai-sub-a1b2c3d4',
+        connected: true,
+        auth: { method: 'oauth' },
+        subscriptionPool: 'openai',
+        subscriptionAccountPool: 'openai',
+      },
+    ];
+    render(
+      <TodaySpendChip
+        vendorKey="codex"
+        providerId="openai-sub-a1b2c3d4"
+        modelId="gpt-6.1-sol"
+        sessionId="session-local-sub-pool"
+      />,
+    );
+    expect(mocks.localCodexReadKinds.every((kind) => kind !== 'codex')).toBe(true);
+    expect(mocks.localCodexLimitsEnabled.every((enabled) => enabled === false)).toBe(true);
   });
 });

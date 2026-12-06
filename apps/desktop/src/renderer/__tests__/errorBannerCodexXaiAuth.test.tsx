@@ -280,7 +280,7 @@ describe('ErrorBanner overload guidance', () => {
 
   it('shows retry progress while the overload retry is still pending', () => {
     render(createElement(ErrorBanner, {
-      error: `${CAPACITY} (auto-retry 2/4)`,
+      error: `${CAPACITY} (auto-retry 2/4) (HTTP 529)`,
       onRetry: vi.fn(),
       isRecoverable: true,
     }));
@@ -288,6 +288,21 @@ describe('ErrorBanner overload guidance', () => {
     expect(screen.getByText('chat.errorBanner.overloadRetrying:2/4')).toBeTruthy();
     // 仍在自动重试 → 不该同时催用户点重试。
     expect(screen.queryByTitle('chat.errorBanner.retryTitle')).toBeNull();
+  });
+
+  // Unit: Codex can report willRetry without an attempt counter. Only the live
+  // ErrorBanner should announce a retry, even if the final error retains an old counter.
+  it('announces an unnumbered capacity retry and hands the terminal failure back to the user', () => {
+    const { rerender } = renderView(<MemoryRouter>
+      <ErrorBanner error={CAPACITY} isRecoverable onRetry={vi.fn()} />
+    </MemoryRouter>);
+    expect(screen.getByRole('status').textContent).toBe('chat.errorBanner.overloadRetryingNoCount');
+    expect(screen.queryByTitle('chat.errorBanner.retryTitle')).toBeNull();
+    rerender(<MemoryRouter><ErrorBanner error={`${CAPACITY} (auto-retry 2/4)`}
+      retryText="original" onRetry={vi.fn()} /></MemoryRouter>);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByText('chat.errorBanner.overloadBusy')).toBeTruthy();
+    expect(screen.getByTitle('chat.errorBanner.retryTitle')).toBeTruthy();
   });
 
   it('switches to switch-model guidance for a terminal capacity error', () => {
@@ -351,7 +366,7 @@ describe('ErrorBanner terminal rate-limit retry guidance', () => {
     'exceeded retry limit, last status: 429 Too Many Requests (rate-limit-retry 1/2)';
 
   it('shows localized rate-limit progress without calling it model overload', () => {
-    render(createElement(ErrorBanner, {
+    const { rerender } = render(createElement(ErrorBanner, {
       error: RATE_LIMIT,
       errorReason: 'terminal-rate-limit-retry',
       onRetry: vi.fn(),
@@ -361,6 +376,9 @@ describe('ErrorBanner terminal rate-limit retry guidance', () => {
     expect(screen.getByText('chat.errorBanner.rateLimitRetrying:1/2')).toBeTruthy();
     expect(screen.queryByText('chat.errorBanner.overloadRetrying:1/2')).toBeNull();
     expect(screen.queryByTitle('chat.errorBanner.retryTitle')).toBeNull();
+    rerender(<MemoryRouter><ErrorBanner error={RATE_LIMIT} errorReason="terminal-rate-limit-retry" onRetry={vi.fn()} /></MemoryRouter>);
+    expect(screen.queryByText('chat.errorBanner.rateLimitRetrying:1/2')).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
   it('keeps the raw provider error available for diagnosis', () => {

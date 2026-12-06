@@ -24,6 +24,7 @@ import {
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
+import { useProvidersPageApi } from './providersPageApi';
 
 export interface PlacementTarget {
   id: string;
@@ -64,17 +65,18 @@ export function useLoadedSubscriptionPlacementTargets(
   kind: SubscriptionProvider | null,
   excludeId: string,
 ): PlacementTarget[] | null {
+  const pageApi = useProvidersPageApi();
   const [providers, setProviders] = useState<ProviderView[] | null>(null);
   useEffect(() => {
     if (!kind) return;
     let current = true;
     const load = () => {
-      void window.electronAPI.maker.listProviders()
+      void pageApi.maker.listProviders()
         .then((scope) => { if (current) setProviders(scope.providers); })
         .catch(() => { if (current) setProviders((previous) => previous ?? []); });
     };
     load();
-    const off = window.electronAPI.subscriptionAccounts.onChanged((event) => { if (event.providerId === kind) load(); });
+    const off = pageApi.subscriptionAccounts.onChanged((event) => { if (event.providerId === kind) load(); });
     return () => { current = false; off(); };
   }, [kind]);
   return kind && providers ? placementTargets(providers, kind, excludeId) : null;
@@ -119,6 +121,7 @@ export function MoveAccountMenu({
 
 /** Confirm and move one account; the account keeps its login, history and tasks. */
 export function useMoveSubscriptionAccount(providerId: string, onDone?: () => void) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   return async (account: { id: string; name: string }, target: PlacementTarget | null) => {
@@ -131,7 +134,7 @@ export function useMoveSubscriptionAccount(providerId: string, onDone?: () => vo
     });
     if (!ok) return;
     try {
-      await window.electronAPI.subscriptionAccounts.command({
+      await pageApi.subscriptionAccounts.command({
         action: 'place', providerId, accountId: account.id, target: target?.id ?? null,
       });
       onDone?.();
@@ -161,6 +164,7 @@ export function MergeProviderButton({
   onDone?: () => void;
   openAiAccounts?: readonly OpenAiGroupAccount[];
 }) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const loadedTargets = useSubscriptionPlacementTargets(givenTargets ? null : kind ?? null, providerId);
@@ -184,9 +188,9 @@ export function MergeProviderButton({
     setMerging(true);
     try {
       if (apiKeyName === undefined) {
-        await window.electronAPI.subscriptionAccounts.command({ action: 'merge', providerId, target: target.id });
+        await pageApi.subscriptionAccounts.command({ action: 'merge', providerId, target: target.id });
       } else {
-        const result = await window.electronAPI.providerGroup.command({
+        const result = await pageApi.providerGroup.command({
           action: 'account-merge', providerId, targetProviderId: target.id,
         });
         if (!result.ok) {

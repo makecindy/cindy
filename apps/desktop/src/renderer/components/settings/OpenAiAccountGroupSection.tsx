@@ -19,16 +19,19 @@ import { SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingDefinition } from './useSettingDefinition';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
 import { buildSubscriptionAccountUsageCard } from '../status/usageCardModel';
+import { SubscriptionCapacityStrip } from './SubscriptionCapacityStrip';
+import { useProvidersPageApi } from './providersPageApi';
 
 function SubscriptionQuota({ providerId, accountId }: { providerId: string; accountId: string }) {
+  const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
-  const [accounts, setAccounts] = useState<Pick<SubscriptionAccountView, 'id' | 'identity' | 'usage'>[]>();
+  const [accounts, setAccounts] = useState<Pick<SubscriptionAccountView, 'id' | 'identity' | 'usage' | 'capacity' | 'apiKey'>[]>();
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const generation = useRef(0);
   useEffect(() => {
     const current = ++generation.current;
-    void window.electronAPI.subscriptionAccounts.command({ action: 'read', providerId: accountId }).then(next => {
+    void pageApi.subscriptionAccounts.command({ action: 'read', providerId: accountId }).then(next => {
       if (generation.current === current) setAccounts(next.accounts);
     }).catch(() => {});
     return () => { ++generation.current; };
@@ -38,7 +41,7 @@ function SubscriptionQuota({ providerId, accountId }: { providerId: string; acco
     inFlight.current = true;
     const current = generation.current;
     setBusy(true);
-    void window.electronAPI.providerGroup.command({ action: 'account-quota', providerId, accountId }).then(next => {
+    void pageApi.providerGroup.command({ action: 'account-quota', providerId, accountId }).then(next => {
       if (generation.current === current) setAccounts(next);
     }).catch(() => {
       if (generation.current === current) setAccounts(undefined);
@@ -53,7 +56,13 @@ function SubscriptionQuota({ providerId, accountId }: { providerId: string; acco
       return <div key={account.id}>
         {account.identity && <p className="break-words text-12 text-[var(--text-secondary)]">{account.identity}</p>}
         {card?.windows.length
-          ? <QuotaHoverCard account={card} variant="embedded" hideIdentity />
+          ? (
+            <QuotaHoverCard account={card} variant="embedded" hideIdentity>
+              {!account.apiKey && account.capacity?.length ? (
+                <SubscriptionCapacityStrip estimates={account.capacity} locale={i18n.language} />
+              ) : null}
+            </QuotaHoverCard>
+          )
           : <p className="text-12 text-[var(--text-secondary)]">{t('subscriptionAccounts.unavailable')}</p>}
       </div>;
     }) : <p className="text-12 text-[var(--text-secondary)]">{t('subscriptionAccounts.unavailable')}</p>}
@@ -68,6 +77,7 @@ export function openAiGroupFailureKey(code: OpenAiGroupProbeResult['code']): str
 }
 
 export function useOpenAiAccountGroup(providerId: string | undefined) {
+  const pageApi = useProvidersPageApi();
   const [snapshot, setSnapshot] = useState<{ id: string; owner: ReturnType<typeof getDataOwnerGeneration>;
     detail?: OpenAiGroupAccountDetail; loading: boolean; failed: boolean }>();
   const generation = useRef(0);
@@ -80,7 +90,7 @@ export function useOpenAiAccountGroup(providerId: string | undefined) {
       previous?.id === providerId && previous.owner === owner ? previous.detail : undefined;
     const currentRead = () => generation.current === current && isDataOwnerGenerationCurrent(owner);
     setSnapshot(previous => ({ id: providerId, owner, detail: detailFor(previous), loading: true, failed: false }));
-    void window.electronAPI.providerGroup.command({ action: 'account-detail', providerId }).then(next => {
+    void pageApi.providerGroup.command({ action: 'account-detail', providerId }).then(next => {
       if (currentRead()) setSnapshot({ id: providerId, owner, detail: next, loading: false, failed: false });
     }).catch(() => {
       if (currentRead()) setSnapshot(previous => ({ id: providerId, owner, detail: detailFor(previous), loading: false, failed: true }));
@@ -90,9 +100,9 @@ export function useOpenAiAccountGroup(providerId: string | undefined) {
     if (!providerId) return;
     active.current = providerId;
     refresh();
-    const offGroup = window.electronAPI.providerGroup.onChanged?.(refresh);
-    const offProviders = window.electronAPI.maker?.onProvidersChanged?.(refresh);
-    const offSubscriptions = window.electronAPI.subscriptionAccounts?.onChanged?.(refresh);
+    const offGroup = pageApi.providerGroup.onChanged?.(refresh);
+    const offProviders = pageApi.maker?.onProvidersChanged?.(refresh);
+    const offSubscriptions = pageApi.subscriptionAccounts?.onChanged?.(refresh);
     const offOwner = subscribeDataOwnerGeneration(refresh);
     return () => {
       ++generation.current;
@@ -114,6 +124,7 @@ export function OpenAiAccountGroupSection({ providerId, group, mergeAction, sett
   mergeAction?: ReactNode;
   settingsAnchor?: boolean;
 }) {
+  const pageApi = useProvidersPageApi();
   const accountSetting = useSettingDefinition(providersSettings.subscriptionAccounts);
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -135,7 +146,7 @@ export function OpenAiAccountGroupSection({ providerId, group, mergeAction, sett
     operations.current.add(key);
     setBusy(new Set(operations.current));
     try {
-      const result = await window.electronAPI.providerGroup.command(action === 'account-test'
+      const result = await pageApi.providerGroup.command(action === 'account-test'
         ? { action, providerId: groupProviderId, accountId: id, agent }
         : { action, providerId: groupProviderId, accountId: id });
       if (isDataOwnerGenerationCurrent(owner)) {
@@ -178,7 +189,7 @@ export function OpenAiAccountGroupSection({ providerId, group, mergeAction, sett
     allocationInFlight.current = true;
     setSaving(true);
     try {
-      await window.electronAPI.providerGroup.command({
+      await pageApi.providerGroup.command({
         action: 'account-allocation', providerId: groupProviderId, expectedConfig: mixedConfig, edit,
       });
     } catch (error) {

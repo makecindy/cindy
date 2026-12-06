@@ -1,0 +1,523 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import Database from 'better-sqlite3';
+import ssh2 from 'ssh2';
+import { WebSocket } from 'ws';
+import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
+import { REMOTE_SSH_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/remoteSsh.ts';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { createHostSshPool } from '../ssh/pool.ts';
+import { createPlatformClientBridge } from '../platform/client-bridge.ts';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createInputQueue } from '../agent/input-queue.mjs';
+import { holdError } from '../agent/profile-hold.ts';
+import { createHostRuntimeSession } from '../agent/create-runtime-session.ts';
+import { createHostServer } from '../server.mjs';
+import { remoteSshIpcBindings } from './remote-ssh.ts';
+
+const TOKEN = 'synthetic-host-token';
+const INSTANCE = 'fixture-host';
+const OWNER = { dataOwnerId: 'fixture-owner', ownerGeneration: 1, canEnterApp: true };
+// ssh2 can truncate Ed25519 keys whose public key starts with a zero byte.
+// These fixtures exercise SSH behavior independently of the key algorithm.
+const HOST_KEY = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
+const CLIENT_KEY = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
+const FIXTURE_PASSPHRASE = 'test-only-private-key-passphrase';
+
+async function profileFingerprint(dir) {
+  const files = await fs.readdir(dir, { recursive: true, withFileTypes: true });
+  const records = await Promise.all(files.map(async file => {
+    const absolute = path.join(file.parentPath, file.name);
+    return [path.relative(dir, absolute), file.isDirectory() ? 'directory' :
+      createHash('sha256').update(await fs.readFile(absolute)).digest('hex')];
+  }));
+  return records.sort();
+}
+
+async function fixture(t, { encrypted = false } = {}) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-pool-'));
+  const profileDir = path.join(root, 'profile');
+  await fs.mkdir(profileDir);
+  const database = new Database(':memory:');
+  let owner = OWNER;
+  const db = { userId: OWNER.dataOwnerId, database };
+  const hub = { publish() {} };
+  const queue = createInputQueue({ hub, getOwner: () => db, getMaker: () => null, sent() {} });
+  const assertWritable = () => {
+    const hold = queue.profileHoldReason();
+    if (hold) throw holdError(hold);
+  };
+  // Desktop registration and SSH persistence are observed independently.
+  const desktopProfile = path.join(root, 'desktop-registration');
+  const registry = path.join(desktopProfile, '.dev-instances');
+  await fs.mkdir(registry, { recursive: true });
+  const bridge = createPlatformClientBridge({
+    profileDir: desktopProfile,
+    ownerId: OWNER.dataOwnerId,
+    assertCurrent() { if (owner !== OWNER) throw Error('fixture owner changed'); },
+  });
+  const config = path.join(root, 'config');
+  const keyPath = path.join(root, 'identity');
+  const knownHosts = path.join(profileDir, 'remote-ssh', 'known-hosts.json');
+  const key = encrypted ? ssh2.utils.generateKeyPairSync('ecdsa', {
+    bits: 256, passphrase: FIXTURE_PASSPHRASE, cipher: 'aes256-cbc',
+  }) : CLIENT_KEY;
+  await fs.writeFile(keyPath, key.private, { mode: 0o600 });
+
+  const clients = new Set();
+  const connects = [];
+  let running = null;
+  const inCommand = Promise.withResolvers();
+  const clientPublicKey = ssh2.utils.parseKey(key.public);
+  const ssh = new ssh2.Server({ hostKeys: [HOST_KEY.private] }, client => {
+    clients.add(client);
+    connects.push(client);
+    client.on('error', () => {});
+    client.once('close', () => clients.delete(client));
+    client.on('authentication', ctx => {
+      if (ctx.method !== 'publickey' || ctx.username !== 'fixture'
+          || !ctx.key.data.equals(clientPublicKey.getPublicSSH())
+          || (ctx.signature && !clientPublicKey.verify(ctx.blob, ctx.signature, ctx.hashAlgo))) {
+        ctx.reject();
+        return;
+      }
+      ctx.accept();
+    });
+    client.on('session', accept => accept().on('exec', (allow, _deny, info) => {
+      assert.equal(info.command, 'fixture-action');
+      running = allow();
+      inCommand.resolve();
+    }));
+  });
+  ssh.listen(0, '127.0.0.1');
+  await once(ssh, 'listening');
+  const port = ssh.address().port;
+  const pin = `127.0.0.1:${port}`;
+  const fingerprint = `SHA256:${createHash('sha256').update(ssh2.utils.parseKey(HOST_KEY.public).getPublicSSH()).digest('base64').replace(/=+$/, '')}`;
+  await fs.writeFile(config, [
+    'Host fixture',
+    '  # xdt-maker:auth=key',
+    '  HostName 127.0.0.1',
+    `  Port ${port}`,
+    '  User fixture',
+    `  IdentityFile "${keyPath.split(path.sep).join('/')}"`,
+    '',
+  ].join('\n'));
+  const pool = createHostSshPool({
+    profileDir,
+    owner: () => owner,
+    db: () => db,
+    isOwnerBoundaryPending: () => owner !== OWNER,
+    profileHold: queue.profileHoldReason,
+    holdGeneration: queue.profileHoldGeneration,
+    requestWindow: bridge.requestSshWindow,
+    configFiles: { user: config, managed: path.join(root, 'managed.conf') },
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+  });
+  const logs = [];
+  const ipcRoute = createHostIpcRoute({
+    instanceId: INSTANCE,
+    entries: REMOTE_SSH_IPC,
+    bindings: remoteSshIpcBindings({ getSshPool: () => pool }),
+    readOwnerStamp: () => owner,
+    assertWritable,
+    log: entry => logs.push(entry),
+  });
+  const server = createHostServer({
+    token: TOKEN, instanceId: INSTANCE, probe: () => ({ runtime: { state: 'ready' } }),
+    isOwnerReady: () => true, ipcRoute, platformClient: () => bridge, events: hub,
+  });
+  let rpc;
+  let windowSocket;
+  t.after(async () => {
+    rpc?.close();
+    bridge.close();
+    await pool.close();
+    await queue.dispose();
+    database.close();
+    for (const client of clients) client.end();
+    await Promise.all([
+      new Promise(resolve => ssh.close(resolve)),
+      new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }),
+    ]);
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = `127.0.0.1:${server.address().port}`;
+  const proxy = createHostIpcProxy({
+    baseUrl: `http://${url}`, token: TOKEN, instanceId: INSTANCE,
+    readOwner: () => OWNER, applyAuthState() {},
+  });
+  return {
+    clients, connects, pool, logs, port, fingerprint, pin, knownHosts, profileDir, config,
+    hold: () => queue.holdForDesktop('Fixture Desktop holds profile'),
+    releaseHold: queue.releaseDesktopHold,
+    switchOwner() { owner = { ...OWNER, dataOwnerId: 'other', ownerGeneration: 2 }; },
+    connect: () => proxy.invoke(REMOTE_SSH_IPC[0], [{ id: 'fixture' }]),
+    disconnect: () => proxy.invoke(REMOTE_SSH_IPC[1], [{ id: 'fixture' }]),
+    async attachWindow(answer, { registered = true, replyScope = value => value, supportsConfirmation = true } = {}) {
+      const registrationId = 'fixture-desktop-registration';
+      if (registered) {
+        await fs.writeFile(path.join(registry, `${process.pid}.json`), JSON.stringify({
+          schemaVersion: 1, pid: process.pid, instanceId: registrationId, runtime: 'client',
+          userDataDir: desktopProfile, state: 'ready', startedAtMs: Date.now(),
+        }));
+      }
+      // Real bearer+instance WebSocket and RPC. The window adapter has its own
+      // Desktop test with Electron dialog stand-ins.
+      const socket = windowSocket = new WebSocket(`ws://${url}/control/platform/socket`, {
+        headers: { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': INSTANCE },
+      });
+      const identified = Promise.withResolvers();
+      rpc = createHostPlatformRpc(socket, {
+        assertCurrent() {},
+        async execute(operation, signal) {
+          if (operation.method === 'identity') {
+            assert.equal(operation.ownerId, OWNER.dataOwnerId);
+            identified.resolve();
+            return { id: 'fixture-window', pid: process.pid, protocol: 1, frozen: false,
+              ...(supportsConfirmation && { sshWindowRegistrationId: registrationId }) };
+          }
+          // A bare response allows the same fixture to serve as the pre-fix control.
+          if (operation.method !== 'ssh.window-confirmation') return answer(operation, signal);
+          assert.equal(operation.registrationId, registrationId);
+          assert.equal(operation.ownerId, OWNER.dataOwnerId);
+          return replyScope({ nonce: operation.nonce, ownerId: operation.ownerId,
+            answer: await answer(operation.request, signal) });
+        },
+      });
+      await identified.promise;
+      // The server finishes attaching on receipt of the identity reply. An
+      // authenticated status probe provides the same transport boundary as Desktop.
+      for (let remaining = 20; remaining > 0; remaining--) {
+        await fetch(`http://${url}/control/attachment`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
+        if (bridge.status().attached) return;
+      }
+      assert.fail('platform client did not attach');
+    },
+    async closeWindow() {
+      const detached = once(windowSocket, 'close');
+      rpc.close();
+      await detached;
+    },
+    inCommand: inCommand.promise,
+    finishCommand() { running.exit(0); running.end('fixture-completed'); },
+  };
+
+}
+
+// Integration: real SSH handshake behind the production Host route/proxy and
+// authenticated platform request. No trust file before the explicit yes.
+test('first fingerprint requires approval, persists only after yes, and accepted SSH work survives window close',
+  { timeout: 20_000 }, async t => {
+    const f = await fixture(t);
+    const confirmation = Promise.withResolvers();
+    const arrived = Promise.withResolvers();
+    await f.attachWindow(request => { arrived.resolve(request); return confirmation.promise; });
+    const connecting = f.connect();
+    const request = await arrived.promise;
+    assert.deepEqual(request, { method: 'ssh.hostKey', host: '127.0.0.1', port: f.port, previous: null, fingerprint: f.fingerprint });
+    await assert.rejects(fs.access(f.knownHosts), { code: 'ENOENT' });
+    confirmation.resolve(true);
+    const { host } = await connecting;
+    assert.equal(host.status, 'ready');
+    assert.equal(host.config.identityFileConfigured, true);
+    assert.equal(Object.hasOwn(host.config, 'identityFile'), false);
+    assert.deepEqual(JSON.parse(await fs.readFile(f.knownHosts, 'utf8')), { [f.pin]: f.fingerprint });
+
+    const result = f.pool.get('fixture').exec('fixture-action');
+    await f.inCommand;
+    await f.closeWindow();
+    assert.equal(f.clients.size, 1);
+    f.finishCommand();
+    assert.equal((await result).stdout, 'fixture-completed');
+    assert.equal(f.connects.length, 1);
+    assert.deepEqual(f.logs.map(({ outcome }) => outcome), ['ok']);
+  });
+
+test('unknown and declined fingerprints leave the profile unchanged', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const before = await profileFingerprint(f.profileDir);
+  await assert.rejects(f.connect(), { code: 'SSH_CONNECT_FAILED' });
+  assert.deepEqual(await profileFingerprint(f.profileDir), before);
+  let asked = 0;
+  await f.attachWindow(() => { asked++; return false; });
+  await assert.rejects(f.connect(), { code: 'SSH_HOST_UNVERIFIED' });
+  assert.equal(asked, 1);
+  assert.deepEqual(await profileFingerprint(f.profileDir), before);
+});
+
+test('changed fingerprints are presented with the old pin and cancellation leaves it intact', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  await fs.mkdir(path.dirname(f.knownHosts));
+  const previous = 'SHA256:' + 'a'.repeat(43);
+  const saved = JSON.stringify({ [f.pin]: previous });
+  await fs.writeFile(f.knownHosts, saved);
+  const requests = [];
+  await f.attachWindow(request => { requests.push(request); return false; });
+  await assert.rejects(f.connect(), { code: 'SSH_HOST_KEY_MISMATCH' });
+  assert.deepEqual(requests, [{ method: 'ssh.hostKey', host: '127.0.0.1', port: f.port, previous, fingerprint: f.fingerprint }]);
+  assert.equal(await fs.readFile(f.knownHosts, 'utf8'), saved);
+});
+
+test('encrypted keys require the window passphrase and the secret stays out of profile and IPC', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  await assert.rejects(f.connect(), { code: 'SSH_CONNECT_FAILED' });
+  assert.equal(f.connects.length, 0);
+  const requests = [];
+  await f.attachWindow(request => {
+    requests.push(request.method);
+    return request.method === 'ssh.passphrase' ? FIXTURE_PASSPHRASE : true;
+  });
+  const result = await f.connect();
+  assert.equal(result.host.status, 'ready');
+  assert.deepEqual(requests, ['ssh.passphrase', 'ssh.hostKey']);
+  assert.equal(JSON.stringify(result).includes(FIXTURE_PASSPHRASE), false);
+  assert.deepEqual((await profileFingerprint(f.profileDir)).map(([name]) => name), ['remote-ssh', path.join('remote-ssh', 'known-hosts.json')]);
+  assert.equal((await fs.readFile(f.knownHosts, 'utf8')).includes(FIXTURE_PASSPHRASE), false);
+  assert.equal((await f.disconnect()).host.status, 'disconnected');
+});
+
+for (const held of [false, true]) {
+  test(held ? 'a scheduled reconnect does not dial under hold' : 'a pinned connection can reconnect with the window closed',
+    { timeout: 20_000 }, async t => {
+      const f = await fixture(t);
+      await f.attachWindow(() => true);
+      assert.equal((await f.connect()).host.status, 'ready');
+      await f.closeWindow();
+      const done = Promise.withResolvers();
+      const host = f.pool.get('fixture');
+      const expected = held ? 'failed' : 'ready';
+      const off = host.onStatus(snapshot => {
+        if (snapshot.status === 'failed' || snapshot.status === 'ready') done.resolve(snapshot.status);
+      });
+      t.after(off);
+      const before = await profileFingerprint(f.profileDir);
+      if (held) f.hold();
+      f.connects[0].end();
+      assert.equal(await done.promise, expected);
+      assert.equal(f.connects.length, held ? 1 : 2);
+      assert.deepEqual(await profileFingerprint(f.profileDir), before);
+    });
+}
+
+test('owner teardown closes an already accepted connection and leaves no old pool entry', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  await f.attachWindow(() => true);
+  await f.connect();
+  const disconnected = once(f.connects[0], 'close');
+  f.switchOwner();
+  await f.pool.close();
+  assert.equal(f.pool.get('fixture') === undefined, true);
+  await disconnected;
+  assert.equal(f.clients.size, 0);
+});
+
+test('a pinned encrypted key asks the current window again on reconnect', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  await f.attachWindow(operation => operation.method === 'ssh.passphrase' ? FIXTURE_PASSPHRASE : true);
+  assert.equal((await f.connect()).host.status, 'ready');
+  await f.closeWindow();
+  const methods = [];
+  await f.attachWindow(operation => { methods.push(operation.method); return FIXTURE_PASSPHRASE; });
+  const host = f.pool.get('fixture');
+  const done = Promise.withResolvers();
+  t.after(host.onStatus(({ status }) => {
+    if (status === 'ready' || status === 'failed') done.resolve(status);
+  }));
+  f.connects[0].end();
+  assert.equal(await done.promise, 'ready');
+  assert.equal(f.connects.length, 2);
+  assert.deepEqual(methods, ['ssh.passphrase']);
+});
+
+for (const boundary of ['hold', 'owner']) {
+  test(`pending fingerprint is refused when ${boundary} changes and a held profile cannot dial`, { timeout: 20_000 }, async t => {
+    const f = await fixture(t);
+    const candidate = Promise.withResolvers();
+    const response = Promise.withResolvers();
+    await f.attachWindow(request => { candidate.resolve(request); return response.promise; });
+    const opened = f.connect();
+    const rejected = assert.rejects(opened, {
+      code: boundary === 'hold' ? 'PRECONDITION_FAILED' : 'OWNER_CHANGED',
+    });
+    await candidate.promise;
+    if (boundary === 'hold') f.hold();
+    else f.switchOwner();
+    response.resolve(true);
+    await rejected;
+    assert.equal(f.logs.at(-1).outcome, boundary === 'hold' ? 'PRECONDITION_FAILED' : 'owner_scope_changed');
+    assert.deepEqual(await profileFingerprint(f.profileDir), []);
+    const count = f.connects.length;
+    await assert.rejects(f.connect(), { code: boundary === 'hold' ? 'PRECONDITION_FAILED' : 'OWNER_CHANGED' });
+    assert.equal(f.connects.length, count);
+    await f.pool.close();
+    assert.equal(f.pool.get('fixture') === undefined, true);
+  });
+}
+
+test('hold during the private key prompt prevents a dial', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  const requested = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  await f.attachWindow(operation => { requested.resolve(operation); return reply.promise; });
+  const refused = assert.rejects(f.connect(), { code: 'PRECONDITION_FAILED' });
+  assert.equal((await requested.promise).method, 'ssh.passphrase');
+  f.hold();
+  reply.resolve(FIXTURE_PASSPHRASE);
+  await refused;
+  assert.equal(f.connects.length, 0);
+  assert.deepEqual(await profileFingerprint(f.profileDir), []);
+});
+
+test('a platform socket without Desktop registration cannot approve the first pin', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const before = await profileFingerprint(f.profileDir);
+  let prompted = 0;
+  await f.attachWindow(() => { prompted++; return true; }, { registered: false });
+  await assert.rejects(f.connect(), { code: 'SSH_CONNECT_FAILED' });
+  assert.equal(prompted, 0);
+  assert.deepEqual(await profileFingerprint(f.profileDir), before);
+});
+
+for (const field of ['nonce', 'ownerId']) {
+  test(`first pin rejects a reply with a different ${field}`, { timeout: 20_000 }, async t => {
+    const f = await fixture(t);
+    await f.attachWindow(() => true, { replyScope: reply => ({ ...reply, [field]: 'different' }) });
+    await assert.rejects(f.connect(), { code: 'SSH_CONNECT_FAILED' });
+    assert.deepEqual(await profileFingerprint(f.profileDir), []);
+  });
+}
+
+test('an older Desktop handshake cannot approve a first pin', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  let prompted = 0;
+  await f.attachWindow(() => { prompted++; return true; }, { supportsConfirmation: false });
+  await assert.rejects(f.connect(), { code: 'SSH_CONNECT_FAILED' });
+  assert.equal(prompted, 0);
+  assert.deepEqual(await profileFingerprint(f.profileDir), []);
+});
+
+test('an expired window confirmation cannot approve a first pin', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => ms === 110_000 ? deadline.signal : timeout(ms));
+  const requested = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  await f.attachWindow(() => { requested.resolve(); return answer.promise; });
+  const rejected = assert.rejects(f.connect(), { code: 'SSH_CONNECT_FAILED' });
+  await requested.promise;
+  deadline.abort();
+  answer.resolve(true);
+  await rejected;
+  assert.deepEqual(await profileFingerprint(f.profileDir), []);
+});
+
+test('a replacement platform socket cannot finish the prior connection’s pin prompt', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const sent = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  await f.attachWindow(request => { sent.resolve(request); return answer.promise; });
+  const rejected = assert.rejects(f.connect(), { code: 'SSH_CONNECT_FAILED' });
+  await sent.promise;
+  await f.closeWindow();
+  await rejected;
+  await f.attachWindow(() => true);
+  answer.resolve(true);
+  assert.deepEqual(await profileFingerprint(f.profileDir), []);
+  assert.equal((await f.connect()).host.status, 'ready');
+  assert.equal(f.connects.length, 2);
+});
+
+test('disconnect invalidates a connect waiting on SSH config without dialing', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  await f.attachWindow(() => true);
+  await f.connect();
+  await f.disconnect();
+  await f.closeWindow();
+
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const readFile = fs.readFile;
+  const physicalConfig = path.normalize(await fs.realpath(f.config));
+  const config = process.platform === 'win32' ? physicalConfig.toLowerCase() : physicalConfig;
+  t.mock.method(fs, 'readFile', async (target, ...options) => {
+    if (target === config) {
+      started.resolve();
+      await release.promise;
+    }
+    return readFile(target, ...options);
+  });
+  const dials = f.connects.length;
+  const connecting = f.connect();
+  // Always release the fixture even on the red run.
+  try {
+    await Promise.race([
+      started.promise,
+      connecting.then(() => assert.fail('connect completed before the fixture config read was paused')),
+    ]);
+    assert.equal((await f.disconnect()).host.status, 'disconnected');
+  } finally {
+    release.resolve();
+  }
+  await assert.rejects(connecting, { code: 'CONNECTION_CANCELLED' });
+  assert.equal(f.connects.length, dials);
+});
+
+test('disconnect cancels a pending passphrase request on the window socket', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  const requested = Promise.withResolvers();
+  const closed = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  await f.attachWindow((operation, signal) => {
+    signal.addEventListener('abort', () => { closed.resolve(true); reply.resolve(null); }, { once: true });
+    requested.resolve(operation);
+    return reply.promise;
+  });
+  const connecting = f.connect();
+  const observed = connecting.catch(error => error);
+  assert.equal((await requested.promise).method, 'ssh.passphrase');
+  await f.disconnect();
+  // real-wait: Bound the failure path if the production WebSocket never sends cancellation.
+  const cancelled = await Promise.race([closed.promise, new Promise(resolve => setTimeout(() => resolve(false), 1000))]);
+  reply.resolve(null);
+  const outcome = await observed;
+  assert.equal(cancelled, true);
+  assert.equal(outcome.code, 'CONNECTION_CANCELLED');
+  assert.equal(f.connects.length, 0);
+});
+
+test('disconnect still cancels an admitted prompt when the profile gate is now held', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  const requested = Promise.withResolvers();
+  const cancelled = Promise.withResolvers();
+  await f.attachWindow((operation, signal) => {
+    requested.resolve(operation.method);
+    return new Promise(resolve => signal.addEventListener('abort', () => {
+      cancelled.resolve();
+      resolve(null);
+    }, { once: true }));
+  });
+  const connecting = assert.rejects(f.connect(), { code: 'PRECONDITION_FAILED' });
+  assert.equal(await requested.promise, 'ssh.passphrase');
+  f.hold();
+  await assert.rejects(f.pool.disconnect('fixture'), { code: 'PRECONDITION_FAILED' });
+  await cancelled.promise;
+  await connecting;
+  assert.equal(f.pool.get('fixture').snapshot().status, 'disconnected');
+  assert.equal(f.connects.length, 0);
+});
+
+test('SSH task creation is explicitly rejected before opening a runtime', async () => {
+  await assert.rejects(createHostRuntimeSession({}, { remoteHostId: 'fixture' }), {
+    code: 'UNSUPPORTED_CAPABILITY',
+    message: /Remote SSH tasks are not yet supported/,
+  });
+});

@@ -642,6 +642,12 @@
     "configureRealtimeFallback": "設備用即時語音模型與音色",
     "restoreDefaults": "復歸常例語音之設",
     "sharedSectionTitle": "共參辨識",
-    "sharedSectionHint": "私家語音詞典與聲紋濾別並行於語音對談與語音輸入。"
+    "sharedSectionHint": "私家語音詞典與聲紋濾別並行於語音對談與語音輸入。",
+    "realtimeTierStandard": "預設（標準檔）",
+    "realtimeTierPro": "高質（Pro 檔）",
+    "realtimeTierCustom": "自定",
+    "realtimeTierCustomHint": "擇 Cindy AI 或自設之相容即時語音模型",
+    "realtimeTierOptionWithPrice": "{{model}} · 約 {{price}} / 分",
+    "realtimeCustomModelTitle": "自定即時語音模型"
   }
 }

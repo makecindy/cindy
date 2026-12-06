@@ -380,10 +380,14 @@ it('reports the pause of a stopped ordinary task in its registered digest', asyn
   const stopped = await readDigestWithProjection('finished', 1, true);
   coordinator.resume(sessionId);
   const resumed = await readDigestWithProjection('finished', 1, false);
+  coordinator.setExecutionPaused(sessionId, true);
+  const executionPaused = await readDigestWithProjection('finished', 1, false);
+  coordinator.setExecutionPaused(sessionId, false);
+  const executionResumed = await readDigestWithProjection('finished', 1, false);
   await stop(sessionId);
   const empty = await readDigestWithProjection('finished', 0, false);
-  expect({ duringTurn, stopped, resumed, empty }).toEqual({
-    duringTurn: false, stopped: true, resumed: false, empty: false,
+  expect({ duringTurn, stopped, resumed, executionPaused, executionResumed, empty }).toEqual({
+    duringTurn: false, stopped: true, resumed: false, executionPaused: true, executionResumed: false, empty: false,
   });
 });
 
@@ -397,7 +401,7 @@ it('reports the pause of a stopped ordinary task in its registered digest', asyn
 it('populates remote runtime_generation, queued_count, and queue_paused via existing read channels with graceful fallback', async () => {
   const { host, read } = setup();
   let projectionFails = false;
-  let legacyProjection = false;
+  let projectionMode: 'summary' | 'legacyPaused' | 'legacyExecutionPaused' = 'summary';
   vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => {
     if (channel === 'local-db:sessions:get') {
       return { ok: true, result: { ...row, runtimeGeneration: 6 } };
@@ -407,9 +411,20 @@ it('populates remote runtime_generation, queued_count, and queue_paused via exis
     }
     if (channel === 'maker:input:get-projection') {
       if (projectionFails) return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'old host' } };
-      return { ok: true, result: legacyProjection
-        ? { pendingQueue: [{ clientId: 'a' }, { clientId: 'b' }], queuePaused: true }
-        : { queuedCount: 2, queuePaused: true } };
+      if (projectionMode === 'legacyPaused') {
+        return { ok: true, result: { pendingQueue: [{ clientId: 'a' }, { clientId: 'b' }], queuePaused: true } };
+      }
+      if (projectionMode === 'legacyExecutionPaused') {
+        return {
+          ok: true,
+          result: {
+            pendingQueue: [{ clientId: 'a' }],
+            queuePaused: false,
+            queueInteractionLocks: ['execution-pause'],
+          },
+        };
+      }
+      return { ok: true, result: { queuedCount: 2, queuePaused: true } };
     }
     return { ok: true, result: [] };
   });
@@ -427,9 +442,14 @@ it('populates remote runtime_generation, queued_count, and queue_paused via exis
     'studio', 'maker:input:get-projection', ['r-1', { summary: true }],
   ]);
 
-  legacyProjection = true;
+  projectionMode = 'legacyPaused';
   expect(await read({ sessionId: 'studio::r-1' })).toMatchObject({
     ok: true, digest: { queued_count: 2, queue_paused: true },
+  });
+
+  projectionMode = 'legacyExecutionPaused';
+  expect(await read({ sessionId: 'studio::r-1' })).toMatchObject({
+    ok: true, digest: { queued_count: 1, queue_paused: true },
   });
 
   projectionFails = true;

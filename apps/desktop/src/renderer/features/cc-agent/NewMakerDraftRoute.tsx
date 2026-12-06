@@ -84,6 +84,7 @@ import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from './dr
 import { DraftDirectoryRecoveryNotice } from './DraftDirectoryRecoveryNotice';
 import { NEW_MAKER_DRAFT_KEY } from './newMakerDraftKeys';
 import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
+import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -280,12 +281,18 @@ import * as sessionService from '@/lib/sessionService';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { clearSessionStarting, markSessionStarting } from '@/lib/sessionStartingStore';
 import { emitAutoTitlePreview, emitAutoTitlePreviewCleared } from '@/lib/sessionsBus';
+import { SystemCard } from '@/components/chat/SystemCard';
 import { NewGoalDialog } from '@/components/new-chat/NewGoalDialog';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import type { GoalLimitValues } from '@/components/new-chat/GoalAdvancedLimits';
 import { makerChatStore } from '@/lib/makerChatStore';
 import {
+  commandsForHelpCard,
+  findSelectedWindowCollision,
+  type UnifiedCommand,
   leadingSlashInvocation,
+  loadAllCommands,
+  type HelpCardCommand,
   rebaseInlineRangesAfterSlashCommandRewrite,
   rewritePiSkillMessageForSend,
   rewriteBuiltInSkillDraftForSend,
@@ -388,7 +395,7 @@ import {
 import { extractIpcError } from '@/utils/ipcError';
 import { rememberRemoteDraftDefaults, forgetRemoteDraftDefaults } from './remoteDraftDefaultsCache';
 import { nextRemoteDraftEngine } from './remoteDraftEngineFollow';
-import { matchNavigationCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
+import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
 import {
   useAgentCapabilities,
   evictDeviceCapabilities,
@@ -596,6 +603,7 @@ function draftEnableOrcaOptions(
       workerAgent: 'acp',
       role: cfg?.role,
       label: cfg && createWorkerLabel(cfg.role, []),
+      ...(cfg?.botId ? { botId: cfg.botId } : {}),
       providerId: cfg?.providerId ?? undefined,
       model: cfg?.model,
       effort: cfg?.effort as Parameters<typeof window.electronAPI.maker.enableOrca>[1]['effort'],
@@ -634,6 +642,7 @@ function draftEnableOrcaOptions(
       workerAgent: preferredAgent,
       role: cfg.role,
       label: createWorkerLabel(cfg.role, []),
+      ...(cfg.botId ? { botId: cfg.botId } : {}),
       model: cfg.model,
       modelGroup: cfg.modelGroup,
       effort: cfg.effort as Parameters<typeof window.electronAPI.maker.enableOrca>[1]['effort'],
@@ -653,7 +662,7 @@ function draftEnableOrcaOptions(
   const workerLocation = cfg.agentDeviceId !== undefined && !cfg.executionDeviceId
     ? { agentDeviceId: cfg.agentDeviceId }
     : {};
-  if (workerLocation.agentDeviceId !== undefined && workerLocation.agentDeviceId !== providersAgentDeviceId) {
+  if (!cfg.botId && !cfg.executionDeviceId && workerLocation.agentDeviceId !== undefined && workerLocation.agentDeviceId !== providersAgentDeviceId) {
     return {
       workerAgent: preferredAgent,
       role: cfg.role,
@@ -669,11 +678,12 @@ function draftEnableOrcaOptions(
     };
   }
   // 放到另一台电脑的 Worker：模型与来源是按那台的目录选的，不能拿本机目录收窄或换 agent。
-  if (cfg.executionDeviceId) {
+  if (cfg.botId || cfg.executionDeviceId) {
     return {
       workerAgent: preferredAgent,
       role: cfg.role,
       label: createWorkerLabel(cfg.role, []),
+      ...(cfg.botId ? { botId: cfg.botId } : {}),
       model: cfg.model,
       effort: cfg.effort as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined,
       fast: cfg.fast,
@@ -681,7 +691,7 @@ function draftEnableOrcaOptions(
       delegateTask: cfg.initialTask,
       ...(deferDelegateTask ? { deferDelegateTask: true } : {}),
       workerPermissionMode: cfg.workerPermissionMode,
-      executionDeviceId: cfg.executionDeviceId,
+      ...(cfg.executionDeviceId ? { executionDeviceId: cfg.executionDeviceId } : {}),
       ...(cfg.agentDeviceId !== undefined ? { agentDeviceId: cfg.agentDeviceId } : {}),
       ...(cfg.executionWorkingDir ? { workingDir: cfg.executionWorkingDir } : {}),
     };
@@ -693,6 +703,7 @@ function draftEnableOrcaOptions(
       workerAgent,
       role: cfg.role,
       label: createWorkerLabel(cfg.role, []),
+      ...(cfg.botId ? { botId: cfg.botId } : {}),
       delegateTask: cfg.initialTask,
       ...(deferDelegateTask ? { deferDelegateTask: true } : {}),
       workerPermissionMode: cfg.workerPermissionMode,
@@ -727,6 +738,7 @@ function draftEnableOrcaOptions(
     workerAgent,
     role: cfg.role,
     label: createWorkerLabel(cfg.role, []),
+    ...(cfg.botId ? { botId: cfg.botId } : {}),
     model: cfg.model,
     effort: cfg.effort as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined,
     fast: cfg.fast,
@@ -3802,7 +3814,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   } = useProvisionalDraftEmptyCleanup(NEW_MAKER_DRAFT_KEY, refreshProvisionalTitle);
   /** 已为哪一次建出来的未发送任务做过一次性的初始化(按 key 区分重建)。 */
   const provisionalSeededKeyRef = useRef<string | null>(null);
-  const openProvisionalDraftTask = useCallback(() => {
+  const openProvisionalDraftTask = useCallback((leadingSlash?: boolean) => {
+    if (window.electronAPI?.hostClientMode && leadingSlash) return;
     const args = provisionalDraftArgsRef.current;
     if (!args || !canOpenProvisionalDraftTask(args)) return;
     void ensureProvisionalDraftTask(args).then((session) => {
@@ -6153,7 +6166,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         onAccepted?: () => void;
       },
     ): Promise<boolean> => {
-      if (matchNavigationCommandName(message)) {
+      if (!window.electronAPI?.hostClientMode && matchNavigationCommandName(message)) {
         markSendInFlight(true);
         void (async () => {
           try {
@@ -6993,6 +7006,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ],
   );
 
+  const [draftHelp, setDraftHelp] = useState<{
+    owner: ReturnType<typeof getDataOwnerGeneration>;
+    commands: HelpCardCommand[];
+  } | null>(null);
+
   // ─── Send 拦截:vendorAuthGate → createSession → send / background worktree ──
   // 异步流程未接受发送时 resolve false，让 ChatInput 保留当前草稿。
   const handleSend = useCallback(
@@ -7009,12 +7027,47 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         agentReferences?: AgentInputReference[];
         pastedTextRanges?: PastedTextRange[];
         slashCommandRanges?: SlashCommandRange[];
+        selectedSlashCommand?: UnifiedCommand;
         // 推荐直接发送，不写首页草稿；失败时在新任务中恢复这份完整内容。
         recoveryDraftDoc?: JSONContent;
         onAccepted?: () => void;
       },
     ): Promise<boolean | undefined> => {
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) return false;
+      const clientCommand = window.electronAPI?.hostClientMode
+        ? matchWindowSlashCommandName(message) : null;
+      let selectedAgentCommand: UnifiedCommand | undefined;
+      if (clientCommand) {
+        const page = activeDraftPage.current;
+        const owner = getDataOwnerGeneration();
+        const isCurrent = () => page !== null && activeDraftPage.current === page &&
+          isDataOwnerGenerationCurrent(owner);
+        markSendInFlight(true);
+        try {
+          const commands = clientCommand === 'help' || opts?.selectedSlashCommand
+            ? await loadAllCommands(capabilityAgentKind, effectiveWorkingDir, {
+                skipAgentSkills: !!effectiveRemoteHostId ||
+                  (!!activePluginEngine?.engine.deviceId &&
+                    activePluginEngine.engine.deviceId !== effectiveDeviceLinkDeviceId),
+                ...(opts?.selectedSlashCommand ? { forceReload: true } : {}),
+                ...(activePluginEngine ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
+              }, effectiveDeviceLinkDeviceId ?? undefined).catch(() => [])
+            : [];
+          if (!isCurrent()) return false;
+          selectedAgentCommand = findSelectedWindowCollision(clientCommand, opts?.selectedSlashCommand, commands);
+          if (!selectedAgentCommand) {
+            if (clientCommand !== 'help') {
+              await tryHandleNavigationCommand(message, { navigate, t, isNavigationCurrent: isCurrent });
+              return false;
+            }
+            setDraftHelp({ owner, commands: commandsForHelpCard(commands) });
+            return false;
+          }
+        } finally {
+          markSendInFlight(false);
+        }
+      }
+
       if (localModelIssueText) {
         toast.warning(localModelIssueText);
         return false;
@@ -7120,7 +7173,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
       // 本地导航命令(/jump-session)在进入 createSession 前同步短路:命中即直接
       // 跳转,新建界面不会先创建 session。这正是它和 /issue 的关键区别。
-      if (matchNavigationCommandName(message)) {
+      if (!window.electronAPI?.hostClientMode && matchNavigationCommandName(message)) {
         markSendInFlight(true);
         void (async () => {
           try {
@@ -7806,6 +7859,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             setPending(remoteSessionId, {
               text: message,
               builtInSkillIntent: currentBuiltInSkillIntent(),
+              ...(selectedAgentCommand ? { selectedSlashCommand: selectedAgentCommand } : {}),
               files: rehydratedFiles,
               mentions,
               ...(shouldEnableCollab
@@ -8071,6 +8125,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   });
                   restoreFirstMessageDraft();
                   return;
+                }
+                if (resp.temporaryLocation) toast.warning(t('ccAgent.draft.worktreeTemporaryLocation'));
+                if (resp.meta.multiboxWarnings?.length) {
+                  toast.warning(resp.meta.multiboxWarnings.join('\n'));
                 }
 
                 // Main 会在创建时再做一次分支/路径冲突避让，因此回包里的
@@ -8639,6 +8697,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               setPending(newSession.id, {
                 text: message,
                 builtInSkillIntent: currentBuiltInSkillIntent(),
+                ...(selectedAgentCommand ? { selectedSlashCommand: selectedAgentCommand } : {}),
                 files: rehydratedFiles,
                 mentions,
                 ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -8770,6 +8829,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       activePluginEngine,
       dlPluginEngine,
       localModelIssueText,
+      capabilityAgentKind,
       localAlternate,
       rememberedPluginEngineDeviceId,
       sendWithPluginEngine,
@@ -9537,7 +9597,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             name: goalWorktreeName,
             initialBranchName: goalWorktreeBranchName,
             sourceBranch: selectedWorktree.sourceBranch.trim() || 'HEAD',
-            createWorktree: (request) => window.electronAPI.worktreeCreate(request),
+            createWorktree: async (request) => {
+              const resp = await window.electronAPI.worktreeCreate(request);
+              if (resp.ok && resp.temporaryLocation) toast.warning(t('ccAgent.draft.worktreeTemporaryLocation'));
+              if (resp.ok && resp.meta.multiboxWarnings?.length) {
+                toast.warning(resp.meta.multiboxWarnings.join('\n'));
+              }
+              return resp;
+            },
             updateWorkingDir: (managedDir) =>
               sessionService
                 .update(newSession.id, { workingDir: managedDir })
@@ -9982,6 +10049,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // initial* 改了就自动生效,无需重建。强行 remount 会导致 Tiptap editor 重建、
   // contenteditable 卸载-重挂载,带来焦点闪烁。
 
+  const workerLeadVendor = normalizeDbAgentKind(draft.vendor);
+  const workerLead = leadDefaultFromDraft({
+    pluginEngine: activePluginEngine,
+    agent: workerLeadVendor === 'codex' ? 'codex' : workerLeadVendor === 'pi' ? 'pi' : 'claude-code',
+    model: draftInitialModel,
+    effort: draftInitialEffort,
+    fast: effectiveFastMode,
+    providerId: chatInitialProviderId,
+    modelGroup: activeModelGroup?.type === 'route' && !activeModelGroup.deviceId ? activeModelGroup.id : null,
+    agentDeviceId: effectiveAgentDeviceId,
+  });
+
   return (
     <TopRightChipStackProvider>
       <div
@@ -10251,6 +10330,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     <div className="mb-3 empty:hidden">
                       <PluginUiEnablePrompt deviceId={effectiveDeviceLinkDeviceId ?? undefined} />
                     </div>
+                  )}
+                  {draftHelp && isDataOwnerGenerationCurrent(draftHelp.owner) && (
+                    <SystemCard cardType="help" data={{ commands: draftHelp.commands }} />
                   )}
                   <ChatInput
                     onOpenProjectSettings={
@@ -10568,6 +10650,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               worker: form.agent === 'claude-code' ? 'cc' : form.agent,
               workerConfig: {
                 role: form.role,
+                ...(form.botId ? { botId: form.botId } : {}),
                 model: form.model,
                 modelGroup: form.modelGroup,
                 effort: form.effort,
@@ -10594,6 +10677,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           deviceId={effectiveDeviceLinkDeviceId ?? undefined}
           pluginEnginesEnabled={!effectiveRemoteHostId && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '')}
           leadPermissionMode={activePluginEngine ? activePluginEngine.permissionMode : chatInitialPermissionMode}
+          leadModel={workerLead.model}
           // SSH 远程草稿(draft.remoteHostId):worker 在远端 spawn,模型清单按 SSH
           // 口径过滤,与本路由 ChatInput 候选及 main 侧 remote-worker guard 同口径。
           sshRemote={!!effectiveRemoteHostId}
@@ -10603,7 +10687,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
           // Worker 的 Agent 默认跟草稿选的 Agent 所在电脑(远程供应商)，面板里列出与输入框同一份
           // 其他电脑 / 分享的供应商，可以换到任务所在电脑或别处。
-          leadAgentDeviceId={effectiveAgentDeviceId ?? null}
+          leadAgentDeviceId={workerLead.agentDeviceId}
           remoteAgentDevices={effectiveRemoteHostId ? undefined : remoteAgentDevices}
           catalogHostDeviceId={controlledModelRoute.catalogHostDeviceId}
         />

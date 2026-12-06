@@ -142,7 +142,9 @@ const { createHostAttachments } = await import('../src/attachments.ts');
 const { createEventHub } = await import('../src/events.mjs');
 const { createHostMessageStore } = await import('../src/message-store.ts');
 const { createChatHandler } = await import('../src/chat.mjs');
-const { attachAgentsToMakerMemory, createHostMemoryManager, createHostMemoryMcpProviders } = await import('../src/agent/memory.mjs');
+const { attachAgentsToMakerMemory, createHostMemoryManager, createHostMemoryMcpProviders } = await import('../src/agent/memory.ts');
+const { commitHostMemorySettings } = await import('../src/agent/memory-settings.ts');
+const { ownerScopedPath } = await import('../../desktop/src/main/dataOwnerPath.ts');
 const { createHostReviewContextResolver } = await import('../src/agent/review-context.ts');
 const { createHostContextRecoveryWiring } = await import('../src/agent/context-recovery-wiring.ts');
 const { createHostAgentHandoffPending } = await import('../src/agent/handoff-pending.ts');
@@ -181,6 +183,11 @@ try {
   credentials.write(`owner_${dataOwnerStorageKey(ownerId)}_${customProviderSecretStorageKey('cprov-fixture', 'codex')}`, 'synthetic-custom-key');
   await config.list();
   // Maker Memory as main.ts builds it: the flag before the agents, native memory off after.
+  await commitHostMemorySettings({
+    ownerRoot: ownerScopedPath(profile, ownerId), ownerId, change: { kind: 'migrate', legacyValue: null },
+    assertWritable() {}, stillCurrent: () => true, canApplyRuntime: () => true,
+    captureCodexRuntimeAdmission: () => () => true, getRuntime: () => null,
+  });
   memory = createHostMemoryManager({ userDataDir: profile, ownerId });
   if (memory.isEnabled()) await memory.enable({ skipAgentSync: true });
   mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });

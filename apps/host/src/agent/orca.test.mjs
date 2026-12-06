@@ -53,6 +53,7 @@ import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createInputQueue } from './input-queue.mjs';
 import { createHostOrca } from './orca.ts';
 import { createHostOrcaMcp } from './orca-mcp.ts';
+import { dispatchFactsForTurn, noteLeadDispatchFact } from '../../../desktop/src/main/maker-ipc/orcaDispatchClaims.ts';
 import { createHostRemoteWorker } from './orca-remote-worker.ts';
 import { createHostReviewContextResolver } from './review-context.ts';
 import { createHostSessionHandoff } from './session-handoff.ts';
@@ -299,6 +300,15 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       hasConfirmationChannel: id => host.hasOrcaConfirmationChannel(id), confirmationTimeoutMs, t: key => key, publish: hub.publish,
     });
     await orca.initialize();
+    // 派发主张账本（P1 2026-12-06）：Host 的记账主体就是 createHostOrca 暴露的同一个
+    // team；会话终结（main.ts 收口 session:closed）调 forgetSessionMemoryState 整本销毁，
+    // 不会随 Node 常驻进程无限累积。断言后清场，不污染后续派发流。
+    noteLeadDispatchFact('lead', {
+      dispatchId: 'client-host-1', turnGeneration: 0, workerId: 'worker',
+      workerLabel: 'Worker', delivery: 'direct', at: Date.now(),
+    });
+    orca.team.forgetSessionMemoryState('lead');
+    assert.equal(dispatchFactsForTurn('lead', 0).length, 0, 'host team forget clears the dispatch claim ledger');
     bindOrcaTeamStoreOutput({ broadcastSessionPatch: (sessionId, patch) => hub.publish({ type: 'session_changed', sessionId, patch }),
       compactSessionToolResults: async () => {} });
     const approval = createOrcaWorkerApprovalContext({
@@ -335,9 +345,11 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       }),
       broadcastWorkerChanged: leadSessionId => hub.publish({ type: 'orca_worker_changed', leadSessionId, sessionId: leadSessionId }),
     });
-    orca.bindRemoteWorkerBridge((ctx, tool, args, reportClientId, onReportRejected) =>
+    orca.bindRemoteWorkerBridge((ctx, tool, args, reportClientId, onReportRejected, senderMessageClientId) =>
       mcp.bridge.invokeTool(ctx, tool, args, { manageWorkerStatus: false,
-        ...(reportClientId ? { reportClientId } : {}), onReportRejected }));
+        ...(reportClientId ? { reportClientId } : {}),
+        ...(senderMessageClientId ? { senderMessageClientId } : {}),
+        onReportRejected }));
     const service = createHostService({ getSession: read, devBearerAuthorized: true,
       input: { ...input, enqueue: (id, item, options) => input.enqueue(id, item, undefined, options) },
       listRunningSessions: () => ({ format: 'active-sessions-v2', sessions: maker.listActiveSessions()
@@ -375,6 +387,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     await orca.startRemoteWorkers();
     if (restoreReports) await orca.restoreReportQueues();
     return { orca, mcp, input, maker, terminal, unavailableModels, restoredQueues, host, prepareReview, publish: hub.publish,
+      pendingRuntime: id => pendingSwitches.get(id),
       failNextRemoteBootstrap() { failRemoteBootstrap = true; },
       beforeNextWorkerBootstrapFinishes: barrier => { workerBootstrapBarrier = barrier; },
       async stop() { input.beginStop(); await orca.close(); await host.stop(); await input.dispose(); } };
@@ -474,14 +487,25 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       proxySessionId: 'desktop-proxy', deviceId: 'host', remoteSessionId: sessionId });
     try {
       const dispatch = await leadRuntime.dispatch({ proxySessionId: 'desktop-proxy', rawContent: 'Check the file',
-        clientId: 'remote-work', initialTask: true });
+        clientId: 'remote-work', initialTask: true, senderMessageClientId: 'desktop-lead-turn-1' });
       assert.equal(dispatch.ok, true, JSON.stringify(dispatch));
       leadRuntime.confirmDispatchAccepted('desktop-proxy', 'remote-work');
       const session = runtime.maker.getSession(sessionId);
       await until(() => session.sent.length === 1);
       assert.equal(session.options.vendorOptions.orcaRemoteWorker, true);
       assert.equal(runtime.input.acceptedInputProvenance(sessionId).authoredText, undefined);
-      assert.equal(runtime.input.acceptedInputProvenance(sessionId).orcaSenderSessionId, 'desktop-lead');
+      assert.equal(runtime.input.acceptedInputProvenance(sessionId).orcaSenderSessionId, 'desktop::desktop-lead');
+      const [persistedUser] = await getCurrentDbClientSnapshot().client.drizzle
+        .select()
+        .from(messages)
+        .where(eq(messages.clientId, 'remote-work'));
+      assert.deepEqual(JSON.parse(persistedUser.agentMeta).origin, {
+        kind: 'orca',
+        senderSessionId: 'desktop::desktop-lead',
+        senderLabel: 'Lead',
+        senderMessageClientId: 'desktop-lead-turn-1',
+        displayText: 'Check the file',
+      });
       await call(desktop, MAKER_INVOKE.INPUT_ENQUEUE, sessionId, {
         clientId: 'remote-work', text: 'Check the file', origin: { kind: 'orca' },
       });
@@ -790,6 +814,29 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
 
   await runtime.input.closeRuntime(second.workerSessionId);
+  await t.test('set_worker_runtime rejects ACP Workers before staging a switch or resolving a model group', async () => {
+    const before = sql.prepare('SELECT agent_kind, model, provider_id FROM sessions WHERE id = ?').get(second.workerSessionId);
+    const updateRoute = sql.prepare('UPDATE sessions SET agent_kind = ?, model = ?, provider_id = ? WHERE id = ?');
+    updateRoute.run('acp', 'fixture-acp-model', 'acp-plugin:fixture:engine', second.workerSessionId);
+    const previousBridge = getModelGroupStartBridge();
+    let resolves = 0;
+    registerModelGroupStartBridge({ resolve: async () => {
+      resolves++;
+      return { outcome: 'routed', route: { agentKind: 'codex', model: model.id, providerId: provider.id } };
+    } });
+    try {
+      for (const patch of [{ agent: 'codex', model: model.id }, { model_group: 'local-group' }]) {
+        const result = await fromAgent(runtime.mcp, 'lead', 'set_worker_runtime', { worker_id: second.workerId, ...patch });
+        assert.equal(result.ok, false, JSON.stringify(result));
+        assert.equal(result.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(result));
+      }
+      assert.equal(runtime.pendingRuntime(second.workerSessionId), undefined);
+      assert.equal(resolves, 0);
+    } finally {
+      registerModelGroupStartBridge(previousBridge);
+      updateRoute.run(before.agent_kind, before.model, before.provider_id, second.workerSessionId);
+    }
+  });
   // PR #14279: the Host's resolved model group must replace a pending Pi pick even
   // when the Worker is still on the group's Codex harness.
   const staged = await fromAgent(runtime.mcp, 'lead', 'set_worker_runtime', {

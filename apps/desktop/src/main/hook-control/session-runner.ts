@@ -1,4 +1,5 @@
-import { beginOfficialCardTurn } from './taskCards.js';
+import { channelQuestionAnswerOrigin } from '../maker-ipc/telegramQuestionReply.js';
+import { beginOfficialCardTurn, observeOfficialFeishuReply } from './taskCards.js';
 /**
  * hook-control/session-runner.ts
  * ---------------------------------------------------------------------------
@@ -34,12 +35,13 @@ import { beginChannelToolScope, type HookTurnScope } from '../im/shared/channelT
 import { restoreAutoReviewUserIntent } from '../maker-ipc/autoReviewUserIntent.js';
 import { getSessionRuntimeStartOverride } from '../maker-ipc/sessionRuntimeControl.js';
 
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { TASK_IMAGE_MAX_BYTES } from '../cindy-media/taskImageDeliveryCore.js';
 import { readImRuntimePorts, type ImRuntimePorts } from '../im/shared/runtimePorts.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
 import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferences } from '../cindy-media/taskImageMarkdown';
@@ -121,7 +123,7 @@ import { createTurnPresenter } from '../im/shared/turnPresenter.js';
 import { setActivityNotice } from '../im/shared/turnActivity.js';
 import {
   decideChannelFallbackRecovery,
-  formatChannelOverloadRetryNotice,
+  formatChannelRecoveryNotice,
   formatChannelSourceSwitchNotice,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
@@ -159,6 +161,7 @@ import {
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
 import { imText } from '../im/shared/imText.js';
+import { taskMoveImNotice } from '../im/shared/taskMoveNotice.js';
 import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
 export interface HookSessionRunnerPorts {
@@ -406,7 +409,7 @@ async function resolveNewSessionConfig(
   providerSnapshot?: ProviderView[],
   sharedProject = false,
   options?: { dryRun?: boolean },
-): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroupStart?: string }> {
+): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroup?: string; modelGroupStart?: string }> {
   const inputs = hookDefaultInputs(overrides, sourceIm, workspaceCtx, sharedProject);
   const fingerprint = hookDefaultsFingerprint(inputs);
   let providers: ProviderView[] | null = null;
@@ -463,6 +466,7 @@ async function resolveNewSessionConfig(
           ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
           permissionMode,
           fingerprint,
+          modelGroup: activeModelGroupId,
           ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
         };
       }
@@ -506,6 +510,7 @@ async function resolveNewSessionConfig(
         ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
         permissionMode,
         fingerprint,
+        modelGroup: activeModelGroupId,
         ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
       };
     }
@@ -1851,9 +1856,9 @@ export function createMakerHookSessionRunner(
       // 渲染层展示的用户消息保持来源 IM 原话。逐 turn 追加固定文本,教模型
       // 用 xdt-file 引用回传文件而非误用 cindy_feishu_bot(规则 9,实踩背景
       // 见 outbound.ts 的常量注释)。
-      // 只有 X 是公开回帖; 其它官方渠道交给伙伴时是主人与伙伴的私聊 / 群, 不加这条。
+      // 只有 X 是公开回帖; 其它官方渠道交给伙伴时是用户与伙伴的私聊 / 群, 不加这条。
       const publicCompanionNote = req.companionBotId && req.source?.im === 'x'
-        ? '\n[渠道说明] 本轮是主人通过官方 X 账号绑定发起的公开提问，最终回答将公开回帖。请勿公开伙伴记忆或工作目录中的私人信息。回复由当前 X 通道投递，不要另用 X Manager 发帖。'
+        ? '\n[渠道说明] 本轮是用户通过官方 X 账号绑定发起的公开提问，最终回答将公开回帖。请勿公开伙伴记忆或工作目录中的私人信息。回复由当前 X 通道投递，不要另用 X Manager 发帖。'
         : '';
       const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im)}${publicCompanionNote}`;
       let replacementHandoff: string | null = null;
@@ -2034,7 +2039,20 @@ export function createMakerHookSessionRunner(
                     activeObserver?.setNotice([...pendingInteractionNotices.values()].at(-1) ?? null);
                   }).catch(() => undefined);
                 }
-                await req.onQuestion!(question, controls);
+                const send = req.sendQuestionReply;
+                if (question.delivery === 'async' && send && req.source?.im === 'feishu') {
+                  const questionSession = session;
+                  const owner = getCurrentDbClientSnapshot();
+                  const activate = (instance: object, clientId: string = randomUUID()) => instance === questionSession
+                    ? observeOfficialFeishuReply(questionSession.id, final => send(final, createHash('sha256').update(clientId).digest('hex')), owner)(instance)
+                    : undefined;
+                  const answerOrigin = channelQuestionAnswerOrigin(origin, activate);
+                  await req.onQuestion!(question, { ...controls, answer(decision) {
+                    controls.answer(decision, { origin: answerOrigin, onDispatching: () => activate(questionSession) });
+                  } });
+                } else {
+                  await req.onQuestion!(question, controls);
+                }
               },
             } : {}),
             sourceDescription: describeInteractionSource({
@@ -2345,6 +2363,10 @@ export function createMakerHookSessionRunner(
           let sourceSwitch: { from: string; to: string } | undefined;
           let switchCause: ModelGroupSwitchCause = 'overload';
           let recoveryMaxAttempts: number;
+          if (setActivityNotice(sharedPresenter.activity, formatChannelRecoveryNotice(recovery, errData))) {
+            sharedPresenter.ensureProgressTicker();
+            sharedPresenter.scheduleProgress();
+          }
           if (recovery.action === 'switch-model-group') {
             totalOverloadAttempts += 1;
             recoveryMaxAttempts = recovery.maxTotalAttempts;
@@ -2383,7 +2405,7 @@ export function createMakerHookSessionRunner(
             }
             sameSourceRetryAttempt = 0;
             sourceSwitch = fallbackResult.sourceSwitch;
-            if (sourceSwitch && setActivityNotice(sharedPresenter.activity, formatChannelSourceSwitchNotice(sourceSwitch, recovery.cause))) {
+            if (setActivityNotice(sharedPresenter.activity, formatChannelSourceSwitchNotice(sourceSwitch, recovery.cause))) {
               sharedPresenter.ensureProgressTicker();
               sharedPresenter.scheduleProgress();
             }
@@ -2395,10 +2417,6 @@ export function createMakerHookSessionRunner(
             log.warn(
               `hook turn hit retryable upstream error; retrying (session=${session.id.slice(-8)}, attempt=${recovery.attempt}/${recovery.maxAttempts}, hasOutput=${hadAnyOutput}, canSwitchAccount=${canSwitch}, delayMs=${delayMs})`,
             );
-            if (setActivityNotice(sharedPresenter.activity, formatChannelOverloadRetryNotice(recovery.attempt, recovery.maxAttempts))) {
-              sharedPresenter.ensureProgressTicker();
-              sharedPresenter.scheduleProgress();
-            }
             await new Promise<void>((resolve) => {
               const shouldStop = (): boolean =>
                 Boolean(req.isCancelRequested?.()) || !accountStillCurrent() || req.cancelSignal?.aborted === true;
@@ -2742,6 +2760,9 @@ export function createMakerHookSessionRunner(
     ...runner,
     async run(req) {
       if (req.isNew) return runner.run(req);
+      // A task that moved to another computer takes no input here; the chat learns where it went.
+      const movedNotice = taskMoveImNotice(req.sessionId);
+      if (movedNotice) return { status: 'error' as const, finalText: '', errorMessage: movedNotice, durationMs: 0 };
       if (req.companionBotId) {
         const blocked = await ports.prepareBotSessionForImSend?.(req.sessionId, req.cancelSignal);
         if (blocked) return { status: 'error' as const, finalText: '', errorMessage: blocked, durationMs: 0 };

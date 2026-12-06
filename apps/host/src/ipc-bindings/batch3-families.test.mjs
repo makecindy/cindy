@@ -22,10 +22,11 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 
-import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { checkHostIpcValue, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostIpcBindings } from './index.ts';
+import { makerUsageIpcBindings } from './maker-usage.ts';
 import { createHostDeferredCodexRestart } from '../agent/codex-deferred-restart.ts';
 import { createProviderCatalog } from '../agent/providers.mjs';
 import { createHostUsageService } from '../agent/usage-service.ts';
@@ -275,6 +276,12 @@ async function setupBatch3Harness(t, opts = {}) {
   });
 
   const bindings = createHostIpcBindings({
+    skillhub: {
+      getMaker: () => { throw new Error('Unused SkillHub route'); },
+      getManagedSkillRoots: () => [], isOwnerCurrent: () => true,
+      isOwnerBoundaryPending: () => false, assertWritable: () => {}, profileHoldGeneration: () => 0,
+      fetch: () => async () => { throw new Error('Unused SkillHub route'); },
+    },
     getLiveSession: () => undefined,
     getContextLiveSession: () => undefined,
     getUserDataDir: () => profileDir,
@@ -869,6 +876,22 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
   assert.ok(Array.isArray(capacity));
 
   h.assertNoResultMismatch();
+});
+
+test('Host capacity IPC returns the original result shape even when estimates include weighted tokens', () => {
+  const estimate = {
+    poolKey: 'weekly', windowMinutes: 10_080, status: 'ready', fullUsd: null, fullTokens: 2000,
+    remainingUsd: null, remainingTokens: 1000, remainingPercent: 50,
+    currentWindowUsd: 0, currentWindowTokens: 500, cacheReadRatio: null,
+    sampleCount: 4, observedDeltaPercent: 50, requiredDeltaPercent: 10, updatedAtMs: 1,
+  };
+  const channel = 'maker:usage:subscription-capacity';
+  const bindings = makerUsageIpcBindings({
+    getUsageService: () => ({ readSubscriptionCapacity: () => [{ ...estimate, fullWeightedTokens: 1600, remainingWeightedTokens: 800 }] }),
+  });
+  const result = bindings[channel]([{}]);
+  assert.deepEqual(result, [estimate]);
+  assert.equal(checkHostIpcValue(findHostIpcEntry(channel).result, result), null);
 });
 
 test('createHostDeferredCodexRestart handles immediate restart and busy-deferred settlement', { timeout: TEST_TIMEOUT_MS }, async t => {

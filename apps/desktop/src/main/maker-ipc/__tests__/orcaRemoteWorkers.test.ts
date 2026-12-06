@@ -841,20 +841,23 @@ describe('wrapTeamDeps', () => {
 
   // #9346 P1, unit: real terminal → TeamService → wrapped send handoff. The old
   // settlement-only tests missed the crash after queue ownership transferred.
-  it('reconciles an automatic handoff without sending twice after retirement fails', async () => {
+  it.each([true, false])('reconciles an automatic handoff without sending twice after retirement fails (visible input: %s)', async (visibleInput) => {
     const report = reportService();
     const h = await trackedTeam({ handle: report.handle });
     try {
       await h.service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'proxy-1', message: 'A' });
       let deliveryId: string | undefined;
+      let sourceAnchor: unknown;
       h.deps.sendAutoBridgeToLead.mockImplementation(async (...args: unknown[]) => {
         const saved = store.saveWorkerRemoteReport.mock.calls.at(-1)?.[1];
         deliveryId = saved?.delivery?.clientId;
         expect(deliveryId).toBeTruthy();
         expect(args[4]).toBe(deliveryId);
+        sourceAnchor = args[5];
         store.saveWorkerRemoteReport.mockRejectedValueOnce(new Error('crash after Lead queue commit'));
         return { accepted: true };
       });
+      if (!visibleInput) report.history[0].content = '[UI_ACTION_TRIGGER] hidden input';
       report.history.push({ id: 'reply-a', role: 'assistant', content: 'A completed' });
       await h.workers.runtime.pollNow();
       expect(h.workers.runtime.hasPendingReport('proxy-1')).toBe(true);
@@ -862,6 +865,7 @@ describe('wrapTeamDeps', () => {
       await h.workers.runtime.pollNow();
       expect(store.readInputDeliveryReceipts).toHaveBeenCalledWith('lead-1', [deliveryId]);
       expect(h.deps.sendAutoBridgeToLead).toHaveBeenCalledOnce();
+      expect(sourceAnchor).toBe(visibleInput ? report.history[0].clientId : undefined);
       expect(h.workers.runtime.hasPendingReport('proxy-1')).toBe(false);
       expect(h.service.hasPendingWorkerReports('lead-1')).toBe(false);
       expect(h.getWorker().status).toBe('done');
@@ -1796,4 +1800,77 @@ describe('remote open recovery', () => {
       workers.stop();
     },
   );
+
+  it('fails closed when inviting a remote companion from a peer without companionWorker cap', async () => {
+    const { workers, remoteInvoke } = setup();
+    const res = await workers.openRemoteWorker({ ...openInput, botId: 'bot_win_1', useCompanionModelDefaults: true });
+    expect(res).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:orca:remote-worker:open')).toHaveLength(0);
+    workers.stop();
+  });
+
+  it('opens, persists, projects, and cleans up remote companion Workers when peer supports companionWorker', async () => {
+    const { workers, remoteInvoke } = setup({
+      handle: (_device, channel, args) => {
+        if (channel === 'maker:orca:remote-worker:caps') {
+          return { ok: true, result: { version: 1, workerBridge: true, companionWorker: true } };
+        }
+        if (channel === 'maker:orca:remote-worker:open') {
+          const req = (args[0] ?? {}) as Record<string, unknown>;
+          return {
+            ok: true,
+            result: {
+              sessionId: String(req.sessionId ?? 'remote-session'),
+              workingDir: 'C:\\repo\\cindy',
+              model: 'gpt-6.2-sol',
+              agentKind: 'codex',
+              companion: { id: 'bot_win_1', name: 'Win 搭子', avatar: '🖥️', avatarColor: '#2563eb' },
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+    const list = await workers.listExecutionDevices();
+    expect(list[0]).toMatchObject({ deviceId: 'mac-mini', supportsCompanionWorker: true });
+
+    const opened = await workers.openRemoteWorker({
+      ...openInput,
+      botId: 'bot_win_1',
+      useCompanionModelDefaults: true,
+    });
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) throw new Error('expected ok');
+    expect(opened.companion).toEqual({ id: 'bot_win_1', name: 'Win 搭子', avatar: '🖥️', avatarColor: '#2563eb' });
+    const openPayload = remoteInvoke.mock.calls.find(([, ch]) => ch === 'maker:orca:remote-worker:open')?.[2]?.[0];
+    expect(openPayload).toMatchObject({ botId: 'bot_win_1', useCompanionModelDefaults: true });
+
+    await workers.recordRemoteWorker({
+      workerId: 'w-remote-bot',
+      teamId: 'team-1',
+      leadSessionId: 'lead-1',
+      proxySessionId: opened.proxySessionId,
+      proxySession: opened.proxySession,
+      deviceId: 'mac-mini',
+      remoteSessionId: opened.remoteSessionId,
+      label: 'win-bot',
+      role: 'Win 搭子',
+      workingDir: opened.workingDir,
+      companion: opened.companion,
+    });
+    expect(workers.workerStatusProjection(opened.proxySessionId, 'mac-mini').bot).toEqual({
+      id: 'bot_win_1',
+      name: 'Win 搭子',
+      avatar: '🖥️',
+      avatarColor: '#2563eb',
+    });
+
+    await workers.discardRemoteWorker({
+      proxySessionId: opened.proxySessionId,
+      deviceId: 'mac-mini',
+      remoteSessionId: opened.remoteSessionId,
+    });
+    expect(workers.workerStatusProjection(opened.proxySessionId, 'mac-mini').bot).toBeUndefined();
+    workers.stop();
+  });
 });

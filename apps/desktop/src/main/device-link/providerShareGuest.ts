@@ -55,6 +55,7 @@ import {
 } from './providerShareCrossRegion.js';
 import { captureProviderShareGuestPrefsRemoval, isProviderShareCredentialConsentSkipped, pruneProviderShareGuestPrefs } from './providerShareGuestPrefs.js';
 import { invalidateProviderMetadataContinuity } from './providerMetadataContinuity.js';
+import { resetStandbyCatalogBackoff } from './providerShareAvailabilityBackoff.js';
 import { hasAgentNetProviderGuestRoute } from './agentNetSharing.js';
 
 const log = createLogger('provider-share:guest');
@@ -317,8 +318,10 @@ export function onProviderShareReceivedChanged(listener: (changed: boolean) => v
   };
 }
 
-/** 已收到分享的远端供应商或插件引擎目录变更(含跨区与同区推送)：通知本机智能路由等缓存失效。 */
+/** 已收到分享的远端供应商或插件引擎目录变更(含跨区与同区推送)：先清备用目录退避，再通知本机智能路由等缓存失效。 */
 export function notifyReceivedShareCatalogChanged(agentDeviceId: string): void {
+  const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+  if (shareId) resetStandbyCatalogBackoff({ shareId });
   for (const listener of catalogChangedListeners) {
     try {
       listener(agentDeviceId);

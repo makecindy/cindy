@@ -1,6 +1,8 @@
-import type { AgentKind, Effort, Maker, Session } from '@cindy/maker-core';
+import type { AgentKind, Effort, EngineKind, Maker, Session } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { captureMessageDispatchRoute } from '@cindy/maker-shared/message-source';
+import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
+import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import {
   applyPendingAgentSwitchIfIdle,
   createPendingAgentSwitchRegistry,
@@ -40,6 +42,7 @@ import {
   createReadSessionRuntimeProfiles,
   createRecoverRenamedSessionModelOnSend,
   createSelectSameAgentModel,
+  readAcpSessionRuntimeProfiles,
 } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionLanding.ts';
 import {
   createApplyPiPendingSelection,
@@ -77,6 +80,7 @@ import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/e
 import { setPendingCredentialSwitchReader } from '../../../desktop/src/main/maker-host/provider-route.ts';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.desktop.ts';
 import {
+  createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
   createSessionRuntimeProjection,
   createSessionRuntimeProjector,
@@ -167,6 +171,7 @@ interface HostPendingSwitchOptions {
   autoResume?: boolean;
   expectedPiModel?: string;
   assertPreparationCurrent?: () => void;
+  assertRouteCurrent?: () => void;
   /** A scheduler-held lease is not recorded in the queue's AsyncLocalStorage. */
   routeLockHeld?: true;
 }
@@ -364,6 +369,16 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   }));
   const updateScheduledPreference = createUpdateScheduledPreference(explicitPorts<Parameters<typeof createUpdateScheduledPreference>[0]>({ broadcastSessionRuntimeProjection }));
+  const retireScheduledBaseline = createRetireScheduledBaseline(explicitPorts<Parameters<typeof createRetireScheduledBaseline>[0]>({
+    broadcastSessionRuntimeProjection,
+    resolvePermissionMode: (target, savedMode) => {
+      const agent = dbToMakerEngineKind(target.agentKind);
+      if (agent === 'acp') return undefined;
+      return resolvePermissionModeForOptions(savedMode, maker().getCapabilities(agent).permissionModes.map(({ id }) => id));
+    },
+    getLiveSession: (sid) => maker().getSession(sid),
+    closeSession: (sid) => maker().closeSession(sid, 'runtime-refresh'),
+  }));
   const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch(explicitPorts<Parameters<typeof createResolvePendingRuntimeAxisPatch>[0]>({
     getDesktopProviderService: providerService,
     // Host never executes an Agent on another computer; remote pending routes are unreachable here.
@@ -650,6 +665,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   }));
   const ports = (): SessionRuntimeSelectionPorts => explicitPorts<SessionRuntimeSelectionPorts>({
     maker: maker(),
+    updateRouteEffort: undefined,
     agentSwitchPending: pendingSwitches,
     broadcastSessionRuntimeProjection,
     assertReviewSettingsUnlocked,
@@ -912,9 +928,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchService,
     log: deps.log,
   };
-  const setSessionEffort = createSetSessionEffort(axisPorts);
+  const setSessionEffort = createSetSessionEffort(explicitPorts<Parameters<typeof createSetSessionEffort>[0]>({
+    ...axisPorts, updateRouteEffort: undefined, rememberTaskEffort: undefined,
+  }));
   const setSessionFastMode = createSetSessionFastMode(explicitPorts<Parameters<typeof createSetSessionFastMode>[0]>({
     ...axisPorts, readUsableAgentDeviceProviders, getDesktopProviderService: providerService, createSubscriptionFastPolicy,
+    updateDeferredRouteFastMode: undefined,
   }));
   const setSessionThinkingEnabled = createSetSessionThinkingEnabled(explicitPorts<Parameters<typeof createSetSessionThinkingEnabled>[0]>({
     maker: axisMaker, assertReviewSettingsUnlocked, captureSharedTaskSettingGuard,
@@ -1084,18 +1103,20 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     updateScheduledPreference,
     onExplicitRouteSelected: sessionId => deps.inputQueue.cancelUsageLimitWait(sessionId),
   });
-  function writeTaskRuntime(
+  function writeTaskRuntime<Kind extends EngineKind = AgentKind>(
     input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0],
     sameOwner: () => boolean,
     check: () => void,
+    readAcpProfile?: Parameters<typeof createSessionControlRuntimeWriter<Kind>>[0]['readAcpSessionRuntimeProfiles'],
   ) {
     return recoverRejectedRoute(input.targetSessionId, sameOwner, check, async bindRehydrated => {
         const applyRuntimeModel = createHandleSetModel(() => ({
           ...ports(), rehydrateColdPiRuntimeForWindowVerification: bindColdPiRehydration(bindRehydrated),
         }));
-        const write = createSessionControlRuntimeWriter(explicitPorts<Parameters<typeof createSessionControlRuntimeWriter>[0]>({
+        const write = createSessionControlRuntimeWriter<Kind>(explicitPorts<Parameters<typeof createSessionControlRuntimeWriter<Kind>>[0]>({
           agentSwitchPending: pendingSwitches, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService: providerService,
           keepSessionTaskChoice, readSessionRuntimeProfiles,
+          readAcpSessionRuntimeProfiles: readAcpProfile,
           readUsableAgentDeviceProviders, shouldApplyExclusiveProviderRerouteLive,
           applySessionRuntimeSelection: async (sessionId, model, provider, selection, options) => {
             const result = await applyRuntimeModel(sessionId, model, provider, undefined, selection, { ...options, assertSelectionCurrent: check });
@@ -1187,12 +1208,79 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       return write(input);
     });
   }
+  async function runHostModelGroupBeforeSend(
+    sessionId: string,
+    options: Parameters<typeof runModelGroupBeforeSend>[2],
+    assertRoute?: () => void,
+  ): Promise<{ switched: boolean }> {
+    if (deps.inputQueue.isHeldForDesktop() || !deps.modelGroups) return { switched: false };
+    const modelGroups = deps.modelGroups;
+    return runModelGroupBeforeSend(
+      {
+        readSession: (sid) => modelGroups.readBeforeSendSessionRow(sid),
+        evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
+        retireScheduledBaseline,
+        applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, routeChangeAttribution }) =>
+          applySessionRuntimeSelection(
+            sid,
+            model,
+            providerId,
+            { effort: (effort || null) as SessionRuntimeProfile['effort'], fastMode },
+            {
+              source: 'fallback',
+              sessionLockHeld: true,
+              configStaged: true,
+              persistRoute: true,
+              preserveModelGroupBinding: true,
+              assertSelectionCurrent: assertRoute,
+              effortExplicit: effortExplicit ?? Boolean(effort),
+              fastExplicit: fastExplicit ?? Boolean(fastMode),
+              routeChangeAttribution,
+            },
+          ),
+        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution }) => {
+          assertRoute?.();
+          if (targetAgentKind === 'acp') return { switched: false };
+          return performSessionAgentSwitch(agentSwitchDeps, {
+            sessionId: sid,
+            targetAgentKind,
+            agentDeviceId,
+            model,
+            providerId,
+            effort,
+            fastMode,
+            applyNow: true,
+            skipBootstrap,
+            configStaged: true,
+            preserveModelGroupBinding: true,
+            assertSelectionCurrent: assertRoute,
+            routeChangeAttribution,
+          });
+        },
+        writeSwitchNote: async (sid, note, clientId) => {
+          assertRoute?.();
+          await deps.createDbMessage(sid, {
+            clientId,
+            role: 'assistant',
+            content: '',
+            agentMeta: { pluginModelRoute: note },
+          });
+        },
+        describeCause: (cause) => modelGroups.describeTurnSwitchCause(cause),
+        runAsOwner: (work) => runOutsideDeviceLinkInvokeContext(work),
+      },
+      sessionId,
+      options,
+    );
+  }
+
   return {
     imSessionControl,
     readSessionRuntimeProfiles,
     readSessionRuntimeFallbackSettings: () => fallbackSettings.read(),
     setSessionRuntimeForControl(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
-      return writeTaskRuntime(input, captureRouteOwner(), check);
+      return writeTaskRuntime(input, captureRouteOwner(), check,
+        id => readAcpSessionRuntimeProfiles(id, sid => maker().getSession(sid)));
     },
     commitSessionPermissionModeForControl: (sessionId: string, mode: string, beforeMutation?: () => Promise<void>) =>
       commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
@@ -1336,10 +1424,39 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         await applyPendingPick(sessionId, { scheduled: true, signal: options.signal, routeLockHeld: true },
           assertCurrent, pendingSwitches.revision?.(sessionId));
       }
-      // Desktop repairs a renamed model only when the schedule follows the task.
-      // Its before-send model-group evaluator skips scheduled input.
-      if (!options.modelOverride) await recoverRenamedSessionModelOnSend(sessionId, assertCurrent);
+      if (!options.modelOverride) {
+        await recoverRenamedSessionModelOnSend(sessionId, assertCurrent);
+        assertCurrent();
+        if (!pendingSwitches.get(sessionId)) {
+          await runHostModelGroupBeforeSend(sessionId, {
+            bootstrapAfterSwitch: true,
+            scheduled: true,
+            signal: options.signal,
+          }, assertCurrent);
+        }
+      }
       assertCurrent();
+    },
+    async recoverBoundScheduleModelGroup(sessionId: string, modelGroupId: string, options: {
+      signal?: AbortSignal; assertCurrent(): void;
+    }): Promise<boolean> {
+      const profileSignal = deps.inputQueue.profileRouteStartupSignal();
+      const assertCurrent = () => {
+        options.assertCurrent();
+        options.signal?.throwIfAborted();
+        profileSignal.throwIfAborted();
+      };
+      return withSendToSessionLock(sessionId, async () => {
+        assertCurrent();
+        const result = await runHostModelGroupBeforeSend(sessionId, {
+          scheduled: true,
+          bootstrapAfterSwitch: false,
+          fallbackSelection: { type: 'route', id: modelGroupId },
+          forceCurrentUnavailable: true,
+          signal: options.signal,
+        }, assertCurrent);
+        return result.switched;
+      });
     },
     /**
      * The send transaction's landing of a picked model or engine, with the steps of the desktop's
@@ -1375,62 +1492,18 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         }
         return;
       }
+      const assertRoute = options?.assertRouteCurrent;
+      assertRoute?.();
       if (intent && !deps.inputQueue.isHeldForDesktop()) {
-        await applyPendingPick(sessionId, options);
+        await applyPendingPick(sessionId, options, assertRoute);
       }
-      if (!deps.inputQueue.isHeldForDesktop() && !options?.scheduled) await recoverRenamedSessionModelOnSend(sessionId);
-      await contextWindowBudgetReconcile.replayPendingSessionContextWindowBudgetUnderLock(sessionId);
+      assertRoute?.();
+      if (!deps.inputQueue.isHeldForDesktop() && !options?.scheduled) await recoverRenamedSessionModelOnSend(sessionId, assertRoute);
+      assertRoute?.();
+      await contextWindowBudgetReconcile.replayPendingSessionContextWindowBudgetUnderLock(sessionId, assertRoute);
+      assertRoute?.();
       if (!intent && !deps.inputQueue.isHeldForDesktop() && deps.modelGroups) {
-        const modelGroups = deps.modelGroups;
-        await runModelGroupBeforeSend(
-          {
-            readSession: (sid) => modelGroups.readBeforeSendSessionRow(sid),
-            evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
-            applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, routeChangeAttribution }) =>
-              applySessionRuntimeSelection(
-                sid,
-                model,
-                providerId,
-                { effort: (effort || null) as SessionRuntimeProfile['effort'], fastMode },
-                {
-                  source: 'fallback',
-                  sessionLockHeld: true,
-                  configStaged: true,
-                  persistRoute: true,
-                  preserveModelGroupBinding: true,
-                  effortExplicit: effortExplicit ?? Boolean(effort),
-                  fastExplicit: fastExplicit ?? Boolean(fastMode),
-                  routeChangeAttribution,
-                },
-              ),
-            performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution }) => {
-              if (targetAgentKind === 'acp') return { switched: false };
-              return performSessionAgentSwitch(agentSwitchDeps, {
-                sessionId: sid,
-                targetAgentKind,
-                agentDeviceId,
-                model,
-                providerId,
-                effort,
-                fastMode,
-                applyNow: true,
-                skipBootstrap,
-                configStaged: true,
-                preserveModelGroupBinding: true,
-                routeChangeAttribution,
-              });
-            },
-            writeSwitchNote: async (sid, note, clientId) => {
-              await deps.createDbMessage(sid, {
-                clientId,
-                role: 'assistant',
-                content: '',
-                agentMeta: { pluginModelRoute: note },
-              });
-            },
-            describeCause: (cause) => modelGroups.describeTurnSwitchCause(cause),
-            runAsOwner: (work) => runOutsideDeviceLinkInvokeContext(work),
-          },
+        await runHostModelGroupBeforeSend(
           sessionId,
           {
             hasImages: options?.hasImages,
@@ -1438,10 +1511,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             scheduled: options?.scheduled,
             signal: options?.signal,
           },
+          assertRoute,
         );
       }
     },
     readPendingTarget: (sessionId: string) => projectPendingModelGroupTarget(pendingSwitches.get(sessionId)),
+    getPendingSwitchIntent: (sessionId: string) => pendingSwitches.get(sessionId),
     markPendingModelGroupPick: (sessionId: string, pickedKey: string) => pendingSwitches.markModelGroupPick(sessionId, pickedKey),
     broadcastBindingProjection(sessionId: string): void {
       void broadcastSessionRuntimeProjection(sessionId).catch(() => undefined);

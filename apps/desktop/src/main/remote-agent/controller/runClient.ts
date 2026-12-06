@@ -117,7 +117,7 @@ export interface RemoteAgentRunHandlers {
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest, signal: AbortSignal): Promise<RemoteAgentReply>;
   onWs(item: Extract<RemoteAgentStreamItem, { t: 'ws' }>): void;
-  /** idleReclaimed：对方按主人设置的时长收回了这个闲置任务(事件流 `closed` 带 idleReclaimed)。 */
+  /** idleReclaimed：对方按用户设置的时长收回了这个闲置任务(事件流 `closed` 带 idleReclaimed)。 */
   onClosed(reason: string, error?: RemoteAgentErrorInfo, idleReclaimed?: boolean): void;
   /** 本机还有这个任务的工作在进行、对方看不到(拉取时报 hold，对方不按闲置收回)。 */
   holdsRemote?(): boolean;

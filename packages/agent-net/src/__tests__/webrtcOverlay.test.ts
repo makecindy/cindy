@@ -515,6 +515,312 @@ describe('AgentNetWebRtcOverlay', () => {
       desktopOverlay.close();
     }
   });
+
+  // Unit (regression): flapping links that activate and fail before `stableResetMs` must keep
+  // exponentially backing off instead of resetting `peer.failures` at activation; `networkChanged()`
+  // must still reset backoff immediately.
+  it('backs off exponentially across short-lived active flaps and resets immediately on networkChanged', async () => {
+    vi.useFakeTimers();
+    try {
+      const pair = createLinkedRtcRuntimes({ oneWayDelayMs: 5 });
+      let offerCount = 0;
+      const countingInitiatorRuntime: AgentNetRtcRuntime = {
+        create(id, events) {
+          const inner = pair.initiatorRuntime.create(id, events);
+          return {
+            async offer(iceServers) {
+              offerCount += 1;
+              return inner.offer(iceServers);
+            },
+            accept: (sdp, ice) => inner.accept(sdp, ice),
+            answer: (sdp) => inner.answer(sdp),
+            send: (frame) => inner.send(frame),
+            close: () => inner.close(),
+          };
+        },
+      };
+
+      const initiator = new AgentNetWebRtcOverlay({
+        runtime: countingInitiatorRuntime,
+        role: 'initiator',
+        pingIntervalMs: 5_000,
+        pingTimeoutMs: 3_500,
+        retryBaseMs: 5_000,
+        retryMaxMs: 60_000,
+        stableResetMs: 30_000,
+      });
+      const responder = new AgentNetWebRtcOverlay({
+        runtime: pair.responderRuntime,
+        role: 'responder',
+        pingIntervalMs: 5_000,
+        pingTimeoutMs: 3_500,
+      });
+
+      initiator.attachPeer('peer-flap', {
+        sendControl: (m) => responder.onControl('peer-flap', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 500,
+      });
+      responder.attachPeer('peer-flap', {
+        sendControl: (m) => initiator.onControl('peer-flap', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 500,
+      });
+
+      await vi.advanceTimersByTimeAsync(20);
+      expect(offerCount).toBe(1);
+      expect(initiator.isActive('peer-flap')).toBe(true);
+
+      // Simulate 5 consecutive short-lived (~8 s < 30 s) active sessions dropping with network-failed:
+      // retry delays must grow strictly 5 s -> 10 s -> 20 s -> 40 s -> 60 s.
+      for (const [idx, expectedDelayMs] of [5_000, 10_000, 20_000, 40_000, 60_000].entries()) {
+        const expectedOffersBeforeRetry = idx + 1;
+        await vi.advanceTimersByTimeAsync(8_000);
+        expect(initiator.isActive('peer-flap')).toBe(true);
+        pair.dropLink();
+        expect(initiator.isActive('peer-flap')).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(expectedDelayMs - 1);
+        expect(offerCount).toBe(expectedOffersBeforeRetry);
+
+        await vi.advanceTimersByTimeAsync(21);
+        expect(offerCount).toBe(expectedOffersBeforeRetry + 1);
+        expect(initiator.isActive('peer-flap')).toBe(true);
+      }
+
+      // Drop again (would otherwise wait 60 s), then signal a real local network transition:
+      // must re-offer immediately and reset backoff so a subsequent flap starts back at 5 s.
+      await vi.advanceTimersByTimeAsync(8_000);
+      pair.dropLink();
+      expect(initiator.isActive('peer-flap')).toBe(false);
+      const offersBeforeNetChange = offerCount;
+      initiator.networkChanged();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(offerCount).toBe(offersBeforeNetChange + 1);
+      expect(initiator.isActive('peer-flap')).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(8_000);
+      pair.dropLink();
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(offerCount).toBe(offersBeforeNetChange + 1);
+      await vi.advanceTimersByTimeAsync(21);
+      expect(offerCount).toBe(offersBeforeNetChange + 2);
+      expect(initiator.isActive('peer-flap')).toBe(true);
+
+      initiator.close();
+      responder.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit (regression): failure backoff resets only after a keepalive pong confirms continuous
+  // active health for `stableResetMs`; a silently blackholed link timing out past wall-clock
+  // `stableResetMs` must NOT falsely reset backoff.
+  it('resets retry backoff only after a keepalive pong confirms stableResetMs of active health', async () => {
+    vi.useFakeTimers();
+    try {
+      const pair = createLinkedRtcRuntimes({ oneWayDelayMs: 5 });
+      let offerCount = 0;
+      let dropTraffic = false;
+      const gatedInitiatorRuntime: AgentNetRtcRuntime = {
+        create(id, events) {
+          const inner = pair.initiatorRuntime.create(id, events);
+          return {
+            async offer(iceServers) {
+              offerCount += 1;
+              return inner.offer(iceServers);
+            },
+            accept: (sdp, ice) => inner.accept(sdp, ice),
+            answer: (sdp) => inner.answer(sdp),
+            send: (frame) => (dropTraffic ? true : inner.send(frame)),
+            close: () => inner.close(),
+          };
+        },
+      };
+
+      const initiator = new AgentNetWebRtcOverlay({
+        runtime: gatedInitiatorRuntime,
+        role: 'initiator',
+        pingIntervalMs: 5_000,
+        pingTimeoutMs: 3_500,
+        retryBaseMs: 5_000,
+        retryMaxMs: 60_000,
+        stableResetMs: 30_000,
+      });
+      const responder = new AgentNetWebRtcOverlay({
+        runtime: pair.responderRuntime,
+        role: 'responder',
+        pingIntervalMs: 5_000,
+        pingTimeoutMs: 3_500,
+      });
+
+      initiator.attachPeer('peer-stable', {
+        sendControl: (m) => responder.onControl('peer-stable', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 500,
+      });
+      responder.attachPeer('peer-stable', {
+        sendControl: (m) => initiator.onControl('peer-stable', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 500,
+      });
+
+      await vi.advanceTimersByTimeAsync(20);
+      expect(offerCount).toBe(1);
+      expect(initiator.isActive('peer-stable')).toBe(true);
+
+      // Two short flaps advance backoff to failures=2 (next delays: 5 s, 10 s; third failure -> 20 s).
+      await vi.advanceTimersByTimeAsync(8_000);
+      pair.dropLink();
+      await vi.advanceTimersByTimeAsync(5_020);
+      expect(offerCount).toBe(2);
+      expect(initiator.isActive('peer-stable')).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(8_000);
+      pair.dropLink();
+      await vi.advanceTimersByTimeAsync(10_020);
+      expect(offerCount).toBe(3);
+      expect(initiator.isActive('peer-stable')).toBe(true);
+
+      // Stay healthy through 25 s, then blackhole at 26 s before the 30 s keepalive pong:
+      // ping-timeout fires at 33.5 s (>= 30 s wall time), yet backoff must NOT reset (must wait 20 s).
+      await vi.advanceTimersByTimeAsync(26_000);
+      expect(initiator.isActive('peer-stable')).toBe(true);
+      dropTraffic = true;
+      // Attempt 3 activated 10 ms into the 10_020 ms window, so the 30 s ping fires in 3_990 ms
+      // and ping-timeout expires 3_500 ms later (at +7_490 ms from here).
+      await vi.advanceTimersByTimeAsync(7_489);
+      expect(initiator.isActive('peer-stable')).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(initiator.isActive('peer-stable')).toBe(false);
+
+      dropTraffic = false;
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(offerCount).toBe(3);
+      await vi.advanceTimersByTimeAsync(21);
+      expect(offerCount).toBe(4);
+      expect(initiator.isActive('peer-stable')).toBe(true);
+
+      // Now stay genuinely healthy past 30 s so the 30 s keepalive pong arrives and resets failures=0.
+      await vi.advanceTimersByTimeAsync(30_050);
+      expect(initiator.isActive('peer-stable')).toBe(true);
+      pair.dropLink();
+      expect(initiator.isActive('peer-stable')).toBe(false);
+
+      // Next retry must immediately return to retryBaseMs (5 s), not 40 s.
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(offerCount).toBe(4);
+      await vi.advanceTimersByTimeAsync(21);
+      expect(offerCount).toBe(5);
+      expect(initiator.isActive('peer-stable')).toBe(true);
+
+      initiator.close();
+      responder.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit (regression): responder logs `responder active` only once per activation even when the
+  // initiator echoes RTC_FRAME_ACTIVE(1) after 150 ms or sends a datagram before the advisory,
+  // while the duplicate 150 ms echo still refreshes the responder idle watchdog.
+  it('logs responder active once across 150 ms echo and early datagrams while refreshing watchdog', async () => {
+    vi.useFakeTimers();
+    try {
+      // Case 1: Normal activation + real 150 ms echo refreshes responder watchdog without duplicate log.
+      const pair = createLinkedRtcRuntimes({ oneWayDelayMs: 5 });
+      const responderLogs: Array<{ level: 'info' | 'warn'; message: string }> = [];
+      const initiator = new AgentNetWebRtcOverlay({
+        runtime: pair.initiatorRuntime,
+        role: 'initiator',
+        pingIntervalMs: 60_000,
+        pingTimeoutMs: 10_000,
+        retryBaseMs: 60_000,
+      });
+      const responder = new AgentNetWebRtcOverlay({
+        runtime: pair.responderRuntime,
+        role: 'responder',
+        pingIntervalMs: 1_000,
+        pingTimeoutMs: 1_000,
+        onLog: (level, message) => responderLogs.push({ level, message }),
+      });
+
+      initiator.attachPeer('peer-echo', {
+        sendControl: (m) => responder.onControl('peer-echo', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 200,
+      });
+      responder.attachPeer('peer-echo', {
+        sendControl: (m) => initiator.onControl('peer-echo', m),
+        deliverDatagram: () => {},
+        relayRttMs: () => 200,
+      });
+
+      // Wait past initial activation (t=15 ms) AND the 150 ms echo (t=165 ms).
+      await vi.advanceTimersByTimeAsync(250);
+      expect(responder.isActive('peer-echo')).toBe(true);
+      const activeLogs = () =>
+        responderLogs.filter((entry) => entry.message.includes('responder active'));
+      expect(activeLogs()).toHaveLength(1);
+
+      // Watchdog timeout is 2 * 1000 + 1000 = 3000 ms. Without refresh from the 150 ms echo,
+      // watchdog would expire at t=3015 ms; with refresh at t=165 ms, it expires at t=3165 ms.
+      await vi.advanceTimersByTimeAsync(2_850); // t=3100 ms (past 3015 ms, before 3165 ms)
+      expect(responder.isActive('peer-echo')).toBe(true);
+      await vi.advanceTimersByTimeAsync(100); // t=3200 ms (past 3165 ms)
+      expect(responder.isActive('peer-echo')).toBe(false);
+      expect(activeLogs()).toHaveLength(1);
+
+      initiator.close();
+      responder.close();
+
+      // Case 2: Unordered channel delivers RTC_FRAME_DATAGRAM before RTC_FRAME_ACTIVE(1) + echo.
+      let earlyEvents: AgentNetRtcSessionEvents | null = null;
+      const earlyRuntime: AgentNetRtcRuntime = {
+        create(_id, events): AgentNetRtcSession {
+          earlyEvents = events;
+          return {
+            async offer() { return 'v=0\r\n'; },
+            async accept() {
+              queueMicrotask(() => events.open({ route: 'turn' }));
+              return 'v=0\r\n';
+            },
+            async answer() {},
+            send: () => true,
+            close: () => events.closed('closed'),
+          };
+        },
+      };
+      const earlyLogs: string[] = [];
+      const earlyResponder = new AgentNetWebRtcOverlay({
+        runtime: earlyRuntime,
+        role: 'responder',
+        onLog: (_level, message) => earlyLogs.push(message),
+      });
+      earlyResponder.attachPeer('peer-early', {
+        sendControl: () => {},
+        deliverDatagram: () => {},
+        relayRttMs: () => 200,
+      });
+      earlyResponder.onControl('peer-early', {
+        rtcSignal: { v: 1, id: 'rtc-early', action: 'offer', sdp: 'v=0\r\n' },
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      // Datagram arrives first -> activates responder and logs once.
+      earlyEvents!.datagram(Uint8Array.of(0x00, 0x84, 0x01));
+      expect(earlyResponder.isActive('peer-early')).toBe(true);
+      // Subsequent RTC_FRAME_ACTIVE(1) and its 150 ms echo must not emit duplicate logs.
+      earlyEvents!.datagram(Uint8Array.of(0x03, 1));
+      earlyEvents!.datagram(Uint8Array.of(0x03, 1));
+      expect(earlyLogs.filter((m) => m.includes('responder active'))).toEqual([
+        'agent-net webrtc(turn) responder active peer=peer-ear',
+      ]);
+      earlyResponder.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
@@ -1505,6 +1811,92 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       initiatorSession.close();
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  // Unit: failed negotiations prior to activation and slow signaling/close calls used to be silent
+  // in mobile/desktop diagnostics. Verify sanitized logs and failure-count rate-limiting.
+  it('logs sanitized diagnostics for pre-active negotiation failures and slow offer/answer/close calls', async () => {
+    vi.useFakeTimers();
+    try {
+      let clock = 10_000;
+      const logs: Array<{ level: 'info' | 'warn'; message: string }> = [];
+      let offerBehavior: 'fail' | 'slow-ok' = 'fail';
+      let closeDelayMs = 0;
+      const runtime: AgentNetRtcRuntime = {
+        create(_id, _events): AgentNetRtcSession {
+          return {
+            async offer() {
+              if (offerBehavior === 'fail') {
+                clock += 40;
+                throw new Error('RTC_OFFER_FAILED secret-token-should-not-log');
+              }
+              clock += 1_800;
+              return 'v=0\r\ns=offer-secret\r\n';
+            },
+            async accept() { throw new Error('unused'); },
+            async answer() {
+              clock += 1_650;
+            },
+            send() { return false; },
+            close() {
+              clock += closeDelayMs;
+            },
+          };
+        },
+      };
+      const overlay = new AgentNetWebRtcOverlay({
+        runtime,
+        role: 'initiator',
+        retryBaseMs: 1_000,
+        retryMaxMs: 1_000,
+        negotiationTimeoutMs: 5_000,
+        now: () => clock,
+        onLog: (level, message) => logs.push({ level, message }),
+      });
+
+      const sent: Record<string, unknown>[] = [];
+      overlay.attachPeer('peer-abcdef123456', {
+        sendControl: (msg) => sent.push(msg),
+        deliverDatagram() {},
+        relayRttMs: () => 50,
+      });
+      overlay.onControl('peer-abcdef123456', {
+        rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY],
+      });
+
+      // Trigger 5 consecutive offer failures: failures 1, 2, 3 and 5 log; failure 4 is rate-limited.
+      for (let i = 0; i < 5; i++) {
+        await vi.advanceTimersByTimeAsync(i === 0 ? 0 : 1_000);
+      }
+      const failureLogs = logs.filter(entry => entry.message.includes('agent-net webrtc negotiation failed'));
+      expect(failureLogs.map(entry => entry.message)).toEqual([
+        expect.stringContaining('peer=peer-abc role=initiator reason=offer-failed elapsedMs=40 failures=1'),
+        expect.stringContaining('peer=peer-abc role=initiator reason=offer-failed elapsedMs=40 failures=2'),
+        expect.stringContaining('peer=peer-abc role=initiator reason=offer-failed elapsedMs=40 failures=3'),
+        expect.stringContaining('peer=peer-abc role=initiator reason=offer-failed elapsedMs=40 failures=5'),
+      ]);
+      expect(logs.some(entry => entry.message.includes('secret'))).toBe(false);
+
+      // Slow offer + slow answer + slow close each emit sanitized timing warnings.
+      offerBehavior = 'slow-ok';
+      closeDelayMs = 350;
+      await vi.advanceTimersByTimeAsync(1_000);
+      const offerMsg = sent.find(msg => (msg.rtcSignal as { action?: string } | undefined)?.action === 'offer');
+      const attemptId = (offerMsg?.rtcSignal as { id: string }).id;
+      overlay.onControl('peer-abcdef123456', {
+        rtcSignal: { v: 1, id: attemptId, action: 'answer', sdp: 'v=0\r\ns=answer\r\n' },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(logs.some(entry => entry.level === 'warn' && entry.message === 'agent-net webrtc slow offer peer=peer-abc elapsedMs=1800')).toBe(true);
+      expect(logs.some(entry => entry.level === 'warn' && entry.message === 'agent-net webrtc slow answer peer=peer-abc elapsedMs=1650')).toBe(true);
+
+      // Letting negotiation time out triggers a slow close warning + negotiation-timeout log.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(logs.some(entry => entry.level === 'warn' && entry.message === 'agent-net webrtc slow close peer=peer-abc elapsedMs=350')).toBe(true);
+      overlay.close();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 /**
  * toastZIndex.test.ts
  * ---------------------------------------------------------------------------
@@ -10,13 +12,19 @@
  * Modals + Lightboxes are stacked in document.body via Portals
  * (DESIGN.md §6 z-index layers).
  *
- * Static-source scanning follows the existing renderer contract-test convention.
+ * Token ordering alone is not enough: #root layout containment creates a
+ * separate stacking context, so also verify the actual mounted portal targets.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, onTestFinished, vi } from 'vitest';
+import { createElement } from 'react';
+import { render } from '@testing-library/react';
+import { ToastContainer } from '../components/ui/toast/ToastContainer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Z_INDEX_LAYERS } from '../styles/generated/token-mappings';
+
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 const toastContainerSource = readFileSync(
   resolve(__dirname, '..', 'components', 'ui', 'toast', 'ToastContainer.tsx'),
@@ -43,10 +51,31 @@ describe('Toast z-index — sits above all overlays (symptom #1)', () => {
     }
   });
 
+  it('mounts both actual toast containers directly under body, outside #root, and cleans them up', () => {
+    const root = document.createElement('div');
+    root.id = 'root';
+    document.body.appendChild(root);
+    onTestFinished(() => root.remove());
+
+    const view = render(createElement(ToastContainer), { container: root });
+    onTestFinished(() => view.unmount());
+    const containers = Array.from(document.querySelectorAll('[data-toast-container]'));
+    expect(containers.map((node) => node.getAttribute('data-toast-container'))).toEqual(['top-center', 'top-right']);
+    for (const container of containers) {
+      expect(container.parentElement).toBe(document.body);
+      expect(root.contains(container)).toBe(false);
+      expect(container.classList.contains('z-toast')).toBe(true);
+    }
+    view.unmount();
+    expect(document.querySelectorAll('[data-toast-container]')).toHaveLength(0);
+  });
+
   it('shared preview window layer uses the fullscreen layer (below toast layer)', () => {
     // TextLightbox and the other non-modal viewers portal through this shared
     // layer; its ordering is what guarantees a Toast wins even when the
-    // portal mounts later in document.body.
+    // portal mounts later in document.body. It replaces the old assertion on
+    // TEXT_LIGHTBOX_OVERLAY_Z_INDEX in TextLightbox: this PR moved every
+    // non-image viewer onto PreviewWindow, so the shared shell owns the layer.
     expect(previewWindowSource).toMatch(/zIndex:\s*Z_INDEX_LAYERS\.fullscreen\b/);
   });
 

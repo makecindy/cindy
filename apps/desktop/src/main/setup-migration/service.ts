@@ -104,6 +104,7 @@ export interface SetupMigrationServiceDeps {
   /** Built-in OAuth/subscription providers already connected on this computer. */
   connectedBuiltinOAuthIds?(): Promise<Set<string>>;
   settingsGroups: readonly SetupSettingsGroup[];
+  skipMemorySettings?: boolean;
   apply: Omit<SetupApplyDeps, 'windowPrompt' | 'assertCurrent' | 'settingsGroup' | 'transfer'>;
   /** Keys and SSH step bound to the computer the plan was read from. */
   transfer(deviceId: string): SetupTransferApplyDeps;
@@ -395,7 +396,8 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
           ...deps.apply,
           transfer: deps.transfer(stored.plan.source.deviceId),
           windowPrompt,
-          settingsGroup: (id) => deps.settingsGroups.find((group) => group.id === id)?.settings ?? null,
+          settingsGroup: (id) => id === 'memory' && deps.skipMemorySettings
+            ? null : deps.settingsGroups.find((group) => group.id === id)?.settings ?? null,
           assertCurrent: () => {
             if (deps.ownerKey() !== owner) setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed');
           },

@@ -12,8 +12,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveHostDataDir } from '../apps/host/src/profile-path.mjs';
 import { ensureBackgroundHost, existingHost } from '../apps/host/src/background.mjs';
+import { maybeDetachDevCommandInDarwinTerminal } from './dev-terminal.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const { detached, passthrough: devHostArgs } = maybeDetachDevCommandInDarwinTerminal({
+  scriptName: 'dev:host',
+  label: 'host',
+  rootDir: repoRoot,
+  argv: process.argv.slice(2),
+});
+if (detached) process.exit(0);
 const userDataDir = resolveHostDataDir();
 
 /**
@@ -45,10 +53,12 @@ console.log('[dev:host] Closing this desktop leaves tasks running. Use cindy-hos
 const attached = await existingHost(userDataDir);
 if (attached?.instanceId !== host.instanceId) throw new Error('Host changed before desktop attachment; retry explicitly');
 
-const desktop = spawn(process.execPath, [process.env.npm_execpath, '--filter', 'desktop', 'dev', ...process.argv.slice(2)], {
+const desktopEnv = { ...process.env, XDT_USER_DATA_DIR: userDataDir, CINDY_HOST_API: host.baseUrl, CINDY_HOST_INSTANCE: host.instanceId };
+delete desktopEnv.CINDY_DEV_TERMINAL_SPAWNED;
+const desktop = spawn(process.execPath, [process.env.npm_execpath, '--filter', 'desktop', 'dev', ...devHostArgs], {
   cwd: repoRoot,
   stdio: 'inherit',
-  env: { ...process.env, XDT_USER_DATA_DIR: userDataDir, CINDY_HOST_API: host.baseUrl, CINDY_HOST_INSTANCE: host.instanceId },
+  env: desktopEnv,
 });
 
 process.on('SIGINT', () => desktop.kill('SIGINT'));

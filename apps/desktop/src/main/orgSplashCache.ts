@@ -13,23 +13,27 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AuthMembership } from '@cindy/auth-client';
-import type { DesktopActiveOrgSplash, DesktopOrgSplashFitMode } from '../shared/orgSplash.js';
+import {
+  AUTH_STARTUP_HINTS_SYNC_CHANNEL,
+  type DesktopActiveOrgSplash,
+  type DesktopAuthStartupHints,
+  type DesktopOrgSplashFitMode,
+} from '../shared/orgSplash.js';
 import { createBlobStore } from './cindy-media/blobStore.js';
 import { ingestOrgSplashBlob, type OrgSplashMimeType } from './cindy-media/ingestCore.js';
 
 export const ORG_SPLASH_MANIFEST_FILE = 'active-org-splash.json';
 export const ORG_SPLASH_MEDIA_ORIGIN = 'cindy-media://org-splash/';
-export const AUTH_GET_ORG_SPLASH_SYNC_CHANNEL = 'auth:get-org-splash-sync';
 export const ORG_SPLASH_MAX_BYTES = 8 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 15_000;
 const TMP_FILE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
-export interface OrgSplashSyncIpcEvent {
+interface AuthStartupHintsIpcEvent {
   returnValue: unknown;
 }
 
-export interface OrgSplashSyncIpcRegistrar<TEvent extends OrgSplashSyncIpcEvent> {
-  on(channel: string, listener: (event: TEvent) => void): unknown;
+interface AuthStartupHintsIpcRegistrar<TEvent extends AuthStartupHintsIpcEvent> {
+  on(channel: string, listener: (event: TEvent, includeOrgSplash?: unknown) => void): unknown;
 }
 
 const SAFE_FILENAME_RE = /^([a-f0-9]{64})(\.(?:png|jpg|webp))$/;
@@ -53,7 +57,7 @@ function sameFileIdentity(left: fs.BigIntStats, right: fs.BigIntStats): boolean 
   return process.platform === 'win32' && (left.dev === 0n || right.dev === 0n);
 }
 
-function assertRegularDirStats(st: fs.Stats, label: string): void {
+function assertRegularDirStats(st: fs.BigIntStats, label: string): void {
   if (st.isSymbolicLink()) {
     throw Object.assign(new Error(`cindy-media: ${label} is a symlink`), { code: 'ELOOP' });
   }
@@ -66,14 +70,12 @@ function resolvePhysicalUserDataSync(userDataPath: string): string {
   // Only the Host-selected userData root may redirect (e.g. macOS /var -> /private/var or
   // a Windows Junction); links inside userData remain rejected.
   const root = fs.realpathSync(userDataPath);
-  assertRegularDirStats(fs.lstatSync(root), 'org-splash userData root');
+  assertRegularDirStats(fs.lstatSync(root, { bigint: true }), 'org-splash userData root');
   return root;
 }
 
-function assertRegularDirSync(dirPath: string, label: string): fs.Stats {
-  const st = fs.lstatSync(dirPath);
-  assertRegularDirStats(st, label);
-  return st;
+function assertRegularDirSync(dirPath: string, label: string): void {
+  assertRegularDirStats(fs.lstatSync(dirPath, { bigint: true }), label);
 }
 
 function ensureContainedChildPath(parentDir: string, filename: string, label: string): string {
@@ -283,22 +285,32 @@ export function readActiveDesktopOrgSplashSync(userDataPath: string): DesktopAct
 }
 
 /**
- * 注册 `auth:get-org-splash-sync` 同步 IPC：只回答受信任的 Cindy 应用窗口顶层页面，
- * 非可信或销毁期来源一律同步返回 null，不读取企业启动图元数据也不抛出未捕获异常。
+ * 首帧共用一次同步读取。辅助窗口继续通过无参数调用获取布尔会话线索，
+ * 只有受信任的顶层页面显式请求时才读取并返回企业启动图。
  */
-export function registerOrgSplashSyncIpc<TEvent extends OrgSplashSyncIpcEvent>(options: {
-  ipcMain: OrgSplashSyncIpcRegistrar<TEvent>;
+export function registerAuthStartupHintsIpc<TEvent extends AuthStartupHintsIpcEvent>(options: {
+  ipcMain: AuthStartupHintsIpcRegistrar<TEvent>;
   getUserDataPath: () => string;
+  hasPersistedSession: (userDataPath: string) => boolean;
   isTrustedEvent: (event: TEvent) => boolean;
 }): void {
-  const { ipcMain, getUserDataPath, isTrustedEvent } = options;
-  ipcMain.on(AUTH_GET_ORG_SPLASH_SYNC_CHANNEL, (event) => {
-    if (!isTrustedEvent(event)) {
+  const { ipcMain, getUserDataPath, hasPersistedSession, isTrustedEvent } = options;
+  ipcMain.on(AUTH_STARTUP_HINTS_SYNC_CHANNEL, (event, includeOrgSplash) => {
+    if (includeOrgSplash === undefined) {
+      event.returnValue = hasPersistedSession(getUserDataPath());
+      return;
+    }
+    if (includeOrgSplash !== true || !isTrustedEvent(event)) {
       // sendSync 必须同步回值，否则渲染进程永久阻塞；消费方对 null 静默回落默认启动页。
       event.returnValue = null;
       return;
     }
-    event.returnValue = readActiveDesktopOrgSplashSync(getUserDataPath());
+    const userDataPath = getUserDataPath();
+    const hints: DesktopAuthStartupHints = {
+      hasPersistedSession: hasPersistedSession(userDataPath),
+      orgSplash: readActiveDesktopOrgSplashSync(userDataPath),
+    };
+    event.returnValue = hints;
   });
 }
 
@@ -395,7 +407,7 @@ function writeFileAtomicInDirSync(
   assertRegularDirSync(dir, `${label} parent dir`);
   const targetPath = ensureContainedChildPath(dir, filename, label);
   try {
-    const existingStat = fs.lstatSync(targetPath);
+    const existingStat = fs.lstatSync(targetPath, { bigint: true });
     if (existingStat.isSymbolicLink()) {
       throw Object.assign(new Error(`cindy-media: ${label} is a symlink`), { code: 'ELOOP' });
     }

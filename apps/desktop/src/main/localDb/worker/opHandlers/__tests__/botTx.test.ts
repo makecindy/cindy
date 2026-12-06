@@ -127,6 +127,20 @@ describe('Bot named worker transactions', () => {
       changeOwner: () => { owner = 'account-b'; }, failApply: (fail: boolean) => { failApply = fail; } };
   }
 
+  // #13218: the profile transaction used to write a Claude baseline for a
+  // plugin chat. Cover both a fresh marker and one saved by an older client.
+  it.each([false, true])('preserves the plugin route across a profile save (legacy marker: %s)', legacy => {
+    const h = savedModelFixture();
+    const providerId = 'acp-plugin:example:engine';
+    db.prepare("UPDATE sessions SET agent_kind = 'acp', provider_id = ?, sdk_session_id = 'plugin-thread'")
+      .run(providerId);
+    h.writeBaseline(legacy ? JSON.stringify({ ...h.original, agentKind: 'claude-code', providerId,
+      scopeId: 'saved-session:profile:1', pendingBotProfileVersion: 1 }) : null);
+    h.save('new');
+    expect(JSON.parse(h.readBaseline()!)).toMatchObject({ agentKind: 'acp', providerId, pendingBotProfileVersion: 2 });
+    expect(db.prepare('SELECT sdk_session_id FROM sessions').pluck().get()).toBe('plugin-thread');
+  });
+
   // Permission-only saves can now create a Profile version without model input.
   // Exercise their intersection with the durable automation restore transaction.
   it.each([false, true])('preserves the fallback on a permission-only save (stale payload: %s)', async stalePayload => {
@@ -679,6 +693,52 @@ describe('Bot named worker transactions', () => {
     } });
     expect(result).toEqual({ created: false, canonicalSessionId: null, archivedCanonicalSessionId: null });
     expect(db.prepare('SELECT COUNT(*) FROM sessions').pluck().get()).toBe(0);
+  });
+
+  it('never escalates :policy:ro above ask or :policy:auto above auto during permission propagation', () => {
+    tx(db, { name: 'bots.createProfile', args: {
+      id: 'bot-1', displayName: 'Ask Cindy', description: '', avatar: '🤖', avatarColor: 'violet',
+      identitySource: 'identity', capabilitiesJson: '{"permissions":"trusted"}', now: 1,
+    } });
+    const session = (id: string, permissionMode = 'bypassPermissions') => ({
+      id, title: id, workingDir: '/tmp/fixture', workspaceKind: 'dialogue',
+      model: 'm', effort: 'high', permissionMode, agentKind: 'codex', extraDirs: '[]', source: 'bot', createdAt: 1, updatedAt: 1,
+    });
+    tx(db, { name: 'bots.replaceCanonicalSession', args: {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1, session: session('main', 'bypassPermissions'), now: 1,
+    } });
+    const addLane = (id: string, routeKey: string, permissionMode: string) => {
+      db.prepare(`INSERT INTO sessions SELECT ?, title, title_source, working_dir, project_dir, workspace_kind, model, effort, ?, status,
+        scheduled_model_baseline, sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode,
+        plan_mode_enabled, cleared_at, pinned_at, snoozed_until, snoozed_at, archived_at, user_send_at, agent_kind, orca_role, parent_session_id, forked_at_message_id,
+        worktree_path, extra_dirs, remote_host_id, provider_id, agent_device_id, source, created_at, updated_at FROM sessions WHERE id = 'main'`).run(id, permissionMode);
+      db.prepare('INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, route_key, created_at) VALUES (?, ?, ?, 1, ?, ?, 1)')
+        .run(id, 'bot-1', id, 'group', routeKey);
+    };
+    addLane('ro-lane', 'group:g1:access:tools:2:policy:ro', 'ask');
+    addLane('auto-lane', 'group:g1:access:tools:2:policy:auto', 'auto');
+    addLane('full-lane', 'group:g1:access:tools:2:policy:full', 'bypassPermissions');
+
+    const mode = (id: string) => db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(id);
+
+    // Propagating canonical bypassPermissions must keep ro-lane at ask and auto-lane at auto.
+    tx(db, { name: 'bots.persistSessionPermission', args: { sessionId: 'main', mode: 'bypassPermissions' } });
+    expect(mode('main')).toBe('bypassPermissions');
+    expect(mode('ro-lane')).toBe('ask');
+    expect(mode('auto-lane')).toBe('auto');
+    expect(mode('full-lane')).toBe('bypassPermissions');
+
+    // Reconciling a clamped lane must clamp it rather than escalating it or downgrading canonical.
+    db.prepare("UPDATE sessions SET permission_mode = 'bypassPermissions' WHERE id IN ('ro-lane', 'auto-lane')").run();
+    tx(db, { name: 'bots.reconcileLanePermission', args: { sessionId: 'ro-lane' } });
+    expect(mode('main')).toBe('bypassPermissions');
+    expect(mode('ro-lane')).toBe('ask');
+    expect(mode('auto-lane')).toBe('auto');
+    expect(mode('full-lane')).toBe('bypassPermissions');
+
+    // Persisting canonical down to ask still lowers full-lane and auto-lane to ask.
+    tx(db, { name: 'bots.persistSessionPermission', args: { sessionId: 'main', mode: 'ask' } });
+    expect(['main', 'ro-lane', 'auto-lane', 'full-lane'].map(mode)).toEqual(['ask', 'ask', 'ask', 'ask']);
   });
 
   it('treats the canonical link as authority and repairs only the compatibility mirror', () => {

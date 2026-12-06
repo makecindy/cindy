@@ -29,7 +29,7 @@ import { useRemoteControlEnabled } from '@/hooks/useRemoteControlEnabled';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
-import type { PluginEngineView } from '../../../shared/pluginEngines';
+import { isPureHostRoutedPluginEngine, type PluginEngineView } from '../../../shared/pluginEngines';
 
 /** The engines of one installed plugin on this computer (empty while it is off or unapproved). */
 export function usePluginRemoteUseEngines(ghostId: string | null | undefined, enabled = true): readonly PluginEngineView[] {
@@ -37,7 +37,7 @@ export function usePluginRemoteUseEngines(ghostId: string | null | undefined, en
   // Without the setter (an older preload) the switch could not be written: show nothing.
   const writable = typeof window.electronAPI?.maker?.setPluginEngineRemoteUse === 'function';
   if (!ghostId || !writable) return NO_ENGINES;
-  const own = engines.filter((engine) => engine.ghostId === ghostId);
+  const own = engines.filter((engine) => engine.ghostId === ghostId && !isPureHostRoutedPluginEngine(engine));
   return own.length === 0 ? NO_ENGINES : own;
 }
 

@@ -688,7 +688,10 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
 });
 
 // The quota panel draws merged providers; it asks for the catalog here because it cannot import this module.
-registerMenubarRouteCatalogRefresh(() => desktopModelGroupRuntime.refreshAutoModelGroupRoutes({ waitRemote: false }));
+registerMenubarRouteCatalogRefresh(({ remoteMaxAgeMs }) => desktopModelGroupRuntime.refreshAutoModelGroupRoutes({
+  waitRemote: false,
+  ...(remoteMaxAgeMs !== undefined ? { remoteMaxAgeMs } : {}),
+}));
 
 export const resolver = desktopModelGroupRuntime.resolver;
 export const localProviderView = desktopModelGroupRuntime.localProviderView;

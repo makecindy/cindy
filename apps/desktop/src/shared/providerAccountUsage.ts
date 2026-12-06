@@ -1,4 +1,6 @@
 import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
+import type { QianfanPersonalUsageSnapshot } from './qianfanPersonalUsage';
+import type { BailianCodingUsageSnapshot } from './bailianCodingUsage';
 /**
  * providerAccountUsage —— API Key 计费供应商的账户余额 / 用量快照（renderer ↔ main 共享形状）。
  *
@@ -13,6 +15,10 @@ import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
 import type { StepFunPlanUsageSnapshot } from './stepFunPlanUsage';
 import type { CommandCodeUsageSnapshot } from './commandCodeUsage';
 import type { KimiCodingUsageSnapshot } from './kimiCodingUsage';
+import {
+  MIMO_TOKEN_PLAN_DASHBOARD_URL,
+  type MimoTokenPlanUsageSnapshot,
+} from './mimoTokenPlanUsage';
 import type { OpenCodeGoUsageSnapshot } from './opencodeGoUsage';
 
 import type { AgentKind, Provider } from '@cindy/model-providers';
@@ -68,7 +74,10 @@ export type ProviderAccountUsageSnapshot =
   | OpenCodeGoUsageSnapshot
   | StepFunPlanUsageSnapshot
   | CommandCodeUsageSnapshot
-  | BailianPersonalUsageSnapshot;
+  | BailianPersonalUsageSnapshot
+  | QianfanPersonalUsageSnapshot
+  | BailianCodingUsageSnapshot
+  | MimoTokenPlanUsageSnapshot;
 
 /** 智谱 GLM Coding Plan 一个计费窗口的已用比例与重置时间。 */
 export interface ZhipuCodingPlanWindow {
@@ -94,6 +103,7 @@ export interface ZhipuCodingPlanQuotaSnapshot {
 }
 
 export type ProviderAccountUsageError =
+  | 'bailian-confirmation-required'
   | 'official-cli-missing'
   | 'no-credentials'
   | 'updating'
@@ -119,6 +129,8 @@ export type ProviderAccountUsageResult = (
       agent?: AgentKind;
     }
 ) & {
+  /** Local Coding Plan OAuth session state. The confirmation id is single-use. */
+  bailianCodingBinding?: { state: 'confirmed' | 'disconnect-required' } | { state: 'pending'; confirmationId: string };
   /** 本次实际查询端点对应的官方看板；同样随鉴权等失败结果返回。 */
   dashboardUrl?: string;
 };
@@ -147,6 +159,10 @@ export function getProviderAccountUsageDashboardUrl(upstream: string): string | 
         return 'https://platform.stepfun.com/account-overview';
       case 'https://opencode.ai':
         return 'https://opencode.ai/console';
+      case 'https://token-plan-cn.xiaomimimo.com':
+      case 'https://token-plan-sgp.xiaomimimo.com':
+      case 'https://token-plan-ams.xiaomimimo.com':
+        return MIMO_TOKEN_PLAN_DASHBOARD_URL;
     }
   } catch {
     // 未配置或非法地址没有对应的官方看板。

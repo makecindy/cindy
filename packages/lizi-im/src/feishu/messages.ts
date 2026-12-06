@@ -37,10 +37,10 @@ export const messages = {
   group: {
     /**
      * 非 owner 在群里 @bot 的礼貌回应(per-user 冷却防刷屏, 与 telegram 同语义)。
-     * 刻意保持中英双语、不随界面语言切换:读者是不认识主人的陌生人。
+     * 刻意保持中英双语、不随界面语言切换:读者是不认识该用户的陌生人。
      */
     strangerNotice:
-      '👋 我是一位主人的个人 Cindy 助理，只响应主人本人的指令~\nI am a personal Cindy assistant and only respond to my owner.',
+      '👋 我是个人 Cindy 助理，目前只响应已绑定用户的消息。\nI am a personal Cindy assistant and only respond to my bound user.',
     /**
      * 开场白卡已发出但话题 id 无法恢复、撤回也失败时的兜底提示 — 回复落在
      * 开场白所在话题内, 本轮不起 turn(降级群 lane 会一边留着「思考中」的

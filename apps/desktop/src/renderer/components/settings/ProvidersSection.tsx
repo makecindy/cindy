@@ -1,12 +1,11 @@
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
-import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { Select } from '@/components/ui/select';
 import { duplicateSubscriptionProviders, listedSourceFolds } from '@cindy/model-providers';
 import { isProviderConnectionIcon, isProviderLogoKind } from '@cindy/model-providers/branding';
 import { useSettingsSubpageBack } from './useSettingsEscape';
 import { useRoutingReturn } from './useRoutingReturn';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
-import { hasSmartRoutes, useModelGroups } from '@/features/model-groups/modelGroupsClient';
+import { hasSmartRoutes } from '@/features/model-groups/modelGroupsClient';
 import { providersSettings } from './ProvidersSection.settings-search';
 import {
   BorrowedProviderModels,
@@ -14,11 +13,8 @@ import {
   ProviderOwnComputersStatus,
   ProviderRunLocationSubtitle,
 } from './ProviderRunLocationRow';
-import { useProviderBorrow } from '@/hooks/useProviderBorrow';
 import { providerSpeechSetup, providerRealtimeSetup } from '../../../shared/speechProviderSetup';
-import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import { SubscriptionFastSetting } from '@/features/provider-share/SubscriptionFastSetting';
-import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { CodexResetCredits } from '../status/CodexResetCredits';
 import { providerUsageReaderSource } from '../new-chat/useProviderWeeklyQuota';
 /**
@@ -43,7 +39,7 @@ import { providerUsageReaderSource } from '../new-chat/useProviderWeeklyQuota';
 import { Activity, createContext, useContext, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { useRemoteControlEnabled } from '@/hooks/useRemoteControlEnabled';
+import { useProvidersPageSource, type ProvidersPageSourceApi } from './providersPageSource';
 import {
   ArrowLeft,
   Copy,
@@ -62,14 +58,11 @@ import {
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
-import { useProviders } from '@/hooks/useProviders';
 import { withSubscriptionDisplayModels } from '@/lib/localCatalogSnapshot';
 import { LocalModelCatalogNotice } from '@/components/new-chat/LocalModelCatalogNotice';
-import { isChatGptConnectionConnected, useCodexAuth } from '@/hooks/useCodexAuth';
+import { isChatGptConnectionConnected } from '@/hooks/useCodexAuth';
 import { codexRecoveryActionKey, codexRecoveryDescriptionKey } from '@/hooks/codexAuthRecovery';
-import { useApiKey } from '@/hooks/useApiKey';
 import { extractIpcError } from '@/utils/ipcError';
-import { useModelAccessStatus } from '@/hooks/useModelAccessStatus';
 import { useModelAccessCreditUsageResult } from '@/hooks/useModelAccessCreditUsage';
 import { useClaudeAccountUsageResult } from '@/hooks/useClaudeAccountUsage';
 import { useXdAssetPrimaryAction } from '@/hooks/useXdAssetPrimaryAction';
@@ -80,19 +73,13 @@ import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
-import { useProviderOAuthDeviceCode } from '@/hooks/useProviderOAuthDeviceCode';
 import { useAuth } from '@/contexts/AuthContext';
 import { toast } from '@/lib/toast';
 import {
   appendDiscoveredCustomProviderModels,
-  deleteCustomProvider,
-  fetchCustomProviderModelsForRefresh,
   findWithdrawnCustomProviderModels,
   providerViewToCustomProviderConfig,
-  readCustomProviderKey,
-  updateCustomProvider,
 } from '@/lib/customProviders';
-import { resetModelVisibilities } from '@/state/modelVisibilityPrefs';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { WithdrawnModelsDialog, type WithdrawnModelsReview } from './WithdrawnModelsDialog';
 import { createLogger } from '@/lib/logger';
@@ -122,7 +109,7 @@ import { resolveXdAssetModuleState } from './providerAssetModule';
 import { useProviderSubscriptionCard } from './useProviderSubscriptionCard';
 import { OpenSmartRoutingContext } from './RouteStrategyControl';
 import { SubscriptionAccountsSection, SubscriptionPoolViewCache } from './SubscriptionAccountsSection';
-import { OpenAiAccountGroupSection, useOpenAiAccountGroup } from './OpenAiAccountGroupSection';
+import { OpenAiAccountGroupSection } from './OpenAiAccountGroupSection';
 import { MergeProviderButton } from './SubscriptionPlacement';
 import { openAiAccountGroupKind } from '../../../shared/openAiAccountGroup';
 import { subscriptionAccountErrorKey } from './subscriptionAccountErrors';
@@ -159,8 +146,8 @@ import {
   MANAGED_OLLAMA_PROVIDER_ID,
 } from '../../../shared/localModelRuntime';
 import { ProviderListEntry } from './ProviderListEntry';
-import { ProviderTaskPill, ProviderTaskMenuItem, ProviderTaskStatusDot, ProviderTasksDialog } from './ProviderTasksInUse';
-import { useProviderTasksInUse } from './useProviderTasksInUse';
+import { useProviderTaskHeader, type ProviderTaskUsage } from './ProviderTasksInUse';
+import { providerTaskKey, type ProviderTaskRouteIndex } from './providerTaskRows';
 import { ProviderAccountHeader, ConnectedPill, PROVIDER_PANE_HEADER_HEIGHT } from './ProviderAccountHeader';
 import { OAuthBrowserLink, OAuthDeviceCodeCard } from './OAuthDeviceCodeCard';
 import { ProviderImportDialog, ProviderImportBatchDialog, ProviderImportFileButton } from './ProviderImportDialog';
@@ -173,12 +160,16 @@ import { CindyMark } from '@/components/icons/CindyMark';
 import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { hasProviderLogo, ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
-import { usePluginEngines, usePluginEnginesSettled } from '@/hooks/usePluginEngines';
-import { PLUGIN_ENGINE_SETTINGS_PARAM, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
-import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
+import {
+  PLUGIN_ENGINE_SETTINGS_PARAM,
+  isPureHostRoutedPluginEngine,
+  pluginEngineKeyFromProviderId,
+  type PluginEngineView,
+} from '../../../shared/pluginEngines';
+import { providerShareIdOfAgentDeviceId, PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from '../../../shared/providerShare';
+import { getCachedDeviceProviders } from '@/hooks/useDeviceProviders';
 import { SortableList } from '@/components/sidebar/SortableList';
 import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShareEntryButton';
-import { useLocalProviderGroupsState } from '@/features/provider-group/useLocalProviderGroups';
 import { ProviderSharePasteButton } from '@/features/provider-share/ProviderSharePasteDialog';
 import {
   ProviderShareReceivedCatalogRetry,
@@ -193,11 +184,6 @@ import {
   PROVIDER_SHARE_MANAGE_PARAM,
   PROVIDER_SHARE_RECEIVED_PARAM,
 } from '@/features/provider-share/providerShareNavigation';
-import {
-  useProviderSharePendingRequests,
-  useProviderSharePendingReshares,
-  useProviderShareReceived,
-} from '@/features/provider-share/providerShareStore';
 
 import { localCliDisplayName, type LocalCliDetection } from '../../../shared/localCliDetect';
 import { isBuiltinRefreshableProviderId } from '../../../shared/providerModelRefresh';
@@ -257,8 +243,8 @@ function providerHasModels(provider: ProviderView): boolean {
  * 写供应商级停用 override(model-disable-store)。成功后由 main 广播
  * PROVIDER_CHANGED 驱动快照刷新,这里不 refetch;失败走统一错误提示。
  */
-function writeProviderDisabled(providerId: string, disabled: boolean, errorText: string): void {
-  void window.electronAPI.maker
+function writeProviderDisabled(pageApi: ProvidersPageSourceApi, providerId: string, disabled: boolean, errorText: string): void {
+  void pageApi.maker
     .setModelDisable({ kind: 'provider', providerId, disabled })
     .catch(() => toast.error(errorText));
 }
@@ -267,8 +253,8 @@ function writeProviderDisabled(providerId: string, disabled: boolean, errorText:
  * 写供应商级「在模型选择器中隐藏」(model-disable-store 的 hiddenProviders)。只改陈列:
  * 已在用它的任务、辅助模型链和后台功能照常调用;刷新同样由 PROVIDER_CHANGED 驱动。
  */
-function writeProviderHidden(providerId: string, hidden: boolean, errorText: string): void {
-  void window.electronAPI.maker
+function writeProviderHidden(pageApi: ProvidersPageSourceApi, providerId: string, hidden: boolean, errorText: string): void {
+  void pageApi.maker
     .setModelDisable({ kind: 'provider-hidden', providerId, hidden })
     .catch(() => toast.error(errorText));
 }
@@ -296,9 +282,10 @@ function RemoteProviderAccessRow({
   /** Set for a connection merged into an account pool: its switch follows that pool and is changed there. */
   poolName?: string;
 }) {
+  const { api: pageApi, hooks: pageHooks } = useProvidersPageSource();
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const localGroups = useLocalProviderGroupsState();
+  const localGroups = pageHooks.useLocalProviderGroupsState();
   const [enabled, setEnabled] = useState(provider.remoteInvocationEnabled === true);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -357,7 +344,7 @@ function RemoteProviderAccessRow({
             const previous = enabled;
             setEnabled(next);
             setBusy(true);
-            void window.electronAPI.maker
+            void pageApi.maker
               .setProviderRemoteAccess({ providerId: provider.id, enabled: next })
               .catch(() => {
                 setEnabled(previous);
@@ -505,6 +492,7 @@ function useProviderChangeConfirmation() {
   );
 }
 async function disconnectProvider(
+  pageApi: ProvidersPageSourceApi,
   provider: ProviderView,
   scope: ProviderOwnerScope,
   options?: CustomProviderUpdateOptions,
@@ -513,29 +501,30 @@ async function disconnectProvider(
     if (!supportsBuiltinConnectionManagement(provider))
       throw new Error('Provider connection management is unavailable');
     // Keep the entry available for reconnect, even when the original source was auto-detected.
-    await window.electronAPI.maker.setProviderPresentation({
+    await pageApi.maker.setProviderPresentation({
       providerId: provider.id,
       action: 'restore',
       ...scope,
     });
-    if (provider.id === 'openai') await window.electronAPI.maker.auth.logout('codex', scope);
-    else if (provider.id === 'anthropic') await window.electronAPI.maker.claudeOAuthLogout(scope);
-    else if (provider.id === 'xai') await window.electronAPI.maker.xaiOAuthLogout(scope);
+    if (provider.id === 'openai') await pageApi.maker.auth.logout('codex', scope);
+    else if (provider.id === 'anthropic') await pageApi.maker.claudeOAuthLogout(scope);
+    else if (provider.id === 'xai') await pageApi.maker.xaiOAuthLogout(scope);
     else if (provider.auth.method === 'oauth')
-      return window.electronAPI.maker.providerOAuthLogout(provider.id, scope, options);
-    else await window.electronAPI.builtinApiKeyRemove(provider.id, scope);
+      return pageApi.maker.providerOAuthLogout(provider.id, scope, options);
+    else await pageApi.builtinApiKeyRemove(provider.id, scope);
   } else if (provider.auth.method === 'oauth') {
-    return window.electronAPI.maker.providerOAuthLogout(provider.id, scope, options);
+    return pageApi.maker.providerOAuthLogout(provider.id, scope, options);
   } else {
-    return window.electronAPI.maker.disconnectCustomProvider(provider.id, scope, options);
+    return pageApi.maker.disconnectCustomProvider(provider.id, scope, options);
   }
 }
 
 function useProviderManagement(provider?: ProviderView) {
+  const { api: pageApi, hooks: pageHooks } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const confirmProviderChange = useProviderChangeConfirmation();
-  const { refetch, ownerGeneration } = useProviders();
+  const { refetch, ownerGeneration } = pageHooks.useProviders();
   const { dataOwnerId } = getDataOwnerGeneration();
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<(ProviderOwnerScope & { providerId: string }) | null>(null);
@@ -549,7 +538,7 @@ function useProviderManagement(provider?: ProviderView) {
       return;
     }
     try {
-      const scope = await window.electronAPI.maker.listProviders();
+      const scope = await pageApi.maker.listProviders();
       let name = provider.name;
       if (
         !(await confirm({
@@ -568,7 +557,7 @@ function useProviderManagement(provider?: ProviderView) {
       )
         return;
       setBusy(true);
-      await window.electronAPI.maker.setProviderPresentation({
+      await pageApi.maker.setProviderPresentation({
         providerId: provider.id,
         action: 'rename',
         name,
@@ -585,9 +574,9 @@ function useProviderManagement(provider?: ProviderView) {
   const resetName = async () => {
     if (!provider || busy || provider.source !== 'builtin' || !provider.customName) return;
     try {
-      const scope = await window.electronAPI.maker.listProviders();
+      const scope = await pageApi.maker.listProviders();
       setBusy(true);
-      await window.electronAPI.maker.setProviderPresentation({
+      await pageApi.maker.setProviderPresentation({
         providerId: provider.id,
         action: 'resetName',
         dataOwnerId: scope.dataOwnerId,
@@ -603,7 +592,7 @@ function useProviderManagement(provider?: ProviderView) {
   const removeBuiltin = async () => {
     if (!provider || busy) return;
     try {
-      const scope = await window.electronAPI.maker.listProviders();
+      const scope = await pageApi.maker.listProviders();
       if (
         !(await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
@@ -616,14 +605,14 @@ function useProviderManagement(provider?: ProviderView) {
       )
         return;
       setBusy(true);
-      if (!(await confirmProviderChange((options) => disconnectProvider(provider, scope, options))))
+      if (!(await confirmProviderChange((options) => disconnectProvider(pageApi, provider, scope, options))))
         return;
       // Deleting the whole provider also revokes its legacy image API connection.
       // Keep this separate from disconnecting only the ChatGPT subscription.
       if (provider.id === 'openai') {
-        await window.electronAPI.builtinApiKeyRemove('openai-images', scope);
+        await pageApi.builtinApiKeyRemove('openai-images', scope);
       }
-      await window.electronAPI.maker.setProviderPresentation({
+      await pageApi.maker.setProviderPresentation({
         providerId: provider.id,
         action: 'remove',
         dataOwnerId: scope.dataOwnerId,
@@ -647,6 +636,7 @@ function ManagedProviderHeader({
   provider: ProviderView;
   children?: ReactNode;
 }) {
+  const { api: pageApi } = useProvidersPageSource();
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -658,7 +648,7 @@ function ManagedProviderHeader({
     let disposed = false;
     alive.current = true;
     const refresh = () =>
-      void window.electronAPI.modelAccess
+      void pageApi.modelAccess
         .getByokStatus()
         .then((status) => {
           if (!disposed) {
@@ -682,7 +672,7 @@ function ManagedProviderHeader({
     busyRef.current = true;
     setBusy(true);
     try {
-      const status = await window.electronAPI.modelAccess.retryByok();
+      const status = await pageApi.modelAccess.retryByok();
       if (!alive.current) return;
       setState(
         status.providers.find((item) => item.providerId === provider.id)?.state ?? 'unavailable',
@@ -717,7 +707,7 @@ function ManagedProviderHeader({
   );
 }
 
-const ProviderTaskCatalogContext = createContext<readonly ProviderView[]>([]);
+const ProviderTaskCatalogContext = createContext<{ usage: ProviderTaskUsage; catalog: readonly ProviderView[] } | null>(null);
 
 function DetailHeader({
   children,
@@ -759,24 +749,13 @@ function DetailHeader({
    */
   assetModule?: ReactNode;
 }) {
+  const { api: pageApi, hooks: pageHooks } = useProvidersPageSource();
   const { t } = useTranslation();
-  const providerCatalog = useContext(ProviderTaskCatalogContext);
-  const { rows: tasksInUse, summary: taskSummary } = useProviderTasksInUse(provider?.id ?? '', providerCatalog);
-  const [tasksDialogOpen, setTasksDialogOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const taskReturnFocus = useRef<HTMLElement | null>(null);
-  const openTasksDialog = () => setTasksDialogOpen(true);
-  const closeTasksDialog = () => {
-    // The available opener may change while the dialog is visible (resize or task migration).
-    const pill = rootRef.current?.querySelector<HTMLElement>('[data-provider-tasks-pill] button');
-    taskReturnFocus.current = pill && !pill.closest('[inert]') ? pill
-      : rootRef.current?.querySelector<HTMLElement>('[data-settings-search-action="Open the provider action menu"]') ?? null;
-    setTasksDialogOpen(false);
-  };
-  useEffect(() => { setTasksDialogOpen(false); }, [provider?.id]);
+  const taskContext = useContext(ProviderTaskCatalogContext);
+  const taskHeader = useProviderTaskHeader(provider ? taskContext?.usage : undefined, { provider, providerCatalog: taskContext?.catalog });
   const management = useProviderManagement(provider);
   // Model execution can be remote while account management still belongs to this computer.
-  const borrowing = useProviderBorrow(provider).borrowed !== null;
+  const borrowing = pageHooks.useProviderBorrow(provider).borrowed !== null;
   const canRename = !!provider && provider.id !== 'xd' && !isOrganizationManagedProvider(provider);
   const resolvedDelete =
     deleteAction ??
@@ -786,11 +765,11 @@ function DetailHeader({
           onClick: () => void management.removeBuiltin(),
         }
       : undefined);
-  const subscription = useProviderSubscriptionCard(provider);
+  const subscription = pageHooks.useProviderSubscriptionCard(provider);
   // A created subscription provider reads usage per account in its account list instead.
   const resetEnabled = Boolean(provider && providerUsageReaderSource({ ...provider, suspended: false }) === 'codex');
-  const { snapshot: resetSnapshot, refresh: refreshResets } = useCodexRateLimits(resetEnabled, provider?.id ?? 'openai');
-  const manualReset = useCodexRateLimitReset(resetSnapshot, refreshResets, provider?.id ?? 'openai');
+  const { snapshot: resetSnapshot, refresh: refreshResets } = pageHooks.useCodexRateLimits(resetEnabled, provider?.id ?? 'openai');
+  const manualReset = pageHooks.useCodexRateLimitReset(resetSnapshot, refreshResets, provider?.id ?? 'openai');
   const detailScrollRef = useRef<HTMLDivElement>(null);
   const hasDetail = Boolean(detail);
   const detailWasOpen = useRef(false);
@@ -821,17 +800,17 @@ function DetailHeader({
       : provider.subscriptionAccountPool ?? provider.subscriptionPool ?? null;
   const subscriptionPool = subscriptionKind && provider ? provider.id : null;
   const openAiGroupKind = provider && !provider.subscriptionPoolAlias ? openAiAccountGroupKind(provider) : undefined;
-  const openAiGroup = useOpenAiAccountGroup(openAiGroupKind ? provider?.id : undefined);
+  const openAiGroup = pageHooks.useOpenAiAccountGroup(openAiGroupKind ? provider?.id : undefined);
   const dashboard =
     subscriptionKind === 'anthropic' || provider?.auth.native === 'claude'
       ? {
           label: t('settings.providers.usage.openClaudeUsage'),
-          onOpen: () => void window.electronAPI.openExternal('https://claude.ai/settings/usage'),
+          onOpen: () => void pageApi.openExternal('https://claude.ai/settings/usage'),
         }
       : provider?.id === 'xai' || provider?.auth.native === 'xai'
         ? {
             label: t('settings.providers.xai.asset.openUsage'),
-            onOpen: () => void window.electronAPI.openExternal('https://grok.com'),
+            onOpen: () => void pageApi.openExternal('https://grok.com'),
           }
         : null;
   // The usage page is the provider's, not the default account's: pooled accounts show it once in their header.
@@ -859,7 +838,7 @@ function DetailHeader({
   ) : null;
 
   return (
-    <div ref={rootRef} className="flex min-h-0 flex-1 flex-col">
+    <div ref={taskHeader.rootRef} className="flex min-h-0 flex-1 flex-col">
       <ProviderAccountHeader
         icon={provider && (isProviderConnectionIcon(provider.logoKind) || provider.customIcon) ? providerIcon(provider, 18) : icon}
         title={provider ? providerDisplayName(provider, t) : title}
@@ -911,7 +890,7 @@ function DetailHeader({
               ) : null}
               {primaryAction && <PillButton {...primaryAction} />}
         </>}
-        usageStatus={taskSummary.total > 0 ? <span data-provider-tasks-pill><ProviderTaskPill summary={taskSummary} onClick={openTasksDialog} /></span> : undefined}
+        usageStatus={taskHeader.usageStatus}
         overflowMenu={(collapsed) => <>
             {/* 供应商级低频动作(停用/启用):所有供应商详情头统一入口。停用 = 保留凭证、
               整体不可路由(model-disable-store);恢复入口在菜单与下方的已停用条带都有。 */}
@@ -919,19 +898,19 @@ function DetailHeader({
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Tip text={t('settings.providers.detail.moreActionsAria')}>
-                    <button data-settings-search-action="Open the provider action menu"
+                    <button data-provider-tasks-overflow-trigger data-settings-search-action="Open the provider action menu"
                       type="button"
                       aria-label={t('settings.providers.detail.moreActionsAria')}
                       className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
                       style={{ color: 'var(--text-tertiary)' }}
                     >
                       <MoreHorizontal size={18} />
-                      {collapsed && taskSummary.counts.running > 0 && <span data-testid="provider-tasks-overflow-running" className="absolute right-0.5 top-0.5 inline-flex size-1.5 rounded-full ring-2 ring-[var(--settings-theme-card-bg)]"><ProviderTaskStatusDot status="running" /></span>}
+                      {taskHeader.runningDot(collapsed)}
                     </button>
                   </Tip>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" onCloseAutoFocus={event => { if (tasksDialogOpen) event.preventDefault(); }}>
-                  {collapsed && <ProviderTaskMenuItem summary={taskSummary} onClick={openTasksDialog} />}
+                <DropdownMenuContent align="end" onCloseAutoFocus={taskHeader.onCloseAutoFocus}>
+                  {taskHeader.menuItem(collapsed)}
                   {canRename && (
                     <DropdownMenuItem
                       onClick={() => void management.rename()}
@@ -962,6 +941,7 @@ function DetailHeader({
                   <DropdownMenuItem
                     onClick={() =>
                       writeProviderHidden(
+                        pageApi,
                         provider.id,
                         !provider.hidden,
                         t('settings.providers.models.visibilityWriteFailed'),
@@ -977,6 +957,7 @@ function DetailHeader({
                   {provider.geminiImageSettingsConnectionId === undefined && <DropdownMenuItem
                     onClick={() =>
                       writeProviderDisabled(
+                        pageApi,
                         provider.id,
                         !provider.suspended,
                         t('settings.providers.models.accessWriteFailed'),
@@ -1045,7 +1026,7 @@ function DetailHeader({
           ))}
         {children}
       </div>
-      {tasksDialogOpen && provider && <ProviderTasksDialog key={provider.id} provider={provider} providerCatalog={providerCatalog} rows={tasksInUse} summary={taskSummary} onClose={closeTasksDialog} returnFocus={taskReturnFocus} />}
+      {taskHeader.dialog}
     </div>
   );
 }
@@ -1058,6 +1039,7 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
   provider?: ProviderView; onChanged: () => void; children?: ReactNode; providerId: SubscriptionProvider;
   onPoolConnectionChange?: (connected: boolean | null) => void;
 }) {
+  const { api: pageApi } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [pool, setPool] = useState<SubscriptionPoolView>();
@@ -1071,7 +1053,7 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
     const refresh = async () => {
       const request = ++revision;
       try {
-        const view = await window.electronAPI.subscriptionAccounts.command({ action: 'read', providerId });
+        const view = await pageApi.subscriptionAccounts.command({ action: 'read', providerId });
         if (request !== revision) return;
         const connected = view.accounts.some(account => account.status === 'ready' || account.status === 'limited');
         // Accounts that could not be read are unknown, not signed out (2026-11-18): offering
@@ -1087,12 +1069,12 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
     };
     refreshRef.current = refresh;
     void refresh();
-    const off = window.electronAPI.subscriptionAccounts.onChanged(event => { if (event.providerId === providerId) void refresh(); });
+    const off = pageApi.subscriptionAccounts.onChanged(event => { if (event.providerId === providerId) void refresh(); });
     return () => {
       ++revision;
       off();
       onPoolConnectionChange?.(null);
-      if (login.current) void window.electronAPI.subscriptionAccounts.command({ action: 'cancel', providerId, loginKey: login.current }).catch(() => {});
+      if (login.current) void pageApi.subscriptionAccounts.command({ action: 'cancel', providerId, loginKey: login.current }).catch(() => {});
     };
   }, [providerId, onPoolConnectionChange]);
   // The catalog already identifies saved pools. Match that layout while refreshing its accounts.
@@ -1118,17 +1100,17 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
       return;
     }
     if (login.current) {
-      await window.electronAPI.subscriptionAccounts.command({ action: 'cancel', providerId, loginKey: login.current }).catch(() => {});
+      await pageApi.subscriptionAccounts.command({ action: 'cancel', providerId, loginKey: login.current }).catch(() => {});
       return;
     }
     const prefix = providerId === 'anthropic' ? 'claude' : 'codex';
     if (connected && !(await confirm({ title: t(`settings.connections.${prefix}.logoutConfirm.title`), description: t(`settings.connections.${prefix}.logoutConfirm.description`), confirmText: t(`settings.connections.${prefix}.logoutConfirm.confirm`) }))) return;
     setBusy(true);
     try {
-      if (connected && provider) await disconnectProvider(provider, await window.electronAPI.maker.listProviders());
+      if (connected && provider) await disconnectProvider(pageApi, provider, await pageApi.maker.listProviders());
       else if (signIn) {
         login.current = crypto.randomUUID();
-        await window.electronAPI.subscriptionAccounts.command({ ...signIn, providerId, loginKey: login.current });
+        await pageApi.subscriptionAccounts.command({ ...signIn, providerId, loginKey: login.current });
       }
       onChanged();
     } catch (error) {
@@ -1153,6 +1135,7 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
 function CreatedSubscriptionHeader({ provider, kind, onChanged, children }: {
   provider: ProviderView; kind: SubscriptionProvider; onChanged: () => void; children?: ReactNode;
 }) {
+  const { api: pageApi } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [connected, setConnected] = useState(provider.connected);
@@ -1160,7 +1143,7 @@ function CreatedSubscriptionHeader({ provider, kind, onChanged, children }: {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let current = true;
-    const refresh = () => void window.electronAPI.subscriptionAccounts.command({ action: 'read', providerId: provider.id })
+    const refresh = () => void pageApi.subscriptionAccounts.command({ action: 'read', providerId: provider.id })
       .then((view) => {
         if (!current) return;
         const ready = view.accounts.some((account) => account.status === 'ready' || account.status === 'limited');
@@ -1168,7 +1151,7 @@ function CreatedSubscriptionHeader({ provider, kind, onChanged, children }: {
         setUnknown(!ready && view.accounts.some((account) => account.status === 'unavailable'));
       }).catch(() => {});
     refresh();
-    const off = window.electronAPI.subscriptionAccounts.onChanged((event) => { if (event.providerId === kind) refresh(); });
+    const off = pageApi.subscriptionAccounts.onChanged((event) => { if (event.providerId === kind) refresh(); });
     return () => { current = false; off(); };
   }, [provider.id, kind]);
   const remove = async () => {
@@ -1180,7 +1163,7 @@ function CreatedSubscriptionHeader({ provider, kind, onChanged, children }: {
     }))) return;
     setBusy(true);
     try {
-      await window.electronAPI.subscriptionAccounts.command({ action: 'remove-provider', providerId: provider.id });
+      await pageApi.subscriptionAccounts.command({ action: 'remove-provider', providerId: provider.id });
       onChanged();
     } catch (error) {
       toast.error(t(error instanceof Error && error.message.includes('Account is in use')
@@ -1205,6 +1188,7 @@ function AnthropicHeader({
   provider?: ProviderView;
   onChanged: () => void;
 }) {
+  const { api: pageApi } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [busy, setBusy] = useState(false);
@@ -1215,7 +1199,7 @@ function AnthropicHeader({
     if (!loginRef.current) return;
     const loginKey = loginRef.current;
     loginRef.current = null;
-    void window.electronAPI.maker.claudeOAuthCancel(loginKey).catch(() => undefined);
+    void pageApi.maker.claudeOAuthCancel(loginKey).catch(() => undefined);
   }, []);
   useEffect(() => cancelLogin, [cancelLogin]);
 
@@ -1224,7 +1208,7 @@ function AnthropicHeader({
     loginRef.current = login;
     setLoggingIn(true);
     try {
-      const r = await window.electronAPI.maker.claudeOAuthLogin(login);
+      const r = await pageApi.maker.claudeOAuthLogin(login);
       if (loginRef.current !== login) return;
       if (r.ok) {
         toast.success(t('settings.connections.claude.toast.loggedIn'));
@@ -1251,7 +1235,7 @@ function AnthropicHeader({
 
   const handleLogout = useCallback(async () => {
     try {
-      const scope = await window.electronAPI.maker.listProviders();
+      const scope = await pageApi.maker.listProviders();
       const confirmed = await confirm({
         title: t('settings.connections.claude.logoutConfirm.title'),
         description: t('settings.connections.claude.logoutConfirm.description'),
@@ -1260,7 +1244,7 @@ function AnthropicHeader({
       });
       if (!confirmed) return;
       setBusy(true);
-      if (provider) await disconnectProvider(provider, scope);
+      if (provider) await disconnectProvider(pageApi, provider, scope);
       toast.success(t('settings.connections.claude.toast.loggedOut'));
       onChanged();
     } catch {
@@ -1349,6 +1333,7 @@ function OpenAiHeader({
   provider?: ProviderView;
   onChanged: () => void;
 }) {
+  const { api: pageApi, hooks: pageHooks } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const {
@@ -1358,7 +1343,7 @@ function OpenAiHeader({
     refresh,
     triggerLogin,
     cancelLogin,
-  } = useCodexAuth();
+  } = pageHooks.useCodexAuth();
   const reconnectRequired = state.kind === 'reconnect-required';
   const loggingIn = state.kind === 'login-pending';
   const connected = isChatGptConnectionConnected(state, provider?.connected ?? false);
@@ -1368,7 +1353,7 @@ function OpenAiHeader({
   const oauthWritesBlocked = state.oauthWritesBlocked === true;
   const handleLogout = useCallback(async () => {
     try {
-      const scope = await window.electronAPI.maker.listProviders();
+      const scope = await pageApi.maker.listProviders();
       const confirmed = await confirm({
         title: t('settings.connections.codex.logoutConfirm.title'),
         description: t('settings.connections.codex.logoutConfirm.description'),
@@ -1376,7 +1361,7 @@ function OpenAiHeader({
         cancelText: t('settings.connections.codex.logoutConfirm.cancel'),
       });
       if (!confirmed) return;
-      if (provider) await disconnectProvider(provider, scope);
+      if (provider) await disconnectProvider(pageApi, provider, scope);
       toast.success(t('settings.connections.codex.toast.loggedOut'));
     } catch {
       toast.error(t('settings.connections.codex.toast.logoutFailed'));
@@ -1408,7 +1393,7 @@ function OpenAiHeader({
     }
     if (reconnectRequired && credentialScope === 'system-shared') {
       try {
-        const opened = await window.electronAPI.openChatGPTApp();
+        const opened = await pageApi.openChatGPTApp();
         if (!opened.success) toast.error(t('chatgptAuthRecovery.openAppFailed'));
       } catch {
         toast.error(t('chatgptAuthRecovery.openAppFailed'));
@@ -1486,6 +1471,7 @@ function XaiHeader({
   provider?: ProviderView;
   onChanged: () => void;
 }) {
+  const { api: pageApi } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [busy, setBusy] = useState(false);
@@ -1513,7 +1499,7 @@ function XaiHeader({
       setDeviceCode(null);
       const unsubscribe =
         method === 'device'
-          ? window.electronAPI.maker.onProviderOAuthProgress((progress) => {
+          ? pageApi.maker.onProviderOAuthProgress((progress) => {
               if (
                 attempt === loginAttempt.current &&
                 progress.phase === 'device-code' &&
@@ -1527,7 +1513,7 @@ function XaiHeader({
             })
           : undefined;
       try {
-        const r = await window.electronAPI.maker.xaiOAuthLogin(method);
+        const r = await pageApi.maker.xaiOAuthLogin(method);
         if (attempt !== loginAttempt.current) return;
         if (r.ok) {
           toast.success(t('settings.connections.xai.toast.loggedIn'));
@@ -1554,7 +1540,7 @@ function XaiHeader({
 
   const handleLogout = useCallback(async () => {
     try {
-      const scope = await window.electronAPI.maker.listProviders();
+      const scope = await pageApi.maker.listProviders();
       const confirmed = await confirm({
         title: t('settings.connections.xai.logoutConfirm.title'),
         description: t('settings.connections.xai.logoutConfirm.description'),
@@ -1563,7 +1549,7 @@ function XaiHeader({
       });
       if (!confirmed) return;
       setBusy(true);
-      if (provider) await disconnectProvider(provider, scope);
+      if (provider) await disconnectProvider(pageApi, provider, scope);
       toast.success(t('settings.connections.xai.toast.loggedOut'));
       onChanged();
     } catch {
@@ -1592,7 +1578,7 @@ function XaiHeader({
         onClick: () => {
           if (loggingIn) {
             loginAttempt.current += 1;
-            void window.electronAPI.maker.xaiOAuthCancel();
+            void pageApi.maker.xaiOAuthCancel();
             setLoggingIn(false);
             setDeviceLogin(false);
             setDeviceCode(null);
@@ -1645,6 +1631,7 @@ function GenericOAuthHeader({
   onEdit?: () => void;
   onDelete?: () => void;
 }) {
+  const { api: pageApi, hooks: pageHooks } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const confirmProviderChange = useProviderChangeConfirmation();
@@ -1662,7 +1649,7 @@ function GenericOAuthHeader({
   const deviceFlow = provider.auth.oauth?.flow === 'device-code';
   const xaiDeviceFlow = provider.auth.native === 'xai';
   const { deviceCode, browserUrl, clearDeviceCode, beginOwnedLogin, cancelOwnedLogin } =
-    useProviderOAuthDeviceCode(provider.id, {
+    pageHooks.useProviderOAuthDeviceCode(provider.id, {
       observeProgress: deviceFlow || xaiDeviceFlow || provider.auth.native === 'codex',
     });
 
@@ -1673,7 +1660,7 @@ function GenericOAuthHeader({
     setXaiDeviceLogin(method === 'device');
     const ownedLogin = beginOwnedLogin();
     try {
-      const r = await window.electronAPI.maker.providerOAuthLogin(provider.id, {
+      const r = await pageApi.maker.providerOAuthLogin(provider.id, {
         ownerId: ownedLogin.ownerId,
         ...(xaiDeviceFlow ? { method } : {}),
       });
@@ -1706,7 +1693,7 @@ function GenericOAuthHeader({
 
   const handleLogout = useCallback(async () => {
     try {
-      const scope = await window.electronAPI.maker.listProviders();
+      const scope = await pageApi.maker.listProviders();
       const confirmed = await confirm({
         title: t('settings.providers.genericOAuth.logoutConfirm.title', { name: provider.name }),
         description: t('settings.providers.genericOAuth.logoutConfirm.description', {
@@ -1717,7 +1704,7 @@ function GenericOAuthHeader({
       });
       if (!confirmed) return;
       setBusy(true);
-      if (!(await confirmProviderChange((options) => disconnectProvider(provider, scope, options))))
+      if (!(await confirmProviderChange((options) => disconnectProvider(pageApi, provider, scope, options))))
         return;
       toast.success(t('settings.providers.genericOAuth.toast.loggedOut', { name: provider.name }));
       onChanged();
@@ -1841,6 +1828,7 @@ function BuiltinApiKeyHeader({
   provider: ProviderView;
   onChanged: () => void;
 }) {
+  const { api: pageApi } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [busy, setBusy] = useState(false);
@@ -1853,7 +1841,7 @@ function BuiltinApiKeyHeader({
     setBusy(true);
     try {
       // 失败经统一 IPC 错误协议抛出(throwIpcError),这里 catch 即失败。
-      await window.electronAPI.builtinApiKeyStore(provider.id, key);
+      await pageApi.builtinApiKeyStore(provider.id, key);
       toast.success(t('settings.providers.builtinApiKey.toast.saved', { name: provider.name }));
       setEditing(false);
       setDraftKey('');
@@ -1867,7 +1855,7 @@ function BuiltinApiKeyHeader({
 
   const handleDisconnect = useCallback(async () => {
     try {
-      const scope = await window.electronAPI.maker.listProviders();
+      const scope = await pageApi.maker.listProviders();
       const confirmed = await confirm({
         title: t('settings.providers.builtinApiKey.disconnectConfirm.title', {
           name: provider.name,
@@ -1880,7 +1868,7 @@ function BuiltinApiKeyHeader({
       });
       if (!confirmed) return;
       setBusy(true);
-      if (provider) await disconnectProvider(provider, scope);
+      if (provider) await disconnectProvider(pageApi, provider, scope);
       toast.success(
         t('settings.providers.builtinApiKey.toast.disconnected', { name: provider.name }),
       );
@@ -1986,12 +1974,13 @@ function XdGatewayHeader({
   provider?: ProviderView;
   onChanged: () => void;
 }) {
+  const { api: pageApi, hooks: pageHooks } = useProvidersPageSource();
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { confirm } = useConfirmDialog();
   const { mode, user } = useAuth();
-  const { key, hasSavedKey, clearKey } = useApiKey();
-  const syncStatus = useModelAccessStatus();
+  const { key, hasSavedKey, clearKey } = pageHooks.useApiKey();
+  const syncStatus = pageHooks.useModelAccessStatus();
   const connected = provider?.connected ?? false;
   const [rotating, setRotating] = useState(false);
 
@@ -2044,7 +2033,7 @@ function XdGatewayHeader({
   }, [clearKey, confirm, onChanged, t]);
 
   const handleRetry = useCallback(() => {
-    void window.electronAPI.modelAccess
+    void pageApi.modelAccess
       .retry()
       .then(() => onChanged())
       .catch(() => undefined);
@@ -2060,7 +2049,7 @@ function XdGatewayHeader({
     if (!confirmed) return;
     setRotating(true);
     try {
-      await window.electronAPI.modelAccess.rotate();
+      await pageApi.modelAccess.rotate();
       toast.success(t('settings.providers.xd.rotateSuccess'));
       onChanged();
     } catch {
@@ -2315,6 +2304,7 @@ function isManagedLocalProvider(id: string): boolean {
 }
 
 function useManagedLocalRuntimeLive(providerId: string): boolean | null {
+  const { api: pageApi } = useProvidersPageSource();
   const [localLive, setLocalLive] = useState<boolean | null>(null);
   useEffect(() => {
     if (!isManagedLocalProvider(providerId)) return;
@@ -2323,7 +2313,7 @@ function useManagedLocalRuntimeLive(providerId: string): boolean | null {
       let timer: ReturnType<typeof setTimeout>;
       const read = async () => {
         try {
-          const next = await window.electronAPI.maker.llamaCppStatus();
+          const next = await pageApi.maker.llamaCppStatus();
           if (!cancelled) setLocalLive(next.running);
         } catch { if (!cancelled) setLocalLive(false); }
         if (!cancelled) timer = setTimeout(() => void read(), 2000);
@@ -2331,10 +2321,10 @@ function useManagedLocalRuntimeLive(providerId: string): boolean | null {
       void read();
       return () => { cancelled = true; clearTimeout(timer); };
     }
-    void window.electronAPI.maker.localModelStatus().then((next) => {
+    void pageApi.maker.localModelStatus().then((next) => {
       if (!cancelled) setLocalLive(next.kind === 'ready' || next.kind === 'pulling');
     });
-    const off = window.electronAPI.maker.onLocalModelStatus((next) => {
+    const off = pageApi.maker.onLocalModelStatus((next) => {
       setLocalLive(next.kind === 'ready' || next.kind === 'pulling');
     });
     return () => {
@@ -2390,13 +2380,14 @@ function CustomProviderHeader({
   onDelete: () => void;
   onChanged: () => void;
 }) {
+  const { api: pageApi } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const confirmProviderChange = useProviderChangeConfirmation();
   const [disconnecting, setDisconnecting] = useState(false);
   const disconnect = async () => {
     try {
-      const scope = await window.electronAPI.maker.listProviders();
+      const scope = await pageApi.maker.listProviders();
       if (
         !(await confirm({
           title: t('settings.providers.genericOAuth.logoutConfirm.title', { name: provider.name }),
@@ -2409,7 +2400,7 @@ function CustomProviderHeader({
       )
         return;
       setDisconnecting(true);
-      if (!(await confirmProviderChange((options) => disconnectProvider(provider, scope, options))))
+      if (!(await confirmProviderChange((options) => disconnectProvider(pageApi, provider, scope, options))))
         return;
     } catch {
       toast.error(t('settings.providers.genericOAuth.toast.logoutFailed', { name: provider.name }));
@@ -2540,9 +2531,10 @@ function ListRow({
   /** 「已隐藏 / 已停用」注记。行已经收在同名分组里时不再重复，改回显示模型数。 */
   stateNote?: boolean;
 }) {
+  const { hooks: pageHooks } = useProvidersPageSource();
   const { t } = useTranslation();
   const management = useProviderManagement(provider);
-  const { borrowed, borrowedCatalog } = useProviderBorrow(provider);
+  const { borrowed, borrowedCatalog } = pageHooks.useProviderBorrow(provider);
   const borrowing = borrowed !== null;
   const localLive = useManagedLocalRuntimeLive(provider.id);
   // 借用另一台电脑时数那台开放的模型；本机目录此时可能是空的(本机没登录)。
@@ -2707,6 +2699,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   routing?: boolean;
   onRoutingChange?: (routing: boolean) => void;
 } = {}) {
+  const { api: pageApi, hooks: pageHooks } = useProvidersPageSource();
   const { t } = useTranslation();
   const navigate = useNavigate();
   // 从供应商页的「在智能路由里查看」过来：带着是哪个供应商，智能路由页落到它那一行。
@@ -2731,22 +2724,22 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const { dataOwnerId } = useAuth();
   const { confirm } = useConfirmDialog();
   const confirmProviderChange = useProviderChangeConfirmation();
-  const { providers: currentProviders, providerOrder, ownerGeneration, loading, error: catalogError, refetch } = useProviders();
+  const { providers: currentProviders, providerOrder, ownerGeneration, loading, error: catalogError, refetch } = pageHooks.useProviders();
   const providers = useMemo(() => currentProviders.map(withSubscriptionDisplayModels), [currentProviders]);
   // OpenAI 的 reconnect-required 是 useCodexAuth 独有状态(目录 connected 此时为 false):
   // 该状态下 OpenAI 行必须留在左栏,否则「重新连接」入口不可达,用户被迫从向导重发现。
-  const codexAuth = useCodexAuth();
+  const codexAuth = pageHooks.useCodexAuth();
   const [openaiPoolState, setOpenaiPoolState] = useState<{ dataOwnerId: string | null; connected: boolean } | null>(null);
   const onOpenaiPoolConnectionChange = useCallback((connected: boolean | null) => {
     setOpenaiPoolState(connected === null ? null : { dataOwnerId, connected });
   }, [dataOwnerId]);
   // Memory only, while this page is open. A new owner starts empty, never seeing these accounts.
   const subscriptionPoolViews = useMemo(() => new Map<string, SubscriptionPoolView>(), [dataOwnerId]);
-  const remoteControlEnabled = useRemoteControlEnabled();
+  const remoteControlEnabled = pageHooks.useRemoteControlEnabled();
   // 供应商分享：入口提示点读待审批申请与待处理的转分享请求；管理页是本页的子页面(返回回到供应商详情)。
   // 带 hostDeviceId 的申请在另一台电脑的分享里(那台的供应商 id 可能与本机重名)，只计入那台的组入口。
-  const pendingShareRequests = useProviderSharePendingRequests();
-  const pendingReshares = useProviderSharePendingReshares();
+  const pendingShareRequests = pageHooks.useProviderSharePendingRequests();
+  const pendingReshares = pageHooks.useProviderSharePendingReshares();
   const pendingShareCounts = useMemo(
     () => pendingRequestCountByProvider([
       ...pendingShareRequests.filter((item) => !item.hostDeviceId).map((item) => item.share),
@@ -2772,39 +2765,47 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   // 选中本机供应商或登录引导时清空。
   const [selectedShareId, setSelectedShareId] = useState<string | null>(null);
   const [selectedRemoteKey, setSelectedRemoteKey] = useState<string | null>(null);
-  const { received: receivedShares, loaded: receivedSharesLoaded, retryCatalogShareIds } = useProviderShareReceived();
+  const { received: receivedShares, loaded: receivedSharesLoaded, retryCatalogShareIds } = pageHooks.useProviderShareReceived();
   const retryCatalogShareId = selectedShareId && retryCatalogShareIds?.has(selectedShareId) ? selectedShareId : null;
   const selectedShare = selectedShareId
     ? receivedShares.find((share) => share.shareId === selectedShareId) ?? null
     : null;
-  const providerGroups = useLocalProviderGroupsState();
+  const providerGroups = pageHooks.useLocalProviderGroupsState();
   const {
     entries: offeredRemoteProviders,
     hiddenShareIds: groupedShareIds,
     ownedShares,
     devices: controllableDevices,
+    catalogs: remoteTaskCatalogs, groups: taskGroups,
   } = useOwnRemoteProviderList();
   // 自己其他电脑开放的插件引擎：与本机引擎共用选中态，键带前缀不会撞上；那台电脑离线或关掉开放后
   // 从列表里消失，选中的那一行同样落回普通供应商。
   const offeredRemotePluginEngines = useOwnRemotePluginEngines(controllableDevices, shareManageProviderId === null);
-  const remoteDisable = useRemoteProviderDisable();
+  const remoteDisable = pageHooks.useRemoteProviderDisable();
   const ownRemoteProviders = useMemo(() => offeredRemoteProviders.map(entry => remoteDisable.isDisabled(entry.deviceId, entry.provider.id)
     ? { ...entry, provider: { ...entry.provider, suspended: true } } : entry), [offeredRemoteProviders, remoteDisable]);
   const selectedRemote = selectedRemoteKey
     ? ownRemoteProviders.find((entry) => entry.key === selectedRemoteKey) ?? null
     : null;
-  // 由插件提供的供应商(插件引擎)：这台电脑上已启用并批准的插件声明的引擎，各占左栏一行。插件停用或
-  // 卸载后引擎从列表里消失，选中的那一行随之落回普通供应商，不留空详情。
-  const pluginEngines = usePluginEngines();
+  // 由插件提供的供应商(插件引擎)：这台电脑上已启用并批准、且提供独立模型或账号的插件引擎，各占左栏一行。
+  // 纯宿主路由 Harness（如 Grok Harness，仅搭配 Cindy 既有模型供应商运行）不进入模型供应商列表，
+  // 只在「设置 → 插件」里管理。插件停用或卸载后引擎从列表里消失，选中的那一行随之落回普通供应商，不留空详情。
+  const allPluginEngines = pageHooks.usePluginEngines();
+  const pluginEngines = useMemo(
+    () => allPluginEngines.filter((engine) => !isPureHostRoutedPluginEngine(engine)),
+    [allPluginEngines],
+  );
   const [selectedEngineKey, setSelectedEngineKey] = useState<string | null>(null);
   const selectedEngine = selectedEngineKey
     ? pluginEngines.find((engine) => engine.key === selectedEngineKey) ?? null
     : null;
   const remotePluginEngines = useMemo(
-    () => offeredRemotePluginEngines.map((entry): OwnRemotePluginEngine =>
-      remoteDisable.isDisabled(entry.deviceId, entry.engine.providerId)
-        ? { ...entry, engine: { ...entry.engine, suspended: true } }
-        : entry),
+    () => offeredRemotePluginEngines
+      .filter((entry) => !isPureHostRoutedPluginEngine(entry.engine))
+      .map((entry): OwnRemotePluginEngine =>
+        remoteDisable.isDisabled(entry.deviceId, entry.engine.providerId)
+          ? { ...entry, engine: { ...entry.engine, suspended: true } }
+          : entry),
     [offeredRemotePluginEngines, remoteDisable],
   );
   const selectedRemoteEngine = selectedEngineKey
@@ -2903,7 +2904,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   // 进入「模型供应商」页时只上报一个静默刷新提示。是否真正访问上游由 Main
   // 根据连接状态、30 分钟冷却和全局 in-flight 决定，失败不打扰用户。
   useEffect(() => {
-    void window.electronAPI.maker
+    void pageApi.maker
       .requestProviderModelsAutoRefresh('providers-open')
       .catch(() => undefined);
   }, []);
@@ -2911,7 +2912,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   // 本机 CLI 扫描:挂载时一次(失败静默空数组;检测建议是增强,不是依赖)。
   useEffect(() => {
     let cancelled = false;
-    void window.electronAPI.maker
+    void pageApi.maker
       .scanLocalCli()
       .then((r) => {
         if (!cancelled) setDetections(r.detections);
@@ -3003,23 +3004,26 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         : orderedVisibleProviders,
     [orderedVisibleProviders, pendingProviderOrderIds],
   );
-  const sharedLocalProviders = listProviders.filter(provider => ownedShares.get(null)?.has(provider.id));
-  const localBase = listProviders.filter(provider => !ownedShares.get(null)?.has(provider.id));
-  const localExempt = (providerId: string) => !providerGroups.ready || !!providerGroups.groups[providerId];
-  // Which equal account connection a folded row opens (its account list lives on the root row).
-  const localDuplicates = duplicateSubscriptionProviders(localBase.filter(provider => !localExempt(provider.id)));
-  const sharedRemoteProviders = ownRemoteProviders.filter(entry => ownedShares.get(entry.deviceId)?.has(entry.provider.id));
-  const unsharedRemoteProviders = ownRemoteProviders.filter(entry => !ownedShares.get(entry.deviceId)?.has(entry.provider.id));
-  // Same rule as both model pickers: an equal source is listed once; this computer's entry represents it.
-  const listedFolds = listedSourceFolds({
-    base: localBase,
-    baseExempt: localExempt,
-    others: [...new Set(unsharedRemoteProviders.map(entry => entry.deviceId))].map(deviceId => ({
-      deviceId, providers: unsharedRemoteProviders.filter(entry => entry.deviceId === deviceId).map(entry => entry.provider),
-    })),
-  });
-  const ordinaryLocalProviders = localBase.filter(provider => !listedFolds.hiddenBase.has(provider.id));
-  const ordinaryRemoteProviders = unsharedRemoteProviders.filter(entry => !listedFolds.hiddenOther.get(entry.deviceId)?.has(entry.provider.id));
+  const { sharedLocalProviders, ordinaryLocalProviders, sharedRemoteProviders, ordinaryRemoteProviders, localDuplicates, listedFolds } = useMemo(() => {
+    const sharedLocalProviders = listProviders.filter(provider => ownedShares.get(null)?.has(provider.id));
+    const localBase = listProviders.filter(provider => !ownedShares.get(null)?.has(provider.id));
+    const localExempt = (providerId: string) => !providerGroups.ready || !!providerGroups.groups[providerId];
+    // Which equal account connection a folded row opens (its account list lives on the root row).
+    const localDuplicates = duplicateSubscriptionProviders(localBase.filter(provider => !localExempt(provider.id)));
+    const sharedRemoteProviders = ownRemoteProviders.filter(entry => ownedShares.get(entry.deviceId)?.has(entry.provider.id));
+    const unsharedRemoteProviders = ownRemoteProviders.filter(entry => !ownedShares.get(entry.deviceId)?.has(entry.provider.id));
+    // Same rule as both model pickers: an equal source is listed once; this computer's entry represents it.
+    const listedFolds = listedSourceFolds({
+      base: localBase,
+      baseExempt: localExempt,
+      others: [...new Set(unsharedRemoteProviders.map(entry => entry.deviceId))].map(deviceId => ({
+        deviceId, providers: unsharedRemoteProviders.filter(entry => entry.deviceId === deviceId).map(entry => entry.provider),
+      })),
+    });
+    const ordinaryLocalProviders = localBase.filter(provider => !listedFolds.hiddenBase.has(provider.id));
+    const ordinaryRemoteProviders = unsharedRemoteProviders.filter(entry => !listedFolds.hiddenOther.get(entry.deviceId)?.has(entry.provider.id));
+    return { sharedLocalProviders, ordinaryLocalProviders, sharedRemoteProviders, ordinaryRemoteProviders, localDuplicates, listedFolds };
+  }, [listProviders, ownedShares, providerGroups.ready, providerGroups.groups, ownRemoteProviders]);
 
   useEffect(() => {
     if (pendingProviderOrder && pendingProviderOrder.dataOwnerId !== dataOwnerId) {
@@ -3069,7 +3073,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     if (unrecordedIds.length === 0 || ownerGeneration === null) return;
     void Promise.all(
       unrecordedIds.map((id) =>
-        window.electronAPI.maker.setProviderOrder(dataOwnerId, ownerGeneration, [id]),
+        pageApi.maker.setProviderOrder(dataOwnerId, ownerGeneration, [id]),
       ),
     ).catch(() => toast.error(t('settings.providers.order.saveFailed')));
   }, [dataOwnerId, listProviders, ownerGeneration, providerOrder, t]);
@@ -3088,7 +3092,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       }
       const generation = ++providerOrderMutationRef.current;
       setPendingProviderOrder({ dataOwnerId, ids: reorderedVisibleIds });
-      void window.electronAPI.maker
+      void pageApi.maker
         .setProviderOrder(dataOwnerId, ownerGeneration, reorderedVisibleIds)
         .then(() => {
           if (providerOrderMutationRef.current !== generation) return;
@@ -3197,7 +3201,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     config: openRoutingConfig,
     loaded: openRoutingLoaded,
     loadFailed: openRoutingFailed = false,
-  } = useModelGroups(openOnRouting);
+  } = pageHooks.useModelGroups(openOnRouting);
   const autoOpenRouting = openOnRouting && openRoutingLoaded && hasSmartRoutes(openRoutingConfig);
   const awaitingOpenRouting = openOnRouting && !openRoutingLoaded && !openRoutingFailed;
   const effectiveRouting = routing || autoOpenRouting;
@@ -3301,7 +3305,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   // 再消费并从 URL 摘除；这个引擎不在列表里(插件刚停用)时只停在供应商页。列表仓在没人订阅时保留上次的列表，
   // 所以进页面那一刻看到的可能是旧的(刚启用的引擎不在里面)，也可能本来就是空的——两种都不能凭长度判断，
   // 以 usePluginEnginesSettled 为准。等待期间用户自己改选了别的，就放弃这次跳转。
-  const pluginEnginesSettled = usePluginEnginesSettled();
+  const pluginEnginesSettled = pageHooks.usePluginEnginesSettled();
   const pluginEngineWaitRef = useRef<string | null>(null);
   useEffect(() => {
     const target = searchParams.get(PLUGIN_ENGINE_SETTINGS_PARAM);
@@ -3411,7 +3415,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     : effectiveSelected;
   const selectedAccountRoot = effectiveSelected ? localDuplicates.get(effectiveSelected.id) ?? effectiveSelected.id : null;
   const selectedAccountConnections = listProviders.filter(provider => provider.id === selectedAccountRoot || localDuplicates.get(provider.id) === selectedAccountRoot);
-  const selectedBorrow = useProviderBorrow(effectiveSelected);
+  const selectedBorrow = pageHooks.useProviderBorrow(effectiveSelected);
   // 借用时模型区整块换成「运行于」那台电脑的清单；本机目录、发现失败与刷新都不适用。
   const selectedBorrowedModels = selectedBorrow.borrowed && selectedBorrow.borrowedCatalog
     ? { device: selectedBorrow.borrowed, catalog: selectedBorrow.borrowedCatalog }
@@ -3420,7 +3424,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const handleDelete = useCallback(
     async (p: ProviderView) => {
       try {
-        const scope = await window.electronAPI.maker.listProviders();
+        const scope = await pageApi.maker.listProviders();
         const ok = await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
           description: t('settings.providers.custom.deleteConfirm.description', { name: p.name }),
@@ -3428,7 +3432,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
         });
         if (!ok) return;
-        if (!(await confirmProviderChange((options) => deleteCustomProvider(p.id, scope, options))))
+        if (!(await confirmProviderChange((options) => pageApi.customProviders.delete(p.id, scope, options))))
           return;
         toast.success(t('settings.providers.custom.toast.deleted'));
       } catch {
@@ -3440,7 +3444,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
 
   const handleDeleteOllama = useCallback(async () => {
     try {
-      const scope = await window.electronAPI.maker.listProviders();
+      const scope = await pageApi.maker.listProviders();
       const ok = await confirm({
         title: t('settings.providers.local.deleteConfirmTitle'),
         description: t('settings.providers.local.deleteConfirmBody'),
@@ -3448,7 +3452,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
       });
       if (!ok) return;
-      await deleteCustomProvider(MANAGED_OLLAMA_PROVIDER_ID, scope);
+      await pageApi.customProviders.delete(MANAGED_OLLAMA_PROVIDER_ID, scope);
       toast.success(t('settings.providers.custom.toast.deleted'));
     } catch {
       toast.error(t('settings.providers.custom.toast.deleteFailed'));
@@ -3481,16 +3485,16 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         // Main accepts new listing markers only with a receipt still matching this connection.
         const listingReceipts: Partial<Record<AgentKind, string>> = {};
         const refreshBatch = crypto.randomUUID();
-        const batch = await fetchCustomProviderModelsForRefresh(p, config);
+        const batch = await pageApi.customProviders.fetchModelsForRefresh(p, config);
         for (const agent of p.agents) {
           const rt = config.runtimes[agent];
           if (!rt?.baseUrl) continue;
           const authMethod =
             p.auth.method === 'none' ? 'none' : p.auth.method === 'oauth' ? 'oauth' : 'apiKey';
-          const apiKey = !batch && authMethod === 'apiKey' ? await readCustomProviderKey(p.id, agent) : null;
+          const apiKey = !batch && authMethod === 'apiKey' ? await pageApi.customProviders.readKey(p.id, agent) : null;
           // 鉴权请求头是 main-only 密文,renderer 不回读;交由 main 按 savedProviderId
           // 注入已存请求头(否则仅靠请求头鉴权的端点刷新会因缺头 401,codex review)。
-          const r = batch?.find(entry => entry.agent === agent)?.result ?? await window.electronAPI.maker.fetchProviderModels({
+          const r = batch?.find(entry => entry.agent === agent)?.result ?? await pageApi.maker.fetchProviderModels({
             agent,
             baseUrl: rt.baseUrl,
             authMethod,
@@ -3556,7 +3560,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         }
         if (!refreshedAgents.size) {
           if (flashAccessRevoked) {
-            const saved = await confirmProviderChange(options => updateCustomProvider(config, {}, options));
+            const saved = await confirmProviderChange(options => pageApi.customProviders.update(config, {}, options));
             if (!saved) return;
             refetch();
           }
@@ -3571,7 +3575,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         // result in the same save, without freezing defaults into user overrides.
         let speechReferenceAdded = false;
         const saved = await confirmProviderChange(async (options) => {
-          const result = await updateCustomProvider(config, {}, {
+          const result = await pageApi.customProviders.update(config, {}, {
             ...options,
             ...(providerSpeechSetup(p) ? { speechReferenceRefreshAgents: [...refreshedAgents] } : {}),
             ...(Object.keys(listingReceipts).length ? { listingReceipts } : {}),
@@ -3652,7 +3656,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         let removed: { agent: AgentKind; modelId: string }[] = [];
         let goneIds: string[] = [];
         const saved = await confirmProviderChange(async (options) => {
-          const result = await updateCustomProvider(providerViewToCustomProviderConfig(provider), {},
+          const result = await pageApi.customProviders.update(providerViewToCustomProviderConfig(provider), {},
             { ...options, removeWithdrawnModels: targets });
           if (result.ok) {
             removed = result.withdrawnRemoved ?? [];
@@ -3679,8 +3683,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         const disableIds = goneIds.filter((id) => id.length <= 256);
         for (let index = 0; index < disableIds.length; index += 512) disableBatches.push(disableIds.slice(index, index + 512));
         const cleanup = await Promise.allSettled([
-          resetModelVisibilities(provider.id, removed),
-          ...disableBatches.map((modelIds) => window.electronAPI.maker.setModelDisable({
+          pageApi.resetModelVisibilities(provider.id, removed),
+          ...disableBatches.map((modelIds) => pageApi.maker.setModelDisable({
             kind: 'model', providerId: provider.id, modelIds, disabled: false,
           })),
         ]);
@@ -3706,7 +3710,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     async (p: ProviderView) => {
       if (!isBuiltinRefreshableProviderId(p.id) || !beginProviderRefresh(p.id)) return;
       try {
-        await window.electronAPI.maker.refreshBuiltinProviderModels(p.id);
+        await pageApi.maker.refreshBuiltinProviderModels(p.id);
         toast.success(t('settings.providers.models.refreshDone'));
         refetch();
       } catch (err) {
@@ -3740,7 +3744,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     async (p: ProviderView) => {
       setRediscovering(true);
       try {
-        await window.electronAPI.maker.rediscoverModels(p.id);
+        await pageApi.maker.rediscoverModels(p.id);
         // 正常路径不 refetch:main 的发现流程会广播 PROVIDER_CHANGED,App 层监听已经触发
         // refreshLocalCatalogSnapshot。这里再拉一次等于每点一下重试就多做一整轮目录 +
         // capabilities 刷新,也和上面「刷新由广播驱动」的说明自相矛盾(PR #548 review)。
@@ -3889,6 +3893,38 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   );
   // 选中的供应商落进某个分组时(刚把它隐藏 / 停用,或从深链、搜索进来)把那一组打开一次;
   // 之后用户可以再收起,不反复弹开。
+  // Use the exact lists and folds that are rendered, including the owned-share
+  // group which deliberately does not participate in equal-login folding.
+  const railSelectedShareId = hideProviderSelection ? null : selectedShare?.shareId ?? null;
+  const taskRouteIndex = useMemo<ProviderTaskRouteIndex>(() => {
+    const visible = new Set<string>();
+    for (const provider of [...ordinaryLocalProviders, ...sharedLocalProviders]) visible.add(providerTaskKey(null, provider.id));
+    for (const entry of [...ordinaryRemoteProviders, ...sharedRemoteProviders]) visible.add(providerTaskKey(entry.deviceId, entry.provider.id));
+    const engines = [
+      ...pluginEngines.map(engine => ({ deviceId: null, engine })),
+      ...remotePluginEngines.map(entry => ({ deviceId: entry.deviceId, engine: entry.engine })),
+    ];
+    for (const entry of engines) visible.add(providerTaskKey(entry.deviceId, entry.engine.providerId));
+    const remote = new Map<string, { providers: readonly ProviderView[] }>(remoteTaskCatalogs);
+    for (const share of receivedShares) {
+      const deviceId = PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId;
+      // The rail keeps the selected grouped share as its own row; count its tasks there too.
+      if (!groupedShareIds.has(share.shareId) || share.shareId === railSelectedShareId) visible.add(providerTaskKey(deviceId, share.providerId));
+      // Reuse a received share's existing directory when its task is shown
+      // under a provider group, without requesting or subscribing to a catalog.
+      const cached = getCachedDeviceProviders(deviceId);
+      if (cached) remote.set(deviceId, cached);
+    }
+    return { selfDeviceId: null, local: currentProviders, remote, shares: receivedShares,
+      engines, visible, foldedInto: listedFolds.foldedInto, groupMembers: taskGroups.memberOf };
+  }, [ordinaryLocalProviders, sharedLocalProviders, ordinaryRemoteProviders, sharedRemoteProviders, pluginEngines,
+    remotePluginEngines, receivedShares, groupedShareIds, railSelectedShareId, currentProviders, remoteTaskCatalogs, listedFolds, taskGroups]);
+  const selectedTaskKey = selectedShare ? providerTaskKey(PROVIDER_SHARE_AGENT_DEVICE_PREFIX + selectedShare.shareId, selectedShare.providerId)
+    : selectedRemote ? providerTaskKey(selectedRemote.deviceId, selectedRemote.provider.id)
+    : selectedEngine ? providerTaskKey(null, selectedEngine.providerId)
+    : selectedRemoteEngine ? providerTaskKey(selectedRemoteEngine.deviceId, selectedRemoteEngine.engine.providerId)
+    : effectiveSelected ? providerTaskKey(null, localDuplicates.get(effectiveSelected.id) ?? effectiveSelected.id) : '';
+  const selectedTaskUsage = pageHooks.useProviderTasksInUse(selectedTaskKey, currentProviders, taskRouteIndex);
   const selectedLocalId = !otherDeviceSelected && !cindySigninActive ? effectiveSelected?.id ?? null : null;
   const selectedEngineRailGroup = selectedEngine && !sharedEngines.some(engine => engine.key === selectedEngine.key)
     ? pluginEngineRailGroup(selectedEngine)
@@ -4145,7 +4181,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               )}
               {/* 分享给我的供应商(受邀者)：单独成组，没有分享时不显示。 */}
               <ProviderShareReceivedRailGroup
-                selectedShareId={hideProviderSelection ? null : selectedShare?.shareId ?? null}
+                selectedShareId={railSelectedShareId}
                 hiddenShareIds={groupedShareIds}
                 onSelect={(shareId) => {
                   setFocusedModel(null);
@@ -4249,12 +4285,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               </div>
             )}
             {selectedShare ? (
-              <ProviderShareReceivedDetail share={selectedShare} />
+              <ProviderShareReceivedDetail share={selectedShare} taskUsage={selectedTaskUsage} />
             ) : retryCatalogShareId ? (
               <ProviderShareReceivedCatalogRetry shareId={retryCatalogShareId} />
             ) : selectedRemote ? (
               <OwnRemoteProviderDetail
                 entry={selectedRemote}
+                taskUsage={selectedTaskUsage}
                 pendingShareRequests={pendingShareRequests.filter((item) =>
                   item.hostDeviceId === selectedRemote.deviceId && item.share.providerId === selectedRemote.provider.id).length}
                 onManage={() => {
@@ -4266,6 +4303,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             ) : selectedEngine ? (
               <PluginEngineProviderDetail
                 engine={selectedEngine}
+                taskUsage={selectedTaskUsage}
                 remoteControlEnabled={remoteControlEnabled}
                 pendingShareRequests={pendingShareCounts.get(selectedEngine.providerId) ?? 0}
                 onManageShare={() => {
@@ -4277,6 +4315,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             ) : selectedRemoteEngine ? (
               <OwnRemotePluginEngineDetail
                 entry={selectedRemoteEngine}
+                taskUsage={selectedTaskUsage}
                 pendingShareRequests={pendingShareRequests.filter((item) =>
                   item.hostDeviceId === selectedRemoteEngine.deviceId && item.share.providerId === selectedRemoteEngine.engine.providerId).length}
                 onManage={
@@ -4337,7 +4376,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 />
               </div>
             ) : effectiveSelected ? (
-              <ProviderTaskCatalogContext.Provider value={currentProviders}>
+              <ProviderTaskCatalogContext.Provider value={{ usage: selectedTaskUsage, catalog: currentProviders }}>
               {renderDetailHeader(
                 effectiveSelected,
                 <>
@@ -4371,9 +4410,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                           <PillButton
                             label={t('settings.providers.button.hideInstead')}
                             onClick={() => {
-                              void window.electronAPI.maker
+                              void pageApi.maker
                                 .setModelDisable({ kind: 'provider-hidden', providerId: effectiveSelected.id, hidden: true })
-                                .then(() => window.electronAPI.maker.setModelDisable({
+                                .then(() => pageApi.maker.setModelDisable({
                                   kind: 'provider', providerId: effectiveSelected.id, disabled: false,
                                 }))
                                 .catch(() => toast.error(t('settings.providers.models.accessWriteFailed')));
@@ -4384,6 +4423,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                           label={t('settings.providers.button.enableProvider')}
                           onClick={() =>
                             writeProviderDisabled(
+                              pageApi,
                               effectiveSelected.id,
                               false,
                               t('settings.providers.models.accessWriteFailed'),
@@ -4407,6 +4447,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                         label={t('settings.providers.button.showProvider')}
                         onClick={() =>
                           writeProviderHidden(
+                            pageApi,
                             effectiveSelected.id,
                             false,
                             t('settings.providers.models.visibilityWriteFailed'),
@@ -4558,6 +4599,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                             <PillButton
                               label={t('settings.providers.button.enableProvider')}
                               onClick={() => writeProviderDisabled(
+                                pageApi,
                                 geminiImages.id, false, t('settings.providers.models.accessWriteFailed'),
                               )}
                             />

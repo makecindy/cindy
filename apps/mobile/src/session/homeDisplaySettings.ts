@@ -38,7 +38,14 @@ export const DEFAULT_HOME_FILTERS: HomeFilterSelection = {
 export type HomeListViewMode = 'text' | 'list';
 export type HomePinnedView = HomeListViewMode | 'card';
 export type HomePinnedSort = 'manual' | 'activity';
-export const HOME_IDENTITY_FIELDS = ['harness', 'project', 'teammate'] as const;
+export const HOME_IDENTITY_FIELDS = [
+  'project',
+  'projectName',
+  'harness',
+  'automation',
+  'teammate',
+  'remote',
+] as const;
 export const HOME_META_INFO_FIELDS = ['time', 'pr', 'tokens', 'cost'] as const;
 /**
  * 与桌面任务信息同序,但不含 worktree:产品规则(sidebar-redesign-plan §3.4)限定 worktree
@@ -58,7 +65,15 @@ export const HOME_DIALOGUE_FILTER_KEY = 'dialogue';
 export const HOME_LAST_ACTIVITY_FILTERS: readonly HomeLastActivityFilter[] = ['1d', '3d', '7d', '30d', 'all'];
 /** 本表顺序 = 菜单里复选项的排列顺序(固定),与桌面一致。 */
 export const HOME_TASK_INFO_FIELDS: readonly HomeTaskInfoField[] = [...HOME_IDENTITY_FIELDS, ...HOME_META_INFO_FIELDS];
-export const DEFAULT_HOME_TASK_INFO_FIELDS: readonly HomeTaskInfoField[] = ['time', ...HOME_IDENTITY_FIELDS];
+/** v3 精简默认:仅勾选左锚点项目图标与最近活动时间,其余标识按需开启(与桌面 #15103 拉齐)。 */
+export const DEFAULT_HOME_TASK_INFO_FIELDS: readonly HomeTaskInfoField[] = ['time', 'project'];
+/** v2 旧默认集合:用于平滑迁移未手动定制过的老用户,显式改过的选择保持原样。 */
+export const LEGACY_V2_DEFAULT_HOME_TASK_INFO_SET: ReadonlySet<string> = new Set([
+  'time',
+  'harness',
+  'project',
+  'teammate',
+]);
 
 export const LAST_ACTIVITY_DAYS: Record<Exclude<HomeLastActivityFilter, 'all'>, number> = {
   '1d': 1,

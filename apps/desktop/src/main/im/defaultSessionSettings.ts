@@ -8,14 +8,13 @@
 
 import { getImMaker as getMaker, listImProviders, readImDefaults as readImDefaultSettings, readImRuntimePorts } from './shared/runtimePorts.js';
 import type { AgentKind, Effort, EngineKind, PermissionMode } from '@cindy/maker-core';
-import { resolveAutomaticImSettings, resolvedImDefaultFingerprint, usesAutomaticImModel } from '../../shared/imAutomaticModel.js';
+import { resolvedImDefaultFingerprint, usesAutomaticImModel } from '../../shared/imAutomaticModel.js';
 import {
   chatEligibleSourcesForModel,
   connectedProvidersForAgent,
   effectiveSourceIdForModel,
   getModel,
   isModelSelectableForNewRoute,
-  isModelVisible,
   movedCindyAutoSourceId,
   type ProviderView,
 } from '@cindy/model-providers';
@@ -40,6 +39,10 @@ import {
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { createLogger } from '../logger';
 import { fingerprintImDefaultSettings, type ImDefaultRoute } from './shared/channelDefaultRoute';
+import {
+  projectImDefaultSettingsWithPorts,
+  resolveImAutomaticDefaultsWithPorts,
+} from './defaultSettingsProjectionCore';
 import type { ImLaneRouteOverride, ImOrchestratorConfig } from './shared/types';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
 import { isImDefaultEffort } from '../../shared/imDefaultSettings.js';
@@ -56,27 +59,23 @@ export async function resolveImAutomaticDefaults<T extends ImDefaultSettings>(
   const providers = providerSnapshot === undefined ? await listProvidersForDefaults() : providerSnapshot;
   if (!providers) return null;
   const visibilityOverride = await readImRuntimePorts().prepareModelVisibility();
-  return resolveAutomaticImSettings(raw, providers, {
-    agentKind,
-    isModelEnabled: (agent, providerId, model) => isModelVisible(
-      visibilityOverride(agent, providerId, model.id), model.defaultEnabled),
-    allowAgent: channel && isUnconditionalTurnPolicyChannel(channel)
-      ? (agent) => getMaker().getCapabilities(agent).turnPermissionPolicy?.supported.supported === true
-      : undefined,
-  });
+  return resolveImAutomaticDefaultsWithPorts(raw, channel, {
+    providers,
+    visibilityOverride,
+    capabilitySupported: (agent) => getMaker().getCapabilities(agent).turnPermissionPolicy?.supported.supported === true,
+  }, agentKind);
 }
 
 /** Resolve every automatic slot for settings/official workspace rows, using one catalog snapshot. */
 export async function projectImDefaultSettings<T extends ImDefaultSettings>(raw: T, channel?: ImDefaultSettingsChannel): Promise<T> {
   const providers = await listProvidersForDefaults();
-  let view = usesAutomaticImModel(raw)
-    ? await resolveImAutomaticDefaults(raw, channel, providers) ?? raw : raw;
-  for (const agent of ['claude-code', 'codex', 'pi'] as const) {
-    if (agent === view.agentKind || raw.agents[agent].model) continue;
-    const resolved = await resolveImAutomaticDefaults(raw, channel, providers, agent);
-    if (resolved) view = { ...view, agents: { ...view.agents, [agent]: resolved.agents[agent] } };
-  }
-  return view;
+  return projectImDefaultSettingsWithPorts(raw, channel, {
+    providers,
+    // Only a projection with an automatic slot waits for the visibility mirror; a page where all
+    // three engines carry a chosen model renders without the mirror (even before it is ready).
+    resolveVisibilityOverride: () => readImRuntimePorts().prepareModelVisibility(),
+    capabilitySupported: (agent) => getMaker().getCapabilities(agent).turnPermissionPolicy?.supported.supported === true,
+  });
 }
 
 export interface ResolvedImSessionDefaults {
