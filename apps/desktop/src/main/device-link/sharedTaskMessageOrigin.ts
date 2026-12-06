@@ -18,9 +18,10 @@ function redactOriginForSharedGuest(origin: Record<string, unknown>): Record<str
     }
     return Object.keys(origin).some((key) => key !== 'kind') ? { kind: 'scheduler' } : null;
   }
-  if (origin.kind === 'orca' && 'senderSessionId' in origin) {
+  if (origin.kind === 'orca' && ('senderSessionId' in origin || 'senderMessageClientId' in origin)) {
     const orcaRest = { ...origin };
     delete orcaRest.senderSessionId;
+    delete orcaRest.senderMessageClientId;
     return orcaRest;
   }
   return null;
@@ -155,8 +156,9 @@ export function redactQueueItemForSharedGuest<T>(item: T): T {
 export function redactInputProjectionForSharedGuest<T>(projection: T): T {
   if (!projection || typeof projection !== 'object' || Array.isArray(projection)) return projection;
   const record = projection as Record<string, unknown>;
-  let changed = false;
+  let changed = 'unsentInputs' in record;
   const next: Record<string, unknown> = { ...record };
+  delete next.unsentInputs;
   if (Array.isArray(record.pendingQueue)) {
     const pendingQueue = record.pendingQueue.map((item: unknown) =>
       redactQueueItemForSharedGuest(item),

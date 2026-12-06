@@ -2159,6 +2159,98 @@ describe('browser · batch, cdp and target-tailored rules', () => {
   };
   const long = 'x'.repeat(3000);
 
+  it('reads the tail of an oversized batch evaluate without replaying it', async () => {
+    const marker = 'FIXTURE_END_928';
+    const payload = 'x'.repeat(210_000 - marker.length) + marker;
+    let executions = 0;
+    const h = await scripted(request => {
+      if (request.action === 'act' && (request.request as { kind: string }).kind === 'evaluate') {
+        executions++;
+        return { data: { result: payload } };
+      }
+      return { data: {} };
+    });
+    try {
+      const step = { action: 'act', targetId: 'tab', request: { kind: 'evaluate', fn: '() => 1' } };
+      const { body } = await h.invoke({ action: 'batch', steps: [step] });
+      expect(body).toMatchObject({ ok: true, completed: 1 });
+      expect(body.truncated).not.toBe(true);
+      const original = body.steps[0].fullResult;
+      const tail = await h.invoke({ ...original.read, offset: original.chars - 100, maxChars: 100 });
+      expect(tail.body).toMatchObject({ ok: true, text: expect.stringContaining(marker) });
+      expect(executions).toBe(1);
+    } finally { await h.cleanup(); }
+  });
+
+  it.each([4, 5])('delivers all %i default reads and a snapshot inline in a batch', async count => {
+    const body = (target: string) => 'h'.repeat(2400) + target + 't'.repeat(2400);
+    const h = await scripted(request => {
+      const text = body(String(request.targetId));
+      if (isPageText(request)) return pageText('https://example.test/', 'complete', text);
+      if (request.action === 'snapshot') return { data: { snapshot: text } };
+      return { data: {} };
+    });
+    try {
+      const reads = Array.from({ length: count }, (_, index) => ({ action: 'read', targetId: 'tab-' + index }));
+      const prior = (await h.invoke(reads[0]!)).body.pages[0].fullResult;
+      const batch = (await h.invoke({ action: 'batch', steps: reads })).body;
+      expect(batch.completed).toBe(count);
+      for (const [index, step] of reads.entries()) {
+        const page = batch.steps[index].pages[0];
+        expect(page).not.toHaveProperty('fullResult');
+        expect(page.text).toBe(body(step.targetId));
+      }
+      const snapshot = { action: 'snapshot', targetId: 'snapshot-tab' };
+      const mixed = (await h.invoke({ action: 'batch', steps: [...reads, snapshot] })).body;
+      expect(mixed.steps[count]).not.toHaveProperty('fullResult');
+      expect(mixed.steps[count].data.snapshot).toBe(body(snapshot.targetId));
+      expect(JSON.parse((await h.invoke(prior.read)).body.text).text).toBe(body(reads[0]!.targetId));
+    } finally { await h.cleanup(); }
+  });
+
+  it('previews only default reads of an existing target and does not cache restricted pages', async () => {
+    const text = 'h'.repeat(2400) + 'omitted' + 't'.repeat(2400);
+    const url = 'https://example.test/open';
+    let mode = 'allow';
+    let scope = { lifecycle: {}, backend: {} };
+    let afterRead = false;
+    const h = await scripted(site({ [url]: text, 'https://other.test/': text }, (request) => {
+      if ((request.request as { domRead?: { kind: string } } | undefined)?.domRead?.kind === 'login-wall') afterRead = true;
+      return undefined;
+    }), {
+      getBackendScope: () => scope,
+      pageReadsRestricted: async () => {
+        if (!afterRead) return false;
+        afterRead = false;
+        if (mode === 'throw') throw new Error('unavailable');
+        if (mode === 'switch') scope = { ...scope, backend: {} };
+        return mode === 'restrict';
+      },
+    });
+    try {
+      const args = { action: 'read', targetId: 'tab' };
+      const original = (await h.invoke(args)).body.pages[0];
+      expect(original).toMatchObject({ text: text.slice(0, 1200), windowTail: { text: text.slice(-1200) } });
+      for (const options of [{ offset: 0 }, { maxChars: 6500 }, { selector: 'main' }]) {
+        expect((await h.invoke({ ...args, ...options })).body.pages[0].text).toBe(text);
+      }
+      const multi = await h.invoke({ action: 'read', pages: [url, 'https://other.test/'] });
+      expect(multi.body.pages.map((page: { text: string }) => page.text)).toEqual([text, text]);
+      for (mode of ['restrict', 'throw', 'restrict', 'throw']) {
+        const page = (await h.invoke(args)).body.pages[0];
+        expect(page.text).toBe(text);
+        expect(page).not.toHaveProperty('fullResult');
+      }
+      mode = 'allow';
+      const read = await h.invoke(original.fullResult.read);
+      expect(JSON.parse(read.body.text).text).toBe(text);
+      mode = 'switch';
+      const switched = (await h.invoke(args)).body.pages[0];
+      expect(switched.text).toBe(text);
+      expect(switched).not.toHaveProperty('fullResult');
+    } finally { await h.cleanup(); }
+  });
+
   it('read opens every address before reading any, returns their text and closes its tabs', async () => {
     const h = await scripted(site({ 'https://a.test/': `A ${long}`, 'https://b.test/': `B ${long}` }));
     try {
@@ -2291,9 +2383,13 @@ describe('browser · batch, cdp and target-tailored rules', () => {
       const unknownBody = JSON.parse((unknown.content as Array<{ text: string }>)[0].text);
       expect(unknownBody.data.validKeys).toEqual(expect.arrayContaining(['action', 'url', 'pages', 'targetId']));
       expect(JSON.stringify(unknownBody).length).toBeLessThan(2500);
+      // #15688: both calls lack action, but only the empty call asks for all fields.
+      const partial = await h.invoke({ targetId: 'tab' });
+      expect(Object.keys(partial.body.data.schema.properties)).toEqual(['action']);
       const empty = await h.client.callTool({ name: 'call_tool', arguments: { name: 'browser', args: {} } });
       const emptyBody = JSON.parse((empty.content as Array<{ text: string }>)[0].text);
       expect(Object.keys(emptyBody.data.schema.properties)).toEqual(expect.arrayContaining(['action', 'request', 'steps', 'extract']));
+      expect((await h.invoke({})).body.data.schema).toBeUndefined();
       expect(h.calls).toEqual([]);
     } finally { await h.cleanup(); }
   });

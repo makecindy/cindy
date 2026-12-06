@@ -9,6 +9,7 @@
  * 免得形成循环依赖。端口没接上时只换目录, 模型与权限仍按渠道设置。
  */
 
+import { readImDefaults as readImDefaultSettings } from './runtimePorts.js';
 import fs from 'node:fs';
 
 import type { ProviderView } from '@cindy/model-providers';
@@ -25,7 +26,6 @@ import {
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { createLogger, maskPath } from '../../logger.js';
 import { getImDefaultEffortFor, type ResolvedImSessionDefaults } from '../defaultSessionSettings.js';
-import { readImDefaultSettings } from '../defaultSettingsStore.js';
 import { listProjectsForControl } from './controlProjects.js';
 import { readPersonalChannelChoice, type PersonalChannel } from './personalChannelStore.js';
 import type { ImLaneProjectDefaults } from './types.js';

@@ -6,6 +6,8 @@
  * 任何失败都只记日志、保持原路由, 绝不挡住用户这条消息。判定规则见
  * channelDefaultRoute.ts。
  */
+
+import { listImProviders, readImRuntimePorts } from './runtimePorts.js';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentKind } from '@cindy/maker-core';
 import {
@@ -17,15 +19,10 @@ import {
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import type { ImDefaultSettingsChannel } from '../../../shared/imDefaultSettings.js';
 import { getDbClient } from '../../localDb/client/current';
+import { drizzleForWrite } from '../../localDb/client/drizzleProxy';
 import { sessions } from '../../localDb/schema';
+import { parseSessionModelChoice } from '../../localDb/sessionModelChoice.js';
 import { createLogger } from '../../logger';
-import { getDesktopProviderService } from '../../maker-host/createDesktopProviderService';
-import {
-  acquirePendingAgentSwitchForImSend,
-  applySessionRouteUnderSendLock,
-  cancelPendingAgentSwitchForSession,
-  readPendingAgentSwitchRoute,
-} from '../../maker-ipc/register';
 import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import {
   readImDefaultSettingsFingerprint,
@@ -86,6 +83,7 @@ export interface SessionRouteRow {
   /** Fast 不属于路由; 只有跟随切换用得到(保留任务自己的开关), 回填选择不带它。 */
   fastMode?: boolean | 'ultrafast' | null;
   imDefaultRoute: string | null;
+  pendingModelChoice?: string | null;
   feishuBotAppId: string | null;
   /** 飞书任务的路由键(私聊 open_id 或群 lane `g/{chatId}[/{threadId}]`)。 */
   feishuOpenId?: string | null;
@@ -109,6 +107,7 @@ async function readSessionRouteRow(sessionId: string): Promise<SessionRouteRow |
       effort: sessions.effort,
       fastMode: sessions.fastMode,
       imDefaultRoute: sessions.imDefaultRoute,
+      pendingModelChoice: sessions.pendingModelChoice,
       feishuBotAppId: sessions.feishuBotAppId,
       feishuOpenId: sessions.feishuOpenId,
       workingDir: sessions.workingDir,
@@ -169,7 +168,7 @@ function providerNormalizer(providers: ProviderView[]) {
 
 async function listProviders(): Promise<ProviderView[] | null> {
   try {
-    return await getDesktopProviderService().listProviders({ allowSideEffects: true });
+    return await listImProviders();
   } catch {
     return null;
   }
@@ -262,6 +261,9 @@ export function createDefaultRouteFollower(deps: {
   async function evaluate(sessionId: string, options?: { dryRun?: boolean }): Promise<Evaluation | 'defer-unknown' | null> {
     const row = await readSessionRouteRow(sessionId);
     if (!row || !deps.ownsRow(row)) return null;
+    // The ensuing send owns this choice. A channel default must not stage a
+    // competing switch, including during pre-wiring or after a host restart.
+    if (parseSessionModelChoice(row.pendingModelChoice ?? null)) return null;
     const record = parseImDefaultRouteRecord(row.imDefaultRoute);
     // 用户单独改过路由(墓碑): 永不跟随, 不必解析新默认。
     if (record?.manual) return null;
@@ -282,7 +284,7 @@ export function createDefaultRouteFollower(deps: {
       effort: defaults.effort,
     };
     const current = currentRouteOf(row);
-    const pending = readPendingAgentSwitchRoute(sessionId);
+    const pending = readImRuntimePorts().sessionControl.readPendingAgentSwitchRoute(sessionId);
     const decision = decideImDefaultRoute({
       record,
       current,
@@ -337,7 +339,7 @@ export function createDefaultRouteFollower(deps: {
     await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route, pendingFor(e.target)));
     let outcome: 'applied' | 'staged';
     try {
-      outcome = await applySessionRouteUnderSendLock(
+      outcome = await readImRuntimePorts().sessionControl.applySessionRouteUnderSendLock(
         sessionId,
         // Fast 不属于渠道默认: 保留任务自己的开关, 不拿新任务的固定默认覆盖。
         { ...e.target, agentDeviceId: e.target.agentDeviceId ?? null, fastMode: e.currentFastMode },
@@ -354,7 +356,7 @@ export function createDefaultRouteFollower(deps: {
       // 这次写失败也不能丢「暂缓」结论: 否则外层会继续通用意图应用, 把刚登记的
       // 意图应用到仍在承载后台工作的会话上(PR #5155 review P1)。
       try {
-        const intent = readPendingAgentSwitchRoute(sessionId);
+        const intent = readImRuntimePorts().sessionControl.readPendingAgentSwitchRoute(sessionId);
         if (intent) {
           await writeRecord(
             sessionId,
@@ -384,7 +386,7 @@ export function createDefaultRouteFollower(deps: {
           `default route staged claim write failed; withdrawing intent session=...${sessionId.slice(-8)}: ` +
             (err instanceof Error ? err.message : String(err)),
         );
-        cancelPendingAgentSwitchForSession(sessionId);
+        readImRuntimePorts().sessionControl.cancelPendingAgentSwitchForSession(sessionId);
         try {
           await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route));
         } catch (restoreErr) {
@@ -408,7 +410,7 @@ export function createDefaultRouteFollower(deps: {
   async function applyStaged(sessionId: string, e: Evaluation): Promise<boolean> {
     let outcome: 'applied' | 'staged';
     try {
-      outcome = await applySessionRouteUnderSendLock(sessionId, null, e.current.agentKind);
+      outcome = await readImRuntimePorts().sessionControl.applySessionRouteUnderSendLock(sessionId, null, e.current.agentKind);
     } catch (err) {
       await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route));
       throw err;
@@ -462,7 +464,7 @@ export function createDefaultRouteFollower(deps: {
     try {
       const row = await readSessionRouteRow(sessionId);
       if (!row || !deps.ownsRow(row)) return false;
-      const pending = readPendingAgentSwitchRoute(sessionId);
+      const pending = readImRuntimePorts().sessionControl.readPendingAgentSwitchRoute(sessionId);
       return recordClaimsPendingIntent(
         parseImDefaultRouteRecord(row.imDefaultRoute),
         pending
@@ -492,7 +494,7 @@ export function createDefaultRouteFollower(deps: {
       if (!e) return false;
       switch (e.decision.kind) {
         case 'adopt':
-          if (e.decision.cancelPendingIntent) cancelPendingAgentSwitchForSession(sessionId);
+          if (e.decision.cancelPendingIntent) readImRuntimePorts().sessionControl.cancelPendingAgentSwitchForSession(sessionId);
           await writeRecord(sessionId, buildImDefaultRouteRecord(e.targetFingerprint, e.current));
           return false;
         case 'switch':
@@ -517,7 +519,7 @@ export function createDefaultRouteFollower(deps: {
 
   async function syncBeforeWiring(sessionId: string): Promise<void> {
     try {
-      const release = await acquirePendingAgentSwitchForImSend(sessionId, () => syncUnderLock(sessionId));
+      const release = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForImSend(sessionId, () => syncUnderLock(sessionId));
       release();
     } catch (err) {
       log.warn(
@@ -561,7 +563,10 @@ export async function backfillLegacyImDefaultRoutes(
   config: ImOrchestratorConfig,
   /** 进入时捕获的客户端: 读写全程复用, 不在 await 间隙重读全局(owner 切换后指向新账号)。 */
   dbClient: ReturnType<typeof getDbClient> = getDbClient(),
+  /** Last-moment write admission (owner / desktop hold / abort) for a backfill that spans awaits. */
+  options: { assertWrite?: () => void } = {},
 ): Promise<number> {
+  const assertWrite = options.assertWrite;
   const rows = await dbClient
     .drizzle.select({
       id: sessions.id,
@@ -588,10 +593,13 @@ export async function backfillLegacyImDefaultRoutes(
         isNull(sessions.imDefaultRoute),
       ),
     );
+  // The read itself is an await: a desktop may have taken the profile while it ran.
+  assertWrite?.();
   const legacyRows = rows.filter((row) => isChannelOwnedRow(row, source, { includeRevivable: true }));
   // 没有要补的就不碰供应商目录 —— 目录不可用也挡不住用户的设置保存。
   if (legacyRows.length === 0) return 0;
   const providers = await listProviders();
+  assertWrite?.();
   if (!providers) {
     throw new Error(
       `provider catalog unavailable; cannot backfill ${source} default-route records`,
@@ -617,6 +625,8 @@ export async function backfillLegacyImDefaultRoutes(
         (err instanceof Error ? err.message : String(err)),
     );
   }
+  // Resolving defaults crosses awaits too; refuse before any row is touched.
+  assertWrite?.();
   const normalize = providerNormalizer(providers);
   let count = 0;
   for (const row of legacyRows) {
@@ -628,10 +638,21 @@ export async function backfillLegacyImDefaultRoutes(
       (!!resolvedDefault && sameImDefaultRoute(current, resolvedDefault, normalize)) ||
       sameImDefaultRoute(current, rawDefault, normalize);
     if (!matches) continue;
-    await dbClient
-      .drizzle.update(sessions)
+    // drizzleForWrite binds the guard as the worker transport's dispatch-time preSend: an UPDATE
+    // that is still queued when the profile is handed over refuses before its SQL is sent, while
+    // an in-process client simply executes it right after the synchronous check below.
+    const statement = drizzleForWrite(dbClient, assertWrite)
+      .update(sessions)
       .set({ imDefaultRoute: buildImDefaultRouteRecord(fingerprint, current) })
       .where(and(eq(sessions.id, row.id), isNull(sessions.imDefaultRoute)));
+    // The guard and the statement run in one turn: better-sqlite3 executes run() synchronously, so
+    // a desktop handover cannot slip in through a microtask between the check and the UPDATE. The
+    // desktop's drizzleProxy returns a Promise from the same run(), so await it: a worker RPC
+    // failure must fail the save instead of becoming fire-and-forget.
+    assertWrite?.();
+    const runnable = statement as unknown as { run?: () => unknown };
+    if (typeof runnable.run === 'function') await runnable.run();
+    else await statement;
     count += 1;
   }
   if (count > 0) log.info(`backfilled default route records for ${count} legacy ${source} task(s)`);
@@ -677,6 +698,6 @@ export async function resetImSessionToChannelDefaults(
 ): Promise<void> {
   await withSendToSessionLock(sessionId, async () => {
     await resetSessionToDefaults(sessionId, config, prepared, channel);
-    if (readPendingAgentSwitchRoute(sessionId)) cancelPendingAgentSwitchForSession(sessionId);
+    if (readImRuntimePorts().sessionControl.readPendingAgentSwitchRoute(sessionId)) readImRuntimePorts().sessionControl.cancelPendingAgentSwitchForSession(sessionId);
   });
 }

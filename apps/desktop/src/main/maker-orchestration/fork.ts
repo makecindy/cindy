@@ -10,6 +10,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import type { ForkTarget, ForkOutcome } from '@cindy/maker-shared/fork-request';
 import { eq, and, lt, gt, asc, desc, isNull, or, sql, count } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 import { CodexResumePreparationBlockedError, isCodexHistoryRecoveryRequired } from '@cindy/maker-core';
@@ -30,7 +31,6 @@ import { getDbClient } from '../localDb/client/current';
 import { sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
-import { commitContextRebuild, createMessage } from '../localDb/ipc/messages.js';
 import { getMaker } from '../maker-host/index.js';
 import { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { inferProviderIdForModel } from '../maker-host/provider-route.js';
@@ -39,8 +39,8 @@ import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../shared/agentKind
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { copySessionContextWindowBudget, pruneSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
 import { readBoundClaudeConfigDir } from '../subscription-accounts/store.js';
-import type { AgentMeta, Session } from '../../renderer/lib/ccAgent.types';
-import { buildHandoff, handoffPreviewText, type HandoffSourceMessage } from '../maker-ipc/agentHandoff.js';
+import type { Session } from '../../renderer/lib/ccAgent.types';
+import { buildHandoff, handoffPreviewText } from '../maker-ipc/agentHandoff.js';
 import { assertTaskActionCurrent } from '../maker-ipc/taskActionAuthorization.js';
 import {
   type ClaudeTranscriptAnchorIndex,
@@ -208,103 +208,55 @@ function parseJsonContent(content: string): unknown {
 }
 
 /** 用实际复制的前缀建立交接，和子任务、恢复卡一起原子保存。 */
-function buildCodexForkRecoveryMarker(opts: {
+function buildForkRecoveryMarker(opts: {
   source: { model: string; providerId: string | null; sdkSessionId: string | null };
+  agentKind: ForkEngineKind;
+  reason: NonNullable<ForkNativeSource['rebuildReason']>;
   rows: Array<Pick<ForkTimelineMessage, 'clientId' | 'role' | 'content' | 'createdAt' | 'toolUseId' | 'agentMeta' | 'agentKind'>>;
   targetContextWindow?: number | null;
   newMessageIds: Array<{ clientId: string }>;
   sessionId: string;
   now: number;
+  chatHistoryOnly?: boolean;
 }) {
-  const replay = buildHandoff(opts.rows.filter((row) => row.role !== 'error').map((row) => ({
+  const label = opts.agentKind === 'codex' ? 'Codex' : opts.agentKind === 'pi' ? 'Pi'
+    : opts.agentKind === 'acp' ? 'plugin' : 'Claude Code';
+  const nativeCodexRecovery = !opts.chatHistoryOnly && opts.agentKind === 'codex' && opts.reason === 'native-session-recovery';
+  const handoffRows = opts.rows.filter((row) => row.role !== 'error'
+    && (nativeCodexRecovery || (row.role !== 'context_rebuild' && row.role !== 'agent_switch')));
+  const replay = buildHandoff(handoffRows.map((row) => ({
     role: row.role,
     content: parseJsonContent(row.content),
     createdAt: row.createdAt,
     toolUseId: row.toolUseId,
     agentMeta: row.agentMeta,
   })), {
-    fromLabel: 'Codex',
-    toLabel: 'Codex',
+    fromLabel: label,
+    toLabel: label,
     targetContextWindow: opts.targetContextWindow,
     sessionId: opts.sessionId,
-    reason: 'native-session-recovery',
+    // 新任务不知道原来的空闲间隔，沿用通用的新原生会话交接口径。
+    reason: opts.reason === 'idle-gap' ? 'native-session-recovery' : opts.reason,
   });
   return {
     id: createId(),
     clientId: createId(),
     sourceMessagesDigest: computeForkSourceMessagesDigest(opts.rows),
-    // 导入历史可能有晚于墙钟的合成时间；恢复边界必须排在复制内容之后。
-    createdAt: opts.rows.reduce((latest, row) => Math.max(latest, row.createdAt), opts.now),
+    // fork.session shifts inherited future timestamps before this boundary.
+    // Keep the fresh handoff at wall time so an immediate remote /clear hides it.
+    createdAt: opts.now,
     content: JSON.stringify({
-      reason: 'native-session-recovery',
+      reason: opts.reason,
       consumed: false,
-      sourceAgentKind: 'codex',
+      sourceAgentKind: opts.agentKind,
       sourceModel: opts.source.model,
       sourceProviderId: opts.source.providerId,
-      sourceSdkSessionId: opts.source.sdkSessionId,
+      ...(nativeCodexRecovery ? { sourceSdkSessionId: opts.source.sdkSessionId } : {}),
       sourceUserClientId: opts.newMessageIds[opts.rows.findLastIndex((row) => row.role === 'user')]?.clientId ?? null,
       ...replay,
       handoffPreview: handoffPreviewText(replay.handoff),
     }),
   };
-}
-
-async function seedForkHandoffAfterSameEngineRebuild(opts: {
-  sessionId: string;
-  rows: ForkTimelineMessage[];
-  agentKind: ForkEngineKind;
-  model: string;
-  providerId: string | null;
-  targetContextWindow?: number | null;
-  reason: 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap';
-}): Promise<void> {
-  const handoffMessages: HandoffSourceMessage[] = opts.rows
-    .filter(
-      (row) =>
-        row.role !== 'error' && row.role !== 'context_rebuild' && row.role !== 'agent_switch',
-    )
-    .map((row) => ({
-      role: row.role,
-      content: parseJsonContent(row.content),
-      createdAt: row.createdAt,
-      toolUseId: row.toolUseId,
-      agentMeta: row.agentMeta,
-    }));
-  const lastUser = [...opts.rows].reverse().find((row) => row.role === 'user');
-  // Rebuild framing does not name the engine; plugin engines keep the generic switch-handoff label.
-  const label =
-    opts.agentKind === 'codex' ? 'Codex'
-      : opts.agentKind === 'pi' ? 'Pi'
-        : opts.agentKind === 'acp' ? 'plugin' : 'Claude Code';
-  const { handoff, handoffCoverage } = buildHandoff(handoffMessages, {
-    targetContextWindow: opts.targetContextWindow,
-    fromLabel: label,
-    toLabel: label,
-    sessionId: opts.sessionId,
-    // fork 出的新任务不知道原来隔了多久,空闲间隔边界按「换了干净原生会话」的通用口径交接。
-    reason: opts.reason === 'idle-gap' ? 'native-session-recovery' : opts.reason,
-  });
-  await commitContextRebuild(opts.sessionId, handoff, {
-    reason: opts.reason,
-    handoffCoverage,
-    sourceUserClientId: lastUser?.clientId ?? null,
-    sourceAgentKind: opts.agentKind,
-    sourceModel: opts.model,
-    sourceProviderId: opts.providerId,
-  });
-  await createMessage(opts.sessionId, {
-    clientId: `context-rebuild-card:${createId()}`,
-    role: 'assistant',
-    content: '',
-    agentKind: opts.agentKind === 'cc' ? 'cc' : opts.agentKind,
-    agentMeta: {
-      contextRebuild: {
-        reason: opts.reason,
-        handoff: handoffPreviewText(handoff),
-        handoffCoverage,
-      },
-    } as AgentMeta,
-  });
 }
 
 interface ParsedContextRebuildBoundary {
@@ -477,6 +429,7 @@ async function resolveForkNativeSource(
     clearedAt: number | null;
   },
   target: { createdAt: number; rowid: number },
+  historyTarget?: ForkTarget,
 ): Promise<ForkNativeSource> {
   if (source.clearedAt !== null && target.createdAt <= source.clearedAt) {
     throw forkError('UNSUPPORTED_HISTORY', '目标消息位于已清除的上下文中');
@@ -499,7 +452,7 @@ async function resolveForkNativeSource(
   );
   const rebuildBoundary = invalidated ? parseContextRebuildBoundary(invalidated.content) : null;
   const rebuildReason = rebuildBoundary?.reason ?? null;
-  if (invalidated && !rebuildBoundary) {
+  if (!historyTarget && invalidated && !rebuildBoundary) {
     throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
   }
   const nextSwitch = await client.queryOne<{
@@ -516,6 +469,19 @@ async function resolveForkNativeSource(
       LIMIT 1`,
     positionParams,
   );
+  // An explicitly admitted target starts a fresh engine from Cindy's visible prefix.
+  // Only the segment's exit position matters; missing native metadata cannot block it.
+  // /clear, rewind, owner checks and the frozen message digest still apply upstream.
+  if (historyTarget) {
+    return {
+      ...historyTarget,
+      agentKind: historyTarget.agentKind === 'claude-code' ? 'cc' : historyTarget.agentKind,
+      sdkSessionId: null,
+      nextSwitch: nextSwitch ? { createdAt: nextSwitch.created_at, rowid: nextSwitch.rowid } : null,
+      reuseVendorSession: false,
+      rebuildReason: 'native-session-recovery',
+    };
+  }
   const parsedNextSwitch = nextSwitch ? parseAgentSwitchBoundary(nextSwitch.content) : null;
   const pluginEngineExit = nextSwitch && !parsedNextSwitch
     ? parsePluginEngineSwitchExit(nextSwitch.content)
@@ -770,6 +736,58 @@ function resolveClaudeAssistantAnchor(
 /** resolveCodexTurnAnchor / resolveCodexForkEventTimestamp 只读这几列;rewind 复用同一套边界判定(#4421)。 */
 export type CodexNativeBoundaryRow = Pick<ForkTimelineMessage, 'role' | 'content' | 'agentMeta' | 'createdAt'>;
 
+/**
+ * 宿主合成的 UI 卡片（模型组路由提示、上下文重建卡、模型切换分隔卡、MCP App 卡、
+ * Goal / 评审 / 语音 / 伙伴 / 导入 / Cindy Make 卡片等）也以 role='assistant' 落库，
+ * 但不是底层 Codex turn 的真实模型输出；在解析原生 turn 锚点或事件时间戳时必须跳过，
+ * 否则会遮蔽上一轮真实锚点，或把首轮/重建后的系统提示卡误判成上一轮输出导致回退/
+ * 分叉找不到原生 turn 边界。
+ */
+function isSyntheticCodexAssistantRow(
+  row: Pick<CodexNativeBoundaryRow, 'content' | 'agentMeta'>,
+): boolean {
+  if (row.agentMeta) {
+    try {
+      const meta = JSON.parse(row.agentMeta) as Record<string, unknown> | null;
+      if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+        if (
+          Boolean(meta.pluginModelRoute) ||
+          Boolean(meta.contextRebuild) ||
+          Boolean(meta.modelChange) ||
+          Boolean(meta.mcpApp) ||
+          Boolean(meta.systemCardType) ||
+          Boolean(meta.goalCompletion) ||
+          Boolean(meta.goalNotice) ||
+          Boolean(meta.cindyMakeCompletion) ||
+          Boolean(meta.reviewRun) ||
+          Boolean(meta.scheduleSkip) ||
+          Boolean(meta.voiceCall) ||
+          Boolean(meta.botCollaboration) ||
+          Boolean(meta.botDirectMessage) ||
+          Boolean(meta.botAuthorization) ||
+          Boolean(meta.botStarterOptions) ||
+          Boolean(meta.sessionImport)
+        ) {
+          return true;
+        }
+      }
+    } catch {
+      return false;
+    }
+  }
+  if (row.content && row.content.includes('__cindyMakeCard')) {
+    try {
+      const parsed = JSON.parse(row.content) as Record<string, unknown> | null;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Boolean(parsed.__cindyMakeCard)) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export function resolveCodexTurnAnchor(
   rows: CodexNativeBoundaryRow[],
   sourceSdkSessionId: string,
@@ -788,7 +806,13 @@ export function resolveCodexTurnAnchor(
     if (row.role === 'user' && timelineSdkSessionId === sourceSdkSessionId) {
       return undefined;
     }
-    if (row.role !== 'assistant' || timelineSdkSessionId !== sourceSdkSessionId) continue;
+    if (
+      row.role !== 'assistant' ||
+      timelineSdkSessionId !== sourceSdkSessionId ||
+      isSyntheticCodexAssistantRow(row)
+    ) {
+      continue;
+    }
     const anchor = parseCodexNativeForkAnchor(row.agentMeta);
     // The newest assistant in this native segment is the requested boundary.
     // If that row predates anchors, belongs to a failed turn, or is malformed,
@@ -804,6 +828,7 @@ export function resolveCodexForkEventTimestamp(rows: CodexNativeBoundaryRow[]): 
     // A new native segment has no event to anchor yet. Never borrow time from
     // an earlier engine or the host's handoff marker.
     if (row.role === 'agent_switch' || row.role === 'context_rebuild' || row.role === 'user') return undefined;
+    if (row.role === 'assistant' && isSyntheticCodexAssistantRow(row)) continue;
     // Error rows can be backdated to user.createdAt + 1; user persistence may
     // precede turn/start. Only actual model/tool output proves the turn began.
     if (['assistant', 'tool_use', 'tool_result', 'thinking'].includes(row.role)) {
@@ -818,8 +843,10 @@ export function resolveCodexForkEventTimestamp(rows: CodexNativeBoundaryRow[]): 
  * 归属判定与 resolveCodexTurnAnchor 一致:agent_switch 之前的片段属于其 fromSdkSessionId
  * (切回停泊线程时仍是同一条线程);最近的 context_rebuild 截断更早历史,重建前的
  * agent_switch 不能把归属设回当前线程。
- * 不可解析或没有 fromSdkSessionId 的 switch 视为归属不定,返回 false,调用方不得标记
- * rewindsToNativeThreadStart(与「判定不出就明确失败」的 fail-closed 契约一致)。
+ * 不可解析的 switch 直接返回 false;合法但 fromSdkSessionId 为空(例如首轮发送前就
+ * 触发了模型组跨引擎切换,原引擎尚未运行过任何轮次)的 switch 只把该片段记为归属不明,
+ * 若该片段内确实存在 user 行才 fail-closed 返回 false,前面没有任何 user 行时仍判定
+ * 为当前原生线程的第一轮。
  * rows 必须完整覆盖当前时间线(/clear 之后的可见行 + context_rebuild 标记);窗口被截断时
  * 调用方不得据此判定。
  */
@@ -835,12 +862,17 @@ export function isCodexNativeThreadStart(
       break;
     }
     if (row.role === 'agent_switch') {
-      const owner = parseAgentSwitchBoundary(row.content)?.fromSdkSessionId;
-      if (!owner) return false;
-      timelineSdkSessionId = owner;
+      const boundary = parseAgentSwitchBoundary(row.content);
+      if (!boundary) return false;
+      timelineSdkSessionId = boundary.fromSdkSessionId;
       continue;
     }
-    if (row.role === 'user' && timelineSdkSessionId === sourceSdkSessionId) return false;
+    if (
+      row.role === 'user' &&
+      (timelineSdkSessionId === null || timelineSdkSessionId === sourceSdkSessionId)
+    ) {
+      return false;
+    }
   }
   return true;
 }
@@ -1042,9 +1074,17 @@ async function commitForkSession<T extends ForkSessionArgs>(client: DbClient, in
 export async function forkSessionAtMessage(
   sourceSessionId: string,
   messageClientId: string,
-  options: { sideChat?: boolean; childId?: string } = {},
-): Promise<Session> {
+  options: {
+    sideChat?: boolean; childId?: string; target?: ForkTarget;
+    admitTarget?: (target: ForkTarget) => Promise<ForkTarget>;
+    assertCurrent?: () => Promise<void>;
+    onPrepared?: (snapshot: string) => Promise<void>;
+    onOutcome?: (outcome: ForkOutcome) => Promise<void>;
+    beforeNativeWrite?: (scope: 'local' | 'remote') => Promise<void>;
+  } = {},
+): Promise<Session & { forkOutcome: ForkOutcome }> {
   await assertTaskActionCurrent();
+  await options.assertCurrent?.();
   const dbClient = getDbClient();
   const db = dbClient.drizzle;
 
@@ -1054,7 +1094,7 @@ export async function forkSessionAtMessage(
     .from(sessions)
     .where(eq(sessions.id, sourceSessionId))
     .limit(1);
-  if (!source) {
+  if (!source || source.status === 'deleted') {
     throw forkError('SOURCE_NOT_FOUND', `Source session ${sourceSessionId} 不存在`);
   }
   // Plugin engine segments fork from Cindy's record (resolveForkNativeSource): the child starts a
@@ -1080,7 +1120,8 @@ export async function forkSessionAtMessage(
       rowid: messageRowid,
     })
     .from(messages)
-    .where(and(eq(messages.sessionId, sourceSessionId), eq(messages.clientId, messageClientId)))
+    .where(and(eq(messages.sessionId, sourceSessionId), eq(messages.clientId, messageClientId),
+      isNull(messages.rewindAt), source.clearedAt === null ? undefined : gt(messages.createdAt, source.clearedAt)))
     .limit(1);
   if (!target) {
     throw forkError('MESSAGE_NOT_FOUND', `Message ${messageClientId} 不存在于 ${sourceSessionId}`);
@@ -1089,7 +1130,14 @@ export async function forkSessionAtMessage(
     throw forkError('NOT_USER_MESSAGE', 'fork 只能在 user 或 assistant 消息上发起');
   }
 
-  const forkSource = await resolveForkNativeSource(sourceSessionId, source, target);
+  let selectedTarget: ForkTarget | undefined;
+  if (options.target) {
+    if (!options.admitTarget) throw forkError('UNSUPPORTED_HISTORY', 'History handoff is not supported by this host');
+    selectedTarget = await options.admitTarget(options.target);
+    await options.assertCurrent?.();
+  }
+  const nativeSource = await resolveForkNativeSource(sourceSessionId, source, target, selectedTarget);
+  const forkSource = nativeSource;
   // Plugin engine forks open a fresh session on the same engine (sdkSessionId = null) with a
   // copied-history handoff; when the engine lives on another computer or a received share, that
   // host still runs its full admission on the child's first turn (open / send). Only reject
@@ -1162,6 +1210,8 @@ export async function forkSessionAtMessage(
     .orderBy(asc(messages.createdAt), asc(messageRowid));
 
   const sourceMessagesDigest = computeForkSourceMessagesDigest(sourceMessages);
+  await options.onPrepared?.(JSON.stringify([source.clearedAt, target.id, sourceMessagesDigest, nativeSource]));
+  await options.assertCurrent?.();
 
   // 3. 计算 agent 侧截断信息。
   //
@@ -1280,7 +1330,7 @@ export async function forkSessionAtMessage(
           agentKind,
           model: forkSource.model,
           providerId: forkSource.providerId,
-        });
+        }, options.beforeNativeWrite ? () => options.beforeNativeWrite!('remote') : undefined);
       } catch (error) {
         if (location.direct) await releaseSharedTaskAuthorization(ownerRoute, newSessionId, childGeneration).catch(() => undefined);
         throw error;
@@ -1288,7 +1338,11 @@ export async function forkSessionAtMessage(
     };
     const forkResult = await (forkSource.agentDeviceId
       ? forkRemote()
-      : getMaker().forkSdkSession(agentKind, forkOptions))
+      : (async () => {
+          await options.beforeNativeWrite?.('local');
+          await options.assertCurrent?.();
+          return getMaker().forkSdkSession(agentKind, forkOptions);
+        })())
       .catch((err: unknown) => {
         // 运行 Agent 的电脑明确回「原生分叉失败」(多为锚点已不在当前原生记录里)：电脑在线、
         // 也有权限，只是原生历史接不上，用聊天记录交接。连不上、无权限等其它错误照常上抛。
@@ -1329,7 +1383,13 @@ export async function forkSessionAtMessage(
     ? { createdAt: lastSourceMessage.createdAt, rowid: lastSourceMessage.rowid + 1 }
     : copyBoundary;
   const forkContextTokens = normalizePositiveInt(initialContextTokens);
-  const forkContextWindow = needsHistoryRecovery ? 0 : normalizePositiveInt(source.contextWindow);
+  const pluginEngineFork = forkSource.agentKind === 'acp';
+  const handoffReason = needsHistoryRecovery || claudeHistoryHandoff
+    ? 'native-session-recovery' as const
+    : !forkSource.reuseVendorSession ? forkSource.rebuildReason : undefined;
+  // A plugin fork before its first message has no history to hand over.
+  const needsHandoff = handoffReason && (!pluginEngineFork || sourceMessages.length > 0);
+  const forkContextWindow = needsHandoff || selectedTarget ? 0 : normalizePositiveInt(source.contextWindow);
   const sameContextRoute = forkSource.agentKind === forkEngineKind(source.agentKind) &&
     forkSource.model === source.model && forkSource.providerId === source.providerId;
 
@@ -1339,11 +1399,18 @@ export async function forkSessionAtMessage(
   // A long prefix needs two fresh opaque IDs per row. Use native UUIDs to
   // avoid hashing twice per row on the main thread before the DB worker runs.
   const newMessageIds = sourceMessages.map(() => ({ id: randomUUID(), clientId: randomUUID() }));
-  const recoveryMarker = needsHistoryRecovery ? buildCodexForkRecoveryMarker({
+  // Prepare before creating the child: prefix, pending handoff and recovery card must
+  // commit together. A model-window lookup or any insert failure leaves no partial task.
+  const recoveryMarker = needsHandoff ? buildForkRecoveryMarker({
     source: forkSource, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
-    targetContextWindow: await resolveDesktopHandoffWindow(sourceSessionId, {
-      ...forkSource, agentKind: dbToMakerAgentKind(forkSource.agentKind), remoteHostId: source.remoteHostId,
-    }),
+    agentKind: forkSource.agentKind,
+    chatHistoryOnly: Boolean(selectedTarget),
+    reason: handoffReason,
+    targetContextWindow: pluginEngineFork
+      ? (selectedTarget ? null : source.contextWindow && source.contextWindow > 0 ? source.contextWindow : null)
+      : await resolveDesktopHandoffWindow(sourceSessionId, {
+          ...forkSource, agentKind: dbToMakerAgentKind(forkSource.agentKind), remoteHostId: source.remoteHostId,
+        }),
   }) : undefined;
   // pi 与 codex 一样:uuidMap 空、无 Claude transcript 锚点,跳过 Claude 专用的
   // synthetic uuid 补全 / parentUuid 采集(只有 Claude cc 需要)。
@@ -1363,13 +1430,16 @@ export async function forkSessionAtMessage(
   // 写在事务**之前**：写失败时调用方拿到的失败与「任务还没建出来」是一致的
   // （否则 DB 已提交、调用方却认为整体失败，会留下一个“报了错但存在”的任务）；
   // 事务失败则把刚写的条目撤掉，不留指向不存在任务的孤儿条目。
+  await options.onOutcome?.(newSdkSessionId ? 'native' : 'history-handoff');
   await assertTaskActionCurrent();
+  await options.assertCurrent?.();
   const inheritedBudget = copySessionContextWindowBudget(sourceSessionId, newSessionId);
   const row = await commitForkSession(
     dbClient,
     inheritedBudget,
     {
       sourceSessionId,
+      ...((options.onPrepared || options.target) ? { sourceAnchorClientId: messageClientId } : {}),
       sourceClearedAt: source.clearedAt,
       targetCreatedAt: snapshotBoundary.createdAt,
       targetRowid: snapshotBoundary.rowid,
@@ -1383,7 +1453,7 @@ export async function forkSessionAtMessage(
         // 同一 agent 的 fork 继承 providerId，避免凭证形态漂移；历史跨 agent 片段
         // 没有可靠的 provider 快照，使用 null 跟随目标 agent 的默认 provider。
         providerId: forkSource.providerId,
-        effort: source.effort,
+        effort: selectedTarget?.effort === undefined ? source.effort : selectedTarget.effort as typeof source.effort,
         permissionMode: source.permissionMode,
         status: 'active',
         sdkSessionId: newSdkSessionId,
@@ -1393,7 +1463,7 @@ export async function forkSessionAtMessage(
         contextWindow: forkContextWindow,
         contextWindowRuntime: sameContextRoute && forkContextWindow > 0 && source.contextWindowRuntime === forkContextWindow
           ? forkContextWindow : null,
-        fastMode: forkSource.agentKind === source.agentKind ? source.fastMode : false,
+        fastMode: selectedTarget?.fastMode ?? (forkSource.agentKind === source.agentKind ? source.fastMode : false),
         clearedAt: null,
         pinnedAt: null,
         userSendAt: now,
@@ -1403,7 +1473,7 @@ export async function forkSessionAtMessage(
         // NULL, 子会话被下游当成本地会话处理(本地 transport/MCP 全错)。
         remoteHostId: source.remoteHostId ?? null,
         agentDeviceId: forkSource.agentDeviceId,
-        codexHistoryHasProductPrompt: source.codexHistoryHasProductPrompt,
+        codexHistoryHasProductPrompt: selectedTarget ? false : source.codexHistoryHasProductPrompt,
         parentSessionId: source.id,
         forkedAtMessageId: messageClientId,
         createdAt: now,
@@ -1424,10 +1494,6 @@ export async function forkSessionAtMessage(
   if (!row) {
     throw new Error('Fork session 创建后查询失败');
   }
-  const pluginEngineFork = forkSource.agentKind === 'acp';
-  const handoffReason = claudeHistoryHandoff
-    ? 'native-session-recovery' as const
-    : !needsHistoryRecovery && !forkSource.reuseVendorSession ? forkSource.rebuildReason : undefined;
   if (claudeHistoryHandoff) {
     log.warn('fork: Claude native anchor unavailable, handing off from chat history', {
       sourceSessionId,
@@ -1435,24 +1501,8 @@ export async function forkSessionAtMessage(
       copiedMessages: sourceMessages.length,
     });
   }
-  // A plugin engine fork before the first copied message has no history to hand over.
-  if (handoffReason && (!pluginEngineFork || sourceMessages.length > 0)) {
-    await assertTaskActionCurrent();
-    await seedForkHandoffAfterSameEngineRebuild({
-      sessionId: newSessionId,
-      rows: sourceMessages,
-      agentKind: forkSource.agentKind,
-      model: forkSource.model,
-      providerId: forkSource.providerId,
-      targetContextWindow: pluginEngineFork
-        ? (source.contextWindow && source.contextWindow > 0 ? source.contextWindow : null)
-        : await resolveDesktopHandoffWindow(newSessionId, {
-            ...forkSource, agentKind: dbToMakerAgentKind(forkSource.agentKind), remoteHostId: source.remoteHostId,
-          }),
-      reason: handoffReason,
-    });
-  }
-  return sessionToCamel({ ...row, messageCount: sourceMessages.length + (recoveryMarker ? 1 : 0) });
+  return { ...sessionToCamel({ ...row, messageCount: sourceMessages.length + (recoveryMarker ? 1 : 0) }),
+    forkOutcome: newSdkSessionId ? 'native' : 'history-handoff' };
 }
 
 export async function forkSessionStripEncrypted(sourceSessionId: string): Promise<Session> {
@@ -1571,8 +1621,9 @@ export async function forkSessionStripEncrypted(sourceSessionId: string): Promis
   const now = Date.now();
   const newSessionId = createBusinessSessionId();
   const newMessageIds = sourceMessages.map(() => ({ id: createId(), clientId: createId() }));
-  const recoveryMarker = newSdkSessionId === null ? buildCodexForkRecoveryMarker({
+  const recoveryMarker = newSdkSessionId === null ? buildForkRecoveryMarker({
     source, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
+    agentKind: 'codex', reason: 'native-session-recovery',
     targetContextWindow: await resolveDesktopHandoffWindow(sourceSessionId, { ...source, agentKind: 'codex' }),
   }) : undefined;
   // 任务级窗口档位与普通 fork 同口径继承（同一条任务意图）；这是偏好文件里的条目，

@@ -21,6 +21,7 @@ import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import { extractIpcError } from '@/utils/ipcError';
 import { cn } from '@/lib/utils';
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
+import { MODEL_FIELD_MIN_WIDTH_CLASS } from '@/components/new-chat/modelFieldWidth';
 import { previewModelGroup, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { resolveDeviceModelGroup, useDeviceModelGroups } from '@/features/model-groups/remoteModelGroups';
 import { PermissionSelector } from '@/components/new-chat/PermissionSelector';
@@ -125,14 +126,21 @@ export function PluginTaskPrefs({
   const remoteGroups = useDeviceModelGroups(remote?.deviceId ?? null, !!remote);
   const groupsConfig = remote ? remoteGroups.config ?? MODEL_GROUPS_DEFAULTS : localGroups.config;
   const groupsAvailable = !remote || !!remoteGroups.config;
-  const lastUnifiedTaskRef = useRef<TaskConfig | null>(null);
-  const selectPluginModelGroup = async (selection: ModelGroupSelection) => {
+  const selectPluginModelGroup = async (
+    selection: ModelGroupSelection,
+    context?: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
+  ): Promise<boolean> => {
+    const routeContext = context && Object.keys(context).length > 0 ? context : undefined;
+    const location = showTaskRows ? undefined : { agentDeviceId: null };
     const preview = remote
-      ? await resolveDeviceModelGroup(remote.deviceId, selection, undefined, showTaskRows ? undefined : { agentDeviceId: null })
-      : await previewModelGroup(selection);
-    if (preview?.outcome !== 'routed' || (!showTaskRows && preview.route.agentKind === 'acp')) return;
+      ? await resolveDeviceModelGroup(remote.deviceId, selection, routeContext, location, { dryRun: true })
+      : await previewModelGroup(selection, routeContext, location);
+    if (preview?.outcome !== 'routed' || (!showTaskRows && preview.route.agentKind === 'acp')) {
+      setError(t('settings.ghosts.modelPicker.unavailable'));
+      return false;
+    }
     const isAcp = preview.route.agentKind === 'acp';
-    await save({
+    return save({
       ...config,
       agentKind: preview.route.agentKind,
       providerId: preview.route.providerId,
@@ -164,20 +172,16 @@ export function PluginTaskPrefs({
     allowRemote: remoteRoutesSupported,
     hostDeviceId: remote?.deviceId,
     active: config,
-    onSelect: (selection) => {
-      const next: TaskConfig = {
-        ...config,
-        agentKind: 'acp',
-        providerId: selection.providerId,
-        model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-        agentDeviceId: selection.deviceId ?? null,
-        effort: TASK_EFFORTS.has(selection.effort ?? '') ? selection.effort : undefined,
-        fastMode: false,
-        modelGroup: undefined,
-      };
-      lastUnifiedTaskRef.current = next;
-      return save(next);
-    },
+    onSelect: (selection) => save({
+      ...config,
+      agentKind: 'acp',
+      providerId: selection.providerId,
+      model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+      agentDeviceId: selection.deviceId ?? null,
+      effort: TASK_EFFORTS.has(selection.effort ?? '') ? selection.effort : undefined,
+      fastMode: false,
+      modelGroup: undefined,
+    }),
   });
   const agentDeviceName = agentDeviceId
     ? (routeDevices.devices?.find((device) => device.deviceId === agentDeviceId)?.name ?? null)
@@ -232,13 +236,14 @@ export function PluginTaskPrefs({
   const textCls = appearance === 'plugin' ? 'text-13 leading-5' : 'text-12 leading-4';
   // Label column keeps its own width: a full-width field trigger must never
   // squeeze the label to zero and cover it (its title tooltip then appeared over
-  // the label text).
+  // the label text). Controls are at least 200px (MODEL_FIELD_MIN_WIDTH_CLASS);
+  // when the label and a 200px control no longer fit, the control drops under the label.
   const row = (key: string, control: ReactNode): ReactNode => (
-    <div className="flex min-w-0 items-center gap-4" data-plugin-task-row={key}>
+    <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2" data-plugin-task-row={key}>
       <span className={cn('w-24 shrink-0 text-[var(--text-secondary)]', textCls)}>
         {t(`settings.ghosts.detail.errandPrefs.${key}`)}
       </span>
-      <div className="flex min-w-0 flex-1 items-center gap-2">{control}</div>
+      <div className={cn('flex flex-[1_1_200px] items-center gap-2', MODEL_FIELD_MIN_WIDTH_CLASS)}>{control}</div>
     </div>
   );
 
@@ -247,9 +252,7 @@ export function PluginTaskPrefs({
       disabled={saving || disabled}
       className={cn(
         'ghost-errand-prefs min-w-0 max-w-full flex flex-col gap-3 rounded-xl border px-5 py-4',
-        appearance === 'plugin'
-          ? 'border-[color-mix(in_srgb,var(--border-default)_72%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_82%,var(--surface))]'
-          : 'border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]',
+        'border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]',
       )}
     >
       <div className="flex flex-col gap-1">
@@ -274,6 +277,9 @@ export function PluginTaskPrefs({
         <>
           <div className="min-w-0 flex-1">
             <ModelSelector
+              // 只有快问快答的插件：一次性请求不拉起引擎，也不读推理强度与速度，只选模型(与辅助模型一致)。
+              purpose={showTaskRows ? 'task-config' : 'model-only'}
+              {...(showTaskRows ? {} : { configurationEnabled: false })}
               {...modelSource}
               {...(triggerCatalogDeviceId ? { deviceId: triggerCatalogDeviceId } : {})}
               agentDevice={!isAcpVendor && agentDeviceId ? { deviceId: agentDeviceId, name: agentDeviceName } : undefined}
@@ -287,17 +293,16 @@ export function PluginTaskPrefs({
                   active: config.modelGroup && groupsConfig.routes.some((r) => r.id === config.modelGroup)
                     ? { type: 'route' as const, id: config.modelGroup }
                     : null,
-                  onSelect: (selection: ModelGroupSelection) => { void selectPluginModelGroup(selection); },
-                  onAttach: (selection: ModelGroupSelection) => {
-                    const last = lastUnifiedTaskRef.current;
-                    lastUnifiedTaskRef.current = null;
-                    if (last) void save({ ...last, modelGroup: selection.id });
-                  },
+                  onSelect: (selection: ModelGroupSelection) => selectPluginModelGroup(selection),
+                  onPickMerged: (
+                    selection: ModelGroupSelection,
+                    context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
+                  ) => selectPluginModelGroup(selection, context),
                   ...(remote ? {} : { onManage: () => { window.location.hash = '#/settings?tab=model-groups'; } }),
                 },
               } : {})}
-              onUnifiedSelect={({ engine, providerId, modelId, effort, fast, agentDevice }) => {
-                const next: TaskConfig = {
+              onUnifiedSelect={({ engine, providerId, modelId, effort, fast, agentDevice }) =>
+                save({
                   ...config,
                   agentKind: engine,
                   providerId,
@@ -307,10 +312,8 @@ export function PluginTaskPrefs({
                   effort: TASK_EFFORTS.has(effort ?? '') ? effort : undefined,
                   fastMode: fast,
                   modelGroup: undefined,
-                };
-                lastUnifiedTaskRef.current = next;
-                return save(next);
-              }}
+                })
+              }
               modelId={isAcpVendor ? '' : shownModel}
               effort={isAcpVendor ? ('' as Effort) : shownEffort}
               fastMode={isAcpVendor ? false : shownFast}
@@ -320,9 +323,11 @@ export function PluginTaskPrefs({
               popoverSide="bottom"
               dense={appearance !== 'plugin'}
               ariaContext={t('settings.ghosts.detail.errandPrefs.model')}
+              // 首行「跟随系统辅助模型」就是恢复默认的入口(§1.2)，不再另放「恢复默认模型」按钮。
               fallbackOption={{
                 active: !customized,
                 label: followLabel,
+                badge: t('newChat.modelSelector.follow.badgeFollow'),
                 onSelect: () => (customized ? restoreModel() : undefined),
               }}
               onModelChange={(modelId) => {
@@ -357,19 +362,6 @@ export function PluginTaskPrefs({
               }}
             />
           </div>
-          {customized ? (
-            <Button
-              type="button"
-              variant="secondary"
-              tone="quiet"
-              size="sm"
-              disabled={saving || disabled}
-              className="shrink-0"
-              onClick={() => void restoreModel()}
-            >
-              {t('settings.ghosts.detail.errandPrefs.restoreModel')}
-            </Button>
-          ) : null}
         </>,
       )}
 

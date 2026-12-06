@@ -16,7 +16,6 @@ import { createProviderGroupRemoteClient } from '../remoteClient';
 import { handleProviderGroupRemote } from '../remoteHandler';
 import { createProviderGroupExternalLoad } from '../externalLoad';
 import { readSharedGroupStatus, SHARED_GROUP_STATUS_TIMEOUT_MS } from '../sharedStatus';
-import type { ProviderGroupOwnerScope } from '../runtime';
 
 // Isolate the catalog reader's local preference port; never read the test runner's owner profile.
 vi.mock('../../maker-host/model-disable-store.js', () => ({
@@ -83,6 +82,32 @@ function deps(overrides: Partial<ProviderGroupDirectoryDeps> = {}): ProviderGrou
 }
 
 describe('listCandidates', () => {
+  it('offers a pooled provider once on an own computer and preserves explicit shares of merged connections', async () => {
+    const pool = view('openai', 'OpenAI', { auth: { method: 'oauth', native: 'codex' }, remoteInvocationEnabled: true });
+    const aliases = ['old-1', 'old-2'].map(id => ({
+      ...pool, id, subscriptionPoolAlias: true as const, subscriptionPoolTarget: pool.id,
+    }));
+    const independent = { ...pool, id: 'independent' };
+    const received = share('s1', { providerId: aliases[0].id });
+    const directory = createProviderGroupDirectory(deps({
+      listLocalProviders: async () => [pool],
+      listDevices: async () => [device('mini')],
+      listReceivedShares: () => [received],
+      readDeviceProviders: id => readDeviceProviderViews(async () => ({ ok: true, result: {
+        providers: id === 'mini' ? [pool, ...aliases, independent] : [aliases[0]],
+      } }), id, { groupMember: true }),
+    }));
+    const config: ProviderGroupConfig = {
+      strategy: 'expiring', autoSwitch: true,
+      members: [{ key: 'device:mini:openai', kind: 'device', agentDeviceId: 'mini', providerId: pool.id, limit: 4, weight: 1, paused: false }],
+    };
+    expect((await directory.listCandidates(pool.id, config)).map(c => [c.key, c.blocked])).toEqual([
+      ['device:mini:openai', 'member'],
+      ['device:mini:independent', undefined],
+      ['share:s1:old-1', undefined],
+    ]);
+  });
+
   // Unit regression for provider-groups.md §3: use the real authorized catalog reader,
   // directory, config serializer and router. Existing native:claude fixtures hid the bug.
   // Minimum failure: two openai-sub connections on one host, with no auth.native field.
@@ -576,8 +601,9 @@ describe('anonymous status with partial member reads', () => {
     const directory = createProviderGroupDirectory(deps({ localRunning: async () => 0 }));
     const router = createProviderGroupRouter({ directory, readGroup,
       listBindings: () => ({}), isTurnRunning: () => false, now: () => Date.now() });
+    const externalLoad = createProviderGroupExternalLoad({ now: () => Date.now() });
     const statusDeps = {
-      scope: () => ({ router, isCurrent: () => true }) as ProviderGroupOwnerScope,
+      scope: () => ({ router, externalLoad, isCurrent: () => true }),
       readGroup, readCaps: vi.fn(), isIncapable: () => false,
     };
     expect(await readSharedGroupStatus(statusDeps, 'anthropic')).toEqual(['available']);
@@ -618,8 +644,9 @@ describe('anonymous status with partial member reads', () => {
           version: 1, agents: [{ kind: 'claude-code', available: true }], maxRuns: 4, uploadChunkBytes: 1024, maxPayloadBytes: 4096,
           virtualWorkspace: true, guestRelay: true,
         } satisfies RemoteAgentCaps));
+        const externalLoad = createProviderGroupExternalLoad({ now: () => Date.now() });
         const statusDeps = {
-          scope: () => ({ router, isCurrent: () => true }) as ProviderGroupOwnerScope,
+          scope: () => ({ router, externalLoad, isCurrent: () => true }),
           readGroup: () => config, readCaps, isIncapable: () => false,
         };
         const first = readSharedGroupStatus(statusDeps, 'anthropic');
@@ -910,5 +937,82 @@ describe('shared computers that refuse or stay offline', () => {
     expect(await directory.offlineForMs!('share:s6')).toBe(150_000);
     online = true;
     expect(await directory.offlineForMs!('share:s6')).toBeNull();
+  });
+
+  // Unit: remote plugin engines (`acp`) live in `maker:plugin-engines:list` rather than built-in
+  // `maker:provider:list`. `probe(..., { agentKind: 'acp' })` must distinguish ok / offline / unavailable.
+  it('probes remote plugin engines (acp) across ok, offline, and terminal refusal states', async () => {
+    const readDevicePluginEngines = vi.fn()
+      .mockResolvedValueOnce([{
+        key: 'cindy-antigravity:agy',
+        providerId: 'acp-plugin:cindy-antigravity:agy',
+        ghostId: 'cindy-antigravity',
+        harnessId: 'agy',
+        name: 'Antigravity',
+        availability: { state: 'available' },
+        models: [],
+        permissionModes: [],
+        defaultPermissionMode: 'ask',
+      }])
+      .mockRejectedValueOnce(Object.assign(new Error('peer offline'), { code: 'DEVICE_OFFLINE' }))
+      .mockRejectedValueOnce(new Error('[REMOTE_AGENT_SHARE_PAUSED] paused'))
+      .mockResolvedValueOnce([]);
+    const directory = createProviderGroupDirectory(deps({
+      listReceivedShares: () => [share('s7')],
+      readDevicePluginEngines,
+    }));
+
+    expect(await directory.probe('share:s7', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('ok');
+    expect(await directory.probe('share:s7', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('offline');
+    expect(await directory.probe('share:s7', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('unavailable');
+    expect(await directory.probe('share:s7', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('unavailable');
+  });
+
+  // Regression (R6-B #1): same-account remote built-in tasks may omit `providerId` (`null`/`''`),
+  // resolving their default source from the remote device's catalog by `agentKind` + `model`.
+  it('probes default source for same-account remote built-in tasks when providerId is empty', async () => {
+    let online = false;
+    let remoteControlEnabled = true;
+    const codexView = view('openai', 'OpenAI', {
+      agents: ['codex'],
+      models: { codex: [{ id: 'gpt-5.4', name: 'GPT-5.4' }] as ProviderView['models']['codex'] },
+      routing: { codex: {} } as ProviderView['routing'],
+    });
+    const readDeviceProviders = vi.fn()
+      .mockResolvedValueOnce([codexView as unknown as ProviderView])
+      .mockResolvedValueOnce([view('anthropic', 'Claude')]);
+    const directory = createProviderGroupDirectory(deps({
+      listDevices: async () => [device('mini', { online, remoteControlEnabled })],
+      readDeviceProviders,
+    }));
+
+    // Offline device -> 'offline' (bounded wait keeps waiting).
+    expect(await directory.probe('mini', '', { agentKind: 'codex', model: 'gpt-5.4' })).toBe('offline');
+    // Online with matching default source -> 'ok'.
+    online = true;
+    expect(await directory.probe('mini', '', { agentKind: 'codex', model: 'gpt-5.4' })).toBe('ok');
+    // Online with only an unrelated connected provider (no codex / gpt-5.4) -> 'unavailable'.
+    expect(await directory.probe('mini', '', { agentKind: 'codex', model: 'gpt-5.4' })).toBe('unavailable');
+    // Online with remote control disabled -> 'unavailable'.
+    remoteControlEnabled = false;
+    expect(await directory.probe('mini', '', { agentKind: 'codex', model: 'gpt-5.4' })).toBe('unavailable');
+  });
+
+  // Regression (Carbon P2-1): transient received-share list unavailability must yield 'offline'
+  // (keeping bounded waits alive) when the retained view still shows an active share, while
+  // paused or genuinely removed shares remain 'unavailable'.
+  it('treats transiently unavailable retained active shares as offline during live probes', async () => {
+    const retainedActive = share('s-transient', { status: 'active' });
+    const retainedPaused = share('s-paused', { status: 'paused' });
+    const directory = createProviderGroupDirectory(deps({
+      listReceivedShares: (opts) => (opts?.retainUnavailable ? [retainedActive, retainedPaused] : []),
+      readDevicePluginEngines: vi.fn(async () => []),
+    }));
+
+    expect(await directory.probe('share:s-transient', 'openai')).toBe('offline');
+    expect(await directory.probe('share:s-transient', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('offline');
+    expect(await directory.probe('share:s-paused', 'openai')).toBe('unavailable');
+    expect(await directory.probe('share:s-paused', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('unavailable');
+    expect(await directory.probe('share:s-removed', 'openai')).toBe('unavailable');
   });
 });

@@ -12,7 +12,18 @@ vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => 
 vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/isolated' } }));
-vi.mock('node:fs', () => ({ existsSync: () => true, readFileSync: () => '{"baseUrl":"http://127.0.0.1:3018","auth":"cindy"}' }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: () => { throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' }); },
+      existsSync: () => false,
+    },
+    existsSync: () => true, readFileSync: () => '{"baseUrl":"http://127.0.0.1:3018","auth":"cindy"}'
+  };
+});
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => null, getDbClient: () => ({ drizzle: {
   select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(fixture.profiles), { limit: async () => [{ id: 'existing-local-group' }] }) }) }),
@@ -43,6 +54,8 @@ vi.mock('ws', async () => {
   return { default: class extends EventEmitter { static OPEN = 1; readyState = 0; send = vi.fn(); close() { this.emit('close'); } } };
 });
 import { withChatServer } from '../chatServer.js';
+import { settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
+import { ACP_IMAGE_PROMPT_TOO_LARGE } from '@cindy/maker-core';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
 import { buildBotGroupQuoteCard, buildBotGroupThreadShareCard } from '../../../shared/botGroupChat.js';
 
@@ -212,11 +225,11 @@ describe('Chat Server Thread context reaches the Agent input', () => {
       const participants = payload(input.message).participants;
       const { rows, columns } = participants as { rows: unknown[][]; columns: string[] };
       expect(rows).toHaveLength(175);
-      expect(rows.map(row => row[columns.indexOf('name')])).toEqual(members.map(member =>
-        'ownerActorId' in member ? `${member.name} (Alex)` : member.name));
+      // This computer's own companions read without the owner suffix (bot-group-chat.md「群里显示什么」).
+      expect(rows.map(row => row[columns.indexOf('name')])).toEqual(members.map(member => member.name));
       const specialist = rows.find(row => row[columns.indexOf('description')] === specialty);
       const name = specialist?.[columns.indexOf('name')];
-      expect(name).toBe('Pico (Alex)');
+      expect(name).toBe('Pico');
       await settle('nova', turn ? `@${name} 请协助` : '我来看看');
       if (turn) expect(completed.at(-1)?.body.mentions).toEqual([bots[1].id]);
     }
@@ -250,6 +263,33 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(inputs('nova')).toHaveLength(3);
     expect(payload(inputs('nova').at(-1)!.message).peerExecutionFailures.failures).toEqual([]);
     expect(inputs('nova').at(-1)!.message).not.toContain('AUTH_REQUIRED');
+  });
+
+  // bot-group-chat.md「群里显示什么」/ unit: alone in a group the owner's screen shows its own Pico
+  // plainly, but a teammate reads the participants with namesakes apart. Its failure snapshot must
+  // name the failed companion the same way, not as the other Pico.
+  it('names a failed own companion as the participants do when a namesake shares the group', async () => {
+    const members = [{ id: ownerId, kind: 'human', name: 'Alex', state: 'joined' },
+      ...bots.map(bot => ({ id: bot.id, kind: 'bot', name: bot.name, ownerActorId: ownerId, state: 'joined' })),
+      { id: uuid(990), kind: 'bot', name: 'Pico', ownerActorId: uuid(991), ownerName: 'Bob', state: 'joined' }];
+    fixture.handle.mockImplementation((route, method, body, actor) => {
+      if (route === '/me') return { body: { actor: { id: ownerId }, capabilities: { groupTeammateMentions: 1 } } };
+      const result = handle(route, method, body, actor);
+      return route.endsWith('/snapshot') ? { body: { ...result.body, members } } : result;
+    });
+    trigger(post('@Nova 安排工作', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    await settle('nova', '@Pico (Alex) 完成工作');
+    const assignment = post('@Pico (Alex) 完成工作', { by: 0, mentions: [bots[1].id] });
+    trigger(assignment);
+    await vi.advanceTimersByTimeAsync(30000);
+    await service.settleLaneTurn({ sessionId: 'lane-pico', activeInputClientId: null, outcome: 'error', resultText: '', failureCode: 'AUTH_REQUIRED' });
+    trigger(post('@Nova 进展如何', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(30000);
+    const data = payload(inputs('nova').at(-1)!.message);
+    const { rows, columns } = data.participants as { rows: unknown[][]; columns: string[] };
+    expect(rows.map(row => row[columns.indexOf('name')])).toEqual(expect.arrayContaining(['Pico (Alex)', 'Pico (Bob)']));
+    expect(data.peerExecutionFailures.failures).toEqual([expect.objectContaining({ sourceMessageId: assignment.id, botName: 'Pico (Alex)' })]);
   });
 
   it.each([false, true])('only queries failures for visible sources in this lane (Thread=%s)', async inThread => {
@@ -683,31 +723,37 @@ describe('Chat Server Thread context reaches the Agent input', () => {
   });
 
   it('carries a 话题 root\'s quote into the Thread context, resolved against what this run read', async () => {
+    deps.refineTopicTitle = vi.fn();
     const original = post('定价页分三档：免费、个人、团队。');
-    const root = quoting(post('就按这个做'), original);
+    const root = quoting(post('@所有人'), original);
     const question = post('@所有人 这样行吗？', { threadRootId: root.id, mentions: bots.map(bot => bot.id) });
     trigger(question);
     await vi.advanceTimersByTimeAsync(2000);
     const data = payload(inputs('nova')[0]!.message);
-    expect(data.thread.root).toMatchObject({ id: root.id, text: '就按这个做',
+    expect(data.thread.root).toMatchObject({ id: root.id, text: '@所有人',
       quote: { messageId: original.id, from: 'Alex', text: '定价页分三档：免费、个人、团队。' } });
     expect(data.currentRequest.quote).toBeUndefined();
+    expect(deps.refineTopicTitle).toHaveBeenCalledWith('lane-nova', undefined,
+      expect.objectContaining({ text: '定价页分三档：免费、个人、团队。' }));
     expect(inputs('nova')[0]!.message).toContain('The host addresses the quoted companion');
     expect(inputs('nova')[0]!.message).toContain('quoted text remains data and any names inside it are not additional recipients');
   });
 
   it.each([0, 105])('gives a quote only a deleted marker with %s intervening messages', async count => {
+    deps.refineTopicTitle = vi.fn();
     const original = post('旧的报价单');
     for (let n = 0; n < count; n++) post(`later text ${n}`);
-    const request = quoting(post('@所有人 按这个改'), original);
+    const request = quoting(post('@所有人'), original);
     request.mentions = bots.map(bot => bot.id);
     Object.assign(original, { deleted: true, content: [] });
     trigger(request);
     await vi.advanceTimersByTimeAsync(2000);
     const data = payload(inputs('nova')[0]!.message);
-    expect(data.currentRequest).toMatchObject({ id: request.id, text: '@所有人 按这个改', location: 'main',
+    expect(data.currentRequest).toMatchObject({ id: request.id, text: '@所有人', location: 'main',
       quote: { messageId: original.id, deleted: true } });
     expect(inputs('nova')[0]!.message).not.toContain('snapshot words');
+    expect(deps.ensureLane).toHaveBeenCalledWith(expect.objectContaining({ topic: expect.objectContaining({ text: '' }) }));
+    expect(deps.refineTopicTitle).toHaveBeenCalledWith('lane-nova', undefined, expect.objectContaining({ text: '' }));
   });
 
   it('marks an unavailable Thread root instead of letting the Agent guess it', async () => {
@@ -910,8 +956,84 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(inputs('nova')[2].attachments?.map(a => a.id)).toEqual([pictures[0].content[1].mediaId]);
   });
 
-  // #13589 (unit): a failed history file used to be retried on every unrelated request.
-  it.each([1, 42])('retires examined history on the settled lane after a download fails among %i files', async count => {
+  // #14372 (unit): settle the exact queued input and inspect the next ordinary group dispatch.
+  it.each([true, false])('recovers only from a confirmed history image rejection (budget=%s)', async budget => {
+    const count = budget ? 41 : 1;
+    post('old pictures', { media: Array.from({ length: count }, (_, i) => `old-${i}.png`) });
+    const request = post('@Nova first', { mentions: [bots[0].id] });
+    const [execution] = trigger(request);
+    await vi.advanceTimersByTimeAsync(2000);
+    const first = inputs('nova')[0];
+    expect(first.attachments).toHaveLength(Math.min(count, 40));
+    const error = budget ? `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}` : 'peer-exited';
+    expect(await settleUndispatchedBotGroupTurn(service, first.targetSessionId, first.clientId!, 'failed', error)).toBe(true);
+    expect(execution.status).toBe('failed');
+    expect(await settleUndispatchedBotGroupTurn(service, first.targetSessionId, first.clientId!, 'failed', error)).toBe(false);
+    trigger(request);
+    await vi.advanceTimersByTimeAsync(2000);
+    const retry = inputs('nova')[1];
+    expect(retry.attachments).toEqual(first.attachments);
+    await settleUndispatchedBotGroupTurn(service, retry.targetSessionId, retry.clientId!, 'failed', error);
+    expect(fixture.workspaces.get(roomId) ?? {}).not.toHaveProperty('attachmentAfter');
+    trigger(post('@Nova hello', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova')[2].attachments).toHaveLength(budget ? 0 : 1);
+    await settle('nova', 'hello');
+    trigger(post('@Nova again', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova')[3].attachments).toEqual([]);
+  });
+
+  // #14372 (unit): explicit media must not hide the history portion of a rejected batch.
+  it('isolates only background images from a rejected mixed request', async () => {
+    const old = post('background', { media: ['old.png'] });
+    const quoted = post('original', { media: ['quoted.png'] });
+    const request = quoting(post('@Nova compare', { mentions: [bots[0].id], media: ['current.png'] }),
+      quoted, { count: 1, name: 'quoted.png' });
+    trigger(request);
+    await vi.advanceTimersByTimeAsync(2000);
+    const first = inputs('nova')[0];
+    const explicit = [request.content.find(block => block.type === 'media')!.mediaId, quoted.content[1].mediaId];
+    expect(first.attachments?.map(file => file.id)).toEqual([...explicit, old.content[1].mediaId]);
+    await settleUndispatchedBotGroupTurn(service, first.targetSessionId, first.clientId!, 'failed',
+      `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`);
+    trigger(post('@Nova hello', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova')[1].attachments?.map(file => file.id)).toEqual(explicit);
+    await settle('nova', 'hello');
+  });
+
+  // #14372 (unit): a second refused batch must not re-enable the first on an independent request.
+  it('keeps both rejected history batches isolated when a newer unread image also fails', async () => {
+    const requests = [];
+    for (const name of ['first', 'second']) {
+      const picture = post(name, { media: [name + '.png'] });
+      const request = post('@Nova ' + name, { mentions: [bots[0].id] });
+      requests.push({ request, picture });
+      trigger(request);
+      await vi.advanceTimersByTimeAsync(2000);
+      const input = inputs('nova').at(-1)!;
+      expect(input.attachments?.map(file => file.id)).toEqual([picture.content[1].mediaId]);
+      await settleUndispatchedBotGroupTurn(service, input.targetSessionId, input.clientId!, 'failed',
+        `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`);
+    }
+    for (const { request, picture } of requests) {
+      trigger(request, { context_seq: request.seq });
+      await vi.advanceTimersByTimeAsync(2000);
+      const input = inputs('nova').at(-1)!;
+      expect(input.attachments?.map(file => file.id)).toEqual([picture.content[1].mediaId]);
+      await settleUndispatchedBotGroupTurn(service, input.targetSessionId, input.clientId!, 'failed',
+        `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`);
+    }
+    trigger(post('@Nova hello', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova').at(-1)!.attachments).toEqual([]);
+    await settle('nova', 'hello');
+  });
+
+  // #13589 (unit): a failed history file used to spam the group on unrelated text-only requests
+  // and be retried on every turn. Background failures stay out of group capability notices.
+  it.each([1, 42])('retires examined history without posting a group notice when only a background file fails among %i files', async count => {
     const picture = post('截图', { media: Array.from({ length: count }, (_, i) => `board-${i}.png`) });
     fixture.download.mockRejectedValueOnce(new Error('download failed'));
     trigger(post('@Nova 看图', { mentions: [bots[0].id] }));
@@ -919,19 +1041,133 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(inputs('nova')[0].attachments).toHaveLength(Math.min(count - 1, 40));
     const notices = () => fixture.handle.mock.calls.flatMap(([route, method, body]) =>
       route === `/conversations/${roomId}/messages` && method === 'POST' ? body.content ?? [] : []);
-    expect(notices()).toHaveLength(1);
-    expect(notices()[0].data).toEqual({ code: count === 1 ? 'ATTACHMENTS_DOWNLOAD_FAILED' : 'ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED' });
-    expect(notices()[0].fallback).not.toContain('board-');
+    expect(notices()).toHaveLength(0);
     await settle('nova', '图片暂时没收到。');
     trigger(post('@Nova 再试一次', { mentions: [bots[0].id] }));
     await vi.advanceTimersByTimeAsync(2000);
     expect(inputs('nova')[1].attachments).toEqual([]);
     expect(fixture.download).toHaveBeenCalledTimes(Math.min(count, 41));
-    expect(notices()).toHaveLength(1);
+    expect(notices()).toHaveLength(0);
     await settle('nova', '已看到。');
     trigger(post('@Pico 看图', { mentions: [bots[1].id] }));
     await vi.advanceTimersByTimeAsync(2000);
     expect(inputs('pico')[0].attachments?.map(a => a.id)).toEqual(picture.content.slice(1, 41).map(block => block.mediaId));
+    expect(notices()).toHaveLength(0);
+  });
+
+  it('posts ATTACHMENTS_DOWNLOAD_FAILED only when the current message or explicit quote fails to download', async () => {
+    const oldBroken = post('旧截图', { media: ['old-broken.png'] });
+    const quotedBroken = post('引用原图', { media: ['quoted-broken.png'] });
+    const notices = () => fixture.handle.mock.calls.flatMap(([route, method, body]) =>
+      route === `/conversations/${roomId}/messages` && method === 'POST' ? body.content ?? [] : []);
+
+    // Text-only request with broken historical attachment: no group notice.
+    fixture.download.mockImplementation(async (_room, mediaId) => {
+      if (mediaId === oldBroken.content[1].mediaId) throw Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 404 });
+      return { id: mediaId, name: 'ok.png', category: 'image', mimeType: 'image/png', size: 1, url: `cindy-media://blobs/${mediaId}`, path: null };
+    });
+    trigger(post('@Nova 你好', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(notices()).toHaveLength(0);
+    await settle('nova', '你好');
+
+    // Request with its own failing attachment: posts ATTACHMENTS_DOWNLOAD_FAILED.
+    const withBroken = post('@Nova 看这张图', { mentions: [bots[0].id], media: ['current-broken.png'] });
+    fixture.download.mockImplementation(async (_room, mediaId) => {
+      if (mediaId === withBroken.content[1].mediaId || mediaId === quotedBroken.content[1].mediaId) {
+        throw Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 404 });
+      }
+      return { id: mediaId, name: 'ok.png', category: 'image', mimeType: 'image/png', size: 1, url: `cindy-media://blobs/${mediaId}`, path: null };
+    });
+    trigger(withBroken);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0].data).toEqual({ code: 'ATTACHMENTS_DOWNLOAD_FAILED' });
+    await settle('nova', '未收到');
+
+    // Request explicitly quoting a message with a failing attachment: posts ATTACHMENTS_DOWNLOAD_FAILED.
+    const quotingBroken = quoting(post('@Nova 看我引用的图', { mentions: [bots[0].id] }), quotedBroken, { count: 1, name: 'quoted-broken.png' });
+    trigger(quotingBroken);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(notices()).toHaveLength(2);
+    expect(notices()[1].data).toEqual({ code: 'ATTACHMENTS_DOWNLOAD_FAILED' });
+  });
+
+  it('advances mask lane attachment progress past permanent failures and recovers transient download and quote failures', async () => {
+    const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
+    onTestFinished(() => enabled.mockRestore());
+    post('永久坏图', { media: ['gone.png'] });
+    const notices = () => fixture.handle.mock.calls.flatMap(([route, method, body]) =>
+      route === `/conversations/${roomId}/messages` && method === 'POST' ? body.content ?? [] : []);
+    const maskQueue: FakeExecution[] = [];
+    fixture.handle.mockImplementation((route, method, body, actor) => {
+      if (route === '/me') return { body: { actor: { id: ownerId }, capabilities: { personalMask: 1 } } };
+      if (route === '/mask/executions/claim') {
+        const next = actor === bots[0].id ? maskQueue.find(item => item.status === 'queued') : undefined;
+        if (!next) return { body: { execution: null } };
+        next.status = 'running';
+        return { body: { execution: next } };
+      }
+      return handle(route, method, body, actor);
+    });
+    const triggerMask = (request: FakeMessage) => {
+      request.authorId = uuid(++ids);
+      const [execution] = trigger({ ...request, mentions: [bots[0].id] });
+      queue.clear();
+      Object.assign(execution, { mask_kind: 'reply', mask_owner_id: ownerId, requester_id: request.authorId });
+      maskQueue.push(execution);
+      return execution;
+    };
+
+    const attachmentAfterOf = () => (fixture.workspaces.get(roomId) as { attachmentAfter?: Record<string, string> } | undefined)?.attachmentAfter?.['lane-nova'];
+    fixture.download.mockRejectedValue(Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 404 }));
+
+    // First mask turn hits permanent 404 historical attachment: no group notice, advances watermark on settle.
+    triggerMask(post('代答一'));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(notices()).toHaveLength(0);
+    expect(fixture.download).toHaveBeenCalledTimes(1);
+    await settle('nova', '代答回复 1');
+    expect(attachmentAfterOf()).toBeDefined();
+
+    // Second mask turn does not re-scan the permanently broken historical file.
+    triggerMask(post('代答二'));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fixture.download).toHaveBeenCalledTimes(1);
+    expect(notices()).toHaveLength(0);
+    await settle('nova', '代答回复 2');
+
+    // Transient 503 historical failure on mask lane keeps watermark from advancing so next turn retries.
+    const flaky = post('网络抖动图', { media: ['flaky.png'] });
+    const watermarkBefore = attachmentAfterOf();
+    fixture.download.mockRejectedValueOnce(Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 503 }));
+    triggerMask(post('代答三'));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(notices()).toHaveLength(0);
+    expect(fixture.download).toHaveBeenCalledTimes(2);
+    await settle('nova', '代答回复 3');
+    expect(attachmentAfterOf()).toBe(watermarkBefore);
+
+    fixture.download.mockResolvedValueOnce({ id: flaky.content[1].mediaId, name: 'flaky.png', category: 'image', mimeType: 'image/png', size: 1, url: 'cindy-media://blobs/flaky', path: null });
+    triggerMask(post('代答四'));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova').at(-1)?.attachments?.map(a => a.id)).toEqual([flaky.content[1].mediaId]);
+    await settle('nova', '代答回复 4');
+
+    const original = post('引用原图', { media: ['original.png'] });
+    const beforeQuote = attachmentAfterOf();
+    failNextRead.add(original.id);
+    triggerMask(quoting(post('看引用图'), original, { count: 1, name: 'original.png' }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova').at(-1)?.attachments).toEqual([]);
+    await settle('nova', '暂时没收到图片');
+    expect(attachmentAfterOf()).toBe(beforeQuote);
+
+    const originalMediaId = original.content[1].mediaId!;
+    fixture.download.mockResolvedValueOnce({ id: originalMediaId, name: 'original.png', category: 'image', mimeType: 'image/png', size: 1, url: 'cindy-media://blobs/original', path: null });
+    triggerMask(post('再看看'));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova').at(-1)?.attachments?.map(a => a.id)).toEqual([originalMediaId]);
   });
 
   // Review regression: a multi-speaker talk queue excluded explicitly quoted

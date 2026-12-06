@@ -24,6 +24,7 @@ import { Switch } from '@/components/ui/switch';
 import { useCodexMicroGuard } from '@/hooks/useCodexMicroGuard';
 import { useWorkLouderCodex } from '@/hooks/useWorkLouderCodex';
 import { useSkillhub } from '@/features/skillhub/hooks/useSkillhub';
+import { keyboardShortcutsSettings } from './KeyboardShortcutsSection.settings-search';
 import {
   InputDeviceBotStatusNotice,
   useInputDeviceBotCatalog,
@@ -34,7 +35,6 @@ import {
   WorkLouderCodexBotSelect,
   captureWorkLouderBotOrderSnapshot,
   resolveWorkLouderBotBinding,
-  workLouderLayoutSearchTarget,
   type WorkLouderBotCatalog,
   type WorkLouderBotOrderSnapshot,
   type WorkLouderBotTarget,
@@ -732,7 +732,7 @@ export function WorkLouderCodexSettings({
           </SettingsCard>
 
           <SettingsCard
-            id={workLouderLayoutSearchTarget}
+            id={keyboardShortcutsSettings.workLouderBotBinding.targetId}
             className="flex flex-col gap-3 p-4"
           >
             <div className="flex items-start justify-between gap-3">

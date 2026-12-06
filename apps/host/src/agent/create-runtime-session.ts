@@ -41,6 +41,7 @@ export interface HostRuntimeSessionCreatePorts {
     maker: Pick<Maker, 'createSession'> & { listAvailableAgents?: Maker['listAvailableAgents'] };
     hasEngine?(kind: 'claude-code' | 'codex' | 'pi' | 'acp'): boolean;
   } | null;
+  isPiSelectionInvalid(): boolean;
   /** The send path's provider group refusal (send-preflight.ts createHostProviderExecutionCheck). */
   assertProviderExecutionSupported(id: string, providerId?: string | null, nativeId?: string | null): void;
   admitLocalRoute(opts: LocalRouteAdmissionOpts): Promise<void>;
@@ -48,19 +49,21 @@ export interface HostRuntimeSessionCreatePorts {
   readStoredSession(id: string): Promise<StoredTaskRow | null>;
 }
 
-export function throwAgentBinaryNotReady(): never {
+export function throwHostEngineUnavailable(piSelectionInvalid: boolean): never {
+  if (piSelectionInvalid) {
+    throwIpcError('PRECONDITION_FAILED', 'pi_selection_invalid: Could not create the task.');
+  }
   throwIpcError('PRECONDITION_FAILED', 'binary_not_ready: No Agent engine is available on this computer. Install an engine and restart Cindy.');
 }
 
 export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePorts, input: unknown) {
   const { serverDeps, getAgentGraph, assertProviderExecutionSupported, admitLocalRoute, readStoredSession } = ports;
   const initialGraph = getAgentGraph();
-  const hasAnyEngine = Boolean(initialGraph && (
-    typeof initialGraph.hasEngine === 'function'
-      ? (initialGraph.maker.listAvailableAgents?.().length ?? 0) > 0 || initialGraph.hasEngine('acp')
-      : (initialGraph.maker.listAvailableAgents?.().length ?? 1) > 0
-  ));
-  if (!hasAnyEngine) throwAgentBinaryNotReady();
+  if (!initialGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is not ready');
+  const hasAnyEngine = typeof initialGraph.hasEngine === 'function'
+    ? (initialGraph.maker.listAvailableAgents?.().length ?? 0) > 0 || initialGraph.hasEngine('acp')
+    : (initialGraph.maker.listAvailableAgents?.().length ?? 1) > 0;
+  if (!hasAnyEngine) throwHostEngineUnavailable(ports.isPiSelectionInvalid());
   const scope = activeOwnerScopeKey();
   const raw = input as { id?: unknown; workspaceKind?: unknown; workingDir?: unknown } | null;
   // The dialogue parser can create a directory. Check a supplied id before that

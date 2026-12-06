@@ -20,7 +20,6 @@ import path from 'node:path';
 import { PUSH_FORWARD_ALLOWLIST } from '@cindy/device-link';
 import { createTurnExecutor } from './turn-executor.mjs';
 import { createHostUsageRecording } from './usage-recording.ts';
-import { PHASE1_UNFORWARDED_USAGE_CHANNELS, INTENTIONALLY_FORWARDED_USAGE_CHANNELS, withoutPhaseOneUsagePushes } from './usage-push-channels.ts';
 import { createHostMessageStore } from '../message-store.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
@@ -402,24 +401,31 @@ test('usage-recording: a new runtime after close starts its cumulative baseline 
   assert.equal(h.added().task.amount ?? 0, 0);
 });
 
-// Case 14: phase 1 usage pushes stay off the device-link; other pushes go as before. Every forwardable
-// `usage:` channel is classified, so a new one cannot slip through.
-test('usage-recording: the device-link tap drops the phase 1 usage channels and forwards the rest', async () => {
+// Case 14: usage pushes are forwarded through the device-link tap (phase 1 filter lifted).
+test('usage-recording: the device-link tap forwards usage channels and turn spend/cost broadcasts', async () => {
   const usageChannels = [...PUSH_FORWARD_ALLOWLIST].filter(channel => channel.startsWith('usage:'));
-  for (const channel of usageChannels) {
-    assert.ok(PHASE1_UNFORWARDED_USAGE_CHANNELS.has(channel) !== INTENTIONALLY_FORWARDED_USAGE_CHANNELS.has(channel), channel);
-  }
-  for (const channel of [...PHASE1_UNFORWARDED_USAGE_CHANNELS, ...INTENTIONALLY_FORWARDED_USAGE_CHANNELS.keys()]) {
-    assert.ok(PUSH_FORWARD_ALLOWLIST.has(channel), `${channel} is not forwardable at all`);
-  }
+  assert.ok(usageChannels.includes('usage:session-spend-changed'));
+  assert.ok(usageChannels.includes('usage:message-turn-cost'));
   const forwarded = [];
-  broadcastTap.setBroadcastTapListener(withoutPhaseOneUsagePushes((channel, payload) => { forwarded.push(channel); }));
+  broadcastTap.setBroadcastTapListener((channel, payload) => { forwarded.push({ channel, payload }); });
   try {
-    await recordSessionTurnSpend('task-1', { amount: 1, currency: 'USD', approximate: false, kind: 'actual-cost' });
-    const other = [...PUSH_FORWARD_ALLOWLIST].find(channel => !channel.startsWith('usage:'));
-    broadcastTap.tapWindowBroadcast(other, {});
-    for (const channel of PHASE1_UNFORWARDED_USAGE_CHANNELS) broadcastTap.tapWindowBroadcast(channel, {});
-    assert.deepEqual(forwarded, [other]);
+    const h = harness();
+    await h.begin();
+    h.emit({ type: 'status', source: 'claude-code', data: { isRunning: true } });
+    h.reply('push-reply');
+    h.emit(claudeDone(2));
+    await h.settled();
+    assert.ok(
+      forwarded.some(entry => entry.channel === 'usage:session-spend-changed' && entry.payload?.sessionId === h.id),
+      'Claude turn spend should be forwarded through broadcastTap',
+    );
+    assert.ok(
+      forwarded.some(entry => entry.channel === 'usage:message-turn-cost' && entry.payload?.sessionId === h.id),
+      'Claude turn cost should be forwarded through broadcastTap',
+    );
+    forwarded.length = 0;
+    for (const channel of usageChannels) broadcastTap.tapWindowBroadcast(channel, { sessionId: h.id });
+    assert.deepEqual(forwarded.map(entry => entry.channel), usageChannels);
   } finally { broadcastTap.setBroadcastTapListener(null); }
 });
 
@@ -462,6 +468,143 @@ test('usage-recording: the owner teardown waits for the Pi writes and starts no 
   assert.equal(receiptRows(ownerA, h.id).length, 1);
 });
 
+// Case 16: ACP plugin engine turns write model ledger tokens and message-level turnUsageDetails
+// (including generation durationMs and trace) through the shared Host usage recorder.
+test('usage-recording: ACP turn records model tokens and message turnUsageDetails with durationMs and trace', async () => {
+  const h = harness({ agentKind: 'acp' });
+  const trace = {
+    durationMs: 3200,
+    requests: 1,
+    speed: [[1000, 52.4], [3200, 56.3]],
+    requestRateTimes: [3200],
+    marks: [[3200, 20, 1]],
+    reportedOutputTokens: 180,
+  };
+  await h.begin();
+  h.reply('acp-reply', 'acp done');
+  h.emit({
+    type: 'done',
+    source: 'acp',
+    data: {
+      type: 'acp/prompt_end',
+      status: 'completed',
+      usageModel: 'gemini-4-neon',
+      usage: { inputTokens: 1000, outputTokens: 180, cacheReadTokens: 200, cacheCreationTokens: 0 },
+      durationMs: 3200,
+      turnDurationMs: 4100,
+      generationTrace: trace,
+    },
+  });
+  await h.settled();
+  assert.equal(h.added().model.input, 1000);
+  assert.equal(h.added().model.output, 180);
+  const rows = ownerA.sqlite.prepare(`SELECT client_id AS clientId, agent_meta AS agentMeta FROM messages WHERE session_id = ? AND role = 'assistant'`).all(h.id);
+  assert.equal(rows.length, 1);
+  const meta = JSON.parse(rows[0].agentMeta ?? '{}');
+  assert.equal(meta.turnUsageDetails.inputTokens, 1000);
+  assert.equal(meta.turnUsageDetails.outputTokens, 180);
+  assert.equal(meta.turnUsageDetails.cacheReadTokens, 200);
+  assert.equal(meta.turnUsageDetails.model, 'gemini-4-neon');
+  assert.equal(meta.turnUsageDetails.durationMs, 3200);
+  assert.equal(meta.turnUsageDetails.turnDurationMs, 4100);
+  assert.deepEqual(meta.turnUsageDetails.trace, trace);
+});
+
+test('usage-recording: ACP turn and background manual compact receipts persist to the Host owner DB once per generation', async () => {
+  const h = harness({ agentKind: 'acp' });
+  await h.begin();
+  h.emit({
+    type: 'done',
+    data: {
+      type: 'acp/prompt_end',
+      usageModel: 'gemini-3-pro',
+      usagePrice: { currency: 'USD', inputPerMtok: 2, outputPerMtok: 4, cacheReadPerMtok: 1 },
+      usage: { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 300, cacheCreationTokens: 0 },
+    },
+  });
+  // Duplicate event for the same generation must not double-count.
+  h.emit({
+    type: 'done',
+    data: {
+      type: 'acp/prompt_end',
+      usageModel: 'gemini-3-pro',
+      usagePrice: { currency: 'USD', inputPerMtok: 2, outputPerMtok: 4, cacheReadPerMtok: 1 },
+      usage: { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 300, cacheCreationTokens: 0 },
+    },
+  });
+  // Background manual compact usage persists without suppressing the next foreground generation.
+  h.emit({
+    type: 'account_usage',
+    turnScope: 'background',
+    data: {
+      type: 'acp/compact_usage',
+      usageModel: 'gemini-3-pro',
+      usage: { inputTokens: 500, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+    },
+  });
+  await h.settled();
+  const t = h.added();
+  assert.deepEqual(t.model, { input: 1_500, output: 300 });
+  assert.equal(t.sessionTokens, 2_100);
+});
+
+test('usage-recording: Codex incremental receipts (subagent + terminal error) commit once and deduplicate with done', async () => {
+  const h = harness({ agentKind: 'codex', provider: 'xd' });
+  await h.begin();
+  h.emit({ type: 'status', source: 'codex', data: { isRunning: true } });
+  const rootSeg = {
+    id: 'codex:host:1', model: 'gpt-5.4', modelConfirmed: true, priceVariant: 'standard',
+    inputTokens: 120, outputTokens: 30, cacheReadTokens: 50, cacheCreateTokens: 0,
+  };
+  const subSeg = {
+    id: 'codex-child:host:2', model: 'gpt-5.3-codex-spark', modelConfirmed: true, priceVariant: 'standard',
+    inputTokens: 200, outputTokens: 40, cacheReadTokens: 60, cacheCreateTokens: 0,
+  };
+  h.emit({
+    type: 'account_usage',
+    source: 'codex',
+    data: {
+      type: 'codex/usage_receipt',
+      usage: {
+        execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'gpt-5.4' },
+        promptTokens: 120, completionTokens: 30, cachedTokens: 50, cacheCreationTokens: 0,
+        segments: [rootSeg],
+      },
+    },
+  });
+  h.emit({
+    type: 'account_usage',
+    source: 'codex',
+    data: {
+      type: 'codex/usage_receipt',
+      isSubagent: true,
+      usage: {
+        execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'gpt-5.3-codex-spark' },
+        promptTokens: 200, completionTokens: 40, cachedTokens: 60, cacheCreationTokens: 0,
+        segments: [subSeg],
+      },
+    },
+  });
+  h.reply('codex-reply');
+  h.emit({
+    type: 'done',
+    source: 'codex',
+    data: {
+      type: 'codex/event/task_complete',
+      usage: {
+        execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'gpt-5.4' },
+        promptTokens: 120, completionTokens: 30, cachedTokens: 50, cacheCreationTokens: 0,
+        segments: [rootSeg],
+      },
+    },
+  });
+  await h.settled();
+  const t = h.added();
+  assert.deepEqual(t.model, { input: 320, output: 70 });
+  assert.equal(t.sessionTokens, 500);
+  assert.equal(t.task.tokens, 500);
+});
+
 // Case 12: per-party usage (provider-usage-by-party.json) is not written in phase 1.
 test('usage-recording: no per-party usage file was written', () => {
   const found = [];
@@ -471,4 +614,31 @@ test('usage-recording: no per-party usage file was written', () => {
   } };
   walk(root);
   assert.deepEqual(found, []);
+});
+
+// Case 13: bound quota refreshers fire on turn completion through the production turn-usage ports.
+test('usage-recording: bindQuotaRefreshers delegates turn-end quota refresh ports', async () => {
+  const {
+    triggerClaudeAccountUsageRefresh,
+    triggerClaudeSubscriptionUsageRefresh,
+    triggerXaiSubscriptionUsageRefresh,
+  } = await import('../../../desktop/src/main/maker-ipc/turnUsagePorts.ts');
+  const calls = [];
+  usage.bindQuotaRefreshers({
+    triggerClaudeAccountUsageRefresh: async (force) => { calls.push(['enterprise', force]); },
+    triggerClaudeSubscriptionUsageRefresh: (providerId, opts) => { calls.push(['claude-sub', providerId, opts]); },
+    triggerXaiSubscriptionUsageRefresh: (providerId, opts) => { calls.push(['xai-sub', providerId, opts]); },
+  });
+  try {
+    await triggerClaudeAccountUsageRefresh(true);
+    triggerClaudeSubscriptionUsageRefresh('anthropic', { source: 'turn' });
+    triggerXaiSubscriptionUsageRefresh('xai', { source: 'turn' });
+    assert.deepEqual(calls, [
+      ['enterprise', true],
+      ['claude-sub', 'anthropic', { source: 'turn' }],
+      ['xai-sub', 'xai', { source: 'turn' }],
+    ]);
+  } finally {
+    usage.bindQuotaRefreshers({});
+  }
 });

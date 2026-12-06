@@ -8,9 +8,13 @@ vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
+import sharp from 'sharp';
 import {
+  OUTBOUND_IMAGE_HARD_MAX_LONG_EDGE,
   OUTBOUND_IMAGE_JPEG_QUALITY,
   OUTBOUND_IMAGE_MAX_EDGE,
+  OUTBOUND_IMAGE_MAX_PIXELS,
+  OUTBOUND_IMAGE_MIN_SHORT_EDGE,
   OUTBOUND_IMAGE_RECOMPRESS_MIN_BYTES,
   compressOutboundImage,
   planOutboundImageCompression,
@@ -61,6 +65,9 @@ describe('compressOutboundImage', () => {
     expect(transformInput?.bytes).toBe(bigJpeg);
     expect(transformInput).toMatchObject({
       maxEdge: OUTBOUND_IMAGE_MAX_EDGE,
+      minShortEdge: OUTBOUND_IMAGE_MIN_SHORT_EDGE,
+      maxPixels: OUTBOUND_IMAGE_MAX_PIXELS,
+      hardMaxLongEdge: OUTBOUND_IMAGE_HARD_MAX_LONG_EDGE,
       format: 'jpeg',
       quality: OUTBOUND_IMAGE_JPEG_QUALITY,
       skipWithoutResize: false,
@@ -95,6 +102,37 @@ describe('compressOutboundImage', () => {
         transform: vi.fn<OutboundImageTransform>().mockRejectedValue(new Error('sharp boom')),
       }),
     ).toBeNull();
+  });
+  it('真实 sharp 压缩：1080×20000 超长截图保住 800px 短边，普通 2400×1800 仍压到 2048 长边', async () => {
+    const makeStripedJpeg = async (w: number, h: number) => {
+      const row = Buffer.alloc(w * 3);
+      for (let x = 0; x < w; x++) {
+        const v = (x % 17) < 8 ? 30 : 230;
+        row[x * 3] = v;
+        row[x * 3 + 1] = (x * 5) & 255;
+        row[x * 3 + 2] = 255 - v;
+      }
+      const raw = Buffer.allocUnsafe(w * h * 3);
+      for (let y = 0; y < h; y++) row.copy(raw, y * w * 3);
+      return sharp(raw, { raw: { width: w, height: h, channels: 3 } })
+        .jpeg({ quality: 95 })
+        .toBuffer();
+    };
+
+    const longShot = await makeStripedJpeg(1080, 20000);
+    const longOut = await compressOutboundImage(longShot, 'image/jpeg');
+    expect(longOut).not.toBeNull();
+    const longMeta = await sharp(longOut!.bytes).metadata();
+    expect(longMeta.width).toBe(800);
+    expect(longMeta.height).toBe(14815);
+    expect(longOut!.bytes.byteLength).toBeLessThan(longShot.byteLength);
+
+    const normalPhoto = await makeStripedJpeg(2400, 1800);
+    const normalOut = await compressOutboundImage(normalPhoto, 'image/jpeg');
+    expect(normalOut).not.toBeNull();
+    const normalMeta = await sharp(normalOut!.bytes).metadata();
+    expect(normalMeta.width).toBe(OUTBOUND_IMAGE_MAX_EDGE);
+    expect(normalMeta.height).toBe(1536);
   });
 });
 

@@ -70,17 +70,25 @@ const REMOTE_DIR_ERRORS = new Set([
 
 export interface OrcaRemoteWorkersDeps {
   getOwnerToken?(): unknown;
+  /** Restore and poll as the current owner, outside the request that started the work. */
+  runInBackground?<T>(run: () => T): T;
   remoteInvoke(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
-  listDevices(): Promise<{ devices: DeviceLinkDeviceView[] }>;
+  listDevices(): Promise<{ devices: DeviceLinkDeviceView[]; stale?: boolean; partial?: boolean }>;
   /** 事件回调需要的团队服务；创建顺序上晚于本模块，按需取。 */
   getTeamService(): OrcaTeamService | null;
   notifyBlockedInput: OrcaRemoteWorkerRuntimeDeps['notifyBlockedInput'];
   broadcastOrcaWorkerChanged(leadSessionId: string): void;
   readLeadTitle(leadSessionId: string): Promise<string>;
+  resolveSenderMessageClientId?(sessionId: string): Promise<string | undefined>;
   log: {
     info(message: string, fields?: Record<string, unknown>): void;
     warn(message: string, fields?: Record<string, unknown>): void;
   };
+}
+
+export interface OrcaExecutionDirectory {
+  devices: OrcaExecutionDeviceView[];
+  authoritative: boolean;
 }
 
 /** 把隧道结果统一成「成功返回值 / 抛出带 `[CODE]` 的错误」，保留 inFlight 标记。 */
@@ -132,6 +140,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
   const openLocks = new Map<string, Promise<unknown>>();
   let releaseRetryTimer: ReturnType<typeof setInterval> | null = null;
   let startInFlight: { owner: unknown; promise: Promise<void> } | null = null;
+  const runInBackground = <T>(run: () => T): T => deps.runInBackground ? deps.runInBackground(run) : run();
   const ownerToken = () => (deps.getOwnerToken ? deps.getOwnerToken() : deps);
   let activeOwner: unknown = ownerToken();
   const ownerCurrent = () => activeOwner === ownerToken();
@@ -204,7 +213,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     onWorkerStateChanged: deps.broadcastOrcaWorkerChanged,
     now: Date.now,
     setTimeout: (fn, ms) => {
-      const handle = setTimeout(fn, ms);
+      const handle = runInBackground(() => setTimeout(fn, ms));
       handle.unref?.();
       return handle;
     },
@@ -212,10 +221,14 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     log: deps.log,
   });
 
+  async function refreshDirectory() {
+    const directory = await deps.listDevices();
+    for (const device of directory.devices) if (device.name) deviceNames.set(device.deviceId, device.name);
+    return directory;
+  }
+
   async function refreshDeviceNames(): Promise<DeviceLinkDeviceView[]> {
-    const { devices } = await deps.listDevices();
-    for (const device of devices) if (device.name) deviceNames.set(device.deviceId, device.name);
-    return devices;
+    return (await refreshDirectory()).devices;
   }
 
   async function probeSupported(deviceId: string): Promise<OrcaRemoteWorkerCaps | false | null> {
@@ -234,6 +247,25 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     } catch (err) {
       return codeOf(err) === 'CHANNEL_NOT_ALLOWED' ? false : null;
     }
+  }
+
+  async function listExecutionDirectory(): Promise<OrcaExecutionDirectory> {
+    const directory = await refreshDirectory();
+    const candidates = directory.devices.filter(isExecutionDeviceCandidate);
+    const supported = await Promise.all(candidates.map(device => probeSupported(device.deviceId)));
+    const devices = candidates.flatMap((device, index) => {
+      const caps = supported[index];
+      if (caps === null) return [];
+      return [{
+        deviceId: device.deviceId,
+        name: device.name,
+        platform: device.platform,
+        supported: caps !== false,
+        ...(caps && caps.agentDevice === true ? { supportsAgentDevice: true } : {}),
+        ...(caps && caps.modelGroup === true ? { supportsModelGroup: true } : {}),
+      }];
+    }).sort((a, b) => Number(b.supported) - Number(a.supported) || a.name.localeCompare(b.name));
+    return { devices, authoritative: directory.stale !== true && directory.partial !== true };
   }
 
   function releaseAndMark(row: {
@@ -364,26 +396,20 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     },
 
     deviceName: nameOf,
+    workerStatusProjection(proxySessionId: string, deviceId: string) {
+      const workingDir = runtime.workingDir(proxySessionId);
+      const modelIdentity = runtime.modelIdentity(proxySessionId);
+      return {
+        deviceName: nameOf(deviceId),
+        reachable: runtime.isReachable(proxySessionId),
+        ...(workingDir ? { workingDir } : {}),
+        ...(modelIdentity ? { modelIdentity } : {}),
+      };
+    },
 
+    listExecutionDirectory,
     async listExecutionDevices(): Promise<OrcaExecutionDeviceView[]> {
-      const devices = (await refreshDeviceNames()).filter(isExecutionDeviceCandidate);
-      const supported = await Promise.all(devices.map((device) => probeSupported(device.deviceId)));
-      return devices
-        .flatMap((device, index) =>
-          supported[index] === null
-            ? []
-            : [
-                {
-                  deviceId: device.deviceId,
-                  name: device.name,
-                  platform: device.platform,
-                  supported: supported[index] !== false,
-                  ...((supported[index] as OrcaRemoteWorkerCaps)?.agentDevice === true ? { supportsAgentDevice: true } : {}),
-                  ...((supported[index] as OrcaRemoteWorkerCaps)?.modelGroup === true ? { supportsModelGroup: true } : {}),
-                },
-              ],
-        )
-        .sort((a, b) => Number(b.supported) - Number(a.supported) || a.name.localeCompare(b.name));
+      return (await listExecutionDirectory()).devices;
     },
     async readModels(deviceId: string, request: OrcaRemoteWorkerModelsRequest): Promise<OrcaRemoteWorkerModelsResult> {
       const owner = ownerToken();
@@ -404,6 +430,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     },
     async openRemoteWorker(
       input: Parameters<NonNullable<OrcaWorkerCreationDeps['openRemoteWorker']>>[0],
+      beforeOpen?: () => void,
     ): Promise<OrcaRemoteWorkerOpenResult> {
       const owner = ownerToken();
       assertOwner(owner);
@@ -449,6 +476,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       const remoteSessionId = createId();
       let opened: DeviceOpenResult | undefined;
       let uncertainOpen = false;
+      beforeOpen?.();
       await saveRemoteWorkerOpen(input.deviceId, remoteSessionId);
       assertOwner(owner);
       opening.add(remoteSessionId);
@@ -674,7 +702,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     const owner = ownerToken();
     if (startInFlight && startInFlight.owner === owner) return startInFlight.promise;
     if (releaseRetryTimer && owner === activeOwner) return;
-    const promise = restore(owner);
+    const promise = runInBackground(() => restore(owner));
     startInFlight = { owner, promise };
     try {
       await promise;
@@ -735,18 +763,30 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
    * 涉及会话的操作改走运行设备；其余依赖原样透传。
    */
   function wrapTeamDeps(base: OrcaTeamServiceDeps): OrcaTeamServiceDeps {
+    const unsupportedQueue = {
+      ok: false,
+      errorCode: 'UNSUPPORTED_CAPABILITY',
+      message: 'Lead 无法查看或修改远端 Worker 的待发队列。请在执行设备上打开已获授权的原任务，查看或处理待发消息。',
+    } as const;
     const remote = (sessionId: string) => runtime.isRemote(sessionId);
     const wrapped: OrcaTeamServiceDeps = {
       ...base,
-      sendAutoBridgeToLead: (lead, message, workerId, report) => report
+      sendAutoBridgeToLead: (lead, message, workerId, report, reportClientId, sourceMessageClientId) => report
         ? runtime.runReportDelivery(report.proxySessionId, report.inputClientIds,
           async (clientId, onRejected) => {
-            const result = await base.sendAutoBridgeToLead(lead, message, workerId, undefined, clientId);
+            const remoteAnchor = report.senderMessageClientId;
+            const result = remoteAnchor
+              ? await base.sendAutoBridgeToLead(lead, message, workerId, undefined, clientId, remoteAnchor)
+              : await base.sendAutoBridgeToLead(lead, message, workerId, undefined, clientId);
             if (!result.accepted && result.reportRejected) onRejected();
             return result;
           },
           result => result.accepted, { messageId: report.messageId, alreadyReported: { accepted: true } })
-        : base.sendAutoBridgeToLead(lead, message, workerId),
+        : sourceMessageClientId
+          ? base.sendAutoBridgeToLead(lead, message, workerId, undefined, reportClientId, sourceMessageClientId)
+          : reportClientId
+            ? base.sendAutoBridgeToLead(lead, message, workerId, undefined, reportClientId)
+            : base.sendAutoBridgeToLead(lead, message, workerId),
       // 远端 Worker 在本机永远没有活会话；只有运行设备正在跑时才视为在线，
       // 否则按「已恢复」派发(恢复本身是空操作)，wake_kind 与实际一致。
       getLiveSession: (sessionId) =>
@@ -824,11 +864,16 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
               }));
           };
           try {
+            const ref = runtime.get(params.targetSessionId);
+            const senderMessageClientId = ref && deps.resolveSenderMessageClientId
+              ? await deps.resolveSenderMessageClientId(ref.leadSessionId).catch(() => undefined)
+              : undefined;
             const result = await runtime.dispatch({
               proxySessionId: params.targetSessionId,
               rawContent: params.message,
               initialTask: params.initialTask,
               clientId,
+              ...(senderMessageClientId ? { senderMessageClientId } : {}),
               beforeEnqueue: async () => {
                 if (!params.onAccepted) return;
                 acceptedDidRun = true;
@@ -919,20 +964,15 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       },
       getWorkerQueuePaused: (sessionId) =>
         remote(sessionId) ? false : base.getWorkerQueuePaused(sessionId),
+      // 远端 Worker 的队列本机不可编辑,也没有本机停点:一律当未挂起。
+      getWorkerQueueHeld: (sessionId) =>
+        remote(sessionId) ? false : base.getWorkerQueueHeld(sessionId),
       getSessionQueueSnapshot: async (sessionId) =>
         (await isRemoteWorker(sessionId))
-          ? {
-              pendingQueue: [],
-              steeringClientIds: [],
-              consumingClientIds: [],
-              inspectionMessages: [],
-              isWorking: runtime.isTurnRunning(sessionId),
-              willQueue: runtime.isTurnRunning(sessionId),
-              queuePaused: false,
-            }
+          ? unsupportedQueue
           : base.getSessionQueueSnapshot(sessionId),
       ensureWorkerQueueRestored: async (sessionId) =>
-        (await isRemoteWorker(sessionId)) ? false : base.ensureWorkerQueueRestored(sessionId),
+        (await isRemoteWorker(sessionId)) ? unsupportedQueue : base.ensureWorkerQueueRestored(sessionId),
       removeQueuedMessage: (sessionId, clientId, expected) =>
         remote(sessionId) ? false : base.removeQueuedMessage(sessionId, clientId, expected),
       replaceQueuedMessage: (sessionId, clientId, next, expected) =>

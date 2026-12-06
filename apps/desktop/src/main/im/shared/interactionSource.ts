@@ -1,4 +1,4 @@
-import { imText } from './imText.desktop';
+import { imText } from './imText';
 import type { IMMessageEvent } from '@cindy/im';
 
 function excerpt(value: string | undefined, max: number): string {

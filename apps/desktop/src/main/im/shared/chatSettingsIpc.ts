@@ -6,7 +6,7 @@
 import { ipcMain } from 'electron';
 
 import {
-  isImChatId,
+  isImChatSettingsKey,
   isImChatSettingsChannel,
   parseImChatSettingsPatch,
   type ImChatSettingsChannel,
@@ -42,7 +42,7 @@ function parseChannel(value: unknown): ImChatSettingsChannel {
 }
 
 function parseChatId(channel: ImChatSettingsChannel, value: unknown): string {
-  if (!isImChatId(channel, value)) throwIpcError('INVALID_PARAMS', 'invalid chat id');
+  if (!isImChatSettingsKey(channel, value)) throwIpcError('INVALID_PARAMS', 'invalid chat id');
   return value;
 }
 

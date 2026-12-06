@@ -18,7 +18,7 @@ vi.mock('../../appSessionState.js', () => ({
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'current', ownerGeneration: 1 }),
   isAppSessionBoundaryPending: () => false,
 }));
-vi.mock('../../localDb/ipc/projectAliases.js', () => ({
+vi.mock('../../localDb/ipc/projectAliasesCore.js', () => ({
   listProjectAliases: () => [{ projectKey: 'local:' + f.path('local'), alias: 'Buddy 葫芦' }],
 }));
 vi.mock('../../localDb/ipc/recentWorkdirs.js', () => ({}));

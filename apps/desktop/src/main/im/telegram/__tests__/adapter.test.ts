@@ -88,7 +88,7 @@ describe('Telegram group history access scope', () => {
     expect(adapter.turnPolicyOptionalForMode?.('ask', ownerPolicy!)).toBe(false);
   });
 
-  // 设置页那份个人 bot 的「谁来回复」(2026-11-24): 伙伴归属每条消息现读, 切到伙伴时主人轮次按伙伴
+  // 设置页那份个人 bot 的「谁来回复」(2026-11-24): 伙伴归属每条消息现读, 切到伙伴时本人轮次按伙伴
   // 权限档、不挂逐轮策略; 切回 Cindy 立刻恢复个人 bot 口径(unit)。
   it('settings bot: a teammate chosen in 谁来回复 takes effect per message and can be switched back', () => {
     let companion: string | null = null;
@@ -305,6 +305,15 @@ describe('Telegram group history access scope', () => {
     expect(
       personal.channelToolScopeFor?.({ contextId: 'bot-1', senderId: '123', messageId: 'weird', chatId: '123', text: 'hi' } as never),
     ).toMatchObject({ triggerMessageId: '' });
+    // Headless Host (supportsChannelTools: false) omits bot transport but still records owner scope for handoffs.
+    const hostPersonal = buildTelegramAdapter({ getOwnerUserId: () => '123' } as never, {} as never, { supportsChannelTools: false });
+    const hostScope = hostPersonal.channelToolScopeFor?.({
+      contextId: 'bot-1', senderId: '123', messageId: '123|9', chatId: '123', text: '发飞书给 Ricky',
+    } as never);
+    expect(hostScope).toEqual({
+      channel: 'telegram', botId: 'bot-1', laneUserId: '123', chatId: '123', chatKind: 'direct', requesterIsOwner: true, companion: false,
+    });
+    expect(hostScope && 'im' in hostScope).toBe(false);
   });
 });
 

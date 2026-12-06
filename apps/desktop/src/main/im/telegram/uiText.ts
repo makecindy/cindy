@@ -4,15 +4,15 @@
  * 个人 Telegram bot 渠道的用户文案包。DM + 群 lane 双形态, 不启用 threadScoped,
  * 只提供共享编排层的非 thread 文案字段。
  *
- * 控制文案跟随主人在 Cindy 里选的界面语言: 文案放在 desktop locale 的
+ * 控制文案跟随用户在 Cindy 里选的界面语言: 文案放在 desktop locale 的
  * `imBot.text.telegram.*` 下, 经 `imText` 在**发送时**现取 —— 字符串字段是 getter、
- * 带参字段是函数, 不在模块加载时求值, 主人切换语言后下一条消息即生效。
+ * 带参字段是函数, 不在模块加载时求值, 用户切换语言后下一条消息即生效。
  * 消费方只按属性/函数读取; 不要把这个包展开或缓存成常量, 否则语言会被冻结在那一刻。
  */
 
 import type { IMUnsupportedEntry } from '@cindy/im';
 
-import { imText, type ImTextVars } from '../shared/imText.desktop';
+import { imText, type ImTextVars } from '../shared/imText';
 import type { ImUiTextPack } from '../shared/types';
 
 /** `imBot.text.telegram.<key>` 的当前语言文案。 */

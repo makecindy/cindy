@@ -8,8 +8,8 @@ import { isAutomaticInputOriginKind, type AgentInputCreateOpts, type AgentInputP
 import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.js';
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
+import { classifyNetworkRecoveryReason, isHardOfflineFailure } from '../networkRecoveryAutoResume.js';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
-import { readDeviceLinkModelSelectionOrigin } from '../../device-link/invoke-context.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
@@ -27,7 +27,7 @@ const compiled = transpileModule(source.slice(enqueueStart, enqueueEnd + '\n  );
 }).outputText;
 
 // Run the production terminal-error wiring, not a copy of its scheduler branch.
-const quotaHandlerStart = source.indexOf('    onUsageLimitedTurnError: (sessionId, signals, item, candidateToken) => {');
+const quotaHandlerStart = source.indexOf('    onUsageLimitedTurnError: (sessionId, signals, item, candidateToken');
 const quotaHandlerEnd = source.indexOf('    onResumableTurnErrorDiscarded:', quotaHandlerStart);
 if (quotaHandlerStart < 0 || quotaHandlerEnd < quotaHandlerStart) throw new Error('Quota terminal handler not found');
 const compiledQuotaHandler = transpileModule(`return ({${source.slice(quotaHandlerStart, quotaHandlerEnd)}}).onUsageLimitedTurnError;`, {
@@ -42,10 +42,17 @@ const compiledGroupFallback = transpileModule(
 ).outputText;
 
 export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unknown>) {
-  const fallback = new Function(...Object.keys(bindings), compiledGroupFallback)(...Object.values(bindings)) as UsageLimitAutoResume['onTurnError'];
+  const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, ...bindings };
+  const fallback = new Function(...Object.keys(fallbackPorts), compiledGroupFallback)(...Object.values(fallbackPorts)) as UsageLimitAutoResume['onTurnError'];
   // These fixtures exercise the ordinary scheduler/group quota route, not the
   // account-pool-specific replay fence. Leave the host port replaceable.
-  const ports = { mixedProviderCanRetryTurn: () => true, workerInputs: new WeakSet<object>(), ...bindings, waitForUsageLimitAfterGroup: fallback };
+  const ports = {
+    mixedProviderCanRetryTurn: () => true,
+    workerInputs: new WeakSet<object>(),
+    modelGroupInputs: new WeakMap<object, string>(),
+    ...bindings,
+    waitForUsageLimitAfterGroup: fallback,
+  };
   const handler = new Function(...Object.keys(ports), compiledQuotaHandler)(...Object.values(ports)) as
     NonNullable<ConstructorParameters<typeof AgentInputCoordinator>[0]['onUsageLimitedTurnError']>;
   return Object.assign(handler, { fallback });
@@ -104,7 +111,7 @@ export function createInputRetryHarness(coordinator: AgentInputCoordinator) {
   return (sessionId: string, options: unknown) => handler({}, sessionId, options);
 }
 
-export function createInputStopHarness(coordinator: AgentInputCoordinator, options: {
+export function createInputStopHarness(harness: { coordinator: AgentInputCoordinator; abortSession: (id: string) => Promise<void> }, options: {
   remote?: boolean;
   awaitQueuePersistence?: (sid: string) => Promise<void>;
   savedQuotaWait?: { id: string; sessionId: string };
@@ -116,10 +123,12 @@ export function createInputStopHarness(coordinator: AgentInputCoordinator, optio
   const bindings = {
     ipcMain: { handle: (_name: string, fn: typeof stop) => { stop = fn; } },
     MAKER_INVOKE: { INPUT_STOP: 'maker:input:stop' },
-    inputCoordinator: coordinator,
+    inputCoordinator: harness.coordinator,
     requireSessionId: (sid: string) => sid,
     isDeviceLinkInvoke: () => options.remote ?? true,
     assertRemoteInputControlBoundary: async () => {},
+    receiveExplicitStop: () => noop,
+    abortInputSession: harness.abortSession,
     interruptUpstreamMergeTurn: async () => {},
     reviewRunControl: { noteReviewerStopRequested: noop },
     notePromptPredictionSessionStopped: noop,
@@ -137,6 +146,7 @@ export function createInputStopHarness(coordinator: AgentInputCoordinator, optio
       take: options.cancelQuotaWait ?? (async () => true),
     },
     throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
+    turnNotificationRegistry: { clearSession: noop, onUserAction: noop },
     log: { warn: noop },
   };
   new Function(...Object.keys(bindings), compiledStop)(...Object.values(bindings));
@@ -195,7 +205,6 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     } : null,
     parseOrcaRemoteLead,
     isMobileControllerInvoke: () => mobile,
-    readDeviceLinkModelSelectionOrigin,
     readDeviceLinkInvokeSourceDevice: () => mobile
       ? { deviceId: 'phone', name: 'Phone', platform: 'android' }
       : { deviceId: 'lead-computer', name: 'Lead Computer', platform: 'windows' },

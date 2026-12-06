@@ -51,6 +51,7 @@ vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutGlobalFailures: () => [],
   getAppShortcutOverrides: () => ({}),
   getAppShortcutPlatform: () => 'darwin',
+  getAppShortcutLinuxX11: () => false,
   subscribeAppShortcuts: () => () => {},
 }));
 
@@ -110,6 +111,14 @@ vi.mock('@/hooks/useXboxGamepad', () => ({
     resetSettings: vi.fn(),
     reload: vi.fn(),
   }),
+}));
+
+vi.mock('@/features/bots/useRemoteBots', () => ({
+  useRemoteBotsMirror: () => [],
+}));
+
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  useDeviceLinkDeviceList: () => [],
 }));
 
 import { KeyboardShortcutsSection } from '../KeyboardShortcutsSection';

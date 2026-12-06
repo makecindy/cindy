@@ -528,11 +528,13 @@ describe('commitRewindAtMessage', () => {
     });
     expect(typeof (txCall.args as { now: unknown }).now).toBe('number');
     expect(setLastAssistantTranscriptUuidMock).toHaveBeenCalledWith('sess-1', 'sdk-msg-uuid-prior-asst');
-    expect(remotePush).toHaveBeenCalledExactlyOnceWith('local-db:messages:deleted', {
-      sessionId: 'sess-1',
-      clientId: 'client-id',
-      clientIds: ['client-id', 'assistant-client-id'],
-    });
+    expect(remotePush.mock.calls.filter(([channel]) => channel === 'local-db:messages:deleted')).toEqual([
+      ['local-db:messages:deleted', {
+        sessionId: 'sess-1',
+        clientId: 'client-id',
+        clientIds: ['client-id', 'assistant-client-id'],
+      }],
+    ]);
 
     expect(result.id).toBe('sess-1');
   });
@@ -561,7 +563,38 @@ describe('commitRewindAtMessage', () => {
     const txCall = txCalls.find((c) => c.name === 'rewind.commit');
     if (!txCall) throw new Error('缺少 rewind.commit tx 调用');
     expect(txCall.args).toMatchObject({ requireLatestUser: true });
-    expect(remotePush).not.toHaveBeenCalled();
+    expect(remotePush.mock.calls.filter(([channel]) => channel === 'local-db:messages:deleted')).toEqual([]);
+  });
+
+  // 测试价值：验证 requireLatestUser 前置守卫跳过隐藏续跑（[UI_ACTION_TRIGGER]、autoResume）、
+  // 已答异步提问与子代理内部 user 行，允许编辑第一条可见消息重发；同时出现更新的真实可见 user 行仍拒绝；
+  // 此前 targetHasNewerVisibleUserMessage 未过滤 content/agentMeta 且 .limit(1) 截断；
+  // 生产入口 commitRewindAtMessage(..., { requireLatestUser: true })；最小失败输入为目标后存在隐藏续跑 user 行；tier: unit。
+  it('requireLatestUser: 目标之后仅有隐藏续跑/自动续跑/子代理 user 行时放行，有真实可见 user 行才拒', async () => {
+    selectQueue.push([makeUserMessageRow()]);
+    selectQueue.push([
+      { rowid: 11, clientId: 'cont-1', content: JSON.stringify({ text: '[UI_ACTION_TRIGGER] Continue.' }), agentMeta: null },
+      { rowid: 12, clientId: 'auto-1', content: '继续', agentMeta: JSON.stringify({ autoResume: true }) },
+      { rowid: 13, clientId: 'question-reply:answered:q1', content: 'yes', agentMeta: null },
+      { rowid: 14, clientId: 'sub-1', content: 'sub task', agentMeta: JSON.stringify({ parentUuid: 'toolu_01ABCDEF' }) },
+    ]);
+    selectQueue.push([]); // agent_switch 边界守卫
+    selectQueue.push([makeAssistantMessageRow()]);
+    selectQueue.push([makeSessionRow()]);
+
+    await commitRewindAtMessage('sess-1', 'client-id', { requireLatestUser: true });
+    expect(txCalls.some((c) => c.name === 'rewind.commit')).toBe(true);
+
+    txCalls.length = 0;
+    selectQueue.push([makeUserMessageRow()]);
+    selectQueue.push([
+      { rowid: 11, clientId: 'cont-1', content: '[UI_ACTION_TRIGGER] Continue.', agentMeta: null },
+      { rowid: 12, clientId: 'real-2', content: 'follow up', agentMeta: null },
+    ]);
+    await expect(
+      commitRewindAtMessage('sess-1', 'client-id', { requireLatestUser: true }),
+    ).rejects.toMatchObject({ code: 'REWIND_TARGET_NOT_LATEST' });
+    expect(txCalls.length).toBe(0);
   });
 
   it('requireLatestUser: 事务临界区内断言失败不被 warn 吞掉,以 REWIND_TARGET_NOT_LATEST 上抛', async () => {
@@ -1201,6 +1234,48 @@ describe('commitRewindAtMessage', () => {
     expect(commitRewindFilesMock).not.toHaveBeenCalled();
   });
 
+  // Characterization of the pre-existing steer rewind path. The renderer edit
+  // entry uses the same operation with requireLatestUser, and only re-sends
+  // that user row. The fixture records the actual adapter arguments and DB cutoff.
+  // Rule: rewind.native boundary; minimal history: head plus one consumed steer;
+  // tier: unit, no live vendor process.
+  it.each(['claude-code', 'pi'] as const)(
+    '%s: rewinds to the latest steer row, including edit-last mode', async agent => {
+      useFakeSession(agent);
+      const steer = makeUserMessageRow({
+        agentMeta: JSON.stringify({ delivery: 'steer', uuid: 'steer-uuid',
+          transcriptParentUuid: 'sdk-msg-uuid-prior-asst' }),
+      });
+      for (const editing of [false, true]) {
+        selectQueue.length = 0;
+        txCalls.length = 0;
+        commitRewindFilesMock.mockClear();
+        commitRewindFilesMock.mockResolvedValue({ sdkSessionId: 'rewound-sdk' });
+        selectQueue.push([steer]);
+        if (editing) selectQueue.push([]); // latest visible user check
+        selectQueue.push([]); // agent boundary
+        if (agent === 'claude-code') {
+          selectQueue.push([makeAssistantMessageRow()]);
+        } else {
+          selectQueue.push([steer]); // only the steer row at or after cutoff
+
+        }
+        selectQueue.push([makeSessionRow({ agentKind: agent === 'claude-code' ? 'cc' : agent })]);
+        await commitRewindAtMessage('sess-1', 'client-id', editing ? { requireLatestUser: true } : undefined);
+        if (agent === 'claude-code') {
+          expect(commitRewindFilesMock).toHaveBeenCalledWith('steer-uuid', 'sdk-msg-uuid-prior-asst');
+        } else {
+          expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+        }
+        expect(txCalls.find(call => call.name === 'rewind.commit')?.args).toMatchObject({
+          targetClientId: 'client-id',
+          targetCreatedAt: 3000,
+          ...(editing ? { requireLatestUser: true } : {}),
+        });
+      }
+    },
+  );
+
   it('Codex: uses tail turn count and does not require prior assistant uuid', async () => {
     useFakeSession('codex');
     commitRewindFilesMock.mockResolvedValueOnce({ sdkSessionId: 'rollback-thread-id' });
@@ -1444,8 +1519,30 @@ describe('commitRewindAtMessage', () => {
     expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
   });
 
-  it('Codex: withholds the thread-start marker when a prior switch has no fromSdkSessionId (#4994)', async () => {
+  it('Codex: withholds the thread-start marker when an earlier user turn precedes a switch with no fromSdkSessionId (#4994)', async () => {
     useFakeSession('codex');
+    selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
+    selectQueue.push([]);
+    selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
+    enqueueCodexClearGeneration();
+    selectQueue.push([
+      agentSwitchRow(2800, 'cc', ''),
+      makeUserMessageRow({ rowid: 8, clientId: 'earlier-user', createdAt: 2000 }),
+    ]);
+    selectQueue.push([
+      { role: 'user', content: '', createdAt: 2000 },
+      agentSwitchRow(2800, 'cc', ''),
+    ]);
+    selectQueue.push([makeSessionRow({ agentKind: 'codex' })]);
+
+    await commitRewindAtMessage('sess-1', 'client-id');
+
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+  });
+
+  it('Codex: marks the thread start when a pre-first-turn switch has no fromSdkSessionId and no earlier user turn', async () => {
+    useFakeSession('codex');
+    commitRewindFilesMock.mockResolvedValueOnce({ sdkSessionId: 'fresh-thread-id' });
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
     selectQueue.push([]);
     selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
@@ -1456,7 +1553,10 @@ describe('commitRewindAtMessage', () => {
 
     await commitRewindAtMessage('sess-1', 'client-id');
 
-    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
+      tailTurnsToDrop: 1,
+      rewindsToNativeThreadStart: true,
+    });
   });
 
   it('Pi: executes rewind after lazy activation establishes a live session', async () => {

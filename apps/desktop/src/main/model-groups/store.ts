@@ -28,6 +28,7 @@ const store = createOverrideSettingsFile<ModelGroupsConfig>({
     ...(next.autoSwitchOff?.length ? { autoSwitchOff: next.autoSwitchOff } : {}),
     ...(next.autoSources && Object.keys(next.autoSources).length > 0 ? { autoSources: next.autoSources } : {}),
     ...(next.autoExceptions && Object.keys(next.autoExceptions).length > 0 ? { autoExceptions: next.autoExceptions } : {}),
+    ...(next.autoModelShown && Object.keys(next.autoModelShown).length > 0 ? { autoModelShown: next.autoModelShown } : {}),
   }),
   log,
   label: 'model groups',
@@ -50,13 +51,19 @@ export function setModelGroupSourceCatalog(value: SourceCatalog): void {
   catalog = { scope: ownerScope(), value };
 }
 
-function readStored(): ModelGroupsConfig {
+/** The stored routes changed (this process wrote them, or the file was edited); catalog refreshes do not fire it. */
+export function onModelGroupsStoredChanged(listener: () => void): () => void {
+  return store.onChanged(listener);
+}
+
+/** 存盘的那一份：供应商路由没有展开，整个供应商成员也没有拆成此刻未暂停的账号。改配置要在它上面改再写回。 */
+export function readStoredModelGroupsConfig(): ModelGroupsConfig {
   store.invalidateIfChanged();
   return store.read();
 }
 
 export function readModelGroupsConfig(): ModelGroupsConfig {
-  const stored = readStored();
+  const stored = readStoredModelGroupsConfig();
   const current = catalog?.scope === ownerScope() ? catalog.value : null;
   // 同一份存盘配置、同一份目录只展开一次：伙伴、任务绑定等同步读取方会频繁读。
   if (effective?.stored !== stored || effective.catalog !== current) {
@@ -70,7 +77,7 @@ export function readModelGroupsConfig(): ModelGroupsConfig {
  * 只剩一个能用连接的自动路由的隐藏展开，已选了它们的任务与设置照样能解析、接替。列表与设置页不用它。
  */
 export function readModelGroupsConfigForSelected(): ModelGroupsConfig {
-  const stored = readStored();
+  const stored = readStoredModelGroupsConfig();
   const current = catalog?.scope === ownerScope() ? catalog.value : null;
   if (forSelected?.stored !== stored || forSelected.catalog !== current) {
     forSelected = { stored, catalog: current, config: effectiveModelGroupsConfig(stored, current, { forSelected: true }) };
@@ -78,16 +85,20 @@ export function readModelGroupsConfigForSelected(): ModelGroupsConfig {
   return forSelected.config;
 }
 
+/** 写入时没带就沿用已存值的那些字段(见 writeModelGroupsConfig 的 `keep`)。 */
+export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoStrategy', 'autoSwitchOff', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
+export type ModelGroupsKeptField = typeof MODEL_GROUPS_KEPT_FIELDS[number];
+
 /**
  * 只存用户建的内容：自己排的路由、自己建的供应商路由、隐藏了哪些自动供应商路由、给它们改的选法。
  * `keep` 里列的字段这次写入没带(只改路由的界面、旧界面)，沿用已存的。
  */
 export function writeModelGroupsConfig(
   config: ModelGroupsConfig,
-  keep: readonly ('sourceRoutes' | 'hiddenAuto' | 'autoStrategy' | 'autoSwitchOff' | 'autoSources' | 'autoExceptions')[] = [],
+  keep: readonly ModelGroupsKeptField[] = [],
 ): ModelGroupsConfig {
-  const before = readStored();
-  const pick = <K extends 'sourceRoutes' | 'hiddenAuto' | 'autoStrategy' | 'autoSwitchOff' | 'autoSources' | 'autoExceptions'>(key: K) => (keep.includes(key) ? before[key] : config[key]);
+  const before = readStoredModelGroupsConfig();
+  const pick = <K extends ModelGroupsKeptField>(key: K) => (keep.includes(key) ? before[key] : config[key]);
   store.writePatch({
     routes: config.routes.filter((route) => !route.parent),
     sourceRoutes: (pick('sourceRoutes') ?? []).filter((route) => !route.auto),
@@ -96,6 +107,7 @@ export function writeModelGroupsConfig(
     autoSwitchOff: pick('autoSwitchOff') ?? [],
     autoSources: pick('autoSources') ?? {},
     autoExceptions: pick('autoExceptions') ?? {},
+    autoModelShown: pick('autoModelShown') ?? {},
   });
   const saved = readModelGroupsConfig();
   log.info('model groups written', { routes: saved.routes.filter((route) => !route.parent).length, sourceRoutes: saved.sourceRoutes?.length ?? 0 });

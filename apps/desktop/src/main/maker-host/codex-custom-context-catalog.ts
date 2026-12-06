@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import type { AgentDeps } from '@cindy/maker-core';
 import { parseCodexConfigToml as parseToml } from './codex-config-toml.js';
 // Unmodified Apache-2.0 OpenAI Codex rust-v0.153.0 models-manager/prompt.md.
 // This is the native unknown-model prompt, never a GPT-specific template.
@@ -68,19 +69,84 @@ export function nativeCodexFallbackModel(slug: string, instructions = nativeFall
   };
 }
 
-/** Respect a configured native catalog, then current native discovery, then the binary. */
-export async function readNativeCodexCatalog(binaryPath: string, codexHome: string, scanChunkBytes?: number): Promise<CodexModelCatalog> {
+async function readConfiguredCodexCatalogPath(codexHome: string): Promise<unknown> {
   let config: Record<string, unknown> = {};
   try { config = parseToml(await fs.readFile(path.join(codexHome, 'config.toml'), 'utf8')); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   if (typeof config.profile === 'string') {
-    config = { ...config, ...parseToml(await fs.readFile(path.join(codexHome, `${config.profile}.config.toml`), 'utf8')) };
+    config = { ...config, ...parseToml(await fs.readFile(path.join(codexHome, config.profile + '.config.toml'), 'utf8')) };
   }
-  if (typeof config.model_catalog_json === 'string') {
-    return parseCodexModelCatalog(await fs.readFile(path.resolve(codexHome, config.model_catalog_json), 'utf8'));
+  return config.model_catalog_json;
+}
+
+/** Respect a configured native catalog, then current native discovery, then the binary. */
+export async function readNativeCodexCatalog(binaryPath: string, codexHome: string, scanChunkBytes?: number): Promise<CodexModelCatalog> {
+  const configured = await readConfiguredCodexCatalogPath(codexHome);
+  if (typeof configured === 'string') {
+    return parseCodexModelCatalog(await fs.readFile(path.resolve(codexHome, configured), 'utf8'));
   }
   try { return normalizeNativeCatalog(parseCodexModelCatalog(await fs.readFile(path.join(codexHome, 'models_cache.json'), 'utf8'))); }
   catch { return normalizeNativeCatalog(await readBundledCatalog(binaryPath, scanChunkBytes)); }
+}
+
+/** Freeze configured catalog bytes before the native process creates its model manager. */
+export const prepareCodexNativeRequestCatalog: NonNullable<AgentDeps['prepareCodexNativeRequestCatalog']> = async (
+  codexHome, extraArgs,
+) => {
+  try {
+    // Cindy's catalog flags use -c with one TOML assignment. A CLI override
+    // wins over config.toml, including the catalogs generated for custom routes.
+    const override = extraArgs.findLast((arg, i) => (extraArgs[i - 1] === '-c' || extraArgs[i - 1] === '--config')
+      && /^model_catalog_json\s*=/.test(arg));
+    const configured = override ? parseToml(override).model_catalog_json : await readConfiguredCodexCatalogPath(codexHome);
+    if (!override && configured === undefined) return { kind: 'default' };
+    if (typeof configured !== 'string' || !configured.trim() || (override && !path.isAbsolute(configured))) {
+      return { kind: 'unconfirmed' };
+    }
+    const content = await fs.readFile(path.resolve(codexHome, configured), 'utf8');
+    parseCodexModelCatalog(content);
+    const catalogPath = await persistCatalog(codexHome, content);
+    return { kind: 'pinned', catalogPath, extraArgs: [...extraArgs, ...buildCodexModelCatalogSpawnArgs(catalogPath)] };
+  } catch {
+    // Keep native startup responsible for ordinary config diagnostics. With no
+    // pinned version, a custom catalog cannot confirm a remote Fast receipt.
+    return { kind: 'unconfirmed' };
+  }
+};
+
+/** Codex filters outgoing Responses tiers against the native model's service_tiers. */
+export async function supportsCodexNativeRequestTier(options: {
+  binaryPath: string;
+  codexHome: string;
+  model: string;
+  pinnedCatalogPath?: string;
+  tier: 'priority' | 'ultrafast';
+}): Promise<boolean> {
+  const supportsTier = (catalog: CodexModelCatalog): boolean => {
+    const model = findCodexCatalogModel(catalog, options.model);
+    return Array.isArray(model?.service_tiers)
+      && model.service_tiers.some(tier => isRecord(tier) && tier.id === options.tier);
+  };
+  try {
+    if (options.pinnedCatalogPath) {
+      const content = await fs.readFile(options.pinnedCatalogPath, 'utf8');
+      const digest = catalogDigest(content);
+      if (path.basename(options.pinnedCatalogPath) !== catalogFileName(digest)) return false;
+      return supportsTier(parseCodexModelCatalog(content));
+    }
+    // Without a fixed catalog, this process can use its bundled catalog or a
+    // discovered snapshot. A disk cache alone cannot prove the current native
+    // routing identity, so it cannot grant a tier that the binary lacks.
+    if (!supportsTier(await readBundledCatalog(options.binaryPath))) return false;
+    try {
+      const discovered = await fs.readFile(path.join(options.codexHome, 'models_cache.json'), 'utf8');
+      return supportsTier(parseCodexModelCatalog(discovered));
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+  } catch {
+    return false;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -264,13 +330,20 @@ async function readBundledCatalog(
   }
 }
 
+function catalogDigest(content: string): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+function catalogFileName(digest: string): string {
+  return 'catalog-' + digest + '.json';
+}
+
 async function persistCatalog(codexHome: string, content: string): Promise<string> {
   if (!path.isAbsolute(codexHome)) {
     throw new Error('Codex home must be absolute');
   }
-  const digest = createHash('sha256').update(content).digest('hex');
   const directory = path.join(codexHome, 'cindy-runtime', 'model-catalogs');
-  const file = path.join(directory, `catalog-${digest}.json`);
+  const file = path.join(directory, catalogFileName(catalogDigest(content)));
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   if (process.platform !== 'win32') await fs.chmod(directory, 0o700);
 
@@ -311,6 +384,35 @@ async function persistCatalog(codexHome: string, content: string): Promise<strin
   return file;
 }
 
+async function readVerifiedFallbackPrompt(binaryPath: string): Promise<string | undefined> {
+  const unixPrompt = nativeFallbackPrompt.replace(/\r\n/g, '\n');
+  const windowsPrompt = unixPrompt.replace(/\n/g, '\r\n');
+  const unixBytes = Buffer.from(unixPrompt);
+  const windowsBytes = Buffer.from(windowsPrompt);
+  const overlapBytes = Math.max(unixBytes.length, windowsBytes.length) - 1;
+  // Keep one bounded buffer, including enough overlap for either exact prompt.
+  // Concurrent catalog preparation must not allocate one entire CLI per caller.
+  const buffer = Buffer.allocUnsafe(DEFAULT_SCAN_CHUNK_BYTES + overlapBytes);
+  const file = await fs.open(binaryPath, 'r');
+  try {
+    let carryBytes = 0;
+    let foundWindows = false;
+    while (true) {
+      const { bytesRead } = await file.read(buffer, carryBytes, DEFAULT_SCAN_CHUNK_BYTES, null);
+      if (bytesRead === 0) break;
+      const window = buffer.subarray(0, carryBytes + bytesRead);
+      if (window.includes(unixBytes)) return unixPrompt;
+      if (!foundWindows && window.includes(windowsBytes)) foundWindows = true;
+      carryBytes = Math.min(overlapBytes, window.length);
+      buffer.copy(buffer, 0, window.length - carryBytes, window.length);
+    }
+    // The previous whole-file check preferred LF even if CRLF appeared first.
+    return foundWindows ? windowsPrompt : undefined;
+  } finally {
+    await file.close();
+  }
+}
+
 async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCatalog, modelIds: readonly string[], binaryPath: string): Promise<CodexModelCatalog> {
   let instructions: string | undefined;
   for (const modelId of new Set(modelIds)) {
@@ -322,11 +424,7 @@ async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCat
     }
     if (instructions === undefined) {
       // Verify the CLI's unknown-model prompt once for the entire guest catalog.
-      const binary = await fs.readFile(binaryPath);
-      const unixPrompt = nativeFallbackPrompt.replace(/\r\n/g, '\n');
-      const windowsPrompt = unixPrompt.replace(/\n/g, '\r\n');
-      instructions = binary.includes(Buffer.from(unixPrompt)) ? unixPrompt
-        : binary.includes(Buffer.from(windowsPrompt)) ? windowsPrompt : undefined;
+      instructions = await readVerifiedFallbackPrompt(binaryPath);
       if (instructions === undefined) throw new Error('Codex native fallback metadata changed; update the bundled compatibility descriptor');
     }
     base = { ...base, models: [...base.models, nativeCodexFallbackModel(modelId, instructions)] };

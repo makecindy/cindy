@@ -185,9 +185,9 @@ export function InputHandoffQrStep({ sessionId, snapshot, busy, inputBlocked, on
       )}
       {/* Opening the link here comes first: many codes open an app straight from the browser. */}
       {openable && (
-        <Button type="button" size="lg" variant="cta" palette="confirmation" className="w-full" disabled={disabled} onClick={open}>
+        <Button type="button" size="lg" variant="cta" palette="confirmation" compact title={t('inputHandoff.qr.open', { site: openable.site })} className="w-full min-w-0" disabled={disabled} onClick={open}>
           <ExternalLink size={14} aria-hidden />
-          {t('inputHandoff.qr.open', { site: openable.site })}
+          <span className="min-w-0 truncate">{t('inputHandoff.qr.open', { site: openable.site })}</span>
         </Button>
       )}
       {!snapshot.accountVerification && <div className="flex flex-wrap justify-center gap-2">

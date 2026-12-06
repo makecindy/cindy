@@ -37,7 +37,7 @@ import type { SharedPermission } from '../maker-ipc/sharedPermission';
 import { describePermissionAction } from '@cindy/maker-shared/interaction';
 import { permissionOutcomeText } from '../im/shared/permissionPresentation';
 import { autoReviewUnavailablePromptLine, permissionPromptDescription } from '../im/shared/autoReviewUnavailablePrompt';
-import { imText } from '../im/shared/imText.desktop';
+import { imText } from '../im/shared/imText';
 
 import {
   composeInteractionModel,

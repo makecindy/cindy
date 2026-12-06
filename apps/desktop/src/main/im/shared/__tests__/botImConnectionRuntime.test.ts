@@ -44,6 +44,7 @@ vi.mock('../../../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) },
 }));
 vi.mock('../../../appSessionState.js', () => ({
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', 'owner-a', ...parts),
   activeOwnerScopeKey: () => h.ownerKey,
   isAppSessionBoundaryPending: () => false,
 }));
@@ -784,6 +785,19 @@ describe('bot im connection runtime', () => {
     expect(__testing.instances.size).toBe(1);
   });
 
+  it('skips a queued add whose caller became stale before it ran', async () => {
+    await expect(
+      addBotImConnection(
+        { botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' },
+        { shouldProceed: () => false },
+      ),
+    ).rejects.toThrow(/CANCELLED/);
+    // 没有记录、没有实例、也没有把凭证交给传输层。
+    expect(created).toHaveLength(0);
+    expect(listBotImConnections()).toHaveLength(0);
+    expect(__testing.instances.size).toBe(0);
+  });
+
   it('rolls the whole connection back when the transport cannot connect', async () => {
     connectOutcome = false;
     await expect(
@@ -1124,7 +1138,7 @@ describe('bot im connection runtime', () => {
       expect(listBotImConnections()).toEqual([]);
     });
 
-    // 回归(PR #6289 review): 安全存储按当前数据主人现取, 建连期间切了账号的话, 成功分支会删掉
+    // 回归(PR #6289 review): 安全存储按当前数据所有者现取, 建连期间切了账号的话, 成功分支会删掉
     // 新账号的个人 bot 凭证, 失败分支会把旧账号的快照写进新账号。
     it('leaves the personal bot alone when the account changes while the teammate connection is being added', async () => {
       for (const connect of [true, false]) {

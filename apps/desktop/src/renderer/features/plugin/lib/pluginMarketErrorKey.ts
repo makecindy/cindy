@@ -1,4 +1,5 @@
 import { extractIpcError } from '@/utils/ipcError';
+import { ghostReinstallCleanupErrorKey } from '@/cindy-brain/installErrorKey';
 
 /** Stable Plugin Market IPC error codes → localized renderer copy keys. */
 export function pluginMarketOrganizationAccessErrorKey(
@@ -19,6 +20,8 @@ export function pluginMarketOrganizationAccessErrorKey(
 
 export function pluginMarketErrorKey(error: unknown): string {
   const code = extractIpcError(error)?.code;
+  const recovery = ghostReinstallCleanupErrorKey(code);
+  if (recovery) return recovery;
   switch (code) {
     case 'PLUGIN_NAMESPACE_CLIENT_REQUIRED':
     case 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE':
@@ -52,8 +55,6 @@ export function pluginMarketErrorKey(error: unknown): string {
       return 'settings.ghosts.market.errors.brokerRedirectPortRequired';
     case 'GHOST_HOST_UNSUPPORTED':
       return 'settings.ghosts.errors.hostUnsupported';
-    case 'GHOST_REINSTALL_CLEANUP_PENDING':
-      return 'settings.ghosts.errors.reinstallCleanupPending';
     default:
       return 'settings.ghosts.market.errors.generic';
   }

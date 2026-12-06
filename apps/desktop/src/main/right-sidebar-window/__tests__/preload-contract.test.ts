@@ -23,10 +23,10 @@ const PRELOAD_PATH = path.resolve(
   'src/preload/sidebarWindowPreload.ts',
 );
 
-const bridge = vi.hoisted(() => ({ expose: vi.fn(), invoke: vi.fn() }));
+const bridge = vi.hoisted(() => ({ expose: vi.fn(), invoke: vi.fn(), sendSync: vi.fn() }));
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: bridge.expose },
-  ipcRenderer: { invoke: bridge.invoke, on: vi.fn(), sendSync: vi.fn() },
+  ipcRenderer: { invoke: bridge.invoke, on: vi.fn(), sendSync: bridge.sendSync },
   webUtils: { getPathForFile: vi.fn() },
 }));
 
@@ -80,6 +80,16 @@ function exposedNestedKeys(src: string, parent: string): string[] {
 // 纯跨窗口协议契约（guard）；缺口是无插件时 Host 订阅也会调用缺失方法，具名页面无法打开。
 it('exposes the same bound plugin App operations to the detached renderer', () => {
   expect(exposedNestedKeys(source, 'maker')).toEqual(expect.arrayContaining(['mcpApps', 'onPluginUiAction', 'onPluginUiState']));
+});
+
+// Guard the real detached preload: this is the same panel that renders CreateWorkerPopover.
+it('derives Worker preference scope through the detached preload', async () => {
+  bridge.sendSync.mockImplementation(channel => channel === 'worker-prefs:owner-scope-key' ? 'a'.repeat(20) : null);
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.workerPrefsOwnerScopeKey('detached-owner')).toBe('a'.repeat(20));
+  expect(bridge.sendSync).toHaveBeenCalledWith('worker-prefs:owner-scope-key', 'detached-owner');
+  expect(topLevel).toContain('workerPrefsOwnerScopeKey');
 });
 
 function extractBlock(src: string, key: string): string | null {
@@ -171,6 +181,8 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
     expect(topLevel).toEqual(expect.arrayContaining(['platform']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowMinimize']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowMaximize']));
+    expect(topLevel).toEqual(expect.arrayContaining(['onWindowMaximizedChange']));
+    expect(topLevel).toEqual(expect.arrayContaining(['getWindowMaximizedState']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowClose']));
     expect(topLevel).toEqual(expect.arrayContaining(['logToMain']));
     expect(topLevel).toEqual(expect.arrayContaining(['appearanceSettings']));
@@ -234,7 +246,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
       'listDir', 'listAllFiles', 'readFile', 'writeFile', 'createFile', 'createFolder',
       'deleteEntry', 'renameEntry', 'stat', 'startWatch', 'stopWatch', 'onEvent',
       'fetchRemote', 'readCached', 'cachePut', 'onTransferProgress', 'chatFetch', 'chatDownload',
-      'chatCancel', 'chatStat',
+      'chatCancel', 'chatStat', 'chatResolveHome',
     ]));
     expect(terminalKeys).toEqual(expect.arrayContaining([
       'create', 'write', 'resize', 'dispose', 'restart', 'onData', 'onExit',
@@ -251,7 +263,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
       'claim', 'setBounds', 'command', 'close', 'onEvent',
     ]));
     expect(ghostKeys).toEqual(expect.arrayContaining([
-      'listSync', 'reload', 'setEnabled', 'resolvePanelMedia', 'runtimeStates',
+      'listSync', 'reload', 'setEnabled', 'resolvePanelMedia', 'acquirePanelSlot', 'releasePanelSlot', 'runtimeStates',
       'onChanged', 'onRuntimeChanged', 'onPreviewMedia',
       'unreadSync', 'clearUnread', 'onBadge', 'onUnreadSnapshot',
     ]));
@@ -356,9 +368,23 @@ describe('sidebar nested namespace contract', () => {
   it('maker capability contract', () => {
     expect(makerKeys).toEqual(expect.arrayContaining([
       'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
-      'getPendingInteractions',
+      'getPendingInteractions', 'listBotGroups', 'getBotGroup', 'stopBotGroupRound',
+      'onBotGroupChanged', 'chatServer', 'send', 'input',
     ]));
+    expect(localDbKeys).toEqual(expect.arrayContaining(['bots']));
     expect(makerKeys).not.toContain('iosSimulator');
+    // Least-privilege & owner-stamp contracts for detached topic windows:
+    // chatServer.manage must allowlist only retryAttachment, and live maker pushes must preserve ownerStamp.
+    expect(source).toContain("action?.type !== 'retryAttachment'");
+    for (const channel of [
+      'maker:event',
+      'maker:status-changed',
+      'maker:input:projection',
+      'maker:interaction-request',
+      'maker:interaction-dismissed',
+    ]) {
+      expect(source).toContain(`onPayloadWithMetadata('${channel}', cb)`);
+    }
   });
 });
 

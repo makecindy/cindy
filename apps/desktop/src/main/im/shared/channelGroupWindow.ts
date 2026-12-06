@@ -59,6 +59,8 @@ export interface ChannelGroupContextArgs {
   replyMessageId?: string;
   reservedChars?: number;
   reservedMessages?: number;
+  /** Host runtimes do not expose the desktop-only group history MCP. */
+  historyMediaToolsAvailable?: boolean;
 }
 
 export interface ChannelGroupWindow {
@@ -132,6 +134,7 @@ export function createChannelGroupWindow(options: {
         replyMessageId: args.replyMessageId,
         reservedChars: args.reservedChars,
         reservedMessages: args.reservedMessages,
+        historyMediaToolsAvailable: args.historyMediaToolsAvailable,
         neutralize: neutralizeFenceTags,
         log,
       });
@@ -165,7 +168,7 @@ export function createChannelGroupWindow(options: {
 /**
  * 企业微信 / 钉钉的个人 bot(设置页那份与伙伴自有连接)共用这两个实例。
  *
- * 两个平台的机器人在群里只收到 @ 它的消息(企业微信传输层还只放行主人), 所以窗口里是
+ * 两个平台的机器人在群里只收到 @ 它的消息(企业微信传输层还只放行用户), 所以窗口里是
  * 群里每次 @ 机器人的消息加机器人自己的回复 —— 跨 `/new` 保留, 也给钉钉群里被 `!stop`
  * 丢掉的排队消息留个底。存储边界与 Telegram 相同: 没有日常清理, 只有按 provider 的
  * 容量安全阀。

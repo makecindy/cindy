@@ -281,23 +281,29 @@ export function CloudImSettings({
             automaticModel={!active.modelId && !value.modelGroup}
             activeModel={active.modelId}
             showAutomaticUnavailable={false}
-            useAutomatic={() =>
-              commit(state, {
-                agentKind: 'claude-code',
-                ...(value.modelGroup ? { modelGroup: null } : {}),
-                ...Object.fromEntries(
-                  ['claudeCode', 'codex', 'pi'].map((key) => [
-                    key,
-                    { providerId: null, modelId: '', effort: 'high' },
-                  ]),
-                ),
-              })
-            }
             onGroupPermissionChange={(groupPermissionMode) =>
               commit(state, { groupPermissionMode })
             }
             modelPicker={
               <ModelSelector
+                purpose="im-config"
+                // 列表首行「自动选择」，与本机 IM 新对话默认同一种做法(§1.2)。
+                fallbackOption={{
+                  active: !active.modelId && !value.modelGroup,
+                  label: t('newChat.modelSelector.follow.automatic'),
+                  badge: t('newChat.modelSelector.follow.badgeAuto'),
+                  onSelect: () =>
+                    commit(state, {
+                      agentKind: 'claude-code',
+                      ...(value.modelGroup ? { modelGroup: null } : {}),
+                      ...Object.fromEntries(
+                        ['claudeCode', 'codex', 'pi'].map((key) => [
+                          key,
+                          { providerId: null, modelId: '', effort: 'high' },
+                        ]),
+                      ),
+                    }),
+                }}
                 deviceId={deviceId}
                 remoteAgent={INSTANCE_ONLY_AGENTS}
                 modelId={shown?.route.model ?? active.modelId}
@@ -326,7 +332,8 @@ export function CloudImSettings({
                     },
                   },
                 } : {})}
-                configurationEnabled={false}
+                // 推理强度照常可调：云端实例按存下的档位建任务(与本机 IM 同一条 resolveImSessionDefaults)。
+                // IM 不存速度，fastModeConfigurable 保持 false。
                 recordRecentUsage={false}
                 currentProviderId={active.providerId}
                 vendorKey={vendorOf(shown?.agentKind ?? value.agentKind)}

@@ -31,12 +31,13 @@ export interface FeishuScopeOptions {
   /** 是否注册 `feishuBot:*` 设置卡 IPC 并广播状态(只有设置页那份为 true)。 */
   ipc?: boolean;
   /**
-   * 允许非主人的群 @ 进业务层；不授予私聊权限，命令仍只认主人。函数形式按群现读（个人机器人的
+   * 允许非本人的群 @ 进业务层；不授予私聊权限，命令仍只认绑定用户。函数形式按群现读（个人机器人的
    * 「群成员也能提问」），布尔形式整个连接一样（伙伴连接）。
    */
   guests?: boolean | ((chatId: string) => boolean);
   /** Runtime ownership is independent of the owner's saved announcement preference. */
   shouldAnnounceLifecycle?: () => boolean;
+  redactRestErrors?: boolean;
 }
 
 export interface FeishuScope {
@@ -44,9 +45,10 @@ export interface FeishuScope {
   log: Logger;
   readonly secretKeyPrefix: string;
   readonly ipc: boolean;
-  /** 这个群里非主人的 @ 能否进业务层。 */
+  /** 这个群里非本人的 @ 能否进业务层。 */
   guestsFor(chatId: string): boolean;
   readonly shouldAnnounceLifecycle?: () => boolean;
+  readonly redactRestErrors?: boolean;
   readonly events: FeishuEventBus;
   /** 各模块的实例状态(scopeSlot 按 symbol 懒建)。 */
   readonly slots: Map<symbol, unknown>;
@@ -71,6 +73,7 @@ export function createFeishuScope(options: FeishuScopeOptions): FeishuScope {
       }
     },
     shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
+    redactRestErrors: options.redactRestErrors,
     events: new FeishuEventBus(),
     slots: new Map(),
   };

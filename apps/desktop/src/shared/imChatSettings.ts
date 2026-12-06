@@ -1,6 +1,6 @@
 /**
  * 个人 IM 机器人的「群聊」总表：给机器人所在的某个群（Discord 是频道）单独指定项目、模型与权限，
- * 以及要不要回答群里其他成员（2026-11-24 主人裁决，蒸馏自微信插件的会话设置）。
+ * 以及要不要回答群里其他成员（2026-11-24 产品裁决，蒸馏自微信插件的会话设置）。
  *
  * 每一项缺省（null）都表示跟随：项目跟随机器人自己的「项目」设置（没选就是对话目录）；绑定了项目的群，
  * 模型与权限跟随「项目与模型」里那个项目的一行，没绑项目的群模型跟随渠道「新对话配置」。一个群的设置
@@ -31,7 +31,7 @@ export function isImChatSettingsChannel(value: unknown): value is ImChatSettings
 
 /**
  * 升级前已经会回答群成员、又没有自己的准入开关的平台（钉钉的群）。第一次整理时把已用过的群记为
- * 「群成员也能提问」，之后新加进的群默认不勾（2026-11-24 主人裁决：保持现状）。
+ * 「群成员也能提问」，之后新加进的群默认不勾（2026-11-24 产品裁决：保持现状）。
  */
 export const IM_CHAT_LEGACY_MEMBER_CHANNELS: readonly ImChatSettingsChannel[] = ['dingtalk'];
 
@@ -61,8 +61,8 @@ export interface ImChatRoute {
 /** 渲染端可见的一个群（或频道）的设置。 */
 export interface ImChatSettingsView {
   chatId: string;
-  /** 群聊；Discord 服务器里的文字频道为 channel。 */
-  kind: 'group' | 'channel';
+  /** 群聊；Discord 服务器里的文字频道为 channel；机器人的私聊为 dm（`chatId` 为 `IM_CHAT_DM_KEY`）。 */
+  kind: 'group' | 'channel' | 'dm';
   /** 群名；读不到时为 null，界面显示 ID 尾段。 */
   name: string | null;
   /** 群头像（https）；平台不给或没读到时为 null，界面显示首字母。 */
@@ -80,7 +80,7 @@ export interface ImChatSettingsView {
   } | null;
   route: ImChatRoute | null;
   permissionMode: ImDefaultPermissionMode | null;
-  /** 群成员也能提问。 */
+  /** 群成员也能提问（私聊恒为 false）。 */
   members: boolean;
   /** 群成员连续问满上限、你还没在群里说话，已暂停回答他们。 */
   membersPaused: boolean;
@@ -145,6 +145,17 @@ const CHAT_ID_RES: Record<ImChatSettingsChannel, RegExp> = {
 /** 这个平台的群 / 频道标识。私聊与其他标识一律不收。 */
 export function isImChatId(channel: ImChatSettingsChannel, value: unknown): value is string {
   return typeof value === 'string' && CHAT_ID_RES[channel].test(value);
+}
+
+/**
+ * 机器人所有私聊共用的一条设置（2026-11-30 产品裁决：群和私聊都能单独改模型）。不是平台标识：
+ * 只在「群聊和私聊」总表与建任务的解析里出现，群成员准入、群名单都不认它。
+ */
+export const IM_CHAT_DM_KEY = '@dm';
+
+/** 总表里能保存设置的键：一个群 / 频道，或机器人的私聊。 */
+export function isImChatSettingsKey(channel: ImChatSettingsChannel, value: unknown): value is string {
+  return value === IM_CHAT_DM_KEY || isImChatId(channel, value);
 }
 
 /** 权限档从严到宽（与「项目与模型」合并时用的顺序一致）。 */

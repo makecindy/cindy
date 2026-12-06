@@ -11,10 +11,11 @@ import { richAnswerText } from '@cindy/maker-shared/rich-answer';
  */
 
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
-import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
-import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../shared/sessionSource.js';
-import { getSessionInterruptionBootAt } from './sessionInterruptionBoot';
+import { getImSidebarSessionChannel } from '@cindy/maker-shared/session-list';
+import { getHostAutoContinuePending, getHostInterruptedTurnStartedAt } from './sessionInterruptionBoot';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
+import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
+import { PLUGIN_PAGE_ACTIVITY_PHASES, PLUGIN_PAGE_LIST_TEXT_MAX_CHARS, type PluginPageActivityPhase } from '@cindy/plugin-protocol';
 import { projectMcpAppHistory } from '../mcp-apps/history.js';
 import { markdownPreviewText } from '../../shared/markdownPreviewText.js';
 import {
@@ -115,6 +116,7 @@ type ScheduleRunInsert = typeof scheduleRuns.$inferInsert;
 
 type SessionRuntimeFields = Pick<Session, 'id' | 'agentKind' | 'agentDeviceId' | 'model' | 'providerId' | 'effort' | 'fastMode'> & {
   scheduledModelBaseline?: string | null;
+  pendingModelChoice?: string | null;
 };
 export type SessionRuntimeProjector = (session: SessionRuntimeFields) => Partial<Session>;
 let sessionRuntimeProjector: SessionRuntimeProjector | null = null;
@@ -143,6 +145,9 @@ export function projectSessionRuntimeFields(session: SessionRuntimeFields): Part
  */
 export type SessionRowWithCount = SessionRow & {
   orcaLeadSessionId?: string | null;
+  pluginSessionJson?: string | null;
+  imChannel?: string | null;
+  lastUserTurnFromAutomation?: boolean;
   companion?: Session['companion'];
   tags?: import('@cindy/maker-shared').TaskTag[];
   messageCount: number;
@@ -283,8 +288,18 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
   // (device-link v1 / 手机端)在全量 reseed 后才不会丢本构建新增的 USD 花费。
   const legacyUsdProjection =
     row.totalCostUsd + (row.totalCostCurrency === 'USD' ? row.totalCostAmount : 0);
+  const pageMetadata = row.source === 'plugin-page' && row.pluginSessionJson
+    ? JSON.parse(row.pluginSessionJson) as { hoverText?: unknown; phase?: unknown } : null;
+  const pluginSession = parsePluginSessionSource(pageMetadata);
+  const source = row.source === 'side-chat' && row.sideChatPromoted ? 'desktop' : normalizeSessionSource(row.source);
+  const imChannel = getImSidebarSessionChannel({ source, imChannel: row.imChannel, companion: row.companion });
   const base: Session = {
     id: row.id,
+    ...(pluginSession ? { pluginSession } : {}),
+    ...(typeof pageMetadata?.hoverText === 'string' && pageMetadata.hoverText.length <= PLUGIN_PAGE_LIST_TEXT_MAX_CHARS
+      ? { pluginPageHoverText: pageMetadata.hoverText } : {}),
+    ...((PLUGIN_PAGE_ACTIVITY_PHASES as readonly unknown[]).includes(pageMetadata?.phase)
+      ? { pluginPageActivityPhase: pageMetadata?.phase as PluginPageActivityPhase } : {}),
     ...(row.companion ? { companion: row.companion } : {}),
     ...(row.tags ? { tags: row.tags } : {}),
     userId: '', // 本地 db 已按 user 隔离，无需冗余存储
@@ -311,12 +326,17 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     snoozedUntil: msToIso(row.snoozedUntil),
     snoozedAt: msToIso(row.snoozedAt),
     archivedAt: msToIso(row.archivedAt),
+    inboxHandledAt: msToIso(row.inboxHandledAt),
     hiddenAt: msToIso(row.hiddenAt),
     notificationsMuted: !!row.notificationsMuted,
     userSendAt: msToIso(row.userSendAt),
     lastActivityAt: msToIso(row.lastActivityAt),
     agentKind: row.agentKind as AgentKind,
-    source: row.source === 'side-chat' && row.sideChatPromoted ? 'desktop' : normalizeSessionSource(row.source),
+    source,
+    ...(imChannel ? { imChannel } : {}),
+    ...(row.lastUserTurnFromAutomation !== undefined
+      ? { lastUserTurnFromAutomation: Boolean(row.lastUserTurnFromAutomation) }
+      : {}),
     ...(row.source === 'side-chat' && row.sideChatPromoted && { sideChatPromoted: true as const }),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     orcaRole: row.orcaRole as OrcaRole | null,
@@ -351,17 +371,11 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
   // Only the owning host can distinguish a pre-boot interruption from a live
   // turn. Keep the generation so existing ended/clear patches revoke it without
   // another query; a normal read acknowledgement must not revoke this evidence.
-  const candidate = { ...base, interruptedTurnStartedAt: base.activeTurnStartedAt };
-  base.interruptedTurnStartedAt =
-    row.source != null &&
-    DESKTOP_VISIBLE_SESSION_SOURCES.includes(
-      row.source as (typeof DESKTOP_VISIBLE_SESSION_SOURCES)[number],
-    ) &&
-    (base.activeTurnStartedAt ?? Infinity) < getSessionInterruptionBootAt() &&
-    hasPendingSessionInterruption(candidate)
-      ? base.activeTurnStartedAt
-      : null;
-  return { ...base, ...projectSessionRuntimeFields({ ...base, scheduledModelBaseline: row.scheduledModelBaseline }) };
+  base.interruptedTurnStartedAt = getHostInterruptedTurnStartedAt(row.source, base, row.id);
+  // Being continued automatically after restart: shown as waiting, not as an error.
+  if (getHostAutoContinuePending(row.source, base, row.id)) base.autoContinuePending = true;
+  if (row.source === 'plugin-page') return base;
+  return { ...base, ...projectSessionRuntimeFields({ ...base, scheduledModelBaseline: row.scheduledModelBaseline, pendingModelChoice: row.pendingModelChoice }) };
 }
 
 function importedReplyText(content: unknown): unknown {
@@ -483,6 +497,7 @@ export function sessionCreateToRow(
       typeof body?.title === 'string' && body.title.trim().length > 0
         ? body.title.trim()
         : DEFAULT_DRAFT_SESSION_TITLE,
+    titleSource: 'default',
     workingDir: normalizeWorkingDirForStorage(body?.workingDir),
     projectDir: normalizeWorkingDirForStorage(body?.projectDir),
     workspaceKind: body?.workspaceKind ?? 'project',
@@ -535,6 +550,7 @@ export function sessionCreateToRow(
 export function sessionPatchToRow(
   patch: {
     title?: string;
+    titleSource?: 'default' | 'auto' | 'user' | null;
     workingDir?: string;
     projectDir?: string | null;
     workspaceKind?: WorkspaceKind;
@@ -553,6 +569,8 @@ export function sessionPatchToRow(
     pinnedAt?: string | null;
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
+    /** Inbox Done on a task that stays open: the host stamps its own time. */
+    inboxHandled?: string | null;
     status?: SessionStatus;
     orcaRole?: OrcaRole | null;
     extraDirs?: string[];
@@ -562,6 +580,7 @@ export function sessionPatchToRow(
 ): Partial<SessionInsert> {
   const out: Partial<SessionInsert> = {};
   if (patch.title !== undefined) out.title = patch.title;
+  if (patch.titleSource !== undefined) out.titleSource = patch.titleSource;
   if (patch.workingDir !== undefined)
     out.workingDir = normalizeWorkingDirForStorage(patch.workingDir);
   if (patch.workspaceKind !== undefined) out.workspaceKind = patch.workspaceKind;
@@ -594,6 +613,7 @@ export function sessionPatchToRow(
     out.snoozedAt = patch.snoozedUntil === null ? null : Date.now();
   }
   if (patch.notificationsMuted !== undefined) out.notificationsMuted = !!patch.notificationsMuted;
+  if (patch.inboxHandled !== undefined) out.inboxHandledAt = Date.now();
   if (patch.status !== undefined) {
     out.status = patch.status;
     out.snoozedUntil = null;
@@ -842,7 +862,15 @@ function parseWebhookTrigger(raw: string | null): ScheduleWebhookTrigger | undef
     const events = Array.isArray(value.events)
       ? value.events.filter((event): event is string => typeof event === 'string')
       : [];
-    return { endpointId: value.endpointId, ...(events.length ? { events } : {}), ...parseWebhookSource(value.source) };
+    const maxRuns = typeof value.maxRuns === 'number' && Number.isInteger(value.maxRuns) && value.maxRuns >= 1
+      ? value.maxRuns
+      : undefined;
+    return {
+      endpointId: value.endpointId,
+      ...(events.length ? { events } : {}),
+      ...parseWebhookSource(value.source),
+      ...(maxRuns !== undefined ? { maxRuns } : {}),
+    };
   } catch {
     return undefined;
   }

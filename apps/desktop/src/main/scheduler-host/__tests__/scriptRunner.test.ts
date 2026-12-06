@@ -129,7 +129,9 @@ describe('ScriptScheduleRunner', () => {
 
   // PR #9059 / unit: hook outcomes were covered, but a deadline becoming invalid
   // during preparation was not. The real fire entry must start no host process.
-  it.each(['before-hook', 'after-hook'])('defers an invalidated script dispatch (%s)', async (boundary) => {
+  it.each([
+    ['before-hook', false], ['after-hook', false], ['before-hook', true], ['after-hook', true],
+  ] as const)('settles an invalidated script dispatch (%s, manual project %s)', async (boundary, manual) => {
     let allowed = boundary === 'after-hook';
     executePreRunHookMock.mockImplementation(async () => {
       allowed = false;
@@ -137,10 +139,12 @@ describe('ScriptScheduleRunner', () => {
     });
     spawnMock.mockImplementation(() => { throw new Error('script must not start'); });
     const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
-    await expect(runner.fire({ ...schedule(), preRunHook: { command: 'check' } }, {
+    await expect(runner.fire({ ...schedule(), ...(manual ? { manual, source: 'project' } as const : {}),
+      preRunHook: { command: 'check' } }, {
       runId: 'run-deadline', firedAt: 1, signal: new AbortController().signal,
       canDispatch: () => allowed,
-    })).resolves.toMatchObject({ sessionId: '', deferred: true });
+      ...(manual ? { confirmDispatch: async () => allowed } : {}),
+    })).resolves.toMatchObject(manual ? { sessionId: '', skipped: true } : { sessionId: '', deferred: true });
     expect(executePreRunHookMock).toHaveBeenCalledTimes(boundary === 'after-hook' ? 1 : 0);
     expect(spawnMock).not.toHaveBeenCalled();
   });
@@ -1196,6 +1200,8 @@ describe('ScriptScheduleRunner', () => {
       PATH: '/bin',
       HOME: '/home/user',
       USERPROFILE: 'C:\\Users\\X',
+      SystemDrive: 'D:',
+      ProgramData: 'D:\\ProgramData',
       APPDATA_TOKEN: 'secret',
       PATH_KEY: 'secret',
       XDT_TEST_TOKEN: 'secret',
@@ -1209,6 +1215,8 @@ describe('ScriptScheduleRunner', () => {
       PATH: '/bin',
       HOME: '/home/user',
       USERPROFILE: 'C:\\Users\\X',
+      SystemDrive: 'D:',
+      ProgramData: 'D:\\ProgramData',
       // 新旧协议标记恒注入:Python 客户端凭它在 import 期做 fd 级 stdout 接管。
       CINDY_SCRIPT_PROTOCOL: '1',
       XDT_MAKER_SCRIPT_PROTOCOL: '1',

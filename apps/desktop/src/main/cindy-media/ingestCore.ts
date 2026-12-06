@@ -82,6 +82,30 @@ export interface MediaIngestPorts {
   withMediaRefCompensation: ReturnType<typeof createMediaRefCompensationJournal>['withMediaRefCompensation'];
 }
 
+export type OrgSplashMimeType = 'image/png' | 'image/jpeg' | 'image/webp';
+
+const ORG_SPLASH_ALLOWED_MIMES = new Set<string>(['image/png', 'image/jpeg', 'image/webp']);
+
+/**
+ * Enterprise custom splash media is read synchronously before the account DB opens
+ * on cold start, so its pointer lives in `active-org-splash.json` rather than an
+ * account DB ledger. Reuse the same atomic byte store in the isolated `org-splash`
+ * deletion scope.
+ */
+export async function ingestOrgSplashBlob(
+  store: Pick<ReturnType<typeof createBlobStore>, 'writeBlob'>,
+  params: {
+    buffer: Uint8Array;
+    mimeType: OrgSplashMimeType;
+    assertStillValid?: () => void;
+  },
+): Promise<blobStore.WrittenBlob> {
+  if (!ORG_SPLASH_ALLOWED_MIMES.has(params.mimeType)) {
+    throw new Error('cindy-media: unsupported org splash type');
+  }
+  return store.writeBlob({ ...params, scope: 'org-splash' });
+}
+
 export function createMediaIngest(ports: MediaIngestPorts) {
   const { blobStore, withMediaRefCompensation } = ports;
 
@@ -95,6 +119,8 @@ export function createMediaIngest(ports: MediaIngestPorts) {
   async function ingestMedia(
     params: IngestMediaParams,
     db?: LedgerDb,
+    // Rollback removes only this ingest's pre-reserved IDs, even if its caller was revoked.
+    compensationDb = db,
   ): Promise<IngestedMedia> {
     if (params.assertStillValid && !db) {
       throw new Error('cindy-media: guarded ingest requires an explicit database');
@@ -133,7 +159,7 @@ export function createMediaIngest(ports: MediaIngestPorts) {
         scope: params.refCompensationScope,
         refIds,
         perform: addRefs,
-        compensate: (id) => ledger.removeRefById(id, db),
+        compensate: (id) => ledger.removeRefById(id, compensationDb),
       });
     } else {
       try {
@@ -142,7 +168,7 @@ export function createMediaIngest(ports: MediaIngestPorts) {
         // Unguarded legacy callers still get best-effort in-process rollback.
         // Guarded owner/session writers take the durable journal path above.
         const rollbackResults = await Promise.allSettled(
-          refIds.map((id) => ledger.removeRefById(id, db)),
+          refIds.map((id) => ledger.removeRefById(id, compensationDb)),
         );
         rollbackResults.forEach((result, index) => {
           if (result.status === 'rejected') {
@@ -175,5 +201,13 @@ export function createMediaIngest(ports: MediaIngestPorts) {
       throw new Error('cindy-media: unsupported client wallpaper type');
     return blobStore.writeBlob({ ...params, scope: 'client-wallpaper' });
   }
-  return { ingestMedia, supportedMime, ingestClientWallpaper };
+
+  async function ingestOrgSplash(params: {
+    buffer: Uint8Array;
+    mimeType: OrgSplashMimeType;
+    assertStillValid?: () => void;
+  }): Promise<blobStore.WrittenBlob> {
+    return ingestOrgSplashBlob(blobStore, params);
+  }
+  return { ingestMedia, supportedMime, ingestClientWallpaper, ingestOrgSplash };
 }

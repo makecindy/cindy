@@ -15,8 +15,8 @@ export default {
   async check(page, ui) {
     if (ui.case === 'official-model-plugins') {
       const search = page.getByRole('textbox', { name: await ui.t('settings.providers.wizard.searchPlaceholder') });
-      await search.fill('Antigravity');
-      const row = page.getByRole('button', { name: /Antigravity/ });
+      await search.fill('DeepSeek Harness');
+      const row = page.getByRole('button', { name: /DeepSeek Harness/ });
       await row.waitFor();
       assert.equal(await row.count(), 1);
       await page.getByText(await ui.t('settings.providers.wizard.officialModelPlugins'), { exact: true }).waitFor();
@@ -25,7 +25,7 @@ export default {
       await page.getByRole('button', { name: await ui.t('settings.providers.wizard.installAndConfigure') }).waitFor();
       await ui.capture('official-setup');
       await page.getByRole('button', { name: await ui.t('settings.providers.wizard.back') }).click();
-      assert.equal(await search.inputValue(), 'Antigravity');
+      assert.equal(await search.inputValue(), 'DeepSeek Harness');
       return;
     }
     if (['wizard-bulk-selection', 'custom-model-picker'].includes(ui.case)) {

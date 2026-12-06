@@ -607,3 +607,102 @@ it('projects MCP form requests to existing read-only Desktop guidance without th
   expect(result).toEqual({ kind: 'ghost_grant_confirm', requestId: expect.any(String) });
   expect(result?.requestId).not.toBe(requestId);
 });
+
+// Basis: Same-account remote controllers need the full ghost_grant_confirm snapshot when the host opts in with remoteConfirmSupported: true, while bounding inline previews well below Device Link's 4 MiB message cap and stripping unknown fields.
+// Coverage gap: Projection tests only covered unflagged ghost_grant_confirm and never exercised remoteConfirmSupported: true passthrough or oversized preview omission.
+// Minimal failing input: projectInteractionRequestForRemote({ kind: 'ghost_grant_confirm', remoteConfirmSupported: true, requestId: 'ghost-grant-1', items: [{ previewDataUrl: 'data:image/png;base64,' + 'A'.repeat(5_500_000) }] }).
+// Tier: unit
+it('preserves remote-capable ghost_grant_confirm snapshots while bounding inline previews for Device Link', () => {
+  const smallPreview = `data:image/png;base64,${'A'.repeat(1024)}`;
+  const hugePreview = `data:image/png;base64,${'B'.repeat(5_500_000)}`;
+  const mediumPreview = `data:image/png;base64,${'C'.repeat(60 * 1024)}`;
+  const request = {
+    kind: 'ghost_grant_confirm' as const,
+    remoteConfirmSupported: true as const,
+    requestId: 'ghost-grant-1',
+    ghostId: 'cindy-github',
+    ghostName: 'GitHub',
+    lane: 'attachments' as const,
+    extraDesktopOnlyField: 'must-not-cross-device-link',
+    items: [
+      { name: 'small.png', absPath: '/Users/me/small.png', size: 128, mimeType: 'image/png', previewDataUrl: smallPreview },
+      { name: 'huge.png', absPath: '/Users/me/huge.png', size: 4_000_000, mimeType: 'image/png', previewDataUrl: hugePreview },
+      { name: 'bad-url.png', absPath: '/Users/me/bad.png', size: 64, mimeType: 'image/png', previewDataUrl: 'javascript:alert(1)' },
+      ...Array.from({ length: 6 }, (_, index) => ({
+        name: `cap-${index}.png`,
+        absPath: `/Users/me/cap-${index}.png`,
+        size: 45_000,
+        mimeType: 'image/png',
+        previewDataUrl: mediumPreview,
+      })),
+    ],
+  };
+  const projected = projectInteractionRequestForRemote(request) as Record<string, unknown>;
+  expect(projected).not.toHaveProperty('extraDesktopOnlyField');
+  const items = projected.items as Array<Record<string, unknown>>;
+  expect(items).toHaveLength(9);
+  expect(items[0]).toMatchObject({ name: 'small.png', absPath: '/Users/me/small.png', previewDataUrl: smallPreview });
+  expect(items[1]).toEqual({ name: 'huge.png', absPath: '/Users/me/huge.png', size: 4_000_000, mimeType: 'image/png' });
+  expect(items[2]).toEqual({ name: 'bad-url.png', absPath: '/Users/me/bad.png', size: 64, mimeType: 'image/png' });
+  const totalPreviewBytes = items.reduce(
+    (sum, item) => sum + (typeof item.previewDataUrl === 'string' ? Buffer.byteLength(item.previewDataUrl, 'utf8') : 0),
+    0,
+  );
+  expect(totalPreviewBytes).toBeLessThanOrEqual(256 * 1024);
+  expect(Buffer.byteLength(JSON.stringify(projected), 'utf8')).toBeLessThan(300 * 1024);
+
+  // Response-wide budget across GET_PENDING_INTERACTIONS: 16 preview-heavy grants share one 256 KiB preview cap.
+  const multiGrantPending = Array.from({ length: 16 }, (_, idx) => ({
+    requestId: `ghost-grant-${idx}`,
+    request: {
+      kind: 'ghost_grant_confirm' as const,
+      remoteConfirmSupported: true as const,
+      requestId: `ghost-grant-${idx}`,
+      ghostId: 'cindy-github',
+      ghostName: 'GitHub',
+      lane: 'attachments' as const,
+      items: Array.from({ length: 4 }, (_, itemIdx) => ({
+        name: `img-${idx}-${itemIdx}.png`,
+        absPath: `/Users/me/img-${idx}-${itemIdx}.png`,
+        size: 40_000,
+        mimeType: 'image/png',
+        previewDataUrl: mediumPreview,
+      })),
+    },
+  }));
+  const projectedList = projectPendingInteractionsForRemote(multiGrantPending, true);
+  expect(projectedList).toHaveLength(16);
+  const responsePreviewBytes = projectedList.reduce((sum, entry) => {
+    const reqItems = (entry.request as { items: Array<{ previewDataUrl?: string }> }).items;
+    expect(reqItems).toHaveLength(4);
+    return sum + reqItems.reduce(
+      (itemSum, item) => itemSum + (item.previewDataUrl ? Buffer.byteLength(item.previewDataUrl, 'utf8') : 0),
+      0,
+    );
+  }, 0);
+  expect(responsePreviewBytes).toBeLessThanOrEqual(256 * 1024);
+  expect(Buffer.byteLength(JSON.stringify(projectedList), 'utf8')).toBeLessThan(512 * 1024);
+
+  // Mobile and unclassified controllers omit inline previewDataUrl thumbnails while keeping uniform ghost-grant-* IDs and file metadata.
+  const mobilePending = projectPendingInteractionsForRemote(multiGrantPending.slice(0, 2), true, {
+    includeGhostGrantPreviews: false,
+  });
+  expect(mobilePending).toHaveLength(2);
+  for (const [index, item] of mobilePending.entries()) {
+    const liveId = `ghost-grant-${index}`;
+    expect(item.requestId).toBe(liveId);
+    const req = item.request as { requestId: string; remoteConfirmSupported: boolean; items: Array<Record<string, unknown>> };
+    expect(req.requestId).toBe(liveId);
+    expect(req.remoteConfirmSupported).toBe(true);
+    expect(req.items).toHaveLength(4);
+    for (const fileItem of req.items) {
+      expect(fileItem).not.toHaveProperty('previewDataUrl');
+    }
+  }
+
+  expect(projectInteractionDismissedForRemote({ sessionId: 's1', requestId: 'ghost-grant-1', reason: 'resolved' })).toEqual({
+    sessionId: 's1',
+    requestId: 'ghost-grant-1',
+    reason: 'resolved',
+  });
+});

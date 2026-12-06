@@ -336,11 +336,9 @@ function toVendorKey(agentKind: string | null): 'cc' | 'codex' | 'pi' {
 export function WorkspacePrefsEditor({
   alias,
   state,
-  maxVisibleModelRows,
 }: {
   alias: string;
   state: HookWorkspacePrefsState;
-  maxVisibleModelRows?: number;
 }) {
   const { t } = useTranslation();
   // Another computer's settings list that computer's models; shared agents are its own choice.
@@ -461,6 +459,7 @@ export function WorkspacePrefsEditor({
           路由 —— 「选 A 落 B」的根因(选了来源没地方存)已消除。 */}
       <PrefsField label={t('settings.tina.prefs.modelLabel')} className="flex-1 basis-[200px]">
         <ModelSelector
+          purpose="im-config"
           {...(targetDeviceId
             ? // The other computer's own catalog; choosing an execution location stays there.
               { deviceId: targetDeviceId, remoteAgent: undefined }
@@ -537,9 +536,7 @@ export function WorkspacePrefsEditor({
           effort={eff.effort.id ?? ''}
           vendorKey={vendorKey}
           triggerVariant="field"
-          fieldPanelWidth="readable"
           popoverSide="bottom"
-          maxVisibleModelRows={maxVisibleModelRows}
           dense
           // 可及名上下文与 agent 分段同规则(字段名 · 行别名),多卡片同屏读屏可区分。
           ariaContext={`${t('settings.tina.prefs.modelLabel')} · ${alias}`}

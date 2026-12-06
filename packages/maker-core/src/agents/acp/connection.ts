@@ -7,6 +7,7 @@
  */
 
 import type { Logger } from '../../interfaces/logger.js';
+import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import type { AcpLineTransport, AcpTransportClosed } from './line-transport.js';
 import { asRecord, JSONRPC_INTERNAL_ERROR, JSONRPC_METHOD_NOT_FOUND, type AcpRecord } from './protocol.js';
 
@@ -37,7 +38,9 @@ export class AcpConnectionClosedError extends Error {
   constructor(readonly info: AcpTransportClosed) {
     super(info.reason === 'closed-by-client'
       ? 'ACP connection closed'
-      : `ACP agent ended (${info.reason}${info.detail ? `: ${info.detail}` : ''})`);
+      : info.reason === 'peer-exited' && info.hostStopReason === 'plugin-update'
+        ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE
+        : `ACP agent ended (${info.reason}${info.detail ? `: ${info.detail}` : ''})`);
     this.name = 'AcpConnectionClosedError';
   }
 }
@@ -92,6 +95,11 @@ export class AcpConnection {
 
   get closed(): AcpTransportClosed | null {
     return this.closedInfo;
+  }
+
+  /** The delimiter follows the JSON line and does not enter the relay's incomplete-line buffer. */
+  nextRequestBytes(method: string, params: AcpRecord): number {
+    return Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: this.nextId, method, params }));
   }
 
   /** Fires once; immediately (microtask) when already closed. Returns a disposer. */

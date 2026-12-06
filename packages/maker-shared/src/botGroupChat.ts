@@ -167,6 +167,18 @@ export function readBotGroupRuntimeFailureReason(code: unknown, value: unknown):
   return code === 'RUNTIME_TIMEOUT' && value === 'unclaimed_timeout' ? value : undefined;
 }
 
+export type BotGroupFailureDiagnosticStage = 'dispatch' | 'runtime' | 'runtime-closed' | 'delivery' | 'unknown';
+
+/** Executor-only redacted failure diagnostic; never uploaded to Chat Server or broadcast to other members. */
+export interface BotGroupLocalFailureDiagnostic {
+  stage: BotGroupFailureDiagnosticStage;
+  errorCode?: string;
+  httpStatus?: number;
+  summary: string;
+  sessionId?: string;
+  recordedAt: number;
+}
+
 /** Current execution state, separate from persisted/paginated chat messages. */
 export interface BotGroupExecutionFailureView {
   executionId: string;
@@ -176,6 +188,7 @@ export interface BotGroupExecutionFailureView {
   botName: string;
   code: BotGroupRuntimeFailureCode;
   reason?: BotGroupRuntimeFailureReason;
+  localDiagnostic?: BotGroupLocalFailureDiagnostic;
   planId: string | null;
   updatedAt?: number;
 }
@@ -341,6 +354,8 @@ export interface BotGroupMessageView {
   /** Localized cause and remedy for a failed execution; raw diagnostics stay on the executor. */
   runtimeFailureCode?: BotGroupRuntimeFailureCode;
   runtimeFailureReason?: BotGroupRuntimeFailureReason;
+  /** Executor-only redacted diagnostic attached on this machine; absent for other members/devices. */
+  runtimeFailureDiagnostic?: BotGroupLocalFailureDiagnostic;
   capabilityNoticeCode?: BotGroupCapabilityNoticeCode;
   canChooseAssistantDevice?: true;
   /** The plan this message belongs to: the 安排卡, a step hand-off or the plan's end. */
@@ -673,6 +688,8 @@ export interface BotGroupLastMessage {
   createdAt: number;
   /** The latest message re-posts a thread reply; `preview` is then empty, never the card's text. */
   threadShare?: boolean;
+  /** The latest message is a teammate's task card; `preview` is its title, shown as 「[任务] 标题」. */
+  task?: boolean;
 }
 
 /** `reply`: answering in the chat; `planning`: the organizer is working out a plan; `step`: doing a plan step. */
@@ -767,6 +784,8 @@ export interface BotGroupSummary {
   supportsMemberAvatar?: boolean;
   assistantDeviceId?: string | null;
   assistantComputers?: Array<{ id: string; name: string }>;
+  /** This computer's own device ID on Chat Server (`me.deviceId`); absent on older hosts and direct phone reads. */
+  assistantSelfDeviceId?: string | null;
   /** This member's own group-Cindy requests waiting for a computer; shown only to them. Absent on older hosts. */
   assistantDeviceWaits?: BotGroupAssistantDeviceWait[];
   supportsNotificationSettings?: boolean;
@@ -777,6 +796,8 @@ export interface BotGroupSummary {
   archived?: boolean;
   migrationPending?: boolean;
   canInvite?: boolean;
+  /** The group's live public address (`<shareBaseUrl>/g/<address>`); every member may share it. Absent on older hosts and servers. */
+  publicAddress?: string;
   /** Legacy wire field; new hosts always return false and new clients ignore it. */
   canStopAll?: boolean;
   /** Host enforces companion ownership / public Cindy requester isolation, including legacy scopes. */
@@ -871,6 +892,7 @@ export interface BotGroupDetail extends BotGroupSummary {
   threadShareVersion?: number;
   hasMoreBefore: boolean;
   /** Oldest sequence in the server page when notices were hidden, even if no visible rows remain. */
+  forwardCursor?: string | null;
   pageOldestSequence?: number;
   /** Newest sequence in that same page, for detecting gaps on refresh. */
   pageNewestSequence?: number;
@@ -889,6 +911,8 @@ export interface BotGroupDetail extends BotGroupSummary {
   readSequence?: string;
   /** True while the client is tracing earlier group history or hydrating historical threads. */
   threadsSyncing?: boolean;
+  /** True once historical thread discovery and summary hydration are complete and cached for this room. */
+  threadsReady?: boolean;
 }
 
 export type BotGroupErrorCode =
@@ -933,7 +957,7 @@ export interface BotGroupFailure {
   message: string;
 }
 
-export type BotGroupListResult = { ok: true; groups: BotGroupSummary[] } | BotGroupFailure;
+export type BotGroupListResult = { ok: true; groups: BotGroupSummary[] } | (BotGroupFailure & { retryAt?: number });
 export type BotGroupGetResult = { ok: true; group: BotGroupDetail } | (BotGroupFailure & { retryAt?: number });
 export type BotGroupCreateResult = { ok: true; groupId: string } | BotGroupFailure;
 export type BotGroupMutationResult = {
@@ -1018,6 +1042,8 @@ export interface BotGroupGetOptions {
   conversationKind?: 'direct';
   /** Load messages with a smaller sequence (older page). */
   beforeSequence?: number;
+  /** Main timeline page immediately following this exact server sequence. */
+  afterSequence?: string;
   limit?: number;
   /** Reconcile execution state for real messages already displayed on older pages. */
   sourceMessageIds?: string[];
@@ -1122,6 +1148,9 @@ export const BOT_GROUP_REMOTE_COLLECTION_ID = 'bot-groups';
 export const BOT_GROUP_REMOTE_RESOURCE_KIND = 'bot-group';
 /** Block primitive whose `data` is `BotGroupRemoteChatData`; only sent to controllers declaring it. */
 export const BOT_GROUP_CHAT_PRIMITIVE = 'bot-group-chat';
+/** Controllers declaring this primitive can render a group timeline without offering Agent execution. */
+export const BOT_GROUP_READ_ONLY_PRIMITIVE = 'bot-group-chat-read-only';
+export const BOT_GROUP_EXECUTION_PRIMITIVE = 'bot-group-chat-execution';
 /** Collection item link to each member (`teammates` resource), in member order. */
 export const BOT_GROUP_MEMBER_LINK_REL = 'member';
 
@@ -1168,6 +1197,8 @@ export type BotGroupRemoteActionId =
  */
 export interface BotGroupRemoteChatData extends BotGroupDetail {
   projectDirName: string | null;
+  /** Explicit false means this computer only serves group data and management; older hosts omit it. */
+  supportsGroupExecution?: boolean;
   /** Host forwards a measured main-timeline read to the chat server. Older hosts omit it. */
   supportsReadReceipts?: boolean;
   /**
@@ -1221,15 +1252,39 @@ export function isBotGroupClientId(clientId: string | null | undefined): boolean
 }
 
 /** The server chooses the grant. Different grants never reuse private model context. */
-export interface ChatLaneAccess { mode: 'owner' | 'chat' | 'tools'; revision: number; maskOwnerId?: string }
+export type ChatLaneGuestPolicy = 'ro' | 'auto' | 'full';
+export interface ChatLaneAccess {
+  mode: 'owner' | 'chat' | 'tools';
+  revision: number;
+  maskOwnerId?: string;
+  /** Host-local guest permission policy for non-mask tools lanes; isolates distinct tiers into separate histories. */
+  guestPolicy?: ChatLaneGuestPolicy;
+}
 export function chatGroupLaneRouteKey(groupId: string, access: ChatLaneAccess): string {
-  return `group:${groupId}:access:${access.mode}:${access.revision}${access.maskOwnerId ? `:mask:${access.maskOwnerId}` : ''}`;
+  const mask = access.maskOwnerId ? `:mask:${access.maskOwnerId}` : '';
+  const policy = !access.maskOwnerId && access.mode === 'tools' && access.guestPolicy
+    ? `:policy:${access.guestPolicy}`
+    : '';
+  return `group:${groupId}:access:${access.mode}:${access.revision}${mask}${policy}`;
 }
 export function isChatOnlyGroupLane(routeKey: string | null | undefined): boolean {
   return /^group:[^:]+:access:chat:[1-9][0-9]*(?::mask:[^:]+)?(?::plan:[^:]+|:thread:[^:]+|:talk:[^:]+|:personal-digest)?$/.test(routeKey ?? '');
 }
 
-/** Only an explicit member mask can use a tools grant in a group. */
+/** Parse the host-local guest policy segment (`:policy:ro|auto|full`) of a non-mask group tools lane. */
+export function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
+  const match = typeof routeKey === 'string'
+    ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
+    : null;
+  return match ? (match[1] as ChatLaneGuestPolicy) : null;
+}
+
+/** True when a group lane is explicitly scoped to read-only bound-project access for non-owner group members. */
+export function isReadOnlyProjectGroupLane(routeKey: string | null | undefined): boolean {
+  return groupLaneGuestPolicy(routeKey) === 'ro';
+}
+
+/** Only an explicit member mask or an owner-configured local guest policy can use a tools grant in a group. */
 export function groupLaneUsesChatWorkspace(routeKey: string): boolean {
   return isChatOnlyGroupLane(routeKey) || /^group:[^:]+:access:tools:[1-9][0-9]*(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.test(routeKey);
 }
@@ -1252,7 +1307,7 @@ export function chatGroupThreadRouteKey(groupId: string, access: ChatLaneAccess,
 
 /** Group and Thread root of a Thread lane route key, or null for other routes. */
 export function parseBotGroupThreadRouteKey(routeKey: string | null | undefined): { groupId: string; threadRootId: string } | null {
-  const match = typeof routeKey === 'string' ? /^group:([^:]+):access:(?:owner|tools|chat):[1-9][0-9]*(?::mask:[^:]+)?:thread:([^:]+)$/.exec(routeKey) : null;
+  const match = typeof routeKey === 'string' ? /^group:([^:]+):access:(?:owner|tools|chat):[1-9][0-9]*(?::mask:[^:]+|:policy:(?:ro|auto|full))?:thread:([^:]+)$/.exec(routeKey) : null;
   return match ? { groupId: match[1]!, threadRootId: match[2]! } : null;
 }
 
@@ -1282,7 +1337,7 @@ export function parseBotGroupIdFromRouteKey(routeKey: string | null | undefined)
 
 /** Plan id of a 分工 Session route key, or null for lanes and other routes. */
 export function parseBotGroupPlanRouteKey(routeKey: string | null | undefined): { groupId: string; planId: string } | null {
-  const match = typeof routeKey === 'string' ? /^group:([^:]+)(?::access:(?:owner|tools|chat):[1-9][0-9]*(?::mask:[^:]+)?)?:plan:([^:]+)$/.exec(routeKey) : null;
+  const match = typeof routeKey === 'string' ? /^group:([^:]+)(?::access:(?:owner|tools|chat):[1-9][0-9]*(?::mask:[^:]+|:policy:(?:ro|auto|full))?)?:plan:([^:]+)$/.exec(routeKey) : null;
   return match ? { groupId: match[1]!, planId: match[2]! } : null;
 }
 
@@ -1330,9 +1385,13 @@ export interface BotGroupMessageReaders {
   readers: BotGroupMessageReader[];
 }
 export interface ChatInvitePreview {
-  groupId: string; name: string; inviterName: string; expiresAt: string | null; joined: boolean;
+  groupId: string; name: string; expiresAt: string | null; joined: boolean;
+  /** Who created a personal invitation link; absent for a group's public address. */
+  inviterName?: string;
   /** Omitted by old servers, whose links remain dated and single-use. */
   reusable?: boolean;
+  /** Set when the link is the group's own public address (`<shareBaseUrl>/g/<address>`) rather than someone's invitation. */
+  publicAddress?: string;
 }
 export type ChatGroupAction =
   | { type: 'read'; messageId: string; conversationKind?: 'direct' }
@@ -1396,7 +1455,8 @@ export interface ChatServerApi {
   readers(input: { groupId: string; messageId: string }): Promise<ChatServerResult<{ readers: BotGroupMessageReaders }>>;
   /** Read-only: who added one emoji to a message. Names use the group member projection. */
   reactors(input: { groupId: string; messageId: string; emoji: string }): Promise<ChatServerResult<{ reactors: ChatReactor[] }>>;
-  createInvite(input: { groupId: string; clientId: string }): Promise<ChatServerResult<{ link: string; expiresAt: string | null; reusable?: boolean }>>;
+  /** Returns the group's public address instead of a personal link when the group has one (`publicAddress: true`; it cannot be revoked here). */
+  createInvite(input: { groupId: string; clientId: string }): Promise<ChatServerResult<{ link: string; expiresAt: string | null; reusable?: boolean; publicAddress?: boolean }>>;
   revokeInvite(input: { groupId: string; link: string; clientId: string }): Promise<ChatServerResult<{ revoked: true }>>;
   previewInvite(input: { link: string }): Promise<ChatServerResult<ChatInvitePreview>>;
   acceptInvite(input: { link: string; clientId: string }): Promise<ChatServerResult<{ groupId: string }>>;

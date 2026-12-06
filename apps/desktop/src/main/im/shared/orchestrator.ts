@@ -10,6 +10,7 @@
  * (key 全局唯一, 见各自文件头)。
  */
 
+import { readImRuntimePorts } from './runtimePorts.js';
 import { createLogger } from '../../logger';
 import { and, eq, isNull } from 'drizzle-orm';
 import { getDbClient } from '../../localDb/client/current';
@@ -17,15 +18,7 @@ import { botSessionLinks, sessions } from '../../localDb/schema';
 import { onChannelTurn } from '../../maker-ipc/channelTurnSignal';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
 import { bindingStore } from '../binding';
-import {
-  acquirePendingAgentSwitchForDirectSend,
-  acquirePendingAgentSwitchForImSend,
-  canSwitchTaskAccount,
-  prepareUnhealthySessionForSend,
-  registerSwitchedSessionVendorOptionsResolver,
-} from '../../maker-ipc/register';
 import { createImChannelDefaultRouteSync } from './channelDefaultRouteSync';
-import { createImCompanionRouteDeps } from './imBotBindingRuntime';
 import { createImSessionRepo, type ImSessionRepo } from './sessionRepo';
 import { createCardBuilders, type ImCardBuilders } from './cardBuilders';
 import { createTurnRunner, type ImTurnRunner } from './turnRunner';
@@ -37,7 +30,7 @@ import { personalChannelProjectDefaults, personalChannelProjectDir } from './imP
 import { isPersonalChannel, type PersonalChannel } from './personalChannelStore';
 import { withImChatOverrides } from './chatOverrides';
 import { createPersonalGuestGate } from './guestGate';
-import { imText } from './imText.desktop';
+import { imText } from './imText';
 import { IM_CHAT_MEMBER_QUEUE_LIMIT, isImChatSettingsChannel } from '../../../shared/imChatSettings';
 
 const log = createLogger('im:orchestrator');
@@ -63,7 +56,7 @@ export interface CreateImOrchestratorOptions {
    */
   instanceKey?: string;
   /**
-   * 这条连接属于哪位伙伴: 主人私聊进伙伴主任务, 群 / 话题 / 外部私聊进伙伴的隐藏
+   * 这条连接属于哪位伙伴: 本人私聊进伙伴主任务, 群 / 话题 / 外部私聊进伙伴的隐藏
    * 专线(需 adapter.companionLane)。缺省 = 渠道自己的路由。
    */
   companionBotId?: string | ((chatId?: string) => string | null);
@@ -159,6 +152,13 @@ export function createImOrchestrator(
   adapter: ImChannelAdapter,
   options: CreateImOrchestratorOptions = {},
 ): ImOrchestrator {
+  const runtime = readImRuntimePorts();
+  const {
+    acquirePendingAgentSwitchForDirectSend, acquirePendingAgentSwitchForImSend,
+    canSwitchTaskAccount, canUseBotRuntimeFallback, canUseModelGroupOverloadFallback,
+    prepareUnhealthySessionForSend, registerSwitchedSessionVendorOptionsResolver,
+    startSessionRuntimeFallbackTurn, tryChannelModelGroupOverloadFallback,
+  } = runtime.sessionControl;
   const instanceKey = options.instanceKey ?? adapter.channel;
   if (registry.has(instanceKey)) {
     throw new Error(`im orchestrator ${instanceKey} already created`);
@@ -219,15 +219,42 @@ export function createImOrchestrator(
   const turnRunner = createTurnRunner(adapter, repo, cards, {
     acquirePendingAgentSwitch: (sessionId, opts) =>
       opts?.channelOwned
-        ? acquirePendingAgentSwitchForImSend(sessionId, () => defaultRouteSync.syncUnderLock(sessionId))
-        : acquirePendingAgentSwitchForDirectSend(sessionId),
+        ? acquirePendingAgentSwitchForImSend(
+            sessionId,
+            () => defaultRouteSync.syncUnderLock(sessionId),
+            opts?.hasImages ? { hasImages: true } : undefined,
+          )
+        : acquirePendingAgentSwitchForDirectSend(
+            sessionId,
+            undefined,
+            undefined,
+            undefined,
+            opts?.hasImages || opts?.skipPrepareUnhealthySession
+              ? {
+                  ...(opts.hasImages ? { hasImages: true } : {}),
+                  ...(opts.skipPrepareUnhealthySession ? { skipPrepareUnhealthySession: true } : {}),
+                }
+              : undefined,
+          ),
     channelDefaultRoute: defaultRouteSync,
     // 发送前故障恢复与桌面直发同源；健康上下文交给 Session 原生压缩。
     canSwitchAccount: (sessionId) => canSwitchTaskAccount(sessionId),
-    prepareUnhealthySession: async (sessionId, retry) => { await prepareUnhealthySessionForSend(sessionId, retry); },
+    prepareUnhealthySession: (sessionId, retry) => prepareUnhealthySessionForSend(sessionId, retry),
+    ...(canUseModelGroupOverloadFallback
+      ? { canUseModelGroupOverloadFallback: (sessionId) => canUseModelGroupOverloadFallback(sessionId) }
+      : {}),
+    ...(canUseBotRuntimeFallback
+      ? { canUseBotRuntimeFallback: (sessionId) => canUseBotRuntimeFallback(sessionId) }
+      : {}),
+    ...(tryChannelModelGroupOverloadFallback
+      ? { tryModelGroupOverloadFallback: (sessionId, opts) => tryChannelModelGroupOverloadFallback(sessionId, opts) }
+      : {}),
+    ...(startSessionRuntimeFallbackTurn
+      ? { startSessionRuntimeFallbackTurn: (sessionId) => startSessionRuntimeFallbackTurn(sessionId) }
+      : {}),
     // 伙伴自有连接: 消息落在伙伴的主任务 / 隐藏专线上。
     ...(options.companionBotId
-      ? { companion: createImCompanionRouteDeps(options.companionBotId) }
+      ? { companion: runtime.companionRoutes?.(options.companionBotId) }
       : {}),
     ...(chatChannel ? { personalGuests: { queueLimit: IM_CHAT_MEMBER_QUEUE_LIMIT } } : {}),
   });
@@ -240,10 +267,11 @@ export function createImOrchestrator(
     ? { guestGate: createPersonalGuestGate(chatChannel, () => imText('imBot.text.shared.membersPaused')) }
     : {});
 
-  attachMessageHandler(adapter.im);
+  const offMessage = attachMessageHandler(adapter.im);
+  let offCard: (() => void) | undefined;
   if (adapter.output.kind === 'rich-card') {
     const attachCardActionHandler = createCardActionHandler(adapter, cards, turnRunner);
-    attachCardActionHandler(adapter.output.im);
+    offCard = attachCardActionHandler(adapter.output.im);
   }
 
   const orchestrator: ImOrchestrator = {
@@ -255,6 +283,8 @@ export function createImOrchestrator(
     detachFromSession: (sessionId) => turnRunner.detachFromSession(sessionId),
     disposeAllSessions: () => turnRunner.disposeAllSessions(),
     unregister: () => {
+      offMessage();
+      offCard?.();
       unregisterVendorOptionsResolver();
       if (registry.get(instanceKey) === orchestrator) registry.delete(instanceKey);
     },

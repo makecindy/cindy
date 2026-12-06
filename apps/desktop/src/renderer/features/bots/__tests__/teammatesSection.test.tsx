@@ -8,7 +8,13 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { subscribeAll: () => () => {}, getRunningSnapshot: () => mocks.running } }));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    subscribeAll: () => () => {},
+    getRunningSnapshot: () => mocks.running,
+    ensureInitialMessages: (...args: [string]) => mocks.ensureInitialMessages(...args),
+  },
+}));
 
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 beforeAll(() => { HTMLElement.prototype.scrollIntoView = vi.fn(); });
@@ -32,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   dataOwnerId: 'fixture-owner' as string | null,
   realStore: false,
   navigate: vi.fn(),
+  ensureInitialMessages: vi.fn(),
   observeSession: vi.fn(),
   profiles: [] as unknown[],
   running: new Map<string, { isRunning: boolean }>(),
@@ -46,6 +53,7 @@ const mocks = vi.hoisted(() => ({
   setBotPinned: vi.fn(async () => undefined),
   duplicateBotProfile: vi.fn(async () => ({ id: 'copy' })),
   toastError: vi.fn(),
+  logToMain: vi.fn(),
   /** 灵动岛活动镜像:sessionId -> phase。侧栏据此显示「正在输入…」。 */
   islandActivity: new Map<string, { sessionId: string; phase: string; compactDetail?: string }>(),
   cloud: { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] } as import('../../../../shared/companionCloud').CompanionCloudSnapshot,
@@ -109,6 +117,7 @@ vi.mock('../BotDeleteDialog', () => ({
 }));
 
 import { TeammatesSection } from '../TeammatesSection';
+import { botListSubtitleText } from '../botListDisplay';
 import { BotModelSelectionRequiredError } from '../botStore';
 import { BotConnectionStatus } from '../BotConnectionStatus';
 import { markBotRead, resetBotReadStateForTests } from '../botReadState';
@@ -158,6 +167,7 @@ beforeEach(() => {
   mocks.dataOwnerId = 'fixture-owner';
   setDataOwnerGeneration('fixture-owner', 1);
   mocks.navigate.mockReset();
+  mocks.ensureInitialMessages.mockReset();
   mocks.observeSession.mockReset();
   mocks.refreshBotProfiles.mockReset();
   mocks.setBotHidden.mockReset();
@@ -167,6 +177,7 @@ beforeEach(() => {
   mocks.setBotPinned.mockResolvedValue(undefined);
   mocks.duplicateBotProfile.mockResolvedValue({ id: 'copy' });
   mocks.toastError.mockReset();
+  mocks.logToMain.mockReset();
   mocks.health = new Map();
   mocks.unread = {};
   mocks.groupMessages = new Map();
@@ -192,6 +203,7 @@ beforeEach(() => {
           },
         },
       },
+      logToMain: mocks.logToMain,
     },
   });
 });
@@ -528,19 +540,22 @@ describe('teammate host labels', () => {
 describe('TeammatesSection header', () => {
   const header = () => screen.getByRole('button', { name: 'bots.title' });
 
-  // Unit: the opt-in restores read avatars without changing fold or expanded style.
-  // Existing attention-only tests lack this override; one read and one unread bot
-  // distinguish all-avatars from the default, including remount and disabling it again.
-  it.each(['list', 'icons'] as const)('toggles collapsed avatars independently of %s mode and remembers the choice', async mode => {
+  // Unit: collapsed avatars only belong to list mode. In list mode the opt-in restores
+  // read avatars without changing fold or expanded style; in icons mode the option is
+  // hidden and collapsing only keeps attention chats even if the list-mode toggle is stored on.
+  it('toggles collapsed avatars in list mode, remembers the choice, and hides/ignores it in icons mode', async () => {
     mocks.profiles = [bot({ id: 'idle', name: 'Idle' }), bot({ id: 'unread', name: 'Unread' })];
     mocks.unread = { unread: 1 };
-    writeTeammatesViewMode('fixture-owner', mode);
+    writeTeammatesViewMode('fixture-owner', 'list');
     writeTeammatesSectionCollapsed('fixture-owner', true);
     await renderSidebar();
     expect(screen.queryByRole('button', { name: 'Idle' })).toBeNull();
     expect(screen.queryByText('Idle')).toBeNull();
-    const toggleAvatars = (checked: boolean) => {
+    const openViewMenu = () => {
       fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    };
+    const toggleAvatars = (checked: boolean) => {
+      openViewMenu();
       const option = screen.getByRole('menuitemcheckbox', { name: 'bots.list.showCollapsedTeammateAvatars' });
       expect(option.getAttribute('aria-checked')).toBe(String(checked));
       fireEvent.click(option);
@@ -549,19 +564,33 @@ describe('TeammatesSection header', () => {
     expect(header().getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByRole('button', { name: 'Idle' })).toBeTruthy();
     expect(readCollapsedTeammateAvatars('fixture-owner')).toBe(true);
-    expect(readTeammatesViewMode('fixture-owner')).toBe(mode);
+    expect(readTeammatesViewMode('fixture-owner')).toBe('list');
     cleanup();
     await renderSidebar();
     expect(screen.getByRole('button', { name: 'Idle' })).toBeTruthy();
     fireEvent.click(header());
     expect(header().getAttribute('aria-expanded')).toBe('true');
-    expect(mode === 'list' ? screen.getByText('Idle') : screen.getByRole('button', { name: 'Idle' })).toBeTruthy();
+    expect(screen.getByText('Idle')).toBeTruthy();
     fireEvent.click(header());
+
+    // Switching to icons mode hides the collapsed-avatars option and collapses read avatars normally.
+    openViewMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.viewIcons' }));
+    expect(readTeammatesViewMode('fixture-owner')).toBe('icons');
+    expect(header().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: 'Idle' })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Unread ·/ })).toBeTruthy();
+    openViewMenu();
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'bots.list.showCollapsedTeammateAvatars' })).toBeNull();
+    // Switching back to list mode restores the saved collapsed-avatars option and behavior.
+    fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.viewStyleListWide' }));
+    expect(screen.getByRole('button', { name: 'Idle' })).toBeTruthy();
+
     toggleAvatars(true);
     expect(header().getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByRole('button', { name: 'Idle' })).toBeNull();
     expect(screen.queryByText('Idle')).toBeNull();
-    expect(mode === 'list' ? screen.getByText('Unread') : screen.getByRole('button', { name: /^Unread ·/ })).toBeTruthy();
+    expect(screen.getByText('Unread')).toBeTruthy();
     expect(readCollapsedTeammateAvatars('fixture-owner')).toBe(false);
   });
 
@@ -894,6 +923,120 @@ describe('TeammatesSection rows', () => {
 
     expect(screen.getByText('Delivery steward')).toBeTruthy();
     expect(screen.getByText('bots.list.startChat')).toBeTruthy();
+  });
+
+  // 远程行的第二行曾直接写 `bot.preview || bot.description || t(...)`：空白或零宽字符串是
+  // truthy，于是整行渲染成一条空行。下面三例是修复前会渲染空行的最小输入；第四例守住
+  // 正常预览不被兑底替换。
+  //
+  // 测试价值
+  // - 生产入口与可观察结果：`TeammatesSection` 的远程行与跨设备 Cindy 行；用户看到的是
+  //   「开始对话」而不是一条空行。
+  // - Bug 依据：远程行旧写法把空白/零宽当内容（2026-11 用户反馈；同机数据里该伙伴预览
+  //   有 140 字，说明不是取数问题）。
+  // - 现有覆盖缺口：相邻用例只覆盖本机 profile 的 preview/description，没覆盖远程行的
+  //   空白预览、属性缺失与空白描述。
+  // - 最小失败输入：远程行 `{ preview: '   ', description: '' }`（修复前整行空白）。
+  // - tier：unit（jsdom，真实组件入口）；单文件实测约 7.8s，主体是既有 84 条用例的收集
+  //   成本，本次新增 5 条用例执行约 0.3s。
+  const remoteRow = (extra: Record<string, unknown> = {}) => ({
+    id: 'remote-bot', deviceId: 'studio', deviceName: 'Studio', name: 'Remote steward',
+    avatar: '🤖', avatarColor: 'violet', description: '', preview: 'Remote reply',
+    activityAt: 1, sessionId: 'remote-session', online: true, ...extra,
+  });
+
+  it('uses the start-chat prompt when a remote preview is only whitespace', async () => {
+    mocks.remoteBots = [remoteRow({ preview: '   ' })];
+
+    await renderSidebar();
+
+    const row = screen.getByText('Remote steward').closest('button')!;
+    expect(row.textContent).toContain('bots.list.startChat');
+  });
+
+  it('uses the start-chat prompt when a remote description is only whitespace', async () => {
+    mocks.remoteBots = [remoteRow({ preview: '', description: ' \n\t ' })];
+
+    await renderSidebar();
+
+    const row = screen.getByText('Remote steward').closest('button')!;
+    expect(row.textContent).toContain('bots.list.startChat');
+  });
+
+  it('uses the start-chat prompt when the selected remote Cindy row has no preview field', async () => {
+    mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy', lastMessagePreview: 'Local preview' })];
+    // 旧写法 `'preview' in bot ? bot.preview || bot.description || t(...) : ''` 在属性缺失时
+    // 直接给空串。RemoteBot 类型上 `preview` 必须有，这里刻意用一条残缺名册行做输入
+    // （旧宿主/异常投影），断言这种行也不再渲染空白。
+    const remoteCindy: Record<string, unknown> = {
+      id: 'cindy-default', deviceId: 'cloud', deviceName: 'Cloud', name: 'Cindy',
+      avatar: '🤖', avatarColor: 'violet', description: '',
+      activityAt: 1, sessionId: 'cloud-chat', online: true,
+    };
+    mocks.remoteBots = [remoteCindy as unknown as import('../remoteBotRoster').RemoteBot];
+    mocks.params = { deviceId: 'cloud', botId: 'cindy-default' };
+
+    await renderSidebar();
+
+    const row = screen.getByTestId('cindy-device-row');
+    expect(row.textContent).toContain('bots.list.startChat');
+  });
+
+  it('keeps a real remote preview instead of the fallback', async () => {
+    mocks.remoteBots = [remoteRow({ preview: '  Remote reply  ', description: 'Remote steward' })];
+
+    await renderSidebar();
+
+    expect(screen.getByText('Remote reply')).toBeTruthy();
+    expect(screen.queryByText('bots.list.startChat')).toBeNull();
+  });
+
+  // 降级诊断：第二行空了要能一眼区分「取到空」还是「没渲染」，同时日志里不能出现正文。
+  // 生产入口同上是 TeammatesSection；可观察结果是 `teammateRowPreview` 这条日志的形状。
+  it('logs the preview shape for a blank row without leaking its text', async () => {
+    mocks.profiles = [
+      bot({ id: 'log-bot', name: 'Quiet steward', lastMessagePreview: '   ', description: 'Delivery steward' }),
+    ];
+
+    await renderSidebar();
+
+    const rows = mocks.logToMain.mock.calls
+      .filter(([, scope]) => scope === 'teammateRowPreview')
+      .map(([, , message]) => String(message));
+    expect(rows).toContain(`row preview ${JSON.stringify({
+      botId: 'log-bot', previewLen: 3, previewFirstChar: ' ', source: 'local',
+    })}`);
+    expect(JSON.stringify(rows)).not.toContain('Delivery steward');
+  });
+
+  // 同一个伙伴有两个入口：侧栏行与灵动岛。它们对「最后一条是不是伙伴回复」的处理不同，会交替
+  // 传真实预览和空预览；只按 (local|remote, botId) 记去重时两边互相覆盖，每帧都把没变的预览
+  // 重记一遍（Greptile P2，PR #14135）。远程行同一 id 还可能存在于两台电脑上，deviceId 也要进身份。
+  it('logs each distinct preview shape once when the row and the island alternate', () => {
+    const logged = () => mocks.logToMain.mock.calls.filter(([, scope, message]) =>
+      scope === 'teammateRowPreview' && String(message).includes('dedupe-bot'));
+    for (let round = 0; round < 3; round += 1) {
+      botListSubtitleText({ id: 'dedupe-bot', lastMessagePreview: 'a reply' }, 'Start chat');
+      botListSubtitleText({ id: 'dedupe-bot', lastMessagePreview: null }, 'Start chat');
+    }
+    expect(logged()).toHaveLength(2);
+  });
+
+  // 同一个 id 的伙伴可能在两台电脑上各占一行（远程名册按 deviceId 区分）；两台电脑的预览互不
+  // 相干，去重身份不带 deviceId 时两边会互相覆盖。期望每条各记一次，且行内不出现重复。
+  it('logs two computers listing the same bot id separately', () => {
+    const logged = () => mocks.logToMain.mock.calls.filter(([, scope, message]) =>
+      scope === 'teammateRowPreview' && String(message).includes('shared-bot'));
+    for (let round = 0; round < 2; round += 1) {
+      botListSubtitleText({ id: 'shared-bot', deviceId: 'desk', preview: 'alpha' }, 'Start chat');
+      botListSubtitleText({ id: 'shared-bot', deviceId: 'laptop', preview: 'bravo' }, 'Start chat');
+    }
+    const messages = logged().map(([, , message]) => String(message));
+    expect(messages).toHaveLength(2);
+    expect(messages).toEqual([
+      expect.stringContaining('"botId":"shared-bot","previewLen":5,"previewFirstChar":"a","source":"remote"'),
+      expect.stringContaining('"botId":"shared-bot","previewLen":5,"previewFirstChar":"b","source":"remote"'),
+    ]);
   });
 
   it('never marks a row with the hands-on ⚠ badge', async () => {
@@ -1572,4 +1715,85 @@ it('respects hidden remote bots in icon mode, isolates accounts, and converges m
   secondMount.rerender(<TeammatesSection />);
   await waitFor(() => expect(readHiddenRemoteBotKeys('fixture-owner')).toEqual([]));
   expect(screen.getByRole('button', { name: 'Studio Hide' })).toBeTruthy();
+});
+
+// 侧栏头像条、合体 Cindy 行与普通伙伴行须直达 /bots/:id/session/:sid（跳过 BotsHomeView 跳板），
+// 并在非激活条目主按键按下时预取 canonical 会话消息（修饰键／右键／当前激活条目不预取）。
+it('opens canonical chat directly from avatar strip and prefetches on primary pointerDown only', async () => {
+  writeTeammatesViewMode('fixture-owner', 'icons');
+  mocks.profiles = [
+    {
+      ...bot({ id: 'active-bot', name: 'Active Mate' }),
+      sessions: [{ id: 'active-bot-chat', kind: 'chat', role: 'canonical', status: 'active' }],
+    },
+    {
+      ...bot({ id: 'other-bot', name: 'Other Mate' }),
+      sessions: [{ id: 'other-bot-chat', kind: 'chat', role: 'canonical', status: 'active' }],
+    },
+  ];
+  mocks.params = { botId: 'active-bot' };
+
+  await renderSidebar();
+
+  const activeButton = screen.getByRole('button', { name: 'Active Mate' });
+  const otherButton = screen.getByRole('button', { name: 'Other Mate' });
+
+  // 当前已选中条目、右键、修饰键按下不触发预取。
+  fireEvent.pointerDown(activeButton, { button: 0 });
+  fireEvent.pointerDown(otherButton, { button: 2 });
+  fireEvent.pointerDown(otherButton, { button: 0, metaKey: true });
+  fireEvent.pointerDown(otherButton, { button: 0, shiftKey: true });
+  expect(mocks.ensureInitialMessages).not.toHaveBeenCalled();
+
+  // 非选中条目主按键按下即预取 canonical 会话消息；点击直达 canonical 会话路由。
+  fireEvent.pointerDown(otherButton, { button: 0 });
+  expect(mocks.ensureInitialMessages).toHaveBeenCalledTimes(1);
+  expect(mocks.ensureInitialMessages).toHaveBeenCalledWith('other-bot-chat');
+
+  fireEvent.click(otherButton);
+  expect(mocks.navigate).toHaveBeenCalledWith('/bots/other-bot/session/other-bot-chat', {
+    state: { botDirectEntry: true },
+  });
+});
+
+it('opens local Cindy directly to canonical chat from the merged device row', async () => {
+  mocks.devices = [
+    { deviceId: 'self-mac', name: 'This Mac', isSelf: true },
+    { deviceId: 'studio-a', name: 'Mac Studio', isSelf: false },
+  ];
+  mocks.profiles = [
+    {
+      ...bot({ id: 'cindy-default', name: 'Cindy' }),
+      templateId: 'cindy',
+      sessions: [{ id: 'cindy-default-chat', kind: 'chat', role: 'canonical', status: 'active' }],
+    },
+  ];
+  mocks.remoteBots = [
+    {
+      id: 'cindy-default',
+      deviceId: 'studio-a',
+      deviceName: 'Mac Studio',
+      name: 'Cindy',
+      avatar: '🧭',
+      avatarColor: 'violet',
+      description: '',
+      preview: '',
+      sessionId: 'remote-cindy-chat',
+      online: true,
+      connectionKnown: true,
+      activityAt: 10,
+    },
+  ];
+  mocks.params = {};
+
+  await renderSidebar();
+
+  const cindyButton = screen.getByRole('button', { name: 'Cindy · bots.devicePicker.local' });
+  fireEvent.pointerDown(cindyButton, { button: 0 });
+  expect(mocks.ensureInitialMessages).toHaveBeenCalledWith('cindy-default-chat');
+
+  fireEvent.click(cindyButton);
+  expect(mocks.navigate).toHaveBeenCalledWith('/bots/cindy-default/session/cindy-default-chat', {
+    state: { botDirectEntry: true },
+  });
 });

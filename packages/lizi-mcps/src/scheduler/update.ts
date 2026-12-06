@@ -78,7 +78,7 @@ export function registerScheduleUpdateTool(
         .max(64)
         .nullable()
         .optional()
-        .describe('模型组(模式) id，取 schedule_list_models 的 modelGroups[].id；新建任务时按模式选来源，发到已有任务时按那个任务自己的模式。传 null = 去掉模式、按 model 运行；省略 = 不修改，但本次改了 agentKind / modelAgentKind / model / providerId 时会一并去掉模式(选了具体模型)，要保留须一并重传。'),
+        .describe('自定义路由 / 模型组 id，取 schedule_list_models 的 customRoutes[].id（或 mergedProviderRoutes[].id）；新建任务时按路由选源，发到已有任务时按那个任务自己的模式。传 null = 去掉模式、按 model 运行；省略 = 不修改，但本次改了 agentKind / modelAgentKind / model / providerId 时会一并去掉模式(选了具体模型)，要保留须一并重传。'),
       workingDir: z
         .string()
         .nullable()
@@ -130,10 +130,18 @@ export function registerScheduleUpdateTool(
             .optional()
             .describe('只响应这些事件，每项为 event 或 event.action，例 "check_suite"、"pull_request.closed"；省略 = 全部'),
           source: webhookSourceSchema,
+          maxRuns: z
+            .number()
+            .int()
+            .min(1)
+            .max(1_000)
+            .nullable()
+            .optional()
+            .describe('事件触发次数熔断上限（1–1000）。传 null = 清除上限，省略 = 保留原值；修改上限后会重新计数'),
         })
         .nullable()
         .optional()
-        .describe('Webhook 触发，语义见 schedule_create 同名字段。传 null = 关闭（接收地址和密钥一并作废）；省略 = 不修改；修改筛选时地址和密钥不变。支持已登录且有接收服务的目标电脑。'),
+        .describe('Webhook / 事件触发，语义见 schedule_create 同名字段。传 null = 关闭（接收地址和密钥一并作废）；省略 = 不修改；修改筛选时地址和密钥不变。支持已登录且有接收服务的目标电脑。'),
       preRunHook: z
         .object({
           command: z.string().min(1),
@@ -280,6 +288,7 @@ export function registerScheduleUpdateTool(
           }
           input = { ...input, targetSessionId: sessionId };
         }
+        const authorizeDelivery = getSessionContext ? deps.captureFeishuDeliveryOwner?.(getSessionContext()) : undefined;
         const updated = await scheduler.updateFromCurrent(id, async (existing) => {
           // worktree 模式以 workingDir 为基仓(workdir-resolver 会拒绝无目录的 worktree
           // 任务,每次 fire 都失败)。清目录时若任务仍开着 useWorktree 且本次没关,
@@ -328,6 +337,7 @@ export function registerScheduleUpdateTool(
             stabilizeCommand: deps.hookScript.stabilizeCommand,
           });
         }, expected);
+        await authorizeDelivery?.(updated);
         return attachMultiPrSessionWarning(scheduler, updated);
       });
     },

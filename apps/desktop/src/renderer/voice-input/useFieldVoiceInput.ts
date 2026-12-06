@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from 'react';
 
-import { getTextPreviewHost } from '@/components/find-in-page/findInPageOwnership';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { getVoiceInputSettings, useVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import {
@@ -23,7 +23,7 @@ import {
   isVoiceInputShortcutRelease,
   type VoiceInputShortcut,
 } from './shortcut';
-import { playVoiceInputEndCue, playVoiceInputStartCue, prepareVoiceInputCues } from './startCue';
+import { playVoiceInputEndCue, playVoiceInputStartCue } from './startCue';
 import { useVoiceInput, type VoiceInputTextTarget } from './useVoiceInput';
 import { useVoiceMicrophonePermissionPrompt } from './useVoiceMicrophonePermissionPrompt';
 import { VOICE_INPUT_LONG_PRESS_MS, type VoiceInputButtonProps } from './VoiceInputButton';
@@ -164,12 +164,6 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
       if (activeFieldVoiceOwner === identity) activeFieldVoiceOwner = null;
     };
   }, [identity]);
-
-  useEffect(() => {
-    if (active && settings.playInteractionSound) {
-      prepareVoiceInputCues();
-    }
-  }, [active, settings.playInteractionSound]);
 
   const target = useMemo<VoiceInputTextTarget>(
     () => ({
@@ -432,8 +426,7 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
           event.repeat ||
           event.isComposing ||
           event.keyCode === 229 ||
-          getTextPreviewHost() ||
-          document.querySelector('[data-mermaid-lightbox-overlay]') ||
+          hasOpenLightboxLayer(dom) ||
           (foreignOverlay && !(dom && foreignOverlay.contains(dom)))
         ) {
           return;

@@ -19,6 +19,9 @@ vi.mock('electron', () => ({
     getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: mockSend } }],
   },
 }));
+vi.mock('../maker-ipc/broadcastTargets', () => ({
+  selectMakerBroadcastTargets: (windows: unknown[]) => windows,
+}));
 vi.mock('../../shared/brandRegion', () => ({
   CURRENT_CINDY_REGION: 'cn',
   CURRENT_APP_ID: 'com.xd.cindycn',

@@ -560,6 +560,97 @@ describe('device-link Desktop-only 确认 — 控制端只读投影', () => {
     expect(makerChatStore.getSnapshot(s).pendingIssueConfirm).toBeNull();
   });
 
+  // Basis: Remote Desktop controllers must display, resolve, wait for host settlement on failure, queue concurrent grants without wiping desktop-only confirmations, and subtractively reconcile ghost_grant_confirm snapshots.
+  // Coverage gap: deviceLinkInteractionScenarios did not cover failed remote grant delivery, concurrent remote grants, or coexistence with pendingRemoteDesktopConfirmation.
+  // Minimal failing input: host.hostInteraction(s, grant1), host.hostInteraction(s, grant2), host.hostInteraction(s, opaqueDesktopConfirm), followed by rejected resolveInteraction and accepted resolveInteraction.
+  // Tier: unit
+  it('同账号控制端接收 remoteConfirmSupported 的 ghost_grant_confirm 可排队、容错回执并在重连快照中收口', async () => {
+    const s = openRemoteSession();
+    const request1 = {
+      kind: 'ghost_grant_confirm' as const,
+      remoteConfirmSupported: true as const,
+      requestId: 'ghost-grant-live-1',
+      ghostId: 'cindy-github',
+      ghostName: 'GitHub',
+      lane: 'attachments' as const,
+      items: [
+        {
+          name: 'a.png',
+          absPath: '/Users/me/a.png',
+          size: 2048,
+          previewDataUrl: 'data:image/png;base64,LIVEPREVIEW',
+        },
+      ],
+    };
+    const request1WithoutPreview = {
+      ...request1,
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048 }],
+    };
+    const request2 = {
+      ...request1,
+      requestId: 'ghost-grant-live-2',
+      items: [{ name: 'b.png', absPath: '/Users/me/b.png', size: 4096 }],
+    };
+    host.hostInteraction(s, { kind: 'ghost_grant_confirm', requestId: 'desktop-confirm-mcp' });
+    host.hostInteraction(s, request1);
+    host.hostInteraction(s, request2);
+    await flush();
+    expect(makerChatStore.getSnapshot(s).pendingRemoteDesktopConfirmation).toEqual({
+      kind: 'ghost_grant_confirm',
+      requestId: 'desktop-confirm-mcp',
+    });
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm).toMatchObject({
+      requestId: 'ghost-grant-live-1',
+      ghostId: 'cindy-github',
+      lane: 'attachments',
+    });
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirmQueue.map((g) => g.requestId)).toEqual([
+      'ghost-grant-live-2',
+    ]);
+
+    // Pre-dispatch / transport failure must keep the card retryable after reconciling against host,
+    // and must preserve previously delivered inline previews when the reconnect snapshot omits them.
+    host.seedPending(s, { kind: 'ghost_grant_confirm', requestId: 'desktop-confirm-mcp' });
+    host.seedPending(s, request1WithoutPreview);
+    host.seedPending(s, request2);
+    host.invoke.mockRejectedValueOnce(new Error('Device Link backpressure'));
+    makerChatStore.respondToGhostGrantConfirm(s, 'ghost-grant-live-1', { confirmed: true, allowDirs: true });
+    await flush();
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm).toMatchObject({
+      requestId: 'ghost-grant-live-1',
+      submitting: false,
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048, previewDataUrl: 'data:image/png;base64,LIVEPREVIEW' }],
+    });
+
+    // Accepted remote response settles the first grant and promotes the queued second grant.
+    makerChatStore.respondToGhostGrantConfirm(s, 'ghost-grant-live-1', { confirmed: true, allowDirs: true });
+    await flush();
+    expect(host.resolved).toContainEqual({
+      requestId: 'ghost-grant-live-1',
+      decision: { kind: 'ghost_grant_confirm', confirmed: true, allowDirs: true },
+    });
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm?.requestId).toBe('ghost-grant-live-2');
+    expect(makerChatStore.getSnapshot(s).pendingRemoteDesktopConfirmation?.requestId).toBe(
+      'desktop-confirm-mcp',
+    );
+
+    // Stale callback bound to an already-resolved grant must never approve the promoted next grant.
+    const resolvedBeforeStale = host.resolved.length;
+    makerChatStore.respondToGhostGrantConfirm(s, 'ghost-grant-live-1', { confirmed: true, allowDirs: true });
+    await flush();
+    expect(host.resolved).toHaveLength(resolvedBeforeStale);
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm?.requestId).toBe('ghost-grant-live-2');
+
+    host.clearPending(s);
+    host.seedPending(s, { ...request1, requestId: 'ghost-grant-snap' });
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm?.requestId).toBe('ghost-grant-snap');
+    host.clearPending(s);
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm).toBeNull();
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirmQueue).toEqual([]);
+  });
+
   it('并发确认按到达顺序排队，关闭任一项都不会丢失其余确认', async () => {
     const s = openRemoteSession();
     host.hostInteraction(s, { kind: 'issue_confirm', requestId: 'opaque-a' });

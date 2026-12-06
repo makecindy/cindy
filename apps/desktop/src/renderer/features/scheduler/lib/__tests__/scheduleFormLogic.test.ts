@@ -483,6 +483,15 @@ function makeForm(overrides: Partial<ScheduleFormState> = {}): ScheduleFormState
 const hasKey = (obj: object, key: string): boolean =>
   Object.prototype.hasOwnProperty.call(obj, key);
 
+it('sends an own undefined modelAgentDeviceId for a new task without a model or device', () => {
+  const input = buildScheduleInput(makeForm());
+  // The form deliberately carries this key with undefined for "no model or device
+  // chosen". JSON drops it on the wire, so the Host create never receives null
+  // (which the scheduler rejects as an incomplete remote model selection).
+  expect(hasKey(input, 'modelAgentDeviceId')).toBe(true);
+  expect(input.modelAgentDeviceId).toBeUndefined();
+});
+
 describe('schedule timing mode conversion', () => {
   it('preserves the authoritative interval when cronExpr is stale', () => {
     const input = buildScheduleInput(makeForm({
@@ -1396,5 +1405,26 @@ describe('plugin engine selection', () => {
     expect(input.agentKind).toBe('codex');
     expect(scheduleEngineFormFields({ ...input, id: 's', status: 'active', createdAt: 1, updatedAt: 1,
       notify: { desktop: true, feishu: false } } as Schedule).pluginEngine).toBeNull();
+  });
+
+  // 测试价值：验证桌面端编辑启用了 sessions.dispatch 的脚本自动化时保留其 modelGroup，
+  // 避免隐藏的模型区把经 MCP 配好的智能路由静默清空；依据 model-groups.md §6.3；
+  // 生产入口 buildScheduleInput；最小失败输入为 executionMode='script' + sessions.dispatch + modelGroup；tier: unit。
+  it('preserves modelGroup when editing script automations with sessions.dispatch capability', () => {
+    const withDispatch = buildScheduleInput(makeForm({
+      executionMode: 'script',
+      scriptCommand: 'python3 watch.py',
+      scriptCapabilities: ['github.read', 'sessions.dispatch'],
+      modelGroup: 'group-worker',
+    }));
+    expect(withDispatch.modelGroup).toBe('group-worker');
+
+    const withoutDispatch = buildScheduleInput(makeForm({
+      executionMode: 'script',
+      scriptCommand: 'python3 poll.py',
+      scriptCapabilities: ['github.read'],
+      modelGroup: 'group-worker',
+    }));
+    expect(withoutDispatch.modelGroup).toBeUndefined();
   });
 });

@@ -209,7 +209,7 @@ interface AssistantMessageProps {
   replyToClientId?: string;
   /** Owning agent kind — gates Fork icon visibility via capabilities,
    *  same scheme as UserMessage. */
-  agentKind?: RendererAgentKind;
+  agentKind?: RendererAgentKind | 'acp';
   /** Owning session's remote SSH host id (null for local). Remote cc daemon
    *  sessions don't support the query-rebuild that Fork needs yet (MVP). */
   remoteHostId?: string | null;
@@ -371,19 +371,20 @@ export const AssistantMessage = memo(function AssistantMessage({
   // 私聊话题：只有本机伙伴主对话里的消息能开话题（cindy-bots-runtime.md「私聊话题」）。
   const dmThread = useBotDmThreadForMessage(simplifiedBotConversation && !sharedGuest ? currentSessionId : undefined, messageClientId);
 
+  const copyText = !isStreaming && showActionBar ? richAnswerText(content) : '';
   const actionBar = !isStreaming && showActionBar ? (
     <MessageActionBar
       pluginUi={pluginUi}
       sessionId={currentSessionId}
       clientId={messageClientId}
       createdAt={createdAt}
-      copyText={richAnswerText(content)}
+      copyText={copyText}
       copyLinkText={messageDeepLink}
       align="left"
       hovered={hovered}
       simplifiedBotConversation={simplifiedBotConversation}
-      readAloudMessage={simplifiedBotConversation && !ghostReplyPending && currentSessionId && messageClientId
-        ? { sessionId: currentSessionId, messageId: messageClientId }
+      readAloudMessage={!sharedGuest && !ghostReplyPending && currentSessionId && messageClientId
+        ? { sessionId: currentSessionId, messageId: messageClientId, text: displayContent === content ? copyText : richAnswerText(displayContent) }
         : undefined}
       companionFooter={botBubble}
       replyAction={dmThread && botBubble ? {
@@ -495,7 +496,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         )}
         {/* 模型改派提示:所选模型本轮被模型供应商改派(main turn 结束检测,详见
             shared/modelMismatch.ts)。常显不随 hover,并附带「了解原因」浮层。 */}
-        {botBubble && botStartedTasks?.length ? (
+        {!sharedGuest && botStartedTasks?.length ? (
           <BotStartedTasksFooter tasks={botStartedTasks} hostSessionId={currentSessionId} />
         ) : null}
         {modelMismatch && <ModelMismatchNotice mismatch={modelMismatch} />}

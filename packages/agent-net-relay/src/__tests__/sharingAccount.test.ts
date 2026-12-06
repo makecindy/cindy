@@ -3,7 +3,7 @@
  * - 生产入口与结果：中转共享模块判断「这个网络是不是这个账号的」（sharing.ts certified 用的 sameAccount）。
  * - Bug 依据：2026-11-10 实机，国内账号的中转分享给海外账号后，海外账号列「我分享的供应商」一直 PERMISSION_DENIED：
  *   中转把另一区域的账号记为 `x:global:<ID>`，对方网络证书里是原始 `<ID>`（self-hosted-relay-plan.md §5.5）。
- * - 最小失败输入：其他账号网络 + `x:global:<同一 ID>`；反例为主人网络、ID 不同、前缀伪造。
+ * - 最小失败输入：其他账号网络 + `x:global:<同一 ID>`；反例为用户网络、ID 不同、前缀伪造。
  * - tier：unit，纯函数，无网络与磁盘。
  * - 新增回归：真实 createAgentNetSharing.handle /provider-shares/received 进入领域列表；一个访客在两个
  *   网络收到同机多个供应商时，先过滤网络，再按主机合并状态查询，避免新增副本 HTTP 扇出。
@@ -19,7 +19,7 @@ it('accepts a peer-region account only for its own network on a shared relay', (
   expect(sameAccount({ subject: 'abc' }, 'abc')).toBe(true);
   expect(sameAccount({ subject: 'abc', tenant: true }, 'x:global:abc')).toBe(true);
   expect(sameAccount({ subject: 'abc', tenant: true }, 'x:cn:abc')).toBe(true);
-  // 主人自己的网络只认本区域账号；ID 不同或前缀不是区域的一律不认。
+  // 用户自己的网络只认本区域账号；ID 不同或前缀不是区域的一律不认。
   expect(sameAccount({ subject: 'abc' }, 'x:global:abc')).toBe(false);
   expect(sameAccount({ subject: 'abc', tenant: true }, 'x:global:abd')).toBe(false);
   expect(sameAccount({ subject: 'abc', tenant: true }, 'x:eu:abc')).toBe(false);
@@ -56,4 +56,62 @@ it('filters received providers by network before querying each host once per req
   networkId = 'network-b';
   expect(await sharing.handle(request, Buffer.alloc(0))).toMatchObject({ shares: [{ shareId: 'share-b', hostOnline: false, hostCapable: false }] });
   expect(hostStatus.mock.calls).toEqual([['same-host', 'network-a'], ['same-host', 'network-b']]);
+});
+
+// Unit, protocol-compatibility.md: self-hosted relay accepts optional sessionSource on POST /shared-tasks,
+// stores it in the shared task record, and returns it in list/get while still allowing older 2-field creates.
+it('round-trips optional sessionSource through self-hosted shared-tasks endpoints', async () => {
+  let state: SharingState = emptySharingState();
+  const sharing = createAgentNetSharing({
+    authenticate: async () => ({ accountId: 'owner-account', deviceId: 'host-dev', networkId: 'net-1' }),
+    providers: {
+      hostCapability: 'provider-share-v1',
+      identityCards: {
+        verify: async () => { throw new Error('unused'); },
+        inspect: async () => { throw new Error('unused'); },
+      },
+    },
+  }, {
+    storage: {
+      read: () => structuredClone(state),
+      transaction: async work => {
+        const draft = structuredClone(state);
+        const result = await work(draft);
+        state = draft;
+        return result;
+      },
+    },
+    hostStatus: () => ({ online: true, capabilities: [] }),
+    now: Date.now,
+    requests: () => [],
+    saveRequest: async () => undefined,
+    changed: () => undefined,
+    member: async () => ({ networkId: 'net-1', deviceId: 'host-dev', subject: 'owner-account' }),
+    grant: () => { throw new Error('unused'); },
+    rootPublicKey: () => 'test-root-key',
+    remember: () => undefined,
+  });
+
+  const createNew = await sharing.handle(
+    { method: 'POST', url: '/api/agent-net/sharing/shared-tasks', headers: {} } as IncomingMessage,
+    Buffer.from(JSON.stringify({ sessionId: 'sess-new', title: 'Tagged task', sessionSource: 'desktop' })),
+  ) as { sharedTaskId: string };
+  const createLegacy = await sharing.handle(
+    { method: 'POST', url: '/api/agent-net/sharing/shared-tasks', headers: {} } as IncomingMessage,
+    Buffer.from(JSON.stringify({ sessionId: 'sess-old', title: 'Legacy task' })),
+  ) as { sharedTaskId: string };
+
+  const listed = await sharing.handle(
+    { method: 'GET', url: '/api/agent-net/sharing/shared-tasks', headers: {} } as IncomingMessage,
+    Buffer.alloc(0),
+  ) as { sharedTasks: Array<{ sharedTaskId: string; sessionSource?: string | null }> };
+  const byId = new Map(listed.sharedTasks.map(item => [item.sharedTaskId, item]));
+  expect(byId.get(createNew.sharedTaskId)?.sessionSource).toBe('desktop');
+  expect('sessionSource' in (byId.get(createLegacy.sharedTaskId) ?? {})).toBe(false);
+
+  const detail = await sharing.handle(
+    { method: 'GET', url: `/api/agent-net/sharing/shared-tasks/${createNew.sharedTaskId}`, headers: {} } as IncomingMessage,
+    Buffer.alloc(0),
+  ) as { sessionSource?: string | null };
+  expect(detail.sessionSource).toBe('desktop');
 });

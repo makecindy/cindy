@@ -58,7 +58,7 @@ describe('group execution project', () => {
       ({ ok: true as const, sessionId: input.sessionId ?? input.projectDir! }));
     const folders = createGroupProjectFolders({ chosen: () => null, validate: async dir => ({ ok: true, dir }),
       executorProject: async () => '/buddy', findRegistered: async repo => repo.kind === 'github' ? ['/' + repo.repo] : [] });
-    const tasks = createGroupAssistantTasks({ folders, ensureSession, current: () => true,
+    const tasks = createGroupAssistantTasks({ folders, ensureSession, current: () => true, groupChannel: () => '群聊',
       store: () => ({ read: () => records, save: value => Object.assign(records, value) }) });
     const group = { id: 'g', name: 'Group' };
     const follow = (text: string) => tasks.forRequest(group, () => true, 'topic', requestRepository(text));

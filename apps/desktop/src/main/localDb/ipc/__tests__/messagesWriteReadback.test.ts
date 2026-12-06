@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
   sqlite: null as Database.Database | null,
   client: null as any,
   queries: [] as string[],
+  subagentChange: vi.fn(),
   mediaRefCalls: [] as Array<{ sessionId: string; role: string; content: unknown }>,
   nextIds: [] as string[],
 }));
@@ -29,6 +30,7 @@ vi.mock('@paralleldrive/cuid2', async importOriginal => {
   return { ...original, createId: () => h.nextIds.shift() ?? original.createId() };
 });
 
+vi.mock('../subagentRuns.js', () => ({ broadcastSubagentRunsInvalidated: h.subagentChange }));
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
   BrowserWindow: { getAllWindows: () => [] },
@@ -73,7 +75,7 @@ vi.mock('../../client/current', () => ({
   tryGetDbClient: () => h.client,
 }));
 
-import { broadcastMessageRow, createMessage, updateMessageContent } from '../messages';
+import { broadcastMessageRow, createMessage, patchMessageAgentMetaWithResult, updateMessageContent } from '../messages';
 import { messageToCamel } from '../../mapper';
 import { getMessagesForHistory } from '../../chatHistoryReader';
 import { setTaskChangeListener } from '../../taskEvents';
@@ -185,14 +187,16 @@ describe('message write paths avoid large-content readback', () => {
       ['tool', 'tool_result', { pluginProgressInputId: 'plugin-task:one' }],
       ['failed', 'assistant', { pluginProgressInputId: 'plugin-task:one', failedSamplingAttempt: { threadId: 't', turnId: 'u', attempt: 1, itemId: 'x' } }],
       ['progress', 'assistant', { pluginProgressInputId: 'plugin-task:one' }],
+      ['promoted', 'assistant', null],
       ['final', 'assistant', { assistantPhase: 'final_answer' }],
     ] as const) {
       await createMessage('s1', { clientId: id, role, content: id, agentMeta: meta });
     }
+    await patchMessageAgentMetaWithResult('s1', 'promoted', { pluginProgressInputId: 'plugin-task:one' });
     const page = await getMessagesForHistory({ sessionIds: ['s1'], workdir: null, fromMs: null, toMs: null,
-      agentKind: null, roles: null, includeRewound: false, limit: 1, cursor: null, order: 'asc',
+      agentKind: null, roles: null, includeRewound: false, limit: 2, cursor: null, order: 'asc',
       pluginProgressInputId: 'plugin-task:one' });
-    expect(page.items.map(m => m.clientId)).toEqual(['progress']);
+    expect(page.items.map(m => m.clientId)).toEqual(['progress', 'promoted']);
     expect(page.nextCursor).toBeNull();
   });
 
@@ -429,6 +433,20 @@ describe('message write paths avoid large-content readback', () => {
         .prepare('SELECT content FROM messages WHERE client_id = ?')
         .get('u1') as { content: string };
       expect(stored.content).toBe('full text output');
+    });
+
+    // DB unit: a terminal child has no local poll, so a late correction needs a
+    // committed invalidation. An ordinary parent result must not wake the panel.
+    it('invalidates child history after backfill only for a Claude child', async () => {
+      for (const [clientId, agentMeta] of [['child', { parentUuid: 'spawn' }], ['root', {}]] as const) {
+        await createMessage('s1', { clientId, role: 'tool_result', agentKind: 'cc', agentMeta, content: 'Summary' });
+      }
+      h.subagentChange.mockClear();
+      await updateMessageContent('s1', 'root', 'Parent result');
+      expect(h.subagentChange).not.toHaveBeenCalled();
+      await updateMessageContent('s1', 'child', 'Child result');
+      expect(h.subagentChange).toHaveBeenCalledTimes(1);
+      expect(h.subagentChange.mock.calls[0][0]).toBe('s1');
     });
 
     it('feeds the media-ref hook with the DB role and the just-written content', async () => {

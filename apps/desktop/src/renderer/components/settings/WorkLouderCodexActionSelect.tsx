@@ -28,8 +28,6 @@ import {
 import { keyboardShortcutsSettings } from './KeyboardShortcutsSection.settings-search';
 import { workLouderCodexCommandName } from './workLouderCodexCommandCopy';
 
-export const workLouderLayoutSearchTarget = keyboardShortcutsSettings.workLouderBotBinding.targetId;
-
 export type WorkLouderBotTarget = InputDeviceBotTarget;
 export type WorkLouderBotOrderSnapshot = InputDeviceBotOrderSnapshot;
 export type WorkLouderBotCatalogEntry = InputDeviceBotCatalogEntry;

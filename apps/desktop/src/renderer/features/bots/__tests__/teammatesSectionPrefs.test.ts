@@ -2,12 +2,15 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  isPinnedBotGroupsStorageEvent,
   readCollapsedTeammateAvatars,
   readHiddenRemoteBotKeys,
+  readPinnedBotGroups,
   readTeammatesSectionCollapsed,
   readTeammatesViewMode,
   writeCollapsedTeammateAvatars,
   writeHiddenRemoteBotKeys,
+  writePinnedBotGroups,
   writeTeammatesSectionCollapsed,
   writeTeammatesViewMode,
 } from '../teammatesSectionPrefs';
@@ -79,4 +82,28 @@ it('stores hidden remote companion keys per account and tolerates malformed stor
   expect(readHiddenRemoteBotKeys('owner-b')).toEqual([]);
   localStorage.setItem('sidebar.hiddenRemoteBots.v1.owner.owner-b', JSON.stringify({ not: 'array' }));
   expect(readHiddenRemoteBotKeys('owner-b')).toEqual([]);
+});
+
+// Unit: pinned group timestamps persist per account, drop malformed or non-positive
+// entries, ignore null owners, and match only the owning account's storage events.
+it('stores pinned group timestamps per account and tolerates malformed storage', () => {
+  expect(readPinnedBotGroups('owner-a')).toEqual({});
+  expect(writePinnedBotGroups('owner-a', { g1: 100, g2: 200, '': 300, badZero: 0, badNeg: -5, badNaN: Number.NaN })).toBe(true);
+  expect(readPinnedBotGroups('owner-a')).toEqual({ g1: 100, g2: 200 });
+  expect(readPinnedBotGroups('owner-b')).toEqual({});
+
+  expect(writePinnedBotGroups(null, { g1: 100 })).toBe(false);
+  expect(readPinnedBotGroups(null)).toEqual({});
+
+  localStorage.setItem('sidebar.pinnedBotGroups.v1.owner.owner-b', '{bad json');
+  expect(readPinnedBotGroups('owner-b')).toEqual({});
+  localStorage.setItem('sidebar.pinnedBotGroups.v1.owner.owner-b', JSON.stringify(['g1']));
+  expect(readPinnedBotGroups('owner-b')).toEqual({});
+  localStorage.setItem('sidebar.pinnedBotGroups.v1.owner.owner-b', JSON.stringify({ g1: '100', g2: 250 }));
+  expect(readPinnedBotGroups('owner-b')).toEqual({ g2: 250 });
+
+  expect(isPinnedBotGroupsStorageEvent(new StorageEvent('storage', { key: 'sidebar.pinnedBotGroups.v1.owner.owner-a' }), 'owner-a')).toBe(true);
+  expect(isPinnedBotGroupsStorageEvent(new StorageEvent('storage', { key: null }), 'owner-a')).toBe(true);
+  expect(isPinnedBotGroupsStorageEvent(new StorageEvent('storage', { key: 'sidebar.pinnedBotGroups.v1.owner.owner-b' }), 'owner-a')).toBe(false);
+  expect(isPinnedBotGroupsStorageEvent(new StorageEvent('storage', { key: null }), null)).toBe(false);
 });

@@ -14,7 +14,7 @@ export type SessionUsageAccount =
   /** Agent 在同账号的另一台电脑:手机直接经 device-link 读那台(与读它的模型目录同一条路)。 */
   | { kind: 'device'; deviceId: string }
   /**
-   * 读不到那份账号:别人分享的供应商(分享者的余量不对外开放)、共享任务访客(Agent 在任务主人的
+   * 读不到那份账号:别人分享的供应商(分享者的余量不对外开放)、共享任务访客(Agent 在任务发起人的
    * 其他电脑上),或没指定来源(那台按自己的默认规则挑,无从得知用的哪个账号)。只显示任务价值。
    */
   | { kind: 'unreadable' };

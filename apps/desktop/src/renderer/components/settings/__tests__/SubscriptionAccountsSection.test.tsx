@@ -22,6 +22,7 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 import { SubscriptionAccountsSection, SubscriptionPoolViewCache } from '../SubscriptionAccountsSection';
 import { ExistingSubscriptionLogins } from '../ExistingSubscriptionLogins';
 import { MergeProviderButton } from '../SubscriptionPlacement';
+import { computeSettingsAccountsPool, PoolQuotaSummaryBanner } from '../SubscriptionCapacityStrip';
 
 /* 测试价值：多账号设置页曾给每个账号另画一条周用量条，又在底部重复原用量卡，且漏掉
  * 5 小时与分模型周窗口。经真实组件验证：默认账号行放原用量卡，其他账号用同一张卡显示
@@ -57,6 +58,47 @@ const view: SubscriptionPoolView = {
     },
   ],
 };
+
+it('counts each verified plugin login once in the settings quota pool', () => {
+  const now = Date.UTC(2026, 11, 5);
+  const available = {
+    ...view.accounts[0]!, id: 'available', label: 'Same label', accountKey: 'verified-a',
+    usage: { plugin: { updatedAt: now, windows: [{ label: 'weekly', windowMinutes: 10_080, remainingPercent: 100 }] } },
+  };
+  const duplicate = { ...available, id: 'same-login-other-directory' };
+  const exhausted = {
+    ...available, id: 'exhausted', accountKey: 'verified-b',
+    usage: { plugin: { updatedAt: now, windows: [{ label: 'weekly', windowMinutes: 10_080, remainingPercent: 0 }] } },
+  };
+  const family = 'acp-plugin:agy:antigravity';
+  for (const rows of [[available, duplicate, exhausted], [exhausted, duplicate, available]]) {
+    const result = computeSettingsAccountsPool(rows, family, now);
+    expect(result).toMatchObject({ measuredMemberCount: 2, usableNowPercent: 50 });
+  }
+  expect(computeSettingsAccountsPool([available, duplicate], family, now)).toBeNull();
+  const unverified = { ...duplicate, accountKey: undefined };
+  expect(computeSettingsAccountsPool([available, unverified, exhausted], family, now)).toMatchObject({ measuredMemberCount: 3 });
+});
+
+it.each([false, true])('uses one display mode for the settings pool value and segments (blocked: %s)', (blocked) => {
+  const now = Date.UTC(2026, 11, 5);
+  const accounts = view.accounts.map((account, index) => ({
+    ...account, planTier: 'max_20x', usage: { claude: {
+      source: 'oauth-endpoint' as const, updatedAt: now, scoped: [],
+      fiveHour: { utilization: blocked || index === 0 ? 100 : 10, resetsAt: (now + 3_600_000) / 1000 },
+      sevenDay: { utilization: 20, resetsAt: (now + 3 * 86_400_000) / 1000 },
+    } },
+  }));
+  const pool = computeSettingsAccountsPool(accounts, 'claude', now);
+  const { container } = render(<PoolQuotaSummaryBanner pool={pool} nowMs={now} />);
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(blocked ? '0' : '80');
+  expect([...container.querySelectorAll('[data-pool-segment-remaining]')].map((segment) =>
+    segment.getAttribute('data-pool-segment-remaining'))).toEqual(blocked ? ['0', '0'] : ['80', '80']);
+  if (blocked) {
+    expect(screen.getByText('quotaCard.remainingPercent').className).toContain('--quota-bar-crit');
+    expect(screen.getByText('modelGroups.balance.cycleRemaining').className).not.toContain('--quota-bar-crit');
+  }
+});
 
 beforeEach(() => {
   confirmPlacement.mockClear();
@@ -203,6 +245,32 @@ it('continues to use the subscription placement command for same-kind providers'
 });
 
 describe('SubscriptionAccountsSection usage', () => {
+  // 2026-11-28 用户裁决(unit)：一个供应商里有几个订阅号时账号区默认展开，账号的先后就在这里直接调(每行一个拖动手柄，
+  // 键盘聚焦后按方向键挪一格)；只有一个账号时仍按 2026-11-24 的裁决默认收成一行。
+  // 覆盖缺口：此前没有用例看默认是展开还是收起，账号行也没有调先后的入口。
+  // 失效后果：两个账号仍收成一行、要多点一下才看得到各自的状态；或排了先后却没发出重排命令。最小输入：两个账号的账号池、一个账号的账号池。
+  it('opens the accounts by default when there are several, and reorders them from their rows', async () => {
+    const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
+    render(<SubscriptionAccountsSection providerId="anthropic" />);
+    await screen.findAllByTestId('subscription-account');
+    expect(screen.queryByTestId('subscription-accounts-summary')).toBeNull();
+    expect(screen.getByTestId('subscription-accounts-body').className).not.toContain('hidden');
+    const handles = screen.getAllByRole('button', { name: 'settings.providers.order.handle' });
+    expect(handles).toHaveLength(2);
+    fireEvent.keyDown(handles[0]!, { key: 'ArrowDown' });
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      action: 'reorder', providerId: 'anthropic', accountIds: ['cindy-owner-second', 'default'],
+    }));
+  });
+
+  it('keeps a single account folded into one line, with nothing to reorder', async () => {
+    vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({ ...view, accounts: [view.accounts[0]!] });
+    render(<SubscriptionAccountsSection providerId="anthropic" />);
+    expect(await screen.findByTestId('subscription-accounts-summary')).toBeTruthy();
+    expect(screen.getByTestId('subscription-accounts-body').className).toContain('hidden');
+    expect(screen.queryByRole('button', { name: 'settings.providers.order.handle' })).toBeNull();
+  });
+
   // Unit: the CLI-origin row hid Remove even though it must be an ordinary pool member.
   it('allows removing the first CLI-origin account through the same menu and command', async () => {
     render(<SubscriptionAccountsSection providerId="anthropic" />);
@@ -534,8 +602,9 @@ describe('SubscriptionAccountsSection usage', () => {
     render(<SubscriptionAccountsSection providerId="anthropic" />);
     expect(await screen.findAllByTestId('subscription-account')).toHaveLength(accounts.length);
   });
-  // 2026-11-24：几个账号是一条自动路由，选法只在「智能路由」里改；账号区只说明现状。
-  it('states the strategy only when there are accounts to choose between, without a second control', async () => {
+  // 2026-11-28 用户裁决(取代 11-24 的「选法只在智能路由里改，账号区只说明现状」)：几个账号怎么分就在账号区里设置；
+  // 只有一个账号时没有可分的，不出现这个控件。
+  it('offers the strategy only when there are accounts to choose between, and saves a change from here', async () => {
     vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
       ...view,
       strategy: 'weighted',
@@ -543,14 +612,22 @@ describe('SubscriptionAccountsSection usage', () => {
     });
     const { unmount } = render(<SubscriptionAccountsSection providerId="anthropic" />);
     expect(await screen.findAllByTestId('subscription-account')).toHaveLength(1);
-    expect(screen.queryByTestId('route-strategy-note')).toBeNull();
+    expect(screen.queryByTestId('route-strategy-control')).toBeNull();
     expect(screen.queryByLabelText('providerGroup.member.weightAria')).toBeNull();
     expect(screen.getByLabelText('providerGroup.member.limitAria')).toBeTruthy();
     unmount();
     vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({ ...view, strategy: 'weighted' });
     render(<SubscriptionAccountsSection providerId="anthropic" />);
-    expect((await screen.findByTestId('route-strategy-note')).textContent).toContain('modelGroups.auto.assignedBy');
-    expect(screen.queryByRole('radiogroup')).toBeNull();
+    const control = within(await screen.findByTestId('route-strategy-control'));
+    Element.prototype.scrollIntoView ??= () => undefined;
+    fireEvent.click(control.getByRole('combobox', { name: 'modelGroups.settings.pick' }));
+    // 只提供「自动」「按顺序」；已经选了的旧选法(按权重)照实列着，直到用户改掉。
+    expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual([
+      'modelGroups.strategy.expiring.title', 'modelGroups.strategy.order.title', 'modelGroups.strategy.weighted.title',
+    ]);
+    fireEvent.click(screen.getByRole('option', { name: 'modelGroups.strategy.order.title' }));
+    await waitFor(() => expect(window.electronAPI.subscriptionAccounts.command)
+      .toHaveBeenCalledWith({ action: 'configure', providerId: 'anthropic', strategy: 'order' }));
     expect(screen.getAllByLabelText('providerGroup.member.weightAria')).toHaveLength(2);
     // 2026-11-11: an unset (legacy default 4) limit reads as unlimited; a chosen limit shows its number.
     const [first, second] = screen.getAllByTestId('subscription-account');
@@ -558,7 +635,9 @@ describe('SubscriptionAccountsSection usage', () => {
     expect(within(second).getByText('providerGroup.member.limitOption')).toBeTruthy();
     expect(within(second).queryByText('providerGroup.member.limitUnlimited')).toBeNull();
   });
-  // The folder path used to be an always-visible disclosure under every account; it is now a menu action.
+  // #15309 review regression, unit: the real menu must expose the visible hooks hint as an
+  // accessible description, while preserving the concise action name, target and error toast.
+  // Previously aria-label hid that information from assistive technology; no copy is locked here.
   it('opens the account folder from the account menu and reports a failure', async () => {
     const openPath = vi.fn(async () => ({ success: false, error: 'missing' }));
     Object.assign(window.electronAPI, { openPath });
@@ -566,10 +645,69 @@ describe('SubscriptionAccountsSection usage', () => {
     render(<SubscriptionAccountsSection providerId="anthropic" />);
     const [, second] = await screen.findAllByRole('button', { name: 'providerGroup.member.moreAria' });
     fireEvent.pointerDown(second, { button: 0, ctrlKey: false, pointerType: 'mouse' });
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.openDirectory' }));
+    fireEvent.click(await screen.findByRole('menuitem', {
+      name: 'subscriptionAccounts.openDirectory',
+      description: 'subscriptionAccounts.claudeSettingsDirectoryHint',
+    }));
     await vi.waitFor(() => expect(openPath).toHaveBeenCalledWith('/home/.claude-second'));
     await vi.waitFor(() => expect(error).toHaveBeenCalledWith('subscriptionAccounts.openDirectoryFailed'));
     expect(screen.queryByText('/home/.claude-second')).toBeNull();
+  });
+
+  /* 测试价值：订阅账号行此前无重命名与恢复默认名称入口，多账号或保留默认供应商名时无法单独改账号名。
+   * 真实入口：SubscriptionAccountsSection 账号「···」菜单 -> 重命名对话框与恢复默认名称动作。
+   * 可观察结果：提交新名称发送 configure { label }，账号行主标题显示自定义名并副显原邮箱，点击恢复默认名称发送 { label: null }。
+   * 最小失败输入：展开第一个订阅账号菜单重命名为「主力 Pro」并恢复默认。tier：unit (jsdom)。 */
+  it('renames a subscription account while keeping its email visible, and restores the default name', async () => {
+    let current: SubscriptionPoolView = structuredClone(view);
+    const command = vi.mocked(window.electronAPI.subscriptionAccounts.command).mockImplementation(async request => {
+      if (request.action === 'configure' && 'label' in request && request.accountId) {
+        current = {
+          ...current,
+          accounts: current.accounts.map(account =>
+            account.id === request.accountId
+              ? { ...account, label: request.label ?? undefined }
+              : account),
+        };
+      }
+      return current;
+    });
+    confirmPlacement.mockImplementationOnce(async (options: unknown) => {
+      await Promise.resolve();
+      const dialog = render(<>{(options as { content?: React.ReactNode }).content}</>);
+      fireEvent.change(within(dialog.container).getByRole('textbox', { name: 'settings.providers.pill.rename' }), {
+        target: { value: '  主力 Pro  ' },
+      });
+      dialog.unmount();
+      return true;
+    });
+
+    render(<SubscriptionAccountsSection providerId="anthropic" />);
+    const rows = () => screen.getAllByTestId('subscription-account');
+    await screen.findAllByTestId('subscription-account');
+    fireEvent.pointerDown(within(rows()[0]!).getByRole('button', { name: 'providerGroup.member.moreAria' }),
+      { button: 0, ctrlKey: false, pointerType: 'mouse' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.providers.pill.rename' }));
+
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      action: 'configure',
+      providerId: 'anthropic',
+      accountId: 'default',
+      label: '主力 Pro',
+    }));
+    await waitFor(() => expect(within(rows()[0]!).getByText('主力 Pro')).toBeTruthy());
+    expect(within(rows()[0]!).getByText('first@example.test')).toBeTruthy();
+
+    fireEvent.pointerDown(within(rows()[0]!).getByRole('button', { name: 'providerGroup.member.moreAria' }),
+      { button: 0, ctrlKey: false, pointerType: 'mouse' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.providers.menu.resetName' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      action: 'configure',
+      providerId: 'anthropic',
+      accountId: 'default',
+      label: null,
+    }));
+    await waitFor(() => expect(within(rows()[0]!).queryByText('主力 Pro')).toBeNull());
   });
 });
 

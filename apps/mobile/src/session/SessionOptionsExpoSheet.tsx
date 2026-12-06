@@ -2,7 +2,7 @@ import { sessionAllowsProjectMove, useSessionProjectMoveSheet } from './SessionP
 import { useEffect, useState } from 'react';
 import { Platform, useWindowDimensions } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { Button, HStack, Image, Rectangle, Text, ZStack } from '@expo/ui/swift-ui';
+import { Button, HStack, Image, Rectangle, RNHostView, Text, ZStack } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits,
   accessibilityLabel,
@@ -21,6 +21,7 @@ import { TaskTagsPanel, type TaskTagsCompactState } from './TaskTags';
 import { NativeTagSwatch, NativeTaskTagsExpanded } from './TaskTagsNative';
 import { TAG_SWATCH, taskTagsPageTitle, useTaskTagsNativePage } from './taskTagsNativePage';
 import { SessionActionSheet } from './SessionActionSheet';
+import { SessionContextHeader } from './SessionContextHeader';
 import type { RemoteSession } from './types';
 import { buildSessionActionMenu, type SessionSwipeAction } from './swipeRowRegistry';
 import { useTheme, iconSize } from '@/theme';
@@ -28,8 +29,12 @@ import { useTheme, iconSize } from '@/theme';
 type SessionOptionsProps = {
   session?: RemoteSession | null;
   inboxMode?: boolean;
+  allowAiRename?: boolean;
+  allowFork?: boolean;
   onAction(action: SessionSwipeAction): void;
   onMove?(): void;
+  onOpenSharing?(): void;
+  sharingOnly?: boolean;
   onClose(): void;
   onClosed?(): void;
   pinnedAt: string | null | undefined;
@@ -39,7 +44,7 @@ type SessionOptionsProps = {
 
 export function SessionOptionsPresenter(props: SessionOptionsProps) {
   const move = useSessionProjectMoveSheet();
-  const onMove = sessionAllowsProjectMove(props.session)
+  const onMove = !props.sharingOnly && sessionAllowsProjectMove(props.session)
     ? () => move.open(props.session!, props.onClose) : undefined;
   const onClosed = () => { props.onClosed?.(); move.parentClosed(); };
   return <>
@@ -136,8 +141,12 @@ export function NativeTagShortcuts({ state }: { state: TaskTagsCompactState }) {
 function SessionOptionsExpoSheet({
   session,
   inboxMode = false,
+  allowAiRename,
+  allowFork,
   onAction,
   onMove,
+  onOpenSharing,
+  sharingOnly = false,
   onClose,
   onClosed,
   pinnedAt,
@@ -151,7 +160,7 @@ function SessionOptionsExpoSheet({
   useEffect(() => {
     if (!visible) setTagsExpanded(false);
   }, [visible]);
-  const menu = buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined);
+  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined, allowAiRename, allowFork);
   const regular = menu.filter(
     (item) => !item.destructive && item.action !== 'archive' && item.action !== 'restore',
   );
@@ -174,6 +183,13 @@ function SessionOptionsExpoSheet({
       nativeEditMode={page === 'list' && tagPage.sorting}
       testID="home.sessionActions"
     >
+      {!tagsExpanded && session ? (
+        <Section>
+          <RNHostView matchContents={{ vertical: true }}>
+            <SessionContextHeader session={session} compact />
+          </RNHostView>
+        </Section>
+      ) : null}
       {!tagsExpanded ? (
         <Section>
           {regular.map((item) => (
@@ -186,9 +202,11 @@ function SessionOptionsExpoSheet({
           ))}
           {onMove ? <ComposerNativeRow title={t('session.menu.moveToProject')}
             onPress={onMove} testID="home.sessionActions.move" /> : null}
+          {onOpenSharing ? <ComposerNativeRow title={t('sharedTask.title')}
+            onPress={onOpenSharing} testID="session.sharingButton" /> : null}
         </Section>
       ) : null}
-      {visible && session ? (
+      {visible && session && !sharingOnly ? (
         <TaskTagsPanel
           key={`${session.canonicalDeviceId ?? session.deviceLinkDeviceId}:${session.id}`}
           session={session}
@@ -201,7 +219,7 @@ function SessionOptionsExpoSheet({
           onPageChange={tagPage.onPageChange}
         />
       ) : null}
-      {!tagsExpanded ? (
+      {!tagsExpanded && destructive.length > 0 ? (
         <Section>
           {destructive.map((item) => (
             <Button

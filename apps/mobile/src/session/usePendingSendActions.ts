@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type RefObject } from 'react';
+import { useCallback, useMemo, useRef, type RefObject } from 'react';
 import { Alert } from 'react-native';
 import type { useRouter } from 'expo-router';
 import type { TFunction } from 'i18next';
@@ -98,13 +98,15 @@ export function usePendingOutboxActions({
   return { findDurableOutboxRecord, retryOutboxItem, removeOutboxItem };
 }
 
-/** Shared action object for message rows; look up queue entries when clicked. */
-export function usePendingSendActions({
-  waitingComputerName, reconnectComputer,
-  beginQueueEdit, moveQueueItem, queueBusy, queueSelectedClientId,
-  removeQueueItem, removeOutboxItem, retryOutboxItem, sessionId,
-  setQueueSelectedClientId, steerQueueItem,
-}: {
+/**
+ * Shared action object for message rows; look up queue entries when clicked.
+ *
+ * Every row receives this object, so its identity decides whether a visible row can skip
+ * re-rendering. The page rebuilds the queue callbacks on most updates (a running turn changed
+ * it about once a second), so the object only changes with what the bubbles display; calls
+ * always reach the latest callbacks.
+ */
+export function usePendingSendActions(options: {
   waitingComputerName?: string;
   reconnectComputer?: () => void;
   beginQueueEdit(item: QueuedRemoteMessage): void;
@@ -114,36 +116,43 @@ export function usePendingSendActions({
   removeQueueItem: PendingSendBubbleActions['onRemove'];
   removeOutboxItem: PendingSendBubbleActions['onRemoveOutbox'];
   retryOutboxItem: PendingSendBubbleActions['onRetryOutbox'];
+  mutateUnsent?: PendingSendBubbleActions['onMutateUnsent'];
   sessionId: string;
   setQueueSelectedClientId: PendingSendBubbleActions['onSelect'];
   steerQueueItem(item: QueuedRemoteMessage): void;
 }) {
-  return useMemo<PendingSendBubbleActions>(
-    () => ({
-      waitingComputerName, onReconnectComputer: reconnectComputer,
+  const latest = useRef(options);
+  latest.current = options;
+  const { waitingComputerName, queueBusy, queueSelectedClientId } = options;
+  const canReconnect = !!options.reconnectComputer;
+  const canMutateUnsent = !!options.mutateUnsent;
+  return useMemo<PendingSendBubbleActions>(() => {
+    const queued = (clientId: string) => remoteSessionStore.getInputProjection(latest.current.sessionId).pendingQueue
+      .find((entry) => entry.clientId === clientId);
+    return {
+      waitingComputerName,
+      onReconnectComputer: canReconnect ? () => latest.current.reconnectComputer?.() : undefined,
       busy: queueBusy,
       selectedClientId: queueSelectedClientId,
-      onSelect: setQueueSelectedClientId,
+      onSelect: (clientId) => latest.current.setQueueSelectedClientId(clientId),
       onRemove: (clientId: string) => {
-        setQueueSelectedClientId(null);
-        removeQueueItem(clientId);
+        latest.current.setQueueSelectedClientId(null);
+        latest.current.removeQueueItem(clientId);
       },
       onBeginEdit: (clientId: string) => {
-        const target = remoteSessionStore.getInputProjection(sessionId).pendingQueue
-          .find((entry) => entry.clientId === clientId);
-        if (target) beginQueueEdit(target);
+        const target = queued(clientId);
+        if (target) latest.current.beginQueueEdit(target);
       },
       onSteer: (clientId: string) => {
-        const target = remoteSessionStore.getInputProjection(sessionId).pendingQueue
-          .find((entry) => entry.clientId === clientId);
+        const target = queued(clientId);
         if (!target) return;
-        setQueueSelectedClientId(null);
-        steerQueueItem(target);
+        latest.current.setQueueSelectedClientId(null);
+        latest.current.steerQueueItem(target);
       },
-      onMove: moveQueueItem,
-      onRetryOutbox: retryOutboxItem,
-      onRemoveOutbox: removeOutboxItem,
-    }),
-    [waitingComputerName, reconnectComputer, beginQueueEdit, setQueueSelectedClientId, moveQueueItem, queueBusy, queueSelectedClientId, removeQueueItem, removeOutboxItem, retryOutboxItem, sessionId, steerQueueItem],
-  );
+      onMove: (clientId, direction) => latest.current.moveQueueItem(clientId, direction),
+      onRetryOutbox: (clientId) => latest.current.retryOutboxItem(clientId),
+      onRemoveOutbox: (clientId) => latest.current.removeOutboxItem(clientId),
+      onMutateUnsent: canMutateUnsent ? (mutation) => latest.current.mutateUnsent?.(mutation) : undefined,
+    };
+  }, [waitingComputerName, canReconnect, queueBusy, queueSelectedClientId, canMutateUnsent]);
 }

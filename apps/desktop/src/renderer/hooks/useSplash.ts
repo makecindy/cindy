@@ -64,9 +64,9 @@ export function splashPhaseForFixture(value: SplashPhaseFixtureValue): SplashPha
  * (fixture 只认冻结值域,不做模糊匹配)。
  */
 export function readSplashPhaseFixture(
-  env: { DEV?: boolean; VITE_SPLASH_PHASE_FIXTURE?: unknown } = import.meta.env,
+  env: { DEV?: boolean; VITE_SPLASH_PHASE_FIXTURE?: unknown } | undefined = import.meta.env,
 ): SplashPhaseFixtureValue | null {
-  if (!env.DEV) return null;
+  if (!env?.DEV) return null;
   const raw =
     typeof env.VITE_SPLASH_PHASE_FIXTURE === 'string' ? env.VITE_SPLASH_PHASE_FIXTURE.trim() : '';
   if (!raw) return null;

@@ -1,3 +1,5 @@
+import { preloadBotGroupDetail } from './botGroupDetailCache';
+import { preloadBotChatRoute } from './botRoutePreload';
 import { companionDragProps } from './companionDragProps';
 import {
   preventMiddleClickAutoscroll,
@@ -18,12 +20,13 @@ import { groupTeammateStatus } from './teammateRosterStatus';
  *
  * 未读角标是真实条数：main 随摘要给出最近（至多 99 条）别人发来的消息时间
  * （`incomingMessageTimes`），与本机读位比较；旧宿主没有这份列表时只显示 1。多人群里
- * 别人带来的伙伴按「伙伴名 (主人昵称)」显示（与群聊页同一规则）。
+ * 别人带来的伙伴按「伙伴名 (所属用户昵称)」显示（与群聊页同一规则）。
  */
 import { useId, type KeyboardEventHandler, type MouseEventHandler, type ReactNode } from 'react';
-import { MessagesSquare, Sparkles } from 'lucide-react';
+import { Pin } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { RunningSparkle } from '@/components/icons/RunningSparkle';
 import { cn } from '@/lib/utils';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import { canStopBotGroupWork, isOwnBotGroupSpeaker, type BotGroupSummary } from '../../../shared/botGroupChat';
@@ -63,6 +66,7 @@ export function BotGroupSidebarRow({
   islandActivity,
   now,
   selected,
+  pinned = false,
   onOpenGroup,
   onContextMenu,
   onKeyDown,
@@ -73,6 +77,7 @@ export function BotGroupSidebarRow({
   islandActivity: ReadonlyMap<string, AgentIslandSessionActivity>;
   now: number;
   selected: boolean;
+  pinned?: boolean;
   onOpenGroup: (groupId: string, event?: SidebarClickModifiers) => void;
   onContextMenu?: MouseEventHandler<HTMLButtonElement>;
   onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
@@ -102,7 +107,10 @@ export function BotGroupSidebarRow({
         ? t('bots.groupChat.sidebar.sharedReplyYou')
         : t('bots.groupChat.sidebar.sharedReply', { name: last.authorName.trim() });
     }
-    const text = botGroupPreviewLine(last.preview);
+    // A task card reads as its title, never the progress line its teammate wrote (bot-group-chat.md「群里显示什么」).
+    const text = last.task
+      ? `[${t('bots.groupChat.task.label')}] ${botGroupPreviewLine(last.preview)}`
+      : botGroupPreviewLine(last.preview);
     if (last.authorKind === 'user' && last.isSelf !== false) return t('bots.groupChat.sidebar.previewYou', { text });
     if (last.authorName.trim()) {
       return t('bots.groupChat.sidebar.preview', { name: last.authorName.trim(), text });
@@ -112,19 +120,7 @@ export function BotGroupSidebarRow({
 
   const renderPreview = (plan: BotGroupSidebarPlanPreview | null, mutedClass: string): ReactNode => {
     const text = previewText(group, plan);
-    // Plan prompts occupy the subtitle too; their click must still open the group.
-    const planPrompt = plan && ['proposed', 'step-done', 'step-failed', 'waiting'].includes(plan.kind);
-    const last = group.lastMessage;
-    if (!planPrompt && last?.threadRootId) {
-      const source = t('bots.groupChat.sidebar.threadReply');
-      const label = `${source} · ${text}`;
-      return <span title={label} className={cn('flex min-w-0 flex-1 items-center gap-1 text-12 leading-[1.3334]', mutedClass)}>
-        <span className="inline-flex shrink-0 items-center gap-1 text-11 leading-[1.455]">
-          <MessagesSquare size={12} aria-hidden />{source}<span aria-hidden>·</span>
-        </span>
-        <span className="min-w-0 truncate">{text}</span>
-      </span>;
-    }
+    // Topic replies never reach the row (their unread and @ marks do): it always quotes the main chat.
     return <span className={cn('min-w-0 flex-1 truncate text-12 leading-4', mutedClass)} title={text}>{text}</span>;
   };
 
@@ -152,7 +148,7 @@ export function BotGroupSidebarRow({
         >
           {/* 呼吸只挂在 HTML 包装层上(engineering-conventions §7:常驻动画 compositor-only)。 */}
           <span aria-hidden className="session-status-breathing inline-flex shrink-0">
-            <Sparkles size={11} />
+            <RunningSparkle size={11} />
           </span>
           <span className="min-w-0 flex-1 truncate" title={names}>
             {names}{' '}{t('bots.groupChat.sidebar.waiting')}
@@ -172,6 +168,15 @@ export function BotGroupSidebarRow({
     <div className="relative">
     <div
       data-bot-group-id={group.id}
+      onMouseEnter={() => { if (!selected) preloadBotChatRoute('group'); }}
+      onFocus={() => { if (!selected) preloadBotChatRoute('group'); }}
+      onPointerDown={event => {
+        if (!selected && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+          const direct = group.conversationKind === 'direct';
+          preloadBotChatRoute('group');
+          if (group.serverBacked) void preloadBotGroupDetail(group.id, direct);
+        }
+      }}
       onMouseDown={preventMiddleClickAutoscroll}
       onClick={(event) => onOpenGroup(group.id, event)}
       onAuxClick={(event) => {
@@ -196,6 +201,13 @@ export function BotGroupSidebarRow({
       </span>
       <span className="pointer-events-none relative flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-1.5">
+          {pinned ? (
+            <Pin
+              size={11}
+              aria-label={t('bots.list.pinned')}
+              className={cn('shrink-0', mutedClass)}
+            />
+          ) : null}
           <span className="min-w-0 truncate text-14 leading-5" title={group.name}>{group.name}</span>
           {isExternalGroup && <BotGroupExternalBadge />}
           {group.archived && <span className={cn('shrink-0 text-11 leading-4', mutedClass)}>{t('bots.archived')}</span>}

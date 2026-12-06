@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import type { RemoteClipboardContent } from '@cindy/device-link';
 import { isGnomeWaylandSession } from './gnomeDesktop';
 import { supportsLinuxLock } from './linuxDesktop';
-import { isLogindSessionUnlocked } from './linuxSessionLock';
+import { isLogindSessionUnlocked, resolveLinuxGraphicalSession } from './linuxSessionLock';
 
 const exec = promisify(execFile);
 const SCRIPT_NAME = 'linux-gnome-clipboard.py';
@@ -49,8 +49,12 @@ const defaultRuntime: GnomeClipboardRuntime = {
       : path.join(app.getAppPath(), 'native', 'remote-desktop', SCRIPT_NAME),
   spawn: (script) =>
     spawn('/usr/bin/python3', ['-I', '-B', '-u', script], { stdio: 'pipe', windowsHide: true }),
-  hasLoginSession: () => Boolean(process.env.XDG_SESSION_ID?.length),
-  isLogindUnlocked: () => isLogindSessionUnlocked(),
+  hasLoginSession: () => true,
+  isLogindUnlocked: async () => {
+    const session = await resolveLinuxGraphicalSession();
+    return session.kind === 'none' ||
+      (session.kind === 'session' && await isLogindSessionUnlocked({ XDG_SESSION_ID: session.id }));
+  },
 };
 
 function sanitizeError(code: unknown): Error {

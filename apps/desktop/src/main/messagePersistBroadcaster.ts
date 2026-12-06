@@ -35,7 +35,13 @@ import { readTaskResultsForReply } from './botTaskReplyResults.js';
  * 事件循环。调用方需保证"先 broadcastToAllWindows 再让本模块入队落库"。
  */
 
-import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import {
+  isAskUserDecisionCancelled,
+  normalizeAskQuestionResponder,
+  normalizeAskSkippedKeys,
+  parseOutputLimitDetails,
+  type OutputLimitDetails,
+} from '@cindy/maker-shared';
 
 import { createId } from '@paralleldrive/cuid2';
 import type {
@@ -70,7 +76,12 @@ import { createLogger } from './logger.js';
 import type * as broadcastTap from './device-link/broadcast-tap.js';
 import type { commitMessageMediaRefs } from './cindy-media/chatAttachments.js';
 import { takeMediaToolResult } from './mcp-integrations/mediaToolResultFallback.js';
+import {
+  clearHostMcpPresentationReceipts,
+  recoverHostMcpPresentationResult,
+} from './mcp-integrations/hostMcpPresentationStore.js';
 import { capToolResultTextForPersist } from '../shared/toolResultPersistCap.js';
+import { snapshotTurnStallDiagnostics, type TurnStallDiagnostics } from './turnStallDiagnostics.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { redactToolInputForUntrustedBoundary } from './toolInputRedaction.js';
 import {
@@ -110,6 +121,12 @@ export interface MessagePersistencePorts {
   ) => void;
 }
 
+type TurnErrorData = Partial<Record<
+  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff'
+  | keyof TurnStallDiagnostics,
+  unknown
+>>;
+
 export interface DeferredTurnErrorRow {
   content: Record<string, unknown>;
   agentMeta: AgentMeta | null;
@@ -143,10 +160,80 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     /** Provider message identity; a changed identity is an assistant block boundary. */
     agentMessageId?: string;
     agentMeta: AgentMeta | null;
+    /** Deferred plugin progress input stamped when a mid-turn tool boundary flushes this block. */
+    pluginProgressInputId?: string;
     createdAt: number;
   }
 
+  interface PendingPluginProgressCandidate {
+    persistId: string;
+    inputId: string;
+    persisted: boolean;
+  }
+
   const assistantBlocks = new Map<string, AssistantBlock>();
+  const pendingPluginProgressBySession = new Map<string, PendingPluginProgressCandidate>();
+
+  function clearPluginProgressState(sessionId: string): void {
+    pendingPluginProgressBySession.delete(sessionId);
+  }
+
+  function notePluginProgressCandidate(
+    sessionId: string,
+    persistId: string,
+    inputId: string | undefined,
+    persisted: boolean,
+    text: string,
+  ): void {
+    const block = assistantBlocks.get(sessionId);
+    if (!inputId) {
+      if (block?.persistId === persistId) block.pluginProgressInputId = undefined;
+      if (pendingPluginProgressBySession.get(sessionId)?.persistId === persistId) {
+        pendingPluginProgressBySession.delete(sessionId);
+      }
+      return;
+    }
+    if (text.trim() && (block?.persistId !== persistId || !block.pluginProgressInputId)) {
+      pendingPluginProgressBySession.set(sessionId, { persistId, inputId, persisted });
+    }
+  }
+
+  function promotePluginProgress(
+    sessionId: string,
+    inputId: string,
+  ): void {
+    const candidate = pendingPluginProgressBySession.get(sessionId);
+    if (!candidate || candidate.inputId !== inputId) return;
+    pendingPluginProgressBySession.delete(sessionId);
+    const block = assistantBlocks.get(sessionId);
+    if (block?.persistId === candidate.persistId) {
+      if (
+        block.agentMeta?.parentUuid ||
+        block.agentMeta?.botPrivateReply ||
+        block.agentMeta?.botTaskCoordination ||
+        block.agentMeta?.pluginProgressInputId
+      ) {
+        return;
+      }
+      block.pluginProgressInputId = inputId;
+      return;
+    }
+    if (!candidate.persisted) return;
+    const clearBoundary = clearBoundaryBySession.get(sessionId);
+    const isCurrentBoundary = () => clearBoundaryBySession.get(sessionId) === clearBoundary;
+    const persistId = candidate.persistId;
+    enqueueWrite(`plugin_progress_meta:${sessionId}:${persistId}`, async (ownerScope) => {
+      if (!isCurrentBoundary() || !isOwnerScopeCurrent(ownerScope)) return;
+      const patched = await patchMessageAgentMetaWithResult(
+        sessionId,
+        persistId,
+        { pluginProgressInputId: inputId },
+      );
+      if (patched && isCurrentBoundary() && isOwnerScopeCurrent(ownerScope)) {
+        await broadcastMessageAgentMetaUpdate(sessionId, persistId, ownerScope);
+      }
+    });
+  }
   /** Exact provider item → durable row links, scoped to the current product turn. */
   const assistantItemPersistIds = new Map<string, Map<string, string>>();
   /** Native items whose response can still be invalidated by a sampling disconnect. */
@@ -416,6 +503,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       clearBoundaryBySession.set(sessionId, parsed);
       sealedAssistantLateFinalBySession.delete(sessionId);
       lastBoundaryFlushedAssistantBySession.delete(sessionId);
+      clearPluginProgressState(sessionId);
       // A cleared transcript must not be revived by a late terminal update from an
       // older background task. New tool calls repopulate this linkage after the boundary.
       clearAgentTaskPersistState(sessionId);
@@ -464,6 +552,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       lastAssistantPersistIdBySession.delete(sessionId);
       lastTopLevelAssistantPersistIdBySession.delete(sessionId);
     }
+    clearPluginProgressState(sessionId);
     samplingRuntimeIds.set(sessionId, createId());
     dbAgentKindBySession.set(sessionId, dbAgentKind);
   }
@@ -1038,22 +1127,27 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   const MAX_TOOL_USE_INFO_PER_SESSION = 2000;
   const toolUseInfoBySession = new Map<
     string,
-    Map<string, { toolName: string; input?: unknown; isSnapshot?: boolean }>
+    Map<string, { toolName: string; mcpToolName?: string; input?: unknown; isSnapshot?: boolean }>
   >();
 
-  function retainToolUseInputForTurn(toolName: string, input: unknown): unknown {
+  function retainToolUseInputForTurn(
+    toolName: string,
+    input: unknown,
+    mcpToolName?: string,
+  ): unknown {
     if (toolName === 'update_plan') return input;
-    if (
-      !toolName.startsWith('mcp__lizi_art__') &&
-      !toolName.startsWith('mcp__lizi_mivo__')
-    ) {
+    const isMcpTool =
+      Boolean(mcpToolName) ||
+      toolName.startsWith('mcp__') ||
+      toolName.startsWith('mcp:');
+    if (!isMcpTool) {
       return undefined;
     }
     try {
       const serialized = JSON.stringify(input);
       if (serialized && serialized.length <= MAX_RETAINED_TOOL_USE_INPUT_CHARS) return input;
     } catch {
-      // Unserializable input cannot match mediaToolResultFallback anyway.
+      // Unserializable input cannot match fallback receipt pools anyway.
     }
     return undefined;
   }
@@ -1064,11 +1158,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     toolName: string,
     input: unknown,
     isSnapshot = false,
+    mcpToolName?: string,
   ): void {
     const map = getOrCreateSessionMap(toolUseInfoBySession, sessionId);
     map.set(toolUseId, {
       toolName,
-      input: retainToolUseInputForTurn(toolName, input),
+      ...(mcpToolName ? { mcpToolName } : {}),
+      input: retainToolUseInputForTurn(toolName, input, mcpToolName),
       ...(isSnapshot ? { isSnapshot: true } : {}),
     });
     if (map.size > MAX_TOOL_USE_INFO_PER_SESSION) {
@@ -1292,6 +1388,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     knownToolUseIds: Set<string>;
     pendingToolUseIds: Set<string>;
     toolUseCreatedAt: Map<string, number>;
+    toolUseInfo?: Map<string, { toolName: string; mcpToolName?: string; input?: unknown }>;
     toolResultIdByToolUseId: Map<string, string>;
     pendingFullTextByToolUseId: Map<string, { text: string; createdAt: number }>;
     toolResultContentByClientId: Map<string, string>;
@@ -1373,6 +1470,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         [...(toolUseCreatedAtBySession.get(sessionId) ?? [])].filter(([toolUseId]) =>
           collabToolUseIds.has(toolUseId),
         ),
+      ),
+      toolUseInfo: new Map(
+        [...(toolUseInfo ?? [])].filter(([toolUseId]) => collabToolUseIds.has(toolUseId)),
       ),
       toolResultIdByToolUseId: collabResultIds,
       pendingFullTextByToolUseId: new Map(
@@ -1536,6 +1636,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       input?: unknown;
       mcpToolName?: unknown;
       acpInputPatch?: unknown;
+      acpKind?: unknown;
+      acpLocations?: unknown;
       runtimeActivity?: unknown;
     },
     agentMeta: AgentMeta | null,
@@ -1550,7 +1652,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const isSnapshot = data.runtimeActivity === 'snapshot';
     const mcpToolName = acpTool && typeof data.mcpToolName === 'string' ? data.mcpToolName : undefined;
     const persistedInput = redactToolInputForUntrustedBoundary(toolName, data.input);
-    const content = { toolUseId, toolName, input: persistedInput, ...(mcpToolName ? { mcpToolName } : {}) };
+    const content = {
+      toolUseId, toolName, input: persistedInput,
+      ...(mcpToolName ? { mcpToolName } : {}),
+      ...(acpTool && typeof data.acpKind === 'string' ? { acpKind: data.acpKind } : {}),
+      ...(acpTool && Array.isArray(data.acpLocations) ? { acpLocations: data.acpLocations } : {}),
+    };
 
     if (acpTool && data.acpInputPatch === true) {
       const persistId = updatableToolUsePersistIdBySession.get(sessionId)?.get(toolUseId);
@@ -1561,7 +1668,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       if (tools?.has(toolUseId)) {
         tools.set(toolUseId, {
           toolName,
-          input: retainToolUseInputForTurn(toolName, persistedInput),
+          ...(mcpToolName ? { mcpToolName } : {}),
+          input: retainToolUseInputForTurn(toolName, persistedInput, mcpToolName),
         });
       }
       enqueueWrite(`tool_use_update:${sessionId}:${persistId}`, async (ownerScope) => {
@@ -1606,6 +1714,16 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           knownToolUseIds: new Set([toolUseId]),
           pendingToolUseIds: new Set([toolUseId]),
           toolUseCreatedAt: new Map([[toolUseId, createdAt]]),
+          toolUseInfo: new Map([
+            [
+              toolUseId,
+              {
+                toolName,
+                ...(mcpToolName ? { mcpToolName } : {}),
+                input: retainToolUseInputForTurn(toolName, persistedInput, mcpToolName),
+              },
+            ],
+          ]),
           toolResultIdByToolUseId: new Map(),
           pendingFullTextByToolUseId: new Map(),
           toolResultContentByClientId: new Map(),
@@ -1629,7 +1747,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     if (toolUseId) {
       rememberToolUseId(sessionId, toolUseId, createdAt);
-      rememberToolUseInfo(sessionId, toolUseId, toolName, persistedInput, isSnapshot);
+      rememberToolUseInfo(sessionId, toolUseId, toolName, persistedInput, isSnapshot, mcpToolName);
     }
     const existingPersistId =
       !acpTool && isUpdatableToolUse(toolName) && toolUseId
@@ -2176,7 +2294,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     const persistId = createId();
     for (const id of ids) idMap.set(id, persistId);
-    releaseToolUseInputOnResult(sessionId, ids);
+    if (usedBufferedContent) releaseToolUseInputOnResult(sessionId, ids);
     const capped = persistableToolResultContent(sessionId, content);
     storeToolResultContent(contentMap, persistId, content, capped);
     enqueueVisibleDbMessage(`tool_result:${sessionId}:${persistId}`, sessionId, {
@@ -2269,9 +2387,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): { persistId: string; content: string } | null {
     const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : '';
     const rawText = typeof data.fullText === 'string' ? data.fullText : null;
-    const fullText =
-      rawText === null ? null : markFailedToolResultText(rawText, data.isError === true);
-    if (!toolUseId || fullText === null) return null; // guard,对齐老 renderer
+    const isError = data.isError === true;
+    if (!toolUseId || rawText === null) return null; // guard,对齐老 renderer
 
     const backgroundState =
       scope === 'background' ? backgroundStateForToolUse(sessionId, [toolUseId]) : null;
@@ -2283,6 +2400,20 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       releaseBackgroundStateForToolUses(sessionId, backgroundState, [toolUseId]);
       return null;
     }
+    const toolInfo =
+      backgroundState?.toolUseInfo?.get(toolUseId) ??
+      toolUseInfoBySession.get(sessionId)?.get(toolUseId);
+    const recoveredText =
+      recoverHostMcpPresentationResult({
+        sessionId,
+        toolUseId,
+        toolName: toolInfo?.toolName,
+        mcpToolName: toolInfo?.mcpToolName,
+        input: toolInfo?.input,
+        content: rawText,
+        isError,
+      }) ?? rawText;
+    const fullText = markFailedToolResultText(recoveredText, isError);
     const idMap =
       backgroundState?.toolResultIdByToolUseId ??
       getOrCreateSessionMap(toolResultIdByToolUseId, sessionId);
@@ -2381,10 +2512,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const createdAt = Date.now();
     const requestId = typeof req.requestId === 'string' ? req.requestId : '';
     if (!requestId) return undefined;
-    const meta: AgentMeta & { autoReviewUserText?: unknown } = {
+    const meta: AgentMeta & { autoReviewUserText?: unknown; parentUuid?: unknown; parentToolUseId?: unknown } = {
       ...lastAgentMetaBySession.get(sessionId),
+      // Host-owned pending marker so restoration skips unanswered cards without losing earlier authorization.
+      autoReviewUserText: { kind: 'pending' },
     };
-    delete meta.autoReviewUserText;
+    // Top-level interaction prompts must never inherit a preceding subagent's
+    // parentUuid/parentToolUseId, or history/mobile subagent grouping hides the card.
+    delete meta.parentUuid;
+    delete meta.parentToolUseId;
 
     if (req.kind === 'ask_user_question') {
       const persistId = createId();
@@ -2449,6 +2585,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     kind: 'ask_user_question' | 'plan_review',
     request: { requestId?: unknown; questions?: unknown; plan?: unknown; planFilePath?: unknown },
     decision: Record<string, unknown>,
+    replyClientId?: string,
   ): void {
     if (!persistId) return;
     const requestId = typeof request.requestId === 'string' ? request.requestId : '';
@@ -2461,7 +2598,37 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     if (kind === 'ask_user_question') {
       const answers = (decision.answers as Record<string, string> | undefined) ?? {};
-      const cancelled = decision.dismissed === true;
+      const skippedKeys = normalizeAskSkippedKeys(decision.skippedKeys);
+      const answeredBy = normalizeAskQuestionResponder(decision.answeredBy);
+      const rawImages = Array.isArray(decision.attachments) ? decision.attachments : [];
+      // Shared with the Mobile optimistic copy so both sides agree on "closed".
+      const cancelled = isAskUserDecisionCancelled(decision);
+      const images = cancelled
+        ? []
+        : rawImages.flatMap((entry) => {
+            if (!entry || typeof entry !== 'object') return [];
+            const item = entry as Record<string, unknown>;
+            const url = typeof item.url === 'string' && item.url ? item.url : '';
+            const mimeType = typeof item.mimeType === 'string' && item.mimeType ? item.mimeType : '';
+            if (!url || !mimeType) return [];
+            const originalName = typeof item.originalName === 'string' && item.originalName
+              ? item.originalName
+              : typeof item.name === 'string' && item.name
+                ? item.name
+                : undefined;
+            const annotationSourceUrl = typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
+              ? item.annotationSourceUrl
+              : undefined;
+            const annotationStrokes = annotationSourceUrl && Array.isArray(item.annotationStrokes) && item.annotationStrokes.length > 0
+              ? item.annotationStrokes
+              : undefined;
+            return [{
+              url,
+              mimeType,
+              ...(originalName ? { originalName } : {}),
+              ...(annotationSourceUrl && annotationStrokes ? { annotationSourceUrl, annotationStrokes } : {}),
+            }];
+          });
       // Match the harness clarification projection, including an empty answer.
       const lines = Object.entries(answers)
         .filter(([, answer]) => typeof answer === 'string' && answer.trim())
@@ -2476,12 +2643,16 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             requestId,
             questions: request.questions ?? [],
             status: cancelled ? 'cancelled' : 'answered',
-        ...(cancelled && typeof decision.withdrawalReason === 'string' ? { withdrawalReason: decision.withdrawalReason } : {}),
+            ...(cancelled && typeof decision.withdrawalReason === 'string' ? { withdrawalReason: decision.withdrawalReason } : {}),
             answers,
+            ...(!cancelled && skippedKeys?.length ? { skippedKeys } : {}),
+            ...(!cancelled && answeredBy ? { answeredBy } : {}),
+            ...(images.length ? { images } : {}),
           },
           {
             acceptedAt,
             text: cancelled || !lines.length ? '' : `Clarifications:\n${lines.join('\n')}`,
+            ...(!cancelled && replyClientId ? { replyClientId } : {}),
           },
         );
         if (updated) broadcastMessageRow(sessionId, updated, ownerScope);
@@ -2660,6 +2831,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     lastPersistedMsgBySession.delete(sessionId);
     lastBoundaryFlushedAssistantBySession.delete(sessionId);
     lastTopLevelAssistantPersistIdBySession.delete(sessionId);
+    clearPluginProgressState(sessionId);
   }
 
   /**
@@ -2709,6 +2881,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     },
     agentMeta: AgentMeta | null,
     turnScope?: 'turn' | 'background',
+    pluginProgressInputId?: string,
   ): string | undefined {
     if (
       getSessionDbAgentKind(sessionId) === 'codex' &&
@@ -2726,7 +2899,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         pending.add(itemId);
       }
     }
-    const persistId = assembleAssistantTextEvent(sessionId, data, agentMeta, turnScope);
+    const persistId = assembleAssistantTextEvent(sessionId, data, agentMeta, turnScope, pluginProgressInputId);
     if (persistId && typeof data.agentMessageId === 'string' && turnScope !== 'background') {
       let links = assistantItemPersistIds.get(sessionId);
       if (!links) {
@@ -2750,6 +2923,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     },
     agentMeta: AgentMeta | null,
     turnScope?: 'turn' | 'background',
+    pluginProgressInputId?: string,
   ): string | undefined {
     if (typeof data.phase === 'string' || data.runtimeRecovery === true) {
       agentMeta = {
@@ -2822,19 +2996,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       if (!visible && lastAssistantPersistIdBySession.get(sessionId) === linkedPersistId) {
         lastAssistantPersistIdBySession.delete(sessionId);
       }
+      if (!visible && pendingPluginProgressBySession.get(sessionId)?.persistId === linkedPersistId) {
+        pendingPluginProgressBySession.delete(sessionId);
+      }
       // Preserve the newer stream and its completion/cost target.
       return linkedPersistId;
     }
-    if (
-      activeBlock?.agentMessageId &&
-      agentMessageId &&
-      activeBlock.agentMessageId !== agentMessageId
-    ) {
-      flushAssistantBlock(sessionId);
-    }
-
+    const visible = isFinal ? stripInternalWebCitations(rawText) : '';
     if (isFinal) {
-      const visible = stripInternalWebCitations(rawText);
       const lateFinalCandidate = sealedAssistantLateFinalBySession.get(sessionId);
       if (
         lateFinalCandidate &&
@@ -2871,7 +3040,17 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         // successful turn merely because its final text snapshot arrived late.
         return lateFinalCandidate.persistId;
       }
+    }
 
+    if (
+      activeBlock?.agentMessageId &&
+      agentMessageId &&
+      activeBlock.agentMessageId !== agentMessageId
+    ) {
+      flushAssistantBlock(sessionId);
+    }
+
+    if (isFinal) {
       const block = assistantBlocks.get(sessionId);
       if (block) {
         // 流式确认:不落库,留给边界 flush。显式 isFullText 表示 SDK 权威全文；
@@ -2889,8 +3068,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         }
         if (finalBelongsToBlock) {
           stampBlockAfterTurnStart(sessionId, block, turnScope);
+          notePluginProgressCandidate(sessionId, block.persistId, pluginProgressInputId, false, visible);
         }
-        if (agentMeta) block.agentMeta = agentMeta;
+        if (agentMeta && (finalBelongsToBlock || agentMeta.pluginProgressInputId ||
+          pendingPluginProgressBySession.get(sessionId)?.persistId !== block.persistId)) {
+          block.agentMeta = agentMeta;
+        }
         return block.persistId;
       }
       // 边界 flush 后同源的全文快照:交互边界(ask_user / plan_review)会先落
@@ -2994,6 +3177,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           Date.now(),
           agentMessageId,
         );
+        notePluginProgressCandidate(sessionId, persistId, pluginProgressInputId, true, visible);
         return persistId;
       }
       return undefined;
@@ -3018,6 +3202,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       stampBlockAfterTurnStart(sessionId, block, turnScope);
       if (agentMeta) block.agentMeta = agentMeta;
     }
+    notePluginProgressCandidate(sessionId, block.persistId, pluginProgressInputId, false, rawText);
     return block.persistId;
   }
 
@@ -3052,6 +3237,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     assistantBlocks.delete(sessionId);
     const visible = stripInternalWebCitations(block.text);
     if (!visible) {
+      if (pendingPluginProgressBySession.get(sessionId)?.persistId === block.persistId) {
+        pendingPluginProgressBySession.delete(sessionId);
+      }
       // No row was queued for this block, so a later full snapshot must create
       // one rather than treating the discarded item as an already durable row.
       if (block.agentMessageId) {
@@ -3063,8 +3251,17 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     }
     // 三级兜底,对齐 renderer 老逻辑:本 block 自带 meta → 边界事件 meta(tool_use/done
     // 同属或携带这条 assistant 的 meta)→ 会话最近一次非空 meta(interaction 边界靠这级)。
-    const meta =
-      block.agentMeta ?? agentMetaFallback ?? lastAgentMetaBySession.get(sessionId) ?? null;
+    const pendingCandidate = pendingPluginProgressBySession.get(sessionId);
+    const candidateInputId = block.pluginProgressInputId ??
+      (pendingCandidate?.persistId === block.persistId ? pendingCandidate.inputId : undefined);
+    const fallback = agentMetaFallback ?? lastAgentMetaBySession.get(sessionId) ?? null;
+    const incompatibleFallback = candidateInputId && (fallback?.parentUuid || fallback?.botPrivateReply ||
+      fallback?.botTaskCoordination || fallback?.pluginProgressInputId ||
+      (fallback?.replyToClientId && fallback.replyToClientId !== candidateInputId));
+    const baseMeta = block.agentMeta ?? (incompatibleFallback ? null : fallback);
+    const meta = block.pluginProgressInputId
+      ? { ...baseMeta, pluginProgressInputId: block.pluginProgressInputId }
+      : baseMeta;
     enqueuePersistAssistant(
       sessionId,
       block.persistId,
@@ -3073,6 +3270,18 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       block.createdAt,
       block.agentMessageId,
     );
+    if (pendingCandidate?.persistId === block.persistId) {
+      if (
+        meta?.pluginProgressInputId ||
+        meta?.parentUuid ||
+        meta?.botPrivateReply ||
+        meta?.botTaskCoordination
+      ) {
+        pendingPluginProgressBySession.delete(sessionId);
+      } else {
+        pendingCandidate.persisted = true;
+      }
+    }
     // 登记这次边界 flush 的身份,供随后到达的同源 isFinal 全文快照复用(见
     // onAssistantTextEvent 的 burst 分支)。
     lastBoundaryFlushedAssistantBySession.set(sessionId, {
@@ -3345,17 +3554,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   function onTurnErrorEvent(
     sessionId: string,
-    data:
-      | {
-          message?: unknown;
-          reason?: unknown;
-          sdkError?: unknown;
-          toolLoop?: unknown;
-          outputLimit?: unknown;
-          reconnectHandoff?: unknown;
-        }
-      | null
-      | undefined,
+    data: TurnErrorData | null | undefined,
     agentMeta: AgentMeta | null = null,
     reservedPersistId?: string,
   ): string | undefined {
@@ -3419,13 +3618,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return persistId;
   }
 
-  /** error 行 content：{ message, reason?, sdkError?, toolLoop?, providerId? }，在入队前同步取值。 */
+  /** 在入队前同步捕获错误内容及适用于该原因的诊断字段。 */
   function buildTurnErrorContent(
     sessionId: string,
-    data:
-      | { reason?: unknown; sdkError?: unknown; toolLoop?: unknown; outputLimit?: unknown; reconnectHandoff?: unknown }
-      | null
-      | undefined,
+    data: TurnErrorData | null | undefined,
     message: string,
   ): Record<string, unknown> {
     const content: Record<string, unknown> = { message };
@@ -3436,6 +3632,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (data?.reason === 'codex_reconnect_stalled' && (data.reconnectHandoff === 'disabled' || data.reconnectHandoff === 'exhausted')) {
       content.reconnectHandoff = data.reconnectHandoff;
     }
+    Object.assign(content, snapshotTurnStallDiagnostics(data));
     const toolLoop = parseToolLoopErrorDetails(data?.toolLoop);
     const outputLimit = parseOutputLimitDetails(data?.outputLimit);
     if (toolLoop) content.toolLoop = toolLoop satisfies ToolLoopErrorDetails;
@@ -3528,16 +3725,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   /** 在失败那一轮里(错误到达时)同步调用，取好补落要用的 error 行；没有错误文案时返回 null。 */
   function captureDeferredTurnError(
     sessionId: string,
-    data:
-      | {
-          message?: unknown;
-          reason?: unknown;
-          sdkError?: unknown;
-          toolLoop?: unknown;
-          outputLimit?: unknown;
-        }
-      | null
-      | undefined,
+    data: TurnErrorData | null | undefined,
     agentMeta: AgentMeta | null = null,
   ): DeferredTurnErrorRow | null {
     const message = typeof data?.message === 'string' ? redactSensitiveText(data.message) : '';
@@ -3596,6 +3784,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     toolUseInfoBySession.delete(sessionId);
     updatableToolUsePersistIdBySession.delete(sessionId);
     clearAgentTaskPersistState(sessionId);
+    clearHostMcpPresentationReceipts(sessionId);
     toolResultIdByToolUseId.delete(sessionId);
     pendingFullTextByToolUseId.delete(sessionId);
     toolResultContentByClientId.delete(sessionId);
@@ -3603,6 +3792,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     lastBoundaryFlushedAssistantBySession.delete(sessionId);
     lastAssistantPersistIdBySession.delete(sessionId);
     lastTopLevelAssistantPersistIdBySession.delete(sessionId);
+    clearPluginProgressState(sessionId);
     lastAssistantTranscriptUuidBySession.delete(sessionId);
     finalizedInteractionPersistIdsBySession.delete(sessionId);
     dbAgentKindBySession.delete(sessionId);
@@ -3662,6 +3852,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     resetTurnPersistState,
     onStandaloneTextEvent,
     onAssistantTextEvent,
+    promotePluginProgress,
     flushAssistantBlock,
     sealAssistantBlockForLateFinal,
     reserveTurnErrorPersistId,

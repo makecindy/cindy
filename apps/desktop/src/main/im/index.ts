@@ -83,12 +83,17 @@ import {
   createBotTelegramIM,
   createBotWecomIM,
 } from './host';
-import { wireFeishuOrchestrator, type FeishuOrchestratorConfig } from './feishu';
+import { wireFeishuOrchestrator } from './feishu';
+import { FEISHU_ORCHESTRATOR_CONFIG } from './shared/feishuOrchestratorConfig';
+import { desktopFeishuAdapterPorts } from './feishu/adapter';
 import { backfillPersonalFeishuSessions } from './feishu/legacySessionBackfill';
 import { setControlProjectCatalogSource } from './shared/controlProjects';
 import { loadImProjectCatalog } from '../hook-control/projectCatalog';
-import { wireDiscordOrchestrator } from './discord';
-import { wireTelegramOrchestrator } from './telegram';
+import { wireDiscordOrchestrator } from './discord/index.desktop';
+import { DISCORD_ORCHESTRATOR_CONFIG } from './discord';
+import { wireTelegramOrchestrator } from './telegram/index.desktop.js';
+import { TELEGRAM_ORCHESTRATOR_CONFIG as TELEGRAM_CONFIG } from './telegram/index.js';
+import { bindDesktopImRuntime } from './shared/runtimePorts.desktop.js';
 import { listTelegramKnownGroups } from './telegram/groupWindow';
 import { wireDingTalkOrchestrator } from './dingtalk';
 import { wireWechatOrchestrator } from './wechat';
@@ -108,11 +113,14 @@ import {
   configureBotImPersonalAdoption,
   registerBotImPersonalAdoptionIpc,
 } from './shared/botImPersonalAdoption';
+import { registerBotImFeishuRegistrationIpc } from './shared/botImFeishuRegistrationIpc';
+import { registerBotImWecomRegistrationIpc } from './shared/botImWecomRegistrationIpc';
 import { readTelegramBehavior } from './telegram/behaviorStore';
 import { readBotImConnection, secretKeyPrefixFor } from './shared/botImConnectionStore';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { ownerScopedImSecrets } from './ownerScopedStorage';
-import { backfillLegacyImDefaultRoutes, backfillLegacyImDefaultRoutesAtStartup } from './shared/channelDefaultRouteSync';
+import { backfillLegacyImDefaultRoutesAtStartup } from './shared/channelDefaultRouteSync';
+import { prepareImDefaultSettingsChangeWith, type PreparedImDefaultSettingsChange } from './defaultSettingsPrepareCore';
 import type { ImDefaultSettingsChannel } from '../../shared/imDefaultSettings';
 import { createSerializedConnectionLifecycle } from './connectionLifecycle';
 import {
@@ -151,6 +159,8 @@ export function registerBotImConnectionIpc(): void {
   registerBotImConnectionRuntimeIpc();
   registerBotImPersonalAdoptionIpc();
   registerPersonalChannelIpc();
+  registerBotImFeishuRegistrationIpc();
+  registerBotImWecomRegistrationIpc();
 }
 export {
   registerTelegramBotConfigIpc,
@@ -164,6 +174,7 @@ export {
 } from './host';
 
 const log = createLogger('main:im');
+bindDesktopImRuntime();
 
 let wired = false;
 
@@ -205,43 +216,6 @@ function broadcastToAllWindows(channel: string, payload: unknown): void {
     }
   }
 }
-
-/**
- * Feishu 普通 IM 会话的产品默认值。
- *
- * 这些默认值属于 IM 编排层，不属于 feishu/ 适配层，也不属于桌面输入框的
- * UserPreferences。feishu/ 只负责渠道收发，不理解 agent、model、permission 的
- * 产品选择；新 IM 会话和 /new 都从这里的共享默认值出发，再叠加用户 override。
- *
- * 当前默认值的依据：
- *   - claude-code：系统默认 IM agent，用户可在 Settings 里覆盖为 Codex。
- *   - claude-opus-4-8：当前 IM 系统默认模型，未自定义用户随版本默认值升级。
- *   - auto：常规工具由 classifier 自动批准，敏感工具仍回落 canUseTool 卡片。
- *   - effortOverrides[claude-opus-4-8] = xhigh：目录 defaultEffort 是应用内默认，
- *     IM 普通会话默认需要更深推理；其它模型回落模型自己的 defaultEffort。
- */
-const FEISHU_CONFIG: FeishuOrchestratorConfig = {
-  agentKind: IM_DEFAULT_SETTINGS.agentKind,
-  defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
-  defaultPermissionMode: 'auto',
-  effortOverrides: IM_DEFAULT_EFFORT_OVERRIDES,
-};
-
-// Discord P1 DM 渠道与 Feishu 共享同一套产品默认值。
-const DISCORD_CONFIG: ImOrchestratorConfig = {
-  agentKind: IM_DEFAULT_SETTINGS.agentKind,
-  defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
-  defaultPermissionMode: 'auto',
-  effortOverrides: IM_DEFAULT_EFFORT_OVERRIDES,
-};
-
-// 个人 Telegram bot 渠道与 Feishu/Discord 共享同一套产品默认值。
-const TELEGRAM_CONFIG: ImOrchestratorConfig = {
-  agentKind: IM_DEFAULT_SETTINGS.agentKind,
-  defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
-  defaultPermissionMode: 'auto',
-  effortOverrides: IM_DEFAULT_EFFORT_OVERRIDES,
-};
 
 const DINGTALK_CONFIG: ImOrchestratorConfig = {
   agentKind: IM_DEFAULT_SETTINGS.agentKind,
@@ -291,8 +265,11 @@ export function startImOrchestrators(): void {
   // 设置页那份个人机器人: 「谁来回复」选了伙伴时消息交给伙伴(凭证不动, 每条消息现读)。
   const personalCompanion = (channel: 'feishu' | 'discord' | 'telegram' | 'dingtalk' | 'wecom') =>
     () => readPersonalChannelChoice(channel).companionBotId;
-  wireFeishuOrchestrator(feishuIm, FEISHU_CONFIG, { companionBotId: personalCompanion('feishu') });
-  wireDiscordOrchestrator(discordIm, DISCORD_CONFIG, { companionBotId: personalCompanion('discord') });
+  wireFeishuOrchestrator(feishuIm, FEISHU_ORCHESTRATOR_CONFIG, {
+    adapterPorts: desktopFeishuAdapterPorts,
+    companionBotId: personalCompanion('feishu'),
+  });
+  wireDiscordOrchestrator(discordIm, DISCORD_ORCHESTRATOR_CONFIG, { companionBotId: personalCompanion('discord') });
   wireTelegramOrchestrator(telegramIm, TELEGRAM_CONFIG, { companionBotId: personalCompanion('telegram') });
   wireDingTalkOrchestrator(dingtalkIm, DINGTALK_CONFIG, { companionBotId: personalCompanion('dingtalk') });
   wireWechatOrchestrator(wechatIm, WECHAT_CONFIG);
@@ -343,7 +320,8 @@ export function startImOrchestrators(): void {
       }
       if (record.channel === 'feishu') {
         const im = createBotFeishuIM(prefix);
-        const orchestrator = wireFeishuOrchestrator(im, FEISHU_CONFIG, {
+        const orchestrator = wireFeishuOrchestrator(im, FEISHU_ORCHESTRATOR_CONFIG, {
+          adapterPorts: desktopFeishuAdapterPorts,
           instanceKey: `feishu#${record.id}`,
           companionBotId: record.botId,
         });
@@ -372,7 +350,7 @@ export function startImOrchestrators(): void {
           read: () => readBotImConnection(record.id)?.discordChannelAccess ?? { channels: [] },
         },
       });
-      const orchestrator = wireDiscordOrchestrator(im, DISCORD_CONFIG, {
+      const orchestrator = wireDiscordOrchestrator(im, DISCORD_ORCHESTRATOR_CONFIG, {
         instanceKey: `discord#${record.id}`,
         companionBotId: record.botId,
         sessionAuthIpc: false,
@@ -396,7 +374,7 @@ export function startImOrchestrators(): void {
 
   // 把设置页那份个人 bot 移给伙伴: 停 = 与登出同一个 dispose(静默、凭证保留),
   // 恢复 = init(按安全存储里的凭证重连); 凭证删掉之后再 init / clearCredentials 让设置页
-  // 随各渠道的状态广播回到「未配置」。Telegram / Discord 不走 disconnect: 它会给主人发
+  // 随各渠道的状态广播回到「未配置」。Telegram / Discord 不走 disconnect: 它会给用户发
   // 「已断开」并删命令菜单, 而同一个 bot 已经由伙伴接着用。
   configureBotImPersonalAdoption({
     isReady: () => connectionLifecycle.isStarted(),
@@ -917,26 +895,14 @@ configureImAccountScope({
  */
 export async function prepareImDefaultSettingsChange(
   channel: ImDefaultSettingsChannel | undefined,
-): Promise<void> {
-  if (!channel) return;
-  const config = getImOrchestrator(channel)?.adapter.config;
-  if (!config) return;
-  // owner 边界(PR #5155 review P1): 回填跨多个 await, 期间登出/换号会让全局
-  // getDbClient 指向新 owner —— 进入时捕获 owner epoch 与 DbClient, 回填全程复用
-  // 同一客户端; 结束后校验边界未变, 变了就失败重试, 绝不把 A 发起的保存写进 B。
-  const ownerEpoch = captureSessionRuntimeControlOwnerEpoch();
-  const dbClient = getDbClient();
-  try {
-    await backfillLegacyImDefaultRoutes(channel, config, dbClient);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    log.warn(`default route backfill failed for ${channel} (blocking settings save): ${msg}`);
-    throw new Error(msg);
-  }
-  if (!sessionRuntimeControlOwnerEpochMatches(ownerEpoch)) {
-    log.warn(`default route backfill raced an owner switch for ${channel}; save aborted for retry`);
-    throw new Error('app session owner changed during backfill; retry the save');
-  }
+): Promise<PreparedImDefaultSettingsChange | null> {
+  return prepareImDefaultSettingsChangeWith({
+    readOrchestratorConfig: source => getImOrchestrator(source)?.adapter.config,
+    captureOwnerEpoch: captureSessionRuntimeControlOwnerEpoch,
+    ownerEpochMatches: sessionRuntimeControlOwnerEpochMatches,
+    getDbClient,
+    log,
+  }, channel);
 }
 
 /**

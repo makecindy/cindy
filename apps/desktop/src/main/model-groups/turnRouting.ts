@@ -55,10 +55,12 @@ export interface ModelGroupTurnCurrentRoute {
 export interface ModelGroupTurnContext {
   hasImages?: boolean;
   autoResume?: boolean;
-  /** Restrict same-account remote sends to sources open for remote invocation. */
-  remoteInvocableOnly?: boolean;
+  /** 本轮由定时任务触发：传给候选解析以遵循定时账单暂停约束。 */
+  scheduled?: boolean;
   /** 如伙伴 profile 里配了 modelGroup，可作为会话无显式绑定时的托管来源。 */
   overrideSelection?: ModelGroupSelection | null;
+  /** 本次发前切源尝试中已经切换失败的候选 key，避免重复撞同一个不可用候选。 */
+  excludedCandidateKeys?: ReadonlySet<string>;
 }
 
 export interface ModelGroupTurnDecisionKeep {
@@ -96,7 +98,7 @@ export interface ModelGroupTurnRoutingDeps {
   readBinding(sessionId: string): Promise<ModelGroupSessionBinding | null> | ModelGroupSessionBinding | null;
   /** 任务在这个供应商账号池里实际绑定的账号；与选路记下的账号不一致(改绑被拒)时以它为准。 */
   readTaskAccount?(sessionId: string, providerId: string): string | undefined;
-  config(): ModelGroupsConfig;
+  config(): ModelGroupsConfig | Promise<ModelGroupsConfig>;
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
@@ -152,7 +154,7 @@ export async function evaluateModelGroupBeforeSend(
   }
 
   const now = deps.now();
-  const config = deps.config();
+  const config = await deps.config();
   const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome === 'missing') {
     return { action: 'keep', reason: 'route-missing' };
@@ -171,14 +173,21 @@ export async function evaluateModelGroupBeforeSend(
   const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
     && (current.lastTurnEndedAt ?? 0) > 0;
   const continuingSourceKey = hasRunNativeThread ? currentKey : undefined;
+  const preferredTaskEffort = bindingActive && storedBinding.taskEffort
+    ? (storedBinding.taskEffortLevel ?? current.effort ?? undefined)
+    : undefined;
+  const effectiveContextEffort = preferredTaskEffort ?? current.effort ?? undefined;
   const facts = await deps.candidateFacts(
     route,
     {
       ...(turn.hasImages ? { hasImages: true } : {}),
-      ...(current.effort ? { effort: current.effort } : {}),
+      ...(turn.scheduled ? { scheduled: true } : {}),
+      ...(effectiveContextEffort ? { effort: effectiveContextEffort } : {}),
       ...(current.fastMode ? { fastMode: current.fastMode } : {}),
+      // 任务记着「按自己的推理强度」(新建或任务中手动调过)：换来源沿用记住的目标档位（不支持时就近钳位），不退回来源 / 路由的。
+      ...(preferredTaskEffort ? { taskEffort: true as const } : {}),
     },
-    { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey, ...(turn.remoteInvocableOnly ? { remoteInvocableOnly: true } : {}) },
+    { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey },
   );
 
   // 用全量候选先跑一次只读 trace，精确判定当前来源是否不可用或已满额。
@@ -274,6 +283,7 @@ export async function evaluateModelGroupBeforeSend(
     b: { agentKind: ModelGroupAgentKind; providerId: string },
   ) => a.agentKind === b.agentKind && (a.agentKind !== 'acp' || a.providerId === b.providerId);
 
+  const excludedCandidateKeys = turn.excludedCandidateKeys;
   let picked: ReturnType<typeof pickModelGroupCandidate> | null = null;
   if (cause === 'preflight-unavailable') {
     const sameExhaustedSource = isLimitedInTrace(currentTrace)
@@ -281,8 +291,10 @@ export async function evaluateModelGroupBeforeSend(
         && (c.agentDeviceId || undefined) === currentLocation
         && (!currentAccountId || !c.accountId || c.accountId === currentAccountId)
       : () => false;
-    const eligible = (c: ModelGroupCandidate) =>
-      modelGroupCandidateKey(c) !== currentKey && !sameExhaustedSource(c);
+    const eligible = (c: ModelGroupCandidate) => {
+      const key = modelGroupCandidateKey(c);
+      return key !== currentKey && !excludedCandidateKeys?.has(key) && !sameExhaustedSource(c);
+    };
     const tryBucket = (pred: (c: ModelGroupCandidate, idx: number) => boolean) => {
       const filtered = makeFilteredRoute((c, idx) => eligible(c) && pred(c, idx));
       if (!filtered.candidates.some((c) => !c.off)) return null;
@@ -301,8 +313,10 @@ export async function evaluateModelGroupBeforeSend(
       ?? tryBucket((c) => isSameEngine(c, current))
       ?? tryBucket(() => true);
   } else if (cause === 'image-input') {
-    const visionOnly = (c: ModelGroupCandidate, idx: number) =>
-      modelGroupCandidateKey(c) !== currentKey && facts[idx]?.acceptsImage === true;
+    const visionOnly = (c: ModelGroupCandidate, idx: number) => {
+      const key = modelGroupCandidateKey(c);
+      return key !== currentKey && !excludedCandidateKeys?.has(key) && facts[idx]?.acceptsImage === true;
+    };
     const tryBucket = (pred: (c: ModelGroupCandidate, idx: number) => boolean) => {
       const filtered = makeFilteredRoute((c, idx) => visionOnly(c, idx) && pred(c, idx));
       if (!filtered.candidates.some((c) => !c.off)) return null;

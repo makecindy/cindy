@@ -10,7 +10,7 @@ import { BLUEBUBBLES_SECRET_KEYS, parseBlueBubblesConfig } from '@cindy/im';
  *     不留半配置的记录。
  *   - 「移除」/ 伙伴被删: 归档这条连接的隐藏专线、释放运行时、清凭证、删记录。
  *   - 把 设置 → IM 机器人 那份个人 bot 移给伙伴走 botImPersonalAdoption.ts, 最后一步仍是
- *     这里的 addBotImConnection(带上原主人与群参与模式)。
+ *     这里的 addBotImConnection(带上原用户与群参与模式)。
  *
  * 传输层与编排器的具体装配由 im/index.ts 注入(configureBotImConnectionRuntime),
  * 这里不 import host.ts, 避免把 IM 子系统拽进单测收集期。
@@ -375,7 +375,7 @@ export function getBotFeishuTransport(botId: string, ownerOpenId?: string): Feis
   return null;
 }
 
-async function readBotProfileStatus(botId: string): Promise<string | null> {
+export async function readBotProfileStatus(botId: string): Promise<string | null> {
   const [row] = await getDbClient()
     .drizzle.select({ status: botProfiles.status })
     .from(botProfiles)
@@ -448,12 +448,17 @@ export interface BotImConnectionAddOptions {
    */
   adoptingSettingsBot?: boolean;
   /**
-   * 沿用已认定的主人: 企业微信 / 钉钉 / 飞书写进本连接, 不再等首个私聊者(TOFU)。
-   * Telegram / Discord 的主人本来就在 input 里。
+   * 沿用已绑定的用户: 企业微信 / 钉钉 / 飞书写进本连接, 不再等首个私聊者(TOFU)。
+   * Telegram / Discord 的用户本来就在 input 里。
    */
   ownerUserId?: string;
   /** Telegram 群参与模式(chatId → always), 建连前写进记录。 */
   groupActivation?: Record<string, 'always'>;
+  /**
+   * 排队等待期间可能失效(取消授权 / 切换服务): 轮到执行时先复核, 不满足就不建
+   * 记录、不碰凭证。传输层一旦启动就会处理入站消息, 事后删连接撤不掉这些副作用。
+   */
+  shouldProceed?: () => boolean;
   /**
    * 连上后这么久内转成 conflict(同一个 token 另有进程在轮询, 例如原来的网关还开着)
    * 就当没连上, 整条撤销。缺省不等。
@@ -548,6 +553,9 @@ async function addBotImConnectionNow(
   input: BotImConnectionAddInput,
   options: BotImConnectionAddOptions,
 ): Promise<BotImConnectionAddResult> {
+  if (options.shouldProceed && !options.shouldProceed()) {
+    throw throwIpcError('PRECONDITION_FAILED', 'CANCELLED');
+  }
   await assertBotImConnectionAddable(input, options);
 
   let record = await addBotImConnectionRecord({
@@ -582,6 +590,9 @@ async function addBotImConnectionNow(
     broadcastChanged();
     return throwIpcError('PRECONDITION_FAILED', `CONNECT_FAILED: ${reason}`);
   };
+
+  // 建记录 / 起实例之间还有 await: 交接凭证和启动连接前再复核一次。
+  if (options.shouldProceed && !options.shouldProceed()) return rollback('CANCELLED');
 
   const transport = live.transport;
   if (transport.kind !== input.channel) return rollback('channel mismatch');
@@ -627,7 +638,7 @@ async function addBotImConnectionNow(
         await transport.im.saveCredentials({ appKey: input.appKey, appSecret: input.appSecret });
         const status = transport.im.getStatus();
         if (status.kind === 'error' || status.kind === 'conflict') return rollback(describeStatusFailure(status));
-        // 换 AppKey 时 saveCredentials 会清主人, 所以沿用的主人在它之后写。
+        // 换 AppKey 时 saveCredentials 会清用户, 所以沿用的用户在它之后写。
         if (carriedOwner && !transport.im.presetOwnerUserId(carriedOwner)) return rollback('secret-unavailable');
         break;
       }
@@ -873,7 +884,7 @@ export async function removeBotImConnection(id: string): Promise<BotImConnection
       log.warn(`bot im connection ${id}: disposeAllSessions failed: ${String(err)}`);
     }
     try {
-      // 解绑: 清命令菜单、通知主人、删凭证(传输层自己的那份)。
+      // 解绑: 清命令菜单、通知用户、删凭证(传输层自己的那份)。
       const transport = live.transport;
       if (transport.kind === 'telegram' || transport.kind === 'discord') await transport.im.disconnect();
       else await transport.im.clearCredentials();

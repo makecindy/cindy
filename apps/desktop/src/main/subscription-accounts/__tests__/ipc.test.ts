@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   pluginOfferedRemotely: new Set<string>(),
   pluginModelTurnedOff: new Set<string>(),
   owner: 'owner-a',
+  order: [] as string[],
   generation: 1,
   bindings: {} as Record<string, { providerId: 'anthropic' | 'openai'; accountId: string; via?: string }>,
   pools: {} as Partial<Record<'anthropic' | 'openai', SubscriptionPoolConfig>>,
@@ -27,6 +28,7 @@ const h = vi.hoisted(() => ({
   remoteAllowed: new Set<string>(),
   remoteModels: null as string[] | null,
   placement: {} as Record<string, string>,
+  accountNames: {} as Record<string, string>,
   created: {} as Record<string, import('../placement.js').CreatedSubscriptionProvider>,
   placementChecks: vi.fn(),
   apiMembers: {} as Record<string, { id: string; connectionId: string; providerId: string }>,
@@ -61,8 +63,18 @@ vi.mock('../../appSessionState.js', () => ({
 vi.mock('../../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ warn: h.warn, info: vi.fn(), debug: vi.fn(), error: vi.fn() }) },
 }));
+vi.mock('../../ownerContext.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../ownerContext.js')>(),
+  ownerScopedPath: () => h.owner,
+}));
 vi.mock('../../maker-host/override-settings-file.js', () => ({
-  createOverrideSettingsFile: (options: { label: string }) => options.label === 'subscription-api-key-members'
+  portableOverrideSettings: vi.fn(),
+  createOverrideSettingsFile: (options: { label: string }) => options.label === 'provider-order'
+    ? {
+        readStrict: () => ({ providerOrder: h.order }),
+        writePatch: (patch: { providerOrder: string[] }) => { h.order = patch.providerOrder; },
+      }
+    : options.label === 'subscription-api-key-members'
     ? { invalidateIfChanged: h.apiChecks, read: () => ({ members: h.apiMembers }) }
     : options.label === 'subscription-upgrade-split-repairs'
     ? {
@@ -78,13 +90,14 @@ vi.mock('../../maker-host/override-settings-file.js', () => ({
     ? {
         invalidateIfChanged: h.placementChecks,
         isUnreadable: () => h.placementUnreadable,
-        read: () => ({ accounts: h.placement, providers: h.created, strategies: {} }),
-        updateAtomic: async (edit: (input: { value: { accounts: typeof h.placement; providers: typeof h.created; strategies: Record<string, never> } }) => { accounts?: typeof h.placement; providers?: typeof h.created }) => {
+        read: () => ({ accounts: h.placement, providers: h.created, strategies: {}, ...(Object.keys(h.accountNames).length ? { accountNames: h.accountNames } : {}) }),
+        updateAtomic: async (edit: (input: { value: { accounts: typeof h.placement; providers: typeof h.created; strategies: Record<string, never>; accountNames?: typeof h.accountNames } }) => { accounts?: typeof h.placement; providers?: typeof h.created; accountNames?: typeof h.accountNames }) => {
           h.beforeWrite?.();
-          const next = edit({ value: { accounts: h.placement, providers: h.created, strategies: {} } });
+          const next = edit({ value: { accounts: h.placement, providers: h.created, strategies: {}, ...(Object.keys(h.accountNames).length ? { accountNames: h.accountNames } : {}) } });
           if (h.placementWriteFails) throw new Error('placement write unavailable');
           if (next.accounts) h.placement = next.accounts;
           if (next.providers) h.created = next.providers;
+          if ('accountNames' in next) h.accountNames = next.accountNames ?? {};
         },
       }
     : options.label === 'subscription-api-key-members'
@@ -154,10 +167,13 @@ import {
   providerAccounts,
   accountSiblings,
   createSubscriptionProvider,
+  deleteCreatedSubscriptionProvider,
   placeSubscriptionAccount,
   readMergedLegacyCodexAccountId,
   readOpenAiMergedLegacyAccountsIfReadable,
+  readSubscriptionAccountName,
   restoreAutoMergedLegacyCodexAccounts,
+  writeSubscriptionAccountName,
 } from '../placement.js';
 import { findUpgradeSplitRepair, recordUpgradeSplitRepairStarted, settleUpgradeSplitRepairs, type UpgradeSplitRepairDeps } from '../upgradeSplitRepair.js';
 registerSubscriptionAccountsIpc();
@@ -201,6 +217,8 @@ beforeEach(() => {
   h.remoteAllowed.clear();
   h.remoteModels = null;
   h.placement = {};
+  h.accountNames = {};
+  h.order = [];
   h.apiMembers = {};
   h.created = {};
   h.placementUnreadable = false;
@@ -599,6 +617,17 @@ describe('subscription management boundary', () => {
   });
 
   // A saved row can move or disappear between displaying it and clicking Sign in.
+  // #13706 (unit): exercise the registered add handler with a classified plugin login failure.
+  it('logs the fixed plugin reason and limits the detailed hint to local account management', async () => {
+    const command = { action: 'add', providerId: 'acp-plugin:sample:engine', loginKey: 'test' };
+    h.execute.mockRejectedValue(new Error('login_invalid_secret'));
+    await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] login_invalid_secret');
+    expect(h.warn).toHaveBeenLastCalledWith('subscription account command failed',
+      { action: 'add', providerId: command.providerId, reason: 'login_invalid_secret' });
+    h.context = {};
+    await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
+  });
+
   it('reports a missing sign-in target separately from CLI or network errors', async () => {
     h.execute.mockRejectedValue(new Error('Account not found'));
     await expect(invoke({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'stale' }))
@@ -843,6 +872,58 @@ it.each(['provider', 'siblings'] as const)('preserves API-key ownership in one %
   h.apiMembers.b.providerId = 'target';
   expect(select()).toEqual(accounts);
   expect(h.apiChecks).toHaveBeenCalledTimes(2);
+});
+
+/* 测试价值：订阅账号此前不能单独自定义显示名，且新字段不能写入旧版每次启动重写的 subscription-accounts.json。
+ * 真实入口：IPC maker:subscription-accounts (configure) 与 placement.ts (writeSubscriptionAccountName / normalizePlacementFile / deleteCreatedSubscriptionProvider)。
+ * 可观察结果：合法 label 经 IPC 修剪透传，空串/控制字符/缺 accountId 被拒绝；placement 持久层读写、null 重置与删除新建供应商同步清理。
+ * 最小失败输入：configure { providerId: 'openai', accountId: 'default', label: '  主力号  ' } 及删除新建供应商。tier：unit。 */
+it('validates custom subscription account labels over IPC and stores them in placement metadata', async () => {
+  await invoke({ action: 'configure', providerId: 'openai', accountId: 'default', label: '  主力号  ' });
+  expect(h.execute).toHaveBeenLastCalledWith({
+    action: 'configure',
+    providerId: 'openai',
+    accountId: 'default',
+    label: '主力号',
+  });
+  await invoke({ action: 'configure', providerId: 'openai', accountId: 'default', label: null });
+  expect(h.execute).toHaveBeenLastCalledWith({
+    action: 'configure',
+    providerId: 'openai',
+    accountId: 'default',
+    label: null,
+  });
+  await expect(invoke({ action: 'configure', providerId: 'openai', label: 'No account' })).rejects.toThrow('[INVALID_PARAMS]');
+  await expect(invoke({ action: 'configure', providerId: 'openai', accountId: 'default', label: '   ' })).rejects.toThrow('[INVALID_PARAMS]');
+  await expect(invoke({ action: 'configure', providerId: 'openai', accountId: 'default', label: 'bad\nname' })).rejects.toThrow('[INVALID_PARAMS]');
+
+  const accountId = `cindy-${accountOwnerPrefix()}-11111111-1111-4111-8111-111111111111`;
+  const created = await createSubscriptionProvider('openai', accountId, 'OpenAI · a@example.com', () => 'abcdef12');
+  await writeSubscriptionAccountName('openai', [accountId], '  工作 Pro  ');
+  expect(readSubscriptionAccountName('openai', accountId)).toBe('工作 Pro');
+  expect(normalizePlacementFile({
+    accounts: h.placement,
+    providers: h.created,
+    accountNames: { [`openai:${accountId}`]: '  工作 Pro  ', 'openai:bad/id': 'ignored', 'openai:default': 'bad\u0000' },
+  }).accountNames).toEqual({ [`openai:${accountId}`]: '工作 Pro' });
+  await deleteCreatedSubscriptionProvider(created);
+  expect(readSubscriptionAccountName('openai', accountId)).toBeUndefined();
+});
+
+// #15376, unit: permanent subscription deletion must remove precisely its display slot.
+// A refused placement write leaves the provider and its previous slot available for retry.
+it('keeps the slot on failed subscription deletion and removes it on retry', async () => {
+  const a = await createSubscriptionProvider('anthropic', 'default', 'A', () => 'aaaaaaaa');
+  const b = await createSubscriptionProvider('openai', 'default', 'B', () => 'bbbbbbbb');
+  h.order = ['xd', b, a, 'hidden'];
+  h.placementWriteFails = true;
+  await expect(deleteCreatedSubscriptionProvider(a)).rejects.toThrow('placement write unavailable');
+  expect(h.order).toEqual(['xd', b, a, 'hidden']);
+  expect(h.created[a]).toBeDefined();
+  h.placementWriteFails = false;
+  await deleteCreatedSubscriptionProvider(a);
+  expect(Object.keys(h.created)).toEqual([b]);
+  expect(h.order).toEqual(['xd', b, 'hidden']);
 });
 
 // 测试价值

@@ -41,10 +41,9 @@ import { cn } from '@/lib/utils';
  *   面板容器,关闭后焦点归还 trigger。composer 工具条可另传 restoreFocusTarget:
  *   仅指针关闭(选完模型 / 点空白)在收合一开始就把焦点送回输入框;Esc 等键盘关闭
  *   仍回 trigger(§14.2)。其它控件已接走焦点时仍不抢。
- * - Esc 分层:面板内嵌套的 Radix 浮层(role=dialog,如模型行 effort 子面板)
- *   开着时先让内层关。必须挂 capture —— keydown 是 discrete 事件,Radix 的
- *   capture 处理器关层后 React 同步 flush DOM 移除,bubble 阶段已看不到 dialog;
- *   本监听注册早于内层,capture 同阶段按注册序先跑,此时 dialog 必在。
+ * - Esc 分层:先关嵌套的 Radix dialog 或当前聚焦的 Radix 菜单。必须挂 capture:
+ *   Radix 关闭内层后 React 可能同步移除 DOM，bubble 阶段已无法识别。
+ *   如果 Radix 先处理了 Escape，则以 defaultPrevented 为准。
  *
  * 职责边界:本组件只管几何形变与开合语义;面板内容的 role(listbox/menu)、
  * 行高亮、i18n 全部由调用方提供。业务不进这里。
@@ -301,6 +300,10 @@ export function MorphPopover({
     (panel: HTMLDivElement, chipRect: DOMRect) => {
       const prevW = panel.style.width;
       const prevH = panel.style.height;
+      const prevContain = panel.style.contain;
+      // 测量自然宽高时临时放开 size containment（保留 layout style），
+      // 避免 width:max-content / height:auto 被 contain:size 压成 0。
+      panel.style.contain = 'layout style';
       const scrollOffsets = releaseInnerScrollHeights(panel);
       panel.style.height = 'auto';
       let desiredW: number;
@@ -354,6 +357,7 @@ export function MorphPopover({
       restoreInnerScrollOffsets(scrollOffsets);
       panel.style.width = prevW;
       panel.style.height = prevH;
+      panel.style.contain = prevContain || 'size layout style';
       return { w: targetW, h: targetH, borderY };
     },
     [align, maxContentHeight, panelWidth, panelWidthMode, side, stickyWidth],
@@ -666,7 +670,9 @@ export function MorphPopover({
       if (e.key !== 'Escape') return;
       pointerInteractionRef.current = false;
       // 分层关闭(必须 capture,原因见文件头注释)
-      if (document.querySelector('[data-radix-popper-content-wrapper] [role="dialog"]')) return;
+      if (e.defaultPrevented || document.querySelector('[data-radix-popper-content-wrapper] [role="dialog"]')) return;
+      if (e.target instanceof Element &&
+          e.target.closest('[data-radix-popper-content-wrapper] [role="menu"][data-state="open"]')) return;
       // Esc 时焦点仍在面板内,收合分支的 shouldRestoreFocus 会据此归还 trigger(§14.2)
       requestClose();
     };
@@ -728,9 +734,11 @@ export function MorphPopover({
             // position:fixed 覆盖视口,不加会拦住底下点击(选完项 / Esc 后那 300ms)。
             className="group fixed z-dropdown overflow-hidden border outline-none data-[state=closed]:pointer-events-none"
             // 初始几何由 useLayoutEffect 直写;这里只兜首帧不可见位置。
+            // contain: size layout style（不加 paint，保留 --shadow-menu 阴影）
+            // 把 220ms 宽高形变隔离为局部 Layout 根，不触发全文档重排。
             // Electron 的 app-region 按视口几何命中；矮窗口里面板会顶到标题栏，
             // 必须显式 no-drag 才能保留搜索框和首行模型的 pointer / focus 交互。
-            style={{ left: -9999, bottom: -9999, ...WINDOW_NO_DRAG_STYLE }}
+            style={{ left: -9999, bottom: -9999, contain: 'size layout style', ...WINDOW_NO_DRAG_STYLE }}
           >
             {/* 面板内容: 随生长淡入(50ms 延迟 + 5px 浮入);形变期禁滚(防滚动条
                 闪现挤压行宽),settle 后由 JS 切回自滚 */}

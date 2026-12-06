@@ -20,12 +20,14 @@ import {
 } from '../../shared/modelGroupRouteNoteText.js';
 import { createLogger } from '../logger.js';
 
+import type { AppliedModelGroupBinding } from './sessionBindings.js';
+
 const log = createLogger('model-groups:session-start');
 
 export interface ModelGroupSessionStartPorts {
   resolve(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
   commit(decisionId: string): void;
-  bind(sessionId: string, selection: ModelGroupSelection, pickedKey: string): void;
+  bind(sessionId: string, selection: ModelGroupSelection, pickedKey: string, options?: AppliedModelGroupBinding['options']): void;
   /** 本机选路固定到具体账号槽位，并解除同供应商的电脑组二次选路。 */
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   /** 说明写在这个任务 clientId 为 `anchorClientId` 的那条用户消息下面。 */
@@ -59,6 +61,7 @@ export interface ModelGroupStartRoute {
 export interface ModelGroupStartPrepared {
   /** 模式里都用不了时没有：入口沿用存下的具体模型(说明里写明沿用了它)。 */
   route?: ModelGroupStartRoute;
+  unavailable?: Exclude<ModelGroupResolveResult, { outcome: 'routed' }>;
   token: string;
 }
 
@@ -66,6 +69,7 @@ interface Pending {
   selection: ModelGroupSelection;
   result: ModelGroupResolveResult;
   keptModelName: string;
+  bindingOptions?: AppliedModelGroupBinding['options'];
   at: number;
 }
 
@@ -86,20 +90,22 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
   return {
     /**
      * 新建任务前按模式选(不提交)。模式已删除返回 null：按没选模式建任务，不写说明。
+     * `throwOnResolveError`：区分路由已删与选路出错，允许严格入口只在路由已删时沿用原模型。
      * `localOnly`：只在本机的来源里选(只在本机运行的自动化)。
      * `sshHostId`：SSH 远程主机 id，仅允许目标 SSH 主机可运行的来源。
      */
-    async prepare(groupId: string, options: { keptModelName: string; scheduled?: boolean; localOnly?: boolean; sshHostId?: string }): Promise<ModelGroupStartPrepared | null> {
+    async prepare(groupId: string, options: { keptModelName: string; context?: ModelGroupResolveRequest['context']; scheduled?: boolean; localOnly?: boolean; sshHostId?: string; throwOnResolveError?: boolean }): Promise<ModelGroupStartPrepared | null> {
       const selection: ModelGroupSelection = { type: 'route', id: groupId };
       let result: ModelGroupResolveResult;
       try {
         result = await ports.resolve({
           selection,
-          ...(options.scheduled ? { context: { scheduled: true } } : {}),
+          ...(options.context || options.scheduled ? { context: { ...options.context, ...(options.scheduled ? { scheduled: true } : {}) } } : {}),
           ...(options.localOnly ? { location: { agentDeviceId: null } } : {}),
           ...(options.sshHostId ? { sshHostId: options.sshHostId } : {}),
         });
       } catch (error) {
+        if (options.throwOnResolveError) throw error;
         // 选路本身出错(读目录、读额度失败等)不能挡住建任务：按没选模式、用存下的具体模型建。定时任务、协同 Worker、
         // 伙伴这类没人看着的任务尤其不能因此建不起来(2026-11-26 排查：只有定时任务在入口自己兜了)。
         log.warn('model group prepare failed; creating the task on its saved model', { error: error instanceof Error ? error.message : String(error) });
@@ -108,8 +114,11 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       if (result.outcome === 'missing') return null;
       prune(prepared);
       const token = ports.createToken();
-      prepared.set(token, { selection, result, keptModelName: options.keptModelName, at: ports.now() });
-      if (result.outcome !== 'routed') return { token };
+      const bindingOptions = options.context?.taskEffort && options.context.effort !== undefined
+        ? { taskEffort: true, taskEffortLevel: options.context.effort }
+        : undefined;
+      prepared.set(token, { selection, result, keptModelName: options.keptModelName, bindingOptions, at: ports.now() });
+      if (result.outcome !== 'routed') return { token, unavailable: result };
       const { route } = result;
       return {
         route: {
@@ -151,7 +160,9 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       attached.set(sessionId, item);
       if (item.result.outcome === 'routed') {
         try {
-          ports.bind(sessionId, item.selection, modelGroupCandidateKey(item.result.route));
+          const pickedKey = modelGroupCandidateKey(item.result.route);
+          if (item.bindingOptions) ports.bind(sessionId, item.selection, pickedKey, item.bindingOptions);
+          else ports.bind(sessionId, item.selection, pickedKey);
           if (!item.result.route.agentDeviceId && ports.pinLocalSource) {
             void Promise.resolve(ports.pinLocalSource(sessionId, {
               providerId: item.result.route.providerId,

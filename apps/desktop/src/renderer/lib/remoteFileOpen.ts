@@ -30,7 +30,7 @@ export type ChatFileFetchOutcome =
   | { ok: true; cachePath: string; stale: boolean; size: number }
   | {
       ok: false;
-      code: 'BAD_ARGS' | 'OUTSIDE_WORKDIR' | 'NOT_FOUND' | 'FETCH_FAILED';
+      code: 'BAD_ARGS' | 'OUTSIDE_WORKDIR' | 'FORBIDDEN' | 'NOT_FOUND' | 'FETCH_FAILED';
       message?: string;
     };
 
@@ -38,9 +38,16 @@ export type ChatFileFetchOutcome =
 export function chatFileErrorText(
   code: Exclude<ChatFileFetchOutcome, { ok: true }>['code'],
 ): string {
+  if (code === 'FORBIDDEN') return i18n.t('chat.remoteFile.forbidden');
   if (code === 'OUTSIDE_WORKDIR') return i18n.t('chat.remoteFile.outsideWorkdir');
   if (code === 'NOT_FOUND') return i18n.t('chat.remoteFile.notFound');
   return i18n.t('chat.remoteFile.fetchFailed');
+}
+
+function toWireOrigin(origin: RemoteFileOrigin) {
+  return origin.kind === 'device'
+    ? ({ kind: 'device', deviceId: origin.deviceId, ...(origin.ssh ? { ssh: origin.ssh } : {}) } as const)
+    : ({ kind: 'ssh', remoteHostId: origin.remoteHostId } as const);
 }
 
 /** 裸取回(无 toast UX):TextLightbox 等有自己进度态的调用方用。 */
@@ -50,10 +57,7 @@ export async function fetchChatFileToCache(
   absPath: string,
   requestId?: string,
 ): Promise<ChatFileFetchOutcome> {
-  const wireOrigin =
-    origin.kind === 'device'
-      ? ({ kind: 'device', deviceId: origin.deviceId } as const)
-      : ({ kind: 'ssh', remoteHostId: origin.remoteHostId } as const);
+  const wireOrigin = toWireOrigin(origin);
   try {
     return await window.electronAPI.fileBrowser.chatFetch({
       origin: wireOrigin,
@@ -134,10 +138,7 @@ export async function downloadRemoteChatEntry(
   absPath: string,
 ): Promise<void> {
   const progress = createFileTransferToast(absPath);
-  const wireOrigin =
-    origin.kind === 'device'
-      ? ({ kind: 'device', deviceId: origin.deviceId } as const)
-      : ({ kind: 'ssh', remoteHostId: origin.remoteHostId } as const);
+  const wireOrigin = toWireOrigin(origin);
   try {
     const res = await window.electronAPI.fileBrowser
       .chatDownload({ origin: wireOrigin, workdir, absPath, requestId: progress.requestId })
@@ -180,7 +181,7 @@ export async function downloadRemoteChatEntry(
 //     unknown)。这是刻意取舍——让「peek 有值」严格等价于「有确定结论」,
 //     「把 unknown 当结论」这个错误在类型与结构上不可表达,比省一帧重绘值钱。
 
-export type RemotePathVerdict = 'file' | 'directory' | 'nonfile' | 'unknown';
+export type RemotePathVerdict = 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown';
 export type RemoteModifiedWindow = { startMs: number; endMs: number | null };
 
 const VERDICT_CACHE_CAP = 1000;
@@ -261,12 +262,13 @@ function verdictKey(
   absPath: string,
   modifiedWindow?: RemoteModifiedWindow,
 ): string {
-  const endpoint =
-    origin.kind === 'device' ? `dev:${origin.deviceId}` : `ssh:${origin.remoteHostId}`;
-  return (
-    `${endpoint}|${workdir}|${absPath}` +
-    (modifiedWindow ? `|mtime:${modifiedWindow.startMs}:${modifiedWindow.endMs}` : '')
-  );
+  const endpoint = origin.kind === 'ssh'
+    ? ['ssh', origin.remoteHostId]
+    : origin.ssh
+      ? ['device-ssh', origin.deviceId, origin.ssh.remoteHostId, origin.ssh.sessionId]
+      : ['device', origin.deviceId];
+  const windowKey = modifiedWindow ? [modifiedWindow.startMs, modifiedWindow.endMs] : null;
+  return JSON.stringify([endpoint, workdir, absPath, windowKey]);
 }
 
 /** 缓存 key(供订阅方按 key 过滤变化通知)。 */
@@ -334,10 +336,7 @@ export function verifyRemotePathCached(
     if (negativeUntil > Date.now()) return Promise.resolve('unknown');
     unknownUntil.delete(key);
   }
-  const wireOrigin =
-    origin.kind === 'device'
-      ? ({ kind: 'device', deviceId: origin.deviceId } as const)
-      : ({ kind: 'ssh', remoteHostId: origin.remoteHostId } as const);
+  const wireOrigin = toWireOrigin(origin);
   const p = window.electronAPI.fileBrowser
     .chatStat({
       origin: wireOrigin,

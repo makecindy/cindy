@@ -111,6 +111,42 @@ describe('cindy_wechat proactive routing', () => {
     }
   });
 
+  it('accepts a stringified args payload from a bridge that serializes the whole args object', async () => {
+    // #15123, unit: the generic call_tool envelope is the same shape every other
+    // lizi-mcps server declares through jsonObjectArg — a bridge that stringifies
+    // the inner args must still reach the tool instead of -32602 at the MCP edge.
+    const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-wechat-mcp-'));
+    const absPath = path.join(workingDir, 'preview.png');
+    await fs.writeFile(absPath, 'png-bytes');
+    const sendFile = vi.fn(async () => ({ ok: true, messageId: 'media-1' }));
+    const server = createWechatMcpServer({
+      getActivePeerIdForSession: () => null,
+      getMostRecentPeerId: () => 'peer-history',
+      getPeerId: () => 'peer-session',
+      sendMessage: vi.fn(),
+      sendFile,
+      workingDir,
+    });
+    const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'wechat-test', version: '0.0.0' });
+    await Promise.all([server.connect(serverTx), client.connect(clientTx)]);
+    try {
+      const call = await client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'send_file_to_user',
+          args: JSON.stringify({ absPath, displayName: 'result.png' }),
+        },
+      });
+      expect(sendFile).toHaveBeenCalledWith('peer-session', await fs.realpath(absPath), 'result.png');
+      expect(JSON.stringify(call)).toContain('media-1');
+    } finally {
+      await client.close();
+      await server.close();
+      await fs.rm(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects non-image files outside the working directory but sends images from any path', async () => {
     const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-wechat-workdir-'));
     const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-wechat-outside-'));

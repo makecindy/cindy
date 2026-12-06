@@ -2406,6 +2406,10 @@ impl Connection {
     /// 取下一个要发的包，写入 `out` 并返回长度；暂时没有要发的返回 `None`。
     /// `out` 至少要有 `max_packet_size` 字节。
     pub fn poll_transmit(&mut self, now_us: u64, out: &mut [u8]) -> Option<usize> {
+        self.poll_transmit_with_probe(now_us, out, false).map(|(size, _)| size)
+    }
+
+    pub(crate) fn poll_transmit_with_probe(&mut self, now_us: u64, out: &mut [u8], request_probe: bool) -> Option<(usize, bool)> {
         if self.dead {
             return None;
         }
@@ -2426,7 +2430,7 @@ impl Connection {
         let can_send_data =
             self.may_send(now_us) && (self.parity_due(now_us) || self.next_duplicate().is_some() || self.next_retransmit().is_some() || self.next_stream().is_some());
         let ack_due = self.ack_pending && self.ack_deadline <= now_us;
-        if !ack_due && !can_send_data && !self.probe_due {
+        if !ack_due && !can_send_data && !self.probe_due && !request_probe {
             return None;
         }
 
@@ -2535,7 +2539,8 @@ impl Connection {
 
         let mut ack_eliciting = count > 0 || bundled_count > 0 || parity_sent;
         // 确认可能把包填满。探测留到下一个包，不能越界。
-        if self.probe_due && used < out.len() && !parity_sent {
+        let ping_sent = (self.probe_due || request_probe) && used < out.len() && !parity_sent;
+        if ping_sent {
             self.probe_due = false;
             used = wire::write_ping(out, used);
             ack_eliciting = true;
@@ -2597,7 +2602,7 @@ impl Connection {
                 packet.train = train;
             }
         }
-        Some(used)
+        Some((used, ping_sent))
     }
 
     /// 把还没告诉对端的流量额度写进这个包，放不下的留给后面的确认。

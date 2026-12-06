@@ -5,12 +5,15 @@ import {
   clearSchedulerOwnedRun,
   clearCompletedSilencedRunForNewActivity,
   clearSilencedRun,
+  clearSilentTurnArchivePending,
+  getInflightSilencedSessionIdsSnapshot,
   getScheduleRunSessionAttentionBaseline,
   getSilencedRunSessionIdForAttentionFallback,
   isSessionTerminalNotificationOwnedByScheduler,
   isSessionDoneSilenced,
   markNextSessionTerminalNotificationOwnedByScheduler,
   markNextSessionDoneSilenced,
+  markSilentTurnArchivePending,
   MARKER_TERMINAL_LINGER_MS,
   reconcileRunMarkers,
   rememberScheduleRunSessionAttentionBaseline,
@@ -19,6 +22,7 @@ import {
   restoreRecentlyReadSilentMarkers,
   scheduleClearSchedulerOwnedRun,
   scheduleClearSilencedRun,
+  subscribeInflightSilencedSessionIds,
 } from '@/lib/silencedSessionDoneStore';
 
 describe('silencedSessionDoneStore', () => {
@@ -448,6 +452,58 @@ describe('silencedSessionDoneStore', () => {
         expect(isSessionDoneSilenced('session-a')).toBe(false);
         expect(isSessionDoneSilenced('session-b')).toBe(true);
       } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe('in-flight silenced session subscription', () => {
+    it('tracks active silenced runs and drops them as soon as terminal linger starts without notifying for already-completed restorations', () => {
+      vi.useFakeTimers();
+      const listener = vi.fn();
+      const unsubscribe = subscribeInflightSilencedSessionIds(listener);
+      try {
+        expect(getInflightSilencedSessionIdsSnapshot().size).toBe(0);
+
+        markNextSessionDoneSilenced('run-1', 'session-1');
+        expect(getInflightSilencedSessionIdsSnapshot().has('session-1')).toBe(true);
+        expect(listener).toHaveBeenCalledTimes(1);
+
+        // Entering terminal linger drops the session from the in-flight snapshot while keeping done-suppression alive.
+        scheduleClearSilencedRun('run-1', MARKER_TERMINAL_LINGER_MS);
+        expect(getInflightSilencedSessionIdsSnapshot().has('session-1')).toBe(false);
+        expect(isSessionDoneSilenced('session-1')).toBe(true);
+        expect(listener).toHaveBeenCalledTimes(2);
+
+        // Restoring an already-completed recently-read silent run must not transiently fire an in-flight update.
+        listener.mockClear();
+        restoreRecentlyReadSilentMarkers(
+          [{ runId: 'run-done', sessionId: 'session-done', status: 'success', readAt: 9_800 }],
+          10_000,
+          () => false,
+        );
+        expect(getInflightSilencedSessionIdsSnapshot().has('session-done')).toBe(false);
+        expect(listener).not.toHaveBeenCalled();
+
+        // Explicit clear of an active silenced run removes and notifies.
+        markNextSessionDoneSilenced('run-2', 'session-2');
+        expect(getInflightSilencedSessionIdsSnapshot().has('session-2')).toBe(true);
+        clearSilencedRun('run-2');
+        expect(getInflightSilencedSessionIdsSnapshot().has('session-2')).toBe(false);
+
+        // Non-scheduler silent turn archive hold keeps newly created silent tasks in Working across start/settle.
+        markSilentTurnArchivePending('silent-turn-1', 5_000);
+        expect(getInflightSilencedSessionIdsSnapshot().has('silent-turn-1')).toBe(true);
+        clearCompletedSilencedRunForNewActivity('silent-turn-1');
+        expect(getInflightSilencedSessionIdsSnapshot().has('silent-turn-1')).toBe(false);
+
+        markSilentTurnArchivePending('silent-turn-2', 5_000);
+        expect(getInflightSilencedSessionIdsSnapshot().has('silent-turn-2')).toBe(true);
+        vi.advanceTimersByTime(5_000);
+        expect(getInflightSilencedSessionIdsSnapshot().has('silent-turn-2')).toBe(false);
+        clearSilentTurnArchivePending('silent-turn-2');
+      } finally {
+        unsubscribe();
         vi.useRealTimers();
       }
     });

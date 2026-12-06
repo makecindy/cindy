@@ -42,7 +42,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc';
 import { requiresSessionLink } from '../device-link/linkRecovery';
 import { createSubscriptionReplayScheduler } from '../device-link/subscriptionReplayScheduler';
-import { createResponsivenessTracker, isDeviceResponsivenessProbeEligible } from '../device-link/responsivenessTracker';
+import {
+  createResponsivenessTracker,
+  isDeviceResponsivenessProbeEligible,
+  isProviderShareHostProbeEligible,
+} from '../device-link/responsivenessTracker';
 import { BREAKER_FAILURE_THRESHOLD, BREAKER_PROBE_BACKOFF_MAX_MS } from '@cindy/maker-shared/device-responsiveness';
 import type * as SubscriptionRegistry from '../device-link/subscriptions';
 
@@ -147,16 +151,28 @@ function providerRecoveryHarness() {
   const client = { connectionFor, hasOfflineDirectPath: () => false,
     onPeerStreamAccepted: (cb: typeof accepted) => { accepted = cb; },
     onPeerRouteStateChanged: (cb: typeof routeOffline) => { routeOffline = cb; } };
+  const activeShares = new Map<string, { status: string; hostDeviceId: string }>([
+    ['recovery-share', { status: 'active', hostDeviceId: 'recovery-host' }],
+    ['other-share', { status: 'active', hostDeviceId: 'other-host' }],
+    ['retained-share', { status: 'active', hostDeviceId: 'retained-host' }],
+  ]);
+  const activeDirectTargets = new Set<string>();
   const context = createContext({
     client, routedClient: { connectionFor, onScopedConnectionStatus: (cb: typeof scopedStatus) => { scopedStatus = cb; } },
     presenceAvailableByDevice: presence, presenceOnlineByDevice: online,
     isProviderSharePeer, isScopedPeer: (id: string) => isProviderSharePeer(id) || isSharedTaskPeer(id),
     parseProviderSharePeer, parseSharedTaskPeer, shortDeviceRef, isDeviceResponsivenessProbeEligible,
+    isProviderShareHostProbeEligible,
+    findReceivedShareForExecution: (shareId: string) => activeShares.get(shareId) ?? null,
+    providerShareDirectTargetActive: (target: string) => activeDirectTargets.has(target),
     revokedByRemote: revoked, readDeviceLinkSettings: () => ({ disabledControlDeviceIds: disabled }),
     arbiter: { isOwner: () => owner }, hasOfflineDirectPath: (id: string) => id === retained,
+    isDelegatedToLiveDaemon: () => false, daemonEdgeState: null,
     invalidatePluginOauth: () => {}, handleControllerOffline: () => {}, remoteControlConsent: { peerGone: () => {} },
     broadcast: () => {}, DEVICE_LINK_PUSH, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
     replayActiveSubscriptions: () => {}, deactivateAllControllers: () => {}, transportTimeoutReopen: { disposeWhere: () => {} },
+    peerRestartTracker: { noteRecovered: () => {}, noteRestarting: () => {}, noteTerminallyClosed: () => {}, noteAuthorized: () => {} },
+    primaryPeerRestartObserver: { observeFrame: () => {}, onPeerStreamAccepted: () => {}, onPeerRouteStateChanged: () => {}, onDisconnected: () => {} },
     flushMakerEventBatchesOnReconnect: () => {}, snapshotSubscriptions: () => [], flushRemoteInvokeResultOutboxOnReconnect: () => {},
   });
   routeOfflineRegistration.runInContext(context);
@@ -169,6 +185,7 @@ function providerRecoveryHarness() {
   const tracker = createResponsivenessTracker({ now: () => now, isProbeEligible: eligible,
     probeInvoke: probe, onUnresponsiveChanged: () => {} });
   return { peer, other, retained, ordinary, presence, online, revoked, disabled, tracker, probe, eligible,
+    activeShares, activeDirectTargets,
     accept: () => accepted(peer, 'fresh-stream'), connection, client, scopedStatus,
     setOwner: (value: boolean) => { owner = value; }, finish: () => finish(), fail: () => fail(new DeviceLinkError('INVOKE_TIMEOUT', 'still unreachable')),
     setRelayOnline: (value: boolean) => { relayOnline = value; },
@@ -235,6 +252,23 @@ describe('provider-share recovery bootstrap', () => {
     }
   });
 
+  // Guard regression (2026-11-30): only the active share owner or a delegated executor with an
+  // active direct task/probe may bypass ordinary presence gating for background breaker probes.
+  it('blocks background probes for unleased delegated executors and inactive shares', () => {
+    const h = providerRecoveryHarness();
+    const delegatedExecutor = providerShareHostPeer('recovery-share', 'executor-m');
+    expect(h.eligible(h.peer)).toBe(true);
+    expect(h.eligible(delegatedExecutor)).toBe(false);
+    h.activeDirectTargets.add(delegatedExecutor);
+    expect(h.eligible(delegatedExecutor)).toBe(true);
+    h.activeDirectTargets.delete(delegatedExecutor);
+    expect(h.eligible(delegatedExecutor)).toBe(false);
+    h.activeShares.set('recovery-share', { status: 'paused', hostDeviceId: 'recovery-host' });
+    expect(h.eligible(h.peer)).toBe(false);
+    h.activeShares.delete('recovery-share');
+    expect(h.eligible(h.peer)).toBe(false);
+  });
+
   it.each(['revoked', 'disabled', 'not owner', 'relay offline'])('offline recovery preserves the %s probe boundary', async gate => {
     const h = providerRecoveryHarness();
     await h.trip(); h.offline(); h.advance();
@@ -281,7 +315,15 @@ describe('provider-share recovery bootstrap', () => {
 });
 const dispatchSource = ts.createSourceFile('dispatch.ts',
   readFileSync(resolve(mainRoot, 'device-link/dispatch.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
+function findModernTopicCapabilities(node: ts.Node): ts.VariableStatement | undefined {
+  if (ts.isVariableStatement(node) && node.declarationList.declarations.some((declaration) =>
+    ts.isIdentifier(declaration.name) && declaration.name.text === 'MODERN_TOPIC_CONTROLLER_CAPABILITIES')) return node;
+  return ts.forEachChild(node, findModernTopicCapabilities);
+}
+const modernTopicCapabilities = findModernTopicCapabilities(dispatchSource);
+if (!modernTopicCapabilities) throw new Error('Missing production constant: MODERN_TOPIC_CONTROLLER_CAPABILITIES');
 const inboundDispatch = new Script(ts.transpileModule([
+  modernTopicCapabilities.getText(dispatchSource),
   productionFunction(dispatchSource, 'sanitizeControllerCapabilities'),
   productionFunction(dispatchSource, 'handleLinkOpen'),
   'handleLinkOpen;',
@@ -387,9 +429,13 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     // admission observer so the actual handleLinkOpen can reach its replay callback.
     noteControllerAccessAllowed: noOp,
     MAX_CONTROLLER_CAPABILITIES: 32, MAX_CONTROLLER_CAPABILITY_LEN: 80,
-    topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Set(),
+    topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Map(),
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
     DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+    CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
+    CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+    CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1: deviceLink.CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
+    CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1: deviceLink.CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
     app: { getVersion: () => 'test' }, computeAllowlistHash: () => 'test', LEGACY_TOPIC: registry.LEGACY_TOPIC,
     markControllerLinkActive: noOp, syncForwarding: noOp, flushRemoteInvokeResultOutbox: noOp,
     flushMakerEventBatchesFor: noOp, drainOfflinePushQueueTo: noOp,
@@ -501,6 +547,8 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       sharedHostSourceEpoch: 1,
       presenceOnlineByDevice: new Map(),
       presenceAvailableByDevice: new Map(),
+      peerRestartTracker: { noteRecovered: () => {}, noteRestarting: () => {}, noteTerminallyClosed: () => {}, noteAuthorized: () => {} },
+    primaryPeerRestartObserver: { observeFrame: () => {}, onPeerStreamAccepted: () => {}, onPeerRouteStateChanged: () => {}, onDisconnected: () => {} },
       broadcast, DEVICE_LINK_PUSH,
     });
     expect(callbacks).toHaveLength(1);
@@ -549,6 +597,8 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       requiresSessionLink, openRemoteLink: (peer: string) => open(a.client, peer),
       DeviceLinkError, DL_SUBSCRIBE_CHANNEL, deviceName: () => 'Desktop A',
       CONTROLLER_CAPABILITIES: [], responsivenessTracker: null,
+      daemonOutboundLinks: new Set<string>(), isDelegatedToLiveDaemon: () => false,
+      invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: null }),
     });
     const remoteSubscribe = remoteSubscribeEntry.runInContext(a.context) as
       (peer: string, topics: string[]) => Promise<InvokeResultPayload>;
@@ -685,13 +735,30 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     const dispatch = readFileSync(resolve(mainRoot, 'device-link/dispatch.ts'), 'utf8')
       .replace(/\r\n/g, '\n');
 
-    const presenceHandler = deviceLinkHost.indexOf('client.onPresenceChanged');
-    const applyPresenceName = deviceLinkHost.indexOf(
-      'applyControllerDisplayNamePresence({',
-      presenceHandler,
+    // The presence callback is now a shared handler so the daemon inbound
+    // subscription path and the direct client path both use it. Assert the
+    // registration points at that handler and the handler itself applies the
+    // authoritative display name.
+    expect(deviceLinkHost).toContain('client.onPresenceChanged(handlePresenceEvent);');
+    const handlerStart = deviceLinkHost.indexOf(
+      'const handlePresenceEvent = (received: PresenceSnapshot): void => {',
     );
-    expect(presenceHandler).toBeGreaterThanOrEqual(0);
-    expect(applyPresenceName).toBeGreaterThan(presenceHandler);
+    const handlerEnd = deviceLinkHost.indexOf(
+      'onIncomingPresence = handlePresenceEvent;',
+      handlerStart,
+    );
+    const applyPresenceName = deviceLinkHost.indexOf(
+      'noteControllerDisplayName(snap.deviceId, snap.deviceName,',
+    );
+    expect(handlerStart).toBeGreaterThanOrEqual(0);
+    expect(handlerEnd).toBeGreaterThan(handlerStart);
+    expect(applyPresenceName).toBeGreaterThan(handlerStart);
+    expect(applyPresenceName).toBeLessThan(handlerEnd);
+    const nameUpdater = deviceLinkHost.slice(
+      deviceLinkHost.indexOf('export function noteControllerDisplayName('),
+      deviceLinkHost.indexOf('async function readSshAccessDeviceDirectory('),
+    );
+    expect(nameUpdater).toContain('applyControllerDisplayNamePresence({');
 
     // guard 不写缓存时，dispatch 继续按「数据库名 → 自报名 → 短 ID」回退。
     expect(dispatch).toContain(

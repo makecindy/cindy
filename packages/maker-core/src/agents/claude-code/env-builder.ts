@@ -459,6 +459,11 @@ export async function buildClaudeEnv(
   if (behaviorFlags) {
     Object.assign(env, behaviorFlags);
   }
+  if (runtimeConfig.resolveClaudeToolSearch) {
+    env.ENABLE_TOOL_SEARCH = await runtimeConfig.resolveClaudeToolSearch({
+      credentialMode: options.credentialMode, sessionProviderId: options.sessionProviderId, spawnMode: mode,
+    });
+  }
   // 远端模式优先用 remoteEndpoint（真上游网关）—— 本地 endpoint 是 loopback proxy URL，
   // 远端机器够不到（见 runtime-config.ts remoteEndpoint 文档 + index.ts 的 loopback guard）。
   // remoteEndpoint 未设时回落 endpoint（host 不区分远端的旧行为）。

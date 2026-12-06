@@ -15,6 +15,7 @@ import {
   registerChatServerPurgedRoomStore,
 } from "@/chat/chatServerMediaCache";
 import { useReduceMotionEnabled } from "@/hooks/useReduceMotion";
+import { ChatMediaTint } from "./ChatMediaTint";
 import {
   iconSize,
   motionDuration,
@@ -67,11 +68,13 @@ export function MessageImagePlaceholder({
   );
 }
 
-export function MessageLoadingImage(props: ImageProps) {
+type MessageLoadingImageProps = ImageProps & { squareCorners?: boolean };
+
+export function MessageLoadingImage(props: MessageLoadingImageProps) {
   return <ImageLoad key={props.recyclingKey} {...props} />;
 }
 
-function ImageLoad({ style, onDisplay, onError, ...props }: ImageProps) {
+function ImageLoad({ style, squareCorners, onDisplay, onError, ...props }: MessageLoadingImageProps) {
   const [status, setStatus] = useState<"loading" | "displayed" | "error">(
     "loading",
   );
@@ -80,7 +83,7 @@ function ImageLoad({ style, onDisplay, onError, ...props }: ImageProps) {
   const { t } = useTranslation();
   const animate = useReduceMotionEnabled() === false;
   return (
-    <View style={[styles.frame, style]}>
+    <View style={[styles.frame, !squareCorners && styles.roundedFrame, style]}>
       {status === "loading" && (
         <MessageImagePlaceholder style={StyleSheet.absoluteFill} />
       )}
@@ -107,16 +110,15 @@ function ImageLoad({ style, onDisplay, onError, ...props }: ImageProps) {
           }}
         />
       )}
+      {status === "displayed" && <ChatMediaTint />}
     </View>
   );
 }
 
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
-    frame: {
-      borderRadius: radius.container,
-      overflow: "hidden",
-    },
+    frame: { overflow: "hidden" },
+    roundedFrame: { borderRadius: radius.container },
     placeholder: {
       backgroundColor: colors.surfaceChip,
       borderRadius: radius.container,
