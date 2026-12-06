@@ -461,10 +461,11 @@ export function PluginEngineUsageChip({
   // 从展开转收起」且焦点悬空在 body 时把焦点还给触发器；排除首次挂载与直点路径
   // （handleUsageCollapse 已显式归还触发器）。与 TodaySpendChip 同一把尺子。
   const prevCollapsedRef = useRef(collapsed);
+  const collapseControlOwnedFocusRef = useRef(false);
   useEffect(() => {
     const wasCollapsed = prevCollapsedRef.current;
     prevCollapsedRef.current = collapsed;
-    if (!collapsed || wasCollapsed) return;
+    if (!collapsed || wasCollapsed || !collapseControlOwnedFocusRef.current) return;
     if (document.activeElement !== document.body) return;
     triggerRef.current?.focus({ preventScroll: true });
   }, [collapsed]);
@@ -616,6 +617,8 @@ export function PluginEngineUsageChip({
     <Tip text={t('quotaCard.collapseDetails')}>
       <Button type="button" variant="secondary" tone="quiet" size="sm"
         aria-label={t('quotaCard.collapseDetails')} data-testid="task-usage-collapse"
+        onFocus={() => { collapseControlOwnedFocusRef.current = true; }}
+        onBlur={() => { collapseControlOwnedFocusRef.current = false; }}
         className="w-7 shrink-0 px-0" onClick={handleUsageCollapse}>
         <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
       </Button>

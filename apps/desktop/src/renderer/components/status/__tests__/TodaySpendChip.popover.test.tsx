@@ -521,6 +521,25 @@ it('同步收起后焦点落在触发器而不是 body', () => {
   expect(document.activeElement).toBe(screen.getByTestId('task-usage-trigger'));
 });
 
+// A synchronized collapse must not steal focus if the user had already moved away
+// from the collapse control to non-focusable composer space in this renderer.
+it('同步收起不抢回已离开收起按钮的焦点', () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const collapseButton = screen.getByTestId('task-usage-collapse');
+  collapseButton.focus();
+  collapseButton.blur();
+  expect(document.activeElement).toBe(document.body);
+
+  act(() => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'true' }));
+  });
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+  expect(document.activeElement).toBe(document.body);
+});
+
 // Unit regression #14774: keyboard collapse must leave focus on the surviving trigger.
 it('restores keyboard focus to the trigger when collapsing', async () => {
   localStorage.setItem('usageChip.collapsed', 'false');

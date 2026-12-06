@@ -1660,10 +1660,11 @@ export function TodaySpendChip({
   // 转收起」且焦点悬空在 body 时把焦点还给触发器；排除首次挂载（默认就是收起）
   // 与直点路径（触发器已持有焦点）。
   const prevCollapsedRef = React.useRef(collapsed);
+  const collapseControlOwnedFocusRef = React.useRef(false);
   React.useEffect(() => {
     const wasCollapsed = prevCollapsedRef.current;
     prevCollapsedRef.current = collapsed;
-    if (!collapsed || wasCollapsed) return;
+    if (!collapsed || wasCollapsed || !collapseControlOwnedFocusRef.current) return;
     if (document.activeElement !== document.body) return;
     quotaPopoverTriggerRef.current?.focus({ preventScroll: true });
   }, [collapsed]);
@@ -2209,6 +2210,8 @@ export function TodaySpendChip({
             <Button type="button" variant="secondary" tone="quiet" size="sm"
               aria-label={t('quotaCard.collapseDetails')}
               data-testid="task-usage-collapse"
+              onFocus={() => { collapseControlOwnedFocusRef.current = true; }}
+              onBlur={() => { collapseControlOwnedFocusRef.current = false; }}
               className="w-7 shrink-0 px-0"
               onClick={handleUsageCollapse}>
               <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
