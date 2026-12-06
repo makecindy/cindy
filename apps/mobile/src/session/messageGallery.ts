@@ -54,7 +54,7 @@ export interface MessageImageComparisonCandidate extends MobileMessageGalleryIma
 interface ComparisonCollection {
   sessionId: string;
   readRichValues?(message: NormalizedRemoteMessage): Readonly<Record<number, RichValues>>;
-  readCardImages?(callId: string): readonly { id: string; url: string }[];
+  readCardImages?(message: NormalizedRemoteMessage, rootCallId: string): readonly { callId: string; id: string; url: string }[];
   onImage(image: MessageImageComparisonCandidate): void;
 }
 
@@ -175,7 +175,7 @@ export function collectMobileMessageGalleryImages(
   const rendersMarkdownBody = (message: NormalizedRemoteMessage): boolean =>
     !message.orcaCard && !message.systemCardType;
 
-  const visitMessage = (message: NormalizedRemoteMessage, keyPrefix: string, includeBodyImages: boolean) => {
+  const visitMessage = (message: NormalizedRemoteMessage, keyPrefix: string, includeBodyImages: boolean, includesRenderedCards = false) => {
     if (comparison && message.source.sessionId !== comparison.sessionId) return;
     const pushFileImage = (name: string, source: string, slot: string) => {
       if (attachmentPreviewKind(name) !== 'image') return;
@@ -217,10 +217,10 @@ export function collectMobileMessageGalleryImages(
     });
     message.media?.forEach((media, index) => pushMedia(media, `${keyPrefix}:media:${index}`, message, `media:${index}`));
     if (comparison) message.files?.forEach((file, index) => pushFileImage(file.title, file.url, `file:${index}`));
-    if (comparison?.readCardImages) {
+    if (includesRenderedCards && comparison?.readCardImages) {
       for (const callId of message.cardIds ?? []) {
-        for (const block of comparison.readCardImages(callId)) {
-          pushMedia({ kind: 'image', url: block.url, previewable: false }, '', message, `card:${callId}:${block.id}`);
+        for (const block of comparison.readCardImages(message, callId)) {
+          pushMedia({ kind: 'image', url: block.url, previewable: false }, '', message, `card:${JSON.stringify([block.callId, block.id])}`);
         }
       }
     }
@@ -294,7 +294,7 @@ export function collectMobileMessageGalleryImages(
         item.childItems.forEach(visitItem);
         break;
       case 'tool_media':
-        if (comparison) item.tools.forEach((tool, index) => visitMessage(tool, `${item.key}:tool:${index}`, false));
+        if (comparison) item.tools.forEach((tool, index) => visitMessage(tool, `${item.key}:tool:${index}`, false, true));
         // tool 产出媒体的独立渲染项(所属 tool_group 内同一批 tool 消息的再呈现):
         // 图片已随 tool_group 路径进图集,这里 no-op,保证每个 url 只属于一个组。
         // 从这块点开时来源 key 不在图集里,按 url 唯一命中 tool_group 所在组;
