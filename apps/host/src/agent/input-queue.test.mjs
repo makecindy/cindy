@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { createHostIpcBindings } from '../ipc-bindings/index.ts';
+import { makerTaskProjectionsIpcBindings } from '../ipc-bindings/maker-task-projections.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
@@ -6527,9 +6528,11 @@ test('/api/chat: a reconnect while context recovery rebuilds stays open and ends
   const auth = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
   const bindings = createHostIpcBindings({
     skillhub: { getMaker: () => maker, getManagedSkillRoots: () => [] },
-    isSessionTurnRunning: id => queue.isTurnRunning(id),
-    isSessionTurnRecovering: id => queue.isTurnRecovering(id),
-    getSessionForTurnActivity: id => maker.getSession(id),
+    taskProjections: {
+      isTurnRunning: queue.isTurnRunning,
+      isTurnContinuationPending: queue.isTurnContinuationPending,
+      isLiveTurnRunning: queue.isLiveTurnRunning,
+    },
   });
   const ipcRoute = createHostIpcRoute({
     bindings, instanceId, readOwnerStamp: getActiveDataOwnerPushStamp,
@@ -6636,10 +6639,17 @@ async function resumeHarness(t, overrides = {}) {
 
 test('auto-resume exit 1: the resumed turn answers the input and ends its stream, with no error row', async t => {
   const r = await resumeHarness(t);
+  const { queue } = r.h;
+  t.after(async () => { t.mock.timers.reset(); await queue.dispose(); });
+  const readTurn = makerTaskProjectionsIpcBindings({ taskProjections: queue })['maker:session:turn-active'];
   await r.interrupt();
   assert.equal(r.response.writableEnded, false, 'the stream follows the resume');
   assert.ok(r.streamed().some(e => e.type === 'error' && e.autoResumePending?.attempt === 1));
   assert.equal(await r.h.queue.inputStatus('r', 'a'), 'running');
+  assert.equal(queue.isTurnRunning('r'), false);
+  assert.equal(queue.isTurnRecovering('r'), false);
+  assert.equal(r.session.isTurnRunning(), false);
+  assert.deepEqual(readTurn(['r']), { inTurn: true });
   await r.backoff(2);
   r.session.emit({ type: 'text', data: { text: 'resumed and finished', isFinal: true } });
   r.session.emit({ type: 'done', data: {} });
@@ -6647,8 +6657,7 @@ test('auto-resume exit 1: the resumed turn answers the input and ends its stream
   assert.equal(r.response.writableEnded, true);
   assert.ok(r.streamed().some(e => e.type === 'text' && e.autoResumeOf === 'a'));
   assert.deepEqual(r.errorRows(), []);
-  t.mock.timers.reset();
-  await r.h.queue.dispose();
+  assert.deepEqual(readTurn(['r']), { inTurn: false });
 });
 
 test('auto-resume exit 2: interruptions until the budget is spent end the stream on the last error, written once', async t => {

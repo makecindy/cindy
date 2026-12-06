@@ -93,12 +93,14 @@ async function harness(t) {
   let onLiveLookup;
   const bindings = createHostIpcBindings({
     skillhub: { getMaker: () => maker, getManagedSkillRoots: () => [] },
-    isSessionTurnRunning: id => queue.isTurnRunning(id),
-    isSessionTurnRecovering: id => queue.isTurnRecovering(id),
-    getSessionForTurnActivity: id => {
-      const live = maker.getSession(id);
-      onLiveLookup?.();
-      return live;
+    taskProjections: {
+      isTurnRunning: queue.isTurnRunning,
+      isTurnContinuationPending: queue.isTurnContinuationPending,
+      isLiveTurnRunning: id => {
+        const running = queue.isLiveTurnRunning(id);
+        onLiveLookup?.();
+        return running;
+      },
     },
   });
   const instanceId = 'batch5f-host';
