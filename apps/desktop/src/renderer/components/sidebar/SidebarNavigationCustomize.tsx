@@ -8,7 +8,7 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 
-import { MAIN_VIEW_ICONS } from './GhostMainViewNavEntries';
+import { GhostMainViewNavIcon } from './GhostMainViewNavEntries';
 import {
   DEFAULT_SIDEBAR_NAVIGATION_VISIBLE,
   SIDEBAR_NAVIGATION_ITEMS,
@@ -78,9 +78,11 @@ export function SidebarNavigationCustomize({ onDone }: SidebarNavigationCustomiz
   // The same icon the entry shows in the sidebar, so each row is recognisable at a glance.
   const iconFor = (id: SidebarNavigationEntryId) => {
     const ghostId = ghostIdOfEntry(id);
-    if (ghostId === null) return SIDEBAR_NAVIGATION_ITEM_ICONS[id as SidebarNavigationItemId];
-    const app = apps.get(ghostId);
-    return app ? MAIN_VIEW_ICONS[app.icon] : Puzzle;
+    const app = ghostId === null ? undefined : apps.get(ghostId);
+    if (app) return <GhostMainViewNavIcon item={app} />;
+    const Icon =
+      ghostId === null ? SIDEBAR_NAVIGATION_ITEM_ICONS[id as SidebarNavigationItemId] : Puzzle;
+    return <Icon aria-hidden="true" size={15} strokeWidth={1.8} className="shrink-0" />;
   };
   const toggle = (id: SidebarNavigationEntryId) => {
     setDraft((current) => {
@@ -191,7 +193,6 @@ export function SidebarNavigationCustomize({ onDone }: SidebarNavigationCustomiz
         className="flex flex-col gap-0.5"
         renderItem={(id) => {
           const visible = isChecked(id);
-          const Icon = iconFor(id);
           return (
             // The whole row toggles; the shared Checkbox (DESIGN.md §4, B-10) stays the
             // focusable control and handles its own click and Space, so it stops the bubble.
@@ -207,12 +208,7 @@ export function SidebarNavigationCustomize({ onDone }: SidebarNavigationCustomiz
                   onChange={() => toggle(id)}
                 />
               </span>
-              <Icon
-                aria-hidden="true"
-                size={15}
-                strokeWidth={1.8}
-                className="shrink-0 text-[var(--sidebar-nav-text)]"
-              />
+              <span className="shrink-0 text-[var(--sidebar-nav-text)]">{iconFor(id)}</span>
               <span className="min-w-0 flex-1 truncate text-sm text-[var(--text-primary)]">
                 {labelFor(id)}
               </span>

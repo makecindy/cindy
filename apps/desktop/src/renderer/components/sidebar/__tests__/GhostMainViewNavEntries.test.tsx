@@ -2,7 +2,8 @@
 
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { LEGACY_SCAFFOLD_ICON_DATA_URL } from '../../../features/plugin/__tests__/fixtures/legacyScaffoldIcon';
 
 const items = [
   {
@@ -11,7 +12,7 @@ const items = [
     title: 'Alpha',
     icon: 'puzzle',
     manifest: { id: 'alpha', name: 'Alpha Plugin' },
-    installedGhost: {},
+    installedGhost: { iconDataUrl: undefined as string | undefined },
   },
   {
     ghostId: 'workspace',
@@ -19,7 +20,7 @@ const items = [
     title: 'Workspace',
     icon: 'globe',
     manifest: { id: 'workspace', name: 'Workspace Plugin' },
-    installedGhost: {},
+    installedGhost: { iconDataUrl: undefined as string | undefined },
   },
 ];
 
@@ -63,6 +64,61 @@ function LocationProbe() {
 }
 
 describe('GhostMainViewNavEntries', () => {
+  beforeEach(() => {
+    for (const item of items) item.installedGhost.iconDataUrl = undefined;
+  });
+
+  it('shows the installed logo, falls back on image error, and accepts a replacement', () => {
+    items[0].installedGhost.iconDataUrl = 'data:image/png;base64,original';
+    const view = render(
+      <MemoryRouter initialEntries={['/apps/alpha']}>
+        <GhostMainViewNavEntries variant="row" />
+      </MemoryRouter>,
+    );
+    const button = screen.getByRole('button', { name: 'Alpha' });
+    const image = button.querySelector('img')!;
+    expect(image.getAttribute('src')).toBe(items[0].installedGhost.iconDataUrl);
+    expect(image.getAttribute('width')).toBe('15');
+    expect(image.getAttribute('alt')).toBe('');
+    expect(button.querySelector('svg')).toBeNull();
+
+    fireEvent.error(image);
+    expect(button.querySelector('.lucide-puzzle')).not.toBeNull();
+    items[0].installedGhost.iconDataUrl = 'data:image/png;base64,replacement';
+    view.rerender(
+      <MemoryRouter initialEntries={['/apps/alpha']}>
+        <GhostMainViewNavEntries variant="rail" />
+      </MemoryRouter>,
+    );
+    const railButton = screen.getByRole('button', { name: 'Alpha' });
+    expect(railButton.querySelector('img')?.getAttribute('src')).toBe(
+      items[0].installedGhost.iconDataUrl,
+    );
+    expect(railButton.querySelector('img')?.getAttribute('width')).toBe('18');
+  });
+
+  it.each(['row', 'rail'] as const)('uses the declared icon for a legacy scaffold image in %s and accepts a replacement', (variant) => {
+    items[1].installedGhost.iconDataUrl = LEGACY_SCAFFOLD_ICON_DATA_URL;
+    const view = render(
+      <MemoryRouter>
+        <GhostMainViewNavEntries variant={variant} />
+      </MemoryRouter>,
+    );
+    const button = screen.getByRole('button', { name: 'Workspace' });
+    expect(button.querySelector('img')).toBeNull();
+    expect(button.querySelector('.lucide-globe')).not.toBeNull();
+
+    const replacement = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
+    items[1].installedGhost.iconDataUrl = replacement;
+    view.rerender(
+      <MemoryRouter>
+        <GhostMainViewNavEntries variant={variant} />
+      </MemoryRouter>,
+    );
+    expect(button.querySelector('img')?.getAttribute('src')).toBe(replacement);
+    expect(button.querySelector('.lucide-globe')).toBeNull();
+  });
+
   it('renders the shared order, active state and encoded navigation', () => {
     render(
       <MemoryRouter initialEntries={['/apps/alpha']}>
