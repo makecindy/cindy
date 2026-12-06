@@ -21,6 +21,7 @@ import {
   sessionProjectDirectory,
 } from '@cindy/maker-shared/worktree-paths';
 import { isProjectImage, type AutomaticProjectIcon } from '@cindy/maker-shared/project-alias-sync';
+import { projectAutomaticIconExpiresAt } from './projectAutomaticIconExpiry.js';
 import { requireObject, throwIpcError } from './utils/ipcValidate.js';
 import {
   importProjectIcon,
@@ -161,7 +162,7 @@ export async function resolveAutomaticProjectIcon(input: unknown, preSend?: () =
       assertCurrent();
       return { image, source: entry.source, kind: entry.kind, candidate: entry.candidate };
     };
-    if (previous && Date.now() - previous.checkedAt < (previous.icon ? 86400000 : 3600000))
+    if (previous && projectAutomaticIconExpiresAt(previous) > Date.now())
       return response(previous);
     if (active >= 3) await new Promise<void>((resolve) => waiters.push(resolve));
     else active++;
@@ -327,12 +328,12 @@ export async function resolveAutomaticProjectIcon(input: unknown, preSend?: () =
 
 /**
  * Fast local cache peek for Desktop renderer: returns the persisted cindy-media://
- * icon entry when still within the host's freshness window (24h hit / 1h miss),
+ * icon entry with its original check time (24h hit / 1h miss),
  * avoiding SQLite lookup and base64 encoding.
  */
 export function readCachedLocalAutomaticProjectIcon(
   projectKey: string,
-): { icon: string | null; source: string; kind: AutomaticProjectIcon['kind']; candidate: boolean; fresh: boolean } | null {
+): Entry | null {
   const parsedKey =
     typeof projectKey === 'string' && projectKey.length <= 4096
       ? normalizeProjectKey(projectKey)
@@ -342,14 +343,5 @@ export function readCachedLocalAutomaticProjectIcon(
   if (!owner.dataOwnerId || isAppSessionBoundaryPending()) return null;
   const key = projectKeyComparisonKey(parsedKey, process.platform) ?? parsedKey;
   cache.invalidateIfChanged();
-  const entry = cache.read().entries[key];
-  if (!entry) return null;
-  const ttl = entry.icon ? 86400000 : 3600000;
-  return {
-    icon: entry.icon,
-    source: entry.source,
-    kind: entry.kind,
-    candidate: entry.candidate,
-    fresh: Date.now() - entry.checkedAt < ttl,
-  };
+  return cache.read().entries[key] ?? null;
 }

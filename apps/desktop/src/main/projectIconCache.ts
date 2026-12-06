@@ -20,10 +20,9 @@ import {
   type AutomaticProjectIcon,
 } from '@cindy/maker-shared/project-alias-sync';
 import type { CachedAutomaticProjectIcon } from '../shared/deviceLinkIpc.js';
+import { projectAutomaticIconExpiresAt } from './projectAutomaticIconExpiry.js';
 
 export const PROJECT_ICON_CACHE = 'project-icon';
-export const PROJECT_AUTO_ICON_HIT_TTL_MS = 24 * 60 * 60_000;
-export const PROJECT_AUTO_ICON_MISS_TTL_MS = 60 * 60_000;
 export const PROJECT_ICON_FAILURE_BACKOFF_MS = 60_000;
 export const PROJECT_AUTO_ICON_MAX_ENTRIES = 512;
 
@@ -33,6 +32,16 @@ export interface CachedRemoteAutoIconEntry {
   kind: AutomaticProjectIcon['kind'];
   candidate: boolean;
   checkedAt: number;
+}
+
+function cachedAutoIconResponse(entry: CachedRemoteAutoIconEntry, image: string | null) {
+  return {
+    image,
+    source: entry.source,
+    kind: entry.kind,
+    candidate: entry.candidate,
+    cacheExpiresAt: projectAutomaticIconExpiresAt(entry),
+  };
 }
 
 export interface ProjectIconCacheScope {
@@ -49,7 +58,7 @@ export interface ProjectIconCacheDeps {
   scope: () => ProjectIconCacheScope;
   fetchRemoteImage: (deviceId: string, projectKey: string, assertCurrent: () => void) => Promise<unknown>;
   fetchRemoteAutoIcon: (deviceId: string, projectKey: string, assertCurrent: () => void) => Promise<unknown>;
-  readLocalAutoEntry: (projectKey: string) => (Omit<CachedRemoteAutoIconEntry, 'checkedAt'> & { fresh: boolean }) | null;
+  readLocalAutoEntry: (projectKey: string) => CachedRemoteAutoIconEntry | null;
   resolveLocalAutoIcon: (projectKey: string) => Promise<AutomaticProjectIcon>;
   clearRemoteAutoEntriesForDevice: (deviceId: string) => Promise<void>;
   clearAllRemoteAutoEntries: () => Promise<void>;
@@ -111,7 +120,7 @@ export function createProjectIconCache(deps: ProjectIconCacheDeps) {
   const now = deps.now ?? Date.now;
   const imageInflight = new Map<string, Promise<string | null>>();
   const imageFailedUntil = new Map<string, number>();
-  const autoInflight = new Map<string, Promise<AutomaticProjectIcon | null>>();
+  const autoInflight = new Map<string, Promise<CachedAutomaticProjectIcon | null>>();
   const autoFailedUntil = new Map<string, number>();
   const deviceGenerations = new Map<string, number>();
 
@@ -193,7 +202,7 @@ export function createProjectIconCache(deps: ProjectIconCacheDeps) {
     deviceId: string,
     projectKey: string,
     entryKey: string,
-  ): Promise<AutomaticProjectIcon | null> {
+  ): Promise<CachedAutomaticProjectIcon | null> {
     const slot = `${scope.key}\n${deviceId}\n${projectKey}`;
     if ((autoFailedUntil.get(slot) ?? 0) > now()) {
       return null;
@@ -202,7 +211,7 @@ export function createProjectIconCache(deps: ProjectIconCacheDeps) {
     if (pending) return pending;
 
     const generation = deviceGenerations.get(deviceId) ?? 0;
-    const run = (async (): Promise<AutomaticProjectIcon | null> => {
+    const run = (async (): Promise<CachedAutomaticProjectIcon | null> => {
       const raw = await deps.fetchRemoteAutoIcon(deviceId, projectKey, scope.assertCurrent);
       if ((deviceGenerations.get(deviceId) ?? 0) !== generation) return null;
       const parsed = parseAutomaticProjectIcon(raw);
@@ -229,12 +238,7 @@ export function createProjectIconCache(deps: ProjectIconCacheDeps) {
       };
       await scope.writeAutoEntry(entryKey, nextEntry).catch(() => undefined);
       autoFailedUntil.delete(slot);
-      return {
-        image: localIcon,
-        source: nextEntry.source,
-        kind: nextEntry.kind,
-        candidate: nextEntry.candidate,
-      };
+      return cachedAutoIconResponse(nextEntry, localIcon);
     })()
       .catch(() => {
         autoFailedUntil.set(slot, now() + PROJECT_ICON_FAILURE_BACKOFF_MS);
@@ -247,59 +251,39 @@ export function createProjectIconCache(deps: ProjectIconCacheDeps) {
     return run;
   }
 
+  async function readCachedAutoIcon(entry: CachedRemoteAutoIconEntry | null) {
+    if (!entry) return null;
+    const validImage = entry.icon ? await deps.localBlob(entry.icon).catch(() => null) : null;
+    return !entry.icon || validImage ? cachedAutoIconResponse(entry, validImage) : null;
+  }
+
   async function resolveAutoIcon(request: CachedProjectAutoIconRequest): Promise<CachedAutomaticProjectIcon | null> {
     if (!request.projectKey) return null;
     const deviceId = request.deviceId?.trim() || null;
     if (!deviceId) {
       const cached = deps.readLocalAutoEntry(request.projectKey);
-      if (cached && cached.fresh) {
-        const validImage = cached.icon ? await deps.localBlob(cached.icon).catch(() => null) : null;
-        if (!cached.icon || validImage) {
-          return {
-            image: validImage,
-            source: cached.source,
-            kind: cached.kind,
-            candidate: cached.candidate,
-          };
-        }
+      if (cached && projectAutomaticIconExpiresAt(cached) > now()) {
+        const hit = await readCachedAutoIcon(cached);
+        if (hit) return hit;
       }
       if (request.fetch === false) return null;
       const resolved = await deps.resolveLocalAutoIcon(request.projectKey).catch(() => null);
       if (!resolved) return null;
       // Prefer the local cindy-media:// URL persisted by resolveLocalAutoIcon to avoid passing 200KB base64.
       const updated = deps.readLocalAutoEntry(request.projectKey);
-      if (updated?.icon) {
-        const localUrl = await deps.localBlob(updated.icon).catch(() => null);
-        if (localUrl) {
-          return {
-            image: localUrl,
-            source: resolved.source,
-            kind: resolved.kind,
-            candidate: resolved.candidate,
-          };
-        }
-      }
-      return resolved;
+      return updated && (updated.icon || !resolved.image)
+        ? (await readCachedAutoIcon(updated)) ?? resolved
+        : resolved;
     }
 
     const scope = deps.scope();
     const entryKey = remoteProjectAutoEntryKey(deviceId, request.projectKey);
-    const existing = scope.readAutoEntry(entryKey);
-    if (existing) {
-      const validImage = existing.icon ? await deps.localBlob(existing.icon).catch(() => null) : null;
-      if (!existing.icon || validImage) {
-        const ttl = existing.icon ? PROJECT_AUTO_ICON_HIT_TTL_MS : PROJECT_AUTO_ICON_MISS_TTL_MS;
-        const cacheExpiresAt = existing.checkedAt + ttl;
-        if (request.fetch === false || cacheExpiresAt > now()) {
-          scope.assertCurrent();
-          return {
-            image: validImage,
-            source: existing.source,
-            kind: existing.kind,
-            candidate: existing.candidate,
-            cacheExpiresAt,
-          };
-        }
+    const cached = scope.readAutoEntry(entryKey);
+    if (cached) {
+      const existing = await readCachedAutoIcon(cached);
+      if (existing && (request.fetch === false || existing.cacheExpiresAt > now())) {
+        scope.assertCurrent();
+        return existing;
       }
     }
     if (request.fetch === false) return null;

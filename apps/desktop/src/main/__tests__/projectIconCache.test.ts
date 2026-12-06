@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createProjectIconCache,
-  PROJECT_AUTO_ICON_HIT_TTL_MS,
   PROJECT_ICON_FAILURE_BACKOFF_MS,
   type CachedRemoteAutoIconEntry,
 } from '../projectIconCache.js';
+import { PROJECT_AUTO_ICON_HIT_TTL_MS, PROJECT_AUTO_ICON_MISS_TTL_MS } from '../projectAutomaticIconExpiry.js';
 
 const PNG_BYTES = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
 const PNG_DATA_URL = `data:image/png;base64,${PNG_BYTES.toString('base64')}`;
@@ -81,6 +81,7 @@ function createHarness() {
     fetchRemoteAutoIcon,
     readLocalAutoEntry,
     resolveLocalAutoIcon,
+    now: () => nowMs,
     advance: (ms: number) => {
       nowMs += ms;
     },
@@ -140,6 +141,36 @@ describe('createProjectIconCache', () => {
     expect(h.fetchRemoteImage).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    { kind: 'local', ttl: PROJECT_AUTO_ICON_HIT_TTL_MS },
+    { kind: 'none', ttl: PROJECT_AUTO_ICON_MISS_TTL_MS },
+  ] as const)('preserves the original expiry of a persisted $kind local icon on read and refresh', async ({ kind, ttl }) => {
+    const h = createHarness();
+    const projectKey = 'local:/app';
+    const icon = kind === 'local' ? 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' : null;
+    if (icon) h.blobs.set(icon, PNG_BYTES);
+    const checkedAt = h.now();
+    const entry = { icon, source: '', kind, candidate: false, checkedAt };
+    h.readLocalAutoEntry.mockReturnValue(entry);
+    h.advance(ttl - 1);
+    expect(await h.cache.resolveAutoIcon({ projectKey })).toEqual({
+      image: icon, source: '', kind, candidate: false, cacheExpiresAt: checkedAt + ttl,
+    });
+    expect(h.resolveLocalAutoIcon).not.toHaveBeenCalled();
+
+    h.advance(1);
+    expect(await h.cache.resolveAutoIcon({ projectKey, fetch: false })).toBeNull();
+    expect(h.resolveLocalAutoIcon).not.toHaveBeenCalled();
+    h.resolveLocalAutoIcon.mockImplementation(async () => {
+      h.readLocalAutoEntry.mockReturnValue({ ...entry, checkedAt: h.now() });
+      return { image: icon ? PNG_DATA_URL : null, source: '', kind, candidate: false };
+    });
+    expect(await h.cache.resolveAutoIcon({ projectKey })).toEqual({
+      image: icon, source: '', kind, candidate: false, cacheExpiresAt: h.now() + ttl,
+    });
+    expect(h.resolveLocalAutoIcon).toHaveBeenCalledExactlyOnceWith(projectKey);
+  });
+
   it('persists remote automatic icons for 24h and uses SWR while retaining old art on offline refresh', async () => {
     const h = createHarness();
     h.fetchRemoteAutoIcon.mockResolvedValueOnce({
@@ -155,6 +186,7 @@ describe('createProjectIconCache', () => {
       fetch: true,
     });
     expect(first?.image).toMatch(/^cindy-media:\/\/blobs\/[0-9a-f]{64}\.png$/);
+    expect(first?.cacheExpiresAt).toBe(h.now() + PROJECT_AUTO_ICON_HIT_TTL_MS);
     expect(h.fetchRemoteAutoIcon).toHaveBeenCalledTimes(1);
 
     // Within 24h: zero network calls.
@@ -164,7 +196,7 @@ describe('createProjectIconCache', () => {
       projectKey: 'local:/app',
       fetch: true,
     });
-    expect(warm?.image).toBe(first?.image);
+    expect(warm).toEqual(first);
     expect(h.fetchRemoteAutoIcon).toHaveBeenCalledTimes(1);
 
     // After 24h while remote is offline: returns previous cached icon immediately and retains it.
@@ -175,7 +207,7 @@ describe('createProjectIconCache', () => {
       projectKey: 'local:/app',
       fetch: false,
     });
-    expect(staleWhileOffline?.image).toBe(first?.image);
+    expect(staleWhileOffline).toEqual(first);
     expect(await h.cache.resolveAutoIcon({ deviceId: 'mac-1', projectKey: 'local:/app' })).toBeNull();
     expect(h.fetchRemoteAutoIcon).toHaveBeenCalledTimes(2);
 
