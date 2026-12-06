@@ -23461,7 +23461,12 @@
       "companionHint": "Usa o modelo, a memória, as habilidades e os recursos deste parceiro.",
       "enableBotCollabTitle": "Iniciar colaboração com {{name}}",
       "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um parceiro ou Worker temporário.",
-      "companionLeadDefaultTitle": "{{name}} · Colaboração"
+      "companionLeadDefaultTitle": "{{name}} · Colaboração",
+      "companionGoalLabel": "No que vamos trabalhar juntos?",
+      "carrySourceContext": "Incluir conversa recente com {{name}} ({{count}} msgs)",
+      "companionGoalPlaceholderWithContext": "Descreva o objetivo ou tarefa (deixe em branco para continuar a conversa recente com {{name}})",
+      "companionGoalPlaceholderNoContext": "Descreva o que deseja fazer em conjunto ou delegar...",
+      "companionDefaultContinueTask": "Revise o contexto recente com {{name}} acima, compartilhe suas recomendações ou próximos passos e reporte a {{name}}."
     },
     "rolePill": {
       "unread": "Atualização não lida",
@@ -23517,7 +23522,8 @@
       "closeAria": "Fechar",
       "leadCompanionLabel": "Lead · {{name}}",
       "expandSplitWorkers": "Mostrar dois painéis de Worker lado a lado",
-      "collapseSplitWorkers": "Voltar para um painel de Worker"
+      "collapseSplitWorkers": "Voltar para um painel de Worker",
+      "carriedSourceContextBadge": "Contexto recente incluído"
     },
     "workerProject": {
       "missingDirectory": "Este diretório não existe mais. Escolha outro diretório.",

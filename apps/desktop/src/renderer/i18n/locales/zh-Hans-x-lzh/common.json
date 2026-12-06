@@ -23071,7 +23071,12 @@
       "companionHint": "沿用此伙伴之模型、记忆、技能与诸能。",
       "enableBotCollabTitle": "由 {{name}} 启协同",
       "enableBotCollabDescription": "立一由 {{name}} 统筹之独立协同任务，择一伙伴或临时 Worker 与事。",
-      "companionLeadDefaultTitle": "{{name}} · 协同"
+      "companionLeadDefaultTitle": "{{name}} · 协同",
+      "companionGoalLabel": "此番协同所谋何事",
+      "carrySourceContext": "携与{{name}}近语脉络（{{count}}则）",
+      "companionGoalPlaceholderWithContext": "述此番所谋或所托（留白则承与{{name}}近语续之）",
+      "companionGoalPlaceholderNoContext": "述欲共成之事或所托之务...",
+      "companionDefaultContinueTask": "请据上文与{{name}}近语脉络，陈所见与后策，复命于{{name}}。"
     },
     "rolePill": {
       "unread": "新报未读",
@@ -23125,7 +23130,8 @@
       "closeAria": "阖",
       "leadCompanionLabel": "主伙伴 · {{name}}",
       "expandSplitWorkers": "并列二协同窗",
-      "collapseSplitWorkers": "复归单协同窗"
+      "collapseSplitWorkers": "复归单协同窗",
+      "carriedSourceContextBadge": "已承近语"
     },
     "workerProject": {
       "missingDirectory": "目录已不存，请重择。",

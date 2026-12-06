@@ -1072,6 +1072,22 @@ function LocalHistoryLoading({ sessionId }: { sessionId: string }) {
   </div>;
 }
 
+const carriedCompanionCollabSourceByLead = new Map<
+  string,
+  { sessionId: string; companionName: string; messageCount: number }
+>();
+
+function rememberCarriedCompanionCollabSource(
+  leadSessionId: string,
+  source: { sessionId: string; companionName: string; messageCount: number },
+): void {
+  carriedCompanionCollabSourceByLead.set(leadSessionId, source);
+  if (carriedCompanionCollabSourceByLead.size > 50) {
+    const oldest = carriedCompanionCollabSourceByLead.keys().next().value;
+    if (oldest) carriedCompanionCollabSourceByLead.delete(oldest);
+  }
+}
+
 export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   const { sessionId } = useParams<{ sessionId: string }>();
   const inheritedNavigationMode = useSessionNavigationMode();
@@ -3944,6 +3960,55 @@ function CCAgentSessionContent({
     : t('orca.split.leadLabel', {
         agent: orcaAgentLabel(leadAgentKind, leadPluginIdentity.name),
       });
+  const carriedSourceContext = useMemo(() => {
+    const raw = (location.state as {
+      carriedSourceContext?: { sessionId?: unknown; companionName?: unknown; messageCount?: unknown };
+    } | null)?.carriedSourceContext;
+    if (raw && typeof raw.sessionId === 'string' && raw.sessionId) {
+      return {
+        sessionId: raw.sessionId,
+        companionName: typeof raw.companionName === 'string' ? raw.companionName : leadCompanion?.name ?? '',
+        messageCount: typeof raw.messageCount === 'number' ? raw.messageCount : 0,
+      };
+    }
+    return sessionId ? (carriedCompanionCollabSourceByLead.get(sessionId) ?? null) : null;
+  }, [leadCompanion?.name, location.state, sessionId]);
+  const companionLaunchContext = useMemo(() => {
+    if (!botChatIdentity) return null;
+    const extractTiptapText = (node: { text?: string; content?: Array<{ text?: string; content?: unknown[] }> } | null | undefined): string => {
+      if (!node) return '';
+      if (typeof node.text === 'string') return node.text;
+      if (!Array.isArray(node.content)) return '';
+      return node.content
+        .map((child) => extractTiptapText(child as { text?: string; content?: Array<{ text?: string; content?: unknown[] }> }))
+        .filter(Boolean)
+        .join('\n');
+    };
+    const conversationMessages = messages.filter(
+      (msg) => (msg.role === 'user' || msg.role === 'assistant') && typeof msg.content === 'string' && msg.content.trim().length > 0,
+    );
+    let latestTopic: string | null = null;
+    for (let i = conversationMessages.length - 1; i >= 0; i -= 1) {
+      const msg = conversationMessages[i];
+      if (msg.role !== 'user') continue;
+      const firstLine = msg.content
+        .split('\n')
+        .map((line) => line.trim())
+        .find((line) => line.length > 0);
+      if (firstLine) {
+        latestTopic = firstLine.replace(/\s+/g, ' ').slice(0, 48);
+        break;
+      }
+    }
+    const draftDoc = createWorkerOpen && composerDraftKey ? getComposerDraft(composerDraftKey)?.text : null;
+    const initialDraft = extractTiptapText(draftDoc as { text?: string; content?: Array<{ text?: string; content?: unknown[] }> } | null).trim();
+    return {
+      companionName: botChatIdentity.name,
+      messageCount: Math.min(conversationMessages.length, 10),
+      latestTopic,
+      initialDraft,
+    };
+  }, [botChatIdentity, composerDraftKey, createWorkerOpen, messages]);
   const passiveOrcaWorkersRevealSessionRef = useRef<string | null>(null);
   const routeWorkerHint = useMemo(() => {
     const params = new URLSearchParams(location.search);
@@ -4247,8 +4312,14 @@ function CCAgentSessionContent({
           ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
         };
         if (launchingFromBotChat && botChatIdentity) {
+          const defaultContinuePrompt = t('orca.createWorker.companionDefaultContinueTask', {
+            name: botChatIdentity.name,
+          });
+          const trimmedTask = form.initialTask.trim();
           const leadTitle =
-            form.initialTask.trim().replace(/\s+/g, ' ').slice(0, 48)
+            (trimmedTask && trimmedTask !== defaultContinuePrompt
+              ? trimmedTask.replace(/\s+/g, ' ').slice(0, 48)
+              : companionLaunchContext?.latestTopic)
             || t('orca.createWorker.companionLeadDefaultTitle', { name: botChatIdentity.name });
           const createdLead = await sessionService.create({
             title: leadTitle,
@@ -4268,10 +4339,14 @@ function CCAgentSessionContent({
               ...enableOptions,
               leadBotId: botChatIdentity.id,
               sourceSessionId: collabSessionId,
+              carrySourceContext: form.carrySourceContext !== false,
             });
           } catch (enableErr) {
             await sessionService.setStatus(createdLead.id, 'archived').catch(() => undefined);
             throw enableErr;
+          }
+          if (composerDraftKey && companionLaunchContext?.initialDraft) {
+            clearComposerDraftAndNotify(composerDraftKey);
           }
           void sessionsStore.forceRefresh('active');
           if (!isCompactRail) {
@@ -4281,7 +4356,21 @@ function CCAgentSessionContent({
               log.warn('revealOrcaWorkersTab failed after companion collab launch', err);
             });
           }
-          navigate(`/cc-agent/${createdLead.id}`);
+          const carriedSource =
+            form.carrySourceContext !== false && companionLaunchContext && companionLaunchContext.messageCount > 0
+              ? {
+                  sessionId: collabSessionId,
+                  companionName: botChatIdentity.name,
+                  messageCount: companionLaunchContext.messageCount,
+                }
+              : null;
+          if (carriedSource) {
+            rememberCarriedCompanionCollabSource(createdLead.id, carriedSource);
+          }
+          navigate(
+            `/cc-agent/${createdLead.id}`,
+            carriedSource ? { state: { carriedSourceContext: carriedSource } } : undefined,
+          );
           return;
         }
         const orcaDeviceId = getStickySessionDeviceId(collabSessionId);
@@ -4321,7 +4410,7 @@ function CCAgentSessionContent({
         setEnableBusy(false);
       }
     },
-    [botChatIdentity, collabSessionId, collabWorker, enableBusy, isCompactRail, navigate, remoteDeviceId, session?.agentKind, session?.effort, session?.fastMode, session?.model, session?.permissionMode, session?.providerId, session?.workingDir, session?.workspaceKind, t],
+    [botChatIdentity, collabSessionId, collabWorker, companionLaunchContext, composerDraftKey, enableBusy, isCompactRail, navigate, remoteDeviceId, session?.agentKind, session?.effort, session?.fastMode, session?.model, session?.permissionMode, session?.providerId, session?.workingDir, session?.workspaceKind, t],
   );
 
   // "本次会话改动文件列表"已迁移到 RSB review tab(单一入口),原 SessionDiffPanel
@@ -7550,7 +7639,7 @@ function CCAgentSessionContent({
           />
         )}
         {showOrcaLeadIdentityBar && (
-          <div className="flex h-8 shrink-0 select-none items-center border-b border-border/40 px-3 text-11 font-medium leading-none text-muted-foreground">
+          <div className="flex h-8 shrink-0 select-none items-center justify-between gap-2 border-b border-border/40 px-3 text-11 font-medium leading-none text-muted-foreground">
             <span className="min-w-0 flex flex-1 items-center gap-1.5 truncate">
               {leadCompanion ? (
                 <BotAvatar bot={leadCompanion} size="xs" className="h-[18px] w-[18px] text-10" />
@@ -7564,6 +7653,16 @@ function CCAgentSessionContent({
               )}
               <span className="min-w-0 truncate">{leadPaneLabel}</span>
             </span>
+            {leadCompanion && carriedSourceContext && (
+              <button
+                type="button"
+                onClick={() => navigate(`/cc-agent/${carriedSourceContext.sessionId}`)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-normal text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+              >
+                <span>{t('orca.split.carriedSourceContextBadge')}</span>
+                <span aria-hidden>↗</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -8458,6 +8557,7 @@ function CCAgentSessionContent({
         }
         submitLabel={t('orca.createWorker.enableCollabSubmit')}
         excludeBotId={botChatIdentity?.id ?? leadCompanion?.id ?? null}
+        companionLaunchContext={companionLaunchContext}
         requireWorkerPermissionModeSupport
         deviceId={remoteDeviceId}
         // SSH 远程 Lead:worker 在远端 spawn,模型清单按 SSH 口径过滤(订阅直连 /

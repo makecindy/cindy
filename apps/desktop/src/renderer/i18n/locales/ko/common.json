@@ -23071,7 +23071,12 @@
       "companionHint": "이 파트너의 모델 설정, 메모리, 스킬 및 기능을 그대로 사용합니다.",
       "enableBotCollabTitle": "{{name}}와 협업 시작",
       "enableBotCollabDescription": "{{name}}가 이끄는 독립 협업 작업을 만들고 참여할 파트너 또는 임시 Worker를 선택합니다.",
-      "companionLeadDefaultTitle": "{{name}} · 협업"
+      "companionLeadDefaultTitle": "{{name}} · 협업",
+      "companionGoalLabel": "함께 진행할 작업",
+      "carrySourceContext": "{{name}}님과의 최근 대화 맥락 포함 ({{count}}개)",
+      "companionGoalPlaceholderWithContext": "목표나 역할을 입력하세요 (비워 두면 {{name}}님과의 최근 대화를 이어갑니다)",
+      "companionGoalPlaceholderNoContext": "함께 해결할 작업이나 맡길 내용을 입력하세요...",
+      "companionDefaultContinueTask": "위 {{name}}님과의 최근 대화 맥락을 바탕으로 전문 의견이나 다음 단계를 정리해 {{name}}님에게 보고해 주세요."
     },
     "rolePill": {
       "unread": "읽지 않은 업데이트",
@@ -23125,7 +23130,8 @@
       "closeAria": "닫기",
       "leadCompanionLabel": "리더 · {{name}}",
       "expandSplitWorkers": "Worker 창 2개 나란히 보기",
-      "collapseSplitWorkers": "단일 Worker 창으로 돌아가기"
+      "collapseSplitWorkers": "단일 Worker 창으로 돌아가기",
+      "carriedSourceContextBadge": "최근 대화 맥락 포함됨"
     },
     "workerProject": {
       "missingDirectory": "이 디렉터리가 더 이상 존재하지 않습니다. 다른 디렉터리를 선택해 주세요.",

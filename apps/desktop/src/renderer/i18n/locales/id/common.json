@@ -23164,7 +23164,12 @@
       "companionHint": "Menggunakan model, memori, skill, dan kemampuan partner ini.",
       "enableBotCollabTitle": "Mulai kolaborasi dengan {{name}}",
       "enableBotCollabDescription": "Buat tugas kolaborasi terpisah yang dipimpin {{name}} dan pilih partner atau Worker sementara.",
-      "companionLeadDefaultTitle": "{{name}} · Kolaborasi"
+      "companionLeadDefaultTitle": "{{name}} · Kolaborasi",
+      "companionGoalLabel": "Apa yang ingin dikerjakan bersama?",
+      "carrySourceContext": "Sertakan percakapan terbaru dengan {{name}} ({{count}} pesan)",
+      "companionGoalPlaceholderWithContext": "Jelaskan tujuan atau tugas (biarkan kosong untuk melanjutkan percakapan terbaru dengan {{name}})",
+      "companionGoalPlaceholderNoContext": "Jelaskan tugas yang ingin dikerjakan bersama...",
+      "companionDefaultContinueTask": "Tinjau konteks percakapan terbaru dengan {{name}} di atas, berikan saran atau langkah berikutnya, lalu laporkan ke {{name}}."
     },
     "rolePill": {
       "unread": "Pembaruan belum dibaca",
@@ -23219,7 +23224,8 @@
       "closeAria": "Tutup",
       "leadCompanionLabel": "Lead · {{name}}",
       "expandSplitWorkers": "Tampilkan dua panel Worker berdampingan",
-      "collapseSplitWorkers": "Kembali ke satu panel Worker"
+      "collapseSplitWorkers": "Kembali ke satu panel Worker",
+      "carriedSourceContextBadge": "Konteks terbaru disertakan"
     },
     "workerProject": {
       "missingDirectory": "Direktori ini sudah tidak ada. Pilih direktori lain.",

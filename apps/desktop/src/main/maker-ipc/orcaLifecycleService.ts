@@ -46,6 +46,8 @@ export interface OrcaEnableTeamParams {
   worktree?: OrcaWorkerCreateParams['worktree'];
   /** 首个 Worker 绑定的已有伙伴 id（可选）。 */
   botId?: string;
+  /** 从伙伴主对话发起协同时携带的来源上下文摘要（可选，注入首个 Worker 派单提示）。 */
+  sourceContextHandoff?: string;
   /** 首个 Worker 的 Agent 所在位置(远程供应商)；语义见 OrcaWorkerCreateParams.agentDeviceId。 */
   agentDeviceId?: string | null;
 }
@@ -565,6 +567,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
             : buildUiAssignmentInitialTask({
                 leadSessionId: params.leadSessionId,
                 initialTask: normalized.initialTask,
+                ...(params.sourceContextHandoff ? { sourceContextHandoff: params.sourceContextHandoff } : {}),
               }),
           context: `enable_collab_mode/${created.workerSessionId}/delegate_task`,
         }, assertCreatedCurrent);

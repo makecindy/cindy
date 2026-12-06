@@ -8631,8 +8631,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         botId?: string;
         /** 可选：将 Lead 会话绑定到已有伙伴 id（从伙伴聊天拉起独立协同任务时传入）。 */
         leadBotId?: string;
-        /** 可选：发起协同的源伙伴会话 id，用于记录任务归属。 */
+        /** 可选：发起协同的源伙伴会话 id，用于记录任务归属与携带上下文。 */
         sourceSessionId?: string;
+        /** 可选：从伙伴主对话发起协同时是否携带最近对话上下文（默认 true）。 */
+        carrySourceContext?: boolean;
       },
       // main handler 实际返回 teamId(见 enableOrcaInternal);此前类型写成 workflowId 是漂移。
     ): Promise<{

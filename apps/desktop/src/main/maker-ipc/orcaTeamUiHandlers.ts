@@ -34,6 +34,13 @@ interface OrcaTeamUiDeps {
   linkBotToCollabSession?(botId: string, sessionId: string): Promise<boolean>;
   unlinkBotCollabSession?(sessionId: string): Promise<void>;
   recordBotCreatedTask?(sourceSessionId: string, createdSessionId: string): Promise<void>;
+  prepareCompanionCollabContext?(params: {
+    leadSessionId: string;
+    leadBotId: string;
+    sourceSessionId: string;
+    initialGoal?: string;
+    workerLabel?: string;
+  }): Promise<{ workerContextHandoff?: string; clearOnRollback?: () => void } | null>;
 }
 
 function parseWorkerModelGroup(value: unknown): string | undefined {
@@ -70,6 +77,7 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
         botId?: unknown;
         leadBotId?: unknown;
         sourceSessionId?: unknown;
+        carrySourceContext?: unknown;
       };
       // 'acp' = the first Worker runs on a plugin engine (docs/plans/acp-plugin-bridge.md).
       const workerAgent: EngineKind =
@@ -80,6 +88,7 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
       const botId = typeof body.botId === 'string' && body.botId.trim().length > 0 ? body.botId.trim() : undefined;
       const leadBotId = typeof body.leadBotId === 'string' && body.leadBotId.trim().length > 0 ? body.leadBotId.trim() : undefined;
       const sourceSessionId = typeof body.sourceSessionId === 'string' && body.sourceSessionId.trim().length > 0 ? body.sourceSessionId.trim() : undefined;
+      const carrySourceContext = body.carrySourceContext !== false;
       if (
         body.workerPermissionMode !== undefined &&
         !isOrcaWorkerPermissionMode(body.workerPermissionMode)
@@ -97,6 +106,21 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
           throwIpcError('NOT_FOUND', `companion ${leadBotId} not found or inactive`);
         }
         linkedLeadBot = true;
+      }
+      let companionContext: { workerContextHandoff?: string; clearOnRollback?: () => void } | null = null;
+      if (leadBotId && sourceSessionId && carrySourceContext && deps.prepareCompanionCollabContext) {
+        companionContext = await deps.prepareCompanionCollabContext({
+          leadSessionId,
+          leadBotId,
+          sourceSessionId,
+          initialGoal: delegateTask,
+          workerLabel:
+            typeof body.role === 'string' && body.role.trim()
+              ? body.role.trim()
+              : typeof body.label === 'string' && body.label.trim()
+                ? body.label.trim()
+                : undefined,
+        }).catch(() => null);
       }
       let result: unknown;
       try {
@@ -118,6 +142,9 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
           workerPermissionMode: body.workerPermissionMode,
           deferDelegateTask: body.deferDelegateTask,
           ...(botId ? { botId } : {}),
+          ...(companionContext?.workerContextHandoff
+            ? { sourceContextHandoff: companionContext.workerContextHandoff }
+            : {}),
           // 运行设备与那台上的目录(可选)；旧控制端不带，行为不变。
           ...(typeof body.executionDeviceId === 'string' && body.executionDeviceId.trim()
             ? {
@@ -131,6 +158,7 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
           ...pickWorkerAgentDeviceId(body.agentDeviceId),
         });
       } catch (err) {
+        companionContext?.clearOnRollback?.();
         if (linkedLeadBot) {
           await deps.unlinkBotCollabSession?.(leadSessionId).catch(() => undefined);
         }

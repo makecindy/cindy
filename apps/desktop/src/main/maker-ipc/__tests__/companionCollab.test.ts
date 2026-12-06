@@ -16,6 +16,15 @@ import { RUNTIME_MCP_NAMES_KEY } from '../../maker-host/agentCapabilityCatalog.j
 import { registerOrcaTeamUiHandlers } from '../orcaTeamUiHandlers.js';
 import { MAKER_INVOKE } from '../channels.js';
 import type { IpcHandlerRegistry } from '../ipcHandlerRegistry.js';
+import {
+  buildCompanionLeadHandoff,
+  buildCompanionWorkerSourceContext,
+  forgetCollabLeadSourceSession,
+  formatCompanionSourceExcerpt,
+  getCollabLeadSourceSession,
+  rememberCollabLeadSourceSession,
+} from '../companionCollabContext.js';
+import { buildUiAssignmentInitialTask } from '../orcaUiAssignment.js';
 
 describe('companion collaboration integration', () => {
   it('keeps collab toolset and Orca MCP servers enabled on companion Lead and Worker sessions', () => {
@@ -167,5 +176,130 @@ describe('companion collaboration integration', () => {
     ).rejects.toThrow('enable failed');
     expect(callOrder).toEqual(['linkLead', 'enableOrca', 'unlinkLead']);
     expect(unlinkBotCollabSession).toHaveBeenCalledWith('lead-2');
+  });
+
+  it('builds companion origin context handoff for Lead and Worker, and rolls back on failure', async () => {
+    const excerpt = formatCompanionSourceExcerpt(
+      [
+        { role: 'assistant', content: '好的，我记下了番茄钟的深色大数字方案。' },
+        { role: 'user', content: '我们在设计极简番茄钟主界面，深色模式+居中大倒计时。' },
+      ],
+      'Cindy',
+      { inputOrder: 'desc' },
+    );
+    expect(excerpt).toBe(
+      'User: 我们在设计极简番茄钟主界面，深色模式+居中大倒计时。\nCindy: 好的，我记下了番茄钟的深色大数字方案。',
+    );
+
+    const leadHandoff = buildCompanionLeadHandoff({
+      companionName: 'Cindy',
+      sourceSessionId: 'cindy-main-1',
+      excerpt: excerpt!,
+      initialGoal: '请设计搭子给布局建议',
+      workerLabel: '设计搭子',
+    });
+    expect(leadHandoff).toContain('Cindy');
+    expect(leadHandoff).toContain('番茄钟');
+    expect(leadHandoff).toContain('请设计搭子给布局建议');
+
+    const workerContext = buildCompanionWorkerSourceContext({
+      companionName: 'Cindy',
+      sourceSessionId: 'cindy-main-1',
+      excerpt: excerpt!,
+    });
+    const assignment = buildUiAssignmentInitialTask({
+      leadSessionId: 'lead-ctx-1',
+      initialTask: '请给番茄钟布局建议',
+      sourceContextHandoff: workerContext,
+    });
+    expect(assignment).toContain('Origin conversation');
+    expect(assignment).toContain('番茄钟');
+
+    rememberCollabLeadSourceSession('lead-ctx-1', 'cindy-main-1');
+    expect(getCollabLeadSourceSession('lead-ctx-1')).toBe('cindy-main-1');
+    forgetCollabLeadSourceSession('lead-ctx-1');
+    expect(getCollabLeadSourceSession('lead-ctx-1')).toBeUndefined();
+
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    const registry: IpcHandlerRegistry = {
+      handle(channel, handler) {
+        handlers.set(channel, handler as (...args: unknown[]) => unknown);
+      },
+    } as IpcHandlerRegistry;
+
+    const clearOnRollback = vi.fn();
+    const prepareCompanionCollabContext = vi.fn(async () => ({
+      workerContextHandoff: workerContext,
+      clearOnRollback,
+    }));
+    const enableOrca = vi.fn(async () => ({
+      teamId: 't-ctx',
+      workerSessionId: 'w-ctx',
+      workerId: 'wk-ctx',
+      dispatched: true,
+    }));
+
+    registerOrcaTeamUiHandlers(registry, {
+      projectOptions: async () => ({ fields: {}, remember: async () => {} }),
+      assertLead: async () => 'codex',
+      enableOrca,
+      disableOrca: async () => ({ ok: true }),
+      createWorker: vi.fn(),
+      sendToWorker: vi.fn(),
+      listWorkersByLead: async () => [],
+      setWorkerFocus: async () => {},
+      resumeFocusedWorker: () => {},
+      broadcastWorkerChanged: () => {},
+      captureAuthority: async () => ({ assertCurrent: async () => {} }),
+      waitForLeadHistory: async () => true,
+      runAssignmentOnce: async (_k, fn) => fn(),
+      linkBotToCollabSession: async () => true,
+      unlinkBotCollabSession: async () => {},
+      prepareCompanionCollabContext,
+    });
+
+    const enableHandler = handlers.get(MAKER_INVOKE.SESSION_ENABLE_ORCA)!;
+    await enableHandler({}, 'lead-ctx-1', {
+      workerAgent: 'codex',
+      role: '设计搭子',
+      label: 'designer',
+      delegateTask: '请给布局建议',
+      leadBotId: 'cindy-default',
+      sourceSessionId: 'cindy-main-1',
+      carrySourceContext: true,
+    });
+    expect(prepareCompanionCollabContext).toHaveBeenCalledTimes(1);
+    expect(enableOrca).toHaveBeenCalledWith(
+      'lead-ctx-1',
+      expect.objectContaining({ sourceContextHandoff: workerContext }),
+    );
+    expect(clearOnRollback).not.toHaveBeenCalled();
+
+    // Explicit carrySourceContext: false skips context preparation
+    prepareCompanionCollabContext.mockClear();
+    await enableHandler({}, 'lead-ctx-2', {
+      workerAgent: 'codex',
+      role: '设计搭子',
+      label: 'designer',
+      delegateTask: '全新话题',
+      leadBotId: 'cindy-default',
+      sourceSessionId: 'cindy-main-1',
+      carrySourceContext: false,
+    });
+    expect(prepareCompanionCollabContext).not.toHaveBeenCalled();
+
+    // Rollback invokes clearOnRollback when enableOrca throws
+    enableOrca.mockRejectedValueOnce(new Error('boom'));
+    await expect(
+      enableHandler({}, 'lead-ctx-3', {
+        workerAgent: 'codex',
+        role: '设计搭子',
+        label: 'designer',
+        delegateTask: '请给布局建议',
+        leadBotId: 'cindy-default',
+        sourceSessionId: 'cindy-main-1',
+      }),
+    ).rejects.toThrow('boom');
+    expect(clearOnRollback).toHaveBeenCalledTimes(1);
   });
 });

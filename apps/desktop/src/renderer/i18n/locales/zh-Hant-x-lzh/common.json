@@ -23071,7 +23071,12 @@
       "companionHint": "沿用此夥伴之模型、記憶、技能與諸能。",
       "enableBotCollabTitle": "由 {{name}} 啟協同",
       "enableBotCollabDescription": "立一由 {{name}} 統籌之獨立協同任務，擇一夥伴或臨時 Worker 與事。",
-      "companionLeadDefaultTitle": "{{name}} · 協同"
+      "companionLeadDefaultTitle": "{{name}} · 協同",
+      "companionGoalLabel": "此番協同所謀何事",
+      "carrySourceContext": "攜與{{name}}近語脈絡（{{count}}則）",
+      "companionGoalPlaceholderWithContext": "述此番所謀或所託（留白則承與{{name}}近語續之）",
+      "companionGoalPlaceholderNoContext": "述欲共成之事或所託之務...",
+      "companionDefaultContinueTask": "請據上文與{{name}}近語脈絡，陳所見與後策，復命於{{name}}。"
     },
     "rolePill": {
       "unread": "新報未讀",
@@ -23125,7 +23130,8 @@
       "closeAria": "闔",
       "leadCompanionLabel": "主夥伴 · {{name}}",
       "expandSplitWorkers": "並列二協同窗",
-      "collapseSplitWorkers": "復歸單協同窗"
+      "collapseSplitWorkers": "復歸單協同窗",
+      "carriedSourceContextBadge": "已承近語"
     },
     "workerProject": {
       "missingDirectory": "目錄已不存，請重擇。",

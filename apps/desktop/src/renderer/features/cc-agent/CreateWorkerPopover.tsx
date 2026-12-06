@@ -32,7 +32,7 @@ import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { ChevronDown, CircleAlert, Folder, Plus, TriangleAlert, X } from 'lucide-react';
+import { Check, ChevronDown, CircleAlert, Folder, Plus, TriangleAlert, X } from 'lucide-react';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
 import {
   connectedProvidersForAgent,
@@ -149,6 +149,8 @@ export interface CreateWorkerForm {
   role: string;
   /** 可选：直接选已有伙伴作为本次 Worker（复用其模型配置、记忆、Skill 与能力）。 */
   botId?: string;
+  /** 可选：从伙伴主对话发起协同时，是否携带来源对话的最近上下文。 */
+  carrySourceContext?: boolean;
   /** 'acp' = 插件引擎 Worker(docs/plans/acp-plugin-bridge.md)：providerId 指出是哪一个引擎。 */
   agent: 'claude-code' | 'codex' | 'pi' | 'acp';
   model: string;
@@ -266,6 +268,13 @@ export interface CreateWorkerPopoverProps {
   leadModel?: WorkerLeadModelDefault | null;
   /** 当前 Lead 本身是某个伙伴时传入其 botId，从 Worker 伙伴候选中排除自己。 */
   excludeBotId?: string | null;
+  /** 从伙伴主对话发起独立协同时传入来源对话信息，用于带入上下文与草稿。 */
+  companionLaunchContext?: {
+    companionName: string;
+    messageCount: number;
+    latestTopic?: string | null;
+    initialDraft?: string;
+  } | null;
 }
 
 export function CreateWorkerPopover({
@@ -289,6 +298,7 @@ export function CreateWorkerPopover({
   leadPermissionMode,
   leadModel,
   excludeBotId,
+  companionLaunchContext,
 }: CreateWorkerPopoverProps) {
   const { t } = useTranslation();
   const { confirm: confirmDialog } = useConfirmDialog();
@@ -297,6 +307,11 @@ export function CreateWorkerPopover({
   const [selectedRole, setSelectedRole] = useState<string | null>(BUILTIN_WORKER_ROLES[0] ?? null);
   const [customRole, setCustomRole] = useState('');
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
+  const [carrySourceContext, setCarrySourceContext] = useState<boolean>(
+    Boolean(companionLaunchContext && companionLaunchContext.messageCount > 0),
+  );
+  const companionLaunchRef = useRef(companionLaunchContext);
+  companionLaunchRef.current = companionLaunchContext;
   const allBotProfiles = useBotProfiles();
   const [moreSettingsOpen, setMoreSettingsOpen] = useState(false);
   // 远程控制的任务从任务所在电脑读到的记忆；prefs 为 null = 那台读不到角色清单。
@@ -901,7 +916,14 @@ export function CreateWorkerPopover({
     }
     setSelectedRole(role);
     setCustomRole('');
-    setInitialTask(defaultTaskForRef.current(role, roles));
+    const launchCtx = companionLaunchRef.current;
+    if (launchCtx) {
+      setCarrySourceContext(launchCtx.messageCount > 0);
+      setInitialTask(launchCtx.initialDraft?.trim() ?? '');
+    } else {
+      setCarrySourceContext(false);
+      setInitialTask(defaultTaskForRef.current(role, roles));
+    }
     const rememberedMode = leadDeviceId && prefsFromHost
       ? stored.workerPermissionMode : workerPermissionOverride(stored, dataOwnerId);
     setSelectedWorkerPermissionMode(
@@ -1614,10 +1636,16 @@ export function CreateWorkerPopover({
       && (rememberedSourceUnavailable || !currentModel || agentLocationUnsendable)
     )
   );
+  const companionHasContext = Boolean(companionLaunchContext && companionLaunchContext.messageCount > 0);
+  const companionGoalSatisfied =
+    !companionLaunchContext
+    || initialTask.trim().length > 0
+    || (companionHasContext && carrySourceContext);
   const canCreate =
     !resettingPermission &&
     (!localProjectEnabled || project.ready) &&
     !isSubmitting &&
+    companionGoalSatisfied &&
     activeRole.length >= 1 &&
     activeRole.length <= 32 &&
     !remoteDirInvalid &&
@@ -1721,8 +1749,8 @@ export function CreateWorkerPopover({
       rememberedRoute: WorkerSavedModelRoute | undefined,
       builtInLegacy?: { submitProviderId: string | null },
     ) => {
-      // 选了已有伙伴时，不把伙伴名字与任务写进临时 Worker 的自定义角色历史或默认模型偏好。
-      if (selectedBot) return;
+      // 选了已有伙伴或从伙伴聊天发起协同时，不污染临时 Worker 的自定义角色历史或默认模型偏好。
+      if (selectedBot || companionLaunchContext) return;
       const withSubmission = (base: WorkerCreationPrefs): WorkerCreationPrefs => ({
         ...base,
         // 只记手动确认的路线，默认跟随与运行设备的临时目录不固化成模型偏好。
@@ -1825,6 +1853,13 @@ export function CreateWorkerPopover({
         writeWorkerCreationPrefs(nextPrefsWithRole);
       }
     };
+    const effectiveCarrySourceContext = companionHasContext && carrySourceContext;
+    const effectiveInitialTask =
+      companionLaunchContext && submittedTask.trim().length === 0 && effectiveCarrySourceContext
+        ? t('orca.createWorker.companionDefaultContinueTask', {
+            name: companionLaunchContext.companionName,
+          })
+        : submittedTask;
     if (activePluginEngine) {
       const rememberedPluginRoute: WorkerPluginEngineSelection | undefined =
         !sshRemote && !executionDevice && modelSelectionChosenRef.current
@@ -1843,12 +1878,13 @@ export function CreateWorkerPopover({
           ...(localProjectEnabled ? project.fields : {}),
           role: activeRole,
           ...(selectedBot ? { botId: selectedBot.id } : {}),
+          ...(companionLaunchContext ? { carrySourceContext: effectiveCarrySourceContext } : {}),
           agent: 'acp',
           model: activePluginEngine.modelId,
           ...(attachedSourceRoute && modelGroupsAllowed ? { modelGroup: attachedSourceRoute } : {}),
           ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
           providerId: activePluginEngine.engine.providerId,
-          initialTask: submittedTask,
+          initialTask: effectiveInitialTask,
           ...(supportsWorkerPermissionModeSelection && !followingPermission
             ? { workerPermissionMode: effectivePermission }
             : {}),
@@ -1915,7 +1951,8 @@ export function CreateWorkerPopover({
         effort: submitEffort,
         fast: currentModelSupportsFast ? fast : undefined,
         providerId: submitProviderId,
-        initialTask: submittedTask,
+        ...(companionLaunchContext ? { carrySourceContext: effectiveCarrySourceContext } : {}),
+        initialTask: effectiveInitialTask,
         ...(supportsWorkerPermissionModeSelection && !followingPermission
           ? { workerPermissionMode: effectivePermission }
           : {}),
@@ -1973,6 +2010,9 @@ export function CreateWorkerPopover({
     leadDeviceId,
     remoteRoles,
     selectedBot,
+    companionLaunchContext,
+    companionHasContext,
+    carrySourceContext,
   ]);
 
   const openerRef = useRef<HTMLElement | null>(null);
@@ -2212,12 +2252,63 @@ export function CreateWorkerPopover({
             显式下发,由 OrcaWorkerCreationService 精确 preflight。device-link 远程创建维持既有退化:
             被控端纯列表、无来源维度,且面板行级 Fast 依赖来源分段(fastEditable 走 connected 目录),
             故远程仍用外置 FastModeToggle,不能删。 */}
+        {companionLaunchContext && (
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-12 font-medium text-[var(--text-tertiary)]">
+              {t('orca.createWorker.companionGoalLabel')}
+            </span>
+            {companionHasContext ? (
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={carrySourceContext}
+                onClick={() => setCarrySourceContext((v) => !v)}
+                className={cn(
+                  'inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-11 leading-none transition-colors outline-none',
+                  carrySourceContext
+                    ? 'border-[var(--text-secondary)] bg-[var(--surface-chip)] text-[var(--text-primary)]'
+                    : 'border-[var(--border-default)] bg-transparent text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]',
+                )}
+              >
+                <span
+                  className={cn(
+                    'inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+                    carrySourceContext
+                      ? 'border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--confirm-bg)]'
+                      : 'border-[var(--border-default)] bg-transparent',
+                  )}
+                  aria-hidden
+                >
+                  {carrySourceContext ? <Check size={10} strokeWidth={2.75} /> : null}
+                </span>
+                <span className="truncate">
+                  {t('orca.createWorker.carrySourceContext', {
+                    name: companionLaunchContext.companionName,
+                    count: companionLaunchContext.messageCount,
+                  })}
+                </span>
+              </button>
+            ) : null}
+          </div>
+        )}
         <div className="mb-4 rounded-xl border border-[var(--border-default)] transition-colors has-[textarea:focus]:border-[var(--text-secondary)]">
           <textarea
             ref={taskInputRef}
-            aria-label={t('orca.createWorker.initialTaskLabel')}
+            aria-label={
+              companionLaunchContext
+                ? t('orca.createWorker.companionGoalLabel')
+                : t('orca.createWorker.initialTaskLabel')
+            }
             className="block h-[96px] w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-13 leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] outline-none"
-            placeholder={t('orca.createWorker.initialTaskPlaceholder')}
+            placeholder={
+              companionLaunchContext
+                ? (companionHasContext && carrySourceContext
+                  ? t('orca.createWorker.companionGoalPlaceholderWithContext', {
+                      name: companionLaunchContext.companionName,
+                    })
+                  : t('orca.createWorker.companionGoalPlaceholderNoContext'))
+                : t('orca.createWorker.initialTaskPlaceholder')
+            }
             value={taskVoice.displayText}
             readOnly={taskVoice.isBusy || submittingVoice}
             onChange={(e) => setInitialTask(e.target.value)}
