@@ -5311,10 +5311,14 @@ interface ElectronAPI {
     checkCindyStar: () => Promise<boolean | null>;
     starCindy: () => Promise<boolean | null>;
     githubConnection: () => Promise<import('../shared/githubSetup').GithubConnectionState>;
-    startGithubSetup: () => Promise<import('../shared/githubSetup').GithubSetupState>;
+    startGithubSetup: (
+      options?: import('../shared/githubSetup').GithubSetupStartOptions,
+    ) => Promise<import('../shared/githubSetup').GithubSetupState>;
     cancelGithubSetup: () => Promise<import('../shared/githubSetup').GithubSetupState>;
     onGithubConnected: (cb: () => void) => () => void;
-    onGithubSetupOpen?: (cb: () => void) => () => void;
+    onGithubSetupOpen?: (
+      cb: (request?: import('../shared/githubSetup').GithubSetupOpenRequest) => void,
+    ) => () => void;
     get: (workdir: string) => Promise<import('@/lib/gitContext.types').GitContextSnapshot>;
     getForSession: (input: {
       sessionId: string;

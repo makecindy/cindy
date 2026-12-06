@@ -1935,9 +1935,9 @@ it('remembers plugin engine (with merged source route) and custom model group on
 
     // 2. Pick custom smart route -> remembers modelGroup and restores on reopen.
     await act(async () => { latest!.modelPicker.openPicker(); await flush(); });
-    act(() => { latest!.modelPicker.modelGroups!.onSelect('route-aesthetic'); });
+    await act(async () => { await latest!.modelPicker.modelGroups!.rowEffort!.onPick('route-aesthetic', 'high'); });
     expect(latest!.form.model).toBeNull();
-    expect(latest!.form.modelGroup).toEqual({ id: 'route-aesthetic', name: '顶级审美' });
+    expect(latest!.form.modelGroup).toEqual({ id: 'route-aesthetic', name: '顶级审美', effort: 'high' });
     await act(async () => { latest!.remember(latest!.submission); await flush(); });
     expect(applyWorkerRoles).toHaveBeenLastCalledWith(expect.objectContaining({
       kind: 'remember',

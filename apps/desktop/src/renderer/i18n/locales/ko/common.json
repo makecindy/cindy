@@ -20149,6 +20149,10 @@
           "install": {
             "hint": "클릭하여 GitHub 연결",
             "aria": "PR #{{number}} 상태를 가져올 수 없음: GitHub 연결"
+          },
+          "refresh": {
+            "hint": "클릭하여 GitHub 조직 인증 갱신",
+            "aria": "PR #{{number}}에 SAML SSO 인증이 필요합니다: GitHub 인증 갱신"
           }
         },
         "setup": {
@@ -20157,7 +20161,7 @@
           "cancel": "취소",
           "retry": "다시 시도",
           "done": "완료",
-          "openBrowser": "GitHub에서 승인",
+          "openBrowser": "코드 복사 후 GitHub 열기",
           "deviceCode": "일회용 기기 코드",
           "copyCode": "코드 복사",
           "copied": "복사됨",
@@ -20206,6 +20210,11 @@
             },
             "error": {
               "title": "연결이 완료되지 않음"
+            },
+            "refresh": {
+              "title": "GitHub 인증 갱신",
+              "description": "기존 Git 설정을 유지한 채 GitHub CLI를 다시 인증해 SAML SSO 조직 접근 또는 권한 범위를 갱신합니다.",
+              "descriptionOrg": "기존 Git 설정을 유지한 채 {{org}}(SAML SSO) 조직에 대해 GitHub CLI를 다시 인증합니다."
             }
           },
           "errors": {
@@ -20287,7 +20296,10 @@
             "cliDescription": "기존 로그인을 계속 사용할 수 있습니다. 개인 알림 등 GitHub App이 지원하지 않는 기능에는 이 방식이 필요합니다.",
             "disconnect": "GitHub App 연결 해제",
             "repositories": "관심 저장소: {{count}}개"
-          }
+          },
+          "refresh": "인증 갱신",
+          "ssoHint": "SAML SSO가 적용된 조직에 접근하려면 GitHub 인증 화면에서 해당 조직 옆의 Authorize도 클릭하세요.",
+          "ssoHintOrg": "GitHub 인증 화면에서 {{org}} 옆의 Authorize를 클릭한 뒤 GitHub CLI를 승인하세요."
         },
         "unresolved": "미해결 리뷰 코멘트: {{count}}건",
         "checksFailed": "실패한 검사: {{count}}개",
@@ -20346,7 +20358,8 @@
           "notFound": "MR이 없거나 현재 계정으로는 볼 수 없습니다"
         },
         "merge": "병합",
-        "conflicts": "충돌 있음"
+        "conflicts": "충돌 있음",
+        "ghSsoRequired": "이 조직은 GitHub SAML SSO 인증을 요구하므로 승인 전까지 PR 상태를 확인할 수 없습니다"
       }
     },
     "schedule": {

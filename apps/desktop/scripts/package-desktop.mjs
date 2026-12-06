@@ -27,6 +27,16 @@
 //              仅存的 CDN 依赖,显式 x.y.z 则不再碰 CDN manifest。
 //              (agent 侧车二进制走缓存优先的 ensureBinary:已就位且版本
 //              匹配 pin 时跳过下载;首次打包仍需网络拉一次,之后可离线。)
+//   --vendors  latest|pinned|<build-info.json>
+//              Agent 运行时(Claude Code / Agent SDK / Codex / Pi / ripgrep)的版本来源。
+//              有版本打包缺省 pinned:打包机持有签名密钥,只按仓库 pin 下载并校验上游
+//              SHA-256,不执行任何上游代码。升到上游最新由无凭证的 vendor-update CI 每天
+//              完成(冒烟 + maker-core 集成测试通过才开 pin PR,改 pin 的 PR 也跑同一测试门)。
+//              latest = 打包前在本机升到上游最新(发布满 24 小时、不降级),用真实二进制跑同一
+//              测试门,失败即恢复原 pin 并中止;<build-info.json> = 复用另一平台已测过的同一组
+//              版本。这两种会在本机运行上游代码,不要在持有签名密钥的机器上用。版本无关包
+//              缺省不处理。结果写入 build-info.json 的 vendors;latest 升级了 pin 时打包结束后
+//              自动推 chore/vendor-pins 分支并开/更新 PR。
 //   --skip-smoke                    跳过 packaged smoke test(调试用)
 //   --allow-unsigned                有版本打包放行无签名(win 缺 CINDY_WIN_SIGN_CMD /
 //                                   mac 缺 APPLE_APP_PASSWORD 时降级 ad-hoc)
@@ -47,6 +57,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureBinary } from '../../../scripts/ensure-agent-binaries.mjs';
+import { openPinPullRequest, updateVendors, verifyPinnedVendors } from '../../../scripts/vendor-update.mjs';
 import { desktopClientBuildEnv } from '../../../scripts/shared/client-endpoint-build-env.mjs';
 import { desktopLogUploadBuildEnv } from '../../../scripts/shared/log-upload-build-env.mjs';
 import {
@@ -85,6 +96,7 @@ import {
   debianArch,
   pageManualBuildInfo,
   assertPageManualCommitted,
+  buildWindowsAuthenticodeAuditCommand,
 } from './ci/package-lib.mjs';
 import { PLUGIN_PAGE_MANUAL_SKILL_PATH } from '../src/shared/pluginPageManual.mjs';
 import { applyMacSigningConfigToEnv, applyReleaseCdnBaseUrlToEnv } from './ci/release-regions.mjs';
@@ -305,8 +317,9 @@ async function finishWindows({ artifactDir, baseName, appName, versionless, allo
   }
 
   // 签名已全部在 forge make 阶段完成,这里不再后置补签:
-  //   - 包内 exe(Cindy/cindy-updater/loudness/node-pty/adb/rg)由
-  //     forge.config.ts 的 postPackage signPackagedExes 签;
+  //   - 包内 PE(Cindy.exe 与 resources/ 下含 app.asar.unpacked 在内的全部
+  //     .exe / .dll / .node)由 forge.config.ts 的 postPackage
+  //     signPackagedWindowsBinaries 签;
   //   - 安装器 Setup.exe + 卸载器 Uninstall <App>.exe 由 NSIS maker 的
   //     win.sign(customSign)签(Issue #998)。
   // 两处都经 forge.config.ts 的 CINDY_WIN_SIGN_CMD 可插拔外部签名命令(发布方
@@ -316,9 +329,9 @@ async function finishWindows({ artifactDir, baseName, appName, versionless, allo
   const winSignCmd = noSign ? undefined : process.env.CINDY_WIN_SIGN_CMD;
   let installerSigned = false;
   if (noSign) {
-    console.log('==> --no-sign: installer / uninstaller / internal exes are UNSIGNED');
+    console.log('==> --no-sign: installer / uninstaller / internal binaries are UNSIGNED');
   } else if (winSignCmd) {
-    // make 阶段用同一签名命令已签全部 exe + installer + uninstaller;签名命令
+    // make 阶段用同一签名命令已签全部包内 PE + installer + uninstaller;签名命令
     // 失败会让 make 直接挂掉(forge fail closed)。这里再验一道「产物确实带
     // Authenticode 签名块」,防外部命令被误配成 no-op(退出 0 但没签)时
     // build-info 记下假阳性签名状态。只验签名存在,不验证书链——构建机不一定
@@ -340,30 +353,33 @@ async function finishWindows({ artifactDir, baseName, appName, versionless, allo
       process.exit(1);
     }
     // 再全量扫一遍 packaged 目录:internalExesSigned 不能只凭签名命令在手就记
-    // true——forge 的固定清单/递归范围若漏了某个包内 exe(热更 ZIP 正是从这个
-    // 目录打的),这里兜底抓出来 fail closed,漏签 exe 在严格策略机器上会被拦。
-    const badExes = execFileSync(
+    // true——forge 的递归签名若漏了某个包内 .exe / .dll / .node(热更 ZIP 正是从
+    // 这个目录打的),这里兜底抓出来 fail closed,漏签 PE 在 Smart App Control /
+    // 严格策略机器上会被拦(Event 3077)。resources/cindy-updater-runtime 下的微软
+    // VC++ DLL 自带微软签名,同样通过此校验;Electron 根目录的第三方 DLL 不在此范围。
+    const resourcesDir = path.join(packagedDir, 'resources');
+    const badBinaries = execFileSync(
       'powershell',
       [
         '-NoProfile',
         '-Command',
-        `Get-ChildItem -Path '${psq(packagedDir)}' -Recurse -Filter *.exe | Get-AuthenticodeSignature | Where-Object { $_.Status -eq 'NotSigned' -or $_.Status -eq 'HashMismatch' } | ForEach-Object { $_.Status.ToString() + ' ' + $_.Path }`,
+        buildWindowsAuthenticodeAuditCommand(packagedDir, resourcesDir),
       ],
       { encoding: 'utf8' },
     ).trim();
-    if (badExes) {
-      console.error('ERROR: packaged 目录内以下 exe 签名不可用(未签 / 签名后被改动;forge 签名清单可能有遗漏):');
-      console.error(badExes);
+    if (badBinaries) {
+      console.error('ERROR: packaged 目录内以下 PE 文件(.exe / .dll / .node)签名不可用(未签 / 签名后被改动;forge 签名范围可能有遗漏):');
+      console.error(badBinaries);
       process.exit(1);
     }
     installerSigned = true;
   } else if (!versionless && !allowUnsigned) {
-    console.error('ERROR: 有版本的 Windows 打包要求 CINDY_WIN_SIGN_CMD(安装包 / 卸载器 / 内部 exe 均在 forge make 阶段签名)。');
+    console.error('ERROR: 有版本的 Windows 打包要求 CINDY_WIN_SIGN_CMD(安装包 / 卸载器 / 包内 PE 均在 forge make 阶段签名)。');
     console.error('       缺签名的包在严格策略 Windows 机器上热更/启动/卸载会被拦。');
     console.error('       确要产出未签名包时加 --allow-unsigned。');
     process.exit(1);
   } else {
-    console.log('==> CINDY_WIN_SIGN_CMD not set — installer / uninstaller / internal exes are UNSIGNED');
+    console.log('==> CINDY_WIN_SIGN_CMD not set — installer / uninstaller / internal binaries are UNSIGNED');
   }
 
   const installerPath = path.join(artifactDir, `${baseName}-Setup.exe`);
@@ -556,6 +572,29 @@ async function main() {
   console.log(`    version:  ${versionless ? `(版本无关,占位 ${version},不参与热更新)` : version}`);
   console.log('='.repeat(60));
 
+  // Agent 运行时在 forge 之前定版:SDK 会被打进 bundle,Linux 回退下载读的 pin 也在构建时内联。
+  // pinned(有版本打包缺省):本机持有签名密钥,只下载并按 pin 校验 SHA-256,不执行任何上游代码;
+  // pin 合入前已由无凭证的 vendor-update CI 跑过冒烟与集成测试。latest / <build-info.json> 会在本机
+  // 下载并运行上游二进制做测试门,失败时 updateVendors 已恢复原 pin,这里直接中止。
+  const vendorsMode = args.vendors;
+  let vendors = null;
+  let vendorsDirtyBefore = [];
+  if (vendorsMode === 'pinned') {
+    console.log('==> Agent runtimes: pinned — verifying upstream SHA-256, not executing');
+    const { verified, components } = await verifyPinnedVendors({ platforms: archs.map((a) => `${platform}-${a}`) });
+    vendors = { mode: 'pinned', changes: [], gate: [], verified, components };
+  } else if (vendorsMode) {
+    const target = vendorsMode === 'latest'
+      ? vendorsMode
+      : JSON.parse(fs.readFileSync(path.resolve(vendorsMode), 'utf8')).vendors?.components;
+    if (!target) throw new Error(`--vendors ${vendorsMode}: build-info.json 里没有 vendors.components`);
+    console.log(`==> Agent runtimes: ${typeof target === 'string' ? target : `versions from ${vendorsMode}`} + smoke/integration gate`);
+    if (!versionless) console.log('WARN: 这会在本机运行刚下载的上游二进制;本机若持有签名密钥,请改用缺省的 --vendors pinned。');
+    const { changes, steps, dirtyBefore, components, rejected } = await updateVendors({ target });
+    vendors = { mode: typeof target === 'string' ? target : 'from-build-info', changes, gate: steps, components, rejected };
+    vendorsDirtyBefore = dirtyBefore;
+  }
+
   // Linux 只校验 sqlite-vec 等原生运行资产。Claude/Codex/Pi 各平台都不进安装包
   // (forge extraResource 不含它们),由 packaged runtime 首启时复用系统 CLI 或
   // 从 CDN 安装到 userData(仅 Linux 的 Claude/Codex 另有系统 CLI / 官方下载
@@ -688,6 +727,7 @@ async function main() {
         files,
         signing,
         mcpAppsManual,
+        vendors,
       });
       buildInfoPath = path.join(artifactDir, 'build-info.json');
       fs.writeFileSync(buildInfoPath, JSON.stringify(buildInfo, null, 2) + '\n');
@@ -710,6 +750,15 @@ async function main() {
   }
   if (versionless) {
     console.log('注意: 版本无关包(0.0.0)不参与热更新,仅供本地/社区使用,不能作为发布产物。');
+  }
+  // 升级后的 pin 自动提交回仓库:推到 chore/vendor-pins 并开/更新 PR(与每日任务共用分支)。
+  // 安装包已产出,这一步失败只告警,不推翻本次打包。
+  if (vendors?.changes.length) {
+    try {
+      openPinPullRequest({ changes: vendors.changes, steps: vendors.gate, dirtyBefore: vendorsDirtyBefore });
+    } catch (err) {
+      console.warn(`WARN: 升级后的 pin 未能自动提交(${err.message});请提交 tools/*/latest.json、SDK package.json 与 pnpm-lock.yaml。`);
+    }
   }
 }
 
