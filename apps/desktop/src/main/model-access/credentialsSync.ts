@@ -64,9 +64,16 @@ export function isValidCredentialsPayload(p: unknown): p is CredentialsPayload {
   }
 }
 
+interface CredentialsOperationFence {
+  isCurrent(): boolean;
+  refusal(): Error;
+}
+
 export interface CredentialsSyncDeps {
   /** The owner may suspend automatic provisioning without removing saved credentials. */
   isProviderEnabled?(): boolean;
+  captureOperationFence?(): CredentialsOperationFence;
+  onSyncDeferred?(silent: boolean): void;
   /** GET /api/model-access/credentials(失败抛 ServerApiError 形状)。 */
   fetchCredentials(): Promise<CredentialsPayload>;
   /** POST /api/model-access/credentials/rotate。 */
@@ -105,6 +112,7 @@ export interface CredentialsSync {
    * 同世代已有同步在途时复用它;unsupported / disabled 下与 sync() 一样直接返回。
    */
   resyncAfterKeyRejection(): Promise<ModelAccessStatus>;
+  resumeDeferredSync(silent: boolean): Promise<ModelAccessStatus>;
   /** Fence pending automatic work on provider disable/re-enable; resume for the signed-in owner. */
   handleProviderAccessChange(): void;
   /** 轮换:成功返回新状态;失败抛 CredentialsFetchError 形状(IPC 层映射错误码)。 */
@@ -143,6 +151,7 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
    * 复用,会改回非静默,保证这两个入口的失败语义不变。
    */
   let inflightMode: SyncMode = { silent: false };
+  let inflightFence: CredentialsOperationFence | undefined;
   /**
    * 世代号:登出、换账号、同账号跨区或供应商停用变化时自增。所有写盘(key/endpoint/状态)
    * 都以发起时捕获的世代为闸——旧身份的在途请求在世代变更后一律作废。
@@ -156,8 +165,8 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
 
   const isProviderEnabled = () => deps.isProviderEnabled?.() !== false;
 
-  function canContinueSync(myEpoch: number): boolean {
-    if (myEpoch !== epoch) return false;
+  function canContinueSync(myEpoch: number, isAdmitted: () => boolean): boolean {
+    if (myEpoch !== epoch || !isAdmitted()) return false;
     if (isProviderEnabled()) return true;
     if (status.state === 'syncing') setStatus('idle');
     return false;
@@ -196,12 +205,13 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
   async function attemptOnce(
     myEpoch: number,
     mode: SyncMode,
+    isAdmitted: () => boolean,
   ): Promise<ModelAccessStatus | 'retryable' | 'stale'> {
     let payload: CredentialsPayload;
     try {
       payload = await deps.fetchCredentials();
     } catch (err) {
-      if (!canContinueSync(myEpoch)) return 'stale';
+      if (!canContinueSync(myEpoch, isAdmitted)) return 'stale';
       const e = asFetchError(err);
       if (e.statusCode === 503 || e.code === 'MODEL_ACCESS_DISABLED') {
         deps.log?.info('model-access disabled on server, falling back to manual key flow');
@@ -214,25 +224,26 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
       deps.log?.warn(`model-access credentials fetch failed: ${e.code} (${e.statusCode})`);
       return 'retryable';
     }
-    if (!canContinueSync(myEpoch)) return 'stale'; // Account or provider access changed.
+    if (!canContinueSync(myEpoch, isAdmitted)) return 'stale';
     if (!isValidCredentialsPayload(payload)) {
       deps.log?.warn('model-access credentials response invalid (empty key / bad endpoint), kept local');
       return 'retryable';
     }
-    return applyPayload(payload, myEpoch, mode);
+    return applyPayload(payload, myEpoch, mode, isAdmitted);
   }
 
   /** 下发结果落盘(sync 与 rotate 共用,世代闸)。值未变不写 key,不触发 codex 重启。 */
   async function applyPayload(
     payload: CredentialsPayload,
     myEpoch: number,
-    mode: SyncMode = { silent: false },
+    mode: SyncMode,
+    isAdmitted: () => boolean,
   ): Promise<ModelAccessStatus> {
-    if (myEpoch !== epoch) return status;
+    if (myEpoch !== epoch || !isAdmitted()) return status;
     const current = deps.readXdKey();
     if (current !== payload.apiKey) {
       const ok = await deps.writeXdKey(payload.apiKey);
-      if (myEpoch !== epoch) return status;
+      if (myEpoch !== epoch || !isAdmitted()) return status;
       if (!ok) {
         if (mode.silent) {
           // 静默同步:保持原状态,下一次 401 窗口过后还能再试。
@@ -247,14 +258,15 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
     return setStatus('ok');
   }
 
-  async function runSync(myEpoch: number, mode: SyncMode): Promise<ModelAccessStatus> {
+  async function runSync(myEpoch: number, mode: SyncMode, isAdmitted: () => boolean): Promise<ModelAccessStatus> {
     if (myEpoch !== epoch) return status;
     if (!mode.silent) setStatus('syncing');
     for (let attempt = 0; ; attempt++) {
-      if (!canContinueSync(myEpoch)) return status;
-      const result = await attemptOnce(myEpoch, mode);
+      if (!canContinueSync(myEpoch, isAdmitted)) return status;
+      const result = await attemptOnce(myEpoch, mode, isAdmitted);
       if (result === 'stale' || myEpoch !== epoch) return status; // 登出/换账号,放弃本轮
       if (result !== 'retryable') return result;
+      if (!isAdmitted()) return status;
       if (attempt >= retryDelays.length) {
         if (mode.silent) {
           deps.log?.warn('model-access re-sync after key rejection failed, keeping current status');
@@ -268,18 +280,31 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
   }
 
   function startSync(silent = false): Promise<ModelAccessStatus> {
+    const fence = deps.captureOperationFence?.();
+    if (fence?.isCurrent() === false) {
+      deps.onSyncDeferred?.(silent);
+      return Promise.resolve(status);
+    }
     if (!isProviderEnabled()) return Promise.resolve(status);
     // 只复用**同世代**的在途请求;旧世代 inflight 会因世代闸自行作废,
     // 这里直接为当前账号发起新一轮(短暂并行无害,旧轮零写盘)。
     if (inflight && inflightEpoch === epoch) {
       if (!silent) inflightMode.silent = false;
-      return inflight;
+      if (inflightFence?.isCurrent() !== false) return inflight;
+      silent = inflightMode.silent;
+      epoch++;
     }
     const myEpoch = epoch;
     inflightEpoch = myEpoch;
     const mode: SyncMode = { silent };
     inflightMode = mode;
-    const run = runSync(myEpoch, mode).finally(() => {
+    inflightFence = fence;
+    const isAdmitted = () => {
+      if (fence?.isCurrent() !== false) return true;
+      deps.onSyncDeferred?.(mode.silent);
+      return false;
+    };
+    const run = runSync(myEpoch, mode, isAdmitted).finally(() => {
       if (inflight === run) inflight = null;
     });
     inflight = run;
@@ -312,6 +337,10 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
       return startSync(true);
     },
 
+    resumeDeferredSync(silent) {
+      return startSync(silent);
+    },
+
     handleProviderAccessChange() {
       epoch++;
       if (status.state === 'syncing') setStatus('idle');
@@ -321,10 +350,28 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
     },
 
     async rotate() {
+      const fence = deps.captureOperationFence?.();
+      const assertAdmitted = () => {
+        if (fence?.isCurrent() === false) throw fence.refusal();
+      };
+      assertAdmitted();
       // rotate 不与 sync 合并:等待在途同步完成后执行,语义上必须真的轮换。
       if (inflight) await inflight.catch(() => undefined);
+      assertAdmitted();
       const myEpoch = epoch;
-      const payload = await deps.rotateCredentials(); // 失败原样抛给 IPC 层映射
+      const admitAfterDispatch = () => {
+        if (fence?.isCurrent() !== false) return true;
+        if (myEpoch === epoch) deps.onSyncDeferred?.(true);
+        throw fence.refusal();
+      };
+      let payload: CredentialsPayload;
+      try {
+        payload = await deps.rotateCredentials();
+      } catch (error) {
+        admitAfterDispatch();
+        throw error;
+      }
+      admitAfterDispatch();
       if (myEpoch !== epoch) {
         // 轮换响应归属旧账号(期间登出/换号),不落盘。
         throw Object.assign(new Error('rotate outcome discarded: account changed'), {
@@ -338,7 +385,7 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
           statusCode: 0,
         });
       }
-      return applyPayload(payload, myEpoch);
+      return applyPayload(payload, myEpoch, { silent: false }, admitAfterDispatch);
     },
 
     handleAuthChange(state) {
