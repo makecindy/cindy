@@ -3313,19 +3313,28 @@ export class Scheduler extends EventEmitter {
         !wasAborted &&
         !this.isScheduleDispatchableInMemory(schedule.id)
       ) {
-        const current = await this.storage.get(schedule.id).catch(() => undefined);
-        if (
-          current &&
-          current.status !== 'active' &&
-          // 判据取在最后一个 await 之后（codex r27 P2）：`isScheduleDispatchableInMemory`
-          // 只看得见自动派发那半边，手动 runNow 从不入册也不去重，兄弟手动 run 与
-          // 在飞 ensure 都是这个执行体的真实使用者；放掉会打断它们的事件。仓库存取
-          // 期间在飞者可能已自行结算，所以只在放掉前的最后一刻下判断。
-          !this.hasOtherInflightUses(schedule.id, runId) &&
-          !this.hasResidentEnsure(schedule.id)
-        ) {
-          void this.releaseResidentExecutorQuiet(current);
-        }
+        // 判据与放掉必须同处一条 lane（review r36 Codex P2）：释放钩子挂在这个保留态
+        // 之外时，用户点恢复可以先落库并 ensure 出替代执行体，随后旧放掉把替代者停掉，
+        // 留下没有执行体的活动行。把「复查 + 放掉」整体排进 per-schedule lane 后，复活
+        // 要么在复查之前落库（这里看到 active，放手不动），要么排在放掉之后（替代者由
+        // 它自己拉起）。临界区只跨这一次钩子，不跨 abortInflightAndWait —— 跨后者会与
+        // 在飞 run 的结算形成等待环（review r27/r4 的形态）。
+        const releaseCurrentHolder = async (): Promise<void> => {
+          const fresh = await this.storage.get(schedule.id).catch(() => undefined);
+          if (
+            fresh &&
+            fresh.status !== 'active' &&
+            // 判据取在最后一个 await 之后（codex r27 P2）：`isScheduleDispatchableInMemory`
+            // 只看得见自动派发那半边，手动 runNow 从不入册也不去重，兄弟手动 run 与
+            // 在飞 ensure 都是这个执行体的真实使用者；放掉会打断它们的事件。仓库存取
+            // 期间在飞者可能已自行结算，所以只在放掉前的最后一刻下判断。
+            !this.hasOtherInflightUses(schedule.id, runId) &&
+            !this.hasResidentEnsure(schedule.id)
+          ) {
+            await this.releaseResidentExecutorQuiet(fresh);
+          }
+        };
+        await this.serializeScheduleMutation(schedule.id, releaseCurrentHolder);
       }
     };
     let settledSchedule: Schedule | null = null;
@@ -3621,6 +3630,10 @@ export class Scheduler extends EventEmitter {
         ...(deferral ? { consecutiveDeferrals: deferral.count } : {}),
       });
       this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
+      // 手动强投被顺延时同样要放掉本次持有的执行体（review r36 Codex P2）：本分支是
+      // runNow 自己的出口，不走下面的终局段，漏掉这步会在暂停行上留下没人使用的执行体。
+      // 与终局段共用同一判据（判据与钩子同处一条 lane，见该函数内注释）。
+      await releaseUnownedPausedHolderFor(schedule, wasAborted);
       return { runId, deferred: true };
     }
     if (!controller.signal.aborted || stallAborted) {

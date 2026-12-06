@@ -13789,6 +13789,95 @@ describe('resident lifecycle (持续运行)', () => {
     expect(order.indexOf('ensure')).toBeGreaterThan(order.indexOf('release-end'));
   });
 
+  it('r36 守卫：暂停行的手动放掉与恢复同处一条 lane，恢复不被旧放掉吞掉', async () => {
+    // review r36 Codex P2 同族两条：放掉钩子落在保留态之外时，① 用户点恢复可抢先
+    // 落库并 ensure 出替代者，旧放掉随后把替代者停掉；② 恢复若排在旧放掉之前完成，
+    // 行已 active 但执行体刚被放掉。两条都以「判据与钩子分处两个时刻」为根因。
+    // 守卫让第二次放掉（手动 run 结算那次）挂住，期间发起恢复，断言替代者只在
+    // 放掉落定之后才被拉起。
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let ensureCount = 0;
+    let releaseEntered!: () => void;
+    const releaseEnteredPromise = new Promise<void>((resolve) => {
+      releaseEntered = resolve;
+    });
+    let finishRelease!: () => void;
+    const releaseGate = new Promise<void>((resolve) => {
+      finishRelease = resolve;
+    });
+    let releaseHooks = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCount += 1;
+        order.push('ensure');
+      },
+      releaseResidentExecutor: async () => {
+        releaseHooks += 1;
+        // 第一次是暂停动作自己的放掉，立即返回；第二次是手动 run 结算那次，
+        // 挂住供守卫制造「旧放掉未落定」的窗口。
+        if (releaseHooks < 2) {
+          order.push('release-early');
+          return;
+        }
+        order.push('release-start');
+        releaseEntered();
+        await releaseGate;
+        order.push('release-end');
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r36' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create({ ...residentInput, recurring: true });
+    await h.scheduler.pause(s.id, undefined);
+    order.length = 0;
+    await tickOnce(h, clock);
+    // 暂停行上强投一次手动 run；它结算时会再放一次，这次挂在钩子上。
+    const firing = h.scheduler.runNow(s.id);
+    await releaseEnteredPromise;
+    // release-start 之前的 ensure 是 runNow 自己的，属正常；此后到落定之间出现的
+    // ensure 才是替代者抢跑。
+    const atRelease = order.length;
+    const ensuresAtRelease = ensureCount;
+    // 旧放掉还挂在钩子上：用户此刻点恢复。
+    const resuming = h.scheduler.resume(s.id, undefined);
+    await yieldUntil(() => order.length > atRelease, 120);
+    expect(order.slice(atRelease)).not.toContain('ensure');
+    expect(ensureCount).toBe(ensuresAtRelease);
+    finishRelease();
+    await firing.catch(() => undefined);
+    await resuming.catch(() => undefined);
+    await yieldUntil(() => ensureCount > ensuresAtRelease, 200);
+    // 替代者只在旧放掉落定之后才被拉起。
+    expect(ensureCount).toBeGreaterThan(ensuresAtRelease);
+    expect(order.indexOf('ensure', atRelease)).toBeGreaterThan(order.indexOf('release-end'));
+    expect(releaseHooks).toBeGreaterThanOrEqual(2);
+  });
+
+  it('r36 守卫二：手动强投被顺延时必须放掉本次持有的执行体', async () => {
+    // review r36 Codex P2 之一：runNow 的 deferred 出口是独立返回路径，不走终局段；
+    // 若不在那里补一次放掉，暂停行上会留下没人使用的执行体，直到进程退出。
+    const clock = new FakeClock();
+    let releaseCalls = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-deferred', deferred: true }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create({ ...residentInput, recurring: true });
+    await h.scheduler.pause(s.id, undefined);
+    // 暂停动作自己放过一次，从那之后的计数才算本次手动 run 的收口。
+    const baseline = releaseCalls;
+    await h.scheduler.runNow(s.id).catch(() => undefined);
+    await yieldUntil(() => releaseCalls > baseline, 200);
+    expect(releaseCalls).toBeGreaterThan(baseline);
+  });
+
   it('r32 守卫：过期收口不得抢走手动强投正在使用的执行体', async () => {
     const clock = new FakeClock();
     const order: string[] = [];
@@ -13839,7 +13928,11 @@ describe('resident lifecycle (持续运行)', () => {
     await fireEnteredPromise;
     openLane();
     await laneBusy;
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    // 收口与探针排在同一条 lane：探针跑完即说明收口已做完「复查 + 放掉」判定，
+    // 无需任何真实时间等待。
+    await (h.scheduler as unknown as {
+      serializeScheduleMutation: <T>(id: string, m: () => Promise<T>) => Promise<T>;
+    }).serializeScheduleMutation(s.id, async () => undefined);
     expect(order).not.toContain('release');
     finishFire();
     await pendingRun;
