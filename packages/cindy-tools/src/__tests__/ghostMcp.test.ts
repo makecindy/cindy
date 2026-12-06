@@ -2499,6 +2499,10 @@ describe('Cindy market MCP transport', () => {
       expect(connectAccount).toHaveBeenCalledWith({ kind: 'plugin', id: 'art', reauthorize: undefined }, expect.any(AbortSignal));
       await client.callTool({ name: 'connect_account', arguments: { kind: 'plugin', id: 'art', namespace: null } });
       expect(connectAccount).toHaveBeenCalledWith({ kind: 'plugin', id: 'art', namespace: null, reauthorize: undefined }, expect.any(AbortSignal));
+      await client.callTool({ name: 'connect_account', arguments: { kind: 'plugin', id: 'cindy-github', reauthorize: true, organization: 'acme' } });
+      expect(connectAccount).toHaveBeenLastCalledWith({ kind: 'plugin', id: 'cindy-github', reauthorize: true, organization: 'acme' }, expect.any(AbortSignal));
+      const badHostOrg = await client.callTool({ name: 'connect_account', arguments: { kind: 'host', id: 'grok', organization: 'acme' } });
+      expect(badHostOrg.isError).toBe(true);
       expect(callGhostTool).not.toHaveBeenCalled();
       // Host authorization continuation retries the original work through the same gateway.
       await client.callTool({ name: 'ghost_call', arguments: { ghost_id: 'art', tool: 'gen_image', args: {} } });

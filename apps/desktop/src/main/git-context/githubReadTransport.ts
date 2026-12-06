@@ -1,3 +1,7 @@
+import {
+  extractGraphqlSamlSsoOrganization,
+  parseGithubSsoHeader,
+} from './githubSso.js';
 import type {
   GithubRateLimitBucket,
   SharedGithubRateLimitStore,
@@ -67,6 +71,14 @@ function parseRetryAfterMs(raw: string | null, now: number): number | null {
 
 function rateLimitedError(): Error {
   return Object.assign(new Error('GITHUB_RATE_LIMITED'), { code: 'GITHUB_RATE_LIMITED' });
+}
+
+function samlSsoRequiredError(organization?: string): Error {
+  return Object.assign(new Error('GITHUB_SAML_SSO_REQUIRED'), {
+    status: 403,
+    code: 'GITHUB_SAML_SSO_REQUIRED',
+    ...(organization ? { organization } : {}),
+  });
 }
 
 function isGraphqlRateLimitedPayload(data: unknown): boolean {
@@ -400,10 +412,18 @@ export class GithubReadTransport {
             this.observations.set(cached.data, cached.observedAt);
           return cached.data;
         }
-        if (!response.ok)
+        if (!response.ok) {
+          if (response.status === 403) {
+            const sso = parseGithubSsoHeader(response.headers.get('x-github-sso'));
+            if (sso?.kind === 'required') {
+              await response.body?.cancel().catch(() => {});
+              throw samlSsoRequiredError(sso.organization);
+            }
+          }
           throw Object.assign(new Error(`GITHUB_HTTP_${response.status}`), {
             status: response.status,
           });
+        }
         const data: unknown = await response.json();
         if (generation !== this.generation) throw new Error('GITHUB_AUTH_CHANGED');
         // GitHub GraphQL reports both primary and secondary rate limits with HTTP 200 and
@@ -414,6 +434,13 @@ export class GithubReadTransport {
           }
           this.cache.delete(key);
           throw rateLimitedError();
+        }
+        if (bucket === 'graphql') {
+          const samlOrg = extractGraphqlSamlSsoOrganization(data);
+          if (samlOrg !== null) {
+            this.cache.delete(key);
+            throw samlSsoRequiredError(samlOrg || undefined);
+          }
         }
         const observedAt = this.now();
         if (data && typeof data === 'object') this.observations.set(data, observedAt);

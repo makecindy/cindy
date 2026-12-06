@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
+import type { GithubSetupStartOptions, GithubSetupState } from '../../shared/githubSetup';
 import { GithubSetup, deviceCodeFromOutput } from '../git-context/githubSetup';
 import { exposeManagedGhOnPath, systemGhBinary } from '../git-context/ghBinary';
 import { ghArtifact } from '../git-context/ghArtifact';
@@ -11,8 +12,13 @@ function fixture() {
     resolveBinary: vi.fn(async () => '/existing/gh'),
     available: vi.fn(async () => true),
     authenticated: vi.fn(async () => true),
-    install: vi.fn(async (_signal: AbortSignal, _update: unknown) => '/managed/gh'),
-    login: vi.fn(async (_binary: string, _signal: AbortSignal, _update: unknown) => {}),
+    install: vi.fn(async (_signal: AbortSignal, _update: (state: GithubSetupState) => void) => '/managed/gh'),
+    login: vi.fn(async (
+      _binary: string,
+      _signal: AbortSignal,
+      _update: (state: GithubSetupState) => void,
+      _options?: GithubSetupStartOptions,
+    ) => {}),
     connected: vi.fn(),
   };
   return { deps, setup: new GithubSetup(deps) };
@@ -181,5 +187,61 @@ describe('GitHub setup', () => {
     finish({ state: 'closed', title: 'old', html_url: '', branch: '' });
     await old;
     expect(await service.getStatuses([query])).toMatchObject([{ title: 'fresh' }]);
+  });
+
+  // Production entry: GithubSetup.start({ mode: 'refresh', organization }) & waitForChallenge.
+  // Bug/rule: an already-authenticated gh token missing SAML SSO still passes `gh api user` (200),
+  // so login mode short-circuited without refreshing. Coverage gap: prior tests only covered login mode.
+  // Minimal failing input: authenticated() returns true + start({ mode: 'refresh', organization: 'acme' }) (tier: unit).
+  it('forces device refresh for an already-authenticated gh account and exposes the device code via waitForChallenge', async () => {
+    const { setup, deps } = fixture();
+    let finishLogin!: () => void;
+    deps.login.mockImplementationOnce(async (_binary, _signal, update) => {
+      update({ phase: 'authorizing', userCode: 'ABCD-1234', verificationUrl: 'https://github.com/login/device' });
+      await new Promise<void>((resolve) => { finishLogin = resolve; });
+    });
+    setup.start({ mode: 'refresh', organization: 'acme' });
+    const challenge = await setup.waitForChallenge(1000);
+    expect(challenge).toEqual({
+      phase: 'authorizing',
+      mode: 'refresh',
+      organization: 'acme',
+      userCode: 'ABCD-1234',
+      verificationUrl: 'https://github.com/login/device',
+    });
+    expect(deps.login).toHaveBeenCalledWith(
+      '/existing/gh',
+      expect.any(AbortSignal),
+      expect.any(Function),
+      { mode: 'refresh', organization: 'acme' },
+    );
+    finishLogin();
+    await vi.waitFor(() => expect(setup.snapshot()).toEqual({
+      phase: 'connected',
+      mode: 'refresh',
+      organization: 'acme',
+    }));
+    expect(deps.connected).toHaveBeenCalledOnce();
+  });
+
+  // Coverage gap: refresh requested when gh is not yet authenticated must fall back to login mode,
+  // and background auto-start (`allowInstall: false`) must not download gh without user action (tier: unit).
+  it('falls back to login mode when refreshing an unauthenticated gh account and skips install when allowInstall is false', async () => {
+    const { setup, deps } = fixture();
+    deps.available.mockResolvedValueOnce(false);
+    setup.start({ mode: 'refresh', organization: 'acme', allowInstall: false });
+    expect(await setup.waitForChallenge(1000)).toEqual({ phase: 'idle' });
+    expect(deps.install).not.toHaveBeenCalled();
+
+    deps.available.mockResolvedValue(true);
+    deps.authenticated.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    setup.start({ mode: 'refresh', organization: 'acme' });
+    await vi.waitFor(() => expect(setup.snapshot().phase).toBe('connected'));
+    expect(deps.login).toHaveBeenCalledWith(
+      '/existing/gh',
+      expect.any(AbortSignal),
+      expect.any(Function),
+      { mode: 'login', organization: 'acme' },
+    );
   });
 });

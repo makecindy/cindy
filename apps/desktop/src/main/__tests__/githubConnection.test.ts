@@ -137,4 +137,58 @@ describe('GitHub account verification', () => {
       }),
     ).toEqual({ status, source: 'gh-cli' });
   });
+
+  // Production entry: connectGithubSignInResult with SAML reauthorize + device flow (desktop & IM/headless).
+  // Coverage gap: prior tests only checked openSignIn without deviceAuthorization or organization propagation.
+  // Minimal failing input: connected account + reauthorize=true + organization='acme' (tier: unit).
+  it('starts refresh device flow and returns public device code with SAML org guidance for IM and desktop', async () => {
+    const readConnection = vi.fn(async () => ({ status: 'connected' as const, login: 'octo', source: 'gh-cli' as const }));
+    const openSignIn = vi.fn(() => true);
+    const startDeviceFlow = vi.fn(async () => ({
+      phase: 'authorizing' as const,
+      mode: 'refresh' as const,
+      organization: 'acme',
+      userCode: 'WXYZ-5678',
+      verificationUrl: 'https://github.com/login/device' as const,
+    }));
+
+    // IM / headless prefers device flow without opening a hidden desktop popup.
+    const imResult = await connectGithubSignInResult('cindy-github', true, {
+      readConnection,
+      openSignIn,
+      startDeviceFlow,
+      preferDeviceFlow: true,
+      organization: 'acme',
+    });
+    expect(openSignIn).not.toHaveBeenCalled();
+    expect(startDeviceFlow).toHaveBeenCalledWith({ mode: 'refresh', organization: 'acme' });
+    expect(imResult).toMatchObject({
+      ok: false,
+      errorCode: 'GITHUB_SIGN_IN_REQUIRED',
+      signInOpened: false,
+      deviceAuthorization: {
+        verificationUrl: 'https://github.com/login/device',
+        userCode: 'WXYZ-5678',
+        mode: 'refresh',
+        organization: 'acme',
+      },
+    });
+    expect(String(imResult.message)).toContain('WXYZ-5678');
+    expect(String(imResult.message)).toContain('acme');
+
+    // Desktop opens refresh dialog AND carries the deviceAuthorization code for relayed chats.
+    const desktopResult = await connectGithubSignInResult('cindy-github', true, {
+      readConnection,
+      openSignIn,
+      startDeviceFlow,
+      organization: 'acme',
+    });
+    expect(openSignIn).toHaveBeenCalledWith({ mode: 'refresh', organization: 'acme' });
+    expect(desktopResult).toMatchObject({
+      ok: false,
+      errorCode: 'GITHUB_SIGN_IN_REQUIRED',
+      signInOpened: true,
+      deviceAuthorization: { userCode: 'WXYZ-5678', mode: 'refresh', organization: 'acme' },
+    });
+  });
 });

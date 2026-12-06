@@ -167,6 +167,7 @@ import * as ledger from '../cindy-media/ledger.js';
 import { chatAttachmentOrigin } from '../cindy-media/attachmentGrantGate.js';
 
 import { ghostSetupInteractionSessionId } from './ghostSetupInteractionSurface.js';
+import { isUnattendedTurn } from './unattendedTurn.js';
 
 import { createForgeIconConverter } from './forgeIconConversion.js';
 
@@ -281,6 +282,7 @@ export interface GhostGatewayPorts {
   t: typeof import('../i18n.desktop.js').t;
   openGithubSignIn: typeof import('../git-context/githubSetupIpc.js').openGithubSignIn;
   readGithubConnection: typeof import('../git-context/githubSetupIpc.js').readGithubConnection;
+  startGithubDeviceFlow: typeof import('../git-context/githubSetupIpc.js').startGithubDeviceFlow;
 }
 
 /** Internal binding for settings calls from an already verified local task. */
@@ -293,7 +295,7 @@ interface LocalSettingsToolCall {
 
 /** Shared plugin discovery, authorization and tool execution. The launchers supply
  * their real platform services; all consent, identity and grant rules stay here. */
-type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "currentPublishTargets" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection";
+type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "currentPublishTargets" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection" | "startGithubDeviceFlow";
 export type PluginGatewayPorts = Omit<GhostGatewayPorts, PlatformService> & Partial<Pick<GhostGatewayPorts, PlatformService>> & {
   getGhostGrantConfirmBridge?: typeof desktopGrantBridge;
   getGhostSetupCoordinator?: typeof desktopSetupCoordinator;
@@ -2351,22 +2353,27 @@ function getCindyGhostsMcpDeps(
       // Only the verified teammate owner session may bypass the headless waiter
       // guard; ordinary/guest sessions still need an interactive turn surface.
       const botAuthorizationSession = !!context?.sessionId && await isBotAuthorizationSession(context.sessionId);
-      const sessionId = botAuthorizationSession ? context!.sessionId : ghostSetupInteractionSessionId(context);
-      if (!sessionId) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
+      const desktopSessionId = botAuthorizationSession ? context!.sessionId : ghostSetupInteractionSessionId(context);
+      const allowHeadlessGithubDeviceFlow =
+        !desktopSessionId
+        && target.kind === 'plugin'
+        && Boolean(context?.sessionId && !isUnattendedTurn(context.sessionId) && ports.readGithubConnection && ports.openGithubSignIn);
+      if (!desktopSessionId && !allowHeadlessGithubDeviceFlow) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
       if (signal?.aborted) return { ok: false, errorCode: 'SETUP_CANCELLED' };
       // The persistent teammate service retains its own session/policy checks.
       // Ordinary tasks use the same setup gate as ghost_call, without dispatching
       // a business tool or granting files merely to obtain a connection card.
       if (target.kind === 'host' || botAuthorizationSession) {
+        if (!desktopSessionId) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
         if (signal?.aborted) return { ok: false, errorCode: 'SETUP_CANCELLED' };
         const service = getBotAuthorizationService();
         if (!service) return { ok: false, errorCode: 'HOST_NOT_READY' };
-        if (target.kind === 'host') return service.request(sessionId, target);
+        if (target.kind === 'host') return service.request(desktopSessionId, target);
         const visible = classifyGhostVisibility(
           target.id, context?.workingDir ?? null, ghostVisibilityDeps, target.namespace,
         );
         if (!visible.ok) return visibilityFailure(visible, getGhostManager().list(), target.id, target.namespace);
-        return service.request(sessionId, {
+        return service.request(desktopSessionId, {
           kind: 'plugin',
           id: visible.ghost.manifest.id,
           ...(visible.ghost.namespaceState === 'pending' ? {} : deliveryNamespaceFields(visible.ghost)),
@@ -2377,7 +2384,8 @@ function getCindyGhostsMcpDeps(
       const visible = classifyGhostVisibility(target.id, workingDir, ghostVisibilityDeps,
         target.kind === 'plugin' ? target.namespace : undefined);
       if (!visible.ok) return visibilityFailure(visible, getGhostManager().list(), target.id, target.namespace);
-      if (target.id === 'cindy-github' && connectGhostGithubAccount) {
+      const sessionId = desktopSessionId;
+      if (sessionId && target.id === 'cindy-github' && connectGhostGithubAccount) {
         const result = await connectGhostGithubAccount({ sessionId, signal,
           ...(target.reauthorize ? { reauthorize: true } : {}),
           assertCurrent: () => {
@@ -2397,8 +2405,12 @@ function getCindyGhostsMcpDeps(
         return connectGithubSignInResult(target.id, target.reauthorize === true, {
           readConnection: () => requireService('readGithubConnection')({ instanceId, key: ghCliSecret.key }),
           openSignIn: requireService('openGithubSignIn'),
+          ...(ports.startGithubDeviceFlow ? { startDeviceFlow: ports.startGithubDeviceFlow } : {}),
+          ...(!desktopSessionId ? { preferDeviceFlow: true } : {}),
+          ...(target.organization ? { organization: target.organization } : {}),
         });
       }
+      if (!sessionId) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
       if (assessment.state === 'ready' && assessment.groups.length === 0) {
         // gh-cli and other Host-derived sources deliberately have no synchronous
         // setup requirement. An empty assessment is not proof of platform login.

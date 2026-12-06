@@ -19,7 +19,7 @@ import { callCindyMedia } from '../cindy-media/invocationService.js';
 import { resolveGhostAttachmentUrl } from './ghostAttachmentResolve.js';
 import { forkForgeIconConversionHost } from './forgeIconConversionHost.js';
 import { t } from '../i18n.desktop.js';
-import { openGithubSignIn, readGithubConnection } from '../git-context/githubSetupIpc.js';
+import { openGithubSignIn, readGithubConnection, startGithubDeviceFlow } from '../git-context/githubSetupIpc.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { createGhostGateway } from './ghost.js';
 import { executeAgentPluginOperation, observeLoadedPluginVersion } from '../cindy-brain/index.js';
@@ -71,5 +71,6 @@ const gateway = createGhostGateway({
   t: (...args) => t(...args),
   openGithubSignIn: (...args) => openGithubSignIn(...args),
   readGithubConnection: (...args) => readGithubConnection(...args),
+  startGithubDeviceFlow: (...args) => startGithubDeviceFlow(...args),
 });
 export const { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool } = gateway;

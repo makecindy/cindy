@@ -27,6 +27,7 @@ import { randomUUID } from 'node:crypto';
 import type { Agent } from 'node:http';
 import { ghostNetworkTransportRejection } from './networkOriginPolicy.js';
 import { HostNetworkConnections } from './networkConnections.js';
+import { parseGithubSsoHeader } from '../git-context/githubSso.js';
 import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../shared/pluginAccountReuse.js';
 
 import { sniffMediaMime, additionalMp3BytesNeeded } from '../cindy-media/sniffMediaMime.js';
@@ -123,6 +124,8 @@ export interface NetworkSlotDeps {
   resolveSavedCredential?(instanceKey: string, secretKey: string): { value: string; assertCurrent(): void } | null;
   /** source:'gh-cli' 的宿主 GitHub CLI 登录 token；不可用返回 null。 */
   readGhCliToken?: () => Promise<string | null>;
+  /** 失效宿主 GitHub CLI token 缓存（401 或 SAML SSO 403 时触发，避免外部 gh auth refresh 后滞留旧缓存）。 */
+  invalidateGhCliToken?: () => void;
   /** Same approved gh-cli declaration; injected only into GitHub API requests. */
   readGithubAppToken?: () => Promise<string | null>;
   /**
@@ -320,6 +323,7 @@ function parseRequestHeaders(raw: unknown): { headers: Record<string, string> } 
 const RESPONSE_HEADER_WHITELIST = [
   'content-type', 'content-length', 'cache-control', 'etag', 'last-modified', 'retry-after',
   'mcp-session-id',
+  'x-github-sso', 'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset', 'x-ratelimit-resource',
 ];
 
 /** 文本形态:content-type 命中这些形状才把 body 透传回沙箱。 */
@@ -1320,6 +1324,7 @@ export class GhostNetworkSlot {
       assertStillValid();
       if (inject0.error) return { ok: false, message: inject0.error };
       let usedExchange = inject0.usedExchange;
+      let ghCliInjectedToken = inject0.ghCliToken;
       const oauthInjected = new Map(inject0.oauthInjected);
       const connectionInjected = new Map(inject0.connectionInjected);
       let initialConnectionInjected = new Map(inject0.connectionInjected);
@@ -1394,6 +1399,7 @@ export class GhostNetworkSlot {
           );
           assertStillValid();
           if (reInject.error) return { ok: false, message: reInject.error };
+          ghCliInjectedToken = reInject.ghCliToken;
           initialConnectionInjected = new Map(reInject.connectionInjected);
           for (const [k, v] of reInject.oauthInjected) oauthInjected.set(k, v);
           for (const [k, v] of reInject.connectionInjected) connectionInjected.set(k, v);
@@ -1405,9 +1411,11 @@ export class GhostNetworkSlot {
         let currentBody = body;
         let bodyDropped = false;
         let responseConnectionInjected = new Map(initialConnectionInjected);
+        let responseGhCliToken = ghCliInjectedToken;
         let responseMethod = currentMethod;
         response = null;
         let currentConnectionInjected = initialConnectionInjected;
+        let currentGhCliToken = ghCliInjectedToken;
         for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
           assertStillValid();
           const transportError = ghostNetworkTransportRejection(currentUrl);
@@ -1433,6 +1441,7 @@ export class GhostNetworkSlot {
             assertStillValid();
             if (hopInject.error) return { ok: false, message: hopInject.error };
             currentConnectionInjected = hopInject.connectionInjected;
+            currentGhCliToken = hopInject.ghCliToken;
             usedExchange ||= hopInject.usedExchange;
             for (const [k, v] of hopInject.oauthInjected) oauthInjected.set(k, v);
             for (const [k, v] of hopInject.connectionInjected) connectionInjected.set(k, v);
@@ -1502,6 +1511,7 @@ export class GhostNetworkSlot {
           }
           assertStillValid();
           responseConnectionInjected = currentConnectionInjected;
+          responseGhCliToken = currentGhCliToken;
           responseMethod = currentMethod;
           if (![301, 302, 303, 307, 308].includes(response.status)) break;
           if (nodeAuth) { await response.body?.cancel(); return { ok: false, message: 'NODE_AUTH_REDIRECT_BLOCKED' }; }
@@ -1532,6 +1542,35 @@ export class GhostNetworkSlot {
           currentUrl = nextUrl;
         }
         if (!response) break;
+        const parsedGithubSso =
+          response.status === 403 ? parseGithubSsoHeader(response.headers.get('x-github-sso')) : null;
+        const ghCliRejected =
+          responseGhCliToken !== null
+          && (response.status === 401 || parsedGithubSso?.kind === 'required');
+        if (ghCliRejected) {
+          this.deps.invalidateGhCliToken?.();
+          if (
+            attempt === 0
+            && CONNECTION_RETRYABLE_METHODS.has(responseMethod)
+            && CONNECTION_RETRYABLE_METHODS.has(originalRequestMethod)
+          ) {
+            const freshGhToken = (await this.deps.readGhCliToken?.().catch(() => null))?.trim() || null;
+            if (freshGhToken && freshGhToken !== responseGhCliToken) {
+              try {
+                await (response as { body?: ReadableStream<Uint8Array> | null }).body?.cancel();
+              } catch {
+                /* 丢弃失败不影响重试 */
+              }
+              this.deps.log?.info('ghost fetch-request gh-cli token refreshed → retry', {
+                ghostId: instanceKey,
+                callId,
+                status: response.status,
+                host: url.hostname,
+              });
+              continue;
+            }
+          }
+        }
         if (
           response.status === 401
           && responseConnectionInjected.size > 0
@@ -1884,6 +1923,8 @@ export class GhostNetworkSlot {
       string,
       { membershipId: string; audience: string; hostname: string }
     >;
+    /** 本次通过 source:'gh-cli' 注入的本机 gh token（仅用于 401/SAML-403 缓存失效比对，不写日志）。 */
+    ghCliToken: string | null;
   }> {
     const hostname = target.hostname;
     const defaultTls = target.protocol === 'https:' && target.port === '';
@@ -1900,6 +1941,7 @@ export class GhostNetworkSlot {
       if (decl.source === 'glab-cli') deleteHeaderVariants(headers, 'Authorization');
     }
     let usedExchange = false;
+    let ghCliToken: string | null = null;
     const oauthInjected = new Map<string, string>();
     const connectionInjected = new Map<
       string,
@@ -1911,14 +1953,15 @@ export class GhostNetworkSlot {
       // New origins can carry explicitly scoped user keys, never widen Host identity tokens.
       if (!defaultTls && secret.source !== undefined && secret.source !== 'user') continue;
       if (target.protocol !== 'https:' && target.protocol !== 'wss:') {
-        return { error: '凭证仅允许通过 HTTPS/WSS 注入，明文来源不提供托管凭证', usedExchange, oauthInjected, connectionInjected };
+        return { error: '凭证仅允许通过 HTTPS/WSS 注入，明文来源不提供托管凭证', usedExchange, oauthInjected, connectionInjected, ghCliToken };
       }
       const resolved = await this.resolveSecretValue(instanceKey, secret, hostname, authAccount, retainDirectCredential);
       if ('error' in resolved) {
-        return { error: resolved.error, usedExchange, oauthInjected, connectionInjected };
+        return { error: resolved.error, usedExchange, oauthInjected, connectionInjected, ghCliToken };
       }
       if (resolved.assertCurrent) { resolved.assertCurrent(); credentialGuards.push(resolved.assertCurrent); }
       if (secret.exchange !== undefined) usedExchange = true;
+      if (resolved.ghCliToken !== undefined) ghCliToken = resolved.ghCliToken;
       if (resolved.oauthAccountId !== undefined) oauthInjected.set(secret.key, resolved.oauthAccountId);
       if (resolved.connectionTokenKey !== undefined) {
         connectionInjected.set(secret.key, resolved.connectionTokenKey);
@@ -1941,6 +1984,7 @@ export class GhostNetworkSlot {
             usedExchange,
             oauthInjected,
             connectionInjected,
+            ghCliToken,
           };
         }
         deleteHeaderVariants(headers, tok.header);
@@ -1956,7 +2000,7 @@ export class GhostNetworkSlot {
         }
       }
     }
-    return { error: null, usedExchange, oauthInjected, connectionInjected };
+    return { error: null, usedExchange, oauthInjected, connectionInjected, ghCliToken };
   }
 
   /**
@@ -1977,6 +2021,7 @@ export class GhostNetworkSlot {
         oauthAccountId?: string;
         assertCurrent?(): void;
         connectionTokenKey?: { membershipId: string; audience: string; hostname: string };
+        ghCliToken?: string;
       }
     | { error: string }
   > {
@@ -1989,7 +2034,10 @@ export class GhostNetworkSlot {
           error: error instanceof Error ? error.message : String(error),
         });
       }
-      if (ghToken && ghToken.trim().length > 0) return { value: ghToken.trim() };
+      if (ghToken && ghToken.trim().length > 0) {
+        const trimmed = ghToken.trim();
+        return { value: trimmed, ghCliToken: trimmed };
+      }
       let appAuthFailed = false;
       if (hostname === 'api.github.com') {
         try {

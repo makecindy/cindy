@@ -1,9 +1,24 @@
 import { execFile, spawn } from 'node:child_process';
-import type { GithubSetupState } from '../../shared/githubSetup.js';
+import {
+  normalizeGithubOrganization,
+  type GithubSetupMode,
+  type GithubSetupStartOptions,
+  type GithubSetupState,
+} from '../../shared/githubSetup.js';
 import { installTool } from '../managed-tools/installer.js';
 import { ghArtifact, GH_VERSION } from './ghArtifact.js';
 import { exposeManagedGhOnPath, resolveGhBinary } from './ghBinary.js';
 import { checkGhAccount, ghAccountEnv } from './ghCliTokenSource.js';
+
+export interface GithubLoginOptions {
+  mode?: GithubSetupMode;
+  organization?: string;
+}
+
+export interface GithubSetupInternalStartOptions extends GithubSetupStartOptions {
+  /** When false (background auto-start from connect_account), skip downloading/installing gh. */
+  allowInstall?: boolean;
+}
 
 interface SetupDeps {
   resolveBinary(): Promise<string>;
@@ -14,9 +29,17 @@ interface SetupDeps {
     binary: string,
     signal: AbortSignal,
     update: (state: GithubSetupState) => void,
+    options?: GithubLoginOptions,
   ): Promise<void>;
   connected(): void;
 }
+
+const isChallengeReadyOrTerminal = (state: GithubSetupState): boolean =>
+  Boolean(state.userCode)
+  || state.phase === 'idle'
+  || state.phase === 'connected'
+  || state.phase === 'error'
+  || state.phase === 'cancelled';
 
 /** One host-owned operation shared by all local windows. Closing a dialog does
  * not lose the device code or stop an installation. Cancellation waits for the
@@ -25,59 +48,127 @@ export class GithubSetup {
   private state: GithubSetupState = { phase: 'idle' };
   private controller?: AbortController;
   private operation?: Promise<void>;
+  private readonly listeners = new Set<(state: GithubSetupState) => void>();
   constructor(private readonly deps: SetupDeps) {}
   snapshot(): GithubSetupState {
     return { ...this.state };
   }
-  start(): GithubSetupState {
+  private setState(next: GithubSetupState): void {
+    this.state = next;
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(this.snapshot());
+      } catch {
+        /* listener errors never break setup state transitions */
+      }
+    }
+  }
+  start(options?: GithubSetupInternalStartOptions): GithubSetupState {
     if (this.controller) return this.snapshot();
+    const mode: GithubSetupMode = options?.mode === 'refresh' ? 'refresh' : 'login';
+    const organization = normalizeGithubOrganization(options?.organization);
+    const allowInstall = options?.allowInstall !== false;
+    const meta: Pick<GithubSetupState, 'mode' | 'organization'> = {
+      ...(mode === 'refresh' ? { mode } : {}),
+      ...(organization ? { organization } : {}),
+    };
     const controller = new AbortController();
     this.controller = controller;
-    this.state = { phase: 'checking' };
-    this.operation = this.run(controller).finally(() => {
-      this.controller = undefined;
+    this.setState({ phase: 'checking', ...meta });
+    this.operation = this.run(controller, { mode, organization, allowInstall, meta }).finally(() => {
+      if (this.controller === controller) this.controller = undefined;
     });
     return this.snapshot();
+  }
+  waitForChallenge(timeoutMs = 12_000): Promise<GithubSetupState> {
+    if (!this.controller || isChallengeReadyOrTerminal(this.state)) {
+      return Promise.resolve(this.snapshot());
+    }
+    return new Promise<GithubSetupState>((resolve) => {
+      let settled = false;
+      const done = (state: GithubSetupState) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.listeners.delete(onState);
+        resolve(state);
+      };
+      const onState = (next: GithubSetupState) => {
+        if (isChallengeReadyOrTerminal(next)) done(next);
+      };
+      const timer = setTimeout(() => done(this.snapshot()), timeoutMs);
+      timer.unref?.();
+      this.listeners.add(onState);
+    });
   }
   async cancel(): Promise<GithubSetupState> {
     this.controller?.abort();
     await this.operation;
     return this.snapshot();
   }
-  private async run(controller: AbortController): Promise<void> {
+  private async run(
+    controller: AbortController,
+    opts: {
+      mode: GithubSetupMode;
+      organization?: string;
+      allowInstall: boolean;
+      meta: Pick<GithubSetupState, 'mode' | 'organization'>;
+    },
+  ): Promise<void> {
     const { signal } = controller;
+    const { mode, organization, allowInstall, meta } = opts;
     let stage: 'install' | 'login' = 'install';
+    const finish = (next: GithubSetupState) => {
+      if (this.controller === controller) this.controller = undefined;
+      this.setState(next);
+    };
     const update = (state: GithubSetupState) => {
-      if (!signal.aborted) this.state = state;
+      if (!signal.aborted) this.setState({ ...meta, ...state });
     };
     try {
       let binary = await this.deps.resolveBinary();
       if (!(await this.deps.available(binary))) {
         signal.throwIfAborted();
+        if (!allowInstall) {
+          finish({ phase: 'idle' });
+          return;
+        }
         binary = await this.deps.install(signal, update);
       }
       signal.throwIfAborted();
       stage = 'login';
-      this.state = { phase: 'checking' };
-      if (!(await this.deps.authenticated(binary))) {
+      this.setState({ phase: 'checking', ...meta });
+      const alreadyAuthenticated = await this.deps.authenticated(binary);
+      if (mode === 'refresh' || !alreadyAuthenticated) {
         signal.throwIfAborted();
-        this.state = { phase: 'authorizing' };
-        await this.deps.login(binary, signal, update);
+        this.setState({ phase: 'authorizing', ...meta });
+        const loginMode: GithubSetupMode = mode === 'refresh' && alreadyAuthenticated ? 'refresh' : 'login';
+        await this.deps.login(
+          binary,
+          signal,
+          update,
+          loginMode === 'refresh' || organization
+            ? { mode: loginMode, ...(organization ? { organization } : {}) }
+            : undefined,
+        );
         signal.throwIfAborted();
-        this.state = { phase: 'checking' };
+        this.setState({ phase: 'checking', ...meta });
         if (!(await this.deps.authenticated(binary))) throw new Error('login');
       }
       signal.throwIfAborted();
       this.deps.connected();
-      this.state = { phase: 'connected' };
+      finish({ phase: 'connected', ...meta });
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
-      this.state = signal.aborted
-        ? { phase: 'cancelled' }
-        : {
-            phase: 'error',
-            error: code === 'unsupported' || code === 'timeout' || code === 'network' ? code : stage,
-          };
+      finish(
+        signal.aborted
+          ? { phase: 'cancelled', ...meta }
+          : {
+              phase: 'error',
+              error: code === 'unsupported' || code === 'timeout' || code === 'network' ? code : stage,
+              ...meta,
+            },
+      );
     }
   }
 }
@@ -106,26 +197,31 @@ export function loginWithGh(
   binary: string,
   signal: AbortSignal,
   update: (state: GithubSetupState) => void,
+  options?: GithubLoginOptions,
 ): Promise<void> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     // Pipes make gh noninteractive: it prints the code and URL and polls GitHub,
     // without opening a browser or prompting for Enter/SSH/git configuration.
+    // Refresh keeps existing scopes and git protocol (SSH/HTTPS) intact while issuing a
+    // new OAuth token authorized for SAML SSO organizations.
+    const args =
+      options?.mode === 'refresh'
+        ? ['auth', 'refresh', '--hostname', 'github.com']
+        : [
+            'auth',
+            'login',
+            '--hostname',
+            'github.com',
+            '--web',
+            '--git-protocol',
+            'https',
+            '--scopes',
+            'workflow,project,notifications,read:packages,write:packages',
+          ];
     const child = spawn(
       binary,
-      // gh's repo/read:org/gist defaults plus everyday workflow, project,
-      // notification and package operations. Approval stays on GitHub's page.
-      [
-        'auth',
-        'login',
-        '--hostname',
-        'github.com',
-        '--web',
-        '--git-protocol',
-        'https',
-        '--scopes',
-        'workflow,project,notifications,read:packages,write:packages',
-      ],
+      args,
       {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,

@@ -6,7 +6,7 @@ import { app, BrowserWindow, ipcMain } from 'electron';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { configureManagedGhRoot, exposeInstalledManagedGh } from './ghBinary.js';
-import { createGithubSetup } from './githubSetup.js';
+import { createGithubSetup, type GithubSetup } from './githubSetup.js';
 import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
 import { githubConnection } from './githubConnection.js';
 import { readGhostSecret } from '../secrets/providerSecretStore.js';
@@ -20,9 +20,18 @@ import { getActiveAppSession, activeOwnerScopeKey } from '../appSessionState.js'
 import { getGhostSetupChangeBus } from '../cindy-brain/ghostSetupChangeBus.js';
 import { getDeepLinkMainWindow } from '../deepLink.js';
 import { isSecondaryAppWindow } from '../secondary-windows.js';
-import type { GithubConnectionState } from '../../shared/githubSetup.js';
+import {
+  normalizeGithubOrganization,
+  parseGithubSetupStartOptions,
+  type GithubConnectionState,
+  type GithubSetupOpenRequest,
+  type GithubSetupStartOptions,
+  type GithubSetupState,
+} from '../../shared/githubSetup.js';
 
 export const GITHUB_SETUP_OPEN_CHANNEL = 'git-context:github-setup:open';
+
+let activeSetup: GithubSetup | null = null;
 
 const cindyGithubRootInstance = () => pluginInstallStoragePart(
   pluginNewInstallRelId(createPluginLogicalIdentity(null, 'cindy-github')),
@@ -83,13 +92,40 @@ export async function readGithubConnection(
  * for a task that asked to connect a plugin signing in through this computer's GitHub login.
  * Does not take focus; returns false when no app window can show it.
  */
-export function openGithubSignIn(): boolean {
+export function openGithubSignIn(request?: GithubSetupOpenRequest): boolean {
   const main = getDeepLinkMainWindow();
   const focused = BrowserWindow.getFocusedWindow();
   const win = focused && !focused.isDestroyed() && (focused === main || isSecondaryAppWindow(focused)) ? focused : main;
   if (!win || win.isDestroyed()) return false;
-  win.webContents.send(GITHUB_SETUP_OPEN_CHANNEL);
+  const organization = normalizeGithubOrganization(request?.organization);
+  const mode = request?.mode === 'refresh' ? 'refresh' : undefined;
+  if (mode || organization) {
+    win.webContents.send(GITHUB_SETUP_OPEN_CHANNEL, {
+      ...(mode ? { mode } : {}),
+      ...(organization ? { organization } : {}),
+    });
+  } else {
+    win.webContents.send(GITHUB_SETUP_OPEN_CHANNEL);
+  }
   return true;
+}
+
+/**
+ * Start the shared host-owned GitHub CLI device flow without installing `gh` in the background,
+ * and wait briefly for the public one-time device code so both Desktop and IM/remote channels can
+ * present it immediately.
+ */
+export async function startGithubDeviceFlow(
+  options?: GithubSetupStartOptions,
+): Promise<GithubSetupState | null> {
+  if (!activeSetup) return null;
+  const organization = normalizeGithubOrganization(options?.organization);
+  activeSetup.start({
+    ...(options?.mode === 'refresh' ? { mode: 'refresh' } : {}),
+    ...(organization ? { organization } : {}),
+    allowInstall: false,
+  });
+  return activeSetup.waitForChallenge();
 }
 
 const connectedListeners = new Set<() => void>();
@@ -122,6 +158,7 @@ export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
   let accessGeneration = 0;
   const stopAppChanges = onGithubAppAuthorizationChanged(() => { accessGeneration++; changed(); });
   const setup = createGithubSetup(root, changed);
+  activeSetup = setup;
   const star = createGithubStar({
     owner: () => getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
     readToken: async () => {
@@ -179,7 +216,6 @@ export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
     ['git-context:github-star:check', star.check],
     ['git-context:github-star:add', star.star],
     ['git-context:github-setup:status', () => setup.snapshot()],
-    ['git-context:github-setup:start', () => setup.start()],
     ['git-context:github-setup:cancel', () => setup.cancel()],
   ] as const) {
     ipcMain.handle(channel, (event, ...args: unknown[]) => {
@@ -188,7 +224,16 @@ export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
       return handle();
     });
   }
+  ipcMain.handle('git-context:github-setup:start', (event, ...args: unknown[]) => {
+    assertTrustedAppRendererEvent(event);
+    if (args.length > 1) throwIpcError('INVALID_PARAMS', 'At most one setup options argument expected');
+    if (args.length === 0 || args[0] === undefined) return setup.start();
+    const parsed = parseGithubSetupStartOptions(args[0]);
+    if (!parsed) throwIpcError('INVALID_PARAMS', 'Invalid GitHub setup options');
+    return setup.start(parsed);
+  });
   app.once('before-quit', () => {
+    if (activeSetup === setup) activeSetup = null;
     stopAppChanges();
     unsubscribes.forEach(unsubscribe => unsubscribe());
     setup.cancel();

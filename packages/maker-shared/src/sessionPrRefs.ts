@@ -180,6 +180,7 @@ export type PrStatusResult =
 export type PrStatusFailureReason =
   | 'gh-missing'
   | 'gh-not-logged-in'
+  | 'gh-sso-required'
   | 'glab-missing'
   | 'glab-not-logged-in'
   | 'unsupported'

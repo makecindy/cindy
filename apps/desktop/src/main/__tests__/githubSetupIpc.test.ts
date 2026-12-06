@@ -235,3 +235,24 @@ it('readLocalGithubToken falls back to GitHub App before backup PAT when gh CLI 
   vi.mocked(readGithubAppToken).mockResolvedValueOnce(null);
   await expect(readLocalGithubToken()).resolves.toBe('synthetic-backup-pat');
 });
+
+// Unit / trusted IPC boundary: start accepts validated refresh/org options and rejects unknown/malformed payloads;
+// openGithubSignIn forwards sanitized refresh/org options without changing zero-arg calls.
+it('validates GitHub setup start options and forwards refresh/organization requests cleanly', () => {
+  registerGithubSetupIpc(vi.fn());
+  const start = mocks.handlers.get('git-context:github-setup:start')!;
+  start({}, { mode: 'refresh', organization: 'acme-corp' });
+  expect(mocks.start).toHaveBeenLastCalledWith({ mode: 'refresh', organization: 'acme-corp' });
+  expect(() => start({}, { mode: 'invalid' })).toThrow();
+  expect(() => start({}, { organization: '../bad' })).toThrow();
+  expect(() => start({}, { mode: 'refresh', extra: true })).toThrow();
+
+  const mainSend = vi.fn();
+  mocks.main = { isDestroyed: () => false, webContents: { send: mainSend } };
+  mocks.focused = null;
+  expect(openGithubSignIn({ mode: 'refresh', organization: 'acme-corp' })).toBe(true);
+  expect(mainSend).toHaveBeenLastCalledWith('git-context:github-setup:open', {
+    mode: 'refresh',
+    organization: 'acme-corp',
+  });
+});

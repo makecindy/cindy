@@ -38,6 +38,7 @@ import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { CindyGhostsHostDeps } from '../ghost.desktop';
 import type { GhostInstallConsentPrompt } from '../../cindy-brain/ghostInstallConsent';
 import { beginHeadlessGhostSetupTurn } from '../ghostSetupInteractionSurface';
+import { beginUnattendedTurn } from '../unattendedTurn';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../../cindy-brain/startupGhostTool';
 import type { InstalledGhost, GhostSetupAssessment } from '../../../shared/ghost';
 import type { GhostManager } from '../../cindy-brain/GhostManager.js';
@@ -140,10 +141,15 @@ const cardFinalizeMock = vi.hoisted(() => vi.fn<(callId: string) => boolean>(() 
 const resolvedAttachmentOrigins: Array<'user' | 'tool' | undefined> = [];
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpUserData } }));
-const githubSignIn = vi.hoisted(() => ({ read: vi.fn(), open: vi.fn(() => true) }));
+const githubSignIn = vi.hoisted(() => ({
+  read: vi.fn(),
+  open: vi.fn(() => true),
+  startDeviceFlow: vi.fn(async () => null as unknown),
+}));
 vi.mock('../../git-context/githubSetupIpc.js', () => ({
   readGithubConnection: githubSignIn.read,
   openGithubSignIn: githubSignIn.open,
+  startGithubDeviceFlow: githubSignIn.startDeviceFlow,
 }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(tmpUserData, ...parts),
@@ -1600,6 +1606,55 @@ describe('connect_account ordinary task entry', () => {
     expect(await makeDeps().connectAccount!({ kind: 'plugin', id: 'cindy-github', reauthorize: true }))
       .toMatchObject({ ok: false, ...expected });
     expect(githubConnectMock).toHaveBeenCalledTimes(instanceConfig ? 1 : 0);
+  });
+  // Production entry: connect_account for gh-cli plugin from IM vs unattended scheduled turn.
+  // Coverage gap: IM turns previously failed with NO_SESSION_CONTEXT before reaching device flow.
+  // Minimal failing input: source='feishu' + cindy-github + reauthorize=true + organization='acme' (tier: unit).
+  it('starts GitHub device flow for IM turns while keeping unattended scheduled turns blocked', async () => {
+    instanceConfigMock.mockReturnValue(null);
+    listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
+      network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
+    })]);
+    githubSignIn.read.mockResolvedValue({ status: 'connected', login: 'octo', source: 'gh-cli' });
+    githubSignIn.startDeviceFlow.mockResolvedValueOnce({
+      phase: 'authorizing',
+      mode: 'refresh',
+      organization: 'acme',
+      userCode: '1234-ABCD',
+      verificationUrl: 'https://github.com/login/device',
+    });
+    const imRes = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
+      kind: 'plugin',
+      id: 'cindy-github',
+      reauthorize: true,
+      organization: 'acme',
+    });
+    expect(imRes).toMatchObject({
+      ok: false,
+      errorCode: 'GITHUB_SIGN_IN_REQUIRED',
+      signInOpened: false,
+      deviceAuthorization: {
+        verificationUrl: 'https://github.com/login/device',
+        userCode: '1234-ABCD',
+        mode: 'refresh',
+        organization: 'acme',
+      },
+    });
+    expect(githubSignIn.startDeviceFlow).toHaveBeenCalledWith({ mode: 'refresh', organization: 'acme' });
+
+    const releaseUnattended = beginUnattendedTurn('sched-session');
+    const releaseHeadless = beginHeadlessGhostSetupTurn('sched-session');
+    try {
+      const schedRes = await makeDeps('claude-code', 'sched-session', 'sched-inst').connectAccount!({
+        kind: 'plugin',
+        id: 'cindy-github',
+        reauthorize: true,
+      });
+      expect(schedRes).toMatchObject({ ok: false, errorCode: 'NO_SESSION_CONTEXT' });
+    } finally {
+      releaseHeadless();
+      releaseUnattended();
+    }
   });
   it('blocks disabled GitHub before offering its existing connection method', async () => {
     listMock.mockReturnValue([chipGhost('cindy-github')]);
