@@ -222,7 +222,7 @@ function model(id: string, efforts = ['high'], defaultEffort = 'high') {
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, values?: Record<string, unknown>) =>
-    key.startsWith('orca.workerProject.') && values ? `${key} ${Object.values(values).join(' ')}` : key }),
+    (key.startsWith('orca.workerProject.') || key === 'orca.createWorker.errors.dirRejected') && values ? `${key} ${Object.values(values).join(' ')}` : key }),
 }));
 
 // WorkerProjectField uses only the branch picker export, not the new-task
@@ -3929,7 +3929,11 @@ describe('controlled Lead Worker project selection', () => {
     expect(invoke).toHaveBeenCalledWith('host-b', 'worktree:list-branches', [{ baseRepo: '/other' }]);
     expect(localProjectContext).not.toHaveBeenCalled();
   });
-  it('re-probes a rejected directory once and lets the user explicitly use the Lead default', async () => {
+  it.each([
+    { hasDeviceName: true, expectedName: 'Host B' },
+    { hasDeviceName: false, expectedName: 'orca.createWorker.leadComputer' },
+  ])('re-probes a rejected directory once, names the Lead computer ($expectedName), and allows explicit default recovery', async ({ hasDeviceName, expectedName }) => {
+    if (!hasDeviceName) mocks.linkedDevices = [];
     const toastError = vi.spyOn(toast, 'error').mockReturnValue('test-toast');
     onTestFinished(() => toastError.mockRestore());
     const onCreate = vi.fn().mockRejectedValueOnce(new Error(`[INVALID_PARAMS] ${ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable}`)).mockResolvedValue(undefined);
@@ -3942,7 +3946,7 @@ describe('controlled Lead Worker project selection', () => {
     const submit = screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement;
     fireEvent.click(submit);
     await screen.findByText('orca.workerProject.missingDirectory');
-    expect(toastError).toHaveBeenCalledExactlyOnceWith('orca.createWorker.errors.dirRejected');
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(`orca.createWorker.errors.dirRejected ${expectedName}`);
     expect(onCreate).toHaveBeenCalledOnce();
     expect(projectContext.mock.calls).toEqual([['lead-1'], ['lead-1', '/other'], ['lead-1', '/other']]);
     expect(submit.disabled).toBe(true);

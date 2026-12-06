@@ -1663,7 +1663,7 @@ export function CreateWorkerPopover({
         const failure = leadDeviceId && projectEnabled && remoteWorkerProjectFailure(error, form);
         if (!failure) throw error;
         if (failure === 'directory') {
-          toast.error(t('orca.createWorker.errors.dirRejected', { device: t('orca.createWorker.leadComputer') }));
+          toast.error(t('orca.createWorker.errors.dirRejected', { device: leadComputer?.name || t('orca.createWorker.leadComputer') }));
           await project.refreshRejectedDirectory();
         } else {
           toast.error(t('newChat.checkout.errors.missing'));
@@ -1929,6 +1929,7 @@ export function CreateWorkerPopover({
     dataOwnerId,
     t,
     leadDeviceId,
+    leadComputer?.name,
     remoteRoles,
   ]);
 
