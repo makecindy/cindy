@@ -242,8 +242,17 @@ export function createHostServer(input) {
         const initiallyHeld = Boolean(deps.profileHold?.());
         const matchesOwner = expected => Boolean(ingress?.dataOwnerId && expected?.dataOwnerId === ingress.dataOwnerId
           && expected.ownerGeneration === ingress.ownerGeneration);
-        const ownerCurrent = () => !clientCall || (!ownerPaused && !logoutFlight && deps.isOwnerReady?.() !== false
-          && matchesOwner(deps.readOwnerStamp?.()));
+        const ownerAdmissionFailure = () => {
+          if (clientCall && !matchesOwner(deps.readOwnerStamp?.())) return 'owner_scope_changed';
+          if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) return 'owner_runtime_unavailable';
+          return null;
+        };
+        const rejectUnavailableOwner = () => {
+          const failure = ownerAdmissionFailure();
+          if (!failure) return false;
+          send(response, 409, { error: failure });
+          return true;
+        };
         let body;
         try { body = await readJson(request, clientCall ? 32 * 1024 : 1024); } catch {
           send(response, 400, { error: `invalid_${provider}_request` }); return;
@@ -251,17 +260,17 @@ export function createHostServer(input) {
         if (!body || typeof body !== 'object' || Array.isArray(body)) {
           send(response, 400, { error: `invalid_${provider}_request` }); return;
         }
-        if (clientCall && (!matchesOwner(body.owner) || !ownerCurrent())) {
+        if (clientCall && !matchesOwner(body.owner)) {
           send(response, 409, { error: 'owner_scope_changed' }); return;
         }
-        if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
-          send(response, 409, { error: 'owner_runtime_unavailable' }); return;
-        }
+        if (rejectUnavailableOwner()) return;
         if (clientCall && typeof body.action === 'string' && body.action.startsWith('official-')) {
           send(response, 501, { error: 'UNSUPPORTED_CAPABILITY' }); return;
         }
         const assertWritable = () => {
-          if (!ownerCurrent()) throw createIpcError('OWNER_CHANGED', 'The active account changed');
+          const failure = clientCall ? ownerAdmissionFailure() : null;
+          if (failure === 'owner_scope_changed') throw createIpcError('OWNER_CHANGED', 'The active account changed');
+          if (failure === 'owner_runtime_unavailable') throw createIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
           if (initiallyHeld || deps.profileHold?.() || deps.profileHoldGeneration?.() !== holdGeneration) {
             throw createIpcError('PRECONDITION_FAILED', 'Profile availability changed');
           }
@@ -270,10 +279,10 @@ export function createHostServer(input) {
           if (!['list', 'channels', 'channel-access', 'official-list'].includes(body.action) &&
               !(clientCall && provider === 'telegram' && body.action === 'list-bindings')) assertWritable();
           const result = await control(body, { nativeClient: Boolean(clientCall), assertWritable });
-          if (!ownerCurrent()) { send(response, 409, { error: 'owner_scope_changed' }); return; }
+          if (clientCall && rejectUnavailableOwner()) return;
           send(response, 200, result);
         } catch (error) {
-          if (!ownerCurrent()) { send(response, 409, { error: 'owner_scope_changed' }); return; }
+          if (clientCall && rejectUnavailableOwner()) return;
           // Only fixed codes leave this credential ingress.
           const code = parseTypedError(error)?.code;
           const status = code ? typedErrorStatus(code) : null;

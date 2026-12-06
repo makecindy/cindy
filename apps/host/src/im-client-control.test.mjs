@@ -34,7 +34,7 @@ async function withIngress(t, options) {
   await once(server, 'listening');
   t.after(() => { server.closeAllConnections(); server.close(); });
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
-  return { client: createHostClient({ baseUrl, token, instanceId }), baseUrl };
+  return { client: createHostClient({ baseUrl, token, instanceId }), baseUrl, server };
 }
 
 // Unit, real loopback HTTP. A client setting action must enter the Host writer.
@@ -376,6 +376,43 @@ test('an IM write cannot enter after a hold during request body arrival', { time
   outgoing.end(body);
   assert.deepEqual(await response.promise, { status: 409, body: { error: 'PRECONDITION_FAILED' } });
   assert.equal(writes, 0);
+});
+
+test('in-flight IM settings distinguish unavailable runtime from changed owner', { timeout: 5000 }, async t => {
+  for (const boundary of ['write', 'read-result', 'read-error']) {
+    for (const change of ['pause', 'not-ready', 'owner-generation']) {
+      await t.test(boundary + ': ' + change, async t => {
+        const entered = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        let owner = oldOwner;
+        let ready = true;
+        let writes = 0;
+        const { client, server } = await withIngress(t, {
+          readOwnerStamp: () => owner,
+          isOwnerReady: () => ready,
+          telegramControl: async (_body, { assertWritable }) => {
+            entered.resolve();
+            await release.promise;
+            if (boundary === 'write') { assertWritable(); writes++; }
+            if (boundary === 'read-error') throw createIpcError('INVALID_PARAMS', 'Fixture transport failure');
+            return { status: { kind: 'idle' } };
+          },
+        });
+        const invoke = createClientImControl(client, () => oldOwner);
+        const result = boundary === 'write' ? invoke('telegram', 'telegramBot:set-online', { online: false })
+          : invoke('telegram', 'telegramBot:get-status');
+        const failure = assert.rejects(result, { code: change === 'owner-generation' ? 'OWNER_CHANGED' : 'PRECONDITION_FAILED' });
+        await entered.promise;
+        const drained = change === 'pause' ? server.pauseOwnerRequests() : undefined;
+        if (change === 'not-ready') ready = false;
+        if (change === 'owner-generation') owner = { ...oldOwner, ownerGeneration: oldOwner.ownerGeneration + 1 };
+        release.resolve();
+        await failure;
+        await drained;
+        assert.equal(writes, 0);
+      });
+    }
+  }
 });
 
 // Integration. Use a Feishu transport double to move pending → connected.
