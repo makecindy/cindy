@@ -152,6 +152,13 @@ function mailboxComments(text: string) {
 function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
   const spans: Array<{ start: number; end: number }> = [];
   const { after, before } = mailboxComments(text);
+  // Keep the source delimiter even when padding separates it from the local part.
+  const angleStarts = new Map<number, number>();
+  if (before.size) {
+    for (const open of text.matchAll(/<(?:[ \t]|\r\n(?=[ \t]))*/g)) {
+      angleStarts.set(open.index + open[0].length, open.index);
+    }
+  }
   const wordStarts = new Map<number, number>();
   for (const atom of text.matchAll(/[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*/gi)) {
     wordStarts.set(atom.index + atom[0].length, atom.index);
@@ -187,7 +194,11 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
     }
     // After whitespace, an unqualified @name is also a standalone recipient.
     if (at > end && /[ \t]/.test(text[at - 1]) && !qualified) return false;
-    if (quoted || first < start || at > end || after.has(at + 1) || last > hostEnd) {
+    const open = angleStarts.get(first);
+    const close = open === undefined ? last : skipMailboxPadding(last);
+    if (open !== undefined && text[close] === '>') {
+      spans.push({ start: before.get(open) ?? open, end: after.get(close + 1) ?? close + 1 });
+    } else if (quoted || first < start || at > end || after.has(at + 1) || last > hostEnd) {
       spans.push({ start: first, end: last });
     } else if (includeBare) spans.push({ start: at, end: last });
     return true;
@@ -291,8 +302,8 @@ function mentionCandidates(text: string, format: 'text' | 'markdown', escapes?: 
   const addresses = syntax && escapes
     ? renderedAddressSpans(text, syntax, escapes, domain)
     : addressSpans(text, domain);
-  // Preserve literal mailbox escapes even when Markdown consumes a backslash.
-  if (syntax && escapes?.size) {
+  // Autolinks hide angle brackets and Markdown can consume mailbox escapes.
+  if (syntax && (escapes?.size || (text.includes('<') && text.includes('(')))) {
     for (const span of mailboxSpans(text, domain, false)) addresses.push(span);
   }
   addresses.sort((a, b) => a.start - b.start);

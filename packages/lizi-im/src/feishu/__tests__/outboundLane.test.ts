@@ -461,9 +461,11 @@ describe('feishu outbound lane routing', () => {
     const spaced = ' / a (note,@Alex)@example.test / b\t(first) (also,@Alex) @example.test / c@\r\n (via,@Alex)example.test';
     const dotted = ' / a(note,@Alex).b@example.test / "a".(note,@Alex)b.c(team) @host.(via,@Alex)example.test';
     const quoted = ' / "a,@Alex" @example.test / "b,@Alex"\t@\r\n example.test / "c,@Alex"\r\n\t@host.test';
-    const protectedMail = mail + spaced + dotted + quoted + ' / "a,\r\n @Alex\r\n\t@Alex"@example.test';
+    const angle = ' / Alex (note,@Alex) <team@example.test> (via (ops,@Alex)) / (from @Alex)\r\n\t< "a b"@example.test >';
+    const protectedMail = mail + spaced + dotted + quoted + angle + ' / "a,\r\n @Alex\r\n\t@Alex"@example.test';
     const prose = ' / "ping @Alex" @Alex / "ping @Alex"\r\n@example.test / a(note,@Alex)..b@example.test / @Alex / "open\r\n(ping @Alex)"@example.test / "open\n (ping @Alex)"@example.test';
-    const input = protectedMail + prose;
+    const incomplete = ' / (ping @Alex) <team> / (ping @Alex) <team@example.test';
+    const input = protectedMail + prose + incomplete;
     if (route === 'send') await outbound.sendText('g/oc_here', input);
     else if (route === 'text reply') await outbound.replyText('om_here', input, 'g/oc_here');
     else if (route === 'markdown reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
@@ -472,7 +474,7 @@ describe('feishu outbound lane routing', () => {
     const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
     const plain = route === 'send' || route === 'text reply';
     const mention = plain ? '<at user_id="ou_a">Alex</at>' : '<at id="ou_a"></at>';
-    expect(plain ? body.text : body.body.elements[0].content).toBe(protectedMail + prose.replaceAll('@Alex', mention));
+    expect(plain ? body.text : body.body.elements[0].content).toBe(protectedMail + (prose + incomplete).replaceAll('@Alex', mention));
   });
 
   // #14337: mailbox domains and member aliases may start with the same character reference.
