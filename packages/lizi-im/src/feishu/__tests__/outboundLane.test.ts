@@ -354,6 +354,18 @@ describe('feishu outbound lane routing', () => {
     expect(JSON.parse(data.content).text).toBe(links + ' ](unfinished <at user_id="ou_a">Alex</at>');
   });
 
+  // #14337: a reference URL, title and key must survive both plain SDK routes.
+  it.each(['create', 'reply'])('preserves reference definitions in plain text on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const definitions = '[docs][@Alex]\n\n[@Alex]: <relative/(@Alex)>\n  "Notes for @Alex"';
+    const input = definitions + '\n\nNotify @Alex';
+    if (route === 'create') await outbound.sendText('g/oc_here', input);
+    else await outbound.replyText('om_here', input, 'g/oc_here');
+    const sdk = route === 'create' ? larkMocks.create : larkMocks.reply;
+    const data = sdk.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(data.content).text).toBe(definitions + '\n\nNotify <at user_id="ou_a">Alex</at>');
+  });
+
   // #14337 (unit): preserve existing labels, resume after a closed label or
   // an unclosed label's line, and keep incomplete opening fragments literal.
   it.each(['create', 'reply'])('preserves mention tag boundaries in the outgoing text on %s', async route => {

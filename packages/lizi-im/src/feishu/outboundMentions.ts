@@ -12,7 +12,7 @@ const MAX_MEMBER_PAGES = 20;
 // with replacements only at valid mention positions.
 function markdownSyntax(text: string, format: 'text' | 'markdown') {
   const plain = format === 'text';
-  if (plain ? !/ {4}|\t|`|~{3}|\]\(/.test(text) : !/ {4}|\t|[`[|*_<>]|~{3}/.test(text)) return undefined;
+  if (plain ? !/ {4}|\t|`|~{3}|\[/.test(text) : !/ {4}|\t|[`[|*_<>]|~{3}/.test(text)) return undefined;
   const protectedSpans: Array<{ start: number; end: number }> = [];
   const paragraphs: Array<{ start: number; end: number }> = [];
   const textSpans: Array<{ start: number; end: number }> = [];
@@ -33,26 +33,14 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
     const node = pending.pop()!;
     const start = startOf(node);
     const end = endOf(node);
-    if (plain) {
-      // Plain sends keep Markdown punctuation visible but share its block and
-      // inline code boundaries. Keep paragraphs for the legacy inline fence below.
-      if (node.type === 'code' || node.type === 'inlineCode') protectedSpans.push({ start, end });
-      if (node.type === 'link') {
-        const last = node.children.at(-1);
-        protectedSpans.push({ start: last ? endOf(last) : start, end });
-      }
-      if (node.type === 'image') protectedSpans.push({ start, end });
-      if (node.type === 'paragraph') paragraphs.push({ start, end });
-      if ('children' in node) {
-        for (const child of node.children) pending.push(child);
-      }
-      continue;
-    }
-    if (node.type === 'text') textSpans.push({ start, end });
-    if (node.type === 'html' && /^<\/?font(?:\s|>)/i.test(node.value)) {
+    // Both transports protect the same code and link metadata. Only cards
+    // remove formatting delimiters when determining the visible name.
+    if (plain && node.type === 'paragraph') paragraphs.push({ start, end });
+    if (!plain && node.type === 'text') textSpans.push({ start, end });
+    if (!plain && node.type === 'html' && /^<\/?font(?:\s|>)/i.test(node.value)) {
       hiddenMarkdown.set(start, end);
     }
-    if (node.type === 'inlineCode') {
+    if (!plain && node.type === 'inlineCode') {
       // The card strips backticks. Consult the visible code when checking an
       // adjacent name, but never replace a name inside the protected span.
       let contentStart = start;
@@ -69,7 +57,7 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
       const first = node.children[0];
       const last = node.children.at(-1);
       if (node.type === 'strong' || node.type === 'emphasis') {
-        if (first && last) {
+        if (!plain && first && last) {
           hiddenMarkdown.set(start, startOf(first));
           hiddenMarkdown.set(endOf(last), end);
         }
@@ -78,8 +66,10 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
         // balanced parentheses, title or reference identifier) byte-for-byte.
         const labelStart = first ? startOf(first) : end;
         const labelEnd = last ? endOf(last) : start;
-        hiddenMarkdown.set(start, labelStart);
-        hiddenMarkdown.set(labelEnd, end);
+        if (!plain) {
+          hiddenMarkdown.set(start, labelStart);
+          hiddenMarkdown.set(labelEnd, end);
+        }
         // A collapsed or shortcut reference uses its visible label as its key.
         if (node.type === 'linkReference' && node.referenceType !== 'full') {
           protectedSpans.push({ start, end });
