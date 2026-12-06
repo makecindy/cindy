@@ -8,6 +8,7 @@ import {
 import {
   MAX_MOVED_SCHEDULES,
   type MovedGoal,
+  type MovedBindingTarget,
   type MovedSchedule,
   type RestoredBindings,
   type TaskMoveBindingsBundle,
@@ -307,8 +308,7 @@ async function engineKindOf(sessionId: string) {
  */
 export async function restoreTaskMoveBindings(
   bundle: TaskMoveBindingsBundle,
-  members: ReadonlyMap<string, string>,
-  folders: MovedFolders,
+  members: ReadonlyMap<string, MovedBindingTarget>,
 ): Promise<RestoredBindings> {
   const restored: RestoredBindings = { schedules: [], goals: [] };
   const self = (() => {
@@ -319,8 +319,9 @@ export async function restoreTaskMoveBindings(
     }
   })();
   for (const moved of bundle.schedules) {
-    const targetSessionId = members.get(moved.sessionId);
-    if (!targetSessionId) continue;
+    const target = members.get(moved.sessionId);
+    if (!target?.folders) continue;
+    const { sessionId: targetSessionId, folders } = target;
     try {
       const input = targetInput(moved.input as Record<string, unknown>, targetSessionId, folders, self);
       const digest = createHash('sha256').update(JSON.stringify([targetSessionId, moved.id])).digest('hex');
@@ -338,7 +339,7 @@ export async function restoreTaskMoveBindings(
   }
   const goals = getGoalController();
   for (const moved of bundle.goals) {
-    const sessionId = members.get(moved.sessionId);
+    const sessionId = members.get(moved.sessionId)?.sessionId;
     if (!sessionId || !goals) continue;
     try {
       const now = Date.now();

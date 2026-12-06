@@ -1,6 +1,11 @@
 import type { CreateScheduleInput } from '@cindy/maker-scheduler';
 import type { GoalStatus } from '../goal-host/types';
 
+export interface MovedBindingTarget {
+  sessionId: string;
+  folders?: { from: string; to: string };
+}
+
 // What a moved task takes along to its new computer, packed with it. No app imports: the copy
 // service reads it and must not load the app's modules.
 

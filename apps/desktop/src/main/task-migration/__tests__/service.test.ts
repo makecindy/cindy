@@ -357,10 +357,12 @@ vi.mock('../../session-share/sessionShareImport', () => ({
         workers?: Array<{ sessionId: string; sourceSessionId: string; workingDir: string }>;
         externalTranscripts?: ReadonlyMap<string, string>;
         worktreePath?: string;
+        beforeCommit?: () => void;
       };
     },
   ) => {
     state.imports();
+    scope.migration.beforeCommit?.();
     if (state.importRejects) {
       const code = state.importRejects;
       state.importRejects = null;
@@ -1768,8 +1770,10 @@ describe('resumable cross-computer copy', () => {
       // Set up there for the task there, before the target confirms it has the task.
       expect(host.bindings.restore).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ goals: [goal] }),
-        new Map([['fork', target]]),
-        { from: path.join(state.root, 'shared'), to: expect.any(String) },
+        new Map([['fork', {
+          sessionId: target,
+          folders: { from: path.join(state.root, 'shared'), to: expect.any(String) },
+        }]]),
       );
       // This computer removes only what the target reported setting up.
       expect(host.bindings.settle).toHaveBeenCalledWith(['fork'], {
@@ -1990,11 +1994,39 @@ describe('resumable cross-computer copy', () => {
       expect(state.rows.get('B')!.has(id)).toBe(false);
     });
 
-    it('keeps the source fenced when the database outcome is unknown despite an empty read', async () => {
+    it('can cancel after a pre-commit interruption followed by a failed retry', async () => {
+      state.archiveDownloadFails = true;
+      let interrupted: ReturnType<ReturnType<typeof migrationScope>['readIncoming']> = null;
+      state.archiveDownloadGate = async () => {
+        const incoming = state.lastReceive as { id: string };
+        interrupted = migrationScope().readIncoming(incoming.id);
+      };
+      await startMove({ autoContinue: false });
+      await settled();
+      expect(interrupted).toMatchObject({ stage: 'receiving', commitPending: false });
+      state.context.run({ device: 'B' }, () => migrationScope().save(interrupted!));
+      state.archiveDownloadGate = undefined;
+      state.archiveDownloadFails = true;
+      await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+      expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+      await expect(requestTaskMigration({ action: 'cancel', sessionId: 'fork' })).resolves.toMatchObject({ stage: 'cancelled' });
+      expect(readTaskMoveState('fork')).toBeNull();
+      expect(state.imports).not.toHaveBeenCalled();
+    });
+
+    it('preserves the receipt and the source fence on retry if the database outcome is unknown', async () => {
       state.importRejects = 'DB_TRANSPORT_OUTCOME_UNKNOWN';
       await startMove({ autoContinue: false });
       const failed = await settled();
-      expect(state.rows.get('B')!.has(failed.targetSessionId!)).toBe(false);
+      const id = failed.targetSessionId!;
+      const readReceipt = () => state.context.run({ device: 'B' }, () => migrationScope().readIncoming(id));
+      const receipt = readReceipt();
+      expect(receipt).toMatchObject({ stage: 'receiving', commitPending: true });
+      expect(state.rows.get('B')!.has(id)).toBe(false);
+      await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+      expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+      expect(readReceipt()).toEqual(receipt);
+      expect(state.imports).toHaveBeenCalledTimes(1);
       await expect(requestTaskMigration({ action: 'cancel', sessionId: 'fork' })).rejects.toThrow('MIGRATION_CANNOT_CANCEL');
       expect(readTaskMoveState('fork')?.state).toBe('moving');
     });
@@ -2012,7 +2044,7 @@ describe('resumable cross-computer copy', () => {
     });
 
     it('moves the whole team and locks every member', async () => {
-      await team();
+      const separate = await team();
       await startMove({ autoContinue: true });
       const done = await moved();
       for (const id of ['fork', ...state.workers]) {
@@ -2028,7 +2060,14 @@ describe('resumable cross-computer copy', () => {
         goals: [],
       });
       // Each member's automations and goal are set up for its own counterpart there.
-      expect(host.bindings.restore.mock.calls[0][1].size).toBe(1 + state.workers.length);
+      const receipt = state.context.run({ device: 'B' }, () => migrationScope().readIncoming(done.targetSessionId!))!;
+      const [sharedWorker, separateWorker] = receipt.workers!;
+      const leadDir = path.join(state.root, 'shared');
+      expect(host.bindings.restore.mock.calls[0][1]).toEqual(new Map([
+        ['fork', { sessionId: done.targetSessionId, folders: { from: leadDir, to: receipt.workingDir } }],
+        ['shared-worker', { sessionId: sharedWorker.sessionId, folders: { from: leadDir, to: receipt.workingDir } }],
+        ['separate-worker', { sessionId: separateWorker.sessionId, folders: { from: separate, to: separateWorker.workingDir } }],
+      ]));
       // A Worker points at its own counterpart on the target.
       expect(readTaskMoveState('shared-worker')?.sessionId).not.toBe(done.targetSessionId);
     });

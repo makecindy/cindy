@@ -75,6 +75,7 @@ import {
 import { setTaskMoveRunningProbe } from './moveFence';
 import {
   readTaskMoveBindings,
+  type MovedBindingTarget,
   type RestoredBindings,
   type TaskMoveBindingsBundle,
 } from './moveBindingsBundle';
@@ -167,8 +168,7 @@ export interface TaskMoveHost {
     /** Target, on arrival: sets them up again for the tasks here. Never throws. */
     restore(
       bundle: TaskMoveBindingsBundle,
-      members: ReadonlyMap<string, string>,
-      folders: { from: string; to: string },
+      members: ReadonlyMap<string, MovedBindingTarget>,
     ): Promise<RestoredBindings>;
     /**
      * Source, once the target has the task: removes what the target set up again and pauses
@@ -480,7 +480,7 @@ async function sourceGroup(
 
 interface WorkspaceBundle extends PortableWorkspace {
   additionalWorkspaces?: PortableWorkspace[];
-  workers?: Array<{ sourceSessionId: string; sessionId: string; workspace: number }>;
+  workers?: Array<{ sourceSessionId: string; sessionId: string; workspace: number; sourceWorkingDir?: string }>;
   /**
    * Native transcripts sent beside the package (`files.transcripts`, same order): `path` is the
    * transcript ref they stand for, `file` the staged name in the outgoing directory.
@@ -850,6 +850,7 @@ async function prepare(scope: Scope, record: MigrationHandoff) {
                   sourceSessionId: worker.sessionId,
                   sessionId: worker.targetSessionId,
                   workspace: sourceKeys.indexOf(await physicalWorktreeKey(worker.workingDir)),
+                  ...(record.move ? { sourceWorkingDir: worker.workingDir } : {}),
                 })),
               ),
             }
@@ -1455,6 +1456,10 @@ async function committedImport(scope: Scope, id: string, record: IncomingMigrati
   return record;
 }
 
+function mayHavePendingImport(record: IncomingMigration | null): boolean {
+  return !!record && (record.commitPending ?? !record.receiveFailed);
+}
+
 async function cancelReceive(scope: Scope, request: IncomingRequest, peer: string) {
   return withIncomingLock(scope, request.id, async () => {
     const record = incomingRecord(scope, request, peer);
@@ -1464,7 +1469,7 @@ async function cancelReceive(scope: Scope, request: IncomingRequest, peer: strin
     }
     const committed = await committedImport(scope, request.id, record);
     if (committed) return activate(scope, committed);
-    if (record && !record.receiveFailed) throw new Error('MIGRATION_CANNOT_CANCEL');
+    if (mayHavePendingImport(record)) throw new Error('MIGRATION_CANNOT_CANCEL');
     for (const worker of record?.workers ?? []) {
       const existing = await scope.db.queryOne('SELECT id FROM sessions WHERE id = ?', [worker.sessionId]);
       if (existing) throw new Error('MIGRATION_CANNOT_CANCEL');
@@ -1501,6 +1506,7 @@ async function receive(
       // Lost final DB acknowledgement: adopt only the row identified by our persisted incoming intent.
       const committed = await committedImport(scope, request.id, record);
       if (committed) return activate(scope, committed);
+      if (record?.commitPending === true) throw new Error('MIGRATION_CANNOT_CANCEL');
       const knownProjects = await projects(scope);
       if (request.targetProject && !knownProjects.includes(request.targetProject))
         throw new Error('MIGRATION_TARGET_UNKNOWN');
@@ -1547,7 +1553,8 @@ async function receive(
             sourceIds.has(worker.sourceSessionId) ||
             !Number.isInteger(worker.workspace) ||
             worker.workspace < 0 ||
-            worker.workspace >= snapshots.length
+            worker.workspace >= snapshots.length ||
+            (worker.sourceWorkingDir !== undefined && !validSourceWorkingDir(worker.sourceWorkingDir))
           )
             throw new Error('MIGRATION_INVALID_MANIFEST');
           memberIds.add(worker.sessionId);
@@ -1693,6 +1700,7 @@ async function receive(
           sourceDeviceId: peer,
           sourceSessionId: request.sourceSessionId,
           stage: 'receiving',
+          commitPending: mayHavePendingImport(previous),
           workingDir,
           ...(place?.project ? { newProject: true } : {}),
           ...(retainedWorkingDirs.length ? { retainedWorkingDirs } : {}),
@@ -1742,6 +1750,7 @@ async function receive(
             sourceSessionId: worker.sourceSessionId,
             sessionId: worker.sessionId,
             workingDir: targetDirs[worker.workspace],
+            ...(worker.sourceWorkingDir ? { sourceWorkingDir: worker.sourceWorkingDir } : {}),
           })),
         };
         scope.save(record);
@@ -1877,7 +1886,6 @@ async function receive(
               if (resolved) memberPrefs.set(worker.sessionId, resolved.prefs);
             }
           }
-          importing = true;
           const result = await commitShareImport(
             {
               draftId: inspected.draftId,
@@ -1897,6 +1905,12 @@ async function receive(
                 ...(memberPrefs ? { memberPrefs } : {}),
                 availableAcpProviders,
                 externalTranscripts,
+                beforeCommit: () => {
+                  scope.assertCurrent();
+                  record = { ...record!, commitPending: true };
+                  scope.save(record);
+                  importing = true;
+                },
               },
             },
           );
@@ -1919,9 +1933,9 @@ async function receive(
               error: cleanup instanceof Error ? cleanup.message : String(cleanup),
             }),
           );
-        if (record && record !== previous && !outcomeUnknown && (!previous || previous.receiveFailed)) {
+        if (record && record !== previous && !outcomeUnknown) {
           scope.assertCurrent();
-          scope.save({ ...record, receiveFailed: true });
+          scope.save({ ...record, commitPending: mayHavePendingImport(previous) });
         }
         throw error;
       } finally {
@@ -1968,17 +1982,22 @@ async function activate(scope: Scope, record: IncomingMigration) {
   if (record.newProject)
     await upsertRecentWorkdir(record.workingDir, Date.now(), undefined, scope.db);
   scope.assertCurrent();
-  let active: IncomingMigration = { ...record, stage: 'active' };
+  let active: IncomingMigration = { ...record, stage: 'active', commitPending: undefined, receiveFailed: undefined };
   // Before confirming: the source removes its own copies of what is set up here.
   if (active.move?.bindings && !active.move.restored && moveHost) {
-    const members = new Map([
-      [active.sourceSessionId, active.sessionId],
-      ...(active.workers ?? []).map((worker) => [worker.sourceSessionId, worker.sessionId] as const),
-    ]);
-    const restored = await moveHost.bindings.restore(active.move.bindings, members, {
-      from: active.move.sourceWorkingDir ?? active.workingDir,
-      to: active.workingDir,
-    });
+    const members = new Map<string, MovedBindingTarget>();
+    const leadSourceDir = active.move.sourceWorkingDir;
+    for (const member of [
+      { ...active, sourceWorkingDir: leadSourceDir },
+      ...(active.workers ?? []),
+    ]) {
+      const from = member.sourceWorkingDir ?? (member.workingDir === active.workingDir ? leadSourceDir : undefined);
+      members.set(member.sourceSessionId, {
+        sessionId: member.sessionId,
+        ...(from ? { folders: { from, to: member.workingDir } } : {}),
+      });
+    }
+    const restored = await moveHost.bindings.restore(active.move.bindings, members);
     scope.assertCurrent();
     active = { ...active, move: { ...active.move, restored } };
   }
@@ -1989,6 +2008,11 @@ async function activate(scope: Scope, record: IncomingMigration) {
   // The source waits for this reply before it locks its copy; continue without holding it up.
   scheduleArrival(active);
   return view(scope, active);
+}
+
+function validSourceWorkingDir(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 4096 && !value.includes('\0') &&
+    (path.posix.isAbsolute(value) || path.win32.isAbsolute(value));
 }
 
 function readMoveBundle(

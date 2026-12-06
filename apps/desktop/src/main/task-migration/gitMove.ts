@@ -19,6 +19,7 @@ import { GIT_LISTING_MAX_BUFFER } from '../worktree/gitOutputLimits';
 import { applyWorktreeIncludeFile } from '../worktree/includePatternsEngine';
 import { validateWorktreeName } from '../worktree/nameGenerator';
 import { MANAGED_WORKTREE_BRANCH_PREFIXES } from '../../shared/managedWorktreeBranches';
+import { isRealPathWithinRoot } from '../utils/readBoundedFile';
 import type { SkippedEntry } from './portableEntries';
 import {
   assertWorkspaceManifest,
@@ -70,24 +71,29 @@ export function portableRemoteUrl(raw: string): string | null {
   return SCP_LIKE.test(raw) ? raw : null;
 }
 
-/** The same repository however its address is written: host and path, no scheme or `.git`. */
+/** Keep known GitHub aliases equivalent without conflating self-hosted repositories. */
 export function remoteIdentity(raw: string): string | null {
   const url = portableRemoteUrl(raw);
   if (!url) return null;
-  let host: string;
-  let repository: string;
   if (HAS_SCHEME.test(url)) {
     const parsed = new URL(url);
-    host = (parsed.protocol === 'ssh:' && parsed.port === '22') ||
-      (parsed.protocol === 'git:' && parsed.port === '9418') ? parsed.hostname : parsed.host;
-    repository = decodeURIComponent(parsed.pathname);
-  } else {
-    const [, , scpHost, scpPath] = SCP_LIKE.exec(url)!;
-    host = scpHost;
-    repository = scpPath;
+    const host = parsed.hostname.toLowerCase();
+    const port = (parsed.protocol === 'ssh:' && parsed.port === '22') ||
+      (parsed.protocol === 'git:' && parsed.port === '9418') ? '' : parsed.port;
+    if (host === 'github.com' && !port && !parsed.search) return githubIdentity(parsed.pathname);
+    return JSON.stringify([parsed.protocol, host, port, parsed.username, parsed.pathname, parsed.search]);
   }
-  repository = repository.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
-  return repository ? `${host}/${repository}`.toLowerCase() : null;
+  const [, user, rawHost, repository] = SCP_LIKE.exec(url)!;
+  const host = rawHost.toLowerCase();
+  if (host === 'github.com') return githubIdentity(repository);
+  return repository.startsWith('/')
+    ? JSON.stringify(['ssh:', host, '', user ?? '', repository, ''])
+    : JSON.stringify(['scp', host, user ?? '', repository]);
+}
+
+function githubIdentity(repository: string): string | null {
+  const slug = repository.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
+  return slug ? 'github.com/' + slug.toLowerCase() : null;
 }
 
 const lines = (text: string) =>
@@ -228,8 +234,8 @@ export async function estimateGitMove(
   for (const file of changed) {
     check();
     // Deleted files count as changes of no size.
-    bytes += await fs.lstat(path.join(root, file)).then(
-      (stat) => (stat.isFile() ? stat.size : 0),
+    bytes += await fs.lstat(path.join(root, file), { bigint: true }).then(
+      (stat) => (stat.isFile() ? Number(stat.size) : 0),
       () => 0,
     );
   }
@@ -439,9 +445,13 @@ async function includeParent(checkout: string, parts: readonly string[]): Promis
     await fs.mkdir(directory).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'EEXIST') throw error;
     });
-    const stat = await fs.lstat(directory);
+    const stat = await fs.lstat(directory, { bigint: true });
     if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
-    if ((await fs.realpath(directory)) !== directory) return null;
+    const resolved = await fs.realpath(directory);
+    if (resolved === checkout || !isRealPathWithinRoot(resolved, checkout)) return null;
+    const resolvedStat = await fs.stat(resolved, { bigint: true });
+    if (stat.ino === 0n || stat.dev === 0n || stat.dev !== resolvedStat.dev || stat.ino !== resolvedStat.ino) return null;
+    directory = resolved;
   }
   return directory;
 }

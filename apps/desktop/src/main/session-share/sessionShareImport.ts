@@ -323,6 +323,7 @@ export interface CommitShareImportRuntimeScope {
     memberPrefs?: ReadonlyMap<string, ShareImportDraftPrefs>;
     /** Canonical ACP plugin engine provider ids (`acp-plugin:<ghostId>:<harnessId>`) enabled on this computer. */
     availableAcpProviders?: ReadonlySet<string>;
+    beforeCommit?: () => void;
     /** Transcript ref path → delivered file, for transcripts the exporter kept out of the zip. */
     externalTranscripts?: ReadonlyMap<string, string>;
   };
@@ -1195,6 +1196,7 @@ export async function commitShareImport(
         ) {
           throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
         }
+        runtimeScope.migration?.beforeCommit?.();
         finalTxState.outcome = 'in-flight';
         await dbClient.tx('session.importShare', {
           session: leadSessionRow,

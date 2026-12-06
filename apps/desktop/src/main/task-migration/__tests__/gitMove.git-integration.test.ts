@@ -226,6 +226,27 @@ describe('moving only the changes of a repository', () => {
     expect(await git(target, 'diff', '--cached', '--name-status', '--', config)).toBe('D\t.env\n');
   });
 
+  it('restores nested included files when realpath spells an ordinary directory differently', async () => {
+    await write(path.join(source, '.gitignore'), 'local/\n');
+    await write(path.join(source, '.worktreeinclude'), 'local/nested/settings.txt\n');
+    await write(path.join(source, 'local', 'nested', 'settings.txt'), 'source settings\n');
+    const snapshot = await snapshotGitMove(source, artifacts, randomUUID());
+    expect(Object.keys(snapshot!.archive.files)).toContain('local/nested/settings.txt');
+    const checkout = path.join(await fs.realpath(state.root), 'target');
+    await fs.mkdir(checkout);
+    const realpath = fs.realpath.bind(fs);
+    const canonical = vi.spyOn(fs, 'realpath').mockImplementation(async (directory, options) => {
+      const resolved = await realpath(directory, options);
+      return directory === path.join(checkout, 'local') ? resolved + path.sep : resolved;
+    });
+    try {
+      await restoreByCloning(snapshot!, artifacts, checkout);
+    } finally {
+      canonical.mockRestore();
+    }
+    expect(await fs.readFile(path.join(checkout, 'local', 'nested', 'settings.txt'), 'utf8')).toBe('source settings\n');
+  });
+
   it('does not overwrite existing files or write through linked directories when restoring includes', async () => {
     await write(path.join(source, '.gitignore'), '.env\nlocal/\n');
     await write(path.join(source, '.worktreeinclude'), '.env\nlocal/settings.txt\n');
@@ -350,9 +371,12 @@ describe('remote addresses', () => {
     expect(remoteIdentity('https://github.com:443/owner/repo.git')).toBe(id);
     expect(remoteIdentity('ssh://git@github.com:22/owner/repo.git')).toBe(id);
     const custom = remoteIdentity('ssh://git@example.test:2222/team/app.git');
-    expect(custom).toBe('example.test:2222/team/app');
+    expect(remoteIdentity('ssh://git@EXAMPLE.test:2222/team/app.git')).toBe(custom);
+    expect(remoteIdentity('ssh://git@example.test:2222/Team/app.git')).not.toBe(custom);
     expect(remoteIdentity('ssh://git@example.test:3333/team/app.git')).not.toBe(custom);
     expect(remoteIdentity('git@example.test:team/app.git')).not.toBe(custom);
+    expect(remoteIdentity('git@example.test:/team/app.git')).toBe(remoteIdentity('ssh://git@example.test:22/team/app.git'));
+    expect(remoteIdentity('git@example.test:team/app.git')).not.toBe(remoteIdentity('git@example.test:/team/app.git'));
   });
 
   it('keeps the source worktree name for a Cindy branch only', () => {

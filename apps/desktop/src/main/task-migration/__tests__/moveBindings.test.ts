@@ -163,7 +163,7 @@ it('carries only pending automatic one-shot times from the source to the target'
   expect(readTaskMoveBindings(bundle, new Set(['lead']))).toBe(bundle);
   expect(() => readTaskMoveBindings({ ...bundle, schedules: [{ ...bundle.schedules[0], pendingFireAt: 'soon' }] },
     new Set(['lead']))).toThrow('MIGRATION_INVALID_MANIFEST');
-  await restoreTaskMoveBindings(bundle, new Map([['lead', 'new-task']]), { from: '/source', to: '/target' });
+  await restoreTaskMoveBindings(bundle, new Map([['lead', { sessionId: 'new-task', folders: { from: '/source', to: '/target' } }]]));
   expect(h.restoreSchedule).toHaveBeenNthCalledWith(1, expect.objectContaining({ targetSessionId: 'new-task' }),
     expect.objectContaining({ paused: false, pendingFireAt }));
 });
@@ -199,8 +199,8 @@ it('uses the live goal pause reason for packing without exporting that reason', 
 
 it('sets them up again for the tasks on the new computer, mapped to its folders and itself', async () => {
   const members = new Map([
-    ['lead', 'lead-new'],
-    ['worker', 'worker-new'],
+    ['lead', { sessionId: 'lead-new', folders: { from: '/src/proj', to: '/dst/proj' } }],
+    ['worker', { sessionId: 'worker-new', folders: { from: '/src/worker', to: '/dst/worker' } }],
   ]);
   const restored = await restoreTaskMoveBindings(
     {
@@ -219,11 +219,14 @@ it('sets them up again for the tasks on the new computer, mapped to its folders 
         },
         { id: 's2', sessionId: 'lead', paused: true, input: schedule({ name: 'Paused' }) as never },
         { id: 's9', sessionId: 'worker', paused: false, input: schedule({ name: 'Broken' }) as never },
+        { id: 's10', sessionId: 'worker', paused: false, input: schedule({ name: 'Worker check',
+          workingDir: '/src/worker/sub', inheritedProjectDir: '/src/worker',
+          preRunHook: { command: "node '/src/worker/check.mjs'" },
+        }) as never },
       ],
       goals: [{ sessionId: 'lead', ...goal } as never],
     },
     members,
-    { from: '/src/proj', to: '/dst/proj' },
   );
   const first = h.restoreSchedule.mock.calls[0][0];
   expect(first).toMatchObject({
@@ -235,6 +238,10 @@ it('sets them up again for the tasks on the new computer, mapped to its folders 
   });
   expect(first).not.toHaveProperty('inheritedProjectDir');
   expect(first).not.toHaveProperty('status');
+  expect(h.restoreSchedule).toHaveBeenCalledWith(expect.objectContaining({
+    targetSessionId: 'worker-new', workingDir: '/dst/worker/sub', inheritedProjectDir: '/dst/worker',
+    preRunHook: { command: "node '/dst/worker/check.mjs'" },
+  }), expect.anything());
   expect(h.pauseSchedule).not.toHaveBeenCalled();
   expect(h.importGoal).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -245,12 +252,11 @@ it('sets them up again for the tasks on the new computer, mapped to its folders 
       agentKind: 'codex',
     }),
   );
-  expect(restored).toEqual({ schedules: ['s1', 's2'], goals: ['lead'] });
+  expect(restored).toEqual({ schedules: ['s1', 's2', 's10'], goals: ['lead'] });
 });
 
 it('restores each source automation separately even when its visible settings match', async () => {
-  const members = new Map([['lead', 'lead-new']]);
-  const folders = { from: '/src/proj', to: '/dst/proj' };
+  const members = new Map([['lead', { sessionId: 'lead-new', folders: { from: '/src/proj', to: '/dst/proj' } }]]);
   const input = schedule({ name: 'Nightly' }) as never;
   const bundle = {
     schedules: ['s1', 's2'].map((id) => ({ id, sessionId: 'lead', paused: false, input })),
@@ -258,7 +264,7 @@ it('restores each source automation separately even when its visible settings ma
   };
   h.schedules = [schedule({ id: 'unrelated', name: 'Nightly', targetSessionId: 'lead-new' })];
 
-  expect(await restoreTaskMoveBindings(bundle, members, folders)).toEqual({
+  expect(await restoreTaskMoveBindings(bundle, members)).toEqual({
     schedules: ['s1', 's2'],
     goals: [],
   });
@@ -266,7 +272,7 @@ it('restores each source automation separately even when its visible settings ma
   expect(new Set(h.schedules.map(({ id }) => id)).size).toBe(3);
   const beforeRetry = [...h.schedules];
 
-  expect(await restoreTaskMoveBindings(bundle, members, folders)).toEqual({
+  expect(await restoreTaskMoveBindings(bundle, members)).toEqual({
     schedules: ['s1', 's2'],
     goals: [],
   });
@@ -274,8 +280,7 @@ it('restores each source automation separately even when its visible settings ma
 });
 
 it('keeps a moved automation paused if restoring it succeeds but the reply is lost', async () => {
-  const members = new Map([['lead', 'lead-new']]);
-  const folders = { from: '/src/proj', to: '/dst/proj' };
+  const members = new Map([['lead', { sessionId: 'lead-new', folders: { from: '/src/proj', to: '/dst/proj' } }]]);
   const bundle = {
     schedules: [
       { id: 's2', sessionId: 'lead', paused: true, input: schedule({ name: 'Paused' }) as never },
@@ -289,14 +294,24 @@ it('keeps a moved automation paused if restoring it succeeds but the reply is lo
     throw new Error('reply lost');
   });
 
-  expect(await restoreTaskMoveBindings(bundle, members, folders)).toEqual({ schedules: [], goals: [] });
+  expect(await restoreTaskMoveBindings(bundle, members)).toEqual({ schedules: [], goals: [] });
   expect(h.schedules).toEqual([
     expect.objectContaining({ name: 'Paused', targetSessionId: 'lead-new', status: 'paused' }),
   ]);
   const [saved] = h.schedules;
-  expect(await restoreTaskMoveBindings(bundle, members, folders)).toEqual({ schedules: ['s2'], goals: [] });
+  expect(await restoreTaskMoveBindings(bundle, members)).toEqual({ schedules: ['s2'], goals: [] });
   expect(h.schedules).toEqual([saved]);
   expect(h.pauseSchedule).not.toHaveBeenCalled();
+});
+
+it('leaves automations on the source when an older package lacks the member folder mapping', async () => {
+  const bundle = {
+    schedules: [{ id: 's1', sessionId: 'worker', paused: false, input: schedule({ workingDir: '/src/worker' }) as never }],
+    goals: [],
+  };
+  expect(await restoreTaskMoveBindings(bundle, new Map([['worker', { sessionId: 'worker-new' }]])))
+    .toEqual({ schedules: [], goals: [] });
+  expect(h.restoreSchedule).not.toHaveBeenCalled();
 });
 
 it('removes what the new computer took over and pauses what stays, with why', async () => {

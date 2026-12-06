@@ -17,8 +17,9 @@ export interface IncomingMigration {
   sourceSessionId: string;
   stage: 'receiving' | 'active' | 'cancelled';
   receiveFailed?: true;
+  commitPending?: boolean;
   workingDir: string;
-  workers?: Array<{ sessionId: string; sourceSessionId: string; workingDir: string }>;
+  workers?: Array<{ sessionId: string; sourceSessionId: string; workingDir: string; sourceWorkingDir?: string }>;
   /** Retained failed attempts; never delete or overwrite files a user may have opened. */
   retainedWorkingDirs?: string[];
   /** The copy created a new project folder, registered as a recent project once imported. */
@@ -82,11 +83,13 @@ export function migrationScope() {
               !path.isAbsolute(worker.workingDir) ||
               ('targetSessionId' in worker
                 ? !validId(worker.targetSessionId)
-                : !validId(worker.sourceSessionId)),
+                : !validId(worker.sourceSessionId) ||
+                  (worker.sourceWorkingDir !== undefined && typeof worker.sourceWorkingDir !== 'string')),
           ))) ||
       (record.kind === 'incoming'
         ? !['receiving', 'active', 'cancelled'].includes(record.stage) ||
           (record.receiveFailed !== undefined && record.receiveFailed !== true) ||
+          (record.commitPending !== undefined && typeof record.commitPending !== 'boolean') ||
           !validId(record.sourceSessionId) ||
           (record.retainedWorkingDirs !== undefined &&
             (!Array.isArray(record.retainedWorkingDirs) ||
