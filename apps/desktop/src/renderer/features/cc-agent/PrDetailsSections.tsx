@@ -205,7 +205,7 @@ export function PrDetailsSections({
           <div className="flex items-center justify-between gap-3">
             <span className="text-[var(--text-primary)]">{t('ccAgent.gitContext.pr.checks')}</span>
             <span className="tabular-nums text-[var(--text-secondary)]">
-              {t('ccAgent.gitContext.pr.checksTotal', { count: checks?.total ?? rows?.length })}
+              {t('ccAgent.gitContext.pr.checksTotal', { count: rows?.length || checks?.total })}
             </span>
           </div>
           {rows && rows.length > 0 ? (

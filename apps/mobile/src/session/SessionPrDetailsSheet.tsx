@@ -10,7 +10,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { Text } from '@/components/AppText';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useThemedStyles, type ThemeColors } from '@/theme';
-import { fontWeight, spacing, typeScale } from '@/theme/tokens';
+import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { CompanionSheet } from './CompanionSheet';
 import type { HomeSessionPrInfo } from './homeSessionPrStore';
 import { formatLocalizedSeconds } from './sessionDurationFormat';
@@ -75,7 +75,7 @@ export function SessionPrDetailsSheet({ row, deviceId, visible, onClose, onClose
         </Pressable>
         {(status?.checks || !!checks?.length) && (
           <View style={styles.section}>
-            <Text style={styles.heading}>{t('session.githubPrs.details.checks')} · {status?.checks?.total ?? checks?.length}</Text>
+            <Text style={styles.heading}>{t('session.githubPrs.details.checks')} · {checks?.length || status?.checks?.total}</Text>
             {checks?.length ? checks.map(check => {
               const elapsed = prCheckElapsedMs(check, now);
               const label = t('session.githubPrs.details.' + check.state);
@@ -111,8 +111,8 @@ export function SessionPrDetailsSheet({ row, deviceId, visible, onClose, onClose
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   body: { gap: spacing.sm, paddingVertical: spacing.md },
-  title: { fontSize: typeScale.headline, fontWeight: fontWeight.semibold, color: colors.textPrimary },
-  heading: { fontSize: typeScale.body, fontWeight: fontWeight.semibold, color: colors.textPrimary, fontVariant: ['tabular-nums'] },
+  title: { fontSize: typeScale.headline, lineHeight: lineHeight.headline, fontWeight: fontWeight.semibold, color: colors.textPrimary },
+  heading: { fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold, color: colors.textPrimary, fontVariant: ['tabular-nums'] },
   secondary: { color: colors.textSecondary, fontVariant: ['tabular-nums'] },
   section: { gap: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border, paddingTop: spacing.md },
   name: { color: colors.textPrimary },

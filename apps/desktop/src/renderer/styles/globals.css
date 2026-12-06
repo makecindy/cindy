@@ -1756,7 +1756,6 @@ body.resizing-pane [data-ghost-webview] {
   0%, 100% { opacity: 0.06; }
   50% { opacity: 0.24; }
 }
-[data-app-hidden='true'] .pr-glyph-breath { animation-play-state: paused; }
 
 /* Sidebar project icon running ring — registered loop (exceptions/motion.md).
    Understated concentric rounded-square hairline with a 1px breathing gap
@@ -1965,6 +1964,7 @@ body.resizing-pane [data-ghost-webview] {
    不得纳入冻结清单」原则移出 —— 冻在中途帧会让状态栏停在半暗。 */
 [data-app-hidden='true'] .session-status-breathing,
 [data-app-hidden='true'] .project-icon-running-ring,
+[data-app-hidden='true'] .pr-glyph-breath,
 [data-app-hidden='true'] .thinking-dot,
 [data-app-hidden='true'] .star-main,
 [data-app-hidden='true'] .star-spark-a,

@@ -111,15 +111,71 @@ const CHECK_ORDER: Readonly<Record<PrCheckState, number>> = {
   skipped: 4,
 };
 
+export interface PrCheckRunIdentity {
+  __typename?: string;
+  databaseId?: number | null;
+  name?: string | null;
+  checkSuite?: {
+    databaseId?: number | null;
+    app?: { slug?: string | null } | null;
+    workflowRun?: { workflow?: { databaseId?: number | null } | null } | null;
+  } | null;
+}
+
+/** Stable job identity; null keeps the run ungrouped (raw counts) rather than risk merging jobs. */
+function checkRunKey(node: PrCheckRunIdentity): string | null {
+  const slug = node.checkSuite?.app?.slug;
+  if (!slug || !node.name) return null;
+  const workflowRun = node.checkSuite?.workflowRun;
+  // Workflow display names are not unique; only the workflow id separates same-named workflows.
+  if (workflowRun || slug === 'github-actions') {
+    const workflowId = workflowRun?.workflow?.databaseId;
+    if (typeof workflowId !== 'number' || !Number.isSafeInteger(workflowId)) return null;
+    return [slug, workflowId, node.name].join('\u0000');
+  }
+  return [slug, '', node.name].join('\u0000');
+}
+
+export function supersededPrCheckRuns<Node extends PrCheckRunIdentity>(nodes: readonly Node[]): Set<Node> {
+  // key → suite id → runs of that suite and their newest run id.
+  const groups = new Map<string, Map<number, { newest: number; runs: Node[] }>>();
+  for (const node of nodes) {
+    if (node.__typename !== 'CheckRun') continue;
+    const id = node.databaseId;
+    const suiteId = node.checkSuite?.databaseId;
+    const key = checkRunKey(node);
+    if (key === null || typeof id !== 'number' || !Number.isSafeInteger(id)) continue;
+    if (typeof suiteId !== 'number' || !Number.isSafeInteger(suiteId)) continue;
+    const suites = groups.get(key) ?? new Map<number, { newest: number; runs: Node[] }>();
+    const suite = suites.get(suiteId) ?? { newest: id, runs: [] };
+    suite.newest = Math.max(suite.newest, id);
+    suite.runs.push(node);
+    suites.set(suiteId, suite);
+    groups.set(key, suites);
+  }
+  const superseded = new Set<Node>();
+  for (const suites of groups.values()) {
+    if (suites.size < 2) continue;
+    const current = Math.max(...[...suites.values()].map((suite) => suite.newest));
+    for (const suite of suites.values()) {
+      if (suite.newest === current) continue;
+      for (const run of suite.runs) superseded.add(run);
+    }
+  }
+  return superseded;
+}
+
 /**
  * PR head 上的全部 Check：失败置顶，其次运行中、排队，最后通过与跳过；同组按名字排序。
- * 每条运行都列出：仅凭名字无法区分「同名的两个 workflow」和「同一 job 重跑」，去重可能藏掉失败项。
+ * 与顶栏汇总一样，仅在应用、工作流和检查组身份充分时排除过时运行。
  */
 export function normalizePrChecks(ref: PrIdentity, raw: unknown): PrCheckItem[] {
   if (!Array.isArray(raw)) return [];
   const items: PrCheckItem[] = [];
-  for (const row of raw) {
-    if (!isRow(row)) continue;
+  const rows = raw.filter(isRow);
+  const superseded = supersededPrCheckRuns(rows);
+  for (const row of rows) {
+    if (superseded.has(row)) continue;
     if (row.__typename === 'StatusContext') {
       const name = text(row.context);
       if (!name) continue;
@@ -247,6 +303,7 @@ export function prDetailRequestArgs(
     pr: { repo: `${ref.owner}/${ref.repo}`, number: ref.prNumber },
     kind,
     limit: PR_DETAIL_PAGE,
+    view: 'panel',
     ...(options.after ? { after: options.after } : options.refresh ? { freshness: 'refresh' } : {}),
   };
 }
@@ -355,6 +412,12 @@ export class PrDetailsCache {
     const result = readPrDetails(ref, kinds, read, {
       refresh: !!previous && previous.signature !== signature,
       headSha: status.headSha,
+    }).then(details => {
+      // Older hosts omit suite identity. Keep the summary if their list still includes historical runs.
+      if (status.checks && details.checks && details.checks.length > status.checks.total) {
+        return { ...details, checks: null };
+      }
+      return details;
     });
     const entry = { signature, expires: Infinity, result };
     this.entries.delete(key);

@@ -68,6 +68,20 @@ const run = (
 });
 
 describe('normalizePrChecks', () => {
+  it('只排除同一工作流中被取代的检查组，保留新组内的同名运行', () => {
+    const check = (databaseId: number, suiteId: number, workflowId: number, conclusion: string) => ({
+      ...run('shard', 'COMPLETED', conclusion, { databaseId }),
+      checkSuite: { databaseId: suiteId, app: { slug: 'github-actions' }, workflowRun: { workflow: { databaseId: workflowId, name: 'CI' } } },
+    });
+    expect(normalizePrChecks(ref, [
+      check(1, 10, 100, 'CANCELLED'),
+      check(2, 11, 100, 'SUCCESS'),
+      check(3, 11, 100, 'SKIPPED'),
+      check(4, 12, 101, 'FAILURE'),
+    ]).map(({ id, state }) => [id, state])).toEqual([
+      ['run-shard-4', 'failed'], ['run-shard-2', 'passed'], ['run-shard-3', 'skipped'],
+    ]);
+  });
   it.each([
     ['COMPLETED', 'SUCCESS', 'passed'],
     ['COMPLETED', 'NEUTRAL', 'skipped'],
@@ -231,9 +245,9 @@ describe('readPrDetails', () => {
     );
     expect(details).toEqual({ checks: null, reviewers: [{ login: 'mia', verdict: 'changesRequested' }] });
     expect(calls).toEqual([
-      { pr: { repo: 'Acme/app', number: 7 }, kind: 'checks', limit: 100, freshness: 'refresh' },
-      { pr: { repo: 'Acme/app', number: 7 }, kind: 'reviews', limit: 100, freshness: 'refresh' },
-      { pr: { repo: 'Acme/app', number: 7 }, kind: 'reviews', limit: 100, after: 'p2' },
+      { pr: { repo: 'Acme/app', number: 7 }, kind: 'checks', limit: 100, view: 'panel', freshness: 'refresh' },
+      { pr: { repo: 'Acme/app', number: 7 }, kind: 'reviews', limit: 100, view: 'panel', freshness: 'refresh' },
+      { pr: { repo: 'Acme/app', number: 7 }, kind: 'reviews', limit: 100, view: 'panel', after: 'p2' },
     ]);
   });
 
@@ -246,7 +260,7 @@ describe('readPrDetails', () => {
     });
     expect(await readPrDetails(ref, [], read)).toEqual({ checks: null, reviewers: null });
     expect(called).toBe(0);
-    expect(prDetailRequestArgs(ref, 'checks')).toEqual({ pr: { repo: 'Acme/app', number: 7 }, kind: 'checks', limit: 100 });
+    expect(prDetailRequestArgs(ref, 'checks')).toEqual({ pr: { repo: 'Acme/app', number: 7 }, kind: 'checks', limit: 100, view: 'panel' });
   });
 
   it('normalizePrDetail 保持未知为 null 而不是空列表', () => {
@@ -333,6 +347,18 @@ describe('prCheckElapsedMs / prChecksInFlight', () => {
 });
 
 describe('PrDetailsCache through repeated panel opens', () => {
+  it('旧宿主给出多于汇总的检查时保留汇总，避免旧运行混入', async () => {
+    const cache = new PrDetailsCache();
+    const status = ok({ checks: { total: 1, failed: 0, pending: 0, passed: 1, skipped: 0 } });
+    const details = await cache.read('device', ref, status, async args => ({
+      ok: true,
+      head_sha: status.headSha,
+      has_more: false,
+      items: args.kind === 'checks' ? [run('unit', 'COMPLETED', 'CANCELLED'), run('unit', 'COMPLETED', 'SUCCESS')] : [],
+    }));
+    expect(details).toEqual({ checks: null, reviewers: [] });
+  });
+
   it.each([['open', 60_000], ['merged', 600_000], ['closed', 600_000]] as const)(
     '%s 复用并发和有效期内的查询，账号和设备独立', async (state, ttl) => {
       vi.useFakeTimers();
