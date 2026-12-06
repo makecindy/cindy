@@ -258,19 +258,21 @@ jobs:
       # skips Electron downloads and points at a stub for unit-test jobs.
       - name: Install Electron for Windows credential integration
         if: matrix.os == 'windows-latest'
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: ''
-          ELECTRON_OVERRIDE_DIST_PATH: ''
-        run: node node_modules/electron/install.js
+        shell: pwsh
+        run: |
+          Remove-Item Env:ELECTRON_SKIP_BINARY_DOWNLOAD -ErrorAction SilentlyContinue
+          Remove-Item Env:ELECTRON_OVERRIDE_DIST_PATH -ErrorAction SilentlyContinue
+          node node_modules/electron/install.js
       - name: Run Host regressions
         if: matrix.os != 'windows-latest'
         run: pnpm --filter @cindy/host test
       - name: Run Host regressions with Electron
         if: matrix.os == 'windows-latest'
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: ''
-          ELECTRON_OVERRIDE_DIST_PATH: ''
-        run: pnpm --filter @cindy/host test
+        shell: pwsh
+        run: |
+          Remove-Item Env:ELECTRON_SKIP_BINARY_DOWNLOAD -ErrorAction SilentlyContinue
+          Remove-Item Env:ELECTRON_OVERRIDE_DIST_PATH -ErrorAction SilentlyContinue
+          pnpm --filter @cindy/host test
       # Types are platform independent: once is enough. A shared desktop body that
       # gains a port wired only in the desktop assembly passes the desktop checks
       # and fails here instead of at runtime in the Host.
