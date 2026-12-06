@@ -1867,6 +1867,7 @@ function installHostClientMode(): boolean {
   applyHostAuthStateImpl = (auth: authManager.AuthState): Promise<void> => {
     const nextOwner = auth.isAuthenticated && auth.user?.id ? auth.user.id : null;
     authManager.receiveHostAuthState(auth);
+    eventBridge.refreshOwner();
     const ownerChanged = ghostMirrors?.updateOwner(auth) ?? (nextOwner !== lastHostAuthOwner);
     if (ownerChanged) acceptHostOwnerChange(auth);
     if (ownerChanged) refreshHostOwnerCaches(auth);
@@ -1877,6 +1878,7 @@ function installHostClientMode(): boolean {
     baseUrl: delegation.baseUrl,
     token: delegation.token,
     instanceId: delegation.instanceId,
+    owner: projectWindowOwnerStamp,
     beforeEvents: async (signal) => {
       // A (re)connected stream may face another Host build: negotiate again on next use.
       ipcProxy.invalidate();
