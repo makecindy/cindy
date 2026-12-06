@@ -2581,8 +2581,7 @@ function handleResult(
   // 之前读到的正是本轮 streamed 累计;真正的空网关响应该累计也为 0, 不影响判定。
   const isRefusalStop =
     isSafetyRefusalStopReason(msg.stop_reason) ||
-    ctx.turn.pendingRefusal != null ||
-    ctx.turn.pendingApiError?.safetyRefusal === true;
+    ctx.turn.pendingRefusal != null;
   const emitted = ctx.turn.uiEmittedText;
   const full = !msg.is_error && !isRefusalStop && typeof msg.result === 'string'
     ? stripInternalWebCitations(msg.result)
@@ -2987,6 +2986,7 @@ function handleResult(
     const errorStatus = resultSignals.errorStatus ?? pendingApiError?.errorStatus;
     const isSafetyRefusal =
       isRefusalStop ||
+      pendingApiError?.safetyRefusal === true ||
       [rawResult, errDetail, pendingApiError?.message].some((candidate) =>
         Boolean(candidate && isProviderSafetyRefusalError(candidate)),
       );

@@ -1026,7 +1026,11 @@ describe('Claude Code translator is_error result guard', () => {
     expect((done?.data as Record<string, unknown>)?.result).toBe('');
   });
 
-  it('reports a structured refusal after the SDK adds retry details to the same API error', async () => {
+  it.each([
+    { outcome: 'fails', isError: true, stopReason: 'end_turn', result: 'API request failed', refusal: true },
+    { outcome: 'succeeds', isError: false, stopReason: 'end_turn', result: 'Recovered after retry.', refusal: false },
+    { outcome: 'explicitly refuses', isError: false, stopReason: 'refusal', result: 'Blocked response text', refusal: true },
+  ])('settles a provisional refusal when the SDK reports that the turn $outcome', async ({ isError, stopReason, result, refusal }) => {
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(new UsageTracker(), 'anthropic');
     translateSdkMessage(
@@ -1060,28 +1064,34 @@ describe('Claude Code translator is_error result guard', () => {
     translateSdkMessage(
       {
         type: 'result',
-        is_error: true,
-        result: 'API request failed',
-        stop_reason: 'end_turn',
-        usage: { input_tokens: 50, output_tokens: 0 },
+        is_error: isError,
+        result,
+        stop_reason: stopReason,
+        usage: { input_tokens: 50, output_tokens: 5 },
       } as never,
       queue,
       ctx,
     );
 
     const events = await drain(queue);
-    const errors = events.filter((event) => event.type === 'error');
-    expect(errors.map((event) => event.data)).toMatchObject([
-      { isTerminal: false, willRetry: true },
-      {
+    const errors = events.filter((event) => event.type === 'error').map((event) => event.data);
+    expect(errors).toHaveLength(refusal ? 2 : 1);
+    expect(errors[0]).toMatchObject({ isTerminal: false, willRetry: true });
+    if (refusal) {
+      expect(errors[1]).toMatchObject({
         message: 'Blocked',
         isTerminal: true,
         reason: 'provider-safety-refusal',
         refusalCategory: 'reasoning_extraction',
-        retryAttempt: 1,
-        maxRetries: 1,
-      },
-    ]);
+        ...(isError ? { retryAttempt: 1, maxRetries: 1 } : {}),
+      });
+      expect(events.filter((event) => event.type === 'text')).toEqual([]);
+    } else {
+      expect(events.find((event) => event.type === 'text')?.data).toMatchObject({ text: result });
+    }
+    expect(events.find((event) => event.type === 'done')?.data).toMatchObject({
+      result: refusal && !isError ? '' : result,
+    });
   });
 
   it('drops stale refusal metadata when a later API-error envelope is not a refusal', async () => {
