@@ -164,7 +164,8 @@ vi.mock('../placement.js', () => {
     writeProviderStrategy: async (providerId: string, strategy: string) => { h.strategies[providerId] = strategy; },
   };
 });
-vi.mock('../apiKeyMembers.js', () => ({
+vi.mock('../apiKeyMembers.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../apiKeyMembers.js')>(),
   apiKeyMemberForConnection: (id: string) => h.apiMembers.find(member => member.connectionId === id),
   apiKeyPoolMember: (id: string) => h.apiMembers.find(member => member.id === id),
   apiKeyPoolMembers: (provider: string) => h.apiMembers.filter(member => member.providerId === provider),
