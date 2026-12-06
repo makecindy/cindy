@@ -1549,15 +1549,20 @@ it('discovers native app settings in all three harnesses and rejects invalid or 
   }
 });
 
-// Regression: Desktop's createAppSettingsService wraps a section result under
-// result. Preserve that production wire shape through the MCP boundary.
-// Bug: #9007 memory conflict action was flattened before reaching the caller.
-// Existing helper coverage used a synthetic flat callback and missed the wrapper.
-// Minimal failure: a memory update returns { result: { conflictingFields, requires } }.
-// tier: unit (MCP wire).
-it('preserves the wrapped memory conflict result from the app settings service', async () => {
+// Regression: the real Desktop service returns a failed envelope whose result
+// carries the memory conflict details. Preserve that error branch over MCP wire.
+// Bug/rule: #9007 requires the memory section conflict to remain actionable.
+// Existing coverage had a success-shaped mock and could not detect errorPayload loss.
+// Minimal failure: maker=true and a Claude/Codex native-memory patch.
+// tier: integration (MCP wire consuming the production app-settings service envelope).
+it('preserves the production memory conflict error envelope over MCP wire', async () => {
   const settings = vi.fn(async () => ({
+    ok: false,
+    errorCode: 'MEMORY_SETTINGS_CONFLICT',
+    message: 'Cindy 记忆开启时不能同时修改 Claude Code 或 Codex 原生记忆。请先将 maker 设为 false。',
     result: {
+      ok: false,
+      errorCode: 'MEMORY_SETTINGS_CONFLICT',
       conflictingFields: ['claudeCode', 'codex'],
       requires: { maker: false },
     },
@@ -1568,12 +1573,26 @@ it('preserves the wrapped memory conflict result from the app settings service',
   const client = new Client({ name: 'memory-conflict-test', version: '1' });
   await Promise.all([server.connect(st), client.connect(ct)]);
   try {
-    const payload = parsePayload(await client.callTool({ name: 'call_tool', arguments: {
+    const wire = await client.callTool({ name: 'call_tool', arguments: {
       name: 'update_app_settings', args: { section: 'memory', patch: { maker: true, claudeCode: true, codex: true } },
-    } }));
-    expect(payload).toMatchObject({ ok: true, data: { result: {
-      conflictingFields: ['claudeCode', 'codex'], requires: { maker: false },
-    } } });
+    } });
+    expect(wire.isError).toBe(true);
+    const payload = parsePayload(wire);
+    expect(payload).toMatchObject({
+      ok: false,
+      errorCode: 'MEMORY_SETTINGS_CONFLICT',
+      data: {
+        result: {
+          conflictingFields: ['claudeCode', 'codex'],
+          requires: { maker: false },
+        },
+        hint: expect.stringContaining('maker'),
+      },
+    });
+    expect(settings).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      operation: 'update', section: 'memory',
+      patch: { maker: true, claudeCode: true, codex: true },
+    }));
   } finally { await client.close(); await server.close(); }
 });
 
