@@ -263,6 +263,18 @@ Cindy 按工具调用里的名称和参数显示卡片，并在用户同意后�
 
 插件引擎目前不加入多机供应商组或备用机委托。
 
+账号用量、登录及供应商设置的接入见[账号、用量与联调（§4.6.4.2）](#4642-账号用量与联调)。
+
+## 4.6.4.1 同账号本机应用的工具限制模式
+
+引擎能完全关闭自带工具时，可在 `PUT /harnesses` 的可用条目里同时发布 `remoteWorkspace: true` 和 `hostToolsOnly: true`。Cindy 对这类应用任务同时传入 `--cindy-remote-workspace` 与 `--cindy-host-tools-only`。
+
+- 在该进程中禁用自带读写、命令、联网、子代理、用户配置中声明的 MCP 及其他工具。只注册 ACP 会话请求 `mcpServers` 提供的唯一 HTTP MCP。使用本次进程自己的配置，保留模型登录。若无法满足，请拒绝启动或拒绝会话请求。
+- 在 `session/new`、`session/resume` 或 `session/load`，接收 `_meta.cindy.hostToolsOnly: true` 及 `_meta.cindy.storageDirectory`。把应用会话历史放在这个宿主分配的目录，拒绝恢复目录之外的会话。只有应用限制生效、MCP 初始化完成后，才在会话结果返回 `_meta.cindy.hostToolsOnly: true`。未确认时 Cindy 会结束进程。
+- 在工具调用通知及权限请求中，用 `name: "mcp:<server>:<tool>"` 标识应用工具。后续 `tool_call_update` 可以用已报告的 `toolCallId` 关联。Cindy 拒绝其他工具的权限请求，收到越界调用报告时结束会话。插件入口本身负责在工具执行前禁用这些能力。
+
+## 4.6.4.2 账号、用量与联调
+
 ### 显示账号用量
 
 当引擎可用，并且主 Node worker 使用 `json-rpc-stdio` 时，可以在 `PUT /harnesses` 对应条目设置
@@ -376,11 +388,3 @@ Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引�
 `subagent_update`（`update.sessionId` 是子会话 ID），随后在子会话的
 `session/update` 中上报公开消息、工具调用和结果。Cindy 按父任务保存这些记录。
 同一个子会话可以继续工作；发布新的 `state` 即可。仅当客户端声明该能力时发送这些通知。
-
-## 4.6.4.1 同账号本机应用的工具限制模式
-
-引擎能完全关闭自带工具时，可在 `PUT /harnesses` 的可用条目里同时发布 `remoteWorkspace: true` 和 `hostToolsOnly: true`。Cindy 对这类应用任务同时传入 `--cindy-remote-workspace` 与 `--cindy-host-tools-only`。
-
-- 在该进程中禁用自带读写、命令、联网、子代理、用户配置中声明的 MCP 及其他工具。只注册 ACP 会话请求 `mcpServers` 提供的唯一 HTTP MCP。使用本次进程自己的配置，保留模型登录。若无法满足，请拒绝启动或拒绝会话请求。
-- 在 `session/new`、`session/resume` 或 `session/load`，接收 `_meta.cindy.hostToolsOnly: true` 及 `_meta.cindy.storageDirectory`。把应用会话历史放在这个宿主分配的目录，拒绝恢复目录之外的会话。只有应用限制生效、MCP 初始化完成后，才在会话结果返回 `_meta.cindy.hostToolsOnly: true`。未确认时 Cindy 会结束进程。
-- 在工具调用通知及权限请求中，用 `name: "mcp:<server>:<tool>"` 标识应用工具。后续 `tool_call_update` 可以用已报告的 `toolCallId` 关联。Cindy 拒绝其他工具的权限请求，收到越界调用报告时结束会话。插件入口本身负责在工具执行前禁用这些能力。
