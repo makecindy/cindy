@@ -431,11 +431,8 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return false;
       throw error;
     }
-    if (ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source)
-      || isPluginManagedSkillPath(source, ports.getManagedSkillRoots())) {
-      throwIpcError('PERMISSION_DENIED', 'Published source is no longer available');
-    }
-    return true;
+    return !ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source)
+      && !isPluginManagedSkillPath(source, ports.getManagedSkillRoots());
   }
 
   function assertFileIdentity(file: SkillScanGrants['files'][number]) {

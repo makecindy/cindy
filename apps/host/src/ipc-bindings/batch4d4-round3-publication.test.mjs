@@ -157,10 +157,11 @@ async function fixture(context, controls = {}) {
     }
     if (deleted || controls.missing) return reply({error:{code:'SKILL_NOT_FOUND'}},404);
     if (route.includes('/files?')) {
+      if (controls.historyUnavailable) return reply({error:{code:'VERSION_NOT_FOUND'}},404);
       const md='---\nname: renamed\ndescription: publish fixture\nversion: 1.1.0\n---\nhello\n';
-      return reply({slug:name,version:'1.1.0',files:[{path:'SKILL.md',size:Buffer.byteLength(md),sha256:digest(md),language:'markdown',truncated:false}]});
+      return reply({slug:name,version:'1.1.0',files:[{path:'SKILL.md',size:Buffer.byteLength(md),sha256:digest(controls.historyMismatch ? 'different upload' : md),language:'markdown',truncated:false}]});
     }
-    return reply({slug:name,version:'1.1.0',visibility:'public',owner:{slug:'fixture-author',name:'Fixture'},isMine:true});
+    return reply({slug:name,version:controls.hubVersion ?? '1.1.0',visibility:'public',owner:{slug:'fixture-author',name:'Fixture'},isMine:true});
   });
   const hubUrl = await listen(t, hub);
   const logs = [];
@@ -551,31 +552,106 @@ test('successful publication records published origin for a previously installed
   assert.deepEqual(f.stages(), []);
 });
 
-test('recovery finishes the snapshot after the registry write has already landed', { timeout: 5000 }, async t => {
+test('source removal immediately after the registry write does not interrupt the snapshot', { timeout: 5000 }, async t => {
   const f = await fixture(t);
-  const snapshot = getSnapshotPath(f.name, f.owner.dataOwnerId);
+  const moved = f.absolutePath + '-moved';
+  const registryPath = path.join(f.profile, 'skillhub', 'manifests', f.name + '.json');
   const rename = fs.renameSync;
   const stub = t.mock.method(fs, 'renameSync', (from, to) => {
-    if (to === snapshot) throw Object.assign(new Error('Fixture snapshot I/O failure'), { code: 'EIO' });
-    return rename(from, to);
+    const result = rename(from, to);
+    if (to === registryPath) rename(f.absolutePath, moved);
+    return result;
   });
   try {
     assert.equal((await f.publish()).success, true);
   } finally {
     stub.mock.restore();
   }
-  assert.equal(f.stages().length, 1);
-  assert.equal(fs.existsSync(snapshot), false);
-  const applied = await registry.getInstall(f.name, f.absolutePath);
-  assert.equal(applied?.origin, 'published');
-  assert.equal(applied?.version, '1.1.0');
-
-  assert.equal((await f.resetRoute()).success, true);
-  assert.deepEqual(f.stages(), []);
-  assert.deepEqual(await registry.getInstall(f.name, f.absolutePath), applied);
+  assert.equal(fs.existsSync(f.absolutePath), false);
+  assert.equal((await registry.getInstall(f.name, f.absolutePath))?.version, '1.1.0');
+  const snapshot = getSnapshotPath(f.name, f.owner.dataOwnerId);
   assert.match(fs.readFileSync(path.join(snapshot, 'SKILL.md'), 'utf8'), /^version: 1\.1\.0$/m);
+  assert.doesNotMatch(fs.readFileSync(path.join(moved, 'SKILL.md'), 'utf8'), /^version:/m);
+  assert.deepEqual(f.stages(), []);
   assert.equal(f.commits.length, 1);
 });
+
+for (const state of ['current', 'superseded', 'newer baseline']) {
+  test('recovery after the registry write, with no source and a ' + state + ' publication', { timeout: 5000 }, async t => {
+    const controls = {};
+    const f = await fixture(t, controls);
+    const snapshot = getSnapshotPath(f.name, f.owner.dataOwnerId);
+    const rename = fs.renameSync;
+    const stub = t.mock.method(fs, 'renameSync', (from, to) => {
+      if (to === snapshot) throw Object.assign(new Error('Fixture snapshot I/O failure'), { code: 'EIO' });
+      return rename(from, to);
+    });
+    try {
+      assert.equal((await f.publish()).success, true);
+    } finally {
+      stub.mock.restore();
+    }
+    assert.equal(f.stages().length, 1);
+    assert.equal(fs.existsSync(snapshot), false);
+    const applied = await registry.getInstall(f.name, f.absolutePath);
+    assert.equal(applied?.origin, 'published');
+    assert.equal(applied?.version, '1.1.0');
+
+    fs.renameSync(f.absolutePath, f.absolutePath + '-moved');
+    if (state !== 'current') controls.hubVersion = '1.2.0';
+    const snapshotMd = path.join(snapshot, 'SKILL.md');
+    if (state === 'newer baseline') {
+      fs.mkdirSync(snapshot, { recursive: true });
+      fs.writeFileSync(snapshotMd, 'version: 1.2.0\n');
+    }
+    assert.equal((await f.resetRoute()).success, true);
+    assert.deepEqual(f.stages(), []);
+    assert.deepEqual(await registry.getInstall(f.name, f.absolutePath), applied);
+    assert.match(fs.readFileSync(snapshotMd, 'utf8'), state === 'newer baseline' ? /^version: 1\.2\.0$/m : /^version: 1\.1\.0$/m);
+    assert.equal(f.commits.length, 1);
+  });
+}
+
+test('an exact historical match releases the slug without creating an old local baseline', { timeout: 5000 }, async t => {
+  const controls = { holdCommit: true };
+  const f = await fixture(t, controls);
+  const md = path.join(f.absolutePath, 'SKILL.md');
+  const original = fs.readFileSync(md, 'utf8');
+  assert.equal((await f.publish()).success, true);
+  assert.equal(f.stages().length, 1);
+
+  controls.hubVersion = '1.2.0';
+  assert.equal((await f.resetRoute()).success, true);
+  assert.equal(f.requestsOf('GET', '/files?version=1.1.0&includeHashes=1'), 1);
+  assert.deepEqual(f.stages(), []);
+  assert.equal(await registry.getInstall(f.name, f.absolutePath), null);
+  const snapshot = getSnapshotPath(f.name, f.owner.dataOwnerId);
+  assert.equal(fs.existsSync(snapshot), false);
+  assert.equal(fs.readFileSync(md, 'utf8'), original);
+  assert.equal(f.commits.length, 1);
+});
+
+for (const [label, hubVersion, history] of [
+  ['different contents', '1.2.0', { historyMismatch: true }],
+  ['missing history', '1.2.0', { historyUnavailable: true }],
+  ['an older release', '1.0.0', {}],
+  ['an ambiguous version', '1_2_0', {}],
+]) {
+  test('inconclusive supersession (' + label + ') retains the receipt', { timeout: 5000 }, async t => {
+    const controls = { holdCommit: true };
+    const f = await fixture(t, controls);
+    assert.equal((await f.publish()).success, true);
+    const stages = f.stages();
+    assert.equal(stages.length, 1);
+
+    Object.assign(controls, history, { hubVersion });
+    assert.equal((await f.resetRoute()).success, true);
+    assert.deepEqual(f.stages(), stages);
+    assert.equal((await capture(f.publish())).code, 'REMOTE_RESULT_UNKNOWN');
+    assert.equal(await registry.getInstall(f.name, f.absolutePath), null);
+    assert.equal(f.commits.length, 1);
+  });
+}
 
 
 test('refused before dispatch must not wedge a first publication',async t=>{

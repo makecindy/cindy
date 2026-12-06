@@ -16,6 +16,7 @@ import { SkillhubMarketService, type SkillhubMarketFetcher, type SetPublishedVis
 import { publishedManifest } from '../../../desktop/src/main/skillhub/publishedComparison.js';
 import { computeFolderHash } from '../../../desktop/src/main/skillhub/folderHash.js';
 import { registryService } from '../../../desktop/src/main/skillhub/registry/index.js';
+import type { StoredInstall } from '../../../desktop/src/main/skillhub/registry/types.js';
 import {
   SkillPublishServiceCore, type PublishParams, type PublishProgressEvent,
   type PublishReceipt, type SkillPublishPorts,
@@ -69,6 +70,17 @@ interface PendingVisibility {
 type Pending = PendingPublication | PendingVisibility;
 
 class PublicationSourceUnavailable extends Error {}
+
+type PublicationProof = { state: 'current' | 'superseded'; authorId: string };
+
+function isLaterRelease(current: string | null | undefined, previous: string): boolean {
+  const release = /^\d+\.\d+\.\d+$/;
+  if (!current || current.length > 128 || !release.test(current) || !release.test(previous)) return false;
+  const currentParts = current.split('.').map(part => BigInt(part));
+  const previousParts = previous.split('.').map(part => BigInt(part));
+  const firstDifference = currentParts.findIndex((part, index) => part !== previousParts[index]);
+  return firstDifference !== -1 && currentParts[firstDifference]! > previousParts[firstDifference]!;
+}
 
 function directory(dir: string, create: boolean, check: () => void): boolean {
   try {
@@ -231,59 +243,76 @@ export function createSkillhubPublication(
     }
   }
 
-  async function finalize(ctx: Context, dir: string, receipt: PendingPublication, checkScope: () => void) {
+  async function finalize(ctx: Context, dir: string, receipt: PendingPublication, checkScope: () => void, proof?: PublicationProof) {
     const source = path.join(dir, 'snapshot');
-    const check = () => {
+    const repairOnly = proof?.state === 'superseded';
+    const checkSource = () => {
       checkScope();
       if (!service.isPublicationSourceCurrent(ctx, receipt.source, receipt.identity, receipt.project)) {
         throw new PublicationSourceUnavailable();
       }
     };
-    try {
-      check();
-      if (!directory(source, false, check) || await computeFolderHash(source) !== receipt.folderHash) {
-        throw new Error('Publication snapshot changed');
-      }
+
+    const prepareLocal = async () => {
+      checkScope();
       const actual = getSnapshotPath(receipt.name, ctx.owner.dataOwnerId);
+      const existingSnapshot = () => directory(path.dirname(actual), false, checkScope) && directory(actual, false, checkScope)
+        ? physicalIdentity(actual) : null;
+      const snapshotIdentity = repairOnly ? existingSnapshot() : null;
+      if (snapshotIdentity !== null) {
+        const currentHash = await computeFolderHash(actual);
+        checkScope();
+        if (existingSnapshot() !== snapshotIdentity) throw new Error('Publication baseline changed');
+        const previousHash = (receipt.previousInstall as StoredInstall | null | undefined)?.folderHash;
+        if (currentHash === receipt.folderHash || currentHash !== previousHash) return () => {};
+      }
+      if (!directory(source, false, checkScope)) throw new Error('Missing publication snapshot');
       const temporary = path.join(dir, 'next-snapshot');
       const backup = path.join(dir, 'previous-snapshot');
-      check();
       fs.rmSync(temporary, { recursive: true, force: true });
-      stagePublishSnapshot(source, temporary, check);
+      stagePublishSnapshot(source, temporary, checkScope);
       if (await computeFolderHash(temporary) !== receipt.folderHash) throw new Error('Publication snapshot changed');
-
-      const now = Math.floor(Date.now() / 1000);
-      await registryService.commitPublishedInstall(receipt.name, receipt.source, {
-        authorId: receipt.authorId, version: receipt.version, folderHash: receipt.folderHash,
-        origin: 'published', updatedAt: now, installedAt: now,
-        ...(receipt.catalogScope !== undefined && { catalogScope: receipt.catalogScope ?? undefined }),
-      }, receipt.previousInstall, check, () => {
-        directory(path.dirname(actual), true, check);
-        if (directory(actual, false, check)) {
+      return () => {
+        if (repairOnly && existingSnapshot() !== snapshotIdentity) throw new Error('Publication baseline changed');
+        directory(path.dirname(actual), true, checkScope);
+        if (directory(actual, false, checkScope)) {
           fs.rmSync(backup, { recursive: true, force: true });
           renameSyncWithRetry(actual, backup);
         }
         try { renameSyncWithRetry(temporary, actual); }
         catch (error) {
-          if (directory(backup, false, check)) renameSyncWithRetry(backup, actual);
+          if (directory(backup, false, checkScope)) renameSyncWithRetry(backup, actual);
           throw error;
         }
-        // Keep live edits made during upload or hold. The immutable published snapshot
-        // still describes the uploaded version, so the UI can report such edits.
-        if (receipt.editedVersion) {
-          const realRoot = fs.realpathSync.native(receipt.source);
-          const md = path.join(realRoot, 'SKILL.md');
-          if (digest(readPublishFile(realRoot, md)) === receipt.previousMd) {
-            const content = readPublishFile(fs.realpathSync.native(source), path.join(source, 'SKILL.md')).toString('utf8');
-            const verify = () => {
-              check();
-              if (digest(readPublishFile(realRoot, md)) !== receipt.previousMd) throw new Error('Skill content changed');
-            };
-            const mode = Number(fs.lstatSync(md, { bigint: true }).mode & 0o777n);
-            writePublicationFile(md, content, verify, mode);
-          }
-        }
-      });
+        if (!repairOnly && receipt.editedVersion) updateLiveVersion(actual);
+      };
+    };
+
+    function updateLiveVersion(snapshot: string) {
+      try {
+        checkSource();
+        const realRoot = fs.realpathSync.native(receipt.source);
+        const md = path.join(realRoot, 'SKILL.md');
+        if (digest(readPublishFile(realRoot, md)) !== receipt.previousMd) return;
+        const content = readPublishFile(fs.realpathSync.native(snapshot), path.join(snapshot, 'SKILL.md')).toString('utf8');
+        const verify = () => {
+          checkSource();
+          if (digest(readPublishFile(realRoot, md)) !== receipt.previousMd) throw new Error('Skill content changed');
+        };
+        const mode = Number(fs.lstatSync(md, { bigint: true }).mode & 0o777n);
+        writePublicationFile(md, content, verify, mode);
+      } catch (error) {
+        if (!(error instanceof PublicationSourceUnavailable) && !missing(error)) throw error;
+      }
+    }
+
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      await registryService.commitPublishedInstall(receipt.name, receipt.source, {
+        authorId: proof?.authorId ?? receipt.authorId, version: receipt.version, folderHash: receipt.folderHash,
+        origin: 'published', updatedAt: now, installedAt: now,
+        ...(receipt.catalogScope !== undefined && { catalogScope: receipt.catalogScope ?? undefined }),
+      }, receipt.previousInstall, { checkScope, checkSource, repairOnly, receiptAuthorId: receipt.authorId }, prepareLocal);
     } catch (error) {
       if (!(error instanceof PublicationSourceUnavailable)) throw error;
     }
@@ -291,16 +320,19 @@ export function createSkillhubPublication(
     fs.rmSync(dir, { recursive: true });
   }
 
-  async function provePublished(ctx: Context, receipt: PendingPublication): Promise<string | null> {
+  async function provePublished(ctx: Context, receipt: PendingPublication): Promise<PublicationProof | null> {
     const market = new SkillhubMarketService({ fetch: ownerFetch(ctx) });
     const input = { name: receipt.name, catalogScope: receipt.catalogScope ?? undefined };
     const info = await market.info(input.name, input.catalogScope);
-    if (!('info' in info) || !(info.info?.isMine || info.info?.canManage)
-      || (activePublishedReviewVersion(info.info) ?? info.info.latestVersion) !== receipt.version) return null;
+    if (!('info' in info) || !(info.info?.isMine || info.info?.canManage) || !info.info.authorId) return null;
+    const effectiveVersion = activePublishedReviewVersion(info.info) ?? info.info.latestVersion;
+    const state = effectiveVersion === receipt.version ? 'current'
+      : isLaterRelease(effectiveVersion, receipt.version) ? 'superseded' : null;
+    if (!state) return null;
     const response = await market.getPublishedFiles({ ...input, version: receipt.version, includeHashes: true });
     return response.version === receipt.version
       && digest(publishedManifest(response.files).map(file => `${file.path}:${file.sha256}`).sort().join('\n')) === receipt.folderHash
-      ? info.info.authorId : null;
+      ? { state, authorId: info.info.authorId } : null;
   }
 
   async function finalizeVisibility(dir: string, receipt: PendingVisibility, check: () => void) {
@@ -367,13 +399,9 @@ export function createSkillhubPublication(
             }
             await finalizeVisibility(dir, receipt, checkStage);
           } else {
-            const authorId = await provePublished(ownerCtx, receipt);
-            if (!authorId) continue;
-            if (receipt.authorId !== authorId) {
-              receipt.authorId = authorId;
-              writeReceipt(dir, receipt, checkStage);
-            }
-            await finalize(ownerCtx, dir, receipt, checkStage);
+            const proof = await provePublished(ownerCtx, receipt);
+            if (!proof) continue;
+            await finalize(ownerCtx, dir, receipt, checkStage, proof);
           }
           attemptedRecovery.delete(dir);
         } catch { /* Keep the receipt and its exact snapshot for the next writable access. */ }

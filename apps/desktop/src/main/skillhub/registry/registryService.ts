@@ -23,10 +23,10 @@ function backupPath(skillName: string): string {
   return path.join(backupRoot(), `${sanitizeSkillName(skillName)}.json`);
 }
 
-async function writeManifestWithBackup(skillName: string, manifest: StoredManifest, check?: () => void): Promise<void> {
+async function writeManifestWithBackup(skillName: string, manifest: StoredManifest, check?: () => void, checkBackup = check): Promise<void> {
   if (check) {
     manifestIO.writeGuardedManifest(manifestIO.manifestPath(skillName), manifest, check);
-    try { manifestIO.writeGuardedManifest(backupPath(skillName), manifest, check); }
+    try { manifestIO.writeGuardedManifest(backupPath(skillName), manifest, checkBackup ?? check); }
     catch (err) { log.warn('Could not update compatibility registry backup:', err); }
     return;
   }
@@ -247,27 +247,30 @@ export async function commitPublishedInstall(
   installPath: string,
   entry: StoredInstall & { origin: 'published' },
   expected: unknown,
-  check: () => void,
-  applyLocal: () => void,
+  options: { checkScope: () => void; checkSource: () => void; repairOnly: boolean; receiptAuthorId: string },
+  prepareLocal: () => Promise<() => void>,
 ): Promise<void> {
+  const { checkScope, checkSource, repairOnly, receiptAuthorId } = options;
   const normalizedPath = path.normalize(installPath);
   await withLock(skillName, async () => {
-    const existing = await readManifestWithBackup(skillName, true, { strict: true, check });
+    const existing = await readManifestWithBackup(skillName, true, { strict: true, check: checkScope });
     const previous = existing?.installs[normalizedPath];
     const alreadyPublished = previous?.origin === entry.origin && previous.version === entry.version
-      && previous.authorId === entry.authorId && previous.folderHash === entry.folderHash
+      && (previous.authorId === entry.authorId || previous.authorId === receiptAuthorId) && previous.folderHash === entry.folderHash
       && (!Object.hasOwn(entry, 'catalogScope') || previous.catalogScope === entry.catalogScope);
+    if (!alreadyPublished && (repairOnly || JSON.stringify(previous ?? null) !== JSON.stringify(expected ?? null))) return;
+    if (!alreadyPublished) checkSource();
+    const applyLocal = await prepareLocal();
     if (!alreadyPublished) {
-      if (JSON.stringify(previous ?? null) !== JSON.stringify(expected ?? null)) return;
       await writeManifestWithBackup(skillName, {
         schemaVersion: 1, skillName,
         installs: {
           ...existing?.installs,
           [normalizedPath]: { ...previous, ...entry, installedAt: previous?.installedAt ?? entry.installedAt, catalogScopeMigrated: true },
         },
-      }, check);
+      }, checkSource, checkScope);
     }
-    check();
+    checkScope();
     applyLocal();
   });
 }
