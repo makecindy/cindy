@@ -172,6 +172,13 @@ export function usePluginUiWindowCandidates() {
   }, []);
   return { ...candidates, onGhostsChanged };
 }
+type ToolbarAlignment = NonNullable<GhostHostUiContribution['toolbarAlignment']>;
+
+function toolbarAlignment({ contribution }: PluginUiEntry): ToolbarAlignment {
+  const alignment = contribution.toolbarAlignment;
+  return alignment === 'center' || alignment === 'right' ? alignment : 'left';
+}
+
 export function usePluginUiComposerCandidates(allowInline = false) {
   const directory = useContext(DirectoryContext);
   const hasControls = (position: 'composer.header' | 'composer.toolbar') =>
@@ -179,6 +186,8 @@ export function usePluginUiComposerCandidates(allowInline = false) {
   const toolbarEntries = directory.get('composer.toolbar') ?? NO_ENTRIES;
   return { header: hasControls('composer.header'),
     toolbar: toolbarEntries.some(entry => !entry.inlineComposerAction),
+    toolbarAlignments: new Set(toolbarEntries.filter(entry => allowInline || !entry.inlineComposerAction &&
+      !isDynamicComposerContribution(entry.contribution)).map(toolbarAlignment)),
     inlineToolbar: allowInline && toolbarEntries.some(entry => entry.inlineComposerAction),
     completion: directory.get('composer.completion') ?? NO_ENTRIES };
 }
@@ -580,12 +589,12 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
 }
 
 /** No candidate means no View, effect, IPC, SQL or plugin callback. */
-export function PluginUiSlot({ position, toolbarGroup, ...target }: Target & {
-  position: GhostHostUiPosition; toolbarGroup?: 'inline' | 'legacy';
+export function PluginUiSlot({ position, toolbarAlign, ...target }: Target & {
+  position: GhostHostUiPosition; toolbarAlign?: ToolbarAlignment;
 }) {
   const candidates = useEntries(position, target);
-  const entries = toolbarGroup === undefined ? candidates
-    : candidates.filter(entry => Boolean(entry.inlineComposerAction) === (toolbarGroup === 'inline'));
+  const entries = toolbarAlign === undefined ? candidates
+    : candidates.filter(entry => toolbarAlignment(entry) === toolbarAlign);
   if (!entries.length) return null;
   const appearance = position === 'composer.header' ? 'composer-header' : position === 'composer.toolbar' ? 'composer-toolbar' : undefined;
   const props = { entries, sessionId: target.sessionId ?? null, clientId: target.clientId, appearance } as const;
@@ -719,13 +728,13 @@ function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, app
 }) {
   const root = useRef<HTMLSpanElement>(null);
   const [active, setActive] = useState(false);
-  const hasInline = entries.some(entry => entry.inlineComposerAction);
+  const observesComposer = appearance === 'composer-toolbar';
   useEffect(() => {
     const element = root.current;
     // Observe the original message row, whose size is independent of a plugin hiding its control.
     if (element) return observeSlotVisibility(
-      element.closest(hasInline ? '[data-chat-input-root]' : '[data-message-client-id]') ?? element.parentElement ?? element, setActive);
-  }, [hasInline]);
+      element.closest(observesComposer ? '[data-chat-input-root]' : '[data-message-client-id]') ?? element.parentElement ?? element, setActive);
+  }, [observesComposer]);
   return <span ref={root}
     data-plugin-composer-toolbar={appearance === 'composer-toolbar' ? '' : undefined}
     className={appearance === 'navigation'

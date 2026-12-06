@@ -42,6 +42,8 @@ export interface GhostHostUiContribution extends GhostHostUiAction {
   presentation?: 'sidebar' | 'popover';
   /** Opt-in native presentation for an existing task-scoped composer button. */
   composerAction?: 'inline';
+  /** Placement within the desktop composer toolbar. Omitted or unknown values use the left group. */
+  toolbarAlignment?: 'left' | 'center' | 'right';
   /** Queue successive inline actions, or replace the previous action (default). */
   concurrency?: 'queue' | 'replace';
   /** Inline actions require an explicit true declaration or published visibility. */

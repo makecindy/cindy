@@ -16,6 +16,7 @@ export default {
     'src/renderer/cindy-brain/PluginUiView': 'export const PluginUiView = () => <div data-header-view>验收样本，非产品界面</div>;',
   },
   cases: {
+    'toolbar-alignment': { about: 'The default toolbar popover stays beside the left controls, with explicit center and right groups', viewport: { width: 1000, height: 480 }, data: { pluginToolbar: 1, headerLong: true, toolbarAlignment: true, showRuntimeControls: true } },
     empty: { about: 'No contribution leaves the input layout unchanged' },
     nonmatching: { about: 'Filtered contributions leave no header or layout gap', data: { pluginHeader: true, headerNoMatch: true } },
     hidden: { about: 'Hidden header and toolbar controls release their rows and flex gaps', data: { pluginHeader: true, pluginHidden: true, headerLong: true, headerInlineHidden: true } },
@@ -38,6 +39,23 @@ export default {
   async check(page, ui) {
     const header = page.locator('[data-plugin-composer-header]');
     const root = page.locator('[data-chat-input-root]');
+    if (ui.data.toolbarAlignment) {
+      const left = root.locator('[data-composer-left-controls]');
+      const trigger = left.getByRole('button', { name: '任务状态', exact: true });
+      const check = left.getByRole('button', { name: '核对项', exact: true });
+      const center = root.getByRole('button', { name: '中间入口', exact: true });
+      const right = root.getByRole('button', { name: '右侧入口', exact: true });
+      await trigger.waitFor();
+      const boxes = await Promise.all([trigger, check, center, right].map(button => button.boundingBox()));
+      assert.ok(boxes.every(Boolean));
+      assert.ok(boxes.every((box, index) => index === 0 || boxes[index - 1].x < box.x), 'toolbar groups preserve declaration order and left/center/right placement');
+      assert.ok(await right.evaluate(button => button.closest('[data-plugin-composer-toolbar]').parentElement.parentElement.parentElement.querySelector('[data-session-model-slot]')));
+      await ui.capture('toolbar');
+      await trigger.click();
+      await page.locator('[data-header-view]').waitFor();
+      await ui.capture('popover');
+      return;
+    }
     if (ui.data.headerNewTask) {
       assert.equal(await header.count(), 0);
       assert.equal(await page.locator('[data-header-control], [data-plugin-composer-toolbar]').count(), 0);
