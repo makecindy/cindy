@@ -1,3 +1,4 @@
+import { memo } from "react";
 import Svg, { Circle } from "react-native-svg";
 import { useTheme } from "@/theme";
 
@@ -10,7 +11,7 @@ export const QUOTA_PIE_SIZE = 8;
  * 所以由黄色改成青绿(quotaBarSpare)，也不随离重置的远近变色。
  * 不带文字，读屏内容由旁边的字给出。底色的圆上盖一块青绿的扇形，都画到最外沿，不描边。
  */
-export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE, testID }: { percent: number; size?: number; testID?: string }) {
+export const QuotaLeftPie = memo(function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE, testID }: { percent: number; size?: number; testID?: string }) {
   const { colors } = useTheme();
   const left = Math.max(0, Math.min(100, percent));
   // 最小可见扇角 8%，避免小号折算成池子总量 2%–4% 时在 8pt 图标里缩成看不见的细线。
@@ -33,4 +34,4 @@ export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE, testID }: { perce
       />
     </Svg>
   );
-}
+});

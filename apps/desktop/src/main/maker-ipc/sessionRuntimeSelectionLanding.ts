@@ -14,6 +14,7 @@
 import type { Maker } from '@cindy/maker-core';
 import { eq } from 'drizzle-orm';
 import { dbToMakerAgentKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
+import { isPluginEngineSwitchSourceAllowed } from '../../shared/pluginEngines.js';
 import { hasBuiltinAgentKind } from '../maker-host/engineKind.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
@@ -156,7 +157,7 @@ export function createReadSessionRuntimeProfiles(ports: {
 
 export async function readAcpSessionRuntimeProfiles(sessionId: string, getLive: Pick<Maker, 'getSession'>['getSession']) {
   const row = await getSessionRowSnapshotStrict(sessionId);
-  if (!row?.model || !isPluginEngineKind(row.agentKind) || row.source !== 'desktop' || row.status === 'deleted' || row.remoteHostId) return null;
+  if (!row?.model || !isPluginEngineKind(row.agentKind) || !isPluginEngineSwitchSourceAllowed(row.source) || row.status === 'deleted' || row.remoteHostId) return null;
   const control = getSessionRuntimeControlSnapshot(sessionId);
   return { ...projectAcpRuntimeProfiles({ ...row, model: row.model }, getLive(sessionId)), control, pendingMutation: control.pending };
 }

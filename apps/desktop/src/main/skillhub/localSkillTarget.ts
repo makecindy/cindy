@@ -22,7 +22,7 @@ function standalonePathParts(value: string): { root: string; relative: string[] 
   return { root: normalized.slice(0, rootEnd), relative };
 }
 
-function isStandaloneSkillPath(value: string): boolean {
+export function isStandaloneSkillPath(value: string): boolean {
   return standalonePathParts(value) !== null;
 }
 

@@ -18,7 +18,12 @@ import {
 } from '@/device-link/providerShareCatalogCache';
 import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import type { RemoteAgentCatalog } from '@/session/remoteAgentCatalogs';
-import { useRemoteAgentCatalogsWithStatus } from '@/session/useRemoteAgentCatalogs';
+import {
+  clearRemoteAgentCatalogRefreshCooldowns,
+  REMOTE_CATALOG_FETCH_CONCURRENCY,
+  REMOTE_CATALOG_REFRESH_TTL_MS,
+  useRemoteAgentCatalogsWithStatus,
+} from '@/session/useRemoteAgentCatalogs';
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
 
 const provider = (id: string, name: string) => ({
@@ -103,6 +108,7 @@ beforeEach(async () => {
   await i18n.changeLanguage('zh-CN');
   clearAllDeviceProviders();
   clearAllProviderShareCatalogs();
+  clearRemoteAgentCatalogRefreshCooldowns();
   latest = [];
   retainedCatalog = undefined;
   pendingCatalog = undefined;
@@ -449,5 +455,118 @@ describe('remote Agent catalogs with provider shares', () => {
         authOwnerTesting.reset();
       });
     }
+  });
+
+  it('does not re-fire openLink or refresh RPCs when keepOnly narrows from false to true with warm cache', async () => {
+    await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: [], keepOnly: false });
+    const openCallsBefore = link.openLink.mock.calls.length;
+    const providerCallsBefore = link.invoke.mock.calls.filter(([, ch]) => ch === 'maker:provider:list').length;
+    const shareCallsBefore = link.invoke.mock.calls.filter(([, ch]) => ch === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL).length;
+    expect(openCallsBefore).toBe(1);
+    expect(providerCallsBefore).toBe(1);
+    expect(shareCallsBefore).toBe(1);
+
+    // Picker closes after selecting a model on studio/share: keepOnly flips false -> true.
+    await render({
+      enabled: true,
+      controlledDeviceId: 'controlled',
+      keepDeviceIds: ['studio', 'share:share-1'],
+      keepOnly: true,
+    });
+    expect(link.openLink).toHaveBeenCalledTimes(openCallsBefore);
+    expect(link.invoke.mock.calls.filter(([, ch]) => ch === 'maker:provider:list')).toHaveLength(providerCallsBefore);
+    expect(link.invoke.mock.calls.filter(([, ch]) => ch === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL)).toHaveLength(shareCallsBefore);
+    expect(latest.map((c) => c.deviceId)).toEqual(['studio', 'share:share-1']);
+  });
+
+  it('enforces per-device refresh cooldown TTL and cross-device concurrency cap', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000_000);
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const gates: (() => void)[] = [];
+      const remotes = Array.from({ length: 6 }, (_, i) => device(`remote-${i + 1}`, `Remote ${i + 1}`));
+      link.readDeviceList.mockResolvedValue({ devices: [device('controlled', 'Home Mac'), ...remotes] });
+      link.invoke.mockImplementation((deviceId: string, channel: string) => {
+        if (channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL) return Promise.resolve({ shares: [] });
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return new Promise((resolve) => {
+          gates.push(() => {
+            inFlight -= 1;
+            resolve({ providers: [provider(`${deviceId}-p`, deviceId)] });
+          });
+        });
+      });
+
+      await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: ['remote-6'], keepOnly: false });
+      expect(maxInFlight).toBe(REMOTE_CATALOG_FETCH_CONCURRENCY);
+      // Kept device is prioritized into the first batch.
+      expect(link.invoke.mock.calls.some(([id, ch]) => id === 'remote-6' && ch === 'maker:provider:list')).toBe(true);
+      while (gates.length > 0) {
+        await act(async () => {
+          gates.shift()!();
+          await Promise.resolve();
+        });
+      }
+      for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
+      expect(maxInFlight).toBe(REMOTE_CATALOG_FETCH_CONCURRENCY);
+      const callsAfterFirst = link.invoke.mock.calls.filter(([, ch]) => ch === 'maker:provider:list').length;
+      expect(callsAfterFirst).toBe(6);
+
+      // Re-enabling within cooldown TTL skips redundant refreshes for already-cached devices.
+      await render({ enabled: false, controlledDeviceId: 'controlled', keepDeviceIds: ['remote-6'], keepOnly: false });
+      await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: ['remote-6'], keepOnly: false });
+      expect(link.invoke.mock.calls.filter(([, ch]) => ch === 'maker:provider:list')).toHaveLength(callsAfterFirst);
+
+      // Advancing past cooldown TTL permits background refresh again.
+      vi.setSystemTime(1_000_000 + REMOTE_CATALOG_REFRESH_TTL_MS + 1);
+      await render({ enabled: false, controlledDeviceId: 'controlled', keepDeviceIds: ['remote-6'], keepOnly: false });
+      await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: ['remote-6'], keepOnly: false });
+      expect(link.invoke.mock.calls.filter(([, ch]) => ch === 'maker:provider:list').length).toBeGreaterThan(callsAfterFirst);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('deduplicates share catalog eviction and inflight refresh across sibling hook instances', async () => {
+    let latestA: RemoteAgentCatalog[] = [];
+    let latestB: RemoteAgentCatalog[] = [];
+    function Pair(props: Parameters<typeof useRemoteAgentCatalogsWithStatus>[0]) {
+      latestA = useRemoteAgentCatalogsWithStatus(props).catalogs;
+      latestB = useRemoteAgentCatalogsWithStatus(props).catalogs;
+      return null;
+    }
+    const props = { enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: [] as string[] };
+    await act(async () => { root.render(<Pair {...props} />); });
+    for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
+
+    const beforeShareCalls = link.invoke.mock.calls.filter(([, ch]) => ch === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL).length;
+    let finishRefresh!: (value: unknown) => void;
+    link.invoke.mockImplementation((deviceId: string, channel: string) => {
+      if (channel === 'maker:provider:list' && deviceId === 'studio') {
+        return Promise.resolve({ providers: [provider('studio-provider', 'Studio Provider')] });
+      }
+      if (channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL && deviceId === 'controlled') {
+        return new Promise((resolve) => { finishRefresh = resolve; });
+      }
+      throw new Error(`unexpected ${deviceId} ${channel}`);
+    });
+    link.providerShareCatalogVersions = { controlled: 1 };
+    await act(async () => { root.render(<Pair {...props} />); });
+    for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
+
+    // Both mounted instances must share a single inflight share refresh RPC.
+    const afterShareCalls = link.invoke.mock.calls.filter(([, ch]) => ch === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL).length;
+    expect(afterShareCalls - beforeShareCalls).toBe(1);
+
+    await act(async () => {
+      finishRefresh({ shares: [{ ...receivedShare, hostOnline: false, catalog: null }] });
+      await Promise.resolve();
+    });
+    for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
+    expect(latestA.find((c) => c.deviceId === 'share:share-1')?.name).toBe('来自 Magi 的分享 · 暂时离线');
+    expect(latestB.find((c) => c.deviceId === 'share:share-1')?.name).toBe('来自 Magi 的分享 · 暂时离线');
   });
 });

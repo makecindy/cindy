@@ -817,10 +817,11 @@ export function QuotaHoverCard({
     : null;
   const windowBlocks = windows.map(({ key, ...displayWindow }, index) => {
     const matchedMember = poolMemberById?.get(key) ?? poolMemberByName?.get(displayWindow.title) ?? null;
+    const windowLeft = Math.round(Math.max(0, Math.min(100, 100 - displayWindow.window.utilization)));
     const resolvedCycleRemaining =
       displayWindow.cycleRemainingPercent !== undefined
-        ? displayWindow.cycleRemainingPercent
-        : isMultiMemberPool && matchedMember
+        ? (windowLeft === 0 ? displayWindow.cycleRemainingPercent : null)
+        : isMultiMemberPool && matchedMember && windowLeft === 0
           ? memberRecoveryTargetPercent(matchedMember, nowMs)
           : null;
     const resolvedSharePercent =

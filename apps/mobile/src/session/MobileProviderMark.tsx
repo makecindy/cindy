@@ -5,7 +5,7 @@
  * 识别由 @cindy/model-providers/branding 双端共享；未知自定义供应商回退首字母 monogram，使用与桌面一致的 4px 方盒。XD mark 非正方形(158:282),渲染时在 size×size 盒内
  * 垂直居中,保证与正方形 mark 同行对齐。
  */
-import { useId, useState, type ReactNode } from 'react';
+import { memo, useId, useState, type ReactNode } from 'react';
 import { Image } from 'expo-image';
 import { utf8Bytes } from '@cindy/device-link';
 import { StyleSheet, View } from 'react-native';
@@ -121,14 +121,65 @@ export interface MobileProviderMarkProps {
   routed?: boolean;
 }
 
+const MAX_THEMED_SVG_SOURCE_CACHE = 256;
+const themedSvgSourceCache = new Map<string, { uri: string }>();
+
+function bytesToBinaryString(bytes: Uint8Array): string {
+  const CHUNK_SIZE = 0x4000;
+  let result = '';
+  for (let offset = 0; offset < bytes.length; offset += CHUNK_SIZE) {
+    const end = Math.min(offset + CHUNK_SIZE, bytes.length);
+    const codes: number[] = new Array(end - offset);
+    for (let i = offset; i < end; i++) codes[i - offset] = bytes[i]!;
+    result += String.fromCharCode(...codes);
+  }
+  return result;
+}
+
+/** 缓存主题化 SVG 的 data URI source 对象，消除每次渲染重复 resolve + UTF-8/base64 编码与大数组展开。 */
+export function resolveThemedProviderSvgSource(svg: string, mode: 'light' | 'dark'): { uri: string } {
+  if (isProviderConnectionImage(svg)) {
+    const existing = themedSvgSourceCache.get(svg);
+    if (existing) return existing;
+    const source = { uri: svg };
+    if (themedSvgSourceCache.size >= MAX_THEMED_SVG_SOURCE_CACHE) {
+      const oldest = themedSvgSourceCache.keys().next().value;
+      if (oldest !== undefined) themedSvgSourceCache.delete(oldest);
+    }
+    themedSvgSourceCache.set(svg, source);
+    return source;
+  }
+  const cacheKey = `${mode}\0${svg}`;
+  const existing = themedSvgSourceCache.get(cacheKey);
+  if (existing) return existing;
+  const themedSvg = resolveProviderSvgColorScheme(svg, mode);
+  const uri = `data:image/svg+xml;base64,${btoa(bytesToBinaryString(utf8Bytes(themedSvg)))}`;
+  const source = { uri };
+  if (themedSvgSourceCache.size >= MAX_THEMED_SVG_SOURCE_CACHE) {
+    const oldest = themedSvgSourceCache.keys().next().value;
+    if (oldest !== undefined) themedSvgSourceCache.delete(oldest);
+  }
+  themedSvgSourceCache.set(cacheKey, source);
+  return source;
+}
+
 /** 渲染单个供应商的来源徽标(官方 mark 或 monogram)。 */
 export function MobileProviderMark(props: MobileProviderMarkProps) {
+  const { mode } = useTheme();
+  return <MobileProviderMarkInner {...props} mode={mode} />;
+}
+
+const MobileProviderMarkInner = memo(function MobileProviderMarkInner({
+  mode,
+  ...props
+}: MobileProviderMarkProps & { mode: 'light' | 'dark' }) {
   const fallback = <DefaultProviderMark {...props} />;
   if (typeof props.customIcon !== 'string' || !props.customIcon) return fallback;
   return (
     <MobileCustomProviderIcon
       key={props.customIcon}
       svg={props.customIcon}
+      mode={mode}
       color={props.color}
       remote={props.remote}
       routed={props.routed}
@@ -136,31 +187,31 @@ export function MobileProviderMark(props: MobileProviderMarkProps) {
       {fallback}
     </MobileCustomProviderIcon>
   );
-}
+});
 
-function MobileCustomProviderIcon({ svg, children, color, remote, routed }: {
+const MobileCustomProviderIcon = memo(function MobileCustomProviderIcon({ svg, mode, children, color, remote, routed }: {
   svg: string;
+  mode: 'light' | 'dark';
   children: ReactNode;
   color?: string;
   remote?: boolean;
   routed?: boolean;
 }) {
-  const { mode } = useTheme();
-  const themedSvg = isProviderConnectionImage(svg) ? svg : resolveProviderSvgColorScheme(svg, mode);
+  const source = resolveThemedProviderSvgSource(svg, mode);
   return (
     <MobileProviderImage
-      key={themedSvg}
-      svg={themedSvg}
+      key={source.uri}
+      source={source}
       fallback={children}
       color={color}
       remote={remote}
       routed={routed}
     />
   );
-}
+});
 
-function MobileProviderImage({ svg, fallback, color, remote, routed }: {
-  svg: string;
+const MobileProviderImage = memo(function MobileProviderImage({ source, fallback, color, remote, routed }: {
+  source: { uri: string };
   fallback: ReactNode;
   color?: string;
   remote?: boolean;
@@ -170,11 +221,9 @@ function MobileProviderImage({ svg, fallback, color, remote, routed }: {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   if (failed) return fallback;
-  // expo-image's native data URL loaders support base64 on both platforms.
-  const uri = isProviderConnectionImage(svg) ? svg : `data:image/svg+xml;base64,${btoa(String.fromCharCode(...utf8Bytes(svg)))}`;
   return withRemote(
     <View accessible={false} style={styles.markBox}>
-      <Image source={{ uri }} contentFit="contain" style={{ width: GLYPH_SIZE, height: GLYPH_SIZE }}
+      <Image source={source} contentFit="contain" style={{ width: GLYPH_SIZE, height: GLYPH_SIZE }}
         onError={() => setFailed(true)} />
     </View>,
     remote,
@@ -182,9 +231,9 @@ function MobileProviderImage({ svg, fallback, color, remote, routed }: {
     color ?? colors.textSecondary,
     routed,
   );
-}
+});
 
-function DefaultProviderMark({
+const DefaultProviderMark = memo(function DefaultProviderMark({
   providerId,
   routing,
   logoKind,
@@ -285,7 +334,7 @@ function DefaultProviderMark({
     fill,
     routed,
   );
-}
+});
 
 export interface MobileModelIconMarkProps {
   /** 模型条目的展示图标 id(CatalogModel.icon,AI Gateway / 目录设定);undefined = 未设定。 */
@@ -308,7 +357,7 @@ export interface MobileModelIconMarkProps {
  * resolveModelIconKind 口径):已选的连接图标优先，否则使用模型厂牌 `icon`，缺省时回落来源供应商标。
  * 禁止在客户端按 model id 猜厂牌。
  */
-export function MobileModelIconMark({
+export const MobileModelIconMark = memo(function MobileModelIconMark({
   icon,
   customIcon,
   providerId,
@@ -355,7 +404,7 @@ export function MobileModelIconMark({
       routed={routed}
     />
   );
-}
+});
 
 function CindyArtwork({ fill }: { fill: string }) {
   return <Svg width={GLYPH_SIZE} height={GLYPH_SIZE} viewBox="0 0 24 24">
