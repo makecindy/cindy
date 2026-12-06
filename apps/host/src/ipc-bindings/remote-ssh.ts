@@ -1,12 +1,25 @@
 import type { HostSnapshot } from '@cindy/maker-remote-ssh';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
-import type { createHostSshCodex } from '../ssh/codex.js';
-import type { createHostSshPool } from '../ssh/pool.js';
+import type { createHostSshRuntime } from '../ssh/runtime.js';
+import type { createHostIpcRoute } from '../ipc-route.mjs';
 import type { HostIpcBinding, HostIpcResultFields } from './index.js';
 
 export interface RemoteSshDeps {
-  getSshPool(): ReturnType<typeof createHostSshPool> | null;
-  getSshCodex(): ReturnType<typeof createHostSshCodex> | null;
+  getSshRuntime(): ReturnType<typeof createHostSshRuntime> | null;
+}
+
+type LogEvent = Parameters<NonNullable<Parameters<typeof createHostIpcRoute>[0]['log']>>[0];
+
+export function createHostIpcLogger(logger: {
+  debug(message: string, event: LogEvent): void;
+  warn(message: string, event: LogEvent): void;
+}) {
+  return (event: LogEvent) => {
+    // A catalog probe must leave the profile unchanged, even on failure.
+    if (event.channel === 'maker:remote-ssh:list-codex-models') return;
+    if (event.outcome === 'ok') logger.debug('ipc call', event);
+    else logger.warn('ipc call', event);
+  };
 }
 
 const RESULT_FIELDS = {
@@ -33,21 +46,18 @@ function project(snapshot: HostSnapshot | null) {
 }
 
 export function remoteSshIpcBindings(deps: RemoteSshDeps): Record<string, HostIpcBinding> {
-  const pool = () => {
-    const value = deps.getSshPool();
+  const runtime = () => {
+    const value = deps.getSshRuntime();
     if (!value) throw createIpcError('PRECONDITION_FAILED', 'Host SSH runtime is not ready');
     return value;
   };
   return {
-    'maker:remote-ssh:connect': async ([arg], ctx) => project(await pool().connect((arg as { id: string }).id, ctx.signal)),
+    'maker:remote-ssh:connect': async ([arg], ctx) => project(await runtime().pool.connect((arg as { id: string }).id, ctx.signal)),
     'maker:remote-ssh:disconnect': async ([arg], ctx) => {
       ctx.signal?.throwIfAborted();
-      return project(await pool().disconnect((arg as { id: string }).id));
+      return project(await runtime().pool.disconnect((arg as { id: string }).id));
     },
-    'maker:remote-ssh:list-codex-models': ([arg], ctx) => {
-      const codex = deps.getSshCodex();
-      if (!codex) throw createIpcError('PRECONDITION_FAILED', 'Host SSH runtime is not ready');
-      return codex.listProviders((arg as { id: string }).id, ctx.signal);
-    },
+    'maker:remote-ssh:list-codex-models': ([arg], ctx) =>
+      runtime().codex.listProviders((arg as { id: string }).id, ctx.signal),
   };
 }

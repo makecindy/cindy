@@ -201,7 +201,7 @@ export interface HostRuntimeSelectionDeps {
   };
   /** The providers the Host can route to, as its model settings list them. */
   listProviderViews(): Promise<ProviderView[]>;
-  listSshCodexProviders?(hostId: string): Promise<ProviderView[]>;
+  getSshCodex?(): { listProviders(hostId: string): Promise<ProviderView[]> } | undefined;
   /** The Host's profile directory (the desktop's app.getPath('userData')). */
   userDataDir: string;
   /** A route's configured window with a task's window budget (start-options). */
@@ -317,8 +317,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const verdictForModelRoute = (agent: AgentKind, model: string, providerId: string | null) =>
     verdictForModelRouteWithProviders(() => deps.listProviderViews(), agent, model, providerId);
   const listSshCodexProviders = async (hostId: string) => {
-    if (!deps.listSshCodexProviders) throwIpcError('UNSUPPORTED_CAPABILITY', 'SSH Codex catalog is unavailable');
-    return deps.listSshCodexProviders(hostId);
+    if (!deps.getSshCodex) throwIpcError('UNSUPPORTED_CAPABILITY', 'SSH Codex catalog is unavailable');
+    const codex = deps.getSshCodex();
+    if (!codex) throwIpcError('PRECONDITION_FAILED', 'Host SSH runtime is not ready');
+    return codex.listProviders(hostId);
   };
   const assertModelRouteUsable: SessionRuntimeSelectionPorts['assertModelRouteUsable'] =
     (agent, model, providerId, remoteHostId, unavailableCode) => assertModelRouteUsableWith(explicitPorts<Parameters<typeof assertModelRouteUsableWith>[0]>({

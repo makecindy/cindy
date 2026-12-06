@@ -43,6 +43,7 @@ export interface RemoteHostDeps {
   /** Host runtime policy, checked for every new connection including retries. */
   captureDialAdmission?: () => () => void;
   requestPassphrase?: (config: HostConfig, signal: AbortSignal) => Promise<string | null>;
+  assertReconnectTarget?: (config: HostConfig) => Promise<void>;
   /** Localized host-key diagnostics; the standalone package defaults to English. */
   formatHostKeyError?: (details: HostKeyErrorDetails) => string;
   /** Local SSH key-agent diagnostics, shared by status rows and connect errors. */
@@ -671,6 +672,7 @@ export class RemoteHost {
 
   private readonly captureDialAdmission?: RemoteHostDeps['captureDialAdmission'];
   private readonly requestPassphrase?: RemoteHostDeps['requestPassphrase'];
+  private readonly assertReconnectTarget?: RemoteHostDeps['assertReconnectTarget'];
 
   constructor(config: HostConfig, deps: RemoteHostDeps) {
     this.id = config.id;
@@ -679,6 +681,7 @@ export class RemoteHost {
     this.hostKeys = deps.hostKeys;
     this.captureDialAdmission = deps.captureDialAdmission;
     this.requestPassphrase = deps.requestPassphrase;
+    this.assertReconnectTarget = deps.assertReconnectTarget;
     this.formatHostKeyError = deps.formatHostKeyError;
     this.formatAgentUnavailableError = deps.formatAgentUnavailableError;
   }
@@ -779,6 +782,15 @@ export class RemoteHost {
     this.readySinceConnect = false;
     this.reconnectAttempts = 0;
     await this.startConnectAttempt(options);
+  }
+
+  /** Check a borrower's trust without tearing down or reconnecting this client. */
+  async assertReadyHostKeyCurrent(): Promise<void> {
+    const epoch = this.connectionEpoch;
+    if (this.getStatus() !== 'ready') throw cancelledError();
+    const trusted = this.verifiedHostKey && await this.isVerifiedHostKeyCurrent();
+    if (this.disposed || this.connectionEpoch !== epoch || this.getStatus() !== 'ready') throw cancelledError();
+    if (!trusted) throw unverifiedHostError();
   }
 
   /**
@@ -1667,7 +1679,7 @@ export class RemoteHost {
       `Connection refused.${recovery}`;
   }
 
-  private async doConnect(options: ConnectOpts, signal: AbortSignal): Promise<void> {
+  private async doConnect(options: ConnectOpts | undefined, signal: AbortSignal): Promise<void> {
     const assertDial = this.captureDialAdmission?.();
     const assertAdmitted = () => { signal.throwIfAborted(); assertDial?.(); };
     assertAdmitted();
@@ -1703,6 +1715,11 @@ export class RemoteHost {
 
     let auth: ResolvedAuth;
     try {
+      if (!options && this.assertReconnectTarget) {
+        await this.assertReconnectTarget(attemptConfig);
+        if (!isCurrentAttempt()) throw cancelledError();
+        assertAdmitted();
+      }
       auth = await resolveAuth(attemptConfig, assertDial ? async () => {
         assertAdmitted();
         const passphrase = await this.requestPassphrase?.(attemptConfig, signal);
@@ -1930,7 +1947,7 @@ export class RemoteHost {
     const abort = new AbortController();
     this.attemptAbort = abort;
     const signal = options?.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal;
-    const attempt = this.doConnect(options ?? {}, signal);
+    const attempt = this.doConnect(options, signal);
     this.inFlightConnect = attempt;
     const clear = () => {
       if (this.inFlightConnect === attempt) this.inFlightConnect = null;

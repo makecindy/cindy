@@ -26,6 +26,7 @@ export interface ConnectionPoolDeps {
   hostKeys?: HostKeyStore;
   captureDialAdmission?: RemoteHostDeps['captureDialAdmission'];
   requestPassphrase?: RemoteHostDeps['requestPassphrase'];
+  assertReconnectTarget?: RemoteHostDeps['assertReconnectTarget'];
   formatHostKeyError?: RemoteHostDeps['formatHostKeyError'];
   formatAgentUnavailableError?: RemoteHostDeps['formatAgentUnavailableError'];
 }
@@ -143,6 +144,7 @@ export class ConnectionPool {
       hostKeys: this.deps.hostKeys,
       captureDialAdmission: this.deps.captureDialAdmission,
       requestPassphrase: this.deps.requestPassphrase,
+      assertReconnectTarget: this.deps.assertReconnectTarget,
       formatHostKeyError: this.deps.formatHostKeyError,
       formatAgentUnavailableError: this.deps.formatAgentUnavailableError,
     });
@@ -158,7 +160,7 @@ export class ConnectionPool {
   }
 }
 
-function connectionFieldsChanged(left: HostConfig, right: HostConfig): boolean {
+export function connectionFieldsChanged(left: HostConfig, right: HostConfig): boolean {
   return left.hostname !== right.hostname
     || left.port !== right.port
     || left.user !== right.user

@@ -103,8 +103,11 @@ export function createHostSshCodex(pool: Pool) {
       assertCurrent();
       return providers;
     },
-    prepareRemote(id: string) {
-      ready(id);
+    async prepareRemote(id: string) {
+      const { host, check } = ready(id);
+      await pool.assertConfigured(host.config);
+      check();
+      if (ready(id).host !== host) throw createIpcError('SSH_NOT_CONNECTED', 'The SSH connection changed');
       return { extraArgs: [], extraEnv: {}, codexProxyActive: false, codexBrowserUseAvailable: false };
     },
     getRemoteCodexTransport(id: string) {

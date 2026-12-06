@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
-  ConnectionPool, defaultManagedSshConfigPath, defaultSshConfigPath, readSshConfigDetailed,
+  ConnectionPool, connectionFieldsChanged, defaultManagedSshConfigPath, defaultSshConfigPath,
+  readSshConfigDetailed, type HostConfig,
 } from '@cindy/maker-remote-ssh';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { createHostSshAdmission, createHostSshTrustStore, type HostSshTrustPorts } from './host-key-store.js';
@@ -29,8 +30,25 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     if (!catalogProbe.getStore()) ports.logger[level](...args);
   };
   const logger = { debug: log('debug'), info: log('info'), warn: log('warn'), error: log('error') };
+  async function readTarget(id: string) {
+    const config = await readSshConfigDetailed(ports.configFiles?.user ?? defaultSshConfigPath(), {
+      managedConfigPath: ports.configFiles?.managed ?? defaultManagedSshConfigPath(),
+    });
+    if (config.diagnostic) throw createIpcError('SSH_CONFIG_IO_FAILED', 'Cannot read SSH configuration');
+    const targets = config.hosts.filter(host => host.id === id);
+    if (!targets.length) throw createIpcError('SSH_HOST_NOT_FOUND', 'SSH alias was not found');
+    if (targets.length !== 1) throw createIpcError('SSH_CONFIG_IO_FAILED', 'SSH alias is ambiguous');
+    return targets[0]!;
+  }
+
+  const targetChanged = () => createIpcError('PRECONDITION_FAILED', 'SSH connection configuration changed; disconnect and reconnect');
+  async function assertReconnectTarget(config: HostConfig) {
+    const current = await readTarget(config.id).catch(() => { throw targetChanged(); });
+    if (connectionFieldsChanged(config, current)) throw targetChanged();
+  }
+
   const pool = new ConnectionPool({
-    logger, hostKeys: trust, captureDialAdmission,
+    logger, hostKeys: trust, captureDialAdmission, assertReconnectTarget,
     async requestPassphrase(config, signal) {
       if (catalogProbe.getStore()) {
         throw createIpcError('SSH_PASSPHRASE_REQUIRED', 'Connect to the SSH host to unlock the private key');
@@ -44,31 +62,24 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       return typeof answer === 'string' && answer.length <= 4096 ? answer : null;
     },
   });
-  let hydrateTail = Promise.resolve();
   // An alias's in-flight callers share a generation. Disconnect aborts that
   // generation before touching the pool, including callers still reading config.
   const connecting = new Map<string, { abort: AbortController; callers: number; interactive: boolean }>();
 
   async function connect(id: string, signal: AbortSignal, assertAdmitted: () => void, interactive: boolean) {
     const check = () => { assertAdmitted(); signal.throwIfAborted(); };
-    const refresh = hydrateTail.then(async () => {
-      check();
-      const config = await readSshConfigDetailed(ports.configFiles?.user ?? defaultSshConfigPath(), {
-        managedConfigPath: ports.configFiles?.managed ?? defaultManagedSshConfigPath(),
-      });
-      check();
-      if (config.diagnostic) throw createIpcError('SSH_CONFIG_IO_FAILED', 'Cannot read SSH configuration');
-      if (!config.hosts.some(host => host.id === id)) throw createIpcError('SSH_HOST_NOT_FOUND', 'SSH alias was not found');
-      await pool.hydrate(config.hosts);
-      // A concurrently disposed pool can still finish a hydrate; never leave those entries usable.
-      if (lifetime.signal.aborted) await pool.dispose();
-      check();
-    });
-    hydrateTail = refresh.catch(() => undefined);
-    await refresh;
     check();
-    const host = pool.get(id);
-    if (!host) throw createIpcError('SSH_HOST_NOT_FOUND', 'SSH alias was not found');
+    const config = await readTarget(id);
+    check();
+    // A read or dial for one alias must leave accepted work on every other
+    // connection alone. A removed alias is refused on its own next admission.
+    const existing = pool.get(id);
+    if (existing && connectionFieldsChanged(existing.config, config)) {
+      const status = existing.getStatus();
+      if (!interactive || (status !== 'disconnected' && status !== 'failed')) throw targetChanged();
+      existing.updateConfig(config);
+    }
+    const host = existing ?? pool.add(config);
     if (!interactive && ['connecting', 'authenticating'].includes(host.getStatus())) {
       throw createIpcError('PRECONDITION_FAILED', 'An SSH connection is already being established; try again');
     }
@@ -82,6 +93,11 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       return reply;
     };
     try {
+      if (!interactive && host.getStatus() === 'ready') {
+        await host.assertReadyHostKeyCurrent();
+        check();
+        return host;
+      }
       await host.connect({
         allowFirstTrust: false,
         signal,
@@ -127,6 +143,12 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
   return {
     get: (id: string) => pool.get(id),
     captureAdmission: captureDialAdmission,
+    async assertConfigured(config: HostConfig) {
+      const check = captureDialAdmission();
+      const current = await readTarget(config.id);
+      check();
+      if (connectionFieldsChanged(config, current)) throw targetChanged();
+    },
     async connect(id: string, requestSignal?: AbortSignal) {
       return (await open(id, true, requestSignal)).snapshot();
     },
@@ -145,7 +167,6 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     async close() {
       lifetime.abort();
       await pool.dispose();
-      await hydrateTail;
     },
   };
 }

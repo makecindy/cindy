@@ -13,15 +13,14 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { REMOTE_SSH_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/remoteSsh.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
-import { createHostSshCodex } from '../ssh/codex.ts';
-import { createHostSshPool } from '../ssh/pool.ts';
+import { createHostSshRuntime } from '../ssh/runtime.ts';
 import { createPlatformClientBridge } from '../platform/client-bridge.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { holdError } from '../agent/profile-hold.ts';
 import { createHostRuntimeSession } from '../agent/create-runtime-session.ts';
 import { createHostServer } from '../server.mjs';
-import { remoteSshIpcBindings } from './remote-ssh.ts';
+import { createHostIpcLogger, remoteSshIpcBindings } from './remote-ssh.ts';
 
 const TOKEN = 'synthetic-host-token';
 const INSTANCE = 'fixture-host';
@@ -40,7 +39,7 @@ async function profileFingerprint(dir) {
   return records.sort();
 }
 
-async function fixture(t, { encrypted = false, onRemoteExec } = {}) {
+async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-pool-'));
   const profileDir = path.join(root, 'profile');
   await fs.mkdir(profileDir);
@@ -90,7 +89,7 @@ async function fixture(t, { encrypted = false, onRemoteExec } = {}) {
       ctx.accept();
     });
     client.on('session', accept => accept().on('exec', (allow, _deny, info) => {
-      if (onRemoteExec) return onRemoteExec(allow(), info.command);
+      if (info.command !== 'fixture-action' && onRemoteExec) return onRemoteExec(allow(), info.command);
       assert.equal(info.command, 'fixture-action');
       running = allow();
       inCommand.resolve();
@@ -113,7 +112,7 @@ async function fixture(t, { encrypted = false, onRemoteExec } = {}) {
   const log = () => {
     if (onRemoteExec) appendFileSync(path.join(profileDir, 'ssh-diagnostics.log'), 'fixture event\n');
   };
-  const pool = createHostSshPool({
+  const sshRuntime = createHostSshRuntime({
     profileDir,
     owner: () => owner,
     db: () => db,
@@ -124,16 +123,23 @@ async function fixture(t, { encrypted = false, onRemoteExec } = {}) {
     configFiles: { user: config, managed: path.join(root, 'managed.conf') },
     logger: { debug: log, info: log, warn: log, error: log },
   });
-  const sshCodex = createHostSshCodex(pool);
+  const { pool, codex: sshCodex } = sshRuntime;
   const logs = [];
-  let catalogInvocations = 0;
+  let runtimeRequests = 0;
+  const writeIpcLog = (_message, entry) => {
+    if (ipcDiagnostics) appendFileSync(path.join(profileDir, 'ipc-diagnostics.log'), entry.channel + '\n');
+  };
+  const ipcLog = createHostIpcLogger({ debug: writeIpcLog, warn: writeIpcLog });
   const ipcRoute = createHostIpcRoute({
     instanceId: INSTANCE,
     entries: REMOTE_SSH_IPC,
-    bindings: remoteSshIpcBindings({ getSshPool: () => pool, getSshCodex: () => { catalogInvocations++; return sshCodex; } }),
+    bindings: remoteSshIpcBindings({ getSshRuntime: () => { runtimeRequests++; return sshRuntime; } }),
     readOwnerStamp: () => owner,
     assertWritable,
-    log: entry => logs.push(entry),
+    log: entry => {
+      logs.push(entry);
+      ipcLog(entry);
+    },
   });
   const server = createHostServer({
     token: TOKEN, instanceId: INSTANCE, probe: () => ({ runtime: { state: 'ready' } }),
@@ -144,7 +150,7 @@ async function fixture(t, { encrypted = false, onRemoteExec } = {}) {
   t.after(async () => {
     rpc?.close();
     bridge.close();
-    await pool.close();
+    await sshRuntime.close();
     await queue.dispose();
     database.close();
     for (const client of clients) client.end();
@@ -166,8 +172,8 @@ async function fixture(t, { encrypted = false, onRemoteExec } = {}) {
     hold: () => queue.holdForDesktop('Fixture Desktop holds profile'),
     releaseHold: queue.releaseDesktopHold,
     switchOwner(id = 'other') { owner = { ...OWNER, dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1 }; },
-    get catalogInvocations() { return catalogInvocations; },
-    listCodexModels: () => proxy.invoke(REMOTE_SSH_IPC[2], [{ id: 'fixture' }]),
+    get runtimeRequests() { return runtimeRequests; },
+    listCodexModels: (id = 'fixture') => proxy.invoke(REMOTE_SSH_IPC[2], [{ id }]),
     async pinHost() {
       await fs.mkdir(path.dirname(knownHosts), { recursive: true });
       await fs.writeFile(knownHosts, JSON.stringify({ [pin]: fingerprint }));
@@ -297,8 +303,8 @@ test('encrypted keys require the window passphrase and the secret stays out of p
   assert.equal((await f.disconnect()).host.status, 'disconnected');
 });
 
-for (const held of [false, true]) {
-  test(held ? 'a scheduled reconnect does not dial under hold' : 'a pinned connection can reconnect with the window closed',
+for (const boundary of ['window-closed', 'hold', 'removed-alias']) {
+  test(`a scheduled reconnect respects ${boundary}`,
     { timeout: 20_000 }, async t => {
       const f = await fixture(t);
       await f.attachWindow(() => true);
@@ -306,16 +312,17 @@ for (const held of [false, true]) {
       await f.closeWindow();
       const done = Promise.withResolvers();
       const host = f.pool.get('fixture');
-      const expected = held ? 'failed' : 'ready';
+      const expected = boundary === 'window-closed' ? 'ready' : 'failed';
       const off = host.onStatus(snapshot => {
         if (snapshot.status === 'failed' || snapshot.status === 'ready') done.resolve(snapshot.status);
       });
       t.after(off);
       const before = await profileFingerprint(f.profileDir);
-      if (held) f.hold();
+      if (boundary === 'hold') f.hold();
+      if (boundary === 'removed-alias') await fs.writeFile(f.config, '');
       f.connects[0].end();
       assert.equal(await done.promise, expected);
-      assert.equal(f.connects.length, held ? 1 : 2);
+      assert.equal(f.connects.length, boundary === 'window-closed' ? 2 : 1);
       assert.deepEqual(await profileFingerprint(f.profileDir), before);
     });
 }
@@ -623,6 +630,65 @@ test('Host SSH Codex catalog reads a ready daemon and the embedded model project
   assert.ok(!f.logs.some(item => item.outcome === 'result_mismatch'));
 });
 
+test('reading another SSH alias leaves an accepted exec running after its alias is removed', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  const first = await fs.readFile(f.config, 'utf8');
+  const second = first.replace('Host fixture', 'Host other');
+  await fs.writeFile(f.config, first + second);
+  await f.pinHost();
+  await f.connect();
+  const host = f.pool.get('fixture');
+  const running = host.exec('fixture-action');
+  await f.inCommand;
+  try {
+    await fs.writeFile(f.config, second);
+    assert.equal((await f.listCodexModels('other'))[0].models.codex[0].id, 'fixture-default');
+    assert.equal(host.getStatus(), 'ready');
+    await assert.rejects(f.listCodexModels(), /SSH_HOST_NOT_FOUND/);
+    await assert.rejects(f.connect(), /SSH_HOST_NOT_FOUND/);
+    assert.equal(f.connects.length, 2);
+  } finally {
+    f.finishCommand();
+    const result = await running;
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stdout, 'fixture-completed');
+  }
+});
+
+test('a borrowed catalog connection rejects endpoint or pin changes without disconnecting', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  await f.connect();
+  const host = f.pool.get('fixture');
+  const config = await fs.readFile(f.config, 'utf8');
+  await fs.writeFile(f.config, config.replace('User fixture', 'User another-user'));
+  await assert.rejects(f.listCodexModels(), { code: 'PRECONDITION_FAILED' });
+  await fs.writeFile(f.config, config);
+  await fs.writeFile(f.knownHosts, '{}');
+  await assert.rejects(f.listCodexModels(), { code: 'SSH_HOST_UNVERIFIED' });
+  assert.equal(host.getStatus(), 'ready');
+  assert.equal(f.connects.length, 1);
+  assert.deepEqual(remote.calls, []);
+});
+
+// Integration: exercise logger wiring through the same binding and HTTP
+// route. A production-style profile sink still receives neighbouring actions.
+test('SSH catalog diagnostics leave the profile unchanged while connect remains logged', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  const f = await fixture(t, { onRemoteExec: remote.exec, ipcDiagnostics: true });
+  await f.pinHost();
+  await f.connect();
+  const logPath = path.join(f.profileDir, 'ipc-diagnostics.log');
+  const before = await fs.readFile(logPath, 'utf8');
+  assert.equal(before, REMOTE_SSH_IPC[0].channel + '\n');
+  await f.listCodexModels();
+  remote.setState('daemon-down');
+  await assert.rejects(f.listCodexModels(), /REMOTE_CODEX_DAEMON_UNAVAILABLE/);
+  assert.equal(await fs.readFile(logPath, 'utf8'), before);
+});
+
 for (const [state, code, allowedCommands] of [
   ['missing', 'REMOTE_CODEX_NOT_INSTALLED', 1],
   ['incompatible', 'REMOTE_CODEX_INCOMPATIBLE', 1],
@@ -649,7 +715,7 @@ test('held SSH catalog does not dial even with an existing pin', { timeout: 20_0
   f.hold();
   await assert.rejects(f.listCodexModels(), { code: 'PRECONDITION_FAILED' });
   assert.equal(f.connects.length, 0);
-  assert.equal(f.catalogInvocations, 0);
+  assert.equal(f.runtimeRequests, 0);
   assert.deepEqual(await profileFingerprint(f.profileDir), before);
 });
 
