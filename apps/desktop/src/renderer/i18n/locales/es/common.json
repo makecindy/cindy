@@ -111,6 +111,9 @@
       "throttled": "El saldo acaba de actualizarse. Vuelve a intentarlo un poco más tarde.",
       "unknown": "Cindy no puede cargar el saldo del proveedor. Vuelve a intentarlo más tarde."
     },
+    "commandCode": {
+      "creditsLine": "Quedan {{remaining}} / {{total}} créditos"
+    },
     "mimo": {
       "usage": "Ver el uso de MiMo Token Plan",
       "period": "Ciclo actual",
