@@ -18,7 +18,7 @@ import {
   type DevServerEnvironment,
 } from '@/config/devServerEnvironment';
 import { getActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
-import { mobileAgentNetPushSelected, mutateMobileAgentNetPush, clearMobileAgentNetPush, refreshMobileAgentNetPushPreferences } from '@/device-link/agentNetPushRegistry';
+import { mobileAgentNetPushScope, mobileAgentNetPushSelected, mutateMobileAgentNetPush, clearMobileAgentNetPush, refreshMobileAgentNetPushPreferences } from '@/device-link/agentNetPushRegistry';
 import Notifications from './nativeNotifications';
 import { readIosPushEnvironment } from './nativePushEnvironment';
 import {
@@ -110,7 +110,7 @@ let pushMutationTail: Promise<void> = Promise.resolve();
  */
 let pushLifecycleGeneration = 0;
 // Memory-only lease: rotation events cannot create a subscription during logout or bootstrap.
-let eventRegistration: { generation: number; owner: MobileAuthOwnerGeneration; token: string } | null = null;
+let eventRegistration: { generation: number; owner: MobileAuthOwnerGeneration; agentNetScope: string | null; token: string } | null = null;
 let activePushRegistrations = 0;
 type PushTokenRead = { generation: number; owner: MobileAuthOwnerGeneration; token?: string };
 let activeTokenRead: PushTokenRead | undefined;
@@ -177,6 +177,12 @@ export function noteAutomaticPushRegistrationFailure(error: unknown): void {
 
 export function isPushRegistrationInFlight(): boolean {
   return activePushRegistrations > 0;
+}
+
+export function hasConfirmedPushRegistration(): boolean {
+  return eventRegistration?.generation === pushLifecycleGeneration
+    && isMobileAuthOwnerCurrent(eventRegistration.owner)
+    && eventRegistration.agentNetScope === mobileAgentNetPushScope();
 }
 
 function runPushMutation<T>(operation: () => Promise<T>): Promise<T> {
@@ -511,8 +517,7 @@ async function syncPushRegistrationInternal(
     // Only a token this lifecycle already registered is a duplicate. After a failed first
     // registration there is no lease, so a later valid token event must be able to recover it;
     // logout and account switches are fenced by registrationCurrent() instead.
-    const registered = eventRegistration?.generation === lifecycleGeneration
-      && isMobileAuthOwnerCurrent(eventRegistration.owner) && eventRegistration.token === opts.deviceToken.data;
+    const registered = hasConfirmedPushRegistration() && eventRegistration?.token === opts.deviceToken.data;
     if (registered) return 'skipped';
   }
   // A new registration or opt-out supersedes the previous successful state.
@@ -609,9 +614,11 @@ async function syncPushRegistrationInternal(
     return 'skipped';
   }
   let delivery: { task: boolean; chat: boolean };
+  let agentNetScope: string | null;
   try {
     const preview = await readPushPreviewEnabled();
     if (!registrationCurrent()) return 'skipped';
+    agentNetScope = mobileAgentNetPushScope();
     delivery = await mutatePushTokens(opts.apiFetch, realm, 'PUT', { ...body, preview }, registration);
   } catch (error) {
     if (registrationCurrent() && Platform.OS === 'android') {
@@ -640,7 +647,7 @@ async function syncPushRegistrationInternal(
     return 'skipped';
   }
   await removePushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
-  eventRegistration = { generation: lifecycleGeneration, owner, token: body.token };
+  eventRegistration = { generation: lifecycleGeneration, owner, agentNetScope, token: body.token };
   persistentConfigFailure = null;
   // Both services must explicitly report configured cloud delivery before auto
   // mode may stop the shared native fallback. Registration alone is insufficient.
@@ -679,7 +686,7 @@ export function syncPushRegistration(opts: {
         if (opts.skipConfirmed && !await readPushEnabled()) return 'skipped';
         if (opts.skipConfirmed
           && lifecycleGeneration === pushLifecycleGeneration && isMobileAuthOwnerCurrent(owner)
-          && eventRegistration?.generation === lifecycleGeneration && isMobileAuthOwnerCurrent(eventRegistration.owner)) {
+          && hasConfirmedPushRegistration()) {
           return 'registered';
         }
         if (shouldDeferAutomaticPushRegistration()) {

@@ -260,3 +260,35 @@ it('ignores early native token callbacks until the Agent-Net push scope is ready
     });
   }
 });
+
+it('recovers push registration on a later directory refresh without replaying a burst', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const { installMobileAgentNetPush, requestMobileAgentNetPushRecovery } = await import('@/device-link/agentNetPushRegistry');
+  installMobileAgentNetPush({ selected: () => true, mutate: async () => {}, clear: () => {},
+    scope: () => 'scope-ready', refreshPreferences: async () => {} });
+  const root = createRoot(document.createElement('div'));
+  roots.push(root);
+  try {
+    state.failAfterNativeRead = true;
+    await act(async () => {
+      root.render(createElement(PushNotificationsBridge));
+    });
+    expect(state.reads).toBe(1);
+    expect(state.uploads).toEqual([]);
+    await act(async () => {
+      requestMobileAgentNetPushRecovery();
+      requestMobileAgentNetPushRecovery();
+      requestMobileAgentNetPushRecovery();
+    });
+    expect(state.reads).toBe(2);
+    state.failAfterNativeRead = false;
+    await act(async () => { requestMobileAgentNetPushRecovery(); });
+    expect(state.reads).toBe(3);
+    expect(state.uploads).toEqual(['initial-token']);
+    await act(async () => { requestMobileAgentNetPushRecovery(); });
+    expect(state.reads).toBe(3);
+  } finally {
+    installMobileAgentNetPush({ selected: () => false, mutate: async () => {}, clear: () => {},
+      scope: () => null, refreshPreferences: async () => {} });
+  }
+});

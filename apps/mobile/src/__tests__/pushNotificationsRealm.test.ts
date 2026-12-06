@@ -323,6 +323,28 @@ describe('push notification realm routing', () => {
     expect(apiFetch).toHaveBeenCalledTimes(2);
   });
 
+  it('does not reuse the previous push scope confirmation for a newly available Agent-Net scope', async () => {
+    const { installMobileAgentNetPush } = await import('@/device-link/agentNetPushRegistry');
+    let scope: string | null = null;
+    const mutate = vi.fn(async () => {});
+    installMobileAgentNetPush({ selected: () => scope !== null, mutate, clear: () => {},
+      scope: () => scope, refreshPreferences: async () => {} });
+    const apiFetch = vi.fn().mockResolvedValue({ registered: true });
+    try {
+      await writePushEnabled(true);
+      await expect(syncPushRegistration({ enabled: true, apiFetch })).resolves.toBe('registered');
+      expect(mutate).not.toHaveBeenCalled();
+      scope = 'agent-net-scope';
+      const recover = () => syncPushRegistration({ enabled: true, apiFetch, skipConfirmed: true });
+      await expect(recover()).resolves.toBe('registered');
+      await expect(recover()).resolves.toBe('registered');
+      expect(mutate).toHaveBeenCalledOnce();
+    } finally {
+      installMobileAgentNetPush({ selected: () => false, mutate: async () => {}, clear: () => {},
+        scope: () => null, refreshPreferences: async () => {} });
+    }
+  });
+
   it('retains per-service registration failure without leaking tokens or errors', async () => {
     const apiFetch = vi.fn(async (path: string) => {
       if (path === '/v1/push-token') throw Object.assign(new Error('secret-token-in-error'), { status: 503 });

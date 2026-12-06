@@ -13,7 +13,7 @@ import { AUTH_REGION } from '@/config/env';
 import { Platform } from 'react-native';
 import type { PreparedMobileAgentNetIdentity } from './agentNetIdentity';
 import { getMobileAgentNetPreferences } from './agentNetPreferences';
-import { hasMobileAgentNetPushReconciler, publishMobileAgentNetPushScope } from './agentNetPushRegistry';
+import { hasMobileAgentNetPushReconciler, publishMobileAgentNetPushScope, requestMobileAgentNetPushRecovery } from './agentNetPushRegistry';
 import { verifyMobileAgentNetCertificate } from './agentNetProtocol';
 
 interface Active {
@@ -116,6 +116,7 @@ export function updateMobileAgentNetNotificationTrust(
   guard();
   if (!agentNetNative?.beginNotificationScope || !agentNetNative.configureNotifications) return;
   const trust = buildTrustSnapshot(identity, devices, expiresAt);
+  let directoryRefresh = false;
   if (!active || active.guard !== guard) {
     clearMobileAgentNetNotifications();
     const owner = getMobileAuthOwner(), api = identity.api;
@@ -128,6 +129,7 @@ export function updateMobileAgentNetNotificationTrust(
     };
     publishMobileAgentNetPushScope();
   } else {
+    directoryRefresh = true;
     active.identity = identity;
     active.devices = devices;
     active.expiresAt = expiresAt;
@@ -141,6 +143,7 @@ export function updateMobileAgentNetNotificationTrust(
   const value = active;
   void (async () => {
     const {
+      hasConfirmedPushRegistration,
       isPushRegistrationInFlight,
       noteAutomaticPushRegistrationFailure,
       readPushEnabled,
@@ -149,16 +152,13 @@ export function updateMobileAgentNetNotificationTrust(
     if (!await readPushEnabled()) return;
     assertCurrent(value);
     await persist(value);
-    // When PushNotificationsBridge is mounted, publishMobileAgentNetPushScope() already drives
-    // serialized registration for both Agent-Net and chat endpoints. Avoid running a second
-    // concurrent getDevicePushTokenAsync() + PUT that echoes extra iOS token-listener events.
-    if (
-      hasMobileAgentNetPushReconciler()
-      || isPushRegistrationInFlight()
-      || registeringFor === value
-      || value.registered
-      || shouldDeferAutomaticPushRegistration()
-    ) return;
+    assertCurrent(value);
+    if (isPushRegistrationInFlight() || registeringFor === value || shouldDeferAutomaticPushRegistration()) return;
+    if (hasMobileAgentNetPushReconciler()) {
+      if (directoryRefresh && !hasConfirmedPushRegistration()) requestMobileAgentNetPushRecovery();
+      return;
+    }
+    if (value.registered) return;
     registeringFor = value;
     try {
       if ((await Notifications.getPermissionsAsync()).status !== 'granted') return;

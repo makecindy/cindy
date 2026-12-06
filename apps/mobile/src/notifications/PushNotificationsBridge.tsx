@@ -117,8 +117,9 @@ export function PushNotificationsBridge() {
       profileRetryAvailable = false;
       void reconcile(true);
     };
-    const unsubscribeScope = subscribeMobileAgentNetPushScope(() => {
+    const unsubscribeScope = subscribeMobileAgentNetPushScope(event => {
       if (cancelled || !mobileAgentNetPushScope()) return;
+      if (event === 'directory' && running) return;
       void reconcile(true);
     }, { reconcilesRegistration: true });
     const foreground = AppState.addEventListener('change', state => {
