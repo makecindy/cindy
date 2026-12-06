@@ -221,4 +221,80 @@ describe('catalog invalidation under a slow device link', () => {
     expect(staleFetcher).not.toHaveBeenCalled();
     expect(freshFetcher).toHaveBeenCalledTimes(1);
   });
+
+  it('suspend preserves pending catalog work for wake and emits stale instead of fresh-invalidate', async () => {
+    const { createDeviceCatalogRefresh } = await import('@/device-link/deviceCatalogRefresh');
+    const cache = await import('@/device-link/deviceProvidersCache');
+    let available = true;
+    const inFlight = deferred<ReturnType<typeof catalog>>();
+    const readProviders = vi.fn()
+      .mockImplementationOnce(() => inFlight.promise)
+      .mockResolvedValueOnce(catalog('recovered'));
+    const genReasons: string[] = [];
+    const offConsumer = cache.subscribeDeviceProviders('a', () => undefined);
+    const offGen = cache.subscribeDeviceProvidersGen('a', (reason) => genReasons.push(reason));
+    const refresh = createDeviceCatalogRefresh({
+      readProviders,
+      readCapabilities: async () => null,
+      connectionEpoch: () => 1,
+      canRead: () => available,
+    });
+    try {
+      refresh.notify('a', 'catalog');
+      await flush();
+      expect(readProviders).toHaveBeenCalledTimes(1);
+      available = false;
+      refresh.suspend('a');
+      expect(genReasons.at(-1)).toBe('stale');
+
+      inFlight.resolve(catalog('stale-reply'));
+      await flush();
+      expect(cache.getCachedDeviceProviders('a')).toBeUndefined();
+
+      available = true;
+      refresh.wake('a');
+      await flush();
+      expect(readProviders).toHaveBeenCalledTimes(2);
+      expect(cache.getCachedDeviceProviders('a')).toEqual(catalog('recovered'));
+    } finally {
+      offConsumer();
+      offGen();
+      refresh.dispose();
+    }
+  });
+
+  it('does not broadcast internal Catalog refresh superseded cancellations to error listeners', async () => {
+    const { createDeviceCatalogRefresh } = await import('@/device-link/deviceCatalogRefresh');
+    const cache = await import('@/device-link/deviceProvidersCache');
+    const caps = await import('@/session/agentCapabilitiesCache');
+    let available = true;
+    const errors: unknown[] = [];
+    const offError = cache.subscribeDeviceProvidersError('a', (err) => errors.push(err));
+    const oldRead = deferred<ReturnType<typeof catalog>>();
+    const initial = cache.fetchDeviceProviders('a', () => oldRead.promise);
+    const readProviders = vi.fn(async () => catalog('new'));
+    const refresh = createDeviceCatalogRefresh({
+      readProviders,
+      readCapabilities: async () => null,
+      connectionEpoch: () => 1,
+      canRead: () => available,
+    });
+    try {
+      refresh.notify('a', 'catalog');
+      await flush();
+      // While the catalog refresh is waiting for the superseded read to settle,
+      // close the read gate and bump capability generation so read() rejects with
+      // internal 'Catalog refresh superseded'.
+      available = false;
+      caps.evictAgentCapabilitiesForDevice('a');
+      oldRead.resolve(catalog('old'));
+      await initial;
+      await flush();
+      expect(errors).toEqual([]);
+      expect(readProviders).not.toHaveBeenCalled();
+    } finally {
+      offError();
+      refresh.dispose();
+    }
+  });
 });

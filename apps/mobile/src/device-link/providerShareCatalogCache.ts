@@ -15,11 +15,14 @@ import { isProviderAccessDeniedError, parseProviderShareReceivedCatalogs, scrubS
   type ProviderShareFavoriteSource } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 
+import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+
 import {
   isDeviceProvidersUnsupportedError,
   orderDeviceProviders,
   type DeviceProvidersPayload,
 } from './deviceProvidersCache';
+import { subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
 
 /**
  * 一个别人分享给被控电脑的供应商(只含展示用字段,身份只有昵称)。不带分享者的电脑名:
@@ -462,9 +465,9 @@ export function evictProviderShareCatalogs(deviceId: string): void {
   for (const listener of listeners.get(deviceId) ?? []) listener([]);
 }
 
-/** 登出 / 切号时清空全部,防止下一个账号看到上一个账号收到的分享。 */
+/** 登出 / 切号 / 切中转时清空全部,防止下一个账号或中转看到上一个账号收到的分享。 */
 export function clearAllProviderShareCatalogs(): void {
-  const ids = new Set([...cache.keys(), ...inflight.keys(), ...generations.keys()]);
+  const ids = new Set([...cache.keys(), ...inflight.keys(), ...generations.keys(), ...listeners.keys()]);
   cache.clear();
   completeness.clear();
   clearAllRetention();
@@ -474,4 +477,10 @@ export function clearAllProviderShareCatalogs(): void {
   expiry.clear(); expiryKeys.clear();
   inflight.clear();
   for (const id of ids) generations.set(id, generationOf(id) + 1);
+  for (const bucket of [...listeners.values()]) {
+    for (const listener of [...bucket]) listener([]);
+  }
 }
+
+subscribeMobileAuthOwner(() => clearAllProviderShareCatalogs());
+subscribeSelfHostedRelayRoute(() => clearAllProviderShareCatalogs());

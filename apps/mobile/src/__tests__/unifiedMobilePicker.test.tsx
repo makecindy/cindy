@@ -24,7 +24,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     removeItem: vi.fn(async (key: string) => { asyncStore.delete(key); }),
   },
 }));
-const test = vi.hoisted(() => ({ view: null as any, favoritesReady:true, quotas:{} as any, pluginEngineQuotas:{} as any, now: 0, syncError:null as unknown, prefs: {favorites:[],engines:{}} as any, save: vi.fn(), entries: [] as any[],
+const test = vi.hoisted(() => ({ view: null as any, favoritesReady:true, quotas:{} as any, pluginEngineQuotas:{} as any, now: 0, syncError:null as unknown, storageError:null as unknown, prefs: {favorites:[],engines:{}} as any, save: vi.fn(), entries: [] as any[],
   // 按传入的目录派生(供应商组用例:每台电脑的供应商各有自己的行与正在用的来源);缺省用上面的固定值。
   entriesFor: null as null | ((providers: any[], agents?: any, overrides?: any) => any[]), activeSource: null as null | ((input: any) => string | null),
   // 混合余额用的账号池(键 `<电脑>/<供应商>`，被控电脑自己的电脑一段留空)；缺省一个都读不到，面板照旧按单个账号显示。
@@ -43,7 +43,7 @@ vi.mock('@/session/mobileModelPreferences', async () => {
   const {useReducer} = await import('react');
   return {useMobileModelPreferences:()=>{
     const [,refresh] = useReducer(value => value + 1, 0);
-    return {ready:true,favoritesReady:test.favoritesReady,error:test.syncError,value:test.prefs,
+    return {ready:true,favoritesReady:test.favoritesReady,error:test.storageError??test.syncError,storageError:test.storageError,value:test.prefs,
       save:async (value:typeof test.prefs)=>{await test.save(value);refresh();}};
   }};
 });
@@ -60,7 +60,7 @@ beforeEach(async ()=>{
   await flushRemoteAgentModelMemory();
   asyncStore.clear();
   resetRemoteAgentModelMemory();
-  test.favoritesReady=true;test.syncError=null;test.quotas={};test.pluginEngineQuotas={};test.now=0;test.entriesFor=null;test.activeSource=null;test.save.mockReset().mockImplementation(async value => {test.prefs=value;});test.prefs={favorites:[],engines:{}};test.entries=[{
+  test.favoritesReady=true;test.syncError=null;test.storageError=null;test.quotas={};test.pluginEngineQuotas={};test.now=0;test.entriesFor=null;test.activeSource=null;test.save.mockReset().mockImplementation(async value => {test.prefs=value;});test.prefs={favorites:[],engines:{}};test.entries=[{
   providerId:'account',modelId:'model',displayName:'Model',candidates:['codex','claude-code'],recommended:'codex',nativeAgent:'codex',
   capabilities:{codex:{wireModelId:'codex/model',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:true,contextWindow:200000},
   'claude-code':{wireModelId:'model',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:false,contextWindow:200000}},
@@ -364,6 +364,13 @@ it('silences background favorite sync failures',async()=>{
   test.syncError=new Error('offline');
   await mount();
   expect(test.view.error).toBeNull();
+});
+
+it('surfaces local preferences storage errors while keeping the picker interactive',async()=>{
+  test.storageError=new Error('corrupt storage');
+  await mount();
+  expect(test.view.busy).toBe(false);
+  expect(test.view.error).toBe('models.unified.saveFailed');
 });
 
 it('puts only a compact countdown and remaining percentage in the model quota line',async()=>{

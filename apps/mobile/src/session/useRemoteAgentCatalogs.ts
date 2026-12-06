@@ -54,7 +54,12 @@ import {
 type CatalogState = { status: RemoteAgentCatalog['status']; payload?: DeviceProvidersPayload };
 type DeviceModelRoute = { deviceId: string; route: ProviderPickerModel };
 /** 被控电脑收到的分享;loaded = 已拿到过一次权威列表(含缓存)。 */
-type ShareState = { controlledDeviceId: string; shares: readonly ProviderShareCatalogEntry[]; loaded: boolean };
+type ShareState = {
+  accountGeneration: number;
+  controlledDeviceId: string;
+  shares: readonly ProviderShareCatalogEntry[];
+  loaded: boolean;
+};
 
 const NO_CATALOGS: RemoteAgentCatalog[] = [];
 /**
@@ -63,10 +68,14 @@ const NO_CATALOGS: RemoteAgentCatalog[] = [];
  */
 const SHARE_CHANGE_DISPLAY_HOLD_MS = 12_000;
 
-function cachedShareState(controlledDeviceId: string): ShareState {
+function cachedShareState(accountGeneration: number, controlledDeviceId: string): ShareState {
   const cached = controlledDeviceId ? getCachedProviderShareCatalogs(controlledDeviceId) : undefined;
-  return { controlledDeviceId, shares: cached ?? [],
-    loaded: !!cached && isProviderShareCatalogComplete(controlledDeviceId) !== false };
+  return {
+    accountGeneration,
+    controlledDeviceId,
+    shares: cached ?? [],
+    loaded: !!cached && isProviderShareCatalogComplete(controlledDeviceId) !== false,
+  };
 }
 
 export function useRemoteAgentCatalogs(input: RemoteAgentCatalogsInput): RemoteAgentCatalog[] {
@@ -100,8 +109,13 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
   const revoked = useRevokedDevices();
   const [devices, setDevices] = useState<{ deviceId: string; name: string; canOpen: boolean }[]>([]);
   const [catalogs, setCatalogs] = useState<ReadonlyMap<string, CatalogState>>(new Map());
-  const [devicesLoaded, setDevicesLoaded] = useState(false);
-  const [shareState, setShareState] = useState<ShareState>(() => cachedShareState(input.controlledDeviceId));
+  const [devicesLoadedFor, setDevicesLoadedFor] = useState<{
+    accountGeneration: number;
+    controlledDeviceId: string;
+  } | null>(null);
+  const [shareState, setShareState] = useState<ShareState>(() =>
+    cachedShareState(accountGeneration, input.controlledDeviceId),
+  );
   const ownerRef = useRef({ accountGeneration, controlledDeviceId: input.controlledDeviceId });
   const shareCatalogVersion = providerShareCatalogVersions[input.controlledDeviceId] ?? 0;
   const shareCatalogVersionRef = useRef({ deviceId: input.controlledDeviceId, version: shareCatalogVersion });
@@ -118,9 +132,9 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
     ownerRef.current = { accountGeneration, controlledDeviceId: input.controlledDeviceId };
     shareCatalogVersionRef.current = { deviceId: input.controlledDeviceId, version: shareCatalogVersion };
     setDevices([]);
-    setDevicesLoaded(false);
+    setDevicesLoadedFor(null);
     setCatalogs(new Map());
-    setShareState(cachedShareState(input.controlledDeviceId));
+    setShareState(cachedShareState(accountGeneration, input.controlledDeviceId));
   }, [accountGeneration, input.controlledDeviceId, shareCatalogVersion]);
 
   // A late roster denial retires same-account directory rows; share catalogs are a
@@ -131,7 +145,7 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
   useEffect(() => {
     if (!input.enabled) return;
     setDevices([]);
-    setDevicesLoaded(false);
+    setDevicesLoadedFor(null);
     setCatalogs(new Map());
   }, [input.enabled, rosterVersion]);
 
@@ -160,15 +174,19 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
     const showCache = () => {
       if (hold) clearTimeout(hold);
       hold = undefined;
-      if (!cancelled) setShareState(cachedShareState(controlledDeviceId));
+      if (!cancelled) setShareState(cachedShareState(accountGeneration, controlledDeviceId));
     };
     if (retired) hold = setTimeout(showCache, SHARE_CHANGE_DISPLAY_HOLD_MS);
     else showCache();
     const unsubscribe = subscribeProviderShareCatalogs(controlledDeviceId, (shares) => {
       if (hold) clearTimeout(hold);
       hold = undefined;
-      if (!cancelled) setShareState({ controlledDeviceId, shares,
-        loaded: isProviderShareCatalogComplete(controlledDeviceId) !== false });
+      if (!cancelled) setShareState({
+        accountGeneration,
+        controlledDeviceId,
+        shares,
+        loaded: isProviderShareCatalogComplete(controlledDeviceId) === true,
+      });
     });
     void refreshProviderShareCatalogs(controlledDeviceId, () => invoke(
       controlledDeviceId,
@@ -184,7 +202,7 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
       unsubscribe();
     };
     // keepOnly 也在依赖里:打开选择器时即使分享列表已在显示,也在后台再读一次。
-  }, [connectionEpoch, input.controlledDeviceId, input.enabled, invoke, keepOnly,
+  }, [accountGeneration, connectionEpoch, input.controlledDeviceId, input.enabled, invoke, keepOnly,
     readShares, shareCatalogVersion, status]);
 
   useEffect(() => {
@@ -210,7 +228,7 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
           revokedDeviceIds: revoked,
         }).filter((device) => !keepOnly || keepDeviceIds.includes(device.deviceId));
         setDevices(selected);
-        setDevicesLoaded(true);
+        setDevicesLoadedFor({ accountGeneration, controlledDeviceId: input.controlledDeviceId });
         for (const device of selected) {
           const cached = getCachedDeviceProviders(device.deviceId);
           patch(device.deviceId, cached
@@ -251,6 +269,7 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
       for (const cleanup of cleanups) cleanup();
     };
   }, [
+    accountGeneration,
     connectionEpoch,
     input.controlledDeviceId,
     input.enabled,
@@ -264,7 +283,9 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
   ]);
 
   const shareCatalogs = useMemo(() => {
-    if (!input.enabled || !readShares || shareState.controlledDeviceId !== input.controlledDeviceId) {
+    if (!input.enabled || !readShares
+      || shareState.accountGeneration !== accountGeneration
+      || shareState.controlledDeviceId !== input.controlledDeviceId) {
       return NO_CATALOGS;
     }
     // 只写来自谁，不写分享者的电脑名(provider-sharing.md §5.1、§6)；同一位分享者的同一个供应商
@@ -287,7 +308,7 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
       offlineName: (name) => t('providerShare.picker.offline', { name }),
       unavailableName: t('providerShare.picker.unavailable'),
     });
-  }, [input.controlledDeviceId, input.enabled, keepKey, keepOnly, readShares, shareState, t]);
+  }, [accountGeneration, input.controlledDeviceId, input.enabled, keepKey, keepOnly, readShares, shareState, t]);
 
   const retained = useRemoteRetainedModel(input.retainedModel, catalogs, input.enabled, !keepOnly);
   const pending = useRemoteRetainedModel(input.pendingModel, catalogs, input.enabled, !keepOnly);
@@ -320,8 +341,15 @@ export function useRemoteAgentCatalogsWithStatus(input: RemoteAgentCatalogsInput
     return shareCatalogs.length === 0 ? deviceCatalogs : [...deviceCatalogs, ...shareCatalogs];
   }, [catalogs, devices, shareCatalogs, presenceVersion, getPresenceAvailability, retainedDevice, retained.catalog, retained.loading, retained.error,
     pendingDevice, pending.catalog, pending.loading, pending.error]);
+  const devicesLoaded = !!input.controlledDeviceId
+    && devicesLoadedFor?.accountGeneration === accountGeneration
+    && devicesLoadedFor.controlledDeviceId === input.controlledDeviceId;
   const settled = input.enabled && devicesLoaded
-    && (!readShares || shareState.controlledDeviceId !== input.controlledDeviceId || shareState.loaded);
+    && (!readShares || (
+      shareState.accountGeneration === accountGeneration
+      && shareState.controlledDeviceId === input.controlledDeviceId
+      && shareState.loaded
+    ));
   return { catalogs: result, settled, retainedCatalog: retained.catalog, pendingCatalog: pending.catalog };
 }
 

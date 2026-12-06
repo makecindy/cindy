@@ -1133,7 +1133,7 @@ export function UnifiedModelPickerSheet(
     const provider = displayProviders.find((item) => item.id === entry.providerId);
     const routed = isMobileSourceRouteProviderId(entry.providerId);
     const stored = routed
-      ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, entry.providerId, entry.modelId)
+      ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, entry.providerId, entry.modelId, favorite?.agent ?? entry.recommended)
       : null;
     const rowMemory: MobileModelMemoryAccessors | undefined = routed
       ? (() => {
@@ -1420,7 +1420,7 @@ export function UnifiedModelPickerSheet(
     const merged = sourceRoutes.mergedOf(entry.providerId, entry.capabilities[item.agent]?.wireModelId ?? entry.modelId, deviceId);
     if (!merged) return null;
     const mergedEntry = resolveStoredModelEntry(entries, merged.providerId, merged.modelId);
-    return mergedEntry && sourceRoutes.hit(mergedEntry.providerId, mergedEntry.modelId)
+    return mergedEntry && sourceRoutes.hit(mergedEntry.providerId, mergedEntry.modelId, item.agent)
       ? makeRow(mergedEntry, item)
       : null;
   };
@@ -1801,13 +1801,13 @@ export function UnifiedModelPickerSheet(
     }
   };
   const storedRowIdentity = row && !row.remoteDevice && isMobileSourceRouteProviderId(row.entry.providerId)
-    ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, row.entry.providerId, row.entry.modelId)
+    ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, row.entry.providerId, row.entry.modelId, row.config.agent)
     : null;
   const favoriteSourceOf = (value: UnifiedMobileRow): string | null => {
     const device = value.remoteDevice;
     if (device) return encodeRemoteFavoriteSource(device.deviceId, value.entry.providerId);
     if (isMobileSourceRouteProviderId(value.entry.providerId)) {
-      const stored = resolveMobileSourceRouteStoredIdentity(sourceRoutes, value.entry.providerId, value.entry.modelId);
+      const stored = resolveMobileSourceRouteStoredIdentity(sourceRoutes, value.entry.providerId, value.entry.modelId, value.config.agent);
       if (!stored) return null;
       return stored.agentDeviceId
         ? encodeRemoteFavoriteSource(stored.agentDeviceId, stored.providerId)
@@ -2089,7 +2089,7 @@ export function UnifiedModelPickerSheet(
     if (row.disabled) return;
     void transact(async (isCurrent) => {
       const mergedHit = !row.remoteDevice
-        ? sourceRoutes.hit(row.entry.providerId, row.entry.modelId)
+        ? sourceRoutes.hit(row.entry.providerId, row.entry.modelId, row.config.agent)
         : null;
       if (mergedHit) {
         const concreteConfig: MobileModelConfiguration = {
@@ -2396,7 +2396,7 @@ export function UnifiedModelPickerSheet(
     // 被控电脑自己的组那一项(任务归它、此刻在组里别的电脑上运行)里的行同样留在那台；
     // 合并后的供应商条目(sroute:)按展开路由挑源或映射到真实成员。
     const apply = async (next: MobileModelConfiguration) => {
-      const mergedHit = sourceRoutes.hit(row.entry.providerId, row.entry.modelId);
+      const mergedHit = sourceRoutes.hit(row.entry.providerId, row.entry.modelId, next.agent);
       if (mergedHit) {
         const concreteConfig: MobileModelConfiguration = {
           ...next,
@@ -2438,7 +2438,7 @@ export function UnifiedModelPickerSheet(
       if (!isCurrent()) return;
       try {
         const stored = isMobileSourceRouteProviderId(row.entry.providerId)
-          ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, row.entry.providerId, row.entry.modelId)
+          ? resolveMobileSourceRouteStoredIdentity(sourceRoutes, row.entry.providerId, row.entry.modelId, config.agent)
           : { providerId: row.entry.providerId, modelId: row.entry.modelId, agentDeviceId: null };
         if (stored && !stored.agentDeviceId) {
           const engines = { ...prefs.value.engines };
@@ -3273,7 +3273,9 @@ export function UnifiedModelPickerSheet(
         && p.providersReady
         && modelNeedsReselection(p.modelVisibilityOverrides, p.agentKind, p.activeModelId, p.selectedProviderId)
           ? t('session.common.modelHiddenReselect', { model: p.activeModelId })
-          : null
+          : prefs.storageError
+            ? t('models.unified.saveFailed')
+            : null
       )}
       loading={!!p.loading}
       emptyHint={!query.trim() && offlineShareFilterIds.has(shownFilter)

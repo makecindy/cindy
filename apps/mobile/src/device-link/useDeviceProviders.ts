@@ -194,6 +194,13 @@ export function useDeviceProviders(
         setError(null);
         return;
       }
+      if (reason === 'clear') {
+        setStaleDeviceId(null);
+        setPayload(EMPTY_PAYLOAD);
+        setError(null);
+        setLoading(false);
+        return;
+      }
       setStaleDeviceId(null);
       setPayload(EMPTY_PAYLOAD);
       setError(null);

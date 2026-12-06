@@ -7,6 +7,8 @@ const h = vi.hoisted(() => ({
   push: null as null | ((device: string) => void),
   view: null as any,
   unresponsive: new Set<string>(),
+  lastLinkDeviceId: undefined as string | undefined,
+  statusByDevice: new Map<string, string>(),
   context: {
     connectionEpoch: 1,
     status: "online",
@@ -22,7 +24,14 @@ vi.mock("react-native", () => ({
   AppState: { addEventListener: () => ({ remove: vi.fn() }) },
 }));
 vi.mock("@/device-link/DeviceLinkContext", () => ({
-  useDeviceLink: () => ({ ...h.context, invoke: h.invoke }),
+  useDeviceLink: (deviceId?: string) => {
+    h.lastLinkDeviceId = deviceId;
+    return {
+      ...h.context,
+      status: (deviceId && h.statusByDevice.get(deviceId)) || h.context.status,
+      invoke: h.invoke,
+    };
+  },
   subscribeRemoteFavoritesChanged: (fn: any) => {
     h.push = fn;
     return () => {
@@ -53,6 +62,8 @@ beforeEach(() => {
   h.invoke.mockReset().mockResolvedValue([item]);
   h.context.status = "online";
   h.context.recoveringDeviceIds.clear();
+  h.statusByDevice.clear();
+  h.lastLinkDeviceId = undefined;
   h.unresponsive.clear();
   __resetRemoteMobileFavoritesCacheForTest();
   root = createRoot(document.createElement("div"));
@@ -178,4 +189,49 @@ it("old hosts do not fall back to local favorites or claim successful saves", as
   await expect(h.view.save([mobileFavorite(item)])).rejects.toThrow(
     "not ready",
   );
+});
+
+it("passes deviceId to useDeviceLink so retained direct links work while relay is offline and tolerates malformed scope", async () => {
+  h.context.status = "offline";
+  h.statusByDevice.set("a", "online");
+  await act(async () => root.render(createElement(Probe, { device: "a" })));
+  expect(h.lastLinkDeviceId).toBe("a");
+  expect(h.view.ready).toBe(true);
+  expect(h.view.items).toEqual([mobileFavorite(item)]);
+
+  function BadScopeProbe() {
+    h.view = useRemoteMobileFavorites("{bad-json", true);
+    return null;
+  }
+  await act(async () => root.render(createElement(BadScopeProbe)));
+  expect(h.view.ready).toBe(false);
+  expect(h.view.items).toEqual([]);
+});
+
+it("commits apply result when follow-up refresh fails, rejects if apply omits snapshot, and clears stale error on binding change", async () => {
+  await act(async () => root.render(createElement(Probe, { device: "a" })));
+  const updated = { ...item, effort: "low" };
+  h.invoke.mockImplementation(async (_device, channel) => {
+    if (channel.endsWith(":apply")) return [updated];
+    throw new Error("transient refresh failure");
+  });
+  await act(async () => h.view.save([{ ...mobileFavorite(item), effort: "low" }]));
+  expect(h.view.items[0].effort).toBe("low");
+
+  // If host apply response does not contain a parseable list and follow-up refresh fails, save must reject.
+  h.invoke.mockImplementation(async (_device, channel) => {
+    if (channel.endsWith(":apply")) return undefined;
+    throw new Error("refresh down");
+  });
+  await act(async () => {
+    await expect(h.view.save([])).rejects.toThrow("refresh down");
+  });
+  expect(h.view.error).toBeTruthy();
+
+  // Switching device/binding immediately clears the previous binding's error.
+  h.invoke.mockImplementation(() => new Promise(() => {}));
+  await act(async () => {
+    root.render(createElement(Probe, { device: "b" }));
+  });
+  expect(h.view.error).toBeNull();
 });

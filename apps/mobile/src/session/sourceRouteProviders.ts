@@ -226,7 +226,7 @@ export interface MobileSourceRouteHit {
 
 export interface MobileSourceRouteProviders {
   providers: ProviderView[];
-  hit(providerId: string | null | undefined, modelId: string): MobileSourceRouteHit | null;
+  hit(providerId: string | null | undefined, modelId: string, agent?: AgentKind): MobileSourceRouteHit | null;
   isModelVisible(
     providerId: string,
     modelId: string,
@@ -256,6 +256,38 @@ const memberKey = (agentDeviceId: string | null | undefined, providerId: string)
 const isProviderMemberUsable = (provider: ProviderView): boolean =>
   provider.connected !== false && provider.suspended !== true && provider.removed !== true;
 
+/** 合并成员 routing：优先保留可用且未禁用的描述，不让禁用或不可用成员覆盖已启用的运行时路由。 */
+function mergeRouteMemberRouting(
+  members: readonly { provider: ProviderView }[],
+  agents: readonly AgentKind[],
+): ProviderView['routing'] {
+  const out: ProviderView['routing'] = {};
+  const ordered = [
+    ...members.filter((member) => isProviderMemberUsable(member.provider)),
+    ...members.filter((member) => !isProviderMemberUsable(member.provider)),
+  ];
+  for (const member of ordered) {
+    const routing = member.provider.routing;
+    if (!routing) continue;
+    for (const [key, descriptor] of Object.entries(routing) as [AgentKind, ProviderView['routing'][AgentKind]][]) {
+      if (!descriptor) continue;
+      const existing = out[key];
+      if (!existing || (existing.disabled === true && descriptor.disabled !== true)) {
+        out[key] = descriptor;
+      }
+    }
+  }
+  for (const agent of agents) {
+    if (!out[agent]) {
+      out[agent] = {} as ProviderView['routing'][AgentKind];
+    } else if (out[agent]?.disabled === true) {
+      const { disabled: _disabled, ...rest } = out[agent]!;
+      out[agent] = rest;
+    }
+  }
+  return out;
+}
+
 export function withMobileSourceRouteProviders(
   providers: readonly ProviderView[],
   payload: HostModelGroupsPayload | null | undefined,
@@ -275,6 +307,7 @@ export function withMobileSourceRouteProviders(
   if (!payload || routes.length === 0 || payload.expandedRoutes.length === 0) return none;
   const viewsAt = (agentDeviceId: string | undefined) => (agentDeviceId ? remote?.get(agentDeviceId) ?? [] : providers);
   const hits = new Map<string, MobileSourceRouteHit>();
+  const hitsByAgent = new Map<string, MobileSourceRouteHit>();
   const memberOf = new Map<string, string>();
   const byRoute = new Map<string, string>();
   const routeRepModel = new Map<string, string>();
@@ -294,6 +327,7 @@ export function withMobileSourceRouteProviders(
       );
     const id = `${MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX}${route.id}`;
     const models: Partial<Record<AgentKind, CatalogModel[]>> = {};
+    const seenModels = new Set<string>();
     for (const child of payload.expandedRoutes) {
       if (child.parent.id !== route.id || child.hidden) continue;
       let picked: {
@@ -321,8 +355,19 @@ export function withMobileSourceRouteProviders(
         }
       }
       if (!picked) continue;
-      (models[picked.agent] ??= []).push({ ...picked.model, name: child.name });
-      hits.set(`${id}\u0000${picked.model.id}`, { route: child, candidate: picked.candidate });
+      const modelDedupKey = `${picked.agent}\u0000${picked.model.id}`;
+      if (!seenModels.has(modelDedupKey)) {
+        seenModels.add(modelDedupKey);
+        (models[picked.agent] ??= []).push({ ...picked.model, name: child.name });
+      }
+      const agentHitKey = `${id}\u0000${picked.agent}\u0000${picked.model.id}`;
+      if (!hitsByAgent.has(agentHitKey)) {
+        hitsByAgent.set(agentHitKey, { route: child, candidate: picked.candidate });
+      }
+      const plainHitKey = `${id}\u0000${picked.model.id}`;
+      if (!hits.has(plainHitKey)) {
+        hits.set(plainHitKey, { route: child, candidate: picked.candidate });
+      }
       byRoute.set(child.id, id);
       routeRepModel.set(child.id, picked.model.id);
       for (const candidate of child.candidates) {
@@ -354,7 +399,7 @@ export function withMobileSourceRouteProviders(
       agents,
       logoKind,
       models: models as ProviderView['models'],
-      routing: Object.assign({}, ...members.map((member) => member.provider.routing)) as ProviderView['routing'],
+      routing: mergeRouteMemberRouting(members, agents),
       connected: usableMembers.length > 0,
       hidden: undefined,
       suspended: undefined,
@@ -383,10 +428,18 @@ export function withMobileSourceRouteProviders(
   return {
     // 合并后的条目排在前面(选择器把它们收进「智能路由」那一项)，成员照常各列一项。
     providers: [...virtual, ...providers],
-    hit: (providerId, modelId) => (providerId ? hits.get(`${providerId}\u0000${modelId}`) ?? null : null),
+    hit: (providerId, modelId, agent) => {
+      if (!providerId) return null;
+      if (agent) {
+        const exact = hitsByAgent.get(`${providerId}\u0000${agent}\u0000${modelId}`);
+        if (exact) return exact;
+      }
+      return hits.get(`${providerId}\u0000${modelId}`) ?? null;
+    },
     isModelVisible: (providerId, modelId, agent, checkMember) => {
       if (!isMobileSourceRouteProviderId(providerId)) return null;
-      const hit = hits.get(`${providerId}\u0000${modelId}`);
+      const hit = hitsByAgent.get(`${providerId}\u0000${agent}\u0000${modelId}`)
+        ?? hits.get(`${providerId}\u0000${modelId}`);
       const members = routeMembers.get(providerId);
       if (!hit || !members) return null;
       if (hit.route.shown) return true;
@@ -477,6 +530,7 @@ export function withMobileSourceRoutePluginEngines(
     if (members.length === 0) continue;
     const id = `${MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX}${route.id}`;
     const models: MobilePluginEngineModel[] = [];
+    const seenModelIds = new Set<string>();
     let allowDefault = false;
     let hasUsableCandidate = false;
     for (const child of payload.expandedRoutes) {
@@ -509,11 +563,17 @@ export function withMobileSourceRoutePluginEngines(
       if (isPluginEngineSelectable(picked.member)) hasUsableCandidate = true;
       const repModelId = picked.model ? picked.model.id : PLUGIN_ENGINE_DEFAULT_MODEL;
       if (picked.model) {
-        models.push({ ...picked.model, displayName: child.name || picked.model.displayName });
+        if (!seenModelIds.has(picked.model.id)) {
+          seenModelIds.add(picked.model.id);
+          models.push({ ...picked.model, displayName: child.name || picked.model.displayName });
+        }
       } else {
         allowDefault = true;
       }
-      hits.set(`${id}\u0000${repModelId}`, { route: child, candidate: picked.candidate });
+      const hitKey = `${id}\u0000${repModelId}`;
+      if (!hits.has(hitKey)) {
+        hits.set(hitKey, { route: child, candidate: picked.candidate });
+      }
       byRoute.set(child.id, id);
       for (const candidate of child.candidates) {
         if (candidate.off || candidate.agentKind !== 'acp') continue;
@@ -571,11 +631,12 @@ export function resolveMobileSourceRouteStoredIdentity(
   sourceRoutes: Pick<MobileSourceRouteProviders, 'hit'>,
   providerId: string,
   modelId: string,
+  agent?: AgentKind,
 ): { providerId: string; modelId: string; agentDeviceId: string | null } | null {
   if (!isMobileSourceRouteProviderId(providerId)) {
     return { providerId, modelId, agentDeviceId: null };
   }
-  const hit = sourceRoutes.hit(providerId, modelId);
+  const hit = sourceRoutes.hit(providerId, modelId, agent);
   if (!hit) return null;
   return {
     providerId: hit.candidate.providerId,

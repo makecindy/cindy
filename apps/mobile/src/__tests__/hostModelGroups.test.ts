@@ -867,6 +867,76 @@ describe('host model group strategies', () => {
     expect(listed.providers.find((item) => item.id === 'sroute:manual:team')?.name).toBe('团队 xAI · 智能路由（1 个来源）');
   });
 
+  it('keeps enabled routing when another member disables it, scopes hits by agent, and deduplicates model ids', () => {
+    const enabledMember = {
+      id: 'openai-a', name: 'OpenAI A', source: 'builtin', agents: ['codex', 'claude-code', 'pi'], auth: { method: 'api-key' },
+      connected: true,
+      routing: { codex: { upstream: 'https://a.example', authStrategy: 'bearer' }, 'claude-code': { upstream: 'https://a.example', authStrategy: 'bearer' }, pi: { upstream: 'https://a.example', authStrategy: 'bearer' } },
+      models: {
+        codex: [{ id: 'gpt-6', name: 'GPT-6', defaultEnabled: true, efforts: [] }],
+        'claude-code': [{ id: 'shared-id', name: 'Shared CC', defaultEnabled: true, efforts: [] }],
+        pi: [{ id: 'shared-id', name: 'Shared Pi', defaultEnabled: true, efforts: [] }],
+      },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const disabledMember = {
+      id: 'openai-b', name: 'OpenAI B', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
+      connected: true,
+      routing: { codex: { upstream: 'https://b.example', authStrategy: 'bearer', disabled: true } },
+      models: {
+        codex: [{ id: 'gpt-6', name: 'GPT-6', defaultEnabled: true, efforts: [] }],
+      },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const payload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [
+        { id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai-a' }, { providerId: 'openai-b' }] },
+      ],
+      expandedRoutes: [
+        { id: 'src:codex-1', name: 'GPT-6', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'codex', providerId: 'openai-a', model: 'gpt-6' }] },
+        { id: 'src:codex-dup', name: 'GPT-6 Dup', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'codex', providerId: 'openai-a', model: 'gpt-6' }] },
+        { id: 'src:cc-shared', name: 'Shared CC', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'cc', providerId: 'openai-a', model: 'shared-id' }] },
+        { id: 'src:pi-shared', name: 'Shared Pi', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'pi', providerId: 'openai-a', model: 'shared-id' }] },
+      ],
+    });
+    const listed = withMobileSourceRouteProviders([enabledMember, disabledMember], payload);
+    const merged = listed.providers.find((item) => item.id === 'sroute:auto:openai')!;
+    expect(merged.routing.codex?.disabled).toBeUndefined();
+    expect(merged.models.codex?.map((m) => m.id)).toEqual(['gpt-6']);
+    expect(listed.hit('sroute:auto:openai', 'shared-id', 'claude-code')?.route.id).toBe('src:cc-shared');
+    expect(listed.hit('sroute:auto:openai', 'shared-id', 'pi')?.route.id).toBe('src:pi-shared');
+    expect(
+      listed.isModelVisible('sroute:auto:openai', 'shared-id', 'claude-code', (member) => member.agent === 'claude-code'),
+    ).toBe(true);
+    expect(
+      listed.isModelVisible('sroute:auto:openai', 'shared-id', 'pi', (member) => member.agent === 'pi'),
+    ).toBe(true);
+
+    // Plugin engine merged route deduplicates repeated model ids as well.
+    const acpEngine = {
+      key: 'antigravity:a',
+      providerId: 'acp-plugin:antigravity:a',
+      name: 'Antigravity A',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gem-1', displayName: 'Gem 1', efforts: [] }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask',
+    };
+    const acpPayload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [
+        { id: 'auto:ag', name: 'Antigravity', sources: [{ providerId: 'acp-plugin:antigravity:a' }] },
+      ],
+      expandedRoutes: [
+        { id: 'src:ag-1', name: 'Gem 1', parent: { id: 'auto:ag', name: 'Antigravity' }, candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:antigravity:a', model: 'gem-1' }] },
+        { id: 'src:ag-2', name: 'Gem 1 Dup', parent: { id: 'auto:ag', name: 'Antigravity' }, candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:antigravity:a', model: 'gem-1' }] },
+      ],
+    });
+    const acpListed = withMobileSourceRoutePluginEngines([acpEngine], acpPayload);
+    const mergedAcp = acpListed.engines.find((item) => item.providerId === 'sroute:auto:ag')!;
+    expect(mergedAcp.models.map((m) => m.id)).toEqual(['gem-1']);
+    expect(acpListed.hit('sroute:auto:ag', 'gem-1')?.route.id).toBe('src:ag-1');
+  });
+
   // 协议兼容（handlersCore.ts accountId / providerGroupExhausted）：多账号本地选路/切换提议透传 accountId，
   // 跨机路由剥离 accountId；供应商组撞上限时 switch-offer 附带 providerGroupExhausted: true。tier: unit。
   it('forwards local accountId on bind and providerGroupExhausted on switch-offer', async () => {

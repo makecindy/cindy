@@ -2,7 +2,9 @@
  * draftModelMemory 单测:AsyncStorage 往返、sanitize 脏数据、per-(device, agent, provider, model)
  * 隔离、同值短路、hydrate 幂等。node env,AsyncStorage 用 mock(对齐 newSessionPreferenceStore 先例)。
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
 const store = vi.hoisted(() => new Map<string, string>());
 
@@ -33,6 +35,11 @@ describe('draftModelMemory', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     store.clear();
+    authOwnerTesting.reset();
+  });
+
+  afterEach(() => {
+    authOwnerTesting.reset();
   });
 
   it('写入 → 内存立即可读,并 fire-and-forget 落盘;hydrate 后跨「冷启动」恢复', async () => {
@@ -112,6 +119,65 @@ describe('draftModelMemory', () => {
     await mod.hydrateDraftModelMemory();
     const mem = mod.draftModelMemoryFor('');
     mem.setEffort('codex', 'openai', 'gpt-5.5', 'high');
+    mem.clearEffort?.('codex', 'openai', 'gpt-5.5');
+    mem.clearFast?.('codex', 'openai', 'gpt-5.5');
     expect(mem.getEffort('codex', 'openai', 'gpt-5.5')).toBeUndefined();
+  });
+
+  it('按 accountKey 分桶隔离并在切号时清理内存缓存', async () => {
+    const mod = await load();
+    setMobileAuthOwner('user-a', 'global');
+    await mod.hydrateDraftModelMemory();
+    mod.draftModelMemoryFor('devA').setEffort('codex', 'openai', 'gpt-5.5', 'high');
+    await mod.__flushForTest();
+    expect(mod.draftModelMemoryFor('devA').getEffort('codex', 'openai', 'gpt-5.5')).toBe('high');
+
+    setMobileAuthOwner('user-a', 'cn');
+    expect(mod.draftModelMemoryFor('devA').getEffort('codex', 'openai', 'gpt-5.5')).toBeUndefined();
+    await mod.hydrateDraftModelMemory();
+    expect(mod.draftModelMemoryFor('devA').getEffort('codex', 'openai', 'gpt-5.5')).toBeUndefined();
+
+    setMobileAuthOwner('user-a', 'global');
+    await mod.hydrateDraftModelMemory();
+    expect(mod.draftModelMemoryFor('devA').getEffort('codex', 'openai', 'gpt-5.5')).toBe('high');
+  });
+
+  it('hydrate 采用 overlay 合并，不覆盖水合前的早期写入与删除', async () => {
+    setMobileAuthOwner('user-a', 'global');
+    const mod = await load();
+    const key = mod.__storageKeyFor('global:user-a');
+    store.set(
+      key,
+      JSON.stringify({
+        devA: {
+          'codex:openai': {
+            effortByModel: { 'gpt-old': 'low', 'gpt-del': 'medium' },
+            fastByModel: { 'gpt-del': true },
+          },
+        },
+      }),
+    );
+
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    let releaseRead!: (v: string | null) => void;
+    vi.mocked(AsyncStorage.getItem).mockImplementationOnce(
+      () => new Promise<string | null>((r) => { releaseRead = r; }),
+    );
+
+    const hydrating = mod.hydrateDraftModelMemory();
+    const mem = mod.draftModelMemoryFor('devA');
+    mem.setEffort('codex', 'openai', 'gpt-new', 'xhigh');
+    mem.clearEffort?.('codex', 'openai', 'gpt-del');
+    mem.clearFast?.('codex', 'openai', 'gpt-del');
+
+    await Promise.resolve();
+    releaseRead(store.get(key) ?? null);
+    await hydrating;
+    await mod.__flushForTest();
+
+    expect(mem.getEffort('codex', 'openai', 'gpt-old')).toBe('low');
+    expect(mem.getEffort('codex', 'openai', 'gpt-new')).toBe('xhigh');
+    expect(mem.getEffort('codex', 'openai', 'gpt-del')).toBeUndefined();
+    expect(mem.getFast('codex', 'openai', 'gpt-del')).toBeUndefined();
   });
 });

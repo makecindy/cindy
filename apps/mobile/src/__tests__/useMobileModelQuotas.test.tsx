@@ -10,6 +10,8 @@ import type { ProviderView } from "@cindy/model-providers/registry";
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   status: "online",
+  statusByDevice: new Map<string, string>(),
+  lastLinkDeviceIds: [] as (string | undefined)[],
   connectionEpoch: 1,
   app: "active",
   changed: new Set<(deviceId: string) => void>(),
@@ -26,7 +28,19 @@ vi.mock("react-native", () => ({
     },
   },
 }));
-vi.mock("@/device-link/DeviceLinkContext", () => ({ useDeviceLink: () => h, subscribeRemoteSubscriptionAccountsChanged: (cb: (device: string) => void) => { h.changed.add(cb); return () => h.changed.delete(cb); } }));
+vi.mock("@/device-link/DeviceLinkContext", () => ({
+  useDeviceLink: (deviceId?: string) => {
+    h.lastLinkDeviceIds.push(deviceId);
+    return {
+      ...h,
+      status: (deviceId && h.statusByDevice.get(deviceId)) || h.status,
+    };
+  },
+  subscribeRemoteSubscriptionAccountsChanged: (cb: (device: string) => void) => {
+    h.changed.add(cb);
+    return () => h.changed.delete(cb);
+  },
+}));
 import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import type { MobilePluginEngine } from "@/session/pluginEngines";
 vi.mock('@/device-link/useMobileMakerTransport', () => ({ useMobileMakerTransport: () => null }));
@@ -67,6 +81,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(0);
   h.app = "active";
+  h.status = "online";
+  h.statusByDevice.clear();
+  h.lastLinkDeviceIds = [];
   h.listeners.clear();
   h.changed.clear();
   renders = 0;
@@ -556,6 +573,27 @@ it("discovers reportsUsage directly for same-account remote plugin engines while
     windows: [{ label: "Weekly", remainingPercent: 64 }],
   });
   expect(view.pluginEngineQuotas["share:alice-1\nacp-plugin:dsh:dsh"]).toBeUndefined();
+});
+
+it("passes deviceId to useDeviceLink so retained direct links read quotas while relay is offline and tolerates bad scope", async () => {
+  h.status = "offline";
+  h.statusByDevice.set("host", "online");
+  await mount();
+  expect(h.lastLinkDeviceIds).toContain("host");
+  expect(h.invoke).toHaveBeenCalledWith(
+    "host",
+    "maker:subscription-accounts",
+    [{ action: "read", providerId: "openai" }],
+  );
+
+  function BadScopeProbe() {
+    view = useMobileModelQuotas("not-json", true, providers);
+    return null;
+  }
+  await act(async () => {
+    root.render(createElement(BadScopeProbe));
+  });
+  expect(view.poolsReady).toBe(true);
 });
 
 // Real shared hook for the picker and the task menu. A covered reading must survive the

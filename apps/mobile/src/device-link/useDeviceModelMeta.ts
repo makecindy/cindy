@@ -8,12 +8,15 @@
  */
 import { useEffect, useState } from 'react';
 
+import { useDeviceLink } from './DeviceLinkContext';
 import type { MobileModelPricingMap } from './mobileMakerTransport';
 import {
   fetchDeviceApiKeyStatus,
   fetchDeviceModelPricing,
   getCachedDeviceApiKeyStatus,
   getCachedDeviceModelPricing,
+  subscribeDeviceApiKeyStatus,
+  subscribeDeviceModelPricing,
   type DeviceApiKeyStatus,
 } from './deviceModelMetaCache';
 import { useMobileMakerTransport } from './useMobileMakerTransport';
@@ -23,9 +26,19 @@ export type { DeviceApiKeyStatus } from './deviceModelMetaCache';
 /** 被控端视角的模型单价表;null = 还没拿到 / 拉不到(消费方隐藏价格)。 */
 export function useDeviceModelPricing(deviceId?: string): MobileModelPricingMap | null {
   const maker = useMobileMakerTransport(deviceId ?? '');
+  const { status, connectionEpoch } = useDeviceLink(deviceId);
+  const [evictRevision, setEvictRevision] = useState(0);
   const [pricing, setPricing] = useState<MobileModelPricingMap | null>(
     deviceId ? getCachedDeviceModelPricing(deviceId) ?? null : null,
   );
+
+  useEffect(() => {
+    if (!deviceId) return;
+    return subscribeDeviceModelPricing(deviceId, (reason) => {
+      setPricing(getCachedDeviceModelPricing(deviceId) ?? null);
+      if (reason === 'evict') setEvictRevision((rev) => rev + 1);
+    });
+  }, [deviceId]);
 
   useEffect(() => {
     if (!deviceId) {
@@ -37,15 +50,16 @@ export function useDeviceModelPricing(deviceId?: string): MobileModelPricingMap 
       setPricing(cached);
       return;
     }
-    let cancelled = false;
     setPricing(null);
+    if (status !== 'online') return;
+    let cancelled = false;
     void fetchDeviceModelPricing(deviceId, () => maker.getModelPricing()).then((res) => {
-      if (!cancelled) setPricing(res ?? null);
+      if (!cancelled && res !== undefined) setPricing(res);
     });
     return () => {
       cancelled = true;
     };
-  }, [deviceId, maker]);
+  }, [deviceId, maker, status, connectionEpoch, evictRevision]);
 
   return pricing;
 }
@@ -53,9 +67,19 @@ export function useDeviceModelPricing(deviceId?: string): MobileModelPricingMap 
 /** 被控端网关 API key presence;'unknown' = 还没拿到 / 拉不到(消费方不置灰折扣版)。 */
 export function useDeviceApiKeyStatus(deviceId?: string): DeviceApiKeyStatus {
   const maker = useMobileMakerTransport(deviceId ?? '');
+  const { status: linkStatus, connectionEpoch } = useDeviceLink(deviceId);
+  const [evictRevision, setEvictRevision] = useState(0);
   const [status, setStatus] = useState<DeviceApiKeyStatus>(
     deviceId ? getCachedDeviceApiKeyStatus(deviceId) ?? 'unknown' : 'unknown',
   );
+
+  useEffect(() => {
+    if (!deviceId) return;
+    return subscribeDeviceApiKeyStatus(deviceId, (reason) => {
+      setStatus(getCachedDeviceApiKeyStatus(deviceId) ?? 'unknown');
+      if (reason === 'evict') setEvictRevision((rev) => rev + 1);
+    });
+  }, [deviceId]);
 
   useEffect(() => {
     if (!deviceId) {
@@ -67,15 +91,16 @@ export function useDeviceApiKeyStatus(deviceId?: string): DeviceApiKeyStatus {
       setStatus(cached);
       return;
     }
-    let cancelled = false;
     setStatus('unknown');
+    if (linkStatus !== 'online') return;
+    let cancelled = false;
     void fetchDeviceApiKeyStatus(deviceId, () => maker.getApiKeyPresent()).then((res) => {
-      if (!cancelled) setStatus(res ?? 'unknown');
+      if (!cancelled && res !== undefined) setStatus(res);
     });
     return () => {
       cancelled = true;
     };
-  }, [deviceId, maker]);
+  }, [deviceId, maker, linkStatus, connectionEpoch, evictRevision]);
 
   return status;
 }
