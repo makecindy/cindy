@@ -394,6 +394,10 @@ it('keeps the reveal marker while a task route is still loading', () => {
   for (const pathname of ['/settings', '/plugins', '/bots/roster', '/cc-agent/new']) {
     expect(keepsRevealMarkerOnEmptySession(pathname)).toBe(false);
   }
+  // Codex P2：群聊的私聊形态没有侧栏，标记要跟着 query 一起作废；
+  // 普通群聊（同一个 pathname）仍要留着，落地群聊时那次开栏还有落点。
+  expect(keepsRevealMarkerOnEmptySession('/bots/groups/g1', '?conversationKind=direct')).toBe(false);
+  expect(keepsRevealMarkerOnEmptySession('/bots/groups/g1')).toBe(true);
 });
 
 // Codex P1: 冷启动落在 /settings、/bots 这类无侧栏页面，之后通知把窗口带到「存档里右栏

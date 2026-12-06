@@ -1290,7 +1290,7 @@ export function MainLayout() {
       // 否则它会被以后某次普通切到目标任务当成用户开栏，把窗口拉宽。
       // 但切任务的任务路由加载空档里上一个任务已卸载、下一个还没 declare，这里会短暂
       // 为 null；URL 已经落在任务路由上时手势仍有落点，不能作废。
-      if (!keepsRevealMarkerOnEmptySession(location.pathname)) userReveal.cancel();
+      if (!keepsRevealMarkerOnEmptySession(location.pathname, location.search)) userReveal.cancel();
       return;
     }
     // 这个 effect 只在落地任务真的变了时跑（同任务重声明不改值）。还等着别的任务说明

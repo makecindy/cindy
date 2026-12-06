@@ -66,8 +66,10 @@ export function isTaskSessionRoute(pathname: string, search = ''): boolean {
  * 仍有落点，作废后落地会被当成普通切任务，窗口不跟着变宽。只有确定停在无侧栏
  * 页面（设置页接管等）时那次导航才算没有落点。
  */
-export function keepsRevealMarkerOnEmptySession(pathname: string): boolean {
-  return !isTasklessPageRoute(pathname);
+export function keepsRevealMarkerOnEmptySession(pathname: string, search = ''): boolean {
+  // query 决定同一个路由是不是真的带侧栏：`/bots/groups/:id?conversationKind=direct`
+  // 是没有侧栏的私聊形态，只按 pathname 判会把它当成群聊、把标记留过界（审查 P2）。
+  return !isTasklessPageRoute(pathname, search);
 }
 
 /**
