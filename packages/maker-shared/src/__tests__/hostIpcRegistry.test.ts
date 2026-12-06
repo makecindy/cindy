@@ -28,6 +28,8 @@ import {
  * editing this table. Keys stay sorted (checked below).
  */
 const LOCKED_FINGERPRINTS: Record<string, string> = {
+  'cindy-media:storage-reconcile': '73d6143d7930d9ed',
+  'cindy-media:storage-stats': '7c95d9f5491e37bc',
   'database-size-warning:get-settings': 'd8cd1e0bdb6fb8f4',
   'database-size-warning:get-status': 'e0c6c82236a92e97',
   'database-size-warning:measure': 'c9bd9ed1d781ef24',

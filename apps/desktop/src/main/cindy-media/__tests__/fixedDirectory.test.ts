@@ -209,11 +209,14 @@ describe('getFixedDirectoryStats', () => {
       return [{ name: 'b.bin', isDirectory: () => false }];
     });
     const lstat = vi.fn(async (filePath: string) =>
-      filePath === '/cache'
+      (filePath === '/cache' || filePath === '/cache/nested')
         ? { isDirectory: () => true, isSymbolicLink: () => false }
         : {
             isFile: () => filePath.endsWith('.bin'),
-            size: filePath.endsWith('a.bin') ? 3 : 5,
+            size: filePath.endsWith('a.bin') ? 3n : 5n,
+            dev: 1n,
+            ino: filePath.endsWith('a.bin') ? 2n : 3n,
+            nlink: 1n,
           },
     );
 

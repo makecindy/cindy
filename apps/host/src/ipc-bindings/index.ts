@@ -15,6 +15,7 @@ import { REMOTE_SSH_RESULT_FIELDS, remoteSshIpcBindings, type RemoteSshDeps } fr
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { MAKER_BINARY_VERSION_RESULT_FIELDS, makerBinaryVersionIpcBindings, type MakerBinaryVersionDeps } from './maker-binary-version.js';
 import { AGENT_RESOURCE_SETTINGS_RESULT_FIELDS, agentResourceSettingsIpcBindings, type AgentResourceSettingsIpcDeps } from './agent-resource-settings.js';
+import { CINDY_MEDIA_RESULT_FIELDS, cindyMediaIpcBindings, type CindyMediaDeps } from './cindy-media.js';
 import { GIT_WORKTREE_RESULT_FIELDS, gitWorktreeIpcBindings, type GitWorktreeDeps } from './git-worktree.js';
 import { PROVIDER_CATALOG_RESULT_FIELDS, providerCatalogIpcBindings, type ProviderCatalogIpcDeps } from './provider-catalog.js';
 import { BOT_DIRECTORY_RESULT_FIELDS, botDirectoryIpcBindings, type BotDirectoryDeps } from './bot-directory.js';
@@ -156,6 +157,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...BOT_DIRECTORY_RESULT_FIELDS,
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
   ...BOT_PROFILES_RESULT_FIELDS,
+  ...CINDY_MEDIA_RESULT_FIELDS,
   ...CLOUD_COMPUTER_RESULT_FIELDS,
   ...MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
@@ -194,6 +196,7 @@ export type HostIpcBindingsDeps =
   & BotDirectoryDeps
   & BotImSettingsDeps
   & BotProfilesDeps
+  & CindyMediaDeps
   & CloudComputerDeps
   & DatabaseSizeWarningDeps
   & GitWorktreeDeps
@@ -230,6 +233,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'bot-directory': botDirectoryIpcBindings(deps),
     'bot-im-settings': botImSettingsIpcBindings(deps),
     'bot-profiles': botProfilesIpcBindings(deps),
+    'cindy-media': cindyMediaIpcBindings(deps),
     'cloud-computer': cloudComputerIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),

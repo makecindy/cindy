@@ -273,9 +273,9 @@
 | `cindy-media:legacy-images-open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:report-draft-urls` | event | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:storage-cleanup` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
-| `cindy-media:storage-reconcile` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
+| `cindy-media:storage-reconcile` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:storage-scan` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
-| `cindy-media:storage-stats` | invoke | A（附件与媒体库） | — | 1 | `bootstrap-electron.ts` |
+| `cindy-media:storage-stats` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
 | `client-endpoints:get-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 窗口本地照常处理 | 1 | `clientEndpointsService.ts` |
 | `clipboard:copy-text` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `cloud-login-window:close` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
