@@ -15337,9 +15337,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             + 'Ask the user to send it in the group chat instead.',
         };
       }
-      return isShadowedCompanionSession(link, isCompanionShadowed)
-        ? { ok: false as const, errorCode: 'AGENT_NOT_READY' as const, message: SHADOWED_COMPANION_INPUT_MESSAGE }
-        : null;
+      if (!isShadowedCompanionSession(link, isCompanionShadowed)) return null;
+      // The receiving host can still prove this handoff never reached queue admission.
+      // Demotion during dispatch must keep its uncertain AGENT_NOT_READY result.
+      return {
+        ok: false as const,
+        errorCode: params.taskActionDeliveryGuard ? 'HOST_NOT_READY' as const : 'AGENT_NOT_READY' as const,
+        message: SHADOWED_COMPANION_INPUT_MESSAGE,
+      };
     };
 
     let dispatchRejectedForDemotion = false;
