@@ -8,7 +8,9 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { expiringLeft, QUOTA_PIE_SIZE, QuotaExpiringBlock, QuotaLeftPie } from '@/components/status/MixedBalanceCard';
+import { QUOTA_PIE_SIZE, QuotaExpiringBlock, QuotaLeftPie, QuotaRecoveryBlock } from '@/components/status/MixedBalanceCard';
+import { shouldShowRecoveryPreview, summarizePoolExpiring } from '@cindy/maker-shared/quota-pool-math';
+import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 import { Tip } from '@/components/ui/tooltip';
 import {
   routeBalanceKey,
@@ -72,7 +74,7 @@ export function useMixedBalanceLookup(): Lookup {
   return useContext(Context);
 }
 
-/** 一句话写完这份混合余额(读屏用)：一共剩多少、逐个来源、有几份快过期。 */
+/** 一句话写完这份混合余额(读屏用)：一共剩多少、逐个来源、有几份可以尽情用。 */
 export function mixedBalanceDescription(balance: RouteBalance, t: ReturnType<typeof useTranslation>['t']): string {
   const card = balance.usageCard;
   return [
@@ -83,28 +85,79 @@ export function mixedBalanceDescription(balance: RouteBalance, t: ReturnType<typ
 }
 
 /**
- * 悬停时展开的内容：名字和一共剩多少、快过期还没用完的额度、逐个来源各剩多少(平均会盖住个别用完的)、没在用或读不到的来源。
+ * 悬停时展开的内容：名字和一共剩多少、可以尽情用的额度、逐个来源各剩多少(平均会盖住个别用完的)、没在用或读不到的来源。
  * `title`：这一格的名字(路由或供应商)，与数字写在同一行。
  */
 export function MixedBalanceDetails({ balance, title }: { balance: RouteBalance; title?: string }) {
   const { t } = useTranslation();
   const card = balance.usageCard;
   const rows = card?.windows ?? [];
+  const pool = balance.pool ?? null;
+  const cycleLeft = pool?.cycleRemainingPercent ?? null;
+  const hasLockedCycle = balance.left != null && cycleLeft != null && cycleLeft > balance.left + 1;
+  const tokensText =
+    pool?.totalUsableTokens != null && pool.totalFullTokens != null
+      ? t('modelGroups.balance.tokensRemaining', {
+          remaining: formatCapacityTokens(pool.totalUsableTokens),
+          total: formatCapacityTokens(pool.totalFullTokens),
+        })
+      : null;
+  const nowMs = Date.now();
   return (
     <div className="min-w-[200px] space-y-2" data-mixed-balance>
-      <div className="flex items-baseline justify-between gap-4 font-medium">
-        <span className="min-w-0 truncate">{title ?? balance.name}</span>
-        {balance.left != null && <span className="shrink-0 tabular-nums">{t('quotaCard.remainingPercent', { percent: balance.left })}</span>}
+      <div>
+        <div className="flex items-baseline justify-between gap-4 font-medium">
+          <span className="min-w-0 truncate">{title ?? balance.name}</span>
+          {balance.left != null && <span className="shrink-0 tabular-nums">{t('quotaCard.remainingPercent', { percent: balance.left })}</span>}
+        </div>
+        {(tokensText || hasLockedCycle) && (
+          <div className="mt-0.5 flex items-baseline justify-between gap-3 text-11 opacity-75 tabular-nums">
+            <span>{tokensText ?? ''}</span>
+            {hasLockedCycle && <span>{t('modelGroups.balance.cycleRemaining', { percent: cycleLeft })}</span>}
+          </div>
+        )}
       </div>
-      <QuotaExpiringBlock items={balance.resetSoon} nowMs={Date.now()} t={t} plain />
+      <QuotaExpiringBlock items={balance.resetSoon} nowMs={nowMs} t={t} plain pool={pool} />
+      {pool?.recovery && shouldShowRecoveryPreview(pool, nowMs) && (
+        <QuotaRecoveryBlock recovery={pool.recovery} nowMs={nowMs} t={t} plain maxWaves={2} />
+      )}
       {rows.length > 0 && (
-        <div>
-          {rows.map((row) => (
-            <div key={row.key} className="flex justify-between gap-4">
-              <span className="min-w-0 truncate">{row.title}</span>
-              <span className="shrink-0 tabular-nums">{Math.round(100 - row.window.utilization)}%</span>
-            </div>
-          ))}
+        <div className="space-y-0.5">
+          {rows.map((row) => {
+            const left = Math.round(Math.max(0, Math.min(100, 100 - row.window.utilization)));
+            const matchedMember =
+              pool?.members.find((member) => member.id === row.key || member.name === row.title) ?? null;
+            const sharePercent =
+              row.sharePercent
+              ?? (pool?.hasWeightedCapacity && pool.measuredMemberCount >= 2 && matchedMember && matchedMember.sharePercent > 0
+                ? matchedMember.sharePercent
+                : null);
+            const memberCycle =
+              row.cycleRemainingPercent
+              ?? (matchedMember?.cycleRemainingPercent != null && matchedMember.cycleRemainingPercent > left + 1
+                ? matchedMember.cycleRemainingPercent
+                : null);
+            return (
+              <div key={row.key} className="flex items-baseline justify-between gap-4">
+                <span className="flex min-w-0 items-baseline gap-1.5">
+                  <span className="min-w-0 truncate">{row.title}</span>
+                  {sharePercent !== null && (
+                    <span className="shrink-0 text-11 opacity-65 tabular-nums">
+                      {t('modelGroups.balance.memberShare', { percent: sharePercent })}
+                    </span>
+                  )}
+                </span>
+                <span className="shrink-0 tabular-nums">
+                  {left}%
+                  {memberCycle !== null && (
+                    <span className="ml-1 text-11 opacity-70">
+                      ({t('modelGroups.balance.cycleRemaining', { percent: memberCycle })})
+                    </span>
+                  )}
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
       {(card?.details?.length ?? 0) > 0 && <div className="text-11 opacity-70">{card!.details!.join(' · ')}</div>}
@@ -112,11 +165,11 @@ export function MixedBalanceDetails({ balance, title }: { balance: RouteBalance;
   );
 }
 
-/** 分组标题右边那一个数：一共剩多少；有额度快过期还没用完时跟一个小饼图(还没用完的那部分)。点开或悬停看来源。 */
+/** 分组标题右边那一个数：一共剩多少；有额度可以尽情用时跟一个小饼图(还没用完的那部分)。点开或悬停看来源。 */
 export function MixedBalanceSummary({ balance, sourceName }: { balance: RouteBalance; sourceName?: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const soon = expiringLeft(balance.resetSoon);
+  const soon = summarizePoolExpiring(balance.resetSoon, balance.pool)?.poolPercent ?? null;
   return (
     <Tip
       text={<MixedBalanceDetails balance={balance} />}

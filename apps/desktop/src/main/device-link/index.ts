@@ -91,6 +91,8 @@ import {
   DeviceLinkError,
   resolveRemoteInvokeTimeoutMs,
   SSH_ACCESS_ANNOUNCE_CHANNEL,
+  readWolPeerLinkIdentity,
+  type WolPeerLinkIdentity,
 } from '@cindy/device-link';
 import { DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL } from '@cindy/maker-shared/device-link-contract';
 import {
@@ -580,6 +582,7 @@ async function runControllerDisplayNamesFromDirectory(
             deviceId,
             online,
             platform: device.platform ?? null,
+            appVersion: device.appVersion ?? null,
             remoteControlEnabled,
             remoteControlExplicitlyDisabled: resolveWolExplicitlyDisabledOnline({
               authoritative: true,
@@ -3838,6 +3841,15 @@ export async function openRemoteLink(
   } finally {
     waiters.delete(initialWaiter);
   }
+}
+
+/**
+ * WOL 记住「对端不认识 WOL 通道」时绑定的链路身份：承载这台对端的连接、它的连接代次和对端链路代次（会话层接管时是会话上的代次）。
+ * 交给独立 daemon 时本进程看不到出站链路代次，返回 null；WOL 仍记这条结论，只按 15 分钟上限和目录版本作废。
+ */
+export function readDesktopWolPeerLinkIdentity(deviceId: string): WolPeerLinkIdentity | null {
+  if (isDelegatedToLiveDaemon()) return null;
+  return readWolPeerLinkIdentity(client, deviceId);
 }
 
 /** 控制端:解除控制链路 */

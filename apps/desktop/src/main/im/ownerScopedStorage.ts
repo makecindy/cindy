@@ -16,17 +16,17 @@ import {
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
 import { hasLegacyOwnerNamespaceClaim } from '../ownerNamespaceMigration.js';
+import { IM_LEGACY_OWNER_MARKER, readLegacyImOwnerKey } from '../legacyOwnerMarkersCore.js';
 import { createLogger } from '../logger.js';
 import { createOwnerScopedImSecretStore } from './ownerScopedSecretStore.js';
 
 const log = createLogger('im/owner-scoped-storage');
-const LEGACY_OWNER_MARKER = 'im-legacy-owner.json';
 function safeStorageDir(): string {
   return path.join(app.getPath('userData'), 'safe-storage');
 }
 
 function legacyOwnerMarkerPath(): string {
-  return path.join(app.getPath('userData'), LEGACY_OWNER_MARKER);
+  return path.join(app.getPath('userData'), IM_LEGACY_OWNER_MARKER);
 }
 
 function currentVerifiedCloudOwnerKey(): string | null {
@@ -49,17 +49,9 @@ export function assertOwnerScopeSettledForWrite(expectedScopeKey: string): void 
 }
 
 function readLegacyOwnerKey(): string | null | undefined {
-  const marker = legacyOwnerMarkerPath();
-  if (!fs.existsSync(marker)) return undefined;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(marker, 'utf-8')) as { ownerKey?: unknown };
-    return typeof parsed.ownerKey === 'string' && parsed.ownerKey ? parsed.ownerKey : null;
-  } catch (err) {
-    log.warn('invalid IM legacy owner marker; refusing legacy migration', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return null;
-  }
+  const ownerKey = readLegacyImOwnerKey(app.getPath('userData'));
+  if (ownerKey === null) log.warn('invalid IM legacy owner marker; refusing legacy migration');
+  return ownerKey;
 }
 
 function claimLegacyOwnership(ownerKey: string): boolean {

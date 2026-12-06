@@ -1114,6 +1114,18 @@ export function setStartupAutoResumeSummaryReader(reader: StartupAutoResumeSumma
   startupAutoResumeSummaryReader = reader;
 }
 
+type StartupAutoResumeCoveredReader = (sessionIds: readonly string[]) => Promise<ReadonlySet<string>>;
+let startupAutoResumeCoveredReader: StartupAutoResumeCoveredReader | null = null;
+
+/**
+ * Inject the main-process lookup of interrupted tasks that startup auto-resume already continues.
+ * The batch resume dialog offers every other interrupted task (Orca Workers, remote Leads, tasks
+ * auto-resume skipped or failed), so the regression from #15316 does not leave them unattended.
+ */
+export function setStartupAutoResumeCoveredReader(reader: StartupAutoResumeCoveredReader | null): void {
+  startupAutoResumeCoveredReader = reader;
+}
+
 export function setOnUserSessionTitleWritten(fn: UserTitleListener | null): void {
   _onUserTitleWritten = fn;
 }
@@ -1497,13 +1509,21 @@ export function registerSessionIpc(
   // 正在跑的 turn 算进来。只服务本机顶层 renderer,不进 device-link allowlist。
   ipcMain.handle('local-db:sessions:interrupted-resume-candidates', async (event) => {
     assertTrustedAppRendererEvent(event);
-    const rows = await listInterruptedResumeCandidateRows(
+    const listCandidates = () => listInterruptedResumeCandidateRows(
       ({ botId, role, profileStatus }) =>
         botSessionInputBlockReason({ source: 'bot', role, profileStatus }) === null
         && !isShadowedCompanionSession({ role, botId }, isCompanionShadowed),
     );
+    let rows = await listCandidates();
+    let covered: ReadonlySet<string> | null = null;
+    if (rows.length > 0 && startupAutoResumeCoveredReader) {
+      covered = await startupAutoResumeCoveredReader(rows.map((row) => row.sessionId));
+      // The coverage wait can last up to the stagger window; tasks resumed meanwhile (e.g. a Worker
+      // re-dispatched by its auto-resumed Lead) are no longer interrupted, so re-read before offering.
+      rows = await listCandidates();
+    }
     const wording = createLocalizedToolRowWording();
-    return rows.map(({ sessionId, interruptedAt, lastToolUse }) => ({
+    return rows.filter((row) => !covered?.has(row.sessionId)).map(({ sessionId, interruptedAt, lastToolUse }) => ({
       sessionId,
       interruptedAt,
       activity: lastToolUse
