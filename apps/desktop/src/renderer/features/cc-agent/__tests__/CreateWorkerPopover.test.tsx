@@ -2970,10 +2970,13 @@ describe('CreateWorkerPopover execution device', () => {
     fireEvent.click(await screen.findByRole('option', { name: /Mac mini · settings.remoteControl.v2.node.thisComputer/ }));
     expect(mocks.deviceProvidersFor).toBeUndefined();
     expect(picker.textContent).toContain('Mac mini · settings.remoteControl.v2.node.thisComputer');
+    expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy();
     fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    expect(screen.queryByText('orca.createWorker.remoteDirPathHint')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }));
     await waitFor(() => expect(pickFolder).toHaveBeenCalledOnce());
     await screen.findByText('/Users/demo/Work');
+    expect(screen.queryByText('orca.createWorker.remoteDirPathHint')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(onCreate.mock.calls[0]![0]).toMatchObject({
@@ -3118,6 +3121,7 @@ describe('CreateWorkerPopover execution device', () => {
     fireEvent.click(dirPicker);
     fireEvent.click(screen.getByTestId('choose-worker-folder'));
     expect(submit.disabled).toBe(false);
+    expect(screen.getByText('orca.createWorker.remoteDirPathHint')).toBeTruthy();
     fireEvent.click(submit);
     await waitFor(() =>
       expect(onCreate).toHaveBeenCalledWith(

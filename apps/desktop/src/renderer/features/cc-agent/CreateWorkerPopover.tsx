@@ -2344,6 +2344,7 @@ export function CreateWorkerPopover({
                     selectedId={executionDevice?.deviceId ?? null}
                     onSelect={selectExecutionDevice}
                     dirMode={remoteDirMode}
+                    executionRunsHere={executionRunsHere}
                     allowDirectoryPath={executionDirectoryPathAllowed}
                     onDirModeChange={setRemoteDirMode}
                     dir={remoteDir}
@@ -2428,6 +2429,7 @@ function ExecutionDeviceField({
   selectedId,
   onSelect,
   dirMode,
+  executionRunsHere,
   allowDirectoryPath,
   onDirModeChange,
   dir,
@@ -2440,6 +2442,7 @@ function ExecutionDeviceField({
   selectedId: string | null;
   onSelect: (deviceId: string | null) => void;
   dirMode: 'dialogue' | 'path';
+  executionRunsHere: boolean;
   allowDirectoryPath: boolean;
   onDirModeChange: (mode: 'dialogue' | 'path') => void;
   dir: string;
@@ -2526,7 +2529,7 @@ function ExecutionDeviceField({
               <span className="min-w-0 truncate">{dir || t('newChat.folderPicker.selectFolder')}</span>
             </button>
           ) : null}
-          <p
+          {(!executionRunsHere || dirMode !== 'path' || dirInvalid) && <p
             className={cn(
               'mt-1.5 text-11 leading-snug',
               dirInvalid ? 'text-[var(--error-fg)]' : 'text-[var(--text-secondary)]',
@@ -2538,7 +2541,7 @@ function ExecutionDeviceField({
               : dirMode === 'dialogue'
                 ? t('orca.createWorker.remoteDirChatHint', { device: selected.name })
                 : t('orca.createWorker.remoteDirPathHint', { device: selected.name })}
-          </p>
+          </p>}
         </div>
       ) : null}
     </div>
