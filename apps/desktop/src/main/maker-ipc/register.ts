@@ -19790,6 +19790,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     dbRow: NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshot>>>;
     onAccepted?: SchedulerQueuedPromptRequest['onAccepted'];
     onAcceptedRollback?: SchedulerQueuedPromptRequest['onAcceptedRollback'];
+    onSnapshotPersisted?: SchedulerQueuedPromptRequest['onSnapshotPersisted'];
     onAcceptedCommit?: () => void | Promise<void>;
     origin?: AgentInputQueuedMessage['origin'];
     manualUiSend?: boolean;
@@ -19826,7 +19827,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         );
       }
       inputCoordinator.enqueue(params.targetSessionId, queued,
-        params.manualUiSend ? { manualUiSend: true } : undefined, params.sharedReconnectTarget);
+        params.manualUiSend || params.onSnapshotPersisted
+          ? {
+            ...(params.manualUiSend ? { manualUiSend: true } : {}),
+            ...(params.onSnapshotPersisted ? { onSnapshotPersisted: params.onSnapshotPersisted } : {}),
+          }
+          : undefined,
+        params.sharedReconnectTarget);
     };
     if (params.authorizationGuard) await commitBotAuthorizationInput(params.authorizationGuard, enqueue);
     else enqueue();

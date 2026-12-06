@@ -24954,3 +24954,124 @@ describe('queue message hold (stop point)', () => {
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
   });
 });
+
+describe('queue snapshot persistence acknowledgement (#7846)', () => {
+  // 后台命令完成回注的「投递责任凭证」靠这个确认收尾:内存受理 ≠ 落盘。受理后立刻
+  // 删凭证、快照写盘前宿主死掉 = 报告永久丢。确认只在「含该项的快照写成功」时触发。
+  const setup = async () => {
+    const h = createHarness(), sid = 'persist-ack';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true); // 会话忙:入队即排队,不派发
+    return { h, sid };
+  };
+
+  it('fires onSnapshotPersisted once the snapshot containing the item is written', async () => {
+    const { h, sid } = await setup();
+    let resolveWrite: () => void = () => {};
+    h.persistQueueSnapshot.mockImplementation(() => new Promise<void>((resolve) => { resolveWrite = resolve; }));
+    const persisted = vi.fn();
+    h.coordinator.enqueue(sid, makeItem('bg-report', 'done'), { onSnapshotPersisted: persisted });
+    await flush();
+    expect(persisted).not.toHaveBeenCalled(); // 受理了,但还没落盘
+    expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toContain('bg-report');
+    resolveWrite();
+    await flush();
+    expect(persisted).toHaveBeenCalledOnce();
+  });
+
+  it('does not fire when the write fails; fires after the bounded retry succeeds', async () => {
+    const { h, sid } = await setup();
+    h.persistQueueSnapshot.mockRejectedValueOnce(new Error('disk full'));
+    const persisted = vi.fn();
+    h.coordinator.enqueue(sid, makeItem('bg-report', 'done'), { onSnapshotPersisted: persisted });
+    await flush();
+    expect(persisted).not.toHaveBeenCalled();
+    // 写失败后主动重试(有界退避):队列不再变化时旧快照不会永驻、确认不会永不到来。
+    h.persistQueueSnapshot.mockResolvedValue(undefined);
+    await vi.waitFor(() => expect(persisted).toHaveBeenCalledOnce(), { timeout: 4_000 });
+    expect(h.persistQueueSnapshot.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('gives up after the retry budget so the owner layer (startup reconcile) takes over', async () => {
+    const { h, sid } = await setup();
+    h.persistQueueSnapshot.mockRejectedValue(new Error('disk dead'));
+    const persisted = vi.fn();
+    // 有界退避是确定性可推的:每次失败后的下一次写延迟 250·2^(n-1)ms(封顶 5s),
+    // 预算 6 次(agent-input-coordinator.ts QUEUE_SNAPSHOT_PERSIST_RETRY_BUDGET)。
+    // 假定时器必须在入队前启用:首个重试定时器是在首次写失败时创建的。
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      h.coordinator.enqueue(sid, makeItem('bg-report', 'done'), { onSnapshotPersisted: persisted });
+      await flush();
+      const first = h.persistQueueSnapshot.mock.calls.length;
+      expect(first).toBe(1);
+      for (let attempt = 1; attempt <= 6; attempt += 1) {
+        await vi.advanceTimersByTimeAsync(Math.min(250 * 2 ** (attempt - 1), 5_000));
+        await flush();
+      }
+      // 写次数恰好停在「首次 + 6」:逐周期推进,不多不少。
+      expect(h.persistQueueSnapshot.mock.calls.length).toBe(first + 6);
+      // 预算耗尽:再过一个封顶周期也不自旋,确认永不触发(交还登记方兜底)。
+      await vi.advanceTimersByTimeAsync(60_000);
+      await flush();
+      expect(h.persistQueueSnapshot.mock.calls.length).toBe(first + 6);
+      expect(persisted).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the proof alive when the item starts dispatching before the write lands', async () => {
+    const { h, sid } = await setup();
+    const resolvers: Array<() => void> = [];
+    h.persistQueueSnapshot.mockImplementation(
+      () => new Promise<void>((resolve) => { resolvers.push(resolve); }),
+    );
+    const persisted = vi.fn();
+    h.coordinator.enqueue(sid, makeItem('bg-report', 'done'), { onSnapshotPersisted: persisted });
+    await flush();
+    // 会话空出来 → 该项被派发、离开 pendingQueue。派发不作废「含本条的快照已落盘」
+    // 这一证明：派发本身不是证明，但这次写盘成功就是持久交接。此前在派发点删钩子，
+    // 当场派发的补投就永远拿不到证明（投递责任凭证与心跳永驻，重启重复唤醒旧报告
+    // —— Greptile P1）。
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    await flush();
+    expect(persisted).not.toHaveBeenCalled(); // 派发本身不算证明
+    resolvers[0]!(); // 含该项的那次写盘成功
+    await flush();
+    expect(persisted).toHaveBeenCalledOnce();
+  });
+
+  it('a committed route change does not void the proof for a queued item', async () => {
+    const { h, sid } = await setup();
+    const resolvers: Array<() => void> = [];
+    h.persistQueueSnapshot.mockImplementation(
+      () => new Promise<void>((resolve) => { resolvers.push(resolve); }),
+    );
+    const persisted = vi.fn();
+    h.coordinator.enqueue(sid, makeItem('bg-report', 'done'), { onSnapshotPersisted: persisted });
+    await flush();
+    // 用户换模型/凭证会重建队列项的路由：派发方式变了，但「这一项还未落盘」没变，
+    // 之后的重写仍是它的证明机会。在这里作废等于把登记方的持久记录拖成永驻。
+    h.coordinator.refreshQueuedRoute(sid, { model: 'new-model', providerId: 'new-provider' });
+    await flush();
+    resolvers[0]!();
+    await flush();
+    expect(persisted).toHaveBeenCalledOnce();
+  });
+
+  it('voids the hook when the item is removed from the queue before the write resolves', async () => {
+    const { h, sid } = await setup();
+    let resolveWrite: () => void = () => {};
+    h.persistQueueSnapshot.mockImplementation(() => new Promise<void>((resolve) => { resolveWrite = resolve; }));
+    const persisted = vi.fn();
+    h.coordinator.enqueue(sid, makeItem('bg-report', 'done'), { onSnapshotPersisted: persisted });
+    await flush();
+    h.coordinator.remove(sid, 'bg-report');
+    resolveWrite(); // 这批快照里已不含该项:不该触发
+    await flush();
+    expect(persisted).not.toHaveBeenCalled();
+  });
+});

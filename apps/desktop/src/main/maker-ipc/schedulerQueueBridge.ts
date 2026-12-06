@@ -56,8 +56,19 @@ export interface SchedulerQueuedPromptRequest {
   onAccepted: (queuedPermissions?: { permissionMode?: string; planMode?: boolean }) => void | Promise<void>;
   /** 派发已 accept 但最终未成为运行 turn(取消/回滚)时回调。 */
   onAcceptedRollback?: () => void | Promise<void>;
+  /**
+   * turn 被会话不可逆接爱（已派发且不会回滚）后触发一次。比「快照落盘」更强的
+   * 持久交接证明：报告已进入会话运行，调用方可释放自己手里的投递责任凭证。
+   * 空闲会话的入队会当场派发，这类会话可能再也不写快照，只有此通道能收尾。
+   */
+  onAcceptedCommit?: () => void | Promise<void>;
   /** 排队项未派发即被丢弃(用户删除队列行 / stop 清队列 / 会话清理)时回调。 */
   onDiscarded?: () => void;
+  /**
+   * 含本条排队项的队列快照成功写盘后触发一次(内存受理 ≠ 落盘)。排队方据此决定
+   * 何时可以删掉自己手里的投递责任凭证;写失败不触发,由协调器有界重试补上。
+   */
+  onSnapshotPersisted?: () => void | Promise<void>;
 }
 
 /**
@@ -100,6 +111,8 @@ interface SchedulerQueueBridgeDeps<Meta> {
     inheritTargetPlanMode?: boolean; meta: NonNullable<Meta>; dbRow: SessionRowSnapshot;
     onAccepted: SchedulerQueuedPromptRequest['onAccepted'];
     onAcceptedRollback?: SchedulerQueuedPromptRequest['onAcceptedRollback'];
+    onAcceptedCommit?: SchedulerQueuedPromptRequest['onAcceptedCommit'];
+    onSnapshotPersisted?: SchedulerQueuedPromptRequest['onSnapshotPersisted'];
     origin: SchedulerQueuedPromptRequest['origin'];
     manualUiSend?: boolean;
   }): Promise<void>;
@@ -240,6 +253,8 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
           dbRow,
           onAccepted,
           onAcceptedRollback: req.onAcceptedRollback,
+          onAcceptedCommit: req.onAcceptedCommit,
+          onSnapshotPersisted: req.onSnapshotPersisted,
           origin: req.origin,
           manualUiSend: true,
         });
