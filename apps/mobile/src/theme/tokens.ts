@@ -1109,6 +1109,8 @@ export const motionDuration = {
   /** 工具活动组细环、当前步骤文字扫光的完整周期（含静止段）。 */
   workGroupOrbit: 1100,
   workStepSweep: 2400,
+  /** 计划进行中步骤圆环内光点的一次完整呼吸（对齐桌面 `.plan-step-light-breathing` 2.4s）。 */
+  planStepBreath: 2400,
   /** Desktop 流式正文逐词淡入时长(§14.4 窄例外;双端 token 同构,移动端不消费) */
   streamWord: 500,
   /** Desktop 侧栏溢出标题每个可视宽度的阅读时长(双端 token 同构,移动端不消费) */
