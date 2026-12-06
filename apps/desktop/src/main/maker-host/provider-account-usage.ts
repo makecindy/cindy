@@ -1,4 +1,5 @@
 import { BAILIAN_PERSONAL_DASHBOARD, isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
+import { QIANFAN_PERSONAL_DASHBOARD, isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 /**
  * provider-account-usage —— 供应商官方余额与订阅配额查询。
  *
@@ -159,6 +160,36 @@ type BailianUsageAdapter = {
   disconnect(owner: string): Promise<ProviderAccountUsageResult>;
 };
 let bailianUsageAdapter: BailianUsageAdapter | undefined;
+type QianfanUsageAdapter = {
+  read(owner: string, providerId: string, force: boolean): Promise<ProviderAccountUsageResult>;
+  connect(owner: string, providerId: string): Promise<ProviderAccountUsageResult>;
+  disconnect(owner: string, providerId: string): Promise<ProviderAccountUsageResult>;
+};
+let qianfanUsageAdapter: QianfanUsageAdapter | undefined;
+
+export function setQianfanPersonalUsageAdapter(adapter: QianfanUsageAdapter | undefined): void {
+  qianfanUsageAdapter = adapter;
+}
+
+function isQianfanPersonalProvider(provider: Provider | undefined, agent?: AgentKind): boolean {
+  return provider?.source === 'user' && provider.auth.method === 'apiKey'
+    && (agent ? [provider.routing[agent]] : Object.values(provider.routing)).some(isQianfanPersonalUsageRoute);
+}
+
+export async function readQianfanPersonalUsage(request: ProviderAccountUsageRequest, action?: 'connect' | 'disconnect'): Promise<ProviderAccountUsageResult> {
+  const owner = ownerStampReader();
+  const scope = JSON.stringify(owner);
+  const { providerId, agent } = request;
+  const provider = providerReader(providerId);
+  if (!owner.dataOwnerId || !isQianfanPersonalProvider(provider, agent) || !qianfanUsageAdapter) return { status: 'unsupported' };
+  const signature = JSON.stringify(provider);
+  const adapter = qianfanUsageAdapter;
+  const result = action ? await adapter[action](scope, providerId) : await adapter.read(scope, providerId, request.forceRefresh === true);
+  if (scope !== JSON.stringify(ownerStampReader()) || signature !== JSON.stringify(providerReader(providerId))) {
+    return { status: 'unsupported' };
+  }
+  return { ...result, dashboardUrl: QIANFAN_PERSONAL_DASHBOARD };
+}
 export function setBailianPersonalUsageAdapter(adapter: BailianUsageAdapter | undefined): void {
   bailianUsageAdapter = adapter;
 }
@@ -634,6 +665,9 @@ export async function readProviderAccountUsage(
 ): Promise<ProviderAccountUsageResult> {
   const ownerStamp = ownerStampReader();
   const provider = providerReader(request.providerId);
+  if (isQianfanPersonalProvider(provider, request.agent)) {
+    return allowLocalOnly && reason !== 'after-limit' ? readQianfanPersonalUsage(request) : { status: 'unsupported' };
+  }
   const isStepFunPlan = isStepFunPlanProvider(provider, request.agent);
   const isMimoTokenPlan = hasMimoTokenPlanRoute(provider, request.agent);
   if ((isStepFunPlan || isMimoTokenPlan) && !allowLocalOnly) return { status: 'unsupported' };

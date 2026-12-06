@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "百度千帆 Token Plan",
+      "note": "顯示你登入的百度帳號的方案餘額，不核對模型金鑰是否屬於同一帳號。連線在退出 Cindy 後失效。",
+      "connect": "連接千帆用量",
+      "disconnect": "中斷千帆用量連線",
+      "tokensLine": "剩餘 {{remaining}} / {{total}} Token"
+    },
     "stepFunPlan": {
       "allowance": "方案額度"
     },

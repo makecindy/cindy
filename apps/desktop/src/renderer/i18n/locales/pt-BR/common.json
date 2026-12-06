@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "Baidu Qianfan Token Plan",
+      "note": "Mostra a cota da conta Baidu conectada, sem verificar se ela corresponde à chave do modelo. A conexão termina ao fechar a Cindy.",
+      "connect": "Conectar cota do Qianfan",
+      "disconnect": "Desconectar cota do Qianfan",
+      "tokensLine": "Restam {{remaining}} de {{total}} tokens"
+    },
     "stepFunPlan": {
       "allowance": "Cota do plano"
     },

@@ -22,12 +22,13 @@ import {
   isMimoTokenPlanProviderView,
   isZhipuCodingPlanProviderView,
   isBailianPersonalProviderView,
+  isQianfanPersonalProviderView,
 } from '../../lib/providerAccountUsageView';
 import { isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { useProviderAccountUsage } from '../../hooks/useProviderAccountUsage';
 import { Button } from '../ui/button';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
-import { buildBailianPersonalUsageCard, buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildMimoTokenPlanUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildStepFunPlanUsageCard } from '../status/usageCardModel';
+import { buildBailianPersonalUsageCard, buildQianfanPersonalUsageCard, buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildMimoTokenPlanUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildStepFunPlanUsageCard } from '../status/usageCardModel';
 
 export function ProviderAccountUsageModule({
   provider,
@@ -45,6 +46,7 @@ export function ProviderAccountUsageModule({
   const kimi = !stepFun && isKimiCodingProviderView(provider);
   const opencodeGo = !stepFun && isOpenCodeGoProviderView(provider);
   const commandCode = !stepFun && isCommandCodeProviderView(provider);
+  const qianfan = !reader && !!window.electronAPI?.maker?.setQianfanQuotaConnection && isQianfanPersonalProviderView(provider);
   const bailian = !stepFun && !reader && isBailianPersonalProviderView(provider);
   const [bailianBusy, setBailianBusy] = useState(false);
   const [bailianFailure, setBailianFailure] = useState<ProviderAccountUsageError | null>(null);
@@ -60,11 +62,30 @@ export function ProviderAccountUsageModule({
       setBailianFailure('unknown');
     } finally { setBailianBusy(false); }
   }
-  const usage = useProviderAccountUsage(bailian || deepSeek || zhipu || mimo || kimi || opencodeGo || commandCode || stepFun ? provider : undefined, undefined, null, {}, reader);
+  const [qianfanBusy, setQianfanBusy] = useState(false);
+  const [qianfanFailure, setQianfanFailure] = useState<ProviderAccountUsageError | null>(null);
+  async function setQianfanConnection(action: 'connect' | 'disconnect') {
+    if (!provider?.id || qianfanBusy) return;
+    setQianfanBusy(true);
+    setQianfanFailure(null);
+    try {
+      const result = await window.electronAPI.maker.setQianfanQuotaConnection?.({ providerId: provider.id, action });
+      if (result?.status === 'unavailable' && result.error !== 'no-credentials') setQianfanFailure(result.error);
+      usage.refresh();
+    } catch {
+      setQianfanFailure('unknown');
+    } finally { setQianfanBusy(false); }
+  }
+  const usage = useProviderAccountUsage(qianfan || bailian || deepSeek || zhipu || mimo || kimi || opencodeGo || commandCode || stepFun ? provider : undefined, undefined, null, {}, reader);
   const dashboardUrl = usage.result?.dashboardUrl ?? getProviderAccountUsageDashboardUrlView(provider);
-  if (!bailian && !deepSeek && !zhipu && !mimo && !kimi && !opencodeGo && !commandCode && !stepFun) return null;
+  if (!qianfan && !bailian && !deepSeek && !zhipu && !mimo && !kimi && !opencodeGo && !commandCode && !stepFun) return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
-  const errorText = bailian && bailianFailure === 'official-cli-missing'
+  const qianfanError = qianfanFailure ?? (usage.result?.status === 'unavailable' ? usage.result.error : null);
+  const errorText = qianfan && (qianfanError === 'no-credentials' || qianfanError === 'auth' || qianfanError === 'updating')
+    ? t('providerAccountUsage.qianfan.note')
+    : qianfan && qianfanError
+    ? t(`providerAccountUsage.error.${qianfanError}`)
+    : bailian && bailianFailure === 'official-cli-missing'
     ? t('providerAccountUsage.bailian.cliMissing')
     : bailian && bailianFailure
       ? t(`providerAccountUsage.bailian.error.${bailianFailure}`)
@@ -73,7 +94,9 @@ export function ProviderAccountUsageModule({
       : usage.result?.status === 'unavailable'
       ? t(`providerAccountUsage.${mimo ? 'mimo.' : kimi ? 'kimi.' : ''}error.${usage.result.error}`)
       : null;
-  const account = bailian
+  const account = qianfan
+    ? buildQianfanPersonalUsageCard(snapshot?.kind === 'qianfan-personal-quota' ? snapshot : null, t, locale)
+    : bailian
     ? buildBailianPersonalUsageCard(snapshot?.kind === 'bailian-personal-quota' ? snapshot : null, t)
     : mimo
     ? buildMimoTokenPlanUsageCard(snapshot?.kind === 'mimo-token-plan-quota' ? snapshot : null, t, Date.now(), locale)
@@ -112,9 +135,16 @@ export function ProviderAccountUsageModule({
       <QuotaHoverCard
         variant="embedded"
         account={account}
-        dashboardLabel={bailian ? t('providerAccountUsage.bailian.dashboard') : opencodeGo || commandCode ? undefined : mimo ? t('providerAccountUsage.mimo.usage') : kimi ? t('providerAccountUsage.kimi.usage') : stepFun ? 'Step Plan' : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
+        dashboardLabel={qianfan ? t('todaySpend.openProxyUsage') : bailian ? t('providerAccountUsage.bailian.dashboard') : opencodeGo || commandCode ? undefined : mimo ? t('providerAccountUsage.mimo.usage') : kimi ? t('providerAccountUsage.kimi.usage') : stepFun ? 'Step Plan' : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
         onOpenDashboard={!opencodeGo && !commandCode && dashboardUrl ? () => void window.electronAPI.openExternal(dashboardUrl) : undefined}
       >
+        {qianfan && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
+          {snapshot && <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.qianfan.note')}</p>}
+          {snapshot?.kind !== 'qianfan-personal-quota' &&
+            <Button variant="secondary" tone="quiet" size="sm" disabled={qianfanBusy} onClick={() => void setQianfanConnection('connect')}>{t('providerAccountUsage.qianfan.connect')}</Button>}
+          {(snapshot?.kind === 'qianfan-personal-quota' || (usage.result?.status === 'unavailable' && usage.result.error !== 'no-credentials')) &&
+            <Button variant="secondary" tone="quiet" size="sm" disabled={qianfanBusy} onClick={() => void setQianfanConnection('disconnect')}>{t('providerAccountUsage.qianfan.disconnect')}</Button>}
+        </div>}
         {bailian && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
           <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.bailian.note')}</p>
           {snapshot?.kind === 'bailian-personal-quota' ? <>

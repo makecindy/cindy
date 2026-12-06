@@ -3,7 +3,8 @@ import { withScheduledModelDispatch } from '../remote-agent/controller/scheduled
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { createBailianPersonalUsageAdapter } from '../maker-host/bailian-personal-usage.desktop.js';
-import { mutateBailianPersonalUsage, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
+import { createQianfanPersonalUsageAdapter } from '../maker-host/qianfan-personal-usage.desktop.js';
+import { mutateBailianPersonalUsage, readQianfanPersonalUsage, setBailianPersonalUsageAdapter, setQianfanPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
@@ -9607,7 +9608,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return JSON.stringify({ dataOwnerId: session.dataOwnerId, generation: session.generation });
   });
   setBailianPersonalUsageAdapter(bailianUsage);
-  onAppSessionInvalidated(() => { void bailianUsage.clear(); });
+  const qianfanUsage = createQianfanPersonalUsageAdapter(() => {
+    const session = getActiveAppSession();
+    return JSON.stringify({ dataOwnerId: session.dataOwnerId, generation: session.generation });
+  });
+  setQianfanPersonalUsageAdapter(qianfanUsage);
+  onAppSessionInvalidated(() => { void bailianUsage.clear(); void qianfanUsage.clear(); });
 
   configureModelSettingsActions(registerProviderHandlers(cloudManagementProviderRegistry(createElectronIpcHandlerRegistry()), {
     registerCloudCredentialReplacement: handler => registerPrivateCloudManagementCall('cloud:provider:key-replace', handler),
@@ -9656,6 +9662,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         broadcastToAllWindows('maker:provider:bailian-quota-changed', {}, scope);
         getQuotaOverviewService().rebuildLocalQuotaView();
       }
+      return result;
+    },
+    qianfanQuotaConnection: async (providerId, action) => {
+      const scope = captureDataOwnerBroadcastScope();
+      const result = await readQianfanPersonalUsage({ providerId }, action);
+      if (result.status !== 'unsupported') broadcastToAllWindows('maker:provider:qianfan-quota-changed', {}, scope);
       return result;
     },
     accountUsage: (input, allowLocalBailian) => readProviderAccountUsage(input, undefined, allowLocalBailian),

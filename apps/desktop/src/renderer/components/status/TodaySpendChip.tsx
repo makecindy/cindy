@@ -146,12 +146,14 @@ import {
   buildStepFunPlanUsageCard,
   buildMimoTokenPlanUsageCard,
   buildBailianPersonalUsageCard,
+  buildQianfanPersonalUsageCard,
   type UsageCardAccount,
 } from './usageCardModel';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import {
   getProviderAccountUsageDashboardUrlView,
   isBailianPersonalProviderView,
+  isQianfanPersonalProviderView,
   isMimoTokenPlanProviderView,
   hasDeepSeekOfficialRouteView,
   isZhipuCodingPlanProviderView,
@@ -1148,7 +1150,8 @@ export function TodaySpendChip({
   const usesOpenCodeGoForm = !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isOpenCodeGoProviderView(selectedQuotaProvider);
   const usesBailianPersonalForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesMimoTokenPlanForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && Boolean(isMimoTokenPlanProviderView(selectedQuotaProvider, providerAccountAgent));
-  const usesProviderAccountUsageForm = usesStepFunPlanForm || usesBailianPersonalForm || usesMimoTokenPlanForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
+  const usesQianfanPersonalForm = !isAnyRemoteSession && !!providerAccountAgent && isQianfanPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
+  const usesProviderAccountUsageForm = usesQianfanPersonalForm || usesStepFunPlanForm || usesBailianPersonalForm || usesMimoTokenPlanForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
   const providerAccountUsage = useProviderAccountUsage(
     usesProviderAccountUsageForm && providerAccountAgent ? selectedQuotaProvider : undefined,
     providerAccountAgent,
@@ -1616,6 +1619,8 @@ export function TodaySpendChip({
           ? t('todaySpend.openClaudeUsage')
           : usesKimiCodingForm
             ? t('providerAccountUsage.kimi.usage')
+            : usesQianfanPersonalForm
+              ? t('todaySpend.openProxyUsage')
             : usesBailianPersonalForm
               ? t('providerAccountUsage.bailian.dashboard')
             : usesMimoTokenPlanForm
@@ -1650,7 +1655,13 @@ export function TodaySpendChip({
     )
       ? providerAccountSnapshot
       : null;
-  const chipWindows: ChipWindowSegment[] = usesBailianPersonalForm && bailianChipWindow
+  const qianfanWindow = providerAccountSnapshot?.kind === 'qianfan-personal-quota' &&
+    providerAccountSnapshot.expiresAt > Date.now() ? providerAccountSnapshot : null;
+  const qianfanUsed = qianfanWindow ? 100 * (qianfanWindow.used / qianfanWindow.total) : null;
+  const chipWindows: ChipWindowSegment[] = usesQianfanPersonalForm && qianfanUsed !== null
+    ? [{ key: 'qianfan-personal', label: t('providerAccountUsage.kimi.limit_month_total'),
+        remainingPercent: 100 - qianfanUsed, resetsAtMs: null, resetPending: false, level: quotaLevelFromUsed(qianfanUsed) }]
+    : usesBailianPersonalForm && bailianChipWindow
     ? [{ key: 'bailian-monthly', label: t('providerAccountUsage.kimi.limit_month_total'),
         remainingPercent: 100 - bailianChipWindow.usedPercent, resetsAtMs: bailianChipWindow.resetsAt,
         resetPending: false, level: quotaLevelFromUsed(bailianChipWindow.usedPercent) }]
@@ -1990,7 +2001,9 @@ export function TodaySpendChip({
     // SSH 远程(remoteHostId)没有账号快照镜像,只显示价值估算;device-link 远程的
     // accountUsage / xai / claude 快照均已在上方切到被控端镜像,与本机同一套卡片渲染。
     if (!remoteHostId) {
-      account = usesBailianPersonalForm
+      account = usesQianfanPersonalForm
+        ? buildQianfanPersonalUsageCard(qianfanWindow, t)
+        : usesBailianPersonalForm
         ? buildBailianPersonalUsageCard(bailianWindow, t)
         : usesMimoTokenPlanForm
         ? buildMimoTokenPlanUsageCard(
@@ -2031,7 +2044,10 @@ export function TodaySpendChip({
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
       if ((usesBailianPersonalForm || usesMimoTokenPlanForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
-        account.emptyText = t(`providerAccountUsage.${usesBailianPersonalForm ? 'bailian.' : usesMimoTokenPlanForm ? 'mimo.' : usesKimiCodingForm ? 'kimi.' : ''}error.${providerAccountUsage.result.error}`);
+        const error = providerAccountUsage.result.error;
+        account.emptyText = usesQianfanPersonalForm && (error === 'auth' || error === 'no-credentials' || error === 'updating')
+          ? t('providerAccountUsage.qianfan.connect')
+          : t(`providerAccountUsage.${usesBailianPersonalForm ? 'bailian.' : usesMimoTokenPlanForm ? 'mimo.' : usesKimiCodingForm ? 'kimi.' : ''}error.${error}`);
       }
       if (
         !usesProviderAccountUsageForm &&

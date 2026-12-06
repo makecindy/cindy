@@ -1,3 +1,4 @@
+import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage';
 import { isMimoTokenPlanUsageProviderView } from '../../shared/mimoTokenPlanUsage';
 /**
@@ -70,6 +71,11 @@ export function isZhipuCodingPlanProviderView(provider: ProviderView | undefined
 export function isBailianPersonalProviderView(provider: ProviderView | undefined | null, agent?: AgentKind): boolean {
   return !!provider && provider.source === 'user' && provider.auth.method === 'apiKey' &&
     (agent ? [provider.routing[agent]] : Object.values(provider.routing)).some(isBailianPersonalUsageRoute);
+}
+
+export function isQianfanPersonalProviderView(provider: ProviderView | undefined | null, agent?: AgentKind): boolean {
+  return !!provider && provider.source === 'user' && provider.auth.method === 'apiKey' &&
+    (agent ? [provider.routing[agent]] : Object.values(provider.routing)).some(isQianfanPersonalUsageRoute);
 }
 
 /** 是否小米 MiMo Token Plan 官方接入（cn / sgp / ams）；按量付费端点不算。 */

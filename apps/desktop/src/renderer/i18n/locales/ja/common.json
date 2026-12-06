@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "百度千帆 Token Plan",
+      "note": "ログインした百度アカウントの残り枠を表示します。モデルキーとの一致は確認しません。Cindy を閉じると接続が終了します。",
+      "connect": "千帆の使用枠を接続",
+      "disconnect": "千帆の使用枠を切断",
+      "tokensLine": "残り {{remaining}} / {{total}} トークン"
+    },
     "stepFunPlan": {
       "allowance": "プランの利用枠"
     },

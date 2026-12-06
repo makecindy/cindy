@@ -1,4 +1,5 @@
 import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
+import type { QianfanPersonalUsageSnapshot } from './qianfanPersonalUsage';
 /**
  * providerAccountUsage —— API Key 计费供应商的账户余额 / 用量快照（renderer ↔ main 共享形状）。
  *
@@ -73,6 +74,7 @@ export type ProviderAccountUsageSnapshot =
   | StepFunPlanUsageSnapshot
   | CommandCodeUsageSnapshot
   | BailianPersonalUsageSnapshot
+  | QianfanPersonalUsageSnapshot
   | MimoTokenPlanUsageSnapshot;
 
 /** 智谱 GLM Coding Plan 一个计费窗口的已用比例与重置时间。 */

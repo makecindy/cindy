@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "Baidu Qianfan Token Plan",
+      "note": "Read quota for the Baidu account you sign in to. This does not verify a match with the model key. The connection lasts until Cindy closes.",
+      "connect": "Connect Qianfan quota",
+      "disconnect": "Disconnect Qianfan quota",
+      "tokensLine": "{{remaining}} / {{total}} tokens left"
+    },
     "stepFunPlan": {
       "allowance": "Plan allowance"
     },

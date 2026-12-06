@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "Baidu Qianfan Token Plan",
+      "note": "Affiche le quota du compte Baidu connecté, sans vérifier la correspondance avec la clé du modèle. La connexion se termine à la fermeture de Cindy.",
+      "connect": "Connecter le quota Qianfan",
+      "disconnect": "Déconnecter le quota Qianfan",
+      "tokensLine": "{{remaining}} jetons restants sur {{total}}"
+    },
     "stepFunPlan": {
       "allowance": "Quota du forfait"
     },
