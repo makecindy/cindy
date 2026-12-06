@@ -1,6 +1,8 @@
 import { fromMarkdown } from 'mdast-util-from-markdown';
+import { gfmStrikethroughFromMarkdown } from 'mdast-util-gfm-strikethrough';
 import { gfmTableFromMarkdown } from 'mdast-util-gfm-table';
 import { cjkFriendlyExtension } from 'micromark-extension-cjk-friendly';
+import { gfmStrikethrough } from 'micromark-extension-gfm-strikethrough';
 import { gfmTable } from 'micromark-extension-gfm-table';
 import { decodeString } from 'micromark-util-decode-string';
 import { cardBacktickDelimiters } from './cards.js';
@@ -13,7 +15,7 @@ const MAX_MEMBER_PAGES = 20;
 // with replacements only at valid mention positions.
 function markdownSyntax(text: string, format: 'text' | 'markdown') {
   const plain = format === 'text';
-  if (plain ? !/ {4}|\t|`|~{3}|\[/.test(text) : !/ {4}|\t|[&\\`[|*_<>]|~{3}/.test(text)) return undefined;
+  if (plain ? !/ {4}|\t|`|~{3}|\[/.test(text) : !/ {4}|\t|[&\\`[|*_<>]|~~/.test(text)) return undefined;
   const protectedSpans: Array<{ start: number; end: number }> = [];
   const paragraphs: Array<{ start: number; end: number }> = [];
   const textSpans: Array<{ start: number; end: number }> = [];
@@ -21,10 +23,17 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
   const hiddenMarkdown = new Map<number, number>();
   const syntax = { protectedSpans, paragraphs, cells, textSpans, hiddenMarkdown };
   const table = !plain && text.includes('|');
-  const pending = fromMarkdown(text, {
-    extensions: table ? [cjkFriendlyExtension(), gfmTable()] : [cjkFriendlyExtension()],
-    mdastExtensions: table ? [gfmTableFromMarkdown()] : [],
-  }).children.slice();
+  const extensions = [cjkFriendlyExtension()];
+  const mdastExtensions = [];
+  if (table) {
+    extensions.push(gfmTable());
+    mdastExtensions.push(gfmTableFromMarkdown());
+  }
+  if (!plain && text.includes('~~')) {
+    extensions.push(gfmStrikethrough({ singleTilde: false }));
+    mdastExtensions.push(gfmStrikethroughFromMarkdown());
+  }
+  const pending = fromMarkdown(text, { extensions, mdastExtensions }).children.slice();
   // micromark discards a leading BOM before assigning offsets.
   const bomLength = text.charCodeAt(0) === 0xfeff ? 1 : 0;
   const startOf = (node: (typeof pending)[number]) => bomLength + node.position!.start.offset!;
@@ -59,7 +68,7 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
     if ('children' in node) {
       const first = node.children[0];
       const last = node.children.at(-1);
-      if (node.type === 'strong' || node.type === 'emphasis') {
+      if (node.type === 'strong' || node.type === 'emphasis' || node.type === 'delete') {
         if (!plain && first && last) {
           hiddenMarkdown.set(start, startOf(first));
           hiddenMarkdown.set(endOf(last), end);
@@ -152,6 +161,8 @@ function mailboxComments(text: string) {
 function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
   const spans: Array<{ start: number; end: number }> = [];
   const { after, before } = mailboxComments(text);
+  // Group syntax only applies to a complete, semicolon-terminated mailbox list.
+  const groupMembers = text.includes(':') && text.includes(';') ? new Map<number, number>() : undefined;
   const wordStarts = new Map<number, number>();
   for (const atom of text.matchAll(/[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*/gi)) {
     wordStarts.set(atom.index + atom[0].length, atom.index);
@@ -207,10 +218,13 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
     const open = precedingSpace(first) - 1;
     const close = skipMailboxPadding(last);
     if (text[open] === '<' && text[close] === '>') {
-      spans.push({ start: displayNameStart(open), end: after.get(close + 1) ?? close + 1 });
+      first = displayNameStart(open);
+      last = after.get(close + 1) ?? close + 1;
+      spans.push({ start: first, end: last });
     } else if (quoted || first < start || at > end || after.has(at + 1) || last > hostEnd) {
       spans.push({ start: first, end: last });
     } else if (includeBare) spans.push({ start: at, end: last });
+    groupMembers?.set(skipMailboxPadding(first), last);
     return true;
   }
 
@@ -227,6 +241,21 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
   }
   for (const [end, start] of wordStarts) {
     if (text[start] !== '"') recordLocal(start, end, false);
+  }
+  if (groupMembers) {
+    for (const colon of text.matchAll(/:/g)) {
+      let cursor = skipMailboxPadding(colon.index + 1);
+      while (groupMembers.has(cursor)) {
+        cursor = skipMailboxPadding(groupMembers.get(cursor)!);
+        if (text[cursor] !== ',') break;
+        cursor = skipMailboxPadding(cursor + 1);
+      }
+      if (text[cursor] !== ';') continue;
+      const start = displayNameStart(colon.index);
+      if (skipMailboxPadding(start) < colon.index) {
+        spans.push({ start, end: after.get(cursor + 1) ?? cursor + 1 });
+      }
+    }
   }
   return spans;
 }

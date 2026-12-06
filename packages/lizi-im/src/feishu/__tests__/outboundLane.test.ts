@@ -463,9 +463,10 @@ describe('feishu outbound lane routing', () => {
     const quoted = ' / "a,@Alex" @example.test / "b,@Alex"\t@\r\n example.test / "c,@Alex"\r\n\t@host.test';
     const angle = ' / Alex (note,@Alex) <team@example.test> (via (ops,@Alex)) / (from @Alex)\r\n\t< "a b"@example.test >';
     const display = ' / Alex (note,@Alex) Smith <team@example.test> / (ops,@Alex) A. "Sales Team"\r\n\tSmith <sales@example.test>';
-    const protectedMail = mail + spaced + dotted + quoted + angle + display + ' / "a,\r\n @Alex\r\n\t@Alex"@example.test';
+    const groups = ' / Team (note,@Alex): team@example.test; / List (cc,@Alex): "Sales" <sales@example.test>, other@example.test; (end,@Alex)';
+    const protectedMail = mail + spaced + dotted + quoted + angle + display + groups + ' / "a,\r\n @Alex\r\n\t@Alex"@example.test';
     const prose = ' / "ping @Alex" @Alex / "ping @Alex"\r\n@example.test / a(note,@Alex)..b@example.test / @Alex / "open\r\n(ping @Alex)"@example.test / "open\n (ping @Alex)"@example.test';
-    const incomplete = ' / (ping @Alex) <team> / (ping @Alex) <team@example.test';
+    const incomplete = ' / Task (ping @Alex): say hi; / (ping @Alex) <team> / (ping @Alex) <team@example.test';
     const input = '(ping @Alex), ' + protectedMail + prose + incomplete;
     if (route === 'send') await outbound.sendText('g/oc_here', input);
     else if (route === 'text reply') await outbound.replyText('om_here', input, 'g/oc_here');
@@ -781,6 +782,21 @@ describe('feishu outbound lane routing', () => {
     const content = route === 'create' ? card.elements[0].text.content : card.body.elements[0].content;
     const mention = '<at id="ou_a"></at>';
     expect(content).toBe('**_' + mention + '_** / _**' + mention + '**_' + protectedText);
+  });
+
+  // #14337: card formatting can join a short alias to the rest of another name.
+  it.each(['reply', 'finalize'])('checks double-tilde name boundaries on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_a', name: 'Alex' }, { member_id: 'ou_full', name: 'Alexander' },
+    ], has_more: false } });
+    const input = '@Alex~~ander~~ / ~~@Alex~~ / @Alexander / ~@Alex~';
+    if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const data = sdk.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(data.content).body.elements[0].content).toBe(
+      '@Alex~~ander~~ / ~~<at id="ou_a"></at>~~ / <at id="ou_full"></at> / ~@Alex~',
+    );
   });
 
   // #14337 (unit): Markdown emphasis can continue a visible name or surround
