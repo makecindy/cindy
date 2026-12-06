@@ -127,6 +127,8 @@ function setup(options: {
   currentAgentDeviceId?: string; catalogHostDeviceId?: string;
   agentKind?: 'codex' | 'claude-code' | 'pi'; slashCatalog?: Promise<UnifiedCommand[]>;
   cachedCommands?: UnifiedCommand[];
+  allowManagedSourceSwitch?: boolean;
+  runtimeEffective?: { agentKind: 'codex' | 'claude-code' | 'pi'; model: string; providerId: string | null; agentDeviceId?: string | null };
 }) {
   const order: string[] = [];
   const auth = vi.fn(async () => {
@@ -155,7 +157,11 @@ function setup(options: {
       ? { target: options.pendingVendor ?? agentKind, agentDeviceId: options.switchAgentDeviceId } : null,
     modelCatalogKey, controlledModelRoute: { catalogHostDeviceId: options.catalogHostDeviceId },
     vendorAuthGate: options.gate ?? { checkAndConfirm: auth },
+    allowManagedSourceSwitch: options.allowManagedSourceSwitch ?? false,
     session: { id: 'session-1', agentKind: agentKind === 'claude-code' ? 'cc' : agentKind,
+      model: options.runtimeEffective?.model ?? 'model',
+      providerId: options.runtimeEffective?.providerId ?? null,
+      runtimeEffective: options.runtimeEffective ?? null,
       agentDeviceId: options.currentAgentDeviceId, remoteHostId: options.remoteHostId,
       source: 'user', status: options.status ?? 'active', workingDir: '/repo' }, sessionId: 'session-1',
     folderPickerOpen: false, sessionHandoffPreparing: false, isOrcaLeadSession: () => false,
@@ -503,4 +509,53 @@ it.each([
       taskHost ? [{ op: 'read', agentDeviceId: current, channel: 'maker:agent:status', args: ['codex'] }] : ['codex']);
   }
   expect(confirm).toHaveBeenCalledTimes(ready ? 0 : 1);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 CCAgentSessionView.handleSend + 真实 useVendorAuthGate；
+//   受智能路由托管的远程落点离线时，携带 managedSourceRecovery 的 queue 发送应跳过离线设备探测直达发送队列，
+//   而 steer 仍按当前离线设备拦截并弹出「模型读取失败」。
+// - Bug／规则依据：2026-12-06 任务「个人版」发前被离线远程鉴权弹窗阻断，未能进入宿主自动换源。
+// - 现有覆盖缺口：既有 offline 远程鉴权测试仅测了非托管任务，未覆盖 allowManagedSourceSwitch + managedSourceRecovery。
+// - 最小失败输入：catalogDeviceId='offline-mac'、deviceLink.invoke 抛 DEVICE_OFFLINE、allowManagedSourceSwitch=true。
+// - tier：unit。
+it('skips offline remote vendorAuthGate for managed queue recovery while keeping steer gated', async () => {
+  const invoke = vi.fn(async () => { throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] DEVICE_OFFLINE'); });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const runtimeEffective = {
+    agentKind: 'claude-code' as const,
+    model: 'claude-opus-5-5',
+    providerId: 'anthropic',
+    agentDeviceId: 'offline-mac',
+  };
+  const { send, storeSend } = setup({
+    proceed: false,
+    vendor: 'claude-code',
+    gate: result.current,
+    catalogDeviceId: 'offline-mac',
+    currentAgentDeviceId: 'offline-mac',
+    allowManagedSourceSwitch: true,
+    runtimeEffective,
+  });
+
+  await expect(send('continue via route', runtimeEffective.model, 'high', 'ask', undefined, undefined, {
+    literalText: true,
+    providerId: runtimeEffective.providerId,
+    managedSourceRecovery: true,
+    deliveryMode: 'queue',
+  })).resolves.toBe(true);
+  expect(storeSend).toHaveBeenCalledOnce();
+  expect(invoke).not.toHaveBeenCalled();
+  expect(confirm).not.toHaveBeenCalled();
+
+  storeSend.mockClear();
+  await expect(send('steer offline turn', runtimeEffective.model, 'high', 'ask', undefined, undefined, {
+    literalText: true,
+    providerId: runtimeEffective.providerId,
+    managedSourceRecovery: true,
+    deliveryMode: 'steer',
+  })).resolves.toBe(false);
+  expect(storeSend).not.toHaveBeenCalled();
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'newChat.modelSelector.remoteLoadFailedShort' }));
 });
