@@ -330,4 +330,182 @@ final class CindyWatchVoiceTests: XCTestCase {
     XCTAssertEqual(receipt.playedMs, 80)
     XCTAssertNil(jitter.pullNext())
   }
+
+  func testAudioInterruptionWithoutResumePausesAndOneTapResumes() {
+    let core = CindyWatchSessionCore(
+      initial: CindyWatchSessionSnapshot(phoneProximity: .nearbyReachable)
+    )
+    _ = core.requestStartCall(audioMode: .watchAudio)
+    _ = core.applyPhoneCallState(callId: "call-int", phase: .listening, muted: false, playbackGeneration: 1)
+
+    _ = core.handleAudioInterruptionBegan()
+    XCTAssertTrue(core.state.audioInterrupted)
+    XCTAssertFalse(core.shouldStreamUplink())
+
+    let ended = core.handleAudioInterruptionEnded(shouldResume: false)
+    XCTAssertEqual(core.state.phase, .paused)
+    XCTAssertTrue(core.state.canResumeAfterInterruption)
+    XCTAssertNil(core.state.callId)
+    XCTAssertTrue(ended.contains(.sendEndCall(callId: "call-int", reason: "audio_interrupted")))
+
+    let resumed = core.requestResumeCall()
+    XCTAssertEqual(core.state.phase, .connecting)
+    XCTAssertFalse(core.state.canResumeAfterInterruption)
+    XCTAssertTrue(resumed.contains(.cancelPhoneReconnectGrace))
+  }
+
+  func testDigitalCrownVolumeClampingAndDeduplication() {
+    let core = CindyWatchSessionCore()
+    XCTAssertEqual(core.state.outputVolume, 1.0)
+    XCTAssertEqual(core.setOutputVolume(0.65), [.setOutputVolume(0.65)])
+    XCTAssertEqual(core.state.outputVolume, 0.65)
+    XCTAssertTrue(core.setOutputVolume(0.65).isEmpty)
+    XCTAssertEqual(core.setOutputVolume(1.8), [.setOutputVolume(1.0)])
+    XCTAssertEqual(core.setOutputVolume(-0.2), [.setOutputVolume(0.0)])
+    XCTAssertTrue(core.setOutputVolume(.nan).isEmpty)
+  }
+
+  func testApprovalQueueDedupeAndHighRiskAlwaysAllowGuard() throws {
+    let queue = CindyWatchApprovalQueue()
+    let normal = CindyWatchApprovalCardModel(
+      requestId: "req-normal",
+      sessionId: "s1",
+      deviceId: "mac",
+      sessionTitle: "Build App",
+      toolName: "Bash",
+      title: "Run tests",
+      detail: "pnpm test",
+      riskSummary: nil,
+      canAlwaysAllow: true
+    )
+    let highRisk = CindyWatchApprovalCardModel(
+      requestId: "req-risk",
+      sessionId: "s1",
+      deviceId: "mac",
+      sessionTitle: "Build App",
+      toolName: "Bash",
+      title: "Delete files",
+      detail: "rm -rf /tmp/foo",
+      riskSummary: "High risk destructive command",
+      canAlwaysAllow: true
+    )
+    XCTAssertTrue(queue.replace(with: [normal, highRisk]))
+    XCTAssertFalse(highRisk.canAlwaysAllow)
+
+    // First submission succeeds; duplicate rapid tap is rejected.
+    let first = try XCTUnwrap(queue.beginSubmit(requestId: "req-normal", decision: .alwaysAllow))
+    XCTAssertEqual(first.decision, .alwaysAllow)
+    XCTAssertNil(queue.beginSubmit(requestId: "req-normal", decision: .alwaysAllow))
+
+    // High-risk request downgrades `.alwaysAllow` to `.allowOnce` defensively.
+    let riskSubmit = try XCTUnwrap(queue.beginSubmit(requestId: "req-risk", decision: .alwaysAllow))
+    XCTAssertEqual(riskSubmit.decision, .allowOnce)
+
+    queue.finishSubmit(requestId: "req-normal", remove: true)
+    XCTAssertEqual(queue.items.map(\.requestId), ["req-risk"])
+  }
+
+  func testSessionApprovalFollowsLiveQueueAcrossSubmissionAndRefresh() {
+    let queue = CindyWatchApprovalQueue()
+    func approval(requestId: String, deviceId: String) -> CindyWatchApprovalCardModel {
+      CindyWatchApprovalCardModel(
+        requestId: requestId,
+        sessionId: "shared-session",
+        deviceId: deviceId,
+        sessionTitle: "Build App",
+        toolName: "Bash",
+        title: "Run tests",
+        detail: "pnpm test",
+        riskSummary: nil,
+        canAlwaysAllow: false
+      )
+    }
+    let local = approval(requestId: "local-request", deviceId: "local-mac")
+    let other = approval(requestId: "other-request", deviceId: "other-mac")
+    queue.replace(with: [other, local])
+
+    XCTAssertEqual(queue.firstPending(deviceId: local.deviceId, sessionId: local.sessionId), local)
+    XCTAssertNotNil(queue.beginSubmit(requestId: local.requestId, decision: .allowOnce))
+    queue.finishSubmit(requestId: local.requestId, remove: false)
+    XCTAssertEqual(queue.firstPending(deviceId: local.deviceId, sessionId: local.sessionId), local)
+
+    XCTAssertNotNil(queue.beginSubmit(requestId: local.requestId, decision: .allowOnce))
+    queue.finishSubmit(requestId: local.requestId, remove: true)
+    XCTAssertNil(queue.firstPending(deviceId: local.deviceId, sessionId: local.sessionId))
+    XCTAssertEqual(queue.firstPending(deviceId: other.deviceId, sessionId: other.sessionId), other)
+
+    queue.replace(with: [])
+    XCTAssertNil(queue.firstPending(deviceId: other.deviceId, sessionId: other.sessionId))
+  }
+
+  func testStandaloneCredentialLifecycleExpiryRefreshAndRevocation() throws {
+    let storage = CindyWatchMemoryCredentialStore()
+    let manager = CindyWatchStandaloneAuthManager(storage: storage)
+    let nowMs: Int64 = 1_700_000_000_000
+    XCTAssertFalse(manager.status(nowMs: nowMs).provisioned)
+
+    let cred = CindyWatchStandaloneCredential(
+      accountId: "user-1",
+      realm: "global",
+      relayWsUrl: "wss://relay.example.com/api/device-link/ws",
+      accessToken: "jwt-access-token",
+      issuedAtMs: nowMs,
+      expiresAtMs: nowMs + 60 * 60 * 1_000,
+      primaryDeviceId: "mac-1",
+      knownHosts: [CindyWatchStandaloneHost(deviceId: "mac-1", name: "Studio Mac", online: true)]
+    )
+    XCTAssertTrue(manager.store(cred))
+    XCTAssertTrue(manager.status(nowMs: nowMs).valid)
+    XCTAssertFalse(cred.needsProximityRefresh(nowMs: nowMs))
+    XCTAssertTrue(cred.needsProximityRefresh(nowMs: nowMs + 50 * 60 * 1_000))
+    XCTAssertNil(manager.validCredential(nowMs: nowMs + 60 * 60 * 1_000))
+
+    // Reloading from the same backing store restores persisted credential.
+    let reloaded = CindyWatchStandaloneAuthManager(storage: storage)
+    XCTAssertEqual(reloaded.currentCredential()?.accountId, "user-1")
+
+    // Standalone mode activates when iPhone is away and standaloneReady is true.
+    let core = CindyWatchSessionCore(
+      initial: CindyWatchSessionSnapshot(phoneProximity: .awayStandalone, standaloneReady: false)
+    )
+    XCTAssertEqual(core.state.transportMode, .offline)
+    _ = core.setStandaloneReady(true)
+    XCTAssertEqual(core.state.transportMode, .standaloneDirect)
+    _ = core.requestStartCall(audioMode: .phoneAudio)
+    // Standalone mode enforces watchAudio (phone is away).
+    XCTAssertEqual(core.state.phase, .connecting)
+    XCTAssertEqual(core.state.audioMode, .watchAudio)
+
+    // Mismatched account revocation is ignored; matching account clears Keychain.
+    XCTAssertFalse(reloaded.revoke(matchingAccountId: "other-user"))
+    XCTAssertNotNil(reloaded.currentCredential())
+    XCTAssertTrue(reloaded.revoke(matchingAccountId: "user-1"))
+    XCTAssertNil(reloaded.currentCredential())
+    XCTAssertFalse(reloaded.status(nowMs: nowMs).provisioned)
+  }
+
+  func testDeviceLinkWireEnvelopeEncodeDecode() throws {
+    let hello = try XCTUnwrap(CindyWatchDeviceLinkWire.encodeHello(deviceName: "Apple Watch", appVersion: "0.2.0"))
+    let decodedHello = try XCTUnwrap(CindyWatchDeviceLinkWire.decodeEnvelope(hello))
+    XCTAssertEqual(decodedHello["v"] as? Int, 1)
+    XCTAssertEqual(decodedHello["kind"] as? String, "hello")
+    let payload = try XCTUnwrap(decodedHello["payload"] as? [String: Any])
+    XCTAssertEqual(payload["platform"] as? String, "watchos")
+    XCTAssertEqual(payload["remoteControlEnabled"] as? Bool, false)
+
+    let invoke = try XCTUnwrap(
+      CindyWatchDeviceLinkWire.encodeInvoke(
+        id: "inv-1",
+        dst: "mac-1",
+        channel: "maker:resolve-interaction",
+        args: ["req-1", ["kind": "permission", "behavior": "allow"]]
+      )
+    )
+    let decodedInvoke = try XCTUnwrap(CindyWatchDeviceLinkWire.decodeEnvelope(invoke))
+    XCTAssertEqual(decodedInvoke["kind"] as? String, "invoke")
+    XCTAssertEqual(decodedInvoke["dst"] as? String, "mac-1")
+
+    // Wrong protocol version must be rejected.
+    XCTAssertNil(CindyWatchDeviceLinkWire.decodeEnvelope("{\"v\":99,\"kind\":\"hello\"}"))
+  }
 }

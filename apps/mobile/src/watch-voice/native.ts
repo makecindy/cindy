@@ -14,6 +14,12 @@ export type NativeWatchVoice = {
   getStatus(): Promise<WatchReachabilityStatus>;
   sendEvent(payload: Record<string, unknown>): Promise<boolean>;
   updateApplicationContext(payload: Record<string, unknown>): Promise<boolean>;
+  /**
+   * Optional queued WatchConnectivity user-info transfer for guaranteed delivery
+   * (e.g. standalone auth sync & logout revocation even when Watch is momentarily unreachable).
+   * Optional so older V1 iOS binaries lacking this method degrade cleanly to `sendEvent`.
+   */
+  transferUserInfo?(payload: Record<string, unknown>): Promise<boolean>;
   sendAudioFrame(base64Frame: string): Promise<boolean>;
   addListener(
     event: 'reachability',

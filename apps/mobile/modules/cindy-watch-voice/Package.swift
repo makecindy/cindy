@@ -17,6 +17,7 @@ let package = Package(
       sources: [
         "CindyWatchVoiceCodec.swift",
         "CindyWatchVoiceSessionState.swift",
+        "CindyWatchVoiceStandalone.swift",
       ]
     ),
     .testTarget(

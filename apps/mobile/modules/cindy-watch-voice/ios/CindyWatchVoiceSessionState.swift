@@ -25,6 +25,25 @@ public enum CindyWatchPhoneProximity: String, Sendable, Equatable {
   case awayStandalone = "away_standalone"
 }
 
+public enum CindyWatchTransportMode: String, Sendable, Equatable {
+  case phoneCompanion = "phone_companion"
+  case standaloneDirect = "standalone_direct"
+  case offline = "offline"
+}
+
+public enum CindyWatchApprovalDecision: String, Sendable, Equatable {
+  case allowOnce = "allow_once"
+  case alwaysAllow = "always_allow"
+  case deny = "deny"
+}
+
+public enum CindyWatchSessionStatus: String, Sendable, Equatable {
+  case running = "running"
+  case waitingApproval = "waiting_approval"
+  case idle = "idle"
+  case error = "error"
+}
+
 public enum CindyWatchVoicePhase: String, Sendable, Equatable {
   case idle
   case connecting
@@ -51,6 +70,8 @@ public enum CindyWatchVoiceErrorCode: String, Sendable, Equatable {
   case phoneUnreachable = "phone_unreachable"
   case phoneAway = "phone_away"
   case phoneSignInRequired = "phone_sign_in_required"
+  case standaloneAuthExpired = "standalone_auth_expired"
+  case standaloneNetworkUnavailable = "standalone_network_unavailable"
   case hostOffline = "host_offline"
   case unsupportedHost = "unsupported_host"
   case unsupportedNative = "unsupported_native"
@@ -530,11 +551,19 @@ public struct CindyWatchSessionSnapshot: Sendable, Equatable {
   public var callId: String?
   public var audioMode: CindyWatchAudioMode
   public var phoneProximity: CindyWatchPhoneProximity
+  public var standaloneReady: Bool
+  public var transportMode: CindyWatchTransportMode {
+    if phoneProximity == .nearbyReachable { return .phoneCompanion }
+    if phoneProximity == .awayStandalone && standaloneReady { return .standaloneDirect }
+    return .offline
+  }
   public var wristState: CindyWatchWristState
   public var lowPowerUi: Bool
   public var emitLiveLevels: Bool
   public var route: CindyWatchAudioRoute
+  public var outputVolume: Double
   public var audioInterrupted: Bool
+  public var canResumeAfterInterruption: Bool
   public var muted: Bool
   public var playbackGeneration: UInt32
   public var activePlaybackItemId: String?
@@ -547,11 +576,14 @@ public struct CindyWatchSessionSnapshot: Sendable, Equatable {
     callId: String? = nil,
     audioMode: CindyWatchAudioMode = .watchAudio,
     phoneProximity: CindyWatchPhoneProximity = .nearbyPairedUnreachable,
+    standaloneReady: Bool = false,
     wristState: CindyWatchWristState = .raised,
     lowPowerUi: Bool = false,
     emitLiveLevels: Bool = true,
     route: CindyWatchAudioRoute = .watchSpeaker,
+    outputVolume: Double = 1.0,
     audioInterrupted: Bool = false,
+    canResumeAfterInterruption: Bool = false,
     muted: Bool = false,
     playbackGeneration: UInt32 = 0,
     activePlaybackItemId: String? = nil,
@@ -563,11 +595,14 @@ public struct CindyWatchSessionSnapshot: Sendable, Equatable {
     self.callId = callId
     self.audioMode = audioMode
     self.phoneProximity = phoneProximity
+    self.standaloneReady = standaloneReady
     self.wristState = wristState
     self.lowPowerUi = lowPowerUi
     self.emitLiveLevels = emitLiveLevels
     self.route = route
+    self.outputVolume = max(0.0, min(1.0, outputVolume))
     self.audioInterrupted = audioInterrupted
+    self.canResumeAfterInterruption = canResumeAfterInterruption
     self.muted = muted
     self.playbackGeneration = playbackGeneration
     self.activePlaybackItemId = activePlaybackItemId
@@ -581,6 +616,7 @@ public enum CindyWatchSessionAction: Sendable, Equatable {
   case startCapture
   case stopCapture
   case setCaptureMuted(Bool)
+  case setOutputVolume(Double)
   case stopPlayback
   case sendInterrupt(callId: String, playbackGeneration: UInt32, itemId: String?, playedMs: Int)
   case sendEndCall(callId: String, reason: String)
@@ -588,6 +624,94 @@ public enum CindyWatchSessionAction: Sendable, Equatable {
   case cancelPhoneReconnectGrace
   case scheduleWristMutedIdle
   case cancelWristMutedIdle
+}
+
+/// Watch-side permission approval dedupe and security guard.
+/// Prevents duplicate taps from firing twice and enforces the security invariant
+/// that high-risk or non-session-scoped requests never send `always_allow`.
+public struct CindyWatchApprovalCardModel: Identifiable, Sendable, Equatable {
+  public var id: String { requestId }
+  public let requestId: String
+  public let sessionId: String
+  public let deviceId: String
+  public let sessionTitle: String
+  public let hostName: String?
+  public let toolName: String
+  public let title: String
+  public let detail: String
+  public let riskSummary: String?
+  public let canAlwaysAllow: Bool
+  public let createdAtMs: Int64
+
+  public init(
+    requestId: String,
+    sessionId: String,
+    deviceId: String,
+    sessionTitle: String,
+    hostName: String? = nil,
+    toolName: String,
+    title: String,
+    detail: String,
+    riskSummary: String? = nil,
+    canAlwaysAllow: Bool,
+    createdAtMs: Int64 = 0
+  ) {
+    self.requestId = requestId
+    self.sessionId = sessionId
+    self.deviceId = deviceId
+    self.sessionTitle = sessionTitle
+    self.hostName = hostName
+    self.toolName = toolName
+    self.title = title
+    self.detail = detail
+    self.riskSummary = riskSummary
+    self.canAlwaysAllow = canAlwaysAllow && (riskSummary == nil || riskSummary?.isEmpty == true)
+    self.createdAtMs = createdAtMs
+  }
+}
+
+public final class CindyWatchApprovalQueue {
+  public private(set) var items: [CindyWatchApprovalCardModel] = []
+  public private(set) var submittingIds: Set<String> = []
+
+  public init() {}
+
+  public func firstPending(deviceId: String, sessionId: String) -> CindyWatchApprovalCardModel? {
+    items.first { $0.deviceId == deviceId && $0.sessionId == sessionId }
+  }
+
+  @discardableResult
+  public func replace(with next: [CindyWatchApprovalCardModel]) -> Bool {
+    let prevIds = Set(items.map(\.requestId))
+    let nextIds = Set(next.map(\.requestId))
+    let hasNew = next.contains { !prevIds.contains($0.requestId) }
+    items = next
+    submittingIds = submittingIds.intersection(nextIds)
+    return hasNew
+  }
+
+  /// Validates and locks a decision submission so rapid taps cannot submit twice.
+  /// Returns the sanitized decision to transmit, or `nil` if already submitting/missing.
+  public func beginSubmit(
+    requestId: String,
+    decision: CindyWatchApprovalDecision
+  ) -> (item: CindyWatchApprovalCardModel, decision: CindyWatchApprovalDecision)? {
+    guard !submittingIds.contains(requestId),
+          let item = items.first(where: { $0.requestId == requestId }) else {
+      return nil
+    }
+    submittingIds.insert(requestId)
+    let safeDecision: CindyWatchApprovalDecision =
+      (decision == .alwaysAllow && !item.canAlwaysAllow) ? .allowOnce : decision
+    return (item, safeDecision)
+  }
+
+  public func finishSubmit(requestId: String, remove: Bool) {
+    submittingIds.remove(requestId)
+    if remove {
+      items.removeAll { $0.requestId == requestId }
+    }
+  }
 }
 
 /// Pure Swift watchOS state core matching `WatchVoiceSessionMachine` in TypeScript.
@@ -600,6 +724,10 @@ public final class CindyWatchSessionCore {
 
   public init(initial: CindyWatchSessionSnapshot = CindyWatchSessionSnapshot()) {
     self.state = initial
+  }
+
+  public var canSendCommands: Bool {
+    state.transportMode != .offline
   }
 
   public func shouldAcceptDownlink(generation: UInt32) -> Bool {
@@ -617,8 +745,37 @@ public final class CindyWatchSessionCore {
       && state.audioMode == .watchAudio
       && !state.muted
       && !state.audioInterrupted
-      && state.phoneProximity == .nearbyReachable
+      && canSendCommands
       && (state.phase == .listening || state.phase == .thinking || state.phase == .preparing || state.phase == .speaking)
+  }
+
+  @discardableResult
+  public func setStandaloneReady(_ ready: Bool) -> [CindyWatchSessionAction] {
+    guard state.standaloneReady != ready else { return [] }
+    var actions: [CindyWatchSessionAction] = []
+    state.standaloneReady = ready
+    if ready && state.phoneProximity == .awayStandalone
+        && state.phase == .error
+        && (state.error == .phoneAway || state.error == .standaloneAuthExpired || state.error == .standaloneNetworkUnavailable) {
+      state.phase = .idle
+      state.error = nil
+    } else if !ready && state.phoneProximity == .awayStandalone && state.phase.isLive {
+      syncCapture(false, into: &actions)
+      actions.append(.stopPlayback)
+      state.phase = .paused
+      state.error = .standaloneNetworkUnavailable
+      state.canResumeWhenPhoneReturns = true
+    }
+    return actions
+  }
+
+  @discardableResult
+  public func setOutputVolume(_ volume: Double) -> [CindyWatchSessionAction] {
+    guard volume.isFinite else { return [] }
+    let clamped = max(0.0, min(1.0, (volume * 100.0).rounded() / 100.0))
+    guard clamped != state.outputVolume else { return [] }
+    state.outputVolume = clamped
+    return [.setOutputVolume(clamped)]
   }
 
   @discardableResult
@@ -630,6 +787,17 @@ public final class CindyWatchSessionCore {
       state.error = .phoneNotPaired
       return actions
     case .awayStandalone:
+      if state.standaloneReady {
+        state.phase = .connecting
+        state.audioMode = .watchAudio
+        state.muted = false
+        state.error = nil
+        state.canResumeWhenPhoneReturns = false
+        state.canResumeAfterInterruption = false
+        actions.append(.cancelPhoneReconnectGrace)
+        actions.append(.cancelWristMutedIdle)
+        return actions
+      }
       state.phase = .error
       state.error = .phoneAway
       state.canResumeWhenPhoneReturns = true
@@ -646,10 +814,17 @@ public final class CindyWatchSessionCore {
       state.muted = false
       state.error = nil
       state.canResumeWhenPhoneReturns = false
+      state.canResumeAfterInterruption = false
       actions.append(.cancelPhoneReconnectGrace)
       actions.append(.cancelWristMutedIdle)
       return actions
     }
+  }
+
+  /// One-tap Resume after a phone call / Siri interruption, wrist idle pause, or phone return.
+  @discardableResult
+  public func requestResumeCall(audioMode: CindyWatchAudioMode? = nil) -> [CindyWatchSessionAction] {
+    requestStartCall(audioMode: audioMode ?? state.audioMode)
   }
 
   @discardableResult
@@ -832,9 +1007,10 @@ public final class CindyWatchSessionCore {
     state.audioInterrupted = false
     if !shouldResume {
       if let callId = state.callId {
-        actions.append(.sendEndCall(callId: callId, reason: "audio_error"))
+        actions.append(.sendEndCall(callId: callId, reason: "audio_interrupted"))
       }
-      state.phase = .idle
+      state.phase = .paused
+      state.canResumeAfterInterruption = true
       state.callId = nil
       phaseBeforeAudioInterrupt = nil
       actions.append(.stopCapture)
@@ -842,10 +1018,11 @@ public final class CindyWatchSessionCore {
     }
     let restored = phaseBeforeAudioInterrupt ?? .listening
     phaseBeforeAudioInterrupt = nil
-    guard state.phoneProximity == .nearbyReachable, state.phase.isLive else {
+    guard canSendCommands, state.phase.isLive else {
       return [.stopCapture]
     }
     state.phase = restored
+    state.canResumeAfterInterruption = false
     state.muted = mutedBeforeAudioInterrupt
     if restored.isLive && restored != .connecting && restored != .reconnecting {
       syncCapture(true, into: &actions)
