@@ -129,20 +129,31 @@ async function reconcileWechatRoutePermission(
   if (!target || target.attached || target.botOwned) return target;
   const unsupported = runner.getTurnPermissionPolicyUnsupportedModes?.(target.row.agentKind) ?? [];
   const liveMode = runner.getMakerSessionById(target.row.id)?.permissionModeState.mode;
-  const currentMode = liveMode ?? target.row.permissionMode;
-  if (!unsupported.includes(currentMode)) return target;
+  if (!unsupported.includes(liveMode ?? '') && !unsupported.includes(target.row.permissionMode)) return target;
 
   const modes = runner.getPermissionModes(target.row.agentKind);
-  if (!modes.some((mode) => mode.id === 'auto')) return target;
+  const desiredMode = unsupported.includes(target.row.permissionMode) ? 'auto' : target.row.permissionMode;
+  if (!modes.some((mode) => mode.id === desiredMode)) return target;
   const changePermissionMode = runner.changePermissionModeForRouteRecovery
     ?? runner.changePermissionMode;
-  const result = await changePermissionMode({
-    sessionId: target.row.id,
-    mode: 'auto',
-    modes,
-  });
-  if (result.kind !== 'changed' || result.mode !== 'auto') return target;
-  return { ...target, row: { ...target.row, permissionMode: 'auto' } };
+  let expectedPreviousMode = target.row.permissionMode;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const result = await changePermissionMode({
+      sessionId: target.row.id,
+      mode: desiredMode,
+      modes,
+      expectedPreviousMode,
+    });
+    if (result.kind === 'changed' && result.mode === desiredMode) {
+      return { ...target, row: { ...target.row, permissionMode: desiredMode } };
+    }
+    if (result.kind !== 'unchanged') return target;
+    if (!unsupported.includes(result.mode)) {
+      return { ...target, row: { ...target.row, permissionMode: result.mode } };
+    }
+    expectedPreviousMode = result.mode;
+  }
+  return target;
 }
 
 function activePeerIdForSession<

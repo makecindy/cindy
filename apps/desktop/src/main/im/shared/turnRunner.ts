@@ -681,6 +681,7 @@ export interface ImTurnRunner {
     sessionId: string;
     mode: PermissionMode;
     modes: readonly PermissionModeDescriptor[];
+    expectedPreviousMode?: PermissionMode;
     confirmedFullAccess?: boolean;
   }): Promise<PermissionModeChangeResult>;
   /**

@@ -8,6 +8,7 @@ import type { ImUiTextPack } from './types';
 export type PermissionModeChangeResult =
   | { kind: 'changed'; mode: PermissionMode; label: string; live: boolean }
   | { kind: 'confirmation-required'; mode: PermissionMode; label: string }
+  | { kind: 'unchanged'; mode: PermissionMode; label: string; live: boolean }
   | { kind: 'invalid'; reason: string }
   | { kind: 'failed'; reason: string };
 
@@ -40,7 +41,8 @@ export async function changeSessionPermissionMode(args: {
   modes: readonly PermissionModeDescriptor[];
   confirmedFullAccess?: boolean;
   readPreviousMode(): Promise<PermissionMode | null>;
-  getLiveSession(): { setPermissionMode(mode: PermissionMode): Promise<void> } | null;
+  expectedPreviousMode?: PermissionMode;
+  getLiveSession(): { setPermissionMode(mode: PermissionMode): Promise<void>; permissionModeState?: { mode: PermissionMode } } | null;
   persist(mode: PermissionMode): Promise<void>;
 }): Promise<PermissionModeChangeResult> {
   const descriptor = args.modes.find((candidate) => candidate.id === args.mode);
@@ -57,6 +59,10 @@ export async function changeSessionPermissionMode(args: {
     const previousMode = await args.readPreviousMode();
     assertCurrent();
     if (!previousMode) return { kind: 'invalid', reason: 'Session not found' };
+    if (args.expectedPreviousMode && previousMode !== args.expectedPreviousMode) {
+      const label = args.modes.find((candidate) => candidate.id === previousMode)?.displayName ?? previousMode;
+      return { kind: 'unchanged', mode: previousMode, label, live: Boolean(args.getLiveSession()) };
+    }
 
     if (!args.confirmedFullAccess && requiresFullAccessConfirmation(previousMode, args.mode)) {
       return {
@@ -141,7 +147,7 @@ export function renderTextPermissionModeResult(
   ui: ImUiTextPack,
   result: PermissionModeChangeResult,
 ): string {
-  if (result.kind === 'changed') return ui.cards.permissionMode.resolved(result.label);
+  if (result.kind === 'changed' || result.kind === 'unchanged') return ui.cards.permissionMode.resolved(result.label);
   if (result.kind === 'confirmation-required') {
     return [
       ui.cards.permissionMode.fullAccessConfirmTitle,
