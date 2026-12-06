@@ -22,6 +22,25 @@ export function __resetUsageChipCollapsedForTests(): void {
   canPersistPreference = true;
 }
 
+/**
+ * Another window persisted a value, so this renderer's failed-write fallback is
+ * obsolete and the shared storage wins again. Registered once at module load —
+ * the hook's own storage listener dies with its effect, and an event landing
+ * while every chip is unmounted must still lift the fallback before a remounting
+ * initializer reads the preference.
+ */
+function adoptExternalPreferenceWrite(): void {
+  memoryPreference = null;
+  canPersistPreference = true;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event: StorageEvent) => {
+    if (event.key !== STORAGE_KEY && event.key !== null) return;
+    adoptExternalPreferenceWrite();
+  });
+}
+
 /** Task and plugin-engine usage chips share one local collapse preference (#14690). */
 export function useUsageChipCollapsed() {
   const [collapsed, setCollapsedState] = useState(getUsageChipCollapsed);
@@ -51,10 +70,9 @@ export function useUsageChipCollapsed() {
     };
     const onStorage = (event: StorageEvent) => {
       if (event.key !== STORAGE_KEY && event.key !== null) return;
-      // Another window successfully persisted a value, so discard this renderer's
-      // failed-write fallback before reading the shared preference again.
-      memoryPreference = null;
-      canPersistPreference = true;
+      // The module-level listener already lifted the fallback (it registers
+      // before any effect); this duplicate is order-safe and idempotent.
+      adoptExternalPreferenceWrite();
       sync();
     };
     window.addEventListener('storage', onStorage);
