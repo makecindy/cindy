@@ -81,7 +81,7 @@ interface NewMakerWorktreeBranchPreferenceSnapshot {
 /* ── Environment check ── */
 
 interface EnvCheckResult {
-  claudeCode: { status: 'passed' | 'failed'; path?: string; error?: string };
+  claudeCode: { status: 'passed' | 'failed' | 'skipped'; path?: string; error?: string };
   codex: { status: 'passed' | 'failed' | 'skipped'; path?: string; error?: string };
   /** pi 可选实验 agent:failed 不影响 allPassed；本次启动会禁用 pi。 */
   pi?: { status: 'passed' | 'failed' | 'skipped'; path?: string; error?: string };
@@ -1426,6 +1426,7 @@ interface ElectronAPI {
   localThemes: {
     listSync: () => LocalThemesResult;
     list: () => Promise<LocalThemesResult>;
+    whenReady?: () => Promise<void>;
     write: (req: LocalThemeWriteRequest) => Promise<LocalThemeWriteResult>;
     openDir: () => Promise<LocalThemeOpenDirResult>;
     /** 导入 VSCode / Obsidian 主题文件；对话框与读文件都在 main 侧。 */
@@ -1570,6 +1571,8 @@ interface ElectronAPI {
     errandPrefsSync: (id: string) => {
       config: Record<string, unknown>;
       auxiliaryModelLabel?: string | null;
+      /** false = the client-mode cache has not arrived; the card must not save yet. */
+      ready?: boolean;
     };
     /** 整卡替换派活配置(null / 空对象 = 全恢复跟随默认);返回清洗后的落盘值。 */
     setErrandConfig: (
@@ -1630,6 +1633,8 @@ interface ElectronAPI {
     workdirPrefsSync: (workdir: string) => { disabled: string[]; workdirKey?: string };
     workdirPrefs: (workdir: string) => Promise<{ disabled: string[]; workdirKey?: string }>;
     onWorkdirPrefsChanged: (callback: (payload: { workdirKey: string; disabled: string[] }, ownerStamp?: unknown) => void) => () => void;
+    /** Client mode: re-read `errandPrefsSync` once the mirror slice is authoritative. */
+    onErrandPrefsChanged: (callback: (payload: { ghostId: string | null }, ownerStamp?: unknown) => void) => () => void;
     /** 写/清一条目录级例外(disabled=false 即清除,回到跟随全局)。 */
     setWorkdirDisabled: (
       workdir: string,
@@ -2084,6 +2089,10 @@ interface ElectronAPI {
         'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
     } | null;
     getModelSelection: () => Promise<VoiceInputModelSelectionResultData>;
+    getOverlayStartChecks?: () => Promise<{
+      accessibility: ReturnType<ElectronAPI['voiceInput']['getSystemPermissionsCached']>['accessibility'];
+      readiness: ReturnType<ElectronAPI['voiceInput']['getReadinessCached']>;
+    }>;
     setModelSelection: (patch: {
       serviceMode?: VoiceInputServiceModeData | null;
       asrProvider?: string | null;
@@ -2145,6 +2154,8 @@ interface ElectronAPI {
     getHistory: (limit?: number) => VoiceInputHistoryEntryData[];
     getHistoryForRefinement: () => VoiceInputHistoryEntryData[];
     recordHistory: (text: string) => string | null;
+    recordOverlayHistory?: (text: string) => Promise<import('../shared/voiceInputData').VoiceInputHistoryWriteReceipt | null>;
+    updateOverlayHistory?: (receipt: import('../shared/voiceInputData').VoiceInputHistoryWriteReceipt, text: string, rawText?: string) => Promise<void>;
     updateHistoryEntry: (id: string, text: string, rawText?: string) => void;
     deleteHistoryEntry: (id: string) => void;
     onDataChanged: (callback: (payload: VoiceInputDataSnapshot) => void) => () => void;

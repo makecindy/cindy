@@ -504,7 +504,7 @@ export interface MobileMakerTransport {
     turnGen: number;
     completionRevision: number;
     cacheOnly?: boolean;
-  }): Promise<{ prompt: string | null }>;
+  }): Promise<{ prompt: string | null; retryable?: boolean }>;
   createSession(opts: CreateSessionOptions): Promise<CreateSessionResult>;
   getCapabilities(agentKind: MobileAgentKind): Promise<unknown>;
   /**
@@ -969,6 +969,7 @@ export interface MobileMakerTransport {
       sessionRefs?: MobileSessionReference[],
       trustedContexts?: MobileSessionReferenceContext[],
       workingDir?: string,
+      sessionRefDevices?: Readonly<Record<string, string>>,
     ): Promise<InputProjection>;
     /** 整条内容替换(文本+附件),排队消息复用 composer 编辑的保存入口;老桌面端无此通道会抛 CHANNEL_NOT_ALLOWED。 */
     updateContent(
@@ -1770,6 +1771,7 @@ export function createMobileMakerTransport({
         sessionRefs,
         trustedContexts,
         workingDir,
+        sessionRefDevices,
       ) => {
         const text = await expandPluginText(newText, workingDir);
         if (!isCurrent()) throw new Error('Message update superseded');
@@ -1779,7 +1781,9 @@ export function createMobileMakerTransport({
         }
         return call(
           "maker:input:update-text",
-          sessionRefs
+          sessionRefDevices !== undefined
+            ? [sessionId, clientId, text, sessionRefs ?? [], trustedContexts ?? [], { sessionRefDevices }]
+            : sessionRefs
             ? [sessionId, clientId, text, sessionRefs, trustedContexts]
             : [sessionId, clientId, text],
         );

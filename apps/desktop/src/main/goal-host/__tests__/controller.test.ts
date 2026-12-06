@@ -5065,6 +5065,81 @@ describe('GoalController', () => {
 
 // ── dispose / GoalControllerDisposedError ───────────────────────────────────
 
+describe('GoalController moved goals', () => {
+  it('keeps a moved goal with its progress, paused until the task continues, and never replaces one', async () => {
+    const local = makeController();
+    const moved = seededGoal({
+      objective: 'ship the release',
+      status: 'active',
+      turnsUsed: 4,
+      tokensUsed: 900,
+      maxTurns: 20,
+      usageResetAt: 5,
+    });
+    expect(await local.controller.importMovedGoal(moved)).toBe(true);
+    expect(await local.storage.get('s1')).toMatchObject({
+      objective: 'ship the release',
+      status: 'paused',
+      turnsUsed: 4,
+      tokensUsed: 900,
+      maxTurns: 20,
+      usageResetAt: null,
+      startedAt: 100,
+    });
+    expect(local.updates.at(-1)?.goal).toMatchObject({ status: 'paused', turnsUsed: 4 });
+    // No objective message and no turn: the move's own continuation comes first.
+    expect(local.userMessages).toEqual([]);
+    expect(local.session.sends).toEqual([]);
+    expect(await local.controller.importMovedGoal({ ...moved, objective: 'other' })).toBe(false);
+    expect((await local.storage.get('s1'))?.objective).toBe('ship the release');
+  });
+
+  it('never writes a moved goal after disposal, and disposal drains an import already writing', async () => {
+    const moved = seededGoal({ objective: 'ship the release', status: 'active' });
+
+    // Account switch while the existing-goal lookup is pending: storage resolves the
+    // current DB per call, so the write must not happen at all.
+    const switched = makeController();
+    let releaseGet!: (state: GoalState | null) => void;
+    const blockedGet = new Promise<GoalState | null>((resolve) => {
+      releaseGet = resolve;
+    });
+    vi.spyOn(switched.storage, 'get').mockReturnValueOnce(blockedGet);
+    const upsertSpy = vi.spyOn(switched.storage, 'upsert');
+    const lateImport = switched.controller.importMovedGoal(moved);
+    const switchedDisposal = switched.controller.dispose();
+    releaseGet(null);
+    await expect(lateImport).rejects.toThrow('GoalController has been disposed');
+    await switchedDisposal;
+    expect(upsertSpy).not.toHaveBeenCalled();
+
+    // Writes already started belong to the outgoing owner: disposal waits for every one,
+    // including an overlapping import still writing after another has finished.
+    const writing = makeController();
+    const originalUpsert = writing.storage.upsert.bind(writing.storage);
+    const releases: Array<() => void> = [];
+    vi.spyOn(writing.storage, 'upsert').mockImplementation(async (state) => {
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return originalUpsert(state);
+    });
+    const first = writing.controller.importMovedGoal(moved);
+    const second = writing.controller.importMovedGoal({ ...moved, objective: 'ship the hotfix' });
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
+    releases[0]();
+    await expect(first).resolves.toBe(true);
+    let drained = false;
+    const writingDisposal = writing.controller.dispose().then(() => {
+      drained = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(drained).toBe(false);
+    releases[1]();
+    await writingDisposal;
+    await expect(second).resolves.toBe(true);
+    expect(await writing.storage.get('s1')).toMatchObject({ status: 'paused', objective: 'ship the hotfix' });
+  });
+});
+
 describe('GoalController disposal', () => {
   it('setGoal rejects after dispose', async () => {
     const h = makeController();

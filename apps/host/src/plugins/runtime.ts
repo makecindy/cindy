@@ -111,6 +111,7 @@ interface PluginRuntimeOptions {
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   /** Coexistence plan A: whether a Cindy desktop app running on its own uses this profile (plugin OAuth). */
   isProfileHeld?(): boolean;
+  assertWritable?(): void;
   profileDir: string;
   ownerId: string;
   manager: GhostManager;
@@ -932,10 +933,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     if (!hidden) options.onTaskRevealed?.(sessionId, time, status);
   });
   function captureManagementMutation() {
-    assertPluginAvailable();
+    const check = () => { assertPluginAvailable(); options.assertWritable?.(); };
+    check();
     const signal = delivery.signal;
     return () => {
-      assertPluginAvailable();
+      check();
       if (signal.aborted) throwIpcError('PRECONDITION_FAILED', 'Plugin management authorization expired');
     };
   }
@@ -958,7 +960,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     await sandbox.revokeStale();
   }
   async function restoreAfterRejectedChange(id: string) {
-    if (!current() || pausedReason()) return;
+    if (!current() || pausedReason() || options.isProfileHeld?.()) return;
     const ghost = findGhost(id);
     if (!ghost?.enabled || ghost.approval.state !== 'approved') return;
     suspended.delete(id);
@@ -1314,7 +1316,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     browserExtensions, taskPlugins, kv,
     readPublishedModels: (id: string) => (current() ? models.read(id) : {}),
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
+    /**
+     * The two hold-readable mirror routes use these: the same roster rules, with
+     * the instance registry projected in memory so a read cannot rebuild it.
+     */
+    availableGhostsReadOnly: () => (current()
+      ? availableGhostsIn(() => options.manager, { readOnly: true }).map(withSuspension) : []),
     isAvailableForSession: (id: string) => current() && identityLookup.isGhostAvailableForActiveSession(id),
+    isAvailableForSessionReadOnly: (id: string) => current()
+      && isGhostAvailableForSessionIn(options.manager, id, { readOnly: true }),
     ownerId: options.ownerId,
     profileDir: options.profileDir,
     root,

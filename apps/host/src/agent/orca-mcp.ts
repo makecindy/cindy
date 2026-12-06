@@ -227,7 +227,12 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
               ? { taskEffort: true, ...(typeof patch.effort === 'string' ? { taskEffortLevel: patch.effort } : {}) }
               : {},
           );
-          return { ...result, workerId: found.workerId, sessionId: found.sessionId, modelGroup: requestedModelGroup };
+          return {
+            ...result,
+            workerId: found.workerId,
+            sessionId: found.sessionId,
+            modelGroup: requestedModelGroup,
+          };
         }
         check();
         const result = await ports.selection.setOrcaWorkerRuntime({
@@ -236,7 +241,12 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
           beforeMutation: async () => { check(); },
           patch: { ...patch, ...(patch.agentDeviceId !== undefined ? { agentDeviceId: null } : {}) },
         }, check);
-        return result.ok ? { ...result, workerId: found.workerId, sessionId: found.sessionId } : result;
+        if (!result.ok) return result;
+        return {
+          ...result,
+          workerId: found.workerId,
+          sessionId: found.sessionId,
+        };
       }),
     listAvailableModels: ({ callerSessionId, agent, executionDeviceId, agentDeviceId }) =>
       fromLead(callerSessionId!, async () => {

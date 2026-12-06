@@ -315,7 +315,9 @@ export function registerScheduleUpdateTool(
           input = { ...input, targetSessionId: sessionId };
         }
         const authorizeDelivery = getSessionContext ? deps.captureFeishuDeliveryOwner?.(getSessionContext()) : undefined;
-        const authorizeGroupDelivery = getSessionContext
+        // 与桌面表单 / Host 同一规则：改提示词、目标会话、名称等不算群投递授权，
+        // 只有本次 patch 显式带 groupDelivery 才授权；否则路由保持待确认。
+        const authorizeGroupDelivery = getSessionContext && patch.groupDelivery
           ? deps.captureCindyGroupDeliveryOwner?.(getSessionContext())
           : undefined;
         const updated = await scheduler.updateFromCurrent(id, async (existing) => {

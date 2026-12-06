@@ -120,6 +120,48 @@ describe('legacy per-ability pins → plugin model preference', () => {
     });
   });
 
+  it('projects un-migrated pins into the read-only snapshot without writing either file', () => {
+    // Hold-safe snapshot: the desktop's own read would migrate, but coexistence must only look.
+    writeJson(CINDY_FILE, { overrides: { writer: { 'text.oneshot': 'cat:openai:codex:synth-model' } } });
+    writeJson(TASK_FILE, { errand: { writer: { permissionMode: 'acceptEdits' }, keep: { model: 'mine', providerId: 'xd' } } });
+    const cindyBefore = fs.readFileSync(path.join(owner.root, owner.id, CINDY_FILE), 'utf8');
+    const taskBefore = fs.readFileSync(path.join(owner.root, owner.id, TASK_FILE), 'utf8');
+
+    expect(task.readAllPluginTaskConfigs({ allowMigrate: false })).toEqual({
+      writer: { agentKind: 'codex', providerId: 'openai', model: 'synth-model', permissionMode: 'acceptEdits' },
+      keep: { model: 'mine', providerId: 'xd' },
+    });
+    // Neither file changed: the projection is read-only.
+    expect(fs.readFileSync(path.join(owner.root, owner.id, CINDY_FILE), 'utf8')).toBe(cindyBefore);
+    expect(fs.readFileSync(path.join(owner.root, owner.id, TASK_FILE), 'utf8')).toBe(taskBefore);
+    expect(task.readPluginTaskConfig('writer')).toMatchObject({ model: 'synth-model' });
+  });
+
+  it('keeps the projected pin when the settings card saves only its permission', () => {
+    writeJson(CINDY_FILE, { overrides: { writer: { 'text.oneshot': 'cat:openai:codex:synth-model' } } });
+    writeJson(TASK_FILE, { errand: {} });
+    // What the settings card renders and posts back: the whole projected config, one field changed.
+    const card = task.readAllPluginTaskConfigs({ allowMigrate: false }).writer;
+    expect(card).toMatchObject({ agentKind: 'codex', providerId: 'openai', model: 'synth-model' });
+
+    expect(task.writePluginTaskConfig('writer', { ...card, permissionMode: 'auto' })).toEqual({
+      agentKind: 'codex', providerId: 'openai', model: 'synth-model', permissionMode: 'auto',
+    });
+    expect(task.readAllPluginTaskConfigs({ allowMigrate: false }).writer).toEqual({
+      agentKind: 'codex', providerId: 'openai', model: 'synth-model', permissionMode: 'auto',
+    });
+    // The legacy key is cleared only after the merged config was written.
+    expect(readJson(CINDY_FILE)).toBeUndefined();
+  });
+
+  it('keeps an explicitly chosen model when the legacy pin disagrees', () => {
+    writeJson(CINDY_FILE, { overrides: { writer: { 'text.oneshot': 'cat:openai:codex:legacy' } } });
+    writeJson(TASK_FILE, { errand: { writer: { agentKind: 'pi', providerId: 'local', model: 'chosen' } } });
+    expect(task.readAllPluginTaskConfigs({ allowMigrate: false }).writer).toEqual({
+      agentKind: 'pi', providerId: 'local', model: 'chosen',
+    });
+  });
+
   it('migrates each owner scope separately', () => {
     writeJson(CINDY_FILE, { overrides: { writer: { 'text.oneshot': 'cat:xd:codex:gpt-5.5' } } });
     expect(task.readPluginTaskConfig('writer')).toMatchObject({ model: 'gpt-5.5' });
