@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { measureRetained, meterRouteFor, scheduleTokenMeterRecord } from '../tokenMeter/attach.js';
+import {
+  measureRetained,
+  meterRouteFor,
+  scheduleTokenMeterRecord,
+  shouldMeterRequest,
+} from '../tokenMeter/attach.js';
 import { tokenMeterTurnUsageOf } from '../tokenMeter/collect.js';
 import { rehydrateModelRequestPayload } from '@cindy/maker-core/tool-lifecycle';
 import {
@@ -242,6 +247,42 @@ describe('token meter features', () => {
       rehydrateModelRequestPayload(body, (t) => ` payload ${t} 汉字 `) as Record<string, unknown>,
     );
     expect(result.counts).toEqual(expected);
+  });
+
+  it('rejects partial retained-text counts when the chunked read fails mid-stream', async () => {
+    // Codex 第 23 轮：readChunkedAsync 先交付分块、后读失败 resolve false 时，
+    // 已计入的分块只是残片。旧形态残片仍进本地表与全局缓存 → unfilled=0、
+    // 低计特征拿真实用量训练错误路由系数；新形态必须按未命中 fail-closed。
+    const retention = {
+      meta: (t: string) => ({ token: t, ownerId: 'owner-1', sessionId: 'session-1' }) as never,
+      readChunkedAsync: async (
+        _t: string,
+        _o: string | undefined,
+        onChunk: (chunk: string) => Promise<void> | void,
+      ) => {
+        await onChunk(' 残片汉字 '); // 第一块成功交付
+        return false; // 后续读失败
+      },
+    } as unknown as ToolResultRetention;
+    const body = {
+      messages: [{ role: 'tool', content: '__cindy_retained__:ffff111122223333' }],
+    };
+    const first = await measureRetained(body as Record<string, unknown>, retention, undefined);
+    expect(first.unfilled).toBe(1);
+    // 未写缓存：第二次预热仍按未命中处理（残片绝不能被后续请求复用）。
+    const second = await measureRetained(body as Record<string, unknown>, retention, undefined);
+    expect(second.unfilled).toBe(1);
+  });
+
+  it('meters companion-only hooks the same as payload hooks', () => {
+    // Codex 第 23 轮：companionPayloadTargets 是唯一挂载来源时，runtimeControl
+    // 会把 payload 域 companion 改写回写主请求，折叠真实发生，必须计量。
+    // 旧形态 targets 为空即不计量 → 整轮丢 usage.requests[]；新形态四象限：
+    expect(shouldMeterRequest(undefined, undefined)).toBe(false);
+    expect(shouldMeterRequest([], [])).toBe(false);
+    expect(shouldMeterRequest([], [{ pluginId: 'c' }])).toBe(true);
+    expect(shouldMeterRequest([{ pluginId: 'p' }], undefined)).toBe(true);
+    expect(shouldMeterRequest([{ pluginId: 'p' }], [{ pluginId: 'c' }])).toBe(true);
   });
 
   it('yields the event loop while warming multi-megabyte retained texts', async () => {

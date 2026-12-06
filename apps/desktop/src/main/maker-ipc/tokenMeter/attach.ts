@@ -56,6 +56,18 @@ function evictRetainedCache(): void {
 }
 
 /**
+ * 计量准入：会话挂了任一 payload 域或 companion 域的 will-model-request 插件才计量。
+ * companion-only 挂载的 payload 改写会被 runtimeControl 回写到主请求（data.request），
+ * 折叠真实发生——漏计会丢整轮 usage.requests[] 与校准样本（Codex round-23）。
+ */
+export function shouldMeterRequest(
+  targets?: readonly unknown[],
+  companionPayloadTargets?: readonly unknown[],
+): boolean {
+  return Boolean(targets?.length || companionPayloadTargets?.length);
+}
+
+/**
  * 单个占位符的预热：读原文一次，分块流入计数、块间让步；文本到此用完，只留计数。
  * 结果同时进本请求的本地表（local）与全局缓存：全局缓存逐出伤不到当前请求。
  */
@@ -76,12 +88,13 @@ async function warmRetainedCount(
   const meta = retention.meta(token);
   if (!meta) return; // 读不到的保持未预热 → 正式走查按 unfilled 丢弃样本
   const counts = emptyFeatureCounts();
-  let loaded = false;
+  let ok: boolean;
   if (retention.readChunkedAsync) {
     // 分块流入：retention 文件可达数百 MB，整文件物化（Buffer + 全量 UTF-16 串）
     // 峰值接近两倍文件大小；分块把峰值压到单块（Codex round-22）。
-    await retention.readChunkedAsync(token, ownerId ?? meta.ownerId, async (chunk) => {
-      loaded = true;
+    // 中途读失败 resolve false：已计入的分块只是残片，绝不能当完整计数缓存——
+    // 低计特征会拿真实用量去训练错误的路由系数（Codex round-23）。
+    ok = await retention.readChunkedAsync(token, ownerId ?? meta.ownerId, async (chunk) => {
       await countTextAsync(counts, chunk, undefined, baselineYield);
     });
   } else {
@@ -90,10 +103,10 @@ async function warmRetainedCount(
       ? await retention.readFullAsync(token, ownerId ?? meta.ownerId)
       : retention.readFull(token, ownerId ?? meta.ownerId);
     if (text === undefined) return;
-    loaded = true;
+    ok = true;
     await countTextAsync(counts, text, undefined, baselineYield);
   }
-  if (!loaded) return;
+  if (!ok) return;
   local.set(token, counts);
   retainedCountsCache.set(token, counts);
   evictRetainedCache();

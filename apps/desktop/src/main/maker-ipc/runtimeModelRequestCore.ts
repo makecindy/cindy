@@ -20,7 +20,12 @@ import {
 } from '../../shared/pluginRuntime.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { RuntimePluginControlError, type createRuntimePluginControl, type CompanionPayloadTarget } from '../cindy-brain/runtimeControl.js';
-import { isIncrementalBody, meterRouteFor, scheduleTokenMeterRecord } from './tokenMeter/attach.js';
+import {
+  isIncrementalBody,
+  meterRouteFor,
+  scheduleTokenMeterRecord,
+  shouldMeterRequest,
+} from './tokenMeter/attach.js';
 import {
   defaultRetentionRoot,
   getToolResultRetention,
@@ -99,7 +104,9 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
     const targets = deps.readSettings(input.sessionId)?.['will-model-request'];
     if (!targets?.length && !input.companionPayloadTargets?.length) return { kind: 'unchanged' };
 
-    // 只在这个会话确实挂了 will-model-request 插件时才计量：没有折叠就没有旁路开销。
+    // 只在这个会话确实挂了 will-model-request 插件（payload 或 companion 域）时才计量：
+    // 没有挂载就没有旁路开销。companion-only 的 payload 改写会被 runtimeControl
+    // 回写到主请求，折叠真实发生，同样计量（Codex round-23）。
     const meterRoute = {
       agentKind: input.route.agentKind,
       providerId: input.route.providerId,
@@ -109,8 +116,9 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       // request-too-large 等路径拿不到原始体：插件回退后原生钩子直发原体，
       // 这里若记零特征样本会拿真实用量去训练零字符请求，漏计优于污染路由。
       if (!input.request) return;
-      // companion-only 派发没有主请求折叠，同样不计量。
-      if (!targets?.length) return;
+      // 计量准入：payload 或 companion 域任一在场才计量（shouldMeterRequest）。
+      // 上方早退已滤掉双空；这行是计量语义的防御性声明，防上游后续放开早退时静默扩面。
+      if (!shouldMeterRequest(targets, input.companionPayloadTargets)) return;
       scheduleTokenMeterRecord({
         sessionId: input.sessionId,
         route: meterRouteFor(meterRoute, sentRequest),
