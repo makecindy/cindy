@@ -6673,6 +6673,22 @@ export const remoteSessionStore = {
     return sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources) && sessionRunning.get(sessionId) === true;
   },
 
+  /** A history page can carry old streaming metadata. Only a live text event
+   * owns the current stream pointer, and turn completion releases it. */
+  isCurrentReplyStreaming(sessionId: string, since?: number): boolean {
+    const clientId = streamingAssistantClientIds.get(sessionId);
+    if (!clientId) return false;
+    const rows = messages.get(sessionId) ?? emptyMessages;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.role === 'user' || (since !== undefined && Date.parse(row.createdAt) < since)) break;
+      if (row.clientId === clientId || row.id === clientId) {
+        return row.agentMeta?.isStreaming === true && isPendingLiveAssistantMessage(sessionId, row);
+      }
+    }
+    return false;
+  },
+
   getSessionRunStatus(sessionId: string): RemoteSessionRunStatus {
     return readSessionRunStatus(sessionId);
   },
