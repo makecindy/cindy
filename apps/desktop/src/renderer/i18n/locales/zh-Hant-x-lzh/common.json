@@ -11629,6 +11629,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "登入之服暫不可用",
       "AUTH_REQUEST_FAILED": "登入請求未成，請再試",
       "CREDENTIAL_STORE_UNAVAILABLE": "登入儲存不可用，請觀解決之法",
+      "SUBAGENT_BOUNDARY_BLOCKED": "後台子役之態未明，請觀解決之法",
       "BROWSER_OPEN_FAILED": "瀏覽器無從開啟，請再試",
       "BROWSER_OPEN_TIMEOUT": "瀏覽器未及時啟動，請再試",
       "NETWORK_ERROR": "網路連線未成，請檢查網路",
@@ -11662,6 +11663,17 @@
       "intro": "登入服務暫限請求次數。此與本機憑證儲存之異，乃兩事也。",
       "guidance": "請稍待再取驗證碼。重新啟動、重新安裝或切換網路，皆不保解除限制。",
       "support": "稍待之後仍無法登入，請將記錄私下寄予 feedback@cindy.app，並附作業系統、Cindy 版本、出錯時間及下方錯誤碼。請勿公開發布記錄。"
+    },
+    "subagentBoundary": {
+      "title": "後台子役狀態有異",
+      "subtitle": "恐有子役尚在奔走，或其狀籍已損，Cindy 暫止易號。",
+      "intro": "為護汝之卷帙與符信，Cindy 凡登入或略過登入之先，必核本機後台子役悉已止息。",
+      "stepRetry": "少候在役者畢功，或重啟 Cindy 再試。",
+      "stepBackup": "若起於驟宕斷電之後，可啟下方子役目錄，先將損毀之子役目錄另存遷出，而後復試。",
+      "stepSupport": "若猶見阻，請以日誌私寄 feedback@cindy.app，並具系統、Cindy 版本、事發之時與下述誤碼。",
+      "preserveData": "遷出之前務必另存為備，切勿徑刪；舊卷仍全於本機。",
+      "openDir": "啟子役目錄",
+      "openDirFailed": "未能啟後台子役目錄。"
     },
     "signup": {
       "title": "尚無 Cindy 名籍",
@@ -16851,6 +16863,7 @@
       "regionAria": "待遣之訊佇列",
       "listAria": "佇列之訊",
       "pausedFooter": "差事已止，佇列暫停",
+      "executionPausedFooter": "差事已暫歇，佇列暫停",
       "steerUnsupportedNotice": "此引擎不受插話，待遣之訊俟此輪畢乃遣。",
       "resumeAction": "續遣",
       "resumeAria": "續遣佇列之訊",
@@ -17000,7 +17013,6 @@
       },
       "credentialSwitchDeferred": "模型來源已切換，將於今之差事畢後生效。",
       "effortRuntimeDirty": "思之深淺尚在更新，稍候再遣",
-      "tooManyTaskReferences": "一訊至多引 {{max}} 事，逾者請刪",
       "steerNotSent": "未遣，暫不能插話，草稿已留",
       "credentialSwitchApplied": "模型所出已易，即行生效。",
       "credentialSwitchFailed": "模型來源切換未成，請重擇。",
@@ -18233,6 +18245,7 @@
         "searched": "尋",
         "fetched": "訪",
         "used": "呼",
+        "waited": "候",
         "listed": "列",
         "inspect": "閱其內容",
         "inspectRepository": "察倉庫",
@@ -20147,6 +20160,10 @@
           "install": {
             "hint": "點此連 GitHub",
             "aria": "PR #{{number}} 狀態不可用：連 GitHub"
+          },
+          "refresh": {
+            "hint": "點擊重授 GitHub 組織之權",
+            "aria": "PR #{{number}} 須 SAML SSO 授權：重授 GitHub 組織之權"
           }
         },
         "setup": {
@@ -20155,7 +20172,7 @@
           "cancel": "罷",
           "retry": "再試",
           "done": "畢",
-          "openBrowser": "啟 GitHub 授權",
+          "openBrowser": "錄碼並啟 GitHub",
           "deviceCode": "一次性裝置碼",
           "copyCode": "錄裝置碼",
           "copied": "已錄",
@@ -20204,6 +20221,11 @@
             },
             "error": {
               "title": "連線未竟"
+            },
+            "refresh": {
+              "title": "重授 GitHub 之權",
+              "description": "重授此機 GitHub CLI，以通組織 SAML SSO 或更權界，舊有 Git 設不改。",
+              "descriptionOrg": "為組織 {{org}} 重授此機 GitHub CLI（SAML SSO），舊有 Git 設不改。"
             }
           },
           "errors": {
@@ -20285,7 +20307,10 @@
             "cliDescription": "可沿用本機登入；個人通知等 GitHub App 不支援的功能仍需要此方式。",
             "disconnect": "中斷 GitHub App 連線",
             "repositories": "正在關注 {{count}} 個儲存庫"
-          }
+          },
+          "refresh": "重新授權",
+          "ssoHint": "若訪啟 SAML SSO 之組織倉庫，授權頁須並點該組織旁 Authorize。",
+          "ssoHintOrg": "於 GitHub 授權頁見 {{org}} 旁 Authorize，須並點之，再允 GitHub CLI。"
         },
         "unresolved": "{{count}} 條未決之 review 評論",
         "checksFailed": "{{count}} 項查驗未成",
@@ -20344,7 +20369,8 @@
           "notFound": "MR 不存，或今之名籍無權柄覽之"
         },
         "merge": "合併",
-        "conflicts": "有衝突"
+        "conflicts": "有衝突",
+        "ghSsoRequired": "此組織須 GitHub SAML SSO 授權，今憑證未允，無從察 PR 狀"
       }
     },
     "schedule": {
@@ -20976,7 +21002,10 @@
         "finishSendToFeishu": "畢則遣至飛書機器人",
         "finishSendToWecomGroup": "畢則遣至企業微信群",
         "configWecomGroup": "設企微群之告",
-        "configFeishu": "設飛書機器人"
+        "configFeishu": "設飛書機器人",
+        "finishSendToGroup": "發到群組",
+        "groupPickerPlaceholder": "選擇群組",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "行之差事",
@@ -21612,6 +21641,26 @@
     "aiResolve": {
       "singlePrompt": "請為我查察下述受阻之自動差事，明其緣由與今可用之解法：\n\n自動差事：{{name}}\n{{details}}\n\n請先以自動差事、訂閱用量、供方與日誌諸具核查實況及尚有餘裕之替選；先陳明斷語與建議，列簡目待我一覆確認後，再易設定、換模型之源或重行。",
       "multiPrompt_other": "請為我查察下述 {{count}} 樁受阻之自動差事，綜其共因與各況，並明今可用之解法：\n\n{{details}}\n\n請先以自動差事、訂閱用量、供方與日誌諸具核查實況及尚有餘裕之替選；先陳明斷語與建議，列簡目待我一覆確認後，再易設定、換模型之源或重行。"
+    },
+    "groupConfirm": "確認後，將此計畫的結果發到群組「{{name}}」",
+    "groupUnavailable": "結果保留在這台電腦。請檢查群組連線、群內身分與成員狀態。",
+    "groupConfirmChanged": "計畫或群組綁定已變更，請重新開啟詳情確認。",
+    "groupDeliveryBadge": "發到群組「{{name}}」· {{sender}}",
+    "groupDelivery": {
+      "SILENT": "靜默，未發到群組",
+      "boundGroup": "{{name}}綁定的群組",
+      "sent": "已發送到群組",
+      "failed": "未能發送到群組。{{reason}}",
+      "unknown": "群組發送狀態未知，請查看原群組。",
+      "CONFIRM": "尚未授權，或計畫與群組綁定已變更。請在計畫詳情確認。",
+      "CONNECTION": "群組服務暫不可用。",
+      "GROUP_UNAVAILABLE": "目標群組已封存、解散或無法存取。",
+      "NOT_GROUP_MEMBER": "所選夥伴尚未加入該群組。",
+      "ASSISTANT_DISABLED": "該群組已關閉 @Cindy。",
+      "BOT_UNAVAILABLE": "目前電腦無法代表所選夥伴發言（未啟用或宿主在另一台電腦）。",
+      "RATE_LIMITED": "發送過於頻繁。",
+      "UNKNOWN": "未能確認是否已送達群組。",
+      "FAILED": "群組服務未接受本次發送。"
     }
   },
   "issueTracker": {
@@ -24931,7 +24980,11 @@
     "autoTitle": "啟 Auto 自動審批",
     "autoMessage": "許「{{name}}」用 Auto 自動審批乎？",
     "autoDetail": "主差事與 Worker 之操作，將交 Cindy 自動審批。需人工確認或遭拒時仍會暫停；此非完全存取。此擇存於法器 AI 規制，不改他差事之全域權柄。",
-    "autoTaskDetail": "主差事與 Worker 之操作，將交 Cindy 自動審批。需人工確認或遭拒時仍會暫停；此非完全存取。僅改目前差事之權柄，不改法器預設規制。"
+    "autoTaskDetail": "主差事與 Worker 之操作，將交 Cindy 自動審批。需人工確認或遭拒時仍會暫停；此非完全存取。僅改目前差事之權柄，不改法器預設規制。",
+    "fullTitle": "開 Full access",
+    "fullMessage": "許「{{name}}」以 Full access 行事乎？",
+    "fullDetail": "主差事與 Worker 行命令、讀寫工區外之文件、聯網，皆不復審批；內置高危之操作仍需確認。唯信此法器方可開之。此擇存於法器 AI 規制，不改他差事之全域權柄。",
+    "fullTaskDetail": "主差事與 Worker 行命令、讀寫工區外之文件、聯網，皆不復審批；內置高危之操作仍需確認。唯信此法器方可開之。僅改此差事之權柄，不動法器之預設。"
   },
   "pluginCompanionAnswer": {
     "title": "確許",
@@ -25769,6 +25822,7 @@
     "refresh": "更新額度"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "此窗暫不可管理訂閱之帳號。",
     "pluginLoginTimeout": "登入逾時，請重試。",
     "pluginLoginBusy": "方登入，請俟其畢。",
     "pluginLoginUnsupported": "法器不支援此登入之法。",
@@ -25869,6 +25923,7 @@
     "ready": "已連線",
     "signedOut": "須登入",
     "unavailable": "狀態暫不可得",
+    "statusUnconfirmed": "狀態待確認",
     "limited": "限額已盡",
     "remove": "移出帳號",
     "removeTitle": "移出 {{name}}？",

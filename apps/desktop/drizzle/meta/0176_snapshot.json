@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "0175",
+  "id": "5c691448-11b2-4fe0-a043-adbf9d5b79dc",
   "prevId": "23693b92-789c-4564-a74d-4d2306aa2cf2",
   "tables": {
     "account_usage_snapshots": {
@@ -5431,6 +5431,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "group_delivery": {
+          "name": "group_delivery",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "skip_log_session_id": {
           "name": "skip_log_session_id",
           "type": "text",
@@ -5516,21 +5523,6 @@
         "expire_at": {
           "name": "expire_at",
           "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "lifecycle": {
-          "name": "lifecycle",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'oneshot'"
-        },
-        "resident_config": {
-          "name": "resident_config",
-          "type": "text",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

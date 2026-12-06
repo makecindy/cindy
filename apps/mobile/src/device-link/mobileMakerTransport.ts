@@ -951,7 +951,7 @@ export interface MobileMakerTransport {
       sessionId: string,
       opts?: { keepQueue?: boolean; pauseQueue?: boolean },
     ): Promise<InputProjection>;
-    resume(sessionId: string): Promise<InputProjection>;
+    resume(sessionId: string, opts?: { resumeExecution?: boolean }): Promise<InputProjection>;
     retryImageDelivery(sessionId: string, imageId: string): Promise<void>;
     retryLastError(
       sessionId: string,
@@ -969,6 +969,7 @@ export interface MobileMakerTransport {
       sessionRefs?: MobileSessionReference[],
       trustedContexts?: MobileSessionReferenceContext[],
       workingDir?: string,
+      sessionRefDevices?: Readonly<Record<string, string>>,
     ): Promise<InputProjection>;
     /** 整条内容替换(文本+附件),排队消息复用 composer 编辑的保存入口;老桌面端无此通道会抛 CHANNEL_NOT_ALLOWED。 */
     updateContent(
@@ -1743,7 +1744,7 @@ export function createMobileMakerTransport({
         mobileDebugLog("info", "device-link", "explicit stop sent", { request: stopRequestId });
         return call("maker:input:stop", [sessionId, { ...opts, stopRequestId }]);
       },
-      resume: (sessionId) => call("maker:input:resume", [sessionId]),
+      resume: (sessionId, opts) => call("maker:input:resume", opts === undefined ? [sessionId] : [sessionId, opts]),
       retryImageDelivery: (sessionId, imageId) => call("maker:images:retry", [sessionId, imageId]),
       retryLastError: (sessionId, opts) => {
         const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === "string"
@@ -1770,6 +1771,7 @@ export function createMobileMakerTransport({
         sessionRefs,
         trustedContexts,
         workingDir,
+        sessionRefDevices,
       ) => {
         const text = await expandPluginText(newText, workingDir);
         if (!isCurrent()) throw new Error('Message update superseded');
@@ -1779,7 +1781,9 @@ export function createMobileMakerTransport({
         }
         return call(
           "maker:input:update-text",
-          sessionRefs
+          sessionRefDevices !== undefined
+            ? [sessionId, clientId, text, sessionRefs ?? [], trustedContexts ?? [], { sessionRefDevices }]
+            : sessionRefs
             ? [sessionId, clientId, text, sessionRefs, trustedContexts]
             : [sessionId, clientId, text],
         );

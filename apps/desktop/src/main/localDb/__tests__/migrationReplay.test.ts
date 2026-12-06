@@ -338,15 +338,17 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0173_session_im_channel.sql',
         '0174_spicy_secret_warriors.sql',
         '0175_yummy_ozymandias.sql',
-        '0176_schedule_resident_lifecycle.sql',
+        '0176_schedule_group_delivery.sql',
+        '0177_schedule_resident_lifecycle.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
       expect(columnNames(db, 'schedules')).toContain('primary_host_key');
-      // 0173：resident 生命周期两列就位（引擎与 mapper 的生产读写依赖）。
+      // 0177：resident 生命周期两列就位（引擎与 mapper 的生产读写依赖）。
       expect(columnNames(db, 'schedules')).toEqual(
         expect.arrayContaining(['lifecycle', 'resident_config']),
       );
+      expect(columnNames(db, 'schedules')).toContain('group_delivery');
       const reopened = createBetterSqliteDatabase(db.name);
       try {
         expect(reopened.prepare("SELECT side_chat_promoted FROM sessions WHERE id = 'live'").pluck().get()).toBe(1);
@@ -1456,4 +1458,23 @@ describeMigrationReplay('migration replay', () => {
       }
     }
   });
+  it.each([false, true])('replays group delivery on a populated schedule database (already present: %s)', alreadyPresent => {
+    const { db, cleanup } = createTempDb();
+    try {
+      db.exec(`CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
+        CREATE TABLE schedules (id TEXT PRIMARY KEY, prompt TEXT${alreadyPresent ? ', group_delivery TEXT' : ''});
+        INSERT INTO schedules (id, prompt) VALUES ('saved', 'retain this prompt');`);
+      if (alreadyPresent) db.prepare('UPDATE schedules SET group_delivery = ?').run('{"sender":"assistant"}');
+      const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 175 });
+      expect(result.applied.map(migration => migration.seq)).toContain(176);
+      expect(db.prepare('SELECT prompt, group_delivery FROM schedules WHERE id = ?').get('saved')).toEqual({
+        prompt: 'retain this prompt',
+        group_delivery: alreadyPresent ? '{"sender":"assistant"}' : null,
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
 });

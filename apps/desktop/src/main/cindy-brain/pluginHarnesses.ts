@@ -205,6 +205,8 @@ export interface ReconcilablePluginHarnessRegistry extends PluginHarnessRegistry
    */
   loginAccount(key: string, accountDir: string | undefined, methodId: string, secret?: string): Promise<GhostHarnessAccountLoginResult>;
   cancelAccountLogin(key: string, accountDir: string | undefined): Promise<void>;
+  /** Published engine metadata for the current owner, without reconciling. */
+  readPublished(key: string): PluginHarness | undefined;
   /** 重算列表;内容变化才通知。`ghosts` 缺省时现读 deps.listGhosts()。 */
   reconcile(ghosts?: InstalledGhost[]): void;
   /** 丢弃缓存(不通知);下一次 list 现算。 */
@@ -457,6 +459,10 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     list() {
       const scope = deps.ownerScopeKey?.() ?? '';
       return snapshot(current === null || scope !== currentOwnerScope ? reconcile() : current);
+    },
+    readPublished(key) {
+      if (currentOwnerScope !== (deps.ownerScopeKey?.() ?? '')) return undefined;
+      return current?.find(item => item.key === key);
     },
     onChange(listener) {
       listeners.add(listener);
@@ -847,6 +853,10 @@ export function loginPluginHarnessAccount(
 
 export function cancelPluginHarnessAccountLogin(key: string, accountDir: string | undefined): Promise<void> {
   return registry.cancelAccountLogin(key, accountDir);
+}
+
+export function readPublishedPluginHarness(key: string): PluginHarness | undefined {
+  return registry.readPublished(key);
 }
 
 export function getPluginHarnessRegistry(): PluginHarnessRegistry {
