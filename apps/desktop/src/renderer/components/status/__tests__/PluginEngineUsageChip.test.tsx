@@ -639,6 +639,18 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     // The synchronized transfer must reuse the restoring-focus guard: focusing the
     // trigger back must not reopen the details card (handleUsageCollapse semantics).
     expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+    // The removed button must not retain focus ownership across re-expansion.
+    act(() => {
+      localStorage.setItem('usageChip.collapsed', 'false');
+      fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed' }));
+      (document.activeElement as HTMLElement).blur();
+    });
+    expect(document.activeElement).toBe(document.body);
+    act(() => {
+      localStorage.setItem('usageChip.collapsed', 'true');
+      fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed' }));
+    });
+    expect(document.activeElement).toBe(document.body);
   });
 
   // Same stale-flag contract as the task chip: the synchronized transfer has no

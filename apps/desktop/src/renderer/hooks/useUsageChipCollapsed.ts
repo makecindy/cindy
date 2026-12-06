@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 
 const STORAGE_KEY = 'usageChip.collapsed';
-// 成功写入后追加的一次必然变化的 revision 写：同值写入按 WebStorage 规范不会
-// 跨窗口触发 storage 事件（配额恢复后的恢复写入正是这种），revision 是唯一
-// 跨窗口可见的公告信号，其它窗口经既有 storage 事件路径采纳共享值。
+// 同值写入不会触发 storage 事件；revision 是支持存储事件的备用公告信号。
+// 配额满时 revision 可能无法写入，下面的 BroadcastChannel 不依赖存储分配。
 const STORAGE_REV_KEY = 'usageChip.collapsed.rev';
 const CHANGE_EVENT = 'usage-chip-collapsed-changed';
 let memoryPreference: boolean | null = null;
@@ -39,7 +38,23 @@ function adoptExternalPreferenceWrite(): void {
   canPersistPreference = true;
 }
 
+// BroadcastChannel does not consume storage quota, so it can announce even a
+// same-value write when the revision key cannot be allocated. Keep it alive
+// while chips are unmounted so a failed-write fallback can still be cleared.
+let preferenceChannel: BroadcastChannel | null = null;
 if (typeof window !== 'undefined') {
+  try {
+    if (typeof window.BroadcastChannel === 'function') {
+      preferenceChannel = new window.BroadcastChannel('usage-chip-collapsed');
+      preferenceChannel.addEventListener('message', (event: MessageEvent) => {
+        if (event.data !== 'persisted') return;
+        adoptExternalPreferenceWrite();
+        window.dispatchEvent(new Event(CHANGE_EVENT));
+      });
+    }
+  } catch {
+    // Storage events remain available if the channel cannot be opened.
+  }
   window.addEventListener('storage', (event: StorageEvent) => {
     if (event.key !== STORAGE_KEY && event.key !== STORAGE_REV_KEY && event.key !== null) return;
     adoptExternalPreferenceWrite();
@@ -66,7 +81,12 @@ export function useUsageChipCollapsed() {
         revCounter += 1;
         localStorage.setItem(STORAGE_REV_KEY, `${Date.now()}-${revCounter}`);
       } catch {
-        // revision 只是公告信道；它失败不影响本窗口已经落盘的偏好。
+        // BroadcastChannel below does not require storage allocation.
+      }
+      try {
+        preferenceChannel?.postMessage('persisted');
+      } catch {
+        // A successful preference write still applies in this window.
       }
     }
     window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, { detail: next }));
@@ -79,6 +99,8 @@ export function useUsageChipCollapsed() {
     const onChange = (event: Event) => {
       if (event instanceof CustomEvent && typeof event.detail === 'boolean') {
         setCollapsedState(event.detail);
+      } else {
+        sync();
       }
     };
     const onStorage = (event: StorageEvent) => {

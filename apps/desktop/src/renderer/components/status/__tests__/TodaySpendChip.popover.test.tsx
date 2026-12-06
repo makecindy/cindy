@@ -522,6 +522,19 @@ it('同步收起后焦点落在触发器而不是 body', () => {
   // The synchronized transfer must reuse the restoring-focus guard: focusing the
   // trigger back must not reopen the details card (handleUsageCollapse semantics).
   expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+  // A later expansion creates a new button; the removed button's ownership must
+  // not survive and steal focus on a second synchronized collapse.
+  act(() => {
+    localStorage.setItem('usageChip.collapsed', 'false');
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed' }));
+    (document.activeElement as HTMLElement).blur();
+  });
+  expect(document.activeElement).toBe(document.body);
+  act(() => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed' }));
+  });
+  expect(document.activeElement).toBe(document.body);
 });
 
 // A synchronized collapse must not steal focus if the user had already moved away
