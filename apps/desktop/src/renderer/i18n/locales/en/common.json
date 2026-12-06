@@ -8808,9 +8808,16 @@
           "slotAria": "AG{{slot}} opens recent task {{position}}",
           "role": {
             "label": "Key role",
-            "description": "A task key switches tasks and shows their status with lighting. An action key runs a shortcut and can wear a keycap.",
+            "description": "A task key switches tasks and shows their status with lighting. An action key runs a shortcut and can wear a keycap. Open buddy opens a buddy’s main chat.",
             "task": "Task key",
-            "action": "Action key"
+            "action": "Action key",
+            "bot": "Open buddy",
+            "descriptions": {
+              "task": "Switches tasks in task order and shows status with lighting.",
+              "action": "Runs a shortcut action and lets you pick a keycap.",
+              "bot": "Press to open the selected buddy’s main chat."
+            },
+            "taskDisabledMerged": "Split this key before setting it as a task key"
           },
           "taskHint": "A clear keycap is recommended so task status can show in different colors."
         },
@@ -8859,12 +8866,32 @@
         },
         "actions": {
           "choose": "Choose an action",
+          "openBot": "Open buddy",
+          "botUnavailable": "Buddy unavailable",
           "none": "No action",
           "tasks": "Tasks",
           "commands": "Commands",
           "keycaps": "Keycaps",
           "skills": "Skills",
-          "voice": "Voice input"
+          "voice": "Voice input",
+          "openBotDescription": "Opens the selected buddy’s main chat.",
+          "chooseBot": "Choose a buddy",
+          "botGroups": {
+            "local": "This computer",
+            "remote": "Other computers",
+            "hidden": "Hidden"
+          },
+          "botLoading": "Loading buddies…",
+          "botLoadError": "Failed to load buddies",
+          "botRetry": "Retry",
+          "botEmpty": "No buddies available",
+          "botUnavailableNamed": "{{name}} (Unavailable)",
+          "botPausedNamed": "{{name}} (Paused)",
+          "botOffline": "Offline",
+          "botDeviceOffline": "{{device}} · Offline",
+          "botUnavailableNotice": "This buddy is unavailable. Pick another buddy, or switch the key role to Task key or Action key.",
+          "botPausedNotice": "This buddy is paused. Pressing the key opens its chat so you can resume it.",
+          "botEmptyNotice": "Create or add a buddy in the sidebar before binding this key."
         },
         "layout": {
           "editor": {
@@ -8878,13 +8905,13 @@
             "assignedShortcut": "Assigned action",
             "selectKeycap": "Select keycap {{keycap}}",
             "keyTitle": "Edit key",
-            "keyDescription": "Task keys open tasks and show status lights. Action keys run shortcuts and can use a keycap.",
+            "keyDescription": "Choose this key’s role and action.",
             "blank": "Blank"
           },
           "keyboard": {
             "indicator": "Status lights",
             "title": "Layout",
-            "description": "Click a keycap to choose its label and built-in action.",
+            "description": "Click any key, joystick, or encoder to change its role, action, buddy, or keycap.",
             "analogStick": "Joystick",
             "encoder": "Encoder"
           },
@@ -9355,7 +9382,8 @@
           "voiceDescription": "Hold for voice input, release to stop.",
           "commands": "Commands",
           "skills": "Skills",
-          "choose": "Choose action"
+          "choose": "Choose action",
+          "botUnavailableNotice": "This buddy is unavailable. Pick another buddy, or choose a different action."
         },
         "errors": {
           "load": "Could not load controller settings",

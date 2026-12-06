@@ -8794,9 +8794,16 @@
           "slotAria": "AG {{slot}} membuka tugas terbaru ke-{{position}}",
           "role": {
             "label": "Peran tombol",
-            "description": "Tombol tugas dipakai untuk berpindah tugas dan menampilkan status dengan lampu. Tombol aksi dipakai untuk menjalankan pintasan dan bisa diberi keycap.",
+            "description": "Tombol tugas berpindah tugas dan menampilkan status dengan lampu. Tombol aksi menjalankan pintasan dan bisa diberi keycap. Buka Rekan membuka obrolan utama Rekan yang dipilih.",
             "task": "Tombol tugas",
-            "action": "Tombol aksi"
+            "action": "Tombol aksi",
+            "bot": "Buka Rekan",
+            "descriptions": {
+              "task": "Berpindah tugas sesuai urutan dan menampilkan status dengan lampu.",
+              "action": "Menjalankan pintasan dan memungkinkan Anda memilih keycap.",
+              "bot": "Tekan untuk membuka obrolan utama Rekan yang dipilih."
+            },
+            "taskDisabledMerged": "Pisahkan tombol ini sebelum menjadikannya tombol tugas"
           },
           "taskHint": "Disarankan memakai keycap transparan agar status tugas tampil dalam warna berbeda."
         },
@@ -8845,12 +8852,32 @@
         },
         "actions": {
           "choose": "Pilih aksi",
+          "openBot": "Buka Rekan",
+          "botUnavailable": "Rekan tidak tersedia",
           "none": "Tanpa aksi",
           "tasks": "Tugas",
           "commands": "Perintah",
           "keycaps": "Keycap",
           "skills": "Skill",
-          "voice": "Input suara"
+          "voice": "Input suara",
+          "openBotDescription": "Membuka obrolan utama Rekan yang dipilih.",
+          "chooseBot": "Pilih Rekan",
+          "botGroups": {
+            "local": "Komputer ini",
+            "remote": "Komputer lain",
+            "hidden": "Tersembunyi"
+          },
+          "botLoading": "Memuat daftar Rekan…",
+          "botLoadError": "Gagal memuat daftar Rekan",
+          "botRetry": "Coba lagi",
+          "botEmpty": "Tidak ada Rekan yang tersedia",
+          "botUnavailableNamed": "{{name}} (Tidak tersedia)",
+          "botPausedNamed": "{{name}} (Dijeda)",
+          "botOffline": "Offline",
+          "botDeviceOffline": "{{device}} · Offline",
+          "botUnavailableNotice": "Rekan ini tidak tersedia. Pilih Rekan lain atau ubah peran tombol menjadi tombol tugas atau tombol aksi.",
+          "botPausedNotice": "Rekan ini dijeda. Tekan tombol untuk membuka obrolannya dan melanjutkan.",
+          "botEmptyNotice": "Buat atau tambahkan Rekan di bilah sisi sebelum menetapkannya ke tombol ini."
         },
         "layout": {
           "editor": {
@@ -8864,13 +8891,13 @@
             "assignedShortcut": "Aksi yang ditetapkan",
             "selectKeycap": "Pilih keycap {{keycap}}",
             "keyTitle": "Ubah tombol",
-            "keyDescription": "Tombol tugas membuka tugas dan menampilkan lampu status; tombol aksi menjalankan pintasan dan bisa memilih keycap.",
+            "keyDescription": "Pilih peran dan aksi untuk tombol ini.",
             "blank": "Kosong"
           },
           "keyboard": {
             "indicator": "Lampu indikator status",
             "title": "Tata letak",
-            "description": "Klik keycap untuk memilih label dan aksi bawaannya.",
+            "description": "Klik tombol, stik, atau encoder untuk mengubah peran, aksi, Rekan, atau keycap.",
             "analogStick": "Stik",
             "encoder": "Encoder"
           },
@@ -9341,7 +9368,8 @@
           "voiceDescription": "Tahan untuk input suara, lepas untuk berhenti.",
           "commands": "Perintah",
           "skills": "Skill",
-          "choose": "Pilih aksi"
+          "choose": "Pilih aksi",
+          "botUnavailableNotice": "Rekan ini tidak tersedia. Pilih Rekan lain atau pilih aksi lain."
         },
         "errors": {
           "load": "Gagal membaca pengaturan kontroler",

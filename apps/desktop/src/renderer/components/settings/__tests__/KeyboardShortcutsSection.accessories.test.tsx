@@ -113,6 +113,14 @@ vi.mock('@/hooks/useXboxGamepad', () => ({
   }),
 }));
 
+vi.mock('@/features/bots/useRemoteBots', () => ({
+  useRemoteBotsMirror: () => [],
+}));
+
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  useDeviceLinkDeviceList: () => [],
+}));
+
 import { KeyboardShortcutsSection } from '../KeyboardShortcutsSection';
 import { SettingsEscapeHarness } from './SettingsEscapeHarness';
 

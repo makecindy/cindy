@@ -10,9 +10,11 @@ import {
   BotCanonicalSessionCreateTimeoutError,
   createBotCanonicalSessionWithRetry,
   isRetryableBotCanonicalSessionCreateError,
+  resolveHardwareBotNavigationTarget,
   shouldDeferCanonicalBotSessionNavigation,
   withBotCanonicalSessionReadTimeout,
 } from '../botNavigation';
+import { EMPTY_COMPANION_CLOUD_SNAPSHOT, type CompanionCloudSnapshot } from '../../../../shared/companionCloud';
 import { createCachedModuleLoader } from '../botRoutePreload';
 
 describe('botEntryTarget', () => {
@@ -69,6 +71,130 @@ describe('botOpenRoute', () => {
     ['a pending invitation without a main chat pointer', bot({ canonicalSessionId: undefined, invitation: { stage: 'welcome' } as BotProfile['invitation'] })],
   ])('keeps the Bot page hand-off for %s', (_case, input) => {
     expect(botOpenRoute(input)).toEqual({ to: '/bots/bot-1' });
+  });
+});
+
+// Unit, hardware key navigation resolver. Covers cross-computer bindings, cloud home migration,
+// revoked peers, and paused local buddies matching sidebar click behavior.
+describe('resolveHardwareBotNavigationTarget', () => {
+  const main = { id: 'main', kind: 'chat', role: 'canonical', status: 'active', title: '', updatedAt: 1 };
+  const profile = (id: string, extra: Partial<BotProfile> = {}) =>
+    ({ id, name: id, enabled: true, status: 'active', canonicalSessionId: 'main', sessions: [main], createdAt: 1, ...extra }) as BotProfile;
+  const cloud = (extra: Partial<CompanionCloudSnapshot> = {}): CompanionCloudSnapshot => ({
+    ...EMPTY_COMPANION_CLOUD_SNAPSHOT,
+    enabled: true,
+    selfDeviceId: 'this-mac',
+    ...extra,
+  });
+
+  it('opens active local buddies directly and paused local buddies via /bots/:id', () => {
+    const localBots = [
+      profile('active-1'),
+      profile('paused-1', { enabled: false, status: 'paused' }),
+      profile('archived-1', { status: 'archived' }),
+    ];
+    expect(resolveHardwareBotNavigationTarget({ botId: 'active-1' }, { localBots, cloud: EMPTY_COMPANION_CLOUD_SNAPSHOT, revokedDeviceIds: new Set() }))
+      .toEqual({ to: '/bots/active-1/session/main', state: { botDirectEntry: true } });
+    expect(resolveHardwareBotNavigationTarget({ botId: 'paused-1' }, { localBots, cloud: EMPTY_COMPANION_CLOUD_SNAPSHOT, revokedDeviceIds: new Set() }))
+      .toEqual({ to: '/bots/paused-1' });
+    expect(resolveHardwareBotNavigationTarget({ botId: 'archived-1' }, { localBots, cloud: EMPTY_COMPANION_CLOUD_SNAPSHOT, revokedDeviceIds: new Set() }))
+      .toBeNull();
+  });
+
+  it('follows a cloud buddy whose home moved to another computer and routes explicit remote bindings safely', () => {
+    const cloudState = cloud({
+      demotedBotIds: ['cloud-bot'],
+      actors: [
+        { id: 'a1', externalId: 'cloud-bot', name: 'Cloud Buddy', avatar: null, homeDeviceId: 'studio-mac' },
+        { id: 'a2', externalId: 'returned-bot', name: 'Back Here', avatar: null, homeDeviceId: 'this-mac' },
+      ],
+    });
+    const localBots = [profile('cloud-bot'), profile('returned-bot')];
+    expect(resolveHardwareBotNavigationTarget({ botId: 'cloud-bot' }, { localBots, cloud: cloudState, revokedDeviceIds: new Set() }))
+      .toEqual({ to: '/bots/remote/studio-mac/cloud-bot' });
+    expect(resolveHardwareBotNavigationTarget({ botId: 'cindy-default', deviceId: 'mini-mac' }, { localBots, cloud: cloudState, revokedDeviceIds: new Set() }))
+      .toEqual({ to: '/bots/remote/mini-mac/cindy-default' });
+    expect(resolveHardwareBotNavigationTarget({ botId: 'cindy-default', deviceId: 'mini-mac' }, { localBots, cloud: cloudState, revokedDeviceIds: new Set(['mini-mac']) }))
+      .toBeNull();
+    expect(resolveHardwareBotNavigationTarget({ botId: 'returned-bot', deviceId: 'old-mac' }, { localBots, cloud: cloudState, revokedDeviceIds: new Set() }))
+      .toEqual({ to: '/bots/returned-bot/session/main', state: { botDirectEntry: true } });
+  });
+
+  it('routes stale remote bindings to local recovery on selfDeviceId and preserves B->C, paused return, same-ID, and revocation semantics', () => {
+    const cloudState = cloud({
+      selfDeviceId: 'mac-a',
+      demotedBotIds: ['cloud-recovery'],
+      actors: [
+        { id: 'a1', externalId: 'cloud-bc', name: 'CloudBC', avatar: null, homeDeviceId: 'mac-c' },
+        { id: 'a2', externalId: 'cloud-back-local', name: 'CloudLocal', avatar: null, homeDeviceId: 'mac-a' },
+        { id: 'a3', externalId: 'cloud-back-paused', name: 'CloudPaused', avatar: null, homeDeviceId: 'mac-a' },
+        { id: 'a4', externalId: 'cloud-recovery', name: 'CloudRecovery', avatar: null, homeDeviceId: 'mac-a' },
+      ],
+    });
+    const localBots = [
+      profile('cloud-back-local'),
+      profile('cloud-back-paused', { enabled: false, status: 'paused' }),
+      profile('cloud-recovery'),
+      profile('cindy-default', { name: 'Cindy' }),
+    ];
+
+    // Exact cloud-recovery fixture: binding still points to B while home returned to A needing recovery (without re-saving).
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cloud-recovery', deviceId: 'mac-b' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set() },
+      ),
+    ).toEqual({ to: '/bots/remote/mac-a/cloud-recovery' });
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cloud-recovery' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set() },
+      ),
+    ).toEqual({ to: '/bots/remote/mac-a/cloud-recovery' });
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cloud-recovery', deviceId: 'mac-b' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set(['mac-a']) },
+      ),
+    ).toBeNull();
+
+    // Real remote B -> C migration, migrated-back active/paused, and same-ID local vs remote separation.
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cloud-bc', deviceId: 'mac-b' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set(['mac-b']) },
+      ),
+    ).toEqual({ to: '/bots/remote/mac-c/cloud-bc' });
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cloud-bc', deviceId: 'mac-b' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set(['mac-c']) },
+      ),
+    ).toBeNull();
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cloud-back-local', deviceId: 'mac-b' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set() },
+      ),
+    ).toEqual({ to: '/bots/cloud-back-local/session/main', state: { botDirectEntry: true } });
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cloud-back-paused', deviceId: 'mac-b' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set() },
+      ),
+    ).toEqual({ to: '/bots/cloud-back-paused' });
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cindy-default' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set() },
+      ),
+    ).toEqual({ to: '/bots/cindy-default/session/main', state: { botDirectEntry: true } });
+    expect(
+      resolveHardwareBotNavigationTarget(
+        { botId: 'cindy-default', deviceId: 'mac-b' },
+        { localBots, cloud: cloudState, revokedDeviceIds: new Set() },
+      ),
+    ).toEqual({ to: '/bots/remote/mac-b/cindy-default' });
   });
 });
 

@@ -8747,9 +8747,16 @@
           "slotAria": "AG{{slot}}로 최근 {{position}}번째 작업 열기",
           "role": {
             "label": "키 역할",
-            "description": "작업 키는 작업을 전환하고 조명으로 상태를 보여 줍니다. 동작 키는 단축 동작을 실행하며 키캡도 바꿀 수 있습니다.",
+            "description": "작업 키는 작업을 전환하고 조명으로 상태를 보여 줍니다. 동작 키는 단축 동작을 실행하며 키캡도 바꿀 수 있습니다. 동반자 열기 키는 선택한 동반자와의 대화를 바로 엽니다.",
             "task": "작업 키",
-            "action": "동작 키"
+            "action": "동작 키",
+            "bot": "동반자 열기",
+            "descriptions": {
+              "task": "작업 순서에 따라 작업을 전환하고 조명으로 상태를 표시합니다.",
+              "action": "단축 동작을 실행하고 키캡을 선택할 수 있습니다.",
+              "bot": "누르면 선택한 동반자와의 메인 대화를 바로 엽니다."
+            },
+            "taskDisabledMerged": "작업 키로 설정하려면 먼저 두 키로 분리해야 합니다"
           },
           "taskHint": "투명 키캡을 권장합니다. 작업 상태는 서로 다른 색의 조명으로 표시됩니다."
         },
@@ -8798,12 +8805,32 @@
         },
         "actions": {
           "choose": "동작 선택",
+          "openBot": "동반자 열기",
+          "botUnavailable": "동반자를 사용할 수 없음",
           "none": "동작 없음",
           "tasks": "작업",
           "commands": "명령",
           "keycaps": "키캡",
           "skills": "스킬",
-          "voice": "음성 입력"
+          "voice": "음성 입력",
+          "openBotDescription": "선택한 동반자의 메인 대화를 바로 엽니다.",
+          "chooseBot": "동반자 선택",
+          "botGroups": {
+            "local": "이 컴퓨터",
+            "remote": "다른 컴퓨터",
+            "hidden": "숨김"
+          },
+          "botLoading": "동반자 불러오는 중…",
+          "botLoadError": "동반자 목록을 불러오지 못했습니다",
+          "botRetry": "다시 시도",
+          "botEmpty": "사용 가능한 동반자가 없습니다",
+          "botUnavailableNamed": "{{name}} (사용 불가)",
+          "botPausedNamed": "{{name}} (일시정지됨)",
+          "botOffline": "오프라인",
+          "botDeviceOffline": "{{device}} · 오프라인",
+          "botUnavailableNotice": "이 동반자를 사용할 수 없습니다. 다른 동반자를 선택하거나 키 역할을 작업 키 또는 동작 키로 바꾸세요.",
+          "botPausedNotice": "이 동반자는 일시정지되어 있습니다. 키를 누르면 다시 시작할 수 있는 대화 페이지가 열립니다.",
+          "botEmptyNotice": "사이드바에서 동반자를 만들거나 추가한 뒤 이 키에 연결하세요."
         },
         "layout": {
           "editor": {
@@ -8817,13 +8844,13 @@
             "assignedShortcut": "할당된 동작",
             "selectKeycap": "키캡 {{keycap}} 선택",
             "keyTitle": "키 편집",
-            "keyDescription": "작업 키는 작업을 열고 상태 표시등을 켭니다. 동작 키는 단축 동작을 실행하고 키캡을 고를 수 있습니다.",
+            "keyDescription": "이 키의 역할과 동작을 설정합니다.",
             "blank": "빈 키캡"
           },
           "keyboard": {
             "indicator": "상태 표시등",
             "title": "배치",
-            "description": "키캡을 클릭해 레이블과 기본 동작을 선택합니다.",
+            "description": "키, 조이스틱 또는 다이얼을 클릭해 역할, 동작, 동반자 또는 키캡을 변경하세요.",
             "analogStick": "조이스틱",
             "encoder": "인코더"
           },
@@ -9294,7 +9321,8 @@
           "voiceDescription": "누르고 있는 동안 음성 입력하고, 떼면 끝납니다.",
           "commands": "명령",
           "skills": "스킬",
-          "choose": "기능 선택"
+          "choose": "기능 선택",
+          "botUnavailableNotice": "이 동반자를 사용할 수 없습니다. 다른 동반자를 선택하거나 다른 기능으로 바꾸세요."
         },
         "errors": {
           "load": "컨트롤러 설정을 불러올 수 없습니다",

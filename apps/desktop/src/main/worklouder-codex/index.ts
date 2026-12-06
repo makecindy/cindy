@@ -9,10 +9,12 @@ import { createWorkLouderSdkResolver, queryWorkLouderStoreInstallRoots } from '.
 import { WindowsMicroHost, WINDOWS_MICRO_NATIVE_ENTRY } from './WindowsMicroHost.js';
 import type { WorkLouderCodexChildLike } from './WorkLouderCodexHostClient.js';
 import {
+  focusMainWindow,
   getDeepLinkMainWindow,
   openMainWindowSession,
   sendMainWindowMessage,
 } from '../deepLink.js';
+import { createInputDeviceRendererActionDispatcher } from '../input-devices/dispatchRendererAction.js';
 import {
   createLayoutPreviewLease,
   layoutPreviewOwnerFromEvent,
@@ -28,7 +30,6 @@ import {
   type CodexMicroGuardState,
 } from '../../shared/codexMicroGuard.js';
 import {
-  WORKLOUDER_CODEX_ACTION_CHANNEL,
   WORKLOUDER_CODEX_PREVIEW_INPUT_CHANNEL,
   WORKLOUDER_CODEX_GET_STATE_CHANNEL,
   WORKLOUDER_CODEX_OPEN_INPUT_MONITORING_CHANNEL,
@@ -64,6 +65,7 @@ import {
 } from './windowReveal.js';
 import {
   activeOwnerScopeKey,
+  getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
@@ -345,27 +347,27 @@ const actionWindowRouter = createWorkLouderCodexActiveWindowRouter({
 });
 const systemFrontmostInput = createWorkLouderCodexSystemFrontmostInput();
 
-function sendWindowMessage(win: BrowserWindow, channel: string, payload: unknown): boolean {
-  if (win.webContents.isDestroyed() || win.webContents.isLoading()) return false;
-  win.webContents.send(channel, payload);
-  return true;
-}
-
-function dispatchRendererAction(action: WorkLouderCodexRendererAction): void {
-  if (action.type === 'external-url') {
-    void shell.openExternal(action.url).catch((error: unknown) => {
-      log.warn('failed to open Codex Micro external action', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+const dispatchInputDeviceAction = createInputDeviceRendererActionDispatcher({
+  resolveWindow: (action) => actionWindowRouter.resolve(action),
+  canDispatchBot: () => currentTaskCatalogScope() !== null,
+  getOwnerPushStamp: getActiveDataOwnerPushStamp,
+  focusMainWindow,
+  openExternalUrl: (url) => shell.openExternal(url),
+  onExternalUrlError: (error) => {
+    log.warn('failed to open Codex Micro external action', {
+      error: error instanceof Error ? error.message : String(error),
     });
-    return;
-  }
-  const win = actionWindowRouter.resolve(action);
-  if (win && sendWindowMessage(win, WORKLOUDER_CODEX_ACTION_CHANNEL, action)) return;
-  if (systemFrontmostInput.handle(action)) return;
-  log.debug('Codex Micro action skipped because no ready Cindy window can receive it', {
-    type: action.type,
-  });
+  },
+  onUndelivered: (action) => {
+    if (systemFrontmostInput.handle(action)) return;
+    log.debug('Codex Micro action skipped because no ready Cindy window can receive it', {
+      type: action.type,
+    });
+  },
+});
+
+function dispatchRendererAction(action: WorkLouderCodexRendererAction, focus = true): void {
+  dispatchInputDeviceAction(action, focus);
 }
 
 function dispatchPreviewInput(input: WorkLouderCodexPreviewInput): void {

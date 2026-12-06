@@ -8747,9 +8747,16 @@
           "slotAria": "AG{{slot}} 启最近第 {{position}} 则差事",
           "role": {
             "label": "键之用",
-            "description": "差事键用以切换差事，并以灯光示其状。动作键用以行捷径，且可易键帽。",
+            "description": "差事键用以切换差事，并以灯光示其状；动作键用以行捷径，且可易键帽；唤同伴直启所选同伴的主谈。",
             "task": "差事键",
-            "action": "动作键"
+            "action": "动作键",
+            "bot": "唤同伴",
+            "descriptions": {
+              "task": "循序切换差事，并以灯光示其行状。",
+              "action": "行所定捷径，亦可易实体键帽。",
+              "bot": "一按直启所选同伴的主谈。"
+            },
+            "taskDisabledMerged": "须先拆为二键，方可设为差事键"
           },
           "taskHint": "宜用透明键帽，差事之状自有异色流光示之。"
         },
@@ -8798,12 +8805,32 @@
         },
         "actions": {
           "choose": "择动作",
+          "openBot": "唤同伴",
+          "botUnavailable": "同伴暂不可用",
           "none": "无所为",
           "tasks": "差事",
           "commands": "令",
           "keycaps": "键帽",
           "skills": "技艺",
-          "voice": "声入"
+          "voice": "声入",
+          "openBotDescription": "直启所选同伴的主谈。",
+          "chooseBot": "择同伴",
+          "botGroups": {
+            "local": "此机",
+            "remote": "他机",
+            "hidden": "已隐"
+          },
+          "botLoading": "方载同伴…",
+          "botLoadError": "未能载入同伴名录",
+          "botRetry": "重试",
+          "botEmpty": "暂无可择同伴",
+          "botUnavailableNamed": "{{name}}（不可用）",
+          "botPausedNamed": "{{name}}（已暂停）",
+          "botOffline": "离线",
+          "botDeviceOffline": "{{device}} · 离线",
+          "botUnavailableNotice": "原同伴已不可用，另择他位，或改此键为差事键、动作键。",
+          "botPausedNotice": "此同伴方暂停，按下将启其谈页以复之。",
+          "botEmptyNotice": "先于侧栏新建或延请同伴，再系于此键。"
         },
         "layout": {
           "editor": {
@@ -8817,13 +8844,13 @@
             "assignedShortcut": "已配动作",
             "selectKeycap": "择键帽 {{keycap}}",
             "keyTitle": "修按键",
-            "keyDescription": "差事键启差事并示状态灯；动作键行捷径，且可择键帽。",
+            "keyDescription": "定此键之用与所行之事。",
             "blank": "空"
           },
           "keyboard": {
             "indicator": "状态灯",
             "title": "布局",
-            "description": "点键帽，择其标签与预设动作。",
+            "description": "点任一键、摇杆或旋钮，调其用、动作、同伴或键帽。",
             "analogStick": "摇杆",
             "encoder": "旋钮"
           },
@@ -9294,7 +9321,8 @@
           "voiceDescription": "按住以声入，松手即止。",
           "commands": "令",
           "skills": "技艺",
-          "choose": "择其功"
+          "choose": "择其功",
+          "botUnavailableNotice": "原同伴已不可用，另择他位，或改设他用。"
         },
         "errors": {
           "load": "手柄之设读取未成",

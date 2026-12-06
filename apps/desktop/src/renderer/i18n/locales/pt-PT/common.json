@@ -8904,9 +8904,16 @@
           "slotAria": "AG{{slot}} abre a tarefa recente {{position}}",
           "role": {
             "label": "Função da tecla",
-            "description": "Uma tecla de tarefa muda de tarefa e mostra o respetivo estado com iluminação. Uma tecla de ação executa um atalho e pode ter uma capa de tecla.",
+            "description": "Uma tecla de tarefa muda de tarefa e mostra o respetivo estado com iluminação. Uma tecla de ação executa um atalho e pode ter uma capa de tecla. Abrir amigo abre a conversa principal de um amigo.",
             "task": "Tecla de tarefa",
-            "action": "Tecla de ação"
+            "action": "Tecla de ação",
+            "bot": "Abrir amigo",
+            "descriptions": {
+              "task": "Muda de tarefa pela ordem definida e mostra o estado com iluminação.",
+              "action": "Executa um atalho e permite escolher uma capa de tecla.",
+              "bot": "Prima para abrir a conversa principal do amigo selecionado."
+            },
+            "taskDisabledMerged": "Divida esta tecla antes de a definir como tecla de tarefa"
           },
           "taskHint": "Recomenda-se uma capa de tecla transparente para que o estado da tarefa possa ser mostrado em cores diferentes."
         },
@@ -8955,12 +8962,32 @@
         },
         "actions": {
           "choose": "Escolher uma ação",
+          "openBot": "Abrir amigo",
+          "botUnavailable": "Amigo indisponível",
           "none": "Sem ação",
           "tasks": "Tarefas",
           "commands": "Comandos",
           "keycaps": "Capas de teclas",
           "skills": "Skills",
-          "voice": "Entrada de voz"
+          "voice": "Entrada de voz",
+          "openBotDescription": "Abre diretamente a conversa principal do amigo selecionado.",
+          "chooseBot": "Escolher amigo",
+          "botGroups": {
+            "local": "Este computador",
+            "remote": "Outros computadores",
+            "hidden": "Ocultos"
+          },
+          "botLoading": "A carregar amigos…",
+          "botLoadError": "Não foi possível carregar os amigos",
+          "botRetry": "Tentar novamente",
+          "botEmpty": "Nenhum amigo disponível",
+          "botUnavailableNamed": "{{name}} (Indisponível)",
+          "botPausedNamed": "{{name}} (Em pausa)",
+          "botOffline": "Offline",
+          "botDeviceOffline": "{{device}} · Offline",
+          "botUnavailableNotice": "Este amigo está indisponível. Escolha outro amigo ou mude a função para Tecla de tarefa ou Tecla de ação.",
+          "botPausedNotice": "Este amigo está em pausa. Premir a tecla abre a conversa para o retomar.",
+          "botEmptyNotice": "Crie ou adicione um amigo na barra lateral antes de associar esta tecla."
         },
         "layout": {
           "editor": {
@@ -8974,13 +9001,13 @@
             "assignedShortcut": "Ação atribuída",
             "selectKeycap": "Selecionar capa de tecla {{keycap}}",
             "keyTitle": "Editar tecla",
-            "keyDescription": "As teclas de tarefa abrem tarefas e mostram luzes de estado. As teclas de ação executam atalhos e podem utilizar uma capa de tecla.",
+            "keyDescription": "Escolha a função e a ação desta tecla.",
             "blank": "Em branco"
           },
           "keyboard": {
             "indicator": "Luzes de estado",
             "title": "Disposição",
-            "description": "Clique numa tecla para escolher a respetiva designação e ação integrada.",
+            "description": "Clique em qualquer tecla, joystick ou seletor rotativo para alterar função, ação, amigo ou capa de tecla.",
             "analogStick": "Joystick",
             "encoder": "Codificador"
           },
@@ -9451,7 +9478,8 @@
           "voiceDescription": "Manter premido para entrada de voz; soltar para parar.",
           "commands": "Comandos",
           "skills": "Skills",
-          "choose": "Escolher ação"
+          "choose": "Escolher ação",
+          "botUnavailableNotice": "Este amigo está indisponível. Escolha outro amigo ou selecione outra ação."
         },
         "errors": {
           "load": "Não foi possível carregar as definições do comando",

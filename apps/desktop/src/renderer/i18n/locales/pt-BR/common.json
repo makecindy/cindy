@@ -8904,9 +8904,16 @@
           "slotAria": "AG{{slot}} abre a tarefa recente {{position}}",
           "role": {
             "label": "Função da tecla",
-            "description": "Uma tecla de tarefa alterna tarefas e mostra seus status com iluminação. Uma tecla de ação executa um atalho e pode usar uma capa de tecla.",
+            "description": "Uma tecla de tarefa alterna tarefas e mostra seus status com iluminação. Uma tecla de ação executa um atalho e pode usar uma capa de tecla. Abrir amigo abre a conversa principal de um amigo.",
             "task": "Tecla de tarefa",
-            "action": "Tecla de ação"
+            "action": "Tecla de ação",
+            "bot": "Abrir amigo",
+            "descriptions": {
+              "task": "Alterna tarefas na ordem definida e mostra o status com iluminação.",
+              "action": "Executa um atalho e permite escolher uma capa de tecla.",
+              "bot": "Pressione para abrir a conversa principal do amigo selecionado."
+            },
+            "taskDisabledMerged": "Divida esta tecla antes de defini-la como tecla de tarefa"
           },
           "taskHint": "Recomenda-se uma capa de tecla transparente para que o status da tarefa possa aparecer em cores diferentes."
         },
@@ -8955,12 +8962,32 @@
         },
         "actions": {
           "choose": "Escolher uma ação",
+          "openBot": "Abrir amigo",
+          "botUnavailable": "Amigo indisponível",
           "none": "Nenhuma ação",
           "tasks": "Tarefas",
           "commands": "Comandos",
           "keycaps": "Capas de tecla",
           "skills": "Skills",
-          "voice": "Entrada por voz"
+          "voice": "Entrada por voz",
+          "openBotDescription": "Abre diretamente a conversa principal do amigo selecionado.",
+          "chooseBot": "Escolher amigo",
+          "botGroups": {
+            "local": "Este computador",
+            "remote": "Outros computadores",
+            "hidden": "Ocultos"
+          },
+          "botLoading": "Carregando amigos…",
+          "botLoadError": "Não foi possível carregar os amigos",
+          "botRetry": "Tentar novamente",
+          "botEmpty": "Nenhum amigo disponível",
+          "botUnavailableNamed": "{{name}} (Indisponível)",
+          "botPausedNamed": "{{name}} (Pausado)",
+          "botOffline": "Offline",
+          "botDeviceOffline": "{{device}} · Offline",
+          "botUnavailableNotice": "Este amigo não está disponível. Escolha outro amigo ou mude a função para Tecla de tarefa ou Tecla de ação.",
+          "botPausedNotice": "Este amigo está pausado. Pressionar a tecla abre a conversa para retomá-lo.",
+          "botEmptyNotice": "Crie ou adicione um amigo na barra lateral antes de vincular esta tecla."
         },
         "layout": {
           "editor": {
@@ -8974,13 +9001,13 @@
             "assignedShortcut": "Ação atribuída",
             "selectKeycap": "Selecionar capa de tecla {{keycap}}",
             "keyTitle": "Editar tecla",
-            "keyDescription": "Teclas de tarefa abrem tarefas e mostram luzes de status. Teclas de ação executam atalhos e podem usar uma capa de tecla.",
+            "keyDescription": "Escolha a função e a ação desta tecla.",
             "blank": "Em branco"
           },
           "keyboard": {
             "indicator": "Luzes de status",
             "title": "Layout",
-            "description": "Clique em uma capa de tecla para escolher seu rótulo e sua ação integrada.",
+            "description": "Clique em qualquer tecla, joystick ou botão giratório para alterar função, ação, amigo ou capa de tecla.",
             "analogStick": "Joystick",
             "encoder": "Encoder"
           },
@@ -9451,7 +9478,8 @@
           "voiceDescription": "Segure para entrada de voz, solte para parar.",
           "commands": "Comandos",
           "skills": "Skills",
-          "choose": "Escolher ação"
+          "choose": "Escolher ação",
+          "botUnavailableNotice": "Este amigo não está disponível. Escolha outro amigo ou selecione outra ação."
         },
         "errors": {
           "load": "Não foi possível carregar as configurações do controle",

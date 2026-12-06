@@ -1621,6 +1621,98 @@ describe('WorkLouderCodexLightingController', () => {
     expect(dispatch).toHaveBeenCalledWith({ type: 'voice', phase: 'release' });
   });
 
+  // Unit, the production HID callback. Adjacent tests cover task focus and microphone only.
+  // A bot on either physical role must reach the renderer, with task-key focus behavior retained.
+  it('dispatches companion bindings from task and command HID presses', async () => {
+    const hidRef: { current: ((event: { key: string; act: number }) => void) | null } = {
+      current: null,
+    };
+    const sink = {
+      update: vi.fn(),
+      setAgentKeyPressHandler: vi.fn(),
+      setDeviceActivityHandler: vi.fn(),
+      setConnectionStatusHandler: vi.fn(),
+      setHidInputHandler: vi.fn((handler: typeof hidRef.current) => { hidRef.current = handler; }),
+      dispose: vi.fn(async () => undefined),
+    };
+    const activateSession = vi.fn();
+    const dispatch = vi.fn();
+    const controller = new WorkLouderCodexLightingController(sink, activateSession, undefined, dispatch);
+    const configured = settings({ deviceEnabled: true, agentSource: 'custom', singleTapAgentKeys: false });
+    configured.customAgentKeys[0] = { type: 'bot', botId: 'task-bot' };
+    configured.layout.slots.ACT06.action = { type: 'bot', botId: 'command-bot' };
+    controller.applySettings(configured);
+    controller.start();
+    await controller.resumeTaskSlots();
+    hidRef.current?.({ key: 'AG00', act: 1 });
+    hidRef.current?.({ key: 'AG00', act: 0 });
+    hidRef.current?.({ key: 'AG00', act: 1 });
+    hidRef.current?.({ key: 'ACT06', act: 1 });
+    expect(dispatch.mock.calls).toEqual([
+      [{ type: 'bot', botId: 'task-bot' }, false],
+      [{ type: 'bot', botId: 'task-bot' }, true],
+      [{ type: 'bot', botId: 'command-bot' }, true],
+    ]);
+    expect(activateSession).not.toHaveBeenCalled();
+    await controller.dispose();
+  });
+
+  // Unit, the production HID callback. Covers a top AG key switched to the "Open buddy" role
+  // (removed from taskKeys, stored in layout.slots.AG00) on a factory-keymap Codex Micro board.
+  it('dispatches Open buddy role bindings on top AG keys without requiring custom agentSource', async () => {
+    const hidRef: { current: ((event: { key: string; act: number }) => void) | null } = {
+      current: null,
+    };
+    const deviceRef: {
+      current:
+        | ((device: {
+            deviceType: 'codex-micro';
+            isUsbConnection: true;
+            firmwareVersion: null;
+            batteryPercentage: null;
+            isCharging: null;
+            inputMonitoringPermission: 'granted';
+            factoryKeymap: boolean;
+          }) => void)
+        | null;
+    } = { current: null };
+    const sink = {
+      update: vi.fn(),
+      setAgentKeyPressHandler: vi.fn(),
+      setDeviceActivityHandler: vi.fn(),
+      setConnectionStatusHandler: vi.fn(),
+      setDeviceStateHandler: vi.fn((handler: typeof deviceRef.current) => {
+        deviceRef.current = handler;
+      }),
+      setHidInputHandler: vi.fn((handler: typeof hidRef.current) => {
+        hidRef.current = handler;
+      }),
+      dispose: vi.fn(async () => undefined),
+    };
+    const activateSession = vi.fn();
+    const dispatch = vi.fn();
+    const controller = new WorkLouderCodexLightingController(sink, activateSession, undefined, dispatch);
+    const configured = settings({ deviceEnabled: true, agentSource: 'last-sent', singleTapAgentKeys: false });
+    configured.layout.taskKeys = ['AG05'];
+    configured.layout.slots.AG00 = { keycapId: 'EMPT1', action: { type: 'bot', botId: 'buddy-top' } };
+    controller.applySettings(configured);
+    controller.start();
+    deviceRef.current?.({
+      deviceType: 'codex-micro',
+      isUsbConnection: true,
+      firmwareVersion: null,
+      batteryPercentage: null,
+      isCharging: null,
+      inputMonitoringPermission: 'granted',
+      factoryKeymap: true,
+    });
+    await controller.resumeTaskSlots();
+    hidRef.current?.({ key: 'AG00', act: 1 });
+    expect(dispatch).toHaveBeenCalledWith({ type: 'bot', botId: 'buddy-top' }, true);
+    expect(activateSession).not.toHaveBeenCalled();
+    await controller.dispose();
+  });
+
   it('keeps empty custom slots as new-task and only fills extra keys from the catalog', async () => {
     const sink = {
       update: vi.fn(),
@@ -1651,5 +1743,52 @@ describe('WorkLouderCodexLightingController', () => {
       type: 'task',
       sessionId: 'task-6',
     });
+  });
+
+  it('never dispatches bot actions from analogStick or encoder even on an injected layout', async () => {
+    const hidRef: { current: ((event: { key: string; act: number }) => void) | null } = {
+      current: null,
+    };
+    const joystickRef: { current: ((event: { angle: number; distance: number }) => void) | null } = {
+      current: null,
+    };
+    const dispatch = vi.fn();
+    const sink = {
+      update: vi.fn(),
+      setAgentKeyPressHandler: vi.fn(),
+      setDeviceActivityHandler: vi.fn(),
+      setConnectionStatusHandler: vi.fn(),
+      setHidInputHandler: vi.fn((handler: typeof hidRef.current) => {
+        hidRef.current = handler;
+      }),
+      setJoystickInputHandler: vi.fn((handler: typeof joystickRef.current) => {
+        joystickRef.current = handler;
+      }),
+      dispose: vi.fn(async () => undefined),
+    };
+    const layout = createWorkLouderCodexDefaultSettings().layout;
+    layout.analogStick.right = { type: 'bot', botId: 'forbidden-stick' };
+    layout.encoderMode = 'custom';
+    layout.encoder.right = { type: 'bot', botId: 'forbidden-cw' };
+    layout.encoder.left = { type: 'bot', botId: 'forbidden-ccw' };
+    layout.encoder.click = { type: 'bot', botId: 'forbidden-click' };
+
+    const controller = new WorkLouderCodexLightingController(sink, vi.fn(), undefined, dispatch);
+    controller.applySettings(settings({ deviceEnabled: true, layout }));
+    controller.start();
+    await controller.resumeTaskSlots();
+
+    joystickRef.current?.({ angle: 0, distance: 1 });
+    hidRef.current?.({ key: 'ENC_CW', act: 2 });
+    hidRef.current?.({ key: 'ENC_CC', act: 2 });
+    hidRef.current?.({ key: 'ENC', act: 1 });
+    hidRef.current?.({ key: 'ENC', act: 0 });
+
+    expect(dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'bot' }),
+      expect.anything(),
+    );
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'bot' }));
+    await controller.dispose();
   });
 });

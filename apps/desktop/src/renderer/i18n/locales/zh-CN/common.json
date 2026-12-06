@@ -8741,9 +8741,16 @@
           "slotAria": "AG{{slot}} 打开最近第 {{position}} 个任务",
           "role": {
             "label": "按键用途",
-            "description": "任务键用来切换任务，并用灯光显示状态。动作键用来执行快捷操作，还可以更换键帽。",
+            "description": "任务键用来切换任务，并用灯光显示状态；动作键用来执行快捷操作并可更换键帽；唤起伙伴直接打开对应伙伴的主对话。",
             "task": "任务键",
-            "action": "动作键"
+            "action": "动作键",
+            "bot": "唤起伙伴",
+            "descriptions": {
+              "task": "按任务顺序切换任务，并用状态灯显示运行状态。",
+              "action": "执行指定快捷动作，可更换实体键帽图标。",
+              "bot": "按一下直接打开所选伙伴的主对话。"
+            },
+            "taskDisabledMerged": "需先拆成两个按键才能设为任务键"
           },
           "taskHint": "推荐使用透明键帽，任务状态会有不同颜色的灯效显示。"
         },
@@ -8792,12 +8799,32 @@
         },
         "actions": {
           "choose": "选择动作",
+          "openBot": "唤起伙伴",
+          "botUnavailable": "伙伴不可用",
           "none": "无动作",
           "tasks": "任务",
           "commands": "命令",
           "keycaps": "键帽",
           "skills": "技能",
-          "voice": "语音输入"
+          "voice": "语音输入",
+          "openBotDescription": "直接打开所选伙伴的主对话。",
+          "chooseBot": "选择伙伴",
+          "botGroups": {
+            "local": "这台电脑",
+            "remote": "其他电脑",
+            "hidden": "已隐藏"
+          },
+          "botLoading": "正在加载伙伴…",
+          "botLoadError": "无法加载伙伴列表",
+          "botRetry": "重试",
+          "botEmpty": "暂无可用伙伴",
+          "botUnavailableNamed": "{{name}}（不可用）",
+          "botPausedNamed": "{{name}}（已暂停）",
+          "botOffline": "离线",
+          "botDeviceOffline": "{{device}} · 离线",
+          "botUnavailableNotice": "原伙伴已不可用，请选择其他伙伴，或将按键用途改为任务键或动作键。",
+          "botPausedNotice": "该伙伴当前已暂停，按下按键会打开其对话页以便恢复。",
+          "botEmptyNotice": "先在侧边栏创建或加入伙伴，再绑定到这颗按键。"
         },
         "layout": {
           "editor": {
@@ -8811,13 +8838,13 @@
             "assignedShortcut": "已分配动作",
             "selectKeycap": "选择键帽 {{keycap}}",
             "keyTitle": "编辑按键",
-            "keyDescription": "任务键打开任务并显示状态灯；动作键执行快捷操作，并可以选择键帽。",
+            "keyDescription": "设置这颗按键的用途和动作。",
             "blank": "空白"
           },
           "keyboard": {
             "indicator": "状态指示灯",
             "title": "布局",
-            "description": "点击键帽，选择它的标签和预置动作。",
+            "description": "点击任意按键、摇杆或旋钮，调整用途、动作、伙伴或键帽。",
             "analogStick": "摇杆",
             "encoder": "旋钮"
           },
@@ -9294,7 +9321,8 @@
           "voiceDescription": "按住进行语音输入，松开结束。",
           "commands": "命令",
           "skills": "技能",
-          "choose": "选择功能"
+          "choose": "选择功能",
+          "botUnavailableNotice": "原伙伴已不可用，请选择其他伙伴，或将功能改为其他操作。"
         },
         "errors": {
           "load": "无法读取手柄设置",

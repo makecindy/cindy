@@ -15,6 +15,16 @@ export const keyboardShortcutsSettings = defineSettings({
     descriptionKey: 'settings.shortcuts.subtitle',
     sectionKey: 'settings.sections.shortcuts',
   },
+  workLouderBotBinding: {
+    id: 'settings.shortcuts.workLouderCodex.actions.openBot',
+    tab: 'shortcuts',
+    targetId: 'settings-search-work-louder-layout',
+    fallbackTargetId: 'settings-search-settings-shortcuts-accessories-title',
+    titleKey: 'settings.shortcuts.workLouderCodex.actions.openBot',
+    descriptionKey: 'settings.shortcuts.workLouderCodex.actions.openBotDescription',
+    sectionKey: 'settings.tabs.shortcuts',
+    aliases: ['打开伙伴对话', 'open buddy chat'],
+  },
   shortcutsAccessoriesTitle: {
     id: 'settings.shortcuts.accessories.title',
     fallbackTargetId: 'settings-panel-shortcuts',
