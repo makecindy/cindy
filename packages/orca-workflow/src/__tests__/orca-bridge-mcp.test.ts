@@ -15,9 +15,13 @@ import { z } from 'zod';
 import {
   authorizeSendToLeadCaller,
   createOrcaWorkerBridgeMcpProvider,
+  embedOrcaReportCompatInMessage,
   formatAgentMessage,
+  formatWorkerReportForLead,
   SEND_TO_LEAD_TOOL_DESCRIPTION,
+  stripOrcaReportCompatFromMessage,
   type OrcaBridgeMcpDeps,
+  type OrcaStructuredWorkerReport,
   type OrcaWorkerLink,
   type OrcaWorkerReportQueueBridge,
   type OrcaWorkerReportQueueStatus,
@@ -2224,5 +2228,32 @@ describe('formatAgentMessage', () => {
       '[From Orca Lead]\nTask\n\n---\n(Bridge note: your worker_id for tool calls is worker-1.)',
     );
     expect(formatAgentMessage('lead', 'Task')).toBe('[From Orca Lead]\nTask');
+  });
+
+  describe('remote report compat embed', () => {
+    const report: OrcaStructuredWorkerReport = {
+      state: 'blocked',
+      question: 'Should I take option A or B?',
+      summary: 'This channel cannot reach the lead prompt.',
+    };
+
+    it('embeds a compat section that survives plain-text transport', () => {
+      const message = embedOrcaReportCompatInMessage('Blocked on the Lead prompt.', report);
+      expect(message).toContain('Blocked on the Lead prompt.');
+      expect(message).toContain('[Report details]');
+      expect(message).toContain('Should I take option A or B?');
+      expect(embedOrcaReportCompatInMessage('plain', null)).toBe('plain');
+    });
+
+    it('strips the compat section on a new lead so evidence renders once', () => {
+      const message = embedOrcaReportCompatInMessage('Blocked on the Lead prompt.', report);
+      expect(stripOrcaReportCompatFromMessage(message)).toBe('Blocked on the Lead prompt.');
+      expect(stripOrcaReportCompatFromMessage('no marker here')).toBe('no marker here');
+
+      const rendered = formatWorkerReportForLead(report, message);
+      expect(rendered).toContain('[Orca Worker report: blocked]');
+      expect(rendered).not.toContain('[Report details]');
+      expect((rendered.match(/Should I take option A or B\?/g) ?? []).length).toBe(1);
+    });
   });
 });

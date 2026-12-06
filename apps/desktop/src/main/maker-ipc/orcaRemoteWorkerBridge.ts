@@ -8,6 +8,7 @@ import {
 } from '@cindy/device-link';
 import type { McpProviderContext } from '@cindy/maker-core';
 import { authorizeSendToLeadCaller } from '@cindy/orca-workflow/mcp';
+import { embedOrcaReportCompatInMessage, type OrcaStructuredWorkerReport } from '@cindy/orca-workflow/mcp';
 import type { OrcaToolResult } from '@cindy/orca-workflow';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import type { OrcaWorkerRecord } from '../localDb/orcaTeamStore.js';
@@ -96,6 +97,18 @@ export function createOrcaRemoteWorkerForwarder(deps: OrcaRemoteWorkerForwarding
           'NOT_LEAD_ASSIGNED_TURN',
         );
       }
+    }
+    // 跨版本兼容（评审 2026-12-06）：旧版 Lead 的 invokeTool schema 没有 report
+    // 字段（会被剥掉），跨设备前把证据字段以纯文本段内嵌进 message；新版 Lead
+    // 在 formatWorkerReportForLead 里剥掉同标记段，避免双份。
+    if (tool === 'send_to_lead' && args.report && typeof args.report === 'object') {
+      args = {
+        ...args,
+        message: embedOrcaReportCompatInMessage(
+          typeof args.message === 'string' ? args.message : '',
+          args.report as OrcaStructuredWorkerReport,
+        ),
+      };
     }
     const request = parseOrcaRemoteWorkerBridgeRequest({
       sessionId: ctx.sessionId,

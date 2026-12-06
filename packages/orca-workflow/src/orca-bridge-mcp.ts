@@ -271,17 +271,18 @@ export function formatWorkerReportForLead(
   report: OrcaStructuredWorkerReport,
   message: string,
 ): string {
-  const section = (label: string, value?: string) =>
-    value && value.trim() ? `${label}: ${value.trim()}` : null;
+  // 远程转发已把字段内嵌进 message（旧版 Lead 兼容段）；新版在这里剥掉，
+  // 证据只从 report 字段渲染一份。
+  const body = stripOrcaReportCompatFromMessage(message).trim();
   const lines = [
-    message.trim(),
+    body,
     '',
     `[Orca Worker report: ${report.state}]`,
     ...[
-      section('Question', report.question),
-      section('Summary', report.summary),
-      section('Verification', report.verification),
-      section('Risk', report.risk),
+      compatSection('Question', report.question),
+      compatSection('Summary', report.summary),
+      compatSection('Verification', report.verification),
+      compatSection('Risk', report.risk),
     ].filter((line): line is string => line !== null),
   ];
   return lines.join('\n');
@@ -298,6 +299,40 @@ export interface OrcaStructuredWorkerReport {
   verification?: string;
   /** 已知风险或未覆盖项。 */
   risk?: string;
+}
+
+/** 跨版本兼容段的标记行。 */
+export const ORCA_REPORT_COMPAT_MARKER = '[Report details]';
+
+const compatSection = (label: string, value?: string) =>
+  value && value.trim() ? `${label}: ${value.trim()}` : null;
+
+/**
+ * 远程转发前的跨版本兼容：旧版 Lead 的 invokeTool schema 没有 report 字段
+ * （会被剥掉），先把证据字段以纯文本段内嵌进 message；新版 Lead 在
+ * formatWorkerReportForLead 里剥掉同标记段，避免双份。
+ */
+export function embedOrcaReportCompatInMessage(
+  message: string,
+  report: OrcaStructuredWorkerReport | undefined | null,
+): string {
+  if (!report || typeof message !== 'string') return message;
+  const compatLines = [
+    compatSection('Question', report.question),
+    compatSection('Summary', report.summary),
+    compatSection('Verification', report.verification),
+    compatSection('Risk', report.risk),
+  ].filter((line): line is string => line !== null);
+  if (!compatLines.length) return message;
+  return `${message.trimEnd()}\n${ORCA_REPORT_COMPAT_MARKER}\n${compatLines.join('\n')}`;
+}
+
+/** 新版 Lead 收到内嵌段时剥掉（证据由 report 字段渲染，避免双份）。 */
+export function stripOrcaReportCompatFromMessage(message: string): string {
+  if (typeof message !== 'string') return message;
+  const marker = `\n${ORCA_REPORT_COMPAT_MARKER}\n`;
+  const idx = message.lastIndexOf(marker);
+  return idx === -1 ? message : message.slice(0, idx);
 }
 
 /** 经 resolveWorkerLink 核实的 Worker 身份。 */
@@ -416,6 +451,13 @@ const REMOTE_WORKER_SERVED_TOOLS: ReadonlySet<string> = new Set([
 ]);
 const SAFE_ERROR_NAME_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 const SAFE_SEND_ERROR_CODES = new Set(['SESSION_RUNNING']);
+
+// 进度遥测的两套措辞：本地通道有 report_progress 可点名；远程通道不注册这个工具
+// （REMOTE_WORKER_SERVED_TOOLS），说明必须与实际工具面一致（评审 2026-12-06）。
+const PROGRESS_HINT_LOCAL = 'progress is NOT accepted here — it belongs to the report_progress tool.';
+const PROGRESS_HINT_REMOTE = 'progress is NOT accepted here: this channel has no progress tool — omit it and give the turn\'s conclusion in message.';
+const PROGRESS_ERROR_LOCAL = 'progress is telemetry, not a conclusion: report it with the report_progress tool';
+const PROGRESS_ERROR_REMOTE = 'progress is telemetry, not a conclusion: this channel has no progress tool, and it never settles or contacts the Lead — send your conclusion with a settling state instead.';
 
 export const REPORT_PROGRESS_TOOL_DESCRIPTION = [
   'Pass the worker_id.',
@@ -1040,6 +1082,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
     ctx: McpProviderContext, register: RegisterWorkerTool,
     options: WorkerBridgeInvokeOptions = {},
   ): void {
+      const remoteWorkerOnly = ctx.vendorOptions?.orcaRemoteWorker === true;
       async function resolveLead(workerId?: string) {
         const resolved = await resolveWorkerLink(deps, ctx, workerId);
         if (!resolved.ok) return resolved;
@@ -1107,7 +1150,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
           report: z
             .object({
               state: z.enum(ORCA_WORKER_SETTLING_REPORT_STATES)
-                .describe('waiting = turn ended cleanly with nothing pending; ready = finished and verified; blocked = a person must answer (report.question required); failed = cannot continue; dropped = nothing for a person to act on. progress is NOT accepted here — it belongs to the report_progress tool.'),
+                .describe('waiting = turn ended cleanly with nothing pending; ready = finished and verified; blocked = a person must answer (report.question required); failed = cannot continue; dropped = nothing for a person to act on. ' + (remoteWorkerOnly ? PROGRESS_HINT_REMOTE : PROGRESS_HINT_LOCAL)),
               question: z.string().min(1).optional()
                 .describe('At most one concrete, answerable question. Required when state is blocked.'),
               summary: z.string().min(1).optional(),
@@ -1139,7 +1182,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
           const reportMissing = reportState ? {} : { report_missing: true };
           if (reportState === 'progress') {
             return text({
-              error: 'progress is telemetry, not a conclusion: report it with the report_progress tool',
+              error: remoteWorkerOnly ? PROGRESS_ERROR_REMOTE : PROGRESS_ERROR_LOCAL,
               worker_id,
             }, true);
           }

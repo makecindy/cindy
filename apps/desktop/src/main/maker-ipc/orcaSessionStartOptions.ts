@@ -262,6 +262,7 @@ export function renderOrcaRoleInstructions(o: MakerSessionCreateOpts): string | 
         sessionId,
         workflowId: teamId,
         leadSessionId,
+        remoteWorkerOnly: vendorOptions.orcaRemoteWorker === true,
       });
     }
   }

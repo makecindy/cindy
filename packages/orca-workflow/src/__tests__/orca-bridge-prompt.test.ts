@@ -289,4 +289,21 @@ describe('renderOrcaWorkerSystemPrompt', () => {
       'Show the native subagent identifier, assigned task, and actual terminal status',
     );
   });
+
+  it('keeps the local tool catalog but drops local-only tools for remote workers', () => {
+    const local = renderOrcaWorkerSystemPrompt(workerMeta);
+    expect(local).toContain('update_queued_report');
+    expect(local).toContain('report_progress');
+    expect(local).toContain('include that request only when a reply is actually required');
+
+    const remote = renderOrcaWorkerSystemPrompt({ ...workerMeta, remoteWorkerOnly: true });
+    expect(remote).toContain('Tools: send_to_lead, read_lead_history, read_lead, lead_status.');
+    expect(remote).not.toContain('report_progress');
+    expect(remote).not.toContain('update_queued_report');
+    expect(remote).not.toContain('merge_queued_reports');
+    expect(remote).not.toContain('cancel_queued_report');
+    expect(remote).not.toContain('get_lead_queue_status');
+    expect(remote).toContain('this channel has no progress tool');
+    expect(remote).toContain('include that request only when a reply is actually required');
+  });
 });
