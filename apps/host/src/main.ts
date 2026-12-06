@@ -303,7 +303,8 @@ import {
 } from './profile-settings.mjs';
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
-import { createHostSshPool } from './ssh/pool.js';
+import { createHostSshRuntime } from './ssh/runtime.js';
+import { createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
 import { createSnapshotProcess } from './snapshot-process.mjs';
 import { configureGhostSnapshotProcess, stopGuardedGhostSnapshotWrites } from '../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -1186,7 +1187,7 @@ const listProviders = createProviderCatalog({
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
 });
 let stopPluginAuthorization: (() => void) | null = null;
-let hostSshPool: ReturnType<typeof createHostSshPool> | null = null;
+let hostSsh: ReturnType<typeof createHostSshRuntime> | null = null;
 let platformClient: ReturnType<typeof createPlatformClientBridge> | null = null;
 let platformTools: ReturnType<typeof createHostPlatformTools> | null = null;
 let plugins: Awaited<ReturnType<typeof createHostPluginRuntime>> | null = null;
@@ -1724,7 +1725,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       return meta?.workDir && !meta.remoteHostId ? [meta.workDir] : [];
     },
   });
-  hostSshPool = createHostSshPool({
+  hostSsh = createHostSshRuntime({
     profileDir: dataDir,
     owner: getActiveDataOwnerPushStamp,
     db: getCurrentDbClientSnapshot,
@@ -1771,6 +1772,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     if (codexBinary) {
       activeCodexBinaryPath = codexBinary;
       codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: codexBinary,
+      sshCodex: hostSsh.codex,
       config: providerConfig, modelAccess: modelAccess!, availabilityPolicy: availabilityPolicy!, mcp: mcpRuntime,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
       // Coexistence plan A: the subscription bridge neither reconciles nor renews (agent/codex-runtime.ts).
@@ -1808,6 +1810,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       },
       toolLifecycleControl: taskPlugins.ghostToolLifecycleControl,
       codexRuntime,
+      sshCodex: hostSsh.codex,
       claudeProxy,
       providerConfig,
       mcpRuntime,
@@ -2647,6 +2650,7 @@ const runtimeSelection = createHostRuntimeSelection({
   createDbMessage: (sessionId, body) => insertSessionMessage(sessionId, body),
   pendingHandoff,
   listProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+  getSshCodex: () => hostSsh?.codex,
   userDataDir: profileDir,
   resolveConfiguredContextWindow: (...args) => {
     if (!agentGraph) throw new Error('agent runtime is not ready');
@@ -2890,7 +2894,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       profileDir,
       manifestBaseUrl: () => process.env.XDT_CDN_BASE_URL?.trim() || readAuthEndpoints(resolveHostRegion()).cdnBaseUrl,
     }),
-    getSshPool: () => hostSshPool,
+    getSshRuntime: () => hostSsh,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],
     taskProjections: {
@@ -3115,8 +3119,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
   allowOwnerDrainSettlement: () => nativeSkillDraining?.('owner') ?? false,
   assertWritable: assertHostIpcWritable,
-  // Every window call passes here: successes at debug, anything else stays visible.
-  log: event => (event.outcome === 'ok' ? ipcLog.debug('ipc call', event) : ipcLog.warn('ipc call', event)),
+  log: createHostIpcLogger(ipcLog),
 });
 
 setClaudeBackgroundActivityBroadcaster((payload) => {
@@ -3975,8 +3978,8 @@ async function disposeOwnerRuntime(): Promise<void> {
     // Settle disconnected platform calls before Maker awaits task-close hooks.
     // Client-owned OS sessions are released by its authenticated socket teardown.
     platformClient?.close();
-    await attempt(() => hostSshPool?.close());
-    hostSshPool = null;
+    await attempt(() => hostSsh?.close());
+    hostSsh = null;
     await attempt(() => drainingOrca);
     await attempt(() => inputQueue.dispose());
     await attempt(() => (agentGraph?.maker as { shutdown?: () => Promise<void> } | undefined)?.shutdown?.());
