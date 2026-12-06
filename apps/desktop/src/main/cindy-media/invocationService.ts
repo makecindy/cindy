@@ -118,6 +118,7 @@ interface MediaAuthScope {
   dbOwnerId: string;
   generation: number;
   downloadContext?: MediaDownloadContext;
+  imageResultOrigin?: string;
   assertSourceCurrent?(): void;
   taskContent?: { connection: ProviderVideoConnection; taskId: string; contentPath?: string; resultHosts?: string[] };
 }
@@ -841,6 +842,13 @@ function assertResultMime(kind: MediaResultKind, mimeType: string): void {
   }
 }
 
+function resolveImageResultUrl(raw: string, origin: string | undefined): string {
+  if (!origin || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return raw;
+  // Tabs and line breaks are stripped by URL parsing and may disguise an authority.
+  if (/[\t\r\n]/.test(raw)) return raw;
+  return origin + raw;
+}
+
 async function mediaBytes(
   raw: string,
   extractor: MediaResultExtractor,
@@ -852,7 +860,7 @@ async function mediaBytes(
     const downloaded = scope.taskContent && isVideoTaskContentRef(raw, scope.taskContent.taskId, scope.taskContent.connection.baseUrl, scope.taskContent.contentPath)
       ? await fetchVideoTaskContent(scope.taskContent.connection, scope.taskContent.taskId, scope.downloadContext?.signal, scope.taskContent.contentPath)
       : await downloadMediaResult({
-      raw,
+      raw: extractor.kind === 'image' ? resolveImageResultUrl(raw, scope.imageResultOrigin) : raw,
       allowedHosts: [...(extractor.allowedUrlHosts ?? []), ...(scope.taskContent?.resultHosts ?? [])],
       context: scope.downloadContext,
       assertActive: () => assertAuthScope(scope),
@@ -1253,12 +1261,17 @@ async function materializeSyncInvocation(
   response: unknown,
   scope: MediaAuthScope,
   db: DbClient,
+  verifiedBaseUrl?: string,
 ): Promise<Record<string, unknown>> {
   const responseGuide = invocation.guide.response;
   if (responseGuide.mode !== 'sync') {
     throw new MediaInvocationError('MEDIA_RESULT_INVALID', '同步媒体调用缺少同步响应说明');
   }
   try {
+    if (verifiedBaseUrl && invocation.guide.binding.executor === 'provider-http' &&
+        (invocation.capability === 'image.generate' || invocation.capability === 'image.edit')) {
+      scope.imageResultOrigin = new URL(verifiedBaseUrl).origin;
+    }
     // Client channels may return an arbitrary CDN URL. Keep it out of the
     // persisted server-guide contract, which requires a trusted host list.
     // With no trusted hosts, the existing download gate requires approval.
@@ -1610,6 +1623,7 @@ async function submitInvocation(
       const connection = await resolveInvocationConnection(invocation);
       scope.assertSourceCurrent = connection.assertCurrent;
       assertAuthScope(scope, invocation.owner);
+      return materializeSyncInvocation(invocation, persistedResponse(invocation), scope, db, connection.baseUrl);
     }
     return materializeSyncInvocation(invocation, persistedResponse(invocation), scope, db);
   }
@@ -1765,6 +1779,7 @@ async function submitInvocation(
           response,
           scope,
           db,
+          connection.baseUrl,
         );
       }
       const responseJson = usesProviderReceipt(invocation)
