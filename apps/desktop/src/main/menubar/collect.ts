@@ -34,7 +34,7 @@ import { sessionProviderSource } from '../../shared/sessionProviderSource.js';
 import { isPluginEngineKind, pluginEngineKeyFromProviderId, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { providerUsageReaderSource, routingPlanReaders } from '../../shared/providerQuotaSource.js';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
-import { isGeneratedSubscriptionProviderName } from '../../shared/subscriptionProviderName.js';
+import { isGeneratedSubscriptionProviderName, pluginEngineContainerName } from '../../shared/subscriptionProviderName.js';
 import { pluginQuotaWindowKind, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
 import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 import { formatModelShort, usageModelIdentity } from '../../shared/usageModelLabel.js';
@@ -253,26 +253,40 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     }
     return paygSource(provider);
   });
-  const pluginEngineReads = pluginEngines.map(async (engine): Promise<MenubarSubscriptionInput[]> => {
-    if (engine.suspended || engine.availability.state === 'unavailable' || !engine.reportsUsage) return [];
+  const pluginEngineReads = pluginEngines.map(async (engine) => {
+    if (engine.suspended || engine.availability.state === 'unavailable' || !engine.reportsUsage) return { engine, pool: null, sources: [] as MenubarSubscriptionInput[] };
     if (engine.accounts?.methods.length) {
       const pool = await safe(`plugin-pool:${engine.key}`, async () => deps.readPluginEnginePool?.(engine.providerId), null);
-      if (!pool) return [];
-      const base = engine.accountProviderOf && pluginEngines.find(view => view.key === engine.accountProviderOf);
-      const displayEngine = base ? { ...engine, name: base.name } : engine;
-      localPools.push({ providerId: engine.providerId, accounts: pluginEnginePoolRoutingAccounts(displayEngine, pool, deps.nowMs) });
-      // A detached provider's generated name can contain its literal login. Only the
-      // account field goes through the panel and widget's privacy mask.
-      return pluginEnginePoolSources(
-        displayEngine,
-        pool, deps.nowMs, 'local',
-        accountId => deps.readLocalPluginAccountQuotaModels?.(engine.accountProviderOf ?? engine.key, accountId, deps.nowMs) ?? [],
-      );
+      return { engine, pool, sources: null };
     }
     const usage = await safe(`plugin:${engine.key}`, async () => deps.readPluginEngineUsage?.(engine.key, engine.providerId), null);
-    return usage ? [pluginEngineSource(engine, usage, deps.nowMs)] : [];
+    return { engine, pool: null, sources: usage ? [pluginEngineSource(engine, usage, deps.nowMs)] : [] };
   });
-  for (const source of [...(await Promise.all(subscriptionReads)).flat(), ...(await Promise.all(pluginEngineReads)).flat()]) {
+  const pluginReads = await Promise.all(pluginEngineReads);
+  const familyActive = new Map<string, number>();
+  for (const read of pluginReads) {
+    if (!read.pool) continue;
+    const key = read.engine.accountProviderOf ?? read.engine.key;
+    familyActive.set(key, (familyActive.get(key) ?? 0) + signedInPluginAccounts(read.pool));
+  }
+  const pluginSources = pluginReads.flatMap(read => {
+    if (!read.pool) return read.sources ?? [];
+    const base = read.engine.accountProviderOf
+      ? pluginEngines.find(view => view.key === read.engine.accountProviderOf)
+      : undefined;
+    const family = familyActive.get(read.engine.accountProviderOf ?? read.engine.key) ?? 0;
+    const engineKey = read.engine.accountProviderOf ?? read.engine.key;
+    const named = pluginEngineQuotaView(read.engine, base, family);
+    localPools.push({
+      providerId: read.engine.providerId,
+      accounts: pluginEnginePoolRoutingAccounts(named, read.pool, deps.nowMs),
+    });
+    return pluginEnginePoolSources(
+      named, read.pool, deps.nowMs, 'local',
+      accountId => deps.readLocalPluginAccountQuotaModels?.(engineKey, accountId, deps.nowMs) ?? [],
+    );
+  });
+  for (const source of [...(await Promise.all(subscriptionReads)).flat(), ...pluginSources]) {
     if (source) sources.push(source);
   }
 
@@ -1400,6 +1414,47 @@ export function zhipuSource(provider: ProviderView, result: ProviderAccountUsage
   };
 }
 
+/** The plugin's own name, stripping only a trailing generated account suffix after " · ". */
+function pluginBrand(
+  declared: string | undefined,
+  fallback: string,
+  identities: readonly (string | undefined | null)[] = [],
+): string {
+  const raw = declared?.trim() ?? '';
+  if (raw) {
+    const base = pluginEngineContainerName({ name: raw }, identities);
+    if (base && !base.includes('@')) return base;
+  }
+  return fallback.includes('@') ? '' : fallback;
+}
+
+function signedInPluginAccounts(pool: SubscriptionPoolView): number {
+  return pool.accounts.filter(account =>
+    !account.paused && (account.status === 'ready' || account.status === 'limited')).length;
+}
+
+/**
+ * A provider taken out of an engine gets a generated name that can contain the login. Use the
+ * base brand for that generated name, but keep a name the user set on the taken-out provider
+ * (still anchoring declaredName to the base engine's own brand so unmasked brand reads never
+ * inherit a generated account suffix). Borrow the base engine's chosen name only when it is the
+ * family's only signed-in account.
+ */
+function pluginEngineQuotaView(
+  engine: PluginEngineView, base: PluginEngineView | undefined, familyActive: number,
+): PluginEngineView {
+  if (!base) return engine;
+  if (engine.declaredName) {
+    const baseBrand = (base.declaredName ?? base.name).trim();
+    return baseBrand ? { ...engine, declaredName: baseBrand } : engine;
+  }
+  return {
+    ...engine,
+    name: base.name,
+    ...(familyActive === 1 && base.declaredName ? { declaredName: base.declaredName } : {}),
+  };
+}
+
 /** Full per-account routing/health projection for a configured plugin-engine account pool. */
 export function pluginEnginePoolRoutingAccounts(
   engine: PluginEngineView,
@@ -1432,17 +1487,41 @@ export function pluginEnginePoolSources(
   if (pool.providerId !== engine.providerId) return [];
   const baseKey = engine.accountProviderOf ?? engine.key;
   const baseId = pluginEngineProviderId(baseKey);
+  const active = pool.accounts.filter(account =>
+    !account.paused && (account.status === 'ready' || account.status === 'limited'));
+  // A name the user gave this engine replaces the email prefix, same as a renamed subscription
+  // provider. Several accounts stay distinguishable, so only a single account inherits it.
+  const customEngineName = engine.declaredName ? engine.name.trim() : '';
+  const poolIdentities = pool.accounts.flatMap(account => [
+    typeof account.signedInIdentity === 'string' ? account.signedInIdentity : null,
+    typeof account.identity === 'string' ? account.identity : null,
+  ]);
   return pool.accounts.flatMap(account => {
     if (account.paused || (account.status !== 'ready' && account.status !== 'limited')) return [];
     const usage = parseGhostHarnessUsage(account.usage?.plugin);
     if (!usage) return [];
     const source = pluginEngineSource(engine, usage, nowMs, scopeKey);
     if (!source.windows.length && !source.balances?.length) return [];
+    const accountLabel = typeof account.label === 'string' ? account.label.trim() : '';
+    const label = accountLabel || (active.length === 1 ? customEngineName : '');
+    const identities = [
+      typeof account.signedInIdentity === 'string' ? account.signedInIdentity : null,
+      typeof account.identity === 'string' ? account.identity : null,
+      ...poolIdentities,
+    ];
+    // Brand is read unmasked. A taken-out provider's declared name is "Plugin · login", so strip
+    // only the trailing account suffix while keeping any " · " inside the plugin's own name.
+    const brand = customEngineName.includes('@')
+      ? pluginBrand(engine.declaredName, source.brand, identities)
+      : source.brand;
     const focusModels = readLocalModels?.(account.id);
     return [{
       ...source,
       id: account.id === 'default' ? baseId : `${baseId}:account:${account.id}`,
+      brand,
       account: typeof account.identity === 'string' ? account.identity.trim() || null : null,
+      ...(customEngineName ? { providerName: customEngineName } : {}),
+      ...(label ? { label } : {}),
       plan: typeof account.plan === 'string' ? account.plan : null,
       accountKeys: [`plugin:account:${scopeKey}:${baseKey}:${account.id}`],
       pooled: true,

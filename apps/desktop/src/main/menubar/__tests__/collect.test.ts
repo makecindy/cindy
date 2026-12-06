@@ -16,6 +16,7 @@ import {
   dayKeysEndingAt,
   distinctRemoteSubscriptions,
   paygSource,
+  pluginEnginePoolSources,
   pluginEngineSource,
   type MenubarCollectDeps,
   modelDisplayNames,
@@ -396,6 +397,137 @@ describe('collectMenubarInputs', () => {
     });
     expect(remote.incomplete).toBe(false);
     expect(remote.sources.map(row => [row.id, row.account])).toEqual([['remote:peer:' + ids[0], alpha.identity]]);
+  });
+
+  // Owner request: a plugin engine renamed in Settings still showed the login email prefix on its
+  // quota tube. Real entry: collectMenubarInputs -> buildMenubarView. Minimal failing input: one
+  // Antigravity account whose engine name is the user's, not the plugin's. Tier: unit.
+  it('uses a renamed plugin engine name instead of the account email prefix', async () => {
+    const engine = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
+      name: 'Gemini', declaredName: 'Antigravity', reportsUsage: true as const,
+      availability: { state: 'available' as const }, models: [], permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const account = {
+      id: 'default', identity: 'prickywy@example.test', plan: 'Pro', paused: false, running: 0,
+      status: 'ready' as const, limit: 1, weight: 1, directory: '',
+      usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
+    };
+    const view = await panel(deps({
+      listProviders: async () => [],
+      listPluginEngines: async () => [engine],
+      readPluginEnginePool: async () => ({ providerId: engine.providerId, configured: true, strategy: 'rotate', accounts: [account] }),
+    }));
+    expect(view.sources.map(source => source.name)).toEqual(['Gemini']);
+    expect(view.headlinePrimary).toContain('Gemini');
+    expect(view.manage.map(row => row.title)).toEqual(['Gemini']);
+    expect(view.details['acp-plugin:agy:agy']?.facts.find(fact => fact.label === 'Account')?.value).toBe('prickywy@example.test');
+  });
+
+  // Review #14695: a name set on a provider taken out of the engine must not be replaced by the
+  // base brand, and a renamed engine must not be copied onto every split account. Real entry:
+  // collectMenubarInputs -> buildMenubarView. Tier: unit.
+  it('keeps a taken-out plugin provider name and does not copy a renamed engine onto split accounts', async () => {
+    const base = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
+      name: 'Antigravity', reportsUsage: true as const, availability: { state: 'available' as const },
+      models: [], permissionModes: [], defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const account = (id: string, identity: string) => ({
+      id, identity, plan: 'Pro', paused: false, running: 0, status: 'ready' as const, limit: 1, weight: 1, directory: '',
+      usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
+    });
+    const pool = (providerId: string, accounts: ReturnType<typeof account>[]) =>
+      ({ providerId, configured: true, strategy: 'rotate' as const, accounts });
+    const work = {
+      ...base, key: base.key + '~work', providerId: base.providerId + '~work', accountProviderOf: base.key,
+      name: 'Work', declaredName: 'Antigravity',
+    };
+    const renamed = await panel(deps({
+      listProviders: async () => [],
+      listPluginEngines: async () => [base, work],
+      readPluginEnginePool: async id => pool(id, id === work.providerId ? [account('work', 'ada@example.test')] : []),
+    }));
+    expect(renamed.sources.map(source => source.name)).toEqual(['Work']);
+
+    const gemini = { ...base, name: 'Gemini', declaredName: 'Antigravity' };
+    const split = {
+      ...gemini, key: gemini.key + '~split', providerId: gemini.providerId + '~split', accountProviderOf: gemini.key,
+      name: 'Gemini · bra@example.test', declaredName: undefined,
+    };
+    const divided = await panel(deps({
+      listProviders: async () => [],
+      listPluginEngines: async () => [gemini, split],
+      readPluginEnginePool: async id => pool(id, [account(id === split.providerId ? 'bravo' : 'alpha', id === split.providerId ? 'bra@example.test' : 'ada@example.test')]),
+    }));
+    expect(divided.sources.map(source => source.name).sort()).toEqual(['Gemini', 'bra']);
+  });
+
+  // Issue #14759 & review #14695: a taken-out provider's declared name is "Plugin · login", and
+  // the settings rename is a different email. Real entry: collectMenubarInputs -> buildMenubarView
+  // and the widget snapshot. Privacy must hide both emails and any mismatched live identity while
+  // keeping internal " · " segments in the plugin's own brand name. Tier: unit.
+  it.each([
+    { pluginName: 'Antigravity', declaredSuffix: 'ada@example.test', mismatchedLive: null },
+    { pluginName: 'Acme · Pro', declaredSuffix: 'ada@example.test', mismatchedLive: null },
+    { pluginName: 'Acme · Pro', declaredSuffix: 'Actual Person', mismatchedLive: 'Actual Person' },
+  ])('masks an email set as a taken-out plugin provider name ($pluginName, suffix=$declaredSuffix)', async ({
+    pluginName, declaredSuffix, mismatchedLive,
+  }) => {
+    const login = 'ada@example.test';
+    const chosen = 'work@example.test';
+    const base = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
+      name: pluginName, reportsUsage: true as const, availability: { state: 'available' as const },
+      models: [], permissionModes: [], defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const work = {
+      ...base, key: base.key + '~work', providerId: base.providerId + '~work', accountProviderOf: base.key,
+      name: chosen, declaredName: `${pluginName} · ${declaredSuffix}`,
+    };
+    const workPool: SubscriptionPoolView = {
+      providerId: work.providerId, configured: true, strategy: 'rotate',
+      accounts: [
+        ...(mismatchedLive ? [{
+          id: 'first', identity: 'expected@example.test', signedInIdentity: mismatchedLive,
+          paused: false, running: 0, status: 'signed-out' as const, limit: 1, weight: 1, directory: '',
+        }] : []),
+        {
+          id: 'work', identity: login, ...(mismatchedLive ? {} : { plan: 'Pro' }), paused: false, running: 0,
+          status: 'ready' as const, limit: 1, weight: 1, directory: '',
+          usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
+        },
+      ],
+    };
+    const raw = (key: string) => rawMainString(key, 'en');
+    const collected = await collectMenubarInputs(deps({
+      listProviders: async () => [],
+      listPluginEngines: async () => [base, work],
+      readPluginEnginePool: async id => id === work.providerId
+        ? workPool
+        : { providerId: id, configured: true, strategy: 'rotate' as const, accounts: [] },
+    }));
+    const view = buildMenubarView({
+      ...collected,
+      nowMs: NOW, locale: 'en', moneySymbol: '$',
+      settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy: true },
+      harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    });
+    const shown = JSON.stringify({ view, widget: buildUsageWidgetSnapshot(view, NOW, raw) });
+    expect(collected.sources.map(source => source.kind === 'subscription' ? source.brand : null)).toEqual([pluginName]);
+    expect(pluginEnginePoolSources(work, workPool, NOW).map(source => source.brand)).toEqual([pluginName]);
+    expect(view.sources.map(source => source.name)).toEqual(['w•••k@example.test']);
+    expect(view.sources[0]?.accessibilityLabel).toContain(pluginName);
+    expect(view.details[view.sources[0]!.id]?.actionLabel).toBe('Start a task with w•••k@example.test');
+    expect(shown).not.toContain(login);
+    expect(shown).not.toContain(chosen);
+    if (mismatchedLive) expect(shown).not.toContain(mismatchedLive);
   });
 
   it.each([
