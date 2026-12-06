@@ -228,6 +228,7 @@ import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-c
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
+import { createHostAssemblyContext } from './assembly/context.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -2874,6 +2875,8 @@ const botDirectory = createHostBotProfiles({
     ipcLog.warn('provider projection unavailable while reading companion directory', { error: String(error) });
   },
 });
+/** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
+const hostAssemblyContext = createHostAssemblyContext({ profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable });
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
@@ -3110,7 +3113,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     refreshCodexMcpEnvironment: reason =>
       agentGraph ? agentGraph.refreshCodexMcpEnvironment(reason) : Promise.resolve({ codexMcpRefreshed: true }),
     getGhostSetupInteractionBridge: () => plugins?.authorization.bridge ?? null,
-  }),
+  }, hostAssemblyContext),
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
   allowOwnerDrainSettlement: () => nativeSkillDraining?.('owner') ?? false,
