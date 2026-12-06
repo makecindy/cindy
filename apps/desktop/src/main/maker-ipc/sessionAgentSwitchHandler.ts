@@ -1463,7 +1463,19 @@ async function noteLandedUserRouteSelection(
   intent: PendingAgentSwitchIntent,
 ): Promise<void> {
   if (intent.runtimeSource === 'agent') {
-    await deps.onAgentRouteSelectionLanded?.(sessionId);
+    try {
+      await deps.onAgentRouteSelectionLanded?.(sessionId);
+    } catch (err) {
+      deps.log.warn('failed to retire scheduled baseline after landed Agent route', {
+        sessionId,
+        err: err instanceof Error ? err.message : String(err),
+      });
+      // The switch can clear pending during its same-engine no-op before this
+      // durable cleanup runs. Restore the full Agent intent so another send can
+      // retry baseline retirement instead of restoring the stale route.
+      if (!deps.pendingSwitches?.get(sessionId)) deps.pendingSwitches?.set(sessionId, intent);
+      throw new UserRouteSelectionMarkerError(err);
+    }
     return;
   }
   if (!isUserPendingAgentSwitchIntent(intent)) return;
