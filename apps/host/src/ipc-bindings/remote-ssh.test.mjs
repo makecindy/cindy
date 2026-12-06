@@ -628,7 +628,7 @@ async function codexFixture(t) {
           ? { data: [{ model: 'fixture-default', displayName: 'Default', isDefault: true, description: 'Fixture model',
             supportedReasoningEfforts: [{ reasoningEffort: 'xhigh' }], defaultReasoningEffort: 'xhigh',
             additionalSpeedTiers: ['fast', 'ultrafast'] }], nextCursor: null }
-          : { data: [{ model: 'fixture-other', displayName: 'Other' }], nextCursor: 'page-2' };
+          : { data: [{ model: 'fixture-other', displayName: 'Other', defaultReasoningEffort: 'minimal' }], nextCursor: 'page-2' };
         break;
       default: assert.fail('unexpected Codex RPC ' + method);
     }
@@ -676,6 +676,7 @@ test('Host SSH Codex catalog reads a ready daemon and the embedded model project
   assert.equal(provider.models.codex[0].supportsFastMode, true);
   assert.equal(provider.models.codex[0].supportsUltrafastMode, true);
   assert.equal(provider.models.codex[1].defaultEffort, null);
+  assert.equal(provider.models.codex[1].discoveredMetadata.defaultEffort, 'minimal');
   assert.ok(!JSON.stringify(provider).includes('fixture@example.invalid'));
   assert.deepEqual(remote.calls.filter(value => typeof value === 'object').map(value => value.method),
     ['initialize', 'account/read', 'model/list', 'model/list']);

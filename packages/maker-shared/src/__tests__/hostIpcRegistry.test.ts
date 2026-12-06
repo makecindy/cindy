@@ -114,7 +114,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:provider:run-location:set': '52420ad15034556f',
   'maker:remote-ssh:connect': 'a4450a4ba138d3e4',
   'maker:remote-ssh:disconnect': '13b6980eaef9a2d8',
-  'maker:remote-ssh:list-codex-models': '2fa514c77440e010',
+  'maker:remote-ssh:list-codex-models': '9eb252ac436accfd',
   'maker:schedule:create': '9bf501c03524f210',
   'maker:schedule:create:v2': '085f2245eac16a6e',
   'maker:schedule:delete': '24b20d52f7849809',
@@ -310,7 +310,7 @@ describe('host IPC registry', () => {
     const model = {
       id: 'fixture-model', name: 'Fixture', group: 'gpt', sortOrder: 0, contextWindow: 272_000,
       efforts: [], defaultEffort: null, status: 'active', defaultEnabled: true,
-      supportsUltrafastMode: false, discoveredMetadata: {},
+      supportsUltrafastMode: false, discoveredMetadata: { defaultEffort: 'minimal' },
     };
     const provider = {
       id: 'openai', name: 'Codex', source: 'builtin', connected: true, agents: ['codex'],
@@ -324,6 +324,8 @@ describe('host IPC registry', () => {
       .toBe('value[0].models.codex[0].id must be a string');
     expect(checkHostIpcValue(result, [{ ...provider, models: { codex: [{ ...model, effort: 'low' }] } }]))
       .toBe('value[0].models.codex[0].effort is not part of the contract');
+    expect(checkHostIpcValue(result, [{ ...provider, models: { codex: [{ ...model, defaultEffort: 'minimal' }] } }]))
+      .toBe('value[0].models.codex[0].defaultEffort is not an allowed value');
   });
 
   it('checks the plugin author result fields without requiring optional server fields', () => {

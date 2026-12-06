@@ -32,6 +32,21 @@ const RESULT_FIELDS = {
 export const REMOTE_SSH_RESULT_FIELDS = {
   'maker:remote-ssh:connect': RESULT_FIELDS,
   'maker:remote-ssh:disconnect': RESULT_FIELDS,
+  'maker:remote-ssh:list-codex-models': {
+    'result[]': { id: 'required', name: 'required', source: 'required', connected: 'required',
+      agents: 'required', auth: 'required', routing: 'required', models: 'required' },
+    'result[].auth': { method: 'required', native: 'required' },
+    'result[].routing': { codex: 'required' },
+    'result[].routing.codex': { upstream: 'required', authStrategy: 'required' },
+    'result[].models': { codex: 'required' },
+    'result[].models.codex[]': { id: 'required', name: 'required', group: 'required', sortOrder: 'required',
+      description: 'optional', contextWindow: 'required', efforts: 'required', defaultEffort: 'required',
+      status: 'required', defaultEnabled: 'required', supportsFastMode: 'optional', supportsUltrafastMode: 'required',
+      effortDisplayNames: 'optional', discoveredMetadata: 'required' },
+    'result[].models.codex[].effortDisplayNames': { xhigh: 'required' },
+    'result[].models.codex[].discoveredMetadata': { name: 'optional', description: 'optional',
+      efforts: 'optional', defaultEffort: 'optional', supportsFastMode: 'optional' },
+  },
 } as const satisfies HostIpcResultFields;
 
 function project(snapshot: HostSnapshot | null) {

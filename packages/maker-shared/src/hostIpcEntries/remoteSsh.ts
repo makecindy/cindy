@@ -21,7 +21,8 @@ const RESULT: HostIpcSchema = { type: 'object', properties: {
   } },
 } };
 
-const CODEX_EFFORT: HostIpcSchema = { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] };
+const CODEX_EFFORT_VALUES = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+const CODEX_EFFORT: HostIpcSchema = { type: 'string', enum: CODEX_EFFORT_VALUES };
 const CODEX_EFFORTS: HostIpcSchema = { type: 'array', items: CODEX_EFFORT };
 const CODEX_MODEL: HostIpcSchema = { type: 'object', properties: {
   id: { type: 'string' },
@@ -41,7 +42,7 @@ const CODEX_MODEL: HostIpcSchema = { type: 'object', properties: {
     name: { type: 'string', optional: true },
     description: { type: 'string', optional: true },
     efforts: { ...CODEX_EFFORTS, optional: true },
-    defaultEffort: { ...CODEX_EFFORT, optional: true, nullable: true },
+    defaultEffort: { type: 'string', enum: ['minimal', ...CODEX_EFFORT_VALUES], optional: true, nullable: true },
     supportsFastMode: { type: 'boolean', optional: true },
   } },
 } };
