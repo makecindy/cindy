@@ -67,6 +67,40 @@ describe('my questions', () => {
     expect(currentMyQuestion(questions, items, { atEnd: false, anchor: { key: 'message-guest', viewportOffset: -20 } })).toBe('first');
     expect(currentMyQuestion(questions, items, { atEnd: true, anchor: null })).toBe('phone');
   });
+  // Unit / DESIGN.md 提问导航: session-origin previews show the request, not
+  // the provenance heading that normalization retains in the chat body.
+  it('previews the delegated request from a session-origin envelope without exposing metadata', () => {
+    const origin = { origin: { kind: 'session', senderSessionId: 'other' } };
+    const envelope = [
+      '[Source] Original words are context; the current request is in the Agent supplement.',
+      'User’s original words:"Review the log"',
+      'Agent supplement:"Check the failure\\nThen report back"',
+    ].join('\n');
+    const items = buildMobileMessageRenderItems([
+      message({ id: 'forwarded', role: 'user', content: envelope, agentMeta: origin }),
+      message({ id: 'structured', role: 'user', content: { text: envelope, images: [], files: [] }, agentMeta: origin }),
+      message({ id: 'plain', role: 'user', content: 'Plain delegated question', agentMeta: origin }),
+      message({ id: 'context', role: 'user', content: [
+        '[来源] 原话', '用户原话："看看日志"', 'Agent补充：""',
+      ].join('\n'), agentMeta: origin }),
+    ]);
+    // The full chat still renders provenance and both texts; only the directory
+    // preview chooses the readable current request.
+    expect(items[0]).toMatchObject({
+      type: 'message',
+      message: { body: [
+        '[Source] Original words are context; the current request is in the Agent supplement.',
+        '', 'User’s original words:', '', 'Review the log', '', 'Agent supplement:', '',
+        'Check the failure', 'Then report back',
+      ].join('\n') },
+    });
+    expect(deriveMyQuestions(items).map(q => [q.clientId, q.preview, q.isOwn])).toEqual([
+      ['forwarded', 'Check the failure', false],
+      ['structured', 'Check the failure', false],
+      ['plain', 'Plain delegated question', false],
+      ['context', '看看日志', false],
+    ]);
+  });
   // Unit / iOS native details: a glyph describes an attachment-only question,
   // not every message that happens to carry an attachment. Mixed files use file glyph.
   it('distinguishes image-only and mixed attachment previews from text questions', () => {

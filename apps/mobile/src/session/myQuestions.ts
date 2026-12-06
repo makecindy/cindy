@@ -1,6 +1,6 @@
 import { isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, parseOrcaCommunicationContent, promptPreviewLine, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
 import { sharedTaskAuthorName } from '@cindy/maker-shared';
-import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
+import { forwardedRequestPreviewText, sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import type { NormalizedRemoteMessage } from './messageNormalize';
 import type { MobileMessageRenderItem } from './messageRenderModel';
 import type { MessageReadingPosition } from './messageReadingPosition';
@@ -44,8 +44,14 @@ export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): My
     const orca = parseOrcaCommunicationContent(rawContent ?? '');
     const isOwn = isOwnQuestion({ sourcePlugin: m.sourcePlugin, sharedAuthorName: sharedTaskAuthorName(meta),
       automationOrigin, hookSource }, orca);
-    let preview = promptPreviewLine(resolveUserDisplayText({ content: m.body, hookSource,
-      automationOrigin: rawOrigin && typeof rawOrigin.kind === 'string' ? { kind: rawOrigin.kind } : undefined }, orca), isOwn);
+    // Normalization has already expanded session-origin envelopes in body; draftBody
+    // holds the original readable input (also when content was a structured user payload).
+    // The preview needs the delegated request, not the first provenance heading.
+    const visibleText = rawOrigin?.kind === 'session' && !hookSource && !orca
+      ? forwardedRequestPreviewText(m.draftBody ?? m.body)
+      : resolveUserDisplayText({ content: m.body, hookSource,
+        automationOrigin: rawOrigin && typeof rawOrigin.kind === 'string' ? { kind: rawOrigin.kind } : undefined }, orca);
+    let preview = promptPreviewLine(visibleText, isOwn);
     // Only attachment-only questions get a glyph; mixed attachments use a generic file.
     const attachmentKind = !preview && m.attachments?.length
       ? (m.attachments.every(a => a.kind === 'image') ? 'image' : 'file') : undefined;
