@@ -1823,13 +1823,16 @@ function invalidateKnownPluginEngineCataloguesForResume(): void {
       // ignore malformed key
     }
   }
-  // 只发过 `op: 'locations'`、还没有任何引擎条目的电脑在上面两张表里都不在，但它同样会把
-  // 后台期间丢掉的分享变化留在旧位置清单上：整台电脑失效一次，读回来的分享才能在回前台
-  // 后重新出现（#14511 审查 P2）。
-  for (const hostId of new Set([...controlledLocationsCache.keys(), ...controlledLocationsInFlight.keys()])) {
-    if (controlledHostIds.has(hostId)) continue;
+  // 位置清单要按电脑整条失效：只发过 `op: 'locations'` 的电脑在上面两张表里都不在；而已经有
+  // 引擎条目的电脑，按来源失效不会动位置代次（来源已经在旧位置清单里时那条分支直接返回），
+  // 后台期间新加的分享同样读不回来。两类都要覆盖（#14511 审查 P2）。
+  for (const hostId of new Set([
+    ...controlledHostIds,
+    ...controlledLocationsCache.keys(),
+    ...controlledLocationsInFlight.keys(),
+  ])) {
     pendingResumeNotifyHostIds.add(hostId);
-    invalidateControlledPluginEnginesCache(hostId, undefined, { deferNotify: true });
+    invalidateControlledLocationsForResume(hostId);
   }
   if (pendingResumeNotifyDeviceIds.size === 0 && pendingResumeNotifyHostIds.size === 0) return;
   scheduleCoalescedInvalidationNotify('resume', () => {
@@ -1936,6 +1939,22 @@ export function invalidatePluginEnginesCache(deviceId: string, options?: { defer
       }
     }
   });
+}
+
+/**
+ * 回前台补读只要位置清单时用：整台电脑的位置代次前进一次，在飞的那条请求因此排上补读。
+ * 引擎条目按来源失效（见 `invalidateControlledPluginEnginesCache`），但来源已经出现在位置
+ * 清单里时那条路径不动位置代次，新加进来的分享就永远读不回来。
+ */
+function invalidateControlledLocationsForResume(controlledDeviceId: string): void {
+  controlledLocationsInvalidationGen.set(
+    controlledDeviceId,
+    (controlledLocationsInvalidationGen.get(controlledDeviceId) ?? 0) + 1,
+  );
+  controlledLocationsReadAt.delete(controlledDeviceId);
+  if (controlledLocationsInFlight.has(controlledDeviceId)) {
+    controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
+  }
 }
 
 /** Mark routed plugin-engine caches stale for a controlled task computer (scoped to one source when provided). */

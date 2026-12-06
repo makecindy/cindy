@@ -9,7 +9,7 @@
  * - 规则依据：回前台补读要覆盖「还没有任何引擎条目、只有位置请求在飞」的电脑，否则那台电脑的
  *   分享来源会一直缺席到用户重开选择器（#14511）。
  * - 现有覆盖缺口：相邻用例只覆盖了带引擎条目的 host（`controlledCache`/`controlledInFlight`），
- *   没有覆盖只有 `controlledLocationsInFlight` 的 host。
+ *   没有覆盖位置清单；这里让同一台电脑既有引擎条目、又有在飞的位置请求。
  * - 最小失败输入：discoverAll 打开时 locations 请求在飞 → 退到后台 → 回前台 → 那条请求以
  *   `DEVICE_LINK_TIMEOUT` 失败。
  * - tier：unit（注入 invoke + fake timers，React hook 渲染）。
@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
+  loadControlledPluginEngines,
   MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
   setMobileAppForegroundForPluginEngines,
   useControlledRemotePluginEngines,
@@ -50,6 +51,14 @@ describe('resuming with only a locations read in flight', () => {
   });
 
   it('re-reads the locations the background stay could have missed', async () => {
+    // 这台电脑同时有引擎目录条目：按来源失效不会动位置代次，位置清单仍要整条重读。
+    await act(async () => {
+      await loadControlledPluginEngines(HOST, 'studio', vi.fn(async () => []) as unknown as RemoteInvoke, {
+        force: true,
+        isActive: () => true,
+      });
+    });
+
     let rejectLocations!: (error: Error) => void;
     const invoke = vi.fn((...args: unknown[]) => {
       if (!isLocationsCall(args)) return Promise.resolve([]);
@@ -78,6 +87,42 @@ describe('resuming with only a locations read in flight', () => {
     await act(async () => {
       rejectLocations(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
       await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 10);
+    });
+
+    expect(locationsCalls()).toBe(2);
+    view.unmount();
+  });
+
+  // 同一台电脑已经读过位置清单（来源 'studio' 在册）且有自己的引擎目录：按来源失效不会动
+  // 位置代次，回前台仍然要整条重读，否则后台期间新加的分享不会出现。
+  it('re-reads a known locations list after a real background stay', async () => {
+    const invoke = vi.fn((...args: unknown[]) => {
+      const [, , payload] = args as [string, string, Array<{ op?: string }>];
+      if (payload?.[0]?.op === 'locations') {
+        return Promise.resolve({ locations: [{ agentDeviceId: 'studio', name: 'Studio Mac' }] });
+      }
+      return Promise.resolve([]);
+    }) as unknown as LocationsInvoke;
+
+    const view = renderHook(() => useControlledRemotePluginEngines({
+      controlledDeviceId: HOST,
+      enabled: true,
+      pushRefreshActive: true,
+      discoverAll: true,
+      invoke,
+      connectionEpoch: 0,
+    }));
+
+    await act(async () => { await Promise.resolve(); });
+    const locationsCalls = () => invoke.mock.calls.filter((args) => isLocationsCall(args)).length;
+    const engineCalls = () => invoke.mock.calls.length - locationsCalls();
+    expect(locationsCalls()).toBe(1);
+    expect(engineCalls()).toBe(1);
+
+    await act(async () => { setMobileAppForegroundForPluginEngines(false); });
+    await act(async () => {
+      setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
       await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 10);
     });
 
