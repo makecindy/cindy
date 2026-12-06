@@ -19610,7 +19610,7 @@
       "unknown": "Ainda sem dados",
       "continueHint": "Continue. Ainda não é necessário ajustar.",
       "unknownHint": "A utilização atual é apresentada quando o modelo a comunica.",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · {{remaining}} restantes",
       "compact": "Compactar contexto",
       "compactHelp": "Resumir o conteúdo anterior para libertar espaço. Alguns detalhes podem ser omitidos.",
       "adjust": "Ajustar janela",

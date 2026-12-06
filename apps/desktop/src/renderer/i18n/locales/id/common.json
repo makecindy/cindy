@@ -19393,7 +19393,7 @@
       "unknown": "Belum ada data",
       "continueHint": "Bisa lanjut mengobrol, belum perlu penyesuaian.",
       "unknownHint": "Penggunaan saat ini muncul setelah model mengirim data penggunaan.",
-      "tokens": "{{used}} / {{total}} token",
+      "tokens": "{{used}} / {{total}} token · tersisa {{remaining}}",
       "compact": "Padatkan konteks",
       "compactHelp": "Ringkas isi sebelumnya untuk mengosongkan ruang. Sebagian detail mungkin dihilangkan.",
       "adjust": "Sesuaikan jendela",
