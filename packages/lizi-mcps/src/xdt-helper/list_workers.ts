@@ -2,11 +2,12 @@
  * xdt-helper/list_workers.ts —— 列出当前 workflow 所有 worker。
  */
 
+import { z } from 'zod';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult, ControlWorkerEngine } from '../lizi_xdtHelperMcpServer.js';
-import { readWorkerCreationBatches, type WorkerBatchContext } from './create_workers.js';
+import { readWorkerCreationBatches, waitForWorkerCreationBatch, type WorkerBatchContext } from './create_workers.js';
 import { okPayload, errorPayload } from './_payload.js';
 
 export interface WorkerSummary {
@@ -44,13 +45,14 @@ export function registerListWorkersTool(
     name: 'list_workers',
     category: 'control',
     description: DESCRIPTION,
-    inputShape: {},
-    handler: async () => {
+    inputShape: { wait_for_batch: z.string().uuid().optional().describe('等待当前 Lead 的指定创建批次结算，最多 25 秒；仍为 in_progress 时继续用同一 ID 等待。') },
+    handler: async ({ wait_for_batch }) => {
       const ctx = deps.getSessionContext?.() ?? deps;
       if (!ctx.sessionId) {
         return errorPayload('LEAD_NOT_SUPPORTED', '当前 session 类型不支持作为 Lead。');
       }
       const store = deps.getWorkerBatchStore?.();
+      if (wait_for_batch) await waitForWorkerCreationBatch(store, ctx.sessionId, wait_for_batch);
       const result = await deps.listWorkers({ leadSessionId: ctx.sessionId });
       if (!result.ok) {
         if (result.errorCode === 'HOST_NOT_READY') {

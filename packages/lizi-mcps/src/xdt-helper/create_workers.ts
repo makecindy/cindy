@@ -151,7 +151,7 @@ function buildUserReport(params: {
 // Only slow calls need a retrievable receipt. Key by the authenticated Lead so a
 // replacement MCP connection can recover it without knowing the lost batch ID.
 type BatchReceipt = { batch_id: string; status: string; results: object[]; user_report: string };
-type StoredReceipt = BatchReceipt | (() => BatchReceipt);
+type StoredReceipt = BatchReceipt | { snapshot: () => BatchReceipt; settled: AbortSignal };
 type BatchStore = Map<string, Map<string, StoredReceipt>>;
 /** Construct once at host composition and share across MCP engines. A database
  * owner generation identifies the receipt scope even when session IDs coincide. */
@@ -176,7 +176,22 @@ export interface WorkerBatchContext {
 }
 
 export function readWorkerCreationBatches(store: BatchStore | undefined, lead: string) {
-  return Array.from(store?.get(lead)?.values() ?? [], receipt => typeof receipt === 'function' ? receipt() : receipt);
+  return Array.from(store?.get(lead)?.values() ?? [], receipt => 'snapshot' in receipt ? receipt.snapshot() : receipt);
+}
+
+/** Wait on the existing batch, leaving room for MCP transport overhead. */
+export async function waitForWorkerCreationBatch(store: BatchStore | undefined, lead: string, id: string) {
+  const receipt = store?.get(lead)?.get(id);
+  if (!receipt || !('settled' in receipt) || receipt.settled.aborted) return;
+  await new Promise<void>(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      receipt.settled.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, 25_000);
+    receipt.settled.addEventListener('abort', finish, { once: true });
+  });
 }
 
 async function runBatch(
@@ -355,19 +370,20 @@ export function registerCreateWorkersTool(
         }),
         user_report: interrupted
           ? '本批创建中断，最后尝试项的创建与首单结果未确认。请核对后再操作。'
-          : '本批仍在按序创建。可通过 list_workers 查询逐项进度，请勿重复创建或派发。',
+          : '本批仍在按序创建。请在本轮用 list_workers 的 wait_for_batch 参数传入本 batch_id，取得终态后汇报，请勿重复创建或派发。',
       });
       // Keep the original per-item authority/context. Timing out the wait must
       // neither cancel admission nor start a second loop.
       let timer: ReturnType<typeof setTimeout>;
       let receipts: Map<string, StoredReceipt> | undefined;
+      const settled = new AbortController();
       const slow = new Promise<ToolPayloadResult>(resolve => {
         timer = setTimeout(() => {
           if (!slowBatches) return;
           receipts = slowBatches.get(lead) ?? new Map();
           slowBatches.set(lead, receipts);
           const snapshot = progress();
-          receipts.set(batchId, progress);
+          receipts.set(batchId, { snapshot: progress, settled: settled.signal });
           if (!holdCall) resolve(okPayload({ ...snapshot }));
         }, 15_000);
       });
@@ -382,6 +398,7 @@ export function registerCreateWorkersTool(
         receipts?.set(batchId, snapshot);
         return errorPayload('INTERNAL', snapshot.user_report, { ...snapshot });
       }).finally(() => {
+        settled.abort();
         clearTimeout(timer);
         if (receipts) {
           const retained = receipts;

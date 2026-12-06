@@ -93,6 +93,50 @@ describe('create_workers tool', () => {
     }
   });
 
+  // #16188: an empty team cannot wake the Lead. Follow the public progress
+  // receipt in the same turn, including a wait that crosses the transport budget.
+  it.each(['all failed', 'partial success', 'interrupted'])('returns the slow %s batch to its waiting Lead', async outcome => {
+    vi.useFakeTimers();
+    try {
+      const createWorker = vi.fn<CreateWorkerDeps['createWorker']>(async ({ label }) => {
+        await new Promise(resolve => setTimeout(resolve, 21_000));
+        if (label === 'worker_2' && outcome === 'interrupted') throw new Error('host disconnected');
+        if (label === 'worker_1' && outcome === 'partial success') return { ...created(1, 8), dispatched: true };
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'model unavailable for ' + label };
+      });
+      const store = createWorkerBatchStore(() => createWorker);
+      const registry = setup(createWorker, store);
+      const listWorkers = vi.fn(async () => ({ ok: true as const, workers: [] }));
+      registerListWorkersTool(registry, { sessionId: 'lead-1', getWorkerBatchStore: store, listWorkers });
+      const start = registry.call('create_workers', { workers: [worker(1), worker(2)] });
+      await vi.advanceTimersByTimeAsync(15_000);
+      const receipt = parse(await start);
+      expect(receipt.status).toBe('in_progress');
+      const wait = () => registry.call('list_workers', { wait_for_batch: receipt.batch_id });
+      const first = wait();
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(listWorkers).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(parse(await first).creation_batches[0].status).toBe('in_progress');
+      const second = wait();
+      await vi.advanceTimersByTimeAsync(2_000);
+      const final = parse(await second).creation_batches[0];
+      expect(final.batch_id).toBe(receipt.batch_id);
+      expect(final.status).toBe(outcome === 'interrupted' ? 'interrupted' : 'completed');
+      expect(final.results.map((r: {status: string}) => r.status)).toEqual([
+        outcome === 'partial success' ? 'created' : 'failed', outcome === 'interrupted' ? 'unknown' : 'failed',
+      ]);
+      if (outcome === 'all failed') {
+        expect(final.user_report).toContain('创建失败 2 个');
+        expect(final.results.map((r: {hint: string}) => r.hint)).toEqual(['model unavailable for worker_1', 'model unavailable for worker_2']);
+      }
+      expect(createWorker).toHaveBeenCalledTimes(2);
+      expect(listWorkers).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps an unacknowledged create separate from failures and admits the next request', async () => {
     const createWorker = vi.fn<CreateWorkerDeps['createWorker']>()
       .mockResolvedValueOnce({ ...created(1, 10), dispatched: undefined })
