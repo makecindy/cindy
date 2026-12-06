@@ -18,7 +18,7 @@ import { BOT_SKILL_MAX_BODY_BYTES, parseBotSkillFile, withBotSkillWrite } from '
 import { PROJECT_SETTINGS_GUIDE, PROJECT_SETTINGS_PATH, isStandardProjectSkill } from './botProjectSettingsGuide.js';
 import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './groupCollaborationSkillContent.js';
 
-export const TEAMMATE_TEMPLATE_VERSION = 11;
+export const TEAMMATE_TEMPLATE_VERSION = 12;
 /** What the project started from and which template files it still has untouched. */
 export const TEAMMATE_TEMPLATE_RECORD = path.join('.cindy', 'template.json');
 const PENDING_DIR = path.join('.cindy', 'template');
@@ -203,7 +203,7 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
     'AGENTS.md': [
       `# ${name} · project rules`,
       '',
-      `This folder is ${name}'s project. Everything in this file is loaded at the start of every task ${name} runs here, on every engine.`,
+      'This is your project. When a new native runtime starts here, your engine loads this project\'s rules. Sending another message in an already open conversation does not guarantee that changed rules are reloaded.',
       '',
       '## Talk here, work in tasks',
       '',
@@ -216,10 +216,11 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '',
       '## Improving how you work',
       '',
-      `- Write down how ${name} should work: steps, conventions, checklists, things to avoid.`,
-      `- ${name} may edit this file and the skills in \`.agents/skills/\` to improve its own way of working. Changes apply to the next task; versions are kept, so any edit can be reviewed and undone.`,
+      '- Write down how you should work: steps, conventions, checklists, things to avoid.',
+      '- You may edit this file and the skills in `.agents/skills/` to improve how you work. Versions are kept, so any edit can be reviewed and undone.',
+      '- To use changed project rules in the current conversation, explicitly reread the changed file. To load them when the runtime starts, ask the user to wait until current work finishes, use Restart buddy in buddy settings, then send the next user message in the same conversation. Restarting stops the current run and automatic continuation; it keeps the same conversation history, memory and files, preserves but pauses queued inputs, and does not automatically replay the previous request. The next user message starts a new native runtime; there is no need to restart Cindy or create another conversation.',
       `- In a skill that has a "${OWN_RULES_HEADING.replace(/^#+\s*/, '')}" section (such as hand-off), put changes in that section: Cindy replaces the rest of the skill when it updates its standard, and keeps that section.`,
-      '- Who the buddy is (name, personality, relationship) stays in its profile, not here.',
+      '- Your identity (name, personality, relationship) stays in your profile, not here.',
       '',
       SETTINGS_ROUTE,
       '',
