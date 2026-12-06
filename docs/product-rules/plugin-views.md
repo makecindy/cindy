@@ -1,7 +1,7 @@
 # 插件交互视图
 
 > **读取时机**：为插件或自定义 MCP 页面命名、设计新能力或调整跨设备体验之前
-> **适用路径**：`apps/desktop/src/renderer/cindy-brain/PluginUiView.tsx`、`apps/desktop/src/renderer/components/chat/McpAppCard.tsx`、`apps/mobile/src/session/McpAppCard.tsx`
+> **适用路径**：`apps/desktop/src/main/mcp-apps/**`、`packages/plugin-protocol/src/toolUi.ts`、`apps/desktop/src/renderer/cindy-brain/PluginUiView.tsx`、`apps/desktop/src/renderer/components/chat/McpAppCard.tsx`、`apps/mobile/src/session/McpAppCard.tsx`
 
 插件和自定义 MCP 共用的界面称为「交互视图」（Interactive view）；只指插件时称为「插件交互视图」（Plugin view）。沿用代码和 SDK 中的既有名称，包括 `mcpApps` 字段。
 
@@ -17,4 +17,4 @@
 
 这类能力由插件声明后才开启。安装确认列出声明的能力，用户无需逐项确认；已装插件升级时，新增这类声明无需重新批准。
 
-仅在本机生效的能力，远程电脑和手机必须提示「请在执行任务的电脑上使用」，不能只显示空白页面。
+仅在本机生效的能力，远程电脑和手机必须明确告诉用户这项能力在当前设备上不可用，并指明应在哪台电脑上使用，不能只显示空白页面。
