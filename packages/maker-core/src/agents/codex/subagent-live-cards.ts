@@ -40,7 +40,7 @@ import type { SubagentTranscriptEntry } from '@cindy/maker-shared/subagent-works
 import { normalizeDisplayCommand } from '@cindy/maker-shared/command-display';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { basenameRemotePath } from '@cindy/maker-shared/file-preview';
-import { isLikelyInternalThreadId } from '@cindy/maker-shared/tool-use-descriptor';
+import { formatWaitDuration, isLikelyInternalThreadId } from '@cindy/maker-shared/tool-use-descriptor';
 
 import { stripTerminalControlSequences } from '../shared/terminal-output.js';
 import { displayCommandForCommandExecution } from './command-display.js';
@@ -518,7 +518,20 @@ function extractSubagentToolActivity(
         ...(failed ? { error: 'failed' } : {}),
       };
     }
-    case 'sleep':
+    case 'sleep': {
+      const rawDuration = item.durationMs ?? item.duration_ms;
+      const detail = typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration >= 0
+        ? formatWaitDuration(rawDuration)
+        : undefined;
+      const status: SubagentToolActivityStatus = isCompletedPhase || rawStatus === 'completed'
+        ? 'completed'
+        : 'running';
+      return {
+        toolName: 'sleep',
+        ...(detail ? { detail } : {}),
+        status,
+      };
+    }
     default: {
       const status: SubagentToolActivityStatus = isCompletedPhase || rawStatus === 'completed'
         ? 'completed'

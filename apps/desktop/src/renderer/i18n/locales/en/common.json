@@ -18334,6 +18334,7 @@
         "searched": "Searched",
         "fetched": "Fetched",
         "used": "Used",
+        "waited": "Waited",
         "listed": "Listed",
         "inspect": "Inspect content",
         "inspectRepository": "Inspect repository",
