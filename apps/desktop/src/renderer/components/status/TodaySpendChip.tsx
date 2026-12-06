@@ -2347,7 +2347,7 @@ export function TodaySpendChip({
   return (
     <div
       ref={chipRef}
-      className={cn('inline-flex items-center gap-3', collapsed ? 'h-5 shrink-0' : 'min-h-7 min-w-0 max-w-full')}
+      className={cn('inline-flex items-center gap-3', collapsed ? 'h-5 min-w-0 max-w-full' : 'min-h-7 min-w-0 max-w-full')}
       onMouseEnter={refreshCodexRateLimits}
       onFocusCapture={(event) => {
         // Focusing Retry inside the portal must not start a read and disable
