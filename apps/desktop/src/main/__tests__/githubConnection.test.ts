@@ -145,11 +145,8 @@ describe('GitHub account verification', () => {
     const readConnection = vi.fn(async () => ({ status: 'connected' as const, login: 'octo', source: 'gh-cli' as const }));
     const openSignIn = vi.fn(() => true);
     const startDeviceFlow = vi.fn(async () => ({
-      phase: 'authorizing' as const,
-      mode: 'refresh' as const,
-      organization: 'acme',
+      status: 'challenge' as const,
       userCode: 'WXYZ-5678',
-      verificationUrl: 'https://github.com/login/device' as const,
     }));
 
     // IM / headless prefers device flow without opening a hidden desktop popup.
@@ -190,5 +187,24 @@ describe('GitHub account verification', () => {
       signInOpened: true,
       deviceAuthorization: { userCode: 'WXYZ-5678', mode: 'refresh', organization: 'acme' },
     });
+  });
+  it.each([
+    ['missing-cli', 'GITHUB_CLI_MISSING'],
+    ['busy', 'GITHUB_DEVICE_FLOW_BUSY'],
+    ['failed', 'GITHUB_DEVICE_FLOW_FAILED'],
+    ['timeout', 'GITHUB_DEVICE_FLOW_TIMEOUT'],
+    ['cancelled', 'SETUP_CANCELLED'],
+    ['unavailable', 'GITHUB_DEVICE_FLOW_UNAVAILABLE'],
+  ] as const)('reports a headless %s result without asking for a device code', async (status, errorCode) => {
+    const openSignIn = vi.fn(() => true);
+    const result = await connectGithubSignInResult('cindy-github', true, {
+      readConnection: async () => ({ status: 'missing' }),
+      startDeviceFlow: async () => ({ status }),
+      preferDeviceFlow: true,
+      openSignIn,
+    });
+    expect(result).toMatchObject({ ok: false, errorCode, signInOpened: false });
+    expect(result).not.toHaveProperty('deviceAuthorization');
+    expect(openSignIn).not.toHaveBeenCalled();
   });
 });

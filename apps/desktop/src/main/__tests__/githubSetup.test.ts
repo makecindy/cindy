@@ -201,22 +201,16 @@ describe('GitHub setup', () => {
       await new Promise<void>((resolve) => { finishLogin = resolve; });
     });
     const challenge = await setup.startDeviceFlow({ mode: 'refresh', organization: 'acme' });
-    expect(challenge).toEqual({
-      phase: 'authorizing',
-      mode: 'refresh',
-      organization: 'acme',
-      userCode: 'ABCD-1234',
-      verificationUrl: 'https://github.com/login/device',
-    });
+    expect(challenge).toEqual({ status: 'challenge', userCode: 'ABCD-1234' });
     expect(deps.login).toHaveBeenCalledWith(
       '/existing/gh',
       expect.any(AbortSignal),
       expect.any(Function),
       { mode: 'refresh', organization: 'acme' },
     );
-    await expect(setup.startDeviceFlow({ organization: 'acme' })).resolves.toBeNull();
-    await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'other-org' })).resolves.toBeNull();
-    await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'ACME' })).resolves.toEqual(challenge);
+    await expect(setup.startDeviceFlow({ organization: 'acme' })).resolves.toEqual({ status: 'busy' });
+    await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'other-org' })).resolves.toEqual({ status: 'busy' });
+    await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'ACME' })).resolves.toEqual({ status: 'busy' });
     finishLogin();
     await vi.waitFor(() => expect(setup.snapshot()).toEqual({
       phase: 'connected',
@@ -228,9 +222,45 @@ describe('GitHub setup', () => {
   it('does not give a device-only caller the code from an install-enabled desktop operation', async () => {
     const { setup, deps } = fixture();
     setup.start({ mode: 'refresh', organization: 'acme' });
-    await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'acme' })).resolves.toBeNull();
+    await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'acme' })).resolves.toEqual({ status: 'busy' });
     await vi.waitFor(() => expect(setup.snapshot().phase).toBe('connected'));
     expect(deps.login).toHaveBeenCalledOnce();
+  });
+  it.each([false, true])('aborts the owning gh login and suppresses late output (code delivered: %s)', async (deliverCode) => {
+    const { setup, deps } = fixture();
+    const request = new AbortController();
+    deps.login.mockImplementationOnce(async (_binary, signal, update) => {
+      const publish = () => update({ phase: 'authorizing', userCode: 'ABCD-1234' });
+      if (deliverCode) publish();
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => {
+        publish();
+        resolve();
+      }, { once: true }));
+    });
+    const flow = setup.startDeviceFlow({ mode: 'refresh' }, request.signal);
+    await vi.waitFor(() => expect(deps.login).toHaveBeenCalledOnce());
+    if (deliverCode) await expect(flow).resolves.toMatchObject({ status: 'challenge' });
+    request.abort();
+    if (!deliverCode) await expect(flow).resolves.toEqual({ status: 'cancelled' });
+    await vi.waitFor(() => expect(setup.snapshot()).toEqual({ phase: 'cancelled', mode: 'refresh' }));
+    expect(deps.connected).not.toHaveBeenCalled();
+    await expect(setup.startDeviceFlow()).resolves.toEqual({ status: 'connected' });
+  });
+  it('stops a device login which fails to produce a code by the deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const { setup, deps } = fixture();
+      deps.login.mockImplementationOnce(async (_binary, signal) => {
+        await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+      });
+      const flow = setup.startDeviceFlow({ mode: 'refresh' });
+      await vi.advanceTimersByTimeAsync(12_000);
+      await expect(flow).resolves.toEqual({ status: 'timeout' });
+      expect(deps.login.mock.calls[0][1].aborted).toBe(true);
+      await expect(setup.startDeviceFlow()).resolves.toEqual({ status: 'connected' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // Coverage gap: refresh requested when gh is not yet authenticated must fall back to login mode,
@@ -238,8 +268,7 @@ describe('GitHub setup', () => {
   it('falls back to login mode when refreshing an unauthenticated gh account and skips install when allowInstall is false', async () => {
     const { setup, deps } = fixture();
     deps.available.mockResolvedValueOnce(false);
-    setup.start({ mode: 'refresh', organization: 'acme', allowInstall: false });
-    expect(await setup.waitForChallenge(1000)).toEqual({ phase: 'idle' });
+    expect(await setup.startDeviceFlow({ mode: 'refresh', organization: 'acme' })).toEqual({ status: 'missing-cli' });
     expect(deps.install).not.toHaveBeenCalled();
 
     deps.available.mockResolvedValue(true);

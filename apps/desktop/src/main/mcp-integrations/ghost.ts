@@ -2407,16 +2407,24 @@ function getCindyGhostsMcpDeps(
             && ghostInstallApprovalToken(current.ghost.approval) === approvalToken;
         };
         if (!(await isCurrent())) return { ok: false, errorCode: 'SETUP_CANCELLED' };
-        const result = await connectGithubSignInResult(target.id, target.reauthorize === true, {
-          readConnection: () => requireService('readGithubConnection')({ instanceId, key: ghCliSecret.key }),
-          openSignIn: (options) => !signal?.aborted && ownerKey === activeOwnerScopeKey()
-            && !isAppSessionBoundaryPending() && ports.openGithubSignIn?.(options) === true,
-          ...(ports.startGithubDeviceFlow ? { startDeviceFlow: async (options) =>
-            (await isCurrent()) ? ports.startGithubDeviceFlow!(options) : null } : {}),
-          preferDeviceFlow,
-          ...(target.organization ? { organization: target.organization } : {}),
-        });
-        return (await isCurrent()) ? result : { ok: false, errorCode: 'SETUP_CANCELLED' };
+        const scope = new AbortController();
+        const deviceSignal = signal ? AbortSignal.any([signal, scope.signal]) : scope.signal;
+        try {
+          const result = await connectGithubSignInResult(target.id, target.reauthorize === true, {
+            readConnection: () => requireService('readGithubConnection')({ instanceId, key: ghCliSecret.key }),
+            openSignIn: async (options) => (await isCurrent()) && ports.openGithubSignIn?.(options) === true,
+            ...(ports.startGithubDeviceFlow ? { startDeviceFlow: async (options) =>
+              (await isCurrent()) ? ports.startGithubDeviceFlow!(options, deviceSignal) : { status: 'cancelled' } } : {}),
+            preferDeviceFlow,
+            ...(target.organization ? { organization: target.organization } : {}),
+          });
+          if (await isCurrent()) return result;
+          scope.abort();
+          return { ok: false, errorCode: 'SETUP_CANCELLED' };
+        } catch (error) {
+          scope.abort();
+          throw error;
+        }
       }
       if (botAuthorizationSession && sessionId) {
         const service = getBotAuthorizationService();

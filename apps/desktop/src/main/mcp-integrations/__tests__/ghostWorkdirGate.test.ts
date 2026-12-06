@@ -144,7 +144,7 @@ vi.mock('electron', () => ({ app: { getPath: () => tmpUserData } }));
 const githubSignIn = vi.hoisted(() => ({
   read: vi.fn(),
   open: vi.fn(() => true),
-  startDeviceFlow: vi.fn(async () => null as unknown),
+  startDeviceFlow: vi.fn(async (_options?: unknown, _signal?: AbortSignal) => ({ status: 'unavailable' }) as unknown),
 }));
 vi.mock('../../git-context/githubSetupIpc.js', () => ({
   readGithubConnection: githubSignIn.read,
@@ -1619,11 +1619,8 @@ describe('connect_account ordinary task entry', () => {
     })]);
     githubSignIn.read.mockResolvedValue({ status: 'connected', login: 'octo', source: 'gh-cli' });
     githubSignIn.startDeviceFlow.mockResolvedValueOnce({
-      phase: 'authorizing',
-      mode: 'refresh',
-      organization: 'acme',
+      status: 'challenge',
       userCode: '1234-ABCD',
-      verificationUrl: 'https://github.com/login/device',
     });
     const imRes = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
       kind: 'plugin',
@@ -1642,7 +1639,7 @@ describe('connect_account ordinary task entry', () => {
         organization: 'acme',
       },
     });
-    expect(githubSignIn.startDeviceFlow).toHaveBeenCalledWith({ mode: 'refresh', organization: 'acme' });
+    expect(githubSignIn.startDeviceFlow).toHaveBeenCalledWith({ mode: 'refresh', organization: 'acme' }, expect.any(AbortSignal));
     expect(authorizationRequestMock).not.toHaveBeenCalled();
 
     const releaseUnattended = beginUnattendedTurn('sched-session');
@@ -1658,6 +1655,21 @@ describe('connect_account ordinary task entry', () => {
       releaseHeadless();
       releaseUnattended();
     }
+  });
+  it('aborts the GitHub flow if the owner changes before the device challenge can be returned', async () => {
+    listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
+      network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
+    })]);
+    githubSignIn.read.mockResolvedValueOnce({ status: 'missing' });
+    githubSignIn.startDeviceFlow.mockImplementationOnce(async () => {
+      appSessionBoundaryPendingMock.mockReturnValue(true);
+      return { status: 'challenge', userCode: '1234-ABCD' };
+    });
+    const result = await makeDeps('claude-code', 'im-session', 'im-inst', { source: 'feishu' }).connectAccount!({
+      kind: 'plugin', id: 'cindy-github', reauthorize: true,
+    });
+    expect(result).toEqual({ ok: false, errorCode: 'SETUP_CANCELLED' });
+    expect(githubSignIn.startDeviceFlow.mock.lastCall?.[1]?.aborted).toBe(true);
   });
   it('blocks disabled GitHub before offering its existing connection method', async () => {
     listMock.mockReturnValue([chipGhost('cindy-github')]);

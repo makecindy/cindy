@@ -2,11 +2,20 @@ vi.mock('../git-context/githubAppAuthorization.desktop', () => ({ readGithubAppT
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../secrets/providerSecretStore', () => ({ readGhostSecret: vi.fn() }));
 vi.mock('../maker-host/outbound-fetch.desktop', () => ({ outboundFetch: vi.fn() }));
-vi.mock('../appSessionState', () => ({ activeOwnerScopeKey: () => 'test-owner', getActiveAppSession: () => ({ dataOwnerId: 'test-owner' }) }));
+vi.mock('../appSessionState', () => ({
+  activeOwnerScopeKey: () => 'test-owner', getActiveAppSession: () => ({ dataOwnerId: 'test-owner' }),
+  isAppSessionBoundaryPending: () => false,
+  onAppSessionInvalidated: (callback: () => void) => {
+    mocks.invalidateOwner = callback;
+    return () => { mocks.invalidateOwner = undefined; };
+  },
+}));
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   guard: vi.fn(),
   start: vi.fn(),
+  cancel: vi.fn(async () => ({ phase: 'cancelled' })),
+  invalidateOwner: undefined as undefined | (() => void),
   connectGithub: vi.fn(),
   installGithub: vi.fn(),
   githubStatus: vi.fn(),
@@ -46,9 +55,9 @@ vi.mock('../git-context/ghCliTokenSource', () => ({
   getSharedGhCliTokenSource: () => ({ invalidate: mocks.invalidate, readToken: mocks.readToken, readTokenDetailed: mocks.readTokenDetailed }),
 }));
 vi.mock('../git-context/githubSetup', () => ({
-  createGithubSetup: (_root: string, connected: () => void) => {
+  createGithubSetup: (connected: () => void) => {
     mocks.connected = connected;
-    return { start: mocks.start, snapshot: () => ({ phase: 'idle' }), cancel: vi.fn() };
+    return { start: mocks.start, snapshot: () => ({ phase: 'idle' }), cancel: mocks.cancel };
   },
 }));
 import { readGithubAppToken } from '../git-context/githubAppAuthorization.desktop';
@@ -67,6 +76,11 @@ beforeEach(() => {
 afterEach(() => mocks.disposers.splice(0).forEach(dispose => dispose()));
 
 describe('GitHub setup IPC boundary', () => {
+  it('cancels the active Desktop setup on owner invalidation', () => {
+    registerGithubSetupIpc(vi.fn());
+    mocks.invalidateOwner?.();
+    expect(mocks.cancel).toHaveBeenCalledOnce();
+  });
   it.each(['cindy-github', '_root__cindy-github'])(
     'verifies the PAT and refreshes connected windows for %s', async (instanceId) => {
       const invalidate = vi.fn();

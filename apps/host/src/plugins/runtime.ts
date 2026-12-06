@@ -56,7 +56,7 @@ import { ghostInstallApprovalToken, ghostRequiresCindyAccount, type InstalledGho
 import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
-import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, type ActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, type ActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import {
   availableGhostsIn,
   findGhostForInstanceIdIn,
@@ -87,7 +87,7 @@ import { handleGhostConnectionsRequest } from '../../../desktop/src/main/cindy-b
 import type { User } from '../../../desktop/src/shared/authUser.js';
 import { hostOutbound } from '../outbound.mjs';
 import { githubConnection } from '../../../desktop/src/main/git-context/githubConnection.js';
-import { createGithubSetup } from '../../../desktop/src/main/git-context/githubSetup.js';
+import { createGithubSetup, type GithubDeviceFlowResult } from '../../../desktop/src/main/git-context/githubSetup.js';
 import { getSharedGhCliTokenSource } from '../../../desktop/src/main/git-context/ghCliTokenSource.js';
 import type { GithubConnectionState, GithubSetupStartOptions } from '../../../desktop/src/shared/githubSetup.js';
 import { prepareHostPluginAssets } from './assets.mjs';
@@ -183,7 +183,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const current = () => !closed && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
   const assertCurrent = () => { if (!current()) throw new Error('PLUGIN_OWNER_CHANGED'); };
   const ghTokenSource = getSharedGhCliTokenSource();
-  const githubSetup = createGithubSetup(undefined, () => ghTokenSource.invalidate());
+  const githubSetup = createGithubSetup(() => ghTokenSource.invalidate());
   // Keep external tool admission closed while reconcile restores resident runtimes.
   let restoring: Pause | null = null;
   const uninstallRecovery = new AsyncLocalStorage<Pause>();
@@ -1258,6 +1258,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   async function dispose() {
     closed = true; stopSignal.abort(); runtime.destroyAll();
+    stopGithubSetupOnOwnerChange();
     if (activeRuntimeProbe === runtimeProbe) {
       activeRuntimeProbe = null;
       setPluginRuntimeProbe(null);
@@ -1283,6 +1284,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     await finish(() => assets.close());
     if (errors.length) throw new AggregateError(errors, 'Plugin runtime cleanup failed');
   }
+  const stopGithubSetupOnOwnerChange = onAppSessionInvalidated(() => { void githubSetup.cancel(); });
   return {
     list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, cards, library, fsSlot, storage, network, secret, node, authorization,
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {
@@ -1303,11 +1305,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }
       return result;
     },
-    async startGithubDeviceFlow(options?: GithubSetupStartOptions) {
-      assertCurrent();
-      const result = await githubSetup.startDeviceFlow(options);
-      assertCurrent();
-      return result;
+    async startGithubDeviceFlow(options?: GithubSetupStartOptions, signal?: AbortSignal): Promise<GithubDeviceFlowResult> {
+      if (!current() || signal?.aborted) return { status: 'cancelled' };
+      const result = await githubSetup.startDeviceFlow(options, signal);
+      return current() ? result : { status: 'cancelled' };
     },
     browserExtensions, taskPlugins, kv,
     readPublishedModels: (id: string) => (current() ? models.read(id) : {}),

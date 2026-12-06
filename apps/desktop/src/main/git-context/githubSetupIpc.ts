@@ -5,8 +5,10 @@ import { createGithubStar } from './githubStar.js';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { configureManagedGhRoot, exposeInstalledManagedGh } from './ghBinary.js';
-import { createGithubSetup, type GithubSetup } from './githubSetup.js';
+import { configureManagedGhRoot, exposeInstalledManagedGh, exposeManagedGhOnPath } from './ghBinary.js';
+import { checkGhBinary, createGithubSetup, type GithubDeviceFlowResult, type GithubSetup } from './githubSetup.js';
+import { ghArtifact, GH_VERSION } from './ghArtifact.js';
+import { installTool } from '../managed-tools/installer.js';
 import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
 import { githubConnection } from './githubConnection.js';
 import { readGhostSecret } from '../secrets/providerSecretStore.js';
@@ -16,7 +18,7 @@ import {
   pluginNewInstallRelId,
 } from '../../shared/pluginIdentity.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
-import { getActiveAppSession, activeOwnerScopeKey } from '../appSessionState.js';
+import { getActiveAppSession, activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { getGhostSetupChangeBus } from '../cindy-brain/ghostSetupChangeBus.js';
 import { getDeepLinkMainWindow } from '../deepLink.js';
 import { isSecondaryAppWindow } from '../secondary-windows.js';
@@ -26,7 +28,6 @@ import {
   type GithubConnectionState,
   type GithubSetupOpenRequest,
   type GithubSetupStartOptions,
-  type GithubSetupState,
 } from '../../shared/githubSetup.js';
 
 export const GITHUB_SETUP_OPEN_CHANNEL = 'git-context:github-setup:open';
@@ -117,8 +118,10 @@ export function openGithubSignIn(request?: GithubSetupOpenRequest): boolean {
  */
 export async function startGithubDeviceFlow(
   options?: GithubSetupStartOptions,
-): Promise<GithubSetupState | null> {
-  return activeSetup?.startDeviceFlow(options) ?? null;
+  signal?: AbortSignal,
+): Promise<GithubDeviceFlowResult> {
+  if (isAppSessionBoundaryPending() || signal?.aborted) return { status: 'cancelled' };
+  return activeSetup?.startDeviceFlow(options, signal) ?? { status: 'unavailable' };
 }
 
 const connectedListeners = new Set<() => void>();
@@ -150,8 +153,21 @@ export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
   };
   let accessGeneration = 0;
   const stopAppChanges = onGithubAppAuthorizationChanged(() => { accessGeneration++; changed(); });
-  const setup = createGithubSetup(root, changed);
+  const setup = createGithubSetup(changed, async (signal, update) => {
+    const artifact = ghArtifact(process.platform, process.arch);
+    if (!artifact) throw new Error('unsupported');
+    const binary = await installTool({
+      root,
+      artifact,
+      signal,
+      onProgress: ({ status, download }) => update({ phase: status, percent: download.percent ?? undefined, download }),
+      validate: (binary) => checkGhBinary(binary, GH_VERSION),
+    });
+    exposeManagedGhOnPath(root, binary);
+    return binary;
+  });
   activeSetup = setup;
+  const stopOwnerChanges = onAppSessionInvalidated(() => { void setup.cancel(); });
   const star = createGithubStar({
     owner: () => getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
     readToken: async () => {
@@ -219,6 +235,7 @@ export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
   }
   ipcMain.handle('git-context:github-setup:start', (event, ...args: unknown[]) => {
     assertTrustedAppRendererEvent(event);
+    if (isAppSessionBoundaryPending()) return { phase: 'cancelled' };
     if (args.length > 1) throwIpcError('INVALID_PARAMS', 'At most one setup options argument expected');
     if (args.length === 0 || args[0] === undefined) return setup.start();
     const parsed = parseGithubSetupStartOptions(args[0]);
@@ -228,6 +245,7 @@ export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
   app.once('before-quit', () => {
     if (activeSetup === setup) activeSetup = null;
     stopAppChanges();
+    stopOwnerChanges();
     unsubscribes.forEach(unsubscribe => unsubscribe());
     setup.cancel();
   });
