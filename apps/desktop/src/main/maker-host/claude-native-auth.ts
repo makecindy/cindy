@@ -18,6 +18,11 @@ export function hasClaudeNativeLogin(): boolean {
   return peekClaudeCliLoginStatus()?.loggedIn === true && isNativeProviderAuthBound('anthropic');
 }
 
+/** Same connection projection without repairing a missing binding file from `.bak`. */
+export function hasClaudeNativeLoginReadOnly(): boolean {
+  return peekClaudeCliLoginStatus()?.loggedIn === true && isNativeProviderAuthBound('anthropic', { repair: false });
+}
+
 /** CLI 是否已登录,不看 Cindy 的使用许可(自动认领 / 升级迁移用)。 */
 export function hasClaudeNativeLoginUnbound(): boolean {
   return peekClaudeCliLoginStatus()?.loggedIn === true;
