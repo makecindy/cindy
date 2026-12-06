@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import manifest from '../shared/wallpaper-video-manifest.json';
+import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { WallpaperDownloadProgress } from '../shared/appearanceSettings.js';
 import { ingestClientWallpaper } from './cindy-media/ingest.js';
 import { resolveHashRef, blobUrl } from './cindy-media/blobStore.js';
@@ -28,6 +29,22 @@ type ProgressListener = (progress: WallpaperDownloadProgress) => void;
 const pending = new Map<string, Transfer>();
 const download = createDownloader();
 const log = createLogger('wallpaper-assets');
+
+/** Preserve the network-layer code/cause for this one guarded request without logging raw credentials. */
+function safeOutboundFailureReason(error: unknown): string {
+  const parts: string[] = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && current && typeof current === 'object'; depth++) {
+    const record = current as { name?: unknown; message?: unknown; code?: unknown; cause?: unknown };
+    const name = typeof record.name === 'string' ? record.name : 'Error';
+    const code = typeof record.code === 'string' ? ` [${record.code}]` : '';
+    const message = typeof record.message === 'string' ? record.message : '';
+    parts.push(`${name}${code}: ${message}`);
+    current = record.cause;
+  }
+  if (parts.length === 0) parts.push(String(error));
+  return redactSensitiveText(parts.join(' <- ')).slice(0, 1000);
+}
 
 function isOfficialWallpaper(id: unknown): id is OfficialWallpaper {
   return typeof id === 'string' && Object.hasOwn(manifest, id);
@@ -88,23 +105,31 @@ async function ensureWallpaperAsset(
           maxBytes: asset.bytes,
           redirect: 'error',
           isUrlAllowed: (candidate) => candidate === source.href,
-          request: (url, init) =>
-            guardedOutboundFetch(
-              url,
-              { ...init, credentials: 'omit' },
-              () => {},
-              {
-                targetUrl: source.href,
-                policy: {
-                  // Clash Verge and similar TUN fake-IP modes use reserved
-                  // benchmark ranges for the exact CDN hostname. Keep the
-                  // exemption scoped to this verified official host.
-                  allowRfc2544BenchmarkRange: true,
-                  allowIpv6BenchmarkingRange: true,
-                  hostnameAllowlist: [source.hostname],
+          request: async (url, init) => {
+            try {
+              return await guardedOutboundFetch(
+                url,
+                { ...init, credentials: 'omit' },
+                () => {},
+                {
+                  targetUrl: source.href,
+                  policy: {
+                    // Clash Verge and similar TUN fake-IP modes use reserved
+                    // benchmark ranges for the exact CDN hostname. Keep the
+                    // exemption scoped to this verified official host.
+                    allowRfc2544BenchmarkRange: true,
+                    allowIpv6BenchmarkingRange: true,
+                    hostnameAllowlist: [source.hostname],
+                  },
                 },
-              },
-            ),
+              );
+            } catch (error) {
+              log.warn('Wallpaper network request failed', {
+                reason: safeOutboundFailureReason(error),
+              });
+              throw error;
+            }
+          },
           resume: false,
           retry: { maxAttempts: 3 },
           timeout: { totalMs: 120_000 },
