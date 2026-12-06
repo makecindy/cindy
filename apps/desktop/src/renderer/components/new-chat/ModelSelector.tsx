@@ -1453,9 +1453,9 @@ function ModelSelectorContentView({
   const sshCodexActive = sshCodex !== undefined;
   const mixedCatalog = !!providersOverride || sshCodexActive;
   const poolAttributionEnabled =
-    !taskStarted && !deviceId && !mixedCatalog && providers.some((provider) => provider.id === 'anthropic');
+    !taskStarted && !mixedCatalog && localProviders.providers.some((provider) => provider.id === 'anthropic');
   const poolAttributionScope = poolAttributionEnabled
-    ? `local-new:${providers.map((provider) => provider.id).join(',')}`
+    ? `local-new:${localProviders.providers.map((provider) => provider.id).join(',')}`
     : 'legacy';
   const [anthropicPoolAttributionState, setAnthropicPoolAttributionState] = useState<{
     scope: string;
@@ -1537,7 +1537,7 @@ function ModelSelectorContentView({
       epoch += 1;
       unsubscribe();
     };
-  }, [poolAttributionEnabled, poolAttributionScope, taskStarted, deviceId, mixedCatalog, providers]);
+  }, [poolAttributionEnabled, poolAttributionScope]);
   const anthropicPoolAttribution =
     anthropicPoolAttributionState.scope === poolAttributionScope
       ? anthropicPoolAttributionState.value
@@ -1545,8 +1545,8 @@ function ModelSelectorContentView({
         ? 'pending'
         : 'legacy';
   const suppressAnthropicAccountAttribution = anthropicPoolAttribution !== 'legacy';
-  const anthropicPoolStatusLabel = (providerId: string): string | undefined => {
-    if (providerId !== 'anthropic') return undefined;
+  const anthropicPoolStatusLabel = (providerId: string, sourceDeviceId: string | null = null): string | undefined => {
+    if (providerId !== 'anthropic' || sourceDeviceId !== null) return undefined;
     const keyByStatus: Partial<Record<typeof anthropicPoolAttribution, string>> = {
       single: 'subscriptionAccounts.singleAvailable',
       pool: 'subscriptionAccounts.multipleAvailable',
