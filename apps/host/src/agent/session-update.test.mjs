@@ -107,6 +107,7 @@ async function fixture(t, opts = {}) {
   const restoreTaskToActive = (id, options) => { restoreCalls.push(['task list', id]); return taskRestore.restoreTaskToActive(id, options); };
   const maker = {
     getSession: id => live.get(id) ?? null,
+    getCapabilities: opts.getCapabilities,
     getSessionMeta: id => live.get(id) ? { id, agentKind: live.get(id).agentKind } : null,
     closeSession: async id => { live.delete(id); },
     // As Maker (maker.ts): the runtimes it holds; a budget rebuild reads them.
@@ -114,10 +115,11 @@ async function fixture(t, opts = {}) {
   };
   const selection = createHostRuntimeSelection({
     getMaker: () => maker, getMakerIfReady: () => maker,
+    modelGroups: opts.modelGroups?.(async id => (await database.drizzle.select().from(sessions).where(eq(sessions.id, id)))[0]),
     publish: event => events.push(event),
     createDbMessage: async () => {},
     pendingHandoff: { set() {}, readGeneration: () => 0 },
-    listProviderViews: async () => VIEWS,
+    listProviderViews: async () => opts.providerViews ?? VIEWS,
     resolveConfiguredContextWindow: (_catalog, _agentKind, _providerId, modelId, budget) => {
       const window = WINDOWS[modelId] ?? null;
       return window !== null && budget ? Math.min(window, budget) : window;
@@ -1511,4 +1513,42 @@ test('scheduled baseline clear on Host forwards publishRowRoute and publishes ex
   const serialized = JSON.parse(JSON.stringify(routePatches.at(-1).patch));
   assert.equal(serialized.agentDeviceId, null);
   assert.equal(serialized.model, 'small');
+});
+
+test('Host smart-route recovery normalizes an offline scheduled baseline permission for the landed engine', { timeout: 30_000 }, async t => {
+  const id = 'host-sched-permission';
+  const rawBaseline = JSON.stringify({ scopeId: 'scheduled-permission', agentKind: 'claude-code',
+    agentDeviceId: 'remote-mac', model: 'claude', providerId: 'anthropic', effort: null, fastMode: false,
+    permissionMode: 'acceptEdits' });
+  const f = await fixture(t, {
+    providerViews: [{ ...VIEWS[0], agents: ['codex'], routing: { codex: {} }, models: { codex: [model('big')] } }],
+    getCapabilities: kind => {
+      assert.equal(kind, 'codex');
+      return { availableModels: [model('big')], permissionModes: [{ id: 'ask' }, { id: 'auto' }, { id: 'bypassPermissions' }] };
+    },
+    modelGroups: readTask => ({
+      projectBinding: () => null,
+      readBeforeSendSessionRow: readTask,
+      evaluateTurnRouting: async (_sessionId, current) => {
+        assert.equal(current.agentDeviceId, 'remote-mac');
+        return { action: 'switch', cause: 'preflight-unavailable', selection: { type: 'route', id: 'recover' },
+          groupName: 'Recover', fromLabel: 'Claude', toLabel: 'Codex', crossEngine: true, crossLocation: true,
+          target: { agentKind: 'codex', providerId: 'prov-a', model: 'big', agentDeviceId: null } };
+      },
+    }),
+  });
+  await f.task(id, { agentKind: 'codex' });
+  await f.database.drizzle.update(sessions).set({ permissionMode: 'auto', scheduledModelBaseline: rawBaseline }).where(eq(sessions.id, id));
+  const runtime = f.runtime(id, { agentKind: 'codex', usage: { contextWindow: WINDOWS.big } });
+  runtime.setFastMode = async () => {};
+  runtime.stablePermissionModeState = { mode: 'auto' };
+  runtime.setPermissionMode = async mode => { runtime.stablePermissionModeState = { mode }; };
+
+  await f.selection.applyPendingAgentSwitch(id);
+
+  const row = await f.row(id);
+  assert.equal(row.scheduledModelBaseline, null);
+  assert.equal(row.permissionMode, 'ask');
+  assert.equal(runtime.stablePermissionModeState.mode, 'ask');
+  assert.equal(sessionPatchEvents(f, id).findLast(event => Object.hasOwn(event.patch, 'permissionMode'))?.patch.permissionMode, 'ask');
 });
