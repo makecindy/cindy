@@ -494,8 +494,9 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     groupEntry: () => bound,
     sqlite: db.db,
     profileHoldGeneration: () => profileGeneration,
+    isProfileHeld: () => profileHeld,
     assertWritable() { if (profileHeld) throwIpcError('PRECONDITION_FAILED', 'Fixture profile is held'); },
-    hold(value) { profileHeld = value; profileGeneration++; },
+    hold(value) { if (value && !profileHeld) profileGeneration++; profileHeld = value; },
     switchOwner(next = 'outbox-next-owner') {
       configureHostOwner({ userDataDir: profile, ownerId: next });
       setCurrentDbClient(database, next);
@@ -560,7 +561,7 @@ async function outboxFixture(t, afterService, options = {}) {
   };
   const createRuntime = () => createHostBotGroupOutboxRuntime({
     currentOwner: owner, boundaryPending: () => false,
-    holdGeneration: f.profileHoldGeneration, assertWritable: f.assertWritable,
+    holdGeneration: f.profileHoldGeneration, isProfileHeld: f.isProfileHeld, assertWritable: f.assertWritable,
     ownerRoot: () => ownerScopedUserDataPath('bot-group-outbox'), db: () => f.database, parseBlobUrl: () => null,
     groupEntry: () => {
       const group = f.groupEntry();
@@ -761,7 +762,9 @@ test('outbox arranges an acknowledged request only under its original profile le
       assert.equal(queue.status, 'stopped');
     } else {
       await h.recover();
-      assert.equal((await h.cmd('snapshot')).entries[0].messageId, result.messageId);
+      const { entries: [pending] } = await h.cmd('snapshot');
+      assert.equal(pending.errorKey, 'newChat.remoteOutbox.deliveryUnconfirmed');
+      await assert.rejects(h.claim(), /OUTBOX_NOT_CLAIMABLE/);
       assert.equal(queue.status, 'waiting');
       assert.equal(f.plans.length, 1);
       assert.deepEqual(f.failures.filter(item => item.message === 'Waiting queue could not be ended'), []);
@@ -772,13 +775,13 @@ test('outbox arranges an acknowledged request only under its original profile le
 
 // Regression: an accepted POST returning while held used to fail the window, and a
 // committed journal receipt was lost when a new outbox loaded the pending row.
-test('outbox recovers successful group receipts across hold boundaries', async t => {
-  for (const scenario of ['200 during hold', 'journal committed before restart', 'owner switch',
+test('outbox recovers only durable group receipts across hold boundaries', async t => {
+  for (const scenario of ['200 during hold', 'journal committed before release', 'journal committed before restart', 'owner switch',
     'process memory lost', 'outbox row replaced', 'journal intent replaced']) {
     await t.test(scenario, async t => {
       let upstreamId;
       let beforeHold;
-      const onDisk = scenario === 'journal committed before restart';
+      const onDisk = scenario === 'journal committed before release' || scenario === 'journal committed before restart';
       const enterHold = () => {
         beforeHold = h.facts();
         h.f.hold(true);
@@ -801,9 +804,11 @@ test('outbox recovers successful group receipts across hold boundaries', async t
       assert.equal(savedJournal().receipt, onDisk ? upstreamId : undefined);
       assert.equal(savedOutbox().deliveryPending, true);
 
-      if (onDisk) h.restart();
+      if (scenario === 'journal committed before restart') h.restart();
       const read = async () => (await cmd('snapshot')).entries[0];
-      assert.equal((await read()).messageId, upstreamId);
+      const duringHold = await read();
+      if (onDisk) assert.equal(duringHold.messageId, upstreamId);
+      else assert.equal(duringHold.errorKey, 'newChat.remoteOutbox.deliveryUnconfirmed');
       await h.recover();
       assert.deepEqual(h.facts(), beforeHold, 'hold permits no receipt file or SQLite writes');
 
@@ -832,7 +837,8 @@ test('outbox recovers successful group receipts across hold boundaries', async t
       f.hold(false);
       await h.recover();
       const recovered = await read();
-      if (scenario === 'owner switch' || scenario === 'process memory lost') {
+      if (scenario === 'owner switch' || scenario === 'process memory lost' || scenario === '200 during hold'
+        || scenario === 'journal intent replaced') {
         assert.equal(recovered.errorKey, 'newChat.remoteOutbox.deliveryUnconfirmed');
         await assert.rejects(h.claim(), /OUTBOX_NOT_CLAIMABLE/);
         assert.deepEqual(h.facts(), beforeResume);
@@ -840,10 +846,14 @@ test('outbox recovers successful group receipts across hold boundaries', async t
         assert.equal(recovered.entryRevision, 2);
         assert.equal(recovered.status, 'failed');
         assert.deepEqual(h.facts(), beforeResume);
-      } else if (scenario === 'journal intent replaced') {
-        assert.equal(recovered.messageId, upstreamId);
-        assert.deepEqual(h.facts(), beforeResume);
-        // A failed receipt CAS must leave the replacement intact and free the group to send again.
+      } else {
+        assert.equal(recovered.status, 'sent');
+        assert.equal(savedOutbox().messageId, upstreamId);
+        assert.equal(savedOutbox().status, 'sent');
+        assert.equal(savedOutbox().deliveryPending, undefined);
+        assert.equal(savedJournal().receipt, upstreamId);
+      }
+      if (scenario === 'journal intent replaced' || scenario === '200 during hold') {
         const replacement = readFileSync(journal, 'utf8');
         const pending = readFileSync(outbox, 'utf8');
         f.afterMessagePost(undefined);
@@ -853,12 +863,6 @@ test('outbox recovers successful group receipts across hold boundaries', async t
         assert.equal(successor.posts(), 1);
         assert.equal(readFileSync(journal, 'utf8'), replacement);
         assert.equal(readFileSync(outbox, 'utf8'), pending);
-      } else {
-        assert.equal(recovered.status, 'sent');
-        assert.equal(savedOutbox().messageId, upstreamId);
-        assert.equal(savedOutbox().status, 'sent');
-        assert.equal(savedOutbox().deliveryPending, undefined);
-        assert.equal(savedJournal().receipt, upstreamId);
       }
       assert.equal(posts(), 1);
     });

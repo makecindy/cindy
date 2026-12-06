@@ -30,6 +30,7 @@ export interface HostBotGroupOutboxRuntimeDeps {
   currentOwner: () => BotGroupOutboxOwner;
   boundaryPending: () => boolean;
   holdGeneration: () => number;
+  isProfileHeld: () => boolean;
   assertWritable: () => void;
   now?: () => number;
   ownerRoot: () => string;
@@ -80,7 +81,7 @@ export function createHostBotGroupOutboxRuntime(deps: HostBotGroupOutboxRuntimeD
   const storage = createBotGroupOutboxStorage({
     currentOwner: deps.currentOwner,
     boundaryPending: deps.boundaryPending,
-    holdGeneration: deps.holdGeneration,
+    holdGeneration: () => deps.holdGeneration() * 2 - Number(deps.isProfileHeld()),
     assertWritable: deps.assertWritable,
     ownerRoot: deps.ownerRoot,
     legacyPolicy: 'preserve',

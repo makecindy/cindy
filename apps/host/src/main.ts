@@ -2896,6 +2896,7 @@ const hostBotGroupOutbox = createHostBotGroupOutboxRuntime({
   },
   boundaryPending: isAppSessionBoundaryPending,
   holdGeneration: inputQueue.profileHoldGeneration,
+  isProfileHeld: () => isHostProfileHeldSync(),
   assertWritable: () => {
     assertHostIpcWritable();
     if (isHostProfileHeldSync()) throw holdError('HOST_PROFILE_IN_USE_BY_DESKTOP: Profile is held');

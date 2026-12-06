@@ -77,7 +77,7 @@ async function fixture(t) {
   let onPublication;
   const ports = { currentOwner: () => owner, boundaryPending: () => false, ownerRoot: () => root };
   const makeRuntime = () => createHostBotGroupOutboxRuntime({
-    ...ports, assertWritable, holdGeneration: () => holdGeneration, now: () => time,
+    ...ports, assertWritable, holdGeneration: () => holdGeneration, isProfileHeld: () => held, now: () => time,
     db: () => ({ drizzle: ledger }),
     parseBlobUrl: url => ({ hash: new URL(url).hostname, ext: 'png' }),
     groupEntry: () => ({
@@ -140,7 +140,7 @@ async function fixture(t) {
     root, document, sends, db, sqlite,
     refHashes: async () => (await db.select({ hash: mediaRefs.hash }).from(mediaRefs).orderBy(mediaRefs.hash).all()).map(ref => ref.hash),
     setRefRead: callback => { beforeRefRead = callback; },
-    setHold: value => { held = value; holdGeneration++; },
+    setHold: value => { if (value && !held) holdGeneration++; held = value; },
     advanceClock: ms => { time += ms; },
     pauseDelivery: callback => { deliveryGate = callback; },
     onPublication: callback => { onPublication = callback; },
@@ -150,6 +150,30 @@ async function fixture(t) {
     }),
   };
 }
+
+test('profile release reloads Desktop deletions and edits and revokes the old execution', async t => {
+  const h = await fixture(t);
+  const client = h.document();
+  const { entry: deleted } = await enqueue(client, row('deleted-during-hold'));
+  const { entry: edited } = await enqueue(client, row('edited-during-hold'));
+  const { execution } = await client.command('claim', identity(deleted));
+  h.setHold(true);
+  const { instanceId, revision } = await client.command('snapshot');
+
+  const embedded = h.embedded();
+  const desktop = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  await embedded.command(desktop, { owner, action: 'remove', ...identity(deleted) });
+  const change = await embedded.command(desktop, { owner, action: 'edit', ...identity(edited), operationId: 'desktop-edit' });
+
+  h.setHold(false);
+  const refreshed = await client.command('snapshot', { known: { instanceId, revision } });
+  assert.ok(refreshed.revision > revision);
+  assert.deepEqual(refreshed.entries, [change.entry]);
+  assert.deepEqual(refreshed.removed, [{ groupId: deleted.input.groupId, clientId: deleted.input.clientId }]);
+  await assert.rejects(client.send(deleted.input, execution), /OUTBOX_STALE_EXECUTION/);
+  await assert.rejects(fs.access(fileFor(h.root, deleted)), { code: 'ENOENT' });
+  assert.deepEqual(h.sends, []);
+});
 
 test('Host refuses a claim for a row auto-adopted by embedded Desktop', async t => {
   const h = await fixture(t);

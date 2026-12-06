@@ -112,6 +112,7 @@ const acceptedOperation = (row: BotGroupOutboxStoredEntry): AcceptedOperation =>
 });
 interface Account {
   ownerId: string; root: string; revision: number; loaded: boolean;
+  holdGeneration: number | undefined;
   rows: Map<string, BotGroupOutboxStoredEntry>; claims: Map<string, Claim>;
   high: Map<string, number>; blocked: Set<string>; migrationFailed: Set<string>; protected: Set<string>;
   operations: Map<string, AcceptedOperation>; intents: Map<string, PendingIntent>;
@@ -286,14 +287,25 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     try { return deps.readReceipt?.(row.input, assertCurrent); }
     catch { assertCurrent(); return undefined; }
   }
-  async function account(owner: BotGroupOutboxOwner, assertCurrent: () => void): Promise<Account> {
+  async function account(owner: BotGroupOutboxOwner, assertOwner: () => void): Promise<Account> {
+    const holdGeneration = deps.holdGeneration?.();
+    const assertCurrent = () => {
+      assertOwner();
+      if (holdGeneration !== deps.holdGeneration?.()) throwIpcError('PRECONDITION_FAILED', 'OUTBOX_HOLD_CHANGED');
+    };
     assertCurrent(); observeOwner();
     let state = accounts.get(owner.dataOwnerId!);
     if (!state || state.root !== deps.ownerRoot()) {
-      state = { ownerId: owner.dataOwnerId!, root: deps.ownerRoot(), revision: 0, loaded: false,
+      state = { ownerId: owner.dataOwnerId!, root: deps.ownerRoot(), revision: 0, loaded: false, holdGeneration,
         rows: new Map(), claims: new Map(), high: new Map(), blocked: new Set(), migrationFailed: new Set(), protected: new Set(),
         operations: new Map(), intents: new Map(), tombstones: new Map(), inFlight: new Map(), settlements: new Map(), journalReceipts: new Map() };
       accounts.set(owner.dataOwnerId!, state);
+    }
+    const holdChanged = state.holdGeneration !== holdGeneration;
+    if (holdChanged) {
+      state.loaded = false;
+      state.claims.clear(); state.intents.clear(); state.tombstones.clear();
+      state.inFlight.clear(); state.settlements.clear();
     }
     if (state.loaded) return state;
     // Interrupted owner bootstrap is retried from disk, never from a partial directory index.
@@ -362,7 +374,10 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         catch { assertCurrent(); state.migrationFailed.add(queue); }
       }
     }
+    assertCurrent();
+    state.holdGeneration = holdGeneration;
     state.loaded = true;
+    if (holdChanged) publish(state);
     return state;
   }
   const sourceConsumed = (state: Account, key: string) => [...state.rows.values()].some(row => row.editSource && keyOf(row.editSource.groupId, row.editSource.clientId) === key);
@@ -733,7 +748,8 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       const pending = { ...row, status: 'sending' as const, deliveryPending: preserveLegacy ? true as const : undefined };
       await save(state, pending, assertAdmission);
       state.inFlight.set(key, row.entryRevision!);
-      return { legacy: false as const, state, key, revision: row.entryRevision!, savedInput, execution, pending };
+      return { legacy: false as const, state, key, revision: row.entryRevision!, savedInput, execution, pending,
+        holdGeneration: state.holdGeneration };
     }).catch(storageFailure);
     let acknowledged: { messageId: string; confirm: CommitChatSendReceipt } | undefined;
     const authority: BotGroupOutboxSendAuthority = {
@@ -762,7 +778,8 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       failure = undefined;
     }
     await serial(async () => {
-      const { state, key, revision, execution, pending } = admitted;
+      const { state, key, revision, execution, pending, holdGeneration } = admitted;
+      if (holdGeneration !== deps.holdGeneration?.()) return;
       const current = deps.currentOwner();
       observeOwner();
       if (preserveLegacy && !sameOwner(execution.owner, current)) { finishSettlement(state, key); return; }
