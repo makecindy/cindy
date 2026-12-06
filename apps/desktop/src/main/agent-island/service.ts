@@ -61,6 +61,7 @@ import {
   AGENT_ISLAND_SET_MASCOT_SKIN_CHANNEL,
   AGENT_ISLAND_SET_LIVE_ACTIVITY_CHANNEL,
   AGENT_ISLAND_GET_LIVE_ACTIVITY_SUPPORT_CHANNEL,
+  AGENT_ISLAND_SET_HIDE_IN_FULLSCREEN_CHANNEL,
   AGENT_ISLAND_SET_SUBTLE_REMINDERS_CHANNEL,
   AGENT_ISLAND_SET_REMOTE_SESSIONS_CHANNEL,
   AGENT_ISLAND_SET_SIDEBAR_VISIBILITY_CHANNEL,
@@ -450,6 +451,7 @@ export class AgentIslandService {
   private readonly detachedLayoutPreferences: AgentIslandLayoutPreference[];
   private nativeFailureLogged = false;
   private enabled = false;
+  private hideInFullScreen = false;
   private enabledSynced = false;
   private hiddenPublished = false;
   private readonly screenMetricsByDisplayId = new Map<number, AgentIslandNativeScreenMetrics>();
@@ -787,6 +789,18 @@ export class AgentIslandService {
 
     ipcMain.handle(AGENT_ISLAND_SET_SOUND_SETTINGS_CHANNEL, (_event, rawSettings: unknown) => {
       this.setSoundSettings(normalizeAgentIslandSoundSettings(rawSettings));
+      return { ok: true };
+    });
+
+    ipcMain.handle(AGENT_ISLAND_SET_HIDE_IN_FULLSCREEN_CHANNEL, (event, enabled: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (typeof enabled !== 'boolean') {
+        throwIpcError('INVALID_PARAMS', 'enabled must be boolean');
+      }
+      if (this.hideInFullScreen !== enabled) {
+        this.hideInFullScreen = enabled;
+        this.publish();
+      }
       return { ok: true };
     });
 
@@ -2759,7 +2773,10 @@ export class AgentIslandService {
     }
 
     this.hiddenPublished = false;
-    const displayState = this.localizeDisplayState(chatDisplayState);
+    const displayState = {
+      ...this.localizeDisplayState(chatDisplayState),
+      hideInFullScreen: this.hideInFullScreen,
+    };
     this.publishAttentionCount(displayState.pillSnapshot.attentionCount);
     this.emitSessionActivityToRenderer();
     this.scheduleNextPublish(now);

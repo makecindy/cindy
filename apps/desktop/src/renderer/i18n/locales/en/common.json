@@ -2807,6 +2807,9 @@
     "agentIsland": {
       "title": "Dynamic Island",
       "unsupported": "Agent Notch requires macOS 14 or later.",
+      "hideInFullScreenLabel": "Hide in full screen",
+      "hideInFullScreenHint": "Hide the task pill while an app is in macOS full screen.",
+      "hideInFullScreenFailed": "Could not update full-screen visibility.",
       "subtleRemindersLabel": "Subtle reminders",
       "subtleRemindersHint": "For new messages, requests for input, or errors, the icon changes instead of a card dropping down. Click Agent Notch to see the full task list.",
       "subtleRemindersFailed": "Could not save reminder settings. Try again.",

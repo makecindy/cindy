@@ -51,6 +51,16 @@ export const agentIslandSettings = defineSettings({
     sectionKey: 'settings.tabs.agentIsland',
     descriptionKey: 'settings.agentIsland.subtleRemindersHint',
   },
+  hideInFullScreenLabel: {
+    isVisible: areIslandControlsVisible,
+    id: 'settings.agentIsland.hideInFullScreenLabel',
+    fallbackTargetId: 'settings-panel-agent-island',
+    tab: 'agent-island',
+    targetId: 'settings-search-settings-agentIsland-hideInFullScreenLabel',
+    titleKey: 'settings.agentIsland.hideInFullScreenLabel',
+    sectionKey: 'settings.tabs.agentIsland',
+    descriptionKey: 'settings.agentIsland.hideInFullScreenHint',
+  },
   displayLabel: {
     isVisible: areIslandControlsVisible,
     id: 'settings.agentIsland.displayLabel',

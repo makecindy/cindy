@@ -170,6 +170,8 @@ export function AgentIslandSection() {
   const {
     enabled,
     setEnabled,
+    hideInFullScreen,
+    setHideInFullScreen,
     subtleReminders,
     subtleRemindersCustomized,
     setSubtleReminders,
@@ -203,6 +205,16 @@ export function AgentIslandSection() {
     if (searchEntry?.id === agentIslandSettings.skinLabel.id) setSkinsOpen(true);
   }, [searchEntry, searchActivation]);
   const [soundResetPending, setSoundResetPending] = useState(false);
+  const [hideInFullScreenPending, setHideInFullScreenPending] = useState(false);
+  const handleHideInFullScreenChange = async (next: boolean) => {
+    setHideInFullScreenPending(true);
+    try {
+      if (!await setHideInFullScreen(next)) toast.error(t('settings.agentIsland.hideInFullScreenFailed'));
+    } finally {
+      setHideInFullScreenPending(false);
+    }
+  };
+
   const [subtleRemindersPending, setSubtleRemindersPending] = useState(false);
   const handleSubtleRemindersChange = async (next: boolean) => {
     setSubtleRemindersPending(true);
@@ -339,6 +351,19 @@ export function AgentIslandSection() {
                       aria-label={t('settings.agentIsland.subtleRemindersLabel')}
                     />
                   </div>
+                }
+              />
+              <SettingsRow
+                title={<span id={agentIslandSettings.hideInFullScreenLabel.targetId}>{t(agentIslandSettings.hideInFullScreenLabel.titleKey)}</span>}
+                hint={t(agentIslandSettings.hideInFullScreenLabel.descriptionKey)}
+                trailing={
+                  <Switch
+                    data-setting-id={agentIslandSettings.hideInFullScreenLabel.id}
+                    checked={hideInFullScreen}
+                    disabled={hideInFullScreenPending}
+                    onCheckedChange={handleHideInFullScreenChange}
+                    aria-label={t('settings.agentIsland.hideInFullScreenLabel')}
+                  />
                 }
               />
               {/* 显示器选择整宽放在说明下面，不是左右一行 */}

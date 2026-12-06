@@ -2769,6 +2769,9 @@
     "agentIsland": {
       "title": "灵动岛",
       "unsupported": "任务胶囊需要 macOS 14 或更高版本。",
+      "hideInFullScreenLabel": "全屏时自动隐藏",
+      "hideInFullScreenHint": "应用进入 macOS 全屏时隐藏任务胶囊。",
+      "hideInFullScreenFailed": "无法更新全屏显示设置。",
       "subtleRemindersLabel": "轻提醒",
       "subtleRemindersHint": "有新消息、待回复或出错时，不向下弹出通知卡片，只通过图标变化提示。点击任务胶囊可查看完整任务列表。",
       "subtleRemindersFailed": "未能保存提醒设置，请重试。",

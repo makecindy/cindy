@@ -32,6 +32,7 @@ const STORAGE_KEY = 'notifications.agentIslandEnabled';
 const SOUND_STORAGE_KEY = 'notifications.agentIslandSoundSettings';
 const MASCOT_SKIN_STORAGE_KEY = 'notifications.agentIslandMascotSkin';
 const DISPLAY_TARGET_STORAGE_KEY = 'notifications.agentIslandDisplayTarget';
+const HIDE_IN_FULLSCREEN_STORAGE_KEY = 'notifications.agentIslandHideInFullScreen';
 const SUBTLE_REMINDERS_STORAGE_KEY = 'notifications.agentIslandSubtleReminders';
 /** Present only when the user overrode the default (on). */
 const LIVE_ACTIVITY_STORAGE_KEY = 'notifications.agentIslandLiveActivity';
@@ -96,6 +97,40 @@ export function getAgentIslandEnabled(): boolean {
     // localStorage 不可用——退回默认。
   }
   return DEFAULT_ENABLED;
+}
+
+function getAgentIslandHideInFullScreen(): boolean {
+  try {
+    return localStorage.getItem(HIDE_IN_FULLSCREEN_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+async function applyAgentIslandHideInFullScreenToMain(enabled: boolean): Promise<boolean> {
+  if (!isAgentIslandSupported()) return false;
+  const apply = window.electronAPI?.agentIsland?.setHideInFullScreen;
+  if (typeof apply !== 'function') return false;
+  try {
+    await apply(enabled);
+    return true;
+  } catch (err) {
+    log.warn('agent island setHideInFullScreen failed', err);
+    return false;
+  }
+}
+
+async function setAgentIslandHideInFullScreen(next: boolean): Promise<boolean> {
+  const previous = getAgentIslandHideInFullScreen();
+  if (!await applyAgentIslandHideInFullScreenToMain(next)) return false;
+  try {
+    localStorage.setItem(HIDE_IN_FULLSCREEN_STORAGE_KEY, String(next));
+  } catch {
+    await applyAgentIslandHideInFullScreenToMain(previous);
+    return false;
+  }
+  notifySubscribers();
+  return true;
 }
 
 export function getAgentIslandSubtleReminders(): boolean {
@@ -386,6 +421,7 @@ export function syncAgentIslandEnabledToMain(): void {
   if (!isAgentIslandSupported()) return;
   void (async () => {
     await Promise.all([
+      applyAgentIslandHideInFullScreenToMain(getAgentIslandHideInFullScreen()),
       applyAgentIslandSubtleRemindersToMain(getAgentIslandSubtleReminders()),
       applyAgentIslandLiveActivityToMain(getAgentIslandLiveActivity()),
       applyAgentIslandSoundSettingsToMain(getAgentIslandSoundSettings()),
@@ -496,6 +532,8 @@ export function previewAgentIslandSound(sound: AgentIslandSoundChoice): void {
 export function useAgentIslandSettings(): {
   enabled: boolean;
   setEnabled: (next: boolean) => void;
+  hideInFullScreen: boolean;
+  setHideInFullScreen: (next: boolean) => Promise<boolean>;
   subtleReminders: boolean;
   subtleRemindersCustomized: boolean;
   setSubtleReminders: (next: boolean) => Promise<boolean>;
@@ -520,6 +558,7 @@ export function useAgentIslandSettings(): {
   supported: boolean;
 } {
   const [enabled, setEnabledState] = useState<boolean>(getAgentIslandEnabled);
+  const [hideInFullScreen, setHideInFullScreenState] = useState(getAgentIslandHideInFullScreen);
   const [subtleReminders, setSubtleRemindersState] = useState(getAgentIslandSubtleReminders);
   const [subtleRemindersCustomized, setSubtleRemindersCustomizedState] = useState(isAgentIslandSubtleRemindersCustomized);
   const [liveActivity, setLiveActivityState] = useState(getAgentIslandLiveActivity);
@@ -626,6 +665,7 @@ export function useAgentIslandSettings(): {
   useEffect(() => {
     const onChange = () => {
       setEnabledState(getAgentIslandEnabled());
+      setHideInFullScreenState(getAgentIslandHideInFullScreen());
       setSubtleRemindersState(getAgentIslandSubtleReminders());
       setSubtleRemindersCustomizedState(isAgentIslandSubtleRemindersCustomized());
       setLiveActivityState(getAgentIslandLiveActivity());
@@ -641,6 +681,8 @@ export function useAgentIslandSettings(): {
   return {
     enabled,
     setEnabled,
+    hideInFullScreen,
+    setHideInFullScreen: setAgentIslandHideInFullScreen,
     subtleReminders,
     subtleRemindersCustomized,
     setSubtleReminders: setAgentIslandSubtleReminders,

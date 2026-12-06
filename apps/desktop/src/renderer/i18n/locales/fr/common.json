@@ -2855,6 +2855,9 @@
     "agentIsland": {
       "title": "Dynamic Island",
       "unsupported": "Agent Notch nécessite macOS 14 ou une version ultérieure.",
+      "hideInFullScreenLabel": "Masquer en plein écran",
+      "hideInFullScreenHint": "Masque la capsule de tâches quand une app est en plein écran sur macOS.",
+      "hideInFullScreenFailed": "Impossible de modifier la visibilité en plein écran.",
       "subtleRemindersLabel": "Alertes discrètes",
       "subtleRemindersHint": "Pour les nouveaux messages, les demandes de réponse ou les erreurs, l’icône change au lieu d’afficher une carte de notification sous Agent Notch. Cliquez sur Agent Notch pour voir la liste complète des tâches.",
       "subtleRemindersFailed": "Impossible d’enregistrer les paramètres des alertes. Réessayez.",

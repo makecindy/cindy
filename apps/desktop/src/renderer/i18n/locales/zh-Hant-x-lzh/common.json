@@ -2769,6 +2769,9 @@
     "agentIsland": {
       "title": "動態島",
       "unsupported": "任務膠囊須 macOS 14 或更高之版。",
+      "hideInFullScreenLabel": "全螢幕時自隱",
+      "hideInFullScreenHint": "應用入 macOS 全螢幕時，隱任務膠囊。",
+      "hideInFullScreenFailed": "未能更改全螢幕顯示設定。",
       "subtleRemindersLabel": "輕提醒",
       "subtleRemindersHint": "新訊至、待答或有誤時，不向下彈出通知卡片，以圖示變化相告。點任務膠囊可閱任務全表。",
       "subtleRemindersFailed": "提醒設定未存，請重試。",

@@ -1490,6 +1490,7 @@ struct AgentIslandQuotaItem: Codable, Equatable, Identifiable {
 }
 
 struct AgentIslandDisplayState: Codable {
+  var hideInFullScreen: Bool? = nil
   var compactReminder: AgentIslandCompactReminder? = nil
   var quota: [AgentIslandQuotaItem]? = nil
   let visible: Bool
@@ -5371,6 +5372,16 @@ final class AgentIslandController {
   }
 
   func apply(state: AgentIslandDisplayState, frame: AgentIslandCarrierFrame) {
+    // AppKit restores the panel on ordinary Spaces without resetting display state.
+    var behavior = panel.collectionBehavior
+    if state.hideInFullScreen == true {
+      behavior.remove(.fullScreenAuxiliary)
+    } else {
+      behavior.insert(.fullScreenAuxiliary)
+    }
+    if behavior != panel.collectionBehavior {
+      panel.collectionBehavior = behavior
+    }
     lastCarrierFrame = frame
     let screen = screenForFrame(frame)
     let screenMetrics = AgentIslandScreenMetricsProvider.metrics(for: screen)
@@ -6671,7 +6682,9 @@ final class AgentIslandController {
   }
 
   private func hitTestInteraction(screenPoint: NSPoint) -> PanelPointerHit {
-    guard model.state.visible, panel.isVisible else {
+    guard model.state.visible, panel.isVisible,
+      panel.collectionBehavior.contains(.fullScreenAuxiliary) || panel.isOnActiveSpace
+    else {
       return .outside
     }
     let hitRect = visualIslandHitRect(frame: panel.frame, layout: lastLayout)

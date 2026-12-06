@@ -69,6 +69,21 @@ describe('agent island settings', () => {
     expect(getAgentIslandSubtleReminders()).toBe(true);
   });
 
+  // Unit: a saved opt-in must be applied before the native panel is enabled on startup.
+  it('restores the full-screen preference before enabling the island', async () => {
+    const setHideInFullScreen = vi.fn(async () => ({ ok: true as const }));
+    const setEnabled = vi.fn(async () => ({ ok: true as const }));
+    installElectronApi({ setHideInFullScreen, setEnabled });
+    localStorage.setItem('notifications.agentIslandEnabled', 'true');
+    localStorage.setItem('notifications.agentIslandHideInFullScreen', 'true');
+
+    syncAgentIslandEnabledToMain();
+
+    await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledWith(true));
+    expect(setHideInFullScreen).toHaveBeenCalledWith(true);
+    expect(setHideInFullScreen.mock.invocationCallOrder[0]).toBeLessThan(setEnabled.mock.invocationCallOrder[0]);
+  });
+
   it('does not persist a disabled state when the preload API is stale', async () => {
     installElectronApi({});
     localStorage.setItem('notifications.agentIslandEnabled', 'true');
