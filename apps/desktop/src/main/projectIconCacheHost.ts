@@ -15,7 +15,7 @@ import { captureRemoteMediaOwner } from './device-link/remoteMediaPersistentCach
 import { getDbClient } from './localDb/client/current.js';
 import { createLogger } from './logger.js';
 import { createOverrideSettingsFile } from './maker-host/override-settings-file.js';
-import { readCachedLocalAutomaticProjectIcon, resolveAutomaticProjectIcon } from './projectAutomaticIcon.desktop.js';
+import { readCachedLocalAutomaticProjectIcon, resolveLocalAutomaticProjectIconEntry } from './projectAutomaticIcon.desktop.js';
 import {
   createProjectIconCache,
   PROJECT_ICON_CACHE,
@@ -133,7 +133,7 @@ export const projectIconCache = createProjectIconCache({
     return result.ok ? result.result : null;
   },
   readLocalAutoEntry: (projectKey) => readCachedLocalAutomaticProjectIcon(projectKey),
-  resolveLocalAutoIcon: (projectKey) => resolveAutomaticProjectIcon({ projectKey }),
+  resolveLocalAutoIcon: (projectKey) => resolveLocalAutomaticProjectIconEntry({ projectKey }),
   clearRemoteAutoEntriesForDevice: async (deviceId) => {
     const prefix = `${deviceId}\n`;
     await remoteAutoStore.updateAtomic((current) => {

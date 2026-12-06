@@ -151,7 +151,8 @@ describe('createProjectIconCache', () => {
     if (icon) h.blobs.set(icon, PNG_BYTES);
     const checkedAt = h.now();
     const entry = { icon, source: '', kind, candidate: false, checkedAt };
-    h.readLocalAutoEntry.mockReturnValue(entry);
+    const assertCurrent = vi.fn();
+    h.readLocalAutoEntry.mockReturnValue({ entry, assertCurrent });
     h.advance(ttl - 1);
     expect(await h.cache.resolveAutoIcon({ projectKey })).toEqual({
       image: icon, source: '', kind, candidate: false, cacheExpiresAt: checkedAt + ttl,
@@ -161,14 +162,29 @@ describe('createProjectIconCache', () => {
     h.advance(1);
     expect(await h.cache.resolveAutoIcon({ projectKey, fetch: false })).toBeNull();
     expect(h.resolveLocalAutoIcon).not.toHaveBeenCalled();
-    h.resolveLocalAutoIcon.mockImplementation(async () => {
-      h.readLocalAutoEntry.mockReturnValue({ ...entry, checkedAt: h.now() });
-      return { image: icon ? PNG_DATA_URL : null, source: '', kind, candidate: false };
-    });
+    h.resolveLocalAutoIcon.mockResolvedValue({ entry: { ...entry, checkedAt: h.now() }, assertCurrent });
     expect(await h.cache.resolveAutoIcon({ projectKey })).toEqual({
       image: icon, source: '', kind, candidate: false, cacheExpiresAt: h.now() + ttl,
     });
     expect(h.resolveLocalAutoIcon).toHaveBeenCalledExactlyOnceWith(projectKey);
+  });
+
+  it('returns an expired icon only if the local resolver explicitly selected it', async () => {
+    const h = createHarness();
+    const projectKey = 'local:/app';
+    const icon = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+    h.blobs.set(icon, PNG_BYTES);
+    const checkedAt = h.now() - PROJECT_AUTO_ICON_HIT_TTL_MS;
+    const previous = { entry: { icon, source: 'icon.png', kind: 'local', candidate: false, checkedAt }, assertCurrent: vi.fn() };
+    h.readLocalAutoEntry.mockReturnValue(previous);
+    h.resolveLocalAutoIcon.mockResolvedValueOnce(null).mockResolvedValueOnce(previous);
+
+    expect(await h.cache.resolveAutoIcon({ projectKey })).toBeNull();
+    expect(await h.cache.resolveAutoIcon({ projectKey })).toEqual({
+      image: icon, source: 'icon.png', kind: 'local', candidate: false, cacheExpiresAt: h.now(),
+    });
+    expect(h.readLocalAutoEntry).toHaveBeenCalledTimes(2);
+    expect(previous.assertCurrent).toHaveBeenCalledTimes(2);
   });
 
   it('persists remote automatic icons for 24h and uses SWR while retaining old art on offline refresh', async () => {

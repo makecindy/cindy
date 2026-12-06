@@ -84,9 +84,7 @@ export function ProjectIcon({
                 )
               : window.electronAPI.localDb.projectAliases.iconImage({ projectKey }),
         ).then((data) => (typeof data === 'string' ? data : null)),
-      typeof cachedImageApi === 'function'
-        ? { successTtlMs: Infinity, failureTtlMs: FAILURE_TTL_MS }
-        : undefined,
+      typeof cachedImageApi === 'function',
     );
     void read.promise
       .then((data) => {
@@ -208,10 +206,8 @@ export function ProjectIcon({
 
 // Shared by list and settings previews: one host request per account/device/project.
 // Persistent disk cache (Main `projectIconCache`) handles cross-restart reuse; in-memory
-// TTLs match Main/Host so scrolling, remounts and popovers do not re-hit IPC or Device-Link.
+// Fresh automatic icons keep Main's expiry; unsuccessful refreshes use a short retry delay.
 const FAILURE_TTL_MS = 60_000;
-const AUTO_ICON_HIT_TTL_MS = 24 * 60 * 60_000;
-const AUTO_ICON_MISS_TTL_MS = 60 * 60_000;
 
 type IconValue = CachedAutomaticProjectIcon | string | null;
 interface IconEntry {
@@ -220,11 +216,6 @@ interface IconEntry {
   value?: IconValue;
   promise: Promise<IconValue>;
   preview?: Promise<CachedAutomaticProjectIcon | null>;
-}
-interface IconCachePolicy {
-  successTtlMs: number;
-  emptyTtlMs?: number;
-  failureTtlMs: number;
 }
 const iconCache = new Map<string, IconEntry>();
 
@@ -279,13 +270,7 @@ export function useAutomaticProjectIcon(
                 )
               : window.electronAPI.localDb.projectAliases.autoIcon({ projectKey }),
           ).then(parseAutomaticProjectIcon),
-      typeof cachedAutoApi === 'function'
-        ? {
-            successTtlMs: AUTO_ICON_HIT_TTL_MS,
-            emptyTtlMs: AUTO_ICON_MISS_TTL_MS,
-            failureTtlMs: FAILURE_TTL_MS,
-          }
-        : undefined,
+      false,
       deviceId && typeof cachedAutoApi === 'function'
         ? () => cachedAutoApi({ ...request, fetch: false }).then(parseCachedAutoIcon)
         : undefined,
@@ -310,11 +295,11 @@ export function useAutomaticProjectIcon(
 function sharedIconRequest(
   identity: string,
   read: () => Promise<AutomaticProjectIcon | string | null>,
-  policy?: IconCachePolicy,
+  keepManualImage = false,
   probe?: () => Promise<CachedAutomaticProjectIcon | null>,
 ) {
   let item = iconCache.get(identity);
-  if (!item || item.until < Date.now()) {
+  if (!item || item.until <= Date.now()) {
     const previous = item?.value;
     if (!item && iconCache.size >= 256) {
       const oldest = iconCache.keys().next();
@@ -355,29 +340,14 @@ function sharedIconRequest(
         .finally(() => {
           entry.pending = false;
           entry.preview = undefined;
-          if (!policy) {
-            entry.until = Date.now() + FAILURE_TTL_MS;
-            return;
-          }
-          if (failed) {
-            entry.until = Date.now() + policy.failureTtlMs;
-            return;
-          }
           const value = entry.value;
-          if (value && typeof value === 'object' && typeof value.cacheExpiresAt === 'number') {
-            entry.until = value.cacheExpiresAt;
-            return;
-          }
-          const hasImage =
-            typeof value === 'string' ? value.length > 0 : Boolean(value && value.image);
-          if (hasImage) {
-            entry.until =
-              policy.successTtlMs === Infinity ? Infinity : Date.now() + policy.successTtlMs;
-          } else if (value && typeof value === 'object' && policy.emptyTtlMs !== undefined) {
-            entry.until = Date.now() + policy.emptyTtlMs;
-          } else {
-            entry.until = Date.now() + policy.failureTtlMs;
-          }
+          const finishedAt = Date.now();
+          const expiresAt = value && typeof value === 'object' ? value.cacheExpiresAt : undefined;
+          entry.until = !failed && typeof expiresAt === 'number' && expiresAt > finishedAt
+            ? expiresAt
+            : !failed && keepManualImage && typeof value === 'string' && value
+              ? Infinity
+              : finishedAt + FAILURE_TTL_MS;
         }),
     };
     iconCache.set(identity, entry);

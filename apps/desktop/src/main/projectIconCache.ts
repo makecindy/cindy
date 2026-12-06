@@ -20,6 +20,7 @@ import {
   type AutomaticProjectIcon,
 } from '@cindy/maker-shared/project-alias-sync';
 import type { CachedAutomaticProjectIcon } from '../shared/deviceLinkIpc.js';
+import type { LocalAutomaticProjectIconEntry } from './projectAutomaticIcon.js';
 import { projectAutomaticIconExpiresAt } from './projectAutomaticIconExpiry.js';
 
 export const PROJECT_ICON_CACHE = 'project-icon';
@@ -58,8 +59,8 @@ export interface ProjectIconCacheDeps {
   scope: () => ProjectIconCacheScope;
   fetchRemoteImage: (deviceId: string, projectKey: string, assertCurrent: () => void) => Promise<unknown>;
   fetchRemoteAutoIcon: (deviceId: string, projectKey: string, assertCurrent: () => void) => Promise<unknown>;
-  readLocalAutoEntry: (projectKey: string) => CachedRemoteAutoIconEntry | null;
-  resolveLocalAutoIcon: (projectKey: string) => Promise<AutomaticProjectIcon>;
+  readLocalAutoEntry: (projectKey: string) => LocalAutomaticProjectIconEntry | null;
+  resolveLocalAutoIcon: (projectKey: string) => Promise<LocalAutomaticProjectIconEntry | null>;
   clearRemoteAutoEntriesForDevice: (deviceId: string) => Promise<void>;
   clearAllRemoteAutoEntries: () => Promise<void>;
   sniff: (bytes: Uint8Array) => string | null;
@@ -251,10 +252,16 @@ export function createProjectIconCache(deps: ProjectIconCacheDeps) {
     return run;
   }
 
-  async function readCachedAutoIcon(entry: CachedRemoteAutoIconEntry | null) {
-    if (!entry) return null;
+  async function readCachedAutoIcon(entry: CachedRemoteAutoIconEntry) {
     const validImage = entry.icon ? await deps.localBlob(entry.icon).catch(() => null) : null;
     return !entry.icon || validImage ? cachedAutoIconResponse(entry, validImage) : null;
+  }
+
+  async function readLocalAutoIcon(resolution: LocalAutomaticProjectIconEntry) {
+    resolution.assertCurrent();
+    const icon = await readCachedAutoIcon(resolution.entry);
+    resolution.assertCurrent();
+    return icon;
   }
 
   async function resolveAutoIcon(request: CachedProjectAutoIconRequest): Promise<CachedAutomaticProjectIcon | null> {
@@ -262,18 +269,13 @@ export function createProjectIconCache(deps: ProjectIconCacheDeps) {
     const deviceId = request.deviceId?.trim() || null;
     if (!deviceId) {
       const cached = deps.readLocalAutoEntry(request.projectKey);
-      if (cached && projectAutomaticIconExpiresAt(cached) > now()) {
-        const hit = await readCachedAutoIcon(cached);
+      if (cached && projectAutomaticIconExpiresAt(cached.entry) > now()) {
+        const hit = await readLocalAutoIcon(cached);
         if (hit) return hit;
       }
       if (request.fetch === false) return null;
       const resolved = await deps.resolveLocalAutoIcon(request.projectKey).catch(() => null);
-      if (!resolved) return null;
-      // Prefer the local cindy-media:// URL persisted by resolveLocalAutoIcon to avoid passing 200KB base64.
-      const updated = deps.readLocalAutoEntry(request.projectKey);
-      return updated && (updated.icon || !resolved.image)
-        ? (await readCachedAutoIcon(updated)) ?? resolved
-        : resolved;
+      return resolved ? readLocalAutoIcon(resolved) : null;
     }
 
     const scope = deps.scope();

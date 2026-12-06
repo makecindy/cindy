@@ -199,6 +199,44 @@ it.each([null, 'pc-remote'])('preserves Host-delegated project icon reads for de
   }
 });
 
+it.each(['expired', 'none'] as const)('backs off remounts after a local automatic refresh returns %s', async (result) => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  __resetProjectIconCacheForTests();
+  h.owner = { id: 'local-backoff-' + result };
+  const baseTime = Date.now();
+  const now = vi.spyOn(Date, 'now').mockReturnValue(baseTime);
+  const fallback = {
+    image: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png',
+    source: 'icon.png', kind: 'local', candidate: false, cacheExpiresAt: baseTime - 1,
+  };
+  const fresh = { ...fallback, image: 'cindy-media://blobs/' + 'b'.repeat(64) + '.png', cacheExpiresAt: baseTime + 120_000 };
+  const cachedAutoIcon = vi.fn().mockResolvedValueOnce(result === 'expired' ? fallback : null).mockResolvedValue(fresh);
+  Object.assign(window, { electronAPI: { localDb: { projectAliases: { cachedAutoIcon } } } });
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  const render = () => act(async () => root.render(<ProjectIcon value={null} projectKey="local:/repo" projectName="Repo" />));
+  const remount = async (elapsedMs: number) => {
+    await act(async () => root.render(null));
+    now.mockReturnValue(baseTime + elapsedMs);
+    await render();
+  };
+  try {
+    await render();
+    await remount(59_999);
+    expect(cachedAutoIcon).toHaveBeenCalledTimes(1);
+    expect(element.querySelector('img')?.getAttribute('src')).toBe(result === 'expired' ? fallback.image : undefined);
+    await remount(60_000);
+    expect(cachedAutoIcon).toHaveBeenCalledTimes(2);
+    expect(element.querySelector('img')?.getAttribute('src')).toBe(fresh.image);
+    await remount(119_999);
+    expect(cachedAutoIcon).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+    await act(async () => root.unmount());
+    __resetProjectIconCacheForTests();
+  }
+});
+
 it('shows a stale disk icon while one shared refresh publishes the new image', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   __resetProjectIconCacheForTests();
