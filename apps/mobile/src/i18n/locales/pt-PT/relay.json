@@ -6,6 +6,17 @@
     "updateRequired": "Instale a versão mais recente da aplicação para usar o Agent-Net.",
     "notConfigured": "Este relay ainda não disponibiliza Agent-Net. Atualize-o ou adira a um relay V2.",
     "failed": "Não foi possível alterar as definições do Agent-Net. Verifique a ligação ao relay e tente novamente.",
+    "failedAt": "Não foi possível alterar as definições do Agent-Net: falha ao {{step}}.",
+    "approvalRequired": "O servidor recusou a identidade deste telemóvel: um novo registo requer aprovação (DEVICE_REENROLLMENT_REQUIRES_APPROVAL).",
+    "identityRevoked": "O servidor revogou a identidade Agent-Net deste telemóvel (DEVICE_REVOKED).",
+    "steps": {
+      "availability": "verificar a disponibilidade do Agent-Net",
+      "identity": "preparar a identidade deste telemóvel",
+      "directory": "preparar o diretório assinado de dispositivos",
+      "directoryCache": "ler o diretório guardado",
+      "rejoin": "voltar a aderir ao Agent-Net",
+      "preferences": "guardar as definições"
+    },
     "removedOff": "Este telemóvel foi removido da sua conta, por isso o Agent-Net foi desativado. Ative-o de novo para se reintegrar.",
     "refused": "O Agent-Net recusou este telemóvel; por agora, liga-se sem Agent-Net. Reintegre-o para voltar a ligar-se pelo Agent-Net.",
     "rejoin": "Reintegrar no Agent-Net",
