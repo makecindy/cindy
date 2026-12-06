@@ -8338,6 +8338,33 @@ describe('Chat Server directed sends', () => {
     expect(posts()[1]![2]).toEqual(first);
   });
 
+  it.each([true, false])('revalidates companion eligibility on the auth retry (revoked=%s)', async revoked => {
+    const profile = { id: 'local-bot', displayName: 'Bot', status: 'active' };
+    fixture.profiles = [profile];
+    fixture.token = 'isolated-test-token';
+    const response = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) =>
+      route === `/conversations/${roomId}/messages` && method === 'POST' && fixture.token === 'isolated-test-token'
+        ? { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } }
+        : response(route, method, body));
+    fixture.refresh.mockImplementation(async () => {
+      if (revoked) profile.status = 'archived';
+      fixture.token = 'renewed-test-token';
+      return true;
+    });
+    try {
+      const outcome = await service.agentTools!.sendMessage({ groupId: roomId, asBotId: profile.id, text: 'hello' });
+      expect(fixture.refresh).toHaveBeenCalledOnce();
+      expect(outcome).toMatchObject(revoked
+        ? { ok: false, errorCode: 'BOT_UNAVAILABLE' }
+        : { ok: true, author_actor_id: botId });
+      expect(posts()).toHaveLength(revoked ? 1 : 2);
+    } finally {
+      fixture.token = 'isolated-test-token';
+      fixture.refresh.mockReset().mockResolvedValue(true);
+    }
+  });
+
   it('maps each owned Chat Server actor back to its local teammate for entry points outside group settings', async () => {
     const result = await service.chatServer!.ownedBots();
     expect(result).toMatchObject({ ok: true });

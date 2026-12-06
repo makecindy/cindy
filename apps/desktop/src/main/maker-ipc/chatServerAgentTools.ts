@@ -73,6 +73,8 @@ export interface ChatServerAgentToolsPorts {
     supportsPersonalMentionHistory: boolean;
   };
   api: ChatRequest;
+  /** Run beforeHop immediately before every request attempt, including token-refresh retries. */
+  postMessage<T>(roomId: string, body: Record<string, unknown>, actorId?: string, beforeHop?: () => void): Promise<T>;
   changed(roomId: string): void;
   isHiddenRoom?(roomId: string): boolean;
   resolveGroup?(groupId: string): Promise<string>;
@@ -391,6 +393,23 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     if (!member) return { reason: 'NOT_GROUP_MEMBER' };
     if (!canPostAsGroupBuddy(member.id, botId)) return { reason: 'BOT_UNAVAILABLE' };
     return { actorId: member.id, actorName: ports.projection.memberName(member, s.members) };
+  }
+
+  function companionWriteGuard(
+    s: Snapshot,
+    botId: string | undefined,
+    actorId: string | undefined,
+    denied: (reason: 'NOT_GROUP_MEMBER' | 'BOT_UNAVAILABLE') => Error = reason => new AgentGroupToolError(
+      reason,
+      '当前电脑已无法代表该伙伴发言。',
+    ),
+  ): (() => void) | undefined {
+    if (!botId) return undefined;
+    return () => {
+      const bot = resolveBotActorInSnapshot(s, botId);
+      if ('reason' in bot) throw denied(bot.reason);
+      if (bot.actorId !== actorId) throw denied('BOT_UNAVAILABLE');
+    };
   }
 
   function resolveHumanMentionIdsFromText(s: Snapshot, text: string, excludeActorId: string): string[] {
@@ -715,14 +734,8 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       const humanIds = resolveHumanMentionIdsFromText(s, text, input.actorId);
       const { recipients, mentionAudience } = resolveHumanWriteMentions(s, humanIds, false);
       await input.beforeWrite?.();
-      if (input.botId) {
-        const bot = resolveBotActorInSnapshot(s, input.botId);
-        if ('reason' in bot) throw new Error(bot.reason);
-        if (bot.actorId !== input.actorId) throw new Error('BOT_UNAVAILABLE');
-      }
-      const posted = await ports.api<{ id: string; seq?: string }>(
-        `/conversations/${roomId}/messages`,
-        'POST',
+      const posted = await ports.postMessage<{ id: string; seq?: string }>(
+        roomId,
         {
           operationId: input.operationId,
           ...(threadRootId ? { threadRootId } : {}),
@@ -732,6 +745,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           ...(ports.caps().independentReplies ? { independentReplies: true } : {}),
         },
         input.actorId,
+        companionWriteGuard(s, input.botId, input.actorId, reason => new Error(reason)),
       );
       ports.changed(roomId);
       return { messageId: posted.id, ...(posted.seq ? { seq: posted.seq } : {}) };
@@ -1276,16 +1290,16 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         }
         let posted: { id: string; seq?: string };
         try {
-          posted = await ports.api<{ id: string; seq?: string }>(`/conversations/${roomId}/messages`, 'POST', postBody, postActorId);
+          posted = await ports.postMessage<{ id: string; seq?: string }>(
+            roomId, postBody, postActorId, companionWriteGuard(s, input.asBotId, postActorId),
+          );
         } catch (error) {
           if (
             insertedCacheEntry &&
             cacheKey &&
-            error instanceof ChatResponseError &&
-            error.status >= 400 &&
-            error.status < 500 &&
-            error.status !== 429 &&
-            error.status !== 409
+            (error instanceof AgentGroupToolError ||
+              (error instanceof ChatResponseError && error.status >= 400 && error.status < 500 &&
+                error.status !== 429 && error.status !== 409))
           ) {
             idempotentSendCache.delete(cacheKey);
           }
@@ -1345,14 +1359,15 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           ? mentionPayload.recipients.filter(id => id !== postActorId)
           : mentionPayload.recipients;
         const caps = ports.caps();
+        const beforeHop = companionWriteGuard(s, input.asBotId, postActorId);
         await assertBeforeWrite(input.beforeWrite);
-        const posted = await ports.api<{ id: string; seq?: string }>(`/conversations/${roomId}/messages`, 'POST', {
+        const posted = await ports.postMessage<{ id: string; seq?: string }>(roomId, {
           operationId,
           threadRootId: rootId,
           content: [{ type: 'text', text }],
           mentions: recipients,
           ...(caps.independentReplies ? { independentReplies: true } : {}),
-        }, postActorId);
+        }, postActorId, beforeHop);
         ports.changed(roomId);
 
         let sharedToMain = false;
@@ -1382,11 +1397,11 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
                     .join(', '),
               });
               await assertBeforeWrite(input.beforeWrite);
-              const shared = await ports.api<{ id: string }>(`/conversations/${roomId}/messages`, 'POST', {
+              const shared = await ports.postMessage<{ id: string }>(roomId, {
                 operationId: shareOperationId,
                 content: [card],
                 mentions: [authorActorId],
-              }, postActorId);
+              }, postActorId, beforeHop);
               sharedToMain = true;
               sharedMessageId = shared.id;
               ports.changed(roomId);

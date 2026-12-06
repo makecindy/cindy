@@ -720,13 +720,18 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       return {};
     }),
   };
-  const agentRequest: ChatRequest = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string): Promise<T> => {
+  const agentRequest = async <T>(
+    route: string, method = 'GET', body?: unknown, actorId?: string, beforeHop?: () => void,
+  ): Promise<T> => {
     const current = captureScope();
     const assertCurrent = () => {
       if (!current() || (method !== 'GET' && ports.profileHeld())) throw new Error('OWNER_CHANGED');
     };
     assertCurrent();
-    const result = await ports.request<T>(route, new AbortController().signal, method, body, actorId, assertCurrent);
+    const result = await ports.request<T>(route, new AbortController().signal, method, body, actorId, () => {
+      assertCurrent();
+      beforeHop?.();
+    });
     assertCurrent();
     return result;
   };
@@ -761,6 +766,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       };
     },
     api: agentRequest,
+    postMessage: (roomId, body, actorId, beforeHop) =>
+      agentRequest(`/conversations/${roomId}/messages`, 'POST', body, actorId, beforeHop),
     changed: emitChanged,
     isHiddenRoom: roomId => personalList.hidden(roomId),
     recentSnapshot: id => validatedSnapshot(agentRequest, id),

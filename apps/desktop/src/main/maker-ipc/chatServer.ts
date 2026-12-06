@@ -706,9 +706,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (subscribed) pendingSnapshots.set(key, read);
     return read;
   }
-  function request<T>(route: string, method: string, data?: unknown, actorId?: string, retried = false, successStatus?: number, gate?: typeof workGate, transportRetried = false): Promise<T> {
+  function request<T>(route: string, method: string, data?: unknown, actorId?: string, retried = false, successStatus?: number, gate?: typeof workGate, transportRetried = false, beforeHop?: () => void): Promise<T> {
     if (!current()) return Promise.reject(new Error('OWNER_CHANGED'));
-    try { gate?.check(); } catch (error) { return Promise.reject(error); }
+    try { gate?.check(); beforeHop?.(); } catch (error) { return Promise.reject(error); }
     if (!config.baseUrl) return Promise.reject(new Error('CHAT_ENDPOINT_UNAVAILABLE'));
     const url = new URL(`${config.baseUrl}/v1${route}`);
     if (url.protocol !== 'https:' && (app.isPackaged || url.origin !== 'http://127.0.0.1:3018')) return Promise.reject(new Error('INVALID_CHAT_ENDPOINT'));
@@ -742,7 +742,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const code = typeof value?.error?.code === 'string' ? value.error.code : 'REQUEST_FAILED';
       if (status === 401 && !retried && CHAT_REFRESHABLE_ERROR_CODES.has(code)) {
         if (await refreshRejectedToken(token, !!gate) && current()) {
-          return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried);
+          return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried, beforeHop);
         }
       }
       if (status >= 400) throw new ChatResponseError(code, status, retryAt, value?.error?.details, serviceRetryAt);
@@ -751,7 +751,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }).catch(error => {
       // Idempotent GETs recover transparently from one idle/mid-flight socket or HTTP/2 stream reset.
       if (method === 'GET' && !transportRetried && current() && isTransientGetTransportReset(error)) {
-        return request<T>(route, method, data, actorId, retried, successStatus, gate, true);
+        return request<T>(route, method, data, actorId, retried, successStatus, gate, true, beforeHop);
       }
       gate?.observe(error);
       // Any account-wide HTTP 429 must immediately pause background refreshes (listGroups,
@@ -3261,6 +3261,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       supportsPersonalMentionHistory,
     }),
     api: (...args) => api(...args),
+    postMessage: (roomId, body, actorId, beforeHop) =>
+      request(`/conversations/${roomId}/messages`, 'POST', body, actorId, false, undefined, undefined, false, beforeHop),
     changed,
     isHiddenRoom: roomId => personalList.hidden(roomId),
     resolveGroup,

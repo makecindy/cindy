@@ -196,6 +196,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
   function createHarness(
     opts: {
       supportsMessageSearch?: boolean;
+      canPostAsBot?: (actorId: string) => boolean;
       ensureAssistantSessionsReady?: () => Promise<void>;
       assistantSessions?: () => Record<string, { sessionId: string }>;
       extraRooms?: Room[];
@@ -416,7 +417,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       ensureReady: async () => undefined,
       selfId: () => SELF_ID,
       assistantActorId: () => ASSISTANT_ID,
-      canPostAsBot: actor => actor === BOT_ACTOR_ID,
+      canPostAsBot: opts.canPostAsBot ?? (actor => actor === BOT_ACTOR_ID),
       supportsMessageSearch: () => supportsMessageSearch,
       supportsPublicAddress: () => true,
       caps: () => ({
@@ -426,6 +427,10 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         supportsPersonalMentionHistory: true,
       }),
       api,
+      async postMessage(roomId, body, actorId, beforeHop) {
+        beforeHop?.();
+        return api(`/conversations/${roomId}/messages`, 'POST', body, actorId);
+      },
       changed,
       recentSnapshot: snapshotOf,
       quoteSnapshot: createChatGroupQuote(api, projection),
@@ -1108,6 +1113,58 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       idempotencyKey: idemKey,
     });
     expect(conflictAttempt).toMatchObject({ ok: false, errorCode: 'QUOTE_UNAVAILABLE' });
+  });
+
+  it.each(['quoted main message', 'thread reply', 'cached main retry'] as const)(
+    'blocks a companion %s if this installation loses eligibility during the final guard',
+    async entry => {
+      let claimable = true;
+      const h = createHarness({ canPostAsBot: actor => actor === BOT_ACTOR_ID && claimable });
+      const input = { groupId: ROOM_ALPHA, asBotId: 'bot-nova', text: '伙伴消息' };
+      const mainInput = { ...input, quoteMessageId: MSG_MAIN_USER, idempotencyKey: 'pending-bot-write' };
+      if (entry === 'cached main retry') {
+        expect(await h.service.sendMessage(mainInput)).toMatchObject({ ok: true, author_actor_id: BOT_ACTOR_ID });
+      }
+      const beforeWrite = vi.fn(async () => {
+        await Promise.resolve();
+        claimable = false;
+      });
+      const outcome = await (entry === 'thread reply'
+        ? h.service.replyThread({ ...input, targetMessageId: MSG_THREAD_REPLY_1, beforeWrite })
+        : h.service.sendMessage({ ...mainInput, beforeWrite }));
+      expect(beforeWrite).toHaveBeenCalledTimes(1);
+      expect(outcome).toMatchObject({ ok: false, errorCode: 'BOT_UNAVAILABLE' });
+      expect(h.requests.filter(r => r.method === 'POST')).toHaveLength(entry === 'cached main retry' ? 1 : 0);
+    },
+  );
+
+  it('keeps the sent companion reply when eligibility is lost before its share to main', async () => {
+    let claimable = true;
+    const h = createHarness({ canPostAsBot: actor => actor === BOT_ACTOR_ID && claimable });
+    let writes = 0;
+    const result = await h.service.replyThread({
+      groupId: ROOM_ALPHA,
+      asBotId: 'bot-nova',
+      targetMessageId: MSG_THREAD_REPLY_1,
+      text: '伙伴话题回复',
+      alsoShareToMain: true,
+      beforeWrite: async () => {
+        await Promise.resolve();
+        if (++writes === 2) claimable = false;
+      },
+    });
+    expect(writes).toBe(2);
+    expect(result).toMatchObject({
+      ok: true,
+      author_actor_id: BOT_ACTOR_ID,
+      message_id: expect.any(String),
+      shared_to_main: false,
+      shared_main_message_id: null,
+      share_error: { code: 'BOT_UNAVAILABLE', retryable: false },
+    });
+    expect(h.requests.filter(r => r.method === 'POST')).toEqual([
+      expect.objectContaining({ actorId: BOT_ACTOR_ID, body: expect.objectContaining({ threadRootId: MSG_MAIN_USER }) }),
+    ]);
   });
 
   it('supports as_teammate companion posting via X-Chat-Actor and scheduled assistant/bot delivery without waking bots', async () => {
