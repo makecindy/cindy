@@ -1,6 +1,7 @@
 import { kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { useTranslation } from 'react-i18next';
 import type { ProviderView } from '@cindy/model-providers';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
@@ -84,8 +85,10 @@ export function ModelSourceUsageProvider({
   children: ReactNode;
 }) {
   const [nowMs, setNowMs] = useState(Date.now);
+  const selfDeviceId = useOptionalAuthDeviceId();
   const enabled = scope !== null && !isProviderShareAgentDeviceId(scope.deviceId);
   const deviceId = scope?.deviceId ?? null;
+  const localSource = scope !== null && (deviceId === null || deviceId === selfDeviceId);
   useEffect(() => {
     if (!enabled) return;
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
