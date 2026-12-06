@@ -413,39 +413,49 @@ async function probeMissingSessionStatuses(
   const snapshots = new Map(
     remoteProjectsStore.getDeviceSessions(deviceId).map((session) => [session.id, session]),
   );
-  const results = await readSessionBatch(candidates, deviceId);
-  // 更强的 refresh / remove / disconnect 已使本轮失效时，不应用迟到的补查结果。
-  if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return;
+  const read = remoteProjectsStore.beginSnoozeSnapshot(deviceId);
   const terminalIds = new Set<string>();
-  for (const result of results) {
-    // A live push accepted while this GET was in flight is newer than its
-    // snapshot. Do not roll its model/status back; the next tick can reconcile.
-    const current = remoteProjectsStore
-      .getDeviceSessions(deviceId)
-      .find((session) => session.id === result.sessionId);
-    if (current !== snapshots.get(result.sessionId)) continue;
-    if (result.errorCode === 'NOT_FOUND') {
-      terminalIds.add(result.sessionId);
-      remoteProjectsStore.applyPatch(deviceId, result.sessionId, { status: 'deleted' });
-      removeRemoteSessionActivityEntry(result.sessionId, deviceId);
-      continue;
+  try {
+    const results = await readSessionBatch(candidates, deviceId);
+    // 更强的 refresh / remove / disconnect 已使本轮失效时，不应用迟到的补查结果。
+    if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return;
+    for (const result of results) {
+      // A live push accepted while this GET was in flight is newer than its
+      // snapshot. Do not roll its model/status back; the next tick can reconcile.
+      const current = remoteProjectsStore
+        .getDeviceSessions(deviceId)
+        .find((session) => session.id === result.sessionId);
+      if (current !== snapshots.get(result.sessionId)) continue;
+      if (result.errorCode === 'NOT_FOUND') {
+        terminalIds.add(result.sessionId);
+        remoteProjectsStore.applyPatch(deviceId, result.sessionId, { status: 'deleted' });
+        removeRemoteSessionActivityEntry(result.sessionId, deviceId);
+        continue;
+      }
+      if (!result.value || typeof result.value !== 'object') continue;
+      const session = result.value as Partial<Session>;
+      if (session.id !== result.sessionId) continue;
+      if (session.status === 'deleted' || (status === 'active' && session.status === 'archived')) {
+        terminalIds.add(result.sessionId);
+        remoteProjectsStore.applyPatch(deviceId, result.sessionId, {
+          status: session.status,
+          updatedAt: session.updatedAt,
+        });
+        removeRemoteSessionActivityEntry(result.sessionId, deviceId);
+        continue;
+      }
+      // An older same-bucket GET can still reconcile unrelated metadata.
+      if (session.status !== status) terminalIds.add(result.sessionId);
+      const patch = { ...session };
+      if (session.status === status && read.protectedIds.has(result.sessionId)) {
+        delete patch.status;
+        delete patch.snoozedUntil;
+        delete patch.snoozedAt;
+      }
+      remoteProjectsStore.applyPatch(deviceId, result.sessionId, patch);
     }
-    if (!result.value || typeof result.value !== 'object') continue;
-    const session = result.value as Partial<Session>;
-    if (session.id !== result.sessionId) continue;
-    if (session.status === 'deleted' || (status === 'active' && session.status === 'archived')) {
-      terminalIds.add(result.sessionId);
-      remoteProjectsStore.applyPatch(deviceId, result.sessionId, {
-        status: session.status,
-        updatedAt: session.updatedAt,
-      });
-      removeRemoteSessionActivityEntry(result.sessionId, deviceId);
-      continue;
-    }
-    // sessions:get 返回缺席行时同样是权威快照，回填 title / pinnedAt / model 等
-    // 元数据；否则丢失 patched push 后会永久保留旧字段。
-    if (session.status !== status) terminalIds.add(result.sessionId);
-    remoteProjectsStore.applyPatch(deviceId, result.sessionId, { ...session });
+  } finally {
+    read.release();
   }
   const nextQueue = [
     ...queue.slice(count),
@@ -475,8 +485,11 @@ async function runRefreshRemoteDeviceSessions(
     if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
     // 被一次更新的重拉取代(期间又发起了新的 refresh)→ 停手,交给那一次(也避免无谓重试)。
     if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
+    let snoozeSnapshot: ReturnType<typeof remoteProjectsStore.beginSnoozeSnapshot> | undefined;
     try {
       if (opts.scope !== 'schedule') {
+        snoozeSnapshot = remoteProjectsStore.beginSnoozeSnapshot(deviceId);
+        const { protectedIds: protectedSnoozeIds } = snoozeSnapshot;
         const value = await window.electronAPI.deviceLink.invoke(
           deviceId,
           'local-db:sessions:list',
@@ -497,7 +510,7 @@ async function runRefreshRemoteDeviceSessions(
         const ordinary = parseRemoteSessionList(value, status);
         // Optional old-host history may span many pages. Publish the successful
         // ordinary read now; reconcile removals only after discovery completes.
-        remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status);
+        remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status, protectedSnoozeIds);
         const teammateTasks = await readRemoteTeammateTasks(deviceId, status, listLimit,
           () => remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status));
         if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
@@ -512,6 +525,9 @@ async function runRefreshRemoteDeviceSessions(
         const missingCompanionIds = missingSessions
           .filter((session) => session.source === 'bot')
           .map((session) => session.id);
+        const replace = () => remoteProjectsStore.setDeviceSessions(
+          deviceId, deviceName, sessions, status, ordinary.length < listLimit, { protectedSnoozeIds },
+        );
         if ((opts.snapshotMode ?? 'merge') === 'merge') {
           const missingSessionIds = missingSessions.map((session) => session.id);
           // archived 使用与本地侧栏一致的 1000 条产品窗口，可直接替换并清掉断线期间的
@@ -519,20 +535,20 @@ async function runRefreshRemoteDeviceSessions(
           if (status === 'archived' || sessions.length < LIST_LIMIT) {
             if (status === 'active') {
               for (const session of missingSessions) {
-                if (session.source !== 'bot')
+                if (session.source !== 'bot' && !protectedSnoozeIds.has(session.id))
                   removeRemoteSessionActivityEntry(session.id, deviceId);
               }
             }
-            remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status, ordinary.length < listLimit);
+            replace();
             await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
           } else {
-            remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, sessions, status);
+            remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, sessions, status, protectedSnoozeIds);
             if (status === 'active') {
               await probeMissingSessionStatuses(deviceId, epoch, missingSessionIds, status);
             }
           }
         } else {
-          remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status, ordinary.length < listLimit);
+          replace();
           await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
         }
       }
@@ -623,6 +639,8 @@ async function runRefreshRemoteDeviceSessions(
         message,
       );
       await sleep(backoffMs(attempt));
+    } finally {
+      snoozeSnapshot?.release();
     }
   }
   return 'gave-up';

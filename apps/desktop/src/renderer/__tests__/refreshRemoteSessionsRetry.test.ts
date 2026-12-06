@@ -78,6 +78,31 @@ it('marks periodic and archived reads as background while keeping initial reads 
   expect(invoke.mock.calls.find(([peer]) => peer === periodic)?.[3]).toEqual({ background: true });
 });
 
+it('seeds an unknown task and preserves a wake through the second list publication', async () => {
+  const device = did();
+  const row = session('new-task', {
+    snoozedUntil: '2026-08-02T01:00:00.000Z', snoozedAt: '2026-08-02T00:00:00.000Z',
+  });
+  const list = deferred<Session[]>();
+  const history = deferred<{ ok: boolean; sessions: Session[]; hasMore: boolean }>();
+  const historyStarted = deferred<void>();
+  invoke.mockReturnValueOnce(list.promise);
+  historyInvoke.mockImplementationOnce(() => {
+    historyStarted.resolve();
+    return history.promise;
+  });
+  const refresh = refreshRemoteDeviceSessions(device);
+  remoteProjectsStore.applyPatch(device, row.id, { snoozedUntil: row.snoozedUntil });
+  list.resolve([row]);
+  await historyStarted.promise;
+  expect(remoteProjectsStore.getDeviceSessions(device)[0]).toMatchObject({ id: row.id, snoozedUntil: row.snoozedUntil });
+
+  remoteProjectsStore.applyPatch(device, row.id, { snoozedUntil: null, snoozedAt: null });
+  history.resolve({ ok: true, sessions: [], hasMore: false });
+  expect(await refresh).toBe('ok');
+  expect(remoteProjectsStore.getDeviceSessions(device)[0]).toMatchObject({ snoozedUntil: null, snoozedAt: null });
+});
+
 it('stops an existing retry chain as soon as main opens the circuit', async () => {
   const device = did();
   invoke.mockRejectedValue(new Error('[DEVICE_LINK_TIMEOUT] timeout'));

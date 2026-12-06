@@ -66,12 +66,10 @@ export function useSessionSnooze(session: Session) {
       releaseReceipt = receipt?.release;
       const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until }, target);
       if (updated.snoozedUntil !== until) throw new Error('UNSUPPORTED_CAPABILITY');
-      if (remoteDeviceId && receipt?.isCurrent()) {
-        remoteProjectsStore.applyPatch(remoteDeviceId, session.id, {
-          snoozedUntil: updated.snoozedUntil,
-          snoozedAt: updated.snoozedAt ?? null,
-        });
-      }
+      receipt?.apply({
+        snoozedUntil: updated.snoozedUntil,
+        snoozedAt: updated.snoozedAt ?? null,
+      });
     } catch {
       toast.error(t('ccAgent.sidebar.inbox.snoozeFailed'));
     } finally {

@@ -15,6 +15,7 @@ vi.mock('react-i18next', async (original) => ({
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { remoteProjectAliases } from '@/features/device-link/remoteProjectAliases';
+import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import {
   remoteProjectsStore,
   useRemoteProjectSessions,
@@ -790,6 +791,98 @@ describe('clearing Pending', () => {
     });
     expect(remoteProjectsStore.getDeviceSessions('studio').find(session => session.id === row.id))
       .toMatchObject({ snoozedUntil: useReceipt ? until : null, snoozedAt: useReceipt ? snoozedAt : null });
+  });
+
+  it.each([
+    { source: 'list', order: 'before' },
+    { source: 'list', order: 'after' },
+    { source: 'empty list', order: 'after' },
+    { source: 'missing-row GET', order: 'before' },
+  ])('keeps a snooze when the pre-write $source returns $order its reply', async ({ source, order }) => {
+    const snoozedAt = '2026-12-06T09:00:00.000Z';
+    const until = '2026-12-06T10:00:00.000Z';
+    const row = task('old-list', {
+      workingDir: null, model: 'test', agentKind: 'cc', createdAt: snoozedAt, updatedAt: snoozedAt,
+      snoozedUntil: null, snoozedAt: null,
+    });
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+    const mirror = () => remoteProjectsStore.getDeviceSessions('studio').find(session => session.id === row.id);
+    const { result } = renderHook(() => useSessionSnooze(mirror()!));
+    const list = Promise.withResolvers<Session[]>();
+    const get = Promise.withResolvers<Session[]>();
+    const getStarted = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<Pick<Session, 'snoozedUntil' | 'snoozedAt'>>();
+    const invoke = vi.fn((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return list.promise;
+      if (channel === 'local-db:sessions:get-many') {
+        getStarted.resolve();
+        return get.promise;
+      }
+      return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+    });
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    try {
+      const refresh = refreshRemoteDeviceSessions('studio', 'Studio', { coalescingMode: 'weak' });
+      expect(invoke).toHaveBeenCalledWith('studio', 'local-db:sessions:list', expect.any(Array), expect.any(Object));
+      if (source === 'missing-row GET') {
+        list.resolve(Array.from({ length: 200 }, (_, i) => ({ ...row, id: `window-${i}` })));
+        await getStarted.promise;
+      }
+      patchMeta.mockImplementationOnce(() => reply.promise);
+      let write!: Promise<void>;
+      act(() => { write = result.current.snooze(until); });
+      const finishRead = async () => {
+        const olderRow = { ...row, title: 'from the older read' };
+        if (source === 'missing-row GET') get.resolve([olderRow]);
+        else list.resolve(source === 'empty list' ? [] : [olderRow]);
+        expect(await refresh).toBe('ok');
+      };
+      if (order === 'before') await finishRead();
+      await act(async () => {
+        reply.resolve({ snoozedUntil: until, snoozedAt });
+        await write;
+      });
+      expect(mirror()).toMatchObject({ snoozedUntil: until, snoozedAt });
+      if (order === 'after') await finishRead();
+      expect(mirror()).toMatchObject({
+        title: source === 'empty list' ? row.title : 'from the older read', snoozedUntil: until, snoozedAt,
+      });
+      // The protection ends with the old read; a fresh list can still wake the task.
+      invoke.mockImplementationOnce(async () => [row]);
+      expect(await refreshRemoteDeviceSessions('studio')).toBe('ok');
+      expect(mirror()).toMatchObject({ snoozedUntil: null, snoozedAt: null });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['older', 'newer'] as const)('keeps the later snooze choice when the %s reply comes first', async (first) => {
+    const row = task('two-controls', { snoozedUntil: null, snoozedAt: null });
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+    const target = remoteProjectsStore.getDeviceSessions('studio')[0];
+    const header = renderHook(() => useSessionSnooze(target)).result;
+    const sidebar = renderHook(() => useSessionSnooze(target)).result;
+    const writes = {
+      older: { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' },
+      newer: { snoozedUntil: '2026-12-06T11:00:00.000Z', snoozedAt: '2026-12-06T09:01:00.000Z' },
+    };
+    const older = Promise.withResolvers<typeof writes.older>();
+    const newer = Promise.withResolvers<typeof writes.newer>();
+    patchMeta.mockImplementationOnce(() => older.promise).mockImplementationOnce(() => newer.promise);
+    let olderWrite!: Promise<void>;
+    let newerWrite!: Promise<void>;
+    act(() => {
+      olderWrite = header.current.snooze(writes.older.snoozedUntil);
+      newerWrite = sidebar.current.snooze(writes.newer.snoozedUntil);
+    });
+    const finish = (which: keyof typeof writes) => act(async () => {
+      (which === 'older' ? older : newer).resolve(writes[which]);
+      await (which === 'older' ? olderWrite : newerWrite);
+    });
+    await finish(first);
+    expect(remoteProjectsStore.getDeviceSessions('studio')[0]).toMatchObject(writes[first]);
+    await finish(first === 'older' ? 'newer' : 'older');
+    expect(remoteProjectsStore.getDeviceSessions('studio')[0]).toMatchObject(writes.newer);
   });
 });
 
