@@ -1035,7 +1035,7 @@ export function MainLayout() {
       }
       if (payload.type === 'session') {
         navigateToSession(payload.id, payload.messageClientId, payload.islandEntryId, payload.deviceId);
-        if (payload.openDeliveryReceipt) requestOpenDeliveryReceipt(payload.id);
+        if (payload.openDeliveryReceipt && !payload.deviceId) requestOpenDeliveryReceipt(payload.id);
         return;
       }
       if (payload.type === 'project') {
