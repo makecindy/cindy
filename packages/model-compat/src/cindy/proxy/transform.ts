@@ -2011,3 +2011,90 @@ export function createAnthropicContextManagementRecoveryRule(): RecoveryRule {
     allowExtraRules: false,
   };
 }
+
+// 严格 Anthropic schema 的 messages[].role 只接受 user/assistant。Claude Code 2.1.3xx
+// 在系统提示被覆盖的会话里会把环境块等作为 role:"system" 的消息塞进 messages[](GH-14123,
+// 2026-11-30 实测 transcript: messages[1] = "# Environment ..."),deepseek 等兼容层 400:
+// "Invalid discriminator value. Expected 'user' | 'assistant' at messages.1.role"。
+// 只匹配「角色判别失败 + 期望 user|assistant」这一类,不锚定会变的下标。
+const ANTHROPIC_MESSAGE_ROLE_REJECTION_RE =
+  /(?:invalid discriminator value[\s\S]{0,80}expected 'user' \| 'assistant'|messages\.\d+\.role[\s\S]{0,80}(?:'user'[^\n]{0,24}'assistant'|user or assistant))/i;
+
+/** 取一条消息的可搬运文本(字符串 content 或 text block 数组)。 */
+function messageContentText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => (typeof part === 'string'
+      ? part
+      : isPlainObject(part) && typeof part.text === 'string' ? part.text : ''))
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** 把搬出的文本并进顶层 system:字符串续写、数组追加 text block、无值则新建字符串。 */
+function appendSystemText(system: unknown, extras: readonly string[]): unknown {
+  if (extras.length === 0) return system;
+  const joined = extras.join('\n\n');
+  if (typeof system === 'string') return system.trim() ? `${system}\n\n${joined}` : joined;
+  if (Array.isArray(system)) return [...system, ...extras.map((text) => ({ type: 'text', text }))];
+  return joined;
+}
+
+/**
+ * 把 messages[] 里的 system/developer 消息按原顺序并进顶层 system,其余消息原样保留、
+ * 顺序不变。内容不丢,其余 role 一律不碰;没有可搬的消息时返回 null(字节透传)。
+ */
+export function coalesceAnthropicSystemRoleMessages(rawBody: Buffer): Buffer | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.messages)) return null;
+
+  const extras: string[] = [];
+  const keptMessages: unknown[] = [];
+  for (const message of parsed.messages) {
+    if (isPlainObject(message) && (message.role === 'system' || message.role === 'developer')) {
+      const text = messageContentText(message.content).trim();
+      if (text) extras.push(text);
+      continue;
+    }
+    keptMessages.push(message);
+  }
+  if (keptMessages.length === parsed.messages.length) return null;
+  // 全是 system 消息时合并后没有对话可发,交给上游原样报错,不制造空 messages。
+  if (keptMessages.length === 0) return null;
+
+  const next: Record<string, unknown> = { ...parsed, messages: keptMessages };
+  const system = appendSystemText(parsed.system, extras);
+  if (system === undefined) delete next.system;
+  else next.system = system;
+  return Buffer.from(JSON.stringify(next), 'utf8');
+}
+
+/**
+ * 角色判别 400 → 把 messages[] 里的 system/developer 合并进顶层 system 后透明重试。
+ * 与其它 recovery rule 同构:恢复一次后由 thread 级 active-strip 预合并,避免每轮重撞。
+ */
+export function createAnthropicSystemRoleRecoveryRule(opts: {
+  enabled?: () => boolean;
+  onRetry?: (threadId: string, model: string, upstream?: string) => void;
+  threadIdHeaders?: readonly string[];
+} = {}): RecoveryRule {
+  return {
+    id: 'anthropic_system_role',
+    enabled: opts.enabled ?? (() => true),
+    matches: (text) => ANTHROPIC_MESSAGE_ROLE_REJECTION_RE.test(text),
+    strip: coalesceAnthropicSystemRoleMessages,
+    onRetry: opts.onRetry,
+    threadIdHeaders: opts.threadIdHeaders,
+    // 角色判别错误只出现在 Anthropic-wire 的 400；422 是 Responses 方言,不属本规则。
+    statusCodes: [400],
+    // 搬 system 消息是协议级改写,只在自身错误命中时做:不搭其它恢复规则的顺风车,
+    // 避免无关 400(空块 / 加密内容)重试时被顺带改了请求形状。
+    applyOnUnmatchedRetry: false,
+  };
+}
