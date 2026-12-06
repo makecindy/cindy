@@ -348,7 +348,19 @@ export function ModelAdvancedDrawer({
     [contextAgent, contextModel, provider.id, row, chatAgents],
   );
   const ctx = useModelContextLimit(open ? contextTarget : null);
-  const imageInputOverride = useModelImageInputOverride(open ? contextTarget : null);
+  // Some custom providers expose image/video generation models without a chat
+  // agent, so there is no contextTarget. The visible primary model still needs
+  // an override target for its image-input declaration.
+  const imageInputTarget = contextTarget ?? (primaryAgent && primaryModel ? {
+    providerId: provider.id,
+    agent: primaryAgent,
+    modelId: primaryModel.id,
+    relatedTargets: (row?.avail ?? []).filter(agent => agent !== primaryAgent).flatMap(agent => {
+      const model = row?.byAgent[agent];
+      return model ? [{ providerId: provider.id, agent, modelId: model.id }] : [];
+    }),
+  } : null);
+  const imageInputOverride = useModelImageInputOverride(open ? imageInputTarget : null);
   const canEditProtocol = provider.source === 'user' && !provider.auth?.native && !isManagedSidecarProviderId(provider.id);
   const imageAgents = canEditProtocol
     ? provider.agents.filter(agent => provider.routing?.[agent]?.imageApi === 'openai-images')
