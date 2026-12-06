@@ -209,7 +209,7 @@ const PLUGIN_ENGINE_PROVIDER_PREFIX = 'acp-plugin:';
 
 function validateScheduleExecutionShape(
   schedule: Pick<Schedule, 'primaryHostKey' | 'lifecycle' | 'agentKind' | 'executionMode' | 'scriptConfig' | 'workspaceKind' | 'workingDir' | 'useWorktree' | 'targetSessionId' | 'persistentSession' | 'prompt' | 'silentWhenIdle' | 'modelAgentKind' | 'modelAgentDeviceId' | 'agentDeviceId' | 'model' | 'providerId' | 'webhookTrigger' | 'prTrigger' | 'recurring' | 'manual' | 'preRunHook' | 'preRunPlugin'>,
-  opts: { checkAgentPrompt: boolean } = { checkAgentPrompt: true },
+  opts: { checkAgentPrompt: boolean; residentSupported?: boolean } = { checkAgentPrompt: true },
 ): void {
   const modelDeviceId = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;
   if (schedule.primaryHostKey && (modelDeviceId || (schedule.targetSessionId && !schedule.persistentSession))) {
@@ -218,6 +218,13 @@ function validateScheduleExecutionShape(
   // 持续运行第一期只支持脚本执行：脚本本来就只在本机项目工作区跑，也不挑模型。
   // AI 任务的执行体在两次触发之间如何保活，等对话型保温立项后再放开（spec「准入条件」）。
   if (schedule.lifecycle === 'resident') {
+    // 本宿主没装持续运行执行体（runner 未接线）：拒绝准入，别让任务落库成一条永远
+    // 等不到执行体的 active 行——UI 会显示「在保」而实际什么都没跑
+    // （codex r19 P2）。只在「进入 resident」时判：已经落库的 resident 分配仍可改名、
+    // 改 cadence 或切回一次性，不会因为宿主降级就锁死编辑。
+    if (opts.residentSupported === false) {
+      throw new Error('Resident schedules are not available on this host');
+    }
     if ((schedule.executionMode ?? 'agent') !== 'script') {
       throw new Error('Resident schedules require script execution mode');
     }
@@ -3620,7 +3627,10 @@ export class Scheduler extends EventEmitter {
       updatedAt: now,
       nextFireAt: hasExpired(input, now) ? undefined : beforeDeadline(input, firstFireAt),
     };
-    validateScheduleExecutionShape(schedule);
+    validateScheduleExecutionShape(schedule, {
+      checkAgentPrompt: true,
+      residentSupported: typeof this.runner.ensureResidentExecutor === 'function',
+    });
     if (schedule.targetSessionId) {
       await this.validateTargetSession?.(schedule.targetSessionId, 'create', schedule);
     }
@@ -3827,6 +3837,10 @@ export class Scheduler extends EventEmitter {
         checkAgentPrompt:
           Object.prototype.hasOwnProperty.call(patch, 'executionMode') ||
           Object.prototype.hasOwnProperty.call(patch, 'prompt'),
+        // 只在「进入 resident」时判：已经是 resident 的行（比如降级后的旧库）仍可
+        // 改名/改 cadence/切回一次性，不因宿主缺钩子而锁死编辑。
+        residentSupported:
+          typeof this.runner.ensureResidentExecutor === 'function' || existing.lifecycle === 'resident',
       },
     );
     if (candidate.targetSessionId) {

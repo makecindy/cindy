@@ -10348,7 +10348,13 @@ describe('resident lifecycle (持续运行)', () => {
 
   it('持续运行 1.1 缺省 oneshot；部分阈值补默认；非法范围拒绝并指出字段', async () => {
     const clock = new FakeClock();
-    const h = makeHarness({ clock, runnerImpl: async () => ({ sessionId: 'sess-r' }) });
+    const h = makeHarness({
+      clock,
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+      // 持续运行准入以「宿主装了执行体」为前提（r19：钩子缺失时拒绝进入 resident）。
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => {},
+    });
     await h.scheduler.start();
 
     const plain = await h.scheduler.create({ ...baseInput, name: 'plain-agent' });
@@ -10384,7 +10390,13 @@ describe('resident lifecycle (持续运行)', () => {
 
   it('持续运行 1.2 准入三拒：AI 任务、非项目工作区、前置检查，原因可读', async () => {
     const clock = new FakeClock();
-    const h = makeHarness({ clock, runnerImpl: async () => ({ sessionId: 'sess-r' }) });
+    const h = makeHarness({
+      clock,
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+      // 先过「装了执行体」这道门，才能验到后面的执行形态准入。
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => {},
+    });
     await h.scheduler.start();
 
     await expect(
@@ -12569,5 +12581,58 @@ describe('resident lifecycle (持续运行)', () => {
     }).residentExecutorHolders;
     expect(holders.size).toBe(0);
     updateSpy.mockRestore();
+  });
+
+  // 引擎契约先于宿主组装落地：本 PR 只带 engine + Host IPC 契约，真正接通
+  // `ensureResidentExecutor` 的监督器在下一步（#15827）。中间这段窗口里如果放行
+  // resident 写入，界面能持久化一个永远起不来的任务——所以「进入 resident」必须
+  // 以运行器实现该钩子为前提。
+  it('r19 守卫：运行器没有持续运行钩子时拒绝新建 resident', async () => {
+    const h = makeHarness();
+    await h.scheduler.start();
+    await expect(h.scheduler.create(residentInput)).rejects.toThrow(/resident/i);
+    expect(await h.storage.listActive()).toHaveLength(0);
+  });
+
+  it('r19 守卫：运行器没有持续运行钩子时拒绝把一次性任务改成 resident', async () => {
+    const h = makeHarness();
+    await h.scheduler.start();
+    // 一次性任务本身就是合法的脚本任务：这样「被拒」只能来自缺钩子，而不是
+    // 先被别的形态校验拦下（否则变异会假绿）。
+    const s = await h.scheduler.create({
+      ...residentInput,
+      name: 'oneshot-script',
+      lifecycle: 'oneshot',
+      residentConfig: undefined,
+    });
+    await expect(h.scheduler.update(s.id, { lifecycle: 'resident' })).rejects.toThrow(
+      /not available on this host/,
+    );
+    expect((await h.storage.get(s.id))?.lifecycle ?? 'oneshot').toBe('oneshot');
+  });
+
+  // 反向：降级环境（钩子缺失）里，已经存在的 resident 行不能被锁死编辑。
+  it('r19 守卫：钩子缺失时已存在的 resident 行仍可编辑与切回一次性', async () => {
+    const h = makeHarness();
+    await h.scheduler.start();
+    await h.storage.insert({
+      ...residentInput,
+      id: 'legacy-resident',
+      lifecycle: 'resident',
+      manual: false,
+      persistentSession: false,
+      silentWhenIdle: false,
+      preRunHook: undefined,
+      preRunPlugin: undefined,
+      webhookTrigger: undefined,
+      status: 'active',
+      createdAt: 1,
+      updatedAt: 1,
+      nextFireAt: undefined,
+    });
+    await h.scheduler.update('legacy-resident', { name: 'renamed' });
+    expect((await h.storage.get('legacy-resident'))?.name).toBe('renamed');
+    await h.scheduler.update('legacy-resident', { lifecycle: 'oneshot' });
+    expect((await h.storage.get('legacy-resident'))?.lifecycle ?? 'oneshot').toBe('oneshot');
   });
 });
