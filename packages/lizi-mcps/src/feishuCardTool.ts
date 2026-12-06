@@ -24,6 +24,10 @@ export type FeishuCardToolInput = z.infer<typeof input>;
 function cardErrorMessage(code: string, op: FeishuCardToolInput['op']) {
   let notice: string;
   switch (code) {
+    case 'CARD_SCHEDULE_NEEDS_CONFIRMATION':
+      return '这项计划的飞书投递需要用户在计划详情确认。本次结果保留在任务内。';
+    case 'CARD_SCHEDULE_UNSUPPORTED':
+      return '当前服务端还不支持定时任务新建飞书卡片，请改用文字回复。';
     case 'CARD_SCOPE_UNAVAILABLE':
       if (op !== 'create') return '请用文字补充最新结果，不要重试这次卡片操作。';
       return '只有正在进行的飞书 / Lark 对话可以新建交互卡片。本轮无法执行这次卡片操作，请直接用文字回复。';
@@ -54,7 +58,7 @@ export function registerFeishuCardTool(server: McpServer, run: (v: FeishuCardToo
   }, async args => {
     try { return { content: [{ type: 'text', text: JSON.stringify({ ok: true, data: await run(args) }) }] }; }
     catch (err) {
-      const code = err instanceof Error && (err.message === 'FEISHU_99991672' || /^[A-Z_]+$/.test(err.message)) ? err.message : 'CARD_DELIVERY_UNKNOWN';
+      const code = err instanceof Error && (/^FEISHU_\d{1,12}$/.test(err.message) || /^[A-Z_]+$/.test(err.message)) ? err.message : 'CARD_DELIVERY_UNKNOWN';
       return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: code, message: cardErrorMessage(code, args.op) }) }] };
     }
   });

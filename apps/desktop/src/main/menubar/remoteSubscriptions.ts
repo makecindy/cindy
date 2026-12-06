@@ -1,7 +1,7 @@
 import { isProviderSharePeer, isSharedTaskPeer } from '@cindy/device-link';
 import { remoteProviderDisableKey, isProviderDisabled } from '@cindy/model-providers';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
-import { parseKimiAccountUsageResult, parseZhipuAccountUsageResult } from '../../shared/providerAccountUsage.js';
+import { PROVIDER_ACCOUNT_USAGE_AGENTS, parseKimiAccountUsageResult, parseZhipuAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { kimiSource, zhipuSource } from './collect.js';
 /**
  * Subscription accounts on the user's other computers, for the menu bar.
@@ -19,8 +19,9 @@ import { kimiSource, zhipuSource } from './collect.js';
  */
 
 import { parseGhostHarnessUsage } from '@cindy/plugin-protocol';
-import type { ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ClaudeSubscriptionUsageSnapshot, XaiSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
+import { sanitizeSubscriptionCapacityEstimates } from '@cindy/maker-shared/subscription-capacity';
 import { parseOpenCodeGoAccountUsageResult } from '../../shared/providerAccountUsage.js';
 
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
@@ -29,7 +30,7 @@ import {
   parseOfferedPluginEngines,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
-import { providerUsageReaderSource, providerWeeklyQuotaSource } from '../../shared/providerQuotaSource.js';
+import { providerUsageReaderSource, providerWeeklyQuotaSource, routingPlanReaders } from '../../shared/providerQuotaSource.js';
 import { DEFAULT_ACCOUNT_USAGE_SCOPE, SUBSCRIPTION_ACCOUNTS_CHANNEL, isSubscriptionProvider, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
 import { readDeviceProviderViews } from '../remote-agent/controller/deviceCatalog.js';
 import { mayServeBackgroundRead } from '../usage/peerUsageSync.js';
@@ -156,13 +157,21 @@ function parsePool(pool: unknown, providerId: string, nowMs: number): Subscripti
   return {
     ...typed,
     accounts: typed.accounts.map((account) => {
-      const coolingScopes = sanitizeCoolingScopes((account as unknown as Record<string, unknown>).coolingScopes, nowMs);
-      if (coolingScopes) return { ...account, coolingScopes };
-      if ('coolingScopes' in account) {
-        const { coolingScopes: _drop, ...rest } = account;
-        return rest;
+      const rawAccount = account as unknown as Record<string, unknown>;
+      const coolingScopes = sanitizeCoolingScopes(rawAccount.coolingScopes, nowMs);
+      const capacity = sanitizeSubscriptionCapacityEstimates(rawAccount.capacity);
+      const next: typeof account = { ...account };
+      if (coolingScopes) {
+        next.coolingScopes = coolingScopes;
+      } else if ('coolingScopes' in next) {
+        delete next.coolingScopes;
       }
-      return account;
+      if (capacity) {
+        next.capacity = capacity;
+      } else if ('capacity' in next) {
+        delete next.capacity;
+      }
+      return next;
     }),
   };
 }
@@ -172,6 +181,7 @@ async function readAccount(
   device: MenubarRemoteDevice,
   provider: ProviderView,
   pools: QuotaRoutingPoolSummary[],
+  failed: string[],
 ): Promise<MenubarSubscriptionInput[] | null> {
   if (isSubscriptionProvider(provider.id) || provider.subscriptionPool || provider.subscriptionAccountPool) {
     const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{ action: 'read', providerId: provider.id }]);
@@ -191,11 +201,41 @@ async function readAccount(
     }
   }
   const kind = providerUsageReaderSource(provider);
+  type PeerPlanQuery = { plan: 'kimi' | 'opencode-go'; agent?: AgentKind };
+  const plans = PROVIDER_ACCOUNT_USAGE_AGENTS.flatMap<PeerPlanQuery>(agent => {
+    if (routingPlanReaders.kimi(provider, agent)) return [{ plan: 'kimi', agent }];
+    if (routingPlanReaders['opencode-go'](provider, agent)) return [{ plan: 'opencode-go', agent }];
+    return [];
+  });
+  if (plans.length || kind === 'kimi' || kind === 'opencode-go') {
+    // Legacy catalogs can identify a product without identifying an engine. Keep that
+    // reading for display, but do not attach it to an engine's routing facts.
+    const queries: PeerPlanQuery[] = plans.length
+      ? plans : kind === 'kimi' || kind === 'opencode-go' ? [{ plan: kind }] : [];
+    const readings = await Promise.all(queries.map(async ({ plan, agent }) => {
+      const key = agent ? ['remote-plan', device.id, agent, provider.id].join(':') : ['remote', device.id, provider.id].join(':');
+      const channel = plan === 'kimi' ? 'maker:usage:kimi-coding' : 'maker:usage:opencode-go';
+      try {
+        const response = await deps.invoke(device.id, channel, [{ providerId: provider.id, ...(agent ? { agent } : {}) }]);
+        if (!response.ok) {
+          if (response.error.code === 'CHANNEL_NOT_ALLOWED' || response.error.code === 'PERMISSION_DENIED') return null;
+          throw new Error(response.error.message);
+        }
+        const result = plan === 'kimi' ? parseKimiAccountUsageResult(response.result) : parseOpenCodeGoAccountUsageResult(response.result);
+        if (result.status !== 'ready' || result.stale) return null;
+        const source = plan === 'kimi' ? kimiSource(provider, result, deps.nowMs) : opencodeGoSource(provider, result, deps.nowMs);
+        return { ...source, device, id: key, ...(agent ? { routingAgent: agent } : {}) };
+      } catch (error) {
+        deps.onError?.(key, error);
+        failed.push(key);
+        return null;
+      }
+    }));
+    return readings.filter(source => source !== null);
+  }
   let source: MenubarSubscriptionInput | null = null;
-  if (kind === 'kimi') {
-    const response = await deps.invoke(device.id, 'maker:usage:kimi-coding', [{ providerId: provider.id }]);
-    if (response.ok && isRecord(response.result)) source = kimiSource(provider, parseKimiAccountUsageResult(response.result), deps.nowMs);
-  } else if (kind === 'codex') {
+  let routingAgent: AgentKind | undefined;
+  if (kind === 'codex') {
     const payload = await readUsage(deps, device.id, 'maker:usage:account', provider.id === 'openai'
       ? ['codex', 'openai', DEFAULT_ACCOUNT_USAGE_SCOPE] : ['codex'], provider.id, 'openai');
     source = payload ? codexSource(provider, payload as unknown as CodexAccountUsagePayload, deps.nowMs) : null;
@@ -206,10 +246,11 @@ async function readAccount(
   } else if (kind === 'xai') {
     const payload = await readUsage(deps, device.id, 'maker:usage:xai-subscription', [], provider.id, 'xai');
     source = payload ? xaiSource(provider, payload as unknown as XaiSubscriptionUsageSnapshot, deps.nowMs) : null;
-  } else if (kind === 'opencode-go') {
-    const response = await deps.invoke(device.id, 'maker:usage:opencode-go', [{ providerId: provider.id }]);
-    if (response.ok && isRecord(response.result)) source = opencodeGoSource(provider, parseOpenCodeGoAccountUsageResult(response.result), deps.nowMs);
   } else if (offersZhipuQuota(provider)) {
+    // This legacy RPC does not accept an engine. Only an unambiguous catalog entry
+    // can use the response for routing.
+    const agents = PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => routingPlanReaders.zhipu(provider, agent));
+    routingAgent = agents.length === 1 ? agents[0] : undefined;
     const response = await deps.invoke(device.id, 'maker:usage:zhipu-coding-plan', [{ providerId: provider.id }]);
     if (!response.ok) return response.error.code === 'CHANNEL_NOT_ALLOWED' ? [] : null;
     const result = parseZhipuAccountUsageResult(response.result);
@@ -219,7 +260,7 @@ async function readAccount(
 
   }
   if (!source) return null;
-  return [{ ...source, id: `remote:${device.id}:${provider.id}`, device }];
+  return [{ ...source, id: `remote:${device.id}:${provider.id}`, device, ...(routingAgent ? { routingAgent } : {}) }];
 }
 
 async function readRemotePluginEngineList(
@@ -272,7 +313,7 @@ async function readDevice(
       accounts.map(async (provider) => {
         const key = `remote:${device.id}:${provider.id}`;
         try {
-          const source = await readAccount(deps, device, provider, pools);
+          const source = await readAccount(deps, device, provider, pools, failed);
           // Still listed but no usable reading (empty or failed response): keep its last reading too.
           if (!source) failed.push(key);
           return source;

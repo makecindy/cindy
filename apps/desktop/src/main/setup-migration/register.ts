@@ -3,6 +3,7 @@
  * (docs/product-rules/new-device-setup-migration.md). Business rules live in
  * service/plan/apply/snapshot; this file only adapts existing host modules.
  */
+import { projectSkillList } from '../skillhub/customizationScanHost';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os, { hostname as osHostname } from 'node:os';
@@ -90,8 +91,8 @@ import {
 } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { setCindySkillEnabled } from '../skillhub/activationPreferences.js';
-import { importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.js';
-import * as skillInstallService from '../skillhub/installService.js';
+import { importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.desktop.js';
+import * as skillInstallService from '../skillhub/installService.desktop.js';
 import { tryAcquireSkillInstallLock } from '../skillhub/installLock.js';
 import { scanAllSkills, type Skill } from '../skillhub/scanner.js';
 import { joinSharedSkillPreparation } from '../skillhub/sharedSkillPreparation.js';
@@ -447,6 +448,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       options.getMaker(),
       options.getManagedSkillRoots(),
       options.getBuiltInSkills(),
+      projectSkillList,
     );
     const byName = new Map<string, Skill>();
     for (const skill of result.skills) {

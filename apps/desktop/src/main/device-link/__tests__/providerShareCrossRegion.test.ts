@@ -42,6 +42,7 @@ const state = vi.hoisted(() => ({
   invokeEntered: null as null | (() => void),
   invokeError: null as Error | null,
   invokeResult: null as InvokeResultPayload | null,
+  rethrowOverride: undefined as undefined | ((error: unknown) => never),
 }));
 
 vi.mock('electron', () => ({ app: { getVersion: () => '0.0.0-test' } }));
@@ -97,7 +98,10 @@ vi.mock('../providerShareApi.js', () => ({
     await state.identityHook?.(purpose);
     return `card:${purpose}:${nonce}`;
   },
-  rethrowProviderShareError: (error: unknown) => { throw error; },
+  rethrowProviderShareError: (error: unknown) => {
+    if (state.rethrowOverride) return state.rethrowOverride(error);
+    throw error;
+  },
   sha256Hex: (value: string) => `h(${value})`.padEnd(64, '0').slice(0, 64).replace(/[^a-f0-9]/g, 'a'),
 }));
 vi.mock('@cindy/device-link', async (importOriginal) => ({
@@ -136,6 +140,7 @@ vi.mock('@cindy/device-link', async (importOriginal) => ({
 
 import {
   __testing,
+  crossRegionAvailabilityRequest,
   crossRegionOfIntent,
   crossRegionInvoke,
   crossRegionLeave,
@@ -1901,6 +1906,36 @@ describe('cross-region identity request owner boundary', () => {
     } finally {
       offRestart();
       offChanged();
+    }
+  });
+
+  // 依据：PR #16077 Codex P2（跨区 /availability/:shareId/catalog 返回 409 CONFLICT 时，
+  // rethrowProviderShareError 会将其映射为 PRECONDITION_FAILED 并丢弃 statusCode，
+  // 导致 classifyStandbySyncFailure 无法识别并失去退避/expectedErrors）。
+  // 覆盖缺口：此前 crossRegionAvailabilityRequest 无 409 CONFLICT 保留 statusCode 与 expectedErrors 透传单测。
+  // 最小失败输入（unit）：真实 crossRegionAvailabilityRequest + 真实 rethrowProviderShareError 处理 409 CONFLICT。
+  it('preserves 409 statusCode and forwards expectedErrors in crossRegionAvailabilityRequest across rethrowProviderShareError', async () => {
+    const actual = await vi.importActual<typeof import('../providerShareApi.js')>('../providerShareApi.js');
+    state.responses.set('/session', {
+      credential: CREDENTIAL,
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      shares: [share],
+    });
+    startProviderShareCrossRegion({ changed: vi.fn() }, { userDataDir: dir });
+    await refreshProviderShareCrossRegion('global');
+    state.responses.set(
+      '/availability/share-x/catalog',
+      Object.assign(new Error('conflict'), { code: 'CONFLICT', statusCode: 409 }),
+    );
+    state.rethrowOverride = actual.rethrowProviderShareError;
+    try {
+      await expect(
+        crossRegionAvailabilityRequest('share-x', 'catalog', {}, undefined, [{ status: 409 }]),
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED', statusCode: 409 });
+      const req = state.calls.findLast(item => item.path.endsWith('/availability/share-x/catalog'));
+      expect(req?.opts.expectedErrors).toEqual([{ status: 409 }]);
+    } finally {
+      state.rethrowOverride = undefined;
     }
   });
 

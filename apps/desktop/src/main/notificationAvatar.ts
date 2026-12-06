@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import sharp from 'sharp';
+import { getSharp } from './utils/lazySharp.js';
 import { NOTIFY_AVATAR_JPEG_MAX_LENGTH, type NotifySender } from '@cindy/device-link';
 import { isManagedBotAvatarUrl, isSingleBotAvatarGrapheme, BOT_AVATAR_MAX_BYTES } from '../shared/botAvatarValue';
 import { resolveSafe } from './cindy-media/blobStore.desktop';
@@ -17,7 +17,7 @@ export async function notificationAvatar(value: string): Promise<NotifySender['a
       (async () => {
         const bytes = await readFile(resolveSafe(value).absPath, { signal: controller.signal });
         if (controller.signal.aborted || bytes.length > BOT_AVATAR_MAX_BYTES) return undefined;
-        return encodeNotificationAvatar(bytes, sharp, controller.signal);
+        return encodeNotificationAvatar(bytes, getSharp(), controller.signal);
       })(),
       // Never spend the transcript's entire preview deadline on optional artwork.
       new Promise<undefined>((resolve) => {

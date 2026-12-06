@@ -7,7 +7,7 @@
   "sessionSource_ordinary": "常事",
   "sessionSource_plugins": "法器之事",
   "sessionOffline": "供此页之机今离线。",
-  "sharedTaskReadOnly": "此卡唯差事之主可操之。",
+  "sharedTaskReadOnly": "此卡唯差事发起人可操之。",
   "retry": "重载",
   "viewLimit": "所开之页过多。移他页出屏，或收之，此页即自开。",
   "pluginRevoked": "法器已禁用或已变更，此页已失效",

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { MenubarSourceCell } from '../shared/menubarQuota';
 
 // The Swift panel's TubeView and LiquidSurface (native/menubar/macos-menubar-helper.swift) on
@@ -59,17 +59,80 @@ function surfacePath(width: number, height: number, phase: number, amplitude: nu
   return `${d}L${n(right)} ${n(y(right))}Q${edge} ${n(y(width))} ${edge} ${n(y(width) + corner)}L${edge} ${bottom}Z`;
 }
 
-export function Tube({ fill, index, active, visible, height, emphasized, level }: {
-  fill: number; index: number; active: boolean; visible: boolean; height: number; emphasized: boolean; level: string;
+const OUTER_RADIUS = 12;
+
+/**
+ * Small teal "use freely" pie indicator shared by tubes, expiring pills, breadcrumbs and Detail,
+ * with the same 8% minimum wedge as macOS `QuotaLeftPieView`.
+ */
+export function SparePie({ percent, size = 10, className }: { percent: number; size?: number; className?: string }) {
+  const clamped = Math.max(8, Math.min(100, percent));
+  return <svg className={className ? `spare-pie ${className}` : 'spare-pie'} width={size} height={size} viewBox="0 0 10 10" aria-hidden="true">
+    <circle cx="5" cy="5" r="5"/>
+    <circle cx="5" cy="5" r="2.5" pathLength="1" strokeDasharray={`${clamped / 100} 1`} transform="rotate(-90 5 5)"/>
+  </svg>;
+}
+
+/**
+ * Glass silhouettes peeking behind the right edge of a multi-account tube (1 echo for 2 accounts,
+ * 2 for 3+), matching macOS `TubeStackEchoes`. SVG masks cut out the front vessel and inner echo so
+ * semi-transparent glass layers stay clean in both Light and Dark themes.
+ */
+function TubeStackEchoes({ layers, width, height }: { layers: 1 | 2; width: number; height: number }) {
+  const rawId = useId();
+  const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const frontMaskId = `tube-front-${safeId}`;
+  const echo1MaskId = `tube-echo1-${safeId}`;
+  const w1 = width * 0.92;
+  const h1 = height * 0.92;
+  const x1 = (width - w1) / 2;
+  const y1 = (height - h1) / 2;
+  const r1 = OUTER_RADIUS * 0.92;
+  const w2 = width * 0.84;
+  const h2 = height * 0.84;
+  const x2 = (width - w2) / 2;
+  const y2 = (height - h2) / 2;
+  const r2 = OUTER_RADIUS * 0.84;
+  const maskBox = { x: -12, y: -12, width: width + 44, height: height + 24 };
+  return <svg className="tube-echoes" viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+    <defs>
+      <mask id={frontMaskId} maskUnits="userSpaceOnUse" {...maskBox}>
+        <rect {...maskBox} fill="white"/>
+        <rect x="0" y="0" width={width} height={height} rx={OUTER_RADIUS} ry={OUTER_RADIUS} fill="black"/>
+      </mask>
+      {layers >= 2 && <mask id={echo1MaskId} maskUnits="userSpaceOnUse" {...maskBox}>
+        <rect {...maskBox} fill="white"/>
+        <rect className="tube-echo-1" x={x1} y={y1} width={w1} height={h1} rx={r1} ry={r1} fill="black"/>
+      </mask>}
+    </defs>
+    <g mask={`url(#${frontMaskId})`}>
+      {layers >= 2 && <g mask={`url(#${echo1MaskId})`}>
+        <rect className="tube-echo-shape tube-echo-2" x={x2 + 0.375} y={y2 + 0.375} width={Math.max(0, w2 - 0.75)} height={Math.max(0, h2 - 0.75)} rx={r2} ry={r2}/>
+      </g>}
+      <rect className="tube-echo-shape tube-echo-1" x={x1 + 0.375} y={y1 + 0.375} width={Math.max(0, w1 - 0.75)} height={Math.max(0, h1 - 0.75)} rx={r1} ry={r1}/>
+    </g>
+  </svg>;
+}
+
+export function Tube({ fill, cycleFill = null, index, active, visible, height, emphasized, level, stackCount = 1, reserve = false, tint }: {
+  fill: number; cycleFill?: number | null; index: number; active: boolean; visible: boolean; height: number; emphasized: boolean; level: string; stackCount?: number; reserve?: boolean; tint?: string;
 }) {
   const path = useRef<SVGPathElement>(null);
   const well = useRef<HTMLSpanElement>(null);
+  const hatchRawId = useId();
+  const hatchId = `tube-hatch-${hatchRawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   // Many sources narrow the columns and the tubes with them (at most 40px, as in the Swift panel),
   // so the surface is drawn to the well's own width.
   const [wellWidth, setWellWidth] = useState(WELL_WIDTH);
   const motion = useRef({ opened: -Infinity, slosh: randomSlosh(), nudged: -Infinity, nudgeDirection: 1, rippleFrom: 0, rippleGoal: 0, rippleAt: -Infinity });
   const fraction = Math.max(0, Math.min(1, fill));
-  const liquid = fraction > 0 ? Math.max(3, fraction * (height - WELL_INSET * 2)) : 0;
+  const innerHeight = height - WELL_INSET * 2;
+  const liquid = fraction > 0 ? Math.max(3, fraction * innerHeight) : 0;
+  const cycleFraction = typeof cycleFill === 'number' && Number.isFinite(cycleFill) ? Math.max(0, Math.min(1, cycleFill)) : 0;
+  const cycleLiquid = !reserve && cycleFraction > fraction + 0.01 ? Math.max(liquid + 2, cycleFraction * innerHeight) : 0;
+  const stackLayers: 0 | 1 | 2 = stackCount >= 3 ? 2 : stackCount === 2 ? 1 : 0;
+  const outerWidth = wellWidth + WELL_INSET * 2;
+  const hasAlertGlow = !tint && (level === 'warn' || level === 'error');
 
   useLayoutEffect(() => {
     const node = well.current;
@@ -163,8 +226,23 @@ export function Tube({ fill, index, active, visible, height, emphasized, level }
     };
   }, [visible, liquid, fraction, active, index, wellWidth]);
 
-  return <div className="tube" data-best={emphasized} data-level={level}>
-    <span className="well" ref={well}><i style={{ height: liquid }}><svg aria-hidden="true"><path ref={path}/></svg></i></span>
+  return <div className="tube-stage" data-stack={stackLayers} data-level={tint ? undefined : level}>
+    {hasAlertGlow && <span className="tube-glow" aria-hidden="true"/>}
+    {stackLayers !== 0 && <TubeStackEchoes layers={stackLayers} width={outerWidth} height={height}/>}
+    <div className="tube" data-best={emphasized} data-level={tint ? undefined : level}>
+      <span className="well" ref={well}>
+        {reserve && <svg className="reserve-hatch" aria-hidden="true">
+          <defs>
+            <pattern id={hatchId} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+              <line x1="0" y1="0" x2="0" y2="6" stroke="var(--ink4)" strokeWidth="2"/>
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill={`url(#${hatchId})`}/>
+        </svg>}
+        {cycleLiquid > 0 && <em className="cycle-fill" data-full={cycleFraction >= 0.985} aria-hidden="true" style={{ height: cycleLiquid }} />}
+        <i style={{ height: liquid }}><svg aria-hidden="true" style={tint ? { fill: tint } : undefined}><path ref={path}/></svg></i>
+      </span>
+    </div>
   </div>;
 }
 

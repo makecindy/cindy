@@ -4,6 +4,7 @@ import {
   isDeviceUnresponsiveRemoteError,
   isTransientRemoteError,
   remoteCreateEngineFailureReason,
+  TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE,
 } from '@cindy/maker-shared/device-link-contract';
 import type { DeviceLinkConnectionIssue, DeviceLinkConnectionIssueKind, DeviceLinkStatus } from '@cindy/device-link';
 import type { LocalNetworkStatus } from '@/device-link/localNetworkStatus';
@@ -46,7 +47,7 @@ const CONNECTION_ISSUE_COPY_KEYS: Record<
 };
 
 /**
- * 自建中转下,鉴权失败与 4410 只说明中转凭证失效(被主人移出或中转已停用),与 Cindy 登录无关:
+ * 自建中转下,鉴权失败与 4410 只说明中转凭证失效(被用户移出或中转已停用),与 Cindy 登录无关:
  * 不能沿用「请重新登录」,改为指向设置里的「切回官方中转」。
  */
 function isSelfHostedRelayRemoval(kind: DeviceLinkConnectionIssueKind): boolean {
@@ -263,6 +264,7 @@ function localizedStableRemoteError(error: string, deviceName?: string): string 
   if (error.includes('PRECONDITION_FAILED')) {
     if (error.includes('ACCOUNT_CHANGED')) return i18n.t('deviceLink.remoteError.accountChanged');
     if (error.includes('OFFER_EXPIRED')) return i18n.t('deviceLink.remoteError.offerExpired');
+    if (error.includes(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE)) return i18n.t('deviceLink.remoteError.taskBusyArchiveBlocked');
     return i18n.t('deviceLink.remoteError.preconditionFailed');
   }
   if (isExpoAndroidDnsFailure(error) || isTransientRemoteError(error)) {

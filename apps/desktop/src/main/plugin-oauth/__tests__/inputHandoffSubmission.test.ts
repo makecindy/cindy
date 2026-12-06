@@ -42,6 +42,7 @@ async function harness(remoteInput = true, pictures = false) {
     createDriver: () => desktop.driver,
     hostPid: 1,
     remoteInputAvailable: () => remoteInput,
+    captureWakeRoute: () => undefined,
     continueAgent: async (_session, _request, message) => {
       continued.push(message);
     },

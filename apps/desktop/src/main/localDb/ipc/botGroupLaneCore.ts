@@ -2,8 +2,11 @@ import path from 'node:path';
 import { and, eq, isNull } from 'drizzle-orm';
 import {
   botGroupLaneRouteKey, botGroupPlanRouteKey, chatGroupLaneRouteKey, chatGroupTalkRouteKey,
-  chatGroupThreadRouteKey, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, type ChatLaneAccess,
+  chatGroupThreadRouteKey, groupLaneGuestPolicy, groupLaneOfRouteKey, groupLaneUsesChatWorkspace,
+  isReadOnlyProjectGroupLane, type ChatLaneAccess,
 } from '../../../shared/botGroupChat.js';
+import { groupBotModelRoute, type GroupBotModelRouteOverride } from '../../../shared/groupBotSettings.js';
+import type { BotModelRoute } from '../../../shared/botModelChain.js';
 import { botProfileDir, ensureBotChatOnlyWorkspaceDir } from '../../maker-ipc/botProfileFolder.js';
 import type { readEffectiveBotPrimaryRoute } from '../../maker-host/bot-model-chain-settings-store.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
@@ -12,10 +15,10 @@ import type { BotGroupsCreateLaneResult } from '../client/tx/types.js';
 import { botProfileVersions, botProfiles, botSessionLinks, sessions } from '../schema.js';
 import { openSession } from '../sessionOpening.js';
 import { parseJson } from './botProfileWriterCore.js';
-import { botSessionPayload, botSessionRouteFields } from './botSessionCore.js';
+import { botSessionAgentKind, botSessionPayload, botSessionRouteFields } from './botSessionCore.js';
 
 export type EnsureBotGroupLaneResult =
-  | { ok: true; sessionId: string; created: boolean; replacedSessionId?: string; permissionSynced?: boolean }
+  | { ok: true; sessionId: string; workingDir?: string; created: boolean; replacedSessionId?: string; permissionSynced?: boolean }
   | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL'; message: string };
 
 /**
@@ -49,6 +52,8 @@ export interface BotGroupLaneInput {
   personalDigest?: boolean;
   projectDir?: string;
   continueConversation?: boolean;
+  /** Optional host-local per-group model override; null/undefined = follow companion's own model chain. */
+  modelRoute?: GroupBotModelRouteOverride | null;
 }
 
 export interface BotGroupLanePorts {
@@ -77,7 +82,18 @@ export async function ensureBotGroupLane(
     : input.chatAccess && input.threadRootId ? chatGroupThreadRouteKey(input.groupId, input.chatAccess, input.threadRootId)
     : input.chatAccess ? chatGroupLaneRouteKey(input.groupId, input.chatAccess) : botGroupLaneRouteKey(input.groupId);
   const [existing] = await db
-    .select({ sessionId: botSessionLinks.sessionId, workingDir: sessions.workingDir, projectDir: sessions.projectDir, workspaceKind: sessions.workspaceKind })
+    .select({
+      sessionId: botSessionLinks.sessionId,
+      workingDir: sessions.workingDir,
+      projectDir: sessions.projectDir,
+      workspaceKind: sessions.workspaceKind,
+      model: sessions.model,
+      agentKind: sessions.agentKind,
+      agentDeviceId: sessions.agentDeviceId,
+      providerId: sessions.providerId,
+      effort: sessions.effort,
+      fastMode: sessions.fastMode,
+    })
     .from(botSessionLinks)
     .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
     .where(and(
@@ -97,36 +113,87 @@ export async function ensureBotGroupLane(
   owner.assertCurrent();
   const priorProject = existing?.projectDir ?? (existing?.workspaceKind === 'project' ? existing.workingDir : null);
   const legacyHome = !wantedProject && existing?.workingDir === path.join(botProfileDir(owner.userDataDir, input.botId), 'workspace');
+  const overrideRoute = input.modelRoute ? groupBotModelRoute(input.modelRoute) : null;
+
+  let loadedConfig: Record<string, unknown> | null = null;
+  let loadedPrimaryRoute: BotModelRoute | null = null;
+  const loadProfileRoute = async (): Promise<
+    | { ok: true; config: Record<string, unknown>; primaryRoute: BotModelRoute }
+    | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL'; message: string }
+  > => {
+    if (loadedConfig && loadedPrimaryRoute) {
+      return { ok: true, config: loadedConfig, primaryRoute: loadedPrimaryRoute };
+    }
+    const [profile] = await db.select().from(botProfiles).where(eq(botProfiles.id, input.botId)).limit(1);
+    if (!profile || profile.status !== 'active') {
+      return { ok: false, errorCode: 'MEMBER_UNAVAILABLE', message: '伙伴当前不可用' };
+    }
+    const [profileVersion] = await db
+      .select()
+      .from(botProfileVersions)
+      .where(and(
+        eq(botProfileVersions.botId, input.botId),
+        eq(botProfileVersions.version, profile.currentVersion),
+      ))
+      .limit(1);
+    if (!profileVersion) return { ok: false, errorCode: 'MEMBER_UNAVAILABLE', message: '伙伴资料版本不存在' };
+    const config = parseJson(profileVersion.capabilitiesJson);
+    const primaryRoute = overrideRoute ?? await ports.readPrimaryRoute(config);
+    if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
+    loadedConfig = config;
+    loadedPrimaryRoute = primaryRoute;
+    return { ok: true, config, primaryRoute };
+  };
+
+  let modelChanged = false;
+  if (existing && overrideRoute) {
+    modelChanged = (
+      existing.model !== overrideRoute.model
+      || existing.agentKind !== botSessionAgentKind(overrideRoute)
+      || (existing.agentDeviceId ?? null) !== (overrideRoute.agentDeviceId ?? null)
+      || (overrideRoute.providerId !== null && existing.providerId !== overrideRoute.providerId)
+      || (input.modelRoute?.effort != null && existing.effort !== overrideRoute.effort)
+      || existing.fastMode !== Boolean(overrideRoute.fastMode)
+    );
+  } else if (existing && input.modelRoute === null) {
+    // Explicit "follow buddy": detect when a lane previously ran on a custom override
+    // (or stale model) and replace it so resetting to follow buddy takes effect immediately.
+    const loaded = await loadProfileRoute();
+    owner.assertCurrent();
+    if (loaded.ok) {
+      const expected = botSessionRouteFields(loaded.config, loaded.primaryRoute);
+      modelChanged = (
+        existing.model !== expected.model
+        || existing.agentKind !== expected.agentKind
+        || (expected.providerId !== undefined && existing.providerId !== expected.providerId)
+        || (expected.effort !== undefined && existing.effort !== expected.effort)
+      );
+    }
+  }
   const moves = !!existing && (chatDir
-    ? existing.workingDir !== chatDir || priorProject !== wantedProject
-    : !input.plan && (priorProject !== wantedProject || legacyHome));
+    ? existing.workingDir !== chatDir || priorProject !== wantedProject || modelChanged
+    : (!input.plan && (priorProject !== wantedProject || legacyHome)) || modelChanged);
   if (existing && !moves) {
     await ports.syncLanePermission(existing.sessionId);
     owner.assertCurrent();
-    return { ok: true, sessionId: existing.sessionId, created: false, permissionSynced: true };
+    return { ok: true, sessionId: existing.sessionId, workingDir: existing.workingDir ?? undefined, created: false, permissionSynced: true };
   }
-  const [profile] = await db.select().from(botProfiles).where(eq(botProfiles.id, input.botId)).limit(1);
-  if (!profile || profile.status !== 'active') {
-    return { ok: false, errorCode: 'MEMBER_UNAVAILABLE', message: '伙伴当前不可用' };
+  const loaded = await loadProfileRoute();
+  owner.assertCurrent();
+  if (!loaded.ok) return loaded;
+  const routeFields = botSessionRouteFields(loaded.config, loaded.primaryRoute);
+  const guestPolicy = groupLaneGuestPolicy(routeKey);
+  if (isReadOnlyProjectGroupLane(routeKey)) {
+    routeFields.permissionMode = 'ask';
+  } else if (guestPolicy === 'auto' && routeFields.permissionMode === 'bypassPermissions') {
+    routeFields.permissionMode = 'auto';
   }
-  const [profileVersion] = await db
-    .select()
-    .from(botProfileVersions)
-    .where(and(
-      eq(botProfileVersions.botId, input.botId),
-      eq(botProfileVersions.version, profile.currentVersion),
-    ))
-    .limit(1);
-  if (!profileVersion) return { ok: false, errorCode: 'MEMBER_UNAVAILABLE', message: '伙伴资料版本不存在' };
-  const config = parseJson(profileVersion.capabilitiesJson);
-  const primaryRoute = await ports.readPrimaryRoute(config);
-  if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
   const workspaceKind = wantedProject && !conversationOnly ? ('project' as const) : ('dialogue' as const);
   const now = Date.now();
   const sessionId = resolveBusinessSessionId(input.plan?.sessionId);
-  const { value: result } = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
+  const { row, value: result } = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
     body: { title: input.title, workspaceKind, projectDir: wantedProject,
-      workingDir: chatDir || input.plan?.workDir || wantedProject || undefined, ...botSessionRouteFields(config, primaryRoute) },
+      workingDir: chatDir || input.plan?.workDir || wantedProject || undefined, ...routeFields },
   }, async row => client.tx<BotGroupsCreateLaneResult>('bots.createGroupLane', {
     botId: input.botId,
     groupId: input.groupId,
@@ -141,6 +208,9 @@ export async function ensureBotGroupLane(
   }
   if (result.created) ports.sessionCreated(result.sessionId);
   if (result.replacedSessionId) ports.sessionArchived(result.replacedSessionId);
-  return { ok: true, sessionId: result.sessionId, created: result.created,
+  const workingDir = result.sessionId === row.id ? row.workingDir : (await db.select({ workingDir: sessions.workingDir })
+    .from(sessions).where(eq(sessions.id, result.sessionId)).limit(1))[0]?.workingDir;
+  owner.assertCurrent();
+  return { ok: true, sessionId: result.sessionId, workingDir: workingDir ?? undefined, created: result.created,
     ...(result.replacedSessionId ? { replacedSessionId: result.replacedSessionId } : {}) };
 }

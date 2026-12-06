@@ -395,4 +395,42 @@ describe('isSessionHiddenBySidebarRules', () => {
     expect(loadHideIm('tasks')).toBe(false);
     expect(loadHideIm('inbox')).toBe(true);
   });
+
+  // Unit: hideAutomations hides only true automation-generated tasks (scheduler / legacy [Schedule] / legacy routine)
+  // and keeps ordinary desktop tasks (including PR follow-up tasks) visible in both Tasks and Inbox modes.
+  it('keeps manual follow-up desktop tasks visible when hideAutomations is enabled while hiding scheduler tasks', () => {
+    const prFollowUp = makeSession({
+      id: 'pr-15717',
+      title: '#15717 PR follow-up',
+      source: 'desktop',
+    });
+    const remoteFollowUp = makeSession({
+      id: 'pr-1961',
+      title: '#1961 Remote PR follow-up',
+      source: 'desktop',
+      deviceLinkDeviceId: 'remote-mac',
+    });
+    const scheduled = makeSession({
+      id: 'sched-daily',
+      title: 'Daily digest',
+      source: 'scheduler',
+    });
+
+    const kept = filterSidebarTasks(
+      [prFollowUp, remoteFollowUp, scheduled],
+      { hideAutomations: true, creators: 'all', lastActivity: 'all' },
+      emptyCreators,
+    );
+    expect(kept.map((s) => s.id)).toEqual(['pr-15717', 'pr-1961']);
+
+    for (const mode of ['tasks', 'inbox'] as const) {
+      const ctx = baseContext({
+        rules: { ...baseContext().rules, mode, hideAutomations: true },
+      });
+      expect(isSessionHiddenBySidebarRules(prFollowUp, ctx)).toBe(false);
+      expect(isSessionHiddenBySidebarRules(remoteFollowUp, ctx)).toBe(false);
+      expect(isSessionHiddenBySidebarRules(scheduled, ctx)).toBe(true);
+    }
+  });
+
 });

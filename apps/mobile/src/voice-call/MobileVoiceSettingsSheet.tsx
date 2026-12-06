@@ -258,7 +258,7 @@ function MobileVoiceSettingsSheetContent({
       ? 'speech'
       : preferredGlobalMode;
   // Saving a voice clears any legacy mode, so edit against the inherited mode.
-  const effectiveV2Mode = companionOverride?.mode ?? globalMode;
+  const effectiveV2Mode = models.length === 0 ? 'speech' : companionOverride?.mode ?? globalMode;
   const speechCatalogKey = globalSpeechSelection && activeSpeechProtocol
     ? JSON.stringify([deviceId, remoteSpeechSelectionKey(globalSpeechSelection), activeSpeechProtocol])
     : null;
@@ -314,20 +314,32 @@ function MobileVoiceSettingsSheetContent({
 
   const formatModelTitle = useCallback(
     (model: Pick<RemoteVoiceCallModelOption, 'providerId' | 'providerName' | 'id' | 'name'>) => {
-      const alias = isCindyGatewayAlias(model.providerId, model.id);
-      if (alias === 'standard') return t('message.voiceCall.settings.cindyStandard');
-      if (alias === 'pro') return t('message.voiceCall.settings.cindyPro');
       const provider =
         model.providerId === 'xd'
           ? t('message.voiceCall.settings.cindyProvider')
           : model.providerName;
-      return [model.name, provider].filter(Boolean).join(' · ');
+      const trimmedName = model.name?.trim();
+      const alias = isCindyGatewayAlias(model.providerId, model.id);
+      const genericAliasName =
+        !trimmedName ||
+        /^(?:cindy(?:\/|\s+)realtime(?:-pro|\s+pro)?)$/i.test(trimmedName);
+      if (alias && genericAliasName) {
+        return alias === 'pro'
+          ? t('message.voiceCall.settings.cindyPro')
+          : t('message.voiceCall.settings.cindyStandard');
+      }
+      return [trimmedName || model.id, provider].filter(Boolean).join(' · ');
     },
     [t],
   );
 
   const formatModelSubtitle = useCallback(
     (model: RemoteVoiceCallModelOption): string | null => {
+      if (model.estimatedPerMinute?.rangeLabel) {
+        return t('message.voiceCall.settings.estimatedPerMinute', {
+          price: model.estimatedPerMinute.rangeLabel,
+        });
+      }
       const alias = isCindyGatewayAlias(model.providerId, model.id);
       if (alias === 'standard') {
         return t('message.voiceCall.settings.cindyStandardHint', {
@@ -442,6 +454,8 @@ function MobileVoiceSettingsSheetContent({
   const v2HasAnyOverride = Boolean(
     companionOverride?.mode || companionOverride?.realtimeVoice || companionOverride?.speechVoice,
   );
+  const guideManaged = effectiveV2Mode === 'realtime' && globalRealtimeModel?.realtimeVoice !== undefined;
+  const hideV2Voice = effectiveV2Mode === 'realtime' && globalRealtimeModel?.realtimeVoice === null;
   const v2HasEffectiveModel =
     effectiveV2Mode === 'speech'
       ? Boolean(activeSpeechModel && activeSpeechProtocol)
@@ -649,6 +663,15 @@ function MobileVoiceSettingsSheetContent({
                       </Text>
                       {effectiveV2Mode === 'realtime' &&
                       (() => {
+                        if (globalRealtimeModel?.estimatedPerMinute?.rangeLabel) {
+                          return (
+                            <Text style={styles.rowSubtitle}>
+                              {t('message.voiceCall.settings.estimatedPerMinute', {
+                                price: globalRealtimeModel.estimatedPerMinute.rangeLabel,
+                              })}
+                            </Text>
+                          );
+                        }
                         const tier = getCindyRealtimeTier(
                           globalRealtimeSelection?.providerId,
                           globalRealtimeSelection?.modelId,
@@ -734,8 +757,9 @@ function MobileVoiceSettingsSheetContent({
                         subtitle: t('message.voiceCall.settings.modeSpeechShort'),
                       },
                     ] as const
-                  ).map((option, index) => {
-                    const checked = companionOverride?.mode === option.value;
+                  ).filter(option => models.length > 0 || option.value !== 'realtime').map((option, index) => {
+                    const checked = (models.length === 0 && companionOverride?.mode === 'realtime'
+                      ? undefined : companionOverride?.mode) === option.value;
                     return (
                       <Pressable
                         key={option.key}
@@ -770,6 +794,7 @@ function MobileVoiceSettingsSheetContent({
               </View>
 
               <View style={styles.section} testID="voiceSettings.override.voiceSection">
+                {!hideV2Voice ? <>
                 <View style={styles.sectionHeaderRow}>
                   <Text accessibilityRole="header" style={styles.sectionLabel}>
                     {t('message.voiceCall.settings.companionVoiceSection')}
@@ -855,7 +880,7 @@ function MobileVoiceSettingsSheetContent({
                         </View>
                       ) : null}
 
-                      <Pressable
+                      {!guideManaged ? <Pressable
                         accessibilityRole="button"
                         disabled={controlsDisabled}
                         onPress={() => {
@@ -874,10 +899,10 @@ function MobileVoiceSettingsSheetContent({
                         <Text style={styles.rowSecondaryAction}>
                           {t('message.voiceCall.settings.manualVoice')}
                         </Text>
-                      </Pressable>
+                      </Pressable> : null}
                     </View>
 
-                    {manualOpen ? (
+                    {!guideManaged && manualOpen ? (
                       <View style={styles.manualRow}>
                         <TextInput
                           accessibilityLabel={t('message.voiceCall.settings.manualVoicePlaceholder')}
@@ -917,6 +942,7 @@ function MobileVoiceSettingsSheetContent({
                   </View>
                 )}
 
+                </> : null}
                 {v2HasAnyOverride ? (
                   <Pressable
                     accessibilityRole="button"
@@ -1084,7 +1110,7 @@ function MobileVoiceSettingsSheetContent({
                 </View>
               ) : null}
 
-              {activeSelection ? (
+              {activeSelection && activeModel?.realtimeVoice !== null ? (
                 <View style={styles.section}>
                   <Text accessibilityRole="header" style={styles.sectionLabel}>
                     {t('message.voiceCall.settings.voiceSection')}

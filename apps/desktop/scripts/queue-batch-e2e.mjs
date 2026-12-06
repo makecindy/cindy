@@ -36,7 +36,7 @@ function selectEngine(name) {
   chosen = explicitCases ? [...explicitCases] : (engine === 'codex' ? undefined : ['P1', 'R1']);
   if (engines.length > 1 && engine !== 'codex') chosen = chosen.filter(key => ['P1', 'R1'].includes(key));
   if (chosen?.includes('P2') && !chosen.includes('P1')) chosen.unshift('P1');
-  assert.ok(!chosen || chosen.every(key => /^(P[12]|N[1-5]|R[1-4])$/.test(key)), 'Unknown --case value');
+  assert.ok(!chosen || chosen.every(key => /^(P[12]|N[1-5]|R[1-5])$/.test(key)), 'Unknown --case value');
   assert.ok(engine === 'codex' || chosen.every(key => ['P1', 'R1'].includes(key)), 'Claude/Pi fixture currently covers P1 and R1');
 }
 selectEngine(engines[0]);
@@ -693,6 +693,54 @@ async function exercise(page, url) {
     assert.equal(history.length, 2);
     for (const row of history) assert.match(content(row), /orcaSource.*worker/);
     assert.ok(first !== second);
+    await stopTeam(lead);
+  });
+
+  await scenario('R5', async () => {
+    const lead = await create('R5 lead');
+    await send(lead, plan(marker('R5', 'LEADSEED'), [answer('QB_LEAD_READY_R5')]));
+    await wait('lead ready', () => idle(lead));
+    const first = await enableWorker(lead, plan(marker('R5', 'W1START'),
+      [gate('R5-W1'), gate('R5-W1-NEXT'), answer('QB_WORKER_ONE_DONE')]), 'R5-worker-one');
+    await waitHold('R5-W1');
+    const secondTask = plan(marker('R5', 'W2START'), [gate('R5-W2'), answer('QB_WORKER_TWO_DONE')]);
+    await send(lead, plan(marker('R5', 'START'), [{ calls: [tool('cindy_orca', 'create_worker', {
+      role: 'reviewer', label: 'R5-worker-two', agent: 'codex', model, provider_id: providerId, initial_task: secondTask,
+    })] }, gate('R5')]));
+    await waitHold('R5'); await waitHold('R5-W2');
+    const workers = await evaluate(id => window.electronAPI.localDb.orcaWorkflows.listWorkersByLead(id), lead);
+    assert.equal(workers.length, 2);
+    const a = workers.find(w => w.sessionId === first);
+    const b = workers.find(w => w.sessionId !== first);
+    assert.ok(a && b && a.id !== b.id);
+    const messages = [1, 2, 3].map(n => msg('R5', n));
+    const report = (worker, message) => ({ calls: [tool('orca_worker_bridge', 'send_to_lead', {
+      worker_id: worker.id, message, delivery: 'queue',
+    })] });
+    // Real MCP calls, with the fixture gates ensuring A/B/A arrival order while
+    // the Lead is busy. Both Workers send explicit reports, not fallback results.
+    release('R5-W1', report(a, messages[0]));
+    await queued(lead, messages.slice(0, 1)); await waitHold('R5-W1-NEXT');
+    release('R5-W2', report(b, messages[1]));
+    await queued(lead, messages.slice(0, 2));
+    release('R5-W1-NEXT', report(a, messages[2]));
+    const admitted = await queued(lead, messages);
+    await wait('workers settled', async () => await idle(a.sessionId) && await idle(b.sessionId));
+    assertReceipts(admitted);
+    release('R5');
+    const history = await check(lead, [messages], [], 'orca');
+    const [wire] = incoming(messages);
+    assert.match(wire.prompt, /\[3 worker reports, in the order they were sent\]/);
+    assert.doesNotMatch(wire.prompt, /\[Auto-bridged(?: batch)?:/);
+    const senders = [a, b, a];
+    for (const [i, worker] of senders.entries()) {
+      assert.ok(wire.prompt.includes(`[From Orca Worker ${worker.role} (worker_id: ${worker.id})]\n${messages[i]}`));
+      const row = history[i];
+      const meta = typeof row.agentMeta === 'string' ? JSON.parse(row.agentMeta) : row.agentMeta;
+      assert.equal(meta.origin.senderSessionId, worker.sessionId);
+      assert.equal(meta.origin.senderLabel, worker.role);
+      assert.equal(JSON.parse(content(row)).content, messages[i]);
+    }
     await stopTeam(lead);
   });
 

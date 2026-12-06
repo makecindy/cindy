@@ -52,7 +52,7 @@ import { toast } from '@/lib/toast';
 import { LOCAL_MODEL_FAVORITE_STORE } from '@/state/agentDeviceFavorites';
 import { useProviderShareFavoriteKeysByDevice } from '@/state/providerShareFavorites';
 import { useRemoteModelFavorites } from '@/state/useRemoteModelFavorites';
-import { QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
+import { QUOTA_SPARE_TEXT_CLASS, QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
 import { RESET_PENDING_MAX_MS } from '../status/quotaResetRollup';
 import {
   formatPluginUsageCardWindowTitle,
@@ -412,6 +412,14 @@ function PluginEngineGroupQuota({
       ? overview.primary.resetsAt / 1000
       : null;
   const weeklyRemaining = overview.primary ? Math.round(overview.primary.remainingPercent) : null;
+  const shortExhausted = overview.shortWindow !== null && overview.shortWindow.remainingPercent <= 0;
+  const shortThrottled =
+    weeklyRemaining !== null && weeklyRemaining > 0 && shortExhausted;
+  const usableRemaining = shortThrottled ? 0 : weeklyRemaining;
+  const cycleRemainingNote =
+    shortThrottled && weeklyRemaining !== null
+      ? t('modelGroups.balance.cycleRemaining', { percent: weeklyRemaining })
+      : null;
   const subOverview = weeklyRemaining !== null
     ? subscriptionQuotaOverview(
         [{ remaining: weeklyRemaining, resetsAt: primaryResetsAtSec }],
@@ -431,7 +439,7 @@ function PluginEngineGroupQuota({
     : null;
   const firstBalance = (usage.balances ?? []).find((row) => Number.isFinite(Number(row.amount)));
   const balanceDepleted = firstBalance !== undefined && Number(firstBalance.amount) <= 0;
-  const primaryText = weeklyRemaining !== null ? `${weeklyRemaining}%` : balances[0]!;
+  const primaryText = usableRemaining !== null ? `${usableRemaining}%` : balances[0]!;
   const details = (
     <div className="space-y-1.5">
       {liveWindows.map((row, index) => {
@@ -458,11 +466,12 @@ function PluginEngineGroupQuota({
     </div>
   );
   const ariaLabel = exhaustedLine
-    ? exhaustedLine
-    : weeklyRemaining !== null
+    ? [exhaustedLine, cycleRemainingNote].filter(Boolean).join(' · ')
+    : usableRemaining !== null
       ? [
           overview.primary?.label,
-          `${weeklyRemaining}%`,
+          `${usableRemaining}%`,
+          cycleRemainingNote,
           shortLowLabel,
           subOverview?.resetSoonCount ? t('subscriptionAccounts.quotaResetSoon') : null,
           resetDescription,
@@ -493,9 +502,14 @@ function PluginEngineGroupQuota({
           </span>
         ) : (
           <>
-            <span className={cn('tabular-nums', weeklyRemaining === null && balanceDepleted && 'text-[var(--text-tertiary)]')}>
+            <span className={cn('tabular-nums', usableRemaining === null && balanceDepleted && 'text-[var(--text-tertiary)]')}>
               {primaryText}
             </span>
+            {cycleRemainingNote && (
+              <span className="text-[var(--text-tertiary)]">
+                · {cycleRemainingNote}
+              </span>
+            )}
             {shortLowLabel && (
               <span data-quota-warning className="text-[var(--quota-bar-warn)]">
                 · {shortLowLabel}
@@ -509,11 +523,9 @@ function PluginEngineGroupQuota({
                 <span
                   data-pool-reset-time
                   className={
-                    subOverview.reset.level === 'crit'
-                      ? 'text-[var(--quota-bar-crit)]'
-                      : subOverview.reset.level === 'warn'
-                        ? 'text-[var(--quota-bar-warn)]'
-                        : undefined
+                    subOverview.reset.level === 'crit' || subOverview.reset.level === 'warn'
+                      ? QUOTA_SPARE_TEXT_CLASS
+                      : undefined
                   }
                 >
                   {subOverview.reset.time}
@@ -551,10 +563,16 @@ function PluginEngineFocusedPoolQuota({
 }) {
   const { t } = useTranslation();
   const exhaustedLine = formatPluginQuotaExhaustedLine(pool.overview, now, t);
+  const shortExhausted = pool.overview.shortWindow !== null && pool.overview.shortWindow.remainingPercent <= 0;
+  const shortThrottled = pool.remaining > 0 && shortExhausted;
+  const usableRemaining = shortThrottled ? 0 : pool.remaining;
+  const cycleRemainingNote = shortThrottled
+    ? t('modelGroups.balance.cycleRemaining', { percent: pool.remaining })
+    : null;
   const shortLowLabel = !pool.overview.limited && pool.overview.shortLow && pool.overview.shortWindow
     ? t('subscriptionAccounts.quotaFiveHourRemaining', { percent: Math.round(pool.overview.shortWindow.remainingPercent) })
     : null;
-  const value = `${pool.remaining}%`;
+  const value = `${usableRemaining}%`;
   const resetsAt = pool.overview.primary?.resetsAt;
   const primaryResetsAtSec =
     typeof resetsAt === 'number' && resetsAt > 0 ? resetsAt / 1000 : null;
@@ -570,10 +588,11 @@ function PluginEngineFocusedPoolQuota({
     ? [reset, t('quotaCard.remainingPercent', { percent: subOverview.reset.remaining })].join(' · ')
     : null;
   const aria = exhaustedLine
-    ? [pool.label, exhaustedLine].filter(Boolean).join(' · ')
+    ? [pool.label, exhaustedLine, cycleRemainingNote].filter(Boolean).join(' · ')
     : [
         pool.label,
         value,
+        cycleRemainingNote,
         shortLowLabel,
         subOverview.resetSoonCount ? t('subscriptionAccounts.quotaResetSoon') : null,
         resetDescription ?? reset,
@@ -640,6 +659,11 @@ function PluginEngineFocusedPoolQuota({
           ) : (
             <>
               <span className="text-[var(--text-secondary)]">{value}</span>
+              {cycleRemainingNote && (
+                <span className="text-[var(--text-tertiary)]">
+                  · {cycleRemainingNote}
+                </span>
+              )}
               {shortLowLabel && (
                 <span data-quota-warning className="text-[var(--quota-bar-warn)]">
                   · {shortLowLabel}
@@ -653,11 +677,9 @@ function PluginEngineFocusedPoolQuota({
                   <span
                     data-pool-reset-time
                     className={
-                      subOverview.reset.level === 'crit'
-                        ? 'text-[var(--quota-bar-crit)]'
-                        : subOverview.reset.level === 'warn'
-                          ? 'text-[var(--quota-bar-warn)]'
-                          : undefined
+                      subOverview.reset.level === 'crit' || subOverview.reset.level === 'warn'
+                        ? QUOTA_SPARE_TEXT_CLASS
+                        : undefined
                     }
                   >
                     {subOverview.reset.time}
@@ -707,10 +729,11 @@ function PluginEngineModelSourceDetails({
       const expired = resetsAtSec !== null && resetsAtSec * 1000 <= nowMs;
       const pending = expired && nowMs - resetsAtSec! * 1000 < RESET_PENDING_MAX_MS;
       const remaining = Math.round(clampPluginQuotaPercent(window.remainingPercent));
-      const used = 100 - remaining;
+      const rawUsed = 100 - clampPluginQuotaPercent(window.remainingPercent);
       return {
         countdown: expired ? (pending ? t('quotaCard.resetPending') : '—') : (countdown ?? '—'),
         percentage: expired ? null : `${remaining}%`,
+        remaining: expired ? null : remaining,
         title: expired
           ? pending
             ? t('quotaCard.resetPending')
@@ -718,13 +741,23 @@ function PluginEngineModelSourceDetails({
           : [countdown, t('quotaCard.remainingPercent', { percent: remaining })]
               .filter(Boolean)
               .join(' · '),
-        used: expired ? -1 : used,
+        short: windowMinutes !== null && windowMinutes > 0 && windowMinutes <= 6 * 60,
+        used: expired ? -1 : rawUsed,
       };
     });
-  const tightest = parts.reduce<(typeof parts)[number] | undefined>(
-    (best, part) => (!best || part.used >= best.used ? part : best),
-    undefined,
-  );
+  const pickTightest = (list: typeof parts) =>
+    list.reduce<(typeof parts)[number] | undefined>(
+      (best, part) => (!best || part.used >= best.used ? part : best),
+      undefined,
+    );
+  const liveParts = parts.filter((part) => part.used >= 0);
+  const liveLong = liveParts.filter((part) => !part.short);
+  const liveShort = liveParts.filter((part) => part.short);
+  const longBest = pickTightest(liveLong);
+  const shortBest = pickTightest(liveShort);
+  const tightest = longBest
+    ? (shortBest && shortBest.used >= 100 && (longBest.remaining ?? 0) > 0 ? shortBest : longBest)
+    : (shortBest ?? pickTightest(parts));
   return (
     <div
       data-model-source-details

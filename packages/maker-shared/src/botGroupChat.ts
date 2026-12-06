@@ -1252,15 +1252,39 @@ export function isBotGroupClientId(clientId: string | null | undefined): boolean
 }
 
 /** The server chooses the grant. Different grants never reuse private model context. */
-export interface ChatLaneAccess { mode: 'owner' | 'chat' | 'tools'; revision: number; maskOwnerId?: string }
+export type ChatLaneGuestPolicy = 'ro' | 'auto' | 'full';
+export interface ChatLaneAccess {
+  mode: 'owner' | 'chat' | 'tools';
+  revision: number;
+  maskOwnerId?: string;
+  /** Host-local guest permission policy for non-mask tools lanes; isolates distinct tiers into separate histories. */
+  guestPolicy?: ChatLaneGuestPolicy;
+}
 export function chatGroupLaneRouteKey(groupId: string, access: ChatLaneAccess): string {
-  return `group:${groupId}:access:${access.mode}:${access.revision}${access.maskOwnerId ? `:mask:${access.maskOwnerId}` : ''}`;
+  const mask = access.maskOwnerId ? `:mask:${access.maskOwnerId}` : '';
+  const policy = !access.maskOwnerId && access.mode === 'tools' && access.guestPolicy
+    ? `:policy:${access.guestPolicy}`
+    : '';
+  return `group:${groupId}:access:${access.mode}:${access.revision}${mask}${policy}`;
 }
 export function isChatOnlyGroupLane(routeKey: string | null | undefined): boolean {
   return /^group:[^:]+:access:chat:[1-9][0-9]*(?::mask:[^:]+)?(?::plan:[^:]+|:thread:[^:]+|:talk:[^:]+|:personal-digest)?$/.test(routeKey ?? '');
 }
 
-/** Only an explicit member mask can use a tools grant in a group. */
+/** Parse the host-local guest policy segment (`:policy:ro|auto|full`) of a non-mask group tools lane. */
+export function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
+  const match = typeof routeKey === 'string'
+    ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
+    : null;
+  return match ? (match[1] as ChatLaneGuestPolicy) : null;
+}
+
+/** True when a group lane is explicitly scoped to read-only bound-project access for non-owner group members. */
+export function isReadOnlyProjectGroupLane(routeKey: string | null | undefined): boolean {
+  return groupLaneGuestPolicy(routeKey) === 'ro';
+}
+
+/** Only an explicit member mask or an owner-configured local guest policy can use a tools grant in a group. */
 export function groupLaneUsesChatWorkspace(routeKey: string): boolean {
   return isChatOnlyGroupLane(routeKey) || /^group:[^:]+:access:tools:[1-9][0-9]*(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.test(routeKey);
 }
@@ -1283,7 +1307,7 @@ export function chatGroupThreadRouteKey(groupId: string, access: ChatLaneAccess,
 
 /** Group and Thread root of a Thread lane route key, or null for other routes. */
 export function parseBotGroupThreadRouteKey(routeKey: string | null | undefined): { groupId: string; threadRootId: string } | null {
-  const match = typeof routeKey === 'string' ? /^group:([^:]+):access:(?:owner|tools|chat):[1-9][0-9]*(?::mask:[^:]+)?:thread:([^:]+)$/.exec(routeKey) : null;
+  const match = typeof routeKey === 'string' ? /^group:([^:]+):access:(?:owner|tools|chat):[1-9][0-9]*(?::mask:[^:]+|:policy:(?:ro|auto|full))?:thread:([^:]+)$/.exec(routeKey) : null;
   return match ? { groupId: match[1]!, threadRootId: match[2]! } : null;
 }
 
@@ -1313,7 +1337,7 @@ export function parseBotGroupIdFromRouteKey(routeKey: string | null | undefined)
 
 /** Plan id of a 分工 Session route key, or null for lanes and other routes. */
 export function parseBotGroupPlanRouteKey(routeKey: string | null | undefined): { groupId: string; planId: string } | null {
-  const match = typeof routeKey === 'string' ? /^group:([^:]+)(?::access:(?:owner|tools|chat):[1-9][0-9]*(?::mask:[^:]+)?)?:plan:([^:]+)$/.exec(routeKey) : null;
+  const match = typeof routeKey === 'string' ? /^group:([^:]+)(?::access:(?:owner|tools|chat):[1-9][0-9]*(?::mask:[^:]+|:policy:(?:ro|auto|full))?)?:plan:([^:]+)$/.exec(routeKey) : null;
   return match ? { groupId: match[1]!, planId: match[2]! } : null;
 }
 

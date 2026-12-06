@@ -118,6 +118,29 @@ function listResult(rows: number, changed = -1) {
     updatedAt: index === changed ? 2_000_000 : 1_000_000 + index, preview: 'x'.repeat(120) })) };
 }
 
+// #15631: an already owned session cannot honour a guarded retry's
+// local cancellation. Do not enqueue there or switch back to Device Link.
+it('keeps a guarded retry on a ready Device Link and refuses an Agent-Net handoff', async () => {
+  const calls: string[] = [];
+  const fallback = idleDeviceLink(calls, 7);
+  fallback.isLinkReady = () => true;
+  const { links } = pair();
+  const owns = vi.spyOn(links.controller, 'ownsOutbound');
+  owns.mockReturnValue(false);
+  const wait = vi.spyOn(links.controller, 'sessionWait');
+  const agentNetInvoke = vi.spyOn(links.controller, 'invoke');
+  const routed = routeSessionPeers(fallback, links.controller);
+  const signal = new AbortController().signal;
+  const invoke = () => routed.invoke('a-host', { channel: 'maker:remote-agent:v1', args: [{op: 'call', method: 'setModel'}] },
+    1_000, { cancelBeforeWrite: signal });
+  await expect(invoke()).resolves.toMatchObject({ result: 'device-link' });
+  owns.mockReturnValue(true);
+  await expect(invoke()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(calls).toEqual(['device-link:invoke:a-host']);
+  expect(agentNetInvoke).not.toHaveBeenCalled();
+  expect(wait).not.toHaveBeenCalled();
+});
+
 describe('AgentNetSessionLinks', () => {
   it.each([['relay', ['a-host']], ['direct', []]] as const)(
     'reports a timed-out request to a peer on the %s path to its connection only when relayed', async (path, stalled) => {
@@ -1081,7 +1104,7 @@ describe('AgentNetSessionLinks', () => {
     expect(controllerLanes).toEqual(['normal']);
   });
 
-  // 2026-11-17 排查：会话上的建链总报同一个流标识，共享任务的主人电脑重启后来源代次不前进，界面把新推送当旧的丢掉；会话断开时先清链路
+  // 2026-11-17 排查：会话上的建链总报同一个流标识，共享任务发起人电脑重启后来源代次不前进，界面把新推送当旧的丢掉；会话断开时先清链路
   // 状态再发离线事件，按对端取的代次落回 Device Link 的，它在 Device Link 上建过更多次链路时离线事件被当成过期丢掉（index.ts 比代次）。
   it('reports a new stream per session and keeps the session generation for its offline event', async () => {
     const { links, sessions, connect } = pair();

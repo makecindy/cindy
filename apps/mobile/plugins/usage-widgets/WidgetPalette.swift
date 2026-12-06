@@ -54,6 +54,9 @@ enum WidgetPalette {
   static let plenty = dynamic(rgb(0x14B8A6), rgb(0x2DD4BF))
   static let quotaWarn = Color(rgb(0xF3A115))
   static let error = Color(rgb(0xEF4444))
+  /// "Use freely" teal for the time until a quota refills with some still unused; same values
+  /// as `plenty`, Desktop `--quota-bar-spare` and Mobile `quotaBarSpare`.
+  static let spare = dynamic(rgb(0x14B8A6), rgb(0x2DD4BF))
   static let claude = Color(rgb(0xD97757))
   static let codex = Color(rgb(0x7A9DFF))
   static let pi = dynamic(rgb(0x14B8A6), rgb(0x2DD4BF))
@@ -99,6 +102,13 @@ enum WidgetPalette {
     case "error": return error
     default: return nil
     }
+  }
+
+  /// Color of a reset time (`WidgetFormat.resetLevel`). Quota that will still be left when it
+  /// refills is free to use: an invitation, not a warning (owner decision 2026-12-05), so a day
+  /// or six hours to go both wear the one "use freely" teal instead of yellow and red.
+  static func when(_ level: String) -> Color? {
+    level == "warn" || level == "error" ? spare : nil
   }
 
   /// Harness colors in stacking order index (0 claude-code, 1 codex, 2 pi).

@@ -56,6 +56,7 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
   createdBySession?: {
     kind: 'session';
     sessionId: string;
+    messageClientId?: string;
     title?: string;
     deviceId?: string;
     deviceName?: string;
@@ -771,6 +772,7 @@ export function buildSessionScheduleIndex(
       }
       const candidate = activeFailures.has(run.id) ? {
         runId: run.id, firedAt, finishedAt: toMillis(run.finishedAt) || undefined, scheduleId: run.scheduleId,
+        ...(schedule?.status ? { scheduleStatus: schedule.status } : {}),
         ...(schedule?.status === 'active' ? nextFireAtField(schedule) : {}),
         failureKind: classifyScheduleFailure(run),
         ...(run.status === 'failed' && run.preRunHookResult?.decision === 'block' ? { preRunBlocked: true as const } : {}),
@@ -1016,6 +1018,17 @@ export function isTeammateRoutineSession(session: RemoteSessionListItem['session
  */
 export function isAutomationSidebarSession(session: RemoteSessionListItem['session']): boolean {
   return isAutomationGeneratedSession(session) || isTeammateRoutineSession(session);
+}
+
+/**
+ * 「隐藏 → 自动化任务」统一判定（桌面侧栏、手机首页/收件箱、任务胶囊与 Live Activity 共用）：
+ * 仅覆盖自动化生成的任务（`source === 'scheduler'`、历史 `[Schedule] ` 前缀、兼容旧库的伙伴例行任务），
+ * 不包含用户手动发起、只是绑定了自动跟进的普通任务。
+ */
+export function isAutomationHiddenSidebarSession(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'title' | 'orcaRole' | 'companion'>,
+): boolean {
+  return isAutomationSidebarSession(session as RemoteSessionListItem['session']);
 }
 
 /** 内置 IM / 外部消息渠道的 sessions.source 枚举（个人 IM 机器人 + 官方/共享机器人）。 */

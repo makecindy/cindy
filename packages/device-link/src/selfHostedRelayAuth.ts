@@ -1,9 +1,9 @@
 /**
  * 自建中转的设备签名:让中转(哪怕所在服务器被人控制)无法冒充你的设备发消息。
  *
- * - 每台设备有自己的 Ed25519 签名密钥;主人电脑用「主人密钥」给每台设备签发证书
- *   (中转 ID + 设备 ID + 设备公钥)。主人公钥随加入链接 / 二维码交给新设备,不经中转。
- * - 加入时新设备用链接里的一次性配对秘密(同样不经中转)对自己的公钥做 HMAC,主人电脑核对后
+ * - 每台设备有自己的 Ed25519 签名密钥;所有者电脑用「用户密钥」给每台设备签发证书
+ *   (中转 ID + 设备 ID + 设备公钥)。所有者公钥随加入链接 / 二维码交给新设备,不经中转。
+ * - 加入时新设备用链接里的一次性配对秘密(同样不经中转)对自己的公钥做 HMAC,所有者电脑核对后
  *   才签发证书:中转换不掉新设备的公钥。
  * - 经中转转发的每条对端消息都带 `auth`:时间戳 + 双方启动标识 + 递增计数 + 签名,签名覆盖
  *   中转 ID、收发设备、类型、请求 ID 与完整内容。收到方核对证书、签名、时间与计数,任一不符即丢弃。
@@ -59,7 +59,7 @@ export interface RelayDeviceCert {
   publicKey: string;
   role: RelayDeviceRole;
   issuedAt: number;
-  /** 主人密钥对以上字段的签名,base64url(64 字节)。 */
+  /** 用户密钥对以上字段的签名,base64url(64 字节)。 */
   signature: string;
 }
 
@@ -271,7 +271,7 @@ export function parseRelayDeviceCert(value: unknown): RelayDeviceCert | null {
   };
 }
 
-/** 用主人公钥核对证书;不属于这个中转或签名不对时返回 null。 */
+/** 用所有者公钥核对证书;不属于这个中转或签名不对时返回 null。 */
 export function verifyRelayDeviceCert(
   crypto: RelayAuthCrypto,
   ownerPublicKey: string,
@@ -324,7 +324,7 @@ export interface RelayFrameAuthenticatorOptions {
   deviceId: string;
   /** 本机签名密钥种子。 */
   seed: string;
-  /** 加入时从链接取得(或本机即主人)的主人公钥;所有证书都用它核对。 */
+  /** 加入时从链接取得(或本机即用户)的所有者公钥;所有证书都用它核对。 */
   ownerPublicKey: string;
   now?: () => number;
   /** 收到不认识的设备发来的消息时调用,宿主据此刷新证书列表。 */
@@ -360,7 +360,7 @@ export class RelayFrameAuthenticator {
     this.bootId = encodeBase64Url(options.crypto.randomBytes(12));
   }
 
-  /** 用主人公钥逐个核对后替换证书列表;返回被拒绝的数量。 */
+  /** 用所有者公钥逐个核对后替换证书列表;返回被拒绝的数量。 */
   setCertificates(certs: readonly unknown[]): { accepted: number; rejected: number } {
     const next = new Map<string, { publicKey: Uint8Array; cert: RelayDeviceCert }>();
     let rejected = 0;

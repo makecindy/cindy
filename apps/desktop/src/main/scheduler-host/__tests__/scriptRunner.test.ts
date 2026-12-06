@@ -23,6 +23,11 @@ vi.mock('../../localDb/ipc/sessions', () => ({
 vi.mock('../../worktree/restore', () => ({
   getManagedWorktreeReadinessForSession,
 }));
+const readTaskMoveStateSafely = vi.hoisted(() => vi.fn<(id: string) => unknown>(() => null));
+vi.mock('../../task-migration/moveFence', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../task-migration/moveFence')>()),
+  readTaskMoveStateSafely,
+}));
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -162,6 +167,35 @@ describe('ScriptScheduleRunner', () => {
     })).resolves.toMatchObject({ skipped: true, resultText: `Script stopped: target session ${status}` });
     expect(pause).toHaveBeenCalledWith('script-schedule', { exemptRunId: 'run-owner' });
     expect(executePreRunHookMock).not.toHaveBeenCalled();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  // A launcher that missed the move's settlement (the desktop exited first) still fires this; a
+  // move can also start while the owner restores or the hook runs.
+  it.each([
+    ['moved at fire', 'moved', 'fire', { skipped: true, resultText: expect.stringMatching(/^TASK_MOVED: .*other::moved-copy/) }],
+    ['moving at fire', 'moving', 'fire', { deferred: true, deferReason: 'task-moving' }],
+    ['moved during the hook', 'moved', 'hook', { skipped: true, resultText: expect.stringMatching(/^TASK_MOVED: /) }],
+  ] as const)('starts no script for a bound task %s', async (_case, state, when, outcome) => {
+    const move = { state, deviceId: 'other', sessionId: 'moved-copy' };
+    let movedNow = when === 'fire';
+    readTaskMoveStateSafely.mockImplementation((id) => (id === 'owner' && movedNow ? move : null));
+    executePreRunHookMock.mockImplementation(async () => {
+      movedNow = true;
+      return { decision: 'allow', exitCode: 0, durationMs: 1, stdout: '', stderr: '', timedOut: false };
+    });
+    spawnMock.mockImplementation(() => { throw new Error('script must not start'); });
+    const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ status: 'active' }] }) }) }) };
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {},
+      getDb: () => db as never, scheduler: { pause: vi.fn() } as never });
+    try {
+      await expect(runner.fire({ ...schedule(), targetSessionId: 'owner', preRunHook: { command: 'check' } }, {
+        runId: 'run-owner', firedAt: 1, signal: new AbortController().signal,
+      })).resolves.toMatchObject(outcome);
+    } finally {
+      readTaskMoveStateSafely.mockReturnValue(null);
+    }
+    expect(executePreRunHookMock).toHaveBeenCalledTimes(when === 'hook' ? 1 : 0);
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
@@ -1200,6 +1234,8 @@ describe('ScriptScheduleRunner', () => {
       PATH: '/bin',
       HOME: '/home/user',
       USERPROFILE: 'C:\\Users\\X',
+      SystemDrive: 'D:',
+      ProgramData: 'D:\\ProgramData',
       APPDATA_TOKEN: 'secret',
       PATH_KEY: 'secret',
       XDT_TEST_TOKEN: 'secret',
@@ -1213,6 +1249,8 @@ describe('ScriptScheduleRunner', () => {
       PATH: '/bin',
       HOME: '/home/user',
       USERPROFILE: 'C:\\Users\\X',
+      SystemDrive: 'D:',
+      ProgramData: 'D:\\ProgramData',
       // 新旧协议标记恒注入:Python 客户端凭它在 import 期做 fd 级 stdout 接管。
       CINDY_SCRIPT_PROTOCOL: '1',
       XDT_MAKER_SCRIPT_PROTOCOL: '1',

@@ -91,6 +91,8 @@ import {
   DeviceLinkError,
   resolveRemoteInvokeTimeoutMs,
   SSH_ACCESS_ANNOUNCE_CHANNEL,
+  readWolPeerLinkIdentity,
+  type WolPeerLinkIdentity,
 } from '@cindy/device-link';
 import { DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL } from '@cindy/maker-shared/device-link-contract';
 import {
@@ -272,6 +274,7 @@ import {
   noteProviderShareAccessFailure,
   notifyReceivedShareCatalogChanged,
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
+  resolveRemoteAgentTarget,
   resolveRemoteAgentTargetWhenReady,
 } from './providerShareGuest.js';
 import {
@@ -306,7 +309,7 @@ import {
   onLinkedProviderShareSocketState, setLinkedShareControlTransport, waitLinkedProviderShareSocket, wakeLinkedProviderShares,
 } from './agentNetLinkedShares.js';
 import { createLinkedShareUpgradeController, type LinkedShareUpgradeController } from './linkedShareUpgrade.js';
-import { isAgentNetActive, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes,
+import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes,
   agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
   agentNetPeerRoute, agentNetRelayStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
 import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
@@ -579,6 +582,7 @@ async function runControllerDisplayNamesFromDirectory(
             deviceId,
             online,
             platform: device.platform ?? null,
+            appVersion: device.appVersion ?? null,
             remoteControlEnabled,
             remoteControlExplicitlyDisabled: resolveWolExplicitlyDisabledOnline({
               authoritative: true,
@@ -1746,7 +1750,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     ...connectionOptions,
     transportAllowed: agentNetAllowsLegacy,
     directRuntime: desktopDirectRuntime,
-    transportCapabilities: () => isAgentNetActive() ? ['agent-net-node-v2'] : [],
+    transportCapabilities: agentNetTransportCapabilities,
     transportAttestation: agentNetTransportAttestation,
     verifyTransportAttestation: verifyAgentNetTransportAttestation,
     isPeerBusy: hasRemoteInvokeWorkForPeer,
@@ -2468,6 +2472,11 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     const sharePeer = parseProviderSharePeer(env.src);
     const activeShareHost = sharePeer?.role === 'host' && getReceivedShares().some(share => share.shareId === sharePeer.shareId
       && share.hostDeviceId === sharePeer.deviceId && share.status === 'active');
+    const activeSameRegionCatalogPush = activeShareHost && p?.channel === 'maker:provider:changed';
+    if (activeSameRegionCatalogPush) {
+      // Clear standby catalog backoff before tapping/broadcasting so immediate re-reads see fresh state.
+      notifyReceivedShareCatalogChanged(`share:${sharePeer.shareId}`);
+    }
     // An active same-region share's catalog change reaches controllers that read it
     // through this computer, like an ordinary source; the minute-by-minute received
     // poll no longer stands in for it.
@@ -2477,7 +2486,6 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       if (!activeShareHost) return;
       const shareDeviceId = `share:${sharePeer.shareId}`;
       broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId: shareDeviceId, channel: p.channel, payload: {} });
-      notifyReceivedShareCatalogChanged(shareDeviceId);
       return;
     }
     const sourceEpoch = sharedHostStreams.get(env.src)?.epoch;
@@ -3839,6 +3847,15 @@ export async function openRemoteLink(
   }
 }
 
+/**
+ * WOL 记住「对端不认识 WOL 通道」时绑定的链路身份：承载这台对端的连接、它的连接代次和对端链路代次（会话层接管时是会话上的代次）。
+ * 交给独立 daemon 时本进程看不到出站链路代次，返回 null；WOL 仍记这条结论，只按 15 分钟上限和目录版本作废。
+ */
+export function readDesktopWolPeerLinkIdentity(deviceId: string): WolPeerLinkIdentity | null {
+  if (isDelegatedToLiveDaemon()) return null;
+  return readWolPeerLinkIdentity(client, deviceId);
+}
+
 /** 控制端:解除控制链路 */
 export function closeRemoteLink(deviceId: string): void {
   orcaCatalogAuthority.noteChanged(deviceId);
@@ -3939,7 +3956,7 @@ export async function remoteInvoke(
   deviceId: string,
   channel: string,
   args: unknown[],
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true },
+  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true },
 ): Promise<InvokeResultPayload> {
   if (options?.liveProviderMetadata) return remoteInvokeLive(deviceId, channel, args, { ...options, noResultCache: true });
   const closeEpoch = getRemoteLinkCloseEpoch(deviceId);
@@ -3953,7 +3970,7 @@ export async function remoteInvoke(
 
 async function remoteInvokeLive(
   deviceId: string, channel: string, args: unknown[],
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' },
+  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' },
 ): Promise<InvokeResultPayload> {
   options?.preSend?.();
   assertNotStandby();
@@ -3973,6 +3990,17 @@ async function remoteInvokeLive(
     assertLinkNotClosedSinceStart();
     options?.preSend?.();
   };
+  if (options?.cancelBeforeWrite) {
+    options.cancelBeforeWrite.throwIfAborted();
+    // A one-off retry may use an existing link only. Do not join startup,
+    // restore a closed link, or cross the daemon's local cancellation boundary.
+    const readyClient = client;
+    if (isDelegatedToLiveDaemon() || !readyClient?.isLinkReady(deviceId) || readyClient.needsLinkRecovery(deviceId)) {
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready link');
+    }
+    return readyClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+      { ...options, diagnosticSource: options.diagnosticSource ?? 'main', preSend });
+  }
   // Cleanup is best effort over the existing link. A late file/terminal close must never
   // reopen the remote session just to dispose its now-unwanted allocation.
   if (
@@ -4093,7 +4121,7 @@ function notifyRemotePushChannel(deviceId: string, channel: string, payload?: un
 }
 
 type BackgroundInvokeOptions = {
-  preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; noResultCache?: boolean; liveProviderMetadata?: true; ownFreshness?: true;
+  preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; liveProviderMetadata?: true; ownFreshness?: true;
 };
 
 export async function remoteBackgroundInvoke(
@@ -4115,7 +4143,9 @@ export async function remoteBackgroundInvoke(
   const retained = shareId ? findReceivedShareForExecution(shareId) : null;
   const deviceId = retained?.status === 'active'
     ? providerShareHostPeer(retained.shareId, retained.hostDeviceId)
-    : await resolveRemoteAgentTargetWhenReady(agentDeviceId);
+    : options?.cancelBeforeWrite
+      ? resolveRemoteAgentTarget(agentDeviceId)
+      : await resolveRemoteAgentTargetWhenReady(agentDeviceId);
   assertCurrent();
   options?.preSend?.();
   const shared = deviceId !== agentDeviceId || parseProviderSharePeer(deviceId)?.role === 'host';
@@ -4236,6 +4266,7 @@ async function backgroundInvokeDevice(deviceId: string, channel: string, args: u
 
 async function backgroundInvokeDeviceLive(deviceId: string, channel: string, args: unknown[], options?: BackgroundInvokeOptions): Promise<InvokeResultPayload> {
   options?.preSend?.();
+  if (options?.cancelBeforeWrite) return remoteInvokeLive(deviceId, channel, args, options);
   const needsOpen = isDelegatedToLiveDaemon()
     ? !daemonOutboundLinks.has(deviceId)
     : (!client?.isLinkReady(deviceId) || canUpgradeLinkedShareBackgroundLink(deviceId));

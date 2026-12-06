@@ -18,6 +18,7 @@ import type {
 import { formatBytes } from '@/components/chat/formatBytes';
 
 import { cn } from '@/lib/utils';
+import { readInitialDesktopOrgSplash } from '@/lib/orgSplash';
 import {
   readSplashPhaseFixture,
   splashPhaseForFixture,
@@ -470,6 +471,15 @@ export function SplashScreen() {
           : null;
   const isEnvFailed = displayPhase === 'splash_failed';
   const showSpinner = !startupMaintenanceActive && dialogKind === null && !isEnvFailed;
+  const orgSplash = handoff.startSignals?.splashExitCompleted ? null : readInitialDesktopOrgSplash();
+  const useCompactOrgSplashPill = Boolean(
+    orgSplash
+      && !startupMaintenanceActive
+      && !isDownloading
+      && dialogKind === null
+      && !isEnvFailed
+      && handoff.brandLayout === 'splash',
+  );
   const workspaceMigrationPercent = workspaceMigrationProgress
     ? Math.round(Math.min(100, Math.max(0, workspaceMigrationProgress.progress)))
     : 0;
@@ -532,7 +542,35 @@ export function SplashScreen() {
         )}
       </div>
 
-      {/* 1819×2098 设计画布(与 LoginBrandStage/LoginStage 同 desktopScale 对齐) */}
+      {/* 企业定制启动图正常冷启动期：底部轻量化胶囊不遮挡企业主视觉；
+          一旦触发下载更新、数据库迁移或错误重试，自动恢复标准 680×440 交互面板。 */}
+      {useCompactOrgSplashPill ? (
+        <div
+          data-testid="org-splash-status-pill"
+          className="pointer-events-none absolute inset-x-0 bottom-8 flex justify-center px-6"
+        >
+          <div
+            role="status"
+            aria-label={title ?? t('splash.tips.waking')}
+            className="inline-flex items-center gap-2.5 rounded-full border border-[var(--login-panel-border)] bg-[var(--login-panel-bg)]/90 px-4 py-2 backdrop-blur-md"
+          >
+            <span
+              data-testid="splash-loading-ring"
+              className="inline-flex h-4 w-4 animate-spin rounded-full motion-reduce:animate-none"
+              style={{
+                border: '2px solid var(--login-loading-ring-track)',
+                borderTopColor: LOGIN_COLORS.secondaryText,
+              }}
+            />
+            {title !== null && (
+              <span className="text-13 leading-snug text-[var(--login-secondary-text)]">
+                {title}
+              </span>
+            )}
+          </div>
+        </div>
+      ) : (
+      /* 1819×2098 设计画布(与 LoginBrandStage/LoginStage 同 desktopScale 对齐) */
       <div
         data-testid="splash-stage"
         className="absolute left-1/2 top-1/2"
@@ -745,8 +783,8 @@ export function SplashScreen() {
                   {t('splash.workspaceMigration.safetyHint')}
                 </div>
               </>
-            )}
-
+            )}
+
             {!workspaceMigrationProgress && dbCleanupProgress && (
               <>
                 <div
@@ -946,6 +984,7 @@ export function SplashScreen() {
           </LoginPanel>
         </div>
       </div>
+      )}
     </div>
   );
 }

@@ -3,8 +3,10 @@ import type { RealtimeProtocol } from '../../../shared/realtimeVoice.js';
 import {
   DEFAULT_REALTIME_VAD_SILENCE_MS,
   RealtimeProtocolAdapter,
+  withRealtimeGatewayLocale,
 } from '../realtimeProtocol.js';
 import { RealtimeVoiceSession } from '../realtimeSession.js';
+import { BENCHMARK_VOICE_LOCALE } from './scenarios.js';
 import type {
   VoiceConductorAudioVadCaseResult,
   VoiceConductorAudioVadOptions,
@@ -45,7 +47,7 @@ async function openProbeSocket(
 ): Promise<{ socket: WebSocket; protocol: RealtimeProtocol }> {
   const connection = target.resolveConnection();
   const protocol = (target.protocol ?? connection.protocol) as RealtimeProtocol;
-  const binding = { ...connection, protocol };
+  const binding = withRealtimeGatewayLocale({ ...connection, protocol }, BENCHMARK_VOICE_LOCALE);
   const socket = useCdpSocket
     ? await (await import('../realtimeSocket.js')).connectRealtimeSocket(binding, () => undefined)
     : new WebSocket(binding.url, { headers: binding.headers });

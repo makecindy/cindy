@@ -203,6 +203,25 @@ describe('compact and context-rebuild notices', () => {
   });
 });
 
+describe('formatMobileSystemCard — task moved between computers', () => {
+  // Same divider as the desktop: where the task came from and went, and a model it could not keep.
+  it('names both computers, falling back to a neutral name, and notes a model change', () => {
+    expect(formatMobileSystemCard('task-move', { direction: 'in', from: 'Laptop', to: 'Studio' })).toEqual({
+      title: i18n.t('message.systemCard.taskMove.moved', { from: 'Laptop', to: 'Studio' }),
+      rows: [],
+    });
+    const other = i18n.t('message.systemCard.taskMove.anotherComputer');
+    expect(formatMobileSystemCard('task-move', {
+      from: ' ', to: 'Studio', model: { from: 'opus', to: 'sonnet' },
+    })).toEqual({
+      title: i18n.t('message.systemCard.taskMove.moved', { from: other, to: 'Studio' }),
+      rows: [],
+      handoffNotice: i18n.t('message.systemCard.taskMove.modelChanged', { from: 'opus', to: 'sonnet' }),
+    });
+    expect(formatMobileSystemCard('task-move', { model: { from: 'opus' } }).handoffNotice).toBeUndefined();
+  });
+});
+
 describe('formatMobileSystemCard — 中断自动重连状态', () => {
   const info = { error: 'socket hang up', attempt: 2, maxAttempts: 5, sessionTotal: 3 };
   it('shows live progress, reason, current attempt, and session total', () => {

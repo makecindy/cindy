@@ -34,9 +34,10 @@ function isTimedOutOrAbortedError(error: unknown): boolean {
 export async function inspectWorktreeStatus(
   worktreePath: string,
   opts?: Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'repairSafeDirectory'>,
+  exec = gitExec,
 ): Promise<WorktreeStatusInspection> {
   try {
-    const { stdout } = await gitExec(['status', '--porcelain'], worktreePath, {
+    const { stdout } = await exec(['status', '--porcelain'], worktreePath, {
       ...opts,
       extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
     });
@@ -157,7 +158,7 @@ export async function isIncompleteCheckoutWorktreeDirty(worktreePath: string): P
     const { stdout } = await gitExec(
       ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'],
       worktreePath,
-      { extraEnv: indexEnv },
+      { extraEnv: indexEnv, maxBuffer: GIT_LISTING_MAX_BUFFER },
     );
     for (const entry of stdout.split('\0')) {
       if (!entry) continue;

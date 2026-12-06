@@ -64,6 +64,18 @@ export function isSamePluginEngineChoice(
   return !!a && !!b && a.providerId === b.providerId && (a.deviceId ?? null) === (b.deviceId ?? null);
 }
 
+/** Finds the catalog entry for a label without changing strict picker equality. */
+export function findPluginEngineForDisplay(
+  engines: readonly PluginEngineChoice[] | undefined,
+  selection: { providerId: string; deviceId?: string | null },
+): PluginEngineChoice | undefined {
+  if (!pluginEngineHostProviderIdFromProviderId(selection.providerId)) {
+    return engines?.find(item => isSamePluginEngineChoice(item, selection));
+  }
+  const key = pluginEngineKeyFromProviderId(selection.providerId);
+  return engines?.find(item => item.key === key && (item.deviceId ?? null) === (selection.deviceId ?? null));
+}
+
 /** What the new-task draft remembers: which engine, which of its models and its permission mode. */
 export type PluginEngineSelection = import('../../shared/pluginEngines').NewTaskPluginEngineSelection;
 

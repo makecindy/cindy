@@ -85,12 +85,12 @@ describe('Subscription capacity UI surfaces', () => {
     );
 
     // Warming -> completely omitted in popover
-    const warmingCard = attachCapacityNotesToCard(base, [WARMING], 'USD', 'en-US', t);
+    const warmingCard = attachCapacityNotesToCard(base, [WARMING], 'en-US', t);
     const { rerender } = render(<QuotaHoverCard account={warmingCard} nowMs={NOW} />);
     expect(screen.queryByTestId('quota-capacity')).toBeNull();
 
     // Ready -> shown once under weekly window in popover
-    const readyCard = attachCapacityNotesToCard(base, [READY], 'USD', 'en-US', t);
+    const readyCard = attachCapacityNotesToCard(base, [READY], 'en-US', t);
     rerender(<QuotaHoverCard account={readyCard} nowMs={NOW} />);
     const lines = screen.getAllByTestId('quota-capacity');
     expect(lines).toHaveLength(1);
@@ -117,7 +117,7 @@ describe('Subscription capacity UI surfaces', () => {
       READY,
       { ...READY, poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300 },
       { ...READY, poolKey: CAPACITY_MONTHLY_POOL_KEY, windowMinutes: 43_200 },
-    ], 'USD', 'en-US', t);
+    ], 'en-US', t);
     expect(annotated.windows.map(window => Boolean(window.capacityNote))).toEqual(expected);
     render(<QuotaHoverCard account={annotated} nowMs={NOW} />);
     expect(screen.queryAllByTestId('quota-capacity')).toHaveLength(expected.filter(Boolean).length);
@@ -260,7 +260,7 @@ describe('Subscription capacity UI surfaces', () => {
           window: { utilization: 30, resetsAt: null }, paceWindowMinutes: 10_080 },
       ],
     };
-    const annotated = attachCapacityNotesToCard(account, [READY], 'USD', locale, t);
+    const annotated = attachCapacityNotesToCard(account, [READY], locale, t);
     expect(annotated.windows[0]?.capacityNote).toBeUndefined();
     expect(annotated.windows[1]?.capacityNote).toBeDefined();
   });
@@ -282,7 +282,6 @@ describe('Subscription capacity UI surfaces', () => {
         { ...READY, poolKey: 'pool:gemini', poolLabel: 'Gemini', fullUsd: 140, fullTokens: 64_000_000 },
         { ...READY, poolKey: 'pool:claude-gpt', poolLabel: 'Claude & GPT', fullUsd: 88, fullTokens: 17_600_000 },
       ],
-      'USD',
       'zh-CN',
       t,
     );
@@ -299,7 +298,7 @@ describe('Subscription capacity UI surfaces', () => {
         { key: 'five-hour', title: '5h', window: { utilization: 30, resetsAt: null }, paceWindowMinutes: 300 },
       ],
     };
-    const res1 = attachCapacityNotesToCard(fiveHourOnly, [READY], 'USD', 'en-US', t);
+    const res1 = attachCapacityNotesToCard(fiveHourOnly, [READY], 'en-US', t);
     expect(res1.windows[0]?.capacityNote).toBeUndefined();
 
     const nanWindow: UsageCardAccount = {
@@ -308,7 +307,7 @@ describe('Subscription capacity UI surfaces', () => {
         { key: 'seven-day', title: 'Weekly', window: { utilization: Number.NaN, resetsAt: null }, paceWindowMinutes: 10_080 },
       ],
     };
-    const res2 = attachCapacityNotesToCard(nanWindow, [READY], 'USD', 'en-US', t);
+    const res2 = attachCapacityNotesToCard(nanWindow, [READY], 'en-US', t);
     expect(res2.windows[0]?.capacityNote).toBeUndefined();
   });
 });

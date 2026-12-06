@@ -49,6 +49,7 @@ import type { RemoteSession } from '@/session/types';
 import { withNewSessionCreationRemoval } from '@/session/newSessionCreation';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
 import { playHaptic, type HapticKind } from '@/platform/haptics';
+import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import type {
   SessionRemovalAdvanceHandle,
   SessionRemovalAdvanceOptions,
@@ -852,6 +853,35 @@ export function useSessionListActions(options?: {
     });
   }, [createSwipeHapticReceipt, executeMarkSessionRead]);
 
+  // Reading never settles a task: Done on a task that stays open records the handled time on its
+  // computer, which stamps its own clock. A host that predates the field reports none; reading
+  // still settles its tasks, so nothing is written there.
+  const recordInboxHandled = useCallback(async (session: RemoteSession): Promise<boolean> => {
+    if (session.inboxHandledAt === undefined) return true;
+    const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
+    if (!devices) {
+      Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.error.sessionDeviceNotFound'));
+      return false;
+    }
+    const inboxHandled = session.lastActivityAt ?? session.userSendAt ?? null;
+    try {
+      const updated = await withTransientRemoteRetry(() => invoke<RemoteSession>(
+        devices.rpcDeviceId,
+        'local-db:sessions:patch-meta',
+        [session.id, { inboxHandled }],
+      ));
+      if (typeof updated?.inboxHandledAt !== 'string') {
+        Alert.alert(t('devices.list.alert.actionFailed'));
+        return false;
+      }
+      remoteSessionStore.applySessionPatch(devices.shardId, session.id, { inboxHandledAt: updated.inboxHandledAt });
+      return true;
+    } catch (err) {
+      Alert.alert(t('devices.list.alert.actionFailed'), humanizeRemoteError(err));
+      return false;
+    }
+  }, [invoke, preferredRpcDeviceId, t]);
+
   // Done settles this round without archiving a pinned task or recycling an automation's worktree.
   // Committed rows disappear in place (never bouncing back to 0 like a canceled swipe); only
   // failures or still-waiting rows close back.
@@ -907,11 +937,13 @@ export function useSessionListActions(options?: {
     }
     if (session.pinnedAt || hasActiveAutomationRef.current?.(session)) {
       const endPreview = beginInboxPreview();
-      void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true }).then((succeeded) => {
-        endPreview(succeeded);
-        if (!succeeded || staysInCurrentListOnRead) closeRow?.();
-        finishComplete(succeeded);
-      });
+      void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true })
+        .then(async (read) => read && recordInboxHandled(session))
+        .then((succeeded) => {
+          endPreview(succeeded);
+          if (!succeeded || staysInCurrentListOnRead) closeRow?.();
+          finishComplete(succeeded);
+        });
       return;
     }
     // An Orca Lead's active Worker may sit outside the 200-row home window; check authoritatively
@@ -929,11 +961,13 @@ export function useSessionListActions(options?: {
         })
           .then((names) => {
             if (names.length > 0) {
-              void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true }).then((succeeded) => {
-                endPreview(succeeded);
-                if (!succeeded || staysInCurrentListOnRead) closeRow?.();
-                finishComplete(succeeded);
-              });
+              void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true })
+                .then(async (read) => read && recordInboxHandled(session))
+                .then((succeeded) => {
+                  endPreview(succeeded);
+                  if (!succeeded || staysInCurrentListOnRead) closeRow?.();
+                  finishComplete(succeeded);
+                });
               return;
             }
             runSwipeAction(session, 'archive', {
@@ -966,7 +1000,7 @@ export function useSessionListActions(options?: {
       advance,
       hapticOnSuccess: 'commit',
     });
-  }, [animateListChange, applyOfflineInboxAction, createSwipeHapticReceipt, executeMarkSessionRead, isSessionHostOffline, invoke, preferredRpcDeviceId, runSwipeAction, swipeRegistry]);
+  }, [animateListChange, applyOfflineInboxAction, createSwipeHapticReceipt, executeMarkSessionRead, isSessionHostOffline, invoke, preferredRpcDeviceId, recordInboxHandled, runSwipeAction, swipeRegistry]);
 
   const sessionSwipeControls = useMemo<SessionSwipeControls>(() => ({
     onSnooze: snoozeSession,

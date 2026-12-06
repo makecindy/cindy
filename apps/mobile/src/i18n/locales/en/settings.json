@@ -642,6 +642,12 @@
     "configureRealtimeFallback": "Configure fallback realtime voice",
     "restoreDefaults": "Restore default voice settings",
     "sharedSectionTitle": "Shared recognition",
-    "sharedSectionHint": "Personal voice dictionary and voiceprint filter apply to both voice conversation and voice input."
+    "sharedSectionHint": "Personal voice dictionary and voiceprint filter apply to both voice conversation and voice input.",
+    "realtimeTierStandard": "Default (Standard)",
+    "realtimeTierPro": "High quality (Pro)",
+    "realtimeTierCustom": "Custom",
+    "realtimeTierCustomHint": "Pick any compatible Cindy AI or BYOK realtime voice model",
+    "realtimeTierOptionWithPrice": "{{model}} · About {{price}} / min",
+    "realtimeCustomModelTitle": "Custom realtime voice model"
   }
 }

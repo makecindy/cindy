@@ -16,7 +16,7 @@ vi.mock('../../ossPublicUpload.js', () => ({ uploadPublicAsset: avatarUpload }))
 const fixture = vi.hoisted(() => ({ upload: vi.fn<(...args: Parameters<ReturnType<typeof import('../chatServerMedia.js').createChatMedia>['upload']>) => Promise<unknown[]>>(async () => []), download: vi.fn(), packaged: true, urls: [] as string[], wsUrls: [] as string[], exists: vi.fn(), config: '', handle: vi.fn(), profiles: [] as unknown[], sockets: [] as import('ws').WebSocket[], token: 'isolated-test-token', refresh: vi.fn(async () => true), requests: [] as Array<{ url: string; token: string; actor?: string }> }));
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => fixture.token, refresh: fixture.refresh }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
-const replyFiles = vi.hoisted(() => ({ prepare: vi.fn(async (text: string, _sessionId?: string, _assertCurrent?: () => void, _fallbackId?: string | null, _omitOutsideWorkingDir?: boolean): Promise<{ text: string; attachments: unknown[]; omittedFiles?: number }> => ({ text, attachments: [] })) }));
+const replyFiles = vi.hoisted(() => ({ prepare: vi.fn(async (text: string, _sessionId?: string, _assertCurrent?: () => void, _fallbackId?: string | null, _omitOutsideWorkingDir?: boolean, _workingDir?: string | null): Promise<{ text: string; attachments: unknown[]; omittedFiles?: number }> => ({ text, attachments: [] })) }));
 vi.mock('../chatServerReplyFiles.js', () => ({ prepareChatReplyFiles: replyFiles.prepare }));
 vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: fixture.upload, download: fixture.download }) }));
 const replyImages = vi.hoisted(() => vi.fn<typeof import('../chatServerReplyImages.js').prepareChatReplyImages>(async text => ({ text, attachments: [] })));
@@ -63,8 +63,18 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   }) as typeof actual.lstat;
   return { ...actual, mkdir: vi.fn(async () => undefined), default: { ...actual, lstat }, lstat };
 });
-vi.mock('node:fs', async original => ({ constants: (await original<typeof import('node:fs')>()).constants,
-  existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}' }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: () => { throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' }); },
+      existsSync: () => false,
+    },
+    existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}',
+  };
+});
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
 const replyScope = vi.hoisted(() => ({ snapshot: null as unknown }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => replyScope.snapshot, getDbClient: () => ({ drizzle: {
@@ -2895,7 +2905,7 @@ describe('Chat Server result delivery and refresh', () => {
         expect(dispatched()[1]!.attachments).toBeUndefined();
       });
 
-      it('keeps available main-group attachments when a recent message has a failed download', async () => {
+      it('keeps available main-group attachments without posting a group notice when only a background message has a failed download', async () => {
         history.push(message(1, peerId, '', { content: [file(1)] }),
           message(2, peerId, '', { content: [file(2)] }),
           message(3, peerId, '', { threadRootId: message(1, peerId, '').id, content: [file(3)] }));
@@ -2903,6 +2913,15 @@ describe('Chat Server result delivery and refresh', () => {
         await ask(4, 'Please check');
         expect(fixture.download.mock.calls).toEqual([2, 1].map(n => [roomId, file(n).mediaId]));
         expect(dispatched()[0]!.attachments).toEqual([downloaded(1)]);
+        expect(notices()).toHaveLength(0);
+        expect(dispatched()[0]!.message).not.toContain(t('bots.groupChat.notice.capability.ATTACHMENTS_DOWNLOAD_FAILED').replaceAll('{{name}}', 'Cindy'));
+      });
+
+      it('posts ATTACHMENTS_DOWNLOAD_FAILED when the current request attachment itself fails to download', async () => {
+        fixture.download.mockRejectedValueOnce(Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 404 }));
+        history.push(message(4, selfId, '', { content: [{ type: 'text', text: '@Cindy check this' }, file(4)] }));
+        queue.push(request(4));
+        await vi.advanceTimersByTimeAsync(12_000);
         expect(notices()[0]?.[2].content[0].data).toEqual({ code: 'ATTACHMENTS_DOWNLOAD_FAILED' });
         expect(dispatched()[0]!.message).toContain(t('bots.groupChat.notice.capability.ATTACHMENTS_DOWNLOAD_FAILED').replaceAll('{{name}}', 'Cindy'));
         expect(notices()).toHaveLength(1);
@@ -3117,7 +3136,7 @@ describe('Chat Server result delivery and refresh', () => {
       // The owner's own words are the request; the label and the model's note read the same stamp.
       expect(verifiedOwnerRequestText(input!.autoReviewUserText)).toBe('@Cindy please fix it');
       expect(buildMessageSourceNote(messageSourceSenderFromMeta({ origin: input!.origin })))
-        .toContain(`由「Chris」(member_id: ${selfId})在群聊「Room」(group_id: ${roomId})里交给群里的 Cindy，发言人就是本机主人`);
+        .toContain(`由「Chris」(member_id: ${selfId})在群聊「Room」(group_id: ${roomId})里交给群里的 Cindy，发言人就是本机用户`);
       // The user's own turn in that task is not the group's reply.
       expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: 'typed-here', resultText: 'Mine' })).toBe(false);
       expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: input!.clientId, resultText: 'Fixed in #12' })).toBe(true);
@@ -3917,6 +3936,55 @@ describe('Chat Server result delivery and refresh', () => {
     });
     await start();
   }
+
+  // #15464, unit: a bare image filename used to survive settlement with no media block.
+  it.each([['bgicon.jpg', 'image/jpeg'], ['icon.png', 'image/png']])('delivers relative image %s to a group member once', async (name, mime) => {
+    const work = await realReplyFs.realpath(await realReplyFs.mkdtemp(path.join(os.tmpdir(), 'group-image-')));
+    onTestFinished(async () => { replyScope.snapshot = null; await realReplyFs.rm(work, { recursive: true, force: true }); });
+    const resource = name === 'icon.png' ? '../../../../cindy-updater/src-tauri/icons/icon.png' : '../../../../resources/bgicon.jpg';
+    const bytes = await realReplyFs.readFile(new URL(resource, import.meta.url));
+    await realReplyFs.writeFile(path.join(work, name), bytes);
+    vi.mocked(deps.ensureLane).mockResolvedValue({ ok: true, sessionId: 'lane', workingDir: work });
+    replyScope.snapshot = { client: { drizzle: { select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [{ workingDir: work, remoteHostId: null, status: 'active', clearedAt: null }],
+    }) }) }) } } };
+    replyFiles.prepare.mockImplementation((text, id, check, fallback, omit, dir) =>
+      realReplyFiles.prepareChatReplyFiles(text, id!, check!, fallback, omit, dir));
+    replyImages.mockImplementation((await vi.importActual<typeof import('../chatServerReplyImages.js')>('../chatServerReplyImages.js')).prepareChatReplyImages);
+    const { createChatMediaCore } = await import('../chatServerMediaCore.js');
+    const fetch = vi.fn().mockResolvedValueOnce(new Response()).mockResolvedValueOnce(new Response(new Uint8Array(bytes)));
+    const put = vi.fn(async () => ({ mimeType: mime, url: 'cindy-media://member-image' }));
+    const ports = { fetch, readMedia: vi.fn(), supportedMime: () => true, cacheGeneration: () => 0,
+      captureCacheValidity: () => () => {}, isTransientGetTransportReset: () => false,
+      persistentImageCache: () => ({ get: async () => null, put }) };
+    const api = vi.fn().mockResolvedValueOnce({ id: 'pic', uploadUrl: 'https://upload.example.test/pic' }).mockResolvedValueOnce({});
+    fixture.upload.mockImplementation(createChatMediaCore(ports, api, () => true, 'https://chat.example.test').upload);
+    await startFileReply();
+    await service.settleLaneTurn({ ...terminal, resultText: 'Before ![picture](' + name + ') ![again](./' + name + ') after' });
+    expect(deliveries()[0]?.[2].content).toEqual(expect.arrayContaining([
+      { type: 'text', text: 'Before picture again after' }, { type: 'media', mediaId: 'pic', caption: name },
+    ]));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(Buffer.from(fetch.mock.calls[0]![1].body).equals(bytes)).toBe(true);
+    expect(api.mock.calls[0]?.[2]).toMatchObject({ type: mime, size: bytes.length });
+    const memberApi = vi.fn().mockResolvedValue({ name, type: mime, size: bytes.length, url: 'https://download.example.test/pic' });
+    const received = await createChatMediaCore(ports, memberApi, () => true, 'https://chat.example.test').download('room', 'pic');
+    expect(received).toMatchObject({ category: 'image', mimeType: mime, url: 'cindy-media://member-image', path: null });
+    expect(received.size).toBe(bytes.length);
+  });
+
+  it('keeps the relative image label and surrounding text in a chat-only lane', async () => {
+    replyScope.snapshot = null;
+    vi.mocked(deps.ensureLane).mockResolvedValue({ ok: true, sessionId: 'lane', workingDir: os.tmpdir() });
+    replyFiles.prepare.mockImplementation((text, id, check, fallback, omit, dir) =>
+      realReplyFiles.prepareChatReplyFiles(text, id!, check!, fallback, omit, dir));
+    replyImages.mockImplementation((await vi.importActual<typeof import('../chatServerReplyImages.js')>('../chatServerReplyImages.js')).prepareChatReplyImages);
+    await start();
+    await service.settleLaneTurn({ ...terminal, resultText: 'Before ![picture](secret.jpg) after' });
+    const content = deliveries()[0]?.[2].content;
+    expect(content).toContainEqual({ type: 'text', text: 'Before picture after' });
+    expect(content).not.toContainEqual(expect.objectContaining({ type: 'media' }));
+  });
 
   // #11712, unit: real settlement, reply preparation and upload with a playable repository MP4.
   // Isolate storage and transport. Both supported reply forms must seal the original bytes as video.
@@ -5100,7 +5168,7 @@ describe('Chat Server result delivery and refresh', () => {
         expect(await service.stopRound(roomId)).toMatchObject({ ok: false, errorCode: 'NOTHING_TO_STOP' });
       });
 
-      // Own companions are written as plain names now; the earlier 「伙伴名 (主人)」 spelling, still in
+      // Own companions are written as plain names now; the earlier 「伙伴名 (所属用户)」 spelling, still in
       // teammates' history and old drafts, keeps splitting into the same clean steps.
       // #6907: that full label uses the human's group name Peer, not account name Owner.
       it.each(['登录页：@Bot 出方案，然后 @Nova 按方案实现', '登录页：@Bot (Peer) 出方案，然后 @Nova (Peer) 按方案实现'])('starts the card a request writes out, without the organizer: %s', async text => {
@@ -8268,6 +8336,81 @@ describe('Chat Server directed sends', () => {
     expect(await service.chatServer!.reply(input)).toMatchObject({ ok: true });
     expect(posts()).toHaveLength(2);
     expect(posts()[1]![2]).toEqual(first);
+  });
+
+  it.each([true, false])('revalidates companion eligibility on the auth retry (revoked=%s)', async revoked => {
+    const profile = { id: 'local-bot', displayName: 'Bot', status: 'active' };
+    fixture.profiles = [profile];
+    fixture.token = 'isolated-test-token';
+    const response = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) =>
+      route === `/conversations/${roomId}/messages` && method === 'POST' && fixture.token === 'isolated-test-token'
+        ? { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } }
+        : response(route, method, body));
+    fixture.refresh.mockImplementation(async () => {
+      if (revoked) profile.status = 'archived';
+      fixture.token = 'renewed-test-token';
+      return true;
+    });
+    try {
+      const outcome = await service.agentTools!.sendMessage({ groupId: roomId, asBotId: profile.id, text: 'hello' });
+      expect(fixture.refresh).toHaveBeenCalledOnce();
+      expect(outcome).toMatchObject(revoked
+        ? { ok: false, errorCode: 'BOT_UNAVAILABLE' }
+        : { ok: true, author_actor_id: botId });
+      expect(posts()).toHaveLength(revoked ? 1 : 2);
+    } finally {
+      fixture.token = 'isolated-test-token';
+      fixture.refresh.mockReset().mockResolvedValue(true);
+    }
+  });
+
+  it.each([
+    ['assistant', true], ['bot', true], ['assistant', false], ['bot', false],
+  ] as const)('rechecks %s automation consent on an auth retry (withdrawn=%s)', async (sender, withdrawn) => {
+    let authorized = true;
+    fixture.token = 'isolated-test-token';
+    const response = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me') return { body: {
+        actor: { id: selfId }, capabilities: { groupAssistant: 1 }, groupAssistantActorId: humanId,
+      } };
+      if (route.endsWith('/snapshot')) {
+        const snapshot = response(route, method, body);
+        return { body: {
+          ...snapshot.body,
+          room: { ...snapshot.body.room, state: 'joined' },
+          members: members.map((member, index) => ({ ...member, name: `Member ${index}`, displayName: `Member ${index}` })),
+        } };
+      }
+      return route === `/conversations/${roomId}/messages` && method === 'POST' && fixture.token === 'isolated-test-token'
+        ? { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } }
+        : response(route, method, body);
+    });
+    fixture.refresh.mockImplementation(async () => {
+      if (withdrawn) authorized = false;
+      fixture.token = 'renewed-test-token';
+      return true;
+    });
+    const beforeWrite = vi.fn(async () => {
+      await Promise.resolve();
+      if (!authorized) throw new Error('GROUP_SCHEDULE_NEEDS_CONFIRMATION');
+    });
+    try {
+      const result = service.agentTools!.postScheduledGroupMessage({
+        groupId: roomId, actorId: sender === 'bot' ? botId : humanId,
+        ...(sender === 'bot' ? { botId: 'local-bot' } : {}),
+        text: 'scheduled result', operationId: 'schedule-auth-retry', beforeWrite,
+      });
+      if (withdrawn) await expect(result).rejects.toThrow('GROUP_SCHEDULE_NEEDS_CONFIRMATION');
+      else await expect(result).resolves.toMatchObject({ messageId: 'posted-message' });
+      expect(fixture.refresh).toHaveBeenCalledOnce();
+      expect(beforeWrite).toHaveBeenCalledTimes(2);
+      expect(posts()).toHaveLength(withdrawn ? 1 : 2);
+    } finally {
+      fixture.token = 'isolated-test-token';
+      fixture.refresh.mockReset().mockResolvedValue(true);
+    }
   });
 
   it('maps each owned Chat Server actor back to its local teammate for entry points outside group settings', async () => {

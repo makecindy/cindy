@@ -183,29 +183,94 @@ export function retainHistoryViewPrefix<T extends HistoryMessageSource>(
     hasMore: previous.hasMore, nextCursor: previous.nextCursor };
 }
 
+/**
+ * Maximum backward pages to fetch while bridging a gap between the latest page and a cached
+ * reading window on bounded mobile/prefetch clients. When a stale cache is further behind,
+ * callers publish the contiguous window collected so far and let the user scroll up via `nextCursor`.
+ */
+export const HISTORY_VIEW_GAP_MAX_PAGES = 4;
+
+export interface ReadContinuousHistoryDiagnostic {
+  gapPages: number;
+  gapCapped: boolean;
+  gapFallbackOnError: boolean;
+  gapError?: unknown;
+}
+
+export interface ReadContinuousHistoryOptions {
+  maxPages?: number;
+  /**
+   * When true (active view), if an older-page read fails mid-gap after `latest` already
+   * succeeded, return the contiguous window collected so far instead of discarding `latest`.
+   */
+  fallbackOnError?: boolean;
+  onDiagnostic?: (info: ReadContinuousHistoryDiagnostic) => void;
+}
+
+/** True when `page` sits strictly after a prior cached window without overlapping its boundary. */
+export function historyNeedsGapFill<T extends HistoryMessageSource>(
+  page: HistoryViewPage<T>,
+  previous: { items: readonly HistoryViewItem<T>[]; hasMore: boolean; nextCursor: string | null } | null | undefined,
+): boolean {
+  if (!previous?.items.length || !page.hasMore) return false;
+  if (historyPrefixBoundary(page, previous.items) >= 0) return false;
+  const startedAt = (item: HistoryViewItem<T> | undefined) => item?.type === 'work'
+    ? item.summary.startedAtMs : Date.parse(item?.messages[0]?.createdAt ?? '');
+  // Equal timestamps can still contain later rows in the Host's rowid order.
+  return startedAt(page.items[0]) >= startedAt(previous.items[0]);
+}
+
 /** Fill a missed-page gap before replacing a cached reading window. Never join on time alone. */
 export async function readContinuousHistoryPage<T extends HistoryMessageSource>(
   latest: HistoryViewPage<T>,
   previous: { items: readonly HistoryViewItem<T>[]; hasMore: boolean; nextCursor: string | null } | null | undefined,
   readOlder: (before: string) => Promise<HistoryViewPage<T> | null | undefined>,
   isCurrent: () => boolean,
+  options?: ReadContinuousHistoryOptions,
 ): Promise<HistoryViewPage<T> | null> {
   let page = latest;
-  const startedAt = (item: HistoryViewItem<T> | undefined) => item?.type === 'work'
-    ? item.summary.startedAtMs : Date.parse(item?.messages[0]?.createdAt ?? '');
+  const maxPages = options?.maxPages ?? Number.POSITIVE_INFINITY;
   const seen = new Set<string>();
-  while (isCurrent() && previous?.items.length && page.hasMore
-    && historyPrefixBoundary(page, previous.items) < 0
-    // Equal timestamps can still contain later rows in the Host's rowid order.
-    && startedAt(page.items[0]) >= startedAt(previous.items[0])) {
+  while (isCurrent() && historyNeedsGapFill(page, previous)) {
+    if (seen.size >= maxPages) {
+      options?.onDiagnostic?.({ gapPages: seen.size, gapCapped: true, gapFallbackOnError: false });
+      return isCurrent() ? page : null;
+    }
     const cursor = page.nextCursor;
-    if (!cursor || seen.has(cursor)) throw new Error('History page cursor did not advance');
+    if (!cursor || seen.has(cursor)) {
+      const error = new Error('History page cursor did not advance');
+      if (options?.fallbackOnError) {
+        options.onDiagnostic?.({ gapPages: seen.size, gapCapped: false, gapFallbackOnError: true, gapError: error });
+        return isCurrent() ? page : null;
+      }
+      throw error;
+    }
     seen.add(cursor);
-    const older = await readOlder(cursor);
+    let older: HistoryViewPage<T> | null | undefined;
+    try {
+      older = await readOlder(cursor);
+    } catch (error) {
+      if (!isCurrent()) return null;
+      if (options?.fallbackOnError && !isHistoryViewUnavailable(error)) {
+        options.onDiagnostic?.({ gapPages: seen.size, gapCapped: false, gapFallbackOnError: true, gapError: error });
+        return page;
+      }
+      throw error;
+    }
     if (!isCurrent()) return null;
-    if (!older) throw new Error('History page is unavailable while filling a gap');
+    if (!older) {
+      const error = new Error('History page is unavailable while filling a gap');
+      if (options?.fallbackOnError) {
+        options.onDiagnostic?.({ gapPages: seen.size, gapCapped: false, gapFallbackOnError: true, gapError: error });
+        return page;
+      }
+      throw error;
+    }
     const keys = new Set(page.items.map(item => item.key));
     page = { ...older, items: [...older.items.filter(item => !keys.has(item.key)), ...page.items] };
+  }
+  if (isCurrent() && seen.size > 0) {
+    options?.onDiagnostic?.({ gapPages: seen.size, gapCapped: false, gapFallbackOnError: false });
   }
   return isCurrent() ? page : null;
 }

@@ -210,6 +210,8 @@ describe('sessionToCamel list preview cache', () => {
     } as SessionRowWithCount);
     expect(session.preview).toBe('cached preview');
     expect(session._count?.messages).toBe(4);
+    // A pre-upgrade controller must not fall back to hiding an active follow-up.
+    expect(session).toHaveProperty('lastUserTurnFromAutomation', false);
   });
 
   it('sanitizes cached listPreview the same way as SQL extracts', () => {

@@ -10329,6 +10329,95 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
     controller.stop();
   }, 10_000);
 
+  it('retains historyViewDelta bases and messageReuse bodies across stop({ retainResultCache: true }) and clears them on full stop()', async () => {
+    const relay = new MemoryRelay();
+    const host = makeRelayClient(relay, 'desktop');
+    const controller = makeRelayClient(relay, 'ios');
+    const versionA = 'a'.repeat(64);
+    const seenHistoryBases: Array<string | undefined> = [];
+    const seenKnownBodies: Array<Array<[string, string]>> = [];
+    const offHost = host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        host.sendLinkAccept(env.src, env.id, { appVersion: '1', allowlistHash: 'hash' });
+      }
+      if (env.kind === 'invoke' && env.src && env.id) {
+        const payload = env.payload as InvokePayload;
+        const opts = (payload.args?.[1] ?? {}) as {
+          historyDelta?: { version: number; base?: string };
+          messageBodies?: { version: number; known?: Array<[string, string]> };
+        };
+        if (payload.channel === 'local-db:messages:view') {
+          seenHistoryBases.push(opts.historyDelta?.base);
+          host.sendInvokeResult(env.src, env.id, {
+            ok: true,
+            result: {
+              version: 1,
+              items: opts.historyDelta?.base === 'tok-1'
+                ? [{ type: 'same', from: 0, count: 1 }]
+                : [{ type: 'messages', key: 'm1', messages: [{ id: 'm1', role: 'assistant', content: 'hi', remoteBodyVersion: versionA }] }],
+              hasMore: false,
+              nextCursor: null,
+              historyDelta: { version: 1, token: 'tok-1', ...(opts.historyDelta?.base === 'tok-1' ? { base: 'tok-1' } : {}) },
+            },
+          });
+        } else if (payload.channel === 'local-db:messages:list') {
+          seenKnownBodies.push(opts.messageBodies?.known ?? []);
+          host.sendInvokeResult(env.src, env.id, {
+            ok: true,
+            result: [{ id: 'm1', role: 'assistant', content: 'hi', remoteBodyVersion: versionA }],
+          });
+        }
+      }
+    });
+    host.start();
+    controller.start();
+    await relay.settleUntil(() => host.getStatus() === 'online' && controller.getStatus() === 'online');
+    await Promise.all([controller.openLink('desktop', { controllerName: 'iPhone', protocolVersion: 1, appVersion: '1' }, 500), relay.settle()]);
+
+    const invokeView = async () => {
+      const pending = controller.invoke('desktop', { channel: 'local-db:messages:view', args: ['s1', { lazyDetails: true }] }, 1_000);
+      await relay.settle();
+      return pending;
+    };
+    const invokeList = async () => {
+      const pending = controller.invoke('desktop', { channel: 'local-db:messages:list', args: ['s1', {}] }, 1_000);
+      await relay.settle();
+      return pending;
+    };
+
+    await expect(invokeView()).resolves.toMatchObject({ ok: true });
+    await expect(invokeList()).resolves.toMatchObject({ ok: true });
+
+    // Temporary background stop retains both historyViewDelta base and messageReuse known bodies.
+    controller.stop({ retainResultCache: true });
+    controller.start();
+    await relay.settleUntil(() => controller.getStatus() === 'online');
+    await Promise.all([controller.openLink('desktop', { controllerName: 'iPhone', protocolVersion: 1, appVersion: '1' }, 500), relay.settle()]);
+
+    await expect(invokeView()).resolves.toMatchObject({
+      ok: true,
+      result: { items: [{ type: 'messages', key: 'm1', messages: [{ id: 'm1', content: 'hi' }] }] },
+    });
+    await expect(invokeList()).resolves.toMatchObject({ ok: true });
+    expect(seenHistoryBases).toEqual([undefined, 'tok-1']);
+    expect(seenKnownBodies[1]).toEqual([['m1', versionA]]);
+
+    // Full stop (logout / account switch) clears both caches.
+    controller.stop();
+    controller.start();
+    await relay.settleUntil(() => controller.getStatus() === 'online');
+    await Promise.all([controller.openLink('desktop', { controllerName: 'iPhone', protocolVersion: 1, appVersion: '1' }, 500), relay.settle()]);
+    // Call list before view so view's full response doesn't repopulate messageReuse beforehand.
+    await expect(invokeList()).resolves.toMatchObject({ ok: true });
+    await expect(invokeView()).resolves.toMatchObject({ ok: true });
+    expect(seenKnownBodies[2]).toEqual([]);
+    expect(seenHistoryBases[2]).toBeUndefined();
+
+    offHost();
+    host.stop();
+    controller.stop();
+  }, 10_000);
+
   it('invoke 结果传输编码:未注入编码器的旧控制端收到的结果与 wire 格式都不变', async () => {
     const relay = new MemoryRelay();
     const host = makeRelayClient(relay, 'desktop', undefined, {
@@ -11155,7 +11244,7 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
 
   // Unit, #15631: a healthy socket can hold both controls behind recovery ACK credit.
   // The earlier socket-pressure fixture did not exercise this sequence, late ACK or guarded retry.
-  it.each(['timely', 'unattended', 'unscoped', 'cancelled', 'replaced', 'exhausted', 'written', 'remote-error'] as const)(
+  it.each(['timely', 'unattended', 'unscoped', 'caller-retries', 'cancelled', 'replaced', 'exhausted', 'written', 'remote-error'] as const)(
     'orders remote controls behind a fragmented push and retires expired calls (%s)', async mode => {
       const info = vi.fn();
       await withFakeTimers(async (h, advance) => {
@@ -11186,6 +11275,7 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
         const poll = invoke({ op: 'poll', runs: [{ runId, cursor: 0 }] }, { onRequestWritten: () => receipts.push('poll') });
         const model = invoke({ op: 'call', method: 'setModel', runId, callId, payload: { json: ['fixture'] } }, {
           onRequestWritten: () => receipts.push('setModel'),
+          ...(mode === 'caller-retries' ? { skipScheduledModelRetry: true } : {}),
           ...(mode === 'unscoped' ? {} : { assertScheduledModelCurrent: () => {
             if (!valid) throw new Error('fixture invalidated');
           } }),
@@ -11257,7 +11347,7 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
           await advance(500);
           expect(tailFrames()).toHaveLength(2);
         } else if (successful) expect(await model).toMatchObject({ ok: true });
-        else if (mode === 'unscoped' || mode === 'exhausted') expect(await model).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+        else if (mode === 'unscoped' || mode === 'caller-retries' || mode === 'exhausted') expect(await model).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
         else expect(await model).toMatchObject({ message: 'fixture invalidated' });
         if (mode === 'unattended') {
           const rows = info.mock.calls.map(([line]) => String(line))
@@ -11594,6 +11684,63 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
       h.client.sendInvokeResult('healthy', 'healthy-result', { ok: true, result: null });
       expect(ws.sent.some(e => e.id === 'healthy-result')).toBe(true);
       expect(h.client.isLinkReady('healthy')).toBe(true);
+    }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
+  });
+
+  // #15631: the scheduler's pause signal reaches a retry already admitted
+  // to the reliable queue. Opening the window sends only a sequence skip.
+  it('does not send a queued scheduled setModel after pause, even when ACK advances', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const ws = h.current();
+      const healthy = establishInboundReliableLink(h, 'healthy-stream', 1, 'healthy');
+      await advance(1);
+      await healthy;
+      for (let i = 0; i < 16; i++) h.client.sendInvokeResult('dev-b', `held-${i}`, { ok: true, result: null });
+      const paused = new AbortController();
+      const admitted = vi.fn();
+      const written = vi.fn();
+      const retry = h.client.invoke('dev-b', {
+        channel: 'maker:remote-agent:v1', args: [{ op: 'call', method: 'setModel', callId: 'retry-model' }],
+      }, 30_000, { beforeDispatch: admitted, onRequestWritten: written, cancelBeforeWrite: paused.signal })
+        .catch((error: unknown) => error);
+      await advance(1);
+      expect(admitted).toHaveBeenCalledOnce();
+      expect(written).not.toHaveBeenCalled();
+      paused.abort();
+      expect(await retry).toMatchObject({ name: 'AbortError' });
+      h.client.sendInvokeResult('healthy', 'healthy-result', { ok: true, result: null });
+      expect(ws.sent.some(e => e.id === 'healthy-result')).toBe(true);
+      const meta = parseTransportPayload(ws.sent.find(e => e.id === 'held-15')!.payload)!.meta;
+      ws.push({ v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b', payload: {
+        channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId: meta.streamId, ackSeq: meta.seq },
+      } });
+      await advance(2_000);
+      const tail = ws.sent.filter(e => e.kind === 'invoke' && e.dst === 'dev-b');
+      expect(tail.length).toBeGreaterThan(0);
+      for (const env of tail) {
+        const frame = parseTransportPayload(env.payload)!;
+        expect(frame.meta.seq).toBe(meta.seq + 1);
+        expect(frame.data).toBe(JSON.stringify(makeTransportSkipPayload()));
+      }
+      expect(written).not.toHaveBeenCalled();
+      expect(h.client.isLinkReady('healthy')).toBe(true);
+    }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
+  });
+
+  it('keeps the result of a guarded invoke that was already written when paused', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const ws = h.current();
+      const paused = new AbortController();
+      const written = vi.fn();
+      const result = h.client.invoke('dev-b', { channel: 'maker:list-active', args: [] }, 30_000,
+        { onRequestWritten: written, cancelBeforeWrite: paused.signal });
+      await advance(1);
+      expect(written).toHaveBeenCalledOnce();
+      const request = ws.sent.find(e => e.kind === 'invoke')!;
+      paused.abort();
+      ws.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', src: 'dev-b', id: request.id,
+        payload: { ok: true, result: 'already executed' } });
+      await expect(result).resolves.toMatchObject({ ok: true, result: 'already executed' });
     }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
   });
 

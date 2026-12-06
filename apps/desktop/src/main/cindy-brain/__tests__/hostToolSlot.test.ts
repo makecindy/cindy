@@ -17,11 +17,12 @@ const tempDir = (prefix: string) => {
 afterAll(() => {
   for (const created of tempDirs) rmSync(created, { recursive: true, force: true });
 });
-import { authorizePluginHostToolCall, clearHostToolProviders, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
+import { authorizePluginHostToolCall, clearHostToolProviders, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, runPluginHostToolCall, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthorizer.js';
 import { captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, hasTaskActionAuthorization, bindTaskActionInput, taskActionInputGuard } from '../../maker-ipc/taskActionAuthorization.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+import { findGhostTargetForInstanceIdIn } from '../ghostAvailability.js';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import type { HostToolCaller, HostToolRuntime, SchedulerMcpDeps, SshHostSnapshotLike } from '@cindy/mcps';
 import { createLiziMcpProviders } from '../../../../../../packages/lizi-mcps/src/providers.js';
@@ -500,7 +501,7 @@ describe('plugin Host tool entry', () => {
       network: { disposeGhost: noop }, fsSlot: { disposePlugin: noop },
       options: { publish: noop, onPluginStopped: disposePluginHostTools, chromium: { available: true } },
       dispatcher: { onRuntimeState: noop },
-      profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
+      isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
     }).runtime;
     const ghost = fixture().ghost;
     try {
@@ -1191,6 +1192,142 @@ describe('retained tool result readback', () => {
 
     clearHostToolProviders();
     expect(createHostToolRuntime('cindy_helper', caller2)).toBeNull();
+  });
+});
+
+/* 测试价值（GLOBAL-BGGY-NGBV 性能回归 + 插件安全不变量）
+ * - 生产入口与可观察结果：经真实 requestPluginHostToolCall / handlePluginHostToolRequest /
+ *   withPluginSchedulerApproval / authorizePluginHostToolCall / createTaskToolCallAuthorizer 执行单次
+ *   cindy_helper 与 cindy_scheduler 宿主工具调用；断言单次调用的目标读取次数显著低于历史 ~20x 基线、
+ *   非 cindy_computer 调用不在 createRuntime 重复查盘，且跨 await 撤权与脱离 callerScope 的延迟
+ *   decision.run 仍严格拒绝（零跨调用/跨 await 批准缓存）。
+ * - Bug／规则依据：GLOBAL-BGGY-NGBV（主进程热路径 ~20x 同步查盘）；docs/dev-rules/plugin-security-and-authoring.md。
+ * - 现有覆盖缺口：既有 hostToolSlot 测试只断言功能/拒绝结果，未断言单次宿主工具调用的重复查盘上界及
+ *   脱离 callerScope 的延迟 decision.run 复核行为。
+ * - 最小失败输入：单次 cindy_helper:list_sessions（改前触发 20+ 次 getGhost）、单次 cindy_scheduler:schedule_list，
+ *   以及 authorizePluginHostToolCall 返回的 decision.run 在外部范围延迟执行后发生撤权。
+ * - tier：unit（纯内存 fixture + 真实生产入口，毫秒级）。
+ */
+describe('plugin Host tool authorization read budget and boundary rechecks', () => {
+  it('bounds getGhost reads per call across cindy_helper and cindy_scheduler while rechecking across async boundaries', async () => {
+    const f = fixture();
+    let reads = 0;
+    let createRuntimeReads = 0;
+    const countingGetGhost = () => {
+      reads++;
+      return f.ghost;
+    };
+    const commonAuthorize = createTaskToolCallAuthorizer({
+      getDb: () => ({} as never),
+      isScopeCurrent: () => true,
+      authorizePluginCall: authorizePluginHostToolCall,
+    });
+    const api = production({
+      handlePluginHostToolRequest,
+      withPluginSchedulerApproval,
+      findGhostHostToolTargetForInstanceId: countingGetGhost,
+      findGhostForInstanceId: countingGetGhost,
+      getActiveDataOwnerPushStamp: f.ports.owner,
+      ghostInstallApprovalToken: () => 'r1',
+      ownerScopedUserDataPath: () => '/fixture/private',
+      createHostToolRuntime: (server: string, caller: Extract<HostToolCaller, { kind: 'plugin' }>, _root: string, revision: string) => {
+        createRuntimeReads = reads;
+        if (server === 'cindy_computer') {
+          expect(revision).toBe('r1');
+        }
+        return {
+          describe: (name: string) => ({ name, category: server === 'cindy_scheduler' ? 'scheduler' : 'history' }),
+          call: async (name: string, args: Record<string, unknown>) => {
+            const decision = await commonAuthorize({
+              sessionId: undefined,
+              caller,
+              server: server as 'cindy_helper' | 'cindy_scheduler',
+              tool: name,
+              args,
+            });
+            if (!decision.ok) throw new Error(decision.errorCode);
+            return decision.run ? decision.run(() => f.invoke(name, args)) : f.invoke(name, args);
+          },
+          close: async () => {},
+        };
+      },
+      log: { info: vi.fn() },
+    });
+
+    reads = 0;
+    const helperRes = await api.requestPluginHostToolCall('dashboard', {
+      type: 'host-tool-request', server: 'cindy_helper', tool: 'list_sessions', args: {},
+    }, () => true);
+    expect(helperRes).toBe(f.result);
+    // Entry (1) only before createRuntime; total reads stay <= 5 (entry, post-paceIdlePoll, authorize, admit, post-close).
+    expect(createRuntimeReads).toBe(1);
+    expect(reads).toBeLessThanOrEqual(5);
+
+    reads = 0;
+    const schedRes = await api.requestPluginHostToolCall('dashboard', {
+      type: 'host-tool-request', server: 'cindy_scheduler', tool: 'schedule_list', args: {},
+    }, () => true);
+    expect(schedRes).toBe(f.result);
+    expect(createRuntimeReads).toBe(1);
+    expect(reads).toBeLessThanOrEqual(5);
+
+    // Mid-call revocation across an async boundary inside operation() still fails closed.
+    f.invoke.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      f.ghost.enabled = false;
+      return f.result;
+    });
+    const revoked = await api.requestPluginHostToolCall('dashboard', {
+      type: 'host-tool-request', server: 'cindy_helper', tool: 'list_sessions', args: {},
+    }, () => true);
+    expect(code(revoked as never)).toBe('PERMISSION_DENIED');
+  });
+
+  it('re-establishes caller scope and post-check when authorizePluginHostToolCall decision.run executes detached', async () => {
+    const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+    const caller = { kind: 'plugin' as const, pluginId: 'dashboard', ...owner };
+    let active = true;
+    const assertCurrent = vi.fn(() => {
+      if (!active) throw new Error('PERMISSION_DENIED');
+    });
+    const call = {
+      sessionId: undefined,
+      caller,
+      server: 'cindy_helper' as const,
+      tool: 'list_sessions',
+      args: {},
+    };
+    let decision!: Awaited<ReturnType<typeof authorizePluginHostToolCall>>;
+    await runPluginHostToolCall(
+      { caller, server: 'cindy_helper', tool: 'list_sessions', argsJson: '{}', assertCurrent },
+      async () => {
+        decision = await authorizePluginHostToolCall(call);
+      },
+    );
+    expect(decision.ok).toBe(true);
+    if (!decision.ok) return;
+    // Invoking decision.run outside runPluginHostToolCall still binds callerScope and re-verifies after operation().
+    await expect(decision.run!(async () => {
+      expect(getPluginHostToolCaller()?.caller).toEqual(caller);
+      active = false;
+      return 'late-secret';
+    })).rejects.toThrow('PERMISSION_DENIED');
+  });
+
+  it('fails closed without calling findGhostForInstanceId when readInstalledInstanceTarget returns null', () => {
+    const f = fixture();
+    const fallback = vi.fn(() => f.ghost);
+    expect(findGhostTargetForInstanceIdIn({
+      getGhostManager: () => ({ readInstalledInstanceTarget: () => null }),
+      findGhostForInstanceId: fallback,
+    }, 'dashboard')).toBeNull();
+    expect(fallback).not.toHaveBeenCalled();
+
+    expect(findGhostTargetForInstanceIdIn({
+      getGhostManager: () => ({ readInstalledInstanceTarget: () => undefined }),
+      findGhostForInstanceId: fallback,
+    }, 'dashboard')).toBe(f.ghost);
+    expect(fallback).toHaveBeenCalledTimes(1);
   });
 });
 

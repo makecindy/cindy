@@ -397,6 +397,13 @@
     "failed": "Impossible d'activer les pages interactives. Vérifiez la connexion et la version du plugin, puis réessayez."
   },
   "openLinkHost": "Ouvrir {{host}}",
+  "structuredStatusRunning": "En cours",
+  "structuredStatusQueued": "En file d’attente",
+  "structuredStatusSuccess": "Réussi",
+  "structuredStatusFailure": "Échec",
+  "structuredStatusWaiting": "En attente",
+  "structuredStatusCancelled": "Annulé",
+  "structuredStatusSkipped": "Ignoré",
   "prStatus": {
     "checksFailed": "En échec",
     "checksPending": "En attente",

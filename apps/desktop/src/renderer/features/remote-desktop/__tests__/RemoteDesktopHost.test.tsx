@@ -275,6 +275,246 @@ it('exchanges replayable candidates without recapturing, tolerates transient dis
   });
 });
 
+it('reports deduplicated host route, connection states, candidate counts and sanitized ice errors', async () => {
+  vi.useFakeTimers();
+  let peer: any;
+  let statsMap = new Map<string, any>();
+  class Peer {
+    connectionState = 'new';
+    iceConnectionState = 'new';
+    iceGatheringState = 'gathering';
+    localDescription = { sdp: 'answer' };
+    onconnectionstatechange = () => {};
+    onicecandidate = (_event: any) => {};
+    onicecandidateerror = (_event: any) => {};
+    ondatachannel = (_event: any) => {};
+    close = vi.fn();
+    addTrack = vi.fn();
+    addIceCandidate = vi.fn(async () => {});
+    getSenders = () => [];
+    getStats = vi.fn(async () => statsMap);
+    constructor() {
+      peer = this;
+    }
+    async setRemoteDescription() {}
+    async setLocalDescription() {}
+    async createAnswer() {
+      return {};
+    }
+  }
+  vi.stubGlobal('RTCPeerConnection', Peer);
+  const track = { stop: vi.fn() };
+  const stream = { getTracks: () => [track], getVideoTracks: () => [track] };
+  vi.stubGlobal('navigator', { mediaDevices: { getDisplayMedia: vi.fn(async () => stream) } });
+
+  let command!: (value: any) => void;
+  const diagnostic = vi.fn(async () => {});
+  const api = {
+    onCommand: (fn: typeof command) => {
+      command = fn;
+      return () => {};
+    },
+    registerHost: vi.fn(async () => {}),
+    reply: vi.fn(async () => {}),
+    viewHeartbeat: vi.fn(async () => {}),
+    stop: vi.fn(async () => {}),
+    diagnostic,
+  };
+  disposers.push(startDesktopCaptureHost(api as any));
+  const offeredCandidate = 'candidate:8 1 udp 2122260223 192.0.2.8 5000 typ host';
+  await act(async () =>
+    command({
+      op: 'offer',
+      id: 'offer',
+      lease: 'lease',
+      sdp: ['v=0', 'm=video 9 UDP/TLS/RTP/SAVPF 96', 'a=' + offeredCandidate, ''].join('\r\n'),
+      sourceId: 'screen:1',
+      attemptId: 'attempt-route-1',
+    }),
+  );
+
+  // Local link-local skipped, routable candidates counted, remote candidates counted.
+  peer.onicecandidate({
+    candidate: {
+      candidate: 'candidate:1 1 udp 2122260223 169.254.10.2 5000 typ host',
+      sdpMid: '0',
+      sdpMLineIndex: 0,
+    },
+  });
+  peer.onicecandidate({
+    candidate: {
+      candidate: 'candidate:2 1 udp 2122063615 192.168.68.59 5001 typ host',
+      sdpMid: '0',
+      sdpMLineIndex: 0,
+    },
+  });
+  peer.onicecandidate({
+    candidate: {
+      candidate: 'candidate:3 1 udp 1685855999 161.29.200.234 5002 typ srflx raddr 192.168.68.59 rport 5001',
+      sdpMid: '0',
+      sdpMLineIndex: 0,
+    },
+  });
+
+  // Ice candidate errors are sanitized (no raw URL) and deduplicated per (code, serverKind, transportKind).
+  peer.onicecandidateerror({ errorCode: 701, url: 'turns:secret-turn.example:5349?transport=tcp' });
+  peer.onicecandidateerror({ errorCode: 701, url: 'turns:another-turn.example:5349?transport=tcp' });
+  expect(diagnostic).toHaveBeenCalledTimes(1);
+  expect(diagnostic).toHaveBeenLastCalledWith('lease', {
+    event: 'ice-error',
+    attemptId: 'attempt-route-1',
+    errorCode: 701,
+    serverKind: 'turns',
+    transportKind: 'tls',
+  });
+  expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('secret-turn.example');
+
+  statsMap = new Map<string, any>([
+    ['rtp', { type: 'outbound-rtp', kind: 'video', transportId: 't1' }],
+    ['t1', { type: 'transport', selectedCandidatePairId: 'pair1' }],
+    ['pair1', { type: 'candidate-pair', localCandidateId: 'lc1', remoteCandidateId: 'rc1', currentRoundTripTime: 0.024 }],
+    ['lc1', { type: 'local-candidate', candidateType: 'srflx', networkType: 'ethernet', protocol: 'udp' }],
+    ['rc1', { type: 'remote-candidate', candidateType: 'relay' }],
+  ]);
+  const channel = { label: 'input-v1', readyState: 'open', send: vi.fn(), onmessage: () => {} };
+  peer.ondatachannel({ channel });
+  peer.connectionState = 'connected';
+  peer.iceConnectionState = 'connected';
+  peer.iceGatheringState = 'complete';
+  await act(async () => {
+    peer.onconnectionstatechange();
+    await Promise.resolve();
+  });
+
+  expect(diagnostic).toHaveBeenCalledWith('lease', {
+    event: 'state',
+    attemptId: 'attempt-route-1',
+    connectionState: 'connected',
+    iceConnectionState: 'connected',
+    iceGatheringState: 'complete',
+    candidates: {
+      localHost: 1,
+      localSrflx: 1,
+      localPrflx: 0,
+      localRelay: 0,
+      localLinkLocalSkipped: 1,
+      localCapped: 0,
+      remoteHost: 1,
+      remoteSrflx: 0,
+      remotePrflx: 0,
+      remoteRelay: 0,
+    },
+  });
+  expect(diagnostic).toHaveBeenCalledWith('lease', {
+    event: 'route',
+    attemptId: 'attempt-route-1',
+    transport: 'relay',
+    localType: 'srflx',
+    remoteType: 'relay',
+    localNetwork: 'ethernet',
+    protocol: 'udp',
+    relayProtocol: null,
+    latencyMs: 24,
+    candidates: {
+      localHost: 1,
+      localSrflx: 1,
+      localPrflx: 0,
+      localRelay: 0,
+      localLinkLocalSkipped: 1,
+      localCapped: 0,
+      remoteHost: 1,
+      remoteSrflx: 0,
+      remotePrflx: 0,
+      remoteRelay: 0,
+    },
+  });
+
+  // Same selected pair on heartbeat tick does not spam duplicate route reports.
+  const callsBeforeTick = diagnostic.mock.calls.length;
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(diagnostic.mock.calls.length).toBe(callsBeforeTick);
+
+  await act(async () =>
+    command({
+      op: 'ice',
+      id: 'ice-1',
+      lease: 'lease',
+      attemptId: 'attempt-route-1',
+      after: 0,
+      candidates: [
+        {
+          candidate: offeredCandidate.replace(' udp ', ' UDP ') + ' ufrag duplicate',
+          sdpMid: '0',
+          sdpMLineIndex: 0,
+        },
+        {
+          candidate: 'candidate:9 1 udp 41885439 203.0.113.5 5003 typ relay raddr 0.0.0.0 rport 0',
+          sdpMid: '0',
+          sdpMLineIndex: 0,
+        },
+      ],
+    }),
+  );
+  statsMap.set('t1', { type: 'transport', selectedCandidatePairId: 'relay-pair-2' });
+  statsMap.set('relay-pair-2', {
+    type: 'candidate-pair',
+    localCandidateId: 'lc1',
+    remoteCandidateId: 'rc2',
+    currentRoundTripTime: 0.031,
+  });
+  statsMap.set('rc2', { type: 'remote-candidate', candidateType: 'relay' });
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(diagnostic).toHaveBeenCalledTimes(callsBeforeTick + 1);
+  expect(diagnostic).toHaveBeenLastCalledWith(
+    'lease',
+    expect.objectContaining({
+      event: 'route',
+      transport: 'relay',
+      localType: 'srflx',
+      remoteType: 'relay',
+      latencyMs: 31,
+      candidates: expect.objectContaining({ remoteHost: 1, remoteRelay: 1 }),
+    }),
+  );
+  expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/relay-pair-2|192\.0\.2\.8/);
+
+  // Pair upgrade to direct reports once with updated transport and types.
+  statsMap = new Map<string, any>([
+    ['t1', { type: 'transport', selectedCandidatePairId: 'pair2' }],
+    ['pair2', { type: 'candidate-pair', localCandidateId: 'lc2', remoteCandidateId: 'rc2', currentRoundTripTime: 0.008 }],
+    ['lc2', { type: 'local-candidate', candidateType: 'host', networkType: 'ethernet', protocol: 'udp' }],
+    ['rc2', { type: 'remote-candidate', candidateType: 'srflx' }],
+  ]);
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(diagnostic).toHaveBeenLastCalledWith(
+    'lease',
+    expect.objectContaining({
+      event: 'route',
+      transport: 'direct',
+      localType: 'host',
+      remoteType: 'srflx',
+      latencyMs: 8,
+    }),
+  );
+
+  // Disconnect resets route signature and reports state; failed reports state before stopping.
+  peer.connectionState = 'disconnected';
+  peer.iceConnectionState = 'disconnected';
+  peer.onconnectionstatechange();
+  expect(diagnostic).toHaveBeenLastCalledWith(
+    'lease',
+    expect.objectContaining({ event: 'state', connectionState: 'disconnected' }),
+  );
+  peer.connectionState = 'failed';
+  peer.iceConnectionState = 'failed';
+  peer.onconnectionstatechange();
+  expect(diagnostic).toHaveBeenLastCalledWith(
+    'lease',
+    expect.objectContaining({ event: 'state', connectionState: 'failed' }),
+  );
+  expect(peer.close).toHaveBeenCalledOnce();
+});
+
 // Main window guide (RemoteDesktopHost): it used to call remoteDesktop.state()
 // every 1000ms for the whole life of the main window just to learn whether the
 // permission guide was open. It now reads once on mount and again only when

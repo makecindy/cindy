@@ -50,14 +50,12 @@ describe('Pi binary distribution contract', () => {
     expect(binaryVersion).toContain("if (kind === 'pi') return null;");
   });
 
-  it('schedules Pi recovery after a failed optional prepare', () => {
+  it('wires the desktop startup controller to Pi recovery and registration', () => {
     const bootstrap = fs.readFileSync(
       path.join(desktopRoot, 'src/main/bootstrap-electron.ts'),
       'utf8',
     );
-
-    expect(bootstrap).toContain('createPiRuntimeRecovery');
-    expect(bootstrap).toContain('piRuntimeRecovery.markUnavailable');
+    expect(bootstrap).toContain('createPiRecovery: () => createPiRuntimeRecovery(');
     expect(bootstrap).toContain('registerPiAgentIfAvailable');
   });
 

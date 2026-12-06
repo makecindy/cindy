@@ -83,6 +83,7 @@ import {
 } from "@cindy/model-providers/types";
 import type { RewindPreviewPayload } from "@/session/rewindPreview";
 import { normalizePluginEngines, pluginUsageReader, type MobilePluginEngine } from "@/session/pluginEngines";
+import type { RemoteMediaSshContext } from "@/session/fileBrowserGallery";
 import type {
   MobileRemoteMediaFetchOptions,
   MobileRemoteMediaFetchResult,
@@ -503,7 +504,7 @@ export interface MobileMakerTransport {
     turnGen: number;
     completionRevision: number;
     cacheOnly?: boolean;
-  }): Promise<{ prompt: string | null }>;
+  }): Promise<{ prompt: string | null; retryable?: boolean }>;
   createSession(opts: CreateSessionOptions): Promise<CreateSessionResult>;
   getCapabilities(agentKind: MobileAgentKind): Promise<unknown>;
   /**
@@ -950,7 +951,7 @@ export interface MobileMakerTransport {
       sessionId: string,
       opts?: { keepQueue?: boolean; pauseQueue?: boolean },
     ): Promise<InputProjection>;
-    resume(sessionId: string): Promise<InputProjection>;
+    resume(sessionId: string, opts?: { resumeExecution?: boolean }): Promise<InputProjection>;
     retryImageDelivery(sessionId: string, imageId: string): Promise<void>;
     retryLastError(
       sessionId: string,
@@ -968,6 +969,7 @@ export interface MobileMakerTransport {
       sessionRefs?: MobileSessionReference[],
       trustedContexts?: MobileSessionReferenceContext[],
       workingDir?: string,
+      sessionRefDevices?: Readonly<Record<string, string>>,
     ): Promise<InputProjection>;
     /** 整条内容替换(文本+附件),排队消息复用 composer 编辑的保存入口;老桌面端无此通道会抛 CHANNEL_NOT_ALLOWED。 */
     updateContent(
@@ -997,7 +999,10 @@ export interface MobileMakerTransport {
     listDir(path: string, canonicalDirectory?: boolean): Promise<RemoteDirectoryListResult>;
     statPath(path: string): Promise<RemotePathStatResult>;
     mkdirP(path: string): Promise<{ resolvedPath: string }>;
-    readTextFilePreview(path: string, options?: { allowFileTransfer?: boolean; signal?: AbortSignal }): Promise<RemoteTextFilePreviewResult>;
+    readTextFilePreview(
+      path: string,
+      options?: { allowFileTransfer?: boolean; signal?: AbortSignal; ssh?: RemoteMediaSshContext | null },
+    ): Promise<RemoteTextFilePreviewResult>;
   };
   /** 完整文件浏览(workdir 相对路径语义,被控端 file-browser:remote-op 聚合通道)。 */
   fileBrowser: {
@@ -1026,6 +1031,10 @@ export interface MobileMakerTransport {
       relPath: string,
       opts?: { acceptGzip?: boolean },
     ): Promise<FileBrowserReadFileResult>;
+    stat(
+      workdir: string,
+      relPath: string,
+    ): Promise<{ type: 'file' | 'directory'; size: number; mtimeMs: number }>;
     listAllFiles(
       workdir: string,
       cap?: number,
@@ -1735,7 +1744,7 @@ export function createMobileMakerTransport({
         mobileDebugLog("info", "device-link", "explicit stop sent", { request: stopRequestId });
         return call("maker:input:stop", [sessionId, { ...opts, stopRequestId }]);
       },
-      resume: (sessionId) => call("maker:input:resume", [sessionId]),
+      resume: (sessionId, opts) => call("maker:input:resume", opts === undefined ? [sessionId] : [sessionId, opts]),
       retryImageDelivery: (sessionId, imageId) => call("maker:images:retry", [sessionId, imageId]),
       retryLastError: (sessionId, opts) => {
         const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === "string"
@@ -1762,6 +1771,7 @@ export function createMobileMakerTransport({
         sessionRefs,
         trustedContexts,
         workingDir,
+        sessionRefDevices,
       ) => {
         const text = await expandPluginText(newText, workingDir);
         if (!isCurrent()) throw new Error('Message update superseded');
@@ -1771,7 +1781,9 @@ export function createMobileMakerTransport({
         }
         return call(
           "maker:input:update-text",
-          sessionRefs
+          sessionRefDevices !== undefined
+            ? [sessionId, clientId, text, sessionRefs ?? [], trustedContexts ?? [], { sessionRefDevices }]
+            : sessionRefs
             ? [sessionId, clientId, text, sessionRefs, trustedContexts]
             : [sessionId, clientId, text],
         );
@@ -1849,6 +1861,8 @@ export function createMobileMakerTransport({
           relPath,
           ...(opts?.acceptGzip ? { acceptGzip: true } : {}),
         }),
+      stat: (workdir, relPath) =>
+        call("file-browser:remote-op", [{ op: "stat", workdir, relPath }]),
       listAllFiles: (workdir, cap) =>
         call("file-browser:remote-op", [
           { op: "listAllFiles", workdir, ...(cap ? { cap } : {}) },
