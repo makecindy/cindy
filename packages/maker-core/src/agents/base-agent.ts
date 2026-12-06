@@ -1803,6 +1803,14 @@ export interface OneShotOptions {
    * the server-chosen default model before the prompt is sent.
    */
   beforeDispatch?: (route?: { model?: string }) => boolean | Promise<boolean>;
+  /**
+   * Synchronous admission checked in the same step as each send of this
+   * request, after `beforeDispatch` has settled: for Codex, each app-server
+   * write (thread/start and turn/start). Returning false fails closed without
+   * that send. An awaited `beforeDispatch` leaves a gap before the send; this
+   * check closes it.
+   */
+  dispatchAdmitted?: () => boolean;
 }
 
 /**

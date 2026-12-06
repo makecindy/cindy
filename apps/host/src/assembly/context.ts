@@ -12,6 +12,8 @@ import type { HostGithubAssemblyPorts } from './git-github.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
 import type { ImBindingsDeps } from '../ipc-bindings/im-bindings.js';
+import type { HostAuxiliaryModelsAssemblyPorts } from './maker-auxiliary-models.js';
+import type { HostClaudeOAuthAssemblyPorts } from './maker-provider-auth.js';
 
 export interface HostAssemblyEvent {
   readonly type: string;
@@ -40,6 +42,10 @@ export interface HostAssemblyContext {
   readonly publish: (event: HostAssemblyEvent) => void;
   /** The custom provider family's ports (assembly/provider-custom.ts). */
   readonly providerCustom: HostProviderCustomAssemblyPorts;
+  /** The auxiliary-model settings and health handlers (assembly/maker-auxiliary-models.ts). */
+  readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
+  /** The Claude subscription sign-in ports (assembly/maker-provider-auth.ts). */
+  readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
 }
 
 /** The main.ts state the context forwards to. */
@@ -51,6 +57,8 @@ export interface HostAssemblySources {
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
   readonly providerCustom: HostProviderCustomAssemblyPorts;
+  readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
+  readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
 }
 
 export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
@@ -66,6 +74,12 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     // Family port groups: read from the sources when a family binds, not while the context is built.
     get providerCustom() {
       return sources.providerCustom;
+    },
+    get auxiliaryModels() {
+      return sources.auxiliaryModels;
+    },
+    get claudeOAuth() {
+      return sources.claudeOAuth;
     },
   };
 }

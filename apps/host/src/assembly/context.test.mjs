@@ -28,8 +28,12 @@ test('building the assembly context reads no source; each port forwards when cal
       return () => { if (!writable) throw new Error('held'); };
     },
     get providerCustom() { reads.push('providerCustom'); return providerCustom; },
+    get auxiliaryModels() { reads.push('auxiliaryModels'); return auxiliaryModels; },
+    get claudeOAuth() { reads.push('claudeOAuth'); return claudeOAuth; },
   };
   const providerCustom = { getConfig: () => null };
+  const auxiliaryModels = { readSettings() {} };
+  const claudeOAuth = { isProfileHeld: () => false };
   const ctx = createHostAssemblyContext(sources);
   assert.deepEqual(reads, [], 'construction touched no source');
   assert.equal(ctx.profileDir, '/profile');
@@ -43,6 +47,8 @@ test('building the assembly context reads no source; each port forwards when cal
   ctx.publish({ type: 'plugin_push', channel: 'c', payload: undefined });
   assert.deepEqual(published, [{ type: 'plugin_push', channel: 'c', payload: undefined }]);
   assert.equal(ctx.providerCustom, providerCustom, 'family ports read when a family binds');
+  assert.equal(ctx.auxiliaryModels, auxiliaryModels, 'family ports read when a family binds');
+  assert.equal(ctx.claudeOAuth, claudeOAuth);
 });
 
 // The test context's defaults: a test that forgets to pass its profile or admission must fail

@@ -11,6 +11,7 @@
 // called, never when this module loads.
 import { createAuxiliaryModelSettingsStore } from './auxiliaryModelSettingsStoreCore.js';
 import { app } from 'electron';
+import { isHostClientMode } from '../host-client-mode.js';
 import { hasExclusiveSharedLegacyUserDataAccess, hasLegacyOwnerNamespaceClaim, isLegacyOwnerNamespaceClaimedByOtherOwner } from '../ownerNamespaceMigration.js';
 
 let modelsRead: ((models: readonly string[]) => void) | undefined;
@@ -22,7 +23,9 @@ export function onAuxiliaryModelSettingsRead(observer: (models: readonly string[
 
 const desktopStore = createAuxiliaryModelSettingsStore({
   app: { getPath: (name) => app.getPath(name) },
-  hasExclusiveSharedLegacyUserDataAccess: (...args) => hasExclusiveSharedLegacyUserDataAccess(...args),
+  // A Host client never migrates the file on a read (dictation reads it here): the Node Host is its
+  // only writer then, and it reads the legacy pins without migrating them (auxiliary-model-chain.ts).
+  hasExclusiveSharedLegacyUserDataAccess: (...args) => !isHostClientMode() && hasExclusiveSharedLegacyUserDataAccess(...args),
   hasLegacyOwnerNamespaceClaim: (...args) => hasLegacyOwnerNamespaceClaim(...args),
 });
 type Instance = typeof desktopStore;

@@ -123,6 +123,12 @@ export const OWNERSHIP_RULES = [
   },
   {
     owner: 'B',
+    reason: 'Windows 托盘额度面板：只属于面板窗口自身的事件（就绪、绘制、尺寸与收起），只有发出事件的那个面板窗口能收到',
+    channel: /^quota-tray:/,
+    module: /^quota-overview\/windowsPanel\b/,
+  },
+  {
+    owner: 'B',
     reason: '桌面安装包自身：更新、版本、日志与诊断',
     channel: /^(update-(?!relaunch:)|get-app-version|get-app-display-version-info|get-os-release|release-notes:|app:get-arm64-translation|app:open-logs-dir|crash-diagnosis|log-upload|performance-trace|renderer:log|dev:|cc:set-debug-net|deep-link:)/,
     module: /^(updateService|crash-diagnosis|log-upload|performance-trace)\b/,

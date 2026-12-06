@@ -242,6 +242,7 @@ import { createHostReplyScopes } from './assembly/manifest.js';
 import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
+import { hostClaudeOAuthPorts } from './ipc-bindings/maker-provider-auth.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
 import { resolveModelCompactionPct } from '../../desktop/src/main/maker-host/model-context-limit-store.js';
@@ -259,7 +260,9 @@ import { createHostUsageRecording } from './agent/usage-recording.ts';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../../desktop/src/shared/modelAccess.js';
 import { createProviderCatalog } from './agent/providers.mjs';
 import { closeCliProxyBridge } from '../../desktop/src/main/maker-host/cli-proxy-bridge.js';
-import { getActiveCatalog, getXdGatewayModels, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../../desktop/src/main/maker-host/active-catalog.js';
+import { getActiveCatalog, getXdGatewayModels, isXdGatewayPaymentRequiredRoute, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../../desktop/src/main/maker-host/active-catalog.js';
+import { cindyAiAccountName } from '../../desktop/src/shared/cindyAiPresentation.js';
+import { createHostAuxiliaryModels, hostOneshotCredentials } from './agent/auxiliary-models.js';
 import {
   setClaudeBackgroundActivityBroadcaster,
   setClaudeBackgroundCommandWorkBroadcaster,
@@ -1937,6 +1940,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       readAuthRealm: () => account.realm,
       sharedGlobalSkills,
       expandRouteRef: hostModelGroups.expandAuxiliaryRouteRef,
+      auxiliary: hostAuxiliaryModels,
       subagentRouteMembers: hostModelGroups.subagentRouteMembers,
       mcpProviders: mcpProviders,
       userDataDir: dataDir,
@@ -2322,6 +2326,7 @@ const hostModelGroups = createHostModelGroups({
   readPendingSessionTarget: (sessionId) => runtimeSelection.readPendingTarget(sessionId),
   markPendingModelGroupPick: (sessionId, pickedKey) => runtimeSelection.markPendingModelGroupPick(sessionId, pickedKey),
   onBindingChanged: (sessionId) => runtimeSelection.broadcastBindingProjection(sessionId),
+  isProfileHeld: () => inputQueue.isHeldForDesktop(),
 });
 let hostWorktreeLifecycle: HostWorktreeLifecycle | null = null;
 let hostWorktreeProvisioning: HandoffProvisioningService | null = null;
@@ -2864,6 +2869,30 @@ const hostGoal = createHostGoalRuntime({
   }),
   logger: createLogger('goal-host'),
 });
+
+// The auxiliary-model settings, connection test and health: one per Host process, as one per desktop
+// app; every agent graph's one-shot requests report to it (agent/auxiliary-models.ts).
+const hostAuxiliaryModels = createHostAuxiliaryModels({
+  userDataDir: profileDir,
+  expandRouteRef: routeId => hostModelGroups.expandAuxiliaryRouteRef(routeId),
+  refreshModelGroups: () => hostModelGroups.refresh(),
+  getCatalog: () => agentGraph?.modelContext.getSelectableCatalog() ?? getActiveCatalog(),
+  readModelDisableOverrides: () => readModelDisableOverrides(),
+  readProviderOrder: () => readProviderOrder(),
+  credentials: hostOneshotCredentials({
+    profileDir, providerConfig: () => providerConfig, hasCindyAiGateway: () => currentGateway() !== null,
+    isHeld: () => inputQueue.isHeldForDesktop(),
+  }),
+
+  isCindyAiPaymentRequired: (model, agentKind) => isXdGatewayPaymentRequiredRoute(model, agentKind as Parameters<typeof isXdGatewayPaymentRequiredRoute>[1]),
+  cindyAiProviderName: () => cindyAiAccountName(account.authenticated ? accountUser : null, groupI18n.t),
+  owner: { scopeKey: activeOwnerScopeKey, pushStamp: getActiveDataOwnerPushStamp, boundaryPending: isAppSessionBoundaryPending },
+  hold: { reason: () => inputQueue.profileHoldReason(), generation: () => inputQueue.profileHoldGeneration() },
+  agent: () => agentGraph ? { oneShot: agentGraph.autoReview.oneShot, maker: agentGraph.maker } : null,
+  publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
+  log: createLogger('auxiliary-models'),
+});
+
 const ipcLog = createLogger('host-ipc');
 /** `pluginApiBaseUrl` of the current endpoint manifest; empty when the manifest has none. */
 const pluginMarketBaseUrl = () => {
@@ -3073,6 +3102,11 @@ const hostAssemblyContext = createHostAssemblyContext({
     isOwnerBoundaryPending: isAppSessionBoundaryPending,
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   },
+  auxiliaryModels: hostAuxiliaryModels.ipc,
+  claudeOAuth: hostClaudeOAuthPorts({
+    isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    refresh: async maxAgeMs => { await providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },
+  }),
 });
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
