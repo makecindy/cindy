@@ -497,7 +497,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.clearSession(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/resume') {
-        return { status: 200, body: await deps.input.resume(String(body.sessionId ?? '')) };
+        return { status: 200, body: await deps.input.resume(String(body.sessionId ?? ''), body.options) };
     }
     if (url.pathname === '/api/input/retry-last-error') {
         const confirmedRecoveryClientId = typeof body.confirmedRecoveryClientId === 'string' && body.confirmedRecoveryClientId.trim().length > 0

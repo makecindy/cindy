@@ -401,7 +401,8 @@ export function createHostServer(input) {
         const writeEvent = event => {
           // Preserve the shared cursor sequence without disclosing a private channel or payload.
           // SkillHub local-state pushes stay visible to web clients but never carry the owner stamp.
-          const visible = !native && event.type === 'plugin_push' && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED)
+          const visible = !native && event.type === 'plugin_push'
+            && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed')
             ? { type: 'host_event_hidden', seq: event.seq }
             : !native && event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED
               ? { ...event, ownerStamp: undefined } : event;

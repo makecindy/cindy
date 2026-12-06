@@ -2,6 +2,24 @@ import { asyncQuestionReplyDisplayText, isAnsweredAsyncQuestionClientId, isAsync
 import { isRemoteExecBackgroundWakeupClientId, syntheticTriggerKind } from './syntheticTrigger.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 
+export const EXECUTION_PAUSE_LOCK_ID = 'execution-pause';
+
+export function isExecutionPausedLocks(locks?: readonly string[] | null): boolean {
+  return Array.isArray(locks) && locks.includes(EXECUTION_PAUSE_LOCK_ID);
+}
+
+/** Whether any interaction lock other than `execution-pause` blocks queue editing/reordering/resuming. */
+export function hasBlockingQueueInteractionLock(locks?: readonly string[] | null): boolean {
+  return Array.isArray(locks) && locks.some((lock) => lock !== EXECUTION_PAUSE_LOCK_ID);
+}
+
+export function isQueueEffectivelyPaused(state: {
+  queuePaused?: boolean;
+  queueInteractionLocks?: readonly string[] | null;
+}): boolean {
+  return state.queuePaused === true || isExecutionPausedLocks(state.queueInteractionLocks);
+}
+
 /**
  * Whether a queued input item should stay hidden from user-facing queue bubbles
  * and panels (answered async question already shown on its card, or internal
@@ -41,6 +59,7 @@ export interface QueueProjectionLike {
   queueAbortPending: boolean;
   queueExpanded: boolean;
   queuePaused: boolean;
+  queueInteractionLocks?: readonly string[];
 }
 
 export interface QueuePanelSummary {
@@ -128,7 +147,7 @@ export function buildQueuePanelSummary(
       visibleCount,
     };
   }
-  if (projection.queuePaused) {
+  if (isQueueEffectivelyPaused(projection)) {
     return {
       detail: presentationText(localizer, 'message.queuePresentation.panel.pausedDetail', `${queueCount} 条消息等待恢复`, { count: queueCount }),
       hiddenCount,
@@ -158,7 +177,10 @@ export function buildQueueRowPresentation(input: {
 }, localizer?: PresentationLocalizer): QueueRowPresentation {
   const steering = input.projection.steeringQueueClientIds.includes(input.item.clientId);
   const editLocked = input.projection.queueEditLocks.includes(input.item.clientId);
-  const interactionLocked = input.projection.queueInteractionLocks.length > 0;
+  const executionPaused = isExecutionPausedLocks(input.projection.queueInteractionLocks);
+  // `execution-pause` pauses dispatch and steering while still permitting queue
+  // edit/reorder/remove in AgentInputCoordinator; other locks remain row-wide.
+  const interactionLocked = hasBlockingQueueInteractionLock(input.projection.queueInteractionLocks);
   const orcaOrigin = isOrcaQueueItem(input.item);
   const sessionOrigin = readRecord(input.item.origin)?.kind === 'session'
     && !readRecord(input.item.sourcePlugin)?.pluginId;
@@ -186,6 +208,9 @@ export function buildQueueRowPresentation(input: {
   const orcaEditReason = orcaOrigin || sessionOrigin
     ? presentationText(localizer, 'message.queuePresentation.row.orcaEditDisabled', '协同消息不支持编辑。')
     : null;
+  const executionPausedSteerReason = executionPaused
+    ? presentationText(localizer, 'message.queue.paused', '队列已暂停，排队消息不会自动发送')
+    : null;
   const steerUnsupportedReason = input.projection.steerUnsupported === true
     ? presentationText(localizer, 'message.queue.steerUnsupportedNotice', '当前引擎不支持插话，排队的消息会在当前这一轮结束后发送。')
     : null;
@@ -194,7 +219,7 @@ export function buildQueueRowPresentation(input: {
     actions: {
       moveUp: queueRowAction(baseDisabledReason, moveUpTarget, presentationText(localizer, 'message.queuePresentation.row.first', '已经是队列第一条。')),
       moveDown: queueRowAction(baseDisabledReason, moveDownTarget, presentationText(localizer, 'message.queuePresentation.row.last', '已经是队列最后一条。')),
-      steer: queueRowAction(baseDisabledReason ?? steerUnsupportedReason ?? syntheticEditReason ?? autoSentReason),
+      steer: queueRowAction(baseDisabledReason ?? executionPausedSteerReason ?? steerUnsupportedReason ?? syntheticEditReason ?? autoSentReason),
       edit: queueRowAction(baseDisabledReason ?? syntheticEditReason ?? autoSentReason ?? orcaEditReason),
       remove: queueRowAction(baseDisabledReason),
     },
