@@ -1426,6 +1426,7 @@ interface ElectronAPI {
   localThemes: {
     listSync: () => LocalThemesResult;
     list: () => Promise<LocalThemesResult>;
+    whenReady?: () => Promise<void>;
     write: (req: LocalThemeWriteRequest) => Promise<LocalThemeWriteResult>;
     openDir: () => Promise<LocalThemeOpenDirResult>;
     /** 导入 VSCode / Obsidian 主题文件；对话框与读文件都在 main 侧。 */
@@ -2084,6 +2085,10 @@ interface ElectronAPI {
         'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
     } | null;
     getModelSelection: () => Promise<VoiceInputModelSelectionResultData>;
+    getOverlayStartChecks?: () => Promise<{
+      accessibility: ReturnType<ElectronAPI['voiceInput']['getSystemPermissionsCached']>['accessibility'];
+      readiness: ReturnType<ElectronAPI['voiceInput']['getReadinessCached']>;
+    }>;
     setModelSelection: (patch: {
       serviceMode?: VoiceInputServiceModeData | null;
       asrProvider?: string | null;
@@ -2145,6 +2150,8 @@ interface ElectronAPI {
     getHistory: (limit?: number) => VoiceInputHistoryEntryData[];
     getHistoryForRefinement: () => VoiceInputHistoryEntryData[];
     recordHistory: (text: string) => string | null;
+    recordOverlayHistory?: (text: string) => Promise<import('../shared/voiceInputData').VoiceInputHistoryWriteReceipt | null>;
+    updateOverlayHistory?: (receipt: import('../shared/voiceInputData').VoiceInputHistoryWriteReceipt, text: string, rawText?: string) => Promise<void>;
     updateHistoryEntry: (id: string, text: string, rawText?: string) => void;
     deleteHistoryEntry: (id: string) => void;
     onDataChanged: (callback: (payload: VoiceInputDataSnapshot) => void) => () => void;
@@ -3718,6 +3725,8 @@ interface ElectronAPI {
    * Path is derived in main; renderer cannot pass it. Used by Settings → About.
    */
   openLogsDir: () => Promise<{ success: boolean; error?: string }>;
+  /** Open the local PI Subagent runs directory in the OS file manager for login recovery. */
+  openSubagentRunsDir?: () => Promise<{ success: boolean }>;
 
   /** Open Cindy's managed Make tools directory (`<userData>/cindy-make/tools`). */
   openCindyMakeToolsDir: () => Promise<{ success: boolean }>;
@@ -5307,10 +5316,14 @@ interface ElectronAPI {
     checkCindyStar: () => Promise<boolean | null>;
     starCindy: () => Promise<boolean | null>;
     githubConnection: () => Promise<import('../shared/githubSetup').GithubConnectionState>;
-    startGithubSetup: () => Promise<import('../shared/githubSetup').GithubSetupState>;
+    startGithubSetup: (
+      options?: import('../shared/githubSetup').GithubSetupStartOptions,
+    ) => Promise<import('../shared/githubSetup').GithubSetupState>;
     cancelGithubSetup: () => Promise<import('../shared/githubSetup').GithubSetupState>;
     onGithubConnected: (cb: () => void) => () => void;
-    onGithubSetupOpen?: (cb: () => void) => () => void;
+    onGithubSetupOpen?: (
+      cb: (request?: import('../shared/githubSetup').GithubSetupOpenRequest) => void,
+    ) => () => void;
     get: (workdir: string) => Promise<import('@/lib/gitContext.types').GitContextSnapshot>;
     getForSession: (input: {
       sessionId: string;
@@ -6592,7 +6605,7 @@ interface ElectronAPI {
     ) => Promise<import('../shared/providerConnectionTest').ProviderConnectionTestResult>;
     /** 供应商账户余额查询（API Key 计费连接的余额卡，查询型结构化结果，快照不含密钥材料）。 */
     onBailianQuotaChanged?: (callback: () => void) => () => void;
-    setBailianQuotaConnection: (input: { providerId: string; action: 'connect' | 'disconnect' }) =>
+    setBailianQuotaConnection: (input: { providerId: string; action: 'connect' | 'confirm' | 'disconnect'; confirmationId?: string }) =>
       Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult>;
     fetchProviderAccountUsage: (input: {
       providerId: string;
@@ -7288,7 +7301,7 @@ interface ElectronAPI {
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       resume: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        opts?: { expectedClearBoundaryMs?: number | null; resumeExecution?: boolean },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       retryImageDelivery: (sessionId: string, imageId: string) => Promise<void>;
       retryLastError: (
@@ -8287,6 +8300,8 @@ interface ElectronAPI {
         | UtilityTextFailure
       >;
       feishuDelivery: (id: string, token?: string) => Promise<{ state: 'confirm' | 'authorized' | 'unavailable'; name?: string; token?: string } | null>;
+      groupDeliveryTargets: () => Promise<import('@cindy/maker-shared/schedule-types').ScheduleGroupDeliveryTarget[]>;
+      groupDelivery: (id: string, token?: string) => Promise<{ state: 'confirm' | 'authorized' | 'unavailable'; name?: string; senderName?: string; sender?: 'assistant' | 'bot'; reason?: string; token?: string } | null>;
       listRuns: (id: string, limit?: number) => Promise<unknown[]>;
       /** { runs, inflightRunIds, inflightPolicies } —— 形态见 features/scheduler/lib/scheduleSidebarIndexRuns。 */
       listSidebarIndexRuns: () => Promise<unknown>;

@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import { MANAGED_WORKTREE_DIR_NAMES } from '../../shared/managedWorktreePaths';
 
 import { gitExec } from './gitExec';
+import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 
 export type IncludeFileStatus =
   | 'skipped-not-exist'
@@ -244,7 +245,7 @@ function listAllFiles(baseRepo: string): string[] {
  */
 async function getTrackedFiles(baseRepo: string): Promise<Set<string>> {
   try {
-    const { stdout } = await gitExec(['ls-files'], baseRepo);
+    const { stdout } = await gitExec(['ls-files'], baseRepo, { maxBuffer: GIT_LISTING_MAX_BUFFER });
     const set = new Set<string>();
     for (const line of stdout.split(/\r?\n/)) {
       const trimmed = line.trim();
@@ -264,7 +265,7 @@ async function getTrackedFiles(baseRepo: string): Promise<Set<string>> {
  */
 async function getHeadTreeFiles(root: string): Promise<Set<string>> {
   try {
-    const { stdout } = await gitExec(['ls-tree', '-r', '-z', '--name-only', 'HEAD'], root);
+    const { stdout } = await gitExec(['ls-tree', '-r', '-z', '--name-only', 'HEAD'], root, { maxBuffer: GIT_LISTING_MAX_BUFFER });
     return new Set(stdout.split('\0').filter(Boolean));
   } catch {
     return new Set<string>();

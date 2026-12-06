@@ -7566,4 +7566,29 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     const withoutScheduler = renderPluginEngineCapabilityBriefing({ pluginRoster: '', skills: [] }, ['cindy']);
     expect(withoutScheduler).not.toContain('cindy_scheduler');
   });
+
+  // Unit: ACP stopReason='refusal' must surface as a terminal provider-safety-refusal error instead of a successful done.
+  it('translates ACP stopReason=refusal into a terminal provider-safety-refusal error', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'analyze request' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'agent_message_chunk',
+      messageId: 'partial',
+      content: { type: 'text', text: 'Starting...' },
+    });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'refusal' });
+
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'error')).toBe(true));
+    expect(events.find((e) => e.type === 'error')?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'provider-safety-refusal',
+      stopReason: 'refusal',
+    });
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    expect(session.isTurnRunning()).toBe(false);
+    await session.close();
+  });
 });

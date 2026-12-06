@@ -9,6 +9,13 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
  */
 export const NATIVE_SHEET_DISMISS_FALLBACK_MS = 800;
 
+/**
+ * A sheet's hosted content unmounts in the commit that follows its dismiss
+ * callback, and that commit can be mounted together with the next one. For this
+ * long after the last sheet is gone, treat its teardown as still in flight.
+ */
+export const NATIVE_MODAL_TEARDOWN_SETTLE_MS = 120;
+
 export type NativeSheetKind =
   | 'composer-sheet'
   | 'details-sheet'
@@ -31,6 +38,7 @@ interface ActivePresentation {
 const SAFE_NAME_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
 const activePresentations = new Map<string, ActivePresentation>();
 const listeners = new Set<() => void>();
+let lastPresentationEndedAt = Number.NEGATIVE_INFINITY;
 
 function sanitizePresentationName(name: string | undefined, fallback: NativeSheetKind): string {
   return typeof name === 'string' && SAFE_NAME_PATTERN.test(name) ? name : fallback;
@@ -54,13 +62,29 @@ function deleteActivePresentation(id: string): ActivePresentation | undefined {
     existing.dismissTimer = null;
   }
   activePresentations.delete(id);
-  if (activePresentations.size === 0) notifyListeners();
+  if (activePresentations.size === 0) {
+    lastPresentationEndedAt = Date.now();
+    notifyListeners();
+  }
   return existing;
 }
 
 /** True while any native sheet/modal is presented or completing UIKit dismissal. */
 export function hasActiveNativeModal(): boolean {
   return activePresentations.size > 0;
+}
+
+/**
+ * True while a native sheet/modal is presented, dismissing, or was torn down a
+ * moment ago. A whole-commit effect such as `LayoutAnimation` must not be
+ * registered meanwhile: it would also capture the mount or unmount of the
+ * content the sheet hosts.
+ */
+export function isNativeModalMountInFlight(): boolean {
+  if (activePresentations.size > 0) return true;
+  // A wall clock that was set back must not hold this open.
+  const sinceEnded = Date.now() - lastPresentationEndedAt;
+  return sinceEnded >= 0 && sinceEnded < NATIVE_MODAL_TEARDOWN_SETTLE_MS;
 }
 
 export function getActiveNativeModalCount(): number {

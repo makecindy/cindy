@@ -1,4 +1,5 @@
 import { isKimiCodingProviderView, kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
+import { limitingBailianCodingWindow } from '../../../shared/bailianCodingUsage';
 import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { isOpenCodeGoProviderView, opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
@@ -148,6 +149,7 @@ import {
   buildStepFunPlanUsageCard,
   buildMimoTokenPlanUsageCard,
   buildBailianPersonalUsageCard,
+  buildBailianCodingUsageCard,
   type UsageCardAccount,
 } from './usageCardModel';
 import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
@@ -155,6 +157,7 @@ import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import {
   getProviderAccountUsageDashboardUrlView,
   isBailianPersonalProviderView,
+  isBailianCodingProviderView,
   isMimoTokenPlanProviderView,
   hasDeepSeekOfficialRouteView,
   isZhipuCodingPlanProviderView,
@@ -1153,8 +1156,9 @@ export function TodaySpendChip({
   const usesKimiCodingForm = !usesCommandCodeForm && !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isKimiCodingProviderView(selectedQuotaProvider);
   const usesOpenCodeGoForm = !usesCommandCodeForm && !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isOpenCodeGoProviderView(selectedQuotaProvider);
   const usesBailianPersonalForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
+  const usesBailianCodingForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianCodingProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesMimoTokenPlanForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && Boolean(isMimoTokenPlanProviderView(selectedQuotaProvider, providerAccountAgent));
-  const usesExistingProviderAccountForm = usesStepFunPlanForm || usesBailianPersonalForm || usesMimoTokenPlanForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
+  const usesExistingProviderAccountForm = usesStepFunPlanForm || usesBailianPersonalForm || usesBailianCodingForm || usesMimoTokenPlanForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
   const usesProviderAccountUsageForm = usesExistingProviderAccountForm || usesCommandCodeForm;
   const providerAccountUsage = useProviderAccountUsage(
     usesProviderAccountUsageForm && providerAccountAgent ? selectedQuotaProvider : undefined,
@@ -1623,7 +1627,7 @@ export function TodaySpendChip({
           ? t('todaySpend.openClaudeUsage')
           : usesKimiCodingForm
             ? t('providerAccountUsage.kimi.usage')
-            : usesBailianPersonalForm
+            : usesBailianPersonalForm || usesBailianCodingForm
               ? t('providerAccountUsage.bailian.dashboard')
             : usesMimoTokenPlanForm
               ? t('providerAccountUsage.mimo.usage')
@@ -1660,6 +1664,11 @@ export function TodaySpendChip({
     )
       ? providerAccountSnapshot
       : null;
+  const codingSnapshot = providerAccountSnapshot?.kind === 'bailian-coding-quota' ? providerAccountSnapshot : null;
+  const codingChipWindow = providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
+    ? limitingBailianCodingWindow(codingSnapshot, windowLabelNowMs)
+    : undefined;
+  const codingPercent = codingChipWindow ? 100 * codingChipWindow.remaining / codingChipWindow.total : 0;
   const commandCodeSnapshot = providerAccountSnapshot?.kind === 'command-code-quota' ? providerAccountSnapshot : null;
   const chipWindows: ChipWindowSegment[] = usesCommandCodeForm
     ? (commandCodeSnapshot && providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
@@ -1675,6 +1684,9 @@ export function TodaySpendChip({
             level: quotaLevelFromUsed(w.usedPercent),
           }))
       : [])
+    : usesBailianCodingForm && codingChipWindow
+    ? [{ key: codingChipWindow.id, label: t(codingChipWindow.id === 'perWeek' ? 'providerAccountUsage.kimi.limit_7d' : codingChipWindow.id === 'per5Hour' ? 'providerAccountUsage.kimi.limit_5h' : 'providerAccountUsage.kimi.limit_month_total'),
+        remainingPercent: codingPercent, resetsAtMs: codingChipWindow.resetsAt, resetPending: false, level: quotaLevelFromUsed(100 - codingPercent) }]
     : usesBailianPersonalForm && bailianChipWindow
     ? [{ key: 'bailian-monthly', label: t('providerAccountUsage.kimi.limit_month_total'),
         remainingPercent: 100 - bailianChipWindow.usedPercent, resetsAtMs: bailianChipWindow.resetsAt,
@@ -1858,6 +1870,7 @@ export function TodaySpendChip({
       && !usesStepFunPlanForm
       && !usesOpenCodeGoForm
       && !usesBailianPersonalForm
+      && !usesBailianCodingForm
       && !quotaPopoverOpen
       && mixedRecoveryAtMs === null
     ) {
@@ -1879,6 +1892,7 @@ export function TodaySpendChip({
     usesStepFunPlanForm,
     usesOpenCodeGoForm,
     usesBailianPersonalForm,
+    usesBailianCodingForm,
     quotaPopoverOpen,
     mixedRecoveryAtMs,
     windowLabelNowMs,
@@ -2032,6 +2046,8 @@ export function TodaySpendChip({
     if (!remoteHostId) {
       account = usesCommandCodeForm
         ? buildCommandCodeUsageCard(commandCodeSnapshot, t, windowLabelNowMs, formatterLocale)
+        : usesBailianCodingForm
+        ? buildBailianCodingUsageCard(codingSnapshot, t, i18n.resolvedLanguage ?? i18n.language, windowLabelNowMs)
         : usesBailianPersonalForm
         ? buildBailianPersonalUsageCard(bailianWindow, t)
         : usesMimoTokenPlanForm
@@ -2071,9 +2087,11 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesBailianPersonalForm || usesMimoTokenPlanForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if ((usesBailianCodingForm || usesBailianPersonalForm || usesMimoTokenPlanForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
-        account.emptyText = t(`providerAccountUsage.${usesBailianPersonalForm ? 'bailian.' : usesMimoTokenPlanForm ? 'mimo.' : usesKimiCodingForm ? 'kimi.' : ''}error.${providerAccountUsage.result.error}`);
+        account.emptyText = usesBailianCodingForm && providerAccountUsage.result.error === 'bailian-confirmation-required'
+          ? t('providerAccountUsage.bailianCodingNote')
+          : t(`providerAccountUsage.${usesBailianPersonalForm || usesBailianCodingForm ? 'bailian.' : usesMimoTokenPlanForm ? 'mimo.' : usesKimiCodingForm ? 'kimi.' : ''}error.${providerAccountUsage.result.error}`);
       }
       if (
         !usesProviderAccountUsageForm &&

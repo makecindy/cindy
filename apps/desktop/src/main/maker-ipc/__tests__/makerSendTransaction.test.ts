@@ -6434,6 +6434,7 @@ describe('session-agent-switch handoff injection', () => {
         effort: row.effort, fastMode: false }, hasRuntimeOverride: false }),
       apply: async () => { throw new Error('must not change companion defaults'); } });
     const persist = vi.fn(async (_id: string, patch: object) => { Object.assign(row, patch); });
+    const updateRouteEffort = vi.fn(async () => true);
     const selector = createHandleSetModel(() => ({
       maker: { getSession: () => runtime, getSessionMeta: async () => row },
       agentSwitchPending: pending, agentSwitchDeps: {
@@ -6442,6 +6443,7 @@ describe('session-agent-switch handoff injection', () => {
       log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn() },
       captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
       assertReviewSettingsUnlocked: vi.fn(), persistSessionFields: persist,
+      updateRouteEffort,
       updateScheduledPreference: vi.fn(), reconcileBotModelRoute: reconcile,
       broadcastSessionPatched: vi.fn(), broadcastSessionRuntimeProjection: vi.fn(),
     } as unknown as Ports));
@@ -6453,6 +6455,12 @@ describe('session-agent-switch handoff injection', () => {
       expect(persist).not.toHaveBeenCalled();
       engine.availability = { state: 'available' };
       await selector(id, 'chosen', row.providerId, undefined, undefined, { source: 'user' });
+      expect(updateRouteEffort).not.toHaveBeenCalled();
+      await expect(selector(id, 'chosen', row.providerId, undefined,
+        { effort: 'high', fastMode: false, taskChoice: true }, { source: 'user' })).resolves.toMatchObject({ deferred: true });
+      expect(updateRouteEffort).toHaveBeenCalledExactlyOnceWith(id, 'high', expect.any(Function));
+      expect(persist).toHaveBeenCalledOnce();
+      expect(runtime.setModel).toHaveBeenCalledOnce();
       const { deps } = createDeps({ getSession: () => runtime, applyPendingAgentSwitch: id => reconcile(id, true) });
       await expect(createMakerSendTransaction(deps).sendToAgentAccepted(id, 'original input')).resolves.toMatchObject({ accepted: true });
       expect(row).toMatchObject({ model: 'chosen', providerId: engine.providerId, sdkSessionId: 'plugin-history' });

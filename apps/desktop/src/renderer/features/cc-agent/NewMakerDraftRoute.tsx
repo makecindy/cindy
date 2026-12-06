@@ -84,6 +84,7 @@ import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from './dr
 import { DraftDirectoryRecoveryNotice } from './DraftDirectoryRecoveryNotice';
 import { NEW_MAKER_DRAFT_KEY } from './newMakerDraftKeys';
 import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
+import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -10043,6 +10044,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // initial* 改了就自动生效,无需重建。强行 remount 会导致 Tiptap editor 重建、
   // contenteditable 卸载-重挂载,带来焦点闪烁。
 
+  const workerLeadVendor = normalizeDbAgentKind(draft.vendor);
+  const workerLead = leadDefaultFromDraft({
+    pluginEngine: activePluginEngine,
+    agent: workerLeadVendor === 'codex' ? 'codex' : workerLeadVendor === 'pi' ? 'pi' : 'claude-code',
+    model: draftInitialModel,
+    effort: draftInitialEffort,
+    fast: effectiveFastMode,
+    providerId: chatInitialProviderId,
+    modelGroup: activeModelGroup?.type === 'route' && !activeModelGroup.deviceId ? activeModelGroup.id : null,
+    agentDeviceId: effectiveAgentDeviceId,
+  });
+
   return (
     <TopRightChipStackProvider>
       <div
@@ -10658,6 +10671,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           deviceId={effectiveDeviceLinkDeviceId ?? undefined}
           pluginEnginesEnabled={!effectiveRemoteHostId && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '')}
           leadPermissionMode={activePluginEngine ? activePluginEngine.permissionMode : chatInitialPermissionMode}
+          leadModel={workerLead.model}
           // SSH 远程草稿(draft.remoteHostId):worker 在远端 spawn,模型清单按 SSH
           // 口径过滤,与本路由 ChatInput 候选及 main 侧 remote-worker guard 同口径。
           sshRemote={!!effectiveRemoteHostId}
@@ -10667,7 +10681,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
           // Worker 的 Agent 默认跟草稿选的 Agent 所在电脑(远程供应商)，面板里列出与输入框同一份
           // 其他电脑 / 分享的供应商，可以换到任务所在电脑或别处。
-          leadAgentDeviceId={effectiveAgentDeviceId ?? null}
+          leadAgentDeviceId={workerLead.agentDeviceId}
           remoteAgentDevices={effectiveRemoteHostId ? undefined : remoteAgentDevices}
           catalogHostDeviceId={controlledModelRoute.catalogHostDeviceId}
         />

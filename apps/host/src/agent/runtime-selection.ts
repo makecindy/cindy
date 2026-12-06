@@ -1,6 +1,8 @@
 import type { AgentKind, Effort, Maker, Session } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { captureMessageDispatchRoute } from '@cindy/maker-shared/message-source';
+import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
+import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import {
   applyPendingAgentSwitchIfIdle,
   createPendingAgentSwitchRegistry,
@@ -77,6 +79,7 @@ import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/e
 import { setPendingCredentialSwitchReader } from '../../../desktop/src/main/maker-host/provider-route.ts';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.desktop.ts';
 import {
+  createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
   createSessionRuntimeProjection,
   createSessionRuntimeProjector,
@@ -167,6 +170,7 @@ interface HostPendingSwitchOptions {
   autoResume?: boolean;
   expectedPiModel?: string;
   assertPreparationCurrent?: () => void;
+  assertRouteCurrent?: () => void;
   /** A scheduler-held lease is not recorded in the queue's AsyncLocalStorage. */
   routeLockHeld?: true;
 }
@@ -364,6 +368,16 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   }));
   const updateScheduledPreference = createUpdateScheduledPreference(explicitPorts<Parameters<typeof createUpdateScheduledPreference>[0]>({ broadcastSessionRuntimeProjection }));
+  const retireScheduledBaseline = createRetireScheduledBaseline(explicitPorts<Parameters<typeof createRetireScheduledBaseline>[0]>({
+    broadcastSessionRuntimeProjection,
+    resolvePermissionMode: (target, savedMode) => {
+      const agent = dbToMakerEngineKind(target.agentKind);
+      if (agent === 'acp') return undefined;
+      return resolvePermissionModeForOptions(savedMode, maker().getCapabilities(agent).permissionModes.map(({ id }) => id));
+    },
+    getLiveSession: (sid) => maker().getSession(sid),
+    closeSession: (sid) => maker().closeSession(sid, 'runtime-refresh'),
+  }));
   const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch(explicitPorts<Parameters<typeof createResolvePendingRuntimeAxisPatch>[0]>({
     getDesktopProviderService: providerService,
     // Host never executes an Agent on another computer; remote pending routes are unreachable here.
@@ -650,6 +664,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   }));
   const ports = (): SessionRuntimeSelectionPorts => explicitPorts<SessionRuntimeSelectionPorts>({
     maker: maker(),
+    updateRouteEffort: undefined,
     agentSwitchPending: pendingSwitches,
     broadcastSessionRuntimeProjection,
     assertReviewSettingsUnlocked,
@@ -912,9 +927,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchService,
     log: deps.log,
   };
-  const setSessionEffort = createSetSessionEffort(axisPorts);
+  const setSessionEffort = createSetSessionEffort(explicitPorts<Parameters<typeof createSetSessionEffort>[0]>({
+    ...axisPorts, updateRouteEffort: undefined, rememberTaskEffort: undefined,
+  }));
   const setSessionFastMode = createSetSessionFastMode(explicitPorts<Parameters<typeof createSetSessionFastMode>[0]>({
     ...axisPorts, readUsableAgentDeviceProviders, getDesktopProviderService: providerService, createSubscriptionFastPolicy,
+    updateDeferredRouteFastMode: undefined,
   }));
   const setSessionThinkingEnabled = createSetSessionThinkingEnabled(explicitPorts<Parameters<typeof createSetSessionThinkingEnabled>[0]>({
     maker: axisMaker, assertReviewSettingsUnlocked, captureSharedTaskSettingGuard,
@@ -1375,17 +1393,23 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         }
         return;
       }
+      const assertRoute = options?.assertRouteCurrent;
+      assertRoute?.();
       if (intent && !deps.inputQueue.isHeldForDesktop()) {
-        await applyPendingPick(sessionId, options);
+        await applyPendingPick(sessionId, options, assertRoute);
       }
-      if (!deps.inputQueue.isHeldForDesktop() && !options?.scheduled) await recoverRenamedSessionModelOnSend(sessionId);
-      await contextWindowBudgetReconcile.replayPendingSessionContextWindowBudgetUnderLock(sessionId);
+      assertRoute?.();
+      if (!deps.inputQueue.isHeldForDesktop() && !options?.scheduled) await recoverRenamedSessionModelOnSend(sessionId, assertRoute);
+      assertRoute?.();
+      await contextWindowBudgetReconcile.replayPendingSessionContextWindowBudgetUnderLock(sessionId, assertRoute);
+      assertRoute?.();
       if (!intent && !deps.inputQueue.isHeldForDesktop() && deps.modelGroups) {
         const modelGroups = deps.modelGroups;
         await runModelGroupBeforeSend(
           {
             readSession: (sid) => modelGroups.readBeforeSendSessionRow(sid),
             evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
+            retireScheduledBaseline,
             applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, routeChangeAttribution }) =>
               applySessionRuntimeSelection(
                 sid,
@@ -1398,12 +1422,14 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                   configStaged: true,
                   persistRoute: true,
                   preserveModelGroupBinding: true,
+                  assertSelectionCurrent: assertRoute,
                   effortExplicit: effortExplicit ?? Boolean(effort),
                   fastExplicit: fastExplicit ?? Boolean(fastMode),
                   routeChangeAttribution,
                 },
               ),
             performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution }) => {
+              assertRoute?.();
               if (targetAgentKind === 'acp') return { switched: false };
               return performSessionAgentSwitch(agentSwitchDeps, {
                 sessionId: sid,
@@ -1417,10 +1443,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                 skipBootstrap,
                 configStaged: true,
                 preserveModelGroupBinding: true,
+                assertSelectionCurrent: assertRoute,
                 routeChangeAttribution,
               });
             },
             writeSwitchNote: async (sid, note, clientId) => {
+              assertRoute?.();
               await deps.createDbMessage(sid, {
                 clientId,
                 role: 'assistant',

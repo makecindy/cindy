@@ -408,7 +408,11 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       } catch { /* Relay remains available without a local candidate. */ }
     }
     if (attempt === openAttempt) {
-      lastKnownLocalIp = found.find(ip => isIpv4Literal(ip)) ?? found[0] ?? null;
+      const nextLocalIp = found.find(ip => isIpv4Literal(ip)) ?? found[0] ?? null;
+      if (lastKnownLocalIp && nextLocalIp && lastKnownLocalIp !== nextLocalIp) {
+        rememberedDirect.clear();
+      }
+      lastKnownLocalIp = nextLocalIp;
     }
     return found;
   };
@@ -532,6 +536,20 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
         if (!scopeCurrent()) return false;
         if (official && reason === 'AGENT_NET_CLOSED_4410') turnOffMobileAgentNetAfterRemoval();
         return noteMobileIdentityRefused(reason);
+      },
+      onRelayClosed: (code, _serverReason, localReason) => {
+        if (attempt !== openAttempt) return;
+        const route = current?.socket.relayRoute?.();
+        mobileDebugLog('info', 'device-link', 'agent-net relay closed', {
+          code,
+          localReason: localReason ?? null,
+          via: route?.via ?? null,
+          udpSuspension: route?.udpSuspension?.reason ?? null,
+        });
+      },
+      onRelayReplaced: () => {
+        if (attempt !== openAttempt) return;
+        mobileDebugLog('warn', 'device-link', 'agent-net relay replaced');
       },
       bindings: {
         verifyCertificate: verifyMobileAgentNetCertificate,

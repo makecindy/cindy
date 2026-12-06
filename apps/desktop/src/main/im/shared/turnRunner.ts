@@ -324,6 +324,8 @@ interface TurnState {
   overloadRetryItem: QueuedSend | null;
   /** 过程区耗时刷新的低频 ticker(首个 tool_use 启动, 收口清除)。 */
   activityTicker: ReturnType<typeof setInterval> | null;
+  /** 改投宿主私聊、原群无卡片落地的挂起授权提示(按 requestId 记账, 全部收口才撤)。 */
+  pendingInteractionNotices: Map<string, string>;
   outputCardMessageId: string | null;
   outputCardPrefix: string;
   onTurnComplete: (() => void) | null;
@@ -1597,6 +1599,7 @@ export function createTurnRunner(
       overloadRetryGeneration: 0,
       overloadRetryItem: null,
       activityTicker: null,
+      pendingInteractionNotices: new Map(),
       outputCardMessageId: args.outputCardMessageId ?? null,
       outputCardPrefix: args.outputCardPrefix ?? '',
       onTurnComplete: args.onTurnComplete ?? null,
@@ -3266,6 +3269,9 @@ export function createTurnRunner(
     const handle = turn.streamingHandle;
     if (!handle) return;
     try {
+      if (output.kind === 'rich-card') {
+        for (const absPath of turn.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
+      }
       if (process) await handle.finalize(finalView, { process });
       else await handle.finalize(finalView);
     } catch (err) {
@@ -3276,6 +3282,13 @@ export function createTurnRunner(
       log.warn(
         `streamingHandle.finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
+    }
+  }
+
+  async function sendTurnMediaFiles(turn: TurnState): Promise<void> {
+    if (output.kind !== 'rich-card') return;
+    for (const absPath of turn.mediaAbsPaths) {
+      await output.im.sendFile(turn.userId, absPath, undefined, { threadTs: turn.scopeKey });
     }
   }
 
@@ -4017,8 +4030,7 @@ export function createTurnRunner(
   /**
    * tool_result_full 事件: 工具调用的完整文本结果. 我们只关心带托管图片的:
    * 抽出 URL(双协议:老 xdt-image / 新 cindy-media)→ 按协议解出 absPath →
-   * 投递给 streaming handle, 让 finalize 时跟文本里的 markdown 图一起
-   * upload + 拼到卡片上。
+   * 保存在轮次的媒体账本，终稿才交给渠道；交互前收口的旧载体不消费这些图片。
    *
    * 这是媒体工具结果的可靠兜底。Agent 最终回复若也用 markdown 引用了同一张图，
    * materializeTurnLocalImages 会按真实路径去重并清理正文引用，渠道最终只发一份。
@@ -4028,9 +4040,7 @@ export function createTurnRunner(
     if (turn.allowedFileRoots.length === 0) return;
     const extraAbsPaths = collectToolResultImages(turn.mediaAbsPaths, event);
     if (extraAbsPaths.length === 0) return;
-    void ensureStreamingHandle(turn).then((handle) => {
-      for (const absPath of extraAbsPaths) handle?.addExtraImageAbsPath?.(absPath);
-    });
+    void ensureStreamingHandle(turn);
   }
 
   /** Both inbound and background turns resolve and deduplicate the same media ledger. */
@@ -4120,6 +4130,39 @@ export function createTurnRunner(
       clearInterval(turn.activityTicker);
       turn.activityTicker = null;
     }
+  }
+
+  function beginPendingInteractionNotice(
+    state: SessionState,
+    turn: TurnState,
+    requestId: string,
+    notice: string,
+  ): void {
+    turn.pendingInteractionNotices.set(requestId, notice);
+    if (turn.presenter.setInteractionNotice(notice)) {
+      ensureActivityTicker(turn);
+      void ensureStreamingHandle(turn).then((h) => {
+        if (!turn.done && state.queue[0] === turn) h?.replace(composeStreamingView(turn));
+      });
+    }
+  }
+
+  function endPendingInteractionNotice(
+    state: SessionState,
+    turn: TurnState,
+    requestId: string,
+  ): void {
+    if (!turn.pendingInteractionNotices.delete(requestId)) return;
+    let next: string | null = null;
+    for (const value of turn.pendingInteractionNotices.values()) next = value;
+    if (turn.presenter.setInteractionNotice(next) && !turn.done && state.queue[0] === turn) {
+      turn.streamingHandle?.replace(composeStreamingView(turn));
+    }
+  }
+
+  function clearPendingInteractionNotices(turn: TurnState): void {
+    turn.pendingInteractionNotices.clear();
+    turn.presenter.setInteractionNotice(null);
   }
 
   // ── 自动任务转播 ─────────────────────────────────────────────────────────────
@@ -4419,6 +4462,7 @@ export function createTurnRunner(
   }
 
   function releaseTurnInteractionRoute(turn: TurnState, reason: string): void {
+    clearPendingInteractionNotices(turn);
     const releaseGroupHistoryAccess = turn.groupHistoryAccessRelease;
     turn.groupHistoryAccessRelease = null;
     releaseGroupHistoryAccess?.();
@@ -5391,6 +5435,7 @@ export function createTurnRunner(
     userId = turn.userId;
     clearOverloadRetryTimer(turn);
     clearSilentStopSettleWait(turn);
+    clearPendingInteractionNotices(turn);
     turn.done = true;
     clearActivityTicker(turn);
     completeTurnCallback(turn);
@@ -5473,9 +5518,7 @@ export function createTurnRunner(
           if (fallbackText.trim()) {
             await output.im.sendText(userId, fallbackText, { threadTs: turn.scopeKey });
           }
-          for (const absPath of turn.mediaAbsPaths) {
-            await output.im.sendFile(userId, absPath, undefined, { threadTs: turn.scopeKey });
-          }
+          await sendTurnMediaFiles(turn);
         }
         log.info(`[${channel}/turn] streaming surface unavailable — final output delivered via fallback`);
       } catch (err) {
@@ -5526,6 +5569,7 @@ export function createTurnRunner(
     // 本地日志。
     if (turn) clearOverloadRetryTimer(turn);
     if (turn) clearSilentStopSettleWait(turn);
+    if (turn) clearPendingInteractionNotices(turn);
     if (turn) clearActivityTicker(turn);
     if (turn) {
       turn.terminalKind = 'error';
@@ -5603,6 +5647,7 @@ export function createTurnRunner(
           if (!consumed) {
             await sendTextClaimingOpener(userId, errorText, turn.scopeKey);
           }
+          await sendTurnMediaFiles(turn);
         }
       } catch {
         /* swallow */
@@ -5756,17 +5801,40 @@ export function createTurnRunner(
         return { kind, behavior: 'deny', reason: denyReason ?? 'no_card' };
       }
 
-      const ownerDmSourceMessageId = sessionStates.get(localSessionId)?.queue[0]?.userMessageId ?? undefined;
+      const sessionState = sessionStates.get(localSessionId);
+      const activeTurn = sessionState?.queue[0];
+      const ownerDmSourceMessageId = activeTurn?.userMessageId ?? undefined;
+      // 群授权卡改投宿主私聊且原群不发指路消息(如 Telegram / 企业微信群)时, 没有任何卡片
+      // 落入当前聊天: 不应提前收口流式载体, 否则连续授权提示会把同一轮群回复拆成多条永久消息。
+      // 改为在原进度载体上原地展示「等待授权 · 需要你确认」(与官方 bot 同口径), 等全部挂起授权
+      // 收口后清除, 整轮最终只发一条完整终稿。
+      const cardLeavesChat =
+        req.kind === 'permission' &&
+        output.im.routesOwnerDmCard?.(userId) === true &&
+        !(userId.startsWith('g/') && adapter.ui.cards.permission.dmRoutedNotice);
       if (req.kind === 'permission' && sharedPermission) {
         const permissionSpec = spec;
         const permissionUi = adapter.ui.cards.permission;
+        if (cardLeavesChat && sessionState && activeTurn && !activeTurn.done && !sharedPermission.decision) {
+          beginPendingInteractionNotice(
+            sessionState,
+            activeTurn,
+            req.requestId,
+            imText('imBot.text.hook.run.awaitingPermission'),
+          );
+          void sharedPermission.result.finally(() => {
+            endPendingInteractionNotice(sessionState, activeTurn, req.requestId);
+          });
+        }
         return presentSharedPermissionCard({
           requestId: req.requestId,
           permissionRequest: req,
           owner: pendingOwner,
           permission: sharedPermission,
           send: async () => {
-            await finalizeActiveStream(localSessionId);
+            if (!cardLeavesChat) {
+              await finalizeActiveStream(localSessionId);
+            }
             const sent = await output.im.sendInteractiveCard(userId, permissionSpec, {
               threadTs: scopeKey,
               ...groupApprovalOwnerDmOptions(ownerDmSourceMessageId),
@@ -5789,75 +5857,90 @@ export function createTurnRunner(
         });
       }
 
-      // Finalize any in-flight streaming card BEFORE sending the interaction
+      // Finalize any in-flight streaming card BEFORE sending an in-chat interaction
       // card, so the agent's post-decision text creates a NEW card *below* the
       // (eventually resolved) interaction card — not into the pre-existing card
-      // that sits above it. Without this, the user sees the conclusion stream
-      // into a card chronologically older than the "✅ 已选择" patch.
-      await finalizeActiveStream(localSessionId);
-
-      let messageId: string;
-      try {
-        const result = await output.im.sendInteractiveCard(userId, spec, {
-          threadTs: scopeKey,
-          // 同上: 只有 permission 卡转宿主私聊
-          ...(req.kind === 'permission'
-            ? groupApprovalOwnerDmOptions(ownerDmSourceMessageId)
-            : {}),
-        });
-        messageId = result.messageId;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        log.error(`sendInteractiveCard failed: ${msg}`);
-        const kind = req.kind as InteractionDecision['kind'];
-        if (kind === 'ask_user_question') {
-          return { kind, answers: {} };
-        }
-        return { kind, behavior: 'deny', reason: `card send failed: ${msg}` };
+      // that sits above it. When the permission card leaves the chat for Owner DM
+      // with no in-chat notice, keep the single progress carrier alive instead.
+      if (!cardLeavesChat) {
+        await finalizeActiveStream(localSessionId);
+      } else if (sessionState && activeTurn && !activeTurn.done) {
+        beginPendingInteractionNotice(
+          sessionState,
+          activeTurn,
+          req.requestId,
+          imText('imBot.text.hook.run.awaitingPermission'),
+        );
       }
 
       try {
-        // 授权卡已转投 owner 私聊 — 立刻在原群/话题 lane 留一句指路(不能等
-        // registerPending: 它要等用户点完卡才返回, 那提示就变成"事后"的了)。
-        // 私聊 lane 的卡片就落在当前会话里, 不需要指路。
-        if (
-          req.kind === 'permission' &&
-          userId.startsWith('g/') &&
-          adapter.ui.cards.permission.dmRoutedNotice
-        ) {
-          try {
-            const notice = adapter.ui.cards.permission.dmRoutedNotice;
-            const text = typeof notice === 'function' ? notice(req.toolName) : notice;
-            await im.sendText(userId, text, {
-              threadTs: scopeKey,
-            });
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            log.warn(`dm routed notice send failed (non-fatal): ${msg}`);
-          }
-        }
-        const decision = await registerPending(
-          req.requestId,
-          req.kind as InteractionDecision['kind'],
-          messageId,
-          // Preserve the permission scope for the 'allow:always' decision.
-          // permissionCard 留着收口时恢复原始正文(工具名 + 参数预览)。
-          {
-            owner: pendingOwner,
+        let messageId: string;
+        try {
+          const result = await output.im.sendInteractiveCard(userId, spec, {
+            threadTs: scopeKey,
+            // 同上: 只有 permission 卡转宿主私聊
             ...(req.kind === 'permission'
-              ? { permissionRequest: req, permissionCard: { title: spec.title ?? '', body: spec.body } }
-              : askMultiExtras(req)),
-          },
-        );
-        return decision;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        log.error(`pending interaction failed: ${msg}`);
-        const kind = req.kind as InteractionDecision['kind'];
-        if (kind === 'ask_user_question') {
-          return { kind, answers: {} };
+              ? groupApprovalOwnerDmOptions(ownerDmSourceMessageId)
+              : {}),
+          });
+          messageId = result.messageId;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          log.error(`sendInteractiveCard failed: ${msg}`);
+          const kind = req.kind as InteractionDecision['kind'];
+          if (kind === 'ask_user_question') {
+            return { kind, answers: {} };
+          }
+          return { kind, behavior: 'deny', reason: `card send failed: ${msg}` };
         }
-        return { kind, behavior: 'deny', reason: `pending failed: ${msg}` };
+
+        try {
+          // 授权卡已转投 owner 私聊 — 立刻在原群/话题 lane 留一句指路(不能等
+          // registerPending: 它要等用户点完卡才返回, 那提示就变成"事后"的了)。
+          // 私聊 lane 的卡片就落在当前会话里, 不需要指路。
+          if (
+            req.kind === 'permission' &&
+            userId.startsWith('g/') &&
+            adapter.ui.cards.permission.dmRoutedNotice
+          ) {
+            try {
+              const notice = adapter.ui.cards.permission.dmRoutedNotice;
+              const text = typeof notice === 'function' ? notice(req.toolName) : notice;
+              await im.sendText(userId, text, {
+                threadTs: scopeKey,
+              });
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              log.warn(`dm routed notice send failed (non-fatal): ${msg}`);
+            }
+          }
+          const decision = await registerPending(
+            req.requestId,
+            req.kind as InteractionDecision['kind'],
+            messageId,
+            // Preserve the permission scope for the 'allow:always' decision.
+            // permissionCard 留着收口时恢复原始正文(工具名 + 参数预览)。
+            {
+              owner: pendingOwner,
+              ...(req.kind === 'permission'
+                ? { permissionRequest: req, permissionCard: { title: spec.title ?? '', body: spec.body } }
+                : askMultiExtras(req)),
+            },
+          );
+          return decision;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          log.error(`pending interaction failed: ${msg}`);
+          const kind = req.kind as InteractionDecision['kind'];
+          if (kind === 'ask_user_question') {
+            return { kind, answers: {} };
+          }
+          return { kind, behavior: 'deny', reason: `pending failed: ${msg}` };
+        }
+      } finally {
+        if (cardLeavesChat && sessionState && activeTurn) {
+          endPendingInteractionNotice(sessionState, activeTurn, req.requestId);
+        }
       }
     };
   }
@@ -5865,33 +5948,70 @@ export function createTurnRunner(
   /**
    * Finalize the current turn's streaming card (if any) and detach it from the
    * turn, so the next text event creates a fresh card. Called right before
-   * sending an interaction card so the post-decision reply lands chronologically
+   * sending an in-chat interaction card so the post-decision reply lands chronologically
    * after the user's selection patch — not in a card that pre-dates the ask.
    *
-   * No-op when there's no active streaming handle (typical when the agent goes
-   * straight to ask_user_question without emitting prior text).
+   * Only clean outbound body text (never the transient running activity block) is
+   * finalized into a permanent message; if only activity was shown so far, the
+   * progress carrier is finalized empty so the channel deletes/recalls it cleanly.
    */
   async function finalizeActiveStream(localSessionId: string): Promise<void> {
+    if (output.kind !== 'rich-card') return;
     const state = sessionStates.get(localSessionId);
     const turn = state?.queue[0];
-    if (!turn?.streamingHandle) return;
-    const view = composeStreamingView(turn);
-    if (view.length > 0) {
+    if (!turn) return;
+    if (!turn.streamingHandle && turn.streamingHandlePromise) {
       try {
-        await turn.streamingHandle.finalize(view);
+        await turn.streamingHandlePromise;
+      } catch {
+        // ignore missing surface
+      }
+    }
+    if (turn.done) return;
+    const handle = turn.streamingHandle;
+    if (!handle) return;
+    const rawBody = turn.outputCardPrefix
+      ? turn.outputCardPrefix + turn.presenter.wholeText()
+      : turn.presenter.wholeText();
+    const outboundBody = composeOutboundBody(rawBody, true);
+    const cleanBody = turn.mediaAbsPaths.length === 0 ? outboundBody : transformXdtRefs(outboundBody, {
+      image: (ref) => {
+        const original = outboundBody.slice(ref.start, ref.end);
+        try {
+          return turn.mediaAbsPaths.includes(resolveImageUrl(ref.url)) ? '' : original;
+        } catch {
+          return original;
+        }
+      },
+    });
+    const hasCleanBody = cleanBody.trim().length > 0;
+    const explicitOutputCard = turn.outputCardMessageId !== null;
+    // Detach synchronously before awaiting finalize so concurrent interactions
+    // cannot finalize the same handle twice.
+    turn.streamingHandle = null;
+    turn.streamingHandlePromise = null;
+    turn.presenter.replaceBody('');
+    if (hasCleanBody) {
+      turn.outputCardPrefix = '';
+      turn.outputCardMessageId = null;
+      try {
+        await handle.finalize(cleanBody);
       } catch (err) {
         log.warn(
           `finalizeActiveStream: finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
         );
       }
+    } else if (!explicitOutputCard) {
+      try {
+        await handle.finalize('');
+      } catch (err) {
+        log.warn(
+          `finalizeActiveStream: empty finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     } else {
-      // Empty card was minted but never written to — close it without a final
-      // patch (avoids leaving an "(空回复)" placeholder above the ask card).
-      turn.streamingHandle.close();
+      handle.close();
     }
-    turn.streamingHandle = null;
-    turn.streamingHandlePromise = null;
-    turn.presenter.replaceBody('');
   }
 
   // ── cleanup (binding detach / dispose) ──────────────────────────────────────
@@ -5924,6 +6044,7 @@ export function createTurnRunner(
     for (const turn of state.queue) {
       releaseAttachedImTurnHeadless(turn);
       clearOverloadRetryTimer(turn);
+      clearPendingInteractionNotices(turn);
       clearActivityTicker(turn);
       clearSilentStopSettleWait(turn);
     }
@@ -6084,6 +6205,7 @@ export function createTurnRunner(
   ): Promise<void> {
     clearOverloadRetryTimer(turn);
     clearSilentStopSettleWait(turn);
+    clearPendingInteractionNotices(turn);
     clearActivityTicker(turn);
     clearRunningIndicators(turn.presenter.activity);
     releaseTurnInteractionRoute(turn, 'user_stop');

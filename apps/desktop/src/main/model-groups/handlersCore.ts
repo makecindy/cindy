@@ -99,7 +99,8 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       ? await ports.cancelDeferredRouteChoice(sessionId, guard)
       : await guard();
     assertCurrent();
-    return { ok: true, unbound: unbindModelGroupSession(sessionId) || canceled === true };
+    const unbound = unbindModelGroupSession(sessionId, undefined, { pendingChoiceChanged: canceled === true });
+    return { ok: true, unbound: unbound || canceled === true };
   });
 
   return {
@@ -281,6 +282,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         binding: applied ? { ...applied, at: 0 } : entry,
         deferredRoute: saved?.choice.kind === 'route' ? saved.choice.selection : undefined,
         deferredEffort: saved?.choice.kind === 'route' ? saved.choice.options.effort : undefined,
+        deferredFastMode: saved?.choice.kind === 'route' ? saved.choice.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current,
         pending,
