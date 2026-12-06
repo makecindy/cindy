@@ -171,6 +171,10 @@ export async function runModelGroupBeforeSend(
     autoResume?: boolean;
     bootstrapAfterSwitch?: boolean;
     scheduled?: boolean;
+    /** 会话本身无绑定且未被主动解除托管时，用作兜底的路由选择（如绑定自动化的 modelGroup）。 */
+    fallbackSelection?: ModelGroupSelection;
+    /** 调用方已确认当前路线准入失败（如远端设备离线），强制按不可用触发选源恢复。 */
+    forceCurrentUnavailable?: boolean;
     signal?: AbortSignal;
   } = {},
 ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> {
@@ -179,12 +183,13 @@ export async function runModelGroupBeforeSend(
   let applyingDeferredChoice = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
-    const binding = ports.resolveDeferredSelection ? await readModelGroupBindingForDispatch(sessionId) : null;
+    const binding = ports.resolveDeferredSelection || (options.forceCurrentUnavailable && row?.scheduledModelBaseline)
+      ? await readModelGroupBindingForDispatch(sessionId) : null;
     const stored = ports.resolveDeferredSelection ? await ports.readDeferredChoice?.(sessionId) : null;
     const deferred = stored?.choice.kind === 'route' ? stored.choice : undefined;
     applyingDeferredChoice = !!stored;
     // Scheduled runs with an active temporary model override must not be re-routed.
-    if (row?.scheduledModelBaseline && options.scheduled) {
+    if (row?.scheduledModelBaseline && options.scheduled && !options.forceCurrentUnavailable) {
       applyingDeferredChoice = false;
       return { switched: false };
     }
@@ -211,11 +216,15 @@ export async function runModelGroupBeforeSend(
     }
     const recoveringScheduledBaseline = savedScheduledBaseline !== null;
 
-    const overrideSelection = row.source === 'bot'
-      && ports.readBotProfileModelGroup
-      && !(await isModelGroupSessionDetachedForDispatch(sessionId))
-      ? await ports.readBotProfileModelGroup(sessionId).catch(() => null)
-      : null;
+    const detached = await isModelGroupSessionDetachedForDispatch(sessionId);
+    const baselineSelection = options.forceCurrentUnavailable && savedScheduledBaseline && binding
+      && targetMatchesPickedKey(binding.pickedKey, {
+        ...savedScheduledBaseline,
+        agentDeviceId: savedScheduledBaseline.agentDeviceId === undefined ? row.agentDeviceId : savedScheduledBaseline.agentDeviceId,
+      }) ? binding.selection : null;
+    const overrideSelection = detached ? null : baselineSelection ?? (
+      row.source === 'bot' ? await ports.readBotProfileModelGroup?.(sessionId).catch(() => null) : null
+    ) ?? options.fallbackSelection ?? null;
 
     const current: ModelGroupTurnCurrentRoute = {
       source: row.source,
@@ -230,7 +239,7 @@ export async function runModelGroupBeforeSend(
       lastTurnEndedAt: row.lastTurnEndedAt ?? null,
       contextTokens: row.contextTokens ?? null,
     };
-    const evaluationCurrent: ModelGroupTurnCurrentRoute = recoveringScheduledBaseline
+    const evaluationCurrent: ModelGroupTurnCurrentRoute = recoveringScheduledBaseline && !options.forceCurrentUnavailable
       ? {
           ...current,
           agentKind: makerToDbEngineKind(savedScheduledBaseline.agentKind),
@@ -326,6 +335,7 @@ export async function runModelGroupBeforeSend(
         autoResume: options.autoResume === true,
         scheduled: options.scheduled === true,
         overrideSelection,
+        ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
       });
     }
 
@@ -532,6 +542,7 @@ export async function runModelGroupBeforeSend(
             scheduled: options.scheduled === true,
             overrideSelection,
             excludedCandidateKeys,
+            ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
           });
       if (currentDecision.action !== 'switch' || options.signal?.aborted) {
         return { switched: false };

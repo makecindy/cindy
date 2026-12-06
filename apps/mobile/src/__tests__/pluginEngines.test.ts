@@ -638,7 +638,8 @@ describe('a task running on a plugin engine', () => {
       summary: '5 hours · Quota exhausted · Resets in 2h',
       statusText: '5 hours · Quota exhausted · Resets in 2h',
       sourceLabel: '5 hours · Quota exhausted · Resets in 2h',
-      remaining: 80,
+      remaining: 0,
+      cycleRemaining: 80,
       level: 'normal',
       accessibilityLabel: '5 hours · Quota exhausted · Resets in 2h',
     });
