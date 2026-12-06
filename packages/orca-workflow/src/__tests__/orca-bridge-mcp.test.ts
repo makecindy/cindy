@@ -778,6 +778,54 @@ describe('orca_worker_bridge MCP helpers', () => {
     expect(persistWorkerReportOutcome).toHaveBeenCalledWith('worker-session-1', turnIdentity);
   });
 
+  // 工厂 ctx 在共享 MCP 环境下不带 sessionId（codex 4817555372）：身份捕获必须
+  // 走每调用的运行时会话（getSessionContext），与授权同一来源；否则 identity
+  // 恒为 undefined，陈旧对账在 codex/Pi 共享环境下形同虚设。
+  it('captures the turn identity from the runtime session context, not the factory ctx', async () => {
+    const lead = makeSession('lead-1');
+    const persistOutcome = vi.fn<(accepted: boolean, receipt?: OrcaWorkerReportReceipt) => Promise<void>>(async () => {});
+    const persistWorkerReportOutcome = vi.fn(() => persistOutcome);
+    const captured: Array<string | undefined> = [];
+    const turnIdentity = { turnGeneration: 7 };
+    const h = makeWorkerBridgeLeadHarness(lead, undefined, undefined, {
+      persistWorkerReportOutcome,
+      captureWorkerTurnIdentity: (sessionId) => {
+        captured.push(sessionId);
+        return turnIdentity;
+      },
+    });
+    const ctx = {
+      agentKind: 'claude-code',
+      workingDir: '/repo',
+      mcpCallerKind: 'root' as const,
+      mcpCallerAttested: true,
+      getSessionContext: () => ({
+        sessionId: 'worker-session-1',
+        mcpCallerKind: 'root' as const,
+        mcpCallerAttested: true,
+        vendorOptions: {
+          orcaRole: 'worker' as const,
+          orcaWorkerId: 'worker-1',
+          orcaWorkerSessionId: 'worker-session-1',
+        },
+      }),
+      vendorOptions: {
+        orcaRole: 'worker' as const,
+        orcaWorkerId: 'worker-1',
+        orcaWorkerSessionId: 'worker-session-1',
+      },
+    };
+
+    const json = parseToolJson(await h.provider.invokeTool(ctx as never, 'send_to_lead', {
+      worker_id: 'worker-1',
+      message: 'done: schema locked',
+      report: { state: 'ready' as const, summary: '做完了' },
+    }, { manageWorkerStatus: false }));
+    expect(json).toMatchObject({ ok: true });
+    expect(captured).toEqual(['worker-session-1']);
+    expect(persistWorkerReportOutcome).toHaveBeenCalledWith('worker-session-1', turnIdentity);
+  });
+
   it('persists the cross-device report through persistWorkerReportOutcome', async () => {
     const lead = makeSession('lead-1');
     const persistOutcome = vi.fn<(accepted: boolean, receipt?: OrcaWorkerReportReceipt) => Promise<void>>(async () => {});

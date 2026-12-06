@@ -1181,8 +1181,11 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
           if (!authorization.ok) return text(authorization.error, true);
           // 结构上不碰 Lead：不 resolveLead、不派发、不结算、不带问题——遥测与结论两条通道
           // 从工具层分开，send_to_lead 侧的任何进度语义都无从谈起。
-          const turnIdentity = ctx.sessionId
-            ? deps.captureWorkerTurnIdentity?.(ctx.sessionId)
+          // 工厂 ctx 在共享 MCP 环境下不带 sessionId（codex 4817555372）：
+          // 身份必须取自每调用的运行时会话，与授权同一来源。
+          const identitySessionId = resolveRuntimeMcpContext(ctx).sessionId;
+          const turnIdentity = identitySessionId
+            ? deps.captureWorkerTurnIdentity?.(identitySessionId)
             : undefined;
           const workerResolved = await resolveWorkerLink(deps, ctx, worker_id);
           if (!workerResolved.ok) return text(workerResolved.error, true);
@@ -1271,8 +1274,11 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
           // The host owns delivery and persistence. Resolving a recipient must
           // not bootstrap its remote Agent before the report can be retained.
           if (deps.dispatchInterAgentMessage) {
-            const turnIdentity = ctx.sessionId
-              ? deps.captureWorkerTurnIdentity?.(ctx.sessionId)
+            // 工厂 ctx 在共享 MCP 环境下不带 sessionId（codex 4817555372）：
+            // 身份必须取自每调用的运行时会话，与授权同一来源。
+            const identitySessionId = resolveRuntimeMcpContext(ctx).sessionId;
+            const turnIdentity = identitySessionId
+              ? deps.captureWorkerTurnIdentity?.(identitySessionId)
               : undefined;
             const resolved = await resolveWorkerLink(deps, ctx, worker_id);
             if (!resolved.ok) { options.onReportRejected?.(); return text(resolved.error, true); }
@@ -1343,8 +1349,11 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
                 code: 'REPORT_NOT_ACCEPTED', worker_id: link.workerId, lead_session_id: link.leadSessionId }, true);
             } finally { await finishReport?.(accepted, reportReceipt); }
           }
-          const turnIdentity = ctx.sessionId
-            ? deps.captureWorkerTurnIdentity?.(ctx.sessionId)
+          // 工厂 ctx 在共享 MCP 环境下不带 sessionId（codex 4817555372）：
+          // 身份必须取自每调用的运行时会话，与授权同一来源。
+          const identitySessionId = resolveRuntimeMcpContext(ctx).sessionId;
+          const turnIdentity = identitySessionId
+            ? deps.captureWorkerTurnIdentity?.(identitySessionId)
             : undefined;
           const resolved = await resolveLead(worker_id);
           if (!resolved.ok) return text(resolved.error, true);

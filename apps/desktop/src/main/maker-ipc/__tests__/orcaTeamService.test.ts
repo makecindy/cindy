@@ -2668,52 +2668,67 @@ describe('OrcaTeamService', () => {
 
   // 回滚恢复旧 assignment 槽位时必须同步还原 epoch（greptile 4817158130）：
   // 否则旧 assignment 卡在 link 等待中的回执会被误拒。
+  // greptile 4817529552：变异敏感版——两轮派活都走 accepted 边界，回执等待前
+  // 捕获身份传入 recordWorkerReport；删掉 epoch 还原本用例必须红。
   it('restores the assignment epoch on dispatch rollback so the live report still lands', async () => {
+    const acceptedCalls: Array<(() => void | Promise<void>) | undefined> = [];
+    const rollbackCalls: Array<(() => void | Promise<void>) | undefined> = [];
     const { deps, service } = createDeps({
       dispatchWorkerMessage: vi.fn(async (params) => {
-        if (params.message === '第二轮') {
-          return {
-            ok: false,
-            dispatchOutcome: {
-              kind: 'session-dispatch',
-              source: params.dispatchMeta.source,
-              dispatched: false,
-              reason: 'cancelled-before-dispatch',
-              context: params.dispatchMeta.context,
-              message: 'cancelled',
-            },
-          } satisfies DispatchWorkerMessageResult;
-        }
+        acceptedCalls.push(params.onAccepted);
+        rollbackCalls.push(params.onAcceptedRollback);
         return {
           ok: true,
-          mode: 'dispatched',
-          clientId: 'client-a',
+          mode: 'queued',
+          clientId: params.message === '第二轮' ? 'client-b' : 'client-a',
           dispatchOutcome: {
             kind: 'session-dispatch',
             source: params.dispatchMeta.source,
             dispatched: true,
+            wakeKind: 'queued',
           },
           targetTitle: 'Worker',
           targetLastUserSendAt: null,
         } satisfies DispatchWorkerMessageResult;
       }),
     });
-    await service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: '第一轮' });
+
+    // A：accepted 边界建 A_state（epoch 0）。
+    await service.dispatchWorkerTask({
+      targetSessionId: 'worker-session-1',
+      message: '第一轮',
+      dispatchMeta: { source: 'test-source', context: 'task-a' },
+    });
+    await acceptedCalls[0]?.();
+
+    // link 查询仅拦 record 这一次（第 1 次替换后调用）：构造「捕获身份 → 换槽
+    // 回滚 → 落账」的在途窗口，dispatch 链自己的 link 调用（第 2 次）直通。
+    let linkCalls = 0;
     let releaseLink!: () => void;
     const linkGate = new Promise<void>((resolve) => { releaseLink = resolve; });
     const originalLink = deps.getWorkerLinkBySessionId;
     deps.getWorkerLinkBySessionId = async (sessionId: string) => {
-      await linkGate;
+      linkCalls += 1;
+      if (linkCalls === 1) await linkGate;
       return originalLink(sessionId);
     };
-    // 回执 A 挂在 link 等待中，捕获的身份带着换槽前的 epoch。
-    const pending = service.recordWorkerReport('worker-session-1', { state: 'progress', summary: '旧进度' });
-    // 第二轮派活被接受换槽（epoch+1）后投递失败：回滚恢复 A 的槽位。
-    await service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: '第二轮' });
+    // 身份在等待之前捕获（真实路径：handler 入口捕获），带着换槽前的 epoch。
+    const identityA = service.captureWorkerTurnIdentity('worker-session-1');
+    const pending = service.recordWorkerReport('worker-session-1', { state: 'progress', summary: '旧进度' }, identityA);
+
+    // B：排队被接受换槽（epoch+1，A_state 存档）→ 投递失败回滚（epoch 必须还原）。
+    const second = service.dispatchWorkerTask({
+      targetSessionId: 'worker-session-1',
+      message: '第二轮',
+      dispatchMeta: { source: 'test-source', context: 'task-b' },
+    });
+    await second;
+    await acceptedCalls[1]?.();
+    await rollbackCalls[1]?.();
     releaseLink();
     await pending;
 
-    // 回滚还原了 epoch：A 的迟到回执必须仍然落账，而不是被误拒。
+    // 回滚还原了 epoch：A 的迟到回执（identity epoch=0）必须仍然落账。
     expect(deps.setWorkerLatestReport).toHaveBeenCalledWith(
       'worker-1', expect.objectContaining({ summary: '旧进度' }),
     );
