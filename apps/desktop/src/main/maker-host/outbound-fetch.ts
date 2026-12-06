@@ -112,9 +112,10 @@ const warnedOrigins = new Set<string>();
 const proxyDecisionCache = new Map<string, { raw: string | null; expiresAt: number }>();
 let directAgent: UndiciAgent | null = null;
 
-/** 重定向落到 loopback / 已知直连 origin 时用的直连池(与代理池同握手调优)。 */
+/** 重定向落到 loopback / 已知直连 origin 时用的直连池(与代理池同握手调优,禁用 H2 防 node:http2 OOM)。 */
 function getDirectAgent(): UndiciAgent {
   directAgent ??= new UndiciAgent({
+    allowH2: false,
     connect: { autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS },
   });
   return directAgent;
@@ -429,22 +430,30 @@ function createProxyDispatcher(
     // 自带 connector 无法复用 —— 那时 TLS 段退回默认握手参数。
     const tlsOptions =
       typeof connect === 'function'
-        ? { autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS }
+        ? { autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS, allowH2: false }
         : {
             ...((connect ?? {}) as Record<string, unknown>),
             ...(targetServername ? { servername: targetServername } : {}),
+            allowH2: false,
           };
     return new UndiciAgent({
       ...agentOptions,
+      allowH2: false,
       connect: createSocks5Connector(proxy, tlsOptions),
     });
   }
+  // 注意：不要在没有 targetServername 时传 `requestTls: { allowH2: false }`。
+  // undici ProxyAgent 在 `this[kRequestTls]` 为真时会直接取 `this[kRequestTls].servername`，
+  // 不再回退到 `opts.servername`，会导致常规代理 HTTPS 请求丢失 TLS SNI。
+  // 顶层 `allowH2: false` 已让 ProxyAgent 走内建的 `kConnectEndpointHTTP1`（固定 HTTP/1.1）。
   return new ProxyAgent({
     ...agentOptions,
+    allowH2: false,
     uri: proxy.url,
     ...(proxy.authHeader ? { token: proxy.authHeader } : {}),
     connect,
-    ...(targetServername ? { requestTls: { servername: targetServername } } : {}),
+    proxyTls: { allowH2: false },
+    ...(targetServername ? { requestTls: { servername: targetServername, allowH2: false } } : {}),
   });
 }
 
@@ -1005,7 +1014,9 @@ const outboundUndiciFetch: typeof undiciFetch = async (input, init) => {
     init as Parameters<typeof globalThis.fetch>[1],
   );
   const dispatcher = await resolveOutboundDispatcher(target, { signal });
-  if (!dispatcher) return undiciFetch(input, init);
+  if (!dispatcher) {
+    return undiciFetch(input, init?.dispatcher ? init : { ...init, dispatcher: getDirectAgent() });
+  }
   const request = await normalizeForUndici(
     input as Parameters<typeof globalThis.fetch>[0],
     init as Parameters<typeof globalThis.fetch>[1],
