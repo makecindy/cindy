@@ -354,6 +354,48 @@ describe('buildAllComputersUsageView & AllComputersUsageDashboard', () => {
       ['pc', [['kimi-coding', '50']]],
     ]);
   });
+
+  // Regression (review P2): when two computers mirror the same remote plan (or account-wide
+  // balance), a live (`!stale`) reading must win over a retained `stale: true` copy even when
+  // the stale copy sits inside a parent snapshot with a newer overall `updatedAtMs`.
+  it('prefers live remote mirrors and balances over retained stale copies from newer parent snapshots', () => {
+    const now = Date.now();
+    const newerParentWithStaleMirror = makeSnapshot({
+      updatedAtMs: now,
+      sources: [
+        makeSource({ id: 'remote:dev-c:openai', name: 'Codex · Dev C', value: '15', fill: 0.15, stale: true }),
+        makeSource({ id: 'cindy', kind: 'balance', logo: 'cindy', name: 'Cindy balance', value: '$1.00', unit: null, stale: true }),
+      ],
+    });
+    const slightlyOlderParentWithLiveMirror = makeSnapshot({
+      updatedAtMs: now - 30_000,
+      sources: [
+        makeSource({ id: 'remote:dev-c:openai', name: 'Codex · Dev C', value: '88', fill: 0.88 }),
+        makeSource({ id: 'cindy', kind: 'balance', logo: 'cindy', name: 'Cindy balance', value: '$24.00', unit: null }),
+      ],
+    });
+
+    const view = buildAllComputersUsageView({
+      version: 2,
+      accountId: 'user-a',
+      autoDeviceId: 'dev-a',
+      computers: [
+        { id: 'dev-a', name: 'Mac A' },
+        { id: 'dev-b', name: 'Mac B' },
+      ],
+      states: {
+        'dev-a': { kind: 'snapshot', receivedAtMs: now, deviceName: 'Mac A', snapshot: newerParentWithStaleMirror },
+        'dev-b': { kind: 'snapshot', receivedAtMs: now - 30_000, deviceName: 'Mac B', snapshot: slightlyOlderParentWithLiveMirror },
+      },
+    });
+
+    expect(view.planSections.map(s => [s.deviceId, s.sources.map(src => [src.id, src.value, Boolean(src.stale)])])).toEqual([
+      ['dev-b', [['remote:dev-c:openai', '88', false]]],
+    ]);
+    expect(view.balances.map(b => [b.key, b.source.value, Boolean(b.source.stale)])).toEqual([
+      ['cindy', '$24.00', false],
+    ]);
+  });
 });
 
 // UsageScreen interactive tests (unit, jsdom): verifies single-computer hides the switcher,

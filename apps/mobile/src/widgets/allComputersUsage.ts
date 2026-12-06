@@ -52,6 +52,16 @@ function isAccountWideBalance(source: Source): boolean {
   return source.id === 'cindy' || source.logo === 'cindy';
 }
 
+function isFresherSourceCandidate(
+  candidate: { stale: boolean; freshness: number; receivedAtMs: number },
+  existing: { stale: boolean; freshness: number; receivedAtMs: number } | undefined,
+): boolean {
+  if (!existing) return true;
+  if (candidate.stale !== existing.stale) return !candidate.stale;
+  if (candidate.freshness !== existing.freshness) return candidate.freshness > existing.freshness;
+  return candidate.receivedAtMs > existing.receivedAtMs;
+}
+
 function compareTokenCardCandidate(a: SnapshotEntry, b: SnapshotEntry): number {
   const scopeDiff = Number(b.snapshot.usage.scope === 'all') - Number(a.snapshot.usage.scope === 'all');
   if (scopeDiff !== 0) return scopeDiff;
@@ -128,9 +138,9 @@ export function buildAllComputersUsageView(store: UsageWidgetStore | null): AllC
   }
 
   // Cloud-shared (`share:<id>`) and uncovered remote mirror (`remote:<peer>:<id>`) subscriptions
-  // represent the same upstream source when multiple computers report the identical id; assign each
-  // id to the freshest snapshot that reported it so it renders once.
-  const dedupedOwner = new Map<string, { deviceId: string; freshness: number; receivedAtMs: number }>();
+  // represent the same upstream source when multiple computers report the identical id; prefer a
+  // live (`!stale`) reading over a retained stale copy before comparing snapshot freshness.
+  const dedupedOwner = new Map<string, { deviceId: string; stale: boolean; freshness: number; receivedAtMs: number }>();
   for (const entry of snapshotEntries) {
     const freshness = snapshotFreshness(entry.snapshot);
     for (const source of entry.snapshot.sources) {
@@ -139,13 +149,9 @@ export function buildAllComputersUsageView(store: UsageWidgetStore | null): AllC
       const isUncoveredRemote = remote != null
         && !(remote.peerId !== entry.deviceId && localSubscriptionIdsByDevice.get(remote.peerId)?.has(remote.localId));
       if (!source.id.startsWith('share:') && !isUncoveredRemote) continue;
-      const existing = dedupedOwner.get(source.id);
-      if (
-        !existing
-        || freshness > existing.freshness
-        || (freshness === existing.freshness && entry.receivedAtMs > existing.receivedAtMs)
-      ) {
-        dedupedOwner.set(source.id, { deviceId: entry.deviceId, freshness, receivedAtMs: entry.receivedAtMs });
+      const candidate = { stale: Boolean(source.stale), freshness, receivedAtMs: entry.receivedAtMs };
+      if (isFresherSourceCandidate(candidate, dedupedOwner.get(source.id))) {
+        dedupedOwner.set(source.id, { deviceId: entry.deviceId, ...candidate });
       }
     }
   }
@@ -180,9 +186,9 @@ export function buildAllComputersUsageView(store: UsageWidgetStore | null): AllC
     ? [...snapshotEntries].sort(compareTokenCardCandidate)[0]!
     : null;
 
-  // Account-wide Cindy balances deduplicate to the freshest snapshot; other balance sources stay
-  // per computer and carry the device name when the same source id appears on multiple computers.
-  const accountBalances = new Map<string, { source: Source; freshness: number; receivedAtMs: number; order: number }>();
+  // Account-wide Cindy balances deduplicate preferring live (`!stale`) and freshest snapshot;
+  // other balance sources stay per computer and carry the device name when ids collide.
+  const accountBalances = new Map<string, { source: Source; stale: boolean; freshness: number; receivedAtMs: number; order: number }>();
   const deviceBalances: { deviceId: string; deviceName: string; source: Source; order: number }[] = [];
   const deviceBalanceCount = new Map<string, number>();
   let order = 0;
@@ -194,15 +200,11 @@ export function buildAllComputersUsageView(store: UsageWidgetStore | null): AllC
       const itemOrder = order++;
       if (isAccountWideBalance(source)) {
         const existing = accountBalances.get(source.id);
-        if (
-          !existing
-          || freshness > existing.freshness
-          || (freshness === existing.freshness && entry.receivedAtMs > existing.receivedAtMs)
-        ) {
+        const candidate = { stale: Boolean(source.stale), freshness, receivedAtMs: entry.receivedAtMs };
+        if (isFresherSourceCandidate(candidate, existing)) {
           accountBalances.set(source.id, {
             source,
-            freshness,
-            receivedAtMs: entry.receivedAtMs,
+            ...candidate,
             order: existing?.order ?? itemOrder,
           });
         }
