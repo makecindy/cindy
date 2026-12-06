@@ -916,7 +916,7 @@ describe('sessionQuotaRouting projections', () => {
     expect(buildQuotaSwitchNotice({ lastRouteChange: switchedWindow, t: mockT })?.summary).toContain('Opus 4.6[1m]');
   });
 
-  it('matches a stable Claude selection to one dated receipt without merging pinned editions', () => {
+  it('keeps pinned Claude editions separate from a stable selection across switch history', () => {
     const providerId = 'anthropic';
     const stableModel = 'claude-haiku-4-5';
     const datedModel = 'claude-haiku-4-5-20251001';
@@ -938,14 +938,35 @@ describe('sessionQuotaRouting projections', () => {
       messages: [receiptMessage(opus, 0), datedReceipt], costDetails: [opus, haiku],
       sessionUsage: taskOverview(usd(3)), t: mockT,
     };
-    expect(buildProviderConsumptionSummary(input)?.segments).toMatchObject([
+    const stable = { ...haiku, model: stableModel };
+    expect(buildProviderConsumptionSummary({
+      ...input,
+      messages: [input.messages[0], { ...datedReceipt, turnUsageDetails: { ...datedReceipt.turnUsageDetails!, model: stableModel } }],
+      costDetails: [opus, stable],
+    })?.segments).toMatchObject([
       { role: 'current', label: 'Haiku 4.5', tokensText: '9.0k', costText: '$2.00', pending: false },
       { role: 'previous', tokensText: '1.0k', costText: '$1.00' },
     ]);
-    // A route change from the pinned edition leaves the receipt's ownership uncertain.
+    const pinnedToOpus: ChatMessage = {
+      clientId: 'earlier-pinned-selection',
+      role: 'assistant',
+      content: '',
+      createdAt: '2026-12-06T02:00:00Z',
+      systemCardType: 'agent-switch',
+      systemCardData: { fromModel: datedModel, toModel: opus.model, modelOnly: true },
+    };
+    const olderPinnedHistory = {
+      ...input,
+      messages: [{ ...datedReceipt, turnMoney: haiku.money }, pinnedToOpus, pricedReceiptMessage(opus, 0)],
+    };
+    const overview = { totalTokens: 10_000, consumptionSummary: null };
+    expect(projectSessionQuotaUsage(input)).toEqual(overview);
     expect(projectSessionQuotaUsage({
       ...input, lastRouteChange: { ...lastRouteChange, from: { ...lastRouteChange.from, model: datedModel } },
-    })).toEqual({ totalTokens: 10_000, consumptionSummary: null });
+    })).toEqual(overview);
+    for (const costDetails of [undefined, input.costDetails]) {
+      expect(projectSessionQuotaUsage({ ...olderPinnedHistory, costDetails })).toEqual(overview);
+    }
 
     const otherEdition = { ...haiku, model: 'claude-haiku-4-5-20251002' };
     const editions = { ...input, messages: [...input.messages, receiptMessage(otherEdition, 2)],

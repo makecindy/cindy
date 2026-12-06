@@ -631,7 +631,6 @@ function selectUsageGroups(
     modelId?: string | null;
     modelName?: string | null;
     modelIsDelegated?: boolean;
-    historyComplete: boolean;
     discountUsageKeys: ReadonlyMap<string, string>;
   },
   transition: QuotaRouteChange | null,
@@ -687,23 +686,16 @@ function selectUsageGroups(
   const hasMultipleModels = [...modelGroups.keys()].filter((key) => key.startsWith('m:')).length >= 2;
   if (!modelChanged && !hasMultipleModels) return null;
 
-  const matchingDates = [...modelGroups.keys()].filter((key) =>
+  // A dated receipt can belong to a pinned selection or the stable selection.
+  // Serving IDs alone cannot assign it to either one.
+  const hasAmbiguousEdition = [...modelGroups.keys()].some((key) =>
     key.startsWith('m:') && areDatedModelAliases(model, usageModelSelection(key.slice(2))),
   );
-  if (matchingDates.length) {
-    // Keep explicit editions separate. Only a stable selection with one attributable
-    // snapshot may borrow that snapshot's bucket.
-    const previousModel = usageModelSelection(transition?.from.model);
-    if (!selected.historyComplete || !providerKey || !providerGroups.has(providerKey) ||
-        matchingDates.length !== 1 || model.stableUsageId || modelGroups.has(modelKey) ||
-        (previousModelKey && areDatedModelAliases(model, previousModel))) {
-      return null;
-    }
-  }
+  if (hasAmbiguousEdition) return null;
   return {
     scope: 'model' as const,
     groups: modelGroups,
-    current: { key: matchingDates[0] ?? modelKey, label: modelLabel },
+    current: { key: modelKey, label: modelLabel },
     previousKey: previousModelKey,
     modelLabel,
   };
@@ -897,7 +889,7 @@ export function projectSessionQuotaUsage(input: {
   const selection = selectUsageGroups(
     facts, {
       provider: currentProvider, modelId: currentModelId, modelName: currentModelName,
-      modelIsDelegated: currentModelIsDelegated, historyComplete, discountUsageKeys,
+      modelIsDelegated: currentModelIsDelegated, discountUsageKeys,
     },
     latestQuotaRouteChange(lastRouteChange, messages), providerFor, t,
   );
