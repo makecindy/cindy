@@ -36,6 +36,7 @@ import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
 import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
 import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
 import { MAKER_CORE_SETTINGS_IPC } from './hostIpcEntries/makerCoreSettings.js';
+import { MAKER_GOAL_IPC } from './hostIpcEntries/makerGoal.js';
 import { MAKER_MCP_IPC } from './hostIpcEntries/makerMcp.js';
 import { MAKER_MEMORY_IPC } from './hostIpcEntries/makerMemory.js';
 import { MAKER_MODEL_FAVORITES_IPC } from './hostIpcEntries/makerModelFavorites.js';
@@ -209,6 +210,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-compaction': MAKER_COMPACTION_IPC,
   'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,
   'maker-core-settings': MAKER_CORE_SETTINGS_IPC,
+  'maker-goal': MAKER_GOAL_IPC,
   'maker-mcp': MAKER_MCP_IPC,
   'maker-memory': MAKER_MEMORY_IPC,
   'maker-model-favorites': MAKER_MODEL_FAVORITES_IPC,

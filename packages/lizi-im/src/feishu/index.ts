@@ -704,6 +704,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return outbound.getOpenerTrigger(userId);
   }
 
+  routesOwnerDmCard(userId: string): boolean {
+    return outbound.routesOwnerDmCard(userId);
+  }
+
   async sendInteractiveCard(
     userId: string,
     spec: InteractiveCardSpec,

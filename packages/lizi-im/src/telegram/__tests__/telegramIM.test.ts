@@ -4638,4 +4638,67 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
     expect(richWindow.map((e) => e.text)).toEqual(['Rich 最终回复']);
     await im2.dispose();
   });
+
+  // 生产入口与可观察结果：TelegramIM.routesOwnerDmCard + beginOutboundTurn + startStreamingText + sendInteractiveCard(deliverToOwnerDm) -> Telegram API sendMessage / editMessageText / deleteMessage 与群窗口记录。
+  // Bug 或规则依据：群/话题授权卡改投机器人所属用户的私聊后，群内保持同一条流式过程载体不提前定稿，最终仅发出一条完整回复并回挂原触发消息。
+  // 现有覆盖缺口：此前无测试覆盖 routesOwnerDmCard 判据及「单条群流式载体跨多次私聊授权后单条终稿收口」的完整传输链路。
+  // 最小失败输入与 tier：unit，群消息触发流式载体，期间向机器人所属用户的私聊发出 2 张授权卡并编辑原进度消息，最终定稿验证群内只有 1 条终稿且过程消息被删。
+  it('routesOwnerDmCard 识别群/话题并保持群流式载体跨连续私聊授权单条收口', async () => {
+    const events: IMMessageEvent[] = [];
+    const windowEntries: TelegramGroupWindowEntry[] = [];
+    im.onMessage((e) => events.push(e));
+    im.onGroupWindowMessage((e) => windowEntries.push(e));
+    await connect();
+    windowEntries.length = 0;
+
+    expect(im.routesOwnerDmCard('g/-100200')).toBe(true);
+    expect(im.routesOwnerDmCard('g/-100200/42')).toBe(true);
+    expect(im.routesOwnerDmCard('111')).toBe(false);
+
+    api.pushUpdates([
+      groupMessage({ text: '看一下这份 PDF', fromId: 111, messageId: 95, mentionBot: true }),
+    ]);
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    windowEntries.length = 0;
+
+    const lane = events[0].senderId;
+    const callOffset = api.calls.length;
+    const turn = im.beginOutboundTurn(lane);
+    const handle = await im.startStreamingText(lane, '⚙️ 工作中 · 1 项 · 0s', { turn });
+
+    const groupSendBefore = api.calls.slice(callOffset).filter(
+      (c) => (c.method === 'sendMessage' || c.method === 'sendRichMessage') && String(c.params.chat_id) === '-100200',
+    );
+    expect(groupSendBefore).toHaveLength(1);
+
+    // 连续两次权限提示改投机器人所属用户的私聊，群内不发新消息。
+    for (const tool of ['WebFetch', 'Bash']) {
+      await im.sendInteractiveCard(
+        lane,
+        { title: `授权 ${tool}`, body: `运行 ${tool}？`, buttons: [{ id: 'allow', label: '允许' }] },
+        { deliverToOwnerDm: true, ownerDmNote: '群聊里的任务需要你授权。', ownerDmSourceMessageId: events[0].messageId },
+      );
+      handle.replace(`⚙️ 工作中 · 1 项 · 2s\n> ⏳ 等待授权 · 需要你确认`);
+    }
+
+    const dmCards = api.calls.slice(callOffset).filter((c) => c.method === 'sendMessage' && String(c.params.chat_id) === '111');
+    expect(dmCards).toHaveLength(2);
+    expect(String(dmCards[0]!.params.text)).toContain('https://t.me/c/200/95');
+
+    // 终稿定稿：群内仅发出 1 条终稿并回挂原消息 95，同时删除过程消息。
+    await handle.finalize('最终总结：PDF 核心结论已整理完成。');
+    im.endOutboundTurn(turn);
+
+    const groupFinalSends = api.calls.slice(callOffset).filter(
+      (c) => (c.method === 'sendMessage' || c.method === 'sendRichMessage') && String(c.params.chat_id) === '-100200',
+    );
+    // 1 条过程消息 + 1 条终稿消息（过程消息随后被删除）。
+    expect(groupFinalSends).toHaveLength(2);
+    expect(groupFinalSends[1]!.params.reply_parameters).toEqual({
+      message_id: 95,
+      allow_sending_without_reply: true,
+    });
+    expect(api.calls.slice(callOffset).filter((c) => c.method === 'deleteMessage' && String(c.params.chat_id) === '-100200')).toHaveLength(1);
+    expect(windowEntries.map((e) => e.text)).toEqual(['最终总结：PDF 核心结论已整理完成。']);
+  });
 });

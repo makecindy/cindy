@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
   type CSSProperties,
 } from 'react';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type {
@@ -144,7 +145,7 @@ function HostedVoiceCall({
     light.pendingRemoteDesktopConfirmation ||
     light.pendingInputHandoff ||
     binding.attached ||
-    light.queuePaused ||
+    isQueueEffectivelyPaused(light) ||
     // Page-local reasons stay part of the live state, so Resume cannot outrun them.
     pageBlocked,
   );

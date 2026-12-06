@@ -45,7 +45,15 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
   tapWindowBroadcast: vi.fn(),
 }));
 
-vi.mock('../../device-link/invoke-context.js', () => ({ isDeviceLinkInvoke: () => true }));
+const invokeSource = vi.hoisted(() => vi.fn(() => true));
+vi.mock('../../device-link/invoke-context.js', () => ({ isDeviceLinkInvoke: invokeSource }));
+
+const updateLog = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn() }));
+vi.mock('../../logger.js', async (original) => {
+  const logger = await original<typeof import('../../logger.js')>();
+  return { ...logger, createLogger: (scope: string) => scope === 'maker-ipc:schedule'
+    ? { ...logger.createLogger(scope), ...updateLog } : logger.createLogger(scope) };
+});
 
 vi.mock('../../agent-island/service.js', () => ({
   getAgentIslandService: () => null,
@@ -316,4 +324,33 @@ describe('scheduled model selection IPC compatibility', () => {
       .rejects.toThrow(/shell syntax error/);
     expect(create).not.toHaveBeenCalled();
   });
+});
+
+// Exercise the registered IPC boundary: private error details must stay out of
+// diagnostics, while the caller still receives the exact result or exception.
+it('records one redacted outcome for each local edit only', async () => {
+  const saved = { name: 'private fixture' };
+  const failure = Object.assign(new Error('private details'), { code: 'private-code' });
+  const update = vi.fn().mockResolvedValue(saved).mockRejectedValueOnce(failure);
+  setSchedulerReady({ updateFromCurrent: update } as unknown as Scheduler, {} as never);
+  registerScheduleHandlers();
+  const edit = handlers.get('maker:schedule:update')!;
+  invokeSource.mockReturnValue(false);
+  updateLog.info.mockClear();
+  updateLog.warn.mockClear();
+  try {
+    await expect(edit(null, 'fixture', saved)).rejects.toBe(failure);
+    await expect(edit(null, '', saved)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(edit(null, 'fixture', saved)).resolves.toBe(saved);
+    invokeSource.mockReturnValue(true);
+    await expect(edit(null, 'fixture', saved)).resolves.toBe(saved);
+    const durationMs = expect.any(Number);
+    expect(updateLog.warn.mock.calls).toEqual([
+      ['maker:schedule:update', { outcome: 'rejected', durationMs, code: 'UNKNOWN' }],
+      ['maker:schedule:update', { outcome: 'rejected', durationMs, code: 'INVALID_PARAMS' }],
+    ]);
+    expect(updateLog.info.mock.calls).toEqual([['maker:schedule:update', { outcome: 'resolved', durationMs }]]);
+  } finally {
+    invokeSource.mockReturnValue(true);
+  }
 });
