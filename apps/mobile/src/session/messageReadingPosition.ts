@@ -1,30 +1,337 @@
+import { bookmarkHistoryReadingTail, historyReadingTailChanged, type HistoryReadingTail } from '@cindy/maker-shared/message-window';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import type { MobileHistoryAnchor } from './messageHistoryAnchor';
+import { registerBackgroundCacheFlusher } from './backgroundCacheFlushRegistry';
+import type { MobileHistoryAnchor, MobileHistoryAnchorCandidate } from './messageHistoryAnchor';
 
-export type MessageReadingPosition = { anchor: MobileHistoryAnchor | null; atEnd: boolean };
+export type MessageReadingPosition = {
+  anchor: MobileHistoryAnchor | null;
+  atEnd: boolean;
+  /** Source endpoint when the viewport was saved, independent of loaded details. */
+  readingTail?: HistoryReadingTail;
+};
+
+export function shouldRestoreMobileReadingPosition(
+  saved: MessageReadingPosition | undefined,
+  currentTail: HistoryReadingTail | undefined,
+): boolean {
+  if (!saved || saved.atEnd || !saved.anchor) return false;
+  return !historyReadingTailChanged(saved.readingTail, currentTail);
+}
+
+interface ReadingPositionStorage {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+  removeItem(key: string): Promise<void>;
+  getAllKeys(): Promise<readonly string[]>;
+}
+
+const STORAGE_PREFIX = 'xdt.mobileReadingPositions.v1.';
+const MAX_POSITIONS = 8;
+const WRITE_DELAY_MS = 400;
+const digest = (value: string) => bytesToHex(sha256(utf8ToBytes(value)));
+const storageKeyFor = (accountKey: string) => `${STORAGE_PREFIX}${digest(accountKey)}`;
+
+let storage: ReadingPositionStorage | undefined;
 let owner = getMobileAuthOwner();
+let storageEpoch = 0;
+let dirty = false;
+let writeTimer: ReturnType<typeof setTimeout> | undefined;
+let queue: Promise<void> = Promise.resolve();
+let hydration: { owner: typeof owner; epoch: number; done: Promise<void> } | undefined;
+const hydrationListeners = new Set<() => void>();
+const touched = new Set<string>();
 const positions = new Map<string, { device: string; session: string; value?: MessageReadingPosition }>();
+const bookmarkScopeKey = (device?: string, session?: string) => JSON.stringify([device, session]);
+
+export function installMessageReadingPositionStorage(port: ReadingPositionStorage | undefined): void {
+  storage = port;
+}
+
+export function subscribeMessageReadingPositionHydration(listener: () => void): () => void {
+  hydrationListeners.add(listener);
+  return () => { hydrationListeners.delete(listener); };
+}
+
+function notifyHydrationChanged(): void {
+  for (const listener of hydrationListeners) listener();
+}
+
+function enqueue(work: () => Promise<void>): Promise<void> {
+  queue = queue.then(work).catch(() => undefined);
+  return queue;
+}
+
+function syncOwner(): ReturnType<typeof getMobileAuthOwner> {
+  const current = getMobileAuthOwner();
+  if (owner !== current) {
+    if (writeTimer) {
+      clearTimeout(writeTimer);
+      writeTimer = undefined;
+    }
+    positions.clear();
+    touched.clear();
+    dirty = false;
+    storageEpoch += 1;
+    owner = current;
+  }
+  return current;
+}
+
+function schedulePersist(): void {
+  if (!storage || !owner.accountKey) return;
+  dirty = true;
+  if (!writeTimer) {
+    writeTimer = setTimeout(() => {
+      writeTimer = undefined;
+      void flushMessageReadingPositions();
+    }, WRITE_DELAY_MS);
+  }
+}
+
+function parseAnchorCandidate(raw: unknown): MobileHistoryAnchorCandidate | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const candidate = raw as Record<string, unknown>;
+  if (typeof candidate.key !== 'string' || !candidate.key
+    || typeof candidate.viewportOffset !== 'number' || !Number.isFinite(candidate.viewportOffset)) {
+    return null;
+  }
+  if (candidate.identityKey !== undefined && (typeof candidate.identityKey !== 'string' || !candidate.identityKey)) {
+    return null;
+  }
+  return {
+    key: candidate.key,
+    viewportOffset: candidate.viewportOffset,
+    ...(candidate.identityKey !== undefined ? { identityKey: candidate.identityKey } : {}),
+  };
+}
+
+function parseSavedPosition(raw: unknown): MessageReadingPosition | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const candidate = raw as Record<string, unknown>;
+  if (typeof candidate.atEnd !== 'boolean') return null;
+  let anchor: MobileHistoryAnchor | null = null;
+  if (candidate.anchor !== null) {
+    const base = parseAnchorCandidate(candidate.anchor);
+    if (!base) return null;
+    const rawFallbacks = (candidate.anchor as Record<string, unknown>).fallbacks;
+    let fallbacks: MobileHistoryAnchorCandidate[] | undefined;
+    if (rawFallbacks !== undefined) {
+      if (!Array.isArray(rawFallbacks)) return null;
+      const parsed: MobileHistoryAnchorCandidate[] = [];
+      for (const item of rawFallbacks.slice(0, 8)) {
+        const parsedItem = parseAnchorCandidate(item);
+        if (!parsedItem) return null;
+        parsed.push(parsedItem);
+      }
+      fallbacks = parsed;
+    }
+    anchor = fallbacks ? { ...base, fallbacks } : base;
+  }
+  let readingTail: HistoryReadingTail | undefined;
+  if (candidate.readingTail !== undefined) {
+    if (!candidate.readingTail || typeof candidate.readingTail !== 'object' || Array.isArray(candidate.readingTail)) {
+      return null;
+    }
+    const tail = candidate.readingTail as Record<string, unknown>;
+    const parsedTail: HistoryReadingTail = {};
+    if (tail.clientId !== undefined) {
+      if (typeof tail.clientId !== 'string' || !tail.clientId) return null;
+      parsedTail.clientId = tail.clientId;
+    }
+    if (tail.storedId !== undefined) {
+      if (typeof tail.storedId !== 'string' || !tail.storedId) return null;
+      parsedTail.storedId = tail.storedId;
+    }
+    if (tail.precedingClientId !== undefined) {
+      if (typeof tail.precedingClientId !== 'string' || !tail.precedingClientId) return null;
+      parsedTail.precedingClientId = tail.precedingClientId;
+    }
+    if (tail.precedingStoredId !== undefined) {
+      if (typeof tail.precedingStoredId !== 'string' || !tail.precedingStoredId) return null;
+      parsedTail.precedingStoredId = tail.precedingStoredId;
+    }
+    if (tail.range !== undefined) {
+      if (!tail.range || typeof tail.range !== 'object' || Array.isArray(tail.range)) return null;
+      const r = tail.range as Record<string, unknown>;
+      if (
+        typeof r.key !== 'string' || !r.key
+        || typeof r.firstId !== 'string' || !r.firstId
+        || typeof r.count !== 'number' || !Number.isFinite(r.count)
+        || (r.anchorClientId !== undefined && typeof r.anchorClientId !== 'string')
+      ) return null;
+      parsedTail.range = {
+        key: r.key,
+        firstId: r.firstId,
+        count: r.count,
+        ...(r.anchorClientId !== undefined ? { anchorClientId: r.anchorClientId } : {}),
+      };
+    }
+    if (!parsedTail.clientId && !parsedTail.storedId && !parsedTail.range) return null;
+    readingTail = parsedTail;
+  }
+  return readingTail ? { anchor, atEnd: candidate.atEnd, readingTail } : { anchor, atEnd: candidate.atEnd };
+}
+
+/** Hydrate persisted reading bookmarks for the active account without clobbering live writes/clears. */
+export function hydrateMessageReadingPositions(accountKey = getMobileAuthOwner().accountKey): Promise<void> {
+  const capturedOwner = syncOwner();
+  if (!storage || !accountKey || capturedOwner.accountKey !== accountKey) return queue;
+  const epoch = storageEpoch;
+  if (hydration?.owner === capturedOwner && hydration.epoch === epoch) return hydration.done;
+  const key = storageKeyFor(accountKey);
+  const ownerDigest = digest(accountKey);
+  const isCurrent = () => epoch === storageEpoch && getMobileAuthOwner() === capturedOwner;
+  const done = enqueue(async () => {
+    if (!storage || !isCurrent()) return;
+    let raw: string | null;
+    try {
+      raw = await storage.getItem(key);
+    } catch {
+      return;
+    }
+    if (!raw || !isCurrent()) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const saved = parsed as { version?: unknown; owner?: unknown; entries?: unknown };
+    if (saved.version !== 1 || saved.owner !== ownerDigest || !Array.isArray(saved.entries)) return;
+    const restored: Array<[string, { device: string; session: string; value: MessageReadingPosition }]> = [];
+    for (const item of saved.entries) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const entry = item as { device?: unknown; session?: unknown; value?: unknown };
+      if (typeof entry.device !== 'string' || !entry.device || typeof entry.session !== 'string' || !entry.session) continue;
+      const value = parseSavedPosition(entry.value);
+      if (!value) continue;
+      const entryKey = bookmarkScopeKey(entry.device, entry.session);
+      if (touched.has(entryKey) || touched.has(bookmarkScopeKey(entry.device))
+        || touched.has(bookmarkScopeKey(undefined, entry.session)) || touched.has(bookmarkScopeKey())) continue;
+      const existingEntry = positions.get(entryKey);
+      if (existingEntry) {
+        if (existingEntry.value === undefined) existingEntry.value = value;
+        continue;
+      }
+      restored.push([entryKey, { device: entry.device, session: entry.session, value }]);
+    }
+    if (!restored.length) return;
+    // Place restored entries ahead of any newer live writes so live writes stay most recent.
+    const existing = [...positions.entries()];
+    positions.clear();
+    for (const [entryKey, entry] of [...restored, ...existing]) {
+      positions.set(entryKey, entry);
+    }
+    while (positions.size > MAX_POSITIONS) positions.delete(positions.keys().next().value!);
+  }).then(() => {
+    if (hydration?.done === done) {
+      hydration = undefined;
+      notifyHydrationChanged();
+    }
+  });
+  hydration = { owner: capturedOwner, epoch, done };
+  notifyHydrationChanged();
+  return done;
+}
+
+/** Persist the current account's bounded reading bookmarks immediately. */
+export function flushMessageReadingPositions(): Promise<void> {
+  if (writeTimer) {
+    clearTimeout(writeTimer);
+    writeTimer = undefined;
+  }
+  const capturedOwner = syncOwner();
+  if (!storage || !capturedOwner.accountKey || !dirty) return queue;
+  const epoch = storageEpoch;
+  const key = storageKeyFor(capturedOwner.accountKey);
+  const ownerDigest = digest(capturedOwner.accountKey);
+  dirty = false;
+  return enqueue(async () => {
+    if (!storage || epoch !== storageEpoch || getMobileAuthOwner() !== capturedOwner) return;
+    const snapshot = [...positions.values()]
+      .filter((entry) => entry.value !== undefined)
+      .slice(-MAX_POSITIONS);
+    try {
+      if (snapshot.length) {
+        await storage.setItem(key, JSON.stringify({ version: 1, owner: ownerDigest, entries: snapshot }));
+      } else {
+        await storage.removeItem(key);
+      }
+    } catch {
+      if (epoch === storageEpoch && getMobileAuthOwner() === capturedOwner) dirty = true;
+    }
+  });
+}
+
+registerBackgroundCacheFlusher('reading-positions', flushMessageReadingPositions);
+
+/** Remove persisted bookmarks for one account (on switch) or all accounts (on logout). */
+export function clearPersistedMessageReadingPositions(accountKey?: string): Promise<void> {
+  const activeOwner = syncOwner();
+  if (!accountKey || activeOwner.accountKey === accountKey) {
+    if (writeTimer) {
+      clearTimeout(writeTimer);
+      writeTimer = undefined;
+    }
+    positions.clear();
+    touched.clear();
+    dirty = false;
+    storageEpoch += 1;
+  }
+  if (!storage) return queue;
+  return enqueue(async () => {
+    if (!storage) return;
+    try {
+      if (accountKey) {
+        await storage.removeItem(storageKeyFor(accountKey));
+      } else {
+        const keys = await storage.getAllKeys();
+        for (const key of keys) {
+          if (key.startsWith(STORAGE_PREFIX)) await storage.removeItem(key);
+        }
+      }
+    } catch {
+      // Best-effort cleanup; auth owner generation already isolates memory.
+    }
+  });
+}
 
 /** Small, account-scoped bookmarks only; message content stays in the existing history cache. */
 export function messageReadingPosition(device: string, session: string) {
-  const capturedOwner = getMobileAuthOwner();
-  if (owner !== capturedOwner) { positions.clear(); owner = capturedOwner; }
-  const key = JSON.stringify([device, session]);
+  const capturedOwner = syncOwner();
+  const key = bookmarkScopeKey(device, session);
   const entry = positions.get(key) ?? { device, session };
   positions.delete(key);
   positions.set(key, entry);
-  while (positions.size > 8) positions.delete(positions.keys().next().value!);
+  while (positions.size > MAX_POSITIONS) positions.delete(positions.keys().next().value!);
   const current = () => capturedOwner === getMobileAuthOwner() && positions.get(key) === entry;
   return {
     read: () => current() ? entry.value : undefined,
-    write: (value: MessageReadingPosition) => { if (current()) entry.value = value; },
+    isHydrating: () => current() && hydration?.owner === capturedOwner && hydration.epoch === storageEpoch,
+    write: (value: MessageReadingPosition) => {
+      if (!current()) return;
+      const tail = value.readingTail;
+      entry.value = tail?.hasEarlier ? { ...value, readingTail: bookmarkHistoryReadingTail(tail) } : value;
+      touched.add(key);
+      schedulePersist();
+    },
   };
 }
 
 export function clearMessageReadingPositions(device?: string, session?: string) {
+  syncOwner();
+  let removed = false;
   for (const [key, entry] of positions) {
     if ((device === undefined || device === entry.device) && (session === undefined || session === entry.session)) {
       positions.delete(key);
+      touched.add(key);
+      removed = true;
     }
   }
+  const pendingRead = hydration?.owner === owner && hydration.epoch === storageEpoch;
+  if (pendingRead || (device !== undefined && session !== undefined)) touched.add(bookmarkScopeKey(device, session));
+  if (removed || pendingRead) schedulePersist();
 }

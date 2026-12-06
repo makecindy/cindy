@@ -3,7 +3,9 @@ export default {
   real: 'ScheduleFormDialog, WebhookSourceFields, PluginEventSourceFields, translations and theme',
   notCovered: 'Fixture plugin catalog, listening status. No real plugin, event delivery, model execution or writes.',
   stubs: {
-    'src/renderer/contexts/AuthContext': { partial: 'export const useOptionalDataOwnerGeneration = () => 0; export const useOptionalAuthUser = () => null;' },
+    'src/renderer/contexts/AuthContext': {
+      partial: 'export const useAuth = () => ({ mode: "local", user: null, deviceId: null, dataOwnerId: null, dataOwnerGeneration: 0 });',
+    },
     'src/renderer/hooks/useAgentCapabilities': {
       partial: `export { getCachedCapabilities, evictDeviceCapabilities, prefetchDeviceCapabilities,
         refreshLocalCapabilities, useAgentCapabilities } from './scripts/fixtures/scheduler-trigger/catalog-hooks';`,

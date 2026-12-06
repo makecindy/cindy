@@ -110,3 +110,25 @@ it.each([7, 28, 59])('switches a stale Cron from the current %i-minute interval 
   fireEvent.click(screen.getByRole('button', { name: 'scheduler.chips.scheduleMenu.intervalMinutes' }));
   expect(onChange).not.toHaveBeenCalled();
 });
+
+// Issue 15195, regression: the popover closed only when the pointer landed on the outer
+// column, so the gap between the two cards and the empty area under the shorter
+// right-hand card — both owned by the inner two-column row — left it stuck open.
+// The row is the popover content's second child: the mode card, then the row.
+function scheduleChipColumns(): HTMLElement {
+  const content = screen.getByRole('dialog');
+  return content.firstElementChild!.children[1] as HTMLElement;
+}
+
+it('closes the schedule popover when the pointer lands on the two-column row', () => {
+  renderChip('30 9 * * *');
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  fireEvent.pointerDown(scheduleChipColumns());
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('keeps the schedule popover open when the pointer lands inside a card', () => {
+  renderChip('30 9 * * *');
+  fireEvent.pointerDown(screen.getByRole('textbox', { name: 'scheduler.chips.scheduleField.scheduleMinuteAria' }));
+  expect(screen.getByRole('dialog')).toBeTruthy();
+});

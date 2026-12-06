@@ -35,6 +35,7 @@ import {
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { isModelDisabled, isProviderDisabled } from '@cindy/model-providers';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../maker-host/provider-route.js';
+import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from '../maker-host/copilot-account-url.js';
 import { withOpenCodeGoSessionHeader } from '../maker-host/opencode-go-session.js';
 import { withProviderAppAttribution } from '../maker-host/provider-app-attribution.js';
 import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
@@ -2034,10 +2035,16 @@ function joinAnthropicMessagesPath(baseUrl: string): string {
 type ProviderWireTarget = {
   endpoint: string;
   headers?: Record<string, string>;
+  /** Lowercase names of code-injected public protocol headers exempt from secret redaction. */
+  publicHeaderNames?: ReadonlySet<string>;
   model: string;
   /** Messages requires max_tokens; the model's declared output limit when the caller sets none. */
   defaultMaxTokens?: number;
 };
+
+const NON_SECRET_REQUEST_HEADERS = new Set([
+  'content-type', 'accept', 'user-agent', 'anthropic-version', 'openai-beta',
+]);
 
 /** OpenAI Responses rejects `max_output_tokens` below this value. */
 const RESPONSES_MIN_OUTPUT_TOKENS = 16;
@@ -2101,9 +2108,15 @@ async function requestProviderHttpText(input: {
       if (!target) throw new UtilityTextExecutionError({ reason: 'request_failed' });
       return target;
     };
-    const secretsFor = (step: UtilityRequestStep) => Object.entries(targetFor(step).headers ?? {})
-        .filter(([name]) => !['content-type', 'accept', 'user-agent', 'anthropic-version', 'openai-beta'].includes(name.toLowerCase()))
+    const secretsFor = (step: UtilityRequestStep) => {
+      const target = targetFor(step);
+      return Object.entries(target.headers ?? {})
+        .filter(([name]) => {
+          const lower = name.toLowerCase();
+          return !NON_SECRET_REQUEST_HEADERS.has(lower) && !target.publicHeaderNames?.has(lower);
+        })
         .flatMap(([, value]) => [value, value.replace(/^[A-Za-z][A-Za-z0-9._-]*\s+/, '')]);
+    };
     const rejected = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
       observeRejectedResponse(response, step.wire, targetFor(step).model, secretsFor(step), [input.prompt, instructions]);
     const read = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
@@ -2590,10 +2603,27 @@ async function requestCustomProviderText(input: {
   credentialStillCurrent?: () => boolean | Promise<boolean>;
   routeStillCurrent?: () => boolean;
 }): Promise<string> {
+  // A token can select an account tier only for an official Copilot inference root.
+  const copilot = input.authStrategy === 'oauth-token'
+    && !input.requestPath
+    && /^https:\/\/api\.(?:(?:individual|business|enterprise)\.)?githubcopilot\.com(?:\/v1)?\/?$/i.test(input.baseUrl);
+  const baseUrl = copilot ? resolveCopilotAccountUrl(input.baseUrl, input.credential) : input.baseUrl;
+  const explicit = new Set(Object.keys(input.headers ?? {}).map(key => key.toLowerCase()));
   const headers: Record<string, string> = {
-    ...(input.headers ?? {}),
+    ...(copilot ? withCopilotInferenceHeaders(baseUrl, input.headers) : input.headers),
     'Content-Type': 'application/json',
   };
+  const publicHeaderNames = new Set<string>();
+  if (copilot) {
+    if (!explicit.has('x-initiator')) headers['X-Initiator'] = 'user';
+    if (!explicit.has('openai-intent')) headers['Openai-Intent'] = 'conversation-edits';
+    for (const key of Object.keys(headers)) {
+      const lower = key.toLowerCase();
+      if (!explicit.has(lower) && lower !== 'content-type' && lower !== 'authorization' && lower !== 'x-api-key') {
+        publicHeaderNames.add(lower);
+      }
+    }
+  }
   const wire: ProviderWire =
     input.wireProtocol === 'anthropic-messages'
       || (input.wireProtocol === undefined && input.agentKind === 'claude-code')
@@ -2624,14 +2654,16 @@ async function requestCustomProviderText(input: {
     targets: {
       [wire]: {
         endpoint: input.requestPath
-          ? appendProviderRequestPath(input.baseUrl, input.requestPath)
+          ? appendProviderRequestPath(baseUrl, input.requestPath)
           : wire === 'responses'
-            ? joinProxyPath(input.baseUrl, '/responses')
+            ? joinProxyPath(baseUrl, '/responses')
             : wire === 'chat-completions'
-              ? joinProxyPath(input.baseUrl, '/chat/completions')
-              : joinAnthropicMessagesPath(input.baseUrl),
+              ? joinProxyPath(baseUrl, '/chat/completions')
+              : joinAnthropicMessagesPath(baseUrl),
         headers,
+        ...(publicHeaderNames.size > 0 ? { publicHeaderNames } : {}),
         model: input.model,
+        ...(input.catalogModel?.maxOutput !== undefined ? { defaultMaxTokens: input.catalogModel.maxOutput } : {}),
       },
     },
     ...utilityRequestPlan({
@@ -2640,7 +2672,7 @@ async function requestCustomProviderText(input: {
       model: input.model,
       catalogModel: input.catalogModel,
       wire,
-      upstreamBase: input.baseUrl,
+      upstreamBase: baseUrl,
       // Unknown custom routes may reject optional fields from an otherwise compatible wire.
       minimalBodyFallback: true,
       disableReasoning: input.disableReasoning,

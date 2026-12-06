@@ -6,7 +6,7 @@ import { isPrHost } from '@cindy/maker-shared';
 
 export type GlabTokenResult =
   | { ok: true; token: string }
-  | { ok: false; reason: 'glab-missing' | 'glab-not-logged-in' | 'no-token' };
+  | { ok: false; reason: 'glab-missing' | 'glab-not-logged-in' | 'no-token'; authExpired?: boolean };
 
 const GLAB_CONFIG_MAX_BYTES = 64 * 1024;
 const GLAB_MAX_CONFIG_HOSTS = 16;
@@ -214,7 +214,7 @@ export function createGlabCliTokenSource(
     },
     rejectToken(host: string) {
       cache.set(host.toLowerCase(), {
-        result: { ok: false, reason: 'glab-not-logged-in' },
+        result: { ok: false, reason: 'glab-not-logged-in', authExpired: true },
         rejected: true,
         until: now() + 30_000,
       });
@@ -254,7 +254,7 @@ export async function readGitlabStatusToken(
   const token = (await readPlugin(host))?.trim() || null;
   if (scope !== ownerScope()) return { ok: false, reason: 'no-token' };
   if (token) return { ok: true, token };
-  if (cli.isRejected(host)) return { ok: false, reason: 'glab-not-logged-in' };
+  if (cli.isRejected(host)) return { ok: false, reason: 'glab-not-logged-in', authExpired: true };
   const local = await cli.readTokenDetailed(host);
   if (scope !== ownerScope()) return { ok: false, reason: 'no-token' };
   return local;

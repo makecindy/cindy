@@ -56,6 +56,7 @@ import {
   Plug,
   RotateCw,
   Sparkles,
+  Scissors,
   Target,
   UsersRound,
   X,
@@ -138,6 +139,7 @@ interface AtMentionPanelProps {
 const ACTION_ICONS: Partial<Record<ComposerSuggestionAction['id'], typeof Paperclip>> = {
   'retry-plugins': RotateCw,
   'attach-files': Paperclip,
+  'capture-screenshot': Scissors,
   'new-goal': Target,
   'plan-mode': ClipboardList,
   collaboration: UsersRound,

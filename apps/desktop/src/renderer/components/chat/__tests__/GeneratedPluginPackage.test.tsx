@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GeneratedPluginPackage } from '../GeneratedPluginPackage';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import * as placement from '@/features/right-sidebar/pluginPlacement';
+import * as taskTabs from '@/features/right-sidebar/lib/openPluginTaskTab';
 import { installInspectedGhostFromFile } from '@/cindy-brain/installFlow';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -68,16 +69,21 @@ function CurrentPath() {
   return <output>{useLocation().pathname}</output>;
 }
 
-it.each(['existing', 'sidebar', 'window', 'page', 'existing-panel', 'new-panel'] as const)(
+// D2: a task-only package forwards its click and verified revision to the accepting sidebar.
+// The existing cases only open persistent plugin views. tier: unit DOM.
+it.each(['existing', 'sidebar', 'window', 'page', 'existing-panel', 'new-panel', 'task'] as const)(
   'opens the installed plugin view in the expected place (%s)', async (target) => {
     const panel = target === 'existing-panel' || target === 'new-panel';
     const existing = target === 'existing' || target === 'existing-panel';
-    const manifest = { id: 'quiet', name: 'Quiet', version: '1', mainView: { html: 'main.html' },
+    const task = target === 'task';
+    const revision = 'd11380ed-5774-459d-b93e-b7ab6779c18f';
+    const manifest = { id: 'quiet', name: 'Quiet', version: '1',
+      ...(task ? { taskView: { html: 'task.html' } } : { mainView: { html: 'main.html' } }),
       ...(panel ? { panel: { position: 'right', html: 'panel.html' } } : {}),
     };
     const ghost = {
       manifest, namespace: 'local', namespaceState: 'confirmed', enabled: true,
-      approval: { state: 'approved' }, installedPackageSha256: 'digest',
+      approval: { state: 'approved', revision }, installedPackageSha256: 'digest',
     };
     __resetInstalledGhostsStoreForTest();
     vi.stubGlobal('electronAPI', { ghosts: {
@@ -88,6 +94,7 @@ it.each(['existing', 'sidebar', 'window', 'page', 'existing-panel', 'new-panel']
     const resolve = vi.spyOn(placement, 'resolvePluginOpenTarget').mockReturnValue(target === 'sidebar' || target === 'window' ? target : 'page');
     const sidebar = vi.spyOn(placement, 'openPluginInSidebar').mockResolvedValue();
     const popout = vi.spyOn(placement, 'openPluginInWindow').mockImplementation(() => {});
+    const taskOpen = vi.spyOn(taskTabs, 'openPluginTaskTab').mockResolvedValue();
     const container = document.createElement('div');
     const root = createRoot(container);
     try {
@@ -98,9 +105,14 @@ it.each(['existing', 'sidebar', 'window', 'page', 'existing-panel', 'new-panel']
         </MemoryRouter>,
       ));
       await act(async () => container.querySelector('button')!.click());
-      if (panel) expect(focus).toHaveBeenCalledWith(ghost, 'panel');
+      if (task) {
+        expect(focus).not.toHaveBeenCalled();
+        expect(taskOpen).toHaveBeenCalledExactlyOnceWith('test', '_ns__local__quiet', {
+          usageActivation: expect.objectContaining({ instanceId: '_ns__local__quiet', kind: 'task-view', source: 'user', revision }),
+        });
+      } else if (panel) expect(focus).toHaveBeenCalledWith(ghost, 'panel');
       else expect(focus).toHaveBeenCalledWith(ghost);
-      expect(resolve).toHaveBeenCalledTimes(existing || panel ? 0 : 1);
+      expect(resolve).toHaveBeenCalledTimes(existing || panel || task ? 0 : 1);
       expect(sidebar).toHaveBeenCalledTimes(target === 'sidebar' || target === 'new-panel' ? 1 : 0);
       if (target === 'new-panel') expect(sidebar).toHaveBeenCalledWith(ghost, 'panel');
       expect(popout).toHaveBeenCalledTimes(target === 'window' ? 1 : 0);

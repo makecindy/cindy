@@ -116,7 +116,7 @@ const ARCHIVE_DESCRIPTION =
   '适合"清理已完成/过期会话"。' +
   '建议先用 history/list_sessions 找到目标 session_id。' +
   BATCH_DESCRIPTION +
-  '失败码: NOT_FOUND / PRECONDITION_FAILED(目标已删除或生命周期受限) / NO_SESSION_CONTEXT / HOST_NOT_READY / INVALID_ARGS。';
+  '失败码: NOT_FOUND / PRECONDITION_FAILED(目标已删除、仍在运行或生命周期受限) / NO_SESSION_CONTEXT / HOST_NOT_READY / INVALID_ARGS。';
 
 const UNARCHIVE_DESCRIPTION =
   `批量取消归档 ${BRAND_NAME} 历史对话/session(把 status 置回 active,恢复到侧栏 active 列表)。` +

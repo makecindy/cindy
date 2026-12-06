@@ -95,6 +95,7 @@ vi.mock('../runners/_shared', () => ({
 }));
 
 import { MakerScheduleRunner } from '../runner.desktop';
+import * as billingHolds from '../billingHolds.js';
 import { resolveTeammateScheduleModel } from '../teammateScheduleModel';
 import { __testing as projectAutomation } from '../project-automation-loader';
 import { scheduleCreateToRow, schedulePatchToRow, scheduleToCamel } from '../../localDb/mapper';
@@ -146,6 +147,9 @@ function createSessionHarness(): FakeSessionHarness {
     send,
     setModel,
     setEffort,
+    getStatus: () => 'active',
+    hasStartedClosing: () => false,
+    manageAsyncUserQuestions: () => ({ questions: [] }),
     onEvent(listener: (event: AgentEvent) => void) {
       listeners.push(listener);
       return () => {
@@ -262,6 +266,7 @@ function createRunnerHarness(
     sdkSessionId?: string;
   } | null = null,
   opts: {
+    resolveBillingFallback?: ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveBillingFallback'];
     resolveInheritedModel?: ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveInheritedModel'];
     bootstrapSession?: ConstructorParameters<typeof MakerScheduleRunner>[0]['bootstrapSession'];
     sessionAlive?: boolean;
@@ -313,6 +318,7 @@ function createRunnerHarness(
   const runner = new MakerScheduleRunner({
     maker,
     bootstrapSession: opts.bootstrapSession,
+    resolveBillingFallback: opts.resolveBillingFallback,
     resolveInheritedModel: opts.resolveInheritedModel,
     getDb: () => ({}) as never,
     notifier,
@@ -396,7 +402,7 @@ describe('MakerScheduleRunner model selection', () => {
       const opts = await fireToCompletion(harness, h, baseSchedule({
         agentKind: 'codex', modelAgentKind: 'codex', model: 'gpt-saved', modelGroup: 'daily',
       })) as { model: string; modelGroupStart?: string };
-      expect(modelGroupStart.prepare).toHaveBeenCalledWith('daily', { keptModelName: 'gpt-saved', localOnly: false });
+      expect(modelGroupStart.prepare).toHaveBeenCalledWith('daily', { scheduled: true, keptModelName: 'gpt-saved', localOnly: false });
       expect(opts.model).toBe('gpt-picked');
       expect(opts.modelGroupStart).toBe('tok-1');
     });
@@ -444,10 +450,117 @@ describe('MakerScheduleRunner model selection', () => {
       expect(selections).not.toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
     });
 
+    // #12353 / unit: an existing mode task uses its persisted Pi connection. Its next
+    // fire must apply the configured replacement under the task lock before its single send.
+    it('dispatches a bound schedule once on the configured replacement for its held Pi connection', async () => {
+      const hold = vi.spyOn(billingHolds, 'scheduledBillingHold').mockImplementation(id =>
+        id === 'xai' ? { version: 'held', notified: false } : null);
+      try {
+        const h = createSessionHarness();
+        const backup = { agentKind: 'pi', model: 'backup-model', providerId: 'backup', effort: null, fastMode: false } as const;
+        Object.assign(h.session, { agentKind: 'pi', model: 'grok' });
+        mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'pi', model: 'grok', providerId: 'xai' });
+        let provider = 'xai';
+        mocks.getSessionProvider.mockImplementation(() => provider);
+        const fallback = vi.fn(async () => backup);
+        const harness = createRunnerHarness(h, { agentKind: 'pi', model: 'grok', workDir: '/work' }, {
+          sessionAlive: true, modelGroupStart: picked(), resolveBillingFallback: fallback,
+          resolveModelSelection: async choice => choice,
+          acquirePendingAgentSwitch: async (_id, _signal, selection) => {
+            expect(selection).toMatchObject(backup);
+            provider = selection!.providerId!;
+            await h.session.setModel(selection!.model, { providerId: provider });
+            return { release: () => {}, selection: selection! };
+          },
+        });
+        await fireToCompletion(harness, h, baseSchedule({
+          agentKind: 'pi', modelGroup: 'daily', targetSessionId: h.session.id,
+        }));
+        expect(fallback).toHaveBeenCalledWith(h.session.id, 'grok', 'xai');
+        expect(h.send).toHaveBeenCalledTimes(1);
+        expect(provider).toBe('backup');
+      } finally {
+        hold.mockRestore();
+      }
+    });
+
     it('runs the saved model on an existing task once the mode is deleted', async () => {
       const { modelGroupStart, selections } = await fireBound(false);
       expect(modelGroupStart.prepare).not.toHaveBeenCalled();
       expect(selections).toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
+    });
+
+    // 回归依据：合并供应商路由带 effort/fastMode 上下文新建任务时，runner 须把上下文交给 prepare 并保留返回 fastMode；
+    // validateModelSelection 在 modelGroup 兜底恰好为 ACP 时须先看 canRoute，且仅改 modelGroup 也须重校验。tier: unit。
+    it('forwards effort and fastMode context to modelGroupStart.prepare and keeps resolved fastMode', async () => {
+      const h = createSessionHarness();
+      const modelGroupStart = {
+        prepare: vi.fn(async () => ({
+          route: {
+            agentKind: 'codex' as const,
+            model: 'gpt-6.2-sol',
+            providerId: 'openai-b',
+            effort: 'xhigh',
+            fastMode: 'ultrafast' as const,
+            agentDeviceId: null,
+          },
+          token: 'tok-fast',
+        })),
+        canRoute: vi.fn(async () => true),
+        exists: vi.fn(async () => true),
+      };
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-saved', workDir: '/work' }, {
+        modelGroupStart, resolveModelSelection: async (choice) => choice,
+      });
+      const opts = await fireToCompletion(harness, h, baseSchedule({
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.2-sol',
+        effort: 'xhigh',
+        fastMode: 'ultrafast',
+        modelGroup: 'src:auto:openai:gpt-6.2-sol',
+      })) as { model: string; effort?: string; fastMode?: boolean | 'ultrafast'; modelGroupStart?: string };
+      expect(modelGroupStart.prepare).toHaveBeenCalledWith('src:auto:openai:gpt-6.2-sol', {
+        scheduled: true,
+        keptModelName: 'gpt-6.2-sol',
+        localOnly: false,
+        context: { effort: 'xhigh', fastMode: 'ultrafast' },
+      });
+      expect(opts.model).toBe('gpt-6.2-sol');
+      expect(opts.effort).toBe('xhigh');
+      expect(opts.fastMode).toBe('ultrafast');
+      expect(opts.modelGroupStart).toBe('tok-fast');
+    });
+
+    it('admits a modelGroup schedule via canRoute even when its fallback is an unavailable ACP engine, and re-validates on modelGroup-only edits', async () => {
+      const h = createSessionHarness();
+      const canRoute = vi.fn(async () => true);
+      const admitPluginEngine = vi.fn(() => { throw new Error('ACP fallback unavailable'); });
+      const harness = createRunnerHarness(h, null, {
+        modelGroupStart: { ...picked(), canRoute },
+        admitPluginEngine,
+      });
+      const acpGrouped = baseSchedule({
+        agentKind: 'acp',
+        modelAgentKind: 'acp',
+        providerId: 'acp-plugin:_ns__local__demo:demo',
+        model: 'demo-model',
+        modelGroup: 'src:auto:antigravity:demo-model',
+      });
+      await expect(harness.runner.validateModelSelection(acpGrouped)).resolves.toBeUndefined();
+      expect(canRoute).toHaveBeenCalledWith('src:auto:antigravity:demo-model', { localOnly: false });
+      expect(admitPluginEngine).not.toHaveBeenCalled();
+
+      // When only modelGroup changes on update, validation must re-run and reject if both canRoute and fallback fail.
+      canRoute.mockResolvedValueOnce(false);
+      await expect(
+        harness.runner.validateModelSelection(
+          { ...acpGrouped, modelGroup: 'src:auto:antigravity:other-model' },
+          acpGrouped,
+        ),
+      ).rejects.toThrow('ACP fallback unavailable');
+      expect(canRoute).toHaveBeenLastCalledWith('src:auto:antigravity:other-model', { localOnly: false });
+      expect(admitPluginEngine).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -698,17 +811,23 @@ describe('MakerScheduleRunner model selection', () => {
         { agentKind: 'codex', status: 'active', source: 'desktop' }, 'acp', 'other-mac',
       )).not.toThrow();
 
-      const cases: Array<[Parameters<typeof assertScheduledHarnessSupported>[0], Parameters<typeof assertScheduledHarnessSupported>[1], string | null]> = [
+      const allowedCases: Array<[Parameters<typeof assertScheduledHarnessSupported>[0], Parameters<typeof assertScheduledHarnessSupported>[1], string | null]> = [
         [{ agentKind: 'acp', status: 'active', source: 'bot' }, 'codex', null],
         [{ agentKind: 'codex', status: 'active', source: 'bot' }, 'acp', null],
-        [{ agentKind: 'codex', status: 'active', source: 'desktop', remoteHostId: 'ssh-1' }, 'acp', null],
         [{ agentKind: 'acp', status: 'active', source: 'desktop', orcaRole: 'worker' }, 'codex', null],
         [{ agentKind: 'codex', status: 'active', source: 'desktop', orcaRole: 'lead' }, 'acp', null],
         [{ agentKind: 'codex', status: 'active', source: 'im' }, 'acp', null],
+      ];
+      for (const [target, nextKind, nextDevice] of allowedCases) {
+        expect(() => assertScheduledHarnessSupported(target, nextKind, nextDevice)).not.toThrow();
+      }
+
+      const refusedCases: Array<[Parameters<typeof assertScheduledHarnessSupported>[0], Parameters<typeof assertScheduledHarnessSupported>[1], string | null]> = [
+        [{ agentKind: 'codex', status: 'active', source: 'desktop', remoteHostId: 'ssh-1' }, 'acp', null],
         [{ agentKind: 'acp', status: 'active', source: 'desktop', agentDeviceId: sharedTaskGuestPeer('task-1', 'member-1', 'peer-1') }, 'codex', null],
         [{ agentKind: 'codex', status: 'active', source: 'desktop' }, 'acp', providerShareGuestPeer('share-1', 'member-1', 'peer-2')],
       ];
-      for (const [target, nextKind, nextDevice] of cases) {
+      for (const [target, nextKind, nextDevice] of refusedCases) {
         expect(() => assertScheduledHarnessSupported(target, nextKind, nextDevice)).toThrow();
       }
     });
@@ -1191,14 +1310,14 @@ describe('MakerScheduleRunner model selection', () => {
       const schedule = baseSchedule({ agentKind: 'codex', modelAgentKind: 'pi', model: 'shared-model',
         targetSessionId: h.session.id, persistentSession: true, effort: 'ultra', fastMode: true });
       let row = scheduleCreateToRow(schedule) as Parameters<typeof scheduleToCamel>[0];
+      const updateRow = vi.fn(async (_id: string, patch: Partial<Schedule>) => {
+        row = { ...row, ...schedulePatchToRow(patch) };
+        return scheduleToCamel(row);
+      });
       const scheduler = new Scheduler({ runner: harness.runner, storage: {
         get: async () => scheduleToCamel(row),
-        update: async (_id: string, patch: Partial<Schedule>) => {
-          row = { ...row, ...schedulePatchToRow(patch) };
-          return scheduleToCamel(row);
-        },
+        update: updateRow,
       } as unknown as ScheduleStorage });
-      const update = vi.spyOn(scheduler, 'update');
       harness.runner.attachScheduler(scheduler);
       const saved = structuredClone(schedule);
       const opts = await fireToCompletion(harness, h, schedule);
@@ -1211,9 +1330,14 @@ describe('MakerScheduleRunner model selection', () => {
       expect(h.setEffort.mock.calls.flat()).not.toContain('low');
       expect(schedule).toEqual(saved);
       expect(release).toHaveBeenCalledTimes(1);
+      const bindingWrites = updateRow.mock.calls
+        .filter(([, patch]) => Object.hasOwn(patch, 'targetSessionId'))
+        .map(([id, patch]) => [id, patch.targetSessionId]);
+      expect(bindingWrites).toEqual(status === 'active' ? [] : [
+        [schedule.id, undefined], [schedule.id, h.session.id],
+      ]);
+      expect((await scheduler.get(schedule.id))?.targetSessionId).toBe(h.session.id);
       if (status !== 'active') {
-        expect(update).toHaveBeenCalledWith(schedule.id, { targetSessionId: undefined });
-        expect((await scheduler.get(schedule.id))?.targetSessionId).toBe(h.session.id);
         expect(harness.createSession.mock.calls[0][0].id).not.toBe(schedule.targetSessionId);
       }
     });
@@ -1452,7 +1576,8 @@ describe('MakerScheduleRunner model selection', () => {
     });
     await fireToCompletion(harness, h, baseSchedule({ agentKind: 'pi', model: h.session.model }));
     expect(transaction).toHaveBeenCalledWith('scheduler-session', h.session.model, 'byom-b',
-      { model: h.session.model, providerId: null }, { refreshPiConfiguration: true, source: 'agent' });
+      { model: h.session.model, providerId: null },
+      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true });
     expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(listener.mock.invocationCallOrder[0]);
     expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(h.send.mock.invocationCallOrder[0]);
     expect(harness.closeSession).not.toHaveBeenCalledWith('scheduler-session', 'runtime-refresh');
@@ -1614,6 +1739,27 @@ describe('MakerScheduleRunner model selection', () => {
         expect(await harness.runner.fire(task, createFireContext())).toMatchObject({ skipped: true, sessionId: 'scheduler-session' });
       }
       expect(h.send).toHaveBeenCalledTimes(calls);
+    });
+
+    // Unit, #15631: a normal bound fire owns the remote model call through its single send.
+    // A local-only scheduler fixture could not detect a dropped ownership guard.
+    it('passes the current fire guard to the remote model switch before sending once', async () => {
+      const h = createSessionHarness();
+      Object.assign(h.session, { agentDeviceId: 'executor' });
+      const harness = createRunnerHarness(h, HEARTBEAT_META, { sessionAlive: true, resolveModelSelection: async route => route });
+      const ctx = createFireContext();
+      const canDispatch = vi.fn(() => true);
+      const task = baseSchedule({ model: 'claude-opus-4-8', targetSessionId: h.session.id });
+      const fire = harness.runner.fire(task, { ...ctx, canDispatch });
+      await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+      const options = h.setModel.mock.calls[0]?.[1] as { assertScheduledModelCurrent(): void };
+      expect(options.assertScheduledModelCurrent).not.toThrow();
+      canDispatch.mockReturnValueOnce(false);
+      expect(options.assertScheduledModelCurrent).toThrow('no longer current');
+      h.emit({ type: 'done', data: {} });
+      await fire;
+      expect(h.setModel).toHaveBeenCalledOnce();
+      expect(h.send).toHaveBeenCalledOnce();
     });
 
     it('schedule.model 显式设置时优先于绑定 session 的 meta.model，并同步给运行时 + 落库', async () => {
@@ -2403,7 +2549,7 @@ describe('MakerScheduleRunner model selection', () => {
       }));
       expect(transaction).toHaveBeenCalledWith('scheduler-session', 'new-model', 'byom-b',
         { model: 'old-model', providerId: 'byom-a' },
-        { refreshPiConfiguration: true, source: 'agent' });
+        { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true });
       expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(
         harness.createSession.mock.invocationCallOrder[0]);
       expect(harness.createSession).toHaveBeenCalledWith(expect.objectContaining({
@@ -2605,6 +2751,36 @@ describe('MakerScheduleRunner model selection', () => {
       expect(h.setModel).toHaveBeenCalledWith('gpt-5.6-sol', { providerId: 'byom-a' });
       expect(h.setModel.mock.invocationCallOrder[0]).toBeLessThan(
         h.send.mock.invocationCallOrder[0],
+      );
+    });
+
+    it.each([
+      { override: { model: 'gpt-5.6-sol', providerId: 'byom-a' }, consented: true },
+      { override: { providerId: 'byom-a' }, consented: true },
+      { override: { effort: 'high' as const }, consented: false },
+      { override: {}, consented: false },
+    ])('passes saved-model consent to the Pi window transaction only for an explicit route: %j', async ({ override, consented }) => {
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', providerId: 'byom-a' });
+      mocks.getSessionProvider.mockReturnValue('byom-a');
+      const h = createSessionHarness();
+      Object.assign(h.session, { agentKind: 'pi', model: 'gpt-5.6-sol' });
+      const applyPiModelSelectionUnderLock = vi.fn(async () => ({ status: 'applied' as const }));
+      const harness = createRunnerHarness(
+        h,
+        { model: 'gpt-5.6-sol', workDir: '/work', sdkSessionId: 'sdk-pi-1' },
+        { sessionAlive: true, applyPiModelSelectionUnderLock },
+      );
+
+      await fireToCompletion(harness, h, baseSchedule({
+        agentKind: 'pi',
+        ...override,
+        targetSessionId: 'scheduler-session',
+      }));
+
+      expect(applyPiModelSelectionUnderLock).toHaveBeenCalledWith(
+        'scheduler-session', 'gpt-5.6-sol', 'byom-a',
+        expect.anything(),
+        expect.objectContaining({ applyingUnattendedSelection: consented }),
       );
     });
 
@@ -2884,6 +3060,7 @@ describe('MakerScheduleRunner model selection', () => {
         sessionId: 'scheduler-session',
         deferred: true,
         deferRetryMs: 90_000,
+        deferReason: 'session-running',
       });
       expect(harness.closeSession).not.toHaveBeenCalled();
       expect(harness.createSession).not.toHaveBeenCalled();
@@ -2958,6 +3135,7 @@ describe('MakerScheduleRunner model selection', () => {
         sessionId: 'scheduler-session',
         deferred: true,
         deferRetryMs: 90_000,
+        deferReason: 'session-running',
       });
       expect(harness.closeSession).not.toHaveBeenCalled();
       expect(harness.createSession).not.toHaveBeenCalled();
@@ -3080,7 +3258,7 @@ describe('Bot project schedule model inheritance', () => {
     await fireToCompletion(harness, h, review({ persistentSession: true, targetSessionId: 'scheduler-session' }));
     expect(acquire).toHaveBeenCalledWith('scheduler-session', expect.any(AbortSignal), expect.objectContaining({
       agentKind: 'codex', model: 'new-model', providerId: 'openai', agentDeviceId: 'remote', effort: 'high',
-    }));
+    }), undefined, expect.any(Function));
   });
 
   // An ordinary project may use the same ID. Missing project files must keep its old defaults.

@@ -4,8 +4,14 @@
  * （模式同 providerDiagnostics.test.ts）。
  */
 
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { configureCodexCatalogBinary } from '../../agent-binaries/codexCatalogVersion.js';
 import { describe, it, expect, vi } from 'vitest';
+import codexPackage from '../../../../../../tools/codex-package/latest.json';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
+import * as appSessionState from '../../appSessionState.js';
 import { acceptsModelSourceSnapshot, modelSourceRequestSignature } from '../model-source-snapshots.js';
 
 import {
@@ -28,11 +34,46 @@ function fakeResponse(status: number, body: string): Response {
 }
 
 describe('implicit Codex model manifests', () => {
+  // #14714: a successful response can hide newer models when the selector is stale.
+  it.each([undefined, 'https://relay.example/team/v1/models?client_version=0.147.0'])(
+    'refreshes the Sub2API preset catalog for the packaged runtime (%s)', async modelsUrl => {
+      const fetcher = vi.fn(async url => {
+        const current = String(url) === `https://relay.example/team/v1/models?client_version=${codexPackage.version}`;
+        return fakeResponse(200, JSON.stringify({ models: [{ slug: current ? 'gpt-6.2-sol' : 'gpt-5.6-sol' }] }));
+      });
+      const result = await fetchProviderModels(spec({ agent: 'pi', catalogPresetId: 'sub2api',
+        baseUrl: 'https://relay.example/team/v1', wireProtocol: 'openai-responses', modelsUrl }), fetcher);
+      expect(result).toMatchObject({ ok: true, models: [{ id: 'gpt-6.2-sol' }] });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    });
+  // #14715: an independently updated managed package can be newer than the application.
+  it('discovers current models after the selected Codex package changes', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'cindy-codex-catalog-'));
+    try {
+      await writeFile(path.join(root, 'codex-package.json'), JSON.stringify({ version: '0.167.2', entrypoint: 'bin/codex' }));
+      configureCodexCatalogBinary(() => path.join(root, 'bin', 'codex'));
+      const fetcher = vi.fn(async url => fakeResponse(200, JSON.stringify({
+        models: [{ slug: new URL(String(url)).searchParams.get('client_version') === '0.167.2' ? 'gpt-6.2-sol' : 'gpt-5.6-sol' }],
+      })));
+      for (const route of [
+        { agent: 'codex' as const },
+        { agent: 'pi' as const, catalogPresetId: 'sub2api' },
+        { agent: 'claude-code' as const, catalogPresetId: 'sub2api', modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0' },
+      ]) {
+        const result = await fetchProviderModels(spec({ ...route, baseUrl: 'https://relay.example/v1' }), fetcher);
+        expect(result.models?.map(model => model.id)).toEqual(['gpt-6.2-sol']);
+      }
+      expect(fetcher).toHaveBeenCalledTimes(3);
+    } finally {
+      configureCodexCatalogBinary(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   it('requests the Codex capability view only for an implicit Codex Responses catalog', () => {
     expect(buildModelsFetchRequest(spec({ agent: 'codex', wireProtocol: 'openai-responses' })).url)
-      .toBe('https://api.acme.example/anthropic/v1/models?client_version=0.147.0');
+      .toBe(`https://api.acme.example/anthropic/v1/models?client_version=${codexPackage.version}`);
     expect(buildModelsFetchRequest(spec({ agent: 'codex' })).url)
-      .toBe('https://api.acme.example/anthropic/v1/models?client_version=0.147.0');
+      .toBe(`https://api.acme.example/anthropic/v1/models?client_version=${codexPackage.version}`);
     expect(buildModelsFetchRequest(spec({ agent: 'codex', wireProtocol: 'openai-chat' })).url)
       .toBe('https://api.acme.example/anthropic/v1/models');
     expect(buildModelsFetchRequest(spec({ agent: 'claude-code', wireProtocol: 'openai-responses' })).url)
@@ -58,7 +99,7 @@ describe('implicit Codex model manifests', () => {
     );
     expect(result).toMatchObject({ ok: true, models: [{ id: 'gpt-6.1-sol-oneai' }] });
     expect(calls).toEqual([
-      'https://api.acme.example/anthropic/v1/models?client_version=0.147.0',
+      `https://api.acme.example/anthropic/v1/models?client_version=${codexPackage.version}`,
       'https://api.acme.example/anthropic/v1/models',
     ]);
   });
@@ -397,7 +438,7 @@ describe('buildModelsFetchRequest', () => {
     const result = await fetchProviderModels(spec({ agent: 'codex',
       baseUrl: 'https://sub2api.example/backend-api/codex', wireProtocol: 'openai-responses',
     }), async (url, init) => {
-      expect(url).toBe('https://sub2api.example/backend-api/codex/models?client_version=0.147.0');
+      expect(url).toBe(`https://sub2api.example/backend-api/codex/models?client_version=${codexPackage.version}`);
       expect(init?.headers).toMatchObject({ authorization: 'Bearer sk-test' });
       return fakeResponse(200, JSON.stringify({ models: [{ slug: 'gpt-6-sol',
         supported_reasoning_levels: [{ effort: 'high' }, { effort: 'max' }], default_reasoning_level: 'high',
@@ -475,6 +516,12 @@ describe('buildModelsFetchRequest', () => {
     expect(
       buildModelsFetchRequest(spec({ modelsUrl: 'https://api.moonshot.cn/v1/models' })).url,
     ).toBe('https://api.acme.example/anthropic/v1/models');
+    expect(buildModelsFetchRequest(spec({ catalogPresetId: 'sub2api',
+      modelsUrl: 'https://catalog.example/v1/models?client_version=0.147.0&tenant=a' })).url)
+      .toBe('https://api.acme.example/anthropic/v1/models');
+    expect(buildModelsFetchRequest(spec({ catalogPresetId: 'sub2api',
+      modelsUrl: 'https://previous.example/v1/models?client_version=0.147.0' })).url)
+      .toBe('https://api.acme.example/anthropic/v1/models');
   });
 
   it('cc wire sends anthropic-version + x-api-key + Bearer; codex wire sends Bearer only', () => {
@@ -809,7 +856,7 @@ it.each([404, 405])('falls back from an explicit manifest after %i', async statu
     .mockResolvedValueOnce(fakeResponse(200, '{"data":[{"id":"grok-4.7","reasoningEfforts":["low","high"]}]}'));
   const modelsUrl = 'https://relay.example/proxy/v1/models?client_version=0.147.0&tenant=test';
   const result = await fetchProviderModels(spec({ agent: 'codex', wireProtocol: 'openai-responses',
-    baseUrl: 'https://relay.example/proxy/v1', modelsUrl }), fetcher);
+    baseUrl: 'https://relay.example/proxy/v1', catalogPresetId: 'sub2api', modelsUrl }), fetcher);
   expect(result).toMatchObject({ ok: true, models: [{ id: 'grok-4.7', discoveredMetadata: { efforts: ['low', 'high'] } }] });
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(String(fetcher.mock.calls[0][0])).toBe(modelsUrl);
@@ -819,7 +866,8 @@ it.each([404, 405])('falls back from an explicit manifest after %i', async statu
 
 it.each([401, 403, 429, 503])('does not disguise manifest authorization or availability failures (%i)', async status => {
   const fetcher = vi.fn(async () => fakeResponse(status, '{}'));
-  const result = await fetchProviderModels(spec({ modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0' }), fetcher);
+  const result = await fetchProviderModels(spec({ baseUrl: 'https://relay.example/v1', catalogPresetId: 'sub2api',
+    modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0' }), fetcher);
   expect(result.ok).toBe(false);
   expect(fetcher).toHaveBeenCalledOnce();
 });
@@ -839,6 +887,74 @@ describe('ElevenLabs catalog authentication', () => {
     expect(custom.init.headers).toEqual({ authorization: 'Bearer fake-key' });
     const noAuth = buildModelsFetchRequest(spec({ baseUrl: 'https://api.elevenlabs.io/v1', apiKey: undefined, authMethod: 'none', headers: { 'Xi-Api-Key': 'stale' } }));
     expect(noAuth.init.headers).toEqual({});
+  });
+});
+
+describe('Command Code public catalog', () => {
+  const modelsUrl = 'https://api.commandcode.ai/provider/v1/models';
+
+  it('returns only models served by each bundled runtime without claiming account inventory', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find(entry => entry.id === 'command-code')!;
+    const fetchImpl = vi.fn(async () => Response.json({ data: [
+      { id: 'claude-sonnet-5-5', supported_endpoints: ['/messages'] },
+      { id: 'vendor/chat-only', supported_endpoints: ['/chat/completions'] },
+      { id: 'vendor/portable', supported_endpoints: ['/chat/completions', '/responses'] },
+    ] }));
+    const agents = ['claude-code', 'codex', 'pi'] as const;
+    const results = await Promise.all(agents.map(agent => {
+      const runtime = preset.runtimes[agent]!;
+      return fetchProviderModels(spec({ agent, baseUrl: runtime.baseUrl, modelsUrl: runtime.modelsUrl,
+        wireProtocol: runtime.wireProtocol }), fetchImpl);
+    }));
+
+    expect(results.map(result => ({
+      ok: result.ok, complete: result.complete, ids: result.models?.map(model => model.id),
+    }))).toEqual([
+      { ok: true, complete: false, ids: ['claude-sonnet-5-5'] },
+      { ok: true, complete: false, ids: ['vendor/portable'] },
+      { ok: true, complete: false, ids: ['vendor/chat-only', 'vendor/portable'] },
+    ]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not share a pending read across active owner generations', async () => {
+    const owner = vi.spyOn(appSessionState, 'activeOwnerScopeKey').mockReturnValue('cloud:owner-a:1');
+    const oldStarted = Promise.withResolvers<void>();
+    const oldResponse = Promise.withResolvers<Response>();
+    function response(id: string) {
+      return Response.json({ data: [{ id, supported_endpoints: ['/messages'] }] });
+    }
+    const transport = vi.fn(async () => response('vendor/current-view'))
+      .mockImplementationOnce(() => {
+        oldStarted.resolve();
+        return oldResponse.promise;
+      });
+    const request = spec({ baseUrl: 'https://api.commandcode.ai/provider', modelsUrl });
+    try {
+      const previous = fetchProviderModels(request, transport);
+      await oldStarted.promise;
+      owner.mockReturnValue('cloud:owner-b:2');
+      const current = fetchProviderModels(request, transport);
+      oldResponse.resolve(response('vendor/previous-view'));
+      const [, result] = await Promise.all([previous, current]);
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(result.models?.map(model => model.id)).toEqual(['vendor/current-view']);
+    } finally {
+      owner.mockRestore();
+    }
+  });
+
+  it('distinguishes an empty protocol view from a malformed or failed catalog', async () => {
+    const input = spec({ baseUrl: 'https://api.commandcode.ai/provider', modelsUrl });
+    for (const data of [[], [{ id: 'vendor/chat-only', supported_endpoints: ['/chat/completions'] }]]) {
+      const result = await fetchProviderModels(input, async () => Response.json({ data }));
+      expect(result).toMatchObject({ ok: true, complete: false, models: [] });
+    }
+    for (const payload of [{ data: [], error: { message: 'rejected' } }, { data: [{ id: 'no-routes' }] }]) {
+      expect(await fetchProviderModels(input, async () => Response.json(payload))).toMatchObject({ ok: false });
+    }
+    expect(await fetchProviderModels(input, async () => new Response(null, { status: 401 })))
+      .toMatchObject({ ok: false, status: 401 });
   });
 });
 

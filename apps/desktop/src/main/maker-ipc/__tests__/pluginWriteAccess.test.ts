@@ -212,6 +212,26 @@ describe('plugin write confirmation interleavings', () => {
   expect(f.live.setPermissionMode).not.toHaveBeenCalled();expect(f.epoch.client.tx).not.toHaveBeenCalled();
  });
 
+ it('uses the Full access warning and leaves permissions unchanged on cancellation', async () => {
+  const f = fixture();
+  f.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 });
+  await expect(f.run('bypassPermissions')).resolves.toEqual({ granted: false });
+  expect(f.dialog.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
+   type: 'warning', title: 'pluginTaskWriteAccess.fullTitle', message: 'pluginTaskWriteAccess.fullMessage',
+   detail: 'pluginTaskWriteAccess.fullDetail', defaultId: 1, cancelId: 1,
+  }));
+  expect(f.live.setPermissionMode).not.toHaveBeenCalled();
+  expect(f.epoch.client.tx).not.toHaveBeenCalled();
+  expect(f.write).not.toHaveBeenCalled();
+ });
+ it('persists the confirmed Full access mode for the task and the plugin', async () => {
+  const f = fixture();
+  await expect(f.run('bypassPermissions')).resolves.toMatchObject({ granted: true });
+  expect(f.live.setPermissionMode).toHaveBeenCalledWith('bypassPermissions');
+  expect(f.epoch.client.tx).toHaveBeenCalledWith('bots.persistSessionPermission', { sessionId: 'task', mode: 'bypassPermissions' });
+  expect(f.write).toHaveBeenCalledWith('plugin', { permissionMode: 'bypassPermissions', model: 'old' });
+ });
+
  it('remembers refusal across modes and repeats, and only Host retry opens the original confirmation',async()=>{
   const f=fixture();f.dialog.showMessageBox.mockResolvedValueOnce({response:1});
   await expect(f.run()).resolves.toEqual({granted:false});
@@ -567,7 +587,7 @@ describe('new user input waits outside execution fences',()=>{
   const prior=withSessionPermissionChange('task',()=>new Promise<void>(r=>{release=r;}));
   await vi.waitFor(()=>expect(release).toBeTypeOf('function'));
   const dispatch=vi.fn(async()=>({}));
-  const deps={withSessionPermissionChange,getCurrentDbClientSnapshot:()=>ownership.current,throwIpcError:(code:string,message:string)=>{throw Object.assign(Error(message),{code});},sendToAgentAccepted:dispatch,isDeviceLinkInvoke:()=>false,attachTrustedDesktopSendContext:(_m:unknown,o:unknown)=>o,requireSessionId:(id:string)=>id,assertReviewExternalInputAllowed:async()=>{},assertTrustedAppRendererEvent:()=>{},prepareSharedTaskInput:dispatch,requireQueuedMessage:(x:unknown)=>x};
+  const deps={handoffProvisioningHolder:null,withSessionPermissionChange,getCurrentDbClientSnapshot:()=>ownership.current,throwIpcError:(code:string,message:string)=>{throw Object.assign(Error(message),{code});},sendToAgentAccepted:dispatch,isDeviceLinkInvoke:()=>false,attachTrustedDesktopSendContext:(_m:unknown,o:unknown)=>o,requireSessionId:(id:string)=>id,assertReviewExternalInputAllowed:async()=>{},assertTrustedAppRendererEvent:()=>{},prepareSharedTaskInput:dispatch,requireQueuedMessage:(x:unknown)=>x};
   const run=new Function(...Object.keys(deps),entry==='send'?sendJs:enqueueJs)(...Object.values(deps));
   const result=(entry==='send'?run('task','hello',{},{}):run({},'task',{})).then((v:unknown)=>v,(e:Error)=>e);
   await Promise.resolve();await Promise.resolve();expect(dispatch).not.toHaveBeenCalled();

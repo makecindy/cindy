@@ -29,6 +29,7 @@ vi.mock('../device-link/broadcast-tap', () => ({
 }));
 
 import { vi } from 'vitest';
+import { openMcpAppCindyLink, parseMcpAppCindyLink } from '../mcp-apps/cindyLinks';
 import {
   parseDeepLink,
   buildFocusDeepLink,
@@ -48,7 +49,8 @@ import {
   handleIncomingShareFile,
   openMainWindowVoiceSettings,
   openMainWindowSession,
-  openMainWindowRemoteControlSettings,
+  openMainWindowPluginEngineSettings,
+  openMainWindowDeviceManagement,
   setDeepLinkMainWindow,
   takePendingDeepLink,
   takePendingDeepLinkFromRenderer,
@@ -203,6 +205,11 @@ describe('chat invitation handoff', () => {
       expect(parseDeepLink(value)).toEqual({ type: 'chat-invite-malformed' });
     }
     expect(parseDeepLink('cindy://chat-invite')).toBeNull();
+    // A group's public address (server contract docs/chat-server-public-addresses.md) opens the same confirmation.
+    expect(parseDeepLink('cindy://public-group/cindy-feedback')).toEqual({ type: 'public-group', address: 'cindy-feedback' });
+    for (const value of ['cindy://public-group/Bad_Name', 'cindy://public-group/cindy/x', 'cindy://public-group/']) {
+      expect(parseDeepLink(value)).toEqual({ type: 'chat-invite-malformed' });
+    }
   });
   it('queues one malformed-link notice behind valid invitations without logging the link', () => {
     setDeepLinkMainWindow(null);
@@ -289,6 +296,24 @@ describe('user-initiated main-window focus', () => {
 });
 
 describe('internal main-window navigation', () => {
+  // MCP Apps owner boundary, unit: a settings link queued without the main
+  // window may only be consumed by the account that owned its View.
+  it('drops a pending App settings link when the data owner changes', () => {
+    const link = parseMcpAppCindyLink('cindy://settings-link/providers?device=test-device');
+    expect(link).not.toBeNull();
+    const generation = owner.generation;
+    setDeepLinkMainWindow(null);
+    try {
+      openMcpAppCindyLink(link!);
+      expect(takePendingDeepLink()).toEqual(link?.target);
+      openMcpAppCindyLink(link!);
+      owner.generation++;
+      expect(takePendingDeepLink()).toBeNull();
+    } finally {
+      takePendingDeepLink();
+      owner.generation = generation;
+    }
+  });
   // #913 / #500: workspace focus:true must navigate without taking the OS foreground.
   // Existing tests cover explicit clicks, not background navigation or a hidden/loading main window.
   // Production entry: openMainWindowSession; minimal input: focus:'if-active', no focused app window.
@@ -320,6 +345,33 @@ describe('internal main-window navigation', () => {
     }
   });
 
+  // plugin-security-and-authoring.md「插件页面打开自己引擎的供应商设置」: a plugin page's request reaches the
+  // main window as a navigation event, and a request nobody can show is dropped instead of being replayed
+  // at the next start. Existing cases cover session and settings links, not this main-only intent.
+  // Production entry: openMainWindowPluginEngineSettings; minimal input: no window, or one still loading.
+  // tier: unit; the window is a stand-in.
+  it('shows a plugin engine in the ready main window and drops the request when there is none', () => {
+    const win = {
+      isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+      show: vi.fn(), restore: vi.fn(), focus: vi.fn(), moveTop: vi.fn(), setAlwaysOnTop: vi.fn(),
+      webContents: { isLoading: vi.fn(() => false), send: vi.fn() },
+    };
+    try {
+      expect(openMainWindowPluginEngineSettings('agy-plugin:agy')).toBe(false);
+      setDeepLinkMainWindow(win as unknown as BrowserWindow);
+      expect(openMainWindowPluginEngineSettings('agy-plugin:agy')).toBe(true);
+      expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith('deep-link:navigate',
+        { type: 'plugin-engine-settings', engineKey: 'agy-plugin:agy' });
+      win.webContents.isLoading.mockReturnValue(true);
+      expect(openMainWindowPluginEngineSettings('agy-plugin:agy')).toBe(false);
+      expect(win.webContents.send).toHaveBeenCalledOnce();
+      expect(takePendingDeepLink()).toBeNull();
+    } finally {
+      takePendingDeepLink();
+      setDeepLinkMainWindow(null);
+    }
+  });
+
   it('still brings the main task forward when Cindy already has an active window', () => {
     const win = {
       isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
@@ -338,7 +390,7 @@ describe('internal main-window navigation', () => {
     }
   });
 
-  it.each(['providers', 'remote-control'] as const)('focuses the main window and routes settings to %s', (tab) => {
+  it.each(['providers', 'device-management'] as const)('focuses the main window and routes %s', (tab) => {
     const send = vi.fn();
     const mainWindow = {
       isDestroyed: () => false,
@@ -356,7 +408,7 @@ describe('internal main-window navigation', () => {
     };
     setDeepLinkMainWindow(mainWindow as unknown as BrowserWindow);
 
-    if (tab === 'remote-control') openMainWindowRemoteControlSettings();
+    if (tab === 'device-management') openMainWindowDeviceManagement();
     else openMainWindowVoiceSettings(tab);
 
     expect(mainWindow.show).toHaveBeenCalledOnce();
@@ -369,10 +421,10 @@ describe('internal main-window navigation', () => {
       expect(mainWindow.setAlwaysOnTop).toHaveBeenNthCalledWith(1, true);
       expect(mainWindow.setAlwaysOnTop).toHaveBeenNthCalledWith(2, false);
     }
-    expect(send).toHaveBeenCalledWith('deep-link:navigate', {
-      type: 'settings',
-      tab,
-    });
+    expect(send).toHaveBeenCalledWith(
+      'deep-link:navigate',
+      tab === 'device-management' ? { type: 'device-management' } : { type: 'settings', tab },
+    );
     setDeepLinkMainWindow(null);
   });
 });
@@ -898,6 +950,58 @@ describe('findOpenShareFileInArgv', () => {
         '/tmp/team.cshare',
       ]),
     ).toBe('/tmp/team.cshare');
+  });
+
+  // Production entry: findOpenShareFileInArgv called by bootstrap-electron cold-start and second-instance handlers.
+  // Basis: Linux .desktop file association (%U) passes double-clicked .cshare / .xdtshare as positional path or file:// URI.
+  // Gap: existing implementation only checked --open-share-file, silently dropping OS double-click launches on Linux.
+  // Minimal failing input: ['cindy', '/tmp/session.cshare'] or ['cindy', 'file:///tmp/my%20chat.cshare'].
+  // Tier: unit.
+  // POSIX positional paths and file:// URIs only come from Linux .desktop launches;
+  // Windows argv routing deliberately accepts only drive/UNC paths.
+  it.runIf(process.platform !== 'win32').each([
+    {
+      label: 'positional POSIX .cshare path',
+      argv: ['cindy', '/tmp/session.cshare'],
+      expected: '/tmp/session.cshare',
+    },
+    {
+      label: 'positional legacy .xdtshare path after Chromium flag',
+      argv: ['cindy', '--allow-file-access-from-files', '/tmp/Legacy.XDTSHARE'],
+      expected: '/tmp/Legacy.XDTSHARE',
+    },
+    {
+      label: 'local file:/// URI with percent-encoded spaces',
+      argv: ['cindy', 'file:///home/user/my%20share.cshare'],
+      expected: '/home/user/my share.cshare',
+    },
+    {
+      label: 'file://localhost URI',
+      argv: ['cindy', 'file://localhost/tmp/team.xdtshare'],
+      expected: '/tmp/team.xdtshare',
+    },
+  ])('parses Linux file-association argv: $label', ({ argv, expected }) => {
+    expect(findOpenShareFileInArgv(argv)).toBe(expected);
+  });
+
+  it.each([
+    {
+      label: 'remote host file:// URI is rejected',
+      argv: ['cindy', 'file://evil.example/team.cshare'],
+      expected: null,
+    },
+    {
+      label: 'relative path is rejected',
+      argv: ['cindy', 'relative/session.cshare'],
+      expected: null,
+    },
+    {
+      label: 'path belonging to --open-folder is ignored',
+      argv: ['cindy', OPEN_FOLDER_FLAG, '/tmp/dir.cshare'],
+      expected: null,
+    },
+  ])('rejects unusable file-association argv: $label', ({ argv, expected }) => {
+    expect(findOpenShareFileInArgv(argv)).toBe(expected);
   });
 });
 

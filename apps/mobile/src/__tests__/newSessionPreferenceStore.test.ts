@@ -114,6 +114,7 @@ describe('newSessionPreferenceStore', () => {
       workingDirByDevice: {},
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
+      pluginEngineByDevice: {},
     });
     expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({
       agentKind: 'codex',
@@ -143,6 +144,7 @@ describe('newSessionPreferenceStore', () => {
       workingDirByDevice: {},
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
+      pluginEngineByDevice: {},
     });
 
     store.set(__testing.storageKey, '{broken');
@@ -154,6 +156,7 @@ describe('newSessionPreferenceStore', () => {
       workingDirByDevice: {},
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
+      pluginEngineByDevice: {},
     });
 
     await saveNewSessionPreferences({
@@ -167,6 +170,7 @@ describe('newSessionPreferenceStore', () => {
       workingDirByDevice: {},
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
+      pluginEngineByDevice: {},
     });
   });
 
@@ -197,6 +201,7 @@ describe('newSessionPreferenceStore', () => {
       workingDirByDevice: {},
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
+      pluginEngineByDevice: {},
     });
 
     // 插件引擎写入 lastPermissionMode 时同步保留给内置与插件引擎沿用（default -> ask）。
@@ -218,6 +223,7 @@ describe('newSessionPreferenceStore', () => {
       workingDirByDevice: {},
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
+      pluginEngineByDevice: {},
     });
   });
 
@@ -230,7 +236,8 @@ describe('newSessionPreferenceStore', () => {
 
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devA', workingDir: '/repo/third' } });
     // 路径原样保存:首尾空格可能是目录名的一部分(review:Greptile P1)
-    await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devB', workingDir: ' /other/app ' } });
+    await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devB', workingDir: ' /other/app#1? ' } });
+    await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devC', workingDir: '\\\\Server\\Share\\repo' } });
     // 同设备再次选择覆盖上次;空值 / 空设备被忽略,不清掉已有记忆。
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devA', workingDir: '/repo/fourth' } });
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devA', workingDir: '   ' } });
@@ -242,20 +249,25 @@ describe('newSessionPreferenceStore', () => {
       device: null,
       workspaceKind: 'dialogue',
       permissionModeByAgent: {},
-      workingDirByDevice: { devA: '/repo/fourth', devB: ' /other/app ' },
-      workspaceKindByDevice: { devA: 'project', devB: 'project' },
+      workingDirByDevice: { devA: '/repo/fourth', devB: ' /other/app#1? ', devC: '\\\\Server\\Share\\repo' },
+      workspaceKindByDevice: { devA: 'project', devB: 'project', devC: 'project' },
       remoteAgentByDevice: {},
+      pluginEngineByDevice: {},
     });
     expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({
       workspaceKind: 'dialogue',
     });
-    expect(JSON.parse(store.get(__testing.workingDirStorageKey(accountVaultKey('global', 'account-a'))) ?? '{}')).toEqual({ devA: '/repo/fourth', devB: ' /other/app ' });
-    expect(JSON.parse(store.get(__testing.workspaceKindStorageKey(accountVaultKey('global', 'account-a'))) ?? '{}')).toEqual({ devA: 'project', devB: 'project' });
+    expect(JSON.parse(store.get(__testing.workingDirStorageKey(accountVaultKey('global', 'account-a'))) ?? '{}')).toEqual({
+      devA: '/repo/fourth', devB: ' /other/app#1? ', devC: '\\\\Server\\Share\\repo',
+    });
+    expect(JSON.parse(store.get(__testing.workspaceKindStorageKey(accountVaultKey('global', 'account-a'))) ?? '{}')).toEqual({
+      devA: 'project', devB: 'project', devC: 'project',
+    });
 
     // Switching one device explicitly to dialogue records that device without clearing another device's project.
     await saveNewSessionPreferences({ workspaceKindForDevice: { deviceId: 'devB', workspaceKind: 'dialogue' } });
     await expect(readNewSessionPreferences()).resolves.toMatchObject({
-      workingDirByDevice: { devA: '/repo/fourth', devB: ' /other/app ' },
+      workingDirByDevice: { devA: '/repo/fourth', devB: ' /other/app#1? ' },
       workspaceKindByDevice: { devA: 'project', devB: 'dialogue' },
     });
 
@@ -289,6 +301,26 @@ describe('newSessionPreferenceStore', () => {
     await saveNewSessionPreferences({ remoteAgentForDevice: { deviceId: 'mac', agentKind: 'codex', pick: null } });
     await saveNewSessionPreferences({ remoteAgentForDevice: { deviceId: 'mac', agentKind: 'pi', pick: null } });
     expect((await readNewSessionPreferences()).remoteAgentByDevice).toEqual({});
+  });
+
+  it('remembers and isolates the selected plugin engine per controlled device and account', async () => {
+    const { readNewSessionPreferences, saveNewSessionPreferences } =
+      await import('@/session/newSessionPreferenceStore');
+    const pick = {
+      providerId: 'acp-plugin:dsh:dsh',
+      modelId: 'deepseek-v4',
+      effort: 'high' as const,
+      deviceId: 'share:s1',
+    };
+    await saveNewSessionPreferences({ pluginEngineForDevice: { deviceId: 'mac', selection: pick } });
+    expect((await readNewSessionPreferences()).pluginEngineByDevice).toEqual({ mac: pick });
+
+    setMobileAuthOwner('account-b');
+    expect((await readNewSessionPreferences()).pluginEngineByDevice).toEqual({});
+
+    setMobileAuthOwner('account-a');
+    await saveNewSessionPreferences({ pluginEngineForDevice: { deviceId: 'mac', selection: null } });
+    expect((await readNewSessionPreferences()).pluginEngineByDevice).toEqual({});
   });
 
   it('remembers either workspace mode across reloads without losing other preferences', async () => {

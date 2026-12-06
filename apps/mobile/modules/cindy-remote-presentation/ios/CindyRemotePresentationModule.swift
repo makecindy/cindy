@@ -8,8 +8,37 @@ import WebRTC
 public class CindyRemotePresentationModule: Module {
   private var previousAudio: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
   private lazy var keyboardFeedback = RemoteKeyboardFeedback()
+  private lazy var agentNetRtc = AgentNetRtcBridge { [weak self] event in self?.sendEvent("onAgentNetRtc", event) }
   public func definition() -> ModuleDefinition {
     Name("CindyRemotePresentation")
+    Events("onAgentNetRtc")
+    AsyncFunction("rtcOffer") { (id: String, servers: [[String: Any]], promise: Promise) in
+      self.agentNetRtc.offer(id, servers) { sdp in
+        if let sdp { promise.resolve(sdp) } else { promise.reject("RTC_OFFER_FAILED", "RTC offer unavailable") }
+      }
+    }.runOnQueue(agentNetRtc.queue)
+    AsyncFunction("rtcAnswer") { (id: String, sdp: String, promise: Promise) in
+      self.agentNetRtc.answer(id, sdp) { ok in
+        if ok { promise.resolve() } else { promise.reject("RTC_ANSWER_FAILED", "RTC answer unavailable") }
+      }
+    }.runOnQueue(agentNetRtc.queue)
+    Function("rtcSend") { (id: String, frame: Data) -> Bool in
+      self.agentNetRtc.send(id, frame)
+    }
+    Function("rtcClose") { (id: String) in self.agentNetRtc.close(id) }
+    Function("rtcSuspend") { (scope: String) in self.agentNetRtc.suspend(scope) }
+    Function("thermalState") { () -> String in
+      switch ProcessInfo.processInfo.thermalState {
+      case .nominal: return "nominal"
+      case .fair: return "fair"
+      case .serious: return "serious"
+      case .critical: return "critical"
+      @unknown default: return "unknown"
+      }
+    }
+    OnAppEntersBackground { self.agentNetRtc.setBackground(true) }
+    OnAppEntersForeground { self.agentNetRtc.setBackground(false) }
+    OnDestroy { self.agentNetRtc.suspend() }
     AsyncFunction("keyFeedback") {
       guard UIApplication.shared.applicationState == .active else { return }
       self.keyboardFeedback.play()

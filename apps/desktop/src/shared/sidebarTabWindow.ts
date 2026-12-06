@@ -40,6 +40,16 @@ export interface SidebarTabWindowAssignmentPayload extends SidebarTabWindowAssig
   handoff: RsbWindowTabSnapshot | null;
   /** 本次指派要求选中的已承载页签；只发给它的窗口，不持久化。 */
   revealTabId?: string;
+  /** 随聚焦一同送达目标页签的浅合并状态补丁（例如群聊话题跳到指定回复）。 */
+  revealStatePatch?: Record<string, unknown>;
+}
+
+/** 聚焦已弹出页签窗口的可选参数。 */
+export interface SidebarTabWindowFocusOptions {
+  /** false = 后台程序请求（只切页签不抢原生窗口焦点）；缺省 true（用户手势）。 */
+  userInitiated?: boolean;
+  /** 聚焦时顺带浅合并到目标页签的运行期状态（如 focusMessageId / filter）。 */
+  statePatch?: Record<string, unknown>;
 }
 
 /** 主窗 → main 的弹出 / 搬入请求。 */
@@ -50,6 +60,8 @@ export interface SidebarTabWindowOpenRequest {
   context: SidebarTabWindowContext;
   /** 只对不可持久化会话(device-link 远程)非空。 */
   handoff?: RsbWindowTabSnapshot | null;
+  /** 话题类页签的跨窗口去重键（如 group-thread:<groupId>:<rootId>），供其它窗口直接聚焦。 */
+  topicKey?: string;
   /** 搬进已有的弹出窗口;缺省 / 窗口不存在或任务不符时新开一扇。 */
   targetWindowId?: string;
   /** 拖出窗口松手的屏幕坐标(DIP):新窗口落在这附近;缺省沿用层叠位置。 */
@@ -77,7 +89,13 @@ export interface SidebarTabWindowAdoptRequest {
    * main 留一份,窗口崩溃 / 作废时随交回通知带回侧栏,页签不会连同窗口一起消失。
    */
   snapshot?: SidebarTabReturnSnapshot | null;
+  /** 话题类页签的跨窗口去重键，便于主窗或其它窗口再次点击该话题时直接跳到本窗口。 */
+  topicKey?: string;
 }
+
+export type SidebarGroupTopicNavigation =
+  | { type: 'message'; messageId: string }
+  | { type: 'session'; sessionId: string; deviceId?: string };
 
 /** 单个已弹出页签的运行时状态;只在当前进程有效,不跨重启。 */
 export interface SidebarTabWindowEntryState {
@@ -85,6 +103,8 @@ export interface SidebarTabWindowEntryState {
   sessionId: string | null;
   /** 窗口是否已经展示(或正在等待首份内容后展示)。 */
   open: boolean;
+  /** 话题类页签的跨窗口去重键；非话题页签省略。 */
+  topicKey?: string;
 }
 
 /** 全量状态:tabId → 所在窗口。没有条目 = 该页签没有弹出。 */
@@ -120,6 +140,7 @@ export const SIDEBAR_TAB_WINDOW_GET_ASSIGNMENT_CHANNEL = 'sidebar-tab-window:get
 export const SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL = 'sidebar-tab-window:merge-back';
 /** renderer → main(invoke):本窗口里新建的页签归本窗口承载。 */
 export const SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL = 'sidebar-tab-window:adopt-tab';
+export const SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL = 'sidebar-tab-window:navigate-group-topic';
 /** main → 弹出窗口(send):指派(页签加入 / 离开时重发全量)。 */
 export const SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL = 'sidebar-tab-window:assigned';
 /**
@@ -129,6 +150,10 @@ export const SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL = 'sidebar-tab-window:assigned'
  * 离开时 main 销毁窗口;有页签被否决则窗口留着。
  */
 export const SIDEBAR_TAB_WINDOW_CLOSE_REQUESTED_CHANNEL = 'sidebar-tab-window:close-requested';
+/** main → 弹出窗口(send):窗口即将关闭,先卸载全部插件面板(触发 webview.remove 与 pagehide)再回执 teardown-done。 */
+export const SIDEBAR_TAB_WINDOW_TEARDOWN_CHANNEL = 'sidebar-tab-window:teardown';
+/** renderer → main(invoke):弹出窗口已完成面板卸载,主进程可以安全 win.close()。 */
+export const SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL = 'sidebar-tab-window:teardown-done';
 /** main → 弹出窗口(send):显示 / 隐藏切换。 */
 export const SIDEBAR_TAB_WINDOW_VISIBILITY_CHANGED_CHANNEL =
   'sidebar-tab-window:visibility-changed';

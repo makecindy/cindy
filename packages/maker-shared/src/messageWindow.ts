@@ -6,6 +6,7 @@ export * from './historyViewController.js';
 export { renderHistoryView } from './historyViewRender.js';
 export { HistoryViewHandoff, historyViewEndMs } from './historyViewHandoff.js';
 export * from './historyViewPrefetch.js';
+export * from './historyReadingTail.js';
 
 export interface MessageScrollMetrics {
   contentHeight: number;

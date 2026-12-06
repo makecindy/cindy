@@ -20,7 +20,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { createCoexistenceMonitor, createDesktopScanner, nodeProfileScanPorts } from './profile-coexistence.ts';
+import {
+  createCoexistenceMonitor,
+  createDesktopScanner,
+  createHostProfileCoexistenceMonitor,
+  nodeProfileScanPorts,
+} from './profile-coexistence.ts';
 
 async function liveChild(t) {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], { stdio: 'ignore' });
@@ -196,4 +201,64 @@ test('the monitor closes at once, reports clear after two clean scans, and fails
   const count = reports.length;
   await monitor.scanNow();
   assert.equal(reports.length, count, 'nothing after stop');
+});
+
+// §3.2 (unit): #13831 added worktree reconciliation after input release. Exercise the Host
+// monitor with one rejected reconciliation after a successful rebuild. Scanner tests cannot
+// see whether the Host clears its hold state and delivers both resume paths on that scan.
+test('worktree reconciliation failure still completes the profile release', async t => {
+  let desktops = [42];
+  let inputHeld = false;
+  let pluginsHeld = false;
+  let state;
+  let releases = 0;
+  let refreshes = 0;
+  const warnings = [];
+  const monitor = createHostProfileCoexistenceMonitor({
+    scan: async () => desktops,
+    registryDir: 'unused',
+    watch: () => ({ close() {} }),
+    message: 'profile held',
+    isCurrent: () => true,
+    log: { warn: (message, fields) => warnings.push({ message, fields }) },
+    input: {
+      isHeldForDesktop: () => inputHeld,
+      holdForDesktop: () => { inputHeld = true; },
+      async releaseDesktopHold() { inputHeld = false; return true; },
+    },
+    async reconcileWorktreesAfterRelease() {
+      assert.equal(inputHeld, false);
+      throw new Error('synthetic private path');
+    },
+    getPlugins: () => plugins,
+    refreshPlugins: async () => { refreshes++; },
+    setState: value => { state = value; },
+    onInputReleased: () => { releases++; },
+  });
+  const plugins = {
+    pauseForDesktop() { pluginsHeld = true; },
+    pluginPauseFailure: () => pluginsHeld,
+    async resumeAfterDesktop() { pluginsHeld = false; return true; },
+  };
+  t.after(() => monitor.stop());
+
+  await monitor.scanNow();
+  assert.equal(state.state, 'desktop-running');
+  assert.ok(inputHeld && pluginsHeld);
+  warnings.length = 0;
+
+  desktops = [];
+  await monitor.scanNow();
+  await monitor.scanNow();
+  // The monitor dispatches release continuations independently of scanNow().
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(inputHeld, false);
+  assert.deepEqual(state, { state: 'clear', desktops: [] });
+  assert.equal(releases, 1);
+  assert.equal(pluginsHeld, false);
+  assert.equal(refreshes, 1);
+  assert.deepEqual(warnings, [{
+    message: 'worktree provisioning reconcile after profile release failed',
+    fields: { error: 'Error' },
+  }]);
 });

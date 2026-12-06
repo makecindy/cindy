@@ -56,6 +56,10 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
     }
   });
   proc.stderr.on('data', (chunk) => {
+    if (proc.redactStderr) {
+      stderrTail = '[REDACTED]';
+      return;
+    }
     stderrTail = (stderrTail + (typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))).slice(-STDERR_TAIL_CHARS);
   });
   proc.on('exit', (code, signal) => {
@@ -65,7 +69,10 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
       // Endpoint diagnostics only (the plugin writes logs to stderr); never stdout payloads.
       logger.warn('acp endpoint exited', { detail, stderrTail: stderrTail.slice(-1_024) });
     }
-    fireClose({ reason: closingByClient ? 'closed-by-client' : 'peer-exited', detail });
+    fireClose({
+      reason: closingByClient ? 'closed-by-client' : 'peer-exited', detail,
+      ...(!closingByClient && proc.hostStopReason ? { hostStopReason: proc.hostStopReason } : {}),
+    });
     markExited();
   });
   proc.on('error', (error) => {

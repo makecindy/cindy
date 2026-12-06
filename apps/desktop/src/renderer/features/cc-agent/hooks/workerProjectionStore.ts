@@ -1,3 +1,4 @@
+import { readOrcaWorkerModelIdentity } from '@cindy/device-link';
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
@@ -18,7 +19,9 @@ export interface WorkerInfo {
   role: string;
   /** 'acp' = 插件引擎 Worker(docs/plans/acp-plugin-bridge.md)；providerId 指出是哪一个引擎。 */
   agent: 'claude-code' | 'codex' | 'pi' | 'acp';
+  /** Current provider identity; absent when the task host cannot supply it. */
   providerId?: string;
+  modelGroupRouteName?: string;
   model: string;
   effort: string | null;
   label: string | null;
@@ -58,6 +61,8 @@ function mapExecutionDevice(raw: unknown): WorkerExecutionDevice | undefined {
 
 export interface WorkersSnapshot {
   workers: WorkerInfo[];
+  /** Device that supplied these workers, even if a Worker runs elsewhere. */
+  leadDeviceId?: string;
   softLimit: number;
   hardLimit: number;
   workerStatus: 'idle' | 'applied' | 'failed';
@@ -185,25 +190,29 @@ function getEntry(leadSessionId: string): LeadEntry {
 
 function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   const session = raw.session as Record<string, unknown> | undefined;
+  const identity = readOrcaWorkerModelIdentity(raw.modelIdentity);
+  const model = identity ?? session;
   return {
     workerId: raw.id as string,
     sessionId: raw.sessionId as string,
     role: (raw.role as string) ?? 'developer',
     agent:
-      session?.agentKind === 'codex' ? 'codex'
-        : session?.agentKind === 'pi' ? 'pi'
-          : session?.agentKind === 'acp' ? 'acp' : 'claude-code',
-    ...(session?.agentKind === 'acp' && typeof session.providerId === 'string'
-      ? { providerId: session.providerId }
+      model?.agentKind === 'codex' ? 'codex'
+        : model?.agentKind === 'pi' ? 'pi'
+          : model?.agentKind === 'acp' ? 'acp' : 'claude-code',
+    ...(typeof model?.providerId === 'string'
+      ? { providerId: model.providerId }
       : {}),
-    model: (session?.model as string) ?? 'claude-sonnet-4-6',
-    effort: (session?.effort as string | null) ?? null,
+    ...(typeof model?.modelGroupRouteName === 'string' && model.modelGroupRouteName
+      ? { modelGroupRouteName: model.modelGroupRouteName } : {}),
+    model: (model?.model as string) ?? 'claude-sonnet-4-6',
+    effort: (model?.effort as string | null) ?? null,
     label: (raw.label as string | null) ?? null,
     status: (raw.status as WorkerInfo['status']) ?? 'idle',
     focused: (raw.focused as boolean) ?? false,
     idleSince: (raw.idleSince as string | null) ?? null,
-    ...(typeof session?.agentDeviceId === 'string' && session.agentDeviceId
-      ? { agentDeviceId: session.agentDeviceId }
+    ...(typeof model?.agentDeviceId === 'string' && model.agentDeviceId
+      ? { agentDeviceId: model.agentDeviceId }
       : {}),
     ...(mapExecutionDevice(raw.executionDevice)
       ? { executionDevice: mapExecutionDevice(raw.executionDevice) }
@@ -217,10 +226,12 @@ function writeWorkersSnapshot(
   requestId: number,
   status: WorkersSnapshot['workerStatus'],
   workers: WorkerInfo[],
+  leadDeviceId?: string,
 ): WorkersRefreshResult {
   entry.snapshot = {
     ...entry.snapshot,
     workers,
+    leadDeviceId: status === 'applied' ? leadDeviceId : entry.snapshot.leadDeviceId,
     workerStatus: status,
     requestId,
     updatedAt: nowMs(),
@@ -278,8 +289,7 @@ function hasOwnKey(value: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(value, key);
 }
 
-function projectionWorkflowsFor(leadSessionId: string) {
-  const deviceId = getStickySessionDeviceId(leadSessionId);
+function projectionWorkflowsFor(leadSessionId: string, deviceId: string | undefined) {
   return deviceId ? orcaWorkflowsForDevice(deviceId) : orcaWorkflowsFor(leadSessionId);
 }
 
@@ -393,7 +403,8 @@ function startRemoteLeadRequest(
   entry: LeadEntry,
   requestId: number,
 ): Promise<WorkersRefreshResult> {
-  const request = projectionWorkflowsFor(leadSessionId)
+  const leadDeviceId = getStickySessionDeviceId(leadSessionId);
+  const request = projectionWorkflowsFor(leadSessionId, leadDeviceId)
     .listWorkersByLead(leadSessionId)
     .then((records) => {
       if (entry.requestSeq !== requestId) {
@@ -405,7 +416,7 @@ function startRemoteLeadRequest(
         };
       }
       const workers = (records as unknown as Array<Record<string, unknown>>).map(mapWorkerRecord);
-      return writeWorkersSnapshot(leadSessionId, entry, requestId, 'applied', workers);
+      return writeWorkersSnapshot(leadSessionId, entry, requestId, 'applied', workers, leadDeviceId);
     })
     .catch((err) => {
       if (entry.requestSeq === requestId) {
@@ -542,7 +553,7 @@ export function retainWorkerProjection(leadSessionId: string | undefined): () =>
   const entry = getEntry(leadSessionId);
   entry.ownerCount += 1;
   if (entry.ownerCount === 1) {
-    entry.unsubscribe = subscribeOrcaWorkerChanged(leadSessionId, () => invalidateLead(leadSessionId));
+    entry.unsubscribe = subscribeOrcaWorkerChanged(leadSessionId, () => invalidateLead(leadSessionId), sessionId => entry.snapshot.workers.some(worker => !worker.executionDevice && worker.sessionId === sessionId));
     void requestWorkersProjection(leadSessionId);
   }
   return () => {
@@ -678,7 +689,7 @@ function requestWorkerSettings(
 
   const requestId = entry.settingsSeq + 1;
   entry.settingsSeq = requestId;
-  const request = projectionWorkflowsFor(leadSessionId)
+  const request = projectionWorkflowsFor(leadSessionId, getStickySessionDeviceId(leadSessionId))
     .getCollaborationSettings()
     .then((settings) => {
       if (entry.settingsSeq !== requestId) return { status: 'failed' as const, hardLimit: null };
@@ -768,7 +779,7 @@ export function clearWorkerProjectionStore(leadSessionId?: string): void {
     emitEntry(entry);
 
     if (entry.ownerCount > 0) {
-      entry.unsubscribe = subscribeOrcaWorkerChanged(id, () => invalidateLead(id));
+      entry.unsubscribe = subscribeOrcaWorkerChanged(id, () => invalidateLead(id), sessionId => entry.snapshot.workers.some(worker => !worker.executionDevice && worker.sessionId === sessionId));
       void requestWorkersProjection(id);
     } else if (entry.listeners.size === 0) {
       entries.delete(id);

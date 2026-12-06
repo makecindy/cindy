@@ -1,6 +1,10 @@
 import { companionDragProps } from './companionDragProps';
+import {
+  preventMiddleClickAutoscroll,
+  type SidebarClickModifiers,
+} from '@/lib/sidebarNewWindowActivation';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS } from '@/features/cc-agent/sidebar/listRowStyle';
-import type { KeyboardEventHandler, MouseEventHandler, ReactNode } from 'react';
+import type { KeyboardEventHandler, MouseEventHandler, PointerEventHandler, ReactNode } from 'react';
 import { Pin } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
@@ -21,6 +25,8 @@ export function CindyDeviceRow({
   typing,
   onOpen,
   onSelect,
+  onIntent,
+  onPointerDown,
   onContextMenu,
   onKeyDown,
   children,
@@ -32,8 +38,10 @@ export function CindyDeviceRow({
   subtitle: ReactNode;
   timestamp: string;
   typing?: boolean;
-  onOpen: () => void;
+  onOpen: (event?: SidebarClickModifiers) => void;
   onSelect: (option: CindyDeviceOption) => void;
+  onIntent?: () => void;
+  onPointerDown?: PointerEventHandler<HTMLButtonElement>;
   onContextMenu?: MouseEventHandler<HTMLButtonElement>;
   onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
   children?: ReactNode;
@@ -55,7 +63,17 @@ export function CindyDeviceRow({
     >
       <button
         type="button" {...companionDragProps(current.route, bot.name)}
-        onClick={onOpen}
+        onMouseEnter={onIntent}
+        onFocus={onIntent}
+        onPointerDown={onPointerDown}
+        onMouseDown={preventMiddleClickAutoscroll}
+        onClick={(event) => onOpen(event)}
+        onAuxClick={(event) => {
+          if (event.button !== 1) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onOpen(event);
+        }}
         aria-current={selected ? 'page' : undefined}
         onContextMenu={onContextMenu}
         onKeyDown={onKeyDown}

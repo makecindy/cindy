@@ -26,8 +26,11 @@ export function compareSessionListStrings(left: string, right: string): number {
 }
 
 export interface RemoteSessionListSessionLike extends SessionInterruptionState {
+  pluginSession?: import('./mcpApps.js').PluginSessionSource;
+  pluginPageActivityPhase?: RemoteSessionLiveActivityPhase | 'idle';
   snoozedUntil?: string | null;
   snoozedAt?: string | null;
+  archivedAt?: string | null;
   tags?: import('./taskTags').TaskTag[];
   _count?: { messages?: number } | null;
   agentKind: 'cc' | 'codex' | string;
@@ -42,9 +45,33 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
   id: string;
   model: string;
   orcaRole?: 'lead' | 'worker' | string | null;
+  orcaRemoteLead?: {
+    leadDeviceId: string;
+    leadDeviceName: string;
+    leadSessionId: string;
+    leadTitle: string;
+    workerLabel: string;
+    releasedAt?: number;
+  } | null;
+  createdBySession?: {
+    kind: 'session';
+    sessionId: string;
+    messageClientId?: string;
+    title?: string;
+    deviceId?: string;
+    deviceName?: string;
+    botId?: string;
+    botName?: string;
+  } | null;
   permissionMode?: string | null;
   pinnedAt?: string | null;
   source?: string | null;
+  /**
+   * 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。
+   * 覆盖 4 类 IM 来源（个人 IM、官方 IM 含 X/Slack、伙伴 IM 专线、IM 插件任务）；
+   * 旧主机缺省时由 getImSidebarSessionChannel 从 source / companion.role==='channel' 兜底。
+   */
+  imChannel?: string | null;
   status: 'active' | 'archived' | 'deleted' | string;
   title: string;
   updatedAt: string;
@@ -54,7 +81,13 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
   workspaceKind?: 'project' | 'dialogue' | string | null;
   workingDir: string | null;
   projectDir?: string | null;
-  companion?: { taskProjectDir?: string | null } | null;
+  companion?: {
+    id?: string;
+    role?: string;
+    channel?: string | null;
+    routineId?: string;
+    taskProjectDir?: string | null;
+  } | null;
   remoteHostId?: string | null;
   deviceLinkDeviceId?: string | null;
   worktreePath?: string | null;
@@ -82,12 +115,30 @@ export type RemoteSessionListMessage = RemoteSessionListMessageLike;
 export type RemoteSessionLiveActivityPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
 export interface RemoteSessionLiveActivity {
+  turnInboxPolicy?: 'silent' | 'notify';
   workingPhase?: string;
   sessionId: string;
   phase: RemoteSessionLiveActivityPhase;
   compactDetail: string;
   interactionKind?: string;
   attention?: boolean;
+}
+
+/** Use the providing Session's reported phase, with unread still owned by the ordinary activity ledger. */
+export function resolvePluginPageListActivity<T extends Pick<RemoteSessionLiveActivity, 'phase' | 'attention'> | null | undefined>(
+  session: Pick<RemoteSessionListSessionLike, 'id' | 'source' | 'preview' | 'pluginPageActivityPhase'>,
+  live: T,
+): T | RemoteSessionLiveActivity {
+  const phase = session.pluginPageActivityPhase;
+  if (session.source !== 'plugin-page' || !phase || phase === 'idle' ||
+      (live?.phase === 'error' && live.attention === true)) return live;
+  return {
+    sessionId: session.id,
+    phase,
+    compactDetail: session.preview ?? '',
+    // A reported error by itself must not turn an earlier completion receipt into a new alert.
+    attention: phase !== 'error' && live?.attention === true,
+  };
 }
 
 type RemoteSession = RemoteSessionListSessionLike;
@@ -147,6 +198,7 @@ export interface RemoteSessionScheduleInfo {
   /** An active PR follow-up currently targets this task, including between runs. */
   hasActiveFollowUp?: boolean;
   unreadRunIds: string[];
+  unreadFailedRunIds?: readonly string[];
   hasUnreadFailedRun?: boolean;
   latestFailedRun?: FailedScheduleRunSnapshot;
   unreadCount: number;
@@ -477,6 +529,7 @@ function buildProjectSections(
  * 空标题(非哨兵)保持既有兜底链 workingDir → 「未命名任务」不变。
  */
 export function remoteSessionDisplayTitle(session: RemoteSession, unnamedLabel?: string): string {
+  if (session.source === 'plugin-page' && session.title.trim()) return session.title;
   if (isDefaultDraftSessionTitle(session.title)) {
     // 调用方给了**已解析的 i18n 文案**就用它;没给则按「无标题」走既有兜底链
     // (workingDir → '未命名任务'),即本 PR 之前的行为 —— 但无论如何都不把英文哨兵
@@ -507,7 +560,7 @@ export function toRemoteSessionListItem(
     subtitle: [
       sessionCollaborationLabel(session),
       worktreeLabel,
-      agentLabel(session.agentKind),
+      session.source === 'plugin-page' ? session.pluginSession?.name : agentLabel(session.agentKind, localizer),
       session.model,
       isDialogueSession(session) ? 'dialogue' : null,
     ].filter(Boolean).join(' · '),
@@ -520,7 +573,7 @@ export function toRemoteSessionListItem(
       messageCountLabel(session._count?.messages),
     ].filter(Boolean).join(' · '),
     messagePreview,
-    liveActivity,
+    liveActivity: resolvePluginPageListActivity(session, liveActivity),
     lastActivityAt,
     pendingInteractionCount,
     scheduleInfo,
@@ -711,13 +764,18 @@ export function buildSessionScheduleIndex(
       // A recovered failure remains in history, but no longer represents an
       // unread task result. Use the same recovery set as the in-task notice.
       const isUnreadFailure = activeFailures.has(run.id) && isUnreadFailedScheduleRun(run);
+      const unreadFailedRunIds = isUnreadFailure
+        ? [...(existing?.unreadFailedRunIds ?? []), run.id]
+        : existing?.unreadFailedRunIds;
       if (isUnreadScheduleRun(run) && (run.status === 'success' || isUnreadFailure)) {
         unreadRunIds.push(run.id);
       }
       const candidate = activeFailures.has(run.id) ? {
         runId: run.id, firedAt, finishedAt: toMillis(run.finishedAt) || undefined, scheduleId: run.scheduleId,
+        ...(schedule?.status ? { scheduleStatus: schedule.status } : {}),
         ...(schedule?.status === 'active' ? nextFireAtField(schedule) : {}),
         failureKind: classifyScheduleFailure(run),
+        ...(run.status === 'failed' && run.preRunHookResult?.decision === 'block' ? { preRunBlocked: true as const } : {}),
         errorMsg: run.status === 'failed' ? run.errorMsg : undefined,
         prCheckDiagnosis: run.status === 'failed' ? readPrCheckDiagnosis(run.prCheckDiagnosis ?? run.preRunHookResult?.prCheckDiagnosis) : undefined,
         missingPlugin: run.status === 'failed' ? scheduleRunMissingPlugin(run) : undefined,
@@ -735,7 +793,8 @@ export function buildSessionScheduleIndex(
         unreadRunIds,
         unreadCount: unreadRunIds.length,
         latestFailedRun,
-        hasUnreadFailedRun: existing?.hasUnreadFailedRun === true || isUnreadFailure,
+        unreadFailedRunIds,
+        hasUnreadFailedRun: !!unreadFailedRunIds?.length,
         running,
         latestRunAt: Math.max(existing?.latestRunAt ?? 0, firedAt),
       });
@@ -810,6 +869,7 @@ export function matchesSearchQuery(
     // 不显示这个词的行(PR #1031 review P1)。副作用:`[Schedule] ` 这个**不显示**的
     // 内部前缀不再可搜,自动化任务名另有 scheduleInfo.scheduleName 那条覆盖。
     remoteSessionDisplayTitle(session, options.unnamedLabel),
+    session.pluginSession?.name,
     session.workingDir,
     session.model,
     session.agentKind,
@@ -865,7 +925,8 @@ function projectTitle(workingDir: string): string {
 const SCHEDULE_PREFIX = '[Schedule] ';
 
 function isAutomationGeneratedSession(session: RemoteSession): boolean {
-  return session.source === 'scheduler' || session.title.startsWith(SCHEDULE_PREFIX);
+  return session.source === 'scheduler'
+    || (typeof session.title === 'string' && session.title.startsWith(SCHEDULE_PREFIX));
 }
 
 function isAutomationSession(
@@ -876,10 +937,11 @@ function isAutomationSession(
 }
 
 function automationDisplayTitle(session: RemoteSession): string {
-  if (!isAutomationGeneratedSession(session)) return session.title || '';
-  return session.title.startsWith(SCHEDULE_PREFIX)
-    ? session.title.slice(SCHEDULE_PREFIX.length)
-    : session.title || '';
+  const title = typeof session.title === 'string' ? session.title : '';
+  if (!isAutomationGeneratedSession(session)) return title;
+  return title.startsWith(SCHEDULE_PREFIX)
+    ? title.slice(SCHEDULE_PREFIX.length)
+    : title;
 }
 
 function fallbackScheduleInfo(session: RemoteSession): RemoteSessionScheduleInfo | null {
@@ -940,19 +1002,85 @@ export function groupAutomationListItems(
   return next;
 }
 
+/** 伙伴例行任务 Session（含旧主机不带 routineId 的行），供自动化筛选与归组共用。 */
+export function isTeammateRoutineSession(session: RemoteSessionListItem['session']): boolean {
+  const like = session as {
+    source?: unknown;
+    orcaRole?: unknown;
+    companion?: { role?: unknown } | null;
+  };
+  return like.source === 'bot' && like.orcaRole !== 'worker' && like.companion?.role === 'routine';
+}
+
+/**
+ * 列表自动化任务统一判定（分组与「隐藏自动化任务」筛选共用）：
+ * 覆盖定时自动化（`source === 'scheduler'` 及历史 `[Schedule] ` 标题前缀）与伙伴例行任务。
+ */
+export function isAutomationSidebarSession(session: RemoteSessionListItem['session']): boolean {
+  return isAutomationGeneratedSession(session) || isTeammateRoutineSession(session);
+}
+
+/**
+ * 「隐藏 → 自动化任务」统一判定（桌面侧栏、手机首页/收件箱、任务胶囊与 Live Activity 共用）：
+ * 仅覆盖自动化生成的任务（`source === 'scheduler'`、历史 `[Schedule] ` 前缀、兼容旧库的伙伴例行任务），
+ * 不包含用户手动发起、只是绑定了自动跟进的普通任务。
+ */
+export function isAutomationHiddenSidebarSession(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'title' | 'orcaRole' | 'companion'>,
+): boolean {
+  return isAutomationSidebarSession(session as RemoteSessionListItem['session']);
+}
+
+/** 内置 IM / 外部消息渠道的 sessions.source 枚举（个人 IM 机器人 + 官方/共享机器人）。 */
+export const IM_SESSION_SOURCES: ReadonlySet<string> = new Set([
+  'feishu',
+  'slack',
+  'telegram',
+  'x',
+  'discord',
+  'discord-hook',
+  'wechat',
+  'dingtalk',
+  'wecom',
+  'imessage',
+]);
+
+/**
+ * 列表 IM 任务统一渠道判定（分组与「隐藏 IM 任务」筛选共用）：
+ *   1. 宿主已投影的 `imChannel`（覆盖 IM 插件任务、保留 source='desktop' 的官方 Slack 及未来新渠道）；
+ *   2. 内置 IM 来源 `sessions.source`（个人机器人 + 官方 Telegram / 飞书 / X / Discord）；
+ *   3. 伙伴外部 IM 专线（`source === 'bot'` 且 `companion.role === 'channel'`；不含站内伙伴群聊 `role === 'group'`）。
+ */
+export function getImSidebarSessionChannel(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'imChannel' | 'companion'>,
+): string | null {
+  if (typeof session.imChannel === 'string' && session.imChannel.trim()) {
+    return session.imChannel.trim();
+  }
+  if (typeof session.source === 'string' && IM_SESSION_SOURCES.has(session.source)) {
+    return session.source === 'discord-hook' ? 'discord' : session.source;
+  }
+  if (session.source === 'bot' && session.companion?.role === 'channel') {
+    const channel = session.companion.channel;
+    return typeof channel === 'string' && channel.trim() ? channel.trim() : 'im';
+  }
+  return null;
+}
+
+export function isImSidebarSession(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'imChannel' | 'companion'>,
+): boolean {
+  return getImSidebarSessionChannel(session) !== null;
+}
+
 /**
  * 旧伙伴例行任务专线(`source='bot'`、`companion.role='routine'`)按例行规则归组,与桌面
  * getAutomationSidebarGroupInfo 同口径;旧主机不带 routineId 时返回 null,维持逐条显示。
  */
 function teammateRoutineGroupKey(session: RemoteSessionListItem['session']): string | null {
-  const like = session as {
-    source?: unknown;
-    orcaRole?: unknown;
-    companion?: { id?: string | null; role?: unknown; routineId?: string | null } | null;
-  };
-  if (like.source !== 'bot' || like.orcaRole === 'worker') return null;
-  const companion = like.companion;
-  if (companion?.role !== 'routine' || !companion.id || !companion.routineId) return null;
+  if (!isTeammateRoutineSession(session)) return null;
+  const companion = (session as { companion?: { id?: string | null; routineId?: string | null } | null }).companion;
+  if (!companion?.id || !companion.routineId) return null;
   return `routine:${companion.id}:${companion.routineId}`;
 }
 
@@ -996,7 +1124,7 @@ function toAutomationGroupListItem(
       '自动化',
       `${group.length} 个任务`,
       primary.worktreeLabel,
-      agentLabel(primary.session.agentKind),
+      agentLabel(primary.session.agentKind, localizer),
       primary.session.model,
     ].filter(Boolean).join(' · '),
     detail: [
@@ -1049,11 +1177,15 @@ function mergeScheduleInfo(group: readonly RemoteSessionListItem[]): RemoteSessi
   const base = primary.scheduleInfo;
   if (!base) return null;
   const unreadRunIds = Array.from(new Set(group.flatMap((item) => item.scheduleInfo?.unreadRunIds ?? [])));
+  const unreadFailedRunIds = group.every((item) => !item.scheduleInfo?.hasUnreadFailedRun || item.scheduleInfo.unreadFailedRunIds)
+    ? Array.from(new Set(group.flatMap((item) => item.scheduleInfo?.unreadFailedRunIds ?? [])))
+    : undefined;
   return {
     ...base,
     hasActiveFollowUp: group.some((item) => item.scheduleInfo?.hasActiveFollowUp === true),
     allSchedulesStopped: group.every((item) => item.scheduleInfo?.allSchedulesStopped === true),
     unreadRunIds,
+    unreadFailedRunIds,
     unreadCount: unreadRunIds.length,
     hasUnreadFailedRun: group.some((item) => item.scheduleInfo?.hasUnreadFailedRun === true),
     running: group.some((item) => item.scheduleInfo?.running),
@@ -1061,8 +1193,16 @@ function mergeScheduleInfo(group: readonly RemoteSessionListItem[]): RemoteSessi
   };
 }
 
-function agentLabel(agentKind: RemoteSession['agentKind']): string {
-  return agentKind === 'codex' ? 'Codex' : agentKind === 'pi' ? 'Pi' : 'Claude Code';
+function agentLabel(
+  agentKind: RemoteSession['agentKind'],
+  localizer?: PresentationLocalizer,
+): string {
+  if (agentKind === 'codex') return 'Codex';
+  if (agentKind === 'pi') return 'Pi';
+  if (agentKind === 'acp') {
+    return presentationText(localizer, 'models.pluginEngines.genericName', '插件引擎');
+  }
+  return 'Claude Code';
 }
 
 function sessionStatusLabel(status: RemoteSession['status']): string {

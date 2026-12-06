@@ -41,6 +41,12 @@ class WidgetPalette(val isDark: Boolean) {
   val plenty = themed(rgb(0x14B8A6), rgb(0x2DD4BF))
   val quotaWarn = rgb(0xF3A115)
   val error = rgb(0xEF4444)
+
+  /**
+   * "Use freely" teal for the time until a quota refills with some still unused; same values as
+   * `plenty`, Desktop `--quota-bar-spare` and Mobile `quotaBarSpare`.
+   */
+  val spare = plenty
   val claude = rgb(0xD97757)
   val codex = rgb(0x7A9DFF)
   val pi = plenty
@@ -85,6 +91,13 @@ class WidgetPalette(val isDark: Boolean) {
     "error" -> error
     else -> null
   }
+
+  /**
+   * Color of a reset time (`WidgetFormat.resetLevel`). Quota that will still be left when it
+   * refills is free to use: an invitation, not a warning (owner decision 2026-12-05), so a day
+   * or six hours to go both wear the one "use freely" teal instead of yellow and red.
+   */
+  fun resetTint(level: String): Int? = if (level == "warn" || level == "error") spare else null
 
   /** Harness colors in stacking order index (0 claude-code, 1 codex, 2 pi). */
   fun harness(index: Int): Int = when (index) {

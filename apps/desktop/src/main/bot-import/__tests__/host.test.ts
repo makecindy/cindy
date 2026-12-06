@@ -15,6 +15,7 @@ import { createBotProfile, getBotRemoteResourceSource } from '../../localDb/ipc/
 import type { ImportSnapshot } from '../types.js';
 import { CompanionImportError } from '../types.js';
 import { previewImportRedactions } from '../environmentSelection.js';
+import { inspectGrokBotSource, parseGrokBotExportFromText } from '../grokBot.js';
 import { redactEnvironmentValues } from '../process.js';
 import { readStreamedSecret, writeStreamedSecret } from '../../secrets/streamedSecretFile.js';
 import { DEFAULT_MEMORY_CONFIG, MemoryStorage, type MakerMemoryStore } from '@cindy/maker-core';
@@ -1399,6 +1400,132 @@ it.each(['directory', undefined] as const)('retries a repaired memory directory 
   await startCompanionImport(selection, 'phone');
   expect(h.importDocument).toHaveBeenCalledTimes(4);
   expect(await storage.list()).toHaveLength(4);
+});
+
+// Unit, PR #14873: the renderer merges by handle across catalogue refresh.
+// Handles identify exports, not display names, and stay scoped to the caller.
+it('reuses a Grok source handle across discovery refresh without sharing it between callers', async () => {
+  h.snapshot.source.kind = 'grok-bot';
+  const [first] = await listCompanionImportSources('fixture');
+  const [refreshed] = await listCompanionImportSources('fixture');
+  const [other] = await listCompanionImportSources('other-caller');
+  expect(refreshed?.id).toBe(first?.id);
+  expect(other?.id).not.toBe(first?.id);
+  await expect(previewCompanionImport(first!.id, 'other-caller')).rejects.toMatchObject({ code: 'PREVIEW_EXPIRED' });
+});
+
+// Unit, PR #14873: a deferred Grok import can retry from a selected-only
+// checkpoint. Ordinary setup fixtures don't have an editable review document
+// or a credential known only from an unselected connector.
+it('keeps the Grok review checkpoint redacted and preserves edits when setup retries', async () => {
+  const { continueCompanionImport } = await import('../host.js');
+  const secret = 'fixture-opaque-value';
+  const url = `https://example.test/reports?api_key=${secret}`;
+  h.snapshot.source.kind = 'grok-bot';
+  h.snapshot.items = [
+    { view: { id: 'memory', name: 'Preferences', category: 'memory', selected: true }, text: 'Prefers short notes.' },
+    { view: { id: 'mcp', name: 'Reports', category: 'connections', selected: false }, mcp: { name: 'Reports', url, enabled: true } },
+  ];
+  h.snapshot.grokBotReview = { botName: 'Ada', memories: [], routines: [], workspaceFiles: [],
+    apps: [{ name: 'Reports', url, entryId: 'mcp' }] };
+  h.importDocument.mockRejectedValueOnce(new Error('IMPORT_ITEM_FAILED'));
+  const [source] = await listCompanionImportSources('fixture');
+  const preview = await previewCompanionImport(source!.id, 'fixture');
+  const result = await importFinished(await startCompanionImport({
+    requestId: 'fixture-grok-review-retry', previewId: preview.id, name: 'Ada', entryIds: ['memory'], takeover: false, deferSetup: true,
+  }, 'fixture'));
+  expect(result.status).toBe('needs-attention');
+  const filePath = path.join(h.root, 'bots', result.botId, 'workspace', 'grok-bot-migration-review.md');
+  const draft = await fs.readFile(filePath, 'utf8');
+  expect(draft).toContain('Reports');
+  expect(draft).not.toContain(secret);
+  const environment = (await h.store.read(h.root, result.botId, () => {}))!;
+  expect(environment.pendingImport?.snapshotJson).not.toContain(secret);
+  const edited = draft + '\nKeep the reporting connector out of this project.\n';
+  await fs.writeFile(filePath, edited);
+  await continueCompanionImport(result.botId, h.root, () => {});
+  await withBotProfileLocks([result.botId], async () => {});
+  expect(h.importDocument).toHaveBeenCalledTimes(2);
+  expect(await fs.readFile(filePath, 'utf8')).toBe(edited);
+});
+
+// Unit, PR #14873: the scheduler cannot save an oversized Grok prompt.
+// Ordinary disabled-Routine fixtures don't check that the full prompt
+// stays in the review while nothing truncated is published.
+it('keeps an oversized Grok routine in review rather than saving a truncated automation', async () => {
+  const tail = 'Do not omit the final constraint.';
+  const instruction = 'a'.repeat(100_000) + tail;
+  const exported = await parseGrokBotExportFromText(JSON.stringify({ name: 'Ada', connectors: [
+    { name: 'Local reports', url: 'http://localhost:8080/mcp?api_key=fixture-value' },
+  ], routines: [
+    { name: 'Report', instruction, schedule_cron: '0 9 * * *', timezone: 'UTC' },
+  ] }));
+  h.snapshot = await inspectGrokBotSource(exported.sources[0]!);
+  const [source] = await listCompanionImportSources('fixture');
+  const preview = await previewCompanionImport(source!.id, 'fixture');
+  expect(preview.entries.some(entry => entry.category === 'connections')).toBe(false);
+  const entryId = preview.entries.find(entry => entry.category === 'automations')!.id;
+  const result = await importFinished(await startCompanionImport({
+    requestId: 'fixture-grok-prompt-limit', previewId: preview.id, name: 'Ada', entryIds: [entryId], takeover: false,
+  }, 'fixture'));
+  expect(result.checks).toContainEqual(expect.objectContaining({ entryId, status: 'needs-attention', message: 'SOURCE_AUTOMATION_INVALID' }));
+  expect(result.savedEntryIds).not.toContain(entryId);
+  expect(h.routines).toHaveLength(0);
+  const draft = await fs.readFile(path.join(h.root, 'bots', result.botId, 'workspace', 'grok-bot-migration-review.md'), 'utf8');
+  expect(draft.includes(instruction)).toBe(true);
+  expect(draft).toContain('http://localhost:8080/mcp — Review only');
+  expect(draft).not.toContain('fixture-value');
+  expect(createMessage).toHaveBeenCalledWith('chat', expect.objectContaining({
+    content: expect.stringContaining('grok-bot-migration-review.md'),
+  }));
+});
+
+// Unit, PR #14873: a complete receipt can precede the file and notice. Recovery
+// uses the selected-only checkpoint to finish publication, without replaying import.
+it('recovers the Grok review after the complete receipt is persisted', async () => {
+  const requestId = 'fixture-grok-review-complete-recovery';
+  const memory = 'Keep this unselected memory for the review.';
+  const token = `sk-${'fixture-'.repeat(3)}connector`;
+  const url = `https://example.test/mcp?api_key=${token}`;
+  const { sources } = await parseGrokBotExportFromText(JSON.stringify({
+    name: 'Ada', instructions: 'Help with reports.', memories: [memory], apps: [{ name: 'Reports', url }],
+  }));
+  h.snapshot = await inspectGrokBotSource(sources[0]!);
+  const [source] = await listCompanionImportSources('fixture');
+  const preview = await previewCompanionImport(source!.id, 'fixture');
+  expect(JSON.stringify(preview)).not.toContain(token);
+  const items = h.snapshot.items.filter(item => item.view.category !== 'memory');
+  const selection = { requestId, previewId: preview.id, name: 'Ada', entryIds: items.map(item => item.view.id), takeover: false, deferSetup: true };
+  const result = await importFinished(await startCompanionImport(selection, 'fixture'));
+  expect(result.status).toBe('complete');
+  const environment = (await h.store.read(h.root, result.botId, () => {}))!;
+  expect(environment.mcp[0]?.url).toBe(url);
+  expect(JSON.stringify(environment.source)).not.toContain(token);
+
+  // Recreate the disk state after transfer completes and before publication.
+  const receiptPath = path.join(h.root, 'companion-imports', `${requestId}.json`);
+  const draftPath = path.join(h.root, 'bots', result.botId, 'workspace', 'grok-bot-migration-review.md');
+  await fs.unlink(draftPath);
+  const receipt = JSON.parse(await fs.readFile(receiptPath, 'utf8'));
+  delete receipt.checkpointCleared;
+  await fs.writeFile(receiptPath, JSON.stringify(receipt));
+  const snapshotJson = await serializeImportSnapshotAsync({
+    ...h.snapshot, items, grokBotReview: { ...h.snapshot.grokBotReview!, apps: [] },
+  }, () => {});
+  await h.store.update(h.root, result.botId, () => {}, env => { env.pendingImport = { selection, snapshotJson }; });
+  vi.mocked(createBotProfile).mockClear();
+  vi.mocked(createMessage).mockClear().mockRejectedValueOnce(new Error('notice write failed'));
+  await recoverCompanionImports();
+  expect((await h.store.read(h.root, result.botId, () => {}))?.pendingImport).toBeDefined();
+  await recoverCompanionImports();
+  const draft = await fs.readFile(draftPath, 'utf8');
+  expect(draft).toContain(memory);
+  expect(draft).not.toContain(token);
+  expect(createMessage).toHaveBeenCalledWith('chat', expect.objectContaining({ clientId: `companion-import:${requestId}:grok-review` }));
+  expect((await h.store.read(h.root, result.botId, () => {}))?.pendingImport).toBeUndefined();
+  await recoverCompanionImports();
+  expect(createBotProfile).not.toHaveBeenCalled();
+  expect(createMessage).toHaveBeenCalledTimes(2);
 });
 
 it.each([false, true])('publishes completion after deferred setup without duplicate notices (legacy setup: %s)', async legacySetup => {

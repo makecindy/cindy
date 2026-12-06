@@ -127,6 +127,9 @@ it('installs on the chosen device with its consent receipt and never invokes loc
   // #12263: a linter cannot detect that this remote confirmation drops the host's origin.
   render(<>{io.confirm.mock.calls[0][0].content}</>);
   const sourceNotice = screen.getByText('settings.ghosts.installConsent.localFileSourceNotice');
+  const permissions = screen.getByText('settings.ghosts.detail.permissionsTitle');
+  expect(permissions.closest('details')?.open).toBe(false);
+  fireEvent.click(permissions);
   const grants = screen.getByText('settings.ghosts.installConsent.grantsTitle');
   expect(sourceNotice.compareDocumentPosition(grants) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });

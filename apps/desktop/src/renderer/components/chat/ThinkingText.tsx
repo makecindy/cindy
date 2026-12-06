@@ -49,3 +49,18 @@ export const ThinkingText = memo(function ThinkingText({ content }: { content: s
     </>
   );
 });
+
+/** The live step's beam copy of `ThinkingText`: the same boxes, with letters drawn by CSS
+ *  from `data-sheen-text` so the thought is not duplicated in the DOM or find-in-page. */
+export const ThinkingSheenText = memo(function ThinkingSheenText({ content }: { content: string }) {
+  const tokens = useMemo(() => tokenizeThinkingText(content), [content]);
+  return (
+    <>
+      {tokens.map((token, index) =>
+        token.kind === 'code'
+          ? <code key={index} className="font-mono not-italic" data-sheen-text={token.value} />
+          : <span key={index} className={token.kind === 'strong' ? 'font-medium' : undefined} data-sheen-text={token.value} />,
+      )}
+    </>
+  );
+});

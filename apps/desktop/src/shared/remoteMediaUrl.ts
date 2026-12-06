@@ -41,12 +41,17 @@ export const REMOTE_MEDIA_HOST = 'm';
 
 /**
  * 远程媒体来源(URL 线格式的判别单元):
- *  - device:device-link 被控端,经 OSS 中转,可取任意绝对路径;
- *  - ssh:SSH 远端 host,经 file-service 分片取回,只能读 workdir 内文件,
- *    故 token 必须携带会话 workdir。
+ *  - device:device-link 被控端,经 OSS 中转,可取任意绝对路径;当被控端承载的是
+ *    SSH 会话时附带 `ssh` 上下文,由被控端按 sessionId 核验后二跳到 SSH host;
+ *  - ssh:SSH 远端 host,经 file-service 分片取回(workdir 内走 stat/readFileChunk,
+ *    workdir 外走受敏感目录黑名单保护的 statAbs/readFileChunkAbs)。
  */
 export type RemoteMediaOrigin =
-  | { kind: 'device'; deviceId: string }
+  | {
+      kind: 'device';
+      deviceId: string;
+      ssh?: { sessionId: string; remoteHostId: string; workdir: string };
+    }
   | { kind: 'ssh'; remoteHostId: string; workdir: string };
 
 /**
@@ -152,24 +157,41 @@ export function extractMediaPathQuery(url: string): string | null {
   return isAbs ? p : null;
 }
 
-/** POSIX 纯字符串包含判定:p 位于 dir 内(不含 dir 自身),拒绝 `..` 段。 */
-function isPosixPathInside(dir: string, p: string): boolean {
-  if (!dir.startsWith('/') || !p.startsWith('/')) return false;
-  if (p.split('/').includes('..')) return false;
-  const base = dir.replace(/\/+$/, '');
-  return p.startsWith(`${base}/`) && p.length > base.length + 1;
+/** POSIX 绝对路径判定(不含 `\0` / `..` 原始穿越段,排除裸 `/`)。 */
+function isPosixAbsMediaPath(p: string): boolean {
+  if (!p.startsWith('/') || p.length <= 1 || p.includes('\0')) return false;
+  return !p.split('/').includes('..');
 }
 
 /**
  * ssh 来源下该 URL 是否可改写:仅 `xdt-file://` / `xdt-audio://` 且 `?path=` 是
- * workdir 内的 POSIX 绝对路径。`xdt-image://` / `xdt-video://` 的 cache-id URL
- * 没有路径语义(字节在远端 daemon 数据目录、workdir 外),file-service 取不到,
- * 不改写 → 渲染层走「远端文件不可用」占位。
+ * 合法 POSIX 绝对路径(workdir 内走 file-service 相对通道,workdir 外走受敏感目录
+ * 黑名单约束的只读绝对路径通道)。`xdt-image://` / `xdt-video://` / `cindy-media://`
+ * 的 cache-id URL 没有路径语义,不改写 → 渲染层走「图片在远程设备上」占位。
  */
 export function isSshRewritableMediaUrl(url: unknown, workdir: string): url is string {
   if (typeof url !== 'string' || !workdir) return false;
   const p = extractMediaPathQuery(url);
-  return p !== null && isPosixPathInside(workdir, p);
+  return p !== null && isPosixAbsMediaPath(p);
+}
+
+/** 给 device-link 二跳到 SSH 的 path 媒体 URL 附带 SSH 上下文参数。 */
+function appendDeviceSshContext(
+  url: string,
+  ssh: { sessionId: string; remoteHostId: string; workdir: string },
+): string {
+  if (!SSH_PATH_SCHEMES.some((s) => url.startsWith(s))) return url;
+  const p = extractMediaPathQuery(url);
+  if (!p || !p.startsWith('/')) return url;
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.set('sessionId', ssh.sessionId);
+    parsed.searchParams.set('remoteHostId', ssh.remoteHostId);
+    parsed.searchParams.set('workdir', ssh.workdir);
+    return parsed.toString();
+  } catch {
+    return url;
+  }
 }
 
 /** 组装远程媒体 URL(origin 任意来源)。 */
@@ -227,7 +249,8 @@ export function rewriteToRemoteMediaOrigin(
   if (isRemoteMediaUrl(url)) return url;
   if (origin.kind === 'device') {
     if (!isRewritableMediaUrl(url)) return url;
-    return buildRemoteMediaUrl(origin, url);
+    const targetUrl = origin.ssh ? appendDeviceSshContext(url, origin.ssh) : url;
+    return buildRemoteMediaUrl(origin, targetUrl);
   }
   if (!isSshRewritableMediaUrl(url, origin.workdir)) return url;
   return buildRemoteMediaUrl(origin, url);

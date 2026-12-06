@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { t } from '../i18n.desktop';
+import { AWAY_GUARD_RETRY_MS } from './awayGuard';
 
 const exec = promisify(execFile);
 async function run(args: string[]): Promise<string> {
@@ -146,12 +147,16 @@ export class LinuxPrivacyScreen {
     return this.token !== null;
   }
   constructor(
+    /** Someone here chose to disconnect in the compositor's confirmation. */
     private readonly stopped: () => void | Promise<void>,
     private readonly suspendInput: () => Promise<() => Promise<void>>,
     private readonly native: Runtime = runtime,
     private readonly keepAwake: (awake: boolean) => void = () => {},
-    /** Work needs the screen (displayDemand.ts); a persistent cover only then holds it on. */
-    private readonly needsDisplay: () => boolean = () => true,
+    /**
+     * The session masks stopped answering and nobody here chose to leave: the session ends
+     * under exit protection instead of a local-exit lock.
+     */
+    private readonly failed: () => void | Promise<void> = stopped,
   ) {}
   /** Adopt the same compositor masks without uncovering between owners. */
   async coverOnExit(current: () => boolean): Promise<void> {
@@ -164,7 +169,7 @@ export class LinuxPrivacyScreen {
       throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
     this.generation++; // retire in-flight polls bound to the remote lease
     this.persistent = true;
-    this.keepAwake(this.needsDisplay());
+    this.keepAwake(true);
     // The old poll was tied to the remote lease. The same token now survives it.
     clearTimeout(this.timer);
     this.schedule(this.generation, () => true);
@@ -248,8 +253,8 @@ export class LinuxPrivacyScreen {
         this.schedule(generation, () => true);
         return;
       }
-      // Without work the display is left to the system, which sleeps and locks by itself.
-      if (this.persistent) this.keepAwake(this.needsDisplay());
+      // Persistent privacy cover keeps the display awake until the system locks.
+      if (this.persistent) this.keepAwake(true);
       if (state === 'pending') {
         const pausing = this.suspendInput();
         this.pausing = pausing;
@@ -266,19 +271,21 @@ export class LinuxPrivacyScreen {
         if ((await this.native.call({ op: 'resume', token })) !== 'active')
           throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       } else if (state === 'disconnect') {
-        await this.finish(generation);
+        await this.finish(generation, true);
         return;
       } else if (state !== 'active' && state !== 'confirming')
         throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       if (valid()) this.schedule(generation, this.persistent ? () => true : current);
     } catch {
-      if (valid()) await this.finish(generation);
+      if (valid()) await this.finish(generation, false);
     }
   }
-  private async finish(generation: number): Promise<void> {
+  /** `chosen`: someone here asked to disconnect; otherwise the masks failed. */
+  private async finish(generation: number, chosen: boolean): Promise<void> {
     try {
       if (this.persistent) await this.lockOnExit();
-      else await this.stopped();
+      else if (chosen) await this.stopped();
+      else await this.failed();
     } catch {
       /* The native away watchdog locks before releasing a persistent mask. */
     } finally {
@@ -295,5 +302,82 @@ export class LinuxPrivacyScreen {
     const token = this.token;
     this.token = null;
     if (token) this.cleanup = this.native.call({ op: 'stop', token }).catch(() => {});
+  }
+}
+
+export interface LinuxAwayCoverDeps {
+  enabled(): boolean;
+  /** True while a persistent compositor cover is already active. */
+  coverActive(): boolean;
+  /** True while a remote desktop viewer lease owns the compositor masks. */
+  remoteSessionActive(): boolean;
+  /** Positive proof that the Hyprland session is unlocked; fails closed to false. */
+  isUnlocked(): Promise<boolean>;
+  prepare(): Promise<void>;
+  readIdleMs(): Promise<number | null>;
+  awayAfterMs(): number;
+  cover(): Promise<void>;
+  keepAwake(awake: boolean): void;
+  now(): number;
+  onError(error: unknown): void;
+}
+
+/**
+ * Hyprland automatic privacy-screen state machine: mirrors AwayGuardController's
+ * fail-safe rules so the display assertion is only held while the session is unlocked,
+ * the compositor plugin is ready, and physical idle time is readable. Any failure
+ * releases the display and backs off for AWAY_GUARD_RETRY_MS so the OS can lock.
+ */
+export class LinuxAwayCoverController {
+  private loaded = false;
+  private busy = false;
+  private retryAt = 0;
+
+  constructor(private readonly deps: LinuxAwayCoverDeps) {}
+
+  async tick(): Promise<void> {
+    // A live session or active cover owns the compositor masks and display assertion.
+    if (this.busy || this.deps.coverActive() || this.deps.remoteSessionActive()) return;
+    if (!this.deps.enabled()) {
+      this.retryAt = 0;
+      this.deps.keepAwake(false);
+      return;
+    }
+    if (this.deps.now() < this.retryAt) {
+      this.deps.keepAwake(false);
+      return;
+    }
+    this.busy = true;
+    try {
+      // Do not hold the display awake while the compositor session is locked (or unreadable).
+      if (!(await this.deps.isUnlocked())) {
+        if (!this.deps.coverActive() && !this.deps.remoteSessionActive()) {
+          this.deps.keepAwake(false);
+        }
+        return;
+      }
+      if (!this.loaded) {
+        await this.deps.prepare();
+        this.loaded = true;
+      }
+      const idle = await this.deps.readIdleMs();
+      if (this.deps.coverActive() || this.deps.remoteSessionActive()) return;
+      if (!this.deps.enabled() || idle === null) {
+        this.deps.keepAwake(false);
+        return;
+      }
+      this.deps.keepAwake(true);
+      if (idle < this.deps.awayAfterMs()) return;
+      await this.deps.cover();
+    } catch (error) {
+      this.loaded = false;
+      this.retryAt = this.deps.now() + AWAY_GUARD_RETRY_MS;
+      if (!this.deps.coverActive() && !this.deps.remoteSessionActive()) {
+        this.deps.keepAwake(false);
+      }
+      this.deps.onError(error);
+    } finally {
+      this.busy = false;
+    }
   }
 }

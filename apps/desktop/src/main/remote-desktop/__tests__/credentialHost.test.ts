@@ -1,11 +1,17 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ spawn: vi.fn() }));
-vi.mock('electron', () => ({ app: { isPackaged: true, getPath: () => '/fake-profile' } }));
+const mocks = vi.hoisted(() => ({
+  spawn: vi.fn(),
+  execFile: vi.fn(),
+  app: { isPackaged: true, getPath: () => '/fake-profile', getAppPath: () => '/fake-app' },
+}));
+vi.mock('electron', () => ({ app: mocks.app }));
 vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   spawn: mocks.spawn,
+  execFile: mocks.execFile,
 }));
 import { remoteCredentialHost } from '../credentialHost';
 
@@ -37,8 +43,67 @@ describe.runIf(process.platform === 'darwin')('credential helper Keychain wait',
   });
   afterEach(() => {
     remoteCredentialHost.dispose();
+    mocks.app.isPackaged = true;
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  // Unit: configure used to consume its RPC deadline while resolving the helper.
+  // A late Personal receipt must still use the verified bundle and allow the full approval window.
+  it('gives a verified Personal helper its approval time after a slow startup', async () => {
+    mocks.app.isPackaged = false;
+    vi.stubEnv('CINDY_REMOTE_CREDENTIALS_SIGNING_IDENTITY', 'A'.repeat(40));
+    vi.spyOn(fs, 'readFile').mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60_000));
+      return '{"capabilities":{"remoteCredentials":true}}';
+    });
+    vi.spyOn(fs, 'access').mockResolvedValueOnce();
+    mocks.execFile.mockImplementation((_file, _args, _options, callback) => callback(null));
+    const setup = remoteCredentialHost.configure('global', 'owner', 'device');
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(requests.map((r) => r.method)).toEqual(['configure']);
+    const binary = '/fake-resources/tools/remote-desktop/cindy-macos-remote-credentials';
+    expect(mocks.execFile).toHaveBeenCalledWith('/usr/bin/codesign',
+      expect.arrayContaining(['--verify', expect.stringContaining('certificate leaf'), binary]),
+      expect.any(Object), expect.any(Function));
+    expect(mocks.spawn).toHaveBeenCalledWith(binary, expect.any(Array), expect.any(Object));
+    reply('descriptor');
+    await expect(setup).resolves.toBe('descriptor');
+  });
+
+  // Unit: one configuration without a peer previously spawned status calls forever.
+  // Exercise the full native reply path, including a late status after the last peer closes.
+  it('polls only for an authenticated peer and discards a late poll after close', async () => {
+    const setup = remoteCredentialHost.configure('global', 'owner', 'device');
+    await vi.advanceTimersByTimeAsync(0);
+    reply('descriptor');
+    await setup;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(requests.map((r) => r.method)).toEqual(['configure']);
+    const exchange = remoteCredentialHost.request('peer', {
+      op: 'credential', version: 1, kind: 'exchange', handle: 'a'.repeat(36), ciphertext: 'sealed',
+    }, vi.fn());
+    await vi.advanceTimersByTimeAsync(0);
+    reply({ kind: 'reply', ciphertext: 'sealed-result' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests.at(-1)?.method).toBe('status');
+    reply({ peer: 'authorized' });
+    await expect(exchange).resolves.toEqual({ ciphertext: 'sealed-result' });
+    expect(remoteCredentialHost.authenticationSession('peer')).toBe('authorized');
+    await vi.advanceTimersByTimeAsync(1000);
+    const poll = requests.at(-1)!;
+    expect(poll.method).toBe('status');
+    const close = remoteCredentialHost.close('peer');
+    await vi.advanceTimersByTimeAsync(0);
+    reply(true);
+    await close;
+    child.stdout.emit('data', JSON.stringify({ id: poll.id, result: { peer: 'authorized' } }) + '\n');
+    const count = requests.length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(remoteCredentialHost.authenticationSession('peer')).toBeNull();
+    expect(requests).toHaveLength(count);
   });
 
   it('allows setup approval past the old deadline but remains bounded', async () => {

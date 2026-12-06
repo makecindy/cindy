@@ -5,6 +5,8 @@ export interface LocalUserHandoff {
   systemCardType?: string;
   isPendingPersist?: boolean;
   localSendPrecedingClientIds?: readonly string[];
+  /** Send-time order retained while a preceding assistant is missing from history. */
+  awaitingPrecedingAssistantIds?: readonly string[];
   isLocalSystemCard?: boolean;
 }
 
@@ -73,13 +75,24 @@ export function projectRemoteUsers<T extends LocalUserHandoff>(
 export function confirmRemoteUsers<T extends LocalUserHandoff>(
   messages: T[],
   confirmed: ReadonlySet<string>,
+  historyIds?: ReadonlySet<string>,
 ): T[] {
   let changed = false;
+  let missingAssistants: Set<string> | undefined;
   const next = messages.map((row) => {
-    if (!row.localSendPrecedingClientIds || !confirmed.has(row.clientId)) return row;
-    const { localSendPrecedingClientIds: _position, ...message } = row;
+    const preceding = row.awaitingPrecedingAssistantIds
+      ?? (confirmed.has(row.clientId) ? row.localSendPrecedingClientIds : undefined);
+    if (!preceding) return row;
+    let waiting = false;
+    if (historyIds && confirmed.has(row.clientId)) {
+      missingAssistants ??= new Set(messages.filter(message => message.role === 'assistant'
+        && !historyIds.has(message.clientId)).map(message => message.clientId));
+      waiting = preceding.some(id => missingAssistants!.has(id));
+    }
+    if (row.awaitingPrecedingAssistantIds && waiting) return row;
+    const { localSendPrecedingClientIds: _position, awaitingPrecedingAssistantIds: _previous, ...message } = row;
     changed = true;
-    return message as T;
+    return (waiting ? { ...message, awaitingPrecedingAssistantIds: preceding } : message) as T;
   });
   return changed ? next : messages;
 }

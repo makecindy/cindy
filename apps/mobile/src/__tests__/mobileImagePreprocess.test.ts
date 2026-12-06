@@ -1,3 +1,4 @@
+import { deleteAsync } from 'expo-file-system/legacy';
 import { describe, expect, it, vi } from 'vitest';
 import {
   MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
@@ -8,6 +9,8 @@ import {
   preprocessMobileImageForUpload,
   renameForMobileImagePreprocess,
 } from '@/session/mobileImagePreprocess';
+
+vi.mock('expo-file-system/legacy', () => ({ deleteAsync: vi.fn() }));
 
 const BIG = MOBILE_IMAGE_UPLOAD_SKIP_BYTES + 1;
 const SMALL = MOBILE_IMAGE_UPLOAD_SKIP_BYTES - 1;
@@ -64,9 +67,37 @@ describe('planMobileImageUploadPreprocess', () => {
 
   it('尺寸超限但体积小的 jpeg 仍缩尺寸', () => {
     const plan = planMobileImageUploadPreprocess({
-      mimeType: 'image/jpeg', size: SMALL, width: LONG + 1000, height: 1000,
+      mimeType: 'image/jpeg', size: SMALL, width: LONG + 1000, height: 2000,
     });
     expect(plan?.resize).toEqual({ width: LONG });
+  });
+
+  it('超长截图(如 1080×20000)保留短边可读性,不压到 2048 导致宽仅 ~100px', () => {
+    const pngPlan = planMobileImageUploadPreprocess({
+      mimeType: 'image/png', size: BIG, width: 1080, height: 20000,
+    });
+    expect(pngPlan).toEqual({ resize: { height: 14815 }, format: 'png', compress: 1 });
+
+    const jpgPlan = planMobileImageUploadPreprocess({
+      mimeType: 'image/jpeg', size: BIG, width: 1080, height: 20000,
+    });
+    expect(jpgPlan).toEqual({
+      resize: { height: 14815 },
+      format: 'jpeg',
+      compress: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
+    });
+
+    // 窄长截图(720×12000,短边低于 800 且总像素未超限):PNG 原样直传,大体积 JPEG 只重编码不缩尺寸
+    expect(planMobileImageUploadPreprocess({
+      mimeType: 'image/png', size: BIG, width: 720, height: 12000,
+    })).toBeNull();
+    expect(planMobileImageUploadPreprocess({
+      mimeType: 'image/jpeg', size: BIG, width: 720, height: 12000,
+    })).toEqual({
+      resize: null,
+      format: 'jpeg',
+      compress: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
+    });
   });
 
   it('png 只在超尺寸时处理并保持 png(不毁透明)', () => {
@@ -126,6 +157,7 @@ describe('preprocessMobileImageForUpload', () => {
   });
 
   it('处理成功时返回新 uri / 新 size / 重命名后的文件名', async () => {
+    vi.mocked(deleteAsync).mockClear();
     const out = await preprocessMobileImageForUpload(bigJpeg, {
       run: vi.fn().mockResolvedValue({ uri: 'file:///tmp/a-resized.jpg' }),
       statSize: vi.fn().mockResolvedValue(500_000),
@@ -136,6 +168,7 @@ describe('preprocessMobileImageForUpload', () => {
       mimeType: 'image/jpeg',
       size: 500_000,
     });
+    expect(deleteAsync).not.toHaveBeenCalled();
   });
 
   it('manipulator 抛错时回退原图(压缩失败不能挡发图)', async () => {
@@ -147,19 +180,28 @@ describe('preprocessMobileImageForUpload', () => {
     expect(out.size).toBe(bigJpeg.size);
   });
 
-  it('产物没有变小时回退原图', async () => {
+  it.each([
+    ['压缩后变大', async (): Promise<number> => bigJpeg.size + 1],
+    ['大小未知', async (): Promise<number> => 0],
+    ['读取失败', async (): Promise<number> => { throw new Error('stat failed'); }],
+  ] as const)('%s 时只清理副本，即使清理失败也能返回原图', async (_, statSize) => {
+    const copyUri = 'file:///tmp/a-resized.jpg';
+    vi.mocked(deleteAsync).mockReset().mockRejectedValueOnce(new Error('cleanup failed'));
     const out = await preprocessMobileImageForUpload(bigJpeg, {
-      run: vi.fn().mockResolvedValue({ uri: 'file:///tmp/a-bloated.jpg' }),
-      statSize: vi.fn().mockResolvedValue(bigJpeg.size + 1),
+      run: async () => ({ uri: copyUri }),
+      statSize,
     });
     expect(out.uri).toBe(bigJpeg.uri);
+    expect(vi.mocked(deleteAsync).mock.calls).toEqual([[copyUri, { idempotent: true }]]);
   });
 
-  it('产物 stat 不到大小时回退原图', async () => {
+  it('处理器返回原图 URI 时保留原图', async () => {
+    vi.mocked(deleteAsync).mockReset();
     const out = await preprocessMobileImageForUpload(bigJpeg, {
-      run: vi.fn().mockResolvedValue({ uri: 'file:///tmp/a-resized.jpg' }),
-      statSize: vi.fn().mockResolvedValue(0),
+      run: async () => ({ uri: bigJpeg.uri }),
+      statSize: async () => 0,
     });
     expect(out.uri).toBe(bigJpeg.uri);
+    expect(deleteAsync).not.toHaveBeenCalled();
   });
 });

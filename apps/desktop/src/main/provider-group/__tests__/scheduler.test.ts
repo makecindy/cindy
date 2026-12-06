@@ -219,4 +219,62 @@ describe('only the expiring strategy ranks by quota; every other strategy is wha
     }
     expect(pickProviderGroupMember([spent, m('plan', { usable: false })], 'order')).toBe('spent');
   });
+
+  // 2026-12-02 回归：9 台等价机器在 expiring 下均 running=0 时，原 leastBusy 平局固定回落 members[0]（宿主机），
+  // 导致宿主机单点堆积数十个空闲进程。生产入口 pickRouteMember + routeMembersFull；tier: unit。
+  describe('balanced tie-breaking and resident load under expiring', () => {
+    it('rotates tied running=0 picks after lastPicked when rotateTies is enabled, and keeps list order otherwise', () => {
+      const members = [m('local'), m('b'), m('c')];
+      const rotated: string[] = [];
+      let last: string | null = null;
+      for (let i = 0; i < 6; i += 1) {
+        const picked: string = pickProviderGroupMember(members, 'expiring', { lastPicked: last, rotateTies: true })!;
+        rotated.push(picked);
+        last = picked;
+      }
+      expect(rotated).toEqual(['local', 'b', 'c', 'local', 'b', 'c']);
+      // 上一次选中的 b 此刻正在运行(running=1)，平局候选为 [local, c]：应继续向后选 c，而非跳回 local。
+      expect(pickProviderGroupMember([m('local'), m('b', { running: 1 }), m('c')], 'expiring', {
+        lastPicked: 'b', rotateTies: true,
+      })).toBe('c');
+      // 未开启 rotateTies（如同机账号池调用方）仍保持列表顺序。
+      expect(pickProviderGroupMember(members, 'expiring', { lastPicked: 'local' })).toBe('local');
+    });
+
+    it('breaks equal-running ties by lower residentLoad without ever rejecting or overriding active running', () => {
+      const tiedRunning = [
+        m('local', { residentLoad: 12 }),
+        m('b', { residentLoad: 0 }),
+        m('c', { residentLoad: 0 }),
+      ];
+      // 运行数同为 0 时优先避开高驻留负载的 local，在低驻留候选间按 lastPicked 轮转。
+      expect(pickProviderGroupMember(tiedRunning, 'expiring', { lastPicked: null, rotateTies: true })).toBe('b');
+      expect(pickProviderGroupMember(tiedRunning, 'expiring', { lastPicked: 'b', rotateTies: true })).toBe('c');
+      expect(pickProviderGroupMember(tiedRunning, 'expiring', { lastPicked: 'c', rotateTies: true })).toBe('b');
+      // 活跃 running 始终优先于 residentLoad：其他机器都在跑任务时，高驻留的 local 立即接新任务。
+      expect(pickProviderGroupMember([
+        m('local', { running: 0, residentLoad: 50 }),
+        m('b', { running: 1, residentLoad: 0 }),
+      ], 'expiring', { lastPicked: 'local', rotateTies: true })).toBe('local');
+      // residentLoad 绝不触发满载拒绝：只剩高驻留成员时照常分配，且 routeMembersFull 为 false。
+      const alone = [m('local', { running: 0, limit: 4, residentLoad: 99 })];
+      expect(pickProviderGroupMember(alone, 'expiring', { lastPicked: 'local', rotateTies: true })).toBe('local');
+      expect(routeMembersFull(alone)).toBe(false);
+    });
+
+    it.each([
+      ['order', {}, 'local'],
+      ['drain', { lastPicked: 'local' }, 'local'],
+      ['rotate', { lastPicked: 'local' }, 'b'],
+      ['weighted', {}, 'local'],
+      ['headroom', {}, 'local'],
+      ['cheapest', {}, 'local'],
+    ] as const)('does not alter explicit %s semantics when residentLoad and rotateTies are set', (strategy, extra, expected) => {
+      const members = [
+        m('local', { residentLoad: 40, headroom: 80, cost: 1, weight: 2 }),
+        m('b', { residentLoad: 0, headroom: 20, cost: 5, weight: 1 }),
+      ];
+      expect(pickProviderGroupMember(members, strategy, { ...extra, rotateTies: true })).toBe(expected);
+    });
+  });
 });

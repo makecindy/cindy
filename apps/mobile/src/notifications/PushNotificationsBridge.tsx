@@ -1,3 +1,4 @@
+import { resolveResumeSource } from '@/session/mobileSessionResume';
 import { NotificationReconciliationBridge } from './NotificationReconciliationBridge';
 import { useGlobalSearchParams, usePathname, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef } from 'react';
@@ -13,6 +14,7 @@ import { isNotificationRouteVisible } from './notificationBadge';
 import { notificationRecoveryRoute, parseNotificationResponseDeepLink } from './pushRegistrationModel';
 import { handleNotificationActionResponse } from './notificationActionRunner';
 import {
+  captureActivePushTokenRead,
   configureForegroundNotificationBehavior,
   registerNotificationActionCategories,
   isPushSupported,
@@ -95,6 +97,9 @@ export function PushNotificationsBridge() {
         const enabled = await readPushEnabled();
         if (cancelled) return;
         if (enabled) {
+          // When encrypted Agent-Net push is selected, wait for the Agent-Net trust scope
+          // to finish booting instead of firing a doomed AGENT_NET_NOT_READY registration at launch.
+          if (mobileAgentNetPushSelected() && !mobileAgentNetPushScope()) return;
           const result = await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, skipConfirmed });
           if (result === 'registered') profileRetryAvailable = true;
         } else if (unregistered) {
@@ -112,6 +117,10 @@ export function PushNotificationsBridge() {
       profileRetryAvailable = false;
       void reconcile(true);
     };
+    const unsubscribeScope = subscribeMobileAgentNetPushScope(() => {
+      if (cancelled || !mobileAgentNetPushScope()) return;
+      void reconcile(true);
+    }, { reconcilesRegistration: true });
     const foreground = AppState.addEventListener('change', state => {
       if (state !== 'active') return;
       profileRetryAvailable = true;
@@ -121,6 +130,7 @@ export function PushNotificationsBridge() {
     return () => {
       cancelled = true;
       onProfileRefresh.current = null;
+      unsubscribeScope();
       foreground.remove();
     };
   }, [auth.accountGeneration, auth.initialized, auth.isAuthenticated, pushAccountId, selfHostedRelay, agentNetPreferences.generation]);
@@ -139,6 +149,7 @@ export function PushNotificationsBridge() {
     let lastToken: string | undefined;
     let cancelled = false;
     const sub = Notifications.addPushTokenListener((deviceToken) => {
+      const tokenRead = captureActivePushTokenRead();
       if (typeof deviceToken.data !== 'string' || !deviceToken.data.trim()) return;
       const token = `${deviceToken.type}:${deviceToken.data}`;
       if (lastToken === token) return;
@@ -147,7 +158,13 @@ export function PushNotificationsBridge() {
         const enabled = await readPushEnabled();
         if (cancelled) return;
         if (!enabled) { if (lastToken === token) lastToken = undefined; return; }
-        const result = await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, deviceToken });
+        // Mirror reconcile(): when encrypted Agent-Net push is selected, wait for the trust
+        // scope to finish booting instead of firing a doomed AGENT_NET_NOT_READY registration.
+        if (mobileAgentNetPushSelected() && !mobileAgentNetPushScope()) {
+          if (lastToken === token) lastToken = undefined;
+          return;
+        }
+        const result = await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, deviceToken, tokenRead });
         if (result !== 'registered' && lastToken === token) lastToken = undefined;
       })().catch(() => { if (lastToken === token) lastToken = undefined; });
     });
@@ -173,10 +190,11 @@ export function PushNotificationsBridge() {
 
   // 通知点击路由:后台点击经 response listener,冷启动 / 回前台经 last response 补偿
   useEffect(() => {
-    if (!isPushSupported()) return;
+    if (!isPushSupported()) { resolveResumeSource('push', false); return; }
     const consumeResponse = (response: NotificationResponse): void => {
       // A button on the alert (allow / deny / reply) is carried out in the background;
       // only an ordinary tap navigates.
+      resolveResumeSource('push', true);
       if (handleNotificationActionResponse(response)) return;
       const deepLink = parseNotificationResponseDeepLink(response);
       if (!deepLink) return;
@@ -195,8 +213,9 @@ export function PushNotificationsBridge() {
       void Notifications.getLastNotificationResponseAsync()
         .then((response) => {
           if (response) consumeResponse(response);
+          else resolveResumeSource('push', false);
         })
-        .catch(() => undefined);
+        .catch(() => resolveResumeSource('push', true));
     };
 
     const sub = Notifications.addNotificationResponseReceivedListener((response) => {

@@ -343,3 +343,43 @@ it('stops checking an account once Main reports no cloud instance service', asyn
   expect(instanceAccess).toHaveBeenCalledTimes(2);
   expect(access()).toBe('allowed');
 });
+
+// Unit regression: repeated CLOUD_SETTINGS_UNAVAILABLE previously retried on every focus and 60s
+// interval without backoff. Production entry: CloudInstanceAccessProvider with fake timers.
+it('backs off exponentially after consecutive CLOUD_SETTINGS_UNAVAILABLE errors and resets on online', async () => {
+  vi.useFakeTimers();
+  instanceAccess.mockRejectedValue(new Error('[CLOUD_SETTINGS_UNAVAILABLE] CLOUD_SETTINGS_UNAVAILABLE'));
+  render(content());
+  await act(async () => {});
+  expect(instanceAccess).toHaveBeenCalledTimes(1);
+
+  // First failure allows one immediate focus recovery attempt; its failure starts 60s backoff.
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  expect(instanceAccess).toHaveBeenCalledTimes(2);
+
+  // Focus storms and 30s elapsed within the 60s window must not fire another IPC.
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  expect(instanceAccess).toHaveBeenCalledTimes(2);
+
+  // At +60s the 3rd attempt runs and fails -> backs off 120s, so the +60s tick is skipped.
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(instanceAccess).toHaveBeenCalledTimes(3);
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  expect(instanceAccess).toHaveBeenCalledTimes(3);
+
+  // After the full 120s backoff elapses, the 4th attempt runs.
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(instanceAccess).toHaveBeenCalledTimes(4);
+
+  // Explicit network recovery (online) bypasses the remaining backoff and clears failure state.
+  instanceAccess.mockResolvedValue({ schemaVersion: 1, allowed: true });
+  await act(async () => window.dispatchEvent(new Event('online')));
+  expect(instanceAccess).toHaveBeenCalledTimes(5);
+  expect(access()).toBe('allowed');
+});

@@ -1105,6 +1105,38 @@ describe('remoteProjectsStore pending title preview', () => {
   });
 });
 
+describe('快照完整度(completeStatuses)', () => {
+  it('周期对账在完整快照上先 merge 再落同一份列表时，不额外通知订阅者', () => {
+    remoteProjectsStore.setDeviceSessions('dev-C', 'C', [mk('c1'), mk('c2')]);
+    expect(remoteProjectsStore.hasCompleteSessionSnapshot('dev-C', 'active')).toBe(true);
+
+    const listener = vi.fn();
+    const unsubscribe = remoteProjectsStore.subscribe(listener);
+    // refresh 层的顺序:先 merge 半窗口，再落本轮权威列表。
+    remoteProjectsStore.mergeDeviceSessions('dev-C', 'C', [mk('c1')]);
+    remoteProjectsStore.setDeviceSessions('dev-C', 'C', [mk('c1'), mk('c2')], 'active', true);
+    unsubscribe();
+
+    // 内容与完整度都没变:订阅者不该被叫醒，也就没有多余的本机缓存回写。
+    expect(listener).not.toHaveBeenCalled();
+    expect(remoteProjectsStore.hasCompleteSessionSnapshot('dev-C', 'active')).toBe(true);
+  });
+
+  it('满窗列表把状态桶标为不完整，之后的权威完整快照再恢复', () => {
+    remoteProjectsStore.setDeviceSessions('dev-D', 'D', [mk('d1')]);
+    expect(remoteProjectsStore.hasCompleteSessionSnapshot('dev-D', 'active')).toBe(true);
+
+    remoteProjectsStore.setDeviceSessions('dev-D', 'D', [mk('d1'), mk('d2')], 'active', false);
+    expect(remoteProjectsStore.hasCompleteSessionSnapshot('dev-D', 'active')).toBe(false);
+    // 不完整快照上的 merge 不会把缺席当成删除，也不会自行升级为完整。
+    remoteProjectsStore.mergeDeviceSessions('dev-D', 'D', [mk('d1')]);
+    expect(remoteProjectsStore.hasCompleteSessionSnapshot('dev-D', 'active')).toBe(false);
+
+    remoteProjectsStore.setDeviceSessions('dev-D', 'D', [mk('d1')], 'active', true);
+    expect(remoteProjectsStore.hasCompleteSessionSnapshot('dev-D', 'active')).toBe(true);
+  });
+});
+
 describe('remote session title index', () => {
   beforeEach(() => remoteProjectsStore.clear());
 
@@ -1389,5 +1421,27 @@ describe('remoteProjectsStore pending status (remote archive / unarchive)', () =
     remoteProjectsStore.clear();
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', [mk('b')]);
     expect(projected('b')?.status).toBe('active');
+  });
+
+  it('computes latest visible session activity per device and ignores deleted sessions', () => {
+    remoteProjectsStore.setDeviceSessions('dev-A', 'A', [
+      { ...mk('a1'), userSendAt: null, updatedAt: '2026-11-25T10:00:00.000Z' },
+      { ...mk('a2'), updatedAt: '2026-11-26T08:00:00.000Z', userSendAt: '2026-11-26T09:30:00.000Z' },
+      { ...mk('a3'), userSendAt: '2026-11-26T12:00:00.000Z', updatedAt: '2026-11-26T12:00:00.000Z' },
+    ]);
+    remoteProjectsStore.applyPatch('dev-A', 'a3', { status: 'deleted' });
+    remoteProjectsStore.setDeviceSessions('dev-B', 'B', [
+      { ...mk('b1'), userSendAt: null, updatedAt: '2026-11-24T05:00:00.000Z' },
+    ]);
+
+    expect(remoteProjectsStore.getDeviceLatestActivityAt()).toEqual({
+      'dev-A': Date.parse('2026-11-26T09:30:00.000Z'),
+      'dev-B': Date.parse('2026-11-24T05:00:00.000Z'),
+    });
+
+    remoteProjectsStore.removeDevice('dev-A');
+    expect(remoteProjectsStore.getDeviceLatestActivityAt()).toEqual({
+      'dev-B': Date.parse('2026-11-24T05:00:00.000Z'),
+    });
   });
 });

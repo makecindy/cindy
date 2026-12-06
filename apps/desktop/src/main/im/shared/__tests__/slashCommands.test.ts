@@ -15,8 +15,8 @@ const mocks = vi.hoisted(() => ({
   readRemotePluginEngines: vi.fn(),
   listPluginEngineViews: vi.fn((): unknown[] => []),
 }));
-vi.mock('../../../remote-agent/controller/deviceCatalog', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../remote-agent/controller/deviceCatalog')>()),
+vi.mock('../../../remote-agent/controller/deviceCatalog.desktop.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../remote-agent/controller/deviceCatalog.desktop.js')>()),
   readRemotePluginEngines: mocks.readRemotePluginEngines,
 }));
 vi.mock('../../../maker-ipc/pluginEnginesIpc', () => ({ listPluginEngineViews: mocks.listPluginEngineViews }));
@@ -68,6 +68,17 @@ import type { ImCardBuilders } from '../cardBuilders';
 import type { ImSessionRepo, ImSessionRow } from '../sessionRepo';
 import type { ImTurnRunner } from '../turnRunner';
 import type { ImChannelAdapter } from '../types';
+
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+import { readDeviceProviderViews } from '../../../remote-agent/controller/deviceCatalog';
+
+bindImRuntimeFixture({
+  maker: mocks.getMaker,
+  listProviders: mocks.listProviders,
+  listPluginEngineViews: mocks.listPluginEngineViews as never,
+  readRemotePluginEngines: mocks.readRemotePluginEngines,
+  readRemoteProviderViews: async deviceId => readDeviceProviderViews((await import('../../../device-link')).remoteBackgroundInvoke, deviceId),
+});
 
 const defaultRow: ImSessionRow = {
   id: 'feishu-session',
@@ -520,6 +531,22 @@ describe('IM slash commands', () => {
       expect(mocks.sendMarkdownText).toHaveBeenCalledWith('ou_user', ui.slash.companionDmNew);
     });
 
+    // An unresolvable companion (paused, no model) used to fall through to the channel's own
+    // `/new`, creating a task under another identity. It must answer with the notice instead.
+    it('/new answers with the companion notice and creates nothing when the bot is unavailable', async () => {
+      const repo = makeRepo();
+      const turnRunner = makeTurnRunner({
+        rotateCompanionLane: vi.fn(async () => ({ unavailable: 'companion paused notice' })),
+      } as Partial<ImTurnRunner>);
+      const { handlers } = makeHarness({ repo, turnRunner });
+
+      await handlers.handleSlashCommand('/new', { botContextId: 'bot', userId: 'g/oc_chat' });
+
+      expect(repo.prepareNewSession).not.toHaveBeenCalled();
+      expect(repo.createSession).not.toHaveBeenCalled();
+      expect(mocks.sendMarkdownText).toHaveBeenCalledWith('g/oc_chat', 'companion paused notice');
+    });
+
     it('/new falls back to the channel’s own behaviour when the connection is not handed over', async () => {
       const repo = makeRepo();
       const turnRunner = makeTurnRunner({
@@ -628,7 +655,7 @@ describe('IM slash commands', () => {
   });
 
   // 回归(PR #6289 review): 拦截之前要求文案包定义了 companionManagedCommand, 企业微信 / Discord 没定义,
-  // 伙伴连接上主人的 /permission 会直接改伙伴主任务的权限模式。
+  // 伙伴连接上用户的 /permission 会直接改伙伴主任务的权限模式。
   it.each([
     // 文案按发送时的界面语言现取，期望值也在用例内（zh-CN 生效后）再取。
     ['WeCom pack', wecomUi, () => wecomUi.slash.companionManagedCommand],

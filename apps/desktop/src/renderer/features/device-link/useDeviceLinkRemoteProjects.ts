@@ -34,7 +34,12 @@ import { evictTaskTagCatalog } from '../task-tags/taskTagEvents';
  */
 
 import { useEffect, useRef } from 'react';
-import { isSharedTaskPeer, readProviderMetadataContinuity } from '@cindy/device-link';
+import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  isSharedTaskPeer,
+  readProviderMetadataContinuity,
+} from '@cindy/device-link';
 import {
   isPatchableSkippedScheduleEvent,
   projectScheduleEvent,
@@ -77,7 +82,16 @@ import {
 import { prefetchDeviceCapabilities, evictDeviceCapabilities } from '@/hooks/useAgentCapabilities';
 import { prefetchDeviceProviders, evictDeviceProviders } from '@/hooks/useDeviceProviders';
 import { refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
-import { isModelCatalogSourceChange } from '../../../shared/controlledModelCatalog';
+import {
+  invalidateDetachedControlledModelLocations,
+  registerControlledCatalogPushWatcher,
+} from '@/hooks/useControlledModelLocations';
+import {
+  CONTROLLED_MODEL_CATALOG_CHANGED,
+  isModelCatalogSourceChange,
+  parseModelCatalogKey,
+  readReceivedCatalogChangeSequence,
+} from '../../../shared/controlledModelCatalog';
 import { PROVIDER_GROUP_IPC } from '../../../shared/providerGroup';
 import {
   evictDeviceGitSafetySettings,
@@ -87,6 +101,8 @@ import {
   evictRemotePluginEngines,
   hasRemotePluginEngineSubscribers,
   markRemotePluginEnginesStale,
+  notifyControlledPluginEnginesChanged,
+  notifyRemotePluginEnginesChanged,
   prefetchRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
 import { isPluginEngineKind } from '../../../shared/pluginEngines';
@@ -886,8 +902,10 @@ export function useDeviceLinkRemoteProjects(
         if (action === 'disconnect') {
           remoteProjectsStore.markDeviceDisconnected(d.deviceId);
           remoteProjectAliases.suspend(d.deviceId);
-          // 离线期间保留已读到的插件引擎图标，重连后再刷新一次。
+          // 离线期间保留已读到的插件引擎图标与有界模型目录，重连后再静默刷新，避免所有模型突然消失。
           markRemotePluginEnginesStale(d.deviceId);
+          evictDeviceCapabilities(d.deviceId, { retainDisplaySnapshot: true, keepIdle: true });
+          evictDeviceProviders(d.deviceId, { retainDisplaySnapshot: true, keepIdle: true });
         } else {
           remoteProjectsStore.removeDevice(d.deviceId);
           remoteProjectAliases.remove(d.deviceId);
@@ -898,9 +916,9 @@ export function useDeviceLinkRemoteProjects(
           clearCachedDevice(d.deviceId);
           void clearOfflineInboxIntentsForDevice(d.deviceId);
           evictRemotePluginEngines(d.deviceId);
+          evictDeviceCapabilities(d.deviceId);
+          evictDeviceProviders(d.deviceId);
         }
-        evictDeviceCapabilities(d.deviceId);
-        evictDeviceProviders(d.deviceId);
         evictDeviceGitSafetySettings(d.deviceId);
       }
     };
@@ -1047,6 +1065,8 @@ export function useDeviceLinkRemoteProjects(
               cacheHydrationBlocked.add(deviceId);
               clearCachedDevice(deviceId);
               void clearOfflineInboxIntentsForDevice(deviceId);
+              evictDeviceCapabilities(deviceId);
+              evictDeviceProviders(deviceId);
             }
             // 拿到新目录:目录重读退避到此为止,下一次目录不可用时再从头开始。
             stopDirectoryRetry();
@@ -1342,10 +1362,22 @@ export function useDeviceLinkRemoteProjects(
       });
     });
 
+    const offControlledCatalogWatcher = registerControlledCatalogPushWatcher();
     // 被控端 active-catalog 变化：供应商目录与 capabilities.availableModels 必须同代刷新。
     // 两套缓存订阅会把完整结果原子推给已挂载选择器，刷新期间保留旧列表避免空白跳变。
     const offRemotePush = window.electronAPI.deviceLink.onRemotePush((push, localOwnerStamp) => {
-      if (disposed || !eligible.has(push.deviceId)) return;
+      if (disposed) return;
+      const routed = parseModelCatalogKey(push.deviceId);
+      if (routed) {
+        if (!eligible.has(routed.taskDeviceId) || !isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
+        if (readProviderMetadataContinuity(push.payload)?.remainingMs === 0) {
+          evictDeviceProviders(push.deviceId);
+          evictDeviceCapabilities(push.deviceId);
+          evictRemotePluginEngines(push.deviceId);
+        }
+        return;
+      }
+      if (!eligible.has(push.deviceId)) return;
       if (push.channel === PROJECT_ALIASES_CHANGED_CHANNEL) {
         const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(push.deviceId);
         if (remoteProjectAliases.acceptChanged(push.deviceId, push.ownerStamp, localOwnerStamp,
@@ -1441,6 +1473,24 @@ export function useDeviceLinkRemoteProjects(
           });
         }, delay);
         scheduleEventRefreshes.set(deviceId, { timer, firstAt, onlyFiredRuns });
+        return;
+      }
+      if (push.channel === CONTROLLED_MODEL_CATALOG_CHANGED) {
+        // Retire detached routed caches immediately so returning to this host never
+        // serves stale models from a share that changed while no picker was mounted.
+        invalidateDetachedControlledModelLocations(push.deviceId, readReceivedCatalogChangeSequence(push.payload));
+        return;
+      }
+      if (push.channel === PLUGIN_ENGINES_CHANGED_CHANNEL) {
+        notifyRemotePluginEnginesChanged(push.deviceId);
+        return;
+      }
+      if (push.channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL) {
+        const sourceDeviceId = push.payload && typeof push.payload === 'object'
+          && typeof (push.payload as { sourceDeviceId?: unknown }).sourceDeviceId === 'string'
+          ? (push.payload as { sourceDeviceId: string }).sourceDeviceId
+          : undefined;
+        notifyControlledPluginEnginesChanged(push.deviceId, sourceDeviceId);
         return;
       }
       // Main fences in-flight catalog reads for each of these source changes.
@@ -1558,6 +1608,8 @@ export function useDeviceLinkRemoteProjects(
       if (offline) {
         directDataDevices.delete(deviceId);
         remoteProjectsStore.markDeviceDisconnected(deviceId);
+        evictDeviceCapabilities(deviceId, { retainDisplaySnapshot: true, keepIdle: true });
+        evictDeviceProviders(deviceId, { retainDisplaySnapshot: true, keepIdle: true });
       }
       remoteProjectAliases.suspend(deviceId);
       if (!disposed && !offline) void refreshAliases(deviceId);
@@ -1675,6 +1727,7 @@ export function useDeviceLinkRemoteProjects(
       bootstrapTasks.clear();
       offPresence();
       offRemotePush();
+      offControlledCatalogWatcher();
       offStatus();
       offDirectoryInvalidated?.();
       offAccessRevoked();

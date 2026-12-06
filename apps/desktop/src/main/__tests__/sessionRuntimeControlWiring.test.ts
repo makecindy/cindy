@@ -5,6 +5,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { Session } from '@cindy/maker-core';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { finalizeAppliedSessionModelChoice } from '../localDb/sessionModelChoice';
 import { createEffortChangeCoordinator, enqueueEffortChange } from '../../renderer/components/new-chat/effortChangeQueue';
 import { supportsSubscriptionFastPolicy, type ProviderView } from '@cindy/model-providers';
 import { withFastModePolicy } from '../../../../../packages/maker-core/src/agents/shared/fast-mode-policy';
@@ -24,6 +25,7 @@ import {
 } from '../maker-ipc/contextRecoveryTerminal';
 import { isTerminalTurnErrorEvent } from '../maker-ipc/sessionTurnActivityTracker';
 import { resolveAgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import { throwIpcError } from '../utils/ipcValidate';
 
 const mainRoot = resolve(__dirname, '..');
 const bootstrapSource = readFileSync(resolve(mainRoot, 'bootstrap-electron.ts'), 'utf8').replace(
@@ -34,6 +36,9 @@ const registerSource = readFileSync(resolve(mainRoot, 'maker-ipc/register.ts'), 
   /\r\n?/g,
   '\n',
 );
+const hostRuntimeSelectionSource = readFileSync(
+  resolve(mainRoot, '../../../host/src/agent/runtime-selection.ts'), 'utf8',
+).replace(/\r\n?/g, '\n');
 const runtimePluginTaskBindingsSource = readFileSync(
   resolve(mainRoot, 'maker-ipc/runtimePluginTaskBindings.ts'), 'utf8',
 ).replace(/\r\n?/g, '\n');
@@ -133,8 +138,8 @@ function movedHandlerBody(factory: string, params: string): string {
   return runtimeAxisSettingsSource.slice(open, close);
 }
 const registerWithAxisBodiesSource = registerSource
-  .replace('    return handleSetSessionEffort(sessionId, effort);',
-    movedHandlerBody('createSetSessionEffort', 'sessionId: unknown, effort: unknown'))
+  .replace('    return handleSetSessionEffort(sessionId, effort, taskChoice);',
+    movedHandlerBody('createSetSessionEffort', 'sessionId: unknown, effort: unknown, taskChoice = false'))
   .replace('      return handleSetSessionFastMode(sessionId, requestedSpeed);',
     movedHandlerBody('createSetSessionFastMode', 'sessionId: unknown, requestedSpeed: unknown'))
   .replace('      return handleSetSessionThinkingEnabled(sessionId, enabled);',
@@ -174,7 +179,9 @@ const isUserPendingAgentSwitchIntent = new Function(ts.transpileModule(
 ).outputText)();
 function collectAxisHandlers(node: ts.Node, ast: ts.SourceFile = registerAst): void {
   if (ts.isVariableDeclaration(node) && node.initializer &&
-      ['applyEffort', 'applyFastMode', 'persistEffort', 'persistFastMode', 'stagePendingUserRuntimeAxis'].includes(node.name.getText(ast))) {
+      ['applyEffort', 'applyFastMode', 'persistEffort', 'persistFastMode', 'stagePendingUserRuntimeAxis',
+        'updateDeferredRouteAxes', 'updateDeferredRouteFastMode', 'updateRouteEffort',
+        'settleAppliedModelChoice'].includes(node.name.getText(ast))) {
     axisHandlers.set(node.name.getText(ast), ts.transpileModule(
       `return ${node.initializer.getText(ast)};`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
@@ -187,6 +194,145 @@ collectAxisHandlers(registerAst);
 // calls their factories); walking it after register.ts takes those declarations, with the same names.
 const runtimeAxisSettingsAst = ts.createSourceFile('sessionRuntimeAxisSettings.ts', runtimeAxisSettingsSource, ts.ScriptTarget.Latest, true);
 collectAxisHandlers(runtimeAxisSettingsAst, runtimeAxisSettingsAst);
+
+it.each([
+  { state: 'pending', handled: true, writes: true },
+  { state: 'settled', handled: true, writes: true },
+  { state: 'receipt', handled: true, writes: true },
+  { state: 'legacy-receipt', handled: true, writes: true },
+  { state: 'receipt-default', handled: true, writes: false },
+  { state: 'receipt-superseded', handled: false, writes: false },
+  { state: 'receipt-clear-race', handled: false, writes: false },
+  { state: 'receipt-credential', handled: false, writes: false },
+  { state: 'receipt-scheduled', handled: false, writes: false },
+  { state: 'receipt-mismatch', handled: false, writes: false },
+  { state: 'receipt-removed', handled: false, writes: false },
+  { state: 'receipt-deleted', handled: false, writes: false },
+  { state: 'default', handled: true, writes: false },
+  { state: 'manual', handled: false, writes: false },
+  { state: 'detached', handled: false, writes: false },
+  { state: 'mismatch', handled: false, writes: false },
+  { state: 'removed', handled: false, writes: false },
+  { state: 'scheduled', handled: false, writes: false },
+] as const)('routes an effort reset in the $state state without changing speed or location', async ({ state, handled, writes }) => {
+  const selection = { type: 'route', id: 'chosen-route' };
+  const axes = { location: { agentDeviceId: 'agent-device' }, fastMode: 'ultrafast' };
+  const binding = { selection, pickedKey: 'chosen-model', taskEffort: state !== 'default', taskEffortLevel: 'high' };
+  const receipt = {
+    selection: state === 'receipt-removed' ? { ...selection, id: 'removed-route' } : selection,
+    pickedKey: state === 'receipt-mismatch' ? 'older-model' : binding.pickedKey,
+    ...(state === 'legacy-receipt' ? {} : { options: { taskEffort: state !== 'receipt-default', taskEffortLevel: 'high' } }) };
+  const choice = state === 'pending' ? { kind: 'route', selection, options: { ...axes, effort: 'high', taskEffort: true } }
+    : state.includes('receipt') ? { kind: 'applied', binding: receipt }
+    : state === 'manual' ? { kind: 'manual' }
+    : state === 'detached' ? { kind: 'applied', binding: null }
+    : null;
+  const row = {
+    status: state === 'receipt-deleted' ? 'deleted' : 'active',
+    pendingModelChoice: state === 'receipt-superseded' ? 'newer-revision' : choice ? 'revision' : null,
+    agentDeviceId: axes.location.agentDeviceId, fastMode: axes.fastMode,
+    scheduledModelBaseline: state.endsWith('scheduled') ? 'baseline' : null,
+  };
+  const store = { read: vi.fn(async () => choice && { choice, raw: 'revision' }), write: vi.fn(async () => {}),
+    clear: vi.fn(async () => state !== 'receipt-clear-race') };
+  const assertCurrent = vi.fn();
+  let liveBinding: typeof binding | null = binding;
+  const persistBinding = vi.fn((_id: string, applied: typeof receipt | null) => {
+    liveBinding = applied ? { ...binding, taskEffort: applied.options?.taskEffort ?? binding.taskEffort } : null;
+  });
+  const updateAxes = new Function('modelChoiceStore', axisHandlers.get('updateDeferredRouteAxes')!)(store);
+  const ports = {
+    pendingCredentialSwitchHolder: { has: () => state === 'receipt-credential' },
+    readSettledRouteEffortTarget: async () => row,
+    peekModelGroupSessionBinding: () => liveBinding,
+    targetMatchesPickedKey: (key: string) => key === binding.pickedKey && state !== 'mismatch',
+    findModelGroupRoute: (_config: unknown, target: typeof selection) =>
+      state === 'removed' || target.id === 'removed-route' ? undefined : {},
+    readModelGroupsConfigForSelected: () => ({}), modelChoiceStore: store, throwIpcError,
+  };
+  const settle = new Function('modelChoiceStore', 'persistAppliedModelGroupBinding', 'finalizeAppliedSessionModelChoice',
+    'captureSessionRuntimeControlOwnerEpoch', 'sessionRuntimeControlOwnerEpochMatches',
+    axisHandlers.get('settleAppliedModelChoice')!)(store, persistBinding, finalizeAppliedSessionModelChoice, () => 1, () => true);
+  const updateEffort = new Function('updateDeferredRouteAxes', 'settleAppliedModelChoice', ...Object.keys(ports),
+    axisHandlers.get('updateRouteEffort')!)(updateAxes, settle, ...Object.values(ports));
+  if (state === 'receipt-default') {
+    await expect(updateEffort('session', 'xhigh', assertCurrent)).resolves.toBe(false);
+    expect(store.clear).toHaveBeenCalledExactlyOnceWith('session', 'revision');
+    expect(liveBinding?.taskEffort).toBe(false);
+    liveBinding = { ...binding, taskEffort: true, taskEffortLevel: 'xhigh' };
+    store.read.mockResolvedValue(null);
+    row.pendingModelChoice = null;
+    await expect(updateEffort('session', '', assertCurrent)).resolves.toBe(true);
+    expect(store.write).toHaveBeenCalledExactlyOnceWith('session', { kind: 'route', selection, options: axes }, null);
+    expect(persistBinding).toHaveBeenCalledOnce();
+    return;
+  }
+  if (state === 'receipt-superseded' || state === 'receipt-clear-race') {
+    await expect(updateEffort('session', 'xhigh', assertCurrent)).rejects.toMatchObject({ code: 'HARNESS_SWITCH_NOT_READY' });
+    if (state === 'receipt-superseded') {
+      await expect(updateEffort('session', '', assertCurrent)).rejects.toMatchObject({ code: 'HARNESS_SWITCH_NOT_READY' });
+      expect(persistBinding).not.toHaveBeenCalled();
+      expect(store.clear).not.toHaveBeenCalled();
+    }
+    expect(store.write).not.toHaveBeenCalled();
+    return;
+  }
+  await expect(updateEffort('session', '', assertCurrent)).resolves.toBe(handled);
+  if (writes) {
+    expect(assertCurrent).toHaveBeenCalledBefore(store.write);
+    expect(store.write).toHaveBeenCalledExactlyOnceWith('session', { kind: 'route', selection, options: axes }, state === 'pending' ? 'revision' : null);
+  } else {
+    expect(store.write).not.toHaveBeenCalled();
+  }
+  if (state === 'receipt' || state === 'legacy-receipt') {
+    expect(persistBinding).toHaveBeenCalledWith('session', receipt);
+    expect(persistBinding).toHaveBeenCalledBefore(store.clear);
+    expect(store.clear).toHaveBeenCalledBefore(store.write);
+  } else {
+    if (!handled) await expect(updateEffort('session', 'xhigh', assertCurrent)).resolves.toBe(false);
+    expect(persistBinding).not.toHaveBeenCalled();
+    expect(store.clear).not.toHaveBeenCalled();
+    if (!handled) expect(store.write).not.toHaveBeenCalled();
+  }
+});
+
+it.each([
+  { requested: 'ultrafast', supported: 'ultrafast', allowed: true, expected: 'ultrafast' },
+  { requested: 'ultrafast', supported: undefined, allowed: true, expected: undefined },
+  { requested: 'ultrafast', supported: 'ultrafast', allowed: false, expected: false },
+  { requested: true, supported: true, allowed: true, expected: true },
+  { requested: true, supported: undefined, allowed: true, expected: false },
+  { requested: false, supported: undefined, allowed: true, expected: false },
+] as const)('validates $requested against the deferred route before saving $expected', async ({ requested, supported, allowed, expected }) => {
+  const selection = { type: 'route', id: 'next-route' };
+  const options = { effort: 'high', taskEffort: true, fastMode: true, location: { agentDeviceId: null } };
+  const choice = { kind: 'route', selection, options };
+  const target = { providerId: 'next-source', fastMode: supported };
+  const store = { read: vi.fn(async () => ({ choice, raw: 'revision' })), write: vi.fn(async () => {}) };
+  const resolveRoute = vi.fn(async () => ({ outcome: 'routed', route: target }));
+  const isFastAllowed = vi.fn(() => allowed);
+  const assertCurrent = vi.fn();
+  const updateAxes = new Function('modelChoiceStore', axisHandlers.get('updateDeferredRouteAxes')!)(store);
+  const updateFast = new Function('updateDeferredRouteAxes', 'desktopModelGroupRuntime', 'throwIpcError',
+    axisHandlers.get('updateDeferredRouteFastMode')!)(updateAxes, { resolver: { resolve: resolveRoute } },
+    (code: string) => { throw new Error(code); });
+  const result = updateFast('session', requested, assertCurrent, isFastAllowed, 'ssh-host');
+  if (expected === undefined) {
+    await expect(result).rejects.toThrow('PRECONDITION_FAILED');
+    expect(store.write).not.toHaveBeenCalled();
+  } else {
+    await expect(result).resolves.toBe(true);
+    expect(assertCurrent).toHaveBeenCalledBefore(store.write);
+    expect(store.write).toHaveBeenCalledWith('session', { ...choice, options: { ...options, fastMode: expected } }, 'revision');
+  }
+  if (requested) {
+    expect(resolveRoute).toHaveBeenCalledWith({ selection, dryRun: true, cachedQuota: true, passiveQuota: true,
+      sshHostId: 'ssh-host', location: options.location, context: { effort: 'high', taskEffort: true, fastMode: requested } });
+    expect(isFastAllowed).toHaveBeenCalledWith(target);
+  } else {
+    expect(resolveRoute).not.toHaveBeenCalled();
+  }
+});
 // Cross-file persistence contract: the real Renderer adapter must leave the
 // decision to Main even before its pending-intent projection reaches this UI.
 const rendererStoreAst = ts.createSourceFile('store.ts', readFileSync(
@@ -207,7 +353,7 @@ describe.each([
   ['applyEffort', 'persistEffort', 'effort', 'high'],
   ['applyFastMode', 'persistFastMode', 'fastMode', true],
 ] as const)('archived settings: %s', (handler, persistName, field, value) => {
-  function setup(status: 'archived' | 'deleted', remote = true) {
+  function setup(status: 'archived' | 'deleted', remote = true, deferredRoute = false, effort = 'high', taskChoice = deferredRoute) {
     const row = { status, effort: 'low', fastMode: false } as Record<string, unknown>;
     const pending = new Map();
     const persist = vi.fn(async () => { row[field] = value; });
@@ -215,7 +361,9 @@ describe.each([
     const query = { from: () => query, where: () => query, limit: async () => [row] };
     const getSession = vi.fn(() => { throw new Error('archived runtime must remain untouched'); });
     const bindings = {
-      sessionId: 'archived-task', effort: 'high', enabled: true,
+      sessionId: 'archived-task', effort, enabled: true, taskChoice,
+      updateRouteEffort: vi.fn(async () => deferredRoute), rememberTaskEffort: vi.fn(),
+      updateDeferredRouteFastMode: vi.fn(async () => deferredRoute),
       sessions: {}, eq: vi.fn(), getDbClient: () => ({ drizzle: { select: () => query } }),
       remoteResponse: response, persistSessionFields: persist, agentSwitchPending: pending,
       readSessionRuntimeProfiles: async () => ({ effective: { providerId: 'next-provider', agentDeviceId: null } }),
@@ -243,7 +391,9 @@ describe.each([
     const stagePendingUserRuntimeAxis = new Function(...Object.keys(bindings), axisHandlers.get('stagePendingUserRuntimeAxis')!)(...Object.values(bindings));
     const runBindings = { ...bindings, [persistName]: persistAxis, stagePendingUserRuntimeAxis };
     const run = new Function(...Object.keys(runBindings), axisHandlers.get(handler)!)(...Object.values(runBindings));
-    return { run, row, persist, response, getSession, pending, changed: bindings.agentSwitchDeps.onPendingSwitchChanged };
+    return { run, row, persist, response, getSession, pending, changed: bindings.agentSwitchDeps.onPendingSwitchChanged,
+      updateRouteEffort: bindings.updateRouteEffort, rememberTaskEffort: bindings.rememberTaskEffort,
+      updateDeferredRouteFastMode: bindings.updateDeferredRouteFastMode };
   }
 
   it('acknowledges the saved axis while the task stays archived and the runtime stays untouched', async () => {
@@ -251,6 +401,33 @@ describe.each([
     await expect(h.run()).resolves.toBe(h.response);
     expect(h.row).toMatchObject({ status: 'archived', [field]: value });
     expect(h.persist).toHaveBeenCalledOnce();
+    expect(h.getSession).not.toHaveBeenCalled();
+  });
+
+  it.runIf(handler === 'applyEffort')('leaves the old binding and model unchanged when the deferred route takes the user effort', async () => {
+    const h = setup('archived', true, true);
+    await expect(h.run()).resolves.toBe(h.response);
+    expect(h.updateRouteEffort).toHaveBeenCalledWith('archived-task', 'high', expect.any(Function));
+    expect(h.rememberTaskEffort).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalled();
+    expect(h.getSession).not.toHaveBeenCalled();
+  });
+
+  it.runIf(handler === 'applyEffort').each([false, true])('does not forward a route reset to a manual model choice (pending=%s)', async (pending) => {
+    const h = setup('archived', true, false, '', true);
+    if (pending) h.pending.set('archived-task', { targetAgentKind: 'codex', model: 'next-model', providerId: 'next-provider' });
+    await expect(h.run()).rejects.toThrow('PRECONDITION_FAILED');
+    expect(h.changed).not.toHaveBeenCalled();
+    expect(h.updateRouteEffort).toHaveBeenCalledTimes(pending ? 0 : 1);
+    expect(h.persist).not.toHaveBeenCalled();
+    expect(h.getSession).not.toHaveBeenCalled();
+  });
+
+  it.runIf(handler === 'applyFastMode')('leaves the running model unchanged when the deferred route takes the requested speed', async () => {
+    const h = setup('archived', true, true);
+    await expect(h.run()).resolves.toBe(h.response);
+    expect(h.updateDeferredRouteFastMode).toHaveBeenCalledWith('archived-task', true, expect.any(Function), expect.any(Function), undefined);
+    expect(h.persist).not.toHaveBeenCalled();
     expect(h.getSession).not.toHaveBeenCalled();
   });
 
@@ -308,7 +485,7 @@ describe.each([
     const bindings = { sessionService: { update: h.persist }, window: { electronAPI: { maker: {
       setEffort: h.run, setFastMode: h.run,
     } } }, log: { warn: vi.fn() }, getStickySessionDeviceId: () => undefined, setState: vi.fn(),
-      activeModel: undefined, fastMode: false, onEffortDidChange: vi.fn() };
+      activeModel: undefined, fastMode: false, onEffortDidChange: vi.fn(), isPendingManagedRoute: false };
     if (field === 'fastMode') await compile(fastSetter.getText(rendererStoreAst), bindings)('archived-task', true);
     else {
       const coordinator = createEffortChangeCoordinator();
@@ -366,6 +543,7 @@ describe('active Claude subscription Fast setting', () => {
       resolvePendingRuntimeAxisPatch: async (_id: string, patch: object) => ({ ...patch }),
       recordUserSessionRuntimeAxisMutation: vi.fn(), setSessionFastMode: vi.fn(),
       maker: { getSession: () => ({ agentKind: 'claude-code', setFastMode: handle.setFastMode, getFastMode: handle.getFastMode }) },
+      updateDeferredRouteFastMode: async () => false,
       // The moved body reads the holder through its port (sessionRuntimeAxisSettings.ts); no switch is pending.
       persistFastMode, commitRuntimeAxisAfterPersistence, getPendingCredentialSwitchHolder: () => null,
       remoteResponse: undefined, log: { debug: vi.fn() },
@@ -680,6 +858,9 @@ describe('session runtime control wiring', () => {
     expect(syncLibrary).toContain(
       '!remote && grantRoot && sessionId === focused ? grantRoot : null',
     );
+    // A merged caller keeps the focus snapshot its coalescing key was built from; the queued run must not re-read it.
+    expect(syncLibrary).toContain('queueLibraryReadonlyExtraDirSync(grantRoot, focused)');
+    expect(syncLibrary.slice(syncLibrary.indexOf('const run = async'))).not.toContain('getFocusedGhostSessionId()');
     expect(syncLibrary).toContain("return 'superseded'");
     expect(syncLibrary).not.toContain("throw new Error('library extraDirs sync superseded')");
     expect(syncLibrary).toContain(
@@ -790,7 +971,7 @@ describe('session runtime control wiring', () => {
     );
     expect(setModel).toContain("allowFixedEffortPlaceholder: internalOptions.source === 'user'");
     expect(axisValidation).toBeLessThan(setModel.indexOf('applyRuntimeSetModelChange({'));
-    expect(axisValidation).toBeLessThan(setModel.indexOf('persistSessionFields(sessionId, patch)'));
+    expect(axisValidation).toBeLessThan(setModel.indexOf('persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit'));
   });
 
   it('reconciles deferred route axes before the pending gate can wake input', () => {
@@ -834,7 +1015,7 @@ describe('session runtime control wiring', () => {
     const patchEffort = setModel.indexOf('patch.effort = atomicSelection.effort;', applyAxes);
     const patchFast = setModel.indexOf('patch.fastMode = atomicSelection.fastMode;', patchEffort);
     const persistSelection = setModel.indexOf(
-      'await persistSessionFields(sessionId, patch);',
+      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
       patchFast,
     );
     const normalWakeGuard = setModel.indexOf(
@@ -867,7 +1048,7 @@ describe('session runtime control wiring', () => {
     const setModel = setModelSource();
     expect(setModel).toContain('persistRenamedSessionModel: true');
     const persistGate = setModel.indexOf('internalOptions.persistRenamedSessionModel === true');
-    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch);', persistGate);
+    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit', persistGate);
     expect(persistGate).toBeGreaterThan(-1);
     expect(persist).toBeGreaterThan(persistGate);
   });
@@ -998,7 +1179,7 @@ describe('session runtime control wiring', () => {
     expect(setModel).toContain('resolveModelSwitchContextTokens(runtimeStatus, liveContextTokens)');
     expect(modelSwitchGateInputSource).toContain("typeof runtimeStatus.contextTokens === 'number'");
     expect(modelSwitchGateInputSource).toContain('runtimeStatus.contextTokens >= 0');
-    const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch);');
+    const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
     const projectFinalWindow = setModel.indexOf(
       '// commitRebuild first projects zero usage against the still-authoritative',
     );
@@ -1140,7 +1321,7 @@ describe('session runtime control wiring', () => {
 
   it('stages user routes before every runtime mutation and prevents remote persistence of the source route', () => {
     const body = setModelSource();
-    const stage = body.indexOf('agentSwitchPending.set(sessionId, intent)');
+    const stage = body.search(/agentSwitchPending\.set\(sessionId, intent, \{\s*beforeMutation: internalOptions\.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,?\s*\}\)/);
     expect(stage).toBeGreaterThan(body.indexOf('assertModelRouteUsable('));
     expect(stage).toBeGreaterThan(body.indexOf('resolveSessionRuntimeAxes('));
     expect(stage).toBeLessThan(body.indexOf('prepareModelWindowSwitch('));
@@ -1211,6 +1392,15 @@ describe('session runtime control wiring', () => {
     expect(body).not.toContain('prepareNativeSessionRecovery(');
     expect(body).toContain('codexAuthInjection: getCodexProxyAuthInjectionState()');
     expect(body).toContain('confirmedTargetPressure:');
+    // Saved automation routes accept the documented smaller-window handoff;
+    // Agent catalog refreshes must still request confirmation.
+    expect(body).toContain('internalOptions.applyingUnattendedSelection === true && localWindowRebuild');
+    expect(body.match(/\| unattendedWindowRebuild \|\|/g)).toHaveLength(2);
+    // Node Host uses the same scheduler port; dropping this internal option there
+    // would reintroduce the unattended confirmation failure on the Host path.
+    expect(hostRuntimeSelectionSource).toContain(
+      "...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),",
+    );
     expect(body).toContain('internalOptions.applyingUserSelectionOnSend === true');
     expect(body).toContain('if (atomicSelection.effort !== null)');
     // The agent switch deps' selectSameAgentModel (register.ts binds it from this file).
@@ -1419,7 +1609,7 @@ describe('session runtime control wiring', () => {
     expect(fallback).toContain('await withSendToSessionLock(sessionId, async () => {');
     expect(fallback).toContain("if (runtimeStatus?.status !== 'active') return;");
     expect(fallback).toContain('recordFailedSessionRuntimeFallbackCandidate(');
-    expect(fallback).toContain('profiles.control.generation,');
+    // The committed-switch regression exercises the generation used to advance candidates.
   });
 
   it('rehydrates a cold Pi runtime before model-window assessment', () => {
@@ -1597,7 +1787,7 @@ describe('session runtime control wiring', () => {
       'rehydratedColdPiRuntime = liveSessionBeforeRouteChange;',
       rehydrate,
     );
-    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch);');
+    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
     const persistenceFailure = setModel.indexOf('catch (persistenceError)', persist);
     const persistenceRethrow = setModel.indexOf('throw persistenceError;', persistenceFailure);
     const rollback = setModel.slice(
@@ -1659,6 +1849,13 @@ describe('session runtime control wiring', () => {
     expect(setModel).toContain('!isDeviceLinkInvoke() && confirmedContextWindow ===');
     expect(setModel).toContain(
       "runtimeAgentKind !== 'pi' &&\n          confirmedContextWindow !== targetContextWindow",
+    );
+    // #6509: 确认窗口与核实目标不一致时（目标未知或目录刷新后已变化），重放同一条确认永远不会成功。
+    // 必须给出可操作的窗口错误码，发送边界才能停止重放同一条挂起意图；这里守住这个映射，
+    // 防止退回成一律 INVALID_PARAMS。
+    expect(setModel).toContain("'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',");
+    expect(setModel).toContain(
+      'confirmed context window ${confirmedContextWindow} does not match the verified target window ${targetContextWindow ?? \'unknown\'} for model "${model}"',
     );
     expect(setModel).not.toContain('confirmedContextWindow > targetContextWindow');
   });
@@ -2216,11 +2413,18 @@ describe('Desktop recovery assembly ordering and fences', () => {
 
   // clearError returns a projection object in the real Desktop coordinator.
   // The void callback contract must ignore it rather than treating it as a Promise.
-  it.each(['rebuild', 'queued-input'])('keeps %s synchronous when clearError returns a projection', async (entry) => {
+  it.each(['rebuild', 'rebuild-during-pre-send-auto-resume', 'queued-input'])('keeps %s synchronous when clearError returns a projection', async (entry) => {
     const h = recoveryFixture(); const deps = await recoveryAssembly(h.bindings);
     if (entry === 'rebuild') {
       expect(deps.onRebuilt('s')).toBeUndefined();
       expect(h.order).toEqual(['clear', 'reset']);
+    } else if (entry === 'rebuild-during-pre-send-auto-resume') {
+      // Pre-send rebuild for an in-flight auto-resume must reset wire notes
+      // without calling clearError, which cancels/supersedes that retry's own
+      // pendingAutoResumeRecoveries and autoResumeAttemptToken.
+      (h.coordinator as Record<string, unknown>).hasInFlightPreSendAutoResume = vi.fn(() => true);
+      expect(deps.onRebuilt('s')).toBeUndefined();
+      expect(h.order).toEqual(['reset']);
     } else {
       expect((deps.getRecoveryAbortSignal('s') as AbortSignal).aborted).toBe(false);
       h.coordinator.hasPendingQueuedWork.mockReturnValue(true);

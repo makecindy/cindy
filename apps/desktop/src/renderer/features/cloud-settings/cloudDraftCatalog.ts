@@ -6,7 +6,7 @@ import {
 } from '@cindy/model-providers';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import { pickConnectedModelForAgent } from '@/lib/draftModelCalibration';
-import { isCloudDeviceId } from './cloudDeviceId';
+import { isCloudDeviceId } from '@cindy/device-link';
 
 /**
  * The new-task model for a managed cloud instance's draft, chosen from the providers that

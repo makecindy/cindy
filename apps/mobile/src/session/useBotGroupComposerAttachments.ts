@@ -184,6 +184,8 @@ export function useBotGroupComposerAttachments({ deviceId, upload, onPicked }: {
     addImages: local.addImages,
     addDocument: local.addDocument,
     addPastedImages: local.addPastedImages,
+    enqueueUploads,
+    getPendingUploadCount,
     beginPastePlaceholders: local.beginPastePlaceholders,
     failPastePlaceholders: local.failPastePlaceholders,
     dropPastedImages,

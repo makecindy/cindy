@@ -16,12 +16,14 @@
  */
 
 import { PanelLeft, PanelRight, X } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Tip } from '@/components/ui/tooltip';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { cn } from '@/lib/utils';
 
-interface RightSidebarToggleProps {
+export interface RightSidebarToggleProps {
   /** 右栏是否折叠（用于 aria-expanded）。 */
   collapsed: boolean;
   onToggle: () => void;
@@ -29,6 +31,7 @@ interface RightSidebarToggleProps {
   side?: 'left' | 'right';
   /** toggle 表达展开 / 收起；show 是聊天区的显示入口；close 是侧栏的关闭入口。 */
   action?: 'toggle' | 'show' | 'close';
+  attentionBadge?: ReactNode;
 }
 
 export function RightSidebarToggle({
@@ -36,6 +39,7 @@ export function RightSidebarToggle({
   onToggle,
   side = 'right',
   action = 'toggle',
+  attentionBadge,
 }: RightSidebarToggleProps) {
   const { t } = useTranslation();
   const Icon = action === 'close' ? X : side === 'left' ? PanelLeft : PanelRight;
@@ -51,8 +55,10 @@ export function RightSidebarToggle({
         : 'contentHeader.collapsePanel',
   );
 
+  const panelToggleShortcut = useAppShortcutDisplay('toggle-right-sidebar');
+
   return (
-    <Tip text={label} side="bottom">
+    <Tip text={label} shortcut={panelToggleShortcut} side="bottom">
       <button
         type="button"
         className={cn(
@@ -65,7 +71,10 @@ export function RightSidebarToggle({
         aria-label={label}
         aria-expanded={action === 'close' ? undefined : !collapsed}
       >
-        <Icon size={15} />
+        <span className="relative inline-flex">
+          <Icon size={15} />
+          {collapsed && action !== 'close' && attentionBadge}
+        </span>
       </button>
     </Tip>
   );

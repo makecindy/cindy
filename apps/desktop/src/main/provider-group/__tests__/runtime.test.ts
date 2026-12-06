@@ -738,7 +738,7 @@ describe('provider group runtime quota account selection', () => {
     }, i % 2 ? 'phone' : 'laptop', { action: 'pick', providerId: h.localId, sessionId: `runtime-${i}`,
       agentKind: 'claude-code', model })));
     expect(results.map(result => result && 'member' in result ? result.member.agentDeviceId : null))
-      .toEqual(['pooled', 'pooled', 'pooled', 'pooled', 'single']);
+      .toEqual(['pooled', 'pooled', 'pooled', 'single', 'pooled']);
   });
 
   // Unit: actual owner runtime → IPC client → parser → router. Prior pool tests

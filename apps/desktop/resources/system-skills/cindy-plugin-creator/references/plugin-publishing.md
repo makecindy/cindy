@@ -28,18 +28,9 @@
 
 ### 8.1 发布到官方插件仓的额外门禁
 
-客户端已接受十语资源，但这不等于独立官方插件仓的发布门禁已同步扩展。
-本次只改客户端；发布包含新增语言的插件前，必须核对目标仓当前规则与 CI。
+官方插件走 `github.com/makecindy/cindy-official-plugins` 的提交与审核流程。
+变更合入 `main` 后会自动提交 Global Plugin Platform，审核通过后才上架。
+提交前查该仓当前的 `CONTRIBUTING.md`、本地化规则和 CI，并按其要求运行验证。
 
-官方插件仓:`github.com/makecindy/cindy-official-plugins`(公开,合入即自动上架
-插件市场)。要提交到该仓的插件,除本手册的打包/装入
-校验外还有仓级 CI 硬门禁,过不了整次发布被拦:
-
-- **四语言 locale 缺一不可**:`locales` 必须**恰好**包含 `zh-CN` / `en` / `ja` /
-  `ko` 四份,且每份都完整覆盖 `name` / `description` / `whenToUse` 与**全部**
-  `tools[].description`(工具键集合与清单逐一对齐)。注意这比 §2.1 的本地门槛
-  (「声明 locales 时英文必须存在、翻译可部分提供」)严格得多;
-- **图标**:惯例统一放 `assets/icon.png` 并在清单声明 `icon` 字段,不要散落在
-  包根;
-- 其余要求(目录命名、审核流程等)以该仓根部的 `CONTRIBUTING.md` 为准,提交前
-  在仓内跑一遍 `node --test .tests/` 自查。
+- 四语言 locale 缺一不可（`zh-CN`、`en`、`ja`、`ko`）。允许回退的字段和新增语言以目标仓规则及 CI 为准。
+- 图标惯例是将已选图片放在 `assets/icon.png` 并在清单声明。缺图时沿用该仓的图标规则。

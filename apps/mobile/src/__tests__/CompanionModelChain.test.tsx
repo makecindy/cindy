@@ -6,9 +6,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   catalog: { providers: [] as any[], ready: true },
   pluginEngines: [] as any[],
+  remotePluginEngines: [] as any[],
+  refreshLocal: vi.fn(),
+  refreshRemote: vi.fn(),
   device: vi.fn(),
   change: vi.fn(),
   picker: null as any,
+  listModelGroups: null as null | (() => Promise<unknown>),
 }));
 vi.mock("react-native", () => ({
   StyleSheet: { create: (v: unknown) => v },
@@ -47,6 +51,9 @@ vi.mock("@/theme", () => ({
 }));
 vi.mock("@/components/AppText", () => ({ Text: "span" }));
 vi.mock("@/platform/chrome/NativeSwitch", () => ({ NativeSwitch: () => null }));
+vi.mock("@/device-link/DeviceLinkContext", () => ({
+  useDeviceLink: () => ({ invoke: vi.fn(), connectionEpoch: 1 }),
+}));
 vi.mock("@/device-link/useDeviceProviders", () => ({
   useDeviceProviders: (id: string) => {
     h.device(id);
@@ -54,7 +61,7 @@ vi.mock("@/device-link/useDeviceProviders", () => ({
   },
 }));
 vi.mock("@/device-link/useMobileMakerTransport", () => ({
-  useMobileMakerTransport: () => ({}),
+  useMobileMakerTransport: () => (h.listModelGroups ? { listModelGroups: h.listModelGroups } : {}),
 }));
 vi.mock("@/auth/AuthContext", () => ({
   useAuth: () => ({ user: { id: "owner" } }),
@@ -69,7 +76,8 @@ vi.mock("@/session/pluginEngines", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/session/pluginEngines")>();
   return {
     ...actual,
-    usePluginEngines: () => ({ engines: h.pluginEngines, loading: false, refresh: vi.fn() }),
+    usePluginEngines: () => ({ engines: h.pluginEngines, loading: false, refresh: h.refreshLocal }),
+    useControlledRemotePluginEngines: () => ({ engines: h.remotePluginEngines, settled: true, refresh: h.refreshRemote }),
   };
 });
 import {
@@ -111,6 +119,7 @@ beforeEach(() => {
     ready: true,
   };
   h.pluginEngines = [];
+  h.remotePluginEngines = [];
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -277,4 +286,168 @@ it('renders plugin engine companion routes and selects plugin engines from the m
     effort: '',
     fastMode: false,
   });
+});
+
+it('renders and selects remote/shared plugin engine companion routes', async () => {
+  h.remotePluginEngines = [{
+    key: 'dsh-acp:dsh',
+    providerId: 'acp-plugin:dsh-acp:dsh',
+    ghostId: 'dsh-acp',
+    harnessId: 'dsh',
+    name: 'DeepSeek Harness',
+    deviceId: 'share:s1',
+    deviceName: 'Alice Share',
+    availability: { state: 'available' },
+    models: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4', efforts: ['high'] }],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    defaultPermissionMode: 'ask',
+  }];
+  const remoteAcpRoute = {
+    harness: 'acp',
+    model: 'deepseek-v4',
+    providerId: 'acp-plugin:dsh-acp:dsh',
+    agentDeviceId: 'share:s1',
+    effort: 'high',
+    fastMode: false,
+  };
+  await render('remote-mac', [remoteAcpRoute as any]);
+  expect(node.textContent).toContain('DeepSeek V4');
+  expect(node.textContent).toContain('DeepSeek Harness');
+  expect(node.textContent).toContain('Alice Share');
+
+  const select = vi.fn(() => true);
+  await act(async () => root.render(createElement(CompanionModelPicker, {
+    visible: true,
+    deviceId: 'remote-mac',
+    route: remoteAcpRoute as any,
+    onClose() {},
+    onClosed() {},
+    onSelect: select,
+  })));
+  expect(h.picker.unified.pluginEngines.active).toEqual({
+    providerId: 'acp-plugin:dsh-acp:dsh',
+    deviceId: 'share:s1',
+    modelId: 'deepseek-v4',
+    effort: 'high',
+  });
+  h.picker.unified.pluginEngines.onSelect({
+    providerId: 'acp-plugin:dsh-acp:dsh',
+    deviceId: 'share:s1',
+    modelId: 'deepseek-v4',
+    effort: 'high',
+  });
+  expect(select).toHaveBeenCalledWith({
+    agentDeviceId: 'share:s1',
+    harness: 'acp',
+    model: 'deepseek-v4',
+    providerId: 'acp-plugin:dsh-acp:dsh',
+    effort: 'high',
+    fastMode: false,
+  });
+
+  // onOpen remains referentially stable across re-renders so UnifiedModelPickerSheet does not loop refreshes.
+  const firstOnOpen = h.picker.unified.pluginEngines.onOpen;
+  await act(async () => root.render(createElement(CompanionModelPicker, {
+    visible: true,
+    deviceId: 'remote-mac',
+    route: remoteAcpRoute as any,
+    modelGroups: [{
+      id: 'smart',
+      name: 'Smart Route',
+      sources: 2,
+      strategy: 'order',
+      effort: 'high',
+      fallback: { harness: 'codex', model: 'gpt-6', providerId: 'openai' },
+    }],
+    onClose() {},
+    onClosed() {},
+    onSelect: select,
+  })));
+  expect(h.picker.unified.pluginEngines.onOpen).toBe(firstOnOpen);
+
+  // Switching from a plugin engine companion route to a model group uses the group's built-in fallback.
+  select.mockClear();
+  h.picker.unified.modelGroups.onSelect('smart');
+  expect(select).toHaveBeenCalledWith({
+    harness: 'codex',
+    model: 'gpt-6',
+    providerId: 'openai',
+    effort: 'high',
+    fastMode: false,
+    modelGroup: 'smart',
+  });
+});
+
+// 回归：伙伴模型选择器接入合并供应商路由 sourceRoutesPayload 与 onAttach，保存后链条目展示展开路由与父供应商名。tier: unit。
+it('passes sourceRoutesPayload and attaches expanded source route in CompanionModelPicker and CompanionModelChain', async () => {
+  const { setMobileAuthOwner, __testing: authOwnerTesting } = await import('@/auth/authOwnerGeneration');
+  const { resetHostModelGroupsCacheForTests } = await import('@/session/hostModelGroups');
+  setMobileAuthOwner('companion-sroute-owner');
+  resetHostModelGroupsCacheForTests();
+  h.listModelGroups = vi.fn(async () => ({
+    routes: [],
+    sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai:second' }] }],
+    expandedRoutes: [{
+      id: 'auto:openai:gpt-6',
+      name: 'GPT-6',
+      parent: { id: 'auto:openai', name: 'OpenAI' },
+      candidates: [{ agentKind: 'codex', providerId: 'openai:second', model: 'gpt-6' }],
+    }],
+  }));
+  try {
+    const select = vi.fn(() => true);
+    await act(async () => root.render(createElement(CompanionModelPicker, {
+      visible: true,
+      deviceId: 'remote-mac',
+      onClose() {},
+      onClosed() {},
+      onSelect: select,
+    })));
+    await act(async () => {});
+    expect(h.picker.unified.modelGroups?.sourceRoutesPayload?.sourceRoutes).toHaveLength(1);
+    await h.picker.unified.onSelect({
+      agent: 'codex',
+      modelId: 'gpt-6',
+      providerId: 'openai:second',
+      effort: 'high',
+      fast: true,
+    });
+    h.picker.unified.modelGroups.onAttach('auto:openai:gpt-6');
+    expect(select).toHaveBeenLastCalledWith({
+      ...route,
+      agentDeviceId: null,
+      modelGroup: 'auto:openai:gpt-6',
+    });
+
+    await render('remote-mac', [{ ...route, modelGroup: 'auto:openai:gpt-6' } as any]);
+    await act(async () => {});
+    expect(node.textContent).toContain('GPT-6');
+    expect(node.textContent).toContain('OpenAI');
+  } finally {
+    h.listModelGroups = null;
+    resetHostModelGroupsCacheForTests();
+    authOwnerTesting.reset();
+  }
+});
+
+it('exposes follow-default fallbackOption and catalogDeviceLabel in CompanionModelPicker', async () => {
+  const onFollowDefault = vi.fn(() => true);
+  await act(async () => root.render(createElement(CompanionModelPicker, {
+    visible: true,
+    deviceId: 'remote-mac',
+    deviceName: 'Studio Mac',
+    route,
+    followsDefault: true,
+    defaultModelLabel: 'Sonnet 4.6',
+    onFollowDefault,
+    onClose() {},
+    onClosed() {},
+    onSelect: () => true,
+  })));
+  expect(h.picker.unified.catalogDeviceLabel).toBe('Studio Mac');
+  expect(h.picker.unified.fallbackOption?.selected).toBe(true);
+  expect(h.picker.unified.fallbackOption?.title).toBe('models.unified.followDefault');
+  expect(h.picker.unified.fallbackOption?.subtitle).toBe('models.unified.currentlyUsing');
+  await h.picker.unified.fallbackOption.onSelect();
+  expect(onFollowDefault).toHaveBeenCalledOnce();
 });

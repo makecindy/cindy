@@ -5,9 +5,7 @@
  * (no source gate) so users can say "跑完通过飞书或 Lark 通知我" from a desktop chat
  * and have the agent push results into the bot DM.
  *
- * 架构对齐 art MCP server:
- *   - 只挂两个入口工具 list_tools / call_tool
- *   - 细粒度工具放 FeishuBotToolRegistry
+ * 当前对话工具直接具名注册。推送工具由 FeishuBotToolRegistry 通过 list_tools / call_tool 提供。
  *
  * Receiver resolution (single `getChatId` closure injected by the host):
  *   1. feishu-triggered session → `LiveSession.feishuChatId` (reply in the
@@ -23,6 +21,7 @@ import { z } from 'zod';
 import { jsonObjectArg } from './json-object-arg.js';
 
 import { FeishuBotToolRegistry, type FeishuBotToolResult } from './cindy_feishuBotToolRegistry';
+import { registerFeishuCardTool, type FeishuCardToolInput } from './feishuCardTool.js';
 import { registerFeishuLaneTools } from './cindy_feishuBotLaneTools.js';
 import type { FeishuBotLaneScope, FeishuBotMcpHostDeps } from './types.js';
 
@@ -112,7 +111,8 @@ const RULES: Record<string, string> = {};
  * chatId or bot owner fallback" into a single `getChatId` result. So this
  * interface omits the host-only accessor and adds the resolved closure.
  */
-export type FeishuBotMcpDeps = Omit<FeishuBotMcpHostDeps, 'getOwnerOpenId' | 'readLaneScope'> & {
+export type FeishuBotMcpDeps = Omit<FeishuBotMcpHostDeps, 'getOwnerOpenId' | 'readLaneScope' | 'interactiveCard'> & {
+  interactiveCard?: (input: FeishuCardToolInput) => Promise<unknown>;
   /**
    * 当前 tool-call 的飞书逐轮作用域(provider 闭包从 session ctx 解出);null 表示本轮
    * 不是由飞书消息触发或轮次已结束,轮次内工具一律 fail closed。缺省(未注入)时不注册
@@ -391,10 +391,17 @@ export function createFeishuBotMcpServer(deps: FeishuBotMcpDeps): McpServer {
   registerSendFileToUser(registry, deps, d);
   registerSendMessageToUser(registry, deps, d);
 
+  if (deps.interactiveCard) registerFeishuCardTool(server, deps.interactiveCard);
   registerListToolsEntry(server, registry, d);
   registerCallToolEntry(server, registry, d);
   // 飞书轮次内的直通工具(顶层具名注册,审批策略能按工具名分档;只在宿主注入作用域读取器时出现)。
   if (deps.getLaneScope) registerFeishuLaneTools(server, deps.getLaneScope);
 
+  return server;
+}
+
+export function createFeishuCardOnlyMcpServer(interactiveCard: (input: FeishuCardToolInput) => Promise<unknown>) {
+  const server = new McpServer({ name: 'cindy_feishu_bot', version: '1.0.0' });
+  registerFeishuCardTool(server, interactiveCard);
   return server;
 }

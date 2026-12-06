@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { dataOwnerStorageKey } from '../../dataOwnerPath.js';
 const context = vi.hoisted(() => ({ root: '', owner: 'first', generation: 1, pending: false,
   connected: true, modelsPerAgent: 1, routeStamp: '1:0', catalogRevision: 1,
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
@@ -53,7 +54,8 @@ vi.mock('../../cindy-brain/index.js', () => ({ getHostPluginPreferenceContext: (
 vi.mock('../../maker-host/provider-order-store.js', () => ({ readProviderOrder: () => [] }));
 vi.mock('../../utility-model/oneshotProviderUsability.js', () => ({ hasOneshotProviderCredential: () => true }));
 vi.mock('../../utility-model/textOneshotPinOptions.js', () => ({ buildTextOneshotPinOptions: () => [{ id: 'fixture-pin', label: 'Fixture Auxiliary Model' }] }));
-vi.mock('../../ownerNamespaceMigration.js', () => ({ isLegacyOwnerNamespaceClaimedByOtherOwner: () => true, hasExclusiveSharedLegacyUserDataAccess: () => false, hasLegacyOwnerNamespaceClaim: () => false }));
+const canClaimLegacy = vi.hoisted(() => vi.fn(() => false));
+vi.mock('../../ownerNamespaceMigration.js', () => ({ isLegacyOwnerNamespaceClaimedByOtherOwner: () => true, hasExclusiveSharedLegacyUserDataAccess: () => false, hasLegacyOwnerNamespaceClaim: canClaimLegacy }));
 
 import { configureHostSettingsApplication, getHostSettings, getHostSettingsOperation, updateHostSettings } from '../index.js';
 import { normalizeHostSettingsChange, type HostSettingsDomain, type HostSettingsUpdate } from '../../../shared/hostSettings.js';
@@ -283,4 +285,73 @@ it.each([['imFeishu', 'feishu'], ['imWechat', 'wechat'], ['imWecom', 'wecom'], [
   expect(readImDefaultSettings(channel).agents.codex.model).toBe('');
   expect(readImDefaultSettings('slack').agents.codex.model).toBe(route.modelId);
   expect(() => normalizeHostSettingsChange({ domain, set: { codex: { providerId: 'fixed-provider', modelId: '', effort: 'high' } } })).toThrow();
+});
+
+// 回归：Node Host host-settings v1 协议不含 acp 引擎；本地若已保存插件引擎默认，getHostSettings
+// 必须返回 unavailable 而不是把无效值写进 v1 schema 或静默覆盖。最小失败输入与 tier：unit。
+it('reports an IM domain as unavailable on host-settings v1 when a plugin engine route is saved', async () => {
+  const { writeImDefaultSettingsPatch } = await import('../../im/defaultSettingsStore');
+  writeImDefaultSettingsPatch(
+    {
+      agentKind: 'acp',
+      agents: {
+        acp: {
+          providerId: 'acp-plugin:_ns__local__agy-acp:agy',
+          model: 'gemini-4-neon',
+          effort: 'high',
+        },
+      },
+    },
+    'feishu',
+  );
+  expect(await getHostSettings(caller, 'imFeishu')).toMatchObject({ status: 'unavailable', revision: null });
+});
+
+it('does not let a desktop settings reset fall back to a claimed legacy document', async () => {
+  const legacy = path.join(context.root, 'im-default-settings.json');
+  await updateHostSettings(caller, await request('imFeishu', { set: { permissionMode: 'plan' } }));
+  fs.writeFileSync(legacy, JSON.stringify({ permissionMode: 'ask' }));
+  fs.writeFileSync(path.join(context.root, '.owner-namespace-claim-v1.json'), JSON.stringify({
+    version: 1, ownerKey: dataOwnerStorageKey(context.owner), complete: true,
+  }));
+
+  canClaimLegacy.mockReturnValueOnce(true);
+  expect(await updateHostSettings(caller, await request('imFeishu', { clear: ['permissionMode'] }))).toMatchObject({ saved: true });
+  expect(fs.existsSync(legacy)).toBe(false);
+  expect(await getHostSettings(caller, 'imFeishu')).toMatchObject({ status: 'ready', isCustomized: false });
+});
+
+it('preserves modelGroup on effort-only IM updates and clears modelGroup on default reset', async () => {
+  const { writeModelGroupsConfig } = await import('../../model-groups/store.js');
+  writeModelGroupsConfig({ routes: [{ id: 'coding', name: 'Coding', strategy: 'order', candidates: [] }] });
+  expect(await updateHostSettings(caller, await request('imFeishu', {
+    set: {
+      agentKind: 'codex',
+      modelGroup: 'coding',
+      codex: { providerId: route.providerId, modelId: route.modelId, effort: 'high' },
+    },
+  }))).toMatchObject({ saved: true });
+  expect(await getHostSettings(caller, 'imFeishu')).toMatchObject({
+    status: 'ready',
+    value: { modelGroup: 'coding' },
+  });
+
+  // Effort-only change on the same concrete route keeps modelGroup.
+  expect(await updateHostSettings(caller, await request('imFeishu', {
+    set: { codex: { providerId: route.providerId, modelId: route.modelId, effort: 'low' } },
+  }))).toMatchObject({ saved: true });
+  expect(await getHostSettings(caller, 'imFeishu')).toMatchObject({
+    status: 'ready',
+    value: { modelGroup: 'coding', codex: { effort: 'low' } },
+  });
+
+  // Clearing default keys (even without explicitly naming modelGroup) clears modelGroup.
+  const beforeReset = await getHostSettings(caller, 'imFeishu');
+  expect(beforeReset.status).toBe('ready');
+  const defaultKeys = Object.keys((beforeReset as { defaults: Record<string, unknown> }).defaults);
+  expect(await updateHostSettings(caller, await request('imFeishu', { clear: defaultKeys }))).toMatchObject({ saved: true });
+  const afterReset = await getHostSettings(caller, 'imFeishu');
+  expect(afterReset.status).toBe('ready');
+  expect((afterReset as { value: Record<string, unknown>; isCustomized: boolean }).value.modelGroup).toBeUndefined();
+  expect((afterReset as { isCustomized: boolean }).isCustomized).toBe(false);
 });

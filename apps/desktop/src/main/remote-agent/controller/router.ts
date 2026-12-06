@@ -22,6 +22,8 @@ import { localText } from './eventProjection';
 export interface LocalMcpTarget {
   url: string;
   headers: Record<string, string>;
+  /** 仅本机 MCP 桥可预备握手，它的会话由任务生命周期回收。 */
+  localBridge?: true;
 }
 
 export interface ReverseHttpRouterDeps {

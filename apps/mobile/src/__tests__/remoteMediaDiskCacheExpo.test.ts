@@ -38,7 +38,9 @@ vi.mock('expo-file-system', () => ({
   Paths: { cache: 'file:///app/cache' },
   Directory: class {
     uri: string;
-    constructor(parent: string, name: string) { this.uri = `${parent}/${name}`; }
+    constructor(parent: { uri: string } | string, name: string) {
+      this.uri = `${typeof parent === 'string' ? parent : parent.uri}/${name}`;
+    }
     create() {}
     list() { return []; }
   },
@@ -190,7 +192,7 @@ describe('bounded temporary media downloads', () => {
     expect(io.remove).not.toHaveBeenCalled();
     finish('dimensions and embedded bytes');
     expect(await result).toBe('dimensions and embedded bytes');
-    expect(io.remove).toHaveBeenCalledExactlyOnceWith(io.download.mock.calls[0]![1].uri);
+    expect(io.remove).toHaveBeenCalledExactlyOnceWith(io.resumable.mock.calls[0]![1]);
   });
 
   // Unit: large text fallback must stop a slow/oversized OSS download and clean
@@ -244,9 +246,32 @@ describe('bounded temporary media downloads', () => {
 
   it.each(['download', 'read'])('removes partial files after a %s failure', async (failure) => {
     const read = vi.fn(async () => { throw new Error('read failed'); });
-    if (failure === 'download') io.download.mockRejectedValueOnce(new Error('interrupted'));
+    if (failure === 'download') io.resumable.mockRejectedValueOnce(new Error('interrupted'));
     expect(await withDownloadedRemoteMediaFile('https://example.com/image', 'image/png', 8, read)).toBeNull();
     expect(io.remove).toHaveBeenCalledOnce();
+  });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：`createExpoRemoteMediaDiskCacheIO(namespace)` 在文件直连缓存（`files-<sha256>`）与
+   *   Agent-Net 加密媒体缓存（`agent-net-<sha256>`）两个隔离命名空间下正常构造目录，非法或路径穿越命名空间仍抛 `INVALID_CACHE_NAMESPACE`。
+   * - Bug／规则依据：2026-12-06 手机真机日志，`agentNetMedia.ts` 传入 `agent-net-<64位hex>` 被只认 `files-` 的正则拒掉，导致视频/大文件导出上传后必报 `INVALID_CACHE_NAMESPACE`。
+   * - 现有覆盖缺口：本文件原有用例全部不传 `namespace`；`agentNetMedia.test.ts` 此前 mock 掉了 `createExpoRemoteMediaDiskCacheIO`。
+   * - 最小失败输入：`agent-net-${'a'.repeat(64)}`（合法，旧版抛错）与越界输入 `../escape` / `other-${'a'.repeat(64)}`（非法，仍须拒掉）。
+   * - tier：unit（内存 fake `expo-file-system`）。
+   */
+  it.each([
+    [`files-${'a'.repeat(64)}`, true],
+    [`agent-net-${'b'.repeat(64)}`, true],
+    ['../escape', false],
+    ['agent-net-short', false],
+    [`other-${'c'.repeat(64)}`, false],
+  ])('validates disk cache namespace %s (allowed=%s)', (namespace, allowed) => {
+    if (allowed) {
+      const adapter = createExpoRemoteMediaDiskCacheIO(namespace);
+      expect(adapter.fileUri('clip.mp4')).toBe(`file:///app/cache/remote-media/${namespace}/clip.mp4`);
+    } else {
+      expect(() => createExpoRemoteMediaDiskCacheIO(namespace)).toThrow('INVALID_CACHE_NAMESPACE');
+    }
   });
 
   it('waits for a direct-transfer copy before sizing or reading the file', async () => {
@@ -256,10 +281,29 @@ describe('bounded temporary media downloads', () => {
     expect(io.download).not.toHaveBeenCalled();
   });
 
-  it('preserves the existing inline-resource download contract', async () => {
+  it('preserves the existing inline-resource download contract and stops on cancel or oversize', async () => {
     expect(await downloadRemoteMediaAsDataUri('https://example.com/image', 'image/png', 8))
       .toBe('data:image/png;base64,aGVsbG8=');
     expect(io.remove).toHaveBeenCalledOnce();
+
+    // Signal aborts an in-flight downloadRemoteMediaAsDataUri fallback cleanly.
+    io.resumable.mockReturnValueOnce(new Promise(() => {}));
+    const abort = new AbortController();
+    const cancelled = downloadRemoteMediaAsDataUri('https://example.com/slow.gif', 'image/gif', 100, abort.signal);
+    await vi.waitFor(() => expect(io.resumable).toHaveBeenCalledTimes(2));
+    abort.abort();
+    expect(await cancelled).toBeNull();
+    expect(io.cancel).toHaveBeenCalled();
+    expect(io.deleteAsync).toHaveBeenCalled();
+
+    // Expected Content-Length over maxBytes aborts immediately before finishing download.
+    io.cancel.mockClear();
+    io.resumable.mockReturnValueOnce(new Promise(() => {}));
+    const oversize = downloadRemoteMediaAsDataUri('https://example.com/huge.gif', 'image/gif', 100);
+    await vi.waitFor(() => expect(io.resumable).toHaveBeenCalledTimes(3));
+    io.progress({ totalBytesWritten: 10, totalBytesExpectedToWrite: 500 });
+    expect(await oversize).toBeNull();
+    expect(io.cancel).toHaveBeenCalled();
   });
 });
 

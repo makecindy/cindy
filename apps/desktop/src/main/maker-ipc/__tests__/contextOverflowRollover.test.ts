@@ -672,6 +672,24 @@ describe('createContextOverflowRollover', () => {
     expect(deps.setPendingHandoff).not.toHaveBeenCalled();
   });
 
+  // Regression (unit): once sdkSessionId is already null and no live runtime exists, repeated
+  // prepareUnhealthySession calls on a session with prior messages must not invoke handoff probes
+  // or append duplicate context_rebuild entries.
+  it('does not rebuild a cold session with cleared sdkSessionId even when history exists', async () => {
+    const deps = makeDeps([
+      msg('user', 'Keep working on the PR', 'u1'),
+      msg('assistant', 'Checked CI status.', 'a1'),
+    ], 'codex');
+    deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), sdkSessionId: null, contextTokens: 0 });
+    deps.getLiveSession.mockReturnValue(undefined);
+    const needsNativeSessionHandoff = vi.fn(async () => true);
+    const rollover = createContextOverflowRollover({ ...deps, needsNativeSessionHandoff });
+    await expect(rollover.prepareUnhealthySession('s1')).resolves.toBe(false);
+    expect(needsNativeSessionHandoff).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
   // Unit: account recovery sends the accepted input again. Its handoff must
   // omit that exact row once while the persisted context survives a stopped retry.
   it('keeps full saved context but omits the exact input from its account retry handoff', async () => {

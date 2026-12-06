@@ -130,7 +130,9 @@ export const __testing = { normalize };
 
 /** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 // The away guard needs this computer's own Accessibility grant, like remote desktop,
-// so it is turned on per computer instead of being copied over.
-export const windowBehaviorPortableSettings = portableOverrideSettings(store, { omitKeys: ['awayGuard'] });
+// so neither the toggle nor its per-computer delay is copied over.
+export const windowBehaviorPortableSettings = portableOverrideSettings(store, {
+  omitKeys: ['awayGuard', 'awayGuardDelaySeconds'],
+});
 /** Internal Host settings adapter; no new IPC or persistence location. */
 export function getWindowBehaviorSettingsStore() { return store; }

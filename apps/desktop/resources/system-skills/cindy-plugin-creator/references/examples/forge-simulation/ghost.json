@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.0.0/ghost.schema.json",
+  "schemaVersion": 3,
+  "id": "forge-simulation-example",
+  "name": "Forge simulation example",
+  "version": "1.0.0",
+  "minCindyVersion": "0.1.0",
+  "entry": "main.js",
+  "subscribe": {
+    "topics": ["turn", "future-topic"],
+    "hooks": ["will-schedule-run", "will-model-request"]
+  }
+}

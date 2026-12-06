@@ -201,3 +201,63 @@ it('pauses in the background and rereads on return or after joining, not every 5
   await act(async () => { state.appStateListener?.(); });
   expect(state.api.list).toHaveBeenCalledTimes(3);
 });
+
+// Regression for B5 on mobile: REMOTE_DISABLED peers enter 5m cooldown across 30s polls
+// while explicit membership refreshes still probe immediately.
+it('cools down REMOTE_DISABLED peers across 30s polls and retries immediately on explicit refresh', async () => {
+  state.link.sharedTaskAvailable = true;
+  state.store.getSessions.mockReturnValue([]);
+  state.api.list.mockResolvedValue([owned]);
+  let disabled = true;
+  state.link.invoke.mockImplementation(async () => {
+    if (disabled) throw Object.assign(new Error('[REMOTE_DISABLED] remote control is disabled by the target'), { code: 'REMOTE_DISABLED' });
+    return { id: owned.sessionId, source: 'desktop' };
+  });
+
+  await render();
+  expect(state.link.invoke).toHaveBeenCalledTimes(1);
+  expect(ownedTasks).toEqual([]);
+
+  await act(async () => vi.advanceTimersByTimeAsync(90_000));
+  expect(state.link.invoke).toHaveBeenCalledTimes(1);
+  expect(ownedTasks).toEqual([]);
+
+  disabled = false;
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  expect(state.link.invoke).toHaveBeenCalledTimes(2);
+  expect(ownedTasks).toEqual([confirmedOwned]);
+});
+
+// Unit, A4 5.1 on mobile: server sessionSource fast-path skips RPC, presence availability
+// pre-check skips uncontrollable same-account hosts, and confirmed source cache prevents re-probing.
+it('skips uncontrollable owned peers, caches confirmed sources, and honors sessionSource fast-path', async () => {
+  let available: boolean | null = false;
+  Object.assign(state.link, { getPresenceAvailability: (deviceId: string) => deviceId === owned.hostDeviceId ? available : null });
+  state.link.sharedTaskAvailable = true;
+  state.store.getSessions.mockReturnValue([]);
+  const serverTaggedOwned = { ...owned, sharedTaskId: 'owned-tagged', sessionId: 'tagged-session', sessionSource: 'desktop' };
+  const hiddenJoined = { ...owned, sharedTaskId: 'joined-hidden', sessionId: 'hidden-session', ownerAccountId: 'other', sessionSource: 'cindy-make' };
+  state.api.list.mockResolvedValue([owned, serverTaggedOwned, hiddenJoined]);
+  state.link.invoke.mockResolvedValue({ id: owned.sessionId, source: 'desktop' });
+
+  await render();
+  // Presence reports owned.hostDeviceId unavailable -> skipped without RPC;
+  // serverTaggedOwned confirmed via sessionSource; hiddenJoined left without openLink/invoke.
+  expect(state.link.invoke).not.toHaveBeenCalled();
+  expect(state.link.openLink).not.toHaveBeenCalled();
+  expect(state.api.leave).toHaveBeenCalledExactlyOnceWith(hiddenJoined.sharedTaskId);
+  expect(ownedTasks).toEqual([{ ...serverTaggedOwned, source: 'desktop' }]);
+
+  // Once presence becomes available, next poll probes owned once and caches its source.
+  available = true;
+  state.api.list.mockResolvedValue([owned, serverTaggedOwned]);
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.link.invoke).toHaveBeenCalledTimes(1);
+  expect(ownedTasks).toEqual([confirmedOwned, { ...serverTaggedOwned, source: 'desktop' }]);
+
+  // Even if presence later drops to false, the cached immutable source keeps owned visible with 0 new RPCs.
+  available = false;
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.link.invoke).toHaveBeenCalledTimes(1);
+  expect(ownedTasks).toEqual([confirmedOwned, { ...serverTaggedOwned, source: 'desktop' }]);
+});

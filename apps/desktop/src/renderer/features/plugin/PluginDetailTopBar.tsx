@@ -133,9 +133,9 @@ export function PluginDetailTopBar({
     <div
       data-testid="plugin-detail-top-bar"
       className={cn(
-        'sticky top-0 z-page-float w-full',
+        'plugin-detail-top-bar sticky top-0 z-page-float w-full',
         'transition-[background-color] duration-[var(--motion-fast,150ms)] motion-reduce:transition-none',
-        scrolled ? 'bg-[var(--surface)]' : 'bg-transparent',
+        scrolled ? 'plugin-detail-scroll-mask bg-[var(--surface)]' : 'bg-transparent',
         isMac && [
           'after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-[var(--border-default)]',
           'after:transition-opacity after:duration-[var(--motion-fast,150ms)] motion-reduce:after:transition-none',
@@ -153,7 +153,7 @@ export function PluginDetailTopBar({
         <button
           type="button"
           onClick={onBack}
-          className="-ml-3 inline-flex h-9 w-fit select-none items-center gap-2 rounded-full px-3 text-13 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast,150ms)] hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+          className="-ml-3 inline-flex h-9 w-fit select-none items-center gap-2 whitespace-nowrap rounded-full px-3 text-13 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast,150ms)] hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] [&_svg]:shrink-0"
           style={WINDOW_NO_DRAG_STYLE}
         >
           <ArrowLeft size={16} aria-hidden="true" />

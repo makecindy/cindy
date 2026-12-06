@@ -2,10 +2,10 @@
  * turnRunner: 连接交给伙伴后的路由(整合方案 §7.2)。
  *
  *  - 未交出 → 原有渠道行(不碰伙伴路由);
- *  - 主人私聊 → 伙伴主任务(不注入渠道 vendorOptions, 按共享任务给投递说明);
+ *  - 本人私聊 → 伙伴主任务(不注入渠道 vendorOptions, 按共享任务给投递说明);
  *  - 群 / 话题 → 伙伴 channel 专线(route key 按 chat / topic, 照常挂渠道工具);
  *  - 伙伴任务不跟随渠道默认、不对齐渠道默认路由;
- *  - 伙伴解析不出 → 回落原有渠道路由, 每个连接只告警一次;
+ *  - 伙伴解析不出 → 拒绝并回「伙伴暂时不可用」, 不回落渠道路由(瞬时态先重试), 每个连接只告警一次;
  *  - 发送前伙伴守卫拒绝 → 回一句提示, 不发送;
  *  - 停止 / `/new` 走同一解析, 停止不建行。
  */
@@ -24,10 +24,12 @@ import * as ownerStorage from '../../ownerScopedStorage';
 import { isIMessageSteeringEnabled } from '../../imessage/steering';
 import { findImQuestionReply } from '../questionPresentation';
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
+import { awaitBotPermissionDispatch, withBotPermissionChangeForBot } from '../../../maker-ipc/botPermissionDispatch';
 import { readChannelToolScope, type IMessageToolScope } from '../channelToolScope';
 import type { ChannelIM } from '@cindy/im';
 
 const mocks = vi.hoisted(() => ({
+  permissionOwner: null as { client: { query(sql: string, params: unknown[]): Promise<object[]> } } | null,
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   im: {
     reactToMessage: vi.fn(),
@@ -62,8 +64,8 @@ const mocks = vi.hoisted(() => ({
   listPluginEngineViews: vi.fn(),
 }));
 
-vi.mock('../../../remote-agent/controller/deviceCatalog', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../remote-agent/controller/deviceCatalog')>()),
+vi.mock('../../../remote-agent/controller/deviceCatalog.desktop.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../remote-agent/controller/deviceCatalog.desktop.js')>()),
   readRemotePluginEngines: mocks.readRemotePluginEngines,
 }));
 vi.mock('../../../maker-ipc/pluginEnginesIpc', () => ({ listPluginEngineViews: mocks.listPluginEngineViews }));
@@ -73,6 +75,7 @@ vi.mock('../../../maker-host/createDesktopProviderService', () => ({
   getDesktopProviderService: () => ({ listProviders: mocks.listProviders }),
 }));
 vi.mock('../../../localDb/client/current', () => ({
+  getCurrentDbClientSnapshot: () => mocks.permissionOwner,
   getDbClient: vi.fn(() => ({ drizzle: { select: mocks.dbSelect, update: vi.fn() } })),
 }));
 vi.mock('../../../localDb/schema', () => ({ sessions: {} }));
@@ -98,6 +101,24 @@ vi.mock('../pendingInteractions', () => ({
   rejectAllPending: mocks.rejectAllPending,
 }));
 vi.mock('../apiKey', () => ({ readXdGatewayApiKey: mocks.readXdGatewayApiKey }));
+
+import * as control from '../../../maker-ipc/register';
+import { getMaker } from '../../../maker-host';
+import { readXdGatewayApiKey } from '../apiKey';
+import { persistUserMessage } from '../../messagePersistence';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  maker: getMaker,
+  createSession: options => getMaker().createSession(options),
+  sessionControl: control,
+  listProviders: mocks.listProviders,
+  persistUserMessage,
+  readGatewayKey: readXdGatewayApiKey,
+  pendingHandoff: { peek: async () => null, consume: () => undefined },
+  listPluginEngineViews: mocks.listPluginEngineViews as never,
+  readRemotePluginEngines: mocks.readRemotePluginEngines,
+});
 
 import { createTurnRunner, type ImTurnRunner } from '../turnRunner';
 import type { ImCardBuilders } from '../cardBuilders';
@@ -241,6 +262,7 @@ function streamingHandleStub() {
 }
 
 beforeEach(() => {
+  mocks.permissionOwner = null;
   vi.clearAllMocks();
   harnesses.clear();
   legacyRows.clear();
@@ -352,6 +374,54 @@ describe('turnRunner: plugin engine permission modes', () => {
 });
 
 describe('turnRunner: connection handed to a companion bot', () => {
+  // #14901, unit: real IM runner admission through the companion prepareSend
+  // port; previous routing tests never held a Bot permission writer pending.
+  // The local adapter is synthetic: no native IM transport is claimed.
+  it.each(['success', 'stop', 'dispose', 'failed-write'] as const)(
+    'settles an IM input waiting for permission admission after %s', async boundary => {
+      vi.useFakeTimers();
+      const runtime = makeSessionHarness('mimi-main');
+      harnesses.set('mimi-main', runtime);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      let queried!: () => void;
+      const entered = new Promise<void>(resolve => { queried = resolve; });
+      mocks.permissionOwner = { client: { query: async sql => {
+        queried();
+        return sql.includes('AS botId') ? [{ botId: 'bot-mimi' }] : [{}];
+      } } };
+      companion.prepareSend.mockImplementation(async (id: string, signal?: AbortSignal) => {
+        if (signal) await awaitBotPermissionDispatch(id, signal);
+        return null;
+      });
+      const writer = withBotPermissionChangeForBot('bot-mimi', async () => {
+        await gate;
+        if (boundary === 'failed-write') throw new Error('permission save failed');
+      }).catch(() => undefined);
+      const turn = runTurn(OWNER, 'original input');
+      try {
+        await entered;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(runtime.send).not.toHaveBeenCalled();
+        if (boundary === 'stop') {
+          await runner.stopActiveTurn({ botContextId: BOT_CONTEXT, userId: OWNER });
+          await turn;
+          expect(runtime.send).not.toHaveBeenCalled();
+        }
+        if (boundary === 'dispose') await runner.disposeOneSession('mimi-main');
+        release(); await writer; await turn;
+        if (boundary === 'success') {
+          expect(runtime.send).toHaveBeenCalledOnce();
+          expect(runtime.send.mock.calls[0]?.[0]).toMatchObject({ content: expect.stringContaining('original input') });
+          runtime.emit({ type: 'done', data: {} });
+          await vi.advanceTimersByTimeAsync(0);
+        } else expect(runtime.send).not.toHaveBeenCalled();
+      } finally {
+        release(); await writer; await turn; await runner.disposeAllSessions();
+        mocks.permissionOwner = null; vi.useRealTimers();
+      }
+    },
+  );
   // Tier 1: one busy owner DM shares a task with Desktop; a fifth chat must still defer.
   // Existing route tests only send idle messages and never exercise same-turn admission.
   it('steers exactly the configured iMessage chats into their own live inbound turns', async () => {
@@ -628,7 +698,7 @@ describe('turnRunner: connection handed to a companion bot', () => {
 
     await runTurn(userId);
 
-    expect(companion.prepareSend).toHaveBeenCalledWith(id);
+    expect(companion.prepareSend).toHaveBeenCalledWith(id, expect.any(AbortSignal));
     expect(harnesses.get(id)!.send).toHaveBeenCalledTimes(1);
     expect(mocks.persistUserMessage).toHaveBeenCalledTimes(1);
     expect(mocks.im.sendText).not.toHaveBeenCalledWith(
@@ -688,7 +758,7 @@ describe('turnRunner: connection handed to a companion bot', () => {
     h.emit({ type: 'done', data: {} } as AgentEvent);
 
     await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(1));
-    expect(companion.prepareSend).toHaveBeenCalledWith(id);
+    expect(companion.prepareSend).toHaveBeenCalledWith(id, expect.any(AbortSignal));
     expect(mocks.persistUserMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -727,7 +797,7 @@ describe('turnRunner: connection handed to a companion bot', () => {
       expect.objectContaining({ content: expect.stringContaining('<cindy_delivery_context>') }),
       expect.anything(),
     );
-    expect(companion.prepareSend).toHaveBeenCalledWith('mimi-main');
+    expect(companion.prepareSend).toHaveBeenCalledWith('mimi-main', expect.any(AbortSignal));
   });
 
   it('routes a group and a topic into their own channel lanes with channel tools mounted', async () => {
@@ -894,23 +964,15 @@ describe('turnRunner: connection handed to a companion bot', () => {
   });
 
   // Use the public runner and inspect Session.send: a binding alone must never
-  // suppress the policy on fallback. No network or extra runtime is required.
+  // suppress the policy on a channel-owned session. No network or extra runtime is required.
   it.each([
     { route: 'companion', owner: true, optIn: true, forced: false },
     { route: 'companion', owner: false, optIn: true, forced: true },
     { route: 'companion', owner: undefined, optIn: true, forced: true },
     { route: 'companion', owner: true, optIn: false, forced: true },
-    { route: 'paused', owner: true, optIn: true, forced: true },
-    { route: 'missing-row', owner: true, optIn: true, forced: true },
     { route: 'unbound', owner: true, optIn: true, forced: true },
   ])('keeps the resolved-route permission boundary: %j', async ({ route, owner, optIn, forced }) => {
-    if (route === 'paused') {
-      companion.resolveSession.mockResolvedValue({ ok: false, errorCode: 'TARGET_BOT_INACTIVE', message: 'paused' });
-    } else if (route === 'missing-row') {
-      botRows.delete('mimi-main');
-    } else if (route === 'unbound') {
-      binding = null;
-    }
+    if (route === 'unbound') binding = null;
     const policy: TurnPermissionPolicy = {
       origin: { kind: 'im', channel: 'wechat' },
       confirmationSurface: 'channel',
@@ -927,16 +989,109 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(send.mock.calls[0]![1]?.turnPermissionPolicy).toBe(forced ? policy : undefined);
   });
 
-  it('falls back to the channel’s own routing when the bot cannot be resolved, warning once', async () => {
-    companion.resolveSession.mockResolvedValue({ ok: false, errorCode: 'TARGET_BOT_INACTIVE', message: 'paused' });
-    await runTurn(OWNER, 'first');
-    harnesses.get(legacyIdFor(BOT_CONTEXT, OWNER))!.emit({ type: 'done', data: {} } as AgentEvent);
-    await runTurn(OWNER, 'second');
-    expect(fakeRepo.createSession).toHaveBeenCalledTimes(1);
-    expect(harnesses.get(legacyIdFor(BOT_CONTEXT, OWNER))!.send).toHaveBeenCalledTimes(2);
+  // Bug: an unresolvable companion (paused, canonical task changing, no model for a new
+  // group) used to fall back to a plain channel task that answered under another identity.
+  // A companion connection must reject with the same notice as the pre-send guard and never
+  // start or persist anything. In a group nobody, the owner included, sees internal details.
+  it.each([
+    { name: 'paused owner DM', userId: OWNER, owner: true, errorCode: 'TARGET_BOT_INACTIVE',
+      says: 'Bot 当前未启用', hides: null },
+    { name: 'no model, member in a new group', userId: 'g/-100123', owner: false, errorCode: 'NO_MODEL',
+      says: '请稍后再试', hides: '模型' },
+    { name: 'no model, owner in a new group', userId: 'g/-100123', owner: true, errorCode: 'NO_MODEL',
+      says: '请稍后再试', hides: '模型' },
+    { name: 'paused, member in a group', userId: 'g/-100123', owner: false, errorCode: 'BOT_UNAVAILABLE',
+      says: 'Bot 当前未启用', hides: null },
+    { name: 'resolver threw', userId: 'g/-100123', owner: false, errorCode: 'THROW',
+      says: '请稍后再试', hides: 'db exploded' },
+  ])('rejects instead of using the channel’s own routing: $name', async ({ userId, owner, errorCode, says, hides }) => {
+    if (errorCode === 'THROW') companion.resolveSession.mockRejectedValue(new Error('db exploded'));
+    else companion.resolveSession.mockResolvedValue({ ok: false, errorCode, message: '伙伴还没有可用模型' });
+    for (const text of ['first', 'second']) {
+      await runner.runAgentTurn({
+        botContextId: BOT_CONTEXT, userId, userMessageId: `${userId}|${text}`, text, attachments: [],
+        ...(owner ? { requesterIsOwner: true } : {}),
+      });
+    }
+    expect(fakeRepo.createSession).not.toHaveBeenCalled();
+    expect(createSessionArgs).toHaveLength(0);
+    expect(mocks.persistUserMessage).not.toHaveBeenCalled();
+    const notices = mocks.im.sendText.mock.calls.map(([, text]) => String(text));
+    expect(notices).toHaveLength(2);
+    for (const notice of notices) {
+      expect(notice).toContain('伙伴现在接不了消息');
+      expect(notice).toContain(says);
+      if (hides) expect(notice).not.toContain(hides);
+    }
     const warnings = mocks.logger.warn.mock.calls.filter(([msg]) =>
-      String(msg).includes('falling back to the channel'));
+      String(msg).includes('rejecting instead of using the channel'));
     expect(warnings).toHaveLength(1);
+  });
+
+  // #12116 keeps an explicitly delegated iMessage group on its recipient: when that buddy is
+  // unavailable the route fails with GROUP_RECIPIENT_UNAVAILABLE. Merging this PR must keep that
+  // maintainer behavior (no transient retry, no notice, no channel task) while other groups
+  // still get the companion-unavailable notice.
+  it('keeps the delegated-group failure from #12116 instead of the unavailable notice', async () => {
+    runner = createTurnRunner({ ...fakeAdapter, requiresCompanionLane: (userId) => userId === 'g/-100777' },
+      fakeRepo, fakeCards, { companion: companion as unknown as ImCompanionRouteDeps });
+    companion.resolveSession.mockResolvedValue({ ok: false, errorCode: 'TARGET_CANONICAL_UNAVAILABLE', message: 'changing' });
+    await expect(runner.runAgentTurn({
+      botContextId: BOT_CONTEXT, userId: 'g/-100777', userMessageId: 'delegated', text: 'hello', attachments: [],
+    })).rejects.toThrow('GROUP_RECIPIENT_UNAVAILABLE');
+    expect(companion.resolveSession).toHaveBeenCalledOnce();
+    expect(mocks.im.sendText).not.toHaveBeenCalled();
+    expect(fakeRepo.createSession).not.toHaveBeenCalled();
+
+    companion.resolveSession.mockResolvedValue({ ok: false, errorCode: 'TARGET_BOT_INACTIVE', message: 'paused' });
+    await runTurn('g/-100123');
+    expect(mocks.im.sendText).toHaveBeenCalledWith('g/-100123', expect.stringContaining('Bot 当前未启用'), expect.anything());
+    expect(fakeRepo.createSession).not.toHaveBeenCalled();
+  });
+
+  // A stalled processing-reaction request must not hold the rejected turn (and the lane's
+  // later input queued behind it) open: cleanup is bounded like the other pre-dispatch rejections.
+  it('settles a companion-unavailable rejection even when the ack reaction never resolves', async () => {
+    companion.resolveSession.mockResolvedValue({ ok: false, errorCode: 'TARGET_BOT_INACTIVE', message: 'paused' });
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      let settled = false;
+      const turn = runner.runAgentTurn({
+        botContextId: BOT_CONTEXT, userId: OWNER, userMessageId: 'stalled-ack', text: 'hello', attachments: [],
+        requesterIsOwner: true, ackReactionIdPromise: new Promise<string | null>(() => undefined),
+      }).then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(settled).toBe(true);
+      await turn;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(mocks.im.sendText).toHaveBeenCalledWith(OWNER, expect.stringContaining('Bot 当前未启用'), expect.anything());
+  });
+
+  it.each([
+    { name: 'recovers once the canonical task settles', recovers: true },
+    { name: 'rejects when it stays unavailable', recovers: false },
+  ])('retries a changing canonical task briefly: $name', async ({ recovers }) => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const changing = { ok: false, errorCode: 'TARGET_CANONICAL_UNAVAILABLE', message: '目标伙伴的主任务正在变化' };
+      companion.resolveSession.mockResolvedValueOnce(changing).mockResolvedValueOnce(changing);
+      if (!recovers) companion.resolveSession.mockResolvedValue(changing);
+      const turn = runTurn(OWNER);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await turn;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(companion.resolveSession).toHaveBeenCalledTimes(3);
+    expect(fakeRepo.createSession).not.toHaveBeenCalled();
+    if (recovers) {
+      expect(harnesses.get('mimi-main')!.send).toHaveBeenCalledOnce();
+    } else {
+      expect(harnesses.has('mimi-main')).toBe(false);
+      expect(mocks.im.sendText).toHaveBeenCalledWith(OWNER, expect.stringContaining('请稍后再试'), expect.anything());
+    }
   });
 
   it('replies with a notice and does not send when the bot guard blocks the turn', async () => {
@@ -974,6 +1129,12 @@ describe('turnRunner: connection handed to a companion bot', () => {
 
     await expect(runner.rotateCompanionLane!(BOT_CONTEXT, OWNER)).resolves.toBe('owner-dm');
     expect(companion.archiveLane).toHaveBeenCalledTimes(1);
+
+    // An unresolvable companion answers `/new` with the notice instead of the channel's own `/new`.
+    companion.resolveSession.mockResolvedValue({ ok: false, errorCode: 'TARGET_BOT_INACTIVE', message: 'paused' });
+    await expect(runner.rotateCompanionLane!(BOT_CONTEXT, OWNER)).resolves.toEqual({
+      unavailable: expect.stringContaining('Bot 当前未启用'),
+    });
 
     binding = null;
     await expect(runner.rotateCompanionLane!(BOT_CONTEXT, 'g/-100123')).resolves.toBe('unbound');

@@ -44,6 +44,16 @@ function makeDispatcher(overrides: Partial<CardActionDispatchDeps> = {}) {
 }
 
 describe('cardActionDispatch owner boundary', () => {
+  it('meters only an accepted click, excluding passive edits and failed delivery', async () => {
+    const onDelivered = vi.fn();
+    const { dispatcher, sendToGhost } = makeDispatcher({ onDelivered });
+    await expect(dispatcher.dispatch('call', 'save')).resolves.toEqual({ ok: true });
+    await expect(dispatcher.dispatch('call', 'edit', undefined, undefined, { text: 'draft' }, true))
+      .resolves.toEqual({ ok: true });
+    sendToGhost.mockImplementationOnce(() => { throw new Error('unavailable'); });
+    await expect(dispatcher.dispatch('call', 'save')).resolves.toEqual({ ok: false, reason: 'deliver-failed' });
+    expect(onDelivered).toHaveBeenCalledExactlyOnceWith('cindy-mivo', null);
+  });
   it('delivers passive edits without minting a send/Agent ticket or starting activity', async () => {
     const issueUserActionToken = vi.fn(() => 'ticket'), onActivityStart = vi.fn();
     const { dispatcher, sendToGhost, reopenForAction } = makeDispatcher({
@@ -61,7 +71,7 @@ describe('cardActionDispatch owner boundary', () => {
     const { dispatcher, sendToGhost } = makeDispatcher({ resolveLiveInfo: () => ({ ghostId: 'cindy-mivo', sessionId: 'session' }), onActivityStart });
     expect(await dispatcher.dispatch('call', 'save', undefined, undefined, { body: '  exact\n' })).toEqual({ ok: true });
     expect(sendToGhost.mock.calls[0][1].formValues).toEqual({ body: '  exact\n' });
-    expect(onActivityStart).toHaveBeenCalledWith('call', 'session');
+    expect(onActivityStart).toHaveBeenCalledWith('call', 'session', 'cindy-mivo');
     expect(await dispatcher.dispatch('call', 'save', undefined, undefined, { body: 'x'.repeat(16001) })).toEqual({ ok: false, reason: 'bad-form-values' });
     expect(sendToGhost).toHaveBeenCalledTimes(1);
   });
@@ -295,7 +305,7 @@ describe('cardActionDispatch · 资格审 + 投递', () => {
       onActivityStart,
     });
     expect((await dispatcher.dispatch(CALL_ID, CUSTOM_ID)).ok).toBe(true);
-    expect(onActivityStart).toHaveBeenCalledWith(SPAWN_ID, 'sess-1');
+    expect(onActivityStart).toHaveBeenCalledWith(SPAWN_ID, 'sess-1', 'cindy-mivo');
   });
 
   it('会话归属查无(sessionId null)→ 不上报活动起点;投递失败也不上报', async () => {
@@ -338,6 +348,10 @@ it('mail sends need the current host-owned view and complete fields, without a g
   expect(f.sendToGhost.mock.calls.at(-1)?.[1].actionId).toBe(`mail:quote:${mail.key}`);
   html = renderMailCard({ ...mail, addQuoteLabel: 'Add quote', state: 'sent', continueLabel: 'Continue' });
   expect((await addQuote()).ok).toBe(false);
+  html = renderMailCard({ ...mail, state: 'sending', cancelLabel: 'Undo' });
+  expect((await send()).ok).toBe(false);
+  expect((await f.dispatcher.dispatch('call', `mail:cancel:${mail.key}`)).ok).toBe(true);
+  expect((await f.dispatcher.dispatch('call', `mail:now:${mail.key}`)).ok).toBe(false);
   html = renderMailCard({ ...mail, state: 'sending', pendingSend: { deadline: Date.now() + 10000, label: '{seconds}s', cancelLabel: 'Undo', sendNowLabel: 'Send now' } });
   expect((await send()).ok).toBe(false);
   expect((await f.dispatcher.dispatch('call', `mail:cancel:${mail.key}`)).ok).toBe(true);
@@ -350,7 +364,7 @@ it('mail sends need the current host-owned view and complete fields, without a g
   expect(await send()).toEqual({ ok: false, reason: 'mail-view-readonly' });
   html = '<p>Legacy card</p>';
   expect(await send()).toEqual({ ok: false, reason: 'mail-view-expired' });
-  expect(f.sendToGhost).toHaveBeenCalledTimes(4);
+  expect(f.sendToGhost).toHaveBeenCalledTimes(5);
 });
 
 it('deletion requires an active host draft with provider support and rejects all terminal edits', async () => {

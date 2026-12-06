@@ -1,4 +1,3 @@
-import { useWindowWidth } from '@/platform/windowDimension';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import Animated, {
@@ -14,6 +13,7 @@ import {
   type SwipeableMethods,
 } from "@/platform/gestureHandler";
 import type { SwipeRowRegistry } from "./swipeRowRegistry";
+import { useTaskRowSwipeWidth } from "./useTaskRowSwipeWidth";
 import {
   iconSize,
   iconStroke,
@@ -56,7 +56,7 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const width = useWindowWidth();
+  const { fullSwipeThreshold, onRowLayout } = useTaskRowSwipeWidth();
   const methods = useRef<SwipeableMethods | null>(null);
   const edgeInset = usePaneEdgeInset();
   const hitSlop = useMemo(() => ({ ...EDGE_HIT_SLOP, right: -edgeInset }), [edgeInset]);
@@ -80,10 +80,10 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
     [close, registry, rowKey],
   );
   // Keep RNGH's worklet graph registered across list updates and rotation.
-  // Release actions read the current committed project and full-swipe width.
-  const gestureInputs = useRef({ registry, rowKey, width, run, onNewTask });
+  // Release actions read the current committed project and full-swipe threshold.
+  const gestureInputs = useRef({ registry, rowKey, fullSwipeThreshold, run, onNewTask });
   useLayoutEffect(() => {
-    gestureInputs.current = { registry, rowKey, width, run, onNewTask };
+    gestureInputs.current = { registry, rowKey, fullSwipeThreshold, run, onNewTask };
   });
   const handleOpenStartDrag = useCallback(() => {
     const { registry, rowKey } = gestureInputs.current;
@@ -95,10 +95,19 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
     registry.onRowClose(rowKey);
     setSwiping(null);
   }, []);
-  const handleWillOpen = useCallback((direction: (typeof SwipeDirection)[keyof typeof SwipeDirection]) => {
-    const { width, run, onNewTask } = gestureInputs.current;
+  const handleFullSwipe = useCallback((direction: (typeof SwipeDirection)[keyof typeof SwipeDirection]) => {
+    if (direction !== SwipeDirection.LEFT) return;
+    const { registry, rowKey, onNewTask } = gestureInputs.current;
+    registry.onRowClose(rowKey);
+    onNewTask();
+  }, []);
+  const handleWillOpen = useCallback((
+    direction: (typeof SwipeDirection)[keyof typeof SwipeDirection],
+    releaseTranslation?: number,
+  ) => {
+    const { fullSwipeThreshold: threshold, run, onNewTask } = gestureInputs.current;
     // Release only. Right swipes always require an explicit action tap.
-    if (direction === SwipeDirection.LEFT && -(translation.current?.value ?? 0) >= width * 0.55) {
+    if (direction === SwipeDirection.LEFT && -(releaseTranslation ?? translation.current?.value ?? 0) >= threshold) {
       run(onNewTask);
     }
   }, []);
@@ -112,6 +121,9 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
       // Leave the screen edge to native back and the pane edge to resizing.
       hitSlop={hitSlop}
       overshootLeft={false}
+      fullSwipeLeftExit="close"
+      fullSwipeLeftThreshold={fullSwipeThreshold}
+      onSwipeableFullSwipe={handleFullSwipe}
       onSwipeableOpenStartDrag={handleOpenStartDrag}
       onSwipeableClose={handleClose}
       onSwipeableWillOpen={handleWillOpen}
@@ -174,7 +186,7 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
         );
       }}
     >
-      {children}
+      <View onLayout={onRowLayout}>{children}</View>
     </ReanimatedSwipeable>
   );
 });

@@ -1,12 +1,8 @@
-import { SettingsView } from '@/components/settings/SettingsView';
 import { createHashRouter, Navigate } from 'react-router-dom';
 
 import { MainLayout } from '@/components/layout/MainLayout';
 import { MainEntryRedirect } from '@/components/layout/MainEntryRedirect';
 import { RouteErrorFallback } from '@/components/error/RouteErrorFallback';
-import { SidebarWindowLayout } from '@/components/layout/SidebarWindowLayout';
-import { LoginPage } from '@/components/login/LoginPage';
-import { AddAccountLoginPage } from '@/components/login/AddAccountLoginPage';
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute';
 import { GuestRoute } from '@/components/auth/GuestRoute';
 import { LocalDbGate } from '@/components/auth/LocalDbGate';
@@ -18,6 +14,13 @@ import { NewMakerDraftRoute } from '@/features/cc-agent/NewMakerDraftRoute';
 import { OrcaWorkflowRoute } from '@/features/cc-agent/OrcaWorkflowRoute';
 import { LegacySkillDetailRedirect } from '@/features/skillhub/LegacySkillDetailRedirect';
 import { loadPluginPage } from '@/features/plugin/GhostPluginRoute';
+import {
+  loadBotGroupChatView,
+  loadBotsFeatureLayout,
+  loadBotsHomeView,
+  loadBotSessionView,
+  loadRemoteBotSessionView,
+} from '@/features/bots/botRoutePreload';
 
 function EmptyRouteFallback() {
   return null;
@@ -53,7 +56,13 @@ export const router = createHashRouter([
     element: <GuestRoute />,
     // 登录线渲染崩溃时的全屏兜底(没有它 react-router 会渲染开发者默认错误页)。
     errorElement: <RouteErrorFallback />,
-    children: [{ index: true, element: <LoginPage /> }],
+    children: [
+      {
+        index: true,
+        lazy: () => import('@/components/login/LoginPage').then(({ LoginPage }) => ({ Component: LoginPage })),
+        HydrateFallback: EmptyRouteFallback,
+      },
+    ],
   },
   {
     path: '/',
@@ -64,7 +73,8 @@ export const router = createHashRouter([
     children: [
       {
         path: 'add-account',
-        element: <AddAccountLoginPage />,
+        lazy: () => import('@/components/login/AddAccountLoginPage').then(({ AddAccountLoginPage }) => ({ Component: AddAccountLoginPage })),
+        HydrateFallback: EmptyRouteFallback,
       },
       {
         // 主功能区入口 —— 经过 LocalDbGate（localDb 就绪）才能进
@@ -74,7 +84,8 @@ export const router = createHashRouter([
           // 只挂 SidebarWindowLayout(50px chrome + RightSidebarShell),不挂完整壳。
           {
             path: 'sidebar-window',
-            element: <SidebarWindowLayout />,
+            lazy: () => import('@/components/layout/SidebarWindowLayout').then(({ SidebarWindowLayout }) => ({ Component: SidebarWindowLayout })),
+            HydrateFallback: EmptyRouteFallback,
             errorElement: <RouteErrorFallback variant="section" />,
           },
           {
@@ -126,12 +137,12 @@ export const router = createHashRouter([
                       },
                       {
                         path: 'bots',
-                        lazy: () => import('@/features/bots/BotsFeatureLayout').then(({ BotsFeatureLayout }) => ({ Component: BotsFeatureLayout })),
+                        lazy: () => loadBotsFeatureLayout().then(({ BotsFeatureLayout }) => ({ Component: BotsFeatureLayout })),
                         HydrateFallback: EmptyRouteFallback,
                         children: [
                           {
                             index: true,
-                            lazy: () => import('@/features/bots/BotsHomeView').then(({ BotsHomeView }) => ({ Component: BotsHomeView })),
+                            lazy: () => loadBotsHomeView().then(({ BotsHomeView }) => ({ Component: BotsHomeView })),
                           },
                           {
                             path: 'list',
@@ -152,19 +163,19 @@ export const router = createHashRouter([
                           // :botId 之前,/bots/groups/<id> 不会被当成一个叫 "groups" 的伙伴。
                           {
                             path: 'groups/:groupId',
-                            lazy: () => import('@/features/bots/BotGroupChatView').then(({ BotGroupChatView }) => ({ Component: BotGroupChatView })),
+                            lazy: () => loadBotGroupChatView().then(({ BotGroupChatView }) => ({ Component: BotGroupChatView })),
                           },
                           {
                             path: 'remote/:deviceId/:botId',
                             lazy: () =>
-                              import('@/features/bots/RemoteBotSessionView').then(({ RemoteBotSessionView }) => ({
+                              loadRemoteBotSessionView().then(({ RemoteBotSessionView }) => ({
                                 Component: RemoteBotSessionView,
                               })),
                           },
                           {
                             path: 'remote/:deviceId/:botId/session/:sessionId',
                             lazy: () =>
-                              import('@/features/bots/RemoteBotSessionView').then(({ RemoteBotSessionView }) => ({
+                              loadRemoteBotSessionView().then(({ RemoteBotSessionView }) => ({
                                 Component: RemoteBotSessionView,
                               })),
                           },
@@ -185,11 +196,11 @@ export const router = createHashRouter([
                           },
                           {
                             path: ':botId',
-                            lazy: () => import('@/features/bots/BotsHomeView').then(({ BotsHomeView }) => ({ Component: BotsHomeView })),
+                            lazy: () => loadBotsHomeView().then(({ BotsHomeView }) => ({ Component: BotsHomeView })),
                           },
                           {
                             path: ':botId/session/:sessionId',
-                            lazy: () => import('@/features/bots/BotSessionView').then(({ BotSessionView }) => ({ Component: BotSessionView })),
+                            lazy: () => loadBotSessionView().then(({ BotSessionView }) => ({ Component: BotSessionView })),
                           },
                           {
                             path: ':botId/history/:sessionId',
@@ -269,9 +280,20 @@ export const router = createHashRouter([
                       },
                     ],
                   },
-                  { path: 'settings', element: <SettingsView /> },
+                  {
+                    path: 'settings',
+                    lazy: () => import('@/components/settings/SettingsView').then(({ SettingsView }) => ({ Component: SettingsView })),
+                    HydrateFallback: EmptyRouteFallback,
+                  },
                   {
                     path: 'cloud-settings',
+                    lazy: () =>
+                      import('@/features/cloud-settings/CloudSettingsRoute').then(({ CloudSettingsRoute }) => ({
+                        Component: CloudSettingsRoute,
+                      })),
+                  },
+                  {
+                    path: 'device-settings',
                     lazy: () =>
                       import('@/features/cloud-settings/CloudSettingsRoute').then(({ CloudSettingsRoute }) => ({
                         Component: CloudSettingsRoute,

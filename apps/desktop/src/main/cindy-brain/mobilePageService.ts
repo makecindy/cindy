@@ -1,4 +1,3 @@
-import { parsePluginInstallationSource } from '@cindy/maker-shared/mcp-apps';
 import { MobilePluginPreview, type MobilePreviewReader } from './mobilePreview.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -17,16 +16,15 @@ import {
   type RemoteCollectionItem,
   type PluginConfigurationSummary,
 } from '@cindy/device-link';
-import { ghostContentKeys, ghostFallbackDisplayAuthor, ghostInstallApprovalToken, ghostPermissionItems, ghostTrustLabelKey, type GhostSetupAssessment, type InstalledGhost } from '../../shared/ghost.js';
+import { ghostInstallApprovalToken, type GhostSetupAssessment, type InstalledGhost } from '../../shared/ghost.js';
 import { getRemoteOauthContext, notifyOauthCardClosed } from '../plugin-oauth/context.js';
 import type { OauthCardBinding } from '../plugin-oauth/transactions.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { resolvePreferredSystemLocale } from '../../shared/locale.js';
 import { t } from '../i18n.desktop.js';
-import { mobilePluginUsage } from './mobilePluginUsage.js';
 import { readGhostReadmeFromDir } from './ghostReadme.js';
 import type { GhostReadmeContent } from '@cindy/plugin-protocol';
-import { mobilePluginConfiguration } from './mobilePluginConfiguration.js';
+import { createPluginResourceProjection } from './pluginResourceProjection.js';
 import type { GhostConfirmShowParams } from './confirmSlot.js';
 import type { PluginModelPickerTarget } from './ghostModelPicker.js';
 import {
@@ -657,228 +655,22 @@ export class MobilePluginPages {
       },
     };
   }
-  private item(
-    ghost: InstalledGhost,
-    order?: RemoteCollectionItem['pluginOrder'],
-  ): RemoteCollectionItem {
-    const m = ghost.manifest;
-    const id = installedGhostStoragePart(ghost);
-    const mobile = parsePluginMobileDeclaration(m.mobile);
-    const unread = ghost.enabled ? this.deps.unread(id) : null;
-    return {
-      ref: { collectionId: PLUGIN_COLLECTION, kind: 'plugin', id },
-      revision: this.deps.revision(ghost),
-      ...(order ? { pluginOrder: order } : {}),
-      display: {
-        title: m.name,
-        subtitle: m.description ?? '',
-        preview: unread?.summary,
-        ...(unread
-          ? { timestamp: unread.at, badges: [{ accessibilityLabel: 'Unread', tone: 'positive' }] }
-          : {}),
-        ...(ghost.iconDataUrl
-          ? {
-              avatar: { kind: 'asset', value: ghost.iconDataUrl, fallbackText: m.name.slice(0, 1) },
-            }
-          : {}),
-        status: { label: ghost.enabled ? 'enabled' : 'disabled', tone: 'neutral' },
-      },
-      links: [],
-      actions: [
-        ...(['panel', 'mainView', 'settings'] as const).flatMap((surface) => {
-          const declared =
-            surface === 'panel'
-              ? m.panel?.html
-              : surface === 'mainView'
-                ? m.mainView?.html
-                : m.settingsHtml;
-          const entry = declared ? (mobile?.[surface] ?? declared) : undefined;
-          return mobile && entry
-            ? [{ id: `open:${surface}`, label: surface, disabled: !ghost.enabled }]
-            : [];
-        }),
-        {
-          id: ghost.enabled ? 'disable' : 'enable',
-          label: ghost.enabled ? 'Disable' : 'Enable',
-          ...(!ghost.enabled && (ghost.approval.state !== 'approved' || ghost.retirement)
-            ? { disabled: true }
-            : {}),
-        },
-      ],
-    };
-  }
   provider(): RemoteResourceProvider {
+    const projection = createPluginResourceProjection({
+      ...this.deps,
+      find: id => this.ghost(id),
+      translate: t,
+      pages: true,
+      showLocation: true,
+    }, this.deps.management ? [
+      { id: 'management:snapshot', label: 'Manage plugins' },
+      { id: 'management:ui-consent', label: 'Read pending page consent' },
+    ] : undefined);
     return {
-      collection: {
-        id: PLUGIN_COLLECTION,
-        resourceKind: 'plugin',
-        title: { fallback: 'Plugins', translations: { 'zh-CN': '插件', 'zh-TW': '插件', ja: 'プラグイン', ko: '플러그인', es: 'Complementos', fr: 'Plugins', de: 'Plugins', 'pt-PT': 'Plugins', 'pt-BR': 'Plugins', 'zh-Hant-x-lzh': '法器', 'zh-Hans-x-lzh': '法器' } },
-        icon: { name: 'puzzle', fallbackText: 'P' },
-        ...(this.deps.management
-          ? { actions: [
-            { id: 'management:snapshot', label: 'Manage plugins' },
-            { id: 'management:ui-consent', label: 'Read pending page consent' },
-          ] }
-          : {}),
-      },
-      list: async (_ctx, request) => {
+      ...projection,
+      list: async (context, request) => {
         this.sweep();
-        let order: ReturnType<NonNullable<Dependencies['listOrder']>> | undefined;
-        try {
-          order = this.deps.listOrder?.();
-        } catch {
-          /* Optional ordering cannot block the list. */
-        }
-        const q = request.query?.toLocaleLowerCase();
-        const items = this.deps
-          .list()
-          .filter(
-            (g) =>
-              !q ||
-              `${g.manifest.name} ${g.manifest.description ?? ''}`.toLocaleLowerCase().includes(q),
-          )
-          .map((g) => this.item(g, order?.get(installedGhostStoragePart(g))));
-        return {
-          collectionId: PLUGIN_COLLECTION,
-          revision: createHash('sha256').update(JSON.stringify(items)).digest('hex'),
-          items,
-        };
-      },
-      get: async (_ctx, request) => {
-        const ghost = this.ghost(request.ref.id);
-        const item = this.item(ghost);
-        const locale = resolvePreferredSystemLocale([request.client.locale ?? 'en']);
-        // Read-only declaration facts and copy shared with PC; no saved values leave Host.
-        const permissionText = (key: string, args?: Record<string, string>) =>
-          t(`settings.ghosts.perm.${key}`, locale).replace(
-            /\{\{(\w+)\}\}/g,
-            (match, name: string) => args?.[name] ?? match,
-          );
-        const permissions = ghostPermissionItems(ghost.manifest)
-          .filter((permission) => permission.kind !== 'tool')
-          .map((permission) => ({
-            kind: permission.kind,
-            labelKey: permission.labelKey,
-            title: permissionText(permission.labelKey, permission.labelArgs),
-            description: [
-              permission.detailKey
-                ? permissionText(permission.detailKey, permission.detailArgs)
-                : '',
-              permission.detail ?? '',
-            ]
-              .filter(Boolean)
-              .join('\n\n'),
-          }));
-        const author = ghostFallbackDisplayAuthor(ghost);
-        const detailFacts = [
-          {
-            key: 'version',
-            title: t('settings.ghosts.detail.infoVersion', locale),
-            value: 'v' + ghost.manifest.version,
-          },
-          ...(author
-            ? [
-                {
-                  key: 'author',
-                  title: t('settings.ghosts.detail.infoAuthor', locale),
-                  value: author,
-                },
-              ]
-            : []),
-          {
-            key: 'source',
-            title: t('mcpApps.sourceLabel', locale),
-            value: t('mcpApps.source.' + parsePluginInstallationSource(ghost.installationSource).kind, locale).replaceAll('{{namespace}}', ghost.installationSource?.namespace ?? ''),
-          },
-          {
-            key: 'trust',
-            title: t('mcpApps.signatureLabel', locale),
-            value: t('settings.ghosts.trust.' + ghostTrustLabelKey(ghost.trust), locale).replaceAll(
-              '{{publisher}}',
-              ghost.trust?.publisherName ?? t('settings.ghosts.trust.unknownPublisher', locale),
-            ),
-          },
-          {
-            key: 'identifier',
-            title: t('settings.ghosts.detail.infoId', locale),
-            value: ghost.manifest.id,
-          },
-          {
-            key: 'contents',
-            title: t('settings.ghosts.detail.infoContents', locale),
-            value: ghostContentKeys(ghost.manifest)
-              .map((key) => t('settings.ghosts.contents.' + key, locale))
-              .join(' · '),
-          },
-          {
-            key: 'panel',
-            title: t('settings.ghosts.detail.infoPanel', locale),
-            value: t(
-              ghost.manifest.panel
-                ? 'settings.ghosts.contents.panel'
-                : 'settings.ghosts.detail.panelNone',
-              locale,
-            ),
-          },
-          ...(ghost.dir
-            ? [
-                {
-                  key: 'location',
-                  title: t('settings.ghosts.detail.infoLocation', locale),
-                  value: ghost.dir,
-                },
-              ]
-            : []),
-        ];
-        let assessment: GhostSetupAssessment | undefined;
-        try {
-          assessment = this.deps.setupAssessment?.(installedGhostStoragePart(ghost));
-        } catch {
-          // A failed read is unknown, never a fabricated missing configuration.
-        }
-        let configuration = mobilePluginConfiguration(ghost.manifest, undefined, assessment);
-        try {
-          configuration =
-            this.deps.configuration?.(installedGhostStoragePart(ghost), assessment) ??
-            configuration;
-        } catch {
-          // A failed configuration read retains declarations with unknown status.
-        }
-        return {
-          ...item,
-          blocks: [
-            {
-              id: 'about',
-              primitive: 'markdown',
-              fallbackMarkdown: ghost.manifest.description ?? '',
-            },
-            { id: 'version', primitive: 'status', fallbackMarkdown: ghost.manifest.version },
-            {
-              id: 'capabilities',
-              primitive: 'plugin-capabilities',
-              fallbackMarkdown: '',
-              data: {
-                tools:
-                  ghost.manifest.tools?.map((tool) => ({
-                    name: tool.name,
-                    description: tool.description ?? '',
-                  })) ?? [],
-                permissions,
-                details: detailFacts,
-                tasks: ghost.manifest.showTaskPreferences !== false && Boolean(ghost.manifest.agent?.tasks || ghost.manifest.agent?.errand || ghost.manifest.workspace),
-                // Content is fetched on demand with PLUGIN_README_ACTION; older phones ignore the flag.
-                ...(ghost.manifest.readme ? { readme: true } : {}),
-                mobile: parsePluginMobileDeclaration(ghost.manifest.mobile) !== null,
-                usage: mobilePluginUsage(
-                  ghost,
-                  assessment,
-                  this.deps.runtimeState?.(installedGhostStoragePart(ghost)),
-                  configuration,
-                ),
-              },
-            },
-          ],
-        };
+        return projection.list(context, request);
       },
       invoke: async (context, request) => {
         this.sweep();
@@ -932,7 +724,7 @@ export class MobilePluginPages {
         }
         if (request.actionId === 'open-interaction') {
           const ghost = this.ghost(id);
-          if (!ghost.enabled || !ghost.manifest.card || this.pages.size >= 32) return fail();
+          if (!ghost.enabled || (!ghost.manifest.card && ghost.manifest.mail !== true) || this.pages.size >= 32) return fail();
           const page: Page = {
             id: randomUUID(),
             plugin: id,

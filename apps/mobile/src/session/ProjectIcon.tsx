@@ -21,6 +21,7 @@ import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
 } from "@/auth/authOwnerGeneration";
 import { Text } from "@/components/AppText";
 import {
@@ -32,7 +33,7 @@ import {
   fontWeight,
   iconStroke,
 } from "@/theme";
-import { projectSymbolIcons } from "./projectSymbolIcons";
+import { projectSymbolIcon } from "./projectSymbolIcons";
 export function ProjectIcon({
   value,
   projectKey,
@@ -158,7 +159,7 @@ export function ProjectIcon({
     );
   }
   const compactSymbolSize = size * 0.75;
-  const Icon = symbol ? projectSymbolIcons[symbol.name] : Folder;
+  const Icon = symbol ? projectSymbolIcon(symbol.name, symbol.color) : Folder;
   if (symbol?.color === "white")
     return (
       <View
@@ -225,10 +226,22 @@ export function projectIconColor(
 }
 
 // Shared by list and settings previews: one host request per account/device/project.
+// Successful icon images (often ~100-200 KB base64 PNGs) stay cached for 15 minutes
+// across Home remounts and scrolling; failed/empty lookups retry after 60 seconds.
+const ICON_CACHE_SUCCESS_TTL_MS = 15 * 60_000;
+const ICON_CACHE_FAILURE_TTL_MS = 60_000;
 const iconCache = new Map<
   string,
   { until: number; promise: Promise<AutomaticProjectIcon | string | null> }
 >();
+subscribeMobileAuthOwner(() => {
+  iconCache.clear();
+});
+
+export function clearProjectIconCache(): void {
+  iconCache.clear();
+}
+
 export function useAutomaticProjectIcon(
   projectKey: string,
   deviceId: string | null | undefined,
@@ -272,15 +285,26 @@ function sharedIconRequest(
   identity: string,
   read: () => Promise<AutomaticProjectIcon | string | null>,
 ) {
+  const now = Date.now();
   let item = iconCache.get(identity);
-  if (!item || item.until < Date.now()) {
+  if (!item || item.until < now) {
     if (iconCache.size >= 256) iconCache.clear();
-    item = {
-      until: Date.now() + 60_000,
+    const entry: {
+      until: number;
+      promise: Promise<AutomaticProjectIcon | string | null>;
+    } = {
+      until: now + ICON_CACHE_FAILURE_TTL_MS,
       promise: Promise.resolve()
         .then(read)
+        .then((result) => {
+          if (iconCache.get(identity) === entry && (typeof result === "string" ? result : result?.image)) {
+            entry.until = Date.now() + ICON_CACHE_SUCCESS_TTL_MS;
+          }
+          return result;
+        })
         .catch(() => null),
     };
+    item = entry;
     iconCache.set(identity, item);
   }
   return item;

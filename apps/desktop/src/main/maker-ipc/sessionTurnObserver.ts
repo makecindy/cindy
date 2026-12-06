@@ -10,11 +10,13 @@ import { verdictForModelRoute } from '../maker-host/model-route-guard-live.js';
 import { describeModelRouteRejection } from '../maker-host/model-route-guard.js';
 import { SilentStopTurnLeaseGate, SessionTurnLeaseTracker } from './sessionTurnLease.js';
 import { prepareBotPermissionDispatch } from './botPermissionDispatch.js';
+import { assertTaskAcceptsInput } from '../task-migration/moveFence.js';
 
 export interface InstallSessionTurnObserverDeps {
   readonly onLocalTurnTerminal?: (session: Session, generation: number, event: AgentEvent) => void;
   readonly onProviderInitiatedTurn?: (session: Session, generation: number) => void;
   readonly beforeLocalProviderStart?: (session: Session) => Promise<void>;
+  readonly healStaleExplicitProviderRoute?: (sessionId: string, model: string, providerId: string) => Promise<boolean>;
   readonly silentStopTurnLeaseGate: Pick<
     SilentStopTurnLeaseGate,
     'supersede' | 'schedule' | 'supersedeOwnedBy'
@@ -32,7 +34,10 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
   let assertPermissionDispatch: (() => void) | undefined;
   const channelTurn = createChannelTurnObserver(session);
   session.setTurnLifecycleObserver({
-    onTurnReserved: usage?.reserve,
+    onTurnReserved: (generation) => {
+      channelTurn.onTurnReserved();
+      return usage?.reserve(generation);
+    },
     onDispatching: () => {
       assertPermissionDispatch?.();
       channelTurn.onDispatching();
@@ -44,6 +49,9 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
         await channelTurn.beforeProviderStart();
         return;
       }
+      // Backstop for every local turn (IM, hooks, scheduler, Orca, recovery): a task that is
+      // moving to or already continues on another computer never starts a turn here.
+      assertTaskAcceptsInput(session.id);
       assertPermissionDispatch = await prepareBotPermissionDispatch(session);
       await deps.beforeLocalProviderStart?.(session);
       // 每条本地 Session.send 都经过这一个 Main-owned 边界，包括 renderer、IM、
@@ -62,11 +70,24 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
       // (docs/plans/acp-plugin-bridge.md,与建任务时 admitLocalRoute 跳过同口径)。
       const routeAgentKind = session.agentKind;
       if (model && routeAgentKind !== 'acp') {
-        const verdict = await verdictForModelRoute(
+        let verdict = await verdictForModelRoute(
           routeAgentKind,
           model,
           getSessionProvider(session.id),
         );
+        // 陈旧内置 provider 绑定（如 minimax + hy4-flash-free）会让 Pi 在下一轮发送时
+        // 直接拒绝。 Session.send 已进入内部，必须在同一个门禁里安全写回可用来源。
+        if (
+          !chargedToShareHost
+          && !providerOnOtherDevice
+          && verdict.kind === 'reroute'
+          && verdict.reason === 'stale-explicit-provider'
+        ) {
+          const healed = await deps.healStaleExplicitProviderRoute?.(session.id, model, verdict.providerId) ?? false;
+          verdict = healed
+            ? await verdictForModelRoute(routeAgentKind, model, getSessionProvider(session.id))
+            : { kind: 'reject', reason: 'explicit-source-unavailable' };
+        }
         // beforeProviderStart 已经进入 Session 内部，无法再安全重建跨凭证形态的
         // runtime。付费 reroute 不能当作 pass，否则 null-provider 仍会落到已锁定
         // 的 XD 默认来源。普通停用/能力/独占 reroute 属于既有 best-effort 轴，
@@ -89,11 +110,21 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
           throwIpcError('PERMISSION_DENIED', `model "${model}" requires paid access`);
         }
         if (
+          !chargedToShareHost
+          && verdict.kind === 'reject'
+          && verdict.reason === 'upstream-application-required'
+        ) {
+          throwIpcError(
+            'PERMISSION_DENIED',
+            describeModelRouteRejection(verdict.reason, model, getSessionProvider(session.id)),
+          );
+        }
+        if (
           verdict.kind === 'reject'
           && verdict.reason === 'explicit-source-unavailable'
           && !providerOnOtherDevice
         ) {
-          throwIpcError('INVALID_PARAMS', describeModelRouteRejection(verdict.reason, model, getSessionProvider(session.id)));
+          throwIpcError('INVALID_PARAMS', describeModelRouteRejection('explicit-source-unavailable', model, getSessionProvider(session.id)));
         }
       }
       // 既有任务在手动停止托管 sidecar（llama.cpp / Ollama）后也要恢复服务。

@@ -1,5 +1,6 @@
 /** Which computer runs each companion (cloud-companions.md §3), fed by chatServer register(). */
 import {
+  companionCopyIsReadOnly,
   EMPTY_COMPANION_CLOUD_SNAPSHOT,
   type CompanionCloudActor,
   type CompanionCloudSnapshot,
@@ -64,7 +65,7 @@ export function createCompanionHomeRegistry() {
     },
     actorIdFor: (botId: string): string | null => actorOf(botId)?.id ?? null,
     /** The local copy of a companion that runs elsewhere (or in another install): hidden, never runs here. */
-    isShadowed: (botId: string): boolean => current().demotedBotIds.includes(botId),
+    isShadowed: (botId: string): boolean => companionCopyIsReadOnly(current(), botId),
     onChange(listener: CompanionHomeListener): () => void {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
@@ -134,11 +135,13 @@ export function companionSnapshot(input: {
   actors: Array<HomeActor & { name: string; avatar?: string | null }>;
   demotedBotIds?: string[];
   profileFailure?: (botId: string) => CompanionCloudActor['profileFailure'];
+  needsModelSetup?: (botId: string) => boolean;
 }): CompanionCloudSnapshot {
   // Retired actors (deleted on their home) are not companions any more.
   const actors: CompanionCloudActor[] = input.actors.filter(a => a.kind === 'bot' && !a.disabled).map(a => ({
     id: a.id, externalId: a.externalId, name: a.name, avatar: a.avatar ?? null, homeDeviceId: a.homeDeviceId ?? null,
     ...(input.profileFailure?.(a.externalId) ? { profileFailure: input.profileFailure(a.externalId) } : {}),
+    ...(input.needsModelSetup?.(a.externalId) ? { needsModelSetup: true } : {}),
   }));
   return { enabled: input.enabled, selfDeviceId: input.selfDeviceId, humanActorId: input.humanActorId, actors,
     demotedBotIds: [...(input.demotedBotIds ?? [])].sort() };

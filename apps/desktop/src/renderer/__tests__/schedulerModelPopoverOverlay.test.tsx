@@ -58,21 +58,19 @@ vi.mock('@/components/ui/popover', () => {
 vi.mock('@/components/new-chat/ModelSelector', () => ({
   ModelSelectorContent: ({
     overlayContentClassName,
-    selectedRowClickOpensConfiguration,
+    purpose,
     reselectEmitsChange,
     onProviderChange,
   }: {
     overlayContentClassName?: string;
-    selectedRowClickOpensConfiguration?: boolean;
+    purpose?: string;
     reselectEmitsChange?: boolean;
     onProviderChange?: (providerId: string | null) => void;
   }) => (
     <div
       data-testid="model-selector-content"
       data-overlay-class={overlayContentClassName}
-      data-selected-row-click-opens-configuration={String(
-        selectedRowClickOpensConfiguration === true,
-      )}
+      data-purpose={purpose}
       data-reselect-emits-change={String(reselectEmitsChange === true)}
       data-provider-change={String(onProviderChange !== undefined)}
       onClick={() => onProviderChange?.('openai')}
@@ -162,11 +160,8 @@ describe('scheduler model popover overlay behavior', () => {
     expect(screen.getByTestId('model-selector-content').getAttribute('data-overlay-class')).toBe(
       'z-modal-popover-nested',
     );
-    expect(
-      screen
-        .getByTestId('model-selector-content')
-        .getAttribute('data-selected-row-click-opens-configuration'),
-    ).toBe('true');
+    // 定时任务存完整任务配置(model-selector-unified §1.2 入口表)。
+    expect(screen.getByTestId('model-selector-content').getAttribute('data-purpose')).toBe('task-config');
     expect(screen.getByTestId('model-selector-content').getAttribute('data-reselect-emits-change')).toBe(
       'true',
     );
@@ -228,5 +223,8 @@ it('shows an empty selection without independently resolving a model or effort',
   render(<ModelEffortChip onSelect={vi.fn()} onFollowSession={vi.fn()}
     agentKind="codex" modelValue="" providerId="" effortValue="high"
     onChangeModel={vi.fn()} onChangeProviderId={vi.fn()} onChangeEffort={vi.fn()} />);
-  expect(screen.getByRole('button', {name:'newChat.modelSelector.trigger.agent.codex \u00b7 scheduler.chips.model.default'})).toBeTruthy();
+  // Harness 在胶囊上只画图标，名字留在读屏名和悬停提示里(§1.1)。
+  const chip = screen.getByRole('button', {name:'newChat.modelSelector.trigger.agent.codex \u00b7 scheduler.chips.model.default'});
+  expect(chip.textContent).not.toContain('newChat.modelSelector.trigger.agent.codex');
+  expect(chip.getAttribute('title')).toBe('newChat.modelSelector.trigger.agent.codex \u00b7 scheduler.chips.model.default');
 });

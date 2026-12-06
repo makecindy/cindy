@@ -194,8 +194,13 @@ interface ProvisioningStateRead {
   readable: boolean;
 }
 
+type RealDirectoryPathState = 'ok' | 'absent-or-not-dir' | 'transient-error';
+
 /** Managed roots must not traverse a symlink/junction in any path segment. */
-function isRealDirectoryPath(absPath: string, allowMissingLeaf = false): boolean {
+function classifyRealDirectoryPath(
+  absPath: string,
+  allowMissingLeaf = false,
+): RealDirectoryPathState {
   const resolved = path.resolve(absPath);
   const parsed = path.parse(resolved);
   let current = parsed.root;
@@ -206,27 +211,32 @@ function isRealDirectoryPath(absPath: string, allowMissingLeaf = false): boolean
     try {
       stat = fs.lstatSync(current);
     } catch (err) {
-      if (
-        allowMissingLeaf &&
-        index === segments.length - 1 &&
-        (err as NodeJS.ErrnoException).code === 'ENOENT'
-      ) {
-        return true;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (allowMissingLeaf && index === segments.length - 1 && code === 'ENOENT') {
+        return 'ok';
       }
-      return false;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return 'absent-or-not-dir';
+      }
+      return 'transient-error';
     }
     if (stat.isSymbolicLink()) {
-      if (!isExternalTempAncestor(current, resolved)) return false;
+      if (!isExternalTempAncestor(current, resolved)) return 'absent-or-not-dir';
       try {
-        if (!fs.statSync(current).isDirectory()) return false;
-      } catch {
-        return false;
+        if (!fs.statSync(current).isDirectory()) return 'absent-or-not-dir';
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        return code === 'ENOENT' || code === 'ENOTDIR' ? 'absent-or-not-dir' : 'transient-error';
       }
       continue;
     }
-    if (!stat.isDirectory()) return false;
+    if (!stat.isDirectory()) return 'absent-or-not-dir';
   }
-  return true;
+  return 'ok';
+}
+
+function isRealDirectoryPath(absPath: string, allowMissingLeaf = false): boolean {
+  return classifyRealDirectoryPath(absPath, allowMissingLeaf) === 'ok';
 }
 
 /**
@@ -309,6 +319,71 @@ export function listBuiltinSeedIds(seedRootDirs: string[]): string[] {
   return [...ids].sort();
 }
 
+export interface TrustedBundledIdMatcher {
+  isTrusted(id: string): boolean;
+  createScanMatcher(): (id: string) => boolean;
+}
+
+/**
+ * 随包种子 id 匹配器：
+ * - 打包模式（`isPackaged() === true`）：种子目录位于只读应用资源目录（与 `ghost-trust.json`
+ *   同生命周期），按解析后的种子根集合惰性预计算一次 `ReadonlySet`，消除每次列表/单实例投影
+ *   反复执行 `isRealDirectoryPath`（逐段 `lstatSync`）与 `readdirSync`。
+ * - 开发 / 测试模式（`isPackaged() === false`）：单次 `isTrusted(id)` 始终现扫磁盘，保证
+ *   开发改仓或测试增删种子目录立即生效；`createScanMatcher()` 仅在单次列表扫描内惰性复用
+ *   一份扫描快照，不跨扫描缓存。
+ */
+export function createTrustedBundledIdMatcher(options: {
+  getSeedRootDirs: () => string[];
+  isPackaged: () => boolean;
+  listIds?: (seedRootDirs: string[]) => string[];
+  getListIds?: () => (seedRootDirs: string[]) => string[];
+}): TrustedBundledIdMatcher {
+  let packagedCache: { key: string; ids: ReadonlySet<string> } | null = null;
+  const resolveListIds = (): ((seedRootDirs: string[]) => string[]) =>
+    options.getListIds?.() ?? options.listIds ?? listBuiltinSeedIds;
+
+  const packagedSet = (): ReadonlySet<string> => {
+    const roots = options.getSeedRootDirs();
+    const key = roots.join('\0');
+    if (packagedCache && packagedCache.key === key) {
+      return packagedCache.ids;
+    }
+    const listIds = resolveListIds();
+    if (listIds === listBuiltinSeedIds) {
+      const scanned = scanBuiltinSeedIds(roots);
+      if (scanned.complete) {
+        packagedCache = { key, ids: scanned.ids };
+      }
+      return scanned.ids;
+    }
+    const ids = new Set(listIds(roots));
+    packagedCache = { key, ids };
+    return ids;
+  };
+
+  return {
+    isTrusted(id: string): boolean {
+      if (!isValidGhostId(id)) return false;
+      if (options.isPackaged()) {
+        return packagedSet().has(id);
+      }
+      return resolveListIds()(options.getSeedRootDirs()).includes(id);
+    },
+    createScanMatcher(): (id: string) => boolean {
+      if (options.isPackaged()) {
+        return (id: string) => isValidGhostId(id) && packagedSet().has(id);
+      }
+      let scanIds: ReadonlySet<string> | null = null;
+      return (id: string) => {
+        if (!isValidGhostId(id)) return false;
+        scanIds ??= new Set(resolveListIds()(options.getSeedRootDirs()));
+        return scanIds.has(id);
+      };
+    },
+  };
+}
+
 /** 列出当前身份本轮会播种的 command(已墓碑的 id 由调用方排除)。 */
 export function listEligibleBuiltinCommands(
   seedRootDirs: string[],
@@ -335,19 +410,41 @@ export function listEligibleBuiltinCommands(
   return [...commands].sort();
 }
 
-/** 列出单个种子根下的意识 id(= 子目录名;点开头跳过)。种子根缺失返回空。 */
-function listSeedIdsInRoot(seedRootDir: string): string[] {
-  if (!isRealDirectoryPath(seedRootDir)) return [];
+function scanBuiltinSeedIds(seedRootDirs: string[]): { ids: ReadonlySet<string>; complete: boolean } {
+  const ids = new Set<string>();
+  let complete = true;
+  for (const root of seedRootDirs) {
+    const scanned = scanSeedIdsInRoot(root);
+    if (!scanned.complete) complete = false;
+    for (const id of scanned.ids) ids.add(id);
+  }
+  return { ids, complete };
+}
+
+/** 列出单个种子根下的意识 id(= 子目录名;点开头跳过)，并区分确实缺失与瞬时 I/O 失败。 */
+function scanSeedIdsInRoot(seedRootDir: string): { ids: string[]; complete: boolean } {
+  const dirState = classifyRealDirectoryPath(seedRootDir);
+  if (dirState === 'transient-error') return { ids: [], complete: false };
+  if (dirState !== 'ok') return { ids: [], complete: true };
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(seedRootDir, { withFileTypes: true });
-  } catch {
-    return [];
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return { ids: [], complete: code === 'ENOENT' || code === 'ENOTDIR' };
   }
-  return entries
-    .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
-    .map((e) => e.name)
-    .sort();
+  return {
+    ids: entries
+      .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+      .map((e) => e.name)
+      .sort(),
+    complete: true,
+  };
+}
+
+/** 列出单个种子根下的意识 id(= 子目录名;点开头跳过)。种子根缺失返回空。 */
+function listSeedIdsInRoot(seedRootDir: string): string[] {
+  return scanSeedIdsInRoot(seedRootDir).ids;
 }
 
 /**

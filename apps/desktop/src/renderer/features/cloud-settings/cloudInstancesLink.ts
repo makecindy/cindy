@@ -23,3 +23,6 @@ export const remoteControlReturnPath = (devicesOpen: boolean) =>
     tab: 'remote-control',
     ...(devicesOpen ? { devices: 'open' } : {}),
   })}`;
+
+export const deviceSettingsPath = (deviceId: string, tab?: 'about' | 'schedules') =>
+  `/device-settings?${new URLSearchParams({ deviceId, ...(tab ? { tab } : {}) })}`;

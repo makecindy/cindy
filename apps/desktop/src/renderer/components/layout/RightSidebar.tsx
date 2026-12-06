@@ -86,6 +86,8 @@ interface RightSidebarProps {
   panelSide?: 'left' | 'right';
   /** 本 session 关掉最后一个 tab 时回调,由 MainLayout 用来自动收起侧栏。透传给 Shell。 */
   onAllTabsClosed?: () => void;
+  /** 本面板当前页签变化(页签 id;无页签为 null)。MainLayout 用来恢复插件页签的最大化记忆。透传给 Shell。 */
+  onActiveTabChange?: (tabId: string | null) => void;
 }
 
 export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(function RightSidebar(
@@ -107,6 +109,7 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
     onDetachTab,
     panelSide,
     onAllTabsClosed,
+    onActiveTabChange,
   },
   ref,
 ) {
@@ -183,7 +186,7 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
       ? {
           width: effectiveWidth,
           flexShrink: 1,
-          maxWidth: `max(0px, calc(100% - ${CHAT_AREA_MIN_WIDTH}px))`,
+          maxWidth: `max(0px, calc(100% - var(--layout-chat-min, ${CHAT_AREA_MIN_WIDTH}px)))`,
         }
       : undefined;
   const contentStyle: CSSProperties | undefined =
@@ -210,7 +213,7 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
         // width —— 否则普通态的引擎 pane width 在 main hidden 后仍会留下固定宽,
         // 无法接管全部剩余空间(2026-07-01 用户实测 bug:maximize 后文件树消失)。
         // 非 maximize:width prop 只作为 preferred width。允许 flex shrink,配合 main
-        // 的 min-w-[400px] 让极窄窗口下 RSB 温和变窄,避免 280px 目标宽硬顶出窗口。
+        // 的 --layout-chat-min 让窄窗下 RSB 温和变窄且不压成 0 宽,避免硬顶出窗口。
         isMaximized ? 'flex-1' : 'shrink',
         'min-w-0 max-w-full',
         'overflow-hidden',
@@ -277,6 +280,7 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
           deviceLinkDeviceId={deviceLinkDeviceId}
           subagentsAvailable={subagentsAvailable}
           shellVisible={!visibleCollapsed}
+          showCreationShortcuts
           isMac={isMac}
           unifiedTopbar={isMac}
           onCloseSidebar={onCloseSidebar}
@@ -290,6 +294,7 @@ export const RightSidebar = forwardRef<RightSidebarHandle, RightSidebarProps>(fu
           chromeWindowDrag={false}
           panelSide={panelSide}
           onAllTabsClosed={onAllTabsClosed}
+          onActiveTabChange={onActiveTabChange}
         />
       </div>
 

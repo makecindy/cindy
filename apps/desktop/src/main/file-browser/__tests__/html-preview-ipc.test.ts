@@ -145,6 +145,32 @@ it.each([[1, false], [2, false], [2, true]] as const)('blocks SSH preview send %
   expect(sent).toHaveLength(cancelAt - 1);
 });
 
+it('uses statAbs confined to the HTML root directory when SSH entry is outside workdir', async () => {
+  const request = vi.fn().mockResolvedValue({
+    absPath: '/outside/report/style.css',
+    type: 'file',
+    size: 42,
+    mtimeMs: 1234,
+  });
+  const res = await statSshPreviewMetadata(
+    { request },
+    {
+      origin: { kind: 'ssh', remoteHostId: 'ssh-1' },
+      workdir: '/remote/work',
+      absPath: '/outside/report/index.html',
+    },
+    '/outside/report',
+    'style.css',
+  );
+  expect(request).toHaveBeenCalledWith(
+    'ssh-1',
+    'statAbs',
+    { absPath: '/outside/report/style.css', baseDir: '/outside/report' },
+    expect.objectContaining({ beforeSend: expect.any(Function) }),
+  );
+  expect(res).toEqual({ relPath: 'style.css', type: 'file', size: 42, mtimeMs: 1234 });
+});
+
 it('ends a stalled stat at the total deadline and aborts its downstream signal', async () => {
   vi.useFakeTimers();
   try {

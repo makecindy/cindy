@@ -112,6 +112,7 @@ export async function comparePublishedSkill(
   skill: Pick<Skill, 'name' | 'registrySkillName' | 'registryEntry' | 'absolutePath'>,
   market: Pick<SkillhubMarketService, 'info' | 'getPublishedFiles' | 'readPublishedFile'>,
   includeDiff = false,
+  verifyLocalSource?: () => Promise<void>,
 ): Promise<SkillhubPublishComparison> {
   const name = skill.registrySkillName ?? skill.name;
   const scope = skill.registryEntry?.catalogScope;
@@ -132,6 +133,7 @@ export async function comparePublishedSkill(
   const remote = await market.getPublishedFiles({ name, version, includeHashes: true });
   if (remote.version !== version) throw new Error('Published version changed');
   const published = publishedManifest(remote.files);
+  if (verifyLocalSource) await verifyLocalSource();
   const local = await localComparisonFiles(skill.absolutePath, includeDiff);
   const oldByPath = new Map(published.map((file) => [file.path, file]));
   const newByPath = new Map(local.map((file) => [file.path, file]));

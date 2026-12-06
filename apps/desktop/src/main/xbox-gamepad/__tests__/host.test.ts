@@ -117,6 +117,27 @@ describe('XboxGamepadHost', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  // Regression (Linux parity): resolveXboxGamepadHelperPath previously threw on
+  // Linux, forcing all 4 gamepad families into "unavailable". Packaged Linux
+  // builds must resolve resources/tools/xbox-gamepad/cindy-linux-xbox-gamepad-helper.
+  // Tier: unit (injected process.resourcesPath).
+  it('resolves a packaged Linux helper rather than rejecting the platform', async () => {
+    vi.stubGlobal('process', { ...process, resourcesPath: path.resolve('resources') });
+    try {
+      const helper = await resolveXboxGamepadHelperPath('linux');
+      expect(helper).toBe(
+        path.join(
+          process.resourcesPath,
+          'tools',
+          'xbox-gamepad',
+          'cindy-linux-xbox-gamepad-helper',
+        ),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('turns a spawn error into host-error instead of crashing the process', async () => {
     const onMessage = vi.fn();
     const child = fakeChild();

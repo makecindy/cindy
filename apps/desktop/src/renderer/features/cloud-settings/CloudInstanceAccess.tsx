@@ -12,6 +12,8 @@ const CloudInstanceAccessContext = createContext<Access>('hidden');
 // Allowed for this account, but the latest recheck could not reach the service.
 const CloudInstanceAccessUnverifiedContext = createContext(false);
 const READ_RETRY_DELAYS_MS = [250, 1_000, 3_000] as const;
+const UNAVAILABLE_BACKOFF_BASE_MS = 60_000;
+const UNAVAILABLE_BACKOFF_MAX_MS = 5 * 60_000;
 
 /** Presentation only. Main holds credentials; CIS still authorizes every action.
  * Only the dedicated capability response confirms management/placement access.
@@ -42,11 +44,22 @@ export function CloudInstanceAccessProvider({ children }: { children: ReactNode 
     let lastDecisionAt = -Infinity;
     let retryIndex = 0;
     let retryTimer: number | undefined;
-    // The service's earliest next check after it throttled one.
+    // The service's earliest next check after throttling or repeated unavailability.
     let notBefore = 0;
+    let unavailableFailures = 0;
+    let unavailableNotBefore = 0;
     const current = () => live && isDataOwnerGenerationCurrent(owner);
     const refresh = async () => {
-      if (inFlight || !current() || Date.now() - lastDecisionAt < 5_000 || Date.now() < notBefore) return;
+      const now = Date.now();
+      if (
+        inFlight ||
+        !current() ||
+        now - lastDecisionAt < 5_000 ||
+        now < notBefore ||
+        now < unavailableNotBefore
+      ) {
+        return;
+      }
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
       retryTimer = undefined;
       inFlight = true;
@@ -56,6 +69,8 @@ export function CloudInstanceAccessProvider({ children }: { children: ReactNode 
         const decision = await bridge.instanceAccess({});
         if (current()) {
           retryIndex = 0;
+          unavailableFailures = 0;
+          unavailableNotBefore = 0;
           lastDecisionAt = Date.now();
           setResult({ scope, access: decision.allowed ? 'allowed' : 'hidden' });
         }
@@ -66,21 +81,39 @@ export function CloudInstanceAccessProvider({ children }: { children: ReactNode 
         if (current()) {
           const message = String((error as Error | undefined)?.message);
           const throttled = message.includes('CLOUD_SETTINGS_BUSY');
+          const unavailable = message.includes('CLOUD_SETTINGS_UNAVAILABLE');
           const unreachable = throttled || message.includes('[CLOUD_SETTINGS_UNAVAILABLE]');
           setResult((previous) => unreachable && previous?.scope === scope && previous.access === 'allowed'
             ? { scope, access: 'allowed', unverified: true }
             : { scope, access: 'hidden' });
           // No cloud instance service in this region: nothing to check again for this account.
-          if (String((error as Error | undefined)?.message).includes('[CLOUD_SETTINGS_UNSUPPORTED]')) {
+          if (message.includes('[CLOUD_SETTINGS_UNSUPPORTED]')) {
             stopListening();
             return;
           }
           // Throttled: check again once the wait is over, on the next check while the window is in
           // front (interval, focus, coming back online or to the front).
           if (throttled) {
+            unavailableFailures = 0;
+            unavailableNotBefore = 0;
             notBefore = Date.now() + (cloudBusyRetryAfterMs(message) ?? 60_000);
             return;
           }
+          // Repeated unavailability: allow one immediate focus retry after the first failure,
+          // then apply bounded exponential backoff (60s -> 120s -> 240s -> 300s) until recovery or online.
+          if (unavailable) {
+            unavailableFailures += 1;
+            if (unavailableFailures >= 2) {
+              const delay = Math.min(
+                UNAVAILABLE_BACKOFF_MAX_MS,
+                UNAVAILABLE_BACKOFF_BASE_MS * 2 ** (unavailableFailures - 2),
+              );
+              unavailableNotBefore = Date.now() + delay;
+            }
+            return;
+          }
+          unavailableFailures = 0;
+          unavailableNotBefore = 0;
           // The committed auth projection may reach Renderer before Main releases
           // its owner-transition fence. Only that is retried quickly, without relying on
           // focus or visibility events. Explicit denial above never starts a retry.
@@ -95,16 +128,21 @@ export function CloudInstanceAccessProvider({ children }: { children: ReactNode 
     const visible = () => {
       if (isForeground()) void refresh();
     };
+    const onOnline = () => {
+      unavailableFailures = 0;
+      unavailableNotBefore = 0;
+      visible();
+    };
     const timer = window.setInterval(visible, 60_000);
     window.addEventListener('focus', visible);
-    window.addEventListener('online', visible);
+    window.addEventListener('online', onOnline);
     const stopFollowing = onForegroundChange(visible);
     stopListening = () => {
       window.clearInterval(timer);
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
       retryTimer = undefined;
       window.removeEventListener('focus', visible);
-      window.removeEventListener('online', visible);
+      window.removeEventListener('online', onOnline);
       stopFollowing();
     };
     void refresh();

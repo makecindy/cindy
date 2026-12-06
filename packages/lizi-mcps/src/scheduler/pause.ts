@@ -9,6 +9,7 @@
 import { z } from 'zod';
 
 import { runOnDevice, writeDeviceShape } from './_devices.js';
+import { resolveScheduleStopExemptOptions } from './_shared.js';
 import type { LiziMcpSessionContext, SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 
@@ -28,11 +29,8 @@ export function registerSchedulePauseTool(
     },
     handler: async ({ id, device }) =>
       runOnDevice(deps, device, async (scheduler) => {
-        const sessionId = getSessionContext?.().sessionId;
-        const exemptRunId = sessionId
-          ? scheduler.resolveInflightRunForSession(sessionId)
-          : undefined;
-        return scheduler.pause(id, exemptRunId ? { exemptRunId } : undefined);
+        const exemptOpts = resolveScheduleStopExemptOptions(scheduler, deps, getSessionContext?.());
+        return scheduler.pause(id, exemptOpts);
       }, { op: 'pause', args: [id] }),
   });
 }

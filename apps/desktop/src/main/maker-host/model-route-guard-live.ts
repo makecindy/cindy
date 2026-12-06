@@ -12,9 +12,6 @@
  */
 
 import {
-  getModel,
-  effectiveSourceIdForModel,
-  modelSupportsFastMode,
   type AgentKind,
   type ProviderView,
 } from '@cindy/model-providers';
@@ -33,6 +30,7 @@ import {
   verdictForModelRouteWithProviders,
 } from './model-route-guard-catalog.js';
 import { getNewTaskDraftSelection } from './newMakerDefaultsCache.js';
+import { resolveDefaultScheduleRouteFromProviders, readScheduleRouteCopyCapabilities } from './schedulerModelRouteCore.js';
 import type { ModelRouteVerdict } from './model-route-guard.js';
 
 /**
@@ -74,33 +72,13 @@ export async function resolveDefaultScheduleRoute(
   modelId?: string,
 ): Promise<{ model: string; providerId: string | null; catalogKnown?: boolean } | null> {
   const views = await listTrustedDefaultRouteProviders();
-  const preferredModelId = modelId?.trim();
-  if (preferredModelId) {
-    const providerId = effectiveSourceIdForModel(
-      views,
-      preferredProviderId,
-      preferredModelId,
-      agent,
-    );
-    if (providerId) return { model: preferredModelId, providerId };
-
-    // A schedule may intentionally name a model newer than the current catalog. Keep
-    // the legacy null-provider/native-default path for that case; a catalog-known
-    // model with no connected source must still fail closed in the scheduler.
-    const catalogKnown = views.some((provider) =>
-      (provider.models[agent] ?? []).some((model) => model.id === preferredModelId),
-    );
-    if (!catalogKnown && agent === 'claude-code') {
-      return { model: preferredModelId, providerId: null, catalogKnown: false };
-    }
-    return null;
-  }
-  return resolveNewTaskDefaultRoute({
-    providers: views,
+  return resolveDefaultScheduleRouteFromProviders(
+    views,
+    () => getNewTaskDraftSelection(activeOwnerScopeKey(), agent),
     agent,
-    draft: getNewTaskDraftSelection(activeOwnerScopeKey(), agent),
-    requiredProviderId: preferredProviderId,
-  });
+    preferredProviderId,
+    modelId,
+  );
 }
 
 /**
@@ -216,15 +194,7 @@ export async function resolveRouteCopyCapabilities(
   } catch {
     return null;
   }
-  const provider = views.find((p) => p.id === providerId);
-  const copy = provider ? getModel(provider, modelId, agent) : undefined;
-  if (!provider || !copy) return null;
-  return {
-    efforts: copy.efforts,
-    defaultEffort: copy.defaultEffort ?? null,
-    supportsFastMode: modelSupportsFastMode(provider, modelId, agent),
-    supportsUltrafastMode: agent === 'codex' && copy.supportsUltrafastMode === true,
-  };
+  return readScheduleRouteCopyCapabilities(views, agent, providerId, modelId);
 }
 
 const oneShotRouteDisabled = createOneShotRouteGuard({ listRouteGuardProviders, verdictForModelRoute });

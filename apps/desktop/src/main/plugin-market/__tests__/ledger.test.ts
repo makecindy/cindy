@@ -660,6 +660,132 @@ describe('PluginMarketLedger', () => {
     ]);
   });
 
+  /* 测试价值（契约 V2.10，PR #12731：「操作号相等 ⇒ 当前包就是那次操作装的」）
+   * - 生产入口与可观察结果：PluginMarketLedger 的四条沿用旧记录写回的路径（标记卸载、断开路由的恢复、同发行重新
+   *   提交包、模拟器路由迁移）与换装失败的原样恢复，写回后记录上的 remoteOperationBinding／sourceIdBinding。
+   * - 缺口：这些路径原来整条复制旧记录，会把旧操作证据带过去，卸载后恢复或重新提交包都会让旧操作号复活，
+   *   原控制端随后仍被判成「是我那次装的」。
+   * - 最小失败输入：带两种绑定的已装记录各走一次这四条路径；以及标记卸载后原样恢复。
+   * - 改前失败：四条各自失败（写回后仍带 remoteOperationBinding）；原样恢复一条改前即通过（覆盖既有行为）。
+   *   远程操作的新证据改为整次安装成功后经 attachRemoteOperationBinding 补写，另有一条断言它只补进提交时写下的那条记录。
+   * - tier：unit。
+   */
+  describe('remote operation evidence on ledger rewrites (V2.10)', () => {
+    const operation = { operationId: 'op-0000000000000001', controller: 'AbCdEfGhIjKlMnOpQrStUv', keyId: 'AbCdEfGhIjKl',
+      rawManifestSha256: 'd'.repeat(64) };
+    const bound = (overrides: Partial<PluginMarketInstallationRecord> = {}) =>
+      record({ rawManifestSha256: 'd'.repeat(64), remoteOperationBinding: operation, ...overrides });
+
+    it('drops the evidence when an installation is marked removed, and keeps the source binding', () => {
+      const { ledger } = harness();
+      const sourceIdBinding = { sourceId: 'AbCdEfGhIjKlMnOpQrStUv', sourceKey: 'k', rawManifestSha256: 'd'.repeat(64), keyId: 'AbCdEfGhIjKl' };
+      ledger.upsertInstallation(bound({ ghostId: 'bound', pluginId: 'custom:team-lib/bound', source: 'local-market',
+        sourceKey: 'k', sourceIdBinding }));
+      ledger.markRemovedRecord(ledger.installationForGhost('bound')!, null);
+      const removed = ledger.installationForGhost('bound');
+      expect(removed).toMatchObject({ installed: false, sourceIdBinding });
+      expect(removed).not.toHaveProperty('remoteOperationBinding');
+    });
+
+    it('does not bring the evidence back when a disconnected server route is reconnected', () => {
+      const { ledger } = harness();
+      ledger.upsertInstallation(bound());
+      // Reconnect the exact record as captured before removal (the strongest case for resurrection).
+      const disconnected = { ...ledger.installationForGhost('cindy-test')!, installed: false };
+      ledger.upsertInstallation(disconnected);
+      expect(ledger.restoreDisconnectedInstallation(disconnected, 'user-a')).toBe(true);
+      const reconnected = ledger.installationForGhost('cindy-test');
+      expect(reconnected).toMatchObject({ installed: true, rawManifestSha256: 'd'.repeat(64) });
+      expect(reconnected).not.toHaveProperty('remoteOperationBinding');
+    });
+
+    it('drops the evidence when a package of the same release is committed again', () => {
+      const { ledger } = harness();
+      const previous = bound({ manifestDigest: 'c'.repeat(64) });
+      ledger.upsertInstallation(previous);
+      // Same raw manifest bytes: the binding digest would still match, so only dropping it prevents a false 'self'.
+      expect(ledger.replaceManifestIdentityAfterPackageCommit(previous, 'c'.repeat(64), 'd'.repeat(64))).toBe(true);
+      expect(ledger.installationForGhost('cindy-test')).not.toHaveProperty('remoteOperationBinding');
+    });
+
+    it('drops the evidence on a simulator migration', () => {
+      const { ledger } = harness();
+      const legacy = bound({ ghostId: 'baguette-simulator' });
+      ledger.upsertInstallation(legacy);
+      // Whatever binding `next` carries is inherited and dropped (an interrupted-migration repair copies the old record).
+      expect(ledger.migrateSimulatorInstallation(legacy, { ...legacy, ghostId: 'cindy-simulator', namespace: null }))
+        .toBe(true);
+      const migrated = ledger.installationForGhost('cindy-simulator');
+      expect(migrated).toMatchObject({ installed: true, ghostId: 'cindy-simulator' });
+      expect(migrated).not.toHaveProperty('remoteOperationBinding');
+    });
+
+    it('attaches an operation\'s evidence only to the exact record its commit wrote', () => {
+      const { ledger } = harness();
+      const written = record({ rawManifestSha256: 'd'.repeat(64), updatedAt: '2026-11-26T07:00:00.000Z' });
+      ledger.upsertInstallation(written);
+      const evidence = { ...operation, approval: 'approved:00000000-0000-4000-8000-000000000001' };
+      expect(ledger.attachRemoteOperationBinding(written, evidence)).toBe(true);
+      expect(ledger.installationForGhost('cindy-test')?.remoteOperationBinding).toEqual(evidence);
+      // Never twice, never over someone else's evidence.
+      expect(ledger.attachRemoteOperationBinding(written, { ...evidence, operationId: 'op-0000000000000009' })).toBe(false);
+      // A later rewrite (reinstall, another operation) makes the commit's record disappear: nothing is attached.
+      const rewritten = record({ rawManifestSha256: 'd'.repeat(64), updatedAt: '2026-11-26T07:00:01.000Z' });
+      ledger.upsertInstallation(rewritten);
+      expect(ledger.attachRemoteOperationBinding(written, evidence)).toBe(false);
+      expect(ledger.installationForGhost('cindy-test')).not.toHaveProperty('remoteOperationBinding');
+      // Removed in between: nothing is attached either.
+      ledger.markRemovedRecord(rewritten, null);
+      expect(ledger.attachRemoteOperationBinding(rewritten, evidence)).toBe(false);
+    });
+
+    // 自审（推送前）：证据在安装成功收尾后才补写，恰在补写前捕获记录的比较并写入不能因此永久失败（否则卸载、
+    // 默认安装退订、迁移、信任补写都会落空）。改前失败。
+    it('does not let a late attach defeat compare-and-write on a record captured just before it', () => {
+      const { ledger } = harness();
+      const written = record({ rawManifestSha256: 'd'.repeat(64) });
+      ledger.upsertInstallation(written);
+      const captured = ledger.installationForGhost('cindy-test')!;
+      expect(ledger.attachRemoteOperationBinding(written, { ...operation, approval: 'approved:00000000-0000-4000-8000-000000000001' }))
+        .toBe(true);
+      expect(ledger.markRemovedRecordIfUnchanged(captured, 'user-a')).toBe(true);
+      expect(ledger.installationForGhost('cindy-test')).toMatchObject({ installed: false });
+      expect(ledger.installationForGhost('cindy-test')).not.toHaveProperty('remoteOperationBinding');
+    });
+
+    it('keeps the evidence when a failed replacement restores the exact previous record', () => {
+      const { ledger } = harness();
+      const previous = bound();
+      ledger.upsertInstallation(previous);
+      ledger.markRemovedRecord(ledger.installationForGhost('cindy-test')!, null);
+      ledger.restoreInstallation(previous);
+      expect(ledger.installationForGhost('cindy-test')).toEqual(previous);
+    });
+  });
+
+  /* 测试价值（PR #12731：账本只增可选字段 sourceIdBinding，存量兼容红线）
+   * - 生产入口与可观察结果：PluginMarketLedger 读写 custom-ledger.v1.json 后的记录。validRecord 与 main 相同
+   *   （未改），所以这里的行为也就是旧版本读到新字段时的行为。
+   * - 缺口：新字段若触发读取校验失败，整条安装记录会在下一次写入时被过滤掉，插件变成「本地冲突项」。
+   * - 最小失败输入：带 sourceIdBinding 的自定义记录；以及该字段形状损坏的记录。
+   * - tier：unit。
+   */
+  it('keeps custom records carrying the optional source id binding, well-formed or not, across a rewrite', () => {
+    const h = harness();
+    const customPath = path.join(path.dirname(h.filePath), 'custom-ledger.v1.json');
+    const binding = { sourceId: 'AbCdEfGhIjKlMnOpQrStUv', sourceKey: 'k', rawManifestSha256: 'c'.repeat(64), keyId: 'AbCdEfGhIjKl' };
+    h.ledger.upsertInstallation(record({ ghostId: 'bound', pluginId: 'custom:team-lib/bound', source: 'local-market',
+      sourceKey: 'k', rawManifestSha256: 'c'.repeat(64), sourceIdBinding: binding }));
+    h.ledger.upsertInstallation(record({ ghostId: 'broken', pluginId: 'custom:team-lib/broken', source: 'git-market',
+      sourceKey: 'k2', sourceIdBinding: 42 as unknown as typeof binding }));
+    // An unrelated write rewrites both files; both records and the field survive as they were.
+    h.ledger.upsertInstallation(record({ ghostId: 'cindy-server', source: 'market' }));
+    const reread = new PluginMarketLedger(h.filePath);
+    expect(reread.installationForGhost('bound')).toMatchObject({ installed: true, sourceIdBinding: binding });
+    expect(reread.installationForGhost('broken')).toMatchObject({ installed: true, sourceIdBinding: 42 });
+    expect(Object.keys(JSON.parse(fs.readFileSync(customPath, 'utf8')).installations).sort()).toEqual(['bound', 'broken']);
+  });
+
   it('survives an old-version rewrite that drops unknown sources from the main ledger', () => {
     const h = harness();
     h.ledger.upsertInstallation(record({ ghostId: 'cindy-server', source: 'market' }));
@@ -935,4 +1061,67 @@ it('keeps a pending local uninstall valid after reporting-root backfill without 
   expect(ledger.markRemovedRecordIfUnchanged({ ...captured, serverRoot: 'https://other' }, 'user-1')).toBe(false);
   expect(ledger.markRemovedRecordIfUnchanged(captured, 'user-1')).toBe(true);
   expect(ledger.installationForPlugin(captured)).toMatchObject({ installed: false, serverRoot: 'https://original' });
+});
+
+/* 测试价值（PR 2 性能报告 CN-PWJZ-9JN8 / CN-KYEH-YGRJ：账本内容验正解析复用，不跳过读盘且立即感知外部篡改/损坏/删除）
+ * - 生产入口与可观察结果：PluginMarketLedger.lookupInstallationForAuthorization 重复读同一账本时仍新鲜读盘、但复用已验正的解析结果
+ *   （JSON.parse 次数不再增长）；同长度原地篡改、写坏 JSON 或删除文件时立即失效并反映最新磁盘状态；返回记录深度冻结不可被外部污染。
+ * - 规则依据：docs/dev-rules/plugin-security-and-authoring.md §3（绝不凭 mtime/inode/时间窗口跳过验盘）。
+ * - 现有覆盖缺口：此前无账本解析复用与同长度篡改即时失效断言。
+ * - 最小失败输入：连续读取同一账本两次，随后执行冻结后写路径、同长度改写 releaseId、写坏 JSON、删除账本文件。
+ * - tier：unit（临时目录，毫秒级）。
+ * - 实测耗时：~1.2s（整个 ledger.test.ts 墙钟，单条用例 < 20ms）。
+ */
+it('reuses content-verified parsed ledger files without skipping disk reads and invalidates on same-length tamper, corruption, or deletion', () => {
+  const { ledger, filePath } = harness();
+  ledger.upsertInstallation(record({ ghostId: 'helper', namespace: null, releaseId: 'rel-1000' }));
+
+  const first = ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null });
+  expect(first.kind).toBe('found');
+  if (first.kind !== 'found') throw new Error('expected found');
+  expect(Object.isFrozen(first.record)).toBe(true);
+
+  const parseSpy = vi.spyOn(JSON, 'parse');
+  const readSpy = vi.spyOn(fs, 'readFileSync');
+  try {
+    for (let index = 0; index < 5; index += 1) {
+      const hit = ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null });
+      expect(hit.kind).toBe('found');
+      if (hit.kind === 'found') expect(hit.record.releaseId).toBe('rel-1000');
+    }
+    expect(readSpy).toHaveBeenCalled();
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    // 缓存命中返回深度冻结记录后，紧接着执行真实写路径不能因冻结对象抛出 TypeError。
+    expect(ledger.backfillServerRoot(first.record, 'https://market.example')).toBe(true);
+    const afterBackfill = ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null });
+    expect(afterBackfill.kind).toBe('found');
+    if (afterBackfill.kind !== 'found') throw new Error('expected found after backfill');
+    expect(afterBackfill.record.serverRoot).toBe('https://market.example');
+    expect(ledger.markRemovedRecordIfUnchanged(afterBackfill.record, 'user-1')).toBe(true);
+    ledger.upsertInstallation(record({ ghostId: 'helper', namespace: null, releaseId: 'rel-1000' }));
+    parseSpy.mockClear();
+
+    // 同长度原地改写文件（保持字节长度不变）：必须立即感知并重新解析。
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const tampered = raw.replace('rel-1000', 'rel-2000');
+    expect(tampered.length).toBe(raw.length);
+    fs.writeFileSync(filePath, tampered, 'utf8');
+
+    const afterTamper = ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null });
+    expect(afterTamper.kind).toBe('found');
+    if (afterTamper.kind === 'found') expect(afterTamper.record.releaseId).toBe('rel-2000');
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+
+    // 写坏文件：必须立即返回 invalid，不得沿用旧缓存。
+    fs.writeFileSync(filePath, '{corrupt', 'utf8');
+    expect(ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null })).toEqual({ kind: 'invalid' });
+
+    // 删除文件：必须立即返回 absent。
+    fs.rmSync(filePath, { force: true });
+    expect(ledger.lookupInstallationForAuthorization({ ghostId: 'helper', namespace: null })).toEqual({ kind: 'absent' });
+  } finally {
+    parseSpy.mockRestore();
+    readSpy.mockRestore();
+  }
 });

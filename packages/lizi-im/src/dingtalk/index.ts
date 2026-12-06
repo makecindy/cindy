@@ -9,6 +9,7 @@ import {
 
 import { BaseIM } from "../BaseIM.js";
 import { ConnectionRetry } from "../connectionRetry.js";
+import { splitMarkdownForCards } from "../feishu/cardSplit.js";
 import type { ChannelIM, ImFinalOutput } from "../channelIM.js";
 import type {
   IMCardActionEvent,
@@ -159,14 +160,14 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     return `${this.options.secretKeyPrefix ?? ""}${base}`;
   }
 
-  /** TOFU 认定的主人(首个私聊发言人); 还没人私聊过时为空串。 */
+  /** TOFU 认定的用户(首个私聊发言人); 还没人私聊过时为空串。 */
   getOwnerUserId(): string {
     return this.ownerUserId;
   }
 
   /**
-   * 直接认定主人(不等首个私聊): 宿主把设置页那份个人 bot 移给伙伴时带上原主人,
-   * 避免 TOFU 在迁移后换人。须在 saveCredentials 之后调用(换 AppKey 会清主人)。
+   * 直接认定用户(不等首个私聊): 宿主把设置页那份个人 bot 移给伙伴时带上原用户,
+   * 避免 TOFU 在迁移后换人。须在 saveCredentials 之后调用(换 AppKey 会清用户)。
    * 写不进安全存储时返回 false, 内存态不变。
    */
   presetOwnerUserId(ownerUserId: string): boolean {
@@ -193,7 +194,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     return this.runInAccountScope(() => this.saveAndConnect({ appKey, appSecret }));
   }
 
-  /** 断开并清掉本实例的全部凭证(含 TOFU 主人)。 */
+  /** 断开并清掉本实例的全部凭证(含 TOFU 用户)。 */
   clearCredentials(): Promise<void> {
     return this.clearAndDisconnect();
   }
@@ -375,7 +376,14 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       output.text,
       uploadedRemoteUrls,
     );
-    await this.sendText(output.userId, normalizeFinalText(finalText));
+    const text = finalText.trim();
+    const chunks = output.terminal === "done" && hasSupportedMarkdown(text)
+      ? chunkMarkdownText(text) : null;
+    if (chunks) {
+      for (const chunk of chunks) await api.sendMarkdown(target, chunk);
+    } else {
+      await this.sendText(output.userId, text);
+    }
     const failedRemoteUrls: string[] = [];
     for (const media of uploadedMedia) {
       try {
@@ -955,8 +963,32 @@ function chunkText(text: string): string[] {
   return chunks;
 }
 
-function normalizeFinalText(text: string): string {
-  return text.trim();
+function hasSupportedMarkdown(text: string): boolean {
+  return (
+    /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/m.test(text) ||
+    /(\*\*|__)(?=\S).+?\1/.test(text) ||
+    /(?:^|\s)(?:\*[^*\s][^*\n]*\*|_[^_\s][^_\n]*_)/.test(text) ||
+    /(?<![!\\])\[[^[\]\r\n]{1,512}\]\(https?:\/\/[^\s)]{1,2048}\)/.test(text)
+  );
+}
+
+// Residual image references stay literal. Uploaded images already use the
+// guarded native-image path; no Markdown parsing is needed for this boundary.
+function hasUnuploadedImage(text: string): boolean {
+  return /!\[|<(?:[\w-]+:)?(?:img|image)\b/i.test(text);
+}
+
+function chunkMarkdownText(text: string): string[] | null {
+  if (hasUnuploadedImage(text)) return null;
+  const maxChunks = Math.max(2, Math.ceil(text.length / OUTBOUND_CHUNK_SIZE) * 2);
+  // At the cap, reject every candidate so the shared splitter stops and
+  // returns its unsplit remainder instead of materializing more parts.
+  const chunks = splitMarkdownForCards(text, (chunk, index) =>
+    index < maxChunks && chunk.length <= OUTBOUND_CHUNK_SIZE);
+  // Validate all parts before sending any of them. The shared splitter returns
+  // an unsplittable remainder for its caller to handle.
+  return chunks.length <= maxChunks && chunks.every((chunk) =>
+    chunk.length <= OUTBOUND_CHUNK_SIZE && !hasUnuploadedImage(chunk)) ? chunks : null;
 }
 
 function safeConnectionError(error: unknown): string {

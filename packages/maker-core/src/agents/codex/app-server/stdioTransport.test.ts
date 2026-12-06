@@ -26,6 +26,7 @@ function makeChild(pid = 4321) {
     stderr: ReturnType<typeof makeEmitterStream>;
     stdin: EventEmitter & {
       writable: boolean;
+      writableEnded: boolean;
       write: ReturnType<typeof vi.fn>;
       end: ReturnType<typeof vi.fn>;
     };
@@ -38,11 +39,12 @@ function makeChild(pid = 4321) {
   child.stderr = makeEmitterStream();
   child.stdin = Object.assign(new EventEmitter(), {
     writable: true,
+    writableEnded: false,
     write: vi.fn((_line, _encoding, callback: (error?: Error) => void) => {
       callback();
       return true;
     }),
-    end: vi.fn(),
+    end: vi.fn(() => { child.stdin.writableEnded = true; }),
   });
   child.exitCode = null;
   child.signalCode = null;
@@ -334,21 +336,34 @@ describe('close() 强杀兜底 (#3699)', () => {
     mocks.spawn.mockReturnValue(child);
     const dispose = vi.fn();
     const transport = createStdioTransport({ binaryPath: '/codex', onProcessSpawned: () => dispose });
+    const onClose = vi.fn();
+    transport.onClose(onClose);
     const closing = transport.close();
     const failure = expect(closing).rejects.toThrow('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
     await vi.advanceTimersByTimeAsync(3_000);
     await failure;
-    await expect(transport.close()).rejects.toThrow('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+    // #14083: a later caller must be able to signal the same live child again.
+    const retry = transport.close();
+    expect(transport.close()).toBe(retry);
+    const retryFailure = expect(retry).rejects.toThrow('exit was not confirmed after SIGKILL');
+    await vi.advanceTimersByTimeAsync(3_000);
+    await retryFailure;
+    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL'], ['SIGTERM'], ['SIGKILL']]);
     expect(dispose).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+    const recovery = transport.close();
+    await vi.advanceTimersByTimeAsync(1_500);
+    await expect(transport.writeLine('closed')).rejects.toThrow('after close');
     child.emit('exit', null, 'SIGKILL');
+    await recovery;
     expect(dispose).toHaveBeenCalledOnce();
     await expect(transport.close()).resolves.toBeUndefined();
     await expect(transport.close()).resolves.toBeUndefined();
     // 迟到退出只改变后续检查，不能把原调用的严格失败变成成功。
     await expect(closing).rejects.toThrow('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
     expect(child.stdin.end).toHaveBeenCalledOnce();
-    expect(child.kill).toHaveBeenCalledTimes(2);
+    expect(child.kill).toHaveBeenCalledTimes(5);
+    expect(onClose).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
 

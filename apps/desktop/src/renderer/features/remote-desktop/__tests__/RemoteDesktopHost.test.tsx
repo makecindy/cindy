@@ -4,9 +4,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { startDesktopCaptureHost } from '../captureHost';
 const disposers: Array<() => void> = [];
 import { nativeCaptureStream } from '../nativeCaptureStream';
+import { RemoteDesktopHost } from '../RemoteDesktopHost';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@/components/ui/confirm-dialog', () => ({ ConfirmDialog: () => null }));
+vi.mock('@/components/ui/confirm-dialog', () => ({
+  ConfirmDialog: ({ open, onOpenChange }: { open: boolean; onOpenChange(open: boolean): void }) =>
+    open ? <button data-testid="permission-guide" onClick={() => onOpenChange(false)} /> : null,
+}));
 vi.mock('@/components/settings/RemoteDesktopPermissions', () => ({
   RemoteDesktopPermissions: () => null,
 }));
@@ -126,7 +130,7 @@ it('exchanges replayable candidates without recapturing, tolerates transient dis
       this.onconnectionstatechange();
     });
     addIceCandidate = vi.fn(async () => {});
-    constructor() {
+    constructor(public configuration: any) {
       peers.push(this);
     }
     addTrack() {}
@@ -173,6 +177,7 @@ it('exchanges replayable candidates without recapturing, tolerates transient dis
   };
   await act(async () => command(offer));
   expect(reply).toHaveBeenCalledWith('offer', 'answer'); // No gather delay for new endpoints.
+  expect(peers[0].configuration.bundlePolicy).toBe('max-bundle');
   const channel = {
     label: 'input-v1',
     readyState: 'open',
@@ -228,4 +233,115 @@ it('exchanges replayable candidates without recapturing, tolerates transient dis
   expect(reply).toHaveBeenCalledWith('old', { error: 'DESKTOP_VIDEO_STOPPED' });
   expect(peers[1].addIceCandidate).not.toHaveBeenCalled();
   expect(peers[1].close).not.toHaveBeenCalled();
+  // Link-local host candidates are skipped and excess local candidates are capped without stopping.
+  peers[1].onicecandidate({
+    candidate: {
+      candidate: 'candidate:1 1 udp 2122260223 169.254.49.51 60254 typ host',
+      sdpMid: '0',
+      sdpMLineIndex: 0,
+    },
+  });
+  for (let i = 0; i < 132; i++) {
+    peers[1].onicecandidate({
+      candidate: {
+        candidate: `candidate:${i + 2} 1 udp 2122063615 192.168.68.96 ${20000 + i} typ host`,
+        sdpMid: '0',
+        sdpMLineIndex: 0,
+      },
+    });
+  }
+  expect(peers[1].close).not.toHaveBeenCalled();
+  await act(async () =>
+    command({ op: 'ice', id: 'cap-head', lease: 'lease', attemptId: 'b', after: 0, candidates: [] }),
+  );
+  const headReply = reply.mock.calls.find(([id]) => id === 'cap-head')?.[1];
+  expect(headReply.next).toBe(16);
+  expect(headReply.candidates.every((c: any) => !c.candidate.includes('169.254.'))).toBe(true);
+  await act(async () =>
+    command({
+      op: 'ice',
+      id: 'cap-tail',
+      lease: 'lease',
+      attemptId: 'b',
+      after: 128,
+      candidates: [],
+    }),
+  );
+  expect(reply).toHaveBeenCalledWith('cap-tail', {
+    attemptId: 'b',
+    candidates: [],
+    next: 128,
+    complete: false,
+  });
+});
+
+// Main window guide (RemoteDesktopHost): it used to call remoteDesktop.state()
+// every 1000ms for the whole life of the main window just to learn whether the
+// permission guide was open. It now reads once on mount and again only when
+// Main pushes a guide open/close change; a burst during a read coalesces into a
+// single follow-up read so the last change is still applied.
+it('reads the permission guide state on mount and on Main pushes instead of polling', async () => {
+  vi.useFakeTimers();
+  let guide = false;
+  const pending: Array<() => void> = [];
+  let holdReads = false;
+  const state = vi.fn(
+    () =>
+      new Promise<{ enabled: boolean; permissionGuide: boolean }>((resolve) => {
+        const answer = () => resolve({ enabled: true, permissionGuide: guide });
+        if (holdReads) pending.push(answer);
+        else answer();
+      }),
+  );
+  let push: (() => void) | undefined;
+  const unsubscribe = vi.fn();
+  const dismissPermissionGuide = vi.fn(async () => {
+    guide = false;
+  });
+  Object.assign(window, {
+    electronAPI: {
+      remoteDesktop: {
+        state,
+        dismissPermissionGuide,
+        onPermissionGuideChanged: (listener: () => void) => {
+          push = listener;
+          return unsubscribe;
+        },
+      },
+    },
+  });
+  try {
+    const view = render(<RemoteDesktopHost />);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(state).toHaveBeenCalledTimes(1);
+    expect(view.queryByTestId('permission-guide')).toBeNull();
+
+    guide = true;
+    await act(async () => push!());
+    expect(state).toHaveBeenCalledTimes(2);
+    expect(view.getByTestId('permission-guide')).toBeTruthy();
+
+    // Three pushes while one read is in flight: one follow-up read, latest state wins.
+    holdReads = true;
+    act(() => push!());
+    act(() => push!());
+    act(() => push!());
+    expect(state).toHaveBeenCalledTimes(3);
+    guide = false;
+    holdReads = false;
+    await act(async () => pending.shift()!());
+    expect(state).toHaveBeenCalledTimes(4);
+    expect(view.queryByTestId('permission-guide')).toBeNull();
+
+    guide = true;
+    await act(async () => push!());
+    act(() => view.getByTestId('permission-guide').click());
+    expect(dismissPermissionGuide).toHaveBeenCalledOnce();
+    expect(view.queryByTestId('permission-guide')).toBeNull();
+
+    view.unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  } finally {
+    Reflect.deleteProperty(window, 'electronAPI');
+  }
 });

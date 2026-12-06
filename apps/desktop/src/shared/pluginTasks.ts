@@ -1,3 +1,5 @@
+import type { CreatePluginPageTask, UpdatePluginPageTask } from '@cindy/plugin-protocol';
+export type { PluginPageTaskView } from '@cindy/plugin-protocol';
 import type { MessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
 import type { PluginMessageAttachment } from './pluginAttachments.js';
 /**
@@ -9,11 +11,13 @@ export type PluginTaskMessageRelay = MessageSourcePluginRelay;
 export interface PluginTaskRoute {
   /** Omitted = plugin host; a paired computer or share:<id> selects remote Agent execution. */
   agentDeviceId?: string;
-  agentKind: 'cc' | 'codex' | 'pi';
+  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
   providerId: string;
   model: string;
   effort: string;
   fastMode: boolean | 'ultrafast';
+  /** Optional smart route id; concrete fields above always remain populated as fallback for legacy callers. */
+  modelGroup?: string;
 }
 /** Same location vocabulary as an explicit route: a paired computer id or share:<id>; never 'local'. */
 export function isPluginTaskAgentDeviceId(value: unknown): value is string {
@@ -106,6 +110,15 @@ export interface PluginTeamPlan {
   task?: string;
   items: Array<{label: string; workingDir: string; route: PluginTaskRoute; task?: string}>;
 }
+/**
+ * Worker permission a plugin may set for its own team in startTeam. It applies to that team only
+ * and never rewrites the user's global Worker preference; Full access needs a Full access coordinator.
+ */
+export const PLUGIN_TEAM_WORKER_PERMISSION_MODES = ['auto', 'bypassPermissions'] as const;
+export type PluginTeamWorkerPermissionMode = (typeof PLUGIN_TEAM_WORKER_PERMISSION_MODES)[number];
+export function isPluginTeamWorkerPermissionMode(value: unknown): value is PluginTeamWorkerPermissionMode {
+  return value === 'auto' || value === 'bypassPermissions';
+}
 /** UTF-16 JSON characters, including escaping; reject rather than truncate scope. */
 export const PLUGIN_TEAM_PLAN_MAX_JSON_CHARS = 1_048_576;
 export const PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS = PLUGIN_TEAM_PLAN_MAX_JSON_CHARS + 65_536;
@@ -129,6 +142,8 @@ export interface PluginImProjectOverride {
 /** Display label the plugin shows in Cindy's confirmation; never an identity or a grant. */
 export const PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS = 120;
 export type PluginTaskRequest = (
+  | ({ type: 'tasks-request'; kind: 'createPage' } & CreatePluginPageTask)
+  | ({ type: 'tasks-request'; kind: 'updatePage' } & UpdatePluginPageTask)
   | { type: 'tasks-request'; kind: 'capabilities' | 'models' | 'imProjects' }
   /** Current shared settings of one project, i.e. what "follow IM" resolves to now. */
   | { type: 'tasks-request'; kind: 'imProjectConfig'; imProject: string }
@@ -167,10 +182,11 @@ export type PluginTaskRequest = (
   | { type: 'tasks-request'; kind: 'archive'; taskId: string }
   | { type: 'tasks-request'; kind: 'list'; after?: string; limit?: number }
   | { type: 'tasks-request'; kind: 'get'; taskId: string }
-  | { type: 'tasks-request'; kind: 'startTeam' | 'getTeam'; taskId: string }
+  | { type: 'tasks-request'; kind: 'startTeam'; taskId: string; workerPermissionMode?: PluginTeamWorkerPermissionMode }
+  | { type: 'tasks-request'; kind: 'getTeam'; taskId: string }
   | { type: 'tasks-request'; kind: 'setTeamPlan'; taskId: string; plan: PluginTeamPlan }
   | { type: 'tasks-request'; kind: 'releaseWorker'; taskId: string; workerId: string; completedAt: number }
-  | { type: 'tasks-request'; kind: 'requestWriteAccess'; taskId: string; mode?: 'acceptEdits' | 'auto' }
+  | { type: 'tasks-request'; kind: 'requestWriteAccess'; taskId: string; mode?: 'acceptEdits' | 'auto' | 'bypassPermissions' }
   | { type: 'tasks-request'; kind: 'readMessages'; taskId: string; progressForRun?: string; after?: string; limit?: number }
   | {
       type: 'tasks-request';

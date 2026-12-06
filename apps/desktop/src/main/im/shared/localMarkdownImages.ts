@@ -7,10 +7,8 @@ import { imText } from './imText';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { resolveSafe as resolveCindyMediaUrl } from '../../cindy-media/blobStore.desktop';
+import { readImRuntimePorts } from './runtimePorts.js';
 import { sniffMediaMime } from '../../cindy-media/sniffMediaMime';
-import { resolveSafe as resolveXdtImageUrl } from '../../imageCacheStore.desktop';
-import { materializeTaskImageText } from '../../cindy-media/taskImageDelivery';
 import {
   localTaskImagePath,
   taskImageReferences,
@@ -34,9 +32,8 @@ const defaultDeps: LocalMarkdownImageDeps = {
   realpath: (value) => fs.realpath(value),
   stat: (value) => fs.stat(value),
   readFile: (value) => fs.readFile(value),
-  materialize: materializeTaskImageText,
-  resolveMediaUrl: (url) =>
-    url.startsWith('cindy-media://') ? resolveCindyMediaUrl(url) : resolveXdtImageUrl(url),
+  materialize: (sessionId, text) => readImRuntimePorts().materializeTaskImageText(sessionId, text),
+  resolveMediaUrl: (url) => ({ absPath: readImRuntimePorts().resolveImageUrl(url) }),
 };
 
 function isManagedImageTarget(value: string): boolean {

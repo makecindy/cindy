@@ -28,7 +28,17 @@ try {
     ),
     "utf8",
   );
-  writeFileSync(input, numbers + "\n" + source + "\n" + fixture);
+  const codecs = readFileSync(
+    new URL(
+      "../modules/cindy-remote-presentation/ios/RemoteDesktopCodecPreference.swift",
+      import.meta.url,
+    ),
+    "utf8",
+  ).replace(/^import WebRTC\n/gm, "import Foundation\n");
+  writeFileSync(
+    input,
+    numbers + "\n" + codecs + "\n" + source + "\n" + fixture,
+  );
   execFileSync(
     "xcrun",
     ["swiftc", "-parse-as-library", input, "-o", executable],

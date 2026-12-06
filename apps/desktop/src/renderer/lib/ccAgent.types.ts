@@ -4,11 +4,13 @@ import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import type { ImMessageSource } from '../../shared/imMessageSource';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import type { SessionSource } from '../../shared/sessionSource';
+import type { ModelGroupSessionBindingView } from '../../shared/modelGroups';
 import type { TurnUsageDetails } from '../../shared/turnUsageDetails';
 import type { RegionalMoney } from '../../shared/regionalMoney';
 import type { AutoResumeInfo, RecoveryCheckpoint } from '../../shared/agentInputQueue';
 import type { ReviewRunMeta } from '../../shared/reviewRun';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker';
+import type { SessionCreatedBy } from '../../shared/sessionOrigin';
 import type { AgentTaskTerminalStatus } from '@cindy/maker-shared/agent-task';
 import type {
   MessageSourceDevice,
@@ -72,6 +74,8 @@ export interface MessageSessionOrigin {
    * device-link/sharedTaskMessageOrigin），此时标签只显示通用文案且不可点击。
    */
   senderSessionId?: string;
+  /** 发送方任务里触发这条消息所在对话段的锚点消息 clientId；点击来源标签时定位并高亮。 */
+  senderMessageClientId?: string;
   /** 发送时的来源任务标题快照；实时标题拿不到时回退用。 */
   senderSessionTitle?: string;
   /** 来源任务属于某个伙伴时：标签显示伙伴名与头像（名字优先取实时资料，其次用快照）。 */
@@ -79,7 +83,7 @@ export interface MessageSessionOrigin {
   senderBotName?: string;
   /** 群成员在伙伴任务卡的话题里说的话，由伙伴转进这件任务：标签写出是谁、在哪个群聊。 */
   groupThread?: MessageSourceGroupThread;
-  /** 本机主人在群里交给「群里的 Cindy」的请求：标签写出来自哪个群、是谁。 */
+  /** 本机用户在群里交给「群里的 Cindy」的请求：标签写出来自哪个群、是谁。 */
   groupRequest?: MessageSourceGroupRequest;
   /**
    * Orca Lead / Worker 互发的消息：发送方角色名（Worker 为其 role）。卡片标题据此写
@@ -88,6 +92,8 @@ export interface MessageSessionOrigin {
   orcaSenderLabel?: string;
   /** 系统合批总条数；不把整批归到首个 Worker。 */
   orcaAutoBridgeBatchCount?: number;
+  /** 宿主替 Worker 自动回传的结果（origin.autoBridge）；界面显示自动回传图标并隐藏正文开头的宿主说明行。 */
+  orcaAutoBridge?: true;
   /** true = 由 Orca 落库来源（kind:'orca'）投影而来。 */
   orca?: true;
 }
@@ -102,7 +108,15 @@ export type MessageAutomationOrigin = MessageSchedulerOrigin | MessageSessionOri
 export type StoredMessageOrigin =
   | MessageSchedulerOrigin
   | (MessageSessionOrigin & { displayText?: string })
-  | { kind: 'orca'; senderLabel?: string; displayText?: string; senderSessionId?: string; autoBridge?: true; autoBridgeBatchCount?: number };
+  | {
+      kind: 'orca';
+      senderLabel?: string;
+      displayText?: string;
+      senderSessionId?: string;
+      senderMessageClientId?: string;
+      autoBridge?: true;
+      autoBridgeBatchCount?: number;
+    };
 
 /** 新任务「让插件选」的结果记录(第一条消息下方的一行说明)。 */
 export interface PluginModelRouteNote {
@@ -127,6 +141,14 @@ export interface PluginModelRouteNote {
  * uuid 来自 SDK transcript（非 renderer 自造）—— `forkSession.upToMessageId`
  * 只接受 SDK 自己分配的 uuid，所以这是 fork 的唯一主键。
  */
+export interface TaskMoveDividerMeta {
+  direction: 'out' | 'in';
+  from: string;
+  to: string;
+  /** The task's model is unavailable on the new computer, which continues on this one. */
+  model?: { from: string; to: string };
+}
+
 export interface CcMeta {
   /** This input yielded to already queued messages after a context overflow. */
   inputNotice?: 'oversized-input-skipped';
@@ -134,6 +156,8 @@ export interface CcMeta {
   pluginModelRoute?: PluginModelRouteNote;
   /** Model boundary recorded by the host when the next input is dispatched. */
   modelChange?: TurnModelChange;
+  /** Host-written divider: the task moved between computers here. Display only. */
+  taskMove?: TaskMoveDividerMeta;
   /** Host-authored official MCP App snapshot; not an assistant prose reply. */
   mcpApp?: boolean;
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
@@ -185,9 +209,12 @@ export interface CcMeta {
    * user bubble was sent as a normal next-turn message or as same-turn 插话.
    */
   delivery?: 'turn' | 'steer';
+  /** Main-owned ID of the first message sent in this native queued turn (including on the first row). */
+  queuedBatchHeadClientId?: string;
   /** Host-owned authorization evidence; IPC callers cannot mint or replace it. */
   autoReviewUserText?: string
-    | { text: string; acceptedAt: number }
+    | { text: string; acceptedAt: number; replyClientId?: string }
+    | { kind: 'pending' }
     | { kind: 'scheduled-continuation' }
     | AgentRequestReceipt;
 
@@ -237,6 +264,7 @@ export interface CcMeta {
    * readMessageSourceDevice（宽容解析）。
    */
   sourceDevice?: MessageSourceDevice;
+  dispatchRoute?: import('@cindy/maker-shared/message-source').MessageDispatchRoute;
   /** 插件任务派发的消息（readMessageSourcePlugin 读取）。 */
   sourcePlugin?: MessageSourcePlugin;
   /** Group source of an explicitly sent private assistant message. */
@@ -260,12 +288,12 @@ export interface CcMeta {
   turnUsageDetails?: TurnUsageDetails;
 
   /**
-   * Host-side 模型降级标记:turn 结束时 main 检测到「所选模型家族在本轮实际
-   * modelUsage 里整轮缺席」(上游静默降级,如 fable-5 高负载被路由到 opus-4-8)
+   * Host-side 模型改派标记:turn 结束时 main 检测到「所选模型家族在本轮实际
+   * modelUsage 里整轮缺席」(如模型供应商触发安全回退、高负载临时切流等)
    * → patch 到该轮收尾 assistant 的 agent_meta(modelMismatchBroadcaster)。
-   * AssistantMessage 据此渲染降级提示行。判定纯函数见 shared/modelMismatch.ts。
+   * AssistantMessage 据此渲染提示行。判定纯函数见 shared/modelMismatch.ts。
    */
-  modelMismatch?: { selected: string; actual: string };
+  modelMismatch?: { selected: string; actual: string; providerName?: string };
 
   /**
    * device-link host-side marker:被控端为满足单帧上限返回了压缩历史内容。
@@ -297,7 +325,7 @@ export interface CcMeta {
    * "用量已恢复,继续目标")。同 goalCompletion,renderer 据此渲成 system card 分隔条,
    * 不进 prompt。
    */
-  goalNotice?: 'usage-resumed' | 'capacity-resumed';
+  goalNotice?: 'usage-resumed' | 'capacity-resumed' | 'network-resumed';
 
   /** Context rebuilt in-place. Older hosts may omit the coverage marker. */
   contextRebuild?: ContextRebuildMeta;
@@ -333,6 +361,13 @@ export interface CcMeta {
   botTaskCoordination?: boolean;
   /** Turn of a Bot's hidden group-chat lane; the group chat surfaces its result and failures. */
   botGroupLane?: boolean;
+  /** Host-stamped marker on a user input dispatched as a preset-silent turn. */
+  silentInput?: boolean;
+  /** Host-stamped marker on a terminal `done` event whose turn completed silently. */
+  silentCompletion?: boolean;
+  turnInboxPolicy?: 'silent' | 'notify';
+  /** Host-stamped marker when a quiet silent task is being auto-archived immediately after `done`. */
+  quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;
   /** Market opening: starter choices rendered as buttons below the message until the user speaks. */
   botStarterOptions?: string[];
@@ -377,7 +412,18 @@ export interface CcMeta {
  */
 export type AgentMeta = CcMeta;
 
+export interface SessionTaskMove {
+  state: 'moving' | 'moved';
+  deviceId: string;
+  deviceName?: string;
+  /** The task on the other computer (its lead's, for an Orca Worker). */
+  sessionId: string;
+}
+
 export interface Session {
+  pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
+  pluginPageHoverText?: string | null;
+  pluginPageActivityPhase?: import('@cindy/plugin-protocol').PluginPageActivityPhase;
   tags?: import('@cindy/maker-shared').TaskTag[];
   id: string;
   userId: string;
@@ -407,13 +453,23 @@ export interface Session {
   fastMode: boolean | 'ultrafast';
   /** Host-only temporary route; absent on older Desktop/device-link peers. */
   runtimeGeneration?: number;
-  runtimeBaseline?: SessionRuntimeProfileProjection;
-  runtimeEffective?: SessionRuntimeProfileProjection;
+  runtimeBaseline?: SessionRuntimeProfileProjection | null;
+  runtimeEffective?: SessionRuntimeProfileProjection | null;
   runtimePending?: SessionRuntimePendingProjection | null;
+  /** Host projection of the most recent committed route change; absent on older hosts or unchanged tasks. */
+  runtimeLastRouteChange?: {
+    at: string;
+    by: 'user' | 'agent' | 'fallback' | 'model-group' | 'provider-group' | 'config-sync' | 'scheduler' | 'unknown';
+    reason: string | null;
+    from: { agentKind: string; model: string | null; providerId: string | null; agentDeviceId: string | null };
+    to: { agentKind: string; model: string | null; providerId: string | null; agentDeviceId: string | null };
+  } | null;
   /** Allows a companion input to reach host baseline recovery; does not assert model availability. */
   runtimeBaselineRecoveryPending?: boolean;
   /** Host projection of existing task plugin choices, including uninstalled providers. */
   runtimePluginsSelected?: boolean;
+  /** Host projection of the active smart-routing binding for this task; absent on older hosts or unbound tasks. */
+  modelGroupBinding?: ModelGroupSessionBindingView | null;
   /**
    * 计划模式一级开关(与 permissionMode 正交):开启时 agent 先产出计划、经审批后再执行。
    * 计划批准后 agent 自动退出并经 plan_mode_changed → sessions:patched 回流为 false。
@@ -438,6 +494,13 @@ export interface Session {
   /** Host-authoritative IM attachment flag returned by `local-db:sessions:get`. */
   imAttached?: boolean;
   snoozedAt?: string | null;
+  /** Host time when the task was explicitly archived (ISO 8601). Missing on older hosts and legacy/idle-archived rows. */
+  archivedAt?: string | null;
+  /**
+   * Host time of the last inbox Done on a task that stays open (active automation or pin), ISO 8601.
+   * null = never handled; missing (`undefined`) = the host predates it, so reading still settles the task.
+   */
+  inboxHandledAt?: string | null;
   /**
    * 用户最近一次"按下发送"的时刻（ISO 8601，null = 从未发过）。
    * Sidebar 排序唯一时间轴：null ⟺ 草稿（归未分类），非 null 即按倒序上浮。
@@ -450,6 +513,8 @@ export interface Session {
   agentKind: AgentKind;
   /** 会话来源。scheduler 表示由自动化任务创建；缺失时按 desktop 兼容旧 payload。 */
   source?: SessionSource;
+  /** 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。 */
+  imChannel?: string | null;
   /** This follow-up is also visible as an independent task. */
   sideChatPromoted?: true;
   /** Host-owned teammate link, also used by the existing history API. Display only. */
@@ -473,6 +538,17 @@ export interface Session {
   activeTurnStartedAt?: number | null;
   /** Host-confirmed pre-boot interruption generation; absent on older hosts. */
   interruptedTurnStartedAt?: number | null;
+  /**
+   * The host is continuing this pre-boot interruption automatically after restart: show
+   * "waiting to continue" instead of an error (`interruptedTurnStartedAt` is withheld meanwhile).
+   * Only meaningful while the turn is still unended; absent on older hosts.
+   */
+  autoContinuePending?: boolean;
+  /**
+   * The task is moving to another computer, or continues there now: it takes no input here.
+   * Absent (or null in a patch) when the task is not fenced by a move.
+   */
+  taskMove?: SessionTaskMove | null;
   lastTurnEndedAt?: number | null;
   /**
    * worktree-parallel-sessions: 本 session 绑定的 git worktree 绝对路径（null = 无 worktree）。
@@ -510,6 +586,11 @@ export interface Session {
    * null/undefined = 普通任务；旧版本 payload 没有该字段。
    */
   orcaRemoteLead?: OrcaRemoteLead | null;
+  /**
+   * 由另一个任务通过 send_to_session（create 模式）新建时的来源任务元数据。
+   * 独立于 parentSessionId（仅用于 fork / 侧边追问）。null/undefined = 非任务新建或旧版 payload。
+   */
+  createdBySession?: SessionCreatedBy | null;
   /**
    * device-link 跨设备远程控制:本 session 实际归属的**被控设备 deviceId**。
    * 仅存在于控制端**内存**里(由 remoteProjectsStore 注入),**永不落本地 DB**——

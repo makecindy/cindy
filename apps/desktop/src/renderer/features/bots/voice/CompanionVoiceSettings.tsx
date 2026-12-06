@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -33,6 +34,7 @@ import { VoicePreviewController } from './VoicePreviewController';
 import { SpeechVoicePicker } from './SpeechVoicePicker';
 import { resolveVoiceConfiguration } from './voiceConfiguration';
 import { useBotSettingsTarget } from '../useBotSettingsTarget';
+import { CompanionVoiceOverrideSettings } from './CompanionVoiceOverrideSettings';
 import { RealtimeVoiceSettings } from './RealtimeVoiceSettings';
 
 /** Stands in for the preview service when samples cannot be played from this window. */
@@ -48,6 +50,8 @@ type Props = {
   beforeLeaveRef?: { current: (() => Promise<boolean>) | null };
   /** Opens this computer's provider settings; absent for a teammate on another computer. */
   onOpenProviders?(): void;
+  /** Opens app-wide global Voice settings (`/settings?tab=voice-input`). */
+  onOpenGlobalVoiceSettings?(): void;
 };
 
 /** Per-companion settings. Opening this page never starts ASR or submits a message. */
@@ -71,7 +75,7 @@ export function CompanionVoiceSettings(props: Props) {
     session.pendingRenameSessionsConfirm ||
     session.pendingGhostGrantConfirm ||
     session.pendingRemoteDesktopConfirmation ||
-    session.queuePaused,
+    isQueueEffectivelyPaused(session),
   );
   const preview = useMemo(
     () =>
@@ -86,6 +90,25 @@ export function CompanionVoiceSettings(props: Props) {
   const realtimeLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const callOpen = useVoiceCallSummary().open;
   const previewBlocked = blocked || callOpen;
+  const supportsGlobalOverrides = Boolean(
+    target.kind === 'local' &&
+      window.electronAPI?.voiceConversation?.globalPreference &&
+      window.electronAPI?.voiceConversation?.setCompanionOverride &&
+      window.electronAPI?.voiceConversation?.effectiveConfig,
+  );
+  if (supportsGlobalOverrides) {
+    return (
+      <CompanionVoiceOverrideSettings
+        key={props.botId}
+        botId={props.botId}
+        disabled={blocked}
+        preview={preview}
+        previewDisabled={previewBlocked || !target.voice.previewApi}
+        beforeLeaveRef={props.beforeLeaveRef}
+        onOpenGlobalVoiceSettings={props.onOpenGlobalVoiceSettings}
+      />
+    );
+  }
   const speechControls = (readAloudOnly: boolean, hidden: boolean) => (
     <SpeechSettings {...props} realtimeLeaveRef={realtimeLeaveRef} blocked={blocked} preview={preview} previewBlocked={previewBlocked} readAloudOnly={readAloudOnly} hidden={hidden} />
   );
@@ -93,6 +116,7 @@ export function CompanionVoiceSettings(props: Props) {
     <div className="space-y-4 pt-3">
       {target.kind === 'local' ? (
         <RealtimeVoiceSettings key={props.botId} botId={props.botId} disabled={blocked} beforeLeaveRef={realtimeLeaveRef}
+          onOpenProviders={props.onOpenProviders}
           preview={preview} previewDisabled={previewBlocked || !props.sessionId || !target.voice.previewApi}>
           {speechControls}
         </RealtimeVoiceSettings>

@@ -44,7 +44,8 @@ export function createSessionActionRuntime<Row extends StoredSession, Live>(deps
         throwIpcError('PRECONDITION_FAILED', 'Task is archived or deleted');
       }
       if (action === 'pi-history' && row.agentKind !== 'pi') return null;
-      if (action === 'compact' && row.agentKind !== 'pi' && row.agentKind !== 'codex') return null;
+      // A plugin engine is restored to ask whether its agent offers its own `/compact`.
+      if (action === 'compact' && row.agentKind !== 'pi' && row.agentKind !== 'codex' && row.agentKind !== 'acp') return null;
       // The strict-resume marker does not travel to another computer's executor, so
       // a missing native history there could be silently replaced by an empty one.
       // Rewind and compact rewrite history: leave them to the computer that runs it.

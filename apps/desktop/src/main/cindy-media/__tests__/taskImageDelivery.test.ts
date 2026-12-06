@@ -4,7 +4,7 @@ import { mergeChatReplyAttachments } from '../../maker-ipc/chatServerReplyAttach
 import { prepareChatReplyImages } from '../../maker-ipc/chatServerReplyImages';
 import { createHookRequestLedger, HOOK_TERMINAL_DELIVERY_TTL_MS } from '../../hook-control/requestLedger';
 import type { TurnEndPayload } from '@cindy/slack-hook-protocol';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,6 +31,8 @@ import { dataOwnerStorageKey } from '../../dataOwnerPath';
 import { ingestMedia } from '../ingest';
 import { reconcileMediaRefCompensationsForOwner } from '../refCompensationJournal.desktop';
 import { materializeLocalMarkdownImages } from '../../im/shared/localMarkdownImages';
+import { bindImRuntimeFixture } from '../../im/__tests__/bindImRuntimeFixture';
+import { resolveSafe as resolveCachedImage } from '../../imageCacheStore.desktop';
 import { collectOutboundAttachments } from '../../hook-control/outbound';
 import {
   materializeTaskImageMarkdown,
@@ -69,6 +71,10 @@ const sdk = '11111111-1111-4111-8111-111111111111';
 let raw: Database.Database;
 let client: DbClient;
 let work: string;
+beforeAll(() => bindImRuntimeFixture({
+  materializeTaskImageText,
+  resolveImageUrl: url => (url.startsWith('cindy-media://') ? resolveSafe(url) : resolveCachedImage(url)).absPath,
+}));
 beforeEach(async () => {
   state.root = await fs.mkdtemp(path.join(os.tmpdir(), 'task-image-'));
   work = path.join(state.root, 'work');
@@ -542,7 +548,9 @@ describe('task image delivery', () => {
   // Read/import the same native file through chat and IM, not a mock importer
   // (unit tier; existing in-memory DB and per-test temporary directory).
   it.each(['xdt-image', 'xdt-file'])('delivers a raw-percent hostless %s image through chat and IM', async (scheme) => {
-    const source = path.join(work, 'shot (100%).png');
+    const folder = path.join(work, '预览');
+    await fs.mkdir(folder);
+    const source = path.join(folder, 'shot (100%).png');
     await fs.writeFile(source, PNG);
     const url = pathToFileURL(source).href.replace(/^file:/, `${scheme}:`).replace(/%20/g, ' ').replace(/%25/g, '%');
     const text = `![hostless](<${url}>)`;
@@ -717,6 +725,7 @@ describe('task image delivery', () => {
     'xdt-image:////attacker/share/a.png',
     'xdt-file:///%2Fattacker/share/a.png',
     'xdt-image:///%5C%5Cattacker%5Cshare%5Ca.png',
+    'xdt-file:///%2Fattacker/share/100%.png',
   ])('does not resolve network targets after Markdown URL decoding: %s', async (url) => {
     const realpath = vi.spyOn(fs, 'realpath').mockRejectedValue(new Error('unexpected filesystem access'));
     const text = `![network](<${url}>)`;
@@ -768,6 +777,14 @@ it.each([true, false])('removes shared private definitions in both channels (rea
 });
 
 describe('Markdown image contract', () => {
+  // #15390, unit: generated destinations are parsed again before import.
+  // A hidden directory and a literal entity must identify exactly the original file.
+  it('preserves a Windows filename through Markdown rewriting and parsing', () => {
+    const file = String.raw`C:\work\.cindy-worktrees\cat&amp;dog.png`;
+    const rewritten = rewriteTaskImageReferences('![cat](cat.png)', new Map([['cat.png', file]]));
+    expect(taskImageReferences(rewritten).map(image => image.url)).toEqual([file]);
+  });
+
   it('preserves code and HTML, and rewrites images in lists, tables and reference syntax', async () => {
     const source = path.join(path.sep, 'work', 'shot.png');
     const image = `![pic](${source})`;
@@ -782,6 +799,15 @@ describe('Markdown image contract', () => {
     expect(result.text).toContain('|![pic](cindy-media://blobs/test.png)|');
     expect(result.text).toContain('![ref](cindy-media://blobs/test.png)');
   });
+
+  // #14864 review (unit): a lone parenthesis in the resolved path used to truncate the attachment.
+  it.each([String.raw`C:\shots\)capture.png`, String.raw`C:\shots\capture(.png`])(
+    'preserves the complete rewritten image destination %s',
+    (absolute) => {
+      const text = rewriteTaskImageReferences('![shot](capture.png)', new Map([['capture.png', absolute]]));
+      expect(taskImageReferences(text)).toMatchObject([{ url: absolute, raw: text }]);
+    },
+  );
 
   it('removes unused image definitions and retargets shared links to the persisted image', () => {
     const source = '![image][p]\n\n[p]: /tmp/a.png';

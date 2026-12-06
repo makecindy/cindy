@@ -21,9 +21,17 @@ import { useTranslation } from 'react-i18next';
 
 import { useGoalStatus } from '@/hooks/useGoalStatus';
 import { goalApiFor } from '@/lib/makerTransport';
-import { GOAL_OVERLOAD_LAST_REASON, isGoalCapacityBackoff } from '@/utils/overloadError';
+import {
+  GOAL_NETWORK_OUTAGE_LAST_REASON,
+  GOAL_OVERLOAD_LAST_REASON,
+  isGoalCapacityBackoff,
+  isGoalNetworkWaiting,
+} from '@/utils/overloadError';
 import { GoalAdvancedLimits, type GoalLimitValues } from './GoalAdvancedLimits';
 import { ListComposerTextarea } from './ListComposerTextarea';
+import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
+import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
+import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 
 interface GoalIndicatorProps {
   sessionId: string | null | undefined;
@@ -68,6 +76,7 @@ function GoalEditor({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [stoppingVoice, setStoppingVoice] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [objective, setObjective] = useState(goal.objective);
   const [limits, setLimits] = useState<GoalLimitValues>({
@@ -76,6 +85,16 @@ function GoalEditor({
     noProgressLimit: goal.noProgressLimit,
   });
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const submittingRef = useRef(false);
+
+  const voice = useFieldVoiceInput({
+    draftKey: `edit-goal:${sessionId}:${open}`,
+    inputRef: textareaRef,
+    value: objective,
+    onChange: (next) => setObjective(next),
+    active: open,
+    disabled: saving,
+  });
 
   useEffect(() => {
     if (!open) {
@@ -86,16 +105,41 @@ function GoalEditor({
         noProgressLimit: goal.noProgressLimit,
       });
       setError(null);
+      setStoppingVoice(false);
+      submittingRef.current = false;
     }
   }, [goal.budgetTokens, goal.maxTurns, goal.noProgressLimit, goal.objective, open]);
 
-  const trimmedObjective = objective.trim();
+  const trimmedObjective = voice.displayText.trim();
   const isValid = trimmedObjective.length > 0;
+  const busy = saving || stoppingVoice;
   // 与 chip 的 isAttentionStatus 一致:blocked / budgetLimited / usageLimited 都算"需关注"。
   const attention = isAttentionStatus(goal.status);
 
   const save = async () => {
+    if (busy || submittingRef.current) return;
     if (!isValid) {
+      setError(t('goal.editGoal.invalid'));
+      return;
+    }
+    submittingRef.current = true;
+    let nextObjective = objective;
+    if (voice.isBusy) {
+      setStoppingVoice(true);
+      try {
+        const stoppedObjective = await voice.stop();
+        if (stoppedObjective === null) {
+          submittingRef.current = false;
+          return;
+        }
+        nextObjective = stoppedObjective;
+      } finally {
+        setStoppingVoice(false);
+      }
+    }
+    const finalTrimmed = nextObjective.trim();
+    if (!finalTrimmed) {
+      submittingRef.current = false;
       setError(t('goal.editGoal.invalid'));
       return;
     }
@@ -103,7 +147,7 @@ function GoalEditor({
     setError(null);
     try {
       await goalApiFor(sessionId).updateGoal(sessionId, {
-        objective: trimmedObjective,
+        objective: finalTrimmed,
         maxTurns: limits.maxTurns,
         budgetTokens: limits.budgetTokens,
         noProgressLimit: limits.noProgressLimit,
@@ -112,12 +156,19 @@ function GoalEditor({
     } catch (err) {
       setError(err instanceof Error ? err.message : t('goal.editGoal.failed'));
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
 
   return (
-    <AlertDialog.Root open={open} onOpenChange={setOpen}>
+    <AlertDialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && busy) return;
+        setOpen(next);
+      }}
+    >
       <AlertDialog.Trigger asChild>
         <button
           type="button"
@@ -138,6 +189,9 @@ function GoalEditor({
             event.preventDefault();
             textareaRef.current?.focus();
           }}
+          onEscapeKeyDown={(event) => {
+            if (busy || voice.isBusy) event.preventDefault();
+          }}
         >
           <AlertDialog.Title
             className="text-15 font-medium"
@@ -153,26 +207,35 @@ function GoalEditor({
             >
               {t('goal.editGoal.objectiveLabel')}
             </label>
-            <ListComposerTextarea
-              id="goal-objective"
-              ref={textareaRef}
-              value={objective}
-              placeholder={t('goal.editGoal.objectivePlaceholder')}
-              onChange={(event) => setObjective(event.target.value)}
-              onKeyDown={(event) => {
-                // 跟聊天输入框一致:Enter 保存,Shift+Enter 换行;IME 组字中的 Enter 不触发。
-                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  void save();
-                }
-              }}
-              className="min-h-[112px] w-full resize-none rounded-lg border p-2.5 text-13 leading-5 outline-none placeholder:text-[var(--text-placeholder)]"
+            <div
+              className="flex flex-col rounded-xl border"
               style={{
                 backgroundColor: 'var(--settings-input-bg)',
                 borderColor: 'var(--settings-input-border)',
-                color: 'var(--settings-input-text)',
               }}
-            />
+            >
+              <ListComposerTextarea
+                id="goal-objective"
+                ref={textareaRef}
+                value={voice.displayText}
+                readOnly={voice.isBusy}
+                placeholder={t('goal.editGoal.objectivePlaceholder')}
+                onChange={(event) => setObjective(event.target.value)}
+                onKeyDown={(event) => {
+                  // 跟聊天输入框一致:Enter 保存,Shift+Enter 换行;IME 组字中的 Enter 不触发。
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    void save();
+                  }
+                }}
+                className="min-h-[96px] w-full resize-none bg-transparent px-2.5 pt-2.5 pb-1 text-13 leading-5 outline-none placeholder:text-[var(--text-placeholder)]"
+                style={{ color: 'var(--settings-input-text)' }}
+              />
+              <div className="flex items-center justify-end px-2 pb-2 pt-1">
+                <VoiceInputButton {...voice.buttonProps} testId="edit-goal-voice" tipSide="top" />
+              </div>
+            </div>
+            <FieldVoiceInputNotice {...voice.noticeProps} />
           </div>
           <GoalAdvancedLimits value={limits} onChange={setLimits} />
           {error && (
@@ -182,7 +245,7 @@ function GoalEditor({
           )}
           <div className="flex justify-end gap-2">
             <AlertDialog.Cancel asChild>
-              <Button variant="secondary" size="md" compact type="button" disabled={saving}>
+              <Button variant="secondary" size="md" compact type="button" disabled={busy}>
                 {t('goal.editGoal.cancel')}
               </Button>
             </AlertDialog.Cancel>
@@ -190,9 +253,9 @@ function GoalEditor({
               variant="cta"
               size="md"
               compact
-              loading={saving}
+              loading={busy}
               type="button"
-              disabled={saving || !isValid}
+              disabled={busy || !isValid}
               onClick={() => {
                 void save();
               }}
@@ -225,9 +288,12 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
   // 账号从没被限流时说「用量受限 / X 点恢复」是假信息 —— 那个时刻只是"现在 + 60s 后
   // 重试", 不是任何额度重置点(review #844 codex P1)。
   const isCapacityBackoff = isGoalCapacityBackoff(goal.status, goal.lastReason);
+  const isNetworkWaiting = isGoalNetworkWaiting(goal.status, goal.lastReason);
   const statusLabel = isCapacityBackoff
     ? t('goal.status.capacityLimited')
-    : t(`goal.status.${goal.status}`);
+    : isNetworkWaiting
+      ? t('goal.status.networkWaiting')
+      : t(`goal.status.${goal.status}`);
   // 只算一次: formatResetTime 内部会取 new Date()(判"是否今天"), 条件与插值各算一次不仅
   // 多余, 跨午夜那一刻两次结果还可能不一致(copilot 低置信提示; 双取是既有写法)。
   const resetTimeText = formatResetTime(goal.usageResetAt);
@@ -246,7 +312,9 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
       ? t('logic.errors.toolUseLoopDetected')
       : reason === GOAL_OVERLOAD_LAST_REASON
         ? t('goal.status.capacityLimited')
-        : failedTurn
+        : reason === GOAL_NETWORK_OUTAGE_LAST_REASON
+          ? t('goal.status.networkWaiting')
+          : failedTurn
           ? t('goal.blockedTurnFailed')
           : redactSensitiveText(reason);
 
@@ -277,9 +345,14 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
         {/* usageLimited:显示恢复 / 重试时刻(知道才显示)。过载那条是重试时刻, 不是额度重置。 */}
         {goal.status === 'usageLimited' && resetTimeText && (
           <span className="shrink-0" style={{ color: 'var(--error-fg)' }}>
-            {t(isCapacityBackoff ? 'goal.capacityRetryAt' : 'goal.usageLimitedUntil', {
-              time: resetTimeText,
-            })}
+            {t(
+              isCapacityBackoff || isNetworkWaiting
+                ? 'goal.capacityRetryAt'
+                : 'goal.usageLimitedUntil',
+              {
+                time: resetTimeText,
+              },
+            )}
           </span>
         )}
         {/* 目标文本(截断) */}

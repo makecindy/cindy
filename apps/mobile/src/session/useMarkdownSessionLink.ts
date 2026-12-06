@@ -11,7 +11,7 @@ export function useMarkdownSessionLink({ inline, session, sessionLinkTitles, onO
   session: SessionDeepLinkTarget;
   sessionLinkTitles?: Readonly<Record<string, string>>;
   onOpenSessionLink?: (url: string) => void;
-}): { text: string; onPress?: () => void } {
+}): { title: string; text: string; onPress?: () => void } {
   const messages = useRemoteSessionMessages(session.sessionId);
   const explicit = inline.text.trim() && inline.text.trim() !== inline.url ? inline.text.trim() : null;
   const targetMessage = session.messageClientId
@@ -24,6 +24,6 @@ export function useMarkdownSessionLink({ inline, session, sessionLinkTitles, onO
   const title = session.messageClientId
     ? messageLabel || i18n.t('message.renderer.messageChipFallback')
     : explicit ?? sessionLinkTitles?.[session.sessionId] ?? i18n.t('message.renderer.sessionChipFallback');
-  return { text: `${session.messageClientId ? '❝' : '↳'} ${title}`,
+  return { title, text: `${session.messageClientId ? '❝' : '↳'}\u00a0${title}`,
     onPress: onOpenSessionLink ? () => onOpenSessionLink(inline.url) : undefined };
 }

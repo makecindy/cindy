@@ -165,6 +165,21 @@ describe('linear managed-media parser', () => {
     expect(collectXdtFileRefs(text)).toEqual([]);
     expect(stripXdtImageLinks(text)).toBe('[bad](xdt-file://unterminated [note] ');
   });
+
+  // 测试价值：cindy-ui 降级出的图片采用 CommonMark 尖括号目标 `![alt](<cindy-media://...>)`；
+  // 既有测试只盖裸目标，漏掉尖括号会导致飞书/Discord 无法抽取 cindy-ui 图片。
+  // 最小失败输入：`![pic](<cindy-media://...>)`；tier：unit。
+  it('supports CommonMark angle-bracketed destinations from rich answer image projection', () => {
+    const file = 'xdt-file:///tmp/report(1).pdf';
+    const chart = 'cindy-media://blobs/chart(1).png';
+    const text = `![chart](<${chart}>) [report](<${file}>) ![bad](<cindy-media://oops) ![ok](<${LEGACY}>)`;
+
+    expect(collectXdtImageUrls(text)).toEqual([chart, LEGACY]);
+    expect(collectXdtFileLinks(text)).toEqual([{ alt: 'report', absPath: '/tmp/report(1).pdf' }]);
+    const streamed = stripXdtForStreaming(`看图 ![猫](<${BLOB}>)`);
+    expect(streamed).toContain('🖼️ 猫');
+    expect(streamed).not.toContain('cindy-media://');
+  });
 });
 
 describe('collectXdtFileRefs(hook 出站收敛,#1855)', () => {

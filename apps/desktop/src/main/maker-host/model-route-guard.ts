@@ -48,7 +48,7 @@ export type ModelRouteVerdict =
       kind: 'reroute';
       providerId: string;
       /** 运行中会话的发送终检只强制付费边界；其它 reroute 保持既有 best-effort 语义。 */
-      reason?: 'payment-required';
+      reason?: 'payment-required' | 'stale-explicit-provider';
     }
   | {
       kind: 'reject';
@@ -59,6 +59,8 @@ export type ModelRouteVerdict =
         | 'capability-model'
         | 'model-retired'
         | 'payment-required'
+        /** Organization supplier lock (BYOK v3 upstreamAccess): the member must apply upstream. */
+        | 'upstream-application-required'
         | 'exclusive-source-unavailable';
     };
 
@@ -89,6 +91,8 @@ export function describeModelRouteRejection(
       return `model "${model}" has been retired from the catalog`;
     case 'payment-required':
       return `model "${model}" requires paid access`;
+    case 'upstream-application-required':
+      return `model "${model}" requires you to apply for access with provider "${providerId ?? ''}" first`;
     case 'exclusive-source-unavailable':
       return `model "${model}" requires SuperGrok (xAI) or an explicitly selected custom source; the default gateway cannot serve it`;
   }
@@ -230,6 +234,17 @@ function copyPaymentRequired(p: ProviderView, modelId: string, agent: AgentKind)
   return getModel(p, modelId, agent)?.availability === 'requires_payment';
 }
 
+/** Locked copies share one gate; the reason only tells the user which unlock applies. */
+function lockedCopyReason(
+  p: ProviderView,
+  modelId: string,
+  agent: AgentKind,
+): 'payment-required' | 'upstream-application-required' {
+  return getModel(p, modelId, agent)?.upstreamAccess
+    ? 'upstream-application-required'
+    : 'payment-required';
+}
+
 function applyExclusiveRoute(
   views: readonly ProviderView[],
   agent: AgentKind,
@@ -297,7 +312,7 @@ function checkDisableAxisRoute(
   if (providerId) {
     if (explicit) {
       if (copyPaymentRequired(explicit, modelId, agent)) {
-        return { kind: 'reject', reason: 'payment-required' };
+        return { kind: 'reject', reason: lockedCopyReason(explicit, modelId, agent) };
       }
       if (copyRetired(explicit, modelId, agent)) {
         return { kind: 'reject', reason: 'model-retired' };
@@ -311,11 +326,28 @@ function checkDisableAxisRoute(
       // 显式来源存在且未停用:放行。
       return { kind: 'pass' };
     }
-    // 已知来源但不提供该模型:实际路由层(provider-route)
-    // 查不到该 provider 的 routing 描述会回退**原生默认**落点 —— 效果等同隐式路由。
-    // 不能 pass-through:原生默认拷贝被停用时,带着陈旧 id 放行 = 照旧经停用拷贝
-    // 付费(PR #744 review 第二十三轮)。落到下方隐式口径继续裁决(reroute 会把
-    // 陈旧 id 替换成启用替代来源)。
+    // 已知来源但不提供该模型:这条显式 id 已经和模型能力不符。若他源提供该模型,
+    // 把陈旧 id 改成实际可用的来源,否则运行时会用错误 provider 拒绝发送
+    // (Android 把 opencode-go 的 hy4-flash-free 记成 minimax)。用户自建来源不静默换源。
+    const alternative = effectiveSourceIdForModel([...views], null, modelId, agent);
+    const alternativeProvider = alternative ? views.find((p) => p.id === alternative) : undefined;
+    const oldProvider = views.find((p) => p.id === providerId);
+    if (
+      alternative &&
+      oldProvider?.source === 'builtin' &&
+      alternativeProvider?.source === 'builtin'
+    ) {
+      return { kind: 'reroute', providerId: alternative, reason: 'stale-explicit-provider' };
+    }
+    if (alternative) {
+      return { kind: 'reject', reason: 'explicit-source-unavailable' };
+    }
+    // 没有启用替代拷贝时,只有内置旧来源才沿用隐式口径裁决；用户/组织来源
+    // 不匹配必须严格拒绝,不能让宽松入口把请求改道到默认来源。
+    if (oldProvider?.source !== 'builtin') {
+      return { kind: 'reject', reason: 'explicit-source-unavailable' };
+    }
+    // 没有启用替代拷贝时沿用隐式口径裁决,让宽松入口仍能降级到 fallbackModel。
   }
 
   // 隐式来源:推演「不考虑停用时会路由到谁」(原生默认口径,与 provider-route 的
@@ -330,7 +362,7 @@ function checkDisableAxisRoute(
     const alternativeProvider = alternative ? views.find((p) => p.id === alternative) : undefined;
     return alternative && alternativeProvider && !copyPaymentRequired(alternativeProvider, modelId, agent)
       ? { kind: 'reroute', providerId: alternative, reason: 'payment-required' }
-      : { kind: 'reject', reason: 'payment-required' };
+      : { kind: 'reject', reason: lockedCopyReason(wouldRoute, modelId, agent) };
   }
   if (copyRetired(wouldRoute, modelId, agent)) {
     const alternative = effectiveSourceIdForModel([...views], null, modelId, agent);
