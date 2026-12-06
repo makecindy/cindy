@@ -249,6 +249,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
             accessibilityLabel={quickLabel}
             actions={quickActions}
             disabled={disabled}
+            keepMountedWhenDisabled
             onAction={applyQuick}
             testID={`${testID}.quickMenu`}
           >
@@ -1443,6 +1444,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         {effortMenu ? (
           <NativePullDownMenu
             accessibilityLabel={quickA11yLabel}
+            keepMountedWhenDisabled
             actions={[
               {
                 id: "effort",
@@ -1565,6 +1567,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           {onQuickEffort ? (
             <NativePullDownMenu
               accessibilityLabel={quickA11yLabel}
+              keepMountedWhenDisabled
               actions={[
                 {
                   id: "effort",
@@ -1785,6 +1788,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             accessibilityLabel={quickLabel(row)}
             actions={quickActions(row, quick)}
             disabled={disabled}
+            keepMountedWhenDisabled
             onAction={(id) => applyQuick(row, quick, id)}
             testID={`${testID}.quickMenu`}
           >
