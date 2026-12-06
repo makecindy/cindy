@@ -37,6 +37,10 @@ import {
   setSessionProvider,
 } from '../../maker-host/session-provider-store';
 import { applyRuntimeSetModelChange } from '../../maker-ipc/runtimeSetModel';
+import {
+  readExplicitSubscriptionSourceSelection,
+  restoreExplicitSubscriptionSourceSelection,
+} from '../../subscription-accounts/sourceSelection';
 import { cancelPendingSessionRuntimeMutation } from '../../maker-ipc/sessionRuntimeControl';
 import { admitPluginEngineSwitchTarget } from '../../maker-ipc/pluginEngineSessionAdmission';
 import { readModelDisableOverrides } from '../../maker-host/model-disable-store';
@@ -400,8 +404,12 @@ export function createCardActionHandler(
           log.warn(`model:pick DB rollback after ${reason} failed (non-fatal): ${restoreMsg}`);
         }
       };
+      const previousExplicitSourceSelection = readExplicitSubscriptionSourceSelection(sessionId);
       const rollbackRuntimeChange = async (reason: string): Promise<void> => {
-        if (!isPluginEngineSession) setSessionProvider(sessionId, previousProviderId);
+        if (!isPluginEngineSession) {
+          setSessionProvider(sessionId, previousProviderId);
+          restoreExplicitSubscriptionSourceSelection(sessionId, previousExplicitSourceSelection);
+        }
         const liveForRollback = turnRunner.getMakerSessionById(sessionId);
         if (!previousRoute) return;
         try {
@@ -465,6 +473,7 @@ export function createCardActionHandler(
           sessionId,
           model: modelId,
           providerId,
+          explicitSubscriptionSourceSelection: true,
           isSessionInTurn,
           registerPendingCredentialSwitch: registerPendingCredentialSwitchForSession,
           clearPendingCredentialSwitch: clearPendingCredentialSwitchForSession,

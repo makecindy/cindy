@@ -388,6 +388,10 @@ import { withSubscriptionAccounts } from '../agent.js';
 import { getSessionSubscriptionAccount, registerSessionSubscriptionAccount, poolFailuresAfterOutput, isLocalAccountPoolTurn } from '../session.js';
 import { createModelGroupResolver } from '../../model-groups/resolver.js';
 import { applyRuntimeSetModelChange } from '../../maker-ipc/runtimeSetModel.js';
+import {
+  readExplicitSubscriptionSourceSelection,
+  restoreExplicitSubscriptionSourceSelection,
+} from '../sourceSelection.js';
 import { clearSessionProvider, getSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
 import { setCustomProviderKeyReader } from '../../maker-host/provider-route.js';
 import { prepareSubscriptionAccountForSend } from '../prepareSend.js';
@@ -6797,6 +6801,138 @@ describe('native account assignment on the executing computer', () => {
     await dispatch('anthropic', 'team-still-ready');
     expect(calls).toEqual(['anthropic/default', 'anthropic/third', 'anthropic/default']);
   });
+
+  // #14460, unit: taking the bound account out of the built-in source used to leave an old
+  // task that still named that same source id following the moved account. The picker then
+  // showed that account's quota on both rows, and an explicit reselection of the built-in
+  // source still sent as the original account.
+  it.each(['anthropic', 'openai'] as const)(
+    'hands a %s task to the remaining built-in account after the bound account is taken out and that source is reselected',
+    async kind => {
+      h.pools[kind] = {
+        strategy: 'order',
+        accounts: ['default', 'second'].map(id => ({ ...account(id), limit: 4 })),
+      };
+      const model = kind === 'anthropic' ? 'claude-sonnet' : 'gpt-6';
+      const agentKind = kind === 'anthropic' ? 'cc' : 'codex';
+      const first = await acquireSubscriptionAccount(kind, model, ['task:partner']);
+      await first!.bind(['task:partner', 'native:partner-history']);
+      first!.release();
+      expect(h.bindings.get('task:partner')).toMatchObject({ accountId: 'default' });
+
+      await runSubscriptionAccountCommand({ action: 'place', providerId: kind, accountId: 'default', target: null });
+      const [standalone] = Object.keys(h.created);
+      expect(standalone).toMatch(new RegExp(`^${kind}-sub-`));
+
+      const row = { providerId: kind, agentKind, model, sdkSessionId: 'partner-history' };
+      // Splitting the account itself must not hand the task over.
+      expect(await needsSubscriptionAccountHandoff('partner', row)).toBe(false);
+      const continued = await acquireSubscriptionAccount(kind, model, ['task:partner', 'native:partner-history'], false, { resuming: true });
+      expect(continued!.account.configDir).toBe(`${kind}/default`);
+      continued!.release();
+
+      // Browsing candidates: the built-in row previews the remaining account; the standalone row previews the moved one.
+      const builtin = await readSubscriptionPool(kind, false, 'partner');
+      expect(builtin.boundAccountId).toBeNull();
+      expect(builtin.accounts.map(item => item.id)).toEqual(['second']);
+      expect((await readSubscriptionPool(standalone!, false, 'partner')).boundAccountId).toBe('default');
+
+      // An internal refresh that only forwards the current source must not register a reselection.
+      await applyRuntimeSetModelChange({
+        maker: { getSession: () => undefined },
+        sessionId: 'partner',
+        model,
+        providerId: kind,
+        forceSessionRebuild: true,
+      } as never);
+      expect(await needsSubscriptionAccountHandoff('partner', row)).toBe(false);
+      const afterRefresh = await acquireSubscriptionAccount(kind, model, ['task:partner', 'native:partner-history'], false, { resuming: true });
+      expect(afterRefresh!.account.configDir).toBe(`${kind}/default`);
+      afterRefresh!.release();
+
+      // Explicit reselection of the built-in source goes through the production set-model entry.
+      await applyRuntimeSetModelChange({
+        maker: { getSession: () => undefined },
+        sessionId: 'partner',
+        model,
+        providerId: kind,
+        explicitSubscriptionSourceSelection: true,
+      } as never);
+      expect(await needsSubscriptionAccountHandoff('partner', row)).toBe(true);
+      // The original native thread must not be resumed in the new account's directory.
+      await expect(acquireSubscriptionAccount(kind, model, ['task:partner', 'native:partner-history'], false, { resuming: true }))
+        .rejects.toThrow('changed');
+      // The resume probe must not consume the selection. A later failed start also keeps it.
+      expect(readExplicitSubscriptionSourceSelection('partner')).toBe(kind);
+
+      const filler = await acquireSubscriptionAccount(kind, model, ['task:filler']);
+      expect(filler!.account.configDir).toBe(`${kind}/second`);
+      h.pools[kind]!.accounts.find(item => item.id === 'second')!.limit = 1;
+      await expect(acquireSubscriptionAccount(kind, model, ['task:partner'], false, { resuming: false }))
+        .rejects.toThrow('SUBSCRIPTION_ACCOUNTS_FULL');
+      // The pre-send probe also tries to admit the remaining account; while it is
+      // full the probe fails closed instead of following the moved account.
+      await expect(needsSubscriptionAccountHandoff('partner', row)).rejects.toThrow('SUBSCRIPTION_ACCOUNTS_FULL');
+      expect(h.bindings.get('task:partner')).toMatchObject({ accountId: 'default' });
+      expect(readExplicitSubscriptionSourceSelection('partner')).toBe(kind);
+      filler!.release();
+      h.pools[kind]!.accounts.find(item => item.id === 'second')!.limit = 4;
+      expect(await needsSubscriptionAccountHandoff('partner', row)).toBe(true);
+
+      const start = vi.fn(async () => ({
+        id: 'partner-new', events: async function* () {}, send: vi.fn(), close: vi.fn(),
+      }) as unknown as AgentSessionHandle);
+      const agent = withSubscriptionAccounts({
+        kind: kind === 'anthropic' ? 'claude-code' : 'codex',
+        startSession: start,
+      } as unknown as BaseAgent);
+      const handle = await agent.startSession({
+        providerId: kind, sessionId: 'partner', model,
+      } as StartSessionOptions);
+      expect((start.mock.calls[0] as unknown as [StartSessionOptions])[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir)
+        .toBe(`${kind}/second`);
+      expect(h.bindings.get('task:partner')).toMatchObject({ accountId: 'second' });
+      expect(h.bindings.get('native:partner-history')).toMatchObject({ accountId: 'default' });
+      expect(readExplicitSubscriptionSourceSelection('partner')).toBeUndefined();
+      await handle.close();
+      clearSessionProvider('partner');
+    },
+  );
+  // #14486 P1: if the outer set-model save fails after the runtime change, the selection
+  // note must be restored so the next send does not still hand off.
+  it.each(['anthropic', 'openai'] as const)(
+    'drops a %s reselection note when the outer set-model save is rolled back',
+    async kind => {
+      h.pools[kind] = {
+        strategy: 'order',
+        accounts: ['default', 'second'].map(id => ({ ...account(id), limit: 4 })),
+      };
+      const model = kind === 'anthropic' ? 'claude-sonnet' : 'gpt-6';
+      const agentKind = kind === 'anthropic' ? 'cc' : 'codex';
+      const first = await acquireSubscriptionAccount(kind, model, ['task:partner']);
+      await first!.bind(['task:partner', 'native:partner-history']);
+      first!.release();
+      await runSubscriptionAccountCommand({ action: 'place', providerId: kind, accountId: 'default', target: null });
+
+      const previous = readExplicitSubscriptionSourceSelection('partner');
+      await applyRuntimeSetModelChange({
+        maker: { getSession: () => undefined },
+        sessionId: 'partner',
+        model,
+        providerId: kind,
+        explicitSubscriptionSourceSelection: true,
+      } as never);
+      expect(readExplicitSubscriptionSourceSelection('partner')).toBe(kind);
+      // Same restore used by sessionRuntimeSelectionApply.restoreControlStores after persist failure.
+      restoreExplicitSubscriptionSourceSelection('partner', previous);
+      const row = { providerId: kind, agentKind, model, sdkSessionId: 'partner-history' };
+      expect(await needsSubscriptionAccountHandoff('partner', row)).toBe(false);
+      const continued = await acquireSubscriptionAccount(kind, model, ['task:partner', 'native:partner-history'], false, { resuming: true });
+      expect(continued!.account.configDir).toBe(`${kind}/default`);
+      continued!.release();
+      clearSessionProvider('partner');
+    },
+  );
   // PR #10405, unit: merging an entire multi-account provider previously pinned every old task
   // to its first account. Start and fork must keep the native history's recorded second account.
   it.each([

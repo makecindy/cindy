@@ -1819,6 +1819,11 @@ describe('session runtime control wiring', () => {
     expect(restoreControlStores).toContain(
       'setSessionFastMode(sessionId, previousRuntime.fastMode);',
     );
+    expect(restoreControlStores).toContain(
+      'restoreExplicitSubscriptionSourceSelection(sessionId, previousRuntime.explicitSourceSelection);',
+    );
+    expect(setModel).toContain('explicitSourceSelection: readExplicitSubscriptionSourceSelection(sessionId),');
+    expect(setModel).toContain('explicitSubscriptionSourceSelection: true');
     expect(rollback).not.toContain('.send(');
     expect(rollback).toContain('throw persistenceError;');
   });

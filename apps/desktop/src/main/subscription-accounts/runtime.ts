@@ -73,6 +73,10 @@ import {
   updatePool as updateStoredPool,
   writeAccountBindings,
 } from './store.js';
+import {
+  readExplicitSubscriptionSourceSelection,
+  clearExplicitSubscriptionSourceSelection,
+} from './sourceSelection.js';
 import { legacyCodexAccountCanRun, subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { apiKeyEngineModel } from './apiKeyModel.js';
 import {
@@ -2986,14 +2990,16 @@ async function readSubscriptionPoolView(
   const provider = ref.kind;
   // Only built-in providers have the CLI default slot before any account exists.
   const pool = readPool(provider) ?? (ref.providerId === provider ? defaultPool() : { ...defaultPool(), accounts: [] });
-  // The task's account shows under this provider only where the task would run on it: the provider
-  // it was bound through, or the one that account belongs to now (same rule as acquiring). Under
-  // another provider of the kind the task would hand over to that provider's own accounts, so the
-  // picker must not show this account's quota there (2026-11-13).
+  // A candidate source shows the task's bound account only when that account belongs
+  // there now. The source it was originally bound through is not enough: after the
+  // account is taken out, browsing the original source must preview that source's
+  // remaining accounts, not the moved one (2026-12-01, #14460). The task-level
+  // binding (readTaskPoolAccount) still names the original account until an explicit
+  // source reselection hands the task over.
   const binding = (taskId ? readAccountBinding(`task:${taskId}`, provider) : undefined)
     ?? (nativeSessionId ? readAccountBinding(`native:${nativeSessionId}`, provider) : undefined);
-  const bound = binding && (ref.providerId === (binding.via ?? provider)
-    || accountProviderId(provider, binding.accountId) === ref.providerId) ? binding.accountId : undefined;
+  const bound = binding && accountProviderId(provider, binding.accountId) === ref.providerId
+    ? binding.accountId : undefined;
   // A provider lists its own accounts. A task's read also keeps the task's own account when it now
   // belongs to another provider, so the task never shows someone else's account.
   const previewAccounts = previewDefault && !pool.accounts.some(account => account.id === 'default')
@@ -3299,8 +3305,15 @@ export async function needsSubscriptionAccountHandoff(
   // The user switched this task to another provider of this kind than its account was bound
   // through (2026-11-13; switching closes the runtime, see setModel). The next turn continues on
   // that provider's accounts with the handed-off context, unless its account already belongs there.
-  if (binding && local && local.providerId !== (binding.via ?? provider)
-    && accountProviderId(provider, binding.accountId) !== local.providerId) {
+  // Reselecting the same source id after the account was taken out of it is also a switch:
+  // binding.via is omitted for the built-in provider, so the id still matches, but the account
+  // no longer belongs there (2026-12-01, #14460). Ordinary continue and history forks without
+  // that explicit selection keep following the account.
+  const sourceSwitched = binding && local
+    && accountProviderId(provider, binding.accountId) !== local.providerId
+    && (local.providerId !== (binding.via ?? provider)
+      || readExplicitSubscriptionSourceSelection(sessionId) === local.providerId);
+  if (sourceSwitched) {
     // Fail before closing the old runtime if the new provider cannot serve the model.
     const candidate = await acquireSubscriptionAccount(local.providerId, row.model ?? undefined, [], false, { resuming: false });
     candidate?.release();
@@ -3443,12 +3456,23 @@ export async function acquireSubscriptionAccount(
   // A task naming another provider of this kind than the one its account was bound through was
   // switched there by the user (2026-11-13). A task whose account was moved still names the provider
   // it was bound through and keeps following its account; so does one whose account already belongs
-  // to the named provider. Otherwise a fresh native session picks within the named provider, and a
-  // resume (its history lives in the old account's directory) stops instead of using the wrong one.
-  if (binding && !options.accountId && ref.providerId !== (binding.via ?? provider)
-    && accountProviderId(provider, binding.accountId) !== ref.providerId) {
+  // to the named provider. An explicit reselection of that same source after the account left it
+  // is also a switch (2026-12-01, #14460). Otherwise a fresh native session picks within the named
+  // provider, and a resume (its history lives in the old account's directory) stops instead of
+  // using the wrong one.
+  const taskKey = keys.find(key => key.startsWith('task:'));
+  const explicitSource = taskKey
+    ? readExplicitSubscriptionSourceSelection(taskKey.slice('task:'.length))
+    : undefined;
+  if (binding && !options.accountId && accountProviderId(provider, binding.accountId) !== ref.providerId
+    && (ref.providerId !== (binding.via ?? provider) || explicitSource === ref.providerId)) {
     if (options.resuming !== false) throw new Error('The task subscription account changed');
     binding = undefined;
+    // Keep the explicit selection until bind() succeeds. A full remaining account,
+    // failed credential read, or failed start must still hand off on retry (#14486).
+  } else if (taskKey && binding && accountProviderId(provider, binding.accountId) === ref.providerId
+    && explicitSource === ref.providerId) {
+    clearExplicitSubscriptionSourceSelection(taskKey.slice('task:'.length));
   }
   // A provider merged away with no accounts left keeps pinning its own account for old tasks.
   if (!createdImage && !binding && !options.accountId) {
@@ -4034,6 +4058,13 @@ export async function acquireSubscriptionAccount(
       assertCurrent();
       await writeAccountBindings(ids, provider, selected, ref.providerId, boundFork ? () => assertCurrent() : undefined);
       assertCurrent();
+      for (const id of ids) {
+        if (!id.startsWith('task:')) continue;
+        const sessionId = id.slice('task:'.length);
+        if (readExplicitSubscriptionSourceSelection(sessionId) === ref.providerId) {
+          clearExplicitSubscriptionSourceSelection(sessionId);
+        }
+      }
     },
     reserveForTask: (taskId) => {
       assertCurrent();
