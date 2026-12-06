@@ -33,6 +33,7 @@ import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
+import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
 import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
 import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
 import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
@@ -210,6 +211,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
   'git-worktree': GIT_WORKTREE_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
+  'maker-binary-version': MAKER_BINARY_VERSION_IPC,
   'maker-browser': MAKER_BROWSER_IPC,
   'maker-compaction': MAKER_COMPACTION_IPC,
   'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,

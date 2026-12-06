@@ -43,6 +43,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'local-db:bots:model-chain-settings-set': 'a29019f7370c553e',
   'local-db:bots:read-state:get': '08320264acce472f',
   'local-db:bots:read-state:update': 'ac5f0de5275860d1',
+  'maker:agent:binary-version': 'd8fdbafc936056a4',
   'maker:agent-resource-settings:get': '011f76a065a9992e',
   'maker:agent-resource-settings:reset': 'e57f23c4f3761241',
   'maker:agent-resource-settings:set': 'ea0799a30c25603d',

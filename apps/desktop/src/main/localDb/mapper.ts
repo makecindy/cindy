@@ -148,7 +148,6 @@ export type SessionRowWithCount = SessionRow & {
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
   imChannel?: string | null;
-  lastUserTurnFromAutomation?: boolean;
   companion?: Session['companion'];
   tags?: import('@cindy/maker-shared').TaskTag[];
   messageCount: number;
@@ -294,7 +293,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
   const pluginSession = parsePluginSessionSource(pageMetadata);
   const source = row.source === 'side-chat' && row.sideChatPromoted ? 'desktop' : normalizeSessionSource(row.source);
   const imChannel = getImSidebarSessionChannel({ source, imChannel: row.imChannel, companion: row.companion });
-  const base: Session = {
+  const base: Session & { lastUserTurnFromAutomation: false } = {
     id: row.id,
     ...(pluginSession ? { pluginSession } : {}),
     ...(typeof pageMetadata?.hoverText === 'string' && pageMetadata.hoverText.length <= PLUGIN_PAGE_LIST_TEXT_MAX_CHARS
@@ -334,10 +333,10 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     lastActivityAt: msToIso(row.lastActivityAt),
     agentKind: row.agentKind as AgentKind,
     source,
+    // Older controllers fall back to hiding active follow-ups when this is absent.
+    // They still recognize scheduler-created tasks by source before consulting it.
+    lastUserTurnFromAutomation: false,
     ...(imChannel ? { imChannel } : {}),
-    ...(row.lastUserTurnFromAutomation !== undefined
-      ? { lastUserTurnFromAutomation: Boolean(row.lastUserTurnFromAutomation) }
-      : {}),
     ...(row.source === 'side-chat' && row.sideChatPromoted && { sideChatPromoted: true as const }),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     orcaRole: row.orcaRole as OrcaRole | null,

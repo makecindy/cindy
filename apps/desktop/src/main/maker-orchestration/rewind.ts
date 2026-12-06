@@ -23,7 +23,7 @@
  *     tailTurnsToDrop + 原生边界交给 maker-core。
  */
 
-import { and, asc, desc, eq, getTableColumns, gt, gte, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, isNull, lt, or, sql } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 
 import { getDbClient } from '../localDb/client/current';
@@ -32,8 +32,6 @@ import { scheduleNativeHistoryBackupCleanup } from '../remote-agent/controller/n
 import { assertTaskActionCurrent, runTaskActionRewindBoundary } from '../maker-ipc/taskActionAuthorization.js';
 import { sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
-import { LAST_USER_TURN_FROM_AUTOMATION_SQL } from '../localDb/sessionQueries.js';
-import { broadcastSessionPatched } from '../localDb/ipc/sessions.js';
 import { listMessagesForAgentHandoff, type MessageDeletedPayload } from '../localDb/ipc/messages.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -1299,18 +1297,11 @@ export async function commitRewindAtMessage(
     tapWindowBroadcast('local-db:messages:deleted', payload, ownerScope.ownerStamp);
   }
 
-  const [row] = await dbClient.drizzle.select({
-    ...getTableColumns(sessions),
-    lastUserTurnFromAutomation: LAST_USER_TURN_FROM_AUTOMATION_SQL,
-  }).from(sessions).where(eq(sessions.id, sessionId));
+  const [row] = await dbClient.drizzle.select().from(sessions).where(eq(sessions.id, sessionId));
   if (!row) {
     throw new Error('Rewind session 更新后查询失败');
   }
-  const lastUserTurnFromAutomation = Boolean(row.lastUserTurnFromAutomation);
-  if (firstRewoundClientId && isDataOwnerBroadcastScopeCurrent(ownerScope)) {
-    broadcastSessionPatched(sessionId, { lastUserTurnFromAutomation }, ownerScope);
-  }
-  const session = sessionToCamel({ ...row, lastUserTurnFromAutomation, messageCount: 0 });
+  const session = sessionToCamel({ ...row, messageCount: 0 });
   // session-git-pr-context:rewind 软删消息后重算 PR 引用——只出现在被
   // 回滚段里的 PR 不该再挂在会话徽标上。fire-and-forget,失败仅 warn。
   // 放在返回值查询之后，避免辅助重算抢占主流程的 DB 读路径。

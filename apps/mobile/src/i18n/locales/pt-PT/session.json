@@ -1,4 +1,20 @@
 {
+  "questions": {
+    "title": "Navegação de perguntas",
+    "current": "A ler",
+    "loadEarlier": "Carregar perguntas anteriores",
+    "loading": "A carregar…",
+    "count_one": "{{count}} pergunta",
+    "count_other": "{{count}} perguntas",
+    "attachments_one": "{{count}} anexo",
+    "attachments_other": "{{count}} anexos",
+    "count_many": "{{count}} perguntas",
+    "attachments_many": "{{count}} anexos",
+    "all": "Todas",
+    "mine": "Minhas",
+    "showAll": "Mostrar todas as perguntas",
+    "onlyMine": "Mostrar apenas as minhas perguntas"
+  },
   "githubPrs": {
     "status": {
       "open": "Aberto",

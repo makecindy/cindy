@@ -163,7 +163,6 @@ export function createMobileLiveActivityScopeMatcher(
     }
     return matchesContent({
       session,
-      scheduleInfo: options?.homeMetadata?.scheduleIndex.get(session.id),
       lastActivityAt: getSessionListActivityAt(session) ?? session.createdAt,
     }, () => {
       const id = taskTeammateId(session);
