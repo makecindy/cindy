@@ -25,7 +25,9 @@ import {
   samplesToPcm16Bytes,
 } from '@/watch-voice/codec';
 import {
+  decodeBase64ToBytes,
   decodeWatchAudioFrame,
+  encodeBytesToBase64,
   encodeWatchAudioFrame,
   parsePhoneToWatchEvent,
   parseWatchToPhoneCommand,
@@ -35,6 +37,7 @@ import {
   WATCH_AUDIO_MAGIC_1,
   WATCH_VOICE_PROTOCOL_VERSION,
 } from '@/watch-voice/protocol';
+import { watchVoiceAudioBridge } from '@/watch-voice/watchAudioHandle';
 import { WatchPlaybackJitterBuffer } from '@/watch-voice/simulator';
 import { WatchVoiceSessionMachine } from '@/watch-voice/stateMachine';
 
@@ -56,6 +59,69 @@ function makeSinePcm16(
 function makeSilencePcm16(sampleCount: number): Uint8Array {
   return new Uint8Array(sampleCount * 2);
 }
+
+// Device-Link delivers the provider's source rate on every chunk, including the empty EOF.
+it.each([['pcm16', 48_000], ['ima_adpcm', 16_000]] as const)(
+  'delivers a 96 kHz reply and its empty completion frame over %s',
+  async (codec, expectedRate) => {
+    const jitter = new WatchPlaybackJitterBuffer();
+    const flags: number[] = [];
+    watchVoiceAudioBridge.bindTransport({
+      getNegotiatedCodec: () => codec,
+      getActiveCallId: () => 'call',
+      isReachable: () => true,
+      sendEvent: async () => true,
+      sendAudioFrame: async (encoded) => {
+        const frame = decodeWatchAudioFrame(decodeBase64ToBytes(encoded))!;
+        expect(frame.sampleRate).toBe(expectedRate);
+        expect(frame.seq).toBe(flags.length);
+        flags.push(frame.flags);
+        return jitter.enqueue(frame);
+      },
+    });
+    try {
+      const handle = await watchVoiceAudioBridge.start({
+        sampleRate: 16_000, playbackSampleRate: 24_000,
+        onChunk() {}, onError() {}, onPlaybackLevel() {}, onPlaybackFinished() {},
+      });
+      const tone = makeSinePcm16(96_000, 4_000, 440, 96_000);
+      // Deliberately split some samples across pushes and use non-integral output lengths.
+      for (let start = 0; start < tone.length; start += 37_013) {
+        const bytes = tone.subarray(start, start + 37_013);
+        expect(await handle.enqueuePlayback('reply', encodeBytesToBase64(bytes), 96_000, false)).toBe(true);
+      }
+      expect(await handle.enqueuePlayback('reply', '', 96_000, true)).toBe(true);
+      expect(flags.filter(flag => flag & WATCH_AUDIO_FLAG_DONE)).toHaveLength(1);
+      expect(flags.at(-1)).toBe(WATCH_AUDIO_FLAG_DONE);
+      let frames = 0;
+      let risingCrossings = 0;
+      let previous = 0;
+      let finished = false;
+      for (let next = jitter.pullNext(); next; next = jitter.pullNext()) {
+        expect(finished).toBe(false);
+        const samples = pcm16BytesToSamples(next.chunk.pcm16);
+        for (const sample of samples) {
+          if (previous <= 0 && sample > 0) risingCrossings++;
+          previous = sample;
+        }
+        frames += samples.length;
+        finished = next.finished;
+        if (finished) expect(samples.length).toBe(0);
+      }
+      expect(finished).toBe(true);
+      expect(frames).toBe(expectedRate); // exactly one second
+      expect(risingCrossings).toBe(440);
+
+      // A final data-bearing push can span packets. Only its last packet ends playback.
+      const nextSeq = flags.length;
+      expect(await handle.enqueuePlayback('next', encodeBytesToBase64(tone), 96_000, true)).toBe(true);
+      expect(flags.slice(nextSeq, -1)).not.toContain(WATCH_AUDIO_FLAG_DONE);
+      expect(flags.at(-1)).toBe(WATCH_AUDIO_FLAG_DONE);
+    } finally {
+      watchVoiceAudioBridge.resetForTests();
+    }
+  },
+);
 
 describe('Watch voice binary protocol & IMA-ADPCM codec', () => {
   it('round-trips binary audio frames and rejects malformed headers or oversized packets', () => {

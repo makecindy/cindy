@@ -3,6 +3,7 @@ export const WATCH_VOICE_PROTOCOL_VERSION = 1;
 /** Compact binary frame header ("CW" v1, big-endian, 24 bytes fixed). */
 export const WATCH_AUDIO_FRAME_HEADER_BYTES = 24;
 export const WATCH_AUDIO_MAX_ITEM_ID_BYTES = 128;
+export const WATCH_AUDIO_MAX_SAMPLE_RATE = 48_000;
 export const WATCH_AUDIO_MAX_PAYLOAD_BYTES = 16_000;
 export const WATCH_AUDIO_MAX_PACKET_BYTES = 16_384;
 export const WATCH_VOICE_MAX_TRANSCRIPT_ITEMS = 8;
@@ -319,7 +320,7 @@ export function encodeWatchAudioFrame(frame: Omit<WatchAudioFrame, 'version'> & 
   if (version !== WATCH_VOICE_PROTOCOL_VERSION) {
     throw new RangeError(`Unsupported watch audio frame version: ${version}`);
   }
-  if (!Number.isInteger(frame.sampleRate) || frame.sampleRate < 8_000 || frame.sampleRate > 48_000) {
+  if (!Number.isInteger(frame.sampleRate) || frame.sampleRate < 8_000 || frame.sampleRate > WATCH_AUDIO_MAX_SAMPLE_RATE) {
     throw new RangeError(`Invalid watch audio sampleRate: ${frame.sampleRate}`);
   }
   const itemIdBytes = frame.itemId ? textEncoder.encode(frame.itemId) : new Uint8Array(0);
@@ -385,7 +386,7 @@ export function decodeWatchAudioFrame(bytes: Uint8Array): WatchAudioFrame | null
   const flags = bytes[5]!;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const sampleRate = view.getUint16(6, false);
-  if (sampleRate < 8_000 || sampleRate > 48_000) return null;
+  if (sampleRate < 8_000 || sampleRate > WATCH_AUDIO_MAX_SAMPLE_RATE) return null;
   const seq = view.getUint32(8, false);
   const generation = view.getUint32(12, false);
   const timestampMs = view.getUint32(16, false);

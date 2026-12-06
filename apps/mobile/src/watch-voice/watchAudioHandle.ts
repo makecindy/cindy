@@ -13,6 +13,8 @@ import {
   encodeBytesToBase64,
   encodeWatchAudioFrame,
   WATCH_AUDIO_FLAG_DONE,
+  WATCH_AUDIO_MAX_PAYLOAD_BYTES,
+  WATCH_AUDIO_MAX_SAMPLE_RATE,
   WATCH_AUDIO_FLAG_SILENCE_DTX,
   WATCH_VOICE_PROTOCOL_VERSION,
   type PhoneToWatchEvent,
@@ -110,44 +112,66 @@ class WatchVoiceAudioBridge {
     };
     this.active = session;
 
+    let stream: { itemId: string; sourceRate: number; frames: number; carry?: number } | undefined;
     const handle: MobileVoiceCallAudioHandle = {
       enqueuePlayback: async (itemId, base64Pcm16, sampleRate, done) => {
         if (session.stopped || this.active !== session) return false;
         const sink = this.sink;
         if (!sink || !sink.isReachable()) return false;
 
-        const rawPcm = base64Pcm16 ? decodeBase64ToBytes(base64Pcm16) : new Uint8Array(0);
+        const sourceRate = sampleRate || session.playbackSampleRate;
         const codec = sink.getNegotiatedCodec();
-        let outRate = sampleRate || session.playbackSampleRate;
-        let payload: Uint8Array;
-
-        if (rawPcm.byteLength === 0) {
-          payload = rawPcm;
-        } else if (codec === 'ima_adpcm') {
-          const resampled =
-            outRate !== WATCH_DOWNLINK_ADPCM_SAMPLE_RATE
-              ? resamplePcm16Linear(rawPcm, outRate, WATCH_DOWNLINK_ADPCM_SAMPLE_RATE)
-              : rawPcm;
-          outRate = WATCH_DOWNLINK_ADPCM_SAMPLE_RATE;
-          payload = encodeImaAdpcmPacket(resampled);
-        } else {
-          payload = rawPcm;
+        const outRate = codec === 'ima_adpcm'
+          ? WATCH_DOWNLINK_ADPCM_SAMPLE_RATE
+          : Math.min(sourceRate, WATCH_AUDIO_MAX_SAMPLE_RATE);
+        if (!stream || stream.itemId !== itemId || stream.sourceRate !== sourceRate)
+          stream = { itemId, sourceRate, frames: 0 };
+        let pcm = decodeBase64ToBytes(base64Pcm16);
+        if (stream.carry !== undefined) {
+          const aligned = new Uint8Array(pcm.length + 1);
+          aligned[0] = stream.carry;
+          aligned.set(pcm, 1);
+          pcm = aligned;
         }
+        stream.carry = pcm.length % 2 ? pcm[pcm.length - 1] : undefined;
+        if (stream.carry !== undefined) {
+          if (done) {
+            stream = undefined;
+            throw new RangeError('Incomplete downlink PCM16 sample');
+          }
+          pcm = pcm.subarray(0, -1);
+        }
+        const sourceFrames = pcm.length / 2;
+        if (sourceRate !== outRate)
+          pcm = resamplePcm16Linear(pcm, sourceRate, outRate, stream.frames);
+        stream.frames += sourceFrames;
+        if (done) stream = undefined;
+        if (!pcm.length && !done) return true;
 
-        const frameBytes = encodeWatchAudioFrame({
-          version: WATCH_VOICE_PROTOCOL_VERSION,
-          direction: 'downlink',
-          codec,
-          flags: done ? WATCH_AUDIO_FLAG_DONE : 0,
-          sampleRate: outRate,
-          seq: session.downlinkSeq++,
-          generation: session.playbackGeneration,
-          timestampMs: Date.now() & 0xffffffff,
-          itemId,
-          payload,
-        });
+        // A provider chunk can be larger than one WatchConnectivity packet.
+        // Each ADPCM packet carries a four-byte header, one initial sample,
+        // then two samples per byte.
+        const maxPcmBytes = codec === 'pcm16' ? WATCH_AUDIO_MAX_PAYLOAD_BYTES
+          : (1 + (WATCH_AUDIO_MAX_PAYLOAD_BYTES - 4) * 2) * 2;
+        const sends: Promise<boolean>[] = [];
+        for (let offset = 0; offset < pcm.length || offset === 0; offset += maxPcmBytes) {
+          const part = pcm.subarray(offset, offset + maxPcmBytes);
+          const frameBytes = encodeWatchAudioFrame({
+            version: WATCH_VOICE_PROTOCOL_VERSION,
+            direction: 'downlink',
+            codec,
+            flags: done && offset + part.length === pcm.length ? WATCH_AUDIO_FLAG_DONE : 0,
+            sampleRate: outRate,
+            seq: session.downlinkSeq++,
+            generation: session.playbackGeneration,
+            timestampMs: Date.now() & 0xffffffff,
+            itemId,
+            payload: codec === 'ima_adpcm' ? encodeImaAdpcmPacket(part) : part,
+          });
+          sends.push(sink.sendAudioFrame(encodeBytesToBase64(frameBytes)));
+        }
         session.lastItemId = itemId;
-        return sink.sendAudioFrame(encodeBytesToBase64(frameBytes));
+        return (await Promise.all(sends)).every(Boolean);
       },
 
       stopPlayback: async () => {
@@ -161,6 +185,7 @@ class WatchVoiceAudioBridge {
         );
         const fromWatchInterrupt = session.pendingInterruptPosition !== null;
         session.pendingInterruptPosition = null;
+        stream = undefined;
         session.playbackGeneration += 1;
         session.lastItemId = null;
         session.lastPlayedMs = 0;

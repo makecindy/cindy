@@ -178,6 +178,7 @@ export function resamplePcm16Linear(
   pcmBytes: Uint8Array,
   sourceRate: number,
   targetRate: number,
+  sourceFrameOffset?: number,
 ): Uint8Array {
   if (sourceRate <= 0 || targetRate <= 0) {
     throw new RangeError(`Invalid sample rates: ${sourceRate} -> ${targetRate}`);
@@ -186,11 +187,14 @@ export function resamplePcm16Linear(
   if (input.length === 0 || sourceRate === targetRate) {
     return samplesToPcm16Bytes(input);
   }
-  const outputLength = Math.max(1, Math.round((input.length * targetRate) / sourceRate));
+  // An ongoing downlink indexes the same output clock across provider chunks.
+  const firstOutput = Math.ceil(((sourceFrameOffset ?? 0) * targetRate) / sourceRate);
+  const outputLength = sourceFrameOffset === undefined
+    ? Math.max(1, Math.round((input.length * targetRate) / sourceRate))
+    : Math.ceil(((sourceFrameOffset + input.length) * targetRate) / sourceRate) - firstOutput;
   const output = new Int16Array(outputLength);
-  const ratio = sourceRate / targetRate;
   for (let i = 0; i < outputLength; i += 1) {
-    const srcPos = i * ratio;
+    const srcPos = ((firstOutput + i) * sourceRate) / targetRate - (sourceFrameOffset ?? 0);
     const idx = Math.floor(srcPos);
     const frac = srcPos - idx;
     const s0 = input[Math.min(idx, input.length - 1)]!;
