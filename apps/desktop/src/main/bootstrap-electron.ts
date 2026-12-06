@@ -151,7 +151,7 @@ import { isAllowedBillingMailtoRequest } from '../shared/billing.js';
 import { parseDesktopQrHandoffId } from '../shared/authIpc';
 import path from 'node:path';
 import fs from 'node:fs';
-import { textFilePreviewResult, TEXT_PREVIEW_LIMIT_MB } from './text-file-preview';
+import { readTextFilePreview, type TextFilePreviewResult } from './text-file-preview';
 import os from 'node:os';
 import { pipeline } from 'node:stream/promises';
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -528,7 +528,6 @@ import {
 import { readFileThumbnail } from './fileThumbnail';
 import { createOpenWithHandlers, decodeRegOutput, parseChcpCodepage } from './openWithApps';
 import { resolveLocalOriginalForPluginOpen, resolveShellOpenPathTarget } from './shellOpenPath';
-import { posixDrivePathToWin32 } from '../shared/pathText';
 import { handleOpenFileInBrowser } from './openFileInBrowser';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
 import { cindyGhostSchemePrivilege } from './cindy-brain/runtime/electronSandboxAdapter';
@@ -4509,22 +4508,6 @@ ipcMain.handle('app-menu:set-locale', (_event, locale: unknown): { ok: true } =>
   getQuotaOverviewService().rebuildSoon();
   return { ok: true };
 });
-
-/**
- * Convert POSIX-style absolute paths emitted by Claude Code SDK on Windows
- * (e.g. `/e/AIWork/xdt-maker/...`) into native Win32 paths (`E:\AIWork\...`).
- *
- * On non-Windows platforms this is a no-op — Mac/Linux already use POSIX
- * paths natively and `fs` can read them as-is. On Windows the SDK frequently
- * emits `/x/...` style paths in tool args (Read/Write/Edit `file_path`); the
- * Node `fs` API on Windows treats those as ENOENT, surfacing in the
- * TextLightbox as "File not found". The `/D:/x` URI-pathname spelling of a
- * drive path (#8726) is converted by the same helper.
- */
-function posixToWin32(p: string): string {
-  if (process.platform !== 'win32' || !p) return p;
-  return posixDrivePathToWin32(p);
-}
 
 function isPathAllowed(filePath: string): boolean {
   return isPathAllowedAgainst(filePath, SYSTEM_PATH_BLOCKLIST);
@@ -9571,82 +9554,7 @@ const registerIpcHandlers = () => {
     async (
       _event: Electron.IpcMainInvokeEvent,
       params: { filePath: string; allowFileTransfer?: boolean },
-    ): Promise<{
-      success: boolean;
-      error?: string;
-      /** 'oversize' = file > MAX_PREVIEW_MB; renderer should switch to Oversize body. */
-      reason?: 'oversize' | 'not_found' | 'forbidden' | 'read_failed';
-      data?: string;
-      transferRequired?: boolean;
-      size: number;
-      /** Preview cap in MB — surfaced so renderer can render dynamic copy
-       * ("exceeding the {limitMb} MB preview limit") without hard-coding. */
-      limitMb?: number;
-    }> => {
-      try {
-        // SDK on Windows emits POSIX-style file_path (`/e/AIWork/...`); convert
-        // to native Win32 (`E:\AIWork\...`) before any path checks or fs calls.
-        // No-op on Mac/Linux. See posixToWin32() above for context.
-        const filePath = posixToWin32(params.filePath);
-        // text-lightbox spec — F5 阈值。Surface MB constant so the value is
-        // single-sourced for both the byte comparison and the IPC response
-        // (renderer reads `limitMb` to render dynamic copy).
-        // 10MB:预览走同步全文读 + 主线程高亮渲染,再大会明显卡;附件走路径透传
-        // 不占这条预览成本(附件层已不在 renderer 做大小限制),两者解耦。
-        const MAX_PREVIEW_MB = TEXT_PREVIEW_LIMIT_MB;
-        const MAX_PREVIEW = MAX_PREVIEW_MB * 1024 * 1024;
-
-        if (!filePath || !path.isAbsolute(filePath)) {
-          return {
-            success: false,
-            error: 'Path must be absolute',
-            reason: 'forbidden',
-            size: 0,
-            limitMb: MAX_PREVIEW_MB,
-          };
-        }
-        if (!isPathAllowed(filePath)) {
-          return {
-            success: false,
-            error: '不允许访问该路径',
-            reason: 'forbidden',
-            size: 0,
-            limitMb: MAX_PREVIEW_MB,
-          };
-        }
-
-        let stat: fs.Stats;
-        try {
-          stat = await fs.promises.stat(filePath);
-        } catch {
-          return {
-            success: false,
-            error: 'File not found',
-            reason: 'not_found',
-            size: 0,
-            limitMb: MAX_PREVIEW_MB,
-          };
-        }
-        const size = stat.size;
-
-        if (size > MAX_PREVIEW) {
-          // Don't read the body — renderer will switch to Oversize view based
-          // on `reason: 'oversize'` and use `size` for the dynamic copy.
-          return { success: false, reason: 'oversize', size, limitMb: MAX_PREVIEW_MB };
-        }
-
-        const data = await fs.promises.readFile(filePath);
-        return textFilePreviewResult(data, params.allowFileTransfer === true);
-      } catch (err) {
-        return {
-          success: false,
-          error: err instanceof Error ? err.message : String(err),
-          reason: 'read_failed',
-          size: 0,
-          limitMb: 10,
-        };
-      }
-    },
+    ): Promise<TextFilePreviewResult> => readTextFilePreview(params, { isPathAllowed }),
   );
 
   // ── markdown-monorepo-resolve: smart relative-path resolver ──────────────

@@ -99,6 +99,7 @@ import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.js';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, readDeviceLinkInvokeSourceDevice, runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import { explicitPorts } from './agent/explicit-ports.js';
 import { listDir, mkdirP, statPath } from '../../desktop/src/main/fsBrowse/core.js';
+import { registerHostFileOpChannels, type HostDeviceLinkFileOpsPorts } from './device-link-file-ops.js';
 import { requireObject, requireString } from '../../desktop/src/main/utils/ipcValidate.js';
 import { createHostSessionActivityTracker } from './agent/session-status-activity.js';
 import { getHostNewMakerDefaults, getHostNewMakerDefaultsByVendor } from './agent/remote-draft-preferences.js';
@@ -369,6 +370,8 @@ export interface HostDeviceLinkPorts {
   ) => RemoteResourceProvider & { executionReady?(): boolean; dispose?(): void };
   /** Host Pi kernel management, exposed through the existing remote-resource protocol. */
   piKernel?: RemoteResourceProvider;
+  /** Host file/path/@-resource/file-browser remote op ports (device-link-file-ops.ts). */
+  fileOps?: HostDeviceLinkFileOpsPorts;
   companionControl?: {
     receiveVersion(): number;
     active(assertAccess: () => void): CompanionCloudControl | null;
@@ -667,6 +670,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const result = await mkdirP(requireString(obj.path, 'path'));
     assertCurrent();
     return result;
+  });
+  registerHostFileOpChannels(registry, {
+    ...deps.fileOps,
+    profileDir: deps.profileDir,
+    assertCurrent,
+    refuseWhileHeld,
   });
   registry.register(MAKER_INVOKE.SESSION_IN_TURN, ([sessionId]) => {
     assertCurrent();
