@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, parseRemoteResourceChangedPayload } from '@cindy/device-link';
@@ -16,7 +16,7 @@ import { BotPronounProvider } from './botPronounContext';
 import { BotSettings } from './BotsHomeView';
 import { BotSettingsTargetContext } from './botSettingsTarget';
 import { RemoteBotSettings } from './RemoteBotSettings';
-import { BotWallpaperSettings } from './BotWallpaperSettings';
+import { loadBotWallpaperSettings, preloadBotWallpaperSettings } from './botRoutePreload';
 import { botSettingsIcons } from './botSettingsIcons';
 import { useCompanionCloud } from './companionCloudStore';
 import { companionWallpaperKey } from './companionWallpaperKey';
@@ -45,6 +45,8 @@ type Support =
 
 /** Re-read trailing edge: a chat full of replies changes the teammate row constantly. */
 const REFRESH_DELAY_MS = 400;
+
+const LazyBotWallpaperSettings = lazy(loadBotWallpaperSettings);
 
 /**
  * Teammate settings for a teammate on another computer. The pages are the local ones (`BotSettings`);
@@ -117,7 +119,20 @@ function RemoteTeammateSettingsContent(props: Props) {
           backLabel={t('bots.settingsBack')}
           backProps={{ autoFocus: true }}
         />
-        <BotWallpaperSettings companionKey={wallpaperKey} />
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center py-8">
+              <Spinner
+                size={18}
+                className="text-[var(--text-tertiary)]"
+                role="status"
+                aria-label={t('ccAgent.common.loading')}
+              />
+            </div>
+          }
+        >
+          <LazyBotWallpaperSettings companionKey={wallpaperKey} />
+        </Suspense>
       </div>
     );
   }
@@ -135,7 +150,11 @@ function RemoteTeammateSettingsContent(props: Props) {
             : undefined}
           chevron
           autoFocus={restoreWallpaperFocus.current}
-          onFocus={() => { restoreWallpaperFocus.current = false; }}
+          onMouseEnter={preloadBotWallpaperSettings}
+          onFocus={() => {
+            restoreWallpaperFocus.current = false;
+            preloadBotWallpaperSettings();
+          }}
           onClick={() => setWallpaperOpen(true)}
         />
       </SettingsCard>

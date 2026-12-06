@@ -195,7 +195,7 @@ it('measures the latest window after its React commit when jumping out of histor
 // 测试价值
 // - 生产入口与可观察结果：真实 scrollToBottomSmooth 在消息流内未保存标注预览时
 //   保留历史窗口，不把持有预览的消息行裁掉；背景跳到底部不会静默卸载浮窗与笔迹。
-// - Bug／规则依据：#11952 round 34 review PRRT_kwDOTgdRUs6-BRkp、主人 2026-11-20
+// - Bug／规则依据：#11952 round 34 review PRRT_kwDOTgdRUs6-BRkp、用户 2026-11-20
 //   「预览窗浮在原界面之上，背景消息保持可读/可滚动」以及未保存标注守卫。
 // - 现有覆盖缺口：既有 jump 测试只验证切到尾窗后的测量高度，没有覆盖前景浮窗
 //   与历史窗口裁剪的冲突。

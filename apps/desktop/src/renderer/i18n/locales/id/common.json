@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "Konfirmasi penautan akun",
+    "bailianCodingNote": "Pastikan koneksi ini menggunakan Coding Plan dari akun Bailian yang baru saja digunakan untuk masuk. Kuota berasal dari akun yang ditautkan selama sesi ini.",
     "stepFunPlan": {
       "allowance": "Kuota paket",
       "resetsAt": "Reset pada {{at}}",
@@ -858,6 +860,10 @@
       "focus": {
         "clear": "Lihat semua",
         "only": "Hanya {{name}}"
+      },
+      "col": {
+        "unitPrice": "Harga gabungan/MTok",
+        "unitPriceTooltip": "Hanya penggunaan yang punya perkiraan biaya: perkiraan biaya ÷ token (termasuk baca dan tulis cache), per sejuta token. Tingkat cache hit yang lebih tinggi biasanya menurunkannya."
       },
       "byParty": {
         "title": "Per orang",
@@ -13576,7 +13582,7 @@
       },
       "migrationPending": "Sebagian riwayat lama masih diunggah. Akan dicoba lagi secara otomatis; obrolan grup ini tetap bisa dipakai.",
       "memberSeparator": ", ",
-      "ownerOf": "Pemilik {{name}}",
+      "ownerOf": "Bersama {{name}}",
       "elapsed": {
         "seconds": "{{count}} detik",
         "minutes": "{{count}} menit",
@@ -20379,6 +20385,16 @@
         "unresolvedLabel": "Komentar review yang belum selesai",
         "checks": "Pemeriksaan",
         "following": "Ditindaklanjuti",
+        "comments": "Komentar",
+        "unresolvedCount": "{{count}} belum selesai",
+        "approvals": "Persetujuan",
+        "running": "Berjalan",
+        "queued": "Dalam antrean",
+        "review": {
+          "approved": "Disetujui",
+          "changesRequested": "Perubahan diminta",
+          "reviewRequired": "Perlu ditinjau"
+        },
         "checksTotal": "Total {{count}}",
         "failed": "Gagal",
         "passed": "Lulus",

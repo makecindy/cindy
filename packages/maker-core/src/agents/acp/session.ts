@@ -2416,7 +2416,7 @@ export class AcpSession {
       if (!this.turn) this.armOpenToolCap();
       return;
     }
-    this.backgroundPermission = turn.cancelTimer || 'error' in outcome || outcome.stopReason === 'cancelled'
+    this.backgroundPermission = turn.cancelTimer || 'error' in outcome || outcome.stopReason === 'cancelled' || outcome.stopReason === 'refusal'
       ? null
       : { permissionTurnId: turn.permissionTurnId, gate: turn.gate };
     // Turn-closing events belong to the turn that just ended, so they are not tagged background.

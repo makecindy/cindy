@@ -143,20 +143,23 @@ export async function scopeAuthorizesDirectory(scope: OwnerWorktreeScope, dir: s
   return (await resolveOwnedDirectory(dir, scope)) !== null;
 }
 
+/** Wire shape of the locked v1 Host worktree read channels (`worktree:get-for-session` / `worktree:list-all`). */
+export type HostWorktreeMeta = Omit<WorktreeMeta, 'multiboxWarnings'>;
+
 /** The wire shape, so a record from another writer cannot leak extra keys through this channel. */
 const WORKTREE_META_KEYS = [
   'sessionId', 'name', 'path', 'baseRepo', 'branch', 'sourceBranch', 'createdAt', 'generation',
   'recoveryKey', 'quarantinePath', 'backgroundCheckoutPending', 'ephemeral', 'multibox', 'multiboxEnv',
   'pendingSessionTransfer', 'ownerStamp',
-] as const;
+] as const satisfies readonly (keyof HostWorktreeMeta)[];
 
-function wireWorktreeMeta(meta: WorktreeMeta): WorktreeMeta {
+function wireWorktreeMeta(meta: WorktreeMeta): HostWorktreeMeta {
   const copy: Record<string, unknown> = {};
   for (const key of WORKTREE_META_KEYS) {
     const value = (meta as unknown as Record<string, unknown>)[key];
     if (value !== undefined) copy[key] = value;
   }
-  return copy as unknown as WorktreeMeta;
+  return copy as unknown as HostWorktreeMeta;
 }
 
 /**
@@ -170,7 +173,7 @@ export function projectWorktreeRegistry(
   entries: readonly WorktreeMeta[],
   scope: OwnerWorktreeScope,
   currentOwner: OwnerStampLike,
-): WorktreeMeta[] {
+): HostWorktreeMeta[] {
   const ownerId = currentOwner.dataOwnerId;
   if (!ownerId) return [];
   return entries.filter((meta) => {

@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "Confirmar associação da conta",
+    "bailianCodingNote": "Confirme que esta ligação usa o Coding Plan da conta Bailian em que iniciou sessão. A quota vem da conta associada nesta sessão.",
     "stepFunPlan": {
       "allowance": "Quota do plano",
       "resetsAt": "Repõe em {{at}}",
@@ -867,6 +869,10 @@
       "focus": {
         "clear": "Mostrar tudo",
         "only": "Mostrar apenas {{name}}"
+      },
+      "col": {
+        "unitPrice": "Preço médio/MTok",
+        "unitPriceTooltip": "Apenas a utilização com valor estimado: valor estimado ÷ tokens (incluindo leituras e escritas de cache), por milhão de tokens. Uma taxa de acerto de cache maior costuma reduzi-lo."
       },
       "byParty": {
         "title": "Por pessoa",
@@ -13712,7 +13718,7 @@
       },
       "migrationPending": "Parte do histórico anterior ainda está a ser carregada. Será efetuada uma nova tentativa automaticamente; esta conversa continua disponível.",
       "memberSeparator": ", ",
-      "ownerOf": "Proprietário de {{name}}",
+      "ownerOf": "Com {{name}}",
       "elapsed": {
         "seconds": "{{count}} s",
         "minutes": "{{count}} min",
@@ -20654,6 +20660,16 @@
         "unresolvedLabel": "Discussões de revisão por resolver",
         "checks": "Verificações",
         "following": "A acompanhar",
+        "comments": "Comentários",
+        "unresolvedCount": "{{count}} por resolver",
+        "approvals": "Aprovações",
+        "running": "Em execução",
+        "queued": "Em fila",
+        "review": {
+          "approved": "Aprovado",
+          "changesRequested": "Alterações pedidas",
+          "reviewRequired": "Revisão necessária"
+        },
         "checksTotal": "{{count}} no total",
         "failed": "Falhas",
         "passed": "Aprovadas",

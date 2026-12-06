@@ -1590,7 +1590,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       },
       authorizationScheme: () => (getActiveSelfHostedRelay() ? 'CindyRelay' : 'Bearer'),
       // 自建中转的设备签名(docs/self-hosted-relay-plan.md §16);官方中转返回 null。
-      // 收到的消息在分发前核对主人签发的设备证书与帧签名，防止中转替换权限请求的展示内容。
+      // 收到的消息在分发前核对拥有者签发的设备证书与帧签名，防止中转替换权限请求的展示内容。
       frameAuth: currentSelfHostedRelayFrameAuth,
       transportCapabilities: () => isMobileAgentNetActive() ? ['agent-net-node-v2'] : [],
       transportAttestation: mobileAgentNetTransportProof,

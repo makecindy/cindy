@@ -142,11 +142,11 @@ export function createGithubReadService(statusService: PrStatusService): GithubR
         prepared = { key, at: observedAt, pages };
         seeds.set(key, prepared);
       },
-      details: (pr, kind, head, base, refresh) => {
+      details: (pr, kind, head, base, refresh, view) => {
         const key = `${transportScope}:${pr.owner}/${pr.repo}#${pr.prNumber}:${head}`;
         const cached = prepared?.key === key ? prepared : !refresh ? seeds.get(key) : undefined;
         const seed =
-          cached && cached.at + 60_000 > Date.now()
+          !view && cached && cached.at + 60_000 > Date.now()
             ? structuredClone(cached.pages[kind])
             : undefined;
         return readGithubDetails({
@@ -158,6 +158,7 @@ export function createGithubReadService(statusService: PrStatusService): GithubR
           head,
           base,
           refresh,
+          view,
           seed,
           seedObservedAt: seed ? cached?.at : undefined,
         });

@@ -44,6 +44,7 @@ vi.mock('react-native', () => {
     return style as Record<string, unknown>;
   };
   return {
+    Animated: { Value: class {}, View: () => null },
     Alert: { alert: (message: string) => h.alert?.(message) },
     AppState: Object.assign(h.appState, {
       addEventListener: (_event: string, listener: (state: string) => void) => {
@@ -68,6 +69,14 @@ vi.mock('react-native', () => {
     },
   };
 });
+vi.mock('@/hooks/useLoopingAnimation', () => ({ useLoopingAnimation: () => false }));
+vi.mock('@/session/CompanionSheet', () => ({
+  CompanionSheet: ({ visible, title, children, onClose, onClosed }: any) => visible
+    ? el('section', { role: 'dialog', 'aria-label': title }, children,
+        el('button', { onClick: () => { onClose(); onClosed(); } }, 'close'))
+    : null,
+}));
+vi.mock('@/session/sessionDurationFormat', () => ({ formatLocalizedSeconds: (n: number) => Math.floor(n) + 's' }));
 vi.mock('lucide-react-native', () => ({
   Check: () => el('i', { 'data-glyph': 'check' }),
   CircleX: () => el('i', { 'data-glyph': 'failed' }),
@@ -144,6 +153,15 @@ beforeEach(() => {
   h.openURL = vi.fn(async () => undefined);
   h.alert = vi.fn();
   h.invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+    if (channel === 'git-context:github-read') {
+      const [{ method, args: request }] = args as [{ method: string; args: { kind: string } }];
+      if (method !== 'get_pr_details') throw new Error('unexpected detail method');
+      const items = request.kind === 'checks'
+        ? [{ id: 'run', name: 'build', status: 'IN_PROGRESS', startedAt: '2026-12-04T23:59:58Z',
+            detailsUrl: 'https://github.com/o/r/actions/runs/5' }]
+        : [{ author: { login: 'sam' }, state: 'APPROVED' }];
+      return { ok: true, items, has_more: false };
+    }
     if (channel === 'git-context:pr-refs:list') return h.refs;
     if (channel === 'git-context:pr-status') {
       const queries = (args[0] as { queries: PrIdentity[] }).queries;
@@ -253,11 +271,37 @@ describe('SessionPrStrip', () => {
     h.refs = [ref(7), ref(8, { provider: 'gitlab', host: 'gitlab.example.com', owner: 'group/sub', repo: 'web', url: '' })];
     await renderStrip();
     await act(async () => { card('pr-7').click(); });
+    expect(h.openURL).not.toHaveBeenCalled();
+    const open = () => (node.querySelector('[data-testid="session.prDetails.open"]') as HTMLElement).click();
+    expect(node.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('o/r #7');
+    await act(async () => { open(); });
     expect(h.openURL).toHaveBeenCalledWith('https://github.com/o/r/pull/7');
     vi.mocked(h.openURL!).mockRejectedValueOnce(new Error('no handler'));
+    await act(async () => { (node.querySelector('[role="dialog"] button:last-child') as HTMLElement).click(); });
     await act(async () => { card('pr-8').click(); });
+    await act(async () => { open(); });
     expect(h.openURL).toHaveBeenLastCalledWith('https://gitlab.example.com/group/sub/web/-/merge_requests/8');
     expect(h.alert).toHaveBeenCalledWith('devices.glance.openFailed');
+  });
+
+  it('reads only checks and reviews on tap, ticks elapsed time and keeps the open link inside the associated repo', async () => {
+    h.refs = [ref(43)];
+    h.statuses.set(43, { commentCount: 13, unresolvedCount: 2, baseBranch: 'main',
+      checks: { total: 1, pending: 1, passed: 0, skipped: 0, failed: 0 } });
+    await renderStrip();
+    const detailRequests = () => vi.mocked(h.invoke!).mock.calls.filter(([, channel]) => channel === 'git-context:github-read');
+    expect(detailRequests()).toEqual([]);
+    await act(async () => { card('pr-43').click(); });
+    expect(detailRequests().map(([device, , args]) => [device, (args[0] as { args: { kind: string } }).args.kind]))
+      .toEqual([['dev-1', 'checks'], ['dev-1', 'reviews']]);
+    const dialog = node.querySelector('[role="dialog"]')!;
+    for (const part of ['Title 43', 'b → main', 'build', '2s', '13 · ', 'sam']) expect(dialog.textContent).toContain(part);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(dialog.textContent).toContain('3s');
+    const check = [...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('build'))!;
+    await act(async () => { check.click(); });
+    expect(h.openURL).toHaveBeenCalledWith('https://github.com/o/r/actions/runs/5');
+    expect(detailRequests()).toHaveLength(2);
   });
 
   it('stops re-querying merged PRs on later polls but keeps checking the rest', async () => {
