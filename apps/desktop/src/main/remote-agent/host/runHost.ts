@@ -4378,8 +4378,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         assertGeneration();
         const registered = runs.get(key(controller, runId));
         if (registered && startingRuns.has(registered)) fail('REMOTE_AGENT_BUSY', 'Worker provider run is starting');
+        // A run that never kept a native handle has nothing left to close. A pinned confirmation is terminal:
+        // a denied open may otherwise retry the same runId after the executor has recorded the archive.
         if (generation.outcome === 'startup-ended' || generation.outcome === 'denied') {
-          if (request.runId) fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run did not finish a native close');
+          if (request.runId) generation.outcome = 'startup-ended';
           return { sessionId: request.sessionId, runId, startupEnded: true };
         }
         if (generation.outcome === 'closed') return { sessionId: request.sessionId, runId, runtimeClosed: true };
