@@ -1489,7 +1489,15 @@ export function loadControlledPluginEngines(
   }
   const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
   const existing = controlledInFlight.get(key);
-  if (existing) return existing;
+  if (existing) {
+    // 这次调用只是搭上在途的那一条（例如连接代次前进后 hook 重跑）。它若失败，不会再有下一次
+    // 失效来触发重读，目录就一直不算落定、新建页停在「读取中」；所以排一次补读，由 finally 在
+    // 它结束后统一调度（#14511 审查 P2）。
+    if (!hasSettledControlledPluginEngineCatalogue(controlledDeviceId, agentDeviceId)) {
+      controlledRereadAfterInFlight.add(key);
+    }
+    return existing;
+  }
   const now = Date.now();
   const lastRead = controlledLastReadAt.get(key) ?? 0;
   const stale = isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId);
@@ -1548,7 +1556,7 @@ export function loadControlledPluginEngines(
             if (
               isMobileAuthOwnerCurrent(owner)
               && checkActive()
-              && isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)
+              && !hasSettledControlledPluginEngineCatalogue(controlledDeviceId, agentDeviceId)
             ) {
               void loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
             }
