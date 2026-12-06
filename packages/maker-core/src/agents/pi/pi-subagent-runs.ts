@@ -825,6 +825,14 @@ function isState(value: unknown): value is PiSubagentRunState {
     || value === 'stopped';
 }
 
+function hasTaskIdentity(value: unknown): value is Pick<PiSubagentTaskStatus, 'childId' | 'sessionId' | 'agent'> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const task = value as Record<string, unknown>;
+  return typeof task.childId === 'string' && task.childId.length > 0
+    && typeof task.sessionId === 'string' && task.sessionId.length > 0
+    && typeof task.agent === 'string' && task.agent.length > 0;
+}
+
 function parseUsageSegments(raw: unknown): PiSubagentUsageSegmentStatus[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const segments: PiSubagentUsageSegmentStatus[] = [];
@@ -864,20 +872,12 @@ function parseStatus(value: unknown, expectedRunId: string): PiSubagentRunStatus
   if (!Array.isArray(raw.tasks)) return null;
   const tasks: PiSubagentTaskStatus[] = [];
   for (const value of raw.tasks) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-    const task = value as Record<string, unknown>;
-    if (
-      typeof task.childId !== 'string'
-      || !task.childId
-      || typeof task.sessionId !== 'string'
-      || !task.sessionId
-      || typeof task.agent !== 'string'
-      || !task.agent
-      || !isState(task.status)
-    ) return null;
+    if (!hasTaskIdentity(value)) return null;
+    const task = value as PiSubagentTaskStatus;
+    if (!isState(task.status)) return null;
     const taskSegments = parseUsageSegments(task.usageSegments);
     tasks.push({
-      ...(value as PiSubagentTaskStatus),
+      ...task,
       ...(taskSegments !== undefined ? { usageSegments: taskSegments } : {}),
     });
   }
@@ -894,7 +894,7 @@ function isTransientFileShareError(error: unknown): boolean {
   return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
 }
 
-async function readSmallJsonOnce(file: string): Promise<unknown> {
+async function readSmallJsonOnce(file: string): Promise<{ value: unknown; mtimeMs: number }> {
   const preflight = await fs.lstat(file);
   if (preflight.isSymbolicLink() || !preflight.isFile() || preflight.size > MAX_STATUS_BYTES) {
     throw new Error('oversized, linked, or non-file subagent status');
@@ -919,11 +919,11 @@ async function readSmallJsonOnce(file: string): Promise<unknown> {
       used += bytesRead;
     }
     if (used > stat.size) throw new Error('subagent status changed size while reading');
-    return JSON.parse(buffer.toString('utf8', 0, used)) as unknown;
+    return { value: JSON.parse(buffer.toString('utf8', 0, used)) as unknown, mtimeMs: stat.mtimeMs };
   } finally { await handle.close(); }
 }
 
-async function readSmallJson(file: string): Promise<unknown> {
+async function readSmallJsonWithMtime(file: string): Promise<{ value: unknown; mtimeMs: number }> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await readSmallJsonOnce(file);
@@ -935,6 +935,10 @@ async function readSmallJson(file: string): Promise<unknown> {
       ));
     }
   }
+}
+
+async function readSmallJson(file: string): Promise<unknown> {
+  return (await readSmallJsonWithMtime(file)).value;
 }
 
 export function isPiSubagentTerminal(state: PiSubagentRunState): boolean {
@@ -2707,12 +2711,15 @@ function isResumeConfig(value: unknown, runId: string): value is ResumeRunnerCon
   return raw.version === 1
     && raw.runId === runId
     && typeof raw.taskId === 'string'
+    && raw.taskId.length > 0
     && typeof raw.parentSessionId === 'string'
+    && raw.parentSessionId.length > 0
     && typeof raw.cwd === 'string'
     && typeof raw.binary === 'string'
     && Array.isArray(raw.tasks)
     && raw.tasks.length > 0
-    && raw.tasks.length <= 8;
+    && raw.tasks.length <= 8
+    && raw.tasks.every(hasTaskIdentity);
 }
 
 /** Launch/stop gave up waiting for exit; disk must stay non-terminal so sweep can still signal. */
@@ -3352,6 +3359,7 @@ interface CorruptRecoveryCandidate {
   identities: string[];
   config: ResumeRunnerConfig & Record<string, unknown>;
   corruption: CorruptStatusInspection;
+  startedAt: number;
 }
 
 /**
@@ -3447,12 +3455,13 @@ async function inspectCorruptRunWithoutReceipt(
   startTimeMemo?: ProcessStartTimeMemo,
 ): Promise<{ skipForeign: true } | { skipForeign: false; candidate: CorruptRecoveryCandidate } | null> {
   const runDir = path.join(root, runId);
-  let rawConfig: unknown;
+  let snapshot: Awaited<ReturnType<typeof readSmallJsonWithMtime>>;
   try {
-    rawConfig = await readSmallJson(path.join(runDir, 'config.json'));
+    snapshot = await readSmallJsonWithMtime(path.join(runDir, 'config.json'));
   } catch {
     return null;
   }
+  const { value: rawConfig, mtimeMs } = snapshot;
   if (
     !isResumeConfig(rawConfig, runId)
     || rawConfig.parentSessionId !== path.basename(root)
@@ -3491,6 +3500,9 @@ async function inspectCorruptRunWithoutReceipt(
       identities: [runId, ...config.tasks.map((task) => task.sessionId)],
       config,
       corruption,
+      // Each generation writes its own config once at launch. Its timestamp
+      // survives recovery, unlike the directory mtime after a quarantine rename.
+      startedAt: finiteNonNegative(mtimeMs) ? Math.floor(mtimeMs) : 0,
     },
   };
 }
@@ -3509,17 +3521,6 @@ async function quarantineAndRecoverCorruptStatus(
     const now = Date.now();
     const backupFileName = `status.json.corrupt-${now}-${randomUUID().slice(0, 8)}`;
     const backupFile = path.join(runDir, backupFileName);
-    await fs.rename(statusFile, backupFile);
-    let fallbackStartedAt = now;
-    if (finiteNonNegative(candidate.config.startedAt)) {
-      fallbackStartedAt = Math.floor(candidate.config.startedAt);
-    } else {
-      try {
-        fallbackStartedAt = Math.floor((await fs.stat(runDir)).mtimeMs);
-      } catch {
-        // best effort
-      }
-    }
     const recoveryError =
       'PI Subagent status file was damaged after an unexpected interruption and backed up because no matching runner or child process was running.';
     const recoveredStatus: PiSubagentRunStatus = {
@@ -3534,7 +3535,7 @@ async function quarantineAndRecoverCorruptStatus(
       state: 'failed',
       ...(typeof candidate.config.title === 'string' ? { title: candidate.config.title } : {}),
       ...(typeof candidate.config.description === 'string' ? { description: candidate.config.description } : {}),
-      startedAt: fallbackStartedAt,
+      startedAt: candidate.startedAt,
       updatedAt: now,
       endedAt: now,
       tasks: candidate.config.tasks.map((task) => ({
@@ -3547,6 +3548,9 @@ async function quarantineAndRecoverCorruptStatus(
         endedAt: now,
       })),
     };
+    if (!parseStatus(recoveredStatus, runId)
+      || Buffer.byteLength(JSON.stringify(recoveredStatus)) + 1 > MAX_STATUS_BYTES) return false;
+    await fs.rename(statusFile, backupFile);
     try {
       await writeAtomicJson(statusFile, recoveredStatus);
     } catch {
@@ -3704,10 +3708,8 @@ async function terminalResultProcessIdentities(
       const task = value as Record<string, unknown>;
       if (typeof task.childId !== 'string' || !task.childId || seen.has(task.childId)) return false;
       seen.add(task.childId);
-      const expected = config.tasks.find((candidate) => candidate?.childId === task.childId);
+      const expected = config.tasks.find((candidate) => candidate.childId === task.childId);
       return expected !== undefined
-        && typeof expected.sessionId === 'string' && expected.sessionId.length > 0
-        && typeof expected.agent === 'string' && expected.agent.length > 0
         && task.sessionId === expected.sessionId && task.agent === expected.agent
         && isState(task.status) && isPiSubagentTerminal(task.status);
     });

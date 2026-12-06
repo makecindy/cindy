@@ -1,4 +1,4 @@
-import { appendFile, chmod, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -2069,6 +2069,59 @@ describe('PI durable subagent run store', () => {
 
           const entries = await readdir(dir);
           expect(entries.some((name) => name.startsWith('status.json.corrupt-'))).toBe(false);
+        });
+
+        it.each([
+          { childId: undefined, sessionId: 'previous-generation-session', agent: 'scout' },
+          { childId: 'child-1', sessionId: { invalid: true }, agent: 'scout' },
+          { childId: 'child-1', sessionId: 'previous-generation-session', agent: undefined },
+        ])('does not authorize handover or replace status with invalid task identities (%j)', async (task) => {
+          usePlatform('win32');
+          const payload = Buffer.alloc(32);
+          const { agentHome, dir } = await crashedRunHome(
+            (runDir) => writeFile(path.join(runDir, 'status.json'), payload),
+            { tasks: [task] },
+          );
+
+          await expect(stopAllPiSubagentRunsForExit(agentHome, 0, {
+            hostPid: process.pid,
+            killUnresponsiveRunners: true,
+          })).resolves.toBe(false);
+          expect(await readFile(path.join(dir, 'status.json'))).toEqual(payload);
+          expect((await readdir(dir)).filter((name) => name.startsWith('status.json.corrupt-'))).toEqual([]);
+        });
+
+        it('does not replace a completed newer generation with the recovered older generation', async () => {
+          usePlatform('win32');
+          const { agentHome, root, dir, config } = await crashedRunHome(
+            (runDir) => writeFile(path.join(runDir, 'status.json'), Buffer.alloc(32)),
+          );
+          const now = Math.floor(Date.now() / 1000) * 1000;
+          const oldLaunch = new Date(now - 60_000);
+          await utimes(path.join(dir, 'config.json'), oldLaunch, oldLaunch);
+          const newerRunId = '123e4567-e89b-42d3-a456-426614174077';
+          await writeStatus(root, {
+            version: 1,
+            runId: newerRunId,
+            taskId: config.taskId,
+            parentSessionId: config.parentSessionId,
+            runnerInstanceId: 'resumed-runner',
+            startedAt: now - 40_000,
+            updatedAt: now - 20_000,
+            state: 'completed',
+            tasks: [{ ...config.tasks[0]!, childId: `${newerRunId}-1`, status: 'completed' }],
+          });
+
+          await expect(stopAllPiSubagentRunsForExit(agentHome, 0, {
+            hostPid: process.pid,
+            killUnresponsiveRunners: true,
+          })).resolves.toBe(true);
+          const latest = [];
+          for await (const run of scanPiSubagentRuns(root, { latestPerTask: true })) latest.push(run);
+          expect(latest).toEqual([expect.objectContaining({ runId: newerRunId, state: 'completed' })]);
+          expect(await listPiSubagentRuns(root)).toContainEqual(expect.objectContaining({
+            runId, state: 'failed', startedAt: oldLaunch.getTime(),
+          }));
         });
       });
 

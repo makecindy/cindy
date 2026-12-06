@@ -11830,7 +11830,7 @@
     },
     "subagentBoundary": {
       "title": "Sous-tâche en arrière-plan à vérifier",
-      "subtitle": "Cindy a mis en pause le changement de compte car une sous-tâche est peut-être encore active ou son fichier d’état est endommagé.",
+      "subtitle": "Cindy a mis en pause le changement de compte car une sous-tâche est peut-être encore en cours d'exécution ou son fichier d’état est endommagé.",
       "intro": "Pour protéger vos données et identifiants, Cindy vérifie que les sous-tâches locales en arrière-plan sont arrêtées avant toute connexion ou passage en mode local.",
       "stepRetry": "Attendez la fin des sous-tâches actives ou redémarrez Cindy puis réessayez.",
       "stepBackup": "Si cela fait suite à un plantage ou une coupure de courant, ouvrez le dossier des sous-tâches, sauvegardez le dossier endommagé ailleurs et déplacez-le hors du répertoire avant de réessayer.",
