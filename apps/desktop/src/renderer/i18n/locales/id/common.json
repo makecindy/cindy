@@ -18825,6 +18825,24 @@
       "zoomIn": "Perbesar",
       "close": "Tutup"
     },
+    "svg": {
+      "preview": "Pratinjau",
+      "source": "Kode sumber",
+      "copy": "Salin",
+      "copied": "Disalin",
+      "viewOriginal": "Lihat gambar asli",
+      "lossyHint": "Beberapa efek tidak ditampilkan. Lihat gambar asli.",
+      "unsupported": "Tidak dapat ditampilkan sebagai gambar",
+      "background": "Latar",
+      "backgroundLight": "Terang",
+      "backgroundDark": "Gelap",
+      "backgroundChecker": "Papan catur",
+      "fit": "Sesuaikan jendela",
+      "actualSize": "1:1",
+      "download": "Unduh",
+      "zoomIn": "Perbesar",
+      "zoomOut": "Perkecil"
+    },
     "lightbox": {
       "pathCopied": "Path disalin",
       "copied": "Disalin",

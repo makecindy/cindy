@@ -19,6 +19,7 @@ import { InlineVideoPlayer } from './InlineVideoPlayer';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { richVisualStyle, splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { RichAnswer } from './RichAnswer';
+import { SvgFenceBlock } from './SvgFenceBlock';
 import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
@@ -7010,6 +7011,15 @@ function MarkdownBodyBase({
             />
           ) : null}
         </View>
+      );
+    }
+    if (block.type === 'svg') {
+      return (
+        <SvgFenceBlock
+          key={block.key}
+          text={block.text}
+          source={renderSingleBlock({ type: 'code', key: `${block.key}:source`, language: 'svg', text: block.text })}
+        />
       );
     }
     if (block.type === 'math') {

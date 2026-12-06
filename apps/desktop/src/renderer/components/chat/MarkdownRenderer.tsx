@@ -129,6 +129,7 @@ import { ChatVideoView } from './ChatVideoView';
 import { isManagedMarkdownVideoUrl, markdownMediaFilename } from './markdownMedia';
 import { MarkdownDiffBlock } from './MarkdownDiffBlock';
 import { MarkdownMermaidBlock } from './MarkdownMermaidBlock';
+import { MarkdownSvgBlock, openTrailingSvgFenceBody } from './MarkdownSvgBlock';
 import { MarkdownCarouselBlock } from './MarkdownCarouselBlock';
 import { isCarouselFenceLanguage } from '@cindy/maker-shared/markdown-carousel';
 import { TextLightbox } from './lazyPreviewLightboxes';
@@ -173,6 +174,13 @@ function isMermaidCodeChild(child: ReactNode): boolean {
   if (!isValidElement(child)) return false;
   const className = (child.props as { className?: string })?.className ?? '';
   return /\b(language-)?mermaid\b/.test(className);
+}
+
+/** Only a ```svg fence (the `language-svg` class) becomes a drawing; bare `<svg>` text stays text. */
+function isSvgCodeChild(child: ReactNode): boolean {
+  if (!isValidElement(child)) return false;
+  const className = (child.props as { className?: string })?.className ?? '';
+  return /(?:^|\s)language-svg(?:\s|$)/i.test(className);
 }
 
 function isCarouselCodeChild(child: ReactNode): boolean {
@@ -393,6 +401,11 @@ const baseComponents: Components = {
         .props.children;
       const raw = nodeToText(codeChildren);
       return <MarkdownMermaidBlock raw={raw} />;
+    }
+    if (isSvgCodeChild(firstChild)) {
+      const codeChildren = (firstChild as { props: { children?: ReactNode } })
+        .props.children;
+      return <MarkdownSvgBlock raw={nodeToText(codeChildren)} />;
     }
 
     return <CodeBlockPre {...props}>{children}</CodeBlockPre>;
@@ -1482,6 +1495,17 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
 }: MarkdownRendererProps) {
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
   const throttledContent = content;
+  // The parsed tree cannot tell an open svg fence from a closed one: the streaming
+  // repair appends the closing fence, so both render the same chunk text and the
+  // memoized chunk would never redraw. Track the open fence body from the original
+  // text; the boolean joins the components deps so closing the fence re-renders.
+  const openSvgBody = useMemo(
+    () => (isStreaming ? openTrailingSvgFenceBody(throttledContent) : null),
+    [isStreaming, throttledContent],
+  );
+  const openSvgBodyRef = useRef<string | null>(null);
+  openSvgBodyRef.current = openSvgBody;
+  const svgFenceOpen = openSvgBody !== null;
   const remarkPlugins = useMemo(() => {
     const plugins = allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS;
     return preserveGroupMessageLines ? [...plugins, remarkGroupMessageLines] : plugins;
@@ -1608,6 +1632,12 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
           const codeChildren = (firstChild as { props: { children?: ReactNode } }).props.children;
           const raw = nodeToText(codeChildren);
           return <MarkdownMermaidBlock raw={raw} streaming={isStreaming} />;
+        }
+        if (isSvgCodeChild(firstChild)) {
+          const codeChildren = (firstChild as { props: { children?: ReactNode } }).props.children;
+          const raw = nodeToText(codeChildren);
+          const openBody = svgFenceOpen ? openSvgBodyRef.current : null;
+          return <MarkdownSvgBlock raw={raw} open={openBody !== null && openBody.trimEnd() === raw.trimEnd()} />;
         }
         const basePre = baseComponents.pre;
         return basePre
@@ -1823,6 +1853,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       setLightboxSrc,
       sessionFileCtx.localConfirmed,
       remoteDeviceImageText,
+      svgFenceOpen,
     ],
   );
   const markdownRootRef = useRef<HTMLDivElement>(null);

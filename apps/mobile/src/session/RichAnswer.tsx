@@ -126,7 +126,7 @@ import { useSessionQuickSend } from './SessionQuickSendContext';
 import { useSessionPluginCall } from './SessionPluginCallContext';
 import type { ChatFilePathContextValue } from './chatFilePathContext';
 
-const richPalette = (colors: ThemeColors): RichPalette => ({
+export const richPalette = (colors: ThemeColors): RichPalette => ({
   primary: colors.textPrimary,
   secondary: colors.textSecondary,
   tertiary: colors.textTertiary,
@@ -878,7 +878,8 @@ function RichDocumentView({
     </View>
   );
 }
-function AnswerVector({
+/** Native drawing of a cindy-ui `svg` node; ```svg fences draw through it too (SvgFenceBlock). */
+export function AnswerVector({
   node,
   palette,
   style,

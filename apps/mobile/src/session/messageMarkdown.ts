@@ -1,6 +1,7 @@
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { normalizeMathDelimiters } from '@cindy/maker-shared/math-markdown';
 import { isCarouselFenceLanguage, splitCarouselSlides } from '@cindy/maker-shared/markdown-carousel';
+import { isSvgFenceLanguage } from '@cindy/maker-shared/svg-to-rich-vector';
 import {
   BARE_HTTP_URL_RE_SOURCE,
   clipBareHttpAutolinkText,
@@ -49,6 +50,7 @@ export type MobileMarkdownBlock =
   | { type: 'list_item'; key: string; srcLine?: number; ordered: boolean; marker: string; depth?: number; checked?: boolean; inlines: MobileMarkdownInline[] }
   | { type: 'table'; key: string; srcLine?: number; header: MobileMarkdownInline[][]; rows: MobileMarkdownTableRow[] }
   | { type: 'mermaid'; key: string; srcLine?: number; text: string }
+  | { type: 'svg'; key: string; srcLine?: number; text: string }
   | { type: 'math'; key: string; srcLine?: number; text: string }
   | { type: 'carousel'; key: string; srcLine?: number; slides: MobileMarkdownBlock[][]; raw: string }
   | { type: 'code'; key: string; srcLine?: number; language?: string; text: string };
@@ -224,7 +226,7 @@ export function parseMobileMarkdownDocument(
     endLineExclusive: number,
   ): void => {
     if (block.type !== 'list_item' && listIndents.length) {
-      const contextEnd = block.type === 'code' || block.type === 'mermaid' || block.type === 'math' || block.type === 'carousel'
+      const contextEnd = block.type === 'code' || block.type === 'mermaid' || block.type === 'svg' || block.type === 'math' || block.type === 'carousel'
         ? startLine + 1
         : endLineExclusive;
       let indent = Infinity;
@@ -686,6 +688,7 @@ export function collectMobileMarkdownImages(
           block.slides.forEach(visitBlocks);
           break;
         case 'mermaid':
+        case 'svg':
         case 'math':
         case 'code':
           break;
@@ -1064,6 +1067,15 @@ function buildCodeBlock(
     return {
       type: 'mermaid',
       key: `mermaid:${code.start + lineOffset}:${blockIndex}`,
+      ...(withSrc ? { srcLine: code.start + lineOffset } : {}),
+      text,
+    };
+  }
+  // 与 mermaid / math 同口径:fence 闭合前当普通代码,闭合后才升级成图。
+  if (closed && isSvgFenceLanguage(normalized.language)) {
+    return {
+      type: 'svg',
+      key: `svg:${code.start + lineOffset}:${blockIndex}`,
       ...(withSrc ? { srcLine: code.start + lineOffset } : {}),
       text,
     };

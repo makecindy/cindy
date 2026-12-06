@@ -218,6 +218,7 @@ export function layoutConversationShareRichBody(
     } else if (
       value.type === "code" ||
       value.type === "mermaid" ||
+      value.type === "svg" ||
       value.type === "math"
     ) {
       const top = cursor;

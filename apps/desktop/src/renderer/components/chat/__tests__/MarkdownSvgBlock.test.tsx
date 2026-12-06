@@ -1,0 +1,155 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+import { MarkdownRenderer } from '../MarkdownRenderer';
+import { MarkdownSvgBlock, isOpenTrailingSvgFence } from '../MarkdownSvgBlock';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const FLOWCHART = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60">
+  <title>Two steps</title>
+  <rect x="5" y="5" width="80" height="50" fill="#E3F2FD" stroke="#1976D2"/>
+  <text x="45" y="35" text-anchor="middle">A</text>
+  <line x1="85" y1="30" x2="115" y2="30" stroke="#333"/>
+  <rect x="115" y="5" width="80" height="50" fill="none" stroke="#333"/>
+</svg>`;
+const HOSTILE = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" onload="alert(1)"><script>alert(2)</script><rect width="5" height="5"/></svg>`;
+const LOSSY = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="5" height="5" filter="url(#f)"/></svg>`;
+
+const drawing = (container: HTMLElement) => container.querySelector('svg[data-chat-rich-svg]');
+
+describe('isOpenTrailingSvgFence', () => {
+  it('is true only for the trailing svg fence that has not closed', () => {
+    expect(isOpenTrailingSvgFence('text\n```svg\n<svg>', '<svg>')).toBe(true);
+    expect(isOpenTrailingSvgFence('```svg\n<svg></svg>\n```', '<svg></svg>')).toBe(false);
+    expect(isOpenTrailingSvgFence('```svg\n<svg></svg>\n```\nmore\n```js\nx', '<svg></svg>')).toBe(false);
+    expect(isOpenTrailingSvgFence('```js\nx', 'x')).toBe(false);
+  });
+});
+
+describe('MarkdownSvgBlock', () => {
+  it('shows source while the fence is open', () => {
+    const { container } = render(<MarkdownSvgBlock raw={FLOWCHART} open />);
+    expect(drawing(container)).toBeNull();
+    expect(container.querySelector('code.language-svg')?.textContent).toBe(FLOWCHART);
+    expect(screen.queryByLabelText('chat.svg.viewOriginal')).toBeNull();
+  });
+
+  it('draws the closed fence natively from whitelisted shapes', () => {
+    const { container } = render(<MarkdownSvgBlock raw={FLOWCHART} />);
+    const svg = drawing(container)!;
+    expect(svg).not.toBeNull();
+    expect(svg.getAttribute('viewBox')).toBe('0 0 200 60');
+    expect(svg.getAttribute('aria-label')).toBe('Two steps');
+    expect(svg.querySelectorAll('rect')).toHaveLength(2);
+    expect(svg.querySelector('text')?.textContent).toBe('A');
+    // Colors are theme tokens, never the reply's own values.
+    expect(svg.querySelector('rect')!.getAttribute('style')).toContain('var(--text-primary)');
+    expect(container.innerHTML).not.toMatch(/#1976D2|#E3F2FD/i);
+  });
+
+  it('never puts the reply markup into the page', () => {
+    const { container } = render(<MarkdownSvgBlock raw={HOSTILE} />);
+    expect(drawing(container)).not.toBeNull();
+    expect(container.querySelector('script')).toBeNull();
+    expect(container.querySelector('[onload]')).toBeNull();
+    expect(container.innerHTML).not.toContain('alert');
+  });
+
+  it('switches between preview and source', () => {
+    const { container } = render(<MarkdownSvgBlock raw={FLOWCHART} />);
+    fireEvent.click(screen.getByLabelText('chat.svg.source'));
+    expect(drawing(container)).toBeNull();
+    expect(container.querySelector('code.language-svg')?.textContent).toBe(FLOWCHART);
+    fireEvent.click(screen.getByLabelText('chat.svg.preview'));
+    expect(drawing(container)).not.toBeNull();
+  });
+
+  it('copies the original text', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    render(<MarkdownSvgBlock raw={FLOWCHART} />);
+    await act(async () => fireEvent.click(screen.getByLabelText('chat.svg.copy')));
+    expect(writeText).toHaveBeenCalledWith(FLOWCHART);
+    expect(screen.getByLabelText('chat.svg.copied')).not.toBeNull();
+  });
+
+  it('shows source with a note when the svg cannot be drawn, keeping copy and view original', () => {
+    const { container } = render(<MarkdownSvgBlock raw="<svg></svg>" />);
+    expect(drawing(container)).toBeNull();
+    expect(container.textContent).toContain('chat.svg.unsupported');
+    expect(screen.getByLabelText('chat.svg.copy')).not.toBeNull();
+    expect(screen.getByLabelText('chat.svg.viewOriginal')).not.toBeNull();
+    expect(screen.queryByLabelText('chat.svg.source')).toBeNull();
+  });
+
+  it('notes dropped effects without changing the drawing', () => {
+    const { container } = render(<MarkdownSvgBlock raw={LOSSY} />);
+    expect(drawing(container)).not.toBeNull();
+    expect(container.textContent).toContain('chat.svg.lossyHint');
+    cleanup();
+    const grayscale = FLOWCHART.replace('#E3F2FD', 'none').replace('#1976D2', '#333');
+    expect(render(<MarkdownSvgBlock raw={grayscale} />).container.textContent).not.toContain('chat.svg.lossyHint');
+  });
+
+  it('opens the original as a static data: image, not inserted markup', async () => {
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(0);
+      return 0;
+    });
+    Object.assign(globalThis, {
+      ResizeObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+    });
+    render(<MarkdownSvgBlock raw={HOSTILE} />);
+    await act(async () => fireEvent.click(screen.getAllByLabelText('chat.svg.viewOriginal')[0]));
+    const viewer = document.querySelector('[data-svg-original-lightbox]')!;
+    expect(viewer).not.toBeNull();
+    const img = viewer.querySelector('img')!;
+    expect(img.getAttribute('src')!.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);
+    expect(decodeURIComponent(img.getAttribute('src')!.split(',').slice(1).join(','))).toBe(HOSTILE);
+    const stage = viewer.querySelector('[data-svg-original-stage]')!;
+    expect(stage.querySelector('svg')).toBeNull();
+    expect(stage.querySelector('script')).toBeNull();
+    expect(viewer.textContent).toContain('chat.svg.backgroundChecker');
+    fireEvent.click(screen.getByText('chat.svg.backgroundDark'));
+    expect(stage.getAttribute('data-backdrop')).toBe('dark');
+    expect(viewer.textContent).toContain('10 × 10');
+  });
+});
+
+describe('MarkdownRenderer svg fences', () => {
+  const reply = (closed: boolean) => `Here it is:\n\n\`\`\`svg\n${FLOWCHART}\n${closed ? '```\n' : ''}`;
+
+  it('keeps an open fence as source while streaming and draws it once closed', async () => {
+    const { container, rerender } = render(<MarkdownRenderer workingDir="" content={reply(false)} isStreaming />);
+    expect(drawing(container)).toBeNull();
+    expect(container.textContent).toContain('<rect');
+    // The streaming repair already appends a closing fence to the open one, so the
+    // parsed text is the same either way; the block must still redraw once it closes.
+    rerender(<MarkdownRenderer workingDir="" content={reply(true)} isStreaming />);
+    await waitFor(() => expect(drawing(container)).not.toBeNull());
+    rerender(<MarkdownRenderer workingDir="" content={reply(true)} isStreaming={false} />);
+    expect(drawing(container)).not.toBeNull();
+  });
+
+  it('leaves bare svg text and other languages alone', () => {
+    const { container } = render(
+      <MarkdownRenderer workingDir="" content={`inline ${'<svg><rect width="1" height="1"/></svg>'} text\n\n\`\`\`xml\n${FLOWCHART}\n\`\`\`\n`} />,
+    );
+    expect(drawing(container)).toBeNull();
+  });
+});

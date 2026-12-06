@@ -361,6 +361,20 @@ describe('messageMarkdown', () => {
     ]);
   });
 
+  // svg 围栏闭合后才升级成图形块;流式中未闭合时保持普通代码块(显示源码)。
+  it('upgrades a closed svg fence to an svg block and keeps an open one as code', () => {
+    const body = '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>';
+    expect(parseMobileMarkdown(['```svg', body, '```'].join('\n'))).toEqual([
+      { type: 'svg', key: 'svg:0:0', text: body },
+    ]);
+    const open = parseMobileMarkdown(['```svg', body].join('\n'));
+    expect(open).toHaveLength(1);
+    expect(open[0]).toMatchObject({ type: 'code', language: 'svg', text: body });
+    // 只认 svg 语言:xml 围栏与围栏外的裸 <svg> 都不升级。
+    expect(parseMobileMarkdown(['```xml', body, '```'].join('\n'))[0]).toMatchObject({ type: 'code' });
+    expect(parseMobileMarkdown(body).some((block) => block.type === 'svg')).toBe(false);
+  });
+
   it('parses headings, blockquotes and task list items', () => {
     expect(parseMobileMarkdown([
       '## Plan',

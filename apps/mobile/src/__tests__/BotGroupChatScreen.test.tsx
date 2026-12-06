@@ -441,6 +441,7 @@ vi.mock('@/session/ImageLightbox', () => ({
     return el('div', { 'data-testid': 'lightbox', 'data-url': url, 'data-count': String(images.length) });
   },
 }));
+vi.mock('@/session/SvgFenceBlock', () => ({ SvgFenceBlock: () => null }));
 vi.mock('@/session/MessageRenderer', async () => {
   const { useSessionQuickSend } = await import('@/session/SessionQuickSendContext');
   const { richAnswerText } = await import('@cindy/maker-shared/rich-answer');

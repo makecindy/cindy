@@ -114,7 +114,7 @@ function blocksContainMath(blocks: readonly MobileMarkdownBlock[]): boolean {
     if (block.type === 'carousel') {
       return block.slides.some((slide) => blocksContainMath(slide));
     }
-    if (block.type === 'code' || block.type === 'mermaid') return false;
+    if (block.type === 'code' || block.type === 'mermaid' || block.type === 'svg') return false;
     return inlinesHaveMath(block.inlines);
   });
 }
@@ -133,7 +133,7 @@ function blocksContainImages(blocks: readonly MobileMarkdownBlock[]): boolean {
     if (block.type === 'carousel') {
       return block.slides.some((slide) => blocksContainImages(slide));
     }
-    if (block.type === 'code' || block.type === 'mermaid' || block.type === 'math') return false;
+    if (block.type === 'code' || block.type === 'mermaid' || block.type === 'svg' || block.type === 'math') return false;
     return inlinesHaveImage(block.inlines);
   });
 }
@@ -654,6 +654,9 @@ function renderBlock(block: MobileMarkdownBlock, ctx: RenderContext): string {
     }
     case 'code':
       return `<pre><code>${highlightCodeHtml(block.text, block.language)}</code></pre>`;
+    // 选择 / 导出视图里 SVG 保持转义后的源码,原文不进页面。
+    case 'svg':
+      return `<pre><code>${highlightCodeHtml(block.text, 'svg')}</code></pre>`;
     case 'mermaid': {
       const repaired = repairMermaidSource(block.text);
       const repairedAttribute = repaired === block.text

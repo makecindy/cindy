@@ -18841,6 +18841,24 @@
       "zoomIn": "Zoom in",
       "close": "Close"
     },
+    "svg": {
+      "preview": "Preview",
+      "source": "Source",
+      "copy": "Copy",
+      "copied": "Copied",
+      "viewOriginal": "View original",
+      "lossyHint": "Some effects aren't shown. View the original.",
+      "unsupported": "Can't show as an image",
+      "background": "Background",
+      "backgroundLight": "Light",
+      "backgroundDark": "Dark",
+      "backgroundChecker": "Checkerboard",
+      "fit": "Fit to window",
+      "actualSize": "1:1",
+      "download": "Download",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out"
+    },
     "lightbox": {
       "pathCopied": "Path copied",
       "copied": "Copied",
