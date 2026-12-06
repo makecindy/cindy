@@ -253,7 +253,23 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      # The Windows credential round-trip test launches the real Electron
+      # safeStorage helper. The repository-wide CI environment deliberately
+      # skips Electron downloads and points at a stub for unit-test jobs.
+      - name: Install Electron for Windows credential integration
+        if: matrix.os == 'windows-latest'
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: ''
+          ELECTRON_OVERRIDE_DIST_PATH: ''
+        run: pnpm --filter desktop exec node node_modules/electron/install.js
       - name: Run Host regressions
+        if: matrix.os != 'windows-latest'
+        run: pnpm --filter @cindy/host test
+      - name: Run Host regressions with Electron
+        if: matrix.os == 'windows-latest'
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: ''
+          ELECTRON_OVERRIDE_DIST_PATH: ''
         run: pnpm --filter @cindy/host test
       # Types are platform independent: once is enough. A shared desktop body that
       # gains a port wired only in the desktop assembly passes the desktop checks
