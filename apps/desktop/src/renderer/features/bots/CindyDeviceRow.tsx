@@ -29,6 +29,7 @@ export function CindyDeviceRow({
   onPointerDown,
   onContextMenu,
   onKeyDown,
+  trailingAction,
   children,
 }: {
   current: CindyDeviceOption;
@@ -36,7 +37,7 @@ export function CindyDeviceRow({
   selected: boolean;
   status: TeammateStatus;
   subtitle: ReactNode;
-  timestamp: string;
+  timestamp: ReactNode;
   typing?: boolean;
   onOpen: (event?: SidebarClickModifiers) => void;
   onSelect: (option: CindyDeviceOption) => void;
@@ -44,6 +45,7 @@ export function CindyDeviceRow({
   onPointerDown?: PointerEventHandler<HTMLButtonElement>;
   onContextMenu?: MouseEventHandler<HTMLButtonElement>;
   onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
+  trailingAction?: ReactNode;
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -116,7 +118,10 @@ export function CindyDeviceRow({
         >
           {showRunning ? <TeammateRunningPreview>{subtitle}</TeammateRunningPreview> : subtitle}
         </span>
-        <span className="flex min-h-4 items-center justify-end"><TeammateRowStatus status={status} inline /></span>
+        <span className="flex min-h-4 items-center justify-end gap-1">
+          <TeammateRowStatus status={status} inline />
+          {trailingAction}
+        </span>
       </div>
       {children}
     </div>

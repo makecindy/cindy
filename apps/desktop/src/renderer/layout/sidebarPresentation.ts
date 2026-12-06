@@ -15,6 +15,7 @@ export function useSidebarPresentation(
   collapsed: boolean,
   ready: boolean,
   expansionWidth: () => number,
+  skipNextNativeCollapseRef?: { current: boolean },
 ): SidebarPresentation {
   const [presentation, setPresentation] = useState<SidebarPresentation>({ collapsed, instant: false });
   const expansion = useRef(expansionWidth);
@@ -31,6 +32,14 @@ export function useSidebarPresentation(
     if (ready && wasCollapsed === collapsed) return;
     const resize = window.electronAPI.windowSidebarExpansion;
     const width = root.current?.getBoundingClientRect().width ?? 0;
+    // Narrow-window auto-collapse folds the sidebar in-place without shrinking the OS window
+    // further out from under the user's cursor.
+    if (collapsed && skipNextNativeCollapseRef?.current) {
+      skipNextNativeCollapseRef.current = false;
+      lastExpansionGrowth.current = null;
+      setPresentation({ collapsed: true, instant: false });
+      return;
+    }
     // Saved native bounds are standalone; a restored-open sidebar expands normally.
     const openingFromMount = ready && wasCollapsed === null && !collapsed;
     if (!ready || (wasCollapsed === null && collapsed) || !resize || width <= 0) {

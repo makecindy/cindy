@@ -34,6 +34,7 @@ export type BuiltinTabKindId =
   | 'group-thread'
   | 'group-thread-list'
   | 'dm-thread'
+  | 'bot-glance'
   | 'background-tasks'
   | 'resource-usage'
   | 'cindy-make'

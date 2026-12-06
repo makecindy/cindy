@@ -25,7 +25,7 @@ const LEFT_INSET = spacing.lg;
 export type CompanionRowTrailing = { kind: 'time'; timestamp?: number } | { kind: 'working' };
 
 export function CompanionListRow({
-  avatar, title, titleBadge, device, trailing, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
+  avatar, title, titleBadge, device, trailing, trailingAction, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
   unread = false, unreadCount, mentioned = false, unreadLabel, disabled = false, last = false, accessibilityLabel, onPress, testID,
 }: {
   /** Content of the 44pt avatar box (the caller draws the shared status dot). */
@@ -36,6 +36,8 @@ export function CompanionListRow({
   /** Computer name, only when two rows share a name. */
   device?: string;
   trailing: CompanionRowTrailing;
+  /** Optional interactive action on the right of the preview row (e.g. nested active tasks disclosure toggle). */
+  trailingAction?: ReactNode;
   /** Plain text, or a live element (the working copy) that renders outside the text node. */
   preview: string | ReactElement;
   previewTone?: 'secondary' | 'tertiary';
@@ -84,6 +86,7 @@ export function CompanionListRow({
             {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
           </Text>
           : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
+        {trailingAction ?? null}
       </View>
     </View>
   </Pressable>;

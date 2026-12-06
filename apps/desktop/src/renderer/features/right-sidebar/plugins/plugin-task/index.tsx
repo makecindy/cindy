@@ -37,6 +37,8 @@ export interface PluginTaskTabState {
   resourceViewId?: string;
   resourceWorkingDir?: string;
   resourceInput?: Record<string, unknown>;
+  /** When opened from an embedded Level-2 task pane, binds the plugin view to that task's sessionId. */
+  targetSessionId?: string;
 }
 
 function useInstalledGhostByInstance(instanceId: string): InstalledGhost | undefined {
@@ -99,8 +101,9 @@ function PluginTaskBody({ state, ctx }: TabKindBodyProps<PluginTaskTabState>) {
   // 停用 / 卸载的瞬间可用性投影已把页签隐藏,这里只兜住收起前的一两帧。
   if (!ghost || ghost.enabled === false) return null;
   const remoteDevice = ctx.deviceLinkDeviceId;
+  const effectiveSessionId = state.targetSessionId ?? ctx.sessionId;
   if (state.resourceViewId) return remoteDevice === null
-    ? <PluginUiView chrome="panel" sizing="fill" ghost={ghost} viewId={state.resourceViewId} sessionId={ctx.sessionId} composerPlacement={ctx.tabId} input={state.resourceInput}
+    ? <PluginUiView chrome="panel" sizing="fill" ghost={ghost} viewId={state.resourceViewId} sessionId={effectiveSessionId} composerPlacement={ctx.tabId} input={state.resourceInput}
         context={state.resourceWorkingDir ? { workingDir: state.resourceWorkingDir } : undefined} />
     : null;
   if (!ghost.manifest.taskView) return null;
@@ -114,14 +117,14 @@ function PluginTaskBody({ state, ctx }: TabKindBodyProps<PluginTaskTabState>) {
         <RemotePluginTaskWebview
           ghost={ghost}
           html={ghost.manifest.taskView.html}
-          sessionId={ctx.sessionId}
+          sessionId={effectiveSessionId}
           deviceId={remoteDevice}
         />
       ) : (
         <GhostWebviewBody
           ghost={ghost}
           html={ghost.manifest.taskView.html}
-          query={`session=${encodeURIComponent(ctx.sessionId)}`}
+          query={`session=${encodeURIComponent(effectiveSessionId)}`}
         />
       )}
     </div>
@@ -146,6 +149,7 @@ const plugin: TabKindPlugin<PluginTaskTabState> = {
     ...(typeof (raw as PluginTaskTabState | null)?.resourceWorkingDir === 'string' ? { resourceWorkingDir: (raw as PluginTaskTabState).resourceWorkingDir } : {}),
     ...((raw as PluginTaskTabState | null)?.resourceInput && typeof (raw as PluginTaskTabState).resourceInput === 'object' && !Array.isArray((raw as PluginTaskTabState).resourceInput) ? { resourceInput: (raw as PluginTaskTabState).resourceInput } : {}),
     ...(typeof (raw as PluginTaskTabState | null)?.resourceViewId === 'string' ? { resourceViewId: (raw as PluginTaskTabState).resourceViewId } : {}),
+    ...(typeof (raw as PluginTaskTabState | null)?.targetSessionId === 'string' ? { targetSessionId: (raw as PluginTaskTabState).targetSessionId } : {}),
     instanceId:
       raw &&
       typeof raw === 'object' &&

@@ -64,7 +64,7 @@ vi.mock('@/lib/toast', async importOriginal => {
   return { ...actual, toast: { ...actual.toast, error: mocks.toastError } };
 });
 
-vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots }));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots, useRemoteCindyIds: () => new Set<string>() }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => mocks.devices,
 }));

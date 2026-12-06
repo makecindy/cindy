@@ -112,6 +112,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { HomeTeammatesSection, useHomeTeammatesSectionContext } from './HomeTeammatesSection';
+import { groupHomeTeammateTasks, omitClaimedTeammateTasks } from './teammateWorkspaceTasks';
 import { HomeRosterProvider } from './HomeRosterContext';
 import { createDisclosureListCell, DisclosureGroupView, DisclosureItem, ListDisclosureScope, useDisclosurePrepare, useListDisclosureTransition } from './listDisclosureTransition';
 import { DisclosureChevron, StatusSwap } from './listMotion';
@@ -3078,10 +3079,48 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const cloudTeammateIds = useMemo(() => new Set(cloudTeammates.actors.filter(actor => actor.kind === 'bot').map(actor => actor.externalId)), [cloudTeammates.actors]);
   const cindyTeammateIds = useMemo(() => new Set(cloudTeammates.cindyIds), [cloudTeammates.cindyIds]);
   const effectiveTeammateFilter = useMemo(() => normalizeTaskTeammateSelection(teammateFilter, cloudTeammateIds, cindyTeammateIds), [teammateFilter, cloudTeammateIds, cindyTeammateIds]);
+  const visibleTeammateRows = useMemo(
+    () =>
+      cloudCompanionRows(
+        teammatesSectionContext.shared?.roster.items ?? [],
+        cloudTeammates.actors,
+        cloudTeammates.deviceNames,
+      ),
+    [teammatesSectionContext.shared?.roster.items, cloudTeammates.actors, cloudTeammates.deviceNames],
+  );
   const teammateOptions = useMemo(() => taskTeammateOptions(
-    cloudCompanionRows(teammatesSectionContext.shared?.roster.items ?? [], cloudTeammates.actors, cloudTeammates.deviceNames),
+    visibleTeammateRows,
     cloudTeammateIds, i18nInstance.language, cindyTeammateIds,
-  ), [teammatesSectionContext.shared?.roster.items, cloudTeammates.actors, cloudTeammates.deviceNames, cloudTeammateIds, i18nInstance.language, cindyTeammateIds]);
+  ), [visibleTeammateRows, cloudTeammateIds, i18nInstance.language, cindyTeammateIds]);
+  const teammateTaskGrouping = useMemo(
+    () =>
+      groupHomeTeammateTasks({
+        sessions: homeSessions,
+        teammates: visibleTeammateRows,
+        cloudIds: cloudTeammateIds,
+        cindyIds: cindyTeammateIds,
+        signals: {
+          runningSessionIds,
+          getLiveActivity: (sessionId, deviceId) =>
+            liveActivityIndex.get(sessionId) ??
+            remoteSessionStore.getSessionLiveActivity(sessionId, deviceId),
+          hasPendingInteraction: (sessionId) =>
+            (pendingInteractionIndex.get(sessionId) ?? 0) > 0 ||
+            remoteSessionStore.getPendingInteractions(sessionId).length > 0,
+        },
+        nowMs: inboxNow,
+      }),
+    [
+      homeSessions,
+      visibleTeammateRows,
+      cloudTeammateIds,
+      cindyTeammateIds,
+      runningSessionIds,
+      liveActivityIndex,
+      pendingInteractionIndex,
+      inboxNow,
+    ],
+  );
   const contentFilters = useMemo<HomeContentFilters>(() => ({
     hideAutomations,
     hideIm,
@@ -3109,6 +3148,22 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     () => applyHomeContentFilters(sharedGroup.home, contentFilters, filterTick || Date.now()),
     [contentFilters, filterTick, sharedGroup.home],
   );
+  const teammatesSectionVisible = indexedSearch.activeFilterCount === 0 && displayedStatus !== 'archived';
+  // Deduplicate active partner tasks from the lower task list while the top「伙伴」section
+  // is showing them in full (unfiltered, non-search, non-archived), matching desktop parity.
+  const dedupeTeammateTasksInHome =
+    teammatesSectionVisible &&
+    !searchQuery.trim() &&
+    contentFilterCount === 0 &&
+    effectiveTeammateFilter === 'all' &&
+    visibleTeammateRows.length > 0;
+  const homeForTaskList = useMemo(
+    () =>
+      dedupeTeammateTasksInHome
+        ? omitClaimedTeammateTasks(filteredHome, teammateTaskGrouping.claimedSessionKeys)
+        : filteredHome,
+    [dedupeTeammateTasksInHome, filteredHome, teammateTaskGrouping.claimedSessionKeys],
+  );
   useEffect(() => {
     if (!screenFocused) return;
     const now = Date.now();
@@ -3126,7 +3181,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const inboxSectionsRaw = useMemo(
     () => (taskListMode === 'inbox'
       ? buildInboxHomeSections(
-          filteredHome,
+          homeForTaskList,
           EMPTY_INBOX_COLLAPSED,
           priorityContext,
           inboxNow,
@@ -3135,12 +3190,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           inboxCompletePreviewIds,
         )
       : null),
-    [taskListMode, filteredHome, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases, inboxCompletePreviewIds],
+    [taskListMode, homeForTaskList, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases, inboxCompletePreviewIds],
   );
   const inboxPendingCount = inboxSectionsRaw?.find(section => section.key === 'inbox-inbox')?.data.length ?? 0;
   const sortedHomeSections = useMemo(
     () => {
-      const regular = buildHomeSections(filteredHome, groupByProject, pinnedCollapsed, {
+      const regular = buildHomeSections(homeForTaskList, groupByProject, pinnedCollapsed, {
         groupDevice: groupByDevice,
         pinnedSort,
         pinnedOrder,
@@ -3163,7 +3218,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         : regular;
     },
     [inboxSectionsRaw, inboxCollapsed, displayedManualProjectOrder, displayedProjectOrder,
-      filteredHome, groupByDevice, pinnedSort, pinnedOrder, groupAutomation, groupIm, groupByProject, groupDialogue, pinnedCollapsed,
+      homeForTaskList, groupByDevice, pinnedSort, pinnedOrder, groupAutomation, groupIm, groupByProject, groupDialogue, pinnedCollapsed,
       sortPriorityContext, sortBy, t],
   );
   const collapsedDeviceStatusBySection = useMemo(() => {
@@ -3458,6 +3513,38 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     rememberTask(href);
     guardedPush(href);
   }, [guardedPush, rememberTask, swipeRegistry, t, workerTargets]);
+
+  const homePriorityItemsRef = useRef(homePriorityItems);
+  homePriorityItemsRef.current = homePriorityItems;
+  const openTeammateTask = useCallback((session: RemoteSession) => {
+    const matched = homePriorityItemsRef.current.find(
+      (item) =>
+        item.session.id === session.id &&
+        (item.session.deviceLinkDeviceId ?? '') === (session.deviceLinkDeviceId ?? ''),
+    );
+    if (matched) {
+      openSession(matched);
+      return;
+    }
+    if (swipeRegistry.closeOpenRow()) return;
+    const deviceId =
+      session.deviceLinkDeviceId ?? remoteSessionStore.getSessionDeviceId(session.id);
+    if (!deviceId) {
+      setError(t('devices.list.error.sessionDeviceNotFound'));
+      return;
+    }
+    const href = {
+      pathname: '/sessions/[sessionId]',
+      params: {
+        sessionId: session.id,
+        deviceId,
+        deviceName: session.deviceLinkDeviceName ?? '',
+        ...(session.title ? { title: session.title } : {}),
+      },
+    } as const;
+    rememberTask(href);
+    guardedPush(href);
+  }, [guardedPush, openSession, rememberTask, swipeRegistry, t]);
 
   // Every visible row receives this callback, and the list presentation is rebuilt on each
   // task update. Read the latest target on tap so updates do not re-render every row.
@@ -4471,12 +4558,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           push={guardedPush}
           swipeRegistry={swipeRegistry}
           // Independent of the computer-connection guide: server group chats and cloud companions need no computer.
-          visible={indexedSearch.activeFilterCount === 0 && displayedStatus !== 'archived'}
+          visible={teammatesSectionVisible}
           query={searchQuery}
           // Shared group and project blocks draw their own full-width top line.
           showFooter={sharedRows.length === 0 && !isBlockHomeRow(sections[0]?.data[0])}
           runDisclosure={runDisclosure}
           prepareDisclosure={prepareListDisclosure}
+          activeTasksByTeammate={teammateTaskGrouping.byTeammateKey}
+          cloudTeammateIds={cloudTeammateIds}
+          cindyTeammateIds={cindyTeammateIds}
+          onOpenTask={openTeammateTask}
         />
         {sharedRows.length > 0 ? <DisclosureItem clip style={styles.projectGroup} testID="home.sharedGroup">
           <Pressable

@@ -19,7 +19,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Activity, MessagesSquare, Bot, FolderTree, Globe, Terminal, GitPullRequestArrow, UsersRound, ListTodo, Pin, Plus, Puzzle, X, Maximize2, Minimize2, PictureInPicture2, Wrench } from 'lucide-react';
+import { Activity, MessagesSquare, Bot, FolderTree, Globe, Terminal, GitPullRequestArrow, UsersRound, LayoutGrid, ListTodo, Pin, Plus, Puzzle, X, Maximize2, Minimize2, PictureInPicture2, Wrench } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -156,6 +156,7 @@ const KIND_ICON: Record<BuiltinTabKindId, LucideIcon> = {
   'group-thread': MessagesSquare,
   'group-thread-list': MessagesSquare,
   'dm-thread': MessagesSquare,
+  'bot-glance': LayoutGrid,
   'background-tasks': ListTodo,
   'resource-usage': Activity,
   'cindy-make': Wrench,
@@ -176,6 +177,7 @@ const KIND_LABEL_KEY: Record<BuiltinTabKindId, string> = {
   'group-thread': 'bots.groupChat.server.topic',
   'group-thread-list': 'bots.groupChat.server.thread.indexTitle',
   'dm-thread': 'bots.groupChat.server.topic',
+  'bot-glance': 'bots.glance.tabTitle',
   'background-tasks': 'rightSidebar.tabs.kinds.backgroundTasks',
   'resource-usage': 'rightSidebar.tabs.kinds.resourceUsage',
   'cindy-make': 'settings.cindyMake.title',

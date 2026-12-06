@@ -6,6 +6,7 @@ import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
 import { InboxUnreadReporter, useTaskListMode } from '@/hooks/useTaskListMode';
 import {
+  matchesTaskCreators,
   useTaskCreatorIndex,
   useTaskCreatorOptions,
 } from '@/features/bots/botFollowScopes';
@@ -1771,9 +1772,34 @@ function ExpandedView({
       { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, remoteScheduleIndex },
       taskCreatorIndex,
     );
-    return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
-      : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, remoteScheduleIndex, filter.pluginSources]);
+    const pluginFiltered =
+      filter.pluginSources === 'all' || filter.pluginSources === undefined
+        ? tasks
+        : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
+    // Partner-attributed tasks live nested under each partner row in TeammatesSection
+    // instead of duplicating into the global session list. Keep pinned tasks, the active
+    // main-pane task, and explicitly filtered partner creators visible here.
+    if (creators === 'all' && taskCreatorIndex.size > 0) {
+      return pluginFiltered.filter(
+        (session) =>
+          Boolean(session.pinnedAt) ||
+          session.id === activeSessionId ||
+          matchesTaskCreators(session, 'none', taskCreatorIndex),
+      );
+    }
+    return pluginFiltered;
+  }, [
+    sidebarSessions,
+    hideAutomations,
+    hideIm,
+    hideTaskCreated,
+    creators,
+    lastActivity,
+    taskCreatorIndex,
+    remoteScheduleIndex,
+    filter.pluginSources,
+    activeSessionId,
+  ]);
   const statusIndependentSidebarSessions = useMemo(() => {
     const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selectedMachineId)
       .filter(session => !isOrcaWorkerSession(session)
