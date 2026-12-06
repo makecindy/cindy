@@ -46,7 +46,7 @@ import {
   MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE,
   MANAGED_CONFIG_OWNERSHIP_REQUIRED_CODE,
   MANAGED_CONFIG_WRITE_TOKEN_REQUIRED_CODE,
-  FileHostKeyStore,
+  type FileHostKeyStore,
   hostKeyId,
   RemoteHost,
   type AddHostInput,
@@ -84,6 +84,7 @@ import { PROTOCOL_VERSION as PI_MANAGER_PROTOCOL_VERSION } from '@cindy/maker-pi
 import { invalidateRemotePiPathCaches, redactCredentialText } from '../maker-host/pi-remote-transport.js';
 import { serializeEnvBlock } from './env-block.js';
 import { confirmHostKeyChange } from './host-key-recovery.js';
+import { createProfileHostKeyStore } from './profileHostKeyStore.js';
 import { classifyConnectFailure } from './connect-failure.js';
 import { formatHostKeyError } from './host-key-error.js';
 import {
@@ -312,9 +313,7 @@ function getSharedHostKeyStore(): FileHostKeyStore {
   if (!sharedHostKeyStore) {
     // Maker-owned host-key TOFU store. Kept out of the user's real
     // ~/.ssh/known_hosts so we never mutate their OpenSSH state.
-    sharedHostKeyStore = new FileHostKeyStore(
-      path.join(app.getPath('userData'), 'remote-ssh', 'known-hosts.json'),
-    );
+    sharedHostKeyStore = createProfileHostKeyStore(app.getPath('userData'));
   }
   return sharedHostKeyStore;
 }
@@ -1623,15 +1622,10 @@ export async function upsertPinnedDeviceHost(
     };
     const store = getSharedHostKeyStore();
     store.reload();
-    let previousFingerprint: string | null = null;
-    try {
-      previousFingerprint = await store.get(spec.hostKeyAlias);
-    } catch {
-      previousFingerprint = null;
-    }
+    const previousFingerprint = await store.get(spec.hostKeyAlias);
     const fingerprintChanged = previousFingerprint !== spec.hostKeyFingerprint;
     // Pinned before the alias is published or moved, so no connection ever meets an unpinned key.
-    await store.pin(spec.hostKeyAlias, spec.hostKeyFingerprint);
+    await store.pin(spec.hostKeyAlias, spec.hostKeyFingerprint, previousFingerprint);
     pinnedDeviceHostKeys.set(spec.hostKeyAlias, true);
     let outcome: PinnedDeviceHostOutcome;
     if (!existing) {
@@ -1727,7 +1721,9 @@ export async function renamePinnedDeviceHost(
       source: 'ssh-config',
       managedByCindy: true,
     };
-    await getSharedHostKeyStore().pin(spec.hostKeyAlias, spec.hostKeyFingerprint);
+    const store = getSharedHostKeyStore();
+    store.reload();
+    await store.pin(spec.hostKeyAlias, spec.hostKeyFingerprint, await store.get(spec.hostKeyAlias));
     pinnedDeviceHostKeys.set(spec.hostKeyAlias, true);
     await renameManagedHost(fromAlias, cfg, managedSshConfigPath, managedWriteTokenOrThrow(latest));
     try {

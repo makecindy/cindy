@@ -32,19 +32,14 @@ const CONCURRENCY = 4;
 
 export async function listSetupSshHosts(): Promise<SetupSnapshotSshHost[]> {
   const pool = await getRemoteSshPoolHydrated();
-  const store = getRemoteSshHostKeyStore();
+  const trust = await getRemoteSshHostKeyStore().readSnapshot().catch(() => null);
   const out: SetupSnapshotSshHost[] = [];
   for (const snapshot of pool.list()) {
     const config = snapshot.config;
     if (isLoopbackSshHostname(config.hostname)) continue;
     // Hosts of the person's own devices are not copied: the new computer enrolls its own key and gets its own.
     if (config.managedByCindy && isDeviceHostKeyAlias(config.hostKeyAlias)) continue;
-    let hostKey: string | null = null;
-    try {
-      hostKey = await store.get(hostKeyId(config.hostname, config.port));
-    } catch {
-      hostKey = null;
-    }
+    const hostKey = trust?.get(hostKeyId(config.hostname, config.port)) ?? null;
     out.push({
       id: config.id,
       displayName: getSshHostDisplayName(config.id),
@@ -127,7 +122,7 @@ export async function addAndCheckSetupSshHost(
     if (host.hostKey) {
       const store = getRemoteSshHostKeyStore();
       const id = hostKeyId(host.hostname, host.port);
-      if ((await store.get(id)) === null) await store.set(id, host.hostKey);
+      if (!(await store.readSnapshot()).has(id)) await store.set(id, host.hostKey);
     }
     await addRemoteSshHost({
       id: host.id,

@@ -2,7 +2,8 @@ import { EventEmitter } from 'node:events';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ConnectionPool, FileHostKeyStore, hostKeyFingerprint, hostKeyId } from '@cindy/maker-remote-ssh';
+import { ConnectionPool, hostKeyFingerprint, hostKeyId } from '@cindy/maker-remote-ssh';
+import { createProfileHostKeyStore } from '../../remote-ssh/profileHostKeyStore.js';
 
 // #8403: isolate only transport/auth; execute the real directory, pool,
 // verifier and persisted synthetic store. No real SSH endpoint or user data.
@@ -163,8 +164,8 @@ describe('list_machines directory', () => {
 it.each(['known', 'unknown', 'deleted', 'mismatch'] as const)(
   'keeps automatic trust read-only through the production connection pool: %s', async mode => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-8403-directory-'));
-    const file = path.join(root, 'known-hosts.json');
-    const store = new FileHostKeyStore(file);
+    const file = path.join(root, 'remote-ssh', 'known-hosts.json');
+    const store = createProfileHostKeyStore(root);
     const key = 'synthetic.invalid:2222';
     const fingerprint = hostKeyFingerprint(Buffer.from('directory-synthetic-key'));
     if (mode !== 'unknown') await store.set(key, mode === 'known' ? fingerprint : 'SHA256:old');
@@ -196,13 +197,13 @@ it.each(['known', 'unknown', 'address-only', 'deleted', 'mismatch'] as const)(
   'verifies HostKeyAlias-pinned SSH hosts by alias without leaking hostKeyAlias on SshMachine: %s',
   async mode => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hostkeyalias-directory-'));
-    const file = path.join(root, 'known-hosts.json');
-    const store = new FileHostKeyStore(file);
+    const file = path.join(root, 'remote-ssh', 'known-hosts.json');
+    const store = createProfileHostKeyStore(root);
     const alias = 'cindy-device-fixture01';
     const addressKey = 'synthetic.invalid:2222';
     const fingerprint = hostKeyFingerprint(Buffer.from('directory-synthetic-key'));
-    if (mode === 'known' || mode === 'deleted') await store.pin(alias, fingerprint);
-    if (mode === 'mismatch') await store.pin(alias, 'SHA256:old');
+    if (mode === 'known' || mode === 'deleted') await store.pin(alias, fingerprint, null);
+    if (mode === 'mismatch') await store.pin(alias, 'SHA256:old', null);
     if (mode === 'address-only') await store.set(addressKey, fingerprint);
     const pool = new ConnectionPool({ hostKeys: store, logger: { debug() {}, info() {}, warn() {}, error() {} } });
     pool.add({
@@ -270,15 +271,15 @@ it.each(['rekey-mismatch', 'rekey-match', 'pin-deleted-after-precheck'] as const
   're-verifies an already-ready pinned HostKeyAlias pool connection when its pin changes: %s',
   async mode => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hostkeyalias-ready-'));
-    const file = path.join(root, 'known-hosts.json');
-    const store = new FileHostKeyStore(file);
+    const file = path.join(root, 'remote-ssh', 'known-hosts.json');
+    const store = createProfileHostKeyStore(root);
     const alias = 'cindy-device-ready01';
     const initialKey = Buffer.from('directory-synthetic-key');
     const rotatedKey = Buffer.from('directory-synthetic-key-rotated');
     const initialFp = hostKeyFingerprint(initialKey);
     const rotatedFp = hostKeyFingerprint(rotatedKey);
     sshTransport.presentedKey = initialKey;
-    await store.pin(alias, initialFp);
+    await store.pin(alias, initialFp, null);
 
     const pool = new ConnectionPool({ hostKeys: store, logger: { debug() {}, info() {}, warn() {}, error() {} } });
     pool.add({
@@ -302,9 +303,9 @@ it.each(['rekey-mismatch', 'rekey-match', 'pin-deleted-after-precheck'] as const
 
       // Update the pinned fingerprint while the pool connection is still ready.
       if (mode === 'rekey-mismatch') {
-        await store.pin(alias, rotatedFp);
+        await store.pin(alias, rotatedFp, initialFp);
       } else if (mode === 'rekey-match') {
-        await store.pin(alias, rotatedFp);
+        await store.pin(alias, rotatedFp, initialFp);
         sshTransport.presentedKey = rotatedKey;
       }
 

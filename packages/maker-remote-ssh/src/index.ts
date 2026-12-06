@@ -103,6 +103,7 @@ export type { ConnectionPoolDeps } from './ConnectionPool.js';
 
 export {
   FileHostKeyStore,
+  HostKeyConflictError,
   hostKeyFingerprint,
   hostKeyId,
   decideHostKey,

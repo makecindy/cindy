@@ -37,7 +37,7 @@ export interface RemoteHostDeps {
   /**
    * Persisted trusted host-key fingerprints (TOFU). When omitted, connects
    * fail closed — we refuse rather than silently trust an unverified key.
-   * ConnectionPool injects one built from its `knownHostsPath`.
+   * ConnectionPool injects the caller's shared store.
    */
   hostKeys?: HostKeyStore;
   /** Localized host-key diagnostics; the standalone package defaults to English. */
