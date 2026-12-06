@@ -23143,6 +23143,7 @@
       "moreSettings": "Pengaturan lainnya",
       "executionDeviceLabel": "Dijalankan di",
       "thisComputer": "Komputer ini",
+      "leadComputer": "Komputer Lead",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Perlu pembaruan",
       "executionDeviceHint": "Hanya menampilkan komputer dengan akun sama yang online dan mengaktifkan kontrol jarak jauh.",

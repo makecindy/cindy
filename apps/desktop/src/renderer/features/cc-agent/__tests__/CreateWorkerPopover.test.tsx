@@ -4,6 +4,7 @@ import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectField';
 import type { WorkerProjectContext } from '../../../../shared/orca-worker-project';
 
+import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
@@ -2930,6 +2931,44 @@ describe('CreateWorkerPopover execution device', () => {
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'mac-mini',
       agentDeviceId: 'agent-pc', model: 'codex/gpt-5.5', providerId: 'openai' });
+  });
+
+  it('reads the controlled Lead list once and marks this computer without changing its submitted id', async () => {
+    setCurrentAuthDeviceId('mac-mini');
+    onTestFinished(() => setCurrentAuthDeviceId(null));
+    listExecutionDevices.mockResolvedValue({ devices: [
+      { deviceId: 'mac-mini', name: 'Mac mini', supported: true, supportsAgentDevice: true },
+      { deviceId: 'old-pc', name: 'Old PC', supported: false },
+    ] });
+    const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) => {
+      if (channel === 'maker:orca:execution-devices') return listExecutionDevices();
+      return undefined;
+    });
+    const pickFolder = vi.fn(async () => ({ canceled: false, path: '/Users/demo/Work' }));
+    Object.assign(window.electronAPI, { deviceLink: { invoke }, showOpenDirectoryDialog: pickFolder });
+    const onCreate = vi.fn();
+    const props = { open: true, deviceId: 'controlled-pc', executionDevicesEnabled: true, onClose: vi.fn(), onCreate };
+    const view = render(<CreateWorkerPopover {...props} />);
+    expect(await screen.findByText('orca.createWorker.leadComputer')).toBeTruthy();
+    view.rerender(<CreateWorkerPopover {...props} />);
+    await openMoreSettings();
+    const picker = screen.getByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    expect(picker.textContent).toContain('orca.createWorker.leadComputer');
+    fireEvent.keyDown(picker, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini · settings.remoteControl.v2.node.thisComputer/ }));
+    expect(mocks.deviceProvidersFor).toBeUndefined();
+    expect(picker.textContent).toContain('Mac mini · settings.remoteControl.v2.node.thisComputer');
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }));
+    await waitFor(() => expect(pickFolder).toHaveBeenCalledOnce());
+    await screen.findByText('/Users/demo/Work');
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({
+      executionDeviceId: 'mac-mini', executionDeviceName: 'Mac mini', workingDir: '/Users/demo/Work',
+    });
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:orca:execution-devices')).toEqual([['controlled-pc', 'maker:orca:execution-devices', []]]);
+    expect(invoke.mock.calls.some(([device]) => device === 'mac-mini')).toBe(false);
   });
 
   it('offers other computers only when enabled and the list is not empty', async () => {
