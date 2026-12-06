@@ -36,6 +36,16 @@ const CUSTOM_MCP_CONFIG_INPUT: HostIpcSchema = {
       values: { type: 'string' },
       optional: true,
     },
+    // Local stdio definition; 远程条目不能带它，store 的校验会拒。
+    stdio: {
+      type: 'object',
+      optional: true,
+      properties: {
+        command: { type: 'string' },
+        args: { type: 'array', items: { type: 'string' } },
+        env: { type: 'record', values: { type: 'string' } },
+      },
+    },
   },
 };
 
