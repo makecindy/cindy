@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { sessionAccountDisplay, useSessionSubscriptionAccount } from './SessionSubscriptionAccount';
 import {
@@ -11,11 +11,12 @@ import {
   isDataOwnerGenerationCurrent,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
-import type {
-  SubscriptionAccountUsage,
-  SubscriptionAccountView,
-  SubscriptionProvider,
-  SubscriptionPoolView,
+import {
+  isPluginEngineProviderIdShape,
+  type SubscriptionAccountUsage,
+  type SubscriptionAccountView,
+  type SubscriptionProvider,
+  type SubscriptionPoolView,
 } from '../../../shared/subscriptionAccounts';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import {
@@ -178,7 +179,7 @@ function ScopedModelPickerAccount({
                         },
                 ] as const;
               } catch (error) {
-                if (String(error).includes("channel 'maker:subscription-accounts' not allowed remotely"))
+                if (!providerId.startsWith('acp-plugin:') && String(error).includes("channel 'maker:subscription-accounts' not allowed remotely"))
                   return [providerId, null] as const;
                 return [providerId, UNASSIGNED] as const;
               }
@@ -204,15 +205,14 @@ function ScopedModelPickerAccount({
     const unsubscribe =
       deviceId === null
         ? window.electronAPI?.subscriptionAccounts?.onChanged?.((event) => {
-            // Change events name the account pool kind, shared by created providers of that kind.
-            if (providerIds.includes(event.providerId) || providerIds.some((id) => !isBuiltinSubscription(id)))
-              void refresh();
+            if (providerChangeMatches(providerIds, event.providerId)) void refresh();
           })
         : window.electronAPI?.deviceLink?.onRemotePush?.((push, stamp) => {
             if (
               push.deviceId === deviceId &&
               isDeviceLinkRemotePushCurrent(push, stamp) &&
-              push.channel === 'subscription-accounts:changed'
+              push.channel === 'subscription-accounts:changed' &&
+              providerChangeMatches(providerIds, (push.payload as { providerId?: unknown } | null)?.providerId)
             )
               void refresh();
           });
@@ -237,6 +237,16 @@ function ScopedModelPickerAccount({
       {children}
     </Context.Provider>
   );
+}
+
+/** The unbound pool preview, without the task-specific account override. */
+export function useAccountPoolPreview(providerId: string, deviceId?: string | null): ModelPickerAccount | null {
+  const preview = useContext(Context);
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const target = deviceId === selfDeviceId ? null : deviceId;
+  return providerId in preview.accounts && (target === undefined || target === preview.deviceId)
+    ? (preview.accounts[providerId] ?? null)
+    : null;
 }
 
 export function useModelPickerAccount(providerId: string, deviceId?: string | null): ModelPickerAccount | null {
@@ -303,6 +313,93 @@ export function ModelPickerAccountBoundary({
   );
 }
 
+export interface PluginAccountPreviewTarget {
+  providerId: string;
+  deviceId: string | null;
+}
+
+const PluginPreviewContext = createContext<Record<string, ModelPickerAccount | null> | null>(null);
+const pluginPreviewKey = (providerId: string, deviceId: string | null) => JSON.stringify([deviceId, providerId]);
+
+/**
+ * One preview per engine and computer for the entire open picker.
+ *
+ * The previews are read beside the panel, never around it: one provider per target would change
+ * the tree depth whenever a remote engine arrives, and that remounts the whole panel — the scroll
+ * position, the keyboard focus and the open menus are lost with it. Each target keeps its own
+ * reader here, and the panel reads the published previews.
+ */
+export function PluginAccountPreviewProvider({ targets, children }: { targets: PluginAccountPreviewTarget[]; children: ReactNode }) {
+  const parent = useContext(Context);
+  const [published, setPublished] = useState<Record<string, ModelPickerAccount | null | undefined>>({});
+  const publish = useCallback((key: string, account: ModelPickerAccount | null) => {
+    setPublished((previous) => (previous[key] === account ? previous : { ...previous, [key]: account }));
+  }, []);
+  const previews = useMemo(() => {
+    const next: Record<string, ModelPickerAccount | null> = {};
+    for (const target of targets) {
+      const key = pluginPreviewKey(target.providerId, target.deviceId);
+      const publishedAccount = published[key];
+      // A target that has not answered yet reads as unassigned, like the provider itself does.
+      next[key] = publishedAccount === undefined ? UNASSIGNED : publishedAccount;
+    }
+    return next;
+  }, [published, targets]);
+  return (
+    <Context.Provider value={parent}>
+      <PluginPreviewContext.Provider value={previews}>
+        {children}
+        {targets.map((target) => (
+          <ModelPickerAccountProvider
+            key={pluginPreviewKey(target.providerId, target.deviceId)}
+            enabled
+            providerIds={[target.providerId]}
+            deviceId={target.deviceId}
+          >
+            <PluginAccountPreviewReader
+              providerId={target.providerId}
+              deviceId={target.deviceId}
+              onValue={publish}
+            />
+          </ModelPickerAccountProvider>
+        ))}
+      </PluginPreviewContext.Provider>
+    </Context.Provider>
+  );
+}
+
+function PluginAccountPreviewReader({ providerId, deviceId, onValue }: {
+  providerId: string;
+  deviceId: string | null;
+  onValue: (key: string, account: ModelPickerAccount | null) => void;
+}) {
+  const key = pluginPreviewKey(providerId, deviceId);
+  const account = useAccountPoolPreview(providerId, deviceId);
+  useEffect(() => { onValue(key, account); }, [account, key, onValue]);
+  return null;
+}
+
+export function usePluginAccountPreview(providerId: string, deviceId: string | null) {
+  const previews = useContext(PluginPreviewContext);
+  const key = pluginPreviewKey(providerId, deviceId);
+  return previews && key in previews ? previews[key] : undefined;
+}
+
 function isBuiltinSubscription(providerId: string): providerId is SubscriptionProvider {
   return providerId === 'anthropic' || providerId === 'openai';
+}
+
+/**
+ * Whether a change event belongs to one of the read providers.
+ *
+ * A change event names the pool it belongs to: a plugin engine names its own provider, while a
+ * built-in subscription names the kind its providers share. Only a provider Cindy created for
+ * such a kind needs the broad rule, because the event cannot name it; another pool's change is
+ * not this plugin's change, and re-reading the pool for it only adds requests.
+ */
+function providerChangeMatches(providerIds: string[], changedProviderId: unknown): boolean {
+  // An event without a provider cannot be narrowed down; keep the previous behaviour.
+  if (typeof changedProviderId !== 'string') return true;
+  if (providerIds.includes(changedProviderId)) return true;
+  return providerIds.some((id) => !isBuiltinSubscription(id) && !isPluginEngineProviderIdShape(id));
 }
