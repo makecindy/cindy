@@ -216,7 +216,37 @@ async function countCanonicalUnread(
   }
 }
 
-export async function readBotProfileProjection(
+/** 不带预算字段的投影形状（Host 锁定契约），预算字段只进 Desktop 的 opt-in 面。 */
+type BotProfileProjectionPayload = Awaited<ReturnType<typeof readBotProfileProjectionImpl>>;
+type BotProfileProjectionWithoutBudget = Omit<BotProfileProjectionPayload, 'capabilities' | 'contextWindowBudget'> & {
+  capabilities: Omit<BotProfileProjectionPayload['capabilities'], 'contextWindowBudget'>;
+};
+
+export function readBotProfileProjection(
+  owner: BotDirectoryOwner,
+  profile: typeof botProfiles.$inferSelect,
+  canonicalSessionId: string | null,
+  lastReadAt: number | null,
+  ports: BotProfileProjectionPorts & { includeContextWindowBudget?: false },
+): Promise<BotProfileProjectionWithoutBudget>;
+export function readBotProfileProjection(
+  owner: BotDirectoryOwner,
+  profile: typeof botProfiles.$inferSelect,
+  canonicalSessionId: string | null,
+  lastReadAt: number | null,
+  ports: BotProfileProjectionPorts & { includeContextWindowBudget: true },
+): Promise<BotProfileProjectionWithoutBudget & { contextWindowBudget: number | null }>;
+export function readBotProfileProjection(
+  owner: BotDirectoryOwner,
+  profile: typeof botProfiles.$inferSelect,
+  canonicalSessionId: string | null,
+  lastReadAt: number | null,
+  ports: BotProfileProjectionPorts,
+) {
+  return readBotProfileProjectionImpl(owner, profile, canonicalSessionId, lastReadAt, ports);
+}
+
+async function readBotProfileProjectionImpl(
   owner: BotDirectoryOwner,
   profile: typeof botProfiles.$inferSelect,
   canonicalSessionId: string | null,
