@@ -433,6 +433,11 @@
     "waitingMessage": "等待发送的消息：{{text}}"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "已从 {{from}} 移到 {{to}}",
+      "modelChanged": "这里没有 {{from}}，改用 {{to}} 继续",
+      "anotherComputer": "另一台电脑"
+    },
     "pluginModelRoute": {
       "routed": "{{plugin}} 为这个任务选了 {{model}}",
       "kept": {

@@ -34,13 +34,10 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { isEmptyDraftSession } from '../lib/sessionDisplayTitle';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
-import {
-  TaskMoveSubmenu,
-  moveRemoteTaskProject,
-  type TaskMoveDestination,
-} from './TaskMoveSubmenu';
+import { TaskMoveSubmenu, moveRemoteTaskProject } from './TaskMoveSubmenu';
 import { SessionSnoozeCustomDialog, SessionSnoozeSubmenu, type SnoozeAction } from './SessionSnoozeAction';
-import { TaskMigrationDialog } from './TaskMigrationDialog';
+import { TaskMoveDialog } from './TaskMoveDialog';
+import { canContinueElsewhere } from './taskMoveClient';
 import { TaskRuntimePluginsDialog } from './TaskRuntimePluginsDialog';
 import { setSessionNotificationsMuted } from './sessionNotificationMute';
 import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
@@ -94,7 +91,7 @@ interface Props {
 type TaskMenuDialog =
   | { kind: 'custom-snooze' }
   | { kind: 'manage' }
-  | { kind: 'migration'; destination?: TaskMoveDestination }
+  | { kind: 'migration'; deviceId?: string }
   | { kind: 'browse-project' }
   | { kind: 'runtime-plugins' }
   | SharedTaskExitTarget;
@@ -445,14 +442,27 @@ function ActiveSessionTaskMenu({
             ))}
           {!guest && (
             <>
-              {!pluginPage && !archived && !empty && !session.remoteHostId && (
+              {!pluginPage && !archived && !empty && !session.remoteHostId && !session.taskMove && (
                 <TaskMoveSubmenu
                   session={session}
                   disabled={ownerActionsBlocked}
                   localProjects={move}
-                  onMigration={(destination) => setDialog({ kind: 'migration', destination })}
                   onBrowseRemote={() => setDialog({ kind: 'browse-project' })}
+                  onContinueElsewhere={
+                    canContinueElsewhere(session)
+                      ? (deviceId) => setDialog({ kind: 'migration', deviceId })
+                      : undefined
+                  }
                 />
+              )}
+              {!pluginPage && !empty && canContinueElsewhere(session) && (
+                <DropdownMenuItem
+                  className={MENU_ITEM_CLASS}
+                  disabled={ownerActionsBlocked}
+                  onSelect={() => setDialog({ kind: 'migration' })}
+                >
+                  {t('taskMove.menuItem')}
+                </DropdownMenuItem>
               )}
               {!pluginPage && exportShare}
               {(!archived || pluginPage) && !empty && (
@@ -490,9 +500,9 @@ function ActiveSessionTaskMenu({
       )}
       {dialog?.kind === 'runtime-plugins' && <TaskRuntimePluginsDialog session={session} onDismiss={dismissDialog} />}
       {dialog?.kind === 'migration' && (
-        <TaskMigrationDialog
+        <TaskMoveDialog
           session={session}
-          destination={dialog.destination}
+          initialDeviceId={dialog.deviceId}
           onDismiss={dismissDialog}
         />
       )}

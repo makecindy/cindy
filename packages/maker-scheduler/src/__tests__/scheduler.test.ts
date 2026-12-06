@@ -16,7 +16,7 @@ import type {
 } from '../types.js';
 import type { ResidentExecutorEnsureInput, ResidentExecutorReleaseInput } from '../interfaces/schedule-runner.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import { ScheduleQueueInterruptedError, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
+import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
 import {
   isTransientPrecheckHookFailure,
@@ -817,6 +817,44 @@ describe('Scheduler', () => {
   let h: Harness;
   beforeEach(() => {
     h = makeHarness();
+  });
+
+  it('persists a moved automation paused without arming it, and reuses it after restart', async () => {
+    const input = { ...baseInput, targetSessionId: 'moved-task', intervalMs: 1_000 };
+    const move = { id: 'task-move-paused', paused: true };
+    await h.scheduler.start();
+    const insert = vi.spyOn(h.storage, 'insert');
+    let saved: Schedule;
+    try {
+      saved = await h.scheduler.restoreMovedSchedule(input, move);
+      expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        id: move.id, status: 'paused', nextFireAt: undefined,
+      }));
+      h.clock.advance(2_000);
+      await h.scheduler.tick();
+      expect(h.runner.fire).not.toHaveBeenCalled();
+    } finally {
+      await h.scheduler.stop();
+    }
+
+    const reopened = makeHarness({ storage: h.storage, clock: h.clock });
+    await reopened.scheduler.start();
+    try {
+      expect(await reopened.scheduler.restoreMovedSchedule(input, move)).toEqual(saved);
+      expect(insert).toHaveBeenCalledOnce();
+      h.clock.advance(2_000);
+      await reopened.scheduler.tick();
+      expect(reopened.runner.fire).not.toHaveBeenCalled();
+    } finally {
+      await reopened.scheduler.stop();
+    }
+  });
+
+  it('does not accept a moved schedule ID or status from ordinary create input', async () => {
+    const input = { ...baseInput, id: 'task-move-attempt', status: 'paused' };
+    const created = await h.scheduler.create(input);
+    expect(created).toMatchObject({ id: 'id-1', status: 'active' });
+    expect(await h.scheduler.get(input.id)).toBeNull();
   });
 
   // #11490: 预闸门 storage await 永不 settle 时,tick 必须放弃该阶段并继续
@@ -4487,6 +4525,108 @@ describe('Scheduler', () => {
     release();
     await fire;
     expect(dispatched).toBe(change === 'cleared');
+  });
+
+  it.each(['failed', 'succeeded'] as const)('preserves a due one-shot when its target move %s', async (outcome) => {
+    let moving = true;
+    const source = makeHarness({ runnerImpl: async () => moving
+      ? { sessionId: 'source-task', deferred: true, deferRetryMs: 2_000, deferReason: TASK_MOVING_DEFER_REASON }
+      : { sessionId: 'source-task' } });
+    const target = makeHarness({ clock: source.clock });
+    const input = { ...baseInput, recurring: false, intervalMs: 1_000 };
+    try {
+      await source.scheduler.start();
+      const schedule = await source.scheduler.create({ ...input, targetSessionId: 'source-task' });
+      source.clock.setTo(schedule.nextFireAt!);
+      await source.scheduler.tick();
+      const pending = await source.scheduler.get(schedule.id);
+      expect(pending).toMatchObject({ status: 'active', nextFireAt: source.clock.now() + 2_000 });
+      expect(pending?.lastFiredAt).toBeUndefined();
+      expect(await source.scheduler.listRuns(schedule.id)).toEqual([]);
+
+      if (outcome === 'succeeded') {
+        await target.scheduler.start();
+        source.clock.setTo(pending!.nextFireAt! + 1_000);
+        const restored = await target.scheduler.restoreMovedSchedule(
+          { ...input, targetSessionId: 'target-task' },
+          { id: 'moved-once', paused: false, pendingFireAt: pending!.nextFireAt },
+        );
+        expect(restored.nextFireAt).toBe(pending!.nextFireAt);
+        await source.scheduler.delete(schedule.id);
+        await source.scheduler.tick();
+        await target.scheduler.tick();
+        expect(source.fireCalls).toHaveLength(1);
+        expect(target.fireCalls).toHaveLength(1);
+        expect((await target.scheduler.get(restored.id))?.status).toBe('expired');
+      } else {
+        moving = false;
+        source.clock.setTo(pending!.nextFireAt!);
+        await source.scheduler.tick();
+        expect(source.fireCalls).toHaveLength(2);
+        expect(await source.scheduler.listRuns(schedule.id)).toEqual([expect.objectContaining({ status: 'success' })]);
+        expect((await source.scheduler.get(schedule.id))?.status).toBe('expired');
+      }
+    } finally {
+      await source.scheduler.stop();
+      await target.scheduler.stop();
+    }
+  });
+
+  it.each(['future', 'paused', 'manual', 'deadline'] as const)(
+    'restores one-shot fire times without changing scheduler eligibility (%s)', async (scenario) => {
+      const local = makeHarness();
+      const now = local.clock.now();
+      const pendingFireAt = now + 10_000;
+      const restored = await local.scheduler.restoreMovedSchedule({
+        ...baseInput, recurring: false, manual: scenario === 'manual', targetSessionId: 'target-task',
+        ...(scenario === 'deadline' ? { expireAt: now } : {}),
+      }, { id: 'moved-once', paused: scenario === 'paused', pendingFireAt });
+
+      expect(restored.nextFireAt).toBe(scenario === 'future' ? pendingFireAt : undefined);
+      expect(restored.status).toBe(scenario === 'paused' ? 'paused' : scenario === 'deadline' ? 'expired' : 'active');
+    },
+  );
+
+  it.each([true, false])('does not change a one-shot timer when Run now is blocked by a move (manual=%s)', async (manual) => {
+    const local = makeHarness({ runnerImpl: async () => ({
+      sessionId: 'moving-task', deferred: true, deferRetryMs: 90_000, deferReason: TASK_MOVING_DEFER_REASON,
+    }) });
+    const schedule = await local.scheduler.create({ ...baseInput, manual, recurring: false });
+
+    expect(await local.scheduler.runNow(schedule.id)).toMatchObject({ deferred: true });
+    expect(await local.scheduler.get(schedule.id)).toMatchObject({ status: 'active' });
+    expect((await local.scheduler.get(schedule.id))?.nextFireAt).toBe(schedule.nextFireAt);
+    expect((await local.scheduler.get(schedule.id))?.lastFiredAt).toBeUndefined();
+    expect(await local.scheduler.listRuns(schedule.id)).toEqual([]);
+  });
+
+  it('postpones an already armed manual retry while its task is moving', async () => {
+    let moving = false;
+    const local = makeHarness({ runnerImpl: async () => local.fireCalls.length === 3
+      ? { sessionId: 'source-task' }
+      : { sessionId: 'source-task', deferred: true, deferRetryMs: 2_000,
+          ...(moving ? { deferReason: TASK_MOVING_DEFER_REASON } : {}) } });
+    try {
+      await local.scheduler.start();
+      const schedule = await local.scheduler.create({ ...baseInput, manual: true, recurring: false });
+      expect(schedule.nextFireAt).toBeUndefined();
+      await local.scheduler.runNow(schedule.id);
+      const firstRetry = (await local.scheduler.get(schedule.id))?.nextFireAt;
+      expect(firstRetry).toBe(local.clock.now() + 2_000);
+      moving = true;
+      local.clock.setTo(firstRetry!);
+      await local.scheduler.tick();
+      const postponed = (await local.scheduler.get(schedule.id))?.nextFireAt;
+      expect(postponed).toBeGreaterThan(local.clock.now());
+      expect(await local.scheduler.listRuns(schedule.id)).toEqual([]);
+      moving = false;
+      local.clock.setTo(postponed!);
+      await local.scheduler.tick();
+      expect(await local.scheduler.listRuns(schedule.id)).toEqual([expect.objectContaining({ status: 'success' })]);
+      expect((await local.scheduler.get(schedule.id))?.nextFireAt).toBeUndefined();
+    } finally {
+      await local.scheduler.stop();
+    }
   });
 
   it.each([false, true])('bounds a deferred retry by the deadline (manual=%s)', async (manual) => {
@@ -12957,6 +13097,49 @@ describe('resident lifecycle (持续运行)', () => {
     ).toBe(false);
     expect(ensureCalls).toBe(0);
     insertSpy.mockRestore();
+  });
+
+  it('r18 守卫：stop 期间在途的搬家新建返回后不再回表与拉起执行体', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let getEntered!: () => void;
+    let finishGet!: () => void;
+    const getEnteredPromise = new Promise<void>((resolve) => {
+      getEntered = resolve;
+    });
+    const getGate = new Promise<void>((resolve) => {
+      finishGet = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r18-move' }),
+    });
+    await h.scheduler.start();
+    const realGet = h.storage.get.bind(h.storage);
+    const getSpy = vi.spyOn(h.storage, 'get').mockImplementation(async (id) => {
+      getEntered();
+      await getGate;
+      return realGet(id);
+    });
+    // 代次必须在进入搬家入口时取：校验等待期间 stop() 换代后，续体不能再回表、拉起。
+    const moving = h.scheduler.restoreMovedSchedule(
+      { ...residentInput, targetSessionId: 'sess-r18-move' },
+      { id: 'move-r18', paused: false },
+    );
+    await getEnteredPromise;
+    await h.scheduler.stop();
+    finishGet();
+    const restored = await moving;
+    expect(restored.id).toBe('move-r18');
+    expect(
+      (h.scheduler as unknown as { activeSchedules: Map<string, unknown> }).activeSchedules.has('move-r18'),
+    ).toBe(false);
+    expect(ensureCalls).toBe(0);
+    getSpy.mockRestore();
   });
 
   it('r18 守卫：stop 期间写库失败的编辑回滚不进调度表、不拉起', async () => {

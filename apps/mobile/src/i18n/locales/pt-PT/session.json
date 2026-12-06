@@ -347,6 +347,8 @@
     }
   },
   "screen": {
+    "taskMoved": "Esta tarefa continua agora em {{name}}. Esta cópia é só de leitura.",
+    "taskMoving": "A mover para {{name}}… Não aceita novas mensagens até a mudança terminar.",
     "thinking": "A raciocinar…",
     "replyStreaming": "A gerar…",
     "tokenCount": "{{tokens}} tok",

@@ -38,7 +38,7 @@ import {
 } from '../precheck-transient.js';
 import { isLegalPhaseTransition } from './attemptLifecycle.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import { ScheduleQueueInterruptedError } from '../interfaces/schedule-runner.js';
+import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON } from '../interfaces/schedule-runner.js';
 import type {
   ChildRunInput,
   FireContext,
@@ -2833,7 +2833,9 @@ export class Scheduler extends EventEmitter {
       const deferral = this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
       const retryAt = finishedAt + deferral.retryMs;
       const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-        nextFireAt: beforeDeadline(current, retryAt),
+        ...(deferReason !== TASK_MOVING_DEFER_REASON || (plannedFireAt !== undefined &&
+          current.status === 'active' && current.nextFireAt === undefined && current.manual === schedule.manual)
+          ? { nextFireAt: beforeDeadline(current, retryAt) } : {}),
         ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
       }));
       if (updated && updated.status === 'active') {
@@ -3535,7 +3537,8 @@ export class Scheduler extends EventEmitter {
       }
       this.silencedRuns.delete(runId);
       this.quietFailedRuns.delete(runId);
-      const deferral = options?.deferToCaller
+      const keepTiming = options?.deferToCaller || deferReason === TASK_MOVING_DEFER_REASON;
+      const deferral = keepTiming
         ? null
         : this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
       const retryAt = finishedAt + (deferral?.retryMs ?? (deferRetryMs ?? 60_000));
@@ -3545,7 +3548,7 @@ export class Scheduler extends EventEmitter {
       // ② 对 recurring=false 的 Once 任务,lastFiredAt 一旦落地,重启时
       // computeNextFireAt 会因 lastFiredAt 已设而返回 undefined → 顺延的重试被吞掉。
       const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-        nextFireAt: beforeDeadline(current, options?.deferToCaller ? current.nextFireAt : retryAt),
+        ...(keepTiming ? {} : { nextFireAt: beforeDeadline(current, retryAt) }),
         ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
         ...(current.lastFiredAt === firedAt ? { lastFiredAt: schedule.lastFiredAt } : {}),
       }));
@@ -3728,11 +3731,36 @@ export class Scheduler extends EventEmitter {
   }
 
   async create(input: CreateScheduleInput): Promise<Schedule> {
-    // 生命周期代次在**发起**时取，早于本函数的每一条 await（目标会话 / 模型校验、
-    // 插入）：校验等待期间宿主可能 stop() 换代，那时再取已是新代次，这段续体会
-    // 通过代次校验、回表并拉起一个没人再扫的执行体（codex r23 P2；与 r18 的
-    // create 落点、r20 的 update 拆除等待同一把尺子）。
+    return this.createSchedule(input);
+  }
+
+  async restoreMovedSchedule(
+    input: CreateScheduleInput,
+    move: { id: string; paused: boolean; pendingFireAt?: number },
+  ): Promise<Schedule> {
+    if (!input.targetSessionId) throw new Error('Invalid moved schedule target');
+    // 与 create 同一条尺子：代次在入口处取样，早于 storage.get 的等待。搬家期间
+    // stop() 换代时，续体不得按新代次插回这一行并拉起执行体（r23 同族漏点）。
     const generation = this.lifecycleGeneration;
+    return this.serializeScheduleMutation(move.id, async () => {
+      const existing = await this.storage.get(move.id);
+      if (!existing) return this.createSchedule(input, move, generation);
+      if (existing.targetSessionId !== input.targetSessionId || existing.source === 'bot') {
+        throw new Error('Invalid moved schedule identity');
+      }
+      return existing;
+    });
+  }
+
+  private async createSchedule(
+    input: CreateScheduleInput,
+    move?: Parameters<Scheduler['restoreMovedSchedule']>[1],
+    // 代次默认在**本函数入口**取，早于下面的每一条 await：校验等待期间宿主可能
+    // stop() 换代，那时再取已是新代次，这段续体会通过代次校验、回表并拉起一个
+    // 没人再扫的执行体（codex r23 P2；与 r18 的 create 落点、r20 的 update 拆除
+    // 等待同一把尺子）。搬家入口另需在 storage.get 之前取样，见 restoreMovedSchedule。
+    generation = this.lifecycleGeneration,
+  ): Promise<Schedule> {
     if ((input as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
     if (input.primaryHostKey !== undefined && (typeof input.primaryHostKey !== 'string' ||
         !/^(?:public|local|org\.[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?)\/[a-z0-9][a-z0-9-]{0,31}$/.test(input.primaryHostKey))) {
@@ -3752,7 +3780,7 @@ export class Scheduler extends EventEmitter {
     }
     input = this.normalizeManagedWorkingDir(input);
     const now = this.clock.now();
-    const id = this.generateId();
+    const id = move?.id ?? this.generateId();
     const manual = input.manual ?? false;
     // intervalMs 只决定下一次何时触发，不会让 cronExpr / timezone 变成可跳过的
     // 元数据。否则用户能先持久化一个坏表达式，等未来清掉 intervalMs 时才在调度
@@ -3764,10 +3792,11 @@ export class Scheduler extends EventEmitter {
     //   - 其它 → 第一个壁钟 cron 槽位
     let firstFireAt: number | undefined;
     if (!manual) {
-      firstFireAt =
+      const pendingFireAt = input.recurring ? undefined : move?.pendingFireAt;
+      firstFireAt = pendingFireAt ?? (
         input.intervalMs !== undefined
           ? now + input.intervalMs
-          : nextCronOrMonthlyFire(input.cronExpr, now, input.timezone);
+          : nextCronOrMonthlyFire(input.cronExpr, now, input.timezone));
     }
     // 未显式传 workspaceKind 时按目标推断:非 heartbeat、不开 worktree、也没给
     // workingDir → 视为对话任务(runner 分配 app 管理的工作区,会话归入"对话"分组)。
@@ -3778,9 +3807,10 @@ export class Scheduler extends EventEmitter {
       (!input.targetSessionId && !input.useWorktree && !(input.workingDir ?? '').trim()
         ? 'dialogue'
         : 'project');
+    const status = move?.paused ? 'paused' : hasExpired(input, now) ? 'expired' : 'active';
     const schedule: Schedule = {
-      id,
       ...input,
+      id,
       // Script callers may omit prompt. Agent-mode validation below still requires text.
       prompt: prompt ?? '',
       prTrigger: input.prTrigger ? normalizePrTrigger(input.prTrigger) : input.prTrigger,
@@ -3802,10 +3832,10 @@ export class Scheduler extends EventEmitter {
       // Only a caller that knows this is a check may opt into quiet reporting.
       silentWhenIdle: input.silentWhenIdle ?? false,
       expireAt: normalizeExpireAt(input.expireAt),
-      status: hasExpired(input, now) ? 'expired' : 'active',
+      status,
       createdAt: now,
       updatedAt: now,
-      nextFireAt: hasExpired(input, now) ? undefined : beforeDeadline(input, firstFireAt),
+      nextFireAt: status === 'active' ? beforeDeadline(input, firstFireAt) : undefined,
     };
     validateScheduleExecutionShape(schedule, {
       checkAgentPrompt: true,
