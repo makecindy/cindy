@@ -10,7 +10,7 @@
 
 「移动任务」的最近项目候选排除已确认目录不存在的记录；只从侧栏隐藏但目录仍有效的项目，
 以及尚未报告目录存在性的记录，仍可选择。过滤仅影响移动菜单，不删除项目历史或数据。
-实现与回归见 `SessionProjectMoveSubmenu.tsx`、`SessionTaskMenu.test.tsx` 和
+实现与回归见 `SessionProjectMoveSubmenu.tsx`、`TaskMoveSubmenu.test.tsx` 和
 `pnpm ui:check --page project-picker-aliases --case move-missing,move-all-missing --theme all`。
 
 ## 复制内容与流程
