@@ -158,6 +158,9 @@ import {
   captureRemoteWorkerReportSettlement,
   deliverRemoteWorkerReport,
   captureLocalWorkerReport,
+  captureWorkerTurnIdentity,
+  persistWorkerReportOutcome,
+  recordWorkerReport,
   getOrcaWorkerReportQueue,
   getSessionActiveInputClientIds,
   getSessionInputProvenance,
@@ -1436,6 +1439,14 @@ export function getMaker(): Maker {
       },
       dispatchInterAgentMessage,
       captureLocalWorkerReport,
+      // 跨设备回报（remoteWorkerBridge 的 invokeTool 带 manageWorkerStatus:false）：
+      // 只落结论投影与六态映射，欠回报结算仍在远程运行时。
+      persistWorkerReportOutcome,
+      // expectedTurn 必须透传（codex 4816940604 / greptile 4816987128）：丢参会让
+      // 换轮后的陈旧 progress 写进新一轮 latest_report，身份对账失效。
+      recordWorkerReport: (sessionId, report, expectedTurn) =>
+        recordWorkerReport(sessionId, report, expectedTurn),
+      captureWorkerTurnIdentity: (sessionId) => captureWorkerTurnIdentity(sessionId),
       // 宿主队列服务在 IPC 注册时创建(晚于本 deps 构造, 早于任何 bridge 回调), 调用时再取。
       workerReportQueue: {
         list: (identity) => getOrcaWorkerReportQueue().list(identity),

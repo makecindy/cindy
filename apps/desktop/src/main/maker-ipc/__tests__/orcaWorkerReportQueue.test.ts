@@ -75,6 +75,7 @@ function makeLeadQueue(
   let queue = [...initial];
   const withdrawn: string[] = [];
   const deps: OrcaWorkerReportQueueDeps = {
+    onReportContentMutated: async () => {},
     getSessionQueueSnapshot: async () => ({
       pendingQueue: [...queue],
       consumingClientIds: [],

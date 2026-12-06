@@ -1889,6 +1889,7 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     const sid = worker.leadSessionId;
     const pending = () => h.coordinator.getQueueControlSnapshot(sid).pendingQueue;
     const reports = createOrcaWorkerReportQueue({
+      onReportContentMutated: async () => {},
       getSessionQueueSnapshot: async () => ({
         pendingQueue: [...pending()],
         consumingClientIds: [],
@@ -2289,6 +2290,7 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       updateWorkerStatus: async (_id, status) => {
         worker = { ...worker, status };
       },
+      setWorkerLatestReport: async () => {},
       markWorkerIdle: async () => {
         worker = { ...worker, status: 'idle' };
       },
@@ -19001,6 +19003,7 @@ describe('Orca report durable recovery', () => {
             await admissionFailure.promise;
             h.coordinator.move('lead', id, 0);
             const reports = createOrcaWorkerReportQueue({
+              onReportContentMutated: async () => {},
               getSessionQueueSnapshot: async () => ({
                 pendingQueue: h.coordinator.getQueueControlSnapshot('lead').pendingQueue,
                 consumingClientIds: [], isWorking: false, willQueue: true, queuePaused: true,

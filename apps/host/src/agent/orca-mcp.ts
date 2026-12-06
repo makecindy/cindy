@@ -307,6 +307,13 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       logger: log,
     }),
     captureLocalWorkerReport: team.captureLocalWorkerReport,
+    // Cross-device reports (manageWorkerStatus:false) must still persist their outcome
+    // projection; settlement of the reported inputs stays with the remote runtime.
+    persistWorkerReportOutcome: team.persistWorkerReportOutcome,
+    captureWorkerTurnIdentity: team.captureWorkerTurnIdentity,
+    // Same recorder the Desktop bridge passes: without it every report_progress call
+    // from a Host Worker fails, so its progress never reaches latest_report or the panel.
+    recordWorkerReport: team.recordWorkerReport,
     workerReportQueue: orca.workerReportQueue,
     async readLeadHistory({ leadSessionId, fromMs, limit, cursor, order }) {
       const check = orca.captureAuthority();

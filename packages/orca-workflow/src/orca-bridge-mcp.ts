@@ -167,7 +167,34 @@ export interface OrcaBridgeMcpDeps {
    */
   captureLocalWorkerReport?: (
     sessionId: string,
+    expectedTurn?: OrcaWorkerTurnIdentity,
   ) => (accepted: boolean, receipt?: OrcaWorkerReportReceipt) => Promise<void>;
+  /**
+   * Cross-device variant of the same receipt path (latest_report projection, six-state outcome
+   * mapping, queue-source registration) that does NOT settle the Lead obligation: settlement
+   * of the reported inputs belongs to the remote runtime (runReportDelivery's settleTeam).
+   * P2 2026-12-07: without it a cross-device `manageWorkerStatus:false` report was rendered
+   * but never persisted, so waiting/failed never mapped and dropped never cleared unread.
+   */
+  persistWorkerReportOutcome?: (
+    sessionId: string,
+    expectedTurn?: OrcaWorkerTurnIdentity,
+  ) => (accepted: boolean, receipt?: OrcaWorkerReportReceipt) => Promise<void>;
+  /**
+   * Persist a report-only update (progress) without dispatching it to the Lead and
+   * without settling the assignment: internal progress must cost neither a model turn
+   * nor a queued message.
+   */
+  recordWorkerReport?: (
+    sessionId: string,
+    report: OrcaStructuredWorkerReport,
+    expectedTurn?: OrcaWorkerTurnIdentity,
+  ) => Promise<void>;
+  /**
+   * 类 A 守卫（codex 7ASlgi 2026-12-07）：在 handler 入口、任何 await 之前同步捕获
+   * 调用方的轮次身份；持久化前由服务侧对账，轮次跨界的迟到数据不落库。
+   */
+  captureWorkerTurnIdentity?: (sessionId: string) => OrcaWorkerTurnIdentity | undefined;
   /**
    * Worker-scoped view and control of the Worker's own reports still waiting in its Lead's
    * queue. The bridge passes the attested Worker link; callers never choose a session id.
@@ -220,10 +247,159 @@ export interface OrcaBridgeMcpDeps {
 /** 协同消息投递方式:queue = 普通直发/排队(缺省),steer = 尝试插进对方当前 turn。 */
 export type OrcaMessageDelivery = 'queue' | 'steer';
 
+/**
+ * 调用方在工具调用入口同步捕获的轮次身份（codex 7ASlgi 2026-12-07）。
+ * 持久化前服务侧对账：运行时实例换人或轮次代号前进 = 迟到数据，整条拒收。
+ */
+export interface OrcaWorkerTurnIdentity {
+  turnGeneration?: number;
+  runtime?: unknown;
+  /** 派活 assignment 序号：排队派活被接受换槽时递增（服务侧对账）。 */
+  assignment?: number;
+}
+
 /** 一份被接收的回报是当场送达 Lead,还是进了 Lead 的队列(可再撤回)。 */
 export interface OrcaWorkerReportReceipt {
   delivered: boolean;
   queuedMessageId?: string;
+  /** 本次回报携带的结构化状态;缺省 = 旧的自由文本回报。 */
+  report?: OrcaStructuredWorkerReport;
+}
+
+/**
+ * Worker 结构化回报的六态。
+ * progress 只是内部进度(不结算、不打扰);waiting 是本轮干净结束;
+ * ready 完成有结论;blocked / failed 等人工;dropped 无需处理。
+ */
+export const ORCA_WORKER_REPORT_STATES = [
+  'progress',
+  'waiting',
+  'ready',
+  'blocked',
+  'failed',
+  'dropped',
+] as const;
+export type OrcaWorkerReportState = (typeof ORCA_WORKER_REPORT_STATES)[number];
+
+/**
+ * send_to_lead 只接受五个终段状态。progress 是遥测不是结论：走独立的
+ * report_progress 工具，从结构上与派发/Lead/队列/结算互不相干。
+ */
+export const ORCA_WORKER_SETTLING_REPORT_STATES = [
+  'waiting',
+  'ready',
+  'blocked',
+  'failed',
+  'dropped',
+] as const;
+export type OrcaWorkerSettlingReportState = (typeof ORCA_WORKER_SETTLING_REPORT_STATES)[number];
+
+/**
+ * 结构化回报的 Lead 可见文本。报告是 Lead 要读的内容,不是宿主私货回执:
+ * 证据与问题必须跟 message 一起进入 Lead 的消息和历史记录。
+ */
+export function formatWorkerReportForLead(
+  report: OrcaStructuredWorkerReport,
+  message: string,
+): string {
+  // 远程转发已把字段内嵌进 message（旧版 Lead 兼容段）；新版在这里剥掉，
+  // 证据只从 report 字段渲染一份。
+  const body = stripOrcaReportCompatFromMessage(message, report).trim();
+  const lines = [
+    body,
+    '',
+    `[Orca Worker report: ${report.state}]`,
+    ...[
+      compatSection('Question', report.question),
+      compatSection('Summary', report.summary),
+      compatSection('Verification', report.verification),
+      compatSection('Risk', report.risk),
+    ].filter((line): line is string => line !== null),
+  ];
+  return lines.join('\n');
+}
+
+/** 结构化回报载荷;缺省时与本变更前完全一致。 */
+export interface OrcaStructuredWorkerReport {
+  state: OrcaWorkerReportState;
+  /** 至多一条、具体可回答的问题;blocked 时必须给出。 */
+  question?: string;
+  /** 本次做了什么、结果是什么。 */
+  summary?: string;
+  /** 实际跑过的验证。 */
+  verification?: string;
+  /** 已知风险或未覆盖项。 */
+  risk?: string;
+}
+
+/** 跨版本兼容段的标记行。 */
+export const ORCA_REPORT_COMPAT_MARKER = '[Report details]';
+
+const compatSection = (label: string, value?: string) =>
+  value && value.trim() ? `${label}: ${value.trim()}` : null;
+
+/**
+ * 远程转发前的跨版本兼容：旧版 Lead 的 invokeTool schema 没有 report 字段
+ * （会被剥掉），先把证据字段以纯文本段内嵌进 message；新版 Lead 在
+ * formatWorkerReportForLead 里剥掉同标记段，避免双份。
+ */
+export function embedOrcaReportCompatInMessage(
+  message: string,
+  report: OrcaStructuredWorkerReport | undefined | null,
+): string {
+  if (!report || typeof message !== 'string') return message;
+  const compatLines = [
+    // State 必须在段里（codex-connector P2 2026-12-07）：新提示词把结论放进
+    // report 字段而非正文，旧 Lead 只剩这段能拿到 blocked/failed/dropped/waiting
+    // 信号；新版 Lead 剥整段，不会双份。
+    compatSection('State', report.state),
+    compatSection('Question', report.question),
+    compatSection('Summary', report.summary),
+    compatSection('Verification', report.verification),
+    compatSection('Risk', report.risk),
+  ].filter((line): line is string => line !== null);
+  if (!compatLines.length) return message;
+  return `${message.trimEnd()}\n${ORCA_REPORT_COMPAT_MARKER}\n${compatLines.join('\n')}`;
+}
+
+/** 内嵌段与本次 report 字段吻合才算兼容段（fmfs#2 2026-12-07：防误截 Worker 正文）。 */
+export function orcaReportCompatMatches(block: string, report: OrcaStructuredWorkerReport): boolean {
+  // 多行值（greptile 4816987136 2026-12-07）：发送端把多行值原样展开进段内，
+  // 逐行 includes 永远失配 → 段保留 + 结构化重复。改成归一化后的整段子串匹配。
+  const normalized = block.replace(/\r\n/g, '\n').trim();
+  const lines = normalized.split('\n').map((line) => line.trim());
+  const stateLine = lines.find((line) => line.startsWith('State:'));
+  if (!stateLine || stateLine.slice('State:'.length).trim() !== report.state) return false;
+  const has = (label: string, value: string | undefined) =>
+    !value?.trim()
+    || normalized.includes(`${label}: ${value.trim().replace(/\r\n/g, '\n')}`);
+  return has('Question', report.question)
+    && has('Summary', report.summary)
+    && has('Verification', report.verification)
+    && has('Risk', report.risk);
+}
+
+/** 新版 Lead 收到内嵌段时剥掉（证据由 report 字段渲染，避免双份）。 */
+export function stripOrcaReportCompatFromMessage(
+  message: string,
+  report?: OrcaStructuredWorkerReport,
+): string {
+  if (typeof message !== 'string') return message;
+  // CRLF 容差（greptile 4816987136 2026-12-07）：定位归一，返回值不动原文行尾。
+  const lfMarker = `\n${ORCA_REPORT_COMPAT_MARKER}\n`;
+  const crlfMarker = `\r\n${ORCA_REPORT_COMPAT_MARKER}\r\n`;
+  const idxLf = message.lastIndexOf(lfMarker);
+  const idxCrLf = message.lastIndexOf(crlfMarker);
+  const useCrLf = idxCrLf > idxLf;
+  const idx = useCrLf ? idxCrLf : idxLf;
+  if (idx === -1) return message;
+  const markerLen = useCrLf ? crlfMarker.length : lfMarker.length;
+  // fmfs#2：只有标记段与本次 report 的字段吻合才剥离；Worker 自己写的同名文本块
+  // （字段对不上）原样保留——兼容段只可能来自发送端转发器。
+  if (report && !orcaReportCompatMatches(message.slice(idx + markerLen), report)) {
+    return message;
+  }
+  return message.slice(0, idx);
 }
 
 /** 经 resolveWorkerLink 核实的 Worker 身份。 */
@@ -328,20 +504,43 @@ const ORCA_SEND_OWNER = 'orca-workflow';
 /** Tools that change what the Lead reads; nested agents report to the Worker instead. */
 const ROOT_ONLY_WORKER_TOOLS: ReadonlySet<string> = new Set([
   'send_to_lead',
+  'report_progress',
   'update_queued_report',
   'cancel_queued_report',
   'merge_queued_reports',
 ]);
+/** 远程 Worker 通道白名单；与 @cindy/device-link 的 ORCA_REMOTE_WORKER_BRIDGE_TOOLS 同步维护。 */
+const REMOTE_WORKER_SERVED_TOOLS: ReadonlySet<string> = new Set([
+  'send_to_lead',
+  'read_lead_history',
+  'read_lead',
+  'lead_status',
+]);
 const SAFE_ERROR_NAME_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 const SAFE_SEND_ERROR_CODES = new Set(['SESSION_RUNNING']);
 
+// 进度遥测的两套措辞：本地通道有 report_progress 可点名；远程通道不注册这个工具
+// （REMOTE_WORKER_SERVED_TOOLS），说明必须与实际工具面一致（评审 2026-12-06）。
+const PROGRESS_HINT_LOCAL = 'progress is NOT accepted here — it belongs to the report_progress tool.';
+const PROGRESS_HINT_REMOTE = 'progress is NOT accepted here: this channel has no progress tool — omit it and give the turn\'s conclusion in message.';
+const PROGRESS_ERROR_LOCAL = 'progress is telemetry, not a conclusion: report it with the report_progress tool';
+const PROGRESS_ERROR_REMOTE = 'progress is telemetry, not a conclusion: this channel has no progress tool, and it never settles or contacts the Lead — send your conclusion with a settling state instead.';
+
+export const REPORT_PROGRESS_TOOL_DESCRIPTION = [
+  'Pass the worker_id.',
+  'Internal telemetry only: records progress for the panel without contacting, waking, or queueing anything for the Lead.',
+  'Never carries a question; if a person must answer, that is send_to_lead with state=blocked.',
+  'The assignment keeps running; this tool settles nothing.',
+].join(' ');
+
 export const SEND_TO_LEAD_TOOL_DESCRIPTION = [
   'Pass the worker_id from the latest Lead message.',
-  'This tool is the assigned Orca Worker\'s direct reporting channel to the Lead.',
+  'The assigned Orca Worker\'s direct reporting channel to the Lead.',
   'Native subagents are internal helpers, so they return findings to the Worker instead of calling this tool.',
-  'Call once per turn, only with the final report or one blocking question.',
+  'Call once per turn with the final report or one blocking question; do not send progress, partial findings, or same-turn corrections.',
+  'Set report.state and put the full evidence (summary / verification / risk) there, not in extra messages.',
+  'At most one concrete question; mark drafts unfinished.',
   'After a question, stop and wait for send_to_worker.',
-  'Combine all results; do not send progress, partial findings, or same-turn corrections.',
   'If the Lead is blocked waiting on this report, delivery=steer delivers it into the Lead\'s current turn; otherwise keep the default.',
 ].join(' ');
 
@@ -952,6 +1151,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
     ctx: McpProviderContext, register: RegisterWorkerTool,
     options: WorkerBridgeInvokeOptions = {},
   ): void {
+      const remoteWorkerOnly = ctx.vendorOptions?.orcaRemoteWorker === true;
       async function resolveLead(workerId?: string) {
         const resolved = await resolveWorkerLink(deps, ctx, workerId);
         if (!resolved.ok) return resolved;
@@ -970,6 +1170,49 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
       }
 
       register(
+        'report_progress',
+        REPORT_PROGRESS_TOOL_DESCRIPTION,
+        {
+          worker_id: z.string().min(1).describe('Required. Your assigned worker_id.'),
+          summary: z.string().min(1).describe('One or two sentences: what is done so far.'),
+        },
+        async ({ worker_id, summary }) => {
+          const authorization = authorizeSendToLeadCaller(resolveRuntimeMcpContext(ctx));
+          if (!authorization.ok) return text(authorization.error, true);
+          // 结构上不碰 Lead：不 resolveLead、不派发、不结算、不带问题——遥测与结论两条通道
+          // 从工具层分开，send_to_lead 侧的任何进度语义都无从谈起。
+          // 工厂 ctx 在共享 MCP 环境下不带 sessionId（codex 4817555372）：
+          // 身份必须取自每调用的运行时会话，与授权同一来源。
+          const identitySessionId = resolveRuntimeMcpContext(ctx).sessionId;
+          const turnIdentity = identitySessionId
+            ? deps.captureWorkerTurnIdentity?.(identitySessionId)
+            : undefined;
+          const workerResolved = await resolveWorkerLink(deps, ctx, worker_id);
+          if (!workerResolved.ok) return text(workerResolved.error, true);
+          if (!deps.recordWorkerReport) {
+            return text({ error: 'progress recording unavailable on this host', worker_id }, true);
+          }
+          try {
+            await deps.recordWorkerReport(workerResolved.link.workerSessionId, {
+              state: 'progress',
+              summary,
+            }, turnIdentity);
+          } catch (err) {
+            log.warn('record worker progress failed', {
+              err: err instanceof Error ? err.message : String(err),
+              workerId: workerResolved.link.workerId,
+            });
+            return text({ error: 'failed to record progress', worker_id }, true);
+          }
+          return text({
+            ok: true,
+            recorded: 'progress',
+            worker_id: workerResolved.link.workerId,
+          });
+        },
+      );
+
+      register(
         'send_to_lead',
         SEND_TO_LEAD_TOOL_DESCRIPTION,
         {
@@ -979,17 +1222,64 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             .enum(['queue', 'steer'])
             .optional()
             .describe('queue (default) = deliver now or queue behind the Lead\'s current turn; steer = try to enter the Lead\'s current turn.'),
+          report: z
+            .object({
+              state: z.enum(ORCA_WORKER_SETTLING_REPORT_STATES)
+                .describe('waiting = turn ended cleanly with nothing pending; ready = finished and verified; blocked = a person must answer (report.question required); failed = cannot continue; dropped = nothing for a person to act on. ' + (remoteWorkerOnly ? PROGRESS_HINT_REMOTE : PROGRESS_HINT_LOCAL)),
+              question: z.string().min(1).optional()
+                .describe('At most one concrete, answerable question. Required when state is blocked.'),
+              summary: z.string().min(1).optional(),
+              verification: z.string().min(1).optional()
+                .describe('Checks actually run, or why none were run.'),
+              risk: z.string().min(1).optional(),
+            })
+            // 旧版本只发 message：schema 层不给必填，否则升级前已在跑的成员会被
+            // 校验挡在 handler 之前，整条结果交不回来。缺省时按「未带状态」送达
+            // 并留一行 warn，所以「没人填」与「没有发生」仍分得开。
+            .optional()
+            // 五态语义只在 state 上写一次；这里不复制，避免两份说明各自漂移。
+            .describe('Required in practice. The turn\'s conclusion; state carries the five settling states. Omitting it still delivers the message, but the Lead cannot tell a finished turn from one still running.'),
           silent: z
             .boolean()
             .optional()
             .describe('Optional, default false. Set true for routine/background reports whose Lead turn should stay silent (no completion alert, sound, unread dot, list bump, or Task Inbox Pending promotion) unless the Lead explicitly calls notify_current_turn or fails.'),
         },
-        async ({ message, worker_id, delivery, silent }) => {
+        async ({ message, worker_id, delivery, report, silent }) => {
+          // fail-closed 兜底：直连 handler 或旧运行时绕过 schema 时，progress 也绝不
+          // 走派发（更不会走到远端结算），必须改走 report_progress。schema 类型已不含
+          // progress，这里按运行期输入（不可信）放宽判定。
+          const reportState = report?.state as OrcaWorkerReportState | undefined;
+          // 旧运行时带着旧 schema（里面没有 report）时仍走自由文本，不能让它发不出回报；
+          // 但要留一行痕迹：「没人填」和「没有发生」从这里分得开。
+          if (!reportState) log.warn('send_to_lead without report.state', { workerId: worker_id });
+          // 回执里显式带上「这次没带状态」，让 Lead 与面板能把「未带状态」和
+          // 「已完成」分开；只写日志的话调用方看不到遗漏发生在哪一轮。
+          const reportMissing = reportState ? {} : { report_missing: true };
+          if (reportState === 'progress') {
+            return text({
+              error: remoteWorkerOnly ? PROGRESS_ERROR_REMOTE : PROGRESS_ERROR_LOCAL,
+              worker_id,
+            }, true);
+          }
+          if (report?.state === 'blocked' && !report.question?.trim()) {
+            return text({
+              error: 'a blocked report must carry one concrete question in report.question',
+              worker_id,
+            }, true);
+          }
+          // 结构化证据与问题必须跟 message 一起送达 Lead 并进入历史；只放进回执就等于没送。
+          const deliveredText = report ? formatWorkerReportForLead(report, message) : message;
           const authorization = authorizeSendToLeadCaller(resolveRuntimeMcpContext(ctx));
           if (!authorization.ok) return text(authorization.error, true);
           // The host owns delivery and persistence. Resolving a recipient must
           // not bootstrap its remote Agent before the report can be retained.
           if (deps.dispatchInterAgentMessage) {
+            // 工厂 ctx 在共享 MCP 环境下不带 sessionId（codex 4817555372）：
+            // 身份必须取自每调用的运行时会话，与授权同一来源。
+            const identitySessionId = resolveRuntimeMcpContext(ctx).sessionId;
+            const turnIdentity = identitySessionId
+              ? deps.captureWorkerTurnIdentity?.(identitySessionId)
+              : undefined;
             const resolved = await resolveWorkerLink(deps, ctx, worker_id);
             if (!resolved.ok) { options.onReportRejected?.(); return text(resolved.error, true); }
             const { link } = resolved;
@@ -1003,13 +1293,14 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
               }
             };
             bindLiveLead();
-            const finishReport = options.manageWorkerStatus !== false
-              ? deps.captureLocalWorkerReport?.(link.workerSessionId) : undefined;
+            const finishReport = options.manageWorkerStatus === false
+              ? deps.persistWorkerReportOutcome?.(link.workerSessionId, turnIdentity)
+              : deps.captureLocalWorkerReport?.(link.workerSessionId, turnIdentity);
             let accepted = false;
             let reportReceipt: OrcaWorkerReportReceipt = { delivered: false };
             try {
               const result = await deps.dispatchInterAgentMessage({
-                targetSessionId: link.leadSessionId, rawContent: message, source: 'worker',
+                targetSessionId: link.leadSessionId, rawContent: deliveredText, source: 'worker',
                 senderLabel: link.workerId, workerId: link.workerId,
                 ...(options.reportClientId ? { reportClientId: options.reportClientId } : {}),
                 ...(options.senderMessageClientId ? { senderMessageClientId: options.senderMessageClientId } : {}),
@@ -1035,10 +1326,13 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
                 return text({ error: 'Lead report was not accepted; the report remains with the Worker',
                   worker_id: link.workerId, lead_session_id: link.leadSessionId }, true);
               }
+              // 宿主派发这条路径是桌面实际走的入口；回执不带 report 会让结算端把它
+              // 当成旧自由文本回报，latestReport 与结论状态映射全部丢失。
               reportReceipt = result.mode === 'queued'
-                ? { delivered: false, queuedMessageId: result.clientId }
-                : { delivered: true };
+                ? { delivered: false, queuedMessageId: result.clientId, ...(report ? { report } : {}) }
+                : { delivered: true, ...(report ? { report } : {}) };
               return text({ ok: true,
+                ...reportMissing,
                 ...(result.mode === 'queued' ? { queued: true } : {}),
                 ...(result.mode === 'steered' ? { steered: true } : {}),
                 ...(silent === true ? { silent: true } : {}),
@@ -1055,6 +1349,12 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
                 code: 'REPORT_NOT_ACCEPTED', worker_id: link.workerId, lead_session_id: link.leadSessionId }, true);
             } finally { await finishReport?.(accepted, reportReceipt); }
           }
+          // 工厂 ctx 在共享 MCP 环境下不带 sessionId（codex 4817555372）：
+          // 身份必须取自每调用的运行时会话，与授权同一来源。
+          const identitySessionId = resolveRuntimeMcpContext(ctx).sessionId;
+          const turnIdentity = identitySessionId
+            ? deps.captureWorkerTurnIdentity?.(identitySessionId)
+            : undefined;
           const resolved = await resolveLead(worker_id);
           if (!resolved.ok) return text(resolved.error, true);
           const { link, entry } = resolved;
@@ -1071,9 +1371,9 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
           const markLeadDispatchAccepted = prepareLeadAcceptance(liveEntry);
           // Reporting settles the obligation, not the turn. The Host retains its captured
           // identity until the product terminal; execution-device settlement stays separate.
-          const finishReport = options.manageWorkerStatus !== false
-            ? deps.captureLocalWorkerReport?.(link.workerSessionId)
-            : undefined;
+          const finishReport = options.manageWorkerStatus === false
+            ? deps.persistWorkerReportOutcome?.(link.workerSessionId, turnIdentity)
+            : deps.captureLocalWorkerReport?.(link.workerSessionId, turnIdentity);
           let reportAccepted = false;
           // Queued reports settle the obligation too, but have not reached the Lead yet.
           let reportReceipt: OrcaWorkerReportReceipt = { delivered: false };
@@ -1082,9 +1382,9 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
               session: liveEntry.session,
               // 宿主派发路径(dispatchInterAgentMessage)会按 workerId 反查 role 再包前缀;
               // 这里是无宿主派发时的直发兜底,link 上没有 role,只带 worker_id。
-              message: { type: 'user', content: formatAgentMessage('worker', message, link.workerId) },
+              message: { type: 'user', content: formatAgentMessage('worker', deliveredText, link.workerId) },
               deps,
-              rawContent: message,
+              rawContent: deliveredText,
               source: 'worker',
               senderLabel: link.workerId,
               ...(delivery ? { delivery } : {}),
@@ -1117,10 +1417,11 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
               // Host acceptance includes direct, queued and same-turn steered delivery.
               reportAccepted = true;
               reportReceipt = dispatchError.queued
-                ? { delivered: false, queuedMessageId: dispatchError.clientId }
-                : { delivered: true };
+                ? { delivered: false, queuedMessageId: dispatchError.clientId, ...(report ? { report } : {}) }
+                : { delivered: true, ...(report ? { report } : {}) };
               return text({
                 ok: true,
+                ...reportMissing,
                 ...(dispatchError.steered ? { steered: true } : {}),
                 ...(dispatchError.queued ? { queued: true } : {}),
                 ...(dispatchError.queued && dispatchError.steerFallbackReason
@@ -1142,7 +1443,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             markLeadDispatchAccepted();
             await deps.persistUserMessage(link.leadSessionId, {
               clientId: randomUUID(),
-              content: formatOrcaCommunicationMessage('worker', message),
+              content: formatOrcaCommunicationMessage('worker', deliveredText),
             }).catch((err) => {
               log.warn('persist lead message failed', {
                 err: String(err),
@@ -1151,9 +1452,10 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
               });
             });
             reportAccepted = true;
-            reportReceipt = { delivered: true };
+            reportReceipt = { delivered: true, ...(report ? { report } : {}) };
             return text({
               ok: true,
+              ...reportMissing,
               worker_id: link.workerId,
               lead_session_id: link.leadSessionId,
             });
@@ -1400,7 +1702,11 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
     ctx: McpProviderContext, register: RegisterWorkerTool,
     options: WorkerBridgeInvokeOptions = {},
   ) => {
+    // 远程 Worker 只注册白名单工具的 schema：其余工具在本通道必然
+    // REMOTE_WORKER_NOT_SUPPORTED，不注册以免描述诱导出必然失败的调用。
+    const remoteWorkerOnly = ctx.vendorOptions?.orcaRemoteWorker === true;
     defineTools(ctx, (name, description, shape, handler) => {
+      if (remoteWorkerOnly && !REMOTE_WORKER_SERVED_TOOLS.has(name)) return;
       register(name, description, shape, async (args) => {
         const runtime = resolveRuntimeMcpContext(ctx);
         if (ROOT_ONLY_WORKER_TOOLS.has(name)) {
@@ -1446,7 +1752,11 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
     ): Promise<OrcaToolResult> {
       let invoke: (() => Promise<OrcaToolResult>) | undefined;
       registerRoutedTools(ctx, (name, _description, shape, handler) => {
-        if (name === tool) invoke = () => handler(z.object(shape).parse(args));
+        if (name !== tool) return;
+        // report 本身可选（旧版本只发 message），所以这里不需要再按来源放宽：
+        // 缺字段时的「未带状态」语义由 handler 统一处理。
+        const parsed = z.object(shape).parse(args) as z.output<z.ZodObject<typeof shape>>;
+        invoke = () => handler(parsed);
       }, options);
       if (!invoke) return text({ error: 'unknown worker bridge tool' }, true);
       return invoke();

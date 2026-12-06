@@ -515,6 +515,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     cancelWorkerResume: resume.cancel,
     updateWorkerStatus: store.updateWorkerStatus,
+    setWorkerLatestReport: store.setWorkerLatestReport,
     updateWorkerIdentity: store.updateWorkerIdentity,
     async markWorkerIdle(id) {
       const now = Date.now();
@@ -576,6 +577,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     reportWithdrawalStanding: team.workerReportWithdrawalStanding,
     adoptQueuedReport: team.adoptWorkerQueuedReport,
+    onReportContentMutated: (workerSessionId, queuedMessageIds) =>
+      team.workerReportQueuedContentMutated(workerSessionId, queuedMessageIds),
     log,
   });
   async function discardWorkerWorktree(id: string) {

@@ -104,9 +104,9 @@ describe('renderOrcaLeadSystemPrompt', () => {
   // 合批必须由宿主批次头触发，避免把单个 Worker 正文里偶然出现的 --- / 多个前缀误判成批次。
   it('processes host-marked auto-bridge batches in one turn', () => {
     const prompt = renderOrcaLeadSystemPrompt(null);
-    expect(prompt).toContain('When a worker message starts with [Auto-bridged batch: <n> worker reports]');
-    expect(prompt).toContain('Review every report in this turn and issue only necessary follow-ups');
-    expect(prompt).toContain('do not wait for those reports to arrive separately');
+    expect(prompt).toContain('"[Auto-bridged batch: <n> worker reports]" wraps n independent reports');
+    expect(prompt).toContain('review all of them this turn and issue only necessary follow-ups');
+    expect(prompt).toContain('judge it by the message body itself');
   });
 
   it('declares create_workers while preserving batch result reporting boundaries', () => {
@@ -200,7 +200,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
       'Messages from workers arrive prefixed with [From Orca Worker <role> (worker_id: <id>)] (role omitted when unknown). Treat them as worker reports or questions, not user messages.',
     );
     expect(prompt).toContain('6. When a worker report arrives (prefixed with [From Orca Worker ...]), review it');
-    expect(prompt).toContain('If you see "[Auto-bridged: ...]" in a worker message');
+    expect(prompt).toContain('"[Auto-bridged: ...]" means the system forwarded a worker result');
     expect(prompt).not.toContain('prefixed with [From Orca Worker].');
   });
 
@@ -288,5 +288,22 @@ describe('renderOrcaWorkerSystemPrompt', () => {
     expect(prompt).not.toContain(
       'Show the native subagent identifier, assigned task, and actual terminal status',
     );
+  });
+
+  it('keeps the local tool catalog but drops local-only tools for remote workers', () => {
+    const local = renderOrcaWorkerSystemPrompt(workerMeta);
+    expect(local).toContain('update_queued_report');
+    expect(local).toContain('report_progress');
+    expect(local).toContain('include that request only when a reply is actually required');
+
+    const remote = renderOrcaWorkerSystemPrompt({ ...workerMeta, remoteWorkerOnly: true });
+    expect(remote).toContain('Tools: send_to_lead, read_lead_history, read_lead, lead_status.');
+    expect(remote).not.toContain('report_progress');
+    expect(remote).not.toContain('update_queued_report');
+    expect(remote).not.toContain('merge_queued_reports');
+    expect(remote).not.toContain('cancel_queued_report');
+    expect(remote).not.toContain('get_lead_queue_status');
+    expect(remote).toContain('this channel has no progress tool');
+    expect(remote).toContain('include that request only when a reply is actually required');
   });
 });

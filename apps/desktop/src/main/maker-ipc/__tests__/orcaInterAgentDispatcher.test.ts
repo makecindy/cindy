@@ -419,6 +419,7 @@ describe('sender-chosen steering into an active turn', () => {
       vendorOptions: { orcaRole: 'worker', orcaWorkerId: 'worker-1' } };
     const pending = () => coordinator.getQueueControlSnapshot(sid).pendingQueue;
     const reports = createOrcaWorkerReportQueue({
+      onReportContentMutated: async () => {},
       getSessionQueueSnapshot: async () => ({ pendingQueue: pending(), consumingClientIds: [],
         isWorking: false, willQueue: true, queuePaused: true }),
       ensureQueueRestored: async () => true,
@@ -433,12 +434,12 @@ describe('sender-chosen steering into an active turn', () => {
       await coordinator.ensureQueueRestored(sid);
       coordinator.setExecutionPaused(sid, true);
       if (mode === 'merged') {
-        const first = await provider.invokeTool(ctx, 'send_to_lead', { worker_id: 'worker-1', message: 'Report A' },
+        const first = await provider.invokeTool(ctx, 'send_to_lead', { worker_id: 'worker-1', message: 'Report A', report: { state: 'ready' } },
           { manageWorkerStatus: false, reportClientId: 'capture-a' });
         expect(first.isError).not.toBe(true);
       }
       delayFailure = true;
-      const sending = provider.invokeTool(ctx, 'send_to_lead', { worker_id: 'worker-1', message: 'Report B' },
+      const sending = provider.invokeTool(ctx, 'send_to_lead', { worker_id: 'worker-1', message: 'Report B', report: { state: 'ready' } },
         { manageWorkerStatus: false, reportClientId: 'capture-b' });
       await admission;
       if (mode === 'merged') {

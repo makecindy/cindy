@@ -3,6 +3,7 @@ import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole } from '@cindy/maker-
 import { ORCA_AUTO_BRIDGE_FAILURE_MARKER } from '@cindy/maker-shared/message-sender';
 
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import type { OrcaStructuredWorkerReport } from '@cindy/orca-workflow';
 import { createHostSendFailure } from '../maker-host/send-outcome.js';
 import type {
   CollabDispatchFailureOutcome,
@@ -47,6 +48,8 @@ export interface OrcaWorkerRecordSnapshot {
   role: string;
   focused: boolean;
   idleSince: string | null;
+  /** 最新一份结构化回报；缺省/ null = 旧自由文本路径（行为不变）。 */
+  latestReport?: OrcaStructuredWorkerReport | null;
   session: {
     title: string;
     agentKind: EngineKind;
@@ -181,6 +184,13 @@ export type OrcaOkResult =
  * 把这类回报标成异常终止（maker-shared messageSender）。
  */
 export const ORCA_AUTO_BRIDGE_FAILURE_HEADER = ORCA_AUTO_BRIDGE_FAILURE_MARKER;
+
+/**
+ * 自动回传只有一种开头。自动回传按定义不带状态：Worker 真交了结构化回报，
+ * 那份报告由 send_to_lead 直接送达 Lead，这一轮不会再走回传。宿主不拿代理
+ * 信息之类旁证去推断状态。
+ */
+export const ORCA_AUTO_BRIDGE_NO_STATE_HEADER = '[Auto-bridged: 回合结束，未带状态]';
 
 /** 回执里带回的异常终止回报正文上限；完整内容仍在 Worker 自己的任务里。 */
 const MAX_WITHDRAWN_FAILURE_NOTICE_TEXT = 1200;
@@ -339,6 +349,8 @@ export type MergeWorkerQueuedMessagesResult =
 export interface WorkerReportReceipt {
   delivered: boolean;
   queuedMessageId?: string;
+  /** 本次回报携带的结构化状态；缺省 = 旧自由文本回报。 */
+  report?: OrcaStructuredWorkerReport;
 }
 
 export type WorkerReportWithdrawalStanding = 'covered' | 'last' | 'other-assignment' | 'untracked';
@@ -497,7 +509,9 @@ export interface OrcaTeamServiceDeps {
   }) => Promise<{ ok: true } | { ok: false; errorCode: 'NOT_FOUND' | 'DUPLICATE_LABEL' }>;
   /** 取消该 worker session 尚未落地的后台唤醒（focus 预热）；释放 runtime 前调用。 */
   cancelWorkerResume?(sessionId: string): void;
-  updateWorkerStatus(workerId: string, status: OrcaWorkerStatus): Promise<void>;
+  updateWorkerStatus(workerId: string, status: OrcaWorkerStatus, latestReport?: OrcaStructuredWorkerReport | null): Promise<void>;
+  /** 只落最新结构化回报，不改状态（progress 与已映射过的终态用）。 */
+  setWorkerLatestReport(workerId: string, latestReport: OrcaStructuredWorkerReport | null): Promise<void>;
   markWorkerIdle(workerId: string): Promise<void>;
   markWorkerIdleIfStatus(workerId: string, expectedStatus: 'done'): Promise<boolean>;
   restoreWorkerDoneIfIdle(workerId: string): Promise<boolean>;
@@ -703,6 +717,17 @@ export interface OrcaTeamService {
    */
   captureLocalWorkerReport(
     sessionId: string,
+    expectedTurn?: { turnGeneration?: number; runtime?: unknown },
+  ): (accepted: boolean, receipt?: WorkerReportReceipt) => Promise<void>;
+  /**
+   * Cross-device variant of the same receipt path (latest_report projection, six-state
+   * outcome mapping, queue-source registration) that does NOT settle the Lead
+   * obligation: settlement of the reported inputs belongs to the remote runtime
+   * (runReportDelivery's settleTeam), which owns the dispatched inputs it captured.
+   */
+  persistWorkerReportOutcome(
+    sessionId: string,
+    expectedTurn?: { turnGeneration?: number; runtime?: unknown },
   ): (accepted: boolean, receipt?: WorkerReportReceipt) => Promise<void>;
   /**
    * What withdrawing this queued report would do to the Worker's current assignment. Accepting a
@@ -732,15 +757,54 @@ export interface OrcaTeamService {
   hasPendingWorkerReports(leadSessionId: string): boolean;
   restoreWorkerPendingReport(sessionId: string, input: { workerId: string; leadSessionId: string }): void;
   handleWorkerTurnStarted(sessionId: string): Promise<void>;
+  /** 只落库、不派发、不结算的结构化进度回报。 */
+  recordWorkerReport(
+    sessionId: string,
+    report: OrcaStructuredWorkerReport,
+    expectedTurn?: { turnGeneration?: number; runtime?: unknown; assignment?: number },
+  ): Promise<void>;
+  /** 入口即冻结的回合身份（类 A 守卫）：宿主桥在 handler 第一行捕获后传入各持久化通道。 */
+  captureWorkerTurnIdentity(
+    sessionId: string,
+  ): { turnGeneration?: number; runtime?: unknown; assignment?: number };
+  /** 排队回报被改写/撤回/合并后，若投影正来自其中一条，投影必须失效。 */
+  workerReportQueuedContentMutated(sessionId: string, queuedMessageIds: readonly string[]): Promise<void>;
   captureWorkerTerminalTurn(sessionId: string): WorkerTerminalTurnCapture;
   /** Synchronous product boundary; never call for a suppressed vendor terminal. */
   noteWorkerProductTerminal(capture: WorkerTerminalTurnCapture | undefined): void;
   handleWorkerTerminalTurn(params: WorkerTerminalTurnParams): Promise<void>;
 }
 
+/**
+ * 一轮的结构化回报账：已接受的结论、已映射的结论、真实终态、终态是否已观测。
+ * 派活轮（AutoBridgeState）与直连轮（directTurnOutcomes）共用这一本账、同一组字段、
+ * 同一套结算规则——两套实现各写各的，同一条规则就会在两侧漂移。
+ * 账随轮存活：应用结论不删账（删了同轮迟到的 progress 就能覆盖结论），只在下一轮开始时清。
+ */
+interface WorkerTurnLedger {
+  /** 本轮已接受的结论。非 progress 的状态已在收到回报时结算欠回报。 */
+  structuredReport?: OrcaStructuredWorkerReport;
+  /** 已按六态映射过的那份回报（引用比较）；同轮后续新结论仍要逐条映射。 */
+  appliedReport?: OrcaStructuredWorkerReport;
+  /** 本轮真实终态；晚到回报按它映射，避免覆盖 error。 有值即代表终态已观测。 */
+  terminalStatus?: 'done' | 'error';
+}
+
+/** 结论已入账（且非 progress）：同轮迟到的 progress 只能当遥测，不得覆盖结论。 */
+function ledgerHasConclusion(ledger: WorkerTurnLedger | undefined): boolean {
+  return Boolean(ledger?.structuredReport) && ledger!.structuredReport!.state !== 'progress';
+}
+
+/** 这份结论是否已映射过（引用比较）：映射过一次不再重复映射。 */
+function ledgerConclusionMapped(ledger: WorkerTurnLedger | undefined, report: OrcaStructuredWorkerReport): boolean {
+  return ledger?.appliedReport === report;
+}
+
 /** ready/inFlight 与对象身份共同保证极速 terminal 与重派活不会重复 bridge 或删错状态。 */
-interface AutoBridgeState {
+interface AutoBridgeState extends WorkerTurnLedger {
   pending: boolean;
+  /** latest_report 投影来自哪条排队回报；该条被改写/撤回/合并时投影必须失效。 */
+  latestReportQueuedId?: string;
   /** Reports of this assignment that reached the Lead directly or by same-turn steer. */
   deliveredReports: number;
   /**
@@ -757,6 +821,8 @@ interface AutoBridgeState {
   leadSessionId: string;
   capturedText: string;
   retryAfterRejectedDelivery: boolean;
+  /** 该 assignment 的 worker turn 已被观测开始；fresh 槽不得接受非 progress 结论（codex 4817377253）。 */
+  turnStarted: boolean;
   deferred?: {
     status: 'done' | 'error';
     finalText: string;
@@ -785,7 +851,31 @@ export function findFocusTargetWorker<
 }
 
 export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamService {
+  // 回报投影的来源追踪：排队消息在 Worker 结束后仍可被改写，而终态处理会清掉
+  // autoBridge 条目；这里独立记录「面板上的 latest_report 来自哪条排队消息」，
+  // 保证改写检测覆盖整个可编辑期间（命中后删除）。
+  const pendingReportSourceBySession = new Map<string, string>();
+
+  /**
+   * 投影写进 worker 行时同步登记来源（没排队来源就是直发/插话回报，清掉旧来源）。
+   * 终态收尾会清掉派活条目，来源只存在这里；丢了就再也没法在队列内容被改写时作废这份投影。
+   */
+  function recordPendingReportSource(sessionId: string, queuedMessageId: string | undefined): void {
+    if (queuedMessageId) pendingReportSourceBySession.set(sessionId, queuedMessageId);
+    else pendingReportSourceBySession.delete(sessionId);
+  }
   const autoBridge = new Map<string, AutoBridgeState>();
+  // Assignment epoch（codex 4817149691）：排队派活被接受换槽时递增。
+  // runtime turnGeneration 不因排队装载推进，迟到回执的对账需要这一层。
+  const assignmentEpochBySession = new Map<string, number>();
+  // 被换出的 AutoBridgeState 在槽期间拥有的 epoch（换槽瞬间值）。回滚恢复旧
+  // state 时用它还原对账基线：greptile 4817158130 指出 rollbackPending 只恢复
+  // 槽位不还原 epoch，旧 assignment 的迟到回执会被误拒。
+  const epochByRetiredState = new WeakMap<AutoBridgeState, number>();
+  // 直连轮（无派活）的账本：与派活轮共用 WorkerTurnLedger 的字段与结算规则。
+  // 回报与真实终态谁后到谁补全，按 turnGeneration 归属；保证 error 终态不被 ready 预写洗掉、
+  // 迟到 progress 不覆盖已落库结论。
+  const directTurnOutcomes = new Map<string, WorkerTurnLedger & { turnGeneration?: number }>();
   const queueControl = createSessionQueueControlService({
     getSnapshot: deps.getSessionQueueSnapshot,
     replaceQueuedMessage: deps.replaceQueuedMessage,
@@ -858,6 +948,81 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       ?? opts.assertCurrent;
   };
 
+/**
+ * 结构化回报到 worker 状态与持久化的**唯一**映射点。
+ * 必须只由持有该派活的同一临界区调用；两次调用是幂等重放（最新一份回报覆盖旧的一份）。
+ * waiting 不进入完成待确认；dropped 无人工动作；blocked 等人回答但仍属正常终态；
+ * ready 跟随轮次真实终态；failed 才是执行异常。
+ */
+  // 六态映射核心：只依赖 worker 行标识，Lead 派活轮与直连轮都能走。
+  /**
+   * 类 A 守卫（codex 7ASlgi 2026-12-07）：把 handler 入口冻结的身份与当前运行态对账。
+   * runtime 换人或轮次代号已推进 = 这份数据属于旧回合，任何投影/映射/结算都不再落。
+   */
+  function turnIdentityIsStale(
+    sessionId: string,
+    expectedTurn: { turnGeneration?: number; runtime?: unknown; assignment?: number } | undefined,
+  ): boolean {
+    if (!expectedTurn) return false;
+    // Assignment 先于 runtime：排队派活被接受即换槽（epoch+1），此刻 runtime
+    // 轮次代号还没动。捕获后的迟到回执不许结算到新 assignment 的槽位。
+    if (
+      expectedTurn.assignment !== undefined &&
+      (assignmentEpochBySession.get(sessionId) ?? 0) !== expectedTurn.assignment
+    ) {
+      return true;
+    }
+    const live = deps.getLiveSession(sessionId);
+    if (expectedTurn.runtime !== undefined && expectedTurn.runtime !== live) return true;
+    if (!live) return false;
+    const current = live.getTurnGeneration?.();
+    if (expectedTurn.turnGeneration !== undefined && current !== undefined) {
+      return current !== expectedTurn.turnGeneration;
+    }
+    return false;
+  }
+
+  async function applyReportOutcome(
+    workerId: string,
+    leadSessionId: string,
+    report: OrcaStructuredWorkerReport,
+    turnStatus: 'done' | 'error',
+  ): Promise<void> {
+    // progress 只描述进度，不是本轮结论：它不能占用映射名额，否则晚到的 waiting /
+    // blocked / dropped 会因 reportApplied 被跳过，永久停在 done 且面板不更新。
+    if (report.state === 'progress') return;
+    await deps.setWorkerLatestReport(workerId, report);
+    switch (report.state) {
+      case 'waiting':
+        await deps.markWorkerIdle(workerId);
+        break;
+      case 'dropped':
+        await deps.updateWorkerStatus(workerId, 'done', report);
+        break;
+      case 'blocked':
+        // 一轮干净结束、只是在等人回答：不是执行异常。
+        await deps.updateWorkerStatus(workerId, 'done', report);
+        break;
+      case 'failed':
+        await deps.updateWorkerStatus(workerId, 'error', report);
+        break;
+      case 'ready':
+      default:
+        await deps.updateWorkerStatus(workerId, turnStatus, report);
+        break;
+    }
+    deps.broadcastOrcaWorkerChanged(leadSessionId);
+  }
+
+  async function applyWorkerReportState(
+    state: AutoBridgeState,
+    report: OrcaStructuredWorkerReport,
+    turnStatus: 'done' | 'error',
+  ): Promise<void> {
+    await applyReportOutcome(state.workerId, state.leadSessionId, report, turnStatus);
+    state.appliedReport = report;
+  }
+
   async function withWorkerTransition<T>(
     workerId: string,
     operation: () => Promise<T>,
@@ -909,7 +1074,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       leadSessionId: input.leadSessionId,
       capturedText: '',
       retryAfterRejectedDelivery: false,
+      turnStarted: false,
     };
+    const retired = autoBridge.get(sessionId);
+    if (retired && !epochByRetiredState.has(retired)) {
+      epochByRetiredState.set(retired, assignmentEpochBySession.get(sessionId) ?? 0);
+    }
+    assignmentEpochBySession.set(sessionId, (assignmentEpochBySession.get(sessionId) ?? 0) + 1);
     autoBridge.set(sessionId, state);
     return state;
   }
@@ -964,6 +1135,10 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     if (autoBridge.get(sessionId) !== current) return false;
     if (previous) {
       autoBridge.set(sessionId, previous);
+      const restoredEpoch = epochByRetiredState.get(previous);
+      if (restoredEpoch !== undefined) {
+        assignmentEpochBySession.set(sessionId, restoredEpoch);
+      }
       settlePendingReport(current);
     } else {
       deletePendingReport(sessionId);
@@ -1016,7 +1191,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       || turn.diagnostic?.trim() || '(no output captured)';
     const report = turn.status === 'error'
       ? `${ORCA_AUTO_BRIDGE_FAILURE_HEADER}\n\n${finalText}\n\n${buildWorkerFailureRecoveryNote(sessionId)}`
-      : `[Auto-bridged: worker 已完成，系统自动回传结果]\n\n${finalText}`;
+      : `${ORCA_AUTO_BRIDGE_NO_STATE_HEADER}\n\n${finalText}`;
+    // 走到这里说明这一轮没有交结构化回报;真交了报告,那份由 send_to_lead 直接送达。
+    noteUnreportedRound(sessionId);
     let accepted = false;
     let deliveryUnknown = false;
     try {
@@ -1195,6 +1372,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     sessionId: string;
     worker: OrcaWorkerRecordSnapshot;
     previousStatus: OrcaWorkerStatus;
+    previousLatestReport: OrcaStructuredWorkerReport | null;
+    previousPendingReportSource: string | undefined;
     currentPending: AutoBridgeState | undefined;
     previousPending: AutoBridgeState | undefined;
     previousManualInterrupt: OrcaManualInterruptSnapshot | null;
@@ -1217,7 +1396,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     const currentWorker = workers.find((worker) => worker.id === params.worker.id);
     if (currentWorker?.status !== 'running') return true;
 
+    // 恢复状态时一并把派活清掉的旧回报还回去，否则标记与问题会从面板上消失。
     await deps.updateWorkerStatus(params.worker.id, params.previousStatus);
+    await deps.setWorkerLatestReport(params.worker.id, params.previousLatestReport);
+    // 排队回报的来源同样要还回去：否则改写那条排队消息会跳过清理，面板继续显示失效的「等回复」。
+    if (params.previousPendingReportSource) {
+      pendingReportSourceBySession.set(params.sessionId, params.previousPendingReportSource);
+    }
     deps.broadcastOrcaWorkerChanged(params.worker.leadSessionId);
     return true;
   }
@@ -1392,6 +1577,10 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             previousStatus: OrcaWorkerStatus;
             previousPending: AutoBridgeState | undefined;
             previousManualInterrupt: OrcaManualInterruptSnapshot | null;
+            /** 派活会清空上一轮的回报标记；发送失败回滚时必须把用户看过的结论还回去。 */
+            previousLatestReport: OrcaStructuredWorkerReport | null;
+            /** 派活会作废上一轮排队回报的来源；回滚必须一起还回去，否则改写旧消息会跳过清理。 */
+            previousPendingReportSource: string | undefined;
           }
         | undefined;
       let currentPending: AutoBridgeState | undefined;
@@ -1414,6 +1603,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
                 sessionId: target.sessionId,
                 worker: target,
                 previousStatus: snapshot.previousStatus,
+                previousLatestReport: snapshot.previousLatestReport,
+                previousPendingReportSource: snapshot.previousPendingReportSource,
                 currentPending,
                 previousPending: snapshot.previousPending,
                 previousManualInterrupt: snapshot.previousManualInterrupt,
@@ -1475,6 +1666,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
               previousStatus: currentWorker.status,
               previousPending: autoBridge.get(target.sessionId),
               previousManualInterrupt: deps.getManualInterrupt(target.sessionId),
+              previousLatestReport: currentWorker.latestReport ?? null,
+              previousPendingReportSource: pendingReportSourceBySession.get(target.sessionId),
             };
             deps.clearManualInterrupt(target.sessionId);
             currentPending = setPending(target.sessionId, {
@@ -1495,6 +1688,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             };
             provisionalDispatches.set(target.sessionId, currentProvisional);
             await deps.updateWorkerStatus(target.id, 'running');
+            await deps.setWorkerLatestReport(target.id, null);
+            // 新轮接管面板：上一轮排队回报的来源作废，改写旧消息不再误清新轮投影。
+            pendingReportSourceBySession.delete(target.sessionId);
             deps.broadcastOrcaWorkerChanged(link.leadSessionId);
           });
           if (currentPending) await markPendingReady(target.sessionId, currentPending);
@@ -1632,6 +1828,24 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     }
   }
 
+  /**
+   * 漏报的 Worker：结束回合没有交结构化回报时记一笔，下一次派单开头点一次。
+   * 不强制（模型侧强制不住），只让遗漏在发生地可见——它是偶发而非惯例。
+   */
+  const unreportedRounds = new Map<string, number>();
+
+  function noteUnreportedRound(workerSessionId: string): void {
+    unreportedRounds.set(workerSessionId, (unreportedRounds.get(workerSessionId) ?? 0) + 1);
+  }
+
+  function takeUnreportedReminder(workerSessionId: string): string | undefined {
+    const missed = unreportedRounds.get(workerSessionId);
+    if (!missed) return undefined;
+    unreportedRounds.delete(workerSessionId);
+    return `[Orca host] 你上一轮结束时没有调用 send_to_lead(report)，系统直接把你说的话转发给了 Lead，`
+      + `并把这条投递标成「未带状态」。结束一轮时请用 send_to_lead 的 report 声明状态（${missed} 次未报）。`;
+  }
+
   async function sendToWorker(params: {
     callerLeadSessionId: string;
     targetSessionId: string;
@@ -1659,6 +1873,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     delivery?: 'queue' | 'steer';
     imagePaths?: string[];
   }, captured?: () => Promise<void>): Promise<SendToWorkerResult | InterruptWorkerResult> {
+    const unreported = takeUnreportedReminder(params.targetSessionId);
+    if (unreported) params = { ...params, message: `${unreported}\n\n${params.message}` };
     // interrupt 预留路径只支持纯文本; 内部误传图片宁拒勿静默丢。
     if (params.mode === 'interrupt' && params.imagePaths?.length) {
       return {
@@ -2498,6 +2714,166 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     }
   }
 
+
+const captureWorkerReportImpl = (
+  sessionId: string,
+  settleObligation: boolean,
+  expectedTurn?: { turnGeneration?: number; runtime?: unknown },
+): ((accepted: boolean, receipt?: WorkerReportReceipt) => Promise<void>) => {
+  if (turnIdentityIsStale(sessionId, expectedTurn)) {
+    // 回合已在入口与落地之间推进：这份回执属于旧回合，投影/映射/结算一概不落。
+    return async () => {};
+  }
+    const state = autoBridge.get(sessionId);
+    // Direct user turns have no Lead obligation. In particular, a late callback must
+    // not look up and settle a new assignment that did not exist at capture time.
+    if (!state) {
+      // 直连轮也有结构化结论：保存并映射自己的结论，但不结算 Lead 的欠回报；
+      // 回调执行时若已有新派活认领该会话，本轮归属检查照旧放弃写入。
+      // 归属在回执创建时冻结：停止旧轮再发新消息会换运行实例并递增轮次代号，
+      // 迟到回执必须仍归属创建时的那一轮，不能靠回执返回后的现场重读。
+      const liveSession = deps.getLiveSession(sessionId);
+      const turnGeneration = liveSession?.getTurnGeneration?.();
+      return async (accepted, receipt) => {
+        const report = accepted ? receipt?.report : undefined;
+        if (!report || report.state === 'progress') return;
+        const link = await deps.getWorkerLinkBySessionId(sessionId);
+        if (!link) return;
+        await withWorkerTransition(link.workerId, async () => {
+          // capture 后有新派活认领该会话：本轮归属检查照旧放弃写入。
+          if (autoBridge.get(sessionId)) return;
+          // 新直连轮换实例或递增代号：旧回执不得写进新轮。
+          const currentLive = deps.getLiveSession(sessionId);
+          if (currentLive !== liveSession) return;
+          if ((currentLive?.getTurnGeneration?.() ?? undefined) !== turnGeneration) return;
+          const entry = directTurnOutcomes.get(sessionId);
+          const sameTurn = Boolean(entry) && entry!.turnGeneration === turnGeneration;
+          const status = sameTurn ? entry!.terminalStatus : undefined;
+          if (entry && !sameTurn) directTurnOutcomes.delete(sessionId);
+          // 入队来源与投影同登记，队列改写/撤回才能复核这份投影（与派活路径同款）。
+          recordPendingReportSource(sessionId, receipt?.queuedMessageId);
+          // 入账而不是覆盖：同一轮里先到的真实终态不能被后来的结论挤掉。
+          const ledger: WorkerTurnLedger & { turnGeneration?: number } = {
+            ...(sameTurn ? entry : undefined),
+            turnGeneration,
+            structuredReport: report,
+          };
+          directTurnOutcomes.set(sessionId, ledger);
+          if (status) {
+            // 终态先到：按真实终态映射（error 终态不得被 ready 预写洗成 done）。
+            // 账不删：它是同轮迟到 progress 的栅栏，随轮存活到下一轮开始。
+            ledger.appliedReport = report;
+            await applyReportOutcome(link.workerId, link.leadSessionId, report, status);
+            return;
+          }
+          // turn 未终：结论先落库保证可见；状态映射等真实终态，避免 ready 预写成 done。
+          await deps.setWorkerLatestReport(link.workerId, report);
+        });
+        deps.broadcastOrcaWorkerChanged(link.leadSessionId);
+      };
+    }
+    const runtime = deps.getLiveSession(sessionId);
+    const generation = runtime?.getTurnGeneration?.();
+    if (state.productTerminal && (
+      state.productTerminal.runtime !== runtime
+      || state.productTerminal.turnGeneration !== generation
+    )) return async () => {};
+    // Capture before delivery: an already-started final report may be accepted
+    // after terminal capture or B's start and still belongs to A.
+    let release!: () => void;
+    const settled = new Promise<void>(resolve => { release = resolve; });
+    state.reportsInFlight.add(settled);
+    let finished = false;
+    return async (accepted, receipt) => {
+      if (finished) return;
+      finished = true;
+      // 散文直发也算覆盖（#9594 邻近的刻意语义）：Lead 已拿到更新的回复内容，
+      // 旧排队回报不再需要改写保护。
+      if (accepted && receipt?.delivered) state.deliveredReports += 1;
+      else if (accepted && receipt?.queuedMessageId) state.queuedReportIds.add(receipt.queuedMessageId);
+      // progress 只是内部进度：记最新状态但不结算欠回报，也不阻断本轮 Auto-bridge。
+      // 未带 report 的旧自由文本回报照旧结算。
+      const report = accepted ? receipt?.report : undefined;
+      const settlesReport = report === undefined || report.state !== 'progress';
+      try {
+        await withWorkerTransition(state.workerId, async () => {
+          const provisional = provisionalDispatches.get(sessionId);
+          const current = autoBridge.get(sessionId);
+          // 本轮清理删条目后迟到的回执仍归属本轮（终态先到、回报后到的设计内场景）；
+          // 只有新派活的条目真正接管时才让位。
+          const ownsState = current === state
+            || current === undefined
+            || provisional?.previousPendingIdentity === state;
+          // 新一轮派活已认领该行时，旧回执只在旧 state 上记账结算，不再写 worker 行——
+          // 否则迟到的旧回报会把新派活的 running 面板与 structuredReport 洗回旧结论。
+          const supersedesRow = current !== undefined && current !== state;
+          // 捕获之后可能又开了新轮（直连轮不换派活条目，只把 worker 行改回 running）：
+          // 运行实例或轮次代号变了就说明行已属于新轮，旧回执同样只能留档，
+          // 不得按旧轮保存的终态把新轮的 running 覆盖掉。与直连轮回执同款复核。
+          const live = deps.getLiveSession(sessionId);
+          const newerTurnOwnsRow = runtime !== undefined
+            && (live !== runtime || (live?.getTurnGeneration?.() ?? undefined) !== generation);
+          let rerouted = false;
+          if (report && ownsState) {
+            const isProgress = report.state === 'progress';
+            // 远程在途窗口（codex 4817377253）：报告跨设备在途时派活已换槽，入口
+            // 捕获到的是 fresh 槽位。fresh assignment 没跑过不可能产生非 progress
+            // 结论：改道落到换槽时存档的旧 assignment——只写账本、不落投影
+            // （worker 行已属于新 assignment 的 running），送达记账搬回存档，
+            // 退役旧 assignment 的欠回报义务而不是提前结算新槽位。
+            if (
+              !isProgress && current !== undefined && current === state
+              && !current.turnStarted
+              && provisional?.previousPendingIdentity?.turnStarted
+            ) {
+              const archived = provisional.previousPendingIdentity;
+              archived.structuredReport = report;
+              if (accepted && receipt?.delivered) {
+                archived.deliveredReports += 1;
+                state.deliveredReports -= 1;
+              }
+              if (accepted && receipt?.queuedMessageId) {
+                archived.queuedReportIds.add(receipt.queuedMessageId);
+                state.queuedReportIds.delete(receipt.queuedMessageId);
+              }
+              rerouted = true;
+            } else {
+            state.structuredReport = report;
+            // 投影随这份回执更新：入队的记下来源 id，直发的清空（队列改写不再能影响它）。
+            state.latestReportQueuedId = receipt?.queuedMessageId;
+            // 终态先到、回报后到：由回报侧补做映射，否则晚到的 waiting / blocked 会永久停在 done。
+          if (supersedesRow || newerTurnOwnsRow) {
+            // 新轮已接管面板：旧回报只留档，不落盘，也不反向改状态。
+          } else if (state.terminalObserved && state.appliedReport !== report && !isProgress) {
+              // 用真实终态：晚到的 ready 不能把已判 error 的轮次洗成成功。
+              await applyWorkerReportState(state, report, state.terminalStatus ?? 'done');
+              // 投影已经写进 worker 行：来源必须同时登记，否则终态收尾清掉派活条目后，
+              // 队列内容再被改写时就找不到这份投影的来源，没法作废它。
+              recordPendingReportSource(sessionId, receipt?.queuedMessageId);
+            } else if (!settleObligation && !isProgress) {
+              // 跨设备：终态在远端机器上观察，Lead 侧等不到 terminal 事件——
+              // 结论当场映射（waiting→idle、failed→error、dropped→done 照常生效），
+              // appliedReport 同时成为迟到 terminal 的映射栅栏，不会二次映射。
+              await applyWorkerReportState(state, report, 'done');
+              recordPendingReportSource(sessionId, receipt?.queuedMessageId);
+            } else if (!state.terminalObserved) {
+              // 终态还没到：至少把最新回报落盘，面板与通知不读旧问题。
+              await deps.setWorkerLatestReport(state.workerId, report);
+              // 记录来源以便终态后改写仍能命中；直发/插话回报无 queued id，
+              // 同时清掉上一轮残留来源，避免改写旧消息误清这份新回报。
+              recordPendingReportSource(sessionId, receipt?.queuedMessageId);
+            }
+            }
+          }
+          if (settleObligation && accepted && settlesReport && ownsState && !rerouted) settlePendingReport(state);
+        });
+      } finally {
+        state.reportsInFlight.delete(settled);
+        release();
+      }
+    };
+};
+
   return {
     dispatchWorkerTask,
     sendToWorker,
@@ -2526,39 +2902,108 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       clearRuntimeState(sessionId);
     },
     forgetSessionMemoryState(sessionId) {
+      // 会话终结的整本回收：派活主张账（Lead 键）+ 本会话的三张回报账（Worker 键）。
+      // 挂在共用主体上，桌面与宿主两条关闭路径同源；漏一张都会让长驻进程里的
+      // 已关会话仍可通过服务地图触达（含整段回报原文）。
       forgetLeadDispatchLedger(sessionId);
+      autoBridge.delete(sessionId);
+      directTurnOutcomes.delete(sessionId);
+      pendingReportSourceBySession.delete(sessionId);
+      assignmentEpochBySession.delete(sessionId);
     },
-    captureLocalWorkerReport(sessionId) {
+    async workerReportQueuedContentMutated(sessionId, queuedMessageIds) {
       const state = autoBridge.get(sessionId);
-      // Direct user turns have no Lead obligation. In particular, a late callback must
-      // not look up and settle a new assignment that did not exist at capture time.
-      if (!state) return async () => {};
-      const runtime = deps.getLiveSession(sessionId);
-      const generation = runtime?.getTurnGeneration?.();
-      if (state.productTerminal && (
-        state.productTerminal.runtime !== runtime
-        || state.productTerminal.turnGeneration !== generation
-      )) return async () => {};
-      // Capture before delivery: an already-started final report may be accepted
-      // after terminal capture or B's start and still belongs to A.
-      let release!: () => void;
-      const settled = new Promise<void>(resolve => { release = resolve; });
-      state.reportsInFlight.add(settled);
-      let finished = false;
-      return async (accepted, receipt) => {
-        if (finished) return;
-        finished = true;
-        if (accepted && receipt?.delivered) state.deliveredReports += 1;
-        else if (accepted && receipt?.queuedMessageId) state.queuedReportIds.add(receipt.queuedMessageId);
-        try {
-          await withWorkerTransition(state.workerId, async () => {
-            if (accepted && (autoBridge.get(sessionId) === state
-              || findProvisionalPrevious(sessionId, state))) settlePendingReport(state);
-          });
-        } finally {
-          state.reportsInFlight.delete(settled);
-          release();
+      const sourceId = state?.latestReportQueuedId ?? pendingReportSourceBySession.get(sessionId);
+      if (!sourceId || !queuedMessageIds.includes(sourceId)) return;
+      const link = await deps.getWorkerLinkBySessionId(sessionId);
+      if (!link) return;
+      await withWorkerTransition(link.workerId, async () => {
+        const current = autoBridge.get(sessionId);
+        // 复核必须无条件：过渡期间更新的回执（含终局已清 AutoBridgeState 的直连轮）
+        // 可能已消费同一来源并写入更新的投影，旧队列改写不得再清它。
+        if ((current?.latestReportQueuedId ?? pendingReportSourceBySession.get(sessionId)) !== sourceId) return;
+        if (current) {
+          current.structuredReport = undefined;
+          current.latestReportQueuedId = undefined;
+        } else {
+          // 直连轮的结论记在同一本账里：来源消息被改写后，旧结论不得被终态分支复活。
+          const direct = directTurnOutcomes.get(sessionId);
+          if (direct) direct.structuredReport = undefined;
         }
+        pendingReportSourceBySession.delete(sessionId);
+        // 消息内容已变，投影不再声称任何状态；面板回到无标记，通知不再复用旧问题。
+        await deps.setWorkerLatestReport(link.workerId, null);
+      });
+      deps.broadcastOrcaWorkerChanged(link.leadSessionId);
+    },
+    async recordWorkerReport(sessionId, report, expectedTurn) {
+      // 捕获时的派活身份；await 之后可能已被新派活替换（那会清空 latest_report），
+      // 必须在同一 worker transition 内复核，否则旧进度会写进新一轮甚至挂到它的通知上。
+      const captured = autoBridge.get(sessionId);
+      // 直连轮（无派活）没有 identity 可比：归属必须在捕获时冻结运行实例与轮次代号，
+      // 写入前复核，否则换轮后的迟到 progress 会写进新轮的投影。
+      const capturedLive = deps.getLiveSession(sessionId);
+      const capturedGeneration = capturedLive?.getTurnGeneration?.();
+      const link = await deps.getWorkerLinkBySessionId(sessionId);
+      if (!link) return;
+      await withWorkerTransition(link.workerId, async () => {
+        // 身份复核必须无条件：直连 Worker 轮（无派活）的 captured 为 undefined，
+        // 若新派活恰好装上了新的 identity，旧进度同样不得写进它。
+        const current = autoBridge.get(sessionId);
+        if (current !== captured) return;
+        // 入口身份对账（类 A）：expectedTurn 冻结于 handler 第一行，跨过
+        // resolveWorkerLink 的 await 后仍代表调用时刻的回合。
+        if (turnIdentityIsStale(sessionId, expectedTurn)) return;
+        // 轮次身份复核：捕获到落地之间可能换了轮（直连轮不换派活条目，只把行改回 running）。
+        // 派活条目可能还在，但行已经属于新轮，迟到 progress 不得写进新轮的投影。
+        const live = deps.getLiveSession(sessionId);
+        const turnMovedOn = live !== capturedLive
+          || (live?.getTurnGeneration?.() ?? undefined) !== capturedGeneration;
+        // 直连轮：捕获时没有 live session、之后才出现的也算换轮。
+        // 派活轮：捕获时没有 live session 就无从比对，不据此丢进度。
+        if (turnMovedOn && (!current || capturedLive !== undefined)) return;
+        // 终段回报已被 send_to_lead 接受入档后，迟到的 progress 是遥测：不得覆盖结论，
+        // 否则终端回合会按 progress 跳过结算，把已判定的结论语义退化回 raw 状态。
+        if (ledgerHasConclusion(current)) return;
+        // 直连轮（无派活）：同一本账、同一套规则——结论已入档后，迟到 progress 同样是遥测。
+        if (!current && ledgerHasConclusion(directTurnOutcomes.get(sessionId))) return;
+        // fresh 槽护栏（codex 4817377253）：owner 侧 record 的非 progress 结论落在
+        // 未开跑的 fresh 槽位上，只可能是跨设备在途窗口——改道写换槽时存档的旧
+        // assignment 账本，不落投影（worker 行已属于新 assignment 的 running）。
+        const archivedFresh = report.state !== 'progress' && !!current && !current.turnStarted
+          ? provisionalDispatches.get(sessionId)?.previousPendingIdentity : undefined;
+        const reroutedFresh = archivedFresh?.turnStarted ? archivedFresh : undefined;
+        if (reroutedFresh) {
+          reroutedFresh.structuredReport = report;
+        } else if (current) {
+          current.structuredReport = report;
+          // progress 不入队，没有可被队列编辑触碰的来源。
+          current.latestReportQueuedId = undefined;
+        }
+        // 只记最新进度：不结算欠回报、不改 worker 状态，面板与通知读得到即可。
+        // 新进度覆盖 latest_report 后，残留的旧排队来源会让改写误清这份进度。
+        pendingReportSourceBySession.delete(sessionId);
+        if (!reroutedFresh) await deps.setWorkerLatestReport(link.workerId, report);
+      });
+      deps.broadcastOrcaWorkerChanged(link.leadSessionId);
+    },
+    captureLocalWorkerReport(sessionId, expectedTurn) {
+      return captureWorkerReportImpl(sessionId, true, expectedTurn);
+    },
+    /**
+     * 跨设备回报（manageWorkerStatus:false）的只落结论变体：与本地回执同一条数据
+     * 路径（latest_report 投影 + 六态映射 + 队列来源登记），但不结算欠回报——
+     * 结算权在持有已回报派活输入的远程运行时（runReportDelivery 的 settleTeam）。
+     */
+    persistWorkerReportOutcome(sessionId, expectedTurn) {
+      return captureWorkerReportImpl(sessionId, false, expectedTurn);
+    },
+    captureWorkerTurnIdentity(sessionId) {
+      const runtime = deps.getLiveSession(sessionId);
+      return {
+        turnGeneration: runtime?.getTurnGeneration?.(),
+        runtime,
+        assignment: assignmentEpochBySession.get(sessionId) ?? 0,
       };
     },
     workerReportWithdrawalStanding(sessionId, queuedMessageId) {
@@ -2596,6 +3041,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           if (!ownsReport) return;
           await deps.updateWorkerStatus(link.workerId, 'done');
         }
+        // 类 D 守卫（codex 7ASlge/greptile 7ASo5B 2026-12-07）：结算的通用 done
+        // 不得洗掉本回合已落的结构化结论映射（waiting→idle、failed→error）。
+        const settledState = autoBridge.get(capture.sessionId);
+        const applied = settledState?.appliedReport;
+        if (ownsReport && applied && applied.state !== 'progress') {
+          await applyReportOutcome(link.workerId, link.leadSessionId, applied, 'done');
+        }
         clearRuntimeState(capture.sessionId);
         deps.broadcastOrcaWorkerChanged(link.leadSessionId);
       });
@@ -2624,9 +3076,21 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       await withWorkerTransition(link.workerId, async () => {
         const workers = await deps.listWorkersByLead(link.leadSessionId);
         const worker = workers.find((item) => item.id === link.workerId);
-        if (!worker || worker.status === 'running') return;
+        if (!worker) return;
 
-        await deps.updateWorkerStatus(link.workerId, 'running');
+        // 新 turn 开始即身份推进：上一轮的回报不再描述当前状态，面板标记与未读
+        // 判定都必须作废旧值。终态被拒为陈旧（captureWorkerTurnIdentity 对账）
+        // 或终态仍在途中时，持久行可能仍是 running——新轮启动必须在 running 行
+        // 上也清掉 latest_report，否则新轮 done 的投影仍带旧 dropped/结论，会压
+        // 制新结果的未读提示。对已 running 行重复写 running 幂等，清屏语义不变。
+        await deps.updateWorkerStatus(link.workerId, 'running', null);
+        // 新轮启动被观测到即当前槽位 assignment 已开跑：此后非 progress 结论
+        // 才允许落这个槽位（fresh 护栏的前置证据，codex 4817377253）。
+        const currentAssignment = autoBridge.get(sessionId);
+        if (currentAssignment) currentAssignment.turnStarted = true;
+        // 直连结论的账本同样只属于上一轮：残留的旧 report 会把新轮 progress
+        // 当成迟到的遥测拦掉（与 running 结束路径不消费账本的两轮场景）。
+        directTurnOutcomes.delete(sessionId);
         deps.broadcastOrcaWorkerChanged(link.leadSessionId);
       });
       // running 提交后旧 entry 已不可能被重新登记,此时清理才是可靠的。
@@ -2715,6 +3179,34 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
 
           const state = autoBridge.get(params.sessionId);
           if (worker.status === 'done' || worker.status === 'error' || worker.status === 'idle') {
+            const direct = directTurnOutcomes.get(params.sessionId);
+            if (direct?.structuredReport && (!direct.turnGeneration || direct.turnGeneration === capture.turnGeneration)
+              && !ledgerConclusionMapped(direct, direct.structuredReport)) {
+              // 直连结论先到：按真实终态补映射（error 终态不得被 ready 预写的 done 洗掉）。
+              // 账不删：它是同轮迟到 progress 的栅栏，随轮存活到下一轮开始。
+              direct.appliedReport = direct.structuredReport;
+              await applyReportOutcome(link.workerId, link.leadSessionId, direct.structuredReport, params.status);
+              retryAuthority = deferredDoneAcknowledgements.get(link.workerId)?.assertDeliveryCurrent;
+              retryAcknowledgeDone =
+                worker.status === 'done' && deferredDoneAcknowledgements.delete(link.workerId);
+              clearRuntimeState(params.sessionId);
+              return;
+            }
+            if (direct && direct.turnGeneration !== undefined && direct.turnGeneration !== capture.turnGeneration) {
+              directTurnOutcomes.delete(params.sessionId);
+            }
+            // 只登记直连轮（无派活）的真实终态；派活轮的结算账在 AutoBridgeState 上。
+            if (!state) {
+              const entry = directTurnOutcomes.get(params.sessionId);
+              if (entry && entry.turnGeneration === capture.turnGeneration) {
+                entry.terminalStatus = params.status;
+              } else {
+                directTurnOutcomes.set(params.sessionId, {
+                  turnGeneration: capture.turnGeneration,
+                  terminalStatus: params.status,
+                });
+              }
+            }
             if (state?.pending && (state.terminalObserved || state.retryAfterRejectedDelivery)) {
               completionState = state;
               return;
@@ -2738,7 +3230,40 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             return;
           }
 
-          await deps.updateWorkerStatus(link.workerId, params.status);
+          // 结构化回报的六态映射只在一处做（applyWorkerReportState）；已映射过的
+          // （终态先到、回报后到时由回报侧补映射）不再覆盖。无结构化回报时保持旧路径。
+          if (state) state.terminalStatus = params.status;
+          const structured = state && state.structuredReport && !ledgerConclusionMapped(state, state.structuredReport)
+            && state.structuredReport.state !== 'progress'
+            ? state.structuredReport
+            : undefined;
+          if (state && structured) {
+            await applyWorkerReportState(state, structured, params.status);
+          } else {
+            // 直连轮（无派活）的结论先到、终态后到：按真实终态补映射，
+            // 否则 failed 会被 raw done 洗掉、waiting 也回不到 idle。
+            const direct = directTurnOutcomes.get(params.sessionId);
+            const directMatches = Boolean(direct) && (!direct!.turnGeneration || !capture.turnGeneration || direct!.turnGeneration === capture.turnGeneration);
+            if (!state && directMatches && direct!.structuredReport && !ledgerConclusionMapped(direct, direct!.structuredReport)) {
+              // 应用结论不删账：这本账是同轮迟到 progress 的栅栏，随轮存活到下一轮开始。
+              direct!.appliedReport = direct!.structuredReport;
+              await applyReportOutcome(link.workerId, link.leadSessionId, direct!.structuredReport, params.status);
+            } else {
+              await deps.updateWorkerStatus(link.workerId, params.status);
+              // 只登记直连轮（无派活）的真实终态：回报若在终态之后到达，仍按此终态补映射。
+              if (!state) {
+                const entry = directTurnOutcomes.get(params.sessionId);
+                if (entry && entry.turnGeneration === capture.turnGeneration) {
+                  entry.terminalStatus = params.status;
+                } else {
+                  directTurnOutcomes.set(params.sessionId, {
+                    turnGeneration: capture.turnGeneration,
+                    terminalStatus: params.status,
+                  });
+                }
+              }
+            }
+          }
           if (state) state.terminalObserved = true;
           deps.broadcastOrcaWorkerChanged(link.leadSessionId);
           if (state && !state.pending) clearRuntimeState(params.sessionId);
