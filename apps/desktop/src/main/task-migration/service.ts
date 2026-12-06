@@ -1460,13 +1460,46 @@ function mayHavePendingImport(record: IncomingMigration | null): boolean {
   return !!record && (record.commitPending ?? !record.receiveFailed);
 }
 
+/** This process, as a commit marker names it. The import transaction runs in this process's DB worker. */
+const importWriter = { pid: process.pid, nonce: randomUUID() };
+
+/**
+ * Whether the process that marked an import's commit is gone, and its DB worker with it. A live
+ * PID stays fenced even if reused, as the receipt lock it left (`withIncomingLock`) already is.
+ */
+function importWriterStopped(writer: IncomingMigration['commitWriter']): boolean {
+  if (!writer || !Number.isSafeInteger(writer.pid) || writer.pid <= 0 || typeof writer.nonce !== 'string') return false;
+  if (writer.nonce === importWriter.nonce) return false;
+  // Another run that held this PID before this process did.
+  if (writer.pid === process.pid) return true;
+  try {
+    process.kill(writer.pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
+/**
+ * A commit marker whose writer is gone can no longer commit: clear it, so the `committedImport`
+ * read that follows decides alone. Read the row only after this, never before.
+ */
+function settleStoppedImport(scope: Scope, record: IncomingMigration | null) {
+  if (record?.commitPending !== true || !importWriterStopped(record.commitWriter)) return record;
+  const settled: IncomingMigration = { ...record, commitPending: false, commitWriter: undefined };
+  scope.assertCurrent();
+  scope.save(settled);
+  return settled;
+}
+
 async function cancelReceive(scope: Scope, request: IncomingRequest, peer: string) {
   return withIncomingLock(scope, request.id, async () => {
-    const record = incomingRecord(scope, request, peer);
+    let record = incomingRecord(scope, request, peer);
     if (record?.stage === 'active' || record?.stage === 'cancelled') {
       scheduleArrival(record);
       return view(scope, record);
     }
+    record = settleStoppedImport(scope, record);
     const committed = await committedImport(scope, request.id, record);
     if (committed) return activate(scope, committed);
     if (mayHavePendingImport(record)) throw new Error('MIGRATION_CANNOT_CANCEL');
@@ -1503,6 +1536,7 @@ async function receive(
         scheduleArrival(record);
         return view(scope, record);
       }
+      record = settleStoppedImport(scope, record);
       // Lost final DB acknowledgement: adopt only the row identified by our persisted incoming intent.
       const committed = await committedImport(scope, request.id, record);
       if (committed) return activate(scope, committed);
@@ -1907,7 +1941,7 @@ async function receive(
                 externalTranscripts,
                 beforeCommit: () => {
                   scope.assertCurrent();
-                  record = { ...record!, commitPending: true };
+                  record = { ...record!, commitPending: true, commitWriter: importWriter };
                   scope.save(record);
                   importing = true;
                 },
