@@ -149,6 +149,21 @@ function quotedMailboxSpans(text: string, domain: RegExp) {
   return spans;
 }
 
+// Pair complete mention elements once, including labels that span lines.
+function mentionTagEnds(text: string) {
+  const ends = new Map<number, number>();
+  const opens: number[] = [];
+  for (const tag of text.matchAll(/<at\b[^<>]*>|<\/at>/gi)) {
+    const end = tag.index + tag[0].length;
+    if (tag[0][1] === '/') {
+      const open = opens.pop();
+      if (open !== undefined) ends.set(open, end);
+    } else if (tag[0].endsWith('/>')) ends.set(tag.index, end);
+    else opens.push(tag.index);
+  }
+  return ends;
+}
+
 // Consume code, existing tags and link destinations before looking for names.
 function mentionCandidates(text: string, format: 'text' | 'markdown') {
   const parsed = markdownSyntax(text, format);
@@ -165,6 +180,7 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
     if (start < end) hiddenBefore.set(end, start);
   }
   let destinationEnds: Map<number, number> | undefined;
+  let tagEnds: Map<number, number> | undefined;
   const lastTagEnd = text.lastIndexOf('>');
   const lineEnd = /[ \t]*\r?\n/y;
   const tokens = /(`{3,}|~{3,})|<at\b|(?:(?<![a-z\d+.\-])[a-z][a-z\d+.\-]*:|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(?<![^\s([{（【,，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)|(@)/gimu;
@@ -188,21 +204,20 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
       continue;
     }
     if (match[0].toLowerCase() === '<at') {
-      // An unfinished opener past the final '>' is literal. Otherwise consume
-      // the scanned range before looking for another opener (within this cell).
+      const limit = cell && cell.start <= match.index ? cell.end : text.length;
+      tagEnds ??= mentionTagEnds(text);
+      const closed = tagEnds.get(match.index);
+      if (closed !== undefined && closed <= limit) {
+        tokens.lastIndex = closed;
+        continue;
+      }
+      // An unclosed element protects its opening line only.
       if (tokens.lastIndex <= lastTagEnd) {
-        const limit = cell && cell.start <= match.index ? cell.end : text.length;
         let end = tokens.lastIndex;
         while (end < limit && text[end] !== '>') end++;
         if (end < limit) {
           end++;
-          while (end < limit && !/[\r\n\u2028\u2029]/.test(text[end])) {
-            if (text[end] === '<' && text.slice(end, end + 5).toLowerCase() === '</at>') {
-              end = Math.min(end + 5, limit);
-              break;
-            }
-            end++;
-          }
+          while (end < limit && !/[\r\n\u2028\u2029]/.test(text[end])) end++;
         }
         tokens.lastIndex = end;
       }
@@ -226,9 +241,12 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
       const at = tokens.lastIndex - 1;
       while (textSpans.length && textSpans[textSpans.length - 1].end <= at) textSpans.pop();
       const span = textSpans.at(-1);
-      // A dot-atom local part ends in an atom character. Markdown markup
-      // outside this text node (such as emphasis or a cell divider) is not part of it.
-      if ((!syntax || (span && span.start < at)) && /[a-z\d!#$%&'*+/=?^_`{|}~-]/i.test(text[at - 1] ?? '')) {
+      let left = at;
+      while (hiddenBefore.has(left)) left = hiddenBefore.get(left)!;
+      // Links and emphasis can split a visible mailbox. Its last local-part
+      // character must be in the same cell, outside the formatting delimiters.
+      const hasLeftText = !syntax || (span && span.start < at) || (left < at && left !== cell?.contentStart);
+      if (hasLeftText && /[a-z\d!#$%&'*+/=?^_`{|}~-]/i.test(text[left - 1] ?? '')) {
         domain.lastIndex = at + 1;
         if (domain.test(text)) {
           tokens.lastIndex = domain.lastIndex;
@@ -237,8 +255,6 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
       }
       if (match[3] || (text[match.index - 1] === '|' && cell?.contentStart !== match.index)) continue;
       if (match[2] && skipHiddenMarkdown(match.index, syntax?.hiddenMarkdown) !== at) continue;
-      let left = at;
-      while (hiddenBefore.has(left)) left = hiddenBefore.get(left)!;
       if (left < at && left > 0 && !/[\s([{（【,，。！？、：；>|]/u.test(text[left - 1])) continue;
       // A display name can contain punctuation, but never consume a link,
       // HTML tag or inline code adjacent to the visible @.

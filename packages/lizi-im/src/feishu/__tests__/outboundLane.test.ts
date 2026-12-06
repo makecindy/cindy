@@ -322,12 +322,15 @@ describe('feishu outbound lane routing', () => {
 
   // #14337 (unit): check the rendered left boundary of link labels, and keep
   // destination scanning correct for short closed and unfinished fragments.
-  it('keeps email-shaped link labels while mentioning standalone labels and prose', async () => {
+  it.each(['reply', 'finalize'])('keeps email-shaped link labels while mentioning standalone labels and prose on %s', async route => {
     larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex.dev' }], has_more: false } });
-    const email = 'dev[**@Alex.dev**](mailto:dev@Alex.dev)';
+    const email = 'dev[**@Alex.dev**](mailto:dev@Alex.dev) / a{[@Alex.dev](mailto:a%7B@Alex.dev) / a{**@Alex.dev**';
     const label = '[@Alex.dev](dest)';
-    await outbound.replyMarkdownText('om_here', email + ' ' + label + ' @Alex.dev', 'g/oc_here');
-    const payload = larkMocks.reply.mock.lastCall![0].data as { content: string };
+    const input = email + ' ' + label + ' @Alex.dev';
+    if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const payload = sdk.mock.lastCall![0].data as { content: string };
     expect(JSON.parse(payload.content).body.elements[0].content).toBe(email + ' [<at id="ou_a"></at>](dest) <at id="ou_a"></at>');
   });
 
@@ -353,13 +356,17 @@ describe('feishu outbound lane routing', () => {
 
   // #14337 (unit): preserve existing labels, resume after a closed label or
   // an unclosed label's line, and keep incomplete opening fragments literal.
-  it('preserves mention tag boundaries in the outgoing text', async () => {
+  it.each(['create', 'reply'])('preserves mention tag boundaries in the outgoing text on %s', async route => {
     larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
-    const closed = '<AT user_id="ou_old">@Alex</AT>';
+    const closed = '<AT user_id="ou_old">@Alex</AT> <at user_id="ou_old">\r\n@Alex\n</at>';
     const unclosed = '<at user_id="ou_old"> @Alex';
     const mention = '<at user_id="ou_a">Alex</at>';
-    await outbound.sendText('g/oc_here', closed + ' @Alex ' + unclosed + '\n<at <at @Alex');
-    expect(JSON.parse(larkMocks.create.mock.lastCall![0].data.content).text)
+    const input = closed + ' @Alex ' + unclosed + '\n<at <at @Alex';
+    if (route === 'create') await outbound.sendText('g/oc_here', input);
+    else await outbound.replyText('om_here', input, 'g/oc_here');
+    const sdk = route === 'create' ? larkMocks.create : larkMocks.reply;
+    const data = sdk.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(data.content).text)
       .toBe(closed + ' ' + mention + ' ' + unclosed + '\n<at <at ' + mention);
   });
 
