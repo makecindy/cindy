@@ -210,7 +210,11 @@ describe('GitHub setup', () => {
     );
     await expect(setup.startDeviceFlow({ organization: 'acme' })).resolves.toEqual({ status: 'busy' });
     await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'other-org' })).resolves.toEqual({ status: 'busy' });
-    await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'ACME' })).resolves.toEqual({ status: 'busy' });
+    const otherRequest = new AbortController();
+    await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'ACME' }, otherRequest.signal)).resolves.toEqual({ status: 'busy' });
+    otherRequest.abort();
+    expect(deps.login.mock.calls[0][1].aborted).toBe(false);
+    expect(deps.login).toHaveBeenCalledOnce();
     finishLogin();
     await vi.waitFor(() => expect(setup.snapshot()).toEqual({
       phase: 'connected',

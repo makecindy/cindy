@@ -141,7 +141,7 @@ describe('GitHub account verification', () => {
   // Production entry: connectGithubSignInResult with SAML reauthorize + device flow (desktop & IM/headless).
   // Coverage gap: prior tests only checked openSignIn without deviceAuthorization or organization propagation.
   // Minimal failing input: connected account + reauthorize=true + organization='acme' (tier: unit).
-  it('starts refresh device flow and returns public device code with SAML org guidance for IM and desktop', async () => {
+  it('starts refresh device flow only for IM and opens the refresh dialog for Desktop', async () => {
     const readConnection = vi.fn(async () => ({ status: 'connected' as const, login: 'octo', source: 'gh-cli' as const }));
     const openSignIn = vi.fn(() => true);
     const startDeviceFlow = vi.fn(async () => ({
@@ -173,7 +173,7 @@ describe('GitHub account verification', () => {
     expect(String(imResult.message)).toContain('WXYZ-5678');
     expect(String(imResult.message)).toContain('acme');
 
-    // Desktop opens refresh dialog AND carries the deviceAuthorization code for relayed chats.
+    startDeviceFlow.mockClear();
     const desktopResult = await connectGithubSignInResult('cindy-github', true, {
       readConnection,
       openSignIn,
@@ -185,8 +185,21 @@ describe('GitHub account verification', () => {
       ok: false,
       errorCode: 'GITHUB_SIGN_IN_REQUIRED',
       signInOpened: true,
-      deviceAuthorization: { userCode: 'WXYZ-5678', mode: 'refresh', organization: 'acme' },
     });
+    expect(desktopResult).not.toHaveProperty('deviceAuthorization');
+    expect(startDeviceFlow).not.toHaveBeenCalled();
+  });
+  it('reports a fallback device timeout without reopening the Desktop dialog', async () => {
+    const openSignIn = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    const startDeviceFlow = vi.fn(async () => ({ status: 'timeout' as const }));
+    const result = await connectGithubSignInResult('cindy-github', true, {
+      readConnection: async () => ({ status: 'missing' }),
+      startDeviceFlow,
+      openSignIn,
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'GITHUB_DEVICE_FLOW_TIMEOUT', signInOpened: false });
+    expect(openSignIn).toHaveBeenCalledOnce();
+    expect(startDeviceFlow).toHaveBeenCalledOnce();
   });
   it.each([
     ['missing-cli', 'GITHUB_CLI_MISSING'],
