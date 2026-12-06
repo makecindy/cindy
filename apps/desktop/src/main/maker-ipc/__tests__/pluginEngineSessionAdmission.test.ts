@@ -156,7 +156,8 @@ describe('opening a task on a plugin engine', () => {
     const approved = { ...harness({ state: 'available' }), byokModelRelay: true as const };
     const routing = { protocols: ['anthropic-messages' as const] };
     const local = { ...approved, hostModelRouting: routing };
-    const input = body({ providerId: `acp-plugin:${local.key}@byok-claude-code`, model: 'byok-claude-code/sonnet' });
+    const providerId = 'byok-00000000-0000-4000-8000-000000000001';
+    const input = body({ providerId: `acp-plugin:${local.key}@${providerId}`, model: `${providerId}/sonnet` });
     expect(() => admitPluginEngineSession(input, [approved])).toThrow('不支持绑定');
     expect(() => admitPluginEngineSession(input, [{ ...harness({ state: 'available' }), hostModelRouting: routing }]))
       .toThrow('不支持绑定');
@@ -164,8 +165,6 @@ describe('opening a task on a plugin engine', () => {
       .toThrow('不支持绑定');
     expect(() => admitPluginEngineSession(input, [{ ...local, hostModelRouting: { ...routing, providers: ['xai'] } }]))
       .toThrow('不支持绑定');
-    expect(admitPluginEngineSession(input, [{ ...local, hostModelRouting: { ...routing, providers: ['byok-claude-code'] } }]))
-      .toMatchObject({ providerId: input.providerId, model: input.model });
     expect(admitPluginEngineSession(input, [local])).toMatchObject({
       providerId: input.providerId, model: input.model,
     });

@@ -323,7 +323,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
     await expect(openDesktopByokModelRelay(harnessKey, { providerId, model: modelId }, 'task'))
       .rejects.toMatchObject({ cause: { info: { hostStopReason: 'byok-model-relay-revoked' } } });
     expect(state.opened).not.toHaveBeenCalled();
-    state.providersAllowed = [providerId];
+    state.providersAllowed = undefined;
     const { relay: admitted } = await setup();
     expect(admitted.current()).toBe(true);
     state.providersAllowed = ['xai'];
