@@ -915,6 +915,8 @@ interface PendingAutoResumeRecovery {
   attemptToken: number | null;
 }
 
+const closedAbortBoundaryTokens = new WeakMap<SessionInputState, symbol>();
+
 function createInitialInputState(
   generation = 0,
   clearBoundaryMs: number | null = null,
@@ -3227,7 +3229,11 @@ export class AgentInputCoordinator {
             sessionId,
             abortBoundaryGeneration,
           });
-          if (current.abortBoundaryToken === null && current.activeTurn !== null) {
+          if (
+             current.abortBoundaryToken === null &&
+             current.activeTurn !== null &&
+             closedAbortBoundaryTokens.get(current) !== abortBoundaryToken
+           ) {
             this.scheduleDrain(sessionId, 'superseded-abort-completion');
           }
           return;
@@ -4477,6 +4483,11 @@ export class AgentInputCoordinator {
     },
   ): void {
     const state = this.getState(sessionId);
+    // Remember that this stop boundary was invalidated by a real session close.
+    // Its late abort completion must not treat the cleared token as a replacement turn.
+    if (state.abortBoundaryToken !== null) {
+      closedAbortBoundaryTokens.set(state, state.abortBoundaryToken);
+    }
     // Planned-upgrade suppression is per Session incarnation. Replacement
     // Sessions restart generation; a leftover marker would silence a later
     // genuine remote_daemon_closed on the reused generation.
@@ -6535,6 +6546,7 @@ export class AgentInputCoordinator {
    */
   private invalidateAbortBoundaryForNewTurn(state: SessionInputState): void {
     this.clearAbortReconcileRetry(state);
+    closedAbortBoundaryTokens.delete(state);
     state.abortBoundaryToken = null;
   }
 
