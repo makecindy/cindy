@@ -28,6 +28,100 @@ function responses() {
 // Integration tier: public PiAgent -> generated bridge -> official Pi -> loopback
 // HTTP, covering #5878/#6570/#6649/#9785, both adapters, one transcript input and TTL.
 describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTTP', () => {
+  // #15963: exercise native read and replay the same persisted image after restarting Pi.
+  const smallPng = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==';
+  const thresholdPng = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAAAAABSayKFAAAADklEQVR4nGNgGAWjAAEAAhAAAYeJULAAAAAASUVORK5CYII=';
+  it.each([
+    { model: 'grok-4.7', image: smallPng, omitted: true },
+    { model: 'grok-4.7', image: thresholdPng, omitted: false },
+    { model: 'grok-4.6', image: smallPng, omitted: false },
+  ])('keeps Grok PNG read and replay usable ($model, omitted=$omitted)', async ({ model, image, omitted }) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-grok-png-'));
+    const filename = path.join(root, 'icon.png');
+    writeFileSync(filename, Buffer.from(image, 'base64'));
+    const home = path.join(root, 'agent');
+    mkdirSync(home);
+    writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 32 } }));
+    const requests: string[] = [];
+    const server = createServer(async (req, res) => {
+      let raw = ''; for await (const chunk of req) raw += chunk;
+      requests.push(raw);
+      if (omitted && raw.includes(image)) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Image is below the minimum of 512 pixels' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (requests.length > 1) { res.end(responses()); return; }
+      const item = { type: 'function_call', id: 'fc_icon', call_id: 'call_icon', name: 'read', arguments: JSON.stringify({ path: filename }) };
+      for (const event of [
+        { type: 'response.created', response: { id: 'resp_read', output: [] } },
+        { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+        { type: 'response.function_call_arguments.delta', output_index: 0, delta: item.arguments },
+        { type: 'response.output_item.done', output_index: 0, item },
+        { type: 'response.completed', response: { id: 'resp_read', status: 'completed', output: [item], usage: { input_tokens: 10, output_tokens: 1 } } },
+      ]) res.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
+      res.end();
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address(); if (!address || typeof address === 'string') throw new Error('missing listener');
+      const agent = new PiAgent({
+        binaryPath: binary, logger,
+        auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
+          triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:0' }, resolvePiAgentHome: () => path.join(root, 'agent'),
+        resolvePiNativeProviders: async () => ({ providers: [{ id: 'xai', name: 'xAI', api: 'openai-responses',
+          baseUrl: 'http://127.0.0.1:' + address.port + '/v1', apiKeyEnvVar: 'CINDY_PI_KEY_FIXTURE',
+          models: [{ id: model, contextWindow: 100000, maxTokens: 4096, input: ['text', 'image'] }] }],
+          env: { CINDY_PI_KEY_FIXTURE: 'fixture-key' } }),
+        preparePiExtraSpawnConfig: async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: path.join(root, 'xdg') } }),
+      });
+      const config = { sessionId: 'grok-read', workingDir: root, model, providerId: 'xai', permissionMode: 'bypassPermissions' as const };
+      handle = await agent.startSession(config);
+      const send = async (content: string, retryEntry?: string) => {
+        await handle!.send({ type: 'user', content }, retryEntry ? { retryTranscriptUserEntryId: retryEntry } : undefined);
+        for await (const event of handle!.events()) {
+          if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+          if (event.type === 'done') { expect(event.data).toMatchObject({ status: 'completed' }); break; }
+        }
+      };
+      await send('Read icon.png');
+      expect(requests).toHaveLength(2);
+      const expected = omitted ? 'below the 512-pixel minimum' : image;
+      expect(requests[1]).toContain(expected);
+      if (!omitted) return;
+      await handle.close();
+      const sessions = path.join(root, 'agent', 'sessions');
+      const files = readdirSync(sessions, { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('.jsonl'));
+      expect(files).toHaveLength(1);
+      const transcript = path.join(sessions, files[0]);
+      expect(readFileSync(transcript, 'utf8')).toContain(image);
+      // An old failed turn after read must keep its original parent (including the icon).
+      const entries = readFileSync(transcript, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      const timestamp = new Date().toISOString();
+      const failed = [
+        { id: 'retry-user', parentId: entries.at(-1).id, message: { role: 'user', content: 'Continue' } },
+        { id: 'failed', parentId: 'retry-user', message: { role: 'assistant', model, provider: 'xai',
+          api: 'openai-responses', stopReason: 'error', errorMessage: '400', content: [] } },
+      ];
+      writeFileSync(transcript, failed.map(entry => JSON.stringify({ type: 'message', timestamp, ...entry })).join('\n') + '\n', { flag: 'a' });
+      handle = await agent.startSession({ ...config, resumeSessionId: transcript });
+      await send('Continue', 'retry-user');
+      expect(requests[2]).toContain(expected);
+      // Pi retains recent messages. Give it enough later history to summarize the read.
+      await send('recent context '.repeat(12000));
+      const beforeCompact = requests.length;
+      expect(await handle.compactSession!()).not.toMatchObject({ noop: true });
+      expect(requests.length).toBeGreaterThan(beforeCompact);
+      await send('Continue after compaction');
+    } finally {
+      await handle?.close(); server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
   // #14305, integration: previous cache-only requests could not expose mixed
   // strict serialization. Real Pi + generated MCP bridge, platform-native tools plus MCP
   // tools, actual read and follow-up; not the reporter's original 15-tool gateway.
