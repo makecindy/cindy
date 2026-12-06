@@ -74,7 +74,7 @@
     "tooManyMessage": "Share up to 20 items at a time. Return to the source app and select fewer items.",
     "receiving": "Receiving shared content…",
     "cancel": "Cancel",
-    "unreadableMessage": "The source app did not provide readable content. For a web page, copy its link and paste it into a new task.",
+    "unreadableMessage": "The source app did not provide readable content. For a web page, copy its link and paste it into a new session.",
     "storageMessage": "Cindy could not save the content to shared storage."
   },
   "zh-Hans": {

@@ -35,7 +35,7 @@
     "notFound": "이 기기는 더 이상 계정에 없습니다.",
     "deleteDevice": "기기 삭제",
     "deleteTitle": "{{name}} 기기를 삭제할까요?",
-    "deleteMessage": "계정에서 이 기기를 제거하고 원격 연결을 끊습니다. 기기의 세션과 파일은 유지됩니다. 해당 기기에서 ‘다시 참여’를 탭하면 되돌릴 수 있습니다.",
+    "deleteMessage": "계정에서 이 기기를 제거하고 원격 연결을 끊습니다. 기기의 작업과 파일은 유지됩니다. 해당 기기에서 ‘다시 참여’를 탭하면 되돌릴 수 있습니다.",
     "deleteFailed": "기기를 삭제하지 못했습니다.",
     "deleteOnline": "현재 서버는 온라인 기기 제거를 지원하지 않습니다. 서비스 업데이트 후 다시 시도하세요.",
     "deleteRejectedWhileOffline": "기기를 삭제하지 못했습니다. 목록에서는 오프라인이지만 서버에는 아직 온라인으로 기록되어 있습니다.",
@@ -239,9 +239,9 @@
     "emptyCopy": "이 컴퓨터에는 아직 여기에 표시할 항목이 없습니다.",
     "loadFailed": "항목을 불러올 수 없습니다",
     "noHosts": "사용 가능한 호환 컴퓨터가 없습니다.",
-    "noConversation": "이 항목에는 현재 열 수 있는 세션이 없습니다.",
-    "openFailed": "세션을 열 수 없습니다",
-    "resolving": "최신 세션을 여는 중…",
+    "noConversation": "이 항목에는 현재 열 수 있는 작업이 없습니다.",
+    "openFailed": "작업을 열 수 없습니다",
+    "resolving": "최신 작업을 여는 중…",
     "retry": "다시 시도",
     "hostCount": "컴퓨터 {{count}}대",
     "stale": "내용이 오래되었을 수 있습니다. 새로고침할 수 없습니다."
@@ -295,7 +295,7 @@
       "filterWithCount": "{{label}} {{count}}",
       "controlsSummary": "{{filter}} · {{group}}별 그룹",
       "automation": "자동화",
-      "sessionCount": "세션 {{count}}개",
+      "sessionCount": "작업 {{count}}개",
       "messageCount": "메시지 {{count}}개",
       "status": {
         "archived": "보관됨",
@@ -310,32 +310,32 @@
         "running": "실행 중"
       },
       "context": {
-        "matchingTasks": "일치하는 세션 {{count}}개",
-        "tasks": "세션 {{count}}개",
-        "noMatchingTasks": "일치하는 세션 없음",
+        "matchingTasks": "일치하는 작업 {{count}}개",
+        "tasks": "작업 {{count}}개",
+        "noMatchingTasks": "일치하는 작업 없음",
         "noResults": "현재 필터에 결과 없음",
         "rows": " · {{count}}행",
         "detail": "{{result}}{{rows}} · {{filter}} · {{group}}별 그룹",
         "searchResults": "검색 결과",
         "title": {
-          "active": "활성 세션",
-          "waiting": "대기 중인 세션",
-          "automation": "자동화 세션",
-          "archived": "보관된 세션",
-          "all": "모든 세션"
+          "active": "활성 작업",
+          "waiting": "대기 중인 작업",
+          "automation": "자동화 작업",
+          "archived": "보관된 작업",
+          "all": "모든 작업"
         },
         "hint": {
           "search": "제목, 프로젝트 경로, 모델, 자동화 이름 및 메시지 미리보기를 검색합니다.",
-          "active": "세션을 열어 계속 제어하거나 길게 눌러 여러 세션을 선택하세요.",
+          "active": "작업을 열어 계속 제어하거나 길게 눌러 여러 작업을 선택하세요.",
           "waiting": "휴대폰에서 확인해야 하는 권한, 계획 및 질문이 여기에 표시됩니다.",
-          "automation": "자동화 세션은 작업별로 그룹화되며 펼치면 개별 실행을 열 수 있습니다.",
-          "archived": "보관된 세션을 길게 눌러 일괄 보관 취소하거나 삭제할 수 있습니다.",
-          "all": "활성, 보관 및 자동화 세션을 함께 표시해 빠르게 찾을 수 있습니다."
+          "automation": "자동화 작업은 자동화별로 그룹화되며 펼치면 개별 실행을 열 수 있습니다.",
+          "archived": "보관된 작업을 길게 눌러 일괄 보관 취소하거나 삭제할 수 있습니다.",
+          "all": "활성, 보관 및 자동화 작업을 함께 표시해 빠르게 찾을 수 있습니다."
         }
       },
       "empty": {
         "search": {
-          "title": "일치하는 세션 없음",
+          "title": "일치하는 작업 없음",
           "copy": "다른 제목, 프로젝트 경로, 모델 또는 메시지 키워드를 사용해 보세요."
         },
         "waiting": {
@@ -343,16 +343,16 @@
           "copy": "권한 확인, 계획 검토 및 질문이 여기에 표시됩니다."
         },
         "automation": {
-          "title": "자동화 세션 없음",
-          "copy": "자동화 실행 후 생성된 세션이 여기에 그룹화됩니다."
+          "title": "자동화 작업 없음",
+          "copy": "자동화 실행 후 생성된 작업이 여기에 그룹화됩니다."
         },
         "archived": {
-          "title": "보관된 세션 없음",
-          "copy": "세션을 길게 눌러 일괄 보관하거나 삭제할 수 있습니다."
+          "title": "보관된 작업 없음",
+          "copy": "작업을 길게 눌러 일괄 보관하거나 삭제할 수 있습니다."
         },
         "active": {
-          "title": "이 컴퓨터에 활성 세션이 없습니다",
-          "copy": "컴퓨터에서 세션을 만들거나 계속하면 여기에 표시됩니다."
+          "title": "이 컴퓨터에 활성 작업이 없습니다",
+          "copy": "컴퓨터에서 작업을 만들거나 계속하면 여기에 표시됩니다."
         }
       },
       "time": {
@@ -383,23 +383,23 @@
       "empty": {
         "search": {
           "title": "일치하는 결과 없음",
-          "copy": "다른 프로젝트 이름, 세션 제목, 컴퓨터 이름 또는 메시지 키워드를 사용해 보세요."
+          "copy": "다른 프로젝트 이름, 작업 제목, 컴퓨터 이름 또는 메시지 키워드를 사용해 보세요."
         },
         "waiting": {
           "title": "대기 중인 요청 없음",
           "copy": "권한 확인, 계획 검토 및 질문이 여기에 표시됩니다."
         },
         "automation": {
-          "title": "자동화 세션 없음",
-          "copy": "자동화 실행 후 생성된 세션이 프로젝트별로 여기에 그룹화됩니다."
+          "title": "자동화 작업 없음",
+          "copy": "자동화 실행 후 생성된 작업이 프로젝트별로 여기에 그룹화됩니다."
         },
         "archived": {
-          "title": "보관된 세션 없음",
-          "copy": "전체 또는 활성 필터로 전환해 현재 프로젝트와 세션을 계속 확인하세요."
+          "title": "보관된 작업 없음",
+          "copy": "전체 또는 활성 필터로 전환해 현재 프로젝트와 작업을 계속 확인하세요."
         },
         "noSession": {
-          "title": "아직 세션이 없습니다",
-          "copy": "컴퓨터에서 세션을 만들거나 계속하면 해당 프로젝트와 세션이 여기에 표시됩니다."
+          "title": "아직 작업이 없습니다",
+          "copy": "컴퓨터에서 작업을 만들거나 계속하면 해당 프로젝트와 작업이 여기에 표시됩니다."
         }
       },
       "noDevice": {
@@ -429,9 +429,9 @@
         "restore": "보관 취소",
         "unpin": "고정 해제"
       },
-      "title": "세션 {{count}}개 {{action}}",
-      "description": "선택한 세션 {{count}}개에 {{action}} 작업을 적용합니다.",
-      "descriptionWithSkipped": "선택한 세션 {{count}}개에 {{action}} 작업을 적용하며, 해당하지 않는 세션 {{skippedCount}}개는 건너뜁니다."
+      "title": "작업 {{count}}개 {{action}}",
+      "description": "선택한 작업 {{count}}개에 {{action}} 동작을 적용합니다.",
+      "descriptionWithSkipped": "선택한 작업 {{count}}개에 {{action}} 동작을 적용하며, 해당하지 않는 작업 {{skippedCount}}개는 건너뜁니다."
     }
   },
   "list": {
@@ -447,11 +447,11 @@
       "title": "컴퓨터 앞에 없어도\n일을 시작할 수 있어요.",
       "copy": "컴퓨터에서 할 일을 Cindy에게 맡기고, 휴대폰에서 진행 상황을 확인하세요.",
       "footerTitle": "다음에는 무엇을 도와드릴까요?",
-      "footerCopy": "새 세션을 시작하고 여기서 진행 상황을 확인하세요.",
-      "newTask": "새 세션",
+      "footerCopy": "새 작업을 시작하고 여기서 진행 상황을 확인하세요.",
+      "newTask": "새 작업",
       "tryThese": "이런 작업을 해 보세요",
       "shuffle": "다른 추천",
-      "syncHint": "컴퓨터에서 시작한 세션도 여기에 표시됩니다.",
+      "syncHint": "컴퓨터에서 시작한 작업도 여기에 표시됩니다.",
       "items": {
         "findFile": {
           "label": "컴퓨터에서 파일 찾기",
@@ -486,17 +486,17 @@
       }
     },
     "thisComputer": "이 기기",
-    "allConversations": "모든 세션",
+    "allConversations": "모든 작업",
     "syncFailed": "동기화 실패",
     "requestFailed": "요청 실패",
     "loading": "제어 가능한 기기를 불러오는 중",
-    "untitled": "제목 없는 세션",
+    "untitled": "제목 없는 작업",
     "connection": {
       "connecting": "연결 중",
       "disconnected": "연결 끊김"
     },
     "error": {
-      "sessionDeviceNotFound": "이 세션이 속한 기기를 찾을 수 없습니다. 다시 동기화한 후 시도하세요.",
+      "sessionDeviceNotFound": "이 작업이 속한 기기를 찾을 수 없습니다. 다시 동기화한 후 시도하세요.",
       "taskDeviceNotFound": "이 작업이 속한 기기를 찾을 수 없습니다. 다시 동기화한 후 시도하세요.",
       "noDevice": "사용할 수 있는 기기가 없습니다. 데스크톱에서 원격 제어를 켠 후 다시 동기화하세요."
     },
@@ -505,11 +505,11 @@
       "cacheSaveFailedDetail": "휴대폰의 남은 저장 공간을 확인해 주세요. 온라인에서는 계속 사용할 수 있지만 일부 콘텐츠는 오프라인에서 볼 수 없을 수 있습니다.",
       "actionFailed": "작업 실패",
       "renameFailed": "이름 변경 실패",
-      "deleteTitle": "세션을 삭제할까요?",
+      "deleteTitle": "작업을 삭제할까요?",
       "deleteMessage": "「{{title}}」을(를) 삭제합니다. 삭제하면 복구할 수 없습니다."
     },
     "a11y": {
-      "selectScope": "세션 범위 선택",
+      "selectScope": "작업 범위 선택",
       "openMenu": "메뉴 열기",
       "closeMenu": "메뉴 닫기",
       "openDisplaySettings": "표시 설정 열기",
@@ -518,15 +518,15 @@
       "openSettings": "설정 열기",
       "syncing": "다시 동기화하는 중",
       "sync": "다시 동기화",
-      "pinnedConversations": "고정된 세션 {{count}}개",
-      "newRemoteConversation": "새 세션",
+      "pinnedConversations": "고정된 작업 {{count}}개",
+      "newRemoteConversation": "새 작업",
       "renameDevice": "{{label}} 이름 변경",
       "project": "프로젝트 {{title}}",
       "dialogue": "채팅",
       "automation": "자동화",
-      "openAutomationLatest": "자동화 작업 {{title}}의 최근 세션 열기",
+      "openAutomationLatest": "자동화 {{title}}의 최근 작업 열기",
       "automationTask": "자동화 작업 {{title}}",
-      "openConversation": "세션 {{title}} 열기",
+      "openConversation": "작업 {{title}} 열기",
       "followedBy": ", 담당: {{names}}",
       "collapse": "{{title}} 접기",
       "expand": "{{title}} 펼치기",
@@ -549,7 +549,7 @@
       "add": "다른 계정으로 로그인",
       "syncFailed": "계정 정보를 업데이트할 수 없습니다",
       "runningTitle": "계정을 전환할까요?",
-      "runningMessage": "실행 중인 세션이 있습니다. 전환 후에도 컴퓨터에서는 계속 실행되지만 이 휴대폰에서는 해당 세션을 받거나 제어할 수 없습니다.",
+      "runningMessage": "실행 중인 작업이 있습니다. 전환 후에도 컴퓨터에서는 계속 실행되지만 이 휴대폰에서는 해당 작업을 받거나 제어할 수 없습니다.",
       "switchConfirm": "계속"
     },
     "menu": {
@@ -701,7 +701,7 @@
       "sortByHeading": "정렬",
       "groupHint": {
         "device": "최상위",
-        "dialogue": "프로젝트가 없는 세션",
+        "dialogue": "프로젝트가 없는 작업",
         "automation": "자동화 실행",
         "im": "IM 채널의 작업"
       },
@@ -723,7 +723,7 @@
         "im": "IM 작업"
       },
       "taskInfoSection": {
-        "identity": "세션 표시",
+        "identity": "작업 표시",
         "meta": "오른쪽 정보 · 선택한 순서대로 표시"
       },
       "groupIm": "IM",
@@ -781,17 +781,17 @@
     "renameSession": {
       "aiAction": "AI로 이름 바꾸기",
       "aiGenerate": "AI로 생성",
-      "title": "세션 이름 변경",
-      "placeholder": "세션 제목",
-      "savingA11y": "세션 제목 저장 중",
-      "saveA11y": "세션 제목 저장"
+      "title": "작업 이름 변경",
+      "placeholder": "작업 제목",
+      "savingA11y": "작업 제목 저장 중",
+      "saveA11y": "작업 제목 저장"
     },
     "revoked": {
       "title": "액세스 권한이 취소됨",
       "body": "「{{deviceName}}」이(가) 이 기기의 원격 액세스를 취소했습니다. 해당 컴퓨터의 {{appName}} 설정에서 이 기기를 다시 승인한 후 「다시 시도」를 누르세요.",
       "retry": "다시 시도"
     },
-    "viewAllConversations": "세션 {{count}}개 모두 보기",
+    "viewAllConversations": "작업 {{count}}개 모두 보기",
     "viewAllRuns": "실행 {{count}}회 모두 보기",
     "preview": {
       "needAttention": "확인 필요 {{count}}개",
@@ -809,27 +809,27 @@
       "manageSection": "프로젝트 관리",
       "projectTitle": "‘{{name}}’의 모든 작업을 보관할까요?",
       "archiveTitle": "모든 작업을 보관할까요?",
-      "unarchiveTitle": "모든 세션 보관 해제",
+      "unarchiveTitle": "모든 작업 보관 해제",
       "archiveConfirm": "모두 보관",
       "unarchiveConfirm": "모두 보관 해제",
       "archiveDescription": "‘{{name}}’의 작업 {{count}}개를 보관합니다.",
       "archiveDescriptionWithSkip": "‘{{name}}’의 작업 {{count}}개를 보관합니다({{skip}} 제외).",
-      "unarchiveDescription": "이 프로젝트의 보관된 세션 {{count}}개를 복원합니다. 복원 후에는 '보관됨' 목록에서 사라지고 '활성' 목록으로 돌아갑니다.",
+      "unarchiveDescription": "이 프로젝트의 보관된 작업 {{count}}개를 복원합니다. 복원 후에는 '보관됨' 목록에서 사라지고 '활성' 목록으로 돌아갑니다.",
       "skipRunning": "{{count}}개 실행 중",
       "skipPinned": "{{count}}개 고정됨",
       "skipAttached": "IM 연결됨 {{count}}개",
       "skipSeparator": ", ",
       "dirtyWorktreeWarning": "worktree {{count}}개에 커밋되지 않은 변경 사항이 있습니다. 보관 시 스냅샷으로 저장됩니다.",
-      "allPinnedOrRunning": "이 프로젝트의 모든 세션이 고정되었거나 실행 중이라 보관할 항목이 없습니다",
-      "allPinned": "이 프로젝트의 모든 세션이 고정되어 보관되지 않습니다",
-      "allRunning": "이 프로젝트의 모든 세션이 실행 중입니다. 중지한 뒤 보관하세요",
-      "archiveEmpty": "이 프로젝트에 보관할 수 있는 세션이 없습니다",
-      "unarchiveEmpty": "이 프로젝트에 보관을 해제할 세션이 없습니다",
+      "allPinnedOrRunning": "이 프로젝트의 모든 작업이 고정되었거나 실행 중이라 보관할 항목이 없습니다",
+      "allPinned": "이 프로젝트의 모든 작업이 고정되어 보관되지 않습니다",
+      "allRunning": "이 프로젝트의 모든 작업이 실행 중입니다. 중지한 뒤 보관하세요",
+      "archiveEmpty": "이 프로젝트에 보관할 수 있는 작업이 없습니다",
+      "unarchiveEmpty": "이 프로젝트에 보관을 해제할 작업이 없습니다",
       "archivePartialFailure": "{{ok}}개 보관, {{fail}}개 실패. 다시 시도하세요",
       "unarchivePartialFailure": "{{ok}}개 복원, {{fail}}개 실패. 다시 시도하세요",
       "previewFailed": "프로젝트 작업을 불러오지 못했습니다. 다시 시도해 주세요.",
       "unsupported": "이 컴퓨터의 Cindy 버전에서는 프로젝트 일괄 보관을 지원하지 않습니다.",
-      "skippedNotice": "{{skip}} 세션을 건너뛰었습니다"
+      "skippedNotice": "{{skip}} 작업을 건너뛰었습니다"
     }
   },
   "detail": {
@@ -839,7 +839,7 @@
       "automation": "자동화",
       "archived": "보관됨",
       "all": "전체",
-      "a11y": "{{label}} 세션으로 필터링"
+      "a11y": "{{label}} 작업으로 필터링"
     },
     "group": {
       "project": "프로젝트",
@@ -851,13 +851,13 @@
       "active": "활성",
       "waiting": "대기 중",
       "automation": "자동화",
-      "activeA11y": "활성 세션으로 필터링",
-      "waitingA11y": "대기 중인 세션으로 필터링",
-      "automationA11y": "자동화 세션으로 필터링"
+      "activeA11y": "활성 작업으로 필터링",
+      "waitingA11y": "대기 중인 작업으로 필터링",
+      "automationA11y": "자동화 작업으로 필터링"
     },
     "search": {
-      "openA11y": "원격 세션 검색",
-      "closeA11y": "원격 세션 검색 닫기",
+      "openA11y": "원격 작업 검색",
+      "closeA11y": "원격 작업 검색 닫기",
       "label": "검색",
       "placeholder": "제목 또는 내용 검색…",
       "clearA11y": "검색 지우기",
@@ -866,15 +866,15 @@
       "close": "닫기"
     },
     "filters": {
-      "collapseA11y": "세션 필터 접기",
-      "expandA11y": "세션 필터 펼치기",
+      "collapseA11y": "작업 필터 접기",
+      "expandA11y": "작업 필터 펼치기",
       "label": "필터"
     },
     "selection": {
-      "count": "세션 {{count}}개 선택됨",
+      "count": "작업 {{count}}개 선택됨",
       "canAct": "실행 가능한 작업 있음",
       "cannotAct": "실행 가능한 작업 없음",
-      "clearA11y": "세션 선택 해제"
+      "clearA11y": "작업 선택 해제"
     },
     "bulk": {
       "pinning": "고정 중",
@@ -882,38 +882,38 @@
       "archiving": "보관 중",
       "restoring": "보관 취소 중",
       "deleting": "삭제 중",
-      "pinA11y": "선택한 세션 일괄 고정",
-      "unpinA11y": "선택한 세션 고정 일괄 해제",
-      "archiveA11y": "선택한 세션 일괄 보관",
-      "restoreA11y": "선택한 세션 일괄 보관 취소",
-      "deleteA11y": "선택한 세션 일괄 삭제",
+      "pinA11y": "선택한 작업 일괄 고정",
+      "unpinA11y": "선택한 작업 고정 일괄 해제",
+      "archiveA11y": "선택한 작업 일괄 보관",
+      "restoreA11y": "선택한 작업 일괄 보관 취소",
+      "deleteA11y": "선택한 작업 일괄 삭제",
       "cancelA11y": "일괄 작업 취소",
       "partialFailure": "{{done}}개를 처리했고 {{failed}}개가 실패했습니다(복원됨, 다시 시도할 수 있습니다).",
-      "noArchivable": "선택 항목에 보관할 수 있는 활성 세션이 없습니다.",
-      "noPinnable": "선택 항목에 고정할 수 있는 활성 세션이 없습니다.",
-      "noRestorable": "선택 항목에 보관 취소할 수 있는 세션이 없습니다.",
-      "noUnpinnable": "선택 항목에 고정된 세션이 없습니다.",
-      "noDeletable": "선택 항목에 삭제할 수 있는 세션이 없습니다.",
-      "noneModifiable": "선택한 세션은 모두 변경할 수 없습니다."
+      "noArchivable": "선택 항목에 보관할 수 있는 활성 작업이 없습니다.",
+      "noPinnable": "선택 항목에 고정할 수 있는 활성 작업이 없습니다.",
+      "noRestorable": "선택 항목에 보관 취소할 수 있는 작업이 없습니다.",
+      "noUnpinnable": "선택 항목에 고정된 작업이 없습니다.",
+      "noDeletable": "선택 항목에 삭제할 수 있는 작업이 없습니다.",
+      "noneModifiable": "선택한 작업은 모두 변경할 수 없습니다."
     },
     "automationScope": {
       "eyebrow": "자동화",
       "title": "자동화",
-      "emptyCopy": "작업이 실행되면 각 실행의 세션이 여기에 표시됩니다.",
+      "emptyCopy": "자동화가 실행되면 각 실행의 작업이 여기에 표시됩니다.",
       "emptyTitle": "이 작업에는 아직 실행 기록이 없습니다"
     },
     "projectScope": {
       "eyebrow": "프로젝트",
-      "emptyCopy": "이 프로젝트에서 새 세션을 시작하세요.",
-      "emptyTitle": "이 프로젝트에는 아직 세션이 없습니다"
+      "emptyCopy": "이 프로젝트에서 새 작업을 시작하세요.",
+      "emptyTitle": "이 프로젝트에는 아직 작업이 없습니다"
     },
     "subtitle": {
-      "deviceActive": "{{deviceName}} · 활성 세션 {{count}}개",
-      "activeAndProjects": "활성 세션 {{count}}개 · 프로젝트 {{projects}}개"
+      "deviceActive": "{{deviceName}} · 활성 작업 {{count}}개",
+      "activeAndProjects": "활성 작업 {{count}}개 · 프로젝트 {{projects}}개"
     },
     "row": {
       "a11yAutomationGroup": "자동화 그룹 {{title}}",
-      "a11ySession": "세션 {{title}}",
+      "a11ySession": "작업 {{title}}",
       "a11yCollapse": "{{title}} 접기",
       "a11yExpand": "{{title}} 펼치기",
       "collapse": "접기",
@@ -922,13 +922,13 @@
     "badge": {
       "waiting": "대기 중 {{count}}",
       "automationPrefix": "자동화",
-      "sessionCount": "세션 {{count}}개",
+      "sessionCount": "작업 {{count}}개",
       "aggregate": "묶음",
       "running": "실행 중",
       "unread": "읽지 않음 {{count}}"
     },
     "child": {
-      "openA11y": "자동화 세션 {{title}} 열기"
+      "openA11y": "자동화 작업 {{title}} 열기"
     },
     "viewAllRuns": "실행 {{count}}회 모두 보기"
   },
@@ -961,7 +961,7 @@
     "messages": "메시지",
     "readOnly": "읽기 전용",
     "directEmpty": "아직 볼 수 있는 메시지가 없습니다.",
-    "directLimitReached": "이번 동반자 간 대화가 한도에 도달해 양쪽 모두 각자의 기본 세션으로 돌아갔습니다",
+    "directLimitReached": "이번 동반자 간 대화가 한도에 도달해 양쪽 모두 각자의 기본 작업으로 돌아갔습니다",
     "directUnavailable": "이 동반자 간 대화를 더 이상 사용할 수 없습니다.",
     "unread": "새 답변",
     "status": {
@@ -1098,7 +1098,7 @@
     "deleteReceiptMissing": "삭제 결과가 도착하지 않았어요. 동반자가 이미 삭제되었을 수 있어요.",
     "deleteCheckList": "목록으로 돌아가 새로고침하세요. 다시 시도하기 전에 동반자가 여전히 표시되는지 확인하세요.",
     "artifactsEmpty": "아직 결과물이 없습니다. 동반자에게 만들어 달라고 요청하세요.",
-    "openSourceTask": "원본 세션 열기",
+    "openSourceTask": "원본 작업 열기",
     "modelFollowsDefault": "현재 기본 모델 후보 사용",
     "modelOverride": "이 동반자의 개별 모델 후보 사용 중",
     "modelsUnavailable": "사용 가능한 모델이 없습니다. 컴퓨터에서 이 동반자의 모델 설정을 확인한 후 새로 고치세요.",
@@ -1187,10 +1187,10 @@
     "attachmentUnsupported": "아직 지원하지 않는 첨부 형식입니다. 원본 파일은 소스에 남아 있습니다.",
     "diskFull": "디스크 공간이 부족합니다. 공간을 확보한 뒤 다시 시도하세요.",
     "permissionDenied": "읽기 또는 저장 권한이 없습니다. 권한을 수정한 뒤 다시 시도하세요.",
-    "setupDeferred": "팀원 채팅에서 로그인과 확인을 계속할 수 있습니다.",
+    "setupDeferred": "동반자 채팅에서 로그인과 확인을 계속할 수 있습니다.",
     "automationInvalid": "자동화 정의를 변환할 수 없어 생성되지 않았습니다.",
     "itemFailed": "아직 완료되지 않은 항목입니다. 다시 시도하거나 세부 정보를 확인하세요.",
-    "chatPartial": "팀원이 생성되었지만 일부 자료는 완전히 저장되지 않았습니다. 아래 항목은 추가 처리가 필요하며 다른 내용과 채팅은 계속 사용할 수 있습니다.",
+    "chatPartial": "동반자가 생성되었지만 일부 자료는 완전히 저장되지 않았습니다. 아래 항목은 추가 처리가 필요하며 다른 내용과 채팅은 계속 사용할 수 있습니다.",
     "imBotOwnerMissing": "소유자 사용자 ID를 찾지 못했습니다. 동반자의 메시지 플랫폼 페이지에서 이 봇을 연결하세요.",
     "imBotGatewayRunning": "기존 게이트웨이가 아직 이 봇을 사용 중입니다. 중지한 다음 메시지 플랫폼에서 연결하세요.",
     "imBotInUse": "이 봇은 이미 이 컴퓨터에서 사용 중입니다 (설정 → IM 봇, 또는 다른 동반자).",
@@ -1221,7 +1221,7 @@
     "doneCount_one": "완료 {{count}}",
     "doneCount_other": "완료 {{count}}",
     "checkMeta": "연결된 메일과 메시지에서 새 할 일을 찾습니다",
-    "recentTasks": "최근 세션",
+    "recentTasks": "최근 작업",
     "unread": "읽지 않은 결과",
     "openFailed": "링크를 열 수 없습니다",
     "outputs": "결과물",
@@ -1273,31 +1273,31 @@
   "sessionImport": {
     "entry": "다른 도구에서 가져오기",
     "title": "다른 도구에서 가져오기",
-    "found_one": "{{device}}에서 세션 {{count}}개를 찾았습니다",
-    "found_other": "{{device}}에서 세션 {{count}}개를 찾았습니다",
-    "search": "세션 또는 폴더 검색",
-    "scanning": "컴퓨터에서 세션을 찾는 중…",
-    "loadFailed": "컴퓨터의 세션을 읽지 못했습니다. 다시 시도하세요.",
+    "found_one": "{{device}}에서 작업 {{count}}개를 찾았습니다",
+    "found_other": "{{device}}에서 작업 {{count}}개를 찾았습니다",
+    "search": "작업 또는 폴더 검색",
+    "scanning": "컴퓨터에서 작업을 찾는 중…",
+    "loadFailed": "컴퓨터의 작업을 읽지 못했습니다. 다시 시도하세요.",
     "retry": "다시 시도",
     "rescan": "다시 스캔",
-    "emptyTitle": "컴퓨터에 가져올 세션이 없습니다",
-    "emptyDescription": "Cindy는 아래 도구의 세션을 가져올 수 있습니다. 도구를 사용한 뒤 다시 스캔하세요.",
-    "noMatch": "조건에 맞는 세션이 없습니다",
+    "emptyTitle": "컴퓨터에 가져올 작업이 없습니다",
+    "emptyDescription": "Cindy는 아래 도구의 작업을 가져올 수 있습니다. 도구를 사용한 뒤 다시 스캔하세요.",
+    "noMatch": "조건에 맞는 작업이 없습니다",
     "dialogue": "대화",
     "folderMissing": "원래 폴더 없음",
-    "groupTasks_one": "세션 {{count}}개",
-    "groupTasks_other": "세션 {{count}}개",
+    "groupTasks_one": "작업 {{count}}개",
+    "groupTasks_other": "작업 {{count}}개",
     "archived": "보관됨",
     "unsupported": "지원하지 않는 형식",
     "selected_one": "{{count}}개 선택됨 · {{size}}",
     "selected_other": "{{count}}개 선택됨 · {{size}}",
-    "confirmBody_one": "세션 {{count}}개를 가져오며 디스크 공간을 최대 {{size}} 사용합니다. 컴퓨터의 백그라운드에서 진행되며 언제든 중지할 수 있습니다. 한 번 더 누르면 시작합니다.",
-    "confirmBody_other": "세션 {{count}}개를 가져오며 디스크 공간을 최대 {{size}} 사용합니다. 컴퓨터의 백그라운드에서 진행되며 언제든 중지할 수 있습니다. 한 번 더 누르면 시작합니다.",
-    "importCount_one": "세션 {{count}}개 가져오기",
-    "importCount_other": "세션 {{count}}개 가져오기",
+    "confirmBody_one": "작업 {{count}}개를 가져오며 디스크 공간을 최대 {{size}} 사용합니다. 컴퓨터의 백그라운드에서 진행되며 언제든 중지할 수 있습니다. 한 번 더 누르면 시작합니다.",
+    "confirmBody_other": "작업 {{count}}개를 가져오며 디스크 공간을 최대 {{size}} 사용합니다. 컴퓨터의 백그라운드에서 진행되며 언제든 중지할 수 있습니다. 한 번 더 누르면 시작합니다.",
+    "importCount_one": "작업 {{count}}개 가져오기",
+    "importCount_other": "작업 {{count}}개 가져오기",
     "import": "가져오기",
-    "progressTitle_one": "세션 {{count}}개 가져오는 중",
-    "progressTitle_other": "세션 {{count}}개 가져오는 중",
+    "progressTitle_one": "작업 {{count}}개 가져오는 중",
+    "progressTitle_other": "작업 {{count}}개 가져오는 중",
     "background": "이 패널을 닫아도 가져오기는 컴퓨터에서 계속됩니다.",
     "stop": "중지",
     "done": "완료",
@@ -1306,8 +1306,8 @@
     "messages_one": "메시지 {{count}}개 저장 중",
     "messages_other": "메시지 {{count}}개 저장 중",
     "verify": "이어서 작업할 수 있는지 확인 중",
-    "resultTitle_one": "세션 {{count}}개를 가져왔습니다",
-    "resultTitle_other": "세션 {{count}}개를 가져왔습니다",
+    "resultTitle_one": "작업 {{count}}개를 가져왔습니다",
+    "resultTitle_other": "작업 {{count}}개를 가져왔습니다",
     "sumReady_one": "{{count}}개 바로 이어서 작업 가능",
     "sumReady_other": "{{count}}개 바로 이어서 작업 가능",
     "sumAction_one": "{{count}}개 확인 필요",

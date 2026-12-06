@@ -52,11 +52,11 @@ The left sidebar lists your sessions. It's the main way to navigate and organize
 - In a project's **⋮** menu, choose **Pin project** / **Unpin project** to pin the whole project. Pinned projects and sessions share one draggable order.
 - The **Pinned** header has its own view-style button: **Text**, **Cards**, or **List** (Cards is only available in Pinned).
 
-**Automatic task groups:**
+**Automation session groups:**
 
-- When expanded, the history includes the task opened by the group header, whether read or unread. When collapsed, that task is omitted from the unread child rows because it is already represented by the header. Pinned tasks stay out of the ordinary list.
+- When expanded, the history includes the session opened by the group header, whether read or unread. When collapsed, that session is omitted from the unread child rows because it is already represented by the header. Pinned sessions stay out of the ordinary list.
 
-- Collapsed automatic task groups still show every unread run that is not silent, including successfully completed runs, plus failures and runs waiting for your reply. These rows are not limited to the first five. Silent successful runs and read history stay hidden; reading a run removes it from this list once it no longer needs attention.
+- Collapsed automation session groups still show every unread run that is not silent, including successfully completed runs, plus failures and runs waiting for your reply. These rows are not limited to the first five. Silent successful runs and read history stay hidden; reading a run removes it from this list once it no longer needs attention.
 
 **Collapse / expand all groups:**
 
@@ -70,7 +70,7 @@ The left sidebar lists your sessions. It's the main way to navigate and organize
 
 **Right-click / ⋮ menu on a session:**
 
-- Regular session: **Pin / Unpin**, **Rename**, **Tags**, **Copy session link** (a `cindy://session/<id>` link), **Share Task**, **Move task** (to another project, to Chat, or copy to another computer), **Export session…**, **Open in new window**, **Archived**, **Delete**. Some items are hidden for remote sessions.
+- Regular session: **Pin / Unpin**, **Rename**, **Tags**, **Copy session link** (a `cindy://session/<id>` link), **Share Session**, **Move session** (to another project, to Chat, or copy to another computer), **Export session…**, **Open in new window**, **Archived**, **Delete**. Some items are hidden for remote sessions.
 - Archived session: **Rename**, **Tags**, **Copy session link**, **Export session…**, **Unarchive**, **Delete**.
 - **Tags:** pick up to seven favorite colored tags directly in the menu, or choose **More tags** to create, edit, or reorder tags. Tags show as colored dots after the session title.
 - Double-click a session title to rename it.

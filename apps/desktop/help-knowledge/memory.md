@@ -12,9 +12,9 @@ Memory lets the agents carry context across your conversations — facts about y
 
 **The "Cindy" master switch (default ON):**
 
-- Turning **Cindy** on enables a **shared memory** scoped to each working directory — Claude Code, Codex, and Pi tasks in the same working directory draw on the same memory.
+- Turning **Cindy** on enables a **shared memory** scoped to each working directory — Claude Code, Codex, and Pi sessions in the same working directory draw on the same memory.
 - While it's on, the **Claude Code** and **Codex** native-memory rows below are **disabled / grayed out**, because the shared memory replaces them.
-- The **Pi** row is the opposite: it's only available while Cindy is on. It controls whether Pi saves its long-session compression summaries to Cindy memory for future Pi tasks.
+- The **Pi** row is the opposite: it's only available while Cindy is on. It controls whether Pi saves its long-session compression summaries to Cindy memory for future Pi sessions.
 
 **Per-agent native memory (used when the master switch is OFF):**
 
@@ -30,16 +30,16 @@ Memory lets the agents carry context across your conversations — facts about y
 
 **Buddies (such as Cindy) have their own memory:**
 
-- A buddy keeps its own memory, separate from the task memory above. To see or edit it, open the buddy's chat, click its name / avatar at the top to open its settings, and choose **Memory**. There you can search memories, open one to read or edit it, delete it, or turn **Use memory** off.
+- A buddy keeps its own memory, separate from the session memory above. To see or edit it, open the buddy's chat, click its name / avatar at the top to open its settings, and choose **Memory**. There you can search memories, open one to read or edit it, delete it, or turn **Use memory** off.
 
 **What memory is, what it isn't:**
 
-- It's the agents' **long-term memory across tasks** — notes about you and your projects.
-- It's **not** the chat history of a task (that is always saved with the task).
+- It's the agents' **long-term memory across sessions** — notes about you and your projects.
+- It's **not** the chat history of a session (that is always saved with the session).
 - It's **not** your custom instructions in Personalization (those are standing instructions you write; memory is what the agents record).
 - To make the agent remember something specific, just tell it in the chat (for example "remember that we use pnpm in this repo").
 
 **Notes:**
 
-- After changing a memory switch you usually need to **start a new task** for it to take effect; running tasks keep the setting they started with (running Codex tasks switch after their current turn finishes).
+- After changing a memory switch you usually need to **start a new session** for it to take effect; running sessions keep the setting they started with (running Codex sessions switch after their current turn finishes).
 - Memory and these switches belong to your signed-in account on this computer. Memory is stored locally and doesn't move to another computer.

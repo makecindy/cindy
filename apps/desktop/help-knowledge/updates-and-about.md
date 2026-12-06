@@ -8,7 +8,7 @@ Cindy checks for updates automatically and downloads them in the background. Whe
 
 **Applying an update:**
 
-- Click **Relaunch** to install. If a task or other background work is still running, Cindy warns you first (**A task is still running**) and offers **Restart App Anyway** or **Cancel**.
+- Click **Relaunch** to install. If a session or other background work is still running, Cindy warns you first (**A session is still running**) and offers **Restart App Anyway** or **Cancel**.
 - Click **Later** to hide the banner. The flame button on your account card at the bottom-left of the sidebar then shows **Update ready — click to review** and brings the banner back. Otherwise, the update is applied the next time you start Cindy.
 - When no update is pending, the same flame button opens **View release notes**.
 - You can also ask a Cindy agent to update Cindy or to turn idle installation on or off; Cindy always shows a confirmation card first.
@@ -16,7 +16,7 @@ Cindy checks for updates automatically and downloads them in the background. Whe
 **Settings > About:**
 
 - **App version** — shown here in the China edition. In every edition, the app version also appears under your name on the account card at the bottom-left of the sidebar.
-- **Install updates while idle** (off by default) — after an update finishes downloading, Cindy restarts to install it once the computer has been idle for 10 minutes and no tasks are running. On Linux this row only explains how updates work there: system `.deb` installs ask for your system password; other installs use their package manager.
+- **Install updates while idle** (off by default) — after an update finishes downloading, Cindy restarts to install it once the computer has been idle for 10 minutes and no sessions are running. On Linux this row only explains how updates work there: system `.deb` installs ask for your system password; other installs use their package manager.
 - **Usage statistics** — turn launch and usage reporting on or off (on by default once you accept the Privacy Policy).
 - **Claude Code version** / **Codex version** / **Pi version** — the agent runtimes Cindy manages. They update separately from the app: open the row's menu to **Check for updates** or update (Cindy restarts to apply it). For Pi you can also **Update from Pi GitHub** or **Restore Cindy release**.
 - **Debug logs** — turn on more verbose logging while reproducing a problem. Leave it off for normal use.

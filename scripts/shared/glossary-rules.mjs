@@ -82,7 +82,10 @@ const FILENAME_TOKEN = /\b[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*\.[a-z]+\b/g;
  *  - <0>…</0>                   Trans 组件占位
  *  - $t(...)                    i18next 嵌套引用
  *  - URL、邮箱、带扩展名的文件名(project.json)
+ *  - 独立斜杠命令(/session、/new、/review;不剥离 Agent/Worker 或多段路径 /a/b)
  */
+const SLASH_COMMAND_TOKEN = /(?:^|(?<=[\s(,，、`'"]))\/[a-z][a-z0-9-]*(?![A-Za-z0-9_/-])/g;
+
 export function stripNonProse(text) {
   return text
     .replace(/\{\{[^}]*\}\}/g, ' ')
@@ -90,7 +93,8 @@ export function stripNonProse(text) {
     .replace(/\$t\([^)]*\)/g, ' ')
     .replace(URL_TOKEN, ' ')
     .replace(EMAIL_TOKEN, ' ')
-    .replace(FILENAME_TOKEN, ' ');
+    .replace(FILENAME_TOKEN, ' ')
+    .replace(SLASH_COMMAND_TOKEN, ' ');
 }
 
 /**

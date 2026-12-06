@@ -143,14 +143,14 @@
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}} ne peut pas répondre : l'appareil de l’ami a atteint sa limite de sessions à distance.",
-        "advice": "Demandez au propriétaire de l’ami d'archiver les sessions inutilisées.",
-        "details": "Demandez au propriétaire de l’ami d'archiver les sessions inutilisées, ou au propriétaire de l'ordinateur distant d'augmenter la limite dans « Accès distant et partage »."
+        "summary": "{{name}} ne peut pas répondre : l'appareil de l’ami a atteint sa limite de tâches à distance.",
+        "advice": "Demandez au propriétaire de l’ami d'archiver les tâches inutilisées.",
+        "details": "Demandez au propriétaire de l’ami d'archiver les tâches inutilisées, ou au propriétaire de l'ordinateur distant d'augmenter la limite dans « Accès distant et partage »."
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}} ne peut pas répondre : l'ordinateur distant a atteint sa limite totale de sessions à distance.",
-        "advice": "Demandez au propriétaire de l'ordinateur distant de libérer des sessions inutilisées ou d'augmenter la limite.",
-        "details": "Demandez au propriétaire de cet ordinateur de libérer des sessions inutilisées ou d'augmenter la limite dans « Accès distant et partage »."
+        "summary": "{{name}} ne peut pas répondre : l'ordinateur distant a atteint sa limite totale de tâches à distance.",
+        "advice": "Demandez au propriétaire de l'ordinateur distant de libérer des tâches inutilisées ou d'augmenter la limite.",
+        "details": "Demandez au propriétaire de cet ordinateur de libérer des tâches inutilisées ou d'augmenter la limite dans « Accès distant et partage »."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}} n'a pas pu répondre : le modèle actuel ne prend pas en charge les images.",
@@ -325,7 +325,7 @@
     "organizerSaveFailed": "Impossible de changer l'organisateur. Réessayez.",
     "projectDir": "Dossier du projet",
     "projectDirNone": "Aucune sélection",
-    "projectDirNote": "Choisissez un projet existant sur cet ordinateur. Sans sélection, le projet associé au dépôt est utilisé, puis celui du compagnon chargé du travail. Les tâches réparties dans Git utilisent un arbre de travail distinct.",
+    "projectDirNote": "Choisissez un projet existant sur cet ordinateur. Sans sélection, le projet associé au dépôt est utilisé, puis celui de l’ami chargé du travail. Les tâches réparties dans Git utilisent un arbre de travail distinct.",
     "add": "Ajouter un ami",
     "projectDirOnComputer": "Modifiable sur l'ordinateur",
     "memberActions": "Actions pour {{name}}",

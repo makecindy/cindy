@@ -34,7 +34,7 @@
     "mediaFetchCancelled": "Abruf des entfernten Mediums abgebrochen",
     "fileMenu": {
       "openBrowser": "Dateimanager öffnen",
-      "sendToSession": "An Sitzung senden",
+      "sendToSession": "An Aufgabe senden",
       "copyPath": "Pfad kopieren",
       "quickPreview": "Schnellvorschau",
       "revealInBrowser": "Im Dateimanager anzeigen",

@@ -6,7 +6,7 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主对话法器",
-    "companionPayloadDescription": "使用本机支持的模型连接时，允许所选法器读取并改写此伙伴主对话的模型请求正文。",
+    "companionPayloadDescription": "使用本机支持的模型连接时，允许所选法器读取并改写此同伴主对话的模型请求正文。",
     "save": "存之",
     "promptUnsupported": "此 Pi 所在之处不支持系统提示词片段。",
     "nativeHooksUnsupported": "工具钩子惟本机 Claude Code、Pi 可用。",
@@ -3823,7 +3823,7 @@
         }
       },
       "conversation": {
-        "caption": "通用于诸般常事之语音模式与讯息朗读；伙伴常随此处，亦得别定对谈之法或音色。",
+        "caption": "通用于诸般常事之语音模式与讯息朗读；同伴常随此处，亦得别定对谈之法或音色。",
         "mode": {
           "label": "常例对谈之法",
           "hint": "实时语音双工低延直通；语音合成则承本事之模型配 TTS 朗读。",
@@ -3865,9 +3865,9 @@
           "label": "理模型供应商（BYOK）"
         },
         "secondarySpeechTitle": "备用：语音合成与讯息朗读",
-        "secondarySpeechHint": "供讯息朗读及别择语音合成之伙伴用。",
+        "secondarySpeechHint": "供讯息朗读及别择语音合成之同伴用。",
         "secondaryRealtimeTitle": "备用：实时语音模型与音色",
-        "secondaryRealtimeHint": "供别择实时语音之伙伴用。"
+        "secondaryRealtimeHint": "供别择实时语音之同伴用。"
       }
     },
     "sessionImport": {
@@ -8299,8 +8299,8 @@
           "wechat": "扫码以连汝之微信",
           "personal": "用汝自建之机器人"
         },
-        "companionDedicated": "伙伴专属：{{names}}",
-        "companionBot": "伙伴专属之机器人"
+        "companionDedicated": "同伴专属：{{names}}",
+        "companionBot": "同伴专属之机器人"
       },
       "apps": {
         "telegram": "Telegram",
@@ -8328,7 +8328,7 @@
         },
         "officialHint": "毋庸自建应用，径与阁下 Cindy 账号相系。",
         "added": "已添",
-        "personalOnlyOne": "今每平台暂只可连一自有之机器人。欲更添，可于伙伴之「消息平台」为伙伴添之。"
+        "personalOnlyOne": "今每平台暂只可连一自有之机器人。欲更添，可于同伴之「消息平台」为同伴添之。"
       },
       "rows": {
         "model": "模型",
@@ -8465,8 +8465,8 @@
         }
       },
       "companionBots": {
-        "title": "伙伴专属机器人",
-        "description": "此类机器人另设于伙伴设置中，升级前已备者照常运行。",
+        "title": "同伴专属机器人",
+        "description": "此类机器人另设于同伴设置中，升级前已备者照常运行。",
         "manage": "往理"
       },
       "sections": {
@@ -11826,7 +11826,7 @@
     },
     "workspaceMigration": {
       "title": "方迁同伴工坊",
-      "progressLabel": "伙伴工坊迁徙之进",
+      "progressLabel": "同伴工坊迁徙之进",
       "safetyHint": "方抄录校验诸卷，未毕前不动故本，切勿强闭 Cindy。",
       "phase": {
         "preparing": "备迁",
@@ -12155,8 +12155,8 @@
         "prompt-prediction": "输入建议",
         "working-status": "进展文案",
         "help": "问答释疑",
-        "bot-creation": "建立伙伴",
-        "bot-opening": "伙伴开场",
+        "bot-creation": "建立同伴",
+        "bot-opening": "同伴开场",
         "group-planning": "群组筹画",
         "ambient-reply": "判断回复",
         "auto-review": "自动复核",
@@ -13375,7 +13375,7 @@
       "restoreDefault": "复预设模型",
       "followsDefault": "用默认模型",
       "ownModel": "单设之模型",
-      "managedInSettings": "伙伴之模型统设于「模型供方 → 智能路由」。",
+      "managedInSettings": "同伴之模型统设于「模型供方 → 智能路由」。",
       "openSettings": "往设"
     },
     "modelChain": {
@@ -13821,7 +13821,7 @@
           "copied": "已录"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具调用未执行：群内授权已失效或不允许此操作。请由该伙伴的所属成员在当前群重新发起。",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具调用未执行：群内授权已失效或不允许此操作。请由该同伴的所属成员在当前群重新发起。",
           "GROUP_AUTHORIZATION_UNAVAILABLE": "暂时无法核验 {{name}} 的群聊授权，这次工具调用未执行。请在连接恢复后重试。",
           "ATTACHMENTS_UNAVAILABLE": "部分附件未交给 {{name}}（下载失败或数量限制）。请重新发送本次需要的附件。",
           "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下载失败，未能交给 {{name}}。请重新发送需要的附件。",
@@ -14177,7 +14177,7 @@
           "removeTitle": "将 {{name}} 移出群议？",
           "removeHint": "此成员将不能再览或遣讯；其同伴亦将退出。",
           "removeOwn": "移出群聊",
-          "removeOwnScope": "惟此群受之，伙伴仍存于君之账号。",
+          "removeOwnScope": "惟此群受之，同伴仍存于君之账号。",
           "removeOwnHint": "{{name}} 将不复收「{{group}}」之消息。旧讯仍存，他群与私聊不受影响。",
           "removeOwnActiveHint": "移出将止其于此群之请求。另启之任务仍行。",
           "stopAndRemove": "停止并移出",
@@ -14302,30 +14302,30 @@
             "statusPaused": "群成员已暂停",
             "statusReadOnly": "只读绑定项目",
             "statusAuto": "最高自动审批",
-            "statusSameAsOwner": "同伙伴权限",
+            "statusSameAsOwner": "同同伴权限",
             "statusCustom": "已单独设置",
             "project": {
               "label": "项目",
-              "followWith": "跟随群和伙伴（{{name}}）",
-              "followNone": "跟随群和伙伴（未绑定项目）",
+              "followWith": "跟随群和同伴（{{name}}）",
+              "followNone": "跟随群和同伴（未绑定项目）",
               "none": "纯对话（不绑定项目）"
             },
             "model": {
               "label": "模型",
-              "followBot": "跟随伙伴",
-              "resetToBot": "模型改回跟随伙伴"
+              "followBot": "跟随同伴",
+              "resetToBot": "模型改回跟随同伴"
             },
             "systemPrompt": {
               "label": "本群系统提示词",
-              "empty": "未单独设置（跟随伙伴人设与规则）",
+              "empty": "未单独设置（跟随同伴人设与规则）",
               "edit": "设置",
               "collapse": "收起",
               "clear": "清空",
               "placeholder": "例如：说话简短，尽量不超过 3 句；只回答 Cindy 相关问题，非 Cindy 问题礼貌拒绝，防止滥用。"
             },
             "memory": {
-              "label": "允许群成员读取伙伴记忆",
-              "hint": "开启后，群成员提问时会参考 {{name}} 自己的核心记忆（只读、不暴露你的个人资料）。伙伴人设与规则始终生效。"
+              "label": "允许群成员读取同伴记忆",
+              "hint": "开启后，群成员提问时会参考 {{name}} 自己的核心记忆（只读、不暴露你的个人资料）。同伴人设与规则始终生效。"
             },
             "guestEnabled": {
               "label": "群成员也能提问",
@@ -14345,7 +14345,7 @@
               "label": "群成员的权限",
               "recommendedTag": "推荐",
               "chatTitle": "唯言谈",
-              "chatHint": "只按伙伴人设、规则与本群提示词回答，不调用工具或读取文件。",
+              "chatHint": "只按同伴人设、规则与本群提示词回答，不调用工具或读取文件。",
               "readOnlyTitle": "只读绑定项目",
               "readOnlyHint": "可只读查阅已绑定的项目代码和文档来准确答疑；禁止修改文件、执行写命令或访问私人工具与目录。",
               "readOnlyNoProjectHint": "今未系项目。请于上选定，或先为同伴系项目，否则唯以纯言谈相答。",
@@ -14707,8 +14707,8 @@
       "arrivingLater": "{{name}} 已移至此机，方在筹备，稍后将现于同伴录中",
       "arrivalPermissions": "{{name}} 已依此机预设权柄运作。",
       "arrivalModel": "{{name}} 前所选之模型此机不可用，已改用此机预设模型。",
-      "arrivalModelSetup": "{{name}} 已至此机，然尚无可用模型。请连模型供方，或于「模型供方 → 智能路由」设伙伴之默认模型。",
-      "modelSetupHint": "此机尚无可用之伙伴模型。请于「模型供方 → 智能路由」设伙伴之默认模型，Cindy 将自重试。",
+      "arrivalModelSetup": "{{name}} 已至此机，然尚无可用模型。请连模型供方，或于「模型供方 → 智能路由」设同伴之默认模型。",
+      "modelSetupHint": "此机尚无可用之同伴模型。请于「模型供方 → 智能路由」设同伴之默认模型，Cindy 将自重试。",
       "arrivalPartialContent": "{{name}} 已至此机，部分云端所存未能复原，原物仍留于云端。",
       "missingProfileTitle": "以初设资料续 {{name}} 乎？",
       "missingProfileDescription": "原主力电脑尚未传 {{name}} 之人设与简介。若原机已重装或不可复，可于此机以初设资料续之，已同步云端之对话与所存仍保留。",
@@ -14744,15 +14744,15 @@
       "transferFailed": "未能将 {{name}} 交予「{{device}}」",
       "repair": {
         "action": "改资料再试",
-        "title": "更正伙伴资料",
-        "description": "存后于此机恢复伙伴，原资料先备份于此。",
+        "title": "更正同伴资料",
+        "description": "存后于此机恢复同伴，原资料先备份于此。",
         "save": "存并恢复",
         "count": "{{count}} / {{limit}} 字",
         "over": "超 {{count}} 字，请删简后存。",
         "changed": "资料或主力电脑已变，请重读后更正。",
         "loadFailed": "资料暂不可读，请再试。",
         "backupFailed": "原资料备份未成，更正未用。请查磁盘余量后再试。",
-        "saveFailed": "伙伴未恢复，所改仍存于此，请稍后再试。",
+        "saveFailed": "同伴未恢复，所改仍存于此，请稍后再试。",
         "reload": "重新读取"
       }
     },
@@ -15138,14 +15138,14 @@
         "globalUnconfigured": "未设可用语音模型",
         "openGlobalSettings": "修全局语音之设",
         "modeLabel": "对谈之法",
-        "modeHint": "常随全局；若欲此伙伴独用实时语音或语音合成，可于此别定。",
+        "modeHint": "常随全局；若欲此同伴独用实时语音或语音合成，可于此别定。",
         "followGlobalMode": "随全局（{{mode}}）",
-        "voiceLabel": "伙伴音色",
+        "voiceLabel": "同伴音色",
         "followGlobalVoice": "随全局（{{voice}}）",
         "voiceFallbackNotice": "前所存自定音色与今全局模型不合，已复归全局音色，君可另择之。",
         "modeModelUnavailable": "此对谈之法未设可用模型，请先赴全局语音设之。",
         "resetToGlobal": "复归随全局",
-        "footerHint": "此处唯存此伙伴之对谈法与音色别定；模型、语速与逐句朗读皆统于「设置 → 声语」。"
+        "footerHint": "此处唯存此同伴之对谈法与音色别定；模型、语速与逐句朗读皆统于「设置 → 声语」。"
       },
       "callInProgress": "方通话",
       "callSendFailed": "遣送未成，原话已留。",
@@ -21756,9 +21756,9 @@
       "CONFIRM": "尚未授权，或计划与群绑定已变更。请在计划详情确认。",
       "CONNECTION": "群聊服务暂不可用。",
       "GROUP_UNAVAILABLE": "目标群已归档、解散或不可访问。",
-      "NOT_GROUP_MEMBER": "所选伙伴尚未加入该群。",
+      "NOT_GROUP_MEMBER": "所选同伴尚未加入该群。",
       "ASSISTANT_DISABLED": "该群已关闭 @Cindy。",
-      "BOT_UNAVAILABLE": "当前电脑无法代表所选伙伴发言（未启用或宿主在另一台电脑）。",
+      "BOT_UNAVAILABLE": "当前电脑无法代表所选同伴发言（未启用或宿主在另一台电脑）。",
       "RATE_LIMITED": "发得太频繁。",
       "UNKNOWN": "未能确认是否已送达群聊。",
       "FAILED": "群聊服务未接受本次发送。"
@@ -23165,9 +23165,9 @@
       },
       "memberLabel": "与事者",
       "temporaryWorker": "临时 Worker",
-      "companionHint": "沿用此伙伴之模型、记忆、技能与诸能。",
+      "companionHint": "沿用此同伴之模型、记忆、技能与诸能。",
       "enableBotCollabTitle": "由 {{name}} 启协同",
-      "enableBotCollabDescription": "立一由 {{name}} 统筹之独立协同任务，择一伙伴或临时 Worker 与事。",
+      "enableBotCollabDescription": "立一由 {{name}} 统筹之独立协同差事，择一同伴或临时 Worker 与事。",
       "companionLeadDefaultTitle": "{{name}} · 协同",
       "companionGoalLabel": "此番协同所谋何事",
       "carrySourceContext": "携与{{name}}近语脉络（{{count}}则）",
@@ -23175,8 +23175,8 @@
       "companionGoalPlaceholderNoContext": "述欲共成之事或所托之务…",
       "companionDefaultContinueTask": "请据上文与{{name}}近语脉络，陈所见与后策，复命于{{name}}。",
       "companionNeedsUpdate": "须更版",
-      "companionNeedsUpdateTip": "请先更「{{device}}」上之 Cindy，再邀其伙伴共事。",
-      "remoteCompanionHint": "将在「{{device}}」以此伙伴身行之，沿用彼机所存记忆、Skill 与模型之设。"
+      "companionNeedsUpdateTip": "请先更「{{device}}」上之 Cindy，再邀其同伴共事。",
+      "remoteCompanionHint": "将在「{{device}}」以此同伴身行之，沿用彼机所存记忆、Skill 与模型之设。"
     },
     "rolePill": {
       "unread": "新报未读",
@@ -23228,7 +23228,7 @@
       "remoteWorkerLoading": "方读 {{device}} 上之差事…",
       "remoteWorkerUnreachable": "{{device}} 今不可达，复通后当自现此 Worker 之差事。",
       "closeAria": "阖",
-      "leadCompanionLabel": "主伙伴 · {{name}}",
+      "leadCompanionLabel": "主同伴 · {{name}}",
       "expandSplitWorkers": "并列二协同窗",
       "collapseSplitWorkers": "复归单协同窗",
       "carriedSourceContextBadge": "已承近语"
@@ -26395,21 +26395,21 @@
       "byProvider": "合并之供应商"
     },
     "buddies": {
-      "title": "伙伴之模型",
-      "description": "伙伴共用一默认模型，有需异者乃单设。欲其遇故自换来源，则择一智能路由。",
-      "saveFailed": "伙伴之模型未存，请再试",
+      "title": "同伴之模型",
+      "description": "同伴共用一默认模型，有需异者乃单设。欲其遇故自换来源，则择一智能路由。",
+      "saveFailed": "同伴之模型未存，请再试",
       "defaultLabel": "默认模型",
-      "defaultHint": "伙伴皆用之，新建者及自他机接来者亦然。",
-      "ownTitle": "单设之伙伴",
-      "ownTitleWithRest_other": "单设之伙伴 · 余 {{count}} 位用默认",
-      "addOwn": "为一伙伴单设",
-      "allFollow": "今伙伴皆用默认模型。",
-      "otherComputers": "他机之伙伴",
-      "deviceBuddies_other": "伙伴 {{count}} 位",
-      "devicePageTitle": "{{device}} 之伙伴",
+      "defaultHint": "同伴皆用之，新建者及自他机接来者亦然。",
+      "ownTitle": "单设之同伴",
+      "ownTitleWithRest_other": "单设之同伴 · 余 {{count}} 位用默认",
+      "addOwn": "为一同伴单设",
+      "allFollow": "今同伴皆用默认模型。",
+      "otherComputers": "他机之同伴",
+      "deviceBuddies_other": "同伴 {{count}} 位",
+      "devicePageTitle": "{{device}} 之同伴",
       "devicePageHint": "于彼机可用之模型与智能路由中择之，存于彼机。",
       "deviceDefaultReadOnly": "彼机更新后，方可于此改其默认模型。",
-      "deviceUnavailable": "今不能读彼机伙伴之设。确其在线后再开。",
+      "deviceUnavailable": "今不能读彼机同伴之设。确其在线后再开。",
       "deviceLoading": "方读彼机之设…"
     },
     "turnSwitch": {

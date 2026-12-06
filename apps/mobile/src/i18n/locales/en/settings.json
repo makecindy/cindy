@@ -218,8 +218,8 @@
   },
   "notifications": {
     "sectionTitle": "Notifications",
-    "taskDone": "Message and task notifications",
-    "taskDoneHint": "Get notified about chat messages and tasks that finish, fail, or need your reply.",
+    "taskDone": "Message and session notifications",
+    "taskDoneHint": "Get notified about chat messages and sessions that finish, fail, or need your reply.",
     "permissionDenied": "Allow Cindy notifications in your system settings.",
     "unregisterQueued": "Turned off. Unregistering will finish once you’re back online.",
     "preview": "Show chat previews",
@@ -484,7 +484,7 @@
     "reset": "Reset to default",
     "voiceKey": {
       "title": "Voice key",
-      "hint": "Hold this key to talk and release it to stop. Your words stay in the message box. Holding it on the home screen starts a new task. Choosing A, B, L1 or R1 replaces what that button normally does.",
+      "hint": "Hold this key to talk and release it to stop. Your words stay in the message box. Holding it on the home screen starts a new session. Choosing A, B, L1 or R1 replaces what that button normally does.",
       "capture": "Press a controller button to set",
       "capturing": "Press the button you want to use…"
     },
@@ -557,7 +557,7 @@
       "default": "Default (follow theme)"
     },
     "directories": "Project directories",
-    "directoriesHint": "Applies to all tasks in this project from their next turn. Existing task-specific directories are kept.",
+    "directoriesHint": "Applies to all sessions in this project from their next turn. Existing session-specific directories are kept.",
     "removeDirectory": "Remove directory",
     "directoryPath": "Full directory path",
     "addDirectory": "Add directory",
@@ -598,7 +598,7 @@
     "changeMainDirectory": "Change",
     "muteNotifications": "Mute notifications",
     "unmuteNotifications": "Allow notifications",
-    "muteNotificationsHint": "Tasks in this project stay silent by default: normal completions send no notifications, show no unread dot, and stay out of Pending. Errors and requests needing your input still alert as usual.",
+    "muteNotificationsHint": "Sessions in this project stay silent by default: normal completions send no notifications, show no unread dot, and stay out of Pending. Errors and requests needing your input still alert as usual.",
     "muteFailed": "Could not update project notification setting. Try again.",
     "mutedBadge": "Muted"
   },
@@ -626,7 +626,7 @@
     "hostOffline": "Offline",
     "noOnlineHost": "No computer is online right now. Reconnect to configure voice models and voices.",
     "conversationModeTitle": "Default conversation mode",
-    "conversationModeHint": "Realtime voice offers the lowest latency; speech synthesis uses the task chat model with TTS playback.",
+    "conversationModeHint": "Realtime voice offers the lowest latency; speech synthesis uses the session chat model with TTS playback.",
     "realtimeModelTitle": "Realtime voice model",
     "speechModelTitle": "Speech synthesis model",
     "speechModelHint": "Used for speech synthesis voice calls and desktop read-aloud.",

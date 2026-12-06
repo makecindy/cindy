@@ -2209,9 +2209,9 @@ describe('plugin engine quota collection', () => {
     });
     expect(view.sources.map(source => source.name)).toEqual(['主号', 'bob']);
     expect(view.details['openai'].title).toBe('主号');
-    expect(view.details['openai'].actionLabel).toBe('Start a task with 团队号池');
+    expect(view.details['openai'].actionLabel).toBe('Start a session with 团队号池');
     expect(view.details['openai:account:second'].title).toBe('团队号池');
-    expect(view.details['openai:account:second'].actionLabel).toBe('Start a task with 团队号池');
+    expect(view.details['openai:account:second'].actionLabel).toBe('Start a session with 团队号池');
 
     // Legacy user OAuth connections: full collectMenubarInputs -> buildMenubarView verification
     // for single-account alias precedence/restoration ("OpenAI · 工作") and multi-account pool ("工作池").

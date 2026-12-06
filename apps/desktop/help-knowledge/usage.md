@@ -29,8 +29,8 @@ Cindy has several places that answer "how much have I used?". Pick the one that 
 **Activity Monitor — what's using CPU and memory:**
 
 - Open the **Menu** button at the top left and choose **Activity Monitor**. It opens in its own window.
-- **Agent Processes** (the agent runtimes behind your tasks, with the task they belong to) and **App Processes** (Cindy's own processes), each with **CPU**, **Memory**, and **PID**. Click a column to sort.
-- Select an agent process and click **Stop Process** to force-stop it. Every task using that process is interrupted; send another message in the task to start its agent again. Cindy's own app processes can't be stopped here.
+- **Agent Processes** (the agent runtimes behind your sessions, with the session they belong to) and **App Processes** (Cindy's own processes), each with **CPU**, **Memory**, and **PID**. Click a column to sort.
+- Select an agent process and click **Stop Process** to force-stop it. Every session using that process is interrupted; send another message in the session to start its agent again. Cindy's own app processes can't be stopped here.
 - It shows processes on this computer only, not on remote computers you control.
 
 **Other usage views:**

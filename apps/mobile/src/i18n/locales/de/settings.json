@@ -250,8 +250,8 @@
     "connecting": "Verbindung mit Relay wird hergestellt",
     "stopped": "Relay nicht verbunden",
     "lastSynced": "Zuletzt synchronisiert: {{time}}",
-    "canSync": "Remote-Sitzungen können synchronisiert werden.",
-    "reconnectHint": "Remote-Sitzungen werden automatisch erneut abonniert, sobald das Netzwerk wieder verfügbar ist.",
+    "canSync": "Remote-Aufgaben können synchronisiert werden.",
+    "reconnectHint": "Remote-Aufgaben werden automatisch erneut abonniert, sobald das Netzwerk wieder verfügbar ist.",
     "resumeHint": "Die Verbindung wird fortgesetzt, wenn du zur App zurückkehrst oder dich erneut anmeldest."
   },
   "header": {
@@ -315,8 +315,8 @@
   },
   "account": {
     "logoutConfirmTitle": "Abmelden?",
-    "logoutConfirmRunning": "Einige Sitzungen laufen noch. Sie laufen auf deinem Computer weiter, aber dieses Smartphone empfängt sie nicht mehr und kann sie nicht mehr steuern. Alle auf diesem Smartphone gespeicherten Konten und lokalen Spiegelkopien werden gelöscht.",
-    "logoutHint": "Löscht alle Konten und die Remote-Spiegelkopie auf diesem Smartphone. Sitzungen auf deinem Computer sind nicht betroffen.",
+    "logoutConfirmRunning": "Einige Aufgaben laufen noch. Sie laufen auf deinem Computer weiter, aber dieses Smartphone empfängt sie nicht mehr und kann sie nicht mehr steuern. Alle auf diesem Smartphone gespeicherten Konten und lokalen Spiegelkopien werden gelöscht.",
+    "logoutHint": "Löscht alle Konten und die Remote-Spiegelkopie auf diesem Smartphone. Aufgaben auf deinem Computer sind nicht betroffen.",
     "logout": "Abmelden",
     "loggingOut": "Abmeldung läuft",
     "loggingOutAccessibility": "Abmeldung läuft"
@@ -511,7 +511,7 @@
       "triggerScrollKeys": "L2 / R2 + Steuerkreuz auf/ab",
       "triggerScroll": "Sichtbaren Inhalt scrollen",
       "sendText": "Eingegebenen Text senden",
-      "taskHint": "Diese Kurzbefehle gelten auf Sitzungsseiten. Ist eine Taste der Spracheingabe zugewiesen, hat diese Vorrang; beim Loslassen bleibt der Text im Nachrichtenfeld."
+      "taskHint": "Diese Kurzbefehle gelten auf Aufgabenseiten. Ist eine Taste der Spracheingabe zugewiesen, hat diese Vorrang; beim Loslassen bleibt der Text im Nachrichtenfeld."
     }
   },
   "projectInfo": {

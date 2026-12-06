@@ -155,7 +155,7 @@
   "controlUnavailableHint": "Komputer sementara tidak bisa dikendalikan. Tampilan masih bisa digeser dan diperbesar.",
   "backgroundRunningHint": "Saat keluar dari desktop jarak jauh atau beralih ke latar belakang, layar tetap tampil di jendela kecil.",
   "displaySettings": "Tampilan",
-  "frameRate": "Frame rate",
+  "frameRate": "Laju bingkai",
   "fps": "{{count}} fps",
   "quality": "Kualitas",
   "automatic": "Otomatis",

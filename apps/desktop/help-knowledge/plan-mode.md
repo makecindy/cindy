@@ -3,7 +3,7 @@ id: plan-mode
 title: Plan mode and reviewing plans
 summary: Turn on Plan mode from the composer's "+" menu (or type /plan) so the agent proposes a plan first; then approve it, edit it, send feedback, or dismiss it before any work starts.
 ---
-In **Plan mode** the agent first proposes a **plan** and waits for your approval before it starts doing the work. It's available for Claude Code, Codex, and Pi tasks.
+In **Plan mode** the agent first proposes a **plan** and waits for your approval before it starts doing the work. It's available for Claude Code, Codex, and Pi sessions.
 
 **Turning Plan mode on:**
 
@@ -13,7 +13,7 @@ In **Plan mode** the agent first proposes a **plan** and waits for your approval
 
 **Reviewing the plan:**
 
-When the plan is ready, a **Review the agent's plan** card replaces the composer at the bottom of the task, with the plan and a **Content** outline beside it.
+When the plan is ready, a **Review the agent's plan** card replaces the composer at the bottom of the session, with the plan and a **Content** outline beside it.
 
 - **Approve the plan and start coding** — click it or press **Enter**. The agent receives the plan (including your edits) and starts working.
 - **Tell the agent what to do instead** — click this row, type your feedback, and press Enter or click send. The agent revises the plan and shows it again.
@@ -23,8 +23,8 @@ When the plan is ready, a **Review the agent's plan** card replaces the composer
 
 **In the chat history:**
 
-- Each plan stays in the task as a **Plan review** entry marked **Approved**, **Revision requested** (with your feedback), **Cancelled**, or **Expired**. Use **Show full plan** to read an approved plan again.
-- If the agent's turn is stopped or the task closes before you decide, the review is marked **Expired** and can no longer be answered — send a new message to continue.
+- Each plan stays in the session as a **Plan review** entry marked **Approved**, **Revision requested** (with your feedback), **Cancelled**, or **Expired**. Use **Show full plan** to read an approved plan again.
+- If the agent's turn is stopped or the session closes before you decide, the review is marked **Expired** and can no longer be answered — send a new message to continue.
 
 **Notes:**
 

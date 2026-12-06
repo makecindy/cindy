@@ -1,8 +1,8 @@
 {
   "drawer": {
-    "openA11y": "Sitzungsliste öffnen",
-    "closeA11y": "Sitzungsliste schließen",
+    "openA11y": "Aufgabenliste öffnen",
+    "closeA11y": "Aufgabenliste schließen",
     "home": "Startseite",
-    "empty": "Noch keine Sitzungen"
+    "empty": "Noch keine Aufgaben"
   }
 }

@@ -7,7 +7,7 @@
   "sessionSource_ordinary": "通常のタスク",
   "sessionSource_plugins": "プラグインのタスク",
   "sessionOffline": "このページを提供するコンピューターはオフラインです。",
-  "sharedTaskReadOnly": "このカードを操作できるのはセッションのオーナーだけです。",
+  "sharedTaskReadOnly": "このカードを操作できるのはタスクのオーナーだけです。",
   "retry": "再読み込み",
   "viewLimit": "開いているページが多すぎます。他のページをスクロールして画面外に移すか折りたたむと、このページが自動で開きます。",
   "pluginRevoked": "プラグインが無効化または変更されたため、このページは使用できません。",
