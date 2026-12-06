@@ -61,13 +61,13 @@ function markdownLinkLabels(source) {
     }
     if (ch !== ']') continue;
     const open = opens.pop();
-    if (open === undefined || source[i + 1] !== '(') continue;
-    // A non-empty destination is required: `palette[resolveColor('#fff')]()`
-    // is a computed property call, not a Markdown link. Also avoid treating
-    // `object[label](...)` as documentation merely because it resembles one.
+    if (open === undefined || source[i + 1] !== '(' || open + 1 === i) continue;
+    // A closing destination boundary distinguishes a Markdown link from
+    // `palette[resolveColor('#fff')]()`. Empty destinations remain valid
+    // Markdown, while empty labels need no scan and cannot contain a color.
     const destinationEnd = source.indexOf(')', i + 2);
     const previous = source[open - 1] ?? '';
-    if (destinationEnd <= i + 2 || /[\w$.)\]]/.test(previous)) continue;
+    if (destinationEnd < i + 2 || /[\w$.)\]]/.test(previous)) continue;
     ranges.push([open + 1, i]);
   }
   ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
