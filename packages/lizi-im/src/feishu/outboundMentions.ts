@@ -10,23 +10,35 @@ const MAX_MEMBER_PAGES = 20;
 
 // Preserve source offsets: the SDK receives the caller's original Markdown,
 // with replacements only at valid mention positions.
-function markdownSyntax(text: string) {
+function markdownSyntax(text: string, format: 'text' | 'markdown') {
+  const plain = format === 'text';
+  if (plain ? !/`{3}|~{3}/.test(text) : !/ {4}|\t|[`[|*_<>]|~{3}/.test(text)) return undefined;
   const protectedSpans: Array<{ start: number; end: number }> = [];
   const textSpans: Array<{ start: number; end: number }> = [];
   const cells: Array<{ start: number; end: number; contentStart?: number }> = [];
   const hiddenMarkdown = new Map<number, number>();
   const syntax = { protectedSpans, cells, textSpans, hiddenMarkdown };
-  if (!/ {4}|\t|[`[|*_<>]|~{3}/.test(text)) return undefined;
-  const table = text.includes('|');
+  const table = !plain && text.includes('|');
   const pending = fromMarkdown(text, {
     extensions: table ? [cjkFriendlyExtension(), gfmTable()] : [cjkFriendlyExtension()],
     mdastExtensions: table ? [gfmTableFromMarkdown()] : [],
   }).children.slice();
+  // micromark discards a leading BOM before assigning offsets.
+  const offset = text.charCodeAt(0) === 0xfeff ? 1 : 0;
   // Visit right-to-left so the next source range is at the end of the stack.
   while (pending.length) {
     const node = pending.pop()!;
     const start = node.position!.start.offset!;
     const end = node.position!.end.offset!;
+    if (plain) {
+      // Plain SDK bodies retain Markdown punctuation. Only block code needs
+      // the parser's container boundaries; inline text keeps its own rules.
+      if (node.type === 'code') protectedSpans.push({ start: start + offset, end: end + offset });
+      else if (node.type === 'blockquote' || node.type === 'list' || node.type === 'listItem') {
+        for (const child of node.children) pending.push(child);
+      }
+      continue;
+    }
     if (node.type === 'text') textSpans.push({ start, end });
     if (node.type === 'html' && /^<\/?font(?:\s|>)/i.test(node.value)) {
       hiddenMarkdown.set(start, end);
@@ -131,8 +143,9 @@ function quotedMailboxSpans(text: string) {
 
 // Consume code, existing tags and link destinations before looking for names.
 function mentionCandidates(text: string, format: 'text' | 'markdown') {
-  const syntax = format === 'markdown' ? markdownSyntax(text) : undefined;
-  const blocks = syntax?.protectedSpans ?? [];
+  const parsed = markdownSyntax(text, format);
+  const syntax = format === 'markdown' ? parsed : undefined;
+  const blocks = parsed?.protectedSpans ?? [];
   const mailboxes = quotedMailboxSpans(text);
   let mailboxIndex = 0;
   const cells = syntax?.cells ?? [];
