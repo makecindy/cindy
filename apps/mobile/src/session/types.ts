@@ -97,6 +97,10 @@ export interface RemoteSession {
   modelGroupBinding?: RemoteSessionModelGroupBinding | null;
   /** 任务来源；null = 已确认是普通任务，缺省 = 来源未知（任务入口须先向电脑核对）。 */
   source?: string | null;
+  /** 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。 */
+  imChannel?: string | null;
+  /** 最近一条有效 user 消息是否由自动化任务发出（不含官方 IM hook）。旧主机缺省。 */
+  lastUserTurnFromAutomation?: boolean;
   sideChatPromoted?: true;
   companion?: import("./teammateTaskSource").TaskCompanion;
   taskTeammate?: import("./teammateTaskSource").TaskTeammate | null;
@@ -118,6 +122,7 @@ export interface RemoteSession {
   createdBySession?: {
     kind: 'session';
     sessionId: string;
+    messageClientId?: string;
     title?: string;
     deviceId?: string;
     deviceName?: string;
@@ -167,7 +172,7 @@ export interface RemoteSession {
 }
 
 export interface RemoteSessionModelGroupBinding {
-  selection: { type: 'route'; id: string };
+  selection: { type: 'route'; id: string; deviceId?: string };
   routeName: string;
   parentId?: string;
   parentName?: string;
@@ -180,6 +185,8 @@ export interface RemoteSessionModelGroupBinding {
   taskEffortLevel?: string;
   /** 路由处于 pendingSwitch 延迟选源态时用户已选的思考强度。 */
   deferredEffort?: string;
+  /** 路由处于 pendingSwitch 延迟选源态时用户已选的速度档位。 */
+  deferredFastMode?: boolean | 'ultrafast';
 }
 
 export interface RemoteSessionRuntimeProfile {

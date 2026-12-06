@@ -26,7 +26,12 @@ import {
 } from 'react-native';
 import { useEffect, useState, type ReactNode } from 'react';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
-import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
+import {
+  hasBlockingQueueInteractionLock,
+  isExecutionPausedLocks,
+  isHiddenPendingQueueClientId,
+  isQueueEffectivelyPaused,
+} from '@cindy/maker-shared/queue';
 import { Text } from '@/components/AppText';
 import { Pause, Play } from 'lucide-react-native';
 import { describeAgentAuthError } from '@/device-link/remoteStatus';
@@ -93,11 +98,15 @@ export function InlineQueueSection({
     (item) => !isHiddenPendingQueueClientId(item.clientId),
   );
   const onlyHiddenPendingQueue = Array.isArray(pendingQueue) && pendingQueue.length > 0 && !hasVisiblePendingQueue;
-  const showPausedBanner = projection.queuePaused && !onlyHiddenPendingQueue;
+  const executionPaused = isExecutionPausedLocks(projection.queueInteractionLocks);
+  const effectiveQueuePaused = isQueueEffectivelyPaused(projection);
+  const hasBlockingQueueLock = hasBlockingQueueInteractionLock(projection.queueInteractionLocks);
+  const showPausedBanner = (projection.queuePaused && !onlyHiddenPendingQueue)
+    || (executionPaused && hasVisiblePendingQueue);
   const showSteerUnsupportedNotice = projection.steerUnsupported === true
     && hasVisiblePendingQueue
     && isRunning === true
-    && !projection.queuePaused
+    && !effectiveQueuePaused
     && !projection.queueAbortPending;
 
   const hasBanner = !!projection.error
@@ -267,8 +276,8 @@ export function InlineQueueSection({
           <QueueTouchButton
             accessibilityLabel={t('message.queue.resumeSendQueue')}
             busy={busy}
-            disabled={controlsDisabled}
-            disabledReason={readOnlyReason}
+            disabled={controlsDisabled || hasBlockingQueueLock}
+            disabledReason={readOnlyReason ?? (hasBlockingQueueLock ? t('message.queuePresentation.row.interactionLocked') : null)}
             onPress={onResume}
             style={styles.resumePill}
             testID="queue.inline.resumeButton"

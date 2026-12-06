@@ -58,11 +58,11 @@ export function buildReplyQuoteNote(input: {
   available?: boolean;
 }): string {
   const head = '[引用说明] 以下为系统自动附带的背景,不是用户发来的消息;不要回应或复述这段说明。'
-    + '主人这条消息是在引用回复同一对话里的一条较早消息。';
+    + '用户这条消息是在引用回复同一对话里的一条较早消息。';
   const attachments = input.attachments ?? [];
   const available = input.available ?? (!!input.text || attachments.length > 0);
   if (!available) return `${head}被引用的那条消息已不可用(可能已被删除),不要猜测它的内容。`;
-  const who = input.author === 'owner' ? '主人自己' : '你自己之前回复';
+  const who = input.author === 'owner' ? '用户自己' : '你自己之前回复';
   const attachmentLine = attachments.length > 0 ? `附件:${attachments.join('、')}` : '';
   if (!input.text) {
     return `${head}被引用的是${who}的一条没有文字的消息`

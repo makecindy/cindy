@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
+  ChevronRight,
   ChevronUp,
   ChevronsUpDown,
   X,
@@ -57,6 +58,11 @@ import {
   type AutomationHostTarget,
 } from './automationsModel';
 import { AutomationTimePickerDialog } from './AutomationTimePickerDialog';
+import {
+  AutomationModelPickerSheet,
+  automationDraftModelLabel,
+  type AutomationModelDisplayOverride,
+} from './AutomationModelPickerSheet';
 
 const PRESETS: readonly AutomationCadencePreset[] = [
   'daily',
@@ -293,6 +299,8 @@ export function AutomationFormSheet({
   const [timePickerOpen, setTimePickerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelDisplay, setModelDisplay] = useState<AutomationModelDisplayOverride | null>(null);
 
   const onlineTargetsRef = useRef(onlineTargets);
   onlineTargetsRef.current = onlineTargets;
@@ -310,7 +318,10 @@ export function AutomationFormSheet({
     : null;
 
   useEffect(() => {
-    if (!formSessionKey) return;
+    if (!formSessionKey) {
+      setModelPickerOpen(false);
+      return;
+    }
     const currentOnlineTargets = onlineTargetsRef.current;
     const currentInitialDeviceId = initialDeviceIdRef.current;
     setSnap('full');
@@ -321,6 +332,8 @@ export function AutomationFormSheet({
     setTimePickerOpen(false);
     setErrorText(null);
     setSaving(false);
+    setModelPickerOpen(false);
+    setModelDisplay(null);
 
     if (mode === 'edit' && currentInitialDeviceId) {
       setSelectedDeviceId(currentInitialDeviceId);
@@ -444,6 +457,27 @@ export function AutomationFormSheet({
 
   const showTimezonePicker =
     cadence.preset === 'daily' || cadence.preset === 'weekdays' || cadence.preset === 'custom';
+  const modelSummary = useMemo(
+    () => automationDraftModelLabel(draft, t, modelDisplay),
+    [draft, modelDisplay, t],
+  );
+  const handleSelectDevice = (nextDeviceId: string) => {
+    setSelectedDeviceId(nextDeviceId);
+    if (nextDeviceId !== selectedDeviceId) {
+      setModelDisplay(null);
+      setDraft((prev) => ({
+        ...prev,
+        ...(prev.agentKind === 'acp' ? { agentKind: 'claude-code' as const } : {}),
+        model: '',
+        providerId: '',
+        effort: '',
+        fastMode: false,
+        modelGroup: undefined,
+        modelAgentKind: undefined,
+        modelAgentDeviceId: prev.modelAgentDeviceId === undefined ? undefined : '',
+      }));
+    }
+  };
 
   const handleSave = async () => {
     if (saving) return;
@@ -486,9 +520,10 @@ export function AutomationFormSheet({
   const submitDisabled = saving || !selectedDeviceId;
 
   return (
+    <>
     <SheetModal
       keyboardAvoiding
-      visible={visible}
+      visible={visible && !modelPickerOpen}
       onRequestClose={saving ? () => undefined : onClose}
       onBackdropPress={saving ? () => undefined : onClose}
     >
@@ -556,7 +591,7 @@ export function AutomationFormSheet({
                 value={selectedDeviceId}
                 options={deviceOptions}
                 disabled={saving || mode === 'edit' || onlineTargets.length <= 1}
-                onSelect={(nextDeviceId) => setSelectedDeviceId(nextDeviceId)}
+                onSelect={(nextDeviceId) => handleSelectDevice(nextDeviceId)}
                 testID="automations.form.deviceDropdown"
                 optionTestIDPrefix="automations.form.device"
               />
@@ -779,6 +814,27 @@ export function AutomationFormSheet({
             </View>
           </View>
 
+          {!isScriptMode && selectedDeviceId ? (
+            <View style={styles.section}>
+              <Text style={styles.sectionLabel}>{t('models.picker.title')}</Text>
+              <View style={styles.card}>
+                <Pressable
+                  accessibilityLabel={`${t('models.picker.title')}: ${modelSummary}`}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: saving }}
+                  disabled={saving}
+                  onPress={() => setModelPickerOpen(true)}
+                  style={({ pressed }) => [styles.labeledRow, pressed && !saving && styles.pressed]}
+                  testID="automations.form.model"
+                >
+                  <Text style={styles.rowLabel}>{t('models.picker.title')}</Text>
+                  <Text style={styles.rowValueRight} numberOfLines={1}>{modelSummary}</Text>
+                  <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
+
           <View style={styles.section}>
             <Text style={styles.sectionLabel}>{t('automations.form.options')}</Text>
             <View style={styles.card}>
@@ -849,6 +905,20 @@ export function AutomationFormSheet({
         </View>
       </SheetSurface>
     </SheetModal>
+    {modelPickerOpen && selectedDeviceId ? (
+      <AutomationModelPickerSheet
+        visible
+        deviceId={selectedDeviceId}
+        deviceName={targetName}
+        draft={draft}
+        onChange={(patch, display) => {
+          setDraft((prev) => ({ ...prev, ...patch }));
+          if (display !== undefined) setModelDisplay(display);
+        }}
+        onClose={() => setModelPickerOpen(false)}
+      />
+    ) : null}
+    </>
   );
 }
 

@@ -164,8 +164,8 @@ export interface WecomIMOptions {
    */
   ipc?: boolean;
   /**
-   * 个人 bot 的「群成员也能提问」(宿主按群现读): 主人之外的人在这个群里 @ 机器人也进业务层,
-   * 带非主人标记。缺省 = 只有主人。私聊永远只认主人。
+   * 个人 bot 的「群成员也能提问」(宿主按群现读): 用户之外的人在这个群里 @ 机器人也进业务层,
+   * 带非本人标记。缺省 = 只有用户。私聊永远只认绑定用户。
    */
   admitMember?: (chatId: string) => boolean;
   /**
@@ -268,13 +268,13 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     };
   }
 
-  /** TOFU 认定的主人(首个私聊发言人); 还没人私聊过时为空串。 */
+  /** TOFU 认定的用户(首个私聊发言人); 还没人私聊过时为空串。 */
   getOwnerUserId(): string {
     return this.ownerUserId;
   }
 
   /**
-   * 直接认定主人(不等首个私聊): 宿主把设置页那份个人 bot 移给伙伴时带上原主人,
+   * 直接认定用户(不等首个私聊): 宿主把设置页那份个人 bot 移给伙伴时带上原用户,
    * 避免 TOFU 在迁移后换人。写不进安全存储时返回 false, 内存态不变。
    */
   presetOwnerUserId(ownerUserId: string): boolean {
@@ -340,7 +340,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     return this.getConfigState();
   }
 
-  /** 断开并清掉本实例的全部凭证(含 TOFU 主人)。 */
+  /** 断开并清掉本实例的全部凭证(含 TOFU 用户)。 */
   async clearCredentials(): Promise<WecomConfigState> {
     this.cancelRegistrationInternal();
     this.generation += 1;
@@ -624,6 +624,10 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     markdown: string,
   ): Promise<{ messageId: string }> {
     return this.sendChunks(userId, chunkWecomMarkdown(markdown));
+  }
+
+  routesOwnerDmCard(userId: string): boolean {
+    return Boolean(this.ownerUserId && decodeWecomLane(userId).kind === "group");
   }
 
   async sendInteractiveCard(
@@ -1333,7 +1337,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         )
       : tt(
           "imBot.text.transport.wecom.welcomeUnbound",
-          "你好！发一条消息即可完成本机主人绑定并开始使用 Cindy，发送 /help 查看全部命令。",
+          "你好！发一条消息即可完成本机用户绑定并开始使用 Cindy，发送 /help 查看全部命令。",
         );
     try {
       await client.replyWelcome(frame, {
@@ -1873,7 +1877,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     }
   }
 
-  /** 主人 → "owner"; 宿主允许的群里的其他成员 → "member"; 其余丢弃。 */
+  /** 用户 → "owner"; 宿主允许的群里的其他成员 → "member"; 其余丢弃。 */
   private async acceptSender(body: BaseMessage): Promise<"owner" | "member" | null> {
     if (await this.acceptOwner(body)) return "owner";
     if (!this.ownerUserId || body.chattype !== "group" || !body.chatid) return null;

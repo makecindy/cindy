@@ -1,10 +1,11 @@
 import { PROVIDER_METADATA_TRUST_MS, readProviderMetadataContinuity } from '@cindy/device-link';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { registerBackgroundCacheFlusher } from './backgroundCacheFlushRegistry';
 import { coldStartDeviceId, coldStartProjections, type ColdStartKind, type ColdStartValues } from './coldStartProjection';
 import { utf8ByteLength } from './utf8ByteLength';
 
-export const LAST_SESSION_WINDOW_MS = 2 * 60 * 60_000;
+export const LAST_SESSION_WINDOW_MS = 24 * 60 * 60_000;
 const PREFIX = 'xdt.mobileColdStart.v1.';
 const MAX_ROWS = 48;
 const MAX_ROW_BYTES = 128 * 1024;
@@ -129,6 +130,7 @@ export function flushColdStartCache(): Promise<void> {
     }
   });
 }
+registerBackgroundCacheFlusher('cold-start', flushColdStartCache);
 function scheduleWrite(scope: Scope, immediate = false) {
   scope.dirty = true;
   if (immediate) { void flushColdStartCache(); return; }

@@ -120,6 +120,20 @@ describe('OrcaWorkersTabBody', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
+  it('uses the Lead model from the host snapshot after the managed route is detached', () => {
+    const lead = { id: ctx.sessionId, orcaRole: 'lead', agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai' };
+    const routedLead = { ...lead, modelGroupBinding: { selection: { type: 'route', id: 'lead-route' } } };
+    mocks.sessions = [routedLead];
+    const view = render(<OrcaWorkersTabBody ctx={ctx} state={{}} active />);
+    expect(panelProp('leadModel')).toMatchObject({ model: 'gpt-5.4', modelGroup: 'lead-route' });
+
+    const detachedLead = { ...lead, modelGroupBinding: null };
+    mocks.sessions = [detachedLead];
+    view.rerender(<OrcaWorkersTabBody ctx={ctx} state={{}} active />);
+    expect(panelProp('leadModel')).toMatchObject({ model: 'gpt-5.4', providerId: 'openai' });
+    expect(panelProp('leadModel')).not.toHaveProperty('modelGroup', 'lead-route');
+  });
+
   it('honors the stop confirmation when a local Buddy Lead is absent from the task list (#14955)', async () => {
     importTabSnapshot({
       sessionId: 'lead-1',

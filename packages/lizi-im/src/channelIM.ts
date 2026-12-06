@@ -127,6 +127,13 @@ export interface RichChannelIM extends TextChannelIM {
     },
   ): Promise<{ messageId: string }>;
 
+  /**
+   * `sendInteractiveCard(userId, spec, { deliverToOwnerDm: true })` 是否会把授权卡
+   * 改投到宿主私聊(而非落在当前 `userId` 会话里)。调用方据此避免在没有卡片落入
+   * 原群聊时提前收口活动流式消息, 防止连续权限提示把同一轮群回复拆成多条。
+   */
+  routesOwnerDmCard?(userId: string): boolean;
+
   /** 原地替换一张已发出的交互卡片(spec 全量覆盖)。 */
   updateInteractiveCard(messageId: string, spec: InteractiveCardSpec, opts?: { questionRespondentId?: string; questionClosed?: boolean }): Promise<void>;
 

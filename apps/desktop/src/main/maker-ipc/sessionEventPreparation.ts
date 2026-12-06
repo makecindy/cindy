@@ -10,6 +10,7 @@ import {
 } from './turnNotificationState.js';
 import { sessionHostProjectKey } from '../projectNotificationMuteStore.js';
 import { captureTurnUsageContext, type TurnUsageContext } from './turnUsageContext.js';
+import { isUserProviderSession } from '../maker-host/provider-route.js';
 import { contextSnapshotForStatus, isContextCompactionSnapshot } from './sessionContextSnapshot.js';
 import type { BotCompactRuntimeRefreshCoordinator } from './botCompactRuntimeRefresh.js';
 import type { AgentEvent, SendOrigin, Session } from '@cindy/maker-core';
@@ -26,8 +27,8 @@ import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordina
 import { markSessionTurnStarted } from '../localDb/sessionActiveTurn.js';
 import { isSuccessfulAssistantReplyDoneData } from '../cindy-brain/assistantReplyHook.js';
 import {
-  clearLocalCapacityTurnInFlight,
   markLocalCapacityTurnInFlight,
+  settleLocalCapacityTurn,
 } from '../usage/subscriptionCapacityQuota.js';
 import {
   backgroundTurnPredatesSessionClear,
@@ -293,6 +294,10 @@ export function prepareSessionEvent(
   let shouldMarkTurnStatusIdleAfterBroadcast = false;
   let shouldMarkTurnTerminalIdleAfterBroadcast = false;
   let completedTurnWallClockMs: number | undefined;
+  let finalCapacityBooking = false;
+  const capacityGeneration = !session.remoteHostId && !session.agentDeviceId && event.turnScope !== 'background'
+    && (event.sessionInstanceId === undefined || event.sessionInstanceId === session.instanceId)
+    ? event.sessionTurnGeneration : undefined;
   const isContinuationBoundary = isTurnContinuationBoundaryEvent(event);
   // 探针:continuation 边界命中会跳过 status idle / ended 写 / tracker idle,
   // 若 claim 悬挂会导致 UI 永久「正在生成」。区分「claim 悬挂」与「done 未到达」。
@@ -391,17 +396,21 @@ export function prepareSessionEvent(
         deps.turnUsageContextBySession.set(session.id, context);
       }
       // Quota readings taken while this turn runs must not book its own consumption as external use.
-      if (!wasInTurn && !session.remoteHostId && !session.agentDeviceId && admitUsage?.() !== false) {
+      if (capacityGeneration !== undefined && capacityGeneration === session.getTurnGeneration() && admitUsage?.() !== false) {
+        const providerId = getSessionProvider(session.id);
         markLocalCapacityTurnInFlight(
           session.id,
-          getSessionProvider(session.id),
+          providerId,
           session.model,
           session.agentKind,
+          session.agentKind === 'claude-code' && (deps.turnUsageContextBySession.get(session.id)?.isUserProviderRoute
+            ?? isUserProviderSession(session.id, providerId)),
+          capacityGeneration,
         );
       }
     } else if (endsForegroundTurnByStatus(data, isContinuationBoundary, event)) {
       shouldMarkTurnStatusIdleAfterBroadcast = true;
-      clearLocalCapacityTurnInFlight(session.id);
+      settleLocalCapacityTurn(session.id, capacityGeneration);
     }
     const contextSnapshot = contextSnapshotForStatus(isCompactionSnapshot, data);
     if (contextSnapshot) pendingContextSnapshot = contextSnapshot;
@@ -475,14 +484,17 @@ export function prepareSessionEvent(
       }, SILENT_STOP_DECISION_DELAY_MS);
     }
     // The turn is about to be recorded; until then a quota rise may be its own consumption.
-    if (!isContinuationBoundary && !isSilentStopDone) clearLocalCapacityTurnInFlight(session.id);
+    if (event.turnScope !== 'background' && !isContinuationBoundary) {
+      finalCapacityBooking = !isSilentStopDone;
+      settleLocalCapacityTurn(session.id, capacityGeneration);
+    }
   }
   // 提前声明在终止型 error 块与 done/terminal 边界块两处均需使用的持久化条件标志。
   let isPlannedUpgradeClose = false;
   let isRemoteAuthRetry = false;
   let isGatewayProxyTokenRecovery = false;
   if (isTerminalTurnErrorEvent(event)) {
-    clearLocalCapacityTurnInFlight(session.id);
+    settleLocalCapacityTurn(session.id, capacityGeneration);
     finalizeTurnChangeSet(session.id, null, 'partial');
     settleAutoResumeAttemptOnTerminalError(deps, session, event);
     // 终止型 error 可能没有后续 status/done（SDK/event loop crash 等），需要在
@@ -567,6 +579,8 @@ export function prepareSessionEvent(
     shouldMarkTurnStatusIdleAfterBroadcast,
     shouldMarkTurnTerminalIdleAfterBroadcast,
     completedTurnWallClockMs,
+    capacityGeneration,
+    finalCapacityBooking,
     isContinuationBoundary,
     isPlannedUpgradeClose,
     isRemoteAuthRetry,

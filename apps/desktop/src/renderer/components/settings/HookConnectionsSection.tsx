@@ -2016,7 +2016,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
             ) : null}
           </> : null}
 
-          {/* 表情回应、引用、群聊回复这些不常改, 默认收进「更多设置」(2026-11-30 主人: 官方那堆展开的设置收起来)。
+          {/* 表情回应、引用、群聊回复这些不常改, 默认收进「更多设置」(2026-11-30 产品决策： 官方那堆展开的设置收起来)。
               没有行为设置可显示时不留一个只有分割线的空容器。 */}
           {provider === 'telegram' && cs.confirmed && view.behaviorAvailable === true ? (
             <OfficialMoreSettings key={cs.binding?.bindingId ?? 'telegram-unbound'}>

@@ -92,6 +92,13 @@ export interface MobilePluginEngine {
   deviceName?: string;
   /** Favorite identity supplied by the task computer for a shared plugin engine. */
   favoriteSource?: ProviderShareFavoriteSource;
+  /** Account-pool parent provider key when this engine is a split-out account entry. */
+  accountProviderOf?: string;
+  /** Host-routed plugin harness capability: pairs with Cindy's own providers over local model proxy. */
+  hostModelRouting?: {
+    protocols: ('openai-responses' | 'openai-chat' | 'anthropic-messages')[];
+    providers?: string[];
+  };
   models: MobilePluginEngineModel[];
   permissionModes: { id: string; displayName: string }[];
   defaultPermissionMode: string;
@@ -158,12 +165,140 @@ export function isPluginEngineEffort(value: unknown): value is PluginEngineEffor
   return typeof value === 'string' && (PLUGIN_ENGINE_EFFORTS as readonly string[]).includes(value);
 }
 
-/** `acp-plugin:<插件>:<引擎>` 才是插件引擎标识。 */
+// eslint-disable-next-line no-control-regex
+const HOST_PROVIDER_ID_RE = /^[^\s\u0000-\u001f\u007f@]{1,128}$/;
+
+/** `(<ghostId>:<harnessId>, <hostProviderId>)` → `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>`. */
+export function pluginEngineHostRoutedProviderId(key: string, hostProviderId: string): string {
+  return `${PLUGIN_ENGINE_PROVIDER_PREFIX}${key}@${hostProviderId}`;
+}
+
+/** `acp-plugin:<ghostId>:<harnessId>` (or `…@<hostProviderId>`) → `<ghostId>:<harnessId>`, else null. */
+export function pluginEngineKeyFromProviderId(providerId: string | null | undefined): string | null {
+  if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
+  const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
+  const at = raw.indexOf('@');
+  if (at >= 0) {
+    const base = raw.slice(0, at);
+    const hostProvider = raw.slice(at + 1);
+    if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+    const separator = base.lastIndexOf(':');
+    if (separator <= 0 || separator >= base.length - 1) return null;
+    const harness = base.slice(separator + 1);
+    return harness.includes('~') ? null : base;
+  }
+  const separator = raw.lastIndexOf(':');
+  if (separator <= 0 || separator >= raw.length - 1) return null;
+  return raw;
+}
+
+/** `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` → `<hostProviderId>`, else null. */
+export function pluginEngineHostProviderIdFromProviderId(providerId: string | null | undefined): string | null {
+  if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
+  const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
+  const at = raw.indexOf('@');
+  if (at <= 0) return null;
+  const base = raw.slice(0, at);
+  const hostProvider = raw.slice(at + 1);
+  if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+  const separator = base.lastIndexOf(':');
+  if (separator <= 0 || separator >= base.length - 1) return null;
+  const harness = base.slice(separator + 1);
+  return harness.includes('~') ? null : hostProvider;
+}
+
+/** `acp-plugin:<插件>:<引擎>` (含 `@<hostProviderId>`) 才是插件引擎标识。 */
 export function isPluginEngineProviderId(providerId: unknown): providerId is string {
-  if (typeof providerId !== 'string' || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return false;
-  const key = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
-  const separator = key.lastIndexOf(':');
-  return separator > 0 && separator < key.length - 1;
+  return typeof providerId === 'string' && pluginEngineKeyFromProviderId(providerId) !== null;
+}
+
+/** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog). */
+export function isPureHostRoutedPluginEngine(
+  engine: Pick<MobilePluginEngine, 'hostModelRouting' | 'models'>,
+): boolean {
+  return Boolean(engine.hostModelRouting?.protocols.length && engine.models.length === 0);
+}
+
+export function isSupportedHostModelProxyProvider(
+  providerId: string,
+  provider?: { source?: string; auth?: { native?: string | null } } | null,
+): boolean {
+  if (provider) {
+    if (provider.auth?.native === 'xai') return true;
+    if (provider.source === 'user' && !provider.auth?.native) return true;
+    return false;
+  }
+  return providerId === 'xai' || providerId.startsWith('xai-') || providerId.startsWith('xai~');
+}
+
+function outboundApiProtocols(api: string | null | undefined): readonly string[] {
+  if (!api) return [];
+  return api === 'openai-completions' ? ['openai-completions', 'openai-chat'] : [api];
+}
+
+export function matchingHostRoutedPluginHarnesses<
+  T extends Pick<MobilePluginEngine, 'key' | 'availability' | 'hidden' | 'accountProviderOf' | 'hostModelRouting' | 'deviceId'>,
+>(
+  engines: readonly T[],
+  entry: {
+    providerId: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; nativeApi?: string | null }>>;
+  },
+  deviceId?: string | null,
+  provider?: { source?: string; auth?: { native?: string | null } } | null,
+): T[] {
+  if (deviceId != null) return [];
+  if (!isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
+  const entryProtocols = new Set<string>();
+  for (const cap of Object.values(entry.capabilities)) {
+    for (const protocol of outboundApiProtocols(cap?.outboundApi)) {
+      entryProtocols.add(protocol);
+    }
+  }
+  if (entryProtocols.size === 0) return [];
+  const isXaiSubscription = provider
+    ? provider.auth?.native === 'xai'
+    : entry.providerId === 'xai' || entry.providerId.startsWith('xai-') || entry.providerId.startsWith('xai~');
+  return engines.filter((engine) => {
+    if (!engine.hostModelRouting?.protocols.length) return false;
+    if (engine.deviceId) return false;
+    if (engine.accountProviderOf || engine.key.includes('~')) return false;
+    if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
+    const allowedProviders = engine.hostModelRouting.providers;
+    if (allowedProviders?.length) {
+      const providerMatches = allowedProviders.some((slug) =>
+        entry.providerId === slug || (slug === 'xai' && isXaiSubscription));
+      if (!providerMatches) return false;
+    }
+    return engine.hostModelRouting.protocols.some((protocol) => entryProtocols.has(protocol));
+  });
+}
+
+export function resolveHostRoutedPluginHarnessModelId(
+  engine: Pick<MobilePluginEngine, 'hostModelRouting'>,
+  entry: {
+    modelId: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; wireModelId?: string | null }>>;
+  },
+  preferredAgent?: string | null,
+  fallbackModelId?: string | null,
+): string {
+  const supported = engine.hostModelRouting?.protocols;
+  if (!supported?.length) return fallbackModelId ?? entry.modelId;
+  const supportedSet = new Set<string>(supported);
+  const matches = (cap: { outboundApi?: string | null; wireModelId?: string | null } | undefined): boolean =>
+    Boolean(cap && outboundApiProtocols(cap.outboundApi).some((protocol) => supportedSet.has(protocol)));
+  if (preferredAgent && matches(entry.capabilities[preferredAgent])) {
+    return entry.capabilities[preferredAgent]?.wireModelId ?? fallbackModelId ?? entry.modelId;
+  }
+  for (const agent of ['codex', 'pi', 'claude-code']) {
+    const cap = entry.capabilities[agent];
+    if (matches(cap)) return cap?.wireModelId ?? entry.modelId;
+  }
+  for (const cap of Object.values(entry.capabilities)) {
+    if (matches(cap)) return cap?.wireModelId ?? entry.modelId;
+  }
+  return fallbackModelId ?? entry.modelId;
 }
 
 /** sessions.agent_kind 是否为插件引擎任务(RemoteSession.agentKind 的类型只列内置值，运行时可能是 'acp')。 */
@@ -260,6 +395,20 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
             : {}),
         }
       : undefined;
+    const rawRouting = item.hostModelRouting && typeof item.hostModelRouting === 'object' && !Array.isArray(item.hostModelRouting)
+      ? item.hostModelRouting as Record<string, unknown>
+      : null;
+    const validProtocols = Array.isArray(rawRouting?.protocols)
+      ? rawRouting.protocols.filter((p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' =>
+          p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages')
+      : [];
+    const validProviders = Array.isArray(rawRouting?.providers)
+      ? rawRouting.providers.filter((s): s is string => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(s))
+      : undefined;
+    const hostModelRouting = validProtocols.length > 0
+      ? { protocols: validProtocols, ...(validProviders?.length ? { providers: validProviders } : {}) }
+      : undefined;
+    const accountProviderOf = text(item.accountProviderOf, 128);
     engines.push({
       key: providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length),
       ...(item.reportsUsage === true ? { reportsUsage: true as const } : {}),
@@ -273,6 +422,8 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
       ...(item.hidden === true ? { hidden: true as const } : {}),
       ...(item.defaultModelAllowed === false ? { defaultModelAllowed: false as const } : {}),
       ...(remoteUse ? { remoteUse } : {}),
+      ...(accountProviderOf ? { accountProviderOf } : {}),
+      ...(hostModelRouting ? { hostModelRouting } : {}),
       models,
       permissionModes: modes,
       defaultPermissionMode: requestedDefault && modes.some((mode) => mode.id === requestedDefault)
@@ -289,10 +440,17 @@ export function findPluginEngine(
   deviceId?: string | null,
 ): MobilePluginEngine | null {
   if (!providerId) return null;
+  const hostRoutedKey = pluginEngineHostProviderIdFromProviderId(providerId)
+    ? pluginEngineKeyFromProviderId(providerId)
+    : null;
   if (deviceId !== undefined) {
-    return engines.find((engine) => isSamePluginEngineChoice(engine, { providerId, deviceId })) ?? null;
+    return engines.find((engine) => isSamePluginEngineChoice(engine, { providerId, deviceId }))
+      ?? (hostRoutedKey && !deviceId
+        ? engines.find((engine) => !engine.deviceId && engine.key === hostRoutedKey) ?? null
+        : null);
   }
   return engines.find((engine) => engine.providerId === providerId && !engine.deviceId)
+    ?? (hostRoutedKey ? engines.find((engine) => !engine.deviceId && engine.key === hostRoutedKey) : undefined)
     ?? engines.find((engine) => engine.providerId === providerId)
     ?? null;
 }
@@ -312,6 +470,29 @@ export function pluginEngineModelRows(
   const defaultRow = { id: PLUGIN_ENGINE_DEFAULT_MODEL, displayName: '', efforts: [], isDefault: true };
   if (models.length === 0) return [defaultRow];
   return activeModelId === PLUGIN_ENGINE_DEFAULT_MODEL ? [defaultRow, ...models] : models;
+}
+
+export function resolveNewSessionPluginEngineSelection(
+  engines: readonly MobilePluginEngine[],
+  selection: MobilePluginEngineSelection,
+  permissionMode: string | null,
+) {
+  const engine = findPluginEngine(engines, selection.providerId, selection.deviceId ?? null);
+  if (!engine || !isPluginEngineSelectable(engine)) return null;
+  const hostRouted = pluginEngineHostProviderIdFromProviderId(selection.providerId) !== null;
+  if (hostRouted && (!engine.hostModelRouting || !selection.modelId || selection.modelId === PLUGIN_ENGINE_DEFAULT_MODEL)) return null;
+  const modelId = hostRouted || pluginEngineModelRows(engine, selection.modelId).some((row) => row.id === selection.modelId)
+    ? selection.modelId
+    : PLUGIN_ENGINE_DEFAULT_MODEL;
+  return {
+    engine,
+    providerId: hostRouted ? selection.providerId : engine.providerId,
+    modelId,
+    effort: hostRouted
+      ? (isPluginEngineEffort(selection.effort) ? selection.effort : null)
+      : resolvePluginEngineEffort(engine, modelId, selection.effort),
+    permissionMode: pluginEnginePermissionMode(permissionMode, engine),
+  };
 }
 
 /** 该模型实际使用的思考深度：选中的档位在它列出的档位里就用，否则用它的默认档；没有档位为 null。 */
@@ -457,6 +638,8 @@ export interface UnifiedMobilePluginEngineRow {
   /** 引擎不可用时插件给的说明。 */
   notice?: string;
   iconDataUrl?: string;
+  /** true → 合并后的插件引擎智能路由，图标叠细线空心星角标。 */
+  routed?: boolean;
   /** 这一行将使用的思考深度(没有可选档位时为 null)。 */
   effort: PluginEngineEffort | null;
   efforts: PluginEngineEffort[];
@@ -490,6 +673,8 @@ export interface UnifiedMobilePluginEngineQuota {
   remaining?: number;
   level: QuotaLevel;
   accessibilityLabel: string;
+  /** Pool-total expiring unused % for mixed-balance multi-account plugin headers (renders QuotaLeftPie). */
+  expiringLeft?: number;
   resetSoon?: boolean;
   reset?: { remaining: number; time: string; level: 'normal' | 'warn' | 'crit' };
   resetParts?: string[];
@@ -807,6 +992,7 @@ export function buildPluginEngineGroups(
           engineName: engine.name,
           ...(!selectable ? { notice: labels.unavailable(engine.name, engine.availability.message) } : {}),
           ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}),
+          ...(engine.providerId.startsWith('sroute:') ? { routed: true } : {}),
           effort,
           efforts: [...model.efforts],
           ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),

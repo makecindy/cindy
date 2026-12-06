@@ -79,13 +79,13 @@ export interface MachineDirectoryDeps {
   readLocal(): Promise<MachineStatus>;
   /** 读不到设备列表时，这台电脑叫什么。 */
   selfName(): string;
-  listSsh(): Promise<Array<Pick<SshMachine, 'kind' | 'id' | 'hostname' | 'port' | 'user' | 'connection'>>>;
+  listSsh(): Promise<Array<Pick<SshMachine, 'kind' | 'id' | 'hostname' | 'port' | 'user' | 'connection'> & { hostKeyAlias?: string }>>;
   /** The SSH config could not be read: listSsh then holds the last good hosts, or none. */
   sshConfigProblem?(): string | null;
   /** 在那台主机上跑只读状态命令，返回输出；连不上时抛错。 */
   readSsh(id: string, options: { allowFirstTrust: false }): Promise<string>;
   /** 这台的密钥是否已被信任过；不连接。 */
-  isSshKeyKnown(hostname: string, port: number): Promise<boolean>;
+  isSshKeyKnown(hostname: string, port: number, hostKeyAlias?: string): Promise<boolean>;
   /** 传输层等多久算这次没问到：一台卡住不能拖住其他机器。 */
   probeTimeoutMs?: number;
   /** Optional WOL proxy status probe for offline same-account computers. */
@@ -110,16 +110,17 @@ const withTimeout = async <T>(work: Promise<T>, ms: number): Promise<T> => {
 };
 
 async function probeSsh(host: Awaited<ReturnType<MachineDirectoryDeps['listSsh']>>[number], deps: MachineDirectoryDeps): Promise<SshMachine> {
+  const { hostKeyAlias, ...publicHost } = host;
   const empty = { os: null, arch: null, status: null };
   try {
-    if (!await deps.isSshKeyKnown(host.hostname, host.port)) return { ...host, availability: 'unverified', ...empty };
-    const parsed = parseSshStatus(await withTimeout(deps.readSsh(host.id, { allowFirstTrust: false }), deps.probeTimeoutMs ?? SSH_PROBE_TIMEOUT_MS));
+    if (!await deps.isSshKeyKnown(publicHost.hostname, publicHost.port, hostKeyAlias)) return { ...publicHost, availability: 'unverified', ...empty };
+    const parsed = parseSshStatus(await withTimeout(deps.readSsh(publicHost.id, { allowFirstTrust: false }), deps.probeTimeoutMs ?? SSH_PROBE_TIMEOUT_MS));
     return parsed
-      ? { ...host, availability: 'reachable', os: parsed.os, arch: parsed.arch, status: parsed.status }
-      : { ...host, availability: 'unreadable', ...empty };
+      ? { ...publicHost, availability: 'reachable', os: parsed.os, arch: parsed.arch, status: parsed.status }
+      : { ...publicHost, availability: 'unreadable', ...empty };
   } catch (error) {
     const code = /^\[([A-Z_]+)\]/.exec(message(error))?.[1];
-    return { ...host, availability: code === 'SSH_HOST_KEY_MISMATCH' ? 'host_key_changed' : code === 'SSH_HOST_UNVERIFIED' ? 'unverified' : 'unreachable', ...empty, ...(code ? { errorCode: code } : {}) };
+    return { ...publicHost, availability: code === 'SSH_HOST_KEY_MISMATCH' ? 'host_key_changed' : code === 'SSH_HOST_UNVERIFIED' ? 'unverified' : 'unreachable', ...empty, ...(code ? { errorCode: code } : {}) };
   }
 }
 

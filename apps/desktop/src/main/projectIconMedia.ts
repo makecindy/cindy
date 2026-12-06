@@ -1,5 +1,5 @@
 import { projectKeyComparisonKey } from '../shared/projectKeys.js';
-import sharp from 'sharp';
+import { getSharp } from './utils/lazySharp.js';
 import { createBlobStore } from './cindy-media/blobStore.js';
 import { createMediaIngest } from './cindy-media/ingestCore.js';
 import { createMediaRefCompensationJournal } from './cindy-media/refCompensationJournal.js';
@@ -43,7 +43,7 @@ export async function importProjectIcon(
   const input = Buffer.from(value.slice(value.indexOf(',') + 1), 'base64');
   let buffer: Buffer;
   try {
-    const decoder = sharp(input, { limitInputPixels: 16_000_000, animated: false });
+    const decoder = getSharp()(input, { limitInputPixels: 16_000_000, animated: false });
     const info = await decoder.metadata();
     if (!['png', 'jpeg', 'webp'].includes(info.format ?? '')) throw new Error('Unsupported image');
     buffer = await decoder.rotate().resize(256, 256, { fit: 'cover' }).png().toBuffer();

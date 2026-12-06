@@ -33,7 +33,7 @@ function input(overrides: Partial<BotSystemPromptInput> = {}): BotSystemPromptIn
 }
 
 describe('稳定层:能力必须写进提示词', () => {
-  it('只给本机伙伴主任务讲它能管主人的任务,自动化另需挂载', () => {
+  it('只给本机伙伴主任务讲它能管用户的任务,自动化另需挂载', () => {
     const main = input();
     main.capabilities.botModeEnabled = true;
     main.capabilities.sessionControlEnabled = true;
@@ -113,7 +113,7 @@ describe('稳定层:能力必须写进提示词', () => {
     expect(all).toContain('你记得住事');
     expect(all).toContain('第一次明确说出一条稳定偏好');
     expect(all).toContain('save_teammate_skill');
-    // 2026-10-23 主人裁决：对话中只在主人明确要求时新建技能，其余交给夜间学习。
+    // 2026-10-23 产品裁决：对话中只在用户明确要求时新建技能，其余交给夜间学习。
     expect(all).toContain('用户明确要你把一套做法记成技能时');
     expect(all).not.toContain('第一次验证完就');
     expect(all).toContain('你可以开任务，也可以给伙伴发消息');

@@ -42,6 +42,7 @@ import { AppearanceMotionContext } from '../appearance/AppearanceMotionContext';
 import type { DownloadRetryReason } from '@/../shared/downloadProgress';
 
 export interface WallpaperSettings {
+  singleWallpaperUrlDuringPlaylist?: string;
   customizedKeys?: readonly string[];
   motion?: number;
   wallpaperId: WallpaperId;
@@ -141,6 +142,7 @@ function getInitialCompanionWallpapers(): CompanionWallpaperMap {
 
 function pickWallpaperSettings(settings: AppearanceSettings): WallpaperSettings {
   return {
+    ...(settings.singleWallpaperUrlDuringPlaylist !== undefined ? { singleWallpaperUrlDuringPlaylist: settings.singleWallpaperUrlDuringPlaylist } : {}),
     ...(settings.customizedKeys ? { customizedKeys: settings.customizedKeys } : {}),
     ...(settings.motion !== 1 ? { motion: settings.motion } : {}),
     wallpaperId: settings.wallpaperId,

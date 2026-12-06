@@ -114,12 +114,14 @@
     --quota-bar-fill: var(--text-secondary);
     --quota-bar-warn: var(--warning-fg);
     --quota-bar-crit: var(--error-flat);
+    --quota-bar-spare: var(--usage-model-1);
     --quota-bar-track: var(--surface-chip);
   }
   .dark {
     --quota-bar-fill: var(--text-secondary);
     --quota-bar-warn: var(--warning-fg);
     --quota-bar-crit: var(--error-flat);
+    --quota-bar-spare: var(--usage-model-1);
     --quota-bar-track: var(--surface-chip);
   }
 }

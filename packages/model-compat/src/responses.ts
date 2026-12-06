@@ -24,6 +24,7 @@ export interface ResponsesCompatibilityPolicy {
   namespaceTools?: 'native' | 'functions';
   toolSearch?: 'native' | 'function';
   repairFunctionArguments?: boolean;
+  rawFunctionArgumentNames?: ReadonlySet<string>;
   backfillResponseFields?: boolean;
   itemIdRepair?: ResponsesItemIdRepairConfig;
   snapshotRepair?: boolean;
@@ -96,6 +97,9 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
     ? rewriteRoutedToolSearchForUpstream(custom.body)
     : { body: custom.body, names: new Set<string>() };
   const schemas = policy.repairFunctionArguments ? collectFunctionCallRepairSchemas(body) : new Map();
+  const repairSchemas = policy.rawFunctionArgumentNames?.size
+    ? new Map([...schemas].filter(([, schema]) => schema.namespace !== undefined || !policy.rawFunctionArgumentNames?.has(schema.name)))
+    : schemas;
   // Logical names remain conflict guards even after allocating distinct wire names.
   const declared = new Set([...collectDeclaredWireToolNames(body), ...collectDeclaredWireToolNames(namespace.body)]);
   const functionWireNames = new Set<string>();
@@ -122,7 +126,7 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
   const restoreNamespace = (text: string) => restoreRoutedNamespaceCallsInJson(text, namespace.aliases);
   return {
     body: policy.namespaceTools === 'functions' ? stripCanonicalOnlyToolFields(search.body, false) : search.body,
-    needsResponseTransform: Boolean(policy.itemIdRepair || policy.snapshotRepair || policy.contentChannelReasoning) || custom.names.size > 0 || custom.repairNames.size > 0 || search.names.size > 0 || namespace.aliases.size > 0 || schemas.size > 0 || policy.backfillResponseFields === true,
+    needsResponseTransform: Boolean(policy.itemIdRepair || policy.snapshotRepair || policy.contentChannelReasoning) || custom.names.size > 0 || custom.repairNames.size > 0 || search.names.size > 0 || namespace.aliases.size > 0 || repairSchemas.size > 0 || policy.backfillResponseFields === true,
     restoreJson(text: string): string {
       let next = scrubSelfNamedToolCallNamespaceInJson(text, scrubAuthorization);
       if (policy.itemIdRepair) {
@@ -135,7 +139,7 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
       next = restoreRoutedCustomCallsInJson(next, custom.names, custom.repairNames, declared);
       next = restoreRoutedToolSearchCallsInJson(next, search.names);
       next = restoreNamespace(next);
-      next = repairFunctionCallsInJson(next, schemas);
+      next = repairFunctionCallsInJson(next, repairSchemas);
       return policy.backfillResponseFields ? backfillResponsesFieldsJson(next) : next;
     },
     createStreamRewrite() {
@@ -146,7 +150,7 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
         createRoutedCustomToolRestoreBlockRewrite(custom.names, budget, custom.repairNames, declared),
         createRoutedToolSearchRestoreBlockRewrite(search.names, budget),
         payloadRewriteAsBlockRewrite(restoreNamespace),
-        createResponsesFunctionToolRepairBlockRewrite(schemas, budget),
+        createResponsesFunctionToolRepairBlockRewrite(repairSchemas, budget),
       ];
       // Transport/id reconstruction precedes tool completion; all stages share one budget.
       const before: SseBlockRewrite[] = [];

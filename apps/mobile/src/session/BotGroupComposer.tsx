@@ -37,6 +37,7 @@ import {
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 import {
   botGroupMentionOptions,
+  canMentionBotGroupMember,
   type BotGroupMentionOption as MentionOption,
   chatGroupMentionRoster,
   isActiveBotGroupMember,
@@ -90,7 +91,7 @@ const mentionHintKeys = {
 } as const;
 
 export interface BotGroupComposerHandle {
-  mentionBot(botId: string): void;
+  mentionMember(botId: string): void;
   replyToAuthor(authorId: string | null): void;
 }
 
@@ -220,7 +221,7 @@ export function BotGroupComposer({
     useComposerDragOpen(focused, () => inputRef.current?.focus());
   const cardActive = focused || pill.opening || composerDragOpen || sheetOpen
     || (waitingUploads && (tray.pendingUploads.length > 0 || tray.pastePlaceholderCount > 0));
-  useComposerCardTransition(cardActive, keyboard);
+  useComposerCardTransition(cardActive, keyboard, sheetOpen);
   const shell = buildSessionNativeShellLayout({
     screenHeight: window.height, screenWidth: window.width,
     platform: Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web',
@@ -295,10 +296,10 @@ export function BotGroupComposer({
       }
       focusFromTimeline(inputRef.current);
     },
-    mentionBot(botId) {
+    mentionMember(botId) {
       if (!online) return;
-      const member = mentionCandidates.find(candidate => candidate.botId === botId && candidate.actorKind !== 'human');
-      if (!member?.name.trim()) return;
+      const member = mentionCandidates.find(candidate => candidate.botId === botId);
+      if (!canMentionBotGroupMember(member, { assistantEnabled, direct: conversationKind === 'direct' })) return;
       onParticipate?.();
       const current = textRef.current;
       // A timeline gesture keeps the whole draft, including any selected text.

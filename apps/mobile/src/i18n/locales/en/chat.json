@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "Retrying automatically",
+    "retryCurrentSource": "Retrying the current source",
+    "sourceSwitched": "Switched to another source",
+    "tryAnotherSource": "Trying another source…",
+    "retryRecord": "Automatic retry",
+    "retrySucceeded": "Automatic retry succeeded",
+    "retryFailed": "Automatic retry failed"
+  },
   "teammateProcess": {
     "retry": "Retry",
     "empty": "No process details to show for this reply",
@@ -63,6 +72,7 @@
       "searched": "Searched",
       "fetched": "Fetched",
       "used": "Used",
+      "waited": "Waited",
       "updateTodos": "Updated todos",
       "listed": "Listed",
       "inspect": "Inspect content",

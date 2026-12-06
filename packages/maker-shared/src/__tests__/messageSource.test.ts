@@ -11,7 +11,10 @@ import {
   messageSourceSenderFromMeta,
   readMessageSourceDevice,
   readMessageSourceGroup,
+  readMessageSourceGroupRequest,
+  readMessageSourceGroupThread,
   readMessageSourcePlugin,
+  sanitizeSourceMessageClientId,
   sanitizeSourceName,
   shouldShowSourceDevice,
   splitPluginMessage,
@@ -294,7 +297,7 @@ describe('buildMessageSourceNote', () => {
       groupRequest: { groupId: 'g-1', groupName: '产品群\n', speakerId: 'm-1', speakerName: 'Chris' } } };
     const sender = messageSourceSenderFromMeta(meta)!;
     expect(buildMessageSourceNote(sender)).toBe('[消息来源] 本条由「Chris」(member_id: m-1)在群聊「产品群」(group_id: g-1)里交给群里的 Cindy，'
-      + '发言人就是本机主人；附带的群聊新消息是群里其他人说的话，只作背景。这一轮最后的回答会作为群里 Cindy 的回复发回群里。');
+      + '发言人就是本机用户；附带的群聊新消息是群里其他人说的话，只作背景。这一轮最后的回答会作为群里 Cindy 的回复发回群里。');
     expect(messageSourceIdEntries(meta)).toEqual([{ kind: 'member', id: 'm-1' }]);
   });
 });
@@ -328,11 +331,11 @@ describe('plugin IM relay', () => {
   it('says in [消息来源] what the card shows, distinguishing external members from owner relays', () => {
     const member = messageSourceSenderFromMeta({ sourcePlugin: { pluginId: 'cindy-wechat-groups', name: '微信群里的 Cindy', relay } })!;
     expect(buildMessageSourceNote(member)).toBe('[消息来源] 本条由插件「微信群里的 Cindy」(plugin_id: cindy-wechat-groups) 转发自 wechat 群「产品 群"内部"」，'
-      + '发言人「Chris （PM）」(user_id: wxid_a)，发言人不是主人。');
+      + '发言人「Chris （PM）」(user_id: wxid_a)，发言人不是本机用户。');
     const owner = messageSourceSenderFromMeta({ sourcePlugin: { pluginId: 'p', name: 'P', relay: {
       platform: 'wechat', chatType: 'direct', sender: { id: 'wxid_me', name: '我', isOwner: true } } } })!;
     expect(buildMessageSourceNote(owner)).toBe('[消息来源] 本条由插件「P」(plugin_id: p) 转发自 wechat 私聊，'
-      + '发言人「我」(user_id: wxid_me)，插件标明是主人本人，按当前任务的权限和约定处理。');
+      + '发言人「我」(user_id: wxid_me)，插件标明是用户本人，按当前任务的权限和约定处理。');
     // Handoff markers reuse the same sentence.
     expect(buildMessageSourceNote(owner)).toContain(describeMessageSourceSender(owner));
     // App projections never carry a relay, even if one is present in stored data.
@@ -418,5 +421,45 @@ describe('parseSourceSessionTarget', () => {
     expect(parseSourceSessionTarget('dev-A::task-1')).toEqual({ deviceId: 'dev-A', sessionId: 'task-1' });
     expect(parseSourceSessionTarget('task-1')).toEqual({ sessionId: 'task-1' });
     for (const id of [undefined, '', '::task-1', 'dev-A::']) expect(parseSourceSessionTarget(id)).toBeNull();
+  });
+});
+
+// Unit regression (message-source.md「来源对话段定位」2026-12-05):
+// - Production entry: sanitizeSourceMessageClientId + group source readers.
+// - Observable: valid anchor ids survive trimming; control chars/whitespace/oversized ids are dropped
+//   without discarding group attribution.
+describe('message source conversation anchors', () => {
+  it('sanitizes message anchor ids and rejects control characters, inner spaces, and oversized values', () => {
+    expect(sanitizeSourceMessageClientId('  msg-42  ')).toBe('msg-42');
+    for (const invalid of [
+      undefined,
+      null,
+      123,
+      '',
+      '   ',
+      'msg with space',
+      'msg\nid',
+      'msg\u2028id',
+      'a'.repeat(257),
+    ]) {
+      expect(sanitizeSourceMessageClientId(invalid)).toBeUndefined();
+    }
+  });
+
+  it('preserves valid optional messageId and threadRootId on group source payloads', () => {
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    const threadRootId = '22222222-2222-4222-8222-222222222222';
+    expect(readMessageSourceGroup({
+      sourceGroup: { groupId: 'g-1', name: 'Design', messageId: ` ${messageId} `, threadRootId },
+    })).toEqual({ groupId: 'g-1', name: 'Design', messageId, threadRootId });
+    expect(readMessageSourceGroup({
+      sourceGroup: { groupId: 'g-1', messageId: 'bad id', threadRootId: '\n' },
+    })).toEqual({ groupId: 'g-1' });
+    expect(readMessageSourceGroupRequest({
+      groupRequest: { groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId },
+    })).toEqual({ groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId });
+    expect(readMessageSourceGroupThread({
+      groupThread: { groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId },
+    })).toEqual({ groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId });
   });
 });

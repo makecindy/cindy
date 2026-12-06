@@ -83,6 +83,8 @@ import {
   MetadataContinuityReader,
   isProviderAccessDeniedError,
   normalizeAgentNetReportedName,
+  readWolPeerLinkIdentity,
+  type WolPeerLinkIdentity,
 } from '@cindy/device-link';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
@@ -299,6 +301,8 @@ export interface DeviceLinkContextValue {
   getDeviceConnections: ReadDeviceConnections;
   /** Live ref-backed connection epoch for async handoffs that outlive a screen. */
   getConnectionEpoch?(deviceId: string): number;
+  /** The link currently carrying this peer (connection, its epoch, peer link generation); null before a client exists. */
+  getPeerLinkIdentity?(deviceId: string): WolPeerLinkIdentity | null;
   /** Current online relay capability; undefined while not connected. */
   sharedTaskAvailable?: boolean;
   /** Peers with queued, running, or retrying recovery work. Read-only UI projection. */
@@ -1586,7 +1590,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       },
       authorizationScheme: () => (getActiveSelfHostedRelay() ? 'CindyRelay' : 'Bearer'),
       // 自建中转的设备签名(docs/self-hosted-relay-plan.md §16);官方中转返回 null。
-      // 收到的消息在分发前核对主人签发的设备证书与帧签名，防止中转替换权限请求的展示内容。
+      // 收到的消息在分发前核对拥有者签发的设备证书与帧签名，防止中转替换权限请求的展示内容。
       frameAuth: currentSelfHostedRelayFrameAuth,
       transportCapabilities: () => isMobileAgentNetActive() ? ['agent-net-node-v2'] : [],
       transportAttestation: mobileAgentNetTransportProof,
@@ -2780,11 +2784,17 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const getPeerLinkIdentity = useCallback(
+    (deviceId: string): WolPeerLinkIdentity | null => readWolPeerLinkIdentity(clientRef.current, deviceId),
+    [],
+  );
+
   const actionsValue = useMemo<DeviceLinkActionsValue>(() => ({
     beginBackgroundTransition,
     holdBackgroundConnection,
     getDeviceConnections,
     getConnectionEpoch: connectionEpochFor,
+    getPeerLinkIdentity,
     getSubscriptionIdentity,
     getPresenceAvailability,
     getDevicePresenceEpoch,
@@ -2805,6 +2815,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     holdBackgroundConnection,
     getDeviceConnections,
     connectionEpochFor,
+    getPeerLinkIdentity,
     getSubscriptionIdentity,
     getPresenceAvailability,
     getDevicePresenceEpoch,
