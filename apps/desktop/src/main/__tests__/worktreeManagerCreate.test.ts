@@ -9,6 +9,7 @@ const gitExecMock = vi.fn();
 const storeMap = new Map<string, WorktreeMeta>();
 const storeSetMock = vi.fn();
 const profile = vi.hoisted(() => ({ root: '' }));
+const owner = vi.hoisted(() => ({ stamp: { dataOwnerId: 'test-owner' as string | null, ownerGeneration: 1 } }));
 const checkoutLease = vi.hoisted(() => ({
   record: vi.fn(),
   release: vi.fn(),
@@ -56,6 +57,7 @@ vi.mock('../worktree/worktreeStore', () => ({
   getAll: () => [...storeMap.values()],
   getAllPaths: () => [...storeMap.values()].map((meta) => meta.path),
   set: (...args: unknown[]) => storeSetMock(...args),
+  captureOwnerStamp: () => owner.stamp,
   del: (sessionId: string) => storeMap.delete(sessionId),
   addPendingSafeDirectoryCleanups: async () => {},
   removePendingSafeDirectoryCleanups: async () => {},
@@ -74,6 +76,7 @@ describe('createWorktree naming authority', () => {
     baseRepo = path.join(tmpRoot, 'repo');
     fs.mkdirSync(baseRepo, { recursive: true });
     storeMap.clear();
+    owner.stamp = { dataOwnerId: 'test-owner', ownerGeneration: 1 };
     checkoutLease.runtimePaths.clear();
     checkoutLease.trackActivePaths = false;
     includeMock.mockReset().mockResolvedValue([]);
@@ -262,7 +265,7 @@ describe('createWorktree naming authority', () => {
         },
       }),
       getCleanupStore: () => ({ get: () => [], set: () => {} }),
-      getOwnerStamp: () => ({ dataOwnerId: 'test-owner', ownerGeneration: 1 }),
+      getOwnerStamp: () => owner.stamp,
     });
     registry.configureWorktreeStoreDbSync(async (id, worktreePath) => {
       if (sessionPaths.has(id)) sessionPaths.set(id, worktreePath);
@@ -303,6 +306,38 @@ describe('createWorktree naming authority', () => {
     expect(sessionPaths.get(sessionId)).toBe(originalPath);
     expect(storeMap.has(sessionId)).toBe(false);
     expect(fs.readdirSync(path.dirname(managedPath))).toEqual([]);
+  });
+
+  // Privacy boundary: the Host lists registry entries by their owner stamp, so a
+  // checkout requested by account A must never be stamped as account B's. The
+  // Desktop IPC and pool paths pass no owner guard of their own. Unit tier: real
+  // registry writes with fake Git; the switch lands during setup, before publication.
+  it('refuses to register a worktree whose account switched while it was being created', async () => {
+    const registry = await import('../worktree/worktreeStoreCore');
+    registry.configureWorktreeStorePorts({
+      getStore: () => ({
+        get: () => Object.fromEntries(storeMap),
+        set: (_key, records) => {
+          storeMap.clear();
+          for (const [id, meta] of Object.entries(records)) storeMap.set(id, meta);
+        },
+      }),
+      getCleanupStore: () => ({ get: () => [], set: () => {} }),
+      getOwnerStamp: () => owner.stamp,
+    });
+    const dbSynced: string[] = [];
+    registry.configureWorktreeStoreDbSync(async (id) => { dbSynced.push(id); });
+    storeSetMock.mockImplementation(registry.set);
+    includeMock.mockImplementationOnce(async () => {
+      owner.stamp = { dataOwnerId: 'account-b', ownerGeneration: 2 };
+      return [];
+    });
+
+    await expect(create('switched', 'account-a-task')).resolves.toMatchObject({ ok: false });
+
+    expect(storeMap.has('account-a-task')).toBe(false);
+    expect(dbSynced).toEqual([]);
+    expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'remove', path.join(baseRepo, '.cindy-worktrees', 'switched')], baseRepo);
   });
 
   // A caller that hands the directory to a running agent must not get it before the tree is complete.
