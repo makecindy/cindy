@@ -168,8 +168,12 @@ export async function commitTaskRewind(sessionId: unknown, clientId: unknown, op
     (opts as { allowFileRestore?: unknown }).allowFileRestore === false
       ? false
       : undefined;
+  const confirmedBatchClientIds = opts && typeof opts === 'object'
+    ? (opts as { confirmedBatchClientIds?: unknown }).confirmedBatchClientIds : undefined;
   const commitOpts = {
     requireLatestUser,
+    ...(Array.isArray(confirmedBatchClientIds) && confirmedBatchClientIds.length <= 8 &&
+      confirmedBatchClientIds.every(id => typeof id === 'string') ? { confirmedBatchClientIds } : {}),
     ownerScope,
     ...(allowFileRestore === false ? { allowFileRestore: false as const } : {}),
   };

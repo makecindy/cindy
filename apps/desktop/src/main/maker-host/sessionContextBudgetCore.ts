@@ -10,6 +10,8 @@
 import type { AgentKind, Catalog } from '@cindy/model-providers';
 
 import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget.js';
+import { findContextWindowModels, resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow.js';
+import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
 import { resolveVerifiedContextWindow } from './catalog-to-descriptors.js';
 import { readModelContextLimit } from './model-context-limit-store.js';
 import type { ModelContextProviderResolver } from './routeModelEfforts.js';
@@ -119,7 +121,7 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
     const modelLimit = source ? readModelContextLimit(agent, source, modelId) : null;
     const rows = catalog.providers
       .filter(provider => provider.id === source && provider.routing[agent]?.disabled !== true)
-      .flatMap(provider => (provider.models[agent] ?? []).filter(model => model.id === modelId));
+      .flatMap(provider => findContextWindowModels(provider, agent, modelId));
     const declaredMax = rows.length === 1
       && typeof rows[0]!.contextWindowMax === 'number'
       && Number.isFinite(rows[0]!.contextWindowMax)
@@ -174,6 +176,39 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
     return before !== after;
   }
 
+  function resolveSessionContextWindowBounds(input: {
+    catalog: Pick<Catalog, 'providers'>;
+    agent: AgentKind;
+    providerId: string | null | undefined;
+    modelId: string;
+    budget?: number | null;
+    budgetCustomized?: boolean;
+  }): SessionContextWindowBounds {
+    const source = ports.resolveContextProviderId(
+      input.catalog, input.agent, input.providerId, input.modelId,
+    );
+    const bounds = resolveRouteContextWindowBounds(input.catalog, input.agent, source, input.modelId);
+    const modelLimit = source ? readModelContextLimit(input.agent, source, input.modelId) : null;
+    const budget = typeof input.budget === 'number' && Number.isFinite(input.budget) && input.budget > 0
+      ? Math.round(input.budget) : null;
+    return {
+      providerId: source,
+      defaultWindow: bounds?.defaultWindow ?? null,
+      maxWindow: bounds?.maxWindow ?? null,
+      defaultEffectiveWindow: resolveConfiguredContextWindow(
+        input.catalog, input.agent, source, input.modelId, null,
+      ),
+      maxEffectiveWindow: resolveVerifiedContextWindow(
+        input.catalog, input.agent, source, input.modelId, Number.MAX_SAFE_INTEGER,
+      ),
+      effectiveWindowsReported: true,
+      modelLimit: typeof modelLimit === 'number' && Number.isFinite(modelLimit) && modelLimit > 0
+        ? modelLimit : null,
+      budget,
+      budgetCustomized: input.budgetCustomized === true,
+    };
+  }
+
   return { readStoredSessionContextWindowBudget, applySessionContextWindowBudgetToCreateOpts, resolveConfiguredContextWindow,
-    contextWindowBudgetChangesEffectiveWindow };
+    contextWindowBudgetChangesEffectiveWindow, resolveSessionContextWindowBounds };
 }

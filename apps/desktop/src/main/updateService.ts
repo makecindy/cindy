@@ -58,12 +58,18 @@ import { writeStartupBinaryUpdateMarker } from './agent-binaries/startup-update'
 import { prefetch as prefetchAgentBinary } from './agent-binaries/index.js';
 import { getVendorAsset } from './agent-binaries/manifest.js';
 
+import {
+  isHourInAutoUpdateWindow,
+  parseAutoUpdateWindow,
+  type AutoUpdateWindow,
+} from '@cindy/device-link';
 import { createLogger, maskPath } from './logger';
 import {
   readAutoUpdateSettings,
   readAutoUpdateSettingsState,
   resetAutoUpdateSettings,
   writeAutoRelaunchOnIdle,
+  writeAutoUpdateSettings,
 } from './auto-update-settings-store';
 import {
   isEnableBetaUserCustomized,
@@ -72,7 +78,10 @@ import {
   tryEnableUncustomizedBetaAtomic,
   writeEnableBeta,
 } from './updateChannelStore';
-import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer';
+import {
+  assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
+} from './security/trustedAppRenderer';
 import {
   AUTO_UPDATE_IDLE_THRESHOLD_SECONDS,
   getAutoRelaunchBlockReason,
@@ -80,18 +89,23 @@ import {
 } from './updateAutoRelaunchPolicy';
 import { throwIpcError } from './utils/ipcValidate';
 import { noteExpectedExit } from './startup-diagnostics';
+import { requestStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
 import { buildMacOSUpdateScript } from './updateScriptMacOS';
 import { buildLinuxUpdateScript, linuxRelaunchDisplayArgs, normalizeLinuxDebSha256 } from './updateScriptLinux';
 import {
   checkDebianManagedInstallation,
   findLinuxUserInstallation,
+  hasLinuxPkexec,
+  isLinuxPkexecPreauthorized,
   missingLinuxUserInstallTools,
+  recognizeLinuxUserInstallation,
   type LinuxUserInstallation,
 } from './linuxInstallation';
 import { linuxPasswordStoreRelaunchArgs } from './linuxPasswordStore';
 import { CURRENT_CINDY_REGION } from '../shared/brandRegion';
 import { disposeAndroidAdb } from './mcp-integrations/android';
 import { getGhostNodeRuntimeBroker } from './cindy-brain/index';
+import { prepareRemoteDaemonForDesktopUpgrade } from './remote-daemon-bridge/index.desktop.js';
 import { cleanOldUpdateFiles } from './updateArtifacts';
 import {
   checkWindowsUpdaterPrerequisites,
@@ -102,6 +116,14 @@ import {
 
 const log = createLogger('updateService');
 let cancelStartupBinaryUpdateCheck: (() => void) | undefined;
+let cancelStartupInterruptedResume: (() => void) | undefined;
+
+function cancelStartupUpdateMarkers(): void {
+  cancelStartupBinaryUpdateCheck?.();
+  cancelStartupBinaryUpdateCheck = undefined;
+  cancelStartupInterruptedResume?.();
+  cancelStartupInterruptedResume = undefined;
+}
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -355,12 +377,80 @@ function ensureWindowsUpdaterPrerequisites(options?: {
   return true;
 }
 
+const LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE = 'linux_installation_unsupported';
+
+/**
+ * A system `.deb` normally needs someone to enter a pkexec password. It can
+ * install unattended only when polkit already authorizes pkexec for this user
+ * without a prompt (for example a cloud desktop image that grants it to its
+ * desktop user) and the executable belongs to the Cindy package.
+ */
+function systemDebSupportsUnattendedUpdate(exePath: string): boolean {
+  return hasLinuxPkexec()
+    && isLinuxPkexecPreauthorized(process.pid)
+    && checkDebianManagedInstallation(exePath).status === 'managed';
+}
+
+/**
+ * Whether a staged update may be applied without anyone at the computer (idle
+ * or startup install). On Linux this is Cindy's marked user-directory
+ * installation, or a system `.deb` whose pkexec needs no password. The strict
+ * preflight in executeRelaunch still runs before quitting and reports
+ * `linux_installation_unsupported` on failure.
+ */
+function supportsUnattendedAppUpdate(): boolean {
+  if (process.platform !== 'linux') return true;
+  const exePath = app.getPath('exe');
+  const installation = recognizeLinuxUserInstallation(exePath, os.homedir(), process.getuid?.() ?? -1);
+  if (installation) return installation.region === CURRENT_CINDY_REGION;
+  return systemDebSupportsUnattendedUpdate(exePath);
+}
+
+/**
+ * Strict form used before a startup install: the splash waits for a relaunch
+ * once one is accepted, so a preflight failure after acceptance would strand
+ * it. Check the same conditions as executeRelaunch up front.
+ */
+function canApplyUnattendedAppUpdateNow(): boolean {
+  if (process.platform !== 'linux') return true;
+  const exePath = app.getPath('exe');
+  const uid = process.getuid?.() ?? -1;
+  const installation = findLinuxUserInstallation(exePath, os.homedir(), uid);
+  if (installation) {
+    return installation.region === CURRENT_CINDY_REGION && missingLinuxUserInstallTools().length === 0;
+  }
+  // A recognized user install that fails the strict check must not fall back
+  // to the system package path.
+  if (recognizeLinuxUserInstallation(exePath, os.homedir(), uid)) return false;
+  return systemDebSupportsUnattendedUpdate(exePath);
+}
+
+/** Install blockers that only the user can clear; retrying unattended cannot help. */
+function hasUserActionInstallBlocker(): boolean {
+  return lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE
+    || lastErrorCode === LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE;
+}
+
+function readLocalTimeZone(): string | undefined {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof tz === 'string' && tz.trim() ? tz.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function autoUpdateSettingsWire() {
   const state = readAutoUpdateSettingsState();
+  const timeZone = readLocalTimeZone();
   return {
     autoRelaunchOnIdle: state.value.autoRelaunchOnIdle,
+    autoUpdateWindow: state.value.autoUpdateWindow,
     isCustomized: state.isCustomized,
     defaultAutoRelaunchOnIdle: state.defaults.autoRelaunchOnIdle,
+    defaultAutoUpdateWindow: state.defaults.autoUpdateWindow,
+    unattendedInstallSupported: supportsUnattendedAppUpdate(),
+    ...(timeZone ? { timeZone } : {}),
   };
 }
 
@@ -392,22 +482,35 @@ async function hasBusyTasks(): Promise<boolean> {
 }
 
 async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunchBlockReason | null> {
-  if (!readAutoUpdateSettings().autoRelaunchOnIdle) return 'disabled';
+  const initialSettings = readAutoUpdateSettings();
+  if (!initialSettings.autoRelaunchOnIdle) return 'disabled';
   if (isDev()) return 'dev';
   if (currentStatus !== 'ready') return 'not-ready';
-  if (lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE) return 'not-ready';
+  if (hasUserActionInstallBlocker()) return 'not-ready';
   if (isRelaunching || autoRelaunchInProgress) return 'relaunching';
+  if (
+    initialSettings.autoUpdateWindow
+    && !isHourInAutoUpdateWindow(new Date().getHours(), initialSettings.autoUpdateWindow)
+  ) {
+    return 'outside-update-window';
+  }
   const hasBusyTasksNow = await hasBusyTasks();
 
   // The busy probe can await SQLite. Re-snapshot every mutable gate after it
   // settles so settings/status/relaunch changes during that window cannot be
   // bypassed by stale values at the final apply boundary.
-  const enabled = readAutoUpdateSettings().autoRelaunchOnIdle;
+  const currentSettings = readAutoUpdateSettings();
+  const enabled = currentSettings.autoRelaunchOnIdle;
   const dev = isDev();
   const status = currentStatus;
   const relaunching = isRelaunching || autoRelaunchInProgress;
   const nowMs = Date.now();
-  if (hasBusyTasksNow) lastBusyAtMs = nowMs;
+  if (hasBusyTasksNow) {
+    // Do not probe polkit while work is active. The synchronous check can take
+    // up to two seconds and the next poll will retry after the quiet period.
+    lastBusyAtMs = nowMs;
+    return 'busy';
+  }
 
   return getAutoRelaunchBlockReason({
     enabled,
@@ -420,7 +523,8 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
     nowMs,
     lastBusyAtMs,
     lastResumeAtMs,
-    requiresInteractiveAuth: process.platform === 'linux',
+    requiresInteractiveAuth: !supportsUnattendedAppUpdate(),
+    autoUpdateWindow: currentSettings.autoUpdateWindow,
   });
 }
 
@@ -443,10 +547,10 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
 async function getStartupRelaunchBlockReason(): Promise<AutoRelaunchBlockReason | null> {
   if (isDev()) return 'dev';
   if (currentStatus !== 'ready') return 'not-ready';
-  if (lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE) return 'not-ready';
+  if (hasUserActionInstallBlocker()) return 'not-ready';
   if (isRelaunching || autoRelaunchInProgress) return 'relaunching';
-  // pkexec 必须用户在场输入密码，启动时不能自己装。
-  if (process.platform === 'linux') return 'interactive-auth';
+  // Linux 系统 .deb 通常要用户在场输入 pkexec 密码；用户目录安装和已免密授权的 .deb 可以自己装。
+  if (!canApplyUnattendedAppUpdateNow()) return 'interactive-auth';
   return null;
 }
 
@@ -525,7 +629,11 @@ async function requestAutoRelaunch(
     lastAutoRelaunchBlockReason = null;
     autoRelaunchInProgress = true;
     log.info('auto relaunch conditions met (%s), applying update v%s', reason, readyVersion ?? '<unknown>');
-    void executeRelaunch(theme);
+    if (useStartupPolicy) {
+      void executeRelaunch(theme);
+    } else {
+      void executeRelaunch(theme, { deferIfSubagentActive: true });
+    }
     return { accepted: true };
   } finally {
     autoRelaunchDecisionDepth = Math.max(0, autoRelaunchDecisionDepth - 1);
@@ -634,11 +742,12 @@ export function isUpdateRelaunchImminent(): boolean {
   if (currentStatus !== 'downloading' && currentStatus !== 'ready') return false;
   // The native updater replaces the *installed* app; it never runs in dev.
   if (isDev()) return false;
-  // A missing VC++ Runtime requires an explicit user install. Treating that
-  // indefinite wait as imminent would keep startup side-effects disabled.
-  if (lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE) return false;
-  // Linux 安装要 pkexec 密码，不会在空闲/启动时自己装。
-  if (process.platform === 'linux') return false;
+  // A missing VC++ Runtime or an unsupported Linux layout requires the user to
+  // act. Treating that indefinite wait as imminent would keep startup
+  // side-effects disabled.
+  if (hasUserActionInstallBlocker()) return false;
+  // 需要 pkexec 密码的 Linux 系统 .deb 不会在空闲/启动时自己装。
+  if (!canApplyUnattendedAppUpdateNow()) return false;
   // Respecting the user's switch: with auto-relaunch off the patch just sits
   // there until they click the banner, which is not "imminent".
   return readAutoUpdateSettings().autoRelaunchOnIdle;
@@ -1514,8 +1623,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 // ── Spawn failure handler ─────────────────────────────────────────────────
 
 function handleApplyFailure(reason: string): void {
-  cancelStartupBinaryUpdateCheck?.();
-  cancelStartupBinaryUpdateCheck = undefined;
+  cancelStartupUpdateMarkers();
   log.error('Update apply failed (reason=%s), clearing patch and notifying renderer', reason);
   removePatchInfo();
   readyVersion = undefined;
@@ -1794,7 +1902,11 @@ async function reclaimSubagentRunnersOnce(agentHome: string): Promise<boolean> {
  * another round, up to a hard ceiling. Failing to reach it cancels the
  * relaunch, which is the same verdict as failing to reclaim.
  */
-async function reclaimSubagentRunnersForRelaunch(): Promise<boolean> {
+type SubagentRelaunchGateResult = 'reclaimed' | 'deferred' | 'unconfirmed';
+
+async function reclaimSubagentRunnersForRelaunch(
+  options: { deferIfActive?: boolean } = {},
+): Promise<SubagentRelaunchGateResult> {
   const agentHome = path.join(app.getPath('userData'), 'pi-agent-home');
   // Close the door before the first sweep, not after the last one. The spawn
   // that has to be prevented happens inside the Pi process, in an extension the
@@ -1805,23 +1917,40 @@ async function reclaimSubagentRunnersForRelaunch(): Promise<boolean> {
     log.error('Could not raise the Subagent launch fence: %s', String(err));
     return null;
   });
-  if (!releaseSubagentLaunchFence) return false;
+  if (!releaseSubagentLaunchFence) return 'unconfirmed';
+  if (options.deferIfActive) {
+    // Unattended auto-relaunch must yield instead of sending stop/kill signals
+    // if a durable Pi Subagent started in the window between the idle busy
+    // probe and raising the launch fence above.
+    let activeAfterFence: boolean;
+    try {
+      activeAfterFence = hasActivePiSubagentRunsSync(agentHome, { hostPid: process.pid });
+    } catch (err) {
+      log.warn(
+        'Subagent activity re-check after launch fence failed; deferring unattended relaunch: %s',
+        String(err),
+      );
+      return 'deferred';
+    }
+    if (activeAfterFence) return 'deferred';
+  }
   const deadline = Date.now() + SUBAGENT_RECLAIM_TOTAL_MS;
   for (let round = 1; round <= SUBAGENT_RECLAIM_MAX_ROUNDS; round += 1) {
-    if (!await reclaimSubagentRunnersOnce(agentHome)) return false;
+    if (!await reclaimSubagentRunnersOnce(agentHome)) return 'unconfirmed';
     let stillActive: boolean;
     try {
       stillActive = hasActivePiSubagentRunsSync(agentHome, { hostPid: process.pid });
     } catch (err) {
       // An unreadable agent home cannot be called stable.
       log.error('Subagent stability re-check failed: %s', String(err));
-      return false;
+      return 'unconfirmed';
     }
-    if (!stillActive) return true;
+    if (!stillActive) return 'reclaimed';
+    if (options.deferIfActive) return 'deferred';
     log.warn('A durable Subagent run appeared after reclaim round %d; retrying', round);
     if (Date.now() >= deadline) break;
   }
-  return false;
+  return 'unconfirmed';
 }
 
 /**
@@ -2004,6 +2133,12 @@ interface RelaunchOptions {
    * spawns. Returning false keeps the patch staged and does not restart.
    */
   shouldProceed?: () => boolean;
+  /**
+   * Unattended idle auto-relaunch only: once the Pi Subagent launch fence is
+   * raised, re-check for active runners before sending stop signals and defer
+   * with the staged patch intact if any are found.
+   */
+  deferIfSubagentActive?: boolean;
 }
 
 async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOptions): Promise<void> {
@@ -2022,9 +2157,11 @@ async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOption
     // not happen, so the fence must come down — including the early returns
     // inside the guarded body.
     if (!isRelaunching) {
-      cancelStartupBinaryUpdateCheck?.();
-      cancelStartupBinaryUpdateCheck = undefined;
+      cancelStartupUpdateMarkers();
       await clearSubagentLaunchFence();
+      if (autoRelaunchDecisionDepth === 0 && !autoRelaunchInProgress) {
+        flushDeferredStagedPatchClear();
+      }
     }
   }
 }
@@ -2119,12 +2256,18 @@ async function executeRelaunchUnguarded(
     }
     const supported = installation
       ? installation.region === CURRENT_CINDY_REGION && missingLinuxUserInstallTools().length === 0
-      : debianCheck?.status === 'managed';
+      // The update script needs pkexec for a system .deb; without it, quitting
+      // would only stop active work and relaunch the same version.
+      : debianCheck?.status === 'managed' && hasLinuxPkexec();
     if (!supported) {
-      log.error('Linux installation cannot self-update; use the installation guide or its package manager');
+      log.error(
+        debianCheck?.status === 'managed'
+          ? 'Linux system .deb update needs pkexec, which is not installed'
+          : 'Linux installation cannot self-update; use the installation guide or its package manager',
+      );
       isRelaunching = false;
       autoRelaunchInProgress = false;
-      setStatus('ready', { version: readyVersion ?? undefined, errorCode: 'linux_installation_unsupported' });
+      setStatus('ready', { version: readyVersion ?? undefined, errorCode: LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE });
       return;
     }
   }
@@ -2137,7 +2280,20 @@ async function executeRelaunchUnguarded(
   //
   // A runner we cannot confirm stopped holds direct BYOM credentials inherited
   // through its spawn env, and the relaunched app has no handle to it.
-  if (!await reclaimSubagentRunnersForRelaunch()) {
+  const subagentGate = await reclaimSubagentRunnersForRelaunch({
+    deferIfActive: options?.deferIfSubagentActive,
+  });
+  if (subagentGate === 'deferred') {
+    log.info(
+      'executeRelaunch() deferred — active PI Subagent run detected after launch fence; patch remains staged',
+    );
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    lastAutoRelaunchBlockReason = 'busy';
+    markRecentBusyActivity();
+    return;
+  }
+  if (subagentGate !== 'reclaimed') {
     log.error(
       'executeRelaunch() cancelled — PI Subagent runners could not be confirmed stopped; '
       + 'update relaunch aborted rather than leaving them running unsupervised',
@@ -2161,12 +2317,23 @@ async function executeRelaunchUnguarded(
     maskPath(readyFilePath), fs.statSync(readyFilePath).size,
   );
 
+  // Ask the next startup to continue every task this update may interrupt.
+  // Write it only after all relaunch gates pass and immediately before the
+  // platform updater starts, so cancelled updates do not consume the request.
+  cancelStartupInterruptedResume = requestStartupInterruptedResumeMarker(app.getPath('userData'));
+  if (!cancelStartupInterruptedResume) {
+    log.warn('could not write startup interrupted-task resume marker');
+  }
+
   // Keep the legacy marker for rollback compatibility. New startups adopt only
   // completed binary downloads and reuse usable local runtimes otherwise;
   // application-update readiness never waits for optional binary preparation.
   if (readyVersion) {
     cancelStartupBinaryUpdateCheck = writeStartupBinaryUpdateMarker(app.getPath('userData'), readyVersion);
   }
+  // Notify the independent Cindy Remote Daemon (if attached) that Desktop is
+  // restarting for an upgrade so active remote desktop sessions stay untouched.
+  prepareRemoteDaemonForDesktopUpgrade(readyVersion ?? app.getVersion());
 
   switch (process.platform) {
     case 'win32':
@@ -2213,6 +2380,9 @@ function agentUpdateApplyBlockReason(): string | null {
         return debianCheck.status === 'error'
           ? '暂时无法验证 Linux 安装来源，请稍后重试。'
           : '当前 Linux 安装方式不支持应用内更新；请使用安装说明或系统包管理器。';
+      }
+      if (!hasLinuxPkexec()) {
+        return '这台电脑缺少系统授权组件 pkexec，无法安装系统 .deb 更新；请改用 Linux 用户目录安装，或用系统包管理器更新。';
       }
     }
   }
@@ -2389,6 +2559,11 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   return awaitRelaunchOutcome(targetVersion, AGENT_RELAUNCH_SETTLE_MS);
 }
 
+/** Same answer as the Settings → About row: whether the idle switch can take effect here. */
+export function supportsUnattendedAppUpdateForAgent(): boolean {
+  return supportsUnattendedAppUpdate();
+}
+
 /** Effective idle auto-install switch (Settings → About), shared with the Agent tools. */
 export function readAutoRelaunchOnIdleForAgent(): boolean {
   return readAutoUpdateSettings().autoRelaunchOnIdle;
@@ -2401,7 +2576,33 @@ export function setAutoRelaunchOnIdleForAgent(enabled: boolean): boolean {
   return readAutoUpdateSettings().autoRelaunchOnIdle;
 }
 
-export function initUpdateService(): void {
+/** Auto-update policy snapshot shared with same-account peer app-update requests. */
+export function readAutoUpdatePolicyForPeer(): {
+  autoRelaunchOnIdle: boolean;
+  autoUpdateWindow: AutoUpdateWindow | null;
+  unattendedInstallSupported: boolean;
+  timeZone?: string;
+} {
+  const settings = readAutoUpdateSettings();
+  const timeZone = readLocalTimeZone();
+  return {
+    autoRelaunchOnIdle: settings.autoRelaunchOnIdle,
+    autoUpdateWindow: settings.autoUpdateWindow,
+    unattendedInstallSupported: supportsUnattendedAppUpdate(),
+    ...(timeZone ? { timeZone } : {}),
+  };
+}
+
+/** Applies a validated auto-update policy patch requested by an authorized same-account peer. */
+export function writeAutoUpdatePolicyForPeer(patch: {
+  autoRelaunchOnIdle?: boolean;
+  autoUpdateWindow?: AutoUpdateWindow | null;
+}): void {
+  writeAutoUpdateSettings(patch);
+  void evaluateAutoRelaunch('peer-settings-set');
+}
+
+export function initUpdateService({ hostClientMode = false } = {}): void {
   // Observe the successful old-updater receipt before existing cleanup removes
   // it. Async and metadata-only; no effect on download/apply/rollback decisions.
   if (process.platform === 'win32' && app.isPackaged && !isDev() && !isCindyPersonalRuntime()) {
@@ -2425,7 +2626,7 @@ export function initUpdateService(): void {
     // Linux 分支会退出应用并触发 pkexec 系统授权,属于特权操作;
     // 按仓库规则先校验 sender 是 Cindy 顶层 frame,不给未来可能拿到
     // 该 channel 的副窗口 renderer 留强制退出/弹授权的口子。
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'update-relaunch')) return;
     // Defensive default: if an old preload is somehow loaded (or theme is
     // missing), fall back to dark — matches the renderer's getStoredTheme()
     // default and the .env'd-out look most users have.
@@ -2464,14 +2665,34 @@ export function initUpdateService(): void {
   });
 
   ipcMain.handle('update-auto-settings-set', (_event, payload: unknown) => {
-    if (!payload || typeof payload !== 'object') {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       throwIpcError('INVALID_PARAMS', 'auto update settings payload required');
     }
-    const next = (payload as { autoRelaunchOnIdle?: unknown }).autoRelaunchOnIdle;
-    if (typeof next !== 'boolean') {
-      throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle required (boolean)');
+    const raw = payload as Record<string, unknown>;
+    const hasAutoRelaunch = Object.prototype.hasOwnProperty.call(raw, 'autoRelaunchOnIdle');
+    const hasWindow = Object.prototype.hasOwnProperty.call(raw, 'autoUpdateWindow');
+    if (!hasAutoRelaunch && !hasWindow) {
+      throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle or autoUpdateWindow required');
     }
-    writeAutoRelaunchOnIdle(next);
+    const patch: { autoRelaunchOnIdle?: boolean; autoUpdateWindow?: AutoUpdateWindow | null } = {};
+    if (hasAutoRelaunch) {
+      if (typeof raw.autoRelaunchOnIdle !== 'boolean') {
+        throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle required (boolean)');
+      }
+      patch.autoRelaunchOnIdle = raw.autoRelaunchOnIdle;
+    }
+    if (hasWindow) {
+      if (raw.autoUpdateWindow === null) {
+        patch.autoUpdateWindow = null;
+      } else {
+        const parsed = parseAutoUpdateWindow(raw.autoUpdateWindow);
+        if (!parsed) {
+          throwIpcError('INVALID_PARAMS', 'autoUpdateWindow must be null or { startHour, durationHours }');
+        }
+        patch.autoUpdateWindow = parsed;
+      }
+    }
+    writeAutoUpdateSettings(patch);
     void evaluateAutoRelaunch('settings-set');
     return autoUpdateSettingsWire();
   });
@@ -2578,6 +2799,7 @@ export function initUpdateService(): void {
   const preparedHarnessVersions = new Map<'claude-code' | 'codex', string>();
   ipcMain.handle('update-harness-prepare', async (event, kind: unknown, expectedVersion: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostClientMode) throwIpcError('PRECONDITION_FAILED', 'Harness updates are managed by the Host');
     if ((kind !== 'claude-code' && kind !== 'codex') || typeof expectedVersion !== 'string'
       || expectedVersion.length === 0 || expectedVersion.length > 128) {
       throwIpcError('INVALID_PARAMS', 'kind and expectedVersion required');
@@ -2602,6 +2824,7 @@ export function initUpdateService(): void {
   // update to download again in Splash. Pi has its own kernel manager.
   ipcMain.handle('update-harness-relaunch', (event, kind: unknown, preparedVersion?: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostClientMode) throwIpcError('PRECONDITION_FAILED', 'Harness updates are managed by the Host');
     if (kind !== 'claude-code' && kind !== 'codex') {
       throwIpcError('INVALID_PARAMS', 'kind required (claude-code | codex)');
     }

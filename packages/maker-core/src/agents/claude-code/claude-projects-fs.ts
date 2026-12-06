@@ -30,6 +30,72 @@ export function isClaudeProjectKeyExact(cwd: string): boolean {
   return cwd.replace(/[^a-zA-Z0-9]/g, '-').length <= PROJECT_KEY_MAX_LENGTH;
 }
 
+/** 权限判定只接受可完整复算的项目键。截断前缀仅供转录查找。 */
+export function matchesClaudeProjectDirName(dirName: string, cwd: string): boolean {
+  if (!dirName || !cwd) return false;
+  const full = cwd.replace(/[^a-zA-Z0-9]/g, '-');
+  return full.length <= PROJECT_KEY_MAX_LENGTH && dirName === full;
+}
+
+export interface ClaudeToolResultPathMatch {
+  configDir: string;
+  projectsRoot: string;
+  projectDirName: string;
+  sessionDirName: string;
+  toolResultsDir: string;
+  resolvedPath: string;
+  relativeFile: string;
+}
+
+/**
+ * 识别属于指定 Claude 配置目录与项目 cwd 的 `tool-results` 溢出文件路径：
+ *   `<claudeConfigDir>/projects/<projectKey>/<sdkSessionId>/tool-results/<file...>`
+ * 仅匹配完整项目键与路径结构；读盘前必须再校验目录归属和文件的 realpath 边界。
+ */
+export function parseClaudeToolResultPath(
+  targetPath: string,
+  claudeConfigDirs: readonly string[],
+  projectCwds: readonly string[],
+): ClaudeToolResultPathMatch | null {
+  if (!targetPath || !path.isAbsolute(targetPath)) return null;
+  const resolvedPath = path.resolve(targetPath);
+  const validCwds = projectCwds.filter((cwd) => typeof cwd === 'string' && cwd.length > 0);
+  if (validCwds.length === 0) return null;
+
+  for (const rawConfigDir of claudeConfigDirs) {
+    if (!rawConfigDir) continue;
+    const configDir = path.resolve(rawConfigDir);
+    const projectsRoot = path.join(configDir, 'projects');
+    const rel = path.relative(projectsRoot, resolvedPath);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    const parts = rel.split(path.sep);
+    if (parts.length < 4) continue;
+    const [projectDirName, sessionDirName, bucket, ...fileParts] = parts;
+    if (
+      !projectDirName
+      || !sessionDirName
+      || sessionDirName === '.'
+      || sessionDirName === '..'
+      || bucket !== 'tool-results'
+      || fileParts.length === 0
+      || fileParts.some((seg) => !seg || seg === '.' || seg === '..')
+    ) {
+      continue;
+    }
+    if (!validCwds.some((cwd) => matchesClaudeProjectDirName(projectDirName, cwd))) continue;
+    return {
+      configDir,
+      projectsRoot,
+      projectDirName,
+      sessionDirName,
+      toolResultsDir: path.join(projectsRoot, projectDirName, sessionDirName, 'tool-results'),
+      resolvedPath,
+      relativeFile: fileParts.join(path.sep),
+    };
+  }
+  return null;
+}
+
 /** 解析 Claude CLI 配置目录下的 projects 根目录(尊重 CLAUDE_CONFIG_DIR 重定向)。 */
 export function resolveClaudeProjectsRoot(): string {
   const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude');

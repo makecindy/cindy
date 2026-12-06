@@ -1,3 +1,4 @@
+import { createDbClientForHandle } from '../client/createDbClientForHandle';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -5,8 +6,12 @@ import { setImmediate } from 'node:timers/promises';
 
 import type Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
+import * as schema from '../schema';
+import { applyAgentSwitchToSessionRowWithPorts } from '../agentSwitchRows';
+import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice } from '../sessionModelChoice';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors';
 import { listAllPrRefs, listPrRefs, managePrRefs } from '../../git-context/prRefsStore';
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current';
@@ -87,6 +92,118 @@ function maxMigrationSeq(): number {
   return Math.max(...listMigrations(drizzleDir()).map((migration) => migration.seq));
 }
 
+// Migration tier: exercise the production terminal transaction and its search indexes
+// against the full schema, including an older deleted task with surviving messages.
+describeMigrationReplay('deleted task history', () => {
+  // Real migrated SQLite. Newer picks survive stale cleanup, and the applied
+  // receipt survives reopening before the route binding projection is written.
+  it('commits the model choice receipt with the runtime row and clears terminal choices', async () => {
+    const { db, cleanup } = createTempDb();
+    const connection = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+    try {
+      runMigrationReplay(db, { drizzleDir: drizzleDir() });
+      db.prepare('INSERT INTO sessions(id,model,created_at,updated_at) VALUES (?,?,1,1)')
+        .run('picked', 'model-a');
+      const store = createSessionModelChoiceStore(() => connection);
+      const selection = { type: 'route' as const, id: 'r1' };
+      const route = { kind: 'route' as const, selection, options: {} };
+      const older = await store.write('picked', route);
+      const newer = await store.write('picked', route);
+      const commit = (expected: string) => applyAgentSwitchToSessionRowWithPorts('picked', {
+        agentKind: 'pi', model: 'model-b', providerId: 'b', agentDeviceId: 'remote',
+      }, { captureOwnerScope: () => null, isOwnerScopeCurrent: () => true, broadcastSessionPatched: () => {} },
+      { expected, binding: { selection, pickedKey: 'pi\0b\0model-b\0remote' } });
+      setCurrentDbClient(connection, 'test-owner');
+      expect(await store.clear('picked', older)).toBe(false);
+      await expect(commit(older)).rejects.toThrow('Model selection changed');
+      expect(db.prepare('SELECT model FROM sessions WHERE id=?').pluck().get('picked')).toBe('model-a');
+      await commit(newer);
+
+      const reopened = createBetterSqliteDatabase(db.name);
+      try {
+        const recovered = createSessionModelChoiceStore(() => ({ drizzle: drizzle(reopened, { schema }) }));
+        expect(await recovered.read('picked')).toMatchObject({ choice: { kind: 'applied', binding: { selection } } });
+        expect(reopened.prepare('SELECT model FROM sessions WHERE id=?').pluck().get('picked')).toBe('model-b');
+        expect(await recovered.clear('picked', newer)).toBe(false);
+        const applied: unknown[] = [];
+        await finalizeAppliedSessionModelChoice(recovered, 'picked', (binding) => applied.push(binding));
+        await finalizeAppliedSessionModelChoice(recovered, 'picked', (binding) => applied.push(binding));
+        expect(applied).toEqual([{ selection, pickedKey: 'pi\0b\0model-b\0remote' }]);
+        expect(await recovered.read('picked')).toBeNull();
+        const last = await recovered.write('picked', route);
+        runDbTransaction(db, { name: 'sessions.setTerminalStatus', args: { sessionId: 'picked', status: 'archived' } });
+        db.prepare("UPDATE sessions SET status='active' WHERE id=?").run('picked');
+        expect(await recovered.clear('picked', last)).toBe(false);
+        expect(await recovered.read('picked')).toBeNull();
+      } finally { reopened.close(); }
+    } finally {
+      clearCurrentDbClient(connection);
+      cleanup();
+    }
+  });
+
+  it('purges historical and newly deleted tasks while preserving archived chats', () => {
+    const { db, cleanup } = createTempDb();
+    try {
+      const staged = mkdtempSync(path.join(tmpdir(), 'cindy-deleted-task-upgrade-'));
+      try {
+        mkdirSync(path.join(staged, 'scripts'));
+        for (const item of listMigrations(drizzleDir())) {
+          if (item.fileName.endsWith('_purge_deleted_task_history.sql')) break;
+          copyFileSync(item.sqlPath, path.join(staged, item.fileName));
+          if (item.tsScriptPath) copyFileSync(item.tsScriptPath, path.join(staged, 'scripts', path.basename(item.tsScriptPath)));
+        }
+        db.transaction(() => runMigrationReplay(db, { drizzleDir: staged }))();
+      } finally { rmSync(staged, { recursive: true, force: true }); }
+      db.transaction(() => {
+        for (const id of ['old', 'new', 'offline', 'archive']) {
+          db.prepare('INSERT INTO sessions(id,title,created_at,updated_at) VALUES (?,?,1,1)').run(id, id);
+          db.prepare("INSERT INTO messages(id,client_id,session_id,role,content,created_at) VALUES (?,?,?,'user',?,1)")
+            .run(id, id, id, JSON.stringify(id + 'searchable'));
+          db.prepare('UPDATE sessions SET list_preview = ?, summary = ? WHERE id = ?').run(id, id, id);
+          db.prepare('INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES (?,?,1)').run(id, id);
+          const { lastInsertRowid } = db.prepare("INSERT INTO embedding_jobs(source,source_id,model_id,vec_table,scheduled_at) VALUES ('chat',?,'model','chat_messages_vec_v1',1)").run(id);
+          db.prepare('INSERT INTO chat_messages_vec_v1(rowid,embedding) VALUES (?,?)').run(BigInt(lastInsertRowid), new Float32Array(1024));
+        }
+        db.exec("UPDATE sessions SET status='deleted' WHERE id='old'");
+      })();
+      runMigrationReplay(db, { drizzleDir: drizzleDir() });
+
+      const setStatus = (sessionId: string, status: 'archived' | 'deleted') =>
+        runDbTransaction(db, { name: 'sessions.setTerminalStatus', args: { sessionId, status } });
+      const plainWriter = createBetterSqliteDatabase(db.name);
+      try {
+        for (const [id, status] of [['archive', 'archived'], ['offline', 'deleted']]) {
+          runDbTransaction(plainWriter, { name: 'sessions.setTerminalStatus', args: { sessionId: id, status } });
+        }
+      } finally {
+        plainWriter.close();
+      }
+      expect(db.prepare("SELECT id FROM messages WHERE session_id='offline'").get()).toBeUndefined();
+      expect(db.prepare("SELECT 1 FROM embedding_jobs WHERE source_id='offline'").get()).toBeUndefined();
+      expect(db.prepare('SELECT count(*) FROM deleted_chat_vector_rows').pluck().get()).toBe(1);
+      installDeletedTaskVectorCleanup(db);
+      expect(db.prepare('SELECT count(*) FROM deleted_chat_vector_rows').pluck().get()).toBe(0);
+      setStatus('new', 'deleted');
+      db.prepare("INSERT OR IGNORE INTO embedding_jobs(source,source_id,model_id,vec_table,scheduled_at) VALUES ('chat','new','model','chat_messages_vec_v1',2)").run();
+      expect(() => db.prepare("INSERT INTO messages(id,client_id,session_id,role,content,created_at) VALUES ('late','late','new','user','secret',2)").run()).toThrow('deleted task');
+      db.exec("UPDATE sessions SET list_preview='late preview' WHERE id='new'");
+      expect(db.prepare('SELECT id,status,title,list_preview,summary FROM sessions ORDER BY id').all()).toEqual([
+        { id: 'archive', status: 'archived', title: 'archive', list_preview: 'archive', summary: 'archive' },
+        ...['new', 'offline', 'old'].map(id => ({ id, status: 'deleted', title: '', list_preview: null, summary: null })),
+      ]);
+      expect(db.prepare('SELECT id FROM messages').pluck().all()).toEqual(['archive']);
+      expect(db.prepare('SELECT payload FROM agent_input_queue_snapshots').pluck().all()).toEqual(['archive']);
+      expect(db.prepare('SELECT source_id FROM embedding_jobs').pluck().all()).toEqual(['archive']);
+      expect(db.prepare('SELECT count(*) FROM chat_messages_vec_v1').pluck().get()).toBe(1);
+      expect(db.prepare('SELECT message_id FROM messages_fts').pluck().all()).toEqual(['archive']);
+      const search = db.prepare('SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?').pluck();
+      expect(search.all('newsearchable OR oldsearchable OR offlinesearchable')).toEqual([]);
+      expect(search.all('archivesearchable')).toEqual(['archive']);
+    } finally { cleanup(); }
+  });
+});
+
 // Migration tier: identical CNY estimates may come from a native tariff or from fixed FX.
 // Replay through the production loader with an exact opt-in, a stale opt-in and a real charge.
 describe('native usage currency upgrade', () => {
@@ -119,7 +236,16 @@ describe('native usage currency upgrade', () => {
       db.prepare(`INSERT INTO daily_model_usage VALUES
         (date(? / 1000,'unixepoch','localtime'),'codex','projected-model#billing=subscription','CNY',6.7,0,1,3,4,0,0,?),
         (date(? / 1000,'unixepoch','localtime'),'codex','projected-model#billing=subscription','USD',2,0,1,2,1,0,0,?)`).run(at,at,at,at);
-      const replay = () => runMigrationReplay(db, {drizzleDir: drizzleDir(), currentVersion: 158});
+      const replay = () => {
+        const dir = mkdtempSync(path.join(tmpdir(), 'cindy-usage-currency-migration-'));
+        try {
+          mkdirSync(path.join(dir, 'scripts'));
+          const migration = listMigrations(drizzleDir()).find((item) => item.seq === 159)!;
+          copyFileSync(migration.sqlPath, path.join(dir, migration.fileName));
+          copyFileSync(migration.tsScriptPath!, path.join(dir, 'scripts', path.basename(migration.tsScriptPath!)));
+          runMigrationReplay(db, { drizzleDir: dir, currentVersion: 158 });
+        } finally { rmSync(dir, { recursive: true, force: true }); }
+      };
       replay();
       const read = (id: string) => JSON.parse(db.prepare('SELECT agent_meta FROM messages WHERE id=?').pluck().get(id) as string);
       const restored = {currency: 'USD',amount: 1,kind: 'value-estimate'};
@@ -179,6 +305,7 @@ describeMigrationReplay('existing side-chat teams', () => {
         CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
         CREATE TABLE schedules (id TEXT PRIMARY KEY);
         CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, sdk_session_id TEXT, orca_role TEXT);
+        CREATE TABLE session_goals (session_id TEXT PRIMARY KEY);
         CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
         CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT);
         INSERT INTO sessions VALUES ('live', 'side-chat', 'active', 'native-live', 'lead'),
@@ -198,9 +325,25 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0160_native_usage_amount_metadata.sql',
         '0161_schedule_model_group.sql',
         '0162_schedule_mr_observation.sql',
+        '0163_purge_deleted_task_history.sql',
+        '0164_flat_prism.sql',
+        '0165_whole_nemesis.sql',
+        '0166_schedule_revision.sql',
+        '0167_token_usage_harness.sql',
+        '0168_acp_usage_reference_price.sql',
+        '0169_pending-session-model-choice.sql',
+        '0170_subagent_transcript_entries.sql',
+        '0171_session_title_source.sql',
+        '0172_goal_network_recovery_budget.sql',
+        '0173_session_im_channel.sql',
+        '0174_spicy_secret_warriors.sql',
+        '0175_yummy_ozymandias.sql',
+        '0176_schedule_group_delivery.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
+      expect(columnNames(db, 'schedules')).toContain('schedule_revision');
       expect(columnNames(db, 'schedules')).toContain('primary_host_key');
+      expect(columnNames(db, 'schedules')).toContain('group_delivery');
       const reopened = createBetterSqliteDatabase(db.name);
       try {
         expect(reopened.prepare("SELECT side_chat_promoted FROM sessions WHERE id = 'live'").pluck().get()).toBe(1);
@@ -430,7 +573,7 @@ describeMigrationReplay('migration replay', () => {
         const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 124 });
         expect(result.applied.map((migration) => migration.seq)).toEqual([
           125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
-          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162,
+          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176,
         ]);
         expect(columnNames(db, 'chat_cache_rooms')).toEqual(['namespace', 'room_id', 'state', 'version']);
         expect(columnNames(db, 'sessions')).toContain('scheduled_model_baseline');
@@ -610,7 +753,7 @@ describeMigrationReplay('migration replay', () => {
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
       const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 129 });
       expect(result.applied.map((migration) => migration.seq)).toEqual([
-        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162,
+        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176,
       ]);
       expect(columnNames(db, 'sessions')).toContain('notifications_muted');
       // 存量任务全部回填为「未静音」：升级不能替用户少发提醒。
@@ -1106,4 +1249,227 @@ describeMigrationReplay('migration replay', () => {
       cleanupDrizzle();
     }
   });
+
+  // Migration tier: verify 0165 adds nullable sessions.archived_at without mutating
+  // existing archived rows (legacy rows must fall back to activity time rather than
+  // receiving an artificial archive timestamp) and stays idempotent when already present.
+  // 0168 follows the token harness migration. An old usage row must keep both tokens and spend,
+  // and an existing missing-price marker must survive idempotent replay as well.
+  it.each([false, true])('upgrades archive timestamps and ACP pricing markers without changing existing rows (present=%s)', (alreadyPresent) => {
+    const { db, cleanup } = createTempDb();
+    try {
+      db.exec(`
+        CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL, updated_at INTEGER NOT NULL${alreadyPresent ? ', archived_at INTEGER' : ''});
+        INSERT INTO sessions (id, status, updated_at${alreadyPresent ? ', archived_at' : ''})
+        VALUES ('a', 'active', 1${alreadyPresent ? ', NULL' : ''}), ('b', 'archived', 2${alreadyPresent ? ', 500' : ''});
+        CREATE TABLE schedules (id TEXT PRIMARY KEY${alreadyPresent ? ', schedule_revision INTEGER NOT NULL DEFAULT 0' : ''});
+        INSERT INTO schedules VALUES ('scheduled'${alreadyPresent ? ', 5' : ''});
+        CREATE TABLE session_goals (session_id TEXT PRIMARY KEY);
+        CREATE TABLE daily_model_usage (input_tokens INTEGER, cost_amount REAL${alreadyPresent ? ', acp_missing_price INTEGER' : ''});
+        INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
+      `);
+      const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 164 });
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176]);
+      expect(columnNames(db, 'sessions')).toContain('title_source');
+      expect(columnNames(db, 'session_goals')).toContain('network_first_failed_at');
+      expect(columnNames(db, 'session_goals')).toContain('network_online_attempts');
+      expect(columnNames(db, 'sessions')).toContain('im_channel');
+      expect(db.prepare('SELECT schedule_revision FROM schedules').pluck().get()).toBe(alreadyPresent ? 5 : 0);
+      expect(db.prepare('SELECT input_tokens, cost_amount, acp_missing_price FROM daily_model_usage').get()).toEqual({
+        input_tokens: 12, cost_amount: 0.75, acp_missing_price: alreadyPresent ? 1 : null,
+      });
+      expect(columnNames(db, 'sessions')).toContain('archived_at');
+      expect(db.prepare('SELECT id, status, updated_at, archived_at FROM sessions ORDER BY id').all()).toEqual([
+        { id: 'a', status: 'active', updated_at: 1, archived_at: null },
+        { id: 'b', status: 'archived', updated_at: 2, archived_at: alreadyPresent ? 500 : null },
+      ]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('migrates populated token attribution and auxiliary receipt rows to harness=unknown and replays idempotently', () => {
+    const { db, cleanup } = createTempDb();
+    try {
+      db.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'active');
+        CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
+      `);
+      db.exec(readFileSync(path.join(drizzleDir(), '0154_daily_token_attribution.sql'), 'utf-8'));
+      db.exec(readFileSync(path.join(drizzleDir(), '0155_account_usage_first_day.sql'), 'utf-8'));
+      db.exec(`CREATE TABLE auxiliary_usage_receipts (
+        receipt_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, model TEXT NOT NULL, source TEXT NOT NULL,
+        session_id TEXT, transport TEXT NOT NULL, day TEXT NOT NULL, recorded_at INTEGER NOT NULL,
+        input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_create_tokens INTEGER
+      )`);
+      db.prepare('INSERT INTO daily_token_attribution VALUES(?,?,?,?,?,?,?,?)').run(
+        '2026-11-27', 'xd', 'cindy-ai', 'gpt-5.4', 100, 20, 30, 5,
+      );
+      db.prepare('INSERT INTO token_reporting_first_day VALUES(?,?,?,?,?,?,?,?)').run(
+        'xd', 'cindy-ai', 'gpt-5.4', 'gen-1', 10, 2, 3, 1,
+      );
+      db.prepare('INSERT INTO auxiliary_usage_receipts VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(
+        'aux-1', 'xd', 'gpt-5.4', 'title', null, 'http', '2026-11-27', 1000, 50, 10, 0, 0,
+      );
+      runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 166 });
+      expect(db.prepare('SELECT * FROM daily_token_attribution').all()).toEqual([{
+        day: '2026-11-27', provider: 'xd', billing_source: 'cindy-ai', model: 'gpt-5.4', harness: 'unknown',
+        input_tokens: 100, output_tokens: 20, cache_read_tokens: 30, cache_create_tokens: 5,
+      }]);
+      expect(db.prepare('SELECT * FROM token_reporting_first_day').all()).toEqual([{
+        provider: 'xd', billing: 'cindy-ai', model: 'gpt-5.4', harness: 'unknown',
+        generation: 'gen-1', input: 10, output: 2, cache_read: 3, cache_write: 1,
+      }]);
+      expect(db.prepare('SELECT receipt_id, harness FROM auxiliary_usage_receipts').all()).toEqual([
+        { receipt_id: 'aux-1', harness: 'unknown' },
+      ]);
+      // Composite PK must allow the same (day, provider, billing, model) under a distinct harness.
+      db.prepare('INSERT INTO daily_token_attribution VALUES(?,?,?,?,?,?,?,?,?)').run(
+        '2026-11-27', 'xd', 'cindy-ai', 'gpt-5.4', 'codex', 40, 8, 12, 0,
+      );
+      expect(db.prepare('SELECT COUNT(*) FROM daily_token_attribution').pluck().get()).toBe(2);
+      // Idempotent replay after already migrated.
+      runMigrationReplay(db, { drizzleDir: drizzleDir() });
+      expect(db.prepare('SELECT COUNT(*) FROM daily_token_attribution').pluck().get()).toBe(2);
+    } finally {
+      cleanup();
+    }
+  });
+
+  // Migration tier: replays 0173_session_im_channel.sql + companion backfill on a 0171 database, after the main-branch 0172 migration.
+  // Verifies existing official Slack (desktop + first user message hookSource.im) and IM plugin
+  // tasks (relay.platform / imProject) are backfilled into sessions.im_channel, while desktop
+  // takeovers and deleted tombstones remain untouched, and replaying is idempotent.
+  it('backfills sessions.im_channel in migration 0173 without misclassifying desktop takeovers or tombstones', () => {
+    const { db, cleanup } = createTempDb();
+    try {
+      db.exec(`
+        CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY,
+          source TEXT NOT NULL DEFAULT 'desktop',
+          status TEXT NOT NULL DEFAULT 'active'
+        );
+        CREATE TABLE messages (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          agent_meta TEXT,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE plugin_task_requests (
+          id TEXT PRIMARY KEY,
+          operation TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+      `);
+      const insertSession = db.prepare('INSERT INTO sessions (id, source, status) VALUES (?, ?, ?)');
+      const insertMsg = db.prepare('INSERT INTO messages (id, session_id, role, agent_meta, created_at) VALUES (?, ?, ?, ?, ?)');
+      const insertReceipt = db.prepare('INSERT INTO plugin_task_requests (id, operation, payload) VALUES (?, ?, ?)');
+
+      insertSession.run('slack-active', 'desktop', 'active');
+      insertMsg.run('m1', 'slack-active', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
+
+      insertSession.run('plugin-wechat', 'plugin', 'archived');
+      insertReceipt.run('plugin-wechat', 'create', JSON.stringify({ imProject: 'chat' }));
+      insertMsg.run('m2', 'plugin-wechat', 'user', JSON.stringify({ sourcePlugin: { relay: { platform: 'wechat' } } }), 10);
+
+      insertSession.run('plugin-improject', 'plugin', 'active');
+      insertReceipt.run('plugin-improject', 'create', JSON.stringify({ imProject: '/repo' }));
+
+      insertSession.run('desktop-takeover', 'desktop', 'active');
+      insertMsg.run('m3', 'desktop-takeover', 'user', null, 10);
+      insertMsg.run('m4', 'desktop-takeover', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 20);
+
+      insertSession.run('deleted-slack', 'desktop', 'deleted');
+      insertMsg.run('m5', 'deleted-slack', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
+
+      const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 171 });
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175, 176]);
+      expect(columnNames(db, 'sessions')).toContain('im_channel');
+
+      const readChannels = () =>
+        Object.fromEntries(
+          (db.prepare('SELECT id, im_channel FROM sessions ORDER BY id').all() as Array<{ id: string; im_channel: string | null }>)
+            .map((r) => [r.id, r.im_channel]),
+        );
+
+      expect(readChannels()).toEqual({
+        'deleted-slack': null,
+        'desktop-takeover': null,
+        'plugin-improject': 'im',
+        'plugin-wechat': 'wechat',
+        'slack-active': 'slack',
+      });
+
+      // Idempotent replay after already at HEAD
+      runMigrationReplay(db, { drizzleDir: drizzleDir() });
+      expect(readChannels()).toEqual({
+        'deleted-slack': null,
+        'desktop-takeover': null,
+        'plugin-improject': 'im',
+        'plugin-wechat': 'wechat',
+        'slack-active': 'slack',
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
+  // Migration tier: 0175 + companion backfill (2026-12-05 user decision: reading never settles a
+  // task, only inbox Done does). Without the backfill every open task bound to an automation, and
+  // every read pin, would flood Pending right after upgrading. Active tasks count as handled up to
+  // what they last showed; deleted/archived rows stay NULL; a reduced schema without the activity
+  // columns still upgrades (minimal failing input: the plain SQL backfill on such a database).
+  it('backfills sessions.inbox_handled_at in migration 0175 so upgrading leaves Pending as it was', () => {
+    for (const full of [true, false]) {
+      const { db, cleanup } = createTempDb();
+      try {
+        db.exec(`
+          CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+          CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
+          CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL${full ? ', user_send_at INTEGER, last_activity_at INTEGER' : ''});
+        `);
+        if (full) {
+          db.exec(`INSERT INTO sessions VALUES
+            ('followed', 'active', 10, 20), ('sent-only', 'active', 30, NULL), ('fresh', 'active', NULL, NULL),
+            ('archived', 'archived', 10, 20), ('deleted', 'deleted', 10, 20)`);
+        } else {
+          db.exec("INSERT INTO sessions VALUES ('followed', 'active')");
+        }
+        const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 174 });
+        expect(replay.applied.map((migration) => migration.seq)).toEqual([175, 176]);
+        expect(Object.fromEntries((db.prepare('SELECT id, inbox_handled_at FROM sessions ORDER BY id').all() as
+          Array<{ id: string; inbox_handled_at: number | null }>).map(row => [row.id, row.inbox_handled_at])))
+          .toEqual(full
+            ? { archived: null, deleted: null, followed: 20, fresh: null, 'sent-only': 30 }
+            : { followed: null });
+      } finally {
+        cleanup();
+      }
+    }
+  });
+  it.each([false, true])('replays group delivery on a populated schedule database (already present: %s)', alreadyPresent => {
+    const { db, cleanup } = createTempDb();
+    try {
+      db.exec(`CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
+        CREATE TABLE schedules (id TEXT PRIMARY KEY, prompt TEXT${alreadyPresent ? ', group_delivery TEXT' : ''});
+        INSERT INTO schedules (id, prompt) VALUES ('saved', 'retain this prompt');`);
+      if (alreadyPresent) db.prepare('UPDATE schedules SET group_delivery = ?').run('{"sender":"assistant"}');
+      const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 175 });
+      expect(result.applied.map(migration => migration.seq)).toContain(176);
+      expect(db.prepare('SELECT prompt, group_delivery FROM schedules WHERE id = ?').get('saved')).toEqual({
+        prompt: 'retain this prompt',
+        group_delivery: alreadyPresent ? '{"sender":"assistant"}' : null,
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
 });

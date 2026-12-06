@@ -1,3 +1,5 @@
+import { isSyncErrorCode } from "./syncErrorCode";
+
 /** Persist only known event names and bounded numbers/enums, never arbitrary log arguments. */
 export type DiagnosticEvent = {
   at: number;
@@ -108,6 +110,10 @@ export function projectDiagnostic(
           outcomes.includes(record.outcome)
         )
           fields.outcome = record.outcome;
+        if (fields.outcome === "failed") {
+          const code = record.errorCode;
+          if (isSyncErrorCode(code)) fields.errorCode = code;
+        }
       }
     }
   }

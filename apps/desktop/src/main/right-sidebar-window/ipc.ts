@@ -31,6 +31,7 @@ import {
 import { parseConversationSearchJump } from '../../shared/conversationSearchJump.js';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { isPluginInstanceKey } from '../../shared/pluginIdentity.js';
+import { parsePluginViewUsageActivation } from '../../shared/pluginUsage.js';
 import { hasActiveRsbNativePopupSurfaces } from '../rsb-browser-bridge/native-popup-surfaces.js';
 import type { RsbWindowController } from './controller.js';
 
@@ -188,7 +189,18 @@ function parseCommand(raw: unknown): RsbWindowCommand {
     return { type: 'close-orca-workers-tab', sessionId: r.sessionId };
   }
   if (r.type === 'open-plugin-task') {
-    return { type: 'open-plugin-task', sessionId: r.sessionId, ...parsePluginResource(r) };
+    const path = r.resourceWorkingDir;
+    if (path !== undefined && (typeof path !== 'string' || !path || path.length > MAX_CONTEXT_PATH_LENGTH || !r.resourceViewId))
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin resource working directory');
+    const resource = parsePluginResource(r);
+    const activation = parsePluginViewUsageActivation(r.usageActivation);
+    const owner = getActiveDataOwnerPushStamp();
+    const acceptedActivation = activation?.kind === 'task-view' && activation.instanceId === resource.instanceId &&
+      !isAppSessionBoundaryPending() && activation.owner.dataOwnerId === owner.dataOwnerId &&
+      activation.owner.ownerGeneration === owner.ownerGeneration ? activation : undefined;
+    return { type: 'open-plugin-task', sessionId: r.sessionId, ...resource,
+      ...(path === undefined ? {} : { resourceWorkingDir: path }),
+      ...(acceptedActivation ? { usageActivation: acceptedActivation } : {}) };
   }
   if (r.type === 'open-background-tasks-tab') {
     const hasFocusTaskId =

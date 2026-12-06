@@ -53,7 +53,7 @@ import { PluginUiSlot, PluginUiMessageMenuItem, runPluginUiEntry, type PluginUiE
 import { ChatReplyIcon } from './ChatReplyIcon';
 import { Spinner } from '@/components/ui/spinner';
 import type { ForkAtMessageRunOptions } from './useForkAtMessage';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tip, Tooltip } from '@/components/ui/tooltip';
 import {
   DropdownMenu,
@@ -64,7 +64,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { toast } from '@/lib/toast';
-import { formatAbsolute, useRelativeTime } from '@/hooks/useRelativeTime';
+import { MessageRelativeTimeText } from './MessageRelativeTimeText';
+import { formatAbsolute } from '@/hooks/useRelativeTime';
 import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
 import { formatCompactTokens, formatTurnCostMoney } from '@/lib/usageFormat';
 import { buildTurnUsageTooltipLines } from '@/lib/turnUsageTooltip';
@@ -90,13 +91,15 @@ interface MessageActionBarProps {
   copyLinkText?: string;
   /** Visual alignment + order only; callbacks determine available actions. */
   align: 'left' | 'right';
+  /** Plugin message role for surfaces whose message layout differs from the chat default. */
+  messageRole?: 'user' | 'assistant';
   /** Whether the parent message is currently hovered. Drives the entire
    *  fade lifecycle internally so quick re-enters don't replay from 0. */
   hovered: boolean;
   /** 伙伴对话专属精简态：操作栏常显，隐藏费用和 Fork，并把引用入口外显为“回复”。 */
   simplifiedBotConversation?: boolean;
   /** Only completed companion replies opt in; ordinary task/user messages do not. */
-  readAloudMessage?: { sessionId: string; messageId: string };
+  readAloudMessage?: { sessionId: string; messageId: string; text: string };
   /**
    * 贴在气泡旁的紧凑栏（群聊）：外露引用回复、话题、表情和更多；复制、分享为图片与准确
    * 时间收进更多菜单，让整栏窄到能放在气泡外侧。话题保持外露：关闭话题面板后焦点要回到
@@ -123,7 +126,7 @@ interface MessageActionBarProps {
   /** Extra More-menu items owned by the caller, listed before link copy. */
   menuActions?: Array<{ key: string; label: string; icon: ReactNode; onSelect: () => void; disabled?: boolean }>;
   /** The caller owns reaction persistence; the toolbar owns its trigger and placement. */
-  reactionAction?: { label: string; open: boolean; onOpenChange: (open: boolean) => void; disabled?: boolean; content: ReactNode };
+  reactionAction?: { label: string; open: boolean; onOpenChange: (open: boolean) => void; onCloseAutoFocus?: (event: Event) => void; disabled?: boolean; content: ReactNode };
   /** When provided, the More menu exposes single-message deletion. The
    *  parent owns confirmation + persistence; the promise keeps the action
    *  bar disabled until the flow resolves. */
@@ -131,6 +134,7 @@ interface MessageActionBarProps {
   /** When provided, render an Edit (Pencil) button (last user message only).
    *  Click is fire-and-forget — the parent owns the inline edit lifecycle. */
   onEdit?: () => void;
+  editDisabledReason?: string;
   /** Move Edit from the bar into the More menu (the task is running: editing
    *  does not stop it, and the visible button returns once it stops). */
   editInMenu?: boolean;
@@ -175,6 +179,7 @@ export function MessageActionBar({
   copyText,
   copyLinkText,
   align,
+  messageRole = align === 'right' ? 'user' : 'assistant',
   hovered,
   simplifiedBotConversation = false,
   readAloudMessage,
@@ -189,6 +194,7 @@ export function MessageActionBar({
   reactionAction,
   onDelete,
   onEdit,
+  editDisabledReason,
   editInMenu = false,
   onRewind,
   rewindInFlight = false,
@@ -203,13 +209,14 @@ export function MessageActionBar({
   clientId,
 }: MessageActionBarProps) {
   const { t } = useTranslation();
+  const reactionTrigger = useRef<HTMLButtonElement>(null);
+  const pointerOpenedReaction = useRef(false);
+  const [reactionAnchor, setReactionAnchor] = useState<Element | null>(null);
   const readAloud = useContext(MessageReadAloudContext);
-  const pluginMenuEntries = align === 'right' ? pluginUi.userMenu : pluginUi.assistantMenu;
+  const pluginMenuEntries = messageRole === 'user' ? pluginUi.userMenu : pluginUi.assistantMenu;
   const [copied, setCopied] = useState(false);
   const [forking, setForking] = useState(false);
-  // 用户确认开启新任务后，到创建结束前提示与操作栏常驻，不随鼠标移开消失；
-  // 确认框打开期间仍按普通 hover 驱动，避免提示压在确认框背后。
-  const [forkConfirmed, setForkConfirmed] = useState(false);
+  // 创建期间保留操作栏；提示在点击后收起，避免遮住确认或恢复选项。
   const [forkTipHovered, setForkTipHovered] = useState(false);
   const [menuActionPending, setMenuActionPending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -227,6 +234,8 @@ export function MessageActionBar({
   // trailing debounce so the bar fades out smoothly (CSS handles the
   // opacity interpolation from current value, not from 1).
   const [visible, setVisible] = useState(hovered);
+  const [focusWithin, setFocusWithin] = useState(false);
+  const barVisible = simplifiedBotConversation || visible || menuOpen || forking || reactionAction?.open;
   const leaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -286,15 +295,15 @@ export function MessageActionBar({
     async () => {
       if (!onFork || forking) return;
       setForking(true);
+      setForkTipHovered(false);
       try {
-        await onFork({ onConfirmed: () => setForkConfirmed(true) });
+        await onFork();
       } catch {
         // useForkAtMessage already maps the error to a user-facing toast.
       } finally {
         // Reset regardless of outcome — caller toasts on failure, and on
         // success we usually navigate away anyway so unmount handles it.
         setForking(false);
-        setForkConfirmed(false);
         setForkTipHovered(false);
       }
     },
@@ -343,7 +352,6 @@ export function MessageActionBar({
     finally { setMenuActionPending(false); }
   };
 
-  const relText = useRelativeTime(createdAt, { hovered });
   const absText = formatAbsolute(createdAt);
   const Icon = copied ? Check : Copy;
 
@@ -401,7 +409,7 @@ export function MessageActionBar({
   );
 
   const forkBtn = !simplifiedBotConversation && onFork && (
-    <Tooltip.Root key="fork" open={forkConfirmed || forkTipHovered} onOpenChange={setForkTipHovered}>
+    <Tooltip.Root key="fork" open={!forking && forkTipHovered} onOpenChange={setForkTipHovered}>
       <Tooltip.Trigger asChild>
         <button
           type="button"
@@ -490,22 +498,38 @@ export function MessageActionBar({
   );
 
   const reactionBtn = reactionAction && (
-    <Popover key="reaction" open={reactionAction.open} onOpenChange={reactionAction.onOpenChange}>
+    <Popover key="reaction" open={reactionAction.open} onOpenChange={open => {
+      setReactionAnchor(open ? reactionTrigger.current?.closest('[data-reaction-anchor]') ?? null : null);
+      reactionAction.onOpenChange(open);
+    }}>
+      {reactionAction.open && reactionAnchor && <PopoverAnchor virtualRef={{ current: reactionAnchor }} />}
       <Tip text={reactionAction.label}>
         <PopoverTrigger asChild>
-          <button type="button" className={actionButtonClass} disabled={inFlight || reactionAction.disabled}
-            aria-label={reactionAction.label} onClick={event => event.stopPropagation()}>
+          <button ref={reactionTrigger} type="button" className={actionButtonClass} disabled={inFlight || reactionAction.disabled}
+            aria-label={reactionAction.label} onClick={event => {
+              pointerOpenedReaction.current = event.detail > 0;
+              event.stopPropagation();
+            }}>
             <SmilePlus size={14} strokeWidth={2} className={actionIconClass} />
           </button>
         </PopoverTrigger>
       </Tip>
-      <PopoverContent align={align === 'right' ? 'end' : 'start'} className="w-fit p-2" aria-label={reactionAction.label}>
+      {reactionAction.open && <PopoverContent side="top" align={align === 'right' ? 'start' : 'end'}
+        collisionBoundary={reactionAnchor?.closest('[data-testid="bot-group-timeline"], .thread-panel') ?? undefined} collisionPadding={8}
+        className="w-fit p-1" aria-label={reactionAction.label} tabIndex={-1}
+        onCloseAutoFocus={reactionAction.onCloseAutoFocus}
+        onOpenAutoFocus={event => {
+          if (pointerOpenedReaction.current && event.currentTarget instanceof HTMLElement) {
+            event.preventDefault();
+            event.currentTarget.focus({ preventScroll: true });
+          }
+        }}>
         {reactionAction.content}
-      </PopoverContent>
+      </PopoverContent>}
     </Popover>
   );
 
-  const timeText = relText && (
+  const timeText = absText && (
     <Tooltip.Root key="time">
       <Tooltip.Trigger asChild>
         <time
@@ -523,7 +547,7 @@ export function MessageActionBar({
             'text-[var(--settings-section-desc)] cursor-default',
           )}
         >
-          {relText}
+          <MessageRelativeTimeText createdAt={createdAt} live={!!barVisible || focusWithin} />
         </time>
       </Tooltip.Trigger>
       {absText && (
@@ -641,18 +665,20 @@ export function MessageActionBar({
   // Edit (Pencil) button — last user message only. Enters the inline edit
   // state owned by UserMessage; keep it disabled while any message action is
   // in flight so editing cannot race with Fork's history read or a menu action.
-  const editBtn = onEdit && !editInMenu && (
+  const editBtn = (onEdit || editDisabledReason) && !editInMenu && (
     <Tooltip.Root key="edit">
       <Tooltip.Trigger asChild>
+        <span className="inline-flex">
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            onEdit();
+            onEdit?.();
           }}
-          disabled={inFlight}
+          disabled={inFlight || !!editDisabledReason}
           className={actionButtonClass}
           aria-label={t('chat.messageActionBar.edit')}
+          aria-description={editDisabledReason}
         >
           <Pencil
             size={14}
@@ -660,8 +686,9 @@ export function MessageActionBar({
             className={actionIconClass}
           />
         </button>
+        </span>
       </Tooltip.Trigger>
-      <Tooltip.Content>{t('chat.messageActionBar.edit')}</Tooltip.Content>
+      <Tooltip.Content>{editDisabledReason ?? t('chat.messageActionBar.edit')}</Tooltip.Content>
     </Tooltip.Root>
   );
 
@@ -861,8 +888,8 @@ export function MessageActionBar({
     </DropdownMenu>
   );
 
-  const canReadAloud = simplifiedBotConversation && readAloudMessage && readAloud?.available
-    && readAloud.sessionId === readAloudMessage.sessionId && readAloud.canRead(copyText);
+  const canReadAloud = readAloudMessage && readAloud?.available
+    && readAloud.sessionId === readAloudMessage.sessionId && readAloud.canRead(readAloudMessage.text);
   const reading = canReadAloud && readAloud.messageId === readAloudMessage.messageId;
   const readAloudLabel = t(reading ? 'bots.voiceMode.stopReadAloud' : 'bots.voiceMode.readAloud');
   const readAloudBtn = canReadAloud && (
@@ -877,7 +904,7 @@ export function MessageActionBar({
           disabled={readAloud.disabled && !reading}
           onClick={(event) => {
             event.stopPropagation();
-            readAloud.toggle(readAloudMessage.messageId, copyText);
+            readAloud.toggle(readAloudMessage.messageId, readAloudMessage.text);
           }}
         >
           {reading && readAloud.phase === 'preparing' ? (
@@ -925,6 +952,12 @@ export function MessageActionBar({
       // 操作栏是纯交互件:分享图片的光栅化会按这个标记整条剔除,不进产物。
       {...{ [SHARE_EXCLUDE_ATTR]: '' }}
       data-chat-copy-exclude
+      onFocus={(event) => {
+        if (event.currentTarget.contains(event.target)) setFocusWithin(true);
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocusWithin(false);
+      }}
       className={cn(
         'flex flex-wrap items-center gap-0.5',
         companionFooter && 'gap-1 [&>button]:h-8 [&>button]:w-8',
@@ -934,7 +967,7 @@ export function MessageActionBar({
         // Hover re-enters mid-fade interpolate from the current opacity
         // (browser CSS transition behavior — no replay from 0).
         'transition-opacity duration-[var(--motion-enter)] ease-[var(--motion-ease-out)] motion-reduce:transition-none',
-        simplifiedBotConversation || visible || menuOpen || forkConfirmed || reactionAction?.open
+        barVisible
           ? 'opacity-100'
           : 'opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto',
         // Menu-owned actions dim the entire bar and block clicks. Fork only
@@ -942,7 +975,7 @@ export function MessageActionBar({
         moreInFlight && 'opacity-60 pointer-events-none',
       )}
     >
-      {pluginUi.messageActions ? <>{items}<PluginUiSlot position="message.actions" sessionId={sessionId} clientId={clientId} role={align === 'right' ? 'user' : 'assistant'} /></> : items}
+      {pluginUi.messageActions ? <>{items}<PluginUiSlot position="message.actions" sessionId={sessionId} clientId={clientId} role={messageRole} /></> : items}
     </div>
   );
 }
@@ -951,13 +984,14 @@ export function MessageActionBar({
  * The frame that hangs a compact toolbar beside its message bubble (群聊): on the bubble's
  * outer `side`, level with its top, inside the message row so moving the pointer across the gap keeps
  * the row hovered. It shows while the message (`group/message`) is hovered, while keyboard focus is
- * inside, while `open` (a picker) is set, and always on touch screens. The bubble must be `relative`.
- * Private ThreadPanel keeps this toolbar in flow below content; group topics retain the outer rail.
+ * inside, and on touch screens. The reaction picker takes its place while open. The bubble must be `relative`.
+ * Private topics keep the toolbar below content; bare group topics place it on the trailing edge.
  */
-export function BubbleHoverToolbar({ side, open = false, besideReactions = false, marker, children }: {
-  side: 'left' | 'right'; open?: boolean;
-  /** Steps past reactions hung on the bubble's outer top corner. */
-  besideReactions?: boolean;
+export function BubbleHoverToolbar({ side, placement = 'side', open = false, marker, children }: {
+  side: 'left' | 'right';
+  /** `side` hangs outside a message bubble; `overlay` floats at top-right of a bare thread row. */
+  placement?: 'side' | 'overlay';
+  open?: boolean;
   /** A data attribute that names this toolbar for its caller's tests and checks. */
   marker?: `data-${string}`;
   children: ReactNode;
@@ -965,8 +999,12 @@ export function BubbleHoverToolbar({ side, open = false, besideReactions = false
   const left = side === 'left';
   return (
     <div data-chat-copy-exclude {...{ [SHARE_EXCLUDE_ATTR]: '' }} {...(marker ? { [marker]: '' } : {})} data-open={open ? '' : undefined}
-      className={cn('chat-bubble-toolbar pointer-events-none absolute top-0 z-raised w-max rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-0.5 opacity-0 transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] focus-within:pointer-events-auto focus-within:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 data-[open]:pointer-events-auto data-[open]:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100',
-        left ? 'right-full' : 'left-full', besideReactions ? (left ? 'mr-6' : 'ml-6') : (left ? 'mr-1.5' : 'ml-1.5'))}>
+      className={cn(
+        'chat-bubble-toolbar pointer-events-none absolute z-raised w-max rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-0.5 opacity-0 transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100',
+        placement === 'overlay'
+          ? 'chat-thread-hover-toolbar -top-2 right-0'
+          : cn('top-0', left ? 'right-full mr-1.5' : 'left-full ml-1.5'),
+      )}>
       {children}
     </div>
   );

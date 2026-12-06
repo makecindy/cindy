@@ -4,10 +4,11 @@ import {
   isPluginEngineProviderIdShape,
   isSubscriptionPoolProviderIdShape,
   isSubscriptionProvider,
+  type PluginEngineSessionAccountQuery,
   type SubscriptionAccountCommand,
   type SubscriptionSessionAccountQuery,
 } from '../../shared/subscriptionAccounts.js';
-import { PROVIDER_GROUP_STRATEGIES } from '../../shared/providerGroup.js';
+import { knownRouteStrategy } from '../../shared/routeStrategy.js';
 import { accountIdValid } from './store.js';
 import { GHOST_HARNESS_ACCOUNT_SECRET_MAX } from '@cindy/plugin-protocol';
 
@@ -26,11 +27,12 @@ function pluginLoginFields(value: Record<string, unknown>, providerId: string): 
 /** null when `raw` is not a session read; it never reaches the management command executor. */
 export function parseSubscriptionSessionAccountQuery(
   raw: unknown,
-): SubscriptionSessionAccountQuery | null {
+): SubscriptionSessionAccountQuery | PluginEngineSessionAccountQuery | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
   if (value.action !== 'session') return null;
-  if (!isSubscriptionProvider(value.providerId))
+  const pluginEngine = isPluginEngineProviderIdShape(value.providerId);
+  if (!isSubscriptionProvider(value.providerId) && !pluginEngine)
     throwIpcError('INVALID_PARAMS', 'Invalid subscription provider');
   const id = (key: 'sessionId' | 'nativeSessionId') => {
     const item = value[key];
@@ -43,6 +45,23 @@ export function parseSubscriptionSessionAccountQuery(
   const nativeSessionId = id('nativeSessionId');
   const legacyProviderId = value.legacyProviderId;
   const routeProviderId = value.routeProviderId;
+  const model = value.model;
+  if (model !== undefined && model !== null
+    && (typeof model !== 'string' || !model.trim() || model.length > 512))
+    throwIpcError('INVALID_PARAMS', 'Invalid subscription model');
+  if (pluginEngine) {
+    if (legacyProviderId !== undefined || routeProviderId !== undefined)
+      throwIpcError('INVALID_PARAMS', 'Invalid subscription route');
+    if (!sessionId && !nativeSessionId)
+      throwIpcError('INVALID_PARAMS', 'Invalid subscription session');
+    return {
+      action: 'session',
+      providerId: value.providerId as string,
+      ...(sessionId ? { sessionId } : {}),
+      ...(nativeSessionId ? { nativeSessionId } : {}),
+      ...(typeof model === 'string' ? { model } : {}),
+    };
+  }
   if (routeProviderId !== undefined && (!isSubscriptionPoolProviderIdShape(routeProviderId) || legacyProviderId !== undefined))
     throwIpcError('INVALID_PARAMS', 'Invalid subscription route');
   if (legacyProviderId !== undefined
@@ -51,13 +70,9 @@ export function parseSubscriptionSessionAccountQuery(
     throwIpcError('INVALID_PARAMS', 'Invalid legacy subscription provider');
   if (!sessionId && !nativeSessionId && !legacyProviderId && !routeProviderId)
     throwIpcError('INVALID_PARAMS', 'Invalid subscription session');
-  const model = value.model;
-  if (model !== undefined && model !== null
-    && (typeof model !== 'string' || !model.trim() || model.length > 512))
-    throwIpcError('INVALID_PARAMS', 'Invalid subscription model');
   return {
     action: 'session',
-    providerId: value.providerId,
+    providerId: value.providerId as 'anthropic' | 'openai',
     ...(sessionId ? { sessionId } : {}),
     ...(nativeSessionId ? { nativeSessionId } : {}),
     ...(typeof model === 'string' ? { model } : {}),
@@ -66,14 +81,15 @@ export function parseSubscriptionSessionAccountQuery(
   };
 }
 
-export function parseSubscriptionAccountCommand(raw: unknown): SubscriptionAccountCommand {
+export function parseSubscriptionAccountCommand(raw: unknown, localSettings = false): SubscriptionAccountCommand {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw))
     throwIpcError('INVALID_PARAMS', 'Invalid account command');
   const value = raw as Record<string, unknown>;
-  // Built-in providers own the CLI default login; detection, connecting and creating start there.
+  // Built-in providers own the CLI default login; detection and connecting start there.
+  // Creating a separate provider starts from a built-in provider or a multi-account plugin engine.
   // Other commands may name any provider that owns accounts (2026-11-13); the executing host
   // resolves it against its own records and rejects unknown ones.
-  const builtinOnly = value.action === 'preview' || value.action === 'connect' || value.action === 'create';
+  const builtinOnly = value.action === 'preview' || value.action === 'connect';
   if (builtinOnly ? !isSubscriptionProvider(value.providerId) : !isAccountProviderIdShape(value.providerId))
     throwIpcError('INVALID_PARAMS', 'Invalid subscription provider');
   const providerId = value.providerId as string;
@@ -85,7 +101,13 @@ export function parseSubscriptionAccountCommand(raw: unknown): SubscriptionAccou
       throwIpcError('INVALID_PARAMS', 'Invalid task');
     return { action: 'read', providerId, taskId: value.taskId };
   }
-  if (value.action === 'read') return { action: 'read', providerId };
+  if (value.action === 'read') {
+    if (localSettings && isPluginEngineProviderIdShape(providerId)
+      && (value.retryStatus === true || accountIdValid(value.retryStatus))) {
+      return { action: 'read', providerId, retryStatus: value.retryStatus };
+    }
+    return { action: 'read', providerId };
+  }
   if (value.action === 'preview' && isSubscriptionProvider(providerId)) return { action: 'preview', providerId };
   if (
     value.action === 'connect' &&
@@ -94,8 +116,8 @@ export function parseSubscriptionAccountCommand(raw: unknown): SubscriptionAccou
     (value.target === 'default' || value.target === 'new')
   )
     return { action: 'connect', providerId, loginKey, target: value.target };
-  if (value.action === 'create' && isSubscriptionProvider(providerId) && validLoginKey)
-    return { action: 'create', providerId, loginKey };
+  if (value.action === 'create' && (isSubscriptionProvider(providerId) || isPluginEngineProviderIdShape(providerId)) && validLoginKey)
+    return { action: 'create', providerId, loginKey, ...pluginLoginFields(value, providerId) };
   // Plugin engines may move their original login too: it is an ordinary account there.
   if (value.action === 'place' && accountIdValid(accountId)
     && (accountId !== 'default' || isPluginEngineProviderIdShape(providerId))
@@ -111,12 +133,20 @@ export function parseSubscriptionAccountCommand(raw: unknown): SubscriptionAccou
     return { action: 'cancel', providerId, loginKey };
   if (value.action === 'login' && accountIdValid(accountId) && validLoginKey)
     return { action: 'login', providerId, accountId, loginKey, ...pluginLoginFields(value, providerId) };
+  if (value.action === 'token-login' && accountIdValid(accountId) && validLoginKey)
+    return { action: 'token-login', providerId, accountId, loginKey };
+  if (value.action === 'token-remove' && accountIdValid(accountId))
+    return { action: 'token-remove', providerId, accountId };
   if (value.action === 'remove' && accountIdValid(accountId))
     return { action: 'remove', providerId, accountId };
+  if (value.action === 'reorder' && Array.isArray(value.accountIds) && value.accountIds.length > 1
+    && value.accountIds.length <= 512 && value.accountIds.every(accountIdValid)
+    && new Set(value.accountIds).size === value.accountIds.length)
+    return { action: 'reorder', providerId, accountIds: value.accountIds };
   if (value.action === 'configure') {
     if (
       value.strategy !== undefined &&
-      !PROVIDER_GROUP_STRATEGIES.includes(value.strategy as never)
+      !knownRouteStrategy(value.strategy)
     )
       throwIpcError('INVALID_PARAMS', 'Invalid strategy');
     if (accountId !== undefined && !accountIdValid(accountId))
@@ -137,19 +167,30 @@ export function parseSubscriptionAccountCommand(raw: unknown): SubscriptionAccou
       )
         throwIpcError('INVALID_PARAMS', 'Invalid account setting');
     }
+    let label: string | null | undefined;
+    if (value.label === null) label = null;
+    else if (value.label !== undefined) {
+      if (typeof value.label !== 'string') throwIpcError('INVALID_PARAMS', 'Invalid account name');
+      const trimmed = value.label.trim();
+      if (!trimmed || trimmed.length > 64 || /[\u0000-\u001F\u007F]/.test(trimmed))
+        throwIpcError('INVALID_PARAMS', 'Invalid account name');
+      label = trimmed;
+    }
     if (
       accountId === undefined &&
-      (value.paused !== undefined || value.limit !== undefined || value.weight !== undefined)
+      (value.paused !== undefined || value.limit !== undefined || value.weight !== undefined || label !== undefined)
     )
       throwIpcError('INVALID_PARAMS', 'Account required');
     return {
       action: 'configure',
       providerId,
       accountId,
-      strategy: value.strategy,
+      // Old controllers and scripts still send the four former names.
+      ...(value.strategy !== undefined ? { strategy: knownRouteStrategy(value.strategy)! } : {}),
       paused: value.paused,
       limit: value.limit,
       weight: value.weight,
+      ...(label !== undefined ? { label } : {}),
     } as SubscriptionAccountCommand;
   }
   throwIpcError('INVALID_PARAMS', 'Invalid account command');

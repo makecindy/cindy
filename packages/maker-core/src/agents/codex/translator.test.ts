@@ -3,7 +3,7 @@
  *
  * 覆盖 fix(desktop,maker-core): 远端 codex daemon 重启 / auth 状态异常的端到端恢复
  * 这一 commit 里 ❶+❹ 修法的核心 invariant (❶ 后经 issue #677 泛化):
- *   1. willRetry=true + transient (非 auth) → 第 1 次 silent; 同 turn 第 2 次透出
+ *   1. willRetry=true + transient (非 auth) → 同一段重试首次透出
  *      **一条**非终止提示 (#677 起不再限定 networkish pattern), 之后静默
  *   2. willRetry=true + auth 关键字 → push 第一条, 同 thread+turn 后续 dedupe
  *   3. willRetry=true + auth + 不同 turn → key reset, 又能 push
@@ -692,7 +692,7 @@ describe('translateErrorNotification', () => {
     expect(JSON.stringify(warnings)).not.toContain('secret-token');
     expect(warnings[0]).toMatchObject({ message: 'Authorization: [REDACTED]' });
   });
-  it('willRetry=true transient → silent (no event pushed)', async () => {
+  it('willRetry=true transient → one non-terminal progress event', async () => {
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
     translateErrorNotification(
@@ -701,7 +701,8 @@ describe('translateErrorNotification', () => {
       makeCtx(rt),
     );
     const events = await collect(q);
-    expect(events).toHaveLength(0);
+    expect(events).toHaveLength(1);
+    expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true });
   });
 
   it('willRetry=true + 401 → push first event', async () => {
@@ -1135,6 +1136,47 @@ describe('translateErrorNotification', () => {
     expect(classified.reason).toBeUndefined();
   });
 
+  it.each([
+    'stream disconnected before completion: stream closed before response.completed',
+    'The request failed during streaming.',
+  ])('classifies Codex stream-interrupt "%s" as upstream-stream-interrupted while preserving reconnect and HTTP 5xx handling', async message => {
+    const q = createAsyncQueue<AgentEvent>();
+    const error = {
+      message,
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } as never,
+    };
+    expect(classifyCodexError(error)).toMatchObject({
+      reason: 'upstream-stream-interrupted',
+      isCapacityError: false,
+      usageLimit: false,
+    });
+    translateErrorNotification(
+      { threadId: 't-sse', turnId: 'turn-sse', willRetry: false, error },
+      q,
+      makeCtx(newCodexRuntimeState()),
+    );
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({
+      type: 'error',
+      data: expect.objectContaining({
+        message: error.message,
+        reason: 'upstream-stream-interrupted',
+        isTerminal: true,
+        willRetry: false,
+      }),
+    })]);
+    // Reconnecting progress must stay on the live reconnect path, and explicit HTTP 502 stays network-recoverable.
+    expect(classifyCodexError({
+      message: `Reconnecting... 1/5 (${message})`,
+    }).reason).toBeUndefined();
+    const with502 = classifyCodexError({
+      message: error.message,
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } as never,
+    });
+    expect(with502.errorStatus).toBe(502);
+    expect(with502.reason).toBeUndefined();
+  });
+
   // #11032: native gateway status must survive the real notification translator;
   // details may contain credentials/user content and are never forwarded (unit).
   it.each(['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts'] as const)(
@@ -1165,6 +1207,24 @@ describe('translateErrorNotification', () => {
       expect(result.data).toEqual({ message: 'Reconnecting... 1/5', codexErrorInfo: 'responseStreamDisconnected' });
     },
   );
+
+  // Production error classification feeds both live errors and turn/completed.
+  // Native response.incomplete previously missed existing output-limit guidance.
+  // Minimal input: native's exact incomplete message; tier: unit (no IO).
+  it('preserves output truncation as output-limit without inventing usage or retrying', async () => {
+    const message = 'Incomplete response returned, reason: max_output_tokens';
+    const queue = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(makeParams({ message, willRetry: false }), queue, makeCtx(newCodexRuntimeState()));
+    expect(await collect(queue)).toMatchObject([{ type: 'error', data: {
+      message, reason: 'output-limit', isTerminal: true, willRetry: false,
+    } }]);
+    expect(classifyCodexError({ message }).data).not.toHaveProperty('outputLimit');
+    for (const other of ['max_output_tokens is not supported', 'Incomplete response returned, reason: content_filter',
+      'stream disconnected before completion', 'You have exceeded your quota']) {
+      expect(classifyCodexError({ message: other }).reason).not.toBe('output-limit');
+    }
+    expect(classifyCodexError({ message, codexErrorInfo: 'contextWindowExceeded' }).reason).toBe('context-overflow');
+  });
 
   it('classifyCodexError 把 contextWindowExceeded 与 overload 映射成稳定 reason', () => {
     expect(classifyCodexError({
@@ -1362,6 +1422,40 @@ describe('translateErrorNotification', () => {
     expect(events[0].data).not.toHaveProperty('usageLimit');
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：translateErrorNotification 在 willRetry=true 且携带 serverOverloaded 时首轮显示进行态，记录结构化日志并回调 onCapacityRetry 通知看门狗收紧超时。
+  // - Bug／规则依据：Codex 重试首轮若未走 Reconnecting... N/M 文案，旧实现仅丢弃并丢失 codexErrorInfo 日志，导致看门狗退回 120s 死等。
+  // - 现有覆盖缺口：相邻用例只验证不走 takeOver 且 UI 静默，未验证结构化日志字段与 onCapacityRetry 通知。
+  // - 最小失败输入：willRetry=true、codexErrorInfo='serverOverloaded'、message='Selected model is at capacity.'。
+  // - tier：unit；纯内存转译调用，毫秒级完成。
+  it('willRetry=true 的容量过载错误首轮显示重试进度并通知 onCapacityRetry 并记录 codexErrorInfo 与 reason', async () => {
+    const rt = newCodexRuntimeState();
+    const q = createAsyncQueue<AgentEvent>();
+    const warn = vi.fn();
+    const onCapacityRetry = vi.fn();
+    const ctx = makeCtx(rt);
+    translateErrorNotification(
+      makeParams({
+        willRetry: true,
+        message: 'Selected model is at capacity. Please try a different model.',
+        codexErrorInfo: 'serverOverloaded',
+      }),
+      q,
+      { ...ctx, log: { ...ctx.log, warn }, onCapacityRetry },
+    );
+    const events = await collect(q);
+    expect(events).toHaveLength(1);
+    expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true });
+    expect(onCapacityRetry).toHaveBeenCalledWith({ turnId: 'turn-a' });
+    expect(warn).toHaveBeenCalledWith(
+      'codex error (will retry)',
+      expect.objectContaining({
+        codexErrorInfo: 'serverOverloaded',
+        reason: 'upstream-overload',
+      }),
+    );
+  });
+
   it('对象形态的 codexErrorInfo 取单键作为 tag，且不误判成过载', async () => {
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
@@ -1458,7 +1552,8 @@ describe('translateErrorNotification', () => {
     const events = await collect(q);
     // 双层重试是反模式：server 说自己会重试时我们绝不插手。
     expect(takeOverCalled).toBe(false);
-    expect(events).toHaveLength(0);
+    expect(events).toHaveLength(1);
+    expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true });
   });
 
   it('非容量类的终止错误不触发接管', async () => {
@@ -1533,18 +1628,20 @@ describe('translateErrorNotification', () => {
     );
 
     const events = await collect(q);
-    expect(events).toHaveLength(0);
+    expect(events).toHaveLength(1);
+    expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true });
+    expect(JSON.stringify(events)).not.toContain('secret-token');
+    expect((events[0].data as { message: string }).message).not.toContain('1/5');
   });
 
-  it('willRetry=true 网络类错误同 turn 第 2 次 → 透出一条非终止提示,之后不再发', async () => {
+  it('willRetry=true 网络类错误同一段重试首次透出非终止提示，之后去重', async () => {
     const rt = newCodexRuntimeState();
     const ctx = makeCtx(rt);
     const q = createAsyncQueue<AgentEvent>();
     const message =
       'unexpected status 502 Bad Gateway: upstream unreachable: AggregateError, url: http://127.0.0.1:56928/responses';
-    // 第 1 次:单次抖动,不透出。
+    // 首次显示重试状态，后续相同通知合并。
     translateErrorNotification(makeParams({ willRetry: true, message }), q, ctx);
-    // 第 2 次:daemon 卡 retry-loop 的信号,透出一条(isTerminal:false,不结束 turn)。
     translateErrorNotification(makeParams({ willRetry: true, message }), q, ctx);
     // 第 3、4 次:同 turn 已透出过,防风暴不再发。
     translateErrorNotification(makeParams({ willRetry: true, message }), q, ctx);
@@ -1585,7 +1682,7 @@ describe('translateErrorNotification', () => {
     expect(events).toHaveLength(2);
   });
 
-  it('willRetry=true 非网络非 auth 错误 → 第 2 次同样透出一条(issue #677 泛化),之后静默', async () => {
+  it('willRetry=true 非网络非 auth 错误 → 首次同样透出一条(issue #677 泛化),之后静默', async () => {
     // #677 之前只透 networkish pattern; 但 "rate limit backing off" / 403 /
     // websocket unreachable 这类持续性重试同样是「daemon 空转」信号, 用户必须
     // 能看到一条非终止提示。终局收口由 TurnRetryTracker 升级负责 (不在这里)。
@@ -1605,7 +1702,7 @@ describe('translateErrorNotification', () => {
     expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true });
   });
 
-  it('willRetry=true 远端后端不可达文案 (403 / websocket unreachable) → 第 2 次透出提示', async () => {
+  it('willRetry=true 远端后端不可达文案 (403 / websocket unreachable) → 首次透出提示', async () => {
     // issue #677 的原始断链面: 这两类文案不匹配旧的 networkish pattern,
     // 远端 daemon retry-loop 时 UI 一条事件都收不到。
     const rt = newCodexRuntimeState();
@@ -2239,6 +2336,114 @@ describe('translateItemNotification collabAgentToolCall', () => {
       expect(events[0].data).toMatchObject({ toolUseId: `${tool}-1`, toolName: `collab:${tool}` });
     },
   );
+
+  it('resolves active subagent names for empty-receiver V2 collab:wait and substitutes names in agentsStates', async () => {
+    const rt = newCodexRuntimeState();
+    const q = createAsyncQueue<AgentEvent>();
+    const ctx = makeCtx(rt);
+
+    // Spawn two V2 subagents via subAgentActivity(started)
+    translateItemNotification('started', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'subAgentActivity',
+        id: 'spawn-1',
+        kind: 'started',
+        agentThreadId: '019d8f44-1111-7222-8333-444444444444',
+        agentPath: '/root/scout',
+      },
+    }, q, ctx);
+    translateItemNotification('started', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'subAgentActivity',
+        id: 'spawn-2',
+        kind: 'started',
+        agentThreadId: '019d8f44-2222-7222-8333-444444444444',
+        agentPath: '/root/reviewer',
+      },
+    }, q, ctx);
+
+    // V2 wait_agent arrives with empty receiverThreadIds and empty agentsStates
+    translateItemNotification('started', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'collabAgentToolCall',
+        id: 'wait-1',
+        tool: 'wait',
+        status: 'inProgress',
+        senderThreadId: 'root-1',
+        receiverThreadIds: [],
+        agentsStates: {},
+      },
+    }, q, ctx);
+    translateItemNotification('completed', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'collabAgentToolCall',
+        id: 'wait-1',
+        tool: 'wait',
+        status: 'completed',
+        senderThreadId: 'root-1',
+        receiverThreadIds: [],
+        agentsStates: {},
+      },
+    }, q, ctx);
+
+    // sendInput targeting a known thread resolves name and substitutes it in agentsStates
+    translateItemNotification('completed', {
+      threadId: 'root-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'collabAgentToolCall',
+        id: 'send-1',
+        tool: 'sendInput',
+        status: 'completed',
+        senderThreadId: 'root-1',
+        receiverThreadIds: ['019d8f44-1111-7222-8333-444444444444'],
+        prompt: 'Check edge cases',
+        agentsStates: {
+          '019d8f44-1111-7222-8333-444444444444': { status: 'done' },
+        },
+      },
+    }, q, ctx);
+
+    const events = await collect(q);
+    const waitToolUse = events.find(
+      (event) => event.type === 'tool_use' && (event.data as { toolUseId?: string }).toolUseId === 'wait-1',
+    );
+    expect(waitToolUse?.data).toMatchObject({
+      toolName: 'collab:wait',
+      input: {
+        targets: ['scout', 'reviewer'],
+        targetCount: 2,
+      },
+    });
+    const waitResultFull = events.find(
+      (event) => event.type === 'tool_result_full' && (event.data as { toolUseId?: string }).toolUseId === 'wait-1',
+    );
+    expect(waitResultFull?.data).toMatchObject({ fullText: '', isError: false });
+
+    const sendToolUse = events.find(
+      (event) => event.type === 'tool_use' && (event.data as { toolUseId?: string }).toolUseId === 'send-1',
+    );
+    expect(sendToolUse?.data).toMatchObject({
+      toolName: 'collab:sendInput',
+      input: {
+        targets: ['scout'],
+        targetCount: 1,
+        prompt: 'Check edge cases',
+      },
+    });
+    const sendResultFull = events.find(
+      (event) => event.type === 'tool_result_full' && (event.data as { toolUseId?: string }).toolUseId === 'send-1',
+    );
+    expect(sendResultFull?.data).toMatchObject({ fullText: 'scout: done', isError: false });
+  });
 });
 
 describe('translateItemNotification subAgentActivity', () => {
@@ -3357,5 +3562,193 @@ describe('codex speed around unpaired output and human waits', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// 测试价值：依据 Codex 0.156.0 新增 CodexErrorInfo 变体与供应商安全拦截不换号换模型的契约；此前未识别 misalignmentPolicyViolation、
+// rateLimitExceeded 及文本/JSON 安全拦截，会把安全拦截漏标 reason 或混入 usageLimit/model_unavailable；
+// 生产入口 classifyCodexError；最小失败输入为 misalignmentPolicyViolation、cyberPolicy、safety_violation 与 rateLimitExceeded；tier: unit。
+describe('classifyCodexError safety refusal and 0.156 error tags', () => {
+  it.each([
+    ['cyberPolicy tag', { message: 'Request blocked', codexErrorInfo: 'cyberPolicy' as CodexErrorInfo }],
+    ['misalignmentPolicyViolation tag', { message: 'Request blocked', codexErrorInfo: 'misalignmentPolicyViolation' as CodexErrorInfo }],
+    ['OpenAI safety_violation JSON', { message: '{"error":{"code":"safety_violation","message":"Blocked"}}', codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } } as CodexErrorInfo }],
+    ['OpenAI usage policy text', { message: 'Your prompt was flagged as potentially violating our usage policy.', codexErrorInfo: 'badRequest' as CodexErrorInfo }],
+  ])('classifies %s as provider-safety-refusal without usageLimit or capacity retry', (_label, input) => {
+    const classified = classifyCodexError(input);
+    expect(classified.reason).toBe('provider-safety-refusal');
+    expect(classified.usageLimit).toBe(false);
+    expect(classified.isCapacityError).toBe(false);
+    expect(classified.data).toMatchObject({
+      reason: 'provider-safety-refusal',
+    });
+    expect(classified.data).not.toHaveProperty('usageLimit');
+  });
+
+  it('keeps rateLimitExceeded distinct from model_unavailable and preserves its structured tag', () => {
+    const classified = classifyCodexError({
+      message: 'HTTP 429 Too Many Requests: rate limit exceeded',
+      codexErrorInfo: 'rateLimitExceeded',
+    });
+    expect(classified.reason).toBeUndefined();
+    expect(classified.usageLimit).toBe(true);
+    expect(classified.errorStatus).toBe(429);
+    expect(classified.data).toMatchObject({
+      codexErrorInfo: 'rateLimitExceeded',
+      errorStatus: 429,
+      usageLimit: true,
+    });
+  });
+
+  it('attaches refusalCategory when classifying a provider safety refusal envelope', () => {
+    const classified = classifyCodexError({
+      message: "API Error: Opus 5.5's safeguards flagged this message. Details: [reasoning_extraction]",
+    });
+    expect(classified.reason).toBe('provider-safety-refusal');
+    expect(classified.data).toMatchObject({
+      reason: 'provider-safety-refusal',
+      refusalCategory: 'reasoning_extraction',
+    });
+  });
+});
+describe('translateItemNotification clock.sleep', () => {
+  // Codex native `clock.sleep` items surface as visible wait steps (tool_use + tool_result)
+  // without spurious unhandled-item warnings, while unknown item types still warn.
+  it('emits paired tool_use/tool_result events for clock.sleep and still warns on unknown types', async () => {
+    const rt = newCodexRuntimeState();
+    const q = createAsyncQueue<AgentEvent>();
+    const warnings: Array<{ message: string; data?: unknown }> = [];
+    const ctx = {
+      rt,
+      log: {
+        info: (): void => undefined,
+        error: (): void => undefined,
+        debug: (): void => undefined,
+        warn: (message: string, data?: unknown): void => { warnings.push({ message, data }); },
+      },
+    };
+
+    translateItemNotification('started', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-1', durationMs: 45_000 },
+    } as never, q, ctx);
+    translateItemNotification('completed', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-1', durationMs: 45_000 },
+    } as never, q, ctx);
+    // Completed without a prior started phase still emits a paired tool_use before tool_result.
+    translateItemNotification('completed', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-2' },
+    } as never, q, ctx);
+    // Updated-first sleep surfaces immediately; later duration refreshes the same toolUseId in-place.
+    translateItemNotification('updated', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-3' },
+    } as never, q, ctx);
+    translateItemNotification('updated', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-3', durationMs: 30_000 },
+    } as never, q, ctx);
+    translateItemNotification('completed', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-3' },
+    } as never, q, ctx);
+    // Bare started followed by duration arriving only on completed refreshes tool_use before tool_result.
+    translateItemNotification('started', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-4' },
+    } as never, q, ctx);
+    translateItemNotification('completed', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-4', durationMs: 15_000 },
+    } as never, q, ctx);
+
+    expect(warnings).toEqual([]);
+    expect(await collect(q)).toEqual([
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-1', toolName: 'sleep', input: { durationMs: 45_000 } },
+      },
+      {
+        type: 'tool_result_full',
+        source: 'codex',
+        data: { toolUseId: 'sleep-1', fullText: '', isError: false },
+      },
+      {
+        type: 'tool_result',
+        source: 'codex',
+        data: { toolUseIds: ['sleep-1'], summary: '45s' },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-2', toolName: 'sleep', input: {} },
+      },
+      {
+        type: 'tool_result_full',
+        source: 'codex',
+        data: { toolUseId: 'sleep-2', fullText: '', isError: false },
+      },
+      {
+        type: 'tool_result',
+        source: 'codex',
+        data: { toolUseIds: ['sleep-2'], summary: 'done' },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-3', toolName: 'sleep', input: {} },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-3', toolName: 'sleep', input: { durationMs: 30_000 } },
+      },
+      {
+        type: 'tool_result_full',
+        source: 'codex',
+        data: { toolUseId: 'sleep-3', fullText: '', isError: false },
+      },
+      {
+        type: 'tool_result',
+        source: 'codex',
+        data: { toolUseIds: ['sleep-3'], summary: '30s' },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-4', toolName: 'sleep', input: {} },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-4', toolName: 'sleep', input: { durationMs: 15_000 } },
+      },
+      {
+        type: 'tool_result_full',
+        source: 'codex',
+        data: { toolUseId: 'sleep-4', fullText: '', isError: false },
+      },
+      {
+        type: 'tool_result',
+        source: 'codex',
+        data: { toolUseIds: ['sleep-4'], summary: '15s' },
+      },
+    ]);
+
+    // 声明 sleep 不能变成「静音一切未知类型」: 真未知的 item 仍要留警告。
+    translateItemNotification('started', { threadId: 't1', turnId: 'turn-a',
+      item: { type: 'notARealCodexItem', id: 'mystery' } } as never, q, ctx);
+    expect(warnings).toMatchObject([{ message: 'unhandled item type', data: { itemType: 'notARealCodexItem' } }]);
   });
 });

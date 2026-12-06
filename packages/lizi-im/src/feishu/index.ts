@@ -55,16 +55,21 @@ const CONNECTED_FLUSH_RETRY_DELAYS_MS = [100, 300, 900, 2700] as const;
 
 export interface FeishuIMOptions {
   /**
-   * 凭证与 TOFU 主人在 host.secrets 里的键名前缀。缺省为空 = 设置页那份个人 bot
+   * 凭证与 TOFU 用户在 host.secrets 里的键名前缀。缺省为空 = 设置页那份个人 bot
    * 的历史键名(同时登记为默认作用域); 伙伴自有连接各给一个前缀, 多份实例互不读写。
    */
   secretKeyPrefix?: string;
   /** 是否注册 `feishuBot:*` 设置卡 IPC 并广播状态(缺省 true; 第二份实例必须关掉)。 */
   ipc?: boolean;
-  /** 允许非主人的群 @ 进业务层；私聊只认已绑定主人，命令仍只认主人。 */
-  guests?: boolean;
+  /**
+   * 允许非本人的群 @ 进业务层；私聊只认已绑定用户，命令仍只认绑定用户。函数形式按群现读（个人机器人的
+   * 「群成员也能提问」）。
+   */
+  guests?: boolean | ((chatId: string) => boolean);
   /** Process-local notice ownership; secondary hosts may chat without announcing global presence. */
   shouldAnnounceLifecycle?: () => boolean;
+  /** Remove credentials and platform text from REST SDK failures before they escape. */
+  redactRestErrors?: boolean;
 }
 
 export class FeishuIM extends BaseIM implements ChannelIM {
@@ -103,8 +108,9 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       log: this.log,
       secretKeyPrefix: options.secretKeyPrefix ?? '',
       ipc: options.ipc !== false,
-      guests: options.guests === true,
+      ...(options.guests !== undefined ? { guests: options.guests } : {}),
       shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
+      redactRestErrors: options.redactRestErrors,
     });
     // 设置页那份(无前缀、带 IPC)就是默认作用域: 单测直接调模块函数、Electron IPC 进来
     // 没有作用域时都落在它上面。
@@ -409,6 +415,11 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     }
   }
 
+  /** Stop the socket while retaining this instance's message subscriptions. */
+  async pause(): Promise<void> {
+    await wsClient.stop({ announceOffline: false, reason: 'host-pause' });
+  }
+
   async dispose(): Promise<void> {
     this.log.info('dispose');
     this.disposed = true;
@@ -433,8 +444,8 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   }
 
   /** Re-negotiate Feishu permissions while preserving credentials and TOFU owner. */
-  reconnect(): Promise<{ verdict: 'connected' | 'conflict' | 'error' }> {
-    return reconnectSavedCredentials();
+  reconnect(assertWritable?: () => void): Promise<{ verdict: 'connected' | 'conflict' | 'error' }> {
+    return reconnectSavedCredentials(assertWritable);
   }
 
   /**
@@ -445,20 +456,20 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     appId: string;
     appSecret: string;
     service: 'feishu' | 'lark';
-    /** 已知主人(把个人 bot 移给伙伴时沿用原主人, 不再等首个私聊者认定)。 */
+    /** 已知用户(把个人 bot 移给伙伴时沿用原用户, 不再等首个私聊者认定)。 */
     ownerOpenId?: string;
-  }): Promise<{ verdict: 'connected' | 'conflict' | 'error' | 'pending' }> {
+  }, assertWritable?: () => void): Promise<{ verdict: 'connected' | 'conflict' | 'error' | 'pending' }> {
     return saveAndConnect(
       creds.appId,
       creds.appSecret,
       creds.service,
-      creds.ownerOpenId ? { replacementOwnerOpenId: creds.ownerOpenId } : {},
+      { replacementOwnerOpenId: creds.ownerOpenId, assertWritable },
     );
   }
 
-  /** 断开并清除全部凭证与 TOFU 主人(与设置卡 `feishuBot:clear` 同一条路径)。 */
-  clearCredentials(): Promise<void> {
-    return clearAndDisconnect();
+  /** 断开并清除全部凭证与 TOFU 用户(与设置卡 `feishuBot:clear` 同一条路径)。 */
+  clearCredentials(assertWritable?: () => void): Promise<void> {
+    return clearAndDisconnect(assertWritable);
   }
 
   // ── inbound subscriptions ───────────────────────────────────────────────────
@@ -466,6 +477,12 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   onMessage(handler: (e: IMMessageEvent) => void): () => void {
     feishuEvents.on('message', handler);
     return () => feishuEvents.off('message', handler);
+  }
+
+  onTaskCardAction(handler: (event: import('./taskCardAction.js').FeishuTaskCardAction) => void): () => void {
+    const bus = this.scope.events;
+    bus.on('taskCard', handler);
+    return () => { bus.off('taskCard', handler); };
   }
 
   onCardAction(handler: (e: IMCardActionEvent) => void): () => void {
@@ -476,6 +493,12 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   onStatusChange(handler: (s: IMStatus) => void): () => void {
     feishuEvents.on('imStatus', handler);
     return () => feishuEvents.off('imStatus', handler);
+  }
+
+  onSettingsStateChange(handler: () => void): () => void {
+    const bus = this.scope.events;
+    bus.on('status', handler);
+    return () => { bus.off('status', handler); };
   }
 
   // ── outbound ────────────────────────────────────────────────────────────────
@@ -685,6 +708,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
 
   getPendingOpenerTrigger(userId: string): string | undefined {
     return outbound.getOpenerTrigger(userId);
+  }
+
+  routesOwnerDmCard(userId: string): boolean {
+    return outbound.routesOwnerDmCard(userId);
   }
 
   async sendInteractiveCard(
@@ -972,6 +999,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   }
 
   /** 当前连接的 bot app_id(未连接为 null)。 */
+  cardBindingGeneration(create = false): string | null {
+    return storage.cardBindingGeneration(create);
+  }
+
   getBotAppId(): string | null {
     return wsClient.getCurrentBotAppId();
   }

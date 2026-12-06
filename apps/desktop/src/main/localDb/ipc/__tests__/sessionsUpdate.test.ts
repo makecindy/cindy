@@ -4,8 +4,9 @@ import { configureOwnerContext } from '../../../ownerContext.js';
 import { _setStoreForTests } from '../../../worktree/worktreeStore.js';
 import { registerMakerSessionCreateHandler } from '../../../maker-ipc/sessionCreateHandler';
 import { MAKER_INVOKE } from '../../../maker-ipc/channels';
-import { withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
+import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
 import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
+import { createUserSession } from '../createUserSession';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/types';
 /**
  * sessionsUpdate.test.ts — `local-db:sessions:update` handler 集成接线。
@@ -18,7 +19,7 @@ import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/ty
  * 通过 mock electron ipcMain 捕获真实 handler + 内存 sqlite 全列 sessions 表做集成断言。
  */
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, readdir, rm } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -26,8 +27,12 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { InvokeResultPayload } from '@cindy/device-link';
+import { isAutoResumeFailureSupersededBySession } from '@cindy/maker-shared/schedule-model';
 
-import { messages, recentWorkdirs, sessions } from '../../schema';
+import * as schema from '../../schema';
+import type { DbClient } from '../../client/DbClient';
+import { createDrizzleProxy } from '../../client/drizzleProxy';
+import { createDbClientForHandle } from '../../client/createDbClientForHandle';
 import { tx as runDbTransaction } from '../../worker/opHandlers/tx';
 import type { SessionRouteLock } from '../../sessionRouteLock';
 import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir';
@@ -37,6 +42,8 @@ import {
   readSessionContextWindowBudget,
   writeSessionContextWindowBudget,
 } from '../../../maker-host/session-context-budget-store.js';
+
+const { messages, recentWorkdirs, sessions } = schema;
 
 type SessionRouteLockMock = SessionRouteLock &
   MockInstance<(sessionId: string, task: () => Promise<unknown>) => Promise<unknown>>;
@@ -91,6 +98,9 @@ const h = vi.hoisted(() => ({
   ),
   captureOwnerScope: false,
   ownerCurrent: true,
+  ownerGeneration: 1,
+  userId: undefined as string | undefined,
+  clientEpoch: 1,
   requestRecycle: vi.fn(async () => undefined),
   routeLock: vi.fn(async <T>(_sessionId: string, task: () => Promise<T>): Promise<T> =>
     task(),
@@ -123,6 +133,7 @@ vi.mock('@cindy/maker-core/pi-subagent-runs', () => ({
 vi.mock('../../../appSessionState', () => ({
   activeOwnerScopeKey: () => 'owner-a',
   isAppSessionBoundaryPending: () => false,
+  getDataOwnerLifetime: () => 1,
   getActiveAppSession: () => ({ dataOwnerId: 'owner-a', generation: 1 }),
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
   ownerScopedUserDataPath: (...parts: string[]) => path.join(h.userDataDir!, ...parts),
@@ -153,23 +164,34 @@ vi.mock('../../../device-link/sharedTaskRuntime.js', () => ({
 vi.mock('../recentWorkdirs', () => ({ touchRecentWorkdir: h.touchRecentWorkdir }));
 vi.mock('../../../device-link/broadcast-tap.js', () => ({
   captureDataOwnerBroadcastScope: vi.fn(() =>
-    h.captureOwnerScope ? { ownerStamp: { dataOwnerId: 'owner-a', generation: 1 } } : null,
+    h.captureOwnerScope ? { ownerScopeKey: `owner-a:${h.ownerGeneration}` } : null,
   ),
   getSafeDataOwnerPushStamp: vi.fn(() => undefined),
-  isDataOwnerBroadcastScopeCurrent: vi.fn(() => h.ownerCurrent),
+  isDataOwnerBroadcastScopeCurrent: vi.fn((scope: { ownerScopeKey?: string }) =>
+    h.ownerCurrent && scope.ownerScopeKey === `owner-a:${h.ownerGeneration}`),
   tapWindowBroadcast: h.tapWindowBroadcast,
 }));
 vi.mock('../../../sessionTaskSummary.js', () => ({
+  backfillPinnedSessionSummaries: vi.fn(),
   maybeGenerateSessionTaskSummary: h.summarizeSession,
   setPinnedSectionCardMode: h.setPinnedSectionCardMode,
+}));
+vi.mock('../../../maker-ipc/register.js', () => ({
+  getHandoffProvisioningService: () => undefined,
 }));
 vi.mock('../../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
   isTrustedAppRendererWindow: (w: { trusted?: boolean; isDestroyed: () => boolean }) =>
     !w.isDestroyed() && w.trusted !== false,
 }));
-vi.mock('../../agentIslandSessionPatch', () => ({ notifyAgentIslandSessionPatch: vi.fn() }));
-vi.mock('../../../messagePersistBroadcaster.desktop', () => ({ noteSessionClearBoundary: vi.fn() }));
+vi.mock('../../agentIslandSessionPatch', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../agentIslandSessionPatch')>(),
+  notifyAgentIslandSessionPatch: vi.fn(),
+}));
+vi.mock('../../../messagePersistBroadcaster.desktop', () => ({
+  noteSessionClearBoundary: vi.fn(),
+  backgroundTurnPredatesSessionClear: vi.fn(() => false),
+}));
 vi.mock('../../toolResultCompaction.js', () => ({
   compactSessionToolResultsBestEffort: h.compactSessionToolResultsBestEffort,
 }));
@@ -201,7 +223,15 @@ vi.mock('../../../maker-host/session-context-budget-store.js', async (importOrig
 });
 
 import { PendingCredentialSwitchService } from '../../../maker-ipc/pendingCredentialSwitch.js';
-import { createSessionRuntimeCleanup, createSessionRuntimeProjection, createSessionRuntimeProjector } from '../../../maker-ipc/sessionRuntimeProjection.js';
+import {
+  createRetireScheduledBaseline,
+  createSessionRuntimeCleanup,
+  createSessionRuntimeProjection,
+  createSessionRuntimeProjector,
+  createUpdateScheduledPreference,
+} from '../../../maker-ipc/sessionRuntimeProjection.js';
+import { projectModelGroupSessionBinding } from '../../../model-groups/sessionBindings.js';
+import { readAgentSwitchSessionRow } from '../../../maker-ipc/agentSwitchDepsCore.js';
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../../maker-ipc/sessionRuntimeControl.js';
 
 import {
@@ -210,6 +240,7 @@ import {
   deleteBotProfileAndDetachSessionsInDb,
   patchSessionMetaInDb,
   promoteSideChatLeadInDb,
+  renameSessionTitlesInDb,
   setSideChatArchiveCleanup,
   restoreArchivedSessionForSend,
   persistSessionFields,
@@ -223,7 +254,13 @@ import {
   touchUserSendInDb,
   touchSessionActivityInDb,
 } from '../sessions';
-import { markSessionTurnEnded, drainSessionActiveTurnWrites, beginSessionTurnEndedSuppression } from '../../sessionActiveTurn';
+import {
+  beginSessionTurnEndedSuppression,
+  drainSessionActiveTurnWrites,
+  markSessionSilentContinuationStarted,
+  markSessionTurnEnded,
+  markSessionTurnEndedAfterBarrier,
+} from '../../sessionActiveTurn';
 import {
   clearAllSessionAttention,
   getAttentionCount,
@@ -234,9 +271,13 @@ import { setSessionRouteLockImplementation } from '../../sessionRouteLock';
 import { setSessionRestoreObserver } from '../../sessionRestoreRetention';
 import { assertTrustedAppRendererEvent } from '../../../security/trustedAppRenderer.js';
 import { createRemoteSessionsStatusSetter } from '../../../mcp-integrations/sessionStatusRemote.js';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../archiveBusyGuard.js';
 import * as sessionQueries from '../../sessionQueries';
 import { getDbClient } from '../../client/current';
 import { sessionToCamel, setSessionRuntimeProjector } from '../../mapper';
+import { readSessionInboxFacts } from '../../sessionInboxFacts';
+import { keepInboxCountedTasks, projectHostTaskActivity } from '../../../device-link/taskActivity';
+import type { AgentIslandSessionSnapshot } from '../../../../shared/agentIsland';
 
 function createDb(): void {
   const sqlite = new Database(':memory:');
@@ -244,6 +285,7 @@ function createDb(): void {
   sqlite.exec(`
     CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
     CREATE TABLE bot_profiles(id TEXT, status TEXT, hidden_at INTEGER);
+    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);
     CREATE TABLE task_tags (
       id TEXT PRIMARY KEY NOT NULL,
       name TEXT NOT NULL,
@@ -261,9 +303,12 @@ function createDb(): void {
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New CCS',
+      title_source TEXT,
+      im_channel TEXT,
       working_dir TEXT,
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
       scheduled_model_baseline TEXT,
+      pending_model_choice TEXT,
       effort TEXT NOT NULL DEFAULT 'high',
       permission_mode TEXT NOT NULL DEFAULT 'ask',
       status TEXT NOT NULL DEFAULT 'active',
@@ -279,7 +324,7 @@ function createDb(): void {
       context_window_runtime INTEGER,
       fast_mode INTEGER NOT NULL DEFAULT 0,
       cleared_at INTEGER,
-      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER,
+      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, inbox_handled_at INTEGER,
       hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
@@ -304,6 +349,7 @@ function createDb(): void {
       remote_host_id TEXT,
       agent_device_id TEXT,
       orca_remote_lead TEXT,
+      created_by_session TEXT,
       codex_history_has_product_prompt INTEGER,
       codex_plan_json TEXT,
       im_bot_context_id TEXT,
@@ -338,7 +384,7 @@ function createDb(): void {
       rewind_at INTEGER
     );
     CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
-    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT);
+    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT);
     CREATE TABLE recent_workdirs (
       path TEXT PRIMARY KEY NOT NULL,
       last_used_at INTEGER NOT NULL
@@ -393,6 +439,38 @@ async function invokeCreate(body: Record<string, unknown>): Promise<unknown> {
   return handler({ sender: { id: 7 } }, body);
 }
 
+it('rejects an interrupted-alert read from a retired owner and allows a fresh read to find the alert', async () => {
+  h.captureOwnerScope = true;
+  h.sqlite!.prepare('UPDATE sessions SET active_turn_started_at = ? WHERE id = ?').run(1000, 'cc-local');
+  const handler = h.handlers.get('local-db:sessions:interrupted-pending')!;
+  const staleRead = handler({});
+  h.ownerCurrent = false;
+  await expect(staleRead).rejects.toThrow('[PRECONDITION_FAILED]');
+
+  h.ownerCurrent = true;
+  await expect(handler({})).resolves.toEqual(['cc-local']);
+});
+
+it('rejects stale reads without a newer owner generation joining their flights', async () => {
+  h.captureOwnerScope = true;
+  h.userId = 'owner-a';
+  const list = h.handlers.get('local-db:sessions:list')!;
+  const getMany = h.handlers.get('local-db:sessions:get-many')!;
+  const get = h.handlers.get('local-db:sessions:get')!;
+  const staleList = list({}, 20, 'active');
+  const staleBatch = getMany({}, ['cc-local']);
+  const staleDetail = get({}, 'cc-local');
+  h.ownerGeneration += 1;
+  await Promise.all([
+    expect(staleList).rejects.toThrow('[PRECONDITION_FAILED]'),
+    expect(staleBatch).rejects.toThrow('[PRECONDITION_FAILED]'),
+    expect(staleDetail).rejects.toThrow('[PRECONDITION_FAILED]'),
+    expect(list({}, 20, 'active')).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ id: 'cc-local' })])),
+    expect(getMany({}, ['cc-local'])).resolves.toEqual([expect.objectContaining({ id: 'cc-local' })]),
+    expect(get({}, 'cc-local')).resolves.toMatchObject({ id: 'cc-local' }),
+  ]);
+});
+
 beforeEach(() => {
   // Exercise the real worktree lookup without constructing electron-store in this Node fixture.
   // Each case owns its registry; the separate safe-directory cleanup store is never used here.
@@ -412,6 +490,8 @@ beforeEach(() => {
   h.touchRecentWorkdir.mockImplementation(async () => true);
   h.captureOwnerScope = false;
   h.ownerCurrent = true;
+  h.ownerGeneration = 1;
+  h.userId = undefined;
   h.requestRecycle.mockResolvedValue(undefined);
   h.handlers.clear();
   h.windows = [];
@@ -457,6 +537,58 @@ afterEach(async () => {
     rmSync(dir, { recursive: true, force: true });
     h.userDataDir = null;
   }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：经 createUserSession 验证延迟创建在模型准入期间被取消时，assertCurrent 阻止最终
+//   SQLite INSERT 落库且不触发 notifyPluginSessionCreated。
+// - Bug／规则依据：docs/dev-rules/protocol-compatibility/agent-prewarm-and-remote-send-path.md（延迟创建须受既有创建取消围栏约束）。
+// - 现有覆盖缺口：原有用例未测 createUserSession 的 assertCurrent 在模型准入完成后拦截最终写库。
+// - 最小失败输入：model admission 回调里翻转取消态，随后调用真实 createUserSession。
+// - tier：unit（内存 SQLite fixture）。
+it('does not persist a deferred dialogue cancelled while model admission was pending', async () => {
+  let current = true;
+  setSessionOpeningModelAdmission(async body => { current = false; return body; });
+  const notify = vi.fn();
+  await expect(createUserSession({ id: 'cancelled-dialogue', agentKind: 'codex', model: 'gpt-5.4', workspaceKind: 'dialogue' }, {
+    senderId: 0,
+    userDataDir: h.userDataDir!,
+    notifyPluginSessionCreated: notify,
+    assertCurrent: () => { if (!current) throw new Error('creation cancelled'); },
+  })).rejects.toThrow('creation cancelled');
+  expect(h.sqlite!.prepare('SELECT id FROM sessions WHERE id = ?').get('cancelled-dialogue')).toBeUndefined();
+  expect(notify).not.toHaveBeenCalled();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：经 createUserSession 验证远程延迟创建传入 ignoreLocalDraftDefaults: true 时，
+//   模型准入收到 sourceSessionId=null（不回退本机 New Maker 草稿），且 resolveContextWindow 与
+//   local-db:sessions:get 一致投影 contextWindow；未传该标记时保持原 undefined 语义。
+// - Bug／规则依据：docs/dev-rules/protocol-compatibility/agent-prewarm-and-remote-send-path.md（手机默认路由不得被电脑本地草稿劫持，返回投影含 contextWindow）。
+// - 现有覆盖缺口：原有用例未覆盖 ignoreLocalDraftDefaults 隔离本机草稿与 resolveContextWindow 投影。
+// - 最小失败输入：同一模型下传/不传 ignoreLocalDraftDefaults 调用真实 createUserSession。
+// - tier：unit（内存 SQLite fixture）。
+it('isolates deferred mobile dialogue admission from local draft defaults and projects contextWindow', async () => {
+  const seenSources: Array<string | null | undefined> = [];
+  setSessionOpeningModelAdmission(async (body, sourceSessionId) => {
+    seenSources.push(sourceSessionId);
+    return body;
+  });
+  const remoteRow = await createUserSession({ id: 'remote-default-dialogue', agentKind: 'cc', model: 'claude-sonnet-4-6', workspaceKind: 'dialogue' }, {
+    senderId: 0,
+    userDataDir: h.userDataDir!,
+    notifyPluginSessionCreated: vi.fn(),
+    ignoreLocalDraftDefaults: true,
+    resolveContextWindow: () => 200_000,
+  });
+  const localRow = await createUserSession({ id: 'local-default-dialogue', agentKind: 'cc', model: 'claude-sonnet-4-6', workspaceKind: 'dialogue' }, {
+    senderId: 7,
+    userDataDir: h.userDataDir!,
+    notifyPluginSessionCreated: vi.fn(),
+  });
+  expect(seenSources).toEqual([null, undefined]);
+  expect(remoteRow.contextWindow).toBe(200_000);
+  expect(localRow.contextWindow).toBe(0);
 });
 
 // Unit: host IPC preserves durable history and only stops the validated linked task.
@@ -512,7 +644,7 @@ it.each(['local', 'device-link'])('stops an ordinarily archived follow-up on exp
     UPDATE sessions SET source = 'side-chat', parent_session_id = 'cc-local',
       side_chat_promoted = 1, orca_role = 'lead' WHERE id = 'codex-local';
     INSERT INTO orca_teams VALUES ('team', 'codex-local', 'active');
-    INSERT INTO orca_workers VALUES ('worker', 'team');
+    INSERT INTO orca_workers (id, team_id) VALUES ('worker', 'team');
   `);
   Object.assign(h.client!, { tx: async (name: string, args: unknown) => runDbTransaction(h.sqlite!, { name, args }) });
   const status = () => h.sqlite!.prepare("SELECT status FROM orca_teams WHERE id = 'team'").pluck().get();
@@ -574,7 +706,7 @@ it('makes a follow-up independently visible only when its worker exists', async 
   const read = () => h.handlers.get('local-db:sessions:get')!({}, 'codex-local');
   await promoteSideChatLeadInDb('codex-local', 'team', 'worker');
   expect(await read()).toMatchObject({ source: 'side-chat', sdkSessionId: 'native-fork' });
-  h.sqlite!.exec("INSERT INTO orca_workers VALUES ('worker', 'team')");
+  h.sqlite!.exec("INSERT INTO orca_workers (id, team_id) VALUES ('worker', 'team')");
   await promoteSideChatLeadInDb('codex-local', 'team', 'worker');
   expect(await read()).toMatchObject({
     id: 'codex-local', source: 'desktop', sideChatPromoted: true, parentSessionId: 'cc-local',
@@ -582,6 +714,36 @@ it('makes a follow-up independently visible only when its worker exists', async 
   });
   const raw = h.sqlite!.prepare("SELECT source, side_chat_promoted FROM sessions WHERE id = 'codex-local'").get();
   expect(raw).toEqual({ source: 'side-chat', side_chat_promoted: 1 });
+});
+
+// Value: the existing single-session IPC read carries persisted switch attribution
+// to remote task digests after a host restart, without another device-link RPC.
+// Gap: previous tests covered the in-memory projection and DB reader separately.
+// Minimal input: one post-clear agent_switch row and an empty runtime state; tier: db.
+it('recovers route attribution through single-session read after restart', async () => {
+  const content = JSON.stringify({
+    fromAgentKind: 'cc', toAgentKind: 'codex',
+    fromModel: 'claude-opus-4-6', toModel: 'gpt-5.6',
+    fromProviderId: 'anthropic', toProviderId: 'openai',
+    toAgentDeviceId: 'studio',
+    attribution: { at: '2026-11-28T10:00:00.000Z', by: 'agent', reason: 'explicit' },
+  });
+  h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('switch-route', 'switch-route', 'codex-local', 'agent_switch', ?, 1000)")
+    .run(content);
+  clearSessionRuntimeControlState('codex-local');
+  const read = () => h.handlers.get('local-db:sessions:get')!({}, 'codex-local');
+  expect(await read()).toMatchObject({ runtimeLastRouteChange: {
+    by: 'agent', reason: 'explicit',
+    from: { agentKind: 'claude-code', model: 'claude-opus-4-6' },
+    to: { agentKind: 'codex', model: 'gpt-5.6', agentDeviceId: 'studio' },
+  } });
+  // The host's in-memory clear fence must hide a stale DB row before the
+  // cleared_at write finishes (or when that write fails).
+  const { backgroundTurnPredatesSessionClear } = await import('../../../messagePersistBroadcaster.desktop.js');
+  vi.mocked(backgroundTurnPredatesSessionClear).mockReturnValueOnce(true);
+  expect(await read()).toMatchObject({ runtimeLastRouteChange: null });
+  h.sqlite!.prepare("UPDATE sessions SET cleared_at = 1500 WHERE id = 'codex-local'").run();
+  expect(await read()).toMatchObject({ runtimeLastRouteChange: null });
 });
 
 // DB tier: the remote preview must cover the owning project even when only one task
@@ -632,6 +794,49 @@ it('archives only still-eligible project members from a complete project preview
 });
 
 describe('local-db:sessions:update handler wiring', () => {
+  // #14797: a restored on-disk record must admit the next terminal DB write.
+  it.each(['archived', 'deleted'])('commits %s after a clean worktree restore', async (status) => {
+    const { set } = await import('../../../worktree/worktreeStore.js');
+    const { newRecycleRecord, readRecycleRecord, writeRecycleRecord } = await import('../../../worktree/recycleJournal.js');
+    const { requestWorktreeRecycle } = await import('../../../worktree/managedRecycle.js');
+    const name = 'restored-checkout';
+    const checkout = path.join(h.userDataDir!, '.cindy-worktrees', name);
+    await mkdir(checkout, { recursive: true });
+    const meta = { name, path: checkout, baseRepo: h.userDataDir!, sessionId: 'codex-local',
+      branch: `cindy/${name}`, sourceBranch: 'main', createdAt: new Date().toISOString(), generation: 'before-restore' };
+    const record = await newRecycleRecord(meta);
+    const ref = `refs/cindy/worktree-recovery/${record.id}/e8052c23-607d-4a59-a02e-5e97b0a6319c`;
+    const head = '1'.repeat(40);
+    await writeRecycleRecord({ ...record, phase: 'restored', restoredGeneration: 'after-restore',
+      discardedSnapshot: { ref, commit: '2'.repeat(40) },
+      snapshot: { ref: `${ref}-head`, head, commit: head, tree: head, indexTree: head, indexHash: head, untracked: true } });
+    await set(meta.sessionId, { ...meta, generation: 'after-restore' }, undefined, { syncDb: false });
+    h.sqlite!.prepare('UPDATE sessions SET working_dir=?, worktree_path=? WHERE id=?').run(checkout, checkout, meta.sessionId);
+    setSessionWorktreeRecycle(requestWorktreeRecycle);
+    if (status === 'deleted') {
+      const journal = path.join(h.userDataDir!, 'worktree-recycle', `${record.id}.json`);
+      const valid = await readFile(journal, 'utf8');
+      const damaged = JSON.parse(valid);
+      delete damaged.snapshot.commit;
+      delete damaged.snapshot.head;
+      const badCommit = JSON.parse(valid);
+      badCommit.discardedSnapshot.commit = 'invalid';
+      const badRef = JSON.parse(valid);
+      badRef.discardedSnapshot.ref = 'refs/heads/main';
+      badRef.snapshot.ref = 'refs/heads/main-head';
+      for (const invalid of [damaged, badCommit, badRef]) {
+        const bytes = JSON.stringify(invalid);
+        await writeFile(journal, bytes);
+        await expect(invokeUpdate(meta.sessionId, { status })).rejects.toThrow();
+        expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id=?').get(meta.sessionId)).toEqual({ status: 'active' });
+        expect(await readFile(journal, 'utf8')).toBe(bytes);
+      }
+      await writeFile(journal, valid);
+    }
+    await invokeUpdate(meta.sessionId, { status });
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id=?').get(meta.sessionId)).toEqual({ status });
+    expect(await readRecycleRecord(checkout)).toMatchObject({ phase: 'pending', generation: 'after-restore' });
+  });
   // #10546 review, db tier: the ordinary restore/engine tests missed patch-meta's
   // production transaction branch used by archive undo. Minimal input: one old
   // archived task and an async retention save. Activation must wait for the save;
@@ -1103,7 +1308,7 @@ describe('local-db:sessions:update handler wiring', () => {
     expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get('codex-local')).toEqual({ status: 'active' });
     expect(h.routeLock).toHaveBeenCalledTimes(routeLockHeld ? 0 : 1);
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', expect.objectContaining({
-      sessionId: 'codex-local', patch: { status: 'active', snoozedUntil: null, snoozedAt: null },
+      sessionId: 'codex-local', patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null },
     }));
   });
 
@@ -1336,6 +1541,78 @@ describe('local-db:sessions:update handler wiring', () => {
     }
   });
 
+  // 2026-11-26: bound automation temporary switch across plugin engine and built-in harnesses.
+  // Production entry: createSessionRuntimeProjector + projectScheduledPreferences + persistSessionFields.
+  // Minimal failing input: a plugin-engine baseline projected as 'cc', or a built-in baseline skipped
+  // while the row temporarily holds agent_kind='acp'. Unit tier.
+  it('projects a saved plugin-engine baseline during a built-in override and vice versa', async () => {
+    const sessionId = 'pi-local';
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const projector = createSessionRuntimeProjector({
+      projectScheduledPreferences: projection.projectScheduledPreferences,
+      runtimePluginsSelected: () => false,
+    });
+    const acpBaseline = JSON.stringify({
+      scopeId: 'acp-owner',
+      agentKind: 'acp',
+      agentDeviceId: null,
+      model: 'gemini-4',
+      providerId: 'acp-plugin:agy:agy',
+      effort: 'high',
+      fastMode: false,
+      permissionMode: 'bypassPermissions',
+    });
+    expect(projector({
+      id: sessionId,
+      agentKind: 'codex',
+      agentDeviceId: null,
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      effort: 'medium',
+      fastMode: false,
+      scheduledModelBaseline: acpBaseline,
+    })).toMatchObject({
+      agentKind: 'acp',
+      model: 'gemini-4',
+      providerId: 'acp-plugin:agy:agy',
+      effort: 'high',
+      fastMode: false,
+      permissionMode: 'bypassPermissions',
+      runtimeBaseline: null,
+      runtimeEffective: null,
+      runtimePending: null,
+      runtimeBaselineRecoveryPending: false,
+    });
+    const builtinBaseline = JSON.stringify({
+      scopeId: 'codex-owner',
+      agentKind: 'codex',
+      agentDeviceId: null,
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
+      permissionMode: 'acceptEdits',
+    });
+    expect(projector({
+      id: sessionId,
+      agentKind: 'acp' as unknown as Parameters<typeof projector>[0]['agentKind'],
+      agentDeviceId: null,
+      model: 'gemini-4',
+      providerId: 'acp-plugin:agy:agy',
+      effort: '',
+      fastMode: false,
+      scheduledModelBaseline: builtinBaseline,
+    })).toMatchObject({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
+      permissionMode: 'acceptEdits',
+      runtimeBaselineRecoveryPending: true,
+    });
+  });
+
   it('rejects setting drift for retained Review tasks while preserving metadata edits', async () => {
     await expect(invokeUpdate('review-local', { effort: 'low' })).rejects.toThrow(
       /Review task settings are fixed/,
@@ -1423,7 +1700,7 @@ describe('local-db:sessions:update handler wiring', () => {
       'local-db:sessions:patched',
       expect.objectContaining({
         sessionId: 'cc-local',
-        patch: { status: 'deleted', snoozedUntil: null, snoozedAt: null },
+        patch: { status: 'deleted', archivedAt: null, snoozedUntil: null, snoozedAt: null },
       }),
     );
     expect(h.compactSessionToolResultsBestEffort).toHaveBeenCalledWith(
@@ -1455,6 +1732,36 @@ describe('local-db:sessions:update handler wiring', () => {
     }
     expect(h.sqlite!.prepare('SELECT last_activity_at FROM sessions WHERE id = ?').get('codex-local'))
       .toEqual({ last_activity_at: 1_786_500_050_000 });
+  });
+
+  // #14183 / unit with SQLite. A cache loaded before a silent continuation
+  // keeps the old warning until the real completion push advances both clocks.
+  it('clears an old auto-resume warning with the silent continuation completion patch', async () => {
+    const sessionId = 'codex-local';
+    const cache = { userSendAt: 100, activeTurnStartedAt: 100, lastTurnEndedAt: 200 };
+    const failure = { finishedAt: 250, errorMsg: 'scheduled task auto-resume failed', failureKind: 'execution' as const };
+    h.sqlite!.prepare('UPDATE sessions SET active_turn_started_at = ?, last_turn_ended_at = ? WHERE id = ?')
+      .run(cache.activeTurnStartedAt, cache.lastTurnEndedAt, sessionId);
+    const db = createDbClientForHandle({ db: h.sqlite!, drizzle: drizzle(h.sqlite!, { schema }) });
+    const terminal = { sessionInstanceId: 'instance', sessionTurnGeneration: 2 };
+    const rollback = await markSessionSilentContinuationStarted(
+      sessionId, terminal.sessionInstanceId, terminal.sessionTurnGeneration, () => db, () => true,
+      (error) => { throw new Error(String(error)); },
+    );
+    expect(rollback).toBeTypeOf('function');
+
+    const persisted = Promise.withResolvers<void>();
+    markSessionTurnEndedAfterBarrier(sessionId, persisted.promise, terminal);
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+    expect(isAutoResumeFailureSupersededBySession(failure, cache)).toBe(false);
+    persisted.resolve();
+    await drainSessionActiveTurnWrites(sessionId);
+
+    expect(h.tapWindowBroadcast).toHaveBeenCalledOnce();
+    const [channel, payload] = h.tapWindowBroadcast.mock.calls[0]!;
+    expect(channel).toBe('local-db:sessions:patched');
+    expect(payload.sessionId).toBe(sessionId);
+    expect(isAutoResumeFailureSupersededBySession(failure, { ...cache, ...payload.patch })).toBe(true);
   });
 
   it('writes human send and activity together without rewinding a newer handoff', async () => {
@@ -1604,18 +1911,19 @@ describe('local-db:sessions:update handler wiring', () => {
   });
 
   it('broadcasts local unarchive status patches to every window (#3175)', async () => {
-    h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run('codex-local');
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', archived_at = 1700000000000 WHERE id = ?").run('codex-local');
 
     await invokeUpdate('codex-local', { status: 'active' });
     await vi.dynamicImportSettled();
 
     const persisted = h
-      .sqlite!.prepare('SELECT status FROM sessions WHERE id = ?')
-      .get('codex-local') as { status: string };
+      .sqlite!.prepare('SELECT status, archived_at AS archivedAt FROM sessions WHERE id = ?')
+      .get('codex-local') as { status: string; archivedAt: number | null };
     expect(persisted.status).toBe('active');
+    expect(persisted.archivedAt).toBeNull();
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'codex-local',
-      patch: { status: 'active', snoozedUntil: null, snoozedAt: null },
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null },
     });
     expect(h.compactSessionToolResultsBestEffort).not.toHaveBeenCalled();
   });
@@ -1627,17 +1935,52 @@ describe('local-db:sessions:update handler wiring', () => {
     await vi.dynamicImportSettled();
 
     const persisted = h
-      .sqlite!.prepare('SELECT status, pinned_at AS pinnedAt FROM sessions WHERE id = ?')
-      .get('codex-local') as { status: string; pinnedAt: number | null };
+      .sqlite!.prepare('SELECT status, pinned_at AS pinnedAt, archived_at AS archivedAt FROM sessions WHERE id = ?')
+      .get('codex-local') as { status: string; pinnedAt: number | null; archivedAt: number | null };
     expect(persisted.status).toBe('archived');
     expect(persisted.pinnedAt).toBeNull();
+    expect(persisted.archivedAt).toBeGreaterThan(0);
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'codex-local',
-      patch: { status: 'archived', pinnedAt: null, summary: null, snoozedUntil: null, snoozedAt: null },
+      patch: {
+        status: 'archived',
+        archivedAt: new Date(persisted.archivedAt!).toISOString(),
+        pinnedAt: null,
+        summary: null,
+        snoozedUntil: null,
+        snoozedAt: null,
+      },
     });
     expect(h.compactSessionToolResultsBestEffort).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: 'codex-local' }),
     );
+  });
+
+  // 2026-12-05 user decision: inbox Done settles a task that stays open (bound automation or pin).
+  // Production entries: sessions:update (this computer's Done) and patch-meta (a controller's or the
+  // phone's Done). Before this change both refused the flag, so the task could never leave Pending.
+  // Contract: the host stamps its own clock, mirrors receive inboxHandledAt rather than the request
+  // flag, updated_at is untouched (sidebar order), and a retry of a stale timestamp writes nothing.
+  it.each([invokeUpdate, invokePatchMeta])('records inbox Done with the host clock through %o', async (invoke) => {
+    h.sqlite!.prepare('UPDATE sessions SET updated_at = 1, last_activity_at = 2 WHERE id = ?').run('codex-local');
+    const inboxHandled = new Date(2).toISOString();
+    const before = Date.now();
+    await invoke('codex-local', { inboxHandled });
+    const row = h.sqlite!.prepare('SELECT inbox_handled_at AS handled, updated_at AS updated FROM sessions WHERE id = ?')
+      .get('codex-local') as { handled: number; updated: number };
+    expect(row.handled).toBeGreaterThanOrEqual(before);
+    expect(row.updated).toBe(1);
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'codex-local',
+      patch: { inboxHandledAt: new Date(row.handled).toISOString() },
+    });
+    h.tapWindowBroadcast.mockClear();
+    h.sqlite!.prepare('UPDATE sessions SET last_activity_at = 3 WHERE id = ?').run('codex-local');
+    await expect(invoke('codex-local', { inboxHandled })).rejects.toThrow('[PRECONDITION_FAILED]');
+    await expect(invoke('codex-local', { title: 'Do not apply', inboxHandled: false })).rejects.toThrow('[INVALID_PARAMS]');
+    expect(h.sqlite!.prepare('SELECT title, inbox_handled_at AS handled FROM sessions WHERE id = ?').get('codex-local'))
+      .toEqual({ title: expect.not.stringMatching('Do not apply'), handled: row.handled });
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
   });
 
   // The destructive option is command metadata. Both real IPC handlers must
@@ -1659,7 +2002,14 @@ describe('local-db:sessions:update handler wiring', () => {
     expect(h.requestRecycle).toHaveBeenCalledTimes(2);
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'codex-local',
-      patch: { status: 'archived', pinnedAt: null, summary: null, snoozedUntil: null, snoozedAt: null },
+      patch: {
+        status: 'archived',
+        archivedAt: expect.any(String),
+        pinnedAt: null,
+        summary: null,
+        snoozedUntil: null,
+        snoozedAt: null,
+      },
     });
   });
 
@@ -1840,7 +2190,7 @@ describe('local-db:sessions:update handler wiring', () => {
 
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'codex-local',
-      patch: { status: 'deleted', snoozedUntil: null, snoozedAt: null },
+      patch: { status: 'deleted', archivedAt: null, snoozedUntil: null, snoozedAt: null },
     });
     // 不再出现携带请求值的回滚广播
     const statusPatches = h.tapWindowBroadcast.mock.calls
@@ -2004,6 +2354,58 @@ describe('local-db:sessions:update handler wiring', () => {
     expect(
       h.sqlite!.prepare('SELECT working_dir FROM sessions WHERE id = ?').get('codex-local'),
     ).toEqual({ working_dir: '/old/dir' });
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
+  // #14452 P1, unit with SQLite: a busy writer can delay a bulk rename or
+  // move past revocation. Earlier checks cover only pre-enqueue revocation.
+  // One task per write must retain its title and project and emit no patch.
+  it.each(['rename', 'move'] as const)('blocks a queued plugin %s before dispatch', async (kind) => {
+    const sqlite = h.sqlite!;
+    const queued = Promise.withResolvers<void>();
+    const dispatch = Promise.withResolvers<void>();
+    let enabled = true;
+    let didQueue = false;
+    const assertCurrent = () => { if (!enabled) throw new Error('Plugin disabled'); };
+    const gate = async (preSend?: () => void) => {
+      didQueue = true;
+      queued.resolve();
+      await dispatch.promise;
+      preSend?.();
+    };
+    const proxy = (preSend?: () => void) => createDrizzleProxy({
+      send: async <R>(op: string, args?: unknown) => {
+        const { sql, params } = args as { sql: string; params: unknown[] };
+        const stmt = sqlite.prepare(sql);
+        if (op === 'rawAll') return stmt.raw().all(...params) as R;
+        if (op !== 'run') throw new Error(`Unexpected operation: ${op}`);
+        await gate(preSend);
+        return stmt.run(...params) as R;
+      },
+    });
+    const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
+    const tx = client.tx;
+    client.drizzleWithPreSend = proxy;
+    client.tx = (async (...[name, args, transfer, preSend]: Parameters<DbClient['tx']>) => {
+      await gate(preSend);
+      return tx(name, args, transfer);
+    }) as DbClient['tx'];
+    h.client = { ...client, drizzle: proxy() };
+    const taskState = () => sqlite.prepare('SELECT title, working_dir FROM sessions WHERE id = ?').get('codex-local');
+    const original = taskState();
+    const pending = kind === 'rename'
+      ? renameSessionTitlesInDb([{ sessionId: 'codex-local', title: 'New title' }], false, async () => assertCurrent(), assertCurrent)
+      : updateSessionInDb('codex-local', { workingDir: '/new/dir' }, undefined, {
+          assertCurrent, beforeUpdate: async () => {}, preSend: assertCurrent,
+        });
+    const result = pending.catch((error: Error) => error);
+    await Promise.race([queued.promise, result]);
+    enabled = false;
+    dispatch.resolve();
+
+    expect(didQueue).toBe(true);
+    expect(await result).toBeInstanceOf(Error);
+    expect(taskState()).toEqual(original);
     expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
   });
 
@@ -2284,6 +2686,16 @@ describe('local-db:sessions:update handler wiring', () => {
     expect(h.relocate).not.toHaveBeenCalled();
   });
 
+  it('persists a project move without relocating a bound worktree or its transcript', async () => {
+    const worktree = path.join(h.userDataDir!, '.cindy-worktrees', 'task');
+    h.sqlite!.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?').run(worktree, 'cc-local');
+    await invokeUpdate('cc-local', { workspaceKind: 'project', workingDir: '/new/project' });
+    expect(h.sqlite!.prepare('SELECT working_dir, project_dir FROM sessions WHERE id = ?').get('cc-local'))
+      .toEqual({ working_dir: worktree, project_dir: '/new/project' });
+    expect(h.closeSession).not.toHaveBeenCalled();
+    expect(h.relocate).not.toHaveBeenCalled();
+  });
+
   it('still allows moving a worktree session back to a dialogue', async () => {
     const worktreeDir = path.join(h.userDataDir!, '.cindy-worktrees', 'steady-goodall');
     h.sqlite!.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?').run(worktreeDir, 'cc-local');
@@ -2504,7 +2916,83 @@ it.each([true, false])('publishes a local ACP task only after successful checkou
     : undefined);
 });
 
-it.each([{ agentDeviceId: 'other-computer' }, { remoteHostId: 'ssh-host' }, { orcaRole: 'worker' }])(
+// 2026-12-01 regression (DB tier): holding sendToSessionLock across a slow localPluginWorktree
+// checkout triggered 30s lock warnings and 300s watchdog bail-outs, silently dropping mutual
+// exclusion before the final DB insert. Basis: real local-db:sessions:create + withSendToSessionLock.
+// Minimal failing input: slow localPluginWorktree create + concurrent duplicate create + racing
+// external claim before checkout resolves.
+it('releases sendToSessionLock during slow local ACP worktree checkout while fencing duplicates and racing claims', async () => {
+  const baseRepo = path.join(h.userDataDir!, 'repo-unlocked-checkout');
+  const managedPath = path.join(baseRepo, '.cindy-worktrees', 'fixture');
+  await mkdir(baseRepo);
+  const request = { sessionId: 'acp-slow-checkout', baseRepo, name: 'fixture', sourceBranch: 'main' };
+  const checkoutStarted = Promise.withResolvers<void>();
+  const checkout = Promise.withResolvers<CreateWorktreeResp>();
+  const create = vi.fn(() => {
+    checkoutStarted.resolve();
+    return checkout.promise;
+  });
+  const discard = vi.fn(async (_sid: string, _path: string, canRemove: () => Promise<boolean>) => canRemove());
+  setSessionRouteLockImplementation(withSendToSessionLock);
+  registerSessionIpc(undefined, { localPluginWorktrees: { create, discard } });
+  const body = {
+    id: request.sessionId, agentKind: 'acp', providerId: 'acp-plugin:fixture:marker',
+    model: 'fixture-model', workspaceKind: 'project', workingDir: baseRepo,
+    localPluginWorktree: { name: request.name, sourceBranch: request.sourceBranch },
+  };
+  const creation = invokeCreate(body);
+  try {
+    await Promise.race([checkoutStarted.promise, creation]);
+    // Route lock must NOT stay held during the long worktree checkout: another caller
+    // can acquire and release it immediately while worktrees.create is still blocked.
+    await expect(
+      withSendToSessionLock(request.sessionId, async () => 'acquired-while-checkout-in-flight'),
+    ).resolves.toBe('acquired-while-checkout-in-flight');
+    await vi.waitFor(() => expect(hasSendToSessionLock(request.sessionId)).toBe(false), { interval: 1 });
+    // Duplicate concurrent create for the same id is fenced before a second checkout starts.
+    await expect(invokeCreate(body)).rejects.toThrow('The task already exists');
+    expect(create).toHaveBeenCalledOnce();
+    // Simulate a racing non-worktree create claiming the same session id in a different dir.
+    await invokeCreate({
+      id: request.sessionId, agentKind: 'codex', model: 'm',
+      workspaceKind: 'dialogue', workingDir: path.join(h.userDataDir!, 'other-dir'),
+    });
+    checkout.resolve({
+      ok: true,
+      meta: { ...request, path: managedPath, branch: 'cindy/fixture', createdAt: '2026-01-01T00:00:00.000Z' },
+    });
+    await expect(creation).rejects.toThrow('The task already exists');
+    expect(discard).toHaveBeenCalledOnce();
+    expect(await discard.mock.results[0].value).toBe(true);
+    await vi.waitFor(() => expect(hasSendToSessionLock(request.sessionId)).toBe(false), { interval: 1 });
+  } finally {
+    checkout.resolve({ ok: false, error: { kind: 'unknown', message: 'cleanup' } });
+    await creation.catch(() => undefined);
+    setSessionRouteLockImplementation(null);
+  }
+});
+
+// 2026-11-25: an engine on another computer of the same account still works in this computer's files,
+// so the checkout happens here like any local task; the row keeps the engine's location.
+it('provisions the local worktree when the plugin engine runs on another computer', async () => {
+  const baseRepo = path.join(h.userDataDir!, 'repo-remote-engine');
+  const managedPath = path.join(baseRepo, '.cindy-worktrees', 'fixture');
+  await mkdir(baseRepo);
+  const create = vi.fn(async (input: CreateWorktreeReq): Promise<CreateWorktreeResp> => ({
+    ok: true, meta: { ...input, path: managedPath, branch: 'cindy/fixture', createdAt: '2026-01-01T00:00:00.000Z' },
+  }));
+  registerSessionIpc(undefined, { localPluginWorktrees: { create, discard: vi.fn() } });
+  await expect(invokeCreate({
+    id: 'acp-remote-engine', agentKind: 'acp', providerId: 'acp-plugin:fixture:marker',
+    model: 'fixture-model', workspaceKind: 'project', workingDir: baseRepo, agentDeviceId: 'other-computer',
+    localPluginWorktree: { name: 'fixture', sourceBranch: 'main' },
+  })).resolves.toMatchObject({ workingDir: normalizeWorkingDirForStorage(managedPath) });
+  expect(create).toHaveBeenCalledOnce();
+  expect(h.sqlite!.prepare('SELECT worktree_path, agent_device_id FROM sessions WHERE id = ?').get('acp-remote-engine'))
+    .toEqual({ worktree_path: normalizeWorkingDirForStorage(managedPath), agent_device_id: 'other-computer' });
+});
+
+it.each([{ remoteHostId: 'ssh-host' }, { orcaRole: 'worker' }])(
   'rejects local ACP worktree provisioning for %j before any Git or task write',
   async (placement) => {
     const create = vi.fn();
@@ -2756,6 +3244,32 @@ describe('a budget-only change through updateSessionInDb and through persistSess
   });
 });
 
+// DB tier: a main conversation in its teammate's workspace stays in the
+// phone summary while unread, unlike a channel in that same workspace. The real
+// DB reader and summary projection cover the link role, not a preclassified mock.
+it('counts an unread teammate main conversation without counting its channel result', async () => {
+  const dir = '/cindy-test/owners/owner/bots/teammate/workspace';
+  const insert = h.sqlite!.prepare(
+    "INSERT INTO sessions (id, source, working_dir, created_at, updated_at) VALUES (?, 'bot', ?, 1, 1)",
+  );
+  insert.run('main-chat', dir);
+  insert.run('channel-chat', dir);
+  const link = h.sqlite!.prepare("INSERT INTO bot_session_links (session_id, bot_id, role) VALUES (?, 'teammate', ?)");
+  link.run('main-chat', 'canonical');
+  link.run('channel-chat', 'channel');
+  const rows = ['main-chat', 'channel-chat'].map((sessionId) => ({
+    sessionId, title: sessionId, phase: 'completed', attention: true,
+  }) as AgentIslandSessionSnapshot);
+  const facts = new Map(await Promise.all(rows.map(async ({ sessionId }) =>
+    [sessionId, await readSessionInboxFacts(sessionId)] as const)));
+  const summary = (candidates: AgentIslandSessionSnapshot[]) =>
+    projectHostTaskActivity(keepInboxCountedTasks(candidates, (id) => facts.get(id), 10));
+  expect(summary(rows)).toMatchObject({ unreadCount: 1, selected: { sessionId: 'main-chat' } });
+  expect(summary([{ ...rows[0]!, attention: false }, rows[1]!])).toMatchObject({
+    unreadCount: 0, selected: null,
+  });
+});
+
 // DB tier: exercise both production write channels and their authoritative persisted/broadcast pair.
 describe('task snooze persistence', () => {
   it.each([invokeUpdate, invokePatchMeta])('saves deferral without activity or lifecycle effects', async (invoke) => {
@@ -2818,5 +3332,510 @@ describe('task snooze persistence', () => {
   it.each(['not-a-date', '2000-01-01T00:00:00.000Z', 123])('rejects invalid deferral %s without writing', async snoozedUntil => {
     await expect(invokePatchMeta('codex-local', { snoozedUntil })).rejects.toThrow();
     expect(h.sqlite!.prepare('SELECT snoozed_until AS until FROM sessions WHERE id = ?').get('codex-local')).toEqual({ until: null });
+  });
+
+  // 2026-11-27 回归：ACP 任务切入智能路由或从路由切到 ACP 后，broadcastSessionRuntimeProjection
+  // 与 createSessionRuntimeProjector 此前对 agent_kind='acp' 早退，导致持续托管提示不出现/不消失。
+  it('broadcasts and projects modelGroupBinding updates for ACP sessions without inventing built-in runtime fields', async () => {
+    const sessionId = 'acp-managed';
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, model, provider_id, created_at, updated_at)
+       VALUES (?, 'ACP task', 'active', 'acp', 'default', 'acp-plugin:echo:echo', 1, 1)`,
+    ).run(sessionId);
+    const activeBinding = {
+      selection: { type: 'route' as const, id: 'r-openai' },
+      routeName: 'OpenAI 合并',
+      autoSwitch: true,
+      pendingSwitch: true as const,
+    };
+    let currentBinding: typeof activeBinding | null = activeBinding;
+    const projectModelGroupBinding = vi.fn(
+      (_id: string, _target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null }) =>
+        currentBinding,
+    );
+    const projection = createSessionRuntimeProjection({
+      broadcastSessionPatched,
+      projectModelGroupBinding,
+    });
+    const projector = createSessionRuntimeProjector({
+      projectScheduledPreferences: projection.projectScheduledPreferences,
+      runtimePluginsSelected: () => false,
+      projectModelGroupBinding: (id, target) => projectModelGroupBinding(id, target) ?? undefined,
+    });
+    setSessionRuntimeProjector(projector);
+    try {
+      await projection.broadcastSessionRuntimeProjection(sessionId);
+      expect(h.tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:sessions:patched', {
+        sessionId,
+        patch: { modelGroupBinding: activeBinding },
+      });
+      const row = await sessionQueries.selectSessionWithCount(getDbClient().drizzle, sessionId);
+      const mapped = sessionToCamel(row!);
+      expect(mapped.agentKind).toBe('acp');
+      expect(mapped.runtimeEffective).toBeUndefined();
+      expect(mapped.modelGroupBinding).toEqual(activeBinding);
+
+      // 解除托管或从路由切到 ACP 后必须显式广播 modelGroupBinding: null 清除界面提示。
+      currentBinding = null;
+      await projection.broadcastSessionRuntimeProjection(sessionId);
+      expect(h.tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:sessions:patched', {
+        sessionId,
+        patch: { modelGroupBinding: null },
+      });
+    } finally {
+      setSessionRuntimeProjector(null);
+    }
+  });
+
+  // 2026-12-03 regression: clearing an un-restored remote scheduledModelBaseline after a user
+  // switch lands on local ACP or local built-in must publish the real DB route (including
+  // agentKind='acp' and agentDeviceId=null) so the renderer exits the stale remote projection.
+  // Also verifies readAgentSwitchSessionRow returns scheduledModelBaseline for switch intent logic.
+  // Production entry: readAgentSwitchSessionRow + createUpdateScheduledPreference. Tier: unit.
+  it.each([
+    {
+      name: 'local ACP row after clearing remote baseline',
+      sessionId: 'acp-after-sched',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      effort: 'high',
+      expectedPatch: {
+        agentKind: 'acp',
+        agentDeviceId: null,
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:agy:agy',
+        effort: 'high',
+        fastMode: false,
+        runtimeBaseline: null,
+        runtimeEffective: null,
+        runtimePending: null,
+        runtimeBaselineRecoveryPending: false,
+      },
+    },
+    {
+      name: 'local built-in row after clearing remote baseline',
+      sessionId: 'codex-after-sched',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      effort: 'medium',
+      expectedPatch: {
+        agentKind: 'codex',
+        agentDeviceId: null,
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        effort: 'medium',
+        runtimeBaselineRecoveryPending: false,
+      },
+    },
+  ])('publishes persisted route when updateScheduledPreference clears baseline: $name', async (example) => {
+    const remoteBaseline = JSON.stringify({
+      scopeId: 'sched-clear',
+      agentKind: 'claude-code',
+      agentDeviceId: 'remote-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      permissionMode: 'acceptEdits',
+    });
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, permission_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'After sched', 'active', ?, NULL, ?, ?, ?, 0, 'default', ?, 1, 1)`,
+    ).run(example.sessionId, example.agentKind, example.model, example.providerId, example.effort, remoteBaseline);
+
+    const switchRow = await readAgentSwitchSessionRow(example.sessionId);
+    expect(switchRow?.scheduledModelBaseline).toBe(remoteBaseline);
+
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const updateScheduledPreference = createUpdateScheduledPreference({
+      broadcastSessionRuntimeProjection: projection.broadcastSessionRuntimeProjection,
+    });
+    const cleared = await updateScheduledPreference(example.sessionId, null);
+    expect(cleared).toBe(true);
+    const lastBroadcast = h.tapWindowBroadcast.mock.calls.at(-1);
+    expect(lastBroadcast).toEqual([
+      'local-db:sessions:patched',
+      {
+        sessionId: example.sessionId,
+        patch: expect.objectContaining(example.expectedPatch),
+      },
+    ]);
+    // Verify JSON wire round-trip (Device Link / Node Host SSE) retains explicit null clearing fields.
+    const serializedPatch = JSON.parse(
+      JSON.stringify((lastBroadcast?.[1] as { patch: Record<string, unknown> }).patch),
+    ) as Record<string, unknown>;
+    expect(serializedPatch).toMatchObject(example.expectedPatch);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：createSessionRuntimeProjector + projectScheduledPreferences +
+  //   projectModelGroupSessionBinding（真实 DB 行映射）；验证存在未恢复的 scheduled_model_baseline 时，
+  //   读库投影必须用投影后的 agentDeviceId 与 ACP 路由字段匹配智能路由绑定，不能拿临时物理行覆盖。
+  // - Bug／规则依据：2026-12-06 任务「个人版」线上复现——基线在离线 Mac mini、物理行是定时临时本地模型，
+  //   createSessionRuntimeProjector 误传物理行 agentDeviceId=null，导致 modelGroupBinding 丢失、按钮变「模型读取失败」。
+  // - 现有覆盖缺口：先前测试只验证了无基线 ACP 任务与无绑定的基线投影，未覆盖「基线 + 智能路由绑定」。
+  // - 最小失败输入：物理行 codex/xd/auto/null，scheduledModelBaseline 为远程 CC 或本地 ACP，绑定 pickedKey 对应基线。
+  // - tier：unit。
+  it.each([
+    {
+      name: 'remote built-in baseline during local scheduled override',
+      sessionId: 'sched-remote-mg',
+      row: { agentKind: 'codex', agentDeviceId: null, model: 'auto', providerId: 'xd' },
+      baseline: {
+        scopeId: 's-remote',
+        agentKind: 'claude-code' as const,
+        agentDeviceId: 'mac-mini',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        effort: 'high' as const,
+        fastMode: false,
+      },
+      pickedKey: 'cc\u0000anthropic\u0000claude-opus-5-5\u0000mac-mini',
+      routeName: 'Work Main',
+    },
+    {
+      name: 'local ACP baseline during built-in scheduled override',
+      sessionId: 'sched-acp-mg',
+      row: { agentKind: 'codex', agentDeviceId: 'mac-mini', model: 'auto', providerId: 'xd' },
+      baseline: {
+        scopeId: 's-acp',
+        agentKind: 'acp' as const,
+        agentDeviceId: null,
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:agy:agy',
+        effort: 'high' as const,
+        fastMode: false,
+      },
+      pickedKey: 'acp\u0000acp-plugin:agy:agy\u0000gemini-4-neon',
+      routeName: 'Expert',
+    },
+  ])('preserves modelGroupBinding from projected scheduled baseline: $name', async (example) => {
+    const rawBaseline = JSON.stringify(example.baseline);
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Managed Baseline', 'active', ?, ?, ?, ?, 'high', 0, ?, 1, 1)`,
+    ).run(example.sessionId, example.row.agentKind, example.row.agentDeviceId, example.row.model, example.row.providerId, rawBaseline);
+    const config = {
+      routes: [{ id: 'r-main', name: example.routeName, strategy: 'order' as const, candidates: [] }],
+    };
+    const bindingEntry = { selection: { type: 'route' as const, id: 'r-main' }, pickedKey: example.pickedKey, at: 1 };
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const projector = createSessionRuntimeProjector({
+      projectScheduledPreferences: projection.projectScheduledPreferences,
+      runtimePluginsSelected: () => false,
+      projectModelGroupBinding: (_id, current) =>
+        projectModelGroupSessionBinding({ binding: bindingEntry, config, current }) ?? undefined,
+    });
+    setSessionRuntimeProjector(projector);
+    try {
+      const row = await sessionQueries.selectSessionWithCount(getDbClient().drizzle, example.sessionId);
+      const mapped = sessionToCamel(row!);
+      expect(mapped.agentDeviceId ?? null).toBe(example.baseline.agentDeviceId);
+      expect(mapped.modelGroupBinding).toMatchObject({
+        selection: { type: 'route', id: 'r-main' },
+        routeName: example.routeName,
+        autoSwitch: true,
+      });
+    } finally {
+      setSessionRuntimeProjector(null);
+    }
+  });
+
+  // 测试价值：验证 createRetireScheduledBaseline 在智能路由发前接管离线基线后，原子清除基线、
+  // 恢复被定时运行收窄的 permissionMode（含活跃会话实例）并广播最终路由。tier：unit。
+  it('retires scheduledModelBaseline, restores narrowed permissionMode, and broadcasts settled route', async () => {
+    const sessionId = 'retire-sched-mg';
+    const rawBaseline = JSON.stringify({
+      scopeId: 's-retire',
+      agentKind: 'claude-code',
+      agentDeviceId: 'offline-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      permissionMode: 'bypassPermissions',
+    });
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, permission_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Retire Baseline', 'active', 'codex', NULL, 'gpt-6.2-astra', 'openai', 'high', 0, 'default', ?, 1, 1)`,
+    ).run(sessionId, rawBaseline);
+
+    const setPermissionMode = vi.fn(async () => {});
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const retire = createRetireScheduledBaseline({
+      broadcastSessionRuntimeProjection: projection.broadcastSessionRuntimeProjection,
+      resolvePermissionMode: (_target, saved) => saved,
+      getLiveSession: () => ({ stablePermissionModeState: { mode: 'default' }, setPermissionMode }),
+      closeSession: vi.fn(async () => {}),
+    });
+
+    // Mismatched expected baseline must no-op.
+    expect(await retire(sessionId, '{"wrong":true}', {
+      agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-astra', agentDeviceId: null,
+    })).toBe(false);
+
+    expect(await retire(sessionId, rawBaseline, {
+      agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-astra', agentDeviceId: null,
+    })).toBe(true);
+
+    const stored = h.sqlite!.prepare(
+      'SELECT scheduled_model_baseline AS baseline, permission_mode AS permissionMode FROM sessions WHERE id = ?',
+    ).get(sessionId) as { baseline: string | null; permissionMode: string };
+    expect(stored).toEqual({ baseline: null, permissionMode: 'bypassPermissions' });
+    expect(setPermissionMode).toHaveBeenCalledWith('bypassPermissions');
+    expect(h.tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:sessions:patched', {
+      sessionId,
+      patch: expect.objectContaining({
+        agentDeviceId: null,
+        permissionMode: 'bypassPermissions',
+        runtimeBaselineRecoveryPending: false,
+      }),
+    });
+  });
+
+  // 测试价值：活跃引擎拒绝恢复的权限档时，createRetireScheduledBaseline 曾吞掉错误，基线已清、
+  // 界面显示恢复档，引擎却继续按定时档跑后续回合；须关闭该实例，让下一回合按落定的档重建。tier：unit。
+  it('closes the live session when it rejects the restored permissionMode', async () => {
+    const sessionId = 'retire-sched-live-reject';
+    const rawBaseline = JSON.stringify({
+      scopeId: 's-retire-reject',
+      agentKind: 'claude-code',
+      agentDeviceId: 'offline-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      permissionMode: 'plan',
+    });
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, permission_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Retire Reject', 'active', 'codex', NULL, 'gpt-6.2-astra', 'openai', 'high', 0, 'acceptEdits', ?, 1, 1)`,
+    ).run(sessionId, rawBaseline);
+
+    const live = {
+      stablePermissionModeState: { mode: 'acceptEdits' },
+      setPermissionMode: vi.fn(async () => { throw new Error('set_config_option failed'); }),
+    };
+    const closeSession = vi.fn(async () => {});
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const retire = createRetireScheduledBaseline({
+      broadcastSessionRuntimeProjection: projection.broadcastSessionRuntimeProjection,
+      resolvePermissionMode: (_target, saved) => saved,
+      getLiveSession: () => live,
+      closeSession,
+    });
+
+    expect(await retire(sessionId, rawBaseline, {
+      agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-astra', agentDeviceId: null,
+    })).toBe(true);
+
+    expect(live.setPermissionMode).toHaveBeenCalledWith('plan');
+    expect(closeSession).toHaveBeenCalledWith(sessionId);
+    expect(h.sqlite!.prepare(
+      'SELECT scheduled_model_baseline AS baseline, permission_mode AS permissionMode FROM sessions WHERE id = ?',
+    ).get(sessionId)).toEqual({ baseline: null, permissionMode: 'plan' });
+  });
+
+  // 2026-11-27 回归：globalMemoryTidyRuntime 曾向 broadcastSessionPatched 传数字 updatedAt，
+  // 落进 renderer 后触发 useCCSessionsAllStatuses 的 b.updatedAt.localeCompare 崩溃。
+  it('normalizes numeric updatedAt timestamps to ISO strings in broadcastSessionPatched', () => {
+    const ts = 1_786_500_050_000;
+    broadcastSessionPatched('cc-local', { status: 'archived', updatedAt: ts });
+    expect(h.tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:sessions:patched', {
+      sessionId: 'cc-local',
+      patch: { status: 'archived', updatedAt: new Date(ts).toISOString() },
+    });
+  });
+});
+
+// 2026-11-30 回归：远控 patch-meta 与本机 update 必须和批量归档一样拒绝运行中任务，
+// 避免写入 archived 后 worktree 回收调用 closeSession 中途掐断活跃 turn。
+describe('busy archive guard', () => {
+  const insertActive = (id: string, extra = '') => {
+    h.sqlite!.exec(
+      `INSERT INTO sessions (id, title, status, agent_kind, model, working_dir, workspace_kind, created_at, updated_at)
+       VALUES ('${id}', '${id}', 'active', 'codex', 'm', '/repo/busy', 'project', 1, 1);${extra}`,
+    );
+  };
+
+  it.each([
+    ['patch-meta', { status: 'archived' }],
+    ['patch-meta', { status: 'archived', discardWorktreeChanges: true }],
+    ['patch-meta', { status: 'archived', title: 'renamed while running' }],
+    ['update', { status: 'archived' }],
+    ['update', { status: 'archived', discardWorktreeChanges: true }],
+    ['update', { status: 'archived', title: 'renamed while running', workingDir: '/repo/moved' }],
+  ] as const)('rejects %s archive for a busy task (%j) before any side effect', async (surface, patch) => {
+    insertActive('busy');
+    const call = surface === 'update' ? invokeUpdate('busy', patch) : invokePatchMeta('busy', patch);
+    await expect(call).rejects.toThrow(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`);
+    expect(h.sqlite!.prepare('SELECT status, title, working_dir FROM sessions WHERE id = ?').get('busy')).toEqual({
+      status: 'active',
+      title: 'busy',
+      working_dir: '/repo/busy',
+    });
+    expect(h.requestRecycle).not.toHaveBeenCalled();
+    expect(h.runtimeCleanup).not.toHaveBeenCalled();
+    expect(h.closeSession).not.toHaveBeenCalled();
+    expect(h.closeIdleSessionForMove).not.toHaveBeenCalled();
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when registerSessionIpc is missing an archive busy predicate', async () => {
+    registerSessionIpc();
+    await expect(invokePatchMeta('codex-local', { status: 'archived' })).rejects.toThrow(
+      `[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`,
+    );
+    await expect(invokeUpdate('codex-local', { status: 'archived' })).rejects.toThrow(
+      `[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`,
+    );
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get('codex-local')).toEqual({
+      status: 'active',
+    });
+    expect(h.requestRecycle).not.toHaveBeenCalled();
+  });
+
+  it.each(['patch-meta', 'update'] as const)('rechecks busy status after waiting on the session route lock (%s)', async (surface) => {
+    let busyNow = false;
+    registerSessionIpc(undefined, {
+      isBusyForArchive: (id) => id === 'codex-local' && busyNow,
+      closeIdleSessionForMove: h.closeIdleSessionForMove,
+    });
+    setSessionRouteLockImplementation(withSendToSessionLock);
+    let releaseLock!: () => void;
+    const locked = new Promise<void>((resolve) => { releaseLock = resolve; });
+    let enteredLock!: () => void;
+    const lockHeld = new Promise<void>((resolve) => { enteredLock = resolve; });
+    const holder = withSendToSessionLock('codex-local', async () => {
+      enteredLock();
+      await locked;
+    });
+    await lockHeld;
+    const attempt = surface === 'update'
+      ? invokeUpdate('codex-local', { status: 'archived' })
+      : invokePatchMeta('codex-local', { status: 'archived' });
+    const settled = expect(attempt).rejects.toThrow(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`);
+    busyNow = true;
+    releaseLock();
+    await Promise.all([holder, settled]);
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get('codex-local')).toEqual({
+      status: 'active',
+    });
+    expect(h.requestRecycle).not.toHaveBeenCalled();
+    expect(h.runtimeCleanup).not.toHaveBeenCalled();
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
+  it.each(['patch-meta', 'update'] as const)('does not cancel in-flight session creation when archiving a busy task (%s)', async (surface) => {
+    insertActive('busy');
+    let releaseBootstrap!: () => void;
+    const hold = new Promise<void>((resolve) => { releaseBootstrap = resolve; });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    registerMakerSessionCreateHandler(
+      { handle: (name: string, handler: (...args: unknown[]) => unknown) => h.handlers.set(name, handler) } as never,
+      {
+        creationOwner: () => h.client!,
+        withSessionLock: withSendToSessionLock,
+        bootstrapSession: async (opts) => {
+          entered();
+          await hold;
+          return {
+            session: { id: opts.id!, agentKind: 'codex', workDir: opts.workingDir, capabilities: {} },
+            didInjectOrcaInstructions: false,
+            didInjectProjectContext: false,
+          };
+        },
+        markOrcaRoleIfNeeded: async () => {},
+        markKnownNonOrcaIfApplicable() {},
+        sendWorkerReadyMessage: vi.fn(),
+        broadcastSessionCreated: vi.fn(),
+        logCreateSession() {},
+        warnStderr() {},
+      },
+    );
+    setSessionRouteLockImplementation(withSendToSessionLock);
+    let state = 'pending';
+    const opening = Promise.resolve(
+      h.handlers.get(MAKER_INVOKE.CREATE_SESSION)!({}, {
+        id: 'busy', agentKind: 'codex', model: 'm', workspaceKind: 'project', workingDir: '/repo/busy',
+      }),
+    ).then(() => { state = 'resolved'; }, () => { state = 'rejected'; });
+    await started;
+    try {
+      const attempt = surface === 'update'
+        ? invokeUpdate('busy', { status: 'archived' })
+        : invokePatchMeta('busy', { status: 'archived' });
+      await expect(attempt).rejects.toThrow(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`);
+      expect(state).toBe('pending');
+    } finally {
+      releaseBootstrap();
+      await opening;
+    }
+    expect(state).toBe('resolved');
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get('busy')).toEqual({
+      status: 'active',
+    });
+  });
+
+  it('still allows deleting a busy task and closing a busy linked follow-up', async () => {
+    insertActive('busy');
+    h.sqlite!.exec(`
+      UPDATE sessions SET source = 'side-chat', parent_session_id = 'cc-local',
+        side_chat_promoted = 1, orca_role = 'lead' WHERE id = 'busy';
+    `);
+    const cleanup = vi.fn(async () => undefined);
+    setSideChatArchiveCleanup(cleanup);
+    await expect(
+      invokePatchMeta('busy', { status: 'archived', archiveSideChatParentId: 'cc-local' }),
+    ).resolves.toMatchObject({ status: 'archived', parentSessionId: 'cc-local', orcaRole: null });
+    expect(cleanup).toHaveBeenCalledOnce();
+
+    h.sqlite!.prepare("UPDATE sessions SET status = 'active', source = 'desktop', side_chat_promoted = 0, parent_session_id = NULL WHERE id = 'busy'").run();
+    await expect(invokePatchMeta('busy', { status: 'deleted' })).resolves.toMatchObject({ status: 'deleted' });
+    h.sqlite!.prepare("UPDATE sessions SET status = 'active' WHERE id = 'busy'").run();
+    await expect(invokeUpdate('busy', { status: 'deleted' })).resolves.toMatchObject({ status: 'deleted' });
+  });
+
+  it('reports definite PRECONDITION_FAILED through createRemoteSessionsStatusSetter without archiving later items', async () => {
+    insertActive('busy');
+    const setStatus = createRemoteSessionsStatusSetter({
+      captureAccess: () => () => {},
+      invoke: async (_deviceId, channel, args) => {
+        const handler = h.handlers.get(channel);
+        if (!handler) throw new Error(`missing handler ${channel}`);
+        try {
+          return { ok: true, result: await handler({}, ...args) };
+        } catch (error) {
+          return {
+            ok: false,
+            error: { code: 'IPC_ERROR', message: error instanceof Error ? error.message : String(error) },
+          };
+        }
+      },
+    });
+    const result = await setStatus({
+      deviceId: 'studio',
+      sessionIds: ['cc-local', 'busy', 'codex-local'],
+      status: 'archived',
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: 'PRECONDITION_FAILED',
+      changed: [{ sessionId: 'cc-local', status: 'archived' }],
+      failedSessionId: 'busy',
+      remainingSessionIds: ['codex-local'],
+    });
+    expect(
+      h.sqlite!.prepare("SELECT id, status FROM sessions WHERE id IN ('cc-local', 'busy', 'codex-local') ORDER BY id").all(),
+    ).toEqual([
+      { id: 'busy', status: 'active' },
+      { id: 'cc-local', status: 'archived' },
+      { id: 'codex-local', status: 'active' },
+    ]);
+    expect(h.requestRecycle).not.toHaveBeenCalledWith('busy', expect.anything(), expect.anything());
+    expect(h.runtimeCleanup).not.toHaveBeenCalledWith('busy');
   });
 });

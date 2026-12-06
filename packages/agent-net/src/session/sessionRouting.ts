@@ -18,7 +18,8 @@
  * 连接本身的（在线状态、通知、代次、起停）和只有 Device Link 传输层才有的（自建中转的直连路径等）交给 Device Link。
  */
 import {
-  DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
+  DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+  DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, isCompletedInvokeRetryableReadChannel, isScopedPeer,
   type DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope, type LinkClosePayload,
 } from '@cindy/device-link';
@@ -54,8 +55,13 @@ export function outboundOnSession(target: DeviceLinkClient, links: AgentNetSessi
   return links.ownsOutbound(dst) || (links.available(dst) && deviceLinkIdle(target, dst));
 }
 
+export interface RouteSessionPeersOptions {
+  /** Called after `openLink` hands an active or recovering Device Link peer over to its Agent-Net session. */
+  onSessionHandoff?: (dst: string) => void;
+}
+
 export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessionLinks,
-  log?: { debug(message: string): void }): PeerLinks {
+  log?: { debug(message: string): void }, routeOptions?: RouteSessionPeersOptions): PeerLinks {
   // Presence 仍走 Device Link；会话层据此和 Device Link 一样在本机先挡住「对端关了允许被控」的调用。
   target.onPresenceChanged((snapshot) => links.notePresence(snapshot));
   const outboundBySession = (dst: string) => outboundOnSession(target, links, dst);
@@ -81,15 +87,77 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
   // A host grants one active desktop lease. Keep its input, signaling and stop on the session
   // that returned it, even if the unrelated Device Link backlog drains in the meantime.
   const desktopLeases = new Map<string, { lease: string; session: string }>();
-  const invoke: Routed['invoke'] = (dst, payload, timeoutMs, options) => routed(dst, async (useSession) => {
-    const desktop = payload.channel === REMOTE_DESKTOP_CHANNEL
+  // Asymmetric return-path congestion: controller outbound writes immediately on Device Link,
+  // while host replies time out behind a large outbound queue even though an Agent-Net session is ready.
+  const targetReturnStalled = new Map<string, { generation: number; session: string; since: number }>();
+  const pruneStalledPeers = () => {
+    for (const [peer, entry] of targetReturnStalled) {
+      if (links.sessionStreamId(peer) !== entry.session || target.getPeerLinkGeneration(peer) !== entry.generation) {
+        targetReturnStalled.delete(peer);
+      }
+    }
+  };
+  const canHandoffOpenLink = (dst: string): boolean =>
+    target.getReliableSendQueueDepth(dst) === 0 && !target.hasPendingRequestsTo(dst);
+  const pendingRetire = new Set<string>();
+  const tryRetireSupersededTarget = (dst: string): void => {
+    if (!pendingRetire.has(dst)) return;
+    if (!links.ownsOutbound(dst) || !isScopedPeer(dst) || (!target.isLinkReady(dst) && !target.needsLinkRecovery(dst))) {
+      pendingRetire.delete(dst);
+      return;
+    }
+    if (!canHandoffOpenLink(dst)) return;
+    pendingRetire.delete(dst);
+    target.closeLink?.(dst, 'transport-timeout');
+  };
+  target.onPeerSendProgress?.((peer) => tryRetireSupersededTarget(peer));
+  const invoke: Routed['invoke'] = async (dst, payload, timeoutMs, options) => {
+    if (options?.cancelBeforeWrite) {
+      options.cancelBeforeWrite.throwIfAborted();
+      // Agent-Net admission cannot cancel this signal. Never wait for a
+      // session, transfer the request to it, or bypass an already-owned route.
+      const ready = () => !outboundBySession(dst) && target.isLinkReady(dst) && !target.needsLinkRecovery(dst);
+      if (!ready()) throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires a ready Device Link route');
+      const generation = target.getPeerLinkGeneration(dst);
+      return target.invoke(dst, payload, timeoutMs, {
+        ...options,
+        canRerouteBeforeWrite: undefined,
+        beforeDispatch: () => {
+          options.beforeDispatch?.();
+          if (!ready() || target.getPeerLinkGeneration(dst) !== generation) {
+            throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry route changed before admission');
+          }
+        },
+      });
+    }
+    // 远程终端始终经 Device Link 传输，不进入 Agent-Net 会话。
+    // 当普通控制链路已走 Agent-Net 且就绪、而旧 Device Link 曾显式关闭时，允许复用底层加密
+    // Device Link 传输而不触发 LINK_NOT_OPEN；未建立任何控制链路时保持 fail-closed（status 探测除外）。
+    if (payload.channel === DL_REMOTE_TERMINAL_CHANNEL) {
+      const allowClosedTargetTransport = links.ownsOutbound(dst) && links.isLinkReady(dst);
+      return target.invoke(
+        dst,
+        payload,
+        timeoutMs,
+        allowClosedTargetTransport
+          ? { ...options, allowClosedTargetTransport: true }
+          : options,
+      );
+    }
+    return routed(dst, async (useSession) => {
+    const desktop = !isScopedPeer(dst) && payload.channel === REMOTE_DESKTOP_CHANNEL
       ? payload.args?.[0] as { op?: string; lease?: string; action?: string; kind?: string } | undefined : undefined;
     const lease = desktop?.lease;
     const bound = desktop && typeof lease === 'string' ? desktopLeases.get(dst) : undefined;
     const pinned = !!bound && bound.lease === lease;
-    const session = isScopedPeer(dst) ? null : links.sessionStreamId(dst);
+    // Scoped peers (linked V1 shares, V2 shares, shared tasks) only have a non-null sessionStreamId
+    // when an authenticated Agent-Net session is already live; pure V1 peers return null and never reroute.
+    const session = links.sessionStreamId(dst);
     if (pinned && session !== bound.session) throw new DeviceLinkError('LINK_NOT_OPEN', 'desktop lease session closed');
-    const read = isCompletedInvokeRetryableReadChannel(payload.channel);
+    const remoteAgentOp = payload.channel === REMOTE_AGENT_CHANNEL
+      ? (payload.args?.[0] as { op?: unknown } | undefined)?.op : undefined;
+    const read = isCompletedInvokeRetryableReadChannel(payload.channel)
+      || remoteAgentOp === 'poll' || remoteAgentOp === 'caps';
     if (!pinned && (useSession || (session && read && target.needsLinkRecovery(dst)))) {
       return links.invoke(dst, payload, timeoutMs, options);
     }
@@ -100,7 +168,33 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       || (desktop?.op === 'credential' && (desktop.kind === 'open' || desktop.kind === 'exchange' || desktop.kind === 'prepare' || desktop.kind === 'status'));
     const eligible = read || bootstrap || payload.channel === REMOTE_RESOURCE_MANIFEST_CHANNEL
       || payload.channel === REMOTE_RESOURCE_LIST_CHANNEL || payload.channel === REMOTE_RESOURCE_GET_CHANNEL;
-    if (!session || (!pinned && (!eligible || !target.isLinkReady(dst)))) return target.invoke(dst, payload, timeoutMs, options);
+    pruneStalledPeers();
+    const invokeOnTarget = async (callOptions: Parameters<DeviceLinkClient['invoke']>[3]) => {
+      const targetWasReady = target.isLinkReady(dst);
+      const targetGeneration = targetWasReady && session ? target.getPeerLinkGeneration(dst) : 0;
+      const invokeStartedAt = performance.now();
+      try {
+        const result = await target.invoke(dst, payload, timeoutMs, callOptions);
+        const activeStalled = targetReturnStalled.get(dst);
+        if (activeStalled && invokeStartedAt >= activeStalled.since) {
+          targetReturnStalled.delete(dst);
+        }
+        return result;
+      } catch (error) {
+        if (error instanceof DeviceLinkError && error.code === 'INVOKE_TIMEOUT'
+          && targetWasReady && session && links.sessionStreamId(dst) === session
+          && target.getPeerLinkGeneration(dst) === targetGeneration) {
+          const existing = targetReturnStalled.get(dst);
+          if (!existing || existing.generation !== targetGeneration || existing.session !== session) {
+            targetReturnStalled.set(dst, { generation: targetGeneration, session, since: performance.now() });
+          }
+        }
+        throw error;
+      } finally {
+        tryRetireSupersededTarget(dst);
+      }
+    };
+    if (!session || (!pinned && (!eligible || !target.isLinkReady(dst)))) return invokeOnTarget(options);
     const control = useSession ? links : target;
     const generation = control.getPeerLinkGeneration(dst);
     const current = () => links.sessionStreamId(dst) === session && !control.isOutboundExplicitlyClosed(dst)
@@ -111,43 +205,91 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       if (!current()) throw new DeviceLinkError('LINK_NOT_OPEN', 'route changed before session dispatch');
       if (performance.now() >= deadline) throw new DeviceLinkError('BACKPRESSURE', 'invoke expired before session dispatch');
     } };
-    if (pinned) {
-      const result = await links.invoke(dst, payload, timeoutMs, guarded);
-      if (desktop?.op === 'stop' && result.ok && desktopLeases.get(dst) === bound) desktopLeases.delete(dst);
-      return result;
-    }
-    try {
-      return await target.invoke(dst, payload, timeoutMs, { ...options, canRerouteBeforeWrite: current });
-    } catch (error) {
-      if (!(error instanceof DeviceLinkUnsentInvokeError) || !current() || performance.now() >= deadline) throw error;
-      log?.debug(`agent-net routing unsent invoke to session peer=${dst.slice(0, 8)} channel=${payload.channel}`);
-      const remaining = timeoutMs === undefined ? undefined : Math.ceil(deadline - performance.now());
-      const result = await links.invoke(dst, payload, remaining, guarded);
+    const invokeOnSession = async (budgetMs: number | undefined) => {
+      const result = await links.invoke(dst, payload, budgetMs, guarded);
       if (desktop?.op === 'start' && result.ok) {
         const granted = (result.result as { lease?: unknown } | null)?.lease;
         if (typeof granted === 'string' && granted) desktopLeases.set(dst, { session, lease: granted });
       }
       return result;
+    };
+    if (pinned) {
+      const result = await links.invoke(dst, payload, timeoutMs, guarded);
+      if (desktop?.op === 'stop' && result.ok && desktopLeases.get(dst) === bound) desktopLeases.delete(dst);
+      return result;
     }
-  });
+    const stalled = targetReturnStalled.get(dst);
+    if (read && stalled && stalled.generation === generation && stalled.session === session) {
+      log?.debug(`agent-net routing read past stalled return path to session peer=${dst.slice(0, 8)} channel=${payload.channel}`);
+      return invokeOnSession(timeoutMs);
+    }
+    try {
+      return await invokeOnTarget({ ...options, canRerouteBeforeWrite: current });
+    } catch (error) {
+      if (error instanceof DeviceLinkUnsentInvokeError && current() && performance.now() < deadline) {
+        log?.debug(`agent-net routing unsent invoke to session peer=${dst.slice(0, 8)} channel=${payload.channel}`);
+        const remaining = timeoutMs === undefined ? undefined : Math.ceil(deadline - performance.now());
+        return invokeOnSession(remaining);
+      }
+      throw error;
+    }
+    });
+  };
   const perPeer: Routed = {
-    openLink: (dst, payload, timeoutMs) => routed(dst, (useSession) => {
+    openLink: async (dst, payload, timeoutMs, options) => {
+      options?.preSend?.();
+      if (!links.ownsOutbound(dst) && !links.available(dst) && (deviceLinkIdle(target, dst) || canHandoffOpenLink(dst))) {
+        const wait = links.sessionWait(dst);
+        if (wait) {
+          const startedAt = performance.now();
+          await wait;
+          log?.debug(`agent-net session route waited peer=${dst.slice(0, 24)} ms=${Math.round(performance.now() - startedAt)} session=${outboundBySession(dst)}`);
+        }
+      }
+      options?.preSend?.();
+      const useSession = outboundBySession(dst);
+      pruneStalledPeers();
       // Agent-Net 关着、对端和它无关时不记：和原来的 Device Link 一样（2026-11-17 review）。
       if (useSession || links.involves(dst)) log?.debug(`agent-net session route openLink peer=${dst.slice(0, 24)} session=${useSession} owned=${links.ownsOutbound(dst)}`
         + ` available=${links.available(dst)} deviceLinkReady=${target.isLinkReady(dst)} deviceLinkRecovery=${target.needsLinkRecovery(dst)}`
         + ` deviceLinkQueue=${target.getReliableSendQueueDepth(dst)}`);
-      // A down reliable stream can remain marked as recovering even after its last reply drained.
-      // Only transfer control/subscriptions through a new handshake when nothing needs the old stream.
-      const handoff = !useSession && !isScopedPeer(dst) && links.available(dst) && target.needsLinkRecovery(dst)
-        && target.getReliableSendQueueDepth(dst) === 0 && !target.hasPendingRequestsTo(dst);
+      // Transfer control/subscriptions (including a V1 share that just moved to Agent-Net) to a live Agent-Net session on re-open once nothing is queued or pending on the old stream.
+      const handoff = !useSession && links.available(dst)
+        && (target.needsLinkRecovery(dst) || target.isLinkReady(dst))
+        && canHandoffOpenLink(dst);
       if (handoff) log?.debug(`agent-net control recovery switching to session peer=${dst.slice(0, 8)}`);
-      if (useSession || handoff) return links.openLink(dst, payload, timeoutMs);
+      if (useSession || handoff) {
+        targetReturnStalled.delete(dst);
+        const accepted = await links.openLink(dst, payload, timeoutMs, options);
+        if (handoff && links.ownsOutbound(dst)) {
+          // Scoped peer keys are strictly unidirectional (ps:h / st:h), so retiring the superseded
+          // Device Link after session open cannot disrupt an inbound link; 'transport-timeout' tears
+          // down the old transport on both ends while retaining host controller state on older hosts.
+          // If a non-idempotent request entered the old Device Link during `await links.openLink`,
+          // defer retirement until the old link drains so we never abort an in-flight write.
+          if (isScopedPeer(dst) && (target.isLinkReady(dst) || target.needsLinkRecovery(dst))) {
+            pendingRetire.add(dst);
+            tryRetireSupersededTarget(dst);
+          }
+          routeOptions?.onSessionHandoff?.(dst);
+        }
+        return accepted;
+      }
       links.noteDeviceLinkLink(dst, 'outbound');
-      return target.openLink(dst, payload, timeoutMs);
-    }),
+      return target.openLink(dst, payload, timeoutMs, options);
+    },
     closeLink: (dst: string, reason: LinkClosePayload['reason'], direction: 'outbound' | 'inbound' = 'outbound') => {
+      if (direction !== 'inbound') {
+        targetReturnStalled.delete(dst);
+        pendingRetire.delete(dst);
+      }
       const session = direction === 'inbound' ? links.ownsInbound(dst) : links.ownsOutbound(dst) || links.needsLinkRecovery(dst);
-      if (session) links.closeLink(dst, reason, direction); else target.closeLink(dst, reason, direction);
+      if (session) {
+        links.closeLink(dst, reason, direction);
+        if (direction !== 'inbound' && (target.isLinkReady(dst) || target.needsLinkRecovery(dst))) {
+          target.closeLink(dst, reason, direction);
+        }
+      } else target.closeLink(dst, reason, direction);
     },
     invoke,
     isLinkReady: (dst) => (links.ownsOutbound(dst) ? links.isLinkReady(dst) : target.isLinkReady(dst)),
@@ -157,27 +299,61 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     isOutboundExplicitlyClosed: (dst) => (links.knowsOutbound(dst) ? links.isOutboundExplicitlyClosed(dst) : target.isOutboundExplicitlyClosed(dst)),
     getPeerLinkGeneration: (dst) => (links.ownsGeneration(dst) ? links.getPeerLinkGeneration(dst) : target.getPeerLinkGeneration(dst)),
     getReliableSendQueueDepth: (dst) => (links.ownsInbound(dst) ? links.getReliableSendQueueDepth(dst) : target.getReliableSendQueueDepth(dst)),
+    hasReliableSendProgress: (dst) => (links.ownsInbound(dst)
+      ? links.hasReliableSendProgress(dst)
+      : (target.hasReliableSendProgress?.(dst) ?? true)),
     canSendPush: (dst) => (links.ownsInbound(dst) ? links.canSendPush(dst) : target.canSendPush(dst)),
     sendLinkAccept: (dst, requestId, payload) => {
       if (links.ownsLinkOpen(dst, requestId)) return links.sendLinkAccept(dst, requestId, payload);
       links.noteDeviceLinkLink(dst, 'inbound');
       return target.sendLinkAccept(dst, requestId, payload);
     },
-    sendInvokeResult: (dst, requestId, payload) =>
-      (links.ownsRequest(dst, requestId) ? links.sendInvokeResult(dst, requestId, payload) : target.sendInvokeResult(dst, requestId, payload)),
+    sendInvokeResult: (dst, requestId, payload, sendGuard, allowClosedLegacyResponse) => {
+      if (links.ownsRequest(dst, requestId)) return links.sendInvokeResult(dst, requestId, payload, sendGuard);
+      const allowClosed = allowClosedLegacyResponse === true || links.ownsInbound(dst);
+      return allowClosed
+        ? target.sendInvokeResult(dst, requestId, payload, sendGuard, true)
+        : target.sendInvokeResult(dst, requestId, payload, sendGuard);
+    },
     // 不需要链路的同账号请求与同步（允许被控请求、插件同步、词典）：有会话就走会话，否则照旧 Device Link 的无链路推送。
-    sendPush: (dst, channel, payload, ownerStamp) =>
-      (links.ownsInbound(dst) || (isSessionUnlinkedPushChannel(channel) && links.available(dst))
-        ? links.sendPush(dst, channel, payload, ownerStamp) : target.sendPush(dst, channel, payload, ownerStamp)),
+    // 远程终端事件推送始终经 Device Link（享受完整写线前撤权门禁），即使同对端存在活跃 Agent-Net 会话。
+    sendPush: (dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse) => {
+      if (
+        channel !== DL_REMOTE_TERMINAL_EVENT_CHANNEL
+        && (links.ownsInbound(dst) || (isSessionUnlinkedPushChannel(channel) && links.available(dst)))
+      ) {
+        return links.sendPush(dst, channel, payload, ownerStamp, sendGuard);
+      }
+      const allowClosed =
+        allowClosedLegacyResponse === true
+        || (channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL && links.ownsInbound(dst));
+      return allowClosed
+        ? target.sendPush(dst, channel, payload, ownerStamp, sendGuard, true)
+        : target.sendPush(dst, channel, payload, ownerStamp, sendGuard);
+    },
   };
   const merged: Pick<PeerLinks, PeerLinkMergedMethod> = {
-    onFrame: (cb: (env: Envelope) => unknown) => both(() => target.onFrame(cb), () => links.onFrame(cb)),
+    onFrame: (cb: (env: Envelope) => unknown) => both(
+      () => target.onFrame((env) => {
+        // Once a scoped peer's inbound control link lives on an Agent-Net session, a stale or
+        // handoff link-close arriving on the superseded Device Link must not deactivate the session.
+        if (env.kind === 'link-close' && env.src && isScopedPeer(env.src) && links.ownsInbound(env.src)) return;
+        return cb(env);
+      }),
+      () => links.onFrame(cb),
+    ),
     onPeerRouteStateChanged: (cb: (change: DeviceLinkPeerRouteStateChanged) => void) =>
       both(() => target.onPeerRouteStateChanged(cb), () => links.onPeerRouteStateChanged(cb)),
     onPeerStreamAccepted: (cb: (peer: string, streamId: string) => void) =>
       both(() => target.onPeerStreamAccepted(cb), () => links.onPeerStreamAccepted(cb)),
     onInboundPeerReleased: (cb: (peer: string) => void) => both(() => target.onInboundPeerReleased(cb), () => links.onInboundPeerReleased(cb)),
-    noteRemoteControlDisabled: (deviceId) => { links.noteRemoteControlDisabled(deviceId); target.noteRemoteControlDisabled(deviceId); },
+    onPeerSendProgress: (cb: (peer: string) => void) =>
+      both(() => target.onPeerSendProgress?.(cb) ?? (() => {}), () => links.onPeerSendProgress(cb)),
+    noteRemoteControlDisabled: (deviceId) => {
+      targetReturnStalled.delete(deviceId);
+      links.noteRemoteControlDisabled(deviceId);
+      target.noteRemoteControlDisabled(deviceId);
+    },
     noteRemoteControlEnabled: (deviceId) => { links.noteRemoteControlEnabled(deviceId); target.noteRemoteControlEnabled(deviceId); },
     getPeerLinkSnapshots: () => {
       const sessions = links.getPeerLinkSnapshots();
@@ -185,7 +361,17 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       return [...sessions, ...target.getPeerLinkSnapshots().filter((snapshot) => !seen.has(snapshot.deviceId))];
     },
     start: () => { links.start(); return target.start(); },
-    stop: (options) => { desktopLeases.clear(); links.stop(options); return target.stop(options); },
+    stop: (options) => { desktopLeases.clear(); targetReturnStalled.clear(); links.stop(options); return target.stop(options); },
+  };
+  /** 这个对端两边各自的链路代次：承载它的那条 Device Link 连接（连同连接代次）与会话层。 */
+  const peerLinkCounters = (dst: string) => {
+    const connection = target.connectionFor(dst);
+    return {
+      connection,
+      connectionEpoch: connection.getConnectionEpoch(),
+      deviceLinkGeneration: connection.getPeerLinkGeneration(dst),
+      sessionGeneration: links.getPeerLinkGeneration(dst),
+    };
   };
   /** 业务拿到的连接要是这一层：入口里有不少「connectionFor(peer) === client」这样的身份比较，client 是这一层。 */
   const own = (connection: DeviceLinkClient): PeerLinks => ((connection as unknown) === target ? router : connection);
@@ -204,6 +390,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       return isScopedPeer(dst) ? scopedView(connection) : router;
     },
     crossAccountConnection: () => own(target.crossAccountConnection()),
+    getPeerLinkCounters: peerLinkCounters,
   };
   /**
    * 一条跨账号分享连接的视图：按对端的收发与链路状态用这一层的（会话在就走会话，否则交回原客户端，它照样分到这条连接），
@@ -219,6 +406,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         onPeerRouteStateChanged: (cb) => connection.onPeerRouteStateChanged(cb),
         onPeerStreamAccepted: (cb) => connection.onPeerStreamAccepted(cb),
         onInboundPeerReleased: (cb) => connection.onInboundPeerReleased(cb),
+        onPeerSendProgress: (cb) => connection.onPeerSendProgress?.(cb) ?? (() => {}),
         noteRemoteControlDisabled: (deviceId) => connection.noteRemoteControlDisabled(deviceId),
         noteRemoteControlEnabled: (deviceId) => connection.noteRemoteControlEnabled(deviceId),
         getPeerLinkSnapshots: () => connection.getPeerLinkSnapshots(),
@@ -227,6 +415,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         ...perPeer,
         connectionFor: (dst) => connection.connectionFor(dst),
         crossAccountConnection: () => connection.crossAccountConnection(),
+        getPeerLinkCounters: peerLinkCounters,
       };
       views.set(connection, view);
     }

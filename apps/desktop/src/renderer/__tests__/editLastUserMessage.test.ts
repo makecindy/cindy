@@ -408,6 +408,33 @@ describe('commitEditAndResend', () => {
     expect(deps.sendMessage).not.toHaveBeenCalled();
   });
 
+  it('目标消息仍处于乐观未落库态(isPendingPersist)时抛 EDIT_MESSAGE_NOT_PERSISTED,不误报 EDIT_NOT_LAST_MESSAGE', async () => {
+    const { deps } = makeDeps();
+    deps.isMessagePendingPersist = vi.fn(() => true);
+    await expect(
+      commitEditAndResend(
+        { sessionId: SESSION_ID, clientId: CLIENT_ID, text: 'edited', fallbackWorkingDir: '/repo' },
+        deps,
+      ),
+    ).rejects.toMatchObject({ code: 'EDIT_MESSAGE_NOT_PERSISTED' });
+    expect(deps.fetchLatestUserMessageClientId).not.toHaveBeenCalled();
+    expect(deps.rewindCommit).not.toHaveBeenCalled();
+    expect(deps.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('DB 无任何已落库 user 消息(返回 null)时抛 EDIT_MESSAGE_NOT_PERSISTED,不误报「已有更新的消息」', async () => {
+    const { deps } = makeDeps();
+    (deps.fetchLatestUserMessageClientId as unknown as Mock).mockResolvedValue(null);
+    await expect(
+      commitEditAndResend(
+        { sessionId: SESSION_ID, clientId: CLIENT_ID, text: 'edited', fallbackWorkingDir: '/repo' },
+        deps,
+      ),
+    ).rejects.toMatchObject({ code: 'EDIT_MESSAGE_NOT_PERSISTED' });
+    expect(deps.rewindCommit).not.toHaveBeenCalled();
+    expect(deps.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('rewindCommit 失败:不裁内存、不重发(整体未发生,调用方保持编辑态)', async () => {
     const { deps } = makeDeps();
     (deps.rewindCommit as unknown as Mock).mockRejectedValueOnce(new Error('SESSION_RUNNING'));
@@ -451,19 +478,53 @@ describe('fetchLatestUserMessageClientIdViaDb', () => {
     listMock.mockResolvedValueOnce([tool('b1', 10)]); // 不足一页 → 到底了
     await expect(fetchLatestUserMessageClientIdViaDb('s')).resolves.toBeNull();
   });
+
+  // 测试价值：验证重试/自动续跑/异步提问回复/子代理内部 user 行排在最后一条可见用户消息之后时，
+  // 编辑重发不会误报 EDIT_NOT_LAST_MESSAGE；此前仅过滤 role==='user'，会把隐藏 [UI_ACTION_TRIGGER]
+  // 续跑行当成「更新的消息」；生产入口 fetchLatestUserMessageClientIdViaDb；
+  // 最小失败输入为可见 user 之后紧跟隐藏续跑/自动续跑/提问回复/子代理 user 行；tier: unit。
+  it.each([
+    ['[UI_ACTION_TRIGGER] plain text', { id: 'row-syn', clientId: 'syn-1', role: 'user', createdAt: 300, content: '[UI_ACTION_TRIGGER] Continue.' }],
+    ['[UI_ACTION_TRIGGER] object content', { id: 'row-syn-obj', clientId: 'syn-2', role: 'user', createdAt: 300, content: { text: '[UI_ACTION_TRIGGER] Continue.' } }],
+    ['[UI_ACTION_TRIGGER] JSON string', { id: 'row-syn-json', clientId: 'syn-3', role: 'user', createdAt: 300, content: JSON.stringify({ text: '[UI_ACTION_TRIGGER] Continue.' }) }],
+    ['silent-stop autoResume row', { id: 'row-auto', clientId: 'auto-1', role: 'user', createdAt: 300, content: '继续', agentMeta: { autoResume: true } }],
+    ['answered async question row', { id: 'row-qa', clientId: 'question-reply:answered:q1', role: 'user', createdAt: 300, content: 'answer' }],
+    ['subagent internal user row', { id: 'row-sub', clientId: 'sub-1', role: 'user', createdAt: 300, content: 'sub prompt', agentMeta: { parentUuid: 'toolu_01ABCDEF' } }],
+  ] as const)('跳过隐藏的 %s，仍返回最后一条真实可见 user 消息', async (_label, hiddenRow) => {
+    listMock.mockResolvedValueOnce([hiddenRow, user('u-visible', 200)]);
+    await expect(fetchLatestUserMessageClientIdViaDb('s')).resolves.toBe('u-visible');
+  });
+
+  it('最新一页只有隐藏续跑 user 行时继续向老页翻页，并仍能识别更新的真实可见 user 行', async () => {
+    const hiddenPage = Array.from({ length: 50 }, (_, i) => ({
+      id: `row-h${i}`,
+      clientId: `syn-${i}`,
+      role: 'user',
+      createdAt: 1000 - i,
+      content: { text: '[UI_ACTION_TRIGGER] Continue.' },
+    }));
+    const olderPage = [
+      user('u-visible-newer', 890),
+      user('u-visible-older', 880),
+    ];
+    listMock.mockResolvedValueOnce(hiddenPage).mockResolvedValueOnce(olderPage);
+    await expect(fetchLatestUserMessageClientIdViaDb('s')).resolves.toBe('u-visible-newer');
+    expect(listMock.mock.calls[1][1]).toMatchObject({ before: 'row-h49' });
+  });
 });
 
 describe('commitEditAndResendWithRunningRetry', () => {
   const OPTS = { sessionId: SESSION_ID, clientId: CLIENT_ID, text: 'x', fallbackWorkingDir: '/repo' };
   const running = () => new ApiError('SESSION_RUNNING', 0, 'turn in flight');
 
-  it('SESSION_RUNNING 重试后成功(stop 尾差场景),sleep 走注入假时钟', async () => {
+  it('SESSION_RUNNING 重试后成功(stop 尾差场景),sleep 走注入假时钟且首次撞到时触发一次 onSessionRunning', async () => {
     const { deps } = makeDeps();
     (deps.rewindCommit as unknown as Mock)
       .mockRejectedValueOnce(running())
       .mockRejectedValueOnce(running());
     const sleeps: number[] = [];
-    await commitEditAndResendWithRunningRetry(OPTS, deps, {
+    const onSessionRunning = vi.fn();
+    await commitEditAndResendWithRunningRetry({ ...OPTS, onSessionRunning }, deps, {
       attempts: 4,
       delayMs: 250,
       sleep: async (ms) => {
@@ -471,6 +532,7 @@ describe('commitEditAndResendWithRunningRetry', () => {
       },
     });
     expect(deps.rewindCommit).toHaveBeenCalledTimes(3);
+    expect(onSessionRunning).toHaveBeenCalledTimes(1);
     expect(sleeps).toEqual([250, 250]);
     expect(deps.sendMessage).toHaveBeenCalledTimes(1);
   });

@@ -1,4 +1,9 @@
-import { truncateToolText, type ToolUseDescriptor } from '@cindy/maker-shared';
+import {
+  formatCollabTargetsSummary,
+  formatWaitDuration,
+  truncateToolText,
+  type ToolUseDescriptor,
+} from '@cindy/maker-shared';
 
 /** Lightweight human-readable parameter shared by full tool rows and live previews. */
 export interface DisplayParam {
@@ -43,12 +48,14 @@ export function extractDisplayParam(
         };
       }
       if (intent) return null;
-      if (!descriptor.command) return null;
+      if (!descriptor.command) return { text: descriptor.toolName };
       if (options.hideRawCommandFallback) return null;
       return { text: truncateToolText(descriptor.command, 60), fullTitle: descriptor.command };
     }
     case 'file':
-      return { text: descriptor.fileName, fullTitle: descriptor.filePath };
+      return descriptor.filePath
+        ? { text: descriptor.fileName, fullTitle: descriptor.filePath }
+        : { text: descriptor.toolName };
     case 'fileChange': {
       const change = descriptor.changes.length === 1 ? descriptor.changes[0] : null;
       if (!change) return null;
@@ -61,7 +68,7 @@ export function extractDisplayParam(
       return { text: change.fileName, fullTitle: change.path };
     }
     case 'search':
-      return { text: descriptor.pattern };
+      return { text: descriptor.pattern || descriptor.toolName };
     case 'web':
       return { text: descriptor.target };
     case 'todo':
@@ -84,13 +91,36 @@ export function extractDisplayParam(
           ? `${descriptor.toolName}\n${descriptor.detail}`
           : descriptor.toolName,
       };
-    case 'collab':
-      return {
-        text: descriptor.toolLabel,
-        fullTitle: descriptor.detail
-          ? `${descriptor.toolName}\n${descriptor.detail}`
-          : descriptor.toolName,
-      };
+    case 'collab': {
+      if (descriptor.action === 'other') {
+        return {
+          text: descriptor.toolLabel,
+          fullTitle: descriptor.detail
+            ? `${descriptor.toolName}\n${descriptor.detail}`
+            : descriptor.toolName,
+        };
+      }
+      const targetSummary = formatCollabTargetsSummary(descriptor.targets, descriptor.targetCount);
+      if (targetSummary) {
+        const allTargets = descriptor.targets?.join(', ');
+        const titleParts = [allTargets, descriptor.prompt].filter(Boolean);
+        return {
+          text: targetSummary,
+          ...(titleParts.length > 0 ? { fullTitle: titleParts.join('\n') } : {}),
+        };
+      }
+      if (descriptor.prompt) {
+        return {
+          text: truncateToolText(descriptor.prompt, 60),
+          fullTitle: descriptor.prompt,
+        };
+      }
+      return null;
+    }
+    case 'wait':
+      return descriptor.durationMs !== undefined
+        ? { text: formatWaitDuration(descriptor.durationMs) }
+        : null;
     case 'generic':
       return { text: descriptor.toolName };
   }

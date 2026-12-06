@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -10,6 +10,7 @@ import {
   dictionaryTermKey,
   isSpeakerGateStrictness,
   materializeDictionary,
+  promoteTermToEntry,
   recordLearningEvent,
   renameTerm,
   replaceTermAliases,
@@ -19,9 +20,9 @@ import {
 } from '@cindy/voice-input-core';
 
 import { createLogger } from '../logger.js';
-import { ownerScopedUserDataPath, getActiveAppSession } from '../appSessionState.js';
-import { throwIpcError } from '../utils/ipcValidate.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { ownerScopedUserDataPath, getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { requireNonNegativeInt, requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
+import { assertTrustedAppRendererEvent, isTrustedTopLevelCindyRendererEvent } from '../security/trustedAppRenderer.js';
 import { voiceDictionarySyncStore } from './VoiceDictionarySyncStore.js';
 import {
   DEFAULT_DICTIONARY_SYNC_ENABLED,
@@ -31,15 +32,98 @@ import {
   compactVoiceInputHistoryIfNeeded,
   createVoiceInputHistoryEntry,
   getDefaultVoiceInputSettings,
+  getDefaultVoiceInputShortcut,
+  isLinuxX11GlobalVoiceSupported,
   normalizeVoiceInputDataSnapshot,
   normalizeVoiceInputHistory,
   normalizeVoiceInputSettings,
   type VoiceInputDataSnapshot,
   type VoiceInputDictionaryEntry,
   type VoiceInputHistoryEntry,
+  type VoiceInputHistoryWriteReceipt,
+  type VoiceInputNormalizationOptions,
   type VoiceInputSettings,
   type VoiceInputSyncErrorResult,
 } from '../../shared/voiceInputData.js';
+
+function getVoiceInputNormalizationOptions(
+  platform: string = process.platform,
+): VoiceInputNormalizationOptions | undefined {
+  if (platform !== 'linux') return undefined;
+  return { linuxX11Supported: isLinuxX11GlobalVoiceSupported(platform, process.env) };
+}
+
+/**
+ * 存量 Linux 用户在旧版本里会被强制把 `shortcut: null` 写进磁盘，这个 `null` 并非用户
+ * 手动清空。在原生 X11 会话下，若磁盘尚无一次性迁移印记 `linuxX11DefaultShortcutMigrated`，
+ * 且当前 `shortcut` 为 `null`，采用 X11 默认快捷键并打上印记；此后用户显式清空的 `null`
+ * 会原样保留。Wayland 会话不落印记，避免用户日后切回 X11 时失去一次性迁移机会。
+ */
+function applyLinuxX11DefaultShortcutMigration(
+  settings: VoiceInputSettings,
+  alreadyMigrated: boolean,
+  platform: string = process.platform,
+  options: VoiceInputNormalizationOptions | undefined = getVoiceInputNormalizationOptions(platform),
+): { settings: VoiceInputSettings; stamp: boolean } {
+  if (platform !== 'linux' || !options?.linuxX11Supported) {
+    return { settings, stamp: alreadyMigrated };
+  }
+  if (alreadyMigrated || settings.shortcut !== null) {
+    return { settings, stamp: true };
+  }
+  const defaultShortcut = getDefaultVoiceInputShortcut(platform, options);
+  if (!defaultShortcut) {
+    return { settings, stamp: true };
+  }
+  return {
+    settings: { ...settings, shortcut: defaultShortcut },
+    stamp: true,
+  };
+}
+
+import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
+import { validateOptionalSettingsFields, isSettingBoolean } from '../maker-host/settings-inspection.js';
+import { SUPPORTED_LOCALES } from '../../shared/locale.js';
+import { normalizeVoiceInputShortcut } from '../../shared/voiceInputData.js';
+
+/** Read only the persisted settings projection. Never hydrates/reconciles the dictionary sidecar. */
+export function inspectVoiceInputSettings(ownerRoot: string, platform = process.platform) {
+  const inspection = inspectSettingsJson(path.join(ownerRoot, DATA_FILE_NAME), (raw) => {
+    if (raw.settings !== undefined && !isSettingsRecord(raw.settings)) throw new Error('invalid settings');
+    // Dictionary/history are content, not settings. Do not normalize or return them.
+    const settings = { ...(raw.settings ?? {}) } as Record<string, unknown>;
+    for (const key of ['dictionaryEntries', 'dictionaryCandidates', 'suppressedAutomaticDictionaryTexts', 'customDictionary']) delete settings[key];
+    validateOptionalSettingsFields(settings, {
+      language: value => value === 'auto' || (typeof value === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(value)),
+      microphoneDeviceId: value => value === null || typeof value === 'string',
+      muteSystemAudio: isSettingBoolean, playInteractionSound: isSettingBoolean, playStartSound: isSettingBoolean,
+      fastActivationEnabled: isSettingBoolean, refinementEnabled: isSettingBoolean,
+      refinementInstructions: value => typeof value === 'string', autoDictionaryEnabled: isSettingBoolean,
+      dictionarySyncEnabled: isSettingBoolean, dictionarySyncEnabledOverride: value => value === null || typeof value === 'boolean',
+      shortcut: value => value === null || normalizeVoiceInputShortcut(value) !== null,
+    });
+    const normalizationOptions =
+      platform === process.platform ? getVoiceInputNormalizationOptions(platform) : undefined;
+    const normalized = normalizeVoiceInputSettings(
+      settings,
+      platform,
+      undefined,
+      normalizationOptions,
+    );
+    return applyLinuxX11DefaultShortcutMigration(
+      normalized,
+      raw.linuxX11DefaultShortcutMigrated === true,
+      platform,
+      normalizationOptions,
+    ).settings;
+  }, 8 * 1024 * 1024);
+  if (inspection.status !== 'ready') return inspection;
+  const persisted = isSettingsRecord(inspection.raw.settings) ? inspection.raw.settings : {};
+  const keys = ['language', 'microphoneDeviceId', 'muteSystemAudio', 'playInteractionSound', 'playStartSound', 'fastActivationEnabled',
+    'refinementEnabled', 'refinementInstructions', 'autoDictionaryEnabled', 'dictionarySyncEnabled', 'dictionarySyncEnabledOverride', 'shortcut'];
+  const raw = Object.fromEntries(keys.filter(key => Object.hasOwn(persisted, key)).map(key => [key, persisted[key]]));
+  return { ...inspection, raw };
+}
 
 const log = createLogger('voice-input:data-store');
 const DATA_FILE_NAME = 'voice-input-data.v1.json';
@@ -61,6 +145,11 @@ type StoredVoiceInputData = VoiceInputDataSnapshot & {
    * 靠状态本身分不出这两者(都是空 sidecar + 有内容的投影),必须留一个持久印记。
    */
   dictionarySyncInitialized?: boolean;
+  /**
+   * 一次性 Linux X11 默认语音快捷键迁移印记：区分旧版本被迫落盘的 `shortcut: null`
+   * 与用户在 X11 升级后主动清空的 `shortcut: null`。
+   */
+  linuxX11DefaultShortcutMigrated?: boolean;
 };
 
 type LegacyRendererDataPayload = {
@@ -85,6 +174,13 @@ export class VoiceInputDataStore {
     return this.getSnapshot().settings;
   }
 
+  /** Keyboard dispatch must not load or clone the dictation history. */
+  getLoadedShortcut(): VoiceInputSettings['shortcut'] {
+    if (!this.state || this.stateOwnerId !== getActiveAppSession().dataOwnerId) return null;
+    const shortcut = this.state.settings.shortcut;
+    return shortcut ? { ...shortcut, modifiers: { ...shortcut.modifiers } } : null;
+  }
+
   getHistory(limit?: number): VoiceInputHistoryEntry[] {
     const history = this.load().history;
     return cloneHistory(typeof limit === 'number' ? history.slice(0, Math.max(0, limit)) : history);
@@ -102,6 +198,14 @@ export class VoiceInputDataStore {
     return cloneHistory(compacted);
   }
 
+  private readonly settingsListeners = new Set<(before: VoiceInputSettings, after: VoiceInputSettings) => void>();
+
+  /** Runs after every settings write with the effective values before and after it. */
+  onSettingsUpdated(listener: (before: VoiceInputSettings, after: VoiceInputSettings) => void): () => void {
+    this.settingsListeners.add(listener);
+    return () => this.settingsListeners.delete(listener);
+  }
+
   updateSettings(patch: unknown): VoiceInputSettings {
     const current = this.load();
     // 同步开关的立即广播不能只看布尔 patch:「恢复默认」(传 null)同样会翻转有效值
@@ -110,12 +214,14 @@ export class VoiceInputDataStore {
     const syncEnabledBefore = current.settings.dictionarySyncEnabled;
     // 词典三件套的真相在同步状态里,不接受整份覆盖 —— 那会绕过 CRDT,让本地写入
     // 在下一次物化时被静默丢掉。词典变更一律走下面的语义化入口。
+    const normalizationOptions = getVoiceInputNormalizationOptions();
     const nextSettings = normalizeVoiceInputSettings({
       ...current.settings,
       ...translateSpeakerFilterStrictnessPatch(translateComposerLongPressPatch(stripDictionaryFields(patch))),
-    }, process.platform);
+    }, process.platform, undefined, normalizationOptions);
     this.replaceState({
       ...current,
+      ...(normalizationOptions?.linuxX11Supported ? { linuxX11DefaultShortcutMigrated: true } : {}),
       settings: nextSettings,
     });
     // 开关刚切到开或关(含恢复默认导致的翻转):对端可能早已在线,既没有 presence
@@ -123,6 +229,13 @@ export class VoiceInputDataStore {
     // 手机缓存。
     if (syncEnabledBefore !== nextSettings.dictionarySyncEnabled) {
       notifyDictionaryChanged({ immediate: true });
+    }
+    for (const listener of this.settingsListeners) {
+      try {
+        listener(current.settings, nextSettings);
+      } catch {
+        // A listener failure must not undo or fail a saved setting.
+      }
     }
     return cloneSettings(nextSettings);
   }
@@ -144,27 +257,80 @@ export class VoiceInputDataStore {
     );
   }
 
-  /** CSV 导入:整批按手动词条认领,单条失败不影响其余。 */
-  importManualDictionaryEntries(texts: string[]): VoiceInputSettings {
+  /** CSV 导入与手机端新增:整批按手动词条认领（可带别名）,单条失败不影响其余。 */
+  importManualDictionaryEntries(
+    entries: Array<string | { text: string; aliases?: string[] }>,
+  ): VoiceInputSettings {
     // 已有多少条也要算进上限:否则对着一份满词典反复导入,记录数可以无限增长,
     // 撑过物化上限与 relay 单帧上限(同步会因此永久停摆)。
-    const existing = this.load().settings.dictionaryEntries.length;
-    const budget = Math.max(0, MAX_VOICE_INPUT_DICTIONARY_ENTRIES - existing);
-    if (budget === 0) return cloneSettings(this.load().settings);
-    const accepted = texts.slice(0, budget);
+    const existingEntries = this.load().settings.dictionaryEntries;
+    const existingKeys = new Set(existingEntries.map((entry) => dictionaryTermKey(entry.text)));
+    let remainingBudget = Math.max(0, MAX_VOICE_INPUT_DICTIONARY_ENTRIES - existingEntries.length);
+    const normalizedItems: Array<{ text: string; aliases: string[] }> = [];
+    for (const rawItem of entries) {
+      const text = typeof rawItem === 'string' ? rawItem : rawItem.text;
+      const aliases = typeof rawItem === 'string' ? [] : (rawItem.aliases ?? []);
+      const key = dictionaryTermKey(text);
+      if (!key) continue;
+      if (!existingKeys.has(key)) {
+        if (remainingBudget <= 0) continue;
+        existingKeys.add(key);
+        remainingBudget -= 1;
+      } else if (aliases.length === 0) {
+        continue;
+      }
+      normalizedItems.push({ text, aliases });
+    }
+    if (normalizedItems.length === 0) return cloneSettings(this.load().settings);
     return this.applyDictionaryMutation((current, clock) => {
       let state = current;
       let nextClock = clock;
       let changed = false;
       const nowMs = Date.now();
-      for (const text of accepted) {
-        const result = addManualEntry(state, nextClock, { text, nowMs });
-        state = result.state;
-        nextClock = result.clock;
-        changed = changed || result.changed;
+      for (const item of normalizedItems) {
+        const added = addManualEntry(state, nextClock, { text: item.text, nowMs });
+        state = added.state;
+        nextClock = added.clock;
+        changed = changed || added.changed;
+        if (item.aliases.length > 0) {
+          const termKey = dictionaryTermKey(item.text);
+          const materialized = materializeDictionary(state, {
+            ...DEFAULT_MATERIALIZE_LIMITS,
+            maxAliases: Number.MAX_SAFE_INTEGER,
+          }).entries.find((entry) => dictionaryTermKey(entry.text) === termKey);
+          const mergedAliases = [
+            ...(materialized?.aliases.map((alias) => alias.text) ?? []),
+            ...item.aliases,
+          ];
+          const aliased = replaceTermAliases(state, nextClock, {
+            termKey,
+            primaryText: materialized?.text ?? item.text,
+            aliases: mergedAliases,
+            nowMs,
+          });
+          state = aliased.state;
+          nextClock = aliased.clock;
+          changed = changed || aliased.changed;
+        }
       }
       return { state, clock: nextClock, changed };
     });
+  }
+
+  promoteDictionaryCandidate(text: string): VoiceInputSettings {
+    const termKey = dictionaryTermKey(text);
+    if (!termKey) return cloneSettings(this.load().settings);
+    return this.applyDictionaryMutation((current, clock) =>
+      promoteTermToEntry(current, clock, { termKey, nowMs: Date.now(), markManual: true }),
+    );
+  }
+
+  deleteDictionaryCandidate(text: string): VoiceInputSettings {
+    const termKey = dictionaryTermKey(text);
+    if (!termKey) return cloneSettings(this.load().settings);
+    return this.applyDictionaryMutation((current, clock) =>
+      deleteTerms(current, clock, { termKeys: [termKey], nowMs: Date.now(), suppressAutomatic: true }),
+    );
   }
 
   renameDictionaryEntry(entryId: string, nextText: string): VoiceInputSettings {
@@ -329,6 +495,8 @@ export class VoiceInputDataStore {
     const nextSettings = normalizeVoiceInputSettings(
       { ...current.settings, ...projectMaterializedDictionary(materialized) },
       process.platform,
+      undefined,
+      getVoiceInputNormalizationOptions(),
     );
     // 顺序要紧:sidecar(状态 + key 基线)全部写完,最后才写投影并广播。
     //
@@ -358,19 +526,26 @@ export class VoiceInputDataStore {
     return entry.id;
   }
 
-  updateHistoryEntry(id: string, text: string): void {
+  updateHistoryEntry(id: string, text: string, rawText?: string): void {
     const normalizedText = text.trim();
     if (!id || !normalizedText) return;
     const current = this.load();
     const entry = current.history.find((candidate) => candidate.id === id);
     if (!entry) return;
+    const normalizedRaw = typeof rawText === 'string' && rawText.trim()
+      ? rawText.trim()
+      : undefined;
+    const preservedRawText = entry.rawText ?? normalizedRaw ?? entry.text;
+    const nextEntry: VoiceInputHistoryEntry = {
+      id: entry.id,
+      text: normalizedText,
+      ...(preservedRawText && preservedRawText !== normalizedText ? { rawText: preservedRawText } : {}),
+      createdAt: entry.createdAt,
+    };
     this.replaceState({
       ...current,
       history: normalizeVoiceInputHistory([
-        {
-          ...entry,
-          text: normalizedText,
-        },
+        nextEntry,
         ...current.history.filter((candidate) => candidate.id !== id),
       ]),
     });
@@ -391,10 +566,17 @@ export class VoiceInputDataStore {
     if (current.legacyRendererStorageMigrated) return this.getSnapshot();
     let settings = current.settings;
     let history = current.history;
+    let importedLegacySettings = false;
 
     if (payload?.settingsRaw) {
       try {
-        settings = normalizeVoiceInputSettings(JSON.parse(payload.settingsRaw), process.platform);
+        settings = normalizeVoiceInputSettings(
+          JSON.parse(payload.settingsRaw),
+          process.platform,
+          undefined,
+          getVoiceInputNormalizationOptions(),
+        );
+        importedLegacySettings = true;
       } catch (error) {
         log.warn('legacy renderer voice-input settings migration failed', {
           error: error instanceof Error ? error.message : String(error),
@@ -417,11 +599,18 @@ export class VoiceInputDataStore {
     // load() 早在处理 payload 之前就跑过了,那时词典文件还是空的,于是 sidecar 也
     // 被初始化成空 —— 如果直接 replaceState,词条只进了 settings,而下一次词典变更
     // 或收到远端状态都会用空 sidecar 物化出空词典,把刚迁移的内容盖掉。
-    const migrated = this.reconcileMigratedDictionary(settings);
+    // Linux X11 默认快捷键迁移同样必须在读完旧 renderer 设置后再确认完成：
+    // 旧 localStorage 不含迁移印记，刚导入的 shortcut: null 需要先完成一次迁移。
+    const shortcutMigration = applyLinuxX11DefaultShortcutMigration(
+      settings,
+      importedLegacySettings ? false : Boolean(current.linuxX11DefaultShortcutMigrated),
+    );
+    const migrated = this.reconcileMigratedDictionary(shortcutMigration.settings);
 
     this.replaceState({
       ...current,
       legacyRendererStorageMigrated: true,
+      ...(shortcutMigration.stamp ? { linuxX11DefaultShortcutMigrated: true } : {}),
       settings: migrated,
       history: compactVoiceInputHistoryIfNeeded(history),
     });
@@ -455,6 +644,8 @@ export class VoiceInputDataStore {
         settings: normalizeVoiceInputSettings(
           { ...state.settings, ...projectMaterializedDictionary(materialized) },
           process.platform,
+          undefined,
+          getVoiceInputNormalizationOptions(),
         ),
       };
     } catch (error) {
@@ -488,6 +679,8 @@ export class VoiceInputDataStore {
       return normalizeVoiceInputSettings(
         { ...settings, ...projectMaterializedDictionary(materialized) },
         process.platform,
+        undefined,
+        getVoiceInputNormalizationOptions(),
       );
     } catch (error) {
       log.warn('legacy renderer dictionary reconcile failed, keeping migrated settings as-is', {
@@ -503,23 +696,53 @@ export class VoiceInputDataStore {
     this.stateOwnerId = ownerId;
     if (this.state) return this.state;
     const filePath = getDataFilePath();
+    const normalizationOptions = getVoiceInputNormalizationOptions();
     try {
       const raw = fs.readFileSync(filePath, 'utf-8');
       const parsed = JSON.parse(raw) as unknown;
-      const snapshot = normalizeVoiceInputDataSnapshot(parsed, process.platform);
+      const snapshot = normalizeVoiceInputDataSnapshot(
+        parsed,
+        process.platform,
+        normalizationOptions,
+      );
       const stampedOnDisk = isRecord(parsed) && parsed.dictionarySyncInitialized === true;
+      const x11ShortcutMigratedOnDisk =
+        isRecord(parsed) && parsed.linuxX11DefaultShortcutMigrated === true;
+      const shortcutMigration = applyLinuxX11DefaultShortcutMigration(
+        snapshot.settings,
+        x11ShortcutMigratedOnDisk,
+        process.platform,
+        normalizationOptions,
+      );
       this.state = {
         version: 1,
         legacyRendererStorageMigrated: isRecord(parsed) && parsed.legacyRendererStorageMigrated === true,
         dictionarySyncInitialized: stampedOnDisk,
+        ...(shortcutMigration.stamp ? { linuxX11DefaultShortcutMigrated: true } : {}),
         ...snapshot,
+        settings: shortcutMigration.settings,
       };
       const hydrated = this.hydrateDictionaryFromSyncState(this.state);
       this.state = hydrated;
       // 首次迁移刚落下印记时立刻写盘一次。只留在内存里的话,这次启动如果没有任何
       // 词典写入,盘上的投影就还是「没有印记」—— 下次 sidecar 真丢了会被再次误判成
       // 首次迁移,于是越过对端墓碑重建,别的设备上删掉的词就复活了。
-      if (hydrated.dictionarySyncInitialized && !stampedOnDisk) this.save(hydrated);
+      // Linux X11 默认快捷键一次性迁移印记同样在首次落印时写盘，确保后续手动清空
+      // 能与历史被动 null 区分。
+      const needsSyncStampSave = Boolean(hydrated.dictionarySyncInitialized && !stampedOnDisk);
+      const needsX11ShortcutStampSave = Boolean(
+        hydrated.linuxX11DefaultShortcutMigrated && !x11ShortcutMigratedOnDisk,
+      );
+      if (needsSyncStampSave || needsX11ShortcutStampSave) {
+        try {
+          this.save(hydrated);
+        } catch (saveError) {
+          if (needsSyncStampSave) throw saveError;
+          log.warn('linux x11 default shortcut migration persist failed, keeping in-memory state', {
+            error: saveError instanceof Error ? saveError.message : String(saveError),
+          });
+        }
+      }
       return this.state;
     } catch (error) {
       const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
@@ -530,7 +753,14 @@ export class VoiceInputDataStore {
       }
       this.state = {
         version: 1,
-        settings: getDefaultVoiceInputSettings(process.platform),
+        // 不在此处提前写入 linuxX11DefaultShortcutMigrated：只有旧 localStorage 设置
+        // 尚待迁移的老用户在首次 load() 时还没有磁盘文件，等 migrateLegacyRendererStorage
+        // 读完旧设置或用户显式 updateSettings 时再确认迁移完成。
+        settings: getDefaultVoiceInputSettings(
+          process.platform,
+          undefined,
+          normalizationOptions,
+        ),
         history: [],
       };
       // 读不到投影文件时手上的 settings 是默认空值,拿它去回收等于宣告「用户把
@@ -613,6 +843,8 @@ export class VoiceInputDataStore {
         settings: normalizeVoiceInputSettings(
           { ...state.settings, ...projectMaterializedDictionary(materialized) },
           process.platform,
+          undefined,
+          getVoiceInputNormalizationOptions(),
         ),
       };
     } catch (error) {
@@ -629,7 +861,13 @@ export class VoiceInputDataStore {
       version: 1,
       legacyRendererStorageMigrated: next.legacyRendererStorageMigrated,
       dictionarySyncInitialized: next.dictionarySyncInitialized,
-      settings: normalizeVoiceInputSettings(next.settings, process.platform),
+      ...(next.linuxX11DefaultShortcutMigrated ? { linuxX11DefaultShortcutMigrated: true } : {}),
+      settings: normalizeVoiceInputSettings(
+        next.settings,
+        process.platform,
+        undefined,
+        getVoiceInputNormalizationOptions(),
+      ),
       history: compactVoiceInputHistoryIfNeeded(normalizeVoiceInputHistory(next.history)),
     };
     // 只有文件替换成功后才能提交内存状态和广播，避免 UI 显示未持久化的数据。
@@ -743,7 +981,7 @@ export function sanitizeDictionaryLearningActions(input: unknown): DictationDict
   return actions;
 }
 
-export function registerVoiceInputDataStoreIpc(): void {
+export function registerVoiceInputDataStoreIpc(isOverlaySender: (sender: WebContents) => boolean): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
 
@@ -805,6 +1043,26 @@ export function registerVoiceInputDataStoreIpc(): void {
             .slice(0, MAX_VOICE_INPUT_DICTIONARY_ENTRIES)
         : [];
       return voiceInputDataStore.importManualDictionaryEntries(list);
+    } catch (error) {
+      throwVoiceInputDataStoreIpcError(error);
+    }
+  });
+
+  ipcMain.handle('voice-input:dictionary:promote-candidate', (event, text: unknown): VoiceInputSettings => {
+    try {
+      assertTrustedAppRendererEvent(event);
+      const value = typeof text === 'string' ? text.slice(0, MAX_VOICE_INPUT_DICTIONARY_ENTRY_CHARS) : '';
+      return voiceInputDataStore.promoteDictionaryCandidate(value);
+    } catch (error) {
+      throwVoiceInputDataStoreIpcError(error);
+    }
+  });
+
+  ipcMain.handle('voice-input:dictionary:delete-candidate', (event, text: unknown): VoiceInputSettings => {
+    try {
+      assertTrustedAppRendererEvent(event);
+      const value = typeof text === 'string' ? text.slice(0, MAX_VOICE_INPUT_DICTIONARY_ENTRY_CHARS) : '';
+      return voiceInputDataStore.deleteDictionaryCandidate(value);
     } catch (error) {
       throwVoiceInputDataStoreIpcError(error);
     }
@@ -886,10 +1144,14 @@ export function registerVoiceInputDataStoreIpc(): void {
     }
   });
 
-  ipcMain.on('voice-input:history:update', (event, payload: { id?: string; text?: string }) => {
+  ipcMain.on('voice-input:history:update', (event, payload: { id?: string; text?: string; rawText?: string }) => {
     try {
       if (typeof payload?.id === 'string' && typeof payload.text === 'string') {
-        voiceInputDataStore.updateHistoryEntry(payload.id, payload.text);
+        voiceInputDataStore.updateHistoryEntry(
+          payload.id,
+          payload.text,
+          typeof payload.rawText === 'string' ? payload.rawText : undefined,
+        );
       }
       // Every ipcRenderer.sendSync caller must receive a value. Leaving the
       // success path unset blocks the renderer forever after refinement.
@@ -907,6 +1169,43 @@ export function registerVoiceInputDataStoreIpc(): void {
       event.returnValue = true;
     } catch (error) {
       event.returnValue = voiceInputDataStoreIpcErrorResult(error);
+    }
+  });
+
+  function requireOverlayHistoryOwner(event: IpcMainInvokeEvent): number {
+    if (!isOverlaySender(event.sender) || !isTrustedTopLevelCindyRendererEvent(event)
+      || isAppSessionBoundaryPending()) {
+      throwIpcError('PERMISSION_DENIED', 'Voice history writes require the trusted voice overlay and an active account scope');
+    }
+    return getActiveAppSession().generation;
+  }
+
+  ipcMain.handle('voice-input:history:record-async', (event, text: unknown): VoiceInputHistoryWriteReceipt | null => {
+    const ownerGeneration = requireOverlayHistoryOwner(event);
+    if (typeof text !== 'string') throwIpcError('INVALID_PARAMS', 'text must be a string');
+    try {
+      const id = voiceInputDataStore.recordHistory(text);
+      return id ? { id, ownerGeneration } : null;
+    } catch (error) {
+      throwVoiceInputDataStoreIpcError(error);
+    }
+  });
+
+  ipcMain.handle('voice-input:history:update-async', (event, input: unknown): void => {
+    const ownerGeneration = requireOverlayHistoryOwner(event);
+    const { id, ownerGeneration: recordedGeneration, text, rawText } = requireObject(input);
+    if (requireNonNegativeInt(recordedGeneration, 'ownerGeneration') !== ownerGeneration) {
+      throwIpcError('PERMISSION_DENIED', 'Voice history owner changed before refinement');
+    }
+    const entryId = requireString(id, 'id');
+    const refinedText = requireString(text, 'text');
+    if (rawText !== undefined && typeof rawText !== 'string') {
+      throwIpcError('INVALID_PARAMS', 'rawText must be a string');
+    }
+    try {
+      voiceInputDataStore.updateHistoryEntry(entryId, refinedText, rawText);
+    } catch (error) {
+      throwVoiceInputDataStoreIpcError(error);
     }
   });
 }

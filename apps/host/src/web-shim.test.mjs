@@ -2,6 +2,15 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import test, { afterEach } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
+import {
+  readLocalWorkerCreationSelection,
+  readWorkerCreationPrefs,
+  readWorkerRolePrefs,
+  rememberWorkerRoleSubmission,
+  workerModelSelectionScope,
+  writeWorkerCreationPrefs,
+} from '../../desktop/src/renderer/state/workerCreationPrefs.ts';
 import { buildWebShim } from './web-client-build.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
@@ -10,7 +19,7 @@ import { createHostService } from './service.mjs';
 // Regression: auth aliases doubled /api, local entry spread a Promise and
 // invented access, and listActive wrapped options in an array. Server tests do
 // not exercise this adapter. Tier: unit, no sockets or real account state.
-// Measured standalone: node --test apps/host/src/web-shim.test.mjs, < 250 ms.
+// Measured standalone with the host test loaders: about 2 s on Node 22.
 // Exercise the actual browser bundle (including the shared contract), once per
 // file. Regressions: shadowed pricing routes, incompatible approval/steer shapes,
 // and success-shaped placeholders. Minimal inputs below hit public API methods.
@@ -28,7 +37,7 @@ function browser(respond = () => ({}), script = source, openEvents = (_url, { si
   const context = vm.createContext({
     window, navigator: { language: 'en', platform: 'test', clipboard: { writeText() {} } },
     document: { createElement: () => ({ dataset: {} }), head: { appendChild() {} } },
-    location: { href: 'http://127.0.0.1:1234/#/cc-agent/old', replace(url) { redirects.push(url); } }, console, TextDecoder, AbortController, URL, URLSearchParams, setTimeout, clearTimeout,
+    location: { href: 'http://127.0.0.1:1234/#/cc-agent/old', replace(url) { redirects.push(url); } }, console, TextDecoder, TextEncoder, AbortController, URL, URLSearchParams, setTimeout, clearTimeout,
     fetch: async (url, options) => {
       // Keep the background event subscription pending, without timers/handles.
       if (url.startsWith('/events')) return openEvents(url, options);
@@ -55,6 +64,75 @@ test('browser-only task actions preserve synchronous paths and same-origin navig
   assert.deepEqual(b.opened, [['http://127.0.0.1:1234/#/cc-agent/task%2Fa', '_blank', 'noopener,noreferrer']]);
   await assert.rejects(b.api.maker.openSessionInNewWindow('task', 'another-device'), /HOST_CHANNEL_UNSUPPORTED/);
   assert.equal(b.opened.length, 1);
+});
+
+// #14891, unit: the real browser bundle used to reject the desktop's synchronous
+// scope call. Renderer unit tests stub that bridge. One owner on HTTP is enough
+// to reproduce it, including the failure to re-key that owner's legacy prefs.
+function observeScopeCall(derive, ownerId) {
+  const result = derive(ownerId);
+  // Keep the pre-fix rejection observable as a wrong return value in this test.
+  result?.catch?.(() => {});
+  return result;
+}
+
+test('browser worker preference scope matches Desktop synchronously without SubtleCrypto or RPC', () => {
+  const b = browser();
+  const derive = b.api.workerPrefsOwnerScopeKey;
+  for (const ownerId of ['浏览器 👩🏻‍💻', 'a'.repeat(256)]) {
+    assert.equal(observeScopeCall(derive, ownerId), dataOwnerStorageKey(ownerId));
+  }
+  for (const ownerId of [null, '', 'a'.repeat(257), { toJSON: () => 'a'.repeat(256) }]) {
+    assert.throws(() => observeScopeCall(derive, ownerId), { message: 'Invalid owner id' });
+  }
+  assert.equal(b.calls.length, 0);
+});
+
+test('browser worker preferences migrate old keys and maintain separation on an account switch', () => {
+  const b = browser();
+  const ownerA = 'fixture-account-a';
+  const ownerB = 'fixture-account-b';
+  const route = { agent: 'codex', agentDeviceId: null, model: 'fixture-model', effort: 'high', fast: false, providerId: null };
+  const legacyModelKey = JSON.stringify([ownerA, 'local']);
+  const storage = new Map([['workerCreationPrefs', JSON.stringify({
+    modelSelectionByHost: { [legacyModelKey]: route },
+    rolesByOwner: {
+      [JSON.stringify([ownerA])]: {
+        recentRoles: ['Tester'],
+        memory: { Tester: { task: 'Old task', modelSelectionByHost: { [legacyModelKey]: route } } },
+      },
+      [JSON.stringify(['v2', dataOwnerStorageKey(ownerB)])]: {
+        recentRoles: ['Reviewer'],
+        memory: { Reviewer: { task: 'Other account task' } },
+      },
+    },
+  })]]);
+  const previousWindow = globalThis.window;
+  globalThis.window = {
+    electronAPI: { workerPrefsOwnerScopeKey: ownerId => observeScopeCall(b.api.workerPrefsOwnerScopeKey, ownerId) },
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    dispatchEvent() {},
+  };
+  try {
+    const migrated = readWorkerCreationPrefs();
+    const role = readWorkerRolePrefs(migrated, ownerA).memory.Tester;
+    assert.equal(role?.task, 'Old task');
+    assert.deepEqual(role.modelSelectionByHost[workerModelSelectionScope(ownerA, 'local')], route);
+    assert.deepEqual(readLocalWorkerCreationSelection(ownerA), route);
+    assert.equal(readLocalWorkerCreationSelection(ownerB), null);
+    assert.deepEqual(readWorkerRolePrefs(migrated, ownerB).recentRoles, ['Reviewer']);
+    assert.ok(!storage.get('workerCreationPrefs').includes(ownerA));
+
+    writeWorkerCreationPrefs(rememberWorkerRoleSubmission(migrated, ownerB, { role: 'Reviewer', task: 'New task' }));
+    const saved = readWorkerCreationPrefs();
+    assert.equal(readWorkerRolePrefs(saved, ownerB).memory.Reviewer?.task, 'New task');
+    assert.deepEqual(readWorkerRolePrefs(saved, ownerA).recentRoles, ['Tester']);
+    assert.equal(readWorkerRolePrefs(saved, ownerA).memory.Tester.task, 'Old task');
+    assert.equal(b.calls.length, 0);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
 });
 
 // Regression: a release built with `--harnesses pi-bin` has no Claude Code or
@@ -201,13 +279,17 @@ test('unsupported web actions cannot report a successful save or execution', asy
   assert.equal(b.calls.length, 0);
 });
 
-// Regression: the generic read fallback answered `modelGroups.get()` with `null`;
-// the renderer stored it as the model group config and the model picker crashed
-// reading `config.routes`. Minimal input: one call, which must reject.
-test('the model groups read rejects instead of answering a null config', async () => {
-  const b = browser();
-  await assert.rejects(b.api.modelGroups.get(), { code: 'HOST_CHANNEL_UNSUPPORTED' });
-  assert.equal(b.calls.length, 0);
+// Smart Routing (model-groups) is backed by the Host contract channels; reading the
+// config hits /api/model-groups/get rather than returning a null fallback.
+test('the model groups API routes through the Host contract endpoints', async () => {
+  const b = browser((url) => (url === '/api/model-groups/get' ? { version: 3, routes: [] } : { ok: true, unbound: true }));
+  const config = await b.api.modelGroups.get({ includeSourceRoutes: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(config)), { version: 3, routes: [] });
+  assert.equal(b.calls[0].url, '/api/model-groups/get');
+  assert.deepEqual(JSON.parse(JSON.stringify(b.calls[0].body)), { includeSourceRoutes: true });
+  const unbound = await b.api.modelGroups.unbindSession({ sessionId: 'task-1' });
+  assert.deepEqual(JSON.parse(JSON.stringify(unbound)), { ok: true, unbound: true });
+  assert.equal(b.calls[1].url, '/api/model-groups/unbind-session');
 });
 
 // Real-browser regression: opening a task and finishing a reply invoked these

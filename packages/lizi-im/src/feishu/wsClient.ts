@@ -24,7 +24,7 @@
  *     group:
  *       → drop if not @-mentioning this bot (bot open_id fetched via
  *         /open-apis/bot/v3/info after connect; unknown → drop all group msgs)
- *       → drop if no owner bound yet (群里绝不 TOFU 认主 — 钉钉同款)
+ *       → drop if no owner bound yet (群里绝不 TOFU 首次绑定 — 钉钉同款)
  *       → non-owner @bot → polite notice (per-user cooldown), no turn
  *       → owner @bot → strip mention placeholders, senderId = lane id
  *         `g/{chatId}[/{threadId}]`, speaker = owner, record reply anchor,
@@ -53,6 +53,7 @@ import * as ownerGuard from './ownerGuard.js';
 import * as storage from './storage.js';
 import { parseIncoming } from './incomingContent.js';
 import { downloadAttachments } from './attachmentDownloader.js';
+import { readTaskCardAction } from './taskCardAction.js';
 import { parseCardAction } from './cardActionParser.js';
 import { encodeLaneUserId } from './codec.js';
 import {
@@ -77,12 +78,13 @@ function createWsState() {
     currentStatus: 'idle' as FeishuConnectionStatus,
     currentError: undefined as string | undefined,
     connectionRetry: new ConnectionRetry(),
+    botOpenIdRetry: new ConnectionRetry(),
     retryStart: null as (() => void) | null,
     acceptingInbound: false,
     lifecycleGeneration: 0,
     conflictTransitionGeneration: null as number | null,
     lifecycleAnnouncementEnabled: true,
-    pendingOfflineNotice: false,
+    pendingOfflineNoticeOwner: null as string | null,
     botOpenId: null as string | null,
     strangerNoticeAt: new Map<string, number>(),
     inboundInFlight: new Map<string, { generation: number }>(),
@@ -179,7 +181,7 @@ export const QUIT_OFFLINE_ANNOUNCE_TIMEOUT_MS = 4500;
 // existing reconnect flow instead of dropping inbound messages indefinitely.
 const FEISHU_WS_PING_TIMEOUT_SECONDS = 30;
 
-function emitRendererStatus(): void {
+export function emitRendererStatus(): void {
   feishuEvents.emit('status', {
     status: S().currentStatus,
     error: S().currentError,
@@ -218,7 +220,7 @@ export function getCurrentBotAppId(): string | null {
 
 export function setLifecycleAnnouncement(enabled: boolean): void {
   S().lifecycleAnnouncementEnabled = enabled;
-  if (!enabled) S().pendingOfflineNotice = false;
+  if (!enabled) S().pendingOfflineNoticeOwner = null;
   getLog().info(`[feishu/wsClient] lifecycleAnnouncement set to ${enabled}`);
 }
 
@@ -226,10 +228,17 @@ export function setLifecycleAnnouncement(enabled: boolean): void {
  * 拉取 bot 自身 open_id(判群 @ 用)。SDK 无专用封装, 走 Client.request 通用
  * 通道。失败只 log warn — 群功能惰性失效(群消息全丢), 私聊不受影响。
  */
-async function fetchBotOpenId(): Promise<void> {
+async function fetchBotOpenId(generation = S().lifecycleGeneration, appId = S().currentBotAppId): Promise<void> {
+  if (!appId || !isActiveConnection(generation, appId)) return;
   const log = getLog();
   const c = outbound.getBoundClient();
   if (!c) return;
+  const retry = () => {
+    if (!isActiveConnection(generation, appId)) return;
+    S().botOpenIdRetry.schedule(() => {
+      if (isActiveConnection(generation, appId)) void fetchBotOpenId(generation, appId);
+    });
+  };
   try {
     const res = await c.request<{ bot?: { open_id?: string } }>({
       method: 'GET',
@@ -237,14 +246,21 @@ async function fetchBotOpenId(): Promise<void> {
     });
     const openId = res?.bot?.open_id;
     if (typeof openId === 'string' && openId) {
+      if (!isActiveConnection(generation, appId)) return;
       S().botOpenId = openId;
+      S().botOpenIdRetry.reset();
       log.info(`[feishu/wsClient] bot open_id resolved ...${openId.slice(-8)}`);
     } else {
-      log.warn('[feishu/wsClient] bot/v3/info returned no open_id — group messages disabled');
+      log.warn('[feishu/wsClient] bot/v3/info returned no open_id (reason=no_open_id)');
+      retry();
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    log.warn(`[feishu/wsClient] fetchBotOpenId failed (group messages disabled): ${msg}`);
+    if (!isActiveConnection(generation, appId)) return;
+    const reason = err instanceof Error && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : 'request_failed';
+    log.warn(`[feishu/wsClient] fetchBotOpenId failed (reason=${reason})`);
+    retry();
   }
 }
 
@@ -259,6 +275,24 @@ const FEISHU_CONFLICT_ERROR = 'exceed_conn_limit';
 function isConflictSignal(message: string): boolean {
   const normalized = message.toLowerCase();
   return normalized.includes('1000040350') || normalized.includes('exceed_conn_limit');
+}
+
+function isAuthFailureSignal(message: string): boolean {
+  const normalized = message.toLowerCase();
+  return /code=514\b/.test(normalized) || normalized.includes('auth_failed');
+}
+
+function isRetryableSignal(message: string): boolean {
+  const normalized = message.toLowerCase();
+  return normalized.includes('system busy') ||
+    /code\s*[=:]\s*1\b/.test(normalized) ||
+    /\bcode\s*=\s*403\b/.test(normalized) ||
+    /(?:status|http)\s*[=:]?\s*403\b/.test(normalized) ||
+    normalized.includes('websocket reconnect exhausted') ||
+    normalized.includes('socket closed') || normalized.includes('socket error') ||
+    normalized.includes('socket hang up') || normalized.includes('network') ||
+    normalized.includes('timeout') || normalized.includes('timed out') ||
+    normalized.includes('unable to connect') || normalized.includes('connect etimeout');
 }
 
 function isActiveConnection(generation: number, appId: string): boolean {
@@ -294,7 +328,7 @@ function handleReadySignal(
   if (activeDetector.getVerdict()?.kind !== 'conflict' && S().currentStatus !== 'connected') {
     S().connectionRetry.reset();
     setStatus('connected');
-    void fetchBotOpenId();
+    void fetchBotOpenId(generation, appId);
   }
 }
 
@@ -336,8 +370,10 @@ function handleErrorSignal(
   }
   activeDetector.markError(error);
   setStatus('error', error.message);
-  // The SDK owns ordinary reconnects. Only restart when that loop has stopped.
-  if (/WebSocket reconnect exhausted/i.test(error.message) && S().retryStart) {
+  // The SDK stops its loop for several provider errors (including system busy and
+  // 403). Keep the logical connection alive and let the shared 1–30s backoff
+  // restart it. Authentication failures and connection conflicts are terminal.
+  if (!isAuthFailureSignal(error.message) && isRetryableSignal(error.message) && S().retryStart) {
     S().connectionRetry.schedule(S().retryStart!);
   }
 }
@@ -493,8 +529,8 @@ export async function start(
         }
       });
     },
-    'card.action.trigger': (data: unknown) => runInScope(scope, () => handleCardAction(data)),
-    'card.action.trigger_v1': (data: unknown) => runInScope(scope, () => handleCardAction(data)),
+    'card.action.trigger': (data: unknown) => runInScope(scope, () => handleCardAction(data, startedGeneration, creds.appId)),
+    'card.action.trigger_v1': (data: unknown) => runInScope(scope, () => handleCardAction(data, startedGeneration, creds.appId)),
   });
 
   const onStartFailure = bound((err: unknown) => {
@@ -568,6 +604,8 @@ interface StopOptions {
   announceOffline?: boolean;
   /** Clear the owner after any offline notice, before broadcasting idle. */
   clearOwnerBeforeIdle?: boolean;
+  beforeTeardown?: () => void;
+  afterTeardown?: () => void;
   /** Publish the account that will start immediately after this stop completes. */
   nextAccount?: Pick<BotCredentials, 'appId' | 'service'>;
   /** Logical logout/shutdown: old in-flight topic leases must never survive. */
@@ -579,13 +617,10 @@ export async function stop(opts: StopOptions = {}): Promise<void> {
   const pendingAccount = opts.nextAccount
     ? { appId: opts.nextAccount.appId, service: opts.nextAccount.service }
     : null;
-  if (opts.discardPendingTopicLeases) {
-    // Explicit logout wins over any stale replacement intent.
-    S().pendingStartAccount = null;
-  } else if (pendingAccount) {
-    S().pendingStartAccount = pendingAccount;
-  }
   try {
+    opts.beforeTeardown?.();
+    if (opts.discardPendingTopicLeases) S().pendingStartAccount = null;
+    else if (pendingAccount) S().pendingStartAccount = pendingAccount;
     await stopCurrentClient(opts);
   } catch (err) {
     if (pendingAccount && S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
@@ -594,14 +629,14 @@ export async function stop(opts: StopOptions = {}): Promise<void> {
 }
 
 async function stopCurrentClient(opts: StopOptions): Promise<void> {
-  S().connectionRetry.reset();
-  S().retryStart = null;
   const log = getLog();
-  const stoppedGeneration = S().lifecycleGeneration;
+  S().connectionRetry.reset();
+  S().botOpenIdRetry.reset();
+  S().retryStart = null;
   if (opts.discardPendingTopicLeases) {
     S().topicLeaseDiscardThroughGeneration = Math.max(
       S().topicLeaseDiscardThroughGeneration,
-      stoppedGeneration,
+      S().lifecycleGeneration,
     );
   }
   // Close the logical ingress gate before awaiting the offline announcement.
@@ -620,25 +655,8 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
     S().client &&
     (S().currentStatus === 'connected' || S().currentStatus === 'reconnecting')
   ) {
-    const timeoutMs = opts.offlineTimeoutMs ?? DEFAULT_OFFLINE_ANNOUNCE_TIMEOUT_MS;
-    let timedOut = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    try {
-      await Promise.race([
-        announceLifecycle('offline'),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(() => {
-            timedOut = true;
-            resolve();
-          }, timeoutMs);
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-    if (timedOut) {
-      log.warn(`[feishu/wsClient] offline announcement timed out after ${timeoutMs}ms`);
-    }
+    const announcement = announceOfflineWithTimeout(opts.offlineTimeoutMs ?? DEFAULT_OFFLINE_ANNOUNCE_TIMEOUT_MS);
+    if (!opts.beforeTeardown) await announcement;
   } else {
     log.info(
       `[feishu/wsClient] offline announcement skipped status=${S().currentStatus} hasClient=${S().client ? 'yes' : 'no'}`,
@@ -669,7 +687,7 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
   S().inboundInFlight.clear();
   outbound.unbindClient();
   if (opts.clearOwnerBeforeIdle) {
-    S().pendingOfflineNotice = false;
+    S().pendingOfflineNoticeOwner = null;
     ownerGuard.clear();
   }
   if (!opts.keepStatus) {
@@ -677,9 +695,29 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
     S().currentService = null;
     setStatus('idle');
   }
+  opts.afterTeardown?.();
 }
 
 // ── lifecycle announcement ────────────────────────────────────────────────────
+
+async function announceOfflineWithTimeout(timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      announceLifecycle('offline'),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          getLog().warn(`[feishu/wsClient] offline announcement timed out after ${timeoutMs}ms`);
+          resolve();
+        }, timeoutMs);
+      }),
+    ]);
+  } catch {
+    getLog().warn('[feishu/wsClient] offline announcement failed');
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function announceLifecycle(phase: 'online' | 'offline'): Promise<void> {
   const log = getLog();
@@ -705,13 +743,13 @@ async function announceLifecycle(phase: 'online' | 'offline'): Promise<void> {
   }
 
   // 离线补发提醒属于同一类生命周期通知:关闭后不记待发标记(与 Discord 口径一致)。
-  if (phase === 'offline') S().pendingOfflineNotice = true;
+  if (phase === 'offline') S().pendingOfflineNoticeOwner = owner;
 
   const text =
     phase === 'online' ? transportMessages.lifecycle.online : transportMessages.lifecycle.offline;
   try {
     log.info(`[feishu/wsClient] announceLifecycle ${phase}: sending to ...${owner.slice(-8)}`);
-    const res = await outbound.sendText(owner, text);
+    const res = await (phase === 'offline' ? outbound.sendDirectText(owner, text) : outbound.sendText(owner, text));
     log.info(
       `[feishu/wsClient] announceLifecycle ${phase}: sent messageId=...${res.messageId.slice(-8)}`,
     );
@@ -871,14 +909,14 @@ async function processClaimedMessage(
   if (isGroup) {
     // 没 @ 到本 bot 的群消息一律丢(bot open_id 未知时也丢 — 惰性失效)。
     if (!mentionsSelf(data.message?.mentions, S().botOpenId)) return;
-    // 群里绝不 TOFU 认主(钉钉同款): 没有 owner 时群消息全丢。
+    // 群里绝不 TOFU 首次绑定(钉钉同款): 没有 owner 时群消息全丢。
     if (!ownerGuard.firstAllowed()) {
       log.info('[feishu/wsClient] drop group mention: no owner bound yet');
       return;
     }
     // 非 owner @bot → 礼貌回应(per-user 冷却), 不起 turn; 对外开放的实例
-    // (伙伴自有连接)放行, 带非主人标记进业务层。
-    if (!ownerGuard.check(senderOpenId) && !getScope().guests) {
+    // (伙伴自有连接)放行, 带非本人标记进业务层。
+    if (!ownerGuard.check(senderOpenId) && !getScope().guestsFor(chatId)) {
       const last = S().strangerNoticeAt.get(senderOpenId) ?? 0;
       if (Date.now() - last >= STRANGER_NOTICE_COOLDOWN_MS) {
         S().strangerNoticeAt.set(senderOpenId, Date.now());
@@ -927,14 +965,15 @@ async function processClaimedMessage(
       }
     }
 
-    // 群成员准入不授予私聊权限。所有实例都在解析内容、下载附件和派发前验主人。
+    // 群成员准入不授予私聊权限。所有实例都在解析内容、下载附件和派发前验用户。
     if (!ownerGuard.check(senderOpenId)) {
       log.warn(`[feishu/wsClient] drop non-whitelisted sender ...${senderOpenId.slice(-8)}`);
       return;
     }
 
-    if (S().pendingOfflineNotice) {
-      S().pendingOfflineNotice = false;
+    const pendingOfflineNoticeOwner = S().pendingOfflineNoticeOwner;
+    S().pendingOfflineNoticeOwner = null;
+    if (pendingOfflineNoticeOwner === senderOpenId) {
       try {
         await outbound.sendText(senderOpenId, transportMessages.lifecycle.offlineNotice);
       } catch (err) {
@@ -946,7 +985,7 @@ async function processClaimedMessage(
 
   const parsed = parseIncoming(msgType, rawContent);
   const senderIsOwner = ownerGuard.check(senderOpenId);
-  // 命令永远只认主人: 对外开放时陌生人的 `/xxx` 静默丢(不可被探测, 与 Telegram 同口径)。
+  // 命令永远只认绑定用户: 对外开放时陌生人的 `/xxx` 静默丢(不可被探测, 与 Telegram 同口径)。
   if (!senderIsOwner && /^\s*[/!]/.test(parsed.text)) {
     abandonUnpairedFlat?.();
     abandonTopic?.();
@@ -1050,8 +1089,8 @@ async function processClaimedMessage(
     text,
     ...(laneUserId || !senderIsOwner
       ? {
-          // 群轮次必带 speaker — 共享层以它识别群轮(强确认策略/命令主人门);
-          // 对外开放的实例里非主人的私聊同样带 speaker(访客权限策略据此收紧)。
+          // 群轮次必带 speaker — 共享层以它识别群轮(强确认策略/命令本人校验门);
+          // 对外开放的实例里非本人的私聊同样带 speaker(访客权限策略据此收紧)。
           // name 留空(飞书事件不带显示名)。
           speaker: { id: senderOpenId, name: '', isOwner: senderIsOwner },
         }
@@ -1066,10 +1105,18 @@ async function processClaimedMessage(
   });
 }
 
-async function handleCardAction(data: unknown): Promise<unknown> {
+async function handleCardAction(data: unknown, generation: number, appId: string): Promise<unknown> {
   const log = getLog();
   if (!S().acceptingInbound) {
     log.info('[feishu/wsClient] drop card action while connection is stopping');
+    return {};
+  }
+  const taskAction = readTaskCardAction(data);
+  if (taskAction !== undefined) {
+    if (taskAction !== 'invalid' && isActiveConnection(generation, appId)) setImmediate(() => {
+      if (isActiveConnection(generation, appId)) feishuEvents.emit('taskCard', taskAction);
+    });
+    // Let the platform finish its callback first. A transport ACK promises no task delivery.
     return {};
   }
   let parsedOk = false;
@@ -1095,16 +1142,7 @@ async function handleCardAction(data: unknown): Promise<unknown> {
       });
       parsedOk = true;
     } else {
-      // Schema drift detector — only fires when our parser fails. Dumps
-      // payload so future SDK-shape changes can be diagnosed in one log line
-      // instead of having to re-instrument.
-      try {
-        log.warn(
-          `[feishu/wsClient] handleCardAction parsed null. raw=${JSON.stringify(data).slice(0, 800)}`,
-        );
-      } catch {
-        log.warn('[feishu/wsClient] handleCardAction parsed null (raw not stringifiable)');
-      }
+      log.warn('[feishu/wsClient] card action rejected');
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

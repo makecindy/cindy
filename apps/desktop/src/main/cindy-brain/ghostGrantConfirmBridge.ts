@@ -19,9 +19,9 @@
  * 本模块保持 electron-free(broadcast 由 register.ts 注入),单测直接 new。
  */
 
+import { randomUUID } from 'node:crypto';
 import { MAKER_PUSH } from '../maker-ipc/channels';
 import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
-import { createDesktopOnlyConfirmationRequestId } from './desktopOnlyConfirmationProjection.js';
 
 /**
  * 过户通道:attachments = 媒体文件进总仓;handoff = 非媒体文件存一份副本给插件(7 天未使用即删除);dir = 上行读票据;save_dir = 下行
@@ -88,6 +88,7 @@ export type GhostGrantConfirmDecision =
 /** Renderer 可重放的文件授权确认请求；主进程持有它直到确认流程 settle。 */
 export interface GhostGrantConfirmInteractionSnapshot extends GhostGrantConfirmPayload {
   kind: 'ghost_grant_confirm';
+  remoteConfirmSupported: true;
   requestId: string;
 }
 
@@ -120,9 +121,10 @@ export class GhostGrantConfirmBridge {
     sessionId: string,
     payload: GhostGrantConfirmPayload,
   ): Promise<GhostGrantConfirmDecision> {
-    const requestId = createDesktopOnlyConfirmationRequestId();
+    const requestId = `ghost-grant-${randomUUID()}`;
     const request: GhostGrantConfirmInteractionSnapshot = {
       kind: 'ghost_grant_confirm',
+      remoteConfirmSupported: true,
       requestId,
       ...payload,
     };
@@ -229,8 +231,18 @@ export class GhostGrantConfirmBridge {
   }
 }
 
+/** 运行时校验远程/IPC 传入的 ghost_grant_confirm 决策形状，防畸形包误取消挂起授权。 */
+export function isValidGhostGrantConfirmDecision(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  if (obj.kind !== undefined && obj.kind !== 'ghost_grant_confirm') return false;
+  if (typeof obj.confirmed !== 'boolean') return false;
+  if (obj.allowDirs !== undefined && typeof obj.allowDirs !== 'boolean') return false;
+  return true;
+}
+
 function parseDecision(raw: unknown): GhostGrantConfirmDecision | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!isValidGhostGrantConfirmDecision(raw)) return null;
   const obj = raw as Record<string, unknown>;
   if (obj.confirmed === true) return { confirmed: true, allowDirs: obj.allowDirs === true };
   if (obj.confirmed === false) return { confirmed: false, reason: 'cancelled' };

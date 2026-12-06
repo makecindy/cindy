@@ -45,6 +45,7 @@ import {
   readNativeAccountUsage,
   loginNativeAccount,
   readNativeCodexTokens,
+  readCodexWebTokens,
   readLegacyCodexProviderAccount,
   loginLegacyCodexProviderAccount,
 } from '../nativeCli.js';
@@ -249,6 +250,7 @@ describe('official Codex profiles', () => {
       else await expect(read).resolves.toMatchObject({
         identity: { email: profile + '@example.test', accountId: 'fixture-account' },
       });
+      expect(h.spawn.mock.calls[0][1]).toEqual(['app-server', '--disable', 'plugins', '--disable', 'remote_plugin']);
       expect(children).toHaveLength(1);
       const requests = children[0].stdin.write.mock.calls.map(([line]) => JSON.parse(line).method);
       expect(requests).toEqual(replace
@@ -260,6 +262,13 @@ describe('official Codex profiles', () => {
     }
   });
 
+  // #14236: this control connection also discovers models. Keep the ordinary catalog enabled there.
+  it('returns the model list with the ordinary app-server startup', async () => {
+    h.accountResult = { data: [{ id: 'fixture-model' }], nextCursor: null };
+    await expect(codexAccountRpc('/fixture/second', 'model/list', {})).resolves.toEqual(h.accountResult);
+    expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
+  });
+
   // #10110 review, unit: legacy auth has no plan. Keep the plan returned by the
   // selected profile's quota RPC; the old test fixtures only read account/read.
   it('preserves the selected profile plan alongside its sanitized Codex quota', async () => {
@@ -269,8 +278,32 @@ describe('official Codex profiles', () => {
     expect(await readNativeAccountUsage('openai', '/fixture/legacy')).toMatchObject({
       codexPlan: 'pro', codexUsage: { appServerBuckets: { __default__: { primary: { usedPercent: 20 } } } },
     });
+    expect(h.spawn.mock.calls[0][1]).toEqual(['app-server', '--disable', 'plugins', '--disable', 'remote_plugin']);
     expect(h.spawn.mock.calls[0][2].env.CODEX_HOME).toBe('/fixture/legacy');
   });
+
+  // 2026-12-06 user report, unit: "use expiring quota first" never saw an account's banked reset cards.
+  // Production entry: readNativeAccountUsage on the account/rateLimits/read reply. Minimal input: one
+  // redeemed, one non-expiring and two available cards out of order. Only expiry times of available,
+  // expiring Codex cards survive (ascending); ids that could redeem a card never leave the reader.
+  it('keeps only the expiry times of available expiring Codex reset cards', async () => {
+    const card = (id: string, status: string, expiresAt: number | null) => ({
+      id, resetType: 'codexRateLimits', status, grantedAt: 1_795_000_000, expiresAt, title: null, description: null,
+    });
+    h.accountResult = {
+      rateLimits: { planType: 'pro', primary: { usedPercent: 54, windowDurationMins: 10080, resetsAt: Date.now() / 1000 + 86400 } },
+      rateLimitResetCredits: { availableCount: 3, credits: [
+        card('card-late', 'available', 1_798_276_455),
+        card('card-redeemed', 'redeemed', 1_797_000_000),
+        card('card-soon', 'available', 1_797_121_320),
+        card('card-forever', 'available', null),
+      ] },
+    };
+    const usage = await readNativeAccountUsage('openai', '/fixture/second');
+    expect(usage).toMatchObject({ codexResetCreditExpiries: [1_797_121_320_000, 1_798_276_455_000] });
+    expect(JSON.stringify(usage)).not.toContain('card-');
+  });
+
   // Upgrade 2026-11-11, standard: a revoked imported login cannot be resurrected
   // by reading its still-present token file; successful reads keep the old native profile.
   it('honors the old connection revocation before reading its native account', async () => {
@@ -349,6 +382,18 @@ describe('official Codex profiles', () => {
       expect(first.canDispatch()).toBe(false);
       const second = await readNativeCodexTokens(dir);
       expect(second.chatgptAccountId).toBe('fixture-account-b');
+      await writeFile(authPath, JSON.stringify({ tokens: { access_token: 'fixture-token-only' } }));
+      expect((await readCodexWebTokens(dir))?.chatgptAccountId).toBeNull();
+      await expect(readNativeCodexTokens(dir)).rejects.toThrow('authentication bridge');
+      await writeFile(authPath, JSON.stringify({ OPENAI_API_KEY: 'fixture-key' }));
+      const apiKey = await readCodexWebTokens(dir);
+      expect(apiKey.accessToken).toBeNull();
+      expect(apiKey.canDispatch()).toBe(true);
+      await writeFile(authPath, JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: 'fixture-old-key', tokens: {} }));
+      expect(apiKey.canDispatch()).toBe(false);
+      await expect(readCodexWebTokens(dir)).rejects.toThrow('authentication bridge');
+      await writeFile(authPath, JSON.stringify({ auth_mode: 'apikey' }));
+      await expect(readCodexWebTokens(dir)).rejects.toThrow('authentication bridge');
       await rm(authPath);
       expect(second.canDispatch()).toBe(false);
     } finally {
@@ -422,5 +467,91 @@ describe('official Codex profiles', () => {
     await login;
     expect(h.spawn.mock.calls.map((c) => c[1])).toEqual([['app-server'], ['login']]);
     expect(children.every((c) => c.kill.mock.calls.length === 1)).toBe(true);
+  });
+
+  // Production 2026-12-01 (`profiling`/`cooker02`), unit: short-lived Codex `app-server`
+  // intermittently exits before replying to `account/rateLimits/read`. Previous tests
+  // only covered JSON-RPC error/timeout, not unexpected child `close` recovery and
+  // mutating-RPC non-retry boundaries.
+  it('retries a read-only quota RPC once on unexpected app-server close and succeeds on attempt 2', async () => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    let spawns = 0;
+    h.spawn.mockImplementation((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      if (++spawns === 1) {
+        child.stdin.write.mockImplementationOnce(() => {
+          queueMicrotask(() => child.emit('close', 1, null));
+        });
+      }
+      return child;
+    });
+    const pending = codexAccountRpc('/fixture/second', 'account/rateLimits/read', {});
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(pending).resolves.toMatchObject({
+      account: { email: '/fixture/second@example.test' },
+    });
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(children.every((c) => c.kill.mock.calls.length === 1)).toBe(true);
+  });
+
+  it('aborts read-only retry without spawning a second process if credential proof flips during backoff', async () => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    let allowed = true;
+    h.spawn.mockImplementationOnce((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      child.stdin.write.mockImplementationOnce(() => {
+        queueMicrotask(() => child.emit('close', 1, null));
+      });
+      return child;
+    });
+    const pending = expect(
+      codexAccountRpc('/fixture/second', 'account/rateLimits/read', {}, () => allowed),
+    ).rejects.toThrow('Codex account changed before dispatch');
+    await Promise.resolve();
+    allowed = false;
+    await vi.advanceTimersByTimeAsync(150);
+    await pending;
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects with connection closed after both read-only attempts close unexpectedly', async () => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementation((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      child.stdin.write.mockImplementationOnce(() => {
+        queueMicrotask(() => child.emit('close', 1, null));
+      });
+      return child;
+    });
+    const pending = expect(
+      codexAccountRpc('/fixture/second', 'account/rateLimits/read', {}),
+    ).rejects.toThrow('Codex account connection closed');
+    await vi.advanceTimersByTimeAsync(150);
+    await pending;
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(children.every((c) => c.kill.mock.calls.length === 1)).toBe(true);
+  });
+
+  it.each([
+    ['account/rateLimitResetCredit/consume', { idempotencyKey: 'key' }],
+    ['account/read', { refreshToken: true }],
+  ])('never retries mutating RPC %s on unexpected app-server close', async (method, params) => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementationOnce((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      child.stdin.write.mockImplementationOnce(() => {
+        queueMicrotask(() => child.emit('close', 1, null));
+      });
+      return child;
+    });
+    const pending = expect(codexAccountRpc('/fixture/second', method, params))
+      .rejects.toThrow('Codex account connection closed');
+    await vi.advanceTimersByTimeAsync(500);
+    await pending;
+    expect(h.spawn).toHaveBeenCalledTimes(1);
   });
 });

@@ -13,12 +13,20 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { buildUserProvider, BUNDLED_CATALOG, loadCatalogWithSource, parseCatalog, parseModelRegistry, parseModelsListResponse, modelProtocolComparison, unifiedModelEntries, type AgentKind, type CustomProviderConfig, type ProviderView } from '@cindy/model-providers';
+import { modelsAfterProviderEndpointEdit } from '../lib/customProviderEndpointEdit';
+import { isAgentSelectableModel, mergeDiscoveredRuntimeModels, buildUserProvider, BUNDLED_CATALOG, loadCatalogWithSource, parseCatalog, parseModelRegistry, parseModelsListResponse, modelProtocolComparison, unifiedModelEntries, type AgentKind, type CustomProviderConfig, type ProviderView } from '@cindy/model-providers';
 
 
 const testI18n = vi.hoisted(() => ({ language: 'zh-CN' }));
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: testI18n }),
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: (key: string, options?: { name?: string }) => key === 'settings.ghosts.detail.settingsTitle' ? options?.name ?? key : key, i18n: testI18n }),
+}));
+
+// The lazily mounted legacy plugin settings panel reads the current data owner.
+vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/contexts/AuthContext')>()),
+  useAuth: () => ({ mode: 'local', dataOwnerId: null }),
 }));
 
 vi.mock('@/hooks/useCodexAuth', () => ({
@@ -58,6 +66,9 @@ vi.mock('@/components/icons/ProviderLogoMark', () => ({
 
 import retainedDeepSeek from './fixtures/deepseek-retained-catalog.json';
 import { toast } from '@/lib/toast';
+import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
+import { __resetPluginInstallProgressForTest } from '@/features/plugin/lib/pluginInstallProgress';
+import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 import { AddProviderWizard, OFFICIAL_API_PRESETS } from '@/components/settings/AddProviderWizard';
 import { openFirstRunGuide, closeFirstRunGuide, parkFirstRunGuideForConnection, updateFirstRunGuideConnections, getFirstRunGuideState } from '@/features/first-run-guide/firstRunGuideStore';
 import { AddSpeechModelsDialog } from '@/components/settings/AddSpeechModelsDialog';
@@ -321,7 +332,7 @@ beforeEach(() => {
   testI18n.language = 'zh-CN';
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     subscriptionAccounts: { command: vi.fn(async () => ({
-      providerId: 'anthropic', configured: false, strategy: 'least', accounts: [{
+      providerId: 'anthropic', configured: false, strategy: 'expiring', accounts: [{
         id: 'default', status: 'signed-out', directory: '/default',
         running: 0, paused: false, limit: 4, weight: 1,
       }],
@@ -550,7 +561,7 @@ it.each([
     fireEvent.click(screen.getByText('settings.providers.wizard.next'));
     const name = await screen.findByText('DeepSeek V4 Flash Vision Exp');
     await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
-    const row = name.closest('button')!;
+    const row = name.closest('label')!;
     expect.soft(within(row).queryByText('settings.providers.models.capabilityNote')).toBeNull();
     fireEvent.click(row);
     fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
@@ -586,10 +597,10 @@ it('keeps Registry engine exclusions through shared discovery and saving', async
   await screen.findByDisplayValue('DeepSeek');
   fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'registry-membership-test-value' } });
   fireEvent.click(screen.getByText('settings.providers.wizard.next'));
-  const row = (await screen.findByText('Codex only')).closest('button')!;
+  const row = (await screen.findByText('Codex only')).closest('label')!;
   await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
   fireEvent.click(row);
-  fireEvent.click((await screen.findByText('Media only')).closest('button')!);
+  fireEvent.click((await screen.findByText('Media only')).closest('label')!);
   fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
   await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
   const saved = JSON.parse(JSON.stringify(vi.mocked(createCustomProvider).mock.calls[0][0]));
@@ -624,7 +635,7 @@ it('retained remote catalog keeps Vision Exp CC membership after merging', async
   await screen.findByDisplayValue('DeepSeek');
   fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'sk-reproduction-fake' } });
   fireEvent.click(screen.getByText('settings.providers.wizard.next'));
-  const row = (await screen.findByText('DeepSeek V4 Flash Vision Exp')).closest('button')!;
+  const row = (await screen.findByText('DeepSeek V4 Flash Vision Exp')).closest('label')!;
   // The unchanged hint must disappear because the actual membership is fixed.
   expect(within(row).queryByText('settings.providers.models.capabilityNote')).toBeNull();
   fireEvent.click(row);
@@ -771,7 +782,7 @@ it.each(['delayed', 'failed'] as const)('waits for a %s catalog before building 
   if (catalogState === 'delayed') completeCatalog({ presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
   await waitFor(() => expect(next.hasAttribute('disabled')).toBe(false));
   fireEvent.click(next);
-  const row = (await screen.findByText('DeepSeek V4 Flash Vision Exp')).closest('button')!;
+  const row = (await screen.findByText('DeepSeek V4 Flash Vision Exp')).closest('label')!;
   expect(within(row).queryByText('settings.providers.models.capabilityNote')).toBeNull();
   fireEvent.click(row);
   fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
@@ -786,34 +797,32 @@ it.each(['delayed', 'failed'] as const)('waits for a %s catalog before building 
 describe('AddProviderWizard — preset 直达', () => {
   // Unit: select the reviewed release after catalog recovery, both for a new install and an older install without ACP.
   it.each(['not-installed', 'update-available'] as const)('opens the reviewed official engine release for %s', async installState => {
-    const { __resetInstalledGhostsStoreForTest } = await import('../cindy-brain/useInstalledGhosts');
     __resetInstalledGhostsStoreForTest();
     const action = installState === 'not-installed' ? 'settings.providers.wizard.installAndConfigure' : 'settings.ghosts.market.update';
     const query = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ items: [], officialIds: ['tool'], totalOfficial: 2, nextCursor: 'next' }).mockResolvedValueOnce({
-      items: [{ name: 'Antigravity', ghostId: 'engine', pluginId: 'official-engine' }], officialIds: ['official-engine'], totalOfficial: null, nextCursor: 'community-only',
+      items: [{ name: 'DeepSeek Harness', description: '', ghostId: 'dsh-acp', pluginId: 'official-engine' }], officialIds: ['official-engine'], totalOfficial: null, nextCursor: 'community-only',
     });
     Object.assign(window.electronAPI, { pluginMarket: { officialModelPlugins: query, cancelOfficialModelPlugins: vi.fn().mockResolvedValue(undefined) } });
-    const detail = vi.fn().mockResolvedValue({ pluginId: 'official-engine', ghostId: 'engine', sourceType: 'server',
+    const detail = vi.fn().mockResolvedValue({ pluginId: 'official-engine', ghostId: 'dsh-acp', name: 'DeepSeek Harness', description: '', sourceType: 'server',
       scope: 'public', publisherKind: 'official', releaseId: 'r1', installState, manifest: { harnesses: [{ protocol: 'acp' }] } });
     const install = vi.fn().mockRejectedValue({ code: 'MUTATION_CANCELLED' });
     Object.assign(window.electronAPI.pluginMarket, { detail, install });
-    const ghosts = installState === 'update-available' ? [{ manifest: { id: 'engine', version: '0.1.0' },
-      dir: '/plugins/engine', enabled: true, approval: { state: 'approved', revision: 'previous' } }] : [];
+    const ghosts = installState === 'update-available' ? [{ manifest: { id: 'dsh-acp', version: '0.1.0' },
+      dir: '/plugins/dsh-acp', enabled: true, approval: { state: 'approved', revision: 'previous' } }] : [];
     Object.assign(window.electronAPI, { ghosts: { listSync: () => ({ ghosts }), onChanged: () => () => {} } });
     render(<AddProviderWizard providers={[]} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={vi.fn()} showOfficialModelPlugins />);
     await screen.findByText('settings.ghosts.market.unavailable');
     expect(screen.getByText('DeepSeek')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.retryPlugin' }));
     fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.contribution.loadMore' }));
-    await screen.findByText('Antigravity');
+    await screen.findByRole('button', { name: /DeepSeek Harness/ });
     expect(screen.queryByText('settings.ghosts.market.unavailable')).toBeNull();
     const search = screen.getByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' });
-    fireEvent.change(search, { target: { value: 'deepseek' } });
-    expect(screen.queryByText('Antigravity')).toBeNull();
-    expect(screen.getByText('DeepSeek')).toBeTruthy();
-    fireEvent.change(search, { target: { value: 'antigravity' } });
+    fireEvent.change(search, { target: { value: 'litellm' } });
+    expect(screen.queryByText('DeepSeek Harness')).toBeNull();
+    fireEvent.change(search, { target: { value: 'harness' } });
     expect(screen.queryByText('Image tool')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Antigravity/ }));
+    fireEvent.click(screen.getByRole('button', { name: /DeepSeek Harness/ }));
     await screen.findByRole('button', { name: action });
     expect(detail).toHaveBeenCalledWith('official-engine');
     fireEvent.click(screen.getByRole('button', { name: action }));
@@ -822,8 +831,28 @@ describe('AddProviderWizard — preset 直达', () => {
       expectedReleaseId: 'r1', expectedManifest: { harnesses: [{ protocol: 'acp' }] }, allowSourceReplacement: false,
     }));
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
-    expect(screen.getByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' })).toHaveProperty('value', 'antigravity');
+    expect(screen.getByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' })).toHaveProperty('value', 'harness');
     expect(query.mock.calls).toEqual([[null], [null], ['next']]);
+  });
+
+  // A successful detail read can replace cached text while the selected step stays mounted.
+  it.each(['Updated description', null])('shows reviewed plugin metadata with description %s', async description => {
+    const cached = { name: 'Listed engine', description: 'Listed description', ghostId: 'engine', pluginId: 'official-engine' };
+    const officialModelPlugins = vi.fn().mockResolvedValue({
+      items: [cached], officialIds: [cached.pluginId], totalOfficial: 1, nextCursor: null,
+    });
+    const detail = vi.fn().mockResolvedValue({ ...cached, name: 'Renamed engine', description,
+      scope: 'public', sourceType: 'server', publisherKind: 'official', installState: 'not-installed',
+      manifest: { harnesses: [{ protocol: 'acp' }] } });
+    Object.assign(window.electronAPI, { pluginMarket: { officialModelPlugins, detail,
+      cancelOfficialModelPlugins: vi.fn().mockResolvedValue(undefined) } });
+    render(<AddProviderWizard providers={[]} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={vi.fn()} showOfficialModelPlugins />);
+    fireEvent.click(await screen.findByRole('button', { name: /Listed engine/ }));
+    await screen.findByRole('button', { name: 'settings.providers.wizard.installAndConfigure' });
+    expect(screen.getByRole('heading', { name: 'Renamed engine' })).toBeTruthy();
+    if (description) expect(screen.getByText(description)).toBeTruthy();
+    expect(screen.queryByText('Listed description')).toBeNull();
+    expect(detail).toHaveBeenCalledTimes(1);
   });
 
   it('opens custom configuration from the header and leaves only cancel below the list', async () => {
@@ -1160,7 +1189,7 @@ describe('AddProviderWizard — preset 直达', () => {
     fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'sk-test' } });
     fireEvent.click(screen.getByText('settings.providers.wizard.next'));
     const piModel = await screen.findByText('Pi Model');
-    fireEvent.click(piModel.closest('button') as HTMLButtonElement);
+    fireEvent.click(piModel.closest('label') as HTMLLabelElement);
     fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
 
     await waitFor(() => expect(createCustomProvider).toHaveBeenCalledTimes(1));
@@ -1861,6 +1890,40 @@ it('imports the same discovered OpenRouter identity, capabilities and prices int
   }
 });
 
+// #15641: exercise the actual wizard save and runtime projection for one Pi-only
+// preset entry with the same model offered by live discovery to all three engines (unit).
+it.each(['offline', 'discovered', 'explicit'] as const)('preserves GLM-5.4 output and engine defaults when %s', async mode => {
+  const id = 'z-ai/glm-5.4';
+  const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openrouter')!);
+  for (const runtime of Object.values(preset.runtimes)) {
+    runtime!.models = runtime!.models.filter(model => model.id === id);
+  }
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+  vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue(mode === 'offline'
+    ? { ok: false }
+    : { ok: true, models: [{ id, name: 'GLM-5.4' }] });
+  renderWizard('openrouter');
+  fireEvent.click(await screen.findByText('settings.providers.wizard.useApiKey'));
+  fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'fixture-openrouter-key' } });
+  await act(async () => { fireEvent.click(screen.getByText('settings.providers.wizard.next')); });
+  if (mode === 'explicit') {
+    fireEvent.click(screen.getByText('GLM-5.4'));
+    fireEvent.click(screen.getByText('GLM-5.4'));
+  }
+  await act(async () => { fireEvent.click(screen.getByText('settings.providers.wizard.finish')); });
+  expect(createCustomProvider).toHaveBeenCalledOnce();
+  const config = vi.mocked(createCustomProvider).mock.calls[0][0];
+  const provider = buildUserProvider(config, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  expect(provider.models.pi?.find(model => model.id === id)).toMatchObject({
+    defaultEnabled: true, maxOutput: 131_072,
+  });
+  for (const agent of ['claude-code', 'codex'] as const) {
+    const model = provider.models[agent]?.find(candidate => candidate.id === id);
+    if (mode === 'offline') expect(model).toBeUndefined();
+    else expect(model?.defaultEnabled).toBe(mode === 'explicit');
+  }
+});
+
 describe.each([true, false])('native defaults with discovery available=%s', discoveryAvailable => {
   it.each([
     ['openai/gpt-6-astra', 'openai-responses'],
@@ -1970,6 +2033,53 @@ it.each(['finish', 'back', 'close'] as const)('logs in without a key and handles
   const deletedBefore = vi.mocked(deleteCustomProvider).mock.calls.length;
   view.unmount();
   expect(vi.mocked(deleteCustomProvider).mock.calls.length).toBe(deletedBefore);
+});
+
+// Unit regression: login discovery reports the same model to all three engines,
+// but the saved defaults should only enable Pi unless the user reselects it.
+it.each([false, true])('keeps OpenRouter OAuth engine defaults distinct from discovery (reselected: %s)', async reselected => {
+  const id = 'z-ai/glm-5.4';
+  const agents = ['claude-code', 'codex', 'pi'] as const;
+  const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openrouter')!);
+  for (const agent of agents) {
+    preset.runtimes[agent]!.models = preset.runtimes[agent]!.models.filter(model => model.id === id);
+  }
+  const maker = window.electronAPI.maker;
+  vi.mocked(maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+  let created!: Parameters<typeof createCustomProvider>[0];
+  vi.mocked(createCustomProvider).mockImplementation(async config => { created = config; return { ok: true }; });
+  Object.assign(maker, {
+    providerOAuthLogin: vi.fn(async () => ({ ok: true })),
+    listProviders: vi.fn(async () => {
+      for (const agent of agents) {
+        if (agent !== 'pi') created.runtimes[agent]!.models = [{ id, name: 'GLM-5.4' }];
+      }
+      const provider = buildUserProvider(created, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+      return { providers: [{ ...provider, connected: true }] };
+    }),
+  });
+
+  renderWizard('openrouter');
+  const authorize = await screen.findByRole('button', { name: 'settings.providers.button.authorize' });
+  await act(async () => { fireEvent.click(authorize); });
+  const row = await screen.findByText('GLM-5.4');
+  if (reselected) {
+    fireEvent.click(row);
+    fireEvent.click(row);
+  }
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.finish' }));
+  });
+
+  expect(updateCustomProvider).toHaveBeenCalledOnce();
+  const saved = vi.mocked(updateCustomProvider).mock.calls[0][0];
+  const provider = buildUserProvider(saved, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  expect(provider.models.pi?.find(model => model.id === id)).toMatchObject({
+    defaultEnabled: true, maxOutput: 131_072,
+  });
+  for (const agent of ['claude-code', 'codex'] as const) {
+    expect(provider.models[agent]?.find(model => model.id === id)?.defaultEnabled).toBe(reselected);
+  }
 });
 
 it('does not discard the OAuth connection if the wizard closes while finish is saving', async () => {
@@ -2130,7 +2240,9 @@ it('sets up Sub2API from one site address and retains discovered capabilities in
   for (const agent of ['claude-code', 'codex', 'pi'] as const) {
     const rt = config.runtimes[agent]!;
     expect(rt.baseUrl).toBe('https://relay.example/team/v1');
-    expect(rt.modelsUrl).toBe('https://relay.example/team/v1/models?client_version=0.147.0');
+    expect(rt.modelsUrl).toBeUndefined();
+    expect(window.electronAPI.maker.fetchProviderModels).toHaveBeenCalledWith(
+      expect.objectContaining({ agent, catalogPresetId: 'sub2api', baseUrl: rt.baseUrl }));
     expect(rt.catalogPresetId).toBe('sub2api');
     expect(rt.models[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'],
       contextWindow: 272000, contextWindowMax: 1050000, supportsFastMode: true, supportsImageInput: true });
@@ -2339,7 +2451,7 @@ describe('speech models in the existing provider wizard', () => {
     const speech = await screen.findByRole('checkbox', { name: /qwen3-tts-flash/ });
     const firstChat = screen.getByText('Chat 0');
     expect(speech.compareDocumentPosition(firstChat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(speech.getAttribute('aria-checked')).toBe('true');
+    expect((speech as HTMLInputElement).checked).toBe(true);
     expect(screen.queryByRole('checkbox', { name: /cosyvoice/ })).toBeNull();
   });
   it('reuses server API presets instead of duplicating the same speech service entry', async () => {
@@ -2355,7 +2467,7 @@ describe('speech models in the existing provider wizard', () => {
     fireEvent.click(serverPreset);
     fireEvent.change(await screen.findByPlaceholderText('sk-…'), { target: { value: 'fake-test-key' } });
     fireEvent.click(screen.getByText('settings.providers.wizard.next'));
-    expect((await screen.findByRole('checkbox', { name: /qwen3-tts-flash/ })).getAttribute('aria-checked')).toBe('true');
+    expect(((await screen.findByRole('checkbox', { name: /qwen3-tts-flash/ })) as HTMLInputElement).checked).toBe(true);
   });
   async function enter(presetId: string, speechOnly = false) {
     render(<AddProviderWizard providers={[]} entry={{ kind: 'preset', presetId, speechOnly }} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
@@ -2363,11 +2475,50 @@ describe('speech models in the existing provider wizard', () => {
     fireEvent.click(screen.getByText('settings.providers.wizard.next'));
     await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
   }
+  // Renderer unit, #15359: selecting a bare transcription ID must save a media row for both engines.
+  it('groups and saves OpenAI file transcription separately from dedicated realtime and search', async () => {
+    const ids = ['gpt-transcribe', 'gpt-live-transcribe', 'gpt-realtime-translate', 'gpt-5-search-api'];
+    const data = [...ids.map(id => ({ id })), { id: 'declared-model', mode: 'audio_speech', nativeApi: 'openai-audio-speech' }];
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true, models: parseModelsListResponse({ data }, 'https://API.OpenAI.com:443/v1/models')!,
+    });
+    await enter('openai-api');
+    const group = await screen.findByText('newChat.modelSelector.category.stt');
+    const choices = within(group.nextElementSibling as HTMLElement);
+    fireEvent.click(choices.getByRole('checkbox', { name: 'gpt-transcribe' }));
+    expect(choices.getAllByRole('checkbox')).toHaveLength(1);
+    expect(screen.getByText('settings.providers.models.advanced.searchModelUnavailable')).toBeTruthy();
+    fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
+    const config: CustomProviderConfig = JSON.parse(JSON.stringify(saved));
+    const pi = config.runtimes.pi!;
+    const relay = 'https://relay.example/v1';
+    pi.models = modelsAfterProviderEndpointEdit(pi.models, pi.baseUrl, relay);
+    pi.baseUrl = relay;
+    pi.models = mergeDiscoveredRuntimeModels(pi.models, parseModelsListResponse({
+      data: data.map(({ id }) => ({ id })),
+    }, relay + '/models')!);
+    const view = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    for (const agent of ['codex', 'pi'] as const) {
+      const entry = config.runtimes[agent]!.models.find(m => m.id === 'gpt-transcribe')!;
+      expect(entry.discoveredMetadata?.mode).toBeUndefined();
+      expect(entry.discoveredMetadata?.nativeApi).toBeUndefined();
+      expect(entry.defaultEnabled).not.toBe(false);
+      const rows = view.models[agent]!;
+      expect(rows.find(m => m.id === 'declared-model')).toMatchObject({ mode: 'audio_speech', nativeApi: 'openai-audio-speech' });
+      for (const id of ids) {
+        const row = rows.find(m => m.id === id)!;
+        expect(isAgentSelectableModel(row, { userProvider: true })).toBe(agent === 'pi');
+        if (agent === 'pi') expect(row.nativeApi).not.toBe('openai-audio-transcriptions');
+      }
+    }
+  });
   it('defaults to one recommended speech model, allows speech-only and does not save unchecked references', async () => {
     await enter('openai-api', true);
     const recommended = await screen.findByRole('checkbox', { name: /gpt-4o-mini-tts/i });
-    expect(recommended.getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByRole('checkbox', { name: /tts-1(?!-hd)/i }).getAttribute('aria-checked')).toBe('false');
+    expect((recommended as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: /tts-1(?!-hd)/i }) as HTMLInputElement).checked).toBe(false);
     fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
     await waitFor(() => expect(createCustomProvider).toHaveBeenCalled());
     const config = vi.mocked(createCustomProvider).mock.calls[0][0];
@@ -2382,7 +2533,8 @@ describe('speech models in the existing provider wizard', () => {
       { model_id: 'new-voice-model', name: 'New speech model', can_do_text_to_speech: true },
     ])! });
     await enter('elevenlabs-api');
-    expect(screen.queryByRole('checkbox', { name: /eleven_flash_v2_5/ })).toBeNull();
+    // 通用模型行也是勾选框，这里只看语音区：未展开「更多」时不列出该语音模型。
+    expect(within(screen.getByRole('region', { name: 'settings.providers.speechSetup.title' })).queryByRole('checkbox', { name: /eleven_flash_v2_5/ })).toBeNull();
     fireEvent.click(screen.getByText('settings.providers.speechSetup.more'));
     const discovered = screen.getByRole('checkbox', { name: /New speech model/ });
     fireEvent.click(discovered);
@@ -2493,6 +2645,50 @@ it.each(['gpt-realtime-2.1-mini', 'gpt-realtime-2.1'])(
   },
 );
 
+it.each([true, false])('discovers mainland GLM realtime in the normal preset wizard (confirmed: %s)', async confirmed => {
+  const id = 'glm-realtime-flash';
+  const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'zhipu-glm-cn')!);
+  for (const [agent, runtime] of Object.entries(preset.runtimes)) {
+    runtime.baseUrl = agent === 'codex' ? 'https://open.bigmodel.cn/api/coding/paas/v4' : 'https://open.bigmodel.cn/api/anthropic';
+  }
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  const fetch = vi.mocked(window.electronAPI.maker.fetchProviderModels).mockImplementation(async input => ({
+    ok: true, models: [{ id: 'glm-5', name: 'GLM-5' }, ...(confirmed && input.catalogPresetId === preset.id ? [{
+      id, name: id, discoverySnapshotId: 'proof-' + input.agent,
+      discoveredMetadata: { mode: 'realtime' as const, modalities: { input: ['audio' as const], output: ['audio' as const] } },
+    }] : [])],
+  }));
+  renderWizard(preset.id);
+  fireEvent.change(await screen.findByPlaceholderText('sk-…'), { target: { value: 'fixture-key' } });
+  await clickNext();
+  await screen.findByText('settings.providers.wizard.finish');
+  const queries = fetch.mock.calls.map(([input]) => input).filter(input => input.catalogPresetId === preset.id);
+  expect(queries.map(input => input.agent).sort()).toEqual(Object.keys(preset.runtimes).sort());
+  expect(new Set(queries.map(input => input.refreshBatch)).size).toBe(1);
+  expect(queries[0].refreshBatch).toBeTruthy();
+  if (!confirmed) {
+    expect(screen.queryByRole('region', { name: 'bots.voiceMode.realtime.title' })).toBeNull();
+    return;
+  }
+  const section = await screen.findByRole('region', { name: 'bots.voiceMode.realtime.title' });
+  expect(within(section).getByText('settings.providers.speechSetup.realtimeConfirmed')).toBeTruthy();
+  expect(within(section).queryByText('settings.providers.speechSetup.discoveryHint')).toBeNull();
+  expect(within(section).queryByText('bots.voiceMode.realtime.add')).toBeNull();
+  fireEvent.click(within(section).getByRole('checkbox', { name: new RegExp(id) }));
+  fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+  await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+  const [config, keys] = vi.mocked(createCustomProvider).mock.calls[0];
+  for (const [agent, runtime] of Object.entries(config.runtimes)) {
+    expect(runtime.models.find(model => model.id === id)).toMatchObject({ discoverySnapshotId: 'proof-' + agent, discoveredMetadata: { mode: 'realtime' } });
+  }
+  const routes = realtimeModels({ catalog: { ...BUNDLED_CATALOG, providers: [buildUserProvider(config)] },
+    gatewayAllowed: false, gatewayConnection: () => { throw Error(); },
+    readKey: (_, agent) => keys[agent] ?? null, disabled: () => false,
+  });
+  expect(routes.map(route => route.agent).sort()).toEqual(Object.keys(config.runtimes).sort());
+  for (const route of routes) expect(route).toMatchObject({ id, protocol: 'glm-realtime', pickerVisible: true });
+});
+
 // Previous tests asserted one brand-wide CosyVoice default; a public DashScope
 // URL is the smallest failing input. No live credentials or synthesis required.
 describe('Alibaba speech recommendations follow the actual endpoint', () => {
@@ -2516,7 +2712,7 @@ describe('Alibaba speech recommendations follow the actual endpoint', () => {
   }
   function expectRecommendation(id: string | null) {
     const section = screen.getByRole('region', { name: 'settings.providers.speechSetup.title' });
-    const checked = within(section).queryAllByRole('checkbox').filter(row => row.getAttribute('aria-checked') === 'true');
+    const checked = within(section).queryAllByRole('checkbox').filter(box => (box as HTMLInputElement).checked).map(box => box.closest('label')!);
     expect(checked).toHaveLength(id ? 1 : 0);
     if (id) {
       expect(checked[0].textContent).toContain(id);
@@ -2587,9 +2783,9 @@ describe('Alibaba speech recommendations follow the actual endpoint', () => {
     vi.mocked(updateCustomProvider).mockResolvedValue({ ok: true });
     render(<AddSpeechModelsDialog provider={provider} onClose={vi.fn()} onSaved={vi.fn()} />);
     const saved = await screen.findByRole('checkbox', { name: /My saved voice/ });
-    expect((saved as HTMLButtonElement).disabled).toBe(true);
-    expect(within(saved).getByText('settings.providers.speechSetup.saved')).toBeTruthy();
-    expect(screen.getByRole('checkbox', { name: /qwen3-tts-flash/ }).getAttribute('aria-checked')).toBe('true');
+    expect((saved as HTMLInputElement).disabled).toBe(true);
+    expect(within(saved.closest('label')!).getByText('settings.providers.speechSetup.saved')).toBeTruthy();
+    expect((screen.getByRole('checkbox', { name: /qwen3-tts-flash/ }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByText('settings.providers.wizard.addManualModel'));
     await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(1));
     expect(vi.mocked(updateCustomProvider).mock.calls[0][0].runtimes.codex?.models).toEqual([
@@ -2613,8 +2809,8 @@ describe('existing connection speech additions', () => {
     const saved = vi.fn();
     render(<AddSpeechModelsDialog provider={provider} onClose={vi.fn()} onSaved={saved} />);
     const recommended = await screen.findByRole('checkbox', { name: /speech-2.8-turbo/ });
-    expect(recommended.getAttribute('aria-checked')).toBe('true');
-    expect((screen.getByRole('checkbox', { name: /speech-2.8-hd/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((recommended as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: /speech-2.8-hd/ }) as HTMLInputElement).disabled).toBe(true);
     expect(readCustomProviderKey).toHaveBeenCalledWith('my-minimax', 'codex');
     expect(window.electronAPI.maker.fetchProviderModels).toHaveBeenCalledWith(expect.objectContaining({ savedProviderId: 'my-minimax', apiKey: 'fake-stored-key' }));
     fireEvent.click(screen.getByText('settings.providers.wizard.addManualModel'));
@@ -2876,4 +3072,471 @@ it('offers one Google Gemini API setup and saves a shared key with all chat mode
   expect(options).toEqual({ bindGeminiImages: true });
   expect(config.runtimes.codex!.models.every(model => model.defaultEnabled === false)).toBe(true);
   expect(keys).toEqual(Object.fromEntries(Object.keys(preset.runtimes).map(agent => [agent, 'fake-gemini-key'])));
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：AddProviderWizard（showOfficialModelPlugins）→ 订阅账号区「Google Gemini」→
+ *   自动安装/启用官方 Antigravity 插件 → 自动检测引擎/引导 CLI → 原生 Google 登录并回传插件引擎 providerId。
+ * - Bug／规则依据：产品需求（运营商添加直接支持 Google Gemini 订阅并自动安装 Antigravity 插件）与
+ *   plugin-security-and-authoring.md（经由 pluginMarket.detail + installReviewedMarketRelease 走标准确认与身份核验）。
+ * - 现有覆盖缺口：原有测试仅覆盖手动点选「官方模型插件」的二次确认页，未覆盖 Google Gemini 订阅入口、
+ *   安装/启用、取消重试、CLI 就绪后的原生登录或旧版设置完成，以及区分已有归属和可用连接。
+ * - 最小失败输入：未装插件、权限取消、没有原生登录方法的 CLI 从 unavailable 变为 available；已有退出登录的基础或独立账号。
+ * - tier：unit（jsdom 组件行为，进程内 IPC fake）。
+ */
+describe('AddProviderWizard — Google Gemini subscription', () => {
+  const ANTIGRAVITY_ENGINE_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const makeInstalledAntigravity = (enabled = true) => ({
+    manifest: {
+      id: 'cindy-antigravity-acp',
+      name: 'Antigravity',
+      version: '0.7.2',
+      settingsHtml: 'settings.html',
+      harnesses: [{ id: 'agy', name: 'Antigravity', protocol: 'acp' as const, entry: 'agy-acp.js' }],
+    },
+    dir: '/plugins/_ns/_root/cindy-antigravity-acp',
+    namespace: null,
+    enabled,
+    approval: { state: 'approved' as const, revision: 'rev-1' },
+  });
+  const makeEngineView = (state: 'available' | 'unavailable', withAccounts = true) => ({
+    key: '_root__cindy-antigravity-acp:agy',
+    providerId: ANTIGRAVITY_ENGINE_PROVIDER,
+    ghostId: '_root__cindy-antigravity-acp',
+    harnessId: 'agy',
+    name: 'Antigravity',
+    availability: { state, ...(state === 'unavailable' ? { reason: 'not-installed' as const } : {}) },
+    models: [],
+    permissionModes: [],
+    defaultPermissionMode: 'ask' as const,
+    ...(state === 'available' && withAccounts
+      ? { accounts: { methods: [{ id: 'oauth-personal', label: 'Google 账号', kind: 'browser' as const }] } }
+      : {}),
+  });
+
+  beforeEach(() => {
+    __resetInstalledGhostsStoreForTest();
+    __resetPluginInstallProgressForTest();
+    resetPluginEnginesStoreForTests();
+  });
+
+  afterEach(() => {
+    __resetInstalledGhostsStoreForTest();
+    __resetPluginInstallProgressForTest();
+    resetPluginEnginesStoreForTests();
+  });
+
+  it('lists Google Gemini under subscriptions, deduplicates Antigravity, auto-installs on click, and signs in natively', async () => {
+    let pushEngines: ((engines: unknown[]) => void) | null = null;
+    const listPluginEngines = vi.fn().mockResolvedValue([]);
+    const refreshPluginEngines = vi.fn().mockResolvedValue(undefined);
+    const onPluginEnginesChanged = vi.fn((cb: (engines: unknown[]) => void) => {
+      pushEngines = cb;
+      return () => { pushEngines = null; };
+    });
+    const officialListing = {
+      pluginId: 'market-agy-1',
+      ghostId: 'cindy-antigravity-acp',
+      namespace: null,
+      name: 'Antigravity',
+      description: 'Run Cindy tasks with agy',
+      scope: 'public' as const,
+      sourceType: 'server' as const,
+      publisherKind: 'official' as const,
+      installState: 'not-installed' as const,
+    };
+    const lookup = vi.fn().mockResolvedValue({ items: [officialListing], unavailableReason: null });
+    const detail = vi.fn().mockResolvedValue({
+      ...officialListing,
+      releaseId: 'rel-0.7.2',
+      manifest: {
+        id: 'cindy-antigravity-acp',
+        name: 'Antigravity',
+        version: '0.7.2',
+        harnesses: [{ id: 'agy', name: 'Antigravity', protocol: 'acp', entry: 'agy-acp.js' }],
+      },
+    });
+    const installedGhost = makeInstalledAntigravity(true);
+    const install = vi.fn()
+      .mockRejectedValueOnce(new Error('[MUTATION_CANCELLED] cancelled'))
+      .mockResolvedValueOnce({ ghost: installedGhost });
+    const subCommand = vi.fn(async (cmd: { action: string }) => {
+      if (cmd.action === 'read') {
+        return { providerId: ANTIGRAVITY_ENGINE_PROVIDER, configured: true, strategy: 'expiring', accounts: [] };
+      }
+      if (cmd.action === 'add') {
+        return {
+          providerId: ANTIGRAVITY_ENGINE_PROVIDER,
+          configured: true,
+          strategy: 'expiring',
+          accounts: [{ id: 'acc-1', identity: 'dash@example.com', status: 'ready', paused: false, limit: 0, weight: 1, directory: '/tmp/a', running: 0 }],
+        };
+      }
+      return { providerId: ANTIGRAVITY_ENGINE_PROVIDER, configured: true, strategy: 'expiring', accounts: [] };
+    });
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: [] }), onChanged: () => () => {} },
+      pluginMarket: {
+        officialModelPlugins: vi.fn().mockResolvedValue({
+          items: [{ pluginId: 'market-agy-1', ghostId: 'cindy-antigravity-acp', namespace: null, name: 'Antigravity', description: 'agy' }],
+          officialIds: ['market-agy-1'],
+          totalOfficial: 1,
+          nextCursor: null,
+        }),
+        cancelOfficialModelPlugins: vi.fn().mockResolvedValue(undefined),
+        lookup,
+        detail,
+        install,
+      },
+      subscriptionAccounts: { command: subCommand, onChanged: () => () => {} },
+    });
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines,
+      refreshPluginEngines,
+      onPluginEnginesChanged,
+    });
+
+    const onDone = vi.fn();
+    render(
+      <AddProviderWizard
+        providers={[anthropicProvider]}
+        onOpenCustomForm={vi.fn()}
+        onClose={vi.fn()}
+        onDone={onDone}
+        showOfficialModelPlugins
+      />,
+    );
+
+    // Google Gemini appears under subscriptions and Antigravity is not duplicated in official model plugins.
+    const geminiRow = await screen.findByRole('button', { name: /Google Gemini.*settings\.providers\.wizard\.metaOAuth/ });
+    expect(screen.queryByText('settings.providers.wizard.officialModelPlugins')).toBeNull();
+
+    // Searching by "antigravity" still surfaces Google Gemini.
+    const search = screen.getByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' });
+    fireEvent.change(search, { target: { value: 'antigravity' } });
+    expect(screen.getByRole('button', { name: /Google Gemini/ })).toBeTruthy();
+
+    // Clicking Google Gemini immediately triggers automatic installation without an extra install button.
+    fireEvent.click(geminiRow);
+    await waitFor(() => expect(install).toHaveBeenCalledTimes(1));
+    expect(install).toHaveBeenCalledWith('market-agy-1', {
+      expectedReleaseId: 'rel-0.7.2',
+      expectedManifest: expect.objectContaining({ id: 'cindy-antigravity-acp' }),
+      allowSourceReplacement: false,
+    });
+
+    // Declining the permission dialog shows calm retry state, not an error alert.
+    const installBtn = await screen.findByRole('button', {
+      name: 'settings.providers.wizard.googleGeminiSubscription.installAction',
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // Retrying installs the plugin and starts waiting for the engine.
+    fireEvent.click(installBtn);
+    await waitFor(() => expect(install).toHaveBeenCalledTimes(2));
+    await screen.findByText('settings.providers.wizard.googleGeminiSubscription.detecting');
+
+    // Engine reports CLI missing -> shows CLI guidance, then auto-transitions when CLI becomes available.
+    act(() => {
+      pushEngines?.([makeEngineView('unavailable')]);
+    });
+    await screen.findByText('settings.providers.wizard.googleGeminiSubscription.cliSetupHint');
+
+    act(() => {
+      pushEngines?.([makeEngineView('available')]);
+    });
+    const signInBtn = await screen.findByRole('button', {
+      name: 'settings.providers.wizard.googleGeminiSubscription.signInWithGoogle',
+    });
+    fireEvent.click(signInBtn);
+
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(ANTIGRAVITY_ENGINE_PROVIDER));
+    expect(subCommand).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'add',
+      providerId: ANTIGRAVITY_ENGINE_PROVIDER,
+      methodId: 'oauth-personal',
+    }));
+  });
+
+  it('finishes legacy plugin setup only when its CLI is available, without reading native accounts', async () => {
+    let publish: ((engines: unknown[]) => void) | undefined;
+    const command = vi.fn();
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: [makeInstalledAntigravity()] }), onChanged: () => () => {} },
+      subscriptionAccounts: { command, onChanged: () => () => {} },
+    });
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines: vi.fn().mockResolvedValue([makeEngineView('unavailable', false)]),
+      refreshPluginEngines: vi.fn().mockResolvedValue(undefined),
+      onPluginEnginesChanged: vi.fn((handler: typeof publish) => { publish = handler; return () => {}; }),
+    });
+    const onDone = vi.fn();
+    render(<AddProviderWizard
+      providers={[]}
+      entry={{ kind: 'google-gemini-subscription' }}
+      onOpenCustomForm={vi.fn()}
+      onClose={vi.fn()}
+      onDone={onDone}
+      showOfficialModelPlugins
+    />);
+
+    await screen.findByText('settings.providers.wizard.googleGeminiSubscription.cliSetupHint');
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(screen.getByRole('dialog').querySelector('webview')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.providers.wizard.finish' })).toBeNull();
+    act(() => { publish?.([makeEngineView('available', false)]); });
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.wizard.finish' }));
+
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(ANTIGRAVITY_ENGINE_PROVIDER));
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it('auto-enables a disabled Antigravity plugin and shows already-connected Google accounts', async () => {
+    const disabledGhost = makeInstalledAntigravity(false);
+    const setEnabled = vi.fn().mockResolvedValue(undefined);
+    const listPluginEngines = vi.fn().mockResolvedValue([makeEngineView('available')]);
+    const subCommand = vi.fn().mockResolvedValue({
+      providerId: ANTIGRAVITY_ENGINE_PROVIDER,
+      configured: true,
+      strategy: 'expiring',
+      accounts: [{
+        id: 'default',
+        identity: 'dash@google.com',
+        planDisplayName: 'Google AI Ultra',
+        status: 'ready',
+        paused: false,
+        limit: 0,
+        weight: 1,
+        directory: '/tmp/default',
+        running: 0,
+      }],
+    });
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: [disabledGhost] }), onChanged: () => () => {}, setEnabled },
+      pluginMarket: {
+        officialModelPlugins: vi.fn().mockResolvedValue({ items: [], officialIds: [], totalOfficial: 0, nextCursor: null }),
+        cancelOfficialModelPlugins: vi.fn().mockResolvedValue(undefined),
+        install: vi.fn(),
+      },
+      subscriptionAccounts: { command: subCommand, onChanged: () => () => {} },
+    });
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines,
+      refreshPluginEngines: vi.fn().mockResolvedValue(undefined),
+      onPluginEnginesChanged: vi.fn(() => () => {}),
+    });
+
+    const onDone = vi.fn();
+    render(
+      <AddProviderWizard
+        providers={[]}
+        entry={{ kind: 'google-gemini-subscription' }}
+        onOpenCustomForm={vi.fn()}
+        onClose={vi.fn()}
+        onDone={onDone}
+        showOfficialModelPlugins
+      />,
+    );
+
+    await waitFor(() =>
+      expect(setEnabled).toHaveBeenCalledWith('_root__cindy-antigravity-acp', true, 'approved:rev-1'),
+    );
+    expect(window.electronAPI.pluginMarket.install).not.toHaveBeenCalled();
+    expect(await screen.findByText('dash@google.com')).toBeTruthy();
+    expect(screen.getByText('Google AI Ultra')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.finish' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(ANTIGRAVITY_ENGINE_PROVIDER));
+  });
+
+  it('cancels an in-flight Google sign-in when returning to the provider list and allows switching to API key', async () => {
+    const geminiPreset = BUNDLED_CATALOG.presets!.find((p) => p.id === 'google-gemini-api')!;
+    vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [geminiPreset] });
+    const installedGhost = makeInstalledAntigravity(true);
+    let resolveLogin!: (value: unknown) => void;
+    const subCommand = vi.fn((cmd: { action: string }) => {
+      if (cmd.action === 'read') {
+        return Promise.resolve({ providerId: ANTIGRAVITY_ENGINE_PROVIDER, configured: true, strategy: 'expiring', accounts: [] });
+      }
+      if (cmd.action === 'add') {
+        return new Promise((resolve) => { resolveLogin = resolve; });
+      }
+      return Promise.resolve({ providerId: ANTIGRAVITY_ENGINE_PROVIDER, configured: true, strategy: 'expiring', accounts: [] });
+    });
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: [installedGhost] }), onChanged: () => () => {} },
+      pluginMarket: {
+        officialModelPlugins: vi.fn().mockResolvedValue({ items: [], officialIds: [], totalOfficial: 0, nextCursor: null }),
+        cancelOfficialModelPlugins: vi.fn().mockResolvedValue(undefined),
+      },
+      subscriptionAccounts: { command: subCommand, onChanged: () => () => {} },
+    });
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines: vi.fn().mockResolvedValue([makeEngineView('available')]),
+      refreshPluginEngines: vi.fn().mockResolvedValue(undefined),
+      onPluginEnginesChanged: vi.fn(() => () => {}),
+    });
+
+    render(
+      <AddProviderWizard
+        providers={[]}
+        entry={{ kind: 'google-gemini-subscription' }}
+        onOpenCustomForm={vi.fn()}
+        onClose={vi.fn()}
+        onDone={vi.fn()}
+        showOfficialModelPlugins
+      />,
+    );
+
+    const signInBtn = await screen.findByRole('button', {
+      name: 'settings.providers.wizard.googleGeminiSubscription.signInWithGoogle',
+    });
+    fireEvent.click(signInBtn);
+    await screen.findByText('settings.providers.wizard.googleGeminiSubscription.signingInHint');
+
+    // Going back cancels the in-flight Google sign-in.
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
+    await waitFor(() =>
+      expect(subCommand).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'cancel',
+        providerId: ANTIGRAVITY_ENGINE_PROVIDER,
+      })),
+    );
+    resolveLogin({ providerId: ANTIGRAVITY_ENGINE_PROVIDER, configured: true, strategy: 'expiring', accounts: [] });
+
+    // Re-entering and clicking API key switches cleanly to the Google Gemini API preset.
+    fireEvent.click(await screen.findByRole('button', { name: /Google Gemini.*settings\.providers\.wizard\.metaOAuth/ }));
+    const useApiKey = await screen.findByRole('button', { name: 'settings.providers.wizard.useApiKey' });
+    fireEvent.click(useApiKey);
+    expect(await screen.findByText('settings.providers.wizard.geminiImageKeyNote')).toBeTruthy();
+  });
+
+  it.each(['ready', 'signed-out'] as const)('defaults to a standalone provider when the existing Google account is %s', async (status) => {
+    const installedGhost = makeInstalledAntigravity(true);
+    const createdProviderId = `${ANTIGRAVITY_ENGINE_PROVIDER}~ab12cd34`;
+    const subCommand = vi.fn((cmd: { action: string; providerId: string; methodId?: string }) => {
+      if (cmd.action === 'read') {
+        return Promise.resolve({
+          providerId: ANTIGRAVITY_ENGINE_PROVIDER,
+          configured: true,
+          strategy: 'expiring',
+          accounts: [{ id: 'default', status, identity: 'dash@google.com', running: 0, limit: null, weight: 1, paused: false }],
+        });
+      }
+      if (cmd.action === 'create') {
+        return Promise.resolve({
+          providerId: createdProviderId,
+          configured: true,
+          strategy: 'expiring',
+          accounts: [{ id: 'acct-2', status: 'ready', identity: 'work@google.com', running: 0, limit: null, weight: 1, paused: false }],
+        });
+      }
+      return Promise.resolve({
+        providerId: cmd.providerId,
+        configured: true,
+        strategy: 'expiring',
+        accounts: [],
+      });
+    });
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: [installedGhost] }), onChanged: () => () => {} },
+      pluginMarket: {
+        officialModelPlugins: vi.fn().mockResolvedValue({ items: [], officialIds: [], totalOfficial: 0, nextCursor: null }),
+        cancelOfficialModelPlugins: vi.fn().mockResolvedValue(undefined),
+      },
+      subscriptionAccounts: { command: subCommand, onChanged: () => () => {} },
+    });
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines: vi.fn().mockResolvedValue([makeEngineView('available')]),
+      refreshPluginEngines: vi.fn().mockResolvedValue(undefined),
+      onPluginEnginesChanged: vi.fn(() => () => {}),
+    });
+
+    const onDone = vi.fn();
+    render(
+      <AddProviderWizard
+        providers={[]}
+        entry={{ kind: 'google-gemini-subscription' }}
+        onOpenCustomForm={vi.fn()}
+        onClose={vi.fn()}
+        onDone={onDone}
+        showOfficialModelPlugins
+      />,
+    );
+
+    if (status === 'ready') expect(await screen.findByText('dash@google.com')).toBeTruthy();
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: status === 'ready'
+          ? 'settings.providers.wizard.googleGeminiSubscription.addAnotherAccount'
+          : 'settings.providers.wizard.googleGeminiSubscription.signInWithGoogle',
+      }),
+    );
+
+    // Placement choice appears with standalone selected by default and existing Google Gemini as merge target.
+    const placement = await screen.findByTestId('subscription-sign-in-placement');
+    expect(within(placement).getByText('subscriptionAccounts.placement.signInSeparate')).toBeTruthy();
+    expect(within(placement).getByText('subscriptionAccounts.placement.signInInto')).toBeTruthy();
+
+    fireEvent.click(
+      within(placement).getByRole('button', { name: 'subscriptionAccounts.placement.signInContinue' }),
+    );
+    await waitFor(() =>
+      expect(subCommand).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'create',
+        providerId: ANTIGRAVITY_ENGINE_PROVIDER,
+        methodId: 'oauth-personal',
+      })),
+    );
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(createdProviderId));
+  });
+
+  it('finishes only on a connected standalone Google provider', async () => {
+    const base = makeEngineView('available');
+    const standalone = (suffix: string, name: string) => ({
+      ...base, key: base.key + '~' + suffix, providerId: base.providerId + '~' + suffix, name, accountProviderOf: base.key,
+    });
+    const unavailable = standalone('ab12cd34', 'Personal Gemini');
+    const work = standalone('ef56ab78', 'Work Gemini');
+    let workStatus = 'unavailable';
+    let publish: ((event: { providerId: string }) => void) | undefined;
+    const command = vi.fn(async ({ providerId }: { providerId: string }) => ({
+      providerId,
+      accounts: providerId === base.providerId ? [] : [{
+        id: 'account-2', status: providerId === work.providerId ? workStatus : 'signed-out',
+      }],
+    }));
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: [makeInstalledAntigravity()] }), onChanged: () => () => {} },
+      subscriptionAccounts: { command, onChanged: (handler: typeof publish) => { publish = handler; return () => {}; } },
+    });
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines: vi.fn().mockResolvedValue([base, unavailable, work]),
+      refreshPluginEngines: vi.fn().mockResolvedValue(undefined),
+      onPluginEnginesChanged: vi.fn(() => () => {}),
+    });
+    const onDone = vi.fn();
+    render(<AddProviderWizard
+      providers={[]}
+      entry={{ kind: 'google-gemini-subscription' }}
+      onOpenCustomForm={vi.fn()}
+      onClose={vi.fn()}
+      onDone={onDone}
+      showOfficialModelPlugins
+    />);
+    expect(await screen.findByRole('button', {
+      name: 'settings.providers.wizard.googleGeminiSubscription.signInWithGoogle',
+    })).toBeTruthy();
+    expect(screen.queryByTestId('google-gemini-connected-accounts')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.providers.wizard.finish' })).toBeNull();
+    workStatus = 'ready';
+    expect(publish).toBeDefined();
+    publish?.({ providerId: work.providerId });
+    const connected = await screen.findByTestId('google-gemini-connected-accounts');
+    expect(within(connected).getByText('Work Gemini')).toBeTruthy();
+    expect(within(connected).queryByText('Personal Gemini')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.finish' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(work.providerId));
+  });
 });

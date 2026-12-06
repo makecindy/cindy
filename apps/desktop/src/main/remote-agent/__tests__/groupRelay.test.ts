@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 
 import { isProviderSharePeer, parseRemoteAgentPollResult, parseRemoteAgentStreamItem, providerShareGuestPeer, REMOTE_AGENT_MAX_RUNS_PER_CONTROLLER } from '@cindy/device-link';
 import { AgentStartupStoppedError, TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
@@ -33,6 +34,7 @@ import { memberBudgetStatus } from '../../device-link/providerShareBudgetCalcula
 import {
   createRemoteAgentHost,
   hostSessionIdFor,
+  MAX_DIRECT_GUEST_OPERATIONS,
   type GroupRelayMember,
   type GroupRelayPlan,
   type HostedStartInput,
@@ -66,6 +68,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
   groupRelay?: RemoteAgentGroupRelayDeps;
   directGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['directGuestExecution'];
   captureOwner?: () => unknown;
+  isOwnerCurrent?: (owner: unknown) => boolean;
   isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'];
   prepareImageEvent?: Parameters<typeof createRemoteAgentHost>[0]['prepareImageEvent'];
   imageArtifacts?: Parameters<typeof createRemoteAgentHost>[0]['imageArtifacts'];
@@ -164,7 +167,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
     ...(options.reshare ? { reshare: options.reshare } : {}),
     ...(options.log ? { log: options.log } : {}),
     captureOwner: options.captureOwner ?? (() => 'owner'),
-    isOwnerCurrent: () => true,
+    isOwnerCurrent: options.isOwnerCurrent ?? (() => true),
     runsRoot: path.join(root, name),
   });
 }
@@ -242,15 +245,19 @@ async function waitForGuestPurge(controller: string, env: ReturnType<typeof setu
 const MEMBER_MINI: GroupRelayMember = { memberKey: 'device:mini:anthropic-2', agentDeviceId: 'mini', providerId: 'anthropic-2', sameAccount: true };
 const MEMBER_STUDIO: GroupRelayMember = { memberKey: 'device:studio:anthropic', agentDeviceId: 'studio', providerId: 'anthropic', sameAccount: true };
 
-/** 真实组启动判定接到三端 harness，验证本机与中转启动入口确实服从任务错误和自动切换开关。 */
-function startFailurePolicy(autoSwitch: boolean) {
-  const router = { markCooling: vi.fn() } as unknown as ProviderGroupRouter;
+/** 真实组启动判定接到三端 harness，验证本机与中转启动入口确实服从任务错误、组成员变更和自动切换开关。 */
+function startFailurePolicy(
+  autoSwitch: boolean,
+  options: { members?: GroupRelayMember[]; groupDeleted?: boolean; router?: ProviderGroupRouter } = {},
+) {
+  const router = options.router ?? ({ markCooling: vi.fn() } as unknown as ProviderGroupRouter);
   const externalLoad = createProviderGroupExternalLoad({ now: Date.now });
+  const members = options.members ?? [MEMBER_MINI, MEMBER_STUDIO];
   return createProviderGroupGuestRelay({
     scope: () => ({ router, externalLoad, isCurrent: () => true }),
-    readGroup: () => ({ strategy: 'order', autoSwitch, members: [
+    readGroup: () => (options.groupDeleted ? null : { strategy: 'order', autoSwitch, members: [
       { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'shared-provider', limit: 4, weight: 1, paused: false },
-      ...[MEMBER_MINI, MEMBER_STUDIO].map((m) => ({ key: m.memberKey, kind: 'device' as const, agentDeviceId: m.agentDeviceId, providerId: m.providerId, limit: 4, weight: 1, paused: false })),
+      ...members.map((m) => ({ key: m.memberKey, kind: 'device' as const, agentDeviceId: m.agentDeviceId, providerId: m.providerId, limit: 4, weight: 1, paused: false })),
     ] }),
     connect: () => { throw new Error('not used for failure decisions'); },
     now: Date.now,
@@ -261,6 +268,7 @@ function startFailurePolicy(autoSwitch: boolean) {
 function setup(options: {
   plans?: GroupRelayPlan[];
   miniCapable?: boolean;
+  isMemberAllowed?: (providerId: string, memberKey: string) => boolean;
   switchWorthy?: (failure: RelayRunFailure) => boolean;
   /** mini 这台的 Agent 表现。 */
   mini?: { failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
@@ -312,6 +320,7 @@ function setup(options: {
       }
       return { invoke: poller.invoke, poller };
     }),
+    ...(options.isMemberAllowed ? { isMemberAllowed: vi.fn(options.isMemberAllowed) } : {}),
     // 与本机任务同一个判定：默认换下一台(guestRelay 的判定见 provider-group/__tests__/guestRelay.test.ts)。
     noteStartFailure: vi.fn<RemoteAgentGroupRelayDeps['noteStartFailure']>(() => true),
     noteRunFailure: vi.fn((_providerId: string, _member: GroupRelayMember, failure: RelayRunFailure) =>
@@ -362,6 +371,7 @@ async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload
     },
     onRequest: async () => ({ type: 'callback', value: undefined }),
     onWs: () => undefined,
+    walkApproval: observer?.walkApproval,
     onClosed: (reason, error, idleReclaimed) => {
       closedReason = reason;
       observer?.onClosed?.(reason, error, idleReclaimed);
@@ -385,6 +395,35 @@ function switchTokenIn(stream: Awaited<ReturnType<typeof openAsGuest>>['stream']
 }
 
 describe('provider group relay for shared users', () => {
+  // Refs #15392, unit: cover both registered RunClients and the owner poll parser.
+  // An outstanding guest prompt must retain its request id across repeated member polls.
+  it('renews only the current member connection while a guest walk prompt is open', async () => {
+    const observed: Array<{ connId: string; requestId: number }> = [];
+    const env = setup({ intercept: async (_device, request, forward) => {
+      if (request.op === 'poll') {
+        for (const run of request.runs as Array<{ walkApproval?: (typeof observed)[number] }>) {
+          if (run.walkApproval) observed.push(run.walkApproval);
+        }
+      }
+      return forward();
+    } });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION), {
+      walkApproval: () => ({ connId: 'r1-c2', requestId: 81 }),
+    });
+    try {
+      for (let i = 0; i < 2; i++) {
+        env.memberStarted.mini[0].emit({ type: 'status', source: 'claude-code', data: { status: 'poll' } });
+        await waitFor(() => observed.length > i);
+      }
+      expect(observed).toContainEqual({ connId: 'c2', requestId: 81 });
+      expect(observed.every(entry => entry.connId === 'c2' && entry.requestId === 81)).toBe(true);
+    } finally {
+      await guest.client.close('close', 'navigation');
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
   // #9985 unit: G's real proxy must retain an unfinished M -> O -> G close.
   // Existing relay tests only observed closed frames, not the consuming handle.
   // An unfinished EOF also follows the existing group failure policy (§6.1).
@@ -1162,6 +1201,341 @@ describe('provider group relay for shared users', () => {
     }
   });
 
+  // Unit: real Host.handle(allocate) admission. Repeated identical allocation
+  // attempts used to fill the mutation budget behind a slow first attempt;
+  // revocation deduplication did not cover this path. No real model or timer.
+  it.each([false, true])('joins pending allocation retries without consuming other guests admission (failure=%s)', async failFirst => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const other = providerShareGuestPeer('share', 'member', 'other-guest');
+    const allocation = { deviceId: 'executor', generation: '11111111-1111-4111-8111-111111111111', leaseDurationMs: 60_000 };
+    let firstAttempt = true;
+    const allocate = vi.fn(async (controller: string) => {
+      if (controller === peer && firstAttempt) {
+        firstAttempt = false;
+        enter(); await gate;
+        if (failFirst) throw new Error('authorization unavailable');
+      }
+      return allocation;
+    });
+    const host = fakeAgentHost('allocate-queue', [], { trust: () => 'guest', directGuestExecution: {
+      ownerScope: () => 'owner', allocate, status() {}, release: async () => {},
+      switch: async () => ({}), usage() {}, delegate: async () => false, forget: () => false,
+      sessionAllowed: () => true, sessionDelegated: () => true,
+    } });
+    const request = { op: 'allocate', sessionId: 'task', agentKind: 'codex', model: 'model' };
+    const head = Promise.allSettled([host.handle(peer, request)]);
+    let duplicates: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    try {
+      await entered;
+      duplicates = Promise.allSettled(Array.from({ length: 255 }, () => host.handle(peer, request)));
+      await expect(host.handle(other, request)).resolves.toEqual({ ...allocation, directStatusBatch: true });
+      release();
+      const results = [...await head, ...await duplicates];
+      expect(results.every(result => result.status === (failFirst ? 'rejected' : 'fulfilled'))).toBe(true);
+      if (!failFirst) expect(results.every(result => result.status === 'fulfilled'
+        && JSON.stringify(result.value) === JSON.stringify({ ...allocation, directStatusBatch: true }))).toBe(true);
+      expect(allocate).toHaveBeenCalledTimes(2);
+      // Only in-flight work joins. A failure or an expired successful lease
+      // cannot be kept as an authorization/result cache.
+      await expect(host.handle(peer, request)).resolves.toEqual({ ...allocation, directStatusBatch: true });
+      expect(allocate).toHaveBeenCalledTimes(3);
+    } finally { release(); await head; await duplicates; await host.dispose(); }
+  });
+
+  it('does not join an allocation across changed arguments, a revocation or an account change', async () => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const order: string[] = [];
+    let first = true;
+    let ownerScope = 'owner';
+    const host = fakeAgentHost('allocate-mutations', [], { trust: controller => controller === OWNER_DEVICE ? 'owner' : 'guest',
+      directGuestExecution: {
+        ownerScope: () => ownerScope,
+        allocate: async (_controller, request) => {
+          if (first) { first = false; enter(); await gate; }
+          order.push(`allocate:${request.model}`);
+          return null;
+        },
+        status() {}, release: async () => {}, switch: async () => ({}), usage() {}, forget: () => false,
+        delegate: async () => { order.push('revoke'); return false; },
+        sessionAllowed: () => true, sessionDelegated: () => true,
+      },
+    });
+    const request = { op: 'allocate', sessionId: 'task', agentKind: 'codex', model: 'model' };
+    const head = host.handle(peer, request);
+    let waiting: Promise<unknown[]> | undefined;
+    try {
+      await entered;
+      waiting = Promise.all([
+        host.handle(peer, { ...request, model: 'other-model' }),
+        host.handle(peer, request),
+        host.handle(OWNER_DEVICE, { op: 'delegate', action: 'revoke', shareId: 'share', memberId: 'member',
+          guestDeviceId: 'guest', providerId: 'provider', model: 'model', sessionId: 'task',
+          generation: '11111111-1111-4111-8111-111111111111' }),
+        host.handle(peer, request),
+      ]);
+      release(); await head; await waiting;
+      expect(order).toEqual(['allocate:model', 'allocate:other-model', 'allocate:model', 'revoke', 'allocate:model']);
+      // A new owner scope must execute independently. Work queued under the
+      // old account must fail its original owner check rather than lend an ACK.
+      first = true;
+      const old = Promise.allSettled([host.handle(peer, request)]);
+      ownerScope = 'another-owner';
+      await expect(host.handle(peer, request)).resolves.toBeNull();
+      expect(await old).toEqual([expect.objectContaining({ status: 'rejected' })]);
+    } finally { release(); await head; await waiting; await host.dispose(); }
+  });
+
+  // Host.handle unit: a stable account key does not imply a current app-session
+  // generation. Existing account-change tests changed the key, hiding stale joins.
+  it.each(['allocate', 'revoke', 'forget'] as const)('does not join a queued %s from an older owner generation', async kind => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    let generation = 1;
+    const mutate = vi.fn();
+    const host = fakeAgentHost(`generation-${kind}`, [], {
+      trust: controller => controller === OWNER_DEVICE ? 'owner' : 'guest',
+      captureOwner: () => ({ generation }),
+      isOwnerCurrent: captured => (captured as { generation: number }).generation === generation,
+      directGuestExecution: {
+        ownerScope: () => 'same-account',
+        allocate: async (_controller, request) => {
+          if (request.model === 'blocked') { enter(); await gate; }
+          else mutate();
+          return null;
+        },
+        delegate: async () => { mutate(); return false; },
+        forget: () => { mutate(); return false; },
+        status() {}, release: async () => {}, switch: async () => ({}), usage() {},
+        sessionAllowed: () => true, sessionDelegated: () => false,
+      },
+    });
+    const allocate = { op: 'allocate', sessionId: 'task', agentKind: 'claude-code', model: 'claude-opus' };
+    const request = kind === 'allocate' ? allocate : kind === 'revoke'
+      ? { op: 'delegate', action: 'revoke', shareId: 'share', memberId: 'member', guestDeviceId: 'guest',
+        sessionId: 'task', providerId: 'provider', model: 'claude-opus', generation: '11111111-1111-4111-8111-111111111111' }
+      : { op: 'forget', directGuest: { shareId: 'share', memberId: 'member', guestDeviceId: 'guest',
+        forgetId: '22222222-2222-4222-8222-222222222222', cleanupEpoch: 1 } };
+    const controller = kind === 'allocate' ? peer : OWNER_DEVICE;
+    const head = host.handle(peer, { ...allocate, model: 'blocked' });
+    let old: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    let current: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    try {
+      await entered;
+      old = Promise.allSettled([host.handle(controller, request)]);
+      generation += 1;
+      current = Promise.allSettled([host.handle(controller, request), host.handle(controller, request)]);
+      release(); await head;
+      expect(await old).toEqual([expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
+        message: expect.stringContaining('direct guest account changed'),
+      }) })]);
+      expect((await current).map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect(mutate).toHaveBeenCalledTimes(1);
+      // After actual settlement the result is not an authorization cache.
+      await host.handle(controller, request);
+      expect(mutate).toHaveBeenCalledTimes(2);
+    } finally { release(); await head; await old; await current; await host.abortAll(); await host.dispose(); }
+  });
+
+  // A direct open must reserve its mutation boundary before its first await,
+  // including real uploaded-payload decoding. Earlier tests only interposed
+  // already-queued mutations and missed allocation -> preparing open -> retry.
+  it.each(['inline', 'uploaded', 'invalid-upload'] as const)('reserves a preparing %s open before another allocation', async mode => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const order: string[] = [];
+    let allocations = 0;
+    const host = fakeAgentHost(`allocate-open-${mode}`, [], { trust: () => 'guest', directGuestExecution: {
+      ownerScope: () => 'owner',
+      allocate: async () => {
+        const attempt = ++allocations;
+        if (attempt === 1) { enter(); await gate; }
+        order.push(`allocate:${attempt}`);
+        return null;
+      },
+      acceptDelegated: async () => { order.push('open'); },
+      status() {}, release: async () => {}, switch: async () => ({}), usage() {},
+      delegate: async () => false, forget: () => false,
+      sessionAllowed: () => true, sessionDelegated: () => true,
+    } });
+    const uploadId = '33333333-3333-4333-8333-333333333333';
+    const input = openPayload('task');
+    const bytes = mode === 'invalid-upload' ? Buffer.from('invalid gzip') : gzipSync(Buffer.from(JSON.stringify(input)));
+    if (mode !== 'inline') await host.handle(peer, { op: 'upload', uploadId, index: 0, data: bytes.toString('base64') });
+    const request = { op: 'allocate', sessionId: 'task', agentKind: 'claude-code', model: 'claude-opus' };
+    const head = host.handle(peer, request);
+    let opening: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    let next: Promise<unknown> | undefined;
+    try {
+      await entered;
+      opening = Promise.allSettled([host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
+        payload: mode === 'inline' ? { json: input } : { uploadId, chunks: 1, bytes: bytes.length } })]);
+      next = host.handle(peer, request);
+      release(); await head; await next;
+      const [opened] = await opening;
+      expect(opened.status).toBe(mode === 'invalid-upload' ? 'rejected' : 'fulfilled');
+      expect(order).toEqual(mode === 'invalid-upload' ? ['allocate:1', 'allocate:2'] : ['allocate:1', 'open', 'allocate:2']);
+    } finally { release(); await head; await next; await opening; await host.abortAll(); await host.dispose(); }
+  });
+
+  it('keeps a decoded relay open out of the direct allocation critical section', async () => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const host = fakeAgentHost('allocate-relay-boundary', [], {
+      trust: () => 'guest',
+      resolveProvider: async () => { enter(); await gate; return 'shared-provider'; },
+      directGuestExecution: {
+        ownerScope: () => 'owner', allocate: async () => null, status() {}, release: async () => {},
+        switch: async () => ({}), usage() {}, delegate: async () => false, forget: () => false,
+        sessionAllowed: () => true, sessionDelegated: () => false,
+      },
+    });
+    const opening = host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
+      payload: { json: openPayload('relay-task', { relay: relayKeyFor(GUEST_A) }) } });
+    try {
+      await entered;
+      await expect(host.handle(peer, { op: 'allocate', sessionId: 'direct-task', agentKind: 'claude-code', model: 'claude-opus' })).resolves.toBeNull();
+    } finally { release(); await opening; await host.abortAll(); await host.dispose(); }
+  });
+
+  // Host.handle unit: completed preparation failures must not remain charged
+  // behind a slow mutation. The single-invalid-open case only checked order
+  // after releasing the head, missing exhausted admission for another guest.
+  it.each(['gzip', 'json'] as const)('retires failed %s preparations while a prior mutation is still running', async mode => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const other = providerShareGuestPeer('share', 'member', 'other');
+    const host = fakeAgentHost(`failed-preparation-${mode}`, [], { trust: () => 'guest', directGuestExecution: {
+      ownerScope: () => 'owner',
+      allocate: async controller => { if (controller === peer) { enter(); await gate; } return null; },
+      status() {}, release: async () => {}, switch: async () => ({}), usage() {},
+      delegate: async () => false, forget: () => false,
+      sessionAllowed: () => true, sessionDelegated: () => false,
+    } });
+    const request = { op: 'allocate', sessionId: 'task', agentKind: 'claude-code', model: 'claude-opus' };
+    const head = host.handle(peer, request);
+    const uploadId = '33333333-3333-4333-8333-333333333333';
+    const bytes = mode === 'gzip' ? Buffer.from('invalid gzip') : gzipSync(Buffer.from('{'));
+    try {
+      await entered;
+      for (let i = 0; i < 255; i++) {
+        await host.handle(peer, { op: 'upload', uploadId, index: 0, data: bytes.toString('base64') });
+        await expect(host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
+          payload: { uploadId, chunks: 1, bytes: bytes.length } })).rejects.toThrow();
+      }
+      await expect(host.handle(other, request)).resolves.toBeNull();
+    } finally { release(); await head; await host.abortAll(); await host.dispose(); }
+  });
+
+  // Host.handle unit: the relay bypass remains usable at capacity, but is still
+  // an allocation boundary. Previously only the non-full bypass was covered.
+  it('fences allocation receipts when a relay open bypasses the full direct queue', async () => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const other = providerShareGuestPeer('share', 'member', 'other');
+    let first = true;
+    const allocate = vi.fn(async (controller: string) => {
+      if (first) { first = false; enter(); await gate; }
+      else if (controller === other) await gate;
+      return null;
+    });
+    const warn = vi.fn();
+    const host = fakeAgentHost('full-relay-boundary', [], { trust: () => 'guest', log: { info: vi.fn(), warn }, directGuestExecution: {
+      ownerScope: () => 'owner', allocate, status() {}, release: async () => {}, switch: async () => ({}), usage() {},
+      delegate: async () => false, forget: () => false,
+      sessionAllowed: () => true, sessionDelegated: () => false,
+    } });
+    const request = { op: 'allocate', sessionId: 'task', agentKind: 'claude-code', model: 'claude-opus' };
+    const head = host.handle(peer, request);
+    let fillers: Promise<unknown[]> | undefined;
+    let later: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    try {
+      await entered;
+      // The distinct operations are real admitted work, not duplicate waiters.
+      fillers = Promise.all(Array.from({ length: MAX_DIRECT_GUEST_OPERATIONS - 1 }, (_, i) => host.handle(other, { ...request, sessionId: `queued-${i}` })));
+      const uploadId = '33333333-3333-4333-8333-333333333333';
+      const bytes = Buffer.from('invalid gzip');
+      await host.handle(peer, { op: 'upload', uploadId, index: 0, data: bytes.toString('base64') });
+      // A refused reservation still owns observation of its late decode failure.
+      await expect(host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
+        payload: { uploadId, chunks: 1, bytes: bytes.length } })).rejects.toThrow();
+      await host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
+        payload: { json: openPayload('relay-task', { relay: relayKeyFor(GUEST_A) }) } });
+      later = Promise.allSettled([host.handle(peer, request), host.handle(peer, { ...request, sessionId: 'task-2' })]);
+      release(); await head; await fillers;
+      expect(await later).toEqual([
+        expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
+          message: expect.stringContaining('too many pending shared task operations'),
+        }) }),
+        expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
+          message: expect.stringContaining('too many pending shared task operations'),
+        }) }),
+      ]);
+      const queueWarns = warn.mock.calls.filter(([msg]) => msg === 'remote agent direct guest operation queue is full');
+      expect(queueWarns).toHaveLength(1);
+      expect(queueWarns[0][1]).toEqual({
+        stage: 'queue',
+        reason: 'capacity',
+        activeCount: MAX_DIRECT_GUEST_OPERATIONS,
+        queueCount: 2,
+        limit: MAX_DIRECT_GUEST_OPERATIONS,
+        suppressed: 0,
+      });
+      await expect(host.handle(peer, request)).resolves.toBeNull();
+      expect(allocate).toHaveBeenCalledTimes(MAX_DIRECT_GUEST_OPERATIONS + 1);
+    } finally { release(); await head; await fillers; await later; await host.abortAll(); await host.dispose(); }
+  });
+
+  it.each(['direct-release', 'direct-switch', 'standby-prepare'] as const)(
+    'does not borrow an allocation receipt across a service-serialized %s', async op => {
+      let enter!: () => void;
+      let release!: () => void;
+      const entered = new Promise<void>(resolve => { enter = resolve; });
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const peer = providerShareGuestPeer('share', 'member', 'guest');
+      let first = true;
+      const allocate = vi.fn(async () => { if (first) { first = false; enter(); await gate; } return null; });
+      const host = fakeAgentHost(`allocate-${op}`, [], { trust: () => 'guest', directGuestExecution: {
+        ownerScope: () => 'owner', allocate, status() {}, release: async () => {},
+        switch: async () => ({}), usage() {}, delegate: async () => false, forget: () => false,
+        sessionAllowed: () => true, sessionDelegated: () => false,
+      } });
+      const request = { op: 'allocate', sessionId: '22222222-2222-4222-8222-222222222222', agentKind: 'codex', model: 'model' };
+      const head = host.handle(peer, request);
+      let waiting: Promise<unknown[]> | undefined;
+      try {
+        await entered;
+        waiting = Promise.all([
+          host.handle(peer, { ...request, op, generation: '11111111-1111-4111-8111-111111111111' }),
+          host.handle(peer, request),
+        ]);
+        release(); await head; await waiting;
+        expect(allocate).toHaveBeenCalledTimes(op === 'standby-prepare' ? 3 : 2);
+      } finally { release(); await head; await waiting; await host.dispose(); }
+    });
+
   // Unit, #12552: real Host.handle(delegate) queue admission. Existing forget
   // deduplication missed repeated revokes while native cleanup was pending;
   // 256 copies could consume the shared mutation budget and refuse another peer.
@@ -1513,7 +1887,7 @@ describe('provider group relay for shared users', () => {
     expect(started[0].input.guest).toBe(true);
     expect(started[0].input.hostSessionId).toBe(hostSessionIdFor(`${OWNER_DEVICE}\0relay:${relayKeyFor(GUEST_A)}`, 'relayed'));
     expect(started[0].input.hostSessionId).not.toBe(hostSessionIdFor(`${GUEST_A}\0relay:${relayKeyFor(GUEST_A)}`, 'relayed'));
-    // 被中转的任务不能凭 id 接上这台主人自己的会话。
+    // 被中转的任务不能凭 id 接上这台用户自己的会话。
     await expect(new RemoteAgentRunClient(runId(), poller, {
       onEvent: () => undefined,
       onState: () => undefined,
@@ -2332,6 +2706,66 @@ describe('provider group "switch to another computer" for shared users', () => {
     }
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：真实 Host → 真实 guestRelay.noteStartFailure → 受邀者事件流与换机重开；原成员被移出组并拒绝续接时，受邀者收到换电脑凭证并成功落到组内健康成员。
+  // - Bug／规则依据：线上供应商组移除关闭远程调用的成员后，历史中转会话续接触发 REMOTE_AGENT_PROVIDER_NOT_ALLOWED 且被 noteStartFailure 拒签，受邀者陷入持续重连循环；与 provider-groups.md §4 续接换机规则一致。
+  // - 现有覆盖缺口：上一个用例中 mini 仍在组内，未覆盖原成员已移出组且拒绝续接时的签发、冷却隔离与边界条件。
+  // - 最小失败输入：受邀者会话曾落到 mini，随后 mini 移出组并在续接时返回 REMOTE_AGENT_PROVIDER_NOT_ALLOWED（对照 autoSwitch=false、组已删除、INVALID_PARAMS）。
+  // - tier：unit；单进程 fake transport 走真实 Host 与 guestRelay 入口。
+  it.each([
+    { code: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED', autoSwitch: true, groupDeleted: false, offersSwitch: true },
+    { code: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED', autoSwitch: false, groupDeleted: false, offersSwitch: false },
+    { code: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED', autoSwitch: true, groupDeleted: true, offersSwitch: false },
+    { code: 'INVALID_PARAMS', autoSwitch: true, groupDeleted: false, offersSwitch: false },
+  ])('历史中转成员移出组后续接报 $code (autoSwitch=$autoSwitch, deleted=$groupDeleted)，发凭证=$offersSwitch', async ({ code, autoSwitch, groupDeleted, offersSwitch }) => {
+    let failResume = false;
+    const router = { markCooling: vi.fn() } as unknown as ProviderGroupRouter & { markCooling: ReturnType<typeof vi.fn> };
+    const env = setup({
+      intercept: async (_agentDeviceId, request, forward) => {
+        if (failResume && request.op === 'open') throw new Error(`[${code}] provider disabled`);
+        return forward();
+      },
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+    });
+    const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    const nativeId = first.started.id as string;
+    await first.client.close('close', 'navigation');
+    await waitFor(() => env.members.mini.runCount() === 0);
+
+    // mini 已被移出供应商组，组内仅剩 studio（或整组已删除）。
+    env.relay.noteStartFailure.mockImplementation(startFailurePolicy(autoSwitch, {
+      members: [MEMBER_STUDIO],
+      groupDeleted,
+      router,
+    }));
+    failResume = true;
+    const poller = new RemoteAgentPoller(async (args) => jsonRoundTrip(await env.owner.handle(GUEST_A, jsonRoundTrip(args[0]))));
+    const stream: Array<Record<string, unknown>> = [];
+    const client = new RemoteAgentRunClient(runId(), poller, {
+      onEvent: () => undefined,
+      onState: (state) => { stream.push(state); },
+      onRequest: async () => ({ type: 'callback', value: undefined }),
+      onWs: () => undefined,
+      onClosed: () => undefined,
+    }, () => `33333333-3333-4333-8333-${String(runSeq).padStart(12, '0')}`);
+    await expect(client.open('claude-code', openPayload(SESSION, { acceptsGroupSwitch: true, options: { resumeSessionId: nativeId } })))
+      .rejects.toThrow();
+
+    const token = stream.map((state) => state.providerGroupSwitch).find((v): v is string => typeof v === 'string');
+    expect(!!token).toBe(offersSwitch);
+    expect(router.markCooling).not.toHaveBeenCalled();
+    if (offersSwitch) {
+      failResume = false;
+      const reopened = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: token }));
+      expect(env.memberStarted.studio).toHaveLength(1);
+      await reopened.client.close('close', 'navigation');
+    }
+  });
+
   // Unit regression: A was shared before B joined its pool. Resuming A's exhausted
   // account must offer a context handoff within A, even without a computer group.
   // Existing startup tests only offered another computer, missing a pool on O itself.
@@ -2987,7 +3421,7 @@ describe('provider group "switch to another computer" for shared users', () => {
   });
 });
 
-// 转分享(docs/product-rules/provider-sharing.md §4.3)：受邀者 B 的组替 B 分享的人 C 转来的任务，只在本机主人 A 同意过 C 时运行。
+// 转分享(docs/product-rules/provider-sharing.md §4.3)：受邀者 B 的组替 B 分享的人 C 转来的任务，只在本机用户 A 同意过 C 时运行。
 describe('provider group reshare consent', () => {
   /** B 的组所在电脑在 A 这台上的身份(A 的受邀者)。 */
   const B_GROUP = providerShareGuestPeer('a-share', 'b-member', 'b-device');
@@ -3395,4 +3829,219 @@ it('does not acknowledge a repeated direct fork whose native index write failed'
     await expect(fork()).resolves.toMatchObject({ newSdkSessionId: 'native-old-fork' });
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))[digest].nativeIds).toEqual(['native-old', 'native-old-fork']);
   } finally { spy.mockRestore(); await host.dispose(); }
+});
+
+// Unit, production runHost open/fork entry: concurrent non-strict guest-sessions.json writes must
+// coalesce into one JSON.stringify + atomic rename per batch (same-tick and in-flight), while
+// strict writes stay fail-closed and never drop waiting non-strict updates or leave stale tmps.
+it('coalesces concurrent non-strict guest-sessions writes, preserves strict isolation, and sweeps stale tmps', async () => {
+  const burstSize = 9;
+  const nativeStartGate = Promise.withResolvers<void>();
+  let nativeStartsReady = 0;
+  const host = fakeAgentHost('index-coalesce', [], {
+    beforeStart: async () => {
+      // Workspace I/O can finish at different times. Start native registration as one burst.
+      if (++nativeStartsReady === burstSize) nativeStartGate.resolve();
+      await nativeStartGate.promise;
+    },
+    trust: (controller) => isProviderSharePeer(controller) ? 'guest' : 'owner',
+    directGuestExecution: {
+      ownerScope: () => 'account-one', allocate: async () => null,
+      status() {}, release: async () => {}, switch: async () => ({}), usage() {},
+      sessionAllowed: () => true, sessionDelegated: () => true,
+      delegate: async () => true, forget: () => true,
+    },
+  });
+  const file = path.join(root, 'index-coalesce', 'guest-sessions.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const deadTmp = `${file}.999999.11111111-1111-4111-8111-111111111111.tmp`;
+  const agedLegacyTmp = `${file}.22222222-2222-4222-8222-222222222222.tmp`;
+  fs.writeFileSync(deadTmp, 'stale');
+  fs.writeFileSync(agedLegacyTmp, 'stale');
+  const oldTime = new Date(Date.now() - 15 * 60_000);
+  fs.utimesSync(agedLegacyTmp, oldTime, oldTime);
+
+  const realRename = fs.promises.rename.bind(fs.promises);
+  let indexRenames = 0;
+  const firstRenameReady = Promise.withResolvers<void>();
+  const firstRenameGate = Promise.withResolvers<void>();
+  let failStrictWrite = false;
+  const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+    if (String(to) === file) {
+      indexRenames++;
+      if (indexRenames === 1) {
+        firstRenameReady.resolve();
+        await firstRenameGate.promise;
+      }
+      if (failStrictWrite && fs.readFileSync(String(from), 'utf8').includes('share-strict')) {
+        failStrictWrite = false;
+        throw new Error('injected strict failure');
+      }
+    }
+    return realRename(from, to);
+  });
+
+  const openGuest = async (index: number) => {
+    const peer = providerShareGuestPeer('share-burst', `member-${index}`, `guest-pc-${index}`);
+    const id = runId();
+    await host.handle(peer, {
+      op: 'open',
+      runId: id,
+      agentKind: 'claude-code',
+      payload: { json: openPayload(`task-${index}`) },
+    });
+    return { peer, id };
+  };
+
+  try {
+    // 1. Same-tick burst of 5 non-strict guest opens starts write #1; hold it in flight.
+    const batch1 = Promise.all([0, 1, 2, 3, 4].map(openGuest));
+    await firstRenameReady.promise;
+    // 2. While write #1 is in flight, 4 more non-strict opens arrive and join the single pending batch.
+    const batch2 = Promise.all([5, 6, 7, 8].map(openGuest));
+    const guests = (await Promise.all([batch1, batch2])).flat();
+    // Let the open continuations enqueue initial registration against the already-loaded index.
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+    firstRenameGate.resolve();
+    await Promise.all(guests.map(({ peer, id }) => waitForStarted(host, peer, id)));
+
+    // Without coalescing, 9 opens * 2 recordGuestSession calls = 18 full renames; coalescing cuts this sharply.
+    expect(indexRenames).toBeLessThanOrEqual(6);
+    const savedAfterBurst = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(Object.keys(savedAfterBurst)).toHaveLength(burstSize);
+    for (const { peer } of guests) {
+      const d = createHash('sha256').update(peer).digest('hex').slice(0, 32);
+      expect(savedAfterBurst[d]).toMatchObject({ controller: peer });
+      expect(savedAfterBurst[d].nativeIds.length).toBeGreaterThan(0);
+    }
+
+    // 3. A failing strict write must reject without dropping a concurrent non-strict update.
+    const directPeer = providerShareGuestPeer('share-strict', 'member-strict', 'guest-strict');
+    failStrictWrite = true;
+    const strictOp = host.handle(OWNER_DEVICE, {
+      op: 'delegate', action: 'grant', shareId: 'share-strict', memberId: 'member-strict', guestDeviceId: 'guest-strict',
+      sessionId: 'strict-task', cleanupEpoch: 1, providerId: 'shared-provider', model: 'claude-opus',
+      generation: '33333333-3333-4333-8333-333333333333',
+    });
+    const nonStrictOp = openGuest(9);
+    await expect(strictOp).rejects.toThrow('injected strict failure');
+    const { peer, id } = await nonStrictOp;
+    await waitForStarted(host, peer, id);
+    const dStrict = createHash('sha256').update(directPeer).digest('hex').slice(0, 32);
+    const dGuest9 = createHash('sha256').update(peer).digest('hex').slice(0, 32);
+    const savedFinal = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(savedFinal[dStrict]).toBeUndefined();
+    expect(savedFinal[dGuest9]).toBeDefined();
+    expect(savedFinal[dGuest9].nativeIds.length).toBeGreaterThan(0);
+  } finally {
+    firstRenameGate.resolve();
+    nativeStartGate.resolve();
+    renameSpy.mockRestore();
+    await host.dispose();
+  }
+
+  // 4. Stale tmp leftovers were swept cleanly.
+  expect(fs.existsSync(deadTmp)).toBe(false);
+  expect(fs.existsSync(agedLegacyTmp)).toBe(false);
+});
+
+// Unit, 2026-12-04 incident (provider-groups.md §4/§9): pausing or removing a group member must
+// immediately block the next send or resume on existing relayed and local-hosted guest sessions,
+// emitting a group-switch token when a replacement exists and never invoking the disabled member.
+describe('immediate pause/remove enforcement on existing guest sessions', () => {
+  it('blocks next send on a live relayed guest run after member pause and emits switch token', async () => {
+    let miniAllowed = true;
+    let miniSends = 0;
+    const env = setup({
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+      isMemberAllowed: (_providerId, memberKey) => (memberKey === MEMBER_MINI.memberKey ? miniAllowed : true),
+      mini: { onSend: () => { miniSends += 1; } },
+    });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    await guest.client.call('send', [{ content: 'turn-1', attachments: [] }, {}]);
+    expect(miniSends).toBe(1);
+
+    // Pause/remove MINI while the guest session stays live.
+    miniAllowed = false;
+    await expect(guest.client.call('send', [{ content: 'turn-2', attachments: [] }, {}])).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    expect(miniSends).toBe(1);
+    await waitFor(() => switchTokenIn(guest.stream) !== undefined);
+    const token = switchTokenIn(guest.stream)!;
+    await guest.client.close('close', 'navigation');
+
+    // Guest hands off with the token and seamlessly reopens on STUDIO.
+    const moved = await openAsGuest(env, GUEST_A, openPayload(SESSION, {
+      acceptsGroupSwitch: true,
+      groupSwitchToken: token,
+    }));
+    expect(env.memberStarted.studio).toHaveLength(1);
+    await moved.client.close('close', 'navigation');
+  });
+
+  it('blocks resuming a guest session on a paused/removed relayed member and issues switch token without opening it', async () => {
+    let miniAllowed = true;
+    const env = setup({
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+      isMemberAllowed: (_providerId, memberKey) => (memberKey === MEMBER_MINI.memberKey ? miniAllowed : true),
+    });
+    const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    const nativeId = String(first.started.id);
+    await first.client.close('close', 'navigation');
+    expect(env.memberStarted.mini).toHaveLength(1);
+
+    // Pause MINI, then guest attempts to resume its native session on O.
+    miniAllowed = false;
+    const stream: Array<{ t: 'state'; state: Record<string, unknown> }> = [];
+    const poller = new RemoteAgentPoller(async (args) => jsonRoundTrip(await env.owner.handle(GUEST_A, jsonRoundTrip(args[0]))));
+    const client = new RemoteAgentRunClient(runId(), poller, {
+      onEvent: () => undefined,
+      onState: (state) => { stream.push({ t: 'state', state }); },
+      onRequest: async () => ({ type: 'callback', value: undefined }),
+      onWs: () => undefined,
+      onClosed: () => undefined,
+    }, () => `22222222-2222-4222-8222-${String(++runSeq).padStart(12, '0')}`);
+    await expect(client.open('claude-code', openPayload(SESSION, {
+      acceptsGroupSwitch: true,
+      options: { resumeSessionId: nativeId },
+    }))).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    // MINI must never be opened again for the paused resume.
+    expect(env.memberStarted.mini).toHaveLength(1);
+    expect(stream.some((item) => typeof item.state.providerGroupSwitch === 'string')).toBe(true);
+  });
+
+  it('blocks next send on a local-hosted guest run when O pauses local for external tasks, skipping local account swap', async () => {
+    let localAllowed = true;
+    let ownerSends = 0;
+    const canSwitchLocalAccount = vi.fn(async () => true);
+    const env = setup({
+      plans: [
+        { kind: 'local' },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+      isMemberAllowed: (_providerId, memberKey) => (memberKey === 'local' ? localAllowed : true),
+      owner: {
+        onSend: () => { ownerSends += 1; },
+        canSwitchLocalAccount,
+      },
+    });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    await guest.client.call('send', [{ content: 'turn-1', attachments: [] }, {}]);
+    expect(ownerSends).toBe(1);
+
+    // O pauses its own local member ("暂停对外分配"): guest's next send is blocked immediately,
+    // does not swap to another local account on O, and gets a switch token for STUDIO.
+    localAllowed = false;
+    await expect(guest.client.call('send', [{ content: 'turn-2', attachments: [] }, {}])).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    expect(ownerSends).toBe(1);
+    expect(canSwitchLocalAccount).not.toHaveBeenCalled();
+    await waitFor(() => switchTokenIn(guest.stream) !== undefined);
+    await guest.client.close('close', 'navigation');
+  });
 });

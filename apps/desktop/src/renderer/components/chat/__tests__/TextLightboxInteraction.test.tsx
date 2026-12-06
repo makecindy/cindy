@@ -3,13 +3,13 @@
 // The existing text tests inspect source/line helpers; they cannot observe lost
 // opening props or a missing close surface. Only editor/diagram engines are stubbed.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { useRef, useState } from 'react';
+import { use, useRef, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { TextLightbox } from '../TextLightbox';
-import { AttachmentCollectionContext } from '../AttachmentCollection';
+import { AttachmentCollectionContext, AttachmentCollectionPreview } from '../AttachmentCollection';
 
-const state = vi.hoisted(() => ({ line: vi.fn(), parse: vi.fn() }));
+const state = vi.hoisted(() => ({ line: vi.fn(), parse: vi.fn(), pendingFile: null as Promise<void> | null }));
 vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), parse: state.parse } }));
 vi.mock('@/components/markdown/PlaintextEditor', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
@@ -22,12 +22,21 @@ vi.mock('@/components/markdown/PlaintextEditor', async () => {
 });
 vi.mock('../MarkdownRenderer', () => ({ MarkdownRenderer: () => <video aria-label="Preview video" tabIndex={0} /> }));
 vi.mock('../useCopyAsImage', () => ({ useCopyAsImage: () => ({ canAnnotate: false }) }));
+vi.mock('../FileLightbox', () => ({
+  FileLightbox: () => state.pendingFile && <PendingFile ready={state.pendingFile} />,
+}));
+
+function PendingFile({ ready }: { ready: Promise<void> }) {
+  use(ready);
+  return <div>File content</div>;
+}
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  state.pendingFile = null;
   Reflect.deleteProperty(document, 'fullscreenElement');
 });
 
@@ -41,6 +50,39 @@ function mockFile(content: string) {
     },
   });
 }
+
+it.each(['single file', 'attachment collection'])('lets Escape close the %s while its viewer is loading without changing its layer on reveal', async (kind) => {
+  let reveal!: () => void;
+  const pending = new Promise<void>((resolve) => { reveal = resolve; });
+  state.pendingFile = pending;
+  const report = vi.fn();
+  vi.stubGlobal('electronAPI', { setForegroundLightboxOpen: report });
+  const close = vi.fn();
+  const preview = kind === 'single file' ? (
+    <TextLightbox filePath="/archive.zip" onClose={close} />
+  ) : (
+    <AttachmentCollectionPreview
+      items={[{ id: 'zip', name: 'archive.zip', source: '/archive.zip', kind: 'file' }]}
+      source="/archive.zip"
+      initial={<PendingFile ready={pending} />}
+      onClose={close}
+    />
+  );
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(preview); });
+
+  expect(screen.getByText('archive.zip')).toBeTruthy();
+  expect(report).toHaveBeenCalledExactlyOnceWith(expect.any(Number), true);
+  const layerId = report.mock.calls[0]![0];
+  fireEvent.keyDown(document.body, { key: 'Escape' });
+  expect(close).toHaveBeenCalledOnce();
+
+  await act(async () => { reveal(); });
+  expect(await screen.findByText('File content')).toBeTruthy();
+  expect(report).toHaveBeenCalledTimes(1);
+  view.unmount();
+  expect(report).toHaveBeenLastCalledWith(layerId, false);
+});
 
 // Unit regression (#8481): with find closed, Chromium may deliver fullscreenchange
 // before the same Escape keydown. Exercise the real lightbox close handler in both

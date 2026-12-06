@@ -155,11 +155,13 @@ export function localizeRemoteSessionListItem(
   translate: ListTranslator = createSessionListTranslator(),
 ): RemoteSessionListItem {
   const collaboration = collaborationLabel(item.session.orcaRole, translate);
-  const agent = item.session.agentKind === 'codex'
+  const agent = item.session.source === 'plugin-page' ? item.session.pluginSession?.name : item.session.agentKind === 'codex'
     ? 'Codex'
     : item.session.agentKind === 'pi'
       ? 'Pi'
-      : 'Claude Code';
+      : item.session.agentKind === 'acp'
+        ? translate('models.pluginEngines.genericName')
+        : 'Claude Code';
   const localizedItems = item.automationGroup?.items.map((member) => localizeRemoteSessionListItem(member, now, translate));
   const localizedChildren = localizedItems?.map((member) => ({
     sessionId: member.session.id,

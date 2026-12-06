@@ -882,7 +882,7 @@ pub fn worker(name: &str) -> Result<()> {
             if pipe.line(16)? != b"f\n" {
                 return denied();
             }
-            pipe.write_response(&capture.frame()?, &init)?;
+            pipe.write_response(capture.frame()?, &init)?;
         }
     }
     if init["mode"] != "input" {

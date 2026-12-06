@@ -105,9 +105,6 @@ export function requestTaskArchiveCheck(force = true): void {
   scheduler.request(force);
 }
 
-/** Metadata is persisted before restoring, including manual/remote/Agent restores (restoreObserver.ts). */
-setSessionRestoreObserver(recordTaskArchiveRestores);
-
 /** UI and Agent settings share persistence, notifications and scheduling. */
 export async function updateTaskArchiveSettings(patch: Partial<TaskArchiveSettings> | null) {
   const scope = taskManagementScope();
@@ -120,8 +117,10 @@ export async function updateTaskArchiveSettings(patch: Partial<TaskArchiveSettin
   return value;
 }
 
+/** Metadata is persisted before restoring, including manual/remote/Agent restores (restoreObserver.ts). */
 export function configureTaskArchivePlatform(next: typeof platform): void {
   platform = next;
+  setSessionRestoreObserver(next ? recordTaskArchiveRestores : null);
   refreshTaskArchiveReadiness();
 }
 export function configureTaskArchiveRuntime(next: typeof runtime): void {

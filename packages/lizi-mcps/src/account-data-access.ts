@@ -5,6 +5,7 @@ export async function withAccountDataAccess<T>(
   access: AccountDataAccess | undefined,
   sessionId: string | undefined,
   operation: (assertCurrent: () => Promise<void>) => Promise<T>,
+  failureHint?: string,
 ): Promise<T | { isError: true; content: Array<{ type: 'text'; text: string }> }> {
   if (!access) return operation(async () => {});
   try {
@@ -13,6 +14,7 @@ export async function withAccountDataAccess<T>(
     // Do not return account data embedded in an error from a stale operation.
     return { isError: true, content: [{ type: 'text', text: JSON.stringify({
       ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE', message: 'Account data is unavailable for this task.',
+      ...(failureHint && { hint: failureHint }),
     }) }] };
   }
 }

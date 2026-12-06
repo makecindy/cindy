@@ -28,6 +28,7 @@ import { isMobilePlatform } from '../device-link/controllerPlatform.js';
 import { deviceName } from '../device-link/deviceName.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews } from '../remote-agent/controller/deviceCatalog.js';
+import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
 import { listProviderGroupBindings } from './bindings.desktop.js';
 import { readProviderGroupCooling, writeProviderGroupCooling } from './coolingStore.js';
 import { createProviderGroupDirectory, type ProviderGroupCatalogRead, type ProviderGroupDirectory } from './directory.js';
@@ -38,6 +39,7 @@ import { createProviderGroupRouter, type ProviderGroupRouter } from './router.js
 import type { ProviderGroupRemoteGroups } from './service.js';
 import { readProviderGroup } from './store.js';
 import { onSubscriptionAccountsChanged, readSubscriptionPoolUsage, readSubscriptionPoolModelAvailability, readSubscriptionPoolScheduling } from '../subscription-accounts/runtime.js';
+import { prepareLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
 import { isSubscriptionProvider, parseSubscriptionPoolScheduling, type SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { providerWeeklyQuotaSource } from '../../shared/providerQuotaSource.js';
 import { DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc.js';
@@ -52,7 +54,7 @@ const log = createLogger('provider-group');
 interface OwnerRuntime {
   owner: string;
   directory: ProviderGroupDirectory;
-  router: ProviderGroupRouter;
+  router: ReturnType<typeof createProviderGroupRouter>;
   externalLoad: ProviderGroupExternalLoad;
   applicationLoad: ReturnType<typeof createLocalAgentLoadRegistry>;
   accountsChanged(deviceId: string, providerId?: SubscriptionProvider, change?: unknown): void;
@@ -238,7 +240,13 @@ function runtimeForActiveOwner(): OwnerRuntime {
       const shareId = providerShareIdOfAgentDeviceId(agentDeviceId);
       const share = shareId ? receivedShare(shareId) : undefined;
       if (!share || share.status !== 'active' || !share.hostOnline || !share.hostCapable || !shareQuotaReader) return null;
-      return providerGroupShareQuotaFromInsights(await shareQuotaReader(share.shareId), Date.now());
+      const providerKind = share.providerId === 'anthropic' || share.providerId.startsWith('anthropic-sub-')
+        ? 'claude'
+        : share.providerId === 'openai' || share.providerId.startsWith('openai-sub-')
+          ? 'openai'
+          : undefined;
+      return providerGroupShareQuotaFromInsights(await shareQuotaReader(share.shareId), Date.now(),
+        providerKind ? { providerKind } : undefined);
     },
     isCurrent,
     captureCurrent: (member) => {
@@ -274,7 +282,19 @@ function runtimeForActiveOwner(): OwnerRuntime {
       rememberPools(agentDeviceId, catalog.views);
       return catalog;
     },
-    listReceivedShares: () => getReceivedShares(),
+    readDevicePluginEngines: async (agentDeviceId, options) => {
+      const reply = await remoteBackgroundInvoke(
+        agentDeviceId,
+        PLUGIN_ENGINES_INVOKE.LIST,
+        [],
+        options?.live ? { liveProviderMetadata: true } : undefined,
+      );
+      if (!reply.ok) {
+        throw Object.assign(new Error(reply.error?.message ?? 'plugin engines unavailable'), { code: reply.error?.code });
+      }
+      return parseOfferedPluginEngines(reply.result);
+    },
+    listReceivedShares: (options) => getReceivedShares(options?.retainUnavailable ? { retainUnavailable: true } : undefined),
     isMobilePlatform: (platform) => isMobilePlatform(platform),
     captureCandidateScope: () => {
       const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
@@ -304,6 +324,7 @@ function runtimeForActiveOwner(): OwnerRuntime {
     peekCodexUsage: (member) => mergeCodexUsage(codexUsage.peek(member), codexLimits.peek(member)),
     readShareQuota: (member) => shareQuota.read(member),
     invalidateUsage: (scope) => {
+      if (!scope?.preservePending) router.invalidatePreviewSchedules(scope);
       if (!scope?.preservePending) for (const key of poolScheduling.keys())
         if (providerGroupUsageMatches(key, scope)) poolScheduling.delete(key);
       if (!scope?.preservePending) {
@@ -326,6 +347,7 @@ function runtimeForActiveOwner(): OwnerRuntime {
   const externalLoad = createProviderGroupExternalLoad({ now: () => Date.now() });
   const applicationLoad = createLocalAgentLoadRegistry();
   const router = createProviderGroupRouter({
+    prepareGroup: prepareLegacyOpenAiPool,
     directory,
     readPoolScheduling: async (member, model, options) => {
       if (!isCurrent() || !hasPool(member.providerId, member.agentDeviceId ?? '') || member.kind === 'share') return null;
@@ -377,6 +399,7 @@ function runtimeForActiveOwner(): OwnerRuntime {
     isTurnRunning: (sessionId) => applicationLoad.isTurnRunning(sessionId) || isTurnRunning(sessionId),
     externalRunning: (providerId, memberKey) => externalLoad.running(providerId, memberKey),
     externalPending: (providerId, memberKey) => externalLoad.pending(providerId, memberKey),
+    externalResident: (providerId, memberKey) => externalLoad.idleRelays(providerId, memberKey),
     coolingStore: {
       read: readProviderGroupCooling,
       // 换账号后旧账号那份还在路上的写入不落进新账号的文件。
@@ -385,7 +408,6 @@ function runtimeForActiveOwner(): OwnerRuntime {
       },
     },
     now: () => Date.now(),
-    random: () => Math.random(),
   });
   applicationLoad.subscribe((id) => {
     if (activeOwnerScopeKey() === owner) applicationLoadListener?.(id);
@@ -406,7 +428,7 @@ const directoryFacade: ProviderGroupDirectory = {
   listCandidates: (providerId, config) => runtimeForActiveOwner().directory.listCandidates(providerId, config),
   readDeviceCatalog: (agentDeviceId) => runtimeForActiveOwner().directory.readDeviceCatalog(agentDeviceId),
   readDeviceCatalogState: (agentDeviceId) => runtimeForActiveOwner().directory.readDeviceCatalogState!(agentDeviceId),
-  probe: (agentDeviceId, providerId) => runtimeForActiveOwner().directory.probe(agentDeviceId, providerId),
+  probe: (agentDeviceId, providerId, options) => runtimeForActiveOwner().directory.probe(agentDeviceId, providerId, options),
   memberLabel: (member) => runtimeForActiveOwner().directory.memberLabel(member),
   offlineForMs: async (agentDeviceId) => (await runtimeForActiveOwner().directory.offlineForMs?.(agentDeviceId)) ?? null,
   invalidate: (agentDeviceId, options) => runtimeForActiveOwner().directory.invalidate(agentDeviceId, options),
@@ -420,6 +442,14 @@ const routerFacade: ProviderGroupRouter = {
     const runtime = runtimeForActiveOwner();
     const view = await runtime.router.view(providerId, options);
     return activeOwnerScopeKey() === runtime.owner ? view : { providerId, config: null, members: [] };
+  },
+  memberViews: (providerId) => {
+    const runtime = runtimeForActiveOwner();
+    return new Map([...runtime.router.memberViews(providerId)].map(([key, read]) => [key, async () => {
+      if (activeOwnerScopeKey() !== runtime.owner) return { providerId, config: null, members: [] };
+      const view = await read();
+      return activeOwnerScopeKey() === runtime.owner ? view : { providerId, config: null, members: [] };
+    }]));
   },
   running: (providerId, memberKey) => runtimeForActiveOwner().router.running(providerId, memberKey),
   markCooling: (providerId, memberKey, until, model) => runtimeForActiveOwner().router.markCooling(providerId, memberKey, until, model),

@@ -5,9 +5,13 @@ import path from 'node:path';
 
 const mock = vi.hoisted(() => ({
   exec: vi.fn(), put: vi.fn(), cleanup: vi.fn(), rollback: vi.fn(), current: vi.fn(),
-  saveDialog: vi.fn(), write: vi.fn(),
+  saveDialog: vi.fn(), write: vi.fn(), writeBuffer: vi.fn(),
 }));
-vi.mock('electron', () => ({ app: { getPath: () => 'videos' }, dialog: { showSaveDialog: mock.saveDialog, showMessageBox: vi.fn() } }));
+vi.mock('electron', () => ({
+  app: { getPath: () => 'videos' },
+  clipboard: { writeBuffer: mock.writeBuffer },
+  dialog: { showSaveDialog: mock.saveDialog, showMessageBox: vi.fn() },
+}));
 vi.mock('node:fs/promises', () => ({ default: { writeFile: mock.write } }));
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
 vi.mock('node:child_process', () => ({ execFile: mock.exec }));
@@ -59,6 +63,35 @@ it('passes the macOS file path as an argument rather than AppleScript source', a
   expect(mock.exec).toHaveBeenCalledWith('osascript', [
     '-e', 'on run argv', '-e', 'set the clipboard to (POSIX file (item 1 of argv))', '-e', 'end run', media.absPath,
   ], expect.any(Object), expect.any(Function));
+});
+
+// Regression (Linux parity): Linux recording copy previously threw unconditionally.
+// Must publish RFC 2483 text/uri-list via Electron's native clipboard without
+// shelling out to xclip/wl-copy, percent-encoding special chars and rolling back on error.
+// Tier: unit (mocked Electron clipboard + cache ledger).
+it('copies a retained file on Linux as text/uri-list without external tools and rolls back invalid paths', async () => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux' } }));
+  mock.put.mockResolvedValueOnce({
+    absPath: "/home/tester/clip a'b #1%2.gif",
+    hash: 'linux-hash',
+    rollbackRef: mock.rollback,
+  });
+  await copyRegionRecording(gif, 'gif', () => true);
+  expect(mock.exec).not.toHaveBeenCalled();
+  expect(mock.writeBuffer).toHaveBeenCalledWith(
+    'text/uri-list',
+    Buffer.from("file:///home/tester/clip%20a'b%20%231%252.gif\r\n", 'utf8'),
+  );
+  expect(mock.writeBuffer.mock.invocationCallOrder[0]).toBeLessThan(mock.cleanup.mock.invocationCallOrder[0]);
+  expect(mock.rollback).not.toHaveBeenCalled();
+
+  mock.put.mockResolvedValueOnce({
+    absPath: 'relative/clip.gif',
+    hash: 'bad-hash',
+    rollbackRef: mock.rollback,
+  });
+  await expect(copyRegionRecording(gif, 'gif', () => true)).rejects.toThrow('Invalid Linux file path');
+  expect(mock.rollback).toHaveBeenCalledTimes(1);
 });
 
 it('rolls back only the failed copy reference and permits retry with the same clip', async () => {

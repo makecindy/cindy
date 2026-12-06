@@ -12,7 +12,10 @@ const sync = vi.hoisted(() => ({ state: null as unknown }));
 vi.mock('@/widgets/usageWidgetSync', () => ({
   automaticUsageState: () => sync.state, readUsageWidgetStore: () => null, subscribeUsageWidgetStore: () => () => {},
 }));
-vi.mock('@/session/MobileProviderMark', () => ({ MobileProviderMark: () => null }));
+vi.mock('@/session/MobileProviderMark', () => ({
+  MobileProviderMark: ({ logoKind }: { logoKind?: string }) =>
+    logoKind ? <u data-logo-kind={logoKind} /> : null,
+}));
 // Reduce Motion as the phone last reported it; null is "not known yet".
 const motion = vi.hoisted(() => ({ reduced: true as boolean | null }));
 vi.mock('@/hooks/useReduceMotion', () => ({ getCachedReduceMotionEnabled: () => motion.reduced }));
@@ -28,7 +31,8 @@ vi.mock('react-native-svg', () => ({
   // The well and the liquid are both Rects; the liquid is drawn last.
   Rect: ({ fill, fillOpacity }: { fill?: string; fillOpacity?: number }) => <b data-liquid={fill} data-liquid-opacity={fillOpacity} />,
   // The hatch of a reserve tube is a plain Path; only the opening liquid has animated props.
-  Path: ({ animatedProps }: { animatedProps?: { d: string } }) => animatedProps ? <u data-opening={animatedProps.d} /> : null,
+  Path: ({ animatedProps, d }: { animatedProps?: { d: string }; d?: string }) =>
+    animatedProps ? <u data-opening={animatedProps.d} /> : d ? <u data-path={d} /> : null,
   Defs: () => null, ClipPath: () => null, LinearGradient: () => null, Stop: () => null,
 }));
 vi.mock('lucide-react-native', () => ({ ChevronRight: () => null }));
@@ -36,14 +40,15 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children?: ReactNode }) => <span>{children}</span> }));
 vi.mock('react-native', () => ({
   // Chart segments carry their series color as an inline background.
-  View: ({ children, style }: { children?: ReactNode; style?: { backgroundColor?: string } }) =>
-    <div data-fill={style?.backgroundColor}>{children}</div>,
+  View: ({ children, style, accessibilityLabel }: { children?: ReactNode; style?: { backgroundColor?: string }; accessibilityLabel?: string }) =>
+    <div data-fill={style?.backgroundColor} aria-label={accessibilityLabel}>{children}</div>,
   Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
   StyleSheet: { create: (styles: unknown) => styles },
 }));
 // Every theme color resolves to its own token name, so assertions can name colors.
 vi.mock('@/theme', () => ({
   useTheme: () => ({ colors: new Proxy({}, { get: (_, token) => token }) }), useThemedStyles: () => ({}),
+  iconSize: { sm: 16 },
 }));
 
 const subscription: Source = { id: 'plan', kind: 'subscription', name: 'Claude Pro', logo: null,
@@ -94,9 +99,22 @@ describe('widget quota countdowns', () => {
   function columns(source: Source, compact = false) {
     return renderToStaticMarkup(<UsageQuotaColumns sources={[source]} strings={strings} compact={compact} />);
   }
+  // Unit / #12735: a legacy ACP Antigravity source in the real quota panel uses the
+  // Google Gemini provider mark. Ordinary subscriptions with that label keep their mark.
+  it('draws the Google Gemini mark for a legacy Antigravity plugin quota source', () => {
+    const legacy = { ...subscription, name: 'Antigravity', monogram: 'A' };
+    expect(columns({ ...legacy, id: 'remote:computer:acp-plugin:legacy:cli' })).toContain('data-logo-kind="google"');
+    const detail = { title: 'Antigravity', plan: '', rings: [], bigValue: '68', bigUnit: '%',
+      bigColor: null, bigCompact: false, bigCaption: '', legend: [] };
+    expect(columns({ ...legacy, id: 'remote:computer:acp-plugin:legacy:cli', name: 'Office Mac', detail }))
+      .toContain('data-logo-kind="google"');
+    expect(columns(legacy)).not.toContain('data-logo-kind="google"');
+  });
   it('uses the reset deadline in both layouts and rounds compact durations to the largest unit', () => {
     const source = { ...subscription, when: 'old time', resetsAtMs: Date.now() + 36 * 3_600_000 + 30_000 };
-    expect(columns(source)).toContain('Resets in 1d 12h');
+    const full = columns(source);
+    expect(full).toContain('>1d 12h<');
+    expect(full).toContain('Resets in 1d 12h');
     expect(columns(source, true)).toContain('>1d<');
   });
   it('keeps the offline reading age and waits for a fresh reading after a reset', () => {
@@ -223,4 +241,16 @@ describe('drawer without a reading', () => {
     expect(html).toContain(copy);
     expect(html).not.toContain('session.menu.usage.quotaUnavailable');
   });
+});
+
+// Unit, snapshot compatibility: the ACP token index is optional and old snapshots
+// have no per-model series. This renders the production fallback plus the value total.
+it('includes ACP tokens and value when the desktop sends harness buckets', () => {
+  const snapshot = snapshotOf([], { usage: { scope: 'local', days: ['2026-12-02'], daily: [
+    { money: [1, 0, 0], paid: 1, tokens: [100, 0, 0, 0, 400], acpEstimate: 2 },
+  ] } });
+  const html = renderToStaticMarkup(<UsageDashboard snapshot={snapshot} />);
+  expect(html).toContain('$3.00');
+  expect(html).toContain('models.pluginEngines.genericName');
+  expect(html).toContain('data-fill="taskTagPurple"');
 });

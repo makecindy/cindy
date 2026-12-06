@@ -117,10 +117,12 @@ function useGitReviewLoad<T>(
     cacheKey?: string | null;
     preserveWhenDisabled?: boolean;
     scopeKey?: string | null;
+    enabled?: boolean;
   } = {},
 ): LoadState<T> {
   const cacheKey = options.cacheKey ?? null;
   const preserveWhenDisabled = options.preserveWhenDisabled ?? false;
+  const enabled = options.enabled ?? true;
   // scope = 数据归属的会话/设备身份(`<deviceId|local>:<sessionId>`)。cacheKey 还编码
   // oid / baseRef / whitespace 等查询参数,粒度比 scope 细。
   const scopeKey = options.scopeKey ?? cacheKey;
@@ -170,7 +172,10 @@ function useGitReviewLoad<T>(
     [cacheKey],
   );
 
+  const pendingDebouncedRefreshRef = useRef(false);
+
   const load = useCallback(() => {
+    pendingDebouncedRefreshRef.current = false;
     if (!sessionId) {
       requestRef.current += 1;
       if (!preserveWhenDisabled) setDataState(null);
@@ -201,24 +206,80 @@ function useGitReviewLoad<T>(
       });
   }, [sessionId, fetch, logLabel, preserveWhenDisabled, setData]);
   const debouncedLoad = useDebouncedCallback(load, REFRESH_DEBOUNCE_MS);
+  const prevLoadRef = useRef<typeof load | null>(null);
+  const hasLoadedRef = useRef(false);
+  const dirtyWhileHiddenRef = useRef(false);
+
+  const scheduleDebouncedRefresh = useCallback(() => {
+    pendingDebouncedRefreshRef.current = true;
+    debouncedLoad();
+  }, [debouncedLoad]);
+
+  const cancelTurnStartRefresh = useCallback(() => {
+    pendingDebouncedRefreshRef.current = false;
+    debouncedLoad.cancel();
+  }, [debouncedLoad]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    const loadChanged = prevLoadRef.current !== load;
+    if (loadChanged) {
+      prevLoadRef.current = load;
+      hasLoadedRef.current = false;
+    }
+    if (!enabled) {
+      debouncedLoad.cancel();
+      if (loadChanged || !hasLoadedRef.current || pendingDebouncedRefreshRef.current) {
+        dirtyWhileHiddenRef.current = true;
+        pendingDebouncedRefreshRef.current = false;
+      }
+      return;
+    }
+    if (!hasLoadedRef.current || dirtyWhileHiddenRef.current) {
+      hasLoadedRef.current = true;
+      dirtyWhileHiddenRef.current = false;
+      pendingDebouncedRefreshRef.current = false;
+      load();
+    }
+  }, [debouncedLoad, enabled, load]);
 
   useEffect(() => {
     if (!sessionId) return;
-    const onFocus = () => debouncedLoad();
+    if (!enabled) {
+      // 隐藏态不发 Git IPC，仅打脏标记；切回可见时做一次干净补刷（engineering-conventions §8.3）。
+      const markDirty = () => {
+        dirtyWhileHiddenRef.current = true;
+      };
+      window.addEventListener('focus', markDirty);
+      const unsubscribe = subscribeReviewRefreshOnTurnEnd(sessionId, {
+        onTurnEnd: markDirty,
+        cancelPendingRefresh: debouncedLoad.cancel,
+      });
+      return () => {
+        window.removeEventListener('focus', markDirty);
+        unsubscribe();
+      };
+    }
+    const onFocus = () => scheduleDebouncedRefresh();
     window.addEventListener('focus', onFocus);
+    let active = true;
     const unsubscribe = subscribeReviewRefreshOnTurnEnd(sessionId, {
-      onTurnEnd: debouncedLoad,
-      cancelPendingRefresh: debouncedLoad.cancel,
+      onTurnEnd: scheduleDebouncedRefresh,
+      cancelPendingRefresh: () => {
+        // Distinguish live turn-start cancellation (clears pending refresh) from effect cleanup
+        // (tab hidden/collapsed while debounce is still pending -> Effect 1 marks dirty).
+        if (active) {
+          cancelTurnStartRefresh();
+        } else {
+          debouncedLoad.cancel();
+        }
+      },
     });
     return () => {
+      active = false;
       window.removeEventListener('focus', onFocus);
       unsubscribe();
     };
-  }, [sessionId, debouncedLoad]);
+  }, [sessionId, enabled, debouncedLoad, scheduleDebouncedRefresh, cancelTurnStartRefresh]);
 
   return { data, loading, error, errorCode, refresh: load, setData };
 }
@@ -228,6 +289,7 @@ export function useReviewGitState(
   ignoreWhitespace = false,
   deviceId: string | null = null,
   workdir: string | null = null,
+  enabled = true,
 ): LoadState<ReviewData> {
   const fetchReviewData = useCallback(
     (currentSessionId: string) =>
@@ -239,6 +301,7 @@ export function useReviewGitState(
       ? `${deviceId ?? 'local'}:worktree:${sessionId}:${workdir ?? ''}:${ignoreWhitespace ? 'w' : 'plain'}`
       : null,
     scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
+    enabled,
   });
 }
 
@@ -261,6 +324,7 @@ export function useReviewCommits(
   baseRef: string | null,
   deviceId: string | null = null,
   workdir: string | null = null,
+  enabled = true,
 ): LoadState<ReviewCommitListData> {
   const fetchReviewCommits = useCallback(
     (currentSessionId: string) =>
@@ -269,6 +333,7 @@ export function useReviewCommits(
   );
   return useGitReviewLoad(sessionId, fetchReviewCommits, 'git review commits failed', {
     scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
+    enabled,
   });
 }
 
@@ -278,6 +343,7 @@ export function useReviewCommitDiff(
   ignoreWhitespace = false,
   deviceId: string | null = null,
   workdir: string | null = null,
+  enabled = true,
 ): LoadState<ReviewCommitDiffData> {
   const fetchCommitDiff = useCallback(
     (currentSessionId: string) => {
@@ -301,6 +367,7 @@ export function useReviewCommitDiff(
           : null,
       scopeKey: sessionId && oid ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
       preserveWhenDisabled: true,
+      enabled,
     },
   );
 }
@@ -342,6 +409,7 @@ export function useReviewFileDiff(
   refreshVersion = 0,
   deviceId: string | null = null,
   workdir: string | null = null,
+  enabled = true,
 ): LoadState<ReviewFileDiffData> {
   const source = request?.source ?? null;
   const path = request?.path ?? null;
@@ -376,6 +444,7 @@ export function useReviewFileDiff(
       cacheKey,
       scopeKey: sessionId && source && path ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
       preserveWhenDisabled: true,
+      enabled,
     },
   );
 }
@@ -385,6 +454,7 @@ export function useReviewFileDiffs(
   requests: readonly ReviewFileDiffRequest[],
   deviceId: string | null = null,
   workdir: string | null = null,
+  enabled = true,
 ): LoadState<ReviewFileDiffData[]> {
   const requestKey =
     requests.length > 0
@@ -424,6 +494,7 @@ export function useReviewFileDiffs(
         sessionId && requestKey ? `${deviceId ?? 'local'}:files:${sessionId}:${workdir ?? ''}:${requestKey}` : null,
       scopeKey: sessionId && requestKey ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
       preserveWhenDisabled: false,
+      enabled,
     },
   );
 }

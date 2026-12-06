@@ -2090,12 +2090,26 @@ describe('networkSlot · GitHub CLI 优先凭证(source:gh-cli)', () => {
 
   it('uses App authorization for approved GitHub requests without returning its token to the plugin', async () => {
     const readApp = vi.fn(async () => 'synthetic-app-access');
-    const { slot, fetchImpl } = makeGithubSlot({ readGhCliToken: async () => null, readSecret: () => null, readGithubAppToken: readApp });
+    const readSecret = vi.fn(() => 'github_pat_fallback');
+    const { slot, fetchImpl } = makeGithubSlot({ readGhCliToken: async () => null, readSecret, readGithubAppToken: readApp });
     const result = await slot.handleFetchRequest('web-search', { url: GITHUB_URL });
     expect(result.ok).toBe(true);
     expect(fetchImpl.mock.calls[0][1].headers).toMatchObject({ Authorization: 'Bearer synthetic-app-access' });
     expect(JSON.stringify(result)).not.toContain('synthetic-app-access');
     expect(readApp).toHaveBeenCalledOnce();
+    expect(readSecret).not.toHaveBeenCalled();
+  });
+
+  // Unit regression: when GitHub App refresh transiently throws, still fall back to saved backup PAT.
+  it('falls back to saved PAT when gh CLI is absent and GitHub App refresh fails', async () => {
+    const { slot, fetchImpl } = makeGithubSlot({
+      readGhCliToken: async () => null,
+      readGithubAppToken: async () => { throw new Error('refresh failed'); },
+      readSecret: () => 'github_pat_fallback',
+    });
+    const result = await slot.handleFetchRequest('web-search', { url: GITHUB_URL });
+    expect(result.ok).toBe(true);
+    expect(fetchImpl.mock.calls[0][1].headers).toMatchObject({ Authorization: 'Bearer github_pat_fallback' });
   });
 
   it('本机 gh token 优先于保险库 PAT，且令牌不回流沙箱', async () => {
@@ -2184,6 +2198,83 @@ describe('networkSlot · GitHub CLI 优先凭证(source:gh-cli)', () => {
       expect(readGhCliToken).not.toHaveBeenCalled();
       expect(readSecret).not.toHaveBeenCalled();
       expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  });
+
+  // Production entry: NetworkSlot.handleFetchRequest for source:'gh-cli' with SAML SSO 403 / 401.
+  // Bug/rule: x-github-sso was stripped by RESPONSE_HEADER_WHITELIST and a 5-min cached gh token
+  // stayed stale after an external `gh auth refresh`. Minimal failing input: GET receiving 403 + x-github-sso
+  // with a newly refreshed token available on re-read, plus same-token and POST non-replay cases (tier: unit).
+  it('forwards x-github-sso / x-ratelimit-* headers, invalidates gh-cli cache on SAML 403, and retries GET only when token changed', async () => {
+    const ssoUrl = 'https://github.com/orgs/acme/sso?authorization_request=TESTREQ123';
+    const ssoHeader = `required; url=${ssoUrl}`;
+
+    // 1) Token changed externally: GET 403 SAML invalidates cache and transparently retries once with fresh token.
+    {
+      let currentToken = 'synthetic-old-gh-token';
+      const invalidateGhCliToken = vi.fn(() => { currentToken = 'synthetic-new-gh-token'; });
+      const readGhCliToken = vi.fn(async () => currentToken);
+      const fetchImpl = vi.fn()
+        .mockResolvedValueOnce(new Response('{"message":"Resource protected by organization SAML enforcement"}', {
+          status: 403,
+          headers: { 'content-type': 'application/json', 'x-github-sso': ssoHeader, 'x-ratelimit-remaining': '4999' },
+        }))
+        .mockResolvedValueOnce(new Response('{"full_name":"acme/ios"}', {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '4998', 'x-github-sso': 'partial-results; organizations=42' },
+        }));
+      const { slot } = makeGithubSlot({ readGhCliToken, invalidateGhCliToken, fetchImpl });
+      const res = await slot.handleFetchRequest('web-search', { url: GITHUB_URL });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.status).toBe(200);
+        expect(res.headers['x-github-sso']).toBe('partial-results; organizations=42');
+        expect(res.headers['x-ratelimit-remaining']).toBe('4998');
+      }
+      expect(invalidateGhCliToken).toHaveBeenCalledOnce();
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect((fetchImpl.mock.calls[0][1].headers as Record<string, string>).Authorization).toBe('Bearer synthetic-old-gh-token');
+      expect((fetchImpl.mock.calls[1][1].headers as Record<string, string>).Authorization).toBe('Bearer synthetic-new-gh-token');
+    }
+
+    // 2) Token unchanged: invalidates cache but does NOT waste a duplicate request; forwards x-github-sso to plugin.
+    {
+      const invalidateGhCliToken = vi.fn();
+      const readGhCliToken = vi.fn(async () => 'synthetic-same-gh-token');
+      const fetchImpl = vi.fn(async () => new Response('{"message":"SAML"}', {
+        status: 403,
+        headers: { 'content-type': 'application/json', 'x-github-sso': ssoHeader },
+      }));
+      const { slot } = makeGithubSlot({ readGhCliToken, invalidateGhCliToken, fetchImpl });
+      const res = await slot.handleFetchRequest('web-search', { url: GITHUB_URL });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.status).toBe(403);
+        expect(res.headers['x-github-sso']).toBe(ssoHeader);
+      }
+      expect(invalidateGhCliToken).toHaveBeenCalledOnce();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+
+    // 3) Non-idempotent POST: invalidates cache on SAML 403 without replaying side-effectful request.
+    {
+      let currentToken = 'synthetic-old-gh-token';
+      const invalidateGhCliToken = vi.fn(() => { currentToken = 'synthetic-new-gh-token'; });
+      const readGhCliToken = vi.fn(async () => currentToken);
+      const fetchImpl = vi.fn(async () => new Response('{"message":"SAML"}', {
+        status: 403,
+        headers: { 'content-type': 'application/json', 'x-github-sso': ssoHeader },
+      }));
+      const { slot } = makeGithubSlot({ readGhCliToken, invalidateGhCliToken, fetchImpl });
+      const res = await slot.handleFetchRequest('web-search', {
+        url: GITHUB_URL,
+        method: 'POST',
+        body: '{}',
+      });
+      expect(res.ok).toBe(true);
+      if (res.ok) expect(res.status).toBe(403);
+      expect(invalidateGhCliToken).toHaveBeenCalledOnce();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
     }
   });
 });
@@ -2857,6 +2948,71 @@ describe('networkSlot · 多连接(connections,动态白名单 + 按 host 注入
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.message).toContain('白名单');
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('glab-cli 连接声明:阻断未批准实例;异步注入 Bearer 令牌并在重定向跳剥除 Authorization', async () => {
+    const glabNet: GhostNetworkNeeds = {
+      hosts: ['cdn.example.com'],
+      connections: [
+        { key: 'gitlab_conn', label: 'GitLab 实例', source: 'glab-cli', inject: { header: 'PRIVATE-TOKEN', format: '{value}' } },
+      ],
+    };
+    const asyncConns: NonNullable<NetworkSlotDeps['connections']> = {
+      hostsFor: async () => ['git.example.com'],
+      tokenFor: async (_id, host) =>
+        host === 'git.example.com'
+          ? { value: 'glab-oauth-tok', header: 'Authorization', format: 'Bearer {value}', hostManaged: true }
+          : null,
+    };
+    const unapproved = makeSlot({
+      getGhost: () => ({ ...fakeGhost({ network: glabNet }), approval: { state: 'invalid' as const } }),
+      connections: asyncConns,
+    });
+    const blocked = await unapproved.slot.handleFetchRequest('web-search', { url: 'https://git.example.com/api/v4/user' });
+    expect(blocked).toMatchObject({ ok: false, message: expect.stringContaining('glab-cli') });
+
+    const fetchImpl: ReturnType<typeof vi.fn> = vi.fn()
+      .mockImplementationOnce(async () => fakeResponse({ status: 302, headers: { location: 'https://cdn.example.com/asset' } }))
+      .mockImplementationOnce(async () => fakeResponse());
+    const { slot } = makeSlot({
+      getGhost: () => fakeGhost({ network: glabNet }),
+      fetchImpl: fetchImpl as unknown as NetworkSlotDeps['fetchImpl'],
+      connections: asyncConns,
+    });
+    const ok = await slot.handleFetchRequest('web-search', {
+      url: 'https://git.example.com/api/v4/projects',
+      headers: { Authorization: 'Bearer forged', 'PRIVATE-TOKEN': 'forged' },
+    });
+    expect(ok.ok).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const hop1 = fetchImpl.mock.calls[0][1].headers as Record<string, string>;
+    const hop2 = fetchImpl.mock.calls[1][1].headers as Record<string, string>;
+    expect(hop1['Authorization']).toBe('Bearer glab-oauth-tok');
+    expect(hop1['PRIVATE-TOKEN']).toBeUndefined();
+    expect(hop2['Authorization']).toBeUndefined();
+    expect(hop2['PRIVATE-TOKEN']).toBeUndefined();
+
+    // 若 hostsFor 异步探测 glab 期间插件实例更新或账号切换，必须在读取新凭证与发网前中止。
+    let releaseHosts!: (hosts: string[]) => void;
+    const pendingHosts = new Promise<string[]>((resolve) => { releaseHosts = resolve; });
+    const tokenFor = vi.fn(async () => ({
+      value: 'new-owner-token', header: 'Authorization', format: 'Bearer {value}', hostManaged: true,
+    }));
+    let revision = 'rev-1';
+    const raceSlot = makeSlot({
+      getGhost: () => fakeGhost({ network: glabNet }),
+      captureRequestGuard: () => {
+        const expected = revision;
+        return () => { if (revision !== expected) throw new Error('PLUGIN_REPLACED'); };
+      },
+      connections: { hostsFor: () => pendingHosts, tokenFor },
+    });
+    const inFlight = raceSlot.slot.handleFetchRequest('web-search', { url: 'https://git.example.com/api/v4/projects' });
+    revision = 'rev-2';
+    releaseHosts(['git.example.com']);
+    expect(await inFlight).toEqual({ ok: false, message: '请求失败:PLUGIN_REPLACED' });
+    expect(tokenFor).not.toHaveBeenCalled();
+    expect(raceSlot.fetchImpl).not.toHaveBeenCalled();
   });
 
   it('跨连接地址重定向:逐跳重验放行域,并换注目标地址自己的 token', async () => {

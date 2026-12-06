@@ -16,6 +16,9 @@ import type { McpDuplicateChoice } from '../../../shared/customMcp.js';
 
 const storeMock = vi.hoisted(() => ({ listCustomMcpServers: vi.fn(), owner: {} as object | null }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => storeMock.owner }));
+vi.mock('../../maker-host/plugins/index.js', () => ({
+  createPluginRegistry: () => ({ isEnabled: () => true, getDisabledRuntimePluginIds: () => [] }),
+}));
 
 // This suite uses isolated SQLite fixtures; OS encryption is covered by the store suite.
 vi.mock('electron', async (importOriginal) => {
@@ -50,7 +53,13 @@ import {
   refreshCustomMcpProviders,
   registerCustomMcpArrays,
   resetCustomMcpRegistry,
+  ensureCustomMcpProvidersReady,
 } from '../custom-mcp-registry.desktop.js';
+import { createPiEnvironment } from '../piEnvironment.js';
+import { startCodexHttpBridge, withMcpRouteIdentity } from '../codexHttpBridge.desktop.js';
+import { createMakerLogger } from '../../maker-host/logger-adapter.js';
+import { createCustomMcpRegistry } from '../custom-mcp-registry.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 function config(id: string): CustomMcpConfig {
   return {
@@ -73,6 +82,99 @@ beforeEach(() => {
 });
 
 describe('refreshCustomMcpProviders', () => {
+  // #14886, unit: production registry -> Pi/ACP startup bridge server list.
+  // Existing collision tests did not start a bridge during the first DB read.
+  // Minimal failure: one saved HTTP MCP, one explicitly gated initial read.
+  it('waits for the initial custom MCP read before freezing the first ACP bridge', async () => {
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers: storeMock.listCustomMcpServers,
+      readCustomMcpToken: () => null,
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer: () => {}, resetAppServers: () => {}, clearAppServerConfigs: () => {},
+    });
+    const providers: McpProvider[] = [];
+    registry.registerCustomMcpArrays(providers);
+    let release!: (rows: CustomMcpConfig[]) => void;
+    storeMock.listCustomMcpServers.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const refresh = registry.refreshCustomMcpProviders();
+    const env = createPiEnvironment({ startCodexHttpBridge, withMcpRouteIdentity,
+      ensureMcpProvidersReady: registry.ensureCustomMcpProvidersReady });
+    let settled = false;
+    const startup = env.getPiExtraSpawnConfig(providers, createMakerLogger('test'), {
+      sessionId: 'initial-custom-mcp', workingDir: '/fixture', vendorOptions: {},
+    }).then(value => { settled = true; return value; });
+    try {
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      release([config('saved_http')]);
+      await refresh;
+      const first = await startup;
+      const next = await env.getPiExtraSpawnConfig(providers, createMakerLogger('test'));
+      try {
+        expect(first?.mcpBridge?.servers.map(server => server.name)).toEqual(['saved_http']);
+        expect(next?.mcpBridge?.servers.map(server => server.name)).toEqual(['saved_http']);
+        expect(storeMock.listCustomMcpServers).toHaveBeenCalledTimes(1);
+      } finally {
+        first?.disposeSessionCtx?.();
+        next?.disposeSessionCtx?.();
+      }
+    } finally {
+      release([]);
+      await startup.catch(() => {});
+      await env.shutdownPiEnvironment();
+    }
+  });
+
+  it('rejects an unread registry and retries on the next explicit startup', async () => {
+    registerCustomMcpArrays([]);
+    storeMock.listCustomMcpServers.mockRejectedValueOnce(new Error('read failed'));
+    await expect(ensureCustomMcpProvidersReady()).rejects.toThrow('could not be loaded');
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('retry_saved')]);
+    await expect(ensureCustomMcpProvidersReady()).resolves.toBeUndefined();
+    expect(storeMock.listCustomMcpServers).toHaveBeenCalledTimes(2);
+  });
+
+  it('joins the latest refresh without letting a superseded read overwrite it', async () => {
+    const providers: McpProvider[] = [];
+    registerCustomMcpArrays(providers);
+    let release!: (rows: CustomMcpConfig[]) => void;
+    storeMock.listCustomMcpServers.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const startup = ensureCustomMcpProvidersReady();
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('new_saved')]);
+    await refreshCustomMcpProviders();
+    release([config('old_saved')]);
+    await startup;
+    expect(providers.map(provider => provider.name)).toEqual(['new_saved']);
+  });
+
+  it('does not mark a missing database ready and accepts a successfully empty registry', async () => {
+    storeMock.owner = null;
+    await expect(ensureCustomMcpProvidersReady()).rejects.toThrow('database is not ready');
+    expect(storeMock.listCustomMcpServers).not.toHaveBeenCalled();
+    storeMock.owner = {};
+    storeMock.listCustomMcpServers.mockResolvedValue([]);
+    await Promise.all([ensureCustomMcpProvidersReady(), ensureCustomMcpProvidersReady()]);
+    await ensureCustomMcpProvidersReady();
+    expect(storeMock.listCustomMcpServers).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['owner', 'registry'] as const)('rejects a startup whose %s changes during the initial read', async boundary => {
+    const providers: McpProvider[] = [];
+    registerCustomMcpArrays(providers);
+    let release!: (rows: CustomMcpConfig[]) => void;
+    storeMock.listCustomMcpServers.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const pending = ensureCustomMcpProvidersReady();
+    const rejected = expect(pending).rejects.toThrow('owner changed');
+    if (boundary === 'owner') storeMock.owner = {};
+    else resetCustomMcpRegistry();
+    release([config('stale')]);
+    await rejected;
+    expect(providers).toEqual([]);
+    registerCustomMcpArrays(providers);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('current')]);
+    await ensureCustomMcpProvidersReady();
+    expect(providers.map(provider => provider.name)).toEqual(['current']);
+  });
   // 2026-11-10, unit: Maker's initial refresh ran before DB takeover. A missing
   // DB must defer, then the existing onReady refresh must publish saved MCPs.
   it('defers before DB readiness and publishes saved providers when onReady refreshes', async () => {

@@ -49,15 +49,21 @@ function provider(
   id: string,
   models: CatalogModel[],
   source: Provider['source'] = 'builtin',
+  agent: 'pi' | 'claude-code' = 'claude-code',
 ): Provider {
   return {
     id,
     name: id,
     source,
-    agents: ['claude-code'],
+    agents: [agent],
     auth: { method: 'apiKey' },
-    routing: { 'claude-code': { wireProtocol: 'anthropic-messages', authStrategy: 'api_key' } as never },
-    models: { 'claude-code': models },
+    routing: {
+      [agent]: {
+        wireProtocol: agent === 'pi' ? 'openai-chat' : 'anthropic-messages',
+        authStrategy: 'api_key',
+      } as never,
+    },
+    models: { [agent]: models },
   };
 }
 
@@ -98,6 +104,95 @@ describe('checkModelRoute', () => {
       kind: 'reject',
       reason: 'explicit-source-unavailable',
     });
+  });
+
+  it('显式来源不提供该模型但别家有 ⇒ reroute，不再把陈旧 provider 留到运行时炸', () => {
+    // 复刻现场：手机把 opencode-go 的 hy4-flash-free 记成了 minimax 来源。
+    const catalog = {
+      providers: [
+        provider('minimax', [model('MiniMax-M3.1-Flash')], 'builtin', 'pi'),
+        provider('opencode-go', [model('hy4-flash-free')], 'builtin', 'pi'),
+      ],
+    } as Catalog;
+    const v = buildRegistry(catalog, { minimax: true, 'opencode-go': true }, {});
+    expect(checkModelRoute(v, 'pi', 'hy4-flash-free', 'minimax')).toEqual({
+      kind: 'reroute',
+      providerId: 'opencode-go',
+      reason: 'stale-explicit-provider',
+    });
+    // 显式点名用户自建来源时仍不静默换源。
+    const userCatalog = {
+      providers: [
+        provider('minimax', [model('MiniMax-M3.1-Flash')], 'user', 'pi'),
+        provider('opencode-go', [model('hy4-flash-free')], 'builtin', 'pi'),
+      ],
+    } as Catalog;
+    const uv = buildRegistry(userCatalog, { minimax: true, 'opencode-go': true }, {});
+    expect(checkModelRoute(uv, 'pi', 'hy4-flash-free', 'minimax')).toEqual({
+      kind: 'reject',
+      reason: 'explicit-source-unavailable',
+    });
+  });
+
+  it('内置旧来源只有用户自建替代 ⇒ reject，不静默换到用户来源', () => {
+    // 点名内置来源 = 明确费用归属；即使模型只存在于自建连接，也不能替用户换源。
+    const catalog = {
+      providers: [
+        provider('minimax', [model('MiniMax-M3.1-Flash')], 'builtin', 'pi'),
+        provider('my-litellm', [model('hy4-flash-free')], 'user', 'pi'),
+      ],
+    } as Catalog;
+    const v = buildRegistry(catalog, { minimax: true, 'my-litellm': true }, {});
+    expect(checkModelRoute(v, 'pi', 'hy4-flash-free', 'minimax')).toEqual({
+      kind: 'reject',
+      reason: 'explicit-source-unavailable',
+    });
+  });
+
+  it('陈旧内置来源无启用替代 ⇒ 保留 model-disabled，宽松入口仍能走 fallbackModel', () => {
+    const catalog = {
+      providers: [
+        provider('minimax', [model('MiniMax-M3.1-Flash')], 'builtin', 'pi'),
+        provider('opencode-go', [model('hy4-flash-free')], 'builtin', 'pi'),
+      ],
+    } as Catalog;
+    const v = buildRegistry(
+      catalog,
+      { minimax: true, 'opencode-go': true },
+      {},
+      { disabledModels: { 'opencode-go:hy4-flash-free': true } },
+    );
+    expect(checkModelRoute(v, 'pi', 'hy4-flash-free', 'minimax')).toEqual({
+      kind: 'reject',
+      reason: 'model-disabled',
+    });
+    expect(resolveLenientRoute(v, 'pi', 'hy4-flash-free', 'minimax', {
+      fallbackModel: 'MiniMax-M3.1-Flash',
+    })).toMatchObject({ model: 'MiniMax-M3.1-Flash', degraded: true });
+  });
+
+  it('用户/组织来源没有启用替代时严格拒绝，不借宽松入口改道默认来源', () => {
+    for (const source of ['user', 'organization'] as const) {
+      const catalog = {
+        providers: [
+          provider('minimax', [model('MiniMax-M3.1-Flash')], source, 'pi'),
+          provider('opencode-go', [model('hy4-flash-free')], 'builtin', 'pi'),
+        ],
+      } as Catalog;
+      const v = buildRegistry(
+        catalog,
+        { minimax: true, 'opencode-go': true },
+        {},
+        { disabledModels: { 'opencode-go:hy4-flash-free': true } },
+      );
+      expect(checkModelRoute(v, 'pi', 'hy4-flash-free', 'minimax')).toEqual({
+        kind: 'reject',
+        reason: 'explicit-source-unavailable',
+      });
+      expect(resolveLenientRoute(v, 'pi', 'hy4-flash-free', 'minimax', {
+        fallbackModel: 'MiniMax-M3.1-Flash',
+      })).toMatchObject({ model: undefined, providerId: 'minimax', degraded: true });
+    }
   });
 
   it('删除账号后未知模型、空目录和宽松入口也不能回退其它账号', () => {

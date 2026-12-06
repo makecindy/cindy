@@ -23,12 +23,16 @@ import {
 import { isRelayJoinPath, RELAY_JOIN_ROUTE, receiveRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { WECHAT_APP_ID, WECHAT_UNIVERSAL_LINK } from '@/config/env';
 import { isWechatSdkCallback } from '@/auth/wechatCallback';
+import { isQrLoginLinkPath, receiveQrLoginIntent } from '@/auth/qrLoginIntent';
 import { isChatInviteLinkPath, receiveChatInviteLink } from '@/chat/chatInviteIntent';
 import { isGiftCardLinkPath, receiveGiftCardLink } from '@/gift-card/giftCardIntent';
+import { isShortcutDeepLinkPath, receiveShortcutDeepLink } from '@/shortcuts/shortcutIntent';
 import { parseSharedTaskPeer } from '@cindy/device-link';
 import { allDeepLinkSchemes } from '@cindy/maker-shared/brand-identity';
+import { cancelColdStartRestore } from '@/session/mobileSessionResume';
 
 export function redirectSystemPath({ path, initial }: { path: string; initial: boolean }): string | null {
+  if (!initial || !/^(?:[a-z][\w+.-]*:\/{2,3})?\/?$/i.test(path)) cancelColdStartRestore();
   try {
     // OpenSDK 的授权及 Universal Link 校验回调也会被 Expo Linking 广播给 Router。
     // 它们由原生 delegate 消费，不能当页面显示（更不能在 404 中展示 code）。
@@ -37,12 +41,19 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
       appId: WECHAT_APP_ID,
       universalLink: WECHAT_UNIVERSAL_LINK,
     })) return '/';
+    // 手机相机（Universal Links / App Links）或官网落地页拉起的扫码登录：
+    // 一次性扫码凭据只留在内存，不进路由状态；冷启动回首页由 NavigationGate 接手，
+    // 热唤起保留当前页面，不闪 404。
+    if (receiveQrLoginIntent(path)) return initial ? '/' : null;
     // Group invitations stay in memory across login. A warm link preserves the
     // current page; the single root Host presents the invitation after auth.
     if (receiveChatInviteLink(path)) return initial ? '/' : null;
     // 礼品卡兑换码等同于余额：只留在内存，不进路由状态。冷启动回首页，热唤起保留当前页面，
     // 登录后由根级 GiftCardHost 呈现兑换面板；残缺的链接同样在面板里提示无效。
     if (receiveGiftCardLink(path)) return initial ? '/' : null;
+    // iOS Shortcuts & Action Button Controls (`<scheme>://shortcut/...`): hold the parsed action
+    // in memory and let ShortcutsForegroundBridge navigate once auth & navigation are ready.
+    if (receiveShortcutDeepLink(path)) return initial ? '/' : null;
     // 供应商分享链接只能在电脑上申请:手机只显示「请在电脑上打开」的提示页。口令不进路由
     // 状态与诊断(提示页从内存取走可复制的链接),不合法的链接同样落到提示页、什么都不留。
     if (receiveProviderShareLinkIntent(path)) return PROVIDER_SHARE_LINK_ROUTE;
@@ -123,7 +134,7 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
     // OAuth 冷启动回首页；热回跳不导航，保留正在处理授权的页面。
     // PKCE 仍由 AuthProvider 的独立 Linking 监听处理。其余深链沿用原规则。
     const device = /^(?:(?:cindy|cindycn|cindydev):\/\/|\/)devices\/([A-Za-z0-9_-]{1,128})$/.exec(path);
-    if (device) return '/devices/' + device[1];
+    if (device) return '/devices/manage/' + device[1];
     if (pathname === '/auth') return initial ? '/' : null;
     // A restored launch URL is not proof of an unconsumed share. On cold start,
     // let IncomingShareBridge navigate only after reading an actual pending batch.
@@ -136,8 +147,10 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
     }
     return path;
   } catch {
+    if (isQrLoginLinkPath(path)) return initial ? '/' : null;
     if (isChatInviteLinkPath(path)) return initial ? '/' : null;
     if (isGiftCardLinkPath(path)) return initial ? '/' : null;
+    if (isShortcutDeepLinkPath(path)) return initial ? '/' : null;
     // 分享口令与中转加入码绝不随原始链接进路由状态。
     if (isProviderShareLinkPath(path)) return PROVIDER_SHARE_LINK_ROUTE;
     return isRelayJoinPath(path) ? RELAY_JOIN_ROUTE : path;

@@ -1,10 +1,11 @@
 import { FORWARDED_REQUEST_RECEIPT, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
-import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
+import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, defusePluginEngineWireEnvelope } from '@cindy/maker-core';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewSteerIntent } from './autoReviewUserIntent.js';
-import { type MainOwnedSendContext } from '@cindy/maker-core';
+import { TurnDispatchRejectedError, type MainOwnedSendContext } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { noteInteractionRouteSteer } from './interactionRouter.js';
+import { noteAppSteer } from './channelTurnSignal.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { prependPrivateChatContext } from './privateChatContext.js';
 import { prependNoteToWireUserMessage, type HandoffWireMessage } from './agentHandoff.js';
@@ -16,8 +17,14 @@ import { SIDE_CHAT_CONTEXT } from './sideChatContext.js';
 import { buildUiLanguageErrorNote, turnClassicalStyleFromSendOpts, turnUiLanguageFromSendOpts } from './uiLanguageErrorNote.js';
 
 import type { Session } from '@cindy/maker-core';
-import type { AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
-import type { MakerSendTransactionDeps } from './makerSendTransaction.js';
+import type {
+  AgentSendToSessionHint,
+  AgentSessionReadHint,
+} from '@cindy/maker-shared/agent-input-projection';
+import {
+  attachSessionReferenceReadNoteToWireMessage,
+  type MakerSendTransactionDeps,
+} from './makerSendTransaction.js';
 import type { createWireNoteMemory } from './wireNoteMemory.js';
 
 type IpcUserMessage = string | { type: 'user'; content: string | Array<{ type: string; [k: string]: unknown }> };
@@ -49,7 +56,8 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
   const { maker, assertInputAllowed, assertInputCurrent, prepareUserMessageForAgent,
     readReplyQuoteNote, readAutoReviewHistory, readSessionSource, getHostSourceDevice,
     getResolvedMainLocale, getMainClassicalStyle, wireNoteMemory, inputHandoffSteerNote,
-    inputHandoffNoteDelivered, mcpAppModelContext, publishUiSessionIntervention, log } = deps;
+    inputHandoffNoteDelivered, mcpAppModelContext,
+    publishUiSessionIntervention, log } = deps;
   const steerToAgentAccepted = async (
     sessionId: unknown,
     message: unknown,
@@ -60,6 +68,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     const so = (sendOpts ?? {}) as {
       messageUuid?: string;
       userName?: string;
+      toolsDisabled?: boolean;
       signal?: AbortSignal;
       beforeProviderStart?: () => Promise<void>;
       /** coordinator 从队列项透传的手机来源(main 构造,非 wire 输入)。 */
@@ -237,6 +246,20 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     if (appContext?.text) {
       steerPayload = prependNoteToWireUserMessage(steerPayload as HandoffWireMessage, appContext.text);
     }
+    steerPayload = attachSessionReferenceReadNoteToWireMessage(
+      steerPayload as HandoffWireMessage,
+      {
+        sessionReadHint: (sess as Session & { sessionReadHint?: AgentSessionReadHint }).sessionReadHint,
+        disabled: so.toolsDisabled === true,
+      },
+    );
+    if (sess.agentKind === 'acp') {
+      steerPayload = defusePluginEngineWireEnvelope(
+        steerPayload as HandoffWireMessage,
+        normalized as HandoffWireMessage,
+        sess.getPluginEngineCommandNames?.(),
+      );
+    }
     try {
       assertInputCurrent(sessionId, sendOpts);
       if (so[MCP_APP_MESSAGE_GUARD]) await so[MCP_APP_MESSAGE_GUARD]!();
@@ -247,6 +270,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       publishUiSessionIntervention(sessionId);
       // A channel route vouches only for its triggering sender; steered input ends that.
       noteInteractionRouteSteer(sess);
+      noteAppSteer(sessionId);
       await sess.steer(steerPayload as never, {
         ...(so[MCP_APP_MESSAGE_GUARD] || so.beforeProviderStart || appContext?.text ? {
           beforeProviderStart: async () => {
@@ -287,6 +311,10 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         agentKind: sess.agentKind,
         error: messageText,
       });
+      if (err instanceof TurnDispatchRejectedError && err.diagnostic === 'acp-image-prompt-too-large') {
+        // The coordinator needs proof of non-delivery to restore the queued images.
+        throw err;
+      }
       throwIpcError('INTERNAL', messageText);
     }
   };

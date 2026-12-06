@@ -16,6 +16,7 @@ import { effectiveSourceIdForModel, findCatalogModel, supportsSubscriptionFastPo
 import type { Maker } from '@cindy/maker-core';
 import { eq } from 'drizzle-orm';
 import { isIpcError } from '../../shared/ipc-errors.js';
+import type { ModelGroupResolvedRoute } from '../../shared/modelGroups.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -69,8 +70,19 @@ export function createUpdateSavedScheduledAxis(ports: {
   readUsableAgentDeviceProviders: ReadUsableAgentDeviceProviders;
   updateScheduledPreference: ReturnType<typeof createUpdateScheduledPreference>;
   getDesktopProviderService: ProviderListing;
+  admitPluginEngineTarget?: (target: { providerId: string | null | undefined; model: string; effort?: unknown }) => { effort: string };
+  admitRemotePluginEngineTarget?: (
+    deviceId: string,
+    target: { providerId: string | null | undefined; model: string; effort?: unknown },
+  ) => Promise<{ effort: string }>;
 }) {
-  const { readUsableAgentDeviceProviders, updateScheduledPreference, getDesktopProviderService } = ports;
+  const {
+    readUsableAgentDeviceProviders,
+    updateScheduledPreference,
+    getDesktopProviderService,
+    admitPluginEngineTarget,
+    admitRemotePluginEngineTarget,
+  } = ports;
   const updateSavedScheduledAxis = async (
     sessionId: string,
     patch: { effort?: ScheduledModelSelection['effort']; fastMode?: ScheduledModelSelection['fastMode'] },
@@ -80,6 +92,31 @@ export function createUpdateSavedScheduledAxis(ports: {
       .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     const baseline = parseScheduledModelBaseline(row?.baseline);
     if (!baseline) return false;
+    if (baseline.agentKind === 'acp') {
+      if (patch.fastMode !== undefined && patch.fastMode !== false) {
+        throwIpcError('INVALID_PARAMS', 'Fast is unavailable for plugin engines');
+      }
+      if (patch.effort !== undefined) {
+        const target = {
+          providerId: baseline.providerId,
+          model: baseline.model,
+          effort: patch.effort,
+        };
+        const admitted = baseline.agentDeviceId
+          ? admitRemotePluginEngineTarget
+            ? await admitRemotePluginEngineTarget(baseline.agentDeviceId, target)
+            : throwIpcError('PRECONDITION_FAILED', 'switching to a plugin engine on another computer is not available here')
+          : admitPluginEngineTarget
+            ? admitPluginEngineTarget(target)
+            : throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
+        assertCurrent();
+        await updateScheduledPreference(sessionId, { effort: (admitted.effort || null) as ScheduledModelSelection['effort'] });
+        return true;
+      }
+      assertCurrent();
+      await updateScheduledPreference(sessionId, { fastMode: false });
+      return true;
+    }
     const providers = baseline.agentDeviceId
       ? await readUsableAgentDeviceProviders(baseline.agentDeviceId, baseline.agentKind, baseline.model, baseline.providerId)
       : await getDesktopProviderService().listProviders({
@@ -176,17 +213,25 @@ export function createStagePendingUserRuntimeAxis(ports: {
     const targetDeviceId = intent.targetAgentDeviceId === undefined
       ? row.agentDeviceId : intent.targetAgentDeviceId;
     if (intent.targetAgentKind === 'acp') {
-      if (!intent.providerId || !agentSwitchDeps.admitPluginEngineTarget) {
+      if (!intent.providerId) {
         throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
       }
       if (patch.fastMode !== undefined && patch.fastMode !== false) {
         throwIpcError('INVALID_PARAMS', 'Fast is unavailable for plugin engines');
       }
-      const admitted = agentSwitchDeps.admitPluginEngineTarget({
+      const target = {
         providerId: intent.providerId,
         model: intent.model,
         effort: updated.effort,
-      });
+        permissionMode: row.permissionMode ?? null,
+      };
+      const admitted = targetDeviceId
+        ? agentSwitchDeps.admitRemotePluginEngineTarget
+          ? await agentSwitchDeps.admitRemotePluginEngineTarget(targetDeviceId, target)
+          : throwIpcError('PRECONDITION_FAILED', 'switching to a plugin engine on another computer is not available here')
+        : agentSwitchDeps.admitPluginEngineTarget
+          ? agentSwitchDeps.admitPluginEngineTarget(target)
+          : throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
       if (patch.effort !== undefined && admitted.effort !== patch.effort) {
         throwIpcError('INVALID_PARAMS', `effort "${patch.effort}" is unavailable for model "${intent.model}"`);
       }
@@ -238,7 +283,7 @@ export function createStagePendingUserRuntimeAxis(ports: {
       }
       return agentSwitchDeps.selectSameAgentModel!(sessionId, updated, false);
     }
-    agentSwitchPending.set(sessionId, updated);
+    await agentSwitchPending.set(sessionId, updated);
     agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(updated));
     wakeSessionInputAfterCredentialSwitch(sessionId);
     return { deferred: true, pendingUntilSend: true };
@@ -263,15 +308,18 @@ export function createSetSessionEffort(ports: {
   persistSessionFields: PersistSessionFields;
   /** Called where the body read register.ts's holder, line for line. */
   getPendingCredentialSwitchHolder: () => PendingCredentialSwitchService | null;
+  updateRouteEffort: ((sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>) | undefined;
+  rememberTaskEffort?: (sessionId: string, effort: string) => void;
   log: Logger;
 }) {
   const {
     maker, updateScheduledPreference, agentSwitchPending, stagePendingUserRuntimeAxis, updateSavedScheduledAxis,
     resolvePendingRuntimeAxisPatch, readSessionRuntimeProfiles, recoverRemoteRuntimeAxisPersistence,
     assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection, captureSharedTaskSettingGuard,
-    markRemoteSettingPersistedInsideHandler, persistSessionFields, getPendingCredentialSwitchHolder, log,
+    markRemoteSettingPersistedInsideHandler, persistSessionFields, getPendingCredentialSwitchHolder,
+    updateRouteEffort, rememberTaskEffort, log,
   } = ports;
-  return async (sessionId: unknown, effort: unknown) => {
+  return async (sessionId: unknown, effort: unknown, taskChoice = false) => {
     if (typeof sessionId !== 'string' || typeof effort !== 'string') {
       throwIpcError('INVALID_PARAMS', 'sessionId + effort required');
     }
@@ -314,13 +362,23 @@ export function createSetSessionEffort(ports: {
         );
       }
       const userIntent = agentSwitchPending.get(sessionId);
+      const resetRouteEffort = taskChoice && effort === '';
       if (isUserPendingAgentSwitchIntent(userIntent)) {
+        if (resetRouteEffort) throwIpcError('PRECONDITION_FAILED', 'The selected route is no longer active');
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();
         const result = await stagePendingUserRuntimeAxis(sessionId, userIntent, { effort }, assertOwnerCurrent);
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse ?? result;
       }
+      if (taskChoice && await updateRouteEffort?.(sessionId, effort, () => {
+        assertOwnerCurrent();
+        assertSharedTaskCurrent.admit();
+      })) {
+        if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
+        return remoteResponse;
+      }
+      if (resetRouteEffort) throwIpcError('PRECONDITION_FAILED', 'The selected route is no longer active');
       if (await updateSavedScheduledAxis(sessionId, { effort: effort as ScheduledModelSelection['effort'] }, () => {
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();
@@ -332,6 +390,8 @@ export function createSetSessionEffort(ports: {
         // Main owns both local and remote commits; Renderer must not write a
         // target axis onto the old route while an intent is still pending.
         await persistEffort();
+        assertOwnerCurrent();
+        if (taskChoice) rememberTaskEffort?.(sessionId, effort);
         return remoteResponse;
       }
       const livePatch: SessionRuntimeAxisPatch = {
@@ -343,6 +403,7 @@ export function createSetSessionEffort(ports: {
         // 记下会话 effort:responses-bridge 模型(chatgpt/ / xai/)的 effort 无法经请求体流到 bridge,
         // 由 compat-proxy 路由决策从这里读出、闭包进订阅直连 handler 的 prefs(不影响 session 是否在跑)。
         setSessionEffort(sessionId, effort);
+        if (taskChoice) rememberTaskEffort?.(sessionId, effort);
       };
       const sess = maker.getSession(sessionId);
       if (!sess) {
@@ -474,6 +535,13 @@ export function createSetSessionFastMode(ports: {
   persistSessionFields: PersistSessionFields;
   getDesktopProviderService: ProviderListing;
   createSubscriptionFastPolicy: typeof import('../maker-host/subscription-fast-policy.js').createSubscriptionFastPolicy;
+  updateDeferredRouteFastMode: ((
+    sessionId: string,
+    fastMode: boolean | 'ultrafast',
+    assertCurrent: () => void,
+    isFastAllowed: (target: Pick<ModelGroupResolvedRoute, 'providerId' | 'agentDeviceId'>) => boolean,
+    sshHostId?: string,
+  ) => Promise<boolean>) | undefined;
   /** Called where the body read register.ts's holder, line for line. */
   getPendingCredentialSwitchHolder: () => PendingCredentialSwitchService | null;
   log: Logger;
@@ -483,7 +551,7 @@ export function createSetSessionFastMode(ports: {
     stagePendingUserRuntimeAxis, updateSavedScheduledAxis, resolvePendingRuntimeAxisPatch, maker,
     recoverRemoteRuntimeAxisPersistence, assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection,
     captureSharedTaskSettingGuard, markRemoteSettingPersistedInsideHandler, persistSessionFields,
-    getDesktopProviderService, createSubscriptionFastPolicy, getPendingCredentialSwitchHolder, log,
+    getDesktopProviderService, createSubscriptionFastPolicy, getPendingCredentialSwitchHolder, updateDeferredRouteFastMode, log,
   } = ports;
   return async (sessionId: unknown, requestedSpeed: unknown) => {
     if (typeof sessionId !== 'string' || (typeof requestedSpeed !== 'boolean' && requestedSpeed !== 'ultrafast')) {
@@ -514,7 +582,7 @@ export function createSetSessionFastMode(ports: {
     };
     const applyFastMode = async () => {
       const [runtimeStatus] = await getDbClient()
-        .drizzle.select({ status: sessions.status })
+        .drizzle.select({ status: sessions.status, remoteHostId: sessions.remoteHostId })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
@@ -529,11 +597,21 @@ export function createSetSessionFastMode(ports: {
         );
       }
       const userIntent = agentSwitchPending.get(sessionId);
+      const isFastAllowed = (target: { providerId?: string | null; agentDeviceId?: string | null }) =>
+        !!target.agentDeviceId || createSubscriptionFastPolicy(sessionId, () => target.providerId).isAllowed();
+      if (!isUserPendingAgentSwitchIntent(userIntent) && await updateDeferredRouteFastMode?.(
+        sessionId, enabled, () => {
+          assertOwnerCurrent();
+          assertSharedTaskCurrent.admit();
+        }, isFastAllowed, runtimeStatus.remoteHostId ?? undefined,
+      )) {
+        if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
+        return remoteResponse;
+      }
       const fastProfile = (await readSessionRuntimeProfiles(sessionId))?.effective;
       assertOwnerCurrent();
-      const subscriptionForbidsFast = !fastProfile?.agentDeviceId && !createSubscriptionFastPolicy(sessionId,
-        () => fastProfile?.providerId ?? getSessionProvider(sessionId)).isAllowed();
-      if (subscriptionForbidsFast) enabled = false;
+      if (!isFastAllowed({ agentDeviceId: fastProfile?.agentDeviceId,
+        providerId: fastProfile?.providerId ?? getSessionProvider(sessionId) })) enabled = false;
       if (enabled === 'ultrafast') {
         const pendingSelection = isUserPendingAgentSwitchIntent(userIntent) ? userIntent : null;
         const targetAgentKind = pendingSelection?.targetAgentKind;

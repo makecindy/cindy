@@ -52,7 +52,7 @@ export function assertModelInterfaceAvailable(selection: ModelInterfaceSnapshot,
  * reuse it; an explicit provider/model change captures a new choice. No network retry. */
 export function sessionModelInterface(
   sessionId: string, providerId: string, agent: AgentKind, model: CatalogModel,
-  registry?: ModelRegistry, legacyWire?: string,
+  registry?: ModelRegistry, legacyWire?: string, options?: { readOnly?: boolean },
 ): ModelInterfaceSnapshot | undefined {
   // A pinned transport survives catalog refreshes; an explicit local capability
   // edit remains live. Do not persist the override in the pin: reset must reveal
@@ -88,6 +88,7 @@ export function sessionModelInterface(
   }
   if (!selection) return;
   assertModelInterfaceAvailable(selection, model.id, registry);
+  if (options?.readOnly) return withLocalImageInput(selection);
   const pin = { providerId, agent, modelId: model.id, selection: structuredClone(selection) };
   if (file) {
     fs.mkdirSync(path.dirname(file), { recursive: true });

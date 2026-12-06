@@ -1,4 +1,4 @@
-import type { SettingsSearchContext } from './settingsSearchTypes';
+import type { SettingsSearchContext, SettingsSearchEntry } from './settingsSearchTypes';
 import type { ComponentType, ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { LucideProps } from 'lucide-react';
@@ -19,18 +19,18 @@ import {
   Plug,
   Settings2,
   Sparkles,
-  Waypoints,
   Wrench,
   Users,
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
+import { THEME_DECOR_PANE_PROPS, themeDecorRowProps } from '@/themes/decorationHooks';
 import { TAB_LABEL_KEY, type SettingsTab, type VisibleSettingsTab } from '@/lib/tabLabels';
 import { SettingsSearchBox } from './SettingsSearchBox';
 import type { SettingsSearchDocument } from './settingsSearchCatalog';
 import type { PluginSettingsPage } from './pluginSettingsNavigation';
 
-const NAV_ITEM_CLASS = 'flex h-9 items-center gap-2.5 rounded-full px-3 text-sm transition-colors';
+const NAV_ITEM_CLASS = 'relative flex h-9 items-center gap-2.5 rounded-full px-3 text-sm transition-colors';
 const NAV_ITEM_IDLE_CLASS =
   'border border-transparent text-[var(--settings-menu-text)] hover:bg-sidebar-item-hover';
 const NAV_ITEM_ACTIVE_CLASS =
@@ -72,7 +72,7 @@ const TAB_ICON: Record<VisibleSettingsTab, SettingsNavIcon> = {
   usage: ChartColumn,
   personalization: Sparkles,
   providers: Boxes,
-  'model-groups': Waypoints,
+  'model-groups': Sparkles,
   'voice-input': Mic,
   shortcuts: Keyboard,
   'agent-island': AgentIslandNavIcon,
@@ -88,12 +88,27 @@ const TAB_ICON: Record<VisibleSettingsTab, SettingsNavIcon> = {
   storage: Database,
 };
 
+/** A category of the page that is not a settings tab. */
+interface SettingsNavExtraTab {
+  id: string;
+  label: string;
+  icon: SettingsNavIcon;
+  selected: boolean;
+  onSelect(): void;
+}
+
 interface SettingsSidebarNavProps {
   requestedQuery?: string;
   tabIds: readonly VisibleSettingsTab[];
+  /** Categories search looks in; the listed tabs when not given. */
+  searchTabIds?: readonly VisibleSettingsTab[];
   searchContext?: SettingsSearchContext;
-  activeTab: SettingsTab;
+  allowSearchEntry?: (entry: SettingsSearchEntry) => boolean;
+  activeTab: SettingsTab | null;
   activePanelId?: string;
+  leadingTab?: SettingsNavExtraTab;
+  extraTabs?: readonly SettingsNavExtraTab[];
+  trailingTab?: SettingsNavExtraTab;
   onSelectTab: (tab: SettingsTab) => void;
   onSelectSearchResult?: (result: { tab: SettingsTab; sectionId: string }) => void;
   pluginPages?: readonly PluginSettingsPage[];
@@ -106,7 +121,9 @@ interface SettingsSidebarNavProps {
 export function SettingsSidebarNav({
   requestedQuery,
   tabIds,
+  searchTabIds,
   searchContext,
+  allowSearchEntry,
   activeTab,
   activePanelId,
   onSelectTab,
@@ -115,16 +132,37 @@ export function SettingsSidebarNav({
   pluginSearchDocuments,
   selectedPluginPage,
   onSelectPluginPage,
+  leadingTab,
+  extraTabs,
+  trailingTab,
 }: SettingsSidebarNavProps) {
   const { t } = useTranslation();
+  const items = [
+    ...(leadingTab ? [leadingTab] : []),
+    // 「智能路由」(model-groups) 并在模型供应商页里，是可路由的标签但不在左侧单独列出（2026-11-24 用户裁决）。
+    ...tabIds.filter((tabId) => tabId !== 'model-groups').map((tabId) => ({
+      id: tabId,
+      label: t(TAB_LABEL_KEY[tabId]),
+      icon: TAB_ICON[tabId],
+      selected: activeTab === tabId && !selectedPluginPage,
+      onSelect: () => onSelectTab(tabId),
+    })),
+    ...(extraTabs ?? []),
+    ...(trailingTab ? [trailingTab] : []),
+  ];
 
   return (
     <>
-      <SettingsSearchBox requestedQuery={requestedQuery} visibleTabIds={tabIds} searchContext={searchContext} additionalDocuments={pluginSearchDocuments} onSelect={onSelectSearchResult} />
-      <nav role="tablist" aria-label={t('settings.title')} className="flex flex-col gap-0.5">
-        {tabIds.map((tabId) => {
-          const selected = activeTab === tabId && !selectedPluginPage;
-          const Icon = TAB_ICON[tabId];
+      <SettingsSearchBox
+        allowSearchEntry={allowSearchEntry}
+        requestedQuery={requestedQuery}
+        visibleTabIds={searchTabIds ?? tabIds}
+        searchContext={searchContext}
+        additionalDocuments={pluginSearchDocuments}
+        onSelect={onSelectSearchResult}
+      />
+      <nav role="tablist" aria-label={t('settings.title')} className="flex flex-col gap-0.5" {...THEME_DECOR_PANE_PROPS}>
+        {items.map(({ id: tabId, label, icon: Icon, selected, onSelect }) => {
           return (
             <button
               key={tabId}
@@ -134,8 +172,9 @@ export function SettingsSidebarNav({
               role="tab"
               aria-selected={selected}
               aria-controls={selected && activePanelId ? activePanelId : `settings-panel-${tabId}`}
-              onClick={() => onSelectTab(tabId)}
+              onClick={onSelect}
               className={cn(NAV_ITEM_CLASS, selected ? NAV_ITEM_ACTIVE_CLASS : NAV_ITEM_IDLE_CLASS)}
+              {...themeDecorRowProps(selected)}
             >
               <Icon
                 size={15}
@@ -148,7 +187,7 @@ export function SettingsSidebarNav({
                     : 'text-[var(--settings-menu-text)]',
                 )}
               />
-              <span className="leading-none">{t(TAB_LABEL_KEY[tabId])}</span>
+              <span className="leading-none">{label}</span>
             </button>
           );
         })}
@@ -157,7 +196,8 @@ export function SettingsSidebarNav({
           {pluginPages.map(page => <button data-settings-search-action="Open plugin settings indexed from the approved manifest" key={page.id} type="button" role="tab"
             id={`settings-tab-${page.id}`} aria-selected={selectedPluginPage === page.id}
             aria-controls={page.id} onClick={() => onSelectPluginPage?.(page)}
-            className={cn(NAV_ITEM_CLASS, selectedPluginPage === page.id ? NAV_ITEM_ACTIVE_CLASS : NAV_ITEM_IDLE_CLASS)}>
+            className={cn(NAV_ITEM_CLASS, selectedPluginPage === page.id ? NAV_ITEM_ACTIVE_CLASS : NAV_ITEM_IDLE_CLASS)}
+            {...themeDecorRowProps(selectedPluginPage === page.id)}>
             <Plug size={15} strokeWidth={1.8} className="shrink-0" aria-hidden="true" />
             <span className="truncate leading-none" title={page.title}>{page.title}</span>
           </button>)}

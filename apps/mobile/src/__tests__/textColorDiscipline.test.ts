@@ -51,21 +51,29 @@ const SEMANTIC_TEXT_COLORS = [
 ];
 // 规范逐项登记的精确用法(文件 + 样式名 + token),不属于存量。新增例外先改规范,再加到这里。
 const REGISTERED_TEXT_COLOR_USES = new Set([
+  'src/session/BotGroupChatScreen.tsx unreadLabel botUnread', // 群聊主时间线与话题的未读分界标签，见 mobile-design-guide §3。
   // mobile-design-guide §3 / DESIGN.md §2: PR 卡片「已合并」沿用合并状态色。
   'src/plugins/PluginCardActions.tsx statusMergedText prMerged',
   // Approved installation-source exceptions; mobile-design-guide §3.
   'src/session/McpAppCard.tsx inline warningFg',
   // DESIGN.md quota colors: model-picker reset durations share the existing pace/time rule.
-  'src/widgets/UsageQuotaColumns.tsx quotaResetWarn quotaBarWarn',
-  'src/widgets/UsageQuotaColumns.tsx quotaResetCrit quotaBarCrit',
+  // 2026-12-05 owner decision: the time until a quota refills with some still unused wears the one
+  // "use freely" teal (quotaBarSpare) instead of the yellow / red urgency scale.
+  'src/widgets/UsageQuotaColumns.tsx quotaResetSpare quotaBarSpare',
+  'src/session/UnifiedModelPickerView.tsx quotaResetSpare quotaBarSpare',
+  'src/session/UnifiedModelPickerView.ios.tsx foregroundStyle quotaBarSpare',
+  'src/session/SessionUsageSummary.tsx quotaSpare quotaBarSpare',
   'src/session/UnifiedModelPickerView.tsx quotaResetWarn quotaBarWarn',
   'src/session/UnifiedModelPickerView.tsx quotaResetCrit quotaBarCrit',
   'src/session/UnifiedModelPickerView.ios.tsx foregroundStyle quotaBarWarn',
   'src/session/UnifiedModelPickerView.ios.tsx foregroundStyle quotaBarCrit',
   // DESIGN.md §14.5: user aligned sent group mentions with PC on 2026-11-04.
   'src/session/BotGroupMessageText.tsx mention groupMentionText',
-  // mobile-design-guide.md §3 登记例外 / DESIGN.md Mobile thread new-reply divider:话题内「New」分界标签与横线同色。
-  'src/session/BotGroupChatScreen.tsx newReplyDivider threadUnreadDivider',
+  // DESIGN.md §2 / mobile-design-guide.md §3: enterprise-viewer External group/member badge reuses groupMentionText.
+  'src/session/BotGroupExternalBadge.tsx label groupMentionText',
+  // DESIGN.md §2: Mobile topic-reply title & active reaction count reuse groupMentionText (user decision 2026-11-27).
+  'src/session/BotGroupReactions.tsx countMine groupMentionText',
+  'src/session/ChatThreadSummary.tsx topicExcerpt groupMentionText',
 ]);
 const isAllowedTextColor = (rel: string, token: string) =>
   NEUTRAL_TEXT_COLORS.includes(token) || SEMANTIC_TEXT_COLORS.includes(token)
@@ -84,7 +92,6 @@ const KNOWN_TEXT_COLOR_DEBT = new Map<string, number>([
   ['src/session/SessionUsageSummary.tsx quotaWarn quotaBarWarn', 1], // 额度条专用色,规范写明不用于百分比文字
   ['src/session/SessionUsageSummary.tsx quotaCrit quotaBarCrit', 1], // 同上
   ['src/session/BotGroupCreateSheet.tsx nameError statusError', 1], // statusError 仅限状态点 / 徽标,成段错误文案应为 errorText
-  ['src/session/ContextSheetCollabView.tsx inline statusError', 1], // 同上
   ['src/session/CompanionListRow.tsx unreadCount botUnread', 1], // 规范只登记 botUnread 用于未读点,计数文字未登记
   ['src/session/ContextSheetGoalView.tsx textColor prop statusRecording', 1], // 目标视图操作按钮文字用录制状态色,该 token 定义只供状态指示
   ['src/session/InteractionPanel.tsx inline statusReady', 1], // 就绪阶段文字用品牌 teal,规范只登记了状态点

@@ -834,3 +834,48 @@ describe('deleteMobileAttachmentUpload', () => {
     ]);
   });
 });
+
+// 入口/结果：真实 presignMobileAttachmentUpload / uploadMobileAttachmentFromFile 等待 Agent-Net 偏好就绪；
+// 依据：冷启动从系统分享进应用时 AsyncStorage 尚未读完，mobileAgentNetRequiresEncryption() 曾误判为 true 抛出 AGENT_NET_ENCRYPTED_MEDIA_REQUIRED；
+// 缺口：原测试均假设 Agent-Net 偏好已就绪；最小反例：初始 requiresEncryption=true，prepare() 完成后翻为 false，上传必须正常成功。
+describe('Agent-Net preferences readiness before attachment upload', () => {
+  it('awaits backend.prepare before checking encryption requirements on cold start', async () => {
+    let ready = false;
+    const prepare = vi.fn(async () => {
+      await Promise.resolve();
+      ready = true;
+    });
+    const uninstall = installMobileAgentNetMedia({
+      prepare,
+      available: () => false,
+      requiresEncryption: () => !ready,
+      upload: async () => null,
+    });
+    const apiFetch = vi.fn(async () => ({
+      putUrl: 'https://oss.example.test/put',
+      key: 'cindy/device-link/u1/cold-start.pdf',
+      expiresAt: '2026-12-01T00:00:00Z',
+    }));
+    const uploadFile = vi.fn(async () => ({ status: 200 }));
+    try {
+      const attachment = await uploadMobileAttachmentFromFile(
+        { name: 'cold-start.pdf', size: 4, mimeType: 'application/pdf' },
+        'file:///share/cold-start.pdf',
+        {
+          token: 'token-1',
+          deviceId: 'mac-1',
+          deps: {
+            apiFetch: apiFetch as unknown as typeof apiFetchRaw,
+            uploadFile,
+            readFileChunk: async () => Buffer.from('%PDF').toString('base64'),
+          },
+        },
+      );
+      expect(prepare).toHaveBeenCalled();
+      expect(attachment.name).toBe('cold-start.pdf');
+      expect(uploadFile).toHaveBeenCalledOnce();
+    } finally {
+      uninstall();
+    }
+  });
+});

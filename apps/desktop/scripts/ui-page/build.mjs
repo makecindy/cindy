@@ -181,8 +181,8 @@ function workerModules(definition, overlay, inputs, outputs) {
   return {
     name: 'ui-page-workers',
     setup(build) {
-      build.onResolve({ filter: /\?worker$/ }, args => ({
-        path: path.resolve(args.resolveDir, args.path.slice(0, -7)), namespace: 'ui-worker',
+      build.onResolve({ filter: /\?worker(?:&inline)?$/ }, args => ({
+        path: path.resolve(args.resolveDir, args.path.replace(/\?worker(?:&inline)?$/, '')), namespace: 'ui-worker',
       }));
       build.onLoad({ filter: /.*/, namespace: 'ui-worker' }, async args => {
         const result = await esbuild.build({
@@ -268,7 +268,7 @@ const common = (definition, plugins, overlay) => ({
     'import.meta.env.PROD': 'true',
     'import.meta.env.DEV': 'false',
     'import.meta.env.MODE': '"production"',
-    'import.meta.env.VITE_CINDY_AUTH_REGION': '"global"',
+    'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(definition.authRegion ?? 'global'),
     'process.env.NODE_ENV': '"production"',
   },
   logLevel: 'silent',

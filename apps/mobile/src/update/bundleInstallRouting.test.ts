@@ -10,15 +10,29 @@ const mocks = vi.hoisted(() => ({
 vi.mock('react-native', () => ({ Alert: { alert: mocks.alert }, Linking: { openURL: mocks.openURL }, Platform: mocks.platform }));
 vi.mock('expo-application', () => ({ applicationId: 'com.xd.cindy' }));
 vi.mock('expo-updates', () => ({}));
-vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
-vi.mock('@/config/env', () => ({ APP_BINARY_VERSION: '1.0.0', IS_OTA_SELFHOST: true, IS_TESTFLIGHT_BUILD: false, REVIEW_MODE: false }));
+vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key, language: 'zh-CN' } }));
+vi.mock('@/config/env', () => ({
+  APP_BINARY_VERSION: '1.0.0',
+  DESKTOP_PACKAGE_VERSION: '0.1.159',
+  ENDPOINT_MANIFEST_BASE_URL: '',
+  IS_OTA_SELFHOST: true,
+  IS_TESTFLIGHT_BUILD: false,
+  REVIEW_MODE: false,
+}));
 vi.mock('./androidInstaller', () => ({ androidInstaller: { start: mocks.start } }));
 vi.mock('./androidInstallSource', () => ({ isGooglePlayInstallation: mocks.playInstall }));
 vi.mock('./forcedUpdateStore', () => ({ enterForcedUpdate: mocks.forced }));
 vi.mock('./canaryChannelStore', () => ({ resolveUpdateChannelForDevice: () => 'release' }));
+import { mobileUpdateNoticeStore } from './mobileUpdateNoticeStore';
 import { downloadAndroidBundleUpdate, openBundleInstall, promptBundleUpdate } from './useBundleUpdatePrompt';
 const target = { version: '1.2.3', runtimeVersion: 'new', installUrl: 'https://updates.example.invalid/app.apk', itmsUrl: '' };
-beforeEach(() => { vi.clearAllMocks(); mocks.platform.OS = 'android'; mocks.start.mockReturnValue(true); mocks.playInstall.mockReturnValue(false); });
+beforeEach(() => {
+  vi.clearAllMocks();
+  mobileUpdateNoticeStore.resetForTest();
+  mocks.platform.OS = 'android';
+  mocks.start.mockReturnValue(true);
+  mocks.playInstall.mockReturnValue(false);
+});
 
 describe('shared bundle install routing', () => {
   // Unit: startup/resume must select silent Wi-Fi downloading, while manual
@@ -50,12 +64,29 @@ describe('shared bundle install routing', () => {
     openBundleInstall(target);
     expect(mocks.start).toHaveBeenCalledWith({ version: target.version, installUrl: target.installUrl }, { confirm: false });
   });
-  it('older Android binaries keep the system prompt and its browser download', () => {
+  it('older Android binaries open the unified update sheet and keep browser download fallback', () => {
     mocks.start.mockReturnValue(false);
     promptBundleUpdate({ needsUpdate: true, forced: false, target });
-    const buttons = mocks.alert.mock.calls[0][2];
-    buttons[1].onPress();
+    const entry = mobileUpdateNoticeStore.getSnapshot().entry;
+    expect(entry?.mode).toBe('bundle-update');
+    expect(entry?.mode === 'bundle-update' && entry.isAppStore).toBe(false);
+    mobileUpdateNoticeStore.confirmPrimary();
     expect(mocks.openURL).toHaveBeenCalledWith(target.installUrl);
+  });
+  it('iOS App Store builds open the unified update sheet with App Store CTA', () => {
+    mocks.platform.OS = 'ios';
+    const iosTarget = {
+      version: '0.1.48',
+      runtimeVersion: 'new',
+      installUrl: 'https://apps.apple.com/app/id6788711632',
+      itmsUrl: 'itms-apps://itunes.apple.com/app/id6788711632',
+    };
+    promptBundleUpdate({ needsUpdate: true, forced: false, target: iosTarget });
+    const entry = mobileUpdateNoticeStore.getSnapshot().entry;
+    expect(entry?.mode).toBe('bundle-update');
+    expect(entry?.mode === 'bundle-update' && entry.isAppStore).toBe(true);
+    mobileUpdateNoticeStore.confirmPrimary();
+    expect(mocks.openURL).toHaveBeenCalledWith(iosTarget.itmsUrl);
   });
   it('strong updates retain the blocking gate and never begin installation without a click', () => {
     promptBundleUpdate({ needsUpdate: true, forced: true, target });

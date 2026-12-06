@@ -22,6 +22,8 @@ export interface XtermEntry {
    * 否则 PTY 输出仍推给旧窗口。见 TerminalTabBody effect #2。
    */
   ptyAttached: boolean;
+  /** A handoff invalidates even a native attachment whose reply is still pending. */
+  ptyAttachmentRevision?: number;
   /** Finish ANSI replay at its original grid before fitting to a new pane size. */
   restored?: Promise<void>;
 }
@@ -39,14 +41,14 @@ export const xtermSnapshots = new Map<string, {
 
 /**
  * 侧边栏宿主在"内嵌 ↔ 独立子窗口"间迁移时调用(MainLayout detach/attach 转换清理,
- * 两个方向都要):把所有 entry 的 ptyAttached 复位为 false,强制下次 mount 重新走
+ * 两个方向都要):把所有 entry 的 ptyAttached 复位为 false,强制下次展示重新走
  * terminal.create 幂等 re-attach,把 PTY 输出 sink 切回本窗口。不复位的话,
  * "弹出 → 合并回主窗"往返后本 renderer 的 entry 残留 ptyAttached=true,
  * TerminalTabBody 的 guard 会跳过 re-attach,终端输入输出失活。
  * 只改标记不 dispose xterm 实例 —— scrollback 保留。
  */
 export function markAllPtyDetached(): void {
-  for (const entry of xtermEntries.values()) entry.ptyAttached = false;
+  for (const tabId of xtermEntries.keys()) markPtyDetached(tabId);
   for (const snapshot of xtermSnapshots.values()) snapshot.ptyAttached = false;
 }
 
@@ -56,7 +58,10 @@ export function markAllPtyDetached(): void {
  */
 export function markPtyDetached(tabId: string): void {
   const entry = xtermEntries.get(tabId);
-  if (entry) entry.ptyAttached = false;
+  if (entry) {
+    entry.ptyAttached = false;
+    entry.ptyAttachmentRevision = (entry.ptyAttachmentRevision ?? 0) + 1;
+  }
   const snapshot = xtermSnapshots.get(tabId);
   if (snapshot) snapshot.ptyAttached = false;
 }

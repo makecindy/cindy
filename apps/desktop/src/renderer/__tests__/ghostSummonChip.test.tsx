@@ -99,6 +99,13 @@ afterEach(() => {
 const ROOT_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOwbvpGEmIY1TCqYfhqAACHB7MQtEO1oAAAAABJRU5ErkJggg==';
 const ORG_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOYbPyKJMQwqmFUw/DVAABSy7AQ0SGg2gAAAABJRU5ErkJggg==';
 
+// The review entry is a second, independent disclosure. Keep these original
+// directive tests aimed at the directive toggle rather than the review toggle.
+function directiveToggle() {
+  return screen.getByRole('button', { expanded: false,
+    name: name => name !== i18n.t('settings.ghosts.reviews.open') });
+}
+
 describe('GhostSummonCard(chip 形态)', () => {
   // Review regression: explicit/mentioned A used to hide other actual calls and
   // could complete as soon as A returned. Exercise the production user bubble,
@@ -146,7 +153,7 @@ describe('GhostSummonCard(chip 形态)', () => {
     view.rerender(bubble(messages));
     expect(screen.getByText('已调用')).toBeTruthy();
     expect(view.container.querySelector('svg.lucide-check')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(directiveToggle());
     expect(screen.getByText(kind === 'command' ? '追加给模型的指令' : '追加给模型的提示')).toBeTruthy();
     expect(screen.getByText('XD Feishu')).toBeTruthy();
     if (kind === 'command') expect(screen.getAllByText('$xd-feishu').length).toBeGreaterThan(0);
@@ -592,7 +599,7 @@ describe('GhostSummonCard(chip 形态)', () => {
       );
       expect(screen.getByText('已调用')).toBeTruthy();
       expect(container.querySelector('img')?.getAttribute('src')).toBe(ROOT_ICON);
-      fireEvent.click(screen.getByRole('button', { expanded: false }));
+      fireEvent.click(directiveToggle());
       expect(screen.getByText('v1')).toBeTruthy();
     },
   );
@@ -626,7 +633,7 @@ describe('GhostSummonCard(chip 形态)', () => {
       </GhostFulfillmentContext.Provider>,
     );
     expect(screen.getByText('Organization')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(directiveToggle());
     expect(screen.getByText('v2')).toBeTruthy();
   });
 
@@ -641,7 +648,7 @@ describe('GhostSummonCard(chip 形态)', () => {
       </GhostFulfillmentContext.Provider>,
     );
     expect(screen.getByText('已调用')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(directiveToggle());
     expect(screen.getByText('v2')).toBeTruthy();
   });
 
@@ -670,7 +677,7 @@ describe('GhostSummonCard(chip 形态)', () => {
     expect(screen.getByText('helper')).toBeTruthy();
     expect(screen.queryByText('Organization')).toBeNull();
     expect(screen.getByText('已调用')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(directiveToggle());
     expect(screen.getByText('Organization')).toBeTruthy();
   });
 
@@ -687,7 +694,7 @@ describe('GhostSummonCard(chip 形态)', () => {
     expect(screen.getByText('Organization')).toBeTruthy();
     expect(screen.queryByText('Root')).toBeNull();
     expect(screen.getByText('已调用')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(directiveToggle());
     expect(screen.getByText('Root')).toBeTruthy();
   });
   it('resolves an explicit root command without attributing an organization call to it', () => {
@@ -704,7 +711,7 @@ describe('GhostSummonCard(chip 形态)', () => {
     expect(screen.getByText('已调用')).toBeTruthy();
     expect(screen.getByText('Organization')).toBeTruthy();
     expect(screen.queryByText('Root')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(directiveToggle());
     expect(screen.getByText('v1')).toBeTruthy();
     expect(screen.getByText('Root')).toBeTruthy();
     rerender(
@@ -744,7 +751,7 @@ describe('GhostSummonCard(chip 形态)', () => {
         }}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(directiveToggle());
     expect(screen.getByText('v2.0.0')).toBeTruthy();
   });
 
@@ -797,7 +804,7 @@ describe('GhostSummonCard(chip 形态)', () => {
     expect(container.querySelector('.summon-seal-spin')).toBeNull();
     expect(container.querySelector('svg.lucide-check')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(directiveToggle());
     expect(screen.getByText('发送给 Agent 的 Cindy 能力路由')).toBeTruthy();
     expect(screen.getByText('cindy_ios_simulator')).toBeTruthy();
     expect(screen.getByText(/不要通过 ghost_call 调用/)).toBeTruthy();
@@ -901,7 +908,7 @@ describe('GhostSummonCard(chip 形态)', () => {
 
   it('keeps transparency: expanding reveals the $command badge and directive text', () => {
     render(<GhostSummonCard directive={commandDirective} messageClientId="m1" />);
-    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(directiveToggle());
     // $指令 徽章 + 指令原文里的注入值,至少各出现一次。
     expect(screen.getAllByText('$xd-feishu').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('追加给模型的指令')).toBeTruthy();

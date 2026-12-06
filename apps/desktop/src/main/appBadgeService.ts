@@ -53,9 +53,10 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
     if (!isDataOwnerPushStamp(snapshot)) {
       throwIpcError('INVALID_PARAMS', 'App attention snapshot requires an owner stamp');
     }
-    const { count, sessionIds } = snapshot as typeof snapshot & {
+    const { count, sessionIds, windowsHasNewAttention } = snapshot as typeof snapshot & {
       count?: unknown;
       sessionIds?: unknown;
+      windowsHasNewAttention?: unknown;
     };
     if (
       typeof count !== 'number' ||
@@ -64,6 +65,9 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
       count > MAX_SNAPSHOT_SESSION_IDS
     ) {
       throwIpcError('INVALID_PARAMS', 'App attention count exceeds the supported inventory range');
+    }
+    if (windowsHasNewAttention !== undefined && typeof windowsHasNewAttention !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'Windows new attention must be a boolean');
     }
     if (!Array.isArray(sessionIds) || sessionIds.length > MAX_SNAPSHOT_SESSION_IDS) {
       throwIpcError('INVALID_PARAMS', 'App attention snapshot requires session IDs');
@@ -92,7 +96,11 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
     projectedAttentionCount = count;
     // 曾进入普通目录的任务始终归投影管理，删除/断连后不能被旧通知重新计入。
     for (const sessionId of uniqueSessionIds) projectedSessionIds.add(sessionId);
-    if (getAttentionCount() !== previousCount) applyBadge();
+    const supportsTaskbarFlash = process.platform === 'win32' || process.platform === 'linux';
+    const flash = supportsTaskbarFlash && (windowsHasNewAttention ?? count > previousCount);
+    if (count !== previousCount || (count > 0 && flash)) {
+      applyBadge(count === 0 || flash);
+    }
   });
   ipcMain.handle(
     'notification:mark-session-attention',
@@ -130,8 +138,10 @@ export function clearSessionAttention(
   if (
     hadAppBadgeAttention &&
     (projectedAttentionCount === null || !projectedSessionIds.has(sessionId))
-  )
-    applyBadge();
+  ) {
+    // 清除只会减少未读：仍有未读时只更新数字，不重新闪烁；归零时才停止闪烁。
+    applyBadge(getAttentionCount() === 0);
+  }
   onSessionAttentionCleared?.(sessionId, intent);
   broadcastSessionAttentionCleared(sessionId, intent);
 }
@@ -170,13 +180,64 @@ export function hasSessionAttention(sessionId: string): boolean {
   return attentionSessionIds.has(sessionId);
 }
 
-function applyBadge(): void {
+function applyBadge(updateFlash = true): void {
   const count = getAttentionCount();
   if (process.platform === 'win32') {
-    applyWindowsBadge(count);
+    applyWindowsBadge(count, updateFlash);
+    return;
+  }
+  if (process.platform === 'linux') {
+    applyLinuxBadge(count, updateFlash);
     return;
   }
   applyCountBadge(count);
+}
+
+/**
+ * GNOME Shell turns window urgency into its own "<app> is ready" banner, which would
+ * duplicate Cindy's message notification. Other desktops only highlight the taskbar entry,
+ * matching Windows, so only they get the attention flash; the badge count is set everywhere.
+ */
+function linuxUrgencyStaysInTaskbar(env: NodeJS.ProcessEnv = process.env): boolean {
+  const desktops = `${env.XDG_CURRENT_DESKTOP ?? ''}:${env.XDG_SESSION_DESKTOP ?? ''}`.toLowerCase();
+  return !desktops.split(/[:;]/).some((name) => name === 'gnome' || name.endsWith('-gnome'));
+}
+
+function applyLinuxBadge(count: number, updateFlash = true): void {
+  try {
+    // Uses Unity LauncherEntry D-Bus API on supported Linux desktops (Ubuntu GNOME, KDE Plasma, etc.);
+    // returns false silently on unsupported desktops.
+    app.setBadgeCount?.(count);
+  } catch (err) {
+    log.warn('[app-badge] setBadgeCount failed:', err);
+  }
+
+  if (!updateFlash || !linuxUrgencyStaysInTaskbar()) return;
+  const win = getWindow?.();
+  if (!win || win.isDestroyed() || typeof win.flashFrame !== 'function') return;
+  try {
+    if (count > 0) {
+      // Match Windows FLASHW_TIMERNOFG: avoid raising urgency while the window is already focused.
+      if (typeof win.isFocused === 'function' && win.isFocused()) return;
+      win.flashFrame(true);
+    } else {
+      win.flashFrame(false);
+    }
+  } catch (err) {
+    log.warn('[app-badge] linux flashFrame failed:', err);
+  }
+}
+
+/** Clear Linux taskbar urgency when the main window regains focus (keeping the badge count intact). */
+export function clearLinuxAttentionFlash(): void {
+  if (process.platform !== 'linux') return;
+  const win = getWindow?.();
+  if (!win || win.isDestroyed() || typeof win.flashFrame !== 'function') return;
+  try {
+    win.flashFrame(false);
+  } catch (err) {
+    log.warn('[app-badge] linux clear flashFrame failed:', err);
+  }
 }
 
 function applyCountBadge(count: number): void {

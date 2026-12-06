@@ -1,5 +1,5 @@
 export type RemoteScheduleStatus = 'active' | 'paused' | 'expired';
-export type RemoteScheduleAgentKind = 'claude-code' | 'codex' | 'pi';
+export type RemoteScheduleAgentKind = 'claude-code' | 'codex' | 'pi' | 'acp';
 export type RemoteScheduleWorkspaceKind = 'project' | 'dialogue';
 export type RemoteScheduleRunStatus = 'running' | 'success' | 'failed' | 'aborted' | 'interrupted' | 'skipped';
 export type RemoteScheduleExecutionMode = 'agent' | 'script';
@@ -10,6 +10,21 @@ export interface RemoteScheduleNotifyConfig {
   desktop?: boolean;
   feishu?: boolean;
   wecomGroup?: boolean;
+}
+
+export interface ScheduleGroupDeliveryTarget {
+  id: string;
+  name: string;
+  assistantEnabled: boolean;
+  eligibleBuddies: Array<{ botId: string; name: string }>;
+}
+
+export interface RemoteScheduleGroupDelivery {
+  groupId: string;
+  threadRootId?: string;
+  sender: 'assistant' | 'bot';
+  botId?: string;
+  groupName?: string;
 }
 
 export interface RemoteScheduleWriteInput {
@@ -44,6 +59,8 @@ export interface RemoteScheduleWriteInput {
   agentDeviceId?: string | null;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
+  /** Optional smart route id; null clears on update, omitted preserves / unused on older hosts. */
+  modelGroup?: string | null;
   workspaceKind?: RemoteScheduleWorkspaceKind;
   workingDir?: string;
   useWorktree: boolean;
@@ -51,6 +68,7 @@ export interface RemoteScheduleWriteInput {
   persistentSession?: boolean;
   silentWhenIdle?: boolean;
   preRunHook?: { command: string; timeoutMs?: number } | null;
+  groupDelivery?: RemoteScheduleGroupDelivery | null;
   notify: RemoteScheduleNotifyConfig;
 }
 
@@ -122,6 +140,8 @@ export interface RemoteSchedule {
   agentDeviceId?: string;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
+  /** Optional smart route id; null clears on update, omitted preserves / unused on older hosts. */
+  modelGroup?: string | null;
   workspaceKind?: RemoteScheduleWorkspaceKind;
   workingDir?: string;
   useWorktree?: boolean;
@@ -129,6 +149,7 @@ export interface RemoteSchedule {
   persistentSession?: boolean;
   silentWhenIdle?: boolean;
   preRunHook?: { command: string; timeoutMs?: number } | null;
+  groupDelivery?: RemoteScheduleGroupDelivery | null;
   notify?: RemoteScheduleNotifyConfig;
   status: RemoteScheduleStatus;
   createdAt?: RemoteTimestamp;
@@ -137,6 +158,18 @@ export interface RemoteSchedule {
   lastFinishedAt?: RemoteTimestamp;
   nextFireAt?: RemoteTimestamp;
   expireAt?: RemoteTimestamp;
+  /**
+   * Opt-in tunnel list projection marker (`maker:schedule:list` with `{ summaryOnly: true }`).
+   * When true, heavy fields (`prompt`, `preRunHook`, execution/model/notify config) were omitted
+   * before tunnel serialization; callers must hydrate via `maker:schedule:get(id)` before editing
+   * or showing full configuration. Older hosts omit this flag and return full schedules.
+   */
+  summaryOnly?: true;
+}
+
+export interface RemoteScheduleListOptions {
+  sessionBindings?: boolean;
+  summaryOnly?: boolean;
 }
 
 export interface RemoteScheduleRun {
@@ -153,7 +186,16 @@ export interface RemoteScheduleRun {
   /** Lightweight host projection of preRunHookResult.missingPlugin. */
   missingPlugin?: unknown;
   prCheckDiagnosis?: unknown;
-  preRunHookResult?: { decision?: string; checkSucceeded?: boolean; stderr?: string; prCheckDiagnosis?: unknown; missingPlugin?: unknown };
+  /** Lightweight host projection of preRunHookResult.transientQuiet (24h quiet window). */
+  preRunTransientQuiet?: true;
+  preRunHookResult?: {
+    decision?: string;
+    checkSucceeded?: boolean;
+    transientQuiet?: boolean;
+    stderr?: string;
+    prCheckDiagnosis?: unknown;
+    missingPlugin?: unknown;
+  };
   resultText?: string;
   costUsd?: number;
   estimatedValueUsd?: number;
@@ -162,6 +204,7 @@ export interface RemoteScheduleRun {
   estimatedValueAmounts?: RemoteScheduleRunMoney[];
   costAttribution?: 'exact' | 'direct' | 'mixed' | 'zero' | 'unavailable' | 'legacy';
   readAt?: RemoteTimestamp;
+  groupNeedsConfirmation?: boolean;
 }
 
 export interface RemoteScheduleRunMoney {

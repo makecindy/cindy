@@ -16,14 +16,16 @@ import { ProjectsSection, type ProjectsSectionProps } from '../features/cc-agent
 import { useConversationSearch } from '../features/cc-agent/sidebar/ConversationSearchBox';
 import { SidebarInlineSearch } from '../features/cc-agent/sidebar/SidebarInlineSearch';
 import { ConfirmDialogProvider, useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { markProjectLocated } from '@/state/pendingProjectFocus';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-// The teammate data adapter owns auth/presence. This fixture exercises task mode switching.
-vi.mock('@/features/bots/useTeammateInboxEntries', () => ({ useTeammateInboxEntries: () => [] }));
-vi.mock('@/components/ui/tooltip', () => ({ Tip: ({ children }: { children: ReactNode }) => children }));
+vi.mock('@/components/ui/tooltip', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/ui/tooltip')>(),
+  Tip: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock('@/features/device-link/useMachineSwitcher', () => ({ useEffectiveSelectedMachineId: () => 'all' }));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
 vi.mock('@/hooks/useSidebarCardMode', () => ({ useSidebarMainViewMode: () => ({ mode: 'text' }) }));
@@ -65,12 +67,13 @@ function props(groupDevice: boolean): ProjectsSectionProps {
     filter: {
       creators: 'all', creatorOptions: [], toggleCreator: vi.fn(), setCreatorsAll: vi.fn(), setCreatorsNone: vi.fn(),
       hideAutomations: false, setHideAutomations: vi.fn(),
-      groupBy: 'project', groupDialogue: true, groupAutomation: false, groupDevice, sortBy: 'recency',
+      hideTaskCreated: false, setHideTaskCreated: vi.fn(),
+      groupBy: 'project', groupDialogue: true, groupAutomation: false, groupPlugin: true, groupDevice, sortBy: 'recency',
       pinnedSortBy: 'manual', setPinnedSortBy: vi.fn(),
       projectOrder: 'activity', manualProjectOrder: [], projects: 'all', status: 'active', isFilterActive: false,
       projectsAsSet: null, isSessionContentFiltered: false, vendor: 'all', lastActivity: 'all', manualPinnedOrder: [],
       setStatus: vi.fn(), toggleProject: vi.fn(), ensureProjectIncluded: vi.fn(), setProjectsAll: vi.fn(), gc: vi.fn(),
-      setVendor: vi.fn(), setLastActivity: vi.fn(), setGroupBy: vi.fn(), setGroupDialogue: vi.fn(), setGroupAutomation: vi.fn(), setGroupDevice: vi.fn(),
+      setVendor: vi.fn(), toggleVendor: vi.fn(), setLastActivity: vi.fn(), setGroupBy: vi.fn(), setGroupDialogue: vi.fn(), setGroupAutomation: vi.fn(), setGroupPlugin: vi.fn(), setGroupDevice: vi.fn(),
       setSortBy: vi.fn(), setProjectOrder: vi.fn(), resetContentFilters: vi.fn(), setManualProjectOrder: vi.fn(),
       setManualPinnedOrder: vi.fn(), promotePin: vi.fn(), removePin: vi.fn(),
     },
@@ -131,6 +134,33 @@ it('skips an untouched project subtree on a title patch and still updates its re
   expectLamp(header(), 'needs-interaction');
   act(() => clearRemoteSessionActivity());
   expectLamp(header(), null);
+});
+
+// Command palette Enter / project links scroll the sidebar to a project; the header then
+// borrows its hover tint for 1.2s, matching the chat message jump locator. Gap: no test
+// covered what the user sees after locating. Minimal input: two one-row projects, locate
+// the second, locate it again mid-flash. Unit, fake timers: real ProjectsSection ->
+// ProjectHeader and the real locate store; only the target header re-renders lit.
+it('lights only the located project header, restarts on a repeat locate and clears after 1.2s', () => {
+  vi.useFakeTimers();
+  const p = props(false);
+  p.projects = groupSessions(remoteSessions().slice(0, 2).map((s, i) => ({
+    ...s, workingDir: `/project-${i}`, workspaceKind: 'project' as const,
+    userSendAt: s.updatedAt, _count: { messages: 1 },
+  }))).projects;
+  p.allKnownProjects = p.projects;
+  render(<ProjectsSection {...p} />);
+  const lit = () => p.projects.map((project) => screen.getByText(project.displayName)
+    .closest('[data-project-header]')!.classList.contains('bg-sidebar-item-hover'));
+  expect(lit()).toEqual([false, false]);
+  act(() => markProjectLocated(p.projects[1].projectKey));
+  expect(lit()).toEqual([false, true]);
+  act(() => { vi.advanceTimersByTime(600); });
+  act(() => markProjectLocated(p.projects[1].projectKey));
+  act(() => { vi.advanceTimersByTime(1199); });
+  expect(lit()).toEqual([false, true]);
+  act(() => { vi.advanceTimersByTime(1); });
+  expect(lit()).toEqual([false, false]);
 });
 
 function activity(phase: typeof phases[number]) {
@@ -357,10 +387,10 @@ describe('Sidebar group context menus', () => {
     p.allKnownProjects = p.projects;
     p.allProjectKeysForOrder = p.projects.map((project) => project.projectKey);
     const onSidebarContextMenu = vi.fn();
-    render(<div onContextMenu={onSidebarContextMenu}>
+    render(<ConfirmDialogProvider><div onContextMenu={onSidebarContextMenu}>
       <ProjectsSection {...p} />
       <span>Sidebar blank area</span>
-    </div>);
+    </div></ConfirmDialogProvider>);
     const header = screen.getByText('settings.cindyMake.title').closest<HTMLElement>('[role="button"]')!;
     const event = createEvent.contextMenu(header);
     fireEvent(header, event);
@@ -467,10 +497,13 @@ function groupHeader(root: HTMLElement = document.body) {
 }
 function deviceHeader(name: string) { return screen.getByText(name).closest('button')!; }
 function expectLamp(header: Element, phase: typeof phases[number] | null) {
-  expect(Boolean(header.querySelector('.session-status-breathing'))).toBe(phase === 'running');
+  const runningIndicator = '[data-sidebar-right-status="running"], .session-status-breathing';
+  expect(Boolean(header.querySelector(runningIndicator))).toBe(phase === 'running');
   for (const tone of ['awaiting', 'error', 'done']) {
     const expected = phase === 'needs-interaction' ? 'awaiting' : phase === 'completed' ? 'done' : phase;
-    expect(Boolean(header.querySelector(`[class*="--card-status-${tone}"], [data-sidebar-right-status="${tone}"]`))).toBe(tone === expected);
+    // All collapsed sidebar headers (project, session group, device) share SidebarRightStatusIndicator
+    // so every status dot keeps the same size and right-slot contract.
+    expect(Boolean(header.querySelector(`[data-sidebar-right-status="${tone}"]`))).toBe(tone === expected);
   }
 }
 

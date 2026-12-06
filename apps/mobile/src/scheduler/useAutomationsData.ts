@@ -1,0 +1,1069 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
+import {
+  DELETE_PREVIEW_RUN_LIMIT,
+  buildScheduleDeletePreview,
+  buildScheduleDeleteTarget,
+  isProjectAutomationSchedule,
+  type ScheduleDeletePreview,
+  type ScheduleDeleteTarget,
+} from '@cindy/maker-shared/schedule-delete';
+import {
+  buildSchedulePauseConfirmation,
+  normalizeScheduleInflightCount,
+  normalizeScheduleList,
+  normalizeScheduleRuns,
+  type SchedulePauseConfirmation,
+} from '@cindy/maker-shared/schedule-model';
+import type {
+  RemoteSchedule,
+  RemoteScheduleRun,
+  RemoteScheduleWriteInput,
+} from '@cindy/maker-shared/schedule-types';
+import { useAuth } from '@/auth/AuthContext';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
+import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { formatRemoteError } from '@/device-link/remoteStatus';
+import { useDeviceManagement } from '@/device-link/useDeviceManagement';
+import { automationsPresentationLocalizer } from './automationsLocalizer';
+import {
+  applyTimingPatchToSchedule,
+  automationItemKey,
+  type AutomationHostTarget,
+  type HostedAutomationItem,
+} from './automationsModel';
+import { remoteScheduleEventStore, type RemoteScheduleTimingPatch } from './remoteScheduleEvents';
+
+/** Keep initial run-history fetch compact for high-frequency heartbeat automations. */
+export const INITIAL_RUNS_LIMIT = 15;
+export const RUNS_PAGE_STEP = 25;
+export const MAX_RUNS_LIMIT = 100;
+
+/** Bound per-session detail and run-history caches so browsing 1,000+ automations stays O(1) memory. */
+const MAX_CACHED_DETAILS = 24;
+const MAX_CACHED_RUN_HISTORIES = 16;
+
+/** Coalesce bursty per-device schedule list mutation events (e.g. concurrent PR heartbeats). */
+const EVENT_LIST_REFRESH_DEBOUNCE_MS = 1_200;
+
+/**
+ * Cap how long the pull-to-refresh spinner waits on slow devices.
+ * Fast devices paint immediately; slow devices continue syncing non-blockingly in the
+ * background via `loadingDevices` once the spinner retracts.
+ */
+export const REFRESH_SPINNER_MAX_MS = 2_000;
+
+export interface DeviceAutomationsState {
+  schedules: RemoteSchedule[];
+  loading: boolean;
+  loadedOnce: boolean;
+  error: string | null;
+}
+
+export interface AutomationDetailState {
+  schedule: RemoteSchedule | null;
+  loading: boolean;
+  error: string | null;
+}
+
+export interface AutomationRunsState {
+  runs: RemoteScheduleRun[];
+  loading: boolean;
+  loadingMore: boolean;
+  error: string | null;
+  limit: number;
+  hasMore: boolean;
+}
+
+export interface AutomationDeletePreviewResult {
+  target: ScheduleDeleteTarget;
+  preview: ScheduleDeletePreview;
+}
+
+export type PauseToggleResult =
+  | { status: 'done' }
+  | { status: 'confirm'; confirmation: SchedulePauseConfirmation };
+
+interface CachedDeviceItemsEntry {
+  deviceName: string;
+  online: boolean;
+  schedules: RemoteSchedule[];
+  timings: ReadonlyMap<string, RemoteScheduleTimingPatch>;
+  items: HostedAutomationItem[];
+}
+
+const timingsMapIds = new WeakMap<ReadonlyMap<string, RemoteScheduleTimingPatch>, number>();
+let nextTimingsMapId = 1;
+
+function getTimingsMapId(map: ReadonlyMap<string, RemoteScheduleTimingPatch>): number {
+  let id = timingsMapIds.get(map);
+  if (id === undefined) {
+    id = nextTimingsMapId++;
+    timingsMapIds.set(map, id);
+  }
+  return id;
+}
+
+function subscribeScheduleStore(listener: () => void): () => void {
+  return remoteScheduleEventStore.subscribe(listener);
+}
+
+function upsertBoundedRecord<T>(
+  prev: Record<string, T>,
+  key: string,
+  value: T,
+  maxEntries: number,
+): Record<string, T> {
+  const next: Record<string, T> = {};
+  for (const existingKey of Object.keys(prev)) {
+    if (existingKey !== key) next[existingKey] = prev[existingKey]!;
+  }
+  next[key] = value;
+  const keys = Object.keys(next);
+  if (keys.length > maxEntries) {
+    const excess = keys.length - maxEntries;
+    for (let i = 0; i < excess; i += 1) {
+      delete next[keys[i]!];
+    }
+  }
+  return next;
+}
+
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const value of a) {
+    if (!b.has(value)) return false;
+  }
+  return true;
+}
+
+function normalizeSingleSchedule(raw: unknown): RemoteSchedule | null {
+  const normalized = normalizeScheduleList(raw ? [raw] : [])[0];
+  if (!normalized) return null;
+  if (!normalized.summaryOnly) return normalized;
+  const full = { ...normalized };
+  delete full.summaryOnly;
+  return full;
+}
+
+/**
+ * Multi-computer automations data & mutations controller.
+ *
+ * - Reads `maker:schedule:list` with opt-in `{ summaryOnly: true }` in parallel across online
+ *   controllable computers so thousands of automations stay well below the 4 MiB tunnel frame
+ *   limit (older desktop hosts ignore the option and return full schedules transparently).
+ * - Progressive non-blocking multi-device loading: fast devices render immediately without
+ *   waiting for slow/unreachable peers; pull-to-refresh releases within `REFRESH_SPINNER_MAX_MS`
+ *   while slow devices keep syncing in the background and failed devices can be retried individually.
+ * - Hydrates full schedule configuration (`prompt`, `preRunHook`, `notify`, etc.) on demand via
+ *   `maker:schedule:get` when opening detail or editing a projected summary item.
+ * - Coalesces bursty `remoteScheduleEventStore` list events per device and deduplicates
+ *   overlapping silent loads so high-frequency PR heartbeat schedules never flood the tunnel.
+ * - Loads run history on demand with incremental pagination (`INITIAL_RUNS_LIMIT` -> `MAX_RUNS_LIMIT`).
+ * - Guards every async continuation with auth owner + generation checks.
+ */
+export function useAutomationsData(focused: boolean) {
+  const auth = useAuth();
+  const {
+    invoke,
+    openLink,
+    subscribe,
+    unsubscribe,
+    getPresenceAvailability,
+    presenceVersion,
+    connectionEpoch,
+  } = useDeviceLink();
+  const devicesState = useDeviceManagement(auth.apiFetch, focused);
+
+  const targets = useMemo<AutomationHostTarget[]>(() => {
+    return devicesState.devices
+      .filter((device) => device.remoteControlEnabled && !device.isSelf && !isMobilePlatform(device.platform))
+      .map((device) => {
+        const presence = getPresenceAvailability(device.deviceId);
+        const online = presence === null ? Boolean(device.online) : presence;
+        return {
+          deviceId: device.deviceId,
+          deviceName: device.name,
+          online,
+        };
+      });
+  }, [devicesState.devices, getPresenceAvailability, presenceVersion]);
+
+  const targetSignature = useMemo(
+    () => targets.map((t) => `${t.deviceId}:${t.online ? '1' : '0'}`).join('|'),
+    [targets],
+  );
+
+  // Track only list/timing versions here; run-history refreshes subscribe per selected device
+  // inside AutomationsScreen so bursts on other computers never re-render the directory.
+  const listEventKey = useSyncExternalStore(
+    subscribeScheduleStore,
+    () => targets
+      .map((t) => {
+        const snap = remoteScheduleEventStore.getSnapshot(t.deviceId);
+        return `${t.deviceId}:${snap.scheduleListVersion}:${getTimingsMapId(snap.scheduleTimings)}`;
+      })
+      .join('|'),
+    () => '',
+  );
+
+  const [byDevice, setByDevice] = useState<Record<string, DeviceAutomationsState>>({});
+  const [detailByKey, setDetailByKey] = useState<Record<string, AutomationDetailState>>({});
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [runsByKey, setRunsByKey] = useState<Record<string, AutomationRunsState>>({});
+
+  const ownerRef = useRef(getMobileAuthOwner());
+  const mountedRef = useRef(true);
+  const deviceLoadGenRef = useRef(new Map<string, number>());
+  const inFlightDeviceLoadsRef = useRef(new Set<string>());
+  const pendingSilentReloadRef = useRef(new Set<string>());
+  const eventDebounceTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const lastListEventVersionRef = useRef(new Map<string, number>());
+  const detailLoadGenRef = useRef(new Map<string, number>());
+  const inFlightDetailRef = useRef(new Map<string, Promise<RemoteSchedule | null>>());
+  const runsLimitByKeyRef = useRef(new Map<string, number>());
+  const runsLoadGenRef = useRef(new Map<string, number>());
+  const inFlightLoadMoreKeysRef = useRef(new Set<string>());
+  const deviceItemsCacheRef = useRef(new Map<string, CachedDeviceItemsEntry>());
+  const fetchedEpochByDeviceRef = useRef(new Map<string, number>());
+  const topicSubscriptionsRef = useRef(new Map<string, () => void>());
+  const prevRunningKeysRef = useRef<ReadonlySet<string>>(new Set());
+
+  useEffect(() => {
+    const subs = topicSubscriptionsRef.current;
+    return () => {
+      for (const stop of subs.values()) {
+        stop();
+      }
+      subs.clear();
+    };
+  }, [auth.accountGeneration, subscribe, unsubscribe]);
+
+  useEffect(() => {
+    ownerRef.current = getMobileAuthOwner();
+    mountedRef.current = true;
+    const debounceTimers = eventDebounceTimersRef.current;
+    const inFlightDeviceLoads = inFlightDeviceLoadsRef.current;
+    const pendingSilentReloads = pendingSilentReloadRef.current;
+    const inFlightDetails = inFlightDetailRef.current;
+    const inFlightLoadMoreKeys = inFlightLoadMoreKeysRef.current;
+    const fetchedEpochs = fetchedEpochByDeviceRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const timer of debounceTimers.values()) {
+        clearTimeout(timer);
+      }
+      debounceTimers.clear();
+      inFlightDeviceLoads.clear();
+      pendingSilentReloads.clear();
+      inFlightDetails.clear();
+      inFlightLoadMoreKeys.clear();
+      fetchedEpochs.clear();
+    };
+  }, [auth.accountGeneration]);
+
+  const isCurrent = useCallback(
+    () => mountedRef.current && isMobileAuthOwnerCurrent(ownerRef.current),
+    [],
+  );
+
+  const makeTransport = useCallback(
+    (deviceId: string) =>
+      createMobileMakerTransport({
+        deviceId,
+        invoke,
+        isCurrent,
+      }),
+    [invoke, isCurrent],
+  );
+
+  const setKeyBusy = useCallback((key: string, busy: boolean) => {
+    setBusyKeys((prev) => {
+      const next = new Set(prev);
+      if (busy) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+
+  const loadDeviceSchedules = useCallback(
+    async (
+      deviceId: string,
+      opts: { silent?: boolean; coalesce?: boolean; showSyncing?: boolean } = {},
+    ) => {
+      // Clear any pending debounced reload for this device since we are loading now.
+      const pendingTimer = eventDebounceTimersRef.current.get(deviceId);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        eventDebounceTimersRef.current.delete(deviceId);
+      }
+
+      // Deduplicate overlapping background/event reloads per device: queue at most one follow-up.
+      if (opts.coalesce && inFlightDeviceLoadsRef.current.has(deviceId)) {
+        pendingSilentReloadRef.current.add(deviceId);
+        return;
+      }
+
+      const nextGen = (deviceLoadGenRef.current.get(deviceId) ?? 0) + 1;
+      deviceLoadGenRef.current.set(deviceId, nextGen);
+      inFlightDeviceLoadsRef.current.add(deviceId);
+
+      const exposeLoading = !opts.silent || Boolean(opts.showSyncing);
+      if (exposeLoading) {
+        setByDevice((prev) => ({
+          ...prev,
+          [deviceId]: {
+            schedules: prev[deviceId]?.schedules ?? [],
+            loading: true,
+            loadedOnce: prev[deviceId]?.loadedOnce ?? false,
+            error: null,
+          },
+        }));
+      }
+
+      try {
+        await openLink(deviceId);
+        if (!isCurrent() || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
+        const maker = makeTransport(deviceId);
+        const raw = await maker.schedule.list(undefined, { summaryOnly: true });
+        if (!isCurrent() || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
+        const schedules = normalizeScheduleList(raw);
+        setByDevice((prev) => ({
+          ...prev,
+          [deviceId]: {
+            schedules,
+            loading: false,
+            loadedOnce: true,
+            error: null,
+          },
+        }));
+      } catch (err) {
+        if (!isCurrent() || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
+        setByDevice((prev) => ({
+          ...prev,
+          [deviceId]: {
+            schedules: prev[deviceId]?.schedules ?? [],
+            loading: false,
+            loadedOnce: prev[deviceId]?.loadedOnce ?? false,
+            error: formatRemoteError(err),
+          },
+        }));
+      } finally {
+        if (deviceLoadGenRef.current.get(deviceId) === nextGen) {
+          inFlightDeviceLoadsRef.current.delete(deviceId);
+          if (pendingSilentReloadRef.current.delete(deviceId) && isCurrent()) {
+            void loadDeviceSchedules(deviceId, { silent: true, coalesce: true });
+          }
+        }
+      }
+    },
+    [isCurrent, makeTransport, openLink],
+  );
+
+  const scheduleDebouncedDeviceReload = useCallback(
+    (deviceId: string) => {
+      if (inFlightDeviceLoadsRef.current.has(deviceId)) {
+        pendingSilentReloadRef.current.add(deviceId);
+        return;
+      }
+      if (eventDebounceTimersRef.current.has(deviceId)) return;
+      const timer = setTimeout(() => {
+        eventDebounceTimersRef.current.delete(deviceId);
+        if (!isCurrent()) return;
+        void loadDeviceSchedules(deviceId, { silent: true, coalesce: true });
+      }, EVENT_LIST_REFRESH_DEBOUNCE_MS);
+      eventDebounceTimersRef.current.set(deviceId, timer);
+    },
+    [isCurrent, loadDeviceSchedules],
+  );
+
+  // Hold our own focused `sessions` topic subscription per online computer so the host
+  // delivers `maker:schedule:event` pushes even when Automations is opened directly without
+  // the Home screen mounted. Diff per device to avoid churning untouched peers on presence flaps.
+  useEffect(() => {
+    const subs = topicSubscriptionsRef.current;
+    if (!focused) {
+      for (const stop of subs.values()) {
+        stop();
+      }
+      subs.clear();
+      for (const timer of eventDebounceTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      eventDebounceTimersRef.current.clear();
+      return;
+    }
+    const onlineIds = new Set<string>();
+    for (const target of targets) {
+      if (target.online) onlineIds.add(target.deviceId);
+    }
+    for (const [deviceId, stop] of subs.entries()) {
+      if (!onlineIds.has(deviceId)) {
+        stop();
+        subs.delete(deviceId);
+      }
+    }
+    for (const deviceId of onlineIds) {
+      if (subs.has(deviceId)) continue;
+      subs.set(
+        deviceId,
+        startFocusedTopicSubscription({
+          deviceId,
+          owner: `automations:${deviceId}`,
+          topic: 'sessions',
+          subscribe,
+          unsubscribe,
+        }),
+      );
+    }
+    // Intentionally keyed on focused + targetSignature + subscribe/unsubscribe to diff only membership/online changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focused, targetSignature, subscribe, unsubscribe]);
+
+  // Initial & presence/connection-driven fetch across online computers independently.
+  // Clear fetched-epoch markers when leaving the screen so re-entering refreshes fresh data,
+  // while avoiding redundant fan-out reloads on already-loaded peers when another peer flaps online.
+  useEffect(() => {
+    if (!focused) {
+      fetchedEpochByDeviceRef.current.clear();
+      return;
+    }
+    const onlineIds = new Set<string>();
+    const validIds = new Set<string>();
+    for (const target of targets) {
+      validIds.add(target.deviceId);
+      if (target.online) onlineIds.add(target.deviceId);
+    }
+    for (const trackedId of fetchedEpochByDeviceRef.current.keys()) {
+      if (!onlineIds.has(trackedId)) fetchedEpochByDeviceRef.current.delete(trackedId);
+    }
+    setByDevice((prev) => {
+      const next: Record<string, DeviceAutomationsState> = {};
+      let pruned = false;
+      for (const [id, value] of Object.entries(prev)) {
+        if (validIds.has(id)) next[id] = value;
+        else pruned = true;
+      }
+      return pruned ? next : prev;
+    });
+    for (const target of targets) {
+      if (!target.online) continue;
+      if (fetchedEpochByDeviceRef.current.get(target.deviceId) === connectionEpoch) {
+        continue;
+      }
+      fetchedEpochByDeviceRef.current.set(target.deviceId, connectionEpoch);
+      const existing = byDevice[target.deviceId];
+      void loadDeviceSchedules(target.deviceId, {
+        silent: Boolean(existing?.loadedOnce),
+        coalesce: true,
+      });
+    }
+    // Intentionally keyed on targetSignature + connectionEpoch + focused to avoid re-fetching on every state change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focused, targetSignature, connectionEpoch]);
+
+  // Event-driven single-device list refresh when host emits schedule list mutations (coalesced).
+  useEffect(() => {
+    if (!focused) return;
+    for (const target of targets) {
+      if (!target.online) continue;
+      const snap = remoteScheduleEventStore.getSnapshot(target.deviceId);
+      const prevVersion = lastListEventVersionRef.current.get(target.deviceId);
+      if (prevVersion === undefined) {
+        lastListEventVersionRef.current.set(target.deviceId, snap.scheduleListVersion);
+        continue;
+      }
+      if (snap.scheduleListVersion !== prevVersion) {
+        lastListEventVersionRef.current.set(target.deviceId, snap.scheduleListVersion);
+        scheduleDebouncedDeviceReload(target.deviceId);
+      }
+    }
+  }, [focused, listEventKey, scheduleDebouncedDeviceReload, targets]);
+
+  const refresh = useCallback(
+    async (targetDeviceId?: string) => {
+      setRefreshing(true);
+      devicesState.refresh();
+      const onlineTargets = targets.filter(
+        (t) => t.online && (!targetDeviceId || t.deviceId === targetDeviceId),
+      );
+      let capTimer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        if (onlineTargets.length === 0) return;
+        const loads = onlineTargets.map((t) =>
+          loadDeviceSchedules(t.deviceId, { silent: true, showSyncing: true }),
+        );
+        // Never hold the pull-to-refresh spinner hostage to a single slow/unreachable computer.
+        await Promise.race([
+          Promise.allSettled(loads),
+          new Promise<void>((resolve) => {
+            capTimer = setTimeout(resolve, REFRESH_SPINNER_MAX_MS);
+          }),
+        ]);
+      } finally {
+        if (capTimer) clearTimeout(capTimer);
+        if (isCurrent()) setRefreshing(false);
+      }
+    },
+    [devicesState, isCurrent, loadDeviceSchedules, targets],
+  );
+
+  const retryFailedDevices = useCallback(
+    (scopeDeviceId?: string) => {
+      const failedTargets = targets.filter(
+        (t) =>
+          t.online &&
+          (!scopeDeviceId || t.deviceId === scopeDeviceId) &&
+          Boolean(byDevice[t.deviceId]?.error),
+      );
+      for (const target of failedTargets) {
+        void loadDeviceSchedules(target.deviceId, { silent: true, showSyncing: true });
+      }
+    },
+    [byDevice, loadDeviceSchedules, targets],
+  );
+
+  const loadScheduleDetail = useCallback(
+    async (
+      deviceId: string,
+      scheduleId: string,
+      opts: { force?: boolean; silent?: boolean } = {},
+    ): Promise<RemoteSchedule | null> => {
+      const key = automationItemKey(deviceId, scheduleId);
+      const existingPromise = inFlightDetailRef.current.get(key);
+      if (existingPromise && !opts.force) {
+        return existingPromise;
+      }
+
+      const nextGen = (detailLoadGenRef.current.get(key) ?? 0) + 1;
+      detailLoadGenRef.current.set(key, nextGen);
+
+      if (!opts.silent) {
+        setDetailByKey((prev) =>
+          upsertBoundedRecord(
+            prev,
+            key,
+            {
+              schedule: prev[key]?.schedule ?? null,
+              loading: true,
+              error: null,
+            },
+            MAX_CACHED_DETAILS,
+          ),
+        );
+      }
+
+      const task = (async (): Promise<RemoteSchedule | null> => {
+        try {
+          await openLink(deviceId);
+          if (!isCurrent() || detailLoadGenRef.current.get(key) !== nextGen) return null;
+          const maker = makeTransport(deviceId);
+          const raw = await maker.schedule.get(scheduleId);
+          if (!isCurrent() || detailLoadGenRef.current.get(key) !== nextGen) return null;
+          const schedule = normalizeSingleSchedule(raw);
+          setDetailByKey((prev) =>
+            upsertBoundedRecord(
+              prev,
+              key,
+              {
+                schedule,
+                loading: false,
+                error: null,
+              },
+              MAX_CACHED_DETAILS,
+            ),
+          );
+          return schedule;
+        } catch (err) {
+          if (!isCurrent() || detailLoadGenRef.current.get(key) !== nextGen) return null;
+          setDetailByKey((prev) =>
+            upsertBoundedRecord(
+              prev,
+              key,
+              {
+                schedule: prev[key]?.schedule ?? null,
+                loading: false,
+                error: formatRemoteError(err),
+              },
+              MAX_CACHED_DETAILS,
+            ),
+          );
+          return null;
+        } finally {
+          if (detailLoadGenRef.current.get(key) === nextGen) {
+            inFlightDetailRef.current.delete(key);
+          }
+        }
+      })();
+
+      inFlightDetailRef.current.set(key, task);
+      return task;
+    },
+    [isCurrent, makeTransport, openLink],
+  );
+
+  const cacheFullSchedule = useCallback((deviceId: string, raw: unknown) => {
+    const normalized = normalizeSingleSchedule(raw);
+    if (!normalized) return;
+    const key = automationItemKey(deviceId, normalized.id);
+    setDetailByKey((prev) =>
+      upsertBoundedRecord(
+        prev,
+        key,
+        {
+          schedule: normalized,
+          loading: false,
+          error: null,
+        },
+        MAX_CACHED_DETAILS,
+      ),
+    );
+  }, []);
+
+  // Project per-device arrays with referential caching so a slow peer resolving or
+  // emitting a timing update never recreates untouched peers' item references.
+  const items = useMemo<HostedAutomationItem[]>(() => {
+    const cache = deviceItemsCacheRef.current;
+    const activeIds = new Set<string>();
+    const out: HostedAutomationItem[] = [];
+
+    for (const target of targets) {
+      activeIds.add(target.deviceId);
+      const deviceState = byDevice[target.deviceId];
+      if (!deviceState || deviceState.schedules.length === 0) {
+        cache.delete(target.deviceId);
+        continue;
+      }
+      const timings = remoteScheduleEventStore.getSnapshot(target.deviceId).scheduleTimings;
+      const cached = cache.get(target.deviceId);
+      let projected: HostedAutomationItem[];
+      if (
+        cached &&
+        cached.deviceName === target.deviceName &&
+        cached.online === target.online &&
+        cached.schedules === deviceState.schedules &&
+        cached.timings === timings
+      ) {
+        projected = cached.items;
+      } else {
+        projected = deviceState.schedules.map((schedule) => ({
+          key: automationItemKey(target.deviceId, schedule.id),
+          deviceId: target.deviceId,
+          deviceName: target.deviceName,
+          online: target.online,
+          schedule: applyTimingPatchToSchedule(schedule, timings.get(schedule.id)),
+        }));
+        cache.set(target.deviceId, {
+          deviceName: target.deviceName,
+          online: target.online,
+          schedules: deviceState.schedules,
+          timings,
+          items: projected,
+        });
+      }
+      for (const item of projected) {
+        out.push(item);
+      }
+    }
+
+    for (const cachedId of cache.keys()) {
+      if (!activeIds.has(cachedId)) cache.delete(cachedId);
+    }
+    return out;
+    // listEventKey intentionally included so in-place timing patches re-project.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [byDevice, listEventKey, targets]);
+
+  const loadRuns = useCallback(
+    async (
+      deviceId: string,
+      scheduleId: string,
+      opts: { silent?: boolean; limit?: number; append?: boolean } = {},
+    ) => {
+      const key = automationItemKey(deviceId, scheduleId);
+      const resolvedLimit = Math.min(
+        MAX_RUNS_LIMIT,
+        opts.limit ?? runsLimitByKeyRef.current.get(key) ?? INITIAL_RUNS_LIMIT,
+      );
+      runsLimitByKeyRef.current.set(key, resolvedLimit);
+
+      const nextGen = (runsLoadGenRef.current.get(key) ?? 0) + 1;
+      runsLoadGenRef.current.set(key, nextGen);
+
+      if (opts.append) {
+        setRunsByKey((prev) =>
+          upsertBoundedRecord(
+            prev,
+            key,
+            {
+              runs: prev[key]?.runs ?? [],
+              loading: false,
+              loadingMore: true,
+              error: null,
+              limit: resolvedLimit,
+              hasMore: prev[key]?.hasMore ?? false,
+            },
+            MAX_CACHED_RUN_HISTORIES,
+          ),
+        );
+      } else if (!opts.silent) {
+        setRunsByKey((prev) =>
+          upsertBoundedRecord(
+            prev,
+            key,
+            {
+              runs: prev[key]?.runs ?? [],
+              loading: true,
+              loadingMore: false,
+              error: null,
+              limit: resolvedLimit,
+              hasMore: prev[key]?.hasMore ?? false,
+            },
+            MAX_CACHED_RUN_HISTORIES,
+          ),
+        );
+      }
+
+      try {
+        await openLink(deviceId);
+        if (!isCurrent() || runsLoadGenRef.current.get(key) !== nextGen) return;
+        const maker = makeTransport(deviceId);
+        const raw = await maker.schedule.listRuns(scheduleId, resolvedLimit);
+        if (!isCurrent() || runsLoadGenRef.current.get(key) !== nextGen) return;
+        const runs = normalizeScheduleRuns(raw);
+        const hasMore = runs.length >= resolvedLimit && resolvedLimit < MAX_RUNS_LIMIT;
+        setRunsByKey((prev) =>
+          upsertBoundedRecord(
+            prev,
+            key,
+            {
+              runs,
+              loading: false,
+              loadingMore: false,
+              error: null,
+              limit: resolvedLimit,
+              hasMore,
+            },
+            MAX_CACHED_RUN_HISTORIES,
+          ),
+        );
+      } catch (err) {
+        if (!isCurrent() || runsLoadGenRef.current.get(key) !== nextGen) return;
+        setRunsByKey((prev) =>
+          upsertBoundedRecord(
+            prev,
+            key,
+            {
+              runs: prev[key]?.runs ?? [],
+              loading: false,
+              loadingMore: false,
+              error: formatRemoteError(err),
+              limit: resolvedLimit,
+              hasMore: prev[key]?.hasMore ?? false,
+            },
+            MAX_CACHED_RUN_HISTORIES,
+          ),
+        );
+      }
+    },
+    [isCurrent, makeTransport, openLink],
+  );
+
+  const loadMoreRuns = useCallback(
+    async (deviceId: string, scheduleId: string) => {
+      const key = automationItemKey(deviceId, scheduleId);
+      if (inFlightLoadMoreKeysRef.current.has(key)) return;
+      const currentLimit = runsLimitByKeyRef.current.get(key) ?? INITIAL_RUNS_LIMIT;
+      if (currentLimit >= MAX_RUNS_LIMIT) return;
+      inFlightLoadMoreKeysRef.current.add(key);
+      const nextLimit = Math.min(MAX_RUNS_LIMIT, currentLimit + RUNS_PAGE_STEP);
+      try {
+        await loadRuns(deviceId, scheduleId, { limit: nextLimit, append: true });
+      } finally {
+        inFlightLoadMoreKeysRef.current.delete(key);
+      }
+    },
+    [loadRuns],
+  );
+
+  const toggleStatus = useCallback(
+    async (
+      item: HostedAutomationItem,
+      nextActive: boolean,
+      opts: { confirmed?: boolean } = {},
+    ): Promise<PauseToggleResult> => {
+      const { deviceId, schedule } = item;
+      const key = item.key;
+      setKeyBusy(key, true);
+      try {
+        await openLink(deviceId);
+        if (!isCurrent()) return { status: 'done' };
+        const maker = makeTransport(deviceId);
+        if (!nextActive && !opts.confirmed) {
+          const inflightRaw = await maker.schedule.getInflightCount(schedule.id).catch(() => 0);
+          if (!isCurrent()) return { status: 'done' };
+          const inflightCount = normalizeScheduleInflightCount(inflightRaw);
+          const confirmation = buildSchedulePauseConfirmation(
+            schedule,
+            inflightCount,
+            automationsPresentationLocalizer,
+          );
+          if (confirmation) {
+            return { status: 'confirm', confirmation };
+          }
+        }
+        const updated = nextActive
+          ? await maker.schedule.resume(schedule.id)
+          : await maker.schedule.pause(schedule.id);
+        if (isCurrent()) {
+          cacheFullSchedule(deviceId, updated);
+          await loadDeviceSchedules(deviceId, { silent: true });
+        }
+        return { status: 'done' };
+      } finally {
+        if (isCurrent()) setKeyBusy(key, false);
+      }
+    },
+    [cacheFullSchedule, isCurrent, loadDeviceSchedules, makeTransport, openLink, setKeyBusy],
+  );
+
+  const runNow = useCallback(
+    async (item: HostedAutomationItem): Promise<void> => {
+      const { deviceId, schedule } = item;
+      const key = item.key;
+      setKeyBusy(key, true);
+      try {
+        await openLink(deviceId);
+        if (!isCurrent()) return;
+        const maker = makeTransport(deviceId);
+        await maker.schedule.runNow(schedule.id);
+        if (isCurrent()) {
+          await Promise.all([
+            loadDeviceSchedules(deviceId, { silent: true }),
+            loadRuns(deviceId, schedule.id, { silent: true }),
+          ]);
+        }
+      } finally {
+        if (isCurrent()) setKeyBusy(key, false);
+      }
+    },
+    [isCurrent, loadDeviceSchedules, loadRuns, makeTransport, openLink, setKeyBusy],
+  );
+
+  const previewDelete = useCallback(
+    async (item: HostedAutomationItem): Promise<AutomationDeletePreviewResult> => {
+      const target = buildScheduleDeleteTarget(item.schedule);
+      await openLink(item.deviceId);
+      const maker = makeTransport(item.deviceId);
+      const [runsRaw, inflightRaw] = await Promise.all([
+        maker.schedule.listRuns(item.schedule.id, DELETE_PREVIEW_RUN_LIMIT).catch(() => []),
+        maker.schedule.getInflightCount(item.schedule.id).catch(() => 0),
+      ]);
+      const runs = normalizeScheduleRuns(runsRaw);
+      const inflightCount = normalizeScheduleInflightCount(inflightRaw);
+      const preview = buildScheduleDeletePreview(
+        runs,
+        inflightCount,
+        [],
+        item.schedule.targetSessionId,
+      );
+      return { target, preview };
+    },
+    [makeTransport, openLink],
+  );
+
+  const deleteAutomation = useCallback(
+    async (item: HostedAutomationItem): Promise<void> => {
+      const target = buildScheduleDeleteTarget(item.schedule);
+      const key = item.key;
+      setKeyBusy(key, true);
+      try {
+        await openLink(item.deviceId);
+        if (!isCurrent()) return;
+        const maker = makeTransport(item.deviceId);
+        if (isProjectAutomationSchedule(target) && target.workingDir && target.projectConfigId) {
+          await maker.projectAutomation.removeSchedule({
+            workingDir: target.workingDir,
+            id: target.projectConfigId,
+          });
+        } else {
+          await maker.schedule.delete(target.id);
+        }
+        if (isCurrent()) {
+          setDetailByKey((prev) => {
+            if (!(key in prev)) return prev;
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+          await loadDeviceSchedules(item.deviceId, { silent: true });
+        }
+      } finally {
+        if (isCurrent()) setKeyBusy(key, false);
+      }
+    },
+    [isCurrent, loadDeviceSchedules, makeTransport, openLink, setKeyBusy],
+  );
+
+  const createAutomation = useCallback(
+    async (deviceId: string, payload: RemoteScheduleWriteInput): Promise<void> => {
+      await openLink(deviceId);
+      if (!isCurrent()) return;
+      const maker = makeTransport(deviceId);
+      const created = await maker.schedule.create(payload);
+      if (isCurrent()) {
+        cacheFullSchedule(deviceId, created);
+        await loadDeviceSchedules(deviceId, { silent: true });
+      }
+    },
+    [cacheFullSchedule, isCurrent, loadDeviceSchedules, makeTransport, openLink],
+  );
+
+  const updateAutomation = useCallback(
+    async (deviceId: string, scheduleId: string, payload: RemoteScheduleWriteInput): Promise<void> => {
+      await openLink(deviceId);
+      if (!isCurrent()) return;
+      const maker = makeTransport(deviceId);
+      const updated = await maker.schedule.update(scheduleId, payload);
+      if (isCurrent()) {
+        cacheFullSchedule(deviceId, updated);
+        await loadDeviceSchedules(deviceId, { silent: true });
+      }
+    },
+    [cacheFullSchedule, isCurrent, loadDeviceSchedules, makeTransport, openLink],
+  );
+
+  const markRunRead = useCallback(
+    async (deviceId: string, scheduleId: string, runId: string): Promise<void> => {
+      try {
+        await openLink(deviceId);
+        if (!isCurrent()) return;
+        const maker = makeTransport(deviceId);
+        await maker.schedule.markRunRead(runId);
+        if (isCurrent()) {
+          await loadRuns(deviceId, scheduleId, { silent: true });
+        }
+      } catch {
+        // Non-critical read receipt; ignore transient failures.
+      }
+    },
+    [isCurrent, loadRuns, makeTransport, openLink],
+  );
+
+  const markScheduleRunsRead = useCallback(
+    async (deviceId: string, scheduleId: string): Promise<void> => {
+      try {
+        await openLink(deviceId);
+        if (!isCurrent()) return;
+        const maker = makeTransport(deviceId);
+        await maker.schedule.markScheduleRunsRead(scheduleId);
+        if (isCurrent()) {
+          await loadRuns(deviceId, scheduleId, { silent: true });
+        }
+      } catch {
+        // Non-critical read receipt; ignore transient failures.
+      }
+    },
+    [isCurrent, loadRuns, makeTransport, openLink],
+  );
+
+  const deleteRun = useCallback(
+    async (deviceId: string, scheduleId: string, runId: string): Promise<void> => {
+      await openLink(deviceId);
+      if (!isCurrent()) return;
+      const maker = makeTransport(deviceId);
+      await maker.schedule.deleteRun(runId);
+      if (isCurrent()) {
+        await loadRuns(deviceId, scheduleId, { silent: true });
+      }
+    },
+    [isCurrent, loadRuns, makeTransport, openLink],
+  );
+
+  const loadingDevices = useMemo(
+    () =>
+      targets
+        .filter((t) => t.online && byDevice[t.deviceId]?.loading)
+        .map((t) => ({ deviceId: t.deviceId, deviceName: t.deviceName })),
+    [byDevice, targets],
+  );
+
+  const deviceErrors = useMemo(
+    () =>
+      targets
+        .map((t) => {
+          const err = byDevice[t.deviceId]?.error;
+          return err ? { deviceId: t.deviceId, deviceName: t.deviceName, error: err } : null;
+        })
+        .filter((entry): entry is { deviceId: string; deviceName: string; error: string } => Boolean(entry)),
+    [byDevice, targets],
+  );
+
+  const isScopeInitialLoading = useCallback(
+    (scopeDeviceId: string): boolean => {
+      if (devicesState.loading && targets.length === 0) return true;
+      const scopedOnline = targets.filter(
+        (t) => t.online && (!scopeDeviceId || t.deviceId === scopeDeviceId),
+      );
+      if (scopedOnline.length === 0) return false;
+      const hasAnyScopedItem = scopedOnline.some(
+        (t) => (byDevice[t.deviceId]?.schedules.length ?? 0) > 0,
+      );
+      if (hasAnyScopedItem) return false;
+      return scopedOnline.some((t) => {
+        const state = byDevice[t.deviceId];
+        return Boolean(state?.loading) || (!state && focused);
+      });
+    },
+    [byDevice, devicesState.loading, focused, targets],
+  );
+
+  const runningKeys = useMemo<ReadonlySet<string>>(() => {
+    const next = new Set<string>();
+    for (const [key, state] of Object.entries(runsByKey)) {
+      if (state.runs.some((run) => run.status === 'running')) {
+        next.add(key);
+      }
+    }
+    if (setsEqual(prevRunningKeysRef.current, next)) {
+      return prevRunningKeysRef.current;
+    }
+    prevRunningKeysRef.current = next;
+    return next;
+  }, [runsByKey]);
+
+  const initialLoading = isScopeInitialLoading('');
+
+  return {
+    targets,
+    items,
+    byDevice,
+    detailByKey,
+    runsByKey,
+    runningKeys,
+    busyKeys,
+    initialLoading,
+    isScopeInitialLoading,
+    loadingDevices,
+    refreshing,
+    devicesError: devicesState.error,
+    deviceErrors,
+    refresh,
+    retryFailedDevices,
+    loadScheduleDetail,
+    loadRuns,
+    loadMoreRuns,
+    toggleStatus,
+    runNow,
+    previewDelete,
+    deleteAutomation,
+    createAutomation,
+    updateAutomation,
+    markRunRead,
+    markScheduleRunsRead,
+    deleteRun,
+  };
+}

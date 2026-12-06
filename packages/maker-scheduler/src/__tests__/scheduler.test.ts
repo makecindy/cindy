@@ -9,12 +9,18 @@ import {
 import type {
   Schedule,
   ScheduleRun,
+  SchedulerEvent,
   CreateScheduleInput,
   ListFilter,
 } from '../types.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import type { FireContext, FireResult, ScheduleRunner } from '../interfaces/schedule-runner.js';
+import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
+import {
+  isTransientPrecheckHookFailure,
+  TRANSIENT_PRECHECK_ESCALATION_MS,
+  type TransientPrecheckOutageState,
+} from '../precheck-transient.js';
 
 class InMemoryStorage implements ScheduleStorage {
   schedules = new Map<string, Schedule>();
@@ -76,9 +82,43 @@ class InMemoryStorage implements ScheduleStorage {
       (r) => r.status === 'running' && (scheduleId === undefined || r.scheduleId === scheduleId),
     );
   }
+  async hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean> {
+    return [...this.runs.values()].some((r) => r.scheduleId === scheduleId && r.status === 'running' &&
+      (r.heartbeatAt ?? r.firedAt) >= staleBefore);
+  }
   async hasUnfinishedRuns(scheduleId: string): Promise<boolean> {
     return [...this.runs.values()].some((r) => r.scheduleId === scheduleId &&
       (r.status === 'running' || r.status === 'interrupted'));
+  }
+  async getTransientPrecheckOutageState(
+    scheduleId: string,
+    excludeRunId: string,
+  ): Promise<TransientPrecheckOutageState> {
+    const runs = [...this.runs.values()].filter((r) => r.scheduleId === scheduleId);
+    let firstUnrecoveredFiredAt: number | null = null;
+    let lastEscalatedFiredAt: number | null = null;
+    for (const run of runs) {
+      if (run.id === excludeRunId) continue;
+      if (run.status !== 'failed' && run.status !== 'interrupted') continue;
+      if (!isTransientPrecheckHookFailure(run.preRunHookResult)) continue;
+      const recovered = runs.some(
+        (other) =>
+          (other.firedAt > run.firedAt || (other.firedAt === run.firedAt && other.id > run.id)) &&
+          (other.status === 'success' ||
+            (['skipped', 'success', 'failed'].includes(other.status) &&
+              other.preRunHookResult?.checkSucceeded === true)),
+      );
+      if (recovered) continue;
+      if (firstUnrecoveredFiredAt === null || run.firedAt < firstUnrecoveredFiredAt) {
+        firstUnrecoveredFiredAt = run.firedAt;
+      }
+      if (run.preRunHookResult?.transientQuiet !== true) {
+        if (lastEscalatedFiredAt === null || run.firedAt > lastEscalatedFiredAt) {
+          lastEscalatedFiredAt = run.firedAt;
+        }
+      }
+    }
+    return { firstUnrecoveredFiredAt, lastEscalatedFiredAt };
   }
   async deleteRun(id: string, options?: { excludeBotSchedules?: boolean }): Promise<ScheduleRun | null> {
     const ex = this.runs.get(id);
@@ -117,9 +157,10 @@ class InMemoryStorage implements ScheduleStorage {
   }
   // 与 DrizzleScheduleStorage.claimDueFire 相同的 CAS 语义:active 且 nextFireAt
   // 精确匹配才认领成功(置空 nextFireAt),否则返回 null 不动行。
-  async claimDueFire(id: string, expectedNextFireAt: number): Promise<Schedule | null> {
+  async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
     const ex = this.schedules.get(id);
-    if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt) return null;
+    if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt
+      || (expectedUpdatedAt !== undefined && ex.updatedAt !== expectedUpdatedAt)) return null;
     ex.nextFireAt = undefined;
     return { ...ex };
   }
@@ -323,6 +364,43 @@ it.each(['manual-get', 'manual-insert', 'automatic-claim', 'automatic-insert'] a
       expect.objectContaining({ status: 'aborted', readAt: h.clock.now() }),
     ]);
     expect(h.runner.fire).not.toHaveBeenCalled();
+  },
+);
+
+// Regression (2026-12-03, PR #15097 follow-up): a PR status event arrived 2s
+// after before-quit had stopped the scheduler. runNow still registered a run,
+// ran its pre-run hook, then hit "Maker is shutting down; refusing to create a
+// new session" and surfaced as a blocked-automation failure. The windows above
+// cover stop() racing a run that was already registered; this covers a trigger
+// that only arrives after stop(). Automatic triggers must defer with no run row
+// (their caller re-reconciles after restart); manual run-now must reject.
+// Minimal input: stop({ interrupted: true }) then runNow. Unit, in-memory I/O.
+it.each(['pr-status', 'webhook', 'manual'] as const)(
+  'refuses run-now that arrives after app exit stopped the scheduler (%s)', async (source) => {
+    const h = makeHarness();
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create(baseInput);
+    await h.scheduler.stop({ interrupted: true });
+    expect(h.scheduler.isStopping()).toBe(true);
+    const pending = source === 'pr-status'
+      ? h.scheduler.runNow(schedule.id, {
+        deferToCaller: true,
+        trigger: { kind: 'watch', source: 'pr-status', detail: 'https://github.com/acme/repo/pull/1' },
+      })
+      : source === 'webhook'
+        ? h.scheduler.runNow(schedule.id, {
+          deferToCaller: true,
+          webhook: { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 },
+        })
+        : h.scheduler.runNow(schedule.id);
+    if (source === 'manual') await expect(pending).rejects.toThrow('scheduler stopped');
+    else expect(await pending).toMatchObject({ deferred: true });
+    expect(h.storage.runs.size).toBe(0);
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    expect(h.scheduler.getRuntimeSnapshot().inFlightRuns).toHaveLength(0);
+    await h.scheduler.start();
+    expect(h.scheduler.isStopping()).toBe(false);
+    await h.scheduler.stop();
   },
 );
 
@@ -667,6 +745,9 @@ function makeHarness(opts?: {
   /** 预闸门 storage 等待上限;卡死用例注入小值,让超时在测试壁钟内发生。 */
   preGateStorageTimeoutMs?: number;
   logger?: Logger;
+  canTick?: () => boolean;
+  canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
+  assertScheduleAvailable?: (schedule: Schedule) => void;
   resolvePreRunPlugin?: (pluginId: string) => string;
 }): Harness {
   const storage = opts?.storage ?? new InMemoryStorage();
@@ -698,6 +779,9 @@ function makeHarness(opts?: {
     suspendGapMs: opts?.suspendGapMs ?? 0,
     preGateStorageTimeoutMs: opts?.preGateStorageTimeoutMs,
     logger: opts?.logger,
+    canTick: opts?.canTick,
+    canManageAutomaticSchedule: opts?.canManageAutomaticSchedule,
+    assertScheduleAvailable: opts?.assertScheduleAvailable,
     resolvePreRunPlugin: opts?.resolvePreRunPlugin,
     instanceId: 'test-scheduler',
     processId: 1234,
@@ -709,6 +793,44 @@ describe('Scheduler', () => {
   let h: Harness;
   beforeEach(() => {
     h = makeHarness();
+  });
+
+  it('persists a moved automation paused without arming it, and reuses it after restart', async () => {
+    const input = { ...baseInput, targetSessionId: 'moved-task', intervalMs: 1_000 };
+    const move = { id: 'task-move-paused', paused: true };
+    await h.scheduler.start();
+    const insert = vi.spyOn(h.storage, 'insert');
+    let saved: Schedule;
+    try {
+      saved = await h.scheduler.restoreMovedSchedule(input, move);
+      expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        id: move.id, status: 'paused', nextFireAt: undefined,
+      }));
+      h.clock.advance(2_000);
+      await h.scheduler.tick();
+      expect(h.runner.fire).not.toHaveBeenCalled();
+    } finally {
+      await h.scheduler.stop();
+    }
+
+    const reopened = makeHarness({ storage: h.storage, clock: h.clock });
+    await reopened.scheduler.start();
+    try {
+      expect(await reopened.scheduler.restoreMovedSchedule(input, move)).toEqual(saved);
+      expect(insert).toHaveBeenCalledOnce();
+      h.clock.advance(2_000);
+      await reopened.scheduler.tick();
+      expect(reopened.runner.fire).not.toHaveBeenCalled();
+    } finally {
+      await reopened.scheduler.stop();
+    }
+  });
+
+  it('does not accept a moved schedule ID or status from ordinary create input', async () => {
+    const input = { ...baseInput, id: 'task-move-attempt', status: 'paused' };
+    const created = await h.scheduler.create(input);
+    expect(created).toMatchObject({ id: 'id-1', status: 'active' });
+    expect(await h.scheduler.get(input.id)).toBeNull();
   });
 
   // #11490: 预闸门 storage await 永不 settle 时,tick 必须放弃该阶段并继续
@@ -900,7 +1022,7 @@ describe('Scheduler', () => {
   // Codex P1 on #11577:切账号 / 重启时宿主先 stop 调度器(apps/desktop 的
   // resetScheduler),挂死的过期写入随后才回来。stop() 已经清掉 activeSchedules,
   // 过期快照检查「查无新版」会判定它是最新版本,把上一段生命周期的结果写回缓存
-  // 并广播 changed —— 新主人会收到上一账号的时间线。
+  // 并广播 changed —— 新用户会收到上一账号的时间线。
   it('drops an expiry reply that arrives after stop', async () => {
     const local = makeHarness({ preGateStorageTimeoutMs: 30 });
     const changed: string[] = [];
@@ -981,8 +1103,8 @@ describe('Scheduler', () => {
 
   // Codex P1 on #11577:代次必须在**发起**过期写入时取,不能在超时之后才取。
   // 等待期间宿主 stop()(切账号 / 重启)会把代次推进;若超时后才取,拿到的是新
-  // 主人的代次,上一段生命周期发起的写入回来时混过校验,把上一账号的过期结果
-  // 写回缓存并广播给新主人。
+  // 用户的代次,上一段生命周期发起的写入回来时混过校验,把上一账号的过期结果
+  // 写回缓存并广播给新用户。
   it('drops an expiry reply that arrives after a stop during the expiry wait', async () => {
     const local = makeHarness({ preGateStorageTimeoutMs: 200 });
     const changed: string[] = [];
@@ -1359,7 +1481,7 @@ describe('Scheduler', () => {
   // Codex P1 on #11577:预算内回来的过期写入同样要过代次栅栏。等待期间宿主
   // stop()(切账号 / 重启)把 lifecycleGeneration 推进了,这次 UPDATE 属于上一段生命
   // 周期;不走超时分支就不会经过 armExpireLateApply 的栅栏,它的 CAS 结果会被写回
-  // 缓存并广播 changed —— 新主人于是看到上一个账号的时间线。
+  // 缓存并广播 changed —— 新用户于是看到上一个账号的时间线。
   it('drops an in-budget expiry completion that lands after a stop', async () => {
     const local = makeHarness({ preGateStorageTimeoutMs: 5_000 });
     const changed: string[] = [];
@@ -3573,20 +3695,60 @@ describe('Scheduler', () => {
     await expect(h.scheduler.update(saved.id, { modelAgentDeviceId: 'other' })).rejects.toThrow('host');
   });
 
-  // Plugin engines (docs/plans/acp-plugin-bridge.md, 2026-11-19): unit through Scheduler.create /
-  // update. A plugin engine only runs as a new task each run on the automation host; the minimal
-  // failing inputs are a bound/persistent/worktree/remote/script plugin schedule being saved, or an
-  // old peer rewriting only agentKind back to a built-in Harness (a silent engine switch).
-  it('saves a plugin engine only as a local new-task-each-run automation', async () => {
+  // #14702 / unit: create-only coverage misses a binding-only edit retaining the fresh
+  // task's explicit plugin route. Reload the stored rule before firing its next turn.
+  it('follows the bound task after a fresh ACP schedule changes only its binding', async () => {
+    const route = { agentKind: 'acp', modelAgentKind: 'acp', model: 'old-model',
+      providerId: 'acp-plugin:test:engine', effort: 'high', agentDeviceId: 'old-device',
+      modelAgentDeviceId: 'old-device' } as const;
+    const saved = await h.scheduler.create({ ...baseInput, ...route });
+    await h.scheduler.update(saved.id, { targetSessionId: 'buddy' });
+
+    const reloaded = makeHarness({ storage: h.storage });
+    const follows = { targetSessionId: 'buddy', modelAgentKind: undefined, model: undefined,
+      providerId: undefined, effort: undefined, fastMode: false, agentDeviceId: undefined,
+      modelAgentDeviceId: undefined };
+    expect(await reloaded.scheduler.get(saved.id)).toMatchObject(follows);
+    await reloaded.scheduler.runNow(saved.id);
+    expect(reloaded.fireCalls.map(call => call.schedule)).toMatchObject([follows]);
+
+    const explicit = await h.scheduler.create({ ...baseInput, ...route });
+    await expect(h.scheduler.update(explicit.id, { targetSessionId: 'buddy', ...route }))
+      .resolves.toMatchObject(route);
+  });
+
+  // Plugin engines (docs/plans/acp-plugin-bridge.md, 2026-11-19; bound switch & remote 2026-11-26):
+  // unit through Scheduler.create / update. A plugin engine runs as a fresh task (with optional
+  // worktree and/or another computer) or bound to an ordinary task; persistent/script shapes,
+  // invalid device ids, primaryHostKey+remote, and half switches on unbound tasks must be refused.
+  it('saves a plugin engine as a local or remote fresh/bound automation and rejects unsupported shapes', async () => {
     const engine = { agentKind: 'acp', modelAgentKind: 'acp', providerId: 'acp-plugin:_ns__local__dsh-acp:dsh',
       model: 'deepseek-v4' } as const;
     const saved = await h.scheduler.create({ ...baseInput, ...engine });
     expect(saved).toMatchObject(engine);
+    // 2026-11-25: like built-in engines, each run may check out its own worktree.
+    await expect(h.scheduler.create({ ...baseInput, ...engine, useWorktree: true, workspaceKind: 'project', workingDir: '/repo' }))
+      .resolves.toMatchObject({ ...engine, useWorktree: true });
+    // 2026-11-26: fresh and bound plugin-engine automations support remote computers too.
+    await expect(h.scheduler.create({ ...baseInput, ...engine, agentDeviceId: 'studio-mac', modelAgentDeviceId: 'studio-mac' }))
+      .resolves.toMatchObject({ ...engine, agentDeviceId: 'studio-mac', modelAgentDeviceId: 'studio-mac' });
+    await expect(h.scheduler.create({ ...baseInput, ...engine, targetSessionId: 'task-1', modelAgentDeviceId: '' }))
+      .resolves.toMatchObject({ ...engine, targetSessionId: 'task-1', modelAgentDeviceId: '' });
+    await expect(h.scheduler.create({ ...baseInput, ...engine, targetSessionId: 'task-1', modelAgentDeviceId: 'studio-mac' }))
+      .resolves.toMatchObject({ ...engine, targetSessionId: 'task-1', modelAgentDeviceId: 'studio-mac' });
+    await expect(h.scheduler.create({ ...baseInput, agentKind: 'acp', targetSessionId: 'task-acp', model: undefined, providerId: undefined }))
+      .resolves.toMatchObject({ agentKind: 'acp', targetSessionId: 'task-acp' });
+    await expect(h.scheduler.create({ ...baseInput, agentKind: 'acp', modelAgentKind: 'codex', model: 'gpt-5', providerId: 'openai', targetSessionId: 'task-acp' }))
+      .resolves.toMatchObject({ agentKind: 'acp', modelAgentKind: 'codex', model: 'gpt-5', targetSessionId: 'task-acp' });
+    // 2026-11-27: persistent plugin-engine automations are supported before and after binding.
+    await expect(h.scheduler.create({ ...baseInput, ...engine, persistentSession: true }))
+      .resolves.toMatchObject({ ...engine, persistentSession: true });
+    await expect(h.scheduler.create({ ...baseInput, ...engine, targetSessionId: 'task-1', persistentSession: true }))
+      .resolves.toMatchObject({ ...engine, targetSessionId: 'task-1', persistentSession: true });
     for (const extra of [
-      { targetSessionId: 'task-1' },
-      { persistentSession: true },
-      { useWorktree: true, workspaceKind: 'project' as const, workingDir: '/repo' },
-      { agentDeviceId: 'studio-mac' },
+      { agentDeviceId: 'invalid/device id' },
+      { targetSessionId: 'task-1', modelAgentDeviceId: 'invalid/device id' },
+      { primaryHostKey: 'tidy-host', agentDeviceId: 'studio-mac' },
       { providerId: 'anthropic' },
       { modelAgentKind: 'claude-code' as const },
       { executionMode: 'script' as const, scriptConfig: { command: 'echo hi', capabilities: [] } },
@@ -4341,6 +4503,108 @@ describe('Scheduler', () => {
     expect(dispatched).toBe(change === 'cleared');
   });
 
+  it.each(['failed', 'succeeded'] as const)('preserves a due one-shot when its target move %s', async (outcome) => {
+    let moving = true;
+    const source = makeHarness({ runnerImpl: async () => moving
+      ? { sessionId: 'source-task', deferred: true, deferRetryMs: 2_000, deferReason: TASK_MOVING_DEFER_REASON }
+      : { sessionId: 'source-task' } });
+    const target = makeHarness({ clock: source.clock });
+    const input = { ...baseInput, recurring: false, intervalMs: 1_000 };
+    try {
+      await source.scheduler.start();
+      const schedule = await source.scheduler.create({ ...input, targetSessionId: 'source-task' });
+      source.clock.setTo(schedule.nextFireAt!);
+      await source.scheduler.tick();
+      const pending = await source.scheduler.get(schedule.id);
+      expect(pending).toMatchObject({ status: 'active', nextFireAt: source.clock.now() + 2_000 });
+      expect(pending?.lastFiredAt).toBeUndefined();
+      expect(await source.scheduler.listRuns(schedule.id)).toEqual([]);
+
+      if (outcome === 'succeeded') {
+        await target.scheduler.start();
+        source.clock.setTo(pending!.nextFireAt! + 1_000);
+        const restored = await target.scheduler.restoreMovedSchedule(
+          { ...input, targetSessionId: 'target-task' },
+          { id: 'moved-once', paused: false, pendingFireAt: pending!.nextFireAt },
+        );
+        expect(restored.nextFireAt).toBe(pending!.nextFireAt);
+        await source.scheduler.delete(schedule.id);
+        await source.scheduler.tick();
+        await target.scheduler.tick();
+        expect(source.fireCalls).toHaveLength(1);
+        expect(target.fireCalls).toHaveLength(1);
+        expect((await target.scheduler.get(restored.id))?.status).toBe('expired');
+      } else {
+        moving = false;
+        source.clock.setTo(pending!.nextFireAt!);
+        await source.scheduler.tick();
+        expect(source.fireCalls).toHaveLength(2);
+        expect(await source.scheduler.listRuns(schedule.id)).toEqual([expect.objectContaining({ status: 'success' })]);
+        expect((await source.scheduler.get(schedule.id))?.status).toBe('expired');
+      }
+    } finally {
+      await source.scheduler.stop();
+      await target.scheduler.stop();
+    }
+  });
+
+  it.each(['future', 'paused', 'manual', 'deadline'] as const)(
+    'restores one-shot fire times without changing scheduler eligibility (%s)', async (scenario) => {
+      const local = makeHarness();
+      const now = local.clock.now();
+      const pendingFireAt = now + 10_000;
+      const restored = await local.scheduler.restoreMovedSchedule({
+        ...baseInput, recurring: false, manual: scenario === 'manual', targetSessionId: 'target-task',
+        ...(scenario === 'deadline' ? { expireAt: now } : {}),
+      }, { id: 'moved-once', paused: scenario === 'paused', pendingFireAt });
+
+      expect(restored.nextFireAt).toBe(scenario === 'future' ? pendingFireAt : undefined);
+      expect(restored.status).toBe(scenario === 'paused' ? 'paused' : scenario === 'deadline' ? 'expired' : 'active');
+    },
+  );
+
+  it.each([true, false])('does not change a one-shot timer when Run now is blocked by a move (manual=%s)', async (manual) => {
+    const local = makeHarness({ runnerImpl: async () => ({
+      sessionId: 'moving-task', deferred: true, deferRetryMs: 90_000, deferReason: TASK_MOVING_DEFER_REASON,
+    }) });
+    const schedule = await local.scheduler.create({ ...baseInput, manual, recurring: false });
+
+    expect(await local.scheduler.runNow(schedule.id)).toMatchObject({ deferred: true });
+    expect(await local.scheduler.get(schedule.id)).toMatchObject({ status: 'active' });
+    expect((await local.scheduler.get(schedule.id))?.nextFireAt).toBe(schedule.nextFireAt);
+    expect((await local.scheduler.get(schedule.id))?.lastFiredAt).toBeUndefined();
+    expect(await local.scheduler.listRuns(schedule.id)).toEqual([]);
+  });
+
+  it('postpones an already armed manual retry while its task is moving', async () => {
+    let moving = false;
+    const local = makeHarness({ runnerImpl: async () => local.fireCalls.length === 3
+      ? { sessionId: 'source-task' }
+      : { sessionId: 'source-task', deferred: true, deferRetryMs: 2_000,
+          ...(moving ? { deferReason: TASK_MOVING_DEFER_REASON } : {}) } });
+    try {
+      await local.scheduler.start();
+      const schedule = await local.scheduler.create({ ...baseInput, manual: true, recurring: false });
+      expect(schedule.nextFireAt).toBeUndefined();
+      await local.scheduler.runNow(schedule.id);
+      const firstRetry = (await local.scheduler.get(schedule.id))?.nextFireAt;
+      expect(firstRetry).toBe(local.clock.now() + 2_000);
+      moving = true;
+      local.clock.setTo(firstRetry!);
+      await local.scheduler.tick();
+      const postponed = (await local.scheduler.get(schedule.id))?.nextFireAt;
+      expect(postponed).toBeGreaterThan(local.clock.now());
+      expect(await local.scheduler.listRuns(schedule.id)).toEqual([]);
+      moving = false;
+      local.clock.setTo(postponed!);
+      await local.scheduler.tick();
+      expect(await local.scheduler.listRuns(schedule.id)).toEqual([expect.objectContaining({ status: 'success' })]);
+      expect((await local.scheduler.get(schedule.id))?.nextFireAt).toBeUndefined();
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
   it.each([false, true])('bounds a deferred retry by the deadline (manual=%s)', async (manual) => {
     const local = makeHarness({ runnerImpl: async () => ({ sessionId: 'busy', deferred: true, deferRetryMs: 120_000 }) });
     const expireAt = local.clock.now() + 60_000;
@@ -4622,6 +4886,47 @@ describe('Scheduler', () => {
     expect(changed.webhookTrigger?.endpointId).not.toBe(sch.webhookTrigger?.endpointId);
   });
 
+  // Rule: docs/product-rules/plugin-event-triggers.md. The plugin source is saved through the same
+  // Scheduler entry as UI, MCP and remote edits; changing which plugins/events wake the task must
+  // retire the old queue identity, while reordering must not drop queued events.
+  it('stores plugin event sources, rotates queue identity only on real scope changes', async () => {
+    const source = { preset: 'plugin' as const, sources: [
+      { plugin: 'public/feishu', events: ['message.received', 'message.received'] },
+      { plugin: 'public/mail', filters: [{ field: 'label', operator: 'equals' as const, value: 'inbox' }] },
+    ] };
+    const sch = await h.scheduler.create({ ...baseInput, manual: true, webhookTrigger: { source } });
+    expect(sch.webhookTrigger?.source).toEqual({ preset: 'plugin', sources: [
+      { plugin: 'public/feishu', events: ['message.received'] },
+      { plugin: 'public/mail', filters: [{ field: 'label', operator: 'equals', value: 'inbox' }] },
+    ] });
+    const reordered = await h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'plugin', sources: [...source.sources].reverse() } } });
+    expect(reordered.webhookTrigger?.endpointId).toBe(sch.webhookTrigger?.endpointId);
+    const changed = await h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'plugin', sources: [{ plugin: 'public/feishu' }] } } });
+    expect(changed.webhookTrigger?.endpointId).not.toBe(sch.webhookTrigger?.endpointId);
+    await expect(h.scheduler.update(sch.id, { webhookTrigger: { events: ['message.received'] } })).rejects.toThrow('per plugin source');
+    await expect(h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'plugin', sources: [] } } })).rejects.toThrow('plugin sources');
+    await expect(h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'plugin', sources: [
+      { plugin: 'public/feishu', filters: [{ field: 'chatId', operator: 'regex' as never, value: '.*' }] }] } } })).rejects.toThrow('operator');
+  });
+
+  // Rule: docs/product-rules/plugin-event-triggers.md (2026-11-30). webhookTrigger.maxRuns must
+  // survive edits that omit it, clear explicitly on null, and reject non-positive/out-of-range limits.
+  it('validates, preserves on omit, and clears webhookTrigger.maxRuns', async () => {
+    const source = { preset: 'plugin' as const, sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] };
+    const sch = await h.scheduler.create({ ...baseInput, manual: true, webhookTrigger: { source, maxRuns: 5 } });
+    expect(sch.webhookTrigger?.maxRuns).toBe(5);
+    const preserved = await h.scheduler.update(sch.id, { webhookTrigger: { source } });
+    expect(preserved.webhookTrigger?.maxRuns).toBe(5);
+    expect(preserved.webhookTrigger?.endpointId).toBe(sch.webhookTrigger?.endpointId);
+    const updated = await h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: 10 } });
+    expect(updated.webhookTrigger?.maxRuns).toBe(10);
+    const cleared = await h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: null } });
+    expect(cleared.webhookTrigger?.maxRuns).toBeUndefined();
+    for (const invalid of [0, -1, 1.5, 1001]) {
+      await expect(h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: invalid } })).rejects.toThrow('maxRuns');
+    }
+  });
+
   it('rejects malformed webhook event filters', async () => {
     await expect(h.scheduler.create({ ...baseInput, webhookTrigger: { events: ['a b'] } })).rejects.toThrow('filter');
   });
@@ -4868,6 +5173,197 @@ describe('Scheduler', () => {
     expect(after?.lastFiredAt).toBeUndefined();
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：Scheduler.tick 连续顺延超过 3 次后按阶梯退避（封顶 15 分钟）拉长 nextFireAt，并在第 5 次起输出结构化 warn 日志与带 deferReason/consecutiveDeferrals 的 deferred 事件；正常执行或 pause/resume 后计数清零。
+  // - Bug／规则依据：修复绑定任务卡在 90 秒无限静默顺延黑洞、零日志且持续空转的线上问题。
+  // - 现有覆盖缺口：既有 deferred 用例仅验证单次顺延的 nextFireAt = fireTime + RETRY，未覆盖连续顺延退避、诊断告警与恢复重置。
+  // - 最小失败输入与 tier：unit，内存 fake clock + runner 连续返回 12 次 { deferred: true, deferRetryMs: 90_000, deferReason: 'already-queued' } 后恢复成功。
+  it('escalates retry delay and logs warning on sustained consecutive deferrals, then resets after running', async () => {
+    const RETRY = 90_000;
+    let shouldDefer = true;
+    const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const local = makeHarness({
+      logger,
+      runnerImpl: async (s) =>
+        shouldDefer
+          ? { sessionId: `sess-${s.id}`, deferred: true, deferRetryMs: RETRY, deferReason: 'already-queued' }
+          : { sessionId: `sess-${s.id}`, resultText: 'ok' },
+    });
+    const deferredEvents: Array<{ deferReason?: string; consecutiveDeferrals?: number }> = [];
+    local.scheduler.on('deferred', (e) => {
+      deferredEvents.push({ deferReason: e.deferReason, consecutiveDeferrals: e.consecutiveDeferrals });
+    });
+    const sch = await local.scheduler.create({ ...baseInput });
+    const observedDelays: number[] = [];
+    let now = Date.UTC(2026, 0, 1, 0, 1, 5);
+    for (let i = 0; i < 11; i += 1) {
+      local.clock.setTo(now);
+      await local.scheduler.tick();
+      const row = await local.storage.get(sch.id);
+      const delay = (row?.nextFireAt ?? 0) - now;
+      observedDelays.push(delay);
+      now = row!.nextFireAt!;
+    }
+    // 1-3: 90s; 4-6: 180s; 7-10: 360s; 11+: 900s (15 min cap)
+    expect(observedDelays).toEqual([
+      90_000, 90_000, 90_000,
+      180_000, 180_000, 180_000,
+      360_000, 360_000, 360_000, 360_000,
+      900_000,
+    ]);
+    expect(deferredEvents[0]).toEqual({ deferReason: 'already-queued', consecutiveDeferrals: 1 });
+    expect(deferredEvents[4]).toEqual({ deferReason: 'already-queued', consecutiveDeferrals: 5 });
+    expect(logger.warn).toHaveBeenCalledWith(
+      'schedule repeatedly deferred without running',
+      expect.objectContaining({
+        scheduleId: sch.id,
+        consecutiveDeferrals: 5,
+        deferReason: 'already-queued',
+        nextRetryMs: 180_000,
+      }),
+    );
+
+    // Once a real run settles, the deferral streak resets back to fast 90s retry.
+    shouldDefer = false;
+    local.clock.setTo(now);
+    await local.scheduler.tick();
+    const afterSuccess = await local.storage.get(sch.id);
+    shouldDefer = true;
+    const nextDue = afterSuccess!.nextFireAt!;
+    local.clock.setTo(nextDue);
+    await local.scheduler.tick();
+    const afterResetDefer = await local.storage.get(sch.id);
+    expect(afterResetDefer!.nextFireAt! - nextDue).toBe(RETRY);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：卡死守卫 forceReleaseStalledRun 收口（自动 fireOne 与手动 runNow 两条路径）会立即清零此前的连续顺延计数，避免恢复后的首轮顺延直接沿用旧退避；被弃用的旧运行随后迟到 settle 时不得抹掉新一轮已经积累的顺延计数与阶梯退避。
+  // - Bug／规则依据：PR #13327 review (Greptile P2) — 旧实现仅在 consumeAbandonedRun 迟到返回时 delete consecutiveDeferrals，导致守卫收口后下一轮沿用旧计数、旧运行迟到返回时反清掉新计数。
+  // - 现有覆盖缺口：既有连续顺延用例仅验证正常 settle 后的重置，未覆盖守卫强制收口与迟到 settle 交错的时序。
+  // - 最小失败输入与 tier：unit，fake timers + fake clock，先连续顺延 4 次进入 180s 退避，再分别让 fireOne 与 runNow 卡死触发守卫收口、随后新轮次连续顺延 2 次、再迟到 resolve 旧运行并继续顺延 2 次。
+  it('resets deferral streak at stall force-release and ignores late settles of abandoned fireOne and runNow runs', async () => {
+    vi.useFakeTimers();
+    try {
+      const RETRY = 90_000;
+      let mode: 'defer' | 'hang' = 'defer';
+      const lateResolvers: Array<(result: FireResult) => void> = [];
+      const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+      const local = makeHarness({
+        logger,
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        runnerImpl: async (s, ctx) => {
+          if (mode === 'defer') {
+            return { sessionId: `sess-${s.id}`, deferred: true, deferRetryMs: RETRY, deferReason: 'already-queued' };
+          }
+          return new Promise<FireResult>((resolve) => {
+            ctx.signal.addEventListener('abort', () => {});
+            lateResolvers.push(resolve);
+          });
+        },
+      });
+      const deferredCounts: number[] = [];
+      local.scheduler.on('deferred', (e) => {
+        if (e.consecutiveDeferrals !== undefined) deferredCounts.push(e.consecutiveDeferrals);
+      });
+      const sch = await local.scheduler.create({ ...baseInput });
+
+      const deferOnce = async (at: number): Promise<{ delay: number; nextAt: number; count: number }> => {
+        local.clock.setTo(at);
+        await local.scheduler.tick();
+        const row = await local.storage.get(sch.id);
+        return {
+          delay: (row?.nextFireAt ?? 0) - at,
+          nextAt: row!.nextFireAt!,
+          count: deferredCounts[deferredCounts.length - 1]!,
+        };
+      };
+
+      // Build an escalated deferral streak (count=4 -> 180s).
+      let now = Date.UTC(2026, 0, 1, 0, 1, 5);
+      for (let i = 0; i < 4; i += 1) {
+        const res = await deferOnce(now);
+        now = res.nextAt;
+      }
+      expect(deferredCounts.slice(-1)).toEqual([4]);
+
+      // 1. Automatic fireOne stalls and is force-released by the stall guard.
+      mode = 'hang';
+      local.clock.setTo(now);
+      const stalledAuto = local.scheduler.tick();
+      await vi.waitFor(() => expect(local.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      now += 60_001;
+      local.clock.setTo(now);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      now += 30_001;
+      local.clock.setTo(now);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(local.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      // First deferral after force-release must start fresh at count=1 (90s), not inherit count=5 (180s).
+      mode = 'defer';
+      now = (await local.storage.get(sch.id))!.nextFireAt!;
+      const autoPost1 = await deferOnce(now);
+      expect(autoPost1.count).toBe(1);
+      expect(autoPost1.delay).toBe(RETRY);
+      now = autoPost1.nextAt;
+      const autoPost2 = await deferOnce(now);
+      expect(autoPost2.count).toBe(2);
+      now = autoPost2.nextAt;
+
+      // Late settle of the abandoned automatic run must NOT wipe out the new deferral streak.
+      lateResolvers.shift()!({ sessionId: `sess-${sch.id}`, resultText: 'late-auto' });
+      await stalledAuto;
+
+      const autoPost3 = await deferOnce(now);
+      expect(autoPost3.count).toBe(3);
+      expect(autoPost3.delay).toBe(RETRY);
+      now = autoPost3.nextAt;
+      const autoPost4 = await deferOnce(now);
+      expect(autoPost4.count).toBe(4);
+      expect(autoPost4.delay).toBe(RETRY * 2);
+      now = autoPost4.nextAt;
+
+      // 2. Manual runNow stalls and is force-released by the stall guard.
+      mode = 'hang';
+      local.clock.setTo(now - 10_000);
+      const stalledManual = local.scheduler.runNow(sch.id);
+      await vi.waitFor(() => expect(local.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      local.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      local.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(local.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      // First deferral after runNow force-release must also start fresh at count=1 (90s).
+      mode = 'defer';
+      now = Math.max(local.clock.now(), (await local.storage.get(sch.id))!.nextFireAt!);
+      const manualPost1 = await deferOnce(now);
+      expect(manualPost1.count).toBe(1);
+      expect(manualPost1.delay).toBe(RETRY);
+      now = manualPost1.nextAt;
+      const manualPost2 = await deferOnce(now);
+      expect(manualPost2.count).toBe(2);
+      now = manualPost2.nextAt;
+
+      // Late settle of the abandoned runNow must NOT wipe out the new deferral streak.
+      lateResolvers.shift()!({ sessionId: `sess-${sch.id}`, resultText: 'late-manual' });
+      await stalledManual;
+
+      const manualPost3 = await deferOnce(now);
+      expect(manualPost3.count).toBe(3);
+      expect(manualPost3.delay).toBe(RETRY);
+      now = manualPost3.nextAt;
+      const manualPost4 = await deferOnce(now);
+      expect(manualPost4.count).toBe(4);
+      expect(manualPost4.delay).toBe(RETRY * 2);
+
+      await local.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('heartbeat schedule passes targetSessionId through to runner.fire', async () => {
     await h.scheduler.create({
       ...baseInput,
@@ -5026,6 +5522,57 @@ describe('Scheduler', () => {
     // Recomputed forward to next 09:00 UTC
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 9, 0, 0));
     await h.scheduler.stop();
+  });
+
+  // #13806: a second scheduler on the same profile must not replan an in-flight
+  // recurring claim merely because claimDueFire cleared nextFireAt.
+  it('leaves a fresh running recurring claim owned by the other engine', async () => {
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    const first = makeHarness({ storage, clock });
+    await first.scheduler.start();
+    const schedule = await first.scheduler.create(baseInput);
+    await storage.update(schedule.id, { nextFireAt: undefined });
+    await storage.insertRun({ id: 'other-live-run', scheduleId: schedule.id,
+      firedAt: clock.now(), heartbeatAt: clock.now(), status: 'running' });
+    const second = makeHarness({ storage, clock });
+    await second.scheduler.start();
+    expect((await storage.get(schedule.id))?.nextFireAt).toBeUndefined();
+    clock.setTo(schedule.nextFireAt!);
+    await second.scheduler.tick();
+    expect(second.fireCalls).toHaveLength(0);
+    await second.scheduler.stop();
+    await first.scheduler.stop();
+  });
+
+  it('honors canTick, keeps unsupported plans manageable, and guards the claimed version', async () => {
+    let tickAllowed = false;
+    const local = makeHarness({ canTick: () => tickAllowed,
+      canManageAutomaticSchedule: schedule => schedule.name !== 'desktop-only',
+      assertScheduleAvailable: schedule => {
+        if (schedule.name === 'desktop-only') throw new Error('unsupported on Host');
+      } });
+    await local.scheduler.start();
+    const ordinary = await local.scheduler.create(baseInput);
+    // A desktop-created row is already on disk before this Host starts managing it.
+    const desktopOnly = await local.storage.insert({ ...ordinary, id: 'desktop-only-existing',
+      name: 'desktop-only', manual: true, nextFireAt: undefined });
+    await local.scheduler.pause(desktopOnly.id);
+    expect((await local.scheduler.resume(desktopOnly.id)).status).toBe('active');
+    local.clock.setTo(ordinary.nextFireAt!);
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(0);
+    tickAllowed = true;
+    const claim = local.storage.claimDueFire.bind(local.storage);
+    vi.spyOn(local.storage, 'claimDueFire').mockImplementation(async (id, next, expected) => {
+      // A concurrent edit keeps its slot but changes the definition version.
+      await local.storage.update(id, { updatedAt: (expected ?? 0) + 1 });
+      return claim(id, next, expected);
+    });
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(0);
+    expect((await local.storage.get(ordinary.id))?.nextFireAt).toBe(ordinary.nextFireAt);
+    await local.scheduler.stop();
   });
 
   it('start() isolates legacy invalid interval cron records instead of blocking valid schedules', async () => {
@@ -5668,6 +6215,33 @@ describe('Scheduler', () => {
     expect(runs[0].readAt).toBe(runs[0].finishedAt);
   });
 
+  // Unit, PR #14017: the queue dropped one heartbeat without pausing the automation.
+  // The pause/delete cases above cannot detect loss of the next slot on an active row.
+  it.each([false, true])('keeps the next timed run after a queue drop (concurrent Run now=%s)', async (runNow) => {
+    const local = makeHarness({
+      runnerImpl: async (schedule, ctx) => {
+        if (!ctx.timed) return { sessionId: 'manual-task' };
+        if (runNow) {
+          local.clock.advance(1_000);
+          await local.scheduler.runNow(schedule.id);
+        }
+        throw new ScheduleQueueInterruptedError('queued heartbeat prompt was dropped (aborted)');
+      },
+    });
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+    local.clock.setTo(schedule.nextFireAt!);
+    await local.scheduler.tick();
+
+    const run = (await local.scheduler.listRuns(schedule.id)).find((entry) => entry.firedAt === schedule.nextFireAt)!;
+    expect(run.status).toBe('aborted');
+    expect(run.readAt).toBe(run.finishedAt);
+    expect(await local.scheduler.get(schedule.id)).toMatchObject({
+      status: 'active',
+      lastFiredAt: local.clock.now(),
+      nextFireAt: local.clock.now() + 60_000,
+    });
+  });
+
   it('pause aborts in-flight run, keeps schedule with status=paused', async () => {
     const local = makeHarness({
       runnerImpl: (_s, ctx) =>
@@ -5815,6 +6389,56 @@ describe('Scheduler', () => {
 
     // 豁免 caller,兄弟 run 照常 abort;delete 等兄弟 settle 后返回
     await local.scheduler.delete(sch.id, { exemptRunId: callerRunId });
+    expect(abortedRunIds).toEqual([siblingRunId]);
+    expect(await local.storage.get(sch.id)).toBeNull();
+
+    resolvers.get(callerRunId)!({ sessionId: 'sess-caller' });
+    await Promise.allSettled([tickPromise, runNowPromise]);
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(0);
+    expect(local.storage.runs.get(siblingRunId)?.status).toBe('aborted');
+    expect(local.storage.runs.get(callerRunId)?.status).toBe('success');
+  });
+
+  // 回归(插件多会话并发豁免):exemptRunIds 同时带入多个候选 runId 时,命中本
+  // schedule 的 caller run 豁免且可取回 closureFailure 回执,无关 runId 不干扰,
+  // 兄弟 run 照常 abort。
+  it('delete/pause with exemptRunIds exempts matching caller run and still aborts unexempt sibling runs', async () => {
+    const abortedRunIds: string[] = [];
+    const resolvers = new Map<string, (v: { sessionId: string }) => void>();
+    const receipt = {
+      errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' as const,
+      firedAt: Date.UTC(2026, 0, 1, 0, 0, 0),
+      laterRunSucceeded: true,
+    };
+    const local = makeHarness({
+      runnerImpl: (_s, ctx) =>
+        new Promise<{ sessionId: string }>((resolve, reject) => {
+          resolvers.set(ctx.runId, resolve);
+          ctx.onTurnActive?.(ctx.runId === local.fireCalls[0]?.ctx.runId ? 'sess-caller' : 'sess-sibling');
+          ctx.signal.addEventListener('abort', () => {
+            abortedRunIds.push(ctx.runId);
+            reject(new DOMException('aborted', 'AbortError'));
+          });
+        }),
+    });
+    local.storage.latestClosureFailure = vi.fn(async () => receipt);
+    const sch = await local.scheduler.create({ ...baseInput });
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+    const tickPromise = local.scheduler.tick();
+    await new Promise((r) => setTimeout(r, 5));
+    const runNowPromise = local.scheduler.runNow(sch.id);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(2);
+    const callerRunId = local.fireCalls[0].ctx.runId;
+    const siblingRunId = local.fireCalls[1].ctx.runId;
+
+    const paused = await local.scheduler.pause(sch.id, { exemptRunIds: ['run-other-schedule', callerRunId] });
+    expect(paused.status).toBe('paused');
+    expect(abortedRunIds).toEqual([siblingRunId]);
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(1);
+
+    expect(await local.scheduler.delete(sch.id, { exemptRunIds: ['run-other-schedule', callerRunId] })).toEqual(receipt);
+    expect(local.storage.latestClosureFailure).toHaveBeenCalledWith(sch.id, 'sess-caller');
     expect(abortedRunIds).toEqual([siblingRunId]);
     expect(await local.storage.get(sch.id)).toBeNull();
 
@@ -6546,6 +7170,259 @@ describe('Scheduler preRunHook results', () => {
     // runNow 不动 cron 排期(与 success 路径一致)
     const after = await h.storage.get(sch.id);
     expect(after?.nextFireAt).toBe(before?.nextFireAt);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：Scheduler.tick / runNow 在前置检查 skipped 时的事件广播、排期顺延与 PR 触发归因。
+  // - 规则依据：docs/dev-rules/server-channel-review.md 与 docs/dev-rules/engineering-conventions.md —— 周期性 skipped 不得重复广播 changed 触发整表/远端同步；自动事件触发（pr-status / webhook）完成后应重置 intervalMs 倒计时避免与 cron 紧邻双发。
+  // - 现有覆盖缺口：既有 skipped 用例未断言不发冗余 changed、未覆盖自动事件触发对 intervalMs / 到期 cron 的重排，也未覆盖旧式 hook URL 的 pr-check 归因。
+  // - 最小失败输入：一条带 intervalMs + 旧式 GitHub PR hook 的周期任务分别经 pr-status runNow 与到期 tick 执行跳过。
+  // - tier：unit（FakeClock + InMemoryStorage）。
+  it('suppresses redundant changed on recurring skipped runs, resets intervalMs after automatic watch runs, and tags legacy PR hooks as pr-check', async () => {
+    const url = 'https://github.com/makecindy/cindy-official-plugins/pull/324';
+    const h = makeHarness({
+      runnerImpl: async (_s, ctx) => {
+        await ctx.onPreRunHookCompleted?.({
+          status: 'skipped',
+          decision: 'skip',
+          checkSucceeded: true,
+          exitCode: 2,
+          durationMs: 40,
+          stdout: 'CINDY_PRECHECK_OK\n',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+        });
+        return { sessionId: '', skipped: true, resultText: 'not-due' };
+      },
+    });
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      cronExpr: '*/5 * * * *',
+      intervalMs: 300_000,
+      preRunHook: { command: `node "/skills/pr-heartbeat-gate.mjs" ${url}` },
+    });
+
+    const changedEvents: string[] = [];
+    const skippedEvents: Array<Record<string, unknown>> = [];
+    h.scheduler.on('changed', (e) => changedEvents.push(e.scheduleId));
+    h.scheduler.on('skipped', (e) => skippedEvents.push(e as unknown as Record<string, unknown>));
+
+    // Automatic PR-status watch run at +240s (60s before initial 300s interval):
+    // resets nextFireAt to finishedAt + 300_000 instead of leaving the imminent +300s tick,
+    // and emits skipped (with timing + preRunCheckSucceeded) without emitting changed.
+    const watchAt = h.clock.now() + 240_000;
+    h.clock.setTo(watchAt);
+    await h.scheduler.runNow(sch.id, {
+      deferToCaller: true,
+      trigger: { kind: 'watch', source: 'pr-status', detail: url },
+    });
+
+    expect(changedEvents).toEqual([]);
+    expect(skippedEvents).toHaveLength(1);
+    expect(skippedEvents[0]).toMatchObject({
+      scheduleId: sch.id,
+      sessionId: '',
+      lastFiredAt: watchAt,
+      lastFinishedAt: watchAt,
+      nextFireAt: watchAt + 300_000,
+      preRunCheckSucceeded: true,
+    });
+
+    // At the original +300s mark, tick() must NOT duplicate-fire because pr-status already reset the 5m interval.
+    h.clock.setTo(watchAt + 60_000);
+    await h.scheduler.tick();
+    expect(await h.scheduler.listRuns(sch.id)).toHaveLength(1);
+
+    // At watchAt + 300s, the fallback timed check runs, records triggerSource='pr-check' even for legacy hook URLs,
+    // and still emits zero changed events while remaining active.
+    h.clock.setTo(watchAt + 300_000);
+    await h.scheduler.tick();
+    const runs = await h.scheduler.listRuns(sch.id);
+    expect(runs).toHaveLength(2);
+    expect(runs.map((r) => r.triggerSource)).toEqual(['pr-check', 'pr-status']);
+    expect(changedEvents).toEqual([]);
+
+    // One-shot skipped run transitions active -> expired, which DOES emit changed so UI sees status='expired'.
+    const once = await h.scheduler.create({ ...baseInput, recurring: false });
+    changedEvents.length = 0;
+    h.clock.setTo(once.nextFireAt!);
+    await h.scheduler.tick();
+    expect((await h.storage.get(once.id))?.status).toBe('expired');
+    expect(changedEvents).toEqual([once.id]);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：Scheduler.runNow + tick 在普通 webhook+interval、多 PR 监听及不同 PR 事件下保持独立定时排期不被推后。
+  // - 规则依据：docs/product-rules/schedule-webhook-trigger.md —— 普通 webhook 触发与定时巡检相互独立，连续外部事件不得饿死独立 interval/cron。
+  // - 现有覆盖缺口：单 PR 合并测试未覆盖 webhook+interval 连续到达、带 webhookTrigger 的混合任务及多 PR 脚本不误合并。
+  // - 最小失败输入：intervalMs=300s 的 webhook 任务在到期前连续收到 3 次 webhook runNow。
+  // - tier：unit（FakeClock + InMemoryStorage）。
+  it('keeps independent intervalMs/cron schedules on time across continuous ordinary webhook or non-matching watch runs', async () => {
+    const h = makeHarness({
+      runnerImpl: async () => ({ sessionId: 'sess-webhook', resultText: 'handled' }),
+    });
+    const webhookSchedule = await h.scheduler.create({
+      ...baseInput,
+      cronExpr: '*/5 * * * *',
+      intervalMs: 300_000,
+      webhookTrigger: { endpointId: 'ep-independent', events: ['push'] },
+    });
+    const initialNextFireAt = (await h.storage.get(webhookSchedule.id))!.nextFireAt!;
+
+    // Continuous webhook arrivals at +60s, +120s, +240s must NEVER push back initialNextFireAt.
+    for (const offsetMs of [60_000, 120_000, 240_000]) {
+      h.clock.setTo(initialNextFireAt - 300_000 + offsetMs);
+      await h.scheduler.runNow(webhookSchedule.id, {
+        webhook: {
+          events: [{ deliveryId: `d-${offsetMs}`, event: 'push', receivedAt: h.clock.now() }],
+          omitted: 0,
+        },
+      });
+      expect((await h.storage.get(webhookSchedule.id))?.nextFireAt).toBe(initialNextFireAt);
+    }
+
+    // Independent timer still fires right on schedule at initialNextFireAt.
+    h.clock.setTo(initialNextFireAt);
+    await h.scheduler.tick();
+    expect(await h.scheduler.listRuns(webhookSchedule.id)).toHaveLength(4);
+
+    // Multi-PR hook or mismatched PR URL also keeps its independent timer untouched.
+    const urlA = 'https://github.com/example/project/pull/1';
+    const urlB = 'https://github.com/example/project/pull/2';
+    const multiPr = await h.scheduler.create({
+      ...baseInput,
+      intervalMs: 300_000,
+      preRunHook: { command: `node "/skills/multi-gate.mjs" ${urlA} ${urlB}` },
+    });
+    const multiInitialNext = (await h.storage.get(multiPr.id))!.nextFireAt!;
+    h.clock.setTo(multiInitialNext - 60_000);
+    await h.scheduler.runNow(multiPr.id, {
+      deferToCaller: true,
+      trigger: { kind: 'watch', source: 'pr-status', detail: urlA },
+    });
+    expect((await h.storage.get(multiPr.id))?.nextFireAt).toBe(multiInitialNext);
+  });
+
+  // Unit: once a skipped run is persisted, a schedule write failure still
+  // publishes exactly one terminal event, without claiming new timing.
+  it.each(['tick', 'runNow'] as const)('emits a bare skipped event if %s cannot persist the new schedule timing', async (source) => {
+    const h = makeHarness({ runnerImpl: async () => ({ sessionId: '', skipped: true }) });
+    const schedule = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+    const update = h.storage.update.bind(h.storage);
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      if (patch.lastFinishedAt !== undefined) throw new Error('schedule write failed');
+      return update(id, patch, expected);
+    });
+    const fired = vi.fn();
+    const skipped = vi.fn();
+    const changed = vi.fn();
+    h.scheduler.on('fired', fired).on('skipped', skipped).on('changed', changed);
+    h.clock.setTo(schedule.nextFireAt!);
+    const run = source === 'tick' ? h.scheduler.tick() : h.scheduler.runNow(schedule.id);
+    await expect(run).rejects.toThrow('schedule write failed');
+    expect(fired).toHaveBeenCalledTimes(1);
+    const [record] = await h.scheduler.listRuns(schedule.id);
+    expect(record?.status).toBe('skipped');
+    expect(skipped).toHaveBeenCalledExactlyOnceWith({
+      type: 'skipped', scheduleId: schedule.id, runId: record?.id, sessionId: '',
+    });
+    expect(changed).toHaveBeenLastCalledWith({ type: 'changed', scheduleId: schedule.id });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：Scheduler 在失败后及冷启动后首次健康 skipped 时立即广播 changed，稳态连续 skipped 不再广播 changed。
+  // - 规则依据：docs/dev-rules/protocol-compatibility.md 与 docs/dev-rules/server-channel-review.md —— 失败恢复/未读清除对新旧客户端都必须零延迟生效，稳态空跳不产生整表广播风暴。
+  // - 现有覆盖缺口：此前仅测试新建任务稳态 skipped，未验证失败恢复与进程重启后的首次健康检查必须发 changed。
+  // - 最小失败输入：先跑出一次 failed run（含同实例与新实例 start() 两种路径），随后连续两次健康 skipped。
+  // - tier：unit（FakeClock + InMemoryStorage）。
+  it('emits immediate changed when a healthy skipped run recovers a failure or cold-start unknown check state', async () => {
+    let shouldFail = true;
+    const h = makeHarness({
+      runnerImpl: async (_s, ctx) => {
+        if (shouldFail) {
+          throw new Error('pre-run check failed');
+        }
+        await ctx.onPreRunHookCompleted?.({
+          status: 'skipped',
+          decision: 'skip',
+          checkSucceeded: true,
+          exitCode: 2,
+          durationMs: 20,
+          stdout: 'CINDY_PRECHECK_OK\n',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+        });
+        return { sessionId: '', skipped: true, resultText: 'unchanged' };
+      },
+    });
+    const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+    const changedEvents: string[] = [];
+    h.scheduler.on('changed', (e) => changedEvents.push(e.scheduleId));
+
+    // 1) In-process failure clears known-clean state.
+    h.clock.setTo(sch.nextFireAt!);
+    await h.scheduler.tick();
+    expect((await h.scheduler.listRuns(sch.id))[0]?.status).toBe('failed');
+    changedEvents.length = 0;
+
+    // First healthy skip after failure MUST emit changed immediately; second steady-state skip omits changed.
+    shouldFail = false;
+    h.clock.advance(60_000);
+    await h.scheduler.tick();
+    expect(changedEvents).toEqual([sch.id]);
+
+    changedEvents.length = 0;
+    h.clock.advance(60_000);
+    await h.scheduler.tick();
+    expect(changedEvents).toEqual([]);
+
+    // 2) Cold-start Scheduler instance does not assume prior DB state was clean:
+    // first healthy skip after start() emits changed once, then enters steady state.
+    await h.scheduler.stop();
+    const coldScheduler = new Scheduler({
+      storage: h.storage,
+      clock: h.clock,
+      tickIntervalMs: 3_600_000,
+      runner: {
+        fire: async (_s, ctx) => {
+          await ctx.onPreRunHookCompleted?.({
+            status: 'skipped',
+            decision: 'skip',
+            checkSucceeded: true,
+            exitCode: 2,
+            durationMs: 20,
+            stdout: 'CINDY_PRECHECK_OK\n',
+            stderr: '',
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            timedOut: false,
+            aborted: false,
+          });
+          return { sessionId: '', skipped: true, resultText: 'unchanged' };
+        },
+      },
+    });
+    const coldChanged: string[] = [];
+    coldScheduler.on('changed', (e) => coldChanged.push(e.scheduleId));
+    await coldScheduler.start();
+    try {
+      h.clock.advance(60_000);
+      await coldScheduler.tick();
+      expect(coldChanged).toEqual([sch.id]);
+
+      coldChanged.length = 0;
+      h.clock.advance(60_000);
+      await coldScheduler.tick();
+      expect(coldChanged).toEqual([]);
+    } finally {
+      await coldScheduler.stop();
+    }
   });
 
   // #8351, unit: real tick/persistence/runNow. Existing once-skip coverage did
@@ -8732,6 +9609,8 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
     // stop 清空 attempts 的同时必须一并清 silencedRuns:留着的话,同实例后续第一次
     // beginInflightAttempt 的不变量断言会把它当悬挂登记抛错(codex review P1)。
     expect(h.scheduler.isRunSilenced(running.id)).toBe(false);
+    // stop() 后同实例拒收新触发;重新 start() 后再验证 begin 的不变量断言不被误杀。
+    await h.scheduler.start();
     const second = h.scheduler.runNow(sch.id);
     second.catch(() => {});
     await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().inFlight).toBe(1));
@@ -8767,7 +9646,8 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
     gated = false;
     releaseInsert!();
     expect(await firstOutcome).toMatch(/stopped while starting runNow/);
-    // 无悬挂登记:同实例再 runNow,begin 的不变量断言不抛,run 正常收尾。
+    // 无悬挂登记:同实例重新 start() 后再 runNow,begin 的不变量断言不抛,run 正常收尾。
+    await h.scheduler.start();
     const second = await h.scheduler.runNow(sch.id);
     expect(second.runId).toBeTruthy();
     await h.scheduler.stop();
@@ -8832,4 +9712,557 @@ it('keeps internal routine schedules out of public management while retaining ho
   await h.scheduler.runNow(publicSchedule.id);
   expect(h.runner.fire).toHaveBeenCalledTimes(2);
   await h.scheduler.stop();
+});
+
+describe('interval phase preservation and pr-status watch concurrency guard', () => {
+  // 测试价值：
+  // - 防退化点：重启/休眠恢复时把过期 interval 任务统一重排到 now+intervalMs，或积压排空后按 finishedAt+intervalMs
+  //   重排，会把原本错开的数十条 PR 心跳坍缩进同一秒形成惊群。
+  // - 触发条件：3 条创建时间错开的 5 分钟 interval 任务先后经历 (1) 离线 1 小时后 start() 恢复；
+  //   (2) 已被旧逻辑坍缩到同一过期时刻后集中排空（延迟 >= 30s 且快速跳过收口）。
+  // - 生产入口与可观察结果：Scheduler.start() 与 Scheduler.tick()，断言落库的 nextFireAt 各自保持原始错开相位，
+  //   而按时触发或长耗时 run 仍保持 finishedAt + intervalMs 语义。
+  // - 依赖策略：FakeClock + InMemoryScheduleStorage，无真实定时器等待（unit tier）。
+  // - 对应规则或根因：线上 68 条 PR 心跳 nextFireAt 坍缩到 60 秒窗口引发并发限流。
+  it('preserves staggered intervalMs phases across restart recovery and overdue backlog drain', async () => {
+    const intervalMs = 5 * 60_000;
+    const baseCreated = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const offsets = [10_000, 110_000, 210_000];
+    const local = makeHarness({ runnerImpl: async () => ({ sessionId: '', skipped: true }) });
+
+    for (let i = 0; i < offsets.length; i += 1) {
+      const createdAt = baseCreated + offsets[i]!;
+      local.storage.schedules.set(`pr-${i}`, {
+        id: `pr-${i}`,
+        name: `PR #${i}`,
+        prompt: 'p',
+        kind: 'cron',
+        cronExpr: '*/5 * * * *',
+        intervalMs,
+        timezone: 'UTC',
+        recurring: true,
+        manual: false,
+        agentKind: 'claude-code',
+        workspaceKind: 'project',
+        useWorktree: false,
+        notify: { desktop: false, feishu: false },
+        status: 'active',
+        createdAt,
+        updatedAt: createdAt,
+        lastFinishedAt: Date.UTC(2026, 0, 1, 1, 0, 0),
+        nextFireAt: Date.UTC(2026, 0, 1, 1, 5, 0),
+      });
+    }
+
+    // 1. Restart 1 hour later: overdue schedules must land on their distinct createdAt phases in (now, now + 5m].
+    const restartAt = Date.UTC(2026, 0, 1, 2, 0, 0);
+    local.clock.setTo(restartAt);
+    await local.scheduler.start();
+    const afterRestart = await Promise.all([0, 1, 2].map((i) => local.storage.get(`pr-${i}`)));
+    expect(afterRestart.map((s) => s?.nextFireAt)).toEqual([
+      restartAt + 10_000,
+      restartAt + 110_000,
+      restartAt + 210_000,
+    ]);
+    await local.scheduler.stop();
+
+    // 2. Simulate pre-existing clumped schedules draining late (+60s overdue): fast finishes re-stagger
+    // back to each schedule's createdAt phase at least intervalMs/2 ahead.
+    const clumpedDueAt = Date.UTC(2026, 0, 1, 3, 0, 0);
+    for (let i = 0; i < offsets.length; i += 1) {
+      await local.storage.update(`pr-${i}`, {
+        lastFinishedAt: clumpedDueAt - intervalMs,
+        nextFireAt: clumpedDueAt,
+      });
+    }
+    // Start 10s before clumpedDueAt so the future planned fire is preserved, then jump +60s past it
+    // (simulating wake/concurrency backlog) and drain via tick().
+    local.clock.setTo(clumpedDueAt - 10_000);
+    await local.scheduler.start();
+    const drainAt = clumpedDueAt + 60_000;
+    local.clock.setTo(drainAt);
+    await local.scheduler.tick();
+    const afterDrain = await Promise.all([0, 1, 2].map((i) => local.storage.get(`pr-${i}`)));
+    // Each nextFireAt must be in (drainAt + 2.5m, drainAt + 7.5m] and preserve createdAt % intervalMs.
+    for (let i = 0; i < offsets.length; i += 1) {
+      const next = afterDrain[i]!.nextFireAt!;
+      expect(next).toBeGreaterThan(drainAt + intervalMs / 2);
+      expect(next).toBeLessThanOrEqual(drainAt + intervalMs * 1.5);
+      expect((next - (baseCreated + offsets[i]!)) % intervalMs).toBe(0);
+    }
+    expect(new Set(afterDrain.map((s) => s!.nextFireAt! % intervalMs)).size).toBe(3);
+    await local.scheduler.stop();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：Scheduler.start() 恢复刚经历积压排空打散的 interval 任务时，持久化 nextFireAt 保持错开相位。
+  // - Bug／规则依据：PR #13403 Greptile P2（discussion_r4715536397）—— 积压排空后所有任务共享相近 lastFinishedAt，
+  //   在一个 interval 内重启时 computeNextFireAt() 按 lastFinishedAt + intervalMs 覆盖已保存的错开 nextFireAt，导致再次集中。
+  // - 现有覆盖缺口：上一条用例仅覆盖离线 1 小时后重启与积压排空本身，未覆盖「排空打散后立即重启」「部分任务错过相位但仍在 lastFinishedAt+N 内重启」及「超界异常 nextFireAt 兜底」。
+  // - 最小失败输入：3 条错开创建的 5 分钟 interval 任务在 clumpedDueAt+60s 集中排空，随后在 +10s 与 +270s 分别重启。
+  // - tier：unit（FakeClock + InMemoryStorage，零真实等待）。
+  it('retains staggered nextFireAt across immediate and partial-miss restarts after backlog drain', async () => {
+    const intervalMs = 5 * 60_000;
+    const baseCreated = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const offsets = [10_000, 110_000, 210_000];
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    const clumpedDueAt = Date.UTC(2026, 0, 1, 3, 0, 0);
+
+    for (let i = 0; i < offsets.length; i += 1) {
+      const createdAt = baseCreated + offsets[i]!;
+      storage.schedules.set(`pr-${i}`, {
+        id: `pr-${i}`,
+        name: `PR #${i}`,
+        prompt: 'p',
+        kind: 'cron',
+        cronExpr: '*/5 * * * *',
+        intervalMs,
+        timezone: 'UTC',
+        recurring: true,
+        manual: false,
+        agentKind: 'claude-code',
+        workspaceKind: 'project',
+        useWorktree: false,
+        notify: { desktop: false, feishu: false },
+        status: 'active',
+        createdAt,
+        updatedAt: createdAt,
+        lastFinishedAt: clumpedDueAt - intervalMs,
+        nextFireAt: clumpedDueAt,
+      });
+    }
+
+    // Drain overdue (+60s) so all 3 share lastFinishedAt === drainAt while persisting staggered nextFireAt:
+    // pr-0 = 03:05:10 (< lastFinishedAt + 5m), pr-1 = 03:06:50 (> +5m), pr-2 = 03:08:30 (=== +7.5m).
+    const first = makeHarness({
+      storage,
+      clock,
+      runnerImpl: async () => ({ sessionId: '', skipped: true }),
+    });
+    clock.setTo(clumpedDueAt - 10_000);
+    await first.scheduler.start();
+    const drainAt = clumpedDueAt + 60_000; // 03:01:00
+    clock.setTo(drainAt);
+    await first.scheduler.tick();
+    const drainedNext = (await Promise.all([0, 1, 2].map((i) => storage.get(`pr-${i}`)))).map(
+      (s) => s!.nextFireAt!,
+    );
+    expect(drainedNext).toEqual([
+      Date.UTC(2026, 0, 1, 3, 5, 10),
+      Date.UTC(2026, 0, 1, 3, 6, 50),
+      Date.UTC(2026, 0, 1, 3, 8, 30),
+    ]);
+    await first.scheduler.stop();
+
+    // 1. Restart 10s later (well within lastFinishedAt + intervalMs = 03:06:00):
+    //    must preserve all 3 staggered slots instead of collapsing to 03:06:00.
+    clock.setTo(drainAt + 10_000); // 03:01:10
+    const immediateRestart = makeHarness({ storage, clock });
+    await immediateRestart.scheduler.start();
+    const afterImmediate = (await Promise.all([0, 1, 2].map((i) => storage.get(`pr-${i}`)))).map(
+      (s) => s!.nextFireAt!,
+    );
+    expect(afterImmediate).toEqual(drainedNext);
+    await immediateRestart.scheduler.stop();
+
+    // 2. Restart at 03:05:30 (after pr-0's 03:05:10, still before lastFinishedAt + 5m = 03:06:00):
+    //    pr-0 missed its staggered slot and must advance on its :10 createdAt phase (03:10:10),
+    //    not snap to 03:06:00; pr-1 and pr-2 keep their future slots untouched.
+    clock.setTo(Date.UTC(2026, 0, 1, 3, 5, 30));
+    const partialMissRestart = makeHarness({ storage, clock });
+    await partialMissRestart.scheduler.start();
+    const afterPartialMiss = (await Promise.all([0, 1, 2].map((i) => storage.get(`pr-${i}`)))).map(
+      (s) => s!.nextFireAt!,
+    );
+    expect(afterPartialMiss).toEqual([
+      Date.UTC(2026, 0, 1, 3, 10, 10),
+      Date.UTC(2026, 0, 1, 3, 6, 50),
+      Date.UTC(2026, 0, 1, 3, 8, 30),
+    ]);
+    await partialMissRestart.scheduler.stop();
+
+    // 3. Corrupted far-future nextFireAt (> now + 1.5 * intervalMs) is NOT blindly preserved.
+    await storage.update('pr-0', { nextFireAt: Date.UTC(2026, 0, 2, 0, 0, 0) });
+    clock.setTo(Date.UTC(2026, 0, 1, 3, 12, 0));
+    const clampedRestart = makeHarness({ storage, clock });
+    await clampedRestart.scheduler.start();
+    expect((await storage.get('pr-0'))?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 3, 15, 10));
+    await clampedRestart.scheduler.stop();
+  });
+
+  // 测试价值：
+  // - 防退化点：runNow 仅对 webhook 做了同步并发闸门检查，pr-status 自动唤醒并发到达时会绕过 maxConcurrentRuns
+  //   一次放出几十个 pre-run hook。
+  // - 触发条件：maxConcurrentRuns=2 下，同时对 4 条任务发起 deferToCaller + trigger.source='pr-status' 的 runNow，
+  //   随后发起 1 条手动 runNow 验证用户显式触发仍不受阻塞。
+  // - 生产入口与可观察结果：Scheduler.runNow，断言仅放行 2 条 pr-status、其余 2 条同步返回 deferred=true，
+  //   槽位释放后可继续放行，且手动 runNow 仍立即执行。
+  // - 依赖策略：FakeClock + 可控门闩 runner，零真实等待（unit tier）。
+  // - 对应规则或根因：PrFollowWatch 积压回放绕过并发上限引发限流风暴。
+  it('enforces maxConcurrentRuns synchronously for automatic pr-status watch runNow without blocking manual runs', async () => {
+    const releases: Array<() => void> = [];
+    let active = 0;
+    let peak = 0;
+    const local = makeHarness({
+      maxConcurrentRuns: 2,
+      runnerImpl: async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise<void>((resolve) => {
+          releases.push(() => {
+            active -= 1;
+            resolve();
+          });
+        });
+        return { sessionId: 's' };
+      },
+    });
+    const schedules = await Promise.all(
+      [1, 2, 3, 4].map((n) =>
+        local.scheduler.create({
+          ...baseInput,
+          name: `PR #${n}`,
+          prTrigger: { url: `https://github.com/acme/repo/pull/${n}`, change: 'any' },
+        }),
+      ),
+    );
+    const prRun = (s: typeof schedules[number]) =>
+      local.scheduler.runNow(s.id, {
+        deferToCaller: true,
+        trigger: { kind: 'watch', source: 'pr-status', detail: s.prTrigger!.url },
+      });
+
+    const p1 = prRun(schedules[0]!);
+    const p2 = prRun(schedules[1]!);
+    const p3 = await prRun(schedules[2]!);
+    const p4 = await prRun(schedules[3]!);
+    // Same-schedule duplicate while in flight must also defer synchronously.
+    const dup = await prRun(schedules[0]!);
+
+    expect(p3.deferred).toBe(true);
+    expect(p4.deferred).toBe(true);
+    expect(dup.deferred).toBe(true);
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
+    expect(peak).toBe(2);
+
+    // Manual runNow (no webhook, no pr-status watch trigger) still bypasses the automatic cap.
+    const manual = local.scheduler.runNow(schedules[2]!.id);
+    await vi.waitFor(() => expect(releases).toHaveLength(3));
+    expect(peak).toBe(3);
+
+    while (releases.length > 0) releases.shift()!();
+    await Promise.all([p1, p2, manual]);
+
+    // After slots free up, previously deferred pr-status watch runs succeed.
+    const retry = prRun(schedules[3]!);
+    await vi.waitFor(() => expect(releases).toHaveLength(1));
+    releases.shift()!();
+    const retryResult = await retry;
+    expect(retryResult.deferred).toBeUndefined();
+    expect(retryResult.runId).toBeTruthy();
+  });
+});
+
+describe('transient precheck failures stay quiet for 24h and escalate after', () => {
+  const baseHook = {
+    status: 'failed' as const,
+    decision: 'block' as const,
+    exitCode: 1,
+    durationMs: 12,
+    stdout: '',
+    stderr: '',
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    timedOut: false,
+    aborted: false,
+  };
+
+  it.each([
+    ['prCheck rate-limit', { ...baseHook, prCheckDiagnosis: { kind: 'rate-limit', device: 'Mac', failures: 1, retryAt: 2000 } }, true],
+    ['prCheck timeout', { ...baseHook, prCheckDiagnosis: { kind: 'timeout', device: 'Mac', failures: 3, retryAt: 2000 } }, true],
+    ['prCheck dns', { ...baseHook, prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 3, retryAt: 2000 } }, true],
+    ['generic stderr rate limit', { ...baseHook, stderr: 'API rate limit exceeded' }, true],
+    ['generic stderr truncated JSON', { ...baseHook, stderr: 'main-scan failed (status 1): unexpected end of JSON input' }, true],
+    ['generic stderr EAI_AGAIN', { ...baseHook, stderr: 'getaddrinfo EAI_AGAIN api.github.com' }, true],
+    ['generic stderr HTTP 503', { ...baseHook, stderr: 'gh: HTTP 503 Service Unavailable' }, true],
+    ['bash syntax error with unexpected EOF', { ...baseHook, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
+    ['network EOF', { ...baseHook, stderr: 'gh: unexpected EOF' }, true],
+    ['generic stderr no route to host', { ...baseHook, stderr: 'Get "https://api.github.com/repos/a/b/pulls/1": dial tcp 4.237.22.34:443: connect: no route to host' }, true],
+    ['generic stderr network is unreachable', { ...baseHook, stderr: 'Post "https://api.github.com/graphql": dial tcp 4.237.22.34:443: connect: network is unreachable' }, true],
+    ['generic stderr network is down', { ...baseHook, stderr: 'dial tcp 140.82.121.6:443: connect: network is down' }, true],
+    ['generic stderr host is down', { ...baseHook, stderr: 'dial tcp 140.82.121.6:443: connect: host is down' }, true],
+    ['generic stderr connection refused', { ...baseHook, stderr: 'proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused' }, true],
+    ['generic stderr ERR_INTERNET_DISCONNECTED', { ...baseHook, stderr: 'net::ERR_INTERNET_DISCONNECTED' }, true],
+    ['prCheck auth', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'rate limit mention' }, false],
+    ['prCheck auth with route error stderr', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'dial tcp 4.237.22.34:443: connect: no route to host' }, false],
+    ['prCheck unknown', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 } }, false],
+    ['prCheck unknown with no route to host', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] Network error reaching GitHub: dial tcp 4.237.22.34:443: connect: no route to host; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with wrapped broken pipe network summary', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] Network error reaching GitHub: write tcp 192.168.1.2:55123->140.82.121.6:443: write: broken pipe; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with HTTP 502', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] HTTP 502 Bad Gateway; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with persistent HTTP 404', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] HTTP 404 Not Found' }, false],
+    ['prCheck unknown with shell syntax error', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
+    ['missingPlugin', { ...baseHook, stderr: 'API rate limit exceeded', missingPlugin: { ghostId: 'cindy-github' } }, false],
+    ['aborted hook', { ...baseHook, status: 'aborted' as const, aborted: true, stderr: 'rate limit' }, false],
+    ['ordinary precheck error', { ...baseHook, stderr: 'syntax error' }, false],
+    ['ordinary auth error', { ...baseHook, stderr: 'HTTP 401 Unauthorized' }, false],
+  ])('classifies %s as transient=%s', (_label, hook, expected) => {
+    expect(isTransientPrecheckHookFailure(hook)).toBe(expected);
+  });
+
+  it('keeps transient precheck failures born-read within 24h, escalates past 24h, and resets after recovery', async () => {
+    const rateLimitHook = {
+      ...baseHook,
+      stderr: 'GitHub API rate limit reached',
+      prCheckDiagnosis: { kind: 'rate-limit', device: 'Mac', failures: 1, retryAt: 100_000 },
+    };
+    const dnsHook = {
+      ...baseHook,
+      stderr: 'lookup api.github.com: no such host',
+      prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 3, retryAt: 200_000 },
+    };
+    const authHook = {
+      ...baseHook,
+      stderr: 'gh auth login required',
+      prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 200_000 },
+    };
+    let nextStep:
+      | { kind: 'block'; hook: NonNullable<ScheduleRun['preRunHookResult']>; error: string }
+      | { kind: 'skip'; checkSucceeded?: true } = {
+        kind: 'block',
+        hook: rateLimitHook,
+        error: 'pre-run hook failed: rate limit',
+      };
+    const outcomes: Array<{ quietFailure?: boolean; activeInScheduler: boolean }> = [];
+    const failedEvents: Array<Extract<SchedulerEvent, { type: 'failed' }>> = [];
+
+    const h = makeHarness({
+      runnerImpl: async (_schedule, ctx) => {
+        if (nextStep.kind === 'skip') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'skipped',
+            decision: 'skip',
+            exitCode: 2,
+            ...(nextStep.checkSucceeded ? { checkSucceeded: true as const } : {}),
+          });
+          return { sessionId: '', skipped: true, resultText: 'skip' };
+        }
+        const outcome = await ctx.onPreRunHookCompleted?.(nextStep.hook);
+        outcomes.push({
+          quietFailure: outcome?.quietFailure,
+          activeInScheduler: h.scheduler.isRunQuietFailure(ctx.runId),
+        });
+        throw new Error(nextStep.error);
+      },
+    });
+    h.scheduler.on('failed', (ev) => failedEvents.push(ev));
+
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      targetSessionId: 'task-pr-1',
+      preRunHook: { command: 'node gate.mjs' },
+    });
+
+    // T = 0h: first rate-limit -> quiet (born-read, silenced event, transientQuiet persisted).
+    const t0 = Date.UTC(2026, 10, 27, 0, 0, 0);
+    h.clock.setTo(t0);
+    const r1 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: true, activeInScheduler: true });
+    expect(h.scheduler.isRunQuietFailure(r1.runId)).toBe(false);
+    expect(h.storage.runs.get(r1.runId)).toMatchObject({
+      status: 'failed',
+      readAt: t0,
+      preRunHookResult: { transientQuiet: true },
+    });
+    expect(failedEvents.at(-1)).toMatchObject({ runId: r1.runId, silenced: true });
+
+    // T = 6h: backoff skip without CINDY_PRECHECK_OK does NOT recover the outage.
+    h.clock.setTo(t0 + 6 * 3600_000);
+    nextStep = { kind: 'skip' };
+    await h.scheduler.runNow(sch.id);
+
+    // T = 12h: still within 24h -> DNS failure stays quiet.
+    h.clock.setTo(t0 + 12 * 3600_000);
+    nextStep = { kind: 'block', hook: dnsHook, error: 'pre-run hook failed: dns' };
+    const r2 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: true, activeInScheduler: true });
+    expect(h.storage.runs.get(r2.runId)).toMatchObject({
+      status: 'failed',
+      readAt: t0 + 12 * 3600_000,
+      preRunHookResult: { transientQuiet: true },
+    });
+    expect(failedEvents.at(-1)).toMatchObject({ runId: r2.runId, silenced: true });
+
+    // T = 24h + 1m: still unrecovered -> escalates to unread failure & non-silenced event.
+    h.clock.setTo(t0 + TRANSIENT_PRECHECK_ESCALATION_MS + 60_000);
+    nextStep = { kind: 'block', hook: rateLimitHook, error: 'pre-run hook failed: rate limit 24h' };
+    const r3 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: false, activeInScheduler: false });
+    expect(h.storage.runs.get(r3.runId)?.readAt).toBeUndefined();
+    expect(h.storage.runs.get(r3.runId)?.preRunHookResult?.transientQuiet).toBeUndefined();
+    expect(failedEvents.at(-1)?.silenced).toBeUndefined();
+
+    // T = 24h + 30m: repeated transient failure right after escalation stays quiet (at most once per 24h).
+    h.clock.setTo(t0 + TRANSIENT_PRECHECK_ESCALATION_MS + 30 * 60_000);
+    const r4 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: true, activeInScheduler: true });
+    expect(h.storage.runs.get(r4.runId)?.readAt).toBe(t0 + TRANSIENT_PRECHECK_ESCALATION_MS + 30 * 60_000);
+
+    // T = 48h + 1m (24h after Day-1 escalation): escalates again as unread fallback reminder.
+    h.clock.setTo(t0 + 2 * TRANSIENT_PRECHECK_ESCALATION_MS + 60_000);
+    const r4b = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: false, activeInScheduler: false });
+    expect(h.storage.runs.get(r4b.runId)?.readAt).toBeUndefined();
+    expect(h.storage.runs.get(r4b.runId)?.preRunHookResult?.transientQuiet).toBeUndefined();
+    expect(failedEvents.at(-1)?.silenced).toBeUndefined();
+
+    // T = 50h: healthy CINDY_PRECHECK_OK recovers the outage; T = 55h new rate-limit gets a fresh 24h window.
+    h.clock.setTo(t0 + 50 * 3600_000);
+    nextStep = { kind: 'skip', checkSucceeded: true };
+    await h.scheduler.runNow(sch.id);
+
+    h.clock.setTo(t0 + 55 * 3600_000);
+    nextStep = { kind: 'block', hook: rateLimitHook, error: 'pre-run hook failed: new outage' };
+    const r5 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: true, activeInScheduler: true });
+    expect(h.storage.runs.get(r5.runId)?.readAt).toBe(t0 + 55 * 3600_000);
+
+    // Non-transient auth failure escalates immediately even on first occurrence.
+    h.clock.setTo(t0 + 56 * 3600_000);
+    nextStep = { kind: 'block', hook: authHook, error: 'pre-run hook failed: auth' };
+    const r6 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: false, activeInScheduler: false });
+    expect(h.storage.runs.get(r6.runId)?.readAt).toBeUndefined();
+    expect(failedEvents.at(-1)?.silenced).toBeUndefined();
+
+    await h.scheduler.stop();
+  });
+
+  // 依据：长时占用目标会话导致绑定自动化连续顺延时，运行期快照需暴露阻塞状态而非仅退避日志；
+  // 既有测试只断言 deferred 事件与退避间隔，未覆盖 runtimeSnapshot.deferredSchedules 与清理时机；
+  // 最小失败输入：连续顺延的绑定调度后暂停/成功执行，预期快照反映连续顺延并在恢复或暂停后清空。tier: unit。
+  it('surfaces consecutive deferrals in runtimeSnapshot and clears them on run or pause', async () => {
+    let shouldDefer = true;
+    const h = makeHarness({
+      runnerImpl: async () =>
+        shouldDefer
+          ? { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'session-running' }
+          : { sessionId: 'sess-busy' },
+    });
+    const runtimeSnapshots: ReturnType<typeof h.scheduler.getRuntimeSnapshot>[] = [];
+    h.scheduler.on('runtime-state', (ev) => {
+      runtimeSnapshots.push(ev.snapshot);
+    });
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      name: 'Follow PR #122',
+      targetSessionId: 'sess-busy',
+    });
+
+    const t0 = Date.UTC(2026, 10, 28, 1, 0, 0);
+    h.clock.setTo(t0);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([
+      {
+        scheduleId: sch.id,
+        scheduleName: 'Follow PR #122',
+        targetSessionId: 'sess-busy',
+        count: 1,
+        firstAt: t0,
+        lastReason: 'session-running',
+      },
+    ]);
+    expect(runtimeSnapshots.at(-1)?.deferredSchedules).toHaveLength(1);
+
+    h.clock.setTo(t0 + 90_000);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([
+      {
+        scheduleId: sch.id,
+        scheduleName: 'Follow PR #122',
+        targetSessionId: 'sess-busy',
+        count: 2,
+        firstAt: t0,
+        lastReason: 'session-running',
+      },
+    ]);
+
+    // 暂停后立即从快照移除并广播 runtime-state，界面不残留过期顺延提示。
+    const beforePause = runtimeSnapshots.length;
+    await h.scheduler.pause(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([]);
+    expect(runtimeSnapshots.length).toBeGreaterThan(beforePause);
+    expect(runtimeSnapshots.at(-1)?.deferredSchedules).toEqual([]);
+
+    // 恢复并再次顺延后，一次成功执行应清空顺延状态。
+    await h.scheduler.resume(sch.id);
+    h.clock.setTo(t0 + 180_000);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules?.[0]?.count).toBe(1);
+
+    shouldDefer = false;
+    h.clock.setTo(t0 + 240_000);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([]);
+
+    await h.scheduler.stop();
+  });
+
+  it('normalizes, updates, and clears groupDelivery on create and update', async () => {
+    const h = makeHarness();
+    await h.scheduler.start();
+
+    const groupA = '20000000-0000-4000-8000-000000000001';
+    const groupB = '20000000-0000-4000-8000-000000000002';
+    const threadRoot = '30000000-0000-4000-8000-000000000009';
+
+    const created = await h.scheduler.create({
+      ...baseInput,
+      groupDelivery: {
+        groupId: `  ${groupA}  `,
+        threadRootId: ` ${threadRoot} `,
+        sender: 'bot',
+        botId: ' bot-alpha ',
+        groupName: ' Product Feedback ',
+      },
+    });
+    expect(created.groupDelivery).toEqual({
+      groupId: groupA,
+      threadRootId: threadRoot,
+      sender: 'bot',
+      botId: 'bot-alpha',
+      groupName: 'Product Feedback',
+    });
+
+    const updated = await h.scheduler.update(created.id, {
+      groupDelivery: {
+        groupId: groupB,
+        sender: 'assistant',
+      },
+    });
+    expect(updated.groupDelivery).toEqual({
+      groupId: groupB,
+      sender: 'assistant',
+    });
+
+    const cleared = await h.scheduler.update(created.id, { groupDelivery: null });
+    expect(cleared.groupDelivery).toBeUndefined();
+
+    await expect(
+      h.scheduler.create({
+        ...baseInput,
+        groupDelivery: { groupId: groupA, sender: 'bot' },
+      }),
+    ).rejects.toThrow(/botId/i);
+
+    await expect(
+      h.scheduler.create({
+        ...baseInput,
+        groupDelivery: { groupId: 'not-a-uuid', sender: 'assistant' },
+      }),
+    ).rejects.toThrow(/groupId/i);
+
+    await h.scheduler.stop();
+  });
 });

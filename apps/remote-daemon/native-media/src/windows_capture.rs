@@ -1,0 +1,842 @@
+#![cfg_attr(not(target_os = "windows"), allow(dead_code))]
+
+use anyhow::{anyhow, Result};
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowsDisplayInfo {
+    pub id: String,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub scale_factor: f64,
+    pub primary: bool,
+}
+
+/// Validate physical Windows monitor coordinates (matches `windows-host/src/capture.rs`).
+pub fn validate_windows_monitor_rect(x: i32, y: i32, width: i32, height: i32) -> bool {
+    (1..=16_384).contains(&width)
+        && (1..=16_384).contains(&height)
+        && x.unsigned_abs() <= 65_536
+        && y.unsigned_abs() <= 65_536
+}
+
+/// Compute scaled even dimensions (`>= 2`) bounded by `max_edge` for OpenH264.
+pub fn compute_scaled_even_dimensions(width: i32, height: i32, max_edge: i32) -> (i32, i32) {
+    let clamped_max = max_edge.clamp(64, 4096);
+    let longest = width.max(height).max(2) as f64;
+    let scale = (clamped_max as f64 / longest).min(1.0);
+    let w = (((width as f64 * scale).round() as i32) & !1).max(2);
+    let h = (((height as f64 * scale).round() as i32) & !1).max(2);
+    (w, h)
+}
+
+/// Convert packed BGRA32 pixels into RGB24 while computing a fast 64-bit FNV-1a
+/// hash for zero-cost stationary-frame detection (aligned with PR #15068).
+pub fn bgra_to_rgb24_and_hash(bgra: &[u8]) -> (Vec<u8>, u64) {
+    let pixels = bgra.len() / 4;
+    let mut rgb = Vec::with_capacity(pixels * 3);
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for chunk in bgra.chunks_exact(4) {
+        let b = chunk[0];
+        let g = chunk[1];
+        let r = chunk[2];
+        rgb.push(r);
+        rgb.push(g);
+        rgb.push(b);
+        hash ^= u64::from(r) | (u64::from(g) << 8) | (u64::from(b) << 16);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    (rgb, hash)
+}
+
+/// Composite a Windows cursor rendered over black and white backgrounds into
+/// straight-alpha RGBA suitable for PNG encoding (handles legacy AND/XOR masks
+/// as well as 32-bit alpha cursors, matching `windows-host/src/cursor.rs`).
+pub fn composite_cursor_bgra_to_rgba(black: &[u8], white: &[u8], width: usize) -> Vec<u8> {
+    let mut premul_bgra = black.to_vec();
+    let mut inverted = Vec::new();
+    for (i, (b, w)) in black.chunks_exact(4).zip(white.chunks_exact(4)).enumerate() {
+        let out = &mut premul_bgra[i * 4..i * 4 + 4];
+        if (0..3).any(|c| w[c] < b[c]) {
+            out.copy_from_slice(&[0, 0, 0, 255]);
+            inverted.push(i);
+        } else {
+            out[3] = 255 - (0..3).map(|c| w[c] - b[c]).max().unwrap_or(255);
+        }
+    }
+    if width > 0 {
+        let height = premul_bgra.len() / 4 / width;
+        for i in inverted {
+            let x = i % width;
+            let y = i / width;
+            for ny in y.saturating_sub(1)..=(y + 1).min(height.saturating_sub(1)) {
+                for nx in x.saturating_sub(1)..=(x + 1).min(width.saturating_sub(1)) {
+                    let pixel = &mut premul_bgra[(ny * width + nx) * 4..(ny * width + nx) * 4 + 4];
+                    if pixel[3] == 0 {
+                        pixel.copy_from_slice(&[255, 255, 255, 255]);
+                    }
+                }
+            }
+        }
+    }
+
+    // Un-premultiply BGRA -> straight-alpha RGBA for PNG.
+    let mut rgba = Vec::with_capacity(premul_bgra.len());
+    for px in premul_bgra.chunks_exact(4) {
+        let a = px[3];
+        if a == 0 {
+            rgba.extend_from_slice(&[0, 0, 0, 0]);
+        } else if a == 255 {
+            rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+        } else {
+            let af = f32::from(a);
+            let r = ((f32::from(px[2]) * 255.0) / af).round().clamp(0.0, 255.0) as u8;
+            let g = ((f32::from(px[1]) * 255.0) / af).round().clamp(0.0, 255.0) as u8;
+            let b = ((f32::from(px[0]) * 255.0) / af).round().clamp(0.0, 255.0) as u8;
+            rgba.extend_from_slice(&[r, g, b, a]);
+        }
+    }
+    rgba
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc: u32 = 0xffff_ffff;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn adler32(bytes: &[u8]) -> u32 {
+    const MOD_ADLER: u32 = 65_521;
+    let mut a: u32 = 1;
+    let mut b: u32 = 0;
+    for &byte in bytes {
+        a = (a + u32::from(byte)) % MOD_ADLER;
+        b = (b + a) % MOD_ADLER;
+    }
+    (b << 16) | a
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let start = out.len();
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    let checksum = crc32(&out[start..]);
+    out.extend_from_slice(&checksum.to_be_bytes());
+}
+
+/// Pure-Rust RGBA8 PNG encoder (stored DEFLATE blocks) for small cursor images
+/// (`<= 256x256`) without adding external image/zlib crate dependencies.
+pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
+    if width == 0 || height == 0 || width > 256 || height > 256 {
+        return Err(anyhow!("invalid cursor PNG dimensions: {width}x{height}"));
+    }
+    let expected = (width as usize) * (height as usize) * 4;
+    if rgba.len() != expected {
+        return Err(anyhow!("RGBA buffer mismatch: got {}, expected {expected}", rgba.len()));
+    }
+    let row_bytes = (width as usize) * 4;
+    let mut raw = Vec::with_capacity((height as usize) * (row_bytes + 1));
+    for y in 0..height as usize {
+        raw.push(0); // PNG filter type 0 (None)
+        let start = y * row_bytes;
+        raw.extend_from_slice(&rgba[start..start + row_bytes]);
+    }
+
+    // Wrap raw scanlines in valid zlib (RFC 1950) with stored DEFLATE blocks (RFC 1951).
+    let mut zlib = Vec::with_capacity(raw.len() + 32);
+    zlib.push(0x78); // CMF: deflate, 32K window
+    zlib.push(0x01); // FLG: no preset dict, FCHECK valid for 0x7801 (0x7801 % 31 == 0)
+    let mut offset = 0;
+    while offset < raw.len() {
+        let remaining = raw.len() - offset;
+        let block_len = remaining.min(65_535);
+        let is_final = offset + block_len == raw.len();
+        zlib.push(if is_final { 0x01 } else { 0x00 });
+        let len_u16 = block_len as u16;
+        zlib.extend_from_slice(&len_u16.to_le_bytes());
+        zlib.extend_from_slice(&(!len_u16).to_le_bytes());
+        zlib.extend_from_slice(&raw[offset..offset + block_len]);
+        offset += block_len;
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut png = Vec::with_capacity(zlib.len() + 64);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.push(8); // bit depth
+    ihdr.push(6); // color type RGBA
+    ihdr.push(0); // compression
+    ihdr.push(0); // filter
+    ihdr.push(0); // interlace
+    push_png_chunk(&mut png, b"IHDR", &ihdr);
+    push_png_chunk(&mut png, b"IDAT", &zlib);
+    push_png_chunk(&mut png, b"IEND", &[]);
+    Ok(png)
+}
+
+#[cfg(target_os = "windows")]
+mod platform {
+    use super::*;
+    use base64::Engine;
+    use serde_json::{json, Value};
+    use std::collections::HashMap;
+    use std::{mem, ptr};
+    use windows_sys::Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        UI::{HiDpi::*, WindowsAndMessaging::*},
+    };
+
+    const MAX_CURSOR_PNG_BYTES: usize = 49_152;
+    const MAX_CACHED_CURSORS: usize = 32;
+
+    pub fn enable_per_monitor_dpi() {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+    }
+
+    struct EnumState {
+        displays: Vec<WindowsDisplayInfo>,
+    }
+
+    unsafe extern "system" fn enum_monitor_proc(
+        monitor: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let state = &mut *(data as *mut EnumState);
+        if state.displays.len() >= 32 {
+            return 0;
+        }
+        let mut info: MONITORINFOEXW = mem::zeroed();
+        info.monitorInfo.cbSize = mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(monitor, (&mut info as *mut MONITORINFOEXW).cast()) == 0 {
+            return 1;
+        }
+        let r = info.monitorInfo.rcMonitor;
+        let width = r.right - r.left;
+        let height = r.bottom - r.top;
+        if !validate_windows_monitor_rect(r.left, r.top, width, height) {
+            return 1;
+        }
+        let mut dpi_x: u32 = 96;
+        let mut dpi_y: u32 = 96;
+        let scale_factor = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y)
+            == 0
+            && dpi_x >= 48
+            && dpi_x <= 768
+        {
+            f64::from(dpi_x) / 96.0
+        } else {
+            1.0
+        };
+        let end = info
+            .szDevice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(info.szDevice.len());
+        let raw_device = String::from_utf16_lossy(&info.szDevice[..end]);
+        let clean: String = raw_device
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(48)
+            .collect();
+        let index = state.displays.len() + 1;
+        let id = if clean.is_empty() {
+            format!("win:{index}")
+        } else {
+            format!("win:{clean}")
+        };
+        let primary = (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        let name = if primary {
+            format!("Display {index} (Primary)")
+        } else {
+            format!("Display {index}")
+        };
+        state.displays.push(WindowsDisplayInfo {
+            id,
+            name,
+            x: r.left,
+            y: r.top,
+            width,
+            height,
+            scale_factor,
+            primary,
+        });
+        1
+    }
+
+    pub fn list_windows_displays() -> Vec<WindowsDisplayInfo> {
+        enable_per_monitor_dpi();
+        let mut state = EnumState {
+            displays: Vec::new(),
+        };
+        unsafe {
+            let _ = EnumDisplayMonitors(
+                ptr::null_mut(),
+                ptr::null(),
+                Some(enum_monitor_proc),
+                (&mut state as *mut EnumState) as LPARAM,
+            );
+        }
+        state.displays
+    }
+
+    struct IconGuard(ICONINFO);
+    impl Drop for IconGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.0.hbmMask.is_null() {
+                    DeleteObject(self.0.hbmMask.cast());
+                }
+                if !self.0.hbmColor.is_null() {
+                    DeleteObject(self.0.hbmColor.cast());
+                }
+            }
+        }
+    }
+
+    struct CursorSurface {
+        dc: HDC,
+        bitmap: HBITMAP,
+        old: HGDIOBJ,
+    }
+    impl Drop for CursorSurface {
+        fn drop(&mut self) {
+            unsafe {
+                SelectObject(self.dc, self.old);
+                DeleteObject(self.bitmap.cast());
+                DeleteDC(self.dc);
+            }
+        }
+    }
+    impl CursorSurface {
+        unsafe fn new(width: i32, height: i32) -> Option<Self> {
+            let dc = CreateCompatibleDC(ptr::null_mut());
+            if dc.is_null() {
+                return None;
+            }
+            let mut info: BITMAPINFO = mem::zeroed();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..mem::zeroed()
+            };
+            let mut pixels = ptr::null_mut();
+            let bitmap =
+                CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, ptr::null_mut(), 0);
+            if bitmap.is_null() || pixels.is_null() {
+                if !bitmap.is_null() {
+                    DeleteObject(bitmap.cast());
+                }
+                DeleteDC(dc);
+                return None;
+            }
+            let old = SelectObject(dc, bitmap.cast());
+            if old.is_null() || old as isize == -1 {
+                DeleteObject(bitmap.cast());
+                DeleteDC(dc);
+                return None;
+            }
+            Some(Self { dc, bitmap, old })
+        }
+
+        unsafe fn draw(
+            &self,
+            handle: HCURSOR,
+            width: i32,
+            height: i32,
+            background: u8,
+        ) -> Option<Vec<u8>> {
+            let mut info: BITMAPINFO = mem::zeroed();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..mem::zeroed()
+            };
+            let mut pixels = vec![background; (width as usize) * (height as usize) * 4];
+            if SetDIBits(
+                self.dc,
+                self.bitmap,
+                0,
+                height as u32,
+                pixels.as_ptr().cast(),
+                &info,
+                DIB_RGB_COLORS,
+            ) == 0
+                || DrawIconEx(
+                    self.dc,
+                    0,
+                    0,
+                    handle,
+                    width,
+                    height,
+                    0,
+                    ptr::null_mut(),
+                    DI_NORMAL,
+                ) == 0
+            {
+                return None;
+            }
+            GdiFlush();
+            if GetDIBits(
+                self.dc,
+                self.bitmap,
+                0,
+                height as u32,
+                pixels.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            ) == 0
+            {
+                return None;
+            }
+            Some(pixels)
+        }
+    }
+
+    fn standard_cursor_shape(handle: HCURSOR) -> &'static str {
+        for (id, shape) in [
+            (IDC_ARROW, "default"),
+            (IDC_IBEAM, "text"),
+            (IDC_HAND, "pointer"),
+            (IDC_CROSS, "crosshair"),
+            (IDC_WAIT, "wait"),
+            (IDC_APPSTARTING, "progress"),
+            (IDC_SIZEWE, "ew-resize"),
+            (IDC_SIZENS, "ns-resize"),
+            (IDC_SIZENWSE, "nwse-resize"),
+            (IDC_SIZENESW, "nesw-resize"),
+            (IDC_SIZEALL, "move"),
+            (IDC_NO, "not-allowed"),
+            (IDC_HELP, "help"),
+        ] {
+            if unsafe { LoadCursorW(ptr::null_mut(), id) } == handle {
+                return shape;
+            }
+        }
+        "default"
+    }
+
+    #[derive(Clone)]
+    struct CachedCursorImage {
+        width: i32,
+        height: i32,
+        hot_x: u32,
+        hot_y: u32,
+        png_base64: String,
+        shape: &'static str,
+    }
+
+    pub struct CapturedWindowsFrame {
+        pub bgra: Vec<u8>,
+        pub width: i32,
+        pub height: i32,
+        pub cursor: Option<Value>,
+    }
+
+    pub struct WindowsScreenCapturer {
+        rect: [i32; 4],
+        scale_factor: f64,
+        max_edge: i32,
+        cursor_overlay: bool,
+        cursor_cache: HashMap<usize, CachedCursorImage>,
+    }
+
+    impl WindowsScreenCapturer {
+        pub fn new(
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            scale_factor: f64,
+            max_edge: i32,
+            cursor_overlay: bool,
+        ) -> Result<Self> {
+            if !validate_windows_monitor_rect(x, y, width, height) {
+                return Err(anyhow!("INVALID_WINDOWS_MONITOR_RECT"));
+            }
+            enable_per_monitor_dpi();
+            let safe_scale = if scale_factor.is_finite() && scale_factor >= 0.25 && scale_factor <= 8.0 {
+                scale_factor
+            } else {
+                1.0
+            };
+            Ok(Self {
+                rect: [x, y, width, height],
+                scale_factor: safe_scale,
+                max_edge: max_edge.clamp(64, 4096),
+                cursor_overlay,
+                cursor_cache: HashMap::new(),
+            })
+        }
+
+        fn read_cursor(&mut self) -> Option<Value> {
+            unsafe {
+                let mut cursor: CURSORINFO = mem::zeroed();
+                cursor.cbSize = mem::size_of::<CURSORINFO>() as u32;
+                if GetCursorInfo(&mut cursor) == 0 || cursor.hCursor.is_null() {
+                    return None;
+                }
+                let handle_key = cursor.hCursor as usize;
+                let cached = if let Some(hit) = self.cursor_cache.get(&handle_key) {
+                    hit.clone()
+                } else {
+                    let mut icon = IconGuard(mem::zeroed());
+                    if GetIconInfo(cursor.hCursor, &mut icon.0) == 0 {
+                        return None;
+                    }
+                    let monochrome = icon.0.hbmColor.is_null();
+                    let bitmap = if monochrome {
+                        icon.0.hbmMask
+                    } else {
+                        icon.0.hbmColor
+                    };
+                    let mut info: BITMAP = mem::zeroed();
+                    if GetObjectW(
+                        bitmap.cast(),
+                        mem::size_of::<BITMAP>() as i32,
+                        (&mut info as *mut BITMAP).cast(),
+                    ) == 0
+                    {
+                        return None;
+                    }
+                    let cw = info.bmWidth;
+                    let ch = if monochrome {
+                        info.bmHeight / 2
+                    } else {
+                        info.bmHeight
+                    };
+                    if !(1..=256).contains(&cw)
+                        || !(1..=256).contains(&ch)
+                        || icon.0.xHotspot >= cw as u32
+                        || icon.0.yHotspot >= ch as u32
+                    {
+                        return None;
+                    }
+                    let surface = CursorSurface::new(cw, ch)?;
+                    let black = surface.draw(cursor.hCursor, cw, ch, 0)?;
+                    let white = surface.draw(cursor.hCursor, cw, ch, 255)?;
+                    let rgba = composite_cursor_bgra_to_rgba(&black, &white, cw as usize);
+                    let png = encode_rgba_png(&rgba, cw as u32, ch as u32).ok()?;
+                    if png.len() > MAX_CURSOR_PNG_BYTES {
+                        return None;
+                    }
+                    let entry = CachedCursorImage {
+                        width: cw,
+                        height: ch,
+                        hot_x: icon.0.xHotspot,
+                        hot_y: icon.0.yHotspot,
+                        png_base64: base64::engine::general_purpose::STANDARD.encode(png),
+                        shape: standard_cursor_shape(cursor.hCursor),
+                    };
+                    if self.cursor_cache.len() >= MAX_CACHED_CURSORS {
+                        self.cursor_cache.clear();
+                    }
+                    self.cursor_cache.insert(handle_key, entry.clone());
+                    entry
+                };
+
+                let [rx, ry, rw, rh] = self.rect;
+                let cx = (f64::from(cursor.ptScreenPos.x) - f64::from(rx)) / f64::from(rw);
+                let cy = (f64::from(cursor.ptScreenPos.y) - f64::from(ry)) / f64::from(rh);
+                let visible =
+                    cursor.flags == CURSOR_SHOWING && (0.0..1.0).contains(&cx) && (0.0..1.0).contains(&cy);
+                Some(json!({
+                    "visible": visible,
+                    "x": cx.clamp(0.0, 1.0),
+                    "y": cy.clamp(0.0, 1.0),
+                    "width": f64::from(cached.width) / self.scale_factor,
+                    "height": f64::from(cached.height) / self.scale_factor,
+                    "hotX": f64::from(cached.hot_x) / self.scale_factor,
+                    "hotY": f64::from(cached.hot_y) / self.scale_factor,
+                    "png": cached.png_base64,
+                    "shape": cached.shape,
+                }))
+            }
+        }
+
+        pub fn capture(&mut self) -> Result<CapturedWindowsFrame> {
+            let [x, y, width, height] = self.rect;
+            unsafe {
+                let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL);
+                let mut info: MONITORINFO = mem::zeroed();
+                info.cbSize = mem::size_of::<MONITORINFO>() as u32;
+                if monitor.is_null()
+                    || GetMonitorInfoW(monitor, &mut info) == 0
+                    || info.rcMonitor.left != x
+                    || info.rcMonitor.top != y
+                    || info.rcMonitor.right - x != width
+                    || info.rcMonitor.bottom - y != height
+                {
+                    return Err(anyhow!("DESKTOP_DISPLAY_CHANGED"));
+                }
+
+                let (w, h) = compute_scaled_even_dimensions(width, height, self.max_edge);
+                let scale = f64::from(w) / f64::from(width);
+                let source = GetDC(ptr::null_mut());
+                if source.is_null() {
+                    return Err(anyhow!("DESKTOP_CAPTURE_DC_FAILED"));
+                }
+                let target = CreateCompatibleDC(source);
+                if target.is_null() {
+                    ReleaseDC(ptr::null_mut(), source);
+                    return Err(anyhow!("DESKTOP_CAPTURE_COMPAT_DC_FAILED"));
+                }
+                let mut bitmap: BITMAPINFO = mem::zeroed();
+                bitmap.bmiHeader = BITMAPINFOHEADER {
+                    biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..mem::zeroed()
+                };
+                let mut pixels_ptr = ptr::null_mut();
+                let dib = CreateDIBSection(
+                    source,
+                    &bitmap,
+                    DIB_RGB_COLORS,
+                    &mut pixels_ptr,
+                    ptr::null_mut(),
+                    0,
+                );
+                if dib.is_null() || pixels_ptr.is_null() {
+                    if !dib.is_null() {
+                        DeleteObject(dib.cast());
+                    }
+                    DeleteDC(target);
+                    ReleaseDC(ptr::null_mut(), source);
+                    return Err(anyhow!("DESKTOP_CAPTURE_DIB_FAILED"));
+                }
+
+                let old = SelectObject(target, dib.cast());
+                SetStretchBltMode(target, HALFTONE);
+                let ok = StretchBlt(
+                    target,
+                    0,
+                    0,
+                    w,
+                    h,
+                    source,
+                    x,
+                    y,
+                    width,
+                    height,
+                    SRCCOPY | CAPTUREBLT,
+                );
+
+                if !self.cursor_overlay && ok != 0 {
+                    let mut cursor: CURSORINFO = mem::zeroed();
+                    cursor.cbSize = mem::size_of::<CURSORINFO>() as u32;
+                    if GetCursorInfo(&mut cursor) != 0 && cursor.flags == CURSOR_SHOWING {
+                        let mut icon = IconGuard(mem::zeroed());
+                        if GetIconInfo(cursor.hCursor, &mut icon.0) != 0 {
+                            let _ = DrawIconEx(
+                                target,
+                                ((cursor.ptScreenPos.x - x - icon.0.xHotspot as i32) as f64 * scale)
+                                    as i32,
+                                ((cursor.ptScreenPos.y - y - icon.0.yHotspot as i32) as f64 * scale)
+                                    as i32,
+                                cursor.hCursor,
+                                (f64::from(GetSystemMetrics(SM_CXCURSOR)) * scale) as i32,
+                                (f64::from(GetSystemMetrics(SM_CYCURSOR)) * scale) as i32,
+                                0,
+                                ptr::null_mut(),
+                                DI_NORMAL,
+                            );
+                        }
+                    }
+                }
+
+                GdiFlush();
+                let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
+                let copied = if ok != 0 {
+                    GetDIBits(
+                        target,
+                        dib,
+                        0,
+                        h as u32,
+                        bgra.as_mut_ptr().cast(),
+                        &mut bitmap,
+                        DIB_RGB_COLORS,
+                    ) != 0
+                } else {
+                    false
+                };
+
+                SelectObject(target, old);
+                DeleteObject(dib.cast());
+                DeleteDC(target);
+                ReleaseDC(ptr::null_mut(), source);
+
+                if !copied {
+                    return Err(anyhow!("DESKTOP_CAPTURE_BLT_FAILED"));
+                }
+                let cursor = if self.cursor_overlay {
+                    self.read_cursor()
+                } else {
+                    None
+                };
+                Ok(CapturedWindowsFrame {
+                    bgra,
+                    width: w,
+                    height: h,
+                    cursor,
+                })
+            }
+        }
+    }
+
+    pub fn snapshot_windows_display(
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        scale_factor: f64,
+        cursor_overlay: bool,
+        quality: u8,
+    ) -> Result<String> {
+        let mut capturer = WindowsScreenCapturer::new(
+            x,
+            y,
+            width,
+            height,
+            scale_factor,
+            if cursor_overlay { 2560 } else { 1280 },
+            cursor_overlay,
+        )?;
+        let frame = capturer.capture()?;
+        let limit = if cursor_overlay { 1_000_000 } else { 180_000 };
+        let mut jpeg = Vec::new();
+        let mut encoded = false;
+        for q in [quality.clamp(25, 95), 45, 25] {
+            jpeg.clear();
+            jpeg_encoder::Encoder::new(&mut jpeg, q)
+                .encode(
+                    &frame.bgra,
+                    frame.width as u16,
+                    frame.height as u16,
+                    jpeg_encoder::ColorType::Bgra,
+                )
+                .map_err(|_| anyhow!("DESKTOP_JPEG_ENCODE_FAILED"))?;
+            if jpeg.len() <= limit {
+                encoded = true;
+                break;
+            }
+        }
+        if !encoded || jpeg.is_empty() {
+            return Err(anyhow!("DESKTOP_JPEG_TOO_LARGE"));
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(jpeg);
+        if cursor_overlay {
+            Ok(json!({ "jpeg": b64, "cursor": frame.cursor }).to_string())
+        } else {
+            Ok(b64)
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unused_imports)]
+pub use platform::{
+    list_windows_displays, snapshot_windows_display, CapturedWindowsFrame, WindowsScreenCapturer,
+};
+
+#[cfg(not(target_os = "windows"))]
+pub fn list_windows_displays() -> Vec<WindowsDisplayInfo> {
+    Vec::new()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn snapshot_windows_display(
+    _x: i32,
+    _y: i32,
+    _width: i32,
+    _height: i32,
+    _scale_factor: f64,
+    _cursor_overlay: bool,
+    _quality: u8,
+) -> Result<String> {
+    Err(anyhow!("WINDOWS_CAPTURE_UNSUPPORTED_ON_THIS_PLATFORM"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_windows_monitor_bounds_including_negative_origins() {
+        assert!(validate_windows_monitor_rect(-1920, 0, 1920, 1080));
+        assert!(validate_windows_monitor_rect(0, -1080, 2560, 1440));
+        assert!(!validate_windows_monitor_rect(0, 0, 0, 1080));
+        assert!(!validate_windows_monitor_rect(0, 0, 1920, -10));
+        assert!(!validate_windows_monitor_rect(100_000, 0, 1920, 1080));
+    }
+
+    #[test]
+    fn scales_to_even_dimensions_within_max_edge() {
+        assert_eq!(compute_scaled_even_dimensions(3840, 2160, 2560), (2560, 1440));
+        assert_eq!(compute_scaled_even_dimensions(1366, 768, 2560), (1366, 768));
+        assert_eq!(compute_scaled_even_dimensions(1365, 767, 2560), (1364, 766));
+    }
+
+    #[test]
+    fn converts_bgra_to_rgb24_and_detects_stationary_vs_changed_frames() {
+        let frame_a = vec![10, 20, 30, 255, 40, 50, 60, 255];
+        let frame_b = frame_a.clone();
+        let mut frame_c = frame_a.clone();
+        frame_c[2] = 31;
+
+        let (rgb_a, hash_a) = bgra_to_rgb24_and_hash(&frame_a);
+        let (rgb_b, hash_b) = bgra_to_rgb24_and_hash(&frame_b);
+        let (_, hash_c) = bgra_to_rgb24_and_hash(&frame_c);
+
+        assert_eq!(rgb_a, vec![30, 20, 10, 60, 50, 40]);
+        assert_eq!(rgb_a, rgb_b);
+        assert_eq!(hash_a, hash_b);
+        assert_ne!(hash_a, hash_c);
+    }
+
+    #[test]
+    fn composites_cursor_and_encodes_valid_png_signature_and_dimensions() {
+        // 3x1 pixels: transparent, opaque BGRA(20,30,40), half-alpha BGRA(10,20,30)
+        let black = [0, 0, 0, 0, 20, 30, 40, 0, 10, 20, 30, 0];
+        let white = [255, 255, 255, 0, 20, 30, 40, 0, 137, 147, 157, 0];
+        let rgba = composite_cursor_bgra_to_rgba(&black, &white, 3);
+        assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
+        assert_eq!(&rgba[4..8], &[40, 30, 20, 255]);
+        assert_eq!(rgba[11], 128);
+
+        let png = encode_rgba_png(&rgba, 3, 1).expect("PNG encode");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(&png[12..16], b"IHDR");
+        assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), 3);
+        assert_eq!(u32::from_be_bytes([png[20], png[21], png[22], png[23]]), 1);
+        assert!(png.ends_with(b"IEND\xae\x42\x60\x82"));
+    }
+}

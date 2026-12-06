@@ -5,6 +5,8 @@ export interface ChatInviteShares {
   create(groupId: string, token: string, actorId: string): Promise<string>;
   resolve(id: string): Promise<string>;
   revoked(id: string): Promise<void>;
+  /** `<shareBaseUrl>/g/<address>` for a group's public address; no request. */
+  publicAddress(address: string): string;
 }
 
 function shareBase(value: () => string): string {
@@ -36,6 +38,10 @@ export function createChatInviteShares(deps: {
     return { base, value };
   };
   return {
+    publicAddress(address) {
+      if (!/^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/.test(address)) throw new Error('CHAT_RESPONSE_INVALID');
+      return `${shareBase(deps.baseUrl)}/g/${address}`;
+    },
     async create(groupId, token, actorId) {
       const { base, value } = await request('/api/shares', {
         kind: 'chat-invite', reference: groupId, token, actorId, region: deps.region,

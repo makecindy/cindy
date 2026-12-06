@@ -40,8 +40,8 @@ describe('machine-local task reference reader', () => {
   const read = () => readLocalWorktreeReferences(current, ReadOnlyDatabase as unknown as DatabaseConstructor, 'test-native-binding');
 
   it('aggregates current and other local databases through read-only handles without changing owners', () => {
-    fs.writeFileSync(path.join(root, 'cindy-other.db'), '');
-    fs.writeFileSync(path.join(root, 'xdt-legacy.db'), '');
+    fs.writeFileSync(path.join(root, 'cindy-other.db'), 'mock database');
+    fs.writeFileSync(path.join(root, 'xdt-legacy.db'), 'mock database');
     fs.writeFileSync(path.join(root, 'unrelated.db'), '');
     const rows = read();
     expect(rows.filter((row) => row.currentDatabase)).toHaveLength(1);
@@ -57,7 +57,7 @@ describe('machine-local task reference reader', () => {
     }
   });
   it('does not return a partial view when another database cannot be queried', () => {
-    fs.writeFileSync(path.join(root, 'cindy-other.db'), '');
+    fs.writeFileSync(path.join(root, 'cindy-other.db'), 'mock database');
     otherQuery.mockImplementation(() => { throw new Error('locked database'); });
     expect(read).toThrow('locked database');
     expect(closed).toHaveBeenCalledTimes(1);
@@ -68,7 +68,7 @@ describe('machine-local task reference reader', () => {
     expect(read).toThrow('profile database catalog');
   });
   it('rejects a source created during the scan', () => {
-    fs.writeFileSync(path.join(root, 'cindy-other.db'), '');
+    fs.writeFileSync(path.join(root, 'cindy-other.db'), 'mock database');
     otherQuery.mockImplementation((sql: string) => {
       if (sql === 'PRAGMA table_info(sessions)') return schemaRows();
       fs.writeFileSync(path.join(root, 'cindy-new.db'), '');
@@ -131,6 +131,33 @@ describe('historical task reference schemas (isolated SQLite)', () => {
       });
     }
     for (const [file, bytes] of before) expect(fs.readFileSync(file)).toEqual(bytes);
+  });
+
+  it('blocks when the current database is empty', () => {
+    current.close();
+    const empty = path.join(root, 'cindy-empty-current.db');
+    current = new Database(empty);
+    expect(() => readLocalWorktreeReferences(current, Database)).toThrow('cannot verify empty task database');
+  });
+
+  it.each(['initialize', 'replace'])('blocks when another process starts to %s a skipped database', (change) => {
+    const empty = path.join(root, 'cindy-before-current.db');
+    fs.writeFileSync(empty, '');
+    // Change the earlier source while the scanner is reading SQLite rows.
+    current.function('change_source', () => {
+      if (change === 'replace') {
+        fs.writeFileSync(empty + '.new', '');
+        fs.renameSync(empty + '.new', empty);
+      } else {
+        const initialized = new Database(empty);
+        try { initialized.exec(initialSchema); } finally { initialized.close(); }
+      }
+      return 'active';
+    });
+    current.exec(`ALTER TABLE sessions RENAME TO original;
+      CREATE VIEW sessions AS SELECT 'task' AS id, change_source() AS status, '/' AS working_dir,
+        NULL AS source, NULL AS worktree_path, NULL AS remote_host_id`);
+    expect(() => readLocalWorktreeReferences(current, Database)).toThrow(/during scan/);
   });
 
   it.each([

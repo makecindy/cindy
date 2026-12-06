@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { act, createContext, createElement as el, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildBotGroupCapabilityNotice, BOT_GROUP_RUNTIME_FAILURE_CODES, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
+import { buildBotGroupCapabilityNotice, BOT_GROUP_RUNTIME_FAILURE_CODES, type BotGroupRemoteChatData, type ChatMaskState } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupView, chatRoomRow, createChatServerClient, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
+import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { shareSelectionStore } from '@/session/shareSelectionStore';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { clearDeviceAccessRevoked, markDeviceAccessRevoked } from '@/device-link/accessRevoked';
+import type { ConversationShareMessage } from '@/session/conversationShareWebViewHtml';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
@@ -26,6 +31,8 @@ const h = vi.hoisted(() => ({
   openTeammate: vi.fn(),
   pickAvatar: vi.fn(async () => null),
   alert: vi.fn(),
+  actionSheet: vi.fn(),
+  linkingOpenURL: vi.fn(async () => {}),
   leaveGuard: [] as boolean[],
   leaveDecision: (async () => false) as () => Promise<boolean>,
   confirm: vi.fn(),
@@ -34,10 +41,18 @@ const h = vi.hoisted(() => ({
   nativeMenus: true,
   appState: 'active',
   appStateListeners: new Set<(state: string) => void>(),
+  screenReader: false,
+  screenReaderListeners: new Set<(enabled: boolean) => void>(),
   closeSettings: null as null | (() => void),
   row: null as any,
+  accessibility: new Map<string, {
+    actions?: readonly { name: string; label?: string }[];
+    tap?: () => void;
+    action?: (event: { nativeEvent: { actionName: string } }) => void;
+  }>(),
   inputFocus: vi.fn(),
   inputBlur: vi.fn(),
+  keyboardDismiss: vi.fn(),
   inputFocused: false,
   keyboardVisible: false,
   inputs: {} as Record<string, any>,
@@ -48,11 +63,13 @@ const h = vi.hoisted(() => ({
   scroll: null as any,
   placeCell: new Map<string, (y: number) => void>(),
   rowWindow: null as null | [number, number],
+  retainListCells: false,
   scrollToItem: vi.fn(),
   scrolls: {} as Record<string, any>,
   speakerDisclosure: false,
   scrollToEnd: vi.fn(),
   markRead: vi.fn(),
+  localReadAt: vi.fn(async (): Promise<number | null> => null),
   push: vi.fn(), replace: vi.fn(), back: vi.fn(), scrollTo: vi.fn(),
   navigation: { index: 0, routes: [{ params: {} }] } as any,
   hardwareBack: null as null | (() => boolean),
@@ -67,6 +84,8 @@ const h = vi.hoisted(() => ({
 }));
 
 // Keep production message components; adapt native surfaces for jsdom.
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { resetOptimisticReactionsForTest } from '@/chat/optimisticReactions';
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('@/session/ConversationShareSvg', () => ({ ConversationShareSvg: ({ ref, messages }: any) => {
   h.exported.push(messages); useImperativeHandle(ref, () => ({ exportPng: h.pngExport })); return null;
@@ -75,8 +94,17 @@ vi.mock('@/session/ConversationShareWebView', () => ({ cleanupConversationShareP
   writeConversationSharePngTemp: async () => 'file:///export.png', deleteConversationSharePngTemp: async () => {} }));
 vi.mock('expo-sharing', () => ({ shareAsync: h.sharedImage }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => {}) }));
+vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: any) => el('div', null, children), isLiquidGlassAvailable: () => false }));
+vi.mock('expo-blur', () => ({ BlurView: () => null }));
 vi.mock('react-native-uitextview', () => ({
-  UITextView: ({ children, testID, onPress, onTouchStart, style }: any) => {
+  UITextView: ({ children, testID, onPress, onTouchStart, style, accessibilityRole }: any) => {
+    h.textRender();
+    return el('span', { 'data-testid': testID, onClick: onPress, onTouchStart, role: accessibilityRole,
+      'data-style': JSON.stringify(Object.assign({}, ...[style].flat(Infinity).filter(Boolean))) }, children);
+  },
+}));
+vi.mock('@/session/SelectionMenuText', () => ({
+  SelectionMenuText: ({ children, testID, onPress, onTouchStart, style }: any) => {
     h.textRender();
     return el('span', { 'data-testid': testID, onClick: onPress, onTouchStart,
       'data-style': JSON.stringify(Object.assign({}, ...[style].flat(Infinity).filter(Boolean))) }, children);
@@ -100,7 +128,8 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
     scrollToOffset: ({ offset, animated }: any) => h.scrollTo({ y: offset, animated }), scrollToItem: h.scrollToItem, }));
   const cells = useMemo(() => data.flatMap((item: any, index: number) =>
     h.rowWindow && (index < h.rowWindow[0] || index >= h.rowWindow[1]) ? [] : [el('div',
-      { key: props.keyExtractor(item, index) }, renderItem({ item, index }))]), [data, renderItem, props.keyExtractor, h.rowWindow]);
+      { key: props.keyExtractor(item, index) }, renderItem({ item, index }))]),
+    [data, props.extraData, h.rowWindow, h.retainListCells ? null : renderItem, h.retainListCells ? null : props.keyExtractor]);
   return el('div', { 'data-testid': props.testID }, ListHeaderComponent, cells, ListFooterComponent);
 } }));
 vi.mock('react-native', () => {
@@ -128,20 +157,50 @@ vi.mock('react-native', () => {
       h.keyboardAvoidingView = props;
       return el('div', null, children);
     },
-    Pressable: ({ children, onPress, disabled, testID, accessibilityLabel }: any) => el('button',
-      { 'data-testid': testID, 'aria-label': accessibilityLabel, disabled, onClick: onPress },
-      typeof children === 'function' ? children({ pressed: false }) : children),
+    Modal: ({ visible, children }: any) => (visible ? el('div', { 'data-testid': 'modal' }, children) : null),
+    Pressable: ({ children, onPress, onLongPress, disabled, testID, accessibilityLabel, accessibilityRole, accessibilityHint,
+      accessibilityActions, onAccessibilityAction, onAccessibilityTap, style, hitSlop }: any) => {
+      const resolvedStyle = typeof style === 'function' ? style({ pressed: false }) : style;
+      const flatStyle = Object.assign({}, ...[resolvedStyle].flat(Infinity).filter(Boolean));
+      return el(
+      onPress || onAccessibilityAction || onAccessibilityTap ? 'button' : 'div',
+      {
+        'data-testid': testID,
+        'data-style': Object.keys(flatStyle).length ? JSON.stringify(flatStyle) : undefined,
+        'data-hitslop': hitSlop !== undefined ? JSON.stringify(hitSlop) : undefined,
+        'aria-label': accessibilityLabel,
+        'aria-description': accessibilityHint,
+        role: accessibilityRole,
+        disabled: onPress ? disabled : undefined,
+        onClick: onPress,
+        onContextMenu: onLongPress && !disabled ? (event: any) => { event.preventDefault?.(); event.stopPropagation?.(); onLongPress(); } : undefined,
+        ref: testID && (onAccessibilityAction || onAccessibilityTap) ? (element: HTMLElement | null) => {
+          if (element) h.accessibility.set(testID, { actions: accessibilityActions, tap: onAccessibilityTap, action: onAccessibilityAction });
+          else h.accessibility.delete(testID);
+        } : undefined,
+      },
+      typeof children === 'function' ? children({ pressed: false }) : children);
+    },
     ActivityIndicator: ({ testID }: any) => el('i', { 'data-testid': testID ?? 'spinner' }),
     StyleSheet: { create: (value: unknown) => value, flatten: (style: unknown) => Object.assign({}, ...[style].flat(Infinity).filter(Boolean)), hairlineWidth: 1 },
     Platform: { get OS() { return h.platform.OS; }, select: (value: any) => value[h.platform.OS] },
     Alert: { alert: h.alert },
+    ActionSheetIOS: { showActionSheetWithOptions: h.actionSheet },
+    Linking: { openURL: h.linkingOpenURL },
     useWindowDimensions: () => h.window,
     Dimensions: { get: () => h.window, addEventListener: () => ({ remove() {} }) },
     AppState: { get currentState() { return h.appState; }, addEventListener: (_event: string, listener: (state: string) => void) => {
       h.appStateListeners.add(listener); return { remove: () => h.appStateListeners.delete(listener) };
     } },
     BackHandler: { addEventListener: (_event: string, fn: () => boolean) => { h.hardwareBack = fn; return { remove() {} }; } },
-    Keyboard: { dismiss: () => {}, isVisible: () => h.keyboardVisible },
+    Keyboard: { dismiss: h.keyboardDismiss, isVisible: () => h.keyboardVisible },
+    AccessibilityInfo: {
+      isScreenReaderEnabled: () => Promise.resolve(h.screenReader),
+      addEventListener: (_event: string, listener: (enabled: boolean) => void) => {
+        h.screenReaderListeners.add(listener);
+        return { remove: () => h.screenReaderListeners.delete(listener) };
+      },
+    },
     Animated: { createAnimatedComponent: (component: any) => component, View: box('div'), Value: class { setValue() {} interpolate() { return this; } }, timing: () => ({ start() {}, stop() {} }),
       loop: () => ({ start() {}, stop() {} }), sequence: () => ({}) },
     Easing: { inOut: () => undefined, ease: undefined, bezier: () => undefined },
@@ -181,8 +240,8 @@ vi.mock('react-i18next', async (importOriginal) => {
 });
 vi.mock('expo-crypto', () => ({ randomUUID: () => `uuid-${++h.uuid}` }));
 vi.mock('lucide-react-native', () => Object.fromEntries(
-  ['Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'Bell', 'ChevronLeft', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Sparkles', 'Folder', 'Camera', 'Image',
-    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'Reply', 'SlidersHorizontal', 'UserPlus']
+  ['Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Sparkles', 'Folder', 'Camera', 'Image',
+    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff']
     .map((name) => [name, () => null]),
 ));
 vi.mock('@/theme', async () => {
@@ -198,10 +257,12 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
 }) }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: h.leave }));
 vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.leave }));
-vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children }: any) => children }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead }));
+vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children, open, actions, onAction, onOpenChange }: any) =>
+  el('div', null, children, open && actions.map((action: { id: string; title: string }) => el('button',
+    { key: action.id, 'data-testid': `anchor.action.${action.id}`, onClick: () => { onOpenChange(false); onAction(action.id); } }, action.title))) }));
+vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead, peekRemoteResourceReadAt: () => undefined, readRemoteResourceReadAt: h.localReadAt }));
 vi.mock('@/device-link/remoteResourceAvailability', () => ({ readRemoteCollectionCache: () => [] }));
-vi.mock('@/platform/chrome', () => ({ showConfirm: h.confirm }));
+vi.mock('@/platform/chrome', async () => ({ showConfirm: h.confirm, ...(await import('@/platform/chrome/NativeSwitch')) }));
 vi.mock('@/platform/chrome/NativeSwitch', () => ({ NativeSwitch: ({ testID, value, disabled, onValueChange }: any) =>
   el('button', { 'data-testid': testID, role: 'switch', 'aria-checked': value, disabled, onClick: () => onValueChange(!value) }) }));
 vi.mock('@/platform/chrome/NativePullDownMenu', () => ({
@@ -217,7 +278,14 @@ vi.mock('@/platform/chrome/NativePullDownMenu', () => ({
 }));
 vi.mock('@/components/AppText', () => ({
   MAX_FONT_SIZE_MULTIPLIER: 1.5,
-  Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children),
+  Text: ({ children, testID, onPress, onLongPress, onTouchStart, style, accessibilityRole }: any) => el('span', {
+    'data-testid': testID,
+    role: accessibilityRole,
+    onClick: onPress,
+    onContextMenu: onLongPress ? (event: any) => { event.preventDefault?.(); onLongPress(event); } : undefined,
+    onTouchStart,
+    'data-style': JSON.stringify(Object.assign({}, ...[style].flat(Infinity).filter(Boolean))),
+  }, children),
   TextInput: ({ testID, ...props }: any) => { h.inputs[testID] = props; return el('input', { 'data-testid': testID, value: props.value ?? '', readOnly: true }); },
 }));
 vi.mock('@/components/PaperPlaneIcon', () => ({ PaperPlaneIcon: () => null }));
@@ -261,9 +329,9 @@ vi.mock('@/session/BotGroupAvatars', () => {
 }; });
 vi.mock('@/session/TeammateProcess', () => ({ useTeammateElapsedTitle: () => 'Working', TeammateWorkSegment: ({ title, children }: any) => el('div', null, title, children), TeammateProcessLink: ({ title, onPress }: any) => el('button', { onClick: onPress }, title), TeammateProcess: ({ title, children }: any) => el('section', null, title, children) }));
 vi.mock('@/session/BotGroupSpeakerRow', () => ({
-  BotGroupSpeakerRow: ({ identity, activity, sessionId, onStop, stopPending, footer }: any) => {
+  BotGroupSpeakerRow: ({ identity, activity, sessionId, onStop, stopPending, footer, avatar }: any) => {
     const inspect = useContext(ProcessDisclosureViewport);
-    return el('div', { 'data-testid': `speaker.${identity.botId}.${activity}`, 'data-session': sessionId }, identity.name, footer,
+    return el('div', { 'data-testid': `speaker.${identity.botId}.${activity}`, 'data-session': sessionId }, avatar, identity.name, footer,
       h.speakerDisclosure ? el('button', { 'data-testid': 'fixture.processCollapse', onClick: () => inspect?.(300) }, 'Collapse process') : null,
       onStop ? el('button', { 'data-testid': 'botGroup.work.stop', disabled: stopPending, onClick: onStop }, 'stop') : null);
   },
@@ -279,6 +347,12 @@ vi.mock('react-native-reanimated', async () => {
     useDerivedValue: (calculate: () => unknown) => ({ get value() { return calculate(); } }),
     useAnimatedStyle: (calculate: () => any) => new Proxy({}, { get: (_target, key) => calculate()[key] }),
     useAnimatedReaction: () => {}, measure: () => null,
+    withSpring: (value: unknown) => value,
+    withTiming: (value: unknown) => value,
+    withSequence: (...values: unknown[]) => values.at(-1),
+    Easing: { out: (fn: any) => fn, in: (fn: any) => fn, cubic: (t: number) => t },
+    interpolate: (value: number) => value,
+    Extrapolation: { CLAMP: 'clamp' },
     runOnUI: (fn: any) => fn, runOnJS: (fn: any) => fn,
   };
 });
@@ -390,11 +464,13 @@ vi.mock('@/session/useBotGroupRemoteMedia', () => {
 });
 vi.mock('@/session/useHostTeammates', () => ({ useHostTeammates: (_host: unknown, _enabled: boolean, query = '') => { h.teammateQuery = query; return h.teammates; } }));
 vi.mock('@/session/useBotGroupChat', () => ({ useBotGroupChat: (...args: unknown[]) => { h.hookCalls(...args); return h.chat; } }));
-vi.mock('@/session/useBotGroupSettingsManagement', () => ({ useBotGroupSettingsManagement: () => h.management ?? ({
-  group: undefined, editable: false, loading: false, reason: 'unavailable', act: vi.fn(), refresh: vi.fn(),
-}), useCloudGroupCandidates: () => ({ ...h.teammates, rows: h.cloudRows ?? h.teammates.rows.map(row => ({ id: row.item.ref.id, name: row.item.display.title, avatar: null })) }) }));
+vi.mock('@/session/useBotGroupSettingsManagement', () => ({ useBotGroupSettingsManagement: (source: unknown) => {
+  // `shown` is the group the sheet displays: the settings read, or the chat page's group without one.
+  const management = h.management ?? { group: undefined, editable: false, loading: false, reason: 'unavailable', act: vi.fn(), refresh: vi.fn() };
+  return { shown: management.group ?? source, ...management };
+}, useCloudGroupCandidates: () => ({ ...h.teammates, rows: h.cloudRows ?? h.teammates.rows.map(row => ({ id: row.item.ref.id, name: row.item.display.title, avatar: null })) }) }));
 
-vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true, getCachedReduceMotionEnabled: () => true }));
 vi.mock('@/session/listDisclosureTransition', () => ({ DisclosureItem: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children) }));
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({
   FileBrowserSegmentedControl: ({ options, onChange, value }: any) => el('div', null, options.map((option: any) => el('button', {
@@ -408,6 +484,8 @@ vi.mock('@/session/ThinkingDots', () => ({ ThinkingDots: () => null }));
 const taskCardDevices = vi.hoisted(() => [] as string[]);
 vi.mock('@/session/CompanionMessageCard', () => ({ CompanionTaskCard: ({ deviceId }: { deviceId: string }) => { taskCardDevices.push(deviceId); return null; } }));
 import { BotGroupChatScreen } from '@/session/BotGroupChatScreen';
+import { BotGroupQuote } from '@/session/BotGroupQuote';
+import { palettes } from '@/theme/tokens';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
 import { GeometryContext } from '@/platform/AdaptiveWindowContext';
@@ -458,17 +536,30 @@ function group(overrides: Partial<BotGroupRemoteChatData> = {}): BotGroupRemoteC
 
 let root: Root;
 let node: HTMLDivElement;
-const byId = (id: string) => node.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement | null;
+const byId = (id: string) =>
+  (node.querySelector(`[data-testid="${id}"]`)
+    ?? [...node.querySelectorAll('[data-testid]')].find(candidate => candidate.getAttribute('data-testid') === id)
+    ?? null) as HTMLButtonElement | null;
 const all = (id: string) => [...node.querySelectorAll(`[data-testid="${id}"]`)];
 async function click(id: string) {
   const target = byId(id);
   if (!target) throw new Error(`missing ${id}`);
   await act(async () => { target.click(); });
 }
+function holdAvatar(botId: string) {
+  const target = byId(`botGroup.avatarMention.${botId}`);
+  if (!target) throw new Error(`Missing mention avatar for ${botId}`);
+  target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+}
+async function longPress(id: string) {
+  const target = byId(id);
+  if (!target) throw new Error(`missing ${id}`);
+  await act(async () => { target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); });
+}
 async function openTopicMenu(messageId: string) {
+  await longPress(`botGroup.message.press.${messageId}`);
   const menu = byId(`botGroup.thread.context.${messageId}`);
   expect(menu).not.toBeNull();
-  await click(`botGroup.thread.more.${messageId}`);
 }
 async function render(data: BotGroupRemoteChatData | null = group(), kind: 'ready' | 'loading' | 'missing' | 'error' = 'ready', threadRootId?: string, deviceId = 'mac', routeGroupId = 'g1') {
   h.chat = { pending: [],
@@ -482,8 +573,10 @@ async function render(data: BotGroupRemoteChatData | null = group(), kind: 'read
 beforeEach(() => {
   h.translate = null; h.themeMode = 'light';
   h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.speakerDisclosure = false;
+  h.retainListCells = false;
   h.nativeMenus = true;
   shareSelectionStore.exit();
+  clearChatServerMediaCache();
   h.management = null;
   h.cloudRows = null;
   h.navigation = { index: 0, routes: [{ params: {} }] }; h.hardwareBack = null;
@@ -491,6 +584,7 @@ beforeEach(() => {
   h.exported = []; h.pngExport.mockResolvedValue('encoded');
   h.uuid = 0; h.inputs = {}; h.teammateQuery = ''; h.teammates = { rows: [], loading: false, failed: false };
   h.appState = 'active'; h.appStateListeners.clear();
+  h.screenReader = false; h.screenReaderListeners.forEach(listener => listener(false));
   h.platform.OS = 'ios'; h.focused = true; h.inputFocused = false; h.keyboardVisible = false; h.keyboardAvoidingView = null; h.headerBlur = []; h.headerFade = []; h.screenOptions = [];
   h.insets = { top: 59, bottom: 34, left: 0, right: 0 };
   h.chat = { pending: [], reload: vi.fn(), act: vi.fn(async () => ({ effects: [] })), online: true };
@@ -501,12 +595,26 @@ beforeEach(() => {
     removePendingUpload: vi.fn(), release: vi.fn(), wait: vi.fn(async () => ({ failedCount: 0 })),
   };
   h.confirm.mockResolvedValue(true);
+  h.localReadAt.mockResolvedValue(null);
   node = document.createElement('div');
   root = createRoot(node);
 });
 afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
 
 describe('group timeline', () => {
+  // G1 keeps the real group reader while the cloud computer has no group Agent runtime.
+  // A visible composer would promise a reply that the Host cannot yet produce.
+  it('shows a cloud group timeline without offering a send or run control before group execution is installed', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
+    await render(group({ serverBacked: true, supportsGroupExecution: false,
+      plans: [], round: { status: 'idle', speakers: [], canContinue: false, canStop: false },
+      messages: [message('read-only', 1, { content: 'Visible history' })] }));
+    expect(byId('botGroup.row.read-only')).not.toBeNull();
+    expect(byId('botGroup.executionUnavailable')?.textContent)
+      .toBe('This computer can’t reply in group chats yet. You can still view and manage this group.');
+    expect(byId('botGroup.composerContainer')).toBeNull();
+    expect(byId('botGroup.plan.start')).toBeNull();
+  });
   // Unit / A04：从生产群页面打开图表，关闭或离开群后不应保留查看器；仅替换原生弹层边界。
   it('opens the group diagram source and dismisses its viewer on close or blur', async () => {
     const source = 'flowchart LR\nA --> B';
@@ -605,6 +713,25 @@ describe('group timeline', () => {
     } else expect(byId('botGroup.openDiagram')).toBeNull();
   });
 
+  // bot-group-chat.md「群里显示什么」/ component: alone with the group Cindy my own Cindy reads 「Cindy」,
+  // and a server message without mention ids still says 「@Cindy (Me)」. Real Screen -> Timeline must
+  // style the whole spelling and open my companion, not split it at 「@Cindy」 into an ambiguous name.
+  it('keeps an 「@伙伴名 (所属用户)」 spelling whole and opens my own companion', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
+    const data = group({ serverBacked: true, messages: [message('legacy-owner-label', 1, {
+      authorKind: 'user', isSelf: true, content: '@Cindy (Me) 先看', mentions: { all: false, botIds: [] },
+    })] });
+    data.members = [
+      { botId: 'mine', actorKind: 'bot', name: 'Cindy', ownerName: 'Me', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+      { botId: 'cindy', actorKind: 'bot', assistant: true, name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: false },
+    ];
+    await render(data);
+    const mention = [...node.querySelectorAll('span')].find(span => span.textContent === '@Cindy (Me)');
+    expect(mention).toBeDefined();
+    await act(async () => mention!.click());
+    expect(byId('botGroup.mention.identity')?.textContent).toContain('Me');
+  });
+
   // PR #8818 / component: the identity matcher cannot reject a complete foreign
   // broadcast if the real Timeline splits it at a shorter member name first.
   // French send parser + English Screen: @Tous is personal, the longer broadcast is not.
@@ -653,7 +780,7 @@ describe('group timeline', () => {
 
   // PR #8818 / component: Chinese-only broadcast coverage missed localized
   // labels colliding with a member name. Use the real send parser and Timeline:
-  // a sender-locale broadcast must stay inert in English, while its qualified @ can open.
+  // a sender-locale broadcast must stay inert even when a qualified member shares its prefix.
   it.each([['es', 'es'], ...SUPPORTED_LOCALES.map(lng => [lng, 'en'])])('keeps %s teammate broadcasts out of personal identity when read in %s', async (senderLocale, readerLocale) => {
     h.translate = (key, options) => i18n.t(key, { ...options, lng: readerLocale });
     const name = i18n.t('groupChat.mention.allBots', { lng: senderLocale });
@@ -669,14 +796,12 @@ describe('group timeline', () => {
     })] });
     data.members[0] = { ...data.members[0]!, name, nickname: name, ownerName: 'Ana', isOwned: false, actorKind: 'bot' };
     await render(data);
-    const spans = [...node.querySelectorAll('span')];
-    const broadcast = spans.find(span => span.textContent === `@${name}`)!;
-    expect(broadcast).toBeDefined();
-    await act(async () => broadcast.click());
+    // With both intents present, the reserved alias also matches the start of
+    // the qualified spelling. The receipt cannot prove the personal range.
+    const bubble = byId('botGroup.message.user')!;
+    expect(bubble.querySelectorAll('span[role="link"]')).toHaveLength(0);
+    expect(bubble.textContent).toContain(content);
     expect(byId('botGroup.mention.identity')).toBeNull();
-    await act(async () => spans.find(span => span.textContent === `@${qualified}`)!.click());
-    expect(byId('botGroup.mention.identity')?.textContent).toContain(qualified);
-    await click('botGroup.mention.identity.close');
     // A legacy projection without targets still must not turn a broadcast into
     // the uniquely named member via the server's name fallback.
     data.messages[0]!.mentions = { all: false, botIds: [] };
@@ -777,6 +902,7 @@ describe('group timeline', () => {
     expect(card.textContent).toContain('groupChat.task.state.waiting');
     expect(card.textContent).toContain('首页要放几个案例？');
     expect(byId('botGroup.task.live')).toBeNull();
+    await openTopicMenu('t1');
     await click('botGroup.thread.context.t1.action.quote');
     expect(byId('botGroup.cancelReply')).not.toBeNull();
   });
@@ -912,6 +1038,23 @@ describe('group timeline', () => {
     expect(byId('botGroup.jumpToLatest')).toBeNull();
     h.scrollToEnd.mockClear();
     await act(async () => h.scroll.onContentSizeChange(400, 2100));
+    expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
+  });
+
+  it('keeps following initial content growth across intermediate layout scroll events on open', async () => {
+    await render();
+    h.scrollToEnd.mockClear();
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scroll.onContentSizeChange(400, 2000);
+    });
+    expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
+    // An intermediate native scroll sample before scrollToEnd settles must not unpin initial tail follow.
+    await act(async () => h.scroll.onScroll({ nativeEvent: {
+      contentOffset: { y: 0 }, contentSize: { height: 2000 }, layoutMeasurement: { height: 500 },
+    } }));
+    h.scrollToEnd.mockClear();
+    await act(async () => h.scroll.onContentSizeChange(400, 2600));
     expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
   });
 
@@ -1109,6 +1252,39 @@ describe('group timeline', () => {
     expect(all('botGroup.message.bot')).toHaveLength(0);
   });
 
+  it('collapses consecutive joined notices into one line and expands inline for 3+ members', async () => {
+    // #13171: keep the three-member row mounted as LegendList does between taps.
+    // An eager renderItem mock showed the full list even when the phone kept the summary.
+    h.retainListCells = true;
+    const joined = (id: string, sequence: number, authorName: string) => message(id, sequence, {
+      kind: 'notice', authorKind: 'system', authorName, authorBotId: null, noticeCode: 'member-joined', content: 'Fallback text',
+    });
+    await render(group({
+      messages: [
+        joined('j1', 1, 'Alice'),
+        joined('j2', 2, 'Bob'),
+        message('m1', 3, { content: 'Welcome' }),
+        joined('j3', 4, 'Carol'),
+        joined('j4', 5, 'Dave'),
+        joined('j5', 6, 'Carol'),
+        joined('j6', 7, 'Eve'),
+      ],
+    }));
+    expect(all('botGroup.notice').map(entry => entry.textContent)).toEqual([
+      'groupChat.notice.memberJoinedList(names=AlicegroupChat.memberSeparatorBob)',
+      'groupChat.notice.memberJoinedSummary(names=CarolgroupChat.memberSeparatorDave,others=1)',
+    ]);
+    expect(all('botGroup.notice.joinedSummary')).toHaveLength(1);
+    await click('botGroup.notice.joinedSummary');
+    expect(all('botGroup.notice')[1]?.textContent).toBe(
+      'groupChat.notice.memberJoinedList(names=CarolgroupChat.memberSeparatorDavegroupChat.memberSeparatorEve)',
+    );
+    await click('botGroup.notice.joinedSummary');
+    expect(all('botGroup.notice')[1]?.textContent).toBe(
+      'groupChat.notice.memberJoinedSummary(names=CarolgroupChat.memberSeparatorDave,others=1)',
+    );
+  });
+
   // #6835: unit screen entry must prioritize the limit over the lane-unavailable fallback.
   it.each(['REMOTE_DEVICE_LIMIT', 'REMOTE_TOTAL_LIMIT'] as const)('renders lane failure %s on mobile', async runtimeFailureCode => {
     await render(group({ messages: [message('failure', 1, { kind: 'notice', authorKind: 'system',
@@ -1195,6 +1371,65 @@ describe('group timeline', () => {
     expect(h.chat.act).toHaveBeenCalledWith('continue');
     await click('botGroup.file');
     expect(h.alert).toHaveBeenCalledWith('docs/页面想法.md', 'groupChat.files.onComputer');
+  });
+
+  // bot-group-chat.md 第 9 节 (2026-11-28). Unit: the phone's own card answers group-Cindy requests held for a
+  // computer, through the same group actions the direct and computer paths implement. Continue sets the
+  // computer (which releases every held request); cancel ends each waiting request, not other work.
+  it('lets the requester choose a computer or cancel the requests waiting for one', async () => {
+    await render(group({ serverBacked: true, assistantDeviceId: null, assistantComputers: [{ id: 'mac', name: 'Mac' }, { id: 'pc', name: 'PC' }],
+      assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }, { executionId: 'e2', sourceMessageId: 'm2', requestText: '' }] }));
+    expect(byId('botGroup.assistantDevice')?.textContent).toContain('groupChat.assistantDevice.requests(count=2)');
+    await click('botGroup.assistantDevice.continue');
+    expect(h.chat.act).toHaveBeenLastCalledWith('assistantDevice', { deviceId: 'mac' });
+    await click('botGroup.assistantDevice.cancel');
+    expect(h.chat.act.mock.calls.slice(-2)).toEqual([['cancelAssistantDeviceWait', { executionId: 'e1' }], ['cancelAssistantDeviceWait', { executionId: 'e2' }]]);
+  });
+
+  // #13638: an empty computer list hid the only cancel action. The ordinary
+  // picker test always has computers. Unit: the live chat screen still offers cancellation.
+  it('lets the requester cancel a waiting request when there are no computers', async () => {
+    await render(group({ serverBacked: true, assistantDeviceId: null, assistantComputers: [],
+      assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }] }));
+    expect(byId('botGroup.assistantDevice')?.textContent).toContain('Weekly report');
+    expect(byId('botGroup.assistantDevice.computerButton')).toBeNull();
+    await click('botGroup.assistantDevice.cancel');
+    expect(h.chat.act).toHaveBeenCalledWith('cancelAssistantDeviceWait', { executionId: 'e1' });
+  });
+
+  // Unit: Mobile's waiting card shares the device directory naming, stale-device filtering,
+  // online-first ordering, and self label with group settings instead of showing raw hostnames.
+  it('resolves directory names, filters retired computers, and picks the online computer first on the waiting card', async () => {
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'offline-pc', name: 'Office PC', online: false, isSelf: false },
+      { deviceId: 'online-mac', name: 'Dash Studio', online: true, isSelf: false },
+    ], true);
+    try {
+      await render(group({
+        serverBacked: true,
+        assistantDeviceId: null,
+        assistantComputers: [
+          { id: 'old-vm', name: 'VM-0-26-ubuntu' },
+          { id: 'offline-pc', name: 'DESKTOP-RAW.local' },
+          { id: 'online-mac', name: 'DashdeMac-Studio.local' },
+        ],
+        assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }],
+      }));
+      expect(byId('botGroup.assistantDevice.computerButton')?.textContent).toBe('Dash Studio');
+      expect(byId('botGroup.assistantDevice.computer.action.old-vm')).toBeNull();
+      expect(byId('botGroup.assistantDevice.computer.action.online-mac')?.textContent).toContain('Dash Studio');
+      expect(byId('botGroup.assistantDevice.computer.action.offline-pc')?.textContent).toContain('Office PC');
+      // PR #15182: revoking phone control leaves the computer registered for cloud group execution.
+      act(() => markDeviceAccessRevoked('offline-pc'));
+      expect(byId('botGroup.assistantDevice.computer.action.offline-pc')?.textContent).toContain('Office PC');
+      await click('botGroup.assistantDevice.continue');
+      expect(h.chat.act).toHaveBeenLastCalledWith('assistantDevice', { deviceId: 'online-mac' });
+    } finally {
+      act(() => {
+        clearDeviceAccessRevoked('offline-pc');
+        remoteSessionStore.clear();
+      });
+    }
   });
 
   it('starts, dismisses and edits a proposed plan through the group actions', async () => {
@@ -1586,6 +1821,33 @@ describe('group composer', () => {
     });
   }
 
+  // Unit regression: multi-line text left in the composer folded into the one-line pill scrolled to its
+  // end, the line above cut in half. The composer must hand the row its text to show from the start,
+  // only while folded and overflowing.
+  it.each(['ios', 'android'] as const)('hands multi-line text to the folded pill to show from its start until the composer opens (%s)', async os => {
+    h.platform.OS = os;
+    const long = 'please check this text keeps the mention and wraps over several lines';
+    await render(group({ openPlan: null }));
+    await type(long);
+    await act(async () => h.row.onContentSizeChange({ nativeEvent: { contentSize: { height: 84 } } }));
+    expect(h.row.cardActive).toBe(true);
+    expect(h.row.collapsedOverflowText).toBeUndefined();
+    await act(async () => h.row.onBlur());
+    expect(h.row.cardActive).toBe(false);
+    expect(h.row.collapsedOverflowText).toBe(long);
+    // The folded input stays editable, so a tap can still focus it.
+    expect(h.row.editable).toBe(true);
+    await act(async () => h.row.onContentSizeChange({ nativeEvent: { contentSize: { height: 28 } } }));
+    expect(h.row.collapsedOverflowText).toBeUndefined();
+    await act(async () => h.row.onContentSizeChange({ nativeEvent: { contentSize: { height: 84 } } }));
+    await act(async () => h.row.onFocus());
+    expect(h.row.collapsedOverflowText).toBeUndefined();
+    // Text that starts with a blank line shows its first words, not an empty pill.
+    await act(async () => h.row.onChangeText(`\n${long}`));
+    await act(async () => h.row.onBlur());
+    expect(h.row.collapsedOverflowText).toBe(long);
+  });
+
   // Both Chat Server entry paths must carry the selected original through the real composer.
   it.each([true, false])('sends a quote and retains it after failure (direct server %s)', async server => {
     h.chat.server = server;
@@ -1593,20 +1855,24 @@ describe('group composer', () => {
     await render(group({ serverBacked: true, openPlan: null, messages: [
       message(originalId, 1, { authorName: '咪咪', authorBotId: 'mimi', content: '请回复这条' }),
     ] }));
+    await openTopicMenu(originalId);
     await click(`botGroup.thread.context.${originalId}.action.quote`);
-    await type('引用回复');
+    expect(h.row.value).toBe('@咪咪 ');
+    expect(h.row.selection).toEqual({ start: 4, end: 4 });
+    await type(h.row.value + '引用回复');
     h.chat.act.mockRejectedValueOnce(new Error('QUOTE_UNAVAILABLE'));
     await click('botGroup.composer.send');
-    expect(h.row.value).toBe('引用回复');
+    expect(h.row.value).toBe('@咪咪 引用回复');
     expect(byId('botGroup.cancelReply')).not.toBeNull();
     // PR #8009: replacing the cancel control must remove only the quote, not the draft.
     await click('botGroup.cancelReply');
     expect(byId('botGroup.quote')).toBeNull();
-    expect(h.row.value).toBe('引用回复');
+    expect(h.row.value).toBe('@咪咪 引用回复');
+    await openTopicMenu(originalId);
     await click(`botGroup.thread.context.${originalId}.action.quote`);
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
-      text: '引用回复', quote: { messageId: originalId }, clientId: 'uuid-1',
+      text: '@咪咪 引用回复', mentions: { all: false, botIds: ['mimi'] }, quote: { messageId: originalId }, clientId: 'uuid-1',
     }));
     expect(byId('botGroup.cancelReply')).toBeNull();
     expect(h.row.value).toBe('');
@@ -1614,21 +1880,27 @@ describe('group composer', () => {
 
   // Every reply tap must bring the keyboard back. The quote id alone does not change when the same
   // message is replied to again, and RN's focus() is a no-op on an input that is still focused —
-  // Android keeps focus after Back hides the keyboard. With the keyboard up, the input is not blurred
-  // so an IME composition survives.
+  // Android keeps focus after Back hides the keyboard. On iOS, blurring an already-focused input
+  // commits active IME composition and drops the pending controlled value update, so only Android
+  // blurs when the keyboard is hidden.
   it.each([
-    { state: 'unfocused', focused: false, keyboard: false, blurs: 0 },
-    { state: 'focused with the keyboard hidden', focused: true, keyboard: false, blurs: 1 },
-    { state: 'focused with the keyboard up', focused: true, keyboard: true, blurs: 0 },
-  ])('re-focuses the input when replying to the same message again ($state)', async ({ focused, keyboard, blurs }) => {
+    { state: 'unfocused', platform: 'android', focused: false, keyboard: false, blurs: 0 },
+    { state: 'Android focused with the keyboard hidden', platform: 'android', focused: true, keyboard: false, blurs: 1 },
+    { state: 'iOS focused with the keyboard hidden', platform: 'ios', focused: true, keyboard: false, blurs: 0 },
+    { state: 'focused with the keyboard up', platform: 'android', focused: true, keyboard: true, blurs: 0 },
+  ])('re-focuses the input when replying to the same message again ($state)', async ({ platform, focused, keyboard, blurs }) => {
+    h.platform.OS = platform;
     const originalId = '22222222-2222-4222-8222-222222222222';
     await render(group({ serverBacked: true, openPlan: null, messages: [
       message(originalId, 1, { authorName: '咪咪', authorBotId: 'mimi', content: '请回复这条' }),
     ] }));
+    await openTopicMenu(originalId);
     await click(`botGroup.thread.context.${originalId}.action.quote`);
     h.inputFocus.mockClear(); h.inputBlur.mockClear();
     h.inputFocused = focused; h.keyboardVisible = keyboard;
+    await openTopicMenu(originalId);
     await click(`botGroup.thread.context.${originalId}.action.quote`);
+    expect(h.row.value).toBe('@咪咪 ');
     expect(h.inputBlur).toHaveBeenCalledTimes(blurs);
     expect(h.inputFocus).toHaveBeenCalledTimes(1);
   });
@@ -1648,11 +1920,11 @@ describe('group composer', () => {
     expect(node.textContent).toContain('好的，我看看');
   });
 
-  it('offers 所有人 first, inserts a picked teammate and sends the resolved mentions', async () => {
-    await render(group({ openPlan: null }));
+  it('lists legacy local buddies before 所有人 and sends the picked buddy', async () => {
+    await render(parseBotGroupChatData(group({ openPlan: null }))!);
     await type('请 @');
     const options = [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map((entry) => entry.getAttribute('data-testid'));
-    expect(options).toEqual(['botGroup.mention.all', 'botGroup.mention.mimi', 'botGroup.mention.abu', 'botGroup.mention.xiaoman']);
+    expect(options).toEqual(['botGroup.mention.mimi', 'botGroup.mention.abu', 'botGroup.mention.xiaoman', 'botGroup.mention.all']);
     await click('botGroup.mention.abu');
     expect(h.row.value).toBe('请 @阿布 ');
     await type('请 @阿布 写代码');
@@ -1661,6 +1933,256 @@ describe('group composer', () => {
       text: '请 @阿布 写代码', mentions: { all: false, botIds: ['abu'] }, clientId: 'uuid-1',
     });
     expect(h.row.value).toBe('');
+  });
+
+  it('adds the exact BOT from a message or a running row to the draft on avatar long press', async () => {
+    const data = group();
+    await render(group({
+      openPlan: null,
+      members: data.members.slice(0, 2).map(member => ({ ...member, name: 'Ann' })),
+      messages: [message('m1', 1, { authorBotId: 'mimi', authorName: 'Ann', content: 'Earlier reply' })],
+      round: { status: 'running', speakers: [{ botId: 'abu', activity: 'reply', sessionId: null }], canContinue: false },
+    }));
+    await type('A draft');
+    await act(async () => h.row.onSelectionChange({ nativeEvent: { selection: { start: 0, end: 7 } } }));
+    expect(h.row.value).toBe('A draft');
+
+    // iOS with hardware/IME typing active keeps focus without blurring (which would commit and overwrite the draft).
+    h.inputFocused = true; h.keyboardVisible = false;
+    h.inputBlur.mockClear(); h.inputFocus.mockClear();
+    await act(async () => holdAvatar('abu'));
+    expect(h.inputBlur).not.toHaveBeenCalled();
+    expect(h.inputFocus).toHaveBeenCalledTimes(1);
+    expect(h.row.value).toBe('A draft @Ann ');
+    expect(h.chat.act).not.toHaveBeenCalled();
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: 'A draft @Ann', mentions: { all: false, botIds: ['abu'] },
+    }));
+
+    await act(async () => { holdAvatar('mimi'); holdAvatar('abu'); });
+    expect(h.row.value).toBe('@Ann @Ann ');
+    expect(h.chat.act).toHaveBeenCalledTimes(1);
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '@Ann @Ann', mentions: { all: false, botIds: ['mimi', 'abu'] },
+    }));
+  });
+
+  // Unit: the topic's human author shares a name with a buddy. A tap must wait for an action.
+  it('opens avatar actions without changing the topic draft, then mentions the chosen human by ID', async () => {
+    h.chat.server = true;
+    const members = group().members;
+    const person = { ...members[0], botId: 'person', actorKind: 'human' as const, isSelf: false };
+    const root = message('root', 1, { authorBotId: 'person', authorName: person.name, authorKind: 'user', isSelf: false });
+    await render(group({ openPlan: null, members: [...members, person], messages: [root] }), 'ready', root.id, '');
+    await type('Draft');
+    const trigger = byId('botGroup.avatarMention.person');
+    await click('botGroup.avatarMention.person');
+    expect(h.row.value).toBe('Draft');
+    await click('anchor.action.copy');
+    expect((await import('expo-clipboard')).setStringAsync).toHaveBeenCalledWith(person.name);
+    // Closing the menu keeps the original focus target available for the next tap.
+    expect(byId('botGroup.avatarMention.person')).toBe(trigger);
+    expect(h.row.value).toBe('Draft');
+    await click('botGroup.avatarMention.person');
+    await click('anchor.action.mention');
+    expect(h.row.value).toBe(`Draft @${person.name} `);
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: `Draft @${person.name}`, mentions: { all: false, botIds: ['person'] },
+    }));
+  });
+
+  it.each(['ios', 'android'])('opens the menu on %s screen-reader activation and mentions directly with the long-press action', async platform => {
+    h.platform.OS = platform;
+    const data = group();
+    await render(group({
+      openPlan: null,
+      members: [...data.members.slice(0, 2).map(member => ({ ...member, name: 'Ann' })),
+        { botId: 'person', actorKind: 'human', name: 'Person', avatar: '', avatarColor: '', status: 'active' }],
+      messages: [
+        message('m1', 1, { authorBotId: 'mimi', authorName: 'Ann', content: 'Earlier reply' }),
+        message('m2', 2, { authorBotId: 'person', authorName: 'Person', authorKind: 'user', isSelf: false, content: 'Human reply' }),
+      ],
+      round: { status: 'running', speakers: [{ botId: 'abu', activity: 'reply', sessionId: null }], canContinue: false },
+    }));
+    const messageAvatar = 'botGroup.avatarMention.mimi';
+    const runningAvatar = 'botGroup.avatarMention.abu';
+    expect(byId('botGroup.row.m2')?.textContent).toContain('Human reply');
+    await act(async () => holdAvatar('person'));
+    expect(h.row.value).toBe('@Person ');
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '@Person', mentions: { all: false, botIds: ['person'] },
+    }));
+    h.chat.act.mockClear();
+    await type('A draft');
+    for (const id of [messageAvatar, runningAvatar]) {
+      const control = h.accessibility.get(id);
+      await act(async () => {
+        if (platform === 'ios') control?.tap?.();
+        else control?.action?.({ nativeEvent: { actionName: 'activate' } });
+      });
+      expect(byId('anchor.action.mention')).not.toBeNull();
+      await click('anchor.action.copy');
+      expect(h.row.value).toBe('A draft');
+      expect(byId(id)?.getAttribute('role')).toBe('button');
+      expect(control?.actions).toContainEqual({ name: 'longpress', label: 'groupChat.mention.memberAction(name=Ann)' });
+    }
+    await act(async () => h.accessibility.get(messageAvatar)?.action?.({ nativeEvent: { actionName: 'longpress' } }));
+    await act(async () => h.accessibility.get(runningAvatar)?.action?.({ nativeEvent: { actionName: 'longpress' } }));
+    expect(byId('anchor.action.mention')).toBeNull();
+    expect(h.row.value).toBe('A draft @Ann @Ann ');
+    expect(h.chat.act).not.toHaveBeenCalled();
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: 'A draft @Ann @Ann', mentions: { all: false, botIds: ['mimi', 'abu'] },
+    }));
+  });
+
+  it.each([
+    { draft: '', names: ['Ann', 'Ann Lee'], typedAfter: 'Lee, can you check?', recipients: ['mimi'], labels: ['@Ann'] },
+    { draft: '@Team', names: ['Ann', 'Team @Ann', 'Team'], typedAfter: '', recipients: ['xiaoman', 'mimi'], labels: ['@Team', '@Ann'] },
+    { draft: '@Team', names: ['Ann', 'Team @Ann'], typedAfter: '', recipients: ['mimi'], labels: ['@Ann'] },
+    { draft: '@Team', names: ['Ann', 'Team @Ann'], typedAfter: '', recipients: ['mimi', 'abu'], labels: [], twoPicks: true },
+  ])('sends and renders the avatar pick with members $names ($recipients)', async ({ draft, names, typedAfter, recipients, labels, twoPicks }) => {
+    const data = group();
+    const chat = group({
+      openPlan: null,
+      members: data.members.slice(0, names.length).map((member, index) => ({ ...member, name: names[index]! })),
+      messages: [
+        message('m1', 1, { authorBotId: 'mimi', authorName: 'Ann', content: 'Earlier reply' }),
+        message('m2', 2, { authorBotId: 'abu', authorName: names[1], content: 'Another reply' }),
+      ],
+    });
+    await render(chat);
+    if (draft) await type(draft);
+    await act(async () => holdAvatar('mimi'));
+    if (twoPicks) await act(async () => holdAvatar('abu'));
+    if (typedAfter) await type(h.row.value + typedAfter);
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      mentions: { all: false, botIds: recipients },
+    }));
+    const { text: content, mentions } = h.chat.act.mock.lastCall[1];
+    await render({ ...chat, messages: [...chat.messages, message('sent', 3, { authorKind: 'user', content, mentions })] });
+    const bubble = byId('botGroup.message.user')!;
+    const links = [...bubble.querySelectorAll('span[role="link"]')];
+    expect(links.map(link => link.textContent)).toEqual(labels);
+    if (twoPicks) {
+      const plain = [...bubble.querySelectorAll('span[data-style]')].find(span => !span.children.length && span.textContent === '@Team @Ann @Team @Ann');
+      expect(plain).toBeDefined();
+      expect(JSON.parse(plain!.getAttribute('data-style')!).color).toBeUndefined();
+      await act(async () => (plain as HTMLElement).click());
+      expect(byId('botGroup.mention.identity')).toBeNull();
+    }
+    if (draft && labels.length === 1) {
+      const unaddressed = [...bubble.querySelectorAll('span[data-style]')].find(span => span.textContent === '@Team ');
+      expect(unaddressed).toBeDefined();
+      expect(JSON.parse(unaddressed!.getAttribute('data-style')!).color).toBeUndefined();
+    }
+    for (const [index, link] of links.entries()) {
+      expect(JSON.parse(link.getAttribute('data-style')!).color).toBeTruthy();
+      await act(async () => (link as HTMLElement).click());
+      expect(byId('botGroup.mention.identity')?.textContent).toContain(labels[index]!.slice(1));
+      await click('botGroup.mention.identity.close');
+    }
+  });
+
+  // PR #13318 review: cross-org human full display name (`Alice · Acme`) shares the same `@`
+  // start as her undecorated short name (`Alice`). Exercise candidate pick -> send -> mobile
+  // echo -> member card (both single and repeated mentions) while keeping cross-recipient
+  // ambiguity cases above plain text.
+  it('keeps the full member card link when picking a cross-org human mention', async () => {
+    const alice = {
+      botId: 'alice-acme', actorKind: 'human' as const, name: 'Alice', orgName: 'Acme', showOrgName: true,
+      avatar: '', avatarColor: '', status: 'active' as const,
+    };
+    const chat = group({
+      openPlan: null,
+      serverBacked: true,
+      members: [...group().members, alice],
+      messages: [],
+    });
+    await render(chat);
+    await type('@Ali');
+    await click('botGroup.mention.alice-acme');
+    expect(h.row.value).toBe('@Alice · Acme ');
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '@Alice · Acme', mentions: { all: false, botIds: ['alice-acme'] },
+    }));
+    const { text: content, mentions } = h.chat.act.mock.lastCall[1];
+    await render({ ...chat, messages: [...chat.messages, message('sent', 3, { authorKind: 'user', content, mentions })] });
+    const bubble = byId('botGroup.message.user')!;
+    const links = [...bubble.querySelectorAll('span[role="link"]')];
+    expect(links.map(link => link.textContent)).toEqual(['@Alice · Acme']);
+    expect(JSON.parse(links[0]!.getAttribute('data-style')!).color).toBeTruthy();
+    await act(async () => (links[0] as HTMLElement).click());
+    expect(byId('botGroup.mention.identity')?.textContent).toContain('Alice · Acme');
+    await click('botGroup.mention.identity.close');
+
+    // Repeated full mentions for the same cross-org recipient also keep both links.
+    await render({
+      ...chat,
+      messages: [...chat.messages, message('sent-twice', 4, {
+        authorKind: 'user', content: '@Alice · Acme 请看，再次确认 @Alice · Acme', mentions,
+      })],
+    });
+    const repeatedBubble = [...node.querySelectorAll('[data-testid="botGroup.message.user"]')].at(-1)!;
+    expect([...repeatedBubble.querySelectorAll('span[role="link"]')].map(link => link.textContent)).toEqual([
+      '@Alice · Acme', '@Alice · Acme',
+    ]);
+  });
+
+  it.each(['scheduled', 'manual', 'always'] as const)('honors %s delegation when a long press starts an empty draft', async trigger => {
+    const repliesEnabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
+    onTestFinished(() => repliesEnabled.mockRestore());
+    let state: ChatMaskState = {
+      revision: 1, status: 'enabled', manualRunning: trigger === 'manual',
+      self: { id: 'owner', name: 'Me', avatarUrl: null }, companions: [{ id: 'mask-bot', name: 'Proxy', avatarUrl: null }],
+      settings: { companionId: 'mask-bot', enabled: true, trigger, start: '09:00', end: '18:00', timeZone: 'UTC',
+        resumeMinutes: 15, collectTodos: false, digest: 'manual' },
+    };
+    h.chat.act.mockImplementation(async (action: string, input?: { action?: { type: string } }) => {
+      if (action === 'mask-mentions') return { result: { mentions: [], hasMore: false } };
+      if (input?.action?.type === 'participate') state = { ...state, status: 'paused', manualRunning: false };
+      return { result: { state } };
+    });
+    await render(group({ openPlan: null, serverBacked: true, supportsPersonalMask: true }));
+    expect(h.row.value).toBe('');
+    await act(async () => holdAvatar('mimi'));
+    expect(h.row.value).toBe('@咪咪 ');
+    const mutations = h.chat.act.mock.calls.filter(([action, input]: [string, { action?: unknown } | undefined]) => action !== 'mask-mentions' && (action !== 'mask' || input?.action));
+    expect(mutations).toEqual(trigger === 'always' ? [] : [
+      ['mask', { action: { type: 'participate' }, operationId: expect.any(String) }],
+    ]);
+  });
+
+  // Group chat §4.1, unit: the composer must find a roster member by pinyin
+  // and send that exact member ID. The existing @ menu test only types the trigger.
+  it('finds group mentions by Chinese name, pinyin fragments and initials', async () => {
+    const data = group({ openPlan: null });
+    const members = [
+      { ...data.members[0]!, name: '黄晓文' },
+      { ...data.members[1]!, name: '黄晓文', status: 'archived' as const },
+      { ...data.members[2]!, name: '单乐' },
+    ];
+    await render({ ...data, members });
+    await type('请 @shanyue');
+    expect(byId('botGroup.mention.xiaoman')).not.toBeNull();
+    for (const query of ['黄晓文', '晓', 'huangxiaowen', 'huang', 'ang', 'hxw', 'xw', 'xiaow', 'huangxw']) {
+      await type(`请 @${query}`);
+      expect(byId('botGroup.mention.mimi'), query).not.toBeNull();
+      expect(byId('botGroup.mention.abu'), query).toBeNull();
+    }
+    await click('botGroup.mention.mimi');
+    expect(h.row.value).toBe('请 @黄晓文 ');
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '请 @黄晓文', mentions: { all: false, botIds: ['mimi'] },
+    }));
   });
 
   it.each(['[INVALID_PARAMS] MENTION_UNAVAILABLE', 'MENTION_UNAVAILABLE'])('keeps a stale selected target through a refused send (%s) and lets a new pick replace it', async message => {
@@ -1718,17 +2240,123 @@ describe('group composer', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ mentions: { all: false, botIds: ['abu'] } }));
   });
 
-  it('keeps the current human in the group but excludes it from mention choices and typed mentions', async () => {
+  it('keeps @everyone available to a regular member in a direct server conversation', async () => {
     h.chat.server = true;
-    const data = group({ openPlan: null });
+    h.translate = key => key === 'groupChat.mention.all' ? '所有人' : key;
+    const data = group({ openPlan: null, serverBacked: true, conversationKind: 'direct',
+      supportsMemberMentionAll: true, allowMemberMentionAll: false });
+    data.members = [
+      { ...data.members[0]!, actorKind: 'human', role: 'member', isSelf: true },
+      { ...data.members[1]!, actorKind: 'human', role: 'member', isSelf: false },
+    ];
+    await render(data, 'ready', undefined, '');
+    await type('@');
+    expect(byId('botGroup.mention.all')).not.toBeNull();
+    await type('@所有人 hello');
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      mentions: { all: true, botIds: [] },
+    }));
+  });
+
+  it.each([false, true])('offers and resolves the current human only in groups (direct: %s)', async direct => {
+    h.chat.server = true;
+    const data = group({ openPlan: null, ...(direct ? { conversationKind: 'direct' as const } : {}) });
     data.members.unshift({ ...data.members[0]!, botId: 'self', name: 'Me', actorKind: 'human', isSelf: true });
     await render(data);
     await type('@');
-    expect(byId('botGroup.mention.self')).toBeNull();
+    expect(!!byId('botGroup.mention.self')).toBe(!direct);
     expect(byId('botGroup.mention.mimi')).not.toBeNull();
     await type('@Me @阿布 hello');
     await click('botGroup.composer.send');
-    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ mentions: { all: false, botIds: ['abu'] } }));
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ mentions: { all: false, botIds: direct ? ['abu'] : ['self', 'abu'] } }));
+  });
+
+  it('keeps mobile mention order across send confirmation and assistant switch changes', async () => {
+    h.chat.server = true;
+    const data = group({
+      openPlan: null,
+      serverBacked: true,
+      assistantEnabled: true,
+      supportsMentionAudiences: true,
+      allowMentionAllBots: true,
+      members: [
+        { botId: 'h-bob', actorId: 'h-bob', name: 'Bob', actorKind: 'human', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'self-me', actorId: 'self-me', name: 'Me', actorKind: 'human', role: 'owner', isSelf: true, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'bot-other', actorId: 'bot-other', name: 'ss5 (whoissp)', actorKind: 'bot', isOwned: false, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'admin-timon', actorId: 'admin-timon', name: 'Timon', actorKind: 'human', role: 'admin', status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'bot-mine', actorId: 'bot-mine', name: 'Cindy (Chris)', actorKind: 'bot', isOwned: true, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'cindy', actorId: 'cindy', name: 'Cindy', actorKind: 'bot', assistant: true, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'owner-chris', actorId: 'owner-chris', name: 'Chris', actorKind: 'human', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'h-alice', actorId: 'h-alice', name: 'Alice', actorKind: 'human', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+      ],
+      messages: [
+        message('seed-own', 1, { authorKind: 'user', isSelf: true, createdAt: 5000, mentions: { all: false, botIds: ['h-alice'] } }),
+        message('seed-other', 2, { authorKind: 'user', isSelf: false, createdAt: 9000, mentions: { all: false, botIds: ['h-bob'] } }),
+      ],
+    });
+    await render(data, 'ready', undefined, '');
+    await type('@');
+    const optionIds = () => [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map(entry => entry.getAttribute('data-testid'));
+    const expectedOrder = [
+      'botGroup.mention.allBots',
+      'botGroup.mention.cindy',
+      'botGroup.mention.bot-mine',
+      'botGroup.mention.bot-other',
+      'botGroup.mention.all',
+      'botGroup.mention.self-me',
+      'botGroup.mention.owner-chris',
+      'botGroup.mention.admin-timon',
+      'botGroup.mention.h-bob',
+      'botGroup.mention.h-alice',
+    ];
+    expect(optionIds()).toEqual(expectedOrder);
+    expect(byId('botGroup.mention.owner-chris')?.textContent).toContain('groupChat.settings.roles.owner');
+    expect(byId('botGroup.mention.admin-timon')?.textContent).toContain('groupChat.settings.roles.admin');
+    expect(byId('botGroup.mention.cindy')?.getAttribute('aria-label')).toBe('Cindy, groupChat.mention.groupBuddyTag');
+    expect(byId('botGroup.mention.cindy')?.textContent).toContain('groupChat.mention.groupBuddyTag');
+    expect(byId('botGroup.mention.bot-mine')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mentionDivider')?.nextElementSibling).toBe(byId('botGroup.mention.all'));
+    expect(byId('botGroup.mention.bot-other')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.settings.roles.');
+    expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.groupSettings.teammateTag');
+    await type('@Bob 看看');
+    await click('botGroup.composer.send');
+    await type('@');
+    expect(optionIds()).toEqual(expectedOrder);
+    await render({ ...data, messages: [...data.messages, message('confirmed', 3, { isSelf: true, authorKind: 'user',
+      createdAt: 10000, mentions: { all: false, botIds: ['h-bob'] } })] }, 'ready', undefined, '');
+    expect(optionIds()).toEqual(expectedOrder);
+    // §9: stale membership and a personal buddy named Cindy survive a settings refresh.
+    await render({ ...data, assistantEnabled: false }, 'ready', undefined, '');
+    expect(optionIds()).not.toContain('botGroup.mention.cindy');
+    await type('@Cindy');
+    expect(optionIds()).toEqual(['botGroup.mention.bot-mine']);
+    expect(byId('botGroup.mentionDivider')).toBeNull();
+  });
+
+  // §9, unit: the server returns separate main and topic pages. No local send
+  // has populated the picker when the user's first mention came from another device.
+  it('keeps roster order when main and topic messages mention different members', async () => {
+    const data = group({ serverBacked: true, openPlan: null });
+    const members = [...data.members, { ...data.members[0]!, botId: 'me', actorId: 'me', isSelf: true }];
+    const main = message('main', 1, { authorKind: 'user', isSelf: true, content: '@小满', mentions: { all: false, botIds: ['xiaoman'] } });
+    const topic = message('reply', 2, { authorKind: 'user', isSelf: true, threadRootId: 'root', content: '@阿布',
+      mentions: { all: false, botIds: ['abu'] } });
+    await render({ ...data, members, messages: [main] }, 'ready', undefined, '');
+    await render({ ...data, members, messages: [topic] }, 'ready', 'root', '');
+    await type('@');
+    const order = () => [...node.querySelectorAll<HTMLElement>('[data-testid^="botGroup.mention."]')]
+      .map(option => option.dataset.testid!.slice('botGroup.mention.'.length))
+      .filter(id => ['mimi', 'abu', 'xiaoman'].includes(id));
+    expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
+    await render({ ...data, id: 'other', members, messages: [] }, 'ready', 'root', '', 'other');
+    await type('@');
+    expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
+    const otherAccount = members.map(member => member.isSelf ? { ...member, actorId: 'another-user' } : member);
+    await render({ ...data, members: otherAccount, messages: [] }, 'ready', 'root', '');
+    await type('@');
+    expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
   });
 
   it.each(['picked', 'manual'])('removes only the %s token identity when same-name mentions coexist', async removed => {
@@ -1889,18 +2517,31 @@ describe('group attachments', () => {
     await focusComposer();
     expect(byId('composer-row')?.getAttribute('data-card')).toBe('true');
     expect(byId('tray.pending.l1')?.textContent).toBe('a.jpg');
-    // Sending waits for the upload and carries it.
+    // Sending dismisses the keyboard immediately while waiting for the upload, keeps the upload tray visible, then folds once sent.
     const photo = uploaded('att-1', 'a.jpg');
-    h.local.wait.mockImplementationOnce(async () => { await finishUpload(photo); return { failedCount: 0 }; });
+    let finishPendingUpload!: () => void;
+    h.local.wait.mockImplementationOnce(() => new Promise<{ failedCount: number }>((resolve) => {
+      finishPendingUpload = () => {
+        void finishUpload(photo).then(() => resolve({ failedCount: 0 }));
+      };
+    }));
     await act(async () => { h.row.onChangeText('看看这张'); });
-    await click('botGroup.composer.send');
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    let sendPromise!: Promise<void>;
+    await act(async () => {
+      sendPromise = Promise.resolve((byId('botGroup.composer.send') as HTMLButtonElement).click());
+    });
+    expect(h.inputBlur).toHaveBeenCalled();
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+    expect(byId('composer-row')?.getAttribute('data-card')).toBe('true');
+    expect(byId('tray.pending.l1')?.textContent).toBe('a.jpg');
+    await act(async () => { finishPendingUpload(); await sendPromise; });
     expect(h.chat.act).toHaveBeenLastCalledWith('send', {
       text: '看看这张', mentions: { all: false, botIds: [] }, clientId: 'uuid-1', attachments: [photo],
     });
     // Sent attachments leave the tray and are not reclaimed by the phone (the computer took them).
     expect(byId('botGroup.attachmentTray')).toBeNull();
-    // A delivered message folds the composer and keyboard away; a failed one keeps them (below).
-    expect(h.inputBlur).toHaveBeenCalled();
     expect(byId('composer-row')?.getAttribute('data-card')).toBe('false');
     expect(h.local.release).toHaveBeenCalledWith(['att-1']);
     expect(h.discarded).toEqual([]);
@@ -1917,16 +2558,24 @@ describe('group attachments', () => {
     expect(byId('tray.attachment.att-2')).not.toBeNull();
     // With only an attachment the button sends, even while a round runs.
     expect(byId('botGroup.composer.stop')).toBeNull();
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
     h.chat.act.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ text: '', clientId: 'uuid-1', attachments: [file] }));
     expect(h.chat.act.mock.calls.at(-1)?.[1].alsoSendToMain).toBe(topic ? true : undefined);
     expect(h.alert).toHaveBeenCalledWith('groupChat.composer.sendFailed');
+    // Tapping send dismisses the keyboard immediately; the failed attachment stays on the collapsed badge and expands when refocused.
+    expect(h.inputBlur).toHaveBeenCalled();
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+    expect(byId('botGroup.attachmentTray')).toBeNull();
+    expect(byId('botGroup.attachmentCollapsedBadge')?.textContent).toBe('1');
+    await focusComposer();
     expect(byId('tray.attachment.att-2')).not.toBeNull();
-    // The retry is the same message.
     await act(async () => h.row.onBlur());
     expect(byId('botGroup.attachmentTray')).toBeNull();
     expect(byId('botGroup.attachmentCollapsedBadge')?.textContent).toBe('1');
+    // The retry is the same message.
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ clientId: 'uuid-1', attachments: [file] }));
     expect(byId('tray.attachment.att-2')).toBeNull();
@@ -1944,6 +2593,9 @@ describe('group attachments', () => {
     await click('botGroup.composer.send');
     expect(h.chat.act).not.toHaveBeenCalled();
     expect(h.row.value).toBe('配图');
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+    expect(byId('botGroup.attachmentCollapsedBadge')?.textContent).toBe('1');
+    await focusComposer();
     await click('tray.attachment.att-3');
     expect(h.discarded).toEqual([photo]);
     expect(byId('botGroup.attachmentTray')).toBeNull();
@@ -2049,6 +2701,75 @@ describe('group settings', () => {
     expect(byId('botGroup.settings')).not.toBeNull();
   }
 
+  // Unit regression: the unread shortcut disappears after acknowledgement. A member with
+  // zero unread messages can still reopen the original from the group settings on a linked phone.
+  it('reads the original of an old acknowledged mention by ID from group settings', async () => {
+    const data = group({ hasMoreBefore: true, serverBacked: true, supportsPersonalMask: true, supportsPersonalMentionHistory: true });
+    h.chat.loadOlder = vi.fn(async () => {});
+    data.members[0] = { ...data.members[0], actorId: 'reader', actorKind: 'human', isSelf: true };
+    h.chat.act.mockImplementation(async (_action: string, input?: { history?: boolean; originalId?: string }) => ({
+      result: input?.originalId === 'seen'
+        ? { original: { messageId: 'seen', authorName: 'Nana', text: 'Original was edited', deleted: false } }
+        : { hasMore: false, mentions: input?.history ? [
+        { messageId: 'seen', sequence: '5', authorName: 'Nana', text: 'Previously acknowledged' },
+      ] : [] },
+    }));
+    await openSettings(data);
+    expect(byId('botGroup.mentions')).toBeNull();
+    await click('botGroup.settings.mentions');
+    expect(node.textContent).toContain('Previously acknowledged');
+    await click('botGroup.mention.seen');
+    expect(h.chat.act).toHaveBeenCalledWith('mask-mentions', { originalId: 'seen' });
+    expect(h.chat.loadOlder).not.toHaveBeenCalled();
+    expect(byId('botGroup.mention.original')?.textContent).toContain('Original was edited');
+  });
+
+  // Unit regression: original names used to match only literal text when a group
+  // nickname was set. Search by part of the pinyin, full pinyin, initials and Han text.
+  it('searches original names by pinyin and shows the group nickname in the mobile members tab', async () => {
+    const data = group({ serverBacked: true });
+    data.members[0] = { ...data.members[0], actorKind: 'human', name: '小周', displayName: '周雨旎', isSelf: true };
+    await openSettings(data);
+    await click('botGroup.settings.tab.members');
+    for (const query of ['ni', 'zhouyuni', 'ZYN', '旎']) {
+      await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText(query));
+      expect(byId(`botGroup.settings.member.${data.members[0].botId}`)?.textContent ?? '', query).toContain('小周');
+      expect(byId(`botGroup.settings.member.${data.members[1].botId}`), query).toBeNull();
+    }
+    await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText(''));
+    expect(byId(`botGroup.settings.member.${data.members[1].botId}`)).not.toBeNull();
+  });
+
+  // Unit: a regular member can switch their computer even through a desktop with no personal-mask entry.
+  it.each([true, false])('switches the member’s group assistant computer in settings (direct=%s)', async direct => {
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5, assistantDeviceId: 'mac',
+      assistantComputers: [{ id: 'mac', name: 'Mac' }, { id: 'win', name: 'Windows' }] });
+    data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, role: 'member' };
+    h.chat.server = direct;
+    const manage = vi.fn(async () => ({ effects: [] }));
+    if (direct) h.management = { group: data, editable: false, ready: true, loading: false, reason: 'permission', act: manage, refresh: vi.fn() };
+    await openSettings(data);
+    await click('botGroup.settings.assistantComputer.action.win');
+    expect(direct ? manage : h.chat.act).toHaveBeenCalledWith('assistantDevice', direct ? { deviceId: 'win' } : { expectedRevision: 5, deviceId: 'win' });
+  });
+
+  // Unit regression for #13029: the native menu can persist a displayed inherited
+  // mode on the real settings sheet, while selecting the confirmed mode is a no-op.
+  it('saves the inherited notification option once as a personal preference', async () => {
+    const data = group({ serverBacked: true, supportsNotificationSettings: true,
+      notificationMode: 'mentions', notificationModeInherited: true });
+    data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, role: 'member' };
+    await openSettings(data);
+    const option = 'botGroup.settings.notifications.action.mentions';
+    expect(byId(option)?.getAttribute('data-state')).toBeNull();
+    await click(option);
+    expect(h.chat.act).toHaveBeenCalledExactlyOnceWith('notifications', { mode: 'mentions' });
+    await render({ ...data, notificationModeInherited: false });
+    expect(byId(option)?.getAttribute('data-state')).toBe('on');
+    await click(option);
+    expect(h.chat.act).toHaveBeenCalledTimes(1);
+  });
+
   // Unit regression: server settings through an upgraded host previously hid My companions.
   // Exercise real screen/sheet navigation, confirmation and action, plus the old-host fallback.
   it.each([true, false])('withdraws own companions from their settings page (direct=%s)', async direct => {
@@ -2078,6 +2799,49 @@ describe('group settings', () => {
     expect(byId('botGroup.settings.myTeammates')).toBeNull();
     await click('botGroup.settings.tab.members');
     expect(byId('botGroup.settings.memberMenu.abu.action.remove')).toBeNull();
+  });
+
+  // Owner report 2026-11-27 (unit): among same-name companions the group's own Cindy read
+  // 「伙伴 · 仅用户可用」, which is untrue of it. Desktop shows the switch's hint instead.
+  it.each([true, false])('describes the group Cindy in the member list rather than as a teammate (direct=%s)', async direct => {
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5 });
+    data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'member' };
+    data.members[1] = { ...data.members[1], botId: 'cindy', name: 'Cindy', actorId: 'cindy', actorKind: 'bot', assistant: true, isOwned: false, role: 'member', guestAccess: 'none' };
+    data.members[2] = { ...data.members[2], botId: 'quinn-cindy', name: 'Cindy (Quinn Example)', actorId: 'quinn-cindy', actorKind: 'bot', isOwned: false, role: 'member', guestAccess: 'none' };
+    h.chat.server = direct;
+    if (direct) h.management = { group: data, editable: false, ready: true, loading: false, reason: 'permission', act: vi.fn(), refresh: vi.fn() };
+    await openSettings(data);
+    await click('botGroup.settings.tab.members');
+    const cindy = byId('botGroup.settings.member.cindy')!;
+    expect(cindy.textContent).toContain('groupChat.groupSettings.assistantHint');
+    expect(cindy.getAttribute('aria-label')).toBe('Cindy, groupChat.groupSettings.assistantHint');
+    expect(byId('botGroup.settings.member.quinn-cindy')?.getAttribute('aria-label'))
+      .toBe('Cindy (Quinn Example), groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessNone');
+  });
+
+  // Unit: Mobile Members tab shares the fixed hierarchy (owner -> admin -> group Cindy -> own buddies ->
+  // other AI/buddies -> human members) with Desktop and restores it after clearing search.
+  it('orders server group members by role and AI identity in the Mobile Members tab', async () => {
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5 });
+    data.members = [
+      { botId: 'h1', actorId: 'h1', actorKind: 'human', name: 'Timon', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'other-bot', actorId: 'other-bot', actorKind: 'bot', name: 'ss5 (whoissp)', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'admin', actorId: 'admin', actorKind: 'human', name: 'Bryan', role: 'admin', isSelf: true, avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'my-bot', actorId: 'my-bot', actorKind: 'bot', name: '小满', isOwned: true, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'cindy', actorId: 'cindy', actorKind: 'bot', assistant: true, name: 'Cindy', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'owner', actorId: 'owner', actorKind: 'human', name: 'Chris', role: 'owner', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'h2', actorId: 'h2', actorKind: 'human', name: 'BigOrange', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    ];
+    await openSettings(data);
+    await click('botGroup.settings.tab.members');
+    const renderedIds = () => Array.from(byId('botGroup.settings.members')!.querySelectorAll('[data-testid^="botGroup.settings.member."]'))
+      .map(el => el.getAttribute('data-testid')!.replace('botGroup.settings.member.', ''));
+    const expected = ['owner', 'admin', 'cindy', 'my-bot', 'other-bot', 'h1', 'h2'];
+    expect(renderedIds()).toEqual(expected);
+    await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText('c'));
+    expect(renderedIds()).toEqual(['owner', 'cindy']);
+    await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText(''));
+    expect(renderedIds()).toEqual(expected);
   });
 
   // Unit regression from iOS acceptance: timeline activity is topic-scoped and direct settings
@@ -2404,6 +3168,43 @@ describe('group settings', () => {
     expect(h.leave).toHaveBeenCalledOnce();
   });
 
+  // #13127 (unit): older computers can report the assistant state without accepting the write.
+  it.each([true, false])('uses the computer assistant switch only when writable (%s)', async supported => {
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5,
+      supportsGroupAssistant: true, assistantEnabled: true, supportsAssistantManagement: supported });
+    data.members[0] = { ...data.members[0], isSelf: true, role: 'admin' };
+    await openSettings(data);
+    await click('botGroup.settings.manage');
+    const toggle = byId('botGroup.settings.assistant');
+    expect(toggle?.getAttribute('aria-checked')).toBe('true');
+    expect(toggle?.disabled).toBe(!supported);
+    await click('botGroup.settings.assistant');
+    if (supported) expect(h.chat.act).toHaveBeenCalledWith('set-assistant', { assistant: false, expectedRevision: 5 });
+    else expect(h.chat.act).not.toHaveBeenCalled();
+  });
+
+  // #13127 (unit): a phone talking to the chat service itself had no 「群里的 Cindy」 row at all.
+  // Review on #13593: the write carries the revision on screen, so a newer unseen one goes through conflict
+  // handling; when the settings cannot be read (`failed`), the chat page's known value stays, read-only.
+  it.each(['writable', 'read-only', 'failed'] as const)('switches the group Cindy directly only while the settings are writable (%s)', async mode => {
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5, supportsGroupAssistant: true, assistantEnabled: true });
+    data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'admin' };
+    h.chat.server = true;
+    const manage = vi.fn(async () => ({ effects: [] }));
+    const editable = mode === 'writable';
+    h.management = mode === 'failed' ? { editable: false, ready: false, loading: false, reason: 'unavailable', act: manage, refresh: vi.fn() }
+      : { group: data, editable, ready: true, loading: false, reason: editable ? null : 'permission', act: manage, refresh: vi.fn() };
+    await openSettings(data);
+    await click('botGroup.settings.manage');
+    const toggle = byId('botGroup.settings.assistant');
+    expect(toggle?.getAttribute('aria-checked')).toBe('true');
+    expect(toggle?.disabled).toBe(!editable);
+    await click('botGroup.settings.assistant');
+    if (editable) expect(manage).toHaveBeenCalledWith('set-assistant', { assistant: false, expectedRevision: 5 });
+    else expect(manage).not.toHaveBeenCalled();
+    expect(h.chat.act).not.toHaveBeenCalled();
+  });
+
   // The computer ignores topic and description; renaming there must not send an empty 群简介 over the real one.
   it('renames through a computer without touching the description it cannot show', async () => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5, description: 'Kept on the server' });
@@ -2551,6 +3352,30 @@ describe('direct server group presentation', () => {
     expect(byId('botGroup.settings.delete')?.disabled).toBe(true);
     expect(byId('botGroup.settings.replyMode.mentioned')?.disabled).toBe(true);
   });
+  // Regression: server-backed groups keep canQueue=true even while merely viewing, so the top
+  // offline banner previously reused message.queue.waitingForNetwork ("Sends when you're back
+  // online") with no pending send. Unit via real BotGroupChatScreen; existing offline test only
+  // checked non-null banner presence for a computer-bridged group.
+  it('shows server connection copy in the top offline banner while keeping queue copy on pending rows', async () => {
+    vi.useFakeTimers();
+    const pendingRow = {
+      accountId: 'acc',
+      createdAt: 1,
+      item: { clientId: 'c1', text: 'queued hi', createdAt: 1 },
+      state: 'queued' as const,
+      chat: { roomId: 'g1', after: 2, input: { text: 'queued hi', mentions: [] } },
+    };
+    h.chat = { pending: [], ...h.chat, server: true, online: false, canQueue: true };
+    await render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(byId('botGroup.offlineNote')?.textContent).toBe('groupChat.server.offline');
+    expect(h.row.editable).toBe(true);
+    h.chat = { ...h.chat, pending: [pendingRow] };
+    await render();
+    expect(byId('botGroup.offlineNote')?.textContent).toBe('groupChat.server.offline');
+    expect(byId('botGroup.pending.c1')?.textContent).toContain('message.queue.waitingForNetwork');
+    vi.useRealTimers();
+  });
   // PR #7145 r4371434691: a pushed task leaves the group mounted. Unit,
   // real page + native layout/focus/AppState events; old tests only scrolled rows.
   it.each(['ios', 'android'])('suspends previews on blur/background and restores the viewport (%s)', async platform => {
@@ -2583,9 +3408,13 @@ describe('direct server group presentation', () => {
     expect(byId('attachment.image')?.getAttribute('data-uri')).toBe('https://media.example.invalid/image-0');
   });
 
-  it.each([undefined, 'thread-root'])('gates server previews by the viewport and reauthorizes on tap (thread=%s)', async (threadRootId) => {
+  // The timeline shows the server thumbnail (phones used to download multi-MB originals per
+  // image); tapping still authorizes and opens the original.
+  it.each([undefined, 'thread-root'])('gates server thumbnails by the viewport and opens the original on tap (thread=%s)', async (threadRootId) => {
     const attachment = { id: 'media', name: 'picture.png', mimeType: 'image/png', size: 10, category: 'image' as const, url: 'https://media.example.invalid/one-use', path: null };
-    h.chat = { pending: [], ...h.chat, server: true, media: vi.fn(async () => attachment) };
+    const thumbnail = { ...attachment, mimeType: 'image/webp', url: 'https://media.example.invalid/thumbnail', thumbnail: true as const };
+    h.chat = { pending: [], ...h.chat, server: true,
+      media: vi.fn(async (_id: string, _signal?: AbortSignal, options?: { thumbnail?: boolean }) => options?.thumbnail ? thumbnail : attachment) };
     await render(group({ messages: [message('picture', 1, { threadRootId, authorKind: 'user', isSelf: false, attachments: [{ ...attachment, url: null, category: 'file' }] })], plans: [], openPlan: null }), 'ready', threadRootId, threadRootId ? '' : 'mac');
     expect(h.chat.media).not.toHaveBeenCalled();
     let row = byId('attachmentStrip') as HTMLElement & { nativeLayout?: (event: unknown) => void };
@@ -2598,10 +3427,13 @@ describe('direct server group presentation', () => {
     await act(async () => h.scroll.onScroll({ nativeEvent: {
       contentOffset: { y: 700 }, contentSize: { height: 1000 }, layoutMeasurement: { height: 500 },
     } }));
-    expect(h.chat.media).toHaveBeenCalledExactlyOnceWith('media', expect.any(AbortSignal));
-    expect(byId('attachment.image')?.getAttribute('data-uri')).toBe(attachment.url);
+    expect(h.chat.media).toHaveBeenCalledExactlyOnceWith('media', expect.any(AbortSignal), { thumbnail: true });
+    expect(byId('attachment.image')?.getAttribute('data-uri')).toBe(thumbnail.url);
     await click('attachment.image'); expect(h.chat.media).toHaveBeenCalledTimes(2);
+    expect(h.chat.media).toHaveBeenLastCalledWith('media', expect.any(AbortSignal));
     expect(byId('lightbox')?.getAttribute('data-url')).toBe(attachment.url);
+    // The healthy thumbnail stays in the timeline instead of being swapped for the original.
+    expect(byId('attachment.image')?.getAttribute('data-uri')).toBe(thumbnail.url);
   });
 });
 
@@ -2893,12 +3725,12 @@ describe('mobile group threads', () => {
     messages: [rootMessage()], plans: [], openPlan: null, serverBacked: true, ...overrides,
   });
 
-  it.each(['user', 'bot'] as const)('shows copy feedback for a %s message and restores the action after 1.5 seconds', async authorKind => {
-    vi.useFakeTimers();
+  it.each(['user', 'bot'] as const)('shows copy feedback inside the long-press menu for a %s message and closes when copied', async authorKind => {
     const clipboard = vi.mocked((await import('expo-clipboard')).setStringAsync);
     let finish!: () => void;
     clipboard.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = () => resolve(true); }));
     await render(threadGroup({ messages: [message(rootId, 1, { authorKind, isSelf: authorKind === 'user', content: 'Copy this message' })] }), 'ready', undefined, '');
+    await openTopicMenu(rootId);
     const id = `botGroup.thread.context.${rootId}.action.copy`;
     await click(id);
     expect(byId(id)!.disabled).toBe(true);
@@ -2906,27 +3738,25 @@ describe('mobile group threads', () => {
     await click(id);
     expect(clipboard).toHaveBeenCalledExactlyOnceWith('Copy this message');
     await act(async () => finish());
-    expect(byId(id)!.disabled).toBe(false);
-    expect(byId(id)!.getAttribute('aria-label')).toBe('message.renderer.copyStateCopied');
-    await act(async () => vi.advanceTimersByTime(1500));
-    expect(byId(id)!.getAttribute('aria-label')).toBe('groupChat.thread.copy');
+    expect(byId('botGroup.messageMenu')).toBeNull();
   });
 
   it('does not report success when clipboard writing fails and lets the user retry', async () => {
     const clipboard = vi.mocked((await import('expo-clipboard')).setStringAsync);
     clipboard.mockRejectedValueOnce(new Error('Clipboard unavailable'));
     await render(threadGroup(), 'ready', undefined, '');
+    await openTopicMenu(rootId);
     const id = `botGroup.thread.context.${rootId}.action.copy`;
     await click(id);
     expect(byId(id)!.getAttribute('aria-label')).toBe('message.renderer.copyStateFailed');
     expect(byId(id)!.disabled).toBe(false);
     await click(id);
     expect(clipboard).toHaveBeenCalledTimes(2);
-    expect(byId(id)!.getAttribute('aria-label')).toBe('message.renderer.copyStateCopied');
+    expect(byId('botGroup.messageMenu')).toBeNull();
   });
 
-  // Unit: attachment-only messages retain footer actions without wrapping the attachment.
-  it.each(['user', 'bot'] as const)('opens a thread from an attachment-only %s message using More', async authorKind => {
+  // Unit: attachment-only messages open the long-press menu without wrapping the attachment in a context menu.
+  it.each(['user', 'bot'] as const)('opens a thread from an attachment-only %s message using the long-press menu', async authorKind => {
     h.chat.server = true;
     await render(threadGroup({ messages: [message(rootId, 1, { authorKind, isSelf: authorKind === 'user', content: '',
       attachments: [{ id: 'media', name: 'brief.pdf', category: 'pdf', mimeType: 'application/pdf', size: 9, url: null, path: null }],
@@ -2936,9 +3766,8 @@ describe('mobile group threads', () => {
     expect(h.push).toHaveBeenLastCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', threadRootId: rootId } });
   });
 
-  // User correction, unit: removing message long press must keep the footer and topic entry together.
-  // Mixed attachments stay outside the native More trigger so preview taps reach their responder.
-  it.each(['user', 'bot'] as const)('keeps a %s attachment outside More while showing reply actions and the topic entry', async authorKind => {
+  // Telegram-style simplification: no permanent action icons on timeline; attachments stay tappable and actions open via long-press.
+  it.each(['user', 'bot'] as const)('keeps a %s attachment outside the context menu while showing the topic entry and long-press actions', async authorKind => {
     h.chat.server = true;
     await render(threadGroup({ messages: [message(rootId, 1, { authorKind, isSelf: authorKind === 'user', content: 'See attachment', replyCount: 2,
       attachments: [{ id: 'media', name: 'brief.pdf', category: 'pdf', mimeType: 'application/pdf', size: 9, url: null, path: null }],
@@ -2947,15 +3776,13 @@ describe('mobile group threads', () => {
     expect(attachment).not.toBeNull();
     expect(attachment.closest('[data-testid^="botGroup.thread.context."]')).toBeNull();
     expect(byId(`botGroup.thread.${rootId}`)).not.toBeNull();
-    expect(byId(`botGroup.thread.context.${rootId}.action.copy`)).not.toBeNull();
-    expect(byId(`botGroup.thread.${rootId}`)!.compareDocumentPosition(byId(`botGroup.thread.context.${rootId}.action.copy`)!)
-      & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(byId(`botGroup.thread.context.${rootId}.action.copy`)).toBeNull();
+    await openTopicMenu(rootId);
     await click(`botGroup.thread.context.${rootId}.action.quote`);
     expect(byId('botGroup.cancelReply')).not.toBeNull();
     await openTopicMenu(rootId);
     await click(`botGroup.thread.context.${rootId}.action.thread`);
     expect(h.push).toHaveBeenLastCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', threadRootId: rootId } });
-    expect(all(`botGroup.thread.context.${rootId}`)).toHaveLength(1);
   });
 
   // Unit regression: thread routing must not turn my plain-text message into a
@@ -3014,13 +3841,14 @@ describe('mobile group threads', () => {
     expect(byId('botGroup.mention.identity')).toBeNull();
   });
 
-  it('renders my resolved own post as a user message with the same thread summary as every thread share', async () => {
+  it('renders my resolved own post as a user message with topic origin context and the same thread summary as every thread share', async () => {
     h.chat.server = true;
     const share = { messageId: 'source', threadRootId: rootId, status: 'available' as const, authorKind: 'user' as const,
       authorBotId: 'self', authorName: 'Me', sharedByAuthor: true, content: '**My reply**', attachments: [], createdAt: 1000, edited: true };
     const posted = message('posted', 2, { authorKind: 'user', isSelf: true, content: 'UNTRUSTED FALLBACK', threadShare: share });
     await render(threadGroup({ messages: [posted] }), 'ready', undefined, '');
-    expect(byId('botGroup.message.userBubble')?.textContent).toBe('**My reply**');
+    expect(byId('botGroup.thread.shareOrigin')?.textContent).toContain('groupChat.thread.repliedToTopic');
+    expect(byId('botGroup.message.userBubble')?.textContent).toContain('**My reply**');
     expect(byId('botGroup.thread.share')).toBeNull();
     expect(node.textContent).not.toContain('UNTRUSTED FALLBACK');
     expect(node.textContent).toContain('groupChat.thread.edited');
@@ -3032,7 +3860,9 @@ describe('mobile group threads', () => {
       await render(threadGroup({ messages: [{ ...posted, threadShare }] }), 'ready', undefined, '');
       expect(byId('botGroup.message.userBubble')).toBeNull();
       expect(byId('botGroup.thread.share')).not.toBeNull();
+      await openTopicMenu('posted');
       expect(byId('botGroup.thread.context.posted.action.copy')?.disabled).toBe(threadShare.status !== 'available');
+      await click('botGroup.messageMenu.backdrop');
       expect(byId('botGroup.thread.open.posted')).toBeNull();
       expect(byId('botGroup.thread.posted')).not.toBeNull();
       expect(node.textContent).not.toContain('UNTRUSTED FALLBACK');
@@ -3086,7 +3916,7 @@ describe('mobile group threads', () => {
     h.chat.server = true;
     const reply = message('reply', 2, { threadRootId: rootId, authorKind: 'bot', content: 'Thread reply' });
     await render(threadGroup({ messages: [reply, rootMessage(), message('other', 3, { content: 'Unrelated main message' })] }), 'ready', rootId, '');
-    expect(h.hookCalls).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: '' }), 'g1', rootId);
+    expect(h.hookCalls).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: '' }), 'g1', rootId, undefined);
     expect(node.textContent).toContain('Original question');
     expect(node.textContent).toContain('Thread reply');
     expect(node.textContent).not.toContain('Unrelated main message');
@@ -3181,10 +4011,14 @@ describe('mobile group threads', () => {
     expect(h.replace).toHaveBeenCalledTimes(3);
     await render(threadGroup(), 'ready', undefined, 'mac');
     expect(byId(`botGroup.thread.${rootId}`)).toBeNull();
+    await openTopicMenu(rootId);
     expect(byId(`botGroup.thread.context.${rootId}.action.quote`)).not.toBeNull();
-    await click(`botGroup.thread.more.${rootId}`);
-    expect(byId(`botGroup.thread.context.${rootId}.sheet`)?.textContent)
-      .toContain(new Date(rootMessage().createdAt).toLocaleString('zh-CN'));
+    // Timestamp stays next to the author name on the timeline and is omitted from the long-press action menu.
+    const { formatBotTimelineClock } = await import('@cindy/maker-shared/botTimeline');
+    expect(byId(`botGroup.row.${rootId}`)?.textContent)
+      .toContain(formatBotTimelineClock(rootMessage().createdAt, 'zh-CN'));
+    expect(byId(`botGroup.thread.context.${rootId}`)?.textContent)
+      .not.toContain(new Date(rootMessage().createdAt).toLocaleString('zh-CN'));
   });
 
   it.each(['root', 'shared'] as const)('restores the retained group viewport without scrolling or marking it read after opening a %s topic entry', async entry => {
@@ -3228,19 +4062,136 @@ describe('mobile group threads', () => {
     expect(h.chat.markRead).not.toHaveBeenCalled();
   });
 
-  it('renders authoritative reply summary alongside the reply and More actions', async () => {
+  it.each([true, false])('opens the group topic from the reply summary without an inline reminder (unread: %s)', async unread => {
     h.chat.server = true;
-    const root = { ...rootMessage(), replyCount: 17, threadUnread: { count: 2, mentioned: true }, threadPreview: {
+    const replyAt = new Date().setHours(15, 15, 0, 0);
+    const root = { ...rootMessage(), replyCount: 17, threadUnread: unread ? { count: 2, mentioned: true } : undefined, threadPreview: {
       replies: [{ id: 'reply', authorKind: 'user' as const, authorBotId: 'other', authorName: 'Other', isSelf: false,
-        text: 'Follow-up', attachments: [], createdAt: Date.now() - 120000 }],
+        text: 'Follow-up', attachments: [], createdAt: replyAt }],
     } };
     await render(threadGroup({ messages: [root] }), 'ready', undefined, '');
-    expect(byId(`botGroup.thread.${rootId}`)?.textContent).toContain('count=17');
-    expect(byId(`botGroup.thread.${rootId}`)?.textContent).toContain('groupChat.thread.mentioned');
-    expect(byId(`botGroup.thread.${rootId}`)?.textContent).not.toContain('lastMinutes');
+    const summary = byId(`botGroup.thread.${rootId}`);
+    expect(summary?.textContent).toContain('count=17');
+    expect(summary?.textContent).not.toContain('groupChat.thread.newReplies');
+    expect(summary?.textContent).not.toContain('groupChat.thread.mentioned');
+    expect(summary?.textContent).not.toContain('lastMinutes');
+    expect(summary?.textContent).not.toContain('lastHours');
+    expect(summary?.textContent).not.toContain('15:15');
+    if (unread) expect(byId(`botGroup.thread.${rootId}.unread`)).not.toBeNull();
+    else expect(byId(`botGroup.thread.${rootId}.unread`)).toBeNull();
     await click(`botGroup.thread.${rootId}`); expect(h.push).toHaveBeenCalledOnce();
+    await openTopicMenu(rootId);
     await click(`botGroup.thread.context.${rootId}.action.quote`);
     expect(h.push).toHaveBeenCalledOnce(); expect(byId('botGroup.cancelReply')).not.toBeNull();
+  });
+
+  it('places the NEW label before a single rule at the first unread thread reply', async () => {
+    h.chat.server = true;
+    h.chat.threadMeta = { shares: {}, readSeq: '2' };
+    const replies = ['Earlier reply', 'Unread reply'].map((content, i) =>
+      message('reply-' + i, i + 2, { content, threadRootId: rootId, isSelf: false }));
+    await render(threadGroup({ messages: [rootMessage(), ...replies] }), 'ready', rootId, '');
+    const divider = byId('botGroup.newMessagesDivider');
+    expect(divider?.children).toHaveLength(2);
+    expect(divider?.children[0]?.textContent).toBe('groupChat.newMessagesBoundary');
+  });
+
+  it('supports optimistic emoji reactions, tab retention, abortable reactor loads, read-only inspection, and select-text sheet', async () => {
+    resetOptimisticReactionsForTest();
+    setMobileAuthOwner('quick-picker-owner');
+    onTestFinished(() => setMobileAuthOwner(null));
+    h.chat.server = true;
+    const react = vi.fn(async () => {});
+    const reactorSignals: Array<{ emoji: string; signal?: AbortSignal }> = [];
+    const reactors = vi.fn(async (_messageId: string, emoji: string, signal?: AbortSignal) => {
+      reactorSignals.push({ emoji, signal });
+      return [{ actorId: 'a1', name: 'Alex', isSelf: false, formerMember: false }];
+    });
+    h.chat.react = react;
+    h.chat.reactors = reactors;
+    const reactedMessage = message(rootId, 1, {
+      authorKind: 'user',
+      isSelf: false,
+      content: 'Select part of this message',
+      reactions: [
+        { emoji: '👍', count: 2, me: false },
+        { emoji: '❤️', count: 2, me: true },
+        { emoji: '😂', count: 1, me: false },
+        { emoji: '🎉', count: 1, me: false },
+        { emoji: '🔥', count: 1, me: false },
+      ],
+    });
+    await render(threadGroup({ messages: [reactedMessage] }), 'ready', undefined, '');
+
+    // Overflow collapses >4 reactions into 3 pills + "+2".
+    expect(byId(`botGroup.reaction.${rootId}.👍`)?.textContent).toBe('👍2');
+    expect(byId(`botGroup.reactions.more.${rootId}`)?.textContent).toBe('+2');
+
+    // Optimistic toggle increments count immediately and calls chat.react.
+    let resolveReact!: () => void;
+    react.mockImplementationOnce(() => new Promise<void>(resolve => { resolveReact = resolve; }));
+    await click(`botGroup.reaction.${rootId}.👍`);
+    expect(byId(`botGroup.reaction.${rootId}.👍`)?.textContent).toBe('👍3');
+    expect(react).toHaveBeenLastCalledWith(rootId, '👍', true);
+    await act(async () => resolveReact());
+
+    // Failure rolls back optimistic count and alerts the user.
+    react.mockRejectedValueOnce(new Error('NETWORK_FAIL'));
+    await click(`botGroup.reaction.${rootId}.❤️`);
+    expect(h.alert).toHaveBeenCalledWith('groupChat.reaction.failed');
+    expect(byId(`botGroup.reaction.${rootId}.❤️`)?.textContent).toBe('❤️2');
+
+    // Opening "+2" details sheet fetches reactors with an AbortSignal; switching tabs keeps selection across toggles and aborts prior load.
+    await click(`botGroup.reactions.more.${rootId}`);
+    expect(byId('botGroup.reactions.detailsSheet')).not.toBeNull();
+    expect(reactors).toHaveBeenCalledWith(rootId, '👍', expect.any(AbortSignal));
+    expect(byId('botGroup.reactions.detailsSheet')?.textContent).toContain('Alex');
+    const firstSignal = reactorSignals[0]!.signal!;
+    expect(firstSignal.aborted).toBe(false);
+    await click('botGroup.reactions.tab.❤️');
+    expect(firstSignal.aborted).toBe(true);
+    const secondSignal = reactorSignals[1]!.signal!;
+    expect(secondSignal.aborted).toBe(false);
+    await click('botGroup.reactions.detailsToggle');
+    // Toggling the switched tab must NOT snap selectedEmoji back to initialEmoji ('👍').
+    expect(byId('botGroup.reactions.tab.❤️')?.textContent).toBe('❤️1');
+    expect(reactorSignals.map(entry => entry.emoji)).toEqual(['👍', '❤️']);
+    await click('botGroup.reactions.detailsSheet.close');
+    expect(secondSignal.aborted).toBe(true);
+
+    // Long-press quick reaction bar + full 36-emoji picker sheet.
+    await openTopicMenu(rootId);
+    expect(byId('botGroup.messageMenu.quickReactions')).not.toBeNull();
+    await click('botGroup.messageMenu.react.more');
+    expect(byId('botGroup.reactions.pickerSheet')).not.toBeNull();
+    await click('botGroup.reactions.pick.🚀');
+    expect(react).toHaveBeenLastCalledWith(rootId, '🚀', true);
+    expect(byId('botGroup.reactions.pickerSheet')).toBeNull();
+
+    // Long-press "Select text" opens the native selectable text sheet.
+    await openTopicMenu(rootId);
+    const quickBar = byId('botGroup.messageMenu.quickReactions')!;
+    const shortcuts = [...quickBar.querySelectorAll('[data-testid^="botGroup.messageMenu.react."]')]
+      .map(button => button.getAttribute('data-testid')!.split('.').pop()).filter(id => id !== 'more');
+    expect(shortcuts).toEqual(['🚀', '👍', '❤️', '😂', '🎉', '👀']);
+    await click(`botGroup.thread.context.${rootId}.action.selectText`);
+    expect(byId('botGroup.selectText.sheet')?.textContent).toContain('Select part of this message');
+    await click('botGroup.selectText.sheet.close');
+
+    // Archived (read-only) group with <=4 reactions blocks tap toggle but still allows long-press inspection.
+    react.mockClear();
+    const readOnlyMsg = message(rootId, 1, {
+      authorKind: 'user',
+      isSelf: false,
+      content: 'Archived message',
+      reactions: [{ emoji: '👍', count: 2, me: false }],
+    });
+    await render(threadGroup({ archived: true, messages: [readOnlyMsg] }), 'ready', undefined, '');
+    await click(`botGroup.reaction.${rootId}.👍`);
+    expect(react).not.toHaveBeenCalled();
+    await longPress(`botGroup.reaction.${rootId}.👍`);
+    expect(byId('botGroup.reactions.detailsSheet')).not.toBeNull();
+    await click('botGroup.reactions.detailsSheet.close');
   });
 
   it.each(['ios', 'android'])('exposes follow/unfollow in the %s header independently of sending', async platform => {
@@ -3259,6 +4210,54 @@ describe('mobile group threads', () => {
     h.chat.threadMeta.following = true;
     await render(threadGroup(), 'ready', rootId, '');
     await act(async () => follow().click()); expect(h.chat.followThread).toHaveBeenLastCalledWith(false);
+  });
+
+  // Unit (bot-group-chat.md「表情回应是乐观的」): a phone reaction shows before its save answers,
+  // a tap on its chip takes it back at once, and a failed save restores the server copy and says why.
+  it('shows a picked reaction at once, toggles it from its chip and takes back a failed save', async () => {
+    resetOptimisticReactionsForTest();
+    const saves: Array<{ args: unknown[]; settle(error?: Error): void }> = [];
+    h.chat.server = true; h.chat.reload = vi.fn();
+    h.chat.react = vi.fn((...args: unknown[]) => new Promise<void>((resolve, reject) => {
+      saves.push({ args, settle: error => (error ? reject(error) : resolve()) });
+    }));
+    await render(threadGroup({ messages: [message(rootId, 1, { authorKind: 'user', isSelf: false, content: 'Nice work', reactions: [] })] }), 'ready', undefined, '');
+    // The selector engine cannot match emoji inside an attribute selector; compare the test IDs directly.
+    const byTestId = (id: string) => [...node.querySelectorAll<HTMLButtonElement>('[data-testid]')].find(e => e.getAttribute('data-testid') === id) ?? null;
+    const tap = async (id: string) => { const target = byTestId(id); expect(target).not.toBeNull(); await act(async () => { target!.click(); }); };
+    const chip = () => byTestId(`botGroup.reaction.${rootId}.🎉`);
+    expect(chip()).toBeNull();
+    await openTopicMenu(rootId);
+    await tap('botGroup.messageMenu.react.🎉');
+    expect(chip()?.textContent).toContain('1');
+    expect(saves.map(save => save.args)).toEqual([[rootId, '🎉', true]]);
+    // A tap on the chip while the first save runs removes it at once and is sent after the first.
+    await tap(`botGroup.reaction.${rootId}.🎉`);
+    expect(chip()).toBeNull();
+    await act(async () => saves[0]!.settle());
+    expect(saves.map(save => save.args)).toEqual([[rootId, '🎉', true], [rootId, '🎉', false]]);
+    // Picking it again before that answers; then the last save fails.
+    await openTopicMenu(rootId);
+    await tap('botGroup.messageMenu.react.🎉');
+    await act(async () => saves[1]!.settle());
+    expect(chip()?.textContent).toContain('1');
+    await act(async () => saves[2]!.settle(new Error('NETWORK_ERROR')));
+    expect(chip()).toBeNull();
+    expect(h.alert).toHaveBeenCalledWith('groupChat.reaction.failed');
+    expect(h.chat.reload).toHaveBeenCalled();
+  });
+
+  // Unit: following a Thread flips the button before the save answers; a failed save flips it back.
+  it('shows a Thread follow at once and returns to the saved state when the save fails', async () => {
+    let fail!: (error: Error) => void;
+    h.chat.server = true; h.chat.followThread = vi.fn(() => new Promise<boolean>((_resolve, reject) => { fail = reject; }));
+    h.chat.threadMeta = { threads: [], shares: {}, following: false, readSeq: '1' };
+    await render(threadGroup(), 'ready', rootId, '');
+    const follow = () => node.querySelector<HTMLButtonElement>('button[aria-label="groupChat.thread.follow"], button[aria-label="groupChat.thread.following"]')!;
+    await act(async () => follow().click());
+    expect(follow().getAttribute('aria-label')).toBe('groupChat.thread.following');
+    await act(async () => fail(new Error('NETWORK_ERROR')));
+    expect(follow().getAttribute('aria-label')).toBe('groupChat.thread.follow');
   });
 
   it('uses a real self receipt for the posted footer and leaves someone else’s post independently shareable', async () => {
@@ -3362,6 +4361,57 @@ describe('mobile group threads', () => {
     expect(h.chat.act).not.toHaveBeenCalled();
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ text: 'Keep my draft', alsoSendToMain: true }));
+  });
+
+  // PR #14435, unit: the original reply and its forwarder can have opposite identities.
+  // Use the group menu and capture the actual export projection in both directions.
+  it('exports forwarded topic replies with the original speaker and bubble side', async () => {
+    h.chat.server = true;
+    const me = { botId: 'me', name: 'Me', avatar: '', avatarColor: '', isSelf: true, actorKind: 'human' as const, status: 'active' as const };
+    const reply = { messageId: 'source', threadRootId: rootId, status: 'available' as const, authorKind: 'bot' as const,
+      authorBotId: 'mimi', authorName: '咪咪', sharedByAuthor: false, content: 'Buddy reply', attachments: [], edited: false, createdAt: 1 };
+    await render(threadGroup({ members: [...group().members, me], messages: [
+      message('my-forward', 1, { authorKind: 'user', authorBotId: 'me', authorName: 'Me', isSelf: true, threadShare: reply }),
+      message('their-forward', 2, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', threadShare: {
+        ...reply, messageId: 'my-reply', authorKind: 'user', authorBotId: 'me', authorName: 'Me', content: 'My reply' } }),
+    ] }), 'ready', undefined, '');
+    await openTopicMenu('my-forward');
+    await click('botGroup.thread.context.my-forward.action.image');
+    await click('session.shareImage.selectAll');
+    await click('session.shareImage.share');
+    expect(h.exported.at(-1)).toMatchObject([
+      { body: 'Buddy reply', kind: 'assistant', author: { name: '咪咪', isBuddy: true } },
+      { body: 'My reply', kind: 'user', author: { name: 'Me', isBuddy: false } },
+    ]);
+  });
+
+  // PR #14435, unit: the group menu used bubble placement to choose a body parser.
+  // Send identical fenced source from two left-aligned speakers and inspect the export.
+  it('keeps other members’ protocol samples as code and renders buddy answers', async () => {
+    h.chat.server = true;
+    const { buildConversationShareSvgLayout } = await import('@/session/conversationShareSvgLayout');
+    const fence = '```';
+    const operation = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'sample', kind: 'text', props: { text: 'Visible card' } });
+    const content = [fence + 'cindy-ui', operation, fence].join('\n');
+    await render(threadGroup({ messages: [
+      message('human', 1, { authorKind: 'user', authorBotId: 'other', authorName: 'Alice', isSelf: false, content }),
+      message('buddy', 2, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content }),
+    ] }), 'ready', undefined, '');
+    await openTopicMenu('human');
+    await click('botGroup.thread.context.human.action.image');
+    await click('session.shareImage.selectAll');
+    await click('session.shareImage.share');
+    const theme = palettes.light;
+    const colors = { ...theme, background: theme.surface, codeSurface: theme.chatCodeSurface,
+      inlineCode: theme.chatInlineCodeText, syntax: {} };
+    const [human, buddy] = h.exported.at(-1);
+    const renderExport = (row: ConversationShareMessage) => {
+      const layout = buildConversationShareSvgLayout({ messages: [row], allShareableIds: [row.clientId], colors, width: 390 });
+      expect(layout.avatars[0]?.x).toBe(16);
+      return layout.bubbles.flatMap(bubble => bubble.textBlocks.flatMap(block => block.lines)).join('');
+    };
+    expect(renderExport(human)).toContain('"op":"create"');
+    expect(renderExport(buddy)).toBe('咪咪Visible card');
   });
 
   // Session parity, unit: an opening failure restores the same selection without losing the draft.
@@ -3477,9 +4527,9 @@ it('locates unmounted rows and forgets their old content coordinates', async () 
   expect(h.scrollTo).not.toHaveBeenCalled();
 });
 
-it('reuses history time grouping across unrelated UI renders and invalidates for messages', async () => {
+it('reuses history date dividers across unrelated UI renders and invalidates for messages', async () => {
   const timeline = await import('@cindy/maker-shared/botTimeline');
-  const grouping = vi.spyOn(timeline, 'collectBotMessageTimeGroups');
+  const grouping = vi.spyOn(timeline, 'collectBotGroupTimelineMarks');
   const data = group();
   await render(data);
   const before = grouping.mock.calls.length;
@@ -3702,5 +4752,950 @@ it.each([undefined, 'topic-a'])('keeps group stopping when only topic work exist
     await click('botGroup.work.stop');
     expect(h.chat.act).toHaveBeenLastCalledWith('stop');
     expect(byId('botGroup.work.stopMenu.action.all')).toBeNull();
+  }
+});
+
+describe('main group timeline unread divider', () => {
+  const inReadingTimeline = (testId: string) =>
+    [...node.querySelectorAll('[data-testid="botGroup.timeline"]')].at(-1)?.querySelector(`[data-testid="${testId}"]`) ?? null;
+
+  // Unit: a user with 1,000 unread can skip directly to the latest page while another page is in flight.
+  it('starts at unread and keeps the latest page after a delayed forward read completes', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const nextPage = { messages: rows(251, 50), plans: [], next: '300' };
+    let complete!: (value: typeof nextPage) => void;
+    const loadForward = vi.fn().mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' })
+      .mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    const markRead = vi.fn();
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, markRead, threadMeta: { shares: {}, readSeq: '200' } });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledWith('200');
+    expect(byId('botGroup.newMessagesDivider')).not.toBeNull();
+    expect(h.scroll.initialScrollIndex).toMatchObject({ index: 0 });
+    expect(inReadingTimeline('botGroup.row.msg1200')).toBeNull();
+    await act(async () => h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 1800 },
+      contentSize: { height: 2400 }, layoutMeasurement: { height: 600 } } }));
+    expect(loadForward).toHaveBeenLastCalledWith('250');
+    expect(markRead).not.toHaveBeenCalled();
+    await click('botGroup.jumpToLatest');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+    await act(async () => complete(nextPage));
+    expect(byId('botGroup.row.msg251')).toBeNull();
+    expect(loadForward).toHaveBeenCalledTimes(2);
+  });
+
+  // Unit regression: pre-warmed latest timeline must stay silent while reading unread backlog,
+  // then reveal the exact mounted tail row without remounting and acknowledge read once visible.
+  it('pre-warms the latest page in the background and reveals it without remounting on jump to bottom', async () => {
+    vi.useFakeTimers();
+    try {
+      const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+        message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+      const loadForward = vi.fn().mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' });
+      const markRead = vi.fn();
+      const threadMeta = { shares: {}, readSeq: '200' };
+      Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, markRead, threadMeta });
+      await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+      expect(byId('botGroup.row.msg1200')).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(40); });
+      const warmedRow = byId('botGroup.row.msg1200');
+      expect(warmedRow).not.toBeNull();
+      // Background latest list settling at the tail must not mark the room read while the unread overlay is active.
+      const timelines = [...node.querySelectorAll('[data-testid="botGroup.timeline"]')];
+      expect(timelines).toHaveLength(2);
+      const latestScroll = h.scrolls['botGroup.timeline'];
+      expect(latestScroll).toBeDefined();
+      expect(markRead).not.toHaveBeenCalled();
+      const rendersBeforeJump = h.textRender.mock.calls.length;
+      await click('botGroup.jumpToLatest');
+      // Same DOM node proves the pre-warmed latest list was revealed in place instead of remounting.
+      expect(byId('botGroup.row.msg1200')).toBe(warmedRow);
+      expect(h.textRender.mock.calls.length).toBe(rendersBeforeJump);
+      await act(async () => { vi.advanceTimersByTime(150); });
+      expect(byId('botGroup.row.msg201')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stays on latest after a historyRevision rebuild once the user jumped to latest', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(201, 50), plans: [], next: '250' });
+    const threadMeta = { shares: {}, readSeq: '200' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledTimes(1);
+    await click('botGroup.jumpToLatest');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+
+    // Reconnect/bootstrap bumps historyRevision while readSeq still lags behind tail: must stay at latest.
+    await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(1151, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledTimes(1);
+    expect(byId('botGroup.row.msg1250')).not.toBeNull();
+    expect(byId('botGroup.row.msg201')).toBeNull();
+  });
+
+  it('keeps the reading-pane spinner while online verification is in flight, falls back to cached latest when offline, and recovers cleanly after a rejected prefetch', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn()
+      .mockRejectedValueOnce(new Error('offline network error'))
+      .mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' });
+    const markRead = vi.fn();
+    // 1. Real hook starts { online: true, verified: false }: must NOT flash latest msg1200 before verification;
+    // keeps reading-pane spinner while speculative prefetch runs.
+    Object.assign(h.chat, {
+      server: true,
+      online: true,
+      verified: false,
+      loadReadingPage: loadForward,
+      markRead,
+      threadMeta: { shares: {}, readSeq: '200' },
+    });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg1200')).toBeNull();
+    expect(loadForward).toHaveBeenCalledTimes(1);
+    expect(loadForward).toHaveBeenCalledWith('200');
+    expect(markRead).not.toHaveBeenCalled();
+
+    // 2. Network check fails -> hook transitions to { online: false, verified: false }:
+    // immediately shows cached latest messages instead of spinning forever (still never marking read).
+    Object.assign(h.chat, { online: false, verified: false });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+    expect(markRead).not.toHaveBeenCalled();
+
+    // 2b. Intermediate { online: true, verified: false } flicker while retrying must NOT unmount the latched fallback.
+    Object.assign(h.chat, { online: true, verified: false });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+
+    // 3. Network recovers -> { online: true, verified: true }: discarded rejected prefetch must NOT poison load()
+    // into a retry-only error screen; fetches fresh and lands on msg201.
+    Object.assign(h.chat, { online: true, verified: true });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledTimes(2);
+    expect(inReadingTimeline('botGroup.row.msg201')).not.toBeNull();
+  });
+
+  it('pins stayAtLatest when sending a message from the offline cached fallback so reconnecting does not jump back to ancient unread', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(201, 50), plans: [], next: '250' });
+    const actSpy = vi.fn(async () => ({}));
+    Object.assign(h.chat, {
+      server: true,
+      online: false,
+      canQueue: true,
+      verified: false,
+      act: actSpy,
+      loadReadingPage: loadForward,
+      threadMeta: { shares: {}, readSeq: '200' },
+    });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+
+    // Send a queued message while offline on the cached latest pane.
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('offline reply');
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: 13, end: 13 } } });
+    });
+    await click('botGroup.composer.send');
+    expect(actSpy).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'offline reply' }));
+
+    // Reconnecting and verifying must keep the user on the latest tail instead of jumping back to msg201.
+    Object.assign(h.chat, { online: true, verified: true });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+    expect(byId('botGroup.row.msg201')).toBeNull();
+  });
+
+  it('does not lock stayAtLatest on an ordinary caught-up entry, so a long-background historyRevision rebuild still opens unread messages', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1201, 50), plans: [], next: '1250' });
+    const threadMeta = { shares: {}, readSeq: '1200' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+
+    // After a long background, 1000 new messages arrive and bootstrap bumps historyRevision while readSeq is still 1200.
+    await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledWith('1200');
+    expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();
+  });
+
+  // Unit, PR #14844 Greptile P1 #2: existing paging tests keep latestGroup fixed at 1101..1200.
+  // Minimal input: edit msg201 prepended to latestGroup while reading 201..250; must stay in separate mode and page 251..300.
+  it('keeps paging unread history when an older message edit is prepended to the latest group', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn()
+      .mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' })
+      .mockResolvedValueOnce({ messages: rows(251, 50), plans: [], next: '300' });
+    const threadMeta = { shares: {}, readSeq: '200' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    const tail = rows(1101, 100);
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg201')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
+
+    // Simulate an out-of-window edit to msg201 arriving in latestGroup.messages.
+    const edited201 = message('msg201', 201, { content: 'Edited 201', serverSequence: '201' });
+    await render(group({ serverBacked: true, messages: [edited201, ...tail], hasMoreBefore: true }), 'ready', undefined, '');
+    // Separate reading window must NOT collapse into 1101..1200 (skipping 251..1100), even if the hidden pre-warmed latest pane has mounted.
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
+    expect(byId('botGroup.jumpToLatest')).not.toBeNull();
+
+    // Reaching the bottom of 201..250 continues forward paging from cursor 250.
+    await act(async () => h.scroll.onScroll({
+      nativeEvent: {
+        contentOffset: { y: 1800 },
+        contentSize: { height: 2400 },
+        layoutMeasurement: { height: 600 },
+      },
+    }));
+    expect(loadForward).toHaveBeenLastCalledWith('250');
+    expect(inReadingTimeline('botGroup.row.msg251')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
+  });
+
+  // Unit, PR #14844 Greptile P1 (PRRT_kwDOTgdRUs6-o57W): reading window previously never merged live updates.
+  // Minimal input: edit+react msg201 and delete msg202 (quoted by msg203) via latestGroup.messageUpdates while reading 201..250.
+  it('patches edited, reacted, and deleted messages inside the unread reading window from live messageUpdates', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const readingRows = rows(201, 50);
+    readingRows[2] = message('msg203', 203, {
+      content: 'Reply to 202',
+      serverSequence: '203',
+      quote: { messageId: 'msg202', authorName: 'A', authorKind: 'user', excerpt: 'Seq 202', attachmentCount: 0, attachmentName: null, sequence: 202 },
+    });
+    const loadForward = vi.fn().mockResolvedValueOnce({ messages: readingRows, plans: [], next: '250' });
+    const threadMeta = { shares: {}, readSeq: '200' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    const tail = rows(1101, 100);
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true, pageOldestSequence: 1101 }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg201')?.textContent).toContain('Seq 201');
+    expect(inReadingTimeline('botGroup.row.msg202')).not.toBeNull();
+
+    const edited201 = message('msg201', 201, {
+      content: 'Edited 201 live',
+      serverSequence: '201',
+      reactions: [{ emoji: '👍', count: 2, me: true }],
+    });
+    const deleted202 = message('msg202', 202, {
+      content: '',
+      serverSequence: '202',
+      deleted: true,
+    });
+    await render(group({
+      serverBacked: true,
+      messages: tail,
+      messageUpdates: [edited201, deleted202],
+      hasMoreBefore: true,
+      pageOldestSequence: 1101,
+    }), 'ready', undefined, '');
+
+    expect(inReadingTimeline('botGroup.row.msg201')?.textContent).toContain('Edited 201 live');
+    expect(inReadingTimeline('botGroup.row.msg201')?.textContent).toContain('👍');
+    expect(inReadingTimeline('botGroup.row.msg202')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg203')?.textContent).toContain('groupChat.quote.deleted');
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
+    expect(byId('botGroup.jumpToLatest')).not.toBeNull();
+  });
+
+  it('shows the unread divider before the first unread main message on server groups and suppresses it for live arrivals after an already-read entry', async () => {
+    const messages = [
+      message('m1', 1, { serverSequence: '1', authorBotId: 'mimi', authorName: '咪咪', content: 'Already read', createdAt: 1_000 }),
+      message('m2', 2, { serverSequence: '2', authorBotId: 'mimi', authorName: '咪咪', content: 'First unread', createdAt: 2_000 }),
+    ];
+    h.chat.server = true;
+    h.chat.verified = true;
+    h.chat.threadMeta = { shares: {}, readSeq: '1' };
+    await render(group({ serverBacked: true, messages }), 'ready', undefined, '');
+    const divider = byId('botGroup.newMessagesDivider');
+    expect(divider).not.toBeNull();
+    expect(divider?.textContent).toBe('groupChat.newMessagesBoundary');
+    expect(divider?.children).toHaveLength(3);
+    expect(divider?.children[1]?.textContent).toBe('groupChat.newMessagesBoundary');
+
+    expect(h.scroll.initialScrollIndex).toMatchObject({ index: 1 });
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } });
+      h.scroll.onContentSizeChange(400, 2400);
+    });
+    expect(h.scrollToEnd).not.toHaveBeenCalled();
+
+    // Staying on the same screen after server read catches up keeps the divider fixed for this visit.
+    h.chat.threadMeta = { shares: {}, readSeq: '2' };
+    await render(group({ serverBacked: true, messages }), 'ready', undefined, '');
+    expect(byId('botGroup.newMessagesDivider')).not.toBeNull();
+
+    // Opening another already-read group does not show the divider even when a live message arrives.
+    h.chat.threadMeta = { shares: {}, readSeq: '2' };
+    await render(group({ id: 'g2', serverBacked: true, messages }), 'ready', undefined, '', 'g2');
+    expect(byId('botGroup.newMessagesDivider')).toBeNull();
+    await render(group({
+      id: 'g2',
+      serverBacked: true,
+      messages: [...messages, message('m3', 3, { serverSequence: '3', authorBotId: 'mimi', authorName: '咪咪', content: 'Live reply', createdAt: 3_000 })],
+    }), 'ready', undefined, '', 'g2');
+    expect(byId('botGroup.newMessagesDivider')).toBeNull();
+  });
+
+  it('does not mark messages already read on another device as NEW when reopening from cache', async () => {
+    const data = group({ serverBacked: true, messages: [
+      message('m1', 1, { serverSequence: '1', content: 'Earlier' }),
+      message('m2', 2, { serverSequence: '2', content: 'Read elsewhere' }),
+    ] });
+    h.chat.server = true;
+    h.chat.verified = false;
+    h.chat.threadMeta = { shares: {}, readSeq: '1' };
+    await render(data, 'ready', undefined, '');
+    h.chat.verified = true;
+    h.chat.threadMeta = { shares: {}, readSeq: '2' };
+    await render(data, 'ready', undefined, '');
+    expect(byId('botGroup.newMessagesDivider')).toBeNull();
+  });
+
+  it('reveals an unread message in older history even when the entry page contains only my messages', async () => {
+    h.chat.server = true;
+    h.chat.verified = true;
+    h.chat.threadMeta = { shares: {}, readSeq: '1' };
+    const mine = message('mine', 3, { authorKind: 'user', isSelf: true });
+    await render(group({ serverBacked: true, hasMoreBefore: true, messages: [mine] }), 'ready', undefined, '');
+    expect(byId('botGroup.newMessagesDivider')).toBeNull();
+    h.chat.threadMeta = { shares: {}, readSeq: '3' };
+    await render(group({ serverBacked: true, messages: [
+      message('read', 1, { content: 'Already read' }), message('unread', 2, { content: 'Earlier unread' }), mine,
+    ] }), 'ready', undefined, '');
+    expect(byId('botGroup.newMessagesDivider')).not.toBeNull();
+  });
+
+  it('waits for the saved host read position before acknowledging a cold-opened group', async () => {
+    let restore!: (at: number) => void;
+    h.localReadAt.mockImplementationOnce(() => new Promise(resolve => { restore = resolve; }));
+    const messages = [message('read', 1, { createdAt: 1000 }), message('unread', 2, { createdAt: 2000 })];
+    await render(group({ messages }));
+    expect(byId('botGroup.timeline')).toBeNull();
+    expect(h.markRead).not.toHaveBeenCalled();
+    await act(async () => restore(1000));
+    expect(byId('botGroup.newMessagesDivider')).not.toBeNull();
+    expect(h.scroll.initialScrollIndex).toMatchObject({ index: 1 });
+    await act(async () => {
+      h.scroll.onLoad();
+      h.scroll.onScroll({ nativeEvent: {
+        contentOffset: { y: 0 }, contentSize: { height: 300 }, layoutMeasurement: { height: 700 },
+      } });
+    });
+    expect(h.markRead).toHaveBeenCalledWith('owner', 'mac', 'g1', 2000);
+  });
+
+  it('uses local cached readAt for host-backed groups and hides the divider when the first message is unread', async () => {
+    h.localReadAt.mockResolvedValue(1_000);
+    await render(group({
+      messages: [
+        message('m1', 1, { authorKind: 'user', content: 'Mine', createdAt: 1_000 }),
+        message('m2', 2, { authorBotId: 'mimi', authorName: '咪咪', content: 'Unread', createdAt: 2_000 }),
+      ],
+    }), 'ready', undefined, 'mac', 'g-local');
+    expect(byId('botGroup.newMessagesDivider')).not.toBeNull();
+
+    h.localReadAt.mockResolvedValue(0);
+    await render(group({
+      id: 'g-first-unread',
+      messages: [message('m1', 1, { authorBotId: 'mimi', authorName: '咪咪', content: 'Only unread', createdAt: 2_000 })],
+    }), 'ready', undefined, 'mac', 'g-first-unread');
+    expect(byId('botGroup.newMessagesDivider')).toBeNull();
+  });
+});
+
+// Unit: in-group thread index sheet must show quiet header entry + actionable dot,
+// filter by mine/all + search, keep rows compact without a latest-reply preview line, and route to lastMention.
+it('opens the in-group thread index sheet, filters tabs and search, and jumps to the mention message', async () => {
+  h.chat.server = true;
+  const threads = [
+    {
+      rootId: 'root-mention',
+      rootText: 'Release checklist',
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: 'alice',
+      rootCreatedAt: 1_000,
+      replyCount: 3,
+      following: false,
+      participated: false,
+      mentionedMe: true,
+      lastReply: { messageId: 'm-tail', authorName: 'Bob', text: 'Updated notes', createdAt: 3_000 },
+      lastMention: { messageId: 'm-mention', authorName: 'Alice', text: '@Me please verify', createdAt: 2_500 },
+      responders: [{ id: 'alice', authorName: 'Alice', authorBotId: 'alice' }],
+      unread: { count: 2, mentioned: true },
+    },
+    {
+      rootId: 'root-other',
+      rootText: 'Random chatter',
+      rootAuthorName: 'Bob',
+      rootAuthorBotId: 'bob',
+      rootCreatedAt: 500,
+      replyCount: 1,
+      following: false,
+      participated: false,
+      mentionedMe: false,
+      lastReply: { messageId: 'o-1', authorName: 'Bob', text: 'Unrelated', createdAt: 1_500 },
+      responders: [{ id: 'bob', authorName: 'Bob', authorBotId: 'bob' }],
+      refs: [
+        { kind: 'issue' as const, provider: 'github' as const, host: 'github.com', owner: 'makecindy', repo: 'cindy', number: 13022, url: 'https://github.com/makecindy/cindy/issues/13022' },
+        { kind: 'pr' as const, provider: 'github' as const, host: 'github.com', owner: 'makecindy', repo: 'cindy', number: 13080, url: 'https://github.com/makecindy/cindy/pull/13080' },
+      ],
+      unread: { count: 0, mentioned: false },
+    },
+  ];
+  await render(group({ serverBacked: true, threads }), 'ready', undefined, '');
+  expect(byId('botGroup.threadsButton')).not.toBeNull();
+  expect(byId('botGroup.threadsUnreadDot')).not.toBeNull();
+  expect(byId('botGroup.threadHint')).not.toBeNull();
+
+  await click('botGroup.threadsButton');
+  expect(byId('botGroup.threadIndex.sheet')).not.toBeNull();
+  // Default filter is 'mine': only mentioned/participated/following threads appear.
+  expect(byId('botGroup.threadIndex.row.root-mention')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.row.root-other')).toBeNull();
+
+  // Switch to 'all': both threads appear (including Issue/PR chips); search narrows them.
+  await click('botGroup.threadIndex.filter.all');
+  expect(byId('botGroup.threadIndex.row.root-other')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.ref.issue.root-other')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.ref.pr.root-other')).not.toBeNull();
+  await act(async () => h.inputs['botGroup.threadIndex.search'].onChangeText('chatter'));
+  expect(byId('botGroup.threadIndex.row.root-other')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.row.root-mention')).toBeNull();
+  await act(async () => h.inputs['botGroup.threadIndex.search'].onChangeText(''));
+
+  // Simplified 2-tab filter: For me | All (no separate @me tab).
+  expect(byId('botGroup.threadIndex.filter.mentions')).toBeNull();
+
+  // Switch back to 'mine' and tap the mentioned thread: navigates with lastMention.messageId.
+  await click('botGroup.threadIndex.filter.mine');
+  expect(byId('botGroup.threadIndex.row.root-mention')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.row.root-other')).toBeNull();
+  await click('botGroup.threadIndex.row.root-mention');
+  expect(h.push).toHaveBeenLastCalledWith({
+    pathname: '/companions/groups/[groupId]',
+    params: { groupId: 'g1', threadRootId: 'root-mention', messageId: 'm-mention' },
+  });
+});
+
+it('prioritizes inline @mention and http(s) link long-press over the whole-message context menu', async () => {
+  h.actionSheet.mockReset();
+  h.linkingOpenURL.mockReset();
+  h.alert.mockReset();
+  const data = group({
+    serverBacked: true,
+    messages: [
+      message('bot-with-links', 1, {
+        authorKind: 'bot',
+        authorBotId: 'mimi',
+        authorName: '咪咪',
+        content: '请 @咪咪 看一下 [Cindy 官网](https://cindy.xd.com/docs) 的说明',
+        mentions: { all: false, botIds: ['mimi'] },
+      }),
+      message('self-with-mention', 2, {
+        authorKind: 'user',
+        isSelf: true,
+        content: '@咪咪 好的收到',
+        mentions: { all: false, botIds: ['mimi'] },
+      }),
+    ],
+  });
+  data.members[0] = { ...data.members[0]!, actorKind: 'bot', ownerName: '王悦', isOwned: false, nickname: '咪咪', displayName: 'Cindy', status: 'active' };
+  await render(data);
+
+  // 1. Long-pressing @mention inside bot markdown opens identity popover without opening message menu.
+  const botRow = byId('botGroup.row.bot-with-links')!;
+  const botMention = [...botRow.querySelectorAll('span')].find(span => span.textContent === '@咪咪')!;
+  expect(botMention).toBeDefined();
+  await act(async () => {
+    botMention.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  });
+  expect(byId('botGroup.mention.identity')).not.toBeNull();
+  expect(byId('botGroup.messageMenu')).toBeNull();
+  await click('botGroup.mention.identity.close');
+
+  // 2. Long-pressing an http(s) link triggers native ActionSheetIOS on iOS without opening message menu.
+  const linkSpan = [...botRow.querySelectorAll('span')].find(span => span.textContent === 'Cindy 官网')!;
+  expect(linkSpan).toBeDefined();
+  await act(async () => {
+    linkSpan.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  });
+  expect(h.actionSheet).toHaveBeenCalledTimes(1);
+  expect(h.actionSheet.mock.calls[0]?.[0]).toMatchObject({
+    title: 'https://cindy.xd.com/docs',
+    cancelButtonIndex: 2,
+  });
+  expect(byId('botGroup.messageMenu')).toBeNull();
+  // Selecting "Open" in the action sheet opens the URL.
+  const onSelect = h.actionSheet.mock.calls[0]?.[1] as (index: number) => void;
+  await act(async () => onSelect(0));
+  expect(h.linkingOpenURL).toHaveBeenCalledWith('https://cindy.xd.com/docs');
+
+  // 3. Long-pressing @mention inside self bubble also opens identity popover instead of message menu.
+  const selfRow = byId('botGroup.row.self-with-mention')!;
+  const selfMention = [...selfRow.querySelectorAll('span')].find(span => span.textContent === '@咪咪')!;
+  expect(selfMention).toBeDefined();
+  await act(async () => {
+    selfMention.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  });
+  expect(byId('botGroup.mention.identity')).not.toBeNull();
+  expect(byId('botGroup.messageMenu')).toBeNull();
+  await click('botGroup.mention.identity.close');
+
+  // 4. Long-pressing plain body area of the same message still opens the message context menu.
+  const pressTarget = byId('botGroup.message.press.bot-with-links')!;
+  await act(async () => {
+    pressTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  });
+  expect(byId('botGroup.messageMenu')).not.toBeNull();
+  expect(byId('botGroup.thread.context.bot-with-links.action.copy')).not.toBeNull();
+});
+
+it('keeps time group dividers outside ShareMessageCheckbox so share checkboxes align with message avatars', async () => {
+  h.chat.server = true;
+  await render(group({
+    serverBacked: true,
+    messages: [
+      message('m-time-1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '第一条消息', createdAt: 1_700_000_000_000 }),
+      message('m-time-2', 2, { authorKind: 'bot', authorBotId: 'abu', authorName: '阿布', content: '第二条消息', createdAt: 1_700_000_060_000 }),
+      message('m-time-3', 3, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '第三条消息', createdAt: 1_700_000_120_000 }),
+    ],
+  }), 'ready', undefined, '');
+  await openTopicMenu('m-time-1');
+  await click('botGroup.thread.context.m-time-1.action.image');
+  const outerRow = byId('botGroup.row.m-time-1')!;
+  const shareRow = byId('session.shareImage.row.m-time-1')!;
+  expect(shareRow).not.toBeNull();
+  // The time header sits above ShareMessageCheckbox (inside outerRow) instead of inside shareRow.
+  expect(outerRow.textContent!.length).toBeGreaterThan(shareRow.textContent!.length);
+  expect(shareRow.textContent).toContain('第一条消息');
+});
+
+// User request (2026-11-27), unit: thread-share card body stays non-clickable (matching Desktop) to avoid misfires on
+// touch/long-press, while the dedicated thread entry below still locates the original reply in its topic.
+it('keeps thread share card body non-clickable and opens the original reply via the thread entry', async () => {
+  h.chat.server = true;
+  h.push.mockReset();
+  const rootId = 'topic-root-1';
+  const share = {
+    messageId: 'source-msg-1',
+    threadRootId: rootId,
+    status: 'available' as const,
+    authorKind: 'user' as const,
+    authorBotId: 'other',
+    authorName: '黄小文',
+    sharedByAuthor: false,
+    content: '原话题里的那条消息',
+    attachments: [],
+    createdAt: 1000,
+    edited: false,
+  };
+  await render(group({
+    serverBacked: true,
+    messages: [
+      message(rootId, 1, { content: '话题根消息' }),
+      message('shared-card', 2, { authorKind: 'user', isSelf: false, authorName: '小文', content: '', threadShare: share }),
+    ],
+  }), 'ready', undefined, '');
+  await click('botGroup.thread.share');
+  expect(h.push).not.toHaveBeenCalled();
+  await click('botGroup.thread.shared-card');
+  expect(h.push).toHaveBeenCalledWith({
+    pathname: '/companions/groups/[groupId]',
+    params: { groupId: 'g1', threadRootId: rootId, messageId: 'source-msg-1' },
+  });
+});
+
+// User request (2026-11-27), unit: tapping the topic-origin quote rail on an authored share (self or other teammate)
+// locates the original message in its topic; minimal input is one topic root + one authored share.
+it.each([true, false])('locates the original message when tapping shareOrigin rail (isSelf=%s)', async isSelf => {
+  h.chat.server = true;
+  h.push.mockReset();
+  const rootId = 'topic-root-2';
+  const share = {
+    messageId: 'source-msg-2',
+    threadRootId: rootId,
+    status: 'available' as const,
+    authorKind: 'user' as const,
+    authorBotId: isSelf ? 'self' : 'other',
+    authorName: isSelf ? '我' : '黄小文',
+    sharedByAuthor: true,
+    content: '贴回主群的回复',
+    attachments: [],
+    createdAt: 1000,
+    edited: false,
+  };
+  await render(group({
+    serverBacked: true,
+    messages: [
+      message(rootId, 1, { authorName: '发起人', content: '原话题首条' }),
+      message('authored-share', 2, { authorKind: 'user', isSelf, authorName: share.authorName, content: '', threadShare: share }),
+    ],
+  }), 'ready', undefined, '');
+  await click('botGroup.thread.shareOrigin');
+  expect(h.push).toHaveBeenCalledWith({
+    pathname: '/companions/groups/[groupId]',
+    params: { groupId: 'g1', threadRootId: rootId, messageId: 'source-msg-2' },
+  });
+});
+
+// User request (2026-11-27), unit: replying to a synced/shared topic message in main chat quotes it as
+// simple author + plain text (identical to ordinary quotes); minimal input is one available threadShare message.
+it('quotes a resolved thread-share message as simple author + plain text', async () => {
+  h.chat.server = true;
+  const rootId = 'topic-root-quote';
+  const share = {
+    messageId: 'source-msg-quote',
+    threadRootId: rootId,
+    status: 'available' as const,
+    authorKind: 'user' as const,
+    authorBotId: 'other',
+    authorName: '黄小文',
+    sharedByAuthor: false,
+    content: '这是同步到主群的话题回复正文',
+    attachments: [],
+    createdAt: 1000,
+    edited: false,
+  };
+  await render(group({
+    serverBacked: true,
+    messages: [
+      message(rootId, 1, { authorName: '发起人', content: '原话题首条' }),
+      message('shared-quotable', 2, { authorKind: 'user', isSelf: false, authorName: '小文', content: '↪ FALLBACK', threadShare: share }),
+    ],
+  }), 'ready', undefined, '');
+  await openTopicMenu('shared-quotable');
+  await click('botGroup.thread.context.shared-quotable.action.quote');
+  const draftQuote = byId('botGroup.quote')!;
+  expect(draftQuote.textContent).toContain('黄小文');
+  expect(draftQuote.textContent).toContain('这是同步到主群的话题回复正文');
+  expect(draftQuote.textContent).not.toContain('FALLBACK');
+});
+
+it('enforces >= 44pt touch targets across reaction pills, quick reactions, and thread summaries', async () => {
+  h.chat.server = true;
+  h.chat.react = vi.fn(async () => {});
+  const effectiveTarget = (id: string) => {
+    const elNode = byId(id);
+    expect(elNode).not.toBeNull();
+    const style = JSON.parse(elNode!.getAttribute('data-style') || '{}');
+    const rawSlop = elNode!.getAttribute('data-hitslop');
+    const slop = rawSlop ? JSON.parse(rawSlop) : 0;
+    const top = typeof slop === 'number' ? slop : (slop?.top ?? 0);
+    const bottom = typeof slop === 'number' ? slop : (slop?.bottom ?? 0);
+    const left = typeof slop === 'number' ? slop : (slop?.left ?? 0);
+    const right = typeof slop === 'number' ? slop : (slop?.right ?? 0);
+    const height = (style.height ?? style.minHeight ?? 0) + top + bottom;
+    const width = (style.width ?? style.minWidth ?? 0) + left + right;
+    return { height, width };
+  };
+  await render(group({
+    serverBacked: true,
+    messages: [
+      message('m1', 1, {
+        content: 'hello',
+        replyCount: 2,
+        reactions: [
+          { emoji: '👍', count: 2, me: true },
+          { emoji: '❤️', count: 1, me: false },
+          { emoji: '🎉', count: 1, me: false },
+          { emoji: '🔥', count: 1, me: false },
+          { emoji: '👀', count: 1, me: false },
+        ],
+      }),
+      message('m2', 2, {
+        authorKind: 'user',
+        isSelf: false,
+        content: 'shared',
+        threadShare: {
+          messageId: 'reply-1',
+          threadRootId: 'm1',
+          status: 'available',
+          authorKind: 'user',
+          authorBotId: 'other',
+          authorName: '小文',
+          sharedByAuthor: false,
+          content: '同步回主群的内容',
+          attachments: [],
+          createdAt: 2,
+          edited: false,
+        },
+      }),
+    ],
+  }), 'ready', undefined, '');
+
+  // Reaction pill & +N overflow pill: 28 + 8*2 = 44pt in both axes.
+  expect(effectiveTarget('botGroup.reaction.m1.👍')).toEqual({ height: 44, width: 44 });
+  expect(effectiveTarget('botGroup.reactions.more.m1')).toEqual({ height: 44, width: 44 });
+  // Compact reply summary (32 + 6*2 = 44pt) & shared thread pill (28 + 8*2 = 44pt).
+  expect(effectiveTarget('botGroup.thread.m1').height).toBeGreaterThanOrEqual(44);
+  expect(effectiveTarget('botGroup.thread.m2').height).toBeGreaterThanOrEqual(44);
+
+  await openTopicMenu('m1');
+  // Quick reaction buttons (40 + 2*2 = 44pt) & more-picker '+' button (36 + 4*2 = 44pt).
+  expect(effectiveTarget('botGroup.messageMenu.react.👍')).toEqual({ height: 44, width: 44 });
+  expect(effectiveTarget('botGroup.messageMenu.react.more')).toEqual({ height: 44, width: 44 });
+});
+
+// Rule: bot-group-chat.md「群里显示什么」第 3 条. Before #14252 the phone showed a live task card as its
+// fallback line (which carried the PR link) or an empty bubble; the card must keep that link (#14252 review).
+it('draws a teammate live task card with who asked, its state and its pull request link', async () => {
+  const data = group();
+  const liveTask = { taskId: 't1', deviceId: null, title: '修登录', state: 'waiting' as const, requesterName: '小满', botName: '阿布',
+    summary: '等你确认改法', prUrl: 'https://github.com/makecindy/cindy/pull/14252' };
+  await render({ ...data, messages: [...data.messages, message('m10', 10, { authorBotId: 'abu', authorName: '阿布', content: '', liveTask })] });
+  const card = byId('botGroup.liveTask')!;
+  expect(card.textContent).toContain('修登录');
+  expect(card.textContent).toContain('等你确认改法');
+  expect(card.textContent).not.toContain('[');
+  await act(async () => (byId('botGroup.liveTask.pr') as HTMLElement).click());
+  expect(h.linkingOpenURL).toHaveBeenCalledWith('https://github.com/makecindy/cindy/pull/14252');
+});
+
+it('keeps default BotGroupQuote plain for companion DM while group timeline quotes use the accent card', async () => {
+  await act(async () => root.render(el(testThemeContext.Provider, { value: 'light' },
+    el(BotGroupQuote, {
+      display: { state: 'live', authorName: 'Cindy', excerpt: '私聊引用原文', attachmentCount: 0, attachmentName: null },
+      onPress: () => {},
+    }),
+  )));
+  const plainQuote = byId('botGroup.quote')!;
+  const plainStyle = JSON.parse(plainQuote.getAttribute('data-style') || '{}');
+  expect(plainStyle.backgroundColor).toBeUndefined();
+  const plainAuthor = [...plainQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === 'Cindy')!;
+  expect(JSON.parse(plainAuthor.getAttribute('data-style')!).color).toBe(palettes.light.textSecondary);
+
+  await render(group({
+    serverBacked: true,
+    messages: [
+      message('m1', 1, { authorName: 'Cindy', content: '群聊原文' }),
+      message('m2', 2, {
+        authorKind: 'user',
+        isSelf: true,
+        content: '收到',
+        quote: { messageId: 'm1', authorName: 'Cindy', authorKind: 'bot', excerpt: '群聊原文', attachmentCount: 0, attachmentName: null, sequence: 1 },
+      }),
+    ],
+  }), 'ready', undefined, '');
+  const groupQuote = byId('botGroup.quote')!;
+  const groupStyle = JSON.parse(groupQuote.getAttribute('data-style') || '{}');
+  expect(groupStyle.backgroundColor).toBe(`${palettes.light.botUnread}0A`);
+  const groupAuthor = [...groupQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === 'Cindy')!;
+  expect(JSON.parse(groupAuthor.getAttribute('data-style')!).color).toBe(palettes.light.textSecondary);
+});
+
+// PR #13512 / unit: link long-press sheet previously passed missing interaction.* keys that leaked raw keys under real i18n.
+// Existing link long-press test mocked t() as identity; minimal failure input is one hosted link and one hostless http://:80 link.
+it.each([
+  ['zh-CN', '打开 cindy.xd.com', '在本设备打开', '复制链接', '取消'],
+  ['en', 'Open cindy.xd.com', 'Open on This Device', 'Copy Link', 'Cancel'],
+] as const)('resolves real %s i18n labels in the link long-press action sheet for hosted and hostless URLs', async (lng, openHost, openFallback, copyLink, cancel) => {
+  h.chat.server = true;
+  h.platform.OS = 'ios';
+  const calledKeys: string[] = [];
+  h.translate = (key, options) => {
+    calledKeys.push(key);
+    return i18n.t(key, { ...options, lng });
+  };
+  await render(group({
+    serverBacked: true,
+    messages: [
+      message('bot-link-i18n', 1, {
+        authorKind: 'bot',
+        authorBotId: 'mimi',
+        authorName: '咪咪',
+        content: '访问 [Cindy 官网](https://cindy.xd.com/docs) 或 [空主机](http://:80)',
+      }),
+    ],
+  }));
+
+  const row = byId('botGroup.row.bot-link-i18n')!;
+  const hostedSpan = [...row.querySelectorAll('span')].find(span => span.textContent === 'Cindy 官网')!;
+  const hostlessSpan = [...row.querySelectorAll('span')].find(span => span.textContent === '空主机')!;
+  expect(hostedSpan).toBeDefined();
+  expect(hostlessSpan).toBeDefined();
+
+  calledKeys.length = 0;
+  await act(async () => {
+    hostedSpan.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  });
+  expect(h.actionSheet).toHaveBeenCalledTimes(1);
+  expect(h.actionSheet.mock.calls[0]?.[0]).toMatchObject({
+    title: 'https://cindy.xd.com/docs',
+    options: [openHost, copyLink, cancel],
+    cancelButtonIndex: 2,
+  });
+
+  await act(async () => {
+    hostlessSpan.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  });
+  expect(h.actionSheet).toHaveBeenCalledTimes(2);
+  expect(h.actionSheet.mock.calls[1]?.[0]).toMatchObject({
+    title: 'http://:80',
+    options: [openFallback, copyLink, cancel],
+    cancelButtonIndex: 2,
+  });
+
+  for (const key of calledKeys) {
+    expect(i18n.exists(key, { lng }), `${lng} missing key ${key}`).toBe(true);
+  }
+});
+
+// Regression: tapping a group push notification opens with cached history before the fresh read lands.
+// Production entry: BotGroupChatScreen messageId/notificationResponse locate effect; tier: unit/component.
+it('waits for a verified read before alerting or paging backwards when locating a pushed message', async () => {
+  const pushedId = '22222222-2222-4222-8222-222222222222';
+  const missingId = '33333333-3333-4333-8333-333333333333';
+  const loadOlder = vi.fn(async () => {});
+  const cached = group({
+    serverBacked: true,
+    hasMoreBefore: true,
+    messages: [message('m1', 1, { serverSequence: '1', content: 'Cached message' })],
+  });
+  h.chat = {
+    ...h.chat,
+    server: true,
+    verified: false,
+    loadOlder,
+    state: { kind: 'ready', group: cached },
+  };
+  await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
+    el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1', messageId: pushedId, notificationResponse: 'id:push-1' }))));
+
+  // Unverified cache must neither alert "no longer available" nor page backwards for a brand-new message.
+  expect(h.alert).not.toHaveBeenCalled();
+  expect(loadOlder).not.toHaveBeenCalled();
+  expect(h.hookCalls).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: '' }), 'g1', undefined, 'id:push-1');
+
+  // Fresh network read arrives with the pushed message: locate succeeds with zero alerts or backward paging.
+  const fresh = group({
+    serverBacked: true,
+    hasMoreBefore: false,
+    messages: [
+      message('m1', 1, { serverSequence: '1', content: 'Cached message' }),
+      message(pushedId, 2, { serverSequence: '2', content: 'Just pushed' }),
+    ],
+  });
+  h.chat = { ...h.chat, verified: true, state: { kind: 'ready', group: fresh } };
+  await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
+    el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1', messageId: pushedId, notificationResponse: 'id:push-1' }))));
+
+  expect(h.alert).not.toHaveBeenCalled();
+  expect(loadOlder).not.toHaveBeenCalled();
+  expect(h.scrollToItem).toHaveBeenCalled();
+
+  // If a target message is still absent after a verified read with no older history, alert as before.
+  h.alert.mockClear();
+  await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
+    el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1', messageId: missingId, notificationResponse: 'id:push-2' }))));
+  expect(h.alert).toHaveBeenCalledWith('groupChat.quote.unavailable');
+});
+
+// #15046 review, unit: a quiet group shows one clock for two own messages in the same minute, then gains Yesterday
+// while the same timeline stays open or on foreground resume. Prior tests only loaded static dates.
+it.each(['foreground', 'background'])('updates a quiet group after midnight (%s)', async state => {
+  vi.useFakeTimers();
+  const sentAt = new Date(2026, 11, 3, 23, 59, 55).getTime();
+  vi.setSystemTime(sentAt + 2_000);
+  try {
+    h.chat.server = true;
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'zh-CN' });
+    await render(group({ serverBacked: true, messages: [
+      message('late', 1, { authorKind: 'user', isSelf: true, createdAt: sentAt }),
+      message('same-minute', 2, { authorKind: 'user', isSelf: true, createdAt: sentAt + 2_000 }),
+    ] }), 'ready', undefined, '');
+    const time = () => byId('botGroup.selfInlineTime')?.textContent;
+    expect(time()).toBe('23:59');
+    expect(node.querySelectorAll('[data-testid="botGroup.selfInlineTime"]')).toHaveLength(1);
+
+    if (state === 'background') {
+      await act(async () => { h.appState = 'background'; h.appStateListeners.forEach(listener => listener(h.appState)); });
+      vi.setSystemTime(sentAt + 5_000);
+      await act(async () => { h.appState = 'active'; h.appStateListeners.forEach(listener => listener(h.appState)); });
+    } else {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    }
+
+    expect(time()).toBe('昨天 23:59');
+    expect(byId('botGroup.dateDivider')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// User feedback (2026-12-03), unit: active days get one centered date divider (never 5-minute cuts),
+// sparse 1–2 message days (including self bubbles) fold date + clock inline with zero dividers,
+// system notices across days never create date dividers, and same-speaker messages within 5 minutes merge.
+it('renders active-day date dividers, folds sparse 1-message days inline, and merges same-speaker messages within 5 minutes', async () => {
+  vi.useFakeTimers();
+  const todayBase = new Date(2026, 11, 3, 9, 25, 0).getTime();
+  const yesterday = new Date(2026, 11, 2, 18, 10, 0).getTime();
+  const twoDaysAgo = new Date(2026, 11, 1, 14, 20, 0).getTime();
+  const threeDaysAgo = new Date(2026, 10, 30, 10, 0, 0).getTime();
+  vi.setSystemTime(todayBase + 40 * 60_000);
+  try {
+    h.chat.server = true;
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'zh-CN' });
+    const { formatBotTimelineClock, formatBotTimelineInlineTime } = await import('@cindy/maker-shared/botTimeline');
+    await render(group({
+      serverBacked: true,
+      members: [
+        { botId: 'u-xl', actorId: 'u-xl', actorKind: 'human', name: 'xl huang', avatar: '', avatarColor: '', status: 'active', external: true },
+        { botId: 'u-gu', actorId: 'u-gu', actorKind: 'human', name: '古代鑫', avatar: '', avatarColor: '', status: 'active', external: true },
+        { botId: 'u-join', actorId: 'u-join', actorKind: 'human', name: 'join', avatar: '', avatarColor: '', status: 'active', external: true },
+      ],
+      messages: [
+        message('d-join', 1, { kind: 'notice', authorKind: 'system', noticeCode: 'member-joined', authorName: '新成员', content: '新成员加入了群聊', createdAt: threeDaysAgo }),
+        message('d-self-sparse', 2, { authorKind: 'user', isSelf: true, authorName: '我', content: '前天自己发的一句', createdAt: twoDaysAgo }),
+        message('d-prev', 3, { authorKind: 'user', isSelf: false, authorBotId: 'u-xl', authorName: 'xl huang', content: '昨天的一条消息', createdAt: yesterday }),
+        message('d-1', 4, { authorKind: 'user', isSelf: false, authorBotId: 'u-xl', authorName: 'xl huang', content: '9:25 的消息', createdAt: todayBase }),
+        message('d-2', 5, { authorKind: 'user', isSelf: false, authorBotId: 'u-gu', authorName: '古代鑫', content: '9:33 的消息', createdAt: todayBase + 8 * 60_000 }),
+        message('d-2b', 6, { authorKind: 'user', isSelf: false, authorBotId: 'u-gu', authorName: '古代鑫', content: '9:34 同一人连发', createdAt: todayBase + 9 * 60_000 }),
+        message('d-2c', 7, { authorKind: 'user', isSelf: false, authorBotId: 'u-gu', authorName: '古代鑫', content: '9:41 超过五分钟再发', createdAt: todayBase + 16 * 60_000 }),
+        message('d-3', 8, { authorKind: 'user', isSelf: false, authorBotId: 'u-join', authorName: 'join', content: '9:45 的消息', createdAt: todayBase + 20 * 60_000 }),
+        message('d-invalid', 9, { authorKind: 'user', isSelf: false, authorBotId: 'u-join', authorName: 'join', content: '无时间消息', createdAt: 0 }),
+      ],
+    }), 'ready', undefined, '');
+
+    // Only Today (active day with >= 3 messages) gets a centered date divider.
+    // The 3-days-ago join notice, 2-days-ago single self message, and yesterday single message do NOT stack dividers.
+    const dividers = Array.from(node.querySelectorAll('[data-testid="botGroup.dateDivider"]'));
+    expect(dividers.map(el => el.textContent)).toEqual(['今天']);
+
+    // Sparse self message carries a quiet inline date+clock above its bubble; sparse other message folds Yesterday inline.
+    expect(byId('botGroup.row.d-self-sparse')?.querySelector('[data-testid="botGroup.selfInlineTime"]')?.textContent)
+      .toBe(formatBotTimelineInlineTime(twoDaysAgo, 'zh-CN', todayBase + 40 * 60_000, { today: '今天', yesterday: '昨天' }));
+    expect(byId('botGroup.row.d-prev')?.textContent)
+      .toContain(formatBotTimelineInlineTime(yesterday, 'zh-CN', todayBase + 40 * 60_000, { today: '今天', yesterday: '昨天' }));
+
+    // Same-day messages 8 and 12 minutes apart must not receive extra centered dividers.
+    expect(byId('botGroup.row.d-1')?.querySelector('[data-testid="botGroup.dateDivider"]')?.textContent).toBe('今天');
+    expect(byId('botGroup.row.d-2')?.querySelector('[data-testid="botGroup.dateDivider"]')).toBeNull();
+    expect(byId('botGroup.row.d-3')?.querySelector('[data-testid="botGroup.dateDivider"]')).toBeNull();
+
+    // Inline clock time stays beside each speaker's name once (not duplicated as a centered divider).
+    expect(byId('botGroup.row.d-2')?.textContent).toContain(formatBotTimelineClock(todayBase + 8 * 60_000, 'zh-CN'));
+    expect(byId('botGroup.row.d-3')?.textContent).toContain(formatBotTimelineClock(todayBase + 20 * 60_000, 'zh-CN'));
+
+    // Same human speaker within 5 minutes merges (no repeated author name/clock); >5 minutes starts a new header.
+    expect(byId('botGroup.row.d-2b')?.textContent).not.toContain('古代鑫');
+    expect(byId('botGroup.row.d-2c')?.textContent).toContain('古代鑫');
+
+    // Invalid timestamp never leaks "Invalid Date".
+    expect(byId('botGroup.row.d-invalid')?.textContent).not.toContain('Invalid Date');
+  } finally {
+    vi.useRealTimers();
   }
 });

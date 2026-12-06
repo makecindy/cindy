@@ -10,7 +10,7 @@ import { useNavigate } from 'react-router-dom';
 
 import { useDeviceProviderSubscriptionCard } from '@/components/settings/useProviderSubscriptionCard';
 import { QuotaHoverCard } from '@/components/status/QuotaHoverCard';
-import { providerWeeklyQuotaSource } from '@/components/new-chat/useProviderWeeklyQuota';
+import { providerUsageReaderSource } from '@/components/new-chat/useProviderWeeklyQuota';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useProviders } from '@/hooks/useProviders';
 import { useDeviceLinkDeviceList, useDeviceLinkDeviceListRequestState } from '@/features/device-link/useDeviceLinkDeviceList';
@@ -325,7 +325,7 @@ function GroupMemberDeviceQuota({
   if (quotaOffline) note = t('providerGroup.member.quota.offline');
   else if (accounts?.length === 0) note = t('providerGroup.member.quota.unavailable');
   else if (!visibleCard && !listedAccounts) {
-    if (!accountsLoading && provider && !providerWeeklyQuotaSource({ ...provider, suspended: false })) {
+    if (!accountsLoading && provider && !providerUsageReaderSource({ ...provider, suspended: false })) {
       note = t('providerGroup.member.quota.none');
     } else if (waitedOut || (target.kind === 'device' && deviceCatalog.error)) {
       note = t('providerGroup.member.quota.unavailable');
@@ -338,8 +338,8 @@ function GroupMemberDeviceQuota({
     // 紧贴在电脑这一行下面：行本身已说明是哪台电脑，卡片不再出「Claude · 套餐」标题行。
     // 空内容不能带负边距，否则它会折叠到外层，把点击的格子先拉矮 4px。
     <div id={id} data-testid="provider-group-member-quota" className={cn((listedAccounts || visibleCard || note) && '-mt-1', inset)}>
-      {listedAccounts ? (
-        <GroupMemberAccountList accounts={listedAccounts} hideAccountNames={listedAccounts.length === 1} />
+      {listedAccounts && target.kind !== 'share' ? (
+        <GroupMemberAccountList accounts={listedAccounts} providerId={target.providerId} hideAccountNames={listedAccounts.length === 1} />
       ) : visibleCard ? (
         <QuotaHoverCard variant="embedded" hideIdentity account={visibleCard} />
       ) : note ? (

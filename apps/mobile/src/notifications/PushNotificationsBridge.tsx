@@ -1,3 +1,4 @@
+import { resolveResumeSource } from '@/session/mobileSessionResume';
 import { NotificationReconciliationBridge } from './NotificationReconciliationBridge';
 import { useGlobalSearchParams, usePathname, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef } from 'react';
@@ -13,6 +14,7 @@ import { isNotificationRouteVisible } from './notificationBadge';
 import { notificationRecoveryRoute, parseNotificationResponseDeepLink } from './pushRegistrationModel';
 import { handleNotificationActionResponse } from './notificationActionRunner';
 import {
+  captureActivePushTokenRead,
   configureForegroundNotificationBehavior,
   registerNotificationActionCategories,
   isPushSupported,
@@ -84,16 +86,10 @@ export function PushNotificationsBridge() {
     if (!auth.initialized || !auth.isAuthenticated || !pushAccountId) return;
     let cancelled = false;
     let running = false;
-    let queuedForce: boolean | undefined;
+    let replay = false;
     let profileRetryAvailable = true;
-    let retryBlockedUntil = 0;
-    let retryDelayMs = 1_000;
-    async function reconcile(skipConfirmed: boolean, force = false, replaying = false) {
-      if (running) {
-        queuedForce = force || queuedForce === true;
-        return;
-      }
-      if (!force && Date.now() < retryBlockedUntil) return;
+    async function reconcile(skipConfirmed: boolean) {
+      if (running) { replay = true; return; }
       running = true;
       try {
         const unregistered = await retryPendingUnregister(apiFetchRef.current);
@@ -101,47 +97,40 @@ export function PushNotificationsBridge() {
         const enabled = await readPushEnabled();
         if (cancelled) return;
         if (enabled) {
+          // When encrypted Agent-Net push is selected, wait for the Agent-Net trust scope
+          // to finish booting instead of firing a doomed AGENT_NET_NOT_READY registration at launch.
+          if (mobileAgentNetPushSelected() && !mobileAgentNetPushScope()) return;
           const result = await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, skipConfirmed });
-          if (result === 'registered') {
-            profileRetryAvailable = true;
-            retryDelayMs = 1_000;
-            retryBlockedUntil = 0;
-          }
+          if (result === 'registered') profileRetryAvailable = true;
         } else if (unregistered) {
           profileRetryAvailable = true;
         }
       } catch {
-        // A failed registration can be caused by a transient relay or API outage.
-        // Do not turn every foreground/profile notification into an immediate
-        // request storm while preserving a bounded foreground recovery path.
-        retryBlockedUntil = Date.now() + retryDelayMs;
-        retryDelayMs = Math.min(retryDelayMs * 2, 60_000);
+        // A profile-triggered failure waits for foreground before another retry.
       } finally {
         running = false;
-        const replayForce = queuedForce;
-        queuedForce = undefined;
-        if (replayForce !== undefined && !cancelled) {
-          void reconcile(true, replayForce && !replaying, true);
-        }
+        if (replay && !cancelled) { replay = false; void reconcile(true); }
       }
     }
     onProfileRefresh.current = () => {
       if (!profileRetryAvailable) return;
       profileRetryAvailable = false;
-      void reconcile(true, true);
+      void reconcile(true);
     };
+    const unsubscribeScope = subscribeMobileAgentNetPushScope(() => {
+      if (cancelled || !mobileAgentNetPushScope()) return;
+      void reconcile(true);
+    }, { reconcilesRegistration: true });
     const foreground = AppState.addEventListener('change', state => {
       if (state !== 'active') return;
-      // The foreground pass below is the explicit retry boundary for a failed
-      // registration. The token listener keeps its own dedupe marker so a
-      // repeated native token event cannot create a request storm.
       profileRetryAvailable = true;
-      void reconcile(true, true);
+      void reconcile(true);
     });
     void reconcile(false);
     return () => {
       cancelled = true;
       onProfileRefresh.current = null;
+      unsubscribeScope();
       foreground.remove();
     };
   }, [auth.accountGeneration, auth.initialized, auth.isAuthenticated, pushAccountId, selfHostedRelay, agentNetPreferences.generation]);
@@ -160,6 +149,7 @@ export function PushNotificationsBridge() {
     let lastToken: string | undefined;
     let cancelled = false;
     const sub = Notifications.addPushTokenListener((deviceToken) => {
+      const tokenRead = captureActivePushTokenRead();
       if (typeof deviceToken.data !== 'string' || !deviceToken.data.trim()) return;
       const token = `${deviceToken.type}:${deviceToken.data}`;
       if (lastToken === token) return;
@@ -168,10 +158,18 @@ export function PushNotificationsBridge() {
         const enabled = await readPushEnabled();
         if (cancelled) return;
         if (!enabled) { if (lastToken === token) lastToken = undefined; return; }
-        // Keep the dedupe marker when registration fails. Native token reads
-        // may emit this same value repeatedly, and clearing it here would send
-        // one network registration per read.
-        await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, deviceToken });
+        // Mirror reconcile(): when encrypted Agent-Net push is selected, wait for the trust
+        // scope to finish booting instead of firing a doomed AGENT_NET_NOT_READY registration.
+        if (mobileAgentNetPushSelected() && !mobileAgentNetPushScope()) {
+          if (lastToken === token) lastToken = undefined;
+          return;
+        }
+        // Keep the dedupe marker when registration fails. iOS may emit this same
+        // token value on every native read; clearing it here would send one
+        // network registration per read while offline. Foreground, profile and
+        // scope recovery still retry through reconcile(), and a real rotation
+        // carries a different value.
+        await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, deviceToken, tokenRead });
       })().catch(() => undefined);
     });
     return () => { cancelled = true; sub.remove(); };
@@ -196,10 +194,11 @@ export function PushNotificationsBridge() {
 
   // 通知点击路由:后台点击经 response listener,冷启动 / 回前台经 last response 补偿
   useEffect(() => {
-    if (!isPushSupported()) return;
+    if (!isPushSupported()) { resolveResumeSource('push', false); return; }
     const consumeResponse = (response: NotificationResponse): void => {
       // A button on the alert (allow / deny / reply) is carried out in the background;
       // only an ordinary tap navigates.
+      resolveResumeSource('push', true);
       if (handleNotificationActionResponse(response)) return;
       const deepLink = parseNotificationResponseDeepLink(response);
       if (!deepLink) return;
@@ -218,8 +217,9 @@ export function PushNotificationsBridge() {
       void Notifications.getLastNotificationResponseAsync()
         .then((response) => {
           if (response) consumeResponse(response);
+          else resolveResumeSource('push', false);
         })
-        .catch(() => undefined);
+        .catch(() => resolveResumeSource('push', true));
     };
 
     const sub = Notifications.addNotificationResponseReceivedListener((response) => {

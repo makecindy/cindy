@@ -48,11 +48,22 @@ vi.mock('../../../plugin-oauth/identityStore.js', () => ({ oauthSecureStorageAva
 
 import { admitTaskAction, hasTaskActionAuthorization } from '../../../maker-ipc/taskActionAuthorization.js';
 import { ScheduleWebhookHost } from '../index';
+import { publishPluginEvent, subscribedEventPluginIds } from '../pluginEvents.js';
 
 class FakeScheduler extends EventEmitter {
   schedules: Schedule[] = [];
-  runNow = vi.fn(async () => ({ runId: 'r1' }));
-  async list() { return this.schedules; }
+  runNow = vi.fn(async (_id: string, opts?: { onRunCreated?: () => Promise<void> }) => {
+    await opts?.onRunCreated?.();
+    return { runId: 'r1' };
+  });
+  pause = vi.fn(async (id: string) => {
+    this.schedules = this.schedules.map((s) => (s.id === id ? { ...s, status: 'paused' as const } : s));
+    this.emit('changed');
+    return this.schedules.find((s) => s.id === id)!;
+  });
+  async list(filter?: { status?: Schedule['status'] }) {
+    return filter?.status ? this.schedules.filter((s) => s.status === filter.status) : this.schedules;
+  }
   async get(id: string) { return this.schedules.find((s) => s.id === id) ?? null; }
   getInflightCount() { return 0; }
   change(next: Schedule[]) {
@@ -288,6 +299,62 @@ describe('ScheduleWebhookHost', () => {
     }
   });
 
+  // docs/product-rules/plugin-event-triggers.md: plugin events need no Cindy account, server
+  // endpoint or secret. Production Host + queue; only the network transport is faked, signed out.
+  it('runs plugin events for the automations that chose them without an account or address', async () => {
+    const stateDir = path.join(dirs.root, 'schedule-webhooks');
+    fs.mkdirSync(stateDir, { recursive: true });
+    // An old firstPendingAt makes the accepted event arm a zero-delay run.
+    fs.writeFileSync(path.join(stateDir, 'state.json'), JSON.stringify({ endpoints: { s1: {
+      endpointId: 'plugin-endpoint', pending: [], omitted: 0, firstPendingAt: Date.now() - 60_000, received: 0, ignored: 0, receipts: {},
+    } } }));
+    const chosen = { id: 's1', status: 'active', webhookTrigger: { endpointId: 'plugin-endpoint',
+      source: { preset: 'plugin', sources: [{ plugin: 'public/chat', events: ['message.received'] }] } } } as Schedule;
+    const notSelf = { id: 's3', status: 'active', webhookTrigger: { endpointId: 'not-self-endpoint',
+      source: { preset: 'plugin', sources: [{ plugin: 'public/chat', events: ['message.received'],
+        filters: [{ field: 'fromSelf', operator: 'not-equals', value: 'true' }] }] } } } as Schedule;
+    scheduler.schedules = [chosen, notSelf, { ...withTrigger, id: 's2', webhookTrigger: { endpointId: 'endpoint-2' } } as Schedule];
+    host = new ScheduleWebhookHost(scheduler as unknown as Scheduler, {}, { remote: {
+      baseUrl: () => 'https://webhook.example',
+      isSignedIn: () => false,
+      getAccessToken: async () => null,
+      refreshAccessToken: async () => false,
+      fetch: async () => { throw new Error('unexpected network request'); },
+      socketOptions: async () => ({}),
+      logger: {},
+    } });
+    await host.start();
+    expect([...subscribedEventPluginIds()]).toEqual(['public/chat']);
+    expect(host.status(chosen)).toMatchObject({ receiver: 'signed-out', hasSecret: true, plugins: [{ plugin: 'public/chat' }] });
+    const pad = 'x'.repeat(1_000);
+    const tail = 'x'.repeat(990);
+    const message = {
+      id: 'm1',
+      type: 'message.received',
+      occurredAt: 1,
+      data: { p1: pad, p2: pad, p3: pad, p4: tail, chatId: 'c1', fromSelf: true },
+    };
+    // Even after 4,000 chars of earlier fields, `notSelf` sees `fromSelf: true` and stays filtered (`accepted: 1`, only `s1`).
+    expect(await publishPluginEvent('public/chat', message)).toEqual({ accepted: 1, duplicate: false });
+    expect(await publishPluginEvent('public/chat', message)).toEqual({ accepted: 0, duplicate: true });
+    expect(await publishPluginEvent('public/mail', { ...message, id: 'm2' })).toEqual({ accepted: 0, duplicate: false });
+    await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(1));
+    const [id, options] = (scheduler.runNow.mock.calls as unknown as Array<[string, { webhook: { events: Array<{ fields?: Record<string, unknown>; omittedFields?: string[] }> } }]>)[0]!;
+    expect(id).toBe('s1');
+    expect(options.webhook.events[0]!.omittedFields).toEqual(['chatId', 'fromSelf']);
+    await expect(host.setSecret(chosen)).rejects.toThrow('PLUGIN_EVENT_SOURCE');
+    // Account switch: the previous owner's late stop must not detach its successor.
+    const previous = host;
+    host = new ScheduleWebhookHost(scheduler as unknown as Scheduler, {}, { local: true });
+    await host.start();
+    await previous.stop();
+    expect([...subscribedEventPluginIds()]).toEqual(['public/chat']);
+    expect(await publishPluginEvent('public/chat', { ...message, id: 'm3' })).toEqual({ accepted: 1, duplicate: false });
+    await host.stop();
+    expect(subscribedEventPluginIds().size).toBe(0);
+    expect(await publishPluginEvent('public/chat', { ...message, id: 'm4' })).toEqual({ accepted: 0, duplicate: false });
+  });
+
   // #11370: a webhook frame is an independent trigger. The receiver socket is opened
   // inside the tool call that created the schedule, and that call's authorization
   // context stays on the socket. An idle target then fails enqueue with
@@ -336,5 +403,121 @@ describe('ScheduleWebhookHost', () => {
     await vi.waitFor(() => expect(timerSawStore).toBe(true));
     await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(1));
     expect(inherited).toBe(false);
+  });
+
+  // docs/product-rules/plugin-event-triggers.md (2026-11-30): hitting webhookTrigger.maxRuns
+  // auto-pauses the schedule, drops plugin subscriptions while preserving dispatched/maxRuns in
+  // webhookStatus, and resets the counter when resumed so the user can continue for another batch.
+  it('auto-pauses a plugin-event schedule at maxRuns, preserves status counters, and resets on resume', async () => {
+    const stateDir = path.join(dirs.root, 'schedule-webhooks');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'state.json'), JSON.stringify({
+      endpoints: {
+        s1: {
+          endpointId: 'plugin-max-runs',
+          pending: [],
+          omitted: 0,
+          firstPendingAt: Date.now() - 60_000,
+          received: 0,
+          ignored: 0,
+          receipts: {},
+        },
+      },
+    }));
+    const limited = {
+      id: 's1',
+      status: 'active',
+      webhookTrigger: {
+        endpointId: 'plugin-max-runs',
+        maxRuns: 1,
+        source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] },
+      },
+    } as Schedule;
+    scheduler.schedules = [limited];
+    await host.start();
+    expect([...subscribedEventPluginIds()]).toEqual(['xd/xd-feishu']);
+
+    expect(await publishPluginEvent('xd/xd-feishu', {
+      id: 'msg-1',
+      type: 'message.received',
+      occurredAt: Date.now(),
+      data: { chatId: 'oc_1' },
+    })).toEqual({ accepted: 1, duplicate: false });
+
+    await vi.waitFor(() => expect(scheduler.pause).toHaveBeenCalledWith('s1'));
+    await vi.waitFor(() => expect(subscribedEventPluginIds().size).toBe(0));
+    expect(host.status(scheduler.schedules[0]!)).toMatchObject({
+      dispatched: 1,
+      maxRuns: 1,
+      limitReachedAt: expect.any(Number),
+    });
+
+    // Resuming resets the counter and restores plugin subscription.
+    scheduler.change([{ ...limited, status: 'active' }]);
+    await vi.waitFor(() => expect([...subscribedEventPluginIds()]).toEqual(['xd/xd-feishu']));
+    expect(host.status(scheduler.schedules[0]!)).toMatchObject({ dispatched: 0, maxRuns: 1 });
+    expect(host.status(scheduler.schedules[0]!)?.limitReachedAt).toBeUndefined();
+  });
+
+  // PR #14096 review r4736488945 (unit): host refresh calls resetDispatched when maxRuns
+  // changes while the final run is executing. The late completion must not pause the schedule.
+  it('does not auto-pause when maxRuns is raised while the final run is still running', async () => {
+    const stateDir = path.join(dirs.root, 'schedule-webhooks');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'state.json'), JSON.stringify({
+      endpoints: {
+        s1: {
+          endpointId: 'plugin-max-runs-live',
+          pending: [],
+          omitted: 0,
+          firstPendingAt: Date.now() - 60_000,
+          received: 0,
+          ignored: 0,
+          receipts: {},
+        },
+      },
+    }));
+    const limited = {
+      id: 's1',
+      status: 'active',
+      webhookTrigger: {
+        endpointId: 'plugin-max-runs-live',
+        maxRuns: 1,
+        source: { preset: 'plugin', sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] },
+      },
+    } as Schedule;
+    let entered!: () => void;
+    let finishRun!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const running = new Promise<void>((resolve) => { finishRun = resolve; });
+    scheduler.runNow.mockImplementationOnce(async (_id, opts) => {
+      await opts?.onRunCreated?.();
+      entered();
+      await running;
+      return { runId: 'r1' };
+    });
+    scheduler.schedules = [limited];
+    await host.start();
+
+    expect(await publishPluginEvent('xd/xd-feishu', {
+      id: 'msg-live-1',
+      type: 'message.received',
+      occurredAt: Date.now(),
+      data: { chatId: 'oc_1' },
+    })).toEqual({ accepted: 1, duplicate: false });
+    await started;
+
+    // Raise maxRuns before the final run finishes.
+    scheduler.change([{
+      ...limited,
+      webhookTrigger: { ...limited.webhookTrigger!, maxRuns: 5 },
+    }]);
+    finishRun();
+    await flush();
+
+    expect(scheduler.pause).not.toHaveBeenCalled();
+    expect(scheduler.schedules[0]?.status).toBe('active');
+    expect(host.status(scheduler.schedules[0]!)).toMatchObject({ dispatched: 0, maxRuns: 5 });
+    expect(host.status(scheduler.schedules[0]!)?.limitReachedAt).toBeUndefined();
   });
 });

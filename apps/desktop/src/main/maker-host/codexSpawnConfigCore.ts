@@ -13,7 +13,7 @@ import { readSubagentModelSettings } from './subagent-model-settings-store.js';
 import { prepareCodexBrowserCompanion, resolveCodexBrowserCompanionSpawnConfig } from './codex-browser-companion.js';
 import { getActiveCatalog, getActiveCatalogRevision } from './active-catalog.js';
 import { prepareCodexCustomContextCatalog, prepareCodexGuestModelCatalog } from './codex-custom-context-catalog.js';
-import { needsOpenAiApiCodexFastDeclaration } from './codex-api-model-capabilities.js';
+import { needsOpenAiApiCodexFastDeclaration, needsOpenAiApiCodexUltrafastDeclaration } from './codex-api-model-capabilities.js';
 import { readModelContextLimit, resolveModelCompactionPct } from './model-context-limit-store.js';
 import { resolveModelDefaultContextWindow } from './catalog-to-descriptors.js';
 
@@ -39,6 +39,7 @@ export function createCodexSpawnConfig(ports: {
 }): Prepare {
   const { getCodexHome, getCodexExtraSpawnConfig, broadcastCodexRuntimeRoute, readClaudeApiKey, isReplacedCindyGatewayKey, getDesktopSelectableCatalog, resolveDesktopModelContextProviderId } = ports;
   const { setCodexProxyAuthInjection, setCodexProxyGatewayKeyReader, setCodexSubagentOAuthReader, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, releaseCodexCustomContextProxy, ensureCodexControlPlaneProxyReady, ensureCodexProxyReady, isCodexControlPlaneProxyHandleReady, isCodexProxyHandleReady, getCodexCustomContextProxyEndpoint, getCodexControlPlaneProxyEndpoint, getCodexProxyEndpoint, setCodexAppliedCustomProviderRoutes } = ports.proxy;
+  let lastBrowserCompanionUnavailableKey: string | null = null;
   return async (providers, ctx) => {
         if (ctx.remoteHostId) return ports.prepareRemote(providers, ctx);
         const isControlPlane = ctx.hostPurpose === 'control-plane';
@@ -77,44 +78,89 @@ export function createCodexSpawnConfig(ports: {
         }
         let mcpExtraArgs: string[] = [];
         let mcpExtraEnv: Record<string, string> = {};
-        let buildSessionMcpConfig:
-          | ((sessionInstanceId: string) => Record<string, unknown>)
-          | undefined;
+        let buildSessionMcpConfig: Awaited<ReturnType<Prepare>>['buildSessionMcpConfig'];
+        let closeHostMcpInstances: (() => void) | undefined;
         // Guests use only the controller's tunnel, installed by CodexAgent at
         // thread creation. Injecting this computer's MCPs here makes the earlier
         // process-level isolation check wait for unrelated local MCP startup.
         // Keep that check; do not provision the local connections or credentials.
-        if (!isReview && !ctx.nativeStorageOnly && !guestProviderId) {
-          try {
-            const cfg = await getCodexExtraSpawnConfig({
-              mcpProviders: providers,
-              logger: desktopMakerLogger,
-            });
+        const [mcpSettled, browserSettled, credentialSettled] = await Promise.allSettled([
+          !isReview && !ctx.nativeStorageOnly && !guestProviderId
+            ? getCodexExtraSpawnConfig({
+                mcpProviders: providers,
+                logger: desktopMakerLogger,
+              }).then(
+                (cfg) => ({ ok: true as const, cfg }),
+                (err: unknown) => ({ ok: false as const, err }),
+              )
+            : Promise.resolve(null),
+          isControlPlane || isReview || guestProviderId
+            ? Promise.resolve(null)
+            : prepareCodexBrowserCompanion({ codexHome: ctx.runtimeCodexHome ?? effectiveCodexHome }),
+          ctx.credentialMode !== undefined
+            ? Promise.resolve(ctx.credentialMode)
+            : ports.hasCodexOAuthLogin().then((loggedIn) => (loggedIn ? 'oauth-bearer' as const : 'gateway-key' as const)),
+        ]);
+        const mcpOutcome = mcpSettled.status === 'fulfilled' ? mcpSettled.value : null;
+        if (mcpOutcome) {
+          if (mcpOutcome.ok) {
+            const cfg = mcpOutcome.cfg;
             // getCodexExtraSpawnConfig may return a cached array; per-host
             // Browser overrides must never mutate that shared snapshot.
             mcpExtraArgs = [...cfg.extraArgs];
             mcpExtraEnv = cfg.extraEnv;
-            buildSessionMcpConfig = cfg.buildSessionMcpConfig;
-          } catch (err) {
+            const { bridge, buildSessionMcpConfig: build } = cfg;
+            if (bridge && build) {
+              const instances = new Set<string>();
+              buildSessionMcpConfig = (id, session) => {
+                instances.add(id);
+                return build(id, session);
+              };
+              closeHostMcpInstances = () => {
+                for (const id of instances) bridge.closeSessionInstance(id);
+                instances.clear();
+              };
+            } else {
+              buildSessionMcpConfig = build;
+            }
+          } else {
             desktopMakerLogger.error('codex MCP bridge prep failed, continuing without lizi MCP', {
-              message: err instanceof Error ? err.message : String(err),
+              message: mcpOutcome.err instanceof Error ? mcpOutcome.err.message : String(mcpOutcome.err),
             });
           }
         }
-        const browserCompanion = isControlPlane || isReview || guestProviderId
-          ? null
-          : await prepareCodexBrowserCompanion({ codexHome: ctx.runtimeCodexHome ?? effectiveCodexHome });
+        if (browserSettled.status === 'rejected') throw browserSettled.reason;
+        const browserCompanion = browserSettled.value;
         const browserCompanionSpawnConfig =
           resolveCodexBrowserCompanionSpawnConfig(browserCompanion);
         mcpExtraArgs.push(...browserCompanionSpawnConfig.extraArgs);
-        if (
+        if (browserCompanion?.status === 'ready') {
+          lastBrowserCompanionUnavailableKey = null;
+        } else if (
           browserCompanion?.status === 'unavailable' &&
           browserCompanion.reason !== 'platform_unsupported'
         ) {
-          desktopMakerLogger.warn('Codex Browser companion unavailable', {
-            reason: browserCompanion.reason,
-            detail: browserCompanion.detail,
-          });
+          const unavailableKey = `${browserCompanion.reason}\u0000${browserCompanion.detail}`;
+          const changed = unavailableKey !== lastBrowserCompanionUnavailableKey;
+          lastBrowserCompanionUnavailableKey = unavailableKey;
+          if (browserCompanion.reason === 'provider_not_installed') {
+            if (changed) {
+              desktopMakerLogger.debug?.('Codex Browser companion not installed', {
+                reason: browserCompanion.reason,
+                detail: browserCompanion.detail,
+              });
+            }
+          } else if (changed) {
+            desktopMakerLogger.warn('Codex Browser companion unavailable', {
+              reason: browserCompanion.reason,
+              detail: browserCompanion.detail,
+            });
+          } else {
+            desktopMakerLogger.debug?.('Codex Browser companion unavailable (unchanged)', {
+              reason: browserCompanion.reason,
+              detail: browserCompanion.detail,
+            });
+          }
         }
         // API 模式: 追加 model_provider override, 让 codex app-server 走 AI Gateway
         // 而非 OAuth 订阅后端。每次 createHost 都现读 mode, 切模式后重建即生效。
@@ -126,9 +172,8 @@ export function createCodexSpawnConfig(ports: {
         //   oauth-bearer → requires_openai_auth(codex 带 OAuth token,普通模型走 ChatGPT)
         //   provider-oauth → env_key 占位,proxy 用供应商 OAuth 覆盖 Authorization(如 xAI)
         // 未显式选择来源时才保留旧 fallback:有 OAuth 用 OAuth,否则用 gateway key。
-        const credentialMode =
-          ctx.credentialMode ??
-          ((await ports.hasCodexOAuthLogin()) ? 'oauth-bearer' : 'gateway-key');
+        if (credentialSettled.status === 'rejected') throw credentialSettled.reason;
+        const credentialMode = credentialSettled.value;
         const authInjection =
           credentialMode === 'oauth-bearer'
             ? 'oauth-bearer'
@@ -246,8 +291,9 @@ export function createCodexSpawnConfig(ports: {
             const catalog = getDesktopSelectableCatalog();
             const source = resolveDesktopModelContextProviderId(catalog, 'codex', ctx.customContextProviderId, requestedCatalogModel);
             const provider = catalog.providers.find(provider => provider.id === source);
-            const declareFastMode = needsOpenAiApiCodexFastDeclaration(provider, requestedCatalogModel) &&
-              (!guestProviderId || (source === guestProviderId && guestModelIds.includes(requestedCatalogModel)));
+            const canDeclareTiers = !guestProviderId || (source === guestProviderId && guestModelIds.includes(requestedCatalogModel));
+            const declareFastMode = canDeclareTiers && needsOpenAiApiCodexFastDeclaration(provider, requestedCatalogModel);
+            const declareUltrafastMode = declareFastMode && needsOpenAiApiCodexUltrafastDeclaration(provider, requestedCatalogModel);
             if (isCustomContext) contextProviderModels = provider?.models.codex?.map(model => model.id) ?? [];
             if (isCustomContext || declareFastMode) {
               const budgets = isCustomContext ? {
@@ -264,6 +310,7 @@ export function createCodexSpawnConfig(ports: {
                 codexHome: effectiveCodexHome,
                 modelId: requestedCatalogModel,
                 declareFastMode,
+                declareUltrafastMode,
                 ...budgets,
                 ...(smartSubagentConfig
                   ? { baseCatalog: smartSubagentConfig.modelCatalog }
@@ -349,11 +396,12 @@ export function createCodexSpawnConfig(ports: {
           ...(useOAuthBearer && ready
             ? { codexRemoteCompactionProviderId: CODEX_OPENAI_COMPACT_PROVIDER_ID }
             : {}),
-          ...(usesScopedProxy
+          ...(usesScopedProxy || closeHostMcpInstances
             ? {
                 onHostRetired: async () => {
+                  closeHostMcpInstances?.();
                   releaseScopedCapabilities?.();
-                  await releaseCodexCustomContextProxy(scopedProxyKey);
+                  if (usesScopedProxy) await releaseCodexCustomContextProxy(scopedProxyKey);
                 },
               }
             : {}),

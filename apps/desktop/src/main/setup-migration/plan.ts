@@ -11,8 +11,10 @@ import {
 } from '@cindy/model-providers';
 import {
   SETUP_TRANSFER_BUILTIN_KEY_IDS,
+  SETUP_TRANSFER_SKILLS_VERSION,
   SETUP_TRANSFER_VERSION,
   type SetupSnapshot,
+  type SetupSnapshotMcpServer,
   type SetupSnapshotPlugin,
   type SetupSnapshotProvider,
 } from '@cindy/device-link';
@@ -58,6 +60,7 @@ export interface TargetCatalogFact {
 export interface TargetSettingsFact {
   id: string;
   platforms?: readonly string[];
+  samePlatformOnly?: boolean;
   /** Values the user already changed on this computer. */
   customized: Record<string, unknown>;
 }
@@ -83,8 +86,12 @@ export interface SetupPlanInputs {
   access: { remoteControlEnabled: boolean; keepAwake: boolean };
   /** Built-in keys already saved here; those are never replaced. */
   builtinKeys: ReadonlySet<string>;
+  /** Plugin keys (`plugin:<ns>:<ghostId>`) whose declared user keys are already saved here. */
+  pluginSecretsComplete?: ReadonlySet<string>;
   /** SSH aliases this computer already has (Cindy's file and the user's own config). */
   sshHostIds: ReadonlySet<string>;
+  /** Built-in OAuth/subscription provider ids already connected on this computer. */
+  connectedBuiltinOAuthIds?: ReadonlySet<string>;
 }
 
 export function pluginItemKey(plugin: Pick<SetupSnapshotPlugin, 'ghostId' | 'namespace'>): string {
@@ -158,6 +165,9 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
     plugins.push({ ...base, state: 'ready', consent: catalog.consent, version: catalog.version });
   }
 
+  const transferable = snapshot.transfer >= SETUP_TRANSFER_VERSION;
+  const skillsTransferable = snapshot.transfer >= SETUP_TRANSFER_SKILLS_VERSION;
+
   const skills: SetupMigrationSkillItem[] = snapshot.skills.map((skill) => {
     const base = {
       key: `skill:${skill.name}`,
@@ -170,6 +180,9 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
     // Already here: only an on/off difference is worth copying, as for plugins.
     if (local) return { ...base, state: local.enabled === skill.enabled ? ('present' as const) : ('ready' as const) };
     if (skill.origin !== 'installed' && skill.origin !== 'published') {
+      if (skillsTransferable) {
+        return { ...base, state: 'ready' as const, localTransfer: true as const };
+      }
       addChecklist({ id: `skill-manual:${skill.name}`, kind: 'skill-manual', label: skill.name, ref: skill.name });
       return { ...base, state: 'unavailable' as const, reason: 'local-only' as const };
     }
@@ -181,6 +194,7 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
     const target = input.settings.find((candidate) => candidate.id === group.id);
     if (!target) continue;
     if (target.platforms && !target.platforms.includes(input.platform)) continue;
+    if (target.samePlatformOnly && snapshot.platform !== input.platform) continue;
     const { apply, kept } = splitSettingsValues(group.values, target.customized);
     const changeCount = Object.keys(apply).length;
     const keptCount = kept.length;
@@ -226,6 +240,10 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
   const mcpServers: SetupMigrationMcpItem[] = snapshot.mcpServers.map((server) => {
     const key = `mcp:${server.id}`;
     if (input.mcpIds.has(server.id)) return { key, server, state: 'present' as const };
+    if (isLocalMcpServer(server)) {
+      addChecklist({ id: `local-mcp:${server.id}`, kind: 'local-mcp', label: server.name, ref: server.id });
+      return { key, server, state: 'unavailable' as const, reason: 'local-only' as const };
+    }
     if (server.hasToken) {
       addChecklist({ id: `mcp-token:${server.id}`, kind: 'mcp-token', label: server.name, ref: server.id });
     }
@@ -236,12 +254,21 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
   for (const tool of snapshot.builtinTools) {
     if (SETUP_LOCAL_PERMISSION_TOOL_IDS.has(tool.id)) {
       if (tool.enabled) {
-        addChecklist({
-          id: tool.id === 'computer' ? 'computer-use' : `builtin-tool:${tool.id}`,
-          kind: 'computer-use',
-          label: tool.id,
-          ref: tool.id,
-        });
+        if (tool.id === 'android') {
+          addChecklist({
+            id: 'android-automation',
+            kind: 'android-automation',
+            label: tool.id,
+            ref: tool.id,
+          });
+        } else {
+          addChecklist({
+            id: tool.id === 'computer' ? 'computer-use' : `builtin-tool:${tool.id}`,
+            kind: 'computer-use',
+            label: tool.id,
+            ref: tool.id,
+          });
+        }
       }
       continue;
     }
@@ -271,7 +298,24 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
     addChecklist({ id: 'remote-desktop', kind: 'remote-desktop', label: '' });
   }
 
+  const connectedBuiltinOAuth = input.connectedBuiltinOAuthIds ?? new Set<string>();
+  for (const provider of snapshot.hints.builtinOAuthProviders ?? []) {
+    if (connectedBuiltinOAuth.has(provider.id)) continue;
+    addChecklist({
+      id: `provider-sign-in:${provider.id}`,
+      kind: 'provider-sign-in',
+      label: provider.name,
+      ref: provider.id,
+    });
+  }
   for (const id of snapshot.hints.builtinKeys) {
+    if (id === 'xai') {
+      // Legacy peers reported xAI (SuperGrok OAuth) inside builtinKeys; route to sign-in instead of API key.
+      if (!connectedBuiltinOAuth.has('xai')) {
+        addChecklist({ id: 'provider-sign-in:xai', kind: 'provider-sign-in', label: 'xAI', ref: 'xai' });
+      }
+      continue;
+    }
     if (input.builtinKeys.has(id)) continue;
     addChecklist({ id: `builtin-key:${id}`, kind: 'builtin-key', label: id, ref: id });
   }
@@ -279,7 +323,6 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
     addChecklist({ id: `im-channel:${channel}`, kind: 'im-channel', label: channel, ref: channel });
   }
 
-  const transferable = snapshot.transfer >= SETUP_TRANSFER_VERSION;
   const sshHosts: SetupMigrationSshHostItem[] = transferable
     ? snapshot.sshHosts.map((host) => ({
         key: `ssh:${host.id}`,
@@ -339,7 +382,7 @@ function secretsItem(
       .filter((id) => SETUP_TRANSFER_BUILTIN_KEY_IDS.includes(id) && !input.builtinKeys.has(id))
       .map((id) => ({ kind: 'builtin' as const, ref: id, name: id })),
     ...items.plugins
-      .filter((item) => item.state !== 'unavailable')
+      .filter((item) => item.state !== 'unavailable' && !input.pluginSecretsComplete?.has(item.key))
       .filter((item) =>
         input.snapshot.plugins.some(
           (plugin) => plugin.ghostId === item.ghostId && plugin.namespace === item.namespace && plugin.hasUserSecrets === true,
@@ -377,6 +420,10 @@ export function isLocalProvider(provider: SetupSnapshotProvider): boolean {
     const baseUrl = runtime && typeof runtime === 'object' ? (runtime as { baseUrl?: unknown }).baseUrl : undefined;
     return isLoopbackProviderUrl(baseUrl);
   });
+}
+
+export function isLocalMcpServer(server: Pick<SetupSnapshotMcpServer, 'url'>): boolean {
+  return isLoopbackProviderUrl(server.url);
 }
 
 function stable(value: unknown): string {

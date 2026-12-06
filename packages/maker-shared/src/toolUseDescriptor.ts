@@ -1,5 +1,5 @@
 import { basenameRemotePath } from './filePreview.js';
-import { parseMessageToolUse } from './messageNormalize.js';
+import { parseMessageToolUse, readAcpToolPresentation, type AcpToolPresentation } from './messageNormalize.js';
 import { normalizeDisplayCommand } from './commandDisplay.js';
 import {
   commandIntentFromActions,
@@ -78,6 +78,8 @@ export function parseToolName(toolName: string): ParsedToolName {
 }
 
 // ── 工具调用描述符 ───────────────────────────────────────────────────────────
+
+export type CollabToolAction = 'wait' | 'sendInput' | 'resume' | 'close' | 'spawn' | 'other';
 
 export type ToolUseDescriptor =
   | {
@@ -184,10 +186,36 @@ export type ToolUseDescriptor =
       kind: 'collab';
       toolName: string;
       tool: string;
+      action: CollabToolAction;
       toolLabel: string;
+      targets?: string[];
+      targetCount?: number;
+      prompt?: string;
       detail?: string;
     }
+  | {
+      kind: 'wait';
+      toolName: string;
+      /** Optional planned wait duration in milliseconds (Codex `sleep`). */
+      durationMs?: number;
+    }
   | { kind: 'generic'; toolName: string; detail?: string };
+
+/** Format a wait/sleep duration concisely (`500ms`, `45s`, `1m`, `1m 30s`, `1h`, `1h 30m`). */
+export function formatWaitDuration(durationMs: number): string {
+  if (!Number.isFinite(durationMs) || durationMs < 0) return '0s';
+  if (durationMs > 0 && durationMs < 1000) return `${Math.round(durationMs)}ms`;
+  const totalSec = Math.round(durationMs / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  if (totalSec < 3600) {
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  }
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
 
 /** pi `edit` 的一段定向替换。 */
 export interface PiEditReplacement {
@@ -232,6 +260,204 @@ export function humanizeToolToken(token: string): string {
   return token.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+const COLLAB_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const COLLAB_HEX_ID_RE = /^[0-9a-f]{24,}$/i;
+const COLLAB_MAX_TARGETS = 8;
+const COLLAB_PROMPT_MAX_CHARS = 240;
+
+/** Classify Codex multi-agent collaboration tool names across V1 / V2 spellings. */
+export function classifyCollabToolAction(tool: string): CollabToolAction {
+  const normalized = tool.trim().toLowerCase();
+  if (normalized === 'wait' || normalized === 'waitagent' || normalized === 'wait_agent') {
+    return 'wait';
+  }
+  if (
+    normalized === 'sendinput'
+    || normalized === 'send_input'
+    || normalized === 'sendmessage'
+    || normalized === 'send_message'
+    || normalized === 'followup'
+  ) {
+    return 'sendInput';
+  }
+  if (normalized === 'resume' || normalized === 'resumeagent' || normalized === 'resume_agent') {
+    return 'resume';
+  }
+  if (normalized === 'close' || normalized === 'closeagent' || normalized === 'close_agent') {
+    return 'close';
+  }
+  if (normalized.startsWith('spawn')) {
+    return 'spawn';
+  }
+  return 'other';
+}
+
+function humanizeCollabToolToken(token: string): string {
+  return humanizeToolToken(
+    token.replace(/([a-z0-9])([A-Z])/g, '$1 $2'),
+  ).toLowerCase();
+}
+
+/** Reject raw internal thread UUIDs / opaque hex ids from user-facing target name lists. */
+export function isLikelyInternalThreadId(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  return COLLAB_UUID_RE.test(trimmed) || COLLAB_HEX_ID_RE.test(trimmed);
+}
+
+/** Normalize a subagent path or name into a short user-facing label, dropping raw thread IDs. */
+export function normalizeCollabTargetName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  let trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (/^\/root(?:\/[^/\s]+)+\/?$/.test(trimmed)) {
+    trimmed = trimmed.split('/').filter(Boolean).at(-1) ?? trimmed;
+  }
+  if (!trimmed || isLikelyInternalThreadId(trimmed)) return undefined;
+  return trimmed.length <= 64 ? trimmed : `${trimmed.slice(0, 63)}…`;
+}
+
+/** Format visible subagent target names with an optional `+N` overflow suffix. */
+export function formatCollabTargetsSummary(
+  targets?: readonly string[],
+  targetCount?: number,
+  maxVisible = 2,
+): string | undefined {
+  if (!targets || targets.length === 0) return undefined;
+  const visible = targets.slice(0, Math.max(1, maxVisible));
+  const total = Math.max(targets.length, typeof targetCount === 'number' && Number.isFinite(targetCount) ? Math.floor(targetCount) : 0);
+  const extra = total - visible.length;
+  return extra > 0 ? `${visible.join(', ')} +${extra}` : visible.join(', ');
+}
+
+export type CollabToolResultState = 'completed' | 'failed' | 'running' | 'stopped';
+
+function classifyCollabResultStateToken(token: string): CollabToolResultState | null {
+  const lower = token.trim().toLowerCase();
+  if (lower === 'completed' || lower === 'complete' || lower === 'succeeded' || lower === 'done' || lower === 'ok') {
+    return 'completed';
+  }
+  if (lower === 'failed' || lower === 'error') {
+    return 'failed';
+  }
+  if (lower === 'running' || lower === 'in_progress' || lower === 'inprogress' || lower === 'started' || lower === 'active') {
+    return 'running';
+  }
+  if (lower === 'stopped' || lower === 'interrupted' || lower === 'cancelled') {
+    return 'stopped';
+  }
+  return null;
+}
+
+function translateCollabResultSegment(
+  segment: string,
+  translateState: (state: CollabToolResultState) => string,
+): string {
+  const trimmed = segment.trim();
+  if (!trimmed) return '';
+  const direct = classifyCollabResultStateToken(trimmed);
+  if (direct) return translateState(direct);
+  const colonIdx = trimmed.indexOf(':');
+  if (colonIdx > 0) {
+    const head = trimmed.slice(0, colonIdx).trim();
+    const tail = trimmed.slice(colonIdx + 1).trim();
+    const headState = classifyCollabResultStateToken(head);
+    if (headState) {
+      return tail ? `${translateState(headState)}: ${tail}` : translateState(headState);
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Humanize raw or legacy persisted `collab:*` tool result text for UI display.
+ * Strips internal thread UUID/hex prefixes line by line and localizes bare status tokens.
+ */
+export function formatCollabToolResultText(
+  toolResult: string,
+  translateState: (state: CollabToolResultState) => string,
+): string | null {
+  const trimmed = toolResult.trim();
+  if (!trimmed) return null;
+  const direct = classifyCollabResultStateToken(trimmed);
+  if (direct) return translateState(direct);
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const colonIdx = line.indexOf(':');
+      if (colonIdx > 0) {
+        const prefix = line.slice(0, colonIdx).trim();
+        const rest = line.slice(colonIdx + 1).trim();
+        if (isLikelyInternalThreadId(prefix)) {
+          return rest ? translateCollabResultSegment(rest, translateState) : translateState('completed');
+        }
+        if (prefix && rest) {
+          return `${prefix}: ${translateCollabResultSegment(rest, translateState)}`;
+        }
+      }
+      if (isLikelyInternalThreadId(line)) return '';
+      return translateCollabResultSegment(line, translateState);
+    })
+    .filter(Boolean);
+  return lines.length > 0 ? lines.join('\n') : null;
+}
+
+function extractCollabTargets(inp: Record<string, unknown> | null): string[] {
+  if (!inp) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (candidate: unknown) => {
+    if (out.length >= COLLAB_MAX_TARGETS) return;
+    const name = normalizeCollabTargetName(candidate);
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    out.push(name);
+  };
+  if (Array.isArray(inp.targets)) {
+    for (const item of inp.targets) add(item);
+  }
+  add(inp.agentName);
+  add(inp.targetName);
+  add(inp.name);
+  return out;
+}
+
+function extractCollabTargetCount(
+  inp: Record<string, unknown> | null,
+  targets: readonly string[],
+): number | undefined {
+  if (inp && typeof inp.targetCount === 'number' && Number.isFinite(inp.targetCount) && inp.targetCount > 0) {
+    return Math.max(targets.length, Math.floor(inp.targetCount));
+  }
+  if (targets.length > 0) return targets.length;
+  if (inp && Array.isArray(inp.receiverThreadIds)) {
+    const count = inp.receiverThreadIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).length;
+    if (count > 0) return count;
+  }
+  return undefined;
+}
+
+function extractCollabPrompt(inp: Record<string, unknown> | null): string | undefined {
+  if (!inp) return undefined;
+  const raw = readNonEmptyString(inp.prompt) ?? readNonEmptyString(inp.message);
+  if (!raw) return undefined;
+  const oneLine = raw.replace(/\s+/g, ' ').trim();
+  return oneLine.length <= COLLAB_PROMPT_MAX_CHARS
+    ? oneLine
+    : `${oneLine.slice(0, COLLAB_PROMPT_MAX_CHARS - 1)}…`;
+}
+
+function extractCollabDetail(inp: Record<string, unknown> | null): string | undefined {
+  if (!inp) return undefined;
+  for (const key of ['description', 'title'] as const) {
+    const value = readNonEmptyString(inp[key]);
+    if (value) return truncateToolText(value, DETAIL_MAX_CHARS);
+  }
+  return undefined;
+}
+
 /** 展示用截断：超出 max 时截到 max-3 并补 `...`（与 payloadSummary 风格一致）。 */
 export function truncateToolText(text: string, max: number): string {
   const normalized = text.trim();
@@ -244,6 +470,27 @@ const DETAIL_KEYS = ['description', 'url', 'query', 'path', 'file_path', 'title'
 
 const DETAIL_MAX_CHARS = 80;
 
+export interface DescribeToolUseOptions {
+  acp?: AcpToolPresentation;
+  /**
+   * 是否为命令工具解析结构化人话意图（`commandIntentFromActions` / `commandIntentFromCommand`）。
+   * 默认 `true`；仅读取结构分类 / 产出路径的调用方（如历史大纲、行事实投影）可传 `false`
+   * 跳过命令文本的完整词法/形态解析，避免主线程同步阻塞。
+   */
+  includeCommandIntent?: boolean;
+}
+
+export const ACP_PATH_ARGUMENTS: readonly string[] = ['file_path', 'path', 'AbsolutePath', 'TargetFile'];
+
+export function acpArgumentPath(input: unknown): string | undefined {
+  const record = readRecord(input);
+  for (const key of ACP_PATH_ARGUMENTS) {
+    const value = record?.[key];
+    if (typeof value === 'string' && value.trim()) return value;
+  }
+  return undefined;
+}
+
 /**
  * 解析一次工具调用为结构化描述符。
  *
@@ -251,8 +498,13 @@ const DETAIL_MAX_CHARS = 80;
  * 第三方 MCP、模型漏填），任何分支都不许抛异常 —— 拿不到关键参数时降级
  * generic（文件/搜索/Web 类）或空串回退（command 类）。
  */
-export function describeToolUse(toolName: string, input: unknown): ToolUseDescriptor {
+export function describeToolUse(
+  toolName: string,
+  input: unknown,
+  options?: DescribeToolUseOptions,
+): ToolUseDescriptor {
   ({ toolName, input } = parseMessageToolUse({ role: 'tool_use', content: { toolName, input } }));
+  const includeCommandIntent = options?.includeCommandIntent !== false;
   const inp = readRecord(input);
 
   const parsed = parseToolName(toolName);
@@ -282,13 +534,49 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
     };
   }
   if (parsed.kind === 'collab') {
+    const action = classifyCollabToolAction(parsed.tool);
+    const targets = extractCollabTargets(inp);
+    const targetCount = extractCollabTargetCount(inp, targets);
+    const prompt = extractCollabPrompt(inp);
+    const detail = prompt ? truncateToolText(prompt, DETAIL_MAX_CHARS) : extractCollabDetail(inp);
     return {
       kind: 'collab',
       toolName,
       tool: parsed.tool,
-      toolLabel: humanizeToolToken(parsed.tool),
-      ...withDetail(inp),
+      action,
+      toolLabel: humanizeCollabToolToken(parsed.tool),
+      ...(targets.length > 0 ? { targets } : {}),
+      ...(targetCount !== undefined ? { targetCount } : {}),
+      ...(prompt ? { prompt } : {}),
+      ...(detail ? { detail } : {}),
     };
+  }
+
+  const acp = options?.acp;
+  if (toolName === 'file_change') {
+    const descriptor = fileChangeDescriptor(toolName, inp);
+    if (!acp || descriptor.kind === 'fileChange') return descriptor;
+  }
+  if (acp) {
+    const preview = readNonEmptyString(inp?.acpCommandPreview)
+      ?? (acp.legacyCommandPreview ? readNonEmptyString(inp?.command) : undefined);
+    if (preview && (acp.kind === 'execute' || toolName === 'Bash' || toolName === 'bash' || toolName === 'exec')) {
+      const description = toolName === 'Bash' || toolName === 'bash' ? readNonEmptyString(inp?.description) : undefined;
+      return { kind: 'command', toolName, command: preview, ...(description ? { description } : {}), ...withCwd(inp) };
+    }
+    const path = acp.path ?? acpArgumentPath(inp);
+    if (acp.kind === 'read' || acp.kind === 'edit') {
+      const action = acp.kind === 'edit' && (toolName === 'Write' || toolName === 'write') ? 'create' : acp.kind;
+      return { kind: 'file', toolName, action, filePath: path ?? '', fileName: path ? basenameRemotePath(path) || path : '' };
+    }
+    if (acp.kind === 'search') {
+      const pattern = readNonEmptyString(inp?.pattern) ?? readNonEmptyString(inp?.query) ?? readNonEmptyString(inp?.Query) ?? '';
+      return { kind: 'search', toolName, mode: 'grep', pattern, ...(path ? { path } : {}) };
+    }
+    if (acp.kind === 'execute' && toolName !== 'exec' && toolName !== 'bash' && toolName !== 'Bash') {
+      const command = readNonEmptyString(inp?.command) ?? readNonEmptyString(inp?.CommandLine) ?? '';
+      return { kind: 'command', toolName, command, ...withCwd(inp) };
+    }
   }
 
   switch (toolName) {
@@ -299,7 +587,8 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
       const description = readNonEmptyString(inp?.description);
       const command = readNonEmptyString(inp?.command) ?? '';
       // description 缺失（模型漏填 / pi bash 无此字段）才兜底算 intent。
-      const intent = description ? undefined : commandIntentFromCommand(command);
+      const intent =
+        !includeCommandIntent || description ? undefined : commandIntentFromCommand(command);
       return {
         kind: 'command',
         toolName,
@@ -318,12 +607,11 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
       // codex 官方 commandActions（translator 透传）优先,本地规则解析兜底。
       // 完整命令一并传入:commandActions 采纳前先过同一道形态安全闸
       // (防止 `cat a | tee b` 这类后段副作用绕过,见 commandIntent 注释)。
-      const intent =
-        commandIntentFromActions(inp?.commandActions, command) ?? commandIntentFromCommand(command);
+      const intent = includeCommandIntent
+        ? commandIntentFromActions(inp?.commandActions, command) ?? commandIntentFromCommand(command)
+        : undefined;
       return { kind: 'command', toolName, command, ...withCwd(inp), ...(intent ? { intent } : {}) };
     }
-    case 'file_change':
-      return fileChangeDescriptor(toolName, inp);
     case 'Read':
     case 'read':
     // pi ls 目标是目录,读取语义与 read 同档;path 可缺省(默认当前目录),
@@ -370,6 +658,11 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
     case 'TodoWrite':
     case 'update_plan':
       return { kind: 'todo', toolName };
+    case 'sleep': {
+      const raw = inp?.durationMs ?? inp?.duration_ms;
+      const durationMs = typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : undefined;
+      return { kind: 'wait', toolName, ...(durationMs !== undefined ? { durationMs } : {}) };
+    }
     case 'Task':
     case 'Agent': {
       const description = readNonEmptyString(inp?.description);
@@ -387,6 +680,47 @@ export function describeToolUse(toolName: string, input: unknown): ToolUseDescri
 }
 
 // ── 内部辅助 ────────────────────────────────────────────────────────────────
+
+const ACP_COMMAND_PREVIEW_LIMIT = 256;
+
+/** Keep only the small structured target of an ACP step when releasing the full input. */
+export function compactAcpToolInput(toolName: string, input: unknown, acp: AcpToolPresentation): Record<string, unknown> {
+  const descriptor = describeToolUse(toolName, input, { acp, includeCommandIntent: false });
+  const slim: Record<string, unknown> = {};
+  // A shortened path could open a different file. Keep the exact path or fall back to the title.
+  const path = descriptor.kind === 'file' ? descriptor.filePath : descriptor.kind === 'search' ? descriptor.path : undefined;
+  if (path && !acp.path && path.length <= 4096) slim.path = path;
+  if (descriptor.kind === 'search' && descriptor.pattern) slim.pattern = truncateToolText(descriptor.pattern, 512);
+  if (descriptor.kind === 'command' && descriptor.command) {
+    const source = readRecord(input);
+    if (descriptor.command.length > ACP_COMMAND_PREVIEW_LIMIT || acp.legacyCommandPreview || source?.acpCommandPreview) {
+      slim.acpCommandPreview = truncateToolText(descriptor.command, ACP_COMMAND_PREVIEW_LIMIT);
+    } else {
+      slim.command = descriptor.command;
+      slim.acpCommandComplete = true;
+      if (descriptor.cwd && descriptor.cwd.length <= 512) slim.cwd = descriptor.cwd;
+      if (descriptor.description) slim.description = truncateToolText(descriptor.description, ACP_COMMAND_PREVIEW_LIMIT);
+    }
+  }
+  return slim;
+}
+
+/** Same bounded display input for mobile wire previews and settled rows on the device. */
+export function compactMobileToolInput(toolName: string, input: unknown, content: unknown): Record<string, unknown> | null {
+  const machineName = readNonEmptyString(readRecord(content)?.mcpToolName);
+  if (/(?:^|:|__)ghost_call$/.test(machineName ?? toolName)) {
+    const args = readRecord(input);
+    const identity: Record<string, unknown> = {};
+    for (const key of ['ghost_id', 'namespace', 'tool', 'grant_only']) {
+      const value = args?.[key];
+      if ((key === 'namespace' && value === null) || typeof value === 'boolean' ||
+        (typeof value === 'string' && value.length <= 256)) identity[key] = value;
+    }
+    return identity;
+  }
+  const acp = readAcpToolPresentation(content);
+  return acp ? compactAcpToolInput(toolName, input, acp) : null;
+}
 
 function fileDescriptor(
   toolName: string,

@@ -14,6 +14,7 @@ import { captureProviderManagementScope, withProviderGroupMutation } from './man
 import {
   isProviderGroupProviderId,
   normalizeProviderGroupConfig,
+  withLocalProviderGroupAccounts,
   type ProviderGroupConfig,
 } from '../../shared/providerGroup.js';
 
@@ -119,6 +120,7 @@ function notifyProviderGroupChanged(providerId: string): void {
   providerId: string,
   config: unknown,
   expectedConfig?: ProviderGroupConfig | null,
+  assertCaller?: () => void,
 ): Promise<ProviderGroupConfig | null> {
   const assertCurrent = captureProviderManagementScope();
   if (!isProviderGroupProviderId(providerId)) throw new Error('Invalid provider id');
@@ -126,6 +128,7 @@ function notifyProviderGroupChanged(providerId: string): void {
   const expected = expectedConfig === undefined ? undefined : normalizeProviderGroupConfig(expectedConfig, providerId);
   const next = await withAvailabilityPolicyMutation(providerId, () => withProviderGroupMutation(() => store.updateAtomic(({ value }) => {
     assertCurrent();
+    assertCaller?.();
     // 必须在已有跨进程写锁内重读并比较，不能在等待目录或写锁前检查后再无条件覆盖。
     if (expected !== undefined && !isDeepStrictEqual(value.groups[providerId] ?? null, expected)) {
       throwIpcError('PROVIDER_GROUP_CHANGED', 'The provider group changed while it was being edited');
@@ -139,8 +142,9 @@ function notifyProviderGroupChanged(providerId: string): void {
       if (!remaining.has(device)) reshareCleanups[device] = randomUUID();
     }
     const bindingCleanups = { ...value.bindingCleanups };
-    const keep = normalized?.members.map((member) => member.key) ?? null;
-    if (keep === null || value.groups[providerId]?.members.some((member) => !keep.includes(member.key))) {
+    const keep = normalized ? withLocalProviderGroupAccounts(normalized, providerId).members.map(member => member.key) : null;
+    const previous = value.groups[providerId];
+    if (keep === null || (previous && withLocalProviderGroupAccounts(previous, providerId).members.some(member => !keep.includes(member.key)))) {
       const previousKeep = bindingCleanups[providerId]?.keepMemberKeys;
       bindingCleanups[providerId] = {
         token: randomUUID(),

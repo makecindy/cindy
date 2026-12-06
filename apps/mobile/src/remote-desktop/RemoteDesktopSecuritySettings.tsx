@@ -19,7 +19,10 @@ import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
 import { MainWindowActionButton } from "@/components/MobilePrimitives";
 import { NativeSwitch } from "@/platform/chrome/NativeSwitch";
-import { supportsAutoUnlock } from "./autoUnlockSupport";
+import {
+  biometricVerificationLabelKey,
+  supportsAutoUnlock,
+} from "./autoUnlockSupport";
 import {
   iconSize,
   iconStroke,
@@ -96,9 +99,7 @@ export function RemoteDesktopSecuritySettings(
     flexDirection: "row" as const,
     alignItems: "center" as const,
   };
-  const biometricLabel = t(
-    `remoteDesktop.${Platform.OS === "ios" ? "faceIdVerification" : "biometricVerification"}`,
-  );
+  const biometricLabel = t(biometricVerificationLabelKey());
   const idleLabel = (minutes: number) =>
     minutes === 0
       ? t("remoteDesktop.idleNever")

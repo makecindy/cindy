@@ -173,12 +173,14 @@ it('uses the local pointer while retaining immediate remote input coordinates', 
     png: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==',
   };
   viewer.receive({ type: 'frame', jpeg: 'frame', cursor });
-  pointer('pointermove', 800, 452);
   const overlay = document.getElementById('cursor')!;
+  const changes = new MutationObserver(() => {});
+  changes.observe(stage, { subtree: true, attributes: true, attributeFilter: ['style'] });
+  pointer('pointermove', 800, 452);
+  expect(changes.takeRecords()).toHaveLength(0);
+  changes.disconnect();
   expect(overlay.style.display).toBe('none');
   expect(stage.style.cursor).toBe('default');
-  expect(overlay.style.left).toBe('798px');
-  expect(overlay.style.top).toBe('397px');
   expect(events()).toEqual([]);
   viewer.receive({ type: 'frame', jpeg: 'frame', cursor: { ...cursor, x: 0.2, y: 0.2 } });
   expect(overlay.style.left).toBe('798px');
@@ -726,6 +728,8 @@ it('fills all margins of a shrunken desktop with the shared fitted backdrop', ()
   expect(image.style.left).toBe('100px');
   expect(image.style.top).toBe('60px');
   expect(bg.style.display).toBe('block');
+  const backing = document.getElementById('bg-canvas') as HTMLCanvasElement;
+  expect([backing.width, backing.height]).toEqual([250, 150]);
   expect(drawImage).toHaveBeenCalledTimes(3);
   expect(drawImage.mock.calls[0]).toEqual([image, 0, 0, 50, 600, 0, 0, 50, 600]);
   expect(drawImage.mock.calls[1].slice(5)).toEqual([50, 0, 900, 600]);

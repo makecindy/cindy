@@ -10,11 +10,14 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import { isProviderSharePeer } from '@cindy/device-link';
-import { registerGuestProviderRoute, guestProviderModelAllowed } from '../../maker-host/guest-provider-route-store.js';
+import { registerGuestProviderRoute, guestProviderModelAllowed, guestProviderRouteForToken } from '../../maker-host/guest-provider-route-store.js';
 import { providerWeeklyQuotaSource } from '../../../shared/providerQuotaSource.js';
 import type { GuestRequestUsage } from '../../maker-host/guest-provider-route-store.js';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget.js';
+import { getSessionSubscriptionAccount, readPoolExecutionRoute } from '../../subscription-accounts/session.js';
+import { sharedCodexTurnValue } from './sharedCodexTurnValue.js';
 import type { RemoteAgentHostDeps } from './runHost.js';
+import { resolveSessionRuntimeAxes } from '../../maker-ipc/sessionRuntimeControl.js';
 
 /** Shared users and same-account group relays both need a guest-isolated proxy binding. */
 export function createGuestProviderRouteBinder(deps: {
@@ -95,6 +98,16 @@ export function createGuestProviderRouteBinder(deps: {
       deps.recordRequestUsage!(controller, providerId, kind, { ...sample, model });
     } : undefined);
     return {
+      ...(kind === 'codex' && provider && providerWeeklyQuotaSource(provider) === 'codex' ? {
+        estimateTurn: (event) => {
+          if (!isCurrent() || !providerAllowed() || !guestProviderRouteForToken(binding.token) || readPoolExecutionRoute(hostSessionId)) return;
+          // The native subscription lease alone authorizes translation from the shared
+          // pool's ID to the engine's built-in route. An API-key pool member has no such lease.
+          const account = getSessionSubscriptionAccount(hostSessionId);
+          const engineProviderId = account?.sharedProviderId === providerId ? 'openai' : providerId;
+          return sharedCodexTurnValue(providerId, engineProviderId, event);
+        },
+      } : {}),
       receiptMetering: !!receiptMetering,
       routeToken: binding.token,
       modelIds,
@@ -116,7 +129,23 @@ export function resolveSharedProviderId(
   kind: AgentKind,
   model: string,
   providerId: string | null | undefined,
+  context: { runtimeAxes?: Pick<Parameters<typeof resolveSessionRuntimeAxes>[0], 'effort' | 'fastMode'>; actualModel?: string } = {},
 ): string | null {
+  if (context.runtimeAxes) {
+    const candidates = views.filter(view => (!providerId || view.id === providerId) && isAllowed(view.id));
+    const selected = effectiveSourceIdForModel(candidates, providerId, model, kind);
+    if (selected) {
+      const offered = findCatalogModel(candidates.find(view => view.id === selected), model, kind, { exact: true });
+      if (!offered) return null;
+      if (context.actualModel !== undefined && context.actualModel !== offered.id &&
+          context.actualModel !== offered.selectedInterface?.wireModelId) return null;
+      const axes = resolveSessionRuntimeAxes({ model: offered, ...context.runtimeAxes, effortExplicit: true, fastExplicit: true });
+      if (!axes.ok) {
+        throw new Error(`[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] The execution computer does not support this model's ${axes.reason === 'effort-unavailable' ? 'effort' : 'Fast setting'}.`);
+      }
+    }
+    return selected;
+  }
   if (providerId) {
     return isAllowed(providerId) && views.some((view) => view.id === providerId) ? providerId : null;
   }

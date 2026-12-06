@@ -1,3 +1,5 @@
+import { wallpaperPlaylist } from './wallpaper-playlist-store.js';
+import { isPlaylistBuiltin } from '../shared/wallpaperPlaylist.js';
 import { app } from 'electron';
 import path from 'node:path';
 import { readCustomWallpaperUrl, customWallpaperStore, configureAppearanceWallpaperReferences } from './custom-wallpaper-settings.js';
@@ -49,9 +51,22 @@ const store = createOverrideSettingsFile<AppearanceSettings>({
 
 export const appearanceService = new AppearanceService({ store, resolveTheme: resolveThemeAppearance,
   wallpaper: () => ({ url: readCustomWallpaperUrl(), fallbackUrl: customWallpaperStore.read().fallbackUrl }),
+  playlistSelection: () => {
+    const { current } = wallpaperPlaylist.read();
+    if (!current) return undefined;
+    return isPlaylistBuiltin(current) ? { wallpaperId: current } : { wallpaperId: 'custom', customWallpaperUrl: current };
+  },
+  stopPlaylist: async () => {
+    if (wallpaperPlaylist.read().current) {
+      await wallpaperPlaylist.updateAtomic(({ value }) => value.current ? { current: null, trigger: 'manual' } : null);
+    }
+  },
   cleanupMedia: recycleAppearanceWallpapers,
 });
 configureAppearanceWallpaperReferences(() => appearanceService.referencedWallpapers());
+/** Read-only state and change events for the cloud settings page; writes stay on the functions below. */
+export const inspectAppearanceSettings = store.inspect;
+export const onAppearanceSettingsChanged = store.onChanged;
 
 export function readAppearanceSettings(): AppearanceSettings {
   return appearanceService.read();

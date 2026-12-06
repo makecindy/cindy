@@ -9,7 +9,18 @@ vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.f
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/isolated' } }));
-vi.mock('node:fs', () => ({ existsSync: () => true, readFileSync: () => '{"baseUrl":"http://127.0.0.1:3018","auth":"cindy"}' }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: () => { throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' }); },
+      existsSync: () => false,
+    },
+    existsSync: () => true, readFileSync: () => '{"baseUrl":"http://127.0.0.1:3018","auth":"cindy"}',
+  };
+});
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {
   select: () => ({ from: () => ({
@@ -291,8 +302,13 @@ describe('Chat Server cloud companions', () => {
       expect(calls('/preferences', 'GET')).toHaveLength(2);
     }
     renewed = true; finish(true); await vi.advanceTimersByTimeAsync(0);
-    expect(calls('/preferences', 'GET')).toHaveLength(4);
-    expect(calls('/preferences', 'POST')).toHaveLength(2);
+    // Once each claim succeeds, the immediate first snapshot pass also reads upload
+    // revisions. Assert each install still replays exactly once before that extra read.
+    for (const id of [botActor, other]) {
+      const requests = calls('/preferences').filter(([, , , actor]) => actor === id);
+      expect(requests.map(([, method]) => method)).toEqual(['GET', 'GET', 'POST', 'GET']);
+      expect(requests[2]?.[2]).toMatchObject({ key: 'companion.install.v1' });
+    }
     expect(activeCompanionCloud()!.installConfirmed('local-bot')).toBe(true);
     expect(activeCompanionCloud()!.installConfirmed('other-bot')).toBe(true);
   });
@@ -615,6 +631,46 @@ describe('Chat Server cloud companions', () => {
     expect(results[0]![2]).toMatchObject({ action: 'complete', continueDiscussion: false });
     expect(results[0]![2]).not.toHaveProperty('content');
     expect(results[0]![3]).toBe(botActor);
+  });
+
+  // PR #14263 / cloud-companions.md §4, unit: after the irreversible hand-off
+  // has started, a lease stop and its in-flight receipt do not change the
+  // Desktop completion payload. Existing tests only deliver without that race.
+  it('preserves direct-room completion when the canonical task accepts during cancellation', async () => {
+    const canonical = Promise.withResolvers<void>();
+    const cancellation = Promise.withResolvers<void>();
+    const trace: string[] = [];
+    host.deliverToCanonical.mockImplementation(async () => {
+      trace.push('deliver');
+      await canonical.promise;
+      return { ok: true as const };
+    });
+    fixture.handle.mockImplementation(async (route, method, body) => {
+      if (body?.action === 'heartbeat' && trace.includes('deliver')) {
+        trace.push('stop requested');
+        return { status: 409, body: { error: { code: 'STOP_REQUESTED' } } };
+      }
+      if (body?.action === 'cancel') {
+        trace.push('cancel');
+        await cancellation.promise;
+      }
+      if (body?.action === 'complete' || body?.action === 'fail') trace.push(body.action);
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(trace).toEqual(['deliver']);
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect(trace).toEqual(['deliver', 'stop requested', 'cancel']);
+    canonical.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    cancellation.resolve();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(trace).toEqual(['deliver', 'stop requested', 'cancel', 'complete']);
+    const result = calls(`/conversations/${roomId}/executions/${execution.id}`).find(([, , body]) => body?.action === 'complete');
+    expect(result?.[2]).toMatchObject({ operationId: `chat:${execution.id}:${execution.epoch}:complete`, continueDiscussion: false });
+    expect(result?.[2]).not.toHaveProperty('content');
+    expect(host.deliverToCanonical).toHaveBeenCalledOnce();
+    expect(deps.dispatch).not.toHaveBeenCalled();
   });
 
   it('claims without directRoomVersion from a server that does not offer the capability', async () => {

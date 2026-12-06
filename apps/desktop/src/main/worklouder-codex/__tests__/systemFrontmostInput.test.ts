@@ -1,5 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const childProcessMock = vi.hoisted(() => ({ execFile: vi.fn() }));
+const fsPromisesMock = vi.hoisted(() => ({ access: vi.fn() }));
+const loggerMock = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
+
+vi.mock('node:child_process', async (original) => ({
+  ...(await original<typeof import('node:child_process')>()),
+  execFile: childProcessMock.execFile,
+}));
+
+vi.mock('node:fs/promises', async (original) => ({
+  ...(await original<typeof import('node:fs/promises')>()),
+  access: fsPromisesMock.access,
+}));
+
+vi.mock('../../logger.js', () => ({
+  createLogger: () => loggerMock,
+}));
+
 import { joystickScrollSpeed } from '../../../shared/workLouderCodexScroll.js';
 import {
   WINDOWS_WHEEL_DELTA,
@@ -205,5 +223,97 @@ describe('createWorkLouderCodexSystemFrontmostInput', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // Production entry: createWorkLouderCodexSystemFrontmostInput default Linux runner (postKey & postScroll).
+  // Basis: external binaries on Linux must only run from fixed absolute paths, never via PATH lookup.
+  // Gap: existing tests injected a fake runner and never exercised the Linux xdotool execution path.
+  // Minimal failing input: Linux platform with composer.submit or scroll action when xdotool is at /bin/xdotool or absent.
+  // Tier: unit (child_process.execFile & fs/promises.access mocked; never spawns xdotool).
+  describe('Linux xdotool fixed-path resolution', () => {
+    const originalPlatform = process.platform;
+
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      childProcessMock.execFile.mockReset();
+      fsPromisesMock.access.mockReset();
+      loggerMock.warn.mockReset();
+      childProcessMock.execFile.mockImplementation(
+        (
+          _file: string,
+          _args: string[],
+          _options: unknown,
+          callback: (error: Error | null, stdout: string, stderr: string) => void,
+        ) => {
+          callback(null, '', '');
+        },
+      );
+    });
+
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    });
+
+    it.each([
+      {
+        label: 'Return key uses /usr/bin/xdotool',
+        availablePath: '/usr/bin/xdotool',
+        action: { type: 'command', commandId: 'composer.submit' } as const,
+        expectedArgs: ['key', 'Return'],
+      },
+      {
+        label: 'scroll uses /bin/xdotool when /usr/bin/xdotool is absent',
+        availablePath: '/bin/xdotool',
+        action: { type: 'scroll', direction: 'down', intensity: 1 } as const,
+        expectedArgs: ['click', '--repeat', expect.any(String), '5'],
+      },
+    ])('$label', async ({ availablePath, action, expectedArgs }) => {
+      fsPromisesMock.access.mockImplementation(async (candidate: string) => {
+        if (candidate !== availablePath) {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        }
+      });
+
+      const input = createWorkLouderCodexSystemFrontmostInput({ now: () => 1_000 });
+      try {
+        expect(input.handle(action)).toBe(true);
+        if (action.type === 'scroll') input.handle({ type: 'scroll-stop' });
+        await vi.waitFor(() => {
+          expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+        });
+        expect(childProcessMock.execFile.mock.calls[0]?.[0]).toBe(availablePath);
+        expect(childProcessMock.execFile.mock.calls[0]?.[1]).toEqual(expectedArgs);
+      } finally {
+        input.handle({ type: 'scroll-stop' });
+      }
+    });
+
+    it.each([
+      {
+        label: 'Return key',
+        action: { type: 'command', commandId: 'composer.submit' } as const,
+      },
+      {
+        label: 'scroll',
+        action: { type: 'scroll', direction: 'up', intensity: 1 } as const,
+      },
+    ])('reports unavailable and refuses PATH lookup for $label when fixed xdotool paths are missing', async ({ action }) => {
+      fsPromisesMock.access.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+
+      const input = createWorkLouderCodexSystemFrontmostInput({ now: () => 1_000 });
+      try {
+        expect(input.handle(action)).toBe(true);
+        if (action.type === 'scroll') input.handle({ type: 'scroll-stop' });
+        await vi.waitFor(() => {
+          expect(loggerMock.warn).toHaveBeenCalledTimes(1);
+        });
+        expect(childProcessMock.execFile).not.toHaveBeenCalled();
+        expect(String((loggerMock.warn.mock.calls[0]?.[1] as { error?: string } | undefined)?.error ?? '')).toMatch(
+          /xdotool.*unavailable|not found/i,
+        );
+      } finally {
+        input.handle({ type: 'scroll-stop' });
+      }
+    });
   });
 });

@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { CatalogDeviceScope, type CatalogDeviceControl } from '@/features/plugin/useCatalogDevice';
 import { useSkillhubTarget } from './SkillhubTargetContext';
 /**
@@ -130,7 +131,9 @@ export function SkillhubHomeContent({
   const target = useSkillhubTarget();
   const navigate = useNavigate();
   const [initialSearch] = useSearchParams();
-  const { skills, projects, bootstrapped, syncResults } = useSkillhub();
+  const { skills, sources, error, loading, projects, bootstrapped, syncResults } = useSkillhub();
+  const scanErrors = (sources ?? []).flatMap((source) => source.status.state === 'error'
+    ? [`${source.projectRoot || source.path}\n${source.status.message}`.trim()] : []);
   const { catalogTab, query, setCatalogTab, setQuery } = useSkillhubHomeNavigation(navigationLocation);
   const normalizedQuery = query.trim().toLocaleLowerCase();
 
@@ -348,6 +351,18 @@ export function SkillhubHomeContent({
                 {deviceControl && <CatalogTargetControls computer={deviceControl} />}
               </div>
               {notice}
+              {!target && catalogTab === 'local' && (error || scanErrors.length > 0) && (
+                <ErrorNotice
+                  role="alert"
+                  message={t(error ? 'skillhub.home.scanFailed' : 'skillhub.home.scanIncomplete')}
+                  details={error || scanErrors.join('\n\n')}
+                  actions={(
+                    <Button size="sm" variant="secondary" disabled={loading} onClick={() => void refreshSkillhub()}>
+                      {t('skillhub.unifiedDetail.retry')}
+                    </Button>
+                  )}
+                />
+              )}
             </header>
 
             <div className="flex min-w-0 flex-col gap-3" data-catalog-region="filters">
@@ -356,6 +371,8 @@ export function SkillhubHomeContent({
                   className="skill-catalog-source-tabs min-w-0"
                   role="radiogroup"
                   aria-label={t('skillhub.home.catalogFiltersAria')}
+                  // Underline-styled tabs keep an explicit size; density presets would detach the
+                  // underline from the divider (DESIGN.md §4 Tabs).
                   height={40}
                   optionHeight={40}
                   optionClassName="px-1 text-13"
@@ -409,11 +426,11 @@ export function SkillhubHomeContent({
                       >
                         <div className="flex items-center gap-2">
                           <div className="size-9 shrink-0 animate-pulse rounded-xl bg-[var(--cmd-palette-item-hover)] opacity-60" />
-                          <div className="h-3.5 w-2/3 animate-pulse rounded bg-[var(--cmd-palette-item-hover)] opacity-60" />
+                          <div className="h-3.5 w-2/3 animate-pulse rounded-full bg-[var(--cmd-palette-item-hover)] opacity-60" />
                         </div>
-                        <div className="h-3 w-full animate-pulse rounded bg-[var(--cmd-palette-item-hover)] opacity-40" />
-                        <div className="h-3 w-4/5 animate-pulse rounded bg-[var(--cmd-palette-item-hover)] opacity-40" />
-                        <div className="mt-auto h-3 w-1/3 animate-pulse rounded bg-[var(--cmd-palette-item-hover)] opacity-40" />
+                        <div className="h-3 w-full animate-pulse rounded-full bg-[var(--cmd-palette-item-hover)] opacity-40" />
+                        <div className="h-3 w-4/5 animate-pulse rounded-full bg-[var(--cmd-palette-item-hover)] opacity-40" />
+                        <div className="mt-auto h-3 w-1/3 animate-pulse rounded-full bg-[var(--cmd-palette-item-hover)] opacity-40" />
                       </div>
                     ))}
                   </div>

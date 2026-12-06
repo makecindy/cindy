@@ -1,9 +1,13 @@
+import { clearGlmFlashDiscovery, GLM_REALTIME_FLASH, hasGlmFlashDiscovery, isGlmApiBase, isGlmPresetRoute } from '../../shared/glmRealtimeDiscovery.js';
+import { createGlmFlashProbeBatch } from '../voice-conversation/glmFlashProbe.js';
+import { realtimeHeaders } from '../voice-conversation/realtimeProtocol.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import type { ProviderListOptions } from '../maker-host/provider-service.js';
 import type { ProviderPickerVisibilityScope } from '../maker-host/model-visibility-mirror.js';
 import { isGeminiChatEndpoint } from '../../shared/geminiApiConnection.js';
 import { bindGeminiImageConnection, geminiImageConnectionId } from '../maker-host/gemini-image-connection.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { withoutProviderHeaderCredentials } from '../maker-host/provider-public-view.js';
 import { withAvailabilityPolicyMutation } from '../device-link/providerShareAvailabilityPolicy.js';
@@ -12,7 +16,10 @@ import { buildModelsFetchRequest } from '../maker-host/provider-model-fetch.js';
 import { randomUUID } from 'node:crypto';
 import { getProviderRouteCredentialRevision } from '../maker-host/provider-route.js';
 import { appendSpeechModels, missingSpeechReference } from '../../shared/speechProviderSetup.js';
-import { setProviderPresentation, retainProviderPresentationAfterAuthChange } from '../maker-host/provider-presentation-store.js';
+import { cloudManagementExecution } from '../host-settings/managementCalls.js';
+import { presentManagementDeviceCode } from '../host-settings/managementAuthorization.js';
+import { isProviderConnectionIcon, isProviderConnectionImage } from '@cindy/model-providers/branding';
+import { readProviderConnectionIcons, readProviderPresentation, setProviderConnectionIcon, setProviderPresentation, retainProviderPresentationAfterAuthChange } from '../maker-host/provider-presentation-store.js';
 import type { DeploymentDetectionResult } from '../../shared/providerDetection.js';
 import { pruneProviderGroupBindings } from '../provider-group/bindings.desktop.js';
 import { writeProviderGroup } from '../provider-group/store.js';
@@ -66,6 +73,10 @@ import type {
   ModelPriceOverrideView,
 } from '../../shared/modelPriceOverride.js';
 import type { MoneyCurrency } from '../../shared/regionalMoney.js';
+import {
+  MAX_MODEL_COMPACTION_PCT,
+  MIN_MODEL_COMPACTION_PCT,
+} from '../../shared/modelContextLimit.js';
 import {
   MAX_PROVIDER_ORDER_ID_LENGTH,
   MAX_PROVIDER_ORDER_ITEMS,
@@ -323,6 +334,7 @@ function oauthRuntimeEndpointSignature(config: CustomProviderConfig | null): str
 export interface ProviderHandlerDeps {
   /** Test seam: production reads known locations on this desktop, never renderer paths. */
   localProviderSourceContext?: () => LocalSourceContext;
+  registerCloudCredentialReplacement?(handler: import('./ipcHandlerRegistry.js').IpcHandler): void;
   /**
    * 当前供应商视图（含实时连接状态）；见 createDesktopProviderService。
    *
@@ -372,6 +384,7 @@ export interface ProviderHandlerDeps {
   setProviderOrder(providerIds: readonly string[]): boolean;
   /** Persisted Settings display order, returned as metadata without reordering ProviderView[]. */
   getProviderOrder(): string[];
+  stageClearProviderOrder(providerId: string): () => boolean;
   /** 目录 presets 段（生产 = () => getActiveCatalog().presets ?? []）。 */
   listPresets(): ProviderPreset[];
   /** Current Registry and presets for classifying freshly discovered custom models. */
@@ -379,7 +392,8 @@ export interface ProviderHandlerDeps {
   /** 测试连接（生产 = testProviderConnection；单测注入 stub 不联网）。 */
   testConnection(input: ProviderTestInput, signal?: AbortSignal): Promise<ProviderTestResult>;
   /** 账户余额查询（生产 = readProviderAccountUsage；单测注入 stub 不联网）。 */
-  accountUsage(input: ProviderAccountUsageRequest): Promise<ProviderAccountUsageResult>;
+  bailianQuotaConnection?(providerId: string, action: 'connect' | 'confirm' | 'disconnect', confirmationId?: string): Promise<ProviderAccountUsageResult>;
+  accountUsage(input: ProviderAccountUsageRequest, allowLocalBailian?: boolean): Promise<ProviderAccountUsageResult>;
   /** 获取模型列表（生产 = fetchProviderModels；单测注入 stub 不联网）。 */
   fetchModels(spec: ProviderModelsFetchSpec): Promise<ProviderModelsFetchResult>;
   /** Main's native file picker; no renderer-supplied paths or file contents. */
@@ -476,7 +490,7 @@ export interface ProviderHandlerDeps {
   readSavedProviderRoute(
     providerId: string,
     agent: AgentKind,
-  ): { baseUrl: string; modelsUrl: string | null } | null;
+  ): { baseUrl: string; modelsUrl: string | null; catalogPresetId?: string } | null;
   /**
    * 本机 agent CLI 安装 / 登录态扫描(生产 = scanLocalCliAuth(createLocalCliScanDeps());
    * 单测注入 stub 不碰真实 home)。只 stat 不读内容(规则 23)。
@@ -493,6 +507,7 @@ export interface ProviderHandlerDeps {
   setProviderHidden?(providerId: string, hidden: boolean): void;
   getHiddenProviders?(): Record<string, boolean>;
   listRemoteProviders?(deviceId: string): Promise<ProviderView[]>;
+  listRemotePluginEngines?(deviceId: string): Promise<readonly { providerId: string }[]>;
   /** Per-provider opt-in for remote Agent use; absent means disabled. */
   getRemoteProviderInvocationEnabled?(providerId: string): boolean;
   setRemoteProviderInvocationEnabled?(providerId: string, enabled: boolean): void | Promise<void>;
@@ -536,6 +551,7 @@ export interface ProviderHandlerDeps {
    * 可选 —— 未注入(单测最小桩)时对应 handler 报 INTERNAL 而不是静默成功。
    */
   readCodexContextWindowInfo?(target: ModelPriceOverrideTarget, sessionId?: string): Promise<CodexContextWindowInfo | null>;
+  readModelContextLimits?(): Record<string, number>;
   readModelContextLimit?(target: ModelPriceOverrideTarget): ModelContextLimitView;
   readModelImageInputOverride?(target: ModelPriceOverrideTarget): boolean | null;
   writeModelImageInputOverride?(targets: readonly ModelPriceOverrideTarget[], value: boolean | null): Promise<void>;
@@ -698,6 +714,9 @@ function parseModelsFetchInput(input: unknown): ProviderModelsFetchSpec | null {
     ...(spec.redirect === 'error' ? { redirect: 'error' as const } : {}),
     apiKey: (spec.apiKey as string | null | undefined) ?? null,
     headers: spec.headers as Record<string, string> | undefined,
+    ...(typeof spec.catalogPresetId === 'string' && /^[a-z0-9-]{1,80}$/.test(spec.catalogPresetId)
+      ? { catalogPresetId: spec.catalogPresetId } : {}),
+    ...(typeof spec.refreshBatch === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(spec.refreshBatch) ? { refreshBatch: spec.refreshBatch } : {}),
     ...(typeof spec.savedProviderId === 'string' ? { savedProviderId: spec.savedProviderId } : {}),
     ...(typeof spec.wireProtocol === 'string'
       ? { wireProtocol: spec.wireProtocol as ProviderModelsFetchSpec['wireProtocol'] }
@@ -728,6 +747,7 @@ export function registerProviderHandlers(
   registry: IpcHandlerRegistry,
   deps: ProviderHandlerDeps,
 ) {
+  const probeGlmFlash = createGlmFlashProbeBatch();
   const modelDiscoveryRequests = new Map<string, symbol>();
   // The dispatch revision is intentionally Codex-specific for config-only edits.
   // Keep a discovery-only stamp for other runtimes, including edit-away/edit-back.
@@ -771,7 +791,7 @@ export function registerProviderHandlers(
           const storedKey = previous ? deps.readCustomProviderKeyForMutation(config.id, agent as AgentKind) : null;
           const storedHeaders = previous ? deps.readCustomProviderHeadersForMutation(config.id, agent as AgentKind) : null;
           const request = buildModelsFetchRequest({ agent: agent as AgentKind,
-            baseUrl: runtime.baseUrl, modelsUrl: runtime.modelsUrl,
+            baseUrl: runtime.baseUrl, modelsUrl: runtime.modelsUrl, catalogPresetId: runtime.catalogPresetId,
             wireProtocol: runtime.wireProtocol, authMethod: config.auth?.method ?? 'apiKey',
             apiKey: keys[agent] ?? (typeof storedKey === 'string' ? storedKey : undefined),
             // Saving replaces the complete secret header map; omitted old keys
@@ -809,7 +829,13 @@ export function registerProviderHandlers(
         const listedUpstream = sameContext && ((proven && submittedListed === true) || (priorModel?.listedUpstream === true
           && JSON.stringify(priorModel.route ?? null) === JSON.stringify(model.route ?? null)));
         // A stale renderer cannot restore a source invalidated by another edit/request.
-        return { ...rest, ...((accepted ? source : old) ? { discoveredSource: accepted ? source : old } : {}),
+        // Reusing a row after a GLM key or route edit requires evidence for the
+        // new credentials. A stale Settings save cannot re-enable a denied row.
+        const glmRow = model.id === GLM_REALTIME_FLASH && (isGlmApiBase(runtime.baseUrl) || isGlmPresetRoute(runtime.baseUrl, runtime.catalogPresetId)
+          || (prior && (isGlmApiBase(prior.baseUrl) || isGlmPresetRoute(prior.baseUrl, prior.catalogPresetId))));
+        const savedModel = glmRow && !(accepted && signatures.length) && !hasGlmFlashDiscovery(priorModel)
+          ? clearGlmFlashDiscovery(rest) : rest;
+        return { ...savedModel, ...((accepted ? source : old) ? { discoveredSource: accepted ? source : old } : {}),
           ...(listedUpstream ? { listedUpstream: true as const } : {}),
           // The absence receipt is never inherited: only the refresh that observed it may set it.
           ...(listedUpstream && proven && submittedMissing === true ? { missingUpstream: true as const } : {}) };
@@ -1865,21 +1891,49 @@ export function registerProviderHandlers(
     if (provider.source === 'organization') {
       throwIpcError('PERMISSION_DENIED', 'Enterprise connections are managed by your organization');
     }
-    if (value.action === 'rename' && typeof value.name === 'string' && value.name.trim() && value.name.length <= 128) {
+    if (value.action === 'rename' || value.action === 'appearance') {
+      const name = typeof value.name === 'string' ? value.name.trim() : undefined;
+      const icon = value.icon;
+      if ((value.name !== undefined || value.action === 'rename') && (!name || name.length > 128)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid provider name');
+      }
+      if (value.action === 'appearance' && provider.source !== 'user' || icon !== undefined &&
+          (value.action !== 'appearance' || icon !== null && !isProviderConnectionIcon(icon) && !isProviderConnectionImage(icon))) {
+        throwIpcError('INVALID_PARAMS', 'Invalid connection artwork');
+      }
       if (provider.source === 'builtin') {
-        await setProviderPresentation(providerId, { name: value.name });
+        await setProviderPresentation(providerId, { name });
       } else {
         const id = storedCustomProviderId(providerId);
-        const name = value.name.trim();
         await withProviderConfigMutation(id, async () => {
           assertOptionalRequestedOwner(value);
           const current = await getCustomProvider(id);
           assertOptionalRequestedOwner(value);
-          if (!current || !await updateCustomProvider(id, { ...current, name })) throwIpcError('NOT_FOUND', 'Provider not found');
+          if (!current) throwIpcError('NOT_FOUND', 'Provider not found');
+          const icons = icon === undefined ? {} : readProviderConnectionIcons();
+          const previousIcon = Object.hasOwn(icons, providerId) ? icons[providerId] : null;
+          if (icon !== undefined) await setProviderConnectionIcon(providerId, icon);
+          if (!name || current.name === name) return;
+          try {
+            assertOptionalRequestedOwner(value);
+            if (!await updateCustomProvider(id, { ...current, name })) throwIpcError('NOT_FOUND', 'Provider not found');
+          } catch (error) {
+            assertOptionalRequestedOwner(value);
+            if (icon !== undefined) await setProviderConnectionIcon(providerId, previousIcon ?? null);
+            throw error;
+          }
           assertOptionalRequestedOwner(value);
+          if (provider.auth?.method === 'oauth') {
+            await setProviderPresentation(providerId, { name }).catch(() => {
+              log.warn('Failed to record OAuth provider presentation name', { providerId });
+            });
+            assertOptionalRequestedOwner(value);
+          }
           await refreshCatalogAfterCommit();
         });
       }
+    } else if (value.action === 'resetName' && provider.source === 'builtin') {
+      await setProviderPresentation(providerId, { name: null });
     } else if (value.action === 'remove' && provider.source === 'builtin') {
       if (provider.connected) throwIpcError('INVALID_PARAMS', 'Disconnect the provider first');
       await setProviderPresentation(providerId, { removed: true });
@@ -1922,22 +1976,25 @@ export function registerProviderHandlers(
     ) {
       throwIpcError('INVALID_PARAMS', 'providerIds must be a bounded unique non-empty string[]');
     }
-    assertRequestedProviderOwner(requestedDataOwnerId as string | null, requestedOwnerGeneration);
-    const catalogIds = new Set(deps.listProviderIds());
-    const requestedIds = ids as string[];
-    if (requestedIds.some((id) => !catalogIds.has(id))) {
-      throwIpcError('INVALID_PARAMS', 'providerIds must belong to the current provider catalog');
-    }
-    try {
-      const changed = deps.setProviderOrder(requestedIds);
-      if (changed) deps.broadcastChanged();
-    } catch (err) {
-      log.warn('provider display order persist failed', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-      throwIpcError('INTERNAL', 'failed to persist provider order');
-    }
-    return { ok: true };
+    // Validate against the refreshed catalog if a deletion is already in progress.
+    return enqueueDisableWrite(() => {
+      assertRequestedProviderOwner(requestedDataOwnerId as string | null, requestedOwnerGeneration);
+      const catalogIds = new Set(deps.listProviderIds());
+      const requestedIds = ids as string[];
+      if (requestedIds.some((id) => !catalogIds.has(id))) {
+        throwIpcError('INVALID_PARAMS', 'providerIds must belong to the current provider catalog');
+      }
+      try {
+        const changed = deps.setProviderOrder(requestedIds);
+        if (changed) deps.broadcastChanged();
+      } catch (err) {
+        log.warn('provider display order persist failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        throwIpcError('INTERNAL', 'failed to persist provider order');
+      }
+      return { ok: true };
+    });
   };
   registry.handle(MAKER_INVOKE.PROVIDER_ORDER_SET, (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);
@@ -2024,6 +2081,16 @@ export function registerProviderHandlers(
       if (!provider) throwIpcError('INVALID_PARAMS', `unknown providerId "${providerId}"`);
       return provider;
     };
+    const requireCatalogProviderOrRemotePlugin = async (providerId: string): Promise<void> => {
+      if (typeof i.remoteDeviceId === 'string' && pluginEngineKeyFromProviderId(providerId)) {
+        const engines = await deps.listRemotePluginEngines?.(i.remoteDeviceId) ?? [];
+        if (!engines.some((engine) => engine.providerId === providerId)) {
+          throwIpcError('INVALID_PARAMS', `unknown providerId "${providerId}"`);
+        }
+        return;
+      }
+      await requireCatalogProvider(providerId);
+    };
     // 落盘异常统一转结构化 INTERNAL:userData 只读 / 磁盘满等原始 fs 错误可能带内部
     // 绝对路径,不过 IPC 边界;原文只进 main 日志(PR #744 review 第五轮)。
     const persist = (write: () => void): void => {
@@ -2065,7 +2132,7 @@ export function registerProviderHandlers(
         // 隐藏只改陈列:与停用同一串行队列、同样的目录成员校验(只在写入方向),
         // 取消隐藏是删条目,目录漂移后也要能清掉。
         if (!deps.setProviderHidden) throwIpcError('INTERNAL', 'provider visibility is not wired');
-        if (i.hidden) await requireCatalogProvider(i.providerId as string);
+        if (i.hidden) await requireCatalogProviderOrRemotePlugin(i.providerId as string);
         assertSameOwner();
         persist(() => deps.setProviderHidden?.(disableKey, i.hidden as boolean));
         deps.broadcastChanged();
@@ -2097,7 +2164,7 @@ export function registerProviderHandlers(
           deps.setModelsDisabled(i.providerId as string, modelIds, i.disabled as boolean),
         );
       } else {
-        if (i.disabled) await requireCatalogProvider(i.providerId as string);
+        if (i.disabled) await requireCatalogProviderOrRemotePlugin(i.providerId as string);
         assertSameOwner();
         persist(() => deps.setProviderDisabled(disableKey, i.disabled as boolean));
       }
@@ -2432,8 +2499,17 @@ export function registerProviderHandlers(
   const modelSettingsSetCompaction = async (input: unknown, pctInput: unknown, ownerInput: unknown) => {
       assertContextOwner(ownerInput);
       const targets = parseContextTargets(input);
-      if (pctInput !== null && (typeof pctInput !== 'number' || !Number.isInteger(pctInput) || pctInput < 50 || pctInput > 90)) {
-        throwIpcError('INVALID_PARAMS', 'compaction percentage must be 50–90 or null');
+      if (
+        pctInput !== null &&
+        (typeof pctInput !== 'number' ||
+          !Number.isInteger(pctInput) ||
+          pctInput < MIN_MODEL_COMPACTION_PCT ||
+          pctInput > MAX_MODEL_COMPACTION_PCT)
+      ) {
+        throwIpcError(
+          'INVALID_PARAMS',
+          `compaction percentage must be ${MIN_MODEL_COMPACTION_PCT}–${MAX_MODEL_COMPACTION_PCT} or null`,
+        );
       }
       if (!deps.writeModelCompaction) throwIpcError('INTERNAL', 'model compaction settings unavailable');
       const ownerAtIngress = captureProviderOwnerSession();
@@ -2858,6 +2934,17 @@ export function registerProviderHandlers(
       }
     });
   }
+  // Credential-only cloud edits retain the latest configuration inside the native queue.
+  deps.registerCloudCredentialReplacement?.(async (event, providerId, keys) => {
+    assertTrustedProviderMutationSender(event);
+    const id = storedCustomProviderId(requireProviderId(providerId));
+    const current = await getCustomProvider(id);
+    if (!current || current.auth?.method === 'oauth') throwIpcError('INVALID_PARAMS', 'API-key connection required');
+    return updateProviderFromInput(event, current, keys, { source: 'manual-settings' }, latest => {
+      if (latest.auth?.method === 'oauth') throwIpcError('INVALID_PARAMS', 'connection changed');
+      return latest;
+    });
+  });
   registry.handle(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, (event, input, keys, options) =>
     updateProviderFromInput(event, input, keys, options),
   );
@@ -2912,6 +2999,7 @@ export function registerProviderHandlers(
           let restoreOAuthCredentials: (() => boolean) | null = null;
           let restoreDisableOverrides: (() => boolean) | null = null;
           let restorePriceOverrides: (() => boolean) | null = null;
+          let restoreOrder: (() => boolean) | null = null;
           let restoreCompactionOverrides: (() => boolean) | null = null;
           // 整个删除事务(清 override → 删凭证 → 删配置 → 刷目录)在 disable 写队列**内**
           // 执行,持队列直到 afterChange 刷完 active-catalog:只把清理入队的话,清理落盘
@@ -2949,21 +3037,24 @@ export function registerProviderHandlers(
               restoreCompactionOverrides =
                 deps.stageClearProviderModelCompaction?.(runtimeProviderId) ?? null;
               assertProviderMutationOwner(ownerAtIngress);
+              if (previous) restoreOrder = deps.stageClearProviderOrder(runtimeProviderId);
               restoreOAuthCredentials = deps.removeOAuthCredentials(providerId);
               if (!restoreOAuthCredentials) {
                 throwIpcError('INTERNAL', 'failed to remove existing OAuth credentials');
               }
               await deleteCustomProvider(providerId);
+              restoreOrder = null; // The deletion is committed, even if the owner changed.
               if (providerId === MANAGED_OLLAMA_PROVIDER_ID) notifyManagedOllamaRemoved();
               assertProviderMutationOwner(ownerAtIngress);
             } catch (err) {
+              const orderRestored = !restoreOrder || restoreOrder();
               assertProviderMutationOwner(ownerAtIngress);
               const overridesRestored = !restoreDisableOverrides || restoreDisableOverrides();
               const pricesRestored = !restorePriceOverrides || restorePriceOverrides();
               const compactionRestored = !restoreCompactionOverrides || restoreCompactionOverrides();
               const oauthRestored = !restoreOAuthCredentials || restoreOAuthCredentials();
               const credentialsRestored = restoreProviderCredentials(providerId, credentialSnapshots);
-              if (!oauthRestored || !credentialsRestored || !overridesRestored || !pricesRestored || !compactionRestored) {
+              if (!oauthRestored || !credentialsRestored || !overridesRestored || !pricesRestored || !compactionRestored || !orderRestored) {
                 commitRouteMutation();
                 throwIpcError(
                   'INTERNAL',
@@ -2993,6 +3084,25 @@ export function registerProviderHandlers(
                   error: removed.error ?? 'remove_failed',
                 });
               }
+            }
+            if (Object.hasOwn(readProviderConnectionIcons(), runtimeProviderId)) {
+              await setProviderConnectionIcon(runtimeProviderId, null).catch(() => {
+                log.warn('Failed to clear connection icon after provider deletion', { providerId });
+              });
+              assertProviderMutationOwner(ownerAtIngress);
+            }
+            // 展示配置损坏或不可读时只记录，不能阻断删除后的目录刷新与供应商组清理。
+            let hasCustomName = false;
+            try {
+              hasCustomName = readProviderPresentation(runtimeProviderId, { allowSideEffects: false }).name !== undefined;
+            } catch {
+              log.warn('Failed to read presentation name after provider deletion', { providerId });
+            }
+            if (hasCustomName) {
+              await setProviderPresentation(runtimeProviderId, { name: null }).catch(() => {
+                log.warn('Failed to clear presentation name after provider deletion', { providerId });
+              });
+              assertProviderMutationOwner(ownerAtIngress);
             }
             // 在队列内尝试刷新目录；刷新失败不撤销已经提交的删除。
             // 凭证/override 的恢复只覆盖删除本身失败的场景。
@@ -3036,12 +3146,25 @@ export function registerProviderHandlers(
     async () => ({ presets: deps.listPresets(), modelRegistry: deps.getModelCatalog().modelRegistry }),
   );
 
+  if (deps.bailianQuotaConnection) registry.handle(MAKER_INVOKE.PROVIDER_BAILIAN_QUOTA_CONNECTION, async (event, input: unknown) => {
+    if (deps.isTrustedSender?.(event) !== true) throwIpcError('PERMISSION_DENIED', 'local renderer required');
+    assertTrustedProviderMutationSender(event);
+    const data = input as { providerId?: unknown; action?: unknown; confirmationId?: unknown } | null;
+    if (typeof data?.providerId !== 'string' || !data.providerId || data.providerId.length > 256 || (data.action !== 'connect' && data.action !== 'confirm' && data.action !== 'disconnect')) {
+      throwIpcError('INVALID_PARAMS', 'invalid Bailian quota connection input');
+    }
+    if (data.action === 'confirm' && (typeof data.confirmationId !== 'string' || !/^[0-9a-f-]{36}$/.test(data.confirmationId))) {
+      throwIpcError('INVALID_PARAMS', 'invalid Bailian quota confirmation');
+    }
+    return deps.bailianQuotaConnection!(data.providerId, data.action, data.action === 'confirm' ? data.confirmationId as string : undefined);
+  });
+
   // 账户余额查询：查询型结构化返回（同 test-connection 例外条款）；仅网络/上游失败在结果 error 里，不抛。
   registry.handle(MAKER_INVOKE.PROVIDER_ACCOUNT_USAGE, async (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);
     const parsed = parseAccountUsageInput(input);
     if (!parsed) throwIpcError('INVALID_PARAMS', 'invalid account-usage input');
-    return deps.accountUsage(parsed);
+    return deps.accountUsage(parsed, deps.isTrustedSender?.(event) === true);
   });
 
   // 测试连接：查询型结构化返回（规则 13 例外条款——renderer 需要 code 渲染分类文案）。
@@ -3133,14 +3256,17 @@ export function registerProviderHandlers(
     // Authorization 等厂商私密头越过 main-only 边界发到任意地址)。因此先按 savedProviderId
     // 读已存端点,把请求目标**钉回已存 baseUrl/modelsUrl**(完全从已存配置构造目标),
     // 再合并密文头;已存路由不存在(供应商已删 / 无该 runtime)则不合并密文头,按无头降级。
+    let allowGlmProbe = !parsed.savedProviderId && (!parsed.catalogPresetId || parsed.catalogPresetId === 'zhipu-glm-cn');
     if (parsed.savedProviderId) {
-      let savedRoute: { baseUrl: string; modelsUrl: string | null } | null = null;
+      let savedRoute: { baseUrl: string; modelsUrl: string | null; catalogPresetId?: string } | null = null;
       try {
         savedRoute = deps.readSavedProviderRoute(parsed.savedProviderId, parsed.agent);
       } catch {
         savedRoute = null;
       }
       if (savedRoute) {
+        parsed.catalogPresetId = savedRoute.catalogPresetId;
+        allowGlmProbe = !savedRoute.catalogPresetId || savedRoute.catalogPresetId === 'zhipu-glm-cn';
         parsed.baseUrl = savedRoute.baseUrl;
         parsed.modelsUrl = savedRoute.modelsUrl;
         let storedHeaders: Record<string, string> | null = null;
@@ -3171,6 +3297,11 @@ export function registerProviderHandlers(
       && modelDiscoveryRequests.get(requestKey) === generation
       && (!id || (getProviderRouteCredentialRevision(id) === revision
         && modelSourceConfigGenerations.get(id) === configGeneration));
+    if (allowGlmProbe && parsed.authMethod === 'apiKey' && parsed.apiKey?.trim() && (isGlmApiBase(parsed.baseUrl) || isGlmPresetRoute(parsed.baseUrl, parsed.catalogPresetId))) {
+      const headers = realtimeHeaders(parsed.apiKey.trim(), parsed.catalogPresetId === 'zhipu-glm-cn' ? undefined : parsed.headers);
+      const batch = parsed.refreshBatch ? JSON.stringify([owner, id, revision, parsed.refreshBatch]) : undefined;
+      parsed.probeGlmFlash = () => current() ? probeGlmFlash(headers, current, batch) : Promise.resolve('unknown');
+    }
     let result = await deps.fetchModels(parsed);
     const knownGateway = id && (deps.getModelCatalog().providers ?? []).some(provider =>
       provider.id === runtimeCustomProviderId(id) && Object.values(provider.models).some(models =>
@@ -3276,7 +3407,9 @@ export function registerProviderHandlers(
       }
       const { ownerId, method } = requireProviderOAuthLoginOptions(rawOptions);
       const sender = providerOAuthRendererSender(event);
-      if (method === 'device' && !ownerId)
+      // A cloud settings page shows the device code on the controlling computer instead.
+      const management = cloudManagementExecution();
+      if (method === 'device' && !ownerId && !management)
         throwIpcError('INVALID_PARAMS', 'device login requires an initiating window');
       if (ownerId && !sender) {
         throwIpcError('INVALID_PARAMS', 'ownerId requires an Electron sender');
@@ -3314,6 +3447,7 @@ export function registerProviderHandlers(
             });
           } catch { /* A closed renderer must not interrupt credential cleanup. */ }
         }, method, (code) => {
+          if (management && isCurrent()) presentManagementDeviceCode(code);
           if (!ownerId || !sender || !isCurrent()) return;
           try {
             sender.send?.(MAKER_PUSH.PROVIDER_OAUTH_PROGRESS, {
@@ -3514,7 +3648,8 @@ export function registerProviderHandlers(
       }
     },
   );
-  return { list: modelSettingsList, presentation: modelSettingsPresentation, order: modelSettingsOrder, visibility: modelSettingsVisibility, getPrice: modelSettingsGetPrice, setPrice: modelSettingsSetPrice, resetPrice: modelSettingsResetPrice, getImageInput: modelSettingsGetImageInput, setImageInput: modelSettingsSetImageInput, getContext: modelSettingsGetContext, setCompaction: modelSettingsSetCompaction, setContext: modelSettingsSetContext, resetContext: modelSettingsResetContext, rediscover: modelSettingsRediscover,
+  return { readContextLimits: deps.readModelContextLimits ?? (() => ({})), list: modelSettingsList, presentation: modelSettingsPresentation, order: modelSettingsOrder, visibility: modelSettingsVisibility, getPrice: modelSettingsGetPrice, setPrice: modelSettingsSetPrice, resetPrice: modelSettingsResetPrice, getImageInput: modelSettingsGetImageInput, setImageInput: modelSettingsSetImageInput, getContext: modelSettingsGetContext, setCompaction: modelSettingsSetCompaction, setContext: modelSettingsSetContext, resetContext: modelSettingsResetContext, rediscover: modelSettingsRediscover,
+    broadcastChanged: () => deps.broadcastChanged(),
     owner: () => { const owner = captureProviderOwnerSession(); return { dataOwnerId: owner?.dataOwnerId ?? null, ownerGeneration: owner?.generation ?? 0 }; },
     connections: {
       presets: () => deps.listPresets(),

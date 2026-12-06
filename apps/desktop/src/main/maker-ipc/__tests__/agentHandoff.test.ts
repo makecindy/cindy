@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  ACP_HANDOFF_MAX_UTF8_BYTES,
   buildForkOriginHandoff,
   composeForkOriginHandoff,
   buildHandoff,
+  buildUserReplayHandoff,
   buildHandoffText,
   createAgentHandoffPendingRegistry,
   describeHandoffUserSource,
@@ -107,6 +109,18 @@ describe('extractAgentIslandPromptText', () => {
       extractAgentIslandPromptText(JSON.stringify({ text: 'hello', images: [], files: [] })),
     ).toBe('hello');
     expect(extractAgentIslandPromptText({ text: 'hello', images: [], files: [] })).toBe('hello');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：extractAgentIslandPromptText 的灵动岛预览正文；合成触发指令不得透出到岛上。
+  // - Bug 依据：群聊唤醒伙伴的 [UI_ACTION_TRIGGER] 英文提示直接进入灵动岛并被截断展示。
+  // - 缺口：既有测试只测普通文本与 JSON 信封，未覆盖合成触发前缀过滤。
+  // - 最小失败输入：带 [UI_ACTION_TRIGGER] 前缀的纯文本和 stringifyUserContent 信封；tier=unit。
+  it('suppresses synthetic trigger prompts in plain strings and user content envelopes', () => {
+    const trigger = '[UI_ACTION_TRIGGER]You are participating as yourself in a Cindy group chat.';
+    expect(extractAgentIslandPromptText(trigger)).toBeNull();
+    expect(extractAgentIslandPromptText(JSON.stringify({ text: trigger, images: [], files: [] }))).toBeNull();
+    expect(extractAgentIslandPromptText({ text: trigger, images: [], files: [] })).toBeNull();
   });
 });
 
@@ -258,6 +272,25 @@ describe('buildHandoffText', () => {
     })], opts);
     expect(text).toContain('[User]\n[Attachment references:');
     expect(text).not.toContain('[User]\n\n[Attachment references:');
+  });
+
+  // #15404: Claude Code expands historical image mentions again on the first rebuilt turn.
+  it('keeps replayed image paths and managed references readable without attaching them again', () => {
+    const replay = buildHandoffText([msg('user', {
+      text: 'Inspect @"prior image.png" and @second.jpg',
+      images: [{ originalName: 'prior image.png', url: 'cindy-media://blobs/history' }],
+    })], { ...opts, reason: 'model-window-switch', toLabel: 'Claude Code' });
+    const original = (handoff: string) =>
+      JSON.parse(handoff.split('Original text (JSON string): ')[1].split('\n')[0]);
+    expect(original(replay)).toBe('Inspect @"prior image.png" and @second.jpg');
+    const command = 'curl --data-binary @screenshot.png https://example.invalid';
+    const toolReplay = buildHandoffText([msg('tool_result', { fullText: command })],
+      { ...opts, reason: 'model-window-switch', toLabel: 'Claude Code' });
+    expect(toolReplay).not.toContain('@screenshot.png');
+    expect(original(toolReplay)).toBe(command);
+    expect(replay).toContain('image prior image.png · cindy-media://blobs/history');
+    expect(prependHandoffToUserMessage('Reopen @"prior image.png"', replay))
+      .toMatch(/Reopen @"prior image.png"$/);
   });
 
   it('caps attachment references and keeps the original text with a tight budget', () => {
@@ -908,7 +941,7 @@ describe('createAgentHandoffPendingRegistry', () => {
     // fork 出子会话后、首发前切引擎:切换流程走 setPendingHandoff 直接写内存,
     // 不经 DB fallback。没有这层组合,来源标记会被整条跳过。
     const query = vi.fn(async () => null);
-    const decorate = vi.fn(async (_sid: string, handoff: string) => `FORK-ORIGIN\n\n${handoff}`);
+    const decorate = vi.fn(async () => (handoff: string) => `FORK-ORIGIN\n\n${handoff}`);
     const reg = createAgentHandoffPendingRegistry(query, undefined, decorate);
     reg.set('s1', 'SWITCH-HANDOFF');
     expect(await reg.peek('s1')).toBe('FORK-ORIGIN\n\nSWITCH-HANDOFF');
@@ -916,12 +949,38 @@ describe('createAgentHandoffPendingRegistry', () => {
   });
 
   it('decorate 结果回写缓存:重试 peek 不重跑 DB 查询,也不会叠加', async () => {
-    const decorate = vi.fn(async (_sid: string, handoff: string) => `FORK\n\n${handoff}`);
+    const decorate = vi.fn(async () => (handoff: string) => `FORK\n\n${handoff}`);
     const reg = createAgentHandoffPendingRegistry(async () => null, undefined, decorate);
     reg.set('s1', 'SWITCH-HANDOFF');
     expect(await reg.peek('s1')).toBe('FORK\n\nSWITCH-HANDOFF');
     // 首发被拒 → 未 consume → 重试再 peek
     expect(await reg.peek('s1')).toBe('FORK\n\nSWITCH-HANDOFF');
+    expect(decorate).toHaveBeenCalledTimes(1);
+  });
+
+  // Unit through the send-side pending registry and the real fork composer.
+  // Unlike the prefix-only decorator test, the long history cannot be restored
+  // by replacing a suffix. Only this replay's client ID may omit a message.
+  it('deduplicates a retried message by ID even after decorating a long fork', async () => {
+    const current = 'unique-retry-input';
+    const options = { fromLabel: 'Codex', toLabel: 'Pi', sessionId: 'fork', targetContextWindow: 500_000 };
+    const source = [
+      { role: 'user' as const, clientId: 'older', content: 'earlier-identical-text', createdAt: 1 },
+      { role: 'assistant' as const, content: 'history '.repeat(110_000), createdAt: 2 },
+      { role: 'user' as const, clientId: 'retry-id', content: current, createdAt: 3 },
+    ];
+    const { handoff } = buildHandoff(source, options);
+    const replay = buildUserReplayHandoff(source, options, 'retry-id')!;
+    const decorate = vi.fn(async () => (note: string) => composeForkOriginHandoff('parent', note));
+    const reg = createAgentHandoffPendingRegistry(async () => null, undefined, decorate);
+    reg.set('fork', handoff, undefined, replay);
+    const full = await reg.peek('fork', 'different-id');
+    expect(full).toContain(current);
+    expect(full?.endsWith(handoff)).toBe(false);
+    const retry = await reg.peek('fork', 'retry-id');
+    expect(retry).toBe(composeForkOriginHandoff('parent', replay.text));
+    expect(retry).not.toContain(current);
+    expect(await reg.peek('fork', 'different-id')).toBe(full);
     expect(decorate).toHaveBeenCalledTimes(1);
   });
 
@@ -951,9 +1010,9 @@ describe('createAgentHandoffPendingRegistry', () => {
 
   it('decorate 失败不写缓存,下次 peek 仍重试组合', async () => {
     let fail = true;
-    const decorate = vi.fn(async (_sid: string, handoff: string) => {
+    const decorate = vi.fn(async () => {
       if (fail) throw new Error('db down');
-      return `FORK\n\n${handoff}`;
+      return (handoff: string) => `FORK\n\n${handoff}`;
     });
     const reg = createAgentHandoffPendingRegistry(async () => null, undefined, decorate);
     reg.set('s1', 'SWITCH-HANDOFF');
@@ -1080,7 +1139,7 @@ describe('createAgentHandoffPendingRegistry', () => {
   });
 
   it('consume 后不触发 decorate(消费语义不被组合钩子破坏)', async () => {
-    const decorate = vi.fn(async (_sid: string, handoff: string) => `X${handoff}`);
+    const decorate = vi.fn(async () => (handoff: string) => `X${handoff}`);
     const reg = createAgentHandoffPendingRegistry(async () => null, undefined, decorate);
     reg.set('s1', 'H');
     await reg.peek('s1');
@@ -1091,7 +1150,7 @@ describe('createAgentHandoffPendingRegistry', () => {
 
   it('DB fallback 缓存的值不再 decorate:首发未 accepted 的重试不会拿到两份来源标记', async () => {
     const query = vi.fn(async () => 'COMPOSED-BY-QUERY');
-    const decorate = vi.fn(async (_sid: string, handoff: string) => `FORK\n\n${handoff}`);
+    const decorate = vi.fn(async () => (handoff: string) => `FORK\n\n${handoff}`);
     const reg = createAgentHandoffPendingRegistry(query, undefined, decorate);
     expect(await reg.peek('s1')).toBe('COMPOSED-BY-QUERY');
     // 未 accepted → 未 consume → 重试再 peek，仍是同一份，不叠加
@@ -1104,7 +1163,7 @@ describe('createAgentHandoffPendingRegistry', () => {
     const reg = createAgentHandoffPendingRegistry(
       async () => 'COMPOSED-BY-QUERY',
       undefined,
-      async (_sid: string, handoff: string) => `FORK\n\n${handoff}`,
+      async () => (handoff: string) => `FORK\n\n${handoff}`,
     );
     await reg.peek('s1');
     reg.set('s1', 'SWITCH-HANDOFF');
@@ -1466,5 +1525,47 @@ describe('idle-gap rebuild framing', () => {
     expect(text).toContain("do not continue, revisit, or follow up on earlier threads unless the user refers to them");
     expect(text).toContain('Booked 7pm.');
     expect(text.trimEnd().endsWith("== End of rebuild note; the user's new message follows ==")).toBe(true);
+  });
+});
+
+describe('maxUtf8Bytes handoff ceiling', () => {
+  it('caps CJK-heavy handoffs within maxUtf8Bytes even for a 1M token target window', () => {
+    const messages: HandoffSourceMessage[] = [];
+    for (let i = 0; i < 60; i += 1) {
+      messages.push(msg('user', `第${i}轮：${'测试中文长文本内容'.repeat(200)}`, i * 2));
+      messages.push(msg('assistant', `第${i}轮回复：${'详细排查日志与结论'.repeat(200)}`, i * 2 + 1));
+    }
+    const maxUtf8Bytes = 24_000;
+    const { handoff, handoffCoverage } = buildHandoff(messages, {
+      fromLabel: 'Codex',
+      toLabel: 'Antigravity',
+      sessionId: 'session-acp-1',
+      reason: 'agent-switch',
+      targetContextWindow: 1_000_000,
+      maxUtf8Bytes,
+    });
+    expect(Buffer.byteLength(handoff, 'utf8')).toBeLessThanOrEqual(maxUtf8Bytes);
+    expect(handoffCoverage).toBe('condensed');
+    expect(handoff.trimEnd().endsWith("== End of handoff note; the user's new message follows ==")).toBe(true);
+    expect(handoff).toContain('第59轮');
+    expect(ACP_HANDOFF_MAX_UTF8_BYTES).toBeLessThan(192_000);
+  });
+
+  it('also enforces maxUtf8Bytes when targetContextWindow is unknown', () => {
+    const messages: HandoffSourceMessage[] = [];
+    for (let i = 0; i < 25; i += 1) {
+      messages.push(msg('user', `消息${i}：${'中文内容'.repeat(150)}`, i * 2));
+      messages.push(msg('assistant', `回复${i}：${'响应内容'.repeat(150)}`, i * 2 + 1));
+    }
+    const maxUtf8Bytes = 10_000;
+    const { handoff } = buildHandoff(messages, {
+      fromLabel: 'Codex',
+      toLabel: 'Antigravity',
+      reason: 'agent-switch',
+      targetContextWindow: null,
+      maxUtf8Bytes,
+    });
+    expect(Buffer.byteLength(handoff, 'utf8')).toBeLessThanOrEqual(maxUtf8Bytes);
+    expect(handoff.trimEnd().endsWith("== End of handoff note; the user's new message follows ==")).toBe(true);
   });
 });

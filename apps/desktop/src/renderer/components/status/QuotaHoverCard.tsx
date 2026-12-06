@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 
 import { computeQuotaPace, type QuotaPace } from '@/lib/quotaPace';
 import { cn } from '@/lib/utils';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import {
@@ -19,8 +20,16 @@ import {
   type UsageCardAccount,
   type UsageCardWindow,
 } from './usageCardModel';
+import { QuotaCardDivider as CardDivider, QuotaExpiringBlock, QuotaRecoveryBlock } from './MixedBalanceCard';
 import { QuotaBar, quotaSeverity, type QuotaSeverity } from './QuotaBar';
 import { quotaLevelFromSeverity, strongerQuotaLevel } from '@cindy/maker-shared/quota-level';
+import {
+  memberRecoveryTargetPercent,
+  poolRecoveryTargetPercent,
+  shouldShowRecoveryPreview,
+  type WeightedQuotaPoolResult,
+} from '@cindy/maker-shared/quota-pool-math';
+import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 
 export interface QuotaHoverCardTurnUsage {
   costText?: string | null;
@@ -53,11 +62,17 @@ export interface QuotaHoverCardProps {
   windowAction?: React.ReactNode;
   /** Provider-specific manual actions, inside the existing scrollable card. */
   children?: React.ReactNode;
+  /** A line above the account: what the whole route has left, when the account below is only the one in use. */
+  header?: React.ReactNode;
+  /** Further blocks after the account (the route's other sources, quota about to expire), each under its own divider. */
+  sections?: React.ReactNode[];
   /** Embedded settings surface shares content without a second card frame. */
   variant?: 'popover' | 'embedded';
   /** The settings identity row already names this subscription and plan. */
   hideIdentity?: boolean;
   account: UsageCardAccount;
+  /** Optional weighted pool summary for routing map / single-account recovery & pool-total expiring stats. */
+  pool?: WeightedQuotaPoolResult | null;
   sessionUsage?: QuotaHoverCardSessionUsage | null;
   turnUsage?: QuotaHoverCardTurnUsage | null;
   dashboardLabel?: string | null;
@@ -97,10 +112,6 @@ function effectiveQuotaSeverity(window: UsageCardWindow['window']): QuotaSeverit
   );
 }
 
-function CardDivider() {
-  return <div aria-hidden="true" className="mx-4 my-1.5 h-px bg-[var(--border-default)]" />;
-}
-
 /** 将 pace 偏差映射成不承诺精确耗尽时间的粗略趋势。 */
 function formatPaceLine(pace: QuotaPace, t: TFunction): string {
   const { deltaPercent } = pace;
@@ -118,6 +129,9 @@ function WindowBlock({
   window,
   showRemaining = true,
   paceWindowMinutes,
+  capacityNote,
+  cycleRemainingPercent,
+  sharePercent,
   detail,
   breakdown,
   showAbsoluteReset = false,
@@ -132,6 +146,9 @@ function WindowBlock({
   window: UsageCardWindow['window'];
   showRemaining?: boolean;
   paceWindowMinutes?: number;
+  capacityNote?: string;
+  cycleRemainingPercent?: number | null;
+  sharePercent?: number | null;
   detail?: string;
   breakdown?: UsageCardWindow['breakdown'];
   showAbsoluteReset?: boolean;
@@ -171,18 +188,33 @@ function WindowBlock({
           nowMs: paceNowMs,
         });
   const paceLine = pace === null ? null : formatPaceLine(pace, t);
+  const shareLabel =
+    typeof sharePercent === 'number' && Number.isFinite(sharePercent) && sharePercent > 0
+      ? t('modelGroups.balance.memberShare', { percent: Math.round(sharePercent) })
+      : null;
   const titleNode = (
     <div
       id={titleId}
       data-severity={severity}
-      title={compact ? title : undefined}
+      title={compact ? (shareLabel ? `${title} · ${shareLabel}` : title) : undefined}
       className={cn(
         'font-medium tracking-[-0.005em]',
-        compact ? 'min-w-0 truncate text-13' : 'mb-2 text-14',
+        compact
+          ? (shareLabel !== null ? 'flex min-w-0 items-baseline gap-1.5 text-13' : 'min-w-0 truncate text-13')
+          : (shareLabel !== null ? 'mb-2 flex items-baseline justify-between gap-2 text-14' : 'mb-2 text-14'),
         severity === 'crit' ? 'text-[var(--quota-bar-crit)]' : 'text-[var(--text-primary)]',
       )}
     >
-      {title}
+      {shareLabel !== null ? (
+        <>
+          <span className={compact ? 'min-w-0 truncate' : 'min-w-0'}>{title}</span>
+          <span className="shrink-0 text-11 font-normal tabular-nums text-[var(--text-tertiary)]">
+            {shareLabel}
+          </span>
+        </>
+      ) : (
+        title
+      )}
       {severityAnnouncement !== null ? (
         // 告警不能只依赖颜色；标题与进度条共用对应级别的屏幕阅读器文案。
         <span className="sr-only">，{severityAnnouncement}</span>
@@ -193,6 +225,7 @@ function WindowBlock({
     <QuotaBar
       usedPercent={window.utilization}
       showRemaining={showRemaining}
+      cycleRemainingPercent={cycleRemainingPercent}
       severity={severity}
       aria-labelledby={titleId}
       aria-valuetext={percentText}
@@ -275,6 +308,14 @@ function WindowBlock({
           className="mt-[3px] text-12 tabular-nums text-[var(--text-secondary)]"
         >
           {paceLine}
+        </div>
+      ) : null}
+      {capacityNote ? (
+        <div
+          data-testid="quota-capacity"
+          className="mt-[3px] text-12 tabular-nums text-[var(--text-secondary)]"
+        >
+          {capacityNote}
         </div>
       ) : null}
     </section>
@@ -458,9 +499,12 @@ function SessionUsageSection({
 export function QuotaHoverCard({
   windowAction,
   children,
+  header,
+  sections,
   variant = 'popover',
   hideIdentity = false,
   account,
+  pool = null,
   sessionUsage = null,
   turnUsage = null,
   dashboardLabel = null,
@@ -480,6 +524,7 @@ export function QuotaHoverCard({
     windows,
     details = [],
     notices = [],
+    expiring = [],
     emptyText,
     updatedAt,
   } = account;
@@ -489,18 +534,64 @@ export function QuotaHoverCard({
     paceNowMs !== null && nowMs - paceNowMs > STALE_AFTER_MS
       ? Math.floor((nowMs - paceNowMs) / 60_000)
       : null;
-  const windowBlocks = windows.map(({ key, ...displayWindow }, index) => (
-    <WindowBlock
-      key={key}
-      {...displayWindow}
-      compact={embedded}
-      action={!embedded && index === windows.length - 1 ? windowAction : undefined}
-      nowMs={nowMs}
-      paceNowMs={paceNowMs}
-      locale={locale}
-      t={t}
-    />
-  ));
+  const showOwnPoolMeta = Boolean(pool && !header);
+  const isMultiMemberPool = Boolean(pool && pool.measuredMemberCount >= 2);
+  const hasPerWindowCapacityNote = windows.some((w) => Boolean(w.capacityNote));
+  const poolTokensText =
+    showOwnPoolMeta && pool && (isMultiMemberPool || !hasPerWindowCapacityNote)
+      ? pool.totalUsableTokens != null && pool.totalFullTokens != null
+        ? t('modelGroups.balance.tokensRemaining', {
+            remaining: formatCapacityTokens(pool.totalUsableTokens),
+            total: formatCapacityTokens(pool.totalFullTokens),
+          })
+        : null
+      : null;
+  const poolHasLockedCycle = Boolean(
+    showOwnPoolMeta
+    && isMultiMemberPool
+    && pool
+    && pool.shortThrottled
+    && pool.usableNowPercent != null
+    && pool.cycleRemainingPercent != null
+    && pool.cycleRemainingPercent > pool.usableNowPercent + 1,
+  );
+  const poolHasRecovery = Boolean(showOwnPoolMeta && shouldShowRecoveryPreview(pool, nowMs));
+  const poolRecoveryTarget = poolHasLockedCycle ? (poolRecoveryTargetPercent(pool, nowMs) ?? pool?.cycleRemainingPercent ?? null) : null;
+  const poolMemberById = pool
+    ? new Map(pool.members.map((member) => [member.id, member]))
+    : null;
+  const poolMemberByName = pool
+    ? new Map(pool.members.map((member) => [member.name, member]))
+    : null;
+  const windowBlocks = windows.map(({ key, ...displayWindow }, index) => {
+    const matchedMember = poolMemberById?.get(key) ?? poolMemberByName?.get(displayWindow.title) ?? null;
+    const resolvedCycleRemaining =
+      displayWindow.cycleRemainingPercent !== undefined
+        ? displayWindow.cycleRemainingPercent
+        : isMultiMemberPool && matchedMember
+          ? memberRecoveryTargetPercent(matchedMember, nowMs)
+          : null;
+    const resolvedSharePercent =
+      displayWindow.sharePercent !== undefined
+        ? displayWindow.sharePercent
+        : isMultiMemberPool && pool?.hasWeightedCapacity && matchedMember && matchedMember.sharePercent > 0
+          ? matchedMember.sharePercent
+          : null;
+    return (
+      <WindowBlock
+        key={key}
+        {...displayWindow}
+        cycleRemainingPercent={resolvedCycleRemaining}
+        sharePercent={resolvedSharePercent}
+        compact={embedded}
+        action={!embedded && index === windows.length - 1 ? windowAction : undefined}
+        nowMs={nowMs}
+        paceNowMs={paceNowMs}
+        locale={locale}
+        t={t}
+      />
+    );
+  });
 
   return (
     <div
@@ -527,9 +618,11 @@ export function QuotaHoverCard({
           subgrid && SUBGRID_LAYER,
         )}
       >
+        {header}
+        {header && (title || windows.length > 0 || emptyText) ? <CardDivider /> : null}
         {title && (!embedded || !hideIdentity) ? (
           <>
-            <div className="flex items-center gap-2 px-4 pb-2 pt-3 text-12 text-[var(--text-secondary)]">
+            <div className={cn('flex items-center gap-2 px-4 pb-2 text-12 text-[var(--text-secondary)]', header ? 'pt-1' : 'pt-3')}>
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <span className="shrink-0 font-medium">{title}</span>
                 {identity ? (
@@ -539,17 +632,39 @@ export function QuotaHoverCard({
                 ) : null}
               </div>
               {planLabel ? (
-                <span
+                <Badge
                   data-testid="quota-plan-badge"
-                  className="ml-auto max-w-[65%] shrink-0 break-words rounded-full border border-[var(--border-default)] px-1.5 py-px text-11 font-medium"
+                  tone="outline"
+                  className="ml-auto max-w-[65%] whitespace-normal break-words"
                 >
                   {planLabel}
-                </span>
+                </Badge>
               ) : null}
             </div>
           </>
         ) : null}
         {!embedded && title && (windows.length > 0 || emptyText) ? <CardDivider /> : null}
+        {(poolTokensText || poolHasLockedCycle) && pool ? (
+          <div data-testid="quota-pool-summary" className="px-4 pb-1.5 pt-1 text-11 tabular-nums text-[var(--text-secondary)]">
+            <div className="flex items-baseline justify-between gap-2">
+              <span>{poolTokensText ?? ''}</span>
+              {poolHasLockedCycle && pool.cycleRemainingPercent != null ? (
+                <span>{t('modelGroups.balance.cycleRemaining', { percent: pool.cycleRemainingPercent })}</span>
+              ) : null}
+            </div>
+            {poolHasLockedCycle && pool.usableNowPercent != null ? (
+              <div className="mt-1">
+                <QuotaBar
+                  usedPercent={100 - pool.usableNowPercent}
+                  showRemaining
+                  cycleRemainingPercent={poolRecoveryTarget}
+                  ariaLabel={title ?? t('quotaCard.windowsRegionLabel')}
+                  className="h-[5px]"
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {embedded && windowBlocks.length ? (
           // 嵌入态各行是 subgrid,共用这里(或外层共享网格)的四列。
           <div
@@ -601,6 +716,18 @@ export function QuotaHoverCard({
             </div>
           </React.Fragment>
         ))}
+        {expiring.length ? (
+          <>
+            {!embedded && <CardDivider />}
+            <QuotaExpiringBlock items={expiring} nowMs={nowMs} t={t} pool={pool} />
+          </>
+        ) : null}
+        {poolHasRecovery && pool ? (
+          <>
+            <CardDivider />
+            <QuotaRecoveryBlock recovery={pool.recovery} nowMs={nowMs} t={t} maxWaves={2} />
+          </>
+        ) : null}
         {details.length ? (
           <>
             {!embedded && <CardDivider />}
@@ -616,6 +743,13 @@ export function QuotaHoverCard({
             </section>
           </>
         ) : null}
+
+        {sections?.map((section, index) => (
+          <React.Fragment key={index}>
+            <CardDivider />
+            {section}
+          </React.Fragment>
+        ))}
 
         {/* 附加内容（如费用明细的长说明）不参与 w-max 卡片的宽度计算，只填满已有宽度并换行。 */}
         {children ? <div className="w-0 min-w-full">{children}</div> : null}

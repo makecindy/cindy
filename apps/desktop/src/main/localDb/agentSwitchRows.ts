@@ -1,9 +1,11 @@
+import { assertModelChoiceCurrent, landedModelChoiceFields, sessionChoiceCommitPredicate, type SessionModelChoiceCommit } from './sessionModelChoice.js';
 import { and, desc, eq, gt, isNull } from 'drizzle-orm';
-import { getDbClient } from './client/current.js';
+import { getCurrentDbClientSnapshot, getDbClient } from './client/current.js';
+import { HISTORY_SESSION_WRITES_TABLE } from './historySessionWrites.js';
 import { messages, sessions } from './schema.js';
 import { messageRowid } from './retriedUserTurnSupersede.js';
 import { messageToCamel, persistableSessionEffort, projectSessionRuntimeFields } from './mapper.js';
-import { isPluginEngineKind, normalizeDbAgentKind, type DbEngineKind } from '../../shared/agentKindConversion.js';
+import { dbToMakerEngineKind, isPluginEngineKind, normalizeDbAgentKind, type DbEngineKind } from '../../shared/agentKindConversion.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -56,6 +58,7 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   sessionId: string,
   patch: AgentSwitchRowPatch,
   { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }: AgentSwitchRowPorts<OwnerScope>,
+  modelChoiceCommit?: SessionModelChoiceCommit,
 ): Promise<void> {
   const ownerScope = captureOwnerScope();
   const db = getDbClient().drizzle;
@@ -88,13 +91,16 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   }
   // RETURNING keeps the projection tied to this committed write, including axes
   // omitted by the caller. A later SELECT could observe a newer selection.
-  const [committed] = await db.update(sessions).set(setObj).where(eq(sessions.id, sessionId))
+  if (modelChoiceCommit) Object.assign(setObj, landedModelChoiceFields(modelChoiceCommit));
+  const [committed] = await db.update(sessions).set(setObj)
+    .where(modelChoiceCommit ? sessionChoiceCommitPredicate(sessionId, modelChoiceCommit) : eq(sessions.id, sessionId))
     .returning({
       id: sessions.id, agentKind: sessions.agentKind, model: sessions.model,
       agentDeviceId: sessions.agentDeviceId,
       providerId: sessions.providerId, effort: sessions.effort, fastMode: sessions.fastMode,
       scheduledModelBaseline: sessions.scheduledModelBaseline,
     });
+  if (modelChoiceCommit) assertModelChoiceCurrent(!!committed);
   if (!committed || !isOwnerScopeCurrent(ownerScope)) return;
   broadcastSessionPatched(
     sessionId,
@@ -302,4 +308,266 @@ export async function rebroadcastAgentSwitchBoundaryWith(
   if (row && isOwnerBroadcastScopeCurrent(ownerScope)) {
     broadcastMessageRow(sessionId, messageToCamel(row), ownerScope);
   }
+}
+
+export type PersistedAgentSwitchActor =
+  | 'user'
+  | 'agent'
+  | 'fallback'
+  | 'model-group'
+  | 'provider-group'
+  | 'config-sync'
+  | 'scheduler'
+  | 'unknown';
+
+export interface PersistedAgentSwitchRouteChange {
+  at: string;
+  by: PersistedAgentSwitchActor;
+  reason: string | null;
+  from: {
+    agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+    model: string | null;
+    providerId: string | null;
+    agentDeviceId: string | null;
+  };
+  to: {
+    agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+    model: string | null;
+    providerId: string | null;
+    agentDeviceId: string | null;
+  };
+}
+
+const VALID_SWITCH_ACTORS = new Set<PersistedAgentSwitchActor>([
+  'user',
+  'agent',
+  'fallback',
+  'model-group',
+  'provider-group',
+  'config-sync',
+  'scheduler',
+  'unknown',
+]);
+const SAFE_SWITCH_REASON = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+const AGENT_SWITCH_ATTRIBUTION_CACHE_LIMIT = 512;
+// Keyed per Drizzle DB instance via WeakMap so account switches, DB reconnects,
+// and isolated test databases can never share cache entries and old caches GC cleanly.
+let agentSwitchAttributionCaches = new WeakMap<
+  object,
+  Map<string, PersistedAgentSwitchRouteChange | null>
+>();
+// Monotonic invalidation barrier so an in-flight read started before a DB worker
+// restart/invalidation cannot backfill stale results into the reset cache.
+let cacheInvalidationEpoch = 0;
+
+function cloneAgentSwitchAttribution(
+  value: PersistedAgentSwitchRouteChange | null,
+): PersistedAgentSwitchRouteChange | null {
+  return value
+    ? { ...value, from: { ...value.from }, to: { ...value.to } }
+    : null;
+}
+
+async function readAgentSwitchSessionRevision(
+  sessionId: string,
+  dbClient: ReturnType<typeof getDbClient>,
+): Promise<string | null> {
+  let snapshot: ReturnType<typeof getCurrentDbClientSnapshot> = null;
+  try {
+    snapshot = typeof getCurrentDbClientSnapshot === 'function' ? getCurrentDbClientSnapshot() : null;
+  } catch {
+    return null;
+  }
+  if (
+    !snapshot ||
+    (snapshot.client !== dbClient && snapshot.client.drizzle !== dbClient.drizzle) ||
+    typeof snapshot.client.query !== 'function'
+  ) {
+    return null;
+  }
+  try {
+    const [row] = await snapshot.client.query<{
+      version: number;
+      changes: number;
+      sessionVersion: number;
+    }>(
+      `SELECT data_version AS version, total_changes() AS changes,
+        COALESCE((SELECT version FROM temp.${HISTORY_SESSION_WRITES_TABLE} WHERE session_id = ?), 0) AS sessionVersion
+      FROM pragma_data_version`,
+      [sessionId],
+    );
+    if (!row) return null;
+    return `${snapshot.clientEpoch}:${row.version}:s${row.sessionVersion}`;
+  } catch {
+    try {
+      const [row] = await snapshot.client.query<{ version: number; changes: number }>(
+        'SELECT data_version AS version, total_changes() AS changes FROM pragma_data_version',
+      );
+      if (!row) return null;
+      return `${snapshot.clientEpoch}:${row.version}:c${row.changes}`;
+    } catch {
+      return null;
+    }
+  }
+}
+
+/** Clear cached agent_switch attribution entries (e.g. after DB worker restart or in tests). */
+export function invalidateAgentSwitchAttributionCache(db?: object): void {
+  cacheInvalidationEpoch += 1;
+  if (db) {
+    agentSwitchAttributionCaches.delete(db);
+    return;
+  }
+  agentSwitchAttributionCaches = new WeakMap();
+}
+
+/** Test seam: clear cached agent_switch attribution lookups between tests. */
+export function resetAgentSwitchAttributionCacheForTests(): void {
+  invalidateAgentSwitchAttributionCache();
+}
+
+/**
+ * Derive the latest committed cross-engine / cross-device route change from persisted
+ * `agent_switch` boundary messages (respecting `/clear` and message rewind), requiring
+ * zero SQLite schema changes. Works for both newly written boundaries with `attribution`
+ * and legacy pre-upgrade boundaries (reported with `by: 'unknown'` unless `switchReason`
+ * identifies a provider-group rebalance).
+ *
+ * `messages` has no `(session_id, role)` index, so repeated `sessions:get` calls on long
+ * conversations with zero `agent_switch` rows would otherwise scan every message row in
+ * the session. Cache results per `(dbInstance, clientEpoch, sessionRevision, sessionId, clearedAt)`
+ * using the existing `temp.history_session_writes` triggers + `pragma_data_version`, so
+ * any message write, rewind, `/clear`, or DB switch invalidates immediately.
+ */
+export async function readLatestAgentSwitchAttribution(
+  sessionId: string,
+  options?: { clearedAt?: number | null },
+): Promise<PersistedAgentSwitchRouteChange | null> {
+  const dbClient = getDbClient();
+  const db = dbClient.drizzle;
+  const hasExplicitClearedAt = options !== undefined && 'clearedAt' in options;
+  const startEpoch = cacheInvalidationEpoch;
+  const revision = await readAgentSwitchSessionRevision(sessionId, dbClient);
+  let dbCache = revision ? agentSwitchAttributionCaches.get(db) : undefined;
+  const cacheKey = revision
+    ? `${revision}|${sessionId}|${hasExplicitClearedAt ? String(options?.clearedAt ?? null) : 'auto'}`
+    : null;
+  if (cacheKey && cacheInvalidationEpoch === startEpoch && dbCache?.has(cacheKey)) {
+    const cached = dbCache.get(cacheKey) ?? null;
+    dbCache.delete(cacheKey);
+    dbCache.set(cacheKey, cached);
+    return cloneAgentSwitchAttribution(cached);
+  }
+  const writeCache = (value: PersistedAgentSwitchRouteChange | null) => {
+    if (!cacheKey || cacheInvalidationEpoch !== startEpoch) return;
+    // Re-check WeakMap after awaiting SQL so concurrent cold misses share one Map.
+    dbCache ??= agentSwitchAttributionCaches.get(db);
+    if (!dbCache) {
+      dbCache = new Map();
+      agentSwitchAttributionCaches.set(db, dbCache);
+    }
+    if (dbCache.size >= AGENT_SWITCH_ATTRIBUTION_CACHE_LIMIT) {
+      const oldest = dbCache.keys().next().value;
+      if (oldest !== undefined) dbCache.delete(oldest);
+    }
+    dbCache.set(cacheKey, cloneAgentSwitchAttribution(value));
+  };
+
+  let clearedAt: number | null;
+  if (hasExplicitClearedAt) {
+    clearedAt = options?.clearedAt ?? null;
+  } else {
+    const [sessRow] = await db
+      .select({ clearedAt: sessions.clearedAt })
+      .from(sessions)
+      .where(eq(sessions.id, sessionId))
+      .limit(1);
+    clearedAt = sessRow?.clearedAt ?? null;
+  }
+  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
+  const [row] = await db
+    .select({
+      content: messages.content,
+      createdAt: messages.createdAt,
+    })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        eq(messages.role, 'agent_switch'),
+        isNull(messages.rewindAt),
+        afterClear,
+      ),
+    )
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(1);
+  if (!row) {
+    writeCache(null);
+    return null;
+  }
+  let parsed: Record<string, unknown>;
+  try {
+    const raw = JSON.parse(row.content) as unknown;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      writeCache(null);
+      return null;
+    }
+    parsed = raw as Record<string, unknown>;
+  } catch {
+    writeCache(null);
+    return null;
+  }
+  const parseDbKind = (value: unknown): DbEngineKind | null => {
+    if (value === 'cc' || value === 'codex' || value === 'pi' || value === 'acp') return value;
+    if (value === 'claude-code') return 'cc';
+    return null;
+  };
+  const fromKind = parseDbKind(parsed.fromAgentKind);
+  const toKind = parseDbKind(parsed.toAgentKind);
+  if (!fromKind || !toKind) {
+    writeCache(null);
+    return null;
+  }
+  const optStr = (value: unknown): string | null =>
+    typeof value === 'string' && value.trim() ? value.trim() : null;
+  const fromDeviceId = optStr(parsed.fromAgentDeviceId);
+  const toDeviceId =
+    parsed.toAgentDeviceId === undefined ? fromDeviceId : optStr(parsed.toAgentDeviceId);
+  const attr =
+    parsed.attribution && typeof parsed.attribution === 'object' && !Array.isArray(parsed.attribution)
+      ? (parsed.attribution as { at?: unknown; by?: unknown; reason?: unknown })
+      : null;
+  const rawBy = typeof attr?.by === 'string' ? (attr.by as PersistedAgentSwitchActor) : null;
+  const by: PersistedAgentSwitchActor =
+    rawBy && VALID_SWITCH_ACTORS.has(rawBy)
+      ? rawBy
+      : parsed.switchReason === 'quota-rebalance'
+        ? 'provider-group'
+        : 'unknown';
+  const rawReason = optStr(attr?.reason) ?? optStr(parsed.switchReason);
+  const reason = rawReason && SAFE_SWITCH_REASON.test(rawReason) ? rawReason : null;
+  const at =
+    typeof attr?.at === 'string' && Number.isFinite(Date.parse(attr.at))
+      ? attr.at
+      : new Date(row.createdAt).toISOString();
+  const result: PersistedAgentSwitchRouteChange = {
+    at,
+    by,
+    reason,
+    from: {
+      agentKind: dbToMakerEngineKind(fromKind),
+      model: optStr(parsed.fromModel),
+      providerId: optStr(parsed.fromProviderId),
+      agentDeviceId: fromDeviceId,
+    },
+    to: {
+      agentKind: dbToMakerEngineKind(toKind),
+      model: optStr(parsed.toModel),
+      providerId: optStr(parsed.toProviderId),
+      agentDeviceId: toDeviceId,
+    },
+  };
+  writeCache(result);
+  return result;
 }

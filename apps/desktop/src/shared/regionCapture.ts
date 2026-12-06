@@ -1,10 +1,15 @@
 import type { RegionPoint, RegionRect, RegionScreenshotBitmap } from './regionScreenshot';
 
 export type RegionCaptureMode = 'scroll' | 'video' | 'gif';
+export interface RegionCaptureCapabilities {
+  autoScroll: boolean;
+  keys: boolean;
+}
 export interface RegionCaptureBegin {
   mode: RegionCaptureMode;
   selection: RegionRect;
   first: RegionScreenshotBitmap;
+  capabilities?: RegionCaptureCapabilities;
   scrollLayout?: ScrollCaptureLayout;
   recordingLayout?: { viewport: { width: number; height: number }; controls: RegionRect; area?: RegionRect };
 }

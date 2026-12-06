@@ -189,4 +189,27 @@ describe('optional v1 MCP credential kinds', () => {
     expect(parsed.mcpServers[0]).toMatchObject({ hasToken: false });
     expect(parsed.mcpServers[0].credentialKinds).toBeUndefined();
   });
+
+  it('keeps well-formed builtinOAuthProviders hints and drops malformed or duplicate entries', () => {
+    const parsed = parseSetupSnapshot({
+      ...base,
+      hints: {
+        ...base.hints,
+        builtinOAuthProviders: [
+          { id: 'anthropic', name: 'Anthropic' },
+          { id: 'openai', name: 'OpenAI' },
+          { id: 'anthropic', name: 'Duplicate' },
+          { id: '../bad', name: 'Bad' },
+          { id: 'xai' },
+        ],
+      },
+    });
+    expect(parsed.hints.builtinOAuthProviders).toEqual([
+      { id: 'anthropic', name: 'Anthropic' },
+      { id: 'openai', name: 'OpenAI' },
+      { id: 'xai', name: 'xai' },
+    ]);
+    // Absent or empty stays omitted so older peers see identical wire shapes.
+    expect(Object.hasOwn(parseSetupSnapshot(base).hints, 'builtinOAuthProviders')).toBe(false);
+  });
 });

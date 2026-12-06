@@ -49,6 +49,53 @@ function deferredReviewer() {
 }
 
 describe('ToolLoopMonitor', () => {
+  // #15687: a missing review verdict must be observable independently of the guard action.
+  it.each([
+    ['continue', 'reviewer', 'continue'], ['stop', 'reviewer', 'stop'],
+    ['no_candidate', 'no_candidate', 'stop'], ['request_failed', 'request_failed', 'stop'],
+    ['unparseable', 'unparseable', 'stop'], ['pending', 'timeout', 'stop'],
+    ['none', 'no_reviewer', 'stop'], ['spent', 'budget_exhausted', 'stop'],
+  ] as const)('settles repeated schema rejections with %s', async (result, outcome, decision) => {
+    const info = vi.spyOn(logger, 'info');
+    const reviewer: ToolLoopReviewer = async () => {
+      if (result === 'pending') return new Promise(() => {});
+      if (result === 'request_failed') throw new Error('offline');
+      if (result === 'none' || result === 'spent') throw new Error('unexpected review');
+      return result;
+    };
+    try {
+      const t = setup(result === 'none' ? undefined : reviewer, { used: result === 'spent' ? 3 : 0 });
+      const receipt = JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS',
+        data: { validation_errors: [{ path: ['id'] }], schema: 'x'.repeat(5_000) } });
+      let last: ToolLoopGuardVerdict = { kind: 'ok' };
+      for (let i = 1; i <= 4; i++) {
+        t.monitor.onToolUse(String(i), 'mcp__cindy_scheduler__call_tool', { name: 'schedule_get' });
+        last = t.monitor.onToolResult(String(i), receipt, true);
+        if (i < 4) expect(last.kind).toBe('ok');
+      }
+      await vi.advanceTimersByTimeAsync(20_000);
+      const event = result === 'none' || result === 'spent' ? 'tool loop review skipped' : 'tool loop review settled';
+      expect(info).toHaveBeenCalledWith(event, expect.objectContaining({
+        decision, outcome, reason: 'consecutive', count: 4,
+      }));
+      expect(last.kind === 'hard' || t.stops.length === 1).toBe(decision === 'stop');
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it('allows repeated transient scheduler errors when no model is available', async () => {
+    const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
+    const t = setup(reviewer);
+    for (let i = 0; i < 24; i++) {
+      t.monitor.onToolUse(String(i), 'mcp__cindy_scheduler__call_tool', { name: 'schedule_get', args: { id: 'job' } });
+      expect(t.monitor.onToolResult(String(i), '{"ok":false,"errorCode":"DEVICE_OFFLINE"}', true).kind).toBe('ok');
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(reviewer).toHaveBeenCalledOnce();
+    expect(t.stops).toHaveLength(0);
+  });
+
   it('allows suspicion without a reviewer but retains the final limit', () => {
     const t = setup();
     const verdicts = t.repeatTimes(30);

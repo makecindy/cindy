@@ -811,4 +811,56 @@ describe('password fields', () => {
       await h.cleanup();
     }
   });
+
+  it('fails closed when the secure-target probe throws and checks AX secure roles and printable press_key', async () => {
+    const dispatch = vi.fn(async (name: string) => name === 'get_window_state'
+      ? {
+          snapshot_id: 'sec-1',
+          elements: [
+            { element_index: 0, element_token: 'sec-1:0', role: 'AXSecureTextField' },
+            { element_index: 1, element_token: 'sec-1:1', role: 'AXTextField', frame: { x: 10, y: 20, w: 100, h: 20 } },
+          ],
+        }
+      : { effect: 'confirmed' });
+    // 1) Even without a platform probe or element frame (Windows/Linux/frameless), AX secure role blocks input.
+    const axOnly = await makeHarness({ getStatus: vi.fn(), callTool: dispatch }, { sessionId: 'secure-ax' });
+    try {
+      await axOnly.call('get_window_state', { pid: 1, window_id: 2 });
+      expect(await axOnly.call('set_value', { pid: 1, window_id: 2, element_token: 'sec-1:0', value: 'pw' }))
+        .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      expect(await axOnly.call('press_key', { pid: 1, window_id: 2, element_token: 'sec-1:0', key: 'a' }))
+        .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      expect(await axOnly.call('press_key', { pid: 1, window_id: 2, element_token: 'sec-1:0', key: 'a', modifiers: ['option'] }))
+        .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      for (const keys of [{ key: 'Escape' }, { key: 'Return' }, { key: 'w', modifiers: ['cmd'] }]) {
+        expect(await axOnly.call('press_key', { pid: 1, window_id: 2, element_token: 'sec-1:0', ...keys }))
+          .toMatchObject({ ok: true });
+      }
+      expect(dispatch.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'press_key', 'press_key', 'press_key']);
+    } finally {
+      await axOnly.cleanup();
+    }
+
+    // 2) A throwing host probe must fail closed instead of classifying a password field as ordinary text.
+    const failingProbe = vi.fn(async () => {
+      throw new Error('HOST_SECURE_INPUT_PROBE_UNAVAILABLE');
+    });
+    const hostGuard = await makeHarness({ getStatus: vi.fn(), callTool: dispatch, isSecureTarget: failingProbe }, { sessionId: 'secure-fail-closed' });
+    try {
+      expect(await hostGuard.call('type_text', { pid: 1, text: 'secret' })).toMatchObject({
+        ok: false,
+        errorCode: 'SECURE_FIELD_CHECK_UNAVAILABLE',
+      });
+      // Printable single-char press_key is also guarded, while navigation/shortcut keys stay allowed.
+      expect(await hostGuard.call('press_key', { pid: 1, key: 's' })).toMatchObject({
+        ok: false,
+        errorCode: 'SECURE_FIELD_CHECK_UNAVAILABLE',
+      });
+      expect(await hostGuard.call('press_key', { pid: 1, key: 'Escape' })).toMatchObject({ ok: true });
+      expect(await hostGuard.call('press_key', { pid: 1, key: 'w', modifiers: ['cmd'] })).toMatchObject({ ok: true });
+    } finally {
+      await hostGuard.cleanup();
+    }
+  });
 });

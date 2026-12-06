@@ -21,6 +21,8 @@ export interface CompanionThreads {
   open(message: NormalizedRemoteMessage): void;
 }
 
+const CONTROLS_UNREADY_DISPLAY_DELAY_MS = 1_500;
+
 /** Topics belong to the host's canonical Bot chat. The resident message surface
  * retains presentation reads; actions still use the current route's authority. */
 export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, enabled, avatar, controlsReady = true, active = true }: {
@@ -71,8 +73,33 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
     })();
   }, [active, botId, controlsReady, deviceId, deviceName, focused, invoke, query.online, router, scope, sessionId, supported, t]);
   const threads = useMemo(() => new Map((query.value ?? []).map(thread => [thread.rootClientId, thread])), [query.value]);
-  return useMemo(() => supported ? { threads, avatar, busy: busyScope === scope || !query.online || !controlsReady || !active, open } : undefined,
-    [supported, threads, avatar, busyScope, scope, query.online, controlsReady, active, open]);
+  // Message rows read this object through LegendList extraData, so a new identity re-renders
+  // every visible row. `open` is rebuilt with the connection scope and link state; rows always
+  // call the latest one, and the object only changes with what the rows show.
+  const openRef = useRef(open);
+  openRef.current = open;
+  const stableOpen = useCallback((message: NormalizedRemoteMessage) => openRef.current(message), []);
+  // The task page drops `controlsReady` during every background sync (several times per
+  // running turn). `open` still refuses then; the menu only shows it as unavailable when it
+  // stays unready, so short refreshes do not re-render every message row. The grace applies
+  // only to controls validated under the same account, connection, task, focus and visibility:
+  // a replaced route or reconnect shows the action unavailable at once.
+  const readyScope = JSON.stringify([accountGeneration, connectionEpoch, deviceId, botId, sessionId, enabled, query.online, focused, active]);
+  const validatedScopeRef = useRef<string | null>(controlsReady ? readyScope : null);
+  if (controlsReady) validatedScopeRef.current = readyScope;
+  const [recentlyReady, setRecentlyReady] = useState(controlsReady);
+  useEffect(() => {
+    if (controlsReady) {
+      setRecentlyReady(true);
+      return undefined;
+    }
+    const timer = setTimeout(() => setRecentlyReady(false), CONTROLS_UNREADY_DISPLAY_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [controlsReady]);
+  const shownReady = controlsReady || (recentlyReady && validatedScopeRef.current === readyScope);
+  const busy = busyScope === scope || !query.online || !shownReady || !active;
+  return useMemo(() => supported ? { threads, avatar, busy, open: stableOpen } : undefined,
+    [supported, threads, avatar, busy, stableOpen]);
 }
 
 export function CompanionThreadSummary({ message, topics }: { message: NormalizedRemoteMessage; topics: CompanionThreads }) {

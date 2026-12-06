@@ -1,7 +1,13 @@
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
 import { withCopilotForwardHeaders } from './copilot-account-url.js';
 
-import { captureUsagePricing, createUsagePricingObserver } from './model-usage-pricing.js';
+import {
+  captureUsagePricing,
+  createStreamingDecompressor,
+  createUsagePricingObserver,
+  decompressBufferSync,
+  parseContentEncoding,
+} from './model-usage-pricing.js';
 import { rewriteFastModel } from './model-fast-mode.js';
 import { clearCodexTextOnlyPolicies, codexTextOnlyRequestGuard, codexTextOnlyWebSocketTransforms, isCodexTextOnly } from './codex-text-only-policy.js';
 import {
@@ -10,6 +16,7 @@ import {
   overrideHeadersCaseInsensitive,
 } from '@cindy/responses-chat-bridge';
 import {
+  isCindyAutoModelId,
   isCustomRoutedProvider,
   availableModelInterfaces,
   copilotModelsUrl,
@@ -28,10 +35,14 @@ import {
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
-import { normalizeProviderRequest, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesReasoning, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
+import { normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesReasoning, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
-import { isCodexModelUnavailableError, type CodexDownshiftModelRejection } from '@cindy/maker-core';
+import {
+  isCodexModelUnavailableError,
+  type CodexDownshiftModelRejection,
+  type CodexUpstreamCapacitySignal,
+} from '@cindy/maker-core';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
 /**
  * Desktop 端 codex-proxy 生命周期管理 ——
@@ -53,6 +64,7 @@ import {
   recoverOversizedMessage,
   createActiveStripTransform,
   createEncryptedContentRecoveryRule,
+  createMissingReasoningItemRecoveryRule,
   createResponsesReasoningContentRecoveryRule,
   createResponsesToolAudioRecoveryRule,
   stripResponsesToolAudioFromBody,
@@ -98,7 +110,8 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { createCodexCollaborationMarkerTransform } from './codex-collaboration-marker.js';
+import { StringDecoder } from 'node:string_decoder';
+import { createCodexCollaborationMarkerTransform, prepareCodexPlaintextCollaborationRequest } from './codex-collaboration-marker.js';
 import {
   getActiveCatalog,
   getCatalogModelContextWindow,
@@ -133,10 +146,10 @@ import {
   rewriteSessionModelIdForRoute,
 } from './provider-route.js';
 import type { CodexSubagentRouteSnapshot } from './codex-subagent-config.js';
-import { getSessionProvider, hasHostedSessionModelAccess, hostedSessionModelAllowed } from './session-provider-store.js';
+import { captureHostedSessionModelAccess, getHostedSessionSignal, getSessionProvider, getSessionProviderSignal, hasHostedSessionModelAccess, hostedSessionModelAllowed, wasHostedSessionModelAccessRevoked } from './session-provider-store.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
-import { captureGuestRequestUsage, guestProviderModelDenial, guestProviderModelAllowed, guestProviderOffersModel, guestProviderRouteForSession, hostedProviderOffersModel } from './guest-provider-route-store.js';
-import { getSessionSubscriptionAccount } from '../subscription-accounts/session.js';
+import { captureGuestProviderRoute, captureGuestRequestUsage, guestProviderModelDenial, guestProviderModelAllowed, guestProviderOffersModel, guestProviderRouteForSession, hostedProviderOffersModel, poolAuthorizationProvider } from './guest-provider-route-store.js';
+import { getSessionSubscriptionAccount, getSessionSubscriptionAccountSignal, readPoolExecutionRoute } from '../subscription-accounts/session.js';
 import { composeResponseObservers } from './claude-rate-limit-headers-observer.js';
 import { createProviderUpstreamErrorObserver, reportProviderUpstreamError } from './provider-upstream-error-observer.js';
 import { xaiServerSideTools } from './xai-server-side-tools.js';
@@ -223,6 +236,9 @@ export interface CodexProxyHostPorts {
   createRequestSizeController: typeof import('./oversized-attachment-recovery.js').createRequestSizeController;
   restrictSubscriptionRequest: typeof import('./subscription-fast-request-policy.js').restrictSubscriptionRequest;
   withSubscriptionFastRequestPolicy: typeof import('./subscription-fast-request-policy.js').withSubscriptionFastRequestPolicy;
+  /** Optional cross-Harness `will-model-request` payload transform for local Codex HTTP & WebSocket requests. */
+  withRuntimeModelRequestPolicy?: ReturnType<typeof import('../maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>['withScopedRuntimeModelRequestPolicy'];
+  transformWebSocketModelRequest?: ReturnType<typeof import('../maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>['transformWebSocketModelRequest'];
   peekGrokAccessToken: typeof import('./grok-oauth-login.desktop.js').peekGrokAccessToken;
   isClaudeSubscriptionProviderId: typeof import('./subscription-account-auth.js').isClaudeSubscriptionProviderId;
   isXaiSubscriptionProviderId: typeof import('./subscription-account-auth.js').isXaiSubscriptionProviderId;
@@ -259,6 +275,27 @@ function isFullCodexWebSocketReplay(body: unknown): boolean {
   return isPlainObject(body) && !Object.prototype.hasOwnProperty.call(body, 'previous_response_id');
 }
 
+/**
+ * Drop cross-provider `reasoning` items that lack OpenAI's verifiable `encrypted_content`
+ * on self-contained `CODEX_OAUTH_UPSTREAM` WebSocket replays (no `previous_response_id`).
+ *
+ * Native OpenAI subscription threads attach non-empty `encrypted_content` to every
+ * reasoning item. When a thread forked from another provider (e.g. `cindy_gateway` / GLM)
+ * replays summary-only reasoning items (`encrypted_content: null`) over WebSocket, the
+ * initial full replay succeeds and is persisted, then Rustponses rejects the very next
+ * incremental continuation (`previous_response_id`) with HTTP 400
+ * `unsupported_persisted_item_context` ("unverifiable hidden reasoning state").
+ */
+function stripUnverifiableWebSocketReasoning(body: unknown): Record<string, unknown> | null {
+  if (!isPlainObject(body) || body.previous_response_id || !Array.isArray(body.input)) return null;
+  const input = body.input.filter((item) => !(
+    isPlainObject(item)
+    && item.type === 'reasoning'
+    && (typeof item.encrypted_content !== 'string' || item.encrypted_content.length === 0)
+  ));
+  return input.length === body.input.length ? null : { ...body, input };
+}
+
 export function shouldCompactCodexWebSocketFrame(message: Buffer, limitBytes = CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES): boolean {
   if (message.length <= limitBytes) return false;
   try {
@@ -267,6 +304,105 @@ export function shouldCompactCodexWebSocketFrame(message: Buffer, limitBytes = C
   } catch {
     return false;
   }
+}
+
+const CODEX_CAPACITY_MESSAGE_RE = /\bat capacity\b|\bcurrently overloaded\b|\bserver overloaded\b/i;
+const CODEX_CAPACITY_MAX_RETRY_AFTER_MS = 24 * 60 * 60_000;
+const CODEX_CAPACITY_WS_INSPECT_MAX_BYTES = 64 * 1024;
+const CODEX_CAPACITY_HTTP_INSPECT_MAX_BYTES = 16 * 1024;
+const CODEX_CAPACITY_COMPRESSED_BUFFER_MAX_BYTES = 2 * 1024 * 1024;
+
+function parseBoundedRetryAfterMs(
+  retryAfterHeader: string | string[] | undefined,
+  errorObjects: ReadonlyArray<Record<string, unknown>>,
+  now: number,
+): number | undefined {
+  const clamp = (ms: number): number | undefined =>
+    Number.isFinite(ms) && ms > 0 && ms <= CODEX_CAPACITY_MAX_RETRY_AFTER_MS ? Math.round(ms) : undefined;
+  const rawHeader = Array.isArray(retryAfterHeader) ? retryAfterHeader[0] : retryAfterHeader;
+  if (typeof rawHeader === 'string' && rawHeader.trim().length > 0) {
+    const trimmed = rawHeader.trim();
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const fromSeconds = clamp(Number(trimmed) * 1000);
+      if (fromSeconds !== undefined) return fromSeconds;
+    } else {
+      const parsedDate = Date.parse(trimmed);
+      if (Number.isFinite(parsedDate)) {
+        const delta = clamp(parsedDate - now);
+        if (delta !== undefined) return delta;
+      }
+    }
+  }
+  for (const obj of errorObjects) {
+    if (typeof obj.retry_after_ms === 'number') {
+      const ms = clamp(obj.retry_after_ms);
+      if (ms !== undefined) return ms;
+    }
+    for (const key of ['retry_after', 'retry_after_seconds', 'resets_in_seconds'] as const) {
+      const value = obj[key];
+      if (typeof value === 'number') {
+        const ms = clamp(value * 1000);
+        if (ms !== undefined) return ms;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extract a structured, secret-free capacity/overload signal from an upstream
+ * OpenAI Responses WebSocket frame, SSE error event, or HTTP error JSON body.
+ */
+export function extractCodexUpstreamCapacitySignal(
+  payload: unknown,
+  opts: { status?: number; retryAfterHeader?: string | string[]; now?: number } = {},
+): CodexUpstreamCapacitySignal | null {
+  if (!isPlainObject(payload)) return null;
+  const topType = typeof payload.type === 'string' ? payload.type : '';
+  const responseObj = isPlainObject(payload.response) ? payload.response : null;
+  const nestedError = isPlainObject(payload.error)
+    ? payload.error
+    : responseObj && isPlainObject(responseObj.error)
+      ? responseObj.error
+      : null;
+  // Only inspect explicit error / response.failed envelopes so normal assistant
+  // text mentioning "at capacity" can never trigger a false overload signal.
+  if (!nestedError && topType !== 'error' && topType !== 'response.failed') return null;
+
+  const candidates = [nestedError, payload].filter((v): v is Record<string, unknown> => isPlainObject(v));
+  let matchedCode: CodexUpstreamCapacitySignal['code'] | null = null;
+  for (const candidate of candidates) {
+    const code = typeof candidate.code === 'string' ? candidate.code
+      : typeof candidate.type === 'string' ? candidate.type : '';
+    if (code === 'server_is_overloaded' || code === 'server_overloaded' || code === 'slow_down') {
+      matchedCode = code;
+      break;
+    }
+  }
+  if (!matchedCode) {
+    for (const candidate of candidates) {
+      const msg = typeof candidate.message === 'string' ? candidate.message : '';
+      if (msg && CODEX_CAPACITY_MESSAGE_RE.test(msg)) {
+        matchedCode = 'at_capacity';
+        break;
+      }
+    }
+  }
+  if (!matchedCode) return null;
+
+  const rawStatus =
+    opts.status
+    ?? (typeof payload.status === 'number' ? payload.status : undefined)
+    ?? (nestedError && typeof nestedError.status === 'number' ? nestedError.status : undefined);
+  const status = typeof rawStatus === 'number' && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : undefined;
+  const now = opts.now ?? Date.now();
+  const retryAfterMs = parseBoundedRetryAfterMs(opts.retryAfterHeader, candidates, now);
+  return {
+    code: matchedCode,
+    ...(status !== undefined ? { status } : {}),
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    observedAt: now,
+  };
 }
 
 export function createCodexProxyHost(ports: CodexProxyHostPorts) {
@@ -302,6 +438,262 @@ const observedSubagentIdentityByThread = new Map<string, CodexObservedSubagentId
 type DownshiftRequest = { turnId: string; model: string; transport?: CodexDownshiftModelRejection['transport'] };
 const downshiftByThread = new Map<string, DownshiftRequest>();
 const downshiftByRequestHeaders = new WeakMap<RequestTransformCtx['headers'], DownshiftRequest>();
+// Reject delayed callbacks after another request, unregister or proxy teardown.
+const capacityRequestByThread = new Map<string, WeakRef<object>>();
+const upstreamCapacityByThread = new Map<string, CodexUpstreamCapacitySignal>();
+const MAX_WS_FALLBACK_SESSIONS = 512;
+const wsAccessFallbackBySession = new Set<string>();
+const hostedWebSocketSessionIds = new Set<string>();
+const upstreamCapacityListenersBySession = new Map<
+  string,
+  Set<(event: { threadId: string; signal: CodexUpstreamCapacitySignal }) => void>
+>();
+
+function recordObservedUpstreamCapacity(threadId: string, signal: CodexUpstreamCapacitySignal): void {
+  if (!threadId) return;
+  upstreamCapacityByThread.set(threadId, signal);
+  log.warn('observed upstream codex capacity signal', {
+    threadId,
+    code: signal.code,
+    ...(signal.status !== undefined ? { status: signal.status } : {}),
+    ...(signal.retryAfterMs !== undefined ? { retryAfterMs: signal.retryAfterMs } : {}),
+  });
+  const sessionId = threadToSession.get(threadId);
+  if (!sessionId || sessionToThread.get(sessionId) !== threadId) return;
+  const listeners = upstreamCapacityListenersBySession.get(sessionId);
+  if (!listeners || listeners.size === 0) return;
+  for (const listener of [...listeners]) {
+    try {
+      listener({ threadId, signal });
+    } catch {
+      // Observer errors must never disrupt proxy forwarding.
+    }
+  }
+}
+
+function getObservedCodexUpstreamCapacity(
+  sessionId: string,
+  threadId: string,
+): CodexUpstreamCapacitySignal | undefined {
+  if (sessionToThread.get(sessionId) !== threadId) return undefined;
+  return upstreamCapacityByThread.get(threadId);
+}
+
+function subscribeCodexUpstreamCapacity(
+  sessionId: string,
+  listener: (event: { threadId: string; signal: CodexUpstreamCapacitySignal }) => void,
+): () => void {
+  let set = upstreamCapacityListenersBySession.get(sessionId);
+  if (!set) {
+    set = new Set();
+    upstreamCapacityListenersBySession.set(sessionId, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = upstreamCapacityListenersBySession.get(sessionId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) upstreamCapacityListenersBySession.delete(sessionId);
+  };
+}
+
+const CODEX_USAGE_WS_INSPECT_MAX_BYTES = 4 * 1024 * 1024;
+
+function observeInboundWebSocketUsage(
+  headers: Readonly<Record<string, string>>,
+  fallbackThreadId: string,
+  message: Buffer,
+): void {
+  if (message.length === 0 || message.length > CODEX_USAGE_WS_INSPECT_MAX_BYTES) return;
+  if (!message.includes('"usage"')) return;
+  if (guardianParentThreadIdFromHeaders(headers)) return;
+  const sessionId = sessionIdFromHeaders(headers);
+  if (!sessionId) return;
+  const parsed = parseJsonObject(message.toString('utf8'));
+  if (!parsed) return;
+  const threadId = fallbackThreadId || selectedThreadIdFromHeaders(headers) || undefined;
+  captureUsagePricing(sessionId, undefined, threadId)(parsed);
+}
+
+function observeInboundWebSocketCapacity(threadId: string, message: Buffer): void {
+  if (!threadId || message.length === 0 || message.length > CODEX_CAPACITY_WS_INSPECT_MAX_BYTES) return;
+  if (
+    !message.includes('"error"')
+    && !message.includes('"response.failed"')
+    && !message.includes('server_is_overloaded')
+    && !message.includes('server_overloaded')
+    && !message.includes('slow_down')
+  ) {
+    return;
+  }
+  const parsed = parseJsonObject(message.toString('utf8'));
+  if (!parsed) return;
+  const signal = extractCodexUpstreamCapacitySignal(parsed);
+  if (signal) recordObservedUpstreamCapacity(threadId, signal);
+}
+
+function createCodexCapacityResponseObserver(): ResponseObserver {
+  return (ctx) => {
+    if (ctx.method !== 'POST') return null;
+    const reqPath = ctx.url.split('?', 1)[0] ?? ctx.url;
+    if (!reqPath.endsWith('/responses') && reqPath !== '/responses') return null;
+    const threadId = selectedThreadIdFromObserver(ctx);
+    if (!threadId) return null;
+    const request = ctx.requestHeaders;
+    if (capacityRequestByThread.get(threadId)?.deref() !== request) return null;
+    const record = (signal: CodexUpstreamCapacitySignal) => {
+      if (capacityRequestByThread.get(threadId)?.deref() === request) recordObservedUpstreamCapacity(threadId, signal);
+    };
+
+    const encoding = parseContentEncoding(headerValue(ctx.responseHeaders, 'content-encoding'));
+    if (encoding === 'unsupported') return null;
+
+    const contentType = (ctx.responseHeaders['content-type'] ?? '').toLowerCase();
+    const isSse = contentType.includes('text/event-stream');
+    if (ctx.status === 503 || ctx.status === 529) {
+      let bytes = 0;
+      const chunks: Buffer[] = [];
+      let truncated = false;
+      return {
+        onData: (chunk: Buffer) => {
+          if (truncated) return;
+          bytes += chunk.length;
+          if (bytes > CODEX_CAPACITY_HTTP_INSPECT_MAX_BYTES) {
+            truncated = true;
+            chunks.length = 0;
+            return;
+          }
+          chunks.push(Buffer.from(chunk));
+        },
+        onEnd: () => {
+          if (truncated || chunks.length === 0) return;
+          const raw = Buffer.concat(chunks);
+          const decoded = encoding === 'identity' ? raw : decompressBufferSync(encoding, raw);
+          if (!decoded) return;
+          const text = decoded.toString('utf8');
+          const parsed = parseJsonObject(text);
+          const signal = parsed
+            ? extractCodexUpstreamCapacitySignal(parsed, {
+              status: ctx.status,
+              retryAfterHeader: ctx.responseHeaders['retry-after'],
+            })
+            : CODEX_CAPACITY_MESSAGE_RE.test(text)
+              ? {
+                code: 'at_capacity' as const,
+                status: ctx.status,
+                ...(parseBoundedRetryAfterMs(ctx.responseHeaders['retry-after'], [], Date.now()) !== undefined
+                  ? { retryAfterMs: parseBoundedRetryAfterMs(ctx.responseHeaders['retry-after'], [], Date.now()) }
+                  : {}),
+                observedAt: Date.now(),
+              }
+              : null;
+          if (signal) record(signal);
+        },
+      };
+    }
+
+    if (ctx.status < 200 || ctx.status >= 300 || !isSse) return null;
+    const utf8Decoder = new StringDecoder('utf8');
+    let done = false;
+    let pending = '';
+    const processFrame = (frame: string) => {
+      if (done) return;
+      if (
+        !frame.includes('error')
+        && !frame.includes('response.failed')
+        && !frame.includes('server_is_overloaded')
+        && !frame.includes('server_overloaded')
+        && !frame.includes('slow_down')
+      ) {
+        return;
+      }
+      const evt = tryReadSseEvent(frame);
+      if (!evt?.data) return;
+      const signal = extractCodexUpstreamCapacitySignal(evt.data, {
+        retryAfterHeader: ctx.responseHeaders['retry-after'],
+      });
+      if (signal) {
+        done = true;
+        record(signal);
+      }
+    };
+    const drain = (flush: boolean) => {
+      const frames = pending.split(/\r?\n\r?\n/);
+      pending = frames.pop() ?? '';
+      for (const frame of frames) {
+        processFrame(frame);
+        if (done) break;
+      }
+      if (!done && flush && pending.trim()) {
+        processFrame(pending);
+        pending = '';
+      }
+      if (pending.length > CODEX_CAPACITY_WS_INSPECT_MAX_BYTES) {
+        pending = pending.slice(-CODEX_CAPACITY_HTTP_INSPECT_MAX_BYTES);
+      }
+    };
+    if (encoding === 'identity') {
+      return {
+        onData: (chunk: Buffer) => {
+          if (done) return;
+          pending += utf8Decoder.write(chunk);
+          drain(false);
+        },
+        onEnd: () => {
+          if (done) return;
+          pending += utf8Decoder.end();
+          drain(true);
+        },
+      };
+    }
+    const decompressor = createStreamingDecompressor(encoding);
+    let failed = false;
+    const stopDecompressor = () => {
+      if (failed) return;
+      failed = true;
+      decompressor.destroy();
+    };
+    decompressor.on('data', (chunk: Buffer) => {
+      if (done || failed) return;
+      pending += utf8Decoder.write(chunk);
+      drain(false);
+      if (done) stopDecompressor();
+    });
+    decompressor.on('end', () => {
+      if (done || failed) return;
+      pending += utf8Decoder.end();
+      drain(true);
+    });
+    decompressor.on('error', () => {
+      failed = true;
+    });
+    return {
+      onData: (chunk: Buffer) => {
+        if (done || failed) return;
+        if (decompressor.writableLength + chunk.length > CODEX_CAPACITY_COMPRESSED_BUFFER_MAX_BYTES) {
+          stopDecompressor();
+          return;
+        }
+        try {
+          decompressor.write(chunk);
+        } catch {
+          stopDecompressor();
+        }
+      },
+      onEnd: () => {
+        if (done || failed) return;
+        try {
+          decompressor.end();
+        } catch {
+          stopDecompressor();
+        }
+      },
+      onError: () => {
+        stopDecompressor();
+      },
+    };
+  };
+}
 
 function getRejectedCodexDownshiftModel(sessionId: string, threadId: string, turnId: string): CodexDownshiftModelRejection | undefined {
   if (sessionToThread.get(sessionId) !== threadId) return;
@@ -338,6 +730,7 @@ function isDownshiftDenialStatus(status: number): boolean {
 function bridgeUpstreamErrorObserver(
   route: NonNullable<Awaited<ReturnType<typeof resolveSessionRoute>>>,
   downshift: DownshiftRequest | undefined,
+  sessionId?: string,
 ): ((info: { status: number; body: string }) => void) | undefined {
   const report = isCustomRoutedProvider({ source: route.providerSource });
   if (!report && !downshift) return;
@@ -348,7 +741,16 @@ function bridgeUpstreamErrorObserver(
       downshift.transport = isDownshiftDenialStatus(status)
         && isCodexModelUnavailableError({ message: `HTTP ${status} ${body}` }) ? 'bridge' : undefined;
     }
-    if (report) reportProviderUpstreamError({ agent: 'codex', providerId, providerName, status, bodyText: body });
+    if (report) {
+      reportProviderUpstreamError({
+        agent: 'codex',
+        providerId,
+        providerName,
+        ...(sessionId ? { sessionId } : {}),
+        status,
+        bodyText: body,
+      });
+    }
   };
 }
 
@@ -386,8 +788,9 @@ let dumpSeq = 0;
 
 const CODEX_RESPONSE_OBSERVER_MAX_BYTES = 2 * 1024 * 1024;
 
+const isSilentEncryptedRetryEnabled = () => readSilentEncryptedRetrySettings().enabled;
 const encryptedContentRecoveryRule = createEncryptedContentRecoveryRule({
-  enabled: () => readSilentEncryptedRetrySettings().enabled,
+  enabled: isSilentEncryptedRetryEnabled,
   onRetry: (threadId, model) => encryptedStripController.markActive(threadId, model),
 });
 const imageGenerationIdRecoveryRule = createImageGenerationIdRecoveryRule({
@@ -424,6 +827,7 @@ const xaiModelInputRecoveryRule = createXaiModelInputRecoveryRule({
 const vllmResponsesCompatibilityRule = createVllmResponsesCompatibilityRule();
 const CODEX_BODY_RECOVERY_RULES = [
   encryptedContentRecoveryRule,
+  createMissingReasoningItemRecoveryRule(isSilentEncryptedRetryEnabled),
   imageGenerationIdRecoveryRule,
   responsesItemIdPrefixRecoveryRule,
   responsesItemIdLengthRecoveryRule,
@@ -453,7 +857,17 @@ function isRepairableToolItemIdError(errorText: string): boolean {
   if (match[1] === 'call' || match[1] === 'msg') return true;
   return ({ fc: 'ctc', fco: 'ctco', ctc: 'fc', ctco: 'fco' } as Record<string, string>)[match[1]!]
     === match[2]!;
-} function armCodexHttpRecovery(args: {
+}
+
+const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_REASON = 'unsupported_persisted_item_context';
+const UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE =
+  /\bunsupported_persisted_item_context\b|persisted response contains[\s\S]{0,160}\bcannot replay\b/i;
+
+function isUnsupportedPersistedItemContextError(errorText: string): boolean {
+  return UNSUPPORTED_PERSISTED_ITEM_CONTEXT_RE.test(errorText);
+}
+
+function armCodexHttpRecovery(args: {
   sessionId: string;
   threadId: string;
   message: string;
@@ -469,7 +883,18 @@ function isRepairableToolItemIdError(errorText: string): boolean {
   const rule = CODEX_BODY_RECOVERY_RULES.find(
     (candidate) => candidate.enabled() && candidate.matches(errorText),
   );
-  const reason = rule?.id ?? (isRepairableToolItemIdError(errorText) ? 'tool_item_id' : null);
+  // The OAuth WS upstream may reject item IDs without naming a specific ID, or Rustponses
+  // may refuse `previous_response_id` replay (`unsupported_persisted_item_context`) for
+  // hosted-tool, compaction, or unverifiable reasoning state. Use the existing per-thread
+  // HTTP fallback so Codex switches to stateless HTTP `/responses` without `previous_response_id`;
+  // only a precise HTTP error can authorize body stripping.
+  const reason = isUnsupportedPersistedItemContextError(errorText)
+    ? UNSUPPORTED_PERSISTED_ITEM_CONTEXT_REASON
+    : (rule?.id ?? (
+      /this request does not support user-supplied input item IDs\./i.test(errorText)
+        ? 'responses_input_item_ids_unsupported'
+        : isRepairableToolItemIdError(errorText) ? 'tool_item_id' : null
+    ));
   if (!reason) return null;
 
   const sessionId = args.sessionId.trim();
@@ -728,7 +1153,7 @@ function providerContextForRequest(
   }
   return {
     sessionId,
-    providerId: sessionId ? getSessionProvider(sessionId) : null,
+    providerId: readPoolExecutionRoute(sessionId)?.connectionId ?? (sessionId ? getSessionProvider(sessionId) : null),
     catalogModel: requestModel,
   };
 }
@@ -1341,9 +1766,9 @@ function isVerifiedImageChatRoute(upstream: string, realModel: string): boolean 
  * Chat bridge 上游只收 host 明确构造的 header。绝不把 Codex/ChatGPT 请求 header
  * 原样透传，防止账号 id、OpenAI OAuth bearer 或内部 session 元数据泄漏给第三方。
  */
-function isCopilotOAuthResponses(model: CatalogModel | undefined, routing: RoutingDescriptor): boolean {
-  return model?.api === 'openai-responses' && model.catalogPresetId === 'github-copilot'
-    && routing.authStrategy === 'oauth-token' && !!copilotModelsUrl(routing.upstream);
+function needsCopilotOAuthDefaults(model: CatalogModel | undefined, routing: RoutingDescriptor): boolean {
+  if (model?.catalogPresetId !== 'github-copilot' || routing.authStrategy !== 'oauth-token' || !copilotModelsUrl(routing.upstream)) return false;
+  return model.api === 'openai-responses' || model.api === 'openai-completions' || model.api === 'anthropic-messages';
 }
 
 function needsNativeBridge(model: CatalogModel | undefined, routing: RoutingDescriptor | null | undefined): boolean {
@@ -1358,6 +1783,7 @@ function createChatBridgeDecision(
   requestModelOverride?: string,
   reasoningEffortOverride?: CodexSubagentRouteSnapshot['reasoningEffort'],
   downshift?: DownshiftRequest,
+  sessionId?: string,
 ): RoutingDecision | null {
   if (!route) return null;
   const catalogNativeModel = getActiveCatalog().providers.find(p => p.id === route.providerId)?.models.codex?.find(m => m.id === (requestModelOverride ?? wireModel));
@@ -1397,7 +1823,7 @@ function createChatBridgeDecision(
   const capabilities = systemMessagePolicy
     ? { ...routedCapabilities, systemMessagePolicy }
     : routedCapabilities;
-  const onUpstreamError = bridgeUpstreamErrorObserver(route, downshift);
+  const onUpstreamError = bridgeUpstreamErrorObserver(route, downshift, sessionId);
   const handler = createResponsesChatHandler({
     upstreamBase: route.routing.upstream,
     ...(route.routing.requestPath ? { chatCompletionsPath: route.routing.requestPath } : {}),
@@ -1444,7 +1870,7 @@ function createChatBridgeDecision(
         }) ?? body;
       }
       if (standard && isPlainObject(body)) {
-        const copilotOAuth = isCopilotOAuthResponses(selected, route.routing);
+        const copilotOAuth = needsCopilotOAuthDefaults(selected, route.routing);
         const providerHeaders = Object.fromEntries(Object.entries(headers).filter(([name]) =>
           !['authorization', 'x-api-key'].includes(name.toLowerCase())));
         const nativeHeaders = overrideHeadersCaseInsensitive(
@@ -1571,7 +1997,10 @@ function prepareLocalBridgeBody(opts: PrepareLocalBridgeBodyOptions): unknown {
     });
     body = historySafe;
   }
-  return body;
+  // Runs inside the bridge, after runtime request policies and immediately
+  // before Chat/Anthropic/Pi serialization. Do not request backend encryption
+  // when reconstructing the reply as plaintext Responses tool calls.
+  return prepareCodexPlaintextCollaborationRequest(body);
 }
 
 function rewriteAnthropicBridgeModel(model: string, stripPrefix: string | undefined): string {
@@ -1650,6 +2079,7 @@ function createAnthropicBridgeDecision(
   requestModelOverride?: string,
   reasoningEffortOverride?: CodexSubagentRouteSnapshot['reasoningEffort'],
   downshift?: DownshiftRequest,
+  sessionId?: string,
 ): RoutingDecision | null {
   if (!route || route.routing.wireProtocol !== 'anthropic-messages') return null;
   const isXdGatewayBridge =
@@ -1722,7 +2152,7 @@ function createAnthropicBridgeDecision(
   const stripPrefix = route.routing.modelIdRewrite?.stripPrefix;
   const supportsPromptCaching =
     isXdGatewayBridge || isOfficialAnthropicUpstream(upstreamBase);
-  const onUpstreamError = bridgeUpstreamErrorObserver(route, downshift);
+  const onUpstreamError = bridgeUpstreamErrorObserver(route, downshift, sessionId);
   const handler = createResponsesAnthropicHandler({
     upstreamBase,
     ...(route.routing.requestPath ? { requestPath: route.routing.requestPath } : {}),
@@ -1791,6 +2221,7 @@ function createLocalBridgeDecision(
 ): RoutingDecision | null {
   if (!route) return null;
   const threadId = selectedThreadIdFromHeaders(ctx.headers);
+  const sessionId = sessionIdFromHeaders(ctx.headers);
   const downshift = downshiftByRequestHeaders.get(ctx.headers);
   const catalogNativeModel = getActiveCatalog().providers.find(p => p.id === route.providerId)?.models.codex?.find(m => m.id === (requestModelOverride ?? wireModel));
   const nativeModel = catalogNativeModel && modelWithInterface(catalogNativeModel, route.routing.modelInterface);
@@ -1802,6 +2233,7 @@ function createLocalBridgeDecision(
       requestModelOverride,
       reasoningEffortOverride,
       downshift,
+      sessionId,
     );
     if (decision) {
       recordCodexThreadUpstreamForDiagnostics(threadId, route.routing.upstream);
@@ -1816,6 +2248,7 @@ function createLocalBridgeDecision(
       requestModelOverride,
       reasoningEffortOverride,
       downshift,
+      sessionId,
     );
     if (decision) {
       recordCodexThreadUpstreamForDiagnostics(
@@ -2413,9 +2846,18 @@ function isGptEncryptedHistoryModel(model: string | null | undefined): boolean {
  * - reasoning.encrypted_content 不属于本故障；继续交给后续供应商兼容层判断，
  *   不在这里扩大删除面。
  */
-function rewriteCrossProviderHistoryItems(body: unknown): Record<string, unknown> | null {
+interface CrossProviderHistoryRewriteResult {
+  body: Record<string, unknown>;
+  compactionItems: number;
+  strippedAgentMessageEncryptedParts: number;
+  droppedAgentMessages: number;
+}
+
+function rewriteCrossProviderHistoryItemsWithStats(body: unknown): CrossProviderHistoryRewriteResult | null {
   if (!isPlainObject(body) || !Array.isArray(body.input)) return null;
-  let changed = false;
+  let compactionItems = 0;
+  let strippedAgentMessageEncryptedParts = 0;
+  let droppedAgentMessages = 0;
   const input: unknown[] = [];
   for (const item of body.input) {
     if (
@@ -2424,7 +2866,7 @@ function rewriteCrossProviderHistoryItems(body: unknown): Record<string, unknown
       typeof item.encrypted_content === 'string' &&
       item.encrypted_content.length > 0
     ) {
-      changed = true;
+      compactionItems += 1;
       input.push({
         type: 'message',
         role: 'user',
@@ -2437,15 +2879,25 @@ function rewriteCrossProviderHistoryItems(body: unknown): Record<string, unknown
         (part) => !(isPlainObject(part) && part.type === 'encrypted_content'),
       );
       if (content.length !== item.content.length) {
-        changed = true;
+        strippedAgentMessageEncryptedParts += item.content.length - content.length;
         if (content.length > 0) input.push({ ...item, content });
+        else droppedAgentMessages += 1;
         continue;
       }
     }
     input.push(item);
   }
-  return changed ? { ...body, input } : null;
-} function createCrossProviderCompactionCompatTransform(): RequestTransform {
+  const changed = compactionItems > 0 || strippedAgentMessageEncryptedParts > 0;
+  return changed
+    ? { body: { ...body, input }, compactionItems, strippedAgentMessageEncryptedParts, droppedAgentMessages }
+    : null;
+}
+
+function rewriteCrossProviderHistoryItems(body: unknown): Record<string, unknown> | null {
+  return rewriteCrossProviderHistoryItemsWithStats(body)?.body ?? null;
+}
+
+function createCrossProviderCompactionCompatTransform(): RequestTransform {
   return (body, ctx) => {
     // upstreamBase 未注入(理论不发生)时不猜目标后端，避免误删合法加密快照。
     if (!ctx.upstreamBase) return null;
@@ -2453,17 +2905,30 @@ function rewriteCrossProviderHistoryItems(body: unknown): Record<string, unknown
     const providerContext = providerContextForRequest(ctx.headers, requestModel);
     // A subscription parent can receive messages from an independently routed API
     // child. Native parent identity is not evidence that its ciphertext is invalid.
+    // Server-routed Cindy Auto (`auto` / `auto/<groupId>`) stays fail-closed because
+    // the client cannot know in advance whether the gateway will land on a non-GPT
+    // backend or an incompatible key/org.
     if (isChatGptUpstreamBase(ctx.upstreamBase)
       || isGptEncryptedHistoryModel(providerContext.catalogModel)) return null;
-    const replaced = rewriteCrossProviderHistoryItems(body);
-    if (!replaced) return null;
-    log.info('rewrote incompatible Codex history for non-GPT model', {
-      reqId: ctx.reqId,
-      model: providerContext.catalogModel,
-      upstreamBase: ctx.upstreamBase,
-      threadId: selectedThreadIdFromHeaders(ctx.headers),
-    });
-    return replaced;
+    const rewritten = rewriteCrossProviderHistoryItemsWithStats(body);
+    if (!rewritten) return null;
+    const isAutoModel = isCindyAutoModelId(providerContext.catalogModel ?? '');
+    log.info(
+      isAutoModel
+        ? 'rewrote incompatible Codex history for server-routed auto model'
+        : 'rewrote incompatible Codex history for non-GPT model',
+      {
+        reqId: ctx.reqId,
+        model: providerContext.catalogModel,
+        reason: isAutoModel ? 'server-routed-auto' : 'non-gpt-model',
+        upstreamBase: ctx.upstreamBase,
+        threadId: selectedThreadIdFromHeaders(ctx.headers),
+        rewroteCompactionItems: rewritten.compactionItems,
+        strippedAgentMessageEncryptedParts: rewritten.strippedAgentMessageEncryptedParts,
+        droppedAgentMessages: rewritten.droppedAgentMessages,
+      },
+    );
+    return rewritten.body;
   };
 }
 
@@ -2638,47 +3103,258 @@ function maybeRecordXaiRateLimit(ctx: ResponseObserverCtx): void {
   recordXaiRateLimitSnapshot(info, providerId);
 }
 
-function tryReadSseEvent(line: string): { event: string | null; data: Record<string, unknown> | null } | null {
+const CODEX_RESPONSES_TERMINAL_SSE_EVENTS: ReadonlySet<string> = new Set([
+  'response.completed',
+  'response.failed',
+  'response.incomplete',
+  'error',
+]);
+
+// 上游流提前关闭或返回终态失败帧时仅采集排障所需的非敏感追踪头与模型标签，绝不记录鉴权/Cookie/正文。
+const SAFE_UPSTREAM_TRACE_HEADERS = [
+  'x-litellm-call-id',
+  'llm_provider-x-litellm-call-id',
+  'x-request-id',
+  'llm_provider-x-request-id',
+  'llm_provider-x-aigateway-request-id',
+  'cf-ray',
+  'x-litellm-model-group',
+  'x-litellm-model-name',
+] as const;
+
+const MAX_OBSERVER_TRACE_HEADER_CHARS = 128;
+const MAX_OBSERVER_EVENT_LABEL_CHARS = 64;
+const MAX_OBSERVER_FRAME_KEYS = 12;
+const MAX_OBSERVER_UNPARSED_SAMPLES = 5;
+const SAFE_OBSERVER_ERROR_TAG_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+function sanitizeObserverEventLabel(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const sanitized = value.replace(/[\r\n]+/g, ' ').trim().slice(0, MAX_OBSERVER_EVENT_LABEL_CHARS);
+  return sanitized || null;
+}
+
+function sanitizeObserverErrorTag(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const asString = String(value);
+    return SAFE_OBSERVER_ERROR_TAG_RE.test(asString) ? asString : undefined;
+  }
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return SAFE_OBSERVER_ERROR_TAG_RE.test(trimmed) ? trimmed : undefined;
+}
+
+/**
+ * 仅从 `response.failed` / `error` SSE 帧提取短标识符形态的 code 与 type，
+ * 绝不提取自由文本 `message`，避免上游错误正文把用户内容或敏感信息带进代理日志。
+ */
+function extractSafeSseFailureTags(
+  data: Record<string, unknown>,
+): { errorCode?: string; errorType?: string } {
+  const response = isPlainObject(data.response) ? data.response : null;
+  const nestedError =
+    (response && isPlainObject(response.error) ? response.error : null)
+    ?? (isPlainObject(data.error) ? data.error : null);
+  const errorCode =
+    sanitizeObserverErrorTag(nestedError?.code)
+    ?? sanitizeObserverErrorTag(data.code);
+  const errorType = sanitizeObserverErrorTag(nestedError?.type);
+  return {
+    ...(errorCode ? { errorCode } : {}),
+    ...(errorType ? { errorType } : {}),
+  };
+}
+
+function collectSafeUpstreamTraceHeaders(
+  headers: Readonly<Record<string, string>>,
+): Record<string, string> | undefined {
+  let result: Record<string, string> | undefined;
+  for (const name of SAFE_UPSTREAM_TRACE_HEADERS) {
+    const raw = headerValue(headers, name);
+    if (!raw) continue;
+    const sanitized = raw.replace(/[\r\n]+/g, ' ').slice(0, MAX_OBSERVER_TRACE_HEADER_CHARS);
+    if (!sanitized) continue;
+    result ??= {};
+    result[name] = sanitized;
+  }
+  return result;
+}
+
+interface ParsedSseFrame {
+  event: string | null;
+  data: Record<string, unknown> | null;
+  dataBytes: number;
+  isDoneSentinel: boolean;
+}
+
+function readSseFrame(line: string): ParsedSseFrame | null {
   const parts = line.split(/\r?\n/);
   let event: string | null = null;
   const dataLines: string[] = [];
   for (const part of parts) {
-    if (part.startsWith('event:')) event = part.slice('event:'.length).trim();
+    if (part.startsWith('event:')) event = part.slice('event:'.length).trim() || null;
     else if (part.startsWith('data:')) dataLines.push(part.slice('data:'.length).trimStart());
   }
   if (dataLines.length === 0) return null;
   const dataText = dataLines.join('\n').trim();
-  if (!dataText || dataText === '[DONE]') return null;
-  return { event, data: parseJsonObject(dataText) };
+  if (!dataText) return null;
+  const dataBytes = Buffer.byteLength(dataText, 'utf8');
+  if (dataText === '[DONE]') {
+    return { event, data: null, dataBytes, isDoneSentinel: true };
+  }
+  return { event, data: parseJsonObject(dataText), dataBytes, isDoneSentinel: false };
+}
+
+function tryReadSseEvent(line: string): { event: string | null; data: Record<string, unknown> | null } | null {
+  const frame = readSseFrame(line);
+  if (!frame || frame.isDoneSentinel) return null;
+  return { event: frame.event, data: frame.data };
+}
+
+function sanitizeUpstreamOriginForLog(upstreamBase: string): string {
+  try {
+    const origin = new URL(upstreamBase).origin;
+    return origin && origin !== 'null' ? origin : 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }
 
 function createCodexResponseObserver(): ResponseObserver {
+  const loggedCompressedEncodings = new Set<string>();
   return (ctx) => {
     try { maybeRecordXaiRateLimit(ctx); } catch { /* Display-only; preserve successful responses. */ }
     if (ctx.method !== 'POST') return null;
     const path = ctx.url.split('?', 1)[0] ?? ctx.url;
     if (!path.endsWith('/responses') && path !== '/responses') return null;
     if (ctx.status < 200 || ctx.status >= 300) return null;
-    const contentType = ctx.responseHeaders['content-type'] ?? '';
-    const isSse = contentType.toLowerCase().includes('text/event-stream');
-    const isJson = contentType.toLowerCase().includes('application/json');
+    const contentType = headerValue(ctx.responseHeaders, 'content-type').toLowerCase();
+    const isSse = contentType.includes('text/event-stream');
+    const isJson = contentType.includes('application/json');
     if (!isSse && !isJson) return null;
+    // 压缩响应无法按明文 UTF-8 扫描 SSE 帧或 JSON；直接跳过，避免产生误报的提前闭流告警。
+    const contentEncoding = headerValue(ctx.responseHeaders, 'content-encoding').toLowerCase();
+    if (contentEncoding !== '' && contentEncoding !== 'identity') {
+      const upstreamOrigin = sanitizeUpstreamOriginForLog(ctx.upstreamBase);
+      const skipKey = `${upstreamOrigin}\0${contentEncoding}`;
+      if (!loggedCompressedEncodings.has(skipKey) && loggedCompressedEncodings.size < 32) {
+        loggedCompressedEncodings.add(skipKey);
+        log.info('codex response observer skipped compressed response', {
+          upstreamOrigin,
+          contentEncoding,
+        });
+      }
+      return null;
+    }
 
+    const startedAt = Date.now();
+    const utf8Decoder = new StringDecoder('utf8');
     let done = false;
+    let skippedOversized = false;
+    let seenTerminalEvent = false;
     let total = 0;
     let text = '';
+    let frameCount = 0;
+    let parsedJsonFrameCount = 0;
+    let unparsedFrameCount = 0;
+    const unparsedFrameBytes: number[] = [];
+    let sawDoneSentinel = false;
+    let hadTrailingIncompleteFrame = false;
+    let previousEventName: string | null = null;
+    let previousEventType: string | null = null;
+    let lastEventName: string | null = null;
+    let lastEventType: string | null = null;
+    let lastFrameBytes: number | null = null;
+    let lastFrameKeys: string[] | null = null;
+
+    const buildSseDiagnosticFields = () => {
+      const request = readRequestMeta(ctx.requestBody);
+      const upstreamHeaders = collectSafeUpstreamTraceHeaders(ctx.responseHeaders);
+      return {
+        reqId: ctx.reqId,
+        threadId: selectedThreadIdFromObserver(ctx),
+        sessionId: sessionIdFromHeaders(ctx.requestHeaders) ?? null,
+        upstreamBase: ctx.upstreamBase,
+        status: ctx.status,
+        model: request.model,
+        bytes: total,
+        elapsedMs: Math.max(0, Date.now() - startedAt),
+        frameCount,
+        parsedJsonFrameCount,
+        unparsedFrameCount,
+        ...(unparsedFrameBytes.length > 0 ? { unparsedFrameBytes } : {}),
+        lastEventName,
+        lastEventType,
+        lastFrameBytes,
+        lastFrameKeys,
+        ...(upstreamHeaders ? { upstreamHeaders } : {}),
+      };
+    };
+
     const processSseFrame = (item: string) => {
-      const evt = tryReadSseEvent(item);
-      if (!evt?.data) return;
-      if (evt.event && evt.event !== 'response.completed') return;
-      if (!evt.event) {
-        const type = responseStringField(evt.data, 'type');
-        if (type && type !== 'response.completed') return;
+      const evt = readSseFrame(item);
+      if (!evt) return;
+      if (evt.isDoneSentinel) {
+        sawDoneSentinel = true;
+        return;
       }
+      if (frameCount > 0) {
+        previousEventName = lastEventName;
+        previousEventType = lastEventType;
+      }
+      frameCount += 1;
+      lastEventName = sanitizeObserverEventLabel(evt.event);
+      lastFrameBytes = evt.dataBytes;
+      if (!evt.data) {
+        unparsedFrameCount += 1;
+        if (unparsedFrameBytes.length >= MAX_OBSERVER_UNPARSED_SAMPLES) unparsedFrameBytes.shift();
+        unparsedFrameBytes.push(evt.dataBytes);
+        lastEventType = null;
+        lastFrameKeys = null;
+        if (evt.event === 'response.failed' || evt.event === 'error') {
+          seenTerminalEvent = true;
+          log.warn('codex responses SSE stream terminal failure', {
+            ...buildSseDiagnosticFields(),
+            terminalEvent: evt.event,
+            ...(previousEventName !== null ? { previousEventName } : {}),
+            ...(previousEventType !== null ? { previousEventType } : {}),
+          });
+          done = true;
+        }
+        return;
+      }
+      parsedJsonFrameCount += 1;
+      const type = responseStringField(evt.data, 'type');
+      lastEventType = sanitizeObserverEventLabel(type);
+      lastFrameKeys = Object.keys(evt.data).slice(0, MAX_OBSERVER_FRAME_KEYS);
+
+      const terminalEvent =
+        (evt.event && CODEX_RESPONSES_TERMINAL_SSE_EVENTS.has(evt.event) ? evt.event : null)
+        ?? (type && CODEX_RESPONSES_TERMINAL_SSE_EVENTS.has(type) ? type : null);
+      if (terminalEvent) {
+        seenTerminalEvent = true;
+        if (terminalEvent === 'response.completed') {
+          done = logProviderServiceTier(ctx, evt.data);
+        } else {
+          if (terminalEvent === 'response.failed' || terminalEvent === 'error') {
+            const failureTags = extractSafeSseFailureTags(evt.data);
+            log.warn('codex responses SSE stream terminal failure', {
+              ...buildSseDiagnosticFields(),
+              terminalEvent,
+              ...failureTags,
+              ...(previousEventName !== null ? { previousEventName } : {}),
+              ...(previousEventType !== null ? { previousEventType } : {}),
+            });
+          }
+          done = true;
+        }
+        return;
+      }
+      if (evt.event || type) return;
       const response = isPlainObject(evt.data.response) ? evt.data.response : evt.data;
       const serviceTier = responseStringField(response, 'service_tier') ?? responseStringField(response, 'serviceTier');
-      const type = responseStringField(evt.data, 'type');
-      if (!serviceTier && evt.event !== 'response.completed' && type !== 'response.completed') return;
+      if (!serviceTier) return;
+      seenTerminalEvent = true;
       done = logProviderServiceTier(ctx, evt.data);
     };
 
@@ -2690,6 +3366,7 @@ function createCodexResponseObserver(): ResponseObserver {
         if (done) break;
       }
       if (!done && flush && text.trim()) {
+        hadTrailingIncompleteFrame = true;
         processSseFrame(text);
         text = '';
       }
@@ -2699,6 +3376,7 @@ function createCodexResponseObserver(): ResponseObserver {
       if (done) return;
       total += chunk.length;
       if (total > CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
+        skippedOversized = true;
         done = true;
         log.warn('codex provider service tier observer skipped oversized response', {
           reqId: ctx.reqId,
@@ -2709,7 +3387,7 @@ function createCodexResponseObserver(): ResponseObserver {
         });
         return;
       }
-      text += chunk.toString('utf8');
+      text += utf8Decoder.write(chunk);
       if (isSse) drainSse(false);
     };
 
@@ -2717,8 +3395,16 @@ function createCodexResponseObserver(): ResponseObserver {
       onData: ingest,
       onEnd: () => {
         if (done) return;
+        text += utf8Decoder.end();
         if (isSse) {
           drainSse(true);
+          if (!done && !seenTerminalEvent && !skippedOversized) {
+            log.warn('codex responses SSE stream closed before terminal event', {
+              ...buildSseDiagnosticFields(),
+              sawDoneSentinel,
+              hadTrailingIncompleteFrame,
+            });
+          }
           return;
         }
         const body = parseJsonObject(text);
@@ -2825,11 +3511,12 @@ function codexGuestRouteRefusal(sessionId?: string | null, model = '', kind: 'sc
   return async (body, ctx) => {
     const requestModel = isPlainObject(body) && typeof body.model === 'string' ? body.model : '';
     const requestSessionId = sessionIdFromHeaders(ctx.headers);
+    const grantProviderId = poolAuthorizationProvider(guestSessionId, providerId);
     // This proxy belongs to one guest. Headerless calls use that binding, and
     // headers cannot borrow another guest's grants, even on the same provider.
     if (guestSessionId && ((requestSessionId && requestSessionId !== guestSessionId)
-      || guestProviderRouteForSession(guestSessionId)?.providerId !== providerId
-      || getSessionProvider(guestSessionId) !== providerId)) return codexGuestRouteRefusal();
+      || !grantProviderId || guestProviderRouteForSession(guestSessionId)?.providerId !== grantProviderId
+      || getSessionProvider(guestSessionId) !== grantProviderId)) return codexGuestRouteRefusal();
     const authInjection = frozenAuthInjection ?? getCodexProxyAuthInjection();
     if (account?.sharedProviderId && (authInjection !== 'oauth-bearer' || !leaseIsCurrent()))
       return codexGuestRouteRefusal();
@@ -2849,6 +3536,11 @@ function codexGuestRouteRefusal(sessionId?: string | null, model = '', kind: 'sc
       : undefined;
     if (!await guestProviderModelAllowed(providerId, reviewerModel ?? requestModel, sessionId)) return codexGuestRouteRefusal(sessionId, reviewerModel ?? requestModel, 'model');
     if (customPath.kind !== 'not-custom-provider-route') return undefined;
+    if (grantProviderId !== providerId) {
+      if (sessionId && requestSessionId === sessionId && ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.endsWith('/responses'))
+        return undefined; // The owner-side pool route resolves and revalidates this exact connection.
+      return codexGuestRouteRefusal();
+    }
     if (ctx.url.split('?', 1)[0]?.endsWith('/responses')) {
       const effectiveModel = providerAwareGuardianReviewerModel(body, ctx.headers, authInjection) ?? requestModel;
       if (effectiveModel !== requestModel && !await guestProviderModelAllowed(providerId, effectiveModel, sessionId)) return codexGuestRouteRefusal(sessionId, effectiveModel, 'model');
@@ -3274,6 +3966,17 @@ function resolveCodexCustomProviderRoutingDecision(
     // Provider/catalog model。嵌套子线程继承同一份路由快照。
     const subagentRoute = subagentRouteFromHeaders(ctx.headers);
     const model = subagentRoute?.catalogModel ?? reportedModel;
+    const poolRoute = readPoolExecutionRoute(sessionId);
+    if (poolRoute && model) {
+      const valid = () => readPoolExecutionRoute(sessionId) === poolRoute
+        && poolAuthorizationProvider(sessionId, poolRoute.connectionId, model) !== null;
+      if (!valid() || (subagentRoute && subagentRoute.providerId !== poolRoute.connectionId))
+        return codexCustomProviderRouteFailure(403, 'pool_account_route_unavailable');
+      return resolveProviderRouteDecision(poolRoute.connectionId, 'codex', _readGatewayKey(), model, sessionId)
+        .then(resolved => resolved?.decision && valid()
+          ? { ...resolved.decision, dispatchGenerationValid: valid }
+          : codexCustomProviderRouteFailure(403, 'pool_account_route_unavailable'));
+    }
     const explicitProviderId = subagentRoute?.providerId
       ?? (sessionId ? getSessionProvider(sessionId) : null);
     const authorizationModel = model === CODEX_AUTO_REVIEW_MODEL && guardianParentThreadIdFromHeaders(ctx.headers) && sessionId
@@ -3484,10 +4187,11 @@ function resolveCodexCustomProviderRoutingDecision(
 
 function createTransformRequestChain(
   frozenAuthInjection?: CodexProxyAuthInjection,
-  execAdapter = createCodexResponsesCompatibilityAdapter(),
+  execAdapter = createCodexResponsesCompatibilityAdapter({ logger: log }),
   pricing: XaiRequestPricing = new Map(),
   /** 是否是供应商分享受邀者的 proxy，沿用分享来源隔离与请求转换规则。 */
   guest = false,
+  onPlaintextResponse?: (ctx: RequestTransformCtx) => void,
 ): RequestTransform[] {
   const execFunctionAdapterTransform: RequestTransform = (body, ctx) => {
     if (!isPlainObject(body)) return null;
@@ -3506,8 +4210,13 @@ function createTransformRequestChain(
     const requestModel = String(body.model ?? '');
     const gatewayDialect = providerId === 'xd' && isXdGatewayUpstream(upstreamBase) &&
       (isXdGrokWireModel(requestModel) || /^(?:deepseek\/|bytedance-seed\/|doubao-seed-)/.test(requestModel));
-    return execAdapter.adaptRequest(body, ctx.reqId,
-      { harness: 'codex', protocol: 'openai-responses', upstreamBase, model }, knownEndpoint || gatewayDialect);
+    const lowerNamespaces = knownEndpoint || gatewayDialect;
+    const adapted = execAdapter.adaptRequest(lowerNamespaces ? prepareCodexPlaintextCollaborationRequest(body) : body, ctx.reqId,
+      { harness: 'codex', protocol: 'openai-responses', upstreamBase, model }, lowerNamespaces);
+    // This selected compatibility path lowers private namespaces to public
+    // function tools. Its replies carry plaintext, unlike native Responses.
+    if (adapted && lowerNamespaces) onPlaintextResponse?.(ctx);
+    return adapted;
   };
   const providerRequestTransform: RequestTransform = (body, ctx) => {
     if (!isPlainObject(body) || !ctx.upstreamBase) return null;
@@ -3526,7 +4235,7 @@ function createTransformRequestChain(
     createArmedHttpRecoveryStripTransform(),
     createActiveStripTransform({
       controller: encryptedStripController,
-      enabled: () => readSilentEncryptedRetrySettings().enabled,
+      enabled: isSilentEncryptedRetryEnabled,
       strip: stripEncryptedContentFromBody,
     }),
     createActiveStripTransform({
@@ -3697,13 +4406,17 @@ async function createCodexProxyHandle(
   guestProviderId?: string,
   guestSessionId?: string,
 ): Promise<ProxyHandle> {
-  const execAdapter = createCodexResponsesCompatibilityAdapter();
+  const execAdapter = createCodexResponsesCompatibilityAdapter({ logger: log });
   let alive = true;
+  let proxyHandle: ProxyHandle | null = null;
+  let guestWsFallbackToHttp = false;
+  const proxyAliveAbort = new AbortController();
   const pricing: XaiRequestPricing = new Map();
   // requestCtx and transformCtx share this request-owned headers object. A weak
   // identity marker cannot be forged by header values or leak into the next request;
   // it also needs no settlement bookkeeping for cancelled/local-handler requests.
   const crossProviderRequests = new WeakSet<Readonly<Record<string, string>>>();
+  const plaintextCollaborationResponses = new WeakSet<Readonly<Record<string, string>>>();
   const activateCallIdRecovery = createArmedHttpRecoveryStripTransform(true, responsesCallIdLengthRule.id);
   const applyConfirmedCallIdLimit = createActiveStripTransform({
     controller: responsesCallIdLengthStripController,
@@ -3734,8 +4447,15 @@ async function createCodexProxyHandle(
   // can race a session provider change or follow a namespaced child route.
   const localCustomResponses = new WeakSet<Readonly<Record<string, string>>>();
   const routeWithUsageEncoding: RoutingTransform = (body, ctx) => {
+    if (ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.endsWith('/responses')) {
+      const threadId = selectedThreadIdFromHeaders(ctx.headers);
+      if (threadId && threadToSession.has(threadId)) {
+        capacityRequestByThread.set(threadId, new WeakRef(ctx.headers));
+        upstreamCapacityByThread.delete(threadId);
+      }
+    }
     observeDownshiftRequest(body, ctx);
-    const prepareForward = (decision: RoutingDecision | null): RoutingDecision | null => {
+    const prepareForward = (decision: RoutingDecision | null): RoutingDecision | null | Promise<RoutingDecision | null> => {
       const model = isPlainObject(body) && typeof body.model === 'string' ? body.model : '';
       const context = providerContextForRequest(ctx.headers, model);
       const customPath = parseCodexCustomProviderPath(ctx.url);
@@ -3745,40 +4465,60 @@ async function createCodexProxyHandle(
         providerId: customProviderId ?? gatewayProviderIdForRewrittenModel(model) ?? context.providerId ?? guestProviderId
           ?? (gatewayProviderIdForRewrittenModel(model) ? null : (frozenAuthInjection ?? getCodexProxyAuthInjection()) === 'oauth-bearer' ? 'openai' : null),
       }, ctx);
-      if (ports.diagnoseLocalResponsesLifecycle && decision?.upstreamOverride && !decision.localHandler && !guestProviderId
-        && ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.replace(/\/+$/, '').endsWith('/responses')
-        && (customPath.kind === 'not-custom-provider-route' || (customPath.kind === 'route' && customPath.pathKind === 'responses'))
-        && context.sessionId && !hasHostedSessionModelAccess(context.sessionId)
-        && !guestProviderRouteForSession(context.sessionId) && !headerValue(ctx.headers, 'x-openai-subagent')
-        && !context.subagentRoute
-        && getActiveCatalog().providers.some(provider =>
-          provider.id === (customProviderId ?? context.providerId) && provider.source === 'user')) {
-        const routing = customPath.kind === 'route'
-          ? customProviderRouteSnapshot(customPath.routeId, frozenCustomProviderRoutes)?.responseRoutingByModel[model]
-          : getSessionRoutingDescriptor(context.sessionId, 'codex', model);
-        if (routing && (routing.wireProtocol ?? 'openai-responses') === 'openai-responses'
-          && routing.upstream.replace(/\/+$/, '') === decision.upstreamOverride.replace(/\/+$/, '')) {
-          localCustomResponses.add(ctx.headers);
+      const finishForward = (decision: RoutingDecision | null): RoutingDecision | null => {
+        if (ports.diagnoseLocalResponsesLifecycle && decision?.upstreamOverride && !decision.localHandler && !guestProviderId
+          && ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.replace(/\/+$/, '').endsWith('/responses')
+          && (customPath.kind === 'not-custom-provider-route' || (customPath.kind === 'route' && customPath.pathKind === 'responses'))
+          && context.sessionId && !hasHostedSessionModelAccess(context.sessionId)
+          && !guestProviderRouteForSession(context.sessionId) && !headerValue(ctx.headers, 'x-openai-subagent')
+          && !context.subagentRoute
+          && getActiveCatalog().providers.some(provider =>
+            provider.id === (customProviderId ?? context.providerId) && provider.source === 'user')) {
+          const routing = customPath.kind === 'route'
+            ? customProviderRouteSnapshot(customPath.routeId, frozenCustomProviderRoutes)?.responseRoutingByModel[model]
+            : getSessionRoutingDescriptor(context.sessionId, 'codex', model);
+          if (routing && (routing.wireProtocol ?? 'openai-responses') === 'openai-responses'
+            && routing.upstream.replace(/\/+$/, '') === decision.upstreamOverride.replace(/\/+$/, '')) {
+            localCustomResponses.add(ctx.headers);
+          }
         }
-      }
-      const rewrite = decision?.transformRequestBody;
-      if (decision && rewrite && !decision.localHandler && isResponsesReplayPath(ctx.url)) {
-        lateReplayRequests.add(ctx.headers);
-        decision = { ...decision, transformRequestBody: async (raw, transformCtx) => {
-          const rewritten = await rewrite(raw, transformCtx);
-          let parsed: unknown;
-          try { parsed = JSON.parse(rewritten.body.toString('utf8')); } catch { return rewritten; }
-          const normalized = normalizeReplayCallIds(parsed, transformCtx);
-          return normalized ? { ...rewritten, body: Buffer.from(JSON.stringify(normalized)) } : rewritten;
-        } };
-      }
-      if (!decision?.localHandler && guestProviderId && (isOpenAiSubscriptionProviderId(guestProviderId) || guestAccount?.sharedProviderId === guestProviderId))
+        const rewrite = decision?.transformRequestBody;
+        if (decision && rewrite && !decision.localHandler && isResponsesReplayPath(ctx.url)) {
+          lateReplayRequests.add(ctx.headers);
+          decision = { ...decision, transformRequestBody: async (raw, transformCtx) => {
+            const rewritten = await rewrite(raw, transformCtx);
+            let parsed: unknown;
+            try { parsed = JSON.parse(rewritten.body.toString('utf8')); } catch { return rewritten; }
+            const normalized = normalizeReplayCallIds(parsed, transformCtx);
+            return normalized ? { ...rewritten, body: Buffer.from(JSON.stringify(normalized)) } : rewritten;
+          } };
+        }
+        if (!decision?.localHandler && guestProviderId && (isOpenAiSubscriptionProviderId(guestProviderId) || guestAccount?.sharedProviderId === guestProviderId))
+          return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
+        // These handlers construct Responses items from Chat/Anthropic/Pi tool
+        // calls. Native Responses forwarding never establishes this proof.
+        if (decision?.localHandler) plaintextCollaborationResponses.add(ctx.headers);
+        if (decision?.localHandler || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')) return decision;
+        if (!isXaiUpstream(decision?.upstreamOverride ?? '') && !localCustomResponses.has(ctx.headers)) return decision;
+        // Response observers receive raw wire bytes. Negotiate plaintext for every routed
+        // Responses request so capacity errors cannot be hidden by gzip or brotli framing.
         return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
-      if (decision?.localHandler || !isXaiUpstream(decision?.upstreamOverride ?? '')
-        || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')) return decision;
-      // The observer receives raw wire bytes. Negotiate plaintext so the execution-price
-      // receipt is recorded synchronously before Codex can emit the corresponding usage.
-      return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
+      };
+      if (ports.withRuntimeModelRequestPolicy && context.sessionId && !guestProviderId
+        && !hasHostedSessionModelAccess(context.sessionId)
+        && !guestProviderRouteForSession(context.sessionId)
+        && !headerValue(ctx.headers, 'x-openai-subagent') && !context.subagentRoute) {
+        const sessionId = context.sessionId;
+        const adjusted = ports.withRuntimeModelRequestPolicy(decision, {
+          sessionId,
+          agentKind: 'codex',
+          providerId: customProviderId ?? context.providerId,
+          companionEligible: () => sessionToThread.get(sessionId) === selectedThreadIdFromHeaders(ctx.headers)
+            && !hasHostedSessionModelAccess(sessionId) && !guestProviderRouteForSession(sessionId),
+        }, ctx);
+        return adjusted instanceof Promise ? adjusted.then(finishForward) : finishForward(adjusted);
+      }
+      return finishForward(decision);
     };
     const decision = route(body, ctx);
     return decision instanceof Promise ? decision.then(prepareForward) : prepareForward(decision);
@@ -3795,6 +4535,31 @@ async function createCodexProxyHandle(
     ctx: { url: string; headers: Readonly<Record<string, string>> },
     signal: AbortSignal,
   ): Promise<Buffer> => {
+    if (ports.transformWebSocketModelRequest && !guestProviderId && !headerValue(ctx.headers, 'x-openai-subagent')) {
+      const wsSessionId = sessionIdFromHeaders(ctx.headers);
+      if (wsSessionId && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId)) {
+        const wsModel = isPlainObject(parsed) && typeof parsed.model === 'string' ? parsed.model : '';
+        const wsCtx = providerContextForRequest(ctx.headers, wsModel);
+        if (!wsCtx.subagentRoute) {
+          const next = await ports.transformWebSocketModelRequest(
+            request,
+            parsed,
+            {
+              sessionId: wsSessionId,
+              agentKind: 'codex',
+              providerId: wsCtx.providerId,
+              companionEligible: () => sessionToThread.get(wsSessionId) === selectedThreadIdFromHeaders(ctx.headers)
+                && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId),
+            },
+            signal,
+          );
+          if (next !== request) {
+            request = next;
+            try { parsed = JSON.parse(request.toString('utf8')); } catch { /* keep raw bytes */ }
+          }
+        }
+      }
+    }
     const context = { reqId: 0, method: 'POST', url: ctx.url, headers: ctx.headers };
     try {
       const controlled = await requestSizeController.control(request, 'responses', {
@@ -3834,11 +4599,285 @@ async function createCodexProxyHandle(
     });
     return recovered;
   };
+  const stableWsThreadId = (headers: Readonly<Record<string, string>>): string => {
+    const threadId = headerValue(headers, 'thread-id');
+    if (threadId) return threadId;
+    const selected = selectedThreadIdFromHeaders(headers);
+    return selected !== 'unknown' && threadToSession.has(selected) ? selected : '';
+  };
+  const forgetProvenWsThread = (headers: Readonly<Record<string, string>>): void => {
+    const stableThreadId = stableWsThreadId(headers);
+    if (stableThreadId) proxyHandle?.forgetWebSocketStateForThread?.(stableThreadId);
+  };
+  const isWebSocketCancelFrame = (body: Record<string, unknown>): boolean =>
+    body.type === 'response.cancel'
+    && !('model' in body)
+    && !('input' in body)
+    && !('instructions' in body)
+    && !('tools' in body)
+    && !('generate' in body);
+  const markWebSocketAccessFallback = (
+    headers: Readonly<Record<string, string>>,
+    isGuest: boolean,
+    fallbackSessionId?: string | null,
+  ): void => {
+    if (isGuest) guestWsFallbackToHttp = true;
+    if (fallbackSessionId) {
+      wsAccessFallbackBySession.delete(fallbackSessionId);
+      if (wsAccessFallbackBySession.size >= MAX_WS_FALLBACK_SESSIONS) {
+        const oldest = wsAccessFallbackBySession.values().next().value;
+        if (oldest !== undefined) wsAccessFallbackBySession.delete(oldest);
+      }
+      wsAccessFallbackBySession.add(fallbackSessionId);
+    }
+    forgetProvenWsThread(headers);
+  };
+  const canUseGuestWebSocket = (headers: Readonly<Record<string, string>>): boolean => {
+    if ((frozenAuthInjection ?? getCodexProxyAuthInjection()) !== 'oauth-bearer') return false;
+    if (!guestProviderId || !guestSessionId) return false;
+    if (guestWsFallbackToHttp || wsAccessFallbackBySession.has(guestSessionId)) return false;
+    if (headerValue(headers, 'x-openai-subagent') || subagentRouteFromHeaders(headers)) return false;
+    if (readPoolExecutionRoute(guestSessionId)) return false;
+    const requestSessionId = sessionIdFromHeaders(headers);
+    if (requestSessionId && requestSessionId !== guestSessionId) return false;
+    const grantProviderId = poolAuthorizationProvider(guestSessionId, guestProviderId);
+    if (grantProviderId !== guestProviderId) return false;
+    if (guestProviderRouteForSession(guestSessionId)?.providerId !== guestProviderId) return false;
+    if (getSessionProvider(guestSessionId) !== guestProviderId) return false;
+    let liveAccount: ReturnType<typeof getSessionSubscriptionAccount>;
+    try {
+      liveAccount = getSessionSubscriptionAccount(guestSessionId);
+    } catch {
+      return false;
+    }
+    if (guestAccount?.sharedProviderId || liveAccount?.sharedProviderId) {
+      return guestAccount?.sharedProviderId === guestProviderId && liveAccount === guestAccount;
+    }
+    return isOpenAiSubscriptionProviderId(guestProviderId);
+  };
+  const canUseHostedOwnerWebSocket = (sessionId: string, headers: Readonly<Record<string, string>>): boolean => {
+    if ((frozenAuthInjection ?? getCodexProxyAuthInjection()) !== 'oauth-bearer') return false;
+    if (wsAccessFallbackBySession.has(sessionId) || wasHostedSessionModelAccessRevoked(sessionId)) return false;
+    if (headerValue(headers, 'x-openai-subagent') || subagentRouteFromHeaders(headers)) return false;
+    if (readPoolExecutionRoute(sessionId)) return false;
+    if (!hasHostedSessionModelAccess(sessionId)) return false;
+    const explicitProviderId = getSessionProvider(sessionId);
+    if (!explicitProviderId || isClaudeSubscriptionProviderId(explicitProviderId)) return false;
+    let liveAccount: ReturnType<typeof getSessionSubscriptionAccount>;
+    try {
+      liveAccount = getSessionSubscriptionAccount(sessionId);
+    } catch {
+      return false;
+    }
+    if (liveAccount?.sharedProviderId) {
+      return liveAccount.sharedProviderId === explicitProviderId;
+    }
+    return isOpenAiSubscriptionProviderId(explicitProviderId);
+  };
+  type BoundWebSocketAccess =
+    | { kind: 'guest'; binding: NonNullable<ReturnType<typeof captureGuestProviderRoute>> }
+    | {
+        kind: 'hosted';
+        sessionId: string;
+        providerId: string;
+        access: NonNullable<ReturnType<typeof captureHostedSessionModelAccess>>;
+        account: ReturnType<typeof getSessionSubscriptionAccount>;
+      };
+  const buildWebSocketTransforms = (
+    ctx: { url: string; headers: Readonly<Record<string, string>> },
+    bound?: BoundWebSocketAccess,
+  ) => {
+    const wsThreadId = selectedThreadIdFromHeaders(ctx.headers);
+    const pendingGuestUsageRecorders: Array<{ responseId?: string; record: (value: unknown) => void }> = [];
+    return codexTextOnlyWebSocketTransforms(
+      () => isCodexTextOnly(wsThreadId),
+      true,
+      async (message, signal) => {
+        const body: unknown = JSON.parse(message.toString('utf8'));
+        let authorizedGuestModel: string | null = null;
+        let fallbackSessionId: string | null = guestSessionId ?? null;
+        let revalidateAfterFit: (() => boolean | Promise<boolean>) | undefined;
+        if (guestProviderId) {
+          const activeGuest = bound?.kind === 'guest'
+            ? bound.binding
+            : (guestSessionId ? captureGuestProviderRoute(guestSessionId) : null);
+          const guestValid = (): boolean => alive
+            && !signal.aborted
+            && !!guestSessionId
+            && !!activeGuest
+            && activeGuest.providerId === guestProviderId
+            && activeGuest.isCurrent()
+            && canUseGuestWebSocket(ctx.headers);
+          const authorizeGuestModel = async (model: string): Promise<boolean> => {
+            if (!guestValid()) return false;
+            const allowed = await guestProviderModelAllowed(guestProviderId, model, guestSessionId);
+            if (!allowed || !guestValid()) return false;
+            const offered = await guestProviderOffersModel(guestProviderId, 'codex', model, guestSessionId);
+            return offered && guestValid();
+          };
+          if (!guestValid() || !isPlainObject(body)) {
+            markWebSocketAccessFallback(ctx.headers, true, guestSessionId);
+            throw new Error('CODEX_WEBSOCKET_GUEST_ACCESS_DENIED');
+          }
+          if (!isWebSocketCancelFrame(body)) {
+            const model = typeof body.model === 'string' ? body.model.trim() : '';
+            if (!model || gatewayProviderIdForRewrittenModel(model) !== null
+              || !await authorizeGuestModel(model)) {
+              markWebSocketAccessFallback(ctx.headers, true, guestSessionId);
+              throw new Error('CODEX_WEBSOCKET_GUEST_MODEL_DENIED');
+            }
+            authorizedGuestModel = model;
+          }
+          revalidateAfterFit = authorizedGuestModel
+            ? () => authorizeGuestModel(authorizedGuestModel!)
+            : guestValid;
+        } else if (bound?.kind === 'hosted') {
+          fallbackSessionId = bound.sessionId;
+          const hostedValid = (): boolean => alive
+            && !signal.aborted
+            && bound.access.isCurrent()
+            && getSessionProvider(bound.sessionId) === bound.providerId
+            && (() => {
+              try { return getSessionSubscriptionAccount(bound.sessionId) === bound.account; }
+              catch { return false; }
+            })()
+            && canUseHostedOwnerWebSocket(bound.sessionId, ctx.headers);
+          const authorizeHostedModel = (model: string): boolean =>
+            hostedValid()
+            && hostedProviderOffersModel(bound.sessionId, bound.providerId, 'codex', model)
+            && hostedValid();
+          if (!hostedValid() || !isPlainObject(body)) {
+            markWebSocketAccessFallback(ctx.headers, false, bound.sessionId);
+            throw new Error('CODEX_WEBSOCKET_HOSTED_ACCESS_DENIED');
+          }
+          let authorizedHostedModel: string | null = null;
+          if (!isWebSocketCancelFrame(body)) {
+            const model = typeof body.model === 'string' ? body.model.trim() : '';
+            if (!model || gatewayProviderIdForRewrittenModel(model) !== null
+              || !authorizeHostedModel(model)) {
+              markWebSocketAccessFallback(ctx.headers, false, bound.sessionId);
+              throw new Error('CODEX_WEBSOCKET_HOSTED_MODEL_DENIED');
+            }
+            authorizedHostedModel = model;
+          }
+          revalidateAfterFit = authorizedHostedModel
+            ? () => authorizeHostedModel(authorizedHostedModel!)
+            : hostedValid;
+        } else {
+          const liveSessionId = sessionIdFromHeaders(ctx.headers);
+          if (liveSessionId && (
+            guestProviderRouteForSession(liveSessionId)
+            || hostedWebSocketSessionIds.has(liveSessionId)
+            || hasHostedSessionModelAccess(liveSessionId)
+            || wasHostedSessionModelAccessRevoked(liveSessionId)
+          )) {
+            fallbackSessionId = liveSessionId;
+            if (guestProviderRouteForSession(liveSessionId)
+              || !canUseHostedOwnerWebSocket(liveSessionId, ctx.headers)
+              || !isPlainObject(body)) {
+              markWebSocketAccessFallback(ctx.headers, false, liveSessionId);
+              throw new Error('CODEX_WEBSOCKET_HOSTED_ACCESS_DENIED');
+            }
+            const liveProviderId = getSessionProvider(liveSessionId);
+            const authorizeLiveHosted = (model: string | null): boolean => alive
+              && !signal.aborted
+              && !guestProviderRouteForSession(liveSessionId)
+              && canUseHostedOwnerWebSocket(liveSessionId, ctx.headers)
+              && !!liveProviderId
+              && getSessionProvider(liveSessionId) === liveProviderId
+              && (model === null || hostedProviderOffersModel(liveSessionId, liveProviderId, 'codex', model));
+            let liveHostedModel: string | null = null;
+            if (!isWebSocketCancelFrame(body)) {
+              const model = typeof body.model === 'string' ? body.model.trim() : '';
+              if (!model || gatewayProviderIdForRewrittenModel(model) !== null
+                || !authorizeLiveHosted(model)) {
+                markWebSocketAccessFallback(ctx.headers, false, liveSessionId);
+                throw new Error('CODEX_WEBSOCKET_HOSTED_MODEL_DENIED');
+              }
+              liveHostedModel = model;
+            }
+            revalidateAfterFit = () => authorizeLiveHosted(liveHostedModel);
+          }
+        }
+        // A subsequent WebSocket sample also supersedes any HTTP compaction denial
+        // and any earlier upstream capacity observation for this thread.
+        downshiftByThread.delete(wsThreadId);
+        capacityRequestByThread.delete(wsThreadId);
+        upstreamCapacityByThread.delete(wsThreadId);
+        const context = providerContextForRequest(ctx.headers, isPlainObject(body) && typeof body.model === 'string' ? body.model : '');
+        const fastSessionId = context.sessionId ?? guestSessionId;
+        const fastProviderId = context.providerId ?? guestProviderId ?? 'openai';
+        const restricted = restrictSubscriptionRequest(body, fastSessionId, fastProviderId);
+        const sanitizedReasoning = stripUnverifiableWebSocketReasoning(restricted ?? body) ?? restricted;
+        const next = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
+        const request = next ? Buffer.from(JSON.stringify(next)) : message;
+        const fullReplay = isFullCodexWebSocketReplay(body);
+        let fitted = await fitWebSocketRequest(request, next ?? body, fullReplay, ctx, signal);
+        if (revalidateAfterFit && !await revalidateAfterFit()) {
+          markWebSocketAccessFallback(ctx.headers, Boolean(guestProviderId), fallbackSessionId);
+          throw new Error('CODEX_WEBSOCKET_ACCESS_REVOKED');
+        }
+        // Re-check fast policy after async fitting so a mid-flight policy tightening cannot leak Fast intent.
+        if (restricted === null && restrictSubscriptionRequest(body, fastSessionId, fastProviderId) !== null) {
+          const fittedParsed: unknown = JSON.parse(fitted.toString('utf8'));
+          const lateRestricted = restrictSubscriptionRequest(fittedParsed, fastSessionId, fastProviderId);
+          if (lateRestricted !== null) fitted = Buffer.from(JSON.stringify(lateRestricted));
+        }
+        if (authorizedGuestModel && guestSessionId) {
+          const recorder = captureGuestRequestUsage(guestSessionId, authorizedGuestModel);
+          if (recorder) {
+            if (pendingGuestUsageRecorders.length >= 32) pendingGuestUsageRecorders.shift();
+            pendingGuestUsageRecorders.push({ record: recorder });
+          }
+        }
+        return fitted;
+      },
+      (message) => {
+        observeInboundWebSocketCapacity(wsThreadId, message);
+        observeInboundWebSocketUsage(ctx.headers, wsThreadId, message);
+        if (guestSessionId && pendingGuestUsageRecorders.length > 0
+          && message.length > 0 && message.length <= CODEX_USAGE_WS_INSPECT_MAX_BYTES
+          && (message.includes('"response.created"')
+            || message.includes('"response.completed"')
+            || message.includes('"response.incomplete"')
+            || message.includes('"response.failed"')
+            || message.includes('"response.cancelled"')
+            || message.includes('"error"'))) {
+          const parsed = parseJsonObject(message.toString('utf8'));
+          const type = typeof parsed?.type === 'string' ? parsed.type : '';
+          const responseObj = isPlainObject(parsed?.response) ? parsed.response : null;
+          const responseId = typeof responseObj?.id === 'string' ? responseObj.id : '';
+          if (type === 'response.created') {
+            if (responseId) {
+              const unbound = pendingGuestUsageRecorders.find((entry) => !entry.responseId);
+              if (unbound) unbound.responseId = responseId;
+            }
+          } else if (type === 'response.completed' || type === 'response.incomplete'
+            || type === 'response.failed' || type === 'response.cancelled') {
+            const idx = responseId
+              ? pendingGuestUsageRecorders.findIndex((entry) => entry.responseId === responseId)
+              : -1;
+            const targetIdx = idx >= 0 ? idx : 0;
+            const [entry] = pendingGuestUsageRecorders.splice(targetIdx, 1);
+            if (entry && (type === 'response.completed' || type === 'response.incomplete')) {
+              entry.record(parsed);
+            }
+          } else if (type === 'error') {
+            // Only pop a request that never received response.created; once a response
+            // was created, its terminal response.failed/completed event owns settlement.
+            const unstartedIdx = pendingGuestUsageRecorders.findIndex((entry) => !entry.responseId);
+            if (unstartedIdx >= 0) pendingGuestUsageRecorders.splice(unstartedIdx, 1);
+          }
+        }
+      },
+    );
+  };
   const handle = await createAnthropicCompatProxy({
     // 默认上游 = gateway(含 /v1)；普通模型 + oauth 由 routingTransform 覆盖到 ChatGPT。
     upstream: () => buildCodexGatewayBaseUrl(),
     ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
-    transformRequest: createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined).map(
+    transformRequest: createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
+      ctx => { plaintextCollaborationResponses.add(ctx.headers); }).map(
       (transform): RequestTransform => {
         // Namespaced Responses use a frozen Provider route. Preserve its native
         // fields and model. The dedicated transform below reconciles effort
@@ -3868,6 +4907,10 @@ async function createCodexProxyHandle(
           observedReasoningEffort(outgoing),
         );
       }
+      if (ctx.upstreamBase && isCodexCustomProviderNamespacePath(ctx.url) && isPlainObject(outgoing)) {
+        const normalized = normalizeAgnesResponsesSearch(outgoing, ctx.upstreamBase);
+        if (normalized !== outgoing) return normalized;
+      }
       return reconciled;
     }, { errorMode: 'reject-request' as const }), (body, ctx) => lateReplayRequests.has(ctx.headers) ? null : normalizeReplayCallIds(body, ctx)),
     routeOpaqueRequestBody: (ctx) => isCodexCustomProviderNamespacePath(ctx.url),
@@ -3889,22 +4932,118 @@ async function createCodexProxyHandle(
           createCodexCollaborationMarkerTransform({
             contentType: String(headers['content-type'] ?? ''),
             contentEncoding: String(headers['content-encoding'] ?? ''),
+            plaintext: plaintextCollaborationResponses.has(ctx.headers),
           }),
         ) ?? new PassThrough(),
       };
     },
     // Accepted WebSockets route exclusively to CODEX_OAUTH_UPSTREAM (see resolver below).
-    webSocketTransforms: ctx => codexTextOnlyWebSocketTransforms(() => isCodexTextOnly(selectedThreadIdFromHeaders(ctx.headers)), true, (message, signal) => {
-      const body: unknown = JSON.parse(message.toString('utf8'));
-      // A subsequent WebSocket sample also supersedes any HTTP compaction denial.
-      downshiftByThread.delete(selectedThreadIdFromHeaders(ctx.headers));
-      const context = providerContextForRequest(ctx.headers, isPlainObject(body) && typeof body.model === 'string' ? body.model : '');
-      const restricted = restrictSubscriptionRequest(body, context.sessionId ?? guestSessionId, context.providerId ?? guestProviderId ?? 'openai');
-      const next = shortenCodexCallIds(restricted ?? body) ?? restricted;
-      const request = next ? Buffer.from(JSON.stringify(next)) : message;
-      const fullReplay = isFullCodexWebSocketReplay(body);
-      return fitWebSocketRequest(request, next ?? body, fullReplay, ctx, signal);
-    }),
+    webSocketTransforms: ctx => buildWebSocketTransforms(ctx),
+    prepareWebSocketRequest: async (ctx) => {
+      const authInjection = frozenAuthInjection ?? getCodexProxyAuthInjection();
+      const baseHeaders = { ...ctx.headers };
+      const rejectPrepared = () => {
+        forgetProvenWsThread(ctx.headers);
+        return { headers: baseHeaders, signal: AbortSignal.abort(), authorize: () => false };
+      };
+      if (!alive || authInjection !== 'oauth-bearer' || (ctx.url && isCodexCustomProviderNamespacePath(ctx.url))) {
+        return rejectPrepared();
+      }
+      if (guestProviderId) {
+        const captured = guestSessionId ? captureGuestProviderRoute(guestSessionId) : null;
+        if (!guestSessionId || !captured || captured.providerId !== guestProviderId || !canUseGuestWebSocket(ctx.headers)) {
+          return rejectPrepared();
+        }
+        const signals: AbortSignal[] = [
+          proxyAliveAbort.signal,
+          captured.signal,
+          getSessionProviderSignal(guestSessionId),
+        ];
+        const accountSignal = getSessionSubscriptionAccountSignal(guestSessionId);
+        if (accountSignal) signals.push(accountSignal);
+        const signal = AbortSignal.any(signals);
+        signal.addEventListener('abort', () => {
+          forgetProvenWsThread(ctx.headers);
+        }, { once: true });
+        return {
+          headers: baseHeaders,
+          signal,
+          authorize: () => alive && captured.isCurrent() && canUseGuestWebSocket(ctx.headers),
+          transforms: () => buildWebSocketTransforms(ctx, { kind: 'guest', binding: captured }),
+        };
+      }
+      const sessionId = sessionIdFromHeaders(ctx.headers);
+      if (sessionId && (hasHostedSessionModelAccess(sessionId) || hostedWebSocketSessionIds.has(sessionId)
+        || wasHostedSessionModelAccessRevoked(sessionId) || guestProviderRouteForSession(sessionId))) {
+        if (guestProviderRouteForSession(sessionId)) {
+          return rejectPrepared();
+        }
+        const access = captureHostedSessionModelAccess(sessionId);
+        const initialProviderId = getSessionProvider(sessionId);
+        let initialAccount: ReturnType<typeof getSessionSubscriptionAccount>;
+        try {
+          initialAccount = getSessionSubscriptionAccount(sessionId);
+        } catch {
+          return rejectPrepared();
+        }
+        if (!access || !initialProviderId || !canUseHostedOwnerWebSocket(sessionId, ctx.headers)) {
+          return rejectPrepared();
+        }
+        hostedWebSocketSessionIds.add(sessionId);
+        const signals: AbortSignal[] = [
+          proxyAliveAbort.signal,
+          access.signal,
+          getSessionProviderSignal(sessionId),
+        ];
+        const accountSignal = getSessionSubscriptionAccountSignal(sessionId);
+        if (accountSignal) signals.push(accountSignal);
+        const signal = AbortSignal.any(signals);
+        signal.addEventListener('abort', () => {
+          forgetProvenWsThread(ctx.headers);
+        }, { once: true });
+        const bound: BoundWebSocketAccess = {
+          kind: 'hosted',
+          sessionId,
+          providerId: initialProviderId,
+          access,
+          account: initialAccount,
+        };
+        return {
+          headers: baseHeaders,
+          signal,
+          authorize: () => alive
+            && access.isCurrent()
+            && getSessionProvider(sessionId) === initialProviderId
+            && (() => {
+              try { return getSessionSubscriptionAccount(sessionId) === initialAccount; }
+              catch { return false; }
+            })()
+            && canUseHostedOwnerWebSocket(sessionId, ctx.headers),
+          transforms: () => buildWebSocketTransforms(ctx, bound),
+        };
+      }
+      const hostedSignal = sessionId ? getHostedSessionSignal(sessionId) : undefined;
+      const localSignal = hostedSignal && sessionId
+        ? AbortSignal.any([proxyAliveAbort.signal, hostedSignal, getSessionProviderSignal(sessionId)])
+        : proxyAliveAbort.signal;
+      return {
+        headers: baseHeaders,
+        signal: localSignal,
+        authorize: () => {
+          if (!alive) return false;
+          if ((frozenAuthInjection ?? getCodexProxyAuthInjection()) !== 'oauth-bearer') return false;
+          if (hostedSignal?.aborted) return false;
+          const liveSessionId = sessionIdFromHeaders(ctx.headers);
+          if (!liveSessionId) return true;
+          // A prewarmed socket that later binds to a hosted/guest session lacks its
+          // revocation signal; abort it so Codex reconnects through the gated path.
+          return !hostedWebSocketSessionIds.has(liveSessionId)
+            && !hasHostedSessionModelAccess(liveSessionId)
+            && !wasHostedSessionModelAccessRevoked(liveSessionId)
+            && !guestProviderRouteForSession(liveSessionId);
+        },
+      };
+    },
     transformResponse: (ctx) => {
       const response = {
         contentType: ctx.responseHeaders['content-type'] ?? '',
@@ -3943,21 +5082,46 @@ async function createCodexProxyHandle(
         let model = '';
         try { const body = JSON.parse(ctx.requestBody.toString('utf8')); if (typeof body.model === 'string') model = body.model; } catch { return null; }
         const record = captureGuestRequestUsage(guestSessionId, model);
-        return record ? createUsagePricingObserver(ctx.responseHeaders['content-type'] ?? '', record) : null;
+        return record
+          ? createUsagePricingObserver(
+              ctx.responseHeaders['content-type'] ?? '',
+              record,
+              ctx.responseHeaders['content-encoding'] ?? '',
+            )
+          : null;
       },
       ctx => {
-        const record = pricing.get(ctx.reqId);
-        return record && ctx.status >= 200 && ctx.status < 300
-          ? createUsagePricingObserver(ctx.responseHeaders['content-type'] ?? '', record) : null;
+        if (ctx.status < 200 || ctx.status >= 300) return null;
+        let record = pricing.get(ctx.reqId);
+        if (!record && ctx.method === 'POST') {
+          const reqPath = ctx.url.split('?', 1)[0]?.replace(/\/+$/, '') ?? '';
+          if (reqPath.endsWith('/responses') && !guardianParentThreadIdFromHeaders(ctx.requestHeaders)) {
+            const sessionId = sessionIdFromHeaders(ctx.requestHeaders);
+            if (sessionId) {
+              record = captureUsagePricing(sessionId, undefined, selectedThreadIdFromObserver(ctx) || undefined);
+            }
+          }
+        }
+        return record
+          ? createUsagePricingObserver(
+              ctx.responseHeaders['content-type'] ?? '',
+              record,
+              ctx.responseHeaders['content-encoding'] ?? '',
+            )
+          : null;
       },
       createResponsesCallIdLimitObserver((threadId, model, upstreamBase) =>
         responsesCallIdLengthStripController.markActive(threadId, model, upstreamBase)),
+      createCodexCapacityResponseObserver(),
       createCodexResponseObserver(),
       createProviderUpstreamErrorObserver({
         agent: 'codex',
+        resolveSessionId: (requestHeaders) => sessionIdFromHeaders(requestHeaders) ?? null,
+        resolveUserSessionId: headers => guardianParentThreadIdFromHeaders(headers) || isCollabSpawnRequest(headers)
+          ? null : sessionIdFromHeaders(headers) ?? null,
         resolveUserProviderId: (requestHeaders) => {
           const sessionId = sessionIdFromHeaders(requestHeaders);
-          return sessionId ? getUserProviderIdForSession(sessionId) : null;
+          return readPoolExecutionRoute(sessionId)?.connectionId ?? (sessionId ? getUserProviderIdForSession(sessionId) : null);
         },
         resolveUserProviderName: (providerId) =>
           getActiveCatalog().providers.find((provider) => provider.id === providerId)?.name ?? null,
@@ -3996,12 +5160,9 @@ async function createCodexProxyHandle(
      * 降到 HTTP，再由上面的 recoveryRules 清理并透明重试。没有实际命中过错误的
      * thread 不预扫描、不降级，继续保留原生 WS 容量体验。
      */
-    resolveWebSocketUpstream: ({ headers }) => {
-      // Member budgets and grants are evaluated for every request on the isolated guest proxy.
-      if (guestProviderId) return null;
+    resolveWebSocketUpstream: ({ url, headers }) => {
       if ((frozenAuthInjection ?? getCodexProxyAuthInjection()) !== 'oauth-bearer') return null;
-      // Hosted owner tasks need HTTP so every model request (and later revocation) reaches the live grant check.
-      if (hasHostedSessionModelAccess(sessionIdFromHeaders(headers))) return null;
+      if (url && isCodexCustomProviderNamespacePath(url)) return null;
       const threadId = selectedThreadIdFromHeaders(headers);
       const recoveryReason = httpRecoveryReasonByThread.get(threadId);
       if (recoveryReason) {
@@ -4027,12 +5188,25 @@ async function createCodexProxyHandle(
         });
         return null;
       }
+      if (guestProviderId) {
+        return canUseGuestWebSocket(headers) ? CODEX_OAUTH_UPSTREAM : null;
+      }
+      const sessionId = sessionIdFromHeaders(headers);
+      if (sessionId && guestProviderRouteForSession(sessionId)) return null;
+      if (sessionId && (hasHostedSessionModelAccess(sessionId) || hostedWebSocketSessionIds.has(sessionId)
+        || wasHostedSessionModelAccessRevoked(sessionId))) {
+        if (!canUseHostedOwnerWebSocket(sessionId, headers)) return null;
+        hostedWebSocketSessionIds.add(sessionId);
+        return CODEX_OAUTH_UPSTREAM;
+      }
       return CODEX_OAUTH_UPSTREAM;
     },
   });
+  proxyHandle = handle;
   const dispose = handle.dispose.bind(handle);
   handle.dispose = async () => {
     alive = false;
+    proxyAliveAbort.abort();
     await dispose();
   };
   return handle;
@@ -4368,6 +5542,8 @@ function clearSessionThreads(sessionId: string): string[] {
   sessionToThreads.delete(sessionId);
   sessionToThread.delete(sessionId);
   reviewerModelBySession.delete(sessionId);
+  hostedWebSocketSessionIds.delete(sessionId);
+  wsAccessFallbackBySession.delete(sessionId);
   for (const threadId of threadIds) {
     if (threadToSession.get(threadId) === sessionId) {
       // Session 关闭既可能是普通释放，也可能是 OAuth ↔ 第三方模型的 route 切换。
@@ -4378,6 +5554,8 @@ function clearSessionThreads(sessionId: string): string[] {
       }
       threadToSession.delete(threadId);
       downshiftByThread.delete(threadId);
+      capacityRequestByThread.delete(threadId);
+      upstreamCapacityByThread.delete(threadId);
       registry.delete(threadId);
       subagentRouteByParentThread.delete(threadId);
       subagentRouteByThread.delete(threadId);
@@ -4416,6 +5594,11 @@ function clearSessionThreads(sessionId: string): string[] {
   sessionToThreads.clear();
   threadToSession.clear();
   downshiftByThread.clear();
+  capacityRequestByThread.clear();
+  upstreamCapacityByThread.clear();
+  wsAccessFallbackBySession.clear();
+  hostedWebSocketSessionIds.clear();
+  upstreamCapacityListenersBySession.clear();
   subagentRouteByParentThread.clear();
   subagentRouteByThread.clear();
   smartSubagentRoutesByParentThread.clear();
@@ -4481,5 +5664,5 @@ function clearSessionThreads(sessionId: string): string[] {
   }));
   clearCodexTextOnlyPolicies();
 }
-return { setCodexAppliedCustomProviderRoutes, getRejectedCodexDownshiftModel, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
+return { setCodexAppliedCustomProviderRoutes, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
 }

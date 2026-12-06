@@ -16,6 +16,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { alignMxgraphWithGate } from '@/lib/hiddenAnimationGate';
 import { createLogger } from '@/lib/logger';
 
 import viewerUrl from '@/vendor/drawio/viewer-static.min.js?url';
@@ -119,6 +120,8 @@ export function DrawioPreview({ workdir, relPath, xmlContent, size, mtimeMs }: D
           }),
         );
         container.appendChild(host);
+        // 窗口若在脚本异步加载期间已隐藏，创建容器时立即同步冻结属性，避免新增图继续跑后台动画。
+        alignMxgraphWithGate(host);
         // 不用 processElements(它的参数是 className 字符串,传 DOM 元素会被 toString
         // → 找不到任何元素 → 静默 no-op)。直接对单个 host 调 createViewerForElement。
         viewer.createViewerForElement(host);

@@ -1,6 +1,8 @@
+import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
+import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityPluginId, isAntigravityPluginName } from '@cindy/maker-shared/branding';
 import { useFirstRunGuideConnectionDialog } from '@/features/first-run-guide/firstRunGuideStore';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
-import { BUNDLED_CATALOG, providerSetupLink, providerPresetOAuth, providerPresetOAuthRuntimes, buildUserProvider, isMimoTokenPlanPreset } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, openAiSpecializedModelDefaults, providerSetupLink, providerPresetOAuth, providerPresetOAuthRuntimes, buildUserProvider, isMimoTokenPlanPreset } from '@cindy/model-providers';
 import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoint } from '@cindy/model-providers';
 /**
  * AddProviderWizard —— 「添加供应商」三步向导(2026-07 模型供应商重构)。
@@ -18,19 +20,23 @@ import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoi
  * 上探测式灰态)。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-import { Check, Info, Search } from 'lucide-react';
+import { Check, Info } from 'lucide-react';
 
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { SearchInput } from '@/components/ui/search-input';
+import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Spinner } from '@/components/ui/spinner';
-import { createCustomProvider, deleteCustomProvider, updateCustomProvider, providerViewToCustomProviderConfig, type RuntimeKeys } from '@/lib/customProviders';
+import { providerViewToCustomProviderConfig, type RuntimeKeys } from '@/lib/customProviders';
 import { GEMINI_API_PRESET_ID, newGeminiConnectionId } from '../../../shared/geminiApiConnection';
+import { localProviderSetup, useProviderSetupSource } from './providerSetupSource';
 import { isWizardOAuthChoice, isWizardApiKeyChoice, presetChoiceMeta, builtinChoiceMeta, type ProviderSearchTarget } from './providerSearch';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { configuredPresetAgents } from '../../../shared/piRuntimeInitialization';
@@ -54,6 +60,10 @@ import { SubscriptionSignInChoices, type SubscriptionSignInTarget } from './Subs
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { OfficialModelPlugin } from '../../../shared/pluginMarket';
 import { OfficialModelPluginStep } from './OfficialModelPluginStep';
+import {
+  GOOGLE_GEMINI_SUBSCRIPTION_NAME,
+  GoogleGeminiSubscriptionStep,
+} from './GoogleGeminiSubscriptionStep';
 import { useOfficialModelPlugins } from './useOfficialModelPlugins';
 import { cardIcon, ProviderRow } from './ProviderRow';
 import { LocalOllamaInstall, offersManagedOllamaInstall } from './LocalOllamaInstall';
@@ -62,9 +72,17 @@ import { OAuthBrowserLink, OAuthDeviceCodeCard } from './OAuthDeviceCodeCard';
 import { SettingsTextInput } from './SettingsTextInput';
 import { modelsAfterProviderEndpointEdit } from '@/lib/customProviderEndpointEdit';
 import type { DetectedProviderDraft } from '../../../shared/providerDetection';
+import { hasGlmFlashDiscovery, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
 import { SpeechModelChoices } from './SpeechModelChoices';
-import { isRealtimeModel } from '../../../shared/speechProviderSetup';
-import { isSpeechModel, SPEECH_API_PRESETS, speechReferenceModels, speechSetupTarget, withSpeechApiPresets } from '../../../shared/speechProviderSetup';
+import {
+  isRealtimeModel,
+  isSpeechModel,
+  realtimeReferenceModels,
+  SPEECH_API_PRESETS,
+  speechReferenceModels,
+  speechSetupTarget,
+  withSpeechApiPresets,
+} from '../../../shared/speechProviderSetup';
 
 import {
   isOpenRouterModelsUrl,
@@ -98,6 +116,8 @@ interface AddProviderWizardProps {
   providers: ProviderView[];
   entry?: WizardEntry;
   showOfficialModelPlugins?: boolean;
+  /** Jump to the Plugins tab when an existing Antigravity install requires manual recovery. */
+  onOpenPluginPage?: (ghostInstanceId?: string) => void;
   /** 连接失败已在向导内提示；父级只恢复草稿，不再提示目录目标失效。 */
   onEntryUnavailable?: (reason?: 'target-unavailable' | 'connection-failed') => void;
   /** 「自定义端点」卡片 → 关闭向导并打开完整表单。 */
@@ -109,10 +129,15 @@ interface AddProviderWizardProps {
 
 type Selection =
   | { kind: 'oauth'; provider: ProviderView }
-  | { kind: 'preset'; preset: ProviderPreset }
+  | { kind: 'preset'; preset: ProviderPreset; recommendationPreset?: ProviderPreset }
   /** 内置 API-key 供应商(如 Gemini 图像来源,2026-07):保存 key 即连接,无自定义供应商落库。 */
   | { kind: 'builtinApiKey'; provider: ProviderView }
-  | { kind: 'ollama-onboarding' };
+  | { kind: 'ollama-onboarding' }
+  | {
+      kind: 'google-gemini-subscription';
+      owner: ReturnType<typeof getDataOwnerGeneration>;
+      knownPlugin?: OfficialModelPlugin;
+    };
 
 type PresetBaseUrls = Partial<Record<AgentKind, string>>;
 
@@ -316,11 +341,15 @@ export function AddProviderWizard({
   entry,
   onEntryUnavailable,
   showOfficialModelPlugins,
+  onOpenPluginPage,
   onOpenCustomForm: openCustomForm,
   onClose: notifyClosed,
   onDone: notifyDone,
 }: AddProviderWizardProps) {
   const { t, i18n } = useTranslation();
+  // The cloud instance settings page supplies its instance; otherwise this computer.
+  const setupSource = useProviderSetupSource();
+  const api = setupSource ?? localProviderSetup;
   const dialog = useDialogExit();
   const panelRef = useRef<HTMLDivElement>(null);
   const { complete: completeGuideConnection, cancel: cancelGuideConnection } = useFirstRunGuideConnectionDialog();
@@ -343,11 +372,16 @@ export function AddProviderWizard({
   }, [entry]);
   const [pluginStep, setPluginStep] = useState<{ item: OfficialModelPlugin; owner: ReturnType<typeof getDataOwnerGeneration> }>();
   const [query, setQuery] = useState('');
+  const supportsGoogleGeminiSubscription = Boolean(showOfficialModelPlugins && !setupSource);
+  const directGoogleGeminiEntry = entry?.kind === 'google-gemini-subscription' && supportsGoogleGeminiSubscription;
   // entry(左栏检测建议 / 引导卡直达):目录里找得到该渠道才直达授权步,否则回落目录页。
   const entryProvider =
     entry?.kind === 'builtin' ? providers.find((x) => x.id === entry.providerId) : undefined;
   const [sel, setSel] = useState<Selection | null>(() => {
     if (detected) return { kind: 'preset', preset: detected.preset };
+    if (directGoogleGeminiEntry) {
+      return { kind: 'google-gemini-subscription', owner: getDataOwnerGeneration() };
+    }
     if (!entryProvider) return null;
     return entryProvider.auth?.method === 'apiKey'
       ? { kind: 'builtinApiKey', provider: entryProvider }
@@ -362,7 +396,7 @@ export function AddProviderWizard({
   const oauthDraftRef = useRef<CustomProviderConfig | null>(null);
   const oauthAttemptRef = useRef(0);
   const [ollamaCanInstall, setOllamaCanInstall] = useState(() =>
-    offersManagedOllamaInstall(window.electronAPI.platform),
+    api.localRuntimes && offersManagedOllamaInstall(window.electronAPI.platform),
   );
   const [loggingIn, setLoggingIn] = useState(false);
   const [xaiDeviceLogin, setXaiDeviceLogin] = useState(false);
@@ -377,12 +411,12 @@ export function AddProviderWizard({
     clearDeviceCode: clearGenericDeviceCode,
     beginOwnedLogin: beginGenericOwnedLogin,
     cancelOwnedLogin: cancelGenericOwnedLogin,
-  } = useProviderOAuthDeviceCode(genericOAuthProviderId, {
-    observeProgress: genericDeviceFlow || (sel?.kind === 'oauth' && ['openai', 'xai'].includes(sel.provider.id)),
+  } = useProviderOAuthDeviceCode(setupSource ? null : genericOAuthProviderId, {
+    observeProgress: !setupSource && (genericDeviceFlow || (sel?.kind === 'oauth' && ['openai', 'xai'].includes(sel.provider.id))),
     browserLoginRef: accountLoginRef,
   });
   // Step 3 拉取态
-  const [step, setStep] = useState<1 | 2 | 3>(entryProvider || detected ? 2 : 1);
+  const [step, setStep] = useState<1 | 2 | 3>(entryProvider || detected || directGoogleGeminiEntry ? 2 : 1);
   const [fetchState, setFetchState] = useState<
     | { status: 'idle' }
     | { status: 'fetching' }
@@ -416,9 +450,11 @@ export function AddProviderWizard({
         name: string;
         checked: boolean;
         recommended: boolean;
+        explicitSelection?: boolean;
         speechReference?: boolean;
         manualSpeech?: boolean;
         realtime?: boolean;
+        realtimeReference?: boolean;
         agents: AgentKind[];
         /** 列模型端点上报的上下文窗口,**按 agent 分槽**(同一 id 双端可不同,如
          *  cc=1M / codex=272K);完成创建时按所属 runtime 取值,作为供应商事实单独保存。 */
@@ -441,7 +477,7 @@ export function AddProviderWizard({
 
   useEffect(() => {
     let cancelled = false;
-    void window.electronAPI.maker
+    void api
       .listProviderPresets()
       .then((r) => {
         if (!cancelled) {
@@ -464,6 +500,10 @@ export function AddProviderWizard({
 
   useEffect(() => {
     let cancelled = false;
+    if (!api.localRuntimes) {
+      setLocalProbe((current) => ({ ...current, ready: true }));
+      return;
+    }
     void window.electronAPI.maker
       .localModelList()
       .then((result) => {
@@ -486,7 +526,7 @@ export function AddProviderWizard({
 
   useEffect(() => {
     let cancelled = false;
-    void window.electronAPI.maker
+    void api
       .scanLocalCli()
       .then((result) => {
         if (!cancelled) setCliDetections(result.detections);
@@ -518,8 +558,19 @@ export function AddProviderWizard({
   const q = query.trim().toLowerCase();
   const activePluginStep = pluginStep && isDataOwnerGenerationCurrent(pluginStep.owner) ? pluginStep : undefined;
   const officialPlugins = useOfficialModelPlugins(step === 1 && !activePluginStep && !!showOfficialModelPlugins, i18n.language);
-  const matchingPlugins = officialPlugins.items.filter(item =>
-    !q || [item.name, item.ghostId, item.description].some(value => value?.toLowerCase().includes(q)));
+  const knownAntigravityPlugin = useMemo(
+    () => officialPlugins.items.find(item => isAntigravityPluginId(item.ghostId) || isAntigravityPluginName(item.name)),
+    [officialPlugins.items],
+  );
+  const googleGeminiSearchHaystack = `${GOOGLE_GEMINI_SUBSCRIPTION_NAME} antigravity agy ${t('settings.providers.wizard.metaOAuth')}`.toLowerCase();
+  const showGoogleGeminiSubscription = supportsGoogleGeminiSubscription
+    && (!q || q.split(/\s+/).every(token => googleGeminiSearchHaystack.includes(token)));
+  const matchingPlugins = officialPlugins.items.filter(item => {
+    if (supportsGoogleGeminiSubscription && (isAntigravityPluginId(item.ghostId) || isAntigravityPluginName(item.name))) {
+      return false;
+    }
+    return !q || [item.name, item.ghostId, item.description].some(value => value?.toLowerCase().includes(q));
+  });
   const filteredOauth = q
     ? oauthChoices.filter((p) => p.name.toLowerCase().includes(q))
     : oauthChoices;
@@ -571,7 +622,7 @@ export function AddProviderWizard({
         connectedProviderIds,
         cliCandidates,
         fallbackOauthProviderId: oauthChoices[0]?.id ?? null,
-      })
+      }).filter((item) => api.localRuntimes || item.kind !== 'ollama')
     : [];
   const recommendedOauthIds = new Set(
     recommendations
@@ -582,10 +633,11 @@ export function AddProviderWizard({
   const ollamaMatchesQuery =
     !q || t('settings.providers.local.title').toLowerCase().includes(q) || 'ollama'.includes(q);
   const showOllamaInList =
+    api.localRuntimes &&
     !ollamaAlreadyAdded &&
     ollamaMatchesQuery &&
     (Boolean(q) || (localProbe.ready && !recommendsOllama));
-  const showLlamaCppInList = (!q || 'llama.cpp'.includes(q)) && !providers.some(p => p.id === MANAGED_LLAMACPP_PROVIDER_ID);
+  const showLlamaCppInList = api.localRuntimes && (!q || 'llama.cpp'.includes(q)) && !providers.some(p => p.id === MANAGED_LLAMACPP_PROVIDER_ID);
   const listedOauth = q
     ? filteredOauth
     : filteredOauth.filter((p) => !recommendedOauthIds.has(p.id));
@@ -612,7 +664,7 @@ export function AddProviderWizard({
     if (savingRef.current) return;
     const draft = oauthDraftRef.current;
     oauthDraftRef.current = null;
-    if (draft) void deleteCustomProvider(draft.id).catch(() => undefined);
+    if (draft) void api.deleteCustomProvider(draft.id).catch(() => undefined);
   }, []);
 
   const pickOauth = useCallback((provider: ProviderView) => {
@@ -620,19 +672,35 @@ export function AddProviderWizard({
     consumePresetEntry();
     const draft = oauthDraftRef.current;
     oauthDraftRef.current = null;
-    if (draft) void deleteCustomProvider(draft.id).catch(() => undefined);
+    if (draft) void api.deleteCustomProvider(draft.id).catch(() => undefined);
     fetchSeqRef.current += 1;
     setManualModelIds({});
     setSel({ kind: 'oauth', provider });
     setApiKey('');
     setStep(2);
   }, [consumePresetEntry]);
+  const pickGoogleGeminiSubscription = useCallback(() => {
+    if (savingRef.current) return;
+    consumePresetEntry();
+    const draft = oauthDraftRef.current;
+    oauthDraftRef.current = null;
+    if (draft) void api.deleteCustomProvider(draft.id).catch(() => undefined);
+    fetchSeqRef.current += 1;
+    setManualModelIds({});
+    setSel({
+      kind: 'google-gemini-subscription',
+      owner: getDataOwnerGeneration(),
+      knownPlugin: knownAntigravityPlugin,
+    });
+    setApiKey('');
+    setStep(2);
+  }, [consumePresetEntry, knownAntigravityPlugin]);
   const pickBuiltinApiKey = useCallback((provider: ProviderView) => {
     if (savingRef.current) return;
     consumePresetEntry();
     const draft = oauthDraftRef.current;
     oauthDraftRef.current = null;
-    if (draft) void deleteCustomProvider(draft.id).catch(() => undefined);
+    if (draft) void api.deleteCustomProvider(draft.id).catch(() => undefined);
     fetchSeqRef.current += 1;
     setManualModelIds({});
     setSel({ kind: 'builtinApiKey', provider });
@@ -675,7 +743,7 @@ export function AddProviderWizard({
       }
       const draft = oauthDraftRef.current;
       oauthDraftRef.current = null;
-      if (draft) void deleteCustomProvider(draft.id).catch(() => undefined);
+      if (draft) void api.deleteCustomProvider(draft.id).catch(() => undefined);
       if (
         preset.id === 'lmstudio' &&
         providers.some((p) => p.id === MANAGED_LMSTUDIO_PROVIDER_ID)
@@ -740,7 +808,8 @@ export function AddProviderWizard({
 
   useEffect(() => {
     if (entry?.kind === 'builtin' && !providers.some(p => p.id === entry.providerId)) onEntryUnavailable?.();
-  }, [entry, providers, onEntryUnavailable]);
+    if (entry?.kind === 'google-gemini-subscription' && !supportsGoogleGeminiSubscription) onEntryUnavailable?.();
+  }, [entry, providers, supportsGoogleGeminiSubscription, onEntryUnavailable]);
 
   const llamaCppEntryConsumed = useRef(false);
   useEffect(() => {
@@ -769,18 +838,40 @@ export function AddProviderWizard({
   }, [entry, presets, presetsLoadState, pickPreset, onEntryUnavailable]);
 
   const localLoginRef = useRef<{ cancel: () => void } | null>(null);
+  // The setup source's own account sign-in (the cloud instance's Claude Code or Codex).
+  const sourceAccountLogin = async (kind: 'claude' | 'codex') => {
+    setLoggingIn(true);
+    const login = { cancel: () => setupSource?.cancelLocalAccountLogin?.() };
+    localLoginRef.current = login;
+    try {
+      const result = await setupSource!.localAccountLogin!(kind);
+      if (localLoginRef.current !== login) return;
+      if (result.ok) onDone(kind === 'claude' ? 'anthropic' : 'openai');
+      else if (result.reason !== 'login_cancelled')
+        toast.error(t(kind === 'claude' ? 'settings.connections.claude.toast.loginFailed' : 'settings.providers.openai.localUnavailable'));
+    } catch {
+      if (localLoginRef.current === login)
+        toast.error(t(kind === 'claude' ? 'settings.connections.claude.toast.loginFailed' : 'settings.providers.openai.localUnavailable'));
+    } finally {
+      if (localLoginRef.current === login) {
+        localLoginRef.current = null;
+        setLoggingIn(false);
+      }
+    }
+  };
   useEffect(() => () => {
     const localLogin = localLoginRef.current;
     localLoginRef.current = null;
     localLogin?.cancel();
     const login = accountLoginRef.current;
     accountLoginRef.current = null;
-    if (login) void window.electronAPI.maker.providerOAuthCancel(login.providerId, { ownerId: login.ownerId, releaseOwner: true });
+    if (login) void api.providerOAuthCancel(login.providerId, { ownerId: login.ownerId, releaseOwner: true });
   }, []);
 
   const connectSubscription = useCallback(async (choice: SubscriptionSignInTarget) => {
     const providerId = sel?.kind === 'oauth' ? sel.provider.id : undefined;
     if (!isSubscriptionProvider(providerId) || localLoginRef.current) return;
+    if (setupSource?.localAccountLogin) return void sourceAccountLogin(providerId === 'anthropic' ? 'claude' : 'codex');
     setLoggingIn(true);
     const loginKey = crypto.randomUUID();
     // A login is cancelled through the account pool of its kind, whichever provider it joins.
@@ -839,14 +930,14 @@ export function AddProviderWizard({
           accountLoginRef.current = login;
           let created = false;
           try {
-            await createCustomProvider({ id, name: selected.name, auth: preset ? { method: 'oauth', oauth: providerPresetOAuth(preset.id)! } : { method: 'oauth', native },
+            await api.createCustomProvider({ id, name: selected.name, auth: preset ? { method: 'oauth', oauth: providerPresetOAuth(preset.id)! } : { method: 'oauth', native },
               runtimes: preset ? providerPresetOAuthRuntimes(preset) : brand === 'anthropic'
                 ? { 'claude-code': { baseUrl: 'https://api.anthropic.com', wireProtocol: 'anthropic-messages', models: [] } }
                 : { codex: { baseUrl: brand === 'openai' ? 'https://chatgpt.com/backend-api/codex' : 'https://api.x.ai/v1', wireProtocol: 'openai-responses', models: [] } },
             }, {});
             created = true;
             if (accountLoginRef.current !== login) return;
-            const result = await window.electronAPI.maker.providerOAuthLogin(id, {
+            const result = await api.providerOAuthLogin(id, {
               ownerId: login.ownerId,
               ...(brand === 'xai' ? { method } : {}),
             });
@@ -859,12 +950,12 @@ export function AddProviderWizard({
               accountLoginRef.current = null;
               clearGenericDeviceCode();
             }
-            if (created && !ok) await deleteCustomProvider(id);
+            if (created && !ok) await api.deleteCustomProvider(id);
           }
         } else {
           const ownedLogin = beginGenericOwnedLogin();
           try {
-            const r = await window.electronAPI.maker.providerOAuthLogin(id, {
+            const r = await api.providerOAuthLogin(id, {
               ownerId: ownedLogin.ownerId,
             });
             ok = r.ok;
@@ -876,10 +967,9 @@ export function AddProviderWizard({
         if (ok && preset) {
           // Reuse the model picker after login. Credentials stay in Main; only the
           // discovered, redacted model configuration comes back to the renderer.
-          const snapshot = await window.electronAPI.maker.listProviders();
-          if (oauthAttemptRef.current !== attempt) { await deleteCustomProvider(id); return; }
-          const connected = snapshot.providers.find(p => p.id === id);
-          if (!connected) { await deleteCustomProvider(id); throw new Error('provider_not_found_after_login'); }
+          const connected = await api.readProvider(id);
+          if (oauthAttemptRef.current !== attempt) { await api.deleteCustomProvider(id); return; }
+          if (!connected) { await api.deleteCustomProvider(id); throw new Error('provider_not_found_after_login'); }
           const config = providerViewToCustomProviderConfig(connected);
           oauthDraftRef.current = config;
           const choices: typeof picks = new Map();
@@ -898,7 +988,8 @@ export function AddProviderWizard({
                 [agent]: model.userModelConfig?.discoveredCost ?? model.discoveredCost },
             });
           }
-          setSel({ kind: 'preset', preset: { ...preset, runtimes: config.runtimes } });
+          // Discovery supplies the available routes, not their recommendation defaults.
+          setSel({ kind: 'preset', preset: { ...preset, runtimes: config.runtimes }, recommendationPreset: preset });
           setName(config.name);
           setPresetBaseUrls(Object.fromEntries(Object.entries(config.runtimes).map(([a, rt]) => [a, rt!.baseUrl])));
           setPicks(choices);
@@ -915,7 +1006,7 @@ export function AddProviderWizard({
           toast.error(t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
         }
       } catch {
-        if (preset && id !== preset.id && !oauthDraftRef.current) await deleteCustomProvider(id).catch(() => undefined);
+        if (preset && id !== preset.id && !oauthDraftRef.current) await api.deleteCustomProvider(id).catch(() => undefined);
         toast.error(t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
       } finally {
         // A cancelled account login may settle after a retry or local login has started.
@@ -941,7 +1032,7 @@ export function AddProviderWizard({
     if (accountLoginRef.current) {
       const login = accountLoginRef.current;
       accountLoginRef.current = null;
-      if (login) void window.electronAPI.maker.providerOAuthCancel(login.providerId, { ownerId: login.ownerId, releaseOwner: true });
+      if (login) void api.providerOAuthCancel(login.providerId, { ownerId: login.ownerId, releaseOwner: true });
     }
     else cancelGenericOwnedLogin();
     clearGenericDeviceCode();
@@ -1030,10 +1121,19 @@ export function AddProviderWizard({
       if (entry?.kind === 'preset' && entry.speechOnly) {
         for (const value of initial.values()) value.checked = false;
       }
-      for (const model of speechReferenceModels(presetRuntimeBaseUrl(preset, speechTarget.agent, presetBaseUrls))) {
+      const targetBaseUrl = presetRuntimeBaseUrl(preset, speechTarget.agent, presetBaseUrls);
+      for (const model of speechReferenceModels(targetBaseUrl)) {
         if (initial.has(model.id)) continue;
         initial.set(model.id, { name: model.name, checked: model.defaultEnabled !== false,
           recommended: model.defaultEnabled !== false, agents: [speechTarget.agent], speechReference: true });
+      }
+      // Surface known official conversational realtime models (e.g. OpenAI gpt-realtime-2/mini,
+      // Bailian qwen-audio-3.1-realtime) for 1-click opt-in when live discovery does not return
+      // realtime models; superseded whenever the endpoint returns live realtime models.
+      for (const model of realtimeReferenceModels(targetBaseUrl)) {
+        if (initial.has(model.id)) continue;
+        initial.set(model.id, { name: model.name, checked: false,
+          recommended: false, agents: [speechTarget.agent], realtimeReference: true });
       }
     }
     if (detected) {
@@ -1083,6 +1183,7 @@ export function AddProviderWizard({
         })
         .map(([modelsUrl]) => modelsUrl),
     );
+    const glmRefreshBatch = preset.id === 'zhipu-glm-cn' ? crypto.randomUUID() : undefined;
     const sharedProtocolUrls = new Set([...discoveryAgentsByUrl.entries()]
       .filter(([, owners]) => new Set(owners.map(agent => presetCandidateRoute(preset, agent).wireProtocol)).size > 1)
       .map(([url]) => url));
@@ -1093,7 +1194,7 @@ export function AddProviderWizard({
         if (!rt) {
           return [];
         }
-        const runtimeBaseUrl = presetRuntimeBaseUrl(preset, agent, presetBaseUrls);
+        const runtimeBaseUrl = preset.id === 'sub2api' ? rt.baseUrl : presetRuntimeBaseUrl(preset, agent, presetBaseUrls);
         const sources: {
           baseUrl: string;
           modelsUrl: string | null;
@@ -1123,10 +1224,13 @@ export function AddProviderWizard({
             const openHubsInventory = preset.id === 'openhubs' && !source.route
               && /^https:\/\/openhubs\.zhidemai\.com(?:\/v1)?\/?$/.test(source.baseUrl)
               && !!source.modelsUrl && isOpenHubsModelsUrl(source.modelsUrl);
-            const reuseDetection = detected?.catalog?.ok && agent === detected.agent
+            const glmProbe = !source.route && isGlmPresetRoute(source.baseUrl, preset.id);
+            const reuseDetection = !glmProbe && detected?.catalog?.ok && agent === detected.agent
               && apiKey === detected.apiKey && source.baseUrl === detected.preset.runtimes[agent]?.baseUrl
-              && !source.route && !source.modelsUrl?.includes('client_version=');
-            const r = reuseDetection ? detected!.catalog! : await window.electronAPI.maker.fetchProviderModels({
+              && !source.route && preset.id !== 'sub2api' && !source.modelsUrl?.includes('client_version=');
+            const r = reuseDetection ? detected!.catalog! : await api.fetchProviderModels({
+              ...(glmProbe ? { catalogPresetId: preset.id, refreshBatch: glmRefreshBatch }
+                : preset.id === 'zhipu-coding-plan-cn' || preset.id === 'sub2api' ? { catalogPresetId: preset.id } : {}),
               ...(detected ? { redirect: 'error' as const } : {}),
               agent,
               baseUrl: source.baseUrl,
@@ -1194,7 +1298,8 @@ export function AddProviderWizard({
         const hasInterfaceProfiles = presetRouteHasInterfaceProfiles(preset, modelRegistry, runtimeRoute);
         for (const m of models) {
           const existing = next.get(m.id);
-          const candidate = presetModelCandidate(preset, agent, m, modelRegistry,
+          const candidate: ProviderRuntimeModelConfig | undefined = isGlmPresetRoute(runtimeRoute.baseUrl, preset.id) && hasGlmFlashDiscovery(m)
+            ? { id: m.id, name: m.name } : presetModelCandidate(preset, agent, m, modelRegistry,
             runtimeRoute,
             route, preservePresetOwnership || (!!hasInterfaceProfiles && !!modelsUrl && sharedProtocolUrls.has(modelsUrl)));
           if (!candidate && !existing?.agents.includes(agent)) continue;
@@ -1226,7 +1331,7 @@ export function AddProviderWizard({
               m.discoveredSource || m.discoverySnapshotId || m.opaqueModelId ||
               existing.discoveredSources?.[agent] || existing.discoverySnapshotIds?.[agent] ||
               m.discoveredCost || existing.discoveredCosts?.[agent] ||
-              m.discoveredMetadata || existing.speechReference
+              m.discoveredMetadata || existing.speechReference || existing.realtimeReference
             ) {
               const nextDiscoveredCosts = { ...existing.discoveredCosts };
               if (m.discoveredCost) nextDiscoveredCosts[agent] = m.discoveredCost;
@@ -1235,8 +1340,10 @@ export function AddProviderWizard({
               next.set(m.id, {
                 ...existing,
                 speechReference: false,
-                // An explicit non-speech response revokes an offline TTS suggestion.
-                ...(existing.speechReference && m.discoveredMetadata?.mode && m.discoveredMetadata.mode !== 'audio_speech'
+                realtimeReference: false,
+                // An explicit non-speech / non-realtime response revokes an offline suggestion.
+                ...((existing.speechReference && m.discoveredMetadata?.mode && m.discoveredMetadata.mode !== 'audio_speech') ||
+                (existing.realtimeReference && m.discoveredMetadata?.mode && m.discoveredMetadata.mode !== 'realtime')
                   ? { checked: false, recommended: false } : {}),
                 name: m.name,
                 discoveredSources: { ...existing.discoveredSources, [agent]: m.discoveredSource },
@@ -1284,6 +1391,16 @@ export function AddProviderWizard({
               ...(candidate?.interfaceId ? { interfaceIds: { [agent]: candidate.interfaceId } } : {}),
             });
           }
+        }
+      }
+      // When live discovery returns any realtime model(s), those confirmed IDs supersede
+      // offline realtimeReference suggestions (PR #6768/#6660: show only supported IDs).
+      const hasLiveRealtime = results.some(
+        (result) => result.ok && result.models.some((m) => isRealtimeModel(m, modelRegistry)),
+      );
+      if (hasLiveRealtime) {
+        for (const [id, entry] of next) {
+          if (entry.realtimeReference) next.delete(id);
         }
       }
       return next;
@@ -1354,7 +1471,7 @@ export function AddProviderWizard({
     setSaving(true);
     try {
       // 失败经统一 IPC 错误协议抛出(throwIpcError),这里 catch 即失败。
-      await window.electronAPI.builtinApiKeyStore(id, key);
+      await api.builtinApiKeyStore(id, key);
       toast.success(t('settings.providers.wizard.authorizedToast', { name: sel.provider.name }));
       onDone(id);
     } catch {
@@ -1369,11 +1486,16 @@ export function AddProviderWizard({
   const handleFinish = useCallback(async () => {
     if (savingRef.current || !sel || sel.kind !== 'preset') return;
     const preset = sel.preset;
+    const recommendationPreset = sel.recommendationPreset ?? preset;
+    const recommendedModelIds = new Set(configuredPresetAgents(recommendationPreset).flatMap(agent =>
+      recommendationPreset.runtimes[agent]!.models.filter(model => model.defaultEnabled !== false).map(model => model.id),
+    ));
     const selected = [...picks.entries()]
-      .filter(([, value]) => !value.speechReference || value.checked)
+      .filter(([, value]) => (!value.speechReference && !value.realtimeReference) || value.checked)
       .map(([id, v]) => ({
         id,
         checked: v.checked,
+        useRecommendation: v.recommended && !v.explicitSelection && recommendedModelIds.has(id),
         name: v.name,
         agents: v.agents,
         contextWindows: v.contextWindows,
@@ -1420,6 +1542,13 @@ export function AddProviderWizard({
           .filter((m) => m.agents.includes(agent))
           .map((m) => {
             const presetModel = rt.models.find((candidate) => candidate.id === m.id);
+            // Discovery can add this model to other engines, but only the
+            // preset's recommended engines start enabled without a user pick.
+            const enabled = m.checked && (!m.useRecommendation || (
+              recommendationPreset.runtimes[agent]?.models.some(
+                (candidate) => candidate.id === m.id && candidate.defaultEnabled !== false,
+              ) === true
+            ));
             // Only interface facts belong to discovery. Preset defaults follow a live reference.
             const discoveredMetadata = m.discoveredMetadata?.[agent] ?? {};
             // Current picks own visibility; an old disabled draft must not override
@@ -1435,7 +1564,7 @@ export function AddProviderWizard({
               name: m.name,
               // Selecting a model follows native-engine defaults; it is not an
               // explicit opt-in to every compatibility engine carrying the model.
-              ...(!m.checked ? { defaultEnabled: false } : {}),
+              ...(!enabled ? { defaultEnabled: false } : {}),
               discoveredMetadata,
               discoveredSource: m.discoveredSources?.[agent],
               discoverySnapshotId: m.discoverySnapshotIds?.[agent],
@@ -1486,10 +1615,10 @@ export function AddProviderWizard({
         runtimes,
       };
       if (bindGeminiImages) {
-        const result = await createCustomProvider(config, keys, { bindGeminiImages: true });
+        const result = await api.createCustomProvider(config, keys, { bindGeminiImages: true });
         if (!result.ok) throw new Error('Gemini connection was not saved');
       } else {
-        await (oauthDraft ? updateCustomProvider : createCustomProvider)(config, keys);
+        await (oauthDraft ? api.updateCustomProvider : api.createCustomProvider)(config, keys);
       }
       toast.success(
         t('settings.providers.wizard.createdToast', {
@@ -1537,13 +1666,41 @@ export function AddProviderWizard({
   const speechPicks = [...picks.entries()].filter(([id, value]) => value.manualSpeech || value.agents.some(agent =>
     isSpeechModel({ id, discoveredMetadata: value.discoveredMetadata?.[agent], mode: sel?.kind === 'preset' ? sel.preset.runtimes[agent]?.models.find(model => model.id === id)?.mode : undefined })));
   const speechIds = new Set(speechPicks.map(([id]) => id));
-  const realtimePicks = [...picks.entries()].filter(([id, value]) => value.realtime || value.agents.some(agent =>
-    isRealtimeModel({ id, discoveredMetadata: value.discoveredMetadata?.[agent] }, modelRegistry)));
+  const glmPreset = sel?.kind === 'preset' && sel.preset.id === 'zhipu-glm-cn';
+  const realtimePicks = [...picks.entries()].filter(([id, value]) => glmPreset
+    ? value.agents.some(agent => hasGlmFlashDiscovery({ id, name: value.name, discoveredMetadata: value.discoveredMetadata?.[agent] }))
+    : value.realtime || value.agents.some(agent =>
+      isRealtimeModel({ id, discoveredMetadata: value.discoveredMetadata?.[agent] }, modelRegistry)));
   const realtimeIds = new Set(realtimePicks.map(([id]) => id));
   const generalPicks = [...picks.entries()].filter(([id]) => !speechIds.has(id) && !realtimeIds.has(id));
+  // Derived from the execution endpoint. Never write this fallback to discoveredMetadata.
+  const specializedDefaults = (id: string, agent: AgentKind) => sel?.kind === 'preset'
+    ? openAiSpecializedModelDefaults(id, detected?.config.runtimes[agent]?.models.find(m => m.id === id)?.route?.baseUrl
+      ?? picks.get(id)?.routes?.[agent]?.baseUrl ?? presetRuntimeBaseUrl(sel.preset, agent, presetBaseUrls))
+    : undefined;
+  const pickSections = [
+    { mode: 'audio_transcription', heading: 'newChat.modelSelector.category.stt', rows: [] as typeof generalPicks },
+    { mode: 'realtime', heading: 'newChat.modelSelector.category.realtime', rows: [] as typeof generalPicks },
+    { mode: undefined, heading: 'settings.providers.speechSetup.otherModels', rows: [] as typeof generalPicks },
+  ];
+  for (const pick of generalPicks) {
+    const value = pick[1];
+    const section = pickSections.find(({ mode }) => mode && value.agents.some(agent =>
+      (value.discoveredMetadata?.[agent]?.mode ?? specializedDefaults(pick[0], agent)?.mode) === mode));
+    (section ?? pickSections[2]!).rows.push(pick);
+  }
+  const visibleSections = pickSections.filter(section => section.rows.length > 0);
+  const setAllGeneralPicks = (rows: typeof generalPicks, checked: boolean) => setPicks(previous => {
+    const next = new Map(previous);
+    for (const [id] of rows) {
+      const value = next.get(id);
+      if (value && (value.checked !== checked || checked)) next.set(id, { ...value, checked, explicitSelection: true });
+    }
+    return next;
+  });
   const togglePick = (id: string) => setPicks(previous => {
     const next = new Map(previous); const value = next.get(id);
-    if (value) next.set(id, { ...value, checked: !value.checked });
+    if (value) next.set(id, { ...value, checked: !value.checked, explicitSelection: true });
     return next;
   });
   const checkedCount = [...picks.values()].filter((v) => v.checked).length;
@@ -1597,7 +1754,9 @@ export function AddProviderWizard({
                       ? presetDisplayName(sel.preset, i18n.language)
                       : sel.kind === 'ollama-onboarding'
                         ? t('settings.providers.local.title')
-                        : sel.provider.name,
+                        : sel.kind === 'google-gemini-subscription'
+                          ? GOOGLE_GEMINI_SUBSCRIPTION_NAME
+                          : sel.provider.name,
                 })
               : t('settings.providers.wizard.title');
 
@@ -1624,7 +1783,7 @@ export function AddProviderWizard({
       >
         {activePluginStep ? (
           <OfficialModelPluginStep item={activePluginStep.item} owner={activePluginStep.owner}
-            onBack={() => setPluginStep(undefined)} onDone={() => onDone()} />
+            onBack={() => setPluginStep(undefined)} onDone={(providerId) => onDone(providerId)} />
         ) : <>
         {/* 头部:标题居左 + 步骤指示居右,同一行(2026-07 定稿原型形态)。 */}
         <div className="flex items-center justify-between gap-4 px-4 pb-3 pt-4">
@@ -1702,21 +1861,12 @@ export function AddProviderWizard({
             <>
               {/* Keep the input's outer focus ring inside the clipped body. */}
               <div className="px-4 pb-3 pt-1">
-                <div className="relative">
-                  <SettingsTextInput
-                    surface="ivory"
-                    value={query}
-                    onChange={setQuery}
-                    ariaLabel={t('settings.providers.wizard.searchPlaceholder')}
-                    placeholder={t('settings.providers.wizard.searchPlaceholder')}
-                    inputClassName="pl-9"
-                  />
-                  <Search
-                    size={14}
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-tertiary)]"
-                  />
-                </div>
+                <SearchInput
+                  value={query}
+                  onChange={setQuery}
+                  ariaLabel={t('settings.providers.wizard.searchPlaceholder')}
+                  placeholder={t('settings.providers.wizard.searchPlaceholder')}
+                />
               </div>
 
               {/* 目录:单列列表(2026-07 定稿,替代三列卡片宫格),唯一的滚动区。 */}
@@ -1784,7 +1934,7 @@ export function AddProviderWizard({
                     ))}
                   </>
                 )}
-                {listedOauth.length > 0 && (
+                {(listedOauth.length > 0 || showGoogleGeminiSubscription) && (
                   <>
                     <GroupLabel>{t('settings.providers.wizard.groupSubscription')}</GroupLabel>
                     {listedOauth.map((p) => (
@@ -1796,6 +1946,15 @@ export function AddProviderWizard({
                         onClick={() => pickOauth(p)}
                       />
                     ))}
+                    {showGoogleGeminiSubscription && (
+                      <ProviderRow
+                        key="google-gemini-subscription"
+                        icon={cardIcon({ providerId: GEMINI_API_PRESET_ID, name: GOOGLE_GEMINI_SUBSCRIPTION_NAME })}
+                        name={GOOGLE_GEMINI_SUBSCRIPTION_NAME}
+                        meta={t('settings.providers.wizard.metaOAuth')}
+                        onClick={pickGoogleGeminiSubscription}
+                      />
+                    )}
                   </>
                 )}
 
@@ -1852,13 +2011,15 @@ export function AddProviderWizard({
                     })}
                   </>
                 )}
-                {showOfficialModelPlugins && (matchingPlugins.length > 0 || officialPlugins.failed || officialPlugins.hasMore) && (
+                {showOfficialModelPlugins && (matchingPlugins.length > 0 || officialPlugins.failed || officialPlugins.hasMore || officialPlugins.loading) && (
                   <>
                     <GroupLabel>{t('settings.providers.wizard.officialModelPlugins')}</GroupLabel>
                     {matchingPlugins.map(item => (
                       <ProviderRow
                         key={item.pluginId}
-                        icon={cardIcon({ name: item.name })}
+                        icon={isAntigravityPluginId(item.ghostId) || isAntigravityPluginName(item.name)
+                          ? <PluginEngineIcon size={15} iconDataUrl={ANTIGRAVITY_MARK_DATA_URL} />
+                          : cardIcon({ name: item.name })}
                         name={item.name}
                         meta={t('settings.providers.wizard.configurePlugin')}
                         onClick={() => setPluginStep({ item, owner: getDataOwnerGeneration() })}
@@ -1866,6 +2027,7 @@ export function AddProviderWizard({
                     ))}
                   </>
                 )}
+                {officialPlugins.loading && <p role="status" className="px-3 py-2 text-13 text-[var(--text-secondary)]">{t('settings.providers.wizard.pluginLoading')}</p>}
                 {officialPlugins.hasMore && (
                   <Button variant="secondary" data-settings-search-action="Load the next page of official model plugins" onClick={officialPlugins.loadMore}>
                     {t('settings.ghosts.contribution.loadMore')}
@@ -1916,6 +2078,22 @@ export function AddProviderWizard({
               <LocalOllamaInstall canInstall={ollamaCanInstall} onReady={() => connectOllama()} />
             </div>
           )}
+          {step === 2 && sel?.kind === 'google-gemini-subscription' && (
+            <GoogleGeminiSubscriptionStep
+              owner={sel.owner}
+              knownPlugin={sel.knownPlugin}
+              onUseApiKey={
+                presets.some((preset) => preset.id === GEMINI_API_PRESET_ID)
+                  ? () => {
+                      const geminiPreset = presets.find((preset) => preset.id === GEMINI_API_PRESET_ID);
+                      if (geminiPreset) pickPreset(geminiPreset, true);
+                    }
+                  : undefined
+              }
+              onOpenPluginPage={onOpenPluginPage}
+              onDone={(providerId) => onDone(providerId)}
+            />
+          )}
           {step === 2 && sel?.kind === 'oauth' && (
             <div className="flex flex-col gap-4">
               <div className="flex items-center gap-3">
@@ -1945,28 +2123,42 @@ export function AddProviderWizard({
                   </span>
                 </div>
               </div>
-              {isSubscriptionProvider(sel.provider.id) && (
+              {/* The account picker reads this computer's CLI accounts; a setup source signs in its own. */}
+              {isSubscriptionProvider(sel.provider.id) && !setupSource && (
                 <SubscriptionSignInChoices key={sel.provider.id} providerId={sel.provider.id}
                   busy={loggingIn} onConnect={target => void connectSubscription(target)} onCancel={cancelAuthorize} />
               )}
-              <div className={cn('flex flex-wrap items-center gap-2', isSubscriptionProvider(sel.provider.id) && 'border-t border-[var(--border-default)] pt-4')}>
+              <div className={cn('flex flex-wrap items-center gap-2', isSubscriptionProvider(sel.provider.id) && !setupSource && 'border-t border-[var(--border-default)] pt-4')}>
                 {/* 等待授权中按钮变「取消」(与详情头对称),不禁用——浏览器流挂起时用户必须能中止重试。 */}
-                {!isSubscriptionProvider(sel.provider.id) && (loggingIn ? (
+                {(!isSubscriptionProvider(sel.provider.id) || setupSource) && (loggingIn ? (
                   <Button variant="secondary" size="lg" type="button" onClick={cancelAuthorize}>
                     <Spinner size={13} />
                     {t('settings.providers.button.cancel')}
                   </Button>
                 ) : (
                   <>
+                    {setupSource?.localAccountLogin && isSubscriptionProvider(sel.provider.id) && (
+                      <Button data-settings-search-action="Sign in with the setup target's own Claude Code or Codex account"
+                        variant="secondary" size="lg" type="button" onClick={() => void connectSubscription({ target: 'default' })}>
+                        {t(
+                          sel.provider.id === 'anthropic'
+                            ? 'settings.providers.localAccount.useClaude'
+                            : 'settings.providers.openai.useLocalAccount',
+                        )}
+                      </Button>
+                    )}
+                    {/* Claude 订阅只能经 Claude Code 自己的登录使用,不提供独立账号。 */}
+                    {sel.provider.id !== 'anthropic' && (
                       <Button variant="secondary" size="lg" type="button" onClick={() => void handleAuthorize()}>
                         {t(
-                          sel.provider.id === 'xai'
+                          ['openai', 'xai'].includes(sel.provider.id)
                               ? 'settings.providers.openai.addIndependentAccount'
                               : sel.provider.auth.oauth?.flow === 'device-code'
                                 ? 'settings.providers.wizard.authorizeWithDeviceCode'
                                 : 'settings.providers.button.authorize',
                         )}
                       </Button>
+                    )}
                     {sel.provider.id === 'xai' && (
                       <Button variant="secondary" size="lg" type="button" onClick={() => void handleAuthorize('device')}>
                         {t('settings.connections.xai.deviceLogin')}
@@ -1999,6 +2191,7 @@ export function AddProviderWizard({
                 <OAuthDeviceCodeCard deviceCode={genericDeviceCode} />
               )}
               {loggingIn && browserUrl && <OAuthBrowserLink url={browserUrl} />}
+              {loggingIn && setupSource?.loginPrompt}
               {oauthSingleAgentNote && <InfoLine text={oauthSingleAgentNote} />}
             </div>
           )}
@@ -2173,62 +2366,58 @@ export function AddProviderWizard({
                     }} />}
                   {(speechTarget?.service === 'openai' || speechTarget?.service === 'bailian' || realtimePicks.length > 0) && <SpeechModelChoices
                     mode="realtime"
-                    choices={realtimePicks.map(([id, value]) => ({ id, ...value, manual: value.realtime }))}
+                    sessionConfirmed={glmPreset}
+                    choices={realtimePicks.map(([id, value]) => ({ id, ...value, reference: value.realtimeReference, manual: value.realtime }))}
                     onToggle={togglePick}
-                    onAdd={id => {
+                    onAdd={glmPreset ? undefined : id => {
                       const agent = speechTarget?.agent ?? realtimePicks[0]?.[1].agents[0];
                       if (!agent) return;
                       setPicks(previous => {
                         if (previous.has(id) && !realtimeIds.has(id)) return previous;
                         const next = new Map(previous), old = next.get(id);
                         next.set(id, { ...old, name: old?.name ?? id, checked: true, recommended: false,
-                          agents: old?.agents ?? [agent], realtime: true });
+                          agents: old?.agents ?? [agent], realtimeReference: false, realtime: true });
                         return next;
                       });
                     }} />}
-                  {(speechPicks.length > 0 || realtimePicks.length > 0) && generalPicks.length > 0 && <p className="text-13 font-medium text-[var(--text-primary)]">{t('settings.providers.speechSetup.otherModels')}</p>}
-                  {generalPicks.length > 0 && (
+                  {visibleSections.map(({ mode, heading, rows }) => (
+                    <Fragment key={heading}>
+                      {(mode || visibleSections.length > 1 || speechPicks.length > 0 || realtimePicks.length > 0) && (
+                        <p className="text-13 font-medium text-[var(--text-primary)]">{t(heading)}</p>
+                      )}
                     <div
                       className="flex flex-col overflow-hidden rounded-xl border"
                       style={{ borderColor: 'var(--border-default)' }}
                     >
-                      {generalPicks.map(([id, v], i) => (
-                        <button
+                      <div className="flex items-center gap-3 px-3.5 py-2.5">
+                        <Button data-settings-search-action="Select all ordinary models in the preset provider draft" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllGeneralPicks(rows, true)}>
+                          {t('settings.providers.custom.fetch.selectAll')}
+                        </Button>
+                        <Button data-settings-search-action="Clear all ordinary model selections in the preset provider draft" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllGeneralPicks(rows, false)}>
+                          {t('settings.providers.custom.fetch.clearAll')}
+                        </Button>
+                      </div>
+                      {rows.map(([id, v]) => (
+                        <label
                           key={id}
-                          type="button"
-                          onClick={() =>
-                            setPicks((prev) => {
-                              const next = new Map(prev);
-                              const cur = next.get(id);
-                              if (cur) next.set(id, { ...cur, checked: !cur.checked });
-                              return next;
-                            })
-                          }
-                          className={cn(
-                            'flex items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--settings-menu-bg-hover)]',
-                            i > 0 && 'border-t',
-                          )}
+                          className="flex cursor-pointer items-center gap-2.5 border-t px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--settings-menu-bg-hover)]"
                           style={{ borderColor: 'var(--border-default)' }}
                         >
-                          <span
-                            className="flex h-4 w-4 shrink-0 items-center justify-center rounded border"
-                            style={
-                              v.checked
-                                ? {
-                                    backgroundColor: 'var(--accent-cta-bg)',
-                                    borderColor: 'var(--accent-cta-bg)',
-                                    color: 'var(--surface-on-card)',
-                                  }
-                                : { borderColor: 'var(--text-tertiary)' }
-                            }
-                          >
-                            {v.checked && <Check size={11} strokeWidth={3} />}
-                          </span>
+                          <Checkbox
+                            data-settings-search-action="Choose whether this discovered model is added to the new provider"
+                            checked={v.checked}
+                            onChange={() => togglePick(id)}
+                          />
                           <span
                             className="min-w-0 flex-1 truncate text-13"
                             style={{ color: 'var(--settings-section-title)' }}
                           >
                             {v.name}
+                            {v.agents.every(agent => specializedDefaults(id, agent)?.mode === 'web_search') && (
+                              <span className="block whitespace-normal text-12 text-[var(--text-secondary)]">
+                                {t('settings.providers.models.advanced.searchModelUnavailable')}
+                              </span>
+                            )}
                           </span>
                           {/* 双 runtime 预设里单端归属的模型,标注能力事实(与管理页同措辞)。 */}
                           {presetAgents.length > 1 && v.agents.length === 1 && (
@@ -2245,20 +2434,15 @@ export function AddProviderWizard({
                             </span>
                           )}
                           {v.recommended && (
-                            <span
-                              className="flex h-[18px] shrink-0 items-center rounded-full px-2 text-11 font-medium"
-                              style={{
-                                backgroundColor: 'var(--surface-chip)',
-                                color: 'var(--text-secondary)',
-                              }}
-                            >
+                            <Badge>
                               {t('settings.providers.wizard.recommended')}
-                            </span>
+                            </Badge>
                           )}
-                        </button>
+                        </label>
                       ))}
                     </div>
-                  )}
+                    </Fragment>
+                  ))}
                   {showManualModelFallback && (
                     <div
                       className="flex flex-col gap-3 rounded-xl border p-3.5"

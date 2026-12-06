@@ -56,6 +56,8 @@ export interface WallpaperDownloadProgress {
 export interface AppearanceSettings extends PluginAppearanceSettingsFields {
   /** Read-only projection from the Host override owner, never a writable field. */
   customizedKeys?: readonly string[];
+  /** Present during playlist playback; empty when no single custom file was saved. */
+  singleWallpaperUrlDuringPlaylist?: string;
   density: number;
   motion: number;
   terminalFontResource?: AppearanceFontResource;
@@ -206,6 +208,32 @@ export function clampAppearanceWallpaperOverlay(
   );
 }
 
+const MAX_APPEARANCE_FONT_FAMILY_LENGTH = 256;
+
+/** 持久 override 与 Host 工具共用严格边界；旧 UI 的夹取与取整仍由 normalize 负责。 */
+export function isValidAppearanceSetting(key: string, value: unknown): value is string | number | null {
+  if (key === 'appIcon') return isAppIcon(value);
+  if (key === 'desktopVisibility') {
+    return value === null || (typeof value === 'number' && Number.isFinite(value)
+      && value >= APPEARANCE_LIMITS.wallpaperVisibility.min && value <= APPEARANCE_LIMITS.wallpaperVisibility.max);
+  }
+  if (key === 'uiFamily' || key === 'codeFamily' || key === 'terminalFamily') {
+    return typeof value === 'string' && value.length <= MAX_APPEARANCE_FONT_FAMILY_LENGTH
+      // eslint-disable-next-line no-control-regex
+      && !/[\x00-\x1f]/.test(value);
+  }
+  if (key === 'wallpaperId') return (WALLPAPER_IDS as readonly unknown[]).includes(value);
+  if (key === 'wallpaperMotion') return value === 'static' || value === 'dynamic';
+  if (key === 'wallpaperOverlay' || key === 'wallpaperVisibility' || key === 'wallpaperBlur') {
+    const limits = APPEARANCE_LIMITS[key];
+    return typeof value === 'number' && Number.isFinite(value) && value >= limits.min && value <= limits.max;
+  }
+  if (key !== 'uiSize' && key !== 'codeSize' && key !== 'terminalSize' && key !== 'windowZoom') return false;
+  const limits = APPEARANCE_LIMITS[key];
+  return typeof value === 'number' && Number.isFinite(value) && value >= limits.min && value <= limits.max
+    && (key === 'windowZoom' || Number.isInteger(value));
+}
+
 export function clampAppearanceUiSize(
   value: number,
   fallback = DEFAULT_APPEARANCE_SETTINGS.uiSize,
@@ -257,6 +285,7 @@ export function normalizeAppearanceSettings(raw: unknown): AppearanceSettings {
   const value = raw as Record<string, unknown>;
   return {
     ...normalizePluginAppearanceSettings(value),
+    ...(typeof value.singleWallpaperUrlDuringPlaylist === 'string' ? { singleWallpaperUrlDuringPlaylist: normalizeCustomWallpaperUrl(value.singleWallpaperUrlDuringPlaylist) } : {}),
     ...(Array.isArray(value.customizedKeys) && value.customizedKeys.length <= 128 && value.customizedKeys.every(key => typeof key === 'string')
       ? { customizedKeys: value.customizedKeys as string[] } : {}),
     density: typeof value.density === 'number' && Number.isFinite(value.density) ? Math.min(1.25, Math.max(0.75, value.density)) : 1,
@@ -309,7 +338,7 @@ function normalizeWallpaperId(value: unknown): WallpaperId {
 }
 
 function normalizeFamily(value: unknown): string {
-  return typeof value === 'string' ? value.trim().slice(0, 256) : '';
+  return typeof value === 'string' ? value.trim().slice(0, MAX_APPEARANCE_FONT_FAMILY_LENGTH) : '';
 }
 
 function clampInteger(value: number, min: number, max: number, fallback: number): number {

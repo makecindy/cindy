@@ -33,9 +33,9 @@ import {
 } from '@/platform/gestureHandler';
 import { Check, CircleDashed, Archive, ArchiveRestore, Ellipsis, Clock, Pin, PinOff } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
-import { pinToggleAction, statusToggleAction, type SwipeRowRegistry } from '@/session/swipeRowRegistry';
+import { pinToggleAction, statusToggleAction, type SessionOptionsContext, type SwipeRowRegistry } from '@/session/swipeRowRegistry';
 import type { RemoteSession } from '@/session/types';
-import { useDisclosurePrepare } from '@/session/listDisclosureTransition';
+import { useDisclosureHold, useDisclosurePrepare } from '@/session/listDisclosureTransition';
 import { fontWeight, iconSize, iconStroke, textStyles, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
 import { usePaneEdgeInset } from './SessionPaneDivider';
@@ -93,7 +93,7 @@ export interface SessionSwipeControls {
   onTogglePin(session: RemoteSession): void;
   onMarkRead(session: RemoteSession): void;
   onArchive(session: RemoteSession): void;
-  onShowOptions(session: RemoteSession): void;
+  onShowOptions(session: RemoteSession, context?: SessionOptionsContext): void;
   onSnooze?(session: RemoteSession): void;
   /** Inbox: one-tap Done (archives without the automation reminder). */
   onComplete?(session: RemoteSession): void;
@@ -101,6 +101,10 @@ export interface SessionSwipeControls {
 
 export interface SwipeableSessionRowProps {
   inboxMode?: boolean;
+  /** Row sits in the pinned section: its options sheet leaves out the inbox actions. */
+  pinnedSection?: boolean;
+  /** Suppresses the trailing left-swipe panel and full left-swipe trigger (e.g. inbox working section). */
+  hideRightActions?: boolean;
   /** 目标会话:id 作互斥 key,pinnedAt 决定右滑按钮图标(Pin/PinOff)与动作方向。 */
   session: RemoteSession;
   registry: SwipeRowRegistry;
@@ -114,16 +118,10 @@ export interface SwipeableSessionRowProps {
   /** 左滑「归档」按钮 / 左滑全滑(不关行:乐观更新立即把行移出列表,失败由页面层回滚收口)。 */
   onArchive(session: RemoteSession): void;
   /** 左滑「选项」按钮:先关行,再由页面层弹出操作菜单。 */
-  onShowOptions(session: RemoteSession): void;
+  onShowOptions(session: RemoteSession, context?: SessionOptionsContext): void;
   onSnooze?(session: RemoteSession): void;
   /** Inbox: one-tap Done (archives without the automation reminder). */
   onComplete?(session: RemoteSession): void;
-  /**
-   * Inbox row of a teammate's main conversation: only these actions on a left swipe, and no
-   * pin / read / options. With Done unavailable (it runs, or waits for an answer), Snooze takes
-   * the single button and the full swipe. The caller mounts the row only when one is offered.
-   */
-  only?: { snooze: boolean; complete: boolean };
   testID?: string;
   children: ReactNode;
 }
@@ -138,14 +136,14 @@ function SwipeableSessionRowInner({
   onSnooze,
   onComplete,
   inboxMode = false,
-  only,
+  pinnedSection = false,
+  hideRightActions = false,
   testID,
   children,
 }: SwipeableSessionRowProps) {
   const { t } = useTranslation();
   // Inbox: archive becomes a one-tap Done (button and full swipe alike).
-  const completeAction = inboxMode && session.status !== 'archived' && onComplete !== undefined && only?.complete !== false;
-  const snoozeOnly = !!only && !only.complete;
+  const completeAction = !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
   const onArchive = completeAction && onComplete !== undefined ? onComplete : onArchiveProp;
   // The same task may appear in its project and in the fixed inbox at once.
   const instanceId = useId();
@@ -154,6 +152,7 @@ function SwipeableSessionRowInner({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { rowWidth, fullSwipeThreshold, onRowLayout } = useTaskRowSwipeWidth();
+  const holdDisclosure = useDisclosureHold();
 
   const methodsRef = useRef<ClassicSwipeableMethods | null>(null);
   // Leave the pane edge's drag band to resizing (see usePaneEdgeInset).
@@ -165,15 +164,40 @@ function SwipeableSessionRowInner({
   const latestTranslationRef = useRef(0);
   const armedRef = useRef(false);
   const armedProgress = useRef(new Animated.Value(0)).current;
+  const disclosureReleaseRef = useRef<(() => void) | null>(null);
+  const dragActiveRef = useRef(false);
   const previousRowKeyRef = useRef(rowKey);
+  const previousStatusRef = useRef(session.status);
+  const previousHideRightActionsRef = useRef(hideRightActions);
   const [mountedActionRowKey, setMountedActionRowKey] = useState<string | null>(null);
   const actionsMounted = mountedActionRowKey === rowKey;
+
+  const acquireDisclosureHold = useCallback(() => {
+    if (!dragActiveRef.current || disclosureReleaseRef.current || hideRightActions) return;
+    disclosureReleaseRef.current = holdDisclosure(true);
+  }, [hideRightActions, holdDisclosure]);
+
+  const releaseDisclosureHold = useCallback(() => {
+    dragActiveRef.current = false;
+    const release = disclosureReleaseRef.current;
+    if (!release) return;
+    disclosureReleaseRef.current = null;
+    release();
+  }, []);
 
   const stopActionAnimation = useCallback(() => {
     armedRef.current = false;
     armedProgress.stopAnimation();
     armedProgress.setValue(0);
   }, [armedProgress]);
+
+  useEffect(() => {
+    const previousStatus = previousStatusRef.current;
+    previousStatusRef.current = session.status;
+    if (previousRowKeyRef.current === rowKey && previousStatus !== 'archived' && session.status === 'archived') {
+      registry.captureSessionRowClose(session.id, rowKey)?.();
+    }
+  }, [registry, rowKey, session.id, session.status]);
 
   // Project child windowing reuses a small pool of native swipe rows. When a
   // slot starts representing another session, clear the previous gesture
@@ -182,43 +206,66 @@ function SwipeableSessionRowInner({
   // previous session id.
   useEffect(() => {
     if (previousRowKeyRef.current === rowKey) return;
+    releaseDisclosureHold();
     methodsRef.current?.reset();
     translationRef.current = null;
     latestTranslationRef.current = 0;
     stopActionAnimation();
     setMountedActionRowKey(null);
     previousRowKeyRef.current = rowKey;
-  }, [rowKey, stopActionAnimation]);
+  }, [releaseDisclosureHold, rowKey, stopActionAnimation]);
 
-  // 行卸载(归档/删除后随数据消失、列表虚拟化回收)时注销;registry 内部只清
+  useEffect(() => {
+    if (!previousHideRightActionsRef.current && hideRightActions) {
+      releaseDisclosureHold();
+      methodsRef.current?.close();
+    }
+    previousHideRightActionsRef.current = hideRightActions;
+  }, [hideRightActions, releaseDisclosureHold]);
+
+  // 行卸载(归档/删除后随数据消失、列表虚拟化回收)时注销并释放过渡保活;registry 内部只清
   // 「当前记录仍是自己」的条目,不会误伤已经接管的新行。
   useEffect(() => () => {
+    releaseDisclosureHold();
     armedProgress.stopAnimation();
     registry.onRowClose(rowKey);
-  }, [armedProgress, registry, rowKey]);
+  }, [armedProgress, registry, releaseDisclosureHold, rowKey]);
 
   const close = useCallback(() => {
+    releaseDisclosureHold();
     methodsRef.current?.close();
-  }, []);
+  }, [releaseDisclosureHold]);
 
   const handleOpenStartDrag = useCallback(() => {
+    if (!methodsRef.current) return;
+    dragActiveRef.current = true;
     stopActionAnimation();
     // The fixed shells are measured on the initial row mount. Only the one active
     // row pays for both action trees, which also keeps direction reversal during
     // the same gesture from revealing an empty panel.
+    // 不在刚起拖时预热列表过渡,只有左滑拉过 148pt 面板宽进入全滑区间时才在
+    // handleTranslationValue 里挂上保活,避免短滑展开按钮触发全列表重渲染。
     setMountedActionRowKey(rowKey);
-    registry.onRowOpen(rowKey, close);
-  }, [registry, rowKey, close, stopActionAnimation]);
+    registry.onRowOpen(rowKey, close, session.id);
+  }, [close, registry, rowKey, session.id, stopActionAnimation]);
+
+  const handleWillClose = useCallback(() => {
+    releaseDisclosureHold();
+  }, [releaseDisclosureHold]);
 
   const handleClose = useCallback(() => {
     latestTranslationRef.current = 0;
+    releaseDisclosureHold();
     stopActionAnimation();
     setMountedActionRowKey(null);
     registry.onRowClose(rowKey);
-  }, [registry, rowKey, stopActionAnimation]);
+  }, [registry, releaseDisclosureHold, rowKey, stopActionAnimation]);
 
   const handleTranslationValue = useCallback((value: number) => {
     latestTranslationRef.current = value;
+    if (!hideRightActions && -value > RIGHT_PANEL_WIDTH + 4) {
+      acquireDisclosureHold();
+    }
     const nextArmed = Math.abs(value) >= fullSwipeThreshold;
     if (nextArmed === armedRef.current) return;
     armedRef.current = nextArmed;
@@ -227,7 +274,7 @@ function SwipeableSessionRowInner({
       toValue: nextArmed ? 1 : 0,
       useNativeDriver: true,
     }).start();
-  }, [armedProgress, fullSwipeThreshold]);
+  }, [acquireDisclosureHold, armedProgress, fullSwipeThreshold, hideRightActions]);
 
   const readReleaseTranslation = useCallback((): number => {
     try {
@@ -244,23 +291,23 @@ function SwipeableSessionRowInner({
   // 经典 Swipeable 的 direction 表示露出的 action 面板:left = 右滑露出左面板,
   // right = 左滑露出右面板。
   const handleWillOpen = useCallback((direction: ClassicSwipeDirection) => {
-    const releaseTranslation = readReleaseTranslation();
-    if (direction === 'left') {
-      if (releaseTranslation < fullSwipeThreshold) return;
-      // 已读后收起滑动操作。
-      close();
-      onMarkRead(session);
-      return;
+    try {
+      const releaseTranslation = readReleaseTranslation();
+      if (direction === 'left') {
+        if (releaseTranslation < fullSwipeThreshold) return;
+        // 已读后收起滑动操作。
+        close();
+        onMarkRead(session);
+        return;
+      }
+      if (hideRightActions) return;
+      if (-releaseTranslation < fullSwipeThreshold) return;
+      // 归档刻意不先关:乐观更新立即把行移出列表(卸载即收行);失败由页面层回滚 + Alert 收口。
+      onArchive(session);
+    } finally {
+      releaseDisclosureHold();
     }
-    if (-releaseTranslation < fullSwipeThreshold) return;
-    if (snoozeOnly) {
-      close();
-      onSnooze?.(session);
-      return;
-    }
-    // 归档刻意不先关:乐观更新立即把行移出列表(卸载即收行);失败由页面层回滚 + Alert 收口。
-    onArchive(session);
-  }, [fullSwipeThreshold, close, onMarkRead, onArchive, onSnooze, snoozeOnly, readReleaseTranslation, session]);
+  }, [fullSwipeThreshold, hideRightActions, close, onMarkRead, onArchive, readReleaseTranslation, releaseDisclosureHold, session]);
 
   const handleReadPress = useCallback(() => {
     close();
@@ -272,20 +319,20 @@ function SwipeableSessionRowInner({
     onTogglePin(session);
   }, [close, onTogglePin, session]);
 
-  const snoozeAction = inboxMode && !session.pinnedAt && session.status !== 'archived' && !!onSnooze && only?.snooze !== false;
+  const snoozeAction = !hideRightActions && inboxMode && session.status !== 'archived' && !!onSnooze;
   const secondaryLabel = snoozeAction
     ? t(taskSnoozeUntil(session) > Date.now() ? 'devices.list.menu.inbox.wake' : 'devices.list.menu.inbox.snooze')
     : t('session.row.moreOptions');
   const handleOptionsPress = useCallback(() => {
     close();
     if (snoozeAction) onSnooze?.(session);
+    else if (pinnedSection) onShowOptions(session, { pinnedSection: true });
     else onShowOptions(session);
-  }, [close, onShowOptions, onSnooze, snoozeAction, session]);
+  }, [close, onShowOptions, onSnooze, pinnedSection, snoozeAction, session]);
 
   const handleArchivePress = useCallback(() => {
-    if (snoozeOnly) handleOptionsPress();
-    else onArchive(session);
-  }, [handleOptionsPress, onArchive, session, snoozeOnly]);
+    onArchive(session);
+  }, [onArchive, session]);
 
   const pinned = !!pinnedAt;
   const pinLabel = pinToggleAction(pinnedAt).label;
@@ -338,15 +385,14 @@ function SwipeableSessionRowInner({
           {actionsMounted ? (
             <RightActionsContent
               armedProgress={armedProgress}
-              archiveLabel={snoozeOnly ? secondaryLabel : completeAction ? t('devices.list.menu.inbox.complete') : statusToggle.label}
+              archiveLabel={completeAction ? t('devices.list.menu.inbox.complete') : statusToggle.label}
               complete={completeAction}
-              snoozePrimary={snoozeOnly}
               archived={statusToggle.action === 'restore'}
               onArchive={handleArchivePress}
               onOptions={handleOptionsPress}
-          secondaryLabel={secondaryLabel}
-          snoozeAction={snoozeAction}
-          showSecondary={only ? only.snooze && only.complete : !inboxMode || session.status !== 'archived'}
+              secondaryLabel={secondaryLabel}
+              snoozeAction={snoozeAction}
+              showSecondary={!inboxMode || session.status !== 'archived'}
               onTranslationValue={handleTranslationValue}
               styles={styles}
               testID={testID}
@@ -361,7 +407,7 @@ function SwipeableSessionRowInner({
       armedProgress,
       handleArchivePress,
       handleOptionsPress,
-      secondaryLabel, snoozeAction, inboxMode, session.status, completeAction, t, only, snoozeOnly,
+      secondaryLabel, snoozeAction, inboxMode, session.status, completeAction, t,
       handleTranslationValue,
       actionsMounted,
       statusToggle,
@@ -378,10 +424,12 @@ function SwipeableSessionRowInner({
       childrenContainerStyle={{ backgroundColor: colors.surface }}
       containerStyle={{ backgroundColor: colors.surface }}
       onSwipeableClose={handleClose}
+      onSwipeableCloseStartDrag={handleOpenStartDrag}
       onSwipeableOpenStartDrag={handleOpenStartDrag}
+      onSwipeableWillClose={handleWillClose}
       onSwipeableWillOpen={handleWillOpen}
-      renderLeftActions={only ? undefined : renderLeftActions}
-      renderRightActions={renderRightActions}
+      renderLeftActions={renderLeftActions}
+      renderRightActions={hideRightActions ? undefined : renderRightActions}
       testID={testID}
     >
       <View onLayout={onRowLayout}>{children}</View>
@@ -529,7 +577,6 @@ function RightActionsContent({
   archiveLabel,
   archived,
   complete = false,
-  snoozePrimary = false,
   onArchive,
   onOptions,
   secondaryLabel, snoozeAction, showSecondary,
@@ -543,8 +590,6 @@ function RightActionsContent({
   archiveLabel: string;
   archived: boolean;
   complete?: boolean;
-  /** The single button is Snooze (a teammate row that cannot be marked done). */
-  snoozePrimary?: boolean;
   onArchive(): void;
   onOptions(): void;
   secondaryLabel: string;
@@ -561,7 +606,7 @@ function RightActionsContent({
   // 置顶 / 归档会让行移位:按下即提前挂上列表过渡,松手时直接执行。
   const prepareDisclosure = useDisclosurePrepare();
   const { t } = useTranslation();
-  const StatusIcon = snoozePrimary ? Clock : complete ? Check : archived ? ArchiveRestore : Archive;
+  const StatusIcon = complete ? Check : archived ? ArchiveRestore : Archive;
   const revealed = Animated.multiply(translation, -1);
   const optionsOpacity = Animated.multiply(
     revealed.interpolate({
@@ -650,8 +695,7 @@ function RightActionsContent({
             accessibilityLabel={archiveLabel}
             accessibilityRole="button"
             onPress={onArchive}
-            // Snooze opens a sheet first; nothing moves until the user picks a time.
-            onPressIn={snoozePrimary ? undefined : () => prepareDisclosure(true)}
+            onPressIn={() => prepareDisclosure(true)}
             style={styles.actionPressable}
             testID={testID ? `${testID}.archiveAction` : undefined}
           >

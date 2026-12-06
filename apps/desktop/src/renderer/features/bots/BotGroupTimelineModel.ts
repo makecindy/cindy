@@ -9,9 +9,13 @@
  *   （按 send 返回的 messageId，返回前按序号之后的同文自发消息）后撤掉。
  * - Telegram / Slack 式排版：同一作者五分钟内的连续消息合并（只首条带头像与名字），
  *   每个自然日一条日期分隔。
- * - 多人群的显示名「伙伴名 (主人昵称)」与人类成员的「某某的主人」小标。
+ * - 多人群的显示名「伙伴名 (所属用户昵称)」与人类成员的「带了某某」小标。
  */
-import { collectBotTimelineDateDividers, isSameBotTimelineDay } from '@cindy/maker-shared/botTimeline';
+import {
+  collectBotGroupTimelineMarks,
+  isSameBotTimelineDay,
+  type BotGroupTimelineMarkOptions,
+} from '@cindy/maker-shared/botTimeline';
 import type {
   BotGroupAttachment,
   BotGroupDetail,
@@ -24,6 +28,7 @@ import type {
   BotGroupThreadSummary,
 } from '../../../shared/botGroupChat';
 import type { BotGroupOutboxEntry } from './botGroupOutbox';
+import { chatGroupHumanDisplayName } from '@cindy/maker-shared/botGroupPresentation';
 import { mergeBotGroupMessages, mergeBotGroupPlans } from './botGroupPresentation';
 
 /** `pending` retains the local row until its authorized echo; `sendConfirmed` ends sending on receipt. */
@@ -38,6 +43,8 @@ export interface BotGroupLoadedTimeline {
   older: BotGroupMessageView[];
   olderPlans: BotGroupPlanView[];
   olderHasMore: boolean;
+  /** Boundary of the deepest loaded page, including a page of hidden notices. Null means exhausted. */
+  olderBeforeSequence?: number | null;
   /** Latest complete page's upper bound, retained while isolated deltas are displayed. */
   latestPageCeiling?: number;
 }
@@ -107,14 +114,14 @@ export function mergeBotGroupLatestPage(
     return { group: next, older: [], olderPlans: [], olderHasMore: next.hasMoreBefore };
   }
   const page = next.messages;
-  const floor = page.reduce((min, message) => Math.min(min, message.sequence), Number.POSITIVE_INFINITY);
-  const ceiling = previous.latestPageCeiling
+  const floor = next.pageOldestSequence ?? page.reduce((min, message) => Math.min(min, message.sequence), Infinity);
+  const ceiling = previous.latestPageCeiling ?? previous.group.pageNewestSequence
     ?? previous.group.messages.reduce((max, message) => Math.max(max, message.sequence), Number.NEGATIVE_INFINITY);
   // More than a page arrived at once (e.g. while the window was in the background): the new page
   // neither overlaps nor directly adjoins the one on screen. Keeping the old rows
   // would hide that gap for good, so start over from the new page, as on first load; 「查看更早」
   // then reads on from right below it.
-  if (next.hasMoreBefore && page.length > 0 && previous.group.messages.length > 0 && floor > ceiling + 1) {
+  if (next.hasMoreBefore && Number.isFinite(floor) && Number.isFinite(ceiling) && floor > ceiling + 1) {
     return {
       group: { ...next, messages: stabilizeById(previous.group.messages, page, previous.older),
         plans: stabilizeById(previous.group.plans, next.plans, previous.olderPlans) },
@@ -135,7 +142,9 @@ export function mergeBotGroupLatestPage(
     ? stabilizeById(refreshedOlder, mergeBotGroupMessages(refreshedOlder, pushedOut.map(message => updates.get(message.id) ?? message)))
     : refreshedOlder, next.threads);
   // The first rows moving down take over what the old latest page said about earlier history.
-  const olderHasMore = pushedOut.length > 0 && previous.older.length === 0 ? previous.group.hasMoreBefore : previous.olderHasMore;
+  const usePreviousPage = pushedOut.length > 0 && previous.older.length === 0 && previous.olderBeforeSequence === undefined;
+  const olderHasMore = usePreviousPage ? previous.group.hasMoreBefore : previous.olderHasMore;
+  const olderBeforeSequence = usePreviousPage ? previous.group.pageOldestSequence : previous.olderBeforeSequence;
   const messages = stabilizeById(previous.group.messages, page, previous.older);
   const plans = stabilizeById(previous.group.plans, next.plans, previous.olderPlans);
   // Plans the pushed-out messages point at stay with them.
@@ -155,6 +164,7 @@ export function mergeBotGroupLatestPage(
     older,
     olderPlans,
     olderHasMore,
+    olderBeforeSequence,
   };
 }
 
@@ -258,8 +268,10 @@ export function settleBotGroupPendingSends<T extends BotGroupPendingSend>(
 export interface BotGroupRowLayout {
   /** Same author as the row above, within the merge window: no avatar or name. */
   continued: boolean;
-  /** First message of a local day: the date to show above it. */
+  /** First message of an active local day: the centered date divider to show above it. */
   dateDivider: number | null;
+  /** Folded compact date + clock shown inline on sparse days, unread boundaries, or cross-day thread replies. */
+  inlineDate: boolean;
 }
 
 function authorKey(message: BotGroupTimelineMessage): string | null {
@@ -269,20 +281,34 @@ function authorKey(message: BotGroupTimelineMessage): string | null {
   return `${message.authorKind}:${message.authorBotId ?? ''}:${message.authorName}`;
 }
 
+function isConversationalTimelineRow(message: BotGroupTimelineMessage): boolean {
+  return (message.kind === 'message' || message.kind === 'plan') && message.authorKind !== 'system';
+}
+
 export function layoutBotGroupTimeline(
   messages: readonly BotGroupTimelineMessage[],
+  options?: BotGroupTimelineMarkOptions,
 ): ReadonlyMap<string, BotGroupRowLayout> {
-  const dividers = collectBotTimelineDateDividers(messages.map((message) => ({ clientId: message.id, createdAt: message.createdAt })));
+  const marks = collectBotGroupTimelineMarks(
+    messages.map((message) => ({
+      clientId: message.id,
+      createdAt: message.createdAt,
+      conversational: isConversationalTimelineRow(message),
+    })),
+    options,
+  );
   const layout = new Map<string, BotGroupRowLayout>();
   let previous: BotGroupTimelineMessage | null = null;
   for (const message of messages) {
-    const dateDivider = dividers.get(message.id) ?? null;
+    const mark = marks.get(message.id);
+    const dateDivider = mark?.dateDivider ?? null;
+    const inlineDate = mark?.inlineDate ?? false;
     const key = authorKey(message);
-    const continued = previous !== null && dateDivider === null && key !== null && key === authorKey(previous)
+    const continued = previous !== null && dateDivider === null && !inlineDate && key !== null && key === authorKey(previous)
       && message.createdAt - previous.createdAt >= 0
       && message.createdAt - previous.createdAt < BOT_GROUP_MERGE_WINDOW_MS
       && isSameBotTimelineDay(previous.createdAt, message.createdAt);
-    layout.set(message.id, { continued, dateDivider });
+    layout.set(message.id, { continued, dateDivider, inlineDate });
     previous = message;
   }
   return layout;
@@ -290,14 +316,14 @@ export function layoutBotGroupTimeline(
 
 // ---- Names -----------------------------------------------------------------------------
 
-type NamedMember = Pick<BotGroupMemberView, 'name' | 'ownerName' | 'isOwned' | 'actorKind'>;
+type NamedMember = Pick<BotGroupMemberView, 'name' | 'ownerName' | 'isOwned' | 'actorKind' | 'nickname' | 'orgName' | 'showOrgName'>;
 
 function ownerSuffix(member: NamedMember): string | null {
   const owner = member.ownerName?.trim();
   return owner ? ` (${owner})` : null;
 }
 
-/** The member's own name without a 「 (主人昵称)」 suffix the host may already have added. */
+/** The member's own name without a 「 (所属用户昵称)」 suffix the host may already have added. */
 export function botGroupMemberBaseName(member: NamedMember): string {
   const name = member.name.trim();
   const suffix = ownerSuffix(member);
@@ -305,16 +331,18 @@ export function botGroupMemberBaseName(member: NamedMember): string {
 }
 
 /**
- * 多人群里别人带来的伙伴显示为 `伙伴名 (主人昵称)`（bot-group-chat.md §10）；自己的伙伴、
- * 人类成员与本地群照常显示名字。只用于展示，点名与身份仍按 id。
+ * 多人群里别人带来的伙伴显示为 `伙伴名 (所属用户昵称)`（bot-group-chat.md §10）；
+ * 外部/跨组织企业真人未改群昵称时显示为 `姓名 · 企业名`；自己的伙伴、同组织成员与本地群照常显示名字。
+ * 只用于展示，点名与身份仍按 id。
  */
 export function botGroupMemberDisplayName(member: NamedMember): string {
+  if (member.actorKind === 'human') return chatGroupHumanDisplayName(member);
   const suffix = ownerSuffix(member);
-  if (suffix && member.isOwned === false && member.actorKind !== 'human') return `${botGroupMemberBaseName(member)}${suffix}`;
+  if (suffix && member.isOwned === false) return `${botGroupMemberBaseName(member)}${suffix}`;
   return member.name.trim();
 }
 
-/** Names of the bots a human member brought into the group (for 「某某的主人」). */
+/** Names of the bots a human member brought into the group (for 「带了某某」). */
 export function botGroupOwnedBotNames(
   member: Pick<BotGroupMemberView, 'actorId' | 'actorKind'> | undefined,
   members: readonly BotGroupMemberView[],

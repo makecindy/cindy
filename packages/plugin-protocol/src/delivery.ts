@@ -17,6 +17,7 @@ import { isValidPluginResourceId } from './internal/pluginResourceId.js';
 import { isSafeGhostRelativePath } from './internal/ghostPath.js';
 import { GHOST_README_MAX_BYTES, GHOST_README_MAX_IMAGES } from './readme.js';
 import { isValidPluginNamespace, parseOptionalNamespace } from './internal/namespace.js';
+import { parsePluginRatingStatistics, type PluginRatingStatistics } from './reviews.js';
 
 export {
   AUTHOR_DECLARED_NAMESPACE_REASON,
@@ -123,12 +124,16 @@ export interface PluginDownloadStatistics {
   last7DaysRequestCount?: string;
 }
 
+/** An exact decimal counter as the plugin server sends it; anything else is treated as missing. */
+export function isPluginStatisticCount(count: unknown): count is string {
+  return typeof count === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(count);
+}
+
 /** Preserve exact counters while allowing older servers to omit statistics. */
 export function parsePluginDownloadStatistics(value: unknown): PluginDownloadStatistics | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
-  const isCount = (count: unknown): count is string =>
-    typeof count === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(count);
+  const isCount = isPluginStatisticCount;
   if (!isCount(raw.requestCount)) return undefined;
   return {
     requestCount: raw.requestCount,
@@ -152,14 +157,14 @@ export function parsePluginUsageStatistics(value: unknown): PluginUsageStatistic
   if (typeof raw.asOf !== 'string' || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(raw.asOf) || !Number.isFinite(Date.parse(raw.asOf))) return undefined;
   const result: PluginUsageStatistics = { asOf: raw.asOf };
   for (const key of keys) {
-    if (typeof raw[key] === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(raw[key] as string))
-      result[key] = raw[key] as string;
+    if (isPluginStatisticCount(raw[key])) result[key] = raw[key];
   }
   return keys.some(key => result[key] !== undefined) ? result : undefined;
 }
 
 /** Plugin 列表项；只含市场展示和版本对账所需的摘要。 */
 export interface VisiblePluginSummary {
+  ratingStatistics?: PluginRatingStatistics;
   /** plugin-server 生成的永久资源 ID，也是客户端管理安装实例的主键。 */
   id: string;
   /** 包内 `ghost.json.id`；跨不同来源允许重名，不能代替 `id`。 */
@@ -189,6 +194,7 @@ export interface VisiblePluginSummary {
 
 /** Plugin 详情；展示字段必须与 `currentRelease.manifest` 保持一致。 */
 export interface VisiblePluginDetail {
+  ratingStatistics?: PluginRatingStatistics;
   /** plugin-server 生成的永久资源 ID，也是客户端管理安装实例的主键。 */
   id: string;
   /** 包内 `ghost.json.id`；跨不同来源允许重名，不能代替 `id`。 */
@@ -485,10 +491,12 @@ function parseVisiblePluginSummary(value: unknown, index: number, options?: Plug
   const path = `plugins[${index}]`;
   const { raw, ...base } = parseVisiblePluginBase(value, path);
   const downloadStatistics = parsePluginDownloadStatistics(raw.downloadStatistics);
+  const ratingStatistics = parsePluginRatingStatistics(raw.ratingStatistics);
   return {
     ...base,
     ...(parsePluginUsageStatistics(raw.usageStatistics) ? { usageStatistics: parsePluginUsageStatistics(raw.usageStatistics) } : {}),
     ...(downloadStatistics ? { downloadStatistics } : {}),
+    ...(ratingStatistics ? { ratingStatistics } : {}),
     currentRelease: parseReleaseSummary(raw.currentRelease, `${path}.currentRelease`, options),
   };
 }
@@ -496,6 +504,7 @@ function parseVisiblePluginSummary(value: unknown, index: number, options?: Plug
 function parseVisiblePluginDetail(value: unknown, path: string, options?: PluginObjectUrlOptions): VisiblePluginDetail {
   const { raw, ...parsed } = parseVisiblePluginBase(value, path);
   const downloadStatistics = parsePluginDownloadStatistics(raw.downloadStatistics);
+  const ratingStatistics = parsePluginRatingStatistics(raw.ratingStatistics);
   const currentRelease = parseReleaseDetail(
     raw.currentRelease,
     parsed.ghostId,
@@ -528,6 +537,7 @@ function parseVisiblePluginDetail(value: unknown, path: string, options?: Plugin
     ...parsed,
     ...(parsePluginUsageStatistics(raw.usageStatistics) ? { usageStatistics: parsePluginUsageStatistics(raw.usageStatistics) } : {}),
     ...(downloadStatistics ? { downloadStatistics } : {}),
+    ...(ratingStatistics ? { ratingStatistics } : {}),
     currentRelease,
     ...(readme !== undefined ? { readme } : {}),
   };

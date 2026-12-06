@@ -15,8 +15,12 @@
  * `undefined`, and the client-side measurement stays in charge.
  */
 
+import { normalizeRustTracingLine, parseRustTracingEvent, readRustTracingField, type RustTracingEvent } from './rust-tracing.js';
+
+const TARGET = 'codex_api::responses_websocket_timing';
+
 /** Added to RUST_LOG for Cindy's local app-server: one trace line per response. */
-export const CODEX_RESPONSE_TIMING_LOG_DIRECTIVE = 'codex_api::responses_websocket_timing=trace';
+export const CODEX_RESPONSE_TIMING_LOG_DIRECTIVE = TARGET + '=trace';
 
 /** Codex writes nothing to stderr below `error` by default; keep that and add the timing target. */
 export function withResponseTimingLogFilter(current: string | undefined): string {
@@ -42,32 +46,30 @@ export function codexResponseSampledTokens(total: number, previous: number): num
 }
 
 const MARKER = 'responses websocket timing';
-// biome-ignore lint/suspicious/noControlCharactersInRegex: ESC starts the ANSI colour codes Codex writes.
-const ANSI_ESCAPE_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g;
 
-function quotedField(line: string, name: string): string | undefined {
-  const match = new RegExp(`\\b${name}="((?:[^"\\\\]|\\\\.)*)"`).exec(line);
-  return match?.[1];
+/** The privacy decision also covers malformed, truncated and oversized traces. */
+export function isCodexResponseTimingLine(line: string, event?: RustTracingEvent): boolean {
+  return line.includes(MARKER) || line.includes(TARGET) || event?.target === TARGET;
 }
 
-/** Cheap check for the stderr hot path, before any parsing. */
-export function isCodexResponseTimingLine(line: string): boolean {
-  return line.includes(MARKER);
-}
-
-export function parseCodexResponseTiming(rawLine: string): CodexResponseTiming | undefined {
-  if (!isCodexResponseTimingLine(rawLine)) return undefined;
-  const line = rawLine.replace(ANSI_ESCAPE_RE, '');
+export function parseCodexResponseTiming(input: string | RustTracingEvent): CodexResponseTiming | undefined {
+  const event = typeof input === 'string' ? parseRustTracingEvent(normalizeRustTracingLine(input)) : input;
+  if (event?.target !== TARGET || event.message !== MARKER) return undefined;
   // The pre-connection warm-up request samples nothing and is not a model response.
-  if (/\bwarmup=true\b/.test(line)) return undefined;
-  const threadId = quotedField(line, 'thread_id');
-  const turnId = quotedField(line, 'turn_id');
-  const escaped = quotedField(line, 'payload');
-  if (!threadId || !turnId || escaped === undefined) return undefined;
+  const warmup = event.fields.warmup;
+  if (warmup !== undefined && warmup !== (event.format === 'json' ? false : 'false')) return undefined;
+  if (event.format === 'text' && (event.hasSpan || event.fields.session_id !== undefined)) return undefined;
+  if (event.format === 'text' &&
+      !['thread_id', 'turn_id', 'payload'].every((name) => event.fields[name]?.startsWith('"'))) return undefined;
+  const threadId = readRustTracingField(event, 'thread_id');
+  const turnId = readRustTracingField(event, 'turn_id');
+  const payloadField = readRustTracingField(event, 'payload');
+  if (typeof threadId !== 'string' || !threadId || typeof turnId !== 'string' || !turnId ||
+      typeof payloadField !== 'string') return undefined;
   let metrics: Record<string, unknown>;
   try {
-    const payload = JSON.parse(JSON.parse(`"${escaped}"`) as string) as { timing_metrics?: unknown };
-    if (!payload.timing_metrics || typeof payload.timing_metrics !== 'object') return undefined;
+    const payload = JSON.parse(payloadField) as { timing_metrics?: unknown } | null;
+    if (!payload?.timing_metrics || typeof payload.timing_metrics !== 'object') return undefined;
     metrics = payload.timing_metrics as Record<string, unknown>;
   } catch {
     return undefined;

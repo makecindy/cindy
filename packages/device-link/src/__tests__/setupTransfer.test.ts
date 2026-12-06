@@ -9,10 +9,14 @@ import { describe, expect, it } from 'vitest';
 import { INVOKE_TIMEOUT_OVERRIDES_MS, REMOTE_INVOKE_ALLOWLIST } from '../allowlist.js';
 import {
   SETUP_TRANSFER_CHANNEL,
+  SETUP_TRANSFER_SKILL_CHUNK_BYTES,
+  SETUP_TRANSFER_SKILL_MAX_BYTES,
   SETUP_TRANSFER_TIMEOUT_MS,
   parseSetupSecretBundle,
   parseSetupTransferReply,
   parseSetupTransferRequest,
+  parseSetupTransferSkillChunkPayload,
+  parseSetupTransferSkillChunkReply,
 } from '../setupTransfer.js';
 
 const PUBLIC_KEY = 'A'.repeat(59);
@@ -94,5 +98,70 @@ describe('MCP bundle completeness', () => {
     const server = { id: 'docs', url: 'https://example.test/mcp', headers, token: 't'.repeat(16384) };
     expect(parseSetupSecretBundle({ mcpServers: [server] }).mcpServers).toEqual([server]);
     expect(parseSetupSecretBundle({ mcpServers: [{ ...server, token: null }] }).mcpServers).toEqual([{ ...server, token: null }]);
+  });
+});
+
+describe('v2 local skill transfer protocol', () => {
+  it('parses skills-only transfer requests and rejects invalid or traversal skill names', () => {
+    const base = { action: 'transfer', requestId: 'request-0001', publicKey: PUBLIC_KEY, secrets: null, ssh: null };
+    expect(parseSetupTransferRequest({ ...base, skills: ['my-skill', 'my-skill', '../evil', 'a/b'] })).toEqual({
+      ...base,
+      skills: ['my-skill'],
+    });
+    expect(() => parseSetupTransferRequest({ ...base, skills: ['../evil', ''] })).toThrow('SETUP_TRANSFER_INVALID');
+    expect(parseSetupTransferRequest({ action: 'skill-chunk', requestId: 'request-0001', skillName: 'my-skill', chunkIndex: 0 }))
+      .toEqual({ action: 'skill-chunk', requestId: 'request-0001', skillName: 'my-skill', chunkIndex: 0 });
+    expect(() => parseSetupTransferRequest({ action: 'skill-chunk', requestId: 'request-0001', skillName: '../evil', chunkIndex: 0 }))
+      .toThrow('SETUP_TRANSFER_INVALID');
+    expect(() => parseSetupTransferRequest({ action: 'skill-chunk', requestId: 'request-0001', skillName: 'my-skill', chunkIndex: 32 }))
+      .toThrow('SETUP_TRANSFER_INVALID');
+    expect(parseSetupTransferRequest({ action: 'skill-done', requestId: 'request-0001' }))
+      .toEqual({ action: 'skill-done', requestId: 'request-0001' });
+  });
+
+  it('bounds skill replies and decrypted chunk payloads while staying compatible with v1 replies', () => {
+    expect(parseSetupTransferReply({ publicKey: null, sealed: null, ssh: null })).toEqual({
+      publicKey: null,
+      sealed: null,
+      ssh: null,
+    });
+    expect(
+      parseSetupTransferReply({
+        publicKey: null,
+        sealed: null,
+        ssh: null,
+        skills: [
+          { name: 'my-skill', outcome: 'approved' },
+          { name: 'missing', outcome: 'failed', code: 'SKILL_NOT_FOUND' },
+          { name: '../bad', outcome: 'approved' },
+        ],
+      }),
+    ).toEqual({
+      publicKey: null,
+      sealed: null,
+      ssh: null,
+      skills: [
+        { name: 'my-skill', outcome: 'approved' },
+        { name: 'missing', outcome: 'failed', code: 'SKILL_NOT_FOUND' },
+      ],
+    });
+    expect(parseSetupTransferSkillChunkReply({ publicKey: PUBLIC_KEY, sealed: 'abcd1234' })).toEqual({
+      publicKey: PUBLIC_KEY,
+      sealed: 'abcd1234',
+    });
+    expect(() => parseSetupTransferSkillChunkReply({ publicKey: null, sealed: 'abcd' })).toThrow('SETUP_TRANSFER_INVALID');
+
+    const validPayload = {
+      skillName: 'my-skill',
+      chunkIndex: 0,
+      totalChunks: 2,
+      totalBytes: SETUP_TRANSFER_SKILL_CHUNK_BYTES + 10,
+      sha256: 'a'.repeat(64),
+      dataBase64: 'AAAA',
+    };
+    expect(parseSetupTransferSkillChunkPayload(validPayload)).toEqual(validPayload);
+    expect(() => parseSetupTransferSkillChunkPayload({ ...validPayload, totalBytes: SETUP_TRANSFER_SKILL_MAX_BYTES + 1 })).toThrow('SETUP_TRANSFER_INVALID');
+    expect(() => parseSetupTransferSkillChunkPayload({ ...validPayload, chunkIndex: 2 })).toThrow('SETUP_TRANSFER_INVALID');
+    expect(() => parseSetupTransferSkillChunkPayload({ ...validPayload, sha256: 'not-a-hash' })).toThrow('SETUP_TRANSFER_INVALID');
   });
 });

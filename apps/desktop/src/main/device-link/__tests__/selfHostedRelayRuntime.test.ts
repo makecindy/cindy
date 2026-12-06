@@ -2,7 +2,7 @@
  * 测试价值
  * - 生产入口与可观察结果：注册后的 self-hosted-relay:command IPC；部署完成只保存记录、不切换线路，
  *   多台服务器各留一条记录，改名只改本机记录；账号切换后的迟到部署/退出响应不能改写新账号配置或覆盖新部署进度；
- *   同账号设备经账号记录申请时，主人电脑只自动放行登记过的设备与公钥；分享给其他账号时只同意配对证明
+ *   同账号设备经账号记录申请时，所有者电脑只自动放行登记过的设备与公钥；分享给其他账号时只同意配对证明
  *   对得上自己链接的申请，对方账号在中转上建自己的网络、被拒时删掉本机为它生成的秘密。
  * - Bug/规则依据：appSessionState.activeOwnerScopeKey 的异步账号边界；原部署回调跨 await 读取当前账号，
  *   会将旧账号的部署记录写入新账号，切换中转在等待退出旧中转时也有同样问题；
@@ -10,7 +10,7 @@
  * - 现有覆盖缺口：部署器测试只验证 SSH 步骤，没有经过运行时 IPC 与账号切换，故单独覆盖该模块；
  *   中转内核的租户接口由 agent-net-relay 集成测试覆盖，这里只看运行时怎么用它们。
  * - 最小失败输入：挂起一次部署或退出请求，换账号，再让原请求完成；同一设备另起一把公钥来申请；
- *   同一邀请码下一真一假两条其他账号的申请；对方先拒绝再同意；主人电脑不回话 / 回过「收到」的两次同账号加入。
+ *   同一邀请码下一真一假两条其他账号的申请；对方先拒绝再同意；所有者电脑不回话 / 回过「收到」的两次同账号加入。
  * - tier：unit；SSH、存储、账号记录、中转 V2 接口和 Electron 为进程内 fake，无网络、磁盘或真实等待。
  * - 单文件实测：2.88 秒（29 例，测试体 61ms，Windows，含命令启动与转译）。
  */
@@ -32,6 +32,7 @@ const h = vi.hoisted(() => ({
   authChanged: () => {},
   write: vi.fn(),
   deleteSecrets: vi.fn(),
+  forgetSharingRelay: vi.fn(),
   restart: vi.fn(),
   deploy: vi.fn(),
   uninstall: vi.fn(),
@@ -52,6 +53,10 @@ const h = vi.hoisted(() => ({
   agentNet: vi.fn(async (_method: string, _path: string, _body?: unknown): Promise<unknown> => ({})),
   createTenant: vi.fn(),
   writeSecrets: vi.fn(),
+  /** 官方服务是否说这台已被移除（officialAgentNetRemoved）、「重新加入」（rejoinThisDevice）与运行时的移除通知（onAgentNetRemoved）的替身。 */
+  revoked: vi.fn(async () => false),
+  removedListener: null as (() => void) | null,
+  rejoin: vi.fn(async (): Promise<{ agentNet: 'rejoined' | 'skipped' | 'failed' }> => ({ agentNet: 'rejoined' })),
 }));
 
 vi.mock('electron', () => ({
@@ -79,6 +84,7 @@ vi.mock('../../utils/ipcValidate.js', () => ({ throwIpcError: (code: string) => 
 vi.mock('../invoke-context.js', () => ({ getDeviceLinkInvokeContext: () => null }));
 vi.mock('../deviceName.js', () => ({ deviceName: () => 'Test computer' }));
 vi.mock('../providerShareApi.js', () => ({ providerShareLinkApp: () => 'cindy' }));
+vi.mock('../agentNetSharing.js', () => ({ forgetAgentNetSharingRelay: h.forgetSharingRelay }));
 vi.mock('../settings-store.desktop.js', () => {
   const read = (): Record<string, unknown> => ({ keepAwake: true, agentNetEnabled: h.agentNetEnabled, agentNetOnlyEncrypted: h.onlyEncrypted, ...h.switchSettings });
   const waitForCommit = async (key: string) => {
@@ -88,7 +94,7 @@ vi.mock('../settings-store.desktop.js', () => {
   const commit = (key: string, value: unknown) => {
     if (key === 'agentNetOnlyEncrypted') h.onlyEncrypted = value === true;
     if (key === 'agentNetEnabled') h.agentNetEnabled = value === true;
-    if (key === 'agentNetPendingSwitch' || key === 'agentNetChangedBy') {
+    if (key === 'agentNetPendingSwitch' || key === 'agentNetChangedBy' || key === 'agentNetRemoved') {
       h.switchSettings[key] = value;
     }
     h.settingsCommitted(key, value);
@@ -115,7 +121,7 @@ vi.mock('../index.js', () => ({
   broadcast: vi.fn(), getDeviceLinkConnectionIssue: () => null,
   remoteBackgroundInvoke: h.invoke,
   getDeviceLinkPeerLinks: () => ({ links: [] }),
-  restartDeviceLinkForRelayChange: h.restart, setKeepAwakeEnabled: vi.fn(), rejoinThisDevice: vi.fn(),
+  restartDeviceLinkForRelayChange: h.restart, setKeepAwakeEnabled: vi.fn(), setRemoteTerminalEnabled: vi.fn(), rejoinThisDevice: h.rejoin,
 }));
 vi.mock('@cindy/device-link-relay', () => ({
   createDeviceCredential: () => ({ credential: 'fake-credential' }),
@@ -161,6 +167,8 @@ vi.mock('../agentNetRuntime.js', () => ({
   ensureOwnerAgentNetBootstrap: vi.fn(),
   memberAgentNetIdentity: vi.fn(),
   memberAgentNetSecrets: vi.fn(),
+  officialAgentNetRemoved: h.revoked,
+  onAgentNetRemoved: (listener: () => void) => { h.removedListener = listener; return () => {}; },
 }));
 
 import {
@@ -209,6 +217,8 @@ beforeEach(async () => {
   h.secrets = new Map();
   h.agentNet.mockReset();
   h.agentNet.mockResolvedValue({});
+  h.revoked.mockReset(); h.revoked.mockResolvedValue(false);
+  h.rejoin.mockReset(); h.rejoin.mockResolvedValue({ agentNet: 'rejoined' });
   vi.useFakeTimers();
   vi.clearAllMocks();
   h.owner = 'account-a';
@@ -237,6 +247,20 @@ it('refuses to send a disable when the controller cannot reconnect over Device L
   expect(h.onlyEncrypted).toBe(true);
 });
 
+// #15726, unit: run the remote target handler through the settings and reconnect ports.
+// An accepted switch with no encrypted link must restore the persisted value at its deadline.
+it('persists the previous setting and reconnects when the remote enable is never confirmed', async () => {
+  const handler = agentNetSwitchRemoteHandler()!;
+  const accepted = await handler.handle({ action: 'set', enabled: true, switchId: 'switch-no-node' }, 'controller', 'Other computer');
+  if (!accepted || typeof accepted !== 'object' || !('confirmWithinMs' in accepted) || typeof accepted.confirmWithinMs !== 'number') throw new Error('expected a confirmation deadline');
+  await vi.advanceTimersByTimeAsync(400);
+  expect(getState().agentNetEnabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(accepted.confirmWithinMs);
+  expect(getState().agentNetEnabled).toBe(false);
+  expect(h.switchSettings.agentNetPendingSwitch).toBeNull();
+  expect(h.restart).toHaveBeenCalledTimes(2);
+});
+
 it('exposes and enforces the V2-only relay restriction on both ends of a switch-back', async () => {
   h.agentNetEnabled = true;
   h.config.get('account-a')!.active = {
@@ -255,6 +279,62 @@ it('exposes and enforces the V2-only relay restriction on both ends of a switch-
   expect(result.peer).toMatchObject({ ok: false, message: expect.stringContaining('[AGENT_NET_SWITCH_V2_ONLY_RELAY]') });
   expect(h.invoke).not.toHaveBeenCalled();
   expect(h.agentNetEnabled).toBe(true);
+});
+
+// 2026-11-26 用户定「被删后要能重新加入」：被移除后重新登录的电脑，设置里已经没有「重新加入」，本机打开开关是剩下的入口。
+// 真实 IPC 与远程切换 handler；缺口：打开开关从不看身份是否已被撤销，开着也一直被 Agent-Net 拒绝。
+// 最小输入：官方 Agent-Net 回 DEVICE_REVOKED 时本机打开（重新加入成功／Agent-Net 未恢复／旧服务端／失败）、另一台电脑远程打开。tier:unit。
+it('rejoins a removed computer before its own switch turns Agent-Net on, never for a remote switch', async () => {
+  const order: string[] = [];
+  const rejoin = async () => { order.push(`rejoin while on=${h.agentNetEnabled}`); return { agentNet: 'rejoined' as const }; };
+  h.rejoin.mockImplementation(rejoin);
+  h.restart.mockImplementation(() => { order.push(`restart while on=${h.agentNetEnabled}`); });
+  const fails = (message: string) => async () => { await rejoin(); throw new Error(message); };
+  const agentNetLater = async () => { await rejoin(); return { agentNet: 'failed' as const }; };
+  for (const [revoked, outcome, shown, expected] of [
+    [false, null, undefined, ['restart while on=true']],
+    // Rejoined while the switch still reads off (same selection as a tap), then switched on and reconnected once.
+    [true, null, 'rejoined', ['rejoin while on=false', 'restart while on=true']],
+    // Coming back did not fully work: on as before (Agent-Net refusing the identity sends this run to Device Link), and the
+    // settings page says why with 「重新加入」's wording.
+    [true, agentNetLater, 'agent-net-unavailable', ['rejoin while on=false', 'restart while on=true']],
+    [true, fails('DEVICE_REJOIN_UNSUPPORTED'), 'unsupported', ['rejoin while on=false', 'restart while on=true']],
+    [true, fails('AGENT_NET_REQUEST_TIMEOUT'), 'failed', ['rejoin while on=false', 'restart while on=true']],
+  ] as const) {
+    h.agentNetEnabled = false; order.length = 0; h.rejoin.mockClear();
+    h.revoked.mockResolvedValue(revoked);
+    if (outcome) h.rejoin.mockImplementationOnce(outcome);
+    const result = await command({ type: 'set-agent-net', enabled: true });
+    expect(result.error).toBeUndefined();
+    expect(result.rejoin).toBe(shown);
+    if (revoked) expect(h.rejoin).toHaveBeenCalledWith({ agentNet: true });
+    expect(h.agentNetEnabled).toBe(true);
+    expect(order).toEqual(expected);
+  }
+
+  // Only this device can bring itself back (agent-net-device-removal.md): another computer turning it on does not.
+  h.agentNetEnabled = false; h.revoked.mockResolvedValue(true); h.rejoin.mockClear();
+  await agentNetSwitchRemoteHandler()!.handle({ action: 'set', enabled: true, switchId: 'switch-removed' }, 'controller', 'Other computer');
+  await vi.advanceTimersByTimeAsync(400);
+  expect(h.agentNetEnabled).toBe(true);
+  expect(h.rejoin).not.toHaveBeenCalled();
+});
+
+// 2026-11-26 用户定「被删后默认关掉，再打开就重新加入」：Agent-Net 运行时说这台被移除过（onAgentNetRemoved），就按本机改开关的
+// 同一条路关掉并记下原因（远程连接页提示），人再打开时清掉。真实 IPC；缺口：被拒只按「这次关着」处理，开关和页面都不说。
+// 最小输入：开着时收到移除通知两次、已关着时收到一次、本机再打开。tier:unit。
+it('turns Agent-Net off with the removed note when this computer was removed, until the person turns it on again', async () => {
+  h.agentNetEnabled = true;
+  h.removedListener!(); h.removedListener!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.agentNetEnabled).toBe(false);
+  expect(getState()).toMatchObject({ agentNetEnabled: false, agentNetRemoved: true });
+  expect(h.restart).toHaveBeenCalledTimes(1); // Once, however many times the removal was reported.
+  h.removedListener!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.restart).toHaveBeenCalledTimes(1);
+  const result = await command({ type: 'set-agent-net', enabled: true });
+  expect(result.state).toMatchObject({ agentNetEnabled: true, agentNetRemoved: false });
 });
 
 // 账号代次：开关按电脑保存，旧账号排队的 IPC 不能在新账号下取消恢复并启用/重连。真实装配 IPC，unit。
@@ -521,7 +601,7 @@ it('keeps an unfinished deployment when deploying to another server', async () =
   expect(deploymentOf('account-a', 'other-server')).toMatchObject({ complete: true });
 });
 
-// Bug：重启后进度对象不存在，持久部署记录仍须能继续，并保留已写入服务器的主人身份。tier: unit。
+// Bug：重启后进度对象不存在，持久部署记录仍须能继续，并保留已写入服务器的用户身份。tier: unit。
 it('resumes an incomplete persisted deployment with the same relay identity', async () => {
   h.deploy.mockImplementationOnce(failAfterServerChange);
   await command(deployCommand);
@@ -686,8 +766,8 @@ it('does not remove another account’s deployment after a delayed uninstall', a
   expect(getState().deployJob).toBeNull();
 });
 
-// 用户 2026-11-09:同账号设备不用链接、主人电脑自动放行——但只放行登记在账号里的那台设备、那把公钥。
-// 最小失败输入:中转上同时有登记过的申请和同一设备换了公钥的申请,后者必须留给主人处理。
+// 用户 2026-11-09:同账号设备不用链接、所有者电脑自动放行——但只放行登记在账号里的那台设备、那把公钥。
+// 最小失败输入:中转上同时有登记过的申请和同一设备换了公钥的申请,后者必须留给用户处理。
 it('auto-approves only the device and key registered in the account and leaves others for the owner', async () => {
   const relayId = '55555555-5555-4555-8555-555555555555';
   const ownerPublicKey = relayPublicKeyOf(nodeRelayAuthCrypto, 'A'.repeat(43))!;
@@ -740,7 +820,7 @@ it('auto-approves only the device and key registered in the account and leaves o
 });
 
 // 用户 2026-11-09:中转可以分享给其他账号。中转替对方转交申请,可能把对方的根公钥换成自己的:
-// 主人电脑只同意配对证明对得上自己给出的那条链接的申请。最小失败输入:同一邀请码下一真一假两条申请。
+// 所有者电脑只同意配对证明对得上自己给出的那条链接的申请。最小失败输入:同一邀请码下一真一假两条申请。
 it('shares the relay with another account only for a request proven to come from its own link, and can stop sharing', async () => {
   const relayId = '55555555-5555-4555-8555-555555555555';
   h.config.get('account-a')!.active = {
@@ -861,9 +941,10 @@ it('joins a relay shared by another account as its own network only after approv
   await command({ type: 'use-official' });
   expect(calls).toContain('DELETE /tenants/' + encodeURIComponent('private:' + networkId));
   expect(h.deleteSecrets).toHaveBeenCalledWith(networkId);
+  expect(h.forgetSharingRelay).toHaveBeenCalledWith(networkId);
 });
 
-// 用户 2026-11-09:主人电脑不在线时尽早提示,不用等 45 秒。在线的主人电脑读到申请先回一声「收到」;
+// 用户 2026-11-09:所有者电脑不在线时尽早提示,不用等 45 秒。在线的所有者电脑读到申请先回一声「收到」;
 // 最小输入:没人回话的一次加入(约 12 秒内报错),和回过「收到」、还在准备链接的一次(超过 12 秒仍在等)。
 it('reports an offline owner computer within seconds, but keeps waiting once that computer has acknowledged', async () => {
   const relayId = '55555555-5555-4555-8555-555555555555';

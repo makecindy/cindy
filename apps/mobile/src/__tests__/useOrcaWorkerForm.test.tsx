@@ -4,6 +4,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
+import { Alert } from 'react-native';
+import { i18n } from '@/i18n';
+import { buildOrcaEnableOptions, narrowOrcaWorkerProvider } from '@/session/orcaTeam';
+import { parseHostModelGroupSessionBinding } from '@/session/hostModelGroups';
 
 const storage = new Map<string, string>();
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -13,15 +17,34 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
-vi.mock('@/device-link/DeviceLinkContext', () => ({ subscribeRemoteOrcaWorkerChanged: () => () => undefined }));
+const catalogInvoke = vi.fn();
+vi.mock('@/device-link/DeviceLinkContext', () => ({
+  subscribeRemoteOrcaWorkerChanged: () => () => undefined,
+  useDeviceLink: () => ({ invoke: catalogInvoke }),
+}));
 vi.mock('@/session/ContextSheetCollabView', () => ({ canSubmitOrcaWorkerForm: () => true }));
 
-const { useOrcaWorkerForm } = await import('@/session/useSessionOrcaCollab');
+const { orcaLeadModelDefaultFromSession, useOrcaWorkerForm } = await import('@/session/useSessionOrcaCollab');
 const { resetOrcaWorkerCreationPrefsMemory, saveOrcaWorkerCreationPrefs, defaultOrcaWorkerCreationPrefs, readOrcaWorkerCreationPrefs } =
   await import('@/session/orcaWorkerPrefs');
 
 let root: Root;
 let latest: ReturnType<typeof useOrcaWorkerForm> | null = null;
+
+it('inherits the Lead route only when it belongs to the task host', () => {
+  const lead = { agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai' } as RemoteSession;
+  const selection = { type: 'route' as const, id: 'lead-route' };
+  const binding = { selection, routeName: 'Lead route', autoSwitch: true };
+  expect(orcaLeadModelDefaultFromSession({ ...lead, modelGroupBinding: binding }))
+    .toMatchObject({ model: 'gpt-5.4', providerId: 'openai', modelGroup: { id: 'lead-route' } });
+  const remoteBinding = parseHostModelGroupSessionBinding({
+    ...binding, selection: { ...selection, deviceId: 'peer-mac' },
+  });
+  expect(remoteBinding?.selection.deviceId).toBe('peer-mac');
+  const workerDefault = orcaLeadModelDefaultFromSession({ ...lead, modelGroupBinding: remoteBinding });
+  expect(workerDefault).toMatchObject({ model: 'gpt-5.4', providerId: 'openai' });
+  expect(workerDefault).not.toHaveProperty('modelGroup');
+});
 
 function Probe({ maker }: { maker: MobileMakerTransport }) {
   latest = useOrcaWorkerForm({ maker, prefsScope: 'user-1', active: false, setSheetOpen: () => undefined });
@@ -54,10 +77,96 @@ function fakeMaker(): MobileMakerTransport {
   } as unknown as MobileMakerTransport;
 }
 
-function ExecutionProbe({ maker, target, enabled = true }: { maker: MobileMakerTransport; target: (id: string) => MobileMakerTransport; enabled?: boolean }) {
-  latest = useOrcaWorkerForm({ maker, executionMakerForDevice: target, executionDevicesEnabled: enabled, prefsScope: 'user-1', active: true, setSheetOpen: () => undefined });
+function ExecutionProbe({ maker, target, enabled = true, active = true }: { maker: MobileMakerTransport; target: (id: string) => MobileMakerTransport; enabled?: boolean; active?: boolean }) {
+  latest = useOrcaWorkerForm({ maker, executionMakerForDevice: target, executionDevicesEnabled: enabled, prefsScope: 'user-1', active, setSheetOpen: () => undefined });
   return null;
 }
+
+// O1 unit: drive the real phone form and existing Full access dialog. The
+// transport receives no reset on cancel, and subsequent creation omits mode.
+it('requires Full access confirmation and keeps the cloud default on submission', async () => {
+  const refresh = Promise.withResolvers<unknown>();
+  let reads = 0;
+  const workerPermissionPreference = vi.fn(async (request?: { kind: 'reset' }) => {
+    if (!request && ++reads > 1) return refresh.promise;
+    return { defaultMode: 'bypassPermissions', override: request ? null : 'auto' };
+  });
+  const maker = {
+    ...fakeMaker(),
+    orca: { ...oldComputer(), workerPermissionPreference, listExecutionDevices: vi.fn(async () => ({ devices: [] })) },
+  } as unknown as MobileMakerTransport;
+  await act(async () => { root.render(<ExecutionProbe maker={maker} target={() => maker} />); await flush(); });
+  expect(latest!.form.permissionMode).toBe('auto');
+  const alert = vi.mocked(Alert.alert);
+  let reset!: Promise<void>;
+  act(() => { reset = latest!.restoreDefaultPermission(); });
+  expect(alert.mock.lastCall?.[2]).toHaveLength(2);
+  await act(async () => { alert.mock.lastCall?.[2]?.[0]?.onPress?.(); await reset; });
+  expect(workerPermissionPreference.mock.calls.filter(([operation]) => operation)).toEqual([]);
+  act(() => { reset = latest!.restoreDefaultPermission(); });
+  await act(async () => { alert.mock.lastCall?.[2]?.[1]?.onPress?.(); await reset; });
+  expect(workerPermissionPreference).toHaveBeenLastCalledWith({ kind: 'reset', confirmedFullAccess: true });
+  expect(latest!.form).toMatchObject({ permissionMode: 'bypassPermissions', followPermissionDefault: true });
+  expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('workerPermissionMode');
+  // Model picker hides the sheet. Returning to it must not re-save Auto
+  // while the fresh preference query is still in flight.
+  await act(async () => {
+    latest!.modelPicker.openPicker();
+    root.render(<ExecutionProbe maker={maker} target={() => maker} active={false} />);
+  });
+  await act(async () => {
+    latest!.modelPicker.closed();
+    root.render(<ExecutionProbe maker={maker} target={() => maker} />);
+  });
+  expect(reads).toBe(2);
+  expect(latest!.form).toMatchObject({ permissionMode: 'bypassPermissions', followPermissionDefault: true });
+  expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('workerPermissionMode');
+  await act(async () => refresh.resolve({ defaultMode: 'bypassPermissions', override: null }));
+});
+
+// Capable execution computers recheck the override when clearing it without an upgrade.
+it.each([false, true])('clears an explicit Full access default with execution-side check support %s', async (supported) => {
+  const workerPermissionPreference = vi.fn(async (request?: { kind: 'reset' }) => ({
+    defaultMode: 'bypassPermissions',
+    override: request ? null : 'bypassPermissions',
+    ...(supported ? { canSkipFullAccessConfirmation: true } : {}),
+  }));
+  const maker = {
+    ...fakeMaker(),
+    orca: { ...oldComputer(), workerPermissionPreference, listExecutionDevices: vi.fn(async () => ({ devices: [] })) },
+  } as unknown as MobileMakerTransport;
+  await act(async () => { root.render(<ExecutionProbe maker={maker} target={() => maker} />); await flush(); });
+  vi.mocked(Alert.alert).mockClear();
+  await act(async () => {
+    const reset = latest!.restoreDefaultPermission();
+    // On an older computer, use the confirmation instead of trusting a stale mirror.
+    vi.mocked(Alert.alert).mock.lastCall?.[2]?.[1]?.onPress?.();
+    await reset;
+  });
+  expect(Alert.alert).toHaveBeenCalledTimes(supported ? 0 : 1);
+  expect(workerPermissionPreference).toHaveBeenLastCalledWith({ kind: 'reset', confirmedFullAccess: !supported });
+  expect(latest!.form.followPermissionDefault).toBe(true);
+});
+
+// The real phone form must point to the task computer only for this reason.
+it.each([
+  ['[PRECONDITION_FAILED] worker-prefs-window-unavailable', 'permissionRestoreWindowUnavailable'],
+  ['[PRECONDITION_FAILED] Worker permission preference was not cleared', 'permissionRestoreFailed'],
+] as const)('shows the appropriate recovery step for %s', async (message, key) => {
+  const workerPermissionPreference = vi.fn(async (request?: { kind: 'reset' }) => {
+    if (request) throw new Error(message);
+    return { defaultMode: 'bypassPermissions', override: 'bypassPermissions', canSkipFullAccessConfirmation: true };
+  });
+  const maker = {
+    ...fakeMaker(),
+    orca: { ...oldComputer(), workerPermissionPreference, listExecutionDevices: vi.fn(async () => ({ devices: [] })) },
+  } as unknown as MobileMakerTransport;
+  await act(async () => { root.render(<ExecutionProbe maker={maker} target={() => maker} />); await flush(); });
+  vi.mocked(Alert.alert).mockClear();
+  await act(async () => { await latest!.restoreDefaultPermission(); });
+  expect(Alert.alert).toHaveBeenCalledExactlyOnceWith(i18n.t(`session.collab.${key}`));
+  expect(latest!.form.followPermissionDefault).toBe(false);
+});
 
 // Unit regression: a Worker on B may use C's provider, with model/effort kept
 // as one explicit route. Old execution hosts must retain the local-only form.
@@ -184,7 +293,9 @@ it.each(['agent-pc', 'share:s1', null])('remembers the submitted model route ind
   // PR #6453：Android 已选 Agent pill 也触发 onChange；原用例漏了同值重复选择。
   // unit 最小输入：恢复完整路线后重复选当前 Agent，不能清模型/来源/位置/档位/Fast/显式标记。
   const restored = latest!.form;
-  await act(async () => { latest!.changeAgent(restored.agent); await flush(); });
+  const restoredAgent = restored.agent;
+  if (restoredAgent === 'acp') throw new Error('expected built-in agent');
+  await act(async () => { latest!.changeAgent(restoredAgent); await flush(); });
   expect(latest!.form).toEqual(restored);
   await act(async () => { latest!.remember(latest!.form); await flush(); });
   await act(async () => root.render(null));
@@ -475,6 +586,43 @@ it('never lets a late memory read overwrite a permission the user already chose'
   expect(latest!.form.permissionMode).toBe('auto');
 });
 
+// #13994, unit: the team hook used to suppress host-managed Leads entirely.
+// A completed Worker also catches accidental acknowledgements during read-only navigation.
+it('browses a companion Lead team and opens its Worker without managing it', async () => {
+  const { useSessionOrcaCollab } = await import('@/session/useSessionOrcaCollab');
+  let collab: ReturnType<typeof useSessionOrcaCollab> | null = null;
+  const listWorkers = vi.fn(async () => [{ id: 'w', sessionId: 'worker', status: 'done' }]);
+  const getCollaborationSettings = vi.fn();
+  const acknowledgeDone = vi.fn(async () => undefined);
+  const maker = { ...fakeMaker(), orca: { ...oldComputer(), listWorkers, getCollaborationSettings, acknowledgeDone } } as unknown as MobileMakerTransport;
+  const setSheetView = vi.fn();
+  const openSession = vi.fn();
+  function Host({ browse }: { browse: boolean }) {
+    collab = useSessionOrcaCollab({
+      maker, deviceId: 'dev', sessionId: 'buddy', prefsScope: null,
+      session: { id: 'buddy', source: 'bot', orcaRole: 'lead' } as RemoteSession,
+      enabled: false, browseCompanionTeam: browse, sheetView: 'collab', sheetOpen: true,
+      setSheetView, setSheetOpen: () => undefined, openSession,
+    });
+    return null;
+  }
+  await act(async () => root.render(<Host browse={false} />));
+  expect(collab!.isLead).toBe(false);
+  expect(listWorkers).not.toHaveBeenCalled();
+  setSheetView.mockClear();
+  await act(async () => root.render(<Host browse />));
+  expect(listWorkers).toHaveBeenCalledWith('buddy');
+  expect(collab!.isLead).toBe(true);
+  expect(collab!.eligible).toBe(false);
+  expect(setSheetView).not.toHaveBeenCalled();
+  act(() => collab!.openFromMain());
+  expect(setSheetView).toHaveBeenCalledWith('collab');
+  act(() => collab!.openWorker(collab!.team.workers[0]!));
+  expect(openSession).toHaveBeenCalledWith('worker');
+  expect(acknowledgeDone).not.toHaveBeenCalled();
+  expect(getCollaborationSettings).not.toHaveBeenCalled();
+});
+
 it('opens a Worker on tap and keeps the long-press action menu within three buttons for Android', async () => {
   const { Alert } = await import('react-native');
   const { useSessionOrcaCollab } = await import('@/session/useSessionOrcaCollab');
@@ -487,11 +635,12 @@ it('opens a Worker on tap and keeps the long-press action menu within three butt
       getTeamByWorkerSession: vi.fn(async () => null),
     },
   } as unknown as MobileMakerTransport;
+  const setSheetView = vi.fn();
   function Host() {
     collab = useSessionOrcaCollab({
       maker, deviceId: 'dev-1', sessionId: 'lead-1', prefsScope: 'user-1', enabled: true,
       session: { id: 'lead-1', orcaRole: 'lead', workspaceKind: 'project', workingDir: '/repo', agentKind: 'codex' } as never,
-      sheetView: null, sheetOpen: false, setSheetView: () => undefined, setSheetOpen: () => undefined, openSession,
+      sheetView: null, sheetOpen: false, setSheetView, setSheetOpen: () => undefined, openSession,
     });
     return null;
   }
@@ -504,11 +653,12 @@ it('opens a Worker on tap and keeps the long-press action menu within three butt
   act(() => collab!.openWorker(worker));
   expect(openSession).toHaveBeenCalledWith('s-1');
   expect(alert.mock.calls.length).toBe(alertsBefore);
-  // 长按才弹管理操作:手机上只有归档(焦点是电脑端协同面板的展示,不在手机上切换)。
+  // 长按或点管理按钮切入面板二级管理视图(避开 Android Alert 三按钮上限)，不弹窗；归档才弹二次确认。
   act(() => collab!.showWorkerActions(worker));
-  expect(alert.mock.calls.at(-1)![2]!.map((button) => button.style)).toEqual(['destructive', 'cancel']);
-  act(() => collab!.showWorkerActions({ ...worker, focused: true }));
-  expect(alert.mock.calls.at(-1)![2]!.map((button) => button.style)).toEqual(['destructive', 'cancel']);
+  expect(setSheetView).toHaveBeenLastCalledWith('collab-worker');
+  expect(alert.mock.calls.length).toBe(alertsBefore);
+  act(() => collab!.confirmArchive(worker));
+  expect(alert.mock.calls.at(-1)![2]!.map((button) => button.style)).toEqual(['cancel', 'destructive']);
 });
 
 it('moves an untouched form off an Agent the computer does not have', async () => {
@@ -908,8 +1058,7 @@ it('treats a timed-out Worker archive as unconfirmed when the recheck still list
     await act(async () => { root.render(<Host />); await flush(); });
     const loads = listWorkers.mock.calls.length;
     const worker = collab!.team.workers[0]!;
-    act(() => collab!.showWorkerActions(worker));
-    act(() => vi.mocked(Alert.alert).mock.calls.at(-1)![2]!.find((button) => button.style === 'destructive')!.onPress?.());
+    act(() => collab!.confirmArchive(worker));
     const confirm = vi.mocked(Alert.alert).mock.calls.at(-1)![2]!.find((button) => button.style === 'destructive')!;
     await act(async () => { confirm.onPress?.(); await flush(); await flush(); });
     expect(collab!.error).toMatch(/timed out|超时|confirm/i);
@@ -1117,8 +1266,7 @@ describe('optimistic Worker archive', () => {
     const reseeds = vi.fn();
     const unregister = remoteSessionStore.registerReseedHandler('dev-old', reseeds);
     try {
-      act(() => collab.current!.showWorkerActions(collab.current!.team.workers[0]!));
-      act(() => vi.mocked(Alert.alert).mock.calls.at(-1)![2]!.find((button) => button.style === 'destructive')!.onPress?.());
+      act(() => collab.current!.confirmArchive(collab.current!.team.workers[0]!));
       await confirmLatestAlert();
       expect(archiveWorker).toHaveBeenCalledWith('lead-1', 'w-1');
       expect(collab.current!.busy).toBe(false);
@@ -1157,8 +1305,7 @@ describe('optimistic Worker archive', () => {
     const archiveWorker = vi.fn(async () => { hostArchived = true; throw new Error('[INVOKE_TIMEOUT] timed out'); });
     const collab = await mountCollab({ sessionId: 'lead-1', role: 'lead', listWorkers, archiveWorker });
     try {
-      act(() => collab.current!.showWorkerActions(collab.current!.team.workers[0]!));
-      act(() => vi.mocked(Alert.alert).mock.calls.at(-1)![2]!.find((button) => button.style === 'destructive')!.onPress?.());
+      act(() => collab.current!.confirmArchive(collab.current!.team.workers[0]!));
       await confirmLatestAlert();
       await act(async () => { await flush(); });
       expect(collab.current!.error).toBeNull();
@@ -1258,4 +1405,552 @@ it('applies Full access immediately without opening an alert', async () => {
   await act(async () => { latest!.changePermission('bypassPermissions'); });
   expect(latest!.form.permissionMode).toBe('bypassPermissions');
   expect(Alert.alert).not.toHaveBeenCalled();
+});
+
+// Regression (#13331 review P1): selecting a host model group after picking a plugin engine Worker
+// must clear agent='acp' and the plugin model so Desktop does not reject creation with UNSUPPORTED_CAPABILITY.
+it('switches back to a built-in agent and clears the plugin model when choosing a model group', async () => {
+  const { setMobileAuthOwner } = await import('@/auth/authOwnerGeneration');
+  const { clearPluginEngineCache } = await import('@/session/pluginEngines');
+  const { resetHostModelGroupsCacheForTests } = await import('@/session/hostModelGroups');
+  setMobileAuthOwner('orca-acp-group-owner');
+  clearPluginEngineCache();
+  resetHostModelGroupsCacheForTests();
+  try {
+    const maker = {
+      ...fakeMaker(),
+      listPluginEngines: vi.fn(async () => [{
+        key: 'dsh:dsh',
+        providerId: 'acp-plugin:dsh:dsh',
+        name: 'DeepSeek Harness',
+        availability: { state: 'available' },
+        models: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4', efforts: ['high'] }],
+        permissionModes: [{ id: 'default', displayName: 'Default' }],
+        defaultPermissionMode: 'default',
+      }]),
+      refreshPluginEngines: vi.fn(async () => undefined),
+      listModelGroups: vi.fn(async () => ({
+        routes: [{
+          id: 'smart',
+          name: 'Smart Route',
+          strategy: 'order',
+          candidates: [{ agentKind: 'codex', model: 'codex/gpt-5.5', providerId: 'openai' }],
+        }],
+      })),
+    } as unknown as MobileMakerTransport;
+    function Host() {
+      latest = useOrcaWorkerForm({
+        maker,
+        taskHostDeviceId: 'host-acp-group',
+        prefsScope: 'user-1',
+        active: true,
+        modelGroupSelectable: true,
+        setSheetOpen: () => undefined,
+      });
+      return null;
+    }
+    await act(async () => { root.render(<Host />); await flush(); });
+    await act(async () => { latest!.modelPicker.openPicker(); await flush(); });
+    expect(latest!.modelPicker.pluginEngines?.engines).toHaveLength(1);
+    expect(latest!.modelPicker.modelGroups?.rows).toHaveLength(1);
+
+    await act(async () => {
+      latest!.modelPicker.pluginEngines!.onSelect({
+        providerId: 'acp-plugin:dsh:dsh',
+        modelId: 'deepseek-v4',
+        effort: 'high',
+      });
+      await flush();
+    });
+    expect(latest!.form.agent).toBe('acp');
+    expect(latest!.form.model).toMatchObject({ id: 'deepseek-v4', providerId: 'acp-plugin:dsh:dsh' });
+    expect(latest!.valid).toBe(true);
+
+    await act(async () => {
+      latest!.modelPicker.modelGroups!.onSelect('smart');
+      await flush();
+    });
+    expect(latest!.form.agent).toBe('claude-code');
+    expect(latest!.form.model).toBeNull();
+    expect(latest!.form.modelGroup).toEqual({ id: 'smart', name: 'Smart Route' });
+    expect(latest!.valid).toBe(true);
+  } finally {
+    clearPluginEngineCache();
+    resetHostModelGroupsCacheForTests();
+    setMobileAuthOwner(null);
+  }
+});
+
+it('creates a Worker with the selected shared plugin even when the Lead uses another computer', async () => {
+  const { setMobileAuthOwner } = await import('@/auth/authOwnerGeneration');
+  const { clearPluginEngineCache } = await import('@/session/pluginEngines');
+  const { createOrcaWorker } = await import('@/session/orcaTeam');
+  const providerId = 'acp-plugin:dsh:dsh';
+  const deviceId = 'share:worker-engine';
+  const createWorker = vi.fn(async () => ({ ok: true, workerSessionId: 'worker' }));
+  const maker = {
+    ...fakeMaker(),
+    getCapabilities: async () => ({ supportsOrcaWorkerAgentDevice: true, supportsOrcaWorkerPermissionMode: true }),
+    orca: { ...oldComputer(), createWorker },
+    listPluginEngines: async () => [],
+  } as unknown as MobileMakerTransport;
+  catalogInvoke.mockImplementation(async (host, channel, [request]) => {
+    expect(host).toBe('task-pc');
+    expect(channel).toBe('maker:model-catalog:read');
+    if (request.op === 'locations') return { locations: [{ agentDeviceId: deviceId, name: 'Shared DSH',
+      favoriteSource: { shareId: 'worker-engine', memberId: 'alice', providerId, owner: { region: 'global' } } }] };
+    expect(request.agentDeviceId).toBe(deviceId);
+    return [{ key: 'dsh:dsh', providerId, name: 'Shared DSH', availability: { state: 'available' },
+      remoteUse: { supported: true, enabled: true }, models: [{ id: 'deepseek', displayName: 'DeepSeek' }] }];
+  });
+  setMobileAuthOwner('orca-share-owner');
+  try {
+    await act(async () => { root.render(<LocationProbe maker={maker} lead="lead-pc" host="task-pc" selectable />); });
+    await act(async () => { latest!.reset(); });
+    expect(latest!.form.agentDeviceId).toBe('lead-pc');
+    await act(async () => { latest!.modelPicker.openPicker(); });
+    expect(latest!.modelPicker.pluginEngines?.engines).toEqual([expect.objectContaining({ providerId, deviceId })]);
+    await act(async () => { latest!.modelPicker.pluginEngines!.onOpen(); });
+    expect(catalogInvoke.mock.calls.map(([, , [request]]) => request.op)).toEqual(['locations', 'read']);
+    act(() => { latest!.modelPicker.pluginEngines!.onSelect({ providerId, deviceId, modelId: 'deepseek' }); });
+    act(() => { latest!.modelPicker.close(); });
+    await act(async () => { latest!.modelPicker.openPicker(); });
+    expect(latest!.modelPicker.pluginEngines?.active).toMatchObject({ providerId, deviceId, modelId: 'deepseek' });
+    expect(buildOrcaEnableOptions(latest!.submission)).toMatchObject({ workerAgent: 'acp', providerId, agentDeviceId: deviceId });
+    await createOrcaWorker(maker, 'lead', latest!.submission, []);
+    expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({ agent: 'acp', providerId, model: 'deepseek', agentDeviceId: deviceId }));
+  } finally {
+    act(() => { clearPluginEngineCache(); setMobileAuthOwner(null); });
+    catalogInvoke.mockReset();
+  }
+});
+
+// 生产入口：useOrcaWorkerForm + buildOrcaEnableOptions；依据：完全访问 Lead 下开协同默认完全访问；
+// 缺口：此前用例未覆盖 leadPermissionMode='bypassPermissions' 且被控端存在 auto 覆盖与角色 auto 记忆的组合；
+// 最小失败输入：被控端返回 override='auto' 与角色 permission='auto'，Lead 为 bypassPermissions（unit）。
+it.each([true, false])('does not submit implicit Full access to a remote host (inherits Lead: %s)', async (followsLeadPermissionDefault) => {
+  const applyWorkerRoles = vi.fn(async () => ({ ok: true }));
+  const createWorker = vi.fn(async () => ({ ok: true, workerSessionId: 'w-follow-default' }));
+  const maker = {
+    ...fakeMaker(),
+    getCapabilities: vi.fn(async (agent: string) => ({
+      hasFastMode: true,
+      supportsOrcaWorkerPermissionMode: true,
+      supportsOrcaWorkerModelGroup: true,
+      availableModels: agent === 'pi' ? [model('pi-model')] : [model('codex/gpt-5.5'), model('claude-opus-4-7')],
+    })),
+    orca: {
+      ...oldComputer(),
+      createWorker,
+      getWorkerRoles: async () => ({
+        roles: [
+          { role: 'review', permission: 'auto' },
+          { role: 'developer', permission: 'auto' },
+        ],
+        defaults: {
+          agent: 'codex',
+          permission: 'auto',
+          agents: {
+            codex: { model: 'codex/gpt-5.5', effort: 'high', fast: false, providerId: null },
+            'claude-code': { model: 'claude-opus-4-7', effort: 'high', fast: false, providerId: null },
+            pi: { model: 'pi-model', effort: 'high', fast: false, providerId: null },
+          },
+        },
+      }),
+      applyWorkerRoles,
+      workerPermissionPreference: async () => ({
+        defaultMode: 'bypassPermissions', override: 'auto',
+        ...(followsLeadPermissionDefault ? { followsLeadPermissionDefault: true } : {}),
+      }),
+    },
+  } as unknown as MobileMakerTransport;
+
+  function Host() {
+    latest = useOrcaWorkerForm({
+      maker,
+      taskHostDeviceId: 'pc-1',
+      prefsScope: 'user-1',
+      active: true,
+      leadPermissionMode: 'bypassPermissions',
+      setSheetOpen: () => undefined,
+    });
+    return null;
+  }
+
+  await act(async () => { root.render(<Host />); await flush(); });
+  const expectedMode = followsLeadPermissionDefault ? 'bypassPermissions' : 'auto';
+  expect(latest!.form.permissionMode).toBe(expectedMode);
+  expect(latest!.form.followPermissionDefault).toBe(followsLeadPermissionDefault);
+
+  // 切换到记过 auto 的角色仍保持默认完全访问。
+  act(() => { latest!.selectRole('developer'); });
+  expect(latest!.form.permissionMode).toBe(expectedMode);
+  if (!followsLeadPermissionDefault) {
+    expect(buildOrcaEnableOptions(latest!.submission)).toMatchObject({ workerPermissionMode: 'auto' });
+    expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('followsWorkerPermissionDefault');
+    return;
+  }
+  expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('workerPermissionMode');
+  expect(buildOrcaEnableOptions(latest!.submission)).toMatchObject({ followsWorkerPermissionDefault: true });
+
+  // 被控端团队若由 start_team 显式设为 auto，手机按「跟随默认」创建也必须按显示值走。
+  const { createOrcaWorker } = await import('@/session/orcaTeam');
+  await act(async () => { await createOrcaWorker(maker, 'lead-1', latest!.submission, []); });
+  expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({ followsWorkerPermissionDefault: true }));
+  expect(createWorker).toHaveBeenLastCalledWith(expect.not.objectContaining({ workerPermissionMode: expect.anything() }));
+
+  // 提交记忆不覆盖角色权限；用户显式改选 auto 仍生效。
+  await act(async () => { latest!.remember(latest!.submission); await flush(); });
+  expect(applyWorkerRoles).toHaveBeenCalledWith(expect.not.objectContaining({ permission: expect.anything() }));
+
+  act(() => { latest!.changePermission('auto'); });
+  expect(latest!.form.permissionMode).toBe('auto');
+  expect(buildOrcaEnableOptions(latest!.submission)).toMatchObject({ workerPermissionMode: 'auto' });
+  expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('followsWorkerPermissionDefault');
+});
+
+// 回归：Orca Worker 模型选择器透传 sourceRoutesPayload 并通过 onAttach 挂载合并供应商路由，创建时随 modelGroup 提交。tier: unit。
+it('exposes sourceRoutesPayload and attaches merged source routes for Orca Worker creation', async () => {
+  const { setMobileAuthOwner } = await import('@/auth/authOwnerGeneration');
+  const { resetHostModelGroupsCacheForTests } = await import('@/session/hostModelGroups');
+  const { createOrcaWorker } = await import('@/session/orcaTeam');
+  const createWorker = vi.fn(async () => ({ ok: true, workerSessionId: 'worker-sroute' }));
+  const maker = {
+    ...fakeMaker(),
+    getCapabilities: async () => ({ supportsOrcaWorkerModelGroup: true, supportsOrcaWorkerPermissionMode: true }),
+    orca: { ...oldComputer(), createWorker },
+    listPluginEngines: async () => [],
+    listModelGroups: vi.fn(async () => ({
+      routes: [],
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai' }] }],
+      expandedRoutes: [{
+        id: 'auto:openai:gpt-6',
+        name: 'GPT-6',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }],
+      }],
+    })),
+  } as unknown as MobileMakerTransport;
+  setMobileAuthOwner('orca-sroute-owner');
+  resetHostModelGroupsCacheForTests();
+  try {
+    function ModelGroupProbe() {
+      latest = useOrcaWorkerForm({
+        maker,
+        prefsScope: null,
+        taskHostDeviceId: 'task-pc',
+        active: true,
+        setSheetOpen: () => undefined,
+        modelGroupSelectable: true,
+      });
+      return null;
+    }
+    await act(async () => { root.render(<ModelGroupProbe />); await flush(); });
+    await act(async () => { latest!.modelPicker.openPicker(); await flush(); });
+    expect(latest!.modelPicker.modelGroups?.sourceRoutesPayload?.sourceRoutes).toHaveLength(1);
+    act(() => {
+      latest!.modelPicker.select({ agent: 'codex', modelId: 'gpt-6', providerId: 'openai', effort: 'high', fast: false });
+      latest!.modelPicker.modelGroups!.onAttach!('auto:openai:gpt-6');
+    });
+    expect(latest!.form.modelGroup).toEqual({ id: 'auto:openai:gpt-6', name: 'GPT-6' });
+    expect(latest!.valid).toBe(true);
+    await createOrcaWorker(maker, 'lead', latest!.submission, []);
+    expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({ modelGroup: 'auto:openai:gpt-6' }));
+  } finally {
+    resetHostModelGroupsCacheForTests();
+    act(() => { setMobileAuthOwner(null); });
+  }
+});
+
+// 回归(unit)：手机端尚无宿主模型记忆时默认跟随 Lead 模型（内置 / 插件引擎 / 自定义智能路由），
+// 不会被 listAvailableAgents 拉回默认 lastAgent。
+it('follows leadModel (built-in, plugin engine, or custom model group) when host has no saved Worker selection', async () => {
+  const host = {
+    ...fakeMaker(),
+    listAvailableAgents: async () => ['codex', 'claude-code'],
+    getCapabilities: async (agent: string) => ({
+      availableModels: agent === 'claude-code'
+        ? [{ id: 'claude-opus-5-5', efforts: ['high'], defaultEffort: 'high', supportsFastMode: false }]
+        : [{ id: 'xai/grok-4.7', efforts: ['high'], defaultEffort: 'high', supportsFastMode: false }],
+    }),
+    orca: {
+      ...oldComputer(),
+      getWorkerRoles: async () => ({
+        roles: [{ role: 'reviewer' }],
+        defaults: {
+          agent: 'codex',
+          permission: 'bypassPermissions',
+          agents: {
+            codex: { model: 'xai/grok-4.7', effort: 'high', fast: false, providerId: null },
+            'claude-code': { model: 'claude-opus-4-7', effort: 'high', fast: false, providerId: null },
+            pi: { model: 'pi-model', effort: 'high', fast: false, providerId: null },
+          },
+        },
+      }),
+    },
+  } as unknown as MobileMakerTransport;
+
+  let leadModel: Parameters<typeof useOrcaWorkerForm>[0]['leadModel'] = {
+    agent: 'claude-code',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fast: false,
+    providerId: 'anthropic',
+  };
+  function LeadDefaultProbe() {
+    latest = useOrcaWorkerForm({
+      maker: host,
+      prefsScope: 'acct-lead',
+      taskHostDeviceId: 'task-pc',
+      active: true,
+      setSheetOpen: () => undefined,
+      modelGroupSelectable: true,
+      leadModel,
+    });
+    return null;
+  }
+
+  await act(async () => { root.render(<LeadDefaultProbe />); });
+  await act(async () => { latest!.reset(); await flush(); });
+  expect(latest!.form.agent).toBe('claude-code');
+  expect(latest!.form.model).toMatchObject({ id: 'claude-opus-5-5', providerId: 'anthropic' });
+
+  // Plugin engine Lead
+  leadModel = { agent: 'acp', model: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy', effort: 'high' };
+  await act(async () => { root.render(<LeadDefaultProbe />); });
+  await act(async () => { latest!.reset(); await flush(); });
+  expect(latest!.form.agent).toBe('acp');
+  expect(latest!.form.model).toMatchObject({ id: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy', effort: 'high' });
+
+  // Custom smart route Lead
+  leadModel = {
+    agent: 'claude-code',
+    model: 'claude-opus-5-5',
+    providerId: 'anthropic',
+    modelGroup: { id: 'route-aesthetic', name: '顶级审美', isSourceRoute: false },
+  };
+  await act(async () => { root.render(<LeadDefaultProbe />); });
+  await act(async () => { latest!.reset(); await flush(); });
+  expect(latest!.form.model).toBeNull();
+  expect(latest!.form.modelGroup).toEqual({ id: 'route-aesthetic', name: '顶级审美' });
+});
+
+it.each([
+  { leadDeviceId: 'peer-pc', selectable: true, deletedRoute: false, expectedAgent: 'pi', expectedDevice: 'peer-pc' },
+  { leadDeviceId: 'peer-pc', selectable: false, deletedRoute: false, expectedAgent: 'pi', expectedDevice: undefined },
+  { leadDeviceId: 'peer-pc', selectable: true, deletedRoute: true, expectedAgent: 'pi', expectedDevice: 'peer-pc' },
+  { leadDeviceId: null, selectable: true, deletedRoute: false, expectedAgent: 'codex', expectedDevice: null },
+] as const)('checks the Lead Agent against the correct computer ($leadDeviceId, location selectable: $selectable, deleted route: $deletedRoute)', async ({
+  leadDeviceId, selectable, deletedRoute, expectedAgent, expectedDevice,
+}) => {
+  const { setMobileAuthOwner } = await import('@/auth/authOwnerGeneration');
+  const { resetHostModelGroupsCacheForTests } = await import('@/session/hostModelGroups');
+  const host = {
+    ...fakeMaker(),
+    listAvailableAgents: vi.fn(async () => ['codex']),
+    getCapabilities: vi.fn(async () => ({ availableModels: [model('host-model')] })),
+    orca: { ...oldComputer(), getWorkerRoles: async () => ({ roles: [{ role: 'reviewer' }] }) },
+    listModelGroups: vi.fn(async () => ({ routes: [] })),
+    listPluginEngines: vi.fn(async () => []),
+  } as unknown as MobileMakerTransport;
+  function LeadLocationProbe({ connectionEpoch }: { connectionEpoch: number }) {
+    latest = useOrcaWorkerForm({
+      maker: host,
+      prefsScope: 'user-1',
+      taskHostDeviceId: 'host-pc',
+      active: true,
+      setSheetOpen: () => undefined,
+      connectionEpoch,
+      leadAgentDeviceId: leadDeviceId,
+      agentLocationSelectable: selectable,
+      modelGroupSelectable: deletedRoute,
+      leadModel: {
+        agent: 'pi', model: 'peer-model', providerId: 'peer-provider', effort: 'high',
+        modelGroup: deletedRoute ? { id: 'deleted-route' } : undefined,
+      },
+    });
+    return null;
+  }
+
+  if (deletedRoute) setMobileAuthOwner('orca-lead-location');
+  try {
+    await act(async () => { root.render(<LeadLocationProbe connectionEpoch={0} />); await flush(); });
+    await act(async () => { latest!.reset(); await flush(); });
+    await act(async () => { root.render(<LeadLocationProbe connectionEpoch={1} />); await flush(); });
+    expect(latest!.agents).toEqual(['codex']);
+    expect(latest!.form.agent).toBe(expectedAgent);
+    expect(latest!.form.agentDeviceId).toBe(expectedDevice);
+    if (deletedRoute) expect(host.listModelGroups).toHaveBeenCalledTimes(1);
+    if (expectedAgent === 'pi') {
+      const options = buildOrcaEnableOptions(narrowOrcaWorkerProvider(latest!.submission, [], leadDeviceId));
+      expect(options).toMatchObject({ workerAgent: 'pi', model: 'peer-model', providerId: 'peer-provider', effort: 'high' });
+      expect(options).not.toHaveProperty('modelGroup');
+      if (selectable) expect(options.agentDeviceId).toBe('peer-pc');
+      else expect(options).not.toHaveProperty('agentDeviceId');
+    }
+  } finally {
+    if (deletedRoute) {
+      resetHostModelGroupsCacheForTests();
+      act(() => { setMobileAuthOwner(null); });
+    }
+  }
+});
+
+// 回归(unit)：手机端提交插件引擎（含合并来源路由 onAttach 不清空 acp）与自定义智能路由后，
+// 写回宿主机角色与上次选择记忆并在重开时恢复，不污染旧版 lastAgent/agents 槽。
+it('remembers plugin engine (with merged source route) and custom model group on host and restores on reopen', async () => {
+  const { setMobileAuthOwner } = await import('@/auth/authOwnerGeneration');
+  const { resetHostModelGroupsCacheForTests } = await import('@/session/hostModelGroups');
+  let hostState: {
+    roles: Array<{ role: string; pluginEngine?: unknown; model?: unknown; modelGroup?: string }>;
+    defaults: {
+      agent: 'codex' | 'claude-code' | 'pi';
+      permission: 'auto' | 'bypassPermissions';
+      agents: Record<'codex' | 'claude-code' | 'pi', { model: string; effort: string; fast: boolean; providerId: null }>;
+      pluginEngine?: unknown;
+      model?: unknown;
+      modelGroup?: string;
+    };
+  } = {
+    roles: [{ role: 'reviewer' }],
+    defaults: {
+      agent: 'codex',
+      permission: 'bypassPermissions',
+      agents: {
+        codex: { model: 'gpt-5.5', effort: 'high', fast: false, providerId: null },
+        'claude-code': { model: 'claude-opus-4-7', effort: 'high', fast: false, providerId: null },
+        pi: { model: 'pi-model', effort: 'high', fast: false, providerId: null },
+      },
+    },
+  };
+  const applyWorkerRoles = vi.fn(async (mutation: Record<string, unknown>) => {
+    if (mutation.kind === 'remember' && typeof mutation.role === 'string') {
+      const choice = mutation.choice as Record<string, unknown> | undefined;
+      hostState = {
+        roles: [
+          {
+            role: mutation.role,
+            ...(mutation.pluginEngine ? { pluginEngine: mutation.pluginEngine } : {}),
+            ...(mutation.model ? { model: mutation.model } : {}),
+            ...(typeof mutation.modelGroup === 'string' ? { modelGroup: mutation.modelGroup } : {}),
+          },
+          ...hostState.roles.filter((item) => item.role !== mutation.role),
+        ],
+        defaults: {
+          ...hostState.defaults,
+          pluginEngine: choice?.pluginEngine ?? undefined,
+          model: choice?.route ?? undefined,
+          modelGroup: typeof choice?.modelGroup === 'string' ? choice.modelGroup : undefined,
+        },
+      };
+    }
+    return { ok: true };
+  });
+  const maker = {
+    ...fakeMaker(),
+    orca: {
+      ...oldComputer(),
+      getWorkerRoles: async () => hostState,
+      applyWorkerRoles,
+    },
+    listPluginEngines: async () => [{
+      key: 'agy:agy',
+      providerId: 'acp-plugin:agy:agy',
+      ghostId: 'agy',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      availability: { state: 'available' },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      permissionModes: [{ id: 'auto' }, { id: 'bypassPermissions' }],
+      defaultPermissionMode: 'auto',
+    }],
+    listModelGroups: vi.fn(async () => ({
+      routes: [{ id: 'route-aesthetic', name: '顶级审美', strategy: 'priority', candidates: [] }],
+      sourceRoutes: [{ id: 'merged-agy', name: 'Antigravity', sources: [{ providerId: 'acp-plugin:agy:agy' }] }],
+      expandedRoutes: [{
+        id: 'src:merged-agy:gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        parent: { id: 'merged-agy', name: 'Antigravity' },
+        candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon' }],
+      }],
+    })),
+  } as unknown as MobileMakerTransport;
+
+  setMobileAuthOwner('orca-full-route-memory-owner');
+  resetHostModelGroupsCacheForTests();
+  try {
+    function RouteMemoryProbe() {
+      latest = useOrcaWorkerForm({
+        maker,
+        prefsScope: 'acct-route',
+        taskHostDeviceId: 'task-pc',
+        active: true,
+        setSheetOpen: () => undefined,
+        modelGroupSelectable: true,
+        leadModel: { agent: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic' },
+      });
+      return null;
+    }
+    await act(async () => { root.render(<RouteMemoryProbe />); await flush(); });
+    await act(async () => { latest!.reset(); await flush(); });
+    await act(async () => { latest!.modelPicker.openPicker(); await flush(); });
+
+    // 1. Pick plugin engine + attach merged source route -> acp must remain intact and valid.
+    act(() => {
+      latest!.modelPicker.pluginEngines!.onSelect({
+        providerId: 'acp-plugin:agy:agy',
+        modelId: 'gemini-4-neon',
+        effort: 'high',
+      });
+      latest!.modelPicker.modelGroups!.onAttach!('src:merged-agy:gemini-4-neon');
+    });
+    expect(latest!.form.agent).toBe('acp');
+    expect(latest!.form.model).toMatchObject({ id: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy', effort: 'high' });
+    expect(latest!.form.modelGroup).toEqual({ id: 'src:merged-agy:gemini-4-neon', name: 'Gemini 4 Neon' });
+    expect(latest!.valid).toBe(true);
+
+    await act(async () => { latest!.remember(latest!.submission); await flush(); });
+    const expectedPlugin = {
+      providerId: 'acp-plugin:agy:agy',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      agentDeviceId: null,
+      modelGroup: 'src:merged-agy:gemini-4-neon',
+    };
+    expect(applyWorkerRoles).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'remember',
+      role: 'reviewer',
+      pluginEngine: expectedPlugin,
+      choice: { agent: 'codex', route: null, pluginEngine: expectedPlugin, modelGroup: null },
+    }));
+
+    // Reopen immediately -> restores remembered plugin engine + merged source route (does not revert to Lead),
+    // and omits agentDeviceId on hosts without supportsOrcaWorkerAgentDevice so submission stays valid.
+    await act(async () => { latest!.reset(); await flush(); });
+    expect(latest!.form.agent).toBe('acp');
+    expect(latest!.form.agentDeviceId).toBeUndefined();
+    expect(latest!.form.model).toMatchObject({ id: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy', effort: 'high' });
+    expect(latest!.form.modelGroup?.id).toBe('src:merged-agy:gemini-4-neon');
+    expect(latest!.valid).toBe(true);
+
+    // 2. Pick custom smart route -> remembers modelGroup and restores on reopen.
+    await act(async () => { latest!.modelPicker.openPicker(); await flush(); });
+    await act(async () => { await latest!.modelPicker.modelGroups!.rowEffort!.onPick('route-aesthetic', 'high'); });
+    expect(latest!.form.model).toBeNull();
+    expect(latest!.form.modelGroup).toEqual({ id: 'route-aesthetic', name: '顶级审美', effort: 'high' });
+    await act(async () => { latest!.remember(latest!.submission); await flush(); });
+    expect(applyWorkerRoles).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'remember',
+      role: 'reviewer',
+      modelGroup: 'route-aesthetic',
+      choice: { agent: 'claude-code', route: null, pluginEngine: null, modelGroup: 'route-aesthetic' },
+    }));
+
+    await act(async () => { latest!.reset(); await flush(); });
+    expect(latest!.form.model).toBeNull();
+    expect(latest!.form.modelGroup?.id).toBe('route-aesthetic');
+  } finally {
+    resetHostModelGroupsCacheForTests();
+    act(() => { setMobileAuthOwner(null); });
+  }
 });

@@ -13,8 +13,10 @@ const api = vi.hoisted(() => ({
   refreshSubscriptionPurchase: vi.fn(),
   getOrder: vi.fn(),
 }));
+const registerTapdbChargeAliasForCheckout = vi.hoisted(() => vi.fn());
 
 vi.mock('../api', () => ({ billingApi: api }));
+vi.mock('@/analytics/tapdbClient', () => ({ registerTapdbChargeAliasForCheckout }));
 
 import { phaseForOrder, phaseForSubscription, useBillingCheckout } from '../useBillingCheckout';
 
@@ -79,6 +81,7 @@ describe('useBillingCheckout ephemeral sessions', () => {
   beforeEach(() => {
     localStorage.clear();
     for (const mock of Object.values(api)) mock.mockReset();
+    registerTapdbChargeAliasForCheckout.mockClear();
     Object.defineProperty(document, 'visibilityState', {
       configurable: true,
       value: 'visible',
@@ -160,6 +163,7 @@ describe('useBillingCheckout ephemeral sessions', () => {
     await act(() => result.current.refreshActive());
     expect(api.refreshTopup).toHaveBeenCalledWith(order.orderId);
     expect(result.current.state.phase).toBe('COMPLETED');
+    expect(registerTapdbChargeAliasForCheckout).toHaveBeenCalledTimes(1);
   });
 
   it('lets an expired session end and a new selection start over with a new key', async () => {
@@ -307,7 +311,7 @@ describe('useBillingCheckout ephemeral sessions', () => {
     expect(result.current.state).toMatchObject({ open: false, phase: 'IDLE', order: null });
   });
 
-  it('retries a failed order through the retry endpoint with a new key', async () => {
+  it('registers the payment alias again when retrying a failed order with a new key', async () => {
     const failed = { ...pendingOrder(), status: 'FAILED' as const, paymentAction: null };
     api.createTopup.mockResolvedValueOnce(failed);
     api.retryTopup.mockResolvedValueOnce(pendingOrder());
@@ -317,8 +321,12 @@ describe('useBillingCheckout ephemeral sessions', () => {
       result.current.startTopup({ offerCode: 'credit_topup_20', purchaseOptionId: 'option_1' }),
     );
     expect(result.current.state.phase).toBe('FAILED');
+    expect(registerTapdbChargeAliasForCheckout).toHaveBeenCalledTimes(1);
 
     await act(() => result.current.retry());
+    expect(registerTapdbChargeAliasForCheckout).toHaveBeenCalledTimes(2);
+    expect(registerTapdbChargeAliasForCheckout.mock.invocationCallOrder[1])
+      .toBeLessThan(api.retryTopup.mock.invocationCallOrder[0]!);
     expect(api.retryTopup).toHaveBeenCalledWith(failed.orderId, expect.stringMatching(/^desktop:retry:/));
     expect(result.current.state.phase).toBe('AWAITING_PAYMENT');
   });

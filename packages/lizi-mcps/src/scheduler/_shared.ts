@@ -23,11 +23,32 @@ import {
   parseCron,
   SCHEDULER_RUN_ID_VENDOR_OPTION,
   type Scheduler,
+  type ScheduleGroupDelivery,
 } from '@cindy/maker-scheduler';
+import { formatScheduleUnsupportedMessage, parseScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
 
 import type { SchedulerToolResult } from '../cindy_schedulerToolRegistry.js';
 import type { LiziMcpSessionContext, SchedulerMcpDeps } from '../types.js';
 import { classifySchedulerError } from './errors.js';
+
+type GroupDeliveryInput = Omit<ScheduleGroupDelivery, 'sender'> & Pick<Partial<ScheduleGroupDelivery>, 'sender'>;
+
+export async function resolveGroupDeliveryInput(
+  input: GroupDeliveryInput,
+  deps: SchedulerMcpDeps,
+  context: LiziMcpSessionContext | undefined,
+): Promise<ScheduleGroupDelivery> {
+  const sessionId = context?.sessionId;
+  const callerBotId = sessionId && (!input.sender || (input.sender === 'bot' && !input.botId))
+    ? await deps.resolveCallerCompanionBotId?.(sessionId)
+    : undefined;
+  const { sender = callerBotId ? 'bot' : 'assistant', botId: explicitBotId, ...rest } = input;
+  const botId = sender === 'bot' ? explicitBotId ?? callerBotId : undefined;
+  if (sender === 'bot' && !botId) {
+    throw new Error('invalid request: groupDelivery.sender="bot" 需要指定 botId（或在伙伴会话中省略由宿主自动填充）');
+  }
+  return { ...rest, sender, ...(botId ? { botId } : {}) };
+}
 
 /**
  * Resolve the possible owners of a scheduler MCP call in priority order.
@@ -60,6 +81,61 @@ export function resolveSchedulerRunIdCandidates(
   }
 
   return { sessionId, runIds };
+}
+
+/**
+ * Strictly resolve a caller-verified run id when `expectedRunId` is provided.
+ *
+ * Requires both a trusted `sessionId` and a host-owned run id on the session
+ * context, and only accepts an exact match against `hostOwnedRunId`. Never
+ * falls back to `resolveInflightRunForSession(sessionId)` or an unverified
+ * explicit run id.
+ */
+export function resolveStrictSchedulerRunId(
+  sessionContext: LiziMcpSessionContext | undefined,
+  expectedRunId: string,
+): string | undefined {
+  const sessionId = sessionContext?.sessionId;
+  const hostOwnedRunId = sessionContext?.vendorOptions?.[SCHEDULER_RUN_ID_VENDOR_OPTION];
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined;
+  if (typeof hostOwnedRunId !== 'string' || hostOwnedRunId.length === 0) return undefined;
+  return hostOwnedRunId === expectedRunId ? expectedRunId : undefined;
+}
+
+/**
+ * Resolve caller-run exemption for `schedule_delete` / `schedule_pause`.
+ *
+ * - Task callers pass their own `sessionId`; if that session currently owns an
+ *   in-flight run, exempt that run so self-cleanup does not abort the active turn.
+ * - Plugin callers never carry a `sessionId` (permission boundary). Instead, ask
+ *   the Host for the verified `sessionId`s currently blocked waiting on an
+ *   in-flight tool call into this plugin. Any in-flight run of the target schedule
+ *   that belongs to one of those sessions is waiting for this plugin call to return
+ *   and must be exempted to avoid self-aborting the turn.
+ */
+export function resolveScheduleStopExemptOptions(
+  scheduler: Pick<Scheduler, 'resolveInflightRunForSession'>,
+  deps: Pick<SchedulerMcpDeps, 'getPluginPendingCallSessionIds'>,
+  sessionContext: LiziMcpSessionContext | undefined,
+): { exemptRunId?: string; exemptRunIds?: readonly string[] } | undefined {
+  const sessionId = sessionContext?.sessionId;
+  if (sessionId) {
+    const exemptRunId = scheduler.resolveInflightRunForSession(sessionId);
+    return exemptRunId ? { exemptRunId } : undefined;
+  }
+  const pluginId = sessionContext?.hostCaller?.kind === 'plugin'
+    ? sessionContext.hostCaller.pluginId
+    : undefined;
+  if (!pluginId || !deps.getPluginPendingCallSessionIds) return undefined;
+  const runIds = new Set<string>();
+  for (const pendingSessionId of deps.getPluginPendingCallSessionIds(pluginId)) {
+    if (!pendingSessionId) continue;
+    const runId = scheduler.resolveInflightRunForSession(pendingSessionId);
+    if (runId) runIds.add(runId);
+  }
+  if (runIds.size === 0) return undefined;
+  if (runIds.size === 1) return { exemptRunId: [...runIds][0] };
+  return { exemptRunIds: [...runIds] };
 }
 
 /**
@@ -110,18 +186,14 @@ export async function withScheduler(
   deps: SchedulerMcpDeps,
   fn: (scheduler: Scheduler) => Promise<unknown>,
 ): Promise<SchedulerToolResult> {
-  let scheduler: Scheduler;
   try {
-    scheduler = deps.getScheduler();
-  } catch (err) {
-    const { code, message } = classifySchedulerError(err);
-    return buildJsonResult({ ok: false, code, message }, true);
-  }
-  try {
-    const data = await fn(scheduler);
+    const data = await fn(deps.getScheduler());
     return buildJsonResult({ ok: true, data });
   } catch (err) {
     const { code, message } = classifySchedulerError(err);
-    return buildJsonResult({ ok: false, code, message }, true);
+    const reason = code === 'INVALID_PARAMS' ? parseScheduleUnsupportedReason(message) : undefined;
+    const detail = reason && deps.describeUnsupportedReason
+      ? formatScheduleUnsupportedMessage(reason, deps.describeUnsupportedReason(reason)) : message;
+    return buildJsonResult({ ok: false, code, message: detail }, true);
   }
 }

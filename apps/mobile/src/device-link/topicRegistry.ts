@@ -1,4 +1,4 @@
-import type { Topic } from '@cindy/device-link';
+import { isBotGroupViewTopic, type Topic } from '@cindy/device-link';
 
 export interface RehydratePlan {
   deviceId: string;
@@ -111,7 +111,8 @@ export function normalizeDeviceLinkTopics(topics: readonly string[]): Topic[] {
     topic === 'sessions'
     || topic.startsWith('session:')
     // 文件浏览的目录变更订阅(被控端 watch 引擎由该 topic 的订阅/释放驱动)。
-    || topic.startsWith('fs-watch:'));
+    || topic.startsWith('fs-watch:')
+    || isBotGroupViewTopic(topic));
 }
 
 export function topicsMissingRemoteAck(

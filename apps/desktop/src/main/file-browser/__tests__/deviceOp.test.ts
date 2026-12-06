@@ -1240,6 +1240,13 @@ describe('file-browser device-op', () => {
       expect.anything(),
     );
     expect(startDirExportMock).toHaveBeenCalledTimes(2);
+
+    // 敏感系统目录(如 /etc / C:\Windows)必须被敏感路径黑名单拒绝,不得打包导出。
+    const blockedDir = process.platform === 'win32' ? (process.env.SystemRoot ?? 'C:\\Windows') : '/etc';
+    expect(
+      await asController(() => handleRemoteOp({ op: 'exportDirStart', workdir: blockedDir, relPath: '' })),
+    ).toMatchObject({ ok: false, message: expect.stringMatching(/FORBIDDEN/) });
+    expect(startDirExportMock).toHaveBeenCalledTimes(2);
   });
 
   it('exportDirStatus 幂等返回进度,未知 transfer 明确失败', async () => {

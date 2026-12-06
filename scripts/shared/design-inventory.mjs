@@ -338,19 +338,22 @@ export function extractRouterFacts(routerSource) {
   return facts;
 }
 
-export const MAIN_ENTRY_REL_PATH = 'apps/desktop/src/renderer/main-entry.tsx';
+export const VIEW_ENTRY_REL_PATHS = [
+  'apps/desktop/src/renderer/main-entry.tsx',
+  'apps/desktop/src/renderer/voice-input-overlay-entry.tsx',
+];
 export const RENDERER_INDEX_REL_PATH = 'apps/desktop/src/renderer/index.tsx';
 
 /**
- * 从 main-entry.tsx 抽出 `?view=` 分支事实：每个 `view === '<name>'` 分支渲染一个
+ * 从 renderer 入口抽出 `?view=` 分支事实：每个 `view === '<name>'` 分支渲染一个
  * 非 router 生产入口。返回「view 名 → 渲染组件」映射——只比 view 名不够：view 名
  * 保留但分支改渲染别的组件（换浮窗实现）时，catalog 的 productionEntry /
  * reachableComponents / styleRoots 仍指向旧组件，--check 却照样通过。
  * 配对方式：`const isX = view === '<name>'` 声明后，`if (isX)` 块内第一个
  * `const { <Component> } = await import(...)` 就是该分支的入口组件。
  */
-export function extractViewEntries(mainEntrySource) {
-  const source = stripJsComments(mainEntrySource);
+export function extractViewEntries(entrySource) {
+  const source = stripJsComments(entrySource);
   const mappings = new Map();
   // view 名 → flag 变量名
   const flagFor = new Map();
@@ -695,6 +698,17 @@ export function catalogSurfaces() {
       routeEntryComponents: { '/settings': 'SettingsView' },
     },
     {
+      id: 'desktop.cloud.settings',
+      platform: 'desktop',
+      title: '远程设备设置',
+      productionEntry:
+        'hash `/device-settings` 和 `/cloud-settings`（CloudSettingsRoute → CloudSettingsView）',
+      reachableComponents: ['CloudSettingsRoute', 'CloudSettingsView', 'CloudPluginManagement'],
+      styleRoots: ['apps/desktop/src/renderer/features/cloud-settings'],
+      routerPaths: ['/device-settings', '/cloud-settings'],
+      routeEntryComponents: { '/device-settings': 'CloudSettingsRoute', '/cloud-settings': 'CloudSettingsRoute' },
+    },
+    {
       id: 'desktop.plugins.installed',
       platform: 'desktop',
       title: '已装插件',
@@ -712,7 +726,7 @@ export function catalogSurfaces() {
         'PluginManagementLayout',
         'MarketPluginDetailView',
         'PluginProjectMenu',
-        'MyPublishesSection',
+        'MyPluginsPage',
         'AddMarketplaceDialog',
         'UpdateAllDialog',
       ],
@@ -729,7 +743,7 @@ export function catalogSurfaces() {
         'apps/desktop/src/renderer/features/plugin/PluginManagementLayout.tsx',
         'apps/desktop/src/renderer/features/plugin/MarketPluginDetailView.tsx',
         'apps/desktop/src/renderer/features/plugin/PluginScopePicker.tsx',
-        'apps/desktop/src/renderer/features/plugin/MyPublishesSection.tsx',
+        'apps/desktop/src/renderer/features/plugin/MyPluginsPage.tsx',
         'apps/desktop/src/renderer/features/plugin/AddMarketplaceDialog.tsx',
         'apps/desktop/src/renderer/features/plugin/UpdateAllDialog.tsx',
         'apps/desktop/src/renderer/features/plugin/plugin-motion.css',
@@ -924,12 +938,51 @@ export function catalogSurfaces() {
       rendererEntryModules: { remoteDesktopViewer: './remote-desktop-viewer-entry' },
     },
     {
+      id: 'desktop.window.device-terminal',
+      platform: 'desktop',
+      title: '设备终端独立窗口',
+      productionEntry: '`?deviceTerminal=1` → renderer/device-terminal-entry.tsx（设备详情「终端」打开，ssh 到那台设备）',
+      reachableComponents: ['DeviceTerminalWindow', 'WindowControls', 'Button', 'Spinner'],
+      styleRoots: [
+        'apps/desktop/src/renderer/device-terminal-entry.tsx',
+        'apps/desktop/src/renderer/features/device-terminal/DeviceTerminalWindow.tsx',
+        'apps/desktop/src/renderer/features/right-sidebar/plugins/terminal/lib/terminalCanvasColors.ts',
+        'apps/desktop/src/renderer/components/title-bar/WindowControls.tsx',
+        'apps/desktop/src/renderer/components/ui/button.tsx',
+        'apps/desktop/src/renderer/components/ui/spinner.tsx',
+        'apps/desktop/src/main/device-terminal-window',
+        'apps/desktop/src/renderer/styles/globals.css',
+        'apps/desktop/src/renderer/styles/generated/tokens.css',
+      ],
+      routerPaths: [],
+      rendererEntryModules: { deviceTerminal: './device-terminal-entry' },
+    },
+    {
+      id: 'desktop.window.cloud-login',
+      platform: 'desktop',
+      title: '云实例登录窗口',
+      productionEntry:
+        '`?cloudLoginWindow=1` → renderer/cloud-login-entry.tsx（不走 router.tsx；只在配置了云实例服务的客户端创建）',
+      reachableComponents: ['CloudLoginWindowRoot', 'CloudInstanceLoginFlow', 'LoginPageView', 'LoginBrandStage'],
+      styleRoots: [
+        'apps/desktop/src/renderer/cloud-login-entry.tsx',
+        'apps/desktop/src/renderer/features/cloud-settings/CloudLoginWindowRoot.tsx',
+        'apps/desktop/src/renderer/features/cloud-settings/CloudInstanceLoginPage.tsx',
+        'apps/desktop/src/main/cloud-settings-client/login-window.ts',
+        'apps/desktop/src/renderer/styles/globals.css',
+        'apps/desktop/src/renderer/styles/generated/tokens.css',
+      ],
+      extraStyleRoots: ['desktop.auth.login'],
+      routerPaths: [],
+      rendererEntryModules: { cloudLoginWindow: './cloud-login-entry' },
+    },
+    {
       id: 'desktop.window.voice-overlay',
       platform: 'desktop',
       title: '语音输入浮窗',
-      productionEntry: '`?view=voice-input-overlay` → main-entry.tsx → VoiceInputOverlay',
+      productionEntry: '`?view=voice-input-overlay` → voice-input-overlay-entry.tsx → VoiceInputOverlay',
       // VoiceInputOverlay 直接渲染 VoiceInputStatusNotice(状态提示条);
-      // main-entry.tsx 无条件加载 globals.css,其中 data-voice-input-overlay
+      // voice-input-overlay-entry.tsx 加载 globals.css,其中 data-voice-input-overlay
       // 透明根节点规则是该浮窗专用。
       reachableComponents: ['VoiceInputOverlay', 'VoiceInputStatusNotice'],
       styleRoots: [
@@ -941,13 +994,15 @@ export function catalogSurfaces() {
       ],
       routerPaths: [],
       viewEntryComponents: { 'voice-input-overlay': 'VoiceInputOverlay' },
+      // Overlay and dictionary toast share the same renderer entry.
+      rendererEntryModules: { view: './voice-input-overlay-entry' },
     },
     {
       id: 'desktop.window.voice-dictionary-toast',
       platform: 'desktop',
       title: '语音词典 Toast 窗',
       productionEntry:
-        '`?view=voice-input-dictionary-toast` → main-entry.tsx → VoiceInputDictionaryToast',
+        '`?view=voice-input-dictionary-toast` → voice-input-overlay-entry.tsx → VoiceInputDictionaryToast',
       reachableComponents: ['VoiceInputDictionaryToast'],
       styleRoots: ['apps/desktop/src/renderer/voice-input/VoiceInputDictionaryToast.tsx'],
       routerPaths: [],
@@ -1434,7 +1489,7 @@ const PROTECTED_TAGS = {
     'DESIGN.md §5 登记成员 workflow-status-cell（background-tasks 面板详情）',
   ],
   'desktop.chat.session': [
-    'DESIGN.md §10 语义豁免色族消费者（status / diff / 消息卡）',
+    'exceptions/color.md 语义豁免色族消费者（status / diff / 消息卡）',
     'DESIGN.md §5 登记成员 workflow-status-cell / system-category-square',
   ],
   'desktop.chat.orca-workflow': [
@@ -1443,13 +1498,13 @@ const PROTECTED_TAGS = {
   'desktop.bots': [
     'DESIGN.md §5 登记成员 workflow-status-cell / system-category-square（复用 desktop.chat.session 会话视图）',
   ],
-  'desktop.chat.new-draft': ['DESIGN.md §15.15 创建页内容位'],
+  'desktop.chat.new-draft': ['new-task-home.md §15.15 创建页内容位'],
   'desktop.overlay.permission-prompt': [
     'DESIGN.md §5 裸文字按钮豁免（相关）',
     'DS-9 Permission 迁移前置',
   ],
   'desktop.settings': [
-    'DESIGN.md §10 语义豁免色族消费者',
+    'exceptions/color.md 语义豁免色族消费者',
     '外部主题导入保护 token（资源用量类别色在独立窗）',
     'DESIGN.md §5 登记成员 usage-heatmap-day / usage-token-bar',
   ],
@@ -1537,20 +1592,23 @@ export function mobileCatalogSurfaces() {
     ['devices', '主机详情', ['devices/[deviceId].tsx']],
     ['device-management', '设备管理', ['devices/manage.tsx', 'devices/manage/[deviceId].tsx']],
     ['remote-desktop', '远程桌面', ['devices/desktop/[deviceId].tsx']],
+    ['remote-terminal', '远程终端', ['devices/terminal/[deviceId].tsx']],
     ['resources', '远程资源列表与详情', ['resources/[collectionId].tsx', 'resources/[collectionId]/[resourceId].tsx']],
     ['mail', '邮件阅读与附件预览', ['mail-preview.tsx']],
     ['plugins', '插件目录、页面与原生交互', ['plugins.tsx']],
+    ['automations', '多电脑自动化管理', ['automations/index.tsx', 'automations/[deviceId].tsx']],
     ['companions.direct', '伙伴私聊回看', ['companions/direct/[threadId].tsx']],
     ['companions.groups', '伙伴群聊与分工', ['companions/groups/[groupId].tsx']],
     ['companions.cloud', '云端伙伴：主力电脑离线时的对话与换电脑', ['companions/cloud/[actorId].tsx']],
     ['chat.session', '任务内容与输入', ['sessions/[sessionId].tsx']],
     ['chat.sharing', '共享任务邀请与成员；供应商分享链接提示', ['shared-session.tsx', 'provider-share.tsx']],
     ['chat.incoming-share', '外部分享内容预览与任务、伙伴目标选择', ['incoming-share.tsx']],
+    ['provider-shares', '供应商分享管理：我分享的供应商、分享详情与选择供应商', ['provider-shares/index.tsx', 'provider-shares/detail.tsx', 'provider-shares/pick.tsx']],
     ['chat.new', '新建任务', ['sessions/new.tsx']],
     ['files', '任务文件与预览', ['files/[sessionId].tsx', 'files/preview/[sessionId].tsx']],
     ['relay-join', '扫码加入自建中转', ['relay-join.tsx']],
-    ['settings', '设置（含调试与日志上传可见入口）', ['settings.tsx', 'settings/developer.tsx', 'settings/device-name.tsx', 'settings/handheld.tsx', 'settings/user-bubble.tsx', 'settings/voice-dictionary.tsx', 'settings/voice-speaker-filter.tsx', 'settings/wallpaper.tsx']],
-    ['auth', '登录与添加账号', ['(auth)/login.tsx', 'add-account.tsx']],
+    ['settings', '设置（含调试与日志上传可见入口）', ['settings.tsx', 'settings/developer.tsx', 'settings/device-name.tsx', 'settings/handheld.tsx', 'settings/user-bubble.tsx', 'settings/voice.tsx', 'settings/voice-dictionary.tsx', 'settings/voice-speaker-filter.tsx', 'settings/wallpaper.tsx']],
+    ['auth', '登录与添加账号；扫码登录（App 内扫码）', ['(auth)/login.tsx', 'add-account.tsx', 'qr-scan.tsx']],
     ['account-deletion', '账号注销', ['account-deletion.tsx']],
   ];
   return [
@@ -1581,7 +1639,6 @@ export function mobileRouteCoverage(repoRoot, catalog = mobileCatalogSurfaces())
     ...mockPreviews,
     ['_layout.tsx', 'layout; visible mounted feedback is a separate overlay surface'],
     ['+native-intent.ts', 'native intent routing; no screen'],
-    ['automations/[deviceId].tsx', 'legacy automation link redirect; no screen'],
     ['plugin-management-preview.tsx', 'gated plugin settings visual fixture; not production UI'],
     ['listperf.tsx', '__DEV__ list performance harness; not production UI'],
   ]);

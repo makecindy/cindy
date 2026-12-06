@@ -4,6 +4,8 @@
  * and the in-memory catalog publisher are ports. Runtime imports stay in bindings.
  */
 import type { Catalog } from '@cindy/model-providers';
+import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
+import { isGeneratedSubscriptionProviderName, subscriptionBrandName } from '../../shared/subscriptionProviderName.js';
 import type { readPool, readProviderBoundAccountIds } from '../subscription-accounts/store.js';
 import type { readMergedProviderAccount, accountProviderId, readCreatedSubscriptionProvidersIfReadable } from '../subscription-accounts/placement.js';
 import type { readSubscriptionPoolCodexModels, readSubscriptionPoolClaudeModels } from '../subscription-accounts/runtime.js';
@@ -24,6 +26,8 @@ export interface SubscriptionPoolCatalogPorts {
 export interface SubscriptionPoolPublisherPorts {
   readCreatedSubscriptionProvidersIfReadable: typeof readCreatedSubscriptionProvidersIfReadable;
   setSubscriptionPoolProviders: typeof setSubscriptionPoolProviders;
+  /** Optional membership summary so legacy multi-account created providers drop stale single-account suffixes on publish. */
+  poolMembership?: (kind: SubscriptionProvider, providerId: string) => { count: number; identities?: readonly (string | undefined)[] };
   log: { warn(message: string, data: Record<string, unknown>): void };
 }
 
@@ -33,7 +37,14 @@ export function publishSubscriptionPoolProviders(ports: SubscriptionPoolPublishe
     const created = ports.readCreatedSubscriptionProvidersIfReadable();
     if (created === null) return;
     ports.setSubscriptionPoolProviders(Object.entries(created)
-      .map(([id, entry]) => ({ id, kind: entry.kind, name: entry.name })));
+      .map(([id, entry]) => {
+        const membership = ports.poolMembership?.(entry.kind, id);
+        const multiAccount = (membership?.count ?? 0) >= 2;
+        const name = multiAccount && isGeneratedSubscriptionProviderName(entry.name, membership?.identities)
+          ? subscriptionBrandName(entry.kind)
+          : entry.name;
+        return { id, kind: entry.kind, name };
+      }));
   } catch (err) {
     // A thrown read also keeps the previous list; the next refresh retries.
     ports.log.warn('publishing subscription providers failed', { err: String(err) });

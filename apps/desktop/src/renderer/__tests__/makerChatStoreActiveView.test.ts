@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { compactAcpToolInput, describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
+import { summarizeWorkPhase } from '@cindy/maker-shared/work-activity-projection';
+import { extractDisplayParam } from '@/lib/agent-actions/actionPresentation';
+import { collectLastTurnPaths } from '@/features/right-sidebar/lib/lastTurnChangedFiles';
+import { collectGeneratedFiles } from '@/lib/generatedFiles';
 import type { Message } from '@/lib/ccAgent.types';
 
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => []),
   around: vi.fn(async () => []),
+  aroundClientId: vi.fn(async () => []),
   create: vi.fn(async () => ({}) as unknown),
   updateContent: vi.fn(async () => ({}) as unknown),
 }));
@@ -54,6 +60,7 @@ import {
   saveSessionScroll,
   clearSessionScroll,
   updateRenderWindowFloor,
+  clearRenderWindowFloor,
   readSessionScroll,
 } from '@/lib/sessionScrollStore';
 
@@ -1702,5 +1709,407 @@ describe('makerChatStore active view tracking', () => {
     expect(makerChatStore.getSnapshot(sessionId).isLoadingMore).toBe(false);
   });
 
+  it('keeps ACP Bash step labels and counts across long-turn command compaction', async () => {
+    const sessionId = sid('long-turn-bash-labels');
+    const at = (ms: number) => new Date(BASE_TIME.getTime() + ms).toISOString();
+    const readCommand = 'cat '.padEnd(256, 'a');
+    const compound = readCommand + ' && build-report';
+    const cases = [
+      { tool: 'Bash', command: compound, description: 'Build the report' },
+      { tool: 'bash', command: compound, description: 'Build the report' },
+      { tool: 'bash', command: compound },
+      { tool: 'Bash', command: readCommand },
+    ];
+    const tools = cases.flatMap(({ tool, command, description }, i) => {
+      const id = String(i);
+      const row = dbToolUseMessage(sessionId, id, tool, { command, description, padding: 'x'.repeat(5000) }, at(2 * i + 1));
+      Object.assign(row.content as object, { acpKind: 'execute' });
+      return [row, dbToolResultMessage(sessionId, id + '-result', 'tool-' + id, 'ok', at(2 * i + 2))];
+    });
+    vi.mocked(messageService.list).mockResolvedValueOnce([
+      { ...dbMessage(sessionId, 'user', 'Test step labels', at(0)), role: 'user' },
+      ...tools,
+      ...Array.from({ length: 310 }, (_, i) => dbMessage(sessionId, 'step-' + i, 'step', at(100 + i))),
+    ]);
+    enter(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flushPromises(10);
+    makerChatStore.__activeViewTest.setStreamingForTest(sessionId, true);
+    for (const compacted of [false, true]) {
+      if (compacted) vi.advanceTimersByTime(31_000);
+      const messages = makerChatStore.getSnapshot(sessionId).messages;
+      const steps = cases.map(({ tool, command, description }, i) => {
+        const row = messages.find(message => message.clientId === 'client-' + i)!;
+        expect(Boolean(row.payloadCompacted)).toBe(compacted);
+        const descriptor = describeToolUse(tool, row.toolInput, row);
+        if (descriptor.kind !== 'command') throw new Error('Expected a command descriptor');
+        if (description) expect(extractDisplayParam(descriptor)?.text).toBe(description);
+        if (compacted && command.length > 256) {
+          expect(row.toolInput).toMatchObject({ acpCommandPreview: descriptor.command });
+          expect(descriptor.command).toHaveLength(256);
+          expect(descriptor.intent).toBeUndefined();
+        } else {
+          expect(descriptor.command).toBe(command);
+        }
+        return { kind: 'tool' as const, status: 'done' as const, toolName: tool, key: row.clientId, descriptor };
+      });
+      expect(summarizeWorkPhase(steps).counts).toEqual({ 1: 0, 2: 1, 3: 3, 4: 0 });
+    }
+  });
 
+  // Regression (P0-3.2 & PR #13388 review): during a long single autonomous turn, turnStart pins
+  // _trimSessionMessages at index 0; older persisted completed tool_use inputs and DB-lossless
+  // (<= 8KB) tool_results are slimmed in memory while >8KB live tool_results (only copy of the
+  // tail beyond SQLite's 8KB cap), recent rows, in-flight tools, and plan tools stay intact, and
+  // expanding rehydrates both adjacent and non-adjacent (parallel tool) rows from SQLite.
+  it.each([{ excerpt: true, length: 513 }, { excerpt: false, length: 4096 }, { excerpt: false, length: 4097 }])(
+    'slims heavy historical tool payloads and rehydrates them on demand (excerpt=$excerpt, path length=$length)', async ({ excerpt, length }) => {
+    const sessionId = sid('long-single-turn-compact');
+    enter(sessionId);
+    const bigFileBody = 'line\n'.repeat(3000);
+    const recoverableStdout = 'out\n'.repeat(1500); // 6KB: >4KB compact threshold, <=8KB SQLite cap
+    const oversizedLiveStdout = 'big\n'.repeat(3000); // 12KB: >8KB SQLite cap, must stay uncompacted
+
+    const userRow: Message = {
+      id: 'u-0',
+      clientId: 'client-u-0',
+      sessionId,
+      role: 'user',
+      content: 'Run a long autonomous refactor',
+      toolUseId: null,
+      agentMeta: null,
+      createdAt: BASE_TIME.toISOString(),
+    };
+    const oldWrite = dbToolUseMessage(
+      sessionId,
+      'old-write',
+      'Write',
+      { file_path: '/repo/src/large.ts', content: bigFileBody },
+      new Date(BASE_TIME.getTime() + 1000).toISOString(),
+    );
+    if (excerpt) Object.assign(oldWrite.content as object, {
+      acpKind: 'edit', acpLocations: [{ path: '/repo/src/generated.ts' }],
+    });
+    const oldWriteResult = dbToolResultMessage(
+      sessionId,
+      'old-write-res',
+      'tool-old-write',
+      recoverableStdout,
+      new Date(BASE_TIME.getTime() + 1500).toISOString(),
+    );
+    const oldLargeLiveTool = dbToolUseMessage(
+      sessionId,
+      'old-large-live',
+      'Bash',
+      { command: 'cat big.log' },
+      new Date(BASE_TIME.getTime() + 1600).toISOString(),
+    );
+    const oldLargeLiveResult = dbToolResultMessage(
+      sessionId,
+      'old-large-live-res',
+      'tool-old-large-live',
+      oversizedLiveStdout,
+      new Date(BASE_TIME.getTime() + 1700).toISOString(),
+    );
+    // Non-adjacent parallel tool call: 5 intervening rows separate tool_use from tool_result (> radius 2).
+    const target = '/repo/'.padEnd(length - 1, 'a') + ' ';
+    const parallelTool = dbToolUseMessage(
+      sessionId,
+      'parallel-write',
+      'Change file',
+      { file_path: target, path: '/repo/wrong.js', content: bigFileBody },
+      new Date(BASE_TIME.getTime() + 1800).toISOString(),
+    );
+    Object.assign(parallelTool.content as object, { acpKind: 'edit', ...(excerpt ? { acpLocations: [{ path: '/repo/src/parallel.ts' }] } : {}) });
+    const intervening = Array.from({ length: 5 }, (_, i) =>
+      dbMessage(
+        sessionId,
+        `intervening-${i}`,
+        `intervening ${i}`,
+        new Date(BASE_TIME.getTime() + 1810 + i * 10).toISOString(),
+      ),
+    );
+    const parallelResult = dbToolResultMessage(
+      sessionId,
+      'parallel-write-res',
+      'tool-parallel-write',
+      recoverableStdout,
+      new Date(BASE_TIME.getTime() + 1900).toISOString(),
+    );
+    const oldPlan = dbToolUseMessage(
+      sessionId,
+      'old-plan',
+      'update_plan',
+      { plan: [{ step: 'step '.repeat(1200), status: 'in_progress' }] },
+      new Date(BASE_TIME.getTime() + 2000).toISOString(),
+    );
+    const oldPlanResult = dbToolResultMessage(
+      sessionId,
+      'old-plan-res',
+      'tool-old-plan',
+      'ok',
+      new Date(BASE_TIME.getTime() + 2100).toISOString(),
+    );
+    const inflightWrite = dbToolUseMessage(
+      sessionId,
+      'inflight-write',
+      'Write',
+      { file_path: '/repo/src/inflight.ts', content: bigFileBody },
+      new Date(BASE_TIME.getTime() + 2500).toISOString(),
+    );
+    const filler: Message[] = [];
+    for (let i = 0; i < 310; i += 1) {
+      filler.push(
+        dbMessage(
+          sessionId,
+          `step-${i}`,
+          `step ${i}`,
+          new Date(BASE_TIME.getTime() + (3000 + i * 10)).toISOString(),
+        ),
+      );
+    }
+    const recentWrite = dbToolUseMessage(
+      sessionId,
+      'recent-write',
+      'Write',
+      { file_path: '/repo/src/recent.ts', content: bigFileBody },
+      new Date(BASE_TIME.getTime() + 10_000).toISOString(),
+    );
+    const recentWriteResult = dbToolResultMessage(
+      sessionId,
+      'recent-write-res',
+      'tool-recent-write',
+      recoverableStdout,
+      new Date(BASE_TIME.getTime() + 10_500).toISOString(),
+    );
+
+    vi.mocked(messageService.list).mockResolvedValueOnce([
+      userRow,
+      oldWrite,
+      oldWriteResult,
+      oldLargeLiveTool,
+      oldLargeLiveResult,
+      parallelTool,
+      ...intervening,
+      parallelResult,
+      oldPlan,
+      oldPlanResult,
+      inflightWrite,
+      ...filler,
+      recentWrite,
+      recentWriteResult,
+    ]);
+    vi.mocked(messageService.aroundClientId)
+      .mockResolvedValueOnce([oldWrite, oldWriteResult])
+      // First aroundClientId(radius=2) around parallelTool misses non-adjacent parallelResult;
+      // second aroundClientId(radius=0) fetches parallelResult directly by its own clientId.
+      .mockResolvedValueOnce([excerpt ? { ...parallelTool, agentMeta: { remoteContentTruncated: true },
+        content: { ...(parallelTool.content as object), acpLocations: [],
+          input: { TargetFile: '/stale.ts', content: bigFileBody.slice(0, 4096) } } } : parallelTool, intervening[0], intervening[1]])
+      .mockResolvedValueOnce([parallelResult]);
+
+    const leave = enter(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flushPromises(10);
+
+    // Put session into active running state so turnStart pins _trimSessionMessages at index 0.
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-client-0',
+      messageClientId: 'client-0',
+      offset: 0,
+      isNearBottom: true,
+    });
+    makerChatStore.__activeViewTest.setStreamingForTest(sessionId, true);
+    // Trigger the periodic 30s trim/maintenance pass.
+    vi.advanceTimersByTime(31_000);
+    leave();
+
+    const afterCompact = makerChatStore.getSnapshot(sessionId).messages;
+    const compactedWrite = afterCompact.find((m) => m.clientId === 'client-old-write');
+    const compactedRes = afterCompact.find((m) => m.clientId === 'client-old-write-res');
+    const keptOversizedLiveRes = afterCompact.find((m) => m.clientId === 'client-old-large-live-res');
+    const compactedParallel = afterCompact.find((m) => m.clientId === 'client-parallel-write');
+    const compactedParallelRes = afterCompact.find((m) => m.clientId === 'client-parallel-write-res');
+    const keptPlan = afterCompact.find((m) => m.clientId === 'client-old-plan');
+    const keptInflight = afterCompact.find((m) => m.clientId === 'client-inflight-write');
+    const keptRecent = afterCompact.find((m) => m.clientId === 'client-recent-write');
+
+    // Older completed persisted Write + DB-recoverable (<=8KB) result were slimmed while preserving metadata.
+    expect(compactedWrite?.payloadCompacted).toBe(true);
+    expect(compactedWrite?.toolInput).toEqual(excerpt ? undefined : { file_path: '/repo/src/large.ts' });
+    expect(collectGeneratedFiles([compactedWrite!, compactedRes!], '/repo').map(file => file.path))
+      .toEqual([excerpt ? '/repo/src/generated.ts' : '/repo/src/large.ts']);
+    expect([...collectLastTurnPaths([compactedWrite!], '/repo')])
+      .toEqual([excerpt ? 'src/generated.ts' : 'src/large.ts']);
+    expect(compactedRes?.payloadCompacted).toBe(true);
+    expect(compactedRes?.content.length).toBeLessThan(recoverableStdout.length);
+    expect(compactedParallel?.payloadCompacted).toBe(true);
+    expect(compactedParallel?.acp).toEqual(excerpt ? { kind: 'edit', path: '/repo/src/parallel.ts' } : { kind: 'edit' });
+    expect(compactedParallel?.toolInput).toEqual(!excerpt && length <= 4096 ? { path: target } : undefined);
+    const hints = compactedParallel!.acp!;
+    const repeated = compactAcpToolInput('Change file', compactedParallel!.toolInput, hints);
+    expect(describeToolUse('Change file', repeated, { acp: hints })).toMatchObject({
+      kind: 'file', filePath: excerpt ? '/repo/src/parallel.ts' : length <= 4096 ? target : '',
+    });
+    expect(compactedParallelRes?.payloadCompacted).toBe(true);
+
+    // Oversized live (>8KB) tool_result stays uncompacted so active-turn tail beyond SQLite's 8KB cap is never lost.
+    expect(keptOversizedLiveRes?.payloadCompacted).toBeUndefined();
+    expect(keptOversizedLiveRes?.content).toBe(oversizedLiveStdout);
+
+    // Exempt plan tool, in-flight tool (no result), and recent-window tool stay untouched.
+    expect(keptPlan?.payloadCompacted).toBeUndefined();
+    expect(keptInflight?.payloadCompacted).toBeUndefined();
+    expect((keptInflight?.toolInput as { content?: string })?.content).toBe(bigFileBody);
+    expect(keptRecent?.payloadCompacted).toBeUndefined();
+    expect((keptRecent?.toolInput as { content?: string })?.content).toBe(bigFileBody);
+
+    // Expanding/clicking rehydrates full payload on demand from SQLite via aroundClientId.
+    expect(
+      makerChatStore.hasCompactedToolPayload(sessionId, 'client-old-write', 'tool-old-write'),
+    ).toBe(true);
+    const hydrated = await makerChatStore.hydrateCompactedMessage(
+      sessionId,
+      'client-old-write',
+      'tool-old-write',
+    );
+    expect(hydrated.toolUse?.payloadCompacted).toBeUndefined();
+    expect((hydrated.toolUse?.toolInput as { content?: string })?.content).toBe(bigFileBody);
+    expect(hydrated.toolResult?.payloadCompacted).toBeUndefined();
+    expect(hydrated.toolResult?.content).toBe(recoverableStdout);
+    expect(
+      makerChatStore.hasCompactedToolPayload(sessionId, 'client-old-write', 'tool-old-write'),
+    ).toBe(false);
+
+    // Expanding a parallel tool call whose tool_result is >radius=2 rows away rehydrates BOTH rows.
+    const hydratedParallel = await makerChatStore.hydrateCompactedMessage(
+      sessionId,
+      'client-parallel-write',
+      'tool-parallel-write',
+    );
+    expect(hydratedParallel.toolUse?.payloadCompacted).toBeUndefined();
+    expect((hydratedParallel.toolUse?.toolInput as { content?: string })?.content).toBe(excerpt ? bigFileBody.slice(0, 4096) : bigFileBody);
+    expect(hydratedParallel.toolUse?.acp).toEqual(compactedParallel?.acp);
+    const calls = vi.mocked(messageService.aroundClientId).mock.calls.length;
+    await makerChatStore.hydrateCompactedMessage(sessionId, 'client-parallel-write', 'tool-parallel-write');
+    expect(messageService.aroundClientId).toHaveBeenCalledTimes(calls);
+    expect(hydratedParallel.toolResult?.payloadCompacted).toBeUndefined();
+    expect(hydratedParallel.toolResult?.content).toBe(recoverableStdout);
+    expect(messageService.aroundClientId).toHaveBeenCalledWith(
+      sessionId,
+      'client-parallel-write-res',
+      { radius: 0 },
+    );
+    expect(
+      makerChatStore.hasCompactedToolPayload(sessionId, 'client-parallel-write', 'tool-parallel-write'),
+    ).toBe(false);
+  });
+
+  // CN-YXE4-43QR / CN-ZZ97-CDC4: compact heavy persisted tool inputs by character
+  // budget even when message count is below TRIM_THRESHOLD (300), keeping V8 heap
+  // bounded without compacting any row inside any mounted view's rendered window.
+  it('compacts multi-MB persisted tool inputs under TRIM_THRESHOLD while protecting rows rendered in any mounted view', async () => {
+    const sessionId = 'char-budget-compact-session';
+    const hugeBody = 'W'.repeat(1_200_000); // ~1.2M chars per Write call (~2.4 MB UTF-16)
+    const rows: Message[] = [
+      dbMessage(sessionId, 'u-0', 'start', BASE_TIME.toISOString(), 'user'),
+    ];
+    for (let i = 0; i < 8; i += 1) {
+      rows.push(
+        dbToolUseMessage(
+          sessionId,
+          `heavy-write-${i}`,
+          'Write',
+          { file_path: `/repo/src/big-${i}.ts`, content: hugeBody },
+          new Date(BASE_TIME.getTime() + 1000 + i * 20).toISOString(),
+        ),
+        dbToolResultMessage(
+          sessionId,
+          `heavy-write-res-${i}`,
+          `tool-heavy-write-${i}`,
+          'ok',
+          new Date(BASE_TIME.getTime() + 1010 + i * 20).toISOString(),
+        ),
+      );
+    }
+    // Keep total rows well below TRIM_THRESHOLD (300), while pushing heavy rows
+    // outside LONG_TURN_RECENT_WINDOW (60).
+    for (let i = 0; i < 70; i += 1) {
+      rows.push(
+        dbMessage(
+          sessionId,
+          `tail-${i}`,
+          `tail ${i}`,
+          new Date(BASE_TIME.getTime() + 5000 + i * 10).toISOString(),
+        ),
+      );
+    }
+
+    vi.mocked(messageService.list).mockResolvedValueOnce(rows);
+    vi.mocked(messageService.aroundClientId).mockResolvedValueOnce([rows[9]]);
+
+    // Mount two views of the same session: one reading an older heavy row,
+    // another sitting at the tail and overwriting session-global isNearBottom=true.
+    const leaveReader = enter(sessionId);
+    const leaveTail = enter(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flushPromises(10);
+    expect(makerChatStore.getSnapshot(sessionId).messages.length).toBeLessThan(300);
+
+    // Before both views report their render floors, compaction must fail closed.
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-client-tail-50',
+      offset: 0,
+      isNearBottom: true,
+    });
+    updateRenderWindowFloor(sessionId, 'client-tail-50', 'view-tail');
+    vi.advanceTimersByTime(31_000);
+    expect(
+      makerChatStore.getSnapshot(sessionId).messages.find((m) => m.clientId === 'client-heavy-write-0')
+        ?.payloadCompacted,
+    ).not.toBe(true);
+
+    // Reader view reports floor at heavy-write-4 (index 9); tail view overwrites
+    // global isNearBottom=true. Rows at/after heavy-write-4 stay protected, while
+    // rows strictly above BOTH views' rendered windows (heavy-write-0..3, >4M chars)
+    // compact safely.
+    updateRenderWindowFloor(sessionId, 'client-heavy-write-4', 'view-reader');
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-client-tail-50',
+      offset: 0,
+      isNearBottom: true,
+    });
+    vi.advanceTimersByTime(31_000);
+    expect(
+      makerChatStore.getSnapshot(sessionId).messages.find((m) => m.clientId === 'client-heavy-write-4')
+        ?.payloadCompacted,
+    ).not.toBe(true);
+    expect(
+      makerChatStore.getSnapshot(sessionId).messages.find((m) => m.clientId === 'client-heavy-write-0')
+        ?.payloadCompacted,
+    ).toBe(true);
+
+    // Once the reader view unmounts and clears its floor (leaving only the tail view),
+    // heavy-write-4 is now outside every mounted view and compacts cleanly.
+    clearRenderWindowFloor(sessionId, 'view-reader');
+    leaveReader();
+    vi.advanceTimersByTime(31_000);
+    leaveTail();
+
+    const compacted = makerChatStore
+      .getSnapshot(sessionId)
+      .messages.find((m) => m.clientId === 'client-heavy-write-4');
+    expect(compacted?.payloadCompacted).toBe(true);
+    expect(compacted?.toolInput).toEqual({ file_path: '/repo/src/big-4.ts' });
+
+    const hydrated = await makerChatStore.hydrateCompactedMessage(
+      sessionId,
+      'client-heavy-write-4',
+      'tool-heavy-write-4',
+    );
+    expect((hydrated.toolUse?.toolInput as { content?: string })?.content).toBe(hugeBody);
+  });
 });

@@ -18,13 +18,26 @@ export * from './interfaces/index.js';
 export * from './agents/index.js';
 export {
   CLAUDE_CLI_STATUS_ARGS,
+  CLAUDE_LONG_LIVED_TOKEN_FILE,
+  CLAUDE_OAUTH_TOKEN_DESCRIPTOR,
+  CLAUDE_OAUTH_TOKEN_DESCRIPTOR_ENV,
+  claudeConfigDirectory,
+  claudeLongLivedTokenFile,
   parseClaudeCliLoginStatus,
   readClaudeCliLoginStatusBySpawn,
   type ClaudeCliLoginStatus,
+  type ClaudeLongLivedTokenSource,
   type ReadClaudeCliStatusOptions,
 } from './agents/claude-code/cli-login-status.js';
 export { workspaceSettingsFiles, parseClaudeSettingsJson } from './agents/claude-code/workspace-settings-guard.js';
+export {
+  matchesClaudeProjectDirName,
+  parseClaudeToolResultPath,
+  sanitizeClaudeProjectKey,
+  type ClaudeToolResultPathMatch,
+} from './agents/claude-code/claude-projects-fs.js';
 export * from './agents/pi/managed-command.js';
+export { verifyPiResponsesCompletion } from './agents/pi/responses-completion.js';
 export { evaluatePiProjectTrust, piProjectKey } from './agents/pi/project-trust.js';
 export {
   assertReviewMessageContentPaths,
@@ -59,11 +72,12 @@ export type {
   PiOversizedFrameHandler,
 } from './agents/pi/transport.js';
 // pi 远端 agentHome 文件操作原语(host 经 SSH 实现)。
-export type { PiRemoteFileOps } from './agents/base-agent.js';
+export type { ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage, PiRemoteFileOps } from './agents/base-agent.js';
 // 设备托管会话的链路往来快照(host 的任务隧道记录)。
-export type { DeviceHostedLinkActivity } from './agents/base-agent.js';
+export type { AppliedRemoteRuntimeSelection, DeviceHostedLinkActivity } from './agents/base-agent.js';
 
 // core
+export { withAsyncQuestionChannelReply, type AsyncQuestionChannelReply } from './agents/shared/async-user-questions.js';
 export * from './session.js';
 export * from './session-send-outcome.js';
 export * from './maker.js';
@@ -80,6 +94,7 @@ export {
   memoryScopeDirName,
   buildFilename,
   parseFilename,
+  isSafeMemoryMarkdownFilename,
   validateSlug,
   SSH_SCOPE_KEY_PREFIX,
   type MemoryStorageMeta,
@@ -113,16 +128,42 @@ export {
 } from './memory/manager.js';
 export { isBotMcpServerAllowed } from './agents/shared/bot-runtime-policy.js';
 export { resolveAllowedManagedSkills, snapshotManagedSkillGrants } from './agents/shared/managed-skill-policy.js';
-export { canonicalSkillPath, isSkillDisabled, snapshotDisabledSkillPaths } from './agents/shared/skill-activation.js';
+export { canonicalSkillPath, filterDisabledSkillEntries, isSkillDisabled, snapshotDisabledSkillPaths } from './agents/shared/skill-activation.js';
 export {
   MemoryFlushController,
   DEFAULT_FLUSH_THRESHOLDS,
   type MemoryFlushControllerDeps,
 } from './memory/flush-controller.js';
 export { MAKER_MEMORY_RULES } from './memory/system-prompt.js';
-export { loadMemoryContext } from './memory/context.js';
+export { loadMemoryContext, readProjectCoreMemoryIndex } from './memory/context.js';
 
 export { LIBRARY_READ_ROOT, parseLibraryAssetRef, resolveLibraryAssetPath } from './agents/shared/library-native-read.js';
-export { VoiceCallContext, nativeVoiceCallInstructions, type VoiceCallRecord, type VoiceCallTurn, type VoiceCallHandoff } from './voice-call.js';
+export {
+  VoiceCallContext,
+  nativeVoiceCallInstructions,
+  buildVoiceOpeningGreeting,
+  formatVoiceCallHandoffMessage,
+  buildRealtimeTranscriptionPrompt,
+  sanitizeVoiceCallResultForSpeech,
+  summarizeVoiceCallTaskProgress,
+  inlineUntrusted,
+  fenceQuotedText,
+  buildCompactActiveTasksSummary,
+  formatVoiceCallErrorResult,
+  type NativeVoiceCallReference,
+  type VoiceCallActiveTaskSummary,
+  type VoiceCallHandoffDelivery,
+  type VoiceCallInFlightHandoff,
+  type VoiceCallLiveQueueItem,
+  type VoiceCallLiveSessionState,
+  type VoiceCallMainChatTurn,
+  type VoiceCallPendingInteractionSummary,
+  type VoiceCallTaskErrorKind,
+  type VoiceCallTaskProgress,
+  type VoiceCallTaskProgressEvent,
+  type VoiceCallRecord,
+  type VoiceCallTurn,
+  type VoiceCallHandoff,
+} from './voice-call.js';
 
 export { ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, isolatedBotProfile } from './agents/base-agent.js';

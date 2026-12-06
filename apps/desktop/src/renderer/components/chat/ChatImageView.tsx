@@ -7,8 +7,10 @@
  *
  * variant 决定尺寸 + 边框,行为(click→ImageLightbox / error→placeholder /
  * draggable=false / hover opacity)完全一致:
- *   - 'user-attached': 用户附图通常收进 280×180；高宽比 >3 时顶部预览 240×240。
- *     视觉上"附件"感,不抢主区域注意力。
+ *   - 'user-attached': 用户附图。传 tileHeight 时(UserMessage 的 UserImageStrip)画成一行等高磁贴:
+ *     高度按张数 176/132/104,宽度随比例夹在 0.7–2.4,长图顶部裁、横幅居中裁、小图在底色框里
+ *     按原尺寸居中(见 @cindy/maker-shared/user-image-strip);不传时(群聊附件等)保持
+ *     280×180 contain,高宽比 >3 时顶部预览 240×240。视觉上"附件"感,不抢主区域注意力。
  *   - 'tool-output':   agent 工具产出的图(art 出图、飞书拉图等),走 Markdown
  *     内嵌图同款规则 min(100%, 50vw, 480px) × min(40vh, 420px),带 tool-card
  *     border。消息流里只是预览(点开 lightbox 看全图),不该占掉半屏。
@@ -24,6 +26,11 @@
  */
 
 import { DownloadImageMenuItem } from '@/components/chat/DownloadImageMenuItem';
+import {
+  resolveUserImageTileGeometry,
+  userImageTileMinWidth,
+  type UserImageNaturalSize,
+} from '@cindy/maker-shared/user-image-strip';
 import { CHAT_FOCUS_CLASS } from './chatChrome';
 import { useId, useRef, useState } from 'react';
 import { Box, Copy, FolderOpen } from 'lucide-react';
@@ -34,11 +41,12 @@ import { toast } from '@/lib/toast';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { extractIpcError } from '@/utils/ipcError';
 import { ImageLightbox } from './ImageLightbox';
+import type { GalleryOccurrence } from './ImageGalleryContext';
 import { useImageClipboard } from './useImageClipboard';
 import { ModelLightbox } from './ModelLightbox';
 import { ImageMissingPlaceholder } from './ImageMissingPlaceholder';
@@ -49,7 +57,30 @@ import { isRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
 import { useImageLoadFailure } from './useImageLoadFailure';
 import type { ToolMediaModelFile } from './AgentActionRow';
 
+/** A preview poster that opens the 3D viewer instead of the image viewer (not a gallery image). */
+export function opensModelViewer(modelFile: ToolMediaModelFile | undefined): boolean {
+  return Boolean(modelFile && ['GLB', 'GLTF'].includes(modelFile.format.toUpperCase()));
+}
+
 export type ChatImageVariant = 'user-attached' | 'tool-output';
+
+/**
+ * Remembered natural sizes of strip tiles, so a message scrolled back into view (or a
+ * list row remounted) opens at its settled width instead of replaying placeholder →
+ * real width. Bounded; the oldest entry is evicted first.
+ */
+const TILE_SIZE_MEMORY_LIMIT = 400;
+const tileSizeMemory = new Map<string, UserImageNaturalSize>();
+
+function rememberTileSize(src: string, size: UserImageNaturalSize): void {
+  // Inline image bytes already live in the message; never retain them in a module cache.
+  if (src.length > 512 || size.width <= 0 || size.height <= 0) return;
+  tileSizeMemory.set(src, size);
+  if (tileSizeMemory.size > TILE_SIZE_MEMORY_LIMIT) {
+    const oldest = tileSizeMemory.keys().next().value;
+    if (oldest !== undefined) tileSizeMemory.delete(oldest);
+  }
+}
 
 interface ChatImageViewProps {
   src: string;
@@ -75,6 +106,19 @@ interface ChatImageViewProps {
    */
   annotationSourceUrl?: string;
   annotationStrokes?: Array<{ points: Array<{ x: number; y: number }> }>;
+  /**
+   * Which repeat of this image address the row shows (structuredImageOccurrence), so
+   * the task image gallery opens at this copy when the row shows it more than once.
+   */
+  galleryOccurrence?: GalleryOccurrence;
+  /**
+   * Row height of the user image strip (`UserImageStrip`). When set on a 'user-attached'
+   * image, it renders as a fixed-height tile whose width follows the image ratio (clamped
+   * 0.7–2.4): tall screenshots crop from the top, banners from the sides, tiny images sit
+   * at their own size in a soft well. The tile is the same size before, during and after
+   * loading, and after a failure. Unset keeps the classic 280×180 attachment.
+   */
+  tileHeight?: number;
 }
 
 /** 各 variant 的尺寸/边框/className 规范集中在这里,以后调样式只用动这一处。 */
@@ -114,6 +158,8 @@ export function ChatImageView({
   sessionId,
   annotationSourceUrl,
   annotationStrokes,
+  galleryOccurrence,
+  tileHeight,
 }: ChatImageViewProps) {
   const { t } = useTranslation();
   // 远程会话改写到 cindy-remote-media://;本地会话原样。下游一律用 displaySrc(渲染 +
@@ -125,11 +171,33 @@ export function ChatImageView({
   const previewTriggerRef = useRef<HTMLImageElement>(null);
   const longImageHintId = useId();
   const [imageSize, setImageSize] = useState<{ src: string; width: number; height: number } | null>(null);
+  const tile = variant === 'user-attached' && tileHeight !== undefined && tileHeight > 0;
+  // Key the measurement by the resolved URL; a remounted tile starts from the remembered size.
+  const tileSize = !tile
+    ? null
+    : imageSize?.src === displaySrc
+      ? imageSize
+      : displaySrc.length <= 512 ? tileSizeMemory.get(displaySrc) : null;
+  const tileGeometry = tile ? resolveUserImageTileGeometry(tileSize, tileHeight) : null;
+  const tileStyle: React.CSSProperties | undefined = tileGeometry
+    ? {
+        width: tileGeometry.width,
+        height: tileGeometry.height,
+        // A crowded row narrows each tile by up to a quarter before it scrolls sideways.
+        minWidth: `min(100%, ${userImageTileMinWidth(tileGeometry.width, tileGeometry.height)}px)`,
+        flex: '0 1 auto',
+      }
+    : undefined;
+  // A tile crops any tall image, so it announces only the very long ones it used to
+  // flag visually; the tile is too narrow for the overlay pill.
+  const tileCropped = Boolean(
+    tileGeometry?.anchor === 'top' && tileSize && tileSize.height / tileSize.width > 3,
+  );
   // #6796: crop only the thumbnail; gallery, lightbox and clipboard retain displaySrc.
   // Key the measurement by the resolved URL so replacement/remote resolution cannot
   // temporarily apply the previous image's dimensions to a different attachment.
   const longImage =
-    variant === 'user-attached' && !modelFile &&
+    !tile && variant === 'user-attached' && !modelFile &&
     imageSize?.src === displaySrc && imageSize.width > 0 &&
     imageSize.height / imageSize.width > 3;
   const closePreview = () => {
@@ -153,16 +221,31 @@ export function ChatImageView({
   const { canCopy, canReveal: canRevealInFolder, copyImage, revealImage } = useImageClipboard(displaySrc);
 
   if (imageStatus) {
-    return (
+    const placeholder = (
       <ImageMissingPlaceholder
         filename={filename}
         status={imageStatus}
         onRetry={!remote && localFailure.canRetry ? localFailure.retry : undefined}
+        compact={tile}
       />
     );
+    // A failed tile keeps its place and height in the row instead of a 140px card.
+    return tile ? (
+      <span data-user-image-tile="" data-tile-state="failed" className="relative block" style={tileStyle}>
+        {placeholder}
+      </span>
+    ) : placeholder;
   }
 
   const { style, className } = VARIANT_STYLES[variant];
+  const tileImageStyle: React.CSSProperties | undefined = tileGeometry
+    ? {
+        position: 'absolute', inset: 0, width: '100%', height: '100%',
+        objectFit: tileGeometry.fit === 'natural' ? 'scale-down' : 'cover',
+        objectPosition: tileGeometry.anchor,
+      }
+    : undefined;
+  const describedBy = longImage || tileCropped ? longImageHintId : undefined;
 
   const showMenu = modelFile !== undefined || canCopy || canRevealInFolder;
 
@@ -208,25 +291,41 @@ export function ChatImageView({
   return (
     <>
       <span
-        className={longImage ? 'relative inline-flex min-w-0 max-w-full' : 'contents'}
-        style={longImage ? { width: 240, aspectRatio: '1' } : undefined}
+        className={
+          tile
+            ? cn(
+                'relative block overflow-hidden rounded-xl bg-[var(--surface-chip)]',
+                // Only the width settles once the size is known; the height never moves.
+                'transition-[width,min-width] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] motion-reduce:transition-none',
+              )
+            : longImage ? 'relative inline-flex min-w-0 max-w-full' : 'contents'
+        }
+        style={tile ? tileStyle : longImage ? { width: 240, aspectRatio: '1' } : undefined}
+        {...(tileGeometry
+          ? { 'data-user-image-tile': '', 'data-tile-fit': tileGeometry.fit, 'data-tile-anchor': tileGeometry.anchor }
+          : {})}
       >
         <ChatLoadingImage
           ref={previewTriggerRef}
           src={displaySrc}
           alt={filename}
-          style={longImage ? {
+          placeholderClassName={tile ? 'absolute inset-0' : undefined}
+          style={tileImageStyle ?? (longImage ? {
             position: 'absolute', inset: 0,
             width: '100%', height: '100%',
             objectFit: 'cover', objectPosition: 'top',
-          } : style}
-          aria-describedby={longImage ? longImageHintId : undefined}
+          } : style)}
+          aria-describedby={describedBy}
           onLoad={(event) => {
             const image = event.currentTarget;
             if (!image.isConnected) return;
-            setImageSize({ src: displaySrc, width: image.naturalWidth, height: image.naturalHeight });
+            const size = { width: image.naturalWidth, height: image.naturalHeight };
+            if (tile) rememberTileSize(displaySrc, size);
+            setImageSize({ src: displaySrc, ...size });
           }}
-          className={cn(className, CHAT_FOCUS_CLASS, 'motion-reduce:transition-none')}
+          className={tile
+            ? 'cursor-pointer rounded-xl hover:opacity-90 transition-opacity motion-reduce:transition-none'
+            : cn(className, CHAT_FOCUS_CLASS, 'motion-reduce:transition-none')}
           role="button"
           tabIndex={0}
           onKeyDown={(event) => {
@@ -242,11 +341,8 @@ export function ChatImageView({
           // 3D 模型预览图 → 弹 ModelLightbox 直接渲真模型;普通图 → 走 ImageLightbox。
           // model-viewer 只原生支持 glTF/GLB,非此两者退回 2D 预览,
           // 用户仍可右键 "打开模型" 用系统程序打开。
-          onClick={(e) => {
-            const next =
-              modelFile && ['GLB', 'GLTF'].includes(modelFile.format.toUpperCase())
-                ? 'model'
-                : 'image';
+          onClick={() => {
+            const next = opensModelViewer(modelFile) ? 'model' : 'image';
             // 打 image lightbox 前,在被点的这张图上做个临时标记,让 lightbox
             // 精确定位到用户点的这张(而不是按 src 搜到的第一张)。model 路径
             // 不进 gallery,不标记。
@@ -269,6 +365,11 @@ export function ChatImageView({
             {t('chat.media.longImagePreview')}
           </span>
         )}
+        {tileCropped && (
+          <span id={longImageHintId} data-share-exclude className="sr-only">
+            {t('chat.media.longImagePreview')}
+          </span>
+        )}
       </span>
       {showMenu ? (
         <DropdownMenu
@@ -279,20 +380,7 @@ export function ChatImageView({
             if (!open) setMenuPos(null);
           }}
         >
-          <DropdownMenuTrigger asChild>
-            <span
-              aria-hidden
-              data-fixed-menu-anchor
-              style={{
-                position: 'fixed',
-                left: menuPos?.x ?? 0,
-                top: menuPos?.y ?? 0,
-                width: 0,
-                height: 0,
-                pointerEvents: 'none',
-              }}
-            />
-          </DropdownMenuTrigger>
+          <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
           <DropdownMenuContent align="start" sideOffset={2}>
             <DownloadImageMenuItem src={displaySrc} />
             {modelFile ? (
@@ -351,19 +439,25 @@ export function ChatImageView({
           // 历史带标注图的再编辑视图:打开未烧录原图 + 持久化笔迹(可撤销/
           // 续画,出口是"发送到对话"生成新消息)。displaySrc !== src 说明是
           // 远程会话改写,原图在被控端拿不到,退回普通烧录图预览。
-          // 单张展示:gallery 按烧录图 src 定位,换成原图后无法匹配。
+          // 画廊按烧录图(annotationFallbackSrc)定位,翻页照常;不在画廊里时单张展示。
           // 原图若已被清理,lightbox 退回烧录图(annotationFallbackSrc)供查看 / 叠加新标。
           <ImageLightbox
             filename={filename}
             src={annotationSourceUrl}
             initialStrokes={annotationStrokes}
             annotationFallbackSrc={displaySrc}
+            galleryOccurrence={galleryOccurrence}
+            enableGallery
             onClose={closePreview}
           />
         ) : (
           <ImageLightbox
             filename={filename}
-            src={displaySrc} enableGallery onClose={closePreview} />
+            src={displaySrc}
+            galleryOccurrence={galleryOccurrence}
+            enableGallery
+            onClose={closePreview}
+          />
         ))}
       {lightboxOpen === 'model' && modelFile && (
         <ModelLightbox

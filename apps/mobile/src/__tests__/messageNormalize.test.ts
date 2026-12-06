@@ -968,6 +968,64 @@ describe('normalizeRemoteMessages', () => {
     });
   });
 
+  // Regression: 1-of-4 partial ask_user rows and empty {} rows must classify unanswered items
+  // distinctly from explicit skips, keep collaborator attribution, and preserve option preview.
+  // Entry: normalizeRemoteMessages; tier: unit.
+  it('classifies partial and empty ask_user history accurately with collaborator attribution and option preview', () => {
+    const items = normalizeRemoteMessages([
+      message({
+        id: 'partial-4',
+        role: 'ask_user',
+        content: {
+          requestId: 'ask-4',
+          status: 'answered',
+          answeredBy: { kind: 'shared_member', displayName: 'Fico' },
+          questions: [
+            {
+              id: 'q1',
+              question: 'Cover?',
+              options: [
+                {
+                  label: 'A',
+                  preview: '  box  ',
+                },
+              ],
+            },
+            { id: 'q2', question: 'Font?' },
+            { id: 'q3', question: 'Color?' },
+            { id: 'q4', question: 'Size?' },
+          ],
+          answers: { q1: 'A' },
+        },
+      }),
+      message({
+        id: 'empty-close',
+        role: 'ask_user',
+        content: {
+          requestId: 'ask-empty',
+          status: 'answered',
+          questions: [{ question: 'Still needed?' }],
+          answers: {},
+        },
+      }),
+    ]);
+
+    expect(items).toHaveLength(2);
+    expect(items[0].askUserCard?.classification.kind).toBe('partial');
+    expect(items[0].askUserCard?.classification.answeredCount).toBe(1);
+    expect(items[0].askUserCard?.classification.unansweredCount).toBe(3);
+    expect(items[0].askUserCard?.classification.canFollowUp).toBe(true);
+    expect(items[0].askUserCard?.classification.answeredBy).toEqual({
+      kind: 'shared_member',
+      displayName: 'Fico',
+    });
+    expect(items[0].askUserCard?.classification.items[0]?.question.options?.[0]).toMatchObject({
+      preview: '  box  ',
+    });
+    expect(items[1].askUserCard?.classification.kind).toBe('unanswered');
+    expect(items[1].askUserCard?.classification.canFollowUp).toBe(true);
+  });
+
   it('restores persisted thinking and plan review messages', () => {
     const items = normalizeRemoteMessages([
       message({
@@ -1394,6 +1452,128 @@ describe('normalizeRemoteMessages', () => {
     ]);
   });
 
+  // Unit, message-source.md「协同任务里 Agent 发来的消息」: only the host's orca stamp turns a row into
+  // an agent message (reply-side sender row); a hand-typed envelope keeps the old card.
+  it('marks only host-stamped Orca rows with their sender', () => {
+    const envelope = JSON.stringify({ orcaSource: 'worker', content: '[Auto-bridged: worker 异常终止]\n\nQuota' });
+    const items = normalizeRemoteMessages([
+      message({ id: 'typed', role: 'user', content: envelope }),
+      message({ id: 'auto', role: 'user', content: envelope,
+        agentMeta: { origin: { kind: 'orca', senderLabel: 'qa', senderSessionId: 'dev-b::w-1', autoBridge: true } } }),
+      message({ id: 'batch', role: 'user', content: envelope,
+        agentMeta: { origin: { kind: 'orca', senderLabel: 'qa', senderSessionId: 'w-1', autoBridge: true, autoBridgeBatchCount: 2 } } }),
+    ]);
+    expect(items.map((item) => [item.source.id, Boolean(item.orcaCard), item.agentSender, item.align])).toEqual([
+      ['typed', true, undefined, 'agent'],
+      ['auto', true, { kind: 'worker', role: 'qa', sessionId: 'w-1', deviceId: 'dev-b', auto: true }, 'agent'],
+      ['batch', true, { kind: 'workers', count: 2 }, 'agent'],
+    ]);
+  });
+
+  // Unit regression (message-source.md「来源对话段定位」2026-12-05):
+  // normalizeRemoteMessages preserves sanitized senderMessageClientId on sessionOrigin & agentSender,
+  // and drops it when the origin is redacted or a merged batch.
+  it('preserves senderMessageClientId on session and Orca origins and drops it on redacted or batch origins', () => {
+    const envelope = JSON.stringify({ orcaSource: 'worker', content: 'Done' });
+    const items = normalizeRemoteMessages([
+      message({
+        id: 'tool-anchored',
+        role: 'user',
+        content: 'check this',
+        agentMeta: {
+          origin: {
+            kind: 'session',
+            senderSessionId: 'dev-A::caller',
+            senderMessageClientId: ' turn-11 ',
+            senderSessionTitle: 'Release',
+          },
+        },
+      }),
+      message({
+        id: 'orca-anchored',
+        role: 'user',
+        content: envelope,
+        agentMeta: {
+          origin: {
+            kind: 'orca',
+            senderLabel: 'QA',
+            senderSessionId: 'worker-1',
+            senderMessageClientId: 'w-turn-4',
+          },
+        },
+      }),
+      message({
+        id: 'redacted',
+        role: 'user',
+        content: 'guest view',
+        agentMeta: { origin: { kind: 'session', senderMessageClientId: 'secret' } },
+      }),
+      message({
+        id: 'batch',
+        role: 'user',
+        content: envelope,
+        agentMeta: {
+          origin: {
+            kind: 'orca',
+            senderLabel: 'QA',
+            senderSessionId: 'worker-1',
+            senderMessageClientId: 'w-turn-1',
+            autoBridge: true,
+            autoBridgeBatchCount: 2,
+          },
+        },
+      }),
+    ]);
+
+    expect(items.map((item) => [item.source.id, item.sessionOrigin, item.agentSender])).toEqual([
+      [
+        'tool-anchored',
+        { senderSessionId: 'dev-A::caller', senderMessageClientId: 'turn-11', senderSessionTitle: 'Release' },
+        undefined,
+      ],
+      [
+        'orca-anchored',
+        { senderSessionId: 'worker-1', senderMessageClientId: 'w-turn-4' },
+        { kind: 'worker', role: 'QA', sessionId: 'worker-1', messageClientId: 'w-turn-4' },
+      ],
+      ['redacted', {}, undefined],
+      ['batch', undefined, { kind: 'workers', count: 2 }],
+    ]);
+
+    const groupMsgId = '11111111-1111-4111-8111-111111111111';
+    const threadRootId = '22222222-2222-4222-8222-222222222222';
+    const groupItems = normalizeRemoteMessages([
+      message({
+        id: 'group-req',
+        role: 'user',
+        content: 'group ask',
+        agentMeta: {
+          origin: {
+            kind: 'session',
+            senderSessionId: '',
+            groupRequest: { groupId: 'g-1', groupName: '产品群', speakerId: 'm-1', speakerName: 'Dash', messageId: groupMsgId },
+          },
+        },
+      }),
+      message({
+        id: 'group-thread',
+        role: 'user',
+        content: 'thread reply',
+        agentMeta: {
+          origin: {
+            kind: 'session',
+            senderSessionId: '',
+            groupThread: { groupId: 'g-1', groupName: '产品群', speakerId: 'm-2', speakerName: 'Ann', messageId: groupMsgId, threadRootId },
+          },
+        },
+      }),
+    ]);
+    expect(groupItems.map((item) => [item.source.id, item.sessionOrigin])).toEqual([
+      ['group-req', { groupRequest: { groupId: 'g-1', groupName: '产品群', speakerId: 'm-1', speakerName: 'Dash', messageId: groupMsgId } }],
+      ['group-thread', { groupThread: { groupId: 'g-1', groupName: '产品群', speakerId: 'm-2', speakerName: 'Ann', messageId: groupMsgId, threadRootId } }],
+    ]);
+  });
+
   // #9266 unit regression: imSource.im='imessage' used to lose its card/align.
   // Extend the real normalize entry's existing long-body/attachment matrix.
   it.each(['telegram', 'slack', 'x', 'feishu', 'lark', 'discord', 'wechat', 'wecom', 'dingtalk', 'imessage'])(
@@ -1667,6 +1847,17 @@ describe('context rebuild boundaries', () => {
   });
 });
 
+describe('normalizeRemoteMessages — task moved between computers', () => {
+  it('shows the persisted move divider instead of an empty assistant bubble', () => {
+    const taskMove = { direction: 'out', from: 'Laptop', to: 'Studio' };
+    expect(normalizeRemoteMessages([
+      message({ id: 'move', role: 'assistant', content: '', agentMeta: { taskMove } }),
+    ])).toMatchObject([{
+      kind: 'system', body: '', label: 'system:task-move', systemCardType: 'task-move', systemCardData: taskMove,
+    }]);
+  });
+});
+
 describe('normalizeRemoteMessages — /goal 持久记录与 plan_review 状态', () => {
   it('renders goal completion records as goal-complete system cards instead of empty assistant bubbles', () => {
     const items = normalizeRemoteMessages([
@@ -1822,4 +2013,43 @@ it.each(['AskUserQuestion', 'ExitPlanMode'])('retains %s only for process-only t
   expect(normalizeRemoteMessages(rows, { includeInteractionTools: true })).toMatchObject([
     { kind: 'tool', label: toolName, secondaryBody: 'Confirmed interaction', toolSettled: true },
   ]);
+});
+
+it('extracts assistant modelMismatch including optional trimmed providerName', () => {
+  const items = normalizeRemoteMessages([
+    message({
+      id: 'mm-named',
+      role: 'assistant',
+      content: 'reply',
+      agentMeta: {
+        modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: ' Anthropic ' },
+      },
+    }),
+    message({
+      id: 'mm-generic',
+      role: 'assistant',
+      content: 'reply',
+      agentMeta: {
+        modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: '   ' },
+      },
+    }),
+    message({
+      id: 'mm-user-ignored',
+      role: 'user',
+      content: 'prompt',
+      agentMeta: {
+        modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: 'Anthropic' },
+      },
+    }),
+  ]);
+  expect(items[0].modelMismatch).toEqual({
+    selected: 'claude-fable-5-2',
+    actual: 'claude-opus-4-8',
+    providerName: 'Anthropic',
+  });
+  expect(items[1].modelMismatch).toEqual({
+    selected: 'claude-fable-5-2',
+    actual: 'claude-opus-4-8',
+  });
+  expect(items[2].modelMismatch).toBeUndefined();
 });

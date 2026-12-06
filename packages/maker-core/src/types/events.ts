@@ -9,10 +9,11 @@
  * 与现有 ccAgent.types StreamEvent 接近，但精简了未启用字段。
  */
 
+import type { AnnotationRegion } from '@cindy/maker-shared/image-annotation';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 
-import type { WorkflowProgressEntry } from '@cindy/maker-shared/agent-task';
+import type { SubagentRecentActivity, WorkflowProgressEntry } from '@cindy/maker-shared/agent-task';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import type { SubagentObservation } from '@cindy/maker-shared/subagent-observation';
 import {
@@ -94,6 +95,11 @@ export interface AgentErrorEventData {
   isTerminal?: boolean;
   /** Vendor 原始 retry 标记；isTerminal 缺失时也作为兼容 fallback。 */
   willRetry?: boolean;
+  /** Attempt counters from the provider when it reports a bounded retry. */
+  retryAttempt?: number;
+  maxRetries?: number;
+  /** An early capacity notice for presentation, before channel fallback consumes its retry budget. */
+  retryProgressOnly?: true;
   sdkError?: string;
   reason?: string;
   /** 账号用量受限时上游给出的重置时刻(unix ms)；未知时省略。 */
@@ -136,6 +142,8 @@ export interface AgentTaskUpdateEventData {
   outputFile?: string;
   usage?: AgentTaskUsage;
   lastToolName?: string;
+  lastToolSummary?: string;
+  recentActivities?: SubagentRecentActivity[];
   taskType?: string;
   /**
    * 后台命令（taskType=local_bash）是会自己结束的工作，还是长驻服务。宿主按启动它的
@@ -330,13 +338,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * 每个 kind 的 payload + decision 字段不同, 但走同一条 dispatch 通道。
  */
 
+/** Local Desktop image attachment submitted with an async ask_user_question answer. */
+export interface AskUserQuestionImageAttachment {
+  id: string;
+  name: string;
+  path: string;
+  ext: string;
+  size: number;
+  category: 'image';
+  mimeType: string;
+  pathOrigin?: 'desktop-host';
+  url?: string;
+  originalName?: string;
+  base64?: string;
+  annotated?: boolean;
+  annotationSourceUrl?: string;
+  annotationStrokes?: Array<{ points: Array<{ x: number; y: number }> }>;
+  annotationRegions?: AnnotationRegion[];
+}
+
 /** 单道问题(用于 ask_user_question kind) */
 export interface AskUserQuestionItem {
   /** Stable provider identity; absent on legacy questions. */
   id?: string;
   question: string;
   header?: string;
-  options?: Array<{ label: string; description?: string }>;
+  options?: Array<{ label: string; description?: string; preview?: string }>;
   multiSelect?: boolean;
   answerConstraints?: import('@cindy/maker-shared').AskAnswerConstraints;
 }
@@ -406,6 +433,12 @@ export type InteractionDecision =
       inProgress?: boolean;
       /** Stable question id; legacy callers use question/header text. */
       answers: Record<string, string>;
+      /** Explicit question keys skipped by the user (distinct from omitted/unanswered keys). */
+      skippedKeys?: string[];
+      /** Main-verified responder attribution for shared tasks; never trusted from client payload. */
+      answeredBy?: import('@cindy/maker-shared').AskQuestionResponder;
+      /** Local Desktop async question image attachments bound to this requestId. */
+      attachments?: AskUserQuestionImageAttachment[];
       /**
        * true = 系统性 dismissal(会话 abort/close、turn 失败等自动空答),
        * 不是用户 Skip。Codex detached continuation 据此不发起续跑 turn。
@@ -565,6 +598,8 @@ export interface ForkSdkSessionOptions {
   [NATIVE_SUBSCRIPTION_ACCOUNT]?: NativeSubscriptionAccount;
   /** Host-resolved shared-provider storage. Never accepted directly from a remote caller. */
   hostedGuestHome?: string;
+  /** Execution-owner grant for hosted history. Attached after checking the request, never on the wire. */
+  hostedForkAccess?: { ownComputer: boolean; assertCurrent(): void };
   /** 源 session 的 SDK sessionId (从 sessions.sdk_session_id 取)。 */
   sourceSdkSessionId: string;
   /**

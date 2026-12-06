@@ -14,11 +14,14 @@
 
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
+import { isCommandCodeProviderView } from '../../shared/commandCodeUsage';
 import { isKimiCodingProviderView } from '../../shared/kimiCodingUsage';
+import { isStepFunPlanProvider } from '../../shared/stepFunPlanUsage';
 import { isOpenCodeGoProviderView } from '../../shared/opencodeGoUsage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
+import { PROVIDER_GROUP_CHANGED_CHANNEL } from '@cindy/device-link';
 
 import {
   PROVIDER_ACCOUNT_USAGE_AGENTS,
@@ -28,6 +31,9 @@ import {
 } from '../../shared/providerAccountUsage';
 import {
   hasDeepSeekOfficialRouteView,
+  isBailianPersonalProviderView,
+  isBailianCodingProviderView,
+  isMimoTokenPlanProviderView,
   isZhipuCodingPlanProviderView,
 } from '../lib/providerAccountUsageView';
 
@@ -40,6 +46,18 @@ export interface ProviderAccountUsageState {
 }
 
 const REFRESH_INTERVAL_MS = 60_000;
+
+function observeRemoteUsageInvalidation(
+  deviceId: string,
+  owner: ReturnType<typeof getDataOwnerGeneration>,
+  invalidate: () => void,
+) {
+  return window.electronAPI?.deviceLink?.onRemotePush?.((push, stamp) => {
+    if (push.deviceId === deviceId &&
+        (push.channel === 'maker:provider:changed' || push.channel === PROVIDER_GROUP_CHANGED_CHANNEL) &&
+        isDataOwnerGenerationCurrent(owner) && isDeviceLinkRemotePushCurrent(push, stamp)) invalidate();
+  });
+}
 
 interface PendingOpenCodeRead {
   promise: Promise<ProviderAccountUsageResult>;
@@ -97,6 +115,11 @@ export function useProviderAccountUsage(
   agent?: AgentKind,
   deviceId: string | null = null,
   options: { live?: boolean; active?: boolean; refreshEpoch?: number } = {},
+  /** Another device's account usage (the cloud instance settings page). */
+  reader?: (input: {
+    providerId: string;
+    forceRefresh: boolean;
+  }) => Promise<ProviderAccountUsageResult>,
 ): ProviderAccountUsageState {
   const live = options.live === true;
   const active = !live || options.active !== false;
@@ -105,12 +128,17 @@ export function useProviderAccountUsage(
   const [revision, setRevision] = useState(0);
   const kimi = isKimiCodingProviderView(provider, agent);
   const opencodeGo = isOpenCodeGoProviderView(provider, agent);
+  const commandCode = isCommandCodeProviderView(provider, agent);
+  const bailian = !deviceId && !reader && (isBailianPersonalProviderView(provider, agent) || isBailianCodingProviderView(provider, agent));
   const structuredQuota = kimi || opencodeGo;
+  const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
+  const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
+  const watchProviderChanges = structuredQuota || stepFun || mimo || bailian || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
     (structuredQuota
-      || (!deviceId && provider.auth?.method !== 'oauth' && (hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider))));
+      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || stepFun || mimo || hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,
     deviceId,
@@ -168,19 +196,18 @@ export function useProviderAccountUsage(
         };
         const parseResult = opencodeGo ? parseOpenCodeGoAccountUsageResult : parseKimiAccountUsageResult;
         const channel = opencodeGo ? 'maker:usage:opencode-go' : 'maker:usage:kimi-coding';
-        const read = async () => deviceId
-          ? parseResult(await (scheduling
-              ? window.electronAPI.deviceLink.invoke(deviceId, channel, [input], scheduling)
-              : window.electronAPI.deviceLink.invoke(deviceId, channel, [input])))
-          : await window.electronAPI.maker.fetchProviderAccountUsage(input);
+        const read = async () => reader
+          ? await reader({ providerId: input.providerId, forceRefresh: input.forceRefresh })
+          : deviceId
+            ? parseResult(await (scheduling
+                ? window.electronAPI.deviceLink.invoke(deviceId, channel, [input], scheduling)
+                : window.electronAPI.deviceLink.invoke(deviceId, channel, [input])))
+            : await window.electronAPI.maker.fetchProviderAccountUsage(input);
         let next: ProviderAccountUsageResult;
         if (live && opencodeGo && !forceRefresh) {
           const observed = observePendingOpenCodeRead(owner, queryIdentity, lifecycle, read, invalidate => {
-            if (deviceId) return window.electronAPI.deviceLink.onRemotePush?.((push, stamp) => {
-              if (push.deviceId === deviceId && push.channel === 'maker:provider:changed'
-                && isDeviceLinkRemotePushCurrent(push, stamp)) invalidate();
-            });
-            return window.electronAPI.maker.onProvidersChanged?.(invalidate);
+            if (deviceId) return observeRemoteUsageInvalidation(deviceId, owner, invalidate);
+            return window.electronAPI?.maker?.onProvidersChanged?.(invalidate);
           });
           sharedRead = observed.pending;
           lifecycle.sharedRead = sharedRead;
@@ -209,7 +236,7 @@ export function useProviderAccountUsage(
         }
       }
     },
-    [provider?.id, agent, identity, queryIdentity, supported, deviceId, owner, opencodeGo, live, lifecycle],
+    [provider?.id, agent, identity, queryIdentity, supported, deviceId, owner, opencodeGo, live, lifecycle, reader],
   );
 
   useEffect(() => {
@@ -227,18 +254,17 @@ export function useProviderAccountUsage(
   }, [lifecycle, queryIdentity]);
 
   useEffect(() => {
-    if (!structuredQuota) return;
+    if (!watchProviderChanges) return;
     const changed = () => {
       lifecycle.liveRefreshes.clear();
       requestId.current += 1;
       setRevision(value => value + 1);
     };
-    if (deviceId) return window.electronAPI.deviceLink.onRemotePush?.((push, stamp) => {
-      if (push.deviceId === deviceId && push.channel === 'maker:provider:changed'
-        && isDeviceLinkRemotePushCurrent(push, stamp)) changed();
-    });
-    return window.electronAPI.maker.onProvidersChanged?.(changed);
-  }, [structuredQuota, deviceId, lifecycle]);
+    if (deviceId) return observeRemoteUsageInvalidation(deviceId, owner, changed);
+    const stop = window.electronAPI?.maker?.onProvidersChanged?.(changed);
+    const stopBailian = bailian ? window.electronAPI?.maker?.onBailianQuotaChanged?.(changed) : undefined;
+    return () => { stop?.(); stopBailian?.(); };
+  }, [watchProviderChanges, deviceId, lifecycle, owner, bailian]);
 
   useEffect(() => {
     if (!supported || !active) return;

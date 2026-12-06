@@ -88,7 +88,7 @@ const catalogs = vi.hoisted(() => {
     local: [provider('a-local', 'A Local', 'me@desk')] as unknown[],
     localGroups: {
       'a-local': {
-        strategy: 'least',
+        strategy: 'expiring',
         autoSwitch: true,
         members: [member('local', 'local', null, 'a-local')],
       },
@@ -99,7 +99,7 @@ const catalogs = vi.hoisted(() => {
         provider('c-open', 'C Open', 'studio@x', {
           remoteInvocationEnabled: true,
           group: {
-            strategy: 'least',
+            strategy: 'expiring',
             autoSwitch: true,
             members: [member('local', 'local', null, 'c-open'), member('device:device-d:d-open', 'device', 'device-d', 'd-open')],
           },
@@ -190,7 +190,7 @@ const GROUP = 'C Open · Studio · 供应商组 · 2 台电脑';
 
 function renderTask(route: { deviceId: string | null; providerId: string }, taskStarted: boolean) {
   render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'opus',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -233,7 +233,7 @@ describe('模型列表里供应商组那一项的用量', () => {
     const key = modelCatalogKey('device-d', 'device-c')!;
     catalogs.byDevice[key] = catalogs.byDevice['device-d'];
     try {
-      render(<ModelSelectorContent modelId="opus" effort="high" onModelChange={vi.fn()}
+      render(<ModelSelectorContent purpose="chat" modelId="opus" effort="high" onModelChange={vi.fn()}
         onEffortChange={vi.fn()} currentProviderId="d-solo" onProviderChange={vi.fn()} vendorKey="cc"
         remoteAgent={{ devices: [{ deviceId: 'device-d', name: 'A' }], selectedDeviceId: 'device-d',
           homeDeviceId: 'device-c', catalogHostDeviceId: 'device-c', selfDeviceId: 'device-d',
@@ -244,7 +244,7 @@ describe('模型列表里供应商组那一项的用量', () => {
   });
   it('远控任务的普通供应商读任务所在电脑，浏览其它电脑后仍保持归属', async () => {
     render(
-      <ModelSelectorContent
+      <ModelSelectorContent purpose="chat"
         modelId="opus"
         effort="high"
         onModelChange={vi.fn()}
@@ -315,7 +315,7 @@ describe('模型列表里供应商组那一项的用量', () => {
   it('读到任务归哪个组时，别的组那一项不认这台', async () => {
     // 本机的组也收了 Laptop：任务归的是 Studio 的组。
     catalogs.localGroups['a-local'] = {
-      strategy: 'least',
+      strategy: 'expiring',
       autoSwitch: true,
       members: [
         { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'a-local', limit: 4, weight: 1, paused: false },
@@ -324,7 +324,7 @@ describe('模型列表里供应商组那一项的用量', () => {
     };
     try {
       render(
-        React.createElement(ModelSelectorContent, {
+        React.createElement(ModelSelectorContent, { purpose: 'chat',
           modelId: 'opus',
           effort: 'high',
           onModelChange: vi.fn(),
@@ -351,7 +351,7 @@ describe('模型列表里供应商组那一项的用量', () => {
       expect(local.getAttribute('aria-description')).toBe('开始后由供应商组选一台电脑，用量按那台显示');
     } finally {
       catalogs.localGroups['a-local'] = {
-        strategy: 'least',
+        strategy: 'expiring',
         autoSwitch: true,
         members: [{ key: 'local', kind: 'local', agentDeviceId: null, providerId: 'a-local', limit: 4, weight: 1, paused: false }],
       };
@@ -362,7 +362,7 @@ describe('模型列表里供应商组那一项的用量', () => {
 // 同账号借用(供应商「运行于」)：同一个供应商在本机和另一台自己的电脑上都能用时只列一处。
 describe('同一个供应商在几台自己的电脑上只列一项', () => {
   const renderNewTask = () => render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'opus', effort: 'high', onModelChange: vi.fn(), onEffortChange: vi.fn(),
       currentProviderId: 'a-local', onProviderChange: vi.fn(), vendorKey: 'cc',
       remoteAgent: { devices, selectedDeviceId: null, selfDeviceId: 'desk', onRelocate: vi.fn(async () => true) },
@@ -448,6 +448,8 @@ describe('同一个供应商在几台自己的电脑上只列一项', () => {
     setModelFavoritesOwner('me');
     addModelFavorite({ providerId: 'b-shared', modelId: 'opus', agent: 'cc' });
     await withShared({ runLocation: 'device-d' }, () => {
+      fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
+      fireEvent.click(document.querySelector<HTMLElement>('[data-picker-sub-tab=":favorites"]')!);
       const favorites = within(screen.getByRole('listbox')).getByRole('group', { name: 'newChat.modelSelector.unified.favoritesGroup' });
       expect(within(favorites).getAllByText('Opus')).toHaveLength(1);
       // 模型分组里仍只有一处，不把本机那一项带回来。

@@ -15,7 +15,14 @@ import { AgentNetClient, acceptEnrollment, createEnrollmentRequest, createTransp
 import { acceptTransportStatement } from './agentNetTransportStatement.js';
 import { agentNetStunServer } from '@cindy/agent-net-protocol';
 import { AgentNetMembership } from '@cindy/agent-net';
+import { normalizeAgentNetReportedName } from '@cindy/device-link';
 import { readAgentNetDirectoryCache, writeAgentNetDirectoryCache } from './agentNetDirectoryCache.js';
+import {
+  getCachedPeerOfficialStunServer,
+  getOfficialAgentNetPeerBase,
+  mergeStunServers,
+  readPeerOfficialStunServer,
+} from './agentNetStunDiscovery.js';
 
 /** One record in the launcher's credential store: the seed, and once enrolled the certificate and private keys. */
 interface StoredIdentity {
@@ -54,6 +61,8 @@ export interface AgentNetNodePorts {
    * 直连的设备照常可用（和 Desktop 一样）。
    */
   directoryCacheFile?(): string | null;
+  /** Optional fixed local UDP listening port (`1..65535`) for Agent-Net direct transport; undefined/0 uses an ephemeral port. */
+  bindPort?(): number | undefined;
   log: { info(message: string): void; warn(message: string): void };
 }
 
@@ -156,7 +165,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       const ready = rejoin ? null : toClient(base, slot, stored);
       if (ready && ready.certificate.expiresAt - Date.now() > RENEWAL_MARGIN_MS) return ready;
       const keys = identity(slot, stored);
-      const request = createEnrollmentRequest(keys, ports.deviceName().trim().slice(0, 64) || 'Cindy Host');
+      const request = createEnrollmentRequest(keys, normalizeAgentNetReportedName(ports.deviceName(), 'Cindy'));
       let response: unknown;
       try { response = await ports.enroll(base, rejoin ? { ...request, rejoin: true } : request); }
       catch (error) { assertCurrent(); if (ready) return ready; throw error; }
@@ -250,6 +259,8 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     const liveMembers = () => { const now = currentMembership(); return now && membershipKey === openedKey && ports.current() ? now : null; };
     const listing = members && !members.hasDeviceList()
       ? Promise.race([members.prime(), new Promise<void>((resolve) => { (setTimeout(resolve, 3000) as { unref?: () => void }).unref?.(); })]) : null;
+    const peerOfficialBase = getOfficialAgentNetPeerBase(api.base);
+    const peerStunLookup = peerOfficialBase ? readPeerOfficialStunServer(peerOfficialBase, ports.fetch) : null;
     const module = await ports.coreModule(); assertLatest();
     const cacheFile = ports.directoryCacheFile?.() ?? null;
     const cache = cacheFile ? await readAgentNetDirectoryCache(cacheFile, assertLatest) : { devices: [], expiresAt: 0 };
@@ -258,22 +269,30 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       cache.devices.push({ certificate: api.certificate, name: '', online: false, remoteControlEnabled: false, capabilities: [] });
     }
     members?.noteDirectory(cache.devices.filter((view) => view?.certificate?.deviceId).map((view) => ({ deviceId: view.certificate.deviceId, online: false })));
-    const stunServers: string[] = [];
+    let primaryStun: string | null = null;
+    let primaryMode: unknown;
     let relayUdpServer: string | undefined;
     let answered = false;
     try {
       const response = await ports.fetch(api.base + '/api/agent-net/info', { signal: AbortSignal.timeout(5000) });
-      const server = response.ok ? agentNetStunServer(api.base, await response.json()) : null;
+      const info: unknown = response.ok ? await response.json() : null;
+      const server = response.ok ? agentNetStunServer(api.base, info) : null;
       answered = response.ok;
-      if (server) { stunServers.push(server); relayUdpServer = server; lastUdpServer.set(api.base, server); }
+      if (answered && info && typeof info === 'object') primaryMode = (info as { mode?: unknown }).mode;
+      if (server) { primaryStun = server; relayUdpServer = server; lastUdpServer.set(api.base, server); }
       else if (answered) lastUdpServer.delete(api.base);
     } catch { /* An older relay publishes neither; the node stays on its WebSocket. */ }
     assertLatest();
     // As the Desktop (agentNetRuntime.ts): when /info cannot be read the last UDP server of this service is kept.
     const remembered = answered ? undefined : lastUdpServer.get(api.base);
-    if (remembered) { stunServers.push(remembered); relayUdpServer = remembered; }
+    if (remembered) { primaryStun = remembered; relayUdpServer = remembered; }
     if (listing) { await listing; assertLatest(); }
+    const allowPeerStun = peerOfficialBase !== null && primaryMode !== 'self-hosted';
+    const initialPeerStun = allowPeerStun ? getCachedPeerOfficialStunServer(peerOfficialBase) : null;
+    const stunServers = mergeStunServers(primaryStun, initialPeerStun);
+    const bindPort = ports.bindPort?.();
     const opened = await AgentNetWorkerSocket.open({ workerFile, client: api, assertCurrent, module, userId, stunServers, relayUdpServer,
+      ...(bindPort !== undefined ? { bindPort } : {}),
       cachedDirectory: cache.devices, directoryExpiresAt: cache.expiresAt,
       ...(members ? { peerRule: members.rule() } : {}),
       onDirectory(directory) {
@@ -283,6 +302,16 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       log: ports.log, onPathChanged(deviceId, route) { if (route) connectedAt.set(deviceId, performance.now()); else connectedAt.delete(deviceId); } });
     try { assertLatest(); } catch (error) { opened.close(); throw error; }
     const previous = socket; socket = opened; client = api; previous?.close();
+    if (allowPeerStun && peerStunLookup?.pending) {
+      void peerStunLookup.pending.then((peerStun) => {
+        if (socket !== opened) return;
+        try { assertLatest(); } catch { return; }
+        const updated = mergeStunServers(primaryStun, peerStun);
+        if (updated.length !== stunServers.length || updated.some((server, index) => server !== stunServers[index])) {
+          opened.setStunServers?.(updated);
+        }
+      });
+    }
     const live = liveMembers();
     if (live) opened.restrictPeers?.(live.rule());
     if (sessionConfig) opened.useSessions?.(sessionConfig);
@@ -313,13 +342,42 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
      * certificate's expiry, then forgets the refusal so the next connection uses Agent-Net again. 'skipped' when there is nothing
      * to lift: Agent-Net is off and this device never enrolled on this account's service.
      */
-    async rejoin(): Promise<'rejoined' | 'skipped'> {
+    async rejoin(options?: { force?: boolean }): Promise<'rejoined' | 'skipped'> {
       const base = ports.base(), subject = ports.subject();
-      if (!base || !subject || !ports.deviceId()) return 'skipped';
-      if (!ports.enabled() && !(await read(slotFor(base, subject)))?.agentNet) return 'skipped';
+      if (!base || !subject || !ports.deviceId()) { membership?.reset(); return 'skipped'; }
+      if (options?.force !== true && !ports.enabled() && !(await read(slotFor(base, subject)))?.agentNet) {
+        membership?.reset();
+        return 'skipped';
+      }
       await ensureClient({ rejoin: true });
       refusedFor = null;
+      membership?.reset();
       return 'rejoined';
+    },
+    /**
+     * Whether the official services say this device was removed from the account, asked when its own switch is turned on (Host
+     * `agent-net-on`, 2026-11-26: a removed device must be able to come back): the account's Device Link device list does not
+     * have it (signed in again after a removal, every computer of the account refuses it on Agent-Net), or the Agent-Net service
+     * says its identity was revoked (one `/directory` read, only once it enrolled there). False for every other answer, offline
+     * included; each answer is waited for at most 3 s so the switch is not held for a client's 10 s timeout.
+     */
+    async removedFromAccount(): Promise<boolean> {
+      const base = ports.base(), subject = ports.subject(), self = ports.deviceId();
+      if (!base || !subject || !self) return false;
+      const listed = await Promise.race([(ports.deviceLinkDeviceIds?.() ?? Promise.resolve(null)).catch(() => null),
+        new Promise<null>((resolve) => { setTimeout(() => resolve(null), 3_000).unref?.(); })]);
+      if (listed && !listed.includes(self)) return true;
+      if (!(await read(slotFor(base, subject)))?.agentNet) return false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          (async () => {
+            try { await (await ensureClient()).directory(AbortSignal.timeout(3_000)); return false; }
+            catch (error) { return (error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED'; }
+          })(),
+          new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), 3_000); (timer as { unref?: () => void }).unref?.(); }),
+        ]);
+      } finally { if (timer) clearTimeout(timer); }
     },
     openSocket,
     useSessions(config: SessionConfig) { sessionConfig = config; socket?.useSessions?.(config); },
@@ -376,6 +434,43 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       const value = payload as { capabilities?: string[]; transportAttestation?: { enabled?: unknown } } | null;
       const mode = value?.transportAttestation?.enabled;
       return typeof mode === 'boolean' ? mode : value?.capabilities?.includes('agent-net-node-v2') === true;
+    },
+    /** Export the enrolled revocable device certificate (no account token) when Agent-Net is active. */
+    async exportEnrolledIdentity(renew = true): Promise<{
+      relayUrl: string;
+      certificate: DeviceCertificate;
+      rootPublicKey: string;
+      signingPrivateKey: string;
+      transportPrivateKey: string;
+    } | null> {
+      if (!active() || !ports.current()) return null;
+      const base = ports.base(), subject = ports.subject();
+      if (!base || !subject) return null;
+      const deviceId = ports.deviceId();
+      const isCurrent = () => active() && base === ports.base() && subject === ports.subject() && deviceId === ports.deviceId();
+      const stored = await read(slotFor(base, subject)).catch(() => null);
+      const enrolled = stored?.agentNet;
+      if (!enrolled || !isCurrent()) return null;
+      if (renew && enrolled.certificate.expiresAt - Date.now() <= RENEWAL_MARGIN_MS) {
+        const renewed = await ensureClient();
+        if (!isCurrent() || renewed.base !== base.replace(/\/+$/, '') || renewed.certificate.subject !== subject ||
+            renewed.certificate.deviceId !== deviceId || renewed.certificate.expiresAt <= Date.now()) return null;
+        return {
+          relayUrl: base,
+          certificate: renewed.certificate,
+          rootPublicKey: renewed.rootPublicKey,
+          signingPrivateKey: String(renewed.identity.signingPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
+          transportPrivateKey: String(renewed.identity.transportPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
+        };
+      }
+      if (enrolled.certificate.expiresAt <= Date.now()) return null;
+      return {
+        relayUrl: base,
+        certificate: enrolled.certificate,
+        rootPublicKey: enrolled.rootPublicKey,
+        signingPrivateKey: enrolled.signingPrivateKey,
+        transportPrivateKey: enrolled.transportPrivateKey,
+      };
     },
     /** Closes the node; the stored identity stays for the statement (it is this device's own record). */
     close() { socket?.close(); socket = null; client = null; connectedAt.clear(); membership?.reset(); },

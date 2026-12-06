@@ -42,15 +42,16 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Hammer,
+  MessageCircle,
   MessagesSquare,
-  MonitorSmartphone,
+  Puzzle,
   SquarePen,
   Timer,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
-import { Tip } from '@/components/ui/tooltip';
+import { SidebarIconButton } from '@/components/sidebar/SidebarIconButton';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -69,7 +70,7 @@ import {
   useLocalHostProjectOrder,
   useRemoteHostProjectOrders,
 } from '../../hooks/useRemoteHostProjectOrders';
-import { SortableList } from '@/components/sidebar/SortableList';
+import { SortableList, type SortableReorderMove } from '@/components/sidebar/SortableList';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
@@ -81,19 +82,22 @@ import {
   getProjectSessionCollapseLimit,
 } from '../../lib/sidebarCollapseConfig';
 import {
+  applyVisibleProjectReorder,
   normalizeManualProjectOrder,
-  mergeVisibleReorder,
   snapshotManualProjectOrder,
-  sidebarContentFilterCount,
+  sidebarNarrowFilterCount,
   loadDeviceGroupCollapsedKeys,
   persistDeviceGroupCollapsedKeys,
   loadDialogueGroupCollapsedKeys,
   persistDialogueGroupCollapsedKeys,
   DIALOGUE_GROUP_ALL_KEY,
+  type VisibleProjectReorderMove,
 } from '../../hooks/helpers/sidebarFilterCore';
 import {
   AUTOMATIONS_GROUP_KEY,
   CINDY_MAKE_GROUP_KEY,
+  IM_GROUP_KEY,
+  PLUGINS_GROUP_KEY,
   dialogueGroupActionSessions,
   getMainListEntrySessions,
   holdViewedPriorityRank,
@@ -108,9 +112,11 @@ import { useMainListEntries } from '../../hooks/useMainListEntries';
 import { sidebarPriorityContext } from '../../lib/sidebarPriorityContext';
 import { useViewedPriorityHold } from '../../hooks/useViewedPriorityHold';
 import { projectKeyComparisonKey } from '../../lib/projectGrouping';
+import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
+import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
 import { buildSessionSourceLabelMap } from '../../lib/sessionSourceLabel';
 import { aggregateSessionLamps, type SessionLampAggregate } from '../../lib/sessionLampAggregation';
-import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { SidebarRightStatusIndicator } from '../SidebarRightStatusIndicator';
 import { useSessionAttentionKindsWithOrcaLeads } from '../../lib/orcaLeadWorkerAttention';
 import { useSessionAttentionUrgencySet } from '../../contexts/SessionAttentionUrgencyContext';
@@ -122,10 +128,16 @@ import {
 import { absorbSessionStarting, useStartingSessionIds } from '@/lib/sessionStartingStore';
 import type { DialogueDeviceTarget } from '../../lib/dialogueCreateTarget';
 import { MainListScopeHeader } from '../MainListScopeHeader';
+import type { SidebarPluginHarness } from '../SidebarFilterPopover';
 import { DeviceSectionHeader } from '../DeviceSectionHeader';
+import { LinkedDeviceIcon } from '@/features/remote-device/LinkedDeviceIcon';
 import { SectionCollapse } from '../SectionCollapse';
 import { SessionEntryList, SessionEntryRows } from '../SessionEntryList';
 import { TaskInbox, type TaskInboxProps } from '../TaskInbox';
+import type {
+  EnvironmentHealthAction,
+  EnvironmentHealthAlert,
+} from '../environmentHealth';
 import { sessionRowKey } from '../sessionRowKey';
 import { useCollapsibleShowAll } from '../hooks/useCollapsibleShowAll';
 import { useAutomationGroupsCollapsed } from '../../hooks/useAutomationGroupCollapsed';
@@ -197,9 +209,16 @@ export interface ProjectsSectionProps {
   /** Same device/content scope, including archived tasks, for the standalone inbox mode. */
   inboxSessions?: readonly Session[];
   inboxNow?: number;
-  inboxTeammates?: TaskInboxProps['teammates'];
   /** Inbox: whether a task belongs to a teammate (the task list's teammate-filter test). */
   isInboxTeammateTask?: (session: Session) => boolean;
+  /** Inbox: aggregated environment health alerts rendered at the top of TaskInbox. */
+  inboxLocalUrgentSessionIds?: ReadonlySet<string>;
+  inboxPriorityContext?: MainListPriorityContext;
+  onInboxAction?: TaskInboxProps['onAction'];
+  inboxHealthAlerts?: readonly EnvironmentHealthAlert[];
+  onInboxHealthAlertAction?: (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => void;
+  onDismissInboxHealthAlert?: (fingerprint: string) => void;
+  inboxHealthAlertsDefaultExpanded?: boolean;
   /** 已经按 filter.projects 过滤后、仅会被渲染的 Project 子集。 */
   projects: ProjectNodeData[];
   /**
@@ -216,6 +235,8 @@ export interface ProjectsSectionProps {
   allKnownProjects: ProjectNodeData[];
   /** 项目筛选前的无项目任务数,供菜单「对话」选项用。 */
   dialogueCount?: number;
+  /** 当前范围内任务用到的插件 Harness,供菜单的 Harness 筛选列出。 */
+  pluginHarnesses?: readonly SidebarPluginHarness[];
   /**
    * 原始项目全集的规范 key。手动排序以此为 baseline，保证隐藏项目的
    * 位置记忆不会因用户拖动其它可见项目而被 GC。
@@ -293,13 +314,20 @@ export function ProjectsSection({
   unclassified,
   inboxSessions,
   inboxNow,
-  inboxTeammates,
   isInboxTeammateTask,
+  inboxLocalUrgentSessionIds,
+  inboxPriorityContext,
+  onInboxAction,
+  inboxHealthAlerts,
+  onInboxHealthAlertAction,
+  onDismissInboxHealthAlert,
+  inboxHealthAlertsDefaultExpanded,
   projects,
   dialogues,
   dialogueActionSessions = dialogues,
   allKnownProjects,
   dialogueCount = 0,
+  pluginHarnesses,
   allProjectKeysForOrder,
   filter,
   collapsed,
@@ -357,23 +385,39 @@ export function ProjectsSection({
   const { mode: mainViewMode } = useSidebarMainViewMode();
   const mainSessionVariant: 'text' | 'list' = mainViewMode === 'list' ? 'list' : 'text';
   // SortableList 只在自定义项目顺序且按项目分组时挂载。
-  // 折叠溢出且未点「显示全部」时禁用，避免只重排可见前缀。
-  const projectOrderScope = projectOrderWriteScopeForSelection(selectedMachineForOrder);
+  // 超过 20 项折叠溢出时仍保持可拖，落定后把被拖项精确并回全量顺序，保留折叠项原序。
+  const projectOrderScope = useMemo(
+    () => projectOrderWriteScopeForSelection(selectedMachineForOrder),
+    [selectedMachineForOrder],
+  );
   const hostSnapshotForDisplay =
     projectOrderScope.kind === 'host' && projectOrderScope.deviceId === null
       ? localHostProjectOrder.snapshot
       : projectOrderScope.kind === 'host' && projectOrderScope.deviceId
         ? remoteHostProjectOrders.orders.get(projectOrderScope.deviceId)
         : undefined;
-  const displayedProjectOrder = resolveDisplayedProjectOrder(
-    projectOrderScope,
-    hostSnapshotForDisplay,
-    filter,
-    projectOrderScope.kind === 'host' && projectOrderScope.deviceId === null
-      ? localHostProjectOrder.snapshot.manualProjectOrder
-      : projectOrderScope.kind === 'host' && projectOrderScope.deviceId
-        ? (controllerManualOrderForDevice(projectOrderScope.deviceId, hostSnapshotForDisplay) ?? [])
-        : [],
+  const displayedProjectOrder = useMemo(
+    () =>
+      resolveDisplayedProjectOrder(
+        projectOrderScope,
+        hostSnapshotForDisplay,
+        {
+          projectOrder: filter.projectOrder,
+          manualProjectOrder: filter.manualProjectOrder,
+        },
+        projectOrderScope.kind === 'host' && projectOrderScope.deviceId === null
+          ? localHostProjectOrder.snapshot.manualProjectOrder
+          : projectOrderScope.kind === 'host' && projectOrderScope.deviceId
+            ? (controllerManualOrderForDevice(projectOrderScope.deviceId, hostSnapshotForDisplay) ?? [])
+            : [],
+      ),
+    [
+      projectOrderScope,
+      hostSnapshotForDisplay,
+      filter.projectOrder,
+      filter.manualProjectOrder,
+      localHostProjectOrder.snapshot.manualProjectOrder,
+    ],
   );
   const customProjectOrder =
     filter.groupBy === 'project' && displayedProjectOrder.projectOrder === 'custom';
@@ -392,11 +436,17 @@ export function ProjectsSection({
   const getProjectId = useCallback((p: ProjectNodeData) => p.projectKey, []);
 
   const handleReorder = useCallback(
-    (visibleNewOrder: string[]) => {
+    (
+      visibleNewOrder: string[],
+      context: {
+        visibleBefore: readonly string[];
+        collapsedEntries?: readonly MainListEntry[];
+        move?: VisibleProjectReorderMove;
+      },
+    ) => {
       // SortableList 给我们的是当前 **可见** projects 的新顺序。机器 / vendor / 项目过滤态下,
-      // 不可见的 project(其它机器 / 被过滤掉的)必须**保持原位** —— 与置顶拖拽同一套「原位 merge」
-      // 语义(mergeVisibleReorder),而不是把它们甩到末尾(否则切回「所有」时其它机器项目的相对
-      // 位置会被无关拖拽悄悄打乱)。做法:先取全量规范顺序作 baseline,再把可见新序原位填回。
+      // 不可见的 project(其它机器 / 被过滤掉的)必须**保持原位**; 折叠溢出态下按单次拖拽
+      // 插到目标相邻可见项的前后,避免折叠豁免项拖入头部时错排隐藏项目。
       const scope = projectOrderWriteScopeForSelection(selectedMachineForOrder);
       const hostSnapshot =
         scope.kind === 'host' && scope.deviceId === null
@@ -404,13 +454,22 @@ export function ProjectsSection({
           : scope.kind === 'host' && scope.deviceId
             ? remoteHostProjectOrders.orders.get(scope.deviceId)
             : undefined;
+      const collapsedScope = context.collapsedEntries?.flatMap((entry) =>
+        entry.kind === 'project' ? [entry.project.projectKey] : [],
+      );
+      const mergeOrder = (fullOrder: readonly string[], order: readonly string[]) =>
+        applyVisibleProjectReorder(fullOrder, context.visibleBefore, order, {
+          collapsedScope,
+          move: context.move,
+          comparisonKey: projectComparisonKey,
+        });
       const persistViewer = (order: readonly string[]) => {
         const fullOrder = normalizeManualProjectOrder(
           filter.manualProjectOrder,
           projectKeysForOrderBaseline,
           localPlatform,
         );
-        const merged = mergeVisibleReorder(fullOrder, order, projectComparisonKey);
+        const merged = mergeOrder(fullOrder, order);
         filter.setManualProjectOrder(merged, projectKeysForOrderBaseline);
         if (filter.projectOrder !== 'custom') filter.setProjectOrder('custom');
       };
@@ -425,7 +484,7 @@ export function ProjectsSection({
           localKeys,
           localPlatform,
         );
-        const next = mergeVisibleReorder(fullOrder, visibleNewOrder, projectComparisonKey);
+        const next = mergeOrder(fullOrder, visibleNewOrder);
         void localHostProjectOrder
           .apply({
             manualProjectOrder: next,
@@ -449,7 +508,7 @@ export function ProjectsSection({
           controllerManualOrderForDevice(deviceId, remoteHostProjectOrders.orders.get(deviceId)) ??
           [];
         const fullOrder = normalizeManualProjectOrder(current, remoteKeys, localPlatform);
-        const next = mergeVisibleReorder(fullOrder, visibleNewOrder, projectComparisonKey);
+        const next = mergeOrder(fullOrder, visibleNewOrder);
         void remoteHostProjectOrders
           .apply(deviceId, {
             manualProjectOrder: next,
@@ -657,6 +716,8 @@ export function ProjectsSection({
     groupBy: filter.groupBy,
     groupDialogue: filter.groupDialogue,
     groupAutomation: filter.groupAutomation,
+    groupIm: filter.groupIm,
+    groupPlugin: filter.groupPlugin,
     sortBy: filter.sortBy,
     projectOrder: displayedProjectOrder.projectOrder,
     manualProjectOrder: displayedProjectOrder.manualProjectOrder,
@@ -683,6 +744,28 @@ export function ProjectsSection({
     previousLampFoldExemptIds.current = next;
     return next;
   }, [priorityContext]);
+  // 被要求定位的项目(命令面板回车、项目链接)和当前任务所在项目一样不折进「显示全部」,
+  // 否则侧边栏只能滚到一个看不见的位置。渲染期同步记下目标而不是放进 effect:定位方下一帧
+  // 查找项目节点时它必须已经渲染出来。切到别的任务后恢复正常折叠。
+  const pendingFocus = usePendingProjectFocus();
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const [revealedProject, setRevealedProject] = useState<{
+    nonce: number;
+    comparisonKey: string;
+    viewedId: string | null;
+  } | null>(null);
+  if (pendingFocus && pendingFocus.nonce !== revealedProject?.nonce) {
+    const target = pendingFocus.workingDir;
+    setRevealedProject({
+      nonce: pendingFocus.nonce,
+      comparisonKey: projectComparisonKey(projectKeyForDeepLink(target, selfDeviceId) ?? `local:${target}`),
+      viewedId: viewedIdForSort ?? null,
+    });
+  }
+  const revealedComparisonKey =
+    revealedProject && revealedProject.viewedId === (viewedIdForSort ?? null)
+      ? revealedProject.comparisonKey
+      : null;
   const collapseEntries = useCallback(
     (entries: readonly MainListEntry[], showAll: boolean) =>
       getSessionListCollapseView({
@@ -691,10 +774,14 @@ export function ProjectsSection({
         showAll,
         disableCollapse: false,
         isFiltering: false,
-        isActiveEntry: (entry) => entrySessions(entry).some((s) => s.id === viewedIdForSort),
+        isActiveEntry: (entry) =>
+          entrySessions(entry).some((s) => s.id === viewedIdForSort)
+          || (revealedComparisonKey != null
+            && entry.kind === 'project'
+            && projectComparisonKey(entry.project.projectKey) === revealedComparisonKey),
         hasAttentionEntry: (entry) => entrySessions(entry).some((s) => lampFoldExemptIds.has(s.id)),
       }),
-    [viewedIdForSort, entrySessions, lampFoldExemptIds],
+    [viewedIdForSort, entrySessions, lampFoldExemptIds, revealedComparisonKey, projectComparisonKey],
   );
   const {
     visibleEntries: visibleMixedEntries,
@@ -748,8 +835,8 @@ export function ProjectsSection({
     return splitEntriesByDevice(mixedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {
       onlineDeviceIds: onlineDeviceSectionIds(remoteDeviceIndex, selectedMachineId),
       sortBy: filter.sortBy,
-      projectOrder: filter.projectOrder,
-      manualProjectOrder: filter.manualProjectOrder,
+      projectOrder: displayedProjectOrder.projectOrder,
+      manualProjectOrder: displayedProjectOrder.manualProjectOrder,
       priorityContext,
     });
   }, [
@@ -759,8 +846,8 @@ export function ProjectsSection({
     remoteDeviceIndex,
     selectedMachineId,
     filter.sortBy,
-    filter.projectOrder,
-    filter.manualProjectOrder,
+    displayedProjectOrder.projectOrder,
+    displayedProjectOrder.manualProjectOrder,
     priorityContext,
   ]);
   const deviceNameSources = useMemo(() => deviceSections.flatMap((section) => section.deviceId ? [{
@@ -809,14 +896,16 @@ export function ProjectsSection({
   // 组层 = 项目行 + 自动任务组 + 「对话」组行。项目侧复用 ProjectNode 折叠状态,
   // 自动任务组复用 owner-scoped 持久化状态,对话组沿用本地显示偏好。
   const hasGroupLayer = mixedEntries.some((entry) => entry.kind !== 'session');
-  // 对话与 Cindy Make 分组按各自命名空间、设备段记忆折叠。
+  // 会话分组按各自命名空间、设备段记忆折叠。
   // 「收起/展开所有分组」只作用于这些可见 key,不动其它模式下的记忆。
   const visibleSessionGroupKeys = useMemo<string[]>(() => {
     const keysFor = (entries: readonly MainListEntry[], scope: string) =>
       entries.flatMap((entry) => {
         if (entry.kind === 'dialogue-group') return [scope];
+        if (entry.kind === 'plugin-group') return [`${PLUGINS_GROUP_KEY}:${scope}`];
         if (entry.kind === 'cindy-make-group') return [`${CINDY_MAKE_GROUP_KEY}:${scope}`];
         if (entry.kind === 'automations-group') return [`${AUTOMATIONS_GROUP_KEY}:${scope}`];
+        if (entry.kind === 'im-group') return [`${IM_GROUP_KEY}:${scope}`];
         return [];
       });
     if (!deviceGroupingActive) {
@@ -1020,6 +1109,7 @@ export function ProjectsSection({
           // 对话组内的 SessionEntryList 同一份 lampFoldExemptIds。
           foldExemptSessionIds={lampFoldExemptIds}
           sourceLabelMap={dialogueSourceLabelMap}
+          hideRemoteIcon={deviceGroupingActive}
           sessionVariant={mainSessionVariant}
           // 混排下每条散排对话各是一个单条列表,若都补顶线,会与上一行的底线叠成
           // 两根横线(2026-08-12 实机反馈)。底线已覆盖行间分割,这里只关顶线。
@@ -1027,8 +1117,11 @@ export function ProjectsSection({
         />
       );
     }
-    if (entry.kind === 'automations-group') {
-      const groupKey = `${AUTOMATIONS_GROUP_KEY}:${dialogueGroupKey}`;
+    if (entry.kind === 'automations-group' || entry.kind === 'im-group' || entry.kind === 'plugin-group') {
+      const isPlugin = entry.kind === 'plugin-group';
+      const isIm = entry.kind === 'im-group';
+      const GroupIcon = isPlugin ? Puzzle : isIm ? MessageCircle : Timer;
+      const groupKey = `${isPlugin ? PLUGINS_GROUP_KEY : isIm ? IM_GROUP_KEY : AUTOMATIONS_GROUP_KEY}:${dialogueGroupKey}`;
       const isCollapsed = collapsedDialogueGroups.has(groupKey);
       return (
         <SessionGroupNode
@@ -1036,8 +1129,8 @@ export function ProjectsSection({
           sessions={entry.sessions}
           lamp={lampAgg(entry.sessions)}
           foldExemptSessionIds={lampFoldExemptIds}
-          groupTitle={t('ccAgent.layout.automations')}
-          groupIcon={<Timer size={15} strokeWidth={1.8} className="shrink-0" aria-hidden />}
+          groupTitle={t(isPlugin ? 'sidebar.tabs.plugins' : isIm ? 'ccAgent.sidebar.filterGroupBy.im' : 'ccAgent.layout.automations')}
+          groupIcon={<GroupIcon size={15} strokeWidth={1.8} className="shrink-0" aria-hidden />}
           collapsed={isCollapsed}
           onToggle={() => setDialogueCollapsed([groupKey], !isCollapsed)}
           isCreateDisabled={false}
@@ -1056,6 +1149,7 @@ export function ProjectsSection({
           onMoveSession={onMoveSession}
           projectOptions={projectOptions}
           onScheduleAction={onScheduleAction}
+          hideRemoteIcon={deviceGroupingActive}
           sessionVariant={mainSessionVariant}
         />
       );
@@ -1079,6 +1173,7 @@ export function ProjectsSection({
         ? entry.sessions
         : dialogueGroupActionSessions(dialogueActionSessions, {
             groupAutomation: filter.groupAutomation,
+            groupIm: filter.groupIm,
             scheduleSessionIndex,
           }).filter(
             (session) =>
@@ -1136,6 +1231,7 @@ export function ProjectsSection({
           onMoveSession={onMoveSession}
           projectOptions={projectOptions}
           onScheduleAction={onScheduleAction}
+          hideRemoteIcon={deviceGroupingActive}
           sessionVariant={mainSessionVariant}
         />
       );
@@ -1155,6 +1251,7 @@ export function ProjectsSection({
         filter={filter}
         allKnownProjects={allKnownProjects}
         dialogueCount={dialogueCount}
+        pluginHarnesses={pluginHarnesses}
         hasRemoteDevices={deviceGroupingAvailable}
         fold={
           taskListMode === 'tasks' && hasMainListContent && foldState !== null
@@ -1195,8 +1292,8 @@ export function ProjectsSection({
           ) : null}
           {/* 混排渲染(D / E 期):
               - 自定义项目顺序:Cindy Make 固定在前,项目段走 SortableList,
-                其后是散排对话 / 对话组。折叠+溢出时禁用拖拽,点「显示全部」后再拖。
-                可与设备分组叠加:每段各自拖本段项目。
+                其后是散排对话 / 对话组。折叠溢出时仍可直接拖动可见项目,落定后
+                按单次移动并回全量序。可与设备分组叠加:每段各自拖本段项目。
               - 按最近活动:按 deviceSections 切段(设备分组开启时),段内项目行与
                 散排对话按任务排序口径交错,项目行不可拖。 */}
           {customProjectOrder && !deviceGroupingActive ? (
@@ -1204,8 +1301,20 @@ export function ProjectsSection({
               <SortableList
                 items={visibleProjectNodes}
                 getId={getProjectId}
-                onReorder={handleReorder}
-                disabled={!projectDragEnabled || (projectsOverflow && !showAllProjects)}
+                onReorder={(newOrder) =>
+                  handleReorder(newOrder, {
+                    visibleBefore: visibleProjectNodes.map(getProjectId),
+                    collapsedEntries: projectsOverflow && !showAllProjects ? mixedEntries : undefined,
+                  })
+                }
+                onReorderMove={(move: SortableReorderMove) =>
+                  handleReorder(move.newOrderIds, {
+                    visibleBefore: visibleProjectNodes.map(getProjectId),
+                    collapsedEntries: projectsOverflow && !showAllProjects ? mixedEntries : undefined,
+                    move,
+                  })
+                }
+                disabled={!projectDragEnabled}
                 reducedMotion={reducedMotion}
                 handle={MANUAL_PROJECT_SORT_HANDLE}
                 filter={MANUAL_PROJECT_SORT_FILTER}
@@ -1218,8 +1327,13 @@ export function ProjectsSection({
             </>
           ) : deviceGroupingActive ? (
             <div className="flex flex-col gap-1">
-              {deviceSections.map((section) => {
+              {deviceSections.map((section, sectionIndex) => {
                 const key = deviceSectionKey(section.deviceId);
+                const prevSection = sectionIndex > 0 ? deviceSections[sectionIndex - 1] : undefined;
+                const prevExpandedWithContent =
+                  prevSection !== undefined &&
+                  prevSection.entries.length > 0 &&
+                  !collapsedDevices.has(deviceSectionKey(prevSection.deviceId));
                 const device = section.deviceId
                   ? remoteDeviceIndex?.get(section.deviceId)
                   : undefined;
@@ -1231,13 +1345,17 @@ export function ProjectsSection({
                 // 设备层聚合灯:聚合本段全部条目的会话(与段内渲染一致)。
                 // 仅收起时显示运行态与未读点,展开后由下层内容提示。
                 const sectionLamp = lampAgg(section.entries.flatMap(entrySessions));
+                const hasDeviceActions = Boolean(onCreateProject || section.deviceId);
+                const showDeviceTrailingStatus =
+                  !online || Boolean(sectionCollapsed && (sectionLamp.running || sectionLamp.dotTone));
                 return (
-                  <div key={key} className="flex flex-col">
+                  <div key={key} className={cn('flex flex-col', prevExpandedWithContent && 'mt-2')}>
                     {/* 设备分组头:可折叠。在线设备不画状态点;离线设备保留灰点与文字提示。 */}
                     <DeviceSectionHeader
                       deviceId={section.deviceId}
                       name={name}
                       createProjectDisabled={!online}
+                      sessionVariant={mainSessionVariant}
                       onCreateProject={
                         onCreateProject
                           ? () => onCreateProject(
@@ -1256,52 +1374,63 @@ export function ProjectsSection({
                             : t('ccAgent.sidebar.deviceGroup.collapse')
                         }
                         className={cn(
-                          'flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded-full px-2',
-                          'text-[var(--sidebar-list-muted)] transition-colors hover:text-[var(--sidebar-nav-text)]',
+                          'flex h-6 min-w-0 flex-1 items-center gap-1 rounded-full pl-3',
+                          mainSessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
+                          'text-[var(--cmd-palette-item-meta)] transition-colors hover:text-[var(--sidebar-nav-text)]',
                         )}
                       >
-                        {/* 设备段收起时才用图标呼吸提示内部运行态,展开后由下层内容提示。 */}
-                        <span
-                          className={cn(
-                            'inline-flex shrink-0',
-                            sectionCollapsed &&
-                              sectionLamp.running &&
-                              'text-[var(--status-bar-accent)] session-status-breathing',
-                          )}
-                        >
-                          <MonitorSmartphone size={13} strokeWidth={2} aria-hidden />
-                        </span>
-                        <span className="min-w-0 truncate text-xs font-medium">{name}</span>
+                        {/* 设备名前放这台电脑自己的图标（与设备菜单、任务行尾同源），离线时压暗；
+                            收起时的运行态与提醒点仍统一放在右侧状态槽。 */}
+                        <LinkedDeviceIcon
+                          deviceId={section.deviceId ?? 'self'}
+                          size={12}
+                          className={cn('mr-0.5', !online && 'opacity-50')}
+                        />
+                        <span className="min-w-0 truncate text-11 font-medium tracking-[0.01em]">{name}</span>
                         {sectionCollapsed ? (
                           <ChevronRight
-                            size={12}
+                            size={11}
                             strokeWidth={2}
-                            className="shrink-0"
+                            className="shrink-0 opacity-75"
                             aria-hidden
                           />
                         ) : (
-                          <ChevronDown size={12} strokeWidth={2} className="shrink-0" aria-hidden />
+                          <ChevronDown size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
                         )}
-                        {!online && (
+                        {/* 右侧状态槽与项目/分组/任务行对齐同一垂直列：悬停或键盘聚焦操作按钮时
+                            由 DeviceSectionHeader 原地替换，不再预先为隐藏按钮留白。 */}
+                        {showDeviceTrailingStatus && (
                           <span
-                            aria-hidden
-                            className="size-1.5 shrink-0 rounded-full bg-[var(--text-tertiary)]"
-                          />
+                            className={cn(
+                              'ml-auto flex shrink-0 items-center gap-0.5',
+                              hasDeviceActions && [
+                                'transition-opacity duration-[var(--motion-fast)] motion-reduce:transition-none',
+                                'group-hover/device-header:w-0 group-hover/device-header:overflow-hidden group-hover/device-header:opacity-0',
+                                'group-has-[[data-device-header-action]:focus-visible]/device-header:w-0 group-has-[[data-device-header-action]:focus-visible]/device-header:overflow-hidden group-has-[[data-device-header-action]:focus-visible]/device-header:opacity-0',
+                              ],
+                            )}
+                          >
+                            {!online && (
+                              <span
+                                className={cn(
+                                  'shrink-0 text-11 font-medium text-[var(--cmd-palette-item-meta)]',
+                                  sectionCollapsed && (sectionLamp.running || sectionLamp.dotTone) && 'mr-1',
+                                )}
+                              >
+                                {t('ccAgent.sidebar.deviceGroup.offline')}
+                              </span>
+                            )}
+                            {sectionCollapsed && sectionLamp.running && (
+                              <SidebarRightStatusIndicator kind="running" isActive={false} />
+                            )}
+                            {sectionCollapsed && sectionLamp.dotTone && (
+                              <SidebarRightStatusIndicator
+                                kind={sectionLamp.dotTone}
+                                isActive={false}
+                              />
+                            )}
+                          </span>
                         )}
-                        {/* 条数已去掉(2026-08-12 用户裁决):它数的是顶层条目
-                            (项目行 + 散排对话 + 对话组),不是任务数,读起来只会误导;
-                            段展开后内容本身就是答案。右侧改为灯组:仅收起时显示聚合未读点
-                            (段级 size 6,rail 段钮同款);离线标注始终保留。 */}
-                        <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                          {sectionCollapsed && sectionLamp.dotTone && (
-                            <AttentionDot size={6} tone={sectionLamp.dotTone} />
-                          )}
-                          {!online && (
-                            <span className="shrink-0 text-xs text-[var(--cmd-palette-item-meta)]">
-                              {t('ccAgent.sidebar.deviceGroup.offline')}
-                            </span>
-                          )}
-                        </span>
                       </button>
                     </DeviceSectionHeader>
                     <SectionCollapse collapsed={sectionCollapsed}>
@@ -1318,6 +1447,10 @@ export function ProjectsSection({
                             section.entries,
                             expandedDeviceSections.has(key),
                           );
+                          const collapsedEntries =
+                            sectionView.isOverflowing && !expandedDeviceSections.has(key)
+                              ? section.entries
+                              : undefined;
                           const sectionDialogueTarget = section.deviceId
                             ? { deviceId: section.deviceId, deviceName: name }
                             : null;
@@ -1339,12 +1472,20 @@ export function ProjectsSection({
                                   <SortableList
                                     items={sectionProjects}
                                     getId={getProjectId}
-                                    onReorder={handleReorder}
-                                    disabled={
-                                      !projectDragEnabled ||
-                                      (sectionView.isOverflowing &&
-                                        !expandedDeviceSections.has(key))
+                                    onReorder={(newOrder) =>
+                                      handleReorder(newOrder, {
+                                        visibleBefore: sectionProjects.map(getProjectId),
+                                        collapsedEntries,
+                                      })
                                     }
+                                    onReorderMove={(move: SortableReorderMove) =>
+                                      handleReorder(move.newOrderIds, {
+                                        visibleBefore: sectionProjects.map(getProjectId),
+                                        collapsedEntries,
+                                        move,
+                                      })
+                                    }
+                                    disabled={!projectDragEnabled}
                                     reducedMotion={reducedMotion}
                                     handle={MANUAL_PROJECT_SORT_HANDLE}
                                     filter={MANUAL_PROJECT_SORT_FILTER}
@@ -1405,18 +1546,22 @@ export function ProjectsSection({
       {taskListMode === 'inbox' && inboxSessions && (
         <TaskInbox
           now={inboxNow}
-          teammates={inboxTeammates}
           sessions={inboxSessions}
-          contentFiltered={sidebarContentFilterCount(filter) > 0}
+          contentFiltered={sidebarNarrowFilterCount(filter) > 0}
           isTeammateTask={isInboxTeammateTask}
-          priorityContext={priorityContext}
+          healthAlerts={inboxHealthAlerts}
+          onHealthAlertAction={onInboxHealthAlertAction}
+          onDismissHealthAlert={onDismissInboxHealthAlert}
+          healthAlertsDefaultExpanded={inboxHealthAlertsDefaultExpanded}
+          localUrgentSessionIds={inboxLocalUrgentSessionIds}
+          priorityContext={inboxPriorityContext ?? priorityContext}
           activeSessionId={activeSessionId}
           runningSessionIds={runningSessionIds}
           attachedSessionIds={attachedSessionIds}
-          notifications={notifications}
+          notifications={inboxPriorityContext?.attentionSessionIds ?? notifications}
           selectedSessionIds={selectedSessionIds}
           onSessionClick={onSessionClick}
-          onAction={onAction}
+          onAction={onInboxAction ?? onAction}
           onRename={onRename}
           onTogglePin={onTogglePin}
           onMoveSession={onMoveSession}
@@ -1459,6 +1604,7 @@ export function SessionGroupNode({
   parentSectionCollapsed,
   disableSessionCollapse,
   activeSessionId,
+  navigationActiveSessionId,
   runningSessionIds,
   attachedSessionIds,
   notifications,
@@ -1471,6 +1617,7 @@ export function SessionGroupNode({
   onMoveSession,
   projectOptions,
   onScheduleAction,
+  hideRemoteIcon = false,
   sessionVariant,
 }: {
   sessions: Session[];
@@ -1502,6 +1649,7 @@ export function SessionGroupNode({
   parentSectionCollapsed: boolean;
   disableSessionCollapse: boolean;
   activeSessionId?: string;
+  navigationActiveSessionId?: string | null;
   runningSessionIds: ReadonlySet<string>;
   attachedSessionIds: ReadonlySet<string>;
   notifications: ReadonlySet<string>;
@@ -1514,6 +1662,7 @@ export function SessionGroupNode({
   onMoveSession?: (id: string, target: SessionMoveTarget) => void;
   projectOptions?: readonly FolderPickerOption[];
   onScheduleAction: (group: AutomationSessionGroup, action: AutomationScheduleAction) => void;
+  hideRemoteIcon?: boolean;
   sessionVariant: 'text' | 'list';
 }) {
   const { t } = useTranslation();
@@ -1553,7 +1702,8 @@ export function SessionGroupNode({
           }
         }}
         className={cn(
-          'group flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full pl-3 pr-2',
+          'group flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full pl-3',
+          sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
           'text-sm font-normal text-[var(--sidebar-list-muted)]',
           'transition-colors hover:bg-sidebar-item-hover',
         )}
@@ -1581,43 +1731,62 @@ export function SessionGroupNode({
             className="shrink-0 text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100"
           />
         </div>
-        {/* 聚合状态与普通任务行保持同一右侧槽位；展开后由子任务行分别显示。 */}
-        {collapsed && lamp?.dotTone && (
-          <div className="ml-auto flex h-6 shrink-0 items-center justify-end">
-            <SidebarRightStatusIndicator kind={lamp.dotTone} isActive={false} />
-          </div>
-        )}
-        {/* 悬浮工具组:与 ProjectNode Header 同款——常态隐藏,hover 整行淡入。
-            新建(SquarePen)与项目行等位，右键菜单独立于新建与折叠操作。 */}
-        {onCreateDialogue && (
-          <div
-            className={cn(
-              'flex shrink-0 items-center gap-0.5',
-              'opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100',
-            )}
-          >
-            <Tip text={createDisabledReason ?? createLabel ?? t('ccAgent.sidebar.newDialogue')}>
-              <button
-                type="button"
-                aria-label={createDisabledReason ?? createLabel ?? t('ccAgent.sidebar.newDialogue')}
-                disabled={isCreateDisabled}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (!isCreateDisabled) onCreateDialogue();
-                }}
+        {/* 右侧状态槽与 ProjectNode / SessionItem 共用同一覆盖模式：静态下不给
+            新建按钮预先留白，保证绿/蓝/红点贴齐同一垂直列；悬停或聚焦新建按钮时
+            状态点淡出，由新建按钮原地替换。无新建按钮的分组（如自动化）只保留状态点。 */}
+        {onCreateDialogue ? (
+          <div className="group/slot relative ml-auto flex h-6 shrink-0 items-center justify-end">
+            <div className="grid h-6 grid-cols-[max-content] items-center justify-items-end">
+              {collapsed && lamp?.dotTone ? (
+                <div
+                  className={cn(
+                    'col-start-1 row-start-1 flex items-center gap-1',
+                    'transition-opacity duration-[var(--motion-fast)]',
+                    'group-hover:w-0 group-hover:overflow-hidden group-hover:opacity-0',
+                    'group-focus-within/slot:w-0 group-focus-within/slot:overflow-hidden group-focus-within/slot:opacity-0',
+                  )}
+                >
+                  <SidebarRightStatusIndicator kind={lamp.dotTone} isActive={false} />
+                </div>
+              ) : null}
+              <div
+                aria-hidden
+                className="invisible col-start-1 row-start-1 hidden h-6 items-center gap-0.5 group-hover:flex group-focus-within/slot:flex"
+              >
+                <span className="size-5 shrink-0" />
+              </div>
+              <div
                 onPointerDown={(e) => e.stopPropagation()}
                 onKeyDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
                 className={cn(
-                  'flex size-6 shrink-0 items-center justify-center rounded-full',
-                  'text-sidebar-action-icon hover:text-foreground',
-                  'hover:bg-sidebar-item-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                  'disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent',
+                  'absolute right-0 top-0 flex h-6 items-center gap-0.5',
+                  'pointer-events-none opacity-0 transition-opacity duration-[var(--motion-fast)]',
+                  'group-hover:pointer-events-auto group-hover:opacity-100',
+                  'focus-within:pointer-events-auto focus-within:opacity-100',
                 )}
               >
-                <SquarePen size={14} strokeWidth={2} />
-              </button>
-            </Tip>
+                <SidebarIconButton
+                  icon={SquarePen}
+                  label={createDisabledReason ?? createLabel ?? t('ccAgent.sidebar.newDialogue')}
+                  disabled={isCreateDisabled}
+                  onClick={onCreateDialogue}
+                  className={cn(
+                    'size-5 text-sidebar-action-icon hover:text-foreground [&>svg]:size-3.5',
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                    'disabled:cursor-not-allowed disabled:opacity-50',
+                  )}
+                />
+              </div>
+            </div>
           </div>
+        ) : (
+          collapsed &&
+          lamp?.dotTone && (
+            <div className="ml-auto flex h-6 shrink-0 items-center justify-end">
+              <SidebarRightStatusIndicator kind={lamp.dotTone} isActive={false} />
+            </div>
+          )
         )}
       </div>
       {/* 组内会话:与 ProjectNode 的会话区同款容器(gap / pt)
@@ -1627,6 +1796,7 @@ export function SessionGroupNode({
           <SessionEntryList
             sessions={sessions}
             activeSessionId={activeSessionId}
+            navigationActiveSessionId={navigationActiveSessionId}
             runningSessionIds={runningSessionIds}
             attachedSessionIds={attachedSessionIds}
             notifications={notifications}
@@ -1644,6 +1814,7 @@ export function SessionGroupNode({
             disableCollapse={disableSessionCollapse}
             foldExemptSessionIds={foldExemptSessionIds}
             sectionCollapsed={parentSectionCollapsed || collapsed}
+            hideRemoteIcon={hideRemoteIcon}
             sessionVariant={sessionVariant}
           />
         </div>

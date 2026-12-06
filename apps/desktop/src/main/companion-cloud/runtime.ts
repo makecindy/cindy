@@ -4,8 +4,13 @@
  * transient failures are retried; rejected profile sources are surfaced without replaying writes.
  */
 import type { DeliverToCanonical } from './directRoom.js';
+import { isMissingBotModelError } from '../../shared/ipc-errors.js';
 import { randomUUID } from 'node:crypto';
-import { COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES, COMPANION_CLOUD_SKILL_SOURCE_VERSION, type CompanionOversizedSkill } from '@cindy/device-link';
+import {
+  COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES, COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_SKILL_SOURCE_VERSION,
+  COMPANION_CLOUD_STORE_READ_VERSION, COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION, type CompanionOversizedSkill,
+  isCloudDeviceId,
+} from '@cindy/device-link';
 import { parseBotSkillFile } from '../maker-ipc/botSkillStore.js';
 import { correctedProfile, profileRepairFields, profileRepairVersion, CompanionProfileRepairError, type ProfileCorrection } from './profileRepair.js';
 import type {
@@ -18,6 +23,7 @@ import type {
   CompanionCloudActionResult,
   CompanionHomeChoices,
   CompanionSwitchOptions,
+  CompanionTakeOverOptions,
   CompanionTranscriptPage,
   CompanionTransferTarget,
 } from '../../shared/companionCloud.js';
@@ -35,15 +41,17 @@ import { importCloudHistory } from './materialize.js';
 import type { CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, isUnreachable, type CompanionApi, type CompanionLog } from './types.js';
 import { createCompanionStore, readCompanionRestoreValue, readPreference, type CompanionStoreTransfer } from './store.js';
-import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, type CompanionPreferenceValue } from './uploader.js';
+import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, type CompanionPreferenceValue } from './uploader.js';
 
-/** Electron/database side of the feature, wired in register.ts. */
+/** Local platform and database ports of the cloud companion runtime. */
 export interface CompanionCloudHost {
   /** Archive only a confirmed retired copy while retaining local history. */
   retireLocalCopy?: (botId: string, current: () => boolean) => Promise<void>;
   homes: CompanionHomeRegistry;
   openState: (endpoint: string, humanActorId: string, current: () => boolean) => CompanionCloudState;
   readValues: (botId: string, scope?: 'skills') => Promise<CompanionPreferenceValue[]>;
+  /** A read-only existence check used when displaying Cloud Cindy as a destination. */
+  hasProjectAutomations?: (botId: string) => Promise<boolean>;
   /** Read-only merge preflight: profiles (any status), task links and home files count as data.
    * Only an explicit false proves absence; missing capability/errors must never allow retirement. */
   hasLocalData?: (botId: string) => Promise<boolean>;
@@ -70,13 +78,15 @@ export interface CompanionCloudHost {
   listDevices?: () => Promise<DeviceLinkDeviceView[]>;
   /** Does that computer's Cindy support cloud companions (`maker:companion-cloud:caps`)? */
   probeCompanionCloud?: (deviceId: string) => Promise<boolean>;
+  receiveCompanionVersion?: (deviceId: string) => Promise<number>;
   /**
    * Ask a companion's home on another computer (device-link): its cloud-companion version (0 when
    * it cannot be reached), the computers it can hand the companion to, and the hand-over itself.
    */
   homeLink?: {
     version: (deviceId: string) => Promise<number>;
-    targets: (deviceId: string) => Promise<CompanionTransferTarget[]>;
+    receiveVersion?: (deviceId: string) => Promise<number>;
+    targets: (deviceId: string, botId?: string) => Promise<CompanionTransferTarget[]>;
     handOver: (deviceId: string, botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
     /** Ask the kept Cindy's home to merge the other copies into it. */
     merge?: (deviceId: string, keepBotId: string, fromBotIds: string[]) => Promise<CompanionMergeResult>;
@@ -96,8 +106,8 @@ export interface CompanionCloudHost {
 export interface CompanionCloudBot { botId: string; actorId: string; name: string }
 /** Live actor record owned by chatServer.ts; home changes are written back in place. */
 export interface CompanionRuntimeActor {
-  id: string; kind: string; externalId: string; name: string; avatar?: string | null; homeDeviceId?: string | null;
-  /** Retired in the cloud (deleted on its home); ignored everywhere. */
+  id: string; kind: string; externalId: string; name: string; avatar?: string | null; avatarSource?: string | null; homeDeviceId?: string | null;
+  /** Disabled in the cloud after deletion or merge. */
   disabled?: boolean;
 }
 
@@ -113,12 +123,15 @@ export interface CompanionCloudRuntime {
   syncNow: () => Promise<void>;
   /** Demote local copies homed elsewhere and materialize companions handed to this computer. */
   reconcile: (localProfiles: Array<{ id: string; status: string }>) => Promise<void>;
-  takeOver: (botId: string, correction?: ProfileCorrection & { actorId: string; home: string | null }) => Promise<CompanionCloudActionResult>;
+  takeOver: (
+    botId: string,
+    options?: CompanionTakeOverOptions | (ProfileCorrection & { actorId: string; home: string | null }),
+  ) => Promise<CompanionCloudActionResult>;
   repairProfile: (botId: string, request: CompanionProfileRepairRequest) => Promise<CompanionProfileRepairResult>;
   transfer: (botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
-  transferTargets: () => Promise<CompanionTransferTarget[]>;
+  transferTargets: (botId?: string) => Promise<CompanionTransferTarget[]>;
   /** Where the companion can move, seen from this computer (any computer, not only its home). */
-  homeChoices: (botId: string) => Promise<CompanionHomeChoices>;
+  homeChoices: (botId: string, includeProjectNotice?: boolean) => Promise<CompanionHomeChoices>;
   /** Move the companion to `targetDeviceId` from any computer: hand over here, ask its home, or take over. */
   switchHome: (botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
   transcript: (botId: string, before?: string) => Promise<CompanionTranscriptPage>;
@@ -135,11 +148,14 @@ export interface CompanionCloudRuntime {
   /** What the last move to this computer could not keep of the companion's setup, until dismissed. */
   arrivalNotices: (botId: string) => CompanionArrivalNotice[];
   profileFailure: (botId: string) => BotProfileSourceFailure | undefined;
+  needsModelSetup: (botId: string) => boolean;
   dismissArrivalNotices: (botId: string) => void;
   /** One of the files in the companion's room, brought to this computer. */
   attachment: (botId: string, mediaId: string) => Promise<CompanionHistoryAttachment>;
   /** The companion was deleted on its home (this computer): retire its cloud actor (retried until it succeeds). */
   retire: (botId: string) => Promise<void>;
+  /** Explicit deletion on the current, confirmed home. A conflict leaves the actor live. */
+  retireHere: (botId: string, expectedActorId: string) => Promise<boolean>;
   /** Demoted here, or homed on this device but owned by another Cindy installation. */
   isShadowed: (botId: string) => boolean;
   /** This installation is confirmed to run the companion (always true without an install guard). */
@@ -156,6 +172,13 @@ export interface CompanionCloudRuntime {
  */
 export const COMPANION_INSTALL_KEY = 'companion.install.v1';
 const INSTALL_RECHECK_MS = 2 * 60_000;
+
+const companionDeletionKey = (actorId: string) => `companion.deleted.v1:${actorId}`;
+
+export async function hasCompanionDeletionMarker(api: CompanionApi, actorId: string): Promise<boolean> {
+  // Read as the account owner. The server no longer accepts a disabled actor as the caller.
+  return (await readPreference(api, undefined, companionDeletionKey(actorId)))?.value === actorId;
+}
 
 type TakeOverFailureStage = 'actor-lookup' | 'profile-check' | 'home-cas' | 'local-demotion' | 'install-claim' | 'local-restore';
 
@@ -189,6 +212,7 @@ function actionFailure(error: unknown, fallback: 'FAILED' | 'OFFLINE' = 'FAILED'
   if (error instanceof CompanionProfileRepairError) return { ok: false, code: 'FAILED', profileRepairError: error.reason };
   if (error instanceof BotProfileSourceTooLong) return { ok: false, code: 'FAILED', profileFailure: error.failure };
   if (error instanceof CompanionIdentityConflict) return { ok: false, code: 'LOCAL_CINDY_CONFLICT' };
+  if (error instanceof Error && error.message === 'PROFILE_SNAPSHOT_MISSING') return { ok: false, code: 'PROFILE_SNAPSHOT_MISSING' };
   const conflict = chatRejection(error, 409, 'HOME_DEVICE_CONFLICT');
   if (conflict) return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: typeof conflict.homeDeviceId === 'string' ? conflict.homeDeviceId : null };
   return { ok: false, code: isUnreachable(error) ? 'OFFLINE' : fallback };
@@ -200,19 +224,6 @@ const TRANSCRIPT_CACHE_MS = 5 * 60_000;
 /** How long a companion's profile snapshot answers "is this a copy of Cindy". */
 const PROFILE_CACHE_MS = 5 * 60_000;
 
-/** Home versions that accept a hand-over request from another computer (device-link caps). */
-const REMOTE_HAND_OVER_VERSION = 2;
-/**
- * Targets that also read the companion store when taking over (device-link caps). Older targets
- * still refuse values only the store holds; a computer taking over itself reads the store directly.
- */
-const COMPANION_CLOUD_STORE_READ_VERSION = 3;
-/**
- * Targets that run a V2 teammate (a project with rules, automations and project memory). An older
- * computer is listed as outdated but can still take one (2026-11-10 owner): it runs there as before,
- * with the chat history; the project rules and automations apply again back on a newer computer.
- */
-const COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION = 4;
 /** How long a move waits for the companion to finish its turn (the device-link budget is larger). */
 export const COMPANION_BUSY_WAIT_MS = 4 * 60_000;
 /** After asking the turn to stop, how long it may take to settle. */
@@ -265,6 +276,8 @@ export function startCompanionCloud(input: {
   store?: { enabled: () => boolean; transfer?: CompanionStoreTransfer };
   log?: CompanionLog;
   uploadIntervalMs?: number;
+  /** A Host can verify permanent deletion and clean its archived copy. */
+  onRetiredCopy?: (actor: CompanionRuntimeActor) => void;
   mirrorIntervalMs?: number;
   /** Run a first pass shortly after start (default). Harnesses drive passes explicitly. */
   initialKick?: boolean;
@@ -275,26 +288,38 @@ export function startCompanionCloud(input: {
   const roomName = (botId: string) => input.bots().find(bot => bot.botId === botId)?.name ?? '';
   const store = input.store ? createCompanionStore(input.api, input.store) : undefined;
   const uploader = createCompanionUploader({ api: input.api, state, log: input.log, store,
-    readValues: async (botId, actorId) => resolveCompanionSkillFiles(await input.host.readValues(botId), {
-      known: sha256 => state.bot(botId)?.skillFileMedia?.[sha256],
-      gaps: state.bot(botId)?.skillFileGaps ?? {},
-      ...(input.media ? { upload: async file => {
-        const roomId = await mirror.ensureRoom(botId, actorId, roomName(botId));
-        // As the owner: a room file with no message is readable only by whoever uploaded it.
-        const [block] = await input.media!.upload(roomId, `skill-file:${file.sha256}`, [{ id: file.sha256, name: file.name, category: 'file',
-          mimeType: 'application/octet-stream', size: file.size, url: null, path: file.path }], input.humanActorId);
-        if (!block?.mediaId) throw new Error('ATTACHMENT_UNAVAILABLE');
-        return block.mediaId;
-      } } : {}),
-      retain: (media, gaps, preserveExisting) => {
-        const known = state.bot(botId);
-        const nextMedia = preserveExisting ? { ...known?.skillFileMedia, ...media } : media;
-        const nextGaps = preserveExisting ? known?.skillFileGaps ?? {} : gaps;
-        if (canonicalJson([nextMedia, nextGaps]) === canonicalJson([known?.skillFileMedia ?? {}, known?.skillFileGaps ?? {}])) return;
-        state.update(botId, actorId, entry => { entry.skillFileMedia = nextMedia; entry.skillFileGaps = nextGaps; });
-      },
-      ...(input.log ? { log: input.log } : {}),
-    }),
+    readValues: async (botId, actorId) => {
+      const localValues = await input.host.readValues(botId);
+      const entry = state.bot(botId);
+      const blocked = new Set(entry?.actorId === actorId ? entry.restoreBlockedKeys : undefined);
+      // Skip protected attachments before the resolver can send their stale files to room storage.
+      const blockedFiles = [...blocked].filter(key => key.startsWith(COMPANION_SKILL_FILES_PREFIX));
+      return resolveCompanionSkillFiles(localValues.filter(value => !blocked.has(value.key)), {
+        known: sha256 => state.bot(botId)?.skillFileMedia?.[sha256],
+        gaps: state.bot(botId)?.skillFileGaps ?? {},
+        ...(input.media ? { upload: async file => {
+          const roomId = await mirror.ensureRoom(botId, actorId, roomName(botId));
+          // As the owner: a room file with no message is readable only by whoever uploaded it.
+          const [block] = await input.media!.upload(roomId, `skill-file:${file.sha256}`, [{ id: file.sha256, name: file.name, category: 'file',
+            mimeType: 'application/octet-stream', size: file.size, url: null, path: file.path }], input.humanActorId);
+          if (!block?.mediaId) throw new Error('ATTACHMENT_UNAVAILABLE');
+          return block.mediaId;
+        } } : {}),
+        retain: (media, gaps, preserveExisting) => {
+          const known = state.bot(botId);
+          const nextMedia = preserveExisting || blockedFiles.length ? { ...known?.skillFileMedia, ...media } : media;
+          const nextGaps = preserveExisting ? known?.skillFileGaps ?? {} : { ...gaps };
+          if (!preserveExisting) for (const key of blockedFiles) {
+            const slug = key.slice(COMPANION_SKILL_FILES_PREFIX.length);
+            const gap = known?.skillFileGaps?.[slug];
+            if (gap) nextGaps[slug] = gap;
+          }
+          if (canonicalJson([nextMedia, nextGaps]) === canonicalJson([known?.skillFileMedia ?? {}, known?.skillFileGaps ?? {}])) return;
+          state.update(botId, actorId, entry => { entry.skillFileMedia = nextMedia; entry.skillFileGaps = nextGaps; });
+        },
+        ...(input.log ? { log: input.log } : {}),
+      });
+    },
     confirmHome: async (_botId, actorId) => {
       const actors = await input.api<CompanionRuntimeActor[]>('/actors');
       return actors.find(actor => actor.id === actorId)?.homeDeviceId === input.selfDeviceId;
@@ -352,6 +377,7 @@ export function startCompanionCloud(input: {
     let queued: Only;
     let kicked: Only;
     let debounce: ReturnType<typeof setTimeout> | undefined;
+    let urgent = false;
     const hold = (work: Promise<unknown>): Promise<void> => {
       busy = work.then(() => undefined, () => undefined).finally(() => {
         busy = undefined;
@@ -376,13 +402,20 @@ export function startCompanionCloud(input: {
         void hold(result);
         return result;
       },
-      kick(botId?: string) {
+      kick(botId?: string, delayMs?: number) {
         kicked = union(kicked, botId === undefined ? null : new Set([botId]));
+        const nextUrgent = delayMs === 0;
+        if (urgent && !nextUrgent && debounce) return;
+        urgent = nextUrgent;
         clearTimeout(debounce);
-        debounce = setTimeout(() => { const only = kicked ?? null; kicked = undefined; void fire(only); }, debounceMs);
+        debounce = setTimeout(() => {
+          debounce = undefined; urgent = false;
+          const only = kicked ?? null; kicked = undefined;
+          void fire(only);
+        }, delayMs ?? debounceMs);
         debounce.unref?.();
       },
-      dispose() { clearInterval(interval); clearTimeout(debounce); },
+      dispose() { clearInterval(interval); clearTimeout(debounce); debounce = undefined; urgent = false; },
     };
   }
 
@@ -490,6 +523,7 @@ export function startCompanionCloud(input: {
   const materializing = new Map<string, Promise<CompanionMaterializeResult>>();
   const autoRetryAt = new Map<string, number>();
   const autoPending = new Set<string>();
+  const missingModelActors = new Map<string, string>();
   const identityConflicts = new Map<string, { actorId: string; conflictingBotId: string }>();
   const profileFailures = new Map<string, { actorId: string; failure: BotProfileSourceFailure }>();
   const repairDrafts = new Map<string, { token: string; actorId: string; home: string | null; version: string }>();
@@ -565,14 +599,21 @@ export function startCompanionCloud(input: {
     return read;
   }
 
-  function materialize(actor: CompanionRuntimeActor, correction?: ProfileCorrection): Promise<CompanionMaterializeResult> {
+  function materialize(
+    actor: CompanionRuntimeActor,
+    correction?: ProfileCorrection,
+    options?: { allowMissingProfile?: boolean; resilient?: boolean },
+  ): Promise<CompanionMaterializeResult> {
     const materializer = input.host.materializer;
     if (!materializer) return Promise.reject(new Error('MATERIALIZE_UNAVAILABLE'));
     const botId = actor.externalId;
     const actorId = actor.id;
     const pending = materializing.get(botId);
-    if (pending) return pending;
+    if (pending && !options?.resilient && !options?.allowMissingProfile) return pending;
     const run = (async () => {
+      if (pending) {
+        try { return await pending; } catch { /* explicit resilient retry proceeds below */ }
+      }
       // Home CAS confirms ownership, but does not refresh the cached avatar. Read the
       // current actor before restoring; once materialized, reconcile will not replay it.
       fence.assertCurrent();
@@ -582,7 +623,10 @@ export function startCompanionCloud(input: {
       const fresh = actors.find(value => value.id === actorId && value.externalId === botId && value.kind === 'bot' && !value.disabled);
       if (current?.id !== actorId || current.homeDeviceId !== input.selfDeviceId
         || !fresh || fresh.homeDeviceId !== input.selfDeviceId) throw new Error('COMPANION_CHANGED');
-      return materializeCompanion({ api: input.api, store, state, log: input.log, fence, correction, onDemoted: publish, host: {
+      return materializeCompanion({ api: input.api, store, state, log: input.log, fence, correction,
+        ...(options?.allowMissingProfile ? { allowMissingProfile: true } : {}),
+        ...(options?.resilient ? { resilient: true } : {}),
+        onDemoted: publish, host: {
         ...materializer, latestRows: input.host.latestRows,
         ...(correction && materializer.backupProfileSource ? { backupProfileSource: async (id: string, value: unknown, writeFence: CompanionWriteFence) => {
           const pending = state.bot(id)?.profileCorrection;
@@ -611,7 +655,7 @@ export function startCompanionCloud(input: {
         }
         return result;
       })
-      .finally(() => { materializing.delete(botId); });
+      .finally(() => { if (materializing.get(botId) === run) materializing.delete(botId); });
     materializing.set(botId, run);
     return run;
   }
@@ -653,7 +697,14 @@ export function startCompanionCloud(input: {
     void claimInstall(actor, 'check', backgroundIdentityApi).then(owner => {
       // Handed here before this computer ever saw the move: take the existing copy over.
       if (owner === 'handed' && input.host.materializer) scheduleAuto(actor);
-      if (owner !== known?.owner) { publish(); uploads.kick(actor.externalId); mirrors.kick(actor.externalId); }
+      if (owner !== known?.owner) {
+        publish();
+        const needsInitialProfile = owner === 'mine' && input.initialKick !== false
+          && !state.bot(actor.externalId)?.prefs[COMPANION_PROFILE_KEY]
+          && !state.bot(actor.externalId)?.stored?.[COMPANION_PROFILE_KEY];
+        uploads.kick(actor.externalId, needsInitialProfile ? 0 : undefined);
+        mirrors.kick(actor.externalId);
+      }
     }, error => {
       const deferred = input.backgroundIdentity?.isDeferred(error) === true;
       if (installs.get(actor.externalId) === checking) {
@@ -714,11 +765,25 @@ export function startCompanionCloud(input: {
       return materialize(actor, correction);
     })().then(result => {
       autoRetryAt.delete(botId);
+      missingModelActors.delete(botId);
       profileFailures.delete(botId);
       input.log?.info?.('Companion moved to this computer', { actorId: actor.id, created: result.created, inserted: result.inserted, rebuild: result.rebuild });
       publish(); mirrors.kick(botId); uploads.kick(botId);
     }, error => {
       autoRetryAt.set(botId, Date.now() + AUTO_RETRY_MS);
+      const current = actorOf(botId);
+      if (live() && current?.id === actorId && current.homeDeviceId === input.selfDeviceId) {
+        if (isMissingBotModelError(error) && state.isDemoted(botId) && installOwner(botId) === 'mine') {
+          if (missingModelActors.get(botId) !== actorId) {
+            profileFailures.delete(botId);
+            missingModelActors.set(botId, actorId);
+            input.log?.warn('Companion take-over waiting for a local model', { actorId });
+            publish();
+          }
+          return;
+        }
+        if (missingModelActors.delete(botId)) publish();
+      }
       if (recordProfileFailure(actor, actorId, error)) return;
       if (error instanceof CompanionIdentityConflict) {
         const previous = identityConflicts.get(botId);
@@ -749,12 +814,20 @@ export function startCompanionCloud(input: {
     await retireActor(actor, mode);
   }
 
-  async function retireActor(actor: CompanionRuntimeActor, mode: 'foreground' | 'background') {
+  async function retireActor(actor: CompanionRuntimeActor, mode: 'foreground' | 'background', demoteLocal = false) {
     const api = mode === 'background' ? backgroundIdentityApi : input.api;
+    const key = companionDeletionKey(actor.id);
+    // Write the owner-scoped intent before the home CAS. It is safe to repeat the
+    // same operation after a lost response. An intent alone never authorizes cleanup.
+    await api('/preferences', 'POST', { operationId: key, key, expectedRevision: 0, value: actor.id }).catch(async error => {
+      if (!chatRejection(error, 409, 'REVISION_CONFLICT') || !await hasCompanionDeletionMarker(api, actor.id)) throw error;
+    });
+    fence.assertCurrent();
     // Compare-and-set on the home: if another computer took the companion over meanwhile, this
-    // was only a copy, and deleting it never retires the companion itself.
+    // was only a copy. Clear the home in the same write that disables the actor so a later
+    // merge (which leaves the home intact) cannot complete an abandoned deletion intent.
     try {
-      await api(`/actors/${actor.id}`, 'PATCH', { disabled: true, homeDeviceId: input.selfDeviceId, expectedHomeDeviceId: input.selfDeviceId });
+      await api(`/actors/${actor.id}`, 'PATCH', { disabled: true, homeDeviceId: null, expectedHomeDeviceId: input.selfDeviceId });
     } catch (error) {
       const conflict = chatRejection(error, 409, 'HOME_DEVICE_CONFLICT');
       if (!conflict) throw error;
@@ -762,16 +835,23 @@ export function startCompanionCloud(input: {
       state.update(actor.externalId, actor.id, entry => { delete entry.retirePending; });
       void (mode === 'background' ? input.refresh : refreshForeground)?.().catch(() => undefined);
       publish();
-      return;
+      return false;
     }
     actor.disabled = true;
-    state.update(actor.externalId, actor.id, entry => { delete entry.retirePending; });
+    actor.homeDeviceId = null;
+    state.update(actor.externalId, actor.id, entry => {
+      delete entry.retirePending;
+      if (demoteLocal) entry.demoted = true;
+    });
     publish();
+    return true;
   }
+
+  class MissingRunnableCopy extends Error {}
 
   async function flush(botId: string, options: { preferencesOnly?: boolean; validateValues?: (values: CompanionPreferenceValue[]) => void } = {}) {
     const bot = pick(null).find(candidate => candidate.botId === botId);
-    if (!bot) throw new Error('NOT_HOME');
+    if (!bot) throw new MissingRunnableCopy('NOT_HOME');
     // Reject a known-incompatible target before cloud I/O. The upload checks again for edits during the drain.
     options.validateValues?.(await input.host.readValues(botId, 'skills'));
     // The whole conversation backlog first: the old copy stops mirroring once demoted, and a long
@@ -844,7 +924,7 @@ export function startCompanionCloud(input: {
     const link = input.host.homeLink;
     if (!link?.flush) return { ok: true };
     const version = await link.version(home).catch(() => 0);
-    if (version < REMOTE_HAND_OVER_VERSION) return { ok: true };
+    if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { ok: true };
     try { return await link.flush(home, actor.externalId); }
     catch (error) { return actionFailure(error, 'OFFLINE'); }
   }
@@ -868,7 +948,8 @@ export function startCompanionCloud(input: {
 
   // Legacy hosts assume v4 when the probe is absent or succeeds, and 0 when it fails.
   async function targetVersion(deviceId: string): Promise<number> {
-    if (input.host.homeLink) return input.host.homeLink.version(deviceId).catch(() => 0);
+    if (input.host.receiveCompanionVersion) return input.host.receiveCompanionVersion(deviceId).catch(() => 0);
+    if (input.host.homeLink) return (input.host.homeLink.receiveVersion ?? input.host.homeLink.version)(deviceId).catch(() => 0);
     const probe = input.host.probeCompanionCloud;
     if (!probe) return COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION;
     return (await probe(deviceId).catch(() => false)) ? COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION : 0;
@@ -890,6 +971,9 @@ export function startCompanionCloud(input: {
     }
     catch (error) {
       input.log?.warn('Companion hand-over stopped: sync did not finish', { actorId: actor.id, code: errorCode(error) });
+      if (error instanceof MissingRunnableCopy && actorOf(actor.externalId)?.homeDeviceId === input.selfDeviceId) {
+        return { ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' };
+      }
       if (error instanceof SkillTargetOutdated) return { ok: false, code: 'SKILL_TARGET_OUTDATED', oversizedSkill: error.skill };
       return error instanceof BotProfileSourceTooLong ? actionFailure(error) : syncFailure(error);
     }
@@ -899,7 +983,8 @@ export function startCompanionCloud(input: {
       await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: targetDeviceId, expectedHomeDeviceId: input.selfDeviceId });
     } catch (error) {
       const failure = homeActionFailure('transfer', actor.externalId, error);
-      if (!failure.ok && failure.code === 'HOME_CONFLICT') await refreshForeground?.().catch(() => undefined);
+      // The compare-and-set might have committed even when no reply was received.
+      await refreshForeground?.().catch(() => undefined);
       return failure;
     }
     actor.homeDeviceId = targetDeviceId;
@@ -922,6 +1007,11 @@ export function startCompanionCloud(input: {
       for (const actor of input.actors?.() ?? []) {
         if (actor.kind !== 'bot') continue;
         const botId = actor.externalId;
+        const waitingActor = missingModelActors.get(botId);
+        if (waitingActor && (waitingActor !== actor.id || actor.disabled || actor.homeDeviceId !== self)) {
+          missingModelActors.delete(botId);
+          autoRetryAt.delete(botId);
+        }
         const failure = profileFailures.get(botId);
         if (failure && (failure.actorId !== actor.id || actor.disabled || actor.homeDeviceId !== self)) {
           profileFailures.delete(botId);
@@ -929,6 +1019,10 @@ export function startCompanionCloud(input: {
         }
         const local = localProfiles.find(profile => profile.id === botId);
         let entry = state.bot(botId);
+        // On Host a disabled actor may only claim its known local copy. Never
+        // rebind that profile to a disabled actor that reused its external ID.
+        if (actor.disabled && input.onRetiredCopy && (entry?.actorId !== actor.id || actorOf(botId)
+          || autoPending.has(botId) || materializing.has(botId) || repairing.has(botId))) continue;
         // A local id may now refer to a different cloud actor. In particular, an old
         // retirement must never disable that replacement (state.update uses the same boundary).
         if (entry && entry.actorId !== actor.id) entry = state.update(botId, actor.id, () => undefined);
@@ -938,19 +1032,29 @@ export function startCompanionCloud(input: {
         if (actor.disabled) {
           identityConflicts.delete(botId);
           if (entry?.retirePending) state.update(botId, actor.id, next => { delete next.retirePending; });
-          // Deleted on its main computer (perhaps while this one was offline): a copy here is no
-          // longer the companion, so it is hidden and stopped like any other old copy.
+          // A deleted or merged companion is hidden and stopped here, and the
+          // local profile is archived even when there is no proof of deletion.
           if (local && local.status !== 'deleting' && !entry?.demoted) {
             state.update(botId, actor.id, next => { next.demoted = true; });
-            input.log?.info?.('Companion was deleted on its main computer; local copy demoted', { actorId: actor.id });
+            input.log?.info?.('Companion was disabled in the cloud; local copy demoted', { actorId: actor.id });
           }
           // Also handle already-demoted copies from older clients. A live remote home alone
           // is never evidence of deletion. Failed writes are retried on the next reconcile.
           if (local && local.status !== 'deleting' && local.status !== 'archived' && input.host.retireLocalCopy) {
-            try { await input.host.retireLocalCopy(botId, live); }
-            catch (error) { input.log?.warn('Retired companion copy will retry', { code: errorCode(error) }); }
+            const warning = `archive:${actor.id}`;
+            try {
+              await input.host.retireLocalCopy(botId, live);
+              autoRetryAt.delete(warning);
+            } catch (error) {
+              const now = Date.now();
+              if (live() && now >= (autoRetryAt.get(warning) ?? 0)) {
+                autoRetryAt.set(warning, now + AUTO_RETRY_MS);
+                input.log?.warn('Retired companion copy will retry', { code: errorCode(error) });
+              }
+            }
             if (!live()) return;
           }
+          if (actor.homeDeviceId === null && local && local.status !== 'deleting') input.onRetiredCopy?.(actor);
           continue;
         }
         if (entry?.retirePending && actor.homeDeviceId !== self) {
@@ -1019,7 +1123,12 @@ export function startCompanionCloud(input: {
       finally { repairing.delete(botId); }
     },
 
-    async takeOver(botId, correction) {
+    async takeOver(botId, optionsOrCorrection) {
+      type TakeOverCorrection = ProfileCorrection & { actorId: string; home: string | null };
+      let correction: TakeOverCorrection | undefined = optionsOrCorrection && 'actorId' in optionsOrCorrection && 'values' in optionsOrCorrection
+        ? optionsOrCorrection : undefined;
+      const allowMissingProfileOption = !correction && !!optionsOrCorrection
+        && 'allowMissingProfile' in optionsOrCorrection && optionsOrCorrection.allowMissingProfile === true;
       if (repairing.has(botId) && !correction) return { ok: false, code: 'BUSY' };
       const self = input.selfDeviceId;
       if (!self || !live() || !input.host.materializer) return { ok: false, code: 'NOT_ENABLED' };
@@ -1044,13 +1153,26 @@ export function startCompanionCloud(input: {
         if (!current || current.disabled || current.id !== correction.actorId
           || (current.homeDeviceId ?? null) !== correction.home) throw new CompanionProfileRepairError('changed');
       };
-      // Never move the home before the companion's profile snapshot is in the cloud: without it
-      // this copy could not be built, and the old home would already be demoted.
+      // Never move another computer's home before the profile snapshot is in the cloud unless the
+      // owner explicitly confirmed continuing from default profile data; on the same device
+      // (e.g. OS reinstall), recover immediately so a wiped home never deadlocks.
+      let missingProfileFallback = false;
       try {
         assertRepairHome();
-        const profile = await checkProfileSources(actor, correction);
-        await assertCompanionIdentity(input.host.materializer, actor.externalId,
-          (profile as { templateId?: unknown }).templateId, fence);
+        let templateId: unknown;
+        try {
+          const profile = await checkProfileSources(actor, correction);
+          templateId = (profile as { templateId?: unknown }).templateId;
+        } catch (error) {
+          if (!correction && error instanceof Error && error.message === 'PROFILE_SNAPSHOT_MISSING'
+            && (actor.homeDeviceId === self || allowMissingProfileOption)) {
+            missingProfileFallback = true;
+            templateId = isCindyCompanion(actor.externalId, null) ? 'cindy' : undefined;
+          } else {
+            throw error;
+          }
+        }
+        await assertCompanionIdentity(input.host.materializer, actor.externalId, templateId, fence);
         assertRepairHome();
         identityConflicts.delete(actor.externalId);
       } catch (error) {
@@ -1090,26 +1212,36 @@ export function startCompanionCloud(input: {
               && canonicalJson(previous.values) === canonicalJson(accepted.values) && previous.backedUp ? { backedUp: true } : {}) };
           });
         }
-        await materialize(actor, correction);
+        await materialize(actor, correction, { allowMissingProfile: missingProfileFallback, resilient: true });
         identityConflicts.delete(actor.externalId);
         profileFailures.delete(actor.externalId);
+        missingModelActors.delete(actor.externalId);
         autoRetryAt.delete(actor.externalId);
       } catch (error) {
         recordProfileFailure(actor, actorId, error);
         publish();
         return homeActionFailure('takeOver', botId, error, { stage });
       }
-      publish(); mirrors.kick(actor.externalId); uploads.kick(actor.externalId);
+      publish(); mirrors.kick(actor.externalId);
+      uploads.kick(actor.externalId, missingProfileFallback && input.initialKick !== false ? 0 : undefined);
       return { ok: true };
     },
 
-    async transferTargets() {
+    async transferTargets(botId) {
       const devices = (await input.host.listDevices?.().catch(() => []) ?? []).filter(isCompanionTransferTarget);
       // Older Cindy versions cannot take a companion over: never strand one there. One that takes
       // companions but not V2 teammates is listed as outdated, so the owner knows what moving there means.
       const versions = await Promise.all(devices.map(device => targetVersion(device.deviceId)));
+      const homeHere = () => !!input.selfDeviceId && live() && botId !== undefined && actorOf(botId)?.homeDeviceId === input.selfDeviceId;
+      const cloudCanRunPlans = (deviceId: string, index: number) => isCloudDeviceId(deviceId)
+        && versions[index]! >= COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION;
+      const hasProjectAutomations = botId !== undefined && homeHere()
+        && devices.some((device, index) => cloudCanRunPlans(device.deviceId, index))
+        && await input.host.hasProjectAutomations?.(botId).catch(() => false);
+      const showNotice = hasProjectAutomations && homeHere();
       return devices.flatMap((device, index) => versions[index]! < 1 ? [] : [{ deviceId: device.deviceId, name: device.name, online: device.online,
-        ...(versions[index]! < COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION ? { outdated: true } : {}) }]);
+        ...(versions[index]! < COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION ? { outdated: true } : {}),
+        ...(showNotice && cloudCanRunPlans(device.deviceId, index) ? { projectAutomationNotice: true as const } : {}) }]);
     },
 
     async transfer(botId, targetDeviceId, options) {
@@ -1131,7 +1263,7 @@ export function startCompanionCloud(input: {
       return mirrors.exclusive(() => uploads.exclusive(() => handOver(actor, targetDeviceId, targetVersionNow)));
     },
 
-    async homeChoices(botId) {
+    async homeChoices(botId, includeProjectNotice = true) {
       const self = input.selfDeviceId;
       const actor = actorOf(botId);
       const home = actor?.homeDeviceId ?? null;
@@ -1139,7 +1271,8 @@ export function startCompanionCloud(input: {
       if (!actor) return { homeDeviceId: null, mode: 'unavailable', reason: 'NOT_FOUND', targets: [] };
       const devices = await input.host.listDevices?.().catch(() => []) ?? [];
       const homeName = (home && devices.find(device => device.deviceId === home)?.name) || '';
-      if (home === self) return { homeDeviceId: home, homeName, mode: 'local', targets: await runtime.transferTargets() };
+      const noticeBotId = includeProjectNotice ? botId : undefined;
+      if (home === self) return { homeDeviceId: home, homeName, mode: 'local', targets: await runtime.transferTargets(noticeBotId) };
       const selfDevice = devices.find(device => device.deviceId === self);
       const here: CompanionTransferTarget = { deviceId: self, name: selfDevice?.name ?? '', online: true, isSelf: true };
       const homeDevice = home ? devices.find(device => device.deviceId === home) : undefined;
@@ -1147,9 +1280,9 @@ export function startCompanionCloud(input: {
       const version = home && homeDevice?.online && input.host.homeLink
         ? await input.host.homeLink.version(home).catch(() => 0) : 0;
       if (!home || version === 0) return { homeDeviceId: home, homeName, mode: 'takeOver', targets: [here] };
-      if (version < REMOTE_HAND_OVER_VERSION) return { homeDeviceId: home, homeName, mode: 'unavailable', reason: 'HOME_OUTDATED', targets: [] };
+      if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { homeDeviceId: home, homeName, mode: 'unavailable', reason: 'HOME_OUTDATED', targets: [] };
       // The home's own view: it decides which computers can receive the companion (this one included).
-      const targets = await input.host.homeLink!.targets(home);
+      const targets = await input.host.homeLink!.targets(home, noticeBotId);
       return { homeDeviceId: home, homeName, mode: 'remote',
         targets: targets.filter(target => target.deviceId !== home).map(target => target.deviceId === self
           ? { ...target, name: target.name || here.name, isSelf: true } : { ...target, isSelf: false }),
@@ -1161,13 +1294,15 @@ export function startCompanionCloud(input: {
     async switchHome(botId, targetDeviceId, options) {
       const self = input.selfDeviceId;
       if (!self || !live()) return { ok: false, code: 'NOT_ENABLED' };
-      const choices = await runtime.homeChoices(botId);
+      const choices = await runtime.homeChoices(botId, false);
       if (choices.homeDeviceId === targetDeviceId) return { ok: true };
       if (choices.mode === 'unavailable') return { ok: false, code: choices.reason === 'HOME_OUTDATED' ? 'HOME_OUTDATED' : 'FAILED' };
       const chosen = choices.targets.find(target => target.deviceId === targetDeviceId);
       if (!chosen) return { ok: false, code: 'TARGET_UNAVAILABLE' };
       if (choices.mode === 'local') return runtime.transfer(botId, targetDeviceId, options);
-      if (choices.mode === 'takeOver') return runtime.takeOver(botId);
+      if (choices.mode === 'takeOver') {
+        return runtime.takeOver(botId, options?.allowMissingProfile ? { allowMissingProfile: true } : undefined);
+      }
       // The home hands it over itself (flush, busy check, compare-and-set), exactly as from its own settings.
       let result: CompanionCloudActionResult;
       try { result = await input.host.homeLink!.handOver(choices.homeDeviceId!, botId, targetDeviceId, options); }
@@ -1243,7 +1378,7 @@ export function startCompanionCloud(input: {
       if (!link?.merge) return { ok: false, code: 'HOME_OUTDATED' };
       const version = await link.version(keep.homeDeviceId).catch(() => 0);
       if (version === 0) return { ok: false, code: 'OFFLINE' };
-      if (version < REMOTE_HAND_OVER_VERSION) return { ok: false, code: 'HOME_OUTDATED' };
+      if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { ok: false, code: 'HOME_OUTDATED' };
       try {
         const result = await link.merge(keep.homeDeviceId, keepBotId, fromBotIds);
         await refreshForeground?.().catch(() => undefined);
@@ -1265,10 +1400,15 @@ export function startCompanionCloud(input: {
       if (!input.selfDeviceId || !live()) return { ok: false, code: 'NOT_ENABLED' };
       // Asked by another computer merging Cindy: it may be an older version that reads only the
       // preferences (the request does not say), so a value only the store holds still refuses.
-      return flushOwn(botId, { preferencesOnly: true });
+      return mirrors.exclusive(() => uploads.exclusive(() => flushOwn(botId, { preferencesOnly: true })));
     },
 
     arrivalNotices: botId => state.bot(botId)?.arrivalNotices ?? [],
+    needsModelSetup: botId => {
+      const actor = actorOf(botId);
+      return !!actor && live() && !actor.disabled && actor.homeDeviceId === input.selfDeviceId
+        && state.isDemoted(botId) && installOwner(botId) === 'mine' && missingModelActors.get(botId) === actor.id;
+    },
     profileFailure: botId => {
       if (!live()) return undefined;
       const actor = actorOf(botId);
@@ -1304,6 +1444,14 @@ export function startCompanionCloud(input: {
       if (actor.homeDeviceId !== self) return;
       state.update(botId, actor.id, entry => { entry.retirePending = true; });
       await retireOwned(actor, 'foreground');
+    },
+
+    async retireHere(botId, expectedActorId) {
+      const actor = actorOf(botId);
+      if (!live() || !input.selfDeviceId || !actor || actor.id !== expectedActorId
+        || actor.homeDeviceId !== input.selfDeviceId || !runtime.installConfirmed(botId) || runtime.isShadowed(botId)
+        || autoPending.has(botId) || materializing.has(botId) || repairing.has(botId)) return false;
+      return retireActor(actor, 'foreground', true);
     },
 
     isShadowed: botId => state.isDemoted(botId) || installOwner(botId) === 'other',

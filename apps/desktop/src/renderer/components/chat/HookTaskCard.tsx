@@ -23,14 +23,14 @@ import {
   type ImMessageOrigin,
   type ImMessageSource,
 } from '../../../shared/imMessageSource';
-import { displayImContext } from './userMessageDisplayText';
+import { displayImContext, isOwnImSender } from './userMessageDisplayText';
 import { mayExceedVisualLineThreshold, useUserMessageAutoCollapse } from './userMessageCollapse';
 
 type ThreadContextEntry = NonNullable<ImMessageSource['threadContext']>[number];
 
 interface HookTaskCardProps {
   im: string;
-  /** 谁、在哪说的(伙伴自有 bot 的专线里主人与别人的消息混在一条任务); 缺省按主人显示。 */
+  /** 谁、在哪说的(伙伴自有 bot 的专线里用户与别人的消息混在一条任务); 缺省按用户显示。 */
   origin?: ImMessageOrigin;
   /** 用户 @ bot 的干净原文(卡片正文)。 */
   userText: string;
@@ -43,7 +43,7 @@ interface HookTaskCardProps {
   replyMessageCount?: number;
 }
 
-function ImIcon({ im }: { im: string }) {
+export function ImIcon({ im }: { im: string }) {
   switch (im) {
     case 'slack':
       return <SlackIcon className="w-[14px] h-[14px] shrink-0 text-[var(--text-primary)]" />;
@@ -94,7 +94,7 @@ export function imLabel(im: string, t: TFunction): string {
   }
 }
 
-/** 卡片头: 主人 / 未知来源沿用「Cindy · 来自 X」; 别人说的写出发言人与群, 不冒充主人。 */
+/** 卡片头: 用户 / 未知来源沿用「Cindy · 来自 X」; 别人说的写出发言人与群, 不冒充用户。 */
 export function hookTaskCardHeading(
   im: string,
   origin: ImMessageOrigin | undefined,
@@ -102,9 +102,9 @@ export function hookTaskCardHeading(
 ): { label: string; title?: string } {
   const platform = imLabel(im, t);
   const sender = origin?.sender;
-  if (!sender || sender.isOwner) return { label: t('chat.threadContext.cindyFrom', { platform }) };
-  const name = sender.name?.trim() || sender.id || t('chat.threadContext.unknownSender');
-  const title = sender.id ? `user_id: ${sender.id}` : undefined;
+  if (isOwnImSender(origin)) return { label: t('chat.threadContext.cindyFrom', { platform }) };
+  const name = sender?.name?.trim() || sender?.id || t('chat.threadContext.unknownSender');
+  const title = sender?.id ? `user_id: ${sender.id}` : undefined;
   if (origin?.chat?.kind === 'direct') {
     return { label: t('chat.threadContext.guestFromDm', { name, platform }), ...(title ? { title } : {}) };
   }

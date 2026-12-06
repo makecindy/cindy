@@ -17,6 +17,11 @@
  * 对应「同一台连续失败才算」。
  */
 import { AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
+import {
+  isProviderSafetyRefusalError,
+  PROVIDER_SAFETY_REFUSAL_REASON,
+  readProviderBillingCode,
+} from '@cindy/maker-shared/error-redaction';
 
 import type { AutoResumeAgentSwitchCause } from '../../shared/agentInputQueue.js';
 import type { ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
@@ -139,7 +144,7 @@ const CONNECTION_CHECK_CODES = new Set([
 /** 那台本身现在不能接这个任务(不是连接的问题)：直接换。 */
 const MEMBER_UNAVAILABLE_CODES = new Set([
   'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
-  // 分享来的那台的主人没同意这个受邀者经组使用(转分享)：换组里别的电脑。
+  // 分享来的那台电脑的拥有者没同意这个受邀者经组使用(转分享)：换组里别的电脑。
   'REMOTE_AGENT_RESHARE_NOT_ALLOWED',
   'REMOTE_AGENT_MODEL_UNAVAILABLE',
   'REMOTE_AGENT_SHARE_PAUSED',
@@ -180,6 +185,7 @@ const STAY_REASONS: ReadonlyMap<string, ProviderGroupStayReason> = new Map([
   ['context-overflow', 'context'],
   ['codex_history_oversized', 'context'],
   ['output-limit', 'context'],
+  [PROVIDER_SAFETY_REFUSAL_REASON, 'policy'],
   ['tool_use_loop_detected', 'tool-loop'],
   ['user-denied', 'user'],
   ['user_rejected', 'user'],
@@ -199,6 +205,7 @@ const STAY_CODEX_ERRORS: ReadonlyMap<string, ProviderGroupStayReason> = new Map(
   ['contextWindowExceeded', 'context'],
   ['badRequest', 'invalid-request'],
   ['cyberPolicy', 'policy'],
+  ['misalignmentPolicyViolation', 'policy'],
   ['sandboxError', 'local'],
 ]);
 
@@ -237,7 +244,19 @@ export function providerGroupFailureSignals(error: unknown): InterruptedTurnErro
   if (error instanceof Error) {
     const code = (error as { code?: unknown }).code;
     const message = error.message || (typeof code === 'string' ? `[${code}]` : '');
-    return { message, ...(error instanceof AgentNotAuthenticatedError ? { sdkError: 'authentication_failed' } : {}) };
+    // Native send can reject with the same structured limit/rejection fields as a terminal event.
+    // Error.message is non-enumerable. Keep classifier inputs without copying arbitrary error details.
+    const detail = error as Error & InterruptedTurnErrorSignals;
+    return {
+      message,
+      ...(typeof detail.sdkError === 'string' ? { sdkError: detail.sdkError } : {}),
+      ...(typeof detail.codexErrorInfo === 'string' ? { codexErrorInfo: detail.codexErrorInfo } : {}),
+      ...(typeof detail.reason === 'string' ? { reason: detail.reason } : {}),
+      ...(typeof detail.errorStatus === 'number' ? { errorStatus: detail.errorStatus } : {}),
+      ...(detail.usageLimit === true ? { usageLimit: true } : {}),
+      ...(typeof detail.usageResetAt === 'number' ? { usageResetAt: detail.usageResetAt } : {}),
+      ...(error instanceof AgentNotAuthenticatedError ? { sdkError: 'authentication_failed' } : {}),
+    };
   }
   if (typeof error === 'string') return { message: error };
   if (error && typeof error === 'object') return error as InterruptedTurnErrorSignals;
@@ -294,17 +313,22 @@ export function decideProviderGroupFailure(
   if (isContextOverflowErrorData(signals) || isOversizedHistoryErrorData(signals)) return { action: 'stay', why: 'context' };
   const codexStay = signals.codexErrorInfo ? STAY_CODEX_ERRORS.get(signals.codexErrorInfo) : undefined;
   if (codexStay) return { action: 'stay', why: codexStay };
+  if (signals.sdkError === 'content_filter' || isProviderSafetyRefusalError(message, reason)) {
+    return { action: 'stay', why: 'policy' };
+  }
 
   // ── 那台账号的问题：换，并记进组的状态 ──
   // Explicit upstream account denial is not a broken connection. Preserve the
   // existing authorized account fallback instead of retrying that source.
-  if (reason === 'account_access_denied') return switchTo('auth', null);
+  // Claude reports a held (suspended) account with its own SDK tag.
+  if (reason === 'account_access_denied' || signals.sdkError === 'account_on_hold') return switchTo('auth', null);
+  if (isBillingDepletionError(signals)) return switchTo('usage-limit', null);
   // A plugin engine's agent said its account must sign in again (ACP auth_required or the account
   // classification of plugin-harnesses.md 引擎账号): the account's problem, like a failed login.
   if (reason === 'acp-auth-required') return switchTo('auth', null);
   // 过载先于用量上限判(529 / serverOverloaded 也会被用量判定认作限流)：过载只短冷却，用量上限按重置时刻冷却。
   if (classifyTurnOverload(signals)) return switchTo('overload', null);
-  if (isBillingDepletionError(signals) || classifyTurnUsageLimit(signals)) return switchTo('usage-limit', null);
+  if (classifyTurnUsageLimit(signals)) return switchTo('usage-limit', null);
   if (
     signals.sdkError === 'authentication_failed'
     || signals.codexErrorInfo === 'unauthorized'
@@ -343,6 +367,24 @@ export function providerGroupSwitchCause(
 ): ProviderGroupFailureCause | null {
   const decision = decideProviderGroupFailure(signals, phase);
   return decision.action === 'switch' ? decision.cause : null;
+}
+
+/** A current mixed-pool terminal may be retried only with explicit rejection or
+ * capacity-overload evidence. A Worker with observed output can keep its assignment
+ * via the continuation-only path; it must never replay the original task. */
+export function mixedPoolRecoveryDisposition(
+  signals: InterruptedTurnErrorSignals,
+  delivered: boolean | undefined,
+  workerPoolTurn = false,
+): 'retry' | 'continue' | null {
+  const cause = providerGroupSwitchCause(signals, 'run');
+  const explicitAccountRejection = signals.errorStatus === 401 || signals.errorStatus === 402 || signals.errorStatus === 429
+    || signals.sdkError === 'billing_error' || signals.sdkError === 'rate_limit'
+    || signals.codexErrorInfo === 'usageLimitExceeded'
+    || readProviderBillingCode(undefined, signals.message ?? '') !== undefined;
+  if (!cause || delivered === undefined || (cause !== 'overload' && !explicitAccountRejection)) return null;
+  if (!delivered) return 'retry';
+  return workerPoolTurn && (cause === 'usage-limit' || cause === 'overload') ? 'continue' : null;
 }
 
 /**

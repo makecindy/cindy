@@ -84,7 +84,10 @@ describe('plugin task pipe', () => {
     }
     expect(await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, deps))
       // runPreview is the feature flag plugins check before reading getRun().preview (2026-11-17).
-      .toMatchObject({ ok: true, data: { remoteRoutes: true, runPreview: true } });
+      // imProjectRestore advertises archived IM task restoration via followImProject (2026-11-30).
+      // teamWorkerPermissions / fullAccessWriteRequest gate the evaluation permission modes (2026-12-06).
+      .toMatchObject({ ok: true, data: { remoteRoutes: true, runPreview: true, imProjectRestore: true,
+        teamWorkerPermissions: true, fullAccessWriteRequest: true } });
   });
   it('round-trips collapsed context with screenshots while model history retains the full material', () => {
     const message = buildPluginMessage('Look here', 'Window text and pointer coordinates', 'Attached context');
@@ -141,6 +144,14 @@ describe('plugin task pipe', () => {
     expect(handler).toHaveBeenCalledOnce();
     // Only tasks.send accepts relay.
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'create', requestKey: 'new', title: 'T', relay })).toBe(false);
+    // plugin-agent-tasks.md「后续轮次」(2026-11-25): the follow-up opt-in is advertised and only `true`
+    // passes the pipe (an old Host rejects the key, so plugins must check the capability first).
+    expect(await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, deps))
+      .toMatchObject({ ok: true, data: { followUps: true } });
+    expect(validPluginTaskRequest({ ...send, relay, followUps: true })).toBe(true);
+    for (const followUps of [false, 'true', 1, {}])
+      expect(validPluginTaskRequest({ ...send, followUps })).toBe(false);
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'create', requestKey: 'new', title: 'T', followUps: true })).toBe(false);
   });
   it('bounds the complete JSON plan without truncating scope or breaking representative 200-item batches', () => {
     const item = {label:'sample',workingDir:'/answer',route:{agentKind:'pi',providerId:'p',model:'m',effort:'high',fastMode:false},task:'测'.repeat(2600)};
@@ -241,16 +252,25 @@ it('write access can only ask the host for a task, never supply a permission gra
  }
 });
 
-it('collaboration methods accept only an owned task identifier, not permission overrides',()=>{
- for(const kind of ['startTeam','getTeam']){
+// Policy change (evaluation permission modes): startTeam may name a team-only Worker permission,
+// limited to the two Orca Worker levels; getTeam stays read-only. Unit tier.
+it('collaboration accepts only a team Worker permission on startTeam',()=>{
+ for(const kind of ['startTeam','getTeam'])
   expect(validPluginTaskRequest({type:'tasks-request',kind,taskId:'own'})).toBe(true);
-  expect(validPluginTaskRequest({type:'tasks-request',kind,taskId:'own',workerPermissionMode:'auto'})).toBe(false);
- }
+ for(const mode of ['auto','bypassPermissions'])
+  expect(validPluginTaskRequest({type:'tasks-request',kind:'startTeam',taskId:'own',workerPermissionMode:mode})).toBe(true);
+ for(const mode of ['ask','plan','acceptEdits',true,''])
+  expect(validPluginTaskRequest({type:'tasks-request',kind:'startTeam',taskId:'own',workerPermissionMode:mode})).toBe(false);
+ expect(validPluginTaskRequest({type:'tasks-request',kind:'getTeam',taskId:'own',workerPermissionMode:'auto'})).toBe(false);
+ expect(validPluginTaskRequest({type:'tasks-request',kind:'startTeam',taskId:'own',permissionMode:'bypassPermissions'})).toBe(false);
 });
 
-it('allows an Auto request but never Full access', () => {
+// Full access is requested through its own Host confirmation; other levels stay rejected.
+it('allows Auto and Full access requests, never plan or ask', () => {
  expect(validPluginTaskRequest({type:'tasks-request',kind:'requestWriteAccess',taskId:'own',mode:'auto'})).toBe(true);
- expect(validPluginTaskRequest({type:'tasks-request',kind:'requestWriteAccess',taskId:'own',mode:'bypassPermissions'})).toBe(false);
+ expect(validPluginTaskRequest({type:'tasks-request',kind:'requestWriteAccess',taskId:'own',mode:'bypassPermissions'})).toBe(true);
+ for(const mode of ['plan','ask','default',null,['acceptEdits'],['auto'],['bypassPermissions']])
+  expect(validPluginTaskRequest({type:'tasks-request',kind:'requestWriteAccess',taskId:'own',mode})).toBe(false);
 });
 
  it('accepts opt-in call context only for creation, never a claimed source session', () => {

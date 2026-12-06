@@ -334,6 +334,8 @@ export function ProviderShareManagePage({
 
   const ready = state?.ready === true;
   const canCreateLink = gate === 'on' && ready && !loadFailed;
+  const remoteInvocationEnabled = gate === 'on'
+    || (gate !== 'remote-off' && (deviceId ? remoteCatalog.providers : providers).some((provider) => provider.remoteInvocationEnabled === true));
   const providerForApproval = isPluginEngine
     ? undefined
     : (deviceId ? remoteCatalog.providers : providers).find((provider) => provider.id === providerId);
@@ -369,7 +371,7 @@ export function ProviderShareManagePage({
       <button
         type="button"
         onClick={onBack}
-        className="mb-4 inline-flex h-8 shrink-0 items-center gap-2 self-start rounded-full px-2 text-13 font-medium text-[var(--settings-section-sublabel)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+        className="mb-4 inline-flex h-8 shrink-0 items-center gap-2 self-start whitespace-nowrap rounded-full px-2 text-13 font-medium text-[var(--settings-section-sublabel)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] [&_svg]:shrink-0"
       >
         <ArrowLeft size={16} aria-hidden />
         {backLabel ?? t('settings.providers.title')}
@@ -564,7 +566,11 @@ export function ProviderShareManagePage({
 
       <ProviderShareVisibilitySection key={`${deviceId ?? 'local'}:${providerId}`} providerId={providerId} deviceId={deviceId} />
 
-      <RemoteAgentLimitsSection key={deviceId ?? 'local'} deviceId={deviceId} />
+      <RemoteAgentLimitsSection
+        key={deviceId ?? 'local'}
+        deviceId={deviceId}
+        remoteInvocationEnabled={remoteInvocationEnabled}
+      />
 
       <ProviderUsageSection
         providerId={providerId}

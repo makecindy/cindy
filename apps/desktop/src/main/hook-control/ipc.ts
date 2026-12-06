@@ -1,3 +1,10 @@
+import { configureCloudHookManagement } from '../host-settings/managementBots.js';
+import { registerCloudDomainCall } from '../host-settings/managementCalls.js';
+import { CLOUD_HOOK_PROVIDER_ACTION_URL } from '../../shared/cloudImSettings.js';
+import { getInstanceConfig } from '../instance-runtime/config.js';
+import { AuthorizationBrowser, launchAuthorizationBrowser } from '../instance-runtime/authorization-browser.js';
+import { HookAuthorizationWindows } from '../instance-runtime/hook-authorization-windows.js';
+import { onQuit } from '../lifecycle.js';
 import { registerGroupImageReader, fetchOfficialGroupImage } from './groupImageBridge.js';
 /**
  * hook-control/ipc.ts
@@ -11,7 +18,7 @@ import { registerGroupImageReader, fetchOfficialGroupImage } from './groupImageB
  * 即连即断。没有密钥概念, 旧 safeStorage secret 文件由 store 迁移时清理。
  */
 
-import { requireXCompanion, resolveXCompanionTarget } from './xCompanion.js';
+import { requireXCompanion, resolveOfficialCompanionTarget } from './xCompanion.js';
 import { captureChannelAccount } from '../im/shared/openChannelSession.js';
 
 import path from 'node:path';
@@ -21,17 +28,21 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { app, ipcMain, BrowserWindow, shell, type IpcMainInvokeEvent } from 'electron';
 
-import { isModelVisible, visibleModelUnion } from '@cindy/model-providers';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { createLogger } from '../logger.js';
-import { t } from '../i18n.desktop.js';
+import { isHostClientMode } from '../host-client-mode.js';
+import { assertDesktopImWritable, registerUnsupportedClientHookControl } from '../im/clientImControl.js';
+import { getResolvedMainLocale, t } from '../i18n.desktop.js';
+import { slackFileConsentDescription } from '../../shared/slackFileConsentCopy.js';
+import { SlackUploadAuthorizer } from './slackUploadConsent.js';
+import { getGhostSetupInteractionBridge } from '../cindy-brain/ghostSetupInteractionBridge.js';
+import { openDeviceAuthorizationCard } from '../plugin-oauth/deviceCard.js';
 import { buildOfficialBotCommandMenus } from '../im/shared/botCommands.js';
 import { stopSessionTurnExplicitly } from '../maker-ipc/register.js';
 import { onChannelTurn } from '../maker-ipc/channelTurnSignal.js';
 import { getMaker } from '../maker-host/index.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
-import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../maker-host/model-visibility-mirror.js';
 import { resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
 import { prepareHandoffWorktree } from '../maker-ipc/handoffWorktree.js';
 import {
@@ -60,6 +71,7 @@ import {
   isSharedPrefsAdopted,
   moveWorkspacePrefsToRenamed,
   noteSharedPrefEdited,
+  SHARED_PREFS_CHANNEL,
   type HookPrefsChannel,
 } from './workspacePrefsStore.js';
 import { createWorkspacePrefsMirror } from './workspacePrefsMirror.js';
@@ -71,18 +83,18 @@ import {
 } from '../im/defaultSettingsStore.js';
 import {
   OFFICIAL_PREFS_CHANNELS,
-  absorbChannelChange,
   adoptReadyChannels,
   clearLegacyGlobalDefaultsOnce,
   listSharedProjectPrefs,
   projectSharedOntoChannel,
-  rowsAfterServerSnapshot,
+  settleSharedProjectPrefs,
   setSharedProjectPref,
 } from './sharedProjectPrefs.js';
 import { createProjectWorkspaceSync } from './projectWorkspaceSync.js';
 import { loadImProjectCatalog, registerImProjectDirectory } from './projectCatalog.js';
 import { onProjectCatalogChanged } from '../projectCatalogEvents.js';
 import { patchSessionMetaInDb, restoreArchivedSessionForSend } from '../localDb/ipc/sessions.js';
+import { isTaskBusyForArchive } from '../task-management/service.js';
 import {
   dialogueWorkspaceRootDir,
   dialogueWorkspaceRoots,
@@ -97,6 +109,7 @@ import {
   HOOK_CONTROL_EVENT,
   HOOK_CONTROL_INVOKE,
   HOOK_WORKSPACE_ALIAS_RE,
+  HOOK_CHAT_WORKSPACE_ALIAS,
   HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES,
   type HookPrefsPatch,
   type HookWorkspacePrefs,
@@ -110,6 +123,8 @@ import {
   DEFAULT_SLACK_LIFECYCLE_ANNOUNCEMENT,
   createSlackHookStore,
   HookConnectionValidationError,
+  OFFICIAL_COMPANION_PROVIDERS,
+  type OfficialCompanionProvider,
   type SlackHookStore,
 } from './store.js';
 import {
@@ -119,7 +134,7 @@ import {
   HookPrefsTimeoutError,
   type HookControlManager,
 } from './manager.js';
-import { createHookTransport } from './transport.js';
+import { createDesktopHookTransport } from './transport.desktop.js';
 import { registerSlackToolBridge, unregisterSlackToolBridge } from './slackToolBridge.js';
 import { createHookBindingStore } from './bindings.js';
 import { createHookRequestLedger } from './requestLedger.js';
@@ -130,29 +145,45 @@ import {
   mergeTelegramGroupActivationViews,
   resetGroupContextCursorsSafely,
 } from './groupWindow.js';
+import { resolveGroupHistoryImageFile } from '../im/shared/groupHistoryImages.desktop.js';
+import { collectOfficialGroupHistoryImages } from './groupHistoryImages.js';
 import { createHookDispatcher } from './dispatcher.js';
-import { hookModelProviderName } from './modelProviderName.js';
-import { createMakerHookSessionRunner } from './session-runner.js';
+import { resolveOfficialOwnerDisplayName } from './providerRouting.js';
+import { projectOfficialTelegramStatus } from './officialTelegramStatus.js';
+import { setOfficialTelegramRemoteStatus } from '../device-link/telegramRemoteControl.js';
+import { listHookAgentModels } from './agentModels.js';
+import { createDesktopHookSessionRunner } from './session-runner.desktop.js';
 import { resolveHookInteraction } from './interactions.js';
 import { listRecentHookSessions } from './recentSessions.js';
 import { validateTelegramExternalUrl } from './telegramDeepLink.js';
 import { validateXExternalUrl } from './xDeepLink.js';
 import { validateFeishuExternalUrl } from './feishuDeepLink.js';
 import { validateDiscordExternalUrl } from './discordDeepLink.js';
+import { providerActionUrlFromIpc } from './providerActionUrlIpc.js';
 import { isAppContentWindow } from '../windowFocusClassifier.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { setLifecycleAnnouncementFromIpc } from './lifecycleAnnouncementIpc.js';
 import { setSlackCommunicationsFromIpc } from './slackCommunicationsIpc.js';
+import { inspectOfficialHookSettings } from './store.js';
 
 const log = createLogger('hook-control');
 
 let store: SlackHookStore | null = null;
 let manager: HookControlManager | null = null;
 let disposeAuthListener: (() => void) | null = null;
+let cloudAuthorizationBrowser: AuthorizationBrowser | null = null;
+let cloudAuthorizationWindows: HookAuthorizationWindows | null = null;
+let cloudAuthorizationTeardown: Promise<void> = Promise.resolve();
+function closeCloudAuthorizationWindows(): Promise<void> {
+  const closing = cloudAuthorizationWindows?.dispose();
+  cloudAuthorizationTeardown = Promise.all([cloudAuthorizationTeardown, closing]).then(() => {});
+  return cloudAuthorizationTeardown;
+}
+onQuit('cloud-authorization-windows', () => cloudAuthorizationTeardown, 'async');
 let observedAuthRealm: ReturnType<typeof authManager.getActiveAuthRealm> | null = null;
 function hookControlAvailable(): boolean {
-  return getAppCapabilities().canUseCindyAccountServices;
+  return !isHostClientMode() && getAppCapabilities().canUseCindyAccountServices;
 }
 
 function requireHookControl(): void {
@@ -186,6 +217,39 @@ function requireNeutralProvider(payload: unknown): NeutralHookProvider {
 
 function providerDisplayName(provider: NeutralHookProvider): string {
   return NEUTRAL_PROVIDER_DISPLAY_NAMES[provider];
+}
+
+/** Read-only channel list for new-computer setup hints and checklist completion. */
+export function readConfiguredOfficialImChannelsForSetup(): string[] {
+  if (!hookControlAvailable() || !store) return [];
+  const cfg = store.get();
+  const channels: string[] = [];
+  if (cfg.enabled) channels.push('slack');
+  if (cfg.telegramEnabled) channels.push('telegram');
+  if (cfg.feishuEnabled) channels.push('feishu');
+  if (cfg.discordEnabled) channels.push('discord');
+  if (cfg.xEnabled) channels.push('x');
+  return channels;
+}
+
+/** Host assembly only: reuse the existing native instance, without creating a connection. */
+export function getHostHookPreferencesContext() {
+  if (!hookControlAvailable() || !store || !manager) return null;
+  const fingerprint = currentAccountFingerprint();
+  if (inspectOfficialHookSettings(ownerScopedUserDataPath('slack-hook.json'), fingerprint, ownerScopedUserDataPath('hook-connections.json')).status !== 'ready') return null;
+  // All official bots share one set of project settings (sharedProjectPrefs.ts).
+  const targets = [HOOK_CHAT_WORKSPACE_ALIAS, ...Object.keys(store.get().workspaces)].map((workspace) => ({
+    channel: SHARED_PREFS_CHANNEL as typeof SHARED_PREFS_CHANNEL, teamId: null, workspace,
+    label: workspace === HOOK_CHAT_WORKSPACE_ALIAS ? 'Cindy' : workspace,
+  }));
+  return { store, fingerprint,
+    targets,
+    refresh() { if (manager && !manager.refreshHello()) manager.sync(); },
+    preferencesChanged() {
+      broadcastSharedPrefs();
+      syncSharedProjectPrefs();
+    },
+  };
 }
 
 /** Local/signed-out sessions must not observe a previous cloud owner's config. */
@@ -279,6 +343,12 @@ function parseWorkspacePrefsWrite(payload: unknown): {
 
 const remotePrefsSnapshotGenerations = new Map<HookPrefsChannel, number>();
 
+/** Host settings wrote the source table; shared rows edited there are no longer "adopted as is". */
+export function notifyHostWorkspaceProviderSourcesChanged(editedSharedWorkspaces: readonly string[] = []): void {
+  for (const workspace of editedSharedWorkspaces) noteSharedPrefEdited(workspace);
+  broadcastWorkspaceProviderSources(listWorkspaceProviderSources());
+}
+
 function broadcastWorkspaceProviderSources(entries: ReturnType<typeof listWorkspaceProviderSources>): void {
   // 多窗口同步(codex review): 会话副窗也能开设置页, 写后全窗口广播全量条目。
   for (const w of BrowserWindow.getAllWindows()) {
@@ -368,17 +438,7 @@ function settleChannelIntoShared(
   snapshot: { before: HookWorkspacePrefs[]; server: HookWorkspacePrefs[] } | null,
 ): void {
   try {
-    let sharedChanged = false;
-    if (!isSharedPrefsAdopted(channel)) {
-      sharedChanged = adoptReadyChannels().length > 0;
-    } else if (snapshot !== null) {
-      sharedChanged =
-        absorbChannelChange(
-          snapshot.before,
-          rowsAfterServerSnapshot(listWorkspacePrefs(channel), snapshot.server),
-        ).length > 0;
-    }
-    if (sharedChanged) {
+    if (settleSharedProjectPrefs(channel, snapshot)) {
       broadcastSharedPrefs();
       rebroadcastWorkspaceProviderSources();
     }
@@ -389,12 +449,6 @@ function settleChannelIntoShared(
   }
   syncSharedProjectPrefs();
 }
-
-/** 重连镜像拉到服务端快照那一刻, 这个渠道本机的行(用来看出快照带来了哪些改动)。 */
-const mirrorRowsBeforeSnapshot = new Map<
-  HookPrefsChannel,
-  { before: HookWorkspacePrefs[]; server: HookWorkspacePrefs[] }
->();
 
 function persistUnsolicitedServerPrefs(channel: HookPrefsChannel, prefs: HookWorkspacePrefs[]): void {
   try {
@@ -454,29 +508,22 @@ const mirrorWorkspacePrefs = createWorkspacePrefsMirror({
   getLiveBindingKey: channelLiveBindingKey,
   isMirrorTargetCurrent: channelMirrorTargetCurrent,
   getRemoteSnapshotGeneration: (channel) => remotePrefsSnapshotGenerations.get(channel) ?? 0,
-  getRemotePrefs: async (channel) => {
+  getRemotePrefs: (channel) => {
     const manager = ensureInstances().manager;
-    const remote = await (channel === 'slack'
+    return channel === 'slack'
       ? manager.getWorkspacePrefs()
-      : manager.getProviderWorkspacePrefs(channel));
-    mirrorRowsBeforeSnapshot.set(channel, {
-      before: listWorkspacePrefs(channel),
-      server: remote.prefs,
-    });
-    return remote;
+      : manager.getProviderWorkspacePrefs(channel);
   },
   setRemotePrefs: async (channel, workspace, patch, teamId) => {
     const manager = ensureInstances().manager;
     if (channel === 'slack') await manager.setWorkspacePrefs(workspace, patch, teamId);
     else await manager.setProviderWorkspacePrefs(channel, workspace, patch);
   },
-  onLocalPrefsChanged: (channel) => {
+  onLocalPrefsChanged: (channel, snapshot) => {
     // 重连镜像同样经 applyIncomingServerWorkspacePrefs 落快照, 可能清掉配对来源(issue #5912)。
     rebroadcastWorkspaceProviderSources();
     // 快照可能把改名前旧名称下的行带回来; 没有可挪的行时什么也不做。
     applyRetiredProjectNames();
-    const snapshot = mirrorRowsBeforeSnapshot.get(channel) ?? null;
-    mirrorRowsBeforeSnapshot.delete(channel);
     settleChannelIntoShared(channel, snapshot);
   },
   onError: (channel, err) => {
@@ -604,9 +651,7 @@ function throwHookPrefsError(err: unknown): never {
   throw err;
 }
 
-function providerNameField(name: string | undefined): { provider?: string } {
-  return name === undefined ? {} : { provider: name };
-}
+
 
 function ensureInstances(): { store: SlackHookStore; manager: HookControlManager } {
   if (!store) {
@@ -679,7 +724,9 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
           name: meta.name,
           url: meta.url,
           enabled: meta.enabled,
-          ...(provider === 'x' ? { companionBotId: config.xCompanionBotId ?? null } : {}),
+          companionBotId: provider === 'x'
+            ? config.xCompanionBotId ?? null
+            : config.companionBotIds?.[provider as OfficialCompanionProvider] ?? null,
           // 现用名称 + 改名前的旧名称(只供查找): 服务端可能还按旧名称派发。
           workspaces: lookupWorkspaces(config.workspaces, config.retiredWorkspaces ?? {}),
           retiredWorkspaceNames: Object.keys(config.retiredWorkspaces ?? {}).filter(
@@ -698,13 +745,25 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         log,
       }),
       mediaStore,
-      runner: createMakerHookSessionRunner({ log }),
-      resolveCompanionTarget: resolveXCompanionTarget,
-      buildContextPrefix: buildGroupContextPrefix,
+      runner: createDesktopHookSessionRunner({
+        log,
+        attachmentRoot: () => path.join(app.getPath('userData'), 'hook-attachments'),
+      }),
+      resolveCompanionTarget: (botId, externalKey, subject, provider) =>
+        resolveOfficialCompanionTarget(provider, botId, externalKey, subject),
+      buildContextPrefix: (payload) =>
+        buildGroupContextPrefix(payload, true, {
+          ownerName: manager
+            ? resolveOfficialOwnerDisplayName(manager.snapshot(), payload.externalKey)
+            : null,
+        }),
+      collectGroupHistoryImages: (...args) => collectOfficialGroupHistoryImages({
+        resolveGroupHistoryImageFile, warn: message => log.warn(message),
+      }, ...args),
       // 新建 hook 会话默认预建独立 worktree(并发隔离); deps 组装与
       // maker-ipc/register.ts 的 use_worktree 分支同款。失败由 dispatcher
       // 回退共享目录。
-      prepareWorktree: async (workingDir) => {
+      prepareWorktree: async (workingDir, options) => {
         try {
           const prep = await prepareHandoffWorktree(
             {
@@ -720,6 +779,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
             },
             undefined, // hook 派发没有 dispatcher session, 直接从 workingDir 解析 base repo
             workingDir,
+            options?.signal ? { signal: options.signal } : undefined,
           );
           if (!prep.ok) return { ok: false, message: prep.message };
           return {
@@ -762,7 +822,9 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       // patchSessionMetaInDb 路径(落库 + sessions:patched 广播, sidebar 即时移出)
       restoreArchivedSession: restoreArchivedSessionForSend,
       archiveSessionRow: async (sessionId) => {
-        await patchSessionMetaInDb(sessionId, { status: 'archived' });
+        await patchSessionMetaInDb(sessionId, { status: 'archived' }, {
+          isBusyForArchive: isTaskBusyForArchive,
+        });
       },
       // 交互卡按钮回流的配对出口(interaction.decision -> 挂起决策 resolve)
       resolveInteraction: resolveHookInteraction,
@@ -777,12 +839,23 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       // 官方 Telegram 命令菜单以 desktop 注册表为准(telegram-commands-v1), 按 Telegram
       // 用户语言各渲染一份。
       telegramCommandMenus: () => buildOfficialBotCommandMenus((key, locale) => t(key, locale)),
+      resolveOwnerDisplayName: (_connectionId, externalKey) =>
+        manager ? resolveOfficialOwnerDisplayName(manager.snapshot(), externalKey) : null,
+      getLocale: () => getResolvedMainLocale(),
       log,
     });
+    const instance = getInstanceConfig();
+    if (instance) {
+      cloudAuthorizationBrowser ??= new AuthorizationBrowser(() => launchAuthorizationBrowser(instance.userDataDir));
+      cloudAuthorizationWindows = new HookAuthorizationWindows(cloudAuthorizationBrowser,
+        () => log.warn('Cloud authorization window cleanup failed'));
+    }
+    const uploadConsent = new SlackUploadAuthorizer();
     manager = createHookControlManager({
+      onSlackBindUpdate: payload => uploadConsent.onUpdate(payload),
       store,
       isAvailable: hookControlAvailable,
-      createTransport: createHookTransport,
+      createTransport: createDesktopHookTransport,
       getTelegramUrl: () => getClientEndpoint('telegramHookWsUrl'),
       getXUrl: () => getClientEndpoint('xHookWsUrl'),
       getFeishuUrl: () => getClientEndpoint('feishuHookWsUrl'),
@@ -806,7 +879,11 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       // Only advertise runtimes that are actually registered on this build.
       // Pi is optional on unsupported/unprepared platforms.
       agents: getMaker().listAvailableAgents(),
-      notifyStatus: broadcastStatus,
+      notifyStatus: (view) => {
+        if (view.status !== 'connected') uploadConsent.cancel();
+        cloudAuthorizationWindows?.update(view);
+        broadcastStatus(view);
+      },
       notifyPrefs: (view) => {
         persistUnsolicitedServerPrefs('slack', view.prefs);
       },
@@ -831,51 +908,27 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       // 与 IM /model 同源), 拍平 first-wins 去重(visibleModelUnion)。
       // permissionModes 仍取 capabilities(运行时能力, 与供应商无关), server
       // 侧据此渲染权限档下拉(选中值经 dispatch options.permissionMode 回流)
-      listAgentModels: async () => {
-        const providers = await getDesktopProviderService().listProviders({ allowSideEffects: true });
-        await waitForModelVisibilityMirror();
-        // 动态取 runtime 已注册的 agent(含 Pi,若已安装);上游此处硬编码 cc/codex(早于 Pi),
-        // 本 PR 的 Pi 接入以 listAvailableAgents() 为准 —— 与新建入口按注册结果门控同源。
-        return getMaker().listAvailableAgents().map((agentKind) => {
-          const models = visibleModelUnion(providers, agentKind, (providerId, m) =>
-            isModelVisible(
-              getModelVisibilityOverride(agentKind, providerId, m.id),
-              m.defaultEnabled,
-            ),
-          );
-          return {
-            agentKind,
-            models: models.map((m) => ({
-              id: m.id,
-              displayName: m.name,
-              efforts: m.efforts,
-              defaultEffort: m.defaultEffort,
-              // 分组随行: 折扣版(gpt-budget)与官方版 displayName 故意同名,
-              // Slack 卡与 Tina 下拉都靠 group 加区分后缀
-              ...(m.group !== undefined ? { group: m.group } : {}),
-              // 供应商名随行: 不同供应商会提供同名模型, 飞书选择卡把它写在模型名前面
-              ...providerNameField(hookModelProviderName(providers, agentKind, m.id)),
-            })),
-            permissionModes: getMaker()
-              .getCapabilities(agentKind)
-              .permissionModes.map((pm) => ({ id: pm.id, displayName: pm.displayName })),
-          };
-        });
-      },
+      listAgentModels: listHookAgentModels,
       // 绑定授权链接: 用系统浏览器打开(远程控制时落被控机, 设置页另给复制链接)
       openExternalUrl: (url) => {
-        void shell.openExternal(url);
+        const opened = cloudAuthorizationWindows
+          ? cloudAuthorizationWindows.open('slack', url)
+          : shell.openExternal(url);
+        void opened.catch(() => log.warn('Slack authorization browser could not open'));
       },
       openTelegramUrl: (url) => {
         const safeUrl = validateTelegramExternalUrl(url);
+        if (cloudAuthorizationWindows?.pending('telegram')) return cloudAuthorizationWindows.open('telegram', safeUrl);
         return shell.openExternal(safeUrl);
       },
       openXUrl: (url) => {
         const safeUrl = validateXExternalUrl(url);
+        if (cloudAuthorizationWindows?.pending('x')) return cloudAuthorizationWindows.open('x', safeUrl);
         return shell.openExternal(safeUrl);
       },
       openFeishuUrl: (url) => {
         const safeUrl = validateFeishuExternalUrl(url);
+        if (cloudAuthorizationWindows?.pending('feishu')) return cloudAuthorizationWindows.open('feishu', safeUrl);
         return shell.openExternal(safeUrl);
       },
       openDiscordUrl: (url) => {
@@ -908,6 +961,15 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         : null;
     });
     registerSlackToolBridge({
+      authorizeUpload: async input => {
+        const bridge = getGhostSetupInteractionBridge();
+        if (!bridge || !hookControlAvailable()) return 'unavailable';
+        return uploadConsent.request(input, m, (card, team) => {
+          return openDeviceAuthorizationCard(card, { bridge, openExternal: url => shell.openExternal(url),
+            copy: { title: t('pluginDeviceAuthorization.slackTitle'),
+              description: slackFileConsentDescription(t, team, input) } });
+        });
+      },
       availability: () =>
         hookControlAvailable()
           ? m.getSlackToolAvailability()
@@ -956,6 +1018,9 @@ type HookControlIpcHandler = (event: IpcMainInvokeEvent, ...args: unknown[]) => 
 
 /** Register one fixed hook-control channel with the shared sender guard. */
 function registerTrustedHookControlHandler(channel: string, handler: HookControlIpcHandler): void {
+  // The cloud settings page reaches the settings subset through its owner-checked channel;
+  // the handlers never read the event, and unlisted channels are not captured.
+  registerCloudDomainCall(channel, (...args) => handler(undefined as unknown as IpcMainInvokeEvent, ...args));
   ipcMain.handle(channel, (event, ...args) => {
     assertTrustedHookControlSender(event);
     return handler(event, ...args);
@@ -978,6 +1043,49 @@ export async function changeXCompanionBinding(botId: string | null, expectedBotI
   return hook;
 }
 
+/** 比较后写入某个官方渠道的伙伴归属(设置 → IM 机器人 → 某平台 →「谁来回复」)。 */
+export async function changeProviderCompanionBinding(
+  provider: OfficialCompanionProvider,
+  botId: string | null,
+  expectedBotId: string | null,
+) {
+  assertDesktopImWritable(provider);
+  if (provider === 'x') return changeXCompanionBinding(botId, expectedBotId);
+  requireHookControl();
+  const assertAccount = captureChannelAccount();
+  const { store: s, manager: m } = ensureInstances();
+  if (botId !== null) await requireXCompanion(botId);
+  assertAccount();
+  if ((s.get().companionBotIds?.[provider] ?? null) !== expectedBotId) {
+    throwIpcError('PRECONDITION_FAILED', 'Companion assignment changed');
+  }
+  translateValidation(() => s.setCompanionBotId(provider, botId));
+  const hook = m.snapshot();
+  broadcastStatus(hook);
+  return hook;
+}
+
+/** 伙伴被删除时，把官方机器人里指向这位伙伴的「谁来回复」清回普通任务并刷新界面。 */
+export function clearOfficialCompanionAssignments(botId: string): void {
+  if (!botId || !store) return;
+  try {
+    const current = store.get().companionBotIds;
+    if (!current) return;
+    let changed = false;
+    for (const provider of ['slack', 'telegram', 'feishu', 'discord', 'x'] as const) {
+      if (current[provider] === botId) {
+        store.setCompanionBotId(provider, null);
+        changed = true;
+      }
+    }
+    if (changed && manager) {
+      broadcastStatus(manager.snapshot());
+    }
+  } catch (err) {
+    log.warn(`clear official companion assignments on delete failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 /** What a teammate's settings page may show of the official X account: no URLs, accounts or tokens. */
 export function readXCompanionSummary(): { available: boolean; visible: boolean; enabled: boolean; connected: boolean; companionBotId: string | null } {
   const x = hookControlAvailable() ? ensureInstances().manager.snapshot().x : disabledHookView().x;
@@ -991,8 +1099,22 @@ export function readXCompanionSummary(): { available: boolean; visible: boolean;
   };
 }
 
+/** The desktop hook setup flow has no equivalent Host IPC view or authorization session. */
+export function registerClientHookControlIpc(): void {
+  registerUnsupportedClientHookControl((channel, reject) => {
+    ipcMain.handle(channel, event => {
+      assertTrustedAppRendererEvent(event);
+      return reject();
+    });
+  });
+}
+
 /** 注册 IPC 并按配置 + 登录态拉起连接。bootstrap 里调用一次。 */
 export function registerHookControlIpc(): void {
+  if (isHostClientMode()) return;
+  setOfficialTelegramRemoteStatus(() => manager && hookControlAvailable()
+    ? projectOfficialTelegramStatus(manager.snapshot().telegram) : undefined);
+  configureCloudHookManagement(() => { requireHookControl(); return ensureInstances().manager; });
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.GET, async () => {
     if (!hookControlAvailable()) {
       const { workspaces } = await readPluginImProjectCatalog();
@@ -1110,6 +1232,13 @@ export function registerHookControlIpc(): void {
     return { hook: m.snapshot() };
   });
 
+  // The cloud settings page opens provider links on the controller's computer, not here.
+  registerCloudDomainCall(CLOUD_HOOK_PROVIDER_ACTION_URL, (payload) => {
+    requireHookControl();
+    const provider = requireNeutralProvider(payload);
+    return providerActionUrlFromIpc(ensureInstances().manager, provider, requireObject(payload).action);
+  });
+
   registerTrustedHookControlHandler(
     HOOK_CONTROL_INVOKE.PROVIDER_OPEN_ACTION,
     async (_e, payload) => {
@@ -1173,6 +1302,20 @@ export function registerHookControlIpc(): void {
       return { hook: m.snapshot() };
     },
   );
+
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.SET_PROVIDER_COMPANION, async (_e, payload) => {
+    const p = requireObject(payload);
+    if (typeof p.provider !== 'string' || !(OFFICIAL_COMPANION_PROVIDERS as readonly string[]).includes(p.provider)) {
+      throwIpcError('INVALID_PARAMS', 'provider is invalid');
+    }
+    return {
+      hook: await changeProviderCompanionBinding(
+        p.provider as OfficialCompanionProvider,
+        requireNullableString(p.botId, 'botId'),
+        requireNullableString(p.expectedBotId, 'expectedBotId'),
+      ),
+    };
+  });
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.SET_X_COMPANION, async (_e, payload) => {
     const p = requireObject(payload);
@@ -1440,6 +1583,10 @@ export function registerHookControlIpc(): void {
       if (agentDeviceId && (!/^[A-Za-z0-9_.:-]{1,128}$/.test(agentDeviceId) || !providerId)) {
         throwIpcError('INVALID_PARAMS', 'remote provider route invalid');
       }
+      const modelGroup = p.modelGroup == null ? null : requireString(p.modelGroup, 'modelGroup');
+      if (modelGroup && (modelGroup.length > 128 || !providerId)) {
+        throwIpcError('INVALID_PARAMS', 'workspace modelGroup invalid');
+      }
       // 条目总量上限(codex review): 键合法性校验挡不住海量唯一 teamId 的无限
       // 追加 —— 新增(非替换/删除)且已达上限时拒绝。按精确键判新增(不能用
       // getWorkspaceProviderSource, 它的 teamId null 兜底会把新 team 误判为已存在)。
@@ -1459,7 +1606,7 @@ export function registerHookControlIpc(): void {
       // throwIpcError 协议给稳定错误码, 细节留 main 日志。
       let entries: ReturnType<typeof setWorkspaceProviderSource>;
       try {
-        entries = setWorkspaceProviderSource(channel, teamId, workspace, providerId, agentDeviceId);
+        entries = setWorkspaceProviderSource(channel, teamId, workspace, providerId, agentDeviceId, modelGroup);
         // 用户在设置页亲手换了共用那份的来源: 这个项目的配置不再算「升级时原样并入」。
         if (channel === 'shared') noteSharedPrefEdited(workspace);
       } catch (err) {
@@ -1538,13 +1685,15 @@ export function startHookControlAccount(): void {
 
 /** Close hook ingress before the old account DB is disposed. */
 export async function stopHookControlAccount(): Promise<void> {
+  await closeCloudAuthorizationWindows();
   if (manager) await manager.deactivateAccount();
 }
 
 /** Stop and discard all state tied to the current data owner; IPC stays registered. */
 export function resetHookControlOwnerBoundary(options?: { clearPersisted?: boolean }): void {
+  void closeCloudAuthorizationWindows();
+  cloudAuthorizationWindows = null;
   mirrorWorkspacePrefs.invalidateOwnerBoundary();
-  mirrorRowsBeforeSnapshot.clear();
   unregisterSlackToolBridge();
   registerGroupImageReader(null);
   resetGroupContextCursorsSafely(options);

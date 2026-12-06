@@ -22,6 +22,7 @@
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readPool } from './store.js';
 import { accountProviderId, providerAccounts } from './placement.js';
+import { apiKeyPoolAllowsAutoSwitch, apiKeyPoolMembers, hasApiKeyPoolWithMultipleMembers } from './apiKeyMembers.js';
 import {
   acquireSubscriptionAccount,
   readRemoteSubscriptionAccountSwitch,
@@ -29,7 +30,10 @@ import {
   readSubscriptionAccountBlockReason,
   type RemoteSubscriptionInvoke,
 } from './runtime.js';
-import { taskPoolRouteAllowsModel, readTaskPoolAccount, type TaskPoolAccount } from './taskAccount.js';
+import { readTaskPoolAccount, type TaskPoolAccount } from './taskAccount.js';
+import { readSessionSubscriptionAccountBinding } from './session.js';
+import { subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
+import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 
 export interface AccountFailoverSession {
   status: string;
@@ -70,16 +74,19 @@ function boundAccount(sessionId: string, row: AccountFailoverSession): BoundAcco
   const task = readTaskPoolAccount(sessionId, row);
   if (!task) return null;
   const pool = readPool(task.provider);
-  if (!pool || (pool.disconnected && task.providerId === task.provider) || providerAccounts(task.provider, pool.accounts, task.providerId).length < 2) return null;
+  const keys = task.provider === 'openai' ? apiKeyPoolMembers(task.providerId).length : 0;
+  if (!pool || (keys && !apiKeyPoolAllowsAutoSwitch(task.providerId)) || (pool.disconnected && task.providerId === task.provider)
+    || providerAccounts(task.provider, pool.accounts, task.providerId).length + keys < 2) return null;
   return { ...task, model: row.model ?? undefined };
 }
 
 /** A task leaving a merged connection id also needs the merged route to allow its model. */
 async function routeAdmits(bound: BoundAccount): Promise<boolean> {
-  return taskPoolRouteAllowsModel(bound, bound.model);
+  return subscriptionRouteAllowsModel(bound.providerId, bound.model);
 }
 
 function hasMultiAccountPool(): boolean {
+  if (hasApiKeyPoolWithMultipleMembers()) return true;
   return (['anthropic', 'openai'] as const).some((provider) => {
     const pool = readPool(provider);
     if (!pool) return false;
@@ -87,12 +94,39 @@ function hasMultiAccountPool(): boolean {
     for (const account of pool.accounts) {
       const owner = accountProviderId(provider, account.id);
       if (pool.disconnected && owner === provider) continue;
+      if (provider === 'openai' && apiKeyPoolMembers(owner).length) return true;
       const count = (counts.get(owner) ?? 0) + 1;
       if (count > 1) return true;
       counts.set(owner, count);
     }
     return false;
   });
+}
+
+/**
+ * Synchronous hint for a live local pure-subscription multi-account turn (mixed pools use
+ * `isLocalAccountPoolTurn`). `readSubscriptionAccountSwitch` still verifies eligibility,
+ * Smart Routing ownership, and an available sibling account before switching.
+ */
+export function isLocalSubscriptionMultiAccountTurn(sessionId: string): boolean {
+  let binding;
+  try {
+    binding = readSessionSubscriptionAccountBinding(sessionId);
+  } catch {
+    return false;
+  }
+  if (!binding || binding.deviceHosted || binding.mixedOpenAiPool) return false;
+  const provider = binding.account.id.endsWith(`:openai:${binding.poolAccountId}`)
+    ? 'openai'
+    : binding.account.id.endsWith(`:anthropic:${binding.poolAccountId}`)
+      ? 'anthropic'
+      : null;
+  if (!provider) return false;
+  const pool = readPool(provider);
+  if (!pool) return false;
+  const owner = accountProviderId(provider, binding.poolAccountId);
+  if (pool.disconnected && owner === provider) return false;
+  return providerAccounts(provider, pool.accounts, owner).length >= 2;
 }
 
 /**
@@ -117,12 +151,15 @@ export async function readSubscriptionAccountSwitch(
       : null;
   }
   const bound = local ? boundAccount(sessionId, row) : null;
-  const reason = bound && readSubscriptionAccountBlockReason(bound.provider, bound.accountId, bound.model);
+  const agent = row.agentKind === 'pi' ? 'pi' : 'codex';
+  const reason = bound && readSubscriptionAccountBlockReason(bound.provider, bound.accountId, bound.model, agent);
   if (!bound || !reason) return null;
+  // Smart Routing moves its account-source tasks itself, only to sources the route allows (model-groups.md §3.5).
+  if (await readModelGroupRoutedAccount(sessionId, bound.providerId)) return null;
   if (!(await routeAdmits(bound))) return null;
   try {
     await acquireSubscriptionAccount(bound.providerId, bound.model, [], false, {
-      exclude: new Set([bound.accountId]), planQuotaOnly: reason === 'plan-exhausted', dryRun: true,
+      includeApiKeys: true, agent, exclude: new Set([bound.accountId]), planQuotaOnly: reason === 'plan-exhausted', dryRun: true,
     });
     return `local#${bound.provider}:${bound.accountId}`;
   } catch {
@@ -137,6 +174,31 @@ export async function canSwitchSubscriptionAccount(
   invokeRemote?: RemoteSubscriptionInvoke,
 ): Promise<boolean> {
   return (await readSubscriptionAccountSwitch(sessionId, readSession, invokeRemote)) !== null;
+}
+
+/** Immediate Worker recovery may queue a send while the selected sibling loses
+ * admission. Recheck the actual durable binding after normal send preparation,
+ * so that an accepted continuation cannot fall back to the failed member. */
+export async function captureLocalAccountSwitchGuard(
+  sessionId: string,
+  readSession: AccountFailoverDeps['readSession'],
+): Promise<(() => Promise<void>) | null> {
+  const owner = activeOwnerScopeKey();
+  const row = await readSession(sessionId);
+  const original = row && readTaskPoolAccount(sessionId, row);
+  if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()
+    || !row || !original || original.provider !== 'openai') return null;
+  const model = row.model, agent = row.agentKind;
+  return async () => {
+    const latest = await readSession(sessionId);
+    const current = latest && readTaskPoolAccount(sessionId, latest);
+    if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()
+      || !latest || latest.model !== model || latest.agentKind !== agent
+      || !current || current.provider !== original.provider || current.providerId !== original.providerId
+      || current.accountId === original.accountId || !apiKeyPoolAllowsAutoSwitch(original.providerId)) {
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The replacement account is no longer available');
+    }
+  };
 }
 
 /** Called under the ordinary send lock before lazy bootstrap or reuse of a live runtime. */
@@ -192,8 +254,11 @@ export async function prepareSubscriptionAccountFailover(
   if (!local) return false;
   const bound = row && boundAccount(sessionId, row);
   if (!bound || deps.isRunning(sessionId)) return false;
-  const reason = readSubscriptionAccountBlockReason(bound.provider, bound.accountId, bound.model);
+  const agent = row?.agentKind === 'pi' ? 'pi' : 'codex';
+  const reason = readSubscriptionAccountBlockReason(bound.provider, bound.accountId, bound.model, agent);
   if (!reason) return false;
+  if (await readModelGroupRoutedAccount(sessionId, bound.providerId)) return false;
+  assertOwner();
   if (bound.previousProviderId && !deps.moveRoute) return false;
   if (!(await routeAdmits(bound))) return false;
   assertOwner();
@@ -201,10 +266,10 @@ export async function prepareSubscriptionAccountFailover(
   // None left (all blocked or full): keep the original account and let the send report it.
   // A ChatGPT account with a used-up plan window can still spend credits, so it only hands the
   // task to an account with plan quota left; otherwise the task keeps its native context.
-  let lease: Awaited<ReturnType<typeof acquireSubscriptionAccount>>;
+  let lease: import('./runtime.js').SubscriptionAccountLease | null;
   try {
     lease = await acquireSubscriptionAccount(bound.providerId, bound.model, [], false, {
-      exclude: new Set([bound.accountId]), planQuotaOnly: reason === 'plan-exhausted',
+      includeApiKeys: true, agent, exclude: new Set([bound.accountId]), planQuotaOnly: reason === 'plan-exhausted',
     });
   } catch {
     return false;

@@ -1,4 +1,5 @@
 import type { ProviderShareUsageDetails } from '../../../shared/providerShareInsights';
+import { Badge } from '@/components/ui/badge';
 import { ErrorNotice } from '@/components/ui/error-notice';
 /**
  * 「远程与分享」页的「用量」块(供应商组 §7、§10)：与设置 → 用量同一套版式(2026-10-17 用户确认原型)——
@@ -44,7 +45,7 @@ import type {
 } from '../../../shared/providerShare';
 import { DEFAULT_USAGE_CURRENCY, type RegionalMoney } from '../../../shared/regionalMoney';
 import { providerShareMemberName } from '../../../shared/providerShareMemberNote';
-import { formatShareMoney, formatShareTokens } from './providerShareFormat';
+import { formatShareMoney, formatShareTokens, formatShareUnitPrice } from './providerShareFormat';
 import { providerShareComputerName, useProviderShareOwnerNameOf } from './providerShareNames';
 import { deviceIdOfMemberKey, shareAgentDeviceIdOfMemberKey } from './providerUsageBreakdown';
 import {
@@ -466,8 +467,7 @@ export function ProviderUsageSection({
               id: `${breakdownId}-${option.value}`,
               'aria-controls': `${breakdownId}-panel`,
             }))}
-            height={28}
-            optionHeight={24}
+            density="sm"
           />
         )}
         subtitle={breakdownSubtitle}
@@ -529,8 +529,7 @@ export function ProviderUsageSection({
                 onValueChange={setStack}
                 aria-label={t('providerGroup.usage.stack.aria')}
                 options={stackOptions}
-                height={28}
-                optionHeight={24}
+                density="sm"
               />
             )}
           >
@@ -596,6 +595,7 @@ function ShareStrip({ items }: { items: Array<{ key: string; tokens: number; col
 }
 
 const ROW_CLASS = 'cursor-pointer transition-colors motion-reduce:transition-none hover:bg-[var(--surface-hover)]';
+// NAME_BUTTON_CLASS：无框文字按钮：圆角只塑形键盘焦点环（DESIGN.md §5 登记）
 const NAME_BUTTON_CLASS =
   'min-w-0 truncate rounded-sm text-left font-medium text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
@@ -641,19 +641,21 @@ function PartyTable({
   });
   const total = items.reduce((sum, item) => sum + item.totals.tokens, 0);
   const actionColumn = parties.some((party) => party.member);
-  const columns = 4 + (showToday ? 1 : 0) + (showComputers ? 1 : 0) + (actionColumn ? 1 : 0);
+  const columns = 6 + (showToday ? 1 : 0) + (showComputers ? 1 : 0) + (actionColumn ? 1 : 0);
   return (
     <>
       <ShareStrip items={items.map((item) => ({ key: item.party.key, tokens: item.totals.tokens, color: item.color }))} />
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[600px] border-collapse">
+        <table className="w-full min-w-[760px] border-collapse">
           <thead>
             <tr>
               <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'text-left')}>{t('providerGroup.usage.byParty.col.party')}</th>
               <th className={TH_CLASS}>{t('usageHistory.byAgent.col.totalInRange', { range: rangeLabel })}</th>
               <th className={TH_CLASS}>{t('usageHistory.byAgent.col.share')}</th>
               {showToday && <th className={TH_CLASS}>{t('usageHistory.byAgent.col.today')}</th>}
+              <th className={TH_CLASS} title={t('usageHistory.cacheHitTooltip')}>{t('usageHistory.byModel.col.hitRate')}</th>
               <th className={TH_CLASS}>{t('providerShare.manage.members.table.amount')}</th>
+              <th className={TH_CLASS} title={t('providerGroup.usage.col.unitPriceTooltip')}>{t('providerGroup.usage.col.unitPrice')}</th>
               {showComputers && <th className={TH_CLASS}>{t('providerGroup.usage.byParty.col.computers')}</th>}
               {actionColumn && <th className={cn(TH_CLASS, 'w-10')} aria-label={t('providerGroup.usage.byParty.col.actions')} />}
             </tr>
@@ -735,9 +737,11 @@ function PartyTable({
                     {showToday && (
                       <td className={cn(tdClass, 'text-[var(--text-tertiary)]')}>{today > 0 ? formatShareTokens(today) : NONE}</td>
                     )}
+                    <td className={tdClass}>{totals.cacheHitRate === null ? NONE : formatUsagePercent(totals.cacheHitRate)}</td>
                     <td className={cn(tdClass, used && 'text-[var(--text-primary)]')}>
                       {totals.amount ? formatShareMoney(totals.amount) : NONE}
                     </td>
+                    <td className={tdClass}>{formatShareUnitPrice(totals.pricedAmount, totals.pricedTokens) ?? NONE}</td>
                     {showComputers && (
                       <td className={cn(tdClass, 'text-[var(--text-tertiary)]')}>{computers > 0 ? computers : NONE}</td>
                     )}
@@ -821,14 +825,16 @@ function ComputerTable({
     <>
       <ShareStrip items={items.map((item) => ({ key: item.key ?? UNATTRIBUTED, tokens: item.totals.tokens, color: item.color }))} />
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[560px] border-collapse">
+        <table className="w-full min-w-[720px] border-collapse">
           <thead>
             <tr>
               <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'text-left')}>{t('providerGroup.usage.byComputer.col.computer')}</th>
               <th className={TH_CLASS}>{t('usageHistory.byAgent.col.totalInRange', { range: rangeLabel })}</th>
               <th className={TH_CLASS}>{t('usageHistory.byAgent.col.share')}</th>
               {showToday && <th className={TH_CLASS}>{t('usageHistory.byAgent.col.today')}</th>}
+              <th className={TH_CLASS} title={t('usageHistory.cacheHitTooltip')}>{t('usageHistory.byModel.col.hitRate')}</th>
               <th className={TH_CLASS}>{t('providerShare.manage.members.table.amount')}</th>
+              <th className={TH_CLASS} title={t('providerGroup.usage.col.unitPriceTooltip')}>{t('providerGroup.usage.col.unitPrice')}</th>
               <th className={TH_CLASS}>{t('providerGroup.usage.byComputer.col.parties')}</th>
             </tr>
           </thead>
@@ -880,9 +886,11 @@ function ComputerTable({
                   {showToday && (
                     <td className={cn(TD_CLASS, 'text-[var(--text-tertiary)]')}>{today > 0 ? formatShareTokens(today) : NONE}</td>
                   )}
+                  <td className={TD_CLASS}>{totals.cacheHitRate === null ? NONE : formatUsagePercent(totals.cacheHitRate)}</td>
                   <td className={cn(TD_CLASS, used && 'text-[var(--text-primary)]')}>
                     {totals.amount ? formatShareMoney(totals.amount) : NONE}
                   </td>
+                  <td className={TD_CLASS}>{formatShareUnitPrice(totals.pricedAmount, totals.pricedTokens) ?? NONE}</td>
                   <td className={cn(TD_CLASS, 'text-[var(--text-tertiary)]')}>{used ? parties : NONE}</td>
                 </tr>
               );
@@ -894,7 +902,7 @@ function ComputerTable({
   );
 }
 
-/** 按模型：与设置 → 用量的按模型表同一套列，另加估算金额。 */
+/** 按模型：与设置 → 用量的按模型表同一套列，另加估算金额与综合单价。 */
 function ModelTable({
   rows,
   order,
@@ -917,7 +925,7 @@ function ModelTable({
   }
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[720px] border-collapse">
+      <table className="w-full min-w-[820px] border-collapse">
         <thead>
           <tr>
             <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'text-left')}>{t('usageHistory.byModel.col.model')}</th>
@@ -929,6 +937,7 @@ function ModelTable({
             <th className={TH_CLASS}>{t('usageHistory.byModel.col.cacheCreate')}</th>
             <th className={TH_CLASS} title={t('usageHistory.cacheHitTooltip')}>{t('usageHistory.byModel.col.hitRate')}</th>
             <th className={TH_CLASS}>{t('providerShare.manage.members.table.amount')}</th>
+            <th className={TH_CLASS} title={t('providerGroup.usage.col.unitPriceTooltip')}>{t('providerGroup.usage.col.unitPrice')}</th>
           </tr>
         </thead>
         <tbody>
@@ -941,9 +950,9 @@ function ModelTable({
                   <span className="flex min-w-0 items-center gap-2">
                     <Swatch color={color} />
                     <span className="truncate font-medium" title={model}>{formatModelShort(model)}</span>
-                    <span className="shrink-0 rounded border border-[var(--border-default)] px-1 py-px text-11 leading-[1.4] text-[var(--text-tertiary)]">
+                    <Badge tone="outline">
                       {kind}
-                    </span>
+                    </Badge>
                   </span>
                 </td>
                 <td className={TD_CLASS}>{used ? formatShareTokens(totals.tokens) : NONE}</td>
@@ -954,6 +963,7 @@ function ModelTable({
                 <td className={TD_CLASS}>{formatShareTokens(totals.cacheCreateTokens)}</td>
                 <td className={TD_CLASS}>{totals.cacheHitRate === null ? NONE : formatUsagePercent(totals.cacheHitRate)}</td>
                 <td className={TD_CLASS}>{totals.amount ? formatShareMoney(totals.amount) : NONE}</td>
+                <td className={TD_CLASS}>{formatShareUnitPrice(totals.pricedAmount, totals.pricedTokens) ?? NONE}</td>
               </tr>
             );
           })}

@@ -1,0 +1,62 @@
+import type { EngineKind, Session, SessionMeta } from '@cindy/maker-core';
+import type { SessionRuntimeSnapshot } from '@cindy/mcps';
+import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
+import { isPluginEngineProviderIdShape } from '../../shared/subscriptionAccounts.js';
+import { isPluginEngineEffort } from '../../shared/pluginEngines.js';
+import type { SessionRuntimeResult } from './sessionControlService.js';
+
+type LocalProfileRow = Pick<SessionMeta, 'model' | 'providerId' | 'effort' | 'permissionMode'> & {
+  agentDeviceId?: string | null;
+};
+
+export function projectAcpRuntimeProfiles(
+  row: Omit<LocalProfileRow, 'permissionMode' | 'effort'> & { effort?: unknown },
+  live?: Pick<Session, 'agentKind' | 'model'> | null,
+) {
+  const baseline = {
+    agentKind: 'acp' as const, model: row.model,
+    providerId: isPluginEngineProviderIdShape(row.providerId) ? row.providerId : null,
+    agentDeviceId: row.agentDeviceId?.trim() || null,
+    effort: isPluginEngineEffort(row.effort) ? row.effort : null, fastMode: false,
+  };
+  return { baseline, effective: live?.agentKind === 'acp' ? { ...baseline, model: live.model } : baseline };
+}
+
+/** Reads local or remote-provider ACP task runtimes alongside catalog-backed built-in profiles. */
+export function createLocalSessionRuntimeReader(deps: {
+  readAcpTask(id: string): Promise<LocalProfileRow | null>;
+  readActivity(id: string): Promise<SessionActivitySnapshot>;
+  live(id: string): Pick<Session, 'agentKind' | 'model' | 'getTurnControlSnapshot'> | undefined;
+  readControl(
+    id: string,
+    agentDeviceId: string | null,
+  ): Promise<Pick<SessionRuntimeSnapshot,
+    'runtimeGeneration' | 'fallbackEnabled' | 'lastRouteChange' | 'pendingMutation' | 'routeSource'>>;
+  ownerGuard(): () => boolean;
+  readOther(params: { targetSessionId: string }): Promise<SessionRuntimeResult>;
+}) {
+  return async (params: { targetSessionId: string }): Promise<
+    { ok: true; runtime: SessionRuntimeSnapshot<EngineKind> } | Extract<SessionRuntimeResult, { ok: false }>
+  > => {
+    const id = params.targetSessionId;
+    const current = deps.ownerGuard();
+    const row = await deps.readAcpTask(id);
+    const missing = { ok: false, errorCode: 'NOT_FOUND', message: `session ${id} not found` } as const;
+    if (!current()) return missing;
+    if (!row) return deps.readOther(params);
+    const agentDeviceId = typeof row.agentDeviceId === 'string' && row.agentDeviceId.trim()
+      ? row.agentDeviceId.trim()
+      : null;
+    const [activity, control] = await Promise.all([deps.readActivity(id), deps.readControl(id, agentDeviceId)]);
+    if (!current()) return missing;
+    const live = deps.live(id);
+    const turn = live?.getTurnControlSnapshot();
+    const { baseline, effective } = projectAcpRuntimeProfiles(row, live);
+    return { ok: true, runtime: {
+      ...activity, ...control, permissionMode: row.permissionMode,
+      turnGeneration: turn?.turnGeneration ?? null, gracefulStopState: turn?.gracefulStopState ?? 'none',
+      baselineProfile: baseline,
+      effectiveProfile: effective,
+    } };
+  };
+}

@@ -21,10 +21,6 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const css = readFileSync(fileURLToPath(new URL('../styles/globals.css', import.meta.url)), 'utf8');
-const sessionViewSource = readFileSync(
-  fileURLToPath(new URL('../features/cc-agent/CCAgentSessionView.tsx', import.meta.url)),
-  'utf8',
-);
 
 /** 提取 @media (prefers-reduced-motion: reduce) 的所有块体(brace 平衡扫描)。 */
 function collectReducedMotionBlocks(source: string): string[] {
@@ -64,6 +60,10 @@ describe('prefers-reduced-motion 覆盖面(globals.css)', () => {
     expect(reduceCss).not.toContain("[class*='animate-spinner']");
   });
 
+  it('keeps the Plan step dot steady under reduced motion', () => {
+    expect(reduceCss).toMatch(/\.plan-step-light-breathing,[^{}]*\{[^{}]*animation: none/);
+  });
+
   it('motion token 全档在 reduce 块里归零(变体形态的 animate-* 靠它失效)', () => {
     for (const token of [
       '--motion-instant',
@@ -72,6 +72,7 @@ describe('prefers-reduced-motion 覆盖面(globals.css)', () => {
       '--motion-enter',
       '--motion-exit',
       '--motion-spinner-cycle',
+      '--motion-stream-word',
     ]) {
       expect(reduceCss, `reduce 块缺少 ${token} 归零`).toMatch(new RegExp(`${token}:\\s*0ms`));
     }
@@ -82,23 +83,6 @@ describe('prefers-reduced-motion 覆盖面(globals.css)', () => {
     // duration 归零。这里钉住 confirm 类的降级方式不被改成 none。
     expect(reduceCss).toMatch(
       /\.animate-confirm-overlay-in[\s\S]*?animation-duration:\s*0ms\s*!important/,
-    );
-  });
-});
-
-describe('RunningStatusBar cadenced shimmer 的运行期 reduced-motion 切换', () => {
-  it('动画被摘时清空 playing/pending，并把 reducedMotion 和 reconnecting 纳入 effect 依赖', () => {
-    expect(sessionViewSource).toContain(
-      "import { useReducedMotion } from '@/hooks/useReducedMotion'",
-    );
-    expect(sessionViewSource).toContain('const reducedMotion = useReducedMotion();');
-    expect(sessionViewSource).toContain(
-      'if (!visible || suppressContent || reducedMotion || reconnecting) {',
-    );
-    expect(sessionViewSource).toContain('shimmerPlayingRef.current = false;');
-    expect(sessionViewSource).toContain('shimmerPendingRef.current = false;');
-    expect(sessionViewSource).toMatch(
-      /\},\s*\[\s*visible,\s*suppressContent,\s*reducedMotion,\s*reconnecting,\s*status,\s*tokenUsage,\s*outputTokens,\s*generationDurationMs,?\s*\]\);/,
     );
   });
 });

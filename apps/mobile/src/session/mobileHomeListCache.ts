@@ -1,3 +1,8 @@
+import { utf8ByteLength } from './utf8ByteLength';
+export { utf8ByteLength } from './utf8ByteLength';
+import { registerBackgroundCacheFlusher } from './backgroundCacheFlushRegistry';
+import { projectAliasesForCache } from './remoteProjectAliases';
+import { cachedProjectAliases, projectAliasesForSessionList } from '@cindy/maker-shared/project-alias-sync';
 import { normalizeHomeDisplayOrder, type HomeDisplayOrder } from './homeProjectOrder';
 import { parseTaskCompanion, parseTaskTeammate } from './teammateTaskSource';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
@@ -34,6 +39,7 @@ const HOME_LIST_PERSIST_DEBOUNCE_MS = 1200;
 export interface CachedHomeDeviceSnapshot {
   deviceId: string;
   deviceName: string;
+  projectAliases?: import('@cindy/maker-shared/project-alias-sync').CachedProjectAliases;
   sessions: RemoteSession[];
 }
 
@@ -53,10 +59,19 @@ export async function getCachedHomeListSnapshot(userId: string): Promise<CachedH
   return (await getCachedHomeListState(userId)).devices;
 }
 
-export async function getCachedHomeListState(userId: string): Promise<{ devices: CachedHomeDeviceSnapshot[]; displayOrder: HomeDisplayOrder | null }> {
-  const empty = { devices: [], displayOrder: null };
+export type CachedHomeListState = {
+  devices: CachedHomeDeviceSnapshot[];
+  displayOrder: HomeDisplayOrder | null;
+};
+
+let prefetchedHomeList: { userId: string; promise: Promise<CachedHomeListState> } | null = null;
+
+async function readCachedHomeListStateFromStorage(userId: string): Promise<CachedHomeListState> {
+  const empty: CachedHomeListState = { devices: [], displayOrder: null };
   // 废弃的 v1 全局 key 顺带清掉(fire-and-forget,不阻塞冷启动首帧)。
-  void AsyncStorage.removeItem(LEGACY_STORAGE_KEY).catch(() => undefined);
+  if (typeof AsyncStorage.removeItem === 'function') {
+    void AsyncStorage.removeItem(LEGACY_STORAGE_KEY).catch(() => undefined);
+  }
   if (!userId.trim()) return empty;
   const raw = await AsyncStorage.getItem(storageKeyForUser(userId)).catch(() => null);
   if (!raw) return empty;
@@ -65,16 +80,78 @@ export async function getCachedHomeListState(userId: string): Promise<{ devices:
     const devices = isRecord(parsed) && Array.isArray((parsed as StoredHomeListCache).devices)
       ? (parsed as StoredHomeListCache).devices
       : [];
-    return { devices: normalizeSnapshotDevices(devices, MAX_CACHED_HOME_SESSIONS_PER_DEVICE),
-      displayOrder: isRecord(parsed) ? normalizeHomeDisplayOrder(parsed.displayOrder) : null };
+    return {
+      devices: normalizeSnapshotDevices(devices, MAX_CACHED_HOME_SESSIONS_PER_DEVICE),
+      displayOrder: isRecord(parsed) ? normalizeHomeDisplayOrder(parsed.displayOrder) : null,
+    };
   } catch {
     return empty;
   }
 }
 
+/**
+ * Start reading the cached home list snapshot in parallel while the startup
+ * splash is still up, so HomeSurface can hydrate immediately on mount.
+ */
+export function prefetchCachedHomeListState(userId: string): void {
+  const trimmed = userId.trim();
+  if (!trimmed) return;
+  if (prefetchedHomeList?.userId === trimmed) return;
+  const epoch = writeEpoch;
+  const promise = readCachedHomeListStateFromStorage(trimmed).then((state) => {
+    if (epoch !== writeEpoch && prefetchedHomeList?.promise === promise) {
+      prefetchedHomeList = null;
+    }
+    return state;
+  });
+  prefetchedHomeList = { userId: trimmed, promise };
+}
+
+export async function getCachedHomeListState(userId: string): Promise<CachedHomeListState> {
+  const trimmed = userId.trim();
+  if (trimmed && prefetchedHomeList?.userId === trimmed) {
+    const { promise } = prefetchedHomeList;
+    prefetchedHomeList = null;
+    return promise;
+  }
+  return readCachedHomeListStateFromStorage(userId);
+}
+
 // 写入快照:入参是 store 里已 stamp 的合并会话列表(带 deviceLinkDeviceId/Name),内部按设备分组
 // + 白名单瘦身 + 条数/体积裁剪。归一化后为空(没有可缓存内容)等于清掉缓存,避免残留陈旧快照。
-export async function cacheHomeListSnapshot(userId: string, sessions: readonly RemoteSession[]): Promise<void> {
+let pendingWrite = Promise.resolve();
+function enqueueHomeCacheWrite(write: () => Promise<void>): Promise<void> {
+  const epoch = writeEpoch;
+  const next = pendingWrite.then(() => epoch === writeEpoch ? write() : undefined);
+  pendingWrite = next.catch(() => undefined);
+  return next;
+}
+
+export function cacheHomeListSnapshot(userId: string, sessions: readonly RemoteSession[]): Promise<void> {
+  return enqueueHomeCacheWrite(() => writeHomeListSnapshot(userId, sessions));
+}
+
+// A cold snapshot can contain rows that the current (limited) list has never loaded.
+// Edit only the confirmed row, preserving the other devices, ordering and aliases.
+export function removeMissingHomeSession(userId: string, deviceId: string, sessionId: string, isCurrent: () => boolean): Promise<void> {
+  if (!userId) return Promise.resolve();
+  return enqueueHomeCacheWrite(async () => {
+    const key = storageKeyForUser(userId);
+    const raw = await AsyncStorage.getItem(key);
+    if (!raw || !isCurrent()) return;
+    const saved: StoredHomeListCache = JSON.parse(raw);
+    if (saved?.version !== 1 || !Array.isArray(saved.devices)) return;
+    const device = saved.devices.find(item => item?.deviceId === deviceId);
+    if (!device || !Array.isArray(device.sessions) || !device.sessions.some(row => row?.id === sessionId)) return;
+    device.sessions = device.sessions.filter(row => row?.id !== sessionId);
+    if (!device.sessions.length) saved.devices = saved.devices.filter(item => item !== device);
+    lastPersistedContentByUser.delete(userId);
+    if (saved.devices.length) await AsyncStorage.setItem(key, JSON.stringify(saved));
+    else await AsyncStorage.removeItem(key);
+  }).catch(() => undefined);
+}
+
+async function writeHomeListSnapshot(userId: string, sessions: readonly RemoteSession[]): Promise<void> {
   if (!userId.trim()) return;
   const storageKey = storageKeyForUser(userId);
   // 捕获发起时代际:clearCachedHomeListSnapshot(登出)会自增代际,作废 in-flight 写入
@@ -82,20 +159,37 @@ export async function cacheHomeListSnapshot(userId: string, sessions: readonly R
   // 账号的快照写回。写前写后各核对一次,写后发现被作废则删掉刚落盘的产物。
   const epoch = writeEpoch;
   const grouped = groupSessionsByDevice(sessions);
+  for (const device of grouped) {
+    device.projectAliases = projectAliasesForSessionList(projectAliasesForCache(userId, device.deviceId), device.sessions);
+  }
   for (const perDeviceLimit of SHRINK_STEPS) {
     const devices = normalizeSnapshotDevices(grouped, perDeviceLimit);
     if (devices.length === 0) {
+      lastPersistedContentByUser.delete(userId);
       await AsyncStorage.removeItem(storageKey).catch(() => undefined);
       return;
     }
-    const payload: StoredHomeListCache = { version: 1, updatedAt: Date.now(), devices,
-      displayOrder: displayOrderOwner === userId ? displayOrder : null };
-    const serialized = JSON.stringify(payload);
+    const contentPayload = {
+      version: 1 as const,
+      devices,
+      displayOrder: displayOrderOwner === userId ? displayOrder : null,
+    };
+    const contentSerialized = JSON.stringify(contentPayload);
+    const serialized = `${contentSerialized.slice(0, -1)},"updatedAt":${Date.now()}}`;
     if (utf8ByteLength(serialized) > MAX_CACHED_HOME_LIST_BYTES) continue;
     if (epoch !== writeEpoch) return;
-    await AsyncStorage.setItem(storageKey, serialized).catch(() => undefined);
+    if (lastPersistedContentByUser.get(userId) === contentSerialized) return;
+    let wrote = false;
+    await AsyncStorage.setItem(storageKey, serialized).then(
+      () => { wrote = true; },
+      () => undefined,
+    );
     if (epoch !== writeEpoch) {
+      lastPersistedContentByUser.delete(userId);
       await AsyncStorage.removeItem(storageKey).catch(() => undefined);
+    } else if (wrote) {
+      lastPersistedContentByUser.set(userId, contentSerialized);
+      if (prefetchedHomeList?.userId === userId) prefetchedHomeList = null;
     }
     return;
   }
@@ -105,6 +199,7 @@ export async function cacheHomeListSnapshot(userId: string, sessions: readonly R
 // Reuse the existing snapshot write/debounce; no additional storage read or timer.
 let displayOrderOwner = '';
 let displayOrder: HomeDisplayOrder | null = null;
+const lastPersistedContentByUser = new Map<string, string>();
 export function rememberHomeDisplayOrder(userId: string, order: HomeDisplayOrder): void {
   displayOrderOwner = userId;
   displayOrder = normalizeHomeDisplayOrder(order);
@@ -115,27 +210,38 @@ export function rememberHomeDisplayOrder(userId: string, order: HomeDisplayOrder
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 // 写入代际:clear(登出)自增以作废 in-flight 写入。
 let writeEpoch = 0;
-let pendingCollect: (() => readonly RemoteSession[]) | null = null;
+let pendingPersist: { userId: string; collect: () => readonly RemoteSession[] } | null = null;
+
+/** Flush any pending debounced home-list snapshot immediately (e.g. when entering inactive/background). */
+export function flushHomeListSnapshotPersist(): Promise<void> {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  const pending = pendingPersist;
+  pendingPersist = null;
+  if (!pending) return pendingWrite;
+  try {
+    return cacheHomeListSnapshot(pending.userId, pending.collect()).catch(() => undefined);
+  } catch {
+    // collect 本身抛错也静默:回写失败最多损失一次快照更新,不能影响首页交互。
+    return Promise.resolve();
+  }
+}
 
 export function scheduleHomeListSnapshotPersist(
   userId: string,
   collect: () => readonly RemoteSession[],
   debounceMs: number = HOME_LIST_PERSIST_DEBOUNCE_MS,
 ): void {
-  pendingCollect = collect;
+  pendingPersist = { userId, collect };
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
-    persistTimer = null;
-    const fn = pendingCollect;
-    pendingCollect = null;
-    if (!fn) return;
-    try {
-      void cacheHomeListSnapshot(userId, fn()).catch(() => undefined);
-    } catch {
-      // collect 本身抛错也静默:回写失败最多损失一次快照更新,不能影响首页交互。
-    }
+    void flushHomeListSnapshotPersist();
   }, debounceMs);
 }
+
+registerBackgroundCacheFlusher('home-list', flushHomeListSnapshotPersist);
 
 // 登出清空:必须先取消 pending 回写定时器——否则登出清掉缓存后,残留定时器会把上一账号的
 // 快照重新写回(跨账号数据泄漏)。隐私口径:显式登出后设备上不留任何账号的列表快照,
@@ -143,16 +249,20 @@ export function scheduleHomeListSnapshotPersist(
 export async function clearCachedHomeListSnapshot(): Promise<void> {
   // 自增代际,作废所有 in-flight 的 cacheHomeListSnapshot 写入(见其代际核对)。
   writeEpoch += 1;
+  prefetchedHomeList = null;
   displayOrderOwner = '';
   displayOrder = null;
+  lastPersistedContentByUser.clear();
   if (persistTimer) {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
-  pendingCollect = null;
-  const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
-  const targets = keys.filter((key) => key.startsWith(STORAGE_KEY_PREFIX));
-  await AsyncStorage.multiRemove([...targets, LEGACY_STORAGE_KEY]).catch(() => undefined);
+  pendingPersist = null;
+  await enqueueHomeCacheWrite(async () => {
+    const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
+    const targets = keys.filter((key) => key.startsWith(STORAGE_KEY_PREFIX));
+    await AsyncStorage.multiRemove([...targets, LEGACY_STORAGE_KEY]).catch(() => undefined);
+  });
 }
 
 // 按物理设备 id(deviceLinkDeviceId)分组:store 种入时按 shard 维度回放,与 setDeviceSessions 对齐。
@@ -196,7 +306,7 @@ function normalizeSnapshotDevices(
     const deviceName = typeof item.deviceName === 'string' && item.deviceName.trim()
       ? item.deviceName.trim()
       : deviceId;
-    devices.push({ deviceId, deviceName, sessions });
+    devices.push({ deviceId, deviceName, sessions, projectAliases: cachedProjectAliases(item.projectAliases) });
   }
   return devices
     .sort((a, b) => lastActivityTime(b.sessions[0]).localeCompare(lastActivityTime(a.sessions[0])))
@@ -212,7 +322,7 @@ function normalizeSnapshotDevices(
 // 累计 Token / 费用保留:显示菜单「任务信息」会在行内展示,冷启动丢掉会让这两项等同步回来才出现。
 // 草稿类标记(hasDraft / hasPausedQueue / composerDraft)保留——它们在被控端持久化,冷启动展示不失真。
 function coerceCachedSession(item: unknown): RemoteSession | null {
-  if (!isRecord(item)) return null;
+  if (!isRecord(item) || item.creationPreviewOnly === true) return null;
   const id = typeof item.id === 'string' ? item.id : '';
   const createdAt = typeof item.createdAt === 'string' ? item.createdAt : '';
   if (!id || !createdAt) return null;
@@ -226,21 +336,31 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
     id,
     userId: typeof item.userId === 'string' ? item.userId : '',
     title: truncateText(typeof item.title === 'string' ? item.title : ''),
-    workingDir: typeof item.workingDir === 'string' ? truncateText(item.workingDir) : null,
+    workingDir: typeof item.workingDir === 'string' ? item.workingDir : null,
     workspaceKind: item.workspaceKind === 'dialogue' ? 'dialogue' : 'project',
     model: typeof item.model === 'string' ? truncateText(item.model) : '',
     effort: typeof item.effort === 'string' ? item.effort : '',
     permissionMode: typeof item.permissionMode === 'string' ? item.permissionMode : '',
     fastMode: (item.fastMode === 'ultrafast' ? 'ultrafast' : item.fastMode === true),
     status,
-    agentKind: item.agentKind === 'codex' || item.agentKind === 'pi' ? item.agentKind : 'cc',
+    agentKind: item.agentKind === 'codex' || item.agentKind === 'pi' || item.agentKind === 'acp' ? item.agentKind : 'cc',
     userSendAt: typeof item.userSendAt === 'string' ? item.userSendAt : null,
     lastActivityAt: typeof item.lastActivityAt === 'string' ? item.lastActivityAt : null,
     createdAt,
     updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : createdAt,
   };
+  if (session.agentKind === 'acp') {
+    if (typeof item.providerId === 'string' && item.providerId.trim()) {
+      session.providerId = truncateText(item.providerId.trim());
+    }
+    if (typeof item.agentDeviceId === 'string' && item.agentDeviceId.trim()) {
+      session.agentDeviceId = truncateText(item.agentDeviceId.trim());
+    }
+  }
   // Project identity must round-trip exactly; truncating a path changes the project key.
   if (typeof item.projectDir === 'string' || item.projectDir === null) session.projectDir = item.projectDir;
+  // Without projectDir the full workingDir identifies the project for cold alias lookup.
+  if (session.projectDir != null && session.workingDir) session.workingDir = truncateText(session.workingDir);
   if (typeof item.worktreePath === 'string') session.worktreePath = truncateText(item.worktreePath);
   if (typeof item.totalTokenUsage === 'number' && Number.isFinite(item.totalTokenUsage)) {
     session.totalTokenUsage = item.totalTokenUsage;
@@ -254,15 +374,26 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
   // Project aliases distinguish a host's local directory from its SSH workspaces.
   // Keep that identity in the cold-start list too; otherwise an SSH row can borrow a local alias.
   if (typeof item.remoteHostId === 'string') session.remoteHostId = item.remoteHostId;
-  if (typeof item.source === 'string') session.source = item.source;
+  // source === null means a confirmed ordinary task; dropping null to undefined forces
+  // CindyMakeSessionGate to re-verify against the host on cold start.
+  if (typeof item.source === 'string' || item.source === null) session.source = item.source;
+  if (typeof item.imChannel === 'string' && item.imChannel.trim()) {
+    session.imChannel = truncateText(item.imChannel.trim());
+  }
   if (item.sideChatPromoted === true) session.sideChatPromoted = true;
   session.companion = parseTaskCompanion(item.companion);
   session.taskTeammate = parseTaskTeammate(item.taskTeammate);
   if (orcaRole) session.orcaRole = orcaRole;
   if (typeof item.pinnedAt === 'string') session.pinnedAt = item.pinnedAt;
-  for (const field of ['snoozedUntil', 'snoozedAt'] as const) {
+  for (const field of ['snoozedUntil', 'snoozedAt', 'archivedAt'] as const) {
     session[field] = typeof item[field] === 'string' && Number.isFinite(Date.parse(item[field]))
       ? item[field] : null;
+  }
+  // Missing stays missing: an older host has no handled time, and reading settles its tasks.
+  if (typeof item.inboxHandledAt === 'string' && Number.isFinite(Date.parse(item.inboxHandledAt))) {
+    session.inboxHandledAt = item.inboxHandledAt;
+  } else if (item.inboxHandledAt === null) {
+    session.inboxHandledAt = null;
   }
   if (session.pinnedAt && typeof item.summary === 'string') session.summary = truncateText(item.summary);
   if (typeof item.preview === 'string') session.preview = truncateText(item.preview);
@@ -293,19 +424,3 @@ export const __testing = {
   coerceCachedSession,
   groupSessionsByDevice,
 };
-
-/**
- * UTF-8 字节数(体积上限的真实口径)。`string.length` 是 UTF-16 code unit 数,
- * 中文在 AsyncStorage 实际落盘的 UTF-8 里占 3 字节,直接比 length 会低估至 3 倍。
- * 不用 Blob/TextEncoder:两者在 RN/Hermes 与 node 测试环境的可用性不一致,
- * 手算编码宽度零依赖且可单测。
- */
-export function utf8ByteLength(value: string): number {
-  let bytes = 0;
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.codePointAt(i)!;
-    if (code > 0xffff) i += 1; // surrogate pair 占两个 code unit
-    bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
-  }
-  return bytes;
-}

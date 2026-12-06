@@ -14,7 +14,7 @@ type Stage = 'qr' | 'confirm' | 'code' | 'home' | 'closed';
  * A generic scan-to-sign-in window: a QR code with a button (nothing to type),
  * then "confirm on your phone" once scanned, then the app's main window.
  */
-function qrDesktop(options: { web?: boolean } = {}) {
+function qrDesktop(options: { web?: boolean; windowId?: number } = {}) {
   let stage: Stage = 'qr';
   let code = 'https://login.example.com/qr?token=first';
   let front = 10;
@@ -25,16 +25,17 @@ function qrDesktop(options: { web?: boolean } = {}) {
     ? { pid: 10, app: 'Google Chrome', bundleId: 'com.google.Chrome' }
     : { pid: 10, app: 'Chat', bundleId: 'com.example.chat' };
   const frame = [100, 50, 400, 500];
+  const identity = options.windowId === undefined ? {} : { windowId: options.windowId };
   const title = () => titled ?? (stage === 'home' ? 'Chat' : 'Sign in');
   const windows = (): NativeWindowList => ({
     frontmost: front,
     apps: [
-      { ...app, windows: stage === 'closed' ? [] : [{ index: 0, title: title(), frame, focused: true, minimized: false }] },
+      { ...app, windows: stage === 'closed' ? [] : [{ ...identity, index: 0, title: title(), frame, focused: true, minimized: false }] },
       { pid: 30, app: 'Notes', bundleId: 'com.example.notes', windows: [{ index: 0, title: 'Notes', frame, focused: true, minimized: false }] },
     ],
   });
   const snapshot = (): NativeAxSnapshot => {
-    const base = { ...app, frontmost: true, window: { index: 0, title: title(), frame } };
+    const base = { ...app, frontmost: true, window: { ...identity, index: 0, title: title(), frame } };
     const page = (url: string, nodes: NativeAxNode[]) =>
       options.web ? [node('9', 'AXWebArea', { url, frame }), ...nodes.map((n) => ({ ...n, ref: `9.${n.ref}` }))] : nodes;
     if (stage === 'code')
@@ -186,15 +187,27 @@ describe('代输入 scan-to-sign-in', () => {
     session.cancel();
   });
 
-  it('does not take a title change for a sign-in while the code still shows', async () => {
-    const desktop = qrDesktop();
+  // #8640 review regression, unit: a transient QR read error after a window renames must keep waiting
+  // instead of treating the error as the code disappearing and completing the handoff early.
+  it.each([undefined, 101])('keeps waiting when a QR read fails after a window rename with identity %s', async (windowId) => {
+    const desktop = qrDesktop({ windowId });
     const { session, published, finished } = harness(desktop.driver);
     await session.start();
+    const before = published.length;
     desktop.title = '(1) Sign in';
+    desktop.broken = true;
+    await watch();
+    await watch();
+    expect(published.length).toBe(before);
+    expect(published[published.length - 1]).toMatchObject({ phase: 'ready', qr: 'scan' });
+    expect(finished).toEqual([]);
+    // Once reading recovers while the code is still visible, it stays on scan without finishing.
+    desktop.broken = false;
     await watch();
     expect(published[published.length - 1]).toMatchObject({ phase: 'ready', qr: 'scan' });
-    // The flow then really moves on.
-    desktop.title = null;
+    expect(finished).toEqual([]);
+    // Only when the code genuinely disappears on the next screen does the handoff finish.
+    desktop.title = 'Home';
     desktop.stage = 'home';
     await watch();
     expect(published[published.length - 1]).toMatchObject({ phase: 'finishing' });
@@ -202,8 +215,24 @@ describe('代输入 scan-to-sign-in', () => {
     session.cancel();
   });
 
-  it('draws no conclusion while another app covers the window', async () => {
-    const desktop = qrDesktop();
+  it.each([undefined, 101])('keeps following a renamed QR window with identity %s', async (windowId) => {
+    const desktop = qrDesktop({ windowId });
+    const { session, published, finished } = harness(desktop.driver);
+    await session.start();
+    desktop.title = '(1) Sign in';
+    await watch();
+    expect(published[published.length - 1]).toMatchObject({ phase: 'ready', qr: 'scan' });
+    // The flow then really moves on.
+    desktop.title = 'Home';
+    desktop.stage = 'home';
+    await watch();
+    expect(published[published.length - 1]).toMatchObject({ phase: 'finishing' });
+    expect(finished).toEqual([]);
+    session.cancel();
+  });
+
+  it.each([undefined, 101])('waits while another app covers a QR window with identity %s', async (windowId) => {
+    const desktop = qrDesktop({ windowId });
     const { session, published, finished } = harness(desktop.driver);
     await session.start();
     const before = published.length;
@@ -216,25 +245,105 @@ describe('代输入 scan-to-sign-in', () => {
     desktop.front = 10;
     await watch();
     expect(published[published.length - 1].qr).toBe('scanned');
-    // A title change while covered still counts: that is this window moving on, not the app in front.
+    // A title change while covered still needs a fresh look when the window returns.
     desktop.front = 30;
     desktop.stage = 'home';
+    const looks = desktop.looks.length;
+    await watch();
+    expect(desktop.looks).toHaveLength(looks);
+    expect(published[published.length - 1].qr).toBe('scanned');
+    desktop.front = 10;
     await watch();
     expect(published[published.length - 1]).toMatchObject({ phase: 'finishing', source: { app: 'Chat', window: 'Chat' } });
     expect(finished).toEqual([]);
     session.cancel();
   });
 
-  it('asks for what comes next when the scan leads to something to type', async () => {
-    const desktop = qrDesktop({ web: true });
+  it.each([undefined, 101])('shows the next form after a QR window rename with identity %s', async (windowId) => {
+    const desktop = qrDesktop({ web: true, windowId });
     const { session, latest } = harness(desktop.driver, 'Google Chrome');
     await session.start();
     expect(latest()).toMatchObject({ qr: 'scan', source: { origin: 'https://login.example.com' } });
+    desktop.title = 'Verification';
     desktop.stage = 'code';
     await watch();
     expect(latest()).toMatchObject({ phase: 'ready', controls: [expect.objectContaining({ kind: 'text', label: 'Code' })] });
     expect(latest().qr).toBeUndefined();
     session.cancel();
+  });
+
+  // #8640 unit: the production poll must keep the card when AX omits its ID or its app
+  // leaves the onscreen list. A hidden window with a different ID cannot mask closure,
+  // even when it reuses the bound title and index.
+  it('waits for an unavailable bound QR window to return and detects actual closure', async () => {
+    const desktop = qrDesktop({ windowId: 101 });
+    const windows = desktop.driver.windows;
+    let appearance: 'visible' | 'unknown' | 'hidden' | 'hidden-unknown' | 'replaced' = 'visible';
+    desktop.driver.windows = async (options) => {
+      const list = await windows(options);
+      const app = list.apps[0];
+      if (appearance === 'unknown') {
+        app.windows = app.windows.map((window) => ({ ...window, windowId: undefined, minimized: true }));
+      } else if (appearance !== 'visible') {
+        if (!options?.background || options.targetPid !== app.pid) {
+          list.apps = list.apps.filter((entry) => entry.pid !== app.pid);
+        } else {
+          const windowId = appearance === 'replaced' ? 102 : appearance === 'hidden-unknown' ? undefined : 101;
+          app.windows = app.windows.map((window) => ({ ...window, windowId, focused: false, minimized: true }));
+        }
+      }
+      return list;
+    };
+    const { session, finished, latest } = harness(desktop.driver);
+    await session.start();
+    appearance = 'unknown';
+    await watch();
+    appearance = 'hidden';
+    desktop.front = 30;
+    await watch();
+    expect(finished).toEqual([]);
+    appearance = 'hidden-unknown';
+    await watch();
+    expect(latest()).toMatchObject({ phase: 'ready', qr: 'scan' });
+    expect(finished).toEqual([]);
+    expect(desktop.looks).toEqual([null]);
+    appearance = 'replaced';
+    await watch();
+    expect(finished).toEqual([expect.objectContaining({ status: 'succeeded', reason: 'detected' })]);
+  });
+
+  // #8640 unit: a same-app popup without a code says nothing about the original QR window.
+  it('keeps waiting when a different window in the same app takes focus', async () => {
+    const desktop = qrDesktop({ windowId: 101 });
+    const windows = desktop.driver.windows;
+    const qr = desktop.driver.qr!;
+    let popup = false;
+    desktop.driver.windows = async (options) => {
+      const list = await windows(options);
+      if (popup) {
+        const original = list.apps[0].windows[0];
+        list.apps[0].windows = [
+          { ...original, focused: false },
+          { ...original, title: 'Save password?', index: 1, windowId: 102 },
+        ];
+      }
+      return list;
+    };
+    desktop.driver.qr = (target, frame) => target.window.windowId === 102 ? Promise.resolve(null) : qr(target, frame);
+    const { session, latest, finished } = harness(desktop.driver);
+    try {
+      await session.start();
+      popup = true;
+      await watch();
+      expect(latest()).toMatchObject({ phase: 'ready', qr: 'scan' });
+      expect(finished).toEqual([]);
+      popup = false;
+      desktop.stage = 'code';
+      await watch();
+      expect(latest().controls).toEqual(expect.arrayContaining([expect.objectContaining({ label: 'Code' })]));
+    } finally {
+      session.cancel();
+    }
   });
 
   it('ends when the window with the code closes', async () => {

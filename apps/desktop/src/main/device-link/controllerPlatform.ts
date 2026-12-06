@@ -38,6 +38,11 @@ export function isMobilePlatform(platform: string | undefined | null): boolean {
   return typeof platform === 'string' && MOBILE_PLATFORMS.has(platform);
 }
 
+/** 是否支持展示完整远程文件授权卡的平台（桌面与 Web）；手机与未知平台默认收精简只读提示。 */
+export function supportsRemoteGhostGrantPlatform(platform: string | undefined | null): boolean {
+  return isDesktopPlatform(platform) || platform === 'web';
+}
+
 /** 是否当前客户端认识的平台；目录只用这些值初始化在线设备。 */
 export function isSupportedControllerPlatform(platform: string | undefined | null): boolean {
   return isDesktopPlatform(platform) || isMobilePlatform(platform);
@@ -63,10 +68,24 @@ export function getControllerPlatform(deviceId: string): string | undefined {
   return platformByDevice.get(deviceId);
 }
 
-/** 账号切换 / 连接重置时清空(与其它 presence 缓存同点清理)。 */
+/** 账号切换 / 连接重置时清空(与其它 presence 缓存同点清理)。保持 0 参数以兼容直接传给 afterEach。 */
 export function clearControllerPlatforms(): void {
   platformByDevice.clear();
   appByDevice.clear();
+}
+
+/** 清空断链对端的平台登记，同时保留其它健康直连/兼容链路上的对端。 */
+export function clearControllerPlatformsExcept(keep?: (deviceId: string) => boolean): void {
+  if (!keep) {
+    clearControllerPlatforms();
+    return;
+  }
+  for (const id of [...platformByDevice.keys()]) {
+    if (!keep(id)) platformByDevice.delete(id);
+  }
+  for (const id of [...appByDevice.keys()]) {
+    if (!keep(id)) appByDevice.delete(id);
+  }
 }
 
 /** 已登记为手机平台的设备（presence 与目录快照见过的）。同样只做体验分流：用于决定补发推送给谁，不做权限判断。 */

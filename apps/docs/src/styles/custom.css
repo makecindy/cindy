@@ -1,0 +1,1068 @@
+/* ============================================================================
+   CINDY DOCS — Editorial Design System & Typography
+   Aligned with cindy.app / cindy.cn:
+     Obsidian Ink (#0f0e15) · Archival Paper Cream (#f5f0e6) · Vermilion (#f43d3f)
+     Anton (Display) · Geist Variable + Native CJK · Geist Mono Variable
+   ============================================================================ */
+
+:root {
+  /* Brand tokens (Dark — Obsidian Ink) */
+  --cindy-ink: #0f0e15;
+  --cindy-ink-2: #15141e;
+  --cindy-ink-3: #1e1c29;
+  --cindy-cream: #f3ede2;
+  --cindy-cream-2: #eae2d2;
+  --cindy-paper: #faf6ee;
+  --cindy-red: #f43d3f;
+  --cindy-red-deep: #d6282b;
+  --cindy-red-text: #ff6b6d;
+  --cindy-red-soft: rgba(244, 61, 63, 0.12);
+  --cindy-red-ring: rgba(244, 61, 63, 0.34);
+  --cindy-blue: #a9c6e8;
+  --cindy-blue-soft: rgba(169, 198, 232, 0.12);
+
+  /* Semantic surfaces & inks (Dark default) */
+  --cindy-bg: #0f0e15;
+  --cindy-bg-nav: rgba(15, 14, 21, 0.84);
+  --cindy-bg-sidebar: #13121b;
+  --cindy-surface: #161520;
+  --cindy-surface-2: #1d1b28;
+  --cindy-surface-hover: rgba(243, 237, 226, 0.045);
+  --cindy-code-bg: #171622;
+  --cindy-fg-strong: #f8f4ec;
+  --cindy-fg: #f3ede2;
+  --cindy-fg-body: #d6d0c4;
+  --cindy-fg-muted: #9893a6;
+  --cindy-fg-subtle: #6e697d;
+  --cindy-line: rgba(243, 237, 226, 0.11);
+  --cindy-line-strong: rgba(243, 237, 226, 0.22);
+  --cindy-shadow-dialog: 0 28px 80px rgba(0, 0, 0, 0.65);
+
+  /* Typography voices */
+  --cindy-font-display: 'Anton', 'Arial Narrow', Impact, sans-serif;
+  --cindy-font-sans: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB',
+    'HarmonyOS Sans SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --cindy-font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Monaco, Consolas,
+    monospace;
+
+  /* Starlight core overrides (Dark) */
+  --sl-font: var(--cindy-font-sans);
+  --sl-font-mono: var(--cindy-font-mono);
+
+  --sl-color-white: var(--cindy-fg-strong);
+  --sl-color-gray-1: #eae4d8;
+  --sl-color-gray-2: #c5bfb4;
+  --sl-color-gray-3: #8e899c;
+  --sl-color-gray-4: #4d495b;
+  --sl-color-gray-5: #292736;
+  --sl-color-gray-6: #181722;
+  --sl-color-black: #0f0e15;
+
+  --sl-color-bg: var(--cindy-bg);
+  --sl-color-bg-nav: var(--cindy-bg-nav);
+  --sl-color-bg-sidebar: var(--cindy-bg-sidebar);
+  --sl-color-bg-inline-code: var(--cindy-code-bg);
+  --sl-color-bg-accent: var(--cindy-red);
+  --sl-color-hairline-light: var(--cindy-line);
+  --sl-color-hairline: var(--cindy-line);
+  --sl-color-hairline-shade: var(--cindy-line);
+
+  --sl-color-accent-low: rgba(244, 61, 63, 0.14);
+  --sl-color-accent: var(--cindy-red);
+  --sl-color-accent-high: #ff8e8f;
+  --sl-color-text: var(--cindy-fg-body);
+  --sl-color-text-accent: var(--cindy-red-text);
+  --sl-color-text-invert: var(--cindy-cream);
+
+  --sl-color-blue-low: rgba(169, 198, 232, 0.1);
+  --sl-color-blue: #6e99cc;
+  --sl-color-blue-high: #c8ddf4;
+  --sl-color-purple-low: rgba(186, 152, 230, 0.1);
+  --sl-color-purple: #9e7ad1;
+  --sl-color-purple-high: #d7c4f2;
+  --sl-color-orange-low: rgba(234, 145, 58, 0.12);
+  --sl-color-orange: #e68a2e;
+  --sl-color-orange-high: #f5c694;
+  --sl-color-red-low: rgba(244, 61, 63, 0.13);
+  --sl-color-red: #f43d3f;
+  --sl-color-red-high: #ffb3b4;
+
+  /* Layout metrics */
+  --sl-nav-height: 3.875rem; /* 62px — matches cindy-site nav */
+  --sl-nav-pad-x: 1.5rem;
+  --sl-sidebar-width: 17.25rem;
+  --sl-content-width: 47rem;
+  --sl-line-height: 1.78;
+  --sl-line-height-headings: 1.22;
+}
+
+/* ===== Light Mode — Archival Warm Cream Paper (matches cindy-site .section-cream) ===== */
+:root[data-theme='light'] {
+  --cindy-red: #d6282b;
+  --cindy-red-deep: #b31e21;
+  --cindy-red-text: #c62326;
+  --cindy-red-soft: rgba(214, 40, 43, 0.08);
+  --cindy-red-ring: rgba(214, 40, 43, 0.28);
+  --cindy-blue: #2f5d94;
+  --cindy-blue-soft: rgba(47, 93, 148, 0.08);
+
+  --cindy-bg: #f5f0e6;
+  --cindy-bg-nav: rgba(245, 240, 230, 0.88);
+  --cindy-bg-sidebar: #eee7d9;
+  --cindy-surface: #fbf8f2;
+  --cindy-surface-2: #ede6d8;
+  --cindy-surface-hover: rgba(20, 19, 27, 0.045);
+  --cindy-code-bg: #ebe3d4;
+  --cindy-fg-strong: #100f16;
+  --cindy-fg: #181720;
+  --cindy-fg-body: #2d2b36;
+  --cindy-fg-muted: #5d5a68;
+  --cindy-fg-subtle: #7c7888;
+  --cindy-line: rgba(20, 19, 27, 0.12);
+  --cindy-line-strong: rgba(20, 19, 27, 0.24);
+  --cindy-shadow-dialog: 0 24px 68px rgba(20, 19, 27, 0.22);
+
+  --sl-color-white: #100f16;
+  --sl-color-gray-1: #1c1a24;
+  --sl-color-gray-2: #3a3745;
+  --sl-color-gray-3: #635f6e;
+  --sl-color-gray-4: #8d8898;
+  --sl-color-gray-5: #cfc7b8;
+  --sl-color-gray-6: #ebe4d6;
+  --sl-color-gray-7: #f5f0e6;
+  --sl-color-black: #fbf8f2;
+
+  --sl-color-bg: var(--cindy-bg);
+  --sl-color-bg-nav: var(--cindy-bg-nav);
+  --sl-color-bg-sidebar: var(--cindy-bg-sidebar);
+  --sl-color-bg-inline-code: var(--cindy-code-bg);
+  --sl-color-bg-accent: var(--cindy-red);
+  --sl-color-hairline-light: var(--cindy-line);
+  --sl-color-hairline: var(--cindy-line);
+  --sl-color-hairline-shade: var(--cindy-line);
+
+  --sl-color-accent-low: rgba(214, 40, 43, 0.08);
+  --sl-color-accent: var(--cindy-red);
+  --sl-color-accent-high: #961619;
+  --sl-color-text: var(--cindy-fg-body);
+  --sl-color-text-accent: var(--cindy-red-text);
+  --sl-color-text-invert: #faf6ee;
+
+  --sl-color-blue-low: rgba(47, 93, 148, 0.08);
+  --sl-color-blue: #2f5d94;
+  --sl-color-blue-high: #1d3c63;
+  --sl-color-purple-low: rgba(108, 69, 168, 0.08);
+  --sl-color-purple: #6c45a8;
+  --sl-color-purple-high: #452870;
+  --sl-color-orange-low: rgba(196, 102, 16, 0.09);
+  --sl-color-orange: #c46610;
+  --sl-color-orange-high: #7a3b04;
+  --sl-color-red-low: rgba(214, 40, 43, 0.08);
+  --sl-color-red: #d6282b;
+  --sl-color-red-high: #8c1417;
+}
+
+/* ============================================================================
+   Global Base, Micro-Typography & Print-Grain Atmosphere
+   ============================================================================ */
+html {
+  scroll-behavior: smooth;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  text-autospace: normal;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  background-color: var(--cindy-bg);
+  color: var(--cindy-fg-body);
+  font-family: var(--cindy-font-sans);
+  overflow-x: clip;
+}
+
+/* Tactile fine grain matching cindy-site */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  opacity: 0.024;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+:root[data-theme='light'] body::before {
+  opacity: 0.018;
+}
+
+::selection {
+  background: var(--cindy-red);
+  color: var(--cindy-cream);
+}
+
+:focus-visible {
+  outline: 2px solid var(--cindy-red);
+  outline-offset: 2px;
+}
+
+/* ============================================================================
+   Top Navigation Frame (Frosted Obsidian / Archival Paper)
+   ============================================================================ */
+header.header {
+  background-color: var(--cindy-bg-nav) !important;
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  border-bottom: 1px solid var(--cindy-line) !important;
+}
+
+/* Mobile hamburger menu toggle — match architectural header buttons */
+starlight-menu-button button {
+  border-radius: 2px !important;
+  background-color: var(--cindy-surface) !important;
+  color: var(--cindy-fg-strong) !important;
+  border: 1px solid var(--cindy-line-strong) !important;
+  box-shadow: none !important;
+}
+
+starlight-menu-button button:hover {
+  border-color: var(--cindy-red) !important;
+  color: var(--cindy-red-text) !important;
+}
+
+/* ============================================================================
+   Left Navigation Sidebar — Architectural Numbered Chapters
+   ============================================================================ */
+.sidebar-pane {
+  background-color: var(--cindy-bg-sidebar) !important;
+  border-inline-end: 1px solid var(--cindy-line) !important;
+}
+
+.sidebar-content {
+  padding: 1.35rem 1rem 3rem !important;
+}
+
+.sidebar-content ul.top-level {
+  counter-reset: cindy-chapter;
+}
+
+.sidebar-content ul.top-level > li {
+  counter-increment: cindy-chapter;
+  margin-top: 0;
+}
+
+.sidebar-content ul.top-level > li + li {
+  margin-top: 1.15rem !important;
+  padding-top: 1.05rem;
+  border-top: 1px solid var(--cindy-line);
+}
+
+.sidebar-content details > summary {
+  padding: 0.25rem 0.5rem 0.45rem !important;
+  user-select: none;
+}
+
+.sidebar-content details > summary .group-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.sidebar-content details > summary .group-label::before {
+  content: counter(cindy-chapter, decimal-leading-zero);
+  font-family: var(--cindy-font-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--cindy-red);
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-content details > summary .large {
+  font-family: var(--cindy-font-sans);
+  font-size: 0.78rem !important;
+  font-weight: 650 !important;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--cindy-fg-strong) !important;
+}
+
+html[lang^='zh'] .sidebar-content details > summary .large {
+  letter-spacing: 0.06em;
+  text-transform: none;
+  font-size: 0.8125rem !important;
+}
+
+.sidebar-content details > summary svg.caret {
+  color: var(--cindy-fg-subtle);
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+.sidebar-content ul ul {
+  border-inline-start: none !important;
+  margin-inline-start: 0 !important;
+  padding-inline-start: 0 !important;
+  margin-top: 0.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sidebar-content ul ul li {
+  margin-inline-start: 0 !important;
+}
+
+.sidebar-content a {
+  position: relative;
+  display: flex !important;
+  align-items: center;
+  padding: 0.44rem 0.75rem 0.44rem 0.9rem !important;
+  border-radius: 2px !important;
+  font-size: 0.8625rem !important;
+  line-height: 1.45 !important;
+  color: var(--cindy-fg-muted) !important;
+  border-inline-start: 2px solid transparent;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.sidebar-content a:hover {
+  color: var(--cindy-fg-strong) !important;
+  background-color: var(--cindy-surface-hover) !important;
+}
+
+/* Kill Starlight's baby-pink active pill; replace with Cindy editorial crimson rail */
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+  background-color: var(--cindy-red-soft) !important;
+  color: var(--cindy-fg-strong) !important;
+  border-inline-start-color: var(--cindy-red) !important;
+  font-weight: 600 !important;
+}
+
+/* ============================================================================
+   Right Table of Contents — Architectural Rail
+   ============================================================================ */
+.right-sidebar {
+  border-inline-start: 1px solid var(--cindy-line) !important;
+}
+
+.right-sidebar-panel {
+  padding: 1.75rem 1.25rem !important;
+}
+
+starlight-toc h2 {
+  font-family: var(--cindy-font-mono) !important;
+  font-size: 0.6875rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.16em !important;
+  text-transform: uppercase;
+  color: var(--cindy-fg-subtle) !important;
+  margin-bottom: 0.85rem !important;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+starlight-toc h2::before {
+  content: '//';
+  color: var(--cindy-red);
+}
+
+starlight-toc ul {
+  border-inline-start: 1px solid var(--cindy-line);
+}
+
+starlight-toc ul ul {
+  border-inline-start: none;
+}
+
+starlight-toc a {
+  display: block;
+  border-inline-start: 2px solid transparent;
+  margin-inline-start: -1px;
+  padding: 0.3rem 0.75rem !important;
+  font-size: 0.8125rem !important;
+  line-height: 1.48 !important;
+  color: var(--cindy-fg-muted) !important;
+  border-radius: 0 !important;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+starlight-toc a:hover {
+  color: var(--cindy-fg-strong) !important;
+}
+
+starlight-toc a[aria-current='true'] {
+  color: var(--cindy-fg-strong) !important;
+  border-inline-start-color: var(--cindy-red) !important;
+  font-weight: 550 !important;
+}
+
+/* Mobile TOC bar */
+mobile-starlight-toc nav {
+  background-color: var(--cindy-bg-nav) !important;
+  border-top-color: var(--cindy-line) !important;
+  border-bottom-color: var(--cindy-line) !important;
+  backdrop-filter: blur(14px);
+}
+
+mobile-starlight-toc summary .toggle {
+  border-color: var(--cindy-line-strong) !important;
+  border-radius: 2px !important;
+  font-family: var(--cindy-font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+}
+
+/* ============================================================================
+   Main Content Panels — Clean Editorial Proportions
+   ============================================================================ */
+.content-panel {
+  border-top: none !important;
+  padding: 1.5rem var(--sl-content-pad-x) !important;
+}
+
+/* First panel (PageTitle) tighter bottom gap into article */
+.main-pane > main > .content-panel:first-child {
+  padding-top: 2.25rem !important;
+  padding-bottom: 0 !important;
+}
+
+.main-pane > main > .content-panel:nth-child(2) {
+  padding-top: 1.85rem !important;
+  padding-bottom: 4rem !important;
+}
+
+/* Splash (Home) page full architectural canvas */
+[data-has-hero] .main-pane {
+  width: 100%;
+}
+
+[data-has-hero] .content-panel {
+  padding: 0 !important;
+}
+
+[data-has-hero] .sl-container {
+  max-width: none !important;
+  margin-inline: 0 !important;
+  padding-inline: 0 !important;
+}
+
+[data-has-hero] .cindy-header {
+  max-width: 78rem;
+  margin-inline: auto;
+  width: 100%;
+}
+
+[data-has-hero] .main-pane > main > .content-panel:first-child {
+  padding-top: 0 !important;
+}
+
+[data-has-hero] .main-pane > main > .content-panel:first-child .sl-container {
+  max-width: none !important;
+  padding-inline: 0 !important;
+}
+
+[data-has-hero] .main-pane > main > .content-panel:nth-child(2) {
+  padding-top: 0 !important;
+  padding-bottom: 4.5rem !important;
+}
+
+/* ============================================================================
+   Article Reading Typography (.sl-markdown-content)
+   ============================================================================ */
+.sl-markdown-content {
+  font-size: 0.96875rem;
+  line-height: 1.74;
+  color: var(--cindy-fg-body);
+  letter-spacing: -0.004em;
+}
+
+html[lang^='zh'] .sl-markdown-content {
+  font-size: 0.96875rem;
+  line-height: 1.86;
+  letter-spacing: 0.012em;
+}
+
+.sl-markdown-content p {
+  text-wrap: pretty;
+  margin-top: 1.15rem;
+}
+
+.sl-markdown-content > p:first-child {
+  margin-top: 0;
+}
+
+/* High-contrast crisp UI labels (e.g. **设置 → 模型供应商**) without blurry faux bold */
+.sl-markdown-content strong {
+  color: var(--cindy-fg-strong);
+  font-weight: 600;
+}
+
+/* Editorial Links — never default browser blue/purple */
+.sl-markdown-content a:not(.cindy-card):not(.cindy-btn):not(.cindy-chip):not(.sl-anchor-link) {
+  color: var(--cindy-fg-strong);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--cindy-red) 55%, transparent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+  transition: color 0.15s ease, text-decoration-color 0.15s ease;
+}
+
+.sl-markdown-content a:not(.cindy-card):not(.cindy-btn):not(.cindy-chip):not(.sl-anchor-link):hover {
+  color: var(--cindy-red-text);
+  text-decoration-color: var(--cindy-red);
+}
+
+/* Headings inside articles */
+.sl-markdown-content .sl-heading-wrapper {
+  scroll-margin-top: calc(var(--sl-nav-height) + 2rem);
+}
+
+.sl-markdown-content .sl-heading-wrapper.level-h2 {
+  margin-top: 3rem !important;
+  margin-bottom: 1.05rem !important;
+  padding-top: 1.65rem;
+  border-top: 1px solid var(--cindy-line);
+}
+
+.sl-markdown-content > .sl-heading-wrapper.level-h2:first-child {
+  margin-top: 0.25rem !important;
+  padding-top: 0;
+  border-top: none;
+}
+
+.sl-markdown-content h2 {
+  font-family: var(--cindy-font-sans);
+  font-size: clamp(1.275rem, 1.8vw, 1.5rem) !important;
+  font-weight: 650 !important;
+  letter-spacing: -0.02em;
+  line-height: 1.28 !important;
+  color: var(--cindy-fg-strong) !important;
+  text-wrap: balance;
+}
+
+html[lang^='zh'] .sl-markdown-content h2 {
+  letter-spacing: -0.01em;
+}
+
+.sl-markdown-content .sl-heading-wrapper.level-h3 {
+  margin-top: 2rem !important;
+  margin-bottom: 0.65rem !important;
+}
+
+.sl-markdown-content h3 {
+  font-size: 1.09375rem !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.012em;
+  line-height: 1.38 !important;
+  color: var(--cindy-fg-strong) !important;
+}
+
+.sl-markdown-content .sl-anchor-link {
+  color: var(--cindy-fg-subtle) !important;
+  transition: color 0.15s ease;
+}
+
+.sl-markdown-content .sl-anchor-link:hover {
+  color: var(--cindy-red) !important;
+}
+
+/* Special precision treatment for Error Code Reference pages (## SSH_AGENT_UNAVAILABLE) */
+body:has([data-doc-page='reference/errors']) .sl-markdown-content .sl-heading-wrapper.level-h2 {
+  margin-top: 2rem !important;
+  margin-bottom: 0.6rem !important;
+  padding-top: 1.35rem;
+}
+
+body:has([data-doc-page='reference/errors']) .sl-markdown-content h2 {
+  font-family: var(--cindy-font-mono) !important;
+  font-size: 0.9375rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.02em !important;
+  color: var(--cindy-red-text) !important;
+  overflow-wrap: anywhere;
+}
+
+body:has([data-doc-page='reference/errors']) starlight-toc a {
+  font-family: var(--cindy-font-mono) !important;
+  font-size: 0.7rem !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ============================================================================
+   Architectural Ordered Stepper (.sl-markdown-content > ol)
+   Turns procedural guides (mobile connect, install, ssh) into visual tracks
+   ============================================================================ */
+.sl-markdown-content > ol {
+  list-style: none !important;
+  padding-inline-start: 0 !important;
+  margin-block: 1.75rem !important;
+  counter-reset: cindy-step;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.sl-markdown-content > ol > li {
+  counter-increment: cindy-step;
+  position: relative;
+  padding-inline-start: 3.1rem;
+  padding-bottom: 1.6rem;
+  margin-top: 0 !important;
+}
+
+.sl-markdown-content > ol > li:last-child {
+  padding-bottom: 0.2rem;
+}
+
+/* Step index badge: 01, 02, 03... */
+.sl-markdown-content > ol > li::before {
+  content: counter(cindy-step, decimal-leading-zero);
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0.16rem;
+  width: 2rem;
+  height: 2rem;
+  display: grid;
+  place-items: center;
+  font-family: var(--cindy-font-mono);
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  color: var(--cindy-red-text);
+  background: var(--cindy-surface);
+  border: 1px solid var(--cindy-line-strong);
+  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+  z-index: 1;
+}
+
+/* Vertical architectural connector rail between steps */
+.sl-markdown-content > ol > li:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  inset-inline-start: calc(1rem - 0.5px);
+  top: 2.35rem;
+  bottom: 0.35rem;
+  width: 1px;
+  background: linear-gradient(180deg, var(--cindy-line-strong), var(--cindy-line));
+}
+
+/* ============================================================================
+   Unordered Lists — Cindy Vermilion Rotated Diamonds (matches cindy-site)
+   ============================================================================ */
+.sl-markdown-content ul:not(.cindy-list-reset) {
+  list-style: none !important;
+  padding-inline-start: 0 !important;
+  margin-block: 1.35rem !important;
+  display: flex;
+  flex-direction: column;
+  gap: 0.72rem;
+}
+
+.sl-markdown-content ul:not(.cindy-list-reset) > li {
+  position: relative;
+  padding-inline-start: 1.45rem;
+  margin-top: 0 !important;
+}
+
+.sl-markdown-content ul:not(.cindy-list-reset) > li::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0.25rem;
+  top: 0.72em;
+  width: 5px;
+  height: 5px;
+  background: var(--cindy-red);
+  transform: rotate(45deg);
+}
+
+.sl-markdown-content ul ul:not(.cindy-list-reset) {
+  margin-block: 0.6rem !important;
+}
+
+.sl-markdown-content ul ul:not(.cindy-list-reset) > li::before {
+  background: transparent;
+  border: 1px solid var(--cindy-red);
+}
+
+/* ============================================================================
+   Inline Code, Code Blocks, Blockquotes, Asides & Tables
+   ============================================================================ */
+.sl-markdown-content :not(pre) > code {
+  font-family: var(--cindy-font-mono) !important;
+  font-size: 0.84em !important;
+  padding: 0.14em 0.42em !important;
+  border-radius: 2px !important;
+  background-color: var(--cindy-code-bg) !important;
+  border: 1px solid var(--cindy-line);
+  color: var(--cindy-fg-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-markdown-content blockquote {
+  border-inline-start: 2px solid var(--cindy-red) !important;
+  background: var(--cindy-surface);
+  padding: 1rem 1.25rem !important;
+  margin-block: 1.5rem !important;
+  color: var(--cindy-fg-muted);
+  font-style: normal; /* Crisp upright CJK typography */
+  border-radius: 0 2px 2px 0;
+}
+
+.sl-markdown-content blockquote > :first-child {
+  margin-top: 0 !important;
+}
+
+.sl-markdown-content .starlight-aside {
+  border-radius: 2px !important;
+  border: 1px solid var(--cindy-line) !important;
+  border-inline-start: 3px solid var(--sl-color-asides-border) !important;
+  background: var(--cindy-surface) !important;
+  padding: 1.1rem 1.25rem !important;
+}
+
+.sl-markdown-content .starlight-aside__title {
+  font-family: var(--cindy-font-mono);
+  font-size: 0.78rem !important;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* Expressive code / fenced blocks */
+.sl-markdown-content .expressive-code .frame {
+  border-radius: 2px !important;
+  border: 1px solid var(--cindy-line-strong) !important;
+  box-shadow: none !important;
+}
+
+.sl-markdown-content pre {
+  font-family: var(--cindy-font-mono) !important;
+  border-radius: 2px !important;
+}
+
+/* Tables */
+.sl-markdown-content table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-block: 1.65rem;
+  font-size: 0.875rem;
+  line-height: 1.6;
+  border: 1px solid var(--cindy-line);
+  background: var(--cindy-surface);
+}
+
+.sl-markdown-content thead th {
+  font-family: var(--cindy-font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--cindy-fg-muted);
+  background: var(--cindy-surface-2);
+  border-bottom: 1px solid var(--cindy-line-strong);
+  padding: 0.75rem 0.95rem;
+  text-align: start;
+}
+
+.sl-markdown-content tbody td {
+  padding: 0.75rem 0.95rem;
+  border-bottom: 1px solid var(--cindy-line);
+  vertical-align: top;
+}
+
+.sl-markdown-content tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* Horizontal rules */
+.sl-markdown-content hr {
+  border: none;
+  border-top: 1px solid var(--cindy-line);
+  margin-block: 2.25rem;
+}
+
+/* ============================================================================
+   Cindy Shared Editorial Primitives (Buttons, Chapter Heads, Cards)
+   ============================================================================ */
+.cindy-sec-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.85rem;
+  margin-bottom: 1.5rem;
+  font-family: var(--cindy-font-mono);
+}
+
+.cindy-sec-index {
+  color: var(--cindy-red);
+  font-size: 0.78rem;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+.cindy-sec-name {
+  font-family: var(--cindy-font-display);
+  font-size: 0.9375rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--cindy-fg-muted);
+  white-space: nowrap;
+}
+
+.cindy-sec-rule {
+  flex: 1;
+  height: 1px;
+  align-self: center;
+  background: var(--cindy-line);
+}
+
+/* Signature Chamfered Button (exact geometry of cindy-site .btn) */
+.cindy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  padding: 0.8rem 1.55rem;
+  font-family: var(--cindy-font-sans);
+  font-size: 0.9rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-decoration: none !important;
+  cursor: pointer;
+  border: none;
+  line-height: 1.3;
+  position: relative;
+  overflow: hidden;
+  transition: transform 0.18s ease, background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+
+.cindy-btn-primary {
+  background: var(--cindy-red);
+  color: #faf6ee !important;
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+}
+
+.cindy-btn-primary::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: -140%;
+  width: 55%;
+  background: linear-gradient(105deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  transform: skewX(-20deg);
+  transition: left 0.5s ease;
+  pointer-events: none;
+}
+
+.cindy-btn-primary:hover {
+  background: var(--cindy-red-deep);
+  transform: translateY(-2px);
+}
+
+.cindy-btn-primary:hover::after {
+  left: 170%;
+}
+
+.cindy-btn-outline {
+  background: transparent;
+  color: var(--cindy-fg-strong) !important;
+  border: 1px solid var(--cindy-line-strong);
+  border-radius: 2px;
+}
+
+.cindy-btn-outline:hover {
+  border-color: var(--cindy-red);
+  color: var(--cindy-red-text) !important;
+  background: var(--cindy-red-soft);
+  transform: translateY(-2px);
+}
+
+/* ============================================================================
+   Footer & Edit Link Polish
+   ============================================================================ */
+footer .meta {
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--cindy-line);
+  margin-top: 3.25rem !important;
+  align-items: center;
+}
+
+footer a[href*='/edit/'] {
+  color: var(--cindy-fg-muted) !important;
+  font-size: 0.8125rem;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  transition: color 0.15s ease;
+}
+
+footer a[href*='/edit/']:hover {
+  color: var(--cindy-red-text) !important;
+}
+
+/* Hide empty footer spacing on home splash page */
+[data-has-hero] footer {
+  display: none !important;
+}
+
+/* ============================================================================
+   Pagefind Search Modal — Cindy Editorial Command Palette
+   ============================================================================ */
+site-search dialog {
+  background-color: var(--cindy-surface) !important;
+  border: 1px solid var(--cindy-line-strong) !important;
+  border-radius: 2px !important;
+  box-shadow: var(--cindy-shadow-dialog) !important;
+  max-width: 44rem !important;
+  width: min(44rem, calc(100vw - 2rem)) !important;
+  margin-top: clamp(2.5rem, 8vh, 5.5rem) !important;
+  margin-inline: auto !important;
+  margin-bottom: auto !important;
+  overflow: hidden;
+}
+
+site-search dialog::backdrop {
+  background: rgba(8, 7, 12, 0.76) !important;
+  backdrop-filter: blur(8px) !important;
+  -webkit-backdrop-filter: blur(8px) !important;
+}
+
+:root[data-theme='light'] site-search dialog::backdrop {
+  background: rgba(20, 19, 27, 0.46) !important;
+}
+
+site-search .dialog-frame {
+  position: relative;
+  padding: 1.5rem !important;
+  background: var(--cindy-surface) !important;
+}
+
+/* Signature 3px crimson bar along top of modal (echoing cindy-site waitlist dialog) */
+site-search .dialog-frame::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  inset-inline-start: 1.5rem;
+  width: 4.5rem;
+  height: 3px;
+  background: var(--cindy-red);
+}
+
+#starlight__search {
+  --pagefind-ui-font: var(--cindy-font-sans);
+  --pagefind-ui-text: var(--cindy-fg-body);
+  --pagefind-ui-background: var(--cindy-surface);
+  --pagefind-ui-border: var(--cindy-line-strong);
+  --pagefind-ui-border-width: 1px;
+  --pagefind-ui-border-radius: 2px;
+  --pagefind-ui-primary: var(--cindy-red);
+}
+
+#starlight__search .pagefind-ui__search-input {
+  background: var(--cindy-bg) !important;
+  color: var(--cindy-fg-strong) !important;
+  border: 1px solid var(--cindy-line-strong) !important;
+  border-radius: 2px !important;
+  font-family: var(--cindy-font-sans) !important;
+  font-size: 0.975rem !important;
+  font-weight: 450 !important;
+  height: 3rem !important;
+}
+
+#starlight__search .pagefind-ui__search-input:focus {
+  border-color: var(--cindy-red) !important;
+  box-shadow: 0 0 0 3px var(--cindy-red-soft);
+  outline: none;
+}
+
+#starlight__search .pagefind-ui__message {
+  font-family: var(--cindy-font-mono);
+  font-size: 0.75rem !important;
+  letter-spacing: 0.04em;
+  color: var(--cindy-fg-muted) !important;
+  padding: 0.85rem 0 0.5rem !important;
+}
+
+#starlight__search .pagefind-ui__result {
+  padding: 0.8rem 0 !important;
+  border-top: 1px solid var(--cindy-line) !important;
+}
+
+#starlight__search .pagefind-ui__result-thumb {
+  display: none;
+}
+
+#starlight__search .pagefind-ui__result-inner {
+  gap: 0.4rem !important;
+}
+
+#starlight__search .pagefind-ui__result-title {
+  background-color: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+}
+
+#starlight__search .pagefind-ui__result-nested {
+  background-color: var(--cindy-bg) !important;
+  border: 1px solid var(--cindy-line);
+  border-inline-start: 2px solid var(--cindy-line-strong);
+  border-radius: 2px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+#starlight__search .pagefind-ui__result-nested:hover {
+  border-color: var(--cindy-line-strong) !important;
+  border-inline-start-color: var(--cindy-red) !important;
+  background-color: var(--cindy-surface-2) !important;
+}
+
+#starlight__search .pagefind-ui__result-link {
+  color: var(--cindy-fg-strong) !important;
+  font-weight: 600 !important;
+}
+
+#starlight__search .pagefind-ui__result-excerpt {
+  color: var(--cindy-fg-muted) !important;
+  font-size: 0.84rem !important;
+  line-height: 1.65 !important;
+}
+
+#starlight__search mark {
+  background: var(--cindy-red-soft) !important;
+  color: var(--cindy-red-text) !important;
+  padding: 0.05em 0.25em;
+  border-radius: 2px;
+  font-weight: 600 !important;
+}
+
+#starlight__search .pagefind-ui__button {
+  background: var(--cindy-bg) !important;
+  color: var(--cindy-fg-strong) !important;
+  border: 1px solid var(--cindy-line-strong) !important;
+  border-radius: 2px !important;
+  font-family: var(--cindy-font-mono);
+  font-size: 0.78rem !important;
+}
+
+#starlight__search .pagefind-ui__button:hover {
+  border-color: var(--cindy-red) !important;
+  color: var(--cindy-red-text) !important;
+}
+
+/* ============================================================================
+   Reduced Motion
+   ============================================================================ */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

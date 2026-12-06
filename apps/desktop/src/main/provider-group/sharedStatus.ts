@@ -22,7 +22,7 @@ export interface SharedGroupStatusDeps {
   readCaps(member: ProviderGroupMember): Promise<RemoteAgentCaps>;
   isIncapable(agentDeviceId: string): boolean;
   /**
-   * 转分享(provider-sharing.md §4.3)：分享来的电脑的主人没同意过读状态的这个受邀者时，他看到的状态
+   * 转分享(provider-sharing.md §4.3)：分享来的电脑的拥有者没同意过读状态的这个受邀者时，他看到的状态
    * (暂不可用，或那台需要更新才能同意)；同意过或不是分享来的电脑返回 null。
    */
   reshareState?(member: ProviderGroupMember): ProviderShareGroupState | null;
@@ -105,16 +105,25 @@ export function createGuestSupportReader(readCaps: SharedGroupStatusDeps['readCa
 export async function readSharedGroupStatus(deps: SharedGroupStatusDeps, providerId: string): Promise<ProviderShareGroupState[] | null> {
   const scope = deps.scope();
   const config = deps.readGroup(providerId);
-  if (!config) return null;
-  const view = await readWithin(() => scope.router.view(providerId));
-  if (!scope.isCurrent()) return null;
+  if (!config || !scope.isCurrent()) return null;
   const readSupport = sharedSupportReaders.get(scope.router) ?? createGuestSupportReader(async (member) => {
     if (!scope.isCurrent()) throw new Error('The account changed');
     return deps.readCaps(member);
   });
   sharedSupportReaders.set(scope.router, readSupport);
+  // Capture one configuration for the batch; a store identity check per member
+  // would amplify synchronous filesystem work on the main/remote-IPC path.
+  const views = scope.router.memberViews(providerId);
   const states = await Promise.all(config.members.map(async (member): Promise<ProviderShareGroupState> => {
     if (member.paused) return 'paused';
+    // Reuse the member-detail path so one slow directory/quota read or stale
+    // snapshot cannot erase the live answers from the other computers. The
+    // directory still coalesces device/catalog reads across accounts and refreshes.
+    const view = await readWithin(() => {
+      if (!scope.isCurrent()) throw new Error('The account changed');
+      return views.get(member.key)?.() ?? Promise.resolve(null);
+    });
+    if (!scope.isCurrent()) return 'unknown';
     const status = view?.members.find((item) => item.key === member.key);
     if (!status) return 'unknown';
     // O may answer now while its member view is only a bounded snapshot.
@@ -122,16 +131,16 @@ export async function readSharedGroupStatus(deps: SharedGroupStatusDeps, provide
     if (view?.providerContinuity?.stale
       || (view?.providerContinuity?.remainingMs !== undefined && view.providerContinuity.remainingMs <= 0)) return 'unknown';
     if (status.state !== 'available' && status.state !== 'full') return status.state;
-    // 与实际分配一致：主人没同意过这个人的分享来的电脑不会分给他。
+    // 与实际分配一致：用户没同意过这个人的分享来的电脑不会分给他。
     const reshare = deps.reshareState?.(member) ?? null;
     if (reshare) return reshare;
     if (member.agentDeviceId) {
-      // 与实际接任务的条件一致；旧版同账号组员可能主人能用，受邀者却不能用。
+      // 与实际接任务的条件一致；旧版同账号组员可能用户能用，受邀者却不能用。
       if (member.kind === 'device' && deps.isIncapable(member.agentDeviceId)) return 'needs-update';
       const support = await readSupport(member);
       if (support !== 'supported') return support;
     }
-    // 满载仍能接任务；只报粗略忙闲，绝不返回任务数和上限。
+    // 只报粗略忙闲，绝不返回任务数和上限；不承诺忙碌的电脑此刻能接新任务。
     return status.running > 0 || status.state === 'full' ? 'busy' : 'available';
   }));
   // 读取期间换账号或编辑组时丢弃快照，避免将旧组状态贴到新组序号上。

@@ -64,6 +64,8 @@ export interface MobileScheduleDraft {
   providerId: string;
   effort: string;
   fastMode: boolean | 'ultrafast';
+  /** Optional smart route id; null explicitly clears an existing schedule route. */
+  modelGroup?: string | null;
   workspaceKind: RemoteScheduleWorkspaceKind;
   workingDir: string;
   useWorktree: boolean;
@@ -210,6 +212,7 @@ export function createMobileScheduleDraft(
     providerId: schedule.providerId ?? '',
     effort: schedule.effort ?? '',
     fastMode: (schedule.fastMode ?? false),
+    ...(schedule.modelGroup ? { modelGroup: schedule.modelGroup } : {}),
     workspaceKind,
     workingDir: schedule.workingDir ?? '',
     useWorktree: workspaceKind === 'project' && !!schedule.useWorktree,
@@ -489,13 +492,15 @@ export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteSche
   if (draft.modelAgentDeviceId !== undefined) {
     input.modelAgentDeviceId = draft.model.trim() ? draft.modelAgentDeviceId : '';
   }
-  if (draft.modelAgentKind && draft.model.trim()) {
+  if ((draft.modelAgentKind || draft.agentKind === 'acp') && draft.model.trim()) {
     input.modelAgentKind = draft.agentKind;
     input.model = draft.model.trim();
     input.providerId = draft.providerId.trim();
     input.effort = draft.effort.trim();
-    input.fastMode = draft.fastMode;
+    input.fastMode = draft.agentKind === 'acp' ? false : draft.fastMode;
   }
+
+  if (draft.modelGroup !== undefined) input.modelGroup = draft.modelGroup;
 
   if (targetSessionId) {
     input.useWorktree = false;

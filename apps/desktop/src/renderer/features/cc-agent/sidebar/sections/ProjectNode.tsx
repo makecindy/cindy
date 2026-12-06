@@ -1,4 +1,3 @@
-import { deviceDisplayName } from '@/lib/deviceName';
 /**
  * ProjectNode — 单个 Project 节点（Header + 受控折叠的子 sessions）
  * ---------------------------------------------------------------------------
@@ -20,6 +19,8 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
+  Bell,
+  BellOff,
   ChevronDown,
   ChevronRight,
   EllipsisVertical,
@@ -45,6 +46,7 @@ import {
 import { toast } from '@/lib/toast';
 import { buildProjectDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
+import { useProjectLocated } from '@/state/pendingProjectFocus';
 import { SectionCollapse } from '../SectionCollapse';
 import { SessionEntryList } from '../SessionEntryList';
 import type { SessionClickHandler } from '../SessionItem';
@@ -59,6 +61,7 @@ import type { SessionLampAggregate } from '../../lib/sessionLampAggregation';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { SessionMoveTarget } from '../sessionMoveTarget';
 import type { FilterStatus } from '../../hooks/useSidebarFilter';
+import { HideProjectMenuItem } from '../HideProjectMenuItem';
 import { MENU_ITEM_CLASS } from '../menuStyles';
 import { RemoteProjectIcon } from '../RemoteProjectIcon';
 import { SidebarRightStatusIndicator } from '../SidebarRightStatusIndicator';
@@ -66,6 +69,12 @@ import { isDeviceLinkWriteBlocked } from '../../lib/remoteSessionWriteGuard';
 import { projectBulkArchiveActionForStatus } from '../../lib/projectBulkArchiveAction';
 import { getRemoteProjectMachineIdentity } from '../../lib/remoteProjectIdentity';
 import type { CollapsedProjectAttentionTone } from '../projectCollapsedAttention';
+import {
+  HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
+  resolveProjectNotificationsMuted,
+} from '@cindy/maker-shared/project-alias-sync';
+import { toggleProjectNotificationsMuted, useProjectInfo } from '../../hooks/useProjectInfo';
+import { projectHostKey } from '../ProjectSettingsDialog';
 
 const log = createLogger('ProjectNode');
 const PROJECT_MENU_ICON_CLASS = 'size-4 shrink-0 text-muted-foreground';
@@ -74,6 +83,10 @@ export interface ProjectNodeProps {
   project: ProjectNodeData;
   /** Optional visible subset; project-level actions still receive the full project. */
   displaySessions?: ProjectNodeData['sessions'];
+  /** 收件箱模式下置顶项目内的任务沿用收件箱显示规则。 */
+  inboxMode?: boolean;
+  /** 隐藏收件箱行上的稍后处理和完成按钮（用于置顶区）。 */
+  hideInboxActions?: boolean;
   /** 置顶栏列表模式可让展开后的会话使用满宽列表行；普通项目默认仍是紧凑文字行。 */
   sessionVariant?: 'text' | 'list';
   /** 当前会话状态筛选，决定项目菜单是批量归档还是批量恢复。 */
@@ -134,6 +147,8 @@ export interface ProjectNodeProps {
 export const ProjectNode = memo(function ProjectNode({
   project,
   displaySessions,
+  inboxMode = false,
+  hideInboxActions = false,
   sessionVariant = 'text',
   statusFilter,
   isCollapsed,
@@ -183,6 +198,7 @@ export const ProjectNode = memo(function ProjectNode({
         collapsedAttentionTone={collapsedAttentionTone}
         hideRemoteMachineLabel={hideRemoteMachineLabel}
         lamp={lamp}
+        sessionVariant={sessionVariant}
         onToggle={onToggle}
         onSettings={onSettings}
         onRenameProject={onRenameProject}
@@ -203,6 +219,8 @@ export const ProjectNode = memo(function ProjectNode({
         <div className="flex flex-col gap-0.5 pt-0.5">
           <SessionEntryList
             sessions={displaySessions ?? project.sessions}
+            inboxMode={inboxMode}
+            hideInboxActions={hideInboxActions}
             activeSessionId={activeSessionId}
             runningSessionIds={runningSessionIds}
             attachedSessionIds={attachedSessionIds}
@@ -214,6 +232,7 @@ export const ProjectNode = memo(function ProjectNode({
             disableCollapse={disableSessionCollapse}
             foldExemptSessionIds={foldExemptSessionIds}
             sectionCollapsed={isCollapsed || parentSectionCollapsed}
+            hideRemoteIcon={hideRemoteMachineLabel}
             onSessionClick={onSessionClick}
             onAction={onAction}
             onRename={onRename}
@@ -237,6 +256,7 @@ type ProjectHeaderProps = Pick<
   | 'collapsedAttentionTone'
   | 'hideRemoteMachineLabel'
   | 'lamp'
+  | 'sessionVariant'
   | 'onToggle'
   | 'onSettings'
   | 'onRenameProject'
@@ -254,6 +274,7 @@ const ProjectHeader = memo(function ProjectHeader({
   isCollapsed,
   collapsedAttentionTone = null,
   hideRemoteMachineLabel = false,
+  sessionVariant = 'text',
   onToggle,
   onSettings,
   onRenameProject,
@@ -265,6 +286,7 @@ const ProjectHeader = memo(function ProjectHeader({
 }: ProjectHeaderProps) {
   const FolderIcon = isCollapsed ? Folder : FolderOpen;
   const { t } = useTranslation();
+  const located = useProjectLocated(project.projectKey);
   // remote 项目复用本地专属入口（在文件管理器打开 / 复制深链 / 同步 Codex）会按本机
   // 路径误操作或丢失 host 身份，故这些入口对 remote 一律隐藏；host-aware 版本后续单独迭代。
   const isRemote = project.scope === 'remote';
@@ -273,14 +295,19 @@ const ProjectHeader = memo(function ProjectHeader({
   const isDeviceLink = project.deviceLinkDeviceId != null;
   const remoteIdentity = getRemoteProjectMachineIdentity(project);
   const projectWritesBlocked = isDeviceLinkWriteBlocked(project);
+  const projectInfo = useProjectInfo(project.deviceLinkDeviceId ?? null);
+  const projectMuted = resolveProjectNotificationsMuted(projectInfo, projectHostKey(project));
   const Chevron = isCollapsed ? ChevronRight : ChevronDown;
   // 红绿汇总保留既有判据;收起文件夹还需承接机器展开后下放的待回复提示。
+  // 免打扰项目（方案 B）不亮完成绿点，错误红点与等待回复照常保留。
   const collapsedStatusTone =
     collapsedAttentionTone === 'error'
       ? 'error'
       : lamp?.dotTone === 'awaiting'
         ? 'awaiting'
-        : collapsedAttentionTone;
+        : projectMuted && collapsedAttentionTone === 'done'
+          ? null
+          : collapsedAttentionTone;
   // 右键菜单：参照 ChatImageView 的 controlled DropdownMenu + 隐形定位 trigger 模式，
   // 鼠标点击位置即菜单出现位置。
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
@@ -371,7 +398,8 @@ const ProjectHeader = memo(function ProjectHeader({
           // 2026-07 用户定稿:项目行作分组容器退后半步,让会话行更突出)。
           // h-8 + rounded-full:hover 底与顶部导航行 / 会话行同款药丸形,三处
           // 高度、圆角、左右边界(同容器 w-full)完全一致(2026-07 用户定稿)。
-          'group flex h-8 w-full items-center gap-2.5 rounded-full pl-3 pr-2',
+          'group flex h-8 w-full items-center gap-2.5 rounded-full pl-3',
+          sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
           'text-sm font-normal text-[var(--sidebar-list-muted)]',
           // 整行点击 = toggle 折叠，常态用 pointer。即便支持手动拖拽排序也不显示
           // grab 光标——只有真正进入拖拽时（SortableList onStart 给 body 挂
@@ -379,6 +407,8 @@ const ProjectHeader = memo(function ProjectHeader({
           isEditingName ? 'cursor-text' : 'cursor-pointer',
           'transition-colors',
           !isEditingName && 'hover:bg-sidebar-item-hover',
+          // 命令面板回车、项目链接定位到这里时亮一下悬停底色再淡出(见 markProjectLocated)。
+          located && 'bg-sidebar-item-hover',
         )}
       >
         {/* 仅收起时汇总运行态,避免与展开的子任务同时呼吸(动画挂 wrapper)。 */}
@@ -415,7 +445,7 @@ const ProjectHeader = memo(function ProjectHeader({
               }}
               onClick={(e) => e.stopPropagation()}
               className={cn(
-                'min-w-0 flex-1 h-6 px-1.5 rounded',
+                'min-w-0 flex-1 h-6 px-1.5 rounded-full',
                 'text-sm font-normal text-foreground',
                 'bg-transparent outline-none',
                 'border-[1.5px] border-[var(--focus-ring)]',
@@ -426,32 +456,39 @@ const ProjectHeader = memo(function ProjectHeader({
             // (2026-08-12 用户裁决,与会话行的标题 + 远程图标同款)。
             <span className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>
           )}
-          {!isEditingName && isDeviceLink ? (
-            <Tip
-              text={
-                remoteIdentity?.displayLabel ??
-                deviceDisplayName(project.deviceLinkDeviceId ?? '', project.deviceLinkDeviceName)
-              }
-            >
-              <RemoteProjectIcon
-                kind="device-link"
-                connectionStatus={project.deviceLinkConnectionStatus}
-                className="text-[var(--folder-item-icon)]"
-              />
-            </Tip>
-          ) : !isEditingName && isRemote ? (
+          {!isEditingName && isDeviceLink && !hideRemoteMachineLabel ? (
+            <RemoteProjectIcon
+              kind="device-link"
+              deviceId={project.deviceLinkDeviceId}
+              deviceInfo={{ fallbackName: project.deviceLinkDeviceName }}
+              connectionStatus={project.deviceLinkConnectionStatus}
+              className="text-[var(--folder-item-icon)]"
+            />
+          ) : !isEditingName && !isDeviceLink && isRemote ? (
             <Tip text={remoteIdentity?.displayLabel ?? project.remoteHostId ?? ''}>
               <RemoteProjectIcon kind="ssh" className="text-[var(--folder-item-icon)]" />
             </Tip>
           ) : null}
-          {/* 远程机器标注:按设备分组时段头已写明归属,行内不再重复(hideRemoteMachineLabel)。 */}
-          {!isEditingName && remoteIdentity && !hideRemoteMachineLabel ? (
+          {/* 远程机器标注:按设备分组时段头已写明归属,行内不再重复(hideRemoteMachineLabel)。
+              device-link 项目的图标已是那台电脑自己的形态,悬停弹出设备信息卡,不再追加文字;
+              SSH 只有通用地球图标,仍保留 endpoint 文字。 */}
+          {!isEditingName && remoteIdentity && !hideRemoteMachineLabel && !isDeviceLink ? (
             <span
               title={remoteIdentity.displayLabel}
               className="max-w-[45%] shrink truncate text-11 text-[var(--cmd-palette-item-meta)]"
             >
               {remoteIdentity.displayLabel}
             </span>
+          ) : null}
+          {!isEditingName && projectMuted ? (
+            <Tip text={t('projectSettings.muteNotificationsHint')}>
+              <span
+                aria-label={t('projectSettings.muteNotifications')}
+                className="inline-flex shrink-0 items-center text-[var(--cmd-palette-item-meta)]"
+              >
+                <BellOff size={13} strokeWidth={1.8} aria-hidden="true" />
+              </span>
+            </Tip>
           ) : null}
           {/* 展开/收起指示箭头:标题右侧、hover 才渐显(参考 MivoCanvas 的
               row-hover-arrow;仅 opacity 渐显,不做位移,守 docs/design-rules/cindy-design-system.md §14.4)。 */}
@@ -601,6 +638,13 @@ export function ProjectMenuItems({
 }: ProjectMenuProps) {
   const { t } = useTranslation();
   const projectWritesBlocked = isDeviceLinkWriteBlocked(project);
+  const projectInfo = useProjectInfo(project.deviceLinkDeviceId ?? null);
+  const hostKey = projectHostKey(project);
+  const projectMuted = resolveProjectNotificationsMuted(projectInfo, hostKey);
+  const canToggleMute =
+    !!hostKey &&
+    !!projectInfo?.ownerStamp &&
+    (projectInfo.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
   const isRemote = project.scope === 'remote';
   const platform = window.electronAPI?.platform;
   const openProjectFolderLabel = platform === 'darwin'
@@ -630,6 +674,38 @@ export function ProjectMenuItems({
         <Settings aria-hidden="true" className={PROJECT_MENU_ICON_CLASS} />
         {t('projectSettings.title')}
       </DropdownMenuItem>
+      {canToggleMute && (
+        <DropdownMenuItem
+          className={MENU_ITEM_CLASS}
+          disabled={projectWritesBlocked}
+          onSelect={() => {
+            if (!projectInfo) return;
+            const nextMuted = !projectMuted;
+            void toggleProjectNotificationsMuted(
+              { hostKey, deviceId: project.deviceLinkDeviceId ?? null },
+              nextMuted,
+              projectInfo,
+            )
+              .then(() => {
+                toast.info(
+                  t(nextMuted ? 'projectSettings.mutedToast' : 'projectSettings.unmutedToast'),
+                );
+              })
+              .catch(() => toast.error(t('projectSettings.muteFailed')));
+          }}
+        >
+          {projectMuted ? (
+            <Bell aria-hidden="true" className={PROJECT_MENU_ICON_CLASS} />
+          ) : (
+            <BellOff aria-hidden="true" className={PROJECT_MENU_ICON_CLASS} />
+          )}
+          {t(
+            projectMuted
+              ? 'ccAgent.sidebar.sessionMenu.unmuteNotifications'
+              : 'ccAgent.sidebar.sessionMenu.muteNotifications',
+          )}
+        </DropdownMenuItem>
+      )}
       <DropdownMenuSeparator />
       <DropdownMenuItem
         className={MENU_ITEM_CLASS}
@@ -663,6 +739,7 @@ export function ProjectMenuItems({
           {t(openProjectFolderLabel)}
         </DropdownMenuItem>
       )}
+      <HideProjectMenuItem project={project} />
       <DropdownMenuItem onSelect={handleCopyDeepLink} className={MENU_ITEM_CLASS}>
         <Link2 aria-hidden="true" className={PROJECT_MENU_ICON_CLASS} />
         {t('ccAgent.sidebar.projectAction.copyDeepLink')}
@@ -711,7 +788,7 @@ function ProjectAction({ label, onClick, disabled = false, children }: ProjectAc
         onPointerDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
         className={cn(
-          'shrink-0 size-5 flex items-center justify-center rounded-md',
+          'shrink-0 size-5 flex items-center justify-center rounded-lg',
           'text-sidebar-action-icon hover:text-foreground',
           'hover:bg-sidebar-item-hover focus:outline-none',
           'disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent',

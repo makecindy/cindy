@@ -108,6 +108,22 @@ export type SessionPrRefAction =
 
 export type PrStatusKind = 'open' | 'draft' | 'merged' | 'closed';
 
+/**
+ * 任务行 / 话题列表的 PR 图标右上角角点：open / draft 且存在未解决 review 评论
+ * 或 CI 检查失败（`checks.failed > 0`）时显示；merged / closed 视为历史终态不打点。
+ */
+export function shouldShowPrAttentionDot(
+  kind: PrStatusKind | null,
+  unresolvedCount: number | null | undefined,
+  failedChecksCount?: number | null,
+): boolean {
+  if (kind !== 'open' && kind !== 'draft') return false;
+  return (
+    (unresolvedCount != null && unresolvedCount > 0) ||
+    (failedChecksCount != null && failedChecksCount > 0)
+  );
+}
+
 /** git-context:pr-status 单条结果。 */
 export type PrStatusResult =
   | {
@@ -124,6 +140,11 @@ export type PrStatusResult =
       branch: string;
       /** 未解决 review thread 数;null = 查询失败 / token 不支持 GraphQL。 */
       unresolvedCount: number | null;
+      /**
+       * Every comment on the request, replies included (GitHub `totalCommentsCount`; GitLab user
+       * notes). Missing on older hosts; null means unavailable, not zero.
+       */
+      commentCount?: number | null;
       /** Missing on older hosts; null means unavailable, not zero. */
       checks?: PrChecksSummary | null;
       /** GitHub mergeStateStatus (CLEAN / DIRTY / BEHIND / BLOCKED …). Missing on older hosts. */
@@ -146,6 +167,8 @@ export type PrStatusResult =
       repo: string;
       prNumber: number;
       reason: PrStatusFailureReason;
+      /** Local-only flag: a previously configured credential for this host was rejected (401). */
+      authExpired?: boolean;
     };
 
 /**
@@ -157,6 +180,7 @@ export type PrStatusResult =
 export type PrStatusFailureReason =
   | 'gh-missing'
   | 'gh-not-logged-in'
+  | 'gh-sso-required'
   | 'glab-missing'
   | 'glab-not-logged-in'
   | 'unsupported'

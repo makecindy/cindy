@@ -68,6 +68,25 @@ import { deriveAvailableModels } from '../catalog-to-descriptors.js';
 
 type Cfg = Parameters<typeof buildPiNativeProvidersFromConfigs>[0][number];
 
+// #15368, unit: bound only explicit output on the mainland M4 Messages route.
+// A compatible proxy can advertise the same model with a different limit.
+it.each([
+  ['https://api.minimaxi.com/anthropic', 32_768, 32_768],
+  // Missing active metadata falls back to the mainland generation record.
+  ['https://api.minimaxi.com/anthropic', undefined, 262_144],
+  ['https://proxy.example/anthropic', undefined, undefined],
+  ['https://api.minimax.io/anthropic', 512_000, 512_000],
+] as const)('preserves the M4 output declaration on %s (%s)', (baseUrl, declared, expected) => {
+  const config = { id: 'saved', name: 'Saved', runtimes: { pi: {
+    baseUrl, wireProtocol: 'anthropic-messages' as const, models: [{ id: 'MiniMax-M4', name: 'MiniMax-M4' }],
+  } } };
+  const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  provider.models.pi![0].maxOutput = declared;
+  const result = buildPiNativeProvidersFromConfigs([config], () => 'fixture', undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [provider] });
+  expect(result.providers[0].models[0].maxTokens).toBe(expected);
+});
+
 /** 连接态判定只需要目录里的 provider 身份与 auth 家族标记。 */
 const catalogOf = (providers: unknown[]): Catalog =>
   ({ providers } as unknown as Catalog);
@@ -889,6 +908,138 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     expect(model.api ?? provider.api).toBe('openai-completions');
     expect(model.baseUrl ?? provider.baseUrl).toBe(baseUrl);
     expect(model.compat?.supportsStore).toBe(store);
+  });
+
+  it.each(['https://api.stepfun.com/v1', 'https://api.stepfun.com/step_plan/v1'])(
+    'maps step-5 thinking levels to StepFun adaptive effort at %s',
+    (baseUrl) => {
+      const config = {
+        id: 'stepfun',
+        name: 'StepFun',
+        runtimes: {
+          pi: {
+            baseUrl,
+            wireProtocol: 'anthropic-messages' as const,
+            models: [
+              {
+                id: 'step-5',
+                name: 'Step 5',
+                reasoning: true,
+                reasoningEfforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as Array<
+                  'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+                >,
+              },
+            ],
+          },
+        },
+      };
+      const { providers } = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key');
+      expect(providers[0].models[0].compat?.forceAdaptiveThinking).toBe(true);
+      expect(providers[0].models[0].thinkingLevelMap).toMatchObject({
+        minimal: 'low',
+        xhigh: 'xhigh',
+        max: 'max',
+      });
+    },
+  );
+
+  it('keeps xhigh disabled when the configured StepFun efforts exclude it', () => {
+    const config = {
+      id: 'stepfun',
+      name: 'StepFun',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://api.stepfun.com/step_plan/v1',
+          wireProtocol: 'anthropic-messages' as const,
+          models: [
+            {
+              id: 'step-5',
+              name: 'Step 5',
+              reasoning: true,
+              reasoningEfforts: ['low', 'high'] as Array<'low' | 'high'>,
+            },
+          ],
+        },
+      },
+    };
+    const { providers } = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key');
+    expect(providers[0].models[0].compat?.forceAdaptiveThinking).toBe(true);
+    expect(providers[0].models[0].thinkingLevelMap).toMatchObject({
+      minimal: null,
+      xhigh: null,
+      max: null,
+    });
+  });
+
+  it.each([
+    'https://proxy.example/v1',
+    'https://api.stepfun.com.example/v1',
+    'https://api.stepfun.com:8443/v1',
+    'https://api.stepfun.com/custom/v1',
+  ])('does not infer StepFun adaptive thinking from %s', (baseUrl) => {
+    const config = {
+      id: 'stepfun-proxy',
+      name: 'StepFun proxy',
+      runtimes: {
+        pi: {
+          baseUrl,
+          wireProtocol: 'anthropic-messages' as const,
+          models: [
+            {
+              id: 'step-5',
+              name: 'Step 5',
+              reasoning: true,
+              reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'] as Array<
+                'low' | 'medium' | 'high' | 'xhigh' | 'max'
+              >,
+            },
+          ],
+        },
+      },
+    };
+    const { providers } = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key');
+    expect(providers[0].models[0].compat?.forceAdaptiveThinking).toBeUndefined();
+    expect(providers[0].models[0].thinkingLevelMap?.xhigh).toBe('xhigh');
+  });
+
+  it('does not apply StepFun adaptive thinking to other models or wire protocols', () => {
+    const models = [
+      {
+        id: 'step-3.5-flash',
+        reasoning: true,
+        reasoningEfforts: ['low', 'high', 'max'] as Array<'low' | 'high' | 'max'>,
+      },
+      {
+        id: 'step-5-openai',
+        reasoning: true,
+        piApi: 'openai-completions' as const,
+        reasoningEfforts: ['low', 'high', 'max'] as Array<'low' | 'high' | 'max'>,
+      },
+      {
+        id: 'step-5-custom-path',
+        reasoning: true,
+        route: {
+          baseUrl: 'https://api.stepfun.com/step_plan/v1',
+          wireProtocol: 'anthropic-messages' as const,
+          requestPath: '/custom/messages',
+        },
+      },
+    ];
+    const config = {
+      id: 'stepfun',
+      name: 'StepFun',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://api.stepfun.com/step_plan/v1',
+          wireProtocol: 'anthropic-messages' as const,
+          models,
+        },
+      },
+    };
+    const { providers } = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key');
+    for (const model of providers[0].models) {
+      expect(model.compat?.forceAdaptiveThinking).toBeUndefined();
+    }
   });
 
   it('uses the final model endpoint for Google Chat compat and preserves explicit APIs and other compat', () => {
@@ -2231,12 +2382,13 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     }
   });
 
-  it('keeps ChatGPT aliases pointed at namespaced spec ids, not bare wire ids', () => {
+  // #12651, unit: both catalog spellings must resolve the saved ChatGPT selection.
+  it.each(['chatgpt/gpt-5.7', 'gpt-5.7'])('routes ChatGPT aliases to the subscription catalog id %s', (id) => {
     const catalog = JSON.parse(JSON.stringify(BUNDLED_CATALOG)) as Catalog;
     const openai = catalog.providers.find((provider) => provider.id === 'openai')!;
     openai.models.pi = [
       {
-        id: 'chatgpt/gpt-5.7',
+        id,
         name: 'GPT-5.7',
         contextWindow: 272_000,
         efforts: [],
@@ -2250,8 +2402,8 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       new Map(),
     ).providers.find((candidate) => candidate.id === 'openai-codex');
     expect(provider?.modelIdAliases).toMatchObject({
-      'chatgpt/gpt-5.7': 'chatgpt/gpt-5.7',
-      'gpt-5.7': 'chatgpt/gpt-5.7',
+      'chatgpt/gpt-5.7': id,
+      'gpt-5.7': id,
     });
   });
 
@@ -3253,6 +3405,47 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     expect(custom).toMatchObject({ maxTokensField: 'max_tokens', supportsDeveloperRole: false });
     expect(custom).not.toHaveProperty('thinkingFormat');
   });
+
+  // #12928, unit: a model the user named explicitly (nameExplicit) must keep that name
+  // even when the active catalog carries a different one. Before the guard at
+  // pi-native-catalog.ts:442, a catalog name overwrote it unconditionally, so a stale or
+  // corrupted catalog entry silently replaced what the user (or a correct DB snapshot) said.
+  // Assert the emitted spec name, not the encoding: this case is about which name wins.
+  // The third row covers the source-switch branch: when the catalog carries no row for the
+  // model at all, the configured name stands on its own — a different branch from the two above.
+  it.each([
+    ['explicit name wins over the catalog', true, '·', true],
+    ['an unnamed preset row still takes the catalog name', false, '路', true],
+    ['a model missing from the catalog keeps the configured name', true, '·', false],
+  ])('%s', (_label, nameExplicit, expected, catalogHasRow) => {
+    const explicit = 'DeepSeek V4.1 Flash 1017 · OpenCode Go';
+    const catalogName = 'DeepSeek V4.1 Flash 1017 路 OpenCode Go';
+    const config = {
+      id: 'magpie-local', name: 'Magpie', auth: { method: 'apiKey' as const },
+      runtimes: { pi: piRuntime({
+        baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'openai-chat',
+        models: [{ id: 'opencode-go/deepseek-v4.1-flash', name: explicit,
+          ...(nameExplicit ? { nameExplicit: true as const } : {}) }],
+      }) },
+    };
+    const projected = buildUserProvider(config as never, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const catalog: Catalog = {
+      ...BUNDLED_CATALOG,
+      providers: [...BUNDLED_CATALOG.providers, projected]
+        .filter(provider => catalogHasRow || provider.id !== 'magpie-local')
+        .map(provider =>
+          provider.id !== 'magpie-local' ? provider : {
+            ...provider,
+            models: { ...provider.models, pi: (provider.models.pi ?? []).map(model =>
+              model.id !== 'opencode-go/deepseek-v4.1-flash' ? model : { ...model, name: catalogName }) },
+          }),
+    } as Catalog;
+
+    const name = buildPiNativeProvidersFromConfigs([config], () => 'k', undefined, undefined, catalog)
+      .providers[0]?.models[0]?.name;
+    expect(name).toContain(expected);
+    if (nameExplicit) expect(name).toBe(explicit);
+  });
 });
 
 
@@ -3536,7 +3729,7 @@ it('launches ID-only Copilot Carbon with the shared IDE Chat configuration', () 
     headers: { 'Copilot-Integration-Id': 'vscode-chat', 'Editor-Version': expect.any(String),
       'Editor-Plugin-Version': expect.any(String), 'User-Agent': expect.any(String) },
     compat: { supportsStrictMode: true, supportsStore: false,
-      supportsDeveloperRole: false, supportsReasoningEffort: false },
+      supportsDeveloperRole: false, supportsReasoningEffort: true },
   });
   expect(providers[0].adapterProvider).toBe('github-copilot');
 });

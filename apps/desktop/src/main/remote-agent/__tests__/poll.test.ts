@@ -1,14 +1,31 @@
 /**
  * 多任务共用一个 poll：被控端按游标返回、控制端去重，链路抖动后不丢不重。
+ *
+ * 测试价值
+ * - 生产入口与可观察结果：RemoteAgentPoller；对端仍在持续回传其它业务帧（大包阻塞回程）时保留在途远程任务游标并自动恢复，
+ *   超过 REMOTE_AGENT_CONGESTED_GIVE_UP_MS 仍无 poll 回包时有界结束。
+ * - Bug／规则依据：docs/dev-rules/remote-and-mobile-adaptation.md「远程 Agent 的拉取与恢复」；2026-11-24 慢中转大包拥塞 121 秒误判 remote_agent_lost。
+ * - 现有覆盖缺口：原测试只覆盖完全失联 2 分钟放弃，未覆盖对端持续送达业务帧期间的延迟窗口与 5 分钟硬上限。
+ * - 最小失败输入：对端持续送达业务帧时 poll 连续超时超过 2 分钟后恢复，以及持续超时超过 5 分钟。
+ * - tier：unit（假时钟驱动，无网络或子进程）。
+ * - 实测耗时：5.50s（pnpm --dir apps/desktop exec vitest run src/main/remote-agent/__tests__/poll.test.ts，其中单测执行 1.71s、模块收集 2.94s）
  */
 import { randomUUID } from 'node:crypto';
 
 import { REMOTE_AGENT_MAX_POLL_RUNS, REMOTE_AGENT_READ_MAX_BYTES, REMOTE_AGENT_READ_WAIT_MS, type RemoteAgentErrorInfo } from '@cindy/device-link';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createPeerRestartNoticeTracker } from '../../device-link/peerRestartNotice.js';
 
-import { isRetryableLinkError, remoteAgentErrorFrom, RemoteAgentPoller, type PolledRun } from '../controller/poller';
+import {
+  REMOTE_AGENT_CONGESTED_GIVE_UP_MS,
+  isRetryableLinkError,
+  remoteAgentErrorFrom,
+  RemoteAgentPoller,
+  type PolledRun,
+} from '../controller/poller';
 import { remoteAgentInvoker } from '../controller/runClient';
 import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker';
+import { admitTaskAction, assertTaskActionCurrent, hasTaskActionAuthorization, TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization';
 import { EventLog } from '../eventLog';
 import { REMOTE_AGENT_HOST_IDLE_MS } from '../host/runHost';
 
@@ -366,10 +383,10 @@ describe('multiplexed poll', () => {
     expect(attempts).toBeGreaterThan(5);
   });
 
-  // Unit regression: a breaker rejection wrapped by remoteAgentInvoker used to discard
-  // an active run immediately. Cover nonzero-cursor recovery and another controller
-  // polling the same host; existing link-reset tests do not exercise circuit-open errors.
-  it('keeps the cursor through a circuit outage while another controller keeps polling', async () => {
+  // Unit regression: circuit-open and unconfirmed-share failures must preserve an active
+  // run, its cursor and healthy neighbours. Previous share coverage required an earlier
+  // DEVICE_OFFLINE, so it missed a share failure being the first outage signal.
+  it.each(['DEVICE_UNRESPONSIVE', 'REMOTE_AGENT_SHARE_UNAVAILABLE', 'serialized-share-unavailable'])('keeps the cursor through a %s outage while another controller keeps polling', async code => {
     vi.useFakeTimers();
     const host = fakeHost();
     const affected = collector(randomUUID());
@@ -382,7 +399,11 @@ describe('multiplexed poll', () => {
     let circuitOpen = true;
     const poller = new RemoteAgentPoller(remoteAgentInvoker('host', async (_device, _channel, args) => {
       requests.push(args[0] as typeof requests[number]);
-      if (requests.length > 1 && circuitOpen) throw createDeviceUnresponsiveError('host');
+      if (requests.length > 1 && circuitOpen) {
+        if (code === 'DEVICE_UNRESPONSIVE') throw createDeviceUnresponsiveError('host');
+        if (code === 'serialized-share-unavailable') throw new Error('[REMOTE_AGENT_SHARE_UNAVAILABLE] temporarily unavailable');
+        return { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_AGENT_SHARE_UNAVAILABLE] temporarily unavailable' } };
+      }
       return { ok: true, result: await host.invoke(args) };
     }));
     const other = new RemoteAgentPoller(args => host.invoke(args));
@@ -419,10 +440,10 @@ describe('multiplexed poll', () => {
     }
   });
 
-  it('cancels circuit-outage retries when the run is unregistered', async () => {
+  it.each(['DEVICE_UNRESPONSIVE', 'REMOTE_AGENT_SHARE_UNAVAILABLE'])('cancels %s retries when the run is unregistered', async code => {
     vi.useFakeTimers();
     const sink = collector(randomUUID());
-    const invoke = vi.fn(async () => { throw createDeviceUnresponsiveError('host'); });
+    const invoke = vi.fn(async () => { throw Object.assign(new Error(code), { code }); });
     const poller = new RemoteAgentPoller(invoke);
     poller.register(sink.run);
     await vi.advanceTimersByTimeAsync(1);
@@ -436,7 +457,7 @@ describe('multiplexed poll', () => {
   });
 
   // Unit regression: a share restart briefly rejects authorization after a link outage.
-  // The old poller ended immediately; only that existing outage may keep its original deadline.
+  // Keep the existing deadline; an ambiguous first failure may start it, a first revocation may not.
   it.each(['ACCESS_REVOKED', 'REMOTE_AGENT_SHARE_UNAVAILABLE'])('bounds temporary %s by the link outage window', async code => {
     vi.useFakeTimers();
     let failure = 'DEVICE_OFFLINE';
@@ -459,12 +480,43 @@ describe('multiplexed poll', () => {
     expect(sink.lost?.reason).toBe('unreachable');
     expect(recoverAuthorization).toHaveBeenCalledOnce();
 
-    const revoked = collector(randomUUID());
-    revoked.run.recoverAuthorization = recoverAuthorization;
-    new RemoteAgentPoller(async () => { throw Object.assign(new Error(code), { code }); }).register(revoked.run);
+    const firstFailure = collector(randomUUID());
+    const firstRecovery = vi.fn(() => new Promise<void>(() => undefined));
+    firstFailure.run.recoverAuthorization = firstRecovery;
+    const firstPoller = new RemoteAgentPoller(async () => { throw Object.assign(new Error(code), { code }); });
+    firstPoller.register(firstFailure.run);
     await vi.advanceTimersByTimeAsync(1);
-    expect(revoked.lost?.error.code).toBe(code);
+    if (code === 'REMOTE_AGENT_SHARE_UNAVAILABLE') {
+      expect(firstFailure.lost).toBeNull();
+      await vi.advanceTimersByTimeAsync(130_000);
+      expect(firstFailure.lost?.reason).toBe('unreachable');
+      expect(firstPoller.size).toBe(0);
+    }
+    expect(firstRecovery).toHaveBeenCalledTimes(code === 'REMOTE_AGENT_SHARE_UNAVAILABLE' ? 1 : 0);
+    expect(firstFailure.lost?.error.code).toBe(code);
     expect(recoverAuthorization).toHaveBeenCalledOnce();
+  });
+
+  // SHARE_UNAVAILABLE alone is ambiguous; an authoritative denial must still stop.
+  // Use the real invoker wrapper, whose display prefix can differ from Error.code.
+  it.each(['ACCESS_REVOKED', 'REMOTE_DISABLED', 'REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_SHARE_REMOVED'])('does not recover an initial explicit %s denial', async code => {
+    vi.useFakeTimers();
+    const sink = collector(randomUUID());
+    const recoverAuthorization = vi.fn(async () => undefined);
+    sink.run.recoverAuthorization = recoverAuthorization;
+    const invoke = vi.fn(async () => ({ ok: false, error: {
+      code,
+      message: code === 'ACCESS_REVOKED' || code === 'REMOTE_DISABLED'
+        ? '[REMOTE_AGENT_SHARE_UNAVAILABLE] unavailable'
+        : `[${code}] denied`,
+    } }));
+    const poller = new RemoteAgentPoller(remoteAgentInvoker('host', invoke));
+    poller.register(sink.run);
+    await vi.advanceTimersByTimeAsync(130_000);
+    expect(sink.lost?.reason).toBe('read-failed');
+    expect(poller.size).toBe(0);
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(recoverAuthorization).not.toHaveBeenCalled();
   });
 
   it('resumes polling after temporary share refusal without replaying data', async () => {
@@ -573,6 +625,7 @@ describe('link errors', () => {
     ['INVOKE_TIMEOUT', 'no invoke-result within 30000ms after first socket write', 'REMOTE_AGENT_TIMEOUT', true],
     ['TIMEOUT', 'request timed out', 'REMOTE_AGENT_TIMEOUT', true],
     ['BACKPRESSURE', 'request expired before socket write within 10000ms', 'REMOTE_AGENT_LINK_BUSY', true],
+    ['BACKPRESSURE', '[REMOTE_AGENT_SHARE_UNAVAILABLE] shared request failed before socket write', 'REMOTE_AGENT_LINK_BUSY', true],
     ['DEVICE_UNRESPONSIVE', 'target device host is unresponsive (circuit open)', 'REMOTE_AGENT_UNRESPONSIVE', true],
     ['DEVICE_OFFLINE', 'target device is offline', 'REMOTE_AGENT_OFFLINE', true],
     ['ACCESS_REVOKED', 'access revoked', 'REMOTE_AGENT_ACCESS_DENIED', false],
@@ -626,5 +679,343 @@ describe('link errors', () => {
     const busy = await host([{ op: 'caps' }]).catch((e: unknown) => e);
     expect((busy as Error).message).toBe('[REMOTE_AGENT_BUSY] too many tasks');
     expect(isRetryableLinkError(busy)).toBe(false);
+  });
+
+  it('holds the 2-minute outage cutoff while the peer is actively delivering business frames, up to the 5-minute ceiling', async () => {
+    vi.useFakeTimers();
+    let clock = 0;
+    let congested = true;
+    const sink = collector(randomUUID());
+    const poller = new RemoteAgentPoller(
+      async () => {
+        if (congested) throw Object.assign(new Error('INVOKE_TIMEOUT: head-of-line'), { code: 'INVOKE_TIMEOUT' });
+        return { runs: [{ runId: sink.run.runId, cursor: 4, data: Buffer.from('done').toString('base64'), done: true }] };
+      },
+      undefined,
+      () => clock,
+      () => true,
+    );
+    poller.register(sink.run);
+    for (let step = 0; step < 30; step += 1) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      clock += 5_000;
+    }
+    // 150s (> 120s dead-peer cutoff) while peer actively delivers frames: run stays alive and resumes cleanly.
+    expect(sink.lost).toBeNull();
+    congested = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    clock += 5_000;
+    expect(sink.done).toBe(true);
+    expect(sink.text()).toBe('done');
+
+    // A permanently wedged poll still terminates at REMOTE_AGENT_CONGESTED_GIVE_UP_MS.
+    const wedged = collector(randomUUID());
+    new RemoteAgentPoller(
+      async () => {
+        throw Object.assign(new Error('INVOKE_TIMEOUT: wedged'), { code: 'INVOKE_TIMEOUT' });
+      },
+      undefined,
+      () => clock,
+      () => true,
+    ).register(wedged.run);
+    for (let elapsed = 0; elapsed <= REMOTE_AGENT_CONGESTED_GIVE_UP_MS + 10_000 && !wedged.lost; elapsed += 5_000) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      clock += 5_000;
+    }
+    expect(wedged.lost?.reason).toBe('unreachable');
+  });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：`isRetryableLinkError` 与 `RemoteAgentPoller` 面对 Agent-Net 瞬态传输错误码
+   *   （`SESSION_REPLACED`、`LINK_TIMEOUT`、`AGENT_NET_SOCKET_CLOSED`、`NATIVE_CONNECTION_CLOSED` 等）须按可重试退避处理，
+   *   不得单次失败就级联杀死同设备上所有并发远端任务；真正不可重试错误终止批次时须输出脱敏 `warn` 诊断。
+   * - Bug／规则依据：供应商组 9 机实测单次传输瞬断引发同机多并发任务集体报 `session_event_loop_crashed`（G5）；`log-upload-and-redaction.md`。
+   * - 现有覆盖缺口：已有测试只覆盖 `NOT_CONNECTED` 与 `INVOKE_TIMEOUT`，未覆盖 Agent-Net 瞬态错误码及同机多任务防级联。
+   * - 最小失败输入：同机挂载 3 个并发 run，第 1 轮 poll 依次抛 `SESSION_REPLACED`、`LINK_TIMEOUT`、`NATIVE_CONNECTION_CLOSED`，随后恢复返回数据；另测不可重试业务错误终止并记录 `warn`。
+   * - tier：unit（假时钟）。
+   */
+  it('treats transient Agent-Net transport errors as retryable without cascade-killing concurrent runs and warns on non-retryable batch failure', async () => {
+    vi.useFakeTimers();
+    const { isRetryableLinkError } = await import('../controller/poller');
+    for (const code of [
+      'SESSION_REPLACED',
+      'LINK_TIMEOUT',
+      'AGENT_NET_SOCKET_CLOSED',
+      'AGENT_NET_SESSION_CLOSED',
+      'AGENT_NET_TRANSPORT_BACKPRESSURE',
+      'NATIVE_CONNECTION_CLOSED',
+      'NATIVE_CONNECT_TIMEOUT',
+      'NATIVE_TRANSPORT_BACKPRESSURE',
+      'ECONNRESET',
+      'ETIMEDOUT',
+    ]) {
+      expect(isRetryableLinkError(Object.assign(new Error(`transient ${code}`), { code })), code).toBe(true);
+    }
+    expect(isRetryableLinkError(Object.assign(new Error('[REMOTE_AGENT_FORBIDDEN] denied'), { code: 'REMOTE_AGENT_FORBIDDEN' }))).toBe(false);
+
+    let clock = 0;
+    const transientErrors = ['SESSION_REPLACED', 'LINK_TIMEOUT', 'NATIVE_CONNECTION_CLOSED'];
+    let attempt = 0;
+    const warn = vi.fn();
+    const runs = [collector(randomUUID()), collector(randomUUID()), collector(randomUUID())];
+    const poller = new RemoteAgentPoller(
+      async () => {
+        const code = transientErrors[attempt++];
+        if (code) throw Object.assign(new Error(`transient ${code}`), { code });
+        return {
+          runs: runs.map((r) => ({
+            runId: r.run.runId,
+            cursor: 2,
+            data: Buffer.from('ok').toString('base64'),
+            done: true,
+          })),
+        };
+      },
+      { warn },
+      () => clock,
+    );
+    for (const r of runs) poller.register(r.run);
+    for (let i = 0; i < 6 && runs.some((r) => !r.done); i++) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      clock += 5_000;
+    }
+    expect(runs.every((r) => r.lost === null && r.done && r.text() === 'ok')).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+
+    // Non-retryable error terminates batch and logs structured redacted warning.
+    const fatalRun = collector(randomUUID());
+    new RemoteAgentPoller(
+      async () => {
+        throw Object.assign(new Error('[REMOTE_AGENT_FORBIDDEN] secret-user-prompt-should-not-matter'), { code: 'REMOTE_AGENT_FORBIDDEN' });
+      },
+      { warn },
+      () => clock,
+    ).register(fatalRun.run);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fatalRun.lost?.reason).toBe('read-failed');
+    expect(warn).toHaveBeenCalledWith(
+      'remote agent poller terminating runs after non-retryable poll failure',
+      { reason: 'read-failed', code: 'REMOTE_AGENT_FORBIDDEN', runCount: 1 },
+    );
+  });
+
+  // 2026-12-02 现场：会话 A 调 send_to_session 启动同对端远程任务时，共享 RemoteAgentPoller
+  // 继承了该工具调用的 AsyncLocalStorage 授权上下文；随后同一对端上会话 B 的反向请求与后台
+  // 唤醒全部落在该已过期上下文里，触发 TASK_ACTION_AUTHORIZATION_EXPIRED 静默丢弃唤醒。
+  it('clears ambient task-action authorization before running the shared poll loop and run callbacks', async () => {
+    // Use real timers so Node's AsyncLocalStorage propagates across timers/microtasks
+    // (fake timers drop ALS context on scheduled callbacks and would hide a missing exit).
+    let current = true;
+    const decision = await admitTaskAction(
+      { sessionId: 'session-sender', server: 'cindy_helper', tool: 'send_to_session', args: { targetSessionId: 'target' } },
+      {
+        key: 'turn-1',
+        ownerInput: true,
+        delegated: true,
+        assertCurrent: async () => {
+          if (!current) throw new TaskActionAuthorizationError('The active input changed.');
+        },
+      },
+    );
+    if (!decision.ok || !decision.run) throw new Error('expected send_to_session action to be admitted');
+
+    const seenInInvoke: boolean[] = [];
+    const seenInOnData: boolean[] = [];
+    let onDataChecked = 0;
+    let onLostSawAuth: boolean | undefined;
+    let timerSawStore: boolean | undefined;
+
+    const runAId = randomUUID();
+    const runBId = randomUUID();
+    const delivered = new Set<string>();
+    const poller = new RemoteAgentPoller(async (args) => {
+      seenInInvoke.push(hasTaskActionAuthorization());
+      await assertTaskActionCurrent();
+      const req = args[0] as { runs: Array<{ runId: string; cursor: number }> };
+      const fresh = req.runs.filter((r) => !delivered.has(r.runId));
+      if (fresh.length > 0) {
+        for (const r of fresh) delivered.add(r.runId);
+        return {
+          runs: fresh.map((r) => ({
+            runId: r.runId,
+            cursor: 1,
+            data: Buffer.from('x').toString('base64'),
+          })),
+        };
+      }
+      throw Object.assign(new Error('[REMOTE_AGENT_FORBIDDEN] stop'), { code: 'REMOTE_AGENT_FORBIDDEN' });
+    });
+
+    const runA: PolledRun = {
+      runId: runAId,
+      onData: () => {
+        seenInOnData.push(hasTaskActionAuthorization());
+        onDataChecked += 1;
+      },
+      onLost: () => {
+        onLostSawAuth = hasTaskActionAuthorization();
+      },
+    };
+    const runB: PolledRun = {
+      runId: runBId,
+      onData: () => {
+        seenInOnData.push(hasTaskActionAuthorization());
+        onDataChecked += 1;
+      },
+      onLost: () => {},
+    };
+
+    await decision.run(async () => {
+      setTimeout(() => {
+        timerSawStore = hasTaskActionAuthorization();
+      }, 0);
+      poller.register(runA);
+      poller.register(runB);
+    });
+    // Revoke the originating send_to_session action immediately after registration returns.
+    current = false;
+
+    await vi.waitFor(() => {
+      expect(timerSawStore).toBe(true);
+      expect(onDataChecked).toBe(2);
+      expect(onLostSawAuth).toBe(false);
+    });
+
+    expect(seenInInvoke.length).toBeGreaterThanOrEqual(2);
+    expect(seenInInvoke.every((flag) => flag === false)).toBe(true);
+    expect(seenInOnData).toEqual([false, false]);
+  });
+
+  // Unit: when a restarting direct-share executor reconnects before the first poll
+  // (`noteRecovered` already cleared `isRestarting` and woke waiters), its new process
+  // has lost the in-memory grant and rejects the first poll with ACCESS_REVOKED.
+  // Because `wasRecentlyRestarted` remains true until a valid poll succeeds, the poller
+  // still enters authorization recovery, wakes immediately on recovery, and clears the
+  // grace once the poll succeeds.
+  it('recovers authorization on fast-restart ACCESS_REVOKED even after noteRecovered and clears grace on poll success', async () => {
+    vi.useFakeTimers();
+    const clock = 1_000;
+    const tracker = createPeerRestartNoticeTracker({ now: () => clock });
+    const peerId = 'exec-fast-restart';
+    tracker.noteRestarting(peerId);
+    // Simulate link re-accepted BEFORE the first poll hits the new process:
+    tracker.noteRecovered(peerId);
+    expect(tracker.isRestarting(peerId)).toBe(false);
+    expect(tracker.wasRecentlyRestarted(peerId)).toBe(true);
+
+    let reauthorized = false;
+    const sink = collector(randomUUID());
+    const recoverAuthorization = vi.fn(async (options?: { force?: boolean }) => {
+      if (options?.force) reauthorized = true;
+    });
+    sink.run.recoverAuthorization = recoverAuthorization;
+    const poller = new RemoteAgentPoller(
+      async () => {
+        if (!reauthorized) throw Object.assign(new Error('grant lost on restart'), { code: 'ACCESS_REVOKED' });
+        return { runs: [{ runId: sink.run.runId, cursor: 0, missing: true }] };
+      },
+      undefined,
+      () => clock,
+      undefined,
+      () => tracker.wasRecentlyRestarted(peerId),
+      (cb) => tracker.onRecovered(peerId, cb),
+      () => tracker.noteAuthorized(peerId),
+      () => tracker.noteAuthorized(peerId),
+    );
+    poller.register(sink.run);
+    await vi.advanceTimersByTimeAsync(0);
+    // ACCESS_REVOKED must trigger forced reauthorization (`{ force: true }`) and wake immediately once granted.
+    expect(recoverAuthorization).toHaveBeenCalledOnce();
+    expect(recoverAuthorization).toHaveBeenCalledWith({ force: true });
+    expect(sink.lost?.reason).toBe('missing');
+    expect(poller.size).toBe(0);
+    expect(tracker.wasRecentlyRestarted(peerId)).toBe(false);
+  });
+
+  // Regression (Carbon P1-1): if forced reauthorization through O returns an authoritative
+  // share revocation (paused/removed/denied), poller must clear restart grace and terminate
+  // immediately instead of looping for 2 minutes.
+  it('terminates immediately and clears restart grace when forced reauthorization returns authoritative revocation', async () => {
+    vi.useFakeTimers();
+    let clock = 1_000;
+    const tracker = createPeerRestartNoticeTracker({ now: () => clock });
+    const peerId = 'ps:share-revoked:exec-1';
+    tracker.noteRestarting(peerId);
+    tracker.noteRecovered(peerId);
+
+    const sink = collector(randomUUID());
+    const recoverAuthorization = vi.fn(async () => {
+      throw new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share');
+    });
+    sink.run.recoverAuthorization = recoverAuthorization;
+    sink.run.canRecoverAuthorization = () => true;
+
+    const invoke = vi.fn(async () => {
+      throw Object.assign(new Error('Provider share access is unavailable'), { code: 'ACCESS_REVOKED' });
+    });
+    const poller = new RemoteAgentPoller(
+      invoke,
+      undefined,
+      () => clock,
+      undefined,
+      () => tracker.wasRecentlyRestarted(peerId),
+      (cb) => tracker.onRecovered(peerId, cb),
+      () => tracker.noteAuthorized(peerId),
+      () => tracker.noteAuthorized(peerId),
+    );
+    poller.register(sink.run);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recoverAuthorization).toHaveBeenCalledWith({ force: true });
+    expect(sink.lost?.reason).toBe('read-failed');
+    expect(sink.lost?.error.code).toBe('REMOTE_AGENT_SHARE_PAUSED');
+    expect(poller.size).toBe(0);
+    expect(tracker.wasRecentlyRestarted(peerId)).toBe(false);
+    clock += 60_000;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  // Regression (R6-B #3): after a same-account peer sends `link-close('shutdown')` and
+  // restarts, an explicit controller revocation/blacklist (`ACCESS_REVOKED`) on a run without
+  // shared-task reauthorization must terminate immediately instead of entering the shared-grant
+  // recovery branch and spinning for 2 minutes on `unreachableSince`.
+  it('terminates immediately on post-restart ACCESS_REVOKED for non-share / non-reauthorizable runs', async () => {
+    vi.useFakeTimers();
+    let clock = 1_000;
+    const tracker = createPeerRestartNoticeTracker({ now: () => clock });
+    const ownDeviceId = 'own-device-revoked';
+    tracker.noteRestarting(ownDeviceId);
+    tracker.noteRecovered(ownDeviceId);
+    expect(tracker.wasRecentlyRestarted(ownDeviceId)).toBe(true);
+
+    const sink = collector(randomUUID());
+    // Same-account run has no share reauthorization (`canRecoverAuthorization: () => false` / no handler).
+    sink.run.recoverAuthorization = vi.fn(async () => undefined);
+    sink.run.canRecoverAuthorization = () => false;
+
+    const invoke = vi.fn(async () => {
+      throw Object.assign(new Error('access revoked by target device'), { code: 'ACCESS_REVOKED' });
+    });
+    const poller = new RemoteAgentPoller(
+      invoke,
+      undefined,
+      () => clock,
+      undefined,
+      () => tracker.wasRecentlyRestarted(ownDeviceId),
+      (cb) => tracker.onRecovered(ownDeviceId, cb),
+      () => tracker.noteAuthorized(ownDeviceId),
+    );
+    poller.register(sink.run);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(sink.lost).toEqual({
+      reason: 'read-failed',
+      error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' },
+    });
+    expect(poller.size).toBe(0);
+    // Must not keep polling for 2 minutes.
+    clock += 60_000;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 });

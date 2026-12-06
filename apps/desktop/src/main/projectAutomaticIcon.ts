@@ -77,12 +77,12 @@ const cache = createOverrideSettingsFile<{ entries: Record<string, Entry> }>({
   log: createLogger('project-auto-icons'),
   label: 'project-auto-icons',
 });
-const pending = new Map<string, Promise<AutomaticProjectIcon>>();
+const pending = new Map<string | symbol, Promise<AutomaticProjectIcon>>();
 let active = 0;
 const waiters: (() => void)[] = [];
 const EMPTY: AutomaticProjectIcon = { image: null, source: '', kind: 'none', candidate: false };
 
-export async function resolveAutomaticProjectIcon(input: unknown): Promise<AutomaticProjectIcon> {
+export async function resolveAutomaticProjectIcon(input: unknown, preSend?: () => void): Promise<AutomaticProjectIcon> {
   const body = requireObject(input, 'input');
   const parsedKey =
     typeof body.projectKey === 'string' && body.projectKey.length <= 4096
@@ -93,6 +93,7 @@ export async function resolveAutomaticProjectIcon(input: unknown): Promise<Autom
   const key = projectKeyComparisonKey(parsedKey, process.platform) ?? parsedKey;
   const owner = getActiveDataOwnerPushStamp();
   const assertCurrent = () => {
+    preSend?.();
     const next = getActiveDataOwnerPushStamp();
     if (
       !owner.dataOwnerId ||
@@ -103,7 +104,8 @@ export async function resolveAutomaticProjectIcon(input: unknown): Promise<Autom
       throwIpcError('PRECONDITION_FAILED', 'Project account changed');
   };
   assertCurrent();
-  const id = `${activeOwnerScopeKey()}:${owner.ownerGeneration}:${key}`;
+  // A guarded lookup must not borrow the authority of another pending caller.
+  const id = preSend ? Symbol(key) : `${activeOwnerScopeKey()}:${owner.ownerGeneration}:${key}`;
   if (pending.has(id)) return pending.get(id)!;
   if (pending.size >= 128) return EMPTY;
   const run = async () => {
@@ -283,8 +285,9 @@ export async function resolveAutomaticProjectIcon(input: unknown): Promise<Autom
           assertCurrent();
           cache.invalidateIfChanged();
           const retained = cache.read().entries[key] ?? previous;
+          const dispatchGuard: [preSend?: () => void] = preSend ? [assertCurrent] : [];
           const icon = result
-            ? await importProjectIcon(result.image, `auto:${key}`, assertCurrent)
+            ? await importProjectIcon(result.image, `auto:${key}`, assertCurrent, ...dispatchGuard)
             : (retained?.icon ?? null);
           const entry: Entry = {
             icon,
@@ -303,10 +306,11 @@ export async function resolveAutomaticProjectIcon(input: unknown): Promise<Autom
               `auto:${key}`,
               retained?.icon ?? null,
               assertCurrent,
+              ...dispatchGuard,
             ).catch(() => {});
             throw error;
           }
-          await releasePreviousProjectImages(`auto:${key}`, icon, assertCurrent).catch(() => {});
+          await releasePreviousProjectImages(`auto:${key}`, icon, assertCurrent, ...dispatchGuard).catch(() => {});
           return response(entry);
         },
       );

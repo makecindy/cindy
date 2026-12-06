@@ -22,6 +22,31 @@ import {
 } from '../codex-auth-invalidation.js';
 import { getPreferredSharedCodexAuthPath } from '../codex-shared-auth.js';
 
+// CI #12846: ownership checks must not depend on cold native process startup.
+// Fail fast if this unit fixture escapes its process boundary.
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
+  execFile: vi.fn(() => { throw new Error('Unexpected native process in auth ownership unit test'); }),
+}));
+
+// Keep real snapshot copies, inode checks and authorization guards. Only the
+// native no-overwrite move is a synchronous fixture operation (no competing OS
+// writer here). codexAuthFileMove.test.ts covers interrupted publication; the
+// Windows CI check-windows-codex-auth-move.mjs runs the real File.Move, including
+// a concurrent destination and symlinks. Do not replace the adapter/reconcile.
+vi.mock('../codex-auth-file-move', () => ({
+  moveCodexAuthFile: async (from: string, to: string) => {
+    try {
+      fs.lstatSync(to);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      fs.renameSync(from, to);
+      return;
+    }
+    throw Object.assign(new Error('exists'), { code: 'EEXIST' });
+  },
+}));
+
 const dirs: string[] = [];
 const h = vi.hoisted(() => ({
   userDataDir: '',
@@ -258,13 +283,26 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     h.dataOwnerId = 'owner-a';
     const adapter = new DesktopCodexAuthAdapter();
     await expect(adapter.getState()).resolves.toMatchObject({ authenticated: true });
-    const sysStat = fs.statSync(systemAuth);
-    const myStat = fs.statSync(localAuth);
+    const sysStat = fs.statSync(systemAuth, { bigint: true });
+    const myStat = fs.statSync(localAuth, { bigint: true });
     expect(sysStat.ino).toBe(myStat.ino);
   });
 
   it('普通隔离 Dev 优先使用同区域 Release 登录态', async () => {
     const { codexHome, localAuth, releaseAuth, systemAuth } = fixture();
+    // CI run 46691514723: NTFS inode Numbers can collide above 2^53 even
+    // for independent files. Reproduce that Number observation deterministically;
+    // bigint stats, filesystem operations and the production snapshot stay real.
+    // Existing byte/owner/write-policy checks below still exercise getState.
+    const statSync = fs.statSync;
+    vi.spyOn(fs, 'statSync').mockImplementation((...args) => {
+      const stat = statSync(...args);
+      if (stat && typeof stat.ino === 'number') {
+        if (String(args[0]) === releaseAuth) stat.ino = Number(2n ** 62n);
+        if (String(args[0]) === localAuth) stat.ino = Number(2n ** 62n + 1n);
+      }
+      return stat;
+    });
     fs.rmSync(systemAuth);
     fs.mkdirSync(path.dirname(releaseAuth), { recursive: true });
     fs.writeFileSync(
@@ -276,7 +314,7 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     );
     const releaseBinding = bindReleaseOpenAi(releaseAuth);
     const releaseBytes = fs.readFileSync(releaseAuth);
-    const releaseStat = fs.statSync(releaseAuth);
+    const releaseStat = fs.statSync(releaseAuth, { bigint: true });
     const releaseBindingBytes = fs.readFileSync(releaseBinding);
     h.dataOwnerId = 'owner-a';
     // P06 unit regression: successive public auth reads used to republish the
@@ -304,12 +342,15 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
       accountId: 'acct-release',
     });
     expect(copySnapshot).toHaveBeenCalledTimes(1);
-    expect(fs.statSync(localAuth).ino).not.toBe(fs.statSync(releaseAuth).ino);
+    const localSnapshot = fs.lstatSync(localAuth, { bigint: true });
+    expect(localSnapshot.isFile()).toBe(true);
+    expect(localSnapshot.nlink).toBe(1n);
+    expect(localSnapshot.ino).not.toBe(releaseStat.ino);
     // Codex may refresh its local auth.json in place; the Release credential must
     // remain byte-for-byte unchanged because Dev receives a snapshot, not a link.
     fs.writeFileSync(localAuth, JSON.stringify({ tokens: { access_token: 'dev-refresh' } }));
     expect(fs.readFileSync(releaseAuth)).toEqual(releaseBytes);
-    expect(fs.statSync(releaseAuth).ino).toBe(releaseStat.ino);
+    expect(fs.statSync(releaseAuth, { bigint: true }).ino).toBe(releaseStat.ino);
     expect(
       JSON.parse(fs.readFileSync(path.join(h.userDataDir, 'native-provider-auth.json'), 'utf8')),
     ).toMatchObject({ openai: 'owner-a' });
@@ -325,7 +366,7 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
       oauthWritesBlocked: true,
     });
     expect(fs.readFileSync(releaseAuth)).toEqual(releaseBytes);
-    expect(fs.statSync(releaseAuth).ino).toBe(releaseStat.ino);
+    expect(fs.statSync(releaseAuth, { bigint: true }).ino).toBe(releaseStat.ino);
     expect(fs.readFileSync(releaseBinding)).toEqual(releaseBindingBytes);
     expect(fs.existsSync(getCodexAuthInvalidationMarkerPath(codexHome))).toBe(true);
   });
@@ -403,7 +444,7 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     fs.linkSync(releaseAuth, residualLink);
     bindReleaseOpenAi(releaseAuth);
     const releaseBytes = fs.readFileSync(releaseAuth);
-    const releaseStat = fs.statSync(releaseAuth);
+    const releaseStat = fs.statSync(releaseAuth, { bigint: true });
     h.dataOwnerId = 'owner-a';
     const adapter = new DesktopCodexAuthAdapter();
     vi.spyOn(adapter, 'ensureGlobalCodexAssets').mockResolvedValue();
@@ -415,8 +456,10 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
 
     // Release 凭证的字节与 inode 都不变;本地拿到的是独立快照副本。
     expect(fs.readFileSync(releaseAuth)).toEqual(releaseBytes);
-    expect(fs.statSync(releaseAuth).ino).toBe(releaseStat.ino);
-    expect(fs.statSync(localAuth).ino).not.toBe(releaseStat.ino);
+    expect(fs.statSync(releaseAuth, { bigint: true }).ino).toBe(releaseStat.ino);
+    expect(fs.statSync(localAuth, { bigint: true }).ino).not.toBe(releaseStat.ino);
+    expect(fs.statSync(releaseAuth, { bigint: true }).nlink).toBe(releaseStat.nlink);
+    expect(fs.statSync(residualLink, { bigint: true }).ino).toBe(releaseStat.ino);
     fs.rmSync(residualLink);
   });
 
@@ -569,7 +612,7 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
       const releaseBinding = bindReleaseOpenAi(releaseAuth);
       if (alias)
         fs.copyFileSync(releaseBinding, path.join(h.userDataDir, 'native-provider-auth.json'));
-      const releaseStat = fs.statSync(releaseAuth);
+      const releaseStat = fs.statSync(releaseAuth, { bigint: true });
       const releaseBindingBytes = fs.readFileSync(releaseBinding);
       h.dataOwnerId = 'owner-a';
       const adapter = new DesktopCodexAuthAdapter();
@@ -580,7 +623,7 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
         oauthWritesBlocked: true,
       });
       await expect(adapter.getAccessToken()).resolves.toBe('release-token');
-      expect(fs.statSync(releaseAuth).ino).toBe(releaseStat.ino);
+      expect(fs.statSync(releaseAuth, { bigint: true }).ino).toBe(releaseStat.ino);
       expect(fs.readFileSync(releaseBinding)).toEqual(releaseBindingBytes);
       expect(fs.readFileSync(systemAuth, 'utf8')).toContain('system-token');
     },
@@ -637,8 +680,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
       oauthWritesBlocked: true,
     });
     await expect(adapter.getAccessToken()).resolves.toBe('system-token');
-    expect(fs.statSync(localAuth).ino).toBe(fs.statSync(systemAuth).ino);
-    expect(fs.statSync(localAuth).ino).not.toBe(fs.statSync(releaseAuth).ino);
+    expect(fs.statSync(localAuth, { bigint: true }).ino).toBe(fs.statSync(systemAuth, { bigint: true }).ino);
+    expect(fs.statSync(localAuth, { bigint: true }).ino).not.toBe(fs.statSync(releaseAuth, { bigint: true }).ino);
   });
 
   it.skipIf(!canLinkFile)('Release 登录态已被标记失效时不继承，回落本机 Codex', async () => {
@@ -699,8 +742,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     });
     const beforeSystem = fs.readFileSync(systemAuth, 'utf8');
     const beforeLocal = fs.readFileSync(localAuth, 'utf8');
-    const beforeSystemStat = fs.statSync(systemAuth);
-    const beforeLocalStat = fs.statSync(localAuth);
+    const beforeSystemStat = fs.statSync(systemAuth, { bigint: true });
+    const beforeLocalStat = fs.statSync(localAuth, { bigint: true });
 
     await expect(adapter.triggerLogin()).resolves.toEqual({
       authenticated: false,
@@ -715,8 +758,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     expect(onLogout).toHaveBeenCalledTimes(1);
     expect(fs.readFileSync(systemAuth, 'utf8')).toBe(beforeSystem);
     expect(fs.readFileSync(localAuth, 'utf8')).toBe(beforeLocal);
-    expect(fs.statSync(systemAuth).ino).toBe(beforeSystemStat.ino);
-    expect(fs.statSync(localAuth).ino).toBe(beforeLocalStat.ino);
+    expect(fs.statSync(systemAuth, { bigint: true }).ino).toBe(beforeSystemStat.ino);
+    expect(fs.statSync(localAuth, { bigint: true }).ino).toBe(beforeLocalStat.ino);
     expect(fs.existsSync(getCodexAuthInvalidationMarkerPath(codexHome))).toBe(true);
     const restarted = new DesktopCodexAuthAdapter();
     await expect(restarted.getState({ credentialMode: 'oauth-bearer' })).resolves.toMatchObject({ authenticated: false });
@@ -951,8 +994,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     });
     const systemBytes = fs.readFileSync(systemAuth);
     const localBytes = fs.readFileSync(localAuth);
-    const systemStat = fs.statSync(systemAuth);
-    const localStat = fs.statSync(localAuth);
+    const systemStat = fs.statSync(systemAuth, { bigint: true });
+    const localStat = fs.statSync(localAuth, { bigint: true });
     const rm = vi.spyOn(fs.promises, 'rm');
     const chmod = vi.spyOn(fs.promises, 'chmod');
 
@@ -971,8 +1014,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     expect(fs.existsSync(getCodexAuthInvalidationMarkerPath(codexHome))).toBe(false);
     expect(fs.readFileSync(systemAuth)).toEqual(systemBytes);
     expect(fs.readFileSync(localAuth)).toEqual(localBytes);
-    expect(fs.statSync(systemAuth)).toMatchObject({ ino: systemStat.ino, mode: systemStat.mode });
-    expect(fs.statSync(localAuth)).toMatchObject({ ino: localStat.ino, mode: localStat.mode });
+    expect(fs.statSync(systemAuth, { bigint: true })).toMatchObject({ ino: systemStat.ino, mode: systemStat.mode });
+    expect(fs.statSync(localAuth, { bigint: true })).toMatchObject({ ino: localStat.ino, mode: localStat.mode });
     expect(rm).not.toHaveBeenCalled();
     expect(chmod).not.toHaveBeenCalled();
 
@@ -1039,8 +1082,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     expect(fs.statSync(systemAuth).mode).toBe(renewedSystemMode);
     expect(fs.existsSync(getCodexAuthInvalidationMarkerPath(codexHome))).toBe(false);
 
-    const renewedSystemStat = fs.statSync(systemAuth);
-    const renewedLocalStat = fs.statSync(localAuth);
+    const renewedSystemStat = fs.statSync(systemAuth, { bigint: true });
+    const renewedLocalStat = fs.statSync(localAuth, { bigint: true });
     await expect(adapter.verifyRecoveryWithAccountRpc(async () => 'account-ok')).resolves.toBe(
       'account-ok',
     );
@@ -1054,8 +1097,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     expect(fs.readFileSync(systemAuth)).toEqual(renewedSystemBytes);
     expect(fs.readFileSync(localAuth)).toEqual(renewedSystemBytes);
     expect(fs.statSync(systemAuth).mode).toBe(renewedSystemMode);
-    expect(fs.statSync(systemAuth).ino).toBe(renewedSystemStat.ino);
-    expect(fs.statSync(localAuth).ino).toBe(renewedLocalStat.ino);
+    expect(fs.statSync(systemAuth, { bigint: true }).ino).toBe(renewedSystemStat.ino);
+    expect(fs.statSync(localAuth, { bigint: true }).ino).toBe(renewedLocalStat.ino);
     expect(fs.existsSync(getCodexAuthInvalidationMarkerPath(codexHome))).toBe(false);
   });
 
@@ -1085,7 +1128,7 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     );
     fs.renameSync(replacement, systemAuth);
     const renewedSystemBytes = fs.readFileSync(systemAuth);
-    const renewedSystemStat = fs.statSync(systemAuth);
+    const renewedSystemStat = fs.statSync(systemAuth, { bigint: true });
     // 「系统文件被整体替换」后本地看到什么，取决于共享方式：文件软链跟随系统
     // 路径（#9277 起 Windows 与 POSIX 都是软链），只有独立副本才留在旧代。
     if (fs.lstatSync(localAuth).isSymbolicLink()) {
@@ -1117,8 +1160,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     expect(recoveredState).not.toHaveProperty('recoveryRequiredReason');
     expect(fs.readFileSync(systemAuth)).toEqual(renewedSystemBytes);
     expect(fs.readFileSync(localAuth)).toEqual(renewedSystemBytes);
-    expect(fs.statSync(systemAuth).mode).toBe(renewedSystemStat.mode);
-    expect(fs.statSync(systemAuth).ino).toBe(renewedSystemStat.ino);
+    expect(fs.statSync(systemAuth, { bigint: true }).mode).toBe(renewedSystemStat.mode);
+    expect(fs.statSync(systemAuth, { bigint: true }).ino).toBe(renewedSystemStat.ino);
     expect(chmod).not.toHaveBeenCalled();
     expect(fs.existsSync(getCodexAuthInvalidationMarkerPath(codexHome))).toBe(false);
   });
@@ -1126,7 +1169,7 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
   it.skipIf(!canLinkFile)('普通 isolated 的写开关不能绕过只读门禁或改写共享凭证', async () => {
     const { localAuth, systemAuth } = fixture();
     const systemBytes = fs.readFileSync(systemAuth);
-    const systemStat = fs.statSync(systemAuth);
+    const systemStat = fs.statSync(systemAuth, { bigint: true });
     vi.stubEnv('XDT_ISOLATED', '1');
     vi.stubEnv('XDT_ALLOW_DEV_OAUTH_WRITE', '1');
     h.dataOwnerId = 'owner-a';
@@ -1139,8 +1182,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     });
     expect(fs.readFileSync(localAuth)).toEqual(systemBytes);
     expect(fs.readFileSync(systemAuth)).toEqual(systemBytes);
-    expect(fs.statSync(systemAuth).mode).toBe(systemStat.mode);
-    expect(fs.statSync(systemAuth).ino).toBe(systemStat.ino);
+    expect(fs.statSync(systemAuth, { bigint: true }).mode).toBe(systemStat.mode);
+    expect(fs.statSync(systemAuth, { bigint: true }).ino).toBe(systemStat.ino);
     expect(chmod).not.toHaveBeenCalled();
   });
 
@@ -1153,9 +1196,9 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
       { mode: 0o600 },
     );
     const localBytes = fs.readFileSync(localAuth);
-    const localStat = fs.statSync(localAuth);
+    const localStat = fs.statSync(localAuth, { bigint: true });
     const systemBytes = fs.readFileSync(systemAuth);
-    const systemStat = fs.statSync(systemAuth);
+    const systemStat = fs.statSync(systemAuth, { bigint: true });
     vi.stubEnv('XDT_USER_DATA_DIR', h.userDataDir);
     vi.stubEnv('XDT_ISOLATED', '1');
     vi.stubEnv('XDT_ISOLATED_AUTH', '1');
@@ -1175,18 +1218,18 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
       oauthWritesBlocked: true,
     });
     expect(fs.readFileSync(localAuth)).toEqual(localBytes);
-    expect(fs.statSync(localAuth).ino).toBe(localStat.ino);
-    expect(fs.statSync(localAuth).mode).toBe(localStat.mode);
+    expect(fs.statSync(localAuth, { bigint: true }).ino).toBe(localStat.ino);
+    expect(fs.statSync(localAuth, { bigint: true }).mode).toBe(localStat.mode);
     expect(fs.readFileSync(systemAuth)).toEqual(systemBytes);
-    expect(fs.statSync(systemAuth).ino).toBe(systemStat.ino);
-    expect(fs.statSync(systemAuth).mode).toBe(systemStat.mode);
+    expect(fs.statSync(systemAuth, { bigint: true }).ino).toBe(systemStat.ino);
+    expect(fs.statSync(systemAuth, { bigint: true }).mode).toBe(systemStat.mode);
     expect(chmod).not.toHaveBeenCalled();
   });
 
   it('受信 isolated-auth 沙箱可从空凭证启动并解除写门禁', async () => {
     const { localAuth, systemAuth } = fixture();
     const systemBytes = fs.readFileSync(systemAuth);
-    const systemStat = fs.statSync(systemAuth);
+    const systemStat = fs.statSync(systemAuth, { bigint: true });
     trustIsolatedAuthSandbox();
     h.dataOwnerId = 'owner-a';
     const chmod = vi.spyOn(fs.promises, 'chmod');
@@ -1196,8 +1239,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     expect(state).not.toHaveProperty('oauthWritesBlocked');
     expect(fs.existsSync(localAuth)).toBe(false);
     expect(fs.readFileSync(systemAuth)).toEqual(systemBytes);
-    expect(fs.statSync(systemAuth).ino).toBe(systemStat.ino);
-    expect(fs.statSync(systemAuth).mode).toBe(systemStat.mode);
+    expect(fs.statSync(systemAuth, { bigint: true }).ino).toBe(systemStat.ino);
+    expect(fs.statSync(systemAuth, { bigint: true }).mode).toBe(systemStat.mode);
     expect(chmod).not.toHaveBeenCalled();
     expect(
       fs.existsSync(path.join(h.userDataDir, '.isolated-auth-launch-proof.json')),

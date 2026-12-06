@@ -16,9 +16,12 @@ export class RoutineEventAdmission {
 
   acquire(sourceId: string, now: number): () => void {
     const limits = ROUTINE_EVENT_LIMITS;
+    // A window that starts after `now` is over too: the wall clock stepped back (NTP, manual
+    // change), and waiting for it to catch up would keep a source or the host blocked for hours.
+    const expired = (start: number) => now < start || now - start >= limits.windowMs;
     for (const [id, window] of this.windows)
-      if (now - window.start >= limits.windowMs) this.windows.delete(id);
-    if (now - this.global.start >= limits.windowMs) this.global = { start: now, count: 0 };
+      if (expired(window.start)) this.windows.delete(id);
+    if (expired(this.global.start)) this.global = { start: now, count: 0 };
     const window = this.windows.get(sourceId) ?? { start: now, count: 0 };
     if (window.count >= limits.perSource || this.global.count >= limits.global)
       throw new Error('Routine request rate limit reached; retry after 60 seconds');
@@ -30,7 +33,11 @@ export class RoutineEventAdmission {
     this.windows.set(sourceId, window);
     this.pending.set(sourceId, pending + 1);
     this.totalPending += 1;
+    // Idempotent: a second call must not free a slot that another request holds.
+    let released = false;
     return () => {
+      if (released) return;
+      released = true;
       const remaining = (this.pending.get(sourceId) ?? 1) - 1;
       if (remaining) this.pending.set(sourceId, remaining);
       else this.pending.delete(sourceId);

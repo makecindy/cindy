@@ -28,12 +28,9 @@ const GB = 1024 ** 3;
 let tmpDir: string;
 let dbFilePath: string;
 
-/** 造一个指定"名义大小"的假备份文件——真写 size 字节太慢，用 truncate 打洞。 */
 function makeBackup(iso: string, sizeBytes: number): string {
   const p = `${dbFilePath}.bak.${iso}`;
-  const fd = fs.openSync(p, 'w');
-  fs.ftruncateSync(fd, sizeBytes);
-  fs.closeSync(fd);
+  fs.writeFileSync(p, Buffer.alloc(sizeBytes));
   return p;
 }
 
@@ -73,33 +70,31 @@ describe('pruneIsoBackupsToBudget', () => {
   });
 
   it('大库场景（事故回归）：总体积超预算 → 只留最新一份', () => {
-    // 模拟 4GB 库、budget = max(1.5×4, 3) = 6GB：留下最新 4GB 后，再往旧一份就超预算。
-    // 用 4GB 而非事故现场的 13GB：Windows 上 truncate 不会打洞，3×13GB 会写满 CI 磁盘
-    // (ENOSPC)，而比例关系（单份 > 预算/2）与 13GB 场景相同。
-    const b1 = makeBackup('2026-06-29T00-00-00-000Z', 4 * GB);
-    const b2 = makeBackup('2026-07-01T00-00-00-000Z', 4 * GB);
-    const b3 = makeBackup('2026-07-06T00-00-00-000Z', 4 * GB);
+    // 按每 GiB 对应一个字节缩放文件和预算，保留实际的预算计算和文件删除路径。
+    const b1 = makeBackup('2026-06-29T00-00-00-000Z', 4);
+    const b2 = makeBackup('2026-07-01T00-00-00-000Z', 4);
+    const b3 = makeBackup('2026-07-06T00-00-00-000Z', 4);
     const removed = pruneIsoBackupsToBudget(dbFilePath, {
       maxCount: 3,
-      maxTotalBytes: isoBackupTotalBudgetBytes(4 * GB),
+      maxTotalBytes: isoBackupTotalBudgetBytes(4 * GB) / GB,
     });
     expect(removed.sort()).toEqual([b1, b2].sort());
     expect(listIsoBackups(dbFilePath)).toEqual([b3]);
   });
 
   it('keepNewest 默认 true：最新一份即使单份超预算也保留', () => {
-    const only = makeBackup('2026-07-06T00-00-00-000Z', 13 * GB);
+    const only = makeBackup('2026-07-06T00-00-00-000Z', 13);
     const removed = pruneIsoBackupsToBudget(dbFilePath, {
       maxCount: 3,
-      maxTotalBytes: 1 * GB,
+      maxTotalBytes: 1,
     });
     expect(removed).toEqual([]);
     expect(listIsoBackups(dbFilePath)).toEqual([only]);
   });
 
   it('keepNewest=false（备份前腾预算）：预算为 0 时可清空全部旧备份', () => {
-    makeBackup('2026-07-01T00-00-00-000Z', 13 * GB);
-    makeBackup('2026-07-06T00-00-00-000Z', 13 * GB);
+    makeBackup('2026-07-01T00-00-00-000Z', 13);
+    makeBackup('2026-07-06T00-00-00-000Z', 13);
     const removed = pruneIsoBackupsToBudget(dbFilePath, {
       maxCount: 0,
       maxTotalBytes: 0,

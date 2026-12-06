@@ -14,8 +14,11 @@
 /** 结构化错误码 —— renderer 按 `providerError.<code>` 取 i18n 文案。 */
 import { isContextOverflowErrorMessage } from '@cindy/maker-shared/context-overflow-error';
 import {
+  isTlsCertificateErrorCode,
   matchesDeterministicUsageExhaustionText,
+  readProviderBillingCode,
   redactSensitiveText,
+  type ProviderBillingCode,
 } from '@cindy/maker-shared/error-redaction';
 
 export type ProviderErrorCode =
@@ -35,6 +38,12 @@ export type ProviderErrorCode =
   | 'CONTEXT_TOO_LONG'
   /** 400 且命中「不认识的请求字段」类措辞：wire 兼容性问题（端点不完全兼容该协议）。 */
   | 'WIRE_INCOMPATIBLE'
+  /** 连接测试：返回体为空或无法识别为 Responses 结果。 */
+  | 'INVALID_PROBE_RESPONSE'
+  /** 连接测试：响应没有足够的生成证据。 */
+  | 'PROBE_NO_OUTPUT'
+  /** 连接测试：模型拒绝生成或响应被内容过滤。 */
+  | 'PROBE_REFUSED'
   /** 5xx：上游服务端错误，可重试。 */
   | 'UPSTREAM_ERROR'
   /** 网络层不可达（DNS / 连接被拒 / 连接超时），可重试。 */
@@ -48,6 +57,7 @@ export type ProviderErrorCode =
 
 export interface ProviderErrorClassification {
   code: ProviderErrorCode;
+  billingCode?: ProviderBillingCode;
   /** 是否值得原样重试（限流 / 网络抖动 / 上游 5xx）。 */
   retryable: boolean;
   /** 上游原始信息摘要（日志 / 详情展开用；UI 主文案走 i18n，不直接展示 detail）。 */
@@ -61,6 +71,12 @@ export interface ProviderErrorInput {
   bodyText?: string;
   /** 网络层错误码（ECONNREFUSED / ENOTFOUND / ETIMEDOUT / abort 等）。 */
   networkErrorCode?: string;
+}
+
+export function providerRetryAfterAt(value: string | null | undefined, now: number): number | undefined {
+  if (!value?.trim()) return;
+  const at = /^\d+(?:\.\d+)?$/.test(value.trim()) ? now + Number(value) * 1000 : Date.parse(value);
+  return Number.isFinite(at) && at >= now ? at : undefined;
 }
 
 /** 网络层「不可达」错误码集合（Node fetch/undici 常见值）。 */
@@ -78,39 +94,6 @@ const UNREACHABLE_CODES = new Set([
 /** 超时类错误码（AbortSignal.timeout 抛 TimeoutError / AbortError）。 */
 const TIMEOUT_CODES = new Set(['ETIMEDOUT', 'ABORT_ERR', 'TimeoutError', 'AbortError']);
 
-/** Node TLS certificate validation codes (https://nodejs.org/api/tls.html).
- * Exclude protocol/cipher errors and OUT_OF_MEM, which is a resource failure. */
-const CERTIFICATE_CODES = new Set([
-  'CERT_HAS_EXPIRED',
-  'CERT_NOT_YET_VALID',
-  'CERT_REJECTED',
-  'CERT_REVOKED',
-  'CERT_CHAIN_TOO_LONG',
-  'CERT_SIGNATURE_FAILURE',
-  'CRL_HAS_EXPIRED',
-  'CRL_NOT_YET_VALID',
-  'CRL_SIGNATURE_FAILURE',
-  'ERROR_IN_CERT_NOT_AFTER_FIELD',
-  'ERROR_IN_CERT_NOT_BEFORE_FIELD',
-  'ERROR_IN_CRL_LAST_UPDATE_FIELD',
-  'ERROR_IN_CRL_NEXT_UPDATE_FIELD',
-  'HOSTNAME_MISMATCH',
-  'INVALID_CA',
-  'INVALID_PURPOSE',
-  'PATH_LENGTH_EXCEEDED',
-  'UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY',
-  'UNABLE_TO_DECRYPT_CERT_SIGNATURE',
-  'UNABLE_TO_DECRYPT_CRL_SIGNATURE',
-  'UNABLE_TO_GET_CRL',
-  'CERT_UNTRUSTED',
-  'DEPTH_ZERO_SELF_SIGNED_CERT',
-  'ERR_TLS_CERT_ALTNAME_INVALID',
-  'SELF_SIGNED_CERT_IN_CHAIN',
-  'UNABLE_TO_GET_ISSUER_CERT',
-  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
-  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
-]);
-
 /** Preserve transport codes through fetch/SDK causes and AggregateError without
  * exposing messages, URLs or certificate contents. Bound both cycles and breadth.
  */
@@ -125,7 +108,7 @@ export function providerNetworkErrorCode(error: unknown): string {
     seen.add(item);
     const { code, cause, errors } = item as { code?: unknown; cause?: unknown; errors?: unknown };
     if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code)) {
-      if (CERTIFICATE_CODES.has(code) || TIMEOUT_CODES.has(code) || UNREACHABLE_CODES.has(code)) return code;
+      if (isTlsCertificateErrorCode(code) || TIMEOUT_CODES.has(code) || UNREACHABLE_CODES.has(code)) return code;
       fallback ??= code;
     }
     if (cause && queue.length < 32) queue.push(cause);
@@ -179,6 +162,10 @@ export function isQuotaExhaustedErrorMessage(message: string): boolean {
   return matchesQuotaExhaustedText(message) || HTTP_402_RE.test(message);
 }
 
+export function isRetryableUpstream5xx(input: { retryable: boolean; status: number }): boolean {
+  return input.retryable && input.status >= 500 && input.status < 600;
+}
+
 /**
  * 分类一次供应商上游失败。确定性纯函数：同输入必同输出。
  * 优先级：网络层错误 > 明确 status > 错误体 pattern > UNKNOWN。
@@ -189,7 +176,7 @@ export function classifyProviderError(input: ProviderErrorInput): ProviderErrorC
   const detail = body ? redactSensitiveText(body.slice(0, 500)) : undefined;
 
   if (networkErrorCode) {
-    if (CERTIFICATE_CODES.has(networkErrorCode)) {
+    if (isTlsCertificateErrorCode(networkErrorCode)) {
       return { code: 'CERT_ERROR', retryable: false, detail: networkErrorCode };
     }
     if (TIMEOUT_CODES.has(networkErrorCode)) return { code: 'TIMEOUT', retryable: true, detail: networkErrorCode };
@@ -203,7 +190,8 @@ export function classifyProviderError(input: ProviderErrorInput): ProviderErrorC
   if (status === undefined) return { code: 'UNKNOWN', retryable: false, detail };
 
   if (status === 401) return { code: 'AUTH_INVALID', retryable: false, detail };
-  if (status === 402) return { code: 'QUOTA_EXCEEDED', retryable: false, detail };
+  const billingCode = readProviderBillingCode(status, body);
+  if (billingCode) return { code: 'QUOTA_EXCEEDED', retryable: false, detail, billingCode };
   if (status === 403) {
     // 部分网关把 key 无效也报 403 —— 命中鉴权措辞时归 AUTH_INVALID（提示用户重填 key 更可行动）。
     if (AUTH_RE.test(body)) return { code: 'AUTH_INVALID', retryable: false, detail };

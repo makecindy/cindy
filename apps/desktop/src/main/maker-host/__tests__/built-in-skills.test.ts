@@ -357,10 +357,14 @@ describe('built-in Skills', () => {
     const older = await prepareBuiltInSkills({ ...input, bundleVersion: 1 });
     expect(fs.readFileSync(path.join(descriptor.absolutePath, 'SKILL.md'), 'utf8')).toBe(installed);
     expect(older.warnings.join('\n')).toContain('only carries older bundle 1');
+    expect(older.persistentWarnings).toEqual([
+      'kept built-in Skill bundle 2; this build only carries older bundle 1',
+    ]);
 
     const conflicting = await prepareBuiltInSkills({ ...input, bundleVersion: 2 });
     expect(fs.readFileSync(path.join(descriptor.absolutePath, 'SKILL.md'), 'utf8')).toBe(installed);
     expect(conflicting.warnings.join('\n')).toContain('bundle version 2 was reused');
+    expect(conflicting.persistentWarnings).toEqual([]);
   });
 
   it('fails closed when an existing bundle manifest is corrupt', async () => {
@@ -1331,4 +1335,40 @@ describe('built-in Skills', () => {
       }),
     ).toBe(path.join('/app/resources', 'system-skills'));
   });
+
+  // Unit regression (maker:list-agent-skills identity perf): warm repeat calls re-verify
+  // every bundle entry via async lstat without re-reading every file byte, and still reject
+  // post-warm same-size rewrites (restored mtime) and added files.
+  it.each(['rewrite-same-size', 'add-file'] as const)(
+    'reuses metadata-verified stamps on warm calls and still rejects post-warm %s tampering',
+    async (damage) => {
+      const input = fixture();
+      await prepareBuiltInSkills(input);
+      const first = await builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir);
+      expect(first).toHaveLength(4);
+
+      const readFileSpy = vi.spyOn(fs.promises, 'readFile');
+      try {
+        const warm = await builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir);
+        expect(warm).toEqual(first);
+        expect(readFileSpy).not.toHaveBeenCalled();
+      } finally {
+        readFileSpy.mockRestore();
+      }
+
+      const skillDir = fs.realpathSync.native(first[0]!.absolutePath);
+      if (damage === 'rewrite-same-size') {
+        const file = path.join(skillDir, 'SKILL.md');
+        const stat = fs.statSync(file);
+        const bytes = fs.readFileSync(file);
+        bytes[0] = bytes[0]! ^ 1;
+        fs.writeFileSync(file, bytes);
+        fs.utimesSync(file, stat.atime, stat.mtime);
+      } else {
+        fs.writeFileSync(path.join(skillDir, 'injected.md'), 'tampered');
+      }
+
+      await expect(builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir)).resolves.toEqual([]);
+    },
+  );
 });

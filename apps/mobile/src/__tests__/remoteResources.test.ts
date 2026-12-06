@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
+import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_CLIENT_PRIMITIVES, botGroupChatDataFromResource } from '@/session/botGroupRemote';
 
 import {
   MOBILE_REMOTE_RESOURCE_PRIMITIVES,
@@ -26,6 +28,19 @@ const targets = [
 describe('remote resource discovery', () => {
   afterEach(() => vi.useRealTimers());
 
+  // #14908, unit: the real list adapter must preserve task/root query and the
+  // opaque next-page cursor; otherwise results after the first 200 disappear.
+  it('forwards scoped card discovery and paging without changing legacy list requests', async () => {
+    const invoke = vi.fn<RemoteInvoke>().mockResolvedValue({ collectionId: 'plugin-results', revision: '1', items: [] });
+    await listRemoteCollection(invoke as RemoteInvoke, targets[0], 'plugin-results', undefined, '["s","root"]', 'root::sp1');
+    expect(invoke).toHaveBeenCalledWith('mac-1', 'maker:remote-resources:list', [expect.objectContaining({
+      collectionId: 'plugin-results', query: '["s","root"]', cursor: 'root::sp1', limit: 200,
+    })]);
+    await listRemoteCollection(invoke as RemoteInvoke, targets[0], 'plugin-results');
+    expect(invoke.mock.calls[1][2]?.[0]).not.toHaveProperty('cursor');
+    expect(invoke.mock.calls[1][2]?.[0]).not.toHaveProperty('query');
+  });
+
   // PR #10117: a transient manifest failure must recover without presence polling.
   // Existing unit coverage only exercised one-shot discovery. These inputs cover
   // partial failure, bounded retries, permanent denial and cancellation/late replies
@@ -41,7 +56,8 @@ describe('remote resource discovery', () => {
     const progress = vi.fn();
     const result = discoverRemoteHomeCollections(invoke as RemoteInvoke, targets, 'en', [], progress, controller.signal);
     await vi.advanceTimersByTimeAsync(0);
-    expect(progress).toHaveBeenLastCalledWith([expect.objectContaining({ targets: [targets[0]] })]);
+    expect(progress).toHaveBeenLastCalledWith([expect.objectContaining({ targets: [targets[0]] })],
+      expect.objectContaining({ target: targets[0] }));
     await vi.advanceTimersByTimeAsync(4999);
     expect(invoke).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1);
@@ -230,7 +246,7 @@ describe('remote resource discovery', () => {
     const previous = [{ id: 'teammates', title: "Buddies", resourceKind: 'bot', placement: 'home-scope', targets: [targets[0]] }];
     const progress = vi.fn();
     await expect(discoverRemoteHomeCollections(invoke, targets, 'en', previous, progress)).resolves.toEqual([]);
-    expect(progress).toHaveBeenLastCalledWith([]);
+    expect(progress).toHaveBeenLastCalledWith([], { target: targets[0], manifest: { protocolVersion: 1, collections: [] } });
   });
 
   it('treats an old host as unsupported while retaining collections from newer hosts', async () => {
@@ -443,6 +459,25 @@ describe('bot group chat block', () => {
     const invoke = vi.fn(async () => response) as RemoteInvoke;
     const resource = await getRemoteResource(invoke, targets[0], ref);
     expect(resource.blocks?.[0]).toEqual({ id: 'chat', primitive: 'bot-group-chat', fallbackMarkdown: '**阿布**: 写好了' });
+  });
+
+  // Unit through the real Device Link resource calls. A supported Host block enables
+  // the composer, while the same client reading a G1 block stays read-only.
+  it('advertises G2 on group reads and actions and keeps a G1 reply read-only', async () => {
+    const responseFor = (primitive: string, enabled: boolean) => ({ ...response, blocks: [{ ...response.blocks[0],
+      primitive, data: { id: 'g1', name: 'Design review', supportsGroupExecution: enabled, members: [], messages: [] },
+    }] });
+    const transport = vi.fn(async () => responseFor(BOT_GROUP_EXECUTION_PRIMITIVE, true));
+    const invoke = transport as RemoteInvoke;
+    const group = await getRemoteResource(invoke, targets[0], ref, 'en', BOT_GROUP_CLIENT_PRIMITIVES);
+    expect(botGroupChatDataFromResource(group)?.supportsGroupExecution).toBe(true);
+    await invokeRemoteResourceAction(invoke, targets[0], { collectionId: 'bot-groups', resourceRef: ref, actionId: 'stop' });
+    for (const call of transport.mock.calls as unknown as Array<[string, string, [{ client: { primitives: string[] } }]]>) {
+      expect(call[2][0].client.primitives).toContain(BOT_GROUP_EXECUTION_PRIMITIVE);
+    }
+    transport.mockResolvedValueOnce(responseFor(BOT_GROUP_READ_ONLY_PRIMITIVE, false));
+    const oldGroup = await getRemoteResource(invoke, targets[0], ref, 'en', BOT_GROUP_CLIENT_PRIMITIVES);
+    expect(botGroupChatDataFromResource(oldGroup)?.supportsGroupExecution).toBe(false);
   });
 });
 

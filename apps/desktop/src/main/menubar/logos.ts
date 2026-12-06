@@ -6,6 +6,7 @@
  * instead of a borrowed brand.
  */
 
+import { ANTIGRAVITY_MARK_PATH, isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   PROVIDER_LOGO_PATHS,
   resolveProviderLogoKind,
@@ -32,9 +33,7 @@ const filled = (d: string, evenOdd = false): string =>
   svg(`<path fill="#000"${evenOdd ? ' fill-rule="evenodd"' : ''} d="${d}"/>`);
 
 // Silhouette of makecindy/cindy-antigravity-plugin's icon.png (blob 99877890).
-export const ANTIGRAVITY_LOGO = filled(
-  'M12 3.2c2.8 0 4 3.1 5 6.1 1.4 4.2 2.5 7.6 5.4 10.4h-1.5c-2.9 0-4.6-3.1-6.2-5.8-.9-1.4-1.7-2.1-2.7-2.1s-1.8.7-2.7 2.1c-1.6 2.7-3.3 5.8-6.2 5.8H1.6C4.5 16.9 5.6 13.5 7 9.3c1-3 2.2-6.1 5-6.1Z',
-);
+export const ANTIGRAVITY_LOGO = filled(ANTIGRAVITY_MARK_PATH);
 
 const BRAND_SVG: Partial<Record<ProviderLogoKind, string>> = {
   anthropic: filled(ANTHROPIC_MARK_PATH),
@@ -63,6 +62,7 @@ export function logoForKind(kind: ProviderLogoKind | null, fallbackName: string)
 }
 
 export function providerLogo(providerId: string, name: string, routing?: ProviderLogoRouting): string {
+  if (isAntigravityProviderId(providerId)) return logoForKind('google', name);
   return logoForKind(resolveProviderLogoKind(providerId, routing), name);
 }
 
@@ -72,10 +72,25 @@ export function familyLogo(family: MenubarFamily): string {
   if (family === 'claude') return logoForKind('anthropic', 'Claude');
   if (family === 'kimi') return providerLogo('kimi-coding', 'Kimi Code');
   if (family === 'codex') return logoForKind('openai', 'Codex');
+  if (family === 'bailian-personal') return providerLogo('aliyun-bailian-token-plan-cn', 'Bailian Token Plan');
+  if (family === 'command-code') return providerLogo('command-code', 'Command Code');
+  if (family === 'stepfun-plan') return providerLogo('stepfun-plan-cn', 'Step Plan');
+  if (family === 'mimo-token-plan') return providerLogo('xiaomi-mimo-token-plan-cn', 'MiMo Token Plan');
   if (family === 'opencode-go') return providerLogo('opencode-go', 'OpenCode Go');
   if (family === 'plugin') return monogramLogo('P');
   return logoForKind('xai', 'Grok');
 }
+
+/**
+ * Smart-routing mark shared with the model picker and Settings (`ModelGroupIcon` / Lucide `Sparkles`).
+ */
+export const MENUBAR_ROUTE_LOGO = svg(
+  '<g fill="none" stroke="#000" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+    + '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/>'
+    + '<path d="M20 3v4"/><path d="M22 5h-4"/>'
+    + '<path d="M4 17v2"/><path d="M5 18H3"/>'
+    + '</g>',
+);
 
 /** Agent identity marks for task rows and the usage chart legend. */
 export const MENUBAR_HARNESS_LOGOS: Record<MenubarHarness, string> = {

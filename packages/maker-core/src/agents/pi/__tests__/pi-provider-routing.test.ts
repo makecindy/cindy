@@ -232,6 +232,7 @@ import { PiAgent, pickSupportedEffort } from "../index.js";
 import { PiRpcRequestTimeoutError } from "../rpc-client.js";
 import {
   PiNativeProviderProxyNotReadyError,
+  PiByomRouteAbsentError,
   MAIN_OWNED_SEND_CONTEXT,
   type AgentDeps,
   type PiNativeProvidersResult,
@@ -333,6 +334,85 @@ describe("Pi provider-aware model routing", () => {
       restoreStartSession();
       rmSync(agentHome, { recursive: true, force: true });
       rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  // #15029 / #12920, unit: exercise PiAgent startup with an explicit native
+  // source whose catalog lacks the saved model. Existing switch coverage did
+  // not protect old-task startup: it silently launched the cindy provider.
+  it('rejects a missing model on the selected native source for new and existing tasks', async () => {
+    const models = [{ id: 'gpt-6-sol', wireId: 'gpt-6-sol' }];
+    const agent = new PiAgent({
+      auth: {
+        getState: async () => ({ authenticated: true }),
+        triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => {},
+        getAuthEnv: async () => ({}),
+      },
+      runtimeConfig: { endpoint: 'http://127.0.0.1:9' },
+      binaryPath: path.join(agentHome, 'pi'),
+      logger: noopLogger,
+      resolvePiAgentHome: () => agentHome,
+      resolvePiNativeProviders: async () => ({
+        providers: [{
+          id: 'openai-codex', sourceProviderId: 'openai', name: 'OpenAI',
+          baseUrl: 'http://127.0.0.1:9', api: 'openai-codex-responses',
+          models,
+        }],
+        env: {},
+      }),
+    });
+    const options = { workingDir: cwd, model: 'chatgpt/gpt-6.2-sol', providerId: 'openai' };
+
+    await expect(agent.startSession({ ...options, isNewMakerTask: async () => true }))
+      .rejects.toThrow("Model 'chatgpt/gpt-6.2-sol' is unavailable in the current Pi catalog.");
+    expect(captured.spawnBinaryPath).toBeUndefined();
+
+    await expect(agent.startSession({ ...options, isNewMakerTask: async () => false }))
+      .rejects.toThrow("Model 'chatgpt/gpt-6.2-sol' is unavailable in the current Pi catalog.");
+    expect(captured.spawnBinaryPath).toBeUndefined();
+
+    // The next explicit start re-reads this same source, without latching the
+    // failure or borrowing another account. Once offered, keep the native wire ID.
+    models.push({ id: options.model, wireId: 'gpt-6.2-sol' });
+    const restored = await agent.startSession({ ...options, isNewMakerTask: async () => false });
+    expect(captured.initialProvider).toBe('openai-codex');
+    expect(captured.initialModel).toBe('gpt-6.2-sol');
+    await restored.close();
+  });
+
+  // #13899, unit: the host resolver and child transport are fixtures. Exercise
+  // both launches on the same PiAgent and inspect each child's actual config and argv.
+  it('projects the upgraded subscription model into the next Pi launch', async () => {
+    const oldModel = 'gpt-6.1-sol';
+    const newModel = 'gpt-6.2-sol';
+    const oldBinary = path.join(agentHome, 'pi-1.5.2');
+    const newBinary = path.join(agentHome, 'pi-1.7.0');
+    let activeBinary = oldBinary;
+    const deps = byomDeps(async ({ runtimeBinaryPath }) => ({
+      providers: [{
+        id: 'openai-codex', sourceProviderId: 'openai', name: 'ChatGPT',
+        baseUrl: 'http://127.0.0.1:9', inheritModels: true,
+        models: (runtimeBinaryPath === newBinary ? [oldModel, newModel] : [oldModel]).map(id => ({
+          id: `chatgpt/${id}`, wireId: id, api: 'openai-codex-responses' as const,
+        })),
+      }], env: {},
+    }));
+    const agent = new PiAgent({ ...deps, get binaryPath() { return activeBinary; } });
+    for (const [binary, model, expectedModels] of [
+      [oldBinary, oldModel, [oldModel]], [newBinary, newModel, [oldModel, newModel]],
+    ] as const) {
+      activeBinary = binary;
+      const session = await agent.startSession({
+        sessionId: 'managed-upgrade', workingDir: cwd, providerId: 'openai', model: `chatgpt/${model}`,
+      });
+      try {
+        const config = JSON.parse(readFileSync(path.join(captured.env.PI_CODING_AGENT_DIR!, 'models.json'), 'utf8'));
+        expect(config.providers['openai-codex'].models.map((entry: { id: string }) => entry.id)).toEqual(expectedModels);
+        expect(captured.spawnBinaryPath).toBe(binary);
+        expect(captured.args[captured.args.indexOf('--provider') + 1]).toBe('openai-codex');
+        expect(captured.args[captured.args.indexOf('--model') + 1]).toBe(model);
+      } finally { await session.close(); }
     }
   });
 
@@ -728,7 +808,16 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("uses explicit output caps and a context-bounded fallback for gateway and native models", async () => {
+    const minimax = {
+      id: "minimax/minimax-m4",
+      displayName: "MiniMax M4",
+      contextWindow: 1_000_000,
+      maxOutputTokens: 524_288,
+      efforts: [],
+      defaultEffort: null,
+    };
     const availableModels: ModelDescriptor[] = [
+      minimax,
       {
         id: "gateway-fallback-model",
         displayName: "Gateway fallback",
@@ -739,8 +828,8 @@ describe("Pi provider-aware model routing", () => {
       {
         id: "gateway-explicit-model",
         displayName: "Gateway explicit",
-        contextWindow: 200_000,
-        maxOutputTokens: 90_000,
+        contextWindow: 1_000_000,
+        maxOutputTokens: 524_288,
         efforts: [],
         defaultEffort: null,
       },
@@ -821,7 +910,7 @@ describe("Pi provider-aware model routing", () => {
       sessionId: "max-tokens-gateway",
       workingDir: cwd,
       model: "gateway-fallback-model",
-      providerId: "openai",
+      providerId: "xd",
     });
     const gatewayModels = JSON.parse(
       readFileSync(
@@ -833,13 +922,14 @@ describe("Pi provider-aware model routing", () => {
     };
     expect(gatewayModels.providers.cindy?.models).toEqual(
       expect.arrayContaining([
+        expect.objectContaining({ id: minimax.id, contextWindow: 1_000_000, maxTokens: 262_144 }),
         expect.objectContaining({
           id: "gateway-fallback-model",
           maxTokens: 65_536,
         }),
         expect.objectContaining({
           id: "gateway-explicit-model",
-          maxTokens: 90_000,
+          maxTokens: 524_288,
         }),
         expect.objectContaining({
           id: "gateway-small-context-model",
@@ -849,6 +939,7 @@ describe("Pi provider-aware model routing", () => {
     );
     await gatewayHandle.close();
 
+    minimax.maxOutputTokens = 32_000;
     const nativeHandle = await agent.startSession({
       sessionId: "max-tokens-native",
       workingDir: cwd,
@@ -863,6 +954,9 @@ describe("Pi provider-aware model routing", () => {
     ) as {
       providers: Record<string, { models?: Array<Record<string, unknown>> }>;
     };
+    expect(nativeModels.providers.cindy?.models).toContainEqual(
+      expect.objectContaining({ id: minimax.id, contextWindow: 1_000_000, maxTokens: 32_000 }),
+    );
     expect(nativeModels.providers.native?.models).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -6677,9 +6771,10 @@ describe("Pi provider-aware model routing", () => {
         model: "local-model",
         providerId: "my-local",
       }),
-    ).rejects.toThrow(
-      /BYOM provider 'my-local' cannot serve model 'local-model'/,
-    );
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/BYOM provider 'my-local' cannot serve model 'local-model'/),
+      cause: expect.not.objectContaining({ name: "PiByomRouteAbsentError" }),
+    });
     // 未走到 spawn(--provider 参数从未拼装)。
     expect(captured.args).toEqual([]);
   });
@@ -6709,9 +6804,10 @@ describe("Pi provider-aware model routing", () => {
         model: "local-model",
         providerId: "my-local",
       }),
-    ).rejects.toThrow(
-      /cannot serve model 'local-model'.*refusing to fall back/s,
-    );
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/cannot serve model 'local-model'.*refusing to fall back/s),
+      cause: expect.not.objectContaining({ name: "PiByomRouteAbsentError" }),
+    });
     expect(captured.args).toEqual([]);
   });
 
@@ -6737,7 +6833,10 @@ describe("Pi provider-aware model routing", () => {
         model: "local-model",
         providerId: "my-local",
       }),
-    ).rejects.toThrow(/refusing to fall back to the Cindy gateway/);
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/refusing to fall back to the Cindy gateway/),
+      cause: expect.any(PiByomRouteAbsentError),
+    });
     expect(captured.args).toEqual([]);
   });
 
@@ -6796,6 +6895,8 @@ describe("Pi provider-aware model routing", () => {
       model: "local-model",
       providerId: "native-a",
     });
+    await expect(handle.previewModelSwitch!("ghost-model", { providerId: "native-a" }))
+      .resolves.toMatchObject({ action: "unavailable", modelNotOffered: true });
     await expect(
       handle.setModel!("ghost-model", { providerId: "native-a" }),
     ).rejects.toThrow(/does not offer model 'ghost-model'/);
@@ -7725,13 +7826,16 @@ describe("Pi provider-aware model routing", () => {
     }
   });
 
-  it('reports the oversized history response before retry accepts another prompt', async () => {
+  it.each([
+    ['RPC response exceeded 16 MiB and was discarded.', 'pi-retry-history-frame-too-large', undefined],
+    ['550 status code (no body)', 'pi-retry-history-unavailable', 550],
+  ])('rejects a failed history read before retry accepts another prompt: %s', async (error, diagnostic, upstreamStatus) => {
     captured.requestHandler = async command => {
       if (command.type === 'get_state') return { success: true, data: {
         sessionFile: '/mock/s.jsonl', model: { contextWindow: 200_000 },
       } };
       if (command.type === 'get_tree') return {
-        success: false, error: 'RPC response exceeded 16 MiB and was discarded.',
+        success: false, error,
       };
       return { success: true, data: {} };
     };
@@ -7740,7 +7844,13 @@ describe("Pi provider-aware model routing", () => {
     const retryStart = captured.requests.length;
     await expect(handle.send({ type: 'user', content: 'same input' }, {
       retryTranscriptUserEntryId: 'accepted',
-    })).rejects.toThrow('RPC response exceeded 16 MiB and was discarded.');
+    })).rejects.toMatchObject({
+      message: diagnostic === 'pi-retry-history-frame-too-large'
+        ? `Pi retry history unavailable: ${error}`
+        : 'Pi retry history unavailable',
+      diagnostic,
+      upstreamStatus,
+    });
     expect(captured.requests.slice(retryStart).filter(r => r.type === 'prompt')).toHaveLength(0);
     await handle.close();
   });
@@ -8243,6 +8353,9 @@ describe("Pi provider-aware model routing", () => {
     }], env: {} }));
     const agent = new PiAgent({
       ...deps,
+      // #13899: signed-out Desktop has no remote gateway. An empty URL in
+      // any provider invalidates the entire file, including this reachable BYOM.
+      runtimeConfig: { ...deps.runtimeConfig, remoteEndpoint: "" },
       probeRemotePiProviderEndpoint: probe,
       getRemotePiAgentProxyEnv: async () => ({ HTTP_PROXY: 'http://proxy.test:8080',
         NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: 'corp.test' }),
@@ -8270,6 +8383,7 @@ describe("Pi provider-aware model routing", () => {
     try {
       expect(probe).toHaveBeenCalledExactlyOnceWith("shared-network-host", modelBaseUrl);
       const models = JSON.parse([...captured.remoteModels].find(([file]) => file.endsWith("/models.json"))![1]);
+      expect(models.providers.cindy).toBeUndefined();
       expect(models.providers["shared-loopback"].baseUrl).toBe(baseUrl);
       expect(models.providers["shared-loopback"].models).toContainEqual(expect.objectContaining({ id: "wire-model", baseUrl: modelBaseUrl }));
       // #11573 P1: successful --noproxy probe must agree with the keyed Pi

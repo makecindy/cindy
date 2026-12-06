@@ -5,7 +5,7 @@
  * 按用户偏好排序与显示(插件的显隐沿用其「在侧边栏显示」开关);未勾选的进「更多」。
  * 最小化插件面板恢复入口仍按需出现。
  *   - 新建 / 自动任务:项目(cc-agent)视图的动作 —— 在任意视图点击都跳回项目视图并执行。
- *   - Plugins:主视图切换(navigateToView),命中当前视图时高亮。
+ *   - Plugins:主视图切换(navigateToView),等待插件路由就绪时即高亮。
  *   - 伙伴 2026-10-13 起不再是导航行:它是侧栏第一层的「伙伴」段(置顶上方),
  *     与任务列表并存,不再整栏切换(见 features/bots/TeammatesSection)。
  *   - 搜索(SidebarInlineSearch):静息态与其余行同款「🔍 搜索」;hover / 聚焦
@@ -24,32 +24,50 @@
  * (伙伴的 rail 入口由 CollapsedView 提供)。
  */
 
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
 import {
   CirclePlus,
   Ellipsis,
   SlidersHorizontal,
   type LucideIcon,
 } from 'lucide-react';
-import { useLocation, useNavigate, useMatch } from 'react-router-dom';
+import { matchPath, useLocation, useNavigate, useMatch, useNavigation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
-import { NavigationCountBadge } from '@/components/sidebar/NavigationCountBadge';
+import { themeDecorRowProps } from '@/themes/decorationHooks';
+import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
+import { CountBadge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { AttentionDot, type DotTone } from '@/components/sidebar/AttentionDot';
 import { useAnyGhostUnread } from '@/cindy-brain/ghostUnreadStore';
 import { useGhostMainViews, type GhostMainViewItem } from '@/cindy-brain/ghostMainViews';
+import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { readPluginUiEntries, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
+import { preloadPluginPage } from '@/features/plugin/GhostPluginRoute';
 import { SidebarInlineSearch } from '@/features/cc-agent/sidebar/SidebarInlineSearch';
 import { SidebarIconButton, SIDEBAR_RAIL_ICON_BUTTON_CLASS } from './SidebarIconButton';
 import { Tip } from '@/components/ui/tooltip';
 import { useConversationSearchContext } from '@/features/cc-agent/sidebar/conversationSearchContext';
 import { GhostMainViewNavEntry, MAIN_VIEW_ICONS } from './GhostMainViewNavEntries';
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
+import {
+  isNewWindowClickModifier,
+  openNewTaskInNewWindow,
+} from '@/features/cc-agent/lib/newTaskSecondaryWindow';
+import { toast } from '@/lib/toast';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -60,6 +78,7 @@ import {
 import { NewTag } from './NewTag';
 import { SidebarNavigationCustomize } from './SidebarNavigationCustomize';
 import { useHoverOpenMenu } from './useHoverOpenMenu';
+import { useNewTaskWindowContextMenu } from './useNewTaskWindowContextMenu';
 import {
   SIDEBAR_NAVIGATION_ITEM_ICONS,
   ghostIdOfEntry,
@@ -76,7 +95,7 @@ import {
 
 /** 列表行通用样式 —— 各行同款 pill 行。 */
 const ROW_CLASS =
-  'flex h-8 w-full items-center gap-2.5 rounded-full px-3 text-sm font-normal text-[var(--sidebar-nav-text)] transition-colors hover:bg-sidebar-item-hover';
+  'relative flex h-8 w-full items-center gap-2.5 rounded-full px-3 text-sm font-normal text-[var(--sidebar-nav-text)] transition-colors hover:bg-sidebar-item-hover';
 /** 命中当前视图（自动任务 / Plugin 与 Skill 管理）时的高亮 —— 与下方会话列表
  *  选中行同款反相胶囊(sidebar-item-active 族;2026-07-21 用户裁决,替代原 chat-input-chip
  *  灰 chip,顶部导航选中态与对话选中样式统一)。hover:bg-sidebar-item-active 抵消
@@ -105,6 +124,7 @@ export interface SidebarNavigationAction {
   label: string;
   icon: LucideIcon;
   onSelect: () => void;
+  onIntent?: () => void;
   active: boolean;
   showDot: boolean;
   dotTone?: DotTone;
@@ -113,7 +133,7 @@ export interface SidebarNavigationAction {
 }
 
 function EntryCountBadge({ count, className }: { count?: SidebarNavigationAction['count']; className?: string }) {
-  return count ? <NavigationCountBadge count={count.value} label={count.label} className={className} /> : null;
+  return count ? <CountBadge count={count.value} label={count.label} className={className} /> : null;
 }
 
 /** One definition per built-in entry, shared by the rows, the rail and More. */
@@ -124,6 +144,8 @@ function useSidebarNavigationActions(
   const navigate = useNavigate();
   const { activeKey, navigateToView } = useActiveMainView();
   const onScheduleMatch = useMatch('/cc-agent/scheduled');
+  const pendingLocation = useNavigation().location;
+  const pendingPlugins = Boolean(pendingLocation && matchPath('/plugins', pendingLocation.pathname));
   // 任一插件有未读 → 入口行尾一颗**静态**绿点(聚合入口按 AttentionDot 规范不呼吸,
   // 呼吸留给单条卡片;见 AttentionDot 头部的形态规范)。
   const hasRetirementUnread = useInstalledGhosts().some((ghost) => ghost.retirement?.unread);
@@ -141,7 +163,8 @@ function useSidebarNavigationActions(
       label: t('sidebar.tabs.plugins'),
       icon: SIDEBAR_NAVIGATION_ITEM_ICONS.plugins,
       onSelect: () => navigateToView('plugins'),
-      active: activeKey === 'plugins',
+      onIntent: preloadPluginPage,
+      active: activeKey === 'plugins' || pendingPlugins,
       showDot: hasGhostUnread || reviewUnread.length > 0,
       dotTone: reviewUnread.some(item => item.status !== 'approved' && item.status !== 'enabled') ? 'error' : hasRetirementUnread ? 'awaiting' : 'done',
     },
@@ -265,7 +288,8 @@ function SidebarNavigationMoreMenu({
                 onSelect={() => {
                   const openDetails = openDetailsRef.current;
                   openDetailsRef.current = false;
-                  navigate(openDetails ? `/settings?tab=ghosts&ghost=${ghostId}` : `/apps/${ghostId}`);
+                  if (openDetails) navigate(`/settings?tab=ghosts&ghost=${ghostId}`);
+                  else navigate(`/apps/${ghostId}`, { state: pluginViewNavigationState(app.instanceId, 'main-view') });
                 }}
                 className="group/more-app gap-2.5"
               >
@@ -293,7 +317,7 @@ function SidebarNavigationMoreMenu({
           if (!action) return null;
           const Icon = action.icon;
           return (
-            <DropdownMenuItem key={id} onSelect={action.onSelect} className="gap-2.5">
+            <DropdownMenuItem key={id} onSelect={action.onSelect} onMouseEnter={action.onIntent} onFocus={action.onIntent} className="gap-2.5">
               <Icon size={16} strokeWidth={1.8} />
               {action.label}
               {action.showDot && <AttentionDot size={6} tone={action.dotTone} className="ml-auto" />}
@@ -384,6 +408,8 @@ export function SidebarRailNavigation({
             dotTone={action.dotTone}
             badge={<EntryCountBadge count={action.count} />}
             onClick={action.onSelect}
+            onMouseEnter={action.onIntent}
+            onFocus={action.onIntent}
           />
         );
       })}
@@ -438,7 +464,20 @@ export function SidebarTopNav({
     setSearchOpenSignal((signal) => signal + 1);
   });
 
-  const handleNew = () => {
+  const handleOpenNewInNewWindow = useCallback(() => {
+    void openNewTaskInNewWindow(location.pathname, () => {
+      toast.error(t('ccAgent.common.openFailed'));
+    });
+  }, [location.pathname, t]);
+
+  const newTaskMenu = useNewTaskWindowContextMenu(handleOpenNewInNewWindow);
+
+  const handleNew = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (isNewWindowClickModifier(event)) {
+      event.preventDefault();
+      handleOpenNewInNewWindow();
+      return;
+    }
     navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState(location.pathname) });
   };
 
@@ -452,6 +491,17 @@ export function SidebarTopNav({
 
   const showPinned = section !== 'scrollable' && section !== 'rail';
   const showScrollable = section !== 'pinned' && section !== 'rail';
+  const newTaskShortcut = useAppShortcutDisplay('new-maker');
+
+  useEffect(() => {
+    if (!showScrollable) return;
+    return subscribeDesktopShortcutCommand((command) => {
+      if (command.type !== 'search-tasks') return false;
+      setShowHiddenSearch(true);
+      setSearchOpenSignal((signal) => signal + 1);
+      return true;
+    });
+  }, [showScrollable]);
   const pinSearch = section === 'scrollable' && search.query.trim().length > 0;
   const searchRowRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -500,7 +550,10 @@ export function SidebarTopNav({
     return (
       <button
         onClick={action.onSelect}
+        onMouseEnter={action.onIntent}
+        onFocus={action.onIntent}
         className={cn(ROW_CLASS, action.active && ROW_ACTIVE_CLASS)}
+        {...themeDecorRowProps(action.active)}
         aria-label={action.label}
         aria-current={action.active ? 'page' : undefined}
         aria-description={action.count?.value ? action.count.label : undefined}
@@ -517,7 +570,7 @@ export function SidebarTopNav({
           )}
         />
         <span className="leading-none">{action.label}</span>
-        {action.showDot && <AttentionDot size={6} tone={action.dotTone} className="ml-auto mr-0.5" />}
+        {action.showDot && <AttentionDot size={6} tone={action.dotTone} className="ml-auto mr-px" />}
         <EntryCountBadge count={action.count} className="ml-auto" />
       </button>
     );
@@ -563,6 +616,7 @@ export function SidebarTopNav({
           type="button"
           // Keep the row lit while the pointer is over its menu.
           className={cn(ROW_CLASS, 'data-[state=open]:bg-sidebar-item-hover')}
+          {...themeDecorRowProps(false)}
           aria-label={entries.unseen.size > 0
             ? `${t('sidebar.navigation.more')} · ${t('sidebar.navigation.new')}`
             : t('sidebar.navigation.more')}
@@ -596,7 +650,7 @@ export function SidebarTopNav({
             onDone={() => setCustomizing(false)}
           />
         ) : !showSearch ? (
-          <div className="flex flex-col gap-0.5 pr-3 pl-3">
+          <div className="flex flex-col gap-0.5 pr-0 pl-3">
             {orderedNavigationRows}
             {pluginRows}
             {customizeRow}
@@ -604,11 +658,11 @@ export function SidebarTopNav({
         ) : (
           <>
             {searchIndex > 0 && (
-              <div className="flex flex-col gap-0.5 pr-3 pl-3">{rowsBeforeSearch}</div>
+              <div className="flex flex-col gap-0.5 pr-0 pl-3">{rowsBeforeSearch}</div>
             )}
             <div
               className={cn(
-                'shrink-0 px-3',
+                'shrink-0 pr-0 pl-3',
                 searchIndex > 0 && '-mt-1.5',
                 pinSearch && 'sticky top-0 z-page-overlay',
               )}
@@ -618,7 +672,7 @@ export function SidebarTopNav({
             </div>
             {/* Entries after Search stay reachable while a query is pinned; the
                 results follow them instead of replacing them. */}
-            <div className="-mt-1.5 flex flex-col gap-0.5 pr-3 pl-3">
+            <div className="-mt-1.5 flex flex-col gap-0.5 pr-0 pl-3">
               {rowsAfterSearch}
               {pluginRows}
                 {customizeRow}
@@ -644,14 +698,34 @@ export function SidebarTopNav({
       {showPinned && (
         /* 1. 新建 —— 图标 15/1.8 + meta 灰:与项目行的文件夹图标同规格同色
           (2026-07 用户定稿,对齐 Codex;文字仍用 foreground)。 */
-        <button onClick={handleNew} className={ROW_CLASS} aria-label={t('ccAgent.layout.new')}>
-          <CirclePlus
-            size={15}
-            strokeWidth={1.8}
-            className="shrink-0 text-[var(--sidebar-nav-text)]"
-          />
-          <span className="leading-none">{t('ccAgent.layout.new')}</span>
-        </button>
+        <>
+          <button
+            type="button"
+            onClick={handleNew}
+            onContextMenu={newTaskMenu.onContextMenu}
+            onKeyDown={newTaskMenu.onKeyDown}
+            aria-haspopup="menu"
+            className={cn('group', ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
+            {...themeDecorRowProps(false)}
+            aria-label={t('ccAgent.layout.new')}
+          >
+            <CirclePlus
+              size={15}
+              strokeWidth={1.8}
+              className="shrink-0 text-[var(--sidebar-nav-text)]"
+            />
+            <span className="leading-none">{t('ccAgent.layout.new')}</span>
+            {newTaskShortcut ? (
+              <span
+                aria-hidden="true"
+                className="ml-auto text-12 font-normal tracking-widest text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+              >
+                {newTaskShortcut}
+              </span>
+            ) : null}
+          </button>
+          {newTaskMenu.contextMenu}
+        </>
       )}
       {showScrollable &&
         (customizing ? (

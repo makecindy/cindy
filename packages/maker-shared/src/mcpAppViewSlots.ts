@@ -55,7 +55,7 @@ function withoutCapacity(release: Release, caller: string, peer: string, limit?:
 // those abort reasons outside openView (host.ts:376-386), so the View may still
 // be allocated while the caller has already received the error.
 export function isMcpAppOpenRejectedBeforeAllocation(error: unknown): boolean {
-  return /\bMCP_APP_(?:SERVER_CHANGED|TOOL_(?:UNAVAILABLE|NOT_VISIBLE|LIST_TOO_LARGE)|CARD_(?:UNAVAILABLE|TOO_LARGE)|(?:SOURCE|VIEW|SESSION)_UNAVAILABLE|RESOURCE_(?:MISSING|NOT_FOUND|TOO_LARGE)|INVALID_(?:RESOURCE|PAGINATION)|FILES_LOCAL_ONLY|CONNECTION_(?:CLOSED|LIMIT))\b/.test(String(error))
+  return /\bMCP_APP_(?:SERVER_CHANGED|TOOL_(?:UNAVAILABLE|NOT_VISIBLE|LIST_TOO_LARGE)|CARD_(?:UNAVAILABLE|TOO_LARGE)|(?:SOURCE|VIEW|SESSION)_UNAVAILABLE|RESOURCE_(?:MISSING|NOT_FOUND|TOO_LARGE)|INVALID_(?:RESOURCE|PAGINATION)|FILES_LOCAL_ONLY|PLUGIN_(?:DISABLED|UNINSTALLED)|CONNECTION_(?:CLOSED|LIMIT))\b/.test(String(error))
     || /\bMCP_PLUGIN_(?:UNAVAILABLE|CSP_DOMAIN_NOT_DECLARED)\b/.test(String(error));
 }
 
@@ -121,7 +121,7 @@ export class McpAppViewSlots {
       this.cancel(id, previous);
       if (previous.refusedAt !== undefined) return {};
     }
-    if (op !== 'open' && op !== 'open-resource') return send();
+    if (op !== 'open' && op !== 'open-resource' && op !== 'open-session') return send();
     let retryGrant = previous?.granted;
     if (previous) this.remove(id, previous);
     let grant!: (available: boolean) => void;

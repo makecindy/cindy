@@ -26,6 +26,8 @@ import {
   planNavRailTickWidth,
   planNavRailTickProgress,
   promptPreviewLine,
+  nearestOwnNavIndex,
+  previousOwnNavIndex,
   shouldBackfillForNavRail,
   stepNavRailWindow,
 } from '@/components/chat/messageNavRailModel';
@@ -49,7 +51,42 @@ describe('deriveNavRailEntries', () => {
     ];
     const entries = deriveNavRailEntries(messages);
     expect(entries.map((e) => e.id)).toEqual(['u1', 'u4']);
-    expect(entries[1].preview).toBe('第三问');
+    expect(entries[1].preview).toBe('第三问 补充');
+  });
+
+  // Unit / chat-surfaces.md「Desktop message nav rail preview」。既有自动化刻度用例
+  // 无法区分设备和发送人；同一条 IM 改一次发送人就应改变归属，插件盖章始终优先。
+  it('按聊天来源判定本人，兼容只有设备或缺少发送人的旧 IM 消息', () => {
+    const hook = { im: 'slack' };
+    const remote = { deviceId: 'phone', platform: 'mobile' as const };
+    const cases: [Partial<ChatMessage>, boolean][] = [
+      [{}, true], [{ sourceDevice: remote }, true], [{ hookSource: hook }, true],
+      [{ hookSource: { ...hook, origin: { sender: { isOwner: true } } },
+        automationOrigin: { kind: 'scheduler', scheduleId: 'hook:slack' } }, true],
+      [{ hookSource: { ...hook, origin: { sender: { isOwner: false } } } }, false],
+      [{ sourcePlugin: { pluginId: 'relay' }, hookSource: hook }, false],
+      [{ automationOrigin: { kind: 'session', senderBotId: 'bot' } }, false],
+      // 群请求也会记录队友点名 Cindy 的话（chatServer 只给用户原话加核实戳），照聊天署名写发言人。
+      [{ automationOrigin: { kind: 'session', groupRequest: { groupId: 'g', speakerId: 'teammate' } } }, false],
+      [{ automationOrigin: { kind: 'session', senderBotId: 'bot', groupThread: { groupId: 'g', speakerId: 'member' } } }, false],
+      [{ sharedAuthorName: 'Alex', sourceDevice: remote }, false],
+      [{ content: '{"orcaSource":"lead","content":"Review"}' }, false],
+    ];
+    for (const [source, own] of cases) {
+      const [entry] = deriveNavRailEntries([msg({ role: 'user', clientId: 'u', content: '问题', ...source })]);
+      expect(entry.isOwn).toBe(own);
+    }
+  });
+
+  // Unit / chat-surfaces.md：本人预览扩大到两行；既有首行测试未覆盖多行、引用和长度预算。
+  it('本人合并非引用行并限制预览长度，其他来源仍只取第一行', () => {
+    const content = '第一问  \n> 引用内容\n\n 第二问\t补充';
+    const entries = deriveNavRailEntries([
+      msg({ role: 'user', clientId: 'own', content }),
+      msg({ role: 'user', clientId: 'guest', content, sharedAuthorName: 'guest' }),
+      msg({ role: 'user', clientId: 'long', content: '长'.repeat(200) }),
+    ]);
+    expect(entries.map(e => e.preview)).toEqual(['第一问 第二问 补充', '第一问', '长'.repeat(160)]);
   });
 
   it('空输入返回空数组', () => {
@@ -383,7 +420,19 @@ describe('deriveNavRailEntries', () => {
         hookSource: { im: 'feishu' },
       }),
     ];
-    expect(deriveNavRailEntries(messages)[0].preview).toBe('看看这段配置');
+    expect(deriveNavRailEntries(messages)[0].preview).toBe('看看这段配置 <thread_context>foo</thread_context> 有什么问题');
+  });
+});
+
+// Unit / chat-surfaces.md：过滤后跨越他人刻度仍按完整下标吸附；
+// 既有窗口规划测试无法验证归属。最小输入两条本人提问夹一条他人提问。
+describe('own question navigation', () => {
+  const entries = deriveNavRailEntries([true, false, false, false, true].map((own, index) =>
+    msg({ role: 'user', clientId: String(index), content: '问题', ...(!own && { sharedAuthorName: 'Guest' }) })));
+  it('吸附到最近本人刻度，等距取较早者；阅读位置仍取较早的本人轮次', () => {
+    expect(entries.map((_, index) => nearestOwnNavIndex(entries, index))).toEqual([0, 0, 0, 4, 4]);
+    expect(entries.map((_, index) => previousOwnNavIndex(entries, index))).toEqual([0, 0, 0, 0, 4]);
+    expect(nearestOwnNavIndex(entries.slice(1, 4), 1)).toBe(-1);
   });
 });
 
@@ -782,6 +831,19 @@ it('shows readable delegated history only on attributed task messages', () => {
   expect(resolveUserDisplayText({ content, automationOrigin: { kind: 'session' } }))
     .toContain('第一段\n\n保留 `\\n`');
   expect(resolveUserDisplayText({ content })).toBe(content);
+});
+
+// Unit / shared display projection: preserve code examples and extract only
+// the completed legacy host prefix; the existing navigation cases do not
+// cover a code span in rich text or the optional hint.
+it('keeps IM code examples literal and strips the legacy thread hint', () => {
+  const hook = (content: string) => resolveUserDisplayText({ content, hookSource: { im: 'feishu' } });
+  const code = '<p>Example: `<b>text</b>`</p>';
+  expect(hook(code)).toBe(code);
+  expect(hook('<p><b>text</b></p>')).toBe('text');
+  expect(hook('<thread_context>Earlier message</thread_context>\n(thread 历史中的消息)\nActual question')).toBe('Actual question');
+  expect(hook('<thread_context>Earlier message')).toBe('<thread_context>Earlier message');
+  expect(hook('<thread_context>Earlier message</thread_context>\n(thread 历史中的消息')).toBe('(thread 历史中的消息');
 });
 
 describe('pickScrubEdgeDirection', () => {

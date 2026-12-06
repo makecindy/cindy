@@ -1,3 +1,18 @@
+import { isCommandCodeProviderView, type CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
+import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
+import { currentStepFunPlanBuckets, isStepFunPlanProvider, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
+import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView, type MimoTokenPlanUsageSnapshot } from '../../../shared/mimoTokenPlanUsage';
+import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
+import { limitingBailianCodingWindow, type BailianCodingUsageSnapshot } from '../../../shared/bailianCodingUsage';
+import {
+  isZhipuCodingPlanRoute,
+  PROVIDER_ACCOUNT_USAGE_AGENTS,
+  type ProviderAccountUsageRequest,
+  type ProviderAccountUsageResult,
+  type ZhipuCodingPlanQuotaSnapshot,
+} from '../../../shared/providerAccountUsage';
+import { isBailianCodingProviderView, isBailianPersonalProviderView, isZhipuCodingPlanProviderView } from '@/lib/providerAccountUsageView';
+import { FIVE_HOUR_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES } from '@/lib/compactQuotaCountdown';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import type { KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
 import type { OpenCodeGoUsageSnapshot } from '../../../shared/opencodeGoUsage';
@@ -5,10 +20,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
 import { useModelPickerAccount, type ModelPickerAccountInfo } from './ModelPickerAccount';
-import type { ProviderView } from '@cindy/model-providers';
-import { providerWeeklyQuotaSource } from '../../../shared/providerQuotaSource';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
+import { isSourceRouteProviderId } from '../../../shared/modelGroups';
+import { providerUsageReaderSource, providerWeeklyQuotaSource } from '../../../shared/providerQuotaSource';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { isShortQuotaWindow } from '@cindy/maker-shared/quota-pool-math';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import {
   splitCodexAccountUsagePayload,
@@ -31,7 +48,36 @@ import {
 
 export interface ProviderWeeklyQuota {
   usedPercent: number;
+  planAllowance?: boolean;
+  labelKey?: string;
+  monthly?: boolean;
   resetsAt?: number | null;
+  /** Upper-layer cycle remaining percent when throttled by a tighter short window. */
+  cycleRemaining?: number | null;
+  shortThrottled?: boolean;
+  zhipuPlan?: ReturnType<typeof zhipuPickerQuota>;
+}
+
+export function isZhipuPickerPlan(provider: ProviderView): boolean {
+  return provider.connected && !provider.suspended && !provider.removed &&
+    provider.auth?.method === 'apiKey' && isZhipuCodingPlanProviderView(provider) &&
+    Object.values(provider.routing).some(isZhipuCodingPlanRoute);
+}
+
+export function zhipuPickerQuota(snapshot: ZhipuCodingPlanQuotaSnapshot | null | undefined) {
+  const window = (value: ZhipuCodingPlanQuotaSnapshot['fiveHour'], windowMinutes: number, labelKey: string) =>
+    value && Number.isFinite(value.usedPercent)
+      ? { usedPercent: value.usedPercent, resetsAt: value.resetsAt === null ? null : value.resetsAt / 1000, windowMinutes, labelKey }
+      : null;
+  return {
+    plan: snapshot && !snapshot.noPlan ? snapshot.level?.toUpperCase() ?? null : null,
+    windows: snapshot && !snapshot.noPlan
+      ? [
+          window(snapshot.fiveHour, FIVE_HOUR_WINDOW_MINUTES, 'quotaCard.fiveHourLabel'),
+          window(snapshot.weekly, WEEKLY_WINDOW_MINUTES, 'quotaCard.weeklyLabel'),
+        ].filter(value => value !== null)
+      : [],
+  };
 }
 
 /**
@@ -135,6 +181,30 @@ export function weeklyQuota(
   return { usedPercent: Math.max(0, Math.min(100, used)), resetsAt };
 }
 
+/** Pair a live weekly quota with a tighter live short window (e.g. 5h) for dual-layer display. */
+export function combineWeeklyWithShortWindow(
+  weekly: ProviderWeeklyQuota | null,
+  shortUsed: unknown,
+  shortResetsAtSec: number | null | undefined,
+  nowMs: number,
+): ProviderWeeklyQuota | null {
+  if (!weekly) return null;
+  const short = weeklyQuota(shortUsed, shortResetsAtSec, nowMs);
+  if (!short) return weekly;
+  const weeklyRemaining = Math.round(100 - weekly.usedPercent);
+  const shortRemaining = Math.round(100 - short.usedPercent);
+  if (shortRemaining < weeklyRemaining) {
+    return {
+      ...weekly,
+      usedPercent: short.usedPercent,
+      resetsAt: short.resetsAt ?? weekly.resetsAt,
+      cycleRemaining: weeklyRemaining,
+      shortThrottled: true,
+    };
+  }
+  return weekly;
+}
+
 export function codexWeeklyQuota(
   view: CodexQuotaView | null,
   nowMs: number,
@@ -142,15 +212,22 @@ export function codexWeeklyQuota(
   // Only the account's generic bucket belongs on the provider icon. Model-specific
   // promotions cannot stand in for the account's quota, even when they arrived last.
   const bucket = matchCodexBucketForModel(view?.buckets, undefined, nowMs);
+  let weekly: ProviderWeeklyQuota | null = null;
+  let shortWindow: { usedPercent: number; resetsAt?: number | null } | null = null;
   for (const window of [bucket?.primary, bucket?.secondary]) {
-    if (window?.windowMinutes !== 10_080) continue;
-    const quota = weeklyQuota(window.usedPercent, window.resetsAt, nowMs);
-    if (quota) return quota;
+    if (!window) continue;
+    if (window.windowMinutes === 10_080) {
+      const quota = weeklyQuota(window.usedPercent, window.resetsAt, nowMs);
+      if (quota && !weekly) weekly = quota;
+    } else if (typeof window.windowMinutes === 'number' && isShortQuotaWindow({ windowMinutes: window.windowMinutes })) {
+      if (!shortWindow) shortWindow = window;
+    }
   }
-  return null;
+  if (!weekly) return null;
+  return combineWeeklyWithShortWindow(weekly, shortWindow?.usedPercent, shortWindow?.resetsAt, nowMs);
 }
 
-export { providerWeeklyQuotaSource };
+export { providerUsageReaderSource, providerWeeklyQuotaSource };
 
 export function pickerAccountWeeklyQuota(providerId: string, account: ModelPickerAccountInfo, now: number) {
   return providerId === 'openai'
@@ -159,9 +236,16 @@ export function pickerAccountWeeklyQuota(providerId: string, account: ModelPicke
 }
 
 export interface ProviderUsageSnapshots {
-  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | null;
+  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'mimo-token-plan' | 'bailian-coding' | 'bailian-personal' | 'zhipu-coding-plan' | 'command-code' | null;
+  bailianCoding?: BailianCodingUsageSnapshot | null;
   kimi?: KimiCodingUsageSnapshot | null;
   opencodeGo?: OpenCodeGoUsageSnapshot | null;
+  stepFunPlan?: StepFunPlanUsageSnapshot | null;
+  mimoTokenPlan?: MimoTokenPlanUsageSnapshot | null;
+  bailianPersonal?: BailianPersonalUsageSnapshot | null;
+  zhipuCodingPlan?: ZhipuCodingPlanQuotaSnapshot | null;
+  zhipuByAgent?: Partial<Record<AgentKind, ZhipuCodingPlanQuotaSnapshot | null>>;
+  commandCode?: CommandCodeUsageSnapshot | null;
   codex: CodexQuotaView | null;
   claude: ClaudeSubscriptionUsageSnapshot | null;
   xai: XaiSubscriptionUsageSnapshot | null;
@@ -171,41 +255,118 @@ export interface ProviderUsageSnapshots {
  * One connection's subscription usage from the scope's owner. Local and remote readers are
  * mutually exclusive; each existing hook keeps owning its cache, fetching and invalidation.
  */
+function readyZhipuQuota(result: ProviderAccountUsageResult | null) {
+  return result?.status === 'ready' && !result.stale && result.snapshot.kind === 'zhipu-coding-plan-quota'
+    ? result.snapshot : null;
+}
+
+export function useZhipuQuotaByRuntime(provider: ProviderView | undefined) {
+  const eligible = (agent: AgentKind) =>
+    isZhipuCodingPlanRoute(provider?.routing[agent]) ? provider : undefined;
+  const claude = readyZhipuQuota(useProviderAccountUsage(eligible('claude-code'), 'claude-code').result);
+  const codex = readyZhipuQuota(useProviderAccountUsage(eligible('codex'), 'codex').result);
+  const pi = readyZhipuQuota(useProviderAccountUsage(eligible('pi'), 'pi').result);
+  return useMemo(() => {
+    if (!provider) return undefined;
+    const byAgent: ProviderUsageSnapshots['zhipuByAgent'] = {};
+    // A null value still identifies a GLM route. It must not borrow another plan
+    // while loading or when its credentials are unavailable.
+    const snapshots = { 'claude-code': claude, codex, pi };
+    for (const agent of PROVIDER_ACCOUNT_USAGE_AGENTS) {
+      if (isZhipuCodingPlanRoute(provider.routing[agent])) byAgent[agent] = snapshots[agent];
+    }
+    return byAgent;
+  }, [provider, claude, codex, pi]);
+}
+
 export function useProviderUsageSnapshots(
   provider: ProviderView,
   scope: ProviderUsageScope,
-  { web = false }: { web?: boolean } = {},
+  { web = false, allowBailianPersonal = true, zhipuPerRuntime = false, readCommandCode = true }:
+    { web?: boolean; allowBailianPersonal?: boolean; zhipuPerRuntime?: boolean; readCommandCode?: boolean } = {},
 ): ProviderUsageSnapshots {
-  const source = providerWeeklyQuotaSource(provider);
+
+  // Per-provider readers do not resolve accounts of providers Cindy created; those come from
+  // the picker's account-pool read below.
+  const reader = providerUsageReaderSource(provider);
   // A can be an explicit source in B's catalog. Reading A's own quota is local,
   // even though its catalog remains routed through B for visibility checks.
   // Normalize here so rail rows, model details and group members agree.
   const selfDeviceId = useOptionalAuthDeviceId();
   const local = scope.deviceId === null || scope.deviceId === selfDeviceId;
   const remoteDeviceId = local ? null : scope.deviceId;
+  // Synthetic source-route entries (`sroute:*`) never own a plan quota of their own.
+  const ownsPlanQuota = local && !isSourceRouteProviderId(provider.id);
+  const existingSource = ownsPlanQuota && isStepFunPlanProvider(provider)
+    ? 'stepfun-plan'
+    : ownsPlanQuota && isMimoTokenPlanUsageProviderView(provider)
+      ? 'mimo-token-plan'
+      : providerWeeklyQuotaSource(provider) ??
+        (ownsPlanQuota && isBailianCodingProviderView(provider) ? 'bailian-coding' : null) ??
+        (ownsPlanQuota && allowBailianPersonal && isBailianPersonalProviderView(provider) ? 'bailian-personal' : null) ??
+        (ownsPlanQuota && isZhipuPickerPlan(provider) ? 'zhipu-coding-plan' : null);
+  const commandCodeAgents = readCommandCode && !existingSource && ownsPlanQuota
+    ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isCommandCodeProviderView(provider, agent))
+    : [];
+  const source = existingSource ?? (commandCodeAgents.length ? 'command-code' : null);
   const pickerAccount = useModelPickerAccount(provider.id, scope.deviceId);
-  const { snapshot: localCodex } = useCodexRateLimits(local && source === 'codex' && !pickerAccount, provider.id);
+  const { snapshot: localCodex } = useCodexRateLimits(local && reader === 'codex' && !pickerAccount, provider.id);
   const localWeb = useAccountUsage(
     undefined,
-    local && web && source === 'codex' && !pickerAccount ? 'codex' : undefined,
+    local && web && reader === 'codex' && !pickerAccount ? 'codex' : undefined,
     'openai-web',
     undefined,
     provider.id,
   );
+  // Leave the engine unset so the main process picks whichever MiMo route has a stored key.
+  // Only a connection that also has a Bailian route needs pinning: unpinned reads go to Bailian first.
+  const mimoAgent = source === 'mimo-token-plan' && (isBailianPersonalProviderView(provider) || isBailianCodingProviderView(provider))
+    ? PROVIDER_ACCOUNT_USAGE_AGENTS.find((agent) => isMimoTokenPlanUsageProviderView(provider, agent))
+    : undefined;
+  const readZhipuQuota = useMemo(() => {
+    if (source !== 'zhipu-coding-plan' || zhipuPerRuntime) return undefined;
+    const agents = PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isZhipuCodingPlanRoute(provider.routing[agent]));
+    return async (input: { providerId: string; forceRefresh: boolean }): Promise<ProviderAccountUsageResult> => {
+      // Keep the generic account reader on a confirmed GLM route. Only a missing
+      // credential (a local lookup) should advance to another runtime, not a failed request.
+      for (const agent of agents) {
+        const request: ProviderAccountUsageRequest = { ...input, agent };
+        const result = await window.electronAPI.maker.fetchProviderAccountUsage(request);
+        if (result.status === 'unsupported' || (result.status === 'unavailable' && result.error === 'no-credentials')) continue;
+        return result;
+      }
+      return { status: 'unavailable', error: 'no-credentials' };
+    };
+  }, [source, provider.routing, zhipuPerRuntime]);
+  // Unpinned reads already skip missing keys. Only pin when the provider also
+  // has an unrelated route, which must not be selected for the Command Code rail.
+  const pinCommandCode = source === 'command-code' && PROVIDER_ACCOUNT_USAGE_AGENTS.some(agent => {
+    const route = provider.routing[agent];
+    return route && !route.disabled && !commandCodeAgents.includes(agent);
+  });
   const accountUsage = useProviderAccountUsage(
-    source === 'kimi' || source === 'opencode-go' ? provider : undefined,
-    undefined,
+    source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' ||
+      source === 'bailian-personal' || source === 'bailian-coding' || source === 'command-code' || readZhipuQuota ? provider : undefined,
+    mimoAgent ?? (pinCommandCode ? commandCodeAgents[0] : undefined),
     remoteDeviceId,
+    undefined,
+    readZhipuQuota,
   );
-  const localClaude = useClaudeSubscriptionUsage(local && source === 'claude' && !pickerAccount, provider.id);
+  // The mixed-route case leaves room for at most two Command Code runtimes.
+  // Only a missing key permits fallback, not an authenticated account failure.
+  const fallbackAgent = pinCommandCode && accountUsage.result?.status === 'unavailable'
+    && accountUsage.result.error === 'no-credentials' ? commandCodeAgents[1] : undefined;
+  const fallbackUsage = useProviderAccountUsage(fallbackAgent ? provider : undefined, fallbackAgent);
+  const commandCodeResult = fallbackAgent ? fallbackUsage.result : accountUsage.result;
+  const localClaude = useClaudeSubscriptionUsage(local && reader === 'claude' && !pickerAccount, provider.id);
   const localXai = useXaiSubscriptionUsage(local && source === 'xai', provider.id);
   const remoteCodex = useRemoteCodexAccountUsage(
-    source === 'codex' && !pickerAccount ? remoteDeviceId : null,
+    reader === 'codex' && !pickerAccount ? remoteDeviceId : null,
     provider.id,
     { live: true, web },
   );
   const remoteClaude = useRemoteClaudeSubscriptionUsage(
-    source === 'claude' && !pickerAccount ? remoteDeviceId : null,
+    reader === 'claude' && !pickerAccount ? remoteDeviceId : null,
     provider.id,
   );
   const remoteXai = useRemoteXaiSubscriptionUsage(
@@ -223,8 +384,20 @@ export function useProviderUsageSnapshots(
   );
   return {
     source,
+    bailianCoding: source === 'bailian-coding' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
+      && accountUsage.result.snapshot.kind === 'bailian-coding-quota' ? accountUsage.result.snapshot : null,
     kimi: source === 'kimi' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'kimi-coding-quota' ? accountUsage.result.snapshot : null,
+    stepFunPlan: source === 'stepfun-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
+      && accountUsage.result.snapshot.kind === 'stepfun-plan-quota' ? accountUsage.result.snapshot : null,
+    mimoTokenPlan: source === 'mimo-token-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
+      && accountUsage.result.snapshot.kind === 'mimo-token-plan-quota' ? accountUsage.result.snapshot : null,
+    bailianPersonal: source === 'bailian-personal' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
+      && accountUsage.result.snapshot.kind === 'bailian-personal-quota' ? accountUsage.result.snapshot : null,
+    zhipuCodingPlan: source === 'zhipu-coding-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
+      && accountUsage.result.snapshot.kind === 'zhipu-coding-plan-quota' ? accountUsage.result.snapshot : null,
+    commandCode: source === 'command-code' && commandCodeResult?.status === 'ready' && !commandCodeResult.stale
+      && commandCodeResult.snapshot.kind === 'command-code-quota' ? commandCodeResult.snapshot : null,
     opencodeGo: source === 'opencode-go' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'opencode-go-quota' ? accountUsage.result.snapshot : null,
     codex,
@@ -241,26 +414,93 @@ export function useProviderWeeklyQuota(
 }
 
 /** Reuse one account reader for the rail's bar and short-window warning. */
-export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
+export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding, zhipuCodingPlan, commandCode }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
   const [nowMs, setNowMs] = useState(Date.now);
   // Local display clock only; fetching and cached-first updates remain in the
   // existing hooks. Hide expired windows even when the panel is left open.
   useEffect(() => {
     if (!source) return;
-    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    const timer = setInterval(() => setNowMs(Date.now()), source === 'zhipu-coding-plan' ? 1000 : 30_000);
     return () => clearInterval(timer);
   }, [source]);
   if (source === 'kimi') {
-    const window = kimi?.windows.find(w => w.id === 'limit_7d');
-    return weeklyQuota(window?.usedPercent, window?.resetsAt ? window.resetsAt / 1000 : null, nowMs);
+    const weeklyWindow = kimi?.windows.find(w => w.id === 'limit_7d');
+    const shortWindow = kimi?.windows.find(w => w.id === 'limit_5h');
+    const weekly = weeklyQuota(weeklyWindow?.usedPercent, weeklyWindow?.resetsAt ? weeklyWindow.resetsAt / 1000 : null, nowMs);
+    return combineWeeklyWithShortWindow(
+      weekly,
+      shortWindow?.usedPercent,
+      shortWindow?.resetsAt ? shortWindow.resetsAt / 1000 : null,
+      nowMs,
+    );
+  }
+  if (source === 'stepfun-plan') {
+    const buckets = currentStepFunPlanBuckets(stepFunPlan, nowMs);
+    const bucket = buckets.length === 1 ? buckets[0] : undefined;
+    return bucket ? { usedPercent: bucket.usedPercent, resetsAt: bucket.resetsAt === null ? null : bucket.resetsAt / 1000, planAllowance: true } : null;
+  }
+  if (source === 'bailian-coding') {
+    const window = limitingBailianCodingWindow(bailianCoding, nowMs);
+    return window ? { usedPercent: 100 * (1 - window.remaining / window.total), resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000, planAllowance: true } : null;
+  }
+  if (source === 'mimo-token-plan') {
+    const current = currentMimoTokenPlanSnapshot(mimoTokenPlan, nowMs);
+    return current
+      ? {
+          usedPercent: current.usedPercent,
+          resetsAt: current.resetsAt === null ? null : current.resetsAt / 1000,
+          planAllowance: true,
+        }
+      : null;
+  }
+  if (source === 'zhipu-coding-plan') {
+    const { plan, windows } = zhipuPickerQuota(zhipuCodingPlan);
+    const live = windows.flatMap(window => {
+      const quota = weeklyQuota(window.usedPercent, window.resetsAt, nowMs);
+      return quota ? [{ ...window, usedPercent: quota.usedPercent }] : [];
+    });
+    const short = live.find(window => window.windowMinutes === FIVE_HOUR_WINDOW_MINUTES);
+    const weekly = live.find(window => window.windowMinutes === WEEKLY_WINDOW_MINUTES);
+    const shortThrottled = !!short && !!weekly && short.usedPercent > weekly.usedPercent;
+    const tightest = shortThrottled ? short : weekly ?? short;
+    return tightest ? {
+      usedPercent: tightest.usedPercent,
+      resetsAt: tightest.resetsAt,
+      shortThrottled,
+      cycleRemaining: shortThrottled && weekly ? Math.round(100 - weekly.usedPercent) : null,
+      zhipuPlan: { plan, windows: live },
+    } : null;
+  }
+  if (source === 'bailian-personal' && bailianPersonal) {
+    const quota = weeklyQuota(bailianPersonal.usedPercent, bailianPersonal.resetsAt === null ? null : bailianPersonal.resetsAt / 1000, nowMs);
+    return quota ? { ...quota, monthly: true } : null;
+  }
+  if (source === 'command-code') {
+    let quota: ProviderWeeklyQuota | null = null;
+    for (const window of commandCode?.windows ?? []) {
+      const candidate = weeklyQuota(window.usedPercent, window.resetsAt === null ? null : window.resetsAt / 1000, nowMs);
+      if (candidate && (!quota || candidate.usedPercent >= quota.usedPercent)) {
+        quota = { ...candidate, labelKey: COMMAND_CODE_WINDOW_LABELS[window.id] };
+      }
+    }
+    return quota;
   }
   if (source === 'opencode-go') {
-    const window = opencodeGo?.windows.find(w => w.id === 'weekly');
-    return weeklyQuota(window?.usedPercent, window?.resetsAt ? window.resetsAt / 1000 : null, nowMs);
+    const weeklyWindow = opencodeGo?.windows.find(w => w.id === 'weekly');
+    const rollingWindow = opencodeGo?.windows.find(w => w.id === 'rolling');
+    const weekly = weeklyQuota(weeklyWindow?.usedPercent, weeklyWindow?.resetsAt ? weeklyWindow.resetsAt / 1000 : null, nowMs);
+    return combineWeeklyWithShortWindow(
+      weekly,
+      rollingWindow?.usedPercent,
+      rollingWindow?.resetsAt ? rollingWindow.resetsAt / 1000 : null,
+      nowMs,
+    );
   }
   if (source === 'codex') return codexWeeklyQuota(codex, nowMs);
-  if (source === 'claude')
-    return weeklyQuota(claude?.sevenDay?.utilization, claude?.sevenDay?.resetsAt, nowMs);
+  if (source === 'claude') {
+    const weekly = weeklyQuota(claude?.sevenDay?.utilization, claude?.sevenDay?.resetsAt, nowMs);
+    return combineWeeklyWithShortWindow(weekly, claude?.fiveHour?.utilization, claude?.fiveHour?.resetsAt, nowMs);
+  }
   if (source === 'xai' && isXaiWeeklyUsageCurrent(xai, nowMs))
     return weeklyQuota(xai?.creditUsagePercent, xai?.resetsAt, nowMs);
   return null;

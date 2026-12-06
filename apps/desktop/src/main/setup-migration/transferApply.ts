@@ -7,12 +7,14 @@
  * servers are added with this computer's new key and checked. Anything that did not arrive stays
  * for the window's ordinary steps or on the one-time checklist.
  */
-import type {
-  SetupSecretBundle,
-  SetupSnapshot,
-  SetupSnapshotSshHost,
-  SetupTransferSecretsRequest,
-  SetupTransferSshResult,
+import {
+  SETUP_TRANSFER_CONFIRM_MS,
+  type SetupSecretBundle,
+  type SetupSnapshot,
+  type SetupSnapshotSshHost,
+  type SetupTransferSecretsRequest,
+  type SetupTransferSkillResult,
+  type SetupTransferSshResult,
 } from '@cindy/device-link';
 
 import type { SetupMcpCreateReceipt } from '../maker-ipc/mcpHandlers.js';
@@ -29,6 +31,7 @@ export interface SetupTransferApplyDeps {
   transfer(input: {
     secrets: SetupTransferSecretsRequest | null;
     ssh: { publicKey: string; hosts: string[] } | null;
+    skills?: string[] | null;
     onCode(code: string): void;
   }): Promise<SetupTransferOutcome>;
   createProvider(config: Record<string, unknown>, keys: Record<string, string>): Promise<'done' | 'skipped'>;
@@ -40,7 +43,14 @@ export interface SetupTransferApplyDeps {
   /** Writes declared keys not saved here yet; returns how many were written. */
   storePluginSecrets(instanceKey: string, values: Record<string, string>): number;
   generateSshKey(): Promise<{ privateKeyPath: string; publicKey: string }>;
-  addSshHost(host: SetupSnapshotSshHost, identityFile: string): Promise<{ outcome: 'done' } | { outcome: 'failed'; code: string }>;
+  addSshHost(
+    host: SetupSnapshotSshHost,
+    identityFile: string,
+  ): Promise<{ outcome: 'done' } | { outcome: 'failed'; code: string; addedUnverified?: true }>;
+  /** Validates and imports a transferred local skill zip archive through the real local skill importer. */
+  importLocalSkill?(name: string, archive: Buffer): Promise<{ absolutePath: string }>;
+  /** Applies the source's on/off choice after importing a local skill. */
+  setSkillEnabled?(absolutePath: string, enabled: boolean): Promise<void>;
 }
 
 type Run = (key: string, task: () => Promise<'done' | 'skipped'>) => Promise<{ outcome: string; code?: string }>;
@@ -48,6 +58,7 @@ type Run = (key: string, task: () => Promise<'done' | 'skipped'>) => Promise<{ o
 export interface SetupTransferStepResult {
   handledKeys: string[];
   copiedMcpCredentials: string[];
+  copiedProviderConnections: string[];
   checklist: SetupMigrationChecklistItem[];
 }
 
@@ -61,43 +72,95 @@ function codeOf(error: unknown, fallback: string): string {
   const code = (error as { code?: unknown } | null)?.code;
   if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(code)) return code;
   const message = error instanceof Error ? error.message : '';
-  return /\b(SETUP_[A-Z_]+|SSH_[A-Z_]+)\b/.exec(message)?.[1] ?? fallback;
+  return /\b(SETUP_[A-Z0-9_]+|SSH_[A-Z0-9_]+|SKILL_[A-Z0-9_]+)\b/.exec(message)?.[1] ?? fallback;
 }
 
 export function setupTransferKeys(plan: SetupMigrationPlan, keys: ReadonlySet<string>): string[] {
   return [
     ...(plan.secrets?.state === 'ready' && keys.has(SETUP_MIGRATION_SECRETS_KEY) ? [SETUP_MIGRATION_SECRETS_KEY] : []),
     ...plan.sshHosts.filter((item) => item.state === 'ready' && keys.has(item.key)).map((item) => item.key),
+    ...plan.skills
+      .filter((item) => item.state === 'ready' && item.localTransfer === true && keys.has(item.key))
+      .map((item) => item.key),
   ];
 }
 
-function sshChecklist(host: { id: string; displayName: string }): SetupMigrationChecklistItem {
-  return { id: `ssh-host:${host.id}`, kind: 'ssh-host', label: host.displayName, ref: host.id };
+function sshChecklist(
+  host: { id: string; displayName: string },
+  addedUnverified?: true,
+): SetupMigrationChecklistItem {
+  return {
+    id: `ssh-host:${host.id}`,
+    kind: 'ssh-host',
+    label: host.displayName,
+    ref: host.id,
+    ...(addedUnverified ? { sshAddedUnverified: true as const } : {}),
+  };
 }
 
-export async function applySetupTransferStep(
+function skillChecklist(skill: { name: string }): SetupMigrationChecklistItem {
+  return { id: `skill-manual:${skill.name}`, kind: 'skill-manual', label: skill.name, ref: skill.name };
+}
+
+export interface PreparedSetupTransferStep {
+  wantSecrets: boolean;
+  secretsRequest: SetupTransferSecretsRequest | null;
+  providers: SetupMigrationPlan['providers'];
+  mcpServers: SetupMigrationPlan['mcpServers'];
+  hosts: SetupMigrationPlan['sshHosts'];
+  sshKey: { privateKeyPath: string; publicKey: string } | null;
+  sshKeyError: string | null;
+  outcome: SetupTransferOutcome | null;
+  transferError: string | null;
+  checklist: SetupMigrationChecklistItem[];
+}
+
+const SSH_CHECK_CONCURRENCY = 3;
+
+async function runLimited<T>(items: readonly T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const index = next++;
+        await worker(items[index]);
+      }
+    }),
+  );
+}
+
+/**
+ * Phase 1 of transfer: ask the other computer FIRST (while the user is right in front of both
+ * screens) so the 2-minute confirmation dialog never pops up after minutes of plugin downloads,
+ * and immediately pull any approved local skills while the 5-minute grant is fresh.
+ */
+export async function prepareSetupTransferStep(
   input: {
     plan: SetupMigrationPlan;
     snapshot: SetupSnapshot;
     keys: ReadonlySet<string>;
-    onCode(key: string, code: string): void;
+    onCode(key: string, code: string, deadlineAt: number): void;
+    onCodeCleared?(key: string): void;
+    now?(): number;
   },
   deps: SetupTransferApplyDeps,
   run: Run,
-): Promise<SetupTransferStepResult> {
-  const { plan, snapshot, keys } = input;
+): Promise<PreparedSetupTransferStep | null> {
+  const { plan, keys } = input;
   const wantSecrets = plan.secrets?.state === 'ready' && keys.has(SETUP_MIGRATION_SECRETS_KEY);
   const hosts = plan.sshHosts.filter((item) => item.state === 'ready' && keys.has(item.key));
-  const handledKeys: string[] = [];
-  const checklist: SetupMigrationChecklistItem[] = [];
-  const copiedMcpCredentials: string[] = [];
-  if (!wantSecrets && hosts.length === 0) return { handledKeys, checklist, copiedMcpCredentials };
+  const localSkills = plan.skills.filter(
+    (item) => item.state === 'ready' && item.localTransfer === true && keys.has(item.key),
+  );
+  if (!wantSecrets && hosts.length === 0 && localSkills.length === 0) {
+    return null;
+  }
 
   const providers = plan.providers.filter(
     (item) => item.state === 'ready' && keys.has(item.key) && item.provider.auth !== 'oauth' && item.provider.auth !== 'native',
   );
   const mcpServers = plan.mcpServers.filter((item) => item.state === 'ready' && keys.has(item.key));
-  const secretsRequest: SetupTransferSecretsRequest | null = wantSecrets
+  const candidateSecrets: SetupTransferSecretsRequest | null = wantSecrets
     ? {
         providers: providers.map((item) => item.provider.id),
         mcpServers: mcpServers.map((item) => item.server.id),
@@ -106,12 +169,22 @@ export async function applySetupTransferStep(
           .filter((item) => item.kind === 'plugin')
           .flatMap((item) => {
             const plugin = plan.plugins.find((candidate) => candidate.key === item.ref);
-            return plugin ? [{ ghostId: plugin.ghostId, namespace: plugin.namespace }] : [];
+            // Least privilege: never ask for keys of an unchecked plugin that isn't already installed here.
+            if (!plugin || (plugin.state !== 'present' && !keys.has(plugin.key))) return [];
+            return [{ ghostId: plugin.ghostId, namespace: plugin.namespace }];
           }),
       }
     : null;
+  const secretsRequest =
+    candidateSecrets &&
+    (candidateSecrets.providers.length > 0 ||
+      candidateSecrets.mcpServers.length > 0 ||
+      candidateSecrets.builtinKeys.length > 0 ||
+      candidateSecrets.plugins.length > 0)
+      ? candidateSecrets
+      : null;
 
-  // SSH key first: the other computer is asked once, for keys and servers together.
+  // SSH key first: the other computer is asked once, for keys, servers and local skills together.
   let sshKey: { privateKeyPath: string; publicKey: string } | null = null;
   let sshKeyError: string | null = null;
   if (hosts.length > 0) {
@@ -122,43 +195,133 @@ export async function applySetupTransferStep(
     }
   }
 
-  const codeKey = wantSecrets ? SETUP_MIGRATION_SECRETS_KEY : hosts[0]?.key;
+  const codeKey = localSkills[0]?.key ?? (secretsRequest ? SETUP_MIGRATION_SECRETS_KEY : hosts[0]?.key);
   let outcome: SetupTransferOutcome | null = null;
   let transferError: string | null = null;
-  if (secretsRequest || sshKey) {
+  if (secretsRequest || sshKey || localSkills.length > 0) {
     try {
       outcome = await deps.transfer({
         secrets: secretsRequest,
         ssh: sshKey ? { publicKey: sshKey.publicKey, hosts: hosts.map((item) => item.id) } : null,
+        ...(localSkills.length > 0 ? { skills: localSkills.map((item) => item.name) } : {}),
         onCode: (code) => {
-          if (codeKey) input.onCode(codeKey, code);
+          if (codeKey) input.onCode(codeKey, code, (input.now?.() ?? Date.now()) + SETUP_TRANSFER_CONFIRM_MS);
         },
       });
     } catch (error) {
       transferError = codeOf(error, 'SETUP_SOURCE_UNAVAILABLE');
+    } finally {
+      if (codeKey) input.onCodeCleared?.(codeKey);
     }
   }
 
+  // Pull approved local skills immediately while the source's short-lived grant is fresh,
+  // then release the grant before plugin installs or SSH checks begin.
+  const checklist: SetupMigrationChecklistItem[] = [];
+  try {
+    for (const item of localSkills) {
+      const result = await run(item.key, async () => {
+        if (transferError) throw new StepError(transferError);
+        const answer: SetupTransferSkillResult | undefined = outcome?.skills?.find((entry) => entry.name === item.name);
+        if (!answer || answer.outcome === 'failed') {
+          throw new StepError(answer?.code ?? 'SKILL_TRANSFER_FAILED');
+        }
+        if (!outcome?.fetchSkillArchive || !deps.importLocalSkill) {
+          throw new StepError('SKILL_TRANSFER_FAILED');
+        }
+        try {
+          const archive = await outcome.fetchSkillArchive(item.name);
+          const imported = await deps.importLocalSkill(item.name, archive);
+          if (!item.enabledOnSource && deps.setSkillEnabled) {
+            await deps.setSkillEnabled(imported.absolutePath, false);
+          }
+          return 'done';
+        } catch (error) {
+          throw new StepError(codeOf(error, 'SKILL_TRANSFER_FAILED'));
+        }
+      });
+      if (result.outcome === 'failed') checklist.push(skillChecklist(item));
+    }
+  } finally {
+    await outcome?.finishSkills?.();
+  }
+
+  return {
+    wantSecrets,
+    secretsRequest,
+    providers,
+    mcpServers,
+    hosts,
+    sshKey,
+    sshKeyError,
+    outcome,
+    transferError,
+    checklist,
+  };
+}
+
+/**
+ * Phase 2 of transfer (runs after plugins are installed): writes decrypted secrets into this
+ * computer's own stores (including secrets for newly installed plugins) and adds/checks SSH hosts.
+ */
+export async function finalizeSetupTransferStep(
+  prepared: PreparedSetupTransferStep | null,
+  input: { snapshot: SetupSnapshot },
+  deps: SetupTransferApplyDeps,
+  run: Run,
+): Promise<SetupTransferStepResult> {
+  const handledKeys: string[] = [];
+  const copiedMcpCredentials: string[] = [];
+  const copiedProviderConnections: string[] = [];
+  if (!prepared) {
+    return { handledKeys, checklist: [], copiedMcpCredentials, copiedProviderConnections };
+  }
+  const checklist: SetupMigrationChecklistItem[] = [...prepared.checklist];
+  const { wantSecrets, secretsRequest, providers, mcpServers, hosts, sshKey, sshKeyError, outcome, transferError } = prepared;
+  const { snapshot } = input;
+
   if (wantSecrets) {
-    const mcpFailures = new Map<string, string>();
-    const tokenWrites = { failed: false };
+    const connectionFailures = new Map<string, string>();
+    if (transferError) {
+      for (const item of providers) {
+        if (item.provider.auth !== 'apiKey' && !item.provider.urlSecretsRemoved) continue;
+        handledKeys.push(item.key);
+        connectionFailures.set(item.key, transferError);
+      }
+      for (const item of mcpServers) {
+        if (!item.server.hasToken) continue;
+        handledKeys.push(item.key);
+        connectionFailures.set(item.key, transferError);
+      }
+    }
+    const secretWrites = { failed: false };
     await run(SETUP_MIGRATION_SECRETS_KEY, async () => {
+      if (!secretsRequest) return 'skipped';
       if (transferError) throw new StepError(transferError);
       const bundle = outcome?.secrets;
       if (!bundle) return 'skipped';
-      const wrote = await writeSecrets(bundle, { providers, mcpServers }, deps, handledKeys, mcpFailures, tokenWrites, copiedMcpCredentials);
-      if (tokenWrites.failed) throw new StepError('CREDENTIAL_STORAGE_FAILED');
+      const wrote = await writeSecrets(
+        bundle,
+        { providers, mcpServers },
+        deps,
+        handledKeys,
+        connectionFailures,
+        secretWrites,
+        copiedMcpCredentials,
+        copiedProviderConnections,
+      );
+      if (secretWrites.failed) throw new StepError('CREDENTIAL_STORAGE_FAILED');
       return wrote ? 'done' : 'skipped';
     });
-    // Saved configuration is handled even when its credential or refresh failed.
     for (const key of handledKeys) await run(key, async () => {
-      const failure = mcpFailures.get(key);
+      const failure = connectionFailures.get(key);
       if (failure) throw new StepError(failure);
       return 'done';
     });
   }
 
-  for (const item of hosts) {
+  await runLimited(hosts, SSH_CHECK_CONCURRENCY, async (item) => {
+    let sshAddedUnverified: true | undefined;
     const result = await run(item.key, async () => {
       const failure = sshKeyError ?? transferError;
       if (failure || !sshKey) throw new StepError(failure ?? 'SSH_KEYGEN_FAILED');
@@ -167,12 +330,30 @@ export async function applySetupTransferStep(
       const source = snapshot.sshHosts.find((host) => host.id === item.id);
       if (!source) throw new StepError('SSH_HOST_NOT_FOUND');
       const added = await deps.addSshHost(source, sshKey.privateKeyPath);
-      if (added.outcome === 'failed') throw new StepError(added.code);
+      if (added.outcome === 'failed') {
+        sshAddedUnverified = added.addedUnverified;
+        throw new StepError(added.code);
+      }
       return 'done';
     });
-    if (result.outcome === 'failed') checklist.push(sshChecklist(item));
-  }
-  return { handledKeys, checklist, copiedMcpCredentials };
+    if (result.outcome === 'failed') checklist.push(sshChecklist(item, sshAddedUnverified));
+  });
+  return { handledKeys, checklist, copiedMcpCredentials, copiedProviderConnections };
+}
+
+export async function applySetupTransferStep(
+  input: {
+    plan: SetupMigrationPlan;
+    snapshot: SetupSnapshot;
+    keys: ReadonlySet<string>;
+    onCode(key: string, code: string, deadlineAt: number): void;
+    onCodeCleared?(key: string): void;
+  },
+  deps: SetupTransferApplyDeps,
+  run: Run,
+): Promise<SetupTransferStepResult> {
+  const prepared = await prepareSetupTransferStep(input, deps, run);
+  return finalizeSetupTransferStep(prepared, input, deps, run);
 }
 
 function mcpCredentialsCopied(
@@ -201,9 +382,10 @@ async function writeSecrets(
   },
   deps: SetupTransferApplyDeps,
   handledKeys: string[],
-  mcpFailures: Map<string, string>,
-  tokenWrites: { failed: boolean },
+  connectionFailures: Map<string, string>,
+  secretWrites: { failed: boolean },
   copiedMcpCredentials: string[],
+  copiedProviderConnections: string[],
 ): Promise<boolean> {
   let wrote = false;
   for (const item of selected.providers) {
@@ -213,6 +395,7 @@ async function writeSecrets(
       // A refusal (e.g. Codex busy) or error leaves the item to the window's ordinary step.
       if ((await deps.createProvider(copied.config, copied.keys)) === 'done') {
         handledKeys.push(item.key);
+        if (item.provider.urlSecretsRemoved) copiedProviderConnections.push(item.provider.id);
         wrote = true;
       }
     } catch {
@@ -229,9 +412,9 @@ async function writeSecrets(
       );
       handledKeys.push(item.key);
       if (mcpCredentialsCopied(item.server, copied, receipt)) copiedMcpCredentials.push(item.server.id);
-      if (receipt.token === 'failed') tokenWrites.failed = true;
+      if (receipt.token === 'failed') secretWrites.failed = true;
       const failure = receipt.refreshError ?? (receipt.token === 'failed' ? 'CREDENTIAL_STORAGE_FAILED' : null);
-      if (failure) mcpFailures.set(item.key, failure);
+      if (failure) connectionFailures.set(item.key, failure);
       // The secrets result must not infer new token success from an old readable file.
       if (receipt.token !== 'failed') wrote = true;
     } catch {
@@ -244,7 +427,10 @@ async function writeSecrets(
   }
   for (const entry of bundle.plugins) {
     const instanceKey = deps.pluginInstanceKey(entry.ghostId, entry.namespace);
-    if (!instanceKey) continue;
+    if (!instanceKey) {
+      secretWrites.failed = true;
+      continue;
+    }
     if (deps.storePluginSecrets(instanceKey, entry.secrets) > 0) wrote = true;
   }
   return wrote;

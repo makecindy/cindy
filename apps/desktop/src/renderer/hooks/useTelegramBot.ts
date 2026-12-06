@@ -6,9 +6,9 @@ import { createLogger } from '@/lib/logger';
 
 const log = createLogger('useTelegramBot');
 /** Telegram 数字 user id(私聊 chat id 同值);现网长度 5-15 位左右, 放宽到 4-20。 */
-const OWNER_USER_ID_PATTERN = /^\d{4,20}$/;
+export const OWNER_USER_ID_PATTERN = /^\d{4,20}$/;
 /** BotFather token 形态: `<botId>:<secret>` — 只做粗校验挡手滑。 */
-const BOT_TOKEN_PATTERN = /^\d+:[A-Za-z0-9_-]{20,}$/;
+export const BOT_TOKEN_PATTERN = /^\d+:[A-Za-z0-9_-]{20,}$/;
 
 interface TelegramBotCache {
   ownerUserId: string;
@@ -151,7 +151,7 @@ export function useTelegramBot(): UseTelegramBotReturn {
       });
       const canonicalOwnerUserId = result.ownerUserId ?? '';
       setStatus(result.status);
-      // 只是超时: 保留刚填的主人 ID(token 本就不清), 用原输入直接重试, 不必重填。
+      // 只是超时: 保留刚填的绑定用户 ID(token 本就不清), 用原输入直接重试, 不必重填。
       if (!result.saveTimedOut) setOwnerUserIdState(canonicalOwnerUserId);
       setBotUsername(result.botUsername);
       cachedState = {
@@ -186,6 +186,13 @@ export function useTelegramBot(): UseTelegramBotReturn {
     try {
       const result = await window.electronAPI.telegramBot.disconnect();
       setStatus(result.status);
+      if (result.status.kind === 'error') {
+        if (cachedState) cachedState = { ...cachedState, status: result.status };
+        toast.error(t('logic.toasts.telegramBotDisconnectFailed', {
+          message: describeTelegramStatusFailure(result.status, t),
+        }));
+        return;
+      }
       setOwnerUserIdState('');
       setTokenState('');
       setBotUsername(null);

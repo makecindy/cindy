@@ -5,6 +5,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { verifyPiResponsesCompletion } from '../responses-completion.js';
 import { rewriteContextModeDoctorPath } from '../context-mode-doctor-path.js';
 import {
   createPiTranslateContext,
@@ -12,6 +13,9 @@ import {
   isCurrentTurnHostAbortRequested,
   markPiHostAbortRequested,
   markPiHostTurnStartPending,
+  PI_DEFAULT_RUNNING_STATUS,
+  pushPiTurnStartReset,
+  pushPiTurnStartStatus,
   rollbackPiHostTurnStart,
   translatePiEvent,
   usageSnapshotOf,
@@ -42,6 +46,26 @@ function makeQueue(): { queue: AsyncQueue<AgentEvent>; events: AgentEvent[] } {
 const ev = (e: Record<string, unknown>): PiRpcEvent => e as unknown as PiRpcEvent;
 
 describe('pi translator', () => {
+  // Unit: the actual projected terminal is the one Desktop observes. Attaching
+  // proof to the earlier, unprojected event lost recovery even on a valid reply.
+  it.each([true, false])('only exposes proof on the usable projected terminal (aborted: %s)', aborted => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', model: 'model-a', stopReason: 'stop',
+      content: [{ type: 'text', text: 'Completed reply' }],
+    } }), queue, ctx);
+    if (aborted) markPiHostAbortRequested(ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx, (id, key) => id === 'a' && key === 'key-a');
+    const done = events.find(event => event.type === 'done')!;
+    expect(done.data).toMatchObject({ status: aborted ? 'cancelled' : 'completed' });
+    expect(verifyPiResponsesCompletion(done, 'a', 'key-a')).toBe(!aborted);
+    expect(verifyPiResponsesCompletion(done, 'b', 'key-a')).toBe(false);
+    expect(verifyPiResponsesCompletion(done, 'a', 'different-key')).toBe(false);
+    disposePiTranslateContext(ctx);
+  });
+
   // #8887: prior retry tests omitted the second native agent_start. Each
   // completed request must be observable before settlement (unit, no I/O).
   it.each(['success', 'exhausted', 'stop'] as const)('accounts before settlement and preserves retry usage (%s)', outcome => {
@@ -67,7 +91,8 @@ describe('pi translator', () => {
     expect(events.filter(e => e.type === 'done')).toHaveLength(outcome === 'success' ? 0 : 1);
     translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
     expect(events.filter(e => e.type === 'done')).toHaveLength(1);
-    expect(events.filter(e => e.type === 'error')).toHaveLength(outcome === 'exhausted' ? 1 : 0);
+    expect(events.filter(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal)).toHaveLength(outcome === 'exhausted' ? 1 : 0);
+    expect(events.filter(e => e.type === 'error' && (e.data as { willRetry?: boolean }).willRetry)).toHaveLength(1);
     const done = events.find(e => e.type === 'done')!;
     expect(done.data).toMatchObject({ status: outcome === 'success' ? 'completed' : outcome === 'stop' ? 'cancelled' : 'failed' });
     expect(done.data).toMatchObject({ usage: { inputTokens: 120, outputTokens: 4, cacheReadTokens: 6, cacheCreationTokens: 2 } });
@@ -558,6 +583,9 @@ describe('pi translator', () => {
       + '"prompt_cache_retention is not supported by this endpoint; use prompt_cache_options"}'],
     ['Chinese (#6649)', '400: {"code":"UNKNOWN_FIELD","message":"未知请求字段：prompt_cache_retention",'
       + '"data":{"field":"prompt_cache_retention"}}'],
+    ['OpenCode Go portable routing', 'opencode-go API error (400): {"type":"invalid_request_error",'
+      + '"message":"prompt_cache_retention: requires a native Responses target; '
+      + 'portable routing requires the full conversation in input"}'],
   ])('classifies a %s prompt_cache_retention rejection for provider compat self-heal', (_label, errorMessage) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -815,8 +843,9 @@ describe('pi translator', () => {
     translatePiEvent(ev({ type: 'auto_retry_end', success: true }), queue, ctx);
     translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
 
-    // 第一次自动重试保持静默：一次抖动就恢复时不该闪红色错误条。
-    expect(events.filter((event) => event.type === 'error')).toHaveLength(0);
+    expect(events.filter(e => e.type === 'error').map(e => e.data)).toEqual([
+      expect.objectContaining({ isTerminal: false, willRetry: true, retryAttempt: 1 }),
+    ]);
     expect((events.find((event) => event.type === 'done')?.data as { result?: string }).result)
       .toBe('Recovered answer');
   });
@@ -849,6 +878,26 @@ describe('pi translator', () => {
           errorStatus: 529,
         }),
       }),
+    ]);
+  });
+
+  // Unit: the SDK's 401 envelope needs to survive translation for group failover.
+  it('preserves the HTTP 401 from the OpenAI SDK error at terminal settlement', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [],
+        stopReason: 'error',
+        errorMessage: 'OpenAI API error (401): {"code":"invalid_api_key"}',
+      },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    expect(events.filter(event => event.type === 'error')).toEqual([
+      expect.objectContaining({ source: 'pi', data: expect.objectContaining({ errorStatus: 401, isTerminal: true }) }),
     ]);
   });
 
@@ -887,7 +936,7 @@ describe('pi translator', () => {
     ]);
   });
 
-  it('keeps LiteLLM in-stream auto-retries silent instead of reusing the overload marker', () => {
+  it('reports LiteLLM in-stream auto-retries without an overload marker', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
@@ -902,7 +951,9 @@ describe('pi translator', () => {
       ctx,
     );
 
-    expect(events.filter((event) => event.type === 'error')).toHaveLength(0);
+    const retry = events.filter(event => event.type === 'error').map(event => event.data);
+    expect(retry).toEqual([expect.objectContaining({ isTerminal: false, willRetry: true, retryAttempt: 2, maxRetries: 3 })]);
+    expect(retry[0]).not.toHaveProperty('reason');
   });
 
   it.each(['OpenAI Responses stream ended before a terminal response event', 'Request was aborted'])(
@@ -1185,6 +1236,36 @@ describe('pi translator', () => {
     ]);
   });
 
+  it('shows the first native retry of a concurrency-limited Responses request', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const errorMessage = 'mock API error (429): {"code":"1302","message":"并发超限，请稍后重试"}';
+    translatePiEvent(ev({ type: 'auto_retry_start', attempt: 1, maxAttempts: 6, errorMessage }), queue, ctx);
+    expect(events.find(event => event.type === 'error')?.data).toMatchObject({
+      reason: 'terminal-rate-limit-retry', isTerminal: false, willRetry: true,
+      message: errorMessage + ' (rate-limit-retry 1/6)',
+    });
+  });
+
+  // #10948, unit: replay the terminal sequences from Pi's Responses endpoint.
+  it.each([
+    ['1302: 并发超限，请稍后重试', 'agent_settled', 'upstream-overload'],
+    ['1302: 并发超限，请稍后重试', 'auto_retry_end', undefined],
+    ['insufficient_quota: Monthly quota exceeded', 'agent_settled', undefined],
+  ] as const)('classifies Responses failure %s at %s', (errorMessage, terminal, reason) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: { role: 'assistant', api: 'openai-responses', stopReason: 'error', content: [], errorMessage },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: terminal, success: false }), queue, ctx);
+    const errors = events.filter(event => event.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect((errors[0].data as { reason?: string }).reason).toBe(reason);
+  });
+
   it.each(['no retry', 'exhausted', 'stopped'] as const)(
     'settles a Chat Completions stream truncation without inventing retry progress: %s',
     outcome => {
@@ -1219,7 +1300,7 @@ describe('pi translator', () => {
     },
   );
 
-  it('keeps unclassified Pi auto-retries silent instead of reusing the overload marker', () => {
+  it('reports unclassified Pi auto-retries without an overload marker', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
@@ -1234,13 +1315,20 @@ describe('pi translator', () => {
       ctx,
     );
 
-    expect(events.filter((event) => event.type === 'error')).toHaveLength(0);
+    const retry = events.filter(event => event.type === 'error').map(event => event.data);
+    expect(retry).toEqual([expect.objectContaining({ isTerminal: false, willRetry: true, retryAttempt: 2, maxRetries: 3 })]);
+    expect(retry[0]).not.toHaveProperty('reason');
   });
 
   it.each([
-    'The operation timed out.',
-    "Error Code null: Service temporarily unavailable. The model's availability is currently degraded.",
-  ])('hands exhausted network retries back to the user instead of host auto-resume: %s', (finalError) => {
+    ['The operation timed out.', 'pi-gateway-drop'],
+    ["Error Code null: Service temporarily unavailable. The model's availability is currently degraded.", 'pi-gateway-drop'],
+    ['Connection error.: INVALID_CA', 'tls-certificate-error'],
+    ['Connection error.: CERT_REVOKED', 'tls-certificate-error'],
+    ['Connection error.: INVALID_PURPOSE', 'tls-certificate-error'],
+    ['Connection error.: EPROTO', 'pi-gateway-drop'],
+    ['Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)', 'tls-certificate-error'],
+  ])('hands exhausted network retries back to the user instead of host auto-resume: %s', (finalError, reason) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
@@ -1264,7 +1352,7 @@ describe('pi translator', () => {
     expect(terminalErrors).toHaveLength(1);
     expect(terminalErrors[0]?.data).toMatchObject({
       message: finalError,
-      reason: 'pi-gateway-drop',
+      reason,
     });
     expect(events.find((event) => event.type === 'done')?.data)
       .not.toHaveProperty('silentStop');
@@ -1518,6 +1606,123 @@ describe('pi translator', () => {
     expect(endStatus?.turnScope).toBe('background');
   });
 
+  it('records Pi compaction_end result.usage for both idle manual and mid-turn auto compaction', () => {
+    // Manual idle compaction: standalone background pi/request_usage receipt without
+    // leaking into the next foreground turn or overwriting post-compact contextTokens.
+    const manualCtx = createPiTranslateContext(noopLogger, { model: 'claude-sonnet-4-6' });
+    const manualOut = makeQueue();
+    translatePiEvent(ev({ type: 'compaction_start' }), manualOut.queue, manualCtx);
+    translatePiEvent(
+      ev({
+        type: 'compaction_end',
+        reason: 'manual',
+        result: {
+          tokensBefore: 120_000,
+          estimatedTokensAfter: 24_000,
+          usage: {
+            input: 800,
+            output: 350,
+            cacheRead: 40_000,
+            cacheWrite: 1_200,
+            cost: { total: 0.042 },
+          },
+        },
+      }),
+      manualOut.queue,
+      manualCtx,
+    );
+    const manualReceipt = manualOut.events.find((e) => e.type === 'account_usage');
+    expect(manualReceipt).toMatchObject({
+      type: 'account_usage',
+      source: 'pi',
+      turnScope: 'background',
+      data: {
+        type: 'pi/request_usage',
+        usage: {
+          settlementId: expect.stringMatching(/^pi-compact:/),
+          inputTokens: 800,
+          outputTokens: 350,
+          cacheReadTokens: 40_000,
+          cacheCreationTokens: 1_200,
+          segmentsComplete: true,
+          receipts: [
+            expect.objectContaining({
+              id: 'pi-compact:1',
+              model: 'claude-sonnet-4-6',
+              modelConfirmed: false,
+              inputTokens: 800,
+              outputTokens: 350,
+              cacheReadTokens: 40_000,
+              cacheCreateTokens: 1_200,
+              costUsd: 0.042,
+              priceVariant: 'standard',
+            }),
+          ],
+        },
+      },
+    });
+    expect(manualCtx.contextTokens).toBe(24_000);
+    expect(manualCtx.turnInput).toBe(0);
+    expect(manualCtx.turnUsageSegments).toHaveLength(0);
+    expect(manualCtx.requestUsageTracker.snapshot().models).toEqual([
+      expect.objectContaining({
+        model: 'claude-sonnet-4-6',
+        inputTokens: 800,
+        outputTokens: 350,
+        cacheReadTokens: 40_000,
+        cacheCreateTokens: 1_200,
+      }),
+    ]);
+
+    // Mid-turn auto compaction: included in active turn receipts and done.data.usage
+    // while keeping contextTokens at estimatedTokensAfter.
+    const autoCtx = createPiTranslateContext(noopLogger, { model: 'claude-sonnet-4-6' });
+    const autoOut = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), autoOut.queue, autoCtx);
+    translatePiEvent(ev({ type: 'compaction_start' }), autoOut.queue, autoCtx);
+    translatePiEvent(
+      ev({
+        type: 'compaction_end',
+        reason: 'threshold',
+        result: {
+          tokensBefore: 160_000,
+          estimatedTokensAfter: 30_000,
+          model: 'claude-sonnet-4-6',
+          usage: {
+            input: 1_000,
+            output: 400,
+            cacheRead: 50_000,
+            cacheWrite: 0,
+            cost: { total: 0.05 },
+          },
+        },
+      }),
+      autoOut.queue,
+      autoCtx,
+    );
+    translatePiEvent(ev({ type: 'agent_settled' }), autoOut.queue, autoCtx);
+    expect(autoCtx.contextTokens).toBe(30_000);
+    const autoReceipt = autoOut.events.find((e) => e.type === 'account_usage');
+    expect(autoReceipt?.data).toMatchObject({
+      type: 'pi/request_usage',
+      usage: {
+        settlementId: autoCtx.usageSettlementId,
+        inputTokens: 1_000,
+        outputTokens: 400,
+        cacheReadTokens: 50_000,
+      },
+    });
+    const autoDone = autoOut.events.find((e) => e.type === 'done');
+    expect(autoDone?.data).toMatchObject({
+      usage: {
+        inputTokens: 1_000,
+        outputTokens: 400,
+        cacheReadTokens: 50_000,
+        segments: [expect.objectContaining({ id: 'pi-compact:1', model: 'claude-sonnet-4-6', modelConfirmed: true })],
+      },
+    });
+  });
+
   it('marks idle manual compaction status as background so it cannot latch a product turn', () => {
     const ctx = createPiTranslateContext(noopLogger);
     ctx.isStreaming = false;
@@ -1541,7 +1746,7 @@ describe('pi translator', () => {
   });
 
   it('keeps idle compact_boundary background after a new turn starts mid-compact', () => {
-    const ctx = createPiTranslateContext(noopLogger);
+    const ctx = createPiTranslateContext(noopLogger, { model: 'claude-sonnet-4-6' });
     ctx.isStreaming = false;
     const { queue, events } = makeQueue();
     translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), queue, ctx);
@@ -1550,12 +1755,18 @@ describe('pi translator', () => {
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
     expect(ctx.isStreaming).toBe(true);
     ctx.contextTokens = 50_000;
+    ctx.currentModel = 'gpt-5.4';
+    ctx.replyPhase = 'delivered';
 
     translatePiEvent(
       ev({
         type: 'compaction_end',
         reason: 'threshold',
-        result: { tokensBefore: 150000, estimatedTokensAfter: 32000 },
+        result: {
+          tokensBefore: 150000,
+          estimatedTokensAfter: 32000,
+          usage: { input: 900, output: 100, cost: { total: 0.05 } },
+        },
       }),
       queue,
       ctx,
@@ -1564,11 +1775,27 @@ describe('pi translator', () => {
     expect(boundary?.turnScope).toBe('background');
     expect(ctx.contextTokens).toBe(50_000);
     expect(boundary?.data).not.toHaveProperty('postTokens');
+    // PR #14194 (unit): only the standalone receipt owns the delayed usage.
+    expect(events.filter((e) => e.type === 'account_usage')).toMatchObject([{
+      turnScope: 'background',
+      data: {
+        usage: {
+          settlementId: expect.stringMatching(/^pi-compact:/),
+          receipts: [{ model: 'claude-sonnet-4-6', inputTokens: 900, outputTokens: 100, costUsd: 0.05 }],
+        },
+      },
+    }]);
+    expect(ctx.costUsd).toBe(0);
+    expect(ctx.replyPhase).toBe('delivered');
     expect(
       events.filter(
         (e) => e.type === 'status' && (e.data as { status?: string }).status === 'Done',
       ),
     ).toHaveLength(0);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    expect(events.find((e) => e.type === 'done')?.data).toMatchObject({
+      usage: { inputTokens: 0, outputTokens: 0, segments: [], receipts: [] },
+    });
   });
 
   it('does not relabel an in-turn compact_boundary as background if streaming later stops', () => {
@@ -1849,6 +2076,37 @@ describe('pi translator', () => {
     }
   });
 
+  // 三个 harness 共用同一份 turn-start 短语池。pi 这条接线要保证文案粘住整轮
+  // (流式恢复推送读 lastRunningStatus), 并在轮次被明确拒收时收回状态条。
+  it('sticks the turn-start text as the running status until a rejected dispatch retracts it', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    try {
+      // 上一轮已经跑完, ctx 里留着上一轮的用量; turn-start 状态不能把它透出去。
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }],
+        stopReason: 'stop', usage: { input: 10, output: 5, cacheRead: 100 } } }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      pushPiTurnStartStatus(queue, ctx, '买股君, sit tight');
+      expect(events.at(-1)).toMatchObject({
+        type: 'status',
+        source: 'pi',
+        data: { status: '买股君, sit tight', isRunning: true, tokenUsage: 0, contextTokens: 110 },
+      });
+      expect(events.at(-1)!.data).not.toHaveProperty('outputTokens');
+      expect(ctx.lastRunningStatus).toBe('买股君, sit tight');
+      pushPiTurnStartReset(queue, ctx);
+      expect(events.at(-1)).toMatchObject({
+        type: 'status',
+        data: { status: 'Done', isRunning: false },
+      });
+      // 收回后任何一次恢复推送都必须回到 pi 的默认文案, 不能复活已作废的短语。
+      expect(ctx.lastRunningStatus).toBe(PI_DEFAULT_RUNNING_STATUS);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
   it('marks generation active on message_start without advancing sampled usage', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -2006,6 +2264,34 @@ describe('pi translator', () => {
     const done2 = events2.events.find((e) => e.type === 'done');
     expect((done2!.data as { result?: unknown }).result).toBe('');
     expect(done2!.data).toMatchObject({ silentStop: true });
+  });
+
+  it.each([
+    ['resumed', true, undefined],
+    ['already-active', true, undefined],
+    ['queued', true, undefined],
+    ['queued', false, true],
+    ['unknown', true, true],
+  ])('settles a worker send with wake kind %s and ok=%s', (wakeKind, ok, expectedSilentStop) => {
+    // #13114, unit: a confirmed dispatch followed by an empty reply must not wake the Lead.
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const tool = { toolCallId: 'dispatch', toolName: 'cindy_mcp_call_tool' };
+    const args = { server: 'cindy_orca', tool: 'send_to_worker', args: { target_session_id: 'worker', message: 'work' } };
+    const result = { content: [{ type: 'text', text: JSON.stringify({ ok, wake_kind: wakeKind }) }] };
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', ...tool, args }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', ...tool, result, isError: false }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [] } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const done = events.find((event) => event.type === 'done');
+    expect(done?.data).toMatchObject({ status: 'completed', result: '' });
+    expect((done?.data as { silentStop?: boolean }).silentStop).toBe(expectedSilentStop);
+    const next = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), next.queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', ...tool, result }), next.queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), next.queue, ctx);
+    expect(next.events.find((event) => event.type === 'done')?.data).toMatchObject({ silentStop: true });
   });
 
   it.each([
@@ -3242,4 +3528,78 @@ describe('#10651 DSML output', () => {
       expect(events.filter(e => e.type === 'text').map(e => (e.data as { text: string }).text).join('')).not.toContain('DSML');
     } finally { disposePiTranslateContext(ctx); }
   });
+
+  // 测试价值：依据供应商安全拦截保留决定、不触发 silentStop 自动续跑或限流标记的契约；此前 Pi assistant 以 stopReason='refusal'/'content_filter'
+  // 零正文结束时会落入 silentStop:true 自动补发继续，errorMessage 安全拦截也缺少稳定 reason；生产入口 translatePiEvent；
+  // 最小失败输入为 stopReason='refusal'/'content_filter' 空正文与安全拦截 errorMessage；tier: unit。
+  it.each(['refusal', 'content_filter'] as const)(
+    'settles an empty %s stopReason as provider-safety-refusal instead of silentStop',
+    (stopReason) => {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      try {
+        translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+        translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+        translatePiEvent(
+          ev({
+            type: 'message_end',
+            message: { role: 'assistant', stopReason, content: [], usage: { input: 20, output: 0 } },
+          }),
+          queue,
+          ctx,
+        );
+        translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+        expect(events.find((e) => e.type === 'error')?.data).toMatchObject({
+          isTerminal: true,
+          reason: 'provider-safety-refusal',
+        });
+        const done = events.find((e) => e.type === 'done')?.data as Record<string, unknown>;
+        expect(done.status).toBe('failed');
+        expect(done.silentStop).toBeUndefined();
+      } finally {
+        disposePiTranslateContext(ctx);
+      }
+    },
+  );
+
+  it.each(['safety', 'prohibited_content', 'guardrail_intervened'] as const)(
+    'settles mid-stream %s stopReason (after partial text) as provider-safety-refusal',
+    (stopReason) => {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      try {
+        translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+        translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+        translatePiEvent(
+          ev({
+            type: 'message_update',
+            assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Partial output before block' },
+          }),
+          queue,
+          ctx,
+        );
+        translatePiEvent(
+          ev({
+            type: 'message_end',
+            message: {
+              role: 'assistant',
+              stopReason,
+              content: [{ type: 'text', text: 'Partial output before block' }],
+              usage: { input: 20, output: 8 },
+            },
+          }),
+          queue,
+          ctx,
+        );
+        translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+        expect(events.find((e) => e.type === 'error')?.data).toMatchObject({
+          isTerminal: true,
+          reason: 'provider-safety-refusal',
+        });
+        expect((events.find((e) => e.type === 'done')?.data as Record<string, unknown>).status).toBe('failed');
+      } finally {
+        disposePiTranslateContext(ctx);
+      }
+    },
+  );
 });

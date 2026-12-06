@@ -195,6 +195,59 @@ describe('historical failed schedule notice', () => {
     expect(screen.getByText('chat.unreadFailedScheduleBanner.pluginMissing')).toBeTruthy();
     expect(screen.queryByText('chat.unreadFailedScheduleBanner.installPlugin')).toBeNull();
   });
+
+  it('surfaces localized subscription limit guidance and prefills /cc-agent/new on AI resolve click', () => {
+    const futureReset = Date.now() + 86_400_000;
+    function LocationProbe() {
+      const location = useLocation();
+      return <div data-testid="current-path">{location.pathname}</div>;
+    }
+    render(
+      <MemoryRouter initialEntries={['/cc-agent/session']}>
+        <Routes>
+          <Route
+            path="/cc-agent/session"
+            element={(
+              <UnreadFailedScheduleBanner
+                dataOwnerId="owner"
+                sessionId="session"
+                allowAiResolve
+                latestFailedRun={{
+                  runId: 'sub-limited',
+                  scheduleId: 'sched-9838',
+                  firedAt: 100,
+                  failureKind: 'execution',
+                  errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=${futureReset}`,
+                }}
+              />
+            )}
+          />
+          <Route path="/cc-agent/new" element={<LocationProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('chat.subscriptionAccountError.limitedUntil')).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi' }),
+    );
+    expect(screen.getByTestId('current-path').textContent).toBe('/cc-agent/new');
+  });
+
+  it('keeps the failure visible without offering AI resolution when the task view does not allow diagnosis', () => {
+    render(
+      <MemoryRouter initialEntries={['/cc-agent/main-task']}>
+        <UnreadFailedScheduleBanner
+          dataOwnerId="owner"
+          sessionId="side-task"
+          latestFailedRun={{ runId: 'failed', firedAt: 1, errorMsg: 'provider mismatch' }}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId('unread-failed-schedule-banner')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi' })).toBeNull();
+  });
+
   it('reads on opening even when running or specific errors replace the generic banner', async () => {
     render(<View runIds={['old']} showBanner={false} />);
     await waitFor(() => expect(readIds.has('old')).toBe(true));

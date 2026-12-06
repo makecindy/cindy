@@ -33,6 +33,9 @@ describe('localized model display names', () => {
     const t = i18n.getFixedT('zh-CN');
     expect(localizedBrandName(modelBrand({ id: 'z-ai/glm-5.3-flash' })!, t)).toBe('智谱');
     expect(localizedBrandName(modelBrand({ id: 'moonshotai/kimi-k3' })!, t)).toBe('月之暗面');
+    expect(localizedBrandName(modelBrand({ id: 'xiaomi/mimo-v2.6-pro' })!, t)).toBe('小米');
+    expect(localizedBrandName(modelBrand({ id: 'meta/muse-spark-1.2' })!, t)).toBe('Meta');
+    expect(localizedBrandName(modelBrand({ id: 'stepfun/step-3.7-flash' })!, t)).toBe('阶跃星辰');
     expect(localizedBrandName(modelBrand({ id: 'new-maker/new-model' })!, t)).toBe('new-maker');
   });
   it('shows a model-group Auto by its server name, grouped like the preset Auto rather than under an "auto" vendor', () => {

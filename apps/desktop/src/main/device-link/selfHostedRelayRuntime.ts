@@ -1,13 +1,13 @@
 /**
  * 自建中转服务的桌面端运行时(docs/self-hosted-relay-plan.md)。
  *
- * - 在这台电脑上开启中转(方式 B):Cindy 主进程内运行 `@cindy/device-link-relay`,本机作为主人设备
+ * - 在这台电脑上开启中转(方式 B):Cindy 主进程内运行 `@cindy/device-link-relay`,本机作为所有者设备
  *   连 `http://127.0.0.1:<端口>`;别的设备怎么访问到这台电脑由用户保证,Cindy 只列出本机地址。
- * - 部署到自己的服务器(方式 C):经已配置的 SSH 主机安装同一个中转内核,自动申请证书;本机是主人,
+ * - 部署到自己的服务器(方式 C):经已配置的 SSH 主机安装同一个中转内核,自动申请证书;本机是用户,
  *   远程生成加入链接、审批设备、升级与卸载(selfHostedRelayDeploy.ts)。可以部署到多台服务器(一台一个);
  *   部署完成只保存记录,改用哪条线路由用户自己切换。
- * - 加入别的中转:粘贴主人电脑给出的加入链接 → 申请 → 主人同意 → 保存中转凭证与签名密钥并切换。
- * - 设备签名(§16):主人密钥只在主人电脑;同意加入时主人核对配对证明后签发设备证书。
+ * - 加入别的中转:粘贴所有者电脑给出的加入链接 → 申请 → 用户同意 → 保存中转凭证与签名密钥并切换。
+ * - 设备签名(§16):用户密钥只在所有者电脑;同意加入时用户核对配对证明后签发设备证书。
  *
  * 只接受本机应用窗口的命令,不经设备互联代理。凭证、私钥、加入码、加入链接不写日志。
  */
@@ -79,7 +79,10 @@ import {
   type RelayDeployProgressMessage,
   type PeerAgentNetReply,
   type PeerAgentNetRequest,
+  type PeerAppUpdateReply,
+  type PeerAppUpdateRequest,
   type RelayDeployStep,
+  type AgentNetSwitchRejoin,
 } from '../../shared/selfHostedRelay.js';
 import { deviceName } from './deviceName.js';
 import { readAccountPreference, updateAccountPreference } from './relayAccountPreferences.js';
@@ -87,16 +90,18 @@ import {
   broadcast,
   getDeviceLinkConnectionIssue,
   getDeviceLinkPeerLinks,
+  rejoinThisDevice,
   remoteBackgroundInvoke,
   restartDeviceLinkForRelayChange,
   setKeepAwakeEnabled,
 } from './index.js';
-import { AGENT_NET_SWITCH_CHANNEL } from '@cindy/device-link';
+import { AGENT_NET_SWITCH_CHANNEL, normalizeAgentNetReportedName, PEER_APP_UPDATE_CHANNEL } from '@cindy/device-link';
 import { createAgentNetRemoteSwitch, type AgentNetRemoteSwitch } from './agentNetRemoteSwitch.js';
 import { isAgentNetOnlyRelay } from './selfHostedRelayRouting.js';
 import type { AgentNetSwitchDisableBlock } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { providerShareLinkApp } from './providerShareApi.js';
+import { forgetAgentNetSharingRelay } from './agentNetSharing.js';
 import {
   activeRelayOrigin,
   activeSelfHostedRelay,
@@ -128,7 +133,7 @@ import { getClientEndpoint, getClientEndpointForRealm, loadClientEndpointsForRea
 import { hostJoinBaseUrl, suggestedRelayUrls as suggestedUrls } from './selfHostedRelayAddress.js';
 import { AgentNetClientError, submitJoin, pollJoin, submitTenantJoin, pollTenantJoin, type AgentNetClient } from '@cindy/agent-net-relay/client';
 import { startRelayGateway } from '@cindy/agent-net';
-import { agentNetClientForRelay, approveAgentNetMember, createAgentNetTenantRequest, isAgentNetActive, ensureOwnerAgentNetBootstrap, memberAgentNetIdentity, memberAgentNetSecrets } from './agentNetRuntime.js';
+import { agentNetClientForRelay, approveAgentNetMember, createAgentNetTenantRequest, isAgentNetActive, ensureOwnerAgentNetBootstrap, memberAgentNetIdentity, memberAgentNetSecrets, officialAgentNetRemoved, onAgentNetRemoved } from './agentNetRuntime.js';
 import { readDeviceLinkSettings, updateDeviceLinkSetting, type DeviceLinkSettings } from './settings-store.desktop.js';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 
@@ -162,7 +167,7 @@ let hostStarting: Promise<void> | null = null;
 let joinLink: { link: string; expiresAt: number; otherAccounts: boolean } | null = null;
 /** 这台电脑生成的加入链接里的配对秘密(只在内存,随链接一起过期)。`tenantCode`:同一条链接给其他账号用的邀请码。 */
 let pairSecrets: Array<{ relayId: string; secret: string; expiresAt: number; agentNetCode?: string; tenantCode?: string }> = [];
-/** 界面上要主人处理的申请;同账号自动放行的那些不在这里。 */
+/** 界面上要用户处理的申请;同账号自动放行的那些不在这里。 */
 let pendingRequests: SelfHostedRelayPairRequestView[] = [];
 /** 中转上全部待处理申请(含自动放行的),同意时按它核对。 */
 let pendingViews = new Map<string, SelfHostedRelayPairRequestView>();
@@ -171,7 +176,7 @@ let pendingAgentNet = new Map<string, JoinRequest>();
 /** 其他账号的加入申请(§5.5),键是界面上的 `tenant:` 申请 ID。 */
 let pendingTenants = new Map<string, TenantJoinRequest>();
 let pendingRefreshing = false;
-/** 主人:这条中转分享给了哪些账号;null = 还没读过,或这条中转不能分享给其他账号。 */
+/** 用户:这条中转分享给了哪些账号;null = 还没读过,或这条中转不能分享给其他账号。 */
 let tenants: SelfHostedRelayTenantView[] | null = null;
 let tenantsReading = false;
 /** 中转能不能分享给其他账号(按地址记一分钟,不随每次分享都问)。 */
@@ -234,6 +239,7 @@ export function getState(): SelfHostedRelayState {
     agentNetEnabled: readDeviceLinkSettings().agentNetEnabled === true,
     agentNetOnlyEncrypted: readDeviceLinkSettings().agentNetOnlyEncrypted === true,
     agentNetChangedBy: readDeviceLinkSettings().agentNetChangedBy ?? null,
+    agentNetRemoved: !relay && readDeviceLinkSettings().agentNetRemoved === true && readDeviceLinkSettings().agentNetEnabled !== true,
     available: authManager.getAuthState().isAuthenticated && secureStorageAvailable(),
     mode: relay ? 'self-hosted' : 'official',
     relay: relay && origin
@@ -273,20 +279,20 @@ export function getState(): SelfHostedRelayState {
   };
 }
 
-// ─── 主人身份 ────────────────────────────────────────────────────────────────
+// ─── 用户身份 ────────────────────────────────────────────────────────────────
 
 function generateOwnerSecrets(): RelaySecrets {
   return { credential: createDeviceCredential().credential, seed: createRelaySigningKey(crypto).seed };
 }
 
-/** 新建一份主人身份:凭证与签名私钥只存本机安全存储。 */
+/** 新建一份用户身份:凭证与签名私钥只存本机安全存储。 */
 function createOwnerSecrets(relayId: string): RelaySecrets {
   const secrets = generateOwnerSecrets();
   writeRelaySecrets(relayId, secrets);
   return secrets;
 }
 
-/** 交给中转初始化的主人信息(哈希、公钥、自签证书),不含秘密。 */
+/** 交给中转初始化的用户信息(哈希、公钥、自签证书),不含秘密。 */
 function ownerInitArgs(relayId: string, secrets: RelaySecrets, name: string) {
   const ownerPublicKey = relayPublicKeyOf(crypto, secrets.seed)!;
   const ownerDeviceId = authManager.getDeviceId();
@@ -295,7 +301,7 @@ function ownerInitArgs(relayId: string, secrets: RelaySecrets, name: string) {
     relayId,
     ownerUserId: authManager.getCurrentUserId() ?? '',
     ownerDeviceId,
-    ownerDeviceName: deviceName().slice(0, 64) || 'Cindy',
+    ownerDeviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
     ownerCredentialHash: hashSecret(secrets.credential),
     ownerPublicKey,
     ownerCert: issueRelayDeviceCert(crypto, secrets.seed, {
@@ -308,7 +314,7 @@ function ownerInitArgs(relayId: string, secrets: RelaySecrets, name: string) {
   };
 }
 
-// ─── 本机中转(主人) ─────────────────────────────────────────────────────────
+// ─── 本机中转(所属用户) ─────────────────────────────────────────────────────────
 
 function stopPairing(): void {
   stopPendingPolling();
@@ -331,8 +337,19 @@ async function stopHost(retire: boolean): Promise<void> {
   if (current) await current.close({ retire }).catch((error) => log.warn('relay host close failed', String(error)));
 }
 
+/** 删掉本机在这个中转上的秘密，同时清理 sharing-v2/v3 中该自建中转的宿主路由，
+ * 避免切回官方或其他中转后残留无效源持续阻塞审批与列表完整度。 */
+function removeRelayIdentity(relayId: string): void {
+  deleteRelaySecrets(relayId);
+  try {
+    forgetAgentNetSharingRelay(relayId);
+  } catch (error) {
+    log.warn('failed to forget sharing routes for removed relay', String(error));
+  }
+}
+
 /**
- * 准备本机中转的数据目录与主人身份。主人秘密丢失(钥匙串被清)或数据来自旧版本时重建中转,
+ * 准备本机中转的数据目录与用户身份。所有者密钥丢失(钥匙串被清)或数据来自旧版本时重建中转,
  * 已加入的设备需要重新加入。返回中转 ID。
  */
 async function prepareHostData(dataDir: string, config: RelayConfig): Promise<string> {
@@ -344,13 +361,13 @@ async function prepareHostData(dataDir: string, config: RelayConfig): Promise<st
   fs.rmSync(dataDir, { recursive: true, force: true });
   if (existingId) {
     const wasActive = readRelayConfig().active?.relayId === existingId;
-    deleteRelaySecrets(existingId);
+    removeRelayIdentity(existingId);
     // Missing secrets switch the routing source to official immediately.
     if (wasActive) restartDeviceLinkForRelayChange();
   }
   const relayId = randomUUID();
   const secrets = createOwnerSecrets(relayId);
-  await initializeRelay({ dataDir, ...ownerInitArgs(relayId, secrets, deviceName().slice(0, 64) || 'Cindy') });
+  await initializeRelay({ dataDir, ...ownerInitArgs(relayId, secrets, normalizeAgentNetReportedName(deviceName(), 'Cindy')) });
   assertOwner();
   writeRelayConfig({ ...readRelayConfig(), host: { ...config.host, relayId } });
   return relayId;
@@ -385,7 +402,7 @@ async function startHost(config: RelayConfig): Promise<void> {
     if (useAgentNet) {
       let agentNet: Awaited<ReturnType<typeof startAgentNetRelay>> | null = null;
       try {
-        const bootstrap = ensureOwnerAgentNetBootstrap(readRelayConfig().host.relayId!, deviceName().slice(0, 64) || 'Cindy');
+        const bootstrap = ensureOwnerAgentNetBootstrap(readRelayConfig().host.relayId!, normalizeAgentNetReportedName(deviceName(), 'Cindy'));
         agentNet = await startAgentNetRelay({ bootstrap, dataDir: relayDataPath('agent-net', 'host'),
           notify: await createNotificationBridge(readHostNotificationBridgeConfig(), { fetch: outboundFetch }),
           host: '127.0.0.1', port: 0, udpHost: config.host.listenAll ? '0.0.0.0' : '127.0.0.1', udpPort: config.host.port,
@@ -434,9 +451,9 @@ function ensureHost(): Promise<void> {
   return hostStarting;
 }
 
-// ─── 主人管理(本机中转与服务器中转共用) ─────────────────────────────────────
+// ─── 用户管理(本机中转与服务器中转共用) ─────────────────────────────────────
 
-/** 当前作为主人使用的中转的管理入口地址。 */
+/** 当前作为用户使用的中转的管理入口地址。 */
 function ownerBase(): { baseUrl: string; credential: string; relayId: string; seed: string; ownerPublicKey: string } | null {
   const relay = activeSelfHostedRelay();
   const origin = activeRelayOrigin();
@@ -750,7 +767,7 @@ function relayOwnerAgentNetApi(): AgentNetClient | null {
   return ownerBase()?.credential ? ownerAgentNetApi() : null;
 }
 
-/** 主人:重读这条中转分享给了哪些账号(打开中转页、同意或撤销之后)。 */
+/** 用户:重读这条中转分享给了哪些账号(打开中转页、同意或撤销之后)。 */
 async function refreshTenants(): Promise<void> {
   if (tenantsReading) return;
   const assertOwner = captureOwner();
@@ -788,7 +805,7 @@ async function refreshTenants(): Promise<void> {
   }
 }
 
-/** 主人:不再分享给这个账号。它在中转上的网络连同设备一起删掉,已连着的设备立刻断开。 */
+/** 用户:不再分享给这个账号。它在中转上的网络连同设备一起删掉,已连着的设备立刻断开。 */
 async function revokeTenant(tenantId: string): Promise<CommandResult> {
   const assertOwner = captureOwner();
   const v2 = relayOwnerAgentNetApi();
@@ -813,8 +830,10 @@ type CommandResult = {
   state: SelfHostedRelayState;
   error?: SelfHostedRelayErrorCode;
   peer?: PeerAgentNetReply;
+  peerUpdate?: PeerAppUpdateReply;
   check?: SelfHostedRelayServerCheck;
   deploymentStatus?: SelfHostedRelayDeploymentStatus;
+  rejoin?: AgentNetSwitchRejoin;
 };
 
 function requireReady(): SelfHostedRelayErrorCode | null {
@@ -826,7 +845,7 @@ function requireReady(): SelfHostedRelayErrorCode | null {
 
 /**
  * 退出加入的中转(尽力而为,中转不可达也照样在本机切回),并删掉本机在它上面的秘密。
- * 成员只退自己;别人分享来的中转上,这台电脑是本账号网络的主人,退出就把这个网络从中转上删掉,
+ * 成员只退自己;别人分享来的中转上,这台电脑是本账号网络的用户,退出就把这个网络从中转上删掉,
  * 本账号经它加入的其他设备一起断开(界面上确认时说明)。
  */
 async function leaveMemberRelay(): Promise<void> {
@@ -848,7 +867,7 @@ async function leaveMemberRelay(): Promise<void> {
     log.info('could not notify the relay before leaving; switching locally');
   }
   assertOwner();
-  deleteRelaySecrets(relay.relayId);
+  removeRelayIdentity(relay.relayId);
   // Retire the old connection before the caller resumes on the official route.
   restartDeviceLinkForRelayChange();
 }
@@ -933,7 +952,7 @@ function cancelJoin(): void {
   if (join.status === 'connecting' || join.status === 'waiting') join = { status: 'idle' };
 }
 
-/** 同账号加入在拿到链接之前出的错(主人电脑没回应、已不在用那个中转、账号服务连不上)。 */
+/** 同账号加入在拿到链接之前出的错(所有者电脑没回应、已不在用那个中转、账号服务连不上)。 */
 class AccountJoinError extends Error {
   constructor(readonly code: SelfHostedRelayErrorCode) {
     super(code);
@@ -944,7 +963,7 @@ type JoinSource = { kind: 'link'; link: RelayJoinLink } | { kind: 'account'; off
 
 /**
  * 加入别的中转:粘贴的分享链接,或同账号另一台电脑回写的链接 → 申请 → 等放行 → 保存凭证并切换。
- * 同账号加入用事先登记在账号里的签名公钥申请,主人电脑核对后自动放行,不显示配对码。
+ * 同账号加入用事先登记在账号里的签名公钥申请,所有者电脑核对后自动放行,不显示配对码。
  */
 function startJoin(source: JoinSource): CommandResult {
   const assertOwner = captureOwner();
@@ -1002,7 +1021,7 @@ function startJoin(source: JoinSource): CommandResult {
       }
       const identity = createRelayJoinIdentity(crypto, link, info.relayId, deviceId, presetKey);
       const agentIdentity = link.agentNetCode ? memberAgentNetIdentity(info.relayId, identity.seed, deviceId) : null;
-      const v2Request = agentIdentity ? createJoinRequest(agentIdentity, 'private:' + info.relayId, link.agentNetCode!, deviceName().slice(0, 64), link.pairSecret) : null;
+      const v2Request = agentIdentity ? createJoinRequest(agentIdentity, 'private:' + info.relayId, link.agentNetCode!, normalizeAgentNetReportedName(deviceName(), 'Cindy'), link.pairSecret) : null;
       const v2Poll = v2Request ? await submitJoin(link.baseUrl, v2Request, { ownerPinnedHttp: true, fetch: outboundFetch }) : null;
       assertOwner(); if (abort.signal.aborted) return;
       const request = await submitRelayPairRequest(
@@ -1010,7 +1029,7 @@ function startJoin(source: JoinSource): CommandResult {
         link,
         {
           deviceId,
-          deviceName: deviceName(),
+          deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
           platform: process.platform,
           appVersion: app.getVersion(),
           accountUserId: accountUserId ?? '',
@@ -1027,7 +1046,7 @@ function startJoin(source: JoinSource): CommandResult {
       assertOwner();
       // 等待期间换了账号:凭证属于旧账号,不能写进新账号的配置。
       if (abort.signal.aborted || authManager.getCurrentUserId() !== accountUserId) return;
-      // 证书必须出自链接里的主人、发给本机这把公钥;否则中转可能被人替换,不加入。
+      // 证书必须出自链接里的用户、发给本机这把公钥;否则中转可能被人替换,不加入。
       acceptRelayDeviceCert(crypto, link, { relayId: info.relayId, deviceId, publicKey: identity.publicKey, cert: result.cert });
       const v2Result = v2Request && v2Poll ? await pollJoin(link.baseUrl, link.ownerPublicKey, v2Request.networkId, v2Request.requestId, v2Poll.pollToken, { ownerPinnedHttp: true, fetch: outboundFetch }) : null;
       assertOwner(); if (abort.signal.aborted) return;
@@ -1088,7 +1107,7 @@ function agentNetPollError(error: unknown): null {
 }
 
 /**
- * 别的账号分享来的链接(§5.5):在那台中转上建本账号自己的网络,本机是这个网络的主人。
+ * 别的账号分享来的链接(§5.5):在那台中转上建本账号自己的网络,本机是这个网络的用户。
  * 根密钥只在本机;两边显示同一个配对码,分享者同意后切换过去。本账号的其他设备之后经账号目录一键加入。
  */
 async function joinAsTenant(link: RelayJoinLink, relayName: string, abort: AbortController, assertOwner: () => void, accountUserId: string): Promise<void> {
@@ -1100,7 +1119,7 @@ async function joinAsTenant(link: RelayJoinLink, relayName: string, abort: Abort
   try {
     const request = createAgentNetTenantRequest(networkId, seed, {
       name,
-      accountName: (authManager.getCurrentMembershipDisplayName() ?? deviceName()).trim().slice(0, 64) || 'Cindy',
+      accountName: (authManager.getCurrentMembershipDisplayName() ?? normalizeAgentNetReportedName(deviceName(), 'Cindy')).trim().slice(0, 64) || 'Cindy',
       inviteCode: link.tenantCode,
       pairingSecret: link.pairSecret,
     });
@@ -1138,7 +1157,7 @@ async function joinAsTenant(link: RelayJoinLink, relayName: string, abort: Abort
     log.info('joined a relay shared by another account');
     restartDeviceLinkForRelayChange();
   } finally {
-    if (!adopted) deleteRelaySecrets(networkId);
+    if (!adopted) removeRelayIdentity(networkId);
   }
 }
 
@@ -1157,7 +1176,7 @@ async function joinAgentNetOnly(input: {
   const name = input.name.trim().slice(0, 64) || 'Cindy';
   const seed = input.presetKey?.seed ?? createRelaySigningKey(crypto).seed;
   const identity = memberAgentNetIdentity(relayId, seed, deviceId);
-  const request = createJoinRequest(identity, 'private:' + relayId, link.agentNetCode, deviceName().slice(0, 64) || 'Cindy', link.pairSecret);
+  const request = createJoinRequest(identity, 'private:' + relayId, link.agentNetCode, normalizeAgentNetReportedName(deviceName(), 'Cindy'), link.pairSecret);
   const submitted = await submitJoin(link.baseUrl, request, agentNetTransport).catch(agentNetSubmitError);
   assertOwner();
   if (abort.signal.aborted) return;
@@ -1227,8 +1246,8 @@ function hasRelayHistory(): boolean {
 }
 
 /**
- * 这台电脑作为主人正在用的中转;只提供这一个,别的设备据此列出「我的中转」。
- * 别人分享来的中转上,这台电脑是本账号网络的主人,也提供出来(`shared`),本账号其他设备一键加入。
+ * 这台电脑作为用户正在用的中转;只提供这一个,别的设备据此列出「我的中转」。
+ * 别人分享来的中转上,这台电脑是本账号网络的用户,也提供出来(`shared`),本账号其他设备一键加入。
  */
 function currentOffer(): Omit<RelayAccountOffer, 'ownerDeviceId' | 'updatedAt'> | null {
   const relay = activeSelfHostedRelay();
@@ -1237,7 +1256,7 @@ function currentOffer(): Omit<RelayAccountOffer, 'ownerDeviceId' | 'updatedAt'> 
   if (origin === 'join') {
     const shared = readRelayConfig().active?.shared;
     return shared ? {
-      ownerDeviceName: deviceName().slice(0, 64) || 'Cindy', relayId: relay.relayId, name: relay.name, baseUrl: relay.baseUrl,
+      ownerDeviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'), relayId: relay.relayId, name: relay.name, baseUrl: relay.baseUrl,
       ownerPublicKey: relay.ownerPublicKey, kind: 'shared', sharedBy: shared.ownerName,
     } : null;
   }
@@ -1245,7 +1264,7 @@ function currentOffer(): Omit<RelayAccountOffer, 'ownerDeviceId' | 'updatedAt'> 
   const baseUrl = origin === 'host' ? (host ? hostJoinBaseUrl(readRelayConfig()) : null) : relay.baseUrl;
   if (!baseUrl) return null;
   return {
-    ownerDeviceName: deviceName().slice(0, 64) || 'Cindy',
+    ownerDeviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
     relayId: relay.relayId,
     name: relay.name,
     baseUrl,
@@ -1298,7 +1317,7 @@ function scheduleOfferSync(): void {
 }
 
 /**
- * 主人电脑:回写同账号设备的加入申请——向正在用的中转要一个加入码,把一次性链接写回账号,
+ * 所有者电脑:回写同账号设备的加入申请——向正在用的中转要一个加入码,把一次性链接写回账号,
  * 并记下申请里的公钥,中转上出现这把公钥的申请时直接放行。已不在用那个中转时回写 RELAY_UNAVAILABLE。
  */
 async function answerAccountJoinRequests(): Promise<void> {
@@ -1376,7 +1395,7 @@ async function answerAccountJoinRequests(): Promise<void> {
   }
 }
 
-/** 加入方:登记签名公钥,等主人电脑回写一次性链接;用完就从账号里撤下。 */
+/** 加入方:登记签名公钥,等所有者电脑回写一次性链接;用完就从账号里撤下。 */
 async function requestAccountInvite(
   offer: RelayAccountOffer,
   key: RelaySigningKey,
@@ -1393,7 +1412,7 @@ async function requestAccountInvite(
   try {
     await edit((board) => {
       board.requests[deviceId] = {
-        requestId, deviceId, deviceName: deviceName().slice(0, 128) || 'Cindy', platform: process.platform,
+        requestId, deviceId, deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'), platform: process.platform,
         relayId: offer.relayId, ownerDeviceId: offer.ownerDeviceId, publicKey: key.publicKey, createdAt: Date.now(),
       };
       delete board.invites[deviceId];
@@ -1423,7 +1442,7 @@ async function requestAccountInvite(
           else invite = found;
         }
       } catch {
-        // 暂时读不到:接着等,到时间再报主人电脑没回应。
+        // 暂时读不到:接着等,到时间再报所有者电脑没回应。
       }
     }
   } finally {
@@ -1437,7 +1456,7 @@ async function requestAccountInvite(
   }
   if (!invite) throw new AccountJoinError('OWNER_UNAVAILABLE');
   const link = invite.link ? parseRelayJoinLink(invite.link) : null;
-  // 链接里的主人公钥必须与目录里这台电脑的一致,不认别的主人签的证书。
+  // 链接里的所有者公钥必须与目录里这台电脑的一致,不认其他拥有者签的证书。
   if (invite.error || !link || link.ownerPublicKey !== offer.ownerPublicKey) throw new AccountJoinError('RELAY_UNAVAILABLE');
   return link;
 }
@@ -1572,7 +1591,7 @@ function runDeployJob(plan: DeployJobPlan, work: (onStep: (step: SelfHostedRelay
 }
 
 /**
- * 部署或升级。身份(中转 ID、主人秘密)跟着这台服务器的部署记录走:重试与升级都保留它。
+ * 部署或升级。身份(中转 ID、所有者密钥)跟着这台服务器的部署记录走:重试与升级都保留它。
  * 检查通过、第一次改动服务器前才保存记录和新身份:在检查阶段停下的部署不留下任何东西。
  * 部署完成只保存记录,不切换线路;正在用的就是这个中转时(升级、重新部署)按新记录重连。
  */
@@ -1609,7 +1628,7 @@ function deploy(input: { sshHostId: string; address: string; name: string; repla
         stopPairing();
         config.active = null;
       }
-      deleteRelaySecrets(old.relayId);
+      removeRelayIdentity(old.relayId);
     }
     if (!reuse) writeRelaySecrets(relayId, secrets);
     // 升级沿用原记录:失败时服务器上仍是这一份中转,那一行照常显示,可以重试。
@@ -1688,7 +1707,7 @@ function forgetDeploymentLocally(deployment: RelayDeployment, removeIdentity: bo
   const config = readRelayConfig();
   const wasActive = config.active?.relayId === deployment.relayId;
   if (wasActive) stopPairing();
-  if (removeIdentity) deleteRelaySecrets(deployment.relayId);
+  if (removeIdentity) removeRelayIdentity(deployment.relayId);
   writeRelayConfig({
     ...config,
     active: wasActive ? null : config.active,
@@ -1763,7 +1782,7 @@ async function checkServer(sshHostId: string): Promise<CommandResult> {
 const countOf = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined);
 
 /**
- * 用部署记录里的主人凭证读服务器中转的管理状态;没在用它时也能看到在线、设备数与证书到期。
+ * 用部署记录里的所有者凭证读服务器中转的管理状态;没在用它时也能看到在线、设备数与证书到期。
  * 返回的中转 ID 不是这份部署时按连不上处理,不把别的中转的数字当成自己的。
  */
 async function deploymentStatus(relayId: string): Promise<CommandResult> {
@@ -1806,7 +1825,7 @@ async function deploymentStatus(relayId: string): Promise<CommandResult> {
 }
 
 /** Agent-Net 写入在实际拿到设置文件锁后核验账号代次，不让过期操作先提交再报错。 */
-async function writeAgentNetSetting<K extends 'agentNetEnabled' | 'agentNetOnlyEncrypted' | 'agentNetChangedBy' | 'agentNetPendingSwitch'>(
+async function writeAgentNetSetting<K extends 'agentNetEnabled' | 'agentNetOnlyEncrypted' | 'agentNetChangedBy' | 'agentNetPendingSwitch' | 'agentNetRemoved'>(
   key: K, value: DeviceLinkSettings[K], assertOwner = captureOwner(),
 ): Promise<void> {
   // updater 在设置文件实际写锁内执行；等待队列/锁期间失效的账号不能先落盘再被拒绝。
@@ -1822,6 +1841,8 @@ async function applyAgentNet(enabled: boolean): Promise<CommandResult> {
   const previous = readDeviceLinkSettings().agentNetEnabled === true;
   if (previous === enabled) return { state: getState() };
   await writeAgentNetSetting('agentNetEnabled', enabled, assertOwner); assertOwner();
+  // 「被移除后自动关掉」只说明那一次关掉：开关再变（人打开、远程切换）就不再成立（下面 turnOffAgentNetAfterRemoval 关掉后再写回）。
+  if (readDeviceLinkSettings().agentNetRemoved) { await writeAgentNetSetting('agentNetRemoved', false, assertOwner); assertOwner(); }
   try {
     if (readRelayConfig().host.enabled) {
       await startHost(readRelayConfig()); assertOwner();
@@ -1837,6 +1858,50 @@ async function applyAgentNet(enabled: boolean): Promise<CommandResult> {
   }
   restartDeviceLinkForRelayChange();
   return { state: getState() };
+}
+
+/**
+ * 被删后要能重新加入（2026-11-26 用户定）：这台电脑上的人打开开关时，官方服务明确说这台被移除过（账号设备列表里没有它，
+ * 或身份已撤销，officialAgentNetRemoved），先按「重新加入」把它接回来（deviceRejoin.ts，与点一次按钮同一组请求），再照常打开。
+ * 重新登录后 Device Link 已经回来、设置里不再有「重新加入」，这是剩下的入口。只在本机操作时做，远程切换不替它恢复（只能让自己这台回来）；网络错误不算移除。
+ * 接不回来时照旧打开：Agent-Net 拒绝它的身份后，这次运行走 Device Link。结果交给界面提示（没去重新加入时 null）。
+ */
+async function rejoinRemovedDeviceBeforeEnable(assertOwner: () => void): Promise<AgentNetSwitchRejoin | null> {
+  if (readDeviceLinkSettings().agentNetEnabled === true || requireReady() || !(await officialAgentNetRemoved())) return null;
+  assertOwner();
+  let outcome: AgentNetSwitchRejoin;
+  try {
+    const { agentNet } = await rejoinThisDevice({ agentNet: true });
+    outcome = agentNet === 'rejoined' ? 'rejoined' : 'agent-net-unavailable';
+    if (agentNet !== 'rejoined') log.warn(`agent-net rejoin before enabling: ${agentNet}`);
+  } catch (error) {
+    assertOwner();
+    log.warn('agent-net rejoin before enabling failed; this device stays on Device Link', error);
+    outcome = error instanceof Error && error.message === 'DEVICE_REJOIN_UNSUPPORTED' ? 'unsupported' : 'failed';
+  }
+  assertOwner();
+  return outcome;
+}
+
+/**
+ * 2026-11-26（用户定：被删后默认关掉，再打开就重新加入）：Agent-Net 运行时说这台电脑被移除过（agentNetRuntime.ts 的
+ * onAgentNetRemoved：身份被撤销，或账号设备列表里没有它），就按本机改开关的同一条路关掉，并记下原因（远程连接页写明「重新打开
+ * 即可重新加入」，打开时由 rejoinRemovedDeviceBeforeEnable 重新加入）。已经关着、换了账号就不做；同一次移除通知多次只关一次。
+ */
+async function turnOffAgentNetAfterRemoval(): Promise<void> {
+  const assertOwner = captureOwner();
+  const change = async () => {
+    assertOwner();
+    if (readDeviceLinkSettings().agentNetEnabled !== true) return true;
+    const result = await applyAgentNet(false); assertOwner();
+    if (result.error) return false;
+    await writeAgentNetSetting('agentNetRemoved', true, assertOwner); assertOwner();
+    log.warn('agent-net turned off: this computer was removed from the account; turning it on again rejoins');
+    return true;
+  };
+  if (readDeviceLinkSettings().agentNetEnabled !== true) return;
+  if (remoteSwitch) await remoteSwitch.onLocalChange(change); else await change();
+  emitChanged();
 }
 
 /**
@@ -1878,7 +1943,7 @@ function installAgentNetRemoteSwitch(): void {
       const notReady = requireReady();
       if (notReady) return notReady === 'NOT_SIGNED_IN' ? 'NOT_SIGNED_IN' : 'SECURE_STORAGE_UNAVAILABLE';
       const relay = activeSelfHostedRelay();
-      // 本机中转主人在启用时可以补身份；加入的/部署的中转必须先有该网络的身份。
+      // 本机中转拥有者在启用时可以补身份；加入的/部署的中转必须先有该网络的身份。
       const canBootstrapHere = relay?.role === 'owner' && activeRelayOrigin() === 'host' && readRelayConfig().host.enabled;
       return relay && !readRelaySecrets(relay.relayId)?.agentNet && !canBootstrapHere ? 'RELAY_IDENTITY_MISSING' : null;
     },
@@ -1912,6 +1977,40 @@ function installAgentNetRemoteSwitch(): void {
 export function agentNetSwitchRemoteHandler(): { handle(raw: unknown, controllerDeviceId: string, controllerName: string): Promise<unknown> } | null {
   const service = remoteSwitch;
   return service ? { handle: (raw, controllerDeviceId, controllerName) => service.handle(raw, controllerDeviceId, controllerName) } : null;
+}
+
+let localPeerAppUpdateHandler: { handle(raw: unknown, controllerDeviceId: string, controllerName: string): Promise<unknown> } | null = null;
+
+/** 注入本机应用更新处理器(由 bootstrap 装配 updateService 后注册，避免本模块静态耦合更新服务)。 */
+export function setLocalPeerAppUpdateHandler(
+  handler: { handle(raw: unknown, controllerDeviceId: string, controllerName: string): Promise<unknown> } | null,
+): void {
+  localPeerAppUpdateHandler = handler;
+}
+
+async function askPeerAppUpdate(deviceId: string, request: PeerAppUpdateRequest): Promise<PeerAppUpdateReply> {
+  try {
+    const reply = await remoteBackgroundInvoke(deviceId, PEER_APP_UPDATE_CHANNEL, [request]);
+    return reply.ok
+      ? { ok: true, result: reply.result }
+      : { ok: false, code: reply.error.code, message: reply.error.message };
+  } catch (error) {
+    const code = typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : 'NOT_CONNECTED';
+    return { ok: false, code, message: error instanceof Error ? error.message : 'unavailable' };
+  }
+}
+
+async function askSelfAppUpdate(request: PeerAppUpdateRequest): Promise<PeerAppUpdateReply> {
+  const handler = localPeerAppUpdateHandler;
+  if (!handler) return { ok: false, code: 'IPC_ERROR', message: '[PEER_APP_UPDATE_UNAVAILABLE] not ready yet' };
+  try {
+    const result = await handler.handle(request, 'self', 'self');
+    return { ok: true, result };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    const code = /\bPEER_APP_UPDATE_[A-Z_]+\b/.exec(message)?.[0] ?? 'PEER_APP_UPDATE_UNAVAILABLE';
+    return { ok: false, code: 'IPC_ERROR', message: `[${code}] self app update failed` };
+  }
 }
 
 async function askPeerAgentNet(deviceId: string, request: PeerAgentNetRequest): Promise<PeerAgentNetReply> {
@@ -1951,17 +2050,23 @@ async function execute(command: SelfHostedRelayCommand): Promise<CommandResult> 
       const assertOwner = captureOwner();
       // 这台电脑上的人自己改了开关：以人为准，丢掉待确认的远程切换与「由谁打开」的说明。
       let result!: CommandResult;
+      let rejoin: AgentNetSwitchRejoin | null = null;
       const change = async () => {
         assertOwner();
+        if (command.enabled) rejoin = await rejoinRemovedDeviceBeforeEnable(assertOwner);
         result = await applyAgentNet(command.enabled); assertOwner();
         return !result.error;
       };
       if (remoteSwitch) await remoteSwitch.onLocalChange(change); else await change();
       assertOwner();
-      return { ...result, state: getState() };
+      return { ...result, state: getState(), ...(rejoin ? { rejoin } : {}) };
     }
     case 'peer-agent-net':
       return { state: getState(), peer: await askPeerAgentNet(command.deviceId, command.request) };
+    case 'peer-app-update':
+      return { state: getState(), peerUpdate: await askPeerAppUpdate(command.deviceId, command.request) };
+    case 'self-app-update':
+      return { state: getState(), peerUpdate: await askSelfAppUpdate(command.request) };
     case 'state':
       return { state: getState() };
     case 'enable-host':
@@ -1979,7 +2084,7 @@ async function execute(command: SelfHostedRelayCommand): Promise<CommandResult> 
       return startJoin({ kind: 'link', link });
     }
     case 'refresh-account-relays':
-      // 打开中转页时:顺带看看这条中转分享给了哪些账号(主人才有)。
+      // 打开中转页时:顺带看看这条中转分享给了哪些账号(用户才有)。
       await Promise.all([refreshAccountRelays(false), refreshTenants()]);
       return { state: getState() };
     case 'revoke-tenant':
@@ -2019,6 +2124,11 @@ export function registerSelfHostedRelayIpc(): void {
   // 先登记中转来源:之后 device-link 每次建连都按当前账号的选择走官方或自建中转。
   installSelfHostedRelayRouting();
   installAgentNetRemoteSwitch();
+  onAgentNetRemoved(() => {
+    void turnOffAgentNetAfterRemoval().catch((error: unknown) => {
+      if (!(error instanceof RelayOperationExpired)) log.warn('agent-net: could not turn off after removal', error);
+    });
+  });
   ipcMain.handle(SELF_HOSTED_RELAY_IPC.COMMAND, async (event, raw: unknown) => {
     // 账号级本机设置:只接受本机应用窗口,不经设备互联代理。
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Self-hosted relay settings are local only');
@@ -2034,7 +2144,8 @@ export function registerSelfHostedRelayIpc(): void {
     }
     // 只读查询不改状态,不向所有窗口广播(重读同账号中转有变化时由它自己推送)。
     if (command.type !== 'state' && command.type !== 'check-server' && command.type !== 'deployment-status'
-      && command.type !== 'refresh-account-relays' && command.type !== 'peer-agent-net') emitChanged();
+      && command.type !== 'refresh-account-relays' && command.type !== 'peer-agent-net'
+      && command.type !== 'peer-app-update' && command.type !== 'self-app-update') emitChanged();
     return result;
   });
 

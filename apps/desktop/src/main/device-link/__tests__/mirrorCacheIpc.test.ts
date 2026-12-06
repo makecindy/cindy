@@ -18,8 +18,9 @@ vi.mock('electron', () => ({
   powerSaveBlocker: { start: () => 0, stop: () => {}, isStarted: () => false },
   nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
 }));
+const loggerWarn = vi.hoisted(() => vi.fn());
 vi.mock('../../logger', () => ({
-  createLogger: () => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ info: vi.fn(), debug: vi.fn(), warn: loggerWarn, error: vi.fn() }),
 }));
 
 vi.mock('../mirrorCachePurgeQueue', () => ({
@@ -91,6 +92,7 @@ let ownerGeneration = 1;
 
 beforeEach(() => {
   cache = fakeCache();
+  loggerWarn.mockClear();
   pendingPurges = 0;
   purgeChecks = 0;
   onPurgeCheck = null;
@@ -286,17 +288,23 @@ describe('payload 有界校验', () => {
     expect((cache.writeSessionList.mock.calls[0]?.[0] as unknown[]).length).toBe(64);
   });
 
-  it('每台设备的 sessions 数组也被截断(设备数不多但某台带几十万会话)', async () => {
-    const devices = [
-      {
-        deviceId: 'dev-1',
-        deviceName: 'Mac',
-        sessions: Array.from({ length: 5_000 }, (_, i) => ({ id: `s${i}`, status: 'active' })),
-      },
-    ];
-    await handleMirrorCachePutSessionList(cache, devices);
+  it('每台设备的 sessions 数组先按入站扫描上限截断再收敛到落盘上限(上限之外的元素完全不被触碰)', async () => {
+    const sessions: unknown[] = Array.from({ length: 500 }, (_, i) => ({
+      id: `s${i}`,
+      status: 'active',
+    }));
+    for (let i = 0; i < 4_500; i += 1) {
+      sessions.push({
+        get id(): string {
+          throw new Error('must not touch sessions beyond the inbound scan cap');
+        },
+        status: 'active',
+      });
+    }
+    const devices = [{ deviceId: 'dev-1', deviceName: 'Mac', sessions }];
+    await expect(handleMirrorCachePutSessionList(cache, devices)).resolves.toEqual({ ok: true });
     const passed = cache.writeSessionList.mock.calls[0]?.[0] as Array<{ sessions: unknown[] }>;
-    expect(passed[0].sessions.length).toBe(500);
+    expect(passed[0].sessions.length).toBe(100);
   });
 });
 
@@ -628,6 +636,7 @@ describe('session list get / put', () => {
       {
         deviceId: 'dev-1',
         deviceName: 'Mac',
+        projectAliases: { platform: 'darwin', aliases: [{ projectKey: 'local:/repo', alias: 'Team' }], settingsSupported: true },
         sessions: [{
           id: 's1',
           status: 'active',
@@ -642,6 +651,7 @@ describe('session list get / put', () => {
       [{
         deviceId: 'dev-1',
         deviceName: 'Mac',
+        projectAliases: { platform: 'darwin', aliases: [{ projectKey: 'local:/repo', alias: 'Team' }] },
         sessions: [{ id: 's1', status: 'active', title: 'Keep me' }],
       }],
       undefined,
@@ -662,6 +672,512 @@ describe('session list get / put', () => {
     cache.writeSessionList.mockClear();
     await handleMirrorCachePutSessionList(cache, devices, undefined, ownerToken, 3);
     expect(cache.writeSessionList).toHaveBeenCalledWith(devices, owner, 3);
+  });
+
+  // Regression (fingerprint 072f4ca10574bfad): 500 real-sized sessions (~1.1 KB each, >512 KB total)
+  // previously exceeded MIRROR_CACHE_MAX_ITEM_BYTES as a single device item and dropped the whole device.
+  it('500 条真实体量乱序会话总计超 512KB 时不整台丢弃，按活跃度收敛保留最新 100 条且不触发告警', async () => {
+    const archived = Array.from({ length: 400 }, (_, i) => ({
+      id: `archived-${i}`,
+      userId: 'user-owner-1234567890',
+      status: 'archived',
+      title: `历史归档任务 ${i} ${'标题内容'.repeat(20)}`,
+      preview: `历史预览摘要 ${i} ${'正文片段'.repeat(25)}`,
+      workingDir: `/Users/dev/workspace/project-${i % 10}/subpath/very-long-directory-name`,
+      projectDir: `/Users/dev/workspace/project-${i % 10}`,
+      worktreePath: `/Users/dev/workspace/project-${i % 10}/.cindy-worktrees/wt-${i}`,
+      workspaceKind: 'project',
+      model: 'claude-sonnet-5-5',
+      effort: 'high',
+      permissionMode: 'default',
+      agentKind: 'cc',
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+      updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+      lastActivityAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+    }));
+    const active = Array.from({ length: 100 }, (_, i) => ({
+      id: `active-${i}`,
+      userId: 'user-owner-1234567890',
+      status: 'active',
+      title: `活跃主力任务 ${i} ${'标题内容'.repeat(20)}`,
+      preview: `最新进展预览 ${i} ${'正文片段'.repeat(25)}`,
+      workingDir: `/Users/dev/workspace/active-${i % 5}/subpath/very-long-directory-name`,
+      projectDir: `/Users/dev/workspace/active-${i % 5}`,
+      worktreePath: `/Users/dev/workspace/active-${i % 5}/.cindy-worktrees/wt-${i}`,
+      workspaceKind: 'project',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      permissionMode: 'default',
+      agentKind: 'acp',
+      providerId: 'acp-plugin:example:agent',
+      agentDeviceId: 'dev-1',
+      createdAt: new Date(Date.UTC(2026, 5, 1, 0, 0, i)).toISOString(),
+      updatedAt: new Date(Date.UTC(2026, 5, 1, 0, 0, i)).toISOString(),
+      lastActivityAt: new Date(Date.UTC(2026, 5, 1, 0, 0, i)).toISOString(),
+    }));
+    const rawSessions = [...archived, ...active];
+    expect(Buffer.byteLength(JSON.stringify(rawSessions), 'utf8')).toBeGreaterThan(512 * 1024);
+
+    await handleMirrorCachePutSessionList(cache, [
+      { deviceId: 'dev-heavy', deviceName: 'MacBook Pro', sessions: rawSessions },
+    ]);
+
+    const passed = cache.writeSessionList.mock.calls[0]?.[0] as Array<{
+      deviceId: string;
+      sessions: Array<{ id: string; status: string; providerId?: string }>;
+    }>;
+    expect(passed).toHaveLength(1);
+    expect(passed[0].deviceId).toBe('dev-heavy');
+    expect(passed[0].sessions).toHaveLength(100);
+    expect(passed[0].sessions[0].id).toBe('active-99');
+    expect(passed[0].sessions[99].id).toBe('active-0');
+    expect(passed[0].sessions[0].providerId).toBe('acp-plugin:example:agent');
+    expect(Buffer.byteLength(JSON.stringify(passed[0]), 'utf8')).toBeLessThanOrEqual(512 * 1024);
+    expect(loggerWarn).not.toHaveBeenCalled();
+  });
+
+  it('100 条高体量合法会话合计仍超 512KB 时按单设备字节预算收敛，不整台丢弃', async () => {
+    const bulkySessions = Array.from({ length: 100 }, (_, i) => ({
+      id: `bulky-${i}`,
+      status: 'active',
+      title: '中'.repeat(240),
+      preview: '文'.repeat(240),
+      workingDir: `/Users/dev/${'目录'.repeat(120)}`,
+      projectDir: `/Users/dev/${'项目路径'.repeat(400)}`,
+      worktreePath: `/Users/dev/${'工作树'.repeat(100)}`,
+      model: 'm'.repeat(240),
+      updatedAt: new Date(Date.UTC(2026, 5, 1, 0, 0, i)).toISOString(),
+    }));
+    expect(Buffer.byteLength(JSON.stringify(bulkySessions), 'utf8')).toBeGreaterThan(512 * 1024);
+
+    await handleMirrorCachePutSessionList(cache, [
+      { deviceId: 'dev-bulky', deviceName: 'Mac Mini', sessions: bulkySessions },
+    ]);
+
+    const passed = cache.writeSessionList.mock.calls[0]?.[0] as Array<{
+      deviceId: string;
+      sessions: Array<{ id: string }>;
+    }>;
+    expect(passed).toHaveLength(1);
+    expect(passed[0].deviceId).toBe('dev-bulky');
+    expect(passed[0].sessions.length).toBeGreaterThan(0);
+    expect(passed[0].sessions.length).toBeLessThan(100);
+    expect(passed[0].sessions[0].id).toBe('bulky-99');
+    expect(Buffer.byteLength(JSON.stringify(passed[0]), 'utf8')).toBeLessThanOrEqual(512 * 1024);
+    expect(loggerWarn).not.toHaveBeenCalled();
+  });
+
+  it('单条恶意/超大 session 仅丢该条（不进序列化），不连坐整台设备', async () => {
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const arrayFromSpy = vi.spyOn(Array, 'from');
+    try {
+      const hugeFieldSession = {
+        id: 'poison-huge',
+        status: 'active',
+        userId: 'x'.repeat(2 * 1024 * 1024),
+        updatedAt: '2026-06-02T00:00:00.000Z',
+      };
+      let deep: Record<string, unknown> = { leaf: 1 };
+      for (let i = 0; i < 40; i += 1) deep = { nested: deep };
+      const deepSession = {
+        id: 'poison-deep',
+        status: 'active',
+        source: deep,
+        updatedAt: '2026-06-02T00:00:00.000Z',
+      };
+      const cyclic: Record<string, unknown> = {};
+      cyclic.self = cyclic;
+      const cyclicSession = {
+        id: 'poison-cyclic',
+        status: 'active',
+        source: cyclic,
+        updatedAt: '2026-06-02T00:00:00.000Z',
+      };
+      const hugeJsonLead = `{${' '.repeat(100_000)}}`;
+      const hugeJsonLeadSession = {
+        id: 'valid-with-huge-lead',
+        status: 'active',
+        orcaRemoteLead: hugeJsonLead,
+        updatedAt: '2026-06-01T00:00:01.000Z',
+      };
+      const hugeCreatedByTitle = 'a'.repeat(200_000);
+      const hugeObjectCreatedBySession = {
+        id: 'valid-with-huge-created-by',
+        status: 'active',
+        createdBySession: {
+          kind: 'session',
+          sessionId: 'parent-1',
+          title: hugeCreatedByTitle,
+          deviceId: 'dev-parent',
+          deviceName: hugeCreatedByTitle,
+        },
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      };
+      const validSession = {
+        id: 'valid-1',
+        status: 'active',
+        title: 'Still cached',
+        updatedAt: '2026-06-01T00:00:02.000Z',
+      };
+
+      await handleMirrorCachePutSessionList(cache, [
+        {
+          deviceId: 'dev-mixed',
+          deviceName: 'Mac',
+          sessions: [
+            hugeFieldSession,
+            deepSession,
+            cyclicSession,
+            hugeJsonLeadSession,
+            hugeObjectCreatedBySession,
+            validSession,
+          ],
+        },
+      ]);
+
+      const passed = cache.writeSessionList.mock.calls[0]?.[0] as Array<{
+        deviceId: string;
+        sessions: Array<{ id: string; orcaRemoteLead?: unknown; createdBySession?: unknown }>;
+      }>;
+      expect(passed).toHaveLength(1);
+      expect(passed[0].sessions.map((s) => s.id)).toEqual([
+        'valid-1',
+        'valid-with-huge-lead',
+        'valid-with-huge-created-by',
+      ]);
+      expect(passed[0].sessions[1]).not.toHaveProperty('orcaRemoteLead');
+      expect(passed[0].sessions[2]).not.toHaveProperty('createdBySession');
+      expect(stringifySpy.mock.calls.some(([arg]) =>
+        typeof arg === 'object' && arg !== null && (arg as { id?: unknown }).id === 'poison-huge',
+      )).toBe(false);
+      expect(parseSpy.mock.calls.some(([arg]) => arg === hugeJsonLead)).toBe(false);
+      expect(arrayFromSpy.mock.calls.some(([arg]) => arg === hugeCreatedByTitle)).toBe(false);
+    } finally {
+      stringifySpy.mockRestore();
+      parseSpy.mockRestore();
+      arrayFromSpy.mockRestore();
+    }
+  });
+
+  it('64×500 共享大字段与转义膨胀载荷受全局扫描预算与聚合告警约束（防 DoS 与日志风暴）', async () => {
+    const sharedEscaped = '\u0000'.repeat(32_000);
+    const escapedSessions = Array.from({ length: 500 }, (_, i) => ({
+      id: `esc-${i}`,
+      status: 'active',
+      projectDir: sharedEscaped,
+    }));
+    const escapedDevices = Array.from({ length: 64 }, (_, i) => ({
+      deviceId: `dev-esc-${i}`,
+      deviceName: `Esc ${i}`,
+      sessions: escapedSessions,
+    }));
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      await handleMirrorCachePutSessionList(cache, escapedDevices);
+      // 8MB 扫描预算下每条 ~192KB 最多序列化 ~50 条，绝不会扫满 64×500=32,000 次。
+      expect(stringifySpy.mock.calls.length).toBeLessThan(120);
+      expect(loggerWarn.mock.calls.length).toBeGreaterThan(0);
+      expect(loggerWarn.mock.calls.length).toBeLessThanOrEqual(4);
+
+      stringifySpy.mockClear();
+      loggerWarn.mockClear();
+      cache.writeSessionList.mockClear();
+
+      const sharedAscii = 'a'.repeat(32_000);
+      const asciiSessions = Array.from({ length: 500 }, (_, i) => ({
+        id: `asc-${i}`,
+        status: 'active',
+        projectDir: sharedAscii,
+      }));
+      const asciiDevices = Array.from({ length: 64 }, (_, i) => ({
+        deviceId: `dev-asc-${i}`,
+        deviceName: `Asc ${i}`,
+        sessions: asciiSessions,
+      }));
+
+      await handleMirrorCachePutSessionList(cache, asciiDevices);
+      // 8MB 扫描预算下每条 ~32KB 最多序列化 ~270 条，远低于 32,000 次，且输出严格 <= 4MB。
+      expect(stringifySpy.mock.calls.length).toBeLessThan(350);
+      expect(loggerWarn.mock.calls.length).toBeLessThanOrEqual(4);
+      const passed = cache.writeSessionList.mock.calls[0]?.[0] as unknown[];
+      expect(Buffer.byteLength(JSON.stringify(passed), 'utf8')).toBeLessThanOrEqual(4 * 1024 * 1024);
+
+      stringifySpy.mockClear();
+      loggerWarn.mockClear();
+      cache.writeSessionList.mockClear();
+
+      // 变体 C：64×500 条均超字符预算，结构预检拒绝同样消耗扫描预算并在达顶后早停，不序列化任何 session。
+      const sharedOversized = 'x'.repeat(40_000);
+      const oversizedSessions = Array.from({ length: 500 }, (_, i) => ({
+        id: `ov-${i}`,
+        status: 'active',
+        userId: sharedOversized,
+      }));
+      const oversizedDevices = Array.from({ length: 64 }, (_, i) => ({
+        deviceId: `dev-ov-${i}`,
+        deviceName: `Ov ${i}`,
+        sessions: oversizedSessions,
+      }));
+
+      await handleMirrorCachePutSessionList(cache, oversizedDevices);
+      expect(stringifySpy.mock.calls.length).toBeLessThanOrEqual(4);
+      expect(loggerWarn.mock.calls.length).toBeGreaterThanOrEqual(1);
+      expect(loggerWarn.mock.calls.length).toBeLessThanOrEqual(4);
+      expect(
+        loggerWarn.mock.calls.some(([msg]) => String(msg).includes('scan budget reached')),
+      ).toBe(true);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
+
+  // Regression (PR #14624 Greptile P1): pre-parse sanitization (createdBySession / orcaRemoteLead)
+  // and structurally rejected sessions must both consume the cumulative scan budget so shared-ref
+  // 64x500 payloads cannot amplify synchronous main-thread CPU work past the 8 MB scan cap.
+  it('64×500 共享 createdBySession 清洗与 JSON 解析在解析前计入总预算（含结构拒绝分支，防 CPU 放大）', async () => {
+    const maxName = 'a'.repeat(8 * 1024);
+    const sharedCreatedBy = {
+      kind: 'session',
+      sessionId: 'parent-1',
+      title: maxName,
+      deviceId: 'dev-parent',
+      deviceName: maxName,
+      botId: 'bot-1',
+      botName: maxName,
+    };
+    const sharedOversizedUserId = 'x'.repeat(40_000);
+    const rejectedComboSessions = Array.from({ length: 500 }, (_, i) => ({
+      id: `combo-rej-${i}`,
+      status: 'active',
+      userId: sharedOversizedUserId,
+      createdBySession: sharedCreatedBy,
+    }));
+    const rejectedComboDevices = Array.from({ length: 64 }, (_, i) => ({
+      deviceId: `dev-combo-rej-${i}`,
+      deviceName: `ComboRej ${i}`,
+      sessions: rejectedComboSessions,
+    }));
+
+    const validComboSessions = Array.from({ length: 500 }, (_, i) => ({
+      id: `combo-ok-${i}`,
+      status: 'active',
+      createdBySession: sharedCreatedBy,
+    }));
+    const validComboDevices = Array.from({ length: 64 }, (_, i) => ({
+      deviceId: `dev-combo-ok-${i}`,
+      deviceName: `ComboOk ${i}`,
+      sessions: validComboSessions,
+    }));
+
+    const paddedCreatedByJson = JSON.stringify({
+      kind: 'session',
+      sessionId: 'parent-1',
+      title: 't'.repeat(7_800),
+    });
+    const paddedLeadJson = JSON.stringify({
+      leadDeviceId: 'lead-dev',
+      leadSessionId: 'lead-sess',
+      workerLabel: 'w1',
+      leadTitle: 'l'.repeat(7_800),
+    });
+    const jsonStringSessions = Array.from({ length: 500 }, (_, i) => ({
+      id: `json-str-${i}`,
+      status: 'active',
+      userId: sharedOversizedUserId,
+      orcaRemoteLead: paddedLeadJson,
+      createdBySession: paddedCreatedByJson,
+    }));
+    const jsonStringDevices = Array.from({ length: 64 }, (_, i) => ({
+      deviceId: `dev-json-str-${i}`,
+      deviceName: `JsonStr ${i}`,
+      sessions: jsonStringSessions,
+    }));
+
+    const arrayFromSpy = vi.spyOn(Array, 'from');
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      // 1) Greptile exact PoC: 3×8KB createdBySession names + 40KB userId rejected by structural budget
+      await handleMirrorCachePutSessionList(cache, rejectedComboDevices);
+      const rejectedSanitizeCalls = arrayFromSpy.mock.calls.filter(
+        ([arg]) => typeof arg === 'string' && arg.length === 8 * 1024,
+      );
+      expect(rejectedSanitizeCalls.length).toBeLessThan(400);
+      expect(stringifySpy.mock.calls.length).toBeLessThanOrEqual(4);
+      expect(loggerWarn.mock.calls.length).toBeLessThanOrEqual(4);
+      expect(
+        loggerWarn.mock.calls.some(([msg]) => String(msg).includes('scan budget reached')),
+      ).toBe(true);
+
+      arrayFromSpy.mockClear();
+      parseSpy.mockClear();
+      stringifySpy.mockClear();
+      loggerWarn.mockClear();
+      cache.writeSessionList.mockClear();
+
+      // 2) Same 3×8KB createdBySession without oversized userId (passes structural check with ~300B JSON)
+      await handleMirrorCachePutSessionList(cache, validComboDevices);
+      const validSanitizeCalls = arrayFromSpy.mock.calls.filter(
+        ([arg]) => typeof arg === 'string' && arg.length === 8 * 1024,
+      );
+      expect(validSanitizeCalls.length).toBeLessThan(400);
+      expect(loggerWarn.mock.calls.length).toBeLessThanOrEqual(4);
+      expect(
+        loggerWarn.mock.calls.some(([msg]) => String(msg).includes('scan budget reached')),
+      ).toBe(true);
+
+      arrayFromSpy.mockClear();
+      parseSpy.mockClear();
+      stringifySpy.mockClear();
+      loggerWarn.mockClear();
+      cache.writeSessionList.mockClear();
+
+      // 3) JSON-string orcaRemoteLead + createdBySession combined with structural rejection
+      await handleMirrorCachePutSessionList(cache, jsonStringDevices);
+      expect(parseSpy.mock.calls.length).toBeLessThan(800);
+      expect(stringifySpy.mock.calls.length).toBeLessThanOrEqual(4);
+      expect(
+        loggerWarn.mock.calls.some(([msg]) => String(msg).includes('scan budget reached')),
+      ).toBe(true);
+
+      loggerWarn.mockClear();
+      cache.writeSessionList.mockClear();
+
+      // 4) Single-session isolation: one combo-rejected session does not wipe out sibling valid sessions
+      await handleMirrorCachePutSessionList(cache, [
+        {
+          deviceId: 'dev-isolated',
+          deviceName: 'Mac',
+          sessions: [
+            rejectedComboSessions[0],
+            { id: 'sibling-ok', status: 'active', title: 'Keep sibling' },
+          ],
+        },
+      ]);
+      const passed = cache.writeSessionList.mock.calls[0]?.[0] as Array<{
+        sessions: Array<{ id: string }>;
+      }>;
+      expect(passed).toHaveLength(1);
+      expect(passed[0].sessions.map((s) => s.id)).toEqual(['sibling-ok']);
+
+      stringifySpy.mockClear();
+      loggerWarn.mockClear();
+      cache.writeSessionList.mockClear();
+
+      // 5) Accepted structural pass with undefined-valued keys (preserved by structuredClone, omitted by JSON.stringify):
+      // structural node & key-char work must still be reserved against the 8 MB scan budget.
+      const hollowLongKeys: Record<string, unknown> = {};
+      const hollowShortKeys: Record<string, unknown> = {};
+      for (let i = 0; i < 120; i += 1) {
+        hollowLongKeys[`k${i}_${'x'.repeat(250)}`] = undefined;
+        hollowShortKeys[`k${i}`] = undefined;
+      }
+      const hollowLongDevices = Array.from({ length: 64 }, (_, d) => ({
+        deviceId: `dev-hollow-long-${d}`,
+        deviceName: `HollowLong ${d}`,
+        sessions: Array.from({ length: 500 }, (_, i) => ({
+          id: `hl-${i}`,
+          status: 'active',
+          source: hollowLongKeys,
+        })),
+      }));
+      await handleMirrorCachePutSessionList(cache, hollowLongDevices);
+      expect(stringifySpy.mock.calls.length).toBeLessThan(400);
+      expect(
+        loggerWarn.mock.calls.some(([msg]) => String(msg).includes('scan budget reached')),
+      ).toBe(true);
+
+      stringifySpy.mockClear();
+      loggerWarn.mockClear();
+      cache.writeSessionList.mockClear();
+
+      const hollowShortDevices = Array.from({ length: 64 }, (_, d) => ({
+        deviceId: `dev-hollow-short-${d}`,
+        deviceName: `HollowShort ${d}`,
+        sessions: Array.from({ length: 500 }, (_, i) => ({
+          id: `hs-${i}`,
+          status: 'active',
+          source: hollowShortKeys,
+        })),
+      }));
+      await handleMirrorCachePutSessionList(cache, hollowShortDevices);
+      expect(stringifySpy.mock.calls.length).toBeLessThan(1_500);
+      expect(
+        loggerWarn.mock.calls.some(([msg]) => String(msg).includes('scan budget reached')),
+      ).toBe(true);
+
+      stringifySpy.mockClear();
+      loggerWarn.mockClear();
+      cache.writeSessionList.mockClear();
+
+      // 6) Legitimate heavy input (8 devices × 500 realistic ~1.1 KB sessions) still completes with zero warnings
+      const realisticDevices = Array.from({ length: 8 }, (_, d) => ({
+        deviceId: `dev-real-${d}`,
+        deviceName: `MacBook ${d}`,
+        sessions: Array.from({ length: 500 }, (_, i) => ({
+          id: `real-${d}-${i}`,
+          userId: 'user-owner-1234567890',
+          status: i < 400 ? 'archived' : 'active',
+          title: `真实会话标题 ${i} ${'内容'.repeat(20)}`,
+          preview: `真实会话预览 ${i} ${'正文'.repeat(25)}`,
+          workingDir: `/Users/dev/workspace/project-${i % 10}/subpath/repo`,
+          projectDir: `/Users/dev/workspace/project-${i % 10}`,
+          worktreePath: `/Users/dev/workspace/project-${i % 10}/.cindy-worktrees/wt-${i}`,
+          workspaceKind: 'project',
+          model: 'claude-sonnet-5-5',
+          effort: 'high',
+          permissionMode: 'default',
+          agentKind: 'cc',
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+          updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+          lastActivityAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+        })),
+      }));
+      await handleMirrorCachePutSessionList(cache, realisticDevices);
+      const realisticPassed = cache.writeSessionList.mock.calls[0]?.[0] as Array<{
+        deviceId: string;
+        sessions: Array<{ id: string }>;
+      }>;
+      expect(realisticPassed).toHaveLength(8);
+      for (let d = 0; d < 8; d += 1) {
+        expect(realisticPassed[d].sessions).toHaveLength(100);
+        expect(realisticPassed[d].sessions[0].id).toBe(`real-${d}-499`);
+      }
+      expect(loggerWarn).not.toHaveBeenCalled();
+    } finally {
+      arrayFromSpy.mockRestore();
+      parseSpy.mockRestore();
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it('单台设备的超大 projectAliases 仅丢别名，不连坐该设备会话', async () => {
+    const oversizedAliases = {
+      platform: 'darwin',
+      aliases: Array.from({ length: 1_500 }, (_, i) => ({
+        projectKey: `local:/Users/dev/projects/very-long-repo-name-${i}`,
+        alias: `别名-${i}-${'名'.repeat(20)}`,
+      })),
+    };
+    await handleMirrorCachePutSessionList(cache, [
+      {
+        deviceId: 'dev-aliases',
+        deviceName: 'Mac',
+        projectAliases: oversizedAliases,
+        sessions: [{ id: 's1', status: 'active', title: 'Keep me' }],
+      },
+    ]);
+
+    const passed = cache.writeSessionList.mock.calls[0]?.[0] as Array<{
+      deviceId: string;
+      projectAliases?: unknown;
+      sessions: Array<{ id: string }>;
+    }>;
+    expect(passed).toHaveLength(1);
+    expect(passed[0].projectAliases).toBeUndefined();
+    expect(passed[0].sessions.map((s) => s.id)).toEqual(['s1']);
   });
 });
 

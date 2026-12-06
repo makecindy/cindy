@@ -16,6 +16,8 @@ export type SchedulerToolErrorCode =
   | 'INVALID_PARAMS'
   | 'INTERNAL'
   | 'SCHEDULER_NOT_READY'
+  | 'UNSUPPORTED_CAPABILITY'
+  | 'WORKTREE_UNAVAILABLE'
   | 'UTILITY_MODEL_NO_CANDIDATE'
   | 'UTILITY_MODEL_ALL_CANDIDATES_FAILED'
   | 'UTILITY_MODEL_EMPTY_RESPONSE'
@@ -53,6 +55,23 @@ export function classifySchedulerError(err: unknown): SchedulerToolError {
   }
   if (/scheduler not started/i.test(message)) {
     return { code: 'SCHEDULER_NOT_READY', message };
+  }
+  // The peer's diagnostic can be unbounded. Parse its structured prefix in
+  // linear time instead of backtracking across overlapping whitespace matches.
+  const structuredPrefixes = [
+    ['[INVALID_PARAMS]', 'INVALID_PARAMS'],
+    ['[UNSUPPORTED_CAPABILITY]', 'UNSUPPORTED_CAPABILITY'],
+    ['[WORKTREE_UNAVAILABLE]', 'WORKTREE_UNAVAILABLE'],
+    ['[NOT_FOUND]', 'NOT_FOUND'],
+  ] as const;
+  for (const [prefix, code] of structuredPrefixes) {
+    if (message.startsWith(prefix)) {
+      const suffix = message.slice(prefix.length);
+      const reason = suffix.trimStart();
+      if (reason && reason.length < suffix.length) {
+        return { code, message: reason };
+      }
+    }
   }
   if (/not found/i.test(message)) {
     return { code: 'NOT_FOUND', message };
