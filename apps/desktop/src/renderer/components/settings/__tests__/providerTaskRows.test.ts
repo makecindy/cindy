@@ -118,6 +118,7 @@ describe('provider tasks in use', () => {
     check({ agentDeviceId:'other-b',providerId:'other-remote' },'other-a','same-remote');
     check({ agentDeviceId:'members',providerId:'member-local' },null,'local-group');
     check({ agentDeviceId:'members',providerId:'member-remote' },'group-device','remote-group');
+    check({ agentKind: 'acp' as Session['agentKind'], providerId: 'acp-plugin:grok-acp:grok@openai', model: 'gpt-5.5' }, null, own.id);
     check({ agentDeviceId:'share:folded-share',providerId:'shared' },'group-device','remote-group');
     check({ agentDeviceId:'share:plain',providerId:null },'share:plain','shared');
     check({ agentKind:'acp' as Session['agentKind'],providerId:'acp-plugin:local' },null,'acp-plugin:local');
