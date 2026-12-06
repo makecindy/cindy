@@ -153,6 +153,7 @@ function createRunnerHarness(session: Session, options: RunnerHarnessOptions = {
 describe('MakerScheduleRunner 顺延 / 礼让', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.movedTask.mockReset();
     mocks.createMessage.mockResolvedValue(undefined);
     mocks.backfillSessionMeta.mockResolvedValue(undefined);
     mocks.resolveWorkingDir.mockResolvedValue({ ok: true, path: 'F:\\X' });
@@ -218,6 +219,30 @@ describe('MakerScheduleRunner 顺延 / 礼让', () => {
     expect(h.send).not.toHaveBeenCalled();
     expect(mocks.resolveWorkingDir).not.toHaveBeenCalled();
   });
+
+  it.each(['moving', 'moved', 'cancelled'] as const)(
+    'settles a one-shot blocked inside Session.send (%s)', async (phase) => {
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: null, userSendAt: null });
+      mocks.isSessionInTurn.mockReturnValue(false);
+      const session = createSessionHarness(async () => {
+        if (phase === 'cancelled') {
+          mocks.movedTask.mockReturnValue({ state: 'moving', deviceId: 'studio', sessionId: 'new-1' });
+          return { accepted: false, reason: 'cancelled-before-dispatch' };
+        }
+        throw new Error(phase === 'moving'
+          ? '[PRECONDITION_FAILED] TASK_MOVING: please wait'
+          : '[PRECONDITION_FAILED] TASK_MOVED: now studio::new-1');
+      });
+      const { runner, notifier } = createRunnerHarness(session.session);
+
+      await expect(runner.fire(heartbeatSchedule({ recurring: false }), { ...createFireContext(), timed: true }))
+        .resolves.toMatchObject(phase === 'moved'
+          ? { skipped: true, resultText: 'TASK_MOVED: now studio::new-1' }
+          : { deferred: true, deferReason: 'task-moving' });
+      expect(session.send).toHaveBeenCalledOnce();
+      expect(notifier.notify).not.toHaveBeenCalled();
+    },
+  );
 
   it('rethrows a send-time abort without notifying a schedule failure', async () => {
     mocks.getSessionRowSnapshot.mockResolvedValue({

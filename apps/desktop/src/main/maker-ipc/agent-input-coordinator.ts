@@ -25,7 +25,7 @@ import {
 import { BotRouteWaitingForIdleError } from './modelSelectionBusyError.js';
 import { BotCapabilityRefreshDeferredError } from './botCompactRuntimeRefresh.js';
 import { RemoteAccountReadUnavailable } from '../subscription-accounts/remotePreflight.js';
-import { SchedulerQueuedPreparationError } from './schedulerQueuedPreparation.js';
+import { SchedulerQueuedPreparationError, taskMoveBlockFromRejection } from './schedulerQueuedPreparation.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
@@ -8034,12 +8034,14 @@ export class AgentInputCoordinator {
         return;
       }
       if (!active.persisted) {
-        if (head.origin?.kind === 'scheduler' && err instanceof SchedulerQueuedPreparationError) {
+        const moveBlock = !deliveryUncertain && !head.autoResume && taskMoveBlockFromRejection(errorMessage(err));
+        if (head.origin?.kind === 'scheduler' && (err instanceof SchedulerQueuedPreparationError || moveBlock)) {
           // The scheduler already settled this run as failed. Do not restore its
           // prompt without the one-shot route/window preparation it required.
           latest.activeTurn = null;
           this.clearCredentialSwitchWait(latest);
           this.notifyRejectedUserTurn(sessionId, head);
+          if (moveBlock) this.notifyPersistedSendRejected(sessionId, moveBlock.message, head);
           this.deps.onDiscardedQueuedMessage?.(sessionId, head);
           this.emit(sessionId);
           this.scheduleDrain(sessionId, 'scheduler-preparation-failed');

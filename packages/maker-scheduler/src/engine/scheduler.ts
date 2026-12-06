@@ -2985,7 +2985,7 @@ export class Scheduler extends EventEmitter {
 
   async restoreMovedSchedule(
     input: CreateScheduleInput,
-    move: { id: string; paused: boolean },
+    move: { id: string; paused: boolean; pendingFireAt?: number },
   ): Promise<Schedule> {
     if (!input.targetSessionId) throw new Error('Invalid moved schedule target');
     return this.serializeScheduleMutation(move.id, async () => {
@@ -3033,10 +3033,11 @@ export class Scheduler extends EventEmitter {
     //   - 其它 → 第一个壁钟 cron 槽位
     let firstFireAt: number | undefined;
     if (!manual) {
-      firstFireAt =
+      const pendingFireAt = input.recurring ? undefined : move?.pendingFireAt;
+      firstFireAt = pendingFireAt ?? (
         input.intervalMs !== undefined
           ? now + input.intervalMs
-          : nextCronOrMonthlyFire(input.cronExpr, now, input.timezone);
+          : nextCronOrMonthlyFire(input.cronExpr, now, input.timezone));
     }
     // 未显式传 workspaceKind 时按目标推断:非 heartbeat、不开 worktree、也没给
     // workingDir → 视为对话任务(runner 分配 app 管理的工作区,会话归入"对话"分组)。

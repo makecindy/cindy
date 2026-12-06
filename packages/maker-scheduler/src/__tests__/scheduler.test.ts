@@ -4522,11 +4522,13 @@ describe('Scheduler', () => {
 
       if (outcome === 'succeeded') {
         await target.scheduler.start();
+        source.clock.setTo(pending!.nextFireAt! + 1_000);
         const restored = await target.scheduler.restoreMovedSchedule(
-          { ...input, targetSessionId: 'target-task' }, { id: 'moved-once', paused: false },
+          { ...input, targetSessionId: 'target-task' },
+          { id: 'moved-once', paused: false, pendingFireAt: pending!.nextFireAt },
         );
+        expect(restored.nextFireAt).toBe(pending!.nextFireAt);
         await source.scheduler.delete(schedule.id);
-        source.clock.setTo(pending!.nextFireAt!);
         await source.scheduler.tick();
         await target.scheduler.tick();
         expect(source.fireCalls).toHaveLength(1);
@@ -4545,6 +4547,21 @@ describe('Scheduler', () => {
       await target.scheduler.stop();
     }
   });
+
+  it.each(['future', 'paused', 'manual', 'deadline'] as const)(
+    'restores one-shot fire times without changing scheduler eligibility (%s)', async (scenario) => {
+      const local = makeHarness();
+      const now = local.clock.now();
+      const pendingFireAt = now + 10_000;
+      const restored = await local.scheduler.restoreMovedSchedule({
+        ...baseInput, recurring: false, manual: scenario === 'manual', targetSessionId: 'target-task',
+        ...(scenario === 'deadline' ? { expireAt: now } : {}),
+      }, { id: 'moved-once', paused: scenario === 'paused', pendingFireAt });
+
+      expect(restored.nextFireAt).toBe(scenario === 'future' ? pendingFireAt : undefined);
+      expect(restored.status).toBe(scenario === 'paused' ? 'paused' : scenario === 'deadline' ? 'expired' : 'active');
+    },
+  );
 
   it.each([true, false])('does not change a one-shot timer when Run now is blocked by a move (manual=%s)', async (manual) => {
     const local = makeHarness({ runnerImpl: async () => ({

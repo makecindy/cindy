@@ -2749,6 +2749,7 @@ function createHarness(opts?: {
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
   remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
+  onPersistedSendRejected?: AgentInputCoordinatorDeps['onPersistedSendRejected'];
 }) {
   let running = false;
   let liveRunningOverride: boolean | null | 'unknown' = null;
@@ -2916,6 +2917,7 @@ function createHarness(opts?: {
     onRejectedUserTurn,
     onQueueEmptied,
     persistTerminalSendError,
+    onPersistedSendRejected: opts?.onPersistedSendRejected,
     onUnconfirmedAutoResumeTurn,
     supersedeRetriedUserTurn,
     isTurnRunning: () => running,
@@ -16227,6 +16229,22 @@ describe('AgentInputCoordinator scheduler 排队心跳(撞忙排队桥)', () => 
     expect(bySchedule('sch-A')).toBe(true); // activeTurn 项
     expect(bySchedule('sch-B')).toBe(true); // pending 行
     expect(bySchedule('sch-C')).toBe(false);
+  });
+
+  it('reports the move fence that rejected a scheduled prompt before acceptance, without requeueing the prompt', async () => {
+    const onPersistedSendRejected = vi.fn();
+    const harness = createHarness({ onPersistedSendRejected });
+    const sessionId = 'moving-schedule-target';
+    const item = makeItem('scheduled-input', 'reminder', { origin: schedulerOrigin('reminder-schedule') });
+    harness.sendToAgent.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] TASK_MOVING: please wait'));
+
+    harness.coordinator.enqueue(sessionId, item);
+    await flush();
+
+    expect(onPersistedSendRejected).toHaveBeenCalledExactlyOnceWith(sessionId, 'TASK_MOVING: please wait',
+      expect.objectContaining({ clientId: item.clientId, origin: item.origin }), false);
+    expect(harness.coordinator.hasQueuedItemWhere(sessionId, (queued) => queued.clientId === item.clientId,
+      { includeRecovery: true })).toBe(false);
   });
 
   it('drain 派发把自动来源写入持久化 metadata,仅 scheduler 进入 turn origin', async () => {

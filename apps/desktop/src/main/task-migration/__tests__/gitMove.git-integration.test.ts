@@ -331,6 +331,12 @@ describe('remote addresses', () => {
     expect(remoteIdentity('ssh://git@github.com/owner/repo.git')).toBe(id);
     expect(remoteIdentity('https://token@github.com/owner/repo.git/')).toBe(id);
     expect(remoteIdentity('https://github.com/owner/other')).not.toBe(id);
+    expect(remoteIdentity('https://github.com:443/owner/repo.git')).toBe(id);
+    expect(remoteIdentity('ssh://git@github.com:22/owner/repo.git')).toBe(id);
+    const custom = remoteIdentity('ssh://git@example.test:2222/team/app.git');
+    expect(custom).toBe('example.test:2222/team/app');
+    expect(remoteIdentity('ssh://git@example.test:3333/team/app.git')).not.toBe(custom);
+    expect(remoteIdentity('git@example.test:team/app.git')).not.toBe(custom);
   });
 
   it('keeps the source worktree name for a Cindy branch only', () => {

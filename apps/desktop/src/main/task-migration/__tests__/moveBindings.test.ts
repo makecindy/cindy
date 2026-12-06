@@ -147,6 +147,27 @@ it('lists what acts on the moving tasks: what goes along, and what stays and why
   ]);
 });
 
+it('carries only pending automatic one-shot times from the source to the target', async () => {
+  const pendingFireAt = 1_800_000_000_000;
+  h.schedules = [
+    schedule({ id: 'once', name: 'Once', targetSessionId: 'lead', recurring: false, nextFireAt: pendingFireAt }),
+    schedule({ id: 'paused', name: 'Paused', targetSessionId: 'lead', recurring: false, status: 'paused', nextFireAt: pendingFireAt }),
+    schedule({ id: 'manual', name: 'Manual', targetSessionId: 'lead', recurring: false, manual: true, nextFireAt: pendingFireAt }),
+    schedule({ id: 'recurring', name: 'Recurring', targetSessionId: 'lead', nextFireAt: pendingFireAt }),
+    schedule({ id: 'expired', name: 'Expired', targetSessionId: 'lead', status: 'expired', recurring: false }),
+  ];
+  const bundle = await packTaskMoveBindings(['lead']);
+  expect(bundle.schedules.map((entry) => [entry.id, entry.pendingFireAt])).toEqual([
+    ['once', pendingFireAt], ['paused', undefined], ['manual', undefined], ['recurring', undefined],
+  ]);
+  expect(readTaskMoveBindings(bundle, new Set(['lead']))).toBe(bundle);
+  expect(() => readTaskMoveBindings({ ...bundle, schedules: [{ ...bundle.schedules[0], pendingFireAt: 'soon' }] },
+    new Set(['lead']))).toThrow('MIGRATION_INVALID_MANIFEST');
+  await restoreTaskMoveBindings(bundle, new Map([['lead', 'new-task']]), { from: '/source', to: '/target' });
+  expect(h.restoreSchedule).toHaveBeenNthCalledWith(1, expect.objectContaining({ targetSessionId: 'new-task' }),
+    expect.objectContaining({ paused: false, pendingFireAt }));
+});
+
 it('packs the automations and goals that go along, without this computer\'s Webhook address', async () => {
   const bundle = await packTaskMoveBindings(['lead', 'worker']);
   expect(bundle.schedules.map((entry) => [entry.id, entry.sessionId, entry.paused])).toEqual([

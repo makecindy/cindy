@@ -119,6 +119,7 @@ import { dbToMakerEngineKind, isPluginEngineKind } from '../../shared/agentKindC
 import { ensureDialogueWorkspaceDir } from '../localDb/dialogueWorkspace';
 import { AcceptedCallbackDispatchCancelled } from '../maker-ipc/acceptedCallbackRunner.js';
 import { schedulerFailureDetail } from '../maker-ipc/schedulerQueueBridge.js';
+import { taskMoveBlockFromRejection, type TaskMoveBlock } from '../maker-ipc/schedulerQueuedPreparation.js';
 import { SnapshotDispatchIntentDeadlineError } from '../utils/operationBudget.js';
 
 
@@ -600,23 +601,10 @@ class QueuedSlotUnavailableError extends Error {}
  */
 class RoutineDispatchDeferredError extends AcceptedCallbackDispatchCancelled {}
 
-interface TaskMoveBlock {
-  state: 'moving' | 'moved';
-  message: string;
-}
-
 class TaskMoveDispatchBlocked extends AcceptedCallbackDispatchCancelled {
   constructor(readonly block: TaskMoveBlock) {
     super('[SEND_CANCELLED_BEFORE_DISPATCH] ' + block.message);
   }
-}
-
-function taskMoveBlockFromQueueRejection(message: string): TaskMoveBlock | undefined {
-  const detail = message.startsWith('[PRECONDITION_FAILED] ')
-    ? message.slice('[PRECONDITION_FAILED] '.length)
-    : message;
-  if (detail.startsWith('TASK_MOVING:')) return { state: 'moving', message: detail };
-  if (detail.startsWith('TASK_MOVED:')) return { state: 'moved', message: detail };
 }
 
 /**
@@ -3188,6 +3176,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       sendStarted = true;
       const dispatchMoveBlock = this.readTaskMoveBlock(schedule);
       if (dispatchMoveBlock) throw new TaskMoveDispatchBlocked(dispatchMoveBlock);
+      let providerDispatchStarted = false;
       const sendResult = await session.send(outgoingMessage as never, {
         origin,
         ...(isHeartbeat || schedule.source === 'bot' || agentDeviceId || ctx.webhook
@@ -3225,6 +3214,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }
           : {}),
         onDispatching: () => {
+          const finalMoveBlock = this.readTaskMoveBlock(schedule);
+          if (finalMoveBlock) throw new TaskMoveDispatchBlocked(finalMoveBlock);
           assertScheduledBillingAvailable(session, this.runtime.billingWaitMessage);
           const expected = routinePermissions ?? heartbeatPermissions;
           if (
@@ -3239,6 +3230,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           if (acceptedMessageClientId) {
             this.deps.onModelDispatched?.(session.id, acceptedMessageClientId);
           }
+          providerDispatchStarted = true;
         },
         planMode: routinePermissions?.planMode ?? heartbeatPermissions?.planMode ?? false,
         onAccepted: async (signal) => {
@@ -3307,6 +3299,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
           // notifyFailureSilent / notifyForcedFailure / notifyPluginStop）再推进，
           // 避免静默轮把任务顶到收件箱/列表最前或提前解除「稍后处理」。
         },
+      }).catch((error: unknown) => {
+        const block = !providerDispatchStarted && schedule.targetSessionId && error instanceof Error &&
+          taskMoveBlockFromRejection(error.message);
+        if (block) throw new TaskMoveDispatchBlocked(block);
+        throw error;
       });
       if (pendingHandoff && sendResult.accepted) {
         this.runtime.agentHandoffPending.consume(session.id);
@@ -3327,15 +3324,15 @@ export class MakerScheduleRunner implements ScheduleRunner {
       // preparation guard. Do this before the abort check: Stop must not leave
       // an accepted heartbeat row behind. Unknown delivery still throws through
       // its original failure path and is never rewound here.
-      if (
-        acceptedMessageClientId &&
-        !outcome.dispatched &&
-        outcome.reason === 'cancelled-before-dispatch'
-      ) {
-        if (schedule.source !== 'bot') {
-          throw new ScheduledDispatchStoppedError('Scheduled turn stopped before vendor dispatch');
+      if (!outcome.dispatched && outcome.reason === 'cancelled-before-dispatch') {
+        const block = !ctx.signal.aborted && this.readTaskMoveBlock(schedule);
+        if (block) throw new TaskMoveDispatchBlocked(block);
+        if (acceptedMessageClientId) {
+          if (schedule.source !== 'bot') {
+            throw new ScheduledDispatchStoppedError('Scheduled turn stopped before vendor dispatch');
+          }
+          throw new RoutineDispatchDeferredError('Heartbeat cancelled before vendor dispatch');
         }
-        throw new RoutineDispatchDeferredError('Heartbeat cancelled before vendor dispatch');
       }
       throwIfFireAborted(ctx.signal, 'agent turn dispatch');
       if (!outcome.dispatched) {
@@ -4105,7 +4102,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         failDispatch(err);
       },
       onPersistedFailure: (message, recovering) => {
-        const moveBlock = taskMoveBlockFromQueueRejection(message);
+        const moveBlock = taskMoveBlockFromRejection(message);
         if (moveBlock && schedule.targetSessionId && !dispatched && !recovering) {
           failDispatch(new TaskMoveDispatchBlocked(moveBlock));
         } else if (recovering) {
@@ -4121,7 +4118,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         failDispatch(new ScheduleQueueInterruptedError('queued heartbeat prompt removed before dispatch (aborted)'));
       },
     }).catch((error: unknown) => {
-      const moveBlock = error instanceof Error && taskMoveBlockFromQueueRejection(error.message);
+      const moveBlock = error instanceof Error && taskMoveBlockFromRejection(error.message);
       if (moveBlock && schedule.targetSessionId && !dispatched) throw new TaskMoveDispatchBlocked(moveBlock);
       throw error;
     });

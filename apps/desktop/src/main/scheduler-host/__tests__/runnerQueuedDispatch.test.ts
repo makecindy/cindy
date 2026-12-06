@@ -566,6 +566,20 @@ beforeEach(() => {
 });
 
 describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
+  it('defers a queue rejection from the move fence even when the move has already failed', async () => {
+    const session = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true });
+    const { runner, notifier } = createRunnerHarness(session.session, queue.deps);
+    const fire = runner.fire(heartbeatSchedule({ recurring: false }), { ...createFireContext(), timed: true });
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+
+    enqueueLast(queue).onPersistedFailure?.('TASK_MOVING: please wait', false);
+
+    await expect(fire).resolves.toMatchObject({ deferred: true, deferReason: 'task-moving' });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(notifier.notify).not.toHaveBeenCalled();
+  });
+
   it.each(['preparing', 'accepted'] as const)('defers an enqueued one-shot when its task starts moving (%s)', async (phase) => {
     const session = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true });

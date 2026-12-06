@@ -11,6 +11,7 @@ export interface MovedSchedule {
   /** The member task it acts on, by source session id. */
   sessionId: string;
   paused: boolean;
+  pendingFireAt?: number;
   /** Everything but the task it acts on, which the target fills in. */
   input: Omit<CreateScheduleInput, 'targetSessionId'>;
 }
@@ -70,6 +71,8 @@ export function readTaskMoveBindings(
       !isText(entry.sessionId, 128) ||
       !memberIds.has(entry.sessionId) ||
       typeof entry.paused !== 'boolean' ||
+      (entry.pendingFireAt !== undefined &&
+        (!isCount(entry.pendingFireAt) || !Number.isFinite(new Date(entry.pendingFireAt as number).getTime()))) ||
       !isRecord(entry.input) ||
       !isText(entry.input.name, 1024)
     )

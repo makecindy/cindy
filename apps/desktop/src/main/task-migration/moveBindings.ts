@@ -206,6 +206,9 @@ export async function packTaskMoveBindings(
       id: schedule.id,
       sessionId: schedule.targetSessionId!,
       paused: schedule.status !== 'active',
+      ...(schedule.status === 'active' && !schedule.recurring && !schedule.manual &&
+        schedule.lastFiredAt === undefined && schedule.nextFireAt !== undefined
+        ? { pendingFireAt: schedule.nextFireAt } : {}),
       input: portableInput(schedule),
     });
   }
@@ -321,7 +324,11 @@ export async function restoreTaskMoveBindings(
     try {
       const input = targetInput(moved.input as Record<string, unknown>, targetSessionId, folders, self);
       const digest = createHash('sha256').update(JSON.stringify([targetSessionId, moved.id])).digest('hex');
-      await scheduleHostAccess.restoreMoved(input, { id: 'task-move-' + digest, paused: moved.paused });
+      await scheduleHostAccess.restoreMoved(input, {
+        id: 'task-move-' + digest,
+        paused: moved.paused,
+        ...(moved.pendingFireAt !== undefined ? { pendingFireAt: moved.pendingFireAt } : {}),
+      });
       restored.schedules.push(moved.id);
     } catch (error) {
       log.warn('moved task could not set up an automation here', {

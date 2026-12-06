@@ -78,7 +78,8 @@ export function remoteIdentity(raw: string): string | null {
   let repository: string;
   if (HAS_SCHEME.test(url)) {
     const parsed = new URL(url);
-    host = parsed.hostname;
+    host = (parsed.protocol === 'ssh:' && parsed.port === '22') ||
+      (parsed.protocol === 'git:' && parsed.port === '9418') ? parsed.hostname : parsed.host;
     repository = decodeURIComponent(parsed.pathname);
   } else {
     const [, , scpHost, scpPath] = SCP_LIKE.exec(url)!;
