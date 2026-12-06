@@ -7,7 +7,17 @@
 
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
-const CATALOG_RESULT: HostIpcSchema = { type: 'json' };
+const flag = { type: 'boolean' } as const;
+const detection: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    cli: { type: 'string', enum: ['claude-cli', 'codex-cli'] },
+    providerId: { type: 'string' },
+    installed: flag,
+    loggedIn: flag,
+    sharedWithCindy: flag,
+  },
+};
 
 export const PROVIDER_CATALOG_IPC: readonly HostIpcEntry[] = [
   {
@@ -17,7 +27,7 @@ export const PROVIDER_CATALOG_IPC: readonly HostIpcEntry[] = [
     access: 'read',
     sender: 'trusted-app-renderer',
     params: [],
-    result: CATALOG_RESULT,
+    result: { type: 'object', properties: { detections: { type: 'array', items: detection } } },
   },
   {
     channel: 'maker:provider:presets',
@@ -26,6 +36,12 @@ export const PROVIDER_CATALOG_IPC: readonly HostIpcEntry[] = [
     access: 'read',
     sender: 'trusted-app-renderer',
     params: [],
-    result: CATALOG_RESULT,
+    result: {
+      type: 'object',
+      properties: {
+        presets: { type: 'array', items: { type: 'json' } },
+        modelRegistry: { type: 'json', optional: true },
+      },
+    },
   },
 ];

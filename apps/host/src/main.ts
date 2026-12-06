@@ -1101,6 +1101,7 @@ function endAuthRefreshes(): void {
 }
 /** Claude subscription state read once per boot; never on the health path. */
 let claudeState: Record<string, unknown> | null = null;
+let claudeStartupProbe: { owner: string; done: Promise<void> } | undefined;
 /** Real maker-core agents registered in this process. */
 let agentGraph: ReturnType<typeof createHostAgentGraph> | null = null;
 let currentMcpProviders: McpProvider[] = [];
@@ -1908,11 +1909,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   }
   if (claudeBinary) {
     const ownerSession = activeOwnerScopeKey();
-    void readClaudeSubscriptionState({ binary: claudeBinary, env: { PATH: process.env.PATH } })
+    const done = readClaudeSubscriptionState({ binary: claudeBinary, env: { PATH: process.env.PATH } })
       .then((state) => { if (activeOwnerScopeKey() === ownerSession) claudeState = state; })
       .catch((error: unknown) => {
         if (activeOwnerScopeKey() === ownerSession) claudeState = { error: error instanceof Error ? error.message : String(error) };
-      });
+      })
+      .finally(() => { if (claudeStartupProbe?.done === done) claudeStartupProbe = undefined; });
+    claudeStartupProbe = { owner: ownerSession, done };
   }
   await plugins.reconcile();
   if (agentGraph) runtime.agents = [...agentGraph.maker.listAvailableAgents()];
@@ -3008,6 +3011,8 @@ const ipcRoute = createSkillhubHostIpcRoute({
       getModelRegistry: () => getActiveCatalog().modelRegistry,
       // The scan only stats the machine CLI files; failures degrade to an empty list.
       scanLocalCli: () => scanHostLocalCli(hostCindyCodexHome(profileDir)),
+      getPendingClaudeStartupProbe: () => !inputQueue.isHeldForDesktop() && claudeStartupProbe?.owner === activeOwnerScopeKey()
+        ? claudeStartupProbe.done : undefined,
       isOwnerCurrent: ingress => {
         if (isAppSessionBoundaryPending()) return false;
         const now = getActiveDataOwnerPushStamp();
@@ -4076,6 +4081,7 @@ async function disposeOwnerRuntime(): Promise<void> {
     currentSessionToken = null;
     currentDeviceId = null;
     claudeState = null;
+    claudeStartupProbe = undefined;
     hostModelGroups.resetForOwner();
     account = { authenticated: false, realm: account.realm };
     await attempt(() => runtimeLease?.release());

@@ -458,6 +458,7 @@ const STUB_BINDINGS_DEPS = {
     listPresets: () => [],
     getModelRegistry: () => ({}),
     scanLocalCli: async () => [],
+    getPendingClaudeStartupProbe: () => undefined,
     isOwnerCurrent: () => true,
     isOwnerBoundaryPending: () => false,
   },

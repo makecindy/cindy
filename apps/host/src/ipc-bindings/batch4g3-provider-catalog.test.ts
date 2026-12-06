@@ -21,7 +21,8 @@ import test, { type TestContext } from 'node:test';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { HOST_IPC_FAMILIES, findHostIpcEntry, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import type { Catalog, ProviderPreset } from '@cindy/model-providers';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { holdError } from '../agent/profile-hold.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
@@ -41,8 +42,8 @@ import { publishClaudeCliLoginStatus, resetClaudeCliLoginStatusForTest } from '.
 const INSTANCE = 'batch4g3-fixture';
 const TOKEN = 'batch4g3-loopback-token';
 const ENTRIES = HOST_IPC_FAMILIES['provider-catalog'];
-const PRESETS = [{ id: 'lmstudio', label: 'LM Studio', baseUrl: 'http://127.0.0.1:1234' }];
-const REGISTRY = { schemaVersion: 1, models: [] };
+const PRESETS: ProviderPreset[] = [{ id: 'lmstudio', name: 'LM Studio', runtimes: {} }];
+const REGISTRY: Catalog['modelRegistry'] = { schemaVersion: 1, updatedAt: '2026-01-01', models: [] };
 const DETECTIONS: LocalCliDetection[] = [{ cli: 'codex-cli', providerId: 'openai', installed: true, loggedIn: true, sharedWithCindy: false }];
 
 type Ingress = { dataOwnerId: string | null; ownerGeneration: number };
@@ -60,7 +61,8 @@ async function listen(t: TestContext, server: Server) {
 
 async function fixture(context: TestContext, {
   scanLocalCli = async (): Promise<LocalCliDetection[]> => DETECTIONS,
-}: { scanLocalCli?: () => Promise<LocalCliDetection[]> } = {}) {
+  getPendingClaudeStartupProbe = (): Promise<void> | undefined => undefined,
+}: { scanLocalCli?: () => Promise<LocalCliDetection[]>; getPendingClaudeStartupProbe?: () => Promise<void> | undefined } = {}) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-4g3-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -79,10 +81,10 @@ async function fixture(context: TestContext, {
   };
   const bindings = providerCatalogIpcBindings({
     providerCatalog: {
-      // Synthetic shapes: the route passes them through unchanged.
-      listPresets: () => PRESETS as never,
-      getModelRegistry: () => REGISTRY as never,
+      listPresets: () => PRESETS,
+      getModelRegistry: () => REGISTRY,
       scanLocalCli,
+      getPendingClaudeStartupProbe: () => held ? undefined : getPendingClaudeStartupProbe(),
       isOwnerCurrent,
       isOwnerBoundaryPending: () => false,
     },
@@ -133,6 +135,19 @@ test('provider presets and model registry are served from the Host catalog', { t
   h.assertNoMismatch();
 });
 
+test('the catalog contract requires presets but allows the catalog registry to be absent', () => {
+  const { result } = findHostIpcEntry('maker:provider:presets')!;
+  assert.equal(checkHostIpcValue(result, { presets: PRESETS }), null);
+  assert.match(checkHostIpcValue(result, { modelRegistry: REGISTRY }) ?? '', /presets must be an array/);
+});
+
+test('the route records a result mismatch if a CLI detection loses a required field', { timeout: 10000 }, async t => {
+  const incomplete = { cli: 'codex-cli', providerId: 'openai', installed: true, loggedIn: true };
+  const h = await fixture(t, { scanLocalCli: async () => [incomplete as LocalCliDetection] });
+  await h.invoke('maker:provider:local-cli-scan');
+  assert.ok(h.events.some(event => event.outcome === 'result_mismatch'));
+});
+
 test('local CLI scan returns detections and stays readable during a hold', { timeout: 10000 }, async t => {
   const h = await fixture(t);
   assert.deepEqual(await h.invoke('maker:provider:local-cli-scan'), { detections: DETECTIONS });
@@ -180,9 +195,9 @@ test('a stale binding context is refused before any catalog read', { timeout: 10
  * real (or the isolated) home is touched. `link` makes Cindy's auth.json the CLI's own file, as
  * reconcile does when both sides hold the same account.
  */
-async function realScan(t: TestContext) {
+async function realScan(t: TestContext, getPendingClaudeStartupProbe?: () => Promise<void> | undefined) {
   let profile = '';
-  const h = await fixture(t, { scanLocalCli: () => scanHostLocalCli(hostCindyCodexHome(profile)) });
+  const h = await fixture(t, { scanLocalCli: () => scanHostLocalCli(hostCindyCodexHome(profile)), getPendingClaudeStartupProbe });
   profile = h.profile;
   const binding = path.join(profile, 'native-provider-auth.json');
   const cindyHome = hostCindyCodexHome(profile);
@@ -215,6 +230,29 @@ async function realScan(t: TestContext) {
   };
   return { h, profile, binding, cindyHome, cliHome, otherCliHome, cliAuth, localAuth, link, bind, scan };
 }
+
+test('a cold scan reuses the in-flight Claude startup probe unless the profile is held', { timeout: 10000 }, async t => {
+  const readStarted = Promise.withResolvers<void>();
+  const probe = Promise.withResolvers<void>();
+  t.after(() => probe.resolve());
+  const f = await realScan(t, () => {
+    readStarted.resolve();
+    return probe.promise;
+  });
+  resetClaudeCliLoginStatusForTest();
+  f.bind({ anthropic: 'owner-a' });
+
+  f.h.hold(true);
+  assert.equal((await f.scan())['claude-cli'].loggedIn, false);
+  f.h.hold(false);
+
+  const scan = f.scan();
+  await readStarted.promise;
+  publishClaudeCliLoginStatus({ loggedIn: true });
+  probe.resolve();
+  assert.equal((await scan)['claude-cli'].loggedIn, true);
+  f.h.assertNoMismatch();
+});
 
 test('a local CLI scan during a hold reads a binding left only as a backup without restoring it', { timeout: 10000 }, async t => {
   const f = await realScan(t);
