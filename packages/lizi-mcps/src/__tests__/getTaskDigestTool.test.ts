@@ -23,7 +23,7 @@ function parse(result: { content: Array<{ type: string; text?: string }> }) {
   return { text: block.text, json: JSON.parse(block.text) as Record<string, unknown> };
 }
 
-const longText = '这件任务在等主人确认是否删除旧的数据表并迁移索引'.repeat(30);
+const longText = '这件任务在等用户确认是否删除旧的数据表并迁移索引'.repeat(30);
 const digest: TaskDigestWire = {
   session_id: 'laptop::s-9',
   device: 'MacBook',
@@ -75,6 +75,35 @@ describe('get_task_digest', () => {
   it('leaves a short digest untouched', () => {
     const short = { ...digest, title: '修登录', last_user_ask: '先修登录', last_assistant_line: '好', pending_question: null, error: null, pr_status: null };
     expect(boundTaskDigest(short)).toEqual(short);
+  });
+
+  // 2026-12-02 回归：get_task_digest 保留 current_route.model_group，并在超过 2KB 预算时优先剥离 model_group 而不是裁光正文。
+  it('preserves current_route.model_group when within budget and trims it under extreme pressure', () => {
+    const withGroup: TaskDigestWire = {
+      ...digest,
+      title: '修登录',
+      last_user_ask: '把模型换成专家',
+      last_assistant_line: '已切换',
+      pending_question: null,
+      error: null,
+      pr_status: null,
+      current_route: {
+        ...digest.current_route!,
+        model_group: { id: 'expert', name: '专家' },
+      },
+    };
+    expect(boundTaskDigest(withGroup).current_route?.model_group).toEqual({ id: 'expert', name: '专家' });
+
+    const oversized: TaskDigestWire = {
+      ...withGroup,
+      current_route: {
+        ...digest.current_route!,
+        model_group: { id: 'expert', name: '专'.repeat(600) },
+      },
+    };
+    const bounded = boundTaskDigest(oversized);
+    expect(new TextEncoder().encode(JSON.stringify(bounded)).length).toBeLessThanOrEqual(TASK_DIGEST_MAX_BYTES);
+    expect(bounded.current_route?.model_group).toBeUndefined();
   });
 
   it.each([false, true])('retains the opening and final blocker of a long reply (budget pressure=%s)', async (pressure) => {

@@ -8,7 +8,7 @@
 import { lstatSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import { MemoryError, memoryScopeDirName, resolveMemoryScopeKey } from '@cindy/maker-core';
+import { CORE_MEMORY_INDEX_MAX_BYTES, MemoryError, memoryScopeDirName, readProjectCoreMemoryIndex, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 
 import { botProfileDir, botProfileMemoryDir } from './botProfileFolder.js';
@@ -142,4 +142,87 @@ export async function readTeammateMemory(dirs: string[], filename: string): Prom
     }
   }
   return null;
+}
+
+const BOT_WORKSPACE_RULES_MAX_BYTES = 16 * 1024;
+
+/**
+ * Safely read the teammate's own project rules (`workspace/AGENTS.md`) for sessions running
+ * outside the teammate's workspace (e.g. group project lanes, guest group lanes, plans, delegations).
+ * Refuses symlinks and caps bytes so rules cannot escape Home or bloat prompts.
+ */
+export async function readBotWorkspaceRules(
+  userDataDir: string,
+  botId: string,
+): Promise<string> {
+  try {
+    const workspace = teammateWorkspaceDir(userDataDir, botId);
+    const rulesPath = path.join(workspace, 'AGENTS.md');
+    const st = await fs.lstat(rulesPath);
+    if (!st.isFile() || st.isSymbolicLink()) return '';
+    const raw = (await fs.readFile(rulesPath, 'utf8')).trim();
+    if (!raw) return '';
+    if (Buffer.byteLength(raw, 'utf8') <= BOT_WORKSPACE_RULES_MAX_BYTES) return raw;
+    let acc = '';
+    for (const ch of raw) {
+      if (Buffer.byteLength(acc + ch, 'utf8') > BOT_WORKSPACE_RULES_MAX_BYTES) break;
+      acc += ch;
+    }
+    return acc.trimEnd();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Safely read the teammate's compact core memory (`MEMORY.md`, falling back to a bounded
+ * summary of topic `.md` memory records when `MEMORY.md` has not been curated yet).
+ * Never reads `USER.md` or follows symlinks.
+ */
+export async function readBotCoreMemorySummary(
+  userDataDir: string,
+  botId: string,
+  projectMode: boolean,
+  maxBytes = CORE_MEMORY_INDEX_MAX_BYTES,
+): Promise<string> {
+  try {
+    if (projectMode) {
+      const workspace = teammateWorkspaceDir(userDataDir, botId);
+      const memDir = unlinkedTeammateProjectMemoryDir(workspace);
+      const curated = await readProjectCoreMemoryIndex(memDir, maxBytes);
+      if (curated) return curated;
+    }
+    const dirs = await teammateMemoryDirs(userDataDir, botId, projectMode);
+    const records = await readTeammateMemories(dirs);
+    if (records.length === 0) return '';
+    const memoryMd = records.find((r) => r.filename === 'MEMORY.md');
+    const prioritized = memoryMd ? [memoryMd, ...records.filter((r) => r.filename !== 'MEMORY.md')] : records;
+    const chunks: string[] = [];
+    let used = 0;
+    for (const rec of prioritized) {
+      const text = rec.content.trim();
+      if (!text) continue;
+      const block = rec.filename === 'MEMORY.md' ? text : `### ${rec.filename}\n${text}`;
+      const sep = chunks.length > 0 ? '\n\n' : '';
+      const bytes = Buffer.byteLength(sep + block, 'utf8');
+      if (used + bytes <= maxBytes) {
+        chunks.push(block);
+        used += bytes;
+        continue;
+      }
+      const remaining = maxBytes - used - Buffer.byteLength(sep, 'utf8');
+      if (remaining > 120) {
+        let slice = '';
+        for (const ch of block) {
+          if (Buffer.byteLength(slice + ch, 'utf8') > remaining - 3) break;
+          slice += ch;
+        }
+        if (slice.trim()) chunks.push(`${slice.trimEnd()}…`);
+      }
+      break;
+    }
+    return chunks.join('\n\n').trim();
+  } catch {
+    return '';
+  }
 }

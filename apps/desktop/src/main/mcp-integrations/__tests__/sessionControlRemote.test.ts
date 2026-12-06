@@ -36,6 +36,7 @@ import { runSubscriptionUsageRequest } from '../subscriptionUsageRemote.js';
 
 function createRoundTripFixture(
   runSessionAction: NonNullable<SessionControlServiceDeps['runSessionAction']> = vi.fn(async ({ action }) => ({ ok: true as const, result: { action, done: true } })),
+  extras: Partial<Pick<SessionControlServiceDeps, 'readSessionContextWindow' | 'commitSessionContextWindowBudget' | 'detachSessionModelGroup'>> = {},
 ) {
   let queue: AgentInputQueuedMessage[] = [];
   let runtimeGeneration = 3;
@@ -154,6 +155,8 @@ function createRoundTripFixture(
       return target;
     },
     createId: () => 'generated-id',
+    detachSessionModelGroup: async () => false, readSessionContextWindow: async () => null, commitSessionContextWindowBudget: async () => undefined,
+    ...extras,
   };
   const controlService = createSessionControlService(serviceDeps);
   const handlers = new Map<string, (event: unknown, value: unknown) => Promise<unknown>>();
@@ -183,6 +186,13 @@ function createRoundTripFixture(
     steerQueuedMessage: (params) => controlService.steerQueuedMessage(params),
     moveQueuedMessage: (params) => controlService.moveQueuedMessage(params),
     holdQueuedMessage: (params) => controlService.holdQueuedMessage(params),
+    ...(extras.readSessionContextWindow && extras.commitSessionContextWindowBudget
+      ? {
+          getSessionContextWindow: (params: { targetSessionId: string }) => controlService.getSessionContextWindow(params),
+          setSessionContextWindow: (params: Parameters<typeof controlService.setSessionContextWindow>[0]) => controlService.setSessionContextWindow(params),
+        }
+      : {}),
+    ...(extras.detachSessionModelGroup ? { supportsModelGroupDetach: true } : {}),
   };
 
   registerSessionHandoffHandlers(
@@ -472,6 +482,122 @@ describe('createRemoteSessionControl', () => {
       ok: false,
       errorCode: 'HOST_NOT_READY',
     });
+  });
+
+  // 2026-12-06：任务窗口档位与「退出智能路由」走真实收发两端；旧端缺能力位时不发写入。
+  it('reads and changes a remote task context window and leaves smart routing across real transport ends', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      let budget: number | null = null;
+      const commit = vi.fn(async ({ budget: next, beforeMutation }: { sessionId: string; budget: number | null; beforeMutation: () => Promise<void> }) => {
+        await beforeMutation();
+        budget = next;
+      });
+      const detach = vi.fn(async (_sessionId: string, guard: () => Promise<void>) => { await guard(); return true; });
+      const f = createRoundTripFixture(undefined, {
+        readSessionContextWindow: async () => ({
+          agent: 'claude-code', providerId: 'anthropic', modelId: 'claude-opus-4-6', compactionPercent: 80,
+          bounds: {
+            providerId: 'anthropic', defaultWindow: 400_000, maxWindow: 1_000_000, modelLimit: null,
+            budget, budgetCustomized: budget !== null,
+            defaultEffectiveWindow: 400_000, maxEffectiveWindow: 1_000_000, effectiveWindowsReported: true,
+          },
+        }),
+        commitSessionContextWindowBudget: commit,
+        detachSessionModelGroup: detach,
+      });
+      expect(await f.remote.getSessionContextWindow('studio-1', 'studio-task')).toMatchObject({
+        ok: true,
+        contextWindow: { currentWindow: 400_000, maxWindow: 1_000_000, options: [{ tokens: 400_000 }, { tokens: 700_000 }, { tokens: 1_000_000 }] },
+      });
+      expect(await f.remote.setSessionContextWindow({ deviceId: 'studio-1', sessionId: 'studio-task', window: 700_000 }))
+        .toMatchObject({ ok: true, changed: true, contextWindow: { currentWindow: 700_000, customized: true } });
+      expect(commit).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'studio-task', budget: 700_000 }));
+      expect(await f.remote.setSessionContextWindow({ deviceId: 'studio-1', sessionId: 'studio-task', window: 5_000_000 }))
+        .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(commit).toHaveBeenCalledTimes(1);
+
+      expect(await f.remote.setSessionRuntime({
+        deviceId: 'studio-1', sessionId: 'studio-task', expectedGeneration: 3, patch: { modelGroup: null },
+      })).toMatchObject({ ok: true, status: 'applied', detached: true });
+      expect(detach).toHaveBeenCalledWith('studio-task', expect.any(Function));
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('does not send context-window or detach writes to a peer without the capability bits', async () => {
+    const oldInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, sessionControlVersion: 1, sessionControlModelGroup: 1 } };
+      }
+      throw new Error('old peer should not receive the request');
+    });
+    const oldRemote = createRemoteSessionControl({
+      captureAccess: () => () => {},
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: oldInvoke,
+    });
+    expect(await oldRemote.getSessionContextWindow('old-mac', 's1')).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(await oldRemote.setSessionContextWindow({ deviceId: 'old-mac', sessionId: 's1', window: 'max' }))
+      .toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(await oldRemote.setSessionRuntime({ deviceId: 'old-mac', sessionId: 's1', expectedGeneration: 3, patch: { modelGroup: null } }))
+      .toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(oldInvoke.mock.calls.every(([, , args]) => (args[0] as { action?: string }).action === 'task-action-capability')).toBe(true);
+  });
+
+  // 2026-12-02 回归：跨电脑 set_session_runtime(model_group) 由 sessionControlModelGroup: 1 能力位门控，
+  // 旧端缺该能力位时直接返回 REMOTE_UNSUPPORTED，不发送写入也不静默降级。
+  it('gates remote set_session_runtime(modelGroup) on sessionControlModelGroup capability', async () => {
+    const oldInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, sessionControlVersion: 1 } };
+      }
+      throw new Error('old peer should not receive set-runtime');
+    });
+    const oldRemote = createRemoteSessionControl({
+      captureAccess: () => () => {},
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: oldInvoke,
+    });
+    expect(await oldRemote.setSessionRuntime({
+      deviceId: 'old-mac',
+      sessionId: 's1',
+      expectedGeneration: 3,
+      patch: { modelGroup: 'expert' },
+    })).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(oldInvoke).toHaveBeenCalledTimes(1);
+
+    const newInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const req = args[0] as { action?: string; patch?: { modelGroup?: string } };
+      if (req.action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, sessionControlVersion: 1, sessionControlModelGroup: 1 } };
+      }
+      expect(req.patch).toMatchObject({ modelGroup: 'expert', effort: 'high' });
+      return {
+        ok: true,
+        result: {
+          ok: true,
+          status: 'applied',
+          generation: 4,
+          modelGroup: 'expert',
+          effectiveProfile: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic', effort: 'high', fastMode: false },
+          pendingMutation: null,
+        },
+      };
+    });
+    const newRemote = createRemoteSessionControl({
+      captureAccess: () => () => {},
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: newInvoke,
+    });
+    expect(await newRemote.setSessionRuntime({
+      deviceId: 'new-mac',
+      sessionId: 's1',
+      expectedGeneration: 3,
+      patch: { modelGroup: 'expert', effort: 'high' },
+    })).toMatchObject({ ok: true, status: 'applied', generation: 4, modelGroup: 'expert' });
+    expect(newInvoke).toHaveBeenCalledTimes(2);
   });
 });
 

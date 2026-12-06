@@ -3,6 +3,7 @@ import type { JSONContent } from '@tiptap/core';
 
 import type { AttachedFile } from '@/lib/fileTypes';
 import type { BrowserCommentDraftItem } from '@/lib/browserComments';
+import { createComposerDraftSaveScheduler } from '@/lib/composerDraftSaveScheduler';
 import {
   appendBrowserCommentToDraft,
   appendQuoteToDraft,
@@ -12,6 +13,7 @@ import {
   discardDraft,
   discardDraftTree,
   draftHasContent,
+  flushComposerDraftPersistence,
   getAllDraftAttachmentUrls,
   getDraft,
   getDraftPresence,
@@ -34,6 +36,7 @@ import {
   tiptapDocHasContent,
   type ComposerDraft,
 } from '@/lib/composerDraftStore';
+import { removePersistedComposerDraft } from '@/lib/composerDraftPersistence';
 import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 
 const emptyDoc: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] };
@@ -1119,6 +1122,295 @@ describe('quickStartTextToTiptapDoc', () => {
     expect(textNodes.length).toBeGreaterThanOrEqual(2);
     for (const tn of textNodes) {
       expect(tn.marks).toEqual(expect.arrayContaining([{ type: 'quickStartPill' }]));
+    }
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：saveDraft / clearDraft / flushComposerDraftPersistence 写入，
+//   重新加载模块后 setComposerDraftOwner 读回；用户看到的是重启后输入框文字和侧栏草稿标记。
+// - 依据：2026-12-05 用户确认桌面端任务输入框文字跨重启保留（对齐手机端，只存文字）。
+// - 现有覆盖缺口：此前草稿只在内存，没有任何跨重启的读写路径。
+// - 最小失败输入：保存一条文字后重新加载模块；发送后清空再重新加载；未到防抖就关窗。
+// - tier：unit（内存版 localStorage + 假计时器，不触碰真实磁盘）。
+describe('restart persistence (text only)', () => {
+  class MemoryStorage implements Storage {
+    private readonly map = new Map<string, string>();
+    /** Every mutation, as another window's `storage` event reports it. */
+    readonly changes: Array<{ key: string; oldValue: string | null; newValue: string | null }> = [];
+    get length() { return this.map.size; }
+    clear() { this.map.clear(); }
+    getItem(key: string) { return this.map.get(key) ?? null; }
+    key(index: number) { return [...this.map.keys()][index] ?? null; }
+    removeItem(key: string) {
+      if (!this.map.has(key)) return;
+      this.changes.push({ key, oldValue: this.getItem(key), newValue: null });
+      this.map.delete(key);
+    }
+    setItem(key: string, value: string) {
+      this.changes.push({ key, oldValue: this.getItem(key), newValue: String(value) });
+      this.map.set(key, String(value));
+    }
+  }
+
+  async function restart() {
+    // reset-modules: composerDraftStore 的内存草稿表与已读回账号集合（模拟应用重启）
+    vi.resetModules();
+    return import('@/lib/composerDraftStore');
+  }
+
+  function captureStorageEvents() {
+    const handlers: Array<(event: StorageEvent) => void> = [];
+    vi.stubGlobal('addEventListener', (type: string, handler: (event: StorageEvent) => void) => {
+      if (type === 'storage') handlers.push(handler);
+    });
+    return (key: string, newValue: string | null, oldValue: string | null = null) => {
+      for (const handler of handlers) handler({ key, oldValue, newValue } as StorageEvent);
+    };
+  }
+
+  /** Run `write` as another window: deliver the `storage` events it causes to this window. */
+  function asOtherWindow(storage: MemoryStorage, dispatchStorage: ReturnType<typeof captureStorageEvents>, write: () => void) {
+    const from = storage.changes.length;
+    write();
+    for (const { key, oldValue, newValue } of storage.changes.slice(from)) dispatchStorage(key, newValue, oldValue);
+  }
+
+  it('restores task text for the same account only, without attachments or scoped composers', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('localStorage', new MemoryStorage());
+    try {
+      setComposerDraftOwner('persist-alice');
+      saveDraft('persist-task', draft({
+        text: plainTextToTiptapDoc('unsent words'),
+        attachments: [attachment('photo')],
+      }), { silent: true });
+      saveDraft('bot-group:g1', draft({ text: plainTextToTiptapDoc('group words') }), { silent: true });
+      vi.advanceTimersByTime(400);
+
+      const fresh = await restart();
+      fresh.setComposerDraftOwner('persist-bob');
+      expect(fresh.getDraft('persist-task')).toBeUndefined();
+      fresh.setComposerDraftOwner('persist-alice');
+      expect(fresh.getDraft('persist-task')).toEqual({
+        text: plainTextToTiptapDoc('unsent words'),
+        attachments: [],
+      });
+      expect(fresh.getDraftPresence('persist-task')).toBe(true);
+      expect(fresh.getDraft('bot-group:g1')).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('forgets text after send, and flushes a pending edit when the window closes', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('localStorage', new MemoryStorage());
+    try {
+      setComposerDraftOwner('persist-carol');
+      saveDraft('sent-task', draft({ text: plainTextToTiptapDoc('sent') }), { silent: true });
+      vi.advanceTimersByTime(400);
+      clearDraft('sent-task');
+      saveDraft('closing-task', draft({ text: plainTextToTiptapDoc('typed just now') }), { silent: true });
+      flushComposerDraftPersistence();
+
+      const fresh = await restart();
+      fresh.setComposerDraftOwner('persist-carol');
+      expect(fresh.getDraft('sent-task')).toBeUndefined();
+      expect(fresh.getDraft('closing-task')?.text).toEqual(plainTextToTiptapDoc('typed just now'));
+      // A restored draft cleared later must also turn the sidebar marker off.
+      fresh.clearDraft('closing-task');
+      expect(fresh.getDraftPresence('closing-task')).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  // 测试价值:同一任务在两个窗口(主窗口 + 拖出的任务窗口)里,localStorage 共享而
+  // 内存草稿表各自一份。最小失败输入:旧窗口读回 "old" 后,另一个窗口已写入 "new"
+  // (或已发送删除),旧窗口切走任务时的卸载快照不得把 "old" 写回磁盘,并应跟随
+  // 另一个窗口的写入/删除更新自己的草稿。
+  it.each(['old', null])('keeps newer persisted text instead of saving an unchanged %s snapshot', async (previousText) => {
+    vi.useFakeTimers();
+    const storage = new MemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const dispatchStorage = captureStorageEvents();
+    try {
+      const diskKey = 'cindy.composerDraft.v1:owner:persist-erin:shared-task';
+      const stored = (text: string) => JSON.stringify({ v: 1, text: plainTextToTiptapDoc(text), updatedAt: Date.now() });
+      if (previousText !== null) storage.setItem(diskKey, stored(previousText));
+      const staleWindow = await restart();
+      staleWindow.setComposerDraftOwner('persist-erin');
+      const snapshot = staleWindow.getDraft('shared-task')?.text ?? null;
+
+      // The other window saved newer text; this window never edited, it only
+      // snapshots its editor on unmount / task switch.
+      const externalValue = stored('new');
+      storage.setItem(diskKey, externalValue);
+      staleWindow.saveDraft('shared-task', draft({ text: snapshot }), { silent: true });
+      vi.advanceTimersByTime(400);
+      staleWindow.flushComposerDraftPersistence();
+      expect(JSON.parse(storage.getItem(diskKey)!).text).toEqual(plainTextToTiptapDoc('new'));
+
+      const localText = plainTextToTiptapDoc('latest local edit');
+      staleWindow.saveDraft('shared-task', draft({ text: localText }), { silent: true });
+      staleWindow.flushComposerDraftPersistence();
+      dispatchStorage(diskKey, externalValue);
+      expect(staleWindow.getDraft('shared-task')?.text).toEqual(localText);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('mirrors external writes and sends while unchanged local snapshots await persistence', async () => {
+    vi.useFakeTimers();
+    const storage = new MemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const dispatchStorage = captureStorageEvents();
+    try {
+      const diskKey = 'cindy.composerDraft.v1:owner:persist-finn:shared-task';
+      const otherWindowWrites = (newValue: string | null) => asOtherWindow(storage, dispatchStorage, () => {
+        if (newValue === null) removePersistedComposerDraft('owner:persist-finn:shared-task');
+        else storage.setItem(diskKey, newValue);
+      });
+      storage.setItem(diskKey, JSON.stringify({ v: 1, text: plainTextToTiptapDoc('old'), updatedAt: Date.now() }));
+      const thisWindow = await restart();
+      thisWindow.setComposerDraftOwner('persist-finn');
+      const onExternalWrite = vi.fn();
+      const unsubscribe = thisWindow.subscribeDraft('shared-task', onExternalWrite);
+      const snapshot = () => thisWindow.saveDraft('shared-task', draft({
+        text: thisWindow.getDraft('shared-task')?.text ?? null,
+      }), { silent: true });
+
+      snapshot();
+      otherWindowWrites(JSON.stringify({ v: 1, text: plainTextToTiptapDoc('new'), updatedAt: Date.now() }));
+      expect(thisWindow.getDraft('shared-task')?.text).toEqual(plainTextToTiptapDoc('new'));
+      expect(onExternalWrite).toHaveBeenCalledTimes(1);
+
+      snapshot();
+      otherWindowWrites(null);
+      expect(thisWindow.getDraftPresence('shared-task')).toBe(false);
+      expect(onExternalWrite).toHaveBeenCalledTimes(2);
+      snapshot();
+      thisWindow.flushComposerDraftPersistence();
+      expect(storage.getItem(diskKey)).toBeNull();
+      unsubscribe();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it.each(['write', 'delete'] as const)('preserves pending editor input during an external %s', async (operation) => {
+    vi.useFakeTimers();
+    const storage = new MemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const dispatchStorage = captureStorageEvents();
+    try {
+      const diskKey = 'cindy.composerDraft.v1:owner:persist-gray:shared-task';
+      const stored = (text: string) => JSON.stringify({ v: 1, text: plainTextToTiptapDoc(text), updatedAt: Date.now() });
+      storage.setItem(diskKey, stored('old'));
+      const thisWindow = await restart();
+      thisWindow.setComposerDraftOwner('persist-gray');
+      const scheduler = createComposerDraftSaveScheduler({
+        setTimer: (callback, delay) => Number(setTimeout(callback, delay)),
+        clearTimer: clearTimeout,
+      });
+      const unregister = thisWindow.registerDraftFlush('shared-task', scheduler.flush);
+      const localText = plainTextToTiptapDoc('local typing');
+      let editorText: JSONContent | null = localText;
+      const unsubscribe = thisWindow.subscribeDraft('shared-task', () => {
+        editorText = thisWindow.getDraft('shared-task')?.text ?? null;
+      });
+      scheduler.schedule(() => thisWindow.saveDraft('shared-task', draft({ text: editorText }), { silent: true }));
+
+      asOtherWindow(storage, dispatchStorage, () => {
+        if (operation === 'delete') removePersistedComposerDraft('owner:persist-gray:shared-task');
+        else storage.setItem(diskKey, stored('external text'));
+      });
+
+      expect(editorText).toEqual(localText);
+      vi.advanceTimersByTime(400);
+      expect(JSON.parse(storage.getItem(diskKey)!).text).toEqual(localText);
+      unsubscribe();
+      unregister();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  // 测试价值:另一个窗口打开时读回会淘汰过期或超出条数上限的磁盘条目,这些删除也会以
+  // storage 事件到达本窗口;本窗口内存和输入框里仍未发送的草稿不得因此被清空。
+  // 最小失败输入:本窗口读回 "still unsent" 且未再改动(不会重新写盘),另一个窗口在它
+  // 过期后、或在它成为超出上限的最旧一条后打开。
+  it.each(['expired', 'over the cap'] as const)('keeps a mirrored draft when another window evicts it as %s', async (reason) => {
+    vi.useFakeTimers();
+    const storage = new MemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const dispatchStorage = captureStorageEvents();
+    try {
+      const prefix = 'cindy.composerDraft.v1:owner:persist-hana:';
+      const stored = (text: string, updatedAt: number) => JSON.stringify({ v: 1, text: plainTextToTiptapDoc(text), updatedAt });
+      const now = Date.now();
+      storage.setItem(`${prefix}kept-task`, stored('still unsent', now - 60_000));
+      if (reason === 'over the cap') {
+        for (let index = 1; index < 200; index += 1) storage.setItem(`${prefix}task-${index}`, stored('other', now));
+      }
+      const thisWindow = await restart();
+      thisWindow.setComposerDraftOwner('persist-hana');
+      const onEditorReset = vi.fn();
+      const unsubscribe = thisWindow.subscribeDraft('kept-task', onEditorReset);
+
+      if (reason === 'expired') vi.setSystemTime(now + 31 * 24 * 60 * 60 * 1000);
+      else storage.setItem(`${prefix}task-200`, stored('newest', now));
+      vi.stubGlobal('addEventListener', () => {});
+      const otherWindow = await restart();
+      asOtherWindow(storage, dispatchStorage, () => otherWindow.setComposerDraftOwner('persist-hana'));
+
+      expect(storage.getItem(`${prefix}kept-task`)).toBeNull();
+      expect(thisWindow.getDraft('kept-task')?.text).toEqual(plainTextToTiptapDoc('still unsent'));
+      expect(thisWindow.getDraftPresence('kept-task')).toBe(true);
+      expect(onEditorReset).not.toHaveBeenCalled();
+
+      // A window still holding the evicted draft sends it: this window must follow the clear.
+      asOtherWindow(storage, dispatchStorage, () => removePersistedComposerDraft('owner:persist-hana:kept-task'));
+      expect(thisWindow.getDraft('kept-task')?.text ?? null).toBeNull();
+      expect(thisWindow.getDraftPresence('kept-task')).toBe(false);
+      expect(storage.getItem(`${prefix}kept-task`)).toBeNull();
+      unsubscribe();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('drops entries untouched for longer than the retention window', async () => {
+    const storage = new MemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    try {
+      const key = 'cindy.composerDraft.v1:owner:persist-dave:old-task';
+      storage.setItem(key, JSON.stringify({
+        v: 1,
+        text: plainTextToTiptapDoc('old'),
+        updatedAt: Date.now() - 31 * 24 * 60 * 60 * 1000,
+      }));
+      const fresh = await restart();
+      fresh.setComposerDraftOwner('persist-dave');
+      expect(fresh.getDraft('old-task')).toBeUndefined();
+      expect(storage.getItem(key)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      setComposerDraftOwner(null);
     }
   });
 });

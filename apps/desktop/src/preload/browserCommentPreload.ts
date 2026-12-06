@@ -25,6 +25,7 @@
 
 import { ipcRenderer } from 'electron';
 import { installHtmlPreviewFit } from './fitHtmlPreview';
+import { installGuestSwipeNavigation } from './guestSwipeNavigation';
 
 import {
   BROWSER_COMMENT_CANCEL_PENDING_CHANNEL,
@@ -1172,3 +1173,4 @@ ipcRenderer.on(BROWSER_COMMENT_DESIGN_RESET_CHANNEL, () => {
 });
 
 installHtmlPreviewFit();
+installGuestSwipeNavigation({ isDisabled: () => state !== null });

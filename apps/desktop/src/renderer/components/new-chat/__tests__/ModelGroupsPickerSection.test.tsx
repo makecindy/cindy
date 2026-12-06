@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-// 2026-11-13 主人试用反馈：模式不能收藏、也不在「全部」里。现在「全部」整段列出模式，行尾 ☆ 收藏后出现在「收藏」，
+// 2026-11-13 产品试用反馈：模式不能收藏、也不在「全部」里。现在「全部」整段列出模式，行尾 ☆ 收藏后出现在「收藏」，
 // 点 ☆ 只收藏不选中。真实入口：ModelGroupsPickerSection + 本机收藏存储(localStorage)。Tier: unit。
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -78,6 +78,27 @@ describe('ModelGroupsPickerSection', () => {
     await act(async () => { fireEvent.click(screen.getByText('Dev')); });
     expect(onPicked).toHaveBeenCalledTimes(1);
     view.unmount();
+  });
+
+  // 2026-12-02 回归：自定义路由 note 在选择器行内展示，且输入 note 关键词时可匹配到对应路由。
+  it('displays route note and matches search queries against note text', () => {
+    const notedConfig = {
+      routes: [
+        { id: 'expert', name: '专家', note: '复杂架构设计与疑难排障', strategy: 'expiring', candidates: [] },
+        { id: 'worker', name: '苦工', note: '批量改写和日常杂活', strategy: 'order', candidates: [] },
+      ],
+    } as unknown as ModelGroupsConfig;
+    const picker = { config: notedConfig, active: null, onSelect: vi.fn() };
+
+    const all = render(<ModelGroupsPickerSection picker={picker} query="" onPicked={vi.fn()} variant="all" />);
+    const notes = Array.from(all.container.querySelectorAll('[data-model-group-note]')).map((el) => el.textContent);
+    expect(notes).toEqual(['复杂架构设计与疑难排障', '批量改写和日常杂活']);
+    all.unmount();
+
+    const filtered = render(<ModelGroupsPickerSection picker={picker} query="疑难排障" onPicked={vi.fn()} variant="all" />);
+    expect(screen.getByText('专家')).toBeTruthy();
+    expect(screen.queryByText('苦工')).toBeNull();
+    filtered.unmount();
   });
 
   // PR #15216: the mounted managed picker must not detach during an async route choice,

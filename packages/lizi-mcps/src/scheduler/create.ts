@@ -143,7 +143,7 @@ export function registerScheduleCreateTool(
         .min(1)
         .max(64)
         .optional()
-        .describe('可选：用户的模型组(模式) id，取 schedule_list_models 返回的 modelGroups[].id。设了时每次新建任务（含带 sessions.dispatch 的脚本自动化新建任务）按模式的规则选一个来源并持续托管(发到已有任务时按那个任务自己的模式)；同时传的 model / providerId 是模式里都用不了时沿用的模型。用户要求「用某个模式」时才设'),
+        .describe('可选：自定义路由 / 模型组 id，取 schedule_list_models 返回的 customRoutes[].id（或 mergedProviderRoutes[].id）。当用户提及路由名/用途或未指定具体模型且存在匹配的自定义路由时，优先按 customRoutes[].name 与 note 选用；设了时每次新建任务（含带 sessions.dispatch 的脚本自动化新建任务）按路由规则选源并持续托管（发到已有任务时按那个任务自己的模式）；同时传的 model / providerId 是路由里都用不了时沿用的模型。'),
       workingDir: z
         .string()
         .optional()
@@ -263,7 +263,7 @@ export function registerScheduleCreateTool(
       const { bindToCurrentSession, dedicatedSession, device, ...rest } = args as Omit<CreateScheduleInput, 'notify'> & {
         notify?: Partial<CreateScheduleInput['notify']>;
         bindToCurrentSession?: boolean;
-        dedicatedSession?: Omit<DedicatedScheduleSessionRequest, 'sourceSessionId'> & {
+        dedicatedSession?: Pick<DedicatedScheduleSessionRequest, 'title' | 'useWorktree' | 'workingDir' | 'baseRef'> & {
           sourceSessionId?: string;
         };
         device?: string;
@@ -414,16 +414,34 @@ export function registerScheduleCreateTool(
               '[UNSUPPORTED_CAPABILITY] 当前运行环境不支持 schedule_create 的 dedicatedSession',
             );
           }
+          const scheduleModelGroup = input.modelGroup?.trim() || undefined;
+          const scheduleModelRoute = scheduleModelGroup
+            ? {
+                ...(input.modelAgentKind
+                  ? { agentKind: input.modelAgentKind }
+                  : input.agentKind
+                    ? { agentKind: input.agentKind }
+                    : {}),
+                ...(input.model?.trim() ? { model: input.model.trim() } : {}),
+                ...(input.providerId?.trim() ? { providerId: input.providerId.trim() } : {}),
+                ...(input.effort ? { effort: input.effort } : {}),
+                ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
+                ...(input.modelAgentDeviceId !== undefined ? { agentDeviceId: input.modelAgentDeviceId } : {}),
+                ...(input.primaryHostKey?.trim() ? { localOnly: true } : {}),
+              }
+            : undefined;
           provisioned = await deps.provisionDedicatedSession({
             sourceSessionId,
             title: dedicatedSession.title?.trim() || input.name,
             useWorktree: dedicatedSession.useWorktree ?? 'auto',
             ...(dedicatedSession.workingDir ? { workingDir: dedicatedSession.workingDir } : {}),
             ...(dedicatedSession.baseRef ? { baseRef: dedicatedSession.baseRef } : {}),
+            ...(scheduleModelGroup ? { modelGroup: scheduleModelGroup, modelRoute: scheduleModelRoute } : {}),
           });
           const { workingDir: _ignoredDir, ...withoutDir } = input;
           input = { ...withoutDir, useWorktree: false, targetSessionId: provisioned.sessionId };
         }
+        const authorizeDelivery = getSessionContext ? deps.captureFeishuDeliveryOwner?.(getSessionContext()) : undefined;
         let created;
         try {
           if (input.preRunHook?.command?.trim()) {
@@ -448,6 +466,7 @@ export function registerScheduleCreateTool(
         if (provisioned?.commit) {
           await provisioned.commit();
         }
+        await authorizeDelivery?.(created);
         const withWarning = await attachMultiPrSessionWarning(scheduler, created);
         if (!provisioned) return withWarning;
         return {

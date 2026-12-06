@@ -1,6 +1,21 @@
 import path from 'node:path';
-import type { VoiceCallLiveQueueItem, VoiceCallLiveSessionState } from '@cindy/maker-core';
-import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import {
+  inlineUntrusted,
+  type VoiceCallLiveQueueItem,
+  type VoiceCallLiveSessionState,
+  type VoiceCallPendingInteractionSummary,
+} from '@cindy/maker-core';
+import {
+  askQuestionOptions,
+  describePermissionAction,
+  isAnsweredAsyncQuestionClientId,
+  normalizeAskQuestions,
+  parseMcpToolName,
+  permissionInput,
+  permissionToolName,
+  type InteractionRequestLike,
+} from '@cindy/maker-shared/interaction';
+import { scrubToolLoopEvidence } from '../maker-host/tool-loop-reviewer.js';
 import {
   isTeammateOwnInboxTask,
   taskInboxSection,
@@ -48,6 +63,7 @@ export const VOICE_VISIBLE_SESSIONS_SQL = `SELECT
   s.snoozed_at AS snoozedAt,
   s.user_send_at AS userSendAt,
   s.last_activity_at AS lastActivityAt,
+  s.inbox_handled_at AS inboxHandledAt,
   s.active_turn_started_at AS activeTurnStartedAt,
   s.last_turn_ended_at AS lastTurnEndedAt,
   s.cleared_at AS clearedAt,
@@ -90,6 +106,7 @@ export type VoiceVisibleSessionRow = {
   snoozedAt: number | null;
   userSendAt: number | null;
   lastActivityAt: number | null;
+  inboxHandledAt: number | null;
   activeTurnStartedAt: number | null;
   lastTurnEndedAt: number | null;
   clearedAt: number | null;
@@ -192,7 +209,161 @@ export interface VoiceSessionControllerDeps {
   ): (sessionId: string) => Promise<SessionActivitySnapshot>;
   getVisibleSessionTarget?(sessionId: string): Promise<{ id: string; title: string | null } | null>;
   openSessionWindow?(sessionId: string): void;
+  /** Optional redacted summary of the first blocking pending interaction in a session. */
+  getPendingInteractionSummary?(sessionId: string): VoiceCallPendingInteractionSummary | null;
+  subscribeActivity?: VoiceSessionController['subscribeActivity'];
   now?(): number;
+}
+
+const HOME_PATH_PREFIX_RE =
+  /(?:\/(?:Users|home)\/[^/\s"'`<>|;]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`<>|;]+)/g;
+
+function scrubVoiceSummaryText(raw: string): string {
+  // Scrub full un-truncated string FIRST (URL userinfo, CLI flags, vendor tokens,
+  // PEM blocks, headers, high-entropy fallback), then strip home path prefixes.
+  return scrubToolLoopEvidence(raw).replace(HOME_PATH_PREFIX_RE, '~');
+}
+
+function readRawString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function extractSafeBasenames(input: Record<string, unknown>): string[] {
+  const names: string[] = [];
+  const pushPath = (raw: unknown) => {
+    const p = readRawString(raw);
+    if (!p) return;
+    const base = path.basename(p.replace(/\\/g, '/'));
+    if (base && !names.includes(base)) names.push(base);
+  };
+  pushPath(input.file_path ?? input.path ?? input.notebook_path);
+  if (Array.isArray(input.changes)) {
+    for (const change of input.changes.slice(0, 4)) {
+      if (typeof change === 'string') pushPath(change);
+      else if (change && typeof change === 'object') {
+        pushPath((change as Record<string, unknown>).path);
+      }
+    }
+  } else if (input.changes && typeof input.changes === 'object') {
+    for (const key of Object.keys(input.changes as Record<string, unknown>).slice(0, 4)) {
+      pushPath(key);
+    }
+  }
+  return names.slice(0, 4);
+}
+
+function extractSafeBrowserSummary(input: Record<string, unknown>): string {
+  const inner =
+    input.name === 'browser' && input.args && typeof input.args === 'object'
+      ? (input.args as Record<string, unknown>)
+      : input;
+  const action = readRawString(inner.action) || 'browser action';
+  const rawUrl = readRawString(inner.url);
+  if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return `browser ${action} (${parsed.hostname})`;
+      }
+    } catch {
+      /* Ignore malformed URLs; never expose raw string. */
+    }
+  }
+  // Never forward typed text, form values, cookies, or raw selectors to voice providers.
+  return `browser ${action}`;
+}
+
+/**
+ * Project a pending interaction into a least-privilege, scrubbed summary safe
+ * to send to external realtime voice providers:
+ * - Scrubs full strings BEFORE any truncation (`scrubToolLoopEvidence`)
+ * - Never forwards shell commands, raw file diffs, browser typed text, raw MCP/plugin arg values,
+ *   or full local home paths/cwd annotations.
+ */
+export function summarizeInteractionRequestForVoice(
+  request: InteractionRequestLike & {
+    title?: unknown;
+    message?: unknown;
+    summary?: unknown;
+  },
+): VoiceCallPendingInteractionSummary | null {
+  const requestId =
+    typeof request.requestId === 'string' && request.requestId.trim()
+      ? inlineUntrusted(request.requestId, 80)
+      : '';
+  if (!requestId) return null;
+
+  if (request.kind === 'permission') {
+    const toolName = permissionToolName(request);
+    const input = permissionInput(request);
+    const action = describePermissionAction(toolName, input);
+    let rawSummary: string;
+    if (action.kind === 'command') {
+      rawSummary = 'command execution approval';
+    } else if (action.kind === 'file-read' || action.kind === 'file-write') {
+      const files = extractSafeBasenames(input);
+      const verb = action.kind === 'file-read' ? 'read file' : 'edit file';
+      rawSummary = files.length
+        ? `${verb}: ${scrubVoiceSummaryText(files.join(', '))}`
+        : `${verb} approval`;
+    } else if (action.kind === 'browser') {
+      rawSummary = scrubVoiceSummaryText(extractSafeBrowserSummary(input));
+    } else if (action.kind === 'plugin') {
+      const innerTool =
+        readRawString(input.tool) === 'call_tool' && input.args && typeof input.args === 'object'
+          ? readRawString((input.args as Record<string, unknown>).name) || readRawString(input.tool)
+          : readRawString(input.tool) || 'action';
+      const subject = action.subject || readRawString(input.ghost_id) || 'plugin';
+      rawSummary = scrubVoiceSummaryText(`${subject} · ${innerTool}`);
+    } else if (action.kind === 'mcp') {
+      // Only the call_tool dispatcher names its inner tool in `input.name`; elsewhere it is an argument.
+      const mcpTool = parseMcpToolName(toolName)?.tool ?? toolName;
+      const innerTool = mcpTool === 'call_tool' ? readRawString(input.name) || mcpTool : mcpTool;
+      rawSummary = scrubVoiceSummaryText(
+        action.subject ? `${action.subject} · ${innerTool}` : innerTool,
+      );
+    } else {
+      rawSummary = scrubVoiceSummaryText(
+        toolName ? `tool permission: ${toolName}` : 'tool permission approval',
+      );
+    }
+    const summary = inlineUntrusted(rawSummary, 160);
+    if (!summary) return null;
+    return { requestId, kind: 'permission', summary };
+  }
+
+  if (request.kind === 'ask_user_question') {
+    if (request.delivery === 'async') return null;
+    const questions = normalizeAskQuestions(request.questions);
+    const first = questions[0];
+    if (!first) return null;
+    const summary = inlineUntrusted(scrubVoiceSummaryText(first.question), 160);
+    if (!summary) return null;
+    const options = askQuestionOptions(first)
+      .map((choice) => inlineUntrusted(scrubVoiceSummaryText(choice.label), 40))
+      .filter(Boolean)
+      .slice(0, 4);
+    return {
+      requestId,
+      kind: 'question',
+      summary,
+      ...(options.length > 0 ? { options } : {}),
+    };
+  }
+
+  const fallbackText =
+    typeof request.summary === 'string' && request.summary.trim()
+      ? request.summary
+      : typeof request.title === 'string' && request.title.trim()
+        ? request.title
+        : typeof request.message === 'string' && request.message.trim()
+          ? request.message
+          : typeof request.kind === 'string' && request.kind.trim()
+            ? request.kind
+            : '';
+  const summary = inlineUntrusted(scrubVoiceSummaryText(fallbackText), 160);
+  if (!summary) return null;
+  return { requestId, kind: 'confirm', summary };
 }
 
 function isHiddenOrInternalQueueItem(item: AgentInputQueuedMessage): boolean {
@@ -282,6 +453,7 @@ export function createVoiceSessionController(
     );
 
   return {
+    subscribeActivity: deps.subscribeActivity,
     async getState(targetSessionId): Promise<VoiceCallLiveSessionState | null> {
       try {
         await deps.ensureQueueRestored(targetSessionId).catch(() => undefined);
@@ -320,11 +492,16 @@ export function createVoiceSessionController(
             editable: raw ? authorizeVoiceQueueItem(raw, 'update').ok : false,
           });
         }
+        const pendingInteraction =
+          pendingInteractionCount > 0
+            ? (deps.getPendingInteractionSummary?.(targetSessionId) ?? null)
+            : null;
         return {
           phase,
           activeTurnRunning,
           currentActionSummary: activity.currentActionSummary ?? null,
           pendingInteractionCount,
+          ...(pendingInteraction ? { pendingInteraction } : {}),
           canSteer: canSteerLive(targetSessionId, live),
           canStop: Boolean(
             turnRunning && !live?.remoteHostId && live?.capabilities.abort?.supported !== false,
@@ -503,6 +680,22 @@ export function createVoiceSessionController(
       }
       if (res.status === 'no-active-turn') {
         return { ok: true, status: 'no_active_turn' };
+      }
+      if (res.status === 'waiting-for-safe-point') {
+        return {
+          ok: true,
+          status: 'waiting_for_safe_point',
+          confirmed: false,
+          ...(res.reason ? { reason: res.reason } : {}),
+        };
+      }
+      if (res.status === 'unconfirmed') {
+        return {
+          ok: true,
+          status: 'unconfirmed',
+          confirmed: false,
+          ...(res.reason ? { reason: res.reason } : {}),
+        };
       }
       return {
         ok: true,
@@ -689,6 +882,8 @@ export function createVoiceSessionController(
                   snoozedUntil: toIso(row.snoozedUntil),
                   snoozedAt: toIso(row.snoozedAt),
                   userSendAt: toIso(inputAt),
+                  lastActivityAt: toIso(row.lastActivityAt),
+                  inboxHandledAt: toIso(row.inboxHandledAt),
                 },
                 {
                   waiting: waiting || errored,

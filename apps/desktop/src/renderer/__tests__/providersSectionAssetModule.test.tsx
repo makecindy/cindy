@@ -50,7 +50,16 @@ const {
   },
 }));
 
+// These settings regressions don't exercise task-list loading; use the existing empty-cache boundary.
+vi.mock('@/components/settings/useProviderTasksInUse', () => ({
+  useProviderTasksInUse: () => ({
+    rows: [],
+    summary: { counts: { running: 0, awaiting: 0, error: 0, idle: 0 }, total: 0, truncated: false, status: 'idle', count: 0 },
+  }),
+}));
+
 vi.mock('react-i18next', () => ({
+  Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
   useTranslation: () => ({
     t: (key: string) => key,
     i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' },
@@ -303,6 +312,170 @@ it('keeps the manual refresh action after the first OpenCode Go quota snapshot',
 
   await screen.findByText('OpenCode Go');
   expect(screen.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeTruthy();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：ProviderAccountUsageModule → QuotaHoverCard；保留的 Bailian 余量明确标记为过期，断开操作可用。
+// - Bug 依据：PR #14976 当前 head 的 review #4774910172。
+// - 现有覆盖缺口：现有设置页 stale 提示只覆盖 Kimi/OpenCodeGo/Command Code。
+// - 最小失败输入与 tier：Bailian ready + stale 快照；unit。
+it.each(['personal', 'coding'] as const)('marks retained Bailian %s quota as stale in provider settings', async (plan) => {
+  const coding = plan === 'coding';
+  const preset = coding ? 'aliyun-bailian-coding' : 'aliyun-bailian-token-plan-cn';
+  (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
+    maker: {
+      fetchProviderAccountUsage: vi.fn(async () => ({
+        status: 'ready',
+        stale: true,
+        bailianCodingBinding: coding ? { state: 'confirmed' } : undefined,
+        snapshot: coding
+          ? { kind: 'bailian-coding-quota', level: 'pro', fetchedAt: Date.now(),
+              windows: [{ id: 'perWeek', remaining: 63, total: 100, resetsAt: null }] }
+          : { kind: 'bailian-personal-quota', usedPercent: 37, resetsAt: null, fetchedAt: Date.now() },
+      })),
+      onBailianQuotaChanged: vi.fn(() => () => undefined),
+      setBailianQuotaConnection: vi.fn(async () => ({ status: 'ready' })),
+    },
+  } as unknown as typeof window.electronAPI;
+
+  render(<ProviderAccountUsageModule provider={{
+    id: 'stale-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: {
+      upstream: coding ? 'https://coding.dashscope.aliyuncs.com/v1' : 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: preset, usagePresetId: preset,
+      authStrategy: 'api-key-header',
+    } },
+  } as ProviderView} />);
+
+  const status = await screen.findByTestId('quota-status');
+  expect(status.textContent).toContain('providerAccountUsage.kimi.stale');
+  expect(screen.getByTestId('quota-window').textContent).toContain('63%');
+  expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.disconnect' })).toBeTruthy();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：ProviderAccountUsageModule → QuotaHoverCard; no credentials explains the missing Bailian account connection.
+// - Bug 依据：PR #14976 当前 review #4775002929。
+// - 现有覆盖缺口：Bailian 的未连接态沿用通用 API Key 错误文案。
+// - 最小失败输入与 tier：Bailian unavailable/no-credentials；unit。
+it('explains that Bailian must be connected without blaming the model API key', async () => {
+  (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
+    maker: {
+      fetchProviderAccountUsage: vi.fn(async () => ({ status: 'unavailable', error: 'no-credentials' })),
+      onBailianQuotaChanged: vi.fn(() => () => undefined),
+      setBailianQuotaConnection: vi.fn(async () => ({ status: 'ready' })),
+    },
+  } as unknown as typeof window.electronAPI;
+
+  render(<ProviderAccountUsageModule provider={{
+    id: 'personal-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: {
+      upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: 'aliyun-bailian-token-plan-cn', usagePresetId: 'aliyun-bailian-token-plan-cn',
+      authStrategy: 'api-key-header',
+    } },
+  } as ProviderView} />);
+
+  expect(await screen.findByText('providerAccountUsage.bailian.error.no-credentials')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.connect' })).toBeTruthy();
+});
+
+// Unit/jsdom: Settings renders monthly quota and credit details from the same snapshot.
+it('shows Command Code monthly credits only when the provider reports the grant', async () => {
+  const provider = {
+    id: 'command-code',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' } },
+  } as ProviderView;
+  const now = Date.now();
+  const weekly = { id: 'weekly', usedPercent: 53, resetsAt: null };
+  const monthly = { id: 'monthly', usedPercent: 25, resetsAt: now + 86_400_000 };
+  const fetchProviderAccountUsage = vi.fn();
+  const ready = {
+    status: 'ready', stale: false, snapshot: {
+      kind: 'command-code-quota', planId: 'goat', fetchedAt: now,
+      monthlyCredits: 75, monthlyCreditsGranted: 100, windows: [weekly, monthly],
+    },
+  };
+  fetchProviderAccountUsage.mockResolvedValue(ready);
+  (window as unknown as { electronAPI: unknown }).electronAPI = { maker: { fetchProviderAccountUsage } };
+  const known = render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('75%')).toBeTruthy();
+  expect(screen.getByText('GOAT')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.commandCode.creditsLine')).toBeTruthy();
+  known.unmount();
+
+  fetchProviderAccountUsage.mockResolvedValue({
+    ...ready, snapshot: { ...ready.snapshot, monthlyCreditsGranted: null, windows: [weekly] },
+  });
+  render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('47%')).toBeTruthy();
+  expect(screen.queryByText('providerAccountUsage.commandCode.creditsLine')).toBeNull();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：ProviderAccountUsageModule → QuotaHoverCard 渲染 MiMo Token Plan 档位、余量、
+//   credits 明细、官网用量入口和鉴权错误，并在传入远端 reader（云端设置跨版本场景）时不渲染。
+// - 需求依据：小米 MiMo Token Plan 个人版供应商设置页配额卡接入。
+// - 现有覆盖缺口：此前无 ProviderAccountUsageModule 的 MiMo 分支单测。
+// - 最小失败输入与 tier：ready / unavailable(auth) 快照与 remote reader；unit/jsdom。
+it('renders MiMo Token Plan quota, dashboard action, auth error, and hides on remote reader', async () => {
+  const openExternal = vi.fn(async () => undefined);
+  const fetchProviderAccountUsage = vi.fn(async () => ({
+    status: 'ready' as const,
+    stale: false,
+    agent: 'codex' as const,
+    snapshot: {
+      kind: 'mimo-token-plan-quota' as const,
+      planCode: 'pro',
+      periodStartAt: Date.now() - 86_400_000,
+      resetsAt: Date.now() + 15 * 86_400_000,
+      totalCredits: 10_000_000,
+      usedCredits: 1_500_000,
+      remainingCredits: 8_500_000,
+      usedPercent: 15,
+      autoRenew: true,
+      fetchedAt: Date.now(),
+    },
+  }));
+  (window as unknown as { electronAPI: unknown }).electronAPI = {
+    openExternal,
+    maker: {
+      fetchProviderAccountUsage,
+      onProvidersChanged: vi.fn(() => () => undefined),
+    },
+  };
+  const mimoProvider = {
+    id: 'xiaomi-mimo-token-plan-cn',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' } },
+  } as ProviderView;
+
+  const { unmount } = render(<ProviderAccountUsageModule provider={mimoProvider} />);
+  expect(await screen.findByText('85%')).toBeTruthy();
+  expect(screen.getByText('PRO')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.mimo.creditsLine')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.mimo.resetsAt')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'providerAccountUsage.mimo.usage' }));
+  expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://platform.xiaomimimo.com/#/console/plan-manage');
+  unmount();
+
+  const remoteView = render(
+    <ProviderAccountUsageModule
+      provider={mimoProvider}
+      reader={vi.fn(async () => ({ status: 'unsupported' as const }))}
+    />,
+  );
+  expect(remoteView.container.firstChild).toBeNull();
+  remoteView.unmount();
+
+  fetchProviderAccountUsage.mockResolvedValueOnce({ status: 'unavailable', error: 'auth' } as never);
+  render(<ProviderAccountUsageModule provider={mimoProvider} />);
+  expect(await screen.findByText('providerAccountUsage.mimo.error.auth')).toBeTruthy();
 });
 
 describe('ProvidersSection — Cindy AI 账户资产模块', () => {

@@ -1,6 +1,6 @@
 {
   "source": "apps/desktop/src/renderer/themes/colors.ts",
-  "count": 586,
+  "count": 587,
   "colors": [
     {
       "id": "surface",
@@ -1651,6 +1651,11 @@
       "id": "quota-bar-crit",
       "light": "var(--error-flat)",
       "dark": "var(--error-flat)"
+    },
+    {
+      "id": "quota-bar-spare",
+      "light": "var(--usage-model-1)",
+      "dark": "var(--usage-model-1)"
     },
     {
       "id": "quota-bar-track",

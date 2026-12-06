@@ -17,18 +17,24 @@
  * only asks main to have the engine plugins republish their models (with a per-plugin cooldown).
  */
 import {
+  pluginEngineHarnessIconDataUrl,
+  pluginEngineHarnessName,
+} from '@cindy/maker-shared/branding';
+import {
   clampPluginQuotaPercent,
   effectivePluginWindowMinutes,
+  matchPluginEngineQuotaPool,
+  pickActivePluginEngineQuotaPool,
   pickPluginEngineQuotaPools,
   pickPluginEngineWeeklyQuota,
   selectPluginWindowsForModel,
+  type PluginEngineQuotaOverview,
   type PluginEngineQuotaPool,
 } from '@cindy/maker-shared/plugin-engine-quota';
-import { splitPluginUsageWindowLabel } from '@cindy/maker-shared/plugin-engine-usage';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { SlidersHorizontal, Star } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { MixedBalanceSummary, useMixedBalanceLookup } from './MixedBalance';
@@ -46,10 +52,11 @@ import { toast } from '@/lib/toast';
 import { LOCAL_MODEL_FAVORITE_STORE } from '@/state/agentDeviceFavorites';
 import { useProviderShareFavoriteKeysByDevice } from '@/state/providerShareFavorites';
 import { useRemoteModelFavorites } from '@/state/useRemoteModelFavorites';
-import { QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
+import { QUOTA_SPARE_TEXT_CLASS, QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
 import { RESET_PENDING_MAX_MS } from '../status/quotaResetRollup';
 import {
   formatPluginUsageCardWindowTitle,
+  formatPluginUsageWindowPeriodTitle,
   formatPluginWindowFallbackLabel,
   pluginEngineUsageBalances,
 } from '../status/pluginEngineUsageAccount';
@@ -188,7 +195,11 @@ function engineMatches(
   defaultLabel: string,
 ): PluginEngineModelRow[] {
   if (!needle) return [...rows];
-  if (engine.name.toLowerCase().includes(needle) || engine.deviceName?.toLowerCase().includes(needle)) return [...rows];
+  if (
+    engine.name.toLowerCase().includes(needle)
+    || pluginEngineHarnessName(engine).toLowerCase().includes(needle)
+    || engine.deviceName?.toLowerCase().includes(needle)
+  ) return [...rows];
   return rows.filter((row) =>
     [row.isDefault ? defaultLabel : row.name, row.description].some((text) => text?.toLowerCase().includes(needle)));
 }
@@ -331,13 +342,40 @@ function usePluginEngineUsage(
   return { usage, now };
 }
 
-/** Group-header quota summary aligned with ModelPoolQuotaSummary (clickable tooltip + weekly % + warnings). */
+/**
+ * Calm neutral description of an exhausted quota window (e.g. "5 小时 · 已用完 · 1小时 32分钟后重置").
+ * Waiting for an automatic reset is not actionable, so callers keep this text neutral gray rather
+ * than red and omit unrelated remaining percentages (such as weekly quota when 5h is exhausted).
+ */
+function formatPluginQuotaExhaustedLine(
+  overview: PluginEngineQuotaOverview,
+  now: number,
+  t: ReturnType<typeof useTranslation>['t'],
+): string | null {
+  if (!overview.limited) return null;
+  const reset = overview.recoveryResetsAt !== null
+    ? formatQuotaResetCountdown(overview.recoveryResetsAt / 1000, now, t)
+    : null;
+  const windowTitle = overview.exhaustedWindow
+    ? formatPluginUsageWindowPeriodTitle(overview.exhaustedWindow, t)
+    : null;
+  if (windowTitle) {
+    return [windowTitle, t('quotaCard.exhausted'), reset].filter(Boolean).join(' · ');
+  }
+  return [t('subscriptionAccounts.quotaExhausted'), reset].filter(Boolean).join(' · ');
+}
+
+/** Group-header quota summary aligned with ModelPoolQuotaSummary (clickable tooltip + weekly % + calm status). */
 function PluginEngineGroupQuota({
   engine,
+  rows,
+  activeModelId,
   usage,
   now,
 }: {
   engine: PluginEngineChoice;
+  rows: readonly PluginEngineModelRow[];
+  activeModelId: string | null;
   usage: GhostHarnessUsage | null;
   now: number;
 }) {
@@ -346,10 +384,18 @@ function PluginEngineGroupQuota({
   if (!usage) return null;
   const pools = pickPluginEngineQuotaPools(usage, now);
   if (pools) {
+    const activePool = pickActivePluginEngineQuotaPool(
+      usage,
+      pools,
+      rows.map((row) => ({ id: row.id, displayName: row.name })),
+      activeModelId,
+      now,
+    );
+    if (!activePool) return null;
     return (
-      <PluginEngineGroupPoolsQuota
+      <PluginEngineFocusedPoolQuota
         engine={engine}
-        pools={pools}
+        pool={activePool}
         balances={pluginEngineUsageBalances(usage, i18n.language, t)}
         now={now}
         open={open}
@@ -366,20 +412,24 @@ function PluginEngineGroupQuota({
       ? overview.primary.resetsAt / 1000
       : null;
   const weeklyRemaining = overview.primary ? Math.round(overview.primary.remainingPercent) : null;
+  const shortRemaining = overview.shortWindow ? Math.round(overview.shortWindow.remainingPercent) : null;
+  const shortThrottled =
+    weeklyRemaining !== null && shortRemaining !== null && shortRemaining < weeklyRemaining;
+  const usableRemaining = shortThrottled ? shortRemaining : weeklyRemaining;
+  const cycleRemainingNote =
+    shortThrottled && weeklyRemaining !== null
+      ? t('modelGroups.balance.cycleRemaining', { percent: weeklyRemaining })
+      : null;
   const subOverview = weeklyRemaining !== null
     ? subscriptionQuotaOverview(
         [{ remaining: weeklyRemaining, resetsAt: primaryResetsAtSec }],
         now,
       )
     : null;
-  const recoverySec = overview.recoveryResetsAt !== null ? overview.recoveryResetsAt / 1000 : null;
-  const warningLabel = overview.limited
-    ? recoverySec
-      ? t('subscriptionAccounts.quotaRecoverIn', { duration: formatQuotaResetDuration(recoverySec, now, t) })
-      : t('subscriptionAccounts.quotaExhausted')
-    : overview.shortLow && overview.shortWindow
-      ? t('subscriptionAccounts.quotaFiveHourRemaining', { percent: Math.round(overview.shortWindow.remainingPercent) })
-      : null;
+  const exhaustedLine = formatPluginQuotaExhaustedLine(overview, now, t);
+  const shortLowLabel = !overview.limited && overview.shortLow && overview.shortWindow
+    ? t('subscriptionAccounts.quotaFiveHourRemaining', { percent: Math.round(overview.shortWindow.remainingPercent) })
+    : null;
   const resetParts = t('quotaCard.resetIn', { duration: '{time}' }).split('{time}');
   const weeklyResetCountdown = primaryResetsAtSec !== null
     ? formatQuotaResetCountdown(primaryResetsAtSec, now, t)
@@ -389,16 +439,19 @@ function PluginEngineGroupQuota({
     : null;
   const firstBalance = (usage.balances ?? []).find((row) => Number.isFinite(Number(row.amount)));
   const balanceDepleted = firstBalance !== undefined && Number(firstBalance.amount) <= 0;
-  const primaryText = weeklyRemaining !== null ? `${weeklyRemaining}%` : balances[0]!;
+  const primaryText = usableRemaining !== null ? `${usableRemaining}%` : balances[0]!;
   const details = (
     <div className="space-y-1.5">
       {liveWindows.map((row, index) => {
         const rowReset = row.resetsAt ? formatQuotaResetCountdown(row.resetsAt / 1000, now, t) : null;
+        const exhausted = row.remainingPercent <= 0;
         return (
-          <div key={index}>
+          <div key={index} className={exhausted ? 'opacity-70' : undefined}>
             {[
               formatPluginUsageCardWindowTitle(row, t),
-              t('quotaCard.remainingPercent', { percent: Math.round(clampPluginQuotaPercent(row.remainingPercent)) }),
+              exhausted
+                ? t('quotaCard.exhausted')
+                : t('quotaCard.remainingPercent', { percent: Math.round(clampPluginQuotaPercent(row.remainingPercent)) }),
               rowReset,
             ]
               .filter(Boolean)
@@ -412,17 +465,20 @@ function PluginEngineGroupQuota({
       )}
     </div>
   );
-  const ariaLabel = weeklyRemaining !== null
-    ? [
-        overview.primary?.label,
-        `${weeklyRemaining}%`,
-        warningLabel,
-        subOverview?.resetSoonCount ? t('subscriptionAccounts.quotaResetSoon') : null,
-        resetDescription,
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : primaryText;
+  const ariaLabel = exhaustedLine
+    ? [exhaustedLine, cycleRemainingNote].filter(Boolean).join(' · ')
+    : usableRemaining !== null
+      ? [
+          overview.primary?.label,
+          `${usableRemaining}%`,
+          cycleRemainingNote,
+          shortLowLabel,
+          subOverview?.resetSoonCount ? t('subscriptionAccounts.quotaResetSoon') : null,
+          resetDescription,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : primaryText;
   return (
     <Tip
       text={details}
@@ -440,115 +496,135 @@ function PluginEngineGroupQuota({
         onClick={() => setOpen((value) => !value)}
         className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-1 rounded-full text-12 font-normal text-[var(--text-secondary)]"
       >
-        <span className={cn('tabular-nums', weeklyRemaining === null && balanceDepleted && 'text-[var(--quota-bar-crit)]')}>
-          {primaryText}
-        </span>
-        {warningLabel && (
-          <span
-            data-quota-warning
-            className={overview.limited ? 'text-[var(--quota-bar-crit)]' : 'text-[var(--quota-bar-warn)]'}
-          >
-            · {warningLabel}
+        {exhaustedLine ? (
+          <span data-quota-warning className="tabular-nums text-[var(--text-tertiary)]">
+            {exhaustedLine}
           </span>
-        )}
-        {!warningLabel && subOverview?.reset && (
-          <span className="inline-flex min-w-0 flex-wrap items-center gap-1 text-left tabular-nums">
-            <span aria-hidden>·</span>
-            <span>{subOverview.reset.remaining}%</span>
-            {resetParts[0] && <span>{resetParts[0]}</span>}
-            <span
-              data-pool-reset-time
-              className={
-                subOverview.reset.level === 'crit'
-                  ? 'text-[var(--quota-bar-crit)]'
-                  : subOverview.reset.level === 'warn'
-                    ? 'text-[var(--quota-bar-warn)]'
-                    : undefined
-              }
-            >
-              {subOverview.reset.time}
+        ) : (
+          <>
+            <span className={cn('tabular-nums', usableRemaining === null && balanceDepleted && 'text-[var(--text-tertiary)]')}>
+              {primaryText}
             </span>
-            {resetParts[1] && <span>{resetParts[1]}</span>}
-          </span>
+            {cycleRemainingNote && (
+              <span className="text-[var(--text-tertiary)]">
+                · {cycleRemainingNote}
+              </span>
+            )}
+            {shortLowLabel && (
+              <span data-quota-warning className="text-[var(--quota-bar-warn)]">
+                · {shortLowLabel}
+              </span>
+            )}
+            {!shortLowLabel && subOverview?.reset && (
+              <span className="inline-flex min-w-0 flex-wrap items-center gap-1 text-left tabular-nums">
+                <span aria-hidden>·</span>
+                <span>{subOverview.reset.remaining}%</span>
+                {resetParts[0] && <span>{resetParts[0]}</span>}
+                <span
+                  data-pool-reset-time
+                  className={
+                    subOverview.reset.level === 'crit' || subOverview.reset.level === 'warn'
+                      ? QUOTA_SPARE_TEXT_CLASS
+                      : undefined
+                  }
+                >
+                  {subOverview.reset.time}
+                </span>
+                {resetParts[1] && <span>{resetParts[1]}</span>}
+              </span>
+            )}
+          </>
         )}
       </button>
     </Tip>
   );
 }
 
-function poolWarningLabel(
-  pool: PluginEngineQuotaPool,
-  now: number,
-  t: ReturnType<typeof useTranslation>['t'],
-): string | null {
-  const { overview } = pool;
-  if (overview.limited) {
-    const recoverySec = overview.recoveryResetsAt !== null ? overview.recoveryResetsAt / 1000 : null;
-    return recoverySec
-      ? t('subscriptionAccounts.quotaRecoverIn', { duration: formatQuotaResetDuration(recoverySec, now, t) })
-      : t('subscriptionAccounts.quotaExhausted');
-  }
-  return overview.shortLow && overview.shortWindow
-    ? t('subscriptionAccounts.quotaFiveHourRemaining', { percent: Math.round(overview.shortWindow.remainingPercent) })
-    : null;
-}
-
 /**
  * Header readout for an engine that meters separate model pools (e.g. Antigravity's Gemini vs
- * Claude & GPT): one weekly-first value per pool, each colored by its own pool, never merged.
+ * Claude & GPT): shows only the single pool matching the currently focused/visible model, so
+ * viewing Gemini never surfaces unrelated Claude & GPT balances or exhaustion. Exhausted pools
+ * and reset countdowns stay neutral gray (never red) and details list only this pool's windows.
  */
-function PluginEngineGroupPoolsQuota({
+function PluginEngineFocusedPoolQuota({
   engine,
-  pools,
+  pool,
   balances,
   now,
   open,
   setOpen,
 }: {
   engine: PluginEngineChoice;
-  pools: PluginEngineQuotaPool[];
+  pool: PluginEngineQuotaPool;
   balances: string[];
   now: number;
   open: boolean;
   setOpen: (next: boolean | ((current: boolean) => boolean)) => void;
 }) {
   const { t } = useTranslation();
-  const items = pools.map((pool) => {
-    const value = `${pool.remaining}%`;
-    const warning = poolWarningLabel(pool, now, t);
-    const resetsAt = pool.overview.primary?.resetsAt;
-    const reset = typeof resetsAt === 'number' && resetsAt > 0
-      ? formatQuotaResetCountdown(resetsAt / 1000, now, t)
-      : null;
-    return { pool, value, warning, aria: [pool.label, value, warning, reset].filter(Boolean).join(' · ') };
-  });
+  const exhaustedLine = formatPluginQuotaExhaustedLine(pool.overview, now, t);
+  const shortRemaining = pool.overview.shortWindow ? Math.round(pool.overview.shortWindow.remainingPercent) : null;
+  const shortThrottled = shortRemaining !== null && shortRemaining < pool.remaining;
+  const usableRemaining = shortThrottled ? shortRemaining : pool.remaining;
+  const cycleRemainingNote = shortThrottled
+    ? t('modelGroups.balance.cycleRemaining', { percent: pool.remaining })
+    : null;
+  const shortLowLabel = !pool.overview.limited && pool.overview.shortLow && pool.overview.shortWindow
+    ? t('subscriptionAccounts.quotaFiveHourRemaining', { percent: Math.round(pool.overview.shortWindow.remainingPercent) })
+    : null;
+  const value = `${usableRemaining}%`;
+  const resetsAt = pool.overview.primary?.resetsAt;
+  const primaryResetsAtSec =
+    typeof resetsAt === 'number' && resetsAt > 0 ? resetsAt / 1000 : null;
+  const subOverview = subscriptionQuotaOverview(
+    [{ remaining: pool.remaining, resetsAt: primaryResetsAtSec }],
+    now,
+  );
+  const resetParts = t('quotaCard.resetIn', { duration: '{time}' }).split('{time}');
+  const reset = primaryResetsAtSec !== null
+    ? formatQuotaResetCountdown(primaryResetsAtSec, now, t)
+    : null;
+  const resetDescription = subOverview.reset && reset
+    ? [reset, t('quotaCard.remainingPercent', { percent: subOverview.reset.remaining })].join(' · ')
+    : null;
+  const aria = exhaustedLine
+    ? [pool.label, exhaustedLine, cycleRemainingNote].filter(Boolean).join(' · ')
+    : [
+        pool.label,
+        value,
+        cycleRemainingNote,
+        shortLowLabel,
+        subOverview.resetSoonCount ? t('subscriptionAccounts.quotaResetSoon') : null,
+        resetDescription ?? reset,
+      ]
+        .filter(Boolean)
+        .join(' · ');
   const details = (
-    <div className="space-y-2">
-      {pools.map((pool) => (
-        <div key={pool.id} className="space-y-0.5" data-plugin-engine-quota-pool-details={pool.id}>
-          <div className="font-medium">{pool.rawName ?? pool.label}</div>
-          {pool.overview.liveWindows.map((row, index) => {
-            const rowReset = row.resetsAt ? formatQuotaResetCountdown(row.resetsAt / 1000, now, t) : null;
-            const period = pool.rawName ? splitPluginUsageWindowLabel(row.label).period : null;
-            return (
-              <div key={index}>
-                {[
-                  period || formatPluginUsageCardWindowTitle(row, t),
-                  t('quotaCard.remainingPercent', { percent: Math.round(clampPluginQuotaPercent(row.remainingPercent)) }),
-                  rowReset,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </div>
-            );
-          })}
-          {(() => {
-            const warning = poolWarningLabel(pool, now, t);
-            return warning ? <div className={QUOTA_TEXT_COLOR_CLASSES[pool.level]}>{warning}</div> : null;
-          })()}
-        </div>
-      ))}
+    <div className="space-y-1.5">
+      <div className="space-y-0.5" data-plugin-engine-quota-pool-details={pool.id}>
+        <div className="font-medium">{pool.label}</div>
+        {pool.overview.liveWindows.map((row, index) => {
+          const rowReset = row.resetsAt ? formatQuotaResetCountdown(row.resetsAt / 1000, now, t) : null;
+          const exhausted = row.remainingPercent <= 0;
+          return (
+            <div key={index} className={exhausted ? 'opacity-70' : undefined}>
+              {[
+                formatPluginUsageWindowPeriodTitle(row, t),
+                exhausted
+                  ? t('quotaCard.exhausted')
+                  : t('quotaCard.remainingPercent', { percent: Math.round(clampPluginQuotaPercent(row.remainingPercent)) }),
+                rowReset,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </div>
+          );
+        })}
+      </div>
       {balances.map((line, index) => <div key={`b:${index}`}>{line}</div>)}
+      {!!subOverview.resetSoonCount && (
+        <div className="text-11">{t('subscriptionAccounts.quotaResetHint')}</div>
+      )}
     </div>
   );
   return (
@@ -564,24 +640,56 @@ function PluginEngineGroupPoolsQuota({
         data-pool-quota-summary
         data-plugin-engine-quota={engine.providerId}
         aria-expanded={open}
-        aria-label={items.map((item) => item.aria).join(' · ')}
+        aria-label={aria}
         onClick={() => setOpen((value) => !value)}
         className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-12 font-normal tabular-nums text-[var(--text-secondary)]"
       >
-        {items.map((item, index) => (
-          <Fragment key={item.pool.id}>
-            {index > 0 && <span aria-hidden className="text-[var(--text-tertiary)]">·</span>}
-            <span data-plugin-engine-quota-group={item.pool.id} className="inline-flex items-center gap-1 whitespace-nowrap">
-              <span className="text-[var(--text-tertiary)]">{item.pool.label}</span>
-              <span className={QUOTA_TEXT_COLOR_CLASSES[item.pool.level]}>{item.value}</span>
-              {item.warning && (
-                <span data-quota-warning className={QUOTA_TEXT_COLOR_CLASSES[item.pool.level]}>
-                  · {item.warning}
+        <span
+          data-plugin-engine-quota-group={pool.id}
+          className="inline-flex min-w-0 flex-wrap items-center justify-end gap-x-1 gap-y-0.5 text-right"
+        >
+          <span className="text-[var(--text-tertiary)]">{pool.label}</span>
+          {exhaustedLine ? (
+            <>
+              <span aria-hidden className="text-[var(--text-tertiary)]">·</span>
+              <span data-quota-warning className="text-[var(--text-tertiary)]">
+                {exhaustedLine}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="text-[var(--text-secondary)]">{value}</span>
+              {cycleRemainingNote && (
+                <span className="text-[var(--text-tertiary)]">
+                  · {cycleRemainingNote}
                 </span>
               )}
-            </span>
-          </Fragment>
-        ))}
+              {shortLowLabel && (
+                <span data-quota-warning className="text-[var(--quota-bar-warn)]">
+                  · {shortLowLabel}
+                </span>
+              )}
+              {!shortLowLabel && subOverview.reset && (
+                <span className="inline-flex min-w-0 flex-wrap items-center gap-1 text-left tabular-nums">
+                  <span aria-hidden>·</span>
+                  <span>{subOverview.reset.remaining}%</span>
+                  {resetParts[0] && <span>{resetParts[0]}</span>}
+                  <span
+                    data-pool-reset-time
+                    className={
+                      subOverview.reset.level === 'crit' || subOverview.reset.level === 'warn'
+                        ? QUOTA_SPARE_TEXT_CLASS
+                        : undefined
+                    }
+                  >
+                    {subOverview.reset.time}
+                  </span>
+                  {resetParts[1] && <span>{resetParts[1]}</span>}
+                </span>
+              )}
+            </>
+          )}
+        </span>
       </button>
     </Tip>
   );
@@ -661,7 +769,7 @@ function PluginEngineModelSourceDetails({
             {tightest.percentage !== null && (
               <>
                 {' '}
-                <span className={QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(tightest.used)]}>
+                <span className={tightest.used >= 100 ? 'text-[var(--text-tertiary)]' : QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(tightest.used)]}>
                   {tightest.percentage}
                 </span>
               </>
@@ -696,6 +804,9 @@ function EngineBlock({
   const effortLabel = usePluginEngineEffortLabel();
   // An engine of another computer carries that computer's name, like a provider of another computer.
   const engineLabel = usePluginEngineChoiceLabel()(engine);
+  const harnessName = pluginEngineHarnessName(engine);
+  const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
+  const showHarness = harnessName !== engine.name;
   const mixed = useMixedBalanceLookup()(engine.providerId);
   const { usage, now } = usePluginEngineUsage(engine, usageScope);
   // The configuration flyout of one row (reasoning level), placed like a built-in row's flyout.
@@ -710,6 +821,8 @@ function EngineBlock({
   const [quickMenu, setQuickMenu] = useState<{ rowId: string; element: HTMLElement } | null>(null);
   const quickMenuRow = quickMenu ? rows.find((row) => row.id === quickMenu.rowId) : undefined;
   const selectable = isPluginEngineSelectable(engine);
+  const usesMixedBalance = !!mixed && !engine.deviceId;
+  const quotaPools = selectable && engine.reportsUsage ? pickPluginEngineQuotaPools(usage, now) : null;
   const configurationEnabled = favorites?.configurationEnabled ?? true;
   const interactionDisabled = favorites?.interactionDisabled ?? false;
   const hint = selectable
@@ -725,9 +838,17 @@ function EngineBlock({
       {/* Shared menu group label (DESIGN §4 Menu text): 12px / 500 meta, like the provider headings. */}
       <div className="flex flex-wrap items-center gap-1.5 px-2.5 pb-1 pt-2 text-12 font-medium leading-[1.33] text-[var(--cmd-palette-item-meta,var(--text-tertiary))]">
         <span title={engineLabel} className="truncate">{engineLabel}</span>
-        {selectable && (mixed && !engine.deviceId
+        {selectable && (usesMixedBalance
           ? <MixedBalanceSummary balance={mixed} />
-          : engine.reportsUsage && <PluginEngineGroupQuota engine={engine} usage={usage} now={now} />)}
+          : engine.reportsUsage && (
+            <PluginEngineGroupQuota
+              engine={engine}
+              rows={rows}
+              activeModelId={activeModelId}
+              usage={usage}
+              now={now}
+            />
+          ))}
       </div>
       {hint && (
         <div
@@ -744,6 +865,25 @@ function EngineBlock({
         const singleViewDescription = row.isDefault
           ? t('newChat.pluginEngines.defaultModelHint')
           : row.description;
+        const rowQuotaOverview = !showsSourceRow && !usesMixedBalance && selectable && engine.reportsUsage && usage
+          ? quotaPools
+            ? matchPluginEngineQuotaPool(usage, quotaPools, { id: row.id, displayName: row.name }, now)?.overview ?? null
+            : pickPluginEngineWeeklyQuota(
+                {
+                  ...usage,
+                  windows: selectPluginWindowsForModel(
+                    usage.windows,
+                    { id: row.id, displayName: row.name },
+                    now,
+                    { strictModelMatch: true },
+                  ).windows,
+                },
+                now,
+              )
+          : null;
+        const rowExhaustedLine = rowQuotaOverview?.limited
+          ? formatPluginQuotaExhaustedLine(rowQuotaOverview, now, t)
+          : null;
         const choose = () => {
           if (!selectable || interactionDisabled) return;
           onChoose(row.id);
@@ -798,7 +938,7 @@ function EngineBlock({
           >
             <div className="flex items-center gap-2">
               {/* 18×18 mark box, so the second line's 26px indent lines up with the name. */}
-              <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
+              <span className={cn('flex h-[18px] w-[18px] shrink-0 items-center justify-center', rowExhaustedLine && 'opacity-60')}>
                 {isSourceRouteProviderId(engine.providerId) ? (
                   <RouteSourceMark markSize={14} className="text-[var(--text-secondary)]">
                     <PluginEngineIcon size={14} iconDataUrl={engine.iconDataUrl} />
@@ -807,7 +947,7 @@ function EngineBlock({
                   <PluginEngineIcon size={15} iconDataUrl={engine.iconDataUrl} />
                 )}
               </span>
-              <span title={label} className="min-w-0 truncate font-medium leading-5">{label}</span>
+              <span title={label} className={cn('min-w-0 truncate font-medium leading-5', rowExhaustedLine && 'opacity-60')}>{label}</span>
               {canFavoriteRow && favorites && (
                 <button
                   type="button"
@@ -901,6 +1041,14 @@ function EngineBlock({
                   nowMs={now}
                 />
               )
+            ) : rowExhaustedLine ? (
+              <div
+                data-plugin-model-exhausted
+                title={singleViewDescription ? `${rowExhaustedLine} · ${singleViewDescription}` : rowExhaustedLine}
+                className="min-w-0 truncate pl-[26px] pt-px text-12 font-normal leading-[1.4] tabular-nums text-[var(--text-tertiary)]"
+              >
+                {rowExhaustedLine}
+              </div>
             ) : singleViewDescription ? (
               <div
                 title={singleViewDescription}
@@ -1014,6 +1162,9 @@ export function PluginEngineModelConfig({
 }) {
   const { t } = useTranslation();
   const engineLabel = usePluginEngineChoiceLabel()(engine);
+  const harnessName = pluginEngineHarnessName(engine);
+  const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
+  const showHarness = harnessName !== engine.name;
   const starred = state === 'favorite' || justFavorited;
   const showStar = state === 'favorite' ? !!onRemoveFavorite : canFavorite && !!onAddFavorite;
   const showFooter = state === 'favorite' || canFavorite || !!onResetToRecommended;
@@ -1050,8 +1201,20 @@ export function PluginEngineModelConfig({
           </button>
         )}
       </div>
-      <div className="truncate border-b border-[var(--model-dropdown-border)] pb-2.5 pt-1 text-12 text-[var(--text-tertiary)]">
-        {engineLabel}
+      <div className="flex items-center gap-1.5 border-b border-[var(--model-dropdown-border)] pb-2.5 pt-1 text-12 text-[var(--text-tertiary)]">
+        <span className="min-w-0 truncate">{engineLabel}</span>
+        {showHarness && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span
+              data-plugin-engine-harness
+              className="inline-flex shrink-0 items-center gap-1 text-[var(--text-secondary)]"
+            >
+              <PluginEngineIcon size={12} iconDataUrl={harnessIconDataUrl} className="text-current" />
+              <span>{harnessName}</span>
+            </span>
+          </>
+        )}
       </div>
       {row.efforts.length > 1 && (
         // 与行尾强度标、内置模型的配置浮层同一份拉杆(引擎没有速度档)。

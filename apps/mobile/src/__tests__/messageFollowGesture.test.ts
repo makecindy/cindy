@@ -39,7 +39,8 @@ const declarations = renderer!.body!.statements.filter((node) => (
 ));
 const constants = source.statements.filter((node) => (
   ts.isVariableStatement(node) && node.declarationList.declarations.some((declaration) => (
-    ts.isIdentifier(declaration.name) && /^MOBILE_PROGRAMMATIC_.*_MS$/.test(declaration.name.text)
+    ts.isIdentifier(declaration.name) && (/^MOBILE_PROGRAMMATIC_.*_MS$/.test(declaration.name.text)
+      || declaration.name.text === 'WAITING_FOR_ENTRY_BOOKMARK')
   ))
 ));
 const compiled = ts.transpileModule([

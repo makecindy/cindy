@@ -10,6 +10,8 @@ export const COMMAND_CODE_SUBSCRIPTIONS_ENDPOINT = `${COMMAND_CODE_API_ORIGIN}/a
 export interface CommandCodeUsageSnapshot {
   kind: 'command-code-quota';
   planId: string | null;
+  monthlyCredits: number;
+  monthlyCreditsGranted: number | null;
   windows: Array<{
     id: CommandCodeUsageWindowId;
     usedPercent: number;
@@ -170,6 +172,8 @@ export function parseCommandCodeUsage(
   return {
     kind: 'command-code-quota',
     planId: subscription?.planId ?? null,
+    monthlyCredits: monthlyRemaining,
+    monthlyCreditsGranted: monthlyGranted,
     windows,
     fetchedAt,
   };

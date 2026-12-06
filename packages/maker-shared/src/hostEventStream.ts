@@ -144,7 +144,7 @@ export function startHostEventStream(input: {
           seq = null;
           throw new Error('Gap in Host event stream');
         }
-        input.onEvent(frame);
+        if (frame.type !== 'host_event_hidden') input.onEvent(frame);
         seq = Number(nextSeq);
       });
       for (;;) {

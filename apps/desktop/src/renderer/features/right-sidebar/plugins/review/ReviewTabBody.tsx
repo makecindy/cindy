@@ -142,6 +142,8 @@ import { useReviewCommits, useReviewFileDiff } from './useReviewGitState';
 interface ReviewTabBodyProps {
   state: ReviewState;
   ctx: TabKindHostContext;
+  active?: boolean;
+  shellVisible?: boolean;
 }
 
 type ReviewToggleAction = Extract<ReviewStageAction, 'stage' | 'unstage'>;
@@ -459,7 +461,8 @@ export function descriptorForReviewSource(
   return { kind: source };
 }
 
-export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
+export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }: ReviewTabBodyProps) {
+  const reviewVisible = active && shellVisible;
   const { t } = useTranslation();
   const { confirm, confirmThree } = useConfirmDialog();
   // device-link 远程会话:session 行在被控设备的 DB 里,只读查询经 gitReviewTransport
@@ -507,6 +510,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
     deviceLinkDeviceId: ctx.deviceLinkDeviceId,
     remoteHostId: ctx.remoteHostId,
     workdir: ctx.workdir,
+    enabled: reviewVisible,
   });
   const data = sourceState.reviewData;
   const svn = data?.scope.vcs === 'svn';
@@ -523,6 +527,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
     branchBaseRef,
     deviceLinkDeviceId,
     ctx.workdir,
+    reviewVisible,
   );
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
@@ -538,12 +543,13 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
   // 消失时 setState 触发 effect 重挂,才能覆盖所有渲染分支切换。
   const [headerEl, setHeaderEl] = useState<HTMLElement | null>(null);
   const [headerWidth, setHeaderWidth] = useState(0);
-  const runningSnapshot = useSyncExternalStore(
-    makerChatStore.subscribeAll,
-    makerChatStore.getRunningSnapshot,
-    makerChatStore.getRunningSnapshot,
+  // Use subscribeAll (which skips streaming text deltas and survives purgeSession/clearSession)
+  // paired with a primitive boolean selector so ReviewTabBody only re-renders on running transitions.
+  const getOwnRunning = useCallback(
+    () => (sessionId ? makerChatStore.getRunningSnapshot().get(sessionId)?.isRunning === true : false),
+    [sessionId],
   );
-  const agentRunning = sessionId ? runningSnapshot.get(sessionId)?.isRunning === true : false;
+  const agentRunning = useSyncExternalStore(makerChatStore.subscribeAll, getOwnRunning, getOwnRunning);
 
   const diffViewMode: DiffViewMode = state.diffViewMode ?? 'unified';
   const fileTreeVisible = state.fileTreeVisible ?? false;
@@ -632,6 +638,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
     reviewWriteVersion,
     deviceLinkDeviceId,
     ctx.workdir,
+    reviewVisible,
   );
   const cappedFileDiffData = cappedFileDiffState.data;
   const maybeCappedLoadedDiff = cappedFileDiffData?.diff ?? null;
@@ -1450,7 +1457,7 @@ export function ReviewTabBody({ state, ctx }: ReviewTabBodyProps) {
             onSelectCommit={selectCommitSource}
             onRefreshCommits={commitsState.refresh}
           />}
-          {!(svn && currentCapped) && <span className="shrink-0 whitespace-nowrap font-mono text-11 tabular-nums">
+          {!(svn && currentCapped) && <span className="shrink-0 whitespace-nowrap text-11 tabular-nums">
             <span className="text-[var(--diff-add-fg)]">+{totalAdd}</span>{' '}
             <span className="text-[var(--diff-del-fg)]">-{totalDel}</span>
           </span>}
@@ -2094,7 +2101,7 @@ function CommitOrPushDropdown({
           <span className="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">
             {branchLabel}
           </span>
-          <span className="shrink-0 whitespace-nowrap font-mono text-11 tabular-nums">
+          <span className="shrink-0 whitespace-nowrap text-11 tabular-nums">
             <span className="text-[var(--diff-add-fg)]">+{totalAdd}</span>{' '}
             <span className="text-[var(--diff-del-fg)]">-{totalDel}</span>
           </span>
@@ -4845,7 +4852,7 @@ function FileRow({
             {t(`rightSidebar.review.status.${diff.kind}`, { defaultValue: diff.kind })}
           </Badge>
         )}
-        <span className="shrink-0 font-mono text-11 tabular-nums">
+        <span className="shrink-0 text-11 tabular-nums">
           <span className="text-[var(--diff-add-fg)]">+{diff.additions}</span>{' '}
           <span className="text-[var(--diff-del-fg)]">-{diff.deletions}</span>
         </span>

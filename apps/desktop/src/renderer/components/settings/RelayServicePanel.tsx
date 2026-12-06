@@ -392,7 +392,7 @@ function PendingRequests({ state, bare = false }: { state: SelfHostedRelayState;
   );
 }
 
-/** 加入别的中转:粘贴链接 → 等主人同意(显示配对码)。加入成功后窗口由外层关闭。 */
+/** 加入别的中转:粘贴链接 → 等用户同意(显示配对码)。加入成功后窗口由外层关闭。 */
 function JoinForm({
   state,
   controller,
@@ -672,7 +672,7 @@ function JobLog({ job }: { job: SelfHostedRelayDeployJobView }) {
       <ol className="flex max-h-40 select-text flex-col gap-1 overflow-y-auto text-[var(--text-secondary)]" aria-label={t(`${DEPLOY}.logs`)}>
         {logs.map((entry, index) => (
           <li key={`${entry.at}-${index}`} className="flex items-start gap-3 leading-[1.5]">
-            <span className="shrink-0 font-mono tabular-nums text-[var(--text-tertiary)]">
+            <span className="shrink-0 tabular-nums text-[var(--text-tertiary)]">
               {formatDuration(Math.max(0, Math.floor((entry.at - (job.startedAt ?? entry.at)) / 1_000)))}
             </span>
             <span className="min-w-0 break-words">
@@ -1599,7 +1599,7 @@ function ServerDetails({
  * 部署到服务器的中转每台一行,各自可以切换、改名、移除;随时可以再部署到另一台服务器。
  */
 /**
- * 主人:这条中转分享给了哪些账号。每个账号在中转上有自己的线路,互相看不到;
+ * 用户:这条中转分享给了哪些账号。每个账号在中转上有自己的线路,互相看不到;
  * 停止分享会删掉它在中转上的线路,它的设备立刻断开。
  */
 function TenantList({ tenants, controller }: { tenants: SelfHostedRelayTenantView[]; controller: SelfHostedRelayController }) {
@@ -1687,7 +1687,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
   const isHost = relay?.origin === 'host';
   const isServer = relay?.origin === 'server';
   const isMember = relay?.origin === 'join';
-  // 别人分享来的中转;这台电脑建的那份(主人)退出时,本账号经它加入的设备一起断开。
+  // 别人分享来的中转;这台电脑建的那份(所属用户)退出时,本账号经它加入的设备一起断开。
   const shared = isMember ? relay?.shared ?? null : null;
   const isSharedOwner = Boolean(shared && relay?.role === 'owner');
   const confirmKey = isHost ? 'owner' : isServer ? 'server' : isSharedOwner ? 'sharedOwner' : 'member';
@@ -1767,7 +1767,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
     controller.clearError();
     setRenaming(null);
   };
-  // 等待主人同意时关窗口,就撤回这次加入申请。
+  // 等待用户同意时关窗口,就撤回这次加入申请。
   const closeJoin = () => {
     if (state.join.status === 'connecting' || state.join.status === 'waiting') void controller.run({ type: 'cancel-join' });
     closeForm();
@@ -1777,7 +1777,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
       <ArrowRightLeft aria-hidden size={14} />
     </IconAction>
   );
-  // 只出现在这台电脑是主人、且正在用的那条中转上(服务器中转或这台电脑当中转)。
+  // 只出现在这台电脑是用户、且正在用的那条中转上(服务器中转或这台电脑当中转)。
   const shareAction = (
     <IconAction
       label={t(`${k}.share.action`)}
@@ -1823,7 +1823,9 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
             <span aria-hidden>·</span>
             <StatusLabel status={deploymentStatus.status} checking={deploymentStatus.checking} />
             <IconAction label={t(`${MANAGE}.check`)} disabled={deploymentStatus.checking} onClick={deploymentStatus.refresh}>
-              <RefreshCw aria-hidden size={12} className={cn(deploymentStatus.checking && 'animate-spin motion-reduce:animate-none')} />
+              <span className={cn('inline-flex shrink-0', deploymentStatus.checking && 'animate-spinner motion-reduce:animate-none')}>
+                <RefreshCw aria-hidden size={12} />
+              </span>
             </IconAction>
           </>
         ) : null}
@@ -1851,7 +1853,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
       <RouteSide
         switchAction={deployment.active ? null : switchAction(deployment.name, () => void switchToDeployment(deployment))}
         actions={[
-          // 分享要用主人凭证向中转要加入码:只有正在用的那个服务器中转能分享。
+          // 分享要用所有者凭证向中转要加入码:只有正在用的那个服务器中转能分享。
           inUse && complete ? shareAction : null,
           <IconAction key="rename" label={t(`${ROUTE}.rename`)} disabled={busy} onClick={() => openRename(deployment)}>
             <Pencil aria-hidden size={14} />

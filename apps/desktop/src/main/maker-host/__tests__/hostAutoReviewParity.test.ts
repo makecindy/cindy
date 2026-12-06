@@ -192,7 +192,7 @@ describe('the Host reviews as the desktop reviews', () => {
   it('tool-loop review over a customized chain whose models fail', async () => {
     setChain(['litellm-kimi-k2.6', 'cat:xd:codex:qwen/qwen3.8-flash']); answer = () => ({ status: 500 });
     const { result, requests } = await both(loop);
-    expect(result).toBe('continue');
+    expect(result).toBe('request_failed');
     expect(requests.length).toBeGreaterThanOrEqual(2);
   });
 

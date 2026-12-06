@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "正在自動重試",
+    "retryCurrentSource": "正在重試目前的來源",
+    "sourceSwitched": "已切換至其他來源",
+    "tryAnotherSource": "正在嘗試其他來源…",
+    "retryRecord": "自動重試",
+    "retrySucceeded": "自動重試成功",
+    "retryFailed": "自動重試未成功"
+  },
   "teammateProcess": {
     "retry": "重試",
     "empty": "本輪沒有可顯示的過程記錄",
@@ -205,7 +214,18 @@
   "workGroup": {
     "working": "正在工作…",
     "worked": "已工作 {{duration}}",
-    "workDetails": "工作過程"
+    "workDetails": "工作過程",
+    "rhythm": {
+      "steps_one": "共 {{count}} 步",
+      "steps_other": "共 {{count}} 步",
+      "kind": {
+        "thinking": "思考",
+        "looking": "查看",
+        "acting": "執行",
+        "editing": "修改",
+        "failed": "出錯"
+      }
+    }
   },
   "geminiRateLimit": {
     "retried": "已按 Gemini 建議的時間自動重試",

@@ -33,6 +33,17 @@ export function collapseLegacyIdleGapCards<T extends object>(
   return visible;
 }
 
+/** How a process fold presents itself while it is closed. */
+export interface WorkProcessFoldState {
+  /**
+   * Trailing children that stay on screen while the rest is folded: the narration and steps
+   * the run is on now, or the ones it stopped on when the turn ended without an answer.
+   */
+  openTail: number;
+  /** The fold holds the active turn's current position; its header keeps counting. */
+  running: boolean;
+}
+
 /** Platform projections own item shapes, card visibility, timestamps and stable keys. */
 export interface WorkRunGroupingAdapter<TItem, TChild extends TItem> {
   isUserBoundary(item: TItem): boolean;
@@ -64,6 +75,18 @@ export interface WorkRunGroupingAdapter<TItem, TChild extends TItem> {
   ): TItem;
   /** Only the mobile plan projection currently needs a streaming flag on standalone cards. */
   activeStandalone?(item: TItem, afterCompletedBoundary: boolean): TItem;
+  /**
+   * Folds the finished phases of a turn that has no final answer yet (still running, or
+   * stopped without one) into one summary row, the shape a completed turn's summary has.
+   * `children` are the activity groups this adapter created plus the narration between them.
+   * Without this hook such turns keep every phase on screen.
+   */
+  createProcessFold?(
+    children: TItem[],
+    next: TItem | undefined,
+    boundary: number | null,
+    state: WorkProcessFoldState,
+  ): TItem;
   /**
    * Folding an activity that started before the answer into the run above it can leave that
    * run's row range ending after the answer row. Renderers regroup rows they already hold,
@@ -173,19 +196,20 @@ function groupActivityRuns<TItem, TChild extends TItem>(
     }
   }
   const out: TItem[] = [];
+  const groups = new Set<TItem>();
   let run: TChild[] = [];
   let runLastIndex = -1;
   let previousBoundary = turnStart;
   const flushRun = (next?: TItem) => {
     if (run.length === 0) return;
-    out.push(
-      adapter.createGroup(
-        run,
-        next,
-        active && runLastIndex > lastCompletedBoundary,
-        previousBoundary,
-      ),
+    const group = adapter.createGroup(
+      run,
+      next,
+      active && runLastIndex > lastCompletedBoundary,
+      previousBoundary,
     );
+    groups.add(group);
+    out.push(group);
     run = [];
   };
   for (let index = 0; index < items.length; index++) {
@@ -204,6 +228,69 @@ function groupActivityRuns<TItem, TChild extends TItem>(
     }
   }
   flushRun();
+  return adapter.createProcessFold
+    ? foldProcessPhases(out, groups, turnStart, active, adapter)
+    : out;
+}
+
+/**
+ * Folds the finished phases of an unanswered turn into a summary row as soon as they exist,
+ * instead of waiting for the final answer. Only activity groups and short narration fold:
+ * user and steer rows, cards, errors, media, running sub-agents and delivery prose stay out
+ * and split the turn into separate runs, the same boundaries a completed turn's summary uses.
+ * A run without an earlier finished phase stays as it is. With no answer, the narration and
+ * group the turn is on (or stopped on) stay visible below the fold header.
+ */
+function foldProcessPhases<TItem, TChild extends TItem>(
+  items: TItem[],
+  groups: ReadonlySet<TItem>,
+  turnStart: number | null,
+  active: boolean,
+  adapter: WorkRunGroupingAdapter<TItem, TChild>,
+): TItem[] {
+  const createFold = adapter.createProcessFold;
+  if (!createFold || groups.size === 0) return items;
+  // The answer is the run of replies the turn currently ends on; cards after it do not unseat it.
+  const answer = new Set<number>();
+  let end = items.length - 1;
+  while (end >= 0 && !groups.has(items[end]) && !adapter.isAnswer(items[end])) end--;
+  for (; end >= 0 && !groups.has(items[end]) && adapter.isAnswer(items[end]); end--) answer.add(end);
+  const folds = (index: number) =>
+    groups.has(items[index]) || (!answer.has(index) && adapter.isArchivable(items[index]));
+  let lastWork = -1;
+  for (let index = items.length - 1; index >= 0 && lastWork < 0; index--) {
+    if (folds(index)) lastWork = index;
+  }
+
+  const out: TItem[] = [];
+  let start = 0;
+  const flush = (stop: number) => {
+    const children = items.slice(start, stop);
+    if (children.length === 0) return;
+    let openTail = 0;
+    if (answer.size === 0 && stop - 1 === lastWork && groups.has(children[children.length - 1])) {
+      openTail = 1;
+      while (openTail < children.length && !groups.has(children[children.length - 1 - openTail])) {
+        openTail++;
+      }
+    }
+    if (children.length < 2 || openTail >= children.length || !children.some((child) => groups.has(child))) {
+      out.push(...children);
+      return;
+    }
+    const boundary = start === 0 ? turnStart : adapter.boundaryTimestamp(items[start - 1]);
+    out.push(createFold(children, items[stop], boundary, {
+      openTail,
+      running: active && stop - 1 === lastWork,
+    }));
+  };
+  for (let index = 0; index < items.length; index++) {
+    if (folds(index)) continue;
+    flush(index);
+    out.push(items[index]);
+    start = index + 1;
+  }
+  flush(items.length);
   return out;
 }
 

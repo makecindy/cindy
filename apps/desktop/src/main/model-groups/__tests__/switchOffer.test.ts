@@ -53,6 +53,7 @@ import {
   readActiveModelGroupBindingForDispatch,
   readModelGroupBindingForDispatch,
   readModelGroupRoutedAccount,
+  subscribeModelGroupSessionBindings,
   unbindModelGroupSession,
 } from '../sessionBindings.js';
 import { createModelGroupHandlers } from '../handlersCore.js';
@@ -258,6 +259,14 @@ describe('computeModelGroupSwitchOffer', () => {
     });
   });
 
+  it('uses the configured recovery route for a local Worker after account exhaustion', async () => {
+    const d = deps({ row: { orcaRole: 'worker' } });
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      visited: new Set(), accountUnavailable: true, recordUnavailable: vi.fn(),
+      current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+    })).toMatchObject({ providerId: 'acct-b' });
+  });
+
   it('gives the same answer when asked again (no rotate cursor or decision is advanced)', async () => {
     const d = deps({ config: { routes: [route('rotate')] } });
     const first = await computeModelGroupSwitchOffer(d, 's1');
@@ -401,6 +410,30 @@ describe('model group session bindings', () => {
   });
   afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('publishes a binding change when unbinding only cancels a deferred route on an already detached task', async () => {
+    const sessionId = 'detached-task';
+    expect(unbindModelGroupSession(sessionId)).toBe(false);
+    const cancelDeferredRouteChoice = vi.fn(async (_sessionId: string) => false).mockResolvedValueOnce(true);
+    const handlers = createModelGroupHandlers({
+      runtime: () => { throw new Error('Unbind does not use the route runtime'); },
+      isDeviceLink: () => false,
+      deviceLinkOrigin: () => undefined,
+      readSessionTarget: async () => null,
+      routeNotePorts: {} as never,
+      cancelDeferredRouteChoice,
+    });
+    const changed = vi.fn();
+    const unsubscribe = subscribeModelGroupSessionBindings(changed);
+    try {
+      await expect(handlers.unbindSession({ sessionId })).resolves.toMatchObject({ unbound: true });
+      expect(changed).toHaveBeenCalledExactlyOnceWith(sessionId);
+      await expect(handlers.unbindSession({ sessionId })).resolves.toMatchObject({ unbound: false });
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
   });
 
   // 回归 #13787：同账号手机／另一台电脑远程控制这台电脑上的任务属于远程控制，模型仍在这台本机运行，
@@ -1345,6 +1378,36 @@ describe('model group session bindings', () => {
     });
     expect(bound).toEqual({ deferred: true });
     expect(refreshAutoModelGroupRoutes).toHaveBeenCalledWith({ waitRemote: true });
+    expect(saveDeferredRouteChoice).toHaveBeenCalledTimes(1);
+  });
+
+  // unit: picking a route in an archived task stages it for the next send, which restores
+  // the task first; only a deleted or missing task is refused (#15910).
+  it('stages a route for an archived task and refuses only a deleted or missing one', async () => {
+    const sampleRoute = route('order');
+    modelGroupStore.writeModelGroupsConfig({ routes: [sampleRoute] });
+    let target: { status: 'active' | 'archived' | 'deleted'; agentKind: 'codex'; providerId: string; model: string } | null =
+      { status: 'archived', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' };
+    const saveDeferredRouteChoice = vi.fn(async () => {});
+    const handlers = createModelGroupHandlers({
+      runtime: () => ({ refreshAutoModelGroupRoutes: vi.fn(async () => {}) }) as never,
+      isDeviceLink: () => false,
+      deviceLinkOrigin: () => undefined,
+      readSessionTarget: async () => target,
+      saveDeferredRouteChoice,
+      routeNotePorts: {} as never,
+    });
+    const stage = () => handlers.bindSession({
+      sessionId: 'archived-s1', selection: { type: 'route', id: sampleRoute.id }, deferSelection: {},
+    });
+
+    await expect(stage()).resolves.toEqual({ deferred: true });
+    expect(saveDeferredRouteChoice).toHaveBeenCalledExactlyOnceWith('archived-s1', { type: 'route', id: sampleRoute.id }, {});
+
+    target = { status: 'deleted', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' };
+    await expect(stage()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    target = null;
+    await expect(stage()).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(saveDeferredRouteChoice).toHaveBeenCalledTimes(1);
   });
 });

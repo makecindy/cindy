@@ -22,6 +22,10 @@ export type CreateTaskWorktreeCallback = (params: {
       created: boolean;
       /** Set when the remote default branch could not be refreshed, so the base may be out of date. */
       staleBaseReason?: string;
+      /** The repository sits in a folder the operating system purges on its own. */
+      temporaryLocation?: true;
+      /** Non-fatal warnings emitted by Multibox (e.g., skipped Unity Library on major-version mismatch). */
+      multiboxWarnings?: string[];
     },
     string
   >
@@ -42,6 +46,13 @@ const DESCRIPTION =
   'is returned with a warning); a local branch or commit is used as it currently exists locally. A ref ' +
   'that does not resolve fails instead of falling back to the default branch. send_to_session accepts ' +
   'the same base_ref for a new task\'s worktree. Local tasks only.';
+
+/** Shared with send_to_session's receipt for a worktree created in such a repository. */
+export const TEMPORARY_LOCATION_WARNING =
+  'The repository is inside a system temporary folder that the operating system clears on its own ' +
+  '(for example a scratchpad under /tmp), so this worktree and its uncommitted changes can disappear ' +
+  'without notice. Tell the user; for work that should last, clone the repository into a regular ' +
+  'folder and create the worktree there.';
 
 export function registerCreateTaskWorktreeTool(
   registry: XdtHelperToolRegistry,
@@ -92,22 +103,27 @@ export function registerCreateTaskWorktreeTool(
         ...(base_ref ? { baseRef: base_ref } : {}),
       });
       if (!result.ok) return errorPayload(result.errorCode, result.message);
+      const multiboxWarnings = result.multiboxWarnings?.filter((w) => w.trim().length > 0) ?? [];
+      const warnings = [
+        result.staleBaseReason
+          ? `Could not refresh ${base_ref ? 'base_ref' : 'the remote default branch'} from its remote ` +
+            `(${result.staleBaseReason}). This worktree ` +
+            `starts from ${result.sourceBranch} as it exists locally and may be behind the remote. ` +
+            `Tell the user, and fetch and merge the remote ${base_ref ? '' : 'default '}branch once the network is available.`
+          : null,
+        result.temporaryLocation ? TEMPORARY_LOCATION_WARNING : null,
+        ...multiboxWarnings.map((w) => `Multibox: ${w}`),
+      ].filter((warning): warning is string => warning !== null);
       return okPayload({
         worktree_path: result.worktreePath,
         branch: result.branch,
         base_repo: result.baseRepo,
         source_branch: result.sourceBranch,
         created: result.created,
-        ...(result.staleBaseReason
-          ? {
-              base_fetched: false,
-              warning:
-                `Could not refresh ${base_ref ? 'base_ref' : 'the remote default branch'} from its remote ` +
-                `(${result.staleBaseReason}). This worktree ` +
-                `starts from ${result.sourceBranch} as it exists locally and may be behind the remote. ` +
-                `Tell the user, and fetch and merge the remote ${base_ref ? '' : 'default '}branch once the network is available.`,
-            }
-          : {}),
+        ...(result.staleBaseReason ? { base_fetched: false } : {}),
+        ...(result.temporaryLocation ? { temporary_location: true } : {}),
+        ...(multiboxWarnings.length > 0 ? { multibox_warnings: multiboxWarnings } : {}),
+        ...(warnings.length > 0 ? { warning: warnings.join(' ') } : {}),
       });
     },
   });

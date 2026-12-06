@@ -1,4 +1,6 @@
 import { GENERIC_BUCKET_KEYS, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import type { PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
+import { quotaUsageBucketKey } from '@cindy/maker-shared/quota-pool-math';
 import type { SubscriptionAccountView, SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
 
 type Bucket = NonNullable<NonNullable<SubscriptionAccountView['usage']>['codex']>['buckets'][string];
@@ -59,10 +61,14 @@ export function verifiedCodexQuota(pools: Iterable<SubscriptionPoolView>) {
 }
 
 /** An account contributes its tightest applicable windows as one route member. */
-export function verifiedQuotaMember(account: SubscriptionAccountView, model: string | null | undefined, now: number): string | undefined {
+export function verifiedQuotaMember(account: SubscriptionAccountView, model: PluginQuotaModelRef | null | undefined, now: number): string | undefined {
+  if (!account.accountKey) return;
   const buckets = account.usage?.codex?.buckets;
-  if (!account.accountKey || !buckets) return;
-  const bucket = matchCodexBucketForModel(buckets, model?.replace(/^chatgpt\//, ''), now);
+  if (!buckets) {
+    const bucketKey = quotaUsageBucketKey(account.usage, model, now);
+    return bucketKey ? JSON.stringify([account.accountKey, bucketKey]) : undefined;
+  }
+  const bucket = matchCodexBucketForModel(buckets, model?.id?.replace(/^chatgpt\//, ''), now);
   if (!bucket) return;
   const key = Object.keys(buckets).find((key) => buckets[key] === bucket)!;
   const windows = (['primary', 'secondary'] as const).flatMap((slot) => {

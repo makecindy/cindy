@@ -1,5 +1,11 @@
 import { assertTaskActionCurrent, captureTaskActionSyncGuard, hasTaskActionAuthorization } from './taskActionAuthorization.js';
-import { inspectTeammateModelChoices, changeAppDefaultModel } from './appDefaultModelControl.js';
+import {
+  inspectTeammateModelChoices,
+  changeAppDefaultModel,
+  resolveTeammateModelSelections,
+} from './appDefaultModelControl.js';
+import { findModelGroupRoute } from '../../shared/modelGroups.js';
+import { readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import path from 'node:path';
 import { hostname } from 'node:os';
 import { realpath } from 'node:fs/promises';
@@ -58,7 +64,7 @@ const fields: Record<Kind, { list: string; mode: string }> = {
 };
 /** `kind=feature`: this teammate's own switches (only memory; the V1 system Skills were removed). */
 const FEATURES: { id: 'memory'; name: string; description: string }[] = [
-  { id: 'memory', name: '记忆', description: '记住主人的偏好与背景；关闭后不读也不存记忆。' },
+  { id: 'memory', name: '记忆', description: '记住用户的偏好与背景；关闭后不读也不存记忆。' },
 ];
 function featureEntries(config: Record<string, unknown>): Entry[] {
   return FEATURES.map((item) => ({ ...item, available: true, joined: config.memory !== false }));
@@ -69,12 +75,19 @@ const strings = (value: unknown): string[] =>
 /** Any of the teammate's own chats manages it, like a task in its project; no caller-supplied Bot or connection config. */
 async function context(callerSessionId: string, opts?: { allowPaused?: boolean }) {
   const owner = activeOwnerScopeKey();
+  const dbClient = getDbClient();
+  const db = dbClient.drizzle;
   const assertOwner = () => {
-    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner)
+    const liveClient = getDbClient();
+    if (
+      isAppSessionBoundaryPending() ||
+      activeOwnerScopeKey() !== owner ||
+      (db ? liveClient.drizzle !== db : liveClient !== dbClient)
+    ) {
       throw new Error('账号正在切换，请重试');
+    }
   };
   assertOwner();
-  const db = getDbClient().drizzle;
   const [row] = await db
     .select({
       botId: botProfiles.id,
@@ -330,23 +343,46 @@ async function selectBotCapability(input: Input & { id: string; joined: boolean 
 /** Host callbacks are bound at initialization, without importing the host singleton. */
 export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
   return {
-    async models(input: { callerSessionId: string }) {
+    async models(input: { callerSessionId: string; agentDeviceId?: string | null; preSend?: () => void }) {
       try {
+        input.preSend?.();
         const ctx = await context(input.callerSessionId);
-        // A teammate may also run on this computer's plugin engines; those choices are marked
-        // teammateOnly and are refused as the application default.
-        const selection = await inspectTeammateModelChoices();
+        const preSend = () => {
+          input.preSend?.();
+          ctx.assertOwner();
+        };
+        preSend();
+        const selection = await inspectTeammateModelChoices({
+          agentDeviceId: input.agentDeviceId,
+          includeLocations: true,
+          preSend,
+        });
         await ctx.refresh();
+        preSend();
         return { ok: true as const, ...selection };
       } catch (error) {
         return { ok: false as const, errorCode: 'MODEL_SETTINGS_UNAVAILABLE', message: '无法读取当前用户的默认模型和可用型号' };
       }
     },
-    async setDefaultModel(input: { callerSessionId: string; id: string; effort?: string; fastMode?: boolean | 'ultrafast' }) {
+    async setDefaultModel(input: { callerSessionId: string; id: string; effort?: string; fastMode?: boolean | 'ultrafast'; preSend?: () => void }) {
       try {
+        input.preSend?.();
         const ctx = await context(input.callerSessionId);
-        const result = await changeAppDefaultModel(input.id, input.effort, async () => { await ctx.refresh(); ctx.assertOwner(); await assertTaskActionCurrent(); }, input.fastMode);
-        ctx.assertOwner();
+        const actionGuard = captureTaskActionSyncGuard();
+        const preSend = () => {
+          input.preSend?.();
+          ctx.assertOwner();
+          actionGuard?.();
+        };
+        preSend();
+        const result = await changeAppDefaultModel(
+          input.id,
+          input.effort,
+          async () => { await ctx.refresh(); preSend(); await assertTaskActionCurrent(); },
+          input.fastMode,
+          preSend,
+        );
+        preSend();
         return { ok: true as const, ...result };
       } catch (error) {
         return { ok: false as const, errorCode: 'MODEL_DEFAULT_NOT_CONFIRMED', message: '默认模型未确认保存；型号可能已停用、账号或选择已变化，请重新查询当前设置。' };
@@ -356,7 +392,15 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
       try {
         const ctx = await context(input.callerSessionId);
         const explicit = readExplicitBotModelChain(ctx.config);
-        const candidates = await readEffectiveBotModelChain(ctx.config);
+        const rawCandidates = await readEffectiveBotModelChain(ctx.config);
+        const candidates = rawCandidates.map((candidate) => {
+          if (!candidate.modelGroup) return candidate;
+          let modelGroupName: string | undefined;
+          try {
+            modelGroupName = findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: candidate.modelGroup })?.name;
+          } catch {}
+          return modelGroupName ? { ...candidate, modelGroupName } : candidate;
+        });
         const privateConversation = ctx.canonicalSessionId === input.callerSessionId && !ctx.remoteHostId;
         const conversations: BotControlState['conversations'] = {
           scope: 'local',
@@ -514,23 +558,18 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
         let modelChain: BotModelRoute[] | null | undefined;
         if (input.modelChain === null) modelChain = null;
         else if (input.modelChain !== undefined) {
-          const { available } = await inspectTeammateModelChoices();
-          ctx.assertOwner();
           if (!input.modelChain.length || input.modelChain.length > 5) throw new Error('Invalid model chain');
-          const seen = new Set<string>();
-          const selectedRoutes = input.modelChain.map(selection => {
-            const choice = available.find(item => item.id === selection.id);
-            if (!choice || seen.has(selection.id)
-              || (selection.effort !== undefined && selection.effort !== '' && !choice.efforts.some(effort => effort === selection.effort))
-              || (selection.fastMode && (!choice.supportsFastMode || (selection.fastMode === 'ultrafast' && !choice.supportsUltrafastMode)))) {
-              throw new Error('Model route or settings are unavailable');
-            }
-            seen.add(selection.id);
-            return { ...choice.route,
-              ...(selection.effort !== undefined ? { effort: selection.effort } : {}),
-              ...(selection.fastMode !== undefined ? { fastMode: selection.fastMode } : {}),
-            };
+          const actionGuard = captureTaskActionSyncGuard();
+          const resolved = await resolveTeammateModelSelections(input.modelChain, {
+            assertOwner: () => ctx.assertOwner(),
+            preSend: () => actionGuard?.(),
+            inspect: inspectTeammateModelChoices,
           });
+          if (!resolved.ok) {
+            if (resolved.reason === 'effort') return { ok: false as const, errorCode: 'BOT_PROFILE_UPDATE_FAILED', message: resolved.message };
+            throw new Error(resolved.message);
+          }
+          const selectedRoutes = resolved.routes;
           modelChain = parseRemoteBotModelChain(selectedRoutes);
           if (!modelChain) throw new Error('Invalid model chain');
         }

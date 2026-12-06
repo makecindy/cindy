@@ -1,4 +1,4 @@
-import { prNumberLabel } from '@cindy/maker-shared';
+import { prChecksInFlight, prNumberLabel } from '@cindy/maker-shared';
 /**
  * GitContextBadge — 会话顶栏的 git 上下文徽标(session-git-pr-context)。
  *
@@ -407,7 +407,10 @@ function PrChip({
                 summaryOpen && 'bg-titlebar-button-hover',
               )}
             >
-              <Icon size={12} strokeWidth={1.5} className="shrink-0" style={{ color }} />
+              <span className="relative inline-flex shrink-0" style={{ color }}>
+                {prChecksInFlight(status) && <span aria-hidden="true" className="pr-glyph-breath" />}
+                <Icon size={12} strokeWidth={1.5} style={{ color }} />
+              </span>
               <span>{prNumberLabel(prRef)}</span>
               {unresolved !== null && unresolved > 0 && (
                 <span

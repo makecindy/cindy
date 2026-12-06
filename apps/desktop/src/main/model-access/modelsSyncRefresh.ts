@@ -2,7 +2,9 @@ import {
   isCindyAutoModelId,
   MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
   parseListModelsResponse,
+  type RealtimeVoiceDefaults,
 } from '@cindy/model-providers';
+import type { ModelAccessExchangeRate } from '@cindy/model-providers';
 import type {
   ModelAccessAccountTier,
   ModelAccessGatewayModel,
@@ -17,7 +19,14 @@ export const XD_MODELS_SYNC_PATH =
   `/api/model-access/models?schemaVersion=${MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION}` as const;
 
 export type ModelsSyncPayloadParseResult =
-  | { ok: true; models: ModelAccessGatewayModel[]; accountTier: ModelAccessAccountTier }
+  | {
+      ok: true;
+      models: ModelAccessGatewayModel[];
+      accountTier: ModelAccessAccountTier;
+      realtimeVoiceDefaults?: RealtimeVoiceDefaults;
+      /** Present only when the server answered the `exchange_rate` capability with a valid rate. */
+      exchangeRate?: ModelAccessExchangeRate;
+    }
   | { ok: false; error: string };
 
 /**
@@ -35,11 +44,11 @@ export function cindyAutoModelIdsChanged(
   return previous.size !== next.size || [...previous].some((id) => !next.has(id));
 }
 
-/** 失败后的 LKG 只保留可执行模型；过期的付费差集不能继续作为升级营销事实。 */
+/** 失败后的 LKG 只保留可执行模型；不保留付费差集或无法重新确认的实时语音权限。 */
 export function modelsWithoutStalePaymentUpsell(
   models: readonly ModelAccessGatewayModel[],
 ): ModelAccessGatewayModel[] {
-  return models.filter((model) => model.availability !== 'requires_payment');
+  return models.filter((model) => model.availability !== 'requires_payment' && model.mode !== 'realtime');
 }
 
 /** 同账号凭据临时失败会保留本地 key，因此必须继续保留最近一次明确的付费拒绝。 */
@@ -63,7 +72,15 @@ export function parseModelsSyncPayload(value: unknown): ModelsSyncPayloadParseRe
     };
   }
   const response: ModelAccessModelsResponse = parsed.value;
-  return { ok: true, models: response.models, accountTier: response.accountTier! };
+  return {
+    ok: true,
+    models: response.models,
+    accountTier: response.accountTier!,
+    ...(response.realtimeVoiceDefaults
+      ? { realtimeVoiceDefaults: response.realtimeVoiceDefaults }
+      : {}),
+    ...(response.exchangeRate ? { exchangeRate: response.exchangeRate } : {}),
+  };
 }
 
 /**
@@ -101,10 +118,12 @@ export function buildModelsSyncRequest(baseUrl: string | (() => string), canSwit
       // Client V5 requests landed in cbb830cb6 (2026-08-27); standalone audio parsing
       // followed in 5c47051ac (2026-09-10). Earlier V5 parsers reject the whole list
       // for standalone media modes with agents: [], so schemaVersion=5 alone cannot
-      // prove support (audio_speech, evaluation, realtime, realtime_aliases, rerank each opt in here).
+      // prove support (audio_speech, evaluation, realtime, realtime_aliases, realtime_guides, rerank each opt in here).
+      // exchange_rate: published V5 parsers reject unknown top-level fields, so the
+      // USD→CNY reference rate is only sent to clients that declare it.
       headers: {
-        'X-Cindy-Model-Capabilities': 'audio_speech,display_pricing,evaluation,realtime,realtime_aliases,rerank' +
-          (canSwitchAutoEngines ? ',silent_switch' : ''),
+        'X-Cindy-Model-Capabilities': 'audio_speech,display_pricing,evaluation,exchange_rate,realtime,realtime_aliases,realtime_guides,rerank'
+          + (canSwitchAutoEngines ? ',silent_switch' : ''),
       },
       // 模型权限随订阅权益变化，强制刷新不能命中 Electron HTTP cache。
       cache: 'no-store',

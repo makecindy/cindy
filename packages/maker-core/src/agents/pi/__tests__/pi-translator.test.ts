@@ -91,7 +91,8 @@ describe('pi translator', () => {
     expect(events.filter(e => e.type === 'done')).toHaveLength(outcome === 'success' ? 0 : 1);
     translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
     expect(events.filter(e => e.type === 'done')).toHaveLength(1);
-    expect(events.filter(e => e.type === 'error')).toHaveLength(outcome === 'exhausted' ? 1 : 0);
+    expect(events.filter(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal)).toHaveLength(outcome === 'exhausted' ? 1 : 0);
+    expect(events.filter(e => e.type === 'error' && (e.data as { willRetry?: boolean }).willRetry)).toHaveLength(1);
     const done = events.find(e => e.type === 'done')!;
     expect(done.data).toMatchObject({ status: outcome === 'success' ? 'completed' : outcome === 'stop' ? 'cancelled' : 'failed' });
     expect(done.data).toMatchObject({ usage: { inputTokens: 120, outputTokens: 4, cacheReadTokens: 6, cacheCreationTokens: 2 } });
@@ -842,8 +843,9 @@ describe('pi translator', () => {
     translatePiEvent(ev({ type: 'auto_retry_end', success: true }), queue, ctx);
     translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
 
-    // 第一次自动重试保持静默：一次抖动就恢复时不该闪红色错误条。
-    expect(events.filter((event) => event.type === 'error')).toHaveLength(0);
+    expect(events.filter(e => e.type === 'error').map(e => e.data)).toEqual([
+      expect.objectContaining({ isTerminal: false, willRetry: true, retryAttempt: 1 }),
+    ]);
     expect((events.find((event) => event.type === 'done')?.data as { result?: string }).result)
       .toBe('Recovered answer');
   });
@@ -934,7 +936,7 @@ describe('pi translator', () => {
     ]);
   });
 
-  it('keeps LiteLLM in-stream auto-retries silent instead of reusing the overload marker', () => {
+  it('reports LiteLLM in-stream auto-retries without an overload marker', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
@@ -949,7 +951,9 @@ describe('pi translator', () => {
       ctx,
     );
 
-    expect(events.filter((event) => event.type === 'error')).toHaveLength(0);
+    const retry = events.filter(event => event.type === 'error').map(event => event.data);
+    expect(retry).toEqual([expect.objectContaining({ isTerminal: false, willRetry: true, retryAttempt: 2, maxRetries: 3 })]);
+    expect(retry[0]).not.toHaveProperty('reason');
   });
 
   it.each(['OpenAI Responses stream ended before a terminal response event', 'Request was aborted'])(
@@ -1296,7 +1300,7 @@ describe('pi translator', () => {
     },
   );
 
-  it('keeps unclassified Pi auto-retries silent instead of reusing the overload marker', () => {
+  it('reports unclassified Pi auto-retries without an overload marker', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
@@ -1311,13 +1315,20 @@ describe('pi translator', () => {
       ctx,
     );
 
-    expect(events.filter((event) => event.type === 'error')).toHaveLength(0);
+    const retry = events.filter(event => event.type === 'error').map(event => event.data);
+    expect(retry).toEqual([expect.objectContaining({ isTerminal: false, willRetry: true, retryAttempt: 2, maxRetries: 3 })]);
+    expect(retry[0]).not.toHaveProperty('reason');
   });
 
   it.each([
-    'The operation timed out.',
-    "Error Code null: Service temporarily unavailable. The model's availability is currently degraded.",
-  ])('hands exhausted network retries back to the user instead of host auto-resume: %s', (finalError) => {
+    ['The operation timed out.', 'pi-gateway-drop'],
+    ["Error Code null: Service temporarily unavailable. The model's availability is currently degraded.", 'pi-gateway-drop'],
+    ['Connection error.: INVALID_CA', 'tls-certificate-error'],
+    ['Connection error.: CERT_REVOKED', 'tls-certificate-error'],
+    ['Connection error.: INVALID_PURPOSE', 'tls-certificate-error'],
+    ['Connection error.: EPROTO', 'pi-gateway-drop'],
+    ['Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)', 'tls-certificate-error'],
+  ])('hands exhausted network retries back to the user instead of host auto-resume: %s', (finalError, reason) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
@@ -1341,7 +1352,7 @@ describe('pi translator', () => {
     expect(terminalErrors).toHaveLength(1);
     expect(terminalErrors[0]?.data).toMatchObject({
       message: finalError,
-      reason: 'pi-gateway-drop',
+      reason,
     });
     expect(events.find((event) => event.type === 'done')?.data)
       .not.toHaveProperty('silentStop');
@@ -1638,6 +1649,7 @@ describe('pi translator', () => {
             expect.objectContaining({
               id: 'pi-compact:1',
               model: 'claude-sonnet-4-6',
+              modelConfirmed: false,
               inputTokens: 800,
               outputTokens: 350,
               cacheReadTokens: 40_000,
@@ -1675,6 +1687,7 @@ describe('pi translator', () => {
         result: {
           tokensBefore: 160_000,
           estimatedTokensAfter: 30_000,
+          model: 'claude-sonnet-4-6',
           usage: {
             input: 1_000,
             output: 400,
@@ -1705,7 +1718,7 @@ describe('pi translator', () => {
         inputTokens: 1_000,
         outputTokens: 400,
         cacheReadTokens: 50_000,
-        segments: [expect.objectContaining({ id: 'pi-compact:1', model: 'claude-sonnet-4-6' })],
+        segments: [expect.objectContaining({ id: 'pi-compact:1', model: 'claude-sonnet-4-6', modelConfirmed: true })],
       },
     });
   });
@@ -3543,6 +3556,47 @@ describe('#10651 DSML output', () => {
         const done = events.find((e) => e.type === 'done')?.data as Record<string, unknown>;
         expect(done.status).toBe('failed');
         expect(done.silentStop).toBeUndefined();
+      } finally {
+        disposePiTranslateContext(ctx);
+      }
+    },
+  );
+
+  it.each(['safety', 'prohibited_content', 'guardrail_intervened'] as const)(
+    'settles mid-stream %s stopReason (after partial text) as provider-safety-refusal',
+    (stopReason) => {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      try {
+        translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+        translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+        translatePiEvent(
+          ev({
+            type: 'message_update',
+            assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Partial output before block' },
+          }),
+          queue,
+          ctx,
+        );
+        translatePiEvent(
+          ev({
+            type: 'message_end',
+            message: {
+              role: 'assistant',
+              stopReason,
+              content: [{ type: 'text', text: 'Partial output before block' }],
+              usage: { input: 20, output: 8 },
+            },
+          }),
+          queue,
+          ctx,
+        );
+        translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+        expect(events.find((e) => e.type === 'error')?.data).toMatchObject({
+          isTerminal: true,
+          reason: 'provider-safety-refusal',
+        });
+        expect((events.find((e) => e.type === 'done')?.data as Record<string, unknown>).status).toBe('failed');
       } finally {
         disposePiTranslateContext(ctx);
       }

@@ -6,6 +6,8 @@ export type VoiceInputNativeProtocolProfile = 'volcengine-sauc-duration';
 
 export type VoiceInputAsrAuthKind = 'api-key' | 'codex' | 'local';
 
+export type VoiceInputAsrSource = 'cindy' | 'byok' | 'local';
+
 export type VoiceInputAsrSettingsTab = 'api-keys' | 'connections' | 'providers';
 
 export type VoiceInputAsrMode =
@@ -38,6 +40,8 @@ export type VoiceInputNativeWebSocketConfig = {
 export type VoiceInputAsrProfile = {
   id: string;
   model: string;
+  displayName: string;
+  source: VoiceInputAsrSource;
   auth: VoiceInputAsrAuthKind;
   settingsTab: VoiceInputAsrSettingsTab;
   mode: VoiceInputAsrMode;
@@ -84,6 +88,7 @@ export const DEFAULT_VOICE_INPUT_ASR_PROVIDER_CHAIN = [
 ] as const;
 
 const elevenLabsRealtimeProfile = {
+  source: 'byok',
   auth: 'api-key',
   // 「工具密钥」页 2026-07-13 下架(最后一把 mivo key 随意识化迁走),
   // 直连 key 的配置引导落到模型供应商页。
@@ -101,6 +106,8 @@ export const VOICE_INPUT_ASR_PROFILES = {
   'custom-realtime-asr': {
     id: 'custom-realtime-asr',
     model: CUSTOM_REALTIME_ASR_DISPLAY_MODEL,
+    displayName: CUSTOM_REALTIME_ASR_DISPLAY_MODEL,
+    source: 'byok',
     auth: 'api-key',
     settingsTab: 'providers',
     mode: 'realtime-websocket',
@@ -116,11 +123,13 @@ export const VOICE_INPUT_ASR_PROFILES = {
     ...elevenLabsRealtimeProfile,
     id: 'elevenlabs-scribe-realtime',
     model: SCRIBE_REALTIME_MODEL,
+    displayName: 'ElevenLabs Scribe v2',
   },
   'elevenlabs-scribe-v3-live': {
     ...elevenLabsRealtimeProfile,
     id: 'elevenlabs-scribe-v3-live',
     model: 'scribe_v3_live',
+    displayName: 'ElevenLabs Scribe v3 Live',
   },
   // Kept as an explicit fallback for future experiments. It is not the
   // default today because the Codex OAuth realtime route cannot reliably drive
@@ -129,6 +138,8 @@ export const VOICE_INPUT_ASR_PROFILES = {
   'openai-realtime-whisper': {
     id: 'openai-realtime-whisper',
     model: OPENAI_REALTIME_TRANSCRIPTION_MODEL,
+    displayName: 'GPT Realtime Whisper (Codex)',
+    source: 'byok',
     auth: 'codex',
     settingsTab: 'providers',
     mode: 'realtime-websocket',
@@ -144,6 +155,8 @@ export const VOICE_INPUT_ASR_PROFILES = {
   'litellm-gpt-realtime-whisper': {
     id: 'litellm-gpt-realtime-whisper',
     model: LITELLM_REALTIME_TRANSCRIPTION_MODEL,
+    displayName: 'GPT Realtime Whisper',
+    source: 'cindy',
     auth: 'api-key',
     settingsTab: 'providers',
     mode: 'realtime-websocket',
@@ -161,6 +174,8 @@ export const VOICE_INPUT_ASR_PROFILES = {
   'litellm-qwen3-asr-flash-realtime': {
     id: 'litellm-qwen3-asr-flash-realtime',
     model: LITELLM_QWEN3_REALTIME_TRANSCRIPTION_MODEL,
+    displayName: 'Qwen3 ASR Flash',
+    source: 'cindy',
     auth: 'api-key',
     settingsTab: 'providers',
     mode: 'realtime-websocket',
@@ -177,6 +192,8 @@ export const VOICE_INPUT_ASR_PROFILES = {
   'litellm-volcengine-sauc-asr': {
     id: 'litellm-volcengine-sauc-asr',
     model: LITELLM_VOLCENGINE_SAUC_ASR_DISPLAY_MODEL,
+    displayName: 'Doubao SeedASR',
+    source: 'cindy',
     auth: 'api-key',
     settingsTab: 'providers',
     mode: 'provider-native-websocket',
@@ -193,6 +210,8 @@ export const VOICE_INPUT_ASR_PROFILES = {
   'litellm-batch': {
     id: 'litellm-batch',
     model: LITELLM_TRANSCRIPTION_MODEL,
+    displayName: 'ElevenLabs Scribe v2',
+    source: 'cindy',
     auth: 'api-key',
     settingsTab: 'providers',
     mode: 'batch-http',
@@ -204,6 +223,8 @@ export const VOICE_INPUT_ASR_PROFILES = {
   'local-sherpa-onnx': {
     id: 'local-sherpa-onnx',
     model: LOCAL_SHERPA_ONNX_ASR_MODEL,
+    displayName: 'SenseVoice Small',
+    source: 'local',
     auth: 'local',
     settingsTab: 'providers',
     mode: 'local-offline',
@@ -286,4 +307,14 @@ export function estimateVoiceInputAsrCostUsd(provider: VoiceInputProviderKind, a
   if (!pricing) return 0;
   if (pricing.unit === 'audio-second') return (audioMs / 1000) * pricing.usd;
   return (audioMs / 60_000) * pricing.usd;
+}
+
+/** Formats an ASR profile's reference per-minute USD cost for settings option descriptions. */
+export function formatVoiceInputAsrPerMinuteUsd(pricing?: VoiceInputAsrPricing): string | null {
+  if (!pricing || !Number.isFinite(pricing.usd) || pricing.usd <= 0) return null;
+  const perMinuteUsd = pricing.unit === 'audio-second' ? pricing.usd * 60 : pricing.usd;
+  if (!Number.isFinite(perMinuteUsd) || perMinuteUsd <= 0) return null;
+  return perMinuteUsd < 0.1
+    ? `$${perMinuteUsd.toFixed(3).replace(/0$/, '')}`
+    : `$${perMinuteUsd.toFixed(2)}`;
 }

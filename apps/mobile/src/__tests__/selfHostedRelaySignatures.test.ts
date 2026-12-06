@@ -3,7 +3,7 @@
  * - 生产入口与可观察结果：手机加入流程用的 `mobileRelayAuthCrypto`(@noble)经 `createRelayJoinIdentity` /
  *   `acceptRelayDeviceCert` 加入,DeviceLinkClient 的 `currentSelfHostedRelayFrameAuth()` 给对端帧签名;
  *   电脑端(node:crypto)核对配对证明、签发证书,并用 `RelayFrameAuthenticator` 判定手机签名的帧为 'ok'、
- *   篡改内容的帧为 'bad-signature';不是链接里主人签发的证书在手机上被拒(OWNER_MISMATCH);官方中转不签名。
+ *   篡改内容的帧为 'bad-signature';不是链接里拥有者签发的证书在手机上被拒(OWNER_MISMATCH);官方中转不签名。
  * - Bug／规则依据：docs/self-hosted-relay-plan.md §16 设备签名。手机与电脑是两套 Ed25519 / SHA-256 / HMAC /
  *   UTF-8 实现,任何一处字节差异都会让电脑丢弃手机发出的全部消息(自建中转下手机整体不可用)或让手机加入失败。
  * - 现有覆盖缺口：packages/device-link 的签名测试两端都用 node:crypto,不覆盖 @noble 实现与跨实现兼容。
@@ -12,6 +12,8 @@
  * - 实测耗时：单独运行 1.8 秒,用例本身 38ms(apps/mobile 下 npx vitest run src/__tests__/selfHostedRelaySignatures.test.ts)。
  */
 import { randomBytes } from 'node:crypto';
+import { ed25519 } from '@noble/curves/ed25519';
+import { hexToBytes } from '@noble/hashes/utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   acceptRelayDeviceCert,
@@ -46,6 +48,39 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+// RFC 8032 §7.1 TEST 1。像连续中转帧一样复用同一个公钥对象。
+it('accepts the RFC 8032 signature and rejects altered messages and noncanonical scalars', () => {
+  const publicKey = hexToBytes('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a');
+  const r = 'e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155';
+  const s = '5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b';
+  const message = new Uint8Array();
+  const signature = hexToBytes(r + s);
+  const verify = mobileRelayAuthCrypto.ed25519VerifyFrame;
+  expect(verify(publicKey, message, signature)).toBe(true);
+  expect(verify(publicKey, Uint8Array.of(1), signature)).toBe(false);
+
+  // S + L 与 S 模群阶同余，但严格验签必须拒绝这种编码。
+  const noncanonical = hexToBytes(r + '4c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b');
+  expect(verify(publicKey, message, noncanonical)).toBe(false);
+});
+
+// 单位元公钥会让验签等式中的公钥项消失，noble 严格验签会拒绝它。
+it('rejects small-order signer keys and noncanonical point encodings', () => {
+  const message = new Uint8Array();
+  const identity = new Uint8Array(32);
+  identity[0] = 1;
+  const base = '58' + '66'.repeat(31);
+  const signature = hexToBytes(base + '01' + '00'.repeat(31));
+  const verify = mobileRelayAuthCrypto.ed25519VerifyFrame;
+  expect(verify(identity, message, signature)).toBe(false);
+
+  // 公钥和 S 相同，只把规范的单位元 R 换成 y = p + 1。
+  const publicKey = hexToBytes('2a6e8f7bb0f9ac7f25816b8c1759ad8d9d29aa24f40f572fd89090ba270228b3');
+  const s = '98e5d559a7dcb5c889db8bcf371b3de8b025184b2d896cfdeca952e83234cc06';
+  expect(verify(publicKey, message, hexToBytes('01' + '00'.repeat(31) + s))).toBe(true);
+  expect(verify(publicKey, message, hexToBytes('ee' + 'ff'.repeat(30) + '7f' + s))).toBe(false);
+});
+
 it('phone (@noble) and computer (node:crypto) accept each other’s pairing proof, certificate and frame signatures', async () => {
   const relayId = 'relay-7f3c';
   const phoneId = 'phone-1';
@@ -58,7 +93,7 @@ it('phone (@noble) and computer (node:crypto) accept each other’s pairing proo
     pairSecret: createRelayPairSecret(nodeRelayAuthCrypto),
   };
 
-  // 加入:手机生成密钥与配对证明,主人电脑核对后签发证书,手机用链接里的主人公钥核对。
+  // 加入:手机生成密钥与配对证明,所有者电脑核对后签发证书,手机用链接里的所有者公钥核对。
   const identity = createRelayJoinIdentity(mobileRelayAuthCrypto, link, relayId, phoneId);
   expect(verifyRelayPairProof(nodeRelayAuthCrypto, link.pairSecret, {
     relayId, deviceId: phoneId, publicKey: identity.publicKey, proof: identity.proof,
@@ -198,6 +233,32 @@ it('dispatches only owner-certified, untampered permission frames and rejects re
     }));
   } finally {
     client.stop();
+  }
+});
+
+// 生产证书刷新入口：重复核对原样证书后，下一帧应复用已有预计算。tier: unit。
+it('reuses signer precomputations after refreshing unchanged certificates', async () => {
+  const f = incomingFixture();
+  const certs = [f.cert(f.peer.publicKey)];
+  vi.mocked(fetch).mockImplementation(async () => new Response(JSON.stringify({ certs })));
+  setActiveSelfHostedRelay(f.route);
+
+  const precompute = vi.spyOn(ed25519.Point.prototype, 'precompute');
+  try {
+    const auth = currentSelfHostedRelayFrameAuth()!;
+    const peer = f.sender();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(auth.verify(f.signed(peer, {}) as unknown as Record<string, unknown>)).toBe(true);
+    expect(precompute).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+    expect(currentSelfHostedRelayFrameAuth()).toBe(auth);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(auth.verify(f.signed(peer, {}) as unknown as Record<string, unknown>)).toBe(true);
+    expect(precompute).toHaveBeenCalledTimes(1);
+  } finally {
+    precompute.mockRestore();
   }
 });
 
