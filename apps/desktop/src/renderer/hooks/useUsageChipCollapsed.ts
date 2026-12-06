@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 
 const STORAGE_KEY = 'usageChip.collapsed';
+// 成功写入后追加的一次必然变化的 revision 写：同值写入按 WebStorage 规范不会
+// 跨窗口触发 storage 事件（配额恢复后的恢复写入正是这种），revision 是唯一
+// 跨窗口可见的公告信号，其它窗口经既有 storage 事件路径采纳共享值。
+const STORAGE_REV_KEY = 'usageChip.collapsed.rev';
 const CHANGE_EVENT = 'usage-chip-collapsed-changed';
 let memoryPreference: boolean | null = null;
 let canPersistPreference = true;
+let revCounter = 0;
 
 /** Only the display preference is persisted; quota data and session identity are not stored. */
 export function getUsageChipCollapsed(): boolean {
@@ -36,7 +41,7 @@ function adoptExternalPreferenceWrite(): void {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event: StorageEvent) => {
-    if (event.key !== STORAGE_KEY && event.key !== null) return;
+    if (event.key !== STORAGE_KEY && event.key !== STORAGE_REV_KEY && event.key !== null) return;
     adoptExternalPreferenceWrite();
   });
 }
@@ -56,6 +61,14 @@ export function useUsageChipCollapsed() {
       canPersistPreference = false;
       memoryPreference = next;
     }
+    if (canPersistPreference) {
+      try {
+        revCounter += 1;
+        localStorage.setItem(STORAGE_REV_KEY, `${Date.now()}-${revCounter}`);
+      } catch {
+        // revision 只是公告信道；它失败不影响本窗口已经落盘的偏好。
+      }
+    }
     window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, { detail: next }));
   }, []);
 
@@ -69,7 +82,7 @@ export function useUsageChipCollapsed() {
       }
     };
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY && event.key !== null) return;
+      if (event.key !== STORAGE_KEY && event.key !== STORAGE_REV_KEY && event.key !== null) return;
       // The module-level listener already lifted the fallback (it registers
       // before any effect); this duplicate is order-safe and idempotent.
       adoptExternalPreferenceWrite();

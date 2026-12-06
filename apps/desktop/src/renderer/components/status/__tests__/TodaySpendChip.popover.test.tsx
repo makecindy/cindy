@@ -465,6 +465,40 @@ it('remounted chip adopts a preference written while unmounted', () => {
   expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
 });
 
+// #14774 Codex follow-up / unit: a recovered write that stores the same value as the
+// persisted one fires no cross-window storage event (WebStorage skips same-value
+// writes), so the other renderer keeps its failed-write fallback forever. Smallest
+// failing sequence: persisted 'true', both renderers fall back to expanded, the
+// secondary recovers and collapses — same-value write. Observable contract: the
+// successful write must append an always-changing revision mutation (the only
+// cross-window-visible signal), and the other renderer must adopt the shared value
+// through the existing storage-event path when that revision event lands.
+it('recovered same-value write still reaches the other window', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const failedWrite = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+  });
+  fireEvent.click(screen.getByTestId('task-usage-trigger'));
+  expect(failedWrite).toHaveBeenCalled();
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+  failedWrite.mockRestore();
+  view.unmount();
+
+  // Remount still serves the stale fallback (expanded) while storage says 'true'.
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const writes = vi.spyOn(Storage.prototype, 'setItem');
+  act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(writes).toHaveBeenCalledWith('usageChip.collapsed.rev', expect.any(String));
+  writes.mockRestore();
+
+  // The other window receives the revision event and adopts the shared value.
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev' }));
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+});
+
 // Unit regression #14774: keyboard collapse must leave focus on the surviving trigger.
 it('restores keyboard focus to the trigger when collapsing', async () => {
   localStorage.setItem('usageChip.collapsed', 'false');
