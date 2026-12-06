@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "d8d10a73-b3a7-4df3-953c-0baadc1727d9",
+  "id": "5c691448-11b2-4fe0-a043-adbf9d5b79dc",
   "prevId": "23693b92-789c-4564-a74d-4d2306aa2cf2",
   "tables": {
     "account_usage_snapshots": {
@@ -4113,13 +4113,6 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
-        },
-        "latest_report": {
-          "name": "latest_report",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         }
       },
       "indexes": {
@@ -5433,6 +5426,13 @@
         },
         "pre_run_plugin_on_failure": {
           "name": "pre_run_plugin_on_failure",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "group_delivery": {
+          "name": "group_delivery",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
