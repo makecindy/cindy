@@ -2727,7 +2727,7 @@ describe('Cindy media 本机路径揭示', () => {
     expect(JSON.stringify([media, handoff])).toContain('并非用户手动拒绝');
   });
 
-  // 复盘(2026-11):主人在手机上点不了只在电脑上出现的确认卡,超时被报成 DENIED 且叫 Agent
+  // 复盘(2026-11):用户在手机上点不了只在电脑上出现的确认卡,超时被报成 DENIED 且叫 Agent
   // 「提醒用户后重试」,伙伴连等 4 轮。超时要有独立错误码,并说清是没人确认、别自动重试。
   it('确认卡超时与用户拒绝区分开,并告诉 Agent 不要自动重试', async () => {
     const url = `cindy-media://blobs/${'c'.repeat(64)}.png`;

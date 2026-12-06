@@ -56,7 +56,7 @@ export interface RelayServerOptions {
   logger?: RelayLogger;
   /** 媒体过期清理间隔,默认 10 分钟。 */
   sweepIntervalMs?: number;
-  /** 当前证书到期时间(自动证书时由证书管理提供),主人在状态接口里看到。 */
+  /** 当前证书到期时间(自动证书时由证书管理提供),用户在状态接口里看到。 */
   certificateExpiresAt?: () => string | null;
 }
 
@@ -68,7 +68,7 @@ export interface RelayServerHandle {
   /** 换上续期后的证书,已建立的连接不受影响(仅 HTTPS)。 */
   updateTls(tls: { cert: string | Buffer; key: string | Buffer }): void;
   /**
-   * 关闭中转。`retire: true` 表示主人停用了中转:用 4410 断开所有设备,客户端不再重连、
+   * 关闭中转。`retire: true` 表示用户停用了中转:用 4410 断开所有设备,客户端不再重连、
    * 提示「中转已停用」;缺省为暂时关闭(1001),设备按退避重连,中转回来后自动恢复。
    */
   close(options?: { retire?: boolean }): Promise<void>;
@@ -189,7 +189,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       protocolVersion: PROTOCOL_VERSION,
       relayVersion: RELAY_VERSION,
       features: ['pairing-v1', 'device-signatures-v1', ...(agentNet ? [AGENT_NET_RELAY_FEATURE] : [])],
-      // 仅供展示与主人核对;加入的设备只信任加入链接里的主人公钥。
+      // 仅供展示与用户核对;加入的设备只信任加入链接里的所有者公钥。
       ownerPublicKey: store.ownerPublicKey,
     });
   });
@@ -228,7 +228,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     const target = store.get(deviceId);
     if (!target) throw new RelayError('NOT_FOUND', 'device not found');
     if (target.role === 'owner') throw new RelayError('FORBIDDEN', 'the owner device cannot be removed');
-    // 主人可以移除任何成员;成员只能让自己退出。
+    // 用户可以移除任何成员;成员只能让自己退出。
     if (self.role !== 'owner' && self.deviceId !== deviceId) {
       throw new RelayError('FORBIDDEN', 'only the owner device can remove other devices');
     }
@@ -239,7 +239,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     sendJson(res, 200, { deviceId, deleted: true });
   });
 
-  // 设备证书:每台设备据此核对其他设备发来的消息(证书由主人签名,中转只负责保存与转交)。
+  // 设备证书:每台设备据此核对其他设备发来的消息(证书由用户签名,中转只负责保存与转交)。
   route('GET', /^\/api\/device-link\/relay\/certs$/, async ({ req, res }) => {
     authenticate(req);
     sendJson(res, 200, { ownerPublicKey: store.ownerPublicKey, certs: store.certificates() });
@@ -283,7 +283,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     sendJson(res, 200, { shares: [] });
   });
 
-  // ── 管理(仅主人电脑)─────────────────────────────────────────────────────
+  // ── 管理(仅所有者电脑)─────────────────────────────────────────────────────
   route('POST', /^\/api\/device-link\/relay\/admin\/join-codes$/, async ({ req, res }) => {
     requireOwner(req);
     sendJson(res, 200, pairing.createJoinCode());

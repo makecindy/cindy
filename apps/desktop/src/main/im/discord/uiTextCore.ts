@@ -4,7 +4,7 @@
  * Discord 私聊与服务器频道 / thread 的用户文案。thread 已编码进 lane id，
  * 不启用共享编排层的 threadScoped 文案。
  *
- * 控制文案跟随主人在 Cindy 里选的界面语言（`imBot.text.discord.*`），每个叶子在
+ * 控制文案跟随用户在 Cindy 里选的界面语言（`imBot.text.discord.*`），每个叶子在
  * 读取 / 调用时现取，切换语言后下一条消息即生效；不要在模块加载时把文案取成常量。
  */
 
