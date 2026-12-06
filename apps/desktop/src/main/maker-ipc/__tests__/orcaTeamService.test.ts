@@ -2719,6 +2719,69 @@ describe('OrcaTeamService', () => {
     );
   });
 
+  // fresh 槽护栏（codex 4817377253）：报告跨设备在途时 B 排队接受换槽，入口
+  // 捕获到的是 fresh 槽位。fresh assignment 没开跑不得接受非 progress 结论——
+  // 改道落到存档的旧 assignment，且不得把结论写进新槽位账本（否则 B 开跑后的
+  // progress 会被「迟到不得覆盖结论」规则压制成遥测）。
+  it('reroutes a fresh-slot non-progress report to the archived assignment', async () => {
+    const acceptedCalls: Array<() => Promise<void>> = [];
+    const { deps, service } = createDeps({
+      dispatchWorkerMessage: vi.fn(async (params) => {
+        acceptedCalls.push(params.onAccepted);
+        return {
+          ok: true,
+          mode: 'queued',
+          clientId: params.message === '第二轮' ? 'client-b' : 'client-a',
+          dispatchOutcome: {
+            kind: 'session-dispatch',
+            source: params.dispatchMeta.source,
+            dispatched: true,
+            wakeKind: 'queued',
+          },
+          targetTitle: 'Worker',
+          targetLastUserSendAt: null,
+        } satisfies DispatchWorkerMessageResult;
+      }),
+    });
+
+    // A 派活（accepted 边界建 A_state）、开跑（turnStarted 证据）、发过一次
+    // progress（槽位账本活跃）——存档的旧 assignment 因此带有可落账的结论。
+    await service.dispatchWorkerTask({
+      targetSessionId: 'worker-session-1',
+      message: '第一轮',
+      dispatchMeta: { source: 'test-source', context: 'task-a' },
+    });
+    await acceptedCalls[0]!();
+    await service.handleWorkerTurnStarted('worker-session-1');
+    await service.recordWorkerReport('worker-session-1', { state: 'progress', summary: 'A 的进度' });
+
+    // B 排队并被接受：换槽，A 的 state 存档为 previousPendingIdentity。
+    await service.dispatchWorkerTask({
+      targetSessionId: 'worker-session-1',
+      message: '第二轮',
+      dispatchMeta: { source: 'test-source', context: 'task-b' },
+    });
+    const accept = acceptedCalls[1];
+    if (!accept) throw new Error('queued accepted callback was not captured');
+    await accept();
+
+    // 远程形态回执（无身份对账）到达，落进入口捕获的 fresh 槽位。
+    await service.recordWorkerReport('worker-session-1', { state: 'ready', summary: 'A 的结论' });
+
+    // 改道后不得落投影（worker 行属于 B 的 running）。
+    expect(deps.setWorkerLatestReport).not.toHaveBeenCalledWith(
+      'worker-1', expect.objectContaining({ summary: 'A 的结论' }),
+    );
+
+    // B 开跑后其 progress 必须正常落行：若 A 的结论被误写进 B 的账本，
+    // 「迟到不得覆盖结论」会把这条 progress 压制成遥测、不落行。
+    await service.handleWorkerTurnStarted('worker-session-1');
+    await service.recordWorkerReport('worker-session-1', { state: 'progress', summary: 'B 的进度' });
+    expect(deps.setWorkerLatestReport).toHaveBeenCalledWith(
+      'worker-1', expect.objectContaining({ summary: 'B 的进度' }),
+    );
+  });
+
   it('keeps an error terminal when a late ready report arrives', async () => {
     const { getWorker, service } = createDeps();
     await service.sendToWorker({
