@@ -36,60 +36,51 @@ export function createHostModelAccess(options: {
   // Coexistence plan A: while held, nothing here writes the Cindy AI Key or the owner's
   // model-access-credentials.json, both shared with the desktop (held-credentials.ts). No
   // synchronization starts or makes its next attempt while held; the skipped one runs once when the
-  // hold ends (resumeAfterProfileHold). A round is admitted under the hold generation in
-  // `admittedGeneration`, and its answer is dropped once a hold began after that, even one already
-  // over: the answer is then not saved, and a fresh round runs.
+  // hold ends (resumeAfterProfileHold). A round's answer is dropped if a hold began after admission,
+  // even if it has already ended: the answer is not saved, and a fresh round runs.
   // Known limit: a hold that begins between the last check below and the GET reaching the network
   // still lets that one read go out; nothing it answers is saved. Checking it in the same synchronous
   // step as the dispatch needs the server API's dispatch hook (with model-access:rotate, after 4G-5a).
   const held = () => options.isProfileHeld();
-  let admittedGeneration = options.profileHoldGeneration();
-  let resyncPending = false;
-  const admitted = () => current() && !held() && options.profileHoldGeneration() === admittedGeneration;
+  let pendingSync: 'silent' | 'normal' | null = null;
   const heldRefusal = () => holdError(heldCredentialMessage('the Cindy AI Key is not synchronized'));
-  /** Fence the round in progress (its answer is dropped) and start a fresh one for this owner. */
-  const restart = () => {
-    resyncPending = false;
-    admittedGeneration = options.profileHoldGeneration();
-    sync.handleProviderAccessChange();
+  const resume = () => {
+    if (!pendingSync || held() || !current()) return;
+    const mode = pendingSync;
+    pendingSync = null;
+    const resumed = mode === 'silent' ? sync.resyncAfterKeyRejection() : sync.retry();
+    void resumed.catch(() => undefined);
   };
-  const resume = () => { if (resyncPending && !held() && current()) restart(); };
-  /** Throw in place of a write (or a dispatch) the round is no longer admitted to. */
-  const assertAdmitted = () => {
-    if (admitted()) return;
-    resyncPending = true;
-    // A hold that is already over: the fresh round runs now; still held: on release.
-    queueMicrotask(resume);
-    throw heldRefusal();
+  const defer = (silent: boolean) => {
+    if (!current()) return;
+    if (!silent || pendingSync === null) pendingSync = silent ? 'silent' : 'normal';
+    if (!held()) queueMicrotask(resume);
   };
   const request = async (path: string, method: 'GET' | 'POST') => {
-    check(); assertAdmitted(); const payload = await options.request(path, method); check(); return payload;
+    check(); const payload = await options.request(path, method); check(); return payload;
   };
   const store: typeof metadata = {
     getSource: () => metadata.getSource(),
     getServerEndpoint: () => metadata.getServerEndpoint(),
-    setServerCredentials: endpoint => { check(); assertAdmitted(); metadata.setServerCredentials(endpoint); },
+    setServerCredentials: endpoint => { check(); metadata.setServerCredentials(endpoint); },
     setManualSource: () => { if (held()) throw heldRefusal(); metadata.setManualSource(); },
     clear: () => { if (held()) throw heldRefusal(); metadata.clear(); },
   };
   const sync = createCredentialsSync({
-    // Read before every round and every attempt, and again on each answer before the state machine
-    // acts on it (credentialsSync canContinueSync), success or error alike. While held, or once a
-    // hold began after the round was admitted (even one already over), the round stops here and its
-    // answer is dropped: a 403/503 from the previous hold generation publishes no final state. The
-    // skipped synchronization runs once: now when the hold is already over, otherwise on release.
-    isProviderEnabled: () => {
-      if (!held() && options.profileHoldGeneration() === admittedGeneration) return enabled();
-      resyncPending = true;
-      if (!held()) queueMicrotask(resume);
-      return false;
+    isProviderEnabled: enabled,
+    captureOperationFence: () => {
+      const generation = options.profileHoldGeneration();
+      return {
+        isCurrent: () => !held() && options.profileHoldGeneration() === generation,
+        refusal: heldRefusal,
+      };
     },
+    onSyncDeferred: defer,
     fetchCredentials: () => request('/api/model-access/credentials', 'GET'),
     rotateCredentials: () => request('/api/model-access/credentials/rotate', 'POST'),
     readXdKey: () => { check(); return options.readKey(); },
     writeXdKey: async value => {
-      // The last check and the write are one synchronous step.
-      check(); assertAdmitted();
+      check();
       const previous = options.readKey();
       if (!options.writeKey(value)) return false;
       if (previous && previous !== value) replaced.add(keyFingerprint(previous));
@@ -121,9 +112,8 @@ export function createHostModelAccess(options: {
     /** The window's retry (model-access:retry): 409 when a hold kept its answer from being saved. */
     async retry() {
       check();
-      if (held()) { resyncPending = true; throw heldRefusal(); }
-      if (options.profileHoldGeneration() !== admittedGeneration) restart();
-      const generation = admittedGeneration;
+      if (held()) { defer(false); throw heldRefusal(); }
+      const generation = options.profileHoldGeneration();
       const crossedHold = () => held() || options.profileHoldGeneration() !== generation;
       let status: ModelAccessStatus;
       try { status = await sync.retry(); } catch (error) { if (crossedHold()) throw heldRefusal(); throw error; }

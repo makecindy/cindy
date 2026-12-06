@@ -23,6 +23,7 @@ import test from 'node:test';
 import { createHostServer } from '../server.mjs';
 import { createHostServerApi } from '../server-api.ts';
 import { createHostModelAccess } from './model-access.ts';
+import { createProviderCatalog } from './providers.mjs';
 import { configureHostOwner } from './claude-auth.mjs';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 
@@ -50,7 +51,7 @@ async function listen(t, server) {
   return server.address().port;
 }
 
-async function fixture(t, plan) {
+async function fixture(t, plan, { rejectNewKey = false } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-access-hold-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const profile = path.join(root, 'profile');
@@ -83,11 +84,26 @@ async function fixture(t, plan) {
   // input-queue.mjs: the generation is raised when a hold begins.
   let held = null;
   let generation = 0;
+  const priceFile = path.join(profile, 'cache', 'model-pricing.json');
+  fs.mkdirSync(path.dirname(priceFile), { recursive: true });
+  fs.writeFileSync(priceFile, '[{"id":"fixture-model"}]');
+  const listProviders = createProviderCatalog({
+    readProviders: async () => [], fetchModels: async () => [],
+    applyModels: () => {}, readModels: () => [],
+    applyPricedModels: models => fs.writeFileSync(priceFile, JSON.stringify(models)),
+    isProfileHeld: () => held !== null,
+  });
   const modelAccess = createHostModelAccess({ ownerId: 'owner-a', region: 'global',
     readKey: () => fs.readFileSync(keyFile, 'utf8'),
-    writeKey: value => { keyWrites.push({ held }); fs.writeFileSync(keyFile, value); return true; },
+    writeKey: value => {
+      keyWrites.push({ held });
+      if (rejectNewKey && value === NEW_KEY) return false;
+      fs.writeFileSync(keyFile, value);
+      return true;
+    },
     request: (route, method) => serverApi(route, { baseUrl: `http://127.0.0.1:${upstreamPort}`, method, redactErrorDetails: true }),
-    publish: status => published.push(status.state), onKeyChanged: () => {},
+    publish: status => { published.push(status.state); listProviders.noteCredentialStatus(status); },
+    onKeyChanged: () => {},
     isProfileHeld: () => held !== null,
     profileHoldGeneration: () => generation,
   });
@@ -152,6 +168,7 @@ test('a hold that begins while the GET is in flight: 409, the answer is dropped,
   assert.equal(f.key(), OLD_KEY);
   assert.deepEqual(f.snapshot(), before);
   assert.equal(f.upstream.length, 1);
+  assert.deepEqual(f.published, ['syncing']);
 });
 
 test('a hold that begins and ends while the GET is in flight: that answer is dropped, a fresh round saves', async t => {
@@ -186,8 +203,7 @@ test('a hold that begins during the retry backoff: the next attempt is not sent,
   assert.equal(f.upstream.length, 1, 'no attempt is sent while held');
   assert.equal(f.keyWrites.length, 0);
   assert.deepEqual(f.snapshot(), before);
-  // Stopped, not failed: a failed state would drop the Cindy AI models in the window during the hold.
-  assert.deepEqual([f.modelAccess.sync.getStatus().state, f.modelAccess.sync.getStatus().errorCode], ['idle', undefined]);
+  assert.deepEqual(f.published, ['syncing']);
 });
 
 test('a hold that begins and ends during the backoff: the old round sends nothing more, a fresh round saves', async t => {
@@ -217,6 +233,33 @@ test('a rejected key reported while held: no resync is sent and nothing is writt
   assert.equal(f.keyWrites.length, 0);
   assert.deepEqual(f.snapshot(), before);
 });
+
+for (const inFlight of [false, true]) {
+  test(`rejected-key recovery ${inFlight ? 'interrupted by' : 'requested during'} a hold remains silent on write failure`, { timeout: 5_000 }, async t => {
+    const response = gate();
+    const plan = inFlight ? [{ ...OK, before: () => response.opened }, OK] : [OK];
+    const f = await fixture(t, plan, { rejectNewKey: true });
+    const before = f.snapshot();
+    if (inFlight) {
+      f.modelAccess.reportRejectedKey(OLD_KEY);
+      await until(() => f.upstream.length === 1);
+      f.hold();
+    } else {
+      f.hold();
+      f.modelAccess.reportRejectedKey(OLD_KEY);
+    }
+    f.release();
+    response.open();
+    await until(() => f.keyWrites.length === 1);
+    await turn();
+    assert.equal(f.upstream.length, plan.length);
+    assert.deepEqual(f.keyWrites, [{ held: null }]);
+    assert.deepEqual(f.published, []);
+    assert.equal(f.modelAccess.sync.getStatus().state, 'ok');
+    assert.equal(f.key(), OLD_KEY);
+    assert.deepEqual(f.snapshot(), before);
+  });
+}
 
 test('after the hold ends, the skipped synchronization runs exactly once', async t => {
   const f = await fixture(t, [OK]);
@@ -282,6 +325,16 @@ test('a rotation while held sends nothing and writes nothing', async t => {
   assert.equal(f.upstream.length, 0);
   assert.equal(f.keyWrites.length, 0);
   assert.deepEqual(f.snapshot(), before);
+});
+
+test('a new rotation after an uneventful hold is admitted immediately', async t => {
+  const f = await fixture(t, [OK]);
+  f.hold();
+  f.release();
+  assert.equal((await f.modelAccess.sync.rotate()).state, 'ok');
+  assert.deepEqual(f.upstream, [{ method: 'POST', url: '/api/model-access/credentials/rotate' }]);
+  assert.deepEqual(f.keyWrites, [{ held: null }]);
+  assert.equal(f.key(), NEW_KEY);
 });
 
 test('a hold that begins while the rotation POST is in flight: the new key is not written', async t => {
