@@ -6,6 +6,7 @@ import {
   authorizeGhostHostPrimitive,
   authorizeGhostTokenBroker,
   resolveGhostFirstPartyPrivilege,
+  byokModelRelayOrganization,
   type GhostFirstPartyFacts,
   type GhostFirstPartyMarketRecord,
 } from '../ghostFirstPartyPrivilege.js';
@@ -637,4 +638,21 @@ describe('resolveGhostFirstPartyPrivilege', () => {
       basis: 'denied-unknown-origin',
     });
   });
+});
+
+// Unit, plugin security §4: broker-compatible legacy records must not unlock the new relay.
+it('only admits current enterprise market bytes and explicitly installed current-org Forge plugins', () => {
+  const orgMarket = market({ scope: 'organization', organizationId: CURRENT_ORG.organizationId });
+  const base = { ghostId: 'engine-fixture', currentOrganization: CURRENT_ORG, namespace: CURRENT_ORG.orgSlug };
+  expect(byokModelRelayOrganization(facts({ ...base, marketRecord: orgMarket }))).toBe(CURRENT_ORG.organizationId);
+  expect(byokModelRelayOrganization(facts({ ...base, installOrigin: 'agent-forge' }))).toBe(CURRENT_ORG.organizationId);
+  for (const input of [
+    { ...base },
+    { ...base, namespace: null, marketRecord: orgMarket, legacyPendingNamespace: true },
+    { ...base, namespace: 'local', installOrigin: 'agent-forge' as const },
+    { ...base, namespace: 'another-org', marketRecord: orgMarket },
+    { ...base, marketRecord: { ...orgMarket, approvedPackageSha256: null } },
+    { ...base, marketRecord: { ...orgMarket, scope: 'public' as const, organizationId: null } },
+    { ...base, marketRecord: { ...orgMarket, source: 'legacy-adopted' as const } },
+  ]) expect(byokModelRelayOrganization(facts(input))).toBeNull();
 });

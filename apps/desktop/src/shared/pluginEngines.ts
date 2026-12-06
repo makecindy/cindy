@@ -164,6 +164,7 @@ export interface PluginEngineView {
    * Present when this plugin harness can consume Cindy's host model providers and account pools
    * through a single-session loopback proxy instead of managing its own sign-in.
    */
+  byokModelRelay?: true;
   hostModelRouting?: {
     protocols: Array<'openai-responses' | 'openai-chat' | 'anthropic-messages'>;
     providers?: string[];
@@ -246,6 +247,7 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
       ...(hostModelRouting ? { hostModelRouting } : {}),
     };
     if (!hostModelRouting) delete offered.hostModelRouting;
+    delete offered.byokModelRelay;
     // The owner's picker and settings choices stay on the owner's computer: an engine that is
     // offered here is listed for this computer's tasks whether or not its owner hid it there.
     delete offered.hidden;
@@ -336,11 +338,37 @@ export function isPluginEngineSelectable(
   return engine.availability.state !== 'unavailable' && engine.suspended !== true;
 }
 
+function hasHostModelRouting(engine: Pick<PluginEngineView, 'hostModelRouting'>): boolean {
+  return Boolean(engine.hostModelRouting?.protocols.length);
+}
+
+/**
+ * Whether the engine declares the routing capability for this provider ID.
+ * The catalog and Main still validate provider provenance, the model and access.
+ */
+export function supportsPluginEngineHostProvider(
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
+  hostProviderId: string,
+): boolean {
+  return hostProviderId.startsWith('byok-')
+    ? engine.byokModelRelay === true && engine.hostModelRouting?.protocols.includes('anthropic-messages') === true
+      && (!engine.hostModelRouting.providers?.length || engine.hostModelRouting.providers.includes(hostProviderId))
+    : hasHostModelRouting(engine);
+}
+
 /** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog). */
 export function isPureHostRoutedPluginEngine(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'models'>,
 ): boolean {
-  return Boolean(engine.hostModelRouting?.protocols.length && engine.models.length === 0);
+  return hasHostModelRouting(engine) && engine.models.length === 0;
+}
+
+/** Only BYOK relay is available: there is no engine-owned fallback model to offer. */
+export function isByokRelayOnlyPluginEngine(
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'models' | 'byokModelRelay'>,
+): boolean {
+  return engine.byokModelRelay === true && isPureHostRoutedPluginEngine(engine)
+    && engine.hostModelRouting!.protocols.every(protocol => protocol === 'anthropic-messages');
 }
 
 /**
@@ -372,7 +400,7 @@ function outboundApiProtocols(api: string | null | undefined): readonly string[]
 
 export type HostRoutedPluginEngineCandidate = Pick<
   PluginEngineView,
-  'key' | 'availability' | 'suspended' | 'hidden' | 'accountProviderOf' | 'hostModelRouting'
+  'key' | 'availability' | 'suspended' | 'hidden' | 'accountProviderOf' | 'hostModelRouting' | 'byokModelRelay'
 > & { deviceId?: string | null };
 
 /**
@@ -390,7 +418,8 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
 ): T[] {
   // Host-routed harnesses are local-only (not offered for remote/borrowed computer model rows).
   if (deviceId != null) return [];
-  if (!isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
+  const isByok = entry.providerId.startsWith('byok-');
+  if (isByok ? provider?.source !== 'organization' : !isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
   const entryProtocols = new Set<string>();
   // Only match against protocols the provider endpoint actually serves (`outboundApi`), never the
   // model vendor's `nativeApi` (which may differ when a custom provider serves a model via compat).
@@ -404,11 +433,14 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
     ? provider.auth?.native === 'xai'
     : entry.providerId === 'xai' || entry.providerId.startsWith('xai-') || entry.providerId.startsWith('xai~');
   return engines.filter((engine) => {
-    if (!engine.hostModelRouting?.protocols.length) return false;
     if (engine.deviceId) return false;
     if (engine.accountProviderOf || engine.key.includes('~')) return false;
     if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
-    const allowedProviders = engine.hostModelRouting.providers;
+    if (!supportsPluginEngineHostProvider(engine, entry.providerId)) return false;
+    if (isByok) return entry.capabilities['claude-code']?.outboundApi === 'anthropic-messages';
+    const routing = engine.hostModelRouting;
+    if (!routing) return false;
+    const allowedProviders = routing.providers;
     if (allowedProviders?.length) {
       // Match the exact allowlist rule enforced by `createPluginHarnessModelProxyOpener`:
       // exact provider id, or xAI subscription account when the allowlist includes `'xai'`.
@@ -416,19 +448,23 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
         entry.providerId === slug || (slug === 'xai' && isXaiSubscription));
       if (!providerMatches) return false;
     }
-    return engine.hostModelRouting.protocols.some((protocol) => entryProtocols.has(protocol));
+    return routing.protocols.some((protocol) => entryProtocols.has(protocol));
   });
 }
 
 function pickHostRoutedPluginHarnessCapability<
   TCap extends { outboundApi?: string | null; wireModelId?: string | null },
 >(
-  engine: Pick<PluginEngineView, 'hostModelRouting'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
+    providerId?: string;
     capabilities: Partial<Record<string, TCap>>;
   },
   preferredAgent?: string | null,
 ): TCap | undefined {
+  if (entry.providerId?.startsWith('byok-')) {
+    return supportsPluginEngineHostProvider(engine, entry.providerId) ? entry.capabilities['claude-code'] : undefined;
+  }
   const supported = engine.hostModelRouting?.protocols;
   if (!supported?.length) return undefined;
   const supportedSet = new Set<string>(supported);
@@ -454,8 +490,9 @@ function pickHostRoutedPluginHarnessCapability<
  * already compatible, then following `codex → pi → claude-code` runtime order).
  */
 export function resolveHostRoutedPluginHarnessModelId(
-  engine: Pick<PluginEngineView, 'hostModelRouting'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
+    providerId?: string;
     modelId: string;
     capabilities: Partial<Record<string, { outboundApi?: string | null; wireModelId?: string | null }>>;
   },
@@ -478,8 +515,9 @@ export function resolveHostRoutedPluginHarnessModelId(
  * capability on the same row that resolves to a distinct wire model id, e.g. `xai/grok-4.7` vs `grok-4.7`).
  */
 export function resolveHostRoutedPluginHarnessModelIds(
-  engine: Pick<PluginEngineView, 'hostModelRouting'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
+    providerId?: string;
     modelId: string;
     recommended?: string | null;
     candidates?: readonly string[];
@@ -522,8 +560,9 @@ export function resolveHostRoutedPluginHarnessModelIds(
  * plugin harness row, matching the same protocol-compatible capability order as model resolution.
  */
 export function resolveHostRoutedPluginHarnessEfforts(
-  engine: Pick<PluginEngineView, 'hostModelRouting'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
+    providerId?: string;
     capabilities: Partial<
       Record<
         string,

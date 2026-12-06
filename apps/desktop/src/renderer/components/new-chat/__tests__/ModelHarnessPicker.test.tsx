@@ -366,6 +366,23 @@ describe('model harness choices', () => {
       ),
     ).toEqual([chatHarness]);
 
+    // A BYOK row must not offer a plugin that only requested approval or
+    // only declared a protocol. This is the picker row's matching entry.
+    const approvedMessages = { ...anthropicHarness, byokModelRelay: true as const };
+    expect(matchingHostRoutedPluginHarnesses(
+      [anthropicHarness, { ...approvedMessages, hostModelRouting: undefined },
+        { ...grokEngine, byokModelRelay: true as const }, approvedMessages],
+      { providerId: 'byok-00000000-0000-4000-8000-000000000001', capabilities: { 'claude-code': { outboundApi: 'anthropic-messages' } } },
+      null, { source: 'organization' },
+    )).toEqual([approvedMessages]);
+
+    const otherSupplier = { ...approvedMessages, hostModelRouting: { ...approvedMessages.hostModelRouting, providers: ['xai'] } };
+    expect(matchingHostRoutedPluginHarnesses(
+      [otherSupplier, approvedMessages],
+      { providerId: 'byok-00000000-0000-4000-8000-000000000001', capabilities: { 'claude-code': { outboundApi: 'anthropic-messages' } } },
+      null, { source: 'organization' },
+    )).toEqual([approvedMessages]);
+
     // Host-routed harnesses are local-only (not offered on remote device rows or remote engines).
     expect(
       matchingHostRoutedPluginHarnesses(

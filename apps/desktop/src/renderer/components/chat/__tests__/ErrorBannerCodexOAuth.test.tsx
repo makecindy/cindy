@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
-import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import { ErrorBanner } from '../ErrorBanner';
@@ -421,6 +421,14 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     rerender(banner);
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(dismiss).toHaveBeenCalledOnce();
+  });
+
+  // Unit: the host-known terminal must be localized and must not offer resending the old prompt.
+  it('explains enterprise BYOK model revocation without offering retry', () => {
+    render(<ErrorBanner agentKind="acp" errorReason={ACP_BYOK_MODEL_RELAY_REVOKED_REASON}
+      error={ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE} retryText="original" onRetry={vi.fn()} />);
+    expect(screen.getByText('chat.errorBanner.byokModelRelayRevoked')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeNull();
   });
 
   // #14989 · unit: live summary (not collapsed diagnostics) must explain the Host-confirmed update.

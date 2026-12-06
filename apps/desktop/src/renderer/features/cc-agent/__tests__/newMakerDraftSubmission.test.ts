@@ -52,6 +52,7 @@ import { askPluginModelRoute, writePluginModelRouteNote } from '../pluginModelRo
 import { recallAgentDeviceSelection } from '../agentDeviceDraftMemory';
 import { filterHealthyDraftProviders, resolveDraftProviderForModel } from '../../../../shared/draftModelCalibration';
 import type { GhostStartTaskRouteResult } from '../../../../shared/ghost';
+import { pluginEngineHostRoutedProviderId } from '../../../../shared/pluginEngines';
 import { sshModel, sshNativeCodexProvider } from './sshModelFixtures';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
@@ -2863,6 +2864,60 @@ const syntheticPluginEngine: ActivePluginEngine = {
   effort: 'high',
   permissionMode: 'default',
 };
+
+// ACP 选型规则：本机草稿选中的引擎和模型必须用于建任务和首条发送，不回落到内置引擎。
+// 生产入口：resolveActivePluginEngine → NewMakerDraftRoute.handleSend，观察创建请求和首条发送。
+// 覆盖缺口：已有发送测试直接传入 activePluginEngine，没有经过带宿主供应商的草稿解析。
+// 最小失败输入：只声明 byokModelRelay 的引擎绑定 BYOK；tier：unit（模拟 IPC，不发网络请求）。
+describe('local draft submission with a host-routed plugin engine', () => {
+  const byokRelayEngine = {
+    ...syntheticPluginEngine.engine,
+    key: '_ns__test__droid:droid',
+    providerId: 'acp-plugin:_ns__test__droid:droid',
+    ghostId: '_ns__test__droid',
+    harnessId: 'droid',
+    name: 'Droid',
+    models: [],
+    byokModelRelay: true as const,
+    hostModelRouting: { protocols: ['anthropic-messages' as const] },
+  };
+  const ordinaryEngine = {
+    ...syntheticPluginEngine.engine,
+    key: 'grok-plugin:grok',
+    providerId: 'acp-plugin:grok-plugin:grok',
+    ghostId: 'grok-plugin',
+    harnessId: 'grok',
+    name: 'Grok',
+    models: [],
+    hostModelRouting: { protocols: ['openai-chat' as const] },
+  };
+
+  it.each([
+    { engine: byokRelayEngine, hostProviderId: 'byok-claude-code', modelId: 'byok-claude-code/claude-sonnet-5-5' },
+    { engine: ordinaryEngine, hostProviderId: 'xai', modelId: 'grok-4.7' },
+  ])('creates the ACP task and sends the selected $hostProviderId model', async ({ engine, hostProviderId, modelId }) => {
+    const providerId = pluginEngineHostRoutedProviderId(engine.key, hostProviderId);
+    const activePluginEngine = resolveActivePluginEngine([engine], { providerId, modelId });
+    const result = await submit({ activePluginEngine, workingDir: '' });
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'acp', providerId, model: modelId,
+    }));
+    const [[created]] = result.ipcCreate.mock.calls;
+    expect(result.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      created.id, 'hello', modelId, '', 'default', '/isolated/dialogue', [], [], expect.any(Object),
+    );
+  });
+
+  it.each([
+    { engine: { ...byokRelayEngine, hostModelRouting: undefined }, hostProviderId: 'xai', modelId: 'grok-4.7' },
+    { engine: ordinaryEngine, hostProviderId: 'byok-claude-code', modelId: 'byok-claude-code/claude-sonnet-5-5' },
+  ])('does not resolve $engine.name for $hostProviderId without its matching capability', ({ engine, hostProviderId, modelId }) => {
+    expect(resolveActivePluginEngine([engine], {
+      providerId: pluginEngineHostRoutedProviderId(engine.key, hostProviderId),
+      modelId,
+    })).toBeNull();
+  });
+});
 
 // #11956 / unit: the ordinary homepage submit callback used to reject a
 // local ACP engine with worktree ON. Exercise its real task-create adapter

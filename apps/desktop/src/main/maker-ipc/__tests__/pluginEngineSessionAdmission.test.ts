@@ -150,6 +150,28 @@ describe('opening a task on a plugin engine', () => {
 
   // 测试价值(2026-11-27)：本机在设置页停用自己另一台电脑的插件引擎后，新建任务准入必须拒绝该远端来源，但不影响
   // 跨账号收到的分享(share:*)。生产入口：admitPluginEngineSession。最小失败输入：同账号设备停用回调返回 true。tier: unit。
+  // Review G: remote input targets the original host; remote execution still must not
+  // move the BYOK credential. Minimal input is the same approved route plus a device.
+  it('admits a local BYOK relay engine and refuses execution on another computer', () => {
+    const approved = { ...harness({ state: 'available' }), byokModelRelay: true as const };
+    const routing = { protocols: ['anthropic-messages' as const] };
+    const local = { ...approved, hostModelRouting: routing };
+    const providerId = 'byok-00000000-0000-4000-8000-000000000001';
+    const input = body({ providerId: `acp-plugin:${local.key}@${providerId}`, model: `${providerId}/sonnet` });
+    expect(() => admitPluginEngineSession(input, [approved])).toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...harness({ state: 'available' }), hostModelRouting: routing }]))
+      .toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...approved, hostModelRouting: { protocols: ['openai-responses'] } }]))
+      .toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...local, hostModelRouting: { ...routing, providers: ['xai'] } }]))
+      .toThrow('不支持绑定');
+    expect(admitPluginEngineSession(input, [local])).toMatchObject({
+      providerId: input.providerId, model: input.model,
+    });
+    expect(() => admitPluginEngineSession({ ...input, agentDeviceId: 'other-computer' }, [local]))
+      .toThrow('仅能在本机使用');
+  });
+
   it('refuses a same-account remote plugin engine disabled locally while leaving received shares untouched', () => {
     const disabled = (deviceId: string, providerId: string) =>
       deviceId === 'mac-mini' && providerId === 'acp-plugin:_ns__local__dsh-acp:dsh';

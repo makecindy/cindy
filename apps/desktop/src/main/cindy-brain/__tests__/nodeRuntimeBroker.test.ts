@@ -11,7 +11,8 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger } from '@cindy/maker-core';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { AcpConnectionClosedError, AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger } from '@cindy/maker-core';
 
 import { adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
 import type { InstalledGhost } from '../../../shared/ghost';
@@ -3659,14 +3660,14 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
   }
 
   function setupHarness(ghost: InstalledGhost, autoSpawn = true) {
-    const spawned: Array<{ entryPath: string; cwd: string; args: string[]; proc: FakeHarnessProcess; inheritEnv?: boolean }> = [];
+    const spawned: Array<{ entryPath: string; cwd: string; args: string[]; proc: FakeHarnessProcess; inheritEnv?: boolean; overrideEnv?: Readonly<Record<string, string>> }> = [];
     const warn = vi.fn();
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost,
       spawnProcess: () => { throw new Error('worker must not start'); },
-      spawnChildProcess: (entryPath, cwd, _ghostId, args, inheritEnv) => {
+      spawnChildProcess: (entryPath, cwd, _ghostId, args, inheritEnv, _harnessProxy, _resolveExtraEnv, overrideEnv) => {
         const proc = new FakeHarnessProcess();
-        spawned.push({ entryPath, cwd, args, proc, inheritEnv });
+        spawned.push({ entryPath, cwd, args, proc, inheritEnv, overrideEnv });
         if (autoSpawn) queueMicrotask(() => proc.emit('spawn'));
         return proc as unknown as NodeWorkerProcess;
       },
@@ -4091,6 +4092,145 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       await expect(broker.spawnHarness('node-ghost', 'dsh')).resolves.toBeDefined();
     } finally { broker.destroyAll(); }
   });
+
+  // Unit: disabling a BYOK-approved engine may stop it before the registry changes.
+  // The real transport must carry host revocation, not classify this exit as a crash.
+  it('terminates BYOK relay authority when the plugin is disabled before the registry changes', async () => {
+    const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedByokModelRelay = ['dsh']; }));
+    const retireRelay = vi.fn();
+    try {
+      const proc = await broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: {
+        url: 'http://127.0.0.1:40000/v1', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
+        contextWindow: 200_000, maxOutputTokens: 32_000,
+        byokRelay: { current: () => true, revoke: retireRelay },
+      } });
+      const entry = spawned[0]!;
+      expect(entry.args).toEqual([]);
+      expect(entry.overrideEnv).toEqual({
+        CINDY_HOST_MODEL_PROXY_URL: 'http://127.0.0.1:40000/v1',
+        CINDY_HOST_MODEL_PROXY_TOKEN: 'synthetic-token',
+        CINDY_HOST_MODEL_PROTOCOL: 'anthropic-messages',
+        CINDY_HOST_MODEL_ID: 'model',
+        CINDY_HOST_MODEL_CONTEXT_WINDOW: '200000',
+        CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS: '32000',
+      });
+      const closed = vi.fn();
+      createAcpProcessTransport(proc, createConsoleLogger('relay-stop-fixture')).onClose(closed);
+      await broker.stopAndWait('node-ghost');
+      expect(closed).toHaveBeenCalledWith(expect.objectContaining({ hostStopReason: 'byok-model-relay-revoked' }));
+      expect(retireRelay).toHaveBeenCalled();
+    } finally { broker.destroyAll(); }
+  });
+
+  // Production process assembly: the two new values are optional on ordinary routes.
+  it('passes only known limits to an ordinary host-routed plugin wrapper', async () => {
+    const { broker, spawned } = setupHarness(harnessGhost());
+    try {
+      const route = { url: 'http://127.0.0.1:40000/v1', token: 'synthetic-token', modelId: 'model',
+        protocol: 'openai-responses' as const };
+      await broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: { ...route, contextWindow: 128_000, maxOutputTokens: 8_000 } });
+      await broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: route });
+      expect(spawned[0]?.overrideEnv).toMatchObject({
+        CINDY_HOST_MODEL_CONTEXT_WINDOW: '128000', CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS: '8000',
+      });
+      expect(spawned[1]?.overrideEnv).not.toHaveProperty('CINDY_HOST_MODEL_CONTEXT_WINDOW');
+      expect(spawned[1]?.overrideEnv).not.toHaveProperty('CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS');
+    } finally { broker.destroyAll(); }
+  });
+
+  // Real broker and Electron environment assembly; mock only the utility fork.
+  it('removes reserved host model variables before starting routed and standalone harnesses', async () => {
+    vi.stubEnv('CINDY_HOST_MODEL_CONTEXT_WINDOW', '99999');
+    vi.stubEnv('CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS', '7777');
+    vi.stubEnv('CINDY_HOST_MODEL_PROXY_TOKEN', 'invalid-parent-token');
+    const r = setupHarness(harnessGhost(ghost => { ghost.manifest.node!.inheritEnv = true; }));
+    const route = { url: 'http://127.0.0.1:40000/v1', token: 'invalid-session-token',
+      modelId: 'model', protocol: 'openai-responses' as const };
+    try {
+      await r.broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: route });
+      await r.broker.spawnHarness('node-ghost', 'dsh');
+      for (const [index, entry] of r.spawned.entries()) {
+        const child = new FakeUtilityProcess();
+        const fork = vi.fn((_module: unknown, _args: unknown, _options: unknown) => child);
+        const worker = createUtilityNodeWorkerProcess(entry.entryPath, entry.cwd, 'node-ghost', fork as never,
+          entry.args, entry.inheritEnv, undefined, undefined, entry.overrideEnv);
+        try {
+          const env = (fork.mock.calls[0][2] as { env: NodeJS.ProcessEnv }).env;
+          expect.soft(env.CINDY_HOST_MODEL_CONTEXT_WINDOW).toBeUndefined();
+          expect.soft(env.CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS).toBeUndefined();
+          expect.soft(env.CINDY_HOST_MODEL_PROXY_TOKEN).toBe(index === 0 ? route.token : undefined);
+        } finally { child.pid = undefined; worker.kill(); }
+      }
+    } finally {
+      r.broker.destroyAll();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // Unit through real relay and broker: closing the listener on child error
+  // must not be mistaken for losing the actual account or approval.
+  it('keeps an authorized BYOK relay bootstrap error ordinary until the child exits', async () => {
+    const { openByokModelRelay } = await import('../../maker-host/byokModelRelay.js');
+    const relay = await openByokModelRelay({
+      metadata: { modelId: 'model', protocol: 'anthropic-messages' },
+      current: () => true, resolveUpstream: () => null, outboundFetch: vi.fn(), beginUsage: () => vi.fn(),
+      watchAuthority: () => () => {},
+    });
+    const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedByokModelRelay = ['dsh']; }), false);
+    try {
+      const startup = broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: {
+        url: relay.url, token: relay.token, modelId: 'model', protocol: 'anthropic-messages', byokRelay: relay.byokRelay,
+      } }).catch((error: unknown) => error);
+      const proc = spawned[0]!.proc;
+      const fault = new Error('bootstrap failed without loss of authority');
+      vi.spyOn(proc, 'kill').mockReturnValue(true);
+      proc.emit('error', fault);
+      const error = await startup;
+      expect(error).toBeInstanceOf(AgentStartupCleanupPendingError);
+      if (!(error instanceof AgentStartupCleanupPendingError)) throw error;
+      expect(error.cause).toBe(fault);
+      expect(error.cause).not.toBeInstanceOf(AcpConnectionClosedError);
+      expect(broker.harnessProcessCount('node-ghost')).toBe(1);
+      proc.emit('exit', null, 'SIGKILL');
+      await error.whenStopped;
+    } finally {
+      broker.destroyAll();
+      await relay.close();
+    }
+  });
+
+  // Review F, unit: the pending startup must report host revocation, not a child crash;
+  // an otherwise identical ordinary crash keeps its existing startup failure.
+  it.each(['BYOK relay revocation', 'BYOK relay plugin update', 'BYOK relay crash', 'ordinary crash'] as const)(
+    'keeps the startup classification for %s', async (scenario) => {
+      const revoked = scenario === 'BYOK relay revocation';
+      const usesByokRelay = scenario !== 'ordinary crash';
+      const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedByokModelRelay = ['dsh']; }), false);
+      try {
+        const retire = vi.fn();
+        const starting = broker.spawnHarness('node-ghost', 'dsh', usesByokRelay ? { hostModelProxy: {
+          url: 'http://127.0.0.1:40000/v1', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
+          byokRelay: { current: () => true, revoke: retire },
+        } } : undefined).catch((error: unknown) => error);
+        expect(spawned).toHaveLength(1);
+        if (revoked) await broker.stopAndWait('node-ghost');
+        else if (scenario === 'BYOK relay plugin update') await broker.stopAndWait('node-ghost', 'plugin-update');
+        else spawned[0]!.proc.emit('exit', 1, null);
+        const error = await starting;
+        expect(error).toBeInstanceOf(AgentStartupStoppedError);
+        if (revoked) {
+          expect((error as Error).message).toBe(ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE);
+          expect(error).toMatchObject({ cause: { info: { hostStopReason: 'byok-model-relay-revoked' } } });
+          expect(retire).toHaveBeenCalled();
+        } else if (scenario === 'BYOK relay plugin update') {
+          expect(error).toMatchObject({ message: ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE });
+          expect((error as AgentStartupStoppedError).cause).not.toHaveProperty('info');
+        } else {
+          expect((error as Error).message).toContain('exited before it was ready');
+        }
+      } finally { broker.destroyAll(); }
+    },
+  );
 
   // #14989 · unit: broker -> actual ACP transport close payload. Previous stop tests did not
   // distinguish update intent from an ordinary stop, nor stale context on a replacement process.

@@ -233,6 +233,8 @@ export interface GhostHostFeatureFlags {
   'models.remoteRoutes': boolean;
   /** The `model-prices` Host service serves the public registry price catalog (public reference prices only) to approved plugins. */
   [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: boolean;
+  /** The local execution host implements BYOK relay for Anthropic Messages. */
+  'models.byokPluginRelay'?: boolean;
   /** `cindy.tasks` supports hidden background tasks (`agent.hiddenTasks`). */
   'tasks.hiddenTasks': boolean;
   /** `cindy.tasks.setModel` supports `'plugin-default'` sentinel route. */
@@ -322,6 +324,7 @@ export function buildGhostHostCapabilities(
       'scheduler.prTrigger': input.features['scheduler.prTrigger'] === true,
       'models.remoteRoutes': input.features['models.remoteRoutes'] === true,
       [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: input.features[GHOST_FEATURE_MODELS_PUBLIC_PRICES] === true,
+      'models.byokPluginRelay': input.features['models.byokPluginRelay'] === true,
       'tasks.hiddenTasks': input.features['tasks.hiddenTasks'] === true,
       'tasks.pluginDefaultModel': input.features['tasks.pluginDefaultModel'] === true,
       'card.liveSlots': input.features['card.liveSlots'] === true,

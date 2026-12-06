@@ -265,6 +265,16 @@ export function resolveGhostFirstPartyPrivilege(facts: GhostFirstPartyFacts): Gh
   return deny('denied-unknown-origin');
 }
 
+/** BYOK relay never inherits the legacy root/Forge exceptions used by older capabilities. */
+export function byokModelRelayOrganization(facts: GhostFirstPartyFacts): string | null {
+  const organization = facts.currentOrganization;
+  if (!organization?.orgSlug || facts.namespace !== organization.orgSlug || facts.namespace === 'local'
+    || facts.builtin || facts.legacyPendingForge || facts.legacyPendingNamespace) return null;
+  const { basis } = resolveGhostFirstPartyPrivilege(facts);
+  return basis === 'market-organization-current' || basis === 'forge-current-org'
+    ? organization.organizationId : null;
+}
+
 /**
  * Broker gate from collected facts. Prefixes are not a grant.
  * Unavailable facts are fail-closed.

@@ -10,6 +10,7 @@
 import {
   PLUGIN_ENGINE_AGENT_KIND,
   PLUGIN_ENGINE_DEFAULT_MODEL,
+  isByokRelayOnlyPluginEngine,
   isPluginEngineEffort,
   isPluginEngineOfferedRemotely,
   isPluginEngineSelectable,
@@ -19,6 +20,7 @@ import {
   pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
   resolveHostRoutedPluginHarnessModelId,
+  supportsPluginEngineHostProvider,
   type PluginEngineEffort,
   type PluginEngineModel,
   type PluginEnginePermissionMode,
@@ -158,7 +160,7 @@ export function resolveActivePluginEngine(
   if (hostProviderId) {
     const engine = engines.find((item) =>
       item.key === key && (item.deviceId ?? null) === (selection.deviceId ?? null));
-    if (!engine || !isPluginEngineSelectable(engine) || !engine.hostModelRouting?.protocols.length) {
+    if (!engine || !isPluginEngineSelectable(engine) || !supportsPluginEngineHostProvider(engine, hostProviderId)) {
       return null;
     }
     const modelId = selection.modelId?.trim();
@@ -229,10 +231,11 @@ export function resolvePluginEngineSessionSwitchEffort(
  * so the current choice is shown and can be picked again.
  */
 export function pluginEngineModelRows(
-  engine: Pick<PluginEngineView, 'models' | 'defaultModelAllowed'>,
+  engine: Pick<PluginEngineView, 'models' | 'defaultModelAllowed' | 'hostModelRouting' | 'byokModelRelay'>,
   activeModelId?: string | null,
   purpose: PluginEngineEffortPurpose = 'new-task',
 ): PluginEngineModelRow[] {
+  if (isByokRelayOnlyPluginEngine(engine)) return [];
   const models: PluginEngineModelRow[] = engine.models.map(model => {
     const defaultEffort = modelDefaultEffort(model, purpose);
     return {

@@ -1,3 +1,4 @@
+import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
 import type { SessionSendResult } from '@cindy/maker-core';
 import {
   assertSendDispatched,
@@ -31,11 +32,15 @@ export const HOST_SEND_FAILURE_CODES = [
 
 export type HostSendFailureCode = (typeof HOST_SEND_FAILURE_CODES)[number];
 
+// Main-only: installed as a non-enumerable symbol, never in legacy SEND replies.
+export const HOST_STARTUP_ERROR_REASON = Symbol('hostStartupErrorReason');
+
 export type HostSendOutcome = {
   kind: 'host-send';
   accepted: false;
   code: HostSendFailureCode;
   message: string;
+  [HOST_STARTUP_ERROR_REASON]?: typeof ACP_BYOK_MODEL_RELAY_REVOKED_REASON;
   /** CREDENTIAL_SWITCH_BUSY 专用:挡路的本地会话 ids(coordinator 用于事件驱动唤醒 + renderer 展示)。 */
   busySessionIds?: string[];
   /** Main-only proof of stopped subscription admission, not an opaque adapter failure. */

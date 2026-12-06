@@ -18,7 +18,7 @@ export interface AcpTransportClosed {
   /** Short host-provided diagnostic (exit code, signal). Never contains stdout payloads. */
   detail?: string;
   /** Optional local Host context for this endpoint; not an ACP wire field or exit-code inference. */
-  hostStopReason?: 'plugin-update';
+  hostStopReason?: 'plugin-update' | 'byok-model-relay-revoked';
 }
 
 export interface AcpLineTransport {

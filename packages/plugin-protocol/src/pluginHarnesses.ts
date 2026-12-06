@@ -35,6 +35,7 @@ export interface GhostHarnessDecl {
   /** Exactly one of `node.entries` (never the main `node.entry`). */
   entry: string;
   locales?: Record<string, GhostHarnessText>;
+  byokModelRelay?: { protocol: 'anthropic-messages' };
   /** Future per-engine fields are preserved as data and never interpreted. */
   [key: string]: unknown;
 }
@@ -66,6 +67,7 @@ export type GhostHarnessesParse =
 export function parseGhostHarnesses(
   raw: unknown,
   node: { entry: string; entries?: readonly string[] } | undefined,
+  preserveHistorical = false,
 ): GhostHarnessesParse {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > GHOST_HARNESSES_MAX) {
     return { ok: false, reason: `harnesses must be an array of 1–${GHOST_HARNESSES_MAX} engines` };
@@ -103,10 +105,18 @@ export function parseGhostHarnesses(
         locales[locale] = text;
       }
     }
+    const relay = item.byokModelRelay;
+    const byokModelRelay = item.protocol === 'acp' && isRecord(relay)
+      && relay.protocol === 'anthropic-messages' && Object.keys(relay).length === 1
+      ? { protocol: 'anthropic-messages' as const } : undefined;
+    if (relay !== undefined && !byokModelRelay && !preserveHistorical) {
+      return { ok: false, reason: `Harness ${id} must declare byokModelRelay.protocol as anthropic-messages on an ACP engine` };
+    }
     const extensions = Object.fromEntries(Object.entries(item).filter(([key]) =>
-      !['id', 'name', 'description', 'protocol', 'entry', 'locales'].includes(key) && !RESERVED_KEYS.has(key)));
+      !['id', 'name', 'description', 'protocol', 'entry', 'locales', 'byokModelRelay'].includes(key) && !RESERVED_KEYS.has(key)));
     harnesses.push({
       ...extensions,
+      ...(byokModelRelay ? { byokModelRelay } : {}),
       id,
       name: item.name,
       ...(item.description !== undefined ? { description: item.description as string } : {}),
@@ -170,7 +180,6 @@ export const GHOST_HARNESS_HOST_TOOLS_ONLY_ARG = '--cindy-host-tools-only';
  * publish at least one account method receive it.
  */
 export const GHOST_HARNESS_ACCOUNT_DIR_ARG = '--cindy-account-dir';
-
 /**
  * Wire protocols a host-routed plugin harness can speak against Cindy's single-session loopback
  * model proxy (hostModelRouting). Unknown future values are skipped on parse for forward compat.
@@ -192,6 +201,8 @@ export const GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV = 'CINDY_HOST_MODEL_PROXY_UR
 export const GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV = 'CINDY_HOST_MODEL_PROXY_TOKEN';
 export const GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV = 'CINDY_HOST_MODEL_PROTOCOL';
 export const GHOST_HARNESS_HOST_MODEL_ID_ENV = 'CINDY_HOST_MODEL_ID';
+export const GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV = 'CINDY_HOST_MODEL_CONTEXT_WINDOW';
+export const GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV = 'CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS';
 
 const HOST_MODEL_PROTOCOLS_MAX = 8;
 const HOST_MODEL_PROVIDERS_MAX = 16;
