@@ -1736,6 +1736,15 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
+@keyframes plan-step-breath {
+  0%, 100% { opacity: 0.25; transform: scale(0.6); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+.plan-step-light-breathing {
+  animation: plan-step-breath 2.4s ease-in-out infinite;
+}
+
 .session-status-breathing {
   animation: session-breathing 1.5s ease-in-out infinite;
   will-change: opacity;
@@ -1883,6 +1892,7 @@ body.resizing-pane [data-ghost-webview] {
   .composer-send-beam-rotor,
   .status-bar-shimmer,
   .status-done-check,
+  .plan-step-light-breathing,
   .session-status-breathing,
   .project-icon-running-ring,
   .session-card--settle,
@@ -1946,6 +1956,7 @@ body.resizing-pane [data-ghost-webview] {
 [data-app-hidden='true'] .composer-send-beam-rotor,
 /* .status-bar-shimmer 已 cadenced 化为一次性动画(2026-08-07),按「一次性动画
    不得纳入冻结清单」原则移出 —— 冻在中途帧会让状态栏停在半暗。 */
+[data-app-hidden='true'] .plan-step-light-breathing,
 [data-app-hidden='true'] .session-status-breathing,
 [data-app-hidden='true'] .project-icon-running-ring,
 [data-app-hidden='true'] .thinking-dot,

@@ -111,6 +111,9 @@
       "throttled": "剛剛重新整理過餘額，請稍後重試。",
       "unknown": "Cindy 無法載入供應商餘額，請稍後重試。"
     },
+    "commandCode": {
+      "creditsLine": "剩餘 {{remaining}} / {{total}} credits"
+    },
     "mimo": {
       "usage": "查看 MiMo Token Plan 用量",
       "period": "目前週期",
@@ -1427,7 +1430,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 任務暫不支援切換 Harness。請選擇目前 Harness 下的模型，或使用所需 Harness 建立新的 SSH 任務。",
     "MODEL_SELECTION_UNAVAILABLE": "所選模型在該供應商下已無法使用。請在設定中檢查連線，或重新選擇可用模型。",
     "MODEL_CATALOG_UNCONFIRMED": "暫時無法確認模型清單。已保留你選擇的模型，可重新整理模型清單後重試。",
-    "HARNESS_SWITCH_NOT_READY": "Harness 尚未完成切換。請查看錯誤詳細資訊，待 Harness 就緒後重試。",
+    "HARNESS_SWITCH_NOT_READY": "Harness 尚未完成切換，請稍後重試。",
     "DEVICE_LINK_BUSY": "遠端忙碌中，請稍後再試。",
     "INVALID_PARAMS": "輸入無效，請檢查後重試。",
     "PRECONDITION_FAILED": "目前狀態下無法執行此操作，請稍後再試。",
@@ -1657,6 +1660,7 @@
     "routing": {
       "scopeMerged": "供應商",
       "scopeRoutes": "智慧路由",
+      "scopeAll": "所有模型",
       "left": "{{name}} 還剩 {{n}}%。",
       "unread": "{{name}} 還沒讀到餘量。",
       "expiring_other": "{{count}} 份配額即將回滿，盡情用",
@@ -1668,6 +1672,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "讀不到",
       "a11y": "{{name}}，剩餘 {{n}}%，{{detail}}"
+    },
+    "verdict": {
+      "none": "餘量都用完了",
+      "unread": "還沒讀到餘量",
+      "empty": "還沒有帶餘量的帳號",
+      "low": "{{n}} 個帳號快見底",
+      "usedOne": "{{name}} 用完了",
+      "usedMany": "{{n}} 個帳號用完了",
+      "fineOne": "{{name}} 餘量充足",
+      "fineBoth": "兩個帳號餘量都充足",
+      "fineAll": "{{n}} 個帳號餘量都充足",
+      "count": "{{n}} 個帳號"
+    },
+    "pool": {
+      "lowAll": "都快見底",
+      "low": "{{n}} 個快見底",
+      "usedAll": "都用完了",
+      "used": "{{n}} 個已用完",
+      "nextReset": "最早重置"
     },
     "alert": {
       "none": "餘量都用完了",
@@ -25955,6 +25978,10 @@
       "deviceTitle": "智慧路由 · {{device}}",
       "switched": "「{{name}}」把這個任務換成了 {{model}}",
       "switchUnavailable": "「{{name}}」裡現在沒有能給這個任務用的來源，模型沒換。",
+      "switchUnavailableWhy": "「{{name}}」裡現在沒有能給這個任務用的來源，模型沒換。{{reasons}}。",
+      "skippedSource": "{{source}}：{{reason}}",
+      "switchFailedWhy": "沒能換到「{{name}}」：{{reason}}",
+      "taskGone": "找不到這個任務，它可能已被刪除或歸檔。",
       "selectedRouteUnavailable": "所選路由暫時沒有可用來源，訊息未傳送。",
       "chooseUnavailable": "「{{name}}」裡現在沒有能用的來源，沒有選它。",
       "mergedLabel_other": "{{name}} · 路由（{{count}} 個來源）",
