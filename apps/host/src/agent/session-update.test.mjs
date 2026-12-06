@@ -66,6 +66,7 @@ import { setSessionRouteLockImplementation } from '../../../desktop/src/main/loc
 import { withSendToSessionLock, withSessionRestartLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/schema.ts';
 import { createHostRuntimeSelection } from './runtime-selection.ts';
+import { readAcpSessionRuntimeProfiles } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionLanding.ts';
 import { Maker } from '@cindy/maker-core';
 import { getSessionLastLiveUsage, _resetSessionLastLiveUsageForTests } from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
 
@@ -1551,4 +1552,35 @@ test('Host smart-route recovery normalizes an offline scheduled baseline permiss
   assert.equal(row.permissionMode, 'ask');
   assert.equal(runtime.stablePermissionModeState.mode, 'ask');
   assert.equal(sessionPatchEvents(f, id).findLast(event => Object.hasOwn(event.patch, 'permissionMode'))?.patch.permissionMode, 'ask');
+});
+
+test('Host can recover an ACP companion task to a built-in engine without enabling ACP automation targets', { timeout: 30_000 }, async t => {
+  const id = 'companion-acp-recovery';
+  let target = { agentKind: 'acp', providerId: 'acp-plugin:fixture:healthy', model: 'online-model', agentDeviceId: null };
+  const f = await fixture(t, {
+    modelGroups: readTask => ({
+      projectBinding: () => null,
+      readBeforeSendSessionRow: readTask,
+      describeTurnSwitchCause: () => 'Current source unavailable',
+      evaluateTurnRouting: async (_sessionId, _current, turn) => ({
+        action: 'switch', cause: 'preflight-unavailable', selection: turn.overrideSelection,
+        groupName: 'Recover', fromLabel: 'Offline', toLabel: 'Healthy', crossEngine: true, crossLocation: false,
+        target,
+      }),
+    }),
+  });
+  await f.task(id, { agentKind: 'acp', model: 'offline-model' });
+  await f.database.drizzle.update(sessions).set({ source: 'bot', providerId: 'acp-plugin:fixture:offline' }).where(eq(sessions.id, id));
+
+  const profiles = await readAcpSessionRuntimeProfiles(id, f.liveSession);
+  assert.equal(profiles?.effective.agentKind, 'acp');
+  assert.equal(await f.selection.recoverBoundScheduleModelGroup(id, 'recover', { assertCurrent() {} }), false);
+  assert.equal((await f.row(id)).model, 'offline-model');
+  target = { agentKind: 'cc', providerId: 'prov-a', model: 'big', agentDeviceId: null };
+  assert.equal(await f.selection.recoverBoundScheduleModelGroup(id, 'recover', { assertCurrent() {} }), true);
+  const row = await f.row(id);
+  assert.equal(row.agentKind, 'cc');
+  assert.equal(row.providerId, 'prov-a');
+  assert.equal(row.model, 'big');
+  assert.equal(row.agentDeviceId, null);
 });

@@ -307,7 +307,7 @@ describe('smart routing pre-send fallback', () => {
   // - 现有覆盖缺口：此前只覆盖已绑定会话或 bot profile override，未覆盖非 bot 绑定自动化传入 fallbackSelection 与 detached 尊重。
   // - 最小失败输入：unbound ACP 会话（offline-device）+ fallbackSelection=route-expert + forceCurrentUnavailable=true，对比 detached=true。
   // - tier：unit。
-  it('recovers an unbound offline ACP session via fallbackSelection when forced unavailable, and respects detached opt-out', async () => {
+  it.each(['desktop', 'bot'])('recovers an unbound %s ACP session without overriding a live scheduled selection or a detached task', async (source) => {
     const offlineAcp: ModelGroupCandidate = {
       agentKind: 'acp',
       providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
@@ -331,18 +331,25 @@ describe('smart routing pre-send fallback', () => {
       { available: true, acceptsImage: true, modelName: 'Opus 5.5', sourceName: 'Local Anthropic', windows: [] },
     ];
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
-    const runRecovery = () =>
+    const readBotProfileModelGroup = vi.fn(async () => null);
+    const retireScheduledBaseline = vi.fn(async () => {});
+    const baseline = { ...healthyClaude, agentKind: 'claude-code', agentDeviceId: null, scopeId: 'prior-run', effort: null, fastMode: false };
+    const priorBaseline = JSON.stringify(baseline);
+    const runRecovery = (scheduledModelBaseline: string, forceCurrentUnavailable = true, fallbackId = route.id) =>
       runModelGroupBeforeSend(
         {
           readSession: async () => ({
-            source: 'desktop',
+            source,
             agentKind: 'acp',
             providerId: offlineAcp.providerId,
             model: offlineAcp.model,
             agentDeviceId: offlineAcp.agentDeviceId ?? null,
             effort: 'xhigh',
             fastMode: false,
+            scheduledModelBaseline,
           }),
+          readBotProfileModelGroup,
+          retireScheduledBaseline,
           evaluateTurnRouting: async (sid, current, turn) =>
             evaluateModelGroupBeforeSend(
               {
@@ -362,19 +369,23 @@ describe('smart routing pre-send fallback', () => {
         {
           scheduled: true,
           bootstrapAfterSwitch: false,
-          fallbackSelection: { type: 'route', id: route.id },
-          forceCurrentUnavailable: true,
+          fallbackSelection: { type: 'route', id: fallbackId },
+          forceCurrentUnavailable,
         },
       );
 
     // Detached session must not be overridden by schedule fallbackSelection.
     bindingsState.detached = true;
-    await expect(runRecovery()).resolves.toEqual({ switched: false });
+    await expect(runRecovery(priorBaseline)).resolves.toEqual({ switched: false });
     expect(performCrossSwitch).not.toHaveBeenCalled();
 
     // Unbound non-detached session recovers onto the online candidate and binds the route.
     bindingsState.detached = false;
-    const recovered = await runRecovery();
+    await expect(runRecovery(priorBaseline, false)).resolves.toEqual({ switched: false });
+    await expect(runRecovery(JSON.stringify({ ...baseline, pendingBotProfileVersion: 5 })))
+      .resolves.toEqual({ switched: false });
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+    const recovered = await runRecovery(priorBaseline);
     expect(recovered.switched).toBe(true);
     expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'bound-acp-session',
@@ -384,5 +395,9 @@ describe('smart routing pre-send fallback', () => {
       agentDeviceId: null,
     }));
     expect(bindingsState.binding?.selection).toEqual({ type: 'route', id: route.id });
+    expect(retireScheduledBaseline).toHaveBeenCalledExactlyOnceWith('bound-acp-session', priorBaseline, expect.objectContaining({ agentKind: 'cc' }));
+    expect(readBotProfileModelGroup).toHaveBeenCalledTimes(source === 'bot' ? 1 : 0);
+    expect(bindingsState.binding?.pickedKey).toBe(modelGroupCandidateKey(healthyClaude));
+    await expect(runRecovery(priorBaseline, true, 'different-schedule-route')).resolves.toMatchObject({ switched: true });
   });
 });

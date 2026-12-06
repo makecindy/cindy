@@ -183,12 +183,13 @@ export async function runModelGroupBeforeSend(
   let applyingDeferredChoice = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
-    const binding = ports.resolveDeferredSelection ? await readModelGroupBindingForDispatch(sessionId) : null;
+    const binding = ports.resolveDeferredSelection || (options.forceCurrentUnavailable && row?.scheduledModelBaseline)
+      ? await readModelGroupBindingForDispatch(sessionId) : null;
     const stored = ports.resolveDeferredSelection ? await ports.readDeferredChoice?.(sessionId) : null;
     const deferred = stored?.choice.kind === 'route' ? stored.choice : undefined;
     applyingDeferredChoice = !!stored;
     // Scheduled runs with an active temporary model override must not be re-routed.
-    if (row?.scheduledModelBaseline && options.scheduled) {
+    if (row?.scheduledModelBaseline && options.scheduled && !options.forceCurrentUnavailable) {
       applyingDeferredChoice = false;
       return { switched: false };
     }
@@ -216,11 +217,14 @@ export async function runModelGroupBeforeSend(
     const recoveringScheduledBaseline = savedScheduledBaseline !== null;
 
     const detached = await isModelGroupSessionDetachedForDispatch(sessionId);
-    const overrideSelection = row.source === 'bot'
-      && ports.readBotProfileModelGroup
-      && !detached
-      ? await ports.readBotProfileModelGroup(sessionId).catch(() => null)
-      : (!detached ? (options.fallbackSelection ?? null) : null);
+    const baselineSelection = options.forceCurrentUnavailable && savedScheduledBaseline && binding
+      && targetMatchesPickedKey(binding.pickedKey, {
+        ...savedScheduledBaseline,
+        agentDeviceId: savedScheduledBaseline.agentDeviceId === undefined ? row.agentDeviceId : savedScheduledBaseline.agentDeviceId,
+      }) ? binding.selection : null;
+    const overrideSelection = detached ? null : baselineSelection ?? (
+      row.source === 'bot' ? await ports.readBotProfileModelGroup?.(sessionId).catch(() => null) : null
+    ) ?? options.fallbackSelection ?? null;
 
     const current: ModelGroupTurnCurrentRoute = {
       source: row.source,
@@ -235,7 +239,7 @@ export async function runModelGroupBeforeSend(
       lastTurnEndedAt: row.lastTurnEndedAt ?? null,
       contextTokens: row.contextTokens ?? null,
     };
-    const evaluationCurrent: ModelGroupTurnCurrentRoute = recoveringScheduledBaseline
+    const evaluationCurrent: ModelGroupTurnCurrentRoute = recoveringScheduledBaseline && !options.forceCurrentUnavailable
       ? {
           ...current,
           agentKind: makerToDbEngineKind(savedScheduledBaseline.agentKind),
