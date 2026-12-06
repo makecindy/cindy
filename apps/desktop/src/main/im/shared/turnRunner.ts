@@ -2162,10 +2162,10 @@ export function createTurnRunner(
     if (output.kind !== 'chunked-text') return text;
     const trimmed = text.trimStart();
     if (
-      !/^<tool_call\\s*>/i.test(trimmed) ||
-      /<\\/tool_call\\s*>/i.test(trimmed) ||
-      !/<function(?:\\s|=|>)/i.test(trimmed) ||
-      !/<parameter(?:\\s|=|>)/i.test(trimmed)
+      !/^<tool_call\s*>/i.test(trimmed) ||
+      /<\/tool_call\s*>/i.test(trimmed) ||
+      !/<function(?:\s|=|>)/i.test(trimmed) ||
+      !/<parameter(?:\s|=|>)/i.test(trimmed)
     ) {
       return text;
     }
