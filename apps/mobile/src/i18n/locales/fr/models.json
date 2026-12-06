@@ -208,6 +208,10 @@
     "picker": {
       "switched": "« {{name}} » a basculé cette tâche sur {{model}}",
       "switchUnavailable": "« {{name}} » n'a pour l'instant aucune source utilisable par cette tâche. Le modèle n'a pas changé.",
+      "switchUnavailableWhy": "« {{name}} » n'a pour l'instant aucune source utilisable par cette tâche. Le modèle n'a pas changé. {{reasons}}.",
+      "skippedSource": "{{source}} : {{reason}}",
+      "switchFailedWhy": "Impossible de passer à « {{name}} » : {{reason}}",
+      "taskGone": "Cette tâche est introuvable. Elle a peut-être été supprimée ou archivée.",
       "selectedRouteUnavailable": "La route sélectionnée n’a pas de source disponible pour le moment. Le message n’a pas été envoyé.",
       "chooseUnavailable": "« {{name}} » n’a pour l’instant aucune source utilisable : il n’a pas été choisi.",
       "managedBy": "Géré par « {{name}} »",

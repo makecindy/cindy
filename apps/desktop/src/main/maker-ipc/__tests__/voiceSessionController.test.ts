@@ -663,4 +663,31 @@ describe('createVoiceSessionController', () => {
       }),
     ).toBeNull();
   });
+
+  // 测试价值：生产入口 summarizeInteractionRequestForVoice（摘要经 getPendingInteractionSummary 发给外部语音供应商）；
+  // 保护直接 MCP 工具的 `input.name` 是业务参数（如联系人姓名），不被当成工具名外发，只有 call_tool 分发器才读 `input.name`；
+  // 最小失败输入为 mcp__contacts__create_contact 带 name 参数；tier unit。
+  it('keeps direct MCP argument values out of voice approval summaries', () => {
+    expect(summarizeInteractionRequestForVoice({
+      requestId: 'perm-mcp-direct',
+      kind: 'permission',
+      toolName: 'mcp__contacts__create_contact',
+      input: { name: 'Zelda Quixote-Private', email: 'zelda@example.test' },
+    })).toEqual({
+      requestId: 'perm-mcp-direct',
+      kind: 'permission',
+      summary: 'contacts · create_contact',
+    });
+
+    expect(summarizeInteractionRequestForVoice({
+      requestId: 'perm-mcp-dispatch',
+      kind: 'permission',
+      toolName: 'mcp__contacts__call_tool',
+      input: { name: 'create_contact', args: { name: 'Zelda Quixote-Private' } },
+    })).toEqual({
+      requestId: 'perm-mcp-dispatch',
+      kind: 'permission',
+      summary: 'contacts · create_contact',
+    });
+  });
 });

@@ -488,7 +488,9 @@ export function resolveNewSessionPluginEngineSelection(
     engine,
     providerId: hostRouted ? selection.providerId : engine.providerId,
     modelId,
-    effort: resolvePluginEngineEffort(engine, modelId, selection.effort),
+    effort: hostRouted
+      ? (isPluginEngineEffort(selection.effort) ? selection.effort : null)
+      : resolvePluginEngineEffort(engine, modelId, selection.effort),
     permissionMode: pluginEnginePermissionMode(permissionMode, engine),
   };
 }

@@ -1248,7 +1248,7 @@ function argsPreview(args: Record<string, unknown>): string {
 }
 
 /** `mcp__server__tool` or `mcp:server:tool`; plain string scan, no backtracking on model-controlled names. */
-function parseMcpToolName(toolName: string): { server: string; tool: string } | null {
+export function parseMcpToolName(toolName: string): { server: string; tool: string } | null {
   const rest = toolName.startsWith('mcp__') ? toolName.slice(5) : toolName.startsWith('mcp:') ? toolName.slice(4) : null;
   if (!rest) return null;
   const underscore = rest.indexOf('__');

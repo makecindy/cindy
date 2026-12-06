@@ -2219,6 +2219,7 @@ it('surfaces pure host-routed plugin harnesses in Harness sub-page and excludes 
   expect(onSelectPlugin).toHaveBeenCalledWith(expect.objectContaining({
     providerId: 'acp-plugin:ohmy:harness@user-proxy',
     modelId: 'claude-sonnet-4-6',
+    effort: 'medium',
   }));
 });
 

@@ -470,25 +470,39 @@ export function buildOpenCodeGoUsageCard(snapshot: OpenCodeGoUsageSnapshot | nul
   };
 }
 
+export const COMMAND_CODE_WINDOW_LABELS = {
+  fiveHour: 'providerAccountUsage.kimi.limit_5h',
+  weekly: 'providerAccountUsage.kimi.limit_7d',
+  monthly: 'providerAccountUsage.kimi.limit_month_total',
+} as const;
+
 /** Command Code exposes 5-hour, weekly, and optional monthly subscription windows. */
 export function buildCommandCodeUsageCard(
   snapshot: CommandCodeUsageSnapshot | null,
   t: TFunction,
+  nowMs: number,
+  locale?: string,
 ): UsageCardAccount {
-  const labels = {
-    fiveHour: 'providerAccountUsage.kimi.limit_5h',
-    weekly: 'providerAccountUsage.kimi.limit_7d',
-    monthly: 'providerAccountUsage.kimi.limit_month_total',
-  } as const;
-  const windows: UsageCardWindow[] = snapshot?.windows.map(window => ({
+  const activeWindows = snapshot?.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs) ?? [];
+  const windows: UsageCardWindow[] = activeWindows.map(window => ({
     key: window.id,
-    title: t(labels[window.id]),
+    title: t(COMMAND_CODE_WINDOW_LABELS[window.id]),
     showRemaining: true,
     window: { utilization: window.usedPercent, resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
     paceWindowMinutes: window.id === 'fiveHour' ? 300 : window.id === 'weekly' ? 10_080 : undefined,
-  })) ?? [];
+  }));
+  const monthly = activeWindows.find(window => window.id === 'monthly');
+  const details: string[] = [];
+  if (snapshot && monthly && snapshot.monthlyCreditsGranted !== null && snapshot.monthlyCreditsGranted > 0) {
+    const format = new Intl.NumberFormat(locale, { maximumFractionDigits: 4 });
+    details.push(t('providerAccountUsage.commandCode.creditsLine', {
+      remaining: format.format(snapshot.monthlyCredits),
+      total: format.format(snapshot.monthlyCreditsGranted),
+    }));
+  }
   return {
     title: 'Command Code',
+    details,
     planLabel: snapshot?.planId ? snapshot.planId.toUpperCase() : undefined,
     windows,
     updatedAt: snapshot?.fetchedAt,

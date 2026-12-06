@@ -291,11 +291,12 @@ describe('creating a task on a plugin engine', () => {
     }]);
     const providerId = DSH + '@xai';
     const model = 'grok-4';
-    const active = resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model }, 'default');
+    const active = resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model, effort: 'high' }, 'default');
     expect(active?.engine.providerId).toBe(DSH);
     expect(buildRemoteCreateSessionOptions(applyPluginEnginePick(draft, active ? {
       providerId: active.providerId, model: active.modelId, effort: active.effort ?? '', permissionMode: active.permissionMode,
-    } : null))).toMatchObject({ agentKind: 'acp', providerId, model });
+    } : null))).toMatchObject({ agentKind: 'acp', providerId, model, effort: 'high' });
+    expect(resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model }, 'default')?.effort).toBeNull();
   });
 
   // 桌面对插件引擎隐藏额外目录、引擎也不接受；手机此前仍把记住的额外目录带进创建。最小失败输入：extraDirs=['/docs']。

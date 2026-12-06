@@ -3138,6 +3138,7 @@ export function UnifiedModelPickerSheet(
                 const applied = await pluginEngineOptions.onSelect({
                   providerId: routedProviderId,
                   modelId: wireModelId,
+                  ...(isPluginEngineEffort(row.config.effort) ? { effort: row.config.effort } : {}),
                 });
                 if (applied !== false && isCurrent()) {
                   modelGroupOptions?.onAttach?.(null);
