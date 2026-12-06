@@ -6616,8 +6616,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('git-context:github-setup:connection'),
     githubSetupStatus: (): Promise<import('../shared/githubSetup').GithubSetupState> =>
       ipcRenderer.invoke('git-context:github-setup:status'),
-    startGithubSetup: (): Promise<import('../shared/githubSetup').GithubSetupState> =>
-      ipcRenderer.invoke('git-context:github-setup:start'),
+    startGithubSetup: (
+      options?: import('../shared/githubSetup').GithubSetupStartOptions,
+    ): Promise<import('../shared/githubSetup').GithubSetupState> =>
+      options === undefined
+        ? ipcRenderer.invoke('git-context:github-setup:start')
+        : ipcRenderer.invoke('git-context:github-setup:start', options),
     cancelGithubSetup: (): Promise<import('../shared/githubSetup').GithubSetupState> =>
       ipcRenderer.invoke('git-context:github-setup:cancel'),
     onGithubConnected: fanOutGithubConnected,

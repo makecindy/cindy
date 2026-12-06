@@ -20561,6 +20561,10 @@
           "install": {
             "hint": "Cliquez pour connecter GitHub",
             "aria": "Statut de la PR #{{number}} indisponible : connectez GitHub"
+          },
+          "refresh": {
+            "hint": "Cliquer pour actualiser l’autorisation d’organisation GitHub",
+            "aria": "La PR #{{number}} nécessite une autorisation SSO SAML : actualiser l’autorisation GitHub"
           }
         },
         "setup": {
@@ -20569,7 +20573,7 @@
           "cancel": "Annuler",
           "retry": "Réessayer",
           "done": "Terminé",
-          "openBrowser": "Ouvrir GitHub pour autoriser",
+          "openBrowser": "Copier le code et ouvrir GitHub",
           "deviceCode": "Code d'appareil",
           "copyCode": "Copier le code",
           "copied": "Copié",
@@ -20618,6 +20622,11 @@
             },
             "error": {
               "title": "Connexion non finalisée"
+            },
+            "refresh": {
+              "title": "Actualiser l’autorisation GitHub",
+              "description": "Réautorisez GitHub CLI pour accorder l’accès SSO SAML ou mettre à jour les permissions tout en conservant votre configuration Git actuelle.",
+              "descriptionOrg": "Réautorisez GitHub CLI pour {{org}} (SSO SAML) tout en conservant votre configuration Git actuelle."
             }
           },
           "errors": {
@@ -20699,7 +20708,10 @@
             "cliDescription": "Vous pouvez conserver votre connexion locale. Les notifications personnelles et les fonctions non prises en charge par GitHub Apps en ont toujours besoin.",
             "disconnect": "Déconnecter GitHub App",
             "repositories": "Dépôts suivis : {{count}}"
-          }
+          },
+          "refresh": "Actualiser l’autorisation",
+          "ssoHint": "Pour les organisations utilisant le SSO SAML, cliquez sur Authorize à côté de l’organisation sur la page d’autorisation GitHub.",
+          "ssoHintOrg": "Sur la page d’autorisation GitHub, cliquez sur Authorize à côté de {{org}} (SSO SAML), puis approuvez GitHub CLI."
         },
         "unresolved": "Fils de revue non résolus : {{count}}",
         "checksFailed": "Vérifications en échec : {{count}}",
@@ -20758,7 +20770,8 @@
           "notFound": "MR introuvable, ou le compte actuel ne peut pas la consulter"
         },
         "merge": "Fusion",
-        "conflicts": "Conflits"
+        "conflicts": "Conflits",
+        "ghSsoRequired": "Cette organisation impose le SSO SAML GitHub ; l’état de la PR reste indisponible tant qu’elle n’est pas autorisée"
       }
     },
     "schedule": {

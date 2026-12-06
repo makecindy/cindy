@@ -20192,6 +20192,10 @@
           "install": {
             "hint": "点击连接 GitHub",
             "aria": "PR #{{number}} 状态不可用：连接 GitHub"
+          },
+          "refresh": {
+            "hint": "点击刷新 GitHub 组织授权",
+            "aria": "PR #{{number}} 需要 SAML SSO 授权：刷新 GitHub 组织授权"
           }
         },
         "setup": {
@@ -20200,7 +20204,7 @@
           "cancel": "取消",
           "retry": "重试",
           "done": "完成",
-          "openBrowser": "打开 GitHub 授权",
+          "openBrowser": "复制验证码并打开 GitHub",
           "deviceCode": "一次性设备码",
           "copyCode": "复制设备码",
           "copied": "已复制",
@@ -20249,6 +20253,11 @@
             },
             "error": {
               "title": "连接未完成"
+            },
+            "refresh": {
+              "title": "刷新 GitHub 授权",
+              "description": "重新授权本机 GitHub CLI，以完成组织 SAML SSO 授权或更新权限范围，原有 Git 配置不受影响。",
+              "descriptionOrg": "为组织 {{org}} 重新授权本机 GitHub CLI（SAML SSO），原有 Git 配置不受影响。"
             }
           },
           "errors": {
@@ -20330,7 +20339,10 @@
             "cliDescription": "可沿用本机登录；个人通知等 GitHub App 不支持的功能仍需要此方式。",
             "disconnect": "断开 GitHub App 连接",
             "repositories": "正在关注 {{count}} 个仓库"
-          }
+          },
+          "refresh": "刷新授权",
+          "ssoHint": "如需访问开启 SAML SSO 的组织仓库，授权页一并点击该组织旁的 Authorize。",
+          "ssoHintOrg": "在 GitHub 授权页看到 {{org}} 旁的 Authorize 时一并点击，再确认授权 GitHub CLI。"
         },
         "unresolved": "{{count}} 条未解决的 review 评论",
         "checksFailed": "{{count}} 项检查失败",
@@ -20389,7 +20401,8 @@
           "notFound": "MR 不存在，或当前账号无权限查看"
         },
         "merge": "合并",
-        "conflicts": "有冲突"
+        "conflicts": "有冲突",
+        "ghSsoRequired": "该组织要求 GitHub SAML SSO 授权，当前凭证尚未授权，看不到 PR 状态"
       }
     },
     "schedule": {
