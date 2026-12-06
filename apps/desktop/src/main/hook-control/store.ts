@@ -66,7 +66,7 @@ export interface SlackHookConfigState {
   xCompanionBotId?: string | null;
   /**
    * 各官方渠道交给哪位伙伴(设置 → IM 机器人 → 某平台 →「谁来回复」); 缺省 / null = 普通任务。
-   * 官方机器人只把已绑定主人本人的消息派到这台电脑, 所以交给伙伴的都是主人的轮次。X 仍由
+   * 官方机器人只把已绑定用户本人的消息派到这台电脑, 所以交给伙伴的都是用户的轮次。X 仍由
    * xCompanionBotId 承载(同一个值)。
    */
   companionBotIds?: Partial<Record<OfficialCompanionProvider, string | null>>;

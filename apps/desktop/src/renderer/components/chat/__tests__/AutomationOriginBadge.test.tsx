@@ -259,4 +259,93 @@ describe('AutomationOriginBadge', () => {
     );
     expect(container.innerHTML).toBe('');
   });
+
+  // Unit regression (message-source.md「来源对话段定位」2026-12-05):
+  // clicking a session or group source with an anchor jumps directly to that conversation segment.
+  it('jumps to the anchored conversation turn for both same-device and cross-device session sources', async () => {
+    const onSessionNavigate = vi.fn();
+    const { unmount } = render(
+      <SessionNavigationModeProvider mode="split-pane" onSessionNavigate={onSessionNavigate}>
+        <AutomationOriginBadge
+          automationOrigin={{
+            kind: 'session',
+            senderSessionId: 'source-task',
+            senderMessageClientId: 'turn-user-12',
+            senderSessionTitle: 'Source',
+          }}
+        />
+      </SessionNavigationModeProvider>,
+    );
+    fireEvent.click(screen.getByRole('button'));
+    expect(onSessionNavigate).toHaveBeenCalledWith('source-task', 'source-task');
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/source-task', {
+      state: {
+        searchJump: {
+          kind: 'conversation-search',
+          sessionId: 'source-task',
+          messageId: 'turn-user-12',
+          messageIdKind: 'clientId',
+          messageClientId: 'turn-user-12',
+        },
+      },
+    });
+    expect(onSessionNavigate.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.navigate.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    );
+    unmount();
+    mocks.navigate.mockReset();
+
+    render(
+      <AutomationOriginBadge
+        automationOrigin={{
+          kind: 'session',
+          senderSessionId: 'dev-A::remote-task',
+          senderMessageClientId: 'remote-turn-9',
+          senderSessionTitle: 'Remote Source',
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() =>
+      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/remote-task', {
+        state: {
+          searchJump: {
+            kind: 'conversation-search',
+            sessionId: 'remote-task',
+            messageId: 'remote-turn-9',
+            messageIdKind: 'clientId',
+            messageClientId: 'remote-turn-9',
+          },
+        },
+      }),
+    );
+    expect(getStickySessionDeviceId('remote-task')).toBe('dev-A');
+  });
+
+  it('navigates to the anchored group message/thread while reporting the base group route to split-pane', () => {
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    const threadRootId = '22222222-2222-4222-8222-222222222222';
+    const onSessionNavigate = vi.fn();
+    render(
+      <SessionNavigationModeProvider mode="split-pane" onSessionNavigate={onSessionNavigate}>
+        <AutomationOriginBadge
+          automationOrigin={{
+            kind: 'session',
+            groupThread: {
+              groupId: 'feedback#1',
+              groupName: 'Feedback chat',
+              speakerId: 'member-1',
+              messageId,
+              threadRootId,
+            },
+          }}
+        />
+      </SessionNavigationModeProvider>,
+    );
+    fireEvent.click(screen.getByRole('button'));
+    expect(onSessionNavigate).toHaveBeenCalledWith('/bots/groups/feedback%231', '/bots/groups/feedback%231');
+    expect(mocks.navigate).toHaveBeenCalledWith(
+      `/bots/groups/feedback%231?messageId=${messageId}&threadRootId=${threadRootId}`,
+    );
+  });
 });

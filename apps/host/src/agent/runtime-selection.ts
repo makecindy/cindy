@@ -1,6 +1,8 @@
 import type { AgentKind, Effort, Maker, Session } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { captureMessageDispatchRoute } from '@cindy/maker-shared/message-source';
+import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
+import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import {
   applyPendingAgentSwitchIfIdle,
   createPendingAgentSwitchRegistry,
@@ -77,6 +79,7 @@ import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/e
 import { setPendingCredentialSwitchReader } from '../../../desktop/src/main/maker-host/provider-route.ts';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.desktop.ts';
 import {
+  createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
   createSessionRuntimeProjection,
   createSessionRuntimeProjector,
@@ -97,7 +100,9 @@ import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sess
 import { getSessionRowSnapshot, readSessionSource } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
 import {
   clearOwnerScopedSessionRuntimeSelection,
+  getPendingSessionRuntimeMutation,
   getSessionRuntimeControlSnapshot,
+  isPendingSessionRuntimeRouteExplicit,
   recordUserSessionRuntimeMutation,
   startSessionRuntimeFallbackTurn,
   type SessionRuntimeProfile,
@@ -130,7 +135,10 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { getSessionEffort, getSessionFastMode, setSessionEffort as restoreEffort, setSessionFastMode as restoreFastMode } from '../../../desktop/src/main/maker-host/session-effort-store.js';
 import { readRuntimePluginSettings } from '../../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import { RuntimePluginControlError } from '../../../desktop/src/main/cindy-brain/runtimeControl.js';
-import { closeRejectedRuntimeAndRestoreControlStores } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
+import {
+  closeRejectedRuntimeAndRestoreControlStores,
+  refreshActiveModelContextSettings,
+} from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
 import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
@@ -359,6 +367,15 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   }));
   const updateScheduledPreference = createUpdateScheduledPreference(explicitPorts<Parameters<typeof createUpdateScheduledPreference>[0]>({ broadcastSessionRuntimeProjection }));
+  const retireScheduledBaseline = createRetireScheduledBaseline(explicitPorts<Parameters<typeof createRetireScheduledBaseline>[0]>({
+    broadcastSessionRuntimeProjection,
+    resolvePermissionMode: (target, savedMode) => {
+      const agent = dbToMakerEngineKind(target.agentKind);
+      if (agent === 'acp') return undefined;
+      return resolvePermissionModeForOptions(savedMode, maker().getCapabilities(agent).permissionModes.map(({ id }) => id));
+    },
+    getLiveSession: (sid) => maker().getSession(sid),
+  }));
   const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch(explicitPorts<Parameters<typeof createResolvePendingRuntimeAxisPatch>[0]>({
     getDesktopProviderService: providerService,
     // Host never executes an Agent on another computer; remote pending routes are unreachable here.
@@ -1381,6 +1398,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           {
             readSession: (sid) => modelGroups.readBeforeSendSessionRow(sid),
             evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
+            retireScheduledBaseline,
             applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, routeChangeAttribution }) =>
               applySessionRuntimeSelection(
                 sid,
@@ -1437,12 +1455,70 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }
     },
     readPendingTarget: (sessionId: string) => projectPendingModelGroupTarget(pendingSwitches.get(sessionId)),
+    getPendingSwitchIntent: (sessionId: string) => pendingSwitches.get(sessionId),
     markPendingModelGroupPick: (sessionId: string, pickedKey: string) => pendingSwitches.markModelGroupPick(sessionId, pickedKey),
     broadcastBindingProjection(sessionId: string): void {
       void broadcastSessionRuntimeProjection(sessionId).catch(() => undefined);
     },
     /** The session settings write with the budget hook (persistSessionFieldsWith): /sessions/update's budget. */
     persistSessionFields,
+    /** Apply edited per-model context-limit or compaction overrides to live sessions (register.ts refreshContextSettings). */
+    refreshContextSettings: (() => {
+      let contextRefresh: Promise<void> = Promise.resolve();
+      return (
+        targets: readonly { agent: AgentKind; providerId: string; modelId: string }[] | undefined,
+        inferProviderId: (model: string, agent: AgentKind) => string | null,
+      ): Promise<void> => {
+        const owner = getActiveAppSession();
+        const assertCurrent = () => {
+          const now = getActiveAppSession();
+          if (isAppSessionBoundaryPending() || now.dataOwnerId !== owner.dataOwnerId || now.generation !== owner.generation) {
+            throw new Error('OWNER_CHANGED');
+          }
+        };
+        const next = contextRefresh.catch(() => undefined).then(() => {
+          assertCurrent();
+          const activeMaker = deps.getMakerIfReady();
+          if (!activeMaker) return;
+          return refreshActiveModelContextSettings({
+            targets,
+            inferProviderId,
+            withSessionLock: withSendToSessionLock,
+            applyPiRefresh: async (sessionId, model, providerId) => {
+              const generation = getSessionRuntimeControlSnapshot(sessionId).generation;
+              const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
+                source: 'agent',
+                sessionLockHeld: true,
+                applyingUserSelectionOnSend: true,
+                expectedGeneration: generation,
+                refreshPiConfiguration: true,
+              });
+              if (result.contextWindowConfirmationRequired) {
+                throw new Error('Pi model settings need a smaller context window; confirm the switch before continuing');
+              }
+            },
+            hasPendingSelection: (sessionId) => {
+              const pending = getPendingSessionRuntimeMutation(sessionId);
+              return !!pendingSwitches.get(sessionId) ||
+                (!!pending && isPendingSessionRuntimeRouteExplicit(sessionId, pending.generation));
+            },
+            assertCurrent,
+            runtime: {
+              maker: activeMaker,
+              isSessionInTurn,
+              registerPendingCredentialSwitch: (sessionId, target) => registerPendingCredentialSwitchWith(accessPorts(), sessionId, target),
+              clearPendingCredentialSwitch: (sessionId, opts) => clearPendingCredentialSwitchWith(accessPorts(), sessionId, opts),
+              wakeSessionInputQueue: sessionId => wakeSessionInputAfterCredentialSwitchWith(accessPorts(), sessionId),
+              getPendingCredentialSwitch: sessionId => getPendingCredentialSwitchTargetWith(accessPorts(), sessionId),
+              codexAuthInjection: deps.codexProxyAuthInjectionState(),
+              logger: deps.log,
+            },
+          });
+        });
+        contextRefresh = next.catch(() => undefined);
+        return next;
+      };
+    })(),
     onTurnSettled: settlement.settle,
     disposeTurnSettlements: settlement.dispose,
     holdTurnSettlements: settlement.hold,

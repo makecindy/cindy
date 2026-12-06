@@ -302,7 +302,7 @@ export function SlashCommandPalette({
             const rowAccessibleName = accessibleName(cmd, label);
             return (
               <button
-                key={cmd.name}
+                key={`${cmd.kind}:${cmd.name}`}
                 ref={focused ? focusedRef : undefined}
                 type="button"
                 aria-disabled={unavailable}

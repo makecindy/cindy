@@ -13,6 +13,7 @@
  * 只有 image 参与自动取件;video/audio 保持占位卡片 + 点开查看器的现状。
  */
 import { isDesktopLocalMediaUrl, type MobileResolvedRemoteMedia } from '@/session/remoteMedia';
+import { resolveUserImageTileGeometry } from '@cindy/maker-shared/user-image-strip';
 
 export interface MediaThumbnailSource {
   kind: 'image' | 'video' | 'audio';
@@ -76,6 +77,36 @@ export function attachmentImageDisplaySize(
   return {
     height: Math.max(1, Math.round(intrinsic.height * scale)),
     width: Math.max(1, Math.round(intrinsic.width * scale)),
+  };
+}
+
+export interface AttachmentTileLayout {
+  /** 磁贴外框:高度恒为行高,宽度随图片比例(夹在 0.7–2.4)。 */
+  frame: { height: number; width: number };
+  /** 图片自身:cover 时铺满外框;natural(小图)时按原始尺寸、不放大。 */
+  image: { height: number; width: number };
+  fit: 'cover' | 'natural';
+  contentFit: 'cover' | 'contain';
+  /** 被裁的高窄图保留顶部(截图的导航与标题在上面)。 */
+  contentPosition: 'top' | 'center';
+}
+
+/**
+ * 用户附图条里一张磁贴的布局(Desktop UserImageStrip 同款几何,见
+ * @cindy/maker-shared/user-image-strip)。尺寸未知时按默认比例铺满占位,
+ * 加载前后外框高度不变,只有宽度收敛到真实比例。
+ */
+export function attachmentTileLayout(
+  intrinsic: AttachmentImageIntrinsicSize | null,
+  tileHeight: number,
+): AttachmentTileLayout {
+  const geometry = resolveUserImageTileGeometry(intrinsic, tileHeight);
+  return {
+    frame: { height: geometry.height, width: geometry.width },
+    image: { height: geometry.imageHeight, width: geometry.imageWidth },
+    fit: geometry.fit,
+    contentFit: geometry.fit === 'cover' ? 'cover' : 'contain',
+    contentPosition: geometry.anchor,
   };
 }
 

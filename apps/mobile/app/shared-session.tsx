@@ -278,7 +278,8 @@ export default function SharedSessionScreen() {
   });
   const detail = state?.detail?.status === 'active' ? state.detail : null;
   const ownDetail = !!detail && detail.ownerAccountId === getMobileAuthOwner().accountId;
-  const task = remoteSessionStore.getSessions().find((task) => task.id === sessionId && task.deviceLinkDeviceId === deviceId);
+  const task = remoteSessionStore.getSessions().find((task) => task.id === sessionId
+    && (task.deviceLinkDeviceId === deviceId || (task.source !== 'plugin-page' && task.canonicalDeviceId === deviceId)));
   const title = detail?.title ?? task?.title ?? t('sharedTask.title');
   const deviceName = (id: string) => deviceNames[id] ?? remoteSessionStore.getSessions().find((task) => task.deviceLinkDeviceId === id)?.deviceLinkDeviceName ?? t('sharedTask.hostDevice');
   const closeTasks = (items: SharedTaskListItem[]) => {

@@ -1,7 +1,6 @@
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
-import { sessionProjectDirectory, sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 import { SessionSnoozeAction, useSessionSnooze } from './SessionSnoozeAction';
 import { SessionTaskMenu } from './SessionTaskMenu';
 import {
@@ -41,7 +40,7 @@ import { Button } from '@/components/ui/button';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
-import { Archive, Check, ChevronRight, Crown, EllipsisVertical, Play, Undo } from 'lucide-react';
+import { Archive, Check, ChevronRight, Crown, EllipsisVertical, MessageSquare, Play, Undo } from 'lucide-react';
 import { withSidebarNavigation, type SidebarNavigationProps } from './sidebarNavigation';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 
@@ -64,6 +63,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { toast } from '@/lib/toast';
+import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
 import { buildSessionInfoPieces, SessionInfoMeta } from './SessionInfoMeta';
@@ -90,6 +90,7 @@ import { SessionProjectMoveSubmenu } from './SessionProjectMoveSubmenu';
 import type { SessionMoveTarget } from './sessionMoveTarget';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import { RemoteProjectIcon } from './RemoteProjectIcon';
+import { resolveSidebarRowIdentity } from './sidebarRowIdentity';
 import { SessionOriginMark } from './SessionOriginMark';
 import { BotFollowMark, useSessionFollowers } from '@/features/bots/BotFollowMark';
 import { SessionShareExportDialog } from './SessionShareExportDialog';
@@ -114,7 +115,11 @@ import { useSessionAttentionUrgency } from '../contexts/SessionAttentionUrgencyC
 import { useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
-import { projectSidebarSessionActivity, resolveSessionRowRightStatus } from './sidebarRightStatus';
+import {
+  isSessionAutoContinueWaiting,
+  projectSidebarSessionActivity,
+  resolveSessionRowRightStatus,
+} from './sidebarRightStatus';
 import { useWorktreeCreation } from '@/lib/worktreeCreationStore';
 import { useSidebarIssueConfirm } from './useSidebarIssueConfirm';
 import { AutomationSessionButton } from './AutomationSessionButton';
@@ -332,6 +337,8 @@ export interface SessionItemProps {
    * 无需再在会话行重复显示,因此不传。
    */
   sourceLabel?: string;
+  /** 设备分组开启时由父层传入 true：段头已声明所属设备与在线态，子行不再重复画远程设备图标。 */
+  hideRemoteIcon?: boolean;
   /**
    * 是否渲染在 AutomationSessionGroupItem 分组内。true 时不再在行级 hover slot
    * 挂 [Run] 自动化按钮 —— 组头已经承载了同链路的操作,子行再重复一份
@@ -389,6 +396,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   projectOptions = [],
   matchIndices,
   sourceLabel,
+  hideRemoteIcon = false,
   insideAutomationGroup = false,
   navigationOnly = false,
   sharedTaskRole,
@@ -401,9 +409,36 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const prRefs = usePrRefsForSession(session.id);
   // 任务信息复选(C 期):行右侧信息槽内容,与整理菜单同源共享状态。
   const { fields: taskInfoFields } = useTaskInfoFields();
-  const showProject = taskInfoFields.includes('project');
-  const showTeammate = taskInfoFields.includes('teammate');
-  const inboxProject = inboxMode ? sessionTaskProjectIconDirectory(session) : null;
+  const remoteIconKind = session.deviceLinkDeviceId
+    ? 'device-link'
+    : session.remoteHostId
+      ? 'ssh'
+      : null;
+  const remoteIconConnectionStatus = session.deviceLinkDeviceId
+    ? (session.deviceLinkConnectionStatus ?? 'connected')
+    : null;
+  const rowIdentity = resolveSidebarRowIdentity({
+    session,
+    taskInfoFields,
+    inboxMode,
+    sourceLabel,
+    hideRemoteIcon,
+    isAttached,
+    remoteIconKind,
+    remoteIconConnectionStatus,
+  });
+  const {
+    projectDir: rowProjectDir,
+    showLeftProjectIcon,
+    showLeftDialogueIcon,
+    showInlineProjectIcon,
+    showInlineProjectName,
+    showHarness,
+    showAutomation,
+    showTeammate,
+    showRemoteIcon,
+    showTaskOriginMark,
+  } = rowIdentity;
   // 勾选 pr 且行渲染时注册为 PR 消费者:注册即拉取(远程会话含引用补拉),
   // 此后 Provider 周期/聚焦统一刷新,失败自愈(usePrActions 的 value 恒定)。
   const { registerPrConsumer } = usePrActions();
@@ -497,19 +532,38 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting || inboxRemoteRank === LIVE_TASK_PRIORITY.unread,
   });
   const leftIconRunning = sessionActivity.currentTurnActive === true;
+  const leftIdentityIconKind = showLeftProjectIcon && rowProjectDir
+    ? 'project' as const
+    : showLeftDialogueIcon
+      ? 'dialogue' as const
+      : undefined;
+  const leftIdentityIcon = showLeftProjectIcon && rowProjectDir ? (
+    <span
+      className={cn(
+        'inline-flex shrink-0 items-center justify-center',
+        !isActive && !leftIconRunning && 'opacity-90 saturate-[0.88] group-hover:opacity-100 group-hover:saturate-100',
+      )}
+    >
+      <ResolvedProjectIcon
+        directory={rowProjectDir}
+        remoteHostId={session.remoteHostId}
+        deviceId={session.deviceLinkDeviceId}
+        name={sourceLabel}
+        size={16}
+      />
+    </span>
+  ) : showLeftDialogueIcon ? (
+    <MessageSquare size={14} strokeWidth={1.75} aria-hidden className="shrink-0" />
+  ) : undefined;
   // 队列里还有没派发的消息 → 会话不是空闲：气泡已经标「排队中」，
   // 侧栏行不能按空闲渲染(同一个事实，两处一致)(#11299)。
   const hasQueuedInput = useSessionQueuedInput(session.id);
-  const rightStatusKind = resolveSessionRowRightStatus(sessionActivity, hasQueuedInput);
+  const rightStatusKind = resolveSessionRowRightStatus(
+    sessionActivity,
+    hasQueuedInput,
+    isSessionAutoContinueWaiting(session),
+  );
   const showRightStatus = rightStatusKind !== 'time';
-  const remoteIconKind = session.deviceLinkDeviceId
-    ? 'device-link'
-    : session.remoteHostId
-      ? 'ssh'
-      : null;
-  const remoteIconConnectionStatus = session.deviceLinkDeviceId
-    ? (session.deviceLinkConnectionStatus ?? 'connected')
-    : null;
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
   const renderTagMenu = (shortcut: string | undefined) => (
     <TaskTagMenuSection
@@ -526,9 +580,8 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   // heartbeat schedule 绑定标识(targetSessionId 指向本会话);schedule 删除/过期后
   // schedulesStore 'changed' 刷新 → 列表为空 → 徽章消失。
   const boundSchedules = useSessionBoundSchedules(session.id, session.deviceLinkDeviceId);
-  // The inbox drops the automation mark and the project name: the row's project icon already
-  // says where it belongs (2026-11-18 user decision).
-  const hasAutomationMeta = !inboxMode && (boundSchedules.length > 0 || isAutomationGenerated);
+  // 自动化定时图标收进「任务信息 → 自动化图标」（默认关），普通列表与收件箱共用同一规则。
+  const hasAutomationMeta = showAutomation && (boundSchedules.length > 0 || isAutomationGenerated);
   // 单个 automation-generated 会话行的「schedule 反查」:sessionId → scheduleId 走
   // sidebar-index-runs(Session 上没有 scheduleId 字段)。用于两处:
   //   1. 门控 Run 按钮的可见性 —— schedule 已被删除但会话保留(disposition
@@ -574,11 +627,17 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     try {
       await window.electronAPI.maker.schedule.runNow(effectiveScheduleId);
     } catch (e) {
-      toast.error(
-        t('scheduler.toast.runFailed', {
-          error: e instanceof Error ? e.message : String(e),
-        }),
-      );
+      // The Host may have accepted the run before the call was cut off; the run
+      // record is the source of truth, so a lost connection is not a failure.
+      if (isUnknownRunNowOutcome(e)) {
+        toast.info(t('scheduler.toast.runOutcomeUnknown'));
+      } else {
+        toast.error(
+          t('scheduler.toast.runFailed', {
+            error: e instanceof Error ? e.message : String(e),
+          }),
+        );
+      }
     }
   });
   const displayTitle = getSessionDisplayTitle(
@@ -1133,15 +1192,13 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           保证两处完全一致。
           外包 15px 定宽槽:状态图标本体 12px,槽宽与顶部导航/文件夹图标(15)一致,
           让会话标题与其它行落在同一文字列(见文件头注释)。 */}
-      <span className={cn("flex shrink-0 items-center justify-center empty:hidden", inboxMode ? "w-[18px]" : "w-[15px]")}>
+      <span className="flex w-4 shrink-0 items-center justify-center empty:hidden">
         <SessionStatusIcon
           hasSeparateStatusIndicator={showRightStatus}
-          hideHarness={inboxProject ? !showProject : !taskInfoFields.includes('harness')}
-          identityIcon={showProject && inboxProject ? (
-            <ResolvedProjectIcon directory={inboxProject}
-              remoteHostId={session.remoteHostId} deviceId={session.deviceLinkDeviceId}
-              name={sourceLabel} size={18} />
-          ) : undefined}
+          hideHarness={!showHarness}
+          hideArchivedIcon={inboxMode}
+          identityIcon={leftIdentityIcon}
+          identityIconKind={leftIdentityIconKind}
           session={session}
           isRunning={leftIconRunning}
           isAttached={isAttached}
@@ -1201,7 +1258,12 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
               activeForeground={isActive}
             />
           ) : isAutomationGenerated ? (
-            <AutomationSessionButton sessionId={session.id} size={10} activeForeground={isActive} />
+            <AutomationSessionButton
+              sessionId={session.id}
+              deviceLinkDeviceId={session.deviceLinkDeviceId}
+              size={10}
+              activeForeground={isActive}
+            />
           ) : null}
           <SidebarTitleMarquee
             title={displayTitle}
@@ -1213,14 +1275,18 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           <TaskTagDots tags={session.tags} />
           {/* 这件任务所在的项目交给了伙伴时，显示伙伴头像（伙伴在跟进）。 */}
           {showTeammate && <BotFollowMark followers={followers} />}
-          <SessionOriginMark
-            session={session}
-            isActive={isActive}
-            suppressTaskOrigin={showTeammate && followers.length > 0 && Boolean(session.createdBySession?.botId)}
-          />
-          {remoteIconKind && (
+          {showTaskOriginMark && (
+            <SessionOriginMark
+              session={session}
+              isActive={isActive}
+              suppressTaskOrigin={showTeammate && followers.length > 0 && Boolean(session.createdBySession?.botId)}
+            />
+          )}
+          {showRemoteIcon && remoteIconKind && (
             <RemoteProjectIcon
               kind={remoteIconKind}
+              deviceId={session.deviceLinkDeviceId}
+              deviceInfo={{ fallbackName: session.deviceLinkDeviceName }}
               size={12}
               strokeWidth={1.8}
               connectionStatus={remoteIconConnectionStatus}
@@ -1230,7 +1296,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             />
           )}
           {/* Agent 在另一台电脑运行(任务在本机)的标识在左侧 Agent 图标上(信号波纹)。 */}
-          {showProject && sourceLabel && !inboxMode ? (
+          {showInlineProjectIcon || showInlineProjectName ? (
             <span
               title={sourceLabel}
               data-project-source
@@ -1241,12 +1307,16 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                   : 'text-[var(--cmd-palette-item-meta)]',
               )}
             >
-              {session.workspaceKind !== 'dialogue' && sessionProjectDirectory(session) && (
-                <ResolvedProjectIcon directory={sessionProjectDirectory(session)!}
-                  remoteHostId={session.remoteHostId} deviceId={session.deviceLinkDeviceId}
-                  name={sourceLabel} size={14} />
+              {showInlineProjectIcon && rowProjectDir && (
+                <ResolvedProjectIcon
+                  directory={rowProjectDir}
+                  remoteHostId={session.remoteHostId}
+                  deviceId={session.deviceLinkDeviceId}
+                  name={sourceLabel}
+                  size={14}
+                />
               )}
-              <span className="truncate">{sourceLabel}</span>
+              {showInlineProjectName && sourceLabel && <span className="truncate">{sourceLabel}</span>}
             </span>
           ) : null}
         </span>
@@ -1462,6 +1532,12 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   // 显示下次运行或停止状态。分组内子行
   // (insideAutomationGroup=true)由组头承担,这里不再挂 automation 浮层。
   const showAutomationTooltip = isAutomationGenerated && !insideAutomationGroup;
+  const tooltipMeta = {
+    session,
+    sourceLabel,
+    hasAutomation: boundSchedules.length > 0 || isAutomationGenerated,
+    followerNames: followers.length > 0 ? followers.map((bot) => bot.name) : undefined,
+  };
   return (
     <SessionTooltip
       sessionId={session.id}
@@ -1474,6 +1550,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             ? t('ccAgent.sidebar.inbox.pendingArchiveSync')
             : undefined
       }
+      meta={tooltipMeta}
       controlledOpen={rowTooltipOpen}
       onOpenChange={setRowTooltipOpen}
     >

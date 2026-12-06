@@ -43,11 +43,6 @@ vi.mock('@/components/ui/tooltip', async (importOriginal) => {
   };
 });
 
-vi.mock('@/hooks/useRelativeTime', () => ({
-  useRelativeTime: () => 'just now',
-  formatAbsolute: () => '2026-07-22 10:00',
-}));
-
 vi.mock('@/lib/toast', () => ({
   toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
@@ -183,22 +178,22 @@ describe('plugin entries in the message More menu', () => {
   });
 });
 
-describe('companion message read-aloud', () => {
-  const identity = { sessionId: 'companion-task', messageId: 'reply' };
+describe('message read-aloud', () => {
+  const identity = { sessionId: 'companion-task', messageId: 'reply', text: 'Saved reply' };
   const capability = (patch: Partial<MessageReadAloud> = {}): MessageReadAloud => ({
     sessionId: identity.sessionId, available: true, disabled: false,
     messageId: null, phase: 'idle', canRead: () => true, toggle: vi.fn(), ...patch,
   });
   const bar = (value: MessageReadAloud | null, companion = true, eligible = true, compact = false) => (
     <MessageReadAloudContext.Provider value={value}>
-      <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="Saved reply" align="left" hovered={false}
+      <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText={'Saved reply\n{"goal_status":"complete","reason":"ok"}'} align="left" hovered={false}
         simplifiedBotConversation={companion}
         compact={compact}
         readAloudMessage={eligible ? identity : undefined} />
     </MessageReadAloudContext.Provider>
   );
 
-  it.each([false, true])('shows an accessible action only for eligible configured companion replies (compact=%s)', (compact) => {
+  it.each([false, true])('shows an accessible action only for eligible configured replies (compact=%s)', (compact) => {
     const value = capability();
     const { rerender } = render(bar(value, true, true, compact));
     fireEvent.click(screen.getByRole('button', { name: 'Read aloud' }));
@@ -208,7 +203,8 @@ describe('companion message read-aloud', () => {
       expect(screen.queryByRole('button', { name: 'Read aloud' })).toBeNull();
     }
     rerender(bar(value, false, true, compact));
-    expect(screen.queryByRole('button', { name: 'Read aloud' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Read aloud' }));
+    expect(value.toggle).toHaveBeenCalledTimes(2);
     rerender(bar(value, true, false, compact));
     expect(screen.queryByRole('button', { name: 'Read aloud' })).toBeNull();
   });
@@ -395,6 +391,23 @@ describe('MessageActionBar', () => {
     render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="body" align={align} hovered />);
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.edit' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.moreActions' })).toBeNull();
+  });
+
+  it('refreshes the visible teammate timestamp on window focus without hover', () => {
+    vi.useFakeTimers();
+    const createdAt = '2026-07-22T10:00:00Z';
+    vi.setSystemTime(new Date(createdAt));
+    const view = render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+      copyText="message body" align="left" hovered={false} simplifiedBotConversation createdAt={createdAt} />);
+    try {
+      expect(view.container.querySelector('time')?.textContent).toBe('just now');
+      vi.setSystemTime(new Date('2026-07-22T10:23:00Z'));
+      act(() => window.dispatchEvent(new Event('focus')));
+      expect(view.container.querySelector('time')?.textContent).toBe('23 minutes ago');
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it('keeps teammate actions visible, exposes Reply, and hides fork and usage', async () => {

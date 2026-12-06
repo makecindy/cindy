@@ -1353,6 +1353,10 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
         ),
         createProviderUpstreamErrorObserver({
           agent: 'claude-code',
+          resolveSessionId: (requestHeaders) => {
+            const sdkSessionId = requestHeaders['x-claude-code-session-id'];
+            return sdkSessionId ? observeCcSessionId(sdkSessionId) : null;
+          },
           resolveUserProviderId: (requestHeaders) => {
             const sdkSessionId = requestHeaders['x-claude-code-session-id'];
             const sessionId = sdkSessionId ? observeCcSessionId(sdkSessionId) : null;

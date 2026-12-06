@@ -7,6 +7,7 @@ import { installCompanyUsageCapture, installExecutionReporting } from '../../usa
 import { botLearningTracker } from '../botLearningTracker.js';
 import { learningTurnIdentity } from '../botLearningFeedback.js';
 import { beginQuietScheduledOutput, setSilencedRunProbe } from '../../scheduler-host/silent-output.js';
+import { createTurnNotificationRegistry, isSilencedTurnEvent } from '../turnNotificationState.js';
 import type { TurnUsageContext } from '../turnUsageContext.js';
 import { Session, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
@@ -21,6 +22,8 @@ import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { createRemoteAgentHandle } from '../../remote-agent/controller/proxyHandle.js';
 import { ExecutorWorkspace } from '../../remote-agent/executor/workspace.js';
+import { AgentInputCoordinator } from '../agent-input-coordinator.js';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { handleSessionEvent, type SessionEventDependencies } from '../sessionEventPipeline.js';
 import { flushSessionPiTurnUsage, retryPendingPiUsageReceipts } from '../piUsageReceipts.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
@@ -145,7 +148,8 @@ vi.mock('../schedule.js', () => ({
 vi.mock('../../usage/subscriptionCapacityQuota.js', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   markLocalCapacityTurnInFlight: effects.fn('markLocalCapacityTurnInFlight'),
-  clearLocalCapacityTurnInFlight: effects.fn('clearLocalCapacityTurnInFlight'),
+  settleLocalCapacityTurn: effects.fn('settleLocalCapacityTurn'),
+  beginLocalCapacityBooking: effects.fn('beginLocalCapacityBooking'),
 }));
 vi.mock('../../maker-host/session-provider-store.js', () => ({
   getSessionProvider: effects.fn('getSessionProvider'),
@@ -172,6 +176,8 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   enqueueDurableWrite: effects.fn('enqueueDurableWrite'),
   flushAssistantBlock: effects.fn('flushAssistantBlock'),
   onAssistantTextEvent: effects.fn('onAssistantTextEvent'),
+  getSessionTextSnapshot: effects.fn('getSessionTextSnapshot'),
+  promotePluginProgress: effects.fn('promotePluginProgress'),
   onAssistantAttemptFailure: effects.fn('onAssistantAttemptFailure'),
   onAssistantSamplingAccepted: effects.fn('onAssistantSamplingAccepted'),
   onStandaloneTextEvent: effects.fn('onStandaloneTextEvent'),
@@ -603,13 +609,41 @@ describe('production Session event pipeline', () => {
     } finally { await current.dispose(); }
   });
 
-  it('holds the capacity baseline while a foreground turn is in flight and releases it when the turn settles', async () => {
+  it('holds the capacity baseline while a foreground turn is in flight and settles it when the turn ends', async () => {
     const current = harness();
     try {
-      current.emit(event('status', { isRunning: true }));
-      expect(effects.fn('markLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task', undefined, 'test-model', 'codex');
+      const sessionTurnGeneration = current.session.getTurnGeneration();
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration }));
+      expect(effects.fn('markLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task', undefined, 'test-model', 'codex', false, sessionTurnGeneration);
+      current.emit(event('done', {}, { sessionTurnGeneration }));
+      expect(effects.fn('settleLocalCapacityTurn')).toHaveBeenCalledWith('task', sessionTurnGeneration);
+    } finally { await current.dispose(); }
+  });
+
+  it.each(['terminal error', 'silent stop'] as const)('does not finalize a Codex capacity booking at a %s', async boundary => {
+    const current = harness(undefined, 'codex');
+    const begin = effects.fn('beginLocalCapacityBooking');
+    const finish = vi.fn();
+    begin.mockReturnValue(finish);
+    try {
+      const sessionTurnGeneration = current.session.getTurnGeneration();
+      const identity = { sessionTurnGeneration };
+      current.emit(event('status', { isRunning: true }, identity));
+      current.emit(event('status', { isRunning: false }, identity));
+      if (boundary === 'terminal error') {
+        current.emit(event('error', { message: 'Codex stopped', terminal: true, usage: { segments: [] } }, identity));
+      } else {
+        current.emit(event('done', { silentStop: true }, identity));
+      }
+      expect(begin).toHaveBeenCalledExactlyOnceWith('task', false, sessionTurnGeneration);
+      expect(finish).toHaveBeenCalledOnce();
+
+      current.emit(event('done', {}, { sessionTurnGeneration, sessionInstanceId: 'previous-instance' }));
       current.emit(event('done'));
-      expect(effects.fn('clearLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task');
+      expect(begin).toHaveBeenCalledTimes(1);
+      current.emit(event('done', {}, identity));
+      expect(begin).toHaveBeenLastCalledWith('task', true, sessionTurnGeneration);
+      expect(finish).toHaveBeenCalledTimes(2);
     } finally { await current.dispose(); }
   });
 
@@ -715,6 +749,34 @@ describe('production Session event pipeline', () => {
       expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
     } finally { await current.dispose(); }
   });
+  it.each(['silent', 'notify'] as const)('expires a goal turn’s explicit %s override without advancing list activity', async mode => {
+    const turnNotificationRegistry = createTurnNotificationRegistry({ isProjectKeyMuted: () => mode === 'notify' });
+    const current = harness();
+    Object.assign(current.deps, { turnNotificationRegistry });
+    const first = { turnOrigin: { kind: 'goal' as const }, sessionTurnGeneration: 1 };
+    const second = { ...first, sessionTurnGeneration: 2 };
+    try {
+      current.emit(event('status', { isRunning: true }, first));
+      turnNotificationRegistry.bindProjectKey('task', 'local:/repo');
+      turnNotificationRegistry.setMode('task', mode);
+      current.emit(event('done', {}, { ...first, turnScope: 'background' }));
+      current.emit(event('done', {}, { ...first, turnContinuationId: 0 }));
+      current.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+      current.emit(event('done', {}, first));
+      expect(turnNotificationRegistry.getActiveRecord('task')?.explicitOverride).toBe(mode);
+
+      current.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(false);
+      current.emit(event('done', {}, first));
+      expect(turnNotificationRegistry.getActiveRecord('task')).toBeUndefined();
+      turnNotificationRegistry.bindProjectKey('task', 'local:/repo');
+      current.emit(event('status', { isRunning: true }, second));
+      expect(turnNotificationRegistry.isSilenced('task')).toBe(mode === 'notify');
+      current.emit(event('done', {}, second));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
+    } finally { await current.dispose(); }
+  });
+
   // 回归: 静默调度轮次(silentWhenIdle 或 schedule_silence_current_run)正常结束时不应推进
   // SessionListActivityTracker, 避免在收件箱/侧栏把任务顶到最前; 提醒或失败轮次照常推进。
   it.each([false, true])('skips list activity for silenced scheduler turns (doneFirst: %s), but records notified and failed turns', async doneFirst => {
@@ -759,6 +821,88 @@ describe('production Session event pipeline', () => {
       expect(current.deps.noteSessionListActivity).toHaveBeenCalledExactlyOnceWith('task', 30_000);
     } finally {
       setSilencedRunProbe(null);
+      await current.dispose();
+    }
+  });
+  // Regression: unified turnNotificationRegistry stamps silentCompletion/quietArchivePending on done,
+  // skips list activity bump, triggers quiet archive on quiet done, and wakes snoozed/preset-silent
+  // tasks when the turn explicitly calls notify or terminates with an error.
+  it('applies unified turnNotificationRegistry silence, quiet archive, notify override, and error fail-safe', async () => {
+    const turnNotificationRegistry = createTurnNotificationRegistry(() => 'silent-tok');
+    const onQuietSilentTurnArchive = vi.fn();
+    const onPresetSilentTurnNotified = vi.fn();
+    const onSilentTurnSettled = vi.fn();
+    const current = harness();
+    Object.assign(current.deps, {
+      turnNotificationRegistry,
+      onQuietSilentTurnArchive,
+      onPresetSilentTurnNotified,
+      onSilentTurnSettled,
+    });
+    current.deps.redactEventForRenderer.mockImplementation(value => value);
+    try {
+      // 1. Preset-silent created turn completes quietly -> stamps silentCompletion + quietArchivePending,
+      // skips list activity bump, and schedules quiet archive.
+      turnNotificationRegistry.beginTurn('task', {
+        mode: 'silent',
+        presetSilent: true,
+        quietArchive: { startedAtMs: 5_000, createdForSilentDispatch: true },
+      });
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 1 }));
+      vi.setSystemTime(10_000);
+      const quietDone = event('done', { result: 'all clear' }, { sessionTurnGeneration: 1 });
+      current.emit(quietDone);
+      expect(turnNotificationRegistry.getActiveRecord('task')).toBeUndefined();
+      expect(isSilencedTurnEvent('task', quietDone)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
+      expect(current.deps.broadcastToAllWindows).toHaveBeenCalledWith('maker:event', expect.objectContaining({
+        event: expect.objectContaining({
+          type: 'done',
+          agentMeta: expect.objectContaining({ silentCompletion: true, quietArchivePending: true }),
+        }),
+      }));
+      expect(onQuietSilentTurnArchive).toHaveBeenCalledExactlyOnceWith(
+        'task',
+        { startedAtMs: 5_000, createdForSilentDispatch: true },
+        'silent-tok',
+      );
+      expect(onPresetSilentTurnNotified).not.toHaveBeenCalled();
+
+      // 2. Preset-silent turn calls notify mid-turn -> wakes task, advances list activity, does not archive.
+      onQuietSilentTurnArchive.mockClear();
+      current.deps.broadcastToAllWindows.mockClear();
+      turnNotificationRegistry.beginTurn('task', {
+        mode: 'silent',
+        presetSilent: true,
+        quietArchive: { startedAtMs: 15_000, createdForSilentDispatch: true },
+      });
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 2 }));
+      turnNotificationRegistry.setMode('task', 'notify');
+      vi.setSystemTime(20_000);
+      current.emit(event('done', { result: 'needs attention' }, { sessionTurnGeneration: 2 }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current.deps.noteSessionListActivity).toHaveBeenCalledExactlyOnceWith('task', 20_000);
+      expect(onQuietSilentTurnArchive).not.toHaveBeenCalled();
+      expect(onPresetSilentTurnNotified).toHaveBeenCalledExactlyOnceWith('task');
+      expect(onSilentTurnSettled).toHaveBeenCalledWith('task', 'silent-tok');
+
+      // 3. Preset-silent turn errors -> fail-safe wakes task and never archives.
+      current.deps.noteSessionListActivity.mockClear();
+      onPresetSilentTurnNotified.mockClear();
+      turnNotificationRegistry.beginTurn('task', {
+        mode: 'silent',
+        presetSilent: true,
+        quietArchive: { startedAtMs: 25_000, createdForSilentDispatch: true },
+      });
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 3 }));
+      vi.setSystemTime(30_000);
+      current.emit(event('error', { message: 'boom', isTerminal: true }, { sessionTurnGeneration: 3 }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current.deps.noteSessionListActivity).toHaveBeenCalledExactlyOnceWith('task', 30_000);
+      expect(onQuietSilentTurnArchive).not.toHaveBeenCalled();
+      expect(onPresetSilentTurnNotified).toHaveBeenCalledExactlyOnceWith('task');
+    } finally {
       await current.dispose();
     }
   });
@@ -1304,6 +1448,7 @@ describe('production Session event pipeline', () => {
     async (scope) => {
       const h = harness();
       Object.defineProperty(h.session, 'agentKind', { value: 'acp' });
+      effects.fn('getSessionTextSnapshot').mockReturnValue({ persistId: 'assistant-row' });
       const turnMeta = scope === 'background' ? { turnScope: 'background' as const } : {};
       try {
         if (scope === 'turn') h.emit(event('status', { isRunning: true }));
@@ -4741,6 +4886,68 @@ it.each([true, false])('settles only the claimed broadcast after duplicate termi
   expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledTimes(recovered ? 0 : 1);
   if (!recovered) expect(effects.fn('broadcast').mock.calls.some(call => call[1]?.event?.sessionInstanceId === 'old')).toBe(true);
   await h.dispose();
+});
+
+// Unit regression for aad7b9c1da: the real wire pipeline must not wait for
+// send completion to publish an accepted-hook report's early error and done.
+it('publishes a direct report terminal while the provider send is unresolved', async () => {
+  const events = createAsyncQueue<AgentEvent>();
+  const sendEntered = deferred();
+  const finishSend = deferred();
+  const h = harness({
+    id: 'native', agentKind: 'claude-code', model: 'fixture',
+    async send() { sendEntered.resolve(); await finishSend.promise; },
+    isTurnRunning: () => false, setInteractionResolver() {},
+    events: () => events, async close() { events.end(); },
+  } as unknown as AgentSessionHandle, 'claude-code');
+  const claim = vi.fn(() => true);
+  const recover = vi.fn();
+  const coordinator = new AgentInputCoordinator({
+    sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), touchUserSend: vi.fn(),
+    emitProjection: vi.fn(), isTurnRunning: () => h.session.isTurnRunning(), hasPendingInteraction: () => false,
+    getAgentKind: () => 'claude-code', getSdkSessionId: async () => 'native',
+    getTurnSessionIdentity: () => h.session, getTurnGeneration: () => h.session.getTurnGeneration(),
+    providerGroupSwitchCandidate: () => 'usage-limit', claimExternalAutomaticRecovery: claim, onUsageLimitedTurnError: recover,
+  });
+  const task = h.session.id;
+  const deps = { ...h.dependencies, redactEventForRenderer: (value: AgentEvent) => value, agentInputCoordinatorHolder: coordinator };
+  const wire = h.session.onEvent(value => handleSessionEvent(deps, h.session, value));
+  const rawTerminal = deferred();
+  const tap = h.session.onEvent(value => { if (value.type === 'done') rawTerminal.resolve(); });
+  const input: AgentInputQueuedMessage = {
+    clientId: 'report', text: 'worker report', persistedContent: 'worker report',
+    model: 'fixture', effort: '', workingDir: '/unused', permissionMode: 'auto',
+    createOpts: { agentKind: 'claude-code', model: 'fixture', workingDir: '/unused', orcaRole: 'lead' },
+    chatMessage: { clientId: 'report', role: 'user', content: 'worker report', createdAt: '2026-12-04T00:00:00Z' },
+  };
+  const message = "You've hit your weekly limit";
+  let confirm: (() => void) | undefined;
+  const send = h.session.send('worker report', { onAccepted() {
+    confirm = coordinator.rememberDirectLeadReport(h.session, h.session.getTurnGeneration(), input,
+      coordinator.getInputAbortSignal(task)).confirm;
+  } });
+  try {
+    await sendEntered.promise;
+    events.push(event('error', { message, sdkError: 'rate_limit', isTerminal: true }, { source: 'claude-code' }));
+    events.push(event('done', {}, { source: 'claude-code' }));
+    await rawTerminal.promise;
+    expect(h.deps.log.error).not.toHaveBeenCalled();
+    expect(coordinator.getProjection(task)).toMatchObject({ error: message, recovery: null });
+    expect(effects.fn('broadcast').mock.calls.filter(call => call[1]?.event?.type === 'error')).toHaveLength(1);
+    expect(claim).not.toHaveBeenCalled();
+    expect(recover).not.toHaveBeenCalled();
+    finishSend.resolve();
+    expect(await send).toEqual({ accepted: true });
+    confirm?.();
+    expect(claim).not.toHaveBeenCalled();
+    expect(coordinator.getProjection(task)).toMatchObject({ error: message, recovery: null });
+  } finally {
+    finishSend.resolve();
+    await send.catch(() => {});
+    tap(); wire();
+    coordinator.onSessionClosed(task);
+    await h.dispose();
+  }
 });
 
 describe('Codex generated images through the production event pipeline', () => {

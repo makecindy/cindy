@@ -161,6 +161,12 @@ export interface ThemeColors {
   quotaWidgetPlenty: string;
   /** 额度红（剩余不超过 10%）#EF4444，与 Desktop --quota-bar-crit、Mac 面板、iPhone 组件同值。 */
   quotaBarCrit: string;
+  /**
+   * 「尽情用」青绿（2026-12-05 用户裁决）：配额到重置时用不完，是请用户放开用的邀请，不是警告。
+   * 小饼图与「多久后回满」的时间各处同一种颜色，不随剩余时间变黄变红；
+   * 与 Desktop --quota-bar-spare、Mac 面板 spare、组件 plenty 同值。
+   */
+  quotaBarSpare: string;
   /** 会话状态点 — 等待用户回复/选择(TapTap 蓝,对齐桌面 --card-status-awaiting 与灵动岛 needs-interaction) */
   statusAwaiting: string;
   /**
@@ -502,6 +508,7 @@ export const lightColors: ThemeColors = {
   quotaBarWarn: '#F3A115',
   quotaWidgetPlenty: '#14B8A6',
   quotaBarCrit: '#EF4444',
+  quotaBarSpare: '#14B8A6',
   statusAwaiting: '#19D2C1',
   statusError: '#D91F37',
   statusDone: '#2AAE5B',
@@ -610,6 +617,7 @@ export const darkColors: ThemeColors = {
   quotaBarWarn: '#F3A115',
   quotaWidgetPlenty: '#2DD4BF',
   quotaBarCrit: '#EF4444',
+  quotaBarSpare: '#2DD4BF',
   statusAwaiting: '#19D2C1',
   statusError: '#D91F37',
   statusDone: '#2AAE5B',
@@ -673,22 +681,14 @@ export function resolveThemeColors(mode: ThemeMode, colorBlindFriendly: boolean)
 }
 
 /**
- * 首页账号头像光环配色（DESIGN.md §2 Gradient System 登记例外，2026-12-04 负责人拍板 B2-Subtle，
+ * 首页账号头像光环配色（DESIGN.md §2 Gradient System 登记例外，2026-12-05 负责人裁决 A2-Full，
  * 只服务 `HomeConnectionAvatar`）。
- * - 已连接（`connected`）：极轻翡翠青玉内沿柔晕 + 1.4pt 半透光丝，core 恒等于当前色板 `statusDone`；
- *   辨色友好色板保持蓝族（190°–230°），不引入绿红。
  * - 连接中（`comet`）：复用桌面端 Stop 工作中光环 `.composer-send-beam`（composer.md）同款 8 色彗星谱
  *   与 3.4s 慢速旋转工艺；辨色友好色板收敛为橙金族（25°–55°），core 锚定 `warningFg`。
- * - 离线照片态（`offlinePhoto`）：在满幅照片外沿用柔和暗衬 + 亮虚线保可读性，无图首字母态仍用 `textTertiary`。
+ * - 已连接：彗星边转边淡出后彻底退场，不再保留常驻绿圈、内沿柔晕或高光层。
+ * - 离线照片态（`offlinePhoto`）：在满幅照片外沿用柔和暗衬 + 亮虚线保可读性，无图首字母或图加载失败态仍用 `textTertiary`。
  * 几何见下方 `homeAvatarRingGeometry`。
  */
-export interface HomeAvatarRingStops {
-  deep: string;
-  core: string;
-  mid: string;
-  highlight: string;
-}
-
 export interface HomeAvatarCometPalette {
   /** 从尾端渐入到彗星头部的色停列表（标准色板为桌面 `.composer-send-beam` 同款 8 色；辨色友好为橙金族）。 */
   spectrum: readonly string[];
@@ -701,13 +701,7 @@ export interface HomeAvatarCometPalette {
 }
 
 export interface HomeAvatarRingPalette {
-  connected: HomeAvatarRingStops & {
-    rimOpacity: number;
-    washOpacity: number;
-  };
   comet: HomeAvatarCometPalette;
-  /** 顶层白色高光弧的颜色与整层不透明度（浅色底上压低，深色底上适度提亮）。 */
-  sheen: { color: string; opacity: number };
   /** 满幅照片离线时的双层虚线色（柔和暗底衬 + 高对比亮虚线）。 */
   offlinePhoto: { dash: string; halo: string };
 }
@@ -720,57 +714,37 @@ const HOME_AVATAR_BEAM_SPECTRUM = [
 const homeAvatarRingPalettes: Record<'standard' | 'friendly', Record<ThemeMode, HomeAvatarRingPalette>> = {
   standard: {
     light: {
-      connected: {
-        deep: '#13795B', core: lightColors.statusDone, mid: '#169285', highlight: '#1FA351',
-        rimOpacity: 0.62, washOpacity: 0.28,
-      },
       comet: {
         spectrum: HOME_AVATAR_BEAM_SPECTRUM,
         headRim: '#FFFFFF', headBloom: '#FF7828',
         rimOpacity: 0.90, washOpacity: 0.56, headRimOpacity: 0.62, headBloomOpacity: 0.40,
       },
-      sheen: { color: '#FFFFFF', opacity: 0.24 },
       offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.34)' },
     },
     dark: {
-      connected: {
-        deep: '#1EB9AA', core: darkColors.statusDone, mid: '#32C850', highlight: '#6CE08F',
-        rimOpacity: 0.68, washOpacity: 0.38,
-      },
       comet: {
         spectrum: HOME_AVATAR_BEAM_SPECTRUM,
         headRim: '#FFFFFF', headBloom: '#FF7828',
         rimOpacity: 0.94, washOpacity: 0.64, headRimOpacity: 0.68, headBloomOpacity: 0.44,
       },
-      sheen: { color: '#FFFFFF', opacity: 0.42 },
       offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.40)' },
     },
   },
   friendly: {
     light: {
-      connected: {
-        deep: '#114D92', core: accessibleStatusInks.light.positive, mid: '#1258C2', highlight: '#017CBB',
-        rimOpacity: 0.66, washOpacity: 0.28,
-      },
       comet: {
         spectrum: ['#7A480A', accessibleStatusInks.light.attention, '#9B5304', '#995E05'],
         headRim: '#FFFFFF', headBloom: accessibleStatusInks.light.attention,
         rimOpacity: 0.90, washOpacity: 0.54, headRimOpacity: 0.60, headBloomOpacity: 0.38,
       },
-      sheen: { color: '#FFFFFF', opacity: 0.24 },
       offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.34)' },
     },
     dark: {
-      connected: {
-        deep: '#4192EA', core: accessibleStatusInks.dark.positive, mid: '#6F9DF2', highlight: '#CADFFB',
-        rimOpacity: 0.72, washOpacity: 0.38,
-      },
       comet: {
         spectrum: ['#D98B31', accessibleStatusInks.dark.attention, '#F6B734', '#FCEDAF'],
         headRim: '#FFFFFF', headBloom: accessibleStatusInks.dark.attention,
         rimOpacity: 0.94, washOpacity: 0.62, headRimOpacity: 0.66, headBloomOpacity: 0.42,
       },
-      sheen: { color: '#FFFFFF', opacity: 0.42 },
       offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.40)' },
     },
   },
@@ -1029,13 +1003,12 @@ export const iconStroke = {
 
 /**
  * 首页账号头像满幅光环几何（Android 顶栏 compact 32pt、iOS 顶栏与抽屉 regular 44pt；
- * 2026-12-04 负责人拍板 B2-Subtle）。`inset = 0` 使照片直接铺满圆形外沿、消除白缝套娃；
- * 连接中彗星细边 `cometRim` 与已连接轻翡翠光丝 `connectedRim` 贴齐外沿向内晕染，不越界裁切。
+ * 2026-12-05 负责人裁决 A2-Full）。`inset = 0` 使照片直接铺满圆形外沿、消除白缝套娃；
+ * 连接中彗星细边 `cometRim` 贴齐外沿向内晕染，不越界裁切；已连接后完全退场，不保留常驻光环。
  */
 export const homeAvatarRingGeometry = {
   compact: {
     inset: 0,
-    connectedRim: 1.25,
     cometRim: 1.75,
     washInnerOffset: 2.2,
     washInnerStroke: 2.4,
@@ -1043,12 +1016,9 @@ export const homeAvatarRingGeometry = {
     washOuterStroke: 2.6,
     offlineStroke: 1.4,
     offlineHaloStroke: 2.6,
-    sheenStroke: 0.62,
-    sheenOffset: 0.22,
   },
   regular: {
     inset: 0,
-    connectedRim: 1.4,
     cometRim: 2.0,
     washInnerOffset: 2.8,
     washInnerStroke: 3.0,
@@ -1056,8 +1026,6 @@ export const homeAvatarRingGeometry = {
     washOuterStroke: 3.4,
     offlineStroke: 1.6,
     offlineHaloStroke: 3.0,
-    sheenStroke: 0.7,
-    sheenOffset: 0.26,
   },
 } as const;
 
@@ -1141,6 +1109,8 @@ export const motionDuration = {
   /** 工具活动组细环、当前步骤文字扫光的完整周期（含静止段）。 */
   workGroupOrbit: 1100,
   workStepSweep: 2400,
+  /** 计划进行中步骤圆环内光点的一次完整呼吸（对齐桌面 `.plan-step-light-breathing` 2.4s）。 */
+  planStepBreath: 2400,
   /** Desktop 流式正文逐词淡入时长(§14.4 窄例外;双端 token 同构,移动端不消费) */
   streamWord: 500,
   /** Desktop 侧栏溢出标题每个可视宽度的阅读时长(双端 token 同构,移动端不消费) */

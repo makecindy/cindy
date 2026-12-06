@@ -13,12 +13,14 @@ describe('mobile session header desktop-first surface', () => {
     const nativeBranch = source.slice(start, source.indexOf('/> : (', start));
     expect(start).toBeGreaterThan(-1);
     for (const prop of ['syncing={syncing}', 'syncingImmediately={syncingImmediately}',
-      'pinned={!messageOnly && !!currentSession?.pinnedAt}', 'notice={notice}']) {
+      'automation={automation}', 'notice={notice}']) {
       expect(nativeBranch).toContain(prop);
     }
+    expect(nativeBranch).not.toContain('pinned=');
     const native = readTextLf(resolve(process.cwd(), 'src/session/SessionHeaderNativeControls.ios.tsx'), 'utf8');
     expect(native).toContain('<QuietSyncIndicator active={syncing} immediate={syncingImmediately} />');
-    expect(native).toContain('{pinned ? <Pin');
+    expect(native).not.toContain('<Pin');
+    expect(native).toContain('testID="session.headerAutomation"');
     expect(native).toContain('testID="session.headerNotice"');
     expect(native).toContain('flexShrink: 1');
   });

@@ -49,6 +49,8 @@
  * 漏改。CSS 侧没法 import 常量,由 hiddenAnimationGate.test.ts 断言两边一致。
  */
 export const HIDDEN_ANIMATION_ATTR = 'data-app-hidden';
+/** 专用于 drawio 容器([data-mxgraph])的独立冻结属性，避免与 <html> 上的 data-app-hidden 共用属性名导致 Blink 整树失效。 */
+export const MXGRAPH_HIDDEN_ATTR = 'data-mxgraph-hidden';
 
 const HIDDEN_ATTR = HIDDEN_ANIMATION_ATTR;
 
@@ -84,9 +86,14 @@ interface GateWindow {
 export interface HiddenAnimationGateTarget {
   document: Pick<Document, 'addEventListener' | 'removeEventListener'> & {
     readonly visibilityState: DocumentVisibilityState;
-    readonly documentElement: Pick<Element, 'setAttribute' | 'removeAttribute'>;
-    /** 用于把冻结标记传播进同源子文档(Ghost 卡片的 srcDoc iframe)。 */
-    querySelectorAll?: (selectors: string) => ArrayLike<HiddenAnimationGateFrame>;
+    readonly documentElement: Pick<Element, 'setAttribute' | 'removeAttribute'> &
+      Partial<Pick<Element, 'hasAttribute'>>;
+    /** 用于把冻结标记传播进同源子文档(Ghost 卡片的 srcDoc iframe)与 drawio 容器([data-mxgraph])。 */
+    querySelectorAll?: (
+      selectors: string,
+    ) => ArrayLike<HiddenAnimationGateFrame & Partial<Pick<Element, 'setAttribute' | 'removeAttribute'>>>;
+    /** 兜底暂停宿主上未列在静态类名表里的任意值 infinite 动画。 */
+    getAnimations?: () => ArrayLike<GateAnimation>;
   };
   window: GateWindow;
 }
@@ -185,6 +192,69 @@ export function syncFrameAnimations(
   if (!hidden) pausedByGate.clear();
 }
 
+/**
+ * 让一个刚创建的 drawio 容器([data-mxgraph])跟上当前闸门状态 —— 供 DrawioPreview 在
+ * 动态加载脚本并创建宿主容器时调用。
+ *
+ * 窗口可能在这张图挂载之前就已隐藏，那时闸门的 syncMxgraphContainers 还看不到该节点；
+ * 同步标上 data-mxgraph-hidden="true" 后，viewer 内部创建的任意循环 CSS 动画都会立即命中
+ * `[data-mxgraph-hidden='true'] * { animation-play-state: paused !important; }`，
+ * 窗口切回可见时再由 syncMxgraphContainers 统一移除属性恢复。
+ */
+export function alignMxgraphWithGate(
+  node: Pick<Element, 'setAttribute' | 'removeAttribute'>,
+  hostDocument: Pick<Document, 'documentElement'> = document,
+): void {
+  if (hostDocument.documentElement.hasAttribute(HIDDEN_ATTR)) {
+    node.setAttribute(MXGRAPH_HIDDEN_ATTR, 'true');
+  } else {
+    node.removeAttribute(MXGRAPH_HIDDEN_ATTR);
+  }
+}
+
+/**
+ * 仅在存在 drawio 容器（[data-mxgraph]）时把冻结属性标到容器自身，避免在 <html> 上挂
+ * `[data-app-hidden='true'] [data-mxgraph] *` 导致窗口切回可见时触发整文档样式重算。
+ */
+function syncMxgraphContainers(
+  doc: HiddenAnimationGateTarget['document'],
+  hidden: boolean,
+): void {
+  const nodes = doc.querySelectorAll?.('[data-mxgraph]');
+  if (!nodes) return;
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    if (hidden) node?.setAttribute?.(MXGRAPH_HIDDEN_ATTR, 'true');
+    else node?.removeAttribute?.(MXGRAPH_HIDDEN_ATTR);
+  }
+}
+
+/**
+ * 兜底暂停/恢复宿主文档上未命中静态类名的无限循环动画（例如 Tailwind 任意值循环工具类
+ * 或第三方 inline 动画），避免在 CSS 中使用全树失效的 `[class*=...]`。
+ */
+function syncHostLoopingAnimations(
+  doc: HiddenAnimationGateTarget['document'],
+  hidden: boolean,
+  pausedByGate: Set<GateAnimation>,
+): void {
+  const anims = doc.getAnimations?.();
+  if (!anims) return;
+  for (let i = 0; i < anims.length; i++) {
+    const anim = anims[i];
+    if (!anim) continue;
+    if (hidden) {
+      if (anim.playState !== 'running' || !isLoopingAnimation(anim)) continue;
+      anim.pause?.();
+      pausedByGate.add(anim);
+    } else if (pausedByGate.has(anim)) {
+      anim.play?.();
+      pausedByGate.delete(anim);
+    }
+  }
+  if (!hidden) pausedByGate.clear();
+}
+
 function defaultTarget(): HiddenAnimationGateTarget {
   return { document, window: window as Window & GateWindow };
 }
@@ -203,6 +273,7 @@ export function installHiddenAnimationGate(
   // 共享:隐藏期间新挂载的卡片走 alignFrameWithGate 往同一份集合里登记。
   const pausedFrameAnimations = (target.window.__xdtHiddenAnimationGatePausedAnims ??=
     new Set<GateAnimation>());
+  const pausedHostAnimations = new Set<GateAnimation>();
 
   let lastAppliedHidden: boolean | undefined;
 
@@ -215,6 +286,8 @@ export function installHiddenAnimationGate(
     } else {
       target.document.documentElement.removeAttribute(HIDDEN_ATTR);
     }
+    syncMxgraphContainers(target.document, hidden);
+    syncHostLoopingAnimations(target.document, hidden, pausedHostAnimations);
     // 已挂载的同源子文档跟着翻。隐藏期间新建的 iframe 由挂载方(GhostToolCard 的
     // onLoad)自己对齐一次,那条路径不经过这里。
     syncFrameAnimations(target.document, hidden, pausedFrameAnimations);
@@ -235,6 +308,8 @@ export function installHiddenAnimationGate(
     unsubscribeWindowHidden?.();
     // 拆闸门时一律恢复动画,不把页面(及子文档)留在冻结态。
     target.document.documentElement.removeAttribute(HIDDEN_ATTR);
+    syncMxgraphContainers(target.document, false);
+    syncHostLoopingAnimations(target.document, false, pausedHostAnimations);
     syncFrameAnimations(target.document, false, pausedFrameAnimations);
     if (target.window.__xdtHiddenAnimationGateDisposer === dispose) {
       delete target.window.__xdtHiddenAnimationGateDisposer;

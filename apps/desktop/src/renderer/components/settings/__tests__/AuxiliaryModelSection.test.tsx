@@ -243,6 +243,7 @@ describe('AuxiliaryModelSection', () => {
     render(<AuxiliaryModelSection />);
 
     expect(await screen.findByText('settings.auxiliaryModels.health.configTitle')).toBeTruthy();
+    expect(screen.getByText('settings.auxiliaryModels.health.loopReviewUnavailable')).toBeTruthy();
     expect(screen.getByText('settings.auxiliaryModels.health.candidate')).toBeTruthy();
     expect(screen.getByText('settings.auxiliaryModels.health.fallback')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'settings.auxiliaryModels.health.openProviders' }));

@@ -1,4 +1,29 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "De «",
+    "metaSuffix": "» · Depurados",
+    "recordingInfo": "Solo datos de conexión/audio, sin chats. Hasta {{mb}} MB, {{days}} días.",
+    "recordingStatus": "Registrando · {{size}}",
+    "reproduceHint": "Reproduce el problema y vuelve a pulsar «Reproducido, subir»",
+    "estimateSize": "Unos {{size}} KB",
+    "recent": "Últimos 30 min",
+    "all": "Todo ({{days}} días)",
+    "reproducedUpload": "Reproducido, subir",
+    "autoClose": "Detener el registro automáticamente después de 24 horas",
+    "noUpload": "No subir",
+    "noThanks": "Ahora no",
+    "enable": "Activar registro",
+    "upload": "Subir",
+    "working": "Preparando…",
+    "uploading": "Subiendo…",
+    "sending": "Enviando a la tarea…",
+    "failed": "No se pudo completar. Inténtalo de nuevo.",
+    "retry": "Reintentar",
+    "messageRecent": "Registros de diagnóstico del teléfono (últimos 30 minutos)",
+    "messageAll": "Registros de diagnóstico del teléfono (todos los registros)",
+    "messageSinceEnabled": "Registros de diagnóstico del teléfono (desde el inicio del registro)",
+    "fileName": "Registros de diagnóstico del teléfono {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "Instalar",
     "installSourceUnverified": "Este ordenador no ha indicado el repositorio de este mercado personalizado, así que no se puede instalar desde el teléfono. Puedes actualizar Cindy en ese ordenador, actualizar este mercado y pedir al Agent que lo intente de nuevo; aquí solo puedes rechazarla. Para instalar, confirma en el ordenador.",
@@ -171,6 +196,10 @@
     "fallback": {
       "title": "La solicitud remota necesita atención",
       "label": "Solicitud"
+    },
+    "phone_diagnostics": {
+      "title": "Registros de diagnóstico del teléfono",
+      "label": "Diagnóstico"
     },
     "input_handoff": {
       "title": "Entrada manual necesaria",

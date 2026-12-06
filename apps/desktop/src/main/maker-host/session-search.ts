@@ -27,7 +27,7 @@ export const searchSessionsFn: SessionSearchFn = async (
 ): Promise<SessionSearchHit[]> => searchSessionsWithBotScope(query, opts, { botAccountWide: false });
 
 /**
- * `botAccountWide`：宿主已判定这是伙伴主任务里主人本人（或主人事先安排）的一轮，可以搜全部任务。
+ * `botAccountWide`：宿主已判定这是伙伴主任务里用户本人（或用户事先安排）的一轮，可以搜全部任务。
  * 其余伙伴调用只搜这个伙伴自己的会话与它开的后台任务。检索本身在 sessionSearchCore.ts。
  */
 export async function searchSessionsWithBotScope(

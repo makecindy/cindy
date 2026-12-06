@@ -93,6 +93,7 @@ import { readRemoteCollectionCache } from '@/device-link/remoteResourceAvailabil
 import { pluginVisualFixture } from '@/debug/pluginVisualFixture';
 import { PLUGIN_MARKET_VISUAL_SECOND_DEVICE_ID, pluginMarketVisualDeviceScenario, withPluginManagementManifest } from '@/debug/pluginMarketVisualFixture';
 import { prCardVisualFixture } from '@/debug/prCardVisualFixture';
+import { actionsCardVisualFixture } from '@/debug/actionsCardVisualFixture';
 import { mailDraftCardFixture, mailVisualFixture, VISUAL_MAIL_DRAFT_CALL_ID, VISUAL_MAIL_DRAFT_SESSION_ID } from '@/debug/mailVisualFixture';
 import { teammateVisualFixture, teammateVisualReplyAt, VISUAL_TEAMMATE_SESSION_ID, VISUAL_TEAMMATE_THREAD_ROOT_ID, visualTeammateThreads } from '@/debug/teammateVisualFixture';
 import { markdownPreviewFixture } from '@/debug/markdownPreviewFixture';
@@ -338,6 +339,64 @@ function visualMockPeerUpdateStatus(deviceId: string): PeerAppUpdateStatus {
     platform,
   };
 }
+
+const VISUAL_ORCA_REMOTE_DEVICE_ID = VISUAL_MOCK_WINDOWS_DEVICE_ID;
+const VISUAL_ORCA_REMOTE_DEVICE_NAME = 'Windows Work PC';
+const VISUAL_ORCA_REMOTE_WORKER_SESSION_ID = 'visual-orca-remote-worker';
+
+interface VisualMockOrcaWorker {
+  id: string;
+  sessionId: string;
+  role: string;
+  label: string;
+  agentKind: 'claude-code' | 'codex' | 'pi';
+  model: string;
+  status: 'idle' | 'running' | 'done' | 'error';
+  executionDevice?: {
+    deviceId: string;
+    deviceName: string;
+    remoteSessionId: string;
+    workingDir?: string;
+    reachable?: boolean;
+  };
+}
+
+let visualOrcaWorkers: VisualMockOrcaWorker[] = [
+  {
+    id: 'w-local-dev',
+    sessionId: SHARED_REMOTE_CONTROL_FIXTURE.sessions.orcaWorker.id,
+    role: 'developer',
+    label: 'frontend',
+    agentKind: 'codex',
+    model: 'gpt-5.5',
+    status: 'running',
+  },
+  {
+    id: 'w-remote-win',
+    sessionId: 'proxy-remote-win',
+    role: 'tester',
+    label: 'win-e2e',
+    agentKind: 'claude-code',
+    model: 'claude-sonnet-4-6',
+    status: 'done',
+    executionDevice: {
+      deviceId: VISUAL_ORCA_REMOTE_DEVICE_ID,
+      deviceName: VISUAL_ORCA_REMOTE_DEVICE_NAME,
+      remoteSessionId: VISUAL_ORCA_REMOTE_WORKER_SESSION_ID,
+      workingDir: 'D:\\projects\\cindy',
+      reachable: true,
+    },
+  },
+  {
+    id: 'w-local-rev',
+    sessionId: 'visual-orca-worker-review',
+    role: 'reviewer',
+    label: 'api-review',
+    agentKind: 'codex',
+    model: 'gpt-5.5',
+    status: 'error',
+  },
+];
 
 export function visualMockDevices(includeManagementSamples = false): DeviceView[] {
   const realData = realDataSnapshot;
@@ -855,6 +914,8 @@ async function visualMockInvoke<T = unknown>(
   if (pluginResult !== undefined) return pluginResult as T;
   const prCardResult = realData ? undefined : prCardVisualFixture(channel, args);
   if (prCardResult !== undefined) return prCardResult as T;
+  const actionsCardResult = realData ? undefined : actionsCardVisualFixture(channel, args);
+  if (actionsCardResult !== undefined) return actionsCardResult as T;
   const teammateResult = realData ? undefined : teammateVisualFixture(channel, args);
   if (teammateResult !== undefined)
     return (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL ? withPluginManagementManifest(teammateResult) : teammateResult) as T;
@@ -1658,6 +1719,107 @@ async function visualMockInvoke<T = unknown>(
       }
       return 'changed' as T;
     }
+    case 'maker:orca:execution-devices':
+      return {
+        devices: [
+          {
+            deviceId: VISUAL_ORCA_REMOTE_DEVICE_ID,
+            name: VISUAL_ORCA_REMOTE_DEVICE_NAME,
+            platform: 'win32',
+            supported: true,
+            supportsAgentDevice: true,
+            supportsModelGroup: true,
+          },
+          {
+            deviceId: 'cindy-visual-mock-linux',
+            name: 'Ubuntu Build Box',
+            platform: 'linux',
+            supported: true,
+          },
+        ],
+      } as T;
+    case 'maker:collaboration-settings:get':
+      return { workerSoftLimit: 3, workerHardLimit: 6 } as T;
+    case 'local-db:orca-workflows:list-workers-by-lead':
+      return visualOrcaWorkers.map((worker) => ({
+        ...worker,
+        session: {
+          agentKind: worker.agentKind,
+          model: worker.model,
+        },
+      })) as T;
+    case 'local-db:orca-workflows:get-by-worker-session':
+      return { leadSessionId: SHARED_REMOTE_CONTROL_FIXTURE.sessions.orcaLead.id } as T;
+    case 'maker:worker:create': {
+      const body = args[0] as {
+        role?: string;
+        label?: string;
+        agent?: 'claude-code' | 'codex' | 'pi';
+        model?: string;
+        executionDeviceId?: string;
+        workingDir?: string;
+      };
+      const id = `w-created-${Date.now()}`;
+      const sessionId = `visual-orca-created-${Date.now()}`;
+      const created: VisualMockOrcaWorker = {
+        id,
+        sessionId,
+        role: body.role || 'developer',
+        label: body.label || 'worker',
+        agentKind: body.agent || 'codex',
+        model: body.model || 'gpt-5.5',
+        status: 'idle',
+        ...(body.executionDeviceId ? {
+          executionDevice: {
+            deviceId: body.executionDeviceId,
+            deviceName: body.executionDeviceId === VISUAL_ORCA_REMOTE_DEVICE_ID
+              ? VISUAL_ORCA_REMOTE_DEVICE_NAME
+              : 'Ubuntu Build Box',
+            remoteSessionId: VISUAL_ORCA_REMOTE_WORKER_SESSION_ID,
+            ...(body.workingDir ? { workingDir: body.workingDir } : {}),
+            reachable: true,
+          },
+        } : {}),
+      };
+      visualOrcaWorkers = [...visualOrcaWorkers, created];
+      return { ok: true, workerId: id, workerSessionId: sessionId } as T;
+    }
+    case 'maker:worker:update': {
+      const body = args[0] as { workerId: string; role?: string; label?: string };
+      visualOrcaWorkers = visualOrcaWorkers.map((worker) =>
+        worker.id === body.workerId
+          ? {
+              ...worker,
+              ...(body.role !== undefined ? { role: body.role } : {}),
+              ...(body.label !== undefined ? { label: body.label } : {}),
+            }
+          : worker,
+      );
+      return { ok: true, workerId: body.workerId } as T;
+    }
+    case 'maker:worker:idle':
+    case 'maker:worker:acknowledge-done': {
+      const body = args[0] as { workerId: string };
+      visualOrcaWorkers = visualOrcaWorkers.map((worker) =>
+        worker.id === body.workerId ? { ...worker, status: 'idle' } : worker,
+      );
+      return { ok: true, workerId: body.workerId } as T;
+    }
+    case 'maker:worker:dispatch-ui-assignment': {
+      const targetSessionId = String(args[1] ?? '');
+      visualOrcaWorkers = visualOrcaWorkers.map((worker) =>
+        worker.sessionId === targetSessionId ? { ...worker, status: 'running' } : worker,
+      );
+      return { ok: true } as T;
+    }
+    case 'maker:worker:archive': {
+      const body = args[0] as { workerId: string };
+      visualOrcaWorkers = visualOrcaWorkers.filter((worker) => worker.id !== body.workerId);
+      return { ok: true, workerId: body.workerId } as T;
+    }
+    case 'maker:session:enable-orca':
+    case 'maker:session:disable-orca':
+      return { ok: true } as T;
     default:
       return {} as T;
   }
@@ -1881,6 +2043,23 @@ function visualMockSession(id: string): RemoteSession {
       (thread) => thread.sessionId === id)) return {
     ...visualMockSession('ui-mock-rich-answer'), id, source: 'bot', title: 'Cindy · 演示群任务',
   };
+  if (id === VISUAL_ORCA_REMOTE_WORKER_SESSION_ID) {
+    return {
+      ...sessionFromShared(SHARED_REMOTE_CONTROL_FIXTURE.sessions.orcaWorker),
+      id: VISUAL_ORCA_REMOTE_WORKER_SESSION_ID,
+      title: 'Windows E2E 回归验收',
+      workingDir: 'D:\\projects\\cindy',
+      orcaRole: null,
+      orcaRemoteLead: {
+        leadDeviceId: VISUAL_MOCK_DEVICE_ID,
+        leadDeviceName: VISUAL_MOCK_DEVICE_NAME,
+        leadSessionId: SHARED_REMOTE_CONTROL_FIXTURE.sessions.orcaLead.id,
+        leadTitle: SHARED_REMOTE_CONTROL_FIXTURE.sessions.orcaLead.title,
+        workerLabel: 'win-e2e',
+      },
+      preview: '已完成 Windows 端 E2E 回归并回报 Lead。',
+    };
+  }
   return (
     visualMockSessions('all').find((session) => session.id === id) ?? visualMockSessions()[0]
   );
@@ -1998,6 +2177,28 @@ function visualMockMessages(sessionId: string): RemoteMessage[] {
     }));
     return sessionId === VISUAL_TEAMMATE_SESSION_ID ? [...messages,
       message(sessionId, VISUAL_TEAMMATE_THREAD_ROOT_ID, 'assistant', '我们在话题里确认移动端样式，主聊天继续处理其他事情。', -300_000)] : messages;
+  }
+  if (sessionId === VISUAL_ORCA_REMOTE_WORKER_SESSION_ID) {
+    return [
+      message(
+        sessionId,
+        'remote-worker-lead-msg',
+        'user',
+        JSON.stringify({
+          orcaSource: 'lead',
+          content: '请在 Windows Work PC 上运行移动端 Orca 团队编排与跨机跳转的 E2E 回归，并回报检查结果。',
+        }),
+        -90_000,
+      ),
+      message(
+        sessionId,
+        'remote-worker-reply',
+        'assistant',
+        '已完成 Windows Work PC 侧编译与回归检查：\n- 团队面板、派发任务、编辑身份与置闲操作全部通过\n- 跨机返回 Lead 导航栈回退正常，无白屏或状态漂移\n\n已通过 `send_to_lead` 自动回报给 Mac Studio 的 Lead。',
+        -30_000,
+        { agentMeta: { assistantPhase: 'final_answer', turnCompleted: true } },
+      ),
+    ];
   }
   if (sessionId === VISUAL_MOCK_SESSION_ID) {
     return SHARED_REMOTE_CONTROL_FIXTURE.rawMessages.map((message) => ({

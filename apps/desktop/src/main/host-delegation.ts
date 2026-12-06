@@ -15,9 +15,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type { IpcMainInvokeEvent } from 'electron';
+import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
 import { createIpcError } from '../shared/ipc-errors.js';
+import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
 import { startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 
@@ -85,6 +87,28 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       });
       const text = await response.text();
       if (!response.ok) {
+        if (path === '/api/sessions/get' && response.status === 409 &&
+          text && JSON.parse(text)?.error === 'owner_scope_changed') {
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        }
+        // Account-switch & in-Host login routes return sanitized `{ error: CODE }` (S5).
+        // Preserve fixed uppercase error codes in `[CODE]` format so renderer handlers
+        // (e.g. RUNNING_TURNS_CONFIRMATION_REQUIRED §8.5) can react deterministically.
+        if (path.startsWith('/api/auth/accounts/') && text) {
+          try {
+            const parsed = JSON.parse(text) as { error?: unknown } | null;
+            if (typeof parsed?.error === 'string' && /^[A-Z0-9_]{2,64}$/.test(parsed.error)) {
+              if (parsed.error === 'HOST_PROFILE_IN_USE_BY_DESKTOP') {
+                throw createIpcError('PRECONDITION_FAILED', 'HOST_PROFILE_IN_USE_BY_DESKTOP');
+              }
+              const err = new Error(`[${parsed.error}] ${parsed.error}`) as Error & { code?: string };
+              err.code = parsed.error;
+              throw err;
+            }
+          } catch (inner) {
+            if (inner instanceof Error && (inner as { code?: unknown }).code) throw inner;
+          }
+        }
         throw new Error(text || `host ${path} failed (${response.status})`);
       }
       return text ? JSON.parse(text) : null;
@@ -273,6 +297,7 @@ export function createHostRelaunchActivityClientDelegate(
 export interface HostDelegatedIpcDeps {
   readonly forwardProjectWrite?: (client: HostClient, event: IpcMainInvokeEvent, input: unknown) => Promise<unknown>;
   readonly assertTrusted?: (event: IpcMainInvokeEvent) => void;
+  readonly readOwnerStamp?: () => DataOwnerPushStamp | null;
   readonly client: HostClient;
   /** Newly delegated approval paths require the real registered top-level window. */
   readonly authorizePluginApproval?: (event: IpcMainInvokeEvent, channel: string, args: unknown[]) => boolean;
@@ -376,6 +401,28 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
           return { busy: true, categories: [], companionNames: [] };
         }
       }
+      if (entry.channel === 'local-db:sessions:get' && args[1] !== undefined &&
+          args[1] !== DEVICE_LINK_RECONCILIATION_PROBE_MARKER) {
+        if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');
+        deps.assertTrusted(event);
+        const expected = args[1];
+        const matchesExpected = (stamp: unknown) =>
+          isDataOwnerPushStamp(stamp) && isDataOwnerPushStamp(expected) &&
+          stamp.dataOwnerId === expected.dataOwnerId &&
+          stamp.ownerGeneration === expected.ownerGeneration;
+        if (!matchesExpected(deps.readOwnerStamp?.()))
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        const response = await deps.client.request(entry.path, {
+          sessionId: args[0],
+          owner: expected,
+        }) as { owner?: unknown; session?: unknown } | null;
+        if (!matchesExpected(deps.readOwnerStamp?.()))
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        // A Host predating scoped reads can answer with an ordinary session row.
+        if (!response || !Object.hasOwn(response, 'session') || !matchesExpected(response.owner))
+          throw createIpcError('UNSUPPORTED_CAPABILITY', 'Host did not verify the account for this read');
+        return response.session;
+      }
       const response = await deps.client.request(entry.path, entry.body(args));
       return entry.map ? entry.map(response) : response;
     });
@@ -461,10 +508,19 @@ export function installUnsupportedMakerFallbacks(deps: UnsupportedMakerFallbackD
   }
 }
 
+export interface HostDelegatedSyncHandle {
+  readonly ready: Promise<void>;
+  /** Re-fetch the current owner's synchronous mirror from the Host. */
+  refresh(): Promise<void>;
+  /** Drop cached per-account data immediately on account switch (§8.6). */
+  clear(): void;
+}
+
 /**
  * The renderer reads the visibility-owner claim **synchronously** at boot, so the
  * host value is fetched once and replayed from memory instead of doing network
- * I/O inside a sendSync handler.
+ * I/O inside a sendSync handler. Returns a handle so client mode can clear and
+ * refresh the cached value whenever the Host switches accounts (§8.6).
  */
 export function registerHostDelegatedSync(input: {
   readonly channel: string;
@@ -472,14 +528,76 @@ export function registerHostDelegatedSync(input: {
   readonly client: HostClient;
   /** Host response → the synchronous value the renderer expects. */
   readonly map?: (response: unknown) => unknown;
+  /** Value returned while cleared / before the first fetch resolves. */
+  readonly fallback?: unknown;
   readonly ipcMain: { on(channel: string, listener: (event: { returnValue: unknown }) => void): void };
-}): Promise<void> {
-  return input.client.request(input.path).then((response) => {
-    const value = input.map ? input.map(response) : response;
+}): HostDelegatedSyncHandle {
+  let installed = false;
+  let hasValue = false;
+  let current: unknown = input.fallback;
+  let generation = 0;
+
+  const ensureListener = () => {
+    if (installed) return;
+    installed = true;
     input.ipcMain.on(input.channel, (event) => {
-      event.returnValue = value;
+      event.returnValue = hasValue ? current : input.fallback;
     });
-  });
+  };
+
+  const refresh = (): Promise<void> => {
+    const token = ++generation;
+    return input.client.request(input.path).then((response) => {
+      if (token !== generation) return;
+      current = input.map ? input.map(response) : response;
+      hasValue = true;
+      ensureListener();
+    });
+  };
+
+  const clear = () => {
+    generation += 1;
+    hasValue = false;
+    current = input.fallback;
+  };
+
+  ensureListener();
+  const ready = refresh().catch(() => undefined);
+  return { ready, refresh, clear };
+}
+
+/**
+ * Whether a Host-stamped push belongs to the account the windows currently show.
+ * Anything missing or malformed is rejected: an unstamped event cannot prove its owner.
+ */
+export function pushBelongsToOwner(
+  ownerStamp: unknown,
+  current: { readonly dataOwnerId: string | null; readonly ownerGeneration: number },
+): boolean {
+  if (!ownerStamp || typeof ownerStamp !== 'object') return false;
+  const stamp = ownerStamp as { dataOwnerId?: unknown; ownerGeneration?: unknown };
+  if (typeof stamp.dataOwnerId !== 'string' || typeof stamp.ownerGeneration !== 'number') return false;
+  return stamp.dataOwnerId === current.dataOwnerId
+    && stamp.ownerGeneration === current.ownerGeneration;
+}
+
+/**
+ * Whether the windows may show this Host scheduler event: no account switch in
+ * progress, and the Host stamp matches the account the Host last reported (the
+ * delegated auth state in client mode). A different local process generation is
+ * not a mismatch by itself.
+ */
+export function forwardScheduleEvent(input: {
+  readonly event: unknown;
+  readonly ownerStamp: unknown;
+  readonly boundaryPending: boolean;
+  readonly currentOwner: { readonly dataOwnerId: string | null; readonly ownerGeneration: number };
+  readonly send: (event: unknown) => void;
+}): boolean {
+  if (input.boundaryPending) return false;
+  if (!pushBelongsToOwner(input.ownerStamp, input.currentOwner)) return false;
+  input.send(input.event);
+  return true;
 }
 
 /**
@@ -503,7 +621,8 @@ export interface HostEventBridgeInput {
   readonly onInteractionRequest?: (payload: unknown) => void;
   readonly onInteractionDismissed?: (payload: unknown) => void;
   readonly onAuthChanged?: (payload: unknown) => void;
-  readonly onPluginPush?: (channel: string, payload: unknown) => void;
+  readonly onPluginPush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
+  readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
   readonly beforeEvents?: (signal: AbortSignal) => Promise<void>;
@@ -532,8 +651,12 @@ export function startHostEventBridge(input: HostEventBridgeInput): (() => void) 
         input.onInteractionDismissed?.({ sessionId: payload.sessionId, requestId: payload.requestId, reason: payload.reason });
       } else if (payload?.type === 'auth_changed') {
         input.onAuthChanged?.(payload);
+      } else if (payload?.type === 'schedule_event') {
+        input.onScheduleEvent?.(payload.event, payload.ownerStamp);
       } else if (payload?.type === 'plugin_push') {
-        input.onPluginPush?.(payload.channel, payload.payload);
+        input.onPluginPush?.(payload.channel, payload.payload, payload.ownerStamp);
+      } else if (payload?.type === 'group_resource_changed' && typeof payload.groupId === 'string') {
+        input.onPluginPush?.('maker:bot-group:changed', { groupId: payload.groupId, change: 'updated' }, payload.ownerStamp);
       } else if (payload?.type === 'settings_changed') {
         input.onSettingsChanged?.(payload.domain, payload.value);
       } else if (payload?.type === 'appearance_changed') {

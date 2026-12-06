@@ -17,6 +17,7 @@
 import type { InteractiveCardSpec, StreamingProcessRecord } from '../types.js';
 import { collectXdtImageRefs } from '../xdtRefs.js';
 import { messages as transportMessages } from './messages.js';
+import { spaceReplyEmphasis } from './replyEmphasis.js';
 
 /** Feishu caps serialized card request bodies at 30 KB. */
 export const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
@@ -188,7 +189,7 @@ export function buildMarkdownCardV2(text: string, footerNote?: string): unknown 
   const elements: unknown[] = [
     {
       tag: 'markdown',
-      content: stripInlineCode(text),
+      content: stripInlineCode(spaceReplyEmphasis(text)),
     },
   ];
   if (footerNote) {
@@ -312,10 +313,11 @@ export interface ReplyCardSpec {
  * 没有过程记录、图片、署名也不分条时, 结果与 buildMarkdownCardV2 完全一致。
  */
 export function buildReplyCardV2(spec: ReplyCardSpec): unknown {
+  const text = spaceReplyEmphasis(spec.text);
   const body =
     spec.imageMap === null && !spec.appendImageKeys?.length
-      ? [{ tag: 'markdown', content: stripInlineCode(spec.text) }]
-      : mixedBodyElements(spec.text, spec.imageMap ?? new Map(), spec.appendImageKeys);
+      ? [{ tag: 'markdown', content: stripInlineCode(text) }]
+      : mixedBodyElements(text, spec.imageMap ?? new Map(), spec.appendImageKeys);
   if (body.length === 0) body.push({ tag: 'markdown', content: transportMessages.streaming.emptyReply });
   const elements: unknown[] = [];
   if (spec.process) elements.push(processPanelElement(spec.process));

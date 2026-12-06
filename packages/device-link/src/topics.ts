@@ -98,6 +98,7 @@ export const HOST_TASK_ACTIVITY_COMPANION_JPEG_MAX = 2048;
 export type SessionActivityPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
 export interface SessionActivityPayload {
+  turnInboxPolicy?: 'silent' | 'notify';
   /** Optional display-text marker; absent/unknown uses legacy Markdown recovery. */
   summaryFormat?: 'plain-text';
   /** Optional owner-issued completion identity. Old hosts omit it; never infer one. */

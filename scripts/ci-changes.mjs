@@ -32,6 +32,7 @@ export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 	"apps/mobile/src/device-link/**",
 	"apps/mobile/src/session/coldStartProjection.ts",
 	"apps/mobile/src/session/mobileColdStartCache.ts",
+	"apps/mobile/src/session/backgroundCacheFlushRegistry.ts",
 	"apps/mobile/src/session/utf8ByteLength.ts",
 	"apps/mobile/src/i18n/locales/**",
 	"apps/mobile/src/settings/appIconPreviews.generated.ts",
@@ -100,6 +101,7 @@ export const CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS = Object.freeze([
 	"apps/desktop/src/renderer/state/workerCreationPrefs.ts",
 	"apps/desktop/src/renderer/vendor/tapdb/**",
 	"apps/desktop/src/renderer/i18n/locales/**",
+	"apps/desktop/src/renderer/i18n/crossLocaleStrings.generated.json",
 	"apps/desktop/src/renderer/assets/login/wordmark.png",
 	"apps/desktop/src/renderer/assets/splash/**",
 ]);
@@ -255,6 +257,7 @@ export function docsOnlyCiChanges() {
 
 function isStaticOnlyPath(file) {
 	return (
+		file.startsWith("apps/docs/") ||
 		/^docs\/.+\.md$/.test(file) ||
 		/^(?:README|CONTRIBUTING|CHANGELOG)(?:\.[^/]+)?\.md$/.test(file) ||
 		/^(?:AGENTS|CONTRIBUTORS|REVIEW|SECURITY)\.md$/.test(file) ||

@@ -11,8 +11,7 @@
  *
  * 这里只观察隧道上 `POST /mcp/<服务>` 的真实 JSON-RPC 握手结果（`initialize` 与 `tools/list`；新版协议的
  * `server/discover` 成功也算连上，失败只是能力探测，客户端随后改用 `initialize`，不计失败）：
- * - `cindy_exec` 必须至少完成一次成功的 `initialize`：插件引擎只在虚拟工作区的普通任务上运行，
- *   文件与命令只能经它回到任务所在电脑，启动时没连上就是没有工具；
+ * - 必需服务至少完成一次成功的初始化：普通任务用 `cindy_exec`，本机应用用自己的唯一 MCP；
  * - 其它服务只拦「引擎没等到答复」：握手被引擎放弃（超时、取消）或放行时仍在进行，且之后没有成功的
  *   `tools/list` 兜底。这正是 `agy` 预加载超时、整批丢弃的情形。服务很快答复了错误（JSON-RPC 错误、
  *   4xx/5xx、坏正文）只说明这一个服务自身坏了，引擎跳过它，其余工具照常可用，不因此拒绝整个任务。
@@ -22,8 +21,30 @@
  */
 
 export const REMOTE_EXEC_MCP_UNREADY_MARKER = '[REMOTE_EXEC_MCP_UNREADY]';
-export const REMOTE_EXEC_MCP_UNREADY_MESSAGE =
-  `[REMOTE_AGENT_UNAVAILABLE] ${REMOTE_EXEC_MCP_UNREADY_MARKER} The remote plugin engine could not connect to the task computer's tools during startup.`;
+const startupErrorPrefix = `[REMOTE_AGENT_UNAVAILABLE] ${REMOTE_EXEC_MCP_UNREADY_MARKER}`;
+const executorDetail = 'The file and command executor (cindy_exec) did not finish connecting. Check the connection between the two computers and retry.';
+const otherMcpDetail = 'The file and command executor connected, but another MCP server did not finish connecting. Check MCP server availability and authentication on the task computer, then retry.';
+const applicationMcpDetail = 'The application MCP server did not finish connecting. Check the application and the connection between the two computers, then retry.';
+const unknownDetail = 'The remote engine could not confirm which startup tool failed. Check the connection between the computers and the MCP settings on the task computer, then retry.';
+
+export function startupMcpErrorMessage(unready: readonly string[], applicationMcp?: string): string {
+  const detail = applicationMcp ? applicationMcpDetail
+    : unready.includes(REQUIRED_STARTUP_SERVER) ? executorDetail : otherMcpDetail;
+  return `${startupErrorPrefix} ${detail}`;
+}
+
+/** Older peers only send the marker. Never copy a peer's free-form details into diagnostics. */
+export function describeStartupMcpError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  for (const detail of [executorDetail, otherMcpDetail, applicationMcpDetail]) {
+    if (message.includes(`${startupErrorPrefix} ${detail}`)) return detail;
+  }
+  return unknownDetail;
+}
+
+export function normalizedStartupMcpError(error: unknown): Error {
+  return new Error(`${startupErrorPrefix} ${describeStartupMcpError(error)}`);
+}
 
 /** 文件与命令工具所在的服务：插件引擎经远程供应商运行时必须连上。 */
 const REQUIRED_STARTUP_SERVER = 'cindy_exec';
@@ -200,15 +221,15 @@ function serverStalled(entry: McpServerHandshake): boolean {
 
 /**
  * 启动期握手没有就绪的服务名（`cindy_exec` 排在前面）；全部就绪时返回空数组。
- * `cindy_exec` 未曾成功 `initialize`（含从未尝试）也算未就绪；其它服务只看是否没等到答复。
+ * 必需服务未成功 `initialize`（含从未尝试）也算未就绪；其它服务只看是否没等到答复。
  */
-export function unreadyStartupMcpServers(snapshot: McpHandshakeSnapshot): string[] {
+export function unreadyStartupMcpServers(snapshot: McpHandshakeSnapshot, requiredServer = REQUIRED_STARTUP_SERVER): string[] {
   const unready = Object.entries(snapshot)
-    .filter(([name, entry]) => name !== REQUIRED_STARTUP_SERVER && serverStalled(entry))
+    .filter(([name, entry]) => name !== requiredServer && serverStalled(entry))
     .map(([name]) => name)
     .sort();
-  const required = snapshot[REQUIRED_STARTUP_SERVER];
-  return !required || serverIncomplete(required) ? [REQUIRED_STARTUP_SERVER, ...unready] : unready;
+  const required = snapshot[requiredServer];
+  return !required || serverIncomplete(required) ? [requiredServer, ...unready] : unready;
 }
 
 /** 启动期答复了错误、被引擎跳过但不阻止放行的非必需服务个数（只用于诊断日志，不记名字）。 */

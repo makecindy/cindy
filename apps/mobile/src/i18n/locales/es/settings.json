@@ -595,7 +595,12 @@
     "sourceShort_local": "Carpeta local",
     "sourceHint_local": "Escribe un nombre para crear una carpeta o elige una existente.",
     "chooseExistingFolder": "Elegir carpeta existente",
-    "changeMainDirectory": "Cambiar"
+    "changeMainDirectory": "Cambiar",
+    "muteNotifications": "Silenciar notificaciones",
+    "unmuteNotifications": "Permitir notificaciones",
+    "muteNotificationsHint": "Las tareas de este proyecto permanecen en silencio por defecto: al completarse normalmente no envían notificaciones, no muestran punto de no leído ni entran en Pendientes. Los errores y confirmaciones siguen avisando con normalidad.",
+    "muteFailed": "No se pudo actualizar el ajuste de notificaciones del proyecto. Inténtalo de nuevo.",
+    "mutedBadge": "Silenciado"
   },
   "navigation": {
     "unavailable": "No se pudo abrir la configuración del equipo de destino. Comprueba que esté conectado y permita el control remoto; actualiza Cindy si usa una versión antigua."
@@ -637,6 +642,12 @@
     "configureRealtimeFallback": "Configurar voz en tiempo real de respaldo",
     "restoreDefaults": "Restaurar ajustes de voz predeterminados",
     "sharedSectionTitle": "Reconocimiento compartido",
-    "sharedSectionHint": "El diccionario y el filtro vocal aplican tanto a llamadas de voz como al dictado."
+    "sharedSectionHint": "El diccionario y el filtro vocal aplican tanto a llamadas de voz como al dictado.",
+    "realtimeTierStandard": "Predeterminado (Estándar)",
+    "realtimeTierPro": "Alta calidad (Pro)",
+    "realtimeTierCustom": "Personalizado",
+    "realtimeTierCustomHint": "Elige un modelo de voz en tiempo real de Cindy AI o BYOK compatible",
+    "realtimeTierOptionWithPrice": "{{model}} · aprox. {{price}} / min",
+    "realtimeCustomModelTitle": "Modelo de voz en tiempo real personalizado"
   }
 }

@@ -238,6 +238,7 @@ export interface PluginEnginePoolInfo {
   methods: GhostHarnessAccountMethod[];
   /** A provider the user took an account out into. */
   separate?: true;
+  statusReadOnly?: true;
 }
 export type SubscriptionAccountCommand =
   | { action: 'read'; providerId: string; taskId?: string; retryStatus?: true | string }

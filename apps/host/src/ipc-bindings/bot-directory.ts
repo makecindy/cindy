@@ -1,0 +1,124 @@
+import type { BotGroupListResult } from '@cindy/maker-shared/botGroupChat';
+import type { createHostGroupEntry } from '../agent/group-entry.js';
+import type { HostIpcBinding, ResultFields } from './index.js';
+
+type ReadGroups = ReturnType<typeof createHostGroupEntry>['listDesktopGroups'];
+type Groups = Extract<Awaited<ReturnType<ReadGroups>>, { ok: true }>;
+type Failure = Extract<BotGroupListResult, { ok: false }>;
+type Group = Groups['groups'][number];
+type LastMessage = NonNullable<Group['lastMessage']>;
+type Member = Group['members'][number];
+// The companion and the group's own Cindy carry different member fields.
+type UnionKeys<T> = T extends unknown ? keyof T : never;
+type MemberValue<K, T = Member> = T extends unknown ? K extends keyof T ? T[K] : undefined : never;
+type MemberFields = {
+  [K in UnionKeys<Member>]: undefined extends MemberValue<K> ? 'optional' : 'required';
+};
+
+export interface BotDirectoryDeps {
+  readDesktopGroups(): ReturnType<ReadGroups> | undefined;
+}
+
+export const BOT_DIRECTORY_RESULT_FIELDS = {
+  'maker:bot-group:list': {
+    'result|0': { ok: 'required', groups: 'required' } satisfies ResultFields<Groups>,
+    'result|1': {
+      ok: 'required', errorCode: 'required', message: 'required', retryAt: 'optional',
+    } satisfies ResultFields<Failure>,
+    'result|0.groups[]': {
+      conversationKind: 'required',
+      serverBacked: 'required',
+      supportsPersonalMentionHistory: 'required',
+      supportsGroupLeave: 'required',
+      supportsDissolve: 'required',
+      supportsListRemoval: 'required',
+      supportsMemberAvatar: 'required',
+      supportsMessageReaders: 'optional',
+      supportsNotificationSettings: 'required',
+      notificationMode: 'optional',
+      notificationModeInherited: 'optional',
+      supportsMemberInvites: 'required',
+      allowMemberInvites: 'required',
+      supportsMemberMentionAll: 'required',
+      allowMemberMentionAll: 'required',
+      supportsMentionAudiences: 'required',
+      allowMentionAllBots: 'required',
+      dissolvedAt: 'required',
+      archived: 'required',
+      selfActorId: 'required',
+      topic: 'required',
+      description: 'required',
+      revision: 'required',
+      canInvite: 'required',
+      publicAddress: 'optional',
+      independentReplies: 'optional',
+      id: 'required',
+      name: 'required',
+      orgName: 'optional',
+      external: 'optional',
+      replyMode: 'required',
+      speakingMode: 'required',
+      members: 'required',
+      organizerBotId: 'required',
+      supportsGroupAssistant: 'optional',
+      assistantEnabled: 'optional',
+      lastMessage: 'required',
+      lastReplyAt: 'required',
+      incomingMessageTimes: 'required',
+      serverUnread: 'optional',
+      createdAt: 'required',
+      updatedAt: 'required',
+      teammateActivity: 'optional',
+      projectDir: 'required',
+      speakingBotIds: 'required',
+      planningBotId: 'required',
+      openPlan: 'required',
+    } satisfies ResultFields<Group>,
+    'result|0.groups[].members[]': {
+      botId: 'required',
+      actorId: 'required',
+      actorKind: 'required',
+      name: 'required',
+      displayName: 'required',
+      nickname: 'required',
+      orgName: 'optional',
+      department: 'optional',
+      departmentPath: 'optional',
+      external: 'optional',
+      showOrgName: 'optional',
+      role: 'required',
+      isSelf: 'required',
+      isOwned: 'required',
+      assistant: 'optional',
+      ownerActorId: 'optional',
+      ownerName: 'optional',
+      homeDeviceId: 'optional',
+      guestAccess: 'optional',
+      accessRevision: 'optional',
+      avatarUrl: 'required',
+      groupAvatar: 'optional',
+      defaultAvatarUrl: 'optional',
+      avatar: 'required',
+      avatarColor: 'required',
+      status: 'required',
+    } satisfies MemberFields,
+    'result|0.groups[].lastMessage': {
+      messageId: 'required', threadRootId: 'required', isSelf: 'required', authorKind: 'required',
+      authorName: 'required', noticeCode: 'optional', preview: 'required', createdAt: 'required',
+      threadShare: 'optional', task: 'optional',
+    } satisfies ResultFields<Omit<LastMessage, 'noticeCode'> & Partial<Pick<LastMessage, 'noticeCode'>>>,
+    'result|0.groups[].serverUnread': {
+      count: 'required', mentioned: 'required',
+    } satisfies ResultFields<NonNullable<Group['serverUnread']>>,
+    'result|0.groups[].teammateActivity': {
+      phase: 'required',
+    } satisfies ResultFields<NonNullable<Group['teammateActivity']>>,
+  },
+} as const;
+
+export function botDirectoryIpcBindings(deps: BotDirectoryDeps): Record<string, HostIpcBinding> {
+  return {
+    'maker:bot-group:list': async (): Promise<BotGroupListResult> => await deps.readDesktopGroups()
+      ?? { ok: false, errorCode: 'HOST_NOT_READY', message: 'HOST_NOT_READY' },
+  };
+}

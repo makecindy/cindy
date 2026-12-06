@@ -263,7 +263,7 @@ export function registerScheduleCreateTool(
       const { bindToCurrentSession, dedicatedSession, device, ...rest } = args as Omit<CreateScheduleInput, 'notify'> & {
         notify?: Partial<CreateScheduleInput['notify']>;
         bindToCurrentSession?: boolean;
-        dedicatedSession?: Omit<DedicatedScheduleSessionRequest, 'sourceSessionId'> & {
+        dedicatedSession?: Pick<DedicatedScheduleSessionRequest, 'title' | 'useWorktree' | 'workingDir' | 'baseRef'> & {
           sourceSessionId?: string;
         };
         device?: string;
@@ -414,16 +414,34 @@ export function registerScheduleCreateTool(
               '[UNSUPPORTED_CAPABILITY] 当前运行环境不支持 schedule_create 的 dedicatedSession',
             );
           }
+          const scheduleModelGroup = input.modelGroup?.trim() || undefined;
+          const scheduleModelRoute = scheduleModelGroup
+            ? {
+                ...(input.modelAgentKind
+                  ? { agentKind: input.modelAgentKind }
+                  : input.agentKind
+                    ? { agentKind: input.agentKind }
+                    : {}),
+                ...(input.model?.trim() ? { model: input.model.trim() } : {}),
+                ...(input.providerId?.trim() ? { providerId: input.providerId.trim() } : {}),
+                ...(input.effort ? { effort: input.effort } : {}),
+                ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
+                ...(input.modelAgentDeviceId !== undefined ? { agentDeviceId: input.modelAgentDeviceId } : {}),
+                ...(input.primaryHostKey?.trim() ? { localOnly: true } : {}),
+              }
+            : undefined;
           provisioned = await deps.provisionDedicatedSession({
             sourceSessionId,
             title: dedicatedSession.title?.trim() || input.name,
             useWorktree: dedicatedSession.useWorktree ?? 'auto',
             ...(dedicatedSession.workingDir ? { workingDir: dedicatedSession.workingDir } : {}),
             ...(dedicatedSession.baseRef ? { baseRef: dedicatedSession.baseRef } : {}),
+            ...(scheduleModelGroup ? { modelGroup: scheduleModelGroup, modelRoute: scheduleModelRoute } : {}),
           });
           const { workingDir: _ignoredDir, ...withoutDir } = input;
           input = { ...withoutDir, useWorktree: false, targetSessionId: provisioned.sessionId };
         }
+        const authorizeDelivery = getSessionContext ? deps.captureFeishuDeliveryOwner?.(getSessionContext()) : undefined;
         let created;
         try {
           if (input.preRunHook?.command?.trim()) {
@@ -448,6 +466,7 @@ export function registerScheduleCreateTool(
         if (provisioned?.commit) {
           await provisioned.commit();
         }
+        await authorizeDelivery?.(created);
         const withWarning = await attachMultiPrSessionWarning(scheduler, created);
         if (!provisioned) return withWarning;
         return {
