@@ -74,6 +74,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       formatRemoteError: String,
       prewarmAgentOnTyping: () => {},
       voiceDictationMarks: createComposerVoiceDictationMarks(), voiceDictationScope: () => 'fixture-task',
+      NEW_SESSION_VOICE_DICTATION_SCOPE: 'new-session',
     };
     return { run: start(bindings), createGate, createController, controller, startupSeq, finishGate, pendingGate, finishStart, prewarmed, setVoiceError };
   }

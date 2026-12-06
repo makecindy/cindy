@@ -35,6 +35,7 @@ collectPageCallbacks(newSessionSource, newSessionSource);
 const voiceDictationBindings = () => ({
   voiceDictationMarks: createComposerVoiceDictationMarks(),
   voiceDictationScope: () => 'task',
+  NEW_SESSION_VOICE_DICTATION_SCOPE: 'new-session',
 });
 function pageCallback(name: string, bindings: Record<string, unknown>) {
   const compiled = pageCallbacks.get(name);
@@ -684,6 +685,7 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
     finishPreparation = resolve;
   });
   const createMessageSession = pageCallback('createMessageSession', {
+    ...voiceDictationBindings(),
     leaveForeignOutboxRecovery: () => false,
     creatingRef: { current: false },
     mainCheckoutBusyRef: { current: false },

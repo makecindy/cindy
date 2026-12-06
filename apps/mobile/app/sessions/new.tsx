@@ -29,6 +29,7 @@ import {
   finishNewSessionVoiceRecording,
   newSessionVoiceComposerProps,
 } from '@/session/newSessionVoiceInput';
+import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
 import { durableOutboxUploadUri } from '@/session/durableOutboxFiles';
 import { completeCreationAttachments, handoffNewSessionAttachments, creationEditorAttachment, creationEditorAttachments, uploadRetainedAttachment } from '@/session/newSessionAttachmentUploads';
 import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
@@ -569,6 +570,8 @@ interface WorktreeBranchCompatibilitySelection {
   key: string;
   sourceBranch: string;
 }
+
+const NEW_SESSION_VOICE_DICTATION_SCOPE = 'new-session';
 
 export default function NewRemoteSessionScreen() {
   const creatingRef = useRef(false);
@@ -2207,6 +2210,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     ),
     [browseEntries, showHiddenDirectories],
   );
+
+  const [voiceDictationMarks] = useState(createComposerVoiceDictationMarks);
+  useEffect(() => {
+    voiceDictationMarks.noteDraft(NEW_SESSION_VOICE_DICTATION_SCOPE, draft.firstMessage);
+  }, [draft.firstMessage, voiceDictationMarks]);
 
   const patchDraft = useCallback((patch: Partial<NewSessionDraft>) => {
     patchNewSessionDraft(
@@ -4104,6 +4112,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       voiceStartupInFlightRef.current = true;
       void openLink(selectedDeviceId).catch(() => undefined);
       const currentDraft = firstMessageRef.current;
+      const voiceRun = voiceDictationMarks.beginVoiceRun(NEW_SESSION_VOICE_DICTATION_SCOPE, currentDraft);
       const initialSelection = { ...firstMessageSelectionRef.current };
       void refreshMobileVoiceDictionary(selectedDeviceId, () => maker.getVoiceDictionary());
       const prewarmedVoice = await (takePrewarmedMobileVoiceAsr(selectedDeviceId) ?? Promise.resolve(null));
@@ -4157,7 +4166,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         },
         localVoiceInputHistory: () => localVoiceInputHistory,
         readCurrentDraft: () => firstMessageRef.current,
-        onDraftChanged: (text, selection, replacement) => publishNewSessionVoiceDraft(voiceSelectionInput, text, selection, replacement),
+        onDraftChanged: (text, selection, replacement) => {
+          publishNewSessionVoiceDraft(voiceSelectionInput, text, selection, replacement);
+          voiceDictationMarks.noteVoiceDraft(voiceRun, text);
+        },
         onStateChanged: (next) => {
           if (voiceStartupSeqRef.current !== startupSeq) return;
           if (next === 'listening') playHaptic('commit');
@@ -4230,7 +4242,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setVoiceError(formatRemoteError(err));
       return false;
     }
-  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, openLink, selectedDeviceId, setFirstMessageDraft, showVoiceSpeakerFiltered, voiceIsProcessing, voiceState]);
+  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, openLink, selectedDeviceId, setFirstMessageDraft, showVoiceSpeakerFiltered, voiceDictationMarks, voiceIsProcessing, voiceState]);
 
   const finishVoiceRecording = useCallback(async (): Promise<string | null> => {
     return finishNewSessionVoiceRecording({ voiceStopInFlightRef, voiceControllerSessionRef, voiceRecordingActiveRef, voiceState, voiceStartupSeqRef, voiceStartupInFlightRef, firstMessageSelectionRef, firstMessageInputRef, setVoiceState, setVoiceError, requestAnimationFrame, formatRemoteError });
@@ -4270,6 +4282,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ]);
       if (voiceRetryRunSeqRef.current !== retryRunSeq) return;
       const currentDraft = firstMessageRef.current;
+      const voiceRun = voiceDictationMarks.beginVoiceRun(NEW_SESSION_VOICE_DICTATION_SCOPE, currentDraft);
       const initialSelection = { ...firstMessageSelectionRef.current };
       const selectionBefore = takeRefinementContextTail(currentDraft.slice(0, initialSelection.start));
       const selectionAfter = currentDraft.slice(initialSelection.end, initialSelection.end + 1200);
@@ -4299,6 +4312,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         onDraftChanged: (text, selection, replacement) => {
           if (voiceRetryRunSeqRef.current !== retryRunSeq) return;
           publishNewSessionVoiceDraft(voiceSelectionInput, text, selection, replacement);
+          voiceDictationMarks.noteVoiceDraft(voiceRun, text);
         },
         onStateChanged: (next) => {
           if (voiceRetryRunSeqRef.current !== retryRunSeq) return;
@@ -4341,7 +4355,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       if (voiceRetryAbortRef.current === retryAbort) voiceRetryAbortRef.current = null;
       voiceStopInFlightRef.current = false;
     }
-  }, [auth, clearVoiceSpeakerFiltered, failedVoiceRetry, selectedDeviceId, setVoiceState, voiceIsProcessing, voiceState]);
+  }, [auth, clearVoiceSpeakerFiltered, failedVoiceRetry, selectedDeviceId, setVoiceState, voiceDictationMarks, voiceIsProcessing, voiceState]);
 
   const openVoiceSettings = useCallback(() => {
     void Linking.openSettings().catch((err) => {
@@ -5139,6 +5153,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         if (!ensureDeviceAlive()) return;
         if (latestDraftText === null) return;
         effectiveDraft = { ...effectiveDraft, firstMessage: latestDraftText };
+      }
+      {
+        const { voiceDictation: _previous, ...withoutVoiceDictation } = effectiveDraft;
+        effectiveDraft = voiceDictationMarks.has(NEW_SESSION_VOICE_DICTATION_SCOPE) && effectiveDraft.firstMessage.trim()
+          ? { ...withoutVoiceDictation, voiceDictation: true }
+          : withoutVoiceDictation;
       }
       await waitForPastePlaceholdersSettled();
       if (!isCurrentOwner() || !ensureDeviceAlive() || !navigation.isFocused()) return;
