@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 
 export type Connection = { connected: boolean; active: boolean };
+type ConnectionEvent = Connection & { scope?: string };
 export type CarPlayCompanionRow = {
   id: string;
   name: string;
@@ -36,7 +37,7 @@ export type NativeCarPlay = {
   update(scope: string, state: string): Promise<void>;
   setMuted?(scope: string, muted: boolean): Promise<void>;
   setTranscript?(scope: string, payload: CarPlayTranscriptPayload): Promise<void>;
-  addListener(event: 'connection', callback: (value: Connection) => void): { remove(): void };
+  addListener(event: 'connection', callback: (value: ConnectionEvent) => void): { remove(): void };
   addListener(event: 'command', callback: (value: { scope: string; action: string }) => void): { remove(): void };
 };
 // Keep Expo's native runtime out of Android/Web module evaluation. Secure storage

@@ -109,6 +109,39 @@ describe("useTaskLiveScreens", () => {
     act(() => root.unmount());
   });
 
+  // Unit regression for #14247: a capability reply from a retired connection must
+  // neither request a screen list nor overwrite the current connection's cached answer.
+  it("ignores a late capability reply after the connection changes", async () => {
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
+    const supported = { version: 1, enabled: true, liveScreens: true };
+    let replyFromOldConnection!: () => void;
+    link.invoke
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        replyFromOldConnection = () => resolve(supported);
+      }))
+      .mockImplementation(async (_device, _channel, [request]) =>
+        request.op === "capabilities" ? supported : { screens: [screen] },
+      );
+    const ops = () => link.invoke.mock.calls.map((call) => call[2][0].op);
+    const Probe = ({ task }: { task: string }) => {
+      useTaskLiveScreens("computer", task, true);
+      return null;
+    };
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Probe, { task: "task-1" })));
+      link.connectionEpoch = 2;
+      await act(async () => root.render(createElement(Probe, { task: "task-1" })));
+      await act(async () => replyFromOldConnection());
+      await act(async () => root.render(createElement(Probe, { task: "task-2" })));
+      expect(ops()).toEqual(["capabilities", "capabilities", "screens", "screens"]);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   // PR #14247 review: a closed page's late failure dropped the answer the open page relies on.
   // Minimal failure: task 1's screens read fails after switching to task 2 -> task 3 re-asks.
   it("keeps the shared answer when a closed task page's read fails late", async () => {

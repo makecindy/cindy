@@ -197,13 +197,13 @@ export function CarPlayCompanionBridge() {
     let mounted = true;
     let connected = false;
     let foreground = false;
+    let needsRosterRefresh = true;
     let generation = 0;
     let rosterGeneration = 0;
     let avatarGeneration = 0;
     let actors: ChatActor[] = [];
     let selected: ChatActor | null = null;
     let cindyIds: string[] = [];
-    let saved: string | null = null;
     let reason = api.enabled ? 'connecting' : 'signIn';
     let resolving = false;
     let ownsActiveCall = false;
@@ -605,7 +605,7 @@ export function CarPlayCompanionBridge() {
           }
           release();
         }, grant.budgetMs);
-        saved = await AsyncStorage.getItem(key);
+        const saved = await AsyncStorage.getItem(key);
         if (!valid()) return;
         const [rawActors, deviceListResult] = await Promise.all([
           api.client.actors(),
@@ -626,20 +626,22 @@ export function CarPlayCompanionBridge() {
           (actor) => actor.kind === 'bot' && actor.externalId,
         );
         if (!valid()) return;
+        let nextCindyIds = cindyIds;
         if (!next.some((actor) => actor.id === saved)) {
-          cindyIds = await api.client.cindyCompanionIds(next, cindyIds, valid);
-          if (valid() && cindyIds.length === 0) {
+          nextCindyIds = await api.client.cindyCompanionIds(next, cindyIds, valid);
+          if (nextCindyIds.length === 0) {
             // Bucket-only cloud profiles hide the preset. Ask the owning computer
             // for metadata only when the cloud cannot identify a default Cindy.
             for (const actor of next) {
-              if (!valid() || !actor.homeDeviceId) break;
+              if (!valid()) break;
+              if (!actor.homeDeviceId) continue;
               try {
                 const profile = await latest.current.invoke<RemoteBotProfile>(
                   actor.homeDeviceId, 'local-db:bots:get', [actor.externalId],
                   { preSend: () => { if (!valid()) throw new Error('CARPLAY_CANCELLED'); }, background: true, noResultCache: true },
                 );
                 if (profile?.status === 'active' && profile.templateId === 'cindy') {
-                  cindyIds = [actor.externalId];
+                  nextCindyIds = [actor.externalId];
                   break;
                 }
               } catch { /* An offline companion cannot identify the default. */ }
@@ -648,6 +650,7 @@ export function CarPlayCompanionBridge() {
         }
         if (!valid()) return;
         actors = next;
+        cindyIds = nextCindyIds;
         selected = selectCarPlayCompanion(actors, saved, cindyIds);
         reason = selected ? 'ready' : 'noCompanions';
       } catch {
@@ -655,6 +658,7 @@ export function CarPlayCompanionBridge() {
       } finally {
         release();
         if (valid()) {
+          needsRosterRefresh = false;
           const latestCall = mobileVoiceCallStore.getState();
           const stillLive = Boolean(
             latestCall.target && isLiveCallPhase(latestCall.snapshot.phase),
@@ -706,7 +710,6 @@ export function CarPlayCompanionBridge() {
         userEndedInSession = false;
         abort({ endAnyLiveCall: true });
         selected = actor;
-        saved = actor.id;
         reason = 'ready';
         preferenceWrite = preferenceWrite
           .catch(() => undefined)
@@ -760,6 +763,7 @@ export function CarPlayCompanionBridge() {
       mobileVoiceCallStore.setCarPlayConnected(connected);
 
       if (!connected) {
+        needsRosterRefresh = true;
         ++rosterGeneration;
         ++avatarGeneration;
         userEndedInSession = false;
@@ -774,6 +778,9 @@ export function CarPlayCompanionBridge() {
 
       if (!foreground) {
         if (!resolving && !ownsActiveCall && !hasLiveCall) {
+          // A previous connection may have left rows to display, but an interrupted
+          // lookup still needs to be restarted the next time the car scene is visible.
+          if (releaseRoster) needsRosterRefresh = true;
           ++rosterGeneration;
           ++avatarGeneration;
           releaseRoster?.();
@@ -784,7 +791,7 @@ export function CarPlayCompanionBridge() {
 
       if (
         !wasConnected ||
-        (!wasForeground && actors.length === 0 && !resolving && !ownsActiveCall)
+        (!wasForeground && (needsRosterRefresh || actors.length === 0) && !resolving && !ownsActiveCall)
       ) {
         if (!hasAutoConnectedInSession && !userEndedInSession && !hasLiveCall) {
           pendingLaunchAutoConnect = true;
@@ -809,6 +816,8 @@ export function CarPlayCompanionBridge() {
       }
     };
     const connection = car.addListener('connection', (value) => {
+      // Accept unscoped events from older CarPlay binaries.
+      if (value.scope !== undefined && value.scope !== scope) return;
       ++connectionRevision;
       connectionChanged(value);
     });
