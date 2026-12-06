@@ -30,10 +30,46 @@ export interface OrcaWorkerAgentPrefs {
   providerId?: string | null;
 }
 
-export interface OrcaWorkerModelSelection {
+export interface OrcaWorkerBuiltInModelSelection {
   agent: OrcaWorkerAgentKind;
   agentDeviceId: string | null;
   model: { id: string; providerId: string | null; effort: string | null; fast: boolean | 'ultrafast' };
+  modelGroup?: string;
+}
+
+export interface OrcaWorkerPluginEngineSelection {
+  agent: 'acp';
+  agentDeviceId: string | null;
+  model: { id: string; providerId: string; effort: string | null; fast: false };
+  modelGroup?: string;
+}
+
+export interface OrcaWorkerModelGroupSelection {
+  kind: 'model-group';
+  modelGroup: string;
+}
+
+export type OrcaWorkerModelSelection =
+  | OrcaWorkerBuiltInModelSelection
+  | OrcaWorkerPluginEngineSelection
+  | OrcaWorkerModelGroupSelection;
+
+export function isMobileWorkerPluginEngineSelection(
+  selection: OrcaWorkerModelSelection | null | undefined,
+): selection is OrcaWorkerPluginEngineSelection {
+  return !!selection && 'agent' in selection && selection.agent === 'acp';
+}
+
+export function isMobileWorkerModelGroupSelection(
+  selection: OrcaWorkerModelSelection | null | undefined,
+): selection is OrcaWorkerModelGroupSelection {
+  return !!selection && 'kind' in selection && selection.kind === 'model-group';
+}
+
+export function isMobileWorkerBuiltInSelection(
+  selection: OrcaWorkerModelSelection | null | undefined,
+): selection is OrcaWorkerBuiltInModelSelection {
+  return !!selection && 'agent' in selection && selection.agent !== 'acp';
 }
 
 export interface OrcaWorkerCreationPrefs {
@@ -75,16 +111,37 @@ export function sanitizeOrcaWorkerCreationPrefs(value: unknown): OrcaWorkerCreat
     };
   };
   const selections = record(raw.modelSelectionByHost);
-  const modelSelectionByHost = Object.fromEntries(Object.entries(selections ?? {}).flatMap(([host, value]) => {
+  const modelSelectionByHost = Object.fromEntries(Object.entries(selections ?? {}).flatMap<[string, OrcaWorkerModelSelection]>(([host, value]) => {
     const item = record(value);
-    const model = record(item?.model);
-    if (!item || !model || !AGENTS.includes(item.agent as OrcaWorkerAgentKind)
+    if (!item) return [];
+    if (item.kind === 'model-group') {
+      if (typeof item.modelGroup !== 'string' || !item.modelGroup.trim()) return [];
+      return [[host, { kind: 'model-group' as const, modelGroup: item.modelGroup.trim() }]];
+    }
+    const model = record(item.model);
+    if (!model
       || (item.agentDeviceId !== null && (typeof item.agentDeviceId !== 'string' || !item.agentDeviceId.trim()))
       || typeof model.id !== 'string' || !model.id.trim()
-      || (model.providerId !== null && (typeof model.providerId !== 'string' || !model.providerId.trim()))
-      || (model.effort !== null && typeof model.effort !== 'string')) return [];
-    return [[host, { agent: item.agent as OrcaWorkerAgentKind, agentDeviceId: item.agentDeviceId,
-      model: { id: model.id, providerId: model.providerId, effort: model.effort, fast: (model.fast === 'ultrafast' ? 'ultrafast' : model.fast === true) } }]];
+      || (model.effort !== null && typeof model.effort !== 'string')
+      || (item.modelGroup !== undefined && (typeof item.modelGroup !== 'string' || !item.modelGroup.trim()))) return [];
+    const modelGroup = typeof item.modelGroup === 'string' && item.modelGroup.trim() ? item.modelGroup.trim() : undefined;
+    if (item.agent === 'acp') {
+      if (typeof model.providerId !== 'string' || !model.providerId.trim()) return [];
+      return [[host, {
+        agent: 'acp' as const,
+        agentDeviceId: item.agentDeviceId,
+        model: { id: model.id, providerId: model.providerId, effort: model.effort, fast: false as const },
+        ...(modelGroup ? { modelGroup } : {}),
+      }]];
+    }
+    if (!AGENTS.includes(item.agent as OrcaWorkerAgentKind)
+      || (model.providerId !== null && (typeof model.providerId !== 'string' || !model.providerId.trim()))) return [];
+    return [[host, {
+      agent: item.agent as OrcaWorkerAgentKind,
+      agentDeviceId: item.agentDeviceId,
+      model: { id: model.id, providerId: model.providerId, effort: model.effort, fast: (model.fast === 'ultrafast' ? 'ultrafast' : model.fast === true) },
+      ...(modelGroup ? { modelGroup } : {}),
+    }]];
   })) as Record<string, OrcaWorkerModelSelection>;
   return {
     ...(selections ? { modelSelectionByHost } : {}),
@@ -146,6 +203,8 @@ export interface OrcaWorkerSubmittedChoice {
   taskHostDeviceId?: string;
   /** null = 本次提交改用逐 Agent 默认，删除该 host 的旧完整路线；缺省 = 不改。 */
   selection?: OrcaWorkerModelSelection | null;
+  /** 非内置路线（插件引擎 / 自定义智能路由）只更新权限与完整路线，不覆盖旧版 lastAgent / agents 槽。 */
+  keepBuiltInPrefs?: boolean;
   followPermissionDefault?: boolean;
   model: { id: string; effort: string | null; fast: boolean | 'ultrafast' } | null;
 }
@@ -161,12 +220,14 @@ export function mergeOrcaWorkerChoice(
     if (submitted.selection) modelSelectionByHost[submitted.taskHostDeviceId] = submitted.selection;
     else delete modelSelectionByHost[submitted.taskHostDeviceId];
   }
+  const nonBuiltInSelection = submitted.keepBuiltInPrefs === true
+    || (!!submitted.selection && !isMobileWorkerBuiltInSelection(submitted.selection));
   return {
     ...previous,
     ...(modelSelectionByHost ? { modelSelectionByHost } : {}),
-    lastAgent: submitted.agent,
+    ...(nonBuiltInSelection ? {} : { lastAgent: submitted.agent }),
     workerPermissionMode: submitted.followPermissionDefault ? previous.workerPermissionMode : submitted.permissionMode,
-    agents: submitted.model
+    agents: !nonBuiltInSelection && submitted.model
       ? {
         ...previous.agents,
         [submitted.agent]: {

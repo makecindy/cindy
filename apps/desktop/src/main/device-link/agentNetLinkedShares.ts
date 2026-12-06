@@ -1711,7 +1711,7 @@ function mediaTargetFor(peer: string) {
     slot, grantId: verified.proof.id, binding: agentNetMediaBinding(slot) };
 }
 
-/** 读换过线路的分享发来的附件：只认本机登记过的分区或本机经主人签名授权的执行机分区，附件键本身不提供地址。 */
+/** 读换过线路的分享发来的附件：只认本机登记过的分区或本机经用户签名授权的执行机分区，附件键本身不提供地址。 */
 export function linkedProviderShareMediaClient(slot: string, networkId: string, caller?: string): AgentNetClient | null {
   try { return mediaClientFor(slot, networkId, caller); } catch { return null; }
 }
