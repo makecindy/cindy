@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "百度千帆 Token Plan",
+      "note": "显所登入百度账号之余额，未验模型密钥是否相符。退出 Cindy 则断。",
+      "connect": "连接千帆用量",
+      "disconnect": "断开千帆用量",
+      "tokensLine": "余 {{remaining}} / {{total}} Token"
+    },
     "bailianCodingConfirm": "确认系属账号",
     "bailianCodingNote": "请核所登百炼账号之 Coding Plan 为此连接所用。余量取自此次启用应用所系账号。",
     "stepFunPlan": {
@@ -2397,6 +2404,8 @@
         "failed": "远程 {{hostId}} 装 {{agent}} 未成：{{message}}。请至 规制 → 远方之机 → 展开 {{hostId}} 观完整日志。"
       },
       "hostKey": {
+        "firstCheck": "连线之前，请向服务器管理员或可信之源核验此指纹。",
+        "trustFingerprint": "信此指纹",
         "title": "SSH 主机密钥已变",
         "review": "核主机密钥",
         "explanation": "{{host}} 之身分密钥与 Cindy 所存之录不符。请先向服务器管理员核实新指纹，再更新信任之录。",
@@ -19608,6 +19617,12 @@
         "offline": "失联",
         "collapse": "收此设备",
         "expand": "展此设备"
+      },
+      "deviceView": {
+        "label": "陈列之式",
+        "list": "合为一列",
+        "devices": "分机而观",
+        "moreDevices": "余机"
       },
       "foldAll": {
         "collapseGroups": "尽收诸组",

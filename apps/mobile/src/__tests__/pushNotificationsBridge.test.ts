@@ -12,7 +12,9 @@ const state = vi.hoisted(() => ({
   enabled: true,
   uploads: [] as string[],
   reads: 0,
+  syncAttempts: [] as Array<string | undefined>,
   failNextSync: false,
+  failSyncAlways: false,
   tokenRead: undefined as { token: string } | undefined,
   readRotationEnabled: undefined as (() => Promise<boolean>) | undefined,
   failAfterNativeRead: false,
@@ -54,6 +56,7 @@ vi.mock('@/notifications/pushNotifications', () => ({
     return true;
   },
   syncPushRegistration: async (opts: { skipConfirmed?: boolean; deviceToken?: { type: 'ios'; data: string }; tokenRead?: { token: string } }) => {
+    state.syncAttempts.push(opts.deviceToken?.data);
     if (opts.skipConfirmed && state.confirmed) return 'registered';
     if (state.failNextSync) {
       state.confirmed = false;
@@ -74,6 +77,10 @@ vi.mock('@/notifications/pushNotifications', () => ({
       if (finishRead) await finishRead;
       if (state.failAfterNativeRead) throw new Error('temporarily offline');
     }
+    if (state.failSyncAlways) {
+      state.confirmed = false;
+      throw new Error('temporarily offline');
+    }
     state.confirmed = true;
     state.uploads.push(token.data);
     return 'registered';
@@ -84,6 +91,7 @@ const roots: ReturnType<typeof createRoot>[] = [];
 afterEach(async () => {
   await act(async () => { for (const root of roots) root.unmount(); });
   roots.length = 0; state.uploads = []; state.reads = 0; state.failNextSync = false; state.enabled = true; state.confirmed = false;
+  state.syncAttempts = []; state.failSyncAlways = false;
   state.nativeToken = 'initial-token'; state.unregisterAttempts = 0; state.pendingUnregister = false;
   state.tokenRead = undefined; state.readRotationEnabled = undefined; state.failAfterNativeRead = false;
   state.finishNativeRead = undefined;
@@ -125,6 +133,27 @@ it('keeps the native read marker when the echoed callback waits on preferences p
   expect(state.uploads).toEqual([]);
   await act(async () => { state.listener?.({ type: 'ios', data: 'rotated-token' }); });
   expect(state.uploads).toEqual(['rotated-token']);
+});
+
+// Unit regression: iOS reports the current token on every native read. A failed
+// registration must keep its dedupe marker so repeated reads of the same token
+// do not each start another network request. Foreground/profile recovery still
+// retries through reconcile(), and a rotated token carries a new value.
+it('does not retry the same failed native token event', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const root = createRoot(document.createElement('div')); roots.push(root);
+  state.failSyncAlways = true;
+  await act(async () => { root.render(createElement(PushNotificationsBridge)); });
+  expect(state.syncAttempts).toEqual([undefined, 'initial-token']);
+  // A new token bypasses the echo fence and reaches the failing registration
+  // inside the token listener, which is the path that must keep its marker.
+  await act(async () => { state.listener?.({ type: 'ios', data: 'external-token' }); });
+  expect(state.syncAttempts).toEqual([undefined, 'initial-token', 'external-token']);
+  for (let event = 0; event < 3; event++) {
+    await act(async () => { state.listener?.({ type: 'ios', data: 'external-token' }); });
+  }
+  expect(state.syncAttempts).toEqual([undefined, 'initial-token', 'external-token']);
+  expect(state.uploads).toEqual([]);
 });
 
 // Unit regression: refreshing the same signed-in profile must not re-upload

@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "바이두 첸판 Token Plan",
+      "note": "로그인한 바이두 계정의 남은 할당량을 표시합니다. 모델 키와의 일치 여부는 확인하지 않습니다. Cindy를 닫으면 연결이 종료됩니다.",
+      "connect": "첸판 할당량 연결",
+      "disconnect": "첸판 할당량 연결 해제",
+      "tokensLine": "토큰 {{remaining}} / {{total}}개 남음"
+    },
     "bailianCodingConfirm": "계정 연결 확인",
     "bailianCodingNote": "이 연결에서 로그인한 Bailian 계정의 Coding Plan을 사용하는지 확인하세요. 남은 할당량은 이번 세션에 연결한 계정의 정보입니다.",
     "stepFunPlan": {
@@ -2397,6 +2404,8 @@
         "failed": "{{hostId}}에 {{agent}} 설치 실패: {{message}}. 설정 → 원격 머신 → {{hostId}}을(를) 펼쳐 전체 로그를 확인하세요."
       },
       "hostKey": {
+        "firstCheck": "연결하기 전에 서버 관리자 또는 다른 신뢰할 수 있는 출처에서 이 지문을 확인하세요.",
+        "trustFingerprint": "지문 신뢰",
         "title": "SSH 호스트 키가 변경됨",
         "review": "호스트 키 확인",
         "explanation": "{{host}}의 호스트 키가 Cindy에 저장된 키와 일치하지 않습니다. 신뢰할 키를 업데이트하기 전에 서버 관리자에게 새 지문을 확인하세요.",
@@ -19608,6 +19617,12 @@
         "offline": "오프라인",
         "collapse": "이 기기 접기",
         "expand": "이 기기 펼치기"
+      },
+      "deviceView": {
+        "label": "리스트 표시 방식",
+        "list": "하나의 리스트",
+        "devices": "기기별로 보기",
+        "moreDevices": "기기 더 보기"
       },
       "foldAll": {
         "collapseGroups": "모든 그룹 접기",

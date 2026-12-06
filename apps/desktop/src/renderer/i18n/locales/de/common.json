@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "Baidu Qianfan Token Plan",
+      "note": "Zeigt das Kontingent des angemeldeten Baidu-Kontos an. Die Übereinstimmung mit dem Modellschlüssel wird nicht geprüft. Die Verbindung endet beim Schließen von Cindy.",
+      "connect": "Qianfan-Kontingent verbinden",
+      "disconnect": "Qianfan-Kontingent trennen",
+      "tokensLine": "{{remaining}} von {{total}} Token übrig"
+    },
     "bailianCodingConfirm": "Kontoverknüpfung bestätigen",
     "bailianCodingNote": "Bestätige, dass diese Verbindung den Coding Plan des angemeldeten Bailian-Kontos nutzt. Das Kontingent stammt aus dem für diese Sitzung verknüpften Konto.",
     "stepFunPlan": {
@@ -2435,6 +2442,8 @@
         "failed": "{{agent}} konnte auf {{hostId}} nicht installiert werden: {{message}}. Öffne Einstellungen → Remote → klappe {{hostId}} auf, um das vollständige Protokoll anzuzeigen."
       },
       "hostKey": {
+        "firstCheck": "Gleiche diesen Fingerabdruck vor dem Verbinden mit dem Serveradministrator oder einer anderen vertrauenswürdigen Quelle ab.",
+        "trustFingerprint": "Fingerabdruck vertrauen",
         "title": "SSH-Hostschlüssel geändert",
         "review": "Host-Schlüssel prüfen",
         "explanation": "Der Identitätsschlüssel für {{host}} stimmt nicht mehr mit dem von Cindy gespeicherten Schlüssel überein. Überprüfe den neuen Fingerabdruck mit der Serveradministration, bevor du das Vertrauen aktualisierst.",
@@ -19711,6 +19720,12 @@
         "offline": "Offline",
         "collapse": "Dieses Gerät einklappen",
         "expand": "Dieses Gerät ausklappen"
+      },
+      "deviceView": {
+        "label": "Listenansicht",
+        "list": "Eine Liste",
+        "devices": "Nach Gerät",
+        "moreDevices": "Weitere Geräte"
       },
       "foldAll": {
         "collapseGroups": "Alle Gruppen einklappen",

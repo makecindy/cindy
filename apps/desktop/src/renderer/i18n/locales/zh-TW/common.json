@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "百度千帆 Token Plan",
+      "note": "顯示你登入的百度帳號的方案餘額，不核對模型金鑰是否屬於同一帳號。連線在退出 Cindy 後失效。",
+      "connect": "連接千帆用量",
+      "disconnect": "中斷千帆用量連線",
+      "tokensLine": "剩餘 {{remaining}} / {{total}} Token"
+    },
     "bailianCodingConfirm": "確認連結帳號",
     "bailianCodingNote": "請確認剛登入的百鍊帳號下的 Coding Plan 就是這個連線使用的方案。餘量來自你在本次應用程式工作階段連結的帳號。",
     "stepFunPlan": {
@@ -2397,6 +2404,8 @@
         "failed": "遠端 {{hostId}} 安裝 {{agent}} 失敗：{{message}}。請到 設定 → 遠端機器 → 展開 {{hostId}} 檢視完整日誌。"
       },
       "hostKey": {
+        "firstCheck": "連線前，請向伺服器管理員或透過其他可信來源核對此指紋。",
+        "trustFingerprint": "信任此指紋",
         "title": "SSH 主機金鑰已變更",
         "review": "核對主機金鑰",
         "explanation": "{{host}} 的身分金鑰與 Cindy 儲存的記錄不一致。請先向伺服器管理員核實新指紋，再更新信任記錄。",
@@ -19608,6 +19617,12 @@
         "offline": "離線",
         "collapse": "收起該裝置",
         "expand": "展開該裝置"
+      },
+      "deviceView": {
+        "label": "列表顯示方式",
+        "list": "單一列表",
+        "devices": "依裝置檢視",
+        "moreDevices": "更多裝置"
       },
       "foldAll": {
         "collapseGroups": "收起所有分組",
