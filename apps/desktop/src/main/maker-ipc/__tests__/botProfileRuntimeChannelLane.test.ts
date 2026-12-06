@@ -16,7 +16,7 @@ import { MemoryStorage, memoryScopeDirName, resolveMemoryScopeKey } from '@cindy
 import type { MakerSessionCreateOpts } from '../sessionRequest';
 import { BOT_IM_CHANNELS_VENDOR_KEY, type BotImChannel } from '../../../shared/botImConnection';
 
-const SOUL = '我是小满，主人的老搭档。\n\n说话简短直接，群里少说话。\n';
+const SOUL = '我是小满，你的老搭档。\n\n说话简短直接，群里少说话。\n';
 
 function seed(
   role: string,
@@ -253,7 +253,7 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
     expect(snapshot?.botId).toBe('bot');
     expect(opts.botRuntimeProfile?.botId).toBe('bot');
     const text = prompt(opts);
-    expect(text).toContain('我是小满，主人的老搭档。');
+    expect(text).toContain('我是小满，你的老搭档。');
     expect(text).toContain('说话简短直接，群里少说话。');
   });
 
@@ -389,8 +389,8 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
   });
 
   // 伙伴 V2:在自己 workspace 里干活时就是普通项目任务——不用伙伴记忆,只叠加身份;本机关联项目只读挂载。
-  // 能力选择不收窄任何一个 session(主人 2026-11-10:群聊、私聊都是 session,要么都支持要么都不支持),
-  // 只聊天的群照旧没有工具。依据:主人 2026-11-06 / 2026-11-10;第三轮审查 #1。unit,mock DB。
+  // 能力选择不收窄任何一个 session(用户 2026-11-10:群聊、私聊都是 session,要么都支持要么都不支持),
+  // 只聊天的群照旧没有工具。依据:用户 2026-11-06 / 2026-11-10;第三轮审查 #1。unit,mock DB。
   it('runs a V2 teammate in its workspace as an ordinary project task', async () => {
     const deps = {
       readProfileFolder: vi.fn(async () => ({ homeDir: '/bots/bot', systemPromptOverride: '' })),

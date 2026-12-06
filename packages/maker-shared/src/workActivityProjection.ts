@@ -18,9 +18,10 @@ import {
   type ToolUseDescriptor,
 } from './toolUseDescriptor';
 import type { HistoryWorkLine } from './historyWorkLines';
-import { shouldHideToolResult } from './messageNormalize';
+import { type AcpToolPresentation, shouldHideToolResult } from './messageNormalize';
 
 export interface WorkActivityMessageLike {
+  acp?: AcpToolPresentation;
   clientId: string;
   content: string;
   toolName?: string | null;
@@ -81,7 +82,7 @@ export function resolveWorkStepState(step: WorkStep, descriptor?: ToolUseDescrip
     const toolName = step.message.toolName ?? '';
     const result = step.toolResult;
     if (!result?.trim() || shouldHideToolResult(toolName, result)) return 'empty';
-    const tool = descriptor ?? describeToolUse(toolName, step.message.toolInput);
+    const tool = descriptor ?? describeToolUse(toolName, step.message.toolInput, step.message);
     return isToolResultFailureLike(tool, result) ? 'error' : 'completed';
   }
   if (step.hasError) return 'error';
@@ -194,9 +195,10 @@ function explorationForDescriptor(
   descriptor: ToolUseDescriptor,
   intentOverride: CommandIntent | undefined,
   allowCommandIntent: boolean,
+  location?: string | null,
 ): ExplorationActivity | undefined {
   if (descriptor.kind === 'file' && descriptor.action === 'read') {
-    const readKey = normalizeReadPath(descriptor.filePath, undefined);
+    const readKey = location ?? normalizeReadPath(descriptor.filePath, undefined);
     return { kind: 'read', ...(readKey ? { readKey } : {}) };
   }
   if (descriptor.kind === 'search') return { kind: 'search' };
@@ -218,7 +220,7 @@ function projectToolMessage<TMessage extends WorkActivityMessageLike>(
   isStreaming: boolean,
 ): ProjectedToolActivity<TMessage>[] {
   const input = (message.toolInput as Record<string, unknown> | null) ?? null;
-  const descriptor = describeToolUse(message.toolName ?? '', input);
+  const descriptor = describeToolUse(message.toolName ?? '', input, message);
   const rawActions = input?.commandActions;
   const structured = inspectStructuredCommandActions(rawActions);
   const intents = descriptor.kind === 'command'
@@ -251,7 +253,7 @@ function projectToolMessage<TMessage extends WorkActivityMessageLike>(
     message,
     ...(toolResult !== undefined ? { toolResult } : {}),
     status,
-    exploration: explorationForDescriptor(descriptor, undefined, commandProjectionIsComplete),
+    exploration: explorationForDescriptor(descriptor, undefined, commandProjectionIsComplete, message.acp?.path),
   }];
 }
 
@@ -573,7 +575,7 @@ export function summarizeTeammateWork<T extends WorkActivityMessageLike>(
     const message = activity.message;
     calls.add(message.clientId);
     running ||= activity.status === 'running';
-    const descriptor = describeToolUse(message.toolName ?? '', message.toolInput);
+    const descriptor = describeToolUse(message.toolName ?? '', message.toolInput, message);
     latestTool = descriptor.kind === 'command' && activity.intentOverride
       ? { ...descriptor, intent: activity.intentOverride } : descriptor;
     // Dispatch wrappers should identify the requested operation, not just
@@ -648,6 +650,7 @@ function beatLevelForDescriptor(descriptor: ToolUseDescriptor, intentOverride?: 
       return 4;
     case 'search':
     case 'web':
+    case 'wait':
       return 2;
     case 'command': {
       const action = (intentOverride ?? descriptor.intent)?.action;
@@ -677,7 +680,7 @@ function classifyWorkStep(step: WorkStep): ClassifiedWorkStep {
     };
   }
   if ('message' in step) {
-    const source = describeToolUse(step.message.toolName ?? '', step.message.toolInput);
+    const source = describeToolUse(step.message.toolName ?? '', step.message.toolInput, step.message);
     const descriptor = source.kind === 'command' && step.intentOverride
       ? { ...source, intent: step.intentOverride }
       : source;
@@ -729,7 +732,7 @@ export interface WorkPhaseSummary {
 
 function editedFilesOf(descriptor: ToolUseDescriptor): Array<{ path: string; fileName: string }> {
   if (descriptor.kind === 'file') {
-    return descriptor.action === 'read' ? [] : [{ path: descriptor.filePath, fileName: descriptor.fileName }];
+    return descriptor.action === 'read' || !descriptor.filePath ? [] : [{ path: descriptor.filePath, fileName: descriptor.fileName }];
   }
   if (descriptor.kind !== 'fileChange') return [];
   return descriptor.changes.map((change) => ({

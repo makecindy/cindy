@@ -151,7 +151,7 @@ export function useTelegramBot(): UseTelegramBotReturn {
       });
       const canonicalOwnerUserId = result.ownerUserId ?? '';
       setStatus(result.status);
-      // 只是超时: 保留刚填的主人 ID(token 本就不清), 用原输入直接重试, 不必重填。
+      // 只是超时: 保留刚填的绑定用户 ID(token 本就不清), 用原输入直接重试, 不必重填。
       if (!result.saveTimedOut) setOwnerUserIdState(canonicalOwnerUserId);
       setBotUsername(result.botUsername);
       cachedState = {

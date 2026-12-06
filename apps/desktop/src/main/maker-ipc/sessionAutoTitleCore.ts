@@ -1,7 +1,7 @@
 import type { AgentKind } from '@cindy/maker-core';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import type { CreatedTaskTitle } from './createdTaskTitles.js';
 
@@ -303,10 +303,16 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
   ): Promise<SessionAutoTitleResult> {
     const owner = getCurrentDbClientSnapshot();
     if (!owner) return Promise.resolve({ applied: false, done: false });
+    const ownerScope = activeOwnerScopeKey();
     const resolvedDeps = deps ?? ports.getDefaultDeps();
     return enqueuePerSession(owner, request.sessionId, async () => {
       const result = await runUnsynchronized(request, resolvedDeps, owner);
-      return isTitleOwnerCurrent(owner) ? result : { applied: false, done: false };
+      // A hold can begin after the conditional write has committed. Keep that
+      // receipt for the same owner, but never return it across an account boundary.
+      if (getCurrentDbClientSnapshot() !== owner || ownerScope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
+        return { applied: false, done: false };
+      }
+      return result.applied || ports.canWrite?.() !== false ? result : { applied: false, done: false };
     });
   }
 

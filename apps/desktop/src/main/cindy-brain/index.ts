@@ -173,6 +173,7 @@ import {
 } from '../scheduler-host/webhook/pluginEvents.js';
 import { setGitlabPluginTokenResolver } from '../git-context/gitlabTokenChain.js';
 import { glabCliTokenSource } from '../git-context/glabCliTokenSource.js';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import {
   app,
   BrowserWindow,
@@ -183,7 +184,6 @@ import {
   safeStorage,
   session as electronSession,
   shell,
-  powerMonitor,
   webContents as electronWebContents,
   type Session,
   type WebContents,
@@ -2997,6 +2997,7 @@ export const pluginDeviceSync = new PluginDeviceSync({
   keys: deviceSyncKeyStore,
   getGhost: findGhostForInstanceId,
   listGhosts: () => getGhostManager().list(),
+  log: { warn: (message, meta) => log.warn(message, meta) },
   deliver: async (ghost, message, isCurrent) => {
     if (!isCurrent()) return false;
     const scope = activeOwnerScopeKey();
@@ -7859,6 +7860,7 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
       readSecret: (ghostId, secretKey) => readGhostSecret(ghostId, secretKey),
       resolveSavedCredential: (ghostId, secretKey) => getGhostSavedCredentialManager().resolve(ghostId, secretKey),
       readGhCliToken: () => getSharedGhCliTokenSource().readToken(),
+      invalidateGhCliToken: () => getSharedGhCliTokenSource().invalidate(),
       readGithubAppToken,
       // source:'login-email' 凭证的值来源:现读登录态(切号/登出下一单即生效)。
       getLoginEmail: () => getAuthState().user?.email ?? null,
@@ -10937,8 +10939,8 @@ export function registerGhostIpc(): void {
     void getGhostBrowserExtensionSlot().dispose();
   });
   const suspendPluginApps = () => { void revokePluginAppServers().catch(() => log.warn('plugin page revocation on suspend failed')); };
-  powerMonitor.on('suspend', suspendPluginApps);
-  onQuit('plugin-ui', async () => { powerMonitor.removeListener('suspend', suspendPluginApps); await revokePluginAppServers(); }, 'async');
+  const stopSuspendPluginApps = onPowerMonitorEvent('suspend', suspendPluginApps);
+  onQuit('plugin-ui', async () => { stopSuspendPluginApps(); await revokePluginAppServers(); }, 'async');
   registerLibraryQuit(onQuit, () => librarySlotSingleton);
   onQuit('plugin-downloads', async () => {
     await pluginDownloads.stopAndWait();

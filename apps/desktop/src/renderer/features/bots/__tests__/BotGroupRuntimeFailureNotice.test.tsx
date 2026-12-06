@@ -20,7 +20,7 @@ describe('group failure notice', () => {
     const { container } = render(<BotGroupRuntimeFailureNotice name="A" code="RUNTIME_TIMEOUT" reason="unclaimed_timeout" />);
     expect(container.textContent).toContain('未能在等待期限内开始处理');
     expect(container.textContent).toContain('本次请求已结束');
-    expect(container.textContent).toContain('伙伴的主人');
+    expect(container.textContent).toContain('伙伴的所属成员');
     expect(container.textContent).toContain('网络是否连接');
     expect(container.textContent).not.toMatch(/已离线|已关机|其他可用模型/);
   });

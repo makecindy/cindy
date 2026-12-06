@@ -348,6 +348,244 @@ it("binds a conversation's smart route on creation and keeps the route's source 
   expect(bound).toBe('src:opus');
 });
 
+// 2026-12-06 微信插件智能路由故障回归：任务绑着智能路由但当前具体来源（例如某个分享源）不可用时，
+// tasks.send 之前对不含 modelGroup 的 resolvedConfig 做硬校验直接抛 ROUTE_UNAVAILABLE，
+// 导致请求永远进不了 sendToSessionInternal -> runDesktopModelGroupBeforeSend 完成自动切源。
+it('admits tasks.send via bound auto-switching smart route when the concrete source is unavailable', async () => {
+  const f = fixture();
+  const deadShare: PluginTaskRoute = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'share:dead-source',
+  };
+  const healthyShare: PluginTaskRoute = {
+    ...deadShare,
+    providerId: 'anthropic-sub-healthy',
+    agentDeviceId: 'share:healthy-source',
+  };
+  let boundGroup: string | undefined = 'src:opus';
+  let autoSwitch = true;
+  let healthyAvailable = true;
+  f.deps.readModelGroupId = () => boundGroup;
+  f.deps.isModelGroupAutoSwitchEnabled = () => autoSwitch;
+  f.deps.resolveRoute = vi.fn(async (_pluginId, route) => {
+    if (route?.modelGroup === 'src:opus' && healthyAvailable) {
+      return { ...healthyShare, modelGroup: 'src:opus' };
+    }
+    if (route?.agentDeviceId === 'share:dead-source') {
+      throw new PluginTaskError('ROUTE_UNAVAILABLE', '远程模型来源不可用');
+    }
+    return route ?? f.route;
+  });
+
+  const task = await f.create();
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: deadShare });
+
+  // autoSwitch 开启且智能路由内存在健康来源 -> 放行进入 dispatch（由发前智能路由切换）
+  const run = await f.service.send('p', {
+    taskId: task.taskId,
+    expectedRevision: task.revision,
+    requestKey: 'smart-fallback-ok',
+    text: 'hello',
+  });
+  expect(run.status).toBe('queued');
+  expect(f.deps.dispatch).toHaveBeenCalledTimes(1);
+  expect(f.deps.resolveRoute).toHaveBeenLastCalledWith('p', { ...deadShare, modelGroup: 'src:opus' }, undefined, 'switch');
+
+  // autoSwitch 关闭 -> 仍拒绝并报 ROUTE_UNAVAILABLE
+  autoSwitch = false;
+  await expect(f.service.send('p', {
+    taskId: task.taskId,
+    expectedRevision: task.revision,
+    requestKey: 'smart-fallback-off',
+    text: 'hello 2',
+  })).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
+
+  // 智能路由内全员不可用 -> 仍拒绝并报 ROUTE_UNAVAILABLE
+  autoSwitch = true;
+  healthyAvailable = false;
+  await expect(f.service.send('p', {
+    taskId: task.taskId,
+    expectedRevision: task.revision,
+    requestKey: 'smart-fallback-all-dead',
+    text: 'hello 3',
+  })).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
+
+  // 未绑定智能路由 -> 保持原拒绝行为
+  healthyAvailable = true;
+  boundGroup = undefined;
+  await expect(f.service.send('p', {
+    taskId: task.taskId,
+    expectedRevision: task.revision,
+    requestKey: 'smart-fallback-unbound',
+    text: 'hello 4',
+  })).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
+});
+
+it('accepts a smart-route pre-send switch within the same accepted route, and rejects detached or autoSwitch-off changes', async () => {
+  const f = fixture();
+  const deadShare: PluginTaskRoute = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'share:dead-source',
+  };
+  const healthyShare: PluginTaskRoute = {
+    ...deadShare,
+    providerId: 'anthropic-sub-healthy',
+    agentDeviceId: 'share:healthy-source',
+  };
+  let boundGroup: string | undefined = 'src:opus';
+  let autoSwitch = true;
+  f.deps.readModelGroupId = () => boundGroup;
+  f.deps.isModelGroupAutoSwitchEnabled = () => autoSwitch;
+  f.deps.resolveRoute = vi.fn(async (_pluginId, route) => {
+    if (route?.modelGroup === 'src:opus') return { ...healthyShare, modelGroup: 'src:opus' };
+    if (route?.agentDeviceId === 'share:dead-source') {
+      throw new PluginTaskError('ROUTE_UNAVAILABLE', '远程模型来源不可用');
+    }
+    return route ?? healthyShare;
+  });
+
+  const task = await f.service.create('p', { requestKey: 'accept-smart', title: 'Chat' });
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: deadShare });
+
+  // 1. tasks.send admits via bound auto-switching smart route and strips internal acceptedModelGroup from public return
+  const run = await f.service.send('p', {
+    taskId: task.taskId,
+    expectedRevision: task.revision,
+    requestKey: 'accept-smart-1',
+    text: 'hello',
+  });
+  expect('acceptedModelGroup' in run).toBe(false);
+
+  // Pre-send smart routing switches the concrete route in DB while keeping the exact same bound smart route
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: healthyShare, revision: task.revision + 1 });
+  f.deps.inspect = vi.fn(async () => ({ pending: [], execution: f.execution }));
+  await expect(
+    f.service.accept(task.taskId, { clientId: run.inputMessageId }, f.execution),
+  ).resolves.toBeUndefined();
+  const accepted = await f.service.getRun('p', run.runId);
+  expect(accepted.status).toBe('running');
+  expect(accepted.acceptedConfig).toEqual(healthyShare);
+  expect('acceptedModelGroup' in accepted).toBe(false);
+
+  // 2. If the task is detached from the smart route before dispatch, accept() still rejects
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: deadShare, revision: task.revision + 2 });
+  const run2 = await f.service.send('p', {
+    taskId: task.taskId,
+    expectedRevision: task.revision + 2,
+    requestKey: 'accept-smart-2',
+    text: 'hello 2',
+  });
+  boundGroup = undefined;
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: healthyShare, revision: task.revision + 3 });
+  await expect(
+    f.service.accept(task.taskId, { clientId: run2.inputMessageId }, f.execution),
+  ).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE', message: 'Accepted route changed before dispatch' });
+
+  // 3. If autoSwitch is turned off before dispatch, accept() rejects the route change
+  boundGroup = 'src:opus';
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: deadShare, revision: task.revision + 4 });
+  const run3 = await f.service.send('p', {
+    taskId: task.taskId,
+    expectedRevision: task.revision + 4,
+    requestKey: 'accept-smart-3',
+    text: 'hello 3',
+  });
+  autoSwitch = false;
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: healthyShare, revision: task.revision + 5 });
+  await expect(
+    f.service.accept(task.taskId, { clientId: run3.inputMessageId }, f.execution),
+  ).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE', message: 'Accepted route changed before dispatch' });
+});
+
+it('preserves shared IM project smart route binding on create and followImProject, and re-picks if permission update hits ROUTE_UNAVAILABLE', async () => {
+  const f = fixture();
+  const deadShare: PluginTaskRoute = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'share:dead-source',
+  };
+  const healthyShare: PluginTaskRoute = {
+    ...deadShare,
+    providerId: 'anthropic-sub-healthy',
+    agentDeviceId: 'share:healthy-source',
+  };
+  let projectPermission: 'ask' | 'auto' = 'auto';
+  let projectPicked: PluginTaskRoute = deadShare;
+  f.deps.resolveImProject = vi.fn(async (_pluginId, _project, selectedRoute) => ({
+    label: 'Chat',
+    permissionMode: projectPermission,
+    matches: () => true,
+    assertCurrent: () => {},
+    route: selectedRoute ?? { ...projectPicked, modelGroup: 'src:project-opus' },
+  }));
+
+  const task = await f.service.create('p', { requestKey: 'proj-smart', title: 'Chat', imProject: 'chat' });
+  expect(f.deps.createSession).toHaveBeenLastCalledWith(
+    'p',
+    task.taskId,
+    'Chat',
+    deadShare,
+    undefined,
+    { ...deadShare, modelGroup: 'src:project-opus' },
+    expect.any(Function),
+    undefined,
+    undefined,
+    expect.anything(),
+    'auto',
+  );
+
+  let bound: string | undefined = 'src:project-opus';
+  f.deps.readModelGroupId = () => bound;
+  Object.assign(f.tasks.get(task.taskId)!, { resolvedConfig: deadShare, permissionMode: 'auto' });
+  projectPicked = healthyShare;
+  const setModel = vi.fn(async (id: string, selected: PluginTaskRoute, _assertCurrent: () => Promise<void>, perm?: string) => {
+    if (selected.agentDeviceId === 'share:dead-source') {
+      throw new PluginTaskError('ROUTE_UNAVAILABLE', 'dead share');
+    }
+    const { modelGroup, ...concrete } = selected;
+    Object.assign(f.tasks.get(id)!, {
+      resolvedConfig: concrete,
+      ...(perm ? { permissionMode: perm } : {}),
+      revision: f.tasks.get(id)!.revision + 1,
+    });
+    bound = modelGroup;
+    return { status: 'applied' };
+  });
+  f.deps.setModel = setModel as PluginTaskServiceDeps['setModel'];
+
+  // 权限未变且仍在同一个项目智能路由下：保持原来源不变，不解绑 modelGroup
+  await expect(f.service.followImProject('p', {
+    taskId: task.taskId,
+    expectedRevision: f.tasks.get(task.taskId)!.revision,
+    imProject: 'chat',
+  })).resolves.toMatchObject({ status: 'unchanged' });
+  expect(setModel).not.toHaveBeenCalled();
+  expect(bound).toBe('src:project-opus');
+
+  // 权限变化触发 setModel 且旧来源报 ROUTE_UNAVAILABLE：自动切到项目智能路由的新健康来源并保留绑定
+  projectPermission = 'ask';
+  await expect(f.service.followImProject('p', {
+    taskId: task.taskId,
+    expectedRevision: f.tasks.get(task.taskId)!.revision,
+    imProject: 'chat',
+  })).resolves.toMatchObject({
+    status: 'applied',
+    task: { resolvedConfig: healthyShare, permissionMode: 'ask' },
+  });
+  expect(bound).toBe('src:project-opus');
+});
+
 // PR #9155 P1: a cold/offline remote read held the shared receipt queue, so
 // even another plugin's already running task could not stop. Existing lifecycle
 // tests did not suspend admission while cancelling. Production service, unit.
@@ -2879,9 +3117,10 @@ it.each([
         beginAgentSwitchOperation: () => () => {}, sessionNavigationVersionRef: { current: 1 },
         resolveModelGroup: async () => result, setDetachedBindingKey: () => {},
         toast: { success: () => {}, warning: () => {} }, pluginEngineSwitchSelectRef: { current: writeModel },
-        isPluginEngineEffort: () => true,
+        isPluginEngineEffort: () => true, uiLocale: 'en', modelGroupSwitchLocationName: (id: string) => id,
+        modelGroupSwitchFailedText: () => 'failed', modelGroupSwitchUnavailableText: () => 'unavailable',
         stageSessionModelGroup: async (id: string, selection: unknown, deferSelection: unknown) =>
-          (await handlers.bindSession({ sessionId: id, selection, deferSelection }))?.deferred === true,
+          ({ staged: (await handlers.bindSession({ sessionId: id, selection, deferSelection }))?.deferred === true }),
         bindModelGroupSession: async (id: string, selection: unknown, picked: typeof result, opts: object) =>
           handlers.bindSession({ sessionId: id, selection, route: picked.route, ...opts }),
       });

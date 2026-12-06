@@ -188,6 +188,27 @@ vi.mock('@/components/ErrorNotice', async () => {
   };
 });
 
+vi.mock('@/scheduler/AutomationModelPickerSheet', async () => {
+  const { createElement } = await import('react');
+  return {
+    automationDraftModelLabel: (draft: { model?: string; modelGroup?: string | null; targetSessionId?: string }, t: (k: string) => string) =>
+      draft.modelGroup || draft.model || (draft.targetSessionId ? t('models.unified.followTask') : t('models.unified.followDefault')),
+    AutomationModelPickerSheet: ({ visible, onChange, onClose }: {
+      visible: boolean;
+      onChange(patch: Record<string, unknown>): void;
+      onClose(): void;
+    }) => (visible
+      ? createElement('button', {
+          'data-testid': 'automations.form.modelSheet.pickSample',
+          onClick: () => {
+            onChange({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high', fastMode: false, modelGroup: null });
+            onClose();
+          },
+        }, 'Pick GPT-5.5')
+      : null),
+  };
+});
+
 vi.mock('@/components/MobilePrimitives', async () => {
   const { createElement } = await import('react');
   return {

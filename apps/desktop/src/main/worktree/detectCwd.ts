@@ -9,20 +9,26 @@ import {
   statWorkingDirectory,
 } from '../workdir-probe-host/index.js';
 import { getGitAvailableEpoch } from './gitAvailabilityState.js';
+import { currentPathEnv, isPathEnvCwdIndependent } from './existingDirectory.js';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec.js';
+
+export { isPathEnvCwdIndependent };
 import { gitPathOutput } from './gitPathOutput.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import type { DetectCwdResp } from './types.js';
 
-const scheduledDetectCwd = createCwdProbeScheduler(detectCwdOnce);
-type DetectCwdOptions = Pick<GitExecOpts, 'repairSafeDirectory'>;
+const scheduledDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+  detectCwdOnce(cwd, { ...opts, signal }));
+type DetectCwdOptions = Pick<GitExecOpts, 'repairSafeDirectory' | 'signal' | 'timeoutMs' | 'deadlineAtMs'>;
 // Read-only callers must never borrow a pending probe that can change global trust.
-const scheduledReadOnlyDetectCwd = createCwdProbeScheduler((cwd) => detectCwdOnce(cwd, { repairSafeDirectory: false }));
+const scheduledReadOnlyDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+  detectCwdOnce(cwd, { ...opts, repairSafeDirectory: false, signal }));
 export function detectCwd(cwd: string, opts?: DetectCwdOptions): Promise<DetectCwdResp> {
   // Automatic snapshots own cancellation. Never lend their abortable probe to
   // an unrelated UI request (or borrow an unabortable pending UI probe).
   if (currentOperationBudget()) return operationWait(detectCwdOnce(cwd, opts));
-  return opts?.repairSafeDirectory === false ? scheduledReadOnlyDetectCwd(cwd) : scheduledDetectCwd(cwd);
+  const scheduled = opts?.repairSafeDirectory === false ? scheduledReadOnlyDetectCwd : scheduledDetectCwd;
+  return scheduled(cwd, opts?.signal, opts);
 }
 
 // Share the work budget across realpath and every Git query. Git's additional
@@ -46,43 +52,6 @@ interface GitUnavailableCacheEntry {
 let gitAvailabilityGeneration = 0;
 let consecutiveGitUnavailableCount = 0;
 let gitUnavailableCache: GitUnavailableCacheEntry | null = null;
-
-function currentPathEnv(): string {
-  return process.platform === 'win32'
-    ? (process.env.PATH ?? process.env.Path ?? '')
-    : (process.env.PATH ?? '');
-}
-
-/**
- * Whether `PATH` resolves `git` identically regardless of child `cwd`.
- *
- * - POSIX `execvp`: empty segments (`""`, leading/trailing/double `:`) and any
- *   non-`/` segment resolve relative to `cwd`.
- * - Windows `libuv` `search_path`: skips empty `;` segments (trailing `;` is
- *   common on Windows), while relative segments (`.`, `.\bin`), drive-relative
- *   segments (`\bin`, `C:bin`), or quoted empty/relative segments depend on
- *   `cwd` or its drive. Only drive-rooted and UNC entries are cwd-independent.
- */
-export function isPathEnvCwdIndependent(
-  pathEnv: string,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  if (!pathEnv) return false;
-  if (platform === 'win32') {
-    let hasAbsoluteEntry = false;
-    for (const rawSegment of pathEnv.split(';')) {
-      if (rawSegment === '') continue;
-      const unquoted = rawSegment.replace(/"/g, '');
-      if (unquoted.length === 0) return false;
-      const isDriveRooted = /^[a-zA-Z]:[\\/]/.test(unquoted);
-      const isUncRooted = /^\\\\[^\\/]+[\\/][^\\/]+/.test(unquoted);
-      if (!isDriveRooted && !isUncRooted) return false;
-      hasAbsoluteEntry = true;
-    }
-    return hasAbsoluteEntry;
-  }
-  return pathEnv.split(':').every((segment) => segment.length > 0 && segment.startsWith('/'));
-}
 
 function makeGitUnavailableResp(): DetectCwdResp {
   return {
@@ -558,7 +527,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
   // First miss logs at info; subsequent TTL re-probes while still missing stay silent.
   const spawnEnoentDiagnosticLevel =
     consecutiveGitUnavailableCount > 0 ? 'silent' : 'info';
-  const deadline = performance.now() + CWD_PROBE_TIMEOUT_MS;
+  const deadline = Math.min(performance.now() + CWD_PROBE_TIMEOUT_MS, opts?.deadlineAtMs ?? Number.POSITIVE_INFINITY);
   const probeGit = async (args: readonly string[], dir?: string) => {
     currentOperationBudget()?.check();
     const timeoutMs = Math.ceil(deadline - performance.now());

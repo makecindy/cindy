@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "5920c4ff-4e71-4995-bb7d-a4cbe5675a2a",
-  "prevId": "fd5c21da-eda0-42fa-ba33-608c105c4d68",
+  "id": "711257e8-fea1-43af-9270-167b6daed165",
+  "prevId": "5c691448-11b2-4fe0-a043-adbf9d5b79dc",
   "tables": {
     "account_usage_snapshots": {
       "name": "account_usage_snapshots",
@@ -4822,106 +4822,6 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "schedule_resident_leases": {
-      "name": "schedule_resident_leases",
-      "columns": {
-        "schedule_id": {
-          "name": "schedule_id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "generation": {
-          "name": "generation",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        },
-        "state": {
-          "name": "state",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'stopped'"
-        },
-        "pid": {
-          "name": "pid",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "started_at": {
-          "name": "started_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "last_active_at": {
-          "name": "last_active_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        },
-        "restart_count": {
-          "name": "restart_count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        },
-        "restart_timestamps": {
-          "name": "restart_timestamps",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'[]'"
-        },
-        "last_error": {
-          "name": "last_error",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "schedule_resident_leases_schedule_id_schedules_id_fk": {
-          "name": "schedule_resident_leases_schedule_id_schedules_id_fk",
-          "tableFrom": "schedule_resident_leases",
-          "tableTo": "schedules",
-          "columnsFrom": [
-            "schedule_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
     "schedule_runs": {
       "name": "schedule_runs",
       "columns": {
@@ -5297,21 +5197,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "lifecycle": {
-          "name": "lifecycle",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'oneshot'"
-        },
-        "resident_config": {
-          "name": "resident_config",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "webhook_trigger": {
           "name": "webhook_trigger",
           "type": "text",
@@ -5546,6 +5431,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "group_delivery": {
+          "name": "group_delivery",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "skip_log_session_id": {
           "name": "skip_log_session_id",
           "type": "text",
@@ -5631,6 +5523,21 @@
         "expire_at": {
           "name": "expire_at",
           "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "lifecycle": {
+          "name": "lifecycle",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'oneshot'"
+        },
+        "resident_config": {
+          "name": "resident_config",
+          "type": "text",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

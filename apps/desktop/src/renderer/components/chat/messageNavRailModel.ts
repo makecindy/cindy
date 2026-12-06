@@ -202,7 +202,7 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
       const orca = parseOrcaCommunicationContent(m.content);
       const fromHookChannel = Boolean(m.hookSource) && isHookSchedulerOrigin(m.automationOrigin);
       // 群请求 / 话题插话照聊天署名写发言人：队友点名 Cindy 时同样带 groupRequest
-      // （chatServer 只给主人原话加核实戳），渲染侧没有可靠的本人标记。
+      // （chatServer 只给用户原话加核实戳），渲染侧没有可靠的本人标记。
       const isOwn = !orca && !m.sourcePlugin && !m.sharedAuthorName
         && (!m.automationOrigin || fromHookChannel) && isOwnImSender(m.hookSource?.origin);
       let preview = promptPreviewLine(resolveUserDisplayText(m, orca), isOwn);
