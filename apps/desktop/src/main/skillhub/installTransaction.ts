@@ -16,6 +16,10 @@ import { installIdentity, missing } from './installStage.js';
 import { isStandaloneSkillPath } from './localSkillTarget.js';
 import { registryService, type StoredInstall } from './registry/index.js';
 import { acquireSharedSkillMutationLease, isSkillMutationToken, type SkillMutationRelease } from './sharedMutationLease.js';
+import {
+  inspectLearnLegacyInstall, settleLearnLegacyInstall, stageLearnLegacyInstall, validLearnLegacyInstall,
+  type LearnLegacyInstall,
+} from './learnLegacyInstall.js';
 
 const log = createLogger('skillhub:install-transaction');
 
@@ -27,10 +31,11 @@ export interface InstallTransactionGuard {
   beforeSwitch(): void;
   original: string | null;
   registryAlternates?: readonly string[];
+  beforeRegistryPrepare?(): Promise<void>;
 }
 
 interface InstallReceipt {
-  version: 1;
+  version: 1 | 2;
   owner: string;
   token: string;
   name: string;
@@ -43,6 +48,7 @@ interface InstallReceipt {
   cloudUserId?: string;
   done?: true;
   skipBackup: boolean;
+  legacyLearn?: LearnLegacyInstall;
 }
 
 function journalRoot() {
@@ -83,13 +89,15 @@ function readReceipt(token: string): InstallReceipt | null {
       const receipt = JSON.parse(bytes.toString()) as InstallReceipt;
       const basename = path.basename(receipt.target);
       const targetName = process.platform === 'win32' ? basename.toLowerCase() : basename;
-      if (receipt.version !== 1 || receipt.token !== token || !receipt.owner
+      if ((receipt.version !== 1 && receipt.version !== 2) || receipt.token !== token || !receipt.owner
         || !isValidImportSkillName(receipt.name) || !path.isAbsolute(receipt.target)
         || !isStandaloneSkillPath(receipt.target) || targetName !== receipt.name
         || typeof receipt.parent !== 'string' || typeof receipt.skipBackup !== 'boolean'
         || (receipt.original !== null && typeof receipt.original !== 'string')
         || (receipt.staged !== null && typeof receipt.staged !== 'string')
         || (receipt.entry && !receipt.staged)
+        || (receipt.version === 1 && receipt.legacyLearn !== undefined)
+        || (receipt.version === 2 && !validLearnLegacyInstall(receipt.legacyLearn, receipt.target, receipt.name))
         || (receipt.registryPath !== undefined && (!receipt.entry || typeof receipt.registryPath !== 'string'
           || !path.isAbsolute(receipt.registryPath) || !isStandaloneSkillPath(receipt.registryPath)
           || (process.platform === 'win32' ? path.basename(receipt.registryPath).toLowerCase() : path.basename(receipt.registryPath)) !== receipt.name))) {
@@ -183,10 +191,14 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
       if (recovering && (error as NodeJS.ErrnoException)?.code === 'EBUSY') throw error;
     }
     checkTarget();
+    if (receipt.legacyLearn) {
+      backupPath = settleLearnLegacyInstall(receipt.legacyLearn, target, name, token, receipt.owner, true, checkTarget);
+    }
     if (atBackup && installIdentity(backup, true) !== atBackup) throw new Error('Previous Skill changed');
     if (atBackup && receipt.skipBackup) fs.rmSync(backup, { recursive: true });
     else if (atBackup) {
-      backupPath = backup;
+      const previousBackup = backupPath;
+      backupPath ??= backup;
       // Keep the prior Skill on its original volume if the profile is on a different volume.
       const dest = path.join(getUserDataDir(), 'skillhub', 'backups', name, token);
       try {
@@ -198,12 +210,13 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
         if (installIdentity(dest, true) || installIdentity(backup, true) !== original) throw new Error('Backup path changed');
         verify();
         renameSyncWithRetry(backup, dest, true);
-        backupPath = dest;
+        backupPath = previousBackup ?? dest;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
       }
     }
   } else {
+    if (receipt.legacyLearn) settleLearnLegacyInstall(receipt.legacyLearn, target, name, token, receipt.owner, false, verify);
     if (original && !atBackup && atTarget !== original) throw new Error('Previous Skill is missing');
     const preserveReplacement = (from: string) => {
       const conflict = path.join(path.dirname(target), '.xdt-install-conflict-' + token);
@@ -241,8 +254,9 @@ export async function runInstallTransaction(
   target: string,
   materialize: (stage: string, check: () => void) => Promise<void>,
   metadata: (folderHash: string, previous?: StoredInstall) => StoredInstall,
-  { name, skipBackup = false, cloudUserId, onCommit }: {
+  { name, skipBackup = false, cloudUserId, onCommit, preserveLearnLegacy = false }: {
     name: string; skipBackup?: boolean; cloudUserId?: string; onCommit?: () => void;
+    preserveLearnLegacy?: boolean;
   },
 ): Promise<string | undefined> {
   guard.check();
@@ -251,8 +265,10 @@ export async function runInstallTransaction(
   if (!parent || installIdentity(target, true) !== guard.original) {
     throwIpcError('PRECONDITION_FAILED', 'Skill destination changed; refresh and retry');
   }
-  const receipt: InstallReceipt = { version: 1, token: randomUUID(), owner: guard.ownerId, name, target, parent,
-    original: guard.original, staged: null, skipBackup, cloudUserId };
+  const legacyLearn = preserveLearnLegacy ? inspectLearnLegacyInstall(target, name) : undefined;
+  // Old launchers refuse version 2 instead of completing a recovery that overlooks legacy backups.
+  const receipt: InstallReceipt = { version: legacyLearn ? 2 : 1, token: randomUUID(), owner: guard.ownerId, name, target, parent,
+    original: guard.original, staged: null, skipBackup, cloudUserId, ...(legacyLearn ? { legacyLearn } : {}) };
   const { stage, backup } = receiptPaths(receipt);
   const check = () => { guard.check(); requireParent(receipt); };
   try {
@@ -282,6 +298,7 @@ export async function runInstallTransaction(
       if (installIdentity(target, true) !== receipt.original || installIdentity(backup, true)) {
         throwIpcError('PRECONDITION_FAILED', 'Skill destination changed; refresh and retry');
       }
+      if (legacyLearn) stageLearnLegacyInstall(legacyLearn, target, name, receipt.token, receipt.owner, checkStage);
       if (receipt.original) {
         renameSyncWithRetry(target, backup, true);
         checkStage();
@@ -296,7 +313,7 @@ export async function runInstallTransaction(
       receipt.entry = entry;
       onCommit?.();
       return entry;
-    }, guard.registryAlternates).then(() => settle(receipt, lease, guard.settle, guard.check));
+    }, guard.registryAlternates, guard.beforeRegistryPrepare).then(() => settle(receipt, lease, guard.settle, guard.check));
     return backupPath;
   } catch (error) {
     // The durable receipt decides rollback vs. roll-forward. An old owner or held

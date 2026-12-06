@@ -348,7 +348,10 @@ export function createTurnExecutor(deps) {
         && (!turn.assertMarkerCurrent || !deps.isProfileHeld?.())) {
         try {
           if (turn.assertMarkerCurrent) await markExclusiveTurnEnded(sessionId, turn);
-          else await deps.markEnded?.(sessionId, turn.endedAt);
+          else {
+            await deps.markEnded?.(sessionId, turn.endedAt);
+            turn.endDurable = Boolean(deps.markEnded);
+          }
         }
         catch (failure) {
           if (!turn.assertMarkerCurrent || (!deps.isProfileHeld?.() && deps.isCurrent() && !deps.isStoppingRuntime())) {
@@ -384,6 +387,9 @@ export function createTurnExecutor(deps) {
           turn.terminalHandedOver === true, groupTerminal);
       }
     });
+    if (turn.confirmExclusiveDrain) {
+      void turn.settlement.then(turn.confirmExclusiveDrain, turn.confirmExclusiveDrain);
+    }
     return turn.settlement;
   }
 
@@ -652,6 +658,9 @@ export function createTurnExecutor(deps) {
     // Plan change is saved for.
     const ownerDb = deps.getOwner?.() ?? null;
     const unsubscribe = session.onEvent(event => {
+      const learnTurn = turns.get(sessionId);
+      if (learnTurn?.exclusiveKind === 'Learn' && learnTurn.running && learnTurn.exclusiveReservation
+        && event.turnScope !== 'background' && event.sessionInstanceId !== session.instanceId) return;
       // As the desktop's emitWiredSessionEvent: a Plan mode the runtime changed itself is saved (behind
       // the task's permission queue, only while the owner, this binding and the runtime's value hold), in
       // or out of a turn, and is not delivered as a turn event.
@@ -1580,10 +1589,11 @@ export function createTurnExecutor(deps) {
         throw new Error(`${kind} turn reservation is no longer current`);
       }
       turn.generation = generation;
-      const { reservation, confirm } = createExclusiveTurnReceipt(session, () => turn.generation);
+      const { reservation, confirm, confirmDrained } = createExclusiveTurnReceipt(session, () => turn.generation);
       turn.exclusiveReservation = reservation;
       turn.observeExclusiveEvent = observe;
       turn.confirmExclusiveSettlement = confirm;
+      turn.confirmExclusiveDrain = confirmDrained;
       return reservation;
     },
     pendingExclusiveSettlement(id) {
@@ -1767,10 +1777,10 @@ export function createTurnExecutor(deps) {
       void finish(id, turn);
       return false;
     },
-    async abort(id, exclusiveReservation) {
+    async abort(id, exclusiveReservation, allowProfileHold = false) {
       const turn = turns.get(id);
       const ownsExclusiveTurn = () => turns.get(id) === turn && turn?.exclusiveReservation === exclusiveReservation
-        && turn.running && !turn.terminal && deps.isCurrent() && !deps.isProfileHeld?.()
+        && turn.running && !turn.terminal && deps.isCurrent() && (allowProfileHold || !deps.isProfileHeld?.())
         && deps.getMaker()?.getSession(id) === exclusiveReservation.session
         && exclusiveReservation.session.getTurnGeneration?.() === exclusiveReservation.generation;
       if (exclusiveReservation && (!ownsExclusiveTurn() || turn.abortRequested)) return;
@@ -1794,6 +1804,15 @@ export function createTurnExecutor(deps) {
       // A failed abort throws above and retains the active boundary/listener.
       // A real maker-core Session can settle abort before the provider is idle.
       if (turn && session?.isTurnRunning?.() !== true) await finish(id, turn);
+    },
+    async learnRevisionSettled(session, event) {
+      // The controller may receive the terminal before the executor's listener.
+      await Promise.resolve();
+      const turn = turns.get(session.id);
+      if (!turn || turn.session !== session || event.sessionInstanceId !== session.instanceId
+        || event.sessionTurnGeneration !== turn.generation || !turn.settlement) return false;
+      await turn.settlement;
+      return turns.get(session.id) === turn && turn.endDurable === true && deps.isCurrent();
     },
     whenTurnErrorPersisted(id, persistId) {
       return histories.get(id)?.whenTurnErrorPersisted(id, persistId) ?? Promise.resolve();

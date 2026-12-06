@@ -834,6 +834,14 @@ export function createInputQueue(deps) {
       goalInputBlocked: exclusiveTurnBlocked,
       withGoalTurn: (id, signal, assertAuthority, dispatch) =>
         withExclusiveTurn(id, signal, assertAuthority, dispatch, 'Goal'),
+      withLearnTurn: (id, signal, assertAuthority, dispatch) =>
+        withExclusiveTurn(id, signal, assertAuthority, dispatch, 'Learn'),
+      async drainLearnTurn(reservation) {
+        assertCurrent();
+        await executor.abort(reservation.session.id, reservation, true);
+        await reservation.drained;
+      },
+      learnRevisionSettled: (session, event) => executor.learnRevisionSettled(session, event),
       wireHostSession: session => { assertCurrent(); executor.wireHostSession(session); },
       beginHostTurn: id => command(id, () => executor.beginHostTurn(id)),
       cancelUndispatchedHostTurn: id => executor.cancelUndispatchedHostTurn(id),
