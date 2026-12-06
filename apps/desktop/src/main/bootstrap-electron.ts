@@ -67,7 +67,7 @@ import {
   readCindyMakeSettings,
   writeCindyMakeSyncLatestBeforeBuild,
 } from './cindy-make/settingsStore.js';
-import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudManagementExecution, registerCloudDomainCall } from './host-settings/managementCalls.js';
+import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudManagementExecution, registerBuiltinApiKeyCall, registerCloudDomainCall } from './host-settings/managementCalls.js';
 import { presentManagementDeviceCode } from './host-settings/managementAuthorization.js';
 import { configureAdditionalSettingsRuntime } from './host-settings/additionalRuntime.js';
 import { initializeCloudDeviceLinkDefaults } from './instance-runtime/device-link-defaults.js';
@@ -559,7 +559,8 @@ import type { InstallResult } from './skillhub/installService.js';
 import { createNativeInstallProgress } from './skillhub/nativeInstallProgress.js';
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
-import { createHostIpcProxy, registerHostIpcProxies } from './host-ipc-proxy';
+import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
+import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
 import { getActiveCatalog } from './maker-host/active-catalog';
@@ -1617,6 +1618,8 @@ if (hostClientMode) {
 /** Source runs only: where to write IPC channel usage counts (see ipcChannelUsage.ts). */
 const ipcUsageReportFile = app.isPackaged ? undefined : process.env.CINDY_IPC_USAGE_FILE?.trim() || undefined;
 
+let hostManagementIpcProxy: HostIpcProxy | undefined;
+
 /** Client mode: the host owns every runtime channel; install its proxies now. */
 function installHostClientMode(): boolean {
   const delegation = hostDelegation();
@@ -1723,6 +1726,7 @@ function installHostClientMode(): boolean {
     },
     log: (message, meta) => hostIpcLog.warn(message, meta ?? {}),
   });
+  hostManagementIpcProxy = ipcProxy;
   const forwardSkillhubRefresh = (
     channel: typeof SKILLHUB_LOCAL_STATE_CHANGED | 'skillhub:usage-analytics-refreshed',
     ownerStamp: unknown,
@@ -8021,15 +8025,19 @@ const registerIpcHandlers = () => {
     logError: (message, err) => builtinApiKeyLog.error(message, err),
   };
 
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
+  const builtinApiKeyRegistry: IpcHandlerRegistry = { handle: (channel, handler) => ipcMain.handle(channel, handler) };
+  registerBuiltinApiKeyCall(
+    builtinApiKeyRegistry,
     'builtin-api-key-has',
-    async (event: unknown, providerId: unknown): Promise<boolean> => {
+    (event, providerId) => {
       if (!isCloudManagementInvocation(event)) assertTrustedAppRendererEvent(event as Electron.IpcMainInvokeEvent);
       return builtinApiKeyHas(builtinApiKeyDeps, providerId);
     },
+    hostManagementIpcProxy,
   );
 
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
+  registerBuiltinApiKeyCall(
+    builtinApiKeyRegistry,
     'builtin-api-key-store',
     async (
       event: unknown,
@@ -8042,9 +8050,11 @@ const registerIpcHandlers = () => {
         builtinApiKeyPresentationId(providerId as string),
       );
     },
+    hostManagementIpcProxy,
   );
 
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
+  registerBuiltinApiKeyCall(
+    builtinApiKeyRegistry,
     'builtin-api-key-remove',
     async (
       event: unknown,
@@ -8066,6 +8076,7 @@ const registerIpcHandlers = () => {
         builtinApiKeyPresentationId(providerId as string),
       );
     },
+    hostManagementIpcProxy,
   );
 
   // ── Auth IPC handlers (delegated to authManager) ──

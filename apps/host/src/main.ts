@@ -230,6 +230,7 @@ import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
+import { BUILTIN_API_KEY_SILENT_CHANNELS, captureBuiltinApiKeyReplyScope } from './ipc-bindings/builtin-api-key.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
@@ -2905,7 +2906,18 @@ const botDirectory = createHostBotProfiles({
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
+  silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
+  captureReplyScope: channel => captureBuiltinApiKeyReplyScope(channel, taskWriteAdmission.profileHoldGeneration),
   bindings: createHostIpcBindings({
+    getBuiltinApiKeyPresence: () => providerConfig?.hasBuiltinApiKey,
+    builtinApiKeyWrites: {
+      ...taskWriteAdmission,
+      getBuiltinApiKeyWriter: ownerId => providerConfig?.builtinApiKeyWriter(ownerId),
+      onBuiltinApiKeyChanged: ownerStamp => {
+        eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.PROVIDER_CHANGED, payload: {}, ownerStamp });
+        tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, ownerStamp);
+      },
+    },
     cloudComputer: {
       ...taskWriteAdmission,
       request: serverApi,

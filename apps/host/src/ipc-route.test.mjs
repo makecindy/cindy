@@ -384,6 +384,8 @@ test('a result outside the contract is still returned, but logged as result_mism
 });
 
 const STUB_BINDINGS_DEPS = {
+  getBuiltinApiKeyPresence: () => undefined,
+  builtinApiKeyWrites: {},
   taskProjections: {},
   getBotModelChain: () => { throw new Error('bot model chain store is not available in this stub'); },
   getImProjectionPorts: async () => ({ providers: [] }),

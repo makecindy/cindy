@@ -28,6 +28,9 @@ import {
  * editing this table. Keys stay sorted (checked below).
  */
 const LOCKED_FINGERPRINTS: Record<string, string> = {
+  'builtin-api-key-has': '41e8bf32d9992e99',
+  'builtin-api-key-remove': '223cf9082558a0b3',
+  'builtin-api-key-store': '8557de7372c6ba68',
   'database-size-warning:get-settings': 'd8cd1e0bdb6fb8f4',
   'database-size-warning:get-status': 'e0c6c82236a92e97',
   'database-size-warning:measure': 'c9bd9ed1d781ef24',
