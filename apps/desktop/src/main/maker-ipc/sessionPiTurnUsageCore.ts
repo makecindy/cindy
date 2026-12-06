@@ -132,7 +132,7 @@ export function recordSessionPiTurnUsage(
         tokens.cacheReadTokens +
         tokens.cacheCreateTokens;
       if (!identified) trackPiUsageWrite(recordSessionTurnTokens(session.id, totalTokens));
-      trackPiUsageWrite((async () => {
+      const capacityBooking = (async () => {
         let turnModel = 'unknown';
         try {
           turnModel = await modelPromise;
@@ -442,7 +442,9 @@ export function recordSessionPiTurnUsage(
         } else if (effectiveProvider === 'xd' || effectiveProvider == null) {
           void triggerClaudeAccountUsageRefresh();
         }
-      })());
+      })();
+      trackPiUsageWrite(capacityBooking);
+      return capacityBooking;
     }
   }
 }

@@ -84,7 +84,7 @@ export function ProviderAccountUsageModule({
     : stepFun
     ? buildStepFunPlanUsageCard(snapshot?.kind === 'stepfun-plan-quota' ? snapshot : null, t, locale)
     : commandCode
-    ? buildCommandCodeUsageCard(snapshot?.kind === 'command-code-quota' ? snapshot : null, t)
+    ? buildCommandCodeUsageCard(snapshot?.kind === 'command-code-quota' ? snapshot : null, t, Date.now(), locale)
     : deepSeek
     ? buildDeepSeekUsageCard(snapshot?.kind === 'deepseek-balance' ? snapshot : null, t, locale)
     : buildZhipuUsageCard(snapshot?.kind === 'zhipu-coding-plan-quota' ? snapshot : null, t);
