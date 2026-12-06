@@ -11238,6 +11238,7 @@
       "overviewTitle": "ローカルプロジェクトの使用量",
       "overviewNotScanned": "各プロジェクトの未使用 worktree をスキャンします。",
       "overviewEmpty": "未使用の worktree はありません。",
+      "overviewIncomplete": "一部の worktree を確認できませんでした。一覧が不完全な場合があります。",
       "overviewSummary": "未使用 worktree {{count}} 件（約 {{size}}）、うち安全に整理可能 {{safeCount}} 件（約 {{safeSize}}）。",
       "rescan": "再スキャン",
       "cleanAllSafe": "安全な項目を一括整理",

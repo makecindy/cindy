@@ -11300,6 +11300,7 @@
       "overviewTitle": "Local project usage",
       "overviewNotScanned": "Scans local projects for idle worktrees.",
       "overviewEmpty": "No idle worktrees found.",
+      "overviewIncomplete": "Some worktrees could not be checked. The overview may be incomplete.",
       "overviewSummary": "{{count}} idle worktrees (~{{size}}), including {{safeCount}} safe to clean (~{{safeSize}}).",
       "rescan": "Rescan",
       "cleanAllSafe": "Clean all safe",

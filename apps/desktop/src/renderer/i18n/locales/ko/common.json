@@ -11238,6 +11238,7 @@
       "overviewTitle": "로컬 프로젝트 사용량",
       "overviewNotScanned": "로컬 프로젝트의 유휴 worktree를 스캔합니다.",
       "overviewEmpty": "유휴 worktree가 없습니다.",
+      "overviewIncomplete": "일부 worktree를 확인하지 못했습니다. 개요가 불완전할 수 있습니다.",
       "overviewSummary": "유휴 worktree {{count}}개 (약 {{size}}), 그중 안전 정리 가능 {{safeCount}}개 (약 {{safeSize}}).",
       "rescan": "다시 스캔",
       "cleanAllSafe": "안전 항목 모두 정리",

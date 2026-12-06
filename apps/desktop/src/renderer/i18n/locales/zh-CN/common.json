@@ -11238,6 +11238,7 @@
       "overviewTitle": "本机项目占用",
       "overviewNotScanned": "打开时自动扫描各项目闲置 worktree。",
       "overviewEmpty": "目前没有闲置 worktree。",
+      "overviewIncomplete": "部分 worktree 未能检查，概览可能不完整。",
       "overviewSummary": "共 {{count}} 个闲置 worktree（约 {{size}}），其中 {{safeCount}} 个可安全清理（约 {{safeSize}}）。",
       "rescan": "重新扫描",
       "cleanAllSafe": "清理全部安全项",

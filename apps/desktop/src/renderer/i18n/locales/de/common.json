@@ -11301,6 +11301,7 @@
       "overviewTitle": "Belegung lokaler Projekte",
       "overviewNotScanned": "Scannt lokale Projekte nach inaktiven Worktrees.",
       "overviewEmpty": "Keine inaktiven Worktrees gefunden.",
+      "overviewIncomplete": "Einige Worktrees konnten nicht geprüft werden. Die Übersicht ist möglicherweise unvollständig.",
       "overviewSummary": "{{count}} inaktive Worktrees (~{{size}}), davon {{safeCount}} sicher bereinigbar (~{{safeSize}}).",
       "rescan": "Erneut scannen",
       "cleanAllSafe": "Alle sicheren bereinigen",

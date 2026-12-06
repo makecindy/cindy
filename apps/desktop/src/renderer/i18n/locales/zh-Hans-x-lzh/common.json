@@ -11238,6 +11238,7 @@
       "overviewTitle": "本机各案占用",
       "overviewNotScanned": "开启时自查各案闲置 worktree。",
       "overviewEmpty": "眼下无闲置 worktree。",
+      "overviewIncomplete": "有 worktree 未能核验，概览或有未尽。",
       "overviewSummary": "共 {{count}} 处闲置 worktree（约 {{size}}），其中 {{safeCount}} 处可安全清理（约 {{safeSize}}）。",
       "rescan": "复查",
       "cleanAllSafe": "清全部安全项",

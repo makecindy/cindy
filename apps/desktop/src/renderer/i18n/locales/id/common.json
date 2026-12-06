@@ -11285,6 +11285,7 @@
       "overviewTitle": "Penggunaan proyek lokal",
       "overviewNotScanned": "Memindai worktree menganggur pada proyek lokal.",
       "overviewEmpty": "Tidak ada worktree menganggur.",
+      "overviewIncomplete": "Beberapa worktree tidak dapat diperiksa. Ringkasannya mungkin tidak lengkap.",
       "overviewSummary": "{{count}} worktree menganggur (~{{size}}), {{safeCount}} aman dibersihkan (~{{safeSize}}).",
       "rescan": "Pindai ulang",
       "cleanAllSafe": "Bersihkan semua yang aman",
