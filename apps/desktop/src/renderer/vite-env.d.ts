@@ -3039,14 +3039,14 @@ interface ElectronAPI {
     fast?: boolean | 'ultrafast';
   }) => void;
 
-  /** 被控端本地 main → 自身 renderer:控制端写穿的草稿「模型 effort/fast」pref(调本地 setter)。 */
+  /** 被控端本地 main → 自身 renderer:控制端写穿的草稿「模型 effort/fast/自定义路由」pref(调本地 setter)。 */
   onMakerDraftPrefApply: (
     cb: (payload: {
       selectDraftAgent?: true;
       appDefaultSelection?: import('../shared/appDefaultModelSelection').AppDefaultModelSelection;
-      agent: 'claude-code' | 'codex' | 'pi' | 'acp';
-      providerId: string;
-      modelId: string;
+      agent?: 'claude-code' | 'codex' | 'pi' | 'acp';
+      providerId?: string;
+      modelId?: string;
       active: boolean;
       markModelChoice?: boolean;
       /** 已有任务里只换模型时,任务沿用的来源(见 patchVendorPrefsFromTaskModelSwitch)。 */
@@ -3054,6 +3054,8 @@ interface ElectronAPI {
       effort?: string;
       fast?: boolean | 'ultrafast';
       thinking?: boolean;
+      /** 本机自定义路由新建默认同步；null = 清除当前自定义路由。 */
+      modelGroup?: { type: 'route'; id: string } | null;
     }) => void,
   ) => () => void;
 

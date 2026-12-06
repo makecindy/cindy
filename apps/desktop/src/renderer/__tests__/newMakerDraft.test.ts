@@ -3880,4 +3880,48 @@ describe('cross-window tuple sync for exclusive model selections', () => {
     secondWindow.__reloadForTest();
     expect(secondWindow.getDraft().worktreeEnabledByProject).toEqual({});
   });
+
+  // 依据：手机端选择自定义路由后需同步回被控电脑的新建默认，切回内置模型时一并清除（protocol-compatibility.md）。
+  // 覆盖缺口：此前 patchVendorPrefs 与 onMakerDraftPrefApply 均不读写 modelGroup。
+  // 最小失败输入（unit）：被控端处于远程插件/远程模型默认（且窗口指向远程任务目标），远端写入本机自定义路由后再写入 null。
+  it('applies and clears remote custom model group preferences while preserving window-local task targets', async () => {
+    const store = await loadModule();
+    store.__resetForTest();
+    store.patchVendorPrefs('codex', { model: 'gpt-5.4', providerId: 'openai', effort: 'high' });
+    store.switchVendor('codex', { userSelected: true });
+    store.patchDraft({
+      deviceLinkDeviceId: 'other-pc',
+      deviceLinkDeviceName: 'Other PC',
+      pluginModel: { pluginId: 'p1', modelId: 'm1' },
+      pluginEngine: { providerId: 'acp-plugin:acme:engine', modelId: 'gemini-3-pro', effort: 'high' },
+      sourcePinned: true,
+    });
+
+    // 非本机自定义路由（src:/auto:）被拒绝，不改写当前草稿。
+    expect(store.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'src:merged:opus' })).toBe(false);
+    expect(store.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'auto:openai' })).toBe(false);
+    expect(store.getDraft().modelGroup).toBeNull();
+
+    expect(store.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'route-fast' })).toBe(true);
+    expect(store.getDraft()).toMatchObject({
+      modelGroup: { type: 'route', id: 'route-fast' },
+      pluginModel: null,
+      pluginEngine: null,
+      pluginEngineSourcePinned: false,
+      sourcePinned: false,
+      deviceLinkDeviceId: 'other-pc',
+      deviceLinkDeviceName: 'Other PC',
+      defaultTupleCustomized: true,
+      defaultTupleSelectionCustomized: true,
+    });
+    // 幂等重复写入不重复触发变更。
+    expect(store.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'route-fast' })).toBe(false);
+
+    // 清除自定义路由后保留底层内置模型与窗口本地目标。
+    expect(store.applyRemoteDraftModelGroupPreference(null)).toBe(true);
+    expect(store.getDraft().modelGroup).toBeNull();
+    expect(store.getDraft().lastByVendor.codex).toMatchObject({ model: 'gpt-5.4', providerId: 'openai' });
+    expect(store.getDraft().deviceLinkDeviceId).toBe('other-pc');
+    expect(store.applyRemoteDraftModelGroupPreference(null)).toBe(false);
+  });
 });
