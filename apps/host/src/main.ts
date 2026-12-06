@@ -77,6 +77,7 @@ import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/
 import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
+import { createHostWindowTerminal } from './ipc-bindings/terminal.js';
 import { createHostWriteAdmission, createProfileHoldNotifier, holdError } from './agent/profile-hold.js';
 import { assertHostSshTaskUnsupported, createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
 import {
@@ -2103,6 +2104,14 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 }
 
 const eventHub = createEventHub();
+const windowTerminal = createHostWindowTerminal({
+  currentOwner: () => getActiveDataOwnerPushStamp().dataOwnerId,
+  currentRevision: () => String(getActiveDataOwnerPushStamp().ownerGeneration),
+  held: () => isAppSessionBoundaryPending() || inputQueue.isHeldForDesktop(),
+  defaultCwd: () => profileDir,
+  prefsFile: path.join(profileDir, 'terminal-prefs.json'),
+  publish: event => eventHub.publish(event),
+});
 const taskTags = createTaskTagService({
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
@@ -2630,6 +2639,7 @@ let startupQueuedResumeRunner: StartupQueuedInputResumeRunner | null = null;
 
 // The first step of every owner boundary: logout, session invalidation, shutdown (agent/owner-boundary.ts).
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  windowTerminal.service.disposeScoped();
   startupQueuedResumeRunner?.cancel();
   startupQueuedResumeRunner = null;
   stopCompanionRuntime();
@@ -3344,6 +3354,8 @@ const serverDeps = {
     getDb: () => getDbClient().drizzle,
     changed: sessionId => { eventHub.publish({ type: 'right_sidebar_tabs_changed', sessionId }); },
   }),
+  windowTerminal,
+  requiresNativeOwnerEvent: (event: { type: string }) => event.type === 'terminal_data' || event.type === 'terminal_exit',
   instanceId,
   isOwnerReady: () => runtime.state === 'ready' && account.authenticated && !isAppSessionBoundaryPending(),
   isCleanlySignedOutIdle: () =>

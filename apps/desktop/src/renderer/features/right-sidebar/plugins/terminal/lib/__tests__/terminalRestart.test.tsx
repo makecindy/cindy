@@ -1,0 +1,243 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { TerminalBridge, TerminalDataEvent, TerminalExitEvent } from '@/../shared/terminal-bridge';
+import { TerminalTabBody } from '../../TerminalTabBody';
+import { __resetPoolForTesting, disposeXterm, getOrCreateXterm, getXtermExit } from '../xtermPool';
+import { xtermEntries, xtermSnapshots } from '../xtermEntries';
+
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/components/ui/spinner', () => ({ Spinner: () => null }));
+vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
+
+afterEach(() => {
+  cleanup();
+  __resetPoolForTesting();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const shell = (generation: string) => ({
+  shellId: 'zsh' as const, shellDisplayName: generation, pid: 42, generation,
+});
+
+type Page = Awaited<ReturnType<TerminalBridge['read']>>;
+const page = (generation: string, data: string, exit: Page['exit'] = null): Page => ({
+  generation, chunks: [{ sequence: 1, data }], cursor: 1, hasMore: false, resetRequired: false, exit,
+});
+
+// Unit, round-four review. The old page is valid when delivered, but its exit
+// must disappear when Restart accepts the new PTY. Exercise the real button,
+// pool and renderer subscriptions with a deferred bridge and no native PTY.
+it.each([
+  { oldPageBeforeReply: true, currentExitSource: null },
+  { oldPageBeforeReply: true, currentExitSource: 'live' },
+  { oldPageBeforeReply: true, currentExitSource: 'replay' },
+  { oldPageBeforeReply: false, currentExitSource: null },
+])('keeps the restarted PTY state ($oldPageBeforeReply, $currentExitSource)', async ({
+  oldPageBeforeReply, currentExitSource,
+}) => {
+  const tabId = 'restart-exit';
+  const entry = getOrCreateXterm(tabId);
+  vi.spyOn(entry.terminal, 'open').mockImplementation(() => {});
+  const write = vi.spyOn(entry.terminal, 'write').mockImplementation(() => {});
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const readingG1 = Promise.withResolvers<void>();
+  const readingG2 = Promise.withResolvers<void>();
+  const g1Page = Promise.withResolvers<Page>();
+  const g2Page = Promise.withResolvers<Page>();
+  const restartReply = Promise.withResolvers<ReturnType<typeof shell>>();
+  const oldExit = { code: 7, signal: null };
+  const currentExit = { code: 9, signal: null };
+  let emitData: Parameters<TerminalBridge['onData']>[0] = () => {};
+  let emitExit: (event: TerminalExitEvent) => void = () => {};
+  const restart = vi.fn(() => restartReply.promise);
+  const read = vi.fn((_id: string, _cursor?: number, generation?: string) => {
+    if (generation === 'G1') {
+      readingG1.resolve();
+      return g1Page.promise;
+    }
+    readingG2.resolve();
+    return g2Page.promise;
+  });
+  vi.stubGlobal('electronAPI', { terminal: {
+    create: async () => shell('G1'), read, restart, resize: async () => {},
+    onData: (listener: typeof emitData) => { emitData = listener; return () => {}; },
+    onExit: (listener: typeof emitExit) => { emitExit = listener; return () => {}; },
+  } });
+  const ctx = {
+    tabId, sessionId: 'session', workdir: '/workspace', remoteHostId: null, deviceLinkDeviceId: null,
+    patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {},
+  };
+  render(<TerminalTabBody active ctx={ctx}
+    state={{ created: false, exited: null, title: '', shellId: '', shellDisplayName: '' }} />);
+  await readingG1.promise;
+  await act(async () => emitExit({ id: tabId, generation: 'G1', exit: oldExit }));
+  fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.terminal.restart' }));
+  expect(restart).toHaveBeenCalledOnce();
+  expect(getXtermExit(tabId)).toBeNull();
+
+  const finishG1 = async () => { await act(async () => { g1Page.resolve(page('G1', 'A', oldExit)); }); };
+  if (oldPageBeforeReply) await finishG1();
+  await act(async () => { restartReply.resolve(shell('G2')); await readingG2.promise; });
+  await act(async () => {
+    emitData({ id: tabId, generation: 'G2', sequence: 2, chunk: 'C' });
+    if (currentExitSource === 'live') emitExit({ id: tabId, generation: 'G2', exit: currentExit });
+    g2Page.resolve(page('G2', 'B', currentExitSource === 'replay' ? currentExit : null));
+  });
+  if (!oldPageBeforeReply) await finishG1();
+
+  expect(read.mock.calls).toEqual([[tabId, 0, 'G1'], [tabId, 0, 'G2']]);
+  expect(write.mock.calls.map(([data]) => data)).toEqual(oldPageBeforeReply ? ['A', 'B', 'C'] : ['B', 'C']);
+  expect(entry.output).toEqual({ generation: 'G2', cursor: 2 });
+  const expectedExit = currentExitSource ? currentExit : null;
+  expect(getXtermExit(tabId)).toEqual(expectedExit);
+  expect(Boolean(screen.queryByRole('button', { name: 'rightSidebar.terminal.restart' }))).toBe(Boolean(expectedExit));
+  expect(ctx.patchState).toHaveBeenLastCalledWith(expect.objectContaining({ shellDisplayName: 'G2', exited: expectedExit }));
+});
+
+// Unit, round-five review. Use the actual tab view, restart action, pool and
+// snapshot serializer. Only the native bridge and xterm DOM attachment are substituted.
+it.each(['running', 'exited', 'closed', 'unchanged', 'before-reply', 'live-exit', 'retained'] as const)(
+  'reconciles a redisplayed terminal snapshot with the Host (%s)', async outcome => {
+    const id = 'switch-task';
+    const tab = getOrCreateXterm(id);
+    vi.spyOn(Object.getPrototypeOf(tab.terminal), 'open').mockImplementation(() => {});
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    const oldExit = { code: 7, signal: null };
+    const newExit = outcome === 'exited' || outcome === 'live-exit' ? { code: 9, signal: null } : null;
+    const oldPage = Promise.withResolvers<Page>();
+    const readingOld = Promise.withResolvers<void>();
+    const restartReply = Promise.withResolvers<ReturnType<typeof shell>>();
+    const currentPage = Promise.withResolvers<Page>();
+    const readingCurrent = Promise.withResolvers<void>();
+    let emitExit: Parameters<TerminalBridge['onExit']>[0] = () => {};
+    const create = vi.fn(async () => shell('G1'));
+    const read = vi.fn((_id: string, _cursor?: number, _generation?: string, reattach?: boolean) => {
+      if (reattach) {
+        readingCurrent.resolve();
+        return currentPage.promise;
+      }
+      readingOld.resolve();
+      return oldPage.promise;
+    });
+    const restart = vi.fn(() => restartReply.promise);
+    vi.stubGlobal('electronAPI', { terminal: {
+      create, read, restart, resize: async () => {},
+      onData: () => () => {},
+      onExit: (listener: typeof emitExit) => { emitExit = listener; return () => {}; },
+    } });
+    const state = { created: true, exited: null as Page['exit'], title: 'custom', shellId: 'zsh', shellDisplayName: 'G1' };
+    const ctx = {
+      tabId: id, sessionId: 'session', workdir: '/workspace', remoteHostId: null, deviceLinkDeviceId: null,
+      patchState: (patch: unknown) => Object.assign(state, patch),
+      onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {},
+    };
+    const mount = () => render(<TerminalTabBody active ctx={ctx} state={{ ...state }} />);
+    const first = mount();
+    await readingOld.promise;
+    await act(async () => emitExit({ id, generation: 'G1', exit: oldExit }));
+    if (outcome !== 'unchanged') fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.terminal.restart' }));
+    await act(async () => { oldPage.resolve(page('G1', 'A', oldExit)); });
+    // Keep the entry alive in the retained case by remounting before xterm's
+    // queued serializer callback. Other cases await a compacted snapshot.
+    first.unmount();
+    if (outcome !== 'retained') await waitFor(() => expect(xtermSnapshots.has(id)).toBe(true));
+    if (outcome !== 'unchanged' && outcome !== 'before-reply' && outcome !== 'retained') {
+      await act(async () => { restartReply.resolve(shell('G2')); });
+    }
+    const second = mount();
+    if (outcome === 'before-reply' || outcome === 'retained') {
+      await act(async () => {});
+      expect(read).toHaveBeenCalledOnce();
+      await act(async () => { restartReply.resolve(shell('G2')); });
+    }
+    const restored = xtermEntries.get(id);
+    if (!restored) throw new Error('The mounted tab has no xterm');
+    if (outcome === 'retained') expect(restored).toBe(tab);
+    if (outcome === 'closed') {
+      await readingCurrent.promise;
+      disposeXterm(id);
+      second.unmount();
+    }
+    const generation = outcome === 'unchanged' ? 'G1' : 'G2';
+    const expectedExit = outcome === 'unchanged' ? oldExit : newExit;
+    await act(async () => {
+      if (outcome === 'live-exit' && newExit) emitExit({ id, generation: 'G2', exit: newExit });
+      currentPage.resolve(outcome === 'unchanged'
+        ? { ...page('G1', 'A', oldExit), chunks: [], session: { ...shell('G1'), cols: 80, rows: 24 } }
+        : { ...page('G2', 'B', outcome === 'exited' ? newExit : null), resetRequired: true, session: { ...shell('G2'), cols: 80, rows: 24 } });
+    });
+
+    expect(read.mock.calls).toEqual([[id, 0, 'G1'], [id, 1, 'G1', true]]);
+    expect(create).toHaveBeenCalledOnce();
+    if (outcome === 'closed') {
+      expect(xtermEntries.has(id)).toBe(false);
+      expect(xtermSnapshots.has(id)).toBe(false);
+      expect(getXtermExit(id)).toBeNull();
+      return;
+    }
+    await new Promise<void>(done => restored.terminal.write('', done));
+    expect(restored.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe(outcome === 'unchanged' ? 'A' : 'AB');
+    expect(restored.output).toEqual({ generation, cursor: 1 });
+    expect(getXtermExit(id)).toEqual(expectedExit);
+    expect(Boolean(screen.queryByRole('button', { name: 'rightSidebar.terminal.restart' }))).toBe(Boolean(expectedExit));
+    expect(state).toMatchObject({ title: 'custom', shellDisplayName: generation, exited: expectedExit });
+  },
+);
+
+
+// Unit, round-six review. Unmount invalidates the pending page after Host has
+// captured A. The detached view receives B before the stale page resolves.
+it('replays output in order after a live frame crosses an unmount during the first read', async () => {
+  const id = 'running-same-generation';
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const ring = [{ sequence: 1, data: 'A' }];
+  const listeners = new Set<(event: TerminalDataEvent) => void>();
+  const read = vi.fn(async (_id: string, cursor: number) => {
+    const chunks = ring.filter(chunk => chunk.sequence > cursor);
+    const result = {
+      generation: 'G1', chunks, cursor: chunks.at(-1)?.sequence ?? cursor,
+      hasMore: false, resetRequired: false, exit: null,
+    };
+    if (read.mock.calls.length === 1) {
+      reading.resolve();
+      await release.promise;
+    }
+    return result;
+  });
+  vi.stubGlobal('electronAPI', { terminal: {
+    create: async () => shell('G1'), read, resize: async () => {},
+    onData: (listener: (event: TerminalDataEvent) => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    onExit: () => () => {},
+  } });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const entry = getOrCreateXterm(id);
+  vi.spyOn(entry.terminal, 'open').mockImplementation(() => {});
+  const ctx = {
+    tabId: id, sessionId: 'session', workdir: '/workspace', remoteHostId: null, deviceLinkDeviceId: null,
+    patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {},
+  };
+  const mount = () => render(<TerminalTabBody active ctx={ctx}
+    state={{ created: true, exited: null, title: '', shellId: 'zsh', shellDisplayName: 'G1' }} />);
+
+  const first = mount();
+  await reading.promise;
+  first.unmount();
+  ring.push({ sequence: 2, data: 'B' });
+  await act(async () => {
+    for (const listener of listeners) listener({ id, generation: 'G1', sequence: 2, chunk: 'B' });
+    release.resolve();
+  });
+
+  mount();
+  await act(async () => {});
+  await new Promise<void>(done => entry.terminal.write('', done));
+  expect(entry.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe('AB');
+  expect(read.mock.calls.map(([, cursor]) => cursor)).toEqual([0, 0]);
+  expect(entry.output?.cursor).toBe(2);
+});

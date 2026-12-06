@@ -24,7 +24,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Spinner } from '@/components/ui/spinner';
 import type { TabKindHostContext } from '../../types';
-import { getOrCreateXterm, detachXterm, getXtermExit, setXtermExit, onXtermExit, attachXterm, restartXterm, type XtermEntry } from './lib/xtermPool';
+import { getOrCreateXterm, detachXterm, getXtermExit, setXtermExit, onXtermExit, attachXterm, restartXterm, receiveXtermData, receiveXtermExit, restoreHostXterm, type XtermEntry } from './lib/xtermPool';
 import { TERMINAL_CANVAS } from './lib/terminalCanvasColors';
 import { createTerminalFontController } from './lib/terminalFont';
 import { useTerminalFontSettings } from './lib/useTerminalFontSettings';
@@ -128,6 +128,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
 
     // 订阅 xterm 用户输入 → 推给 main
     onDataDisposerRef.current = entry.terminal.onData((data: string) => {
+      if (entry.needsHostRestore) return;
       void window.electronAPI.terminal.write(tabId, data).catch((err) => {
         console.warn('[terminal] write failed', err);
       });
@@ -137,12 +138,11 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     const offData = window.electronAPI.terminal.onData((evt: unknown) => {
       const data = evt as TerminalDataEvent;
       if (!aliveRef.current || data.id !== tabId) return;
-      entry.terminal.write(data.chunk);
+      receiveXtermData(entry, data);
     });
     const offExit = window.electronAPI.terminal.onExit((evt: unknown) => {
       const ex = evt as TerminalExitEvent;
-      if (!aliveRef.current || ex.id !== tabId) return;
-      setXtermExit(tabId, ex.exit);
+      if (!aliveRef.current || ex.id !== tabId || !receiveXtermExit(entry, ex)) return;
       setRuntimeExit(ex.exit);
       patchState({ exited: ex.exit });
     });
@@ -195,6 +195,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     const entry = entryRef.current;
     if (!entry) return;
     if (entry.ptyAttached) return;
+    const restoring = entry.needsHostRestore;
     const revision = entry.ptyAttachmentRevision;
     const pending = attachRequestRef.current;
     if (pending?.entry === entry && pending.revision === revision) return;
@@ -210,39 +211,36 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     const previousExit = getXtermExit(tabId);
     const { cols, rows } = entry.lastSize;
     const fallbackCwd = workdir || (typeof process !== 'undefined' && process.env?.HOME) || '/';
-    void attachXterm({
-        id: tabId,
-        cwd: fallbackCwd,
-        cols,
-        rows,
-        // 不传 shellPref → main 端读取 Settings 中持久化的默认 shell。
-      })
+    const attachment = restoring
+      ? restoreHostXterm(tabId, entry).then(page => page && { ...page.session, generation: page.generation, grid: page.session })
+      : attachXterm({ id: tabId, cwd: fallbackCwd, cols, rows }).then(result => ({ ...result, grid: undefined }));
+    void attachment
       .then((result) => {
-        if (!isCurrent()) return;
+        if (!result || !isCurrent() || (result.generation && entry.output?.generation !== result.generation)) return;
         entry.ptyAttached = true;
-        // Native create-or-attach confirmed a live PTY. A local exit from before
-        // a window handoff is stale; preserve only an exit received during attach.
-        const currentExit = getXtermExit(tabId);
-        if (currentExit === previousExit) {
+        let currentExit = getXtermExit(tabId);
+        // Embedded create confirms a live PTY without an explicit generation.
+        if (!result.generation && currentExit === previousExit) {
           setXtermExit(tabId, null);
-          setRuntimeExit(null);
-        } else {
-          setRuntimeExit(currentExit);
+          currentExit = null;
         }
+        setRuntimeExit(currentExit);
         // A font can finish loading while create is in flight. Ensure the PTY
         // receives the final dimensions even if the earlier resize arrived too soon.
-        if (entry.lastSize.cols !== cols || entry.lastSize.rows !== rows) {
+        const targetCols = result.grid?.cols ?? cols;
+        const targetRows = result.grid?.rows ?? rows;
+        if (!currentExit && (entry.lastSize.cols !== targetCols || entry.lastSize.rows !== targetRows)) {
           void window.electronAPI.terminal
             .resize(tabId, entry.lastSize.cols, entry.lastSize.rows)
             .catch(() => undefined);
         }
         // re-attach 路径不重复 patchState —— 持久化字段没变,写一遍只是无谓 IPC。
-        if (!isReattach) {
+        if (!isReattach || restoring && (currentExit?.code !== state.exited?.code
+          || currentExit?.signal !== state.exited?.signal || result.shellDisplayName && result.shellDisplayName !== state.shellDisplayName)) {
           patchState({
             created: true,
-            shellId: result.shellId,
-            shellDisplayName: result.shellDisplayName,
-            exited: null,
+            ...(result.shellId ? { shellId: result.shellId, shellDisplayName: result.shellDisplayName } : {}),
+            exited: currentExit,
           });
         }
         setRuntimeError(null);
@@ -263,7 +261,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
         attachRequestRef.current = null;
         if (aliveRef.current) setAttachmentPending(false);
       });
-  }, [visible, state.created, exited, restarting, tabId, workdir, patchState]);
+  }, [visible, state.created, state.exited, state.shellDisplayName, exited, restarting, tabId, workdir, patchState]);
 
   // ─── 3. ResizeObserver → fit → IPC resize ───
   useEffect(() => {
@@ -295,7 +293,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
 
   // ─── 5. Restart 按钮 handler ───
   const onRestart = useCallback(async () => {
-    if (restarting) return;
+    if (restarting || attachmentPending && entryRef.current?.needsHostRestore) return;
     const entry = entryRef.current;
     setRestarting(true);
     setRuntimeError(null);
@@ -305,8 +303,9 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
         cwd: workdir || (typeof process !== 'undefined' && process.env?.HOME) || '/',
         ...entry?.lastSize,
       });
-      if (!aliveRef.current) return;
-      setRuntimeExit(getXtermExit(tabId));
+      if (!aliveRef.current || (result.generation && entryRef.current?.output?.generation !== result.generation)) return;
+      const currentExit = getXtermExit(tabId);
+      setRuntimeExit(currentExit);
       // The exited PTY ignored font-driven resizes. Restart uses its old grid,
       // so resend the latest usable size even when the renderer has not changed.
       // Do not measure a hidden or collapsed panel just to synchronize restart.
@@ -320,7 +319,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
         created: true,
         shellId: result.shellId,
         shellDisplayName: result.shellDisplayName,
-        exited: null,
+        exited: currentExit,
       });
       // xterm 自身的 scrollback 保留;新 PTY 输出会继续 append
     } catch (err) {
@@ -329,14 +328,14 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     } finally {
       if (aliveRef.current) setRestarting(false);
     }
-  }, [restarting, tabId, workdir, patchState]);
+  }, [restarting, attachmentPending, tabId, workdir, patchState]);
 
   // 渲染:slot 撑满,exited / runtimeError 在上面叠一层 overlay。
   // 底色与 xterm 主题同源,固定深色、不跟随主题(exceptions/color.md「Terminal canvas」)。
   return (
     <div className="relative h-full w-full" style={{ backgroundColor: TERMINAL_CANVAS.background }}>
       <div ref={slotRef} className="absolute top-2 bottom-0 left-2 right-2" />
-      {exited != null && !runtimeError && (
+      {exited != null && !runtimeError && !(attachmentPending && entryRef.current?.needsHostRestore) && (
         <ExitedOverlay
           exit={exited}
           restarting={restarting}

@@ -32,7 +32,7 @@ import {
   DEFAULT_TERMINAL_FONT_FAMILY,
 } from '@/../shared/appearanceSettings';
 
-import type { TerminalCreateParams, TerminalCreateResult, TerminalExitInfo, TerminalDataEvent, TerminalExitEvent } from '@/../shared/terminal-bridge';
+import type { TerminalCreateParams, TerminalCreateResult, TerminalExitInfo, TerminalDataEvent, TerminalExitEvent, TerminalReplayPage } from '@/../shared/terminal-bridge';
 import { xtermEntries as pool, xtermSnapshots as snapshots, type XtermEntry } from './xtermEntries';
 import { TERMINAL_CANVAS } from './terminalCanvasColors';
 
@@ -42,8 +42,20 @@ const log = createLogger('terminal');
 const serializers = new WeakMap<Terminal, SerializeAddon>();
 const pendingSuspensions = new Map<string, { cancel(): void }>();
 const detachedStreams = new Map<string, () => void>();
-const exits = new Map<string, TerminalExitInfo>();
-const exitListeners = new Map<string, Set<(exit: TerminalExitInfo) => void>>();
+const nativeTransitions = new Map<string, Promise<TerminalCreateResult>>();
+interface ReplayState {
+  entry: XtermEntry;
+  revision: XtermEntry['ptyAttachmentRevision'];
+  generation: string | undefined;
+  live: Array<{ generation: string; sequence: number; chunk: string }>;
+  draining: boolean;
+  reattach: boolean;
+  liveExit?: TerminalExitEvent;
+}
+const replayInFlight = new Map<string, ReplayState & { done: Promise<TerminalReplayPage | undefined> }>();
+const MAX_LIVE_REPLAY_CHUNKS = 256;
+const exits = new Map<string, { generation: string | undefined; exit: TerminalExitInfo }>();
+const exitListeners = new Map<string, Set<(exit: TerminalExitInfo | null) => void>>();
 
 const DEFAULT_OPTIONS: ITerminalOptions = {
   // Codex 同款字号 / 字体;cursorBlink 跟 iTerm 默认行为对齐。
@@ -65,7 +77,10 @@ export function getOrCreateXterm(tabId: string): XtermEntry {
   detachedStreams.get(tabId)?.();
   pendingSuspensions.get(tabId)?.cancel();
   let entry = pool.get(tabId);
-  if (entry) return entry;
+  if (entry) {
+    if (entry.needsHostRestore) entry.ptyAttached = false;
+    return entry;
+  }
   const terminal = new Terminal(DEFAULT_OPTIONS);
   const fitAddon = new FitAddon();
   // xterm's default link handler uses `window.open()`. In an Electron
@@ -90,7 +105,11 @@ export function getOrCreateXterm(tabId: string): XtermEntry {
   if (snapshot) {
     snapshots.delete(tabId);
     entry.lastSize = snapshot.lastSize;
-    entry.ptyAttached = snapshot.ptyAttached;
+    // A retained grid and cursor restore scrollback. One Host read on redisplay
+    // confirms the PTY and doubles as the first replay page and window reattach.
+    entry.needsHostRestore = Boolean(snapshot.output?.generation && typeof window.electronAPI.terminal.read === 'function');
+    entry.ptyAttached = !entry.needsHostRestore && snapshot.ptyAttached;
+    entry.output = snapshot.output;
     terminal.resize(snapshot.lastSize.cols, snapshot.lastSize.rows);
     const restoredEntry = entry;
     entry.restored = new Promise(resolve => terminal.write(snapshot.data, () => {
@@ -102,20 +121,41 @@ export function getOrCreateXterm(tabId: string): XtermEntry {
   return entry;
 }
 
-/** Exit state belongs to this renderer lifetime, not hydrated/persisted tab state. */
+function currentGeneration(tabId: string): string | undefined {
+  return (pool.get(tabId)?.output ?? snapshots.get(tabId)?.output)?.generation || undefined;
+}
+
+/** Exit state belongs to the current PTY within this renderer lifetime. */
 export function getXtermExit(tabId: string): TerminalExitInfo | null {
-  return exits.get(tabId) ?? null;
+  const record = exits.get(tabId);
+  return record && record.generation === currentGeneration(tabId) ? record.exit : null;
 }
 
-export function setXtermExit(tabId: string, exit: TerminalExitInfo | null): void {
-  if (exit) {
-    exits.set(tabId, exit);
-    for (const listener of exitListeners.get(tabId) ?? []) listener(exit);
-  } else exits.delete(tabId);
+export function setXtermExit(tabId: string, exit: TerminalExitInfo | null, generation?: string): void {
+  if (!exit) {
+    exits.delete(tabId);
+    return;
+  }
+  if (generation !== currentGeneration(tabId)) return;
+  exits.set(tabId, { generation, exit });
+  for (const listener of exitListeners.get(tabId) ?? []) listener(exit);
 }
 
-/** Observe native exits and failed-transition rollback, including after a remount. */
-export function onXtermExit(tabId: string, listener: (exit: TerminalExitInfo) => void): () => void {
+function setOutputGeneration(tabId: string, entry: XtermEntry, generation: string): NonNullable<XtermEntry['output']> {
+  if (entry.output?.generation === generation) return entry.output;
+  const output = { generation, cursor: 0 };
+  entry.output = output;
+  pendingSuspensions.get(tabId)?.cancel();
+  // A page may report the previous shell's exit while Restart awaits its reply.
+  if (exits.has(tabId) && !getXtermExit(tabId)) {
+    exits.delete(tabId);
+    for (const listener of exitListeners.get(tabId) ?? []) listener(null);
+  }
+  return output;
+}
+
+/** Observe native exits, generation changes and failed-transition rollback. */
+export function onXtermExit(tabId: string, listener: (exit: TerminalExitInfo | null) => void): () => void {
   let listeners = exitListeners.get(tabId);
   if (!listeners) exitListeners.set(tabId, listeners = new Set());
   listeners.add(listener);
@@ -160,17 +200,33 @@ async function transitionXterm(tabId: string, invoke: () => Promise<TerminalCrea
   const isCurrentAttachment = (candidate: XtermEntry | undefined): candidate is XtermEntry =>
     candidate !== undefined && pool.get(tabId) === candidate
     && candidate.ptyAttachmentRevision === attachmentRevision;
+  const previousGeneration = currentGeneration(tabId);
   const previousExit = getXtermExit(tabId);
   pendingSuspensions.get(tabId)?.cancel();
   setXtermExit(tabId, null);
   try {
-    const result = await invoke();
-    if (isCurrentAttachment(entry)) entry.ptyAttached = true;
+    const native = invoke();
+    nativeTransitions.set(tabId, native);
+    let result;
+    try {
+      result = await native;
+    } finally {
+      if (nativeTransitions.get(tabId) === native) nativeTransitions.delete(tabId);
+    }
+    if (isCurrentAttachment(entry)) {
+      entry.needsHostRestore = false;
+      entry.ptyAttached = true;
+      // A Host-owned PTY retains a bounded non-consuming output ring. Replay it
+      // after an attach so a window handoff cannot lose output between streams.
+      const generation = result.generation || undefined;
+      if (generation) setOutputGeneration(tabId, entry, generation);
+      await startReplay(tabId, entry, generation).done;
+    }
     return result;
   } catch (error) {
     // Closing the tab or a newer native exit must win over this stale request.
-    if (isCurrentAttachment(entry) && !getXtermExit(tabId)) {
-      setXtermExit(tabId, previousExit);
+    if (isCurrentAttachment(entry) && currentGeneration(tabId) === previousGeneration && !getXtermExit(tabId)) {
+      setXtermExit(tabId, previousExit, previousGeneration);
       if (previousExit && /terminal session already exists \(exited\)/.test(String(error))) entry.ptyAttached = true;
       if (previousExit && detachedStreams.has(tabId)) detachXterm(tabId);
     }
@@ -178,20 +234,159 @@ async function transitionXterm(tabId: string, invoke: () => Promise<TerminalCrea
   }
 }
 
+export function restoreHostXterm(tabId: string, entry: XtermEntry): Promise<TerminalReplayPage | undefined> {
+  return startReplay(tabId, entry, undefined, true).done;
+}
+
+function startReplay(tabId: string, entry: XtermEntry, generation?: string, reattach = false) {
+  const revision = entry.ptyAttachmentRevision;
+  const current = replayInFlight.get(tabId);
+  if (current?.entry === entry && current.draining && current.revision === revision && current.reattach === reattach
+    && (reattach || current.generation === generation)) return current;
+  const state: ReplayState = { entry, revision, generation, live: [], draining: true, reattach };
+  const native = reattach ? nativeTransitions.get(tabId) : undefined;
+  // Wait only for the native command. The earlier view's replay may still
+  // be pending or discarded, and does not establish the Host state.
+  const done = Promise.resolve(native).catch(() => undefined).then(() => replayTerminal(tabId, state)).finally(() => {
+    if (replayInFlight.get(tabId) === state) replayInFlight.delete(tabId);
+  });
+  const replay = Object.assign(state, { done });
+  replayInFlight.set(tabId, replay);
+  return replay;
+}
+
+function writeOutput(entry: XtermEntry, data: string, generation: string, sequence: number): 'gap' | void {
+  const output = entry.output;
+  if (output?.generation !== generation || sequence <= output.cursor) return;
+  // Only advance across contiguous output so replay can recover missing chunks.
+  if (sequence > output.cursor + 1) return 'gap';
+  entry.terminal.write(data);
+  output.cursor = sequence;
+}
+
+export function receiveXtermData(entry: XtermEntry, event: TerminalDataEvent): void {
+  const { generation, sequence } = event;
+  if (!generation || sequence === undefined) {
+    entry.terminal.write(event.chunk);
+    return;
+  }
+  let replay = replayInFlight.get(event.id);
+  if (!(replay?.entry === entry && replay.draining && replay.revision === entry.ptyAttachmentRevision
+    && (replay.generation === undefined || replay.generation === generation))) {
+    if (!entry.ptyAttached || writeOutput(entry, event.chunk, generation, sequence) !== 'gap'
+      || entry.needsHostRestore || typeof window.electronAPI.terminal.read !== 'function') return;
+    replay = startReplay(event.id, entry, generation);
+    void replay.done.catch(() => log.warn('terminal output backfill failed'));
+  }
+  // Live frames may arrive before the earlier pages. Bound this queue like the Host ring.
+  replay.live.push({ generation, sequence, chunk: event.chunk });
+  if (replay.live.length > MAX_LIVE_REPLAY_CHUNKS) replay.live.shift();
+}
+
+export function isCurrentXtermExit(entry: XtermEntry, event: TerminalExitEvent): boolean {
+  return (event.generation || undefined) === (entry.output?.generation || undefined)
+    && (!event.generation || entry.ptyAttached);
+}
+
+export function receiveXtermExit(entry: XtermEntry, event: TerminalExitEvent): boolean {
+  const replay = replayInFlight.get(event.id);
+  if (event.generation && replay?.reattach && replay.draining && replay.entry === entry
+    && replay.revision === entry.ptyAttachmentRevision) {
+    if (replay.generation === undefined || replay.generation === event.generation) replay.liveExit = event;
+    return false;
+  }
+  if (!isCurrentXtermExit(entry, event)) return false;
+  setXtermExit(event.id, event.exit, event.generation || undefined);
+  return true;
+}
+
+async function replayTerminal(tabId: string, state: ReplayState): Promise<TerminalReplayPage | undefined> {
+  const { entry, live } = state;
+  if (typeof window.electronAPI.terminal.read !== 'function') return;
+  // The state object uniquely identifies this read flight, including when the
+  // same tab and xterm are attached again before an older response returns.
+  const isCurrentReplay = () => replayInFlight.get(tabId) === state
+    && pool.get(tabId) === entry && entry.ptyAttachmentRevision === state.revision;
+  if (!isCurrentReplay()) return;
+  let generation = state.generation;
+  let firstPage: TerminalReplayPage | undefined;
+  let exit: TerminalExitInfo | null = null;
+  let previousGapCursor: number | undefined;
+  for (let page = 0; page < 64; page += 1) {
+    const cursor = entry.output?.cursor ?? 0;
+    const requestedGeneration = generation ?? entry.output?.generation;
+    let result;
+    try {
+      result = state.reattach && page === 0
+        ? await window.electronAPI.terminal.read(tabId, cursor, requestedGeneration, true)
+        : await window.electronAPI.terminal.read(tabId, cursor, requestedGeneration);
+    } catch (error) {
+      if (isCurrentReplay()) throw error;
+      return;
+    }
+    if (!isCurrentReplay() || (generation !== undefined && generation !== result.generation)) return;
+    firstPage ??= result;
+    generation = result.generation;
+    if (state.reattach) state.generation = generation;
+    const replacedGeneration = entry.output?.generation !== generation;
+    const output = setOutputGeneration(tabId, entry, generation);
+    const chunks = result.chunks ?? [];
+    // Only Host's explicit ring reset can skip a prefix it no longer retains.
+    if (result.resetRequired) {
+      const oldest = chunks[0]?.sequence;
+      output.cursor = Math.max(output.cursor, oldest === undefined ? result.cursor : oldest - 1);
+    }
+    for (const chunk of chunks) {
+      writeOutput(entry, chunk.data, generation, chunk.sequence);
+    }
+    exit = result.exit;
+    live.sort((left, right) => left.sequence - right.sequence);
+    let consumed = 0;
+    for (const event of live) {
+      if (writeOutput(entry, event.chunk, event.generation, event.sequence) === 'gap') break;
+      consumed++;
+    }
+    live.splice(0, consumed);
+    if (result.hasMore && (replacedGeneration || output.cursor > cursor)) continue;
+    // A burst may have evicted the prefix of the live queue. Read again from
+    // the gap within this flight, stopping if the Host cannot move the cursor.
+    if (live.length === 0 || previousGapCursor === output.cursor) break;
+    previousGapCursor = output.cursor;
+  }
+  state.draining = false;
+  if (state.reattach) {
+    const liveExit = state.liveExit;
+    setXtermExit(tabId, liveExit && liveExit.generation === generation ? liveExit.exit : exit, generation || undefined);
+    entry.needsHostRestore = false;
+    entry.ptyAttached = true;
+  } else if (exit && !getXtermExit(tabId)) {
+    setXtermExit(tabId, exit, generation || undefined);
+  }
+  return firstPage;
+}
+
 /** Keep receiving output while a running tab's body is unmounted. */
 export function detachXterm(tabId: string): void {
   detachedStreams.get(tabId)?.();
-  if (!pool.has(tabId)) return;
+  const detached = pool.get(tabId);
+  if (!detached) return;
+  if (detached.output?.generation && typeof window.electronAPI.terminal.read === 'function') {
+    // The view can return before serialization finishes. Reconcile that
+    // retained entry too, and invalidate replies addressed to the old view.
+    detached.needsHostRestore = true;
+    detached.ptyAttachmentRevision = (detached.ptyAttachmentRevision ?? 0) + 1;
+  }
   if (getXtermExit(tabId)) {
     void suspendExitedXterm(tabId);
     return;
   }
   const offData = window.electronAPI.terminal.onData((event: TerminalDataEvent) => {
-    if (event.id === tabId) pool.get(tabId)?.terminal.write(event.chunk);
+    const entry = pool.get(tabId);
+    if (entry && event.id === tabId) receiveXtermData(entry, event);
   });
   const offExit = window.electronAPI.terminal.onExit((event: TerminalExitEvent) => {
-    if (event.id !== tabId) return;
-    setXtermExit(tabId, event.exit);
+    const entry = pool.get(tabId);
+    if (!entry || event.id !== tabId || !receiveXtermExit(entry, event)) return;
     stop();
     void suspendExitedXterm(tabId);
   });
@@ -225,6 +420,7 @@ export function suspendExitedXterm(tabId: string): Promise<boolean> {
           lastSize: { cols: entry.terminal.cols, rows: entry.terminal.rows },
           ptyAttached: entry.ptyAttached,
           viewportY: entry.terminal.buffer.active.viewportY,
+          output: entry.output,
         });
       } catch {
         // Retain the live view if serialization fails; never discard history.
@@ -265,6 +461,8 @@ export function disposeXterm(tabId: string): void {
   detachedStreams.get(tabId)?.();
   exits.delete(tabId);
   snapshots.delete(tabId);
+  replayInFlight.delete(tabId);
+  nativeTransitions.delete(tabId);
   pendingSuspensions.get(tabId)?.cancel();
   const entry = pool.get(tabId);
   if (!entry) return;
@@ -282,6 +480,8 @@ export function __resetPoolForTesting(): void {
   snapshots.clear();
   pendingSuspensions.clear();
   exitListeners.clear();
+  replayInFlight.clear();
+  nativeTransitions.clear();
 }
 
 function attachSelectionCopyShortcut(terminal: Terminal): void {

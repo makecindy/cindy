@@ -1605,6 +1605,7 @@
 | `terminal:dispose` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` |
 | `terminal:get-default-shell-pref` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 1 | `maker-ipc/terminal-handlers.ts` |
 | `terminal:list-available-shells` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 1 | `maker-ipc/terminal-handlers.ts` |
+| `terminal:read` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` |
 | `terminal:resize` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` |
 | `terminal:restart` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` |
 | `terminal:set-default-shell-pref` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` |

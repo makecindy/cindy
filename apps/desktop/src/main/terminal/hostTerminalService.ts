@@ -16,9 +16,12 @@ export interface HostTerminalScope {
   environment: NodeJS.ProcessEnv;
   assertCurrent(): void;
   onClosed?(dispose: () => void): () => void;
+  onData?(payload: DataPayload): void;
+  onExit?(payload: ExitPayload): void;
+  allowHeld?: boolean;
 }
 
-export type HostTerminalStart = Pick<CreateOptions, 'cwd' | 'program' | 'cols' | 'rows' | 'shellPref'>;
+export type HostTerminalStart = Pick<CreateOptions, 'cwd' | 'program' | 'cols' | 'rows' | 'shellPref'> & { id?: string };
 
 class ProcessOwner extends EventEmitter implements PtyOwner {
   private destroyed = false;
@@ -101,6 +104,7 @@ export class HostTerminalService {
     if (this.scopes.get(key) !== entry) return;
     this.scopes.delete(key);
     entry.unsubscribeClose?.();
+    this.ownerSinks.delete(entry.owner);
     entry.owner.destroy();
   }
 
@@ -112,7 +116,7 @@ export class HostTerminalService {
     }
     if (entry) {
       let valid = entry.revision === scope.revision;
-      try { entry.assertCurrent(); } catch { valid = false; }
+      try { if (!scope.allowHeld) entry.assertCurrent(); } catch { valid = false; }
       if (!valid) { this.disposeEntry(scope.key, entry); entry = undefined; }
     }
     if (!entry && create) {
@@ -121,10 +125,16 @@ export class HostTerminalService {
       const captured = entry;
       entry.unsubscribeClose = scope.onClosed?.(() => this.disposeEntry(scope.key, captured));
     }
+    if (entry && (scope.onData || scope.onExit)) {
+      this.ownerSinks.set(entry.owner, {
+        emitData: payload => scope.onData?.(payload),
+        emitExit: payload => scope.onExit?.(payload),
+      });
+    }
     return entry;
   }
 
-  async start(scope: HostTerminalScope, input: Partial<HostTerminalStart>, signal?: AbortSignal): Promise<PtySnapshot> {
+  async start(scope: HostTerminalScope, input: Partial<HostTerminalStart>, signal?: AbortSignal, admit?: () => void): Promise<PtySnapshot> {
     scope.assertCurrent(); signal?.throwIfAborted();
     if (!dimensions(input.cols) || !dimensions(input.rows)) throw new Error('INVALID_TERMINAL_SIZE');
     const requested = input.cwd ?? scope.defaultCwd;
@@ -135,18 +145,24 @@ export class HostTerminalService {
     // Reserve synchronously before filesystem work so parallel starts cannot
     // oversubscribe. Disposal invalidates this exact entry rather than recreating it.
     entry.pendingStarts++;
-    const id = randomUUID();
+    const id = input.id ?? randomUUID();
+    let createdGeneration: string | undefined;
     try {
       if (input.cwd === undefined && scope.createDefaultCwd) await fs.mkdir(requested, { recursive: true });
       const cwd = await fs.realpath(requested);
       if (!(await fs.stat(cwd)).isDirectory()) throw new Error('INVALID_TERMINAL_CWD');
       scope.assertCurrent(); signal?.throwIfAborted();
       if (this.resolve(scope) !== entry) throw new Error('TERMINAL_SCOPE_CHANGED');
+      admit?.();
+      const existing = this.manager.has(id);
+      if (existing && !this.manager.isOwned(id, entry.owner)) throw new Error('TERMINAL_SCOPE_CHANGED');
       this.manager.create({ ...input, id, cwd, owner: entry.owner, inheritEnv: false, env: scope.environment, retainOutput: true });
+      const snapshot = this.manager.list(entry.owner).find(item => item.id === id)!;
+      if (!existing) createdGeneration = snapshot?.generation;
       scope.assertCurrent(); signal?.throwIfAborted();
-      return this.manager.list(entry.owner).find(item => item.id === id)!;
+      return snapshot;
     } catch (error) {
-      this.manager.dispose(id);
+      if (createdGeneration !== undefined) this.manager.dispose(id, createdGeneration);
       throw error;
     } finally {
       entry.pendingStarts--;
@@ -165,9 +181,9 @@ export class HostTerminalService {
     return entry;
   }
 
-  read(scope: HostTerminalScope, id: string, cursor = 0, generation?: string) {
+  read(scope: HostTerminalScope, id: string, cursor = 0, generation?: string, includeSession = false) {
     this.require(scope, id);
-    return this.manager.read(id, cursor, generation);
+    return this.manager.read(id, cursor, generation, includeSession);
   }
 
   write(scope: HostTerminalScope, id: string, data: string): void {
@@ -185,6 +201,41 @@ export class HostTerminalService {
 
   stop(scope: HostTerminalScope, id: string): void {
     this.require(scope, id); this.manager.stop(id);
+  }
+
+  restart(scope: HostTerminalScope, id: string): PtySnapshot {
+    const entry = this.require(scope, id);
+    this.manager.restart(id, entry.owner);
+    return this.manager.list(entry.owner).find(item => item.id === id)!;
+  }
+
+  async stopAll(scope: HostTerminalScope, timeoutMs = 2500, before?: number): Promise<{ stopped: number; complete: boolean }> {
+    const entry = this.resolve(scope);
+    if (!entry) return { stopped: 0, complete: true };
+    const sessions = this.manager.list(entry.owner).filter(item => item.status !== 'exited'
+      && (before === undefined || item.startedAt <= before));
+    for (const session of sessions) this.manager.stop(session.id);
+    const targets = new Set(sessions.map(session => session.generation));
+    const complete = () => !this.manager.list(entry.owner).some(
+      item => targets.has(item.generation) && item.status !== 'exited',
+    );
+    const deadline = Date.now() + timeoutMs;
+    while (!complete() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+    return { stopped: sessions.length, complete: complete() };
+  }
+
+  async dispose(scope: HostTerminalScope, id: string, timeoutMs = 2500): Promise<void> {
+    const entry = this.require(scope, id);
+    const current = this.manager.list(entry.owner).find(item => item.id === id);
+    if (!current) return;
+    if (current.status !== 'exited') this.manager.stop(id);
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const next = this.manager.list(entry.owner).find(item => item.id === id);
+      if (!next || next.status === 'exited') { if (next) this.forget(scope, id); return; }
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    throw new Error('TERMINAL_STOP_UNKNOWN');
   }
 
   forget(scope: HostTerminalScope, id: string): void {

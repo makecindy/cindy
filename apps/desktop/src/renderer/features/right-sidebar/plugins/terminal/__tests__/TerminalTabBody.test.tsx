@@ -36,6 +36,7 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/components/ui/spinner', () => ({ Spinner: () => null }));
 vi.mock('../lib/xtermPool', () => ({
+  receiveXtermExit: () => true,
   getOrCreateXterm: () => entry,
   detachXterm: vi.fn(),
   getXtermExit: vi.fn(() => null),

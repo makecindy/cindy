@@ -1,0 +1,305 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import { createHostWindowTerminal } from './window-terminal.ts';
+import { createHostServer } from './server.mjs';
+import type { AddressInfo } from 'node:net';
+import type { IPty } from 'node-pty';
+import type { PtySpawnFn } from '../../desktop/src/main/terminal/ptyFactory.js';
+import type { PtyOutput, PtySnapshot } from '../../desktop/src/main/terminal/ptyManager.js';
+
+type OwnerStamp = ReturnType<typeof stamp>;
+type FixtureBody = {
+  owner?: OwnerStamp;
+  [key: string]: unknown;
+};
+type FixturePty = Pick<IPty, 'pid' | 'onData' | 'onExit' | 'write' | 'resize' | 'kill'> & {
+  lastWrite: Parameters<IPty['write']>[0];
+  size: { cols: number; rows: number } | null;
+  killed: boolean;
+  emit(value: string): void;
+  exit(code: number): void;
+};
+type ShutdownResult = { complete: boolean; stopped: number };
+
+const stamp = (dataOwnerId: string, ownerGeneration = 1) => ({ dataOwnerId, ownerGeneration });
+
+
+function fakeSpawn() {
+  const sessions = new Map<string, FixturePty>();
+  const spawn: PtySpawnFn = (command, _args, _options) => {
+    const data = new Set<Parameters<IPty['onData']>[0]>();
+    const exits = new Set<Parameters<IPty['onExit']>[0]>();
+    const pty: FixturePty = {
+      pid: 9001,
+      onData(listener) { data.add(listener); return { dispose: () => data.delete(listener) }; },
+      onExit(listener) { exits.add(listener); return { dispose: () => exits.delete(listener) }; },
+      write(value) { pty.lastWrite = value; },
+      resize(cols, rows) { pty.size = { cols, rows }; },
+      kill() { pty.killed = true; for (const listener of exits) listener({ exitCode: 0, signal: 0 }); },
+      emit(value) { for (const listener of data) listener(value); },
+      exit(code) { for (const listener of exits) listener({ exitCode: code, signal: 0 }); },
+      lastWrite: '', size: null, killed: false,
+    };
+    sessions.set(command, pty);
+    return pty as unknown as IPty;
+  };
+  return { spawn, sessions };
+}
+
+test('Host window terminal keeps one PTY across attach, rejects hold creates, and stops on shutdown', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-window-terminal-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let owner = 'owner-a';
+  let held = false;
+  const events: Record<string, unknown>[] = [];
+  const fake = fakeSpawn();
+  const terminal = createHostWindowTerminal({
+    currentOwner: () => owner,
+    currentRevision: () => '1',
+    held: () => held,
+    defaultCwd: () => root,
+    prefsFile: path.join(root, 'terminal-prefs.json'),
+    publish: event => events.push(event),
+    spawn: fake.spawn,
+  });
+  const invoke = (route: string, body: FixtureBody = {}) => terminal.invoke(route, { owner: stamp(owner), ...body });
+  const created = await invoke('/api/terminal/create', { id: 'tab-1', cwd: root }) as PtySnapshot;
+  assert.equal(created.id, 'tab-1');
+  const pty = [...fake.sessions.values()][0];
+  pty.emit('hello');
+  assert.equal(events.at(-1)!.type, 'terminal_data');
+  await invoke('/api/terminal/write', { id: 'tab-1', data: 'x' });
+  assert.equal(pty.lastWrite, 'x');
+  await invoke('/api/terminal/resize', { id: 'tab-1', cols: 100, rows: 40 });
+  assert.deepEqual(pty.size, { cols: 100, rows: 40 });
+  held = true;
+  await assert.rejects(invoke('/api/terminal/create', { id: 'tab-2', cwd: root }), /TERMINAL_SCOPE_CHANGED/);
+  const stopped = await invoke('/api/terminal/shutdown', { before: Date.now() }) as ShutdownResult;
+  assert.equal(stopped.complete, true);
+  assert.equal(events.some(event => event.type === 'terminal_exit'), true);
+  assert.equal(stopped.complete, true);
+  owner = 'owner-b';
+  assert.deepEqual(await invoke('/api/terminal/list'), []);
+});
+
+test('Host terminal isolates an old owner and keeps reads bounded', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-window-terminal-owner-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let owner = 'owner-a'; let revision = '1'; let held = false;
+  const fake = fakeSpawn(); const terminal = createHostWindowTerminal({ currentOwner: () => owner, currentRevision: () => revision,
+    held: () => held, defaultCwd: () => root, prefsFile: path.join(root, 'prefs.json'), publish() {}, spawn: fake.spawn });
+  const invoke = (route: string, body: FixtureBody = {}) => terminal.invoke(route, { owner: stamp(owner, Number(revision)), ...body });
+  await invoke('/api/terminal/create', { id: 'tab', cwd: root });
+  const pty = [...fake.sessions.values()][0]; pty.emit('a'.repeat(400 * 1024));
+  owner = 'owner-b'; revision = '1';
+  await assert.rejects(invoke('/api/terminal/write', {
+    id: 'tab', data: 'stale', owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+  }), /TERMINAL_SCOPE_CHANGED/);
+  assert.deepEqual(await invoke('/api/terminal/list'), []);
+  assert.equal(pty.killed, true);
+  await assert.rejects(invoke('/api/terminal/write', { id: 'tab', data: 'x' }), /TERMINAL_NOT_FOUND/);
+  await assert.rejects(invoke('/api/terminal/read', { id: 'tab', cursor: 0 }), /TERMINAL_NOT_FOUND/);
+});
+
+test('Host terminal hold allows stop but rejects creation and preference writes', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-window-terminal-hold-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let held = false; const fake = fakeSpawn();
+  const terminal = createHostWindowTerminal({ currentOwner: () => 'owner', currentRevision: () => '1', held: () => held,
+    defaultCwd: () => root, prefsFile: path.join(root, 'prefs.json'), publish() {}, spawn: fake.spawn });
+  const invoke = (route: string, body: FixtureBody = {}) => terminal.invoke(route, { owner: stamp('owner'), ...body });
+  await invoke('/api/terminal/create', { id: 'tab', cwd: root }); held = true;
+  const before = [...fake.sessions.values()][0];
+  assert.equal((await invoke('/api/terminal/list') as PtySnapshot[]).length, 1);
+  assert.equal(before.killed, false);
+  await assert.rejects(invoke('/api/terminal/create', { id: 'new', cwd: root }), /TERMINAL_SCOPE_CHANGED/);
+  await assert.rejects(invoke('/api/terminal/set-default-shell-pref', { value: 'bash' }), /TERMINAL_SCOPE_CHANGED/);
+  await invoke('/api/terminal/stop', { id: 'tab' });
+  await invoke('/api/terminal/dispose', { id: 'tab' });
+  assert.equal(fs.existsSync(path.join(root, 'prefs.json')), false);
+});
+
+test('Host terminal retains a running PTY through disconnect and replays bounded output on attach', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-window-terminal-replay-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const fake = fakeSpawn();
+  const terminal = createHostWindowTerminal({ currentOwner: () => 'owner', currentRevision: () => '1', held: () => false,
+    defaultCwd: () => root, prefsFile: path.join(root, 'prefs.json'), publish() {}, spawn: fake.spawn });
+  const invoke = (route: string, body: FixtureBody = {}) => terminal.invoke(route, { owner: stamp('owner'), ...body });
+  await invoke('/api/terminal/create', { id: 'tab', cwd: root });
+  const pty = [...fake.sessions.values()][0];
+  pty.emit('during-disconnect\n');
+  assert.equal((await invoke('/api/terminal/list') as PtySnapshot[]).length, 1);
+  const replay = await invoke('/api/terminal/read', { id: 'tab', cursor: 0 }) as PtyOutput;
+  assert.equal(replay.chunks.map(chunk => chunk.data).join(''), 'during-disconnect\n');
+  await invoke('/api/terminal/dispose', { id: 'tab' });
+});
+
+test('Host terminal replay is capped and reports a reset for an expired cursor', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-window-terminal-ring-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const fake = fakeSpawn();
+  const terminal = createHostWindowTerminal({ currentOwner: () => 'owner', currentRevision: () => '1', held: () => false,
+    defaultCwd: () => root, prefsFile: path.join(root, 'prefs.json'), publish() {}, spawn: fake.spawn });
+  const invoke = (route: string, body: FixtureBody = {}) => terminal.invoke(route, { owner: stamp('owner'), ...body });
+  await invoke('/api/terminal/create', { id: 'tab', cwd: root });
+  [...fake.sessions.values()][0].emit('x'.repeat(400 * 1024));
+  const replay = await invoke('/api/terminal/read', { id: 'tab', cursor: 0 }) as PtyOutput;
+  assert.equal(replay.resetRequired, true);
+  assert.equal(replay.chunks.reduce((bytes, chunk) => bytes + Buffer.byteLength(chunk.data), 0) <= 64 * 1024, true);
+  assert.equal(replay.cursor > 0, true);
+  await invoke('/api/terminal/dispose', { id: 'tab' });
+});
+
+test('Host terminal ignores an old-owner shutdown marker after a new owner attaches', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-window-terminal-marker-owner-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let owner = 'owner-a'; let revision = '1';
+  const fake = fakeSpawn();
+  const terminal = createHostWindowTerminal({ currentOwner: () => owner, currentRevision: () => revision,
+    held: () => false, defaultCwd: () => root, prefsFile: path.join(root, 'prefs.json'), publish() {}, spawn: fake.spawn });
+  const invoke = (route: string, body: FixtureBody = {}) => terminal.invoke(route, { owner: stamp(owner, Number(revision)), ...body });
+  await invoke('/api/terminal/create', { id: 'old', cwd: root });
+  owner = 'owner-b'; revision = '2';
+  await invoke('/api/terminal/create', { id: 'new', cwd: root });
+  const current = [...fake.sessions.values()].find(session => !session.killed);
+  assert.ok(current);
+  const result = await invoke('/api/terminal/shutdown', {
+    owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 }, before: Date.now() + 1,
+  });
+  assert.deepEqual(result, { stopped: 0, complete: true });
+  assert.equal(current.killed, false);
+});
+
+test('Host terminal owner boundary disposes all active PTYs', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-window-terminal-boundary-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const fake = fakeSpawn();
+  const terminal = createHostWindowTerminal({ currentOwner: () => 'owner', currentRevision: () => '1', held: () => false,
+    defaultCwd: () => root, prefsFile: path.join(root, 'prefs.json'), publish() {}, spawn: fake.spawn });
+  const invoke = (route: string, body: FixtureBody = {}) => terminal.invoke(route, { owner: stamp('owner'), ...body });
+  await invoke('/api/terminal/create', { id: 'tab', cwd: root });
+  const pty = [...fake.sessions.values()][0];
+  terminal.service.disposeScoped();
+  assert.equal(pty.killed, true);
+  assert.deepEqual(await invoke('/api/terminal/list'), []);
+});
+
+test('window terminal HTTP rejects missing owner stamps and stale generations', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-terminal-http-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const fake = fakeSpawn();
+  const windowTerminal = createHostWindowTerminal({
+    currentOwner: () => 'owner', currentRevision: () => '2', held: () => false,
+    defaultCwd: () => root, prefsFile: path.join(root, 'prefs.json'), publish() {}, spawn: fake.spawn,
+  });
+  t.after(() => windowTerminal.service.disposeScoped());
+  const server = createHostServer({ token: 'fixture-token', instanceId: 'fixture-host', windowTerminal });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const create = async (owner?: OwnerStamp) => {
+    const response = await fetch('http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/terminal/create', {
+      method: 'POST',
+      headers: { authorization: 'Bearer fixture-token', 'x-cindy-host-instance': 'fixture-host', 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'same-tab', cwd: root, owner }),
+    });
+    return [response.status, await response.json()];
+  };
+  for (const owner of [undefined, stamp('owner', -1), stamp('', 2)]) {
+    const [status, body] = await create(owner);
+    assert.equal(status, 400);
+    assert.equal(body.error, 'INVALID_PARAMS');
+  }
+  const [status, body] = await create(stamp('owner', 1));
+  assert.equal(status, 409);
+  assert.equal(body.error, 'OWNER_CHANGED');
+  assert.equal(fake.sessions.size, 0);
+  assert.equal((await create(stamp('owner', 2)))[0], 200);
+});
+
+// Delay only the old request's realpath. Complete a second owner's start for
+// the same tab before letting the first request reach its final owner check.
+test('late old-owner start leaves the new generation of the same tab alive', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-terminal-late-start-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const blockedCwd = fs.mkdtempSync(path.join(root, 'blocked-'));
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const realpath = fsp.realpath;
+  t.mock.method(fsp, 'realpath', async (candidate: string) => {
+    if (candidate === blockedCwd) {
+      entered.resolve();
+      await release.promise;
+    }
+    return realpath(candidate);
+  });
+  let owner = stamp('old');
+  const fake = fakeSpawn();
+  const terminal = createHostWindowTerminal({
+    currentOwner: () => owner.dataOwnerId, currentRevision: () => String(owner.ownerGeneration),
+    held: () => false, defaultCwd: () => root, prefsFile: path.join(root, 'prefs.json'), publish() {}, spawn: fake.spawn,
+  });
+  t.after(() => terminal.service.disposeScoped());
+  const oldRequest = terminal.invoke('/api/terminal/create', { id: 'same-tab', cwd: blockedCwd, owner });
+  const rejected = assert.rejects(oldRequest, /OWNER_CHANGED/);
+  await entered.promise;
+  owner = stamp('new', 2);
+  terminal.service.disposeScoped();
+  const next = await terminal.invoke('/api/terminal/create', { id: 'same-tab', cwd: root, owner }) as PtySnapshot;
+  release.resolve();
+  await rejected;
+  assert.equal([...fake.sessions.values()][0].killed, false);
+  assert.equal((await terminal.invoke('/api/terminal/list', { owner }) as PtySnapshot[])[0].generation, next.generation);
+});
+
+test('same-owner legacy shutdown receipt completes with only a later PTY running', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-terminal-cutoff-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const fake = fakeSpawn();
+  const owner = stamp('owner');
+  const terminal = createHostWindowTerminal({
+    currentOwner: () => 'owner', currentRevision: () => '1', held: () => false,
+    defaultCwd: () => root, prefsFile: path.join(root, 'prefs.json'), publish() {}, spawn: fake.spawn,
+  });
+  t.after(() => terminal.service.disposeScoped());
+  const session = await terminal.invoke('/api/terminal/create', { id: 'later', cwd: root, owner }) as PtySnapshot;
+  const result = await terminal.invoke('/api/terminal/shutdown', { before: session.startedAt - 1, owner });
+  assert.deepEqual(result, { stopped: 0, complete: true });
+  assert.equal([...fake.sessions.values()][0].killed, false);
+});
+
+test('Host snapshot restore returns the current PTY and shell metadata in the first replay page', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-terminal-snapshot-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const fake = fakeSpawn();
+  let held = false;
+  const terminal = createHostWindowTerminal({
+    currentOwner: () => 'owner', currentRevision: () => '1', held: () => held,
+    defaultCwd: () => root, prefsFile: path.join(root, 'prefs.json'), publish() {}, spawn: fake.spawn,
+  });
+  t.after(() => terminal.service.disposeScoped());
+  const invoke = (route: string, body?: FixtureBody) => terminal.invoke(route, { id: 'tab', owner: stamp('owner'), ...body });
+  const old = await invoke('/api/terminal/create', { cwd: root, cols: 100, rows: 40 }) as PtySnapshot;
+  [...fake.sessions.values()][0].exit(7);
+  const replacement = await invoke('/api/terminal/restart') as PtySnapshot;
+  const pty = [...fake.sessions.values()][0];
+  pty.emit('new output');
+  pty.exit(9);
+  held = true;
+  const cursor = { cursor: 4, generation: old.generation };
+  const page = await invoke('/api/terminal/read', { ...cursor, includeSession: true }) as PtyOutput;
+  assert.notEqual(page.generation, old.generation);
+  assert.equal(page.generation, replacement.generation);
+  assert.equal(page.exit!.code, 9);
+  assert.deepEqual(page.chunks, [{ sequence: 1, data: 'new output' }]);
+  assert.deepEqual(page.session, {
+    shellId: replacement.shellId, shellDisplayName: replacement.shellDisplayName, pid: replacement.pid,
+    cols: 100, rows: 40,
+  });
+  assert.equal((await invoke('/api/terminal/read', cursor) as PtyOutput).session, undefined);
+  assert.equal(fs.existsSync(path.join(root, 'prefs.json')), false);
+});
