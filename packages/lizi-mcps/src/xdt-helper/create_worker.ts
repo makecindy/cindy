@@ -131,6 +131,7 @@ export interface CreateWorkerDeps {
     agentDeviceId?: string | null;
     initialTask?: string;
     initialTaskImages?: string[];
+    retryRejectedInitialTask?: boolean;
   }) => Promise<CreateWorkerControlResult>;
 }
 
@@ -403,7 +404,7 @@ export function initialTaskState(
   const sessionDispatched = outcome?.kind === 'session-dispatch' && outcome.dispatched;
   if (result.queuedMessageId || (sessionDispatched && outcome.wakeKind === 'queued')) return 'queued';
   if (result.dispatched === true || sessionDispatched) return 'delivered';
-  return 'not_delivered';
+  return result.dispatched === false || outcome ? 'not_delivered' : 'unknown';
 }
 
 /** Worker 能看到 Lead 的哪些文件；按创建参数与实际落点判定，不猜。 */

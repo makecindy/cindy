@@ -2690,7 +2690,8 @@ function CCAgentSessionContent({
     : undefined;
   const activePluginEngineCatalogueKey = modelCatalogKey(pluginEngineAgentDeviceId, activePluginEngineCatalogueHost);
   const pluginEngineAgentIsThisComputer = !!pluginEngineAgentDeviceId && pluginEngineAgentDeviceId === selfDeviceId;
-  const thisComputerPluginEngines = usePluginEngines(pluginEngineAgentIsThisComputer);
+  const thisComputerPluginEngines = usePluginEngines(pluginEngineAgentIsThisComputer ||
+    (!!selfDeviceId && pendingAgentDeviceId === selfDeviceId && !!remoteDeviceId));
   const agentPluginCatalogue = useRemotePluginEngines(
     pluginEngineAgentDeviceId && !pluginEngineAgentIsThisComputer && !readOnly && !remoteSessionUnavailable && !awaitingCreation
       ? activePluginEngineCatalogueKey : undefined,
@@ -2911,16 +2912,16 @@ function CCAgentSessionContent({
   const usageAccount = useMemo(
     () =>
       resolveUsageAccountLocation({
-        taskDeviceId: remoteDeviceId,
+        taskDeviceId: pluginEngineDeviceId,
         agentDeviceId: session?.agentDeviceId,
         pendingAgentDeviceId,
         providerId: usageChipProviderId,
         selfDeviceId,
-        sharedTaskGuest: !!remoteDeviceId && isSharedTaskPeer(remoteDeviceId),
+        sharedTaskGuest: isSharedTaskPeer(pluginEngineDeviceId),
         remoteHostId: session?.remoteHostId,
       }),
     [
-      remoteDeviceId,
+      pluginEngineDeviceId,
       session?.agentDeviceId,
       pendingAgentDeviceId,
       usageChipProviderId,
@@ -2934,16 +2935,17 @@ function CCAgentSessionContent({
     usageAccount.kind === 'device'
       ? usageAccount.deviceId
       : usageAccount.kind === 'task'
-        ? (remoteDeviceId ?? null)
+        ? (pluginEngineDeviceId ?? null)
         : null;
   // A third computer viewing a task with a borrowed engine cannot identify itself as its owner.
-  const borrowedPluginEngine = usageAccount.kind === 'device' && !remoteDeviceId;
+  const hostedForDeviceId = usageAccount.kind === 'local' ? pluginEngineDeviceId : undefined;
+  const borrowedPluginEngine = (usageAccount.kind === 'device' && !pluginEngineDeviceId) || !!hostedForDeviceId;
   const pluginUsageSessionId = usageAccount.kind === 'task' || borrowedPluginEngine ? sessionId : undefined;
   const usageCatalogue = taskAccountDeviceId
     ? (taskAccountDeviceId === pluginEngineAgentDeviceId && agentDevicePluginEngines !== undefined
       ? agentDevicePluginEngines
       : taskAccountDeviceId === pluginEngineDeviceId ? remotePluginCatalogue.engines : null)
-    : localPluginEngines;
+    : hostedForDeviceId ? thisComputerPluginEngines : localPluginEngines;
   const usageEngine = pluginUsageKey ? usageCatalogue?.find(engine => engine.key === pluginUsageKey) : undefined;
   const catalogDeviceId = modelCatalogKey(
     controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId, controlledModelRoute.catalogHostDeviceId,
@@ -8436,14 +8438,16 @@ function CCAgentSessionContent({
                     )}
                     {/* 路由或有几个账号的供应商：指示器写成员的平均余额，由这里读好交进去(TaskMixedBalance.tsx)。 */}
                     <TaskMixedBalanceScope source={taskMixedBalance}>{(mixedBalance) => (<>
-                    {pluginUsageKey && viewVisible && !session?.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')
+                    {pluginUsageKey && viewVisible && !session?.remoteHostId && !isSharedTaskPeer(pluginEngineDeviceId)
+                      && !(taskAccountDeviceId === remoteDeviceId && remoteSessionUnavailable)
                       && usageAccount.kind !== 'unreadable' && (usageEngine?.reportsUsage || !usageCatalogue) && (
-                      <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine])}
+                      <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine, hostedForDeviceId])}
                         engineKey={pluginUsageKey} name={usageEngine?.name} deviceId={taskAccountDeviceId}
                         providerId={usageChipProviderId}
                         modelId={pluginEngineSwitchIntent?.model ?? session?.model ?? null}
                         modelName={pluginEngineModelName(usageEngine, pluginEngineSwitchIntent?.model ?? session?.model ?? '') ?? null}
                         running={agentStatus.isRunning} hosted={borrowedPluginEngine} sessionId={pluginUsageSessionId ?? undefined}
+                        hostedForDeviceId={hostedForDeviceId}
                         taskSessionId={sessionId}
                         sessionInitialMoney={session?.totalMoney ?? null}
                         sessionInitialCostUsd={session?.totalCostUsd ?? null}

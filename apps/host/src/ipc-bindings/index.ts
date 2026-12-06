@@ -24,6 +24,7 @@ import {
   botImSettingsIpcBindings,
   type BotImSettingsDeps,
 } from './bot-im-settings.js';
+import { builtinApiKeyIpcBindings, builtinApiKeyWriteBindings, type BuiltinApiKeyDeps, type BuiltinApiKeyWriteDeps } from './builtin-api-key.js';
 import { CLOUD_COMPUTER_RESULT_FIELDS, cloudComputerIpcBindings, type CloudComputerDeps } from './cloud-computer.js';
 import {
   MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS,
@@ -196,6 +197,8 @@ export type HostIpcBindingsDeps =
   & BotDirectoryDeps
   & BotImSettingsDeps
   & BotProfilesDeps
+  & BuiltinApiKeyDeps
+  & { builtinApiKeyWrites: BuiltinApiKeyWriteDeps }
   & CloudComputerDeps
   & DatabaseSizeWarningDeps
   & GitWorktreeDeps
@@ -233,6 +236,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'bot-directory': botDirectoryIpcBindings(deps),
     'bot-im-settings': botImSettingsIpcBindings(deps),
     'bot-profiles': botProfilesIpcBindings(deps),
+    'builtin-api-key': { ...builtinApiKeyIpcBindings(deps), ...builtinApiKeyWriteBindings(deps.builtinApiKeyWrites) },
     'cloud-computer': cloudComputerIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),

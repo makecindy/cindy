@@ -168,6 +168,7 @@ import { chatAttachmentOrigin } from '../cindy-media/attachmentGrantGate.js';
 
 import { ghostSetupInteractionSessionId } from './ghostSetupInteractionSurface.js';
 import { isUnattendedTurn } from './unattendedTurn.js';
+import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 
 import { createForgeIconConverter } from './forgeIconConversion.js';
 
@@ -2351,6 +2352,10 @@ function getCindyGhostsMcpDeps(
     connectAccount: async (target, signal) => {
       const context = resolveSessionContext();
       const ownerKey = activeOwnerScopeKey();
+      // The requesting turn's sender evidence, captured before any await (see deviceFlowDenial).
+      const laneIds = { sessionId: context?.sessionId, sessionInstanceId: context?.sessionInstanceId };
+      const originLane = readChannelToolScope(laneIds);
+      const originSurface = ghostSetupInteractionSessionId(context);
       // Persistent owner-chat cards outlive this turn and render on Desktop.
       // Only the verified teammate owner session may bypass the headless waiter
       // guard; ordinary/guest sessions still need an interactive turn surface.
@@ -2398,8 +2403,23 @@ function getCindyGhostsMcpDeps(
         if (preferDeviceFlow && (!context?.sessionId || isUnattendedTurn(context.sessionId) || !ports.startGithubDeviceFlow)) {
           return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
         }
+        // Whoever enters a device code picks this computer's gh account, so only the channel-verified
+        // user in a private chat (or a Desktop surface) may start one or receive its code, and only
+        // while the requesting turn is still current. Plugin approval is not the sender's authority,
+        // and a headless turn without a verified sender has none.
+        const deviceFlowDenial = (): string | null => {
+          if (readChannelToolScope(laneIds) !== originLane || ghostSetupInteractionSessionId(context) !== originSurface) {
+            return 'OWNER_INPUT_REQUIRED';
+          }
+          if (!originLane) return originSurface ? null : 'OWNER_INPUT_REQUIRED';
+          if (!originLane.requesterIsOwner) return 'OWNER_INPUT_REQUIRED';
+          return originLane.chatKind === 'direct' ? null : 'PRIVATE_CHAT_REQUIRED';
+        };
+        let deviceFlowDenied: string | null = null;
+        let deviceFlowStarted = false;
         const isCurrent = async () => {
           if (botAuthorizationSession && !(await isBotAuthorizationSession(sessionId!))) return false;
+          if (deviceFlowStarted && deviceFlowDenial()) return false;
           if (signal?.aborted || ownerKey !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return false;
           const current = classifyGhostVisibility(target.id, workingDir, ghostVisibilityDeps, target.namespace);
           return current.ok && installedGhostStoragePart(current.ghost) === instanceId
@@ -2413,11 +2433,18 @@ function getCindyGhostsMcpDeps(
           const result = await connectGithubSignInResult(target.id, target.reauthorize === true, {
             readConnection: () => requireService('readGithubConnection')({ instanceId, key: ghCliSecret.key }),
             openSignIn: async (options) => (await isCurrent()) && ports.openGithubSignIn?.(options) === true,
-            ...(ports.startGithubDeviceFlow ? { startDeviceFlow: async (options) =>
-              (await isCurrent()) ? ports.startGithubDeviceFlow!(options, deviceSignal) : { status: 'cancelled' } } : {}),
+            // A Desktop dialog that could not open is no sender evidence; only a verified chat lane may fall back.
+            ...(ports.startGithubDeviceFlow && (preferDeviceFlow || originLane) ? { startDeviceFlow: async (options) => {
+              if (!(await isCurrent())) return { status: 'cancelled' };
+              deviceFlowDenied = deviceFlowDenial();
+              if (deviceFlowDenied) return { status: 'cancelled' };
+              deviceFlowStarted = true;
+              return ports.startGithubDeviceFlow!(options, deviceSignal);
+            } } : {}),
             preferDeviceFlow,
             ...(target.organization ? { organization: target.organization } : {}),
           });
+          if (deviceFlowDenied) return { ok: false, errorCode: deviceFlowDenied };
           if (await isCurrent()) return result;
           scope.abort();
           return { ok: false, errorCode: 'SETUP_CANCELLED' };

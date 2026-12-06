@@ -12,6 +12,7 @@ import { createId } from '@paralleldrive/cuid2';
 import { readInputDeliveryReceipts } from '../localDb/agentInputQueueSnapshots.js';
 import {
   DeviceLinkError,
+  parseOrcaArchiveTarget,
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
@@ -119,7 +120,8 @@ export async function invokeDeviceValue(
     result.error.code === 'IPC_ERROR'
       ? (/^\[([A-Z_]+)\]/.exec(result.error.message)?.[1] ?? 'IPC_ERROR')
       : result.error.code;
-  throw new Error(`[${code}] ${result.error.message}`);
+  const prefix = `[${code}]`;
+  throw new Error(result.error.message.startsWith(prefix) ? result.error.message : `${prefix} ${result.error.message}`);
 }
 
 function codeOf(err: unknown): string | null {
@@ -769,15 +771,26 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     const row = await getRemoteWorkerByProxySession(proxySessionId);
     assertOwner(owner);
     if (!row) throw new Error('Remote Worker route unavailable');
-    await beforeMutation?.();
-    assertOwner(owner);
-    const receipt = await invoke(row.deviceId, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, [{ sessionId: row.remoteSessionId }])
-      .catch(err => {
+    const request = async (payload: object) => {
+      await beforeMutation?.();
+      assertOwner(owner);
+      try {
+        return await invoke(row.deviceId, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, [{ sessionId: row.remoteSessionId, ...payload }]);
+      } catch (err) {
+        deps.log.warn('Orca Worker archive request failed', { deviceId: row.deviceId, channel: ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, code: codeOf(err) });
         if (codeOf(err) === 'CHANNEL_NOT_ALLOWED') {
-          throw new Error('请更新 Worker 所在电脑上的 Cindy 后重试归档。');
+          throw new Error('[UNSUPPORTED_CAPABILITY] 请更新 Worker 所在电脑上的 Cindy 后重试归档。');
         }
         throw err;
-      });
+      }
+    };
+    // Older peers perform their existing archive on the first call and return its receipt.
+    // A peer that supplies a target accepts a second, generation-bound confirmation.
+    let receipt = await request({ prepare: true });
+    if (receipt && typeof receipt === 'object' && 'target' in receipt) {
+      if (!('sessionId' in receipt) || receipt.sessionId !== row.remoteSessionId) throw new Error('Worker archive target changed');
+      receipt = await request({ target: parseOrcaArchiveTarget(receipt.target) });
+    }
     if (!receipt || typeof receipt !== 'object' || !('runtimeClosed' in receipt) || receipt.runtimeClosed !== true) {
       throw new Error('运行设备尚未确认 Worker 已关闭，请重试归档。');
     }
@@ -808,6 +821,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     const remote = (sessionId: string) => runtime.isRemote(sessionId);
     const wrapped: OrcaTeamServiceDeps = {
       ...base,
+      isRemoteWorkerSession: isRemoteWorker,
       sendAutoBridgeToLead: (lead, message, workerId, report, reportClientId, sourceMessageClientId) => report
         ? runtime.runReportDelivery(report.proxySessionId, report.inputClientIds,
           async (clientId, onRejected) => {
@@ -869,6 +883,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
                 'SEND_FAILED',
                 'image attachments are only supported for local sessions; cross-device workers cannot read files stored on the Lead machine',
               ),
+              ...(params.initialTaskClientId ? { rejectedBeforeDispatch: true as const } : {}),
               source: params.dispatchMeta.source,
               context: params.dispatchMeta.context,
             },
@@ -877,7 +892,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         // 与本机派发复用同一会话锁，保持 enqueue 与 accepted/commit 身份的顺序一致。
         return base.withSessionSendLock(params.targetSessionId, async () => {
           const dispatchOwner = ownerToken();
-          const clientId = createId();
+          const clientId = params.initialTaskClientId ?? createId();
           const meta = { source: params.dispatchMeta.source, context: params.dispatchMeta.context };
           let acceptedDidRun = false;
           let rollbackDidRun = false;

@@ -1,26 +1,13 @@
-/**
- * registerIpc.ts —— learn 功能的 Electron IPC 边界。
- *
- * handler body 全部薄委托 LearnController;错误按规则 13 走 throwIpcError
- * (LearnError.code 直接映射)。查询型 learn:list-runs 走 fallback data 例外
- * (失败返 { runs: [] },renderer 解构空数组继续渲染)。
- */
+/** Learn 的 Electron IPC 注册与窗口事件转发。 */
 
 import { BrowserWindow, ipcMain } from 'electron';
 
 import { createLogger } from '../logger';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap';
-import { throwIpcError } from '../utils/ipcValidate';
 import { isCindyLearnSkillEnabled } from '../skillhub/activationPreferences';
-import type { IpcErrorCode } from '../../shared/ipc-errors';
-import type {
-  LearnEventPayload,
-  LearnProposalDiff,
-  LearnRunPublic,
-  LearnStartRequest,
-} from '../../shared/learnTypes';
+import type { LearnEventPayload, LearnStartRequest } from '../../shared/learnTypes';
 import { getLearnController } from './index';
-import { LearnError } from './controller';
+import { createLearnOperations } from './operationsCore';
 
 const log = createLogger('learn-host:ipc');
 
@@ -34,23 +21,6 @@ export const LEARN_CHANNELS = {
   CANCEL: 'learn:cancel',
   EVENT: 'learn:event',
 } as const;
-
-/** LearnError.code → IpcErrorCode(同名直传;controller 的 code 集合就是按此设计的)。 */
-function rethrow(err: unknown): never {
-  if (err instanceof LearnError) {
-    // 不强转:LearnError.code 的字面量联合必须是 IpcErrorCode 的子集,新增
-    // code 没进枚举会在这里编译报错(规则 13 禁 as 强转绕过)。
-    const code: IpcErrorCode = err.code;
-    throwIpcError(code, err.message);
-  }
-  throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
-}
-
-function mustController(): NonNullable<ReturnType<typeof getLearnController>> {
-  const controller = getLearnController();
-  if (!controller) throwIpcError('INTERNAL', 'learn host is not ready');
-  return controller;
-}
 
 export function broadcastLearnEvent(payload: LearnEventPayload): void {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -74,64 +44,15 @@ let _learnIpcRegistered = false;
 export function registerLearnIpc(): void {
   if (_learnIpcRegistered) return;
   _learnIpcRegistered = true;
-  ipcMain.handle(LEARN_CHANNELS.START, async (_event, req: LearnStartRequest) => {
-    if (!isCindyLearnSkillEnabled()) {
-      throwIpcError('PERMISSION_DENIED', 'Cindy Learn is disabled in Local Skills.');
-    }
-    try {
-      return await mustController().startLearn(req);
-    } catch (err) {
-      rethrow(err);
-    }
+  const operations = createLearnOperations({
+    getController: () => getLearnController(),
+    isEnabled: () => isCindyLearnSkillEnabled(),
+    warn: (...args) => log.warn(...args),
   });
-
-  // 查询型:learn host 未就绪 / 意外异常时返回空列表 + ready=false,renderer
-  // 据此区分"真没有 run"与"启动期还没就绪"(后者需重试恢复状态卡,review 修正)。
-  ipcMain.handle(LEARN_CHANNELS.LIST_RUNS, async (): Promise<{ runs: LearnRunPublic[]; ready: boolean }> => {
-    try {
-      const controller = getLearnController();
-      if (!controller) return { runs: [], ready: false };
-      return { runs: await controller.listRuns(), ready: true };
-    } catch (err) {
-      log.warn('list-runs failed (returning empty):', err);
-      return { runs: [], ready: false };
-    }
-  });
-
-  ipcMain.handle(
-    LEARN_CHANNELS.GET_PROPOSAL_DIFF,
-    async (_event, params: { runId: string }): Promise<LearnProposalDiff> => {
-      try {
-        return await mustController().getProposalDiff(params.runId);
-      } catch (err) {
-        rethrow(err);
-      }
-    },
-  );
-
-  ipcMain.handle(LEARN_CHANNELS.APPLY, async (_event, params: { runId: string }) => {
-    try {
-      return await mustController().apply(params.runId);
-    } catch (err) {
-      rethrow(err);
-    }
-  });
-
-  ipcMain.handle(LEARN_CHANNELS.DISCARD, async (_event, params: { runId: string }) => {
-    try {
-      await mustController().discard(params.runId);
-      return { ok: true };
-    } catch (err) {
-      rethrow(err);
-    }
-  });
-
-  ipcMain.handle(LEARN_CHANNELS.CANCEL, async (_event, params: { runId: string }) => {
-    try {
-      await mustController().cancel(params.runId);
-      return { ok: true };
-    } catch (err) {
-      rethrow(err);
-    }
-  });
+  ipcMain.handle(LEARN_CHANNELS.START, (_event, req: LearnStartRequest) => operations.start(req));
+  ipcMain.handle(LEARN_CHANNELS.LIST_RUNS, () => operations.listRuns());
+  ipcMain.handle(LEARN_CHANNELS.GET_PROPOSAL_DIFF, (_event, params: { runId: string }) => operations.getProposalDiff(params));
+  ipcMain.handle(LEARN_CHANNELS.APPLY, (_event, params: { runId: string }) => operations.apply(params));
+  ipcMain.handle(LEARN_CHANNELS.DISCARD, (_event, params: { runId: string }) => operations.discard(params));
+  ipcMain.handle(LEARN_CHANNELS.CANCEL, (_event, params: { runId: string }) => operations.cancel(params));
 }
