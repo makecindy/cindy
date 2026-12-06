@@ -43,6 +43,7 @@ import { useTranslation } from 'react-i18next';
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
 import { Tip } from '@/components/ui/tooltip';
 import { usePrActions, usePrStatus } from '@/contexts/PrRefsContext';
+import { useMinuteClock } from '@/hooks/useMinuteClock';
 import { cn } from '@/lib/utils';
 import type { Session } from '@/lib/ccAgent.types';
 import type { SessionPrRef } from '@/lib/gitContext.types';
@@ -329,6 +330,12 @@ function WorktreePiece({ info }: { info: SessionWorktreeInfo }) {
   );
 }
 
+function SidebarRelativeTime({ dateTime, fallback }: { dateTime: string; fallback: string }) {
+  const { t } = useTranslation();
+  useMinuteClock();
+  return <time dateTime={dateTime}>{formatSidebarTime(dateTime, t) || fallback}</time>;
+}
+
 export function SessionInfoMeta({
   pieces,
   prRef,
@@ -379,7 +386,7 @@ export function SessionInfoMeta({
               <WorktreePiece info={worktree} />
             ) : null
           ) : piece.dateTime ? (
-            <time dateTime={piece.dateTime}>{piece.text}</time>
+            <SidebarRelativeTime dateTime={piece.dateTime} fallback={piece.text} />
           ) : (
             piece.text
           )}

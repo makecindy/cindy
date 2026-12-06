@@ -58,6 +58,7 @@ import {
   type MessageReadingPosition,
 } from './messageReadingPosition';
 import { PluginInvocationHeader } from './PluginInvocationHeader';
+import { PlanStepLight } from './PlanStepLight';
 import { companionPluginWorkEntries, type PluginInvocation } from './pluginInvocations';
 import { useAuth } from '@/auth/AuthContext';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
@@ -501,6 +502,7 @@ import { i18n } from '@/i18n';
 import { formatLocalizedDuration } from '@/session/sessionDurationFormat';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { mobileToolRowWording } from '@/i18n/toolWording';
+import { useMinuteNow } from '@/utils/useMinuteNow';
 import { useStableValue } from '@/utils/useStableValue';
 import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
 import type { HistoryReadingTail, HistoryWorkLine } from '@cindy/maker-shared/message-window';
@@ -4236,9 +4238,9 @@ function MessageBubble({
   });
   const canCopy = showCompletedActionBar && copyText.trim().length > 0;
   const canSelectVisibleText = canUseCompletedActions && copyText.trim().length > 0;
-  const relativeTime = showCompletedActionBar ? formatMessageRelativeTime(item.message.createdAt) : '';
   // Locale-independent (fixed yyyy-MM-dd HH:mm:ss), so the timestamp alone is the key.
   const absoluteTime = useMemo(() => formatMessageAbsoluteTime(item.message.createdAt), [item.message.createdAt]);
+  const hasRelativeTime = showCompletedActionBar && !!absoluteTime;
   const costParts = showCompletedActionBar && item.message.kind === 'assistant' && item.message.turnMoney
     ? messageCostParts(item.message.turnMoney, item.message.source.agentMeta?.turnUsageDetails)
     : null;
@@ -4371,11 +4373,11 @@ function MessageBubble({
     canEdit,
     canFork,
     hasMoreActions: messageMenu.length > 0,
-    hasTime: !!relativeTime,
+    hasTime: hasRelativeTime,
     // 金额与 token 回退占同一格,任一有值就保留该位置。
     hasTurnCost: !!turnCost || !!turnTokens,
     isStreaming: isStreamingAssistant,
-  }), [canCopy, canEdit, canFork, isStreamingAssistant, isUser, messageMenu.length, relativeTime, turnCost, turnTokens]);
+  }), [canCopy, canEdit, canFork, hasRelativeTime, isStreamingAssistant, isUser, messageMenu.length, turnCost, turnTokens]);
   const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
   const [letterExpanded, setLetterExpanded] = useRecyclingState(false);
   const threadEligible = !actions.intermediateProcess && actions.companion && actions.companionThreads && clientId && !isStreamingAssistant
@@ -4507,15 +4509,13 @@ function MessageBubble({
     setActionSheetOpen(true);
   }, [actionBusy, messageMenu, mode, selectMenuAction, t]);
   // 时间只展示发送时间；消息锚点复制移入语义明确的 More 菜单。
-  const timeText = relativeTime ? (
-    <Text
+  const timeText = hasRelativeTime ? (
+    <MessageRelativeTimeText
       accessibilityLabel={absoluteTime ? t('message.renderer.sentTime', { time: absoluteTime }) : undefined}
+      createdAt={item.message.createdAt}
       key="time"
       style={styles.messageActionMeta}
-      testID="message.timeText"
-    >
-      {relativeTime}
-    </Text>
+    />
   ) : null;
   const costText = turnCost ? (
     <MessageUsageCost key="cost" label={turnCost} style={styles.messageActionMeta}
@@ -5427,6 +5427,19 @@ function ProjectedToolInputButton({
   );
 }
 
+function MessageRelativeTimeText({ accessibilityLabel, createdAt, style }: {
+  accessibilityLabel?: string;
+  createdAt: string;
+  style: StyleProp<TextStyle>;
+}) {
+  useMinuteNow();
+  return (
+    <Text accessibilityLabel={accessibilityLabel} style={style} testID="message.timeText">
+      {formatMessageRelativeTime(createdAt)}
+    </Text>
+  );
+}
+
 function TodoCard({
   animated,
   item,
@@ -5526,15 +5539,8 @@ function TodoStatusIcon({
       <CircleCheck color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
     );
   }
-  if (status === 'in_progress' && animated) {
-    return (
-      <CompactActivityIndicator color={colors.textPrimary} size={iconSize.lg} />
-    );
-  }
   if (status === 'in_progress') {
-    return (
-      <CircleDashed color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
-    );
+    return <PlanStepLight animated={animated} color={colors.textPrimary} />;
   }
   return (
     <Circle color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.thin} />

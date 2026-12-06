@@ -153,7 +153,8 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   const getProjectRootsSync = ports.getProjectRootsSync ?? listAllowedSkillhubProjectRootsSync;
   type MarketSyncResult = Awaited<ReturnType<SkillhubMarketService['sync']>>;
   type MarketOwnership = { request: number; item?: Omit<ReconcileMineRegistryItem, 'absolutePath'> };
-  type Scan = { owner: HostIpcHandlerContext['owner']; grants?: SkillScanGrants;
+  // `settled` resolves when this scan finishes (or fails); its grants exist only after success.
+  type Scan = { owner: HostIpcHandlerContext['owner']; grants?: SkillScanGrants; settled?: Promise<void>;
     ownedMarketItems?: Map<string, MarketOwnership> };
   const scans = new Map<string, Scan>();
   let marketSequence = 0;
@@ -203,10 +204,16 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   async function scan(ctx: HostIpcHandlerContext, params?: { projects?: ProjectInput[] }) {
     assertCurrent(ctx);
     const id = documentId(ctx);
-    const revision: Scan = { owner: ctx.owner };
+    let settle!: () => void;
+    const revision: Scan = { owner: ctx.owner, settled: new Promise<void>(resolve => { settle = resolve; }) };
     scans.delete(id);
     scans.set(id, revision);
     if (scans.size > 64) scans.delete(scans.keys().next().value!);
+    try { return await scanInto(ctx, revision, params); }
+    finally { settle(); }
+  }
+
+  async function scanInto(ctx: HostIpcHandlerContext, revision: Scan, params?: { projects?: ProjectInput[] }) {
     const builtInSkills = getBuiltInSkills();
     const managedSkillRoots = ports.getManagedSkillRoots();
     const { projects, sources } = await validateRequestedProjects(params?.projects, getProjectRoots);
@@ -247,16 +254,49 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     try { return isPathWithin(root, fs.realpathSync.native(source)); } catch { return false; }
   }
 
+  const SUPERSEDED_SCAN_WAITS = 3;
+
+  /**
+   * A rescan replaces the window's grants as soon as it starts. Saving a Skill triggers one (the
+   * local-state push and the editor's own refresh) while the editor re-reads the file it just
+   * saved, so a request arriving mid-rescan waits for that scan and is authorized by its result.
+   */
+  async function settledSnapshot(ctx: HostIpcHandlerContext) {
+    for (let wait = 0; wait < SUPERSEDED_SCAN_WAITS; wait += 1) {
+      const revision = activeSnapshot(ctx);
+      if (!revision?.settled || revision.grants) return revision;
+      let abort: ReturnType<typeof addAbortListener> | undefined;
+      const cancelled = new Promise<never>((_resolve, reject) => {
+        abort = addAbortListener(ctx.signal, () => reject(ctx.signal.reason));
+      });
+      try { await Promise.race([revision.settled, cancelled]); }
+      finally { abort?.[Symbol.dispose](); }
+    }
+    return activeSnapshot(ctx);
+  }
+
+  function isSuperseded(ctx: HostIpcHandlerContext, revision: Scan) {
+    return isOwnerCurrent(ctx.owner) && !isOwnerBoundaryPending() && !ctx.signal.aborted
+      && !!ctx.callerDocument && scans.get(ctx.callerDocument) !== revision;
+  }
+
   async function readGrant(ctx: HostIpcHandlerContext, source: string) {
-    const revision = activeSnapshot(ctx);
-    const entries = revision?.grants?.entries ?? [];
-    const matches = (grant: Grant) => matchesGrant(grant, source);
-    const grant = entries.find(entry => !entry.projectRootKey && matches(entry)) ?? entries.find(matches);
-    if (!grant || !revision) throwIpcError('PERMISSION_DENIED', 'Path was not granted by the latest Skill scan');
-    const before = { revision, grant, source };
-    await requireSameReadGrant(ctx, before);
-    return { ...before, access: { grantedRoot: grant.root,
-      ...(grant.builtIn || grant.pluginSnapshot ? { attestedRoot: grant.root } : {}) } };
+    for (let attempt = 0; ; attempt += 1) {
+      const revision = await settledSnapshot(ctx);
+      const entries = revision?.grants?.entries ?? [];
+      const matches = (grant: Grant) => matchesGrant(grant, source);
+      const grant = entries.find(entry => !entry.projectRootKey && matches(entry)) ?? entries.find(matches);
+      if (!grant || !revision) throwIpcError('PERMISSION_DENIED', 'Path was not granted by the latest Skill scan');
+      const before = { revision, grant, source };
+      try { await requireSameReadGrant(ctx, before); }
+      catch (err) {
+        // A rescan that started during the project/plugin checks re-authorizes against its result.
+        if (attempt + 1 < SUPERSEDED_SCAN_WAITS && isSuperseded(ctx, revision)) continue;
+        throw err;
+      }
+      return { ...before, access: { grantedRoot: grant.root,
+        ...(grant.builtIn || grant.pluginSnapshot ? { attestedRoot: grant.root } : {}) } };
+    }
   }
 
   async function requireSameReadGrant(ctx: HostIpcHandlerContext, { revision, grant, source }: ReadGrant) {
