@@ -1,5 +1,5 @@
 import type { CindyGhostManualHit, CindyGhostManualRequest, CindyGhostManualResult } from 'cindy-tools';
-import { Lexer } from 'marked';
+import { Lexer, Tokenizer, type Token, type Tokens } from 'marked';
 import { deliveryNamespaceFields } from '../../shared/pluginIdentity.js';
 import type { InstalledGhost } from '../../shared/ghost.js';
 import { readInstalledGhostManual, visitInstalledManualUnit } from './ghostManual.js';
@@ -10,14 +10,31 @@ export function invalidManualArgument(message: string): CindyGhostManualResult {
 
 function outline(content: string) {
   const headings: Array<{ section: string; line: number; depth: number; start: number }> = [];
-  const starts = [0];
-  for (const newline of content.matchAll(/\r\n|[\r\n]/g)) starts.push(newline.index + newline[0].length);
+  const source = content.replace(/\r\n?/g, '\n');
+  const offsets = new WeakMap<Token, number>();
+  const locate = (remaining: string, token: Tokens.Heading | undefined) => {
+    if (token) offsets.set(token, source.length - remaining.length);
+    return token;
+  };
+  const tokenizer = new class extends Tokenizer {
+    override heading(remaining: string) { return locate(remaining, super.heading(remaining)); }
+    override lheading(remaining: string) { return locate(remaining, super.lheading(remaining)); }
+  }();
+  let sourceStart = 0;
+  let originalStart = 0;
   let line = 1;
-  for (const token of Lexer.lex(content, { gfm: true })) {
-    if (token.type === 'heading') {
-      headings.push({ section: token.text.trim(), depth: token.depth, line, start: starts[line - 1]! });
+  for (const token of Lexer.lex(source, { gfm: true, tokenizer })) {
+    if (token.type !== 'heading') continue;
+    const offset = offsets.get(token)!;
+    while (sourceStart < offset) {
+      if (source[sourceStart] === '\n') {
+        line++;
+        if (content.startsWith('\r\n', originalStart)) originalStart++;
+      }
+      sourceStart++;
+      originalStart++;
     }
-    line += token.raw.match(/\n/g)?.length ?? 0;
+    headings.push({ section: token.text.trim(), depth: token.depth, line, start: originalStart });
   }
   return headings;
 }
@@ -75,7 +92,7 @@ export async function searchManuals(ghosts: InstalledGhost[], request: CindyGhos
       const sections = [{ start: 0, section: null, line: 1 }, ...headings];
       for (const [index, heading] of sections.entries()) {
         const body = content.slice(heading.start, sections[index + 1]?.start);
-        const lines = body.split('\n');
+        const lines = body.split(/\r\n|[\r\n]/);
         let best = -1;
         let score = 0;
         let matchedExcerpt = '';

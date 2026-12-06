@@ -2396,6 +2396,28 @@ describe('Manual-only Ghost discovery and read gates', () => {
     }
   });
 
+  it('uses original heading positions across reference definitions and fenced duplicates', async () => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const preface = ['[ref]: /first', '[ref]: /ignored', '[other]: /other', '~~~', 'Quota', '=====', '~~~', ''];
+    const quota = ['Quota', '=====', '', '[ref]: /inside', '', 'Last clause.', ''];
+    const end = ['# End', '', '[ref]: /after', ''];
+    const source = [...preface, ...quota, ...end].join('\r\n');
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), source);
+    const deps = makeDeps();
+    const request = { ghostId: 'workflow-guide', path: 'workflow-guide' };
+    await expect(deps.readGhostManual({ ...request, toc: true })).resolves.toMatchObject({ toc: [
+      { section: 'Quota', depth: 1, line: 9 }, { section: 'End', depth: 1, line: 16 },
+    ] });
+    await expect(deps.readGhostManual({ ...request, section: ':9' })).resolves.toMatchObject({
+      content: quota.join('\r\n') + '\r\n', truncated: false,
+    });
+    await expect(deps.readGhostManual({ ...request, section: 'End' })).resolves.toMatchObject({ content: end.join('\r\n') });
+    await expect(deps.readGhostManual({ ...request, query: 'clause' })).resolves.toMatchObject({ hits: [{ section: 'Quota', line: 14 }] });
+  });
+
   it('ignores headings inside list and blockquote fenced code', async () => {
     const ghost = manualOnlyGhost();
     listMock.mockReturnValue([ghost]);
