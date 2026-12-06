@@ -981,6 +981,31 @@ it('settles an authoritative controlled-source removal as an empty answer', asyn
   }
 });
 
+// 审查 P1：同一来源先成功、再被推送/回前台失效，重读拿到权威的 PERMISSION_DENIED
+// （来源被撤销）时，这条回答也必须算落地；否则条目里的 settledUnavailable 与代次脱节，
+// 恢复草稿会一直停在「读取中」而不是落到「引擎不可用」。
+it('settles an authoritative removal that answers an invalidation', async () => {
+  setMobileAuthOwner('settled-owner');
+  try {
+    const emptyInvoke = vi.fn(async () => []) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('set-then-revoked-host', 'set-then-revoked-studio', emptyInvoke, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue('set-then-revoked-host', 'set-then-revoked-studio')).toBe(true);
+
+    invalidateControlledPluginEnginesCache('set-then-revoked-host', 'set-then-revoked-studio');
+    expect(hasSettledControlledPluginEngineCatalogue('set-then-revoked-host', 'set-then-revoked-studio')).toBe(false);
+
+    const revokedInvoke = vi.fn(async () => {
+      throw Object.assign(new Error('[PERMISSION_DENIED] source revoked'), { code: 'PERMISSION_DENIED' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('set-then-revoked-host', 'set-then-revoked-studio', revokedInvoke, { force: true });
+
+    expect(getCachedControlledPluginEngines('set-then-revoked-host', 'set-then-revoked-studio')).toEqual([]);
+    expect(hasSettledControlledPluginEngineCatalogue('set-then-revoked-host', 'set-then-revoked-studio')).toBe(true);
+  } finally {
+    setMobileAuthOwner(null);
+  }
+});
+
 it('does not treat an invalidated local catalogue as a settled answer', () => {
   setCachedPluginEngines('settled-local', [], true);
   expect(hasSettledPluginEngineCatalogue('settled-local')).toBe(true);

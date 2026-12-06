@@ -1522,10 +1522,15 @@ export function loadControlledPluginEngines(
     .catch((error: unknown) => {
       if (!isMobileAuthOwnerCurrent(owner)) return;
       if (shouldEvictControlledCatalogError(error)) {
-        if (controlledReadGen(controlledDeviceId, agentDeviceId) === startGen) {
+        // 权威的「这个来源已经没了」也是答案：与成功路径一样推进代次，否则这条回答
+        // 永远算「没落地」，恢复草稿会一直停在读取中（审查 P1）。
+        const currentGen = controlledReadGen(controlledDeviceId, agentDeviceId);
+        controlledSourceLoadedGen.set(key, Math.max(controlledSourceLoadedGen.get(key) ?? 0, startGen));
+        if (currentGen === startGen) {
           controlledLastReadAt.set(key, Date.now());
         }
-        setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false, true);
+        const published = setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false, true);
+        if (!published && answersInvalidation && currentGen === startGen) publish();
       } else if (!controlledCache.has(key)) {
         setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
       }
