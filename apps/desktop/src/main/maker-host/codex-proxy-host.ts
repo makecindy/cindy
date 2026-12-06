@@ -831,10 +831,10 @@ function sessionUsesNativeOpenAIReviewer(
   authInjection: CodexProxyAuthInjection,
 ): boolean {
   const explicitProviderId = getSessionProvider(sessionId);
-  if (explicitProviderId) return explicitProviderId === 'openai';
+  if (explicitProviderId) return isOpenAiSubscriptionProviderId(explicitProviderId);
 
   const inferredProviderId = inferProviderIdForModel(model, 'codex');
-  if (inferredProviderId) return inferredProviderId === 'openai';
+  if (inferredProviderId) return isOpenAiSubscriptionProviderId(inferredProviderId);
 
   // An unscoped model inherits the app-server's spawn credential. Namespaced
   // models are never treated as native OpenAI merely because a superset OAuth
