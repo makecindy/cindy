@@ -142,6 +142,24 @@ const imageLightboxSource = readFileSync(
   'utf8',
 );
 
+const activeFileBodyHandleSource = readFileSync(
+  resolve(
+    __dirname,
+    '..',
+    'features',
+    'cc-agent',
+    'workdir-browse',
+    'lib',
+    'activeFileBodyHandle.ts',
+  ),
+  'utf8',
+);
+
+const mainLayoutSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'layout', 'MainLayout.tsx'),
+  'utf8',
+);
+
 const sessionSlashDispatchSource = readFileSync(
   resolve(
     __dirname,
@@ -578,6 +596,25 @@ describe('workdir browse remote safety', () => {
     expect(imageLightboxSource).not.toContain(
       'const externalRemoved = baselineStrokesRef.current.filter(',
     );
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：文件正文 dirty/标注句柄按 hostId 注册，detach 入口先守标注，
+  //   同会话 searchJump 不触发 teardown 守卫。
+  // - Bug／规则依据：#11952 round 75 review PRRT_kwDOTgdRUs7ANjMj / ANjMp / ANjMs。
+  // - 现有覆盖缺口：旧实现用 renderer-global singleton、无 detach 守卫、守卫不区分同会话跳转。
+  // - 最小失败输入：隐藏 B 后注册 / detach unsaved tab / 同 path searchJump with unsaved marker。
+  // - tier：guard；新增跨文件源码读取，断言同一套不变量。
+  it('ties preview guards to the exact host and navigation event', () => {
+    expect(activeFileBodyHandleSource).toContain('const handles = new Map<string, FileBodyHandle>();');
+    expect(activeFileBodyHandleSource).toContain(
+      'export function setActiveFileBodyHandle(hostId: string, handle: FileBodyHandle | null): void',
+    );
+    expect(mainLayoutSource).toContain('focusAnnotationPreviewForHost(tabId)');
+    expect(embeddedNavigationSource).toContain(
+      'function isSameSessionMessageJump(',
+    );
+    expect(embeddedNavigationSource).toContain('!sameSessionMessageJump &&');
   });
 
   // 测试价值

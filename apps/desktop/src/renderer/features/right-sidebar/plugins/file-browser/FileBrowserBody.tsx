@@ -191,7 +191,7 @@ function FileBrowserBodyWithWorkdir({
   const externalFileContent = useFileContent(externalFile?.workdir ?? workdir, externalFile?.relPath ?? null, null, null, visible);
   const fileDragDepthRef = useRef(0);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const confirmSwitchAway = useConfirmSwitchAwayIfDirty();
+  const confirmSwitchAway = useConfirmSwitchAwayIfDirty(ctx.tabId);
   // 文件树 / 搜索 双模式 —— 跟 doc 模式 sidebar 同 ergonomics(参考 WorkdirBrowseSidebar
   // L124 的 mode state)。mode 不持久化,关 tab 重开默认 tree(合理预期:用户切到
   // 新 tab 期望"看文件",不是"接着上次的搜索状态")。
@@ -694,6 +694,7 @@ function FileBrowserBodyWithWorkdir({
               visible={visible}
               autosaveReady={fileContent.autosaveReady}
               workdir={activeWorkdir}
+              hostId={ctx.tabId}
               remoteHostId={externalFile ? null : remoteHostId}
               deviceId={externalFile ? null : deviceId}
               // 外部文件(externalFile)不属于会话,图片"发送到对话/标注"不适用。

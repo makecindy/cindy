@@ -269,7 +269,7 @@ export function WorkdirBrowseSidebar({
     storeAddTab(workdir, remembered);
   }, [selectedPath, setSearchParams, workdir]);
 
-  const confirmSwitchAway = useConfirmSwitchAwayIfDirty();
+  const confirmSwitchAway = useConfirmSwitchAwayIfDirty(sessionId);
   const currentSelectedFile = searchParams.get('file');
   const canSwitchProject = hasSwitchableDocModeProject(
     switchProjects,

@@ -793,6 +793,41 @@ describe('sidebar-embedded session navigation boundary', () => {
     window.history.pushState({}, '', '/');
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：当前会话未保存预览存在时，同会话 ?message 锚点跳转仍可导航；
+  //   跨会话跳转仍被会话 teardown 守卫挡住。
+  // - Bug／规则依据：#11952 round 75 review PRRT_kwDOTgdRUs7ANjMs。
+  // - 现有覆盖缺口：旧守卫只看 split pane 例外，未区分同 path searchJump。
+  // - 最小失败输入：hash 当前会话 + unsaved marker -> 点同会话消息链接；修复前 navigate 被挡。
+  // - tier：unit；复用现有 jsdom 入口，单独运行低于 5s。
+  it('allows same-session message jumps without a session teardown guard', async () => {
+    window.history.pushState({}, '', '/');
+    window.location.hash = '#/cc-agent/current-session';
+    mocks.focusAnnotationPreviewForHost.mockReturnValue(true);
+    try {
+      render(
+        <SessionLinkChip
+          href="cindy://session/current-session?message=message-1"
+          label="Current message"
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Current message' }));
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith(
+        '/cc-agent/current-session',
+        expect.objectContaining({ state: expect.objectContaining({ searchJump: expect.anything() }) }),
+      ));
+
+      mocks.navigate.mockClear();
+      render(<SessionLinkChip href="xdt-maker://session/other-session" label="Other task" />);
+      fireEvent.click(screen.getByRole('button', { name: 'Other task' }));
+      await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalled());
+      expect(mocks.navigate).not.toHaveBeenCalled();
+    } finally {
+      window.location.hash = '';
+      window.history.pushState({}, '', '/');
+    }
+  });
+
   it('renders anchored links from message content and preserves jump navigation', async () => {
     const { container } = render(
       <SessionLinkChip

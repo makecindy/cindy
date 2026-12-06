@@ -170,6 +170,8 @@ export interface FileBodyViewProps {
   deviceId?: string | null;
   /** 宿主会话 id:透传给图片 lightbox 启用"发送到对话"。 */
   sessionId?: string;
+  /** Stable host id shared with the file-switch guard; defaults to this instance. */
+  hostId?: string;
   /** the currently selected file's relPath, or null when nothing is open */
   relPath: string | null;
   content: FileContent;
@@ -220,6 +222,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     remoteHostId = null,
     deviceId = null,
     sessionId,
+    hostId,
     relPath,
     content,
     onSaved,
@@ -232,7 +235,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   },
   ref,
 ) {
-  const fileBodyHostId = useId();
+  const generatedHostId = useId();
+  const fileBodyHostId = hostId ?? generatedHostId;
   const { t } = useTranslation();
   const saveFileShortcut = useAppShortcutDisplay('save-file');
   // chat-text-quote:正文根容器 ref,SelectionQuoteButton 用它判定选区归属。
@@ -601,17 +605,16 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     [allowEdit, editMode, dirty, fileBodyHostId, writeToDisk],
   );
 
-  // 同步把当前 FileBodyView 的 handle 注册到 module-level singleton,让
-  // 同级的 WorkdirBrowseSidebar 在切文件前能跨组件读到 dirty 状态(详见
-  // lib/activeFileBodyHandle.ts)。effect 的 deps 跟着 useImperativeHandle 走,
-  // editMode/dirty 变化时刷新 store 引用。unmount 时清空。
+  // Register this FileBodyView's handle under its owning host id. Hidden sidebar
+  // tabs can stay mounted, so the file-switch guard must not read whichever
+  // instance registered last.
   useEffect(() => {
-    setActiveFileBodyHandle({
+    setActiveFileBodyHandle(fileBodyHostId, {
       isDirty: () => allowEdit && editMode && dirty,
       save: () => (allowEdit ? writeToDisk() : Promise.resolve(true)),
       hasUnsavedAnnotationPreview: () => focusAnnotationPreviewForHost(fileBodyHostId),
     });
-    return () => setActiveFileBodyHandle(null);
+    return () => setActiveFileBodyHandle(fileBodyHostId, null);
   }, [allowEdit, editMode, dirty, fileBodyHostId, writeToDisk]);
 
   // ── find-in-page / search-in-project capture ───────────────────────────

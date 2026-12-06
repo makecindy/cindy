@@ -73,6 +73,24 @@ export function useSidebarTargetSessionId(contentSessionId?: string): string | u
   return sidebarTargetSessionId ?? contentSessionId;
 }
 
+function pathnameOf(route: string): string {
+  return route.split(/[?#]/, 1)[0];
+}
+
+function isSameSessionMessageJump(
+  route: unknown,
+  currentPath: string,
+  options: unknown,
+): boolean {
+  if (typeof route !== 'string' || pathnameOf(route) !== pathnameOf(currentPath)) return false;
+  const state = (options as { state?: unknown } | undefined)?.state;
+  return Boolean(
+    state &&
+    typeof state === 'object' &&
+    (state as { searchJump?: unknown }).searchJump,
+  );
+}
+
 /**
  * Chat-body session links can unmount the current MessageStream just like a
  * left-sidebar click. Use this wrapper for route-owner and split-pane links so
@@ -83,6 +101,7 @@ export function useGuardedSessionNavigate(): NavigateFunction {
   return useCallback(
     ((...args: Parameters<NavigateFunction>) => {
       const route = args[0];
+      const options = (args as unknown[])[1];
       // Desktop uses HashRouter; guard-tier fixtures may render without a Router
       // and set only a normal pathname. Read the live URL at navigation time.
       const currentPath = window.location.hash
@@ -95,7 +114,12 @@ export function useGuardedSessionNavigate(): NavigateFunction {
             (pane) => pane.sessionId === targetSessionId,
           )
         : false;
-      if (!retainedInSplitPane && focusAnnotationPreviewForHost(currentSessionId)) return;
+      const sameSessionMessageJump = isSameSessionMessageJump(route, currentPath, options);
+      if (
+        !sameSessionMessageJump &&
+        !retainedInSplitPane &&
+        focusAnnotationPreviewForHost(currentSessionId)
+      ) return;
       return (navigate as (...args: Parameters<NavigateFunction>) => ReturnType<NavigateFunction>)(...args);
     }) as NavigateFunction,
     [navigate],
