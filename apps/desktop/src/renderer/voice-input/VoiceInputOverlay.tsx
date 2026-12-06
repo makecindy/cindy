@@ -35,10 +35,7 @@ import {
 } from '@/hooks/useCodexSessionExpiredPrompt';
 import { isChatGptConnectionConnected, useCodexAuth } from '@/hooks/useCodexAuth';
 import { codexRecoveryActionKey, type CodexCredentialScope } from '@/hooks/codexAuthRecovery';
-import {
-  recordVoiceInputHistory,
-  updateVoiceInputHistoryEntry,
-} from '@/hooks/useVoiceInputHistory';
+import type { VoiceInputHistoryWriteReceipt } from '../../shared/voiceInputData';
 import {
   adviseAndRecordVoiceInputDictionaryLearning,
   getVoiceInputSettings,
@@ -279,7 +276,7 @@ export function VoiceInputOverlay() {
   const rawTranscriptTextRef = useRef('');
   const useOriginalTextRef = useRef<string | null>(null);
   const pendingPasteTextRef = useRef('');
-  const historyEntryIdRef = useRef<string | null>(null);
+  const historyWriteRef = useRef<Promise<VoiceInputHistoryWriteReceipt | null> | null>(null);
   const sentAudioMsRef = useRef(0);
   const hasRecordingContentRef = useRef(false);
   const hasCaptureSoundRef = useRef<(() => boolean) | null>(null);
@@ -425,7 +422,7 @@ export function VoiceInputOverlay() {
     rawTranscriptTextRef.current = '';
     useOriginalTextRef.current = null;
     pendingPasteTextRef.current = '';
-    historyEntryIdRef.current = null;
+    historyWriteRef.current = null;
     terminalOutcomeRef.current = 'success';
     runIdRef.current = null;
     ownedRunIdRef.current = null;
@@ -925,7 +922,7 @@ export function VoiceInputOverlay() {
     rawTranscriptTextRef.current = '';
     useOriginalTextRef.current = null;
     pendingPasteTextRef.current = '';
-    historyEntryIdRef.current = null;
+    historyWriteRef.current = null;
     sentAudioMsRef.current = 0;
     hasRecordingContentRef.current = false;
     hasCaptureSoundRef.current = null;
@@ -1569,7 +1566,11 @@ export function VoiceInputOverlay() {
           setFinalText(event.text);
           audioAccumulatorRef.current.clear();
           clearRetainedFailedAudio();
-          historyEntryIdRef.current = recordVoiceInputHistory(event.text);
+          historyWriteRef.current = window.electronAPI.voiceInput.recordOverlayHistory?.(event.text)
+            .catch(() => {
+              log.warn('global voice history record failed');
+              return null;
+            }) ?? null;
           break;
         case 'refinement-preview':
           // Refinement streams AFTER stop() nulls runIdRef, so the preview must
@@ -1591,11 +1592,10 @@ export function VoiceInputOverlay() {
             // soon as the model's final result arrives.
             resolveDoneWaiters();
           }
-          if (historyEntryIdRef.current) {
-            const historyEntryId = historyEntryIdRef.current;
-            const rawTranscript = rawTranscriptTextRef.current || undefined;
-            window.setTimeout(() => updateVoiceInputHistoryEntry(historyEntryId, event.text, rawTranscript), 0);
-          }
+          const rawTranscript = rawTranscriptTextRef.current || undefined;
+          void historyWriteRef.current?.then((receipt) => {
+            if (receipt) return window.electronAPI.voiceInput.updateOverlayHistory?.(receipt, event.text, rawTranscript);
+          }).catch(() => log.warn('global voice history refinement update failed'));
           break;
         case 'error': {
           log.warn('global voice input error:', event.message);
@@ -1765,7 +1765,7 @@ export function VoiceInputOverlay() {
     rawTranscriptTextRef.current = '';
     useOriginalTextRef.current = null;
     pendingPasteTextRef.current = '';
-    historyEntryIdRef.current = null;
+    historyWriteRef.current = null;
     sentAudioMsRef.current = retained.durationMs;
     hasRecordingContentRef.current = true;
     terminalOutcomeRef.current = 'success';
