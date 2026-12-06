@@ -77,10 +77,10 @@ import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/
 import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
-import { createHostWriteAdmission, holdError } from './agent/profile-hold.js';
+import { createHostWriteAdmission, createProfileHoldNotifier, holdError } from './agent/profile-hold.js';
 import { assertHostSshTaskUnsupported, createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
 import {
-  createHostProfileCoexistenceMonitor, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
+  createHostProfileCoexistenceMonitor, createHostProfileHoldInput, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
   type CoexistenceMonitor, type CoexistenceState,
 } from './agent/profile-coexistence.js';
 import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck } from './agent/send-preflight.js';
@@ -226,16 +226,20 @@ import { createHostAgentAuth } from './agent/auth-service.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
+import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
+import { deriveSkillhubIdentityPolicy } from '../../desktop/src/shared/skillhubIdentityPolicy.js';
 import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
-import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
+import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
 import { resolveModelCompactionPct } from '../../desktop/src/main/maker-host/model-context-limit-store.js';
+import { createHostBotGroupOutboxRuntime } from './ipc-bindings/maker-bot-group-outbox-runtime.js';
+import { hostBlobStore } from './media-store.js';
 import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
 import { readImProjectionProviders as readImProviders } from './ipc-bindings/im-projection-providers.js';
 import { createHostImDefaultSettingsPrepare } from './ipc-bindings/bot-im-settings.js';
@@ -369,7 +373,7 @@ import { createHostMessageStore, createHostMessageRecovery } from './message-sto
 import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
-import { configureUserDataDir, configureAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
+import { configureUserDataDir, configureAppDataDir, getAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
 import { botProfiles, messages as messageTable, projectAliases as projectAliasTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -705,6 +709,7 @@ const profileInUseMessage = () => `${HOST_PROFILE_IN_USE_BY_DESKTOP}: ${
 const profileInUseAtStartMessage = () => createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale])
   .t('logic.errors.hostProfileInUseByDesktopAtStart');
 let coexistenceMonitor: CoexistenceMonitor | null = null;
+const profileHolds = createProfileHoldNotifier();
 let resumeGeneratedImageRecovery: () => Promise<void>;
 let telegramPausing: Promise<void> | null = null;
 
@@ -719,23 +724,25 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
     scan, registryDir: path.join(dataDir, '.dev-instances'), log: hostLog,
     message: profileInUseMessage(), isCurrent: () => coexistenceMonitor === monitor,
     holdHandoff: transition => withNativeSkillHandoff(transition, 'profile'),
-    input: {
-      isHeldForDesktop: () => inputQueue.isHeldForDesktop(),
-      holdForDesktop: message => {
+    input: createHostProfileHoldInput({
+      queue: { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), releaseDesktopHold: () => inputQueue.releaseDesktopHold() },
+      hold: message => {
         if (holdHostCompanionProfile({ holdForDesktop: inputQueue.holdForDesktop, isHeldForDesktop: inputQueue.isHeldForDesktop },
           message, stopCompanionRuntime)) {
           hostWorktreeProvisioning?.onOwnerChanged();
         }
+      },
+      holds: profileHolds,
+      afterHold() {
         telegramPausing ??= telegram?.pause()
           .catch(() => hostLog.warn('Telegram shutdown during profile hold failed'))
           .finally(() => { telegramPausing = null; }) ?? null;
       },
-      async releaseDesktopHold() {
+      async mayRelease() {
         await telegramPausing;
-        if (agentGraph?.piPackages.store.hasActiveMutation()) return false;
-        return inputQueue.releaseDesktopHold();
+        return !agentGraph?.piPackages.store.hasActiveMutation();
       },
-    },
+    }),
     reconcileWorktreesAfterRelease: () => hostWorktreeProvisioning?.reconcileForCurrentOwner(),
     getPlugins: () => plugins, refreshPlugins: () => pluginGateway?.refresh(),
     setState: state => { runtime.coexistence = state; },
@@ -2902,6 +2909,26 @@ const botDirectory = createHostBotProfiles({
   },
 });
 
+const hostBotGroupOutbox = createHostBotGroupOutboxRuntime({
+  currentOwner: () => {
+    const owner = getActiveAppSession();
+    return { dataOwnerId: owner.dataOwnerId, generation: owner.generation };
+  },
+  boundaryPending: isAppSessionBoundaryPending,
+  holdGeneration: inputQueue.profileHoldGeneration,
+  isProfileHeld: () => isHostProfileHeldSync(),
+  assertWritable: () => {
+    assertHostIpcWritable();
+    if (isHostProfileHeldSync()) throw holdError('HOST_PROFILE_IN_USE_BY_DESKTOP: Profile is held');
+  },
+  ownerRoot: () => ownerScopedUserDataPath('bot-group-outbox'),
+  db: () => getDbClient(),
+  parseBlobUrl: hostBlobStore.parseBlobUrl,
+  groupEntry: () => groupEntry,
+  publish: event => eventHub.publish({ type: 'plugin_push', channel: 'maker:bot-group:outbox-changed', payload: event,
+    ownerStamp: getActiveDataOwnerPushStamp() }),
+});
+
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
@@ -2912,6 +2939,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       token: () => currentSessionToken,
       baseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
     },
+    ownerLocations: { profileDir, homeDir: os.homedir(), appDataDir: getAppDataDir(), getAccountUser: () => projectAuthState().user },
     readDesktopGroups: () => groupEntry?.listDesktopGroups(),
     readHarnessVersion: createHostHarnessVersionReader({
       binaries: harnessBinaries, isRuntimeReady: () => runtime.state === 'ready' && agentGraph !== null,
@@ -2950,6 +2978,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     goal: hostGoal,
     botDirectory,
+    botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,
     skillhub: {
       readCloudUserId: () => account.authenticated ? accountUser?.id ?? null : null,
       registerUninstallRecovery: recovery => { recoverNativeSkillUninstalls = recovery; },
@@ -2973,6 +3002,22 @@ const ipcRoute = createSkillhubHostIpcRoute({
       profileHoldGeneration: inputQueue.profileHoldGeneration,
       onLocalStateChanged: ownerStamp => eventHub.publish({ type: 'plugin_push',
         channel: SKILLHUB_LOCAL_STATE_CHANGED, payload: {}, ownerStamp }),
+      publication: {
+        owner: () => ({
+          id: getActiveDataOwnerPushStamp().dataOwnerId,
+          authorId: accountUser?.membershipKind === 'org'
+            ? accountUser.orgSlug ?? accountUser.id
+            : accountUser?.id ?? '',
+        }),
+        memberId: () => accountUser?.id ?? null,
+        ownerType: () => accountUser?.membershipKind === 'org' ? 'organization' : 'personal',
+        canPublish: () => account.authenticated && !!accountUser && !!currentSessionToken,
+        policy: () => deriveSkillhubIdentityPolicy(accountUser),
+        upload: createSkillhubPackageUpload(hostOutbound.guardedOutboundFetch, assertHostIpcWritable),
+        onProfileHold: profileHolds.subscribe,
+        onProgress: (ownerStamp, payload) => eventHub.publish({ type: 'plugin_push',
+          channel: SKILLHUB_PUBLISH_PROGRESS, ownerStamp, payload }),
+      },
       onUsageRefreshed: ownerStamp => eventHub.publish({ type: 'plugin_push',
         channel: 'skillhub:usage-analytics-refreshed', payload: {}, ownerStamp }),
       fetch: createSkillhubMarketFetcher(serverApi, () =>
@@ -4273,7 +4318,10 @@ const accountSwitcher = createHostAccountSwitcher({
   },
   clearUnavailable: () => { runtime.unavailable = null; },
   clearEvents: () => eventHub.clear(),
-  publishAuthChanged: () => eventHub.publish({ type: 'auth_changed', ...projectAuthState() }),
+  publishAuthChanged: () => {
+    eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
+    void hostBotGroupOutbox.recoverReceipts();
+  },
   log: (level, message, fields) => hostLog[level](message, fields),
 });
 
@@ -5043,6 +5091,7 @@ function startDeviceLink(): void {
   refreshCompanionRuntime = authChanged => {
     refreshCompanionAndDirectory(authChanged);
     groupEntry?.refreshExecution();
+    void hostBotGroupOutbox.recoverReceipts();
   };
   const decidePlan = createBotGroupPlanDecider((prompt, opts) => {
     const graph = agentGraph;
@@ -5090,10 +5139,10 @@ function startDeviceLink(): void {
       subscribeAuth: listener => eventHub.subscribe((event: { type?: string }) => {
         if (event.type === 'auth_changed') listener();
       }),
-      request(route, signal, method, body, actorId, beforeHop, readOnly, prepareHop) {
+      request(route, signal, method, body, actorId, beforeHop, readOnly, prepareHop, beforeDispatch) {
         const endpoint = chatEndpoint();
         if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
-        return chatRequest(endpoint, route, signal, method, body, actorId, beforeHop, readOnly, prepareHop);
+        return chatRequest(endpoint, route, signal, method, body, actorId, beforeHop, readOnly, prepareHop, beforeDispatch);
       },
       changed: groupId => eventHub.publish({
         type: 'group_resource_changed', groupId, ownerStamp: captureDataOwnerBroadcastScope().ownerStamp,

@@ -3,7 +3,7 @@ import { providerShareHostPeer } from '@cindy/device-link';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { remoteProviderDisableKey } from '@cindy/model-providers';
+import { providerPresetOAuth, remoteProviderDisableKey } from '@cindy/model-providers';
 const disabled = vi.hoisted(() => ({ providers: {} as Record<string, boolean> }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({ disabledProviders: disabled.providers }) }));
 beforeEach(() => { disabled.providers = {}; });
@@ -197,6 +197,18 @@ describe('collectMenubarInputs', () => {
       ...overrides,
     };
   }
+
+  it('routes around an exhausted shared Copilot pool without displaying a fabricated percentage', async () => {
+    const copilot = provider({ id: 'copilot-test', source: 'user', auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! }, access: { kind: 'api' },
+      routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' } } });
+    const result = await collectMenubarInputs(deps({ listProviders: async () => [copilot], readPlanUsage: async () => ({
+      status: 'ready', stale: false, snapshot: { kind: 'copilot-quota', plan: 'business', state: 'shared', hasQuota: false,
+        unit: 'credits', used: null, remaining: null, percentRemaining: null, resetsAt: NOW + 60000, fetchedAt: NOW },
+    }) }));
+    expect(result.routing?.subscriptions).toContainEqual(expect.objectContaining({ providerId: copilot.id, routingAgent: 'pi',
+      windows: [expect.objectContaining({ usedPercent: 100 })] }));
+    expect(result.sources).toContainEqual(expect.objectContaining({ providerId: copilot.id, windows: [] }));
+  });
 
   const glmQuota: ZhipuCodingPlanQuotaSnapshot = {
     kind: 'zhipu-coding-plan-quota',

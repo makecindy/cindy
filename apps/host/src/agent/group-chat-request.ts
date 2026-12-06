@@ -9,9 +9,14 @@ export function createHostGroupChatRequest(ports: {
 }) {
   return async function request<T>(
     baseUrl: string, route: string, signal: AbortSignal, method = 'GET', body?: unknown, actorId?: string,
-    assertCurrent?: () => void, readOnly = false, prepareHop?: () => Promise<void> | void,
+    assertCurrent?: () => void, readOnly = false, prepareHop?: () => Promise<void> | void, beforeDispatch?: () => void,
   ): Promise<T> {
     const owner = getCurrentDbClientSnapshot();
+    const assertOwner = () => {
+      signal.throwIfAborted();
+      if (owner !== getCurrentDbClientSnapshot() || baseUrl !== ports.endpoint() || isAppSessionBoundaryPending())
+        throw new Error('OWNER_CHANGED');
+    };
     try {
       return await ports.serverApi<T>(`/v1${route}`, {
         baseUrl, method, body, cache: 'no-store', redactErrorDetails: true,
@@ -25,11 +30,10 @@ export function createHostGroupChatRequest(ports: {
           'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED'],
         prepareHop,
         beforeHop() {
-          signal.throwIfAborted();
-          if (owner !== getCurrentDbClientSnapshot() || baseUrl !== ports.endpoint() || isAppSessionBoundaryPending())
-            throw new Error('OWNER_CHANGED');
+          assertOwner();
           assertCurrent?.();
         },
+        ...(beforeDispatch ? { beforeDispatch() { assertOwner(); beforeDispatch(); } } : {}),
         headers: { 'X-Chat-Desktop': '1', ...(actorId ? { 'X-Chat-Actor': actorId } : {}) },
       });
     } catch (error) {

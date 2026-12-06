@@ -724,7 +724,7 @@ describe('MakerScheduleRunner send outcome policy', () => {
       readAutoSnapshotEnabled: () => true,
       getSessionContext: vi.fn(), detectRepoRoot: vi.fn(),
       createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
-      oneShot: vi.fn(), logger: createLogger(),
+      logger: createLogger(),
     });
     const dispatch = vi.fn();
     const h = createSessionHarness(async (_message, opts) => {

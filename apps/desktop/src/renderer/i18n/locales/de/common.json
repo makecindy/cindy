@@ -53,6 +53,18 @@
       "disconnect": "Qianfan-Kontingent trennen",
       "tokensLine": "{{remaining}} von {{total}} Token übrig"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "Premiumanfragen",
+      "chatRequests": "Chatanfragen",
+      "completions": "Vervollständigungen",
+      "used": "Verbraucht: {{value}} {{unit}}",
+      "remaining": "Verbleibend: {{value}} {{unit}}",
+      "shared": "Geteiltes Organisationskontingent",
+      "sharedExhausted": "Geteiltes Kontingent nicht verfügbar",
+      "unlimited": "Unbegrenzt"
+    },
     "bailianCodingConfirm": "Kontoverknüpfung bestätigen",
     "bailianCodingNote": "Bestätige, dass diese Verbindung den Coding Plan des angemeldeten Bailian-Kontos nutzt. Das Kontingent stammt aus dem für diese Sitzung verknüpften Konto.",
     "stepFunPlan": {
@@ -6315,7 +6327,8 @@
         "options": {
           "sparkle": "Funkeln",
           "orb": "Kugel",
-          "cat": "Pixelkatze"
+          "cat": "Pixelkatze",
+          "matrix": "Punktmatrix"
         }
       },
       "sparkleColor": {
@@ -6337,6 +6350,17 @@
           "ocean": "Ozean",
           "sunset": "Sonnenuntergang",
           "mint": "Minze",
+          "silver": "Silber"
+        }
+      },
+      "matrixColor": {
+        "label": "Punktmatrix-Farbe",
+        "presets": {
+          "orange": "Warmes Orange",
+          "green": "Phosphorgrün",
+          "crimson": "Karmesin",
+          "ocean": "Ozean",
+          "violet": "Violett",
           "silver": "Silber"
         }
       },
@@ -19386,7 +19410,7 @@
       "unknown": "Noch keine Daten",
       "continueHint": "Mach weiter. Noch keine Anpassung nötig.",
       "unknownHint": "Die aktuelle Nutzung erscheint, sobald das Modell sie meldet.",
-      "tokens": "{{used}} / {{total}} Tokens",
+      "tokens": "{{used}} / {{total}} Tokens · {{remaining}} übrig",
       "compact": "Kontext komprimieren",
       "compactHelp": "Frühere Inhalte zusammenfassen, um Platz zu schaffen. Einige Details können entfallen.",
       "adjust": "Fenster anpassen",
@@ -22654,6 +22678,7 @@
       "notFound": "Dieser Skill existiert nicht mehr. Gehe zurück zur Liste und aktualisiere sie",
       "managementApiUnavailable": "Die Hub-Verwaltungs-API ist noch nicht bereit. Bitte versuche es später erneut",
       "invalidVisibility": "Diese Organisation unterstützt diese Sichtbarkeit nicht. Wähle „Öffentlich“",
+      "unsupportedCapability": "Diese Aktion ist nicht verfügbar, während du mit diesem Computer verbunden bist.",
       "default": "Aktion fehlgeschlagen. Bitte versuche es später erneut"
     },
     "installPicker": {
@@ -26275,7 +26300,7 @@
     "title": "Smartes Routing",
     "description": "Fasse Quellen, die du unter Modellanbieter bereits hast, zu einer Auswahl zusammen. Wähle sie in der Modellauswahl unter „Smartes Routing“, und Cindy entscheidet, welche Quelle verwendet wird.",
     "routes": "Routen",
-    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Eine eigene Route stellt mehrere bestimmte Modelle zusammen und wählt eines davon aus. Ein zusammengefasster Anbieter vereint mehrere Konten oder Computer desselben Anbieters: Du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt. Anbieter derselben Marke werden automatisch zusammengefasst.",
+    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Ein smartes Modell stellt mehrere bestimmte Modelle zusammen und wählt eines davon aus. Ein smarter Anbieter vereint mehrere Konten oder Computer desselben Anbieters: Du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt. Anbieter derselben Marke werden automatisch zusammengefasst.",
     "sourceCount_one": "{{count}} Quelle",
     "sourceCount_other": "{{count}} Quellen",
     "strategy": {
@@ -26327,7 +26352,7 @@
       "managedBy": "Verwaltet von „{{name}}“",
       "detach": "Lösen",
       "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
-      "autoTab": "Auto",
+      "autoTab": "Smarte Modelle",
       "routeDefault": "Routenstandard",
       "taskEffortHint": "Nur diese Aufgabe",
       "draftEffortHint": "Nur diese Aufgabe",
@@ -26391,8 +26416,8 @@
       "noteHint": "Beschreibe, wofür sich diese Route eignet, damit die KI sie passend auswählen kann.",
       "notePlaceholder": "z. B. komplexe Architektur, tiefes Debugging oder einfache Routineaufgaben",
       "routeType": "Routentyp",
-      "routeTypeModel": "Eigene Route",
-      "routeTypeProvider": "Zusammengefasster Anbieter",
+      "routeTypeModel": "Smartes Modell",
+      "routeTypeProvider": "Smarter Anbieter",
       "switchTypeConfirmTitle": "Routentyp wechseln?",
       "switchTypeConfirmDescription": "Bereits hinzugefügte Quellen werden entfernt. Name, Auswahlregel und Ausnahmen bleiben erhalten.",
       "switchTypeConfirmTargetWarning": "Zeitregeln anderer Routen, die auf diese Route verweisen, werden ebenfalls entfernt.",
@@ -26417,8 +26442,8 @@
       "chooseModel": "Modell auswählen",
       "editSource": "Quelle bearbeiten",
       "duplicateSource": "Diese Kombination aus Quelle, Modell und Ausführungsumgebung ist bereits in dieser Route vorhanden.",
-      "mergedUnavailable": "Zusammengefasster Anbieter nicht verfügbar",
-      "coveredByMerged": "Bereits Teil des zusammengefassten {{name}}; zählt nur einmal",
+      "mergedUnavailable": "Smarter Anbieter nicht verfügbar",
+      "coveredByMerged": "Bereits Teil des smarten Anbieters {{name}}; zählt nur einmal",
       "notConnected": "Nicht verbunden",
       "remove": "Aus dieser Route entfernen",
       "useSource": "Diese Route {{name}} verwenden lassen",
@@ -26539,8 +26564,8 @@
       "sameModelsCount_other": "Nur {{count}} gleichnamige Modelle"
     },
     "kinds": {
-      "byModel": "Eigene Routen",
-      "byProvider": "Zusammengefasste Anbieter"
+      "byModel": "Smarte Modelle",
+      "byProvider": "Smarte Anbieter"
     },
     "buddies": {
       "title": "Freund-Modelle",

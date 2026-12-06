@@ -1,3 +1,5 @@
+import { currentCopilotUsage, isCopilotUsageProvider } from '../../../shared/copilotUsage';
+import { buildCopilotUsageCard } from '../status/usageCardModel';
 import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
@@ -46,6 +48,7 @@ import { ModelPickerAccountProvider, useModelPickerAccount } from './ModelPicker
 
 type SourceUsage = ProviderUsageSnapshots & {
   commandCodeByRuntime: Partial<Record<AgentKind, CommandCodeUsageSnapshot | null>>;
+  copilotAgents: AgentKind[];
 };
 const NO_USAGE: ReadonlyMap<string, SourceUsage> = new Map();
 const UsageContext = createContext<ReadonlyMap<string, SourceUsage>>(NO_USAGE);
@@ -76,7 +79,7 @@ function SourceUsageProvider({
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding } = useProviderUsageSnapshots(
+  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, bailianPersonal, bailianCoding } = useProviderUsageSnapshots(
     provider,
     scope,
     { web: true, zhipuPerRuntime: true, readCommandCode: false },
@@ -90,11 +93,12 @@ function SourceUsageProvider({
   const value = useMemo(() => {
     if (!source && claudeCodeQuota === undefined && codexQuota === undefined && piQuota === undefined) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding, zhipuByAgent,
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, bailianPersonal, bailianCoding, zhipuByAgent,
+      copilotAgents: (['claude-code', 'codex', 'pi'] as AgentKind[]).filter(agent => isCopilotUsageProvider(provider, agent)),
       commandCodeByRuntime: { 'claude-code': claudeCodeQuota, codex: codexQuota, pi: piQuota },
     });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding, zhipuByAgent, claudeCodeQuota, codexQuota, piQuota]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, bailianPersonal, bailianCoding, zhipuByAgent, claudeCodeQuota, codexQuota, piQuota, provider]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -154,13 +158,14 @@ export function ModelSourceUsageProvider({
         const source = providerWeeklyQuotaSource(provider);
         const stepFun = isStepFunPlanProvider(provider);
         const mimo = isMimoTokenPlanUsageProviderView(provider);
+        const copilot = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isCopilotUsageProvider(provider);
         const zhipu = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isZhipuPickerPlan(provider);
         const bailian = (readerDeviceId === null || readerDeviceId === selfDeviceId) &&
           (isBailianPersonalProviderView(provider) || isBailianCodingProviderView(provider));
         const commandCode = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isCommandCodeProviderView(provider);
         if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !bailian && !zhipu && !commandCode)
           return content;
-        if ((!source && !stepFun && !mimo && !bailian && !zhipu && !commandCode) || provider.subscriptionAccount?.reconnectRequired) return content;
+        if ((!source && !stepFun && !mimo && !copilot && !bailian && !zhipu && !commandCode) || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
@@ -231,6 +236,17 @@ function modelSourceQuota(
         ...(window.resetsAt === null ? { expiresAt: window.expiresAt / 1000 } : {}),
       })),
     };
+  if (usage.source === 'copilot') {
+    const current = currentCopilotUsage(usage.copilot, nowMs);
+    return {
+      plan: usage.copilot?.plan.replace(/[_-]/g, ' ') ?? null,
+      windows: current?.percentRemaining == null ? [] : [{
+        labelKey: 'providerAccountUsage.mimo.period',
+        usedPercent: 100 - current.percentRemaining,
+        resetsAt: current.resetsAt === null ? null : current.resetsAt / 1000,
+      }],
+    };
+  }
   if (usage.source === 'bailian-coding') {
     const current = usage.bailianCoding;
     return {
@@ -409,7 +425,9 @@ export function ModelSourceDetails({
         : formatClaudeSubscriptionPlanLabel(account.plan, account.planTier, account.planDisplayName);
     return { percent, title: [name, memberPlan, detail || '—'].filter(Boolean).join(' · ') };
   });
-  const sourceUsage = usages.get(providerId);
+  const candidateUsage = usages.get(providerId);
+  const sourceUsage = candidateUsage?.source === 'copilot' && agent && !candidateUsage.copilotAgents.includes(agent)
+    ? undefined : candidateUsage;
   const zhipuByAgent = sourceUsage?.zhipuByAgent;
   const usage = sourceUsage && agent && zhipuByAgent && Object.hasOwn(zhipuByAgent, agent)
     ? { ...sourceUsage, source: 'zhipu-coding-plan' as const, zhipuCodingPlan: zhipuByAgent[agent] }
@@ -484,7 +502,10 @@ export function ModelSourceDetails({
     : pickerAccount
       ? pickerAccount.identity
       : accountIdentity;
-  const source = [providerAccountLabel(label, identity, t, customProviderName), plan].filter(Boolean).join(' · ');
+  const copilotUsage = sourceUsage;
+  const copilotDetails = copilotUsage?.source === 'copilot' && copilotUsage.copilot
+    ? buildCopilotUsageCard(copilotUsage.copilot, t, nowMs).details : undefined;
+  const source = [providerAccountLabel(label, identity, t, customProviderName), plan, ...copilotDetails ?? []].filter(Boolean).join(' · ');
   return (
     <div
       data-model-source-details

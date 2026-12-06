@@ -1,4 +1,5 @@
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage';
+import { COPILOT_USAGE_DASHBOARD, isCopilotUsageProvider } from '../../shared/copilotUsage';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage';
 import { isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage';
 import { isMimoTokenPlanUsageProviderView } from '../../shared/mimoTokenPlanUsage';
@@ -18,6 +19,7 @@ export function getProviderAccountUsageDashboardUrlView(
   provider: ProviderView | undefined,
   agent?: AgentKind,
 ): string | undefined {
+  if (isCopilotUsageProvider(provider, agent)) return COPILOT_USAGE_DASHBOARD;
   for (const runtime of agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS) {
     const url = getProviderAccountUsageDashboardUrl(provider?.routing[runtime]?.upstream ?? '');
     if (url) return url;

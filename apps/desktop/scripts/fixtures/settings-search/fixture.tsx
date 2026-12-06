@@ -28,6 +28,13 @@ Object.assign(window, { visibilityWrites });
 void mountPage({
   route: `/settings?tab=${ctx.data.routeTab ?? ctx.data.tab}`,
   host: {
+    ...(ctx.data.tab === 'voice-input' ? { voiceConversation: {
+      globalPreference: read({ mode: ctx.data.voiceMode ? 'realtime' : 'speech', modeCustomized: true, realtimeTier: 'standard', speechSelection: { modelId: 'fixture-tts', voice: 'alloy' }, realtimeSelection: ctx.data.voiceMode === 'custom' ? { mode: 'realtime', modelId: 'fixture-realtime', providerId: 'xd', protocol: 'openai-realtime', voice: 'alloy' } : null, sentencePlayback: true, sentencePlaybackCustomized: false, customized: true }),
+      setGlobalMode: forbid('voiceConversation.setGlobalMode'),
+      models: read([{ id: 'fixture-tts', name: 'Example speech model with a long name', providerId: 'xd', providerName: 'Cindy AI', protocol: 'openai', protocolLocked: true, defaultVoice: 'alloy' }]),
+      realtimeModels: read(ctx.data.voiceMode ? [{ id: 'fixture-realtime', name: 'Example realtime model', providerId: 'xd', providerName: 'Cindy AI', protocol: 'openai-realtime', protocolLocked: true, ...(ctx.data.voiceMode === 'recommended' ? { recommendedTier: 'standard' } : {}) }] : []),
+      voices: read({ source: 'manual', voices: [] }),
+    } } : {}),
     ...(ctx.data.hiddenBackground || ctx.data.glassBackground || ctx.data.previewBackground ? {
       appearanceSettings: {
         getSync: () => ({ ...DEFAULT_APPEARANCE_SETTINGS, wallpaperId: ctx.data.hiddenBackground ?? ctx.data.glassBackground ?? ctx.data.previewBackground,
@@ -108,8 +115,10 @@ void mountPage({
       getDataSnapshot: () => ({ settings: voiceSettings, dictionaryEntries: [], history: [], usageStats: {} }),
       getHistory: () => [], setGlobalShortcut: read({ ok: true }),
       speakerFilter: { getStatus: read({ supported: true, modelState: 'missing', downloadedBytes: 0, totalBytes: 28925018, enrolled: false }), onStatusChanged: subscription('speaker-status') },
+      localAsr: { getStatus: read({ supported: false, modelState: 'missing', downloadedBytes: 0, totalBytes: 0 }), onStatusChanged: subscription('local-asr-status') },
       getSystemPermissions: read({ microphone: { ok: true }, accessibility: { ok: true } }),
       onDataChanged: subscription('voice-data'),
+      onEvent: subscription('voice-event'),
       getSystemPermissionsCached: () => ({ microphone: { ok: true }, accessibility: { ok: true } }),
       getModelSelection: read({ selection: { serviceMode: 'byok', asrProvider: '', refinerProvider: '' }, asrProfiles: [], refinerProfiles: [], readiness: { ok: true, provider: 'openai' }, customAsrApiKeyConfigured: false }),
       getReadinessCached: read({ ok: true }), getMicrophonePermissionCached: read({ ok: true, status: 'granted' }),

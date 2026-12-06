@@ -2006,7 +2006,9 @@ export function createMakerHookSessionRunner(
             botId: req.origin.connectionId,
             laneUserId: req.origin.externalKey,
             chatId: req.origin.externalKey,
-            chatKind: req.laneKind === 'group' ? 'group' : 'direct',
+            // Slack channel threads share the 'dm' lane kind; only DM keys (also pre-prefix `dm:`) are private chats.
+            chatKind: req.laneKind === 'group'
+              || (ownerHookSource === 'slack' && !/^(?:(?:team-)?slack:)?dm:/.test(req.origin.externalKey)) ? 'group' : 'direct',
             requesterIsOwner: true,
             companion: Boolean(req.companionBotId),
             ...(hookUserMessagePersisted ? { inputClientId: turnChangeAnchorClientId } : {}),

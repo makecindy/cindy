@@ -53,6 +53,18 @@
       "disconnect": "첸판 할당량 연결 해제",
       "tokensLine": "토큰 {{remaining}} / {{total}}개 남음"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "프리미엄 요청",
+      "chatRequests": "채팅 요청",
+      "completions": "코드 완성",
+      "used": "사용 {{value}} {{unit}}",
+      "remaining": "남은 양 {{value}} {{unit}}",
+      "shared": "조직 공유 한도",
+      "sharedExhausted": "조직 공유 한도를 사용할 수 없음",
+      "unlimited": "무제한"
+    },
     "bailianCodingConfirm": "계정 연결 확인",
     "bailianCodingNote": "이 연결에서 로그인한 Bailian 계정의 Coding Plan을 사용하는지 확인하세요. 남은 할당량은 이번 세션에 연결한 계정의 정보입니다.",
     "stepFunPlan": {
@@ -6253,7 +6265,8 @@
         "options": {
           "sparkle": "반짝임",
           "orb": "오브",
-          "cat": "픽셀 고양이"
+          "cat": "픽셀 고양이",
+          "matrix": "도트 매트릭스"
         }
       },
       "sparkleColor": {
@@ -6275,6 +6288,17 @@
           "ocean": "오션",
           "sunset": "선셋",
           "mint": "민트",
+          "silver": "실버"
+        }
+      },
+      "matrixColor": {
+        "label": "도트 매트릭스 색상",
+        "presets": {
+          "orange": "웜 오렌지",
+          "green": "형광 초록",
+          "crimson": "크림슨",
+          "ocean": "오션",
+          "violet": "바이올렛",
           "silver": "실버"
         }
       },
@@ -19283,7 +19307,7 @@
       "unknown": "데이터 없음",
       "continueHint": "계속 대화하세요. 아직 조정할 필요가 없습니다.",
       "unknownHint": "모델이 사용량을 보고하면 현재 사용량이 표시됩니다.",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · {{remaining}} 남음",
       "compact": "컨텍스트 압축",
       "compactHelp": "이전 내용을 요약해 공간을 확보합니다. 일부 세부 내용은 생략될 수 있습니다.",
       "adjust": "창 조정",
@@ -22524,6 +22548,7 @@
       "notFound": "이 Skill은 더 이상 존재하지 않습니다. 목록으로 돌아가 새로고침하세요",
       "managementApiUnavailable": "Hub 관리 API가 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요",
       "invalidVisibility": "이 조직에서는 해당 공개 범위를 지원하지 않습니다. 공개를 선택하세요",
+      "unsupportedCapability": "이 컴퓨터에 연결된 동안에는 이 작업을 사용할 수 없습니다.",
       "default": "작업에 실패했습니다. 잠시 후 다시 시도하세요"
     },
     "installPicker": {
@@ -26128,7 +26153,7 @@
     "title": "스마트 라우팅",
     "description": "모델 제공자에 이미 있는 소스 몇 개를 하나의 선택지로 묶습니다. 모델 선택의 '스마트 라우팅'에서 고르면 어떤 소스를 쓸지는 Cindy가 정합니다.",
     "routes": "라우트",
-    "routesDescription": "여러 소스를 하나의 선택지로 묶습니다. 사용자 지정 라우트는 지정한 여러 모델을 한데 모으고 라우트가 그중 하나를 골라 씁니다. 묶은 제공자는 같은 제공자의 여러 계정이나 컴퓨터를 하나로 묶어, 평소처럼 모델을 고르면 어느 쪽이 실행할지는 라우트가 정합니다. 같은 브랜드의 제공자는 자동으로 묶입니다.",
+    "routesDescription": "여러 소스를 하나의 선택지로 묶습니다. 스마트 모델은 지정한 여러 모델을 한데 모으고 라우트가 그중 하나를 골라 씁니다. 스마트 제공자는 같은 제공자의 여러 계정이나 컴퓨터를 하나로 묶어, 평소처럼 모델을 고르면 어느 쪽이 실행할지는 라우트가 정합니다. 같은 브랜드의 제공자는 자동으로 묶입니다.",
     "sourceCount_one": "소스 {{count}}개",
     "sourceCount_other": "소스 {{count}}개",
     "strategy": {
@@ -26179,7 +26204,7 @@
       "managedBy": "“{{name}}”에서 계속 관리 중",
       "detach": "관리 해제",
       "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다.",
-      "autoTab": "자동",
+      "autoTab": "스마트 모델",
       "routeDefault": "경로 기본",
       "taskEffortHint": "이 작업만",
       "draftEffortHint": "이 작업만",
@@ -26243,8 +26268,8 @@
       "noteHint": "이 라우트를 언제 쓰면 좋은지 적어 두면 AI가 모델을 고를 때 참고합니다.",
       "notePlaceholder": "예: 복잡한 설계·까다로운 디버깅, 또는 일상적인 가벼운 작업",
       "routeType": "라우트 유형",
-      "routeTypeModel": "사용자 지정 라우트",
-      "routeTypeProvider": "묶은 제공자",
+      "routeTypeModel": "스마트 모델",
+      "routeTypeProvider": "스마트 제공자",
       "switchTypeConfirmTitle": "라우트 유형을 전환할까요?",
       "switchTypeConfirmDescription": "이미 추가된 소스는 제거됩니다. 이름, 선택 규칙, 예외는 유지됩니다.",
       "switchTypeConfirmTargetWarning": "다른 경로에서 이 경로를 가리키는 시간대 예외도 삭제됩니다.",
@@ -26269,8 +26294,8 @@
       "chooseModel": "모델 선택",
       "editSource": "소스 편집",
       "duplicateSource": "이 소스, 모델, 실행 엔진 조합이 이미 이 경로에 있습니다.",
-      "mergedUnavailable": "묶은 제공자를 지금 사용할 수 없음",
-      "coveredByMerged": "묶은 {{name}}에 이미 포함되어 한 번만 계산됩니다",
+      "mergedUnavailable": "스마트 제공자를 지금 사용할 수 없음",
+      "coveredByMerged": "스마트 제공자 {{name}}에 이미 포함되어 한 번만 계산됩니다",
       "notConnected": "연결되지 않음",
       "remove": "이 라우트에서 제외",
       "useSource": "이 라우트에서 {{name}} 사용",
@@ -26391,8 +26416,8 @@
       "sameModelsCount_other": "이름이 같은 모델 {{count}}개만 사용"
     },
     "kinds": {
-      "byModel": "사용자 지정 라우트",
-      "byProvider": "묶은 제공자"
+      "byModel": "스마트 모델",
+      "byProvider": "스마트 제공자"
     },
     "buddies": {
       "title": "동반자 모델",
