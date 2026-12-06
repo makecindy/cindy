@@ -193,7 +193,7 @@ export function createTurnExecutor(deps) {
   async function markGoalTurnEnded(id, turn) {
     const check = () => {
       turn.assertMarkerCurrent();
-      if (turns.get(id) !== turn) throw new Error('Goal turn marker was replaced');
+      if (turns.get(id) !== turn || pendingGoalTurns.get(id) !== turn) throw new Error('Goal turn marker was replaced');
     };
     check();
     await deps.markEnded(id, turn.endedAt, check);
@@ -702,6 +702,7 @@ export function createTurnExecutor(deps) {
           recordTurnUsage(session, event, history, undefined);
           return;
         }
+        if (turn.assertMarkerCurrent && !turn.goalReservation) return;
         // A silent-stop done of this turn gets one decision (silent-stop.ts); a second one is dropped, as the
         // desktop's preparation drops it.
         if (!turn.terminal && silentStop?.schedule(session, event) === 'duplicate') return;
@@ -1585,23 +1586,13 @@ export function createTurnExecutor(deps) {
       const turn = { session, generation, direct: true, running: true, terminal: false,
         dbKind: dbKind(session.agentKind), assertMarkerCurrent };
       turns.set(id, turn);
-      listen(id, session);
-      historyFor(id).noteTurnStarted(id);
-      turn.preparing = (async () => {
-        await deps.markStarted?.(id, assertAdmission);
-        if (assertMarkerCurrent) pendingGoalTurns.set(id, turn);
-        deps.assertCurrent();
-        if (turns.get(id) !== turn || deps.getMaker()?.getSession(id) !== session) throw new Error('Host Session was replaced');
-      })();
-      try { await turn.preparing; }
-      catch (error) { turn.running = false; throw error; }
       // A failed Session.send rolls back its reserved generation. Compare our
       // captured record instead of the Session's live generation after the send.
-      return async () => {
+      const abandon = async () => {
         if (turns.get(id) !== turn || turn.session !== session
           || (!assertAdmission && turn.generation !== generation)) return;
         const live = deps.getMaker()?.getSession(id);
-        if (live && live !== session) return;
+        if (!assertMarkerCurrent && live && live !== session) return;
         if (assertMarkerCurrent) settleGitBaseline(id, turn, 'discard');
         if (!turn.running || turn.terminal) return;
         try { assertAdmission?.(); }
@@ -1611,6 +1602,22 @@ export function createTurnExecutor(deps) {
         }
         await finish(id, turn);
       };
+      turn.preparing = (async () => {
+        listen(id, session);
+        historyFor(id).noteTurnStarted(id);
+        await deps.markStarted?.(id, assertAdmission);
+        if (turns.get(id) !== turn) throw new Error('Host turn was replaced');
+        if (assertMarkerCurrent) pendingGoalTurns.set(id, turn);
+        deps.assertCurrent();
+        if (deps.getMaker()?.getSession(id) !== session) throw new Error('Host Session was replaced');
+      })();
+      try { await turn.preparing; }
+      catch (error) {
+        if (pendingGoalTurns.get(id) === turn) await abandon();
+        else turn.running = false;
+        throw error;
+      }
+      return abandon;
     },
     steer,
     readExecutionSession,
@@ -1752,7 +1759,7 @@ export function createTurnExecutor(deps) {
     async retryPersistence(id) {
       const turn = turns.get(id);
       if (!turn) return;
-      if (turn.goalReservation) await turn.settlement;
+      if (turn.assertMarkerCurrent) await turn.settlement;
       const history = historyFor(id);
       await history.drain();
       await retryHistoryWrites(id, history, turn);

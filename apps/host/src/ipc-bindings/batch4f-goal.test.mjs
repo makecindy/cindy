@@ -93,6 +93,7 @@ async function fixture(context, gitSnapshot, { silentStopEnabled = true, rollove
   let providerReceipt = async result => result;
   let rejectProvider = () => false;
   let settleHistory = async () => {};
+  let afterMarkerStarted = async () => {};
   let onMarkerAttempt = () => {};
   let persistAssistant = () => {};
   let settle = outcome => outcome;
@@ -126,7 +127,10 @@ async function fixture(context, gitSnapshot, { silentStopEnabled = true, rollove
       return insertMessage(id, body, options);
     },
     onSessionSettled: async id => settle(await queueHooks.onSessionSettled(id)),
-    markStarted: markSessionTurnStartedDurable,
+    markStarted: async (id, assertAdmission) => {
+      await markSessionTurnStartedDurable(id, assertAdmission);
+      if (assertAdmission) await afterMarkerStarted();
+    },
     markEnded: async (id, endedAt, assertAdmission) => {
       await settleHistory();
       if (assertAdmission) {
@@ -198,6 +202,7 @@ async function fixture(context, gitSnapshot, { silentStopEnabled = true, rollove
     gateReceipt(gate) { providerReceipt = gate; },
     rejectSend(reject) { rejectProvider = reject; },
     gateHistory(gate) { settleHistory = gate; },
+    afterMarkerStarted(fn) { afterMarkerStarted = fn; },
     onMarkerAttempt(fn) { onMarkerAttempt = fn; },
     gateAssistant(gate) { persistAssistant = gate; },
     gateSettlement(gate) { settle = gate; },
@@ -735,6 +740,50 @@ for (const reason of [CONTEXT_OVERFLOW_REASON, CODEX_HISTORY_OVERSIZED_REASON, U
     assert.equal(f.a.client.drizzle.select().from(messages).all().filter(row => row.role === 'error').length, 1);
   });
 }
+
+for (const endWriteFails of [false, true]) {
+  test('replacing a runtime after Goal started settles the undispatched marker, endWriteFails=' + endWriteFails, { timeout: 10_000 }, async t => {
+    const f = await fixture(t);
+    const marker = f.a.sqlite.prepare('SELECT active_turn_started_at, last_turn_ended_at FROM sessions WHERE id = ?');
+    if (endWriteFails) {
+      f.a.sqlite.exec(
+        "CREATE TEMP TRIGGER fail_goal_end BEFORE UPDATE OF last_turn_ended_at ON sessions BEGIN SELECT RAISE(FAIL, 'fixture EIO'); END",
+      );
+    }
+    let replacement;
+    f.afterMarkerStarted(async () => {
+      replacement = await f.maker.createSession(f.live.options);
+    });
+    assert.equal((await f.set()).status, 500);
+    assert.equal(f.live.sent.length + replacement.sent.length, 0);
+    const beginIm = () => withSendToSessionLock(TASK, () => f.queue.beginImTurnUnderSendLock(TASK));
+    const started = marker.get(TASK);
+    assert.ok(started.active_turn_started_at > 0);
+    if (endWriteFails) {
+      assert.equal(started.last_turn_ended_at, null);
+      await assert.rejects(beginIm, /PRECONDITION_FAILED.*Goal/);
+      assert.deepEqual(marker.get(TASK), started);
+      f.a.sqlite.exec('DROP TRIGGER fail_goal_end');
+      assert.equal((await f.resume()).status, 200);
+    }
+    assert.ok(marker.get(TASK).last_turn_ended_at >= started.active_turn_started_at);
+    await beginIm();
+  });
+}
+
+test('a late foreground terminal cannot end a Goal before reservation', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const marker = f.a.sqlite.prepare('SELECT last_turn_ended_at FROM sessions WHERE id = ?');
+  f.afterMarkerStarted(() => {
+    f.live.emit({ type: 'done', data: {}, sessionInstanceId: f.live.instanceId,
+      sessionTurnGeneration: f.live.generation, turnScope: 'foreground' });
+  });
+  assert.equal((await f.set()).status, 200);
+  assert.equal(marker.get(TASK).last_turn_ended_at, null);
+  assert.equal(f.live.sent.length, 1);
+  assert.equal((await f.stop()).status, 200);
+  assert.ok(marker.get(TASK).last_turn_ended_at > 0);
+});
 
 for (const refusal of ['before reserve', 'after reserve', 'throw after reserve']) {
   test('an undispatched Goal keeps its failed marker until Resume: ' + refusal, { timeout: 10_000 }, async t => {
