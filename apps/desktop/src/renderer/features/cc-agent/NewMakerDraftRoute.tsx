@@ -7078,10 +7078,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
           : null,
       });
-      if (activePluginEngine && !pluginSourceRoute) {
+      // 协同首发复用下方已有的 ACP Lead → enableOrca 链路；独立插件首发不建队。
+      if (activePluginEngine && !pluginSourceRoute && !effectiveCollab.enabled) {
         return sendWithPluginEngine(activePluginEngine, message, permissionMode, files, mentions, opts);
       }
-      if (!pluginSourceRoute && (rememberedPluginEngineDeviceId || dlPluginEngine)) {
+      if (!activePluginEngine && !pluginSourceRoute && (rememberedPluginEngineDeviceId || dlPluginEngine)) {
         toast.warning(t('newChat.pluginEngines.unavailable'));
         return false;
       }
@@ -7128,7 +7129,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       // 插件模型：发送那一帧的选择为准；插件给出的真实模型只用于这次新建，不改草稿里的默认模型。
       const pluginModelAtSend = collabRequested ? null : activePluginModel;
       // 模型组同理：按它选出的具体模型只用于这次新建。
-      const chosenModelGroupAtSend = pluginModelAtSend ? null : pluginSourceRoute ?? activeModelGroup;
+      const chosenModelGroupAtSend = pluginModelAtSend ? null : pluginSourceRoute ?? (activePluginEngine ? null : activeModelGroup);
       // device-link 切设备后,capabilities/providers hook 可能还没 re-render 到新设备快照;
       // 此时 effectiveFastMode / supportsFastMode / sendProviderId 仍基于旧设备。
       // remoteDraftState 必须一起看:换设备时我们会把它打回 loading(防上一台的默认值串台),
@@ -7243,7 +7244,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
       const sendBaseRoute = { persistedAgentKind, model, submittedEffort, providerId, effectiveFastMode };
       // 选着的是某条供应商路由成员的模型但没记路由(旧草稿、最近、收藏)：照样按那条路由选成员(implicitSourceRouteSelection)。
-      const modelGroupAtSend = chosenModelGroupAtSend ?? (sourceRoutesImplicit && !pluginModelAtSend
+      const modelGroupAtSend = chosenModelGroupAtSend ?? (sourceRoutesImplicit && !pluginModelAtSend && !activePluginEngine
         ? implicitSourceRouteSelection(modelGroupsConfig, { ...sendBaseRoute, agentDeviceId: effectiveAgentDeviceId }) : null);
       // 这个任务在底栏单独调过的推理强度(只对选中的那条智能路由)：选路时优先于来源 / 路由的，并记进托管绑定。
       const routeTaskEffortAtSend = modelGroupAtSend && routeTaskEffortRef.current
@@ -7372,7 +7373,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 })
               : null;
           if (modelGroupAtSend && !isCurrentDataOwner()) return;
-          const keptPluginRoute: ModelGroupResolvedRoute | null = pluginSourceRoute && activePluginEngine ? {
+          const keptPluginRoute: ModelGroupResolvedRoute | null = activePluginEngine ? {
             agentKind: 'acp',
             providerId: activePluginEngine.engine.providerId,
             model: activePluginEngine.modelId,
@@ -7459,7 +7460,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           // still tied to its built-in identity, even if preflight changed its alias.
           const builtInSkillDraftMessage = message;
           const resolveBuiltInSkillForDirectory = async (workingDir: string | undefined) => {
-            if (!builtInSkillIntent) return true;
+            if (isRoutedPluginEngine || !builtInSkillIntent) return true;
             if (!isCurrentDataOwner()) return false;
             // Skills belong to the task's computer, including when its Agent
             // runs through a remote provider. Match the normal command catalog.
@@ -10414,9 +10415,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     // (CreateWorkerPopover:role/agent/model/初始任务),与会话内完全一致;OFF 态点击
                     // 走它而非简单 worker popover。ON 态点击 onChange(enabled:false) 关闭协同。
                     // createSession 后按本次策略校验结果用 workerConfig 拉起 Worker。
-                    // 插件引擎任务不支持协同(docs/plans/acp-plugin-bridge.md)：选着引擎时不给入口。
                     collaboration={
-                      collabPolicyEligible && !activePluginEngine
+                      collabPolicyEligible
                         ? {
                             enabled: effectiveCollab.enabled,
                             worker: effectiveCollab.worker,

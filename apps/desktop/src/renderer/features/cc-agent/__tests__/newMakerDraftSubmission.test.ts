@@ -12,7 +12,7 @@ import {
   selectedWindowSlashCommand,
   selectWindowSlashCommand,
 } from '@/components/new-chat/SlashCommandDecoration';
-import { buildUserProvider, chatEligibleSourcesForModel, connectedProvidersForAgent, getModel, isModelSelectableForNewRoute, reconcileInvocationEffort, type PiReasoningEffort, type ProviderView } from '@cindy/model-providers';
+import { buildUserProvider, chatEligibleSourcesForModel, connectedProvidersForAgent, getModel, isModelSelectableForNewRoute, providerOffersModel, reconcileInvocationEffort, type PiReasoningEffort, type ProviderView } from '@cindy/model-providers';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { createWorkerLabel } from '../workerLabel';
 import * as draftStore from '@/state/newMakerDraft';
@@ -130,6 +130,14 @@ function visit(node: ts.Node) {
       const name = prop.name.getText(source);
       if (prop.initializer.expression && ['onCreate', 'pluginEnginesEnabled'].includes(name)) {
         callbacks[name] = prop.initializer.expression;
+      }
+    }
+  }
+  if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === 'ChatInput') {
+    for (const prop of node.attributes.properties) {
+      if (ts.isJsxAttribute(prop) && prop.name.getText(source) === 'collaboration'
+        && prop.initializer && ts.isJsxExpression(prop.initializer) && prop.initializer.expression) {
+        callbacks.collaboration = prop.initializer.expression;
       }
     }
   }
@@ -312,6 +320,8 @@ async function submit(options: {
   leaveDuringPreflight?: boolean;
   worktreeSkillsAfterCollab?: AgentSkillCommand[];
   collab?: CollabDraft;
+  collabPolicy?: { enabled: boolean; loading?: boolean; unavailable?: boolean; refresh?: () => Promise<{ enabled: boolean; unavailable?: boolean }> };
+  collabFailure?: boolean;
   slashCommandRanges?: Array<{ start: number; end: number }>;
   worktree?: {
     enabled: boolean;
@@ -429,6 +439,7 @@ async function submit(options: {
     throw new Error(`Unexpected remote invoke: ${channel}`);
   });
   const enableOrca = vi.fn(async () => {
+    if (options.collabFailure) throw new Error('fixture collaboration failed');
     worktreeSkills = options.worktreeSkillsAfterCollab;
     return { workerSessionId: 'worker' };
   });
@@ -571,7 +582,7 @@ async function submit(options: {
     sendInFlightRef: { current: false }, directoryRecoveryRef: { current: { isSelecting: () => false } },
     createSessionErrorHandledRef: { current: false },
     effectiveCollab: options.collab ?? { enabled: !!options.worktreeSkillsAfterCollab },
-    collabPolicy: { enabled: true }, collabPolicyEligible: true,
+    collabPolicy: options.collabPolicy ?? { enabled: true }, collabPolicyEligible: true,
     usesDeviceCatalog: !!options.agentDeviceId || !!options.deviceId, deviceLinkInitial: null,
     // 这份 harness 不演「用户为这个目标明确选过某一家来源」的场景;显式选择的场景在
     // newMakerDraftTargetCatalog.test.ts 里。
@@ -654,6 +665,8 @@ async function submit(options: {
     saveComposerDraft: vi.fn(),
     setDraftPermissionOverride: vi.fn(),
     draftEnableOrcaOptions: () => ({}), createDeferredUiAssignment: () => undefined,
+    getCollaborationStartErrorMessage: () => 'collaboration failed',
+    revealOrcaWorkersTab: vi.fn(),
     isOmittedHostAcpCollabIncompatibleWithLead: draftStore.isOmittedHostAcpCollabIncompatibleWithLead,
     rememberDeferredUiAssignment: () => {}, getCurrentRoutePath: () => '/elsewhere',
     dispatchDeferredUiAssignment: async () => {},
@@ -697,7 +710,7 @@ async function submit(options: {
   }
   if (options.collab) {
     environment.draftEnableOrcaOptions = runInNewContext(collabBuilderCode, {
-      ...environment, connectedProvidersForAgent, isModelSelectableForNewRoute, createWorkerLabel,
+      ...environment, connectedProvidersForAgent, isModelSelectableForNewRoute, providerOffersModel, createWorkerLabel,
     });
   }
   const localDraftEffort = runInNewContext(executable('localDraftEffort'), environment)();
@@ -735,7 +748,7 @@ async function submit(options: {
         'default', options.files ?? [], [], { providerId: selectedProviderId, slashCommandRanges: options.slashCommandRanges, selectedSlashCommand: options.selectedSlashCommand });
     }
     if (started) await finished;
-    if (hasWorktree && !options.activePluginEngine && createSession.mock.calls.length) await worktreeFinished;
+    if (hasWorktree && (!options.activePluginEngine || options.collab?.enabled) && createSession.mock.calls.length) await worktreeFinished;
     return { accepted, createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
   } finally { vi.unstubAllGlobals(); }
 }
@@ -2867,6 +2880,108 @@ const syntheticPluginEngine: ActivePluginEngine = {
 // #11956 / unit: the ordinary homepage submit callback used to reject a
 // local ACP engine with worktree ON. Exercise its real task-create adapter
 // and first-message handoff, holding the checkout reply at the IPC boundary.
+describe('plugin engine draft collaboration', () => {
+  it('exposes the existing collaboration control for an eligible plugin engine', () => {
+    const patchCollab = vi.fn();
+    const control = runInNewContext(executable('collaboration'), {
+      collabPolicyEligible: true, activePluginEngine: syntheticPluginEngine,
+      effectiveCollab: { enabled: false, worker: 'codex' }, collabPolicy: { enabled: true },
+      patchCollab, setCreateWorkerOpen: vi.fn(), t: (key: string) => key,
+    });
+    expect(control).toMatchObject({ enabled: false, worker: 'codex', disabled: false });
+    control.onChange({ enabled: true, worker: 'codex' });
+    expect(patchCollab).toHaveBeenCalledWith({ enabled: true, worker: 'codex' });
+  });
+
+  it.each(['', '/fixture/repo'])('creates the selected ACP Lead and enables collaboration before first send (%s)', async workingDir => {
+    const workerModel = 'gpt-6.1-sol';
+    const workerProvider = { ...buildUserProvider({ id: 'collab-codex', name: 'Codex fixture',
+      runtimes: { codex: { baseUrl: 'https://models.example.invalid/v1',
+        wireProtocol: 'openai-responses', models: [{ id: workerModel, name: workerModel }],
+      } },
+    }), connected: true } as ProviderView;
+    const result = await submit({ activePluginEngine: syntheticPluginEngine, workingDir,
+      providers: [workerProvider],
+      collab: { enabled: true, worker: 'codex', workerConfig: {
+        role: 'developer', model: workerModel, providerId: workerProvider.id, initialTask: 'Reply OK',
+      } }, message: '/engine-command hello',
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp', providerId: syntheticPluginEngine.engine.providerId,
+      model: syntheticPluginEngine.modelId, effort: syntheticPluginEngine.effort,
+    }));
+    const id = result.ipcCreate.mock.calls[0][0].id;
+    expect(result.enableOrca).toHaveBeenCalledWith(id, expect.objectContaining({
+      workerAgent: 'codex', model: workerModel, providerId: workerProvider.id, delegateTask: 'Reply OK', deferDelegateTask: true,
+    }));
+    expect(result.sendMessage).toHaveBeenCalledWith(id, '/engine-command hello',
+      syntheticPluginEngine.modelId, syntheticPluginEngine.effort, 'default',
+      workingDir || '/isolated/dialogue', [], [], expect.any(Object));
+    expect(result.enableOrca.mock.invocationCallOrder[0]).toBeLessThan(result.sendMessage.mock.invocationCallOrder[0]);
+    expect(result.checkAndConfirm).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { enabled: true, loading: true }, { enabled: false }, { enabled: true, unavailable: true },
+  ])('does not silently submit a solo plugin task when policy blocks collaboration: %j', async collabPolicy => {
+    const result = await submit({ activePluginEngine: syntheticPluginEngine,
+      collab: { enabled: true, worker: 'codex' }, collabPolicy: {
+        ...collabPolicy, refresh: async () => collabPolicy,
+      },
+    });
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.toastWarning).toHaveBeenCalled();
+  });
+
+  it('keeps the selected plugin engine location when creating the Lead', async () => {
+    const result = await submit({ activePluginEngine: {
+      ...syntheticPluginEngine, engine: { ...syntheticPluginEngine.engine, deviceId: 'engine-computer' },
+    }, collab: { enabled: true, worker: 'codex' } });
+    expect(result.errors).toEqual([]);
+    expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp', agentDeviceId: 'engine-computer', providerId: syntheticPluginEngine.engine.providerId,
+    }));
+    expect(result.enableOrca).toHaveBeenCalledOnce();
+    expect(result.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it('starts collaboration after checkout and sends the plugin Lead in the worktree', async () => {
+    const result = await submit({ activePluginEngine: syntheticPluginEngine,
+      collab: { enabled: true, worker: 'codex' }, worktree: { enabled: true, sourceBranch: 'main' },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.createWorktree).toHaveBeenCalledOnce();
+    expect(result.enableOrca).toHaveBeenCalledOnce();
+    expect(result.createWorktree.mock.invocationCallOrder[0]).toBeLessThan(result.enableOrca.mock.invocationCallOrder[0]);
+    expect(result.enableOrca.mock.invocationCallOrder[0]).toBeLessThan(result.sendMessage.mock.invocationCallOrder[0]);
+    expect(result.sendMessage).toHaveBeenCalledWith(expect.any(String), 'hello',
+      syntheticPluginEngine.modelId, syntheticPluginEngine.effort, 'default',
+      '/fixture/repo/.cindy-worktrees/creator', [], [], expect.any(Object));
+  });
+
+  it('reports enableOrca failure before continuing with the selected plugin Lead', async () => {
+    const result = await submit({ activePluginEngine: syntheticPluginEngine,
+      collab: { enabled: true, worker: 'codex' }, collabFailure: true,
+    });
+    expect(result.enableOrca).toHaveBeenCalledOnce();
+    expect(result.toastError).toHaveBeenCalledWith('collaboration failed');
+    expect(result.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it('keeps plugin slash commands raw after switching from a built-in skill draft', async () => {
+    const result = await submit({ activePluginEngine: syntheticPluginEngine,
+      collab: { enabled: true, worker: 'codex' }, message: '/cindy-plugin-creator hello',
+      builtInSkillIntent: { name: 'cindy-plugin-creator', commandName: 'cindy-plugin-creator' },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.listAgentSkills).not.toHaveBeenCalled();
+    expect(result.sendMessage).toHaveBeenCalledOnce();
+    expect(result.sendMessage.mock.calls[0][1]).toBe('/cindy-plugin-creator hello');
+  });
+});
+
 describe('local plugin engine worktree submission', () => {
   it('waits for the selected branch checkout before sending in the returned task directory', async () => {
     const entered = Promise.withResolvers<void>();
