@@ -54,9 +54,11 @@ describe('convertForgeIconFile', () => {
       raw[i + 3] = 255;
     }
     const input = path.join(workDir, 'noisy.png');
-    await sharp(raw, { raw: { width, height, channels: 4 } }).png().toFile(input);
+    await sharp(raw, { raw: { width, height, channels: 4 } })
+      .png({ compressionLevel: 0 })
+      .toFile(input);
 
-    const output = await convertForgeIconFile(input, 10);
+    const output = await convertForgeIconFile(input, 5);
     const metadata = await sharp(output).metadata();
 
     expect(metadata.format).toBe('png');

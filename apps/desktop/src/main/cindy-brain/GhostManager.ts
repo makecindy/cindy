@@ -731,8 +731,9 @@ export async function readLegacyGhostApprovalProjection(
     localeResources: readLegacyLocaleResourcesForApproval(dir, realDir, validated.manifest),
     skillContentSha256: await hashApprovedSkillContent(validated.manifest, dir),
   };
-  const rawIconDataUrl = readLegacyIconDataUrlForApproval(dir, realDir, validated.manifest);
-  const iconDataUrl = await compactIconDataUrlForRemote(rawIconDataUrl);
+  // The v1 recovery checkpoint already includes the original data URL.
+  // Keep that identity stable and compact only when serving remote displays.
+  const iconDataUrl = readLegacyIconDataUrlForApproval(dir, realDir, validated.manifest);
   if (iconDataUrl !== undefined) projection.iconDataUrl = iconDataUrl;
   assertStableLegacyApprovalDirectory(dir, dirStats, realDir);
   return { projection, sha256: hashLegacyGhostApprovalProjection(projection) };

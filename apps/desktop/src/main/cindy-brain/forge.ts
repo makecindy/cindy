@@ -828,7 +828,7 @@ export async function scaffoldGhostDir(
 /**
  * 打包核心:校验 + 收集 + 生成 zip buffer,不写盘。packGhostDir(产物进源码目录)
  * 与 packGhostDirToFile(产物去调用方指定路径,自定义市场安装管道用)共用,
- * 保证两条路径的校验与打包规则永远一致。
+ * 安装重打包保留既有图标规则，跨端体积预检只约束作者打包。
  */
 async function buildGhostPackage(
   dir: string,
@@ -843,7 +843,7 @@ async function buildGhostPackage(
    * 对账也发现不了)。锚点必须来自上游的既有结论,不能在下游重新发明。
    */
   expectedRealDir?: string,
-  options?: { iconPng?: Buffer },
+  options?: { authoring: true; iconPng?: Buffer },
 ): Promise<
   // manifestRaw = 校验前的原始清单对象。作者期严格校验(见 firstGhostAuthoringIssue)
   // 需要它来看见「作者写了但被校验器按未登记字段忽略掉」的内容——校验后的
@@ -989,7 +989,7 @@ async function buildGhostPackage(
         if (uiFiles.has(rel) && st.size > MCP_APPS_MAX_BYTES) {
           return { ok: false, errorCode: 'MANIFEST_INVALID', message: `交互页面 ${rel} 超过 ${MCP_APPS_MAX_BYTES} 字节上限` };
         }
-        if (iconPng === undefined && manifest.icon === rel) {
+        if (options?.authoring && iconPng === undefined && manifest.icon === rel) {
           if (st.size <= 0) {
             return {
               ok: false,
@@ -1375,7 +1375,7 @@ async function buildGhostPackage(
         }
         content = read.bytes;
         unixPermissions = unixRegularFilePermissionsForArchive(read.stat.mode);
-        if (iconPng === undefined && f.rel === manifest.icon) {
+        if (options?.authoring && iconPng === undefined && f.rel === manifest.icon) {
           if (content.byteLength === 0) {
             return {
               ok: false,
@@ -1535,7 +1535,7 @@ export async function packGhostDir(
   const built = await buildGhostPackage(
     dir,
     realSourceDir,
-    options ? { iconPng: options.iconPng } : undefined,
+    { authoring: true, iconPng: options?.iconPng },
   );
   if (!built.ok) return built;
   const authoringIssue = firstGhostAuthoringIssue(built.manifestRaw);
@@ -1593,7 +1593,7 @@ function firstGhostAuthoringIssue(raw: Record<string, unknown>): string | null {
 
 /**
  * 打包到调用方指定的绝对路径。自定义市场安装管道用:市场克隆缓存是只读事实,
- * 产物落到临时目录,装完即删。校验与打包规则与 packGhostDir 完全一致。
+ * 产物落到临时目录,装完即删。共享基础校验，但不执行作者的跨端图标预检。
  *
  * `expectedRealDir` **必填**:这条路径的输入来自用户可写的市场目录,打包器不能
  * 自己 realpath 一次就当锚点(自我参照,见 buildGhostPackage 的说明)。做成必填

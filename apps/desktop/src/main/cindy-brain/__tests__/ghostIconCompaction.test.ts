@@ -17,7 +17,8 @@ import {
   compactIconDataUrlForRemote,
   resetCompactedIconCacheForTest,
 } from '../ghostIconCompaction.js';
-import { GhostManager } from '../GhostManager.js';
+import { GhostManager, hashLegacyGhostApprovalProjection, readLegacyGhostApprovalProjection } from '../GhostManager.js';
+import { packGhostDirToFile } from '../forge.js';
 import { createPluginResourceProjection } from '../pluginResourceProjection.js';
 import { RemotePluginManagement } from '../remotePluginManagement.js';
 
@@ -114,6 +115,7 @@ describe('ghostIconCompaction', () => {
     const ghost: InstalledGhost = {
       manifest: {
         schemaVersion: 3,
+        kind: 'chip',
         id: 'pstack',
         name: 'pstack',
         description: 'Rigorous engineering playbooks',
@@ -142,11 +144,7 @@ describe('ghostIconCompaction', () => {
       showLocation: false,
     });
 
-    const ctx = {
-      accountId: 'acc',
-      peerId: 'peer',
-      deviceId: 'dev',
-    } as Parameters<typeof projection.list>[0];
+    const ctx = { controllerDeviceId: 'phone' };
     const listed = await projection.list(ctx, { collectionId: 'plugins', client: { protocolVersion: 1, primitives: [] } });
     expect(listed.items[0]?.display.avatar?.value.length).toBeLessThanOrEqual(GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS);
     expect(listed.items[0]?.display.avatar?.value).toMatch(/^data:image\/(?:png|webp);base64,/);
@@ -175,8 +173,10 @@ describe('ghostIconCompaction', () => {
       find: (id) => (id === 'pstack' ? ghost : undefined),
       capture: () => () => true,
       captureReceipt: () => () => true,
+      setEnabled: async () => { throw new Error('unexpected write'); },
+      uninstall: async () => { throw new Error('unexpected write'); },
     });
-    const snapshot = (await management.invoke(ctx, {
+    const snapshot = (await management.invoke(ctx.controllerDeviceId, {
       collectionId: 'plugins',
       actionId: 'management:snapshot',
       client: { protocolVersion: 1, primitives: ['action'] },
@@ -187,26 +187,14 @@ describe('ghostIconCompaction', () => {
     expect(snapshotIcon!.length).toBeLessThanOrEqual(GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS);
   });
 
-  it('GhostManager.inspect 兼容 180–512 KiB 存量 .cindy 包并自动压缩 iconDataUrl', async () => {
+  it('存量市场插件重打包保留图标原字节，检视时才压缩展示图标', async () => {
     const oversizedPng = await makeOversizedPng();
-    const zip = new JSZip();
-    zip.file(
-      'ghost.json',
-      JSON.stringify({
-        schemaVersion: 3,
-        id: 'legacy-big-icon',
-        name: 'Legacy Big Icon',
-        description: 'Existing package with 217KB icon',
-        version: '1.0.0',
-        minCindyVersion: '1.0.0',
-        entry: 'main.js',
-        icon: 'assets/icon.png',
-      }),
-    );
-    zip.file('main.js', '// noop');
-    zip.file('assets/icon.png', oversizedPng);
+    const source = await writeLegacySource(path.join(workDir, 'market'), oversizedPng);
     const pkgPath = path.join(workDir, 'legacy-big-icon.cindy');
-    await fs.promises.writeFile(pkgPath, await zip.generateAsync({ type: 'nodebuffer' }));
+    const packed = await packGhostDirToFile(source, pkgPath, await fs.promises.realpath(source));
+    if (!packed.ok) throw new Error(packed.message);
+    const zip = await JSZip.loadAsync(packed.buf);
+    expect(await zip.file('assets/icon.png')?.async('nodebuffer')).toEqual(oversizedPng);
 
     const manager = new GhostManager({ getRootDir: () => path.join(workDir, 'ghosts') });
     const inspected = await manager.inspect(pkgPath);
@@ -216,4 +204,37 @@ describe('ghostIconCompaction', () => {
       expect(inspected.iconDataUrl!.length).toBeLessThanOrEqual(GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS);
     }
   });
+
+  it('旧版本已冻结的原图标摘要仍可恢复批准', async () => {
+    const oversizedPng = await makeOversizedPng();
+    const root = path.join(workDir, 'ghosts');
+    const dir = await writeLegacySource(path.join(root, 'legacy-big-icon'), oversizedPng);
+    const rawIcon = `data:image/png;base64,${oversizedPng.toString('base64')}`;
+    const { projection } = await readLegacyGhostApprovalProjection(dir, 'legacy-big-icon');
+    const oldDigest = hashLegacyGhostApprovalProjection({ ...projection, iconDataUrl: rawIcon });
+    const manager = new GhostManager({ getRootDir: () => root });
+    await expect(manager.backfillRecoveredLegacyGhosts(['legacy-big-icon'], {
+      expectedApprovalProjectionSha256ById: { 'legacy-big-icon': oldDigest },
+    })).resolves.toEqual({ migrated: ['legacy-big-icon'], failed: [] });
+    expect(manager.list()[0]).toMatchObject({ enabled: true, approval: { state: 'approved' } });
+  });
 });
+
+async function writeLegacySource(dir: string, icon: Buffer): Promise<string> {
+  await fs.promises.mkdir(path.join(dir, 'assets'), { recursive: true });
+  await Promise.all([
+    fs.promises.writeFile(path.join(dir, 'ghost.json'), JSON.stringify({
+      schemaVersion: 3,
+      id: 'legacy-big-icon',
+      name: 'Legacy Big Icon',
+      description: 'Existing plugin with a large icon',
+      version: '1.0.0',
+      minCindyVersion: '1.0.0',
+      entry: 'main.js',
+      icon: 'assets/icon.png',
+    })),
+    fs.promises.writeFile(path.join(dir, 'main.js'), '// noop'),
+    fs.promises.writeFile(path.join(dir, 'assets/icon.png'), icon),
+  ]);
+  return dir;
+}

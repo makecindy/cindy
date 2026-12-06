@@ -45,7 +45,8 @@ export async function convertForgeIconFile(
         fit: 'cover',
         position: 'centre',
       })
-      .png({ compressionLevel: 9, palette: true, colours: attempt.colours, effort: 7 })
+      // Leave time for the resize attempts within the utility process deadline.
+      .png({ compressionLevel: 6, palette: true, colours: attempt.colours, effort: 3 })
       .timeout({ seconds: remainingSeconds })
       .toBuffer();
     lastSize = png.byteLength;
