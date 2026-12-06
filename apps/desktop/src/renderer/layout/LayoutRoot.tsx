@@ -19,6 +19,7 @@ import {
   type LayoutNode,
   type PaneNode,
 } from '../../shared/layoutTree';
+import { RIGHT_SIDEBAR_MIN_WIDTH } from '../hooks/useRightSidebarResize';
 import { SidebarPresentationContext, useSidebarPresentation } from './sidebarPresentation';
 import { sidebarExpansionWidth } from './sidebarExpansion';
 import { installGhostDevTools } from '../cindy-brain/ghostDevTools';
@@ -82,6 +83,8 @@ const ROOT_WIDTH_SELF_HEAL_SETTLE_MS = 120;
  * 不再参与拖缝钳制与渲染 clamp。
  */
 const NON_CHAT_FLOOR_PX = 120;
+/** 窗口拉窄自动收起右栏时的最小可读参考宽（不强制撑宽用户手动拖窄的右栏）。 */
+export const RIGHT_TABS_AUTO_COLLAPSE_FLOOR_PX = RIGHT_SIDEBAR_MIN_WIDTH;
 /** 聊天列里非聊天格的最小像素高(同宽度口径:只防拖丢,不是产品下限)。 */
 const GRID_PANE_MIN_HEIGHT_PX = 120;
 
@@ -328,10 +331,13 @@ function computeRootWidths(
     const savedPixels = !live && node.type === 'pane' ? node.preferredWidth : undefined;
     const anchoredPixels = anchoredWidth === undefined ? null :
       Math.max(min, Math.min(savedPixels ?? share * anchoredWidth, anchoredWidth - CHAT_MIN_PX));
+    // Window widens above anchor -> right-tabs absorbs extra width (keeps chat anchored).
+    // Window narrows below anchor -> right-tabs holds its preferred pixel width so middle chat
+    // compresses FIRST down to CHAT_MIN_PX (400px), instead of crushing the right panel first.
     const preferred = anchoredPixels === null
       ? savedPixels === undefined ? `${share * 100}cqw` : `${savedPixels}px`
       : node.type === 'pane' && node.panelKind === 'right-tabs'
-        ? `calc(100cqw - ${anchoredWidth! - anchoredPixels}px)`
+        ? `max(${anchoredPixels}px, calc(100cqw - ${anchoredWidth! - anchoredPixels}px))`
         : `${anchoredPixels}px`;
     const width = `clamp(${min}px, ${preferred}, calc(100cqw - ${CHAT_MIN_PX}px))`;
     if (node.type === 'pane') panelWidths[node.panelKind] = width;
@@ -1038,6 +1044,8 @@ interface LayoutRootProps {
   rightTabsCollapsed?: boolean;
   /** Wait for the initial route/session restoration before observing open transitions. */
   sidebarExpansionReady?: boolean;
+  /** Called when the window narrows below chat-min + right-tabs-min so the host cleanly collapses right-tabs instead of crushing it. */
+  onRightTabsAutoCollapse?: () => void;
 }
 
 export function LayoutRoot({
@@ -1045,6 +1053,7 @@ export function LayoutRoot({
   suppressNonChatPanels = false,
   rightTabsCollapsed = false,
   sidebarExpansionReady = true,
+  onRightTabsAutoCollapse,
 }: LayoutRootProps = {}): ReactNode {
   // 幂等注册内置面板 —— 放组件体而非模块副作用:HMR / 测试 reset 后再渲染也能自愈。
   registerBuiltinPanels();
@@ -1086,6 +1095,7 @@ export function LayoutRoot({
   const lastExpansionEntry = expansionEntries.at(-1);
   const expandsRight = lastExpansionEntry?.node.type === 'pane' &&
     lastExpansionEntry.node.panelKind === 'right-tabs';
+  const skipNextNativeCollapseRef = useRef(false);
   const sidebarPresentation = useSidebarPresentation(
     layoutRootRef,
     rightTabsCollapsed || suppressNonChatPanels,
@@ -1096,6 +1106,7 @@ export function LayoutRoot({
         sidebar: entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs',
         preferredWidth: entry.node.type === 'pane' ? entry.node.preferredWidth : undefined,
       }))),
+    skipNextNativeCollapseRef,
   );
   const rememberSidebarWidth = useRef<() => void>(() => undefined);
   rememberSidebarWidth.current = () => {
@@ -1174,6 +1185,60 @@ export function LayoutRoot({
 
   // 撑满态(panelMaximize.tsx):会话级视图态,树账本不动。同 kind 再点还原。
   const [maximizedKind, setMaximizedKind] = useState<string | null>(null);
+
+  // 窗口本身拉窄到连「聊天最小宽(400) + 右栏可读宽(280)」都放不下时，自动收起右栏而非挤成窄条；
+  // 只响应 window.innerWidth 主动缩窄，展开左侧边栏不误收右栏，也不在用户窄窗手动点开瞬间弹回。
+  const autoCollapseCbRef = useRef(onRightTabsAutoCollapse);
+  autoCollapseCbRef.current = onRightTabsAutoCollapse;
+  useEffect(() => {
+    const root = layoutRootRef.current;
+    if (
+      !root ||
+      !onRightTabsAutoCollapse ||
+      rightTabsCollapsed ||
+      suppressNonChatPanels ||
+      maximizedKind !== null ||
+      sidebarPresentation.frozenWidth !== undefined
+    ) {
+      return;
+    }
+    const collapseFloor = Math.max(activeNonChatFloorPx, RIGHT_TABS_AUTO_COLLAPSE_FLOOR_PX);
+    const threshold = CHAT_MIN_PX + collapseFloor;
+    let prevWindowWidth = window.innerWidth;
+    let wasWideEnough = root.getBoundingClientRect().width >= threshold;
+    let collapsedTriggered = false;
+
+    const check = () => {
+      if (collapsedTriggered || document.body.classList.contains('resizing-pane')) return;
+      const winWidth = window.innerWidth;
+      const windowShrank = prevWindowWidth > 0 && winWidth < prevWindowWidth - 2;
+      prevWindowWidth = winWidth;
+      const available = root.getBoundingClientRect().width;
+      if (!(available > 0)) return;
+      if (available >= threshold) {
+        wasWideEnough = true;
+        return;
+      }
+      if (!windowShrank) return;
+      if (wasWideEnough || winWidth < threshold) {
+        collapsedTriggered = true;
+        skipNextNativeCollapseRef.current = true;
+        autoCollapseCbRef.current?.();
+      }
+    };
+
+    window.addEventListener('resize', check);
+    return () => {
+      window.removeEventListener('resize', check);
+    };
+  }, [
+    activeNonChatFloorPx,
+    maximizedKind,
+    onRightTabsAutoCollapse,
+    rightTabsCollapsed,
+    sidebarPresentation.frozenWidth,
+    suppressNonChatPanels,
+  ]);
   const maximizeCtx = useMemo<PanelMaximizeState>(
     () => ({
       maximizedKind,

@@ -1,0 +1,457 @@
+/**
+ * Active partner task lists rendered inside HomeTeammatesSection (List Mode + Avatar Mode).
+ *
+ * Uses Cindy's shared Inbox 待处理 + 进行中 definition (`summary.sidebarTasks`):
+ * - Only active tasks appear under the partner; settled tasks automatically recede to「近况」.
+ * - Single-pane mobile navigation: tapping any task pushes directly into that task screen.
+ * - Running tasks use Cindy's neutral gray spinning `SessionRightSpinner` (matching Desktop).
+ * - 100% mobile design tokens (zero hardcoded colors, font sizes, or off-ladder icon sizes).
+ */
+import { memo, useState } from 'react';
+import { LayoutAnimation, Pressable, StyleSheet, View } from 'react-native';
+import { ChevronDown, ChevronRight, CircleCheck, CircleDashed } from 'lucide-react-native';
+import { useTranslation } from 'react-i18next';
+import { formatRemoteSessionSidebarTime } from '@cindy/maker-shared/session-list';
+import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
+import type { RemoteResource } from '@cindy/device-link';
+import { Text } from '@/components/AppText';
+import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
+import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
+import {
+  fontWeight,
+  iconSize,
+  iconStroke,
+  lineHeight,
+  radius,
+  spacing,
+  typeScale,
+  useTheme,
+  useThemedStyles,
+  type ThemeColors,
+} from '@/theme';
+import { useMinuteNow } from '@/utils/useMinuteNow';
+import { SessionRightSpinner } from './SessionRightSpinner';
+import type {
+  MobileTeammateTaskItem,
+  MobileTeammateTaskStatus,
+  MobileTeammateTasksSummary,
+} from './teammateWorkspaceTasks';
+import type { RemoteSession } from './types';
+
+const MAX_NESTED_PREVIEW = 4;
+const MAX_NESTED_EXPANDED = 20;
+const TASK_ROW_MIN_HEIGHT = 44;
+const MINI_AVATAR_SIZE = iconSize.lg;
+const GLYPH_SLOT_SIZE = iconSize.md;
+const PARTNER_ROW_AVATAR_SIZE = TEAMMATE_AVATAR.row;
+
+function animateExpandToggle() {
+  if (typeof LayoutAnimation?.configureNext === 'function' && LayoutAnimation.Presets?.easeInEaseOut) {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+  }
+}
+
+/** Crisp status glyph shared by Home nested partner tasks and CompanionGlanceSheet. */
+export const MobileTaskStatusGlyph = memo(function MobileTaskStatusGlyph({
+  status,
+  size = iconSize.sm,
+}: {
+  status: MobileTeammateTaskStatus;
+  size?: number;
+}) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  if (status === 'error') {
+    return (
+      <View style={styles.glyphSlot} testID="mobile.taskGlyph.error">
+        <View style={[styles.statusDot, { backgroundColor: colors.statusError }]} />
+      </View>
+    );
+  }
+  if (status === 'awaiting') {
+    return (
+      <View style={styles.glyphSlot} testID="mobile.taskGlyph.awaiting">
+        <View style={[styles.statusDot, { backgroundColor: colors.statusAwaiting }]} />
+      </View>
+    );
+  }
+  if (status === 'running') {
+    return (
+      <View style={styles.glyphSlot} testID="mobile.taskGlyph.running">
+        <SessionRightSpinner testID="mobile.taskGlyph.runningSpinner" />
+      </View>
+    );
+  }
+  if (status === 'planned') {
+    return (
+      <View style={styles.glyphSlot} testID="mobile.taskGlyph.planned">
+        <CircleDashed
+          size={size}
+          color={colors.textTertiary}
+          strokeWidth={iconStroke.regular}
+        />
+      </View>
+    );
+  }
+  return (
+    <View style={styles.glyphSlot} testID="mobile.taskGlyph.done">
+      <CircleCheck
+        size={size}
+        color={colors.statusDone}
+        strokeWidth={iconStroke.regular}
+      />
+    </View>
+  );
+});
+
+const TaskRowAge = memo(function TaskRowAge({ timestampMs }: { timestampMs: number }) {
+  const styles = useThemedStyles(makeStyles);
+  const { t } = useTranslation();
+  const now = useMinuteNow();
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return null;
+  const label = formatRemoteSessionSidebarTime(new Date(timestampMs).toISOString(), now, {
+    translate: (key, fallback, values) =>
+      t(key, { defaultValue: fallback, ...(values ?? {}) }),
+  });
+  return (
+    <Text style={styles.age} numberOfLines={1}>
+      {label}
+    </Text>
+  );
+});
+
+/**
+ * Compact active task rows nested directly under a partner in Home List Mode.
+ * Returns null when the partner has zero active Inbox tasks or is collapsed (avoiding double dividers).
+ */
+export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
+  teammateKey,
+  summary,
+  expanded,
+  lastPartner,
+  onOpenTask,
+}: {
+  teammateKey: string;
+  summary: MobileTeammateTasksSummary;
+  expanded: boolean;
+  lastPartner: boolean;
+  onOpenTask(session: RemoteSession): void;
+}) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const [showAll, setShowAll] = useState(false);
+
+  const tasks = summary.sidebarTasks;
+  if (tasks.length === 0 || !expanded) return null;
+
+  const limit = showAll ? MAX_NESTED_EXPANDED : MAX_NESTED_PREVIEW;
+  const visibleTasks = tasks.slice(0, limit);
+  const hiddenCount = Math.max(0, Math.min(tasks.length, MAX_NESTED_EXPANDED) - visibleTasks.length);
+  const canToggleMore = tasks.length > MAX_NESTED_PREVIEW;
+
+  return (
+    <View
+      testID={`home.teammateTasks.${teammateKey}`}
+      style={[styles.nestedContainer, !lastPartner && styles.nestedDivider]}
+    >
+      {visibleTasks.map((item) => {
+        const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
+        return (
+          <Pressable
+            key={`${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
+            accessibilityRole="button"
+            accessibilityLabel={title}
+            onPress={() => onOpenTask(item.session)}
+            style={({ pressed }) => [styles.nestedRow, pressed && mobileInteractionStyles.pressed]}
+            testID={`home.teammateTask.${item.session.id}`}
+          >
+            <MobileTaskStatusGlyph status={item.status} />
+            <Text
+              numberOfLines={1}
+              style={[styles.taskTitle, item.status === 'done' && styles.taskTitleDone]}
+            >
+              {title}
+            </Text>
+            {item.unreadDone ? <View style={styles.unreadDot} /> : null}
+            <TaskRowAge timestampMs={item.activityAtMs} />
+          </Pressable>
+        );
+      })}
+      {canToggleMore ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            showAll
+              ? t('devices.glance.showLess')
+              : `${t('devices.glance.showMore')} (${hiddenCount})`
+          }
+          onPress={() => {
+            animateExpandToggle();
+            setShowAll((value) => !value);
+          }}
+          style={({ pressed }) => [styles.moreTasksRow, pressed && mobileInteractionStyles.pressed]}
+          testID={`home.teammateTasksMore.${teammateKey}`}
+        >
+          <Text style={styles.moreTasksText} numberOfLines={1}>
+            {showAll
+              ? t('devices.glance.showLess')
+              : `${t('devices.glance.showMore')} (${hiddenCount})`}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+});
+
+export interface MobileStripPartnerTaskEntry {
+  teammateKey: string;
+  teammateName: string;
+  deviceId: string;
+  avatar: RemoteResource['display']['avatar'];
+  online: boolean;
+  item: MobileTeammateTaskItem;
+}
+
+/**
+ * Collapsible active-tasks list rendered directly beneath the Avatar Mode horizontal strip
+ * whenever any visible partner has active 待处理 / 进行中 tasks. Automatically disappears when idle.
+ */
+export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripActiveTasks({
+  entries,
+  expanded,
+  onToggleExpand,
+  onOpenTask,
+}: {
+  entries: readonly MobileStripPartnerTaskEntry[];
+  expanded: boolean;
+  onToggleExpand(): void;
+  onOpenTask(session: RemoteSession): void;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const [showAll, setShowAll] = useState(false);
+
+  if (entries.length === 0) return null;
+
+  const uniquePartnerCount = new Set(entries.map((entry) => entry.teammateKey)).size;
+  const needsYouCount = entries.filter((entry) => entry.item.bucket === 'needsYou').length;
+  const inProgressCount = entries.filter((entry) => entry.item.bucket === 'inProgress').length;
+  const hasError = entries.some((entry) => entry.item.status === 'error');
+  const hasAwaiting = entries.some((entry) => entry.item.status === 'awaiting');
+  const hasUnreadDone = entries.some((entry) => entry.item.unreadDone);
+
+  const summaryParts: string[] = [];
+  if (needsYouCount > 0) {
+    summaryParts.push(`${t('devices.list.menu.inbox.inbox')} ${needsYouCount}`);
+  }
+  if (inProgressCount > 0) {
+    summaryParts.push(`${t('devices.list.menu.inbox.working')} ${inProgressCount}`);
+  }
+  const summaryLabel =
+    summaryParts.length > 0
+      ? summaryParts.join(' · ')
+      : `${t('devices.glance.recentTasks')} ${entries.length}`;
+
+  const limit = showAll ? MAX_NESTED_EXPANDED : MAX_NESTED_PREVIEW;
+  const visibleEntries = entries.slice(0, limit);
+  const hiddenCount = Math.max(0, Math.min(entries.length, MAX_NESTED_EXPANDED) - visibleEntries.length);
+  const canToggleMore = entries.length > MAX_NESTED_PREVIEW;
+
+  return (
+    <View testID="home.teammatesStripTasks" style={styles.stripTasksContainer}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        accessibilityLabel={summaryLabel}
+        onPress={onToggleExpand}
+        style={({ pressed }) => [styles.stripHeaderRow, pressed && mobileInteractionStyles.pressed]}
+        testID="home.teammatesStripTasksToggle"
+      >
+        <View style={styles.glyphSlot}>
+          {expanded ? (
+            <ChevronDown size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.medium} />
+          ) : (
+            <ChevronRight size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.medium} />
+          )}
+        </View>
+        <Text style={styles.stripHeaderText} numberOfLines={1}>
+          {summaryLabel}
+        </Text>
+        {!expanded ? (
+          <View style={styles.collapsedDots}>
+            {hasError ? <View style={[styles.statusDot, { backgroundColor: colors.statusError }]} /> : null}
+            {hasAwaiting ? <View style={[styles.statusDot, { backgroundColor: colors.statusAwaiting }]} /> : null}
+            {inProgressCount > 0 ? (
+              <SessionRightSpinner testID="home.teammatesStripTasksSpinner" />
+            ) : null}
+            {hasUnreadDone ? <View style={styles.unreadDot} /> : null}
+          </View>
+        ) : null}
+      </Pressable>
+
+      {expanded ? (
+        <View>
+          {visibleEntries.map((entry) => {
+            const { item } = entry;
+            const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
+            return (
+              <Pressable
+                key={`strip-task:${entry.teammateKey}:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={`${entry.teammateName}, ${title}`}
+                onPress={() => onOpenTask(item.session)}
+                style={({ pressed }) => [styles.stripTaskRow, pressed && mobileInteractionStyles.pressed]}
+                testID={`home.teammatesStripTask.${item.session.id}`}
+              >
+                <MobileTaskStatusGlyph status={item.status} />
+                {uniquePartnerCount > 1 ? (
+                  <RemoteCompanionAvatar
+                    avatar={entry.avatar}
+                    deviceId={entry.deviceId}
+                    name={entry.teammateName}
+                    online={entry.online}
+                    size={MINI_AVATAR_SIZE}
+                  />
+                ) : null}
+                <Text
+                  numberOfLines={1}
+                  style={[styles.taskTitle, item.status === 'done' && styles.taskTitleDone]}
+                >
+                  {title}
+                </Text>
+                {item.unreadDone ? <View style={styles.unreadDot} /> : null}
+                <TaskRowAge timestampMs={item.activityAtMs} />
+              </Pressable>
+            );
+          })}
+          {canToggleMore ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                showAll
+                  ? t('devices.glance.showLess')
+                  : `${t('devices.glance.showMore')} (${hiddenCount})`
+              }
+              onPress={() => {
+                animateExpandToggle();
+                setShowAll((value) => !value);
+              }}
+              style={({ pressed }) => [styles.stripMoreRow, pressed && mobileInteractionStyles.pressed]}
+              testID="home.teammatesStripTasksMore"
+            >
+              <Text style={styles.moreTasksText} numberOfLines={1}>
+                {showAll
+                  ? t('devices.glance.showLess')
+                  : `${t('devices.glance.showMore')} (${hiddenCount})`}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+});
+
+const makeStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
+    glyphSlot: {
+      width: GLYPH_SLOT_SIZE,
+      height: GLYPH_SLOT_SIZE,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    statusDot: {
+      width: spacing.sm,
+      height: spacing.sm,
+      borderRadius: radius.pill,
+    },
+    unreadDot: {
+      width: TEAMMATE_AVATAR.dot - 2,
+      height: TEAMMATE_AVATAR.dot - 2,
+      borderRadius: radius.pill,
+      backgroundColor: colors.statusDone,
+    },
+    nestedContainer: {
+      marginLeft: spacing.lg + PARTNER_ROW_AVATAR_SIZE + spacing.md,
+      paddingRight: spacing.lg,
+      paddingBottom: spacing.xs,
+    },
+    nestedDivider: {
+      borderBottomColor: colors.border,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+    },
+    nestedRow: {
+      minHeight: TASK_ROW_MIN_HEIGHT,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      borderRadius: radius.control,
+    },
+    taskTitle: {
+      flex: 1,
+      minWidth: 0,
+      color: colors.textPrimary,
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
+      fontWeight: fontWeight.regular,
+    },
+    taskTitleDone: {
+      color: colors.textSecondary,
+    },
+    age: {
+      color: colors.textTertiary,
+      fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+      fontVariant: ['tabular-nums'],
+    },
+    moreTasksRow: {
+      minHeight: TASK_ROW_MIN_HEIGHT,
+      justifyContent: 'center',
+      paddingLeft: GLYPH_SLOT_SIZE + spacing.sm,
+    },
+    moreTasksText: {
+      color: colors.textTertiary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+    },
+    stripTasksContainer: {
+      paddingHorizontal: spacing.lg,
+      paddingBottom: spacing.sm,
+    },
+    stripHeaderRow: {
+      minHeight: TASK_ROW_MIN_HEIGHT,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      borderRadius: radius.control,
+    },
+    stripHeaderText: {
+      flex: 1,
+      minWidth: 0,
+      color: colors.textTertiary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+      fontVariant: ['tabular-nums'],
+    },
+    collapsedDots: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+    },
+    stripTaskRow: {
+      minHeight: TASK_ROW_MIN_HEIGHT,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      borderRadius: radius.control,
+    },
+    stripMoreRow: {
+      minHeight: TASK_ROW_MIN_HEIGHT,
+      justifyContent: 'center',
+      paddingLeft: GLYPH_SLOT_SIZE + spacing.sm,
+    },
+  });

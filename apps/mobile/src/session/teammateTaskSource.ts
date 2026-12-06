@@ -29,7 +29,9 @@ export function taskTeammateOptions(rows: readonly HostedRemoteCollectionItem[],
 }
 
 /** The teammate a task belongs to: the one test shared by the teammate filter and the inbox. */
-export function taskTeammateId(session: Pick<RemoteSession, 'taskTeammate' | 'companion'>): string | undefined {
+export function taskTeammateId(
+  session: Pick<RemoteSession, 'taskTeammate' | 'companion'>,
+): string | undefined {
   return session.taskTeammate?.id ?? session.companion?.id ?? undefined;
 }
 

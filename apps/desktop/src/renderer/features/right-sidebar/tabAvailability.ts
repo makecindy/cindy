@@ -26,6 +26,7 @@ export interface RightSidebarTabAvailability {
    * 电脑上时，只含声明了 `taskView.remote` 的插件。
    */
   pluginTaskGhosts?: readonly InstalledGhost[];
+  embeddedPluginTaskGhosts?: readonly InstalledGhost[];
 }
 
 function isUnavailablePluginView(
@@ -52,10 +53,16 @@ function isUnavailablePluginTask(
   if (tab.kind !== 'plugin-task') return false;
   const instanceId = (tab.state as { instanceId?: unknown } | null)?.instanceId;
   if (typeof instanceId !== 'string' || !instanceId) return true;
-  const viewId = (tab.state as { resourceViewId?: string } | null)?.resourceViewId;
+  const state = tab.state as { resourceViewId?: string; targetSessionId?: string; targetDeviceId?: string | null } | null;
+  const viewId = state?.resourceViewId;
   // Resource UI keeps its local-task scope; taskView.remote only grants the
   // plugin's classic remote task page, not every view the same plugin owns.
-  const candidates = viewId ? availability.installedGhosts : availability.pluginTaskGhosts ?? availability.installedGhosts;
+  const candidates = state?.targetSessionId
+    ? state.targetDeviceId === null ? availability.embeddedPluginTaskGhosts ?? []
+      : state.targetDeviceId && !viewId
+        ? (availability.embeddedPluginTaskGhosts ?? []).filter((ghost) => ghost.manifest.taskView?.remote === true)
+        : []
+    : viewId ? availability.installedGhosts : availability.pluginTaskGhosts ?? availability.installedGhosts;
   const ghost = candidates.find((candidate) => installedGhostStoragePart(candidate) === instanceId);
   return !ghost || ghost.enabled === false || (viewId
     ? !getApprovedGhostHostUi(ghost)?.views?.some(view => view.id === viewId && view.scope === 'task')
@@ -160,6 +167,7 @@ export function buildTabAvailabilities(input: TabAvailabilityInput): TabAvailabi
         input.remoteHostId || input.deviceLinkDeviceId !== null ? [] : input.installedGhosts,
       // 另一台电脑上的任务只保留声明了 taskView.remote 的任务页（它在本机显示那台
       // 电脑上同一插件的设备画面）；SSH 远程任务没有任务页。
+      embeddedPluginTaskGhosts: input.remoteHostId ? [] : input.installedGhosts,
       pluginTaskGhosts: input.remoteHostId
         ? []
         : input.deviceLinkDeviceId

@@ -192,11 +192,17 @@ export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> 
     const filterKey = (bot: Pick<TaskBotIdentity, 'id' | 'deviceId' | 'templateId'>) =>
       taskCreatorFilterKey(cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot, cloud);
     const add = (bot: Pick<TaskBotIdentity, 'id' | 'deviceId' | 'templateId'>, ids: readonly string[] | undefined) => {
+      const fKey = filterKey(bot);
       for (const id of ids ?? []) {
         const key = taskCreatorSessionKey(id, bot.deviceId);
         const creators = index.get(key) ?? new Set<string>();
-        creators.add(filterKey(bot));
+        creators.add(fKey);
         index.set(key, creators);
+        // Cross-device delegations execute on another machine while the session ID stays globally unique.
+        const anyDeviceKey = taskCreatorAnyDeviceSessionKey(id);
+        const anyCreators = index.get(anyDeviceKey) ?? new Set<string>();
+        anyCreators.add(fKey);
+        index.set(anyDeviceKey, anyCreators);
       }
     };
     for (const bot of [...profiles, ...remote]) {
@@ -212,6 +218,10 @@ export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> 
 
 function taskCreatorSessionKey(id: string, deviceId?: string): string {
   return JSON.stringify([deviceId ?? null, id]);
+}
+
+function taskCreatorAnyDeviceSessionKey(id: string): string {
+  return JSON.stringify(['delegated-session', id]);
 }
 
 function taskCreatorProjectKey(folder: string, deviceId?: string | null): string {
@@ -230,7 +240,8 @@ export function matchesTaskCreators(
     ? index.get(`creator:${taskBotKey({ id: session.companion.id, deviceId: session.deviceLinkDeviceId })}`)
     : folder !== null
       ? index.get(taskCreatorProjectKey(folder, session.deviceLinkDeviceId))
-      : index.get(taskCreatorSessionKey(session.id, session.deviceLinkDeviceId));
+      : (index.get(taskCreatorSessionKey(session.id, session.deviceLinkDeviceId))
+        ?? index.get(taskCreatorAnyDeviceSessionKey(session.id)));
   if (selected === 'none') return !isTeammateTaskSession(session) && folder === null && !creators?.size;
   return selected.some(key => creators?.has(key));
 }

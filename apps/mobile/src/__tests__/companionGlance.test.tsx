@@ -28,7 +28,8 @@ vi.mock('react-native', () => ({
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => createElement('span', null, children) }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: () => null }));
 vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: () => null }));
-vi.mock('lucide-react-native', () => Object.fromEntries(['Check','ChevronDown','ChevronUp','Monitor','ScanSearch','MessageCircle','X','GitMerge','GitPullRequest','GitPullRequestClosed','GitPullRequestDraft'].map(name => [name, () => createElement('i', { 'data-icon': name })])));
+vi.mock('lucide-react-native', () => Object.fromEntries(['Check','ChevronDown','ChevronRight','ChevronUp','CircleCheck','CircleDashed','LoaderCircle','Monitor','ScanSearch','MessageCircle','X','GitMerge','GitPullRequest','GitPullRequestClosed','GitPullRequestDraft'].map(name => [name, () => createElement('i', { 'data-icon': name })])));
+vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => createElement('span', { 'data-testid': testID }) }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }), useThemedStyles: (fn: any) => fn(tokens.lightColors) };
@@ -174,7 +175,12 @@ it('opens attributed tasks on their own host, with existing unread and true PR t
   expect(host.textContent).toContain('Real PR title');
   await act(async () => (host.querySelector('[data-testid="companion.glance.pr"]') as HTMLButtonElement).click());
   expect(h.openURL).toHaveBeenCalledWith('https://github.com/example/app/pull/7');
-  await act(async () => (host.querySelectorAll('[data-testid="companion.glance.task"]')[1] as HTMLButtonElement).click());
+  // Error task ('remote', Task B) is grouped in 待处理 ahead of completed ('local', Task A) in 已完成.
+  const taskButtons = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="companion.glance.task"]')];
+  expect(taskButtons.map(b => b.textContent)).toEqual(['Task B', 'Task A']);
+  expect(host.querySelector('[data-testid="mobile.taskGlyph.error"]')).toBeTruthy();
+  expect(host.querySelector('[data-testid="mobile.taskGlyph.done"]')).toBeTruthy();
+  await act(async () => taskButtons[0].click());
   expect(onOpenTask).not.toHaveBeenCalled();
   await act(async () => h.closed?.());
   expect(onOpenTask).toHaveBeenCalledWith('remote', 'other-pc');

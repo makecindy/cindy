@@ -31,6 +31,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 
 import {
   useContext,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -1765,15 +1766,64 @@ function ExpandedView({
 
   const taskCreatorIndex = useTaskCreatorIndex();
   const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
+  const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const updateNestedTaskKeys = useCallback((next: ReadonlySet<string>) => {
+    setNestedTaskKeys((prev) => {
+      if (prev.size === next.size) {
+        let same = true;
+        for (const key of next) {
+          if (!prev.has(key)) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return prev;
+      }
+      return next;
+    });
+  }, []);
+  const dedupeNestedTasks = !filter.isSessionContentFiltered && selectedMachineId === MACHINE_ALL && nestedTaskKeys.size > 0;
+  const alreadyShownWithPartner = useCallback((session: Session) => (
+    session.status === 'active' && !session.pinnedAt && session.id !== activeSessionId &&
+    nestedTaskKeys.has(`${session.deviceLinkDeviceId ?? ''}:${session.id}`)
+  ), [activeSessionId, nestedTaskKeys]);
   const activityFilteredSessions = useMemo(() => {
     const tasks = filterSidebarTasks(
       sidebarSessions,
       { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, remoteScheduleIndex },
       taskCreatorIndex,
     );
-    return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
-      : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, remoteScheduleIndex, filter.pluginSources]);
+    const pluginFiltered =
+      filter.pluginSources === 'all' || filter.pluginSources === undefined
+        ? tasks
+        : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
+    // Only the ordinary task list hands entries off to the visible partner section; keep array reference intact when unchanged.
+    if (dedupeNestedTasks) {
+      let anyOmitted = false;
+      for (const session of pluginFiltered) {
+        if (alreadyShownWithPartner(session)) {
+          anyOmitted = true;
+          break;
+        }
+      }
+      if (anyOmitted) {
+        return pluginFiltered.filter((session) => !alreadyShownWithPartner(session));
+      }
+    }
+    return pluginFiltered;
+  }, [
+    sidebarSessions,
+    hideAutomations,
+    hideIm,
+    hideTaskCreated,
+    creators,
+    lastActivity,
+    taskCreatorIndex,
+    remoteScheduleIndex,
+    filter.pluginSources,
+    alreadyShownWithPartner,
+    dedupeNestedTasks,
+  ]);
   const statusIndependentSidebarSessions = useMemo(() => {
     const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selectedMachineId)
       .filter(session => !isOrcaWorkerSession(session)
@@ -4097,7 +4147,7 @@ function ExpandedView({
           {/* 搜索时原列表只隐藏、不卸载:置顶段折叠等本地 state 才能保住。 */}
           <div hidden={searchActive} className="flex flex-col gap-2">
             {/* 伙伴段:侧栏第一层,固定在置顶上方(2026-10-13 定稿),/bots 与 /cc-agent 共用。 */}
-            <TeammatesSection />
+            <TeammatesSection onNestedTaskKeys={updateNestedTaskKeys} />
             <SharedTasksSection activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}

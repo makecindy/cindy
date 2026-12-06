@@ -714,4 +714,50 @@ describe('LayoutRoot · 窄副窗多面板下限让步', () => {
     );
     expect(root.style.getPropertyValue('--layout-chat-min')).toBe('min(400px, 100cqw)');
   });
+
+  it('窗口本身拉窄低于 680px 时自动收起右栏，仅内容区变窄（如展开左栏）不误收', () => {
+    const onAutoCollapse = vi.fn();
+    const expand = vi.fn(async () => 0);
+    window.electronAPI.windowSidebarExpansion = expand;
+    const origInnerWidth = window.innerWidth;
+    window.innerWidth = 1000;
+    try {
+      const view = (collapsed: boolean) => (
+        <BuiltinPanelBridgeProvider value={bridge}>
+          <LayoutRoot rightTabsCollapsed={collapsed} onRightTabsAutoCollapse={onAutoCollapse} />
+        </BuiltinPanelBridgeProvider>
+      );
+      const rendered = render(view(false));
+      const root = screen.getByTestId('layout-root-content');
+
+      // 初始宽窗(1000px ≥ 680px)不收起
+      root.getBoundingClientRect = () =>
+        ({ width: 1000, height: 600, top: 0, right: 1000, bottom: 600, left: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(onAutoCollapse).not.toHaveBeenCalled();
+
+      // 仅内容区变窄到 650px（如展开左侧栏），window.innerWidth 没变：不误收右栏
+      root.getBoundingClientRect = () =>
+        ({ width: 650, height: 600, top: 0, right: 650, bottom: 600, left: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(onAutoCollapse).not.toHaveBeenCalled();
+
+      // 窗口本身拉窄到 650px(< 680px)：自动触发收起右栏，且折叠时不反向调 windowSidebarExpansion(0)
+      window.innerWidth = 650;
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(onAutoCollapse).toHaveBeenCalledTimes(1);
+
+      expand.mockClear();
+      rendered.rerender(view(true));
+      expect(expand).not.toHaveBeenCalled();
+    } finally {
+      window.innerWidth = origInnerWidth;
+    }
+  });
 });

@@ -19,6 +19,7 @@ import type { RsbPluginPreview } from '../../../../shared/rightSidebarWindow';
 import { addTab, ensureHydrated, getBucket, setActiveTab } from '../store';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { routeSidebarCommand } from './detachedSidebarRouting';
+import { resolveEmbeddedSidebarHost } from './embeddedSidebarHost';
 import { isBrowserOpenablePath } from '../../../../shared/browserOpenableExts';
 
 /**
@@ -103,11 +104,12 @@ export async function openUrlInSidebarBrowser(
   const { pluginPreview } = options;
   const isCurrent = () => !pluginPreview || isDataOwnerPushStampCurrent(pluginPreview.ownerStamp);
   if (!isCurrent()) return;
+  const hostSessionId = resolveEmbeddedSidebarHost(sessionId);
   const userInitiated = !pluginPreview && options.userInitiated !== false;
   const routeResult = await routeSidebarCommand(
     {
       type: 'open-web-browser',
-      sessionId,
+      sessionId: hostSessionId,
       url,
       ...(pluginPreview ? { pluginPreview } : {}),
     },
@@ -116,14 +118,10 @@ export async function openUrlInSidebarBrowser(
   if (!isCurrent()) return;
   if (routeResult !== 'attached') {
     if (routeResult !== 'routed') return;
-    requestRightSidebarVisibility('open', { sessionId, userInitiated });
+    requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });
     return;
   }
-  // store.addTab 的乐观写以 bucket 已 hydrate 为前提(见 store 内
-  // addOrFocusSingletonTab 的注释):用户可能在切到 session 后立刻点链接,
-  // 此时 Shell 的异步 list 拉取尚未回包,直接 addTab 会与后到的 list 结果
-  // 互相覆盖。先 ensureHydrated(已 hydrate 时是同步 no-op)消除该竞态。
-  await ensureHydrated(sessionId);
+  await ensureHydrated(hostSessionId);
   if (!isCurrent()) return;
   const pluginIdentity = pluginPreview && {
     instanceId: pluginPreview.instanceId,
@@ -131,7 +129,7 @@ export async function openUrlInSidebarBrowser(
   };
   const urlKey = pluginPreview?.reuseExisting ? previewUrlKey(url) : undefined;
   if (pluginIdentity && urlKey) {
-    const match = getBucket(sessionId).tabs.find((tab) => {
+    const match = getBucket(hostSessionId).tabs.find((tab) => {
       if (tab.kind !== 'web-browser' || !tab.state || typeof tab.state !== 'object') return false;
       const state = tab.state as { url?: unknown; pluginPreview?: Partial<typeof pluginIdentity> };
       return state.pluginPreview?.instanceId === pluginIdentity.instanceId &&
@@ -139,19 +137,17 @@ export async function openUrlInSidebarBrowser(
         typeof state.url === 'string' && previewUrlKey(state.url) === urlKey;
     });
     if (match) {
-      await setActiveTab(sessionId, match.id, { userInitiated: false });
-      if (isCurrent()) requestRightSidebarVisibility('open', { sessionId, userInitiated });
+      await setActiveTab(hostSessionId, match.id, { userInitiated: false });
+      if (isCurrent()) requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });
       return;
     }
   }
-  // initialState 形状与 RightSidebarShell popup 路径 / rsbBrowserBridge open
-  // 路径保持一致,plugin hydrate 不会看到意外字段。
-  await addTab(sessionId, 'web-browser', {
+  await addTab(hostSessionId, 'web-browser', {
     url,
     title: '',
     favicon: null,
     isAudible: false,
     ...(pluginIdentity ? { pluginPreview: pluginIdentity } : {}),
   });
-  if (isCurrent()) requestRightSidebarVisibility('open', { sessionId, userInitiated });
+  if (isCurrent()) requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });
 }

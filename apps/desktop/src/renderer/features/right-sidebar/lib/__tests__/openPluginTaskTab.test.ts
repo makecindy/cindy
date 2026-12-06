@@ -6,6 +6,7 @@
 // - tier:unit。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetStore, addTab, ensureHydrated, getBucket } from '../../store';
+import { registerEmbeddedSidebarHost } from '../embeddedSidebarHost';
 import { routeSidebarCommand } from '../detachedSidebarRouting';
 import { __resetGlobalTabsForTest, addGlobalPluginTab, getActiveGlobalTabId, getGlobalTabs, setActiveGlobalTabId, subscribeRevealSessionTab } from '../../globalTabs';
 import { __resetTabGroupsForTest, getGroupActiveTabId, setTabGroup } from '../../tabGroups';
@@ -135,6 +136,24 @@ describe('openPluginTaskTab', () => {
     expect(taskTabs('task-1')).toEqual([{ instanceId: 'sim', resourceViewId: 'board', resourceInput: {} }]);
   });
   // 同一实例的不同资源有独立身份；重复打开沿原任务桶更新参数，不产生新页。
+  it('keeps an embedded task on its own computer while another consumer holds the host route', async () => {
+    const releaseDetail = registerEmbeddedSidebarHost('remote-child', 'local-partner', 'other-mac');
+    const releasePlugin = registerEmbeddedSidebarHost('remote-child', 'local-partner', 'other-mac');
+    try {
+      releaseDetail();
+      await openPluginTaskTab('remote-child', 'sim');
+      const target = { instanceId: 'sim', targetSessionId: 'remote-child', targetDeviceId: 'other-mac' };
+      expect(taskTabs('local-partner')).toEqual([target]);
+      expect(routeSidebarCommand).toHaveBeenLastCalledWith(
+        { type: 'open-plugin-task', sessionId: 'local-partner', ...target }, { userInitiated: true });
+    } finally {
+      releaseDetail();
+      releasePlugin();
+    }
+    await openPluginTaskTab('remote-child', 'sim');
+    expect(taskTabs('remote-child')).toEqual([{ instanceId: 'sim' }]);
+  });
+
   it('opens named task resources through the original owner and updates their input in place', async () => {
     await openPluginTaskTab('task-1', 'sim', { resourceViewId: 'one', resourceInput: { selected: 'a' } });
     await openPluginTaskTab('task-1', 'sim', { resourceViewId: 'two' });

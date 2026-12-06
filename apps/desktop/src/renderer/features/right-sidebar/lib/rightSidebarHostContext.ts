@@ -3,6 +3,8 @@ import { createContext, useCallback, useContext, useSyncExternalStore } from 're
 export interface RightSidebarHostBridge {
   /** Reads whether the attached RightSidebar is currently visually collapsed. */
   isCollapsed: () => boolean;
+  /** Reads whether the RightSidebar is currently detached into a separate window. */
+  isDetached?: () => boolean;
   /** Optional reactive subscription to collapsed-state changes without destabilizing the bridge ref. */
   subscribeCollapsed?: (listener: () => void) => () => void;
   getVisibleTabId?: (sessionId: string) => string | null;
@@ -42,6 +44,16 @@ export function useRightSidebarCollapsed(host: RightSidebarHostBridge | null): b
   );
   const getSnapshot = useCallback(() => host?.isCollapsed() ?? true, [host]);
   return useSyncExternalStore(subscribe, getSnapshot, () => true);
+}
+
+/** Reactively tracks whether the RightSidebar is detached into a separate window. */
+export function useRightSidebarDetached(host: RightSidebarHostBridge | null): boolean {
+  const subscribe = useCallback(
+    (listener: () => void) => host?.subscribeCollapsed?.(listener) ?? NOOP_SUBSCRIBE(),
+    [host],
+  );
+  const getSnapshot = useCallback(() => host?.isDetached?.() ?? false, [host]);
+  return useSyncExternalStore(subscribe, getSnapshot, () => false);
 }
 
 export function useRightSidebarVisibleTabId(host: RightSidebarHostBridge | null, sessionId: string | null) {

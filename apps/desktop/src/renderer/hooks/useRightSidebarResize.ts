@@ -34,7 +34,7 @@ const MAX_FRACTION = 0.9;
 /** 右栏面板在布局树中的 panelKind(按 kind 寻址,不按方位)。 */
 const RIGHT_TABS_KIND = 'right-tabs';
 
-/** 右栏展开后的最小像素宽。 */
+/** 右栏展开后的最小可读像素宽。 */
 export const RIGHT_SIDEBAR_MIN_WIDTH = 280;
 /** 宽窗下中间聊天区允许被压到的最小像素宽（窄窗由 LayoutRoot --layout-chat-min 按余量让步）。 */
 export const CHAT_AREA_MIN_WIDTH = 400;

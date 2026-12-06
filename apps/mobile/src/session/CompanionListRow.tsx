@@ -25,7 +25,7 @@ const LEFT_INSET = spacing.lg;
 export type CompanionRowTrailing = { kind: 'time'; timestamp?: number } | { kind: 'working' };
 
 export function CompanionListRow({
-  avatar, title, titleBadge, device, trailing, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
+  avatar, title, titleBadge, device, trailing, trailingAction, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
   unread = false, unreadCount, mentioned = false, unreadLabel, disabled = false, last = false, accessibilityLabel, onPress, testID,
 }: {
   /** Content of the 44pt avatar box (the caller draws the shared status dot). */
@@ -36,6 +36,8 @@ export function CompanionListRow({
   /** Computer name, only when two rows share a name. */
   device?: string;
   trailing: CompanionRowTrailing;
+  /** Optional interactive action on the right of the preview row (e.g. nested active tasks disclosure toggle). */
+  trailingAction?: ReactNode;
   /** Plain text, or a live element (the working copy) that renders outside the text node. */
   preview: string | ReactElement;
   previewTone?: 'secondary' | 'tertiary';
@@ -57,36 +59,80 @@ export function CompanionListRow({
   const date = trailing.kind === 'time' && trailing.timestamp !== undefined ? new Date(trailing.timestamp) : undefined;
   const validDate = date && Number.isFinite(date.getTime()) ? date : undefined;
   const spokenLabel = validDate ? [accessibilityLabel, validDate.toLocaleString(i18n.language)].filter(Boolean).join(', ') : accessibilityLabel;
-  return <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
-    disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.row, pressed && !disabled && styles.pressed]} testID={testID}>
-    <View style={styles.avatar}>{avatar}</View>
-    <View style={[styles.body, !last && styles.divider]}>
-      <View style={styles.titleRow}>
-        <Text numberOfLines={1} style={styles.title}>{title}</Text>
-        {titleBadge}
-        {device ? <Text numberOfLines={1} style={styles.device}>{`· ${device}`}</Text> : null}
-        <View style={styles.spacer} />
-        <View style={styles.trailing}>
-          {trailing.kind === 'working'
-            ? <SessionRightSpinner testID="companion.row.working" />
-            : validDate ? <CompanionTime iso={validDate.toISOString()} /> : null}
+  const rowContent = (
+    <>
+      <View style={styles.avatar}>{avatar}</View>
+      <View style={[styles.body, !trailingAction && !last && styles.divider]}>
+        <View style={styles.titleRow}>
+          <Text numberOfLines={1} style={styles.title}>{title}</Text>
+          {titleBadge}
+          {device ? <Text numberOfLines={1} style={styles.device}>{`· ${device}`}</Text> : null}
+          <View style={styles.spacer} />
+          <View style={styles.trailing}>
+            {trailing.kind === 'working'
+              ? <SessionRightSpinner testID="companion.row.working" />
+              : validDate ? <CompanionTime iso={validDate.toISOString()} /> : null}
+          </View>
+        </View>
+        <View style={styles.previewRow}>
+          {typeof preview === 'string'
+            ? <Text numberOfLines={1} style={[styles.preview, previewTone === 'tertiary' && styles.previewQuiet]}>
+              {previewPrefix ? <Text style={styles.prefix} testID={previewPrefixTestID}>{`${previewPrefix} · `}</Text> : null}
+              {preview}
+            </Text>
+            : <View style={styles.previewSlot}>{preview}</View>}
+          {unread ? unreadCount !== undefined
+            ? <Text style={styles.unreadCount} accessibilityLabel={unreadLabel} testID="companion.row.unread">
+              {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
+            </Text>
+            : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
         </View>
       </View>
-      <View style={styles.previewRow}>
-        {typeof preview === 'string'
-          ? <Text numberOfLines={1} style={[styles.preview, previewTone === 'tertiary' && styles.previewQuiet]}>
-            {previewPrefix ? <Text style={styles.prefix} testID={previewPrefixTestID}>{`${previewPrefix} · `}</Text> : null}
-            {preview}
-          </Text>
-          : <View style={styles.previewSlot}>{preview}</View>}
-        {unread ? unreadCount !== undefined
-          ? <Text style={styles.unreadCount} accessibilityLabel={unreadLabel} testID="companion.row.unread">
-            {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
-          </Text>
-          : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
+    </>
+  );
+  if (!trailingAction) {
+    return <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
+      disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.row, pressed && !disabled && styles.pressed]} testID={testID}>
+      {rowContent}
+    </Pressable>;
+  }
+  return (
+    <View style={styles.rowWithAction}>
+      <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
+        disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.rowMain, pressed && !disabled && styles.pressed]} testID={testID}>
+        <View style={styles.avatar}>{avatar}</View>
+        <View style={[styles.bodyWithAction, !last && styles.divider]}>
+          <View style={styles.titleRow}>
+            <Text numberOfLines={1} style={styles.title}>{title}</Text>
+            {titleBadge}
+            {device ? <Text numberOfLines={1} style={styles.device}>{`· ${device}`}</Text> : null}
+            <View style={styles.spacer} />
+            <View style={styles.trailing}>
+              {trailing.kind === 'working'
+                ? <SessionRightSpinner testID="companion.row.working" />
+                : validDate ? <CompanionTime iso={validDate.toISOString()} /> : null}
+            </View>
+          </View>
+          <View style={styles.previewRow}>
+            {typeof preview === 'string'
+              ? <Text numberOfLines={1} style={[styles.preview, previewTone === 'tertiary' && styles.previewQuiet]}>
+                {previewPrefix ? <Text style={styles.prefix} testID={previewPrefixTestID}>{`${previewPrefix} · `}</Text> : null}
+                {preview}
+              </Text>
+              : <View style={styles.previewSlot}>{preview}</View>}
+            {unread ? unreadCount !== undefined
+              ? <Text style={styles.unreadCount} accessibilityLabel={unreadLabel} testID="companion.row.unread">
+                {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
+              </Text>
+              : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
+          </View>
+        </View>
+      </Pressable>
+      <View style={[styles.trailingActionSlot, !last && styles.divider]}>
+        {trailingAction}
       </View>
     </View>
-  </Pressable>;
+  );
 }
 
 function CompanionTime({ iso }: { iso: string }) {
@@ -108,9 +154,13 @@ export function CompanionPresenceDot({ connected, testID = 'teammate.connection'
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, height: COMPANION_ROW_HEIGHT, paddingLeft: LEFT_INSET },
+  rowWithAction: { flexDirection: 'row', alignItems: 'stretch', height: COMPANION_ROW_HEIGHT },
+  rowMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingLeft: LEFT_INSET },
   pressed: { opacity: 0.72 },
   avatar: { width: COMPANION_ROW_AVATAR_SIZE, height: COMPANION_ROW_AVATAR_SIZE },
   body: { flex: 1, minWidth: 0, alignSelf: 'stretch', justifyContent: 'center', paddingRight: spacing.lg },
+  bodyWithAction: { flex: 1, minWidth: 0, alignSelf: 'stretch', justifyContent: 'center', paddingRight: spacing.xs },
+  trailingActionSlot: { alignSelf: 'stretch', justifyContent: 'center', alignItems: 'center', paddingRight: spacing.sm },
   divider: { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: lineHeight.listTitle },
   // Home list rhythm exception (mobile guide §3): 18/28 title, 15/26 preview, 13/22 metadata.

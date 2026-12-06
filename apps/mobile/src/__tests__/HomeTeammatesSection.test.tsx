@@ -428,6 +428,30 @@ it.each([
   expect(byId(disclosure)?.getAttribute('aria-label')).not.toContain('devices.companions.awaiting');
 });
 
+// The home uses this rendered-entry membership to remove duplicates from the task list.
+it('does not claim an overflow teammate’s task until their row is reachable', async () => {
+  const items = ['one', 'two', 'three', 'four'].map(id => ({
+    ...item, key: `host:${id}`, item: { ...item.item, ref: { ...item.item.ref, id }, display: { title: id } },
+  }));
+  const onNestedTaskKeys = vi.fn();
+  const options = {
+    context: { navigation: null, route: null, shared: { roster: { ...roster, items }, groups } },
+    onOpenTask: vi.fn(),
+    onNestedTaskKeys,
+    activeTasksByTeammate: new Map([[JSON.stringify(['host', 'four']), {
+      sidebarTasks: [{ session: { id: 'follow-up', deviceLinkDeviceId: 'host', title: 'Follow-up' }, status: 'running' }],
+      needsYou: [], inProgress: [], done: [], allTasks: [],
+      needsYouCount: 0, inProgressCount: 1, unreadDoneCount: 0,
+    }]]),
+  } as unknown as Partial<Parameters<typeof HomeTeammatesSection>[0]>;
+  await render(0, options);
+  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set());
+  await act(async () => byId('home.teammatesShowAll')!.click());
+  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up']));
+  await act(async () => byId('home.teammatesHeader')!.click());
+  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set());
+});
+
 // Unit: teammates display mode (list vs avatars) belongs inside the section's own options sheet,
 // and “Show avatars when collapsed” is shown and applied only while in list mode.
 it('switches between list and avatar modes inside header options and gates collapsed avatars to list mode', async () => {

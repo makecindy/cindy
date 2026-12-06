@@ -376,15 +376,15 @@ it('keeps chat width during native resize, then drags the divider from the resiz
     resolve(800);
   });
   await waitFor(() => expect(screen.getByTestId('w-right-tabs').textContent)
-    .toBe('clamp(120px, calc(100cqw - 800px), calc(100cqw - 400px))'));
+    .toBe('clamp(120px, max(800px, calc(100cqw - 800px)), calc(100cqw - 400px))'));
 
-  // Native resize grows the right pane from 800 to 1200; the CSS remainder
-  // keeps chat at 799px (including the 1px divider), without React resize state.
+  // Native resize grows the right pane from 800 to 1200; shrinking below anchor keeps
+  // the right pane at its preferred width and compresses middle chat first.
   mockElementWidth(root, 2000);
   window.innerWidth += 400;
   fireEvent(window, new Event('resize'));
   expect(screen.getByTestId('w-right-tabs').textContent)
-    .toBe('clamp(120px, calc(100cqw - 800px), calc(100cqw - 400px))');
+    .toBe('clamp(120px, max(800px, calc(100cqw - 800px)), calc(100cqw - 400px))');
   mockPaneWidth('chat-main', 799);
   mockPaneWidth('right-tabs', 1200);
   dragDividerLeft(rendered.container, 100);
@@ -392,7 +392,7 @@ it('keeps chat width during native resize, then drags the divider from the resiz
   const right = content.children.find((child) => child.node.type === 'pane' && child.node.panelKind === 'right-tabs')!;
   expect(right.fraction).toBeCloseTo(0.65); // 1300 / 2000, not the old 50% + 5%.
   expect(screen.getByTestId('w-right-tabs').textContent)
-    .toBe('clamp(120px, calc(100cqw - 700px), calc(100cqw - 400px))');
+    .toBe('clamp(120px, max(1300px, calc(100cqw - 700px)), calc(100cqw - 400px))');
   window.innerWidth = viewport;
 });
 

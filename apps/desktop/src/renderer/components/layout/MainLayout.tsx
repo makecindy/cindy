@@ -1198,6 +1198,13 @@ export function MainLayout() {
     setIsRightSidebarCollapsed(true);
   });
 
+  // 窗口拉窄到放不下「聊天最小宽 + 右栏最小宽」时自动收起右栏，不覆写会话显式偏好也不反向缩窗。
+  const handleAutoCollapseRightSidebar = useStableCallback(() => {
+    if (rsbDetached || isRightSidebarCollapsed || isRightSidebarMaximized) return;
+    rightSidebarRef.current?.requestAnimateNextChange();
+    setIsRightSidebarCollapsed(true);
+  });
+
   const handleToggleRightSidebar = useStableCallback(() => {
     if (!rsbWindow.loaded) return;
     if (rsbDetached) {
@@ -2291,6 +2298,7 @@ export function MainLayout() {
   const rightSidebarHostBridge = useMemo<RightSidebarHostBridge>(
     () => ({
       isCollapsed: () => rsbDetachedRef.current || isRightSidebarCollapsedRef.current,
+      isDetached: () => rsbDetachedRef.current,
       subscribeCollapsed: (listener) => {
         rightSidebarCollapsedListenersRef.current.add(listener);
         return () => {
@@ -2631,6 +2639,7 @@ export function MainLayout() {
               rightTabsCollapsed={
                 !rightSidebarMounted || isRightSidebarCollapsed || rightSidebarForceCollapsed
               }
+              onRightTabsAutoCollapse={handleAutoCollapseRightSidebar}
             />
           </TabGroupHostProvider>
         </BuiltinPanelBridgeProvider>
