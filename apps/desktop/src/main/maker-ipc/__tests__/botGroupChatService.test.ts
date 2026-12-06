@@ -658,6 +658,44 @@ describe('botGroupChatService', () => {
     expect(h.sqlite!.prepare('SELECT COUNT(*) AS n FROM bot_group_members').get()).toEqual({ n: 0 });
     expect(await harness.service.getGroup(groupId)).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
   });
+
+  // 组会话的 clientId 恒以 `bot-group:` 开头，dispatch 一律入队并立刻返回成功；工作目录探测
+  // 失败要到排空队列、启动会话时才抛出，最后经 `settleLaneTurn` 结算。这条路径不认这个标记，
+  // 用户看到的就还是通用的「成员执行失败」。
+  //
+  // 测试价值（engineering-conventions §3.2）
+  // - 生产入口与可观察结果：`service.settleLaneTurn()`（`onRejectedUserTurn` 在真实接线里的
+  //   落点）；用户在组里看到的是「工作目录不可用」还是「成员执行失败」。
+  // - Bug／规则依据：bot-group-chat.md §7.0 —— 只有工作目录不可用才给 workdir 提示，其它准备
+  //   失败保持 member-failed。
+  // - 现有覆盖缺口：`botGroupLaneTx.test.ts` 只证明 `prepareBotWorkspaceRuntime()` 会抛这个
+  //   错误；本文件已有的结算用例都带 `failureCode`，没有覆盖「冷启动拒绝里带着工作目录标记」
+  //   这条分支。
+  // - 最小失败输入：`settleLaneTurn({ outcome: 'error', undispatched: true,
+  //   workdirUnavailable: true })`；把 `settleLaneTurn` 里那个分支删掉后，断言得到
+  //   `member-failed`。
+  // - tier：unit（进程内 SQLite fixture，无 I/O、不触网）。
+  // - 实测耗时：`pnpm --dir apps/desktop exec vitest run src/main/maker-ipc/__tests__/botGroupChatService.test.ts`
+  //   → 97 条用例，用例约 3.8s，墙钟约 7.9s。该文件早已超 §3.2 的 5s 单文件预算（97 条 SQLite
+  //   用例的收集与准备），本条复用同一套 fixture，没有额外的准备开销。
+  it('shows the workdir notice when a cold start is refused for its plan work directory', async () => {
+    const harness = createHarness(() => null);
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '@咪咪 在吗', mentions: { all: false, botIds: ['mimi'] }, clientId: 'c-1' });
+    await vi.waitFor(() => expect(harness.dispatches).toHaveLength(1));
+    const call = harness.dispatches[0]!;
+    await harness.service.settleLaneTurn({
+      sessionId: call.sessionId,
+      activeInputClientId: call.clientId,
+      outcome: 'error',
+      resultText: '',
+      failureCode: 'RUNTIME_ERROR',
+      undispatched: true,
+      workdirUnavailable: true,
+    });
+    const group = await waitForIdle(harness, groupId);
+    expect(group.messages.at(-1)).toMatchObject({ kind: 'notice', noticeCode: 'workdir-unavailable', authorName: '咪咪' });
+  });
 });
 
 describe('group mention and prompt helpers', () => {

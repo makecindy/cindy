@@ -527,6 +527,12 @@ describe('model group failure handling', () => {
     ['a prefixed startup refused for a login', { reason: 'LAZY_CREATE_FAILED', message: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login' }, 'connection'],
     ['a startup with a prompt too long for any source', { reason: 'LAZY_CREATE_FAILED', message: 'prompt too long' }, null],
     ['a missing working directory', { reason: 'WORKDIR_MISSING', message: 'working directory is missing' }, null],
+    // 2026-12-04 (#14502 review): an unreadable buddy directory is local, not a model failure —
+    // another source cannot read it either.
+    ['an unreadable buddy work directory at startup', { reason: 'LAZY_CREATE_FAILED',
+      message: 'LAZY_CREATE_FAILED: [PRECONDITION_FAILED] [BOT_WORKDIR_UNAVAILABLE] 伙伴的工作目录不可用，请检查存放伙伴工作区的磁盘或权限' }, null],
+    ['an unreadable buddy work directory with English errno text', { reason: 'LAZY_CREATE_FAILED',
+      message: "LAZY_CREATE_FAILED: [PRECONDITION_FAILED] [BOT_WORKDIR_UNAVAILABLE] EACCES: permission denied, stat '/x/workspace'" }, null],
     ['a busy credential switch', { reason: 'CREDENTIAL_SWITCH_BUSY', message: 'another Codex task is running' }, null],
     ['a removed model', { reason: 'model_unavailable' }, 'model'],
     ['a restarted remote agent that did not recover', { reason: 'remote_agent_restarted' }, 'model'],

@@ -34,7 +34,11 @@ const PROVIDER_TURN_FAILURE_REASONS = new Set([
   BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON,
 ]);
 
-const NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE = /\b(?:acp-image-prompt-too-large|pi-retry-history-frame-too-large)\b/i;
+/**
+ * Local preparation failures that no other source can fix: the same unreadable directory fails
+ * again wherever the task runs (`BOT_WORKDIR_UNAVAILABLE` from `botWorkspaceRuntime.ts`).
+ */
+const NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE = /\b(?:acp-image-prompt-too-large|pi-retry-history-frame-too-large|BOT_WORKDIR_UNAVAILABLE)\b/i;
 
 const MODEL_GROUP_UNAVAILABLE_TEXT = /\bmodel_not_found\b|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i;
 
