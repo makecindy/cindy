@@ -2,6 +2,7 @@ import { requireOptionalNativeModule } from "expo-modules-core";
 
 /** No password argument/getter: the native module owns entry and vault access. */
 export interface RemoteCredentialsNative {
+  readonly localUnlockIdentity?: boolean;
   savedUnlockSettings?(
     realm: string,
     membership: string,

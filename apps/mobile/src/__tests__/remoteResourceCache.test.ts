@@ -241,3 +241,28 @@ it('persists a bounded recent roster when group avatars exceed the disk budget',
   await cacheChatRoster('alice', 'global', [], groups.map(row => row.item.ref.id));
   expect(JSON.parse(disk.get('cindy.remoteResources.v1.alice')!).chatRosters.global.items).toEqual([]);
 });
+
+it('coalesces concurrent updates queued while a disk write is in flight into one trailing write', async () => {
+  const { default: storage } = await import('@react-native-async-storage/async-storage');
+  await cacheRemoteResourceItems('alice', 'teammates', rows('home', 100));
+  vi.mocked(storage.setItem).mockClear();
+  let finishFirst!: () => void;
+  let firstStarted!: () => void;
+  const started = new Promise<void>((resolve) => { firstStarted = resolve; });
+  vi.mocked(storage.setItem).mockImplementationOnce((key, value) => new Promise<void>((resolve) => {
+    disk.set(key, value);
+    firstStarted();
+    finishFirst = resolve;
+  }));
+  const first = cacheRemoteResourceItems('alice', 'teammates', rows('home', 200));
+  await started;
+  const second = cacheRemoteResourceItems('alice', 'teammates', rows('home', 300));
+  const third = cacheRemoteResourceItems('alice', 'teammates', rows('home', 400));
+  const fourth = markRemoteResourceRead('alice', 'home', 'writer', 400);
+  finishFirst();
+  await Promise.all([first, second, third, fourth]);
+  // One in-flight write + one coalesced trailing write for the 3 queued mutations.
+  expect(storage.setItem).toHaveBeenCalledTimes(2);
+  expect(isRemoteResourceUnread('alice', 'home', 'writer', 400)).toBe(false);
+  expect((await readRemoteResourceSnapshot('alice')).items.teammates[0].item.display.lastReplyAt).toBe(400);
+});

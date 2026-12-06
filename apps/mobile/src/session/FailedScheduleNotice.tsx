@@ -3,6 +3,7 @@ import type { ErrorDiagnosisSource } from './errorDiagnosisPrompt';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   compareFailedScheduleRuns,
+  localizeScheduleSubscriptionError,
   scheduleFailureMessageKey,
   scheduleFailureMessageParams,
   scheduleFailureDetails,
@@ -62,8 +63,10 @@ export function FailedScheduleNotice({
     setDismissed(run);
     void AsyncStorage.setItem(key, JSON.stringify({ runId: run.runId, firedAt: run.firedAt })).catch(() => undefined);
   };
-  const message = t(`session.failedScheduleNotice.${scheduleFailureMessageKey(run)}`,
-    scheduleFailureMessageParams(run, i18n?.resolvedLanguage));
+  const locale = i18n?.resolvedLanguage ?? i18n?.language;
+  const subscriptionMessage = localizeScheduleSubscriptionError(run, t, locale);
+  const message = subscriptionMessage ?? t(`session.failedScheduleNotice.${scheduleFailureMessageKey(run)}`,
+    scheduleFailureMessageParams(run, locale));
   return (
     <ErrorNotice
       style={{ marginTop: spacing.sm }}

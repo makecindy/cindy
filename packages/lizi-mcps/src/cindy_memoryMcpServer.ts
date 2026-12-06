@@ -20,6 +20,7 @@
  * 后 manager 被 host 替换时仍工作)。
  */
 
+import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { withAccountDataAccess } from './account-data-access.js';
@@ -124,7 +125,7 @@ export function createCindyMemoryMcpServer(deps: MemoryMcpDeps): McpServer {
     version: '1.0.0',
   });
 
-  const registry = new MemoryToolRegistry();
+  const registry = new MemoryToolRegistry(new InvalidArgsFeedback(deps.getSessionContext));
 
   // 注册顺序 = list_tools 里的位次。读类优先, 写类次之, 维护类放最后。
   registerMemoryListTool(registry, deps);

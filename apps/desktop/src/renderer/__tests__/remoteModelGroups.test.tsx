@@ -114,6 +114,13 @@ beforeEach(() => {
           DEVICE_LINK_PUSH.CONTROL_TARGET_CHANGED,
         ),
         onOwnershipChanged: subscribePush<{ isOwner: boolean }>(DEVICE_LINK_PUSH.OWNERSHIP_CHANGED),
+        onRemotePush: (cb: (payload: { deviceId: string; channel: string; payload?: unknown; ownerStamp?: unknown }, stamp?: unknown) => void) => {
+          const handler = (_event: unknown, payload: { deviceId: string; channel: string; payload?: unknown; ownerStamp?: unknown }) => cb(payload, undefined);
+          ipcEvents.on(DEVICE_LINK_PUSH.REMOTE_PUSH, handler);
+          return () => {
+            ipcEvents.off(DEVICE_LINK_PUSH.REMOTE_PUSH, handler);
+          };
+        },
       },
     },
   });
@@ -413,5 +420,262 @@ describe('remote device model groups', () => {
     });
     expect(result.current.config?.routes.map(r => r.id)).toEqual(['daily']);
     expect(rawInvoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes target device model groups on structural subscription-accounts:changed remote push, coalesces in-flight reads, and ignores usage/load/other-device/wrong-owner pushes', async () => {
+    let resolveInFlight!: (value: unknown) => void;
+    let latestRemote = {
+      routes: [{ id: 'with-local-agy', name: 'With Agy', strategy: 'order', candidates: [] }],
+    };
+    rawInvoke
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveInFlight = resolve; }))
+      .mockImplementation(async (deviceId: string) => (deviceId === 'desk-2' ? latestRemote : { routes }));
+
+    const controlled = await mountHook(() => useDeviceModelGroups('desk-2', true));
+    expect(rawInvoke).toHaveBeenCalledTimes(1);
+
+    // In-flight first read: usage/load/other-device/wrong-owner pushes do not queue a retry,
+    // while two structural pause pushes coalesce into a single trailing re-read.
+    latestRemote = {
+      routes: [{ id: 'after-agy-paused', name: 'After Pause', strategy: 'order', candidates: [] }],
+    };
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy', change: 'usage' },
+      });
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy', change: 'load' },
+      });
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-other',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+      });
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'other-owner', ownerGeneration: 1 },
+      });
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+      resolveInFlight({
+        routes: [{ id: 'stale-before-pause', name: 'Stale', strategy: 'order', candidates: [] }],
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(2);
+    expect(controlled.result.current.config?.routes.map(r => r.id)).toEqual(['after-agy-paused']);
+
+    // Inside the 15s fresh window: usage/load pushes send 0 RPCs; structural resume push refreshes immediately.
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy', change: 'usage' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(2);
+
+    latestRemote = {
+      routes: [{ id: 'after-agy-resumed', name: 'After Resume', strategy: 'order', candidates: [] }],
+    };
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(3);
+    expect(controlled.result.current.config?.routes.map(r => r.id)).toEqual(['after-agy-resumed']);
+
+    // When unmounted (no active listeners), structural push sends 0 background RPCs but invalidates the 15s window.
+    controlled.unmount();
+    latestRemote = {
+      routes: [{ id: 'after-reopen', name: 'After Reopen', strategy: 'order', candidates: [] }],
+    };
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(3);
+
+    const reopened = await mountHook(() => useDeviceModelGroups('desk-2', true));
+    expect(rawInvoke).toHaveBeenCalledTimes(4);
+    expect(reopened.result.current.config?.routes.map(r => r.id)).toEqual(['after-reopen']);
+    reopened.unmount();
+  });
+
+  it('promotes in-flight invalidation on reopen before old GET settles, and skips background GETs when inactive or non-ACP', async () => {
+    let resolveStaleGet!: (value: unknown) => void;
+    let latestRemote = {
+      routes: [{ id: 'fresh-after-inflight-reopen', name: 'Fresh', strategy: 'order', candidates: [] }],
+    };
+    rawInvoke
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveStaleGet = resolve; }))
+      .mockImplementation(async () => latestRemote);
+
+    // 1) Visible panel starts GET -> unmounts while GET is still in flight -> receives structural ACP push
+    //    -> reopens before stale GET settles -> settles stale GET -> must run exactly 1 trailing GET and update.
+    const firstOpen = await mountHook(() => useDeviceModelGroups('desk-2', true));
+    expect(rawInvoke).toHaveBeenCalledTimes(1);
+    firstOpen.unmount();
+
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    // Still unmounted: 0 extra RPCs started while nobody is watching.
+    expect(rawInvoke).toHaveBeenCalledTimes(1);
+
+    const reopenedBeforeSettle = await mountHook(() => useDeviceModelGroups('desk-2', true));
+    // Reuses in-flight request and upgrades invalidateOnSettle -> pendingDirty.
+    expect(rawInvoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveStaleGet({
+        routes: [{ id: 'stale-before-unmount-push', name: 'Stale', strategy: 'order', candidates: [] }],
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(2);
+    expect(reopenedBeforeSettle.result.current.config?.routes.map(r => r.id)).toEqual(['fresh-after-inflight-reopen']);
+
+    // 2) Non-ACP structural push (e.g. anthropic/openai built-in pool) sends 0 GETs even while mounted.
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'anthropic' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(2);
+    reopenedBeforeSettle.unmount();
+
+    // 3) Collapsed session (readOnEntry = false) and unopened multi-device draft (before read()) stay subscribed
+    //    to store snapshots, but structural ACP pushes only clear freshness (0 background GETs) until activated.
+    latestRemote = {
+      routes: [{ id: 'on-demand-after-expand', name: 'Expanded', strategy: 'order', candidates: [] }],
+    };
+    let visible = false;
+    const collapsed = await mountHook(() => useDeviceModelGroups('desk-2', visible));
+    const draftPeers = await mountHook(() => useDevicesModelGroups(['desk-3']));
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-2',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-3',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(2);
+
+    visible = true;
+    await act(async () => {
+      collapsed.rerender();
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(3);
+    expect(collapsed.result.current.config?.routes.map(r => r.id)).toEqual(['on-demand-after-expand']);
+
+    let stopDraftPeersWatch!: () => void;
+    await act(async () => {
+      stopDraftPeersWatch = draftPeers.result.current.read();
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(4);
+    expect(draftPeers.result.current.groups.get('desk-3')?.config?.routes.map(r => r.id)).toEqual(['on-demand-after-expand']);
+
+    // 4) 多设备选择器关闭释放 stopDraftPeersWatch 后，结构推送不再触发后台 GET（仅清空 15s 新鲜窗口）。
+    stopDraftPeersWatch();
+    latestRemote = {
+      routes: [{ id: 'after-picker-closed', name: 'Closed', strategy: 'order', candidates: [] }],
+    };
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-3',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(4);
+
+    // 5) 在途 GET 期间收到结构推送，随后在旧请求返回前关闭面板（activeWatchers 归零）：
+    //    旧请求返回后不发尾随补读（0 次后台 GET），但保留失效状态供下次重开立即重读（PR #14927 discussion_r4772396169）。
+    collapsed.unmount();
+    draftPeers.unmount();
+    let resolveInFlightBeforeClose!: (value: unknown) => void;
+    rawInvoke.mockImplementationOnce(() => new Promise((resolve) => { resolveInFlightBeforeClose = resolve; }));
+    const openThenClose = await mountHook(() => useDeviceModelGroups('desk-4', true));
+    expect(rawInvoke).toHaveBeenCalledTimes(5);
+    await act(async () => {
+      push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+        deviceId: 'desk-4',
+        channel: 'subscription-accounts:changed',
+        payload: { providerId: 'acp-plugin:agy:agy' },
+        ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      });
+    });
+    openThenClose.unmount();
+    latestRemote = {
+      routes: [{ id: 'fresh-on-next-open', name: 'Next Open', strategy: 'order', candidates: [] }],
+    };
+    await act(async () => {
+      resolveInFlightBeforeClose({
+        routes: [{ id: 'stale-before-close', name: 'Stale', strategy: 'order', candidates: [] }],
+      });
+    });
+    // 面板已关闭：不发第 6 次尾随 GET！
+    expect(rawInvoke).toHaveBeenCalledTimes(5);
+    // 重新打开面板时因 readAt=0 保留了失效状态，立即穿透 15s 窗口发 1 次全新 GET。
+    const nextOpen = await mountHook(() => useDeviceModelGroups('desk-4', true));
+    expect(rawInvoke).toHaveBeenCalledTimes(6);
+    expect(nextOpen.result.current.config?.routes.map(r => r.id)).toEqual(['fresh-on-next-open']);
+    nextOpen.unmount();
+
+    // 6) readDeviceOnce 引用稳定：其他无关电脑上下线变化不会让草稿记住的目标电脑被动重读。
+    let peerList = ['desk-remembered', 'desk-other-1'];
+    const rememberedDraft = await mountHook(() => useDevicesModelGroups(peerList));
+    const firstReadOnce = rememberedDraft.result.current.readDeviceOnce;
+    await act(async () => {
+      rememberedDraft.result.current.readDeviceOnce('desk-remembered');
+    });
+    expect(rawInvoke).toHaveBeenCalledTimes(7);
+    peerList = ['desk-remembered', 'desk-other-2'];
+    await act(async () => {
+      rememberedDraft.rerender();
+    });
+    expect(rememberedDraft.result.current.readDeviceOnce).toBe(firstReadOnce);
+    expect(rawInvoke).toHaveBeenCalledTimes(7);
+    rememberedDraft.unmount();
   });
 });

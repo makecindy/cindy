@@ -162,4 +162,4 @@ prove the feature is missing.
   [mobile](https://openai.com/index/work-with-codex-from-anywhere/),
   [GitHub integration](https://developers.openai.com/codex/integrations/github)
 - Cindy: this repository; see the [README](../README.md) and
-  [team architecture](dev-rules/orca-team-architecture.md).
+  repository.

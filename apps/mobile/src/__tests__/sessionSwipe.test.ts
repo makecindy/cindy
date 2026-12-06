@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { i18n } from '@/i18n';
+import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import {
   buildSessionActionMenu,
   createLatestWriteGuard,
@@ -445,6 +445,29 @@ describe('pinToggleAction', () => {
 });
 
 describe('buildSessionActionMenu', () => {
+  it('offers the non-destructive fork row for an eligible active task only', () => {
+    const menu = (status: string, eligible: boolean) => buildSessionActionMenu(null, status, undefined, false, eligible);
+    expect(menu('active', true).find(row => row.action === 'fork')).toEqual({ action: 'fork', label: '分支新任务' });
+    expect(menu('active', false).map(row => row.action)).not.toContain('fork');
+    expect(menu('archived', true).map(row => row.action)).not.toContain('fork');
+  });
+
+  it('resolves the menu and recovery copy from each supported language without fallback', async () => {
+    const original = i18n.language;
+    try {
+      for (const language of SUPPORTED_LOCALES) {
+        await i18n.changeLanguage(language);
+        const menu = buildSessionActionMenu(null, 'active', undefined, false, true);
+        const label = i18n.getResource(language, 'common', 'session.menu.fork');
+        expect(menu.find(row => row.action === 'fork')?.label).toBe(label);
+        for (const key of ['fork', 'forkDescription', 'forkFailed', 'forkNoReply', 'forkPending', 'forkCheckList']) {
+          expect(i18n.getResource(language, 'common', 'session.menu.' + key), language + '.' + key).toMatch(/\S/);
+        }
+      }
+    } finally {
+      await i18n.changeLanguage(original);
+    }
+  });
   it('菜单顺序固定:重命名 → 置顶切换 → 归档 → 删除,删除标 destructive', () => {
     const menu = buildSessionActionMenu(null);
     expect(menu.map((item) => item.action)).toEqual(['rename', 'pin', 'archive', 'delete']);

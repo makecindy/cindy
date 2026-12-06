@@ -16,6 +16,50 @@ const sha256Of = (s: string | Buffer): string => createHash('sha256').update(s).
 const HEX_A = 'a'.repeat(64);
 const DEFAULT_READ_CHUNK = DEFAULT_LIBRARY_STAGING_LIMITS.maxChunkBytes;
 
+/** 推进 win32 退避的假定时器，直到被测调用结束（不引入真实等待）。 */
+async function driveFakeRetryTimers<T>(start: () => Promise<T>): Promise<T> {
+  let settled = false;
+  let wake: (() => void) | null = null;
+  const notify = () => {
+    const fn = wake;
+    wake = null;
+    fn?.();
+  };
+  // 手动替换而非 vi.spyOn：afterEach 的 restoreAllMocks 会把已还原的 spy 再次写回假时钟，泄漏到后续用例。
+  const fakeSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((
+    cb: (...args: unknown[]) => void,
+    ms?: number,
+    ...args: unknown[]
+  ) => {
+    const handle = fakeSetTimeout(cb, ms, ...args);
+    notify();
+    return handle;
+  }) as typeof globalThis.setTimeout;
+  try {
+    const pending = start().finally(() => {
+      settled = true;
+      notify();
+    });
+    pending.catch(() => {});
+    while (!settled) {
+      if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+      else {
+        await new Promise<void>((resolve) => {
+          if (settled || vi.getTimerCount() > 0) {
+            resolve();
+            return;
+          }
+          wake = resolve;
+        });
+      }
+    }
+    return await pending;
+  } finally {
+    globalThis.setTimeout = fakeSetTimeout;
+  }
+}
+
 describe('LibraryStagingStore 故障恢复', () => {
   let tmp: string;
   let scope: string | null = 'local:owner-a:1';
@@ -622,6 +666,207 @@ describe('LibraryStagingStore 故障恢复', () => {
     expect(afterRelease.ok).toBe(true);
   });
 
+  it('win32 release 删原件退避期间 Library 正本被删时，重试前复核失败：撤回释放标记并保留原件', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const root = path.join(tmp, 'win32-release-reconfirm', ghostId);
+    const store = makeStore(root);
+    const { stagingId, commit } = await commitOne(store);
+    let libraryPresent = true;
+    let blobAttempts = 0;
+    const realUnlink = fs.promises.unlink.bind(fs.promises);
+    const unlinkSpy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (target) => {
+      if (String(target) === blobAbs(root, stagingId)) {
+        blobAttempts += 1;
+        if (blobAttempts === 1) {
+          // 首次删除遇锁；外部进程在退避期间删掉了 Library 正本。
+          libraryPresent = false;
+          throw Object.assign(new Error('blob locked'), { code: 'EBUSY' });
+        }
+      }
+      await realUnlink(target);
+    });
+    const confirmLibrary = () => (libraryPresent
+      ? null
+      : { ok: false as const, errorCode: 'ACK_MISMATCH' as const, message: 'Library 正本已变化,原件已保留' });
+    try {
+      const res = await driveFakeRetryTimers(() => store.release({
+        ghostId, stagingId, ack: matchingAck(commit), confirmLibrary,
+      }));
+      expect(res).toMatchObject({ ok: false, errorCode: 'ACK_MISMATCH' });
+      expect(blobAttempts).toBe(1);
+      expect(await fs.promises.readFile(blobAbs(root, stagingId), 'utf8')).toBe(body);
+      expect(fs.existsSync(manifestAbs(root, stagingId))).toBe(true);
+      expect(fs.existsSync(tombstoneAbs(root, stagingId))).toBe(false);
+
+      // 正本恢复后同一 stagingId 仍能正常释放。
+      libraryPresent = true;
+      const released = await store.release({ ghostId, stagingId, ack: matchingAck(commit), confirmLibrary });
+      expect(released).toEqual({ ok: true, stagingId, released: true });
+      expect(fs.existsSync(blobAbs(root, stagingId))).toBe(false);
+    } finally {
+      await store.dispose();
+      unlinkSpy.mockRestore();
+      platform.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('win32 release 原件已删除后账本落盘退避期间 Library 正本复核失败时，不撤回释放标记，新 Store 照常可用', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const root = path.join(tmp, 'win32-release-after-unlink-ledger', ghostId);
+    const store = makeStore(root);
+    const { stagingId, commit } = await commitOne(store);
+    let libraryPresent = true;
+    let ledgerLocked = false;
+    const realUnlink = fs.promises.unlink.bind(fs.promises);
+    const unlinkSpy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (target) => {
+      await realUnlink(target);
+      if (String(target) === blobAbs(root, stagingId)) {
+        // 让这次删除恰好触发每 32 次一落盘的账本写入。
+        (store as unknown as { vault: { usage: { mutations: number } } }).vault.usage.mutations = 31;
+      }
+    });
+    const realRename = fs.promises.rename.bind(fs.promises);
+    const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (!ledgerLocked && path.basename(String(to)) === 'usage.json' && !fs.existsSync(blobAbs(root, stagingId))) {
+        // 原件删除成功后账本 rename 遇锁；退避期间 Library 正本复核暂时失败。
+        ledgerLocked = true;
+        libraryPresent = false;
+        throw Object.assign(new Error('usage locked'), { code: 'EBUSY' });
+      }
+      await realRename(from, to);
+    });
+    const confirmLibrary = () => (libraryPresent
+      ? null
+      : { ok: false as const, errorCode: 'ACK_MISMATCH' as const, message: 'Library 正本暂不可确认' });
+    try {
+      const res = await driveFakeRetryTimers(() => store.release({
+        ghostId, stagingId, ack: matchingAck(commit), confirmLibrary,
+      }));
+      expect(ledgerLocked).toBe(true);
+      expect(res).toEqual({ ok: true, stagingId, released: true });
+      expect(fs.existsSync(blobAbs(root, stagingId))).toBe(false);
+      expect(fs.existsSync(manifestAbs(root, stagingId))).toBe(false);
+      expect(fs.existsSync(intentAbs(root, stagingId))).toBe(false);
+    } finally {
+      await store.dispose();
+      unlinkSpy.mockRestore();
+      renameSpy.mockRestore();
+      platform.mockRestore();
+      vi.useRealTimers();
+    }
+    const reopened = makeStore(root);
+    try {
+      const listed = await reopened.list({ ghostId });
+      expect(listed).toMatchObject({ ok: true, items: [] });
+    } finally {
+      await reopened.dispose();
+    }
+  });
+
+  it('win32 release 原件已删除后账本落盘退避期间 staging 根被换成库外链接时，停止续删，不删库外同名元数据', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const root = path.join(tmp, 'win32-release-root-swap', ghostId);
+    const store = makeStore(root);
+    const { stagingId, commit } = await commitOne(store);
+    // 库外放一份同结构的任务元数据：staging 根被换成指向它的链接后，按新根续删会删到这里。
+    const outside = path.join(tmp, 'outside-staging-root');
+    const outsideTask = path.join(outside, 'tasks', stagingId);
+    await fs.promises.mkdir(outsideTask, { recursive: true });
+    for (const name of ['manifest.json', 'intent.json', 'tombstone.json']) {
+      await fs.promises.writeFile(path.join(outsideTask, name), `outside-${name}`);
+    }
+    let ledgerLocked = false;
+    const realUnlink = fs.promises.unlink.bind(fs.promises);
+    const unlinkSpy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (target) => {
+      await realUnlink(target);
+      if (String(target) === blobAbs(root, stagingId)) {
+        // 让这次删除恰好触发每 32 次一落盘的账本写入。
+        (store as unknown as { vault: { usage: { mutations: number } } }).vault.usage.mutations = 31;
+      }
+    });
+    const realRename = fs.promises.rename.bind(fs.promises);
+    const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (!ledgerLocked && path.basename(String(to)) === 'usage.json' && !fs.existsSync(blobAbs(root, stagingId))) {
+        // 原件删除成功后账本 rename 遇锁；退避期间整个 staging 根被换成库外链接。
+        ledgerLocked = true;
+        await realRename(root, `${root}-old`);
+        await fs.promises.symlink(outside, root, 'junction');
+        throw Object.assign(new Error('usage locked'), { code: 'EPERM' });
+      }
+      await realRename(from, to);
+    });
+    try {
+      const res = await driveFakeRetryTimers(() => store.release({
+        ghostId, stagingId, ack: matchingAck(commit), confirmLibrary: () => null,
+      }));
+      expect(ledgerLocked).toBe(true);
+      expect(res).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+      for (const name of ['manifest.json', 'intent.json', 'tombstone.json']) {
+        expect(await fs.promises.readFile(path.join(outsideTask, name), 'utf8')).toBe(`outside-${name}`);
+      }
+      // 原目录里保留释放标记，供下次加载续删。
+      expect(fs.existsSync(path.join(`${root}-old`, 'tasks', stagingId, 'tombstone.json'))).toBe(true);
+    } finally {
+      await store.dispose();
+      unlinkSpy.mockRestore();
+      renameSpy.mockRestore();
+      platform.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('win32 release 写释放标记后账本落盘退避期间 staging 根被换成库外链接时，不删库外同名原件与元数据', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const root = path.join(tmp, 'win32-release-tombstone-root-swap', ghostId);
+    const store = makeStore(root);
+    const { stagingId, commit } = await commitOne(store);
+    const outside = path.join(tmp, 'outside-staging-root-tombstone');
+    const outsideTask = path.join(outside, 'tasks', stagingId);
+    await fs.promises.mkdir(outsideTask, { recursive: true });
+    const names = ['blob.bin', 'manifest.json', 'intent.json', 'tombstone.json'];
+    for (const name of names) {
+      await fs.promises.writeFile(path.join(outsideTask, name), `outside-${name}`);
+    }
+    // 让释放标记的写入恰好触发每 32 次一落盘的账本写入。
+    (store as unknown as { vault: { usage: { mutations: number } } }).vault.usage.mutations = 31;
+    let ledgerLocked = false;
+    const realRename = fs.promises.rename.bind(fs.promises);
+    const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (!ledgerLocked && path.basename(String(to)) === 'usage.json') {
+        // 写释放标记后账本 rename 遇锁；退避期间整个 staging 根被换成库外链接。
+        ledgerLocked = true;
+        await realRename(root, `${root}-old`);
+        await fs.promises.symlink(outside, root, 'junction');
+        throw Object.assign(new Error('usage locked'), { code: 'EPERM' });
+      }
+      await realRename(from, to);
+    });
+    try {
+      const res = await driveFakeRetryTimers(() => store.release({
+        ghostId, stagingId, ack: matchingAck(commit), confirmLibrary: () => null,
+      }));
+      expect(ledgerLocked).toBe(true);
+      expect(res).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+      for (const name of names) {
+        expect(await fs.promises.readFile(path.join(outsideTask, name), 'utf8')).toBe(`outside-${name}`);
+      }
+      // 原目录里原件与释放标记都在，供下次加载续删。
+      const oldTask = path.join(`${root}-old`, 'tasks', stagingId);
+      expect(await fs.promises.readFile(path.join(oldTask, 'blob.bin'), 'utf8')).toBe(body);
+      expect(fs.existsSync(path.join(oldTask, 'tombstone.json'))).toBe(true);
+    } finally {
+      await store.dispose();
+      renameSpy.mockRestore();
+      platform.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('有效 tombstone+残留 blob/manifest:新 Store 成功清理后立即归还全部 bytes,不得把已删除 leftover 计入 orphan', async () => {
     const root = path.join(tmp, 'tombstone-quota', ghostId);
     const maxTotalBytes = 40;
@@ -1203,5 +1448,48 @@ describe('LibraryStagingStore 故障恢复', () => {
     expect(await otherOwner.list({ ghostId })).toMatchObject({
       ok: false, errorCode: 'LIBRARY_UNAVAILABLE', message: 'staging manifest 字段非法',
     });
+  });
+
+  it('win32 staging.commit 遇 writeCommit 可重试失败时保留 stagingId，解除锁后重试成功且不重传分块', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const root = path.join(tmp, 'win32-retry-commit', ghostId);
+    const store = makeStore(root, { maxTotalBytes: 1024 });
+    const started = await beginChunk(store, 'retry-staging', 'payload-bytes');
+    const realRename = fs.promises.rename.bind(fs.promises);
+    let blockBlob = true;
+    const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+      if (blockBlob && String(src).endsWith('.stream') && String(dst).includes('.cindy-library-publish-')) {
+        throw Object.assign(new Error('blob publish locked'), { code: 'EBUSY' });
+      }
+      await realRename(src, dst);
+    });
+    try {
+      const failed = await driveFakeRetryTimers(() => store.commit({ ghostId, stagingId: started.stagingId }));
+      expect(failed).toMatchObject({ ok: false, errorCode: 'INTERNAL', retryable: true });
+
+      blockBlob = false;
+      const beginSpy = vi.spyOn(LibraryVault.prototype, 'writeBegin');
+      const chunkSpy = vi.spyOn(LibraryVault.prototype, 'writeChunk');
+      try {
+        const retried = await store.commit({ ghostId, stagingId: started.stagingId });
+        expect(retried).toMatchObject({
+          ok: true,
+          stagingId: started.stagingId,
+          durable: true,
+          bytes: Buffer.byteLength('payload-bytes'),
+          sha256: started.digest,
+        });
+        expect(beginSpy).not.toHaveBeenCalled();
+        expect(chunkSpy).not.toHaveBeenCalled();
+      } finally {
+        beginSpy.mockRestore();
+        chunkSpy.mockRestore();
+      }
+    } finally {
+      renameSpy.mockRestore();
+      platform.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

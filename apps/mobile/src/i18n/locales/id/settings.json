@@ -204,7 +204,10 @@
     "checkFailedDetail": "Pemeriksaan pembaruan gagal: {{detail}}",
     "checkFailed": "Pemeriksaan pembaruan gagal. Coba lagi nanti.",
     "currentLabel": "Versi saat ini",
-    "pairedDesktopLabel": "Versi desktop pasangannya"
+    "pairedDesktopLabel": "Versi desktop pasangannya",
+    "tryBetaHint": "Ingin mencoba versi pratinjau? Lihat di situs resmi ›",
+    "tryBetaHintAccessibility": "Buka halaman unduhan resmi di browser untuk versi pratinjau",
+    "releaseNotesAction": "Catatan Rilis"
   },
   "betaChannel": {
     "title": "Saluran Beta",
@@ -582,12 +585,22 @@
     "sourceShort_blank": "Proyek kosong",
     "sourceShort_existing": "Folder yang ada",
     "sourceShort_repository": "Impor repositori",
-    "automaticMain": "Direktori utama · dibuat otomatis",
+    "folderExists": "Folder sudah ada",
+    "pathOccupied": "Nama sudah digunakan",
+    "useExistingFolder": "Gunakan folder yang ada",
+    "createNamedFolder": "Buat {{name}}",
+    "checkLocationFailed": "Lokasi tidak dapat diperiksa. Coba lagi.",
+    "automaticMain": "Perkiraan lokasi. Jika folder sudah ada, Cindy menambahkan -2, -3, dan seterusnya pada namanya.",
     "source_local": "Folder lokal",
     "sourceShort_local": "Folder lokal",
     "sourceHint_local": "Isi nama untuk membuat otomatis, atau pilih folder yang sudah ada.",
     "chooseExistingFolder": "Pilih folder yang ada",
-    "changeMainDirectory": "Ubah"
+    "changeMainDirectory": "Ubah",
+    "muteNotifications": "Bisukan notifikasi",
+    "unmuteNotifications": "Izinkan notifikasi",
+    "muteNotificationsHint": "Tugas di proyek ini hening secara default: penyelesaian normal tidak mengirim notifikasi, tidak menampilkan titik belum dibaca, dan tidak masuk ke Tertunda. Kesalahan dan permintaan konfirmasi tetap memberi peringatan seperti biasa.",
+    "muteFailed": "Tidak dapat memperbarui pengaturan notifikasi proyek. Coba lagi.",
+    "mutedBadge": "Dibisukan"
   },
   "navigation": {
     "unavailable": "Tidak dapat membuka pengaturan komputer tujuan. Pastikan komputer online dan mengizinkan kontrol jarak jauh; jika versinya lama, perbarui Cindy dulu."
@@ -600,5 +613,41 @@
     "grantCamera": "Izinkan kamera",
     "openSettings": "Buka Pengaturan",
     "wrongCode": "Ini bukan kode masuk Cindy"
+  },
+  "voice": {
+    "sectionTitle": "Suara",
+    "label": "Percakapan dan pengenalan suara",
+    "screenTitle": "Suara",
+    "entryHint": "Kelola mode, model, dan pilihan suara global, serta kamus suara pribadi dan filter sidik suara.",
+    "openAccessibility": "Buka pengaturan suara",
+    "hostSection": "Komputer tersinkron",
+    "hostHint": "Pengaturan percakapan suara disimpan di komputer yang dipilih dan tetap tersinkron.",
+    "hostOnline": "Online",
+    "hostOffline": "Offline",
+    "noOnlineHost": "Tidak ada komputer yang online. Sambungkan kembali untuk mengatur model dan pilihan suara.",
+    "conversationModeTitle": "Mode percakapan default",
+    "conversationModeHint": "Suara waktu nyata memiliki latensi terendah. Sintesis suara menggunakan model percakapan tugas dan membacakan jawabannya.",
+    "realtimeModelTitle": "Model suara waktu nyata",
+    "speechModelTitle": "Model sintesis suara",
+    "speechModelHint": "Digunakan untuk panggilan dengan sintesis suara dan pembacaan pesan di desktop.",
+    "speedTitle": "Kecepatan pemutaran",
+    "sentencePlayback": "Bacakan per kalimat",
+    "sentencePlaybackHint": "Pembacaan dimulai segera setelah setiap kalimat selesai agar waktu tunggu lebih singkat.",
+    "callPromptsTitle": "Isyarat panggilan",
+    "callPromptsHint": "Memutar bunyi isyarat singkat saat perekaman dimulai, lalu sapaan singkat agar Anda tahu sudah dapat berbicara. Di ponsel yang mengaktifkan VoiceOver atau TalkBack, sapaan suara dijeda secara otomatis.",
+    "interactionSound": "Bunyi isyarat",
+    "openingGreeting": "Sapaan pembuka",
+    "secondaryModeHint": "Anda dapat menyiapkan model dan suara cadangan untuk mode lain.",
+    "configureSpeechFallback": "Atur sintesis suara cadangan",
+    "configureRealtimeFallback": "Atur suara waktu nyata cadangan",
+    "restoreDefaults": "Pulihkan pengaturan suara default",
+    "sharedSectionTitle": "Pengenalan suara bersama",
+    "sharedSectionHint": "Kamus suara pribadi dan filter sidik suara berlaku untuk percakapan dan input suara.",
+    "realtimeTierStandard": "Default (Standar)",
+    "realtimeTierPro": "Kualitas tinggi (Pro)",
+    "realtimeTierCustom": "Kustom",
+    "realtimeTierCustomHint": "Pilih model suara waktu nyata Cindy AI atau BYOK yang kompatibel",
+    "realtimeTierOptionWithPrice": "{{model}} · sekitar {{price}} / mnt",
+    "realtimeCustomModelTitle": "Model suara waktu nyata kustom"
   }
 }

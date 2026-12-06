@@ -480,6 +480,22 @@ it('sums a finished turn up in one line, with or without a reported reasoning sp
   }} />);
   expect(screen.getByRole('img').querySelectorAll('[data-testid="thinking-stroke"]')).toHaveLength(0);
   expect(caption()).toEqual(['usageDetails.traceRequests']);
+  // Whole-turn reportedThinkingTokens (e.g. multi-step ACP): shows reasoning share without fake per-request strokes.
+  view.rerender(<TurnGenerationTrace trace={{
+    ...trace,
+    marks: trace.marks.map(([at, , requests]) => [at, -1, requests]),
+    reportedOutputTokens: 3_096,
+    reportedThinkingTokens: 2_793,
+  }} />);
+  expect(screen.getByRole('img').querySelectorAll('[data-testid="thinking-stroke"]')).toHaveLength(0);
+  expect(caption()).toEqual(['usageDetails.traceThinkingShare', 'usageDetails.traceRequests']);
+  // Without speed curve or per-request strokes, keeps only the summary line rather than an empty chart box.
+  view.rerender(<TurnGenerationTrace trace={{
+    durationMs: 0, requests: 2, speed: [], marks: [[0, -1, 1]],
+    reportedOutputTokens: 3_096, reportedThinkingTokens: 2_793,
+  }} />);
+  expect(screen.queryByRole('img')).toBeNull();
+  expect(caption()).toEqual(['usageDetails.traceThinkingShare', 'usageDetails.traceRequests']);
 });
 
 // 生产入口：TurnGenerationTrace 里的图（两个浮窗共用）。规则依据：图上不加文字标签，靠指针说明——

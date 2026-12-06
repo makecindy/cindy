@@ -8,11 +8,12 @@ import type { SupportedLocale } from '../../shared/locale';
 import { onScreenshotTranslationPreferenceChanged, readScreenshotTranslationPreference, writeScreenshotTranslationPreference } from './translationPreferences';
 import { isScreenshotTranslationLanguage, resolveScreenshotTranslationLanguage } from '../../shared/screenshotTranslation';
 import { createScreenshotPageWindow } from './pageWindow';
-import { REGION_SCREENSHOT_EDITOR_CHANNEL as C, isRegionScreenshotAction, validateRegionBitmap, type RegionRect, type RegionScreenshotBitmap, type RegionScreenshotBegin } from '../../shared/regionScreenshot';
+import { REGION_SCREENSHOT_EDITOR_CHANNEL as C, isRegionScreenshotAction, validateRegionBitmap, type RegionRect, type RegionScreenshotBitmap, type RegionScreenshotBegin, type RegionScreenshotComposeTarget } from '../../shared/regionScreenshot';
 import type { RegionScreenshotResult } from './session';
 
 interface EditorDocument {
   ownerScope: string;
+  composerTarget: RegionScreenshotComposeTarget | null;
   payload: RegionScreenshotBegin;
   display: Display;
   selection: RegionRect;
@@ -71,13 +72,19 @@ export class ScreenshotEditor {
     }
   }
 
-  open(image: RegionScreenshotBitmap, display: Display, selection: RegionRect, ownerScope = activeOwnerScopeKey()): boolean {
+  open(
+    image: RegionScreenshotBitmap,
+    display: Display,
+    selection: RegionRect,
+    ownerScope = activeOwnerScopeKey(),
+    composerTarget: RegionScreenshotComposeTarget | null = null,
+  ): boolean {
     // Do not overwrite an unfinished image if another capture reaches Edit.
     if (this.document) return false;
     this.controller.prewarm();
     const window = this.window;
     if (!window || window.isDestroyed()) return false;
-    this.document = { display, selection, ownerScope, payload: {
+    this.document = { display, selection, ownerScope, composerTarget, payload: {
       token: randomUUID(), locale: getResolvedMainLocale(),
       translationPreference: readScreenshotTranslationPreference(),
       viewport: { width: image.width, height: image.height }, scaleFactor: 1,
@@ -149,7 +156,7 @@ export class ScreenshotEditor {
       const target = action === 'translate'
         ? resolveScreenshotTranslationLanguage(readScreenshotTranslationPreference(), getResolvedMainLocale()) : undefined;
       this.close();
-      this.onResult({ action, image, display: doc.display, selection: doc.selection, ownerScope: doc.ownerScope, ...(target ? { translationLanguage: target } : {}) });
+      this.onResult({ action, image, display: doc.display, selection: doc.selection, ownerScope: doc.ownerScope, composerTarget: doc.composerTarget, ...(target ? { translationLanguage: target } : {}) });
       return true;
     });
   }

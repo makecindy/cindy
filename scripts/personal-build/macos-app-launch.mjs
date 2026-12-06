@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url';
 import fs from 'node:fs';
 import {verifyInstalledRuntime} from './fixed-install.mjs';
 import {nativeIdentity, verifyDeveloperSignature} from './native-capabilities.mjs';
+import {withoutInheritedCliProxyBridgeEnv} from '../shared/cli-proxy-bridge-env.mjs';
 import {spawn,spawnSync} from 'node:child_process';
 export function macAppArgs(app, appArgs, cwd, terminal) {
   if (!path.isAbsolute(app) || !terminal.startsWith('/dev/tty') || !appArgs.length) throw Error('Native personal launch requires an app, project and Terminal');
@@ -36,7 +37,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if(terminal.status!==0) throw Error('Native personal launch requires the supervised Terminal');
   assertPersonalLaunchActive(process.env);
   const child=spawn('/usr/bin/open',macAppArgs(app,process.argv.slice(3),process.cwd(),terminal.stdout.trim()),{
-    stdio:'inherit',env:{...process.env,CINDY_PERSONAL_LAUNCH_SERVICES:'1'},
+    stdio:'inherit',env:{...withoutInheritedCliProxyBridgeEnv(process.env),CINDY_PERSONAL_LAUNCH_SERVICES:'1'},
   });
   child.once('error',e=>{console.error(e.message);process.exitCode=1});
   child.once('exit',code=>{process.exitCode=code??1});

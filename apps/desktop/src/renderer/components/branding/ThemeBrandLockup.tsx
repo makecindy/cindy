@@ -6,13 +6,15 @@ import headImageLight from '@/assets/head-image-light.png';
 import { logoDark, logoLight } from '@/hooks/useBrandLogo';
 import { cn } from '@/lib/utils';
 import type { Theme, ThemeBrandAsset } from '@/themes/types';
+import { ThemeSignature } from './ThemeSignature';
 
 /**
  * ThemeBrandLockup — 新建对话页与设置预览共用的品牌锁定组件。
  *
  * 布局跟随 2026-07 新设计固定为 50px icon + 110×37.5px logo。
  * 本地主题只替换素材，不提供尺寸配置；loader 提供的透明像素边界会在
- * 这里无损裁掉画布留白，原始文件不会被改写。
+ * 这里无损裁掉画布留白，原始文件不会被改写。主题包带签名
+ * (decorations.signature)时，logo 位改画同一份签名的静态矢量，与启动画布一致。
  */
 
 export const BRAND_ICON_SIZE = 50;
@@ -90,6 +92,7 @@ export function ThemeBrandLockup({ theme, className, testId }: ThemeBrandLockupP
   const defaultLogo: ThemeBrandAsset = { src: dark ? logoDark : logoLight };
   const customIcon = theme?.brand?.icon;
   const customLogo = theme?.brand?.logo;
+  const signature = theme?.decorations?.signature;
   const [iconFailed, setIconFailed] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
 
@@ -123,14 +126,18 @@ export function ThemeBrandLockup({ theme, className, testId }: ThemeBrandLockupP
         data-testid={testId ? `${testId}-logo` : undefined}
         className="relative h-[37.5px] w-[110px] shrink-0 overflow-hidden"
       >
-        <CroppedAssetImage
-          asset={logo}
-          boxWidth={BRAND_LOGO_WIDTH}
-          boxHeight={BRAND_LOGO_HEIGHT}
-          fit="contain"
-          alt={BRAND_NAME}
-          onError={() => setLogoFailed(true)}
-        />
+        {signature ? (
+          <ThemeSignature signature={signature} label={BRAND_NAME} className="absolute inset-0 h-full w-full" />
+        ) : (
+          <CroppedAssetImage
+            asset={logo}
+            boxWidth={BRAND_LOGO_WIDTH}
+            boxHeight={BRAND_LOGO_HEIGHT}
+            fit="contain"
+            alt={BRAND_NAME}
+            onError={() => setLogoFailed(true)}
+          />
+        )}
       </span>
     </div>
   );

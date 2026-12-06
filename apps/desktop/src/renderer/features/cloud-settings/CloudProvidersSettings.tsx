@@ -41,7 +41,7 @@ import { AddProviderWizard, type WizardEntry } from '@/components/settings/AddPr
 import { ProviderAccountUsageModule } from '@/components/settings/ProviderAccountUsageModule';
 import { ProviderConnectionDialog } from '@/components/settings/ProviderConnectionDialog';
 import { ProviderSetupSourceContext } from '@/components/settings/providerSetupSource';
-import { providerWeeklyQuotaSource } from '@/components/new-chat/useProviderWeeklyQuota';
+import { providerUsageReaderSource } from '@/components/new-chat/useProviderWeeklyQuota';
 import { CodexResetCredits } from '@/components/status/CodexResetCredits';
 import { SettingsTextInput } from '@/components/settings/SettingsTextInput';
 import { buildUnionRows, UnifiedModelList } from '@/components/settings/UnifiedModelList';
@@ -1178,13 +1178,15 @@ function CloudProviderCatalogPage({
                   <Button
                     variant="secondary"
                     size="lg"
+                    compact
                     type="button"
                     disabled={!online}
                     onClick={() => void openAdd(null)}
-                    className="w-full"
+                    title={t('settings.providers.addProvider')}
+                    className="w-full min-w-0"
                   >
                     <Plus size={15} />
-                    {t('settings.providers.addProvider')}
+                    <span className="min-w-0 truncate">{t('settings.providers.addProvider')}</span>
                   </Button>
                 </div>
               </div>
@@ -1706,7 +1708,7 @@ function CloudProviderQuota({
   const resetEnabled =
     !!account &&
     catalog.supportedOps.includes('codex-limits') &&
-    providerWeeklyQuotaSource({ ...provider, suspended: false }) === 'codex';
+    providerUsageReaderSource({ ...provider, suspended: false }) === 'codex';
   const limits = useCloudCodexRateLimits(catalog.send, provider.id, resetEnabled);
   const manualReset = useCodexRateLimitReset(
     limits.snapshot,

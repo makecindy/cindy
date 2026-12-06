@@ -103,6 +103,43 @@ export function codexGlobalSkillsPaths(codexHome: string, homeDir = os.homedir()
   };
 }
 
+const CODEX_SKILL_LINK_CONCURRENCY = 4;
+
+type RealPathCache = Map<string, Promise<string | null>>;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index]!, index);
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}
+
+async function cachedRealPathOrNull(value: string, cache: RealPathCache): Promise<string | null> {
+  const key = normalizeForCompare(value);
+  const existing = cache.get(key);
+  if (existing) return existing;
+  const pending = realPathOrNull(value).then((resolved) => {
+    if (resolved === null && cache.get(key) === pending) cache.delete(key);
+    return resolved;
+  });
+  cache.set(key, pending);
+  return pending;
+}
+
 export async function prepareCodexGlobalSkillsLinks(
   codexHome: string,
   opts: PrepareOptions = {},
@@ -115,7 +152,16 @@ export async function prepareCodexGlobalSkillsLinks(
   let changed = false;
   await cleanupLegacyAggregate(paths.codexHome);
 
-  const skillsDirReal = await realPathOrNull(paths.skillsDir);
+  const realPathCache: RealPathCache = new Map();
+  const [skillsDirReal, existingEntries] = await Promise.all([
+    cachedRealPathOrNull(paths.skillsDir, realPathCache),
+    fsp.readdir(paths.skillsDir),
+  ]);
+  const resolvedOwnedRoots = await mapWithConcurrency(
+    opts.managedRoots ?? [],
+    CODEX_SKILL_LINK_CONCURRENCY,
+    (root) => cachedRealPathOrNull(root, realPathCache),
+  );
   const sourceDefs: Array<{ name: SourceName; source: string; link: string }> = [
     { name: 'codex', source: paths.legacyCodexSkillsDir, link: paths.legacyCodexSkillsLink },
     { name: 'agents', source: paths.sharedAgentsSkillsDir, link: paths.sharedAgentsSkillsLink },
@@ -136,45 +182,88 @@ export async function prepareCodexGlobalSkillsLinks(
   // not approved skills. Retire old aggregates and obsolete individual links.
   const desiredLinks = new Set(sourceDefs.map((source) => source.link));
   const ownedRoots = [...(opts.managedRoots ?? [])];
-  for (const root of opts.managedRoots ?? []) {
-    const realRoot = await realPathOrNull(root);
+  for (const realRoot of resolvedOwnedRoots) {
     if (realRoot) ownedRoots.push(realRoot);
   }
+  const cindyEntries = existingEntries.filter((entry) => entry.startsWith('cindy-'));
+  const entryChecks = await mapWithConcurrency(
+    cindyEntries,
+    CODEX_SKILL_LINK_CONCURRENCY,
+    async (entry) => {
+      const link = path.join(paths.skillsDir, entry);
+      if (!(await fsp.lstat(link)).isSymbolicLink()) return { kind: 'ignore' as const, link };
+      const rawTarget = await fsp.readlink(link);
+      const target = path.resolve(paths.skillsDir, rawTarget);
+      if (!isManagedSkillTarget(target, ownedRoots)) return { kind: 'foreign' as const, link };
+      if (!desiredLinks.has(link)) return { kind: 'obsolete' as const, link, rawTarget };
+      return { kind: 'keep' as const, link };
+    },
+  );
   const foreignLinks = new Set<string>();
-  for (const entry of await fsp.readdir(paths.skillsDir)) {
-    if (!entry.startsWith('cindy-')) continue;
-    const link = path.join(paths.skillsDir, entry);
-    if (!(await fsp.lstat(link)).isSymbolicLink()) continue;
-    const rawTarget = await fsp.readlink(link);
-    const target = path.resolve(paths.skillsDir, rawTarget);
-    if (!isManagedSkillTarget(target, ownedRoots)) {
-      foreignLinks.add(link);
-      continue;
-    }
-    if (!desiredLinks.has(link) && (await fsp.readlink(link)) === rawTarget) {
-      changed = (await removeManagedLink(link)) || changed;
+  for (const check of entryChecks) {
+    if (check.kind === 'foreign') {
+      foreignLinks.add(check.link);
+    } else if (check.kind === 'obsolete' && (await fsp.readlink(check.link)) === check.rawTarget) {
+      if (await removeManagedLink(check.link)) {
+        changed = true;
+        realPathCache.clear();
+      }
     }
   }
 
+  // Pre-inspect read-only link status in bounded parallel; only missing/stale links mutate.
+  type SourcePrecheck =
+    | { kind: 'resolved'; result: CodexGlobalSkillSourceResult; warning?: string }
+    | { kind: 'missing'; sourceDef: (typeof sourceDefs)[number] }
+    | { kind: 'needs-link'; sourceDef: (typeof sourceDefs)[number] };
+
+  const prechecks = await mapWithConcurrency(
+    sourceDefs,
+    CODEX_SKILL_LINK_CONCURRENCY,
+    async (sourceDef): Promise<SourcePrecheck> => {
+      if (foreignLinks.has(sourceDef.link)) {
+        return {
+          kind: 'resolved',
+          result: { ...sourceDef, status: 'conflict', reason: 'foreign skill link is preserved' },
+          warning: `cannot link Codex ${sourceDef.name} skills: foreign skill link is preserved`,
+        };
+      }
+      if (!(await isDirectory(sourceDef.source))) {
+        return { kind: 'missing', sourceDef };
+      }
+      const [sourceReal, existingReal] = await Promise.all([
+        cachedRealPathOrNull(sourceDef.source, realPathCache),
+        cachedRealPathOrNull(sourceDef.link, realPathCache),
+      ]);
+      if (sourceReal && skillsDirReal && isSameOrInside(sourceReal, skillsDirReal)) {
+        return {
+          kind: 'resolved',
+          result: { ...sourceDef, status: 'skipped', reason: 'source would create a scan cycle' },
+        };
+      }
+      if (existingReal && sourceReal && existingReal === sourceReal) {
+        return {
+          kind: 'resolved',
+          result: { ...sourceDef, status: 'kept' },
+        };
+      }
+      return { kind: 'needs-link', sourceDef };
+    },
+  );
+
   const sources: CodexGlobalSkillSourceResult[] = [];
-  for (const sourceDef of sourceDefs) {
-    if (foreignLinks.has(sourceDef.link)) {
-      sources.push({ ...sourceDef, status: 'conflict', reason: 'foreign skill link is preserved' });
-      warnings.push(`cannot link Codex ${sourceDef.name} skills: foreign skill link is preserved`);
+  for (const check of prechecks) {
+    if (check.kind === 'resolved') {
+      sources.push(check.result);
+      if (check.warning) warnings.push(check.warning);
       continue;
     }
-    if (!(await isDirectory(sourceDef.source))) {
+    const { sourceDef } = check;
+    if (check.kind === 'missing') {
       changed = (await removeManagedLink(sourceDef.link)) || changed;
       sources.push({ ...sourceDef, status: 'missing', reason: 'source directory does not exist' });
       continue;
     }
-
-    const sourceReal = await realPathOrNull(sourceDef.source);
-    if (sourceReal && skillsDirReal && isSameOrInside(sourceReal, skillsDirReal)) {
-      sources.push({ ...sourceDef, status: 'skipped', reason: 'source would create a scan cycle' });
-      continue;
-    }
-
     const result = await ensureDirectoryLink(sourceDef.link, sourceDef.source);
     changed = changed || result.changed;
     sources.push({ ...sourceDef, status: result.status, reason: result.reason });

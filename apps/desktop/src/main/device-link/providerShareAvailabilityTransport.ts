@@ -13,12 +13,13 @@ export async function shareAvailabilityRequest<T>(
   action: string,
   body: unknown = {},
   alternate?: () => Promise<unknown>,
-  options?: Pick<ApiFetchOptions, 'expectedErrors'>,
+  options?: Pick<ApiFetchOptions, 'expectedErrors'> & { preSend?: () => void },
 ): Promise<T> {
   const assertCurrent = captureProviderManagementScope();
   const owner = providerShareOwnerKey();
   const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
   const verify = () => {
+    options?.preSend?.();
     assertCurrent();
     if (providerShareOwnerKey() !== owner || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) throw new ProviderShareScopeChangedError();
   };

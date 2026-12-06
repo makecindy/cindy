@@ -26,6 +26,7 @@ import {
   selectPluginWindowsForModel,
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { isPluginEngineProviderId, isPluginEngineSessionKind, PLUGIN_ENGINE_PROVIDER_PREFIX } from './pluginEngines';
+import { isMobileSourceRouteProviderId } from './sourceRouteProviders';
 
 type Reader = Partial<Pick<MobileMakerTransport, "getPluginEngineUsage">> & Pick<
   MobileMakerTransport,
@@ -102,12 +103,16 @@ function accountFamily(
   providerId: string | null,
   accountProvider?: OpenAiAccountProvider,
 ): NativeSubscriptionAuth | null {
-  if (!providerId) return null;
+  if (!providerId || isMobileSourceRouteProviderId(providerId)) return null;
   for (const [family, id] of Object.entries(
     NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS,
   ))
     if (id === providerId) return family as NativeSubscriptionAuth;
-  if (accountProvider?.id !== providerId || accountProvider.auth?.method !== "oauth")
+  if (
+    accountProvider?.id !== providerId ||
+    accountProvider.auth?.method !== "oauth" ||
+    accountProvider.subscriptionPool
+  )
     return null;
   return accountProvider.auth.native ?? null;
 }
@@ -280,7 +285,12 @@ export async function readSessionMenuAccountUsage(
     return result;
   }
   return empty(
-    provider && !accountFamily(provider, accountProvider) ? "api" : "unavailable",
+    provider &&
+      !isMobileSourceRouteProviderId(provider) &&
+      !(accountProvider?.id === provider && accountProvider.subscriptionPool) &&
+      !accountFamily(provider, accountProvider)
+      ? "api"
+      : "unavailable",
   );
 }
 

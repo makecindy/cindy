@@ -9,7 +9,7 @@
  */
 export const TERMINAL_RATE_LIMIT_RETRY_REASON = 'terminal-rate-limit-retry';
 
-const TERMINAL_RATE_LIMIT_RETRY_PROGRESS_RE = /\(rate-limit-retry\s+(\d+)\s*\/\s*(\d+)\)\s*$/;
+const TERMINAL_RATE_LIMIT_RETRY_PROGRESS_RE = /\(rate-limit-retry\s+(\d+)\s*\/\s*(\d+)\)\s*(?:\(HTTP [1-5]\d{2}\)\s*)?$/;
 
 export function parseTerminalRateLimitRetryProgress(
   message: string,

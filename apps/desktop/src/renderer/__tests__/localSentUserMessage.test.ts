@@ -584,6 +584,53 @@ describe('isLocalSentUserMessage (#2194)', () => {
     expect(makerChatStore.isLocalSentUserMessage(sid, 'q2')).toBe(false);
   });
 
+  it('execution-pause 队列「继续」（resumeQueue）按锁解除结果登记或回滚队首意图', async () => {
+    const sid = `resume-exec-pause-${Math.random().toString(36).slice(2, 8)}`;
+    makerChatStore.initGlobalListeners();
+
+    projectionHandler!(
+      projection(sid, {
+        pendingQueue: [queuedItem('q-ep', 'queued')],
+        queuePaused: false,
+        queueInteractionLocks: ['execution-pause'],
+      }),
+    );
+    resume.mockResolvedValueOnce(
+      projection(sid, {
+        pendingQueue: [queuedItem('q-ep', 'queued')],
+        queuePaused: false,
+        queueInteractionLocks: [],
+      }),
+    );
+
+    makerChatStore.resumeQueue(sid);
+    await flushPromises();
+    await flushPromises();
+    expect(makerChatStore.isLocalSentUserMessage(sid, 'q-ep')).toBe(true);
+
+    const stuckSid = `resume-exec-stuck-${Math.random().toString(36).slice(2, 8)}`;
+    projectionHandler!(
+      projection(stuckSid, {
+        pendingQueue: [queuedItem('q-ep-2', 'queued')],
+        queuePaused: false,
+        queueInteractionLocks: ['execution-pause'],
+      }),
+    );
+    resume.mockResolvedValueOnce(
+      projection(stuckSid, {
+        pendingQueue: [queuedItem('q-ep-2', 'queued')],
+        queuePaused: false,
+        queueInteractionLocks: ['execution-pause'],
+      }),
+    );
+
+    makerChatStore.resumeQueue(stuckSid);
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(makerChatStore.isLocalSentUserMessage(stuckSid, 'q-ep-2')).toBe(false);
+  });
+
   it('队列项 steer 成功后登记为本端意图，失败不登记', async () => {
     const sid = `steer-q-${Math.random().toString(36).slice(2, 8)}`;
     makerChatStore.initGlobalListeners();

@@ -83,6 +83,8 @@ describe('commandCodeUsage', () => {
     expect(snapshot).toEqual({
       kind: 'command-code-quota',
       planId: 'goat',
+      monthlyCredits: 680,
+      monthlyCreditsGranted: 1000,
       fetchedAt: 1_795_900_000_000,
       windows: [
         { id: 'fiveHour', usedPercent: 32, resetsAt: Date.parse('2026-11-30T10:00:00Z') },
@@ -111,6 +113,8 @@ describe('commandCodeUsage', () => {
     expect(snapshot).toEqual({
       kind: 'command-code-quota',
       planId: null,
+      monthlyCredits: 250,
+      monthlyCreditsGranted: null,
       fetchedAt: 1_795_900_000_000,
       windows: [{ id: 'fiveHour', usedPercent: 20, resetsAt: null }],
     });

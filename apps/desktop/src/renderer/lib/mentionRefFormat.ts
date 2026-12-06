@@ -24,8 +24,10 @@ export function mentionRefNeedsQuoting(path: string): boolean {
  * 转义成 `\"`。与 maker-core 的 quotedMentionText 保持一致，确保 agent 不会因
  * 格式不符而重复注入引用。
  */
-export function formatMentionRef(path: string): string {
-  return mentionRefNeedsQuoting(path) ? `"${path.replace(/"/g, '\\"')}"` : path;
+export function formatMentionRef(path: string, options: { forceQuote?: boolean } = {}): string {
+  return options.forceQuote || mentionRefNeedsQuoting(path)
+    ? `"${path.replace(/"/g, '\\"')}"`
+    : path;
 }
 
 /**

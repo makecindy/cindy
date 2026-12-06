@@ -111,6 +111,14 @@ function MobileVoiceCallTranscriptSheetContent({
         ? t('message.voiceCall.settings.cindyPro')
         : snapshot.modelName;
 
+  const isOrdinarySession = target.kind === 'session' || !target.botId;
+  const headerTitle = isOrdinarySession
+    ? target.botName
+    : t('message.voiceCall.inCallWith', { name: target.botName });
+  const assistantSpeakerLabel = isOrdinarySession
+    ? 'Cindy'
+    : target.botName;
+
   const openVoiceSettings = () => {
     mobileVoiceCallStore.openSettings(Platform.OS === 'ios');
   };
@@ -135,24 +143,18 @@ function MobileVoiceCallTranscriptSheetContent({
         <View style={styles.header}>
           <View style={styles.headerTitleGroup}>
             <Text style={styles.headerTitle} numberOfLines={1}>
-              {t('message.voiceCall.inCallWith', { name: target.botName })}
+              {headerTitle}
             </Text>
             <View style={styles.metaRow}>
               {startedAtMs ? (
                 <Text style={styles.metaText}>{formatVoiceRecordingTime(elapsedSeconds)}</Text>
               ) : null}
               {modelLabel ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t('message.voiceCall.settings.open')}
-                  onPress={openVoiceSettings}
-                  style={({ pressed }) => [styles.modelPill, pressed && styles.pressed]}
-                  testID="voiceCall.modelPill"
-                >
+                <View style={styles.modelPill} testID="voiceCall.modelPill">
                   <Text style={styles.modelPillText} numberOfLines={1}>
                     {modelLabel}
                   </Text>
-                </Pressable>
+                </View>
               ) : null}
             </View>
           </View>
@@ -161,14 +163,17 @@ function MobileVoiceCallTranscriptSheetContent({
             accessibilityLabel={t('message.voiceCall.settings.open')}
             hitSlop={spacing.sm}
             onPress={openVoiceSettings}
-            style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.settingsButton, pressed && styles.pressed]}
             testID="voiceCall.openSettings"
           >
             <SlidersHorizontal
               size={iconSize.sm}
               strokeWidth={iconStroke.regular}
-              color={colors.textSecondary}
+              color={colors.textPrimary}
             />
+            <Text style={styles.settingsButtonLabel} numberOfLines={1}>
+              {t('settings.title')}
+            </Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -215,7 +220,7 @@ function MobileVoiceCallTranscriptSheetContent({
                 return (
                   <View key={turn.id} style={styles.turnBlock}>
                     <Text style={styles.speakerLabel}>
-                      {turn.role === 'user' ? t('message.voiceCall.you') : target.botName}
+                      {turn.role === 'user' ? t('message.voiceCall.you') : assistantSpeakerLabel}
                     </Text>
                     {text ? (
                       <Text selectable style={styles.turnBody}>
@@ -406,6 +411,20 @@ const makeStyles = (colors: ThemeColors) =>
     modelPillText: {
       ...textStyles.caption,
       color: colors.textSecondary,
+    },
+    settingsButton: {
+      alignItems: 'center',
+      backgroundColor: colors.surfaceChip,
+      borderRadius: radius.pill,
+      flexDirection: 'row',
+      gap: spacing.xs,
+      height: 36,
+      paddingHorizontal: spacing.md,
+    },
+    settingsButtonLabel: {
+      ...textStyles.footnote,
+      color: colors.textPrimary,
+      fontWeight: fontWeight.medium,
     },
     closeButton: {
       alignItems: 'center',

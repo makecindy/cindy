@@ -422,4 +422,30 @@ describe('prepareTaskWorktree', () => {
     const res = await prepareTaskWorktree(deps, { sessionId: 'task-1', caller });
     expect(res).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
   });
+
+  it('aborts promptly while awaiting a stalled resolveFreshSource without invoking createWorktree', async () => {
+    let releaseFresh!: (value: { sourceBranch: string; fetched: boolean }) => void;
+    let markFreshEntered!: () => void;
+    const freshEntered = new Promise<void>((resolve) => {
+      markFreshEntered = resolve;
+    });
+    const resolveFreshSource = vi.fn(
+      () =>
+        new Promise<{ sourceBranch: string; fetched: boolean }>((resolve) => {
+          releaseFresh = resolve;
+          markFreshEntered();
+        }),
+    );
+    const deps = makeDeps({ resolveFreshSource });
+    const controller = new AbortController();
+
+    const pending = prepareHandoffWorktree(deps, undefined, BASE, { signal: controller.signal });
+    await freshEntered;
+    controller.abort();
+
+    const res = await pending;
+    expect(res).toEqual({ ok: false, message: 'Worktree creation aborted' });
+    expect(deps.createWorktree).not.toHaveBeenCalled();
+    releaseFresh({ sourceBranch: 'refs/remotes/origin/main', fetched: true });
+  });
 });

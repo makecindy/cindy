@@ -15,22 +15,28 @@ import {
 export function NewTaskSelectionRow({
   title,
   subtitle,
+  subtitleNumberOfLines,
+  subtitleEllipsizeMode,
   value,
   leading,
   trailing,
   selected,
   disabled,
   onPress,
+  onLongPress,
   testID,
 }: {
   title: string;
   subtitle?: string;
+  subtitleNumberOfLines?: number;
+  subtitleEllipsizeMode?: "head" | "middle" | "tail" | "clip";
   value?: string;
   leading?: ReactNode;
   trailing?: ReactNode;
   selected?: boolean;
   disabled?: boolean;
   onPress(): void;
+  onLongPress?(): void;
   testID?: string;
 }) {
   const { colors } = useTheme();
@@ -42,6 +48,7 @@ export function NewTaskSelectionRow({
       accessibilityState={{ selected: !!selected, disabled: !!disabled }}
       disabled={disabled}
       onPress={onPress}
+      onLongPress={onLongPress}
       testID={testID}
       style={({ pressed }) => ({
         flexDirection: "row",
@@ -66,6 +73,8 @@ export function NewTaskSelectionRow({
         </Text>
         {subtitle ? (
           <Text
+            numberOfLines={subtitleNumberOfLines}
+            ellipsizeMode={subtitleEllipsizeMode}
             style={{
               color: colors.textSecondary,
               fontSize: typeScale.footnote,

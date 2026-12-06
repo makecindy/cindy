@@ -169,4 +169,29 @@ test('the Host Codex logout wins over a login and an invalidation running alongs
   await auth3.logout();
   assert.equal(readInvalidatedSystemCodexAuthMarker(codexHome)?.reason, 'user_disconnected');
   assert.equal(readHostCodexInvalidation(codexHome), null, 'no sign-in prompt is left after the explicit disconnect');
+
+  // 4. Pooled openai-account:<id> resolves in both getState and getAuthEnv on the real Host adapter.
+  const { accountOwnerPrefix, updatePool } = await import('../../../desktop/src/main/subscription-accounts/store.ts');
+  const pooledId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000007`;
+  const pooledDir = path.join(profile, 'pooled-codex');
+  fs.mkdirSync(pooledDir, { recursive: true });
+  const payload = Buffer.from(JSON.stringify({ email: 'pooled@example.com' })).toString('base64url');
+  fs.writeFileSync(path.join(pooledDir, 'auth.json'), JSON.stringify({
+    tokens: { access_token: 'fixture-pooled-token', id_token: `hdr.${payload}.sig`, account_id: 'acct-pooled-7' },
+  }));
+  await updatePool('openai', pool => ({
+    ...pool,
+    disconnected: false,
+    accounts: [...pool.accounts.filter(a => a.id !== pooledId), {
+      id: pooledId, paused: false, weight: 1, linkedLogin: { directory: pooledDir, identity: 'pooled@example.com', accountKey: 'b'.repeat(64) },
+    }],
+  }));
+  const pooledAuth = createCodexLocalCliAuth(null, undefined, codexHome, accounts);
+  const pooledState = await pooledAuth.getState({ providerId: `openai-account:${pooledId}` });
+  assert.equal(pooledState.authenticated, true, JSON.stringify(pooledState));
+  assert.equal(pooledState.authSource, 'oauth');
+  assert.deepEqual(await pooledAuth.getAuthEnv({ providerId: `openai-account:${pooledId}` }), { CODEX_HOME: pooledDir });
+  const missingState = await pooledAuth.getState({ providerId: `openai-account:cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000099` });
+  assert.equal(missingState.authenticated, false);
+  assert.equal(missingState.errorReason, 'not_connected');
 });

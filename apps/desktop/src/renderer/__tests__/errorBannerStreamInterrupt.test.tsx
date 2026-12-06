@@ -153,15 +153,45 @@ describe('ErrorBanner — LiteLLM 流中断', () => {
     expect(screen.queryByText('chat.errorBanner.streamInterruptedNoRetry')).toBeNull();
   });
 
-  it('renders the status-bearing Codex terminal error as a network failure', () => {
+  it('Codex 流内终态失败展示 streamInterrupted 与重试，并保留原始错误详情', () => {
+    const inStreamFailed = 'The request failed during streaming.';
+    const onRetry = vi.fn();
+
+    const view = render(
+      createElement(ErrorBanner, {
+        error: inStreamFailed,
+        retryText: 'retry-token',
+        onRetry,
+        agentKind: 'codex',
+      }),
+    );
+
+    expect(screen.getByText('chat.errorBanner.streamInterrupted')).toBeTruthy();
+    expect(screen.queryByText(inStreamFailed)).toBeNull();
+    expect(screen.getByTestId('notice-explain-trigger')).toBeTruthy();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(screen.getByText(inStreamFailed)).toBeTruthy();
+    view.unmount();
+
+    const card = render(createElement(ErrorMessageCard, { message: inStreamFailed, onRetry }));
+    expect(screen.getByText('chat.errorBanner.streamInterrupted')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeTruthy();
+    card.unmount();
+  });
+
+  it.each([
+    'stream disconnected before completion: stream closed before response.completed',
+    'The request failed during streaming.',
+  ])('renders the status-bearing Codex terminal error as a network failure: %s', rawMessage => {
     const { message, errorStatus, reason } = classifyCodexError({
-      message: 'stream disconnected before completion: stream closed before response.completed',
+      message: rawMessage,
       codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } },
     });
     expect(errorStatus).toBe(502);
     expect(reason).toBeUndefined();
+    expect(message).toBe(`${rawMessage} (HTTP 502)`);
     render(createElement(ErrorBanner, {
-      error: `${message} (HTTP ${errorStatus})`,
+      error: message,
       retryText: 'retry-token',
       onRetry: vi.fn(),
       agentKind: 'codex',

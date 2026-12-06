@@ -202,4 +202,32 @@ describe('writeProviderGroupCooling (real file)', () => {
     expect(restarted.readProviderGroupCooling().openai).toEqual(next);
     expect(restarted.readProviderGroupCooling().anthropic).toEqual(current.anthropic);
   });
+
+  // 2026-12-02 (unit): clearing a recovered model cooldown on a plugin engine account must drop
+  // only the requested scope on disk while preserving other scopes and accounts across restart.
+  it('clears specific plugin engine cooling scopes on disk without dropping sibling scopes or accounts', async () => {
+    const until = Date.now() + 3_600_000;
+    const engine = '_root__cindy-antigravity-acp:agy';
+    const write = coolingStore.writePluginEngineAccountCooling({
+      [engine]: {
+        accA: { 'model:gemini-4-neon': until, 'claude:opus': until },
+        accB: { 'model:gemini-4-neon': until },
+      },
+    });
+    const clearOne = coolingStore.clearPluginEngineAccountCooling(engine, 'accA', ['model:gemini-4-neon']);
+    await Promise.all([write, clearOne]);
+    const expected = {
+      [engine]: {
+        accA: { 'claude:opus': until },
+        accB: { 'model:gemini-4-neon': until },
+      },
+    };
+    expect(JSON.parse(fs.readFileSync(path.join(caseDir, 'plugin-engine-account-cooling.json'), 'utf8')).cooling).toEqual(expected);
+    // Clearing the last remaining scope removes the account entry cleanly.
+    await coolingStore.clearPluginEngineAccountCooling(engine, 'accA', ['claude:opus']);
+    // reset-modules: verify partial scope deletion survives a fresh store instance.
+    vi.resetModules();
+    const restarted = await import('../coolingStore.js');
+    expect(restarted.readPluginEngineAccountCooling()).toEqual({ [engine]: { accB: { 'model:gemini-4-neon': until } } });
+  });
 });

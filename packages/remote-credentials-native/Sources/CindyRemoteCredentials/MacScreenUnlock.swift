@@ -221,7 +221,7 @@ enum MacUnlockSubmission {
       record(.press, action == .success ? .success : .cannotComplete)
       stage = .wait
       record(.wait, .start)
-      let deadline = now() + 7
+      let deadline = now() + 10
       while now() < deadline {
         try await current()
         if try unlocked() { record(.wait, .success); return }
@@ -263,14 +263,15 @@ final class MacScreenUnlocker {
     }
     defer { IOPMAssertionRelease(activity) }
     let trace = MacUnlockTrace()
-    let target = try await prepare(account: account, current: current)
+    let names = try account.unambiguousDisplayNames()
+    let target = try await prepare(account: account, names: names, current: current)
     let field = target.elements[target.selection.field]
     var wrote = false
     defer {
       // Clear only the same still-verified secure object; never chase new focus.
       if wrote {
         trace.record(.cleanup, .start)
-        if (try? validate(target, account: account, forCleanup: true)) != nil {
+        if (try? validate(target, account: account, names: names, forCleanup: true)) != nil {
           AXUIElementSetMessagingTimeout(field, 2)
           let status = AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "" as CFString)
           trace.record(.cleanup, status == .success ? .success : .failed)
@@ -283,7 +284,7 @@ final class MacScreenUnlocker {
       field: field,
       current: current,
       validate: {
-        let next = try validate(target, account: account)
+        let next = try validate(target, account: account, names: names)
         return (next.elements, next.nodes)
       },
       same: { CFEqual($0, $1) },
@@ -310,7 +311,7 @@ final class MacScreenUnlocker {
     }
     defer { IOPMAssertionRelease(activity) }
     do {
-      _ = try await prepare(account: account) { _ = try MacConsoleState.read(account: account) }
+      _ = try await prepare(account: account, names: account.unambiguousDisplayNames()) { _ = try MacConsoleState.read(account: account) }
       return ["fieldReady": true]
     } catch { return ["fieldReady": false, "error": (error as? CredentialError)?.rawValue ?? CredentialError.unlockUnavailable.rawValue] }
   }
@@ -319,7 +320,7 @@ final class MacScreenUnlocker {
     do {
       let state = try MacConsoleState.read(account: account)
       guard state.locked else { return ["locked": false, "profileMatched": false] }
-      let target = try collect(account: account)
+      let target = try collect(account: account, names: account.unambiguousDisplayNames())
       let selection = try? MacUnlockProfile.select(target.nodes)
       let allowed = Set(["login", "UserPasswordTextField", "FocusedUser", "LUIBUTTON_GO"])
       let nodes: [[String: Any]] = target.nodes.enumerated().map { index, node in
@@ -332,18 +333,13 @@ final class MacScreenUnlocker {
     } catch { return ["profileMatched": false, "error": (error as? CredentialError)?.rawValue ?? CredentialError.unlockUnavailable.rawValue] }
   }
 
-  private func resolve(account: MacSystemAccount) throws -> Target {
-    let raw = try collect(account: account)
-    return Target(application: raw.application, launch: raw.launch, code: raw.code, elements: raw.elements,
-      nodes: raw.nodes, selection: try MacUnlockProfile.selectField(raw.nodes))
-  }
-  private func prepare(account: MacSystemAccount, current: () async throws -> Void) async throws -> Target {
-    let deadline = ProcessInfo.processInfo.systemUptime + 3
+  private func prepare(account: MacSystemAccount, names: Set<String>, current: () async throws -> Void) async throws -> Target {
+    let deadline = ProcessInfo.processInfo.systemUptime + 6
     var presented = false
     while ProcessInfo.processInfo.systemUptime < deadline {
       try await current()
       let raw: Snapshot
-      do { raw = try collect(account: account) }
+      do { raw = try collect(account: account, names: names) }
       catch CredentialError.unlockUnavailable {
         // Waking can temporarily expose no window/children. Identity and
         // accessibility failures are never treated as readiness delays.
@@ -358,7 +354,7 @@ final class MacScreenUnlocker {
         // A non-secret Return reveals the system lock-screen input surface. Only
         // do this after verifying the locked own-account loginwindow twice.
         // Password delivery remains restricted to its exact secure AX field.
-        let next = try collect(account: account)
+        let next = try collect(account: account, names: names)
         let nextLabel = try MacUnlockProfile.presentationLabel(next.nodes)
         guard next.launch == raw.launch, CFEqual(next.elements[0], raw.elements[0]),
           CFEqual(next.elements[nextLabel], raw.elements[label]) else { throw CredentialError.invalidIdentity }
@@ -371,7 +367,7 @@ final class MacScreenUnlocker {
     }
     throw CredentialError.unlockUnavailable
   }
-  private func collect(account: MacSystemAccount, cleanupWindow: AXUIElement? = nil) throws -> Snapshot {
+  private func collect(account: MacSystemAccount, names: Set<String>, cleanupWindow: AXUIElement? = nil) throws -> Snapshot {
     guard AXIsProcessTrusted() else { throw CredentialError.accessibilityRequired }
     guard try MacConsoleState.read(account: account).locked else { throw CredentialError.unlockUnavailable }
     let apps = NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == "com.apple.loginwindow" && $0.executableURL?.path == path }
@@ -384,7 +380,6 @@ final class MacScreenUnlocker {
     let root = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(root, 0.25)
     guard let windows = try value(root, kAXWindowsAttribute) as? [AXUIElement] else { throw CredentialError.unlockUnavailable }
-    let names = try account.unambiguousDisplayNames()
     let selected = try MacUnlockWindowCollector.collect(windows: windows, cleanupWindow: cleanupWindow, equal: { CFEqual($0, $1) }, read: { element, parent in
       AXUIElementSetMessagingTimeout(element, 0.1)
       guard let role = try value(element, kAXRoleAttribute) as? String, !role.isEmpty else { throw CredentialError.unlockUnavailable }
@@ -413,11 +408,11 @@ final class MacScreenUnlocker {
     })
     return (app, launch, code, selected.elements, selected.nodes)
   }
-  private func validate(_ target: Target, account: MacSystemAccount, forCleanup: Bool = false) throws -> Snapshot {
+  private func validate(_ target: Target, account: MacSystemAccount, names: Set<String>, forCleanup: Bool = false) throws -> Snapshot {
     guard !target.application.isTerminated,
       try MacUnlockProcessIdentity.read(pid: target.application.processIdentifier, uid: account.uid) == target.launch,
       SecCodeCheckValidity(target.code, [], nil) == errSecSuccess else { throw CredentialError.invalidIdentity }
-    let next = try collect(account: account, cleanupWindow: forCleanup ? target.elements[0] : nil)
+    let next = try collect(account: account, names: names, cleanupWindow: forCleanup ? target.elements[0] : nil)
     let selection = try MacUnlockProfile.selectField(next.nodes)
     guard next.application.processIdentifier == target.application.processIdentifier, next.launch == target.launch,
       CFEqual(next.elements[0], target.elements[0]),

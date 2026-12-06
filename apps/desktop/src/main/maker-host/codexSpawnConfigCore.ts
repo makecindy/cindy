@@ -84,12 +84,27 @@ export function createCodexSpawnConfig(ports: {
         // thread creation. Injecting this computer's MCPs here makes the earlier
         // process-level isolation check wait for unrelated local MCP startup.
         // Keep that check; do not provision the local connections or credentials.
-        if (!isReview && !ctx.nativeStorageOnly && !guestProviderId) {
-          try {
-            const cfg = await getCodexExtraSpawnConfig({
-              mcpProviders: providers,
-              logger: desktopMakerLogger,
-            });
+        const [mcpSettled, browserSettled, credentialSettled] = await Promise.allSettled([
+          !isReview && !ctx.nativeStorageOnly && !guestProviderId
+            ? getCodexExtraSpawnConfig({
+                mcpProviders: providers,
+                logger: desktopMakerLogger,
+              }).then(
+                (cfg) => ({ ok: true as const, cfg }),
+                (err: unknown) => ({ ok: false as const, err }),
+              )
+            : Promise.resolve(null),
+          isControlPlane || isReview || guestProviderId
+            ? Promise.resolve(null)
+            : prepareCodexBrowserCompanion({ codexHome: ctx.runtimeCodexHome ?? effectiveCodexHome }),
+          ctx.credentialMode !== undefined
+            ? Promise.resolve(ctx.credentialMode)
+            : ports.hasCodexOAuthLogin().then((loggedIn) => (loggedIn ? 'oauth-bearer' as const : 'gateway-key' as const)),
+        ]);
+        const mcpOutcome = mcpSettled.status === 'fulfilled' ? mcpSettled.value : null;
+        if (mcpOutcome) {
+          if (mcpOutcome.ok) {
+            const cfg = mcpOutcome.cfg;
             // getCodexExtraSpawnConfig may return a cached array; per-host
             // Browser overrides must never mutate that shared snapshot.
             mcpExtraArgs = [...cfg.extraArgs];
@@ -108,15 +123,14 @@ export function createCodexSpawnConfig(ports: {
             } else {
               buildSessionMcpConfig = build;
             }
-          } catch (err) {
+          } else {
             desktopMakerLogger.error('codex MCP bridge prep failed, continuing without lizi MCP', {
-              message: err instanceof Error ? err.message : String(err),
+              message: mcpOutcome.err instanceof Error ? mcpOutcome.err.message : String(mcpOutcome.err),
             });
           }
         }
-        const browserCompanion = isControlPlane || isReview || guestProviderId
-          ? null
-          : await prepareCodexBrowserCompanion({ codexHome: ctx.runtimeCodexHome ?? effectiveCodexHome });
+        if (browserSettled.status === 'rejected') throw browserSettled.reason;
+        const browserCompanion = browserSettled.value;
         const browserCompanionSpawnConfig =
           resolveCodexBrowserCompanionSpawnConfig(browserCompanion);
         mcpExtraArgs.push(...browserCompanionSpawnConfig.extraArgs);
@@ -158,9 +172,8 @@ export function createCodexSpawnConfig(ports: {
         //   oauth-bearer → requires_openai_auth(codex 带 OAuth token,普通模型走 ChatGPT)
         //   provider-oauth → env_key 占位,proxy 用供应商 OAuth 覆盖 Authorization(如 xAI)
         // 未显式选择来源时才保留旧 fallback:有 OAuth 用 OAuth,否则用 gateway key。
-        const credentialMode =
-          ctx.credentialMode ??
-          ((await ports.hasCodexOAuthLogin()) ? 'oauth-bearer' : 'gateway-key');
+        if (credentialSettled.status === 'rejected') throw credentialSettled.reason;
+        const credentialMode = credentialSettled.value;
         const authInjection =
           credentialMode === 'oauth-bearer'
             ? 'oauth-bearer'

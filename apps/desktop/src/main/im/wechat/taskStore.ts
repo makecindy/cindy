@@ -1,4 +1,5 @@
 import type { DbClient } from '../../localDb/client/DbClient.js';
+import { WECHAT_CONTEXT_BATCH_SIZE, WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL } from '../../localDb/client/tx/types.js';
 import type {
   WechatActivateBindingEpochResult,
   WechatCancelForCommandResult,
@@ -39,6 +40,8 @@ export interface WechatInboundTaskInput {
 }
 
 export interface WechatCommitBatchInput {
+  /** Set for a nonempty poll, including batches containing only interaction replies. */
+  expiryNotice?: string;
   bindingEpoch: string;
   expectedCursor: string;
   nextCursor: string;
@@ -76,19 +79,11 @@ export interface WechatOutboxRecord {
   receivedAt: number;
   taskPayloadJson: string;
   attempts: number;
-  contextToken: string;
 }
 
 export interface WechatActiveBinding {
   bindingEpoch: string;
   cursor: string;
-}
-
-interface WechatOutboxRow extends Omit<WechatOutboxRecord, 'contextToken'> {
-  bindingEpoch: string;
-  contextNonce: string;
-  contextCiphertext: string;
-  contextTag: string;
 }
 
 /** Queue metadata is available even when policy prevents loading credentials. */
@@ -233,6 +228,7 @@ export class WechatTaskStore {
       bindingEpoch: input.bindingEpoch,
       expectedCursor: input.expectedCursor,
       nextCursor: input.nextCursor,
+      expiryNotice: input.expiryNotice,
       now: input.now,
       messages: input.messages.map((message) => ({
         id: message.id,
@@ -309,30 +305,36 @@ export class WechatTaskStore {
     contextToken: string;
     now: number;
   }): Promise<void> {
-    const rows = await this.#db.query<{ taskId: string }>(
-      `SELECT DISTINCT i.id AS taskId
-       FROM wechat_inbox i
-       INNER JOIN wechat_outbox o
-         ON o.binding_epoch = i.binding_epoch AND o.task_id = i.id
-       WHERE i.binding_epoch = ? AND i.peer_id = ? AND i.status = 'delivery_pending'
-         AND o.status = 'pending'`,
-      [args.bindingEpoch, args.peerId],
-    );
-    if (rows.length === 0) return;
-    await this.#db.tx('wechatRefreshOutboxContexts', {
-      bindingEpoch: args.bindingEpoch,
-      peerId: args.peerId,
-      now: args.now,
-      contexts: rows.map(({ taskId }) => ({
-        taskId,
-        context: encryptWechatContextToken(
-          args.contextToken,
-          this.#dataKey,
-          args.bindingEpoch,
+    let afterTaskId = '';
+    for (;;) {
+      const rows = await this.#db.query<{ taskId: string }>(
+        `SELECT DISTINCT i.id AS taskId
+         FROM wechat_inbox i
+         INNER JOIN wechat_outbox o
+           ON o.binding_epoch = i.binding_epoch AND o.task_id = i.id
+         WHERE i.binding_epoch = ? AND i.peer_id = ? AND i.status IN ('delivery_pending', 'expired')
+           AND o.status IN ${WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL} AND i.id > ?
+         ORDER BY i.id LIMIT ?`,
+        [args.bindingEpoch, args.peerId, afterTaskId, WECHAT_CONTEXT_BATCH_SIZE],
+      );
+      if (rows.length === 0) return;
+      await this.#db.tx('wechatRefreshOutboxContexts', {
+        bindingEpoch: args.bindingEpoch,
+        peerId: args.peerId,
+        now: args.now,
+        contexts: rows.map(({ taskId }) => ({
           taskId,
-        ),
-      })),
-    });
+          context: encryptWechatContextToken(
+            args.contextToken,
+            this.#dataKey,
+            args.bindingEpoch,
+            taskId,
+          ),
+        })),
+      });
+      if (rows.length < WECHAT_CONTEXT_BATCH_SIZE) return;
+      afterTaskId = rows[rows.length - 1]!.taskId;
+    }
   }
 
   releaseDispatch(bindingEpoch: string, taskId: string): Promise<boolean> {
@@ -394,10 +396,9 @@ export class WechatTaskStore {
     now: number,
     limit = 20,
   ): Promise<WechatOutboxRecord[]> {
-    const rows = await this.#db.query<WechatOutboxRow>(
+    return this.#db.query<WechatOutboxRecord>(
       `SELECT
          o.id,
-         o.binding_epoch AS bindingEpoch,
          o.task_id AS taskId,
          o.client_id AS clientId,
          o.kind,
@@ -408,10 +409,7 @@ export class WechatTaskStore {
          o.created_at AS createdAt,
          CASE WHEN i.platform_created_at > 0
            THEN i.platform_created_at ELSE i.received_at END AS receivedAt,
-         i.payload_json AS taskPayloadJson,
-         i.context_nonce AS contextNonce,
-         i.context_ciphertext AS contextCiphertext,
-         i.context_tag AS contextTag
+         i.payload_json AS taskPayloadJson
        FROM wechat_outbox o
        INNER JOIN wechat_inbox i
          ON i.binding_epoch = o.binding_epoch AND i.id = o.task_id
@@ -420,19 +418,17 @@ export class WechatTaskStore {
        LIMIT ?`,
       [bindingEpoch, now, Math.max(1, Math.min(100, Math.floor(limit)))],
     );
-    return rows.map(({ contextNonce, contextCiphertext, contextTag, ...row }) => ({
-      ...row,
-      contextToken: decryptWechatContextToken(
-        {
-          nonce: contextNonce,
-          ciphertext: contextCiphertext,
-          tag: contextTag,
-        },
-        this.#dataKey,
-        row.bindingEpoch,
-        row.taskId,
-      ),
-    }));
+  }
+
+  /** Read after claiming: a fresh inbound token may arrive during a previous send. */
+  async getOutboxTarget(bindingEpoch: string, taskId: string): Promise<{ peerId: string; contextToken: string }> {
+    const row = await this.#db.queryOne<{ peerId: string; nonce: string; ciphertext: string; tag: string }>(
+      `SELECT peer_id AS peerId, context_nonce AS nonce, context_ciphertext AS ciphertext, context_tag AS tag
+       FROM wechat_inbox WHERE binding_epoch = ? AND id = ?`,
+      [bindingEpoch, taskId],
+    );
+    if (!row?.peerId) throw new Error('WECHAT_OUTBOX_TASK_MISSING');
+    return { peerId: row.peerId, contextToken: decryptWechatContextToken(row, this.#dataKey, bindingEpoch, taskId) };
   }
 
   async claimOutbox(bindingEpoch: string, outboxId: string): Promise<boolean> {
@@ -468,6 +464,7 @@ export class WechatTaskStore {
   }
 
   stopAll(args: {
+    expiryNotice: string;
     bindingEpoch: string;
     now: number;
     errorCode: string;

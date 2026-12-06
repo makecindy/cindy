@@ -4,6 +4,8 @@ import { clearIssueConfirmDraft } from './interactionDraftStore';
 import {
   askAnswerError,
   askQuestionOptions,
+  matchSpokenAskOptionIndices,
+  parseRecommendedOptionLabel,
   type AskQuestionContextTarget,
 } from '@cindy/maker-shared/interaction';
 import { deviceDisplayName } from '@/device-link/deviceName';
@@ -16,10 +18,11 @@ import { mobilePluginSetupActions } from '@/plugins/pluginSetupActions';
 import { isPluginMarketSourceIdentity } from '@/plugins/pluginManagementTypes';
 import { declaredTaskCardConsent, pluginConsentAllowance } from '@/plugins/pluginConsentAllowance';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { playHaptic } from '@/platform/haptics';
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useGuardedPush } from '@/utils/useGuardedPush';
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import {
   ArrowUpRight,
@@ -57,7 +60,9 @@ import { QuestionReferenceText } from '@/session/QuestionReferenceText';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { asyncQuestionNeedsSupplement, formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement, withdrawnQuestionDraftText } from '@cindy/maker-shared/interaction';
+import { isExecutionPausedLocks } from '@cindy/maker-shared/queue';
 import { useAskCardVoice } from '@/session/useAskCardVoice';
+import { AskOptionTitle } from './AskOptionRecommendation';
 import { mobileVoiceCallStore, useMobileVoiceCallState } from '@/voice-call/mobileVoiceCallStore';
 import { PendingAnswerTrailingInsetContext } from '@/session/usePendingQuestionScroll';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
@@ -128,6 +133,12 @@ const EMPTY_COLLAPSED_REQUEST_IDS: readonly string[] = [];
  * 会改变路径解析,`__proto__` 这类还会牵扯原型链(#530 review)。白名单外一律归到
  * `fallback`。
  */
+// Native diagnostic/file support is only needed when the phone actually gets
+// a diagnostic request, not for ordinary task interactions.
+const PhoneDiagnosticCard = lazy(async () => ({
+  default: (await import('./PhoneDiagnosticCard')).PhoneDiagnosticCard,
+}));
+
 const LOCALIZED_INTERACTION_KINDS = new Set([
   'permission',
   'ask_user_question',
@@ -137,6 +148,7 @@ const LOCALIZED_INTERACTION_KINDS = new Set([
   'ghost_grant_confirm',
   'plugin_setup',
   'input_handoff',
+  'phone_diagnostics',
 ]);
 
 function localizedInteractionKindKey(kind: string): string {
@@ -728,6 +740,7 @@ function InteractionItem({
     // 取消其实没生效时留下一张被抑制、再也灌不回来的幽灵卡 —— 那类卡走非乐观
     // 路径,等被控端 dismiss 推送为准。
     const optimisticDismiss = options.optimisticDismiss !== false && item.retainedDraft !== true;
+    playHaptic('commit');
     submittingRequestIdRef.current = currentRequestId;
     setBusy(true);
     onError(null);
@@ -743,8 +756,14 @@ function InteractionItem({
       remoteSessionStore.getVisiblePendingInteractions(sessionId).includes(item) &&
       (inputProjection.queuePaused || !remoteSessionStore.getInputProjection(sessionId).queuePaused)
     );
-    if (optimisticDismiss) remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, currentRequestId);
+    if (optimisticDismiss) {
+      remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, currentRequestId, {
+        item: itemSnapshot,
+        decision,
+      });
+    }
     try {
+      let retainedDraftUsedSupplement = false;
       if (item.retainedDraft) {
         const needsSupplement = await asyncQuestionNeedsSupplement(
           () => maker.resolveInteraction(currentRequestId, decision),
@@ -758,6 +777,7 @@ function InteractionItem({
         const text = formatAsyncQuestionSupplement(normalizeAskQuestions(item.request.questions),
           (decision.answers ?? {}) as Record<string, string>, { late: !runStatus.isRunning });
         if (needsSupplement && text) {
+          retainedDraftUsedSupplement = true;
           const session = await maker.getSession(sessionId);
           if (!current()) return;
           // Delivery context can change after a lost receipt; user-answer identity cannot.
@@ -777,8 +797,8 @@ function InteractionItem({
             if (!current()) return;
             let projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() });
             if (!current()) return;
-            if (projection.queuePaused && inputProjection.queuePaused) {
-              projection = await maker.input.resume(sessionId);
+            if (projection.queuePaused && inputProjection.queuePaused && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+              projection = await maker.input.resume(sessionId, { resumeExecution: false });
             }
             if (!current()) return;
             remoteSessionStore.setInputProjection(sessionId, projection);
@@ -788,6 +808,9 @@ function InteractionItem({
         await resolveInteractionResilient(maker, sessionId, currentRequestId, decision);
       }
       if (item.retainedDraft) {
+        if (!retainedDraftUsedSupplement) {
+          remoteSessionStore.applyOptimisticInteractionResolution(sessionId, currentRequestId, itemSnapshot, decision);
+        }
         remoteSessionStore.confirmProtectedQuestion(sessionId, currentRequestId);
       }
       remoteSessionStore.releaseProtectedQuestion(sessionId, currentRequestId);
@@ -867,7 +890,8 @@ function InteractionItem({
               .catch(() => { snoozingQuestionRef.current = null; });
           }
         }}
-        resumeOnSubmit={item.retainedDraft && (inputProjection.queuePaused || !runStatus.isRunning)}
+        resumeOnSubmit={item.retainedDraft && !isExecutionPausedLocks(inputProjection.queueInteractionLocks)
+          && (inputProjection.queuePaused || !runStatus.isRunning)}
         touchLayout={touchLayout}
       />
     );
@@ -896,6 +920,11 @@ function InteractionItem({
         touchLayout={touchLayout}
       />
     );
+  }
+  if (kind === 'phone_diagnostics' && deviceId && !isScopedPeer(deviceId)) {
+    return <Suspense fallback={<ActivityIndicator />}>
+      <PhoneDiagnosticCard deviceId={deviceId} sessionId={sessionId} item={item} />
+    </Suspense>;
   }
   // 代输入: values go through the sealed per-step channel inside the card;
   // value-less decisions use resolve and wait for the Host's next snapshot.
@@ -1672,14 +1701,16 @@ function AskUserQuestionForm({
       advance(spoken);
       return;
     }
-    const normalized = spoken.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '');
-    const choice = choices.find((option) => option.label.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '') === normalized);
+    const normalize = (label: string) => label.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '');
+    const normalized = normalize(spoken);
+    const matches = matchSpokenAskOptionIndices(normalized, choices.map((option) => option.label), normalize);
+    if (matches.length > 1) return;
     const ordinal = /^(?:选|選|选择|選擇)?(?:第)?([一二三四五六七八九十]|\d+)(?:个|個|项|項)?$/u.exec(normalized);
     const ordinalIndex = ordinal ? ({ 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 } as Record<string, number>)[ordinal[1]] ?? Number(ordinal[1]) : null;
-    const answer = choice?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
+    const answer = choices[matches[0]]?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
     if (answer) {
       onStartAnswer();
-      advance(answer);
+      advance(isMulti ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput) : answer);
     }
   };
   useEffect(() => {
@@ -1736,6 +1767,7 @@ function AskUserQuestionForm({
   };
 
   const toggleLabel = (label: string) => {
+    playHaptic('selection');
     onStartAnswer();
     if (!isMulti) {
       setShowCustomInput(false);
@@ -1870,6 +1902,8 @@ function AskUserQuestionForm({
       {options.length > 0 ? (
         <View style={styles.optionList}>
           {options.map((option, index) => {
+            const { displayLabel, recommended } = parseRecommendedOptionLabel(option.label, option.recommended);
+            const spokenLabel = recommended ? t('interaction.panel.recommendedOption', { label: displayLabel }) : displayLabel;
             const selected = isMulti
               ? selectedLabels.has(option.label)
               : existingAnswer === option.label;
@@ -1877,7 +1911,7 @@ function AskUserQuestionForm({
             return (
               <View key={option.label}>
                 <InteractionTouchButton
-                  accessibilityLabel={t('interaction.panel.selectAnswer', { label: option.label })}
+                  accessibilityLabel={t('interaction.panel.selectAnswer', { label: spokenLabel })}
                   accessibilityHint={busy ? t('interaction.panel.submittingHint') : undefined}
                   disabled={busy || voiceLocked}
                   onPress={() => toggleLabel(option.label)}
@@ -1914,7 +1948,7 @@ function AskUserQuestionForm({
                     ) : null}
                   </View>
                   <View style={styles.optionCopy}>
-                    <Text style={styles.optionTitle}>{option.label}</Text>
+                    <AskOptionTitle displayLabel={displayLabel} recommended={recommended} style={styles.optionTitle} />
                     {option.description ? <Text style={styles.optionDescription}>{option.description}</Text> : null}
                   </View>
                 </InteractionTouchButton>

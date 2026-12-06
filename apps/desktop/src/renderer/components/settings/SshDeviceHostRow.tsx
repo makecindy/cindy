@@ -5,8 +5,14 @@
  *  - 对方的 Cindy 太旧:「需要更新 Cindy」;暂不可用:写明原因,主机仍留在 SSH 远程主机里。
  * 数据来自主进程的控制端记录(ssh-access/sshAccessController.ts),由 useSshDeviceHosts 在页面上读一份共用。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
@@ -19,14 +25,41 @@ import { SshCommandCopyButton } from './RemoteSection';
  * The bridge is looked up inside the effect: every read makes a new Map, so depending on the bridge object's
  * identity would re-read on every render wherever that identity is not stable.
  */
+let sshHostsCacheByApi = new WeakMap<
+  object,
+  { owner: DataOwnerGeneration; hosts: ReadonlyMap<string, SshDeviceHostView> }
+>();
+subscribeDataOwnerGeneration(() => {
+  sshHostsCacheByApi = new WeakMap();
+});
+
+function readCachedSshHosts(api: object | undefined): ReadonlyMap<string, SshDeviceHostView> | null {
+  if (!api) return null;
+  const cached = sshHostsCacheByApi.get(api);
+  return cached && isDataOwnerGenerationCurrent(cached.owner) ? cached.hosts : null;
+}
+
 export function useSshDeviceHosts(enabled: boolean): {
   hosts: ReadonlyMap<string, SshDeviceHostView>;
   restore: (deviceId: string) => Promise<void>;
 } {
-  const [hosts, setHosts] = useState<ReadonlyMap<string, SshDeviceHostView>>(() => new Map());
+  const owner = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
+  const [hosts, setHosts] = useState<ReadonlyMap<string, SshDeviceHostView>>(() => {
+    const api = typeof window !== 'undefined' ? window.electronAPI?.sshDeviceHosts : undefined;
+    return readCachedSshHosts(api) ?? new Map();
+  });
   useEffect(() => {
-    const api = enabled ? window.electronAPI?.sshDeviceHosts : undefined;
-    if (!api) return;
+    const api = window.electronAPI?.sshDeviceHosts;
+    const cached = readCachedSshHosts(api);
+    if (!enabled || !api) {
+      if (!cached) setHosts(new Map());
+      return;
+    }
+    setHosts(cached ?? new Map());
     let disposed = false;
     let reading = false;
     let again = false;
@@ -34,7 +67,12 @@ export function useSshDeviceHosts(enabled: boolean): {
       if (reading) { again = true; return; }
       reading = true;
       void api.read()
-        .then((rows) => { if (!disposed) setHosts(new Map(rows.map((row) => [row.deviceId, row]))); })
+        .then((rows) => {
+          if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
+          const next = new Map(rows.map((row) => [row.deviceId, row]));
+          sshHostsCacheByApi.set(api, { owner, hosts: next });
+          setHosts(next);
+        })
         .catch(() => undefined)
         .finally(() => {
           reading = false;
@@ -44,12 +82,16 @@ export function useSshDeviceHosts(enabled: boolean): {
     read();
     const off = api.onChanged(read);
     return () => { disposed = true; off(); };
-  }, [enabled]);
+  }, [enabled, owner]);
   const restore = useCallback(async (deviceId: string) => {
     const api = enabled ? window.electronAPI?.sshDeviceHosts : undefined;
     if (!api) return;
+    const ownerAtStart = getDataOwnerGeneration();
     const rows = await api.restore(deviceId);
-    setHosts(new Map(rows.map((row) => [row.deviceId, row])));
+    if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
+    const next = new Map(rows.map((row) => [row.deviceId, row]));
+    sshHostsCacheByApi.set(api, { owner: ownerAtStart, hosts: next });
+    setHosts(next);
   }, [enabled]);
   return { hosts, restore };
 }

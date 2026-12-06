@@ -1,7 +1,8 @@
+import fc from 'fast-check';
 import { claudeAccountUsageLimit } from '../accountUsageLimit';
 import { describe, expect, it } from 'vitest';
 import { parseClaudeSdkRateLimitInfo, mergeClaudeSubscriptionUsageSnapshot as merge, type ClaudeSubscriptionUsageSnapshot } from '../claudeSubscriptionUsage';
-import { mergeClaudeSubscriptionUsageDuringRead } from '../claudeSubscriptionUsage';
+import { mergeClaudeSubscriptionUsageDuringRead, parseClaudeOAuthUsageResponse } from '../claudeSubscriptionUsage';
 
 const now = 1_800_000_000_000;
 const reset = now / 1000 + 3600;
@@ -140,5 +141,139 @@ describe('Claude rejection claim belongs to its status event', () => {
     const partial = merge(shared, { source: 'unified-headers', fiveHour: { utilization: 26 } });
     expect(claudeAccountUsageLimit(partial, 'claude-opus', now)?.limited).toBe(true);
     expect(partial.representativeClaim).toBe('seven_day');
+  });
+});
+
+// Unit, 2026-12-04 incident (subscription-account-pools.md): Claude accounts with Extra Usage
+// keep status='allowed' after hitting 100% or report isUsingOverage/overageInUse without HTTP 429.
+// Existing merge tests only checked <100% oscillation and status='rejected'.
+describe('Claude Extra Usage / 100% plan exhaustion', () => {
+  it('does not suppress a live 100% allowed SDK event with an older <100% oauth-endpoint reading', () => {
+    const exhausted = merge(endpoint, parseClaudeSdkRateLimitInfo({
+      status: 'allowed', rateLimitType: 'five_hour', utilization: 1, resetsAt: reset,
+    }, now + 2000)!);
+    expect(exhausted.fiveHour?.utilization).toBe(100);
+    expect(claudeAccountUsageLimit(exhausted, 'claude-sonnet', now + 2000)).toEqual({
+      limited: true, resetAtMs: reset * 1000,
+    });
+  });
+
+  it.each([
+    ['isUsingOverage', { status: 'allowed', rateLimitType: 'five_hour', resetsAt: reset, isUsingOverage: true }],
+    ['overageInUse', { status: 'allowed', rateLimitType: 'seven_day', resetsAt: reset, overageInUse: true }],
+    ['rateLimitType=overage', { status: 'allowed', rateLimitType: 'overage', resetsAt: reset }],
+    ['rejected with overageStatus', { status: 'rejected', rateLimitType: 'five_hour', resetsAt: reset, overageStatus: 'allowed' }],
+  ] as const)('marks active overage (%s) as limited and clears it on full endpoint recovery', (_label, raw) => {
+    const parsed = parseClaudeSdkRateLimitInfo(raw, now + 2000);
+    expect(parsed?.usingOverage).toBe(true);
+    const merged = merge(endpoint, parsed!);
+    expect(claudeAccountUsageLimit(merged, 'claude-opus', now + 2000)?.limited).toBe(true);
+    // Full oauth-endpoint refresh with remaining plan quota clears stale transient overage flag.
+    const recovered = merge(merged, { ...endpoint, updatedAt: now + 4000 });
+    expect(recovered.usingOverage).toBeUndefined();
+    expect(claudeAccountUsageLimit(recovered, 'claude-opus', now + 4000)?.limited).toBe(false);
+  });
+
+  it('does not carry an expired overage signal into a replacement SDK window', () => {
+    const overage = merge(endpoint, parseClaudeSdkRateLimitInfo({
+      rateLimitType: 'five_hour', status: 'allowed', isUsingOverage: true,
+    }, now + 1000)!);
+    const recovered = merge(overage, parseClaudeSdkRateLimitInfo({
+      rateLimitType: 'five_hour', utilization: 0.1, resetsAt: reset + 18_000,
+    }, reset * 1000)!);
+    expect(claudeAccountUsageLimit(recovered, 'claude-sonnet', reset * 1000)?.limited).toBe(false);
+  });
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：mergeClaudeSubscriptionUsageSnapshot / parseClaudeOAuthUsageResponse ——
+ *   用量 chip 与账号额度卡片读到的缓存快照。
+ * - Bug 依据：e81f13b16e9（晚到的旧快照不得覆盖新快照）；c4416c78cca（新的限流状态只认自己的
+ *   代表窗口，不沿用旧 claim）；e0113fbad0b（没有时间窗口时仍保留已启用的额外用量读数，数字串同样
+ *   有效）。
+ * - 现有覆盖缺口：上方用例各取一条固定事件序列；没有任意先后、账号、状态组合下的统一规律。
+ * - 最小失败输入：见各 fc.assert 注释（回退到修复前版本时 fast-check 收缩得到）。
+ * - tier：unit（纯函数）。实测耗时：单文件约 1.3s 墙钟（含 vitest 启动，本机）。
+ */
+describe('properties from fix history', () => {
+  const windowArb = fc.option(fc.record({
+    utilization: fc.integer({ min: 0, max: 100 }),
+    resetsAt: fc.integer({ min: 1_800_000_000, max: 1_800_100_000 }),
+  }), { nil: undefined });
+  const snapshotArb = fc.record({
+    source: fc.constantFrom('oauth-endpoint', 'unified-headers'),
+    updatedAt: fc.integer({ min: 0, max: 10 }),
+    accountFingerprint: fc.constantFrom(undefined, 'account-a', 'account-b'),
+    rateLimitStatus: fc.constantFrom(undefined, 'allowed', 'allowed_warning', 'rejected'),
+    representativeClaim: fc.constantFrom(undefined, null, 'five_hour', 'seven_day'),
+    fiveHour: windowArb,
+    sevenDay: windowArb,
+  }).map((snapshot) => Object.fromEntries(
+    Object.entries(snapshot).filter(([, value]) => value !== undefined),
+  ) as ClaudeSubscriptionUsageSnapshot);
+
+  it('an older same-account snapshot never replaces a newer one, and a new status owns its claim (e81f13b16e9, c4416c78cca)', () => {
+    // 回退反例：e81f13b16e9^ → prev.updatedAt=1、incoming.updatedAt=0 的 header 事件覆盖了较新的快照；
+    // c4416c78cca^ → 新 header 带 rateLimitStatus 但无 claim 时沿用了旧的 'five_hour'。
+    fc.assert(
+      fc.property(snapshotArb, snapshotArb, (prev, incoming) => {
+        const merged = merge(prev, incoming);
+        const otherAccount = Boolean(prev.accountFingerprint && incoming.accountFingerprint
+          && prev.accountFingerprint !== incoming.accountFingerprint);
+        if (otherAccount) {
+          expect(merged).toEqual(incoming);
+          return;
+        }
+        if ((incoming.updatedAt as number) < (prev.updatedAt as number)) {
+          expect(merged).toEqual(prev);
+          return;
+        }
+        if (incoming.source === 'unified-headers' && incoming.rateLimitStatus != null) {
+          expect(merged.rateLimitStatus).toBe(incoming.rateLimitStatus);
+          expect(merged.representativeClaim ?? null).toBe(incoming.representativeClaim ?? null);
+        }
+      }),
+      { seed: 0x7b01, numRuns: 300 },
+    );
+  });
+
+  it('an enabled extra-usage reading survives a response without quota windows (e0113fbad0b)', () => {
+    // 回退反例：e0113fbad0b^ → { extra_usage: { is_enabled: true, used_credits: 0 } } 被当成无数据返回 null。
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 0, max: 100_000 }),
+        fc.boolean(),
+        fc.option(fc.integer({ min: 1, max: 100_000 }), { nil: undefined }),
+        (credits, asString, monthlyLimit) => {
+          const parsed = parseClaudeOAuthUsageResponse({
+            extra_usage: {
+              is_enabled: true,
+              used_credits: asString ? String(credits) : credits,
+              ...(monthlyLimit !== undefined ? { monthly_limit: monthlyLimit } : {}),
+            },
+          }, 1_800_000_000_000);
+          expect(parsed).not.toBeNull();
+          expect(parsed?.extraUsage).toMatchObject({ isEnabled: true, usedCredits: credits });
+          expect(parsed?.fiveHour ?? null).toBeNull();
+        },
+      ),
+      { seed: 0x7b02, numRuns: 100 },
+    );
+  });
+
+  it('never throws on arbitrary usage endpoint JSON', () => {
+    fc.assert(
+      fc.property(fc.jsonValue(), (data) => {
+        const parsed = parseClaudeOAuthUsageResponse(data, 1_800_000_000_000);
+        if (parsed) {
+          for (const window of [parsed.fiveHour, parsed.sevenDay, ...(parsed.scoped ?? [])]) {
+            if (window?.utilization != null) expect(window.utilization).toBeGreaterThanOrEqual(0);
+            if (window?.utilization != null) expect(window.utilization).toBeLessThanOrEqual(100);
+          }
+        }
+      }),
+      { seed: 0x7b03, numRuns: 200 },
+    );
   });
 });

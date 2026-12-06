@@ -454,7 +454,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
         const count = tabCount(key);
         const label = <>{tabLabel(key)}
           {count !== undefined && <span className="ml-2 text-11 text-[var(--text-secondary)]">{count}</span>}</>;
-        return <Button key={key} {...props} variant={tab === key ? 'primary' : 'secondary'} tone={tab === key ? 'default' : 'quiet'} size="lg" className="min-w-0 flex-1 px-2 text-13">{label}</Button>;
+        return <Button key={key} {...props} variant={tab === key ? 'primary' : 'secondary'} tone={tab === key ? 'default' : 'quiet'} size="lg" className="flex-1 px-2 text-13">{label}</Button>;
       })}
     </div>}
     {!embedded && <div hidden={tab !== 'join'} role="tabpanel" id="shared-task-panel-join" aria-labelledby="shared-task-tab-join">

@@ -9,9 +9,13 @@
  *   （按 send 返回的 messageId，返回前按序号之后的同文自发消息）后撤掉。
  * - Telegram / Slack 式排版：同一作者五分钟内的连续消息合并（只首条带头像与名字），
  *   每个自然日一条日期分隔。
- * - 多人群的显示名「伙伴名 (主人昵称)」与人类成员的「某某的主人」小标。
+ * - 多人群的显示名「伙伴名 (所属用户昵称)」与人类成员的「带了某某」小标。
  */
-import { collectBotTimelineDateDividers, isSameBotTimelineDay } from '@cindy/maker-shared/botTimeline';
+import {
+  collectBotGroupTimelineMarks,
+  isSameBotTimelineDay,
+  type BotGroupTimelineMarkOptions,
+} from '@cindy/maker-shared/botTimeline';
 import type {
   BotGroupAttachment,
   BotGroupDetail,
@@ -264,8 +268,10 @@ export function settleBotGroupPendingSends<T extends BotGroupPendingSend>(
 export interface BotGroupRowLayout {
   /** Same author as the row above, within the merge window: no avatar or name. */
   continued: boolean;
-  /** First message of a local day: the date to show above it. */
+  /** First message of an active local day: the centered date divider to show above it. */
   dateDivider: number | null;
+  /** Folded compact date + clock shown inline on sparse days, unread boundaries, or cross-day thread replies. */
+  inlineDate: boolean;
 }
 
 function authorKey(message: BotGroupTimelineMessage): string | null {
@@ -275,20 +281,34 @@ function authorKey(message: BotGroupTimelineMessage): string | null {
   return `${message.authorKind}:${message.authorBotId ?? ''}:${message.authorName}`;
 }
 
+function isConversationalTimelineRow(message: BotGroupTimelineMessage): boolean {
+  return (message.kind === 'message' || message.kind === 'plan') && message.authorKind !== 'system';
+}
+
 export function layoutBotGroupTimeline(
   messages: readonly BotGroupTimelineMessage[],
+  options?: BotGroupTimelineMarkOptions,
 ): ReadonlyMap<string, BotGroupRowLayout> {
-  const dividers = collectBotTimelineDateDividers(messages.map((message) => ({ clientId: message.id, createdAt: message.createdAt })));
+  const marks = collectBotGroupTimelineMarks(
+    messages.map((message) => ({
+      clientId: message.id,
+      createdAt: message.createdAt,
+      conversational: isConversationalTimelineRow(message),
+    })),
+    options,
+  );
   const layout = new Map<string, BotGroupRowLayout>();
   let previous: BotGroupTimelineMessage | null = null;
   for (const message of messages) {
-    const dateDivider = dividers.get(message.id) ?? null;
+    const mark = marks.get(message.id);
+    const dateDivider = mark?.dateDivider ?? null;
+    const inlineDate = mark?.inlineDate ?? false;
     const key = authorKey(message);
-    const continued = previous !== null && dateDivider === null && key !== null && key === authorKey(previous)
+    const continued = previous !== null && dateDivider === null && !inlineDate && key !== null && key === authorKey(previous)
       && message.createdAt - previous.createdAt >= 0
       && message.createdAt - previous.createdAt < BOT_GROUP_MERGE_WINDOW_MS
       && isSameBotTimelineDay(previous.createdAt, message.createdAt);
-    layout.set(message.id, { continued, dateDivider });
+    layout.set(message.id, { continued, dateDivider, inlineDate });
     previous = message;
   }
   return layout;
@@ -303,7 +323,7 @@ function ownerSuffix(member: NamedMember): string | null {
   return owner ? ` (${owner})` : null;
 }
 
-/** The member's own name without a 「 (主人昵称)」 suffix the host may already have added. */
+/** The member's own name without a 「 (所属用户昵称)」 suffix the host may already have added. */
 export function botGroupMemberBaseName(member: NamedMember): string {
   const name = member.name.trim();
   const suffix = ownerSuffix(member);
@@ -311,7 +331,7 @@ export function botGroupMemberBaseName(member: NamedMember): string {
 }
 
 /**
- * 多人群里别人带来的伙伴显示为 `伙伴名 (主人昵称)`（bot-group-chat.md §10）；
+ * 多人群里别人带来的伙伴显示为 `伙伴名 (所属用户昵称)`（bot-group-chat.md §10）；
  * 外部/跨组织企业真人未改群昵称时显示为 `姓名 · 企业名`；自己的伙伴、同组织成员与本地群照常显示名字。
  * 只用于展示，点名与身份仍按 id。
  */
@@ -322,7 +342,7 @@ export function botGroupMemberDisplayName(member: NamedMember): string {
   return member.name.trim();
 }
 
-/** Names of the bots a human member brought into the group (for 「某某的主人」). */
+/** Names of the bots a human member brought into the group (for 「带了某某」). */
 export function botGroupOwnedBotNames(
   member: Pick<BotGroupMemberView, 'actorId' | 'actorKind'> | undefined,
   members: readonly BotGroupMemberView[],

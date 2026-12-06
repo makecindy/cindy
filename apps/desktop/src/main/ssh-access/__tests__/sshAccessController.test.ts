@@ -25,7 +25,8 @@ vi.mock('../sshAccessTarget.desktop.js', () => ({ currentSshAccessTarget: () => 
 //   server-channel-review.md（同一目标同时只有一次登记、繁忙有界退避、稳定状态零流量）。
 // - 现有覆盖缺口：新模块；被控端测试只覆盖到它发出 announce 为止，没有任何东西消费它。
 // - 最小失败输入：同一 revision 的 announce 又调一次 status；用户删掉主机后对端变化时被加回；旧端每次都重试；
-//   换账号后在途结果写进新账号；「控制它」关着时仍登记公钥；被撤销后主机被删掉而不是标为不可用。
+//   换账号后在途结果写进新账号；「控制它」关着时仍登记公钥；被撤销后主机被删掉而不是标为不可用；
+//   同机另一份 Cindy 资料（正式版旁的开发版）把同一设备的主机改成自己的私钥，删掉它后别名失效且不会自己恢复。
 // - tier：unit（真实 fs 只在 mkdtemp 目录；device link 与 SSH 主机列表注入；announce 去抖与重试用假计时器）。
 const TARGET = 'cloud-host-0123456789abcdef';
 const HOST_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJKEt0idaTeuNCEMu+wXT8G+Y6mBJ+zDXpCTg20sfDgC';
@@ -54,6 +55,8 @@ interface World {
   peerName: string;
   /** Aliases remote sessions still use: the SSH host list refuses to move them. */
   sessionAliases: Set<string>;
+  /** Presence has said what the target is (it may arrive after this computer starts). */
+  peerKnown: boolean;
 }
 
 let w: World;
@@ -134,11 +137,16 @@ function makeController(): SshAccessController {
     keyDir: () => (w.owner ? keyDir(w.owner) : null),
     selfDeviceId: () => w.self,
     homeDir: controllerHome,
-    peer: (deviceId) => (deviceId === TARGET ? { desktop: true, name: w.peerName } : null),
+    peer: (deviceId) => (deviceId === TARGET && w.peerKnown ? { desktop: true, name: w.peerName } : null),
     controlDisabled: () => w.controlDisabled,
     invoke,
     probeAddress: async (host) => w.reachableHosts?.includes(host) ?? true,
     hostAliases: async () => new Map([...w.hosts].map(([alias, host]) => [alias, host.managed ? host.spec?.hostKeyAlias ?? null : null])),
+    hostIdentityFile: async (alias) => {
+      const host = w.hosts.get(alias);
+      return host?.managed ? host.spec?.identityFile ?? null : null;
+    },
+    keyFileExists: (file) => fs.access(file).then(() => true, () => false),
     // The SSH host list's main-only upsert (remote-ssh/index.ts upsertPinnedDeviceHost), in memory.
     upsertHost: async (spec, { expectPresent }) => {
       const existing = w.hosts.get(spec.alias);
@@ -218,7 +226,7 @@ beforeEach(async () => {
   w = {
     root, owner: 'owner-a', self: 'laptop-fedcba9876543210', targetSettings: { remoteControlEnabled: true, revokedControllers: [] },
     targetOnline: true, targetOld: false, publicIp: '203.0.113.7', reachableHosts: null,
-    controlDisabled: false, busy: 0, hold: null, invokes: [], hosts: new Map(), peerName: 'Studio Cloud', sessionAliases: new Set(),
+    controlDisabled: false, busy: 0, hold: null, invokes: [], hosts: new Map(), peerName: 'Studio Cloud', sessionAliases: new Set(), peerKnown: true,
   };
   await fs.mkdir(path.join(controllerHome(), '.ssh'), { recursive: true });
   await fs.writeFile(path.join(controllerHome(), '.ssh', 'known_hosts'), OWN_KNOWN_HOSTS);
@@ -276,6 +284,71 @@ describe('SSH access controller: setting up a device host', () => {
     await flushUntil(() => hostSpec()?.hostname === '203.0.113.9');
     expect(w.invokes.slice(calls).map((request) => request.action)).toEqual(['status']);
     expect(hostSpec()).toMatchObject({ hostname: '203.0.113.9', previousDisplayName: 'Studio Cloud' });
+  });
+
+  // Another Cindy profile on this computer (the official app next to a development build) already keeps a host for the
+  // device in the shared ~/.ssh/cindy.conf. Taking it over pointed that profile's alias at this profile's key.
+  it.each([
+    ['still uses it, so this profile adds its own alias', true],
+    ['was removed, so this profile takes the host over', false],
+  ])('when the profile behind an existing host %s', async (_case, otherKeyKept) => {
+    const otherKey = path.join(w.root, 'official-profile', 'owners', 'owner-a', 'ssh-access', 'id_ed25519');
+    if (otherKeyKept) {
+      await fs.mkdir(path.dirname(otherKey), { recursive: true });
+      await fs.writeFile(otherKey, 'another profile\'s key');
+    }
+    const other: DeviceHostSpec = {
+      alias: ALIAS, displayName: 'Studio Cloud', previousDisplayName: null, hostname: '203.0.113.7', port: 22, user: 'ubuntu',
+      identityFile: otherKey, hostKeyAlias: `cindy-device-${TARGET}`, userKnownHostsFile: '~/.ssh/cindy_known_hosts', hostKeyFingerprint: HOST_KEY_FP,
+    };
+    w.hosts.set(ALIAS, { managed: true, spec: other });
+    await start();
+    await flushUntil(async () => (await states())[0]?.state === 'ready');
+    const [state] = await states();
+    const ownKey = path.join(keyDir(), 'id_ed25519');
+    if (otherKeyKept) {
+      expect(state).toMatchObject({ state: 'ready', alias: expect.not.stringMatching(`^${ALIAS}$`) });
+      expect(hostSpecFor(ALIAS)).toEqual(other);
+      expect(hostSpecFor(state!.alias!)).toMatchObject({ identityFile: ownKey, hostKeyAlias: `cindy-device-${TARGET}` });
+    } else {
+      expect(state).toMatchObject({ state: 'ready', alias: ALIAS, hostId: ALIAS });
+      expect(hostSpec()?.identityFile).toBe(ownKey);
+      expect([...w.hosts.keys()]).toEqual([ALIAS]);
+    }
+  });
+
+  it('writes its key back into its host on start once the profile that took the host over is gone', async () => {
+    await startReady();
+    const ownKey = path.join(keyDir(), 'id_ed25519');
+    const otherKey = path.join(w.root, 'development-profile', 'owners', 'owner-a', 'ssh-access', 'id_ed25519');
+    await fs.mkdir(path.dirname(otherKey), { recursive: true });
+    await fs.writeFile(otherKey, 'another profile\'s key');
+    // Another profile (an earlier build without this rule) rewrote the host with its own key.
+    w.hosts.set(ALIAS, { managed: true, spec: { ...hostSpec()!, identityFile: otherKey } });
+    const restart = async () => {
+      controller.deactivate();
+      controller = makeController();
+      controller.activate();
+      await flush();
+    };
+    // While that profile's key is still there, both keys log in: nothing is called or written.
+    const calls = w.invokes.length;
+    await restart();
+    expect(w.invokes).toHaveLength(calls);
+    expect(hostSpec()?.identityFile).toBe(otherKey);
+    // The profile is removed. The next start comes before presence says what the device is: the repair waits for it
+    // instead of being dropped, then one status call puts this profile's key back.
+    await fs.rm(path.join(w.root, 'development-profile'), { recursive: true });
+    w.peerKnown = false;
+    await restart();
+    expect(w.invokes).toHaveLength(calls);
+    expect(hostSpec()?.identityFile).toBe(otherKey);
+    w.peerKnown = true;
+    controller.notePeerVersion(TARGET, '0.1.159');
+    await flushUntil(() => hostSpec()?.identityFile === ownKey);
+    expect(hostSpec()?.identityFile).toBe(ownKey);
+    expect(w.invokes.slice(calls).map((request) => request.action)).toEqual(['status']);
+    expect((await states())[0]).toMatchObject({ state: 'ready', hostId: ALIAS });
   });
 
   it('does not enroll while this computer\'s 「控制它」 for the device is off, and does once it is back on', async () => {

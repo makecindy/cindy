@@ -121,7 +121,7 @@ function ensurePinnedModeStorageListener(): void {
   if (storageListenerBound || typeof window === 'undefined') return;
   storageListenerBound = true;
   window.addEventListener('storage', (e: StorageEvent) => {
-    if (e.key !== STORAGE_KEY) return;
+    if (e.key !== STORAGE_KEY && e.key !== null) return;
     applyPinnedModeFromStorage(e.newValue);
   });
 }

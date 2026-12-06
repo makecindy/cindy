@@ -381,7 +381,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(sessionViewSource).not.toContain(
       "session ? session.agentKind === 'pi' || subagentRunsPresent : undefined",
     );
-    expect(mainLayoutSource).toContain('const declareRightSidebarSessionId = useCallback');
+    expect(mainLayoutSource).toContain('const declareRightSidebarSessionId = useStableCallback');
     expect(mainLayoutSource).toContain('const nextCollapsed = hasInitialCollapsed');
     expect(mainLayoutSource).toContain('setIsRightSidebarCollapsed(nextCollapsed);');
     expect(mainLayoutSource).toContain('writeCollapsedFor(sessionId, nextCollapsed);');

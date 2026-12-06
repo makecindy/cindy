@@ -230,11 +230,28 @@ export async function readNativeAccountUsage(provider: SubscriptionProvider, dir
   return {
     codexUsage: providerGroupCodexUsageFromReads(null, rateLimits, Date.now()),
     codexCredits: codexCredits(rateLimits),
+    codexResetCreditExpiries: codexResetCreditExpiries(rateLimits),
     // Legacy auth adapters expose identity but no plan. Preserve metadata from
     // this same profile's quota response before the scheduler sanitizes it.
     codexPlan: typeof rateLimits?.rateLimits?.planType === 'string'
       ? rateLimits.rateLimits.planType.trim() || undefined : undefined,
   };
+}
+
+/**
+ * 「快作废的先用」要知道这个账号攒着几张会过期的重置卡、各自何时过期(2026-12-06 用户裁决)。
+ * 只留可用的、重置普通 Codex 额度的卡的过期时刻(毫秒，升序)；不留卡 ID 等能兑换的信息。
+ * 不会过期的卡不算作快作废的额度。
+ */
+function codexResetCreditExpiries(raw: unknown): number[] {
+  const credits = (raw as { rateLimitResetCredits?: { credits?: unknown } } | null)?.rateLimitResetCredits?.credits;
+  if (!Array.isArray(credits)) return [];
+  return credits.flatMap((credit) => {
+    const { status, resetType, expiresAt } = (credit ?? {}) as Record<string, unknown>;
+    return status === 'available' && resetType === 'codexRateLimits'
+      && typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > 0
+      ? [expiresAt * 1000] : [];
+  }).sort((a, b) => a - b);
 }
 
 /** Settings shows the balance line of the provider usage card; scheduling ignores it. */

@@ -371,7 +371,7 @@ describe('MakerScheduleRunner send outcome policy', () => {
     if (explicit) {
       expect(acquirePendingAgentSwitch).toHaveBeenCalledWith('scheduler-session', ctx.signal, {
         agentKind: 'codex', model: 'gpt-5.5-codex', providerId: 'xd', effort: 'high', fastMode: true,
-      });
+      }, undefined, expect.any(Function));
     } else {
       expect(acquirePendingAgentSwitch).toHaveBeenCalledWith('scheduler-session', ctx.signal);
     }

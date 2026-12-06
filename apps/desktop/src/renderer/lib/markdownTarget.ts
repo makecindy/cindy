@@ -268,7 +268,7 @@ export type RemoteLitDecision = { lit: false } | { lit: true; kind: 'file' | 'di
  * `undefined` = 还没验过(sync 分支 peek 未命中),同样归入不点亮。
  */
 export function decideRemoteLit(
-  verdict: 'file' | 'directory' | 'nonfile' | 'unknown' | undefined,
+  verdict: 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown' | undefined,
   href: string,
   originalHref?: string,
   resolvedKind?: 'file' | 'directory',

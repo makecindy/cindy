@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
@@ -40,7 +40,15 @@ vi.mock('../PcmSpeechPlayer', () => ({
   },
 }));
 const chat = vi.hoisted(() => ({
-  light: { pendingPermission: null as unknown, pendingAskUser: null as unknown },
+  light: {
+    pendingPermission: null as unknown,
+    pendingAskUser: null as unknown,
+    isStreaming: false,
+    agentStatus: { isRunning: false },
+    pendingQueue: [] as { clientId: string }[],
+    queuePaused: false,
+    steeringQueueClientIds: [] as string[],
+  },
   full: { messages: [] },
   listeners: new Set<() => void>(),
 }));
@@ -85,7 +93,15 @@ const startCommand = (sessionId: string, name = 'Partner'): VoiceCallCommand => 
 
 beforeEach(() => {
   vi.clearAllMocks();
-  chat.light = { pendingPermission: null, pendingAskUser: null };
+  chat.light = {
+    pendingPermission: null,
+    pendingAskUser: null,
+    isStreaming: false,
+    agentStatus: { isRunning: false },
+    pendingQueue: [],
+    queuePaused: false,
+    steeringQueueClientIds: [],
+  };
   // Main arbitrates starts and hands the accepted one to the host window.
   coordinator = new VoiceCallCoordinator();
   coordinator.configure({
@@ -181,7 +197,11 @@ it('keeps capture running while task pages unmount and draws the bar where it ca
   expect(
     document.querySelector('.companion-voice-floating-slot .companion-voice-toolbar'),
   ).toBeTruthy();
+  // Open-conversation and settings stay tucked inside the expanded disclosure so the collapsed bar stays minimal.
+  expect(screen.queryByRole('button', { name: 'bots.voiceMode.openConversation' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
   expect(screen.getByRole('button', { name: 'bots.voiceMode.openConversation' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.hideDetails' }));
 
   fireEvent.click(screen.getByText('go-a'));
   await act(async () => {});
@@ -466,4 +486,202 @@ it('highlights reconnecting and disconnected error states with distinct status, 
     type: 'resume',
     sessionId: 'a',
   });
+});
+
+it('navigates ordinary floating calls back to /cc-agent/:sessionId and system voice settings', async () => {
+  function LocationEcho() {
+    const location = useLocation();
+    return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
+  }
+  render(
+    <MemoryRouter initialEntries={['/settings']}>
+      <LocationEcho />
+      <VoiceCallFloatingSlot />
+      <GlobalVoiceCallHost />
+    </MemoryRouter>,
+  );
+  await act(async () => {
+    await sendVoiceCallCommand({
+      type: 'start',
+      sessionId: 'task-42',
+      bot: { id: '', name: 'Fix voice bar', kind: 'session' },
+    });
+  });
+  await act(async () => {});
+
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.openConversation' }));
+  expect(screen.getByTestId('location').textContent).toBe('/cc-agent/task-42');
+  expect(screen.queryByRole('dialog')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.openSettings' }));
+  expect(screen.getByTestId('location').textContent).toBe('/settings?tab=voice-input');
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('keeps the desktop voice toolbar focused on call controls while the task runs', async () => {
+  render(<MainWindow />);
+  expect(await begin('a')).toBe(true);
+
+  await act(async () => {
+    chat.light = { ...chat.light, isStreaming: true, agentStatus: { isRunning: true } };
+    for (const listener of chat.listeners) listener();
+  });
+
+  expect(screen.queryByRole('button', { name: 'bots.voiceMode.stopTask' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'bots.voiceMode.mute' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'bots.voiceMode.end' })).toBeTruthy();
+});
+
+function parseTranslate3d(transform: string): { x: number; y: number } {
+  const match = /translate3d\((-?\d+(?:\.\d+)?)px,\s*(-?\d+(?:\.\d+)?)px,\s*0(?:px)?\)/.exec(
+    transform,
+  );
+  if (!match) throw new Error(`Expected translate3d transform, got: ${transform}`);
+  return { x: Number(match[1]), y: Number(match[2]) };
+}
+
+function setWindowSize(width: number, height: number): () => void {
+  const prevWidth = window.innerWidth;
+  const prevHeight = window.innerHeight;
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
+  return () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight });
+  };
+}
+
+it('floats out-of-flow with route avoidance when entering Settings and never shifts the Settings container', async () => {
+  const restoreSize = setWindowSize(1280, 800);
+  try {
+    function RoutedWindow() {
+      const navigate = useNavigate();
+      const location = useLocation();
+      const onTaskA = location.pathname === '/cc-agent/a';
+      return (
+        <>
+          <main data-testid="main-column">
+            <button onClick={() => navigate('/cc-agent/b')}>go-chat-b</button>
+            <button onClick={() => navigate('/settings?tab=voice-input')}>go-settings</button>
+            {onTaskA ? (
+              <VoiceCallComposerSlot
+                sessionId="a"
+                questionBridge={bridge}
+                blocked={false}
+                openTask={vi.fn()}
+              />
+            ) : (
+              <div data-testid="routed-content">{location.pathname}</div>
+            )}
+          </main>
+          <VoiceCallFloatingSlot />
+          <GlobalVoiceCallHost />
+        </>
+      );
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/cc-agent/a']}>
+        <RoutedWindow />
+      </MemoryRouter>,
+    );
+    expect(await begin('a')).toBe(true);
+    expect(document.querySelector('.companion-voice-floating-slot')).toBeNull();
+
+    // Moving to another chat mounts the floating slot outside <main> at top-center below the 46px header.
+    fireEvent.click(screen.getByText('go-chat-b'));
+    await act(async () => {});
+    const slot = document.querySelector('.companion-voice-floating-slot') as HTMLElement;
+    expect(slot).toBeTruthy();
+    expect(screen.getByTestId('main-column').contains(slot)).toBe(false);
+    expect(slot.getAttribute('data-floating-anchor')).toBe('top-center');
+    expect(slot.hasAttribute('data-no-drag')).toBe(true);
+    expect(parseTranslate3d(slot.style.transform)).toEqual({ x: 380, y: 54 });
+
+    // Entering Settings moves the un-dragged overlay to bottom-right, leaving Settings layout and top-left back button untouched.
+    fireEvent.click(screen.getByText('go-settings'));
+    await act(async () => {});
+    expect(screen.getByTestId('routed-content').textContent).toBe('/settings');
+    expect(slot.getAttribute('data-floating-anchor')).toBe('bottom-right');
+    const settingsPos = parseTranslate3d(slot.style.transform);
+    expect(settingsPos.x).toBeGreaterThan(260);
+    expect(settingsPos.y).toBeGreaterThan(400);
+
+    // Popover opens upward when the floating bar sits in the lower half on Settings.
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
+    expect(screen.getByRole('dialog').getAttribute('data-side')).toBe('top');
+  } finally {
+    restoreSize();
+  }
+});
+
+it('supports dragging, safe viewport clamping, popover collapse on drag, click-vs-drag guard, keyboard nudge, and double-click reset', async () => {
+  const restoreSize = setWindowSize(1280, 800);
+  try {
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <VoiceCallFloatingSlot />
+        <GlobalVoiceCallHost />
+      </MemoryRouter>,
+    );
+    expect(await begin('a')).toBe(true);
+
+    const slot = document.querySelector('.companion-voice-floating-slot') as HTMLElement;
+    const handle = screen.getByRole('button', { name: 'bots.voiceMode.dragFloatingBar' });
+    const detailsTrigger = screen.getByRole('button', { name: 'bots.voiceMode.showDetails' });
+    const initial = parseTranslate3d(slot.style.transform);
+
+    // Open transcript popover first; starting a drag must automatically collapse it.
+    fireEvent.click(detailsTrigger);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    // Drag via grip handle toward top-left past the titlebar: must clamp to x>=12, y>=54.
+    fireEvent.pointerDown(handle, { button: 0, clientX: 800, clientY: 740, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: -100, clientY: -200, pointerId: 1 });
+    expect(slot.getAttribute('data-dragging')).toBe('true');
+    expect(slot.getAttribute('data-floating-anchor')).toBe('custom');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(parseTranslate3d(slot.style.transform)).toEqual({ x: 12, y: 54 });
+    fireEvent.pointerUp(window, { clientX: -100, clientY: -200, pointerId: 1 });
+    expect(slot.getAttribute('data-dragging')).toBeNull();
+
+    // Dragging from the identity area past 6px moves the bar and suppresses the trailing click so details do not pop open.
+    fireEvent.pointerDown(detailsTrigger, { button: 0, clientX: 100, clientY: 80, pointerId: 2 });
+    fireEvent.pointerMove(window, { clientX: 220, clientY: 160, pointerId: 2 });
+    fireEvent.pointerUp(window, { clientX: 220, clientY: 160, pointerId: 2 });
+    fireEvent.click(detailsTrigger);
+    expect(parseTranslate3d(slot.style.transform)).toEqual({ x: 132, y: 134 });
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // Action buttons (e.g. Mute) must never initiate drag and still toggle mute normally.
+    const muteBtn = screen.getByRole('button', { name: 'bots.voiceMode.mute' });
+    const posBeforeMute = parseTranslate3d(slot.style.transform);
+    fireEvent.pointerDown(muteBtn, { button: 0, clientX: 400, clientY: 150, pointerId: 3 });
+    fireEvent.pointerMove(window, { clientX: 500, clientY: 250, pointerId: 3 });
+    fireEvent.pointerUp(window, { clientX: 500, clientY: 250, pointerId: 3 });
+    expect(parseTranslate3d(slot.style.transform)).toEqual(posBeforeMute);
+
+    // Keyboard nudge and window resize clamping.
+    fireEvent.keyDown(handle, { key: 'ArrowRight', shiftKey: true });
+    expect(parseTranslate3d(slot.style.transform)).toEqual({
+      x: posBeforeMute.x + 48,
+      y: posBeforeMute.y,
+    });
+    const restoreNarrow = setWindowSize(560, 420);
+    fireEvent(window, new Event('resize'));
+    const clampedNarrow = parseTranslate3d(slot.style.transform);
+    expect(clampedNarrow.x).toBeLessThanOrEqual(560 - 520 - 12);
+    expect(clampedNarrow.y).toBeGreaterThanOrEqual(54);
+    restoreNarrow();
+    fireEvent(window, new Event('resize'));
+
+    // Double-clicking the grip handle resets cleanly back to Settings' bottom-right default.
+    fireEvent.doubleClick(handle);
+    expect(slot.getAttribute('data-floating-anchor')).toBe('bottom-right');
+    expect(parseTranslate3d(slot.style.transform)).toEqual(initial);
+  } finally {
+    restoreSize();
+  }
 });

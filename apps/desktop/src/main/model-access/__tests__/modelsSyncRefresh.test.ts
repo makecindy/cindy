@@ -17,6 +17,20 @@ import {
 } from '../modelsSyncRefresh.js';
 
 describe('parseModelsSyncPayload', () => {
+  // 协议契约：声明 exchange_rate 后服务端回的参考汇率要交给调用方保存；旧服务端不带时结果不变。
+  it('hands the negotiated USD→CNY rate to the caller', () => {
+    const exchangeRate = { base: 'USD', quote: 'CNY', rate: '7.2', publishedAt: '2026-12-05T00:00:00Z' };
+    expect(parseModelsSyncPayload({ schemaVersion: 5, accountTier: 'paid', models: [], exchangeRate }))
+      .toEqual({
+        ok: true,
+        accountTier: 'paid',
+        models: [],
+        exchangeRate: { base: 'USD', quote: 'CNY', rate: 7.2, publishedAt: '2026-12-05T00:00:00Z' },
+      });
+    expect(parseModelsSyncPayload({ schemaVersion: 5, accountTier: 'paid', models: [] }))
+      .toEqual({ ok: true, accountTier: 'paid', models: [] });
+  });
+
   it.each(['available', 'requires_payment'] as const)(
     'accepts standalone speech from the opted-in v5 catalog (%s)',
     (availability) => {
@@ -273,7 +287,7 @@ describe('waitForModelsSyncRefresh', () => {
         baseUrl: 'https://model-access.example.com',
         timeoutMs: 20_000,
         cache: 'no-store',
-        headers: { 'X-Cindy-Model-Capabilities': 'audio_speech,display_pricing,evaluation,realtime,rerank' },
+        headers: { 'X-Cindy-Model-Capabilities': 'audio_speech,display_pricing,evaluation,exchange_rate,realtime,realtime_aliases,realtime_guides,rerank' },
       },
     });
     expect(Number.isFinite(XD_MODELS_SYNC_TIMEOUT_MS)).toBe(true);

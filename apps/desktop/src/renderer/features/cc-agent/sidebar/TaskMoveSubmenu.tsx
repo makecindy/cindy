@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ChevronRight, Monitor } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Session } from '@/lib/ccAgent.types';
+import { cn } from '@/lib/utils';
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -19,6 +20,7 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { DeviceIcon } from '@/features/remote-device/DeviceIcon';
 import { toast } from '@/lib/toast';
 import { SessionProjectMoveSubmenu } from './SessionProjectMoveSubmenu';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
@@ -286,8 +288,23 @@ function DeviceProjects({
     });
   return (
     <DropdownMenuSub open={open} onOpenChange={setOpen}>
-      <DropdownMenuSubTrigger disabled={!device.online} className={MENU_ROW_CLASS}>
-        <Monitor size={14} className="mr-2 shrink-0" />
+      <DropdownMenuSubTrigger disabled={!device.online} className={cn(MENU_ROW_CLASS, 'px-3')}>
+        <span
+          aria-hidden
+          data-task-move-device-icon="true"
+          className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[var(--text-secondary)]"
+        >
+          <DeviceIcon
+            deviceId={device.deviceId}
+            platform={device.platform}
+            isMobile={false}
+            modelLabel={device.deviceInfo?.modelLabel}
+            osVersion={device.deviceInfo?.osVersion}
+            name={device.isSelf ? device.selfName || device.name : device.name}
+            app={device.app}
+            size={14}
+          />
+        </span>
         <span className="flex-1 truncate">{device.name}</span>
         {device.isSelf && (
           <span className="ml-2 shrink-0 text-xs text-[var(--cmd-palette-item-meta)]">

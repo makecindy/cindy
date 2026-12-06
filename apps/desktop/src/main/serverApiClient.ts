@@ -55,6 +55,8 @@ export interface ApiFetchOptions {
    * 抛出即中止这一跳:异常原样抛给调用方,不会被归一成 status 0 的网络失败。
    */
   beforeHop?: (resolvedBaseUrl: string) => void;
+  /** Await caller authorization on each attempt before the synchronous endpoint and scope check. */
+  prepareHop?: () => Promise<void> | void;
   /**
    * Observe a server-provided 429/503 Retry-After deadline as soon as headers arrive,
    * before reading the body. Read-specific throttles can share it with other callers.
@@ -193,6 +195,10 @@ function raceWithAbort<T>(
 
 async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawResponse<T>> {
   opts.signal?.throwIfAborted();
+  if (opts.prepareHop) {
+    await opts.prepareHop();
+    opts.signal?.throwIfAborted();
+  }
   const baseUrl = typeof opts.baseUrl === 'function' ? opts.baseUrl() : opts.baseUrl;
   // 每跳门禁在解析完这一跳的端点之后、发请求之前跑。必须放在下面的 try 之外:
   // 门禁抛出的是调用方自己的错误(如限流退避的 429),进 catch 会被归一成 status 0,
@@ -258,7 +264,7 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
     }
     let data: T | null = null;
     try {
-      data = (await raceWithAbort(response.json(), controller?.signal, () => {
+      data = response.status === 204 ? undefined as T : (await raceWithAbort(response.json(), controller?.signal, () => {
         void response.body?.cancel().catch(() => undefined);
       })) as T;
     } catch (error) {

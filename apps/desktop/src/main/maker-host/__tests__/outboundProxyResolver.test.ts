@@ -54,6 +54,7 @@ const PROXY_ENV_KEYS = [
   'HTTP_PROXY', 'http_proxy',
   'ALL_PROXY', 'all_proxy',
   'NO_PROXY', 'no_proxy',
+  'CINDY_CLI_PROXY_BRIDGE_URL',
 ] as const;
 
 // 开发机 shell 可能真的设了代理 env;逐 key 摘除并在测试后恢复,防止环境泄漏进断言。
@@ -427,6 +428,33 @@ describe('getOutboundPathSnapshotFor', () => {
     expect(snapshotFor('https://chatgpt.com:443')).toMatchObject({
       kind: 'unknown',
       reason: 'resolve_failed',
+    });
+  });
+
+  // 回归：旧 Cindy 的临时本地代理端口经 Ghostty/Terminal 泄漏给新实例时，必须忽略并回落系统代理。
+  it('ignores inherited cli-proxy-bridge env vars and falls back to system proxy resolution', async () => {
+    process.env.HTTPS_PROXY = 'http://127.0.0.1:54620';
+    process.env.https_proxy = 'http://127.0.0.1:54620';
+    process.env.CINDY_CLI_PROXY_BRIDGE_URL = 'http://127.0.0.1:54620';
+    electronState.resolveProxy.mockResolvedValue('DIRECT');
+
+    await expect(resolveDesktopOutboundProxy('https://api.cindy.app')).resolves.toBe(null);
+    expect(electronState.resolveProxy).toHaveBeenCalledWith('https://api.cindy.app');
+    expect(snapshotFor('https://api.cindy.app')).toMatchObject({
+      source: 'system',
+      kind: 'direct',
+    });
+
+    // 若用户显式改成别的代理，则仍以用户 env 代理为准。
+    resetOutboundProxyResolverStateForTest();
+    electronState.resolveProxy.mockClear();
+    process.env.HTTPS_PROXY = 'http://127.0.0.1:7890';
+    await expect(resolveDesktopOutboundProxy('https://api.cindy.app')).resolves.toBe('http://127.0.0.1:7890');
+    expect(electronState.resolveProxy).not.toHaveBeenCalled();
+    expect(snapshotFor('https://api.cindy.app')).toMatchObject({
+      source: 'env',
+      kind: 'proxy',
+      proxy: 'http://127.0.0.1:7890',
     });
   });
 });

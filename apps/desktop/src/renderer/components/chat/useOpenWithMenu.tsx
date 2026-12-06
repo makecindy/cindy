@@ -19,6 +19,7 @@
 import { useRef, useState, type ReactElement, type MouseEvent } from 'react';
 import { GitPullRequest, Globe, Link2, PanelRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { readLocalSessionInFlight } from '@/lib/localSessionReadFlight';
 
 import {
   MAX_STATUS_QUERIES,
@@ -38,10 +39,10 @@ import { extractIpcError } from '@/utils/ipcError';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
 import { linkMenuPosition } from './linkInteraction';
@@ -107,7 +108,7 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
       if (!deviceId && !session) {
         // Absence from the list is not proof of local ownership. Confirm the row
         // before any write; a missing/disconnected remote task must not fall back.
-        session = await window.electronAPI.localDb.sessions.get(requestSessionId);
+        session = await readLocalSessionInFlight(requestSessionId);
         if (!session) throw new Error('Task unavailable');
         deviceId = session.deviceLinkDeviceId ?? getStickySessionDeviceId(requestSessionId);
       }
@@ -205,20 +206,7 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
         if (!open) setState(null);
       }}
     >
-      <DropdownMenuTrigger asChild>
-        <span
-          aria-hidden
-          data-fixed-menu-anchor
-          style={{
-            position: 'fixed',
-            left: state?.x ?? 0,
-            top: state?.y ?? 0,
-            width: 0,
-            height: 0,
-            pointerEvents: 'none',
-          }}
-        />
-      </DropdownMenuTrigger>
+      <DropdownMenuFixedAnchor x={state?.x ?? 0} y={state?.y ?? 0} />
       <DropdownMenuContent
         align="start"
         sideOffset={2}

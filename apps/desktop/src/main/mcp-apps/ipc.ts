@@ -309,8 +309,7 @@ export function registerMcpAppsIpc(
             entry.config.plugin!.assertCurrent(sessionId ?? undefined);
             if (scope && sessionId !== null) {
               const latest = await assertSession(sessionId);
-              if (latest.owner !== scope.owner || latest.session.clearedAt !== scope.session.clearedAt || latest.session.remoteHostId ||
-                  dynamic && latest.session.agentDeviceId)
+              if (latest.owner !== scope.owner || latest.session.clearedAt !== scope.session.clearedAt || latest.session.remoteHostId)
                 throw new Error('MCP_APP_SESSION_UNAVAILABLE');
             }
             if (dynamic) {
@@ -397,13 +396,13 @@ export function registerMcpAppsIpc(
             : {
                 resource: async (source, openId) => {
                   const scope = sessionId === null ? undefined : await assertSession(sessionId);
-                  if (scope?.session.remoteHostId || source.composerAction && scope?.session.agentDeviceId)
+                  if (scope?.session.remoteHostId)
                     throw new Error('MCP_APP_OWNER_ONLY');
                   return bindPluginUiResource(caller, sessionId, source.instanceId, source.viewId, config => host.serverRevision(config), async () => {
                     if (!scope || sessionId === null) return;
                     const latest = await assertSession(sessionId);
                     if (latest.owner !== scope.owner || latest.session.clearedAt !== scope.session.clearedAt ||
-                        latest.session.remoteHostId || source.composerAction && latest.session.agentDeviceId)
+                        latest.session.remoteHostId)
                       throw new Error('MCP_APP_SESSION_UNAVAILABLE');
                   }, scope ? { title: scope.session.title, workingDir: scope.session.workingDir, model: scope.session.model } : undefined,
                   source.composerAction && openId ? { ...source.composerAction, openId } : undefined);

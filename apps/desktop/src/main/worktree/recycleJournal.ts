@@ -84,6 +84,11 @@ export interface WorktreeRecycleRecord {
    * recovery snapshots preserved unresolved merge/rebase/cherry-pick conflict state natively.
    */
   conflictSnapshotRetry?: true;
+  /**
+   * The one fresh retry budget for a pause created before recycling finished directories that a
+   * temporary-folder purge had emptied down to bare folders (the missing `.git` paused them).
+   */
+  emptiedTreeRetry?: true;
   /** When deletion was first allowed to start; files written since stop a resumed removal. */
   removingSince?: number;
   /** Ignored and nested paths a snapshot left out, captured when removal began. */
@@ -110,6 +115,17 @@ export function worktreeGeneration(meta: WorktreeMeta): string {
   return meta.generation ?? `${meta.sessionId}:${meta.createdAt}`;
 }
 
+/**
+ * An existing journal could not be parsed or validated. The phase, when available,
+ * is unvalidated and must not be used to authorize a journal mutation.
+ */
+export class InvalidRecycleRecordError extends Error {
+  constructor(readonly phase?: string) {
+    super('invalid worktree recycle record');
+    this.name = 'InvalidRecycleRecordError';
+  }
+}
+
 function isGitObjectId(value: unknown): value is string {
   return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 }
@@ -126,7 +142,12 @@ function hasRestoredHeadPin(record: WorktreeRecycleRecord): boolean {
 }
 
 function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
-  const record = JSON.parse(raw) as WorktreeRecycleRecord;
+  let record: WorktreeRecycleRecord;
+  try {
+    record = JSON.parse(raw) as WorktreeRecycleRecord;
+  } catch {
+    throw new InvalidRecycleRecordError();
+  }
   if (!record || record.version !== 1 || record.id !== id || !record.meta
     || typeof record.generation !== 'string' || !record.generation
     || typeof record.meta.sessionId !== 'string' || !record.meta.sessionId
@@ -146,6 +167,7 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
     || (record.sparseOrSubmoduleRetry !== undefined && record.sparseOrSubmoduleRetry !== true)
     || (record.asarRmRetry !== undefined && record.asarRmRetry !== true)
     || (record.conflictSnapshotRetry !== undefined && record.conflictSnapshotRetry !== true)
+    || (record.emptiedTreeRetry !== undefined && record.emptiedTreeRetry !== true)
     || (record.snapshot?.conflictTree !== undefined
       && !isGitObjectId(record.snapshot.conflictTree))
     || (record.discardedSnapshot !== undefined && (
@@ -165,7 +187,8 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
       || !Number.isFinite(record.retryPolicy.failedWorkMs) || record.retryPolicy.failedWorkMs < 0))
     || !Number.isFinite(record.nextAttemptAt)
     || !['pending', 'snapshotted', 'removing', 'removed', 'restoring', 'restored'].includes(record.phase)) {
-    throw new Error('invalid worktree recycle record');
+    const phase = (record as { phase?: unknown } | null)?.phase;
+    throw new InvalidRecycleRecordError(typeof phase === 'string' ? phase : undefined);
   }
   return record;
 }

@@ -1,27 +1,46 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { ViewerCredentials } from '../credentials';
+import { disposeIdleViewerCredentials, ViewerCredentials } from '../credentials';
 
-const native = vi.hoisted(() => ({ call: vi.fn(), dispose: vi.fn() }));
+const native = vi.hoisted(() => ({ create: vi.fn(), call: vi.fn(), dispose: vi.fn() }));
 vi.mock('../../remote-desktop/credentialHost', () => ({
   RemoteCredentialHost: class {
+    constructor() { native.create(); }
     viewerCall = native.call;
+    resetViewer = async () => {};
     dispose = native.dispose;
   },
   remoteCredentialHost: {
-    currentToken: () => ({
+    currentIdentity: () => ({
       realm: 'global',
       membership: 'owner',
       authDevice: 'local',
-      token: 'test-token',
     }),
   },
 }));
 vi.mock('../../i18n.desktop', () => ({ getResolvedMainLocale: () => 'en' }));
 vi.mock('electron', () => ({ nativeTheme: { shouldUseDarkColors: false } }));
 beforeEach(() => {
+  disposeIdleViewerCredentials();
   vi.resetAllMocks();
 });
 const mac = it.runIf(process.platform === 'darwin');
+// Unit: successive windows used to cold-start the signed helper. The existing
+// close-during-authentication cases only cover a busy helper and its late replies.
+mac('reuses a clean helper across closed windows and releases it on application reset', async () => {
+  native.call.mockResolvedValue({ autoUnlock: true });
+  const request = vi.fn();
+  for (const target of ['one', 'two']) {
+    const window = new ViewerCredentials({ request });
+    await expect(window.run(target, 'darwin', 'settings', undefined, () => {}))
+      .resolves.toMatchObject({ autoUnlock: true });
+    window.dispose();
+  }
+  expect(request).not.toHaveBeenCalled();
+  expect(native.create).toHaveBeenCalledOnce();
+  expect(native.dispose).not.toHaveBeenCalled();
+  disposeIdleViewerCredentials();
+  expect(native.dispose).toHaveBeenCalledOnce();
+});
 mac.each(['unlocked', 'unknown'])('does not authenticate when host state is %s', async (state) => {
   native.call.mockResolvedValue({ autoUnlock: true });
   const request = vi.fn(async () => ({ version: 1, state })) as any;

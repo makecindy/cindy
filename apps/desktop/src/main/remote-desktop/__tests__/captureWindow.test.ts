@@ -459,3 +459,138 @@ it.each(['files', 'direct'] as const)('keeps %s transport separate and denies ca
   expect(result).toHaveBeenCalledWith(false);
   owner.dispose();
 });
+
+// Production crash CN-5C2Q-K2ZC / unit: forceQuit() destroys every BrowserWindow before
+// before-quit runs stopFilePeers(). Reading win.webContents on a destroyed BrowserWindow
+// throws TypeError("Object has been destroyed") in Electron. Existing tests only mock a
+// plain object property for webContents and never hit a destroyed/half-destroyed getter.
+// Minimal failure: win.isDestroyed() is true (or webContents getter throws) while contents
+// or dispose() is read.
+it('returns null from contents and disposes safely when BrowserWindow is already destroyed externally', async () => {
+  const failed = vi.fn();
+  const owner = new DesktopCaptureWindow(failed, 'files');
+  const ready = owner.start();
+  const win = fake.windows[0];
+  const valid = event(win);
+  owner.registered(valid);
+  await ready;
+
+  // Simulate forceQuit() destroying the native BrowserWindow before webContents 'destroyed' fires:
+  // Electron's native win.webContents getter synchronously throws TypeError("Object has been destroyed").
+  win.destroyed = true;
+  Object.defineProperty(win, 'webContents', {
+    configurable: true,
+    get() {
+      throw new TypeError('Object has been destroyed');
+    },
+  });
+
+  expect(() => owner.contents).not.toThrow();
+  expect(owner.contents).toBeNull();
+  expect(() => owner.assertSender(valid)).toThrow('PERMISSION_DENIED');
+
+  const finishDataTraffic = vi.fn();
+  expect(() => owner.dispose(finishDataTraffic)).not.toThrow();
+  expect(finishDataTraffic).not.toHaveBeenCalled();
+});
+
+it('handles a half-destroyed webContents getter during contents read and dispose, and detaches on closed', async () => {
+  const failed = vi.fn();
+  const owner = new DesktopCaptureWindow(failed, 'files');
+  const ready = owner.start();
+  const win = fake.windows[0];
+  owner.registered(event(win));
+  await ready;
+
+  // Half-destroyed native window: isDestroyed() still false, but webContents getter throws.
+  Object.defineProperty(win, 'webContents', {
+    configurable: true,
+    get() {
+      throw new TypeError('Object has been destroyed');
+    },
+  });
+  expect(owner.contents).toBeNull();
+
+  const finishDataTraffic = vi.fn();
+  const destroySpy = vi.spyOn(win, 'destroy').mockImplementation(() => {
+    win.destroyed = true;
+  });
+  expect(() => owner.dispose(finishDataTraffic)).not.toThrow();
+  expect(finishDataTraffic).not.toHaveBeenCalled();
+  expect(destroySpy).toHaveBeenCalledOnce();
+
+  // Separate owner: external BrowserWindow 'closed' detaches once even if webContents 'destroyed' follows.
+  const failedOnClose = vi.fn();
+  const next = new DesktopCaptureWindow(failedOnClose, 'files');
+  const nextReady = next.start();
+  const nextWin = fake.windows[1];
+  next.registered(event(nextWin));
+  await nextReady;
+
+  nextWin.destroyed = true;
+  nextWin.emit('closed');
+  nextWin.webContents.emit('destroyed');
+  expect(next.contents).toBeNull();
+  expect(failedOnClose).toHaveBeenCalledTimes(1);
+});
+
+// Regression: destroying the desktop capture window synchronously in stopVideo() killed the
+// renderer before RTCPeerConnection.close() flushed TURN REFRESH lifetime=0, leaking coturn
+// allocations for 600s and exhausting user-quota. Existing captureWindow tests only exercised
+// beforeDestroy on files/direct modes. Minimal input: registered desktop window disposed with
+// beforeDestroy detaches IPC immediately, lets a replacement start, and skips beforeDestroy
+// before registration or in recording mode. Tier: unit.
+it('runs beforeDestroy on registered desktop capture windows without blocking a replacement owner', async () => {
+  const failed = vi.fn();
+  const owner = new DesktopCaptureWindow(failed, 'desktop');
+
+  // Unregistered desktop window must still destroy immediately without invoking beforeDestroy.
+  const earlyReady = owner.start();
+  const earlyWin = fake.windows[0];
+  const earlyHook = vi.fn();
+  owner.dispose(earlyHook);
+  await expect(earlyReady).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
+  expect(earlyHook).not.toHaveBeenCalled();
+  expect(earlyWin.destroyed).toBe(true);
+
+  // Registered desktop window detaches IPC immediately and hands teardown to beforeDestroy.
+  const ready = owner.start();
+  const firstWin = fake.windows[1];
+  const firstEvent = event(firstWin);
+  owner.registered(firstEvent);
+  await ready;
+
+  let destroyFirst: (() => void) | undefined;
+  const beforeDestroy = vi.fn((contents, destroy) => {
+    expect(contents).toBe(firstWin.webContents);
+    destroyFirst = destroy;
+  });
+  owner.dispose(beforeDestroy);
+  expect(beforeDestroy).toHaveBeenCalledOnce();
+  expect(firstWin.destroyed).toBe(false);
+  expect(owner.contents).toBeNull();
+  expect(() => owner.assertSender(firstEvent)).toThrow('PERMISSION_DENIED');
+
+  // A replacement capture window can start before the old window finishes closing.
+  const replacementReady = owner.start();
+  const secondWin = fake.windows[2];
+  owner.registered(event(secondWin));
+  await replacementReady;
+  destroyFirst?.();
+  expect(firstWin.destroyed).toBe(true);
+  expect(secondWin.destroyed).toBe(false);
+  expect(owner.contents).toBe(secondWin.webContents);
+  expect(failed).not.toHaveBeenCalled();
+  owner.dispose();
+
+  // Recording mode never defers destruction.
+  const recording = new DesktopCaptureWindow(vi.fn(), 'recording');
+  const recReady = recording.start();
+  const recWin = fake.windows[3];
+  recording.registered(event(recWin));
+  await recReady;
+  const recHook = vi.fn();
+  recording.dispose(recHook);
+  expect(recHook).not.toHaveBeenCalled();
+  expect(recWin.destroyed).toBe(true);
+});

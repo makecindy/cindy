@@ -39,7 +39,12 @@ type Props = {
   disabled: boolean;
   previewDisabled: boolean;
   preview: VoicePreviewController;
+  /** Optional direct voices API override when rendered outside BotSettingsTargetProvider (e.g. App Settings). */
+  voicesApi?: (selection: SpeechModelSelection) => Promise<SpeechVoiceCatalog>;
+  /** Optional extra top option such as "Follow global" for companion overrides. */
+  inheritOption?: { value: string; label: string; active: boolean };
   onChange(voice: string, save: boolean): void;
+  onSelectInherit?(): void;
 };
 
 export function SpeechVoicePicker({
@@ -54,10 +59,14 @@ export function SpeechVoicePicker({
   disabled,
   previewDisabled,
   preview,
+  voicesApi,
+  inheritOption,
   onChange,
+  onSelectInherit,
 }: Props) {
   const { t } = useTranslation();
-  const voiceApi = useBotSettingsTarget().voice;
+  const targetVoiceApi = useBotSettingsTarget().voice;
+  const fetchVoices = voicesApi ?? targetVoiceApi.voices;
   const [catalogState, setCatalogState] = useState<CatalogState>();
   const [revision, setRevision] = useState(0);
   const [manualRouteKey, setManualRouteKey] = useState<string>();
@@ -89,8 +98,8 @@ export function SpeechVoicePicker({
     !listed &&
     ((!catalog && (initialLoading || failed)) || !!catalog?.customVoicesUnavailable);
   const showManual =
-    manual ||
-    (!initialLoading && !showCachedLabel && ((!!voice && !listed) || !catalog?.voices.length));
+    manual || (!inheritOption?.active && !initialLoading && !showCachedLabel &&
+      ((!!voice && !listed) || !catalog?.voices.length));
   const catalogHint = failed
     ? t('bots.voiceMode.voicesError')
     : catalog?.customVoicesUnavailable
@@ -141,8 +150,7 @@ export function SpeechVoicePicker({
       catalog: protocol && current?.routeKey === routeKey ? current.catalog : undefined,
     }));
     if (protocol) {
-      void voiceApi
-        .voices(route)
+      void fetchVoices(route)
         .then((result) => {
           if (version.current === request && isDataOwnerGenerationCurrent(owner))
             setCatalogState({ routeKey, phase: 'ready', catalog: result });
@@ -220,15 +228,18 @@ export function SpeechVoicePicker({
               {...control}
               label={label}
               value={
-                showManual
-                  ? MANUAL
-                  : showCachedLabel || listed
-                    ? `voice:${voice}`
-                    : initialLoading
-                      ? LOADING
-                      : ''
+                inheritOption?.active && !manual
+                  ? inheritOption.value
+                  : showManual
+                    ? MANUAL
+                    : showCachedLabel || listed
+                      ? `voice:${voice}`
+                      : initialLoading
+                        ? LOADING
+                        : ''
               }
               options={[
+                ...(inheritOption ? [{ value: inheritOption.value, label: inheritOption.label }] : []),
                 ...(showCachedLabel
                   ? [{ value: `voice:${voice}`, label: cachedLabel! }, ...voiceOptions]
                   : initialLoading
@@ -236,9 +247,14 @@ export function SpeechVoicePicker({
                     : voiceOptions),
                 { value: MANUAL, label: t('bots.voiceMode.manualVoice') },
               ]}
-              disabled={disabled || (initialLoading && !showCachedLabel && !manual)}
+              disabled={disabled || (initialLoading && !showCachedLabel && !manual && !inheritOption)}
               onValueChange={(value) => {
                 void preview.stop();
+                if (inheritOption && value === inheritOption.value) {
+                  setManualRouteKey(undefined);
+                  onSelectInherit?.();
+                  return;
+                }
                 setManualRouteKey(value === MANUAL ? routeKey : undefined);
                 if (value !== MANUAL) onChange(value.slice(6), true);
               }}
@@ -324,7 +340,9 @@ export function SpeechVoicePicker({
             {t(
               phase === 'timeout'
                 ? 'bots.voiceMode.errors.speechTimeout'
-                : `bots.voiceMode.previewStatus.${phase}`,
+                : phase === 'quota'
+                  ? 'bots.voiceMode.errors.quota'
+                  : `bots.voiceMode.previewStatus.${phase}`,
             )}
           </p>
         </div>

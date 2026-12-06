@@ -206,12 +206,135 @@ static napi_value Position(napi_env env, napi_callback_info info) {
   napi_set_named_property(env,result,"x",x); napi_set_named_property(env,result,"y",y);
   return result;
 }
-static void Cleanup(void *) { [capture finish]; capture=nil; }
+static void Cleanup(void *);
+
+// Strictly passive scroll-phase observer for native macOS two-finger swipe navigation.
+// Never consumes or alters any NSEvent; only reports real AppKit finger-touch / lift /
+// momentum phase transitions for a specific NSWindow so swipe UI holds steady while
+// fingers remain on the trackpad and settles immediately on lift.
+@interface CindyScrollWatcher : NSObject
+@property(nonatomic, weak) NSWindow *window;
+@property(nonatomic, strong) id monitor;
+@property(nonatomic, strong) id resign;
+@property(nonatomic, strong) id willClose;
+@property(nonatomic) napi_threadsafe_function callback;
+@property(nonatomic) uint32_t serial;
+- (void)finish;
+@end
+
+static NSMutableDictionary<NSNumber *, CindyScrollWatcher *> *scrollWatchers;
+static uint32_t nextScrollWatcherSerial = 0;
+
+@implementation CindyScrollWatcher
+- (void)emitPhase:(const char *)phase {
+  if (!self.callback) return;
+  auto text = new std::string(phase);
+  if (napi_call_threadsafe_function(self.callback, text, napi_tsfn_nonblocking) != napi_ok)
+    delete text;
+}
+- (void)finish {
+  if (self.monitor) [NSEvent removeMonitor:self.monitor];
+  if (self.resign) [[NSNotificationCenter defaultCenter] removeObserver:self.resign];
+  if (self.willClose) [[NSNotificationCenter defaultCenter] removeObserver:self.willClose];
+  self.monitor = nil;
+  self.resign = nil;
+  self.willClose = nil;
+  if (self.callback) napi_release_threadsafe_function(self.callback, napi_tsfn_release);
+  self.callback = nullptr;
+}
+@end
+
+static napi_value WatchScrollPhase(napi_env env, napi_callback_info info) {
+  size_t count = 2; napi_value args[2], result;
+  napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
+  void *bytes = nullptr; size_t length = 0; napi_valuetype type;
+  if (count != 2 || napi_get_buffer_info(env, args[0], &bytes, &length) != napi_ok ||
+      length != sizeof(void *) || napi_typeof(env, args[1], &type) != napi_ok || type != napi_function) {
+    napi_throw_type_error(env, nullptr, "Invalid scroll phase watcher binding"); return nullptr;
+  }
+  if (![NSThread isMainThread]) { napi_get_null(env, &result); return result; }
+  NSView *root = (__bridge NSView *)(*static_cast<void **>(bytes));
+  NSWindow *window = root.window;
+  if (!window) { napi_get_null(env, &result); return result; }
+  if (!scrollWatchers) scrollWatchers = [NSMutableDictionary dictionary];
+  CindyScrollWatcher *watcher = [CindyScrollWatcher new];
+  watcher.window = window;
+  watcher.serial = ++nextScrollWatcherSerial;
+  napi_value name; napi_create_string_utf8(env, "CindyScrollPhase", NAPI_AUTO_LENGTH, &name);
+  napi_threadsafe_function callback;
+  if (napi_create_threadsafe_function(env, args[1], nullptr, name, 0, 1, nullptr,
+      nullptr, nullptr, Deliver, &callback) != napi_ok) return nullptr;
+  watcher.callback = callback;
+  napi_unref_threadsafe_function(env, callback);
+  __weak CindyScrollWatcher *weak = watcher;
+  watcher.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel
+      handler:^NSEvent *(NSEvent *event) {
+    CindyScrollWatcher *strong = weak;
+    if (!strong) return event;
+    NSWindow *w = strong.window;
+    if (!w || event.window != w || !event.hasPreciseScrollingDeltas) return event;
+    NSEventPhase phase = event.phase;
+    NSEventPhase momentum = event.momentumPhase;
+    if (phase == NSEventPhaseBegan) {
+      [strong emitPhase:"begin"];
+    } else if (phase == NSEventPhaseEnded) {
+      [strong emitPhase:"end"];
+    } else if (phase == NSEventPhaseCancelled) {
+      [strong emitPhase:"cancel"];
+    } else if (momentum == NSEventPhaseBegan) {
+      [strong emitPhase:"momentum-begin"];
+    } else if (momentum == NSEventPhaseEnded || momentum == NSEventPhaseCancelled) {
+      [strong emitPhase:"momentum-end"];
+    }
+    return event;
+  }];
+  watcher.resign = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidResignKeyNotification
+      object:window queue:nil usingBlock:^(NSNotification *) {
+    [weak emitPhase:"cancel"];
+  }];
+  uint32_t serial = watcher.serial;
+  watcher.willClose = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification
+      object:window queue:nil usingBlock:^(NSNotification *) {
+    CindyScrollWatcher *existing = scrollWatchers[@(serial)];
+    if (existing) {
+      [existing finish];
+      [scrollWatchers removeObjectForKey:@(serial)];
+    }
+  }];
+  scrollWatchers[@(serial)] = watcher;
+  napi_create_uint32(env, serial, &result);
+  return result;
+}
+
+static napi_value UnwatchScrollPhase(napi_env env, napi_callback_info info) {
+  size_t count = 1; napi_value arg, result; uint32_t serial = 0;
+  napi_get_cb_info(env, info, &count, &arg, nullptr, nullptr);
+  if (count && napi_get_value_uint32(env, arg, &serial) == napi_ok && scrollWatchers) {
+    CindyScrollWatcher *existing = scrollWatchers[@(serial)];
+    if (existing) {
+      [existing finish];
+      [scrollWatchers removeObjectForKey:@(serial)];
+    }
+  }
+  napi_get_undefined(env, &result);
+  return result;
+}
+
+static void Cleanup(void *) {
+  [capture finish]; capture = nil;
+  if (scrollWatchers) {
+    for (CindyScrollWatcher *watcher in scrollWatchers.allValues) [watcher finish];
+    [scrollWatchers removeAllObjects];
+    scrollWatchers = nil;
+  }
+}
 NAPI_MODULE_INIT() {
   napi_property_descriptor properties[] = {
     {"start", nullptr, Start, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"position", nullptr, Position, nullptr, nullptr, nullptr, napi_default, nullptr},
-    {"stop", nullptr, Stop, nullptr, nullptr, nullptr, napi_default, nullptr}};
+    {"stop", nullptr, Stop, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"watchScrollPhase", nullptr, WatchScrollPhase, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"unwatchScrollPhase", nullptr, UnwatchScrollPhase, nullptr, nullptr, nullptr, napi_default, nullptr}};
   napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties);
   napi_add_env_cleanup_hook(env, Cleanup, nullptr);
   return exports;

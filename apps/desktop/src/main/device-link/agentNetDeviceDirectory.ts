@@ -233,7 +233,7 @@ export async function readCurrentDeviceDirectory(
    * 物理读(Codex review #9360「Apply the caller deadline to the Agent Net directory read」)。
    */
   signal?: AbortSignal,
-): Promise<{ devices: DeviceView[]; partial?: boolean; rememberedUntilMs?: number }> {
+): Promise<{ devices: DeviceView[]; partial?: boolean; rememberedUntilMs?: number; encryptedOnly?: true }> {
   const scope = activeOwnerScopeKey();
   const assertOwner = () => {
     assertRoute();
@@ -264,7 +264,7 @@ export async function readCurrentDeviceDirectory(
   // would come back there for up to 30 minutes.
   const withoutRefused = <T extends { devices: DeviceView[] }>(value: T): T =>
     ({ ...value, devices: value.devices.filter(device => device.isSelf || runtime.agentNetDeviceAccepted(device.deviceId)) });
-  if (onlyEncrypted) return withoutRefused(await readEncrypted());
+  if (onlyEncrypted) return { ...withoutRefused(await readEncrypted()), encryptedOnly: true };
   const readDirectoryGen = providerDirectoryGeneration();
   const readMutationGen = deviceDirectoryMutationGeneration();
   const startedAt = runtime.agentNetStartDeviceLinkRead();

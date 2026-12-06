@@ -1,6 +1,19 @@
+import { hasStepFunPlanRoute } from './stepFunPlanUsage';
+import { isCommandCodeProviderView } from './commandCodeUsage';
 import { isKimiCodingProviderView } from './kimiCodingUsage';
+import { hasMimoTokenPlanRoute } from './mimoTokenPlanUsage';
+import { isSourceRouteProviderId } from './modelGroups';
 import { isOpenCodeGoProviderView } from './opencodeGoUsage';
-import { isOpenAiSubscriptionProvider, type ProviderView } from '@cindy/model-providers';
+import { isZhipuCodingPlanRoute } from './providerAccountUsage';
+import { isProviderShareAgentDeviceId } from './providerShare';
+import {
+  BUNDLED_CATALOG,
+  isByokProviderId,
+  isOpenAiSubscriptionProvider,
+  isOrganizationManagedProvider,
+  type AgentKind,
+  type ProviderView,
+} from '@cindy/model-providers';
 
 /**
  * Which subscription usage reader describes a connection, or null when Cindy cannot read
@@ -9,6 +22,9 @@ import { isOpenAiSubscriptionProvider, type ProviderView } from '@cindy/model-pr
 export function providerWeeklyQuotaSource(
   provider: ProviderView,
 ): 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | null {
+  // Synthetic source-route picker entries (`sroute:*`) represent a route across members and
+  // never own a real per-provider account or quota endpoint.
+  if (isSourceRouteProviderId(provider.id)) return null;
   if (provider.connected && !provider.suspended && !provider.removed && isKimiCodingProviderView(provider)) return 'kimi';
   if (provider.connected && !provider.suspended && !provider.removed && isOpenCodeGoProviderView(provider)) return 'opencode-go';
   if (
@@ -41,10 +57,88 @@ export function providerUsageReaderSource(provider: ProviderView): ReturnType<ty
   return provider.subscriptionPool ? null : providerWeeklyQuotaSource(provider);
 }
 
-/**
- * 按量计费的连接：API key 接入的，以及转接多家模型的 Cindy AI。它没有订阅余额可读——选路把它归进兜底那一档，
- * 关系图上它那一格写「按量」不写百分比。别人分享来的读不到接入方式，不按这条判断。
- */
-export function isPayAsYouGoProvider(provider: Pick<ProviderView, 'id' | 'access'> | null | undefined): boolean {
-  return provider?.access?.kind === 'api' || provider?.id === 'xd';
+type RoutingProviderView = ProviderView & {
+  zhipuCodingPlanUsage?: boolean;
+  zhipuCodingPlanUsageAgents?: unknown;
+};
+
+function isZhipuCodingPlanProviderView(view: RoutingProviderView, agent?: AgentKind): boolean {
+  if (view.auth?.method !== 'apiKey') return false;
+  const routing = view.routing ?? {};
+  const agents = view.zhipuCodingPlanUsageAgents;
+  if (Array.isArray(agents) && agents.length > 0 && agents.every(value => ['claude-code', 'codex', 'pi'].includes(value))) {
+    return agent ? agents.includes(agent) : true;
+  }
+  if (!agent) return view.zhipuCodingPlanUsage === true || Object.values(routing).some(isZhipuCodingPlanRoute);
+  if (isZhipuCodingPlanRoute(routing[agent])) return true;
+  if (view.zhipuCodingPlanUsage !== true) return false;
+  const enabled = Object.entries(routing).filter(([, route]) => route && !route.disabled);
+  return enabled.length === 1 && enabled[0]?.[0] === agent && !routing[agent]?.upstream;
+}
+
+// Each reader owns quota from its own product, even if a connection uses a different
+// endpoint for another engine. These predicates never authorize a network request.
+export const routingPlanReaders = {
+  'command-code': isCommandCodeProviderView,
+  kimi: isKimiCodingProviderView,
+  'opencode-go': isOpenCodeGoProviderView,
+  zhipu: isZhipuCodingPlanProviderView,
+  'stepfun-plan': hasStepFunPlanRoute,
+  'mimo-token-plan': hasMimoTokenPlanRoute,
+};
+export type RoutingQuotaPlan = keyof typeof routingPlanReaders;
+
+export function isRoutingQuotaPlan(family: string): family is RoutingQuotaPlan {
+  return Object.hasOwn(routingPlanReaders, family);
+}
+
+// These official plan endpoints are separate from the providers' metered endpoints.
+// Identifying a plan does not give us a readable quota for its model API key.
+const planEndpointPresets = new Set([
+  'aliyun-bailian-coding', 'aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn',
+  'qwen-token-plan', 'qwen-token-plan-individual',
+  'volcengine-agent-plan', 'volcengine-coding-plan', 'tencentcloud-coding-plan',
+]);
+const planEndpoints = new Map<AgentKind, Set<string>>();
+for (const preset of BUNDLED_CATALOG.presets ?? []) {
+  if (!planEndpointPresets.has(preset.id)) continue;
+  for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+    const endpoint = preset.runtimes[agent]?.baseUrl;
+    if (!endpoint) continue;
+    const urls = planEndpoints.get(agent) ?? new Set<string>();
+    urls.add(endpoint.replace(/\/+$/, ''));
+    planEndpoints.set(agent, urls);
+  }
+}
+
+function isRoutingPlan(provider: ProviderView, agent?: AgentKind): boolean {
+  if (Object.values(routingPlanReaders).some(matches => matches(provider, agent))) return true;
+  if (provider.auth?.method !== 'apiKey') return false;
+  for (const [runtime, endpoints] of planEndpoints) {
+    if (agent && runtime !== agent) continue;
+    const route = provider.routing?.[runtime];
+    if (route?.upstream && !route.disabled && endpoints.has(route.upstream.replace(/\/+$/, ''))) return true;
+  }
+  return false;
+}
+
+export function isPayAsYouGoProvider(provider: ProviderView | null | undefined, agent?: AgentKind): boolean {
+  return provider?.id === 'xd' || (provider?.access?.kind === 'api' && !isRoutingPlan(provider, agent));
+}
+
+/** 选路说明使用具体引擎的计费方式；按 API 密钥接入的编码套餐和本地模型也可免按量计费。 */
+export function isPayAsYouGoRoute(input: {
+  providerId: string;
+  provider?: RoutingProviderView | null;
+  agent: AgentKind;
+  agentDeviceId?: string | null;
+  accountPayAsYouGo?: boolean;
+}): boolean {
+  if (input.accountPayAsYouGo) return true;
+  if (input.agentDeviceId && isProviderShareAgentDeviceId(input.agentDeviceId)) return false;
+  const { provider, providerId, agent } = input;
+  if (!provider) return providerId === 'xd';
+  return !isOrganizationManagedProvider(provider) && !isByokProviderId(providerId)
+    && provider.auth?.method !== 'none'
+    && isPayAsYouGoProvider(provider, agent);
 }

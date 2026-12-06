@@ -674,6 +674,20 @@ describe('companion voice mode integration', () => {
       expect(f.props.onAnswer).toHaveBeenCalledWith('question-1', { 'Choose a plan': '简洁' });
     });
 
+    // P3-3: ordinals cannot catch spoken display aliases leaking into multi-select drafts or receipts.
+    // Real prompt voice bridge, two raw choices and a confirmation; tier: unit.
+    it('selects spoken display and raw labels and confirms the exact offered values', () => {
+      const first = '简洁（推荐）';
+      const second = '详细 (Recommended)';
+      const f = setup({ multiSelect: true, options: [{ label: first }, { label: second }] });
+      f.say('我选简洁和详细 (Recommended)');
+      expect(f.props.onDraftChange.mock.lastCall?.[0]?.selectedLabels).toEqual([first, second]);
+      f.say('确认选择');
+      expect(f.props.onAnswer).toHaveBeenCalledExactlyOnceWith('question-1', {
+        'Choose a plan': JSON.stringify([first, second]),
+      });
+    });
+
     it('previews multi-select, allows cancellation, and confirms canonical visual order', () => {
       const f = setup({ multiSelect: true });
       f.say('第三项和第一项');

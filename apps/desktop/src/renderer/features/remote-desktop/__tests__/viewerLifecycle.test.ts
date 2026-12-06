@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { RemoteDesktopRequest } from '@cindy/device-link';
-import type { RemoteDesktopViewerApi } from '../../../../shared/remoteDesktopViewer';
+import type { RemoteDesktopViewerApi, RemoteViewerState } from '../../../../shared/remoteDesktopViewer';
 import { RemoteViewerConnection } from '../../../../main/remote-desktop-viewer/connection';
 import { DesktopViewerController, type ViewerSnapshot } from '../viewerController';
 
@@ -105,12 +105,18 @@ async function fixture(
   });
   connection.bind({ deviceId: 'host', name: 'Computer' });
   connection.setActive(true);
+  let activityListener: ((scope: RemoteViewerState) => void) | undefined;
   const api = {
     state: async () => connection.snapshot(),
-    onActive: () => () => {},
+    onActive: (listener) => {
+      activityListener = listener;
+      return () => {
+        activityListener = undefined;
+      };
+    },
     onLocale: () => () => {},
     onCloseRequested: () => () => {},
-    ice: async () => [],
+    ice: async () => ({ kind: 'stun' as const }),
     clipboard: async () => {},
     close: async () => {},
     fullscreen: async () => {},
@@ -137,8 +143,31 @@ async function fixture(
       snapshot = value;
     });
   };
-  return { start, stop, requests, restart, hostLease: () => hostLease };
+  const rename = (name: string) => {
+    connection.updateTargetName(name);
+    activityListener?.(connection.snapshot());
+  };
+  return { start, stop, requests, restart, rename, hostLease: () => hostLease };
 }
+
+it('refreshes a renamed target without restarting an in-flight or live connection', async () => {
+  const current = await fixture({ delayStart: true });
+  expect(snapshot.target?.name).toBe('Computer');
+  current.rename('Studio');
+  expect(snapshot.target?.name).toBe('Studio');
+
+  current.start.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
+  expect(snapshot).toMatchObject({ target: { name: 'Studio' }, status: 'live', ready: true });
+
+  current.rename('Studio Pro');
+  expect(snapshot).toMatchObject({ target: { name: 'Studio Pro' }, status: 'live', ready: true });
+  expect(current.hostLease()).toBe('lease-one');
+  expect(current.requests.filter(({ op }) => op === 'start' || op === 'stop')).toEqual([
+    { op: 'start', displayId: 'one', lockOnExit: true },
+  ]);
+});
 
 it('dumps recent heartbeat results only on failure and preserves the timeout/retry policy', async () => {
   let calls = 0;
@@ -316,7 +345,7 @@ it('keeps a healthy viewer on the same host connected when another viewer times 
       onActive: () => () => {},
       onLocale: () => () => {},
       onCloseRequested: () => () => {},
-      ice: async () => [],
+      ice: async () => ({ kind: 'stun' as const }),
       clipboard: async () => {},
       close: async () => {},
       fullscreen: async () => {},

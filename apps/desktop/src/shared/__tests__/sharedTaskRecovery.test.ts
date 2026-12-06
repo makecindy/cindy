@@ -272,4 +272,34 @@ describe('shared task bounded diagnostic cause', () => {
   ])('never switches within the group for non-recovery or share-state error: %s', message => {
     expect(canSwitchSharedHistoryOnRestoreFailure(new Error(message))).toBe(false);
   });
+
+  // Unit: probeSharedTask retries `offline` within the bounded restarting window ONLY when
+  // `isRestarting()` is true, and wakes immediately when `onRecovered` fires.
+  it('retries offline probes while peer is restarting and wakes immediately on recovery', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    let wakeCb: (() => void) | null = null;
+    let online = false;
+    const read = vi.fn(async () => {
+      if (!online) throw { code: 'DEVICE_OFFLINE' };
+      return 'reconnected';
+    });
+    const result = probeSharedTask('executor', read, () => {}, undefined, {
+      isRestarting: () => true,
+      onRecovered: (wake) => {
+        wakeCb = wake;
+        return () => { if (wakeCb === wake) wakeCb = null; };
+      },
+      restartingOfflineBudgetMs: 60_000,
+    });
+    // Attempt 0 fails immediately, attempt 1 runs immediately (delay 0), then enters backoff timer.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(wakeCb).toBeTypeOf('function');
+    online = true;
+    wakeCb!();
+    await expect(result).resolves.toBe('reconnected');
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

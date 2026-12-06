@@ -27,6 +27,8 @@ function patchIncomingShareFormats(source) {
 
     return results`);
   source = replace('          results.append(payload)\n        }', `          results.append(payload)
+        } else if self.isAuxiliaryUnsupportedProvider(provider) {
+          continue
         } else {
           // Do not silently deliver a subset. The source app still owns the inputs.
           self.cleanupSharedPayloads(results)

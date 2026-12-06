@@ -4,6 +4,7 @@ import {
   createdPathsFromDescriptor,
   describeToolUse,
   formatCollabToolResultText,
+  formatWaitDuration,
   humanizeToolToken,
   parseToolName,
   sourcePathCandidatesFromDescriptor,
@@ -395,6 +396,27 @@ describe('describeToolUse — search / web / todo / task tools', () => {
     expect(describeToolUse('update_plan', null)).toEqual({ kind: 'todo', toolName: 'update_plan' });
   });
 
+  it('maps sleep to wait descriptors and formats wait durations', () => {
+    expect(describeToolUse('sleep', { durationMs: 45_000 })).toEqual({
+      kind: 'wait',
+      toolName: 'sleep',
+      durationMs: 45_000,
+    });
+    expect(describeToolUse('sleep', { duration_ms: 90_000 })).toEqual({
+      kind: 'wait',
+      toolName: 'sleep',
+      durationMs: 90_000,
+    });
+    expect(describeToolUse('sleep', {})).toEqual({
+      kind: 'wait',
+      toolName: 'sleep',
+    });
+    expect(formatWaitDuration(500)).toBe('500ms');
+    expect(formatWaitDuration(45_000)).toBe('45s');
+    expect(formatWaitDuration(90_000)).toBe('1m 30s');
+    expect(formatWaitDuration(3_600_000)).toBe('1h');
+  });
+
   it('extracts Task description and subagent type', () => {
     expect(
       describeToolUse('Task', { description: '搜索代码', subagent_type: 'Explore', prompt: '...' }),
@@ -661,5 +683,32 @@ describe('中间件不算成品(素材候选)', () => {
   it('不产出文件的调用没有素材候选(读类工具不该反杀任何东西)', () => {
     const d = describeToolUse('mcp__cindy_docs__read_sheet', { path: 'data.xlsx' });
     expect(sourcePathCandidatesFromDescriptor(d)).toEqual([]);
+  });
+});
+
+// Value: includeCommandIntent: false lets outline and projection callers read structural
+// tool metadata (command text, MCP createdPath, file edits) without running shell intent lexing.
+// Gap: new describeToolUse option; verifies command intent is omitted while all other fields stay intact.
+// Minimal input: Bash, exec, and MCP delivery tool_use rows; tier: unit.
+describe('describeToolUse includeCommandIntent option', () => {
+  it('omits command intent for shell tools while preserving command text and non-command descriptors', () => {
+    const bash = describeToolUse('Bash', { command: 'git status && git diff --stat', cwd: '/repo' }, { includeCommandIntent: false });
+    expect(bash).toEqual({ kind: 'command', toolName: 'Bash', command: 'git status && git diff --stat', cwd: '/repo' });
+    expect(bash).not.toHaveProperty('intent');
+
+    const exec = describeToolUse(
+      'exec',
+      { command: 'cat src/a.ts', commandActions: [{ type: 'read', command: 'cat src/a.ts', path: 'src/a.ts' }] },
+      { includeCommandIntent: false },
+    );
+    expect(exec).toEqual({ kind: 'command', toolName: 'exec', command: 'cat src/a.ts' });
+    expect(exec).not.toHaveProperty('intent');
+
+    const mcp = describeToolUse(
+      'cindy_mcp_call_tool',
+      { server: 'cindy_docs', tool: 'render_pdf', args: { outPath: 'out/report.pdf', htmlPath: 'in/draft.html' } },
+      { includeCommandIntent: false },
+    );
+    expect(mcp).toMatchObject({ kind: 'mcp', createdPath: 'out/report.pdf' });
   });
 });

@@ -63,12 +63,16 @@ export function subscriptionQuotaAccounts<
 }
 
 /** Weekly account-pool overview, never an execution/admission decision.
- * Equal account weights because comparable absolute capacities are not available.
- * A missing/expired member makes the average unknown; known members may still
- * carry a reset reminder. Reset colors reuse the shared weekly consumption-pace
- * rule; this coarse estimate never grants permission to switch an account. */
+ * Uses capacity weights when provided (`weight > 0`), falling back to equal weights when
+ * absolute capacities are not yet available. A missing/expired member makes the average unknown;
+ * known members may still carry a reset reminder. */
 export function subscriptionQuotaOverview(
-  accounts: readonly { remaining?: number | null; resetsAt?: number | null }[],
+  accounts: readonly {
+    remaining?: number | null;
+    resetsAt?: number | null;
+    weight?: number | null;
+    usableRemaining?: number | null;
+  }[],
   nowMs: number,
 ) {
   const members = accounts.map((account) => {
@@ -84,11 +88,21 @@ export function subscriptionQuotaOverview(
       (resetMs === null || resetMs > nowMs)
         ? Math.round(Math.max(0, Math.min(100, account.remaining)))
         : null;
+    const weight =
+      typeof account.weight === "number" &&
+      Number.isFinite(account.weight) &&
+      account.weight > 0
+        ? account.weight
+        : 1;
     const leftMs = resetMs === null ? 0 : resetMs - nowMs;
-    const resetLevel = resetTimeLevel(leftMs, remaining !== null && willLeaveQuotaUnused({
+    const usable = account.usableRemaining === undefined ? remaining : account.usableRemaining;
+    const reminderRemaining = remaining !== null && typeof usable === 'number' && Number.isFinite(usable)
+      ? Math.max(0, Math.min(remaining, Math.round(usable)))
+      : 0;
+    const resetLevel = resetTimeLevel(leftMs, reminderRemaining > 0 && remaining !== null && willLeaveQuotaUnused({
       usedPercent: 100 - remaining, windowMs: 7 * 24 * 60 * 60_000, leftMs,
     }));
-    return { remaining, resetLevel, resetSoon: resetLevel !== 'normal' };
+    return { remaining, resetLevel, resetSoon: resetLevel !== 'normal', reminderRemaining, weight };
   });
   const nextResetIndex = members.reduce<number | null>((earliest, member, index) => {
     if (!member.resetSoon) return earliest;
@@ -100,17 +114,18 @@ export function subscriptionQuotaOverview(
   const resetHours = resetMs === null ? 0 : Math.floor(resetMs / 3_600_000);
   const resetTime = resetMs === null ? null : resetHours > 0
     ? `${resetHours}h` : `${Math.max(1, Math.ceil(resetMs / 60_000))}m`;
+  const totalWeight = members.reduce((sum, member) => sum + member.weight, 0);
   return {
-    members,
+    members: members.map(({ weight: _w, ...rest }) => rest),
     nextResetIndex,
     reset: nextResetIndex === null ? null : {
-      remaining: members[nextResetIndex].remaining!, time: resetTime!, level: members[nextResetIndex].resetLevel,
+      remaining: members[nextResetIndex].reminderRemaining, time: resetTime!, level: members[nextResetIndex].resetLevel,
     },
     average:
-      members.length && members.every((member) => member.remaining !== null)
+      members.length && totalWeight > 0 && members.every((member) => member.remaining !== null)
         ? Math.round(
-            members.reduce((sum, member) => sum + member.remaining!, 0) /
-              members.length,
+            members.reduce((sum, member) => sum + member.remaining! * member.weight, 0) /
+              totalWeight,
           )
         : null,
     resetSoonCount: members.filter((member) => member.resetSoon).length,

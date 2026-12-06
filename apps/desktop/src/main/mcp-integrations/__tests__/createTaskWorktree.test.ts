@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import os from 'node:os';
+import path from 'node:path';
 
 // Unit: create_task_worktree creates the worktree for a task that is already running. The fetch and
 // checkout take long, so the task may be archived or deleted, or the account switched, before the
@@ -51,6 +53,30 @@ describe('create_task_worktree compensation', () => {
     });
     expect(h.recycle).not.toHaveBeenCalled();
     expect(h.broadcast).toHaveBeenCalledWith('s1');
+  });
+
+  // A clone in a /tmp scratchpad lost its files to the system purge and left a recycle pause;
+  // the tool can only warn the agent if the host reports the location.
+  it('reports a repository inside a system temporary folder and forwards multibox warnings', async () => {
+    h.rows = [{ workingDir: '/repo', status: 'active', source: null }, { status: 'active', source: null }];
+    h.prepare.mockResolvedValueOnce({
+      ok: true,
+      created: true,
+      meta: {
+        ...meta,
+        baseRepo: path.join(os.tmpdir(), 'clone'),
+        multiboxWarnings: ['Unity Client/Library/ left behind'],
+      },
+    });
+    await expect(createTaskWorktreeHost()({ callerSessionId: 's5' })).resolves.toMatchObject({
+      ok: true,
+      temporaryLocation: true,
+      multiboxWarnings: ['Unity Client/Library/ left behind'],
+    });
+    h.rows = [{ workingDir: '/repo', status: 'active', source: null }, { status: 'active', source: null }];
+    const plain = await createTaskWorktreeHost()({ callerSessionId: 's6' });
+    expect(plain).not.toHaveProperty('temporaryLocation');
+    expect(plain).not.toHaveProperty('multiboxWarnings');
   });
 
   it('runs the terminal recycle and reports failure when the task was archived meanwhile', async () => {

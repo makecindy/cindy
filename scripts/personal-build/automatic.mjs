@@ -26,6 +26,27 @@ const read = p => JSON.parse(fs.readFileSync(p, 'utf8'));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const hash = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const root = c => path.join(c.runtime.stateDir, 'automatic');
+const startupResumeMarker = c => path.join(c.runtime.dataDir, 'resume-interrupted-tasks-on-startup.json');
+function requestInterruptedTaskResumeOnStartup(c) {
+  if (!c?.runtime?.dataDir) return () => {};
+  const file = startupResumeMarker(c);
+  const payload = { resume: true, reason: 'application-update', at: Date.now() };
+  try {
+    fs.mkdirSync(c.runtime.dataDir, { recursive: true, mode: 0o700 });
+    durableWrite(file, payload);
+    const expected = JSON.stringify(payload, null, 2) + '\n';
+    return () => {
+      try {
+        if (fs.readFileSync(file, 'utf8') === expected) fs.unlinkSync(file);
+      } catch { /* best effort */ }
+    };
+  } catch (e) {
+    try {
+      if (c.runtime.stateDir) status(c, 'startup-resume-marker-failed', { error: e.message });
+    } catch { /* best effort */ }
+    return () => {};
+  }
+}
 const journal = c => new RecoveryJournal(path.join(root(c), 'journal.json'));
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 const git = (cwd, ...args) => run('git', ['-C', cwd, ...args], cwd);
@@ -120,8 +141,12 @@ function snapshot(c, release, dataDir = c.runtime.dataDir) {
     cwd: release.directory, encoding: 'utf8', timeout: 15000, maxBuffer: 4 * 1024 * 1024,
     env: { ...runtimeEnv(c, cli), XDT_USER_DATA_DIR: dataDir },
   });
-  let report; try { report = JSON.parse(result.stdout); } catch { return { unknown: true }; }
-  if (!report.processScan?.ok) return { unknown: true };
+  if (result.error || result.signal) return { unknown: true, reason: result.error?.code ?? result.signal };
+  let report;
+  try { report = JSON.parse(result.stdout); }
+  catch { return { unknown: true, reason: `invalid whoami output (exit ${result.status})` }; }
+  if (report?.processScan?.ok !== true || !Array.isArray(report.instances))
+    return { unknown: true, reason: report?.processScan?.code ?? 'invalid process scan' };
   const instance = report.instances?.find(i => i.rootDir === release.directory && i.commit === release.head && i.commitVerified && i.userDataDir === dataDir && i.region === c.region);
   return { pid: instance?.pid, ready: instance?.ready === true, unknown: false };
 }
@@ -292,12 +317,14 @@ export async function waitForOwnedShutdown(pid, {
   inspect, runnerActive, isAlive = alive, wait = sleep, now = Date.now, timeoutMs = 60000,
 }) {
   const deadline = now() + timeoutMs;
+  let observed;
   while (now() < deadline) {
-    const observed = inspect();
-    check(!observed.unknown, 'Process state unknown during shutdown');
-    if (!isAlive(pid) && !observed.pid && !runnerActive()) return;
+    observed = inspect();
+    // A failed scan supplies no shutdown evidence. Poll again within the same deadline.
+    if (!observed.unknown && !isAlive(pid) && !observed.pid && !runnerActive()) return;
     await wait(1000);
   }
+  if (observed?.unknown) throw new Error(`Process state unknown during shutdown of PID ${pid}: ${observed.reason ?? 'scan unavailable'}`);
   throw new Error(`Application PID ${pid} did not exit normally; no forced kill or version switch`);
 }
 
@@ -384,6 +411,7 @@ export async function trial(c, store, release, operations = {}) {
   const wait = operations.sleep || sleep;
   const stop = operations.stopLaunch || stopLaunch;
   let launched, pid, waitingForStartup = false;
+  const cancelStartupResume = requestInterruptedTaskResumeOnStartup(c);
   try {
     launched = startTrial(store, beforeSpawn => launch(c, release, { beforeSpawn }));
     waitingForStartup = true;
@@ -398,6 +426,7 @@ export async function trial(c, store, release, operations = {}) {
     if (store.read().phase === 'stable') return { launched, pid };
     throw new Error('Health probation failed');
   } catch (e) {
+    cancelStartupResume();
     if (store.read().phase === 'trial') store.reject(e.message);
     await stop(c, release, launched);
     // A probation, cleanup or preflight failure is never a retry signal.

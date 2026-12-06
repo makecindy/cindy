@@ -21,6 +21,14 @@ const GPT: [string, string][] = [
 const localProviders = [
   provider('openai', 'OpenAI', GPT, { subscriptionAccountPool: 'openai', subscriptionAccountKeys: ['acct-a', 'acct-b'] }),
   provider('byok-1', 'OpenAI-Codex', GPT, { source: 'organization', logoKind: 'openai-spectrum', auth: { method: 'api-key' } }),
+  provider('mixed-kimi', 'Kimi', [], {
+    source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' },
+    agents: ['claude-code', 'pi'],
+    routing: {
+      'claude-code': { upstream: 'https://api.kimi.com/coding/v1' },
+      pi: { upstream: 'https://api.kimi.com/v1' },
+    },
+  }),
 ];
 
 const shareProviders = [
@@ -60,7 +68,7 @@ Object.assign(window, {
   },
 });
 
-function buildInitialConfig(weighted: boolean): ModelGroupsConfig {
+function buildInitialConfig(weighted: boolean, mixedTier: boolean): ModelGroupsConfig {
   const strategy = weighted ? 'weighted' : 'expiring';
   const route: ModelGroupSourceRoute = {
     id: 'auto:openai',
@@ -72,6 +80,7 @@ function buildInitialConfig(weighted: boolean): ModelGroupsConfig {
       { providerId: 'openai', accountId: 'second', ...(weighted ? { off: true } : {}) },
       { providerId: 'byok-1', ...(weighted ? { weight: 2 } : {}) },
       { providerId: 'openai', agentDeviceId: 'share:alex' },
+      ...(mixedTier ? [{ providerId: 'mixed-kimi' }] : []),
     ],
   };
   return {
@@ -81,7 +90,7 @@ function buildInitialConfig(weighted: boolean): ModelGroupsConfig {
       name,
       strategy,
       parent: { id: 'auto:openai', name: 'OpenAI' },
-      candidates: route.sources.map((source) => ({
+      candidates: route.sources.filter((source) => source.providerId !== 'mixed-kimi').map((source) => ({
         agentKind: 'codex' as const,
         providerId: source.providerId,
         ...(source.accountId ? { accountId: source.accountId } : {}),
@@ -94,10 +103,10 @@ function buildInitialConfig(weighted: boolean): ModelGroupsConfig {
   };
 }
 
-function SourceDetailDemo({ weighted }: { weighted: boolean }) {
-  const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted));
-  const options = useSourceOptions();
-  const route = config.sourceRoutes?.[0] ?? buildInitialConfig(weighted).sourceRoutes![0];
+function SourceDetailDemo({ weighted, mixedTier }: { weighted: boolean; mixedTier: boolean }) {
+  const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier));
+  const { options, localProvidersLoaded } = useSourceOptions();
+  const route = config.sourceRoutes?.[0] ?? buildInitialConfig(weighted, mixedTier).sourceRoutes![0];
   return (
     <ConfirmDialogProvider>
       <main className="mx-auto w-full max-w-[780px] p-6">
@@ -105,6 +114,7 @@ function SourceDetailDemo({ weighted }: { weighted: boolean }) {
           route={route}
           config={config}
           options={options}
+          localProvidersLoaded={localProvidersLoaded}
           save={async (change) => {
             setConfig((current) => change(current));
             return true;
@@ -173,5 +183,5 @@ void mountPage({
       },
     };
   },
-  render: (ctx) => <SourceDetailDemo weighted={ctx.data.mode === 'weighted'} />,
+  render: (ctx) => <SourceDetailDemo weighted={ctx.data.mode === 'weighted'} mixedTier={ctx.data.mode === 'mixed-tier'} />,
 });

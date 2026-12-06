@@ -75,9 +75,13 @@ export function createChatReplyImagePreparer(ports: {
   db: typeof getDbClient;
 }) {
   return async function prepareChatReplyImages(text: string, sessionId: string, assertCurrent: () => void,
-    authorizedFiles: ChatUploadAttachment[] = []) {
+    authorizedFiles: ChatUploadAttachment[] = [], beforeMediaRead?: () => Promise<void>, relativeImageUrls: string[] = []) {
     assertCurrent();
     const media = replyImageReferences(text, ports.blobStore.parseBlobUrl);
+    if (media.length && beforeMediaRead) {
+      await beforeMediaRead();
+      assertCurrent();
+    }
     const originalImages = media.filter(ref => !ref.video);
     const localSources = new Map<string, string>();
     for (const ref of originalImages) {
@@ -87,7 +91,8 @@ export function createChatReplyImagePreparer(ports: {
       assertCurrent();
       if (real) localSources.set(ref.url, real);
     }
-    const fileOnly = new Map<string, string>();
+    // These references use the workdir file reader and already have upload descriptors.
+    const fileOnly = new Map(relativeImageUrls.map(url => [url, url]));
     const fileOnlyAttachments = new Set<ChatUploadAttachment>();
     const inspected = new Set<string>();
     for (const ref of originalImages) {

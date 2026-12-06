@@ -38,8 +38,10 @@ function fixture() {
   let current: DbClient | undefined = db;
   let pending = false;
   let execution = { executing: false, input: null as null | { clientId: string; authoredText?: string; autoResume?: boolean; retrySourceClientId?: string; originKind?: string } };
+  let pluginCaller: { assertCurrent: () => void } | undefined;
   const deps = { ...surfaces, sessions, botSessionLinks, eq, tryGetDbClient: () => current,
     getSessionInputProvenance: () => execution,
+    getPluginHostToolCaller: () => pluginCaller,
     isAppSessionBoundaryPending: () => pending };
   const resolve = new Function(...Object.keys(deps), wired)(...Object.values(deps)) as
     (input: { sessionId: string }) => Promise<'default' | 'bot' | 'restricted'>;
@@ -56,7 +58,11 @@ function fixture() {
   const accessSource = source.slice(source.indexOf('  const withAccountDataAccess ='), source.indexOf('  const providers ='));
   const accessJs = ts.transpileModule(`${accessSource}\nreturn withAccountDataAccess;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const withAccountDataAccess = new Function(...Object.keys(deps), accessJs)(...Object.values(deps));
-  return { sqlite, db, resolve, searchSessions, searchSessionsFn, withAccountDataAccess, setCurrent: (next?: DbClient) => { current = next; },
+  return { sqlite, db, resolve, searchSessions, searchSessionsFn, withAccountDataAccess,
+    current: () => current,
+    isPending: () => pending,
+    setPluginCaller: (next?: { assertCurrent: () => void }) => { pluginCaller = next; },
+    setCurrent: (next?: DbClient) => { current = next; },
     setExecution: (next: typeof execution) => { execution = next; },
     setPending: () => { pending = true; } };
 }
@@ -199,5 +205,126 @@ it.each(['lead', 'worker'].flatMap(sessionId => (['codex', 'claude-code', 'pi'] 
       f.setPending();
       denied(await call());
     } finally { await client.close(); await server.close(); f.sqlite.close(); rmSync(workingDir, { recursive: true, force: true }); }
+  },
+);
+
+// 依据：PR #14634 第七轮复审 P2 回归（普通任务与插件调用 appModels 远程目录查询/设置时，账号或 DB 切换须在发送边界被同步拦截）。
+// 覆盖缺口：此前 pluginPreSend 对带 callerSessionId 的普通任务为空，切换账号期间等待上线后的发送门禁未复验账号与 DB 实例。
+// 最小失败输入（unit）：直接执行 mcp-providers.ts 真实 appModels 回调，在模拟传输等待期间触发账号挂起/切账号/换 DB/插件撤权，断言发包前拒绝且底层传输 0 次发送。
+it.each([
+  ['models', 'user', 'unchanged'],
+  ['models', 'user', 'pending'],
+  ['models', 'user', 'owner-changed'],
+  ['models', 'user', 'db-changed'],
+  ['models', 'bot', 'unchanged'],
+  ['models', 'bot', 'db-changed'],
+  ['models', undefined, 'db-changed'],
+  ['models', undefined, 'plugin-revoked'],
+  ['setDefaultModel', 'user', 'unchanged'],
+  ['setDefaultModel', 'user', 'pending'],
+  ['setDefaultModel', 'user', 'owner-changed'],
+  ['setDefaultModel', 'user', 'db-changed'],
+  ['setDefaultModel', 'bot', 'unchanged'],
+  ['setDefaultModel', 'bot', 'db-changed'],
+  ['setDefaultModel', 'user', 'action-revoked'],
+  ['setDefaultModel', undefined, 'plugin-revoked'],
+] as const)(
+  'enforces preSend on %s (%s) before remote transport send (%s)',
+  async (op, callerSessionId, change) => {
+    const f = fixture();
+    try {
+      const appModelsStart = source.indexOf('      appModels:');
+      const appModelsSnippet = source.slice(appModelsStart, source.indexOf('      botCapabilities:', appModelsStart));
+      const appModelsJs = ts.transpileModule(`return {${appModelsSnippet}}.appModels;`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022 },
+      }).outputText;
+
+      let owner = 'owner:a';
+      let pluginAuthorized = true;
+      let actionAuthorized = true;
+      const pluginCaller = { assertCurrent: () => { if (!pluginAuthorized) throw new Error('PLUGIN_REVOKED'); } };
+      f.setPluginCaller(pluginCaller);
+      const enteredWait = Promise.withResolvers<void>();
+      const waitGate = Promise.withResolvers<void>();
+      const transportSend = vi.fn();
+
+      const runRemoteTransport = async (preSend?: () => void) => {
+        preSend?.();
+        enteredWait.resolve();
+        await waitGate.promise;
+        // Simulated Device Link send boundary after online wait.
+        preSend?.();
+        transportSend();
+      };
+
+      const appModels = new Function(
+        'tryGetDbClient',
+        'activeOwnerScopeKey',
+        'getPluginHostToolCaller',
+        'isAppSessionBoundaryPending',
+        'captureTaskActionSyncGuard',
+        'assertTaskActionCurrent',
+        'withAccountDataAccess',
+        'resolveHelperSurface',
+        'deps',
+        'inspectAppDefaultModel',
+        'changeAppDefaultModel',
+        appModelsJs,
+      )(
+        () => f.current(),
+        () => owner,
+        () => pluginCaller,
+        () => f.isPending(),
+        () => () => { if (!actionAuthorized) throw new Error('TASK_ACTION_REVOKED'); },
+        async () => { if (!actionAuthorized) throw new Error('TASK_ACTION_REVOKED'); },
+        f.withAccountDataAccess,
+        surfaces.resolveHelperSurface,
+        {
+          botCapabilities: {
+            models: async (input: { preSend?: () => void }) => {
+              await runRemoteTransport(input.preSend);
+              return { ok: true, current: null, available: [] };
+            },
+            setDefaultModel: async (input: { preSend?: () => void }) => {
+              await runRemoteTransport(input.preSend);
+              return { ok: true, current: null };
+            },
+          },
+        },
+        async (opts: { preSend?: () => void }) => {
+          await runRemoteTransport(opts.preSend);
+          return { current: null, available: [] };
+        },
+        async (_id: string, _effort: string | undefined, _assertCaller: () => Promise<void>, _fastMode: unknown, preSend?: () => void) => {
+          await runRemoteTransport(preSend);
+          return { current: null };
+        },
+      ) as {
+        models: (input: { callerSessionId?: string; agentDeviceId?: string }) => Promise<unknown>;
+        setDefaultModel: (input: { callerSessionId?: string; id: string; effort?: string; fastMode?: boolean | 'ultrafast' }) => Promise<unknown>;
+      };
+
+      const pending = op === 'models'
+        ? appModels.models({ callerSessionId, agentDeviceId: 'imac-1' })
+        : appModels.setDefaultModel({ callerSessionId, id: JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'imac-1']) });
+
+      await enteredWait.promise;
+      if (change === 'pending') f.setPending();
+      if (change === 'owner-changed') owner = 'owner:b';
+      if (change === 'db-changed') f.setCurrent({} as DbClient);
+      if (change === 'plugin-revoked') pluginAuthorized = false;
+      if (change === 'action-revoked') actionAuthorized = false;
+      waitGate.resolve();
+
+      if (change === 'unchanged') {
+        await expect(pending).resolves.toMatchObject({ ok: true });
+        expect(transportSend).toHaveBeenCalledTimes(1);
+      } else {
+        await expect(pending).rejects.toThrow();
+        expect(transportSend).not.toHaveBeenCalled();
+      }
+    } finally {
+      f.sqlite.close();
+    }
   },
 );
