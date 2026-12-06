@@ -18162,13 +18162,13 @@
     "agentActionRow": {
       "noContent": "Nada que mostrar",
       "fileChange": {
-        "deleted": "Eliminación",
+        "deleted": "Eliminado",
         "renamed": "Renombrado",
         "files": "{{count}} archivos",
         "rawData": "Ver datos sin procesar"
       },
       "verb": {
-        "edited": "Edición",
+        "edited": "Editado",
         "created": "Creado",
         "ran": "Ejecutado",
         "read": "Leído",
@@ -18858,7 +18858,7 @@
         "running": "En ejecución",
         "progress": "En ejecución",
         "done": "Listo",
-        "completed": "Finalización",
+        "completed": "Completado",
         "failed": "Fallido",
         "error": "Fallido",
         "stopped": "Detenido",
