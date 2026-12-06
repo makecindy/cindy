@@ -119,6 +119,12 @@ const fail = (code: string, message: string): never => {
 };
 const terminal = (run: PluginTaskRun) =>
   ['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status);
+type StoredPluginTaskRun = PluginTaskRun & { acceptedModelGroup?: string };
+const publicRun = (run: StoredPluginTaskRun): PluginTaskRun => {
+  if (run.acceptedModelGroup === undefined) return run;
+  const { acceptedModelGroup: _omit, ...rest } = run;
+  return rest;
+};
 const ownsInput = (run: PluginTaskRun, value: string) =>
   value === run.inputMessageId || run.inputClientIds?.includes(value) === true;
 // Object insertion order is not part of the task API; array order still is.
@@ -171,6 +177,8 @@ export interface PluginTaskServiceDeps {
   };
   resolveRoute(pluginId: string, route?: PluginTaskRoute, callId?: string, purpose?: 'switch'): Promise<PluginTaskRoute>;
   readModelGroupId?(taskId: string): string | undefined;
+  /** Whether the given smart route allows automatic switching when its current source becomes unavailable (defaults to true). */
+  isModelGroupAutoSwitchEnabled?(groupId: string): Promise<boolean> | boolean;
   resolveImProjectPermission?(pluginId: string, project: string): Promise<Omit<PluginTaskProject, 'route'>>;
   resolveImProject?(pluginId: string, project: string, selectedRoute?: PluginTaskRoute): Promise<PluginTaskProject>;
   /** `granted` is a valid user-confirmed looser permission for this task's conversation, if any. */
@@ -470,22 +478,22 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     return { route, permissionMode, grant, assertPermission };
   };
   const reconcile = async (row: PluginTaskReceipt): Promise<PluginTaskRun> => {
-    const run = JSON.parse(row.payload) as PluginTaskRun;
-    if (terminal(run)) return run;
+    const run = JSON.parse(row.payload) as StoredPluginTaskRun;
+    if (terminal(run)) return publicRun(run);
     const observed = await deps.inspect(run.taskId);
     return exclusive(async () => {
       // Native settlement/acceptance may have committed while inspection waited.
       // Re-read behind that same receipt queue, with uninstall ownership checked.
       const latest = await ownRun(row.pluginId, row.id);
-      const current = JSON.parse(latest.payload) as PluginTaskRun;
-      if (terminal(current) || latest.revision !== row.revision) return current;
+      const current = JSON.parse(latest.payload) as StoredPluginTaskRun;
+      if (terminal(current) || latest.revision !== row.revision) return publicRun(current);
       if (observed.pending.some((item) => queuedInputBelongsTo(item, (value) => ownsInput(current, value))))
-        return current;
-      if (isSameSessionExecution(observed.execution, current.execution)) return current;
+        return publicRun(current);
+      if (isSameSessionExecution(observed.execution, current.execution)) return publicRun(current);
       // Lack of a terminal is not success. Never replay an ambiguously dispatched input.
       current.status = 'reconciling';
       current.error = 'No matching live execution or pending input; inspect the task before sending a new request.';
-      return current;
+      return publicRun(current);
     });
   };
   /**
@@ -648,10 +656,11 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           if (request.imOverride !== undefined) override = await resolveImOverride(pluginId, request.imProject, project, request.imOverride);
         }
         assertRequestedPermission();
-        const route = override?.route ?? project?.route ?? await deps.resolveRoute(pluginId, request.route, request.callId);
-        // The conversation's own smart route: `route` is the source it picked just now. Creation
-        // binds the new task to the route, so the route can switch sources later, as in Cindy.
-        const requestedGroup = project ? request.imOverride?.route?.modelGroup : undefined;
+        const rawRoute = override?.route ?? project?.route ?? await deps.resolveRoute(pluginId, request.route, request.callId);
+        // Keep the concrete 6-field route on receipts/session creation, and attach the smart route id
+        // whether it came from this conversation's override or from the shared IM project itself.
+        const { modelGroup: resolvedGroup, ...route } = rawRoute;
+        const requestedGroup = project ? (request.imOverride?.route?.modelGroup ?? resolvedGroup) : undefined;
         const projectRoute = requestedGroup ? { ...route, modelGroup: requestedGroup } : route;
         deps.assertCurrent();
         deps.assertAuthorized(pluginId);
@@ -806,10 +815,20 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       const requestedGroup = request.imOverride?.route?.modelGroup;
       // Already running under this conversation's smart route: keep the source the route chose
       // for the task (including a later switch after a failure) instead of picking per message.
-      const selectedRoute = requestedGroup && initialModelGroupId === requestedGroup
+      // If that concrete source is now unavailable, `tasks.send` hands it off to pre-send smart
+      // routing (and if `setModel` needs to update permission below, we re-pick on ROUTE_UNAVAILABLE).
+      const keptOverrideGroup = Boolean(requestedGroup && initialModelGroupId === requestedGroup);
+      const selectedRoute = keptOverrideGroup
         ? { ...initial.resolvedConfig, modelGroup: requestedGroup }
         : request.imOverride?.route && await deps.resolveRoute(pluginId, request.imOverride.route, undefined, 'switch');
-      const selected = await deps.resolveImProject(pluginId, request.imProject, selectedRoute);
+      let selected = await deps.resolveImProject(pluginId, request.imProject, selectedRoute);
+      const projectSmartRoute = !request.imOverride?.route && selected.route.modelGroup && initialModelGroupId === selected.route.modelGroup
+        ? selected.route
+        : undefined;
+      if (projectSmartRoute) {
+        selected = { ...selected, route: { ...initial.resolvedConfig, modelGroup: projectSmartRoute.modelGroup } };
+      }
+      const keptSmartRouteGroup = keptOverrideGroup ? requestedGroup : projectSmartRoute?.modelGroup;
       const override = await resolveImOverride(pluginId, request.imProject, selected, request.imOverride);
       Object.assign(effective, { route: override.route, permissionMode: override.permissionMode });
       const assertUnchanged = async (allowArchived = false) => {
@@ -889,9 +908,34 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
             stagedProject = true;
           }
         });
-        const result = same ? { status: 'unchanged' } : await deps.setModel!(task.taskId, override.route,
-          async () => { await exclusive(assertUnchanged); }, task.permissionMode === override.permissionMode ? undefined : override.permissionMode,
-          override.route.modelGroup ? undefined : { detachModelGroup: true });
+        let result: { status: string };
+        if (same) {
+          result = { status: 'unchanged' };
+        } else {
+          const applyRoute = (targetRoute: PluginTaskRoute) => deps.setModel!(
+            task.taskId,
+            targetRoute,
+            async () => { await exclusive(assertUnchanged); },
+            task.permissionMode === override.permissionMode ? undefined : override.permissionMode,
+            targetRoute.modelGroup ? undefined : { detachModelGroup: true },
+          );
+          try {
+            result = await applyRoute(override.route);
+          } catch (error) {
+            if (!(error instanceof PluginTaskError && error.code === 'ROUTE_UNAVAILABLE') || !keptSmartRouteGroup) {
+              throw error;
+            }
+            const autoSwitch = deps.isModelGroupAutoSwitchEnabled
+              ? await deps.isModelGroupAutoSwitchEnabled(keptSmartRouteGroup)
+              : true;
+            if (!autoSwitch) throw error;
+            const replacement = keptOverrideGroup
+              ? await deps.resolveRoute(pluginId, request.imOverride!.route, undefined, 'switch')
+              : projectSmartRoute!;
+            effective.route = replacement;
+            result = await applyRoute(replacement);
+          }
+        }
         // Keep the previous grant when the runtime rejects the update.
         await recordProject();
         return { ...result, task: await exclusive(() => ownTask(pluginId, task.taskId)) };
@@ -1035,7 +1079,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           fingerprint,
         );
         if (previous)
-          return { run: JSON.parse(previous.payload) as PluginTaskRun, dispatch: false as const };
+          return { run: publicRun(JSON.parse(previous.payload) as StoredPluginTaskRun), dispatch: false as const };
         const assertPlanCurrent = capturePlanGuard(view.taskId);
         if (!isTaskPermissionAllowed(pluginId, view)) return fail('PERMISSION_DENIED', 'Task permission exceeds plugin dispatch policy');
         if (view.status !== 'active')
@@ -1048,20 +1092,50 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       // Remote directory I/O can wait for an offline source. Keep cancellation
       // and native settlement available, then re-read all authority under the
       // receipt lock before accepting this input or replaying a concurrent send.
-      await deps.resolveRoute(pluginId, admission.view.resolvedConfig);
+      const boundModelGroupId = deps.readModelGroupId?.(admission.view.taskId);
+      const isBoundAutoSwitchEnabled = async (groupId: string | undefined): Promise<boolean> => {
+        if (!groupId) return false;
+        return deps.isModelGroupAutoSwitchEnabled
+          ? Boolean(await deps.isModelGroupAutoSwitchEnabled(groupId))
+          : true;
+      };
+      let acceptedModelGroup: string | undefined;
+      try {
+        await deps.resolveRoute(pluginId, admission.view.resolvedConfig);
+        if (boundModelGroupId && (await isBoundAutoSwitchEnabled(boundModelGroupId))) {
+          acceptedModelGroup = boundModelGroupId;
+        }
+      } catch (error) {
+        if (!(error instanceof PluginTaskError && error.code === 'ROUTE_UNAVAILABLE') || !boundModelGroupId) {
+          throw error;
+        }
+        if (!(await isBoundAutoSwitchEnabled(boundModelGroupId))) throw error;
+        // Task is bound to an auto-switching smart route: verify the route currently has a healthy
+        // candidate so dispatch can enter `sendToSessionInternal` -> pre-send smart routing switch
+        // instead of rejecting on the stale concrete source.
+        await deps.resolveRoute(
+          pluginId,
+          { ...admission.view.resolvedConfig, modelGroup: boundModelGroupId },
+          undefined,
+          'switch',
+        );
+        acceptedModelGroup = boundModelGroupId;
+      }
       const prepared = await exclusive(async () => {
         const { view, fingerprint, assertPlanCurrent } = admission;
         await ownTask(pluginId, view.taskId);
         const previous = replay(
           await deps.store.find(pluginId, 'send', request.taskId, request.requestKey), fingerprint,
         );
-        if (previous) return { run: JSON.parse(previous.payload) as PluginTaskRun, dispatch: false as const };
+        if (previous) return { run: publicRun(JSON.parse(previous.payload) as StoredPluginTaskRun), dispatch: false as const };
         const current = await assertDispatch(pluginId, view.taskId, assertPlanCurrent);
         if (current.revision !== view.revision || hash(current.resolvedConfig) !== hash(view.resolvedConfig))
           return fail('REVISION_CONFLICT', 'Task configuration changed');
+        if (acceptedModelGroup && deps.readModelGroupId?.(view.taskId) !== acceptedModelGroup)
+          return fail('REVISION_CONFLICT', 'Task configuration changed');
         const runId = id();
         const invocationId = deps.prepareInvocation?.(pluginId, runId, request.invocationId, 'tasks.send', view.taskId);
-        const run: PluginTaskRun = {
+        const run: StoredPluginTaskRun = {
           runId,
           taskId: view.taskId,
           inputMessageId: `plugin-task:${runId}`,
@@ -1069,6 +1143,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           acceptedAt: now(),
           ...(invocationId ? { invocationId } : {}),
           acceptedConfig: view.resolvedConfig,
+          ...(acceptedModelGroup ? { acceptedModelGroup } : {}),
           usage: { status: 'unavailable', reason: 'Per-input usage has not been reconciled.' },
           ...(request.followUps === true ? { followUps: { tasks: 0 } } : {}),
         };
@@ -1116,7 +1191,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       }
       return exclusive(async () => {
         const row = await ownRun(pluginId, prepared.run.runId);
-        const run = JSON.parse(row.payload) as PluginTaskRun;
+        const run = JSON.parse(row.payload) as StoredPluginTaskRun;
         // A synchronous native terminal wins over a delayed dispatch response.
         if (failure && !terminal(run) && run.status === 'queued') {
           run.status = failure;
@@ -1126,7 +1201,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
               : 'Dispatch outcome is unknown; this request will not be replayed.';
           await save(row, run);
         }
-        return run;
+        return publicRun(run);
       });
     }, request.contextAttachments).catch(error => {
       const code = (error as { code?: unknown } | null)?.code;
@@ -1166,7 +1241,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     cancel: (pluginId: string, runId: string): Promise<PluginTaskRun> => completeOperation(async () => {
       const prepared = await exclusive(async () => {
         const row = await ownRun(pluginId, runId);
-        const run = JSON.parse(row.payload) as PluginTaskRun;
+        const run = JSON.parse(row.payload) as StoredPluginTaskRun;
         if (terminal(run)) return run;
         // The input is another task's word: the plugin did not send it and cannot withdraw it.
         if (run.followUpOf) return fail('INVALID_REQUEST', 'A follow-up run cannot be cancelled by the plugin');
@@ -1179,7 +1254,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         if (prepared.status === 'failed' && !prepared.execution && !prepared.followUpOf) {
           await deps.cancel(pluginId, prepared.taskId, [prepared.inputMessageId], undefined, 'withdraw-failed');
         }
-        return prepared;
+        return publicRun(prepared);
       }
       deps.assertAuthorized(pluginId);
       const outcome = await deps.cancel(
@@ -1190,12 +1265,12 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       );
       return exclusive(async () => {
         const row = await ownRun(pluginId, runId);
-        const run = JSON.parse(row.payload) as PluginTaskRun;
-        if (terminal(run)) return run;
+        const run = JSON.parse(row.payload) as StoredPluginTaskRun;
+        if (terminal(run)) return publicRun(run);
         run.status = outcome === 'stale' ? 'reconciling' : outcome;
         if (outcome === 'cancelled') run.completedAt = now();
         await save(row, run);
-        return run;
+        return publicRun(run);
       });
     }),
     /**
@@ -1261,7 +1336,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         const admissions = await exclusive(async () => {
           const prepared = [];
           for (const row of await deps.store.forSession(taskId)) {
-            const run = JSON.parse(row.payload) as PluginTaskRun;
+            const run = JSON.parse(row.payload) as StoredPluginTaskRun;
             if (!queuedInputBelongsTo(item, (clientId) => ownsInput(run, clientId))) continue;
             // Another task's word, which the plugin only follows: its checks never hold that word back.
             if (run.followUpOf) { followUps.push(row); continue; }
@@ -1278,24 +1353,45 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
             assertPlanCurrent();
             if (view.status !== 'active') return fail('TASK_BUSY', 'Archived tasks cannot accept input');
             if (!isTaskPermissionAllowed(row.pluginId, view)) return fail('PERMISSION_DENIED', 'Task permission exceeds plugin dispatch policy');
-            if (hash(view.resolvedConfig) !== hash(run.acceptedConfig))
-              return fail('ROUTE_UNAVAILABLE', 'Accepted route changed before dispatch');
-            prepared.push({ row, run, assertPlanCurrent });
+            const routeChanged = hash(view.resolvedConfig) !== hash(run.acceptedConfig);
+            let effectiveConfig = run.acceptedConfig;
+            let smartRouteSwitched = false;
+            if (routeChanged) {
+              const currentModelGroupId = deps.readModelGroupId?.(taskId);
+              if (!run.acceptedModelGroup || currentModelGroupId !== run.acceptedModelGroup) {
+                return fail('ROUTE_UNAVAILABLE', 'Accepted route changed before dispatch');
+              }
+              effectiveConfig = view.resolvedConfig;
+              smartRouteSwitched = true;
+            }
+            prepared.push({ row, run, assertPlanCurrent, effectiveConfig, smartRouteSwitched });
           }
           return prepared;
         });
-        for (const { row, run } of admissions) await deps.resolveRoute(row.pluginId, run.acceptedConfig);
+        for (const { row, run, effectiveConfig, smartRouteSwitched } of admissions) {
+          if (smartRouteSwitched && run.acceptedModelGroup) {
+            const allowed = deps.isModelGroupAutoSwitchEnabled
+              ? Boolean(await deps.isModelGroupAutoSwitchEnabled(run.acceptedModelGroup))
+              : true;
+            if (!allowed) fail('ROUTE_UNAVAILABLE', 'Accepted route changed before dispatch');
+          }
+          await deps.resolveRoute(row.pluginId, effectiveConfig);
+        }
         return exclusive(async () => {
           for (const admission of admissions) {
             const row = await ownRun(admission.row.pluginId, admission.row.id);
-            const run = JSON.parse(row.payload) as PluginTaskRun;
+            const run = JSON.parse(row.payload) as StoredPluginTaskRun;
             if (terminal(run) || run.status === 'stopping') return fail('REQUEST_EXPIRED', 'Input was already settled');
             const assertPlanCurrent = admission.assertPlanCurrent;
             const view = await assertDispatch(row.pluginId, taskId, assertPlanCurrent);
-            if (hash(view.resolvedConfig) !== hash(run.acceptedConfig)
-              || hash(run.acceptedConfig) !== hash(admission.run.acceptedConfig))
+            if (
+              hash(view.resolvedConfig) !== hash(admission.effectiveConfig)
+              || hash(run.acceptedConfig) !== hash(admission.run.acceptedConfig)
+              || (admission.smartRouteSwitched && deps.readModelGroupId?.(taskId) !== run.acceptedModelGroup)
+            )
               return fail('ROUTE_UNAVAILABLE', 'Accepted route changed before dispatch');
             assertPlanCurrent();
+            if (admission.smartRouteSwitched) run.acceptedConfig = admission.effectiveConfig;
             run.inputClientIds = [...new Set([...(run.inputClientIds ?? []), item.clientId])];
             run.execution = execution;
             run.status = 'running';

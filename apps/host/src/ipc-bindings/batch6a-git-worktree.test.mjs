@@ -67,7 +67,10 @@ test('local client reads Git and Worktree state over HTTP without writing', { ti
   fs.writeFileSync(path.join(worktreePath, 'README.md'), 'worktree\n');
   const meta = { sessionId: 'worktree-session', name: worktreeName, path: worktreePath, baseRepo: repo,
     branch: `cindy/${worktreeName}`, sourceBranch: 'main', createdAt: '2026-12-06T00:00:00.000Z' };
-  fs.writeFileSync(path.join(profile, 'worktrees.json'), JSON.stringify({ worktrees: { 'worktree-session': meta } }));
+  // Persisted multiboxWarnings must stay omitted from the locked v1 Host read channels.
+  fs.writeFileSync(path.join(profile, 'worktrees.json'), JSON.stringify({
+    worktrees: { 'worktree-session': { ...meta, multiboxWarnings: ['Unity Client/Library/ skipped'] } },
+  }));
   configureUserDataDir(profile);
   configureAppDataDir(path.join(root, 'app-data'));
 

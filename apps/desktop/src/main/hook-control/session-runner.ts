@@ -408,7 +408,7 @@ async function resolveNewSessionConfig(
   providerSnapshot?: ProviderView[],
   sharedProject = false,
   options?: { dryRun?: boolean },
-): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroupStart?: string }> {
+): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroup?: string; modelGroupStart?: string }> {
   const inputs = hookDefaultInputs(overrides, sourceIm, workspaceCtx, sharedProject);
   const fingerprint = hookDefaultsFingerprint(inputs);
   let providers: ProviderView[] | null = null;
@@ -465,6 +465,7 @@ async function resolveNewSessionConfig(
           ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
           permissionMode,
           fingerprint,
+          modelGroup: activeModelGroupId,
           ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
         };
       }
@@ -508,6 +509,7 @@ async function resolveNewSessionConfig(
         ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
         permissionMode,
         fingerprint,
+        modelGroup: activeModelGroupId,
         ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
       };
     }
