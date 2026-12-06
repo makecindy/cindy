@@ -38,7 +38,6 @@ import {
   isHostModelGroupTaskMissing,
   cachedHostModelGroups,
   cachedHostModelGroupsPayload,
-  confirmMissingHostModelGroup,
   hostModelGroupHint,
   markHostModelGroupsStale,
   parseHostModelGroupResult,
@@ -46,6 +45,7 @@ import {
   parseHostModelGroupSwitchOffer,
   pendingMergedRouteEffort,
   readHostModelGroups,
+  watchMissingHostModelGroup,
   resetHostModelGroupsCacheForTests,
   resolveHostModelGroup,
 } from '@/session/hostModelGroups';
@@ -109,27 +109,32 @@ describe('the host computer\'s model groups over device-link', () => {
     }
   });
 
-  it('confirms absence only after a new valid catalog, not a cached miss or a failed refresh', async () => {
+  it.each([true, false])('continues to watch for a valid catalog after failed refreshes (route present: %s)', async (present) => {
     setMobileAuthOwner('account-a');
     const listModelGroups = vi.fn()
       .mockResolvedValueOnce({ routes: [] })
       .mockRejectedValueOnce(new Error('disconnected'))
       .mockResolvedValueOnce({ unexpected: true })
-      .mockResolvedValueOnce({ routes: [{ id: 'new-route', name: 'New Route' }] })
-      .mockResolvedValue({ routes: [] });
+      .mockResolvedValue({ routes: present ? [{ id: 'new-route', name: 'New Route' }] : [] });
     const maker = { listModelGroups };
     const deviceId = 'desk';
-    const confirm = () => confirmMissingHostModelGroup(deviceId, maker, 'new-route', () => true);
+    const read = () => readHostModelGroups(deviceId, maker);
+    const onMissing = vi.fn();
     try {
-      expect(await readHostModelGroups(deviceId, maker)).toBe(true);
-      expect(await confirm()).toBe(false);
-      expect(await confirm()).toBe(false);
-      expect(await confirm()).toBe(false);
-      expect(cachedHostModelGroups(deviceId)?.[0]?.id).toBe('new-route');
+      expect(await read()).toBe(true);
+      const stop = watchMissingHostModelGroup(deviceId, maker, 'new-route', () => true, onMissing);
+      expect(await read()).toBe(false);
+      expect(await read()).toBe(false);
+      expect(listModelGroups).toHaveBeenCalledTimes(3);
+      expect(onMissing).not.toHaveBeenCalled();
       markHostModelGroupsStale(deviceId);
-      await readHostModelGroups(deviceId, maker);
-      expect(await confirm()).toBe(true);
-      expect(listModelGroups).toHaveBeenCalledTimes(6);
+      expect(await read()).toBe(true);
+      expect(onMissing).toHaveBeenCalledTimes(present ? 0 : 1);
+      stop();
+      markHostModelGroupsStale(deviceId);
+      await read();
+      expect(onMissing).toHaveBeenCalledTimes(present ? 0 : 1);
+      expect(listModelGroups).toHaveBeenCalledTimes(5);
     } finally {
       resetHostModelGroupsCacheForTests();
       authOwnerTesting.reset();

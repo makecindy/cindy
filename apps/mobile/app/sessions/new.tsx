@@ -452,12 +452,12 @@ import {
   applyHostModelGroupRoute,
   buildDraftModelGroupQuickEffort,
   buildHostModelGroupRouteNote,
-  confirmMissingHostModelGroup,
   hostModelGroupRowEffort,
   hostModelGroupUnavailableText,
   resolveHostModelGroup,
   useHostModelGroupPickerOptions,
   useHostModelGroupsState,
+  watchMissingHostModelGroup,
 } from '@/session/hostModelGroups';
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
 import {
@@ -3142,19 +3142,16 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const possiblyMissingModelGroupId = hostModelGroups !== null ? pendingModelGroupChoice?.id : undefined;
   useEffect(() => {
     if (!possiblyMissingModelGroupId || !selectedDeviceId || deviceLinkStatus !== 'online') return;
-    let cancelled = false;
-    const wanted = () => !cancelled && isMobileAuthOwnerCurrent(outboxOwner)
+    const wanted = () => isMobileAuthOwnerCurrent(outboxOwner)
       && selectedDeviceRef.current === selectedDeviceId
       && modelGroupChoiceRef.current?.controlledDeviceId === selectedDeviceId
       && modelGroupChoiceRef.current.id === possiblyMissingModelGroupId;
-    void confirmMissingHostModelGroup(selectedDeviceId, maker, possiblyMissingModelGroupId, wanted).then((missing) => {
-      if (!missing || !wanted()) return;
+    return watchMissingHostModelGroup(selectedDeviceId, maker, possiblyMissingModelGroupId, wanted, () => {
       setModelGroupChoice(null);
       if (newSessionPreferencesRef.current?.modelGroupByDevice?.[selectedDeviceId]?.id === possiblyMissingModelGroupId) {
         persistModelPreferences({ modelGroupForDevice: { deviceId: selectedDeviceId, selection: null } });
       }
     });
-    return () => { cancelled = true; };
   }, [possiblyMissingModelGroupId, selectedDeviceId, deviceLinkStatus, outboxOwner, maker, persistModelPreferences]);
 
   // 自定义路由列表返回后同步已恢复/已选路由的展示名；
@@ -5641,7 +5638,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   : isSourceRouteAtSend && draftEffortAtSend ? { effort: draftEffortAtSend } : {}),
                 ...(isSourceRouteAtSend && !baseDraft.pluginEngine && baseDraft.fastMode ? { fastMode: baseDraft.fastMode } : {}),
               }, undefined, undefined, isSourceRouteAtSend ? undefined : { throwOnError: true });
-              if (!isCurrentOwner() || !ensureDeviceAlive()) return null;
+              if (!isCurrentOwner() || !ensureDeviceAlive()) return 'cancelled';
               if (!modelGroupResult) return null;
               const routedDraft = applyHostModelGroupRoute(baseDraft, modelGroupResult);
               if (modelGroupResult.outcome !== 'routed' && !routedDraft.pluginEngine && !routedDraft.model.trim()) {

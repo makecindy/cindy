@@ -2209,6 +2209,25 @@ describe('newSessionCreation pipeline', () => {
       ]);
     });
 
+    it('quietly drops the optimistic task when route resolution was cancelled', async () => {
+      const maker = makeMaker();
+      const confirmUnauthenticated = vi.fn(async () => ({ unauthenticated: false, fresh: null }));
+      const resolveModelRoute = vi.fn(async () => 'cancelled' as const);
+      const sessionId = 'cancelled-route';
+      startNewSessionCreation(makeParams(sessionId, maker, {
+        draft: { ...DRAFT, model: '', modelGroup: { id: 'daily' } },
+        confirmUnauthenticated,
+        resolveModelRoute,
+      }));
+      await flushPipeline();
+
+      expect(resolveModelRoute).toHaveBeenCalledOnce();
+      expect(confirmUnauthenticated).not.toHaveBeenCalled();
+      expect(maker.createSession).not.toHaveBeenCalled();
+      expect(getNewSessionCreationTask(sessionId)).toBeNull();
+      expect(remoteSessionStore.getSessions().some(session => session.id === sessionId)).toBe(false);
+    });
+
     it.each([true, false])('retries transient route resolution (explicit custom route: %s)', async (explicitCustomRoute) => {
       let failCreateOnce = !explicitCustomRoute;
       let routeCalls = 0;

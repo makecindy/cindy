@@ -151,15 +151,24 @@ export function readHostModelGroups(deviceId: string, maker: ModelGroupsTranspor
   return run;
 }
 
-export async function confirmMissingHostModelGroup(
-  deviceId: string, maker: ModelGroupsTransport, groupId: string, wanted: () => boolean,
-): Promise<boolean> {
+export function watchMissingHostModelGroup(
+  deviceId: string, maker: ModelGroupsTransport, groupId: string, wanted: () => boolean, onMissing: () => void,
+): () => void {
   const entry = cachedEntry(deviceId);
-  if (!wanted() || !entry?.payload || entry.payload.groups.some(group => group.id === groupId)) return false;
+  if (!wanted() || !entry?.payload || entry.payload.groups.some(group => group.id === groupId)) return () => {};
+  const current = () => entry.readers.has(notify) && cachedEntry(deviceId) === entry && wanted();
+  const notify = () => {
+    if (!current() || !entry.payload) return;
+    stop();
+    if (!entry.payload.groups.some(group => group.id === groupId)) onMissing();
+  };
+  const stop = () => { entry.readers.delete(notify); };
+  entry.readers.set(notify, maker);
   markStale(entry);
-  const refreshed = await readHostModelGroups(deviceId, maker, wanted);
-  return refreshed && wanted() && cachedEntry(deviceId) === entry && entry.readAt !== null
-    && !!entry.payload && !entry.payload.groups.some(group => group.id === groupId);
+  void readHostModelGroups(deviceId, maker, current).then((read) => {
+    if (!read && current()) return readHostModelGroups(deviceId, maker, current);
+  });
+  return stop;
 }
 
 type HostModelGroupsState = Pick<CacheEntry, 'payload' | 'unsupported'>;
