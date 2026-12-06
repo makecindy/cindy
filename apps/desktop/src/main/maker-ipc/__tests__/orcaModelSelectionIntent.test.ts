@@ -25,6 +25,7 @@ let archivedAdmission = '';
 let terminalGuard = '';
 let stageAxisAdapter = '';
 let scheduledAxisAdapter = '';
+let agentRouteSelectionLandedAdapter = '';
 function visit(node: ts.Node) {
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'acquirePendingAgentSwitchForDirectSend' && node.body) {
     directSendEntry = node.getText(source).replace(/^export /, '');
@@ -58,6 +59,7 @@ function visit(node: ts.Node) {
       confirmationChecks.push(node.initializer.getText(source));
     }
     if (node.name.getText(source) === 'selectSameAgentModel') applySelectionAdapter = node.initializer.getText(source);
+    if (node.name.getText(source) === 'onAgentRouteSelectionLanded') agentRouteSelectionLandedAdapter = node.initializer.getText(source);
   }
   if (ts.isIfStatement(node) && node.expression.getText(source).includes('!internalOptions.applyingUserSelectionOnSend')
     && node.thenStatement.getText(source).includes('pendingUntilSend: true')) {
@@ -243,7 +245,7 @@ describe('complete selection commit boundaries', () => {
     const sessionId = 'agent-with-scheduled-baseline';
     const pending = createPendingAgentSwitchRegistry();
     const intent: PendingAgentSwitchIntent = {
-      runtimeSource: 'agent', targetAgentKind: 'claude-code', model: 'agent-model', providerId: 'agent-provider',
+      runtimeSource: 'agent', sameAgentSelection: true, targetAgentKind: 'pi', model: 'agent-model', providerId: 'agent-provider',
     };
     pending.set(sessionId, intent);
     let baseline: string | null = JSON.stringify({
@@ -277,30 +279,27 @@ describe('complete selection commit boundaries', () => {
     let liveProfile: ScheduledModelSelection = {
       agentKind: 'pi', model: 'scheduled-model', providerId: 'scheduled-provider', effort: null, fastMode: false,
     };
-    const applyPending = vi.fn(async (_deps: unknown, id: string) => {
-      consumed = pending.get(id);
-      if (!consumed) return;
-      await applyScheduledModelSelection({
-        agentKind: consumed.targetAgentKind, model: consumed.model!, providerId: consumed.providerId ?? null,
-        effort: consumed.effort ?? null, fastMode: consumed.fastMode ?? false,
-      }, {
-        getTarget: async () => ({ agentKind: liveProfile.agentKind, status: 'active' }),
-        isBusy: () => false,
-        resolveSelection: async value => value,
-        switchHarness: async target => {
-          liveProfile = { ...liveProfile, agentKind: target.agentKind };
-          pending.clear(id);
-          baseline = null; // landed Agent route clears the scheduled restore baseline
-          return { engineReady: true };
-        },
-        applyModel: async (_id, selection) => { liveProfile = selection; },
-      });
+    const updateScheduledPreference = vi.fn(async () => { baseline = null; return true; });
+    const onAgentRouteSelectionLanded = compile(agentRouteSelectionLandedAdapter, {
+      updateScheduledPreference, markImSessionManualRouteOverride: vi.fn(),
+    }) as (id: string) => Promise<void>;
+    const selectSameAgentModel = vi.fn(async (id: string, selection: PendingAgentSwitchIntent) => {
+      liveProfile = {
+        ...liveProfile, agentKind: selection.targetAgentKind, model: selection.model!,
+        providerId: selection.providerId ?? null,
+      };
+      await onAgentRouteSelectionLanded(id);
+      return { deferred: false };
     });
+    const agentSwitchDeps = {
+      pendingSwitches: pending, getLiveSession: () => undefined, selectSameAgentModel,
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
     const adapter = compile(directSendAdapter, {
       takeOverLocalAgentVisibleSession, acquireSendToSessionLock, scheduledModelScope: scope,
       agentSwitchPending: pending, isUserPendingAgentSwitchIntent,
       restoreArchivedSessionForSend: vi.fn(), reconcileBotModelRoute: vi.fn(async () => {}),
-      applyPendingAgentSwitchIfIdle: applyPending, agentSwitchDeps: {},
+      applyPendingAgentSwitchIfIdle, agentSwitchDeps,
       replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
       contextOverflowRolloverHolder: null,
     });
@@ -308,9 +307,10 @@ describe('complete selection commit boundaries', () => {
     const lease = await directSend(sessionId);
     try {
       expect(restoreBaseline).not.toHaveBeenCalled();
-      expect(consumed).toEqual(intent);
       expect(pending.get(sessionId)).toBeUndefined();
-      expect(liveProfile).toMatchObject({ agentKind: 'claude-code', model: 'agent-model', providerId: 'agent-provider' });
+      expect(selectSameAgentModel).toHaveBeenCalledOnce();
+      expect(liveProfile).toMatchObject({ agentKind: 'pi', model: 'agent-model', providerId: 'agent-provider' });
+      expect(updateScheduledPreference).toHaveBeenCalledWith(sessionId, null);
       expect(baseline).toBeNull(); // Successful Agent selection retires the stale scheduled restore record.
     } finally {
       if (typeof lease === 'function') lease();
