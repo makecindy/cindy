@@ -76,7 +76,7 @@ export interface SourceMarketSourceFact {
 export interface SourceMcpFact {
   id: string;
   name: string;
-  transport: 'http' | 'sse';
+  transport: 'http' | 'sse' | 'stdio';
   url: string;
   headers: Record<string, string>;
   hasToken: boolean;
@@ -142,8 +142,10 @@ export async function collectSetupSnapshot(deps: SetupSnapshotSourceDeps): Promi
   const skills = await guard('skills', [] as SetupSnapshotSkill[], () => deps.readSkills());
   const mcpServers = await guard('mcpServers', [] as SetupSnapshotMcpServer[], async () =>
     (await deps.readMcpServers())
-      .slice(0, SETUP_SNAPSHOT_LIMITS.mcpServers)
-      .flatMap((server) => projectMcpServer(server) ?? []),
+      // Project first: a stdio command or a credential-only row stays on this computer, so it
+      // must not consume the portability budget ahead of a remote server that can migrate.
+      .flatMap((server) => projectMcpServer(server) ?? [])
+      .slice(0, SETUP_SNAPSHOT_LIMITS.mcpServers),
   );
   const providers = await guard('providers', [] as SetupSnapshotProvider[], async () =>
     (await deps.readProviders())
@@ -305,6 +307,8 @@ export function projectMarketSources(sources: SourceMarketSourceFact[]): SetupSn
  * had any of them is marked as needing its credentials entered again on the other computer.
  */
 function projectMcpServer(server: SourceMcpFact): SetupSnapshotMcpServer | null {
+  // Commands belong to their owning computer; never copy executable configuration.
+  if (server.transport === 'stdio') return null;
   try {
     new URL(server.url);
   } catch {
