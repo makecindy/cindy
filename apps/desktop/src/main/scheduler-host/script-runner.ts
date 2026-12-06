@@ -14,8 +14,10 @@ import type {
   Scheduler,
   ScriptCapability,
 } from '@cindy/maker-scheduler';
+import { TASK_MOVING_DEFER_REASON } from '@cindy/maker-scheduler';
 
 import { sessions } from '../localDb/schema';
+import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration/moveFence';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
@@ -149,6 +151,18 @@ function isSameOrChildPath(candidate: string, root: string): boolean {
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
+/**
+ * A bound task moving (or moved) to another computer: until the move settles its automations, none
+ * may act on the copy left here, whichever launcher owns the profile. Asked again before each step.
+ */
+function taskMoveOutcome(schedule: Schedule): FireResult | null {
+  const moved = schedule.targetSessionId ? readTaskMoveStateSafely(schedule.targetSessionId) : null;
+  if (!moved) return null;
+  return moved.state === 'moving'
+    ? { sessionId: '', deferred: true, deferReason: TASK_MOVING_DEFER_REASON }
+    : { sessionId: '', skipped: true, resultText: taskMoveInputMessage(moved) };
+}
+
 export class ScriptScheduleRunner {
   constructor(
     private readonly deps: ScriptScheduleRunnerDeps,
@@ -241,13 +255,18 @@ export class ScriptScheduleRunner {
     }
 
     if (schedule.targetSessionId) {
-      const retired = await this.retireUnavailableOwner(schedule, ctx, true);
+      const moved = taskMoveOutcome(schedule);
+      // A moved copy is never restored, but a deleted one still retires its automation.
+      const retired = await this.retireUnavailableOwner(schedule, ctx, !moved);
       if (retired) return retired;
+      if (moved) return moved;
     }
 
     if ((ctx.confirmDispatch && !await ctx.confirmDispatch()) || ctx.canDispatch?.() === false) {
       return skippedInvalidatedProjectFire(schedule, ctx, '') ?? { sessionId: '', deferred: true };
     }
+    const movedBeforeHook = taskMoveOutcome(schedule);
+    if (movedBeforeHook) return movedBeforeHook;
     if (schedule.preRunHook?.command?.trim()) {
       const effectiveHookCommand = this.deps.resolvePluginSkillProjection
         ? remapMissingPluginSkillProjection(schedule.preRunHook.command, this.deps.resolvePluginSkillProjection())
@@ -319,6 +338,10 @@ export class ScriptScheduleRunner {
     if ((ctx.confirmDispatch && !await ctx.confirmDispatch()) || ctx.canDispatch?.() === false) {
       return skippedInvalidatedProjectFire(schedule, ctx, '') ?? { sessionId: '', deferred: true };
     }
+    // A bound task that started moving must not be handed to the resident executor
+    // either: the events belong to wherever the task lands, not to this computer.
+    const movedBeforeSpawn = taskMoveOutcome(schedule);
+    if (movedBeforeSpawn) return movedBeforeSpawn;
     // 持续运行：不再为每次触发起进程，事件交给常驻执行体（spec「触发是投递」）。
     if (schedule.lifecycle === 'resident') {
       const supervisor = this.deps.residentSupervisor;

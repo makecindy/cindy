@@ -13,7 +13,8 @@ import {
 } from "./mobileDebugFiles";
 import { getMobileMarkdownRenderMetrics } from "../session/mobileMarkdownRenderMetrics";
 import { getMobileMessageWebViewMetrics } from "../session/mobileMessageWebViewMetrics";
-import { recordLoopLag, recordUiThreadLag, setJankMetricsEnabled, takeJankMetrics, takeSyncWorkMetrics } from "./jankMetrics";
+import { recordLoopLag, recordUiThreadLag, setJankMetricsEnabled, setRuntimeHealthSource, takeJankMetrics, takeSyncWorkMetrics } from "./jankMetrics";
+import { readRuntimeHealthMetrics } from "./runtimeHealth";
 import { createUiThreadProbe, createWorkletUiPing, UI_THREAD_STALL_MS } from "./uiThreadProbe";
 import {
   MAX_DIAGNOSTIC_EVENTS,
@@ -380,12 +381,14 @@ export function startLocalDiagnostics(): () => void {
   const syncProbe = () => {
     setJankMetricsEnabled(enabled && !stopped);
     if (!enabled || stopped) {
+      setRuntimeHealthSource(null);
       if (timer !== undefined) clearInterval(timer);
       timer = undefined;
       if (loopTimer !== undefined) clearInterval(loopTimer);
       loopTimer = undefined;
       uiProbe = null;
     } else if (timer === undefined) {
+      setRuntimeHealthSource(readRuntimeHealthMetrics);
       lastTick = performance.now();
       lastWallTick = Date.now();
       lastRenderSnapshot = undefined;

@@ -15,6 +15,12 @@ import { seedBotGroupReadState } from './botReadState';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { discardDraftTree } from '@/lib/composerDraftStore';
 import { botGroupAttachmentScope } from './botGroupAttachments';
+import {
+  isNonRetryableChatAuthErrorCode,
+  isRecoverableOnAuthStateChange,
+  isSameOwnerAuthenticatedState,
+  nonRetryableChatAuthErrorCode,
+} from './chatError';
 
 import {
   getDataOwnerGeneration,
@@ -51,6 +57,8 @@ let pushTimer: ReturnType<typeof setTimeout> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let retryDeadline = 0;
 let readFailures = 0;
+let retryHaltedAuthCode: string | null = null;
+let authRecoveryEpoch = 0;
 let syncUsers = 0;
 let hydratedOwner = '';
 let restorePromise: Promise<readonly BotGroupSummary[]> | null = null;
@@ -59,6 +67,7 @@ let listReadVersion = 0;
 /** Pushes within this window collapse into one list read. */
 const PUSH_REFRESH_DELAY_MS = 300;
 let unsubscribePush: (() => void) | null = null;
+let unsubscribeAuth: (() => void) | null = null;
 const listeners = new Set<() => void>();
 const removalListeners = new Set<(groupId: string) => void>();
 
@@ -86,6 +95,8 @@ function ensureOwner(): void {
   cancelRetryRefresh();
   retryDeadline = 0;
   readFailures = 0;
+  retryHaltedAuthCode = null;
+  authRecoveryEpoch = 0;
   restorePromise = null;
   restoredGroups = [];
   snapshot = EMPTY_SNAPSHOT;
@@ -265,15 +276,33 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
   cancelRetryRefresh();
   const requestOwner = owner;
   const requestGeneration = generation;
+  const requestAuthRecovery = authRecoveryEpoch;
   const isCurrent = () =>
     requestGeneration === generation && isDataOwnerGenerationCurrent(requestOwner);
+  const handleReadFailure = (nonRetryableAuthCode: string | undefined, retryAt?: number) => {
+    if (nonRetryableAuthCode) {
+      cancelRetryRefresh();
+      retryDeadline = 0;
+      readFailures = 0;
+      if (syncUsers > 0 && isRecoverableOnAuthStateChange(nonRetryableAuthCode) && authRecoveryEpoch !== requestAuthRecovery) {
+        // Cloud auth recovered while this request was in flight; schedule one immediate follow-up read.
+        retryHaltedAuthCode = null;
+        pendingRefresh = 'explicit';
+      } else {
+        retryHaltedAuthCode = nonRetryableAuthCode;
+      }
+      return;
+    }
+    retryHaltedAuthCode = null;
+    scheduleRetryRefresh(retryAt);
+  };
   const request = (async () => {
     try {
       // Every change kind re-reads the list, including 'plan' (open-plan status in the row).
       const result = await api.listBotGroups();
       if (!isCurrent()) return;
-      if (result.ok) { readFailures = 0; retryDeadline = 0; listReadVersion++; }
-      else scheduleRetryRefresh(result.retryAt);
+      if (result.ok) { readFailures = 0; retryDeadline = 0; retryHaltedAuthCode = null; listReadVersion++; }
+      else handleReadFailure(isNonRetryableChatAuthErrorCode(result.errorCode) ? result.errorCode : undefined, result.retryAt);
       let nextGroups = result.ok ? visibleGroups(result.groups) : [];
       if (result.ok) {
         const needsPersistedMembers = nextGroups.some(group => (group.archived || group.dissolvedAt) && group.members.length === 0);
@@ -304,9 +333,9 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
       if (!result.ok && snapshot.loaded) return;
       applySnapshot(result.ok ? { groups: nextGroups, loaded: true } : { ...snapshot, loaded: true });
       if (result.ok) persistList();
-    } catch {
+    } catch (error) {
       if (isCurrent()) {
-        scheduleRetryRefresh();
+        handleReadFailure(nonRetryableChatAuthErrorCode(error));
         if (!snapshot.loaded) applySnapshot({ ...snapshot, loaded: true });
       }
     }
@@ -357,6 +386,19 @@ export function startBotGroupSync(): () => void {
         schedulePushRefresh();
       });
     }
+    if (typeof window !== 'undefined' && typeof window.electronAPI?.onAuthStateChange === 'function') {
+      unsubscribeAuth = window.electronAPI.onAuthStateChange((state) => {
+        ensureOwner();
+        if (!isSameOwnerAuthenticatedState(state, owner)) return;
+        if (isRecoverableOnAuthStateChange(retryHaltedAuthCode)) {
+          retryHaltedAuthCode = null;
+          authRecoveryEpoch += 1;
+          refreshBotGroups();
+        } else if (inFlight) {
+          authRecoveryEpoch += 1;
+        }
+      });
+    }
   }
   refreshBotGroups();
   return () => {
@@ -364,9 +406,13 @@ export function startBotGroupSync(): () => void {
     if (syncUsers === 0) {
       unsubscribePush?.();
       unsubscribePush = null;
+      unsubscribeAuth?.();
+      unsubscribeAuth = null;
       cancelPushRefresh();
       cancelRetryRefresh();
       readFailures = 0;
+      retryHaltedAuthCode = null;
+      authRecoveryEpoch = 0;
     }
   };
 }
@@ -454,6 +500,8 @@ export function resetBotGroupStoreForTests(): void {
   hydratedOwner = ''; listReadVersion++;
   unsubscribePush?.();
   unsubscribePush = null;
+  unsubscribeAuth?.();
+  unsubscribeAuth = null;
   syncUsers = 0;
   generation += 1;
   inFlight = null;
@@ -462,6 +510,8 @@ export function resetBotGroupStoreForTests(): void {
   cancelRetryRefresh();
   retryDeadline = 0;
   readFailures = 0;
+  retryHaltedAuthCode = null;
+  authRecoveryEpoch = 0;
   restorePromise = null;
   restoredGroups = [];
   owner = getDataOwnerGeneration();

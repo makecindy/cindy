@@ -8,21 +8,21 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import {
-  __resetDeviceIconStoreForTests,
-  recordKnownCloudDeviceIds,
-  setDeviceCustomIcon,
-} from '@/features/remote-device/deviceIconStore';
 import { TaskMoveSubmenu, moveRemoteTaskProject } from '../TaskMoveSubmenu';
 const h = vi.hoisted(() => ({
   request: vi.fn(),
   invoke: vi.fn(),
   merge: vi.fn(),
-  destination: vi.fn(),
   browse: vi.fn(),
   list: vi.fn(),
+  elsewhere: vi.fn(),
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, options?: { name?: string }) =>
+      key === 'taskMove.toComputer' ? `to:${options?.name}` : key,
+  }),
+}));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/features/device-link/remoteProjectsStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/features/device-link/remoteProjectsStore')>();
@@ -85,11 +85,8 @@ beforeEach(() => {
     },
   });
 });
-afterEach(() => {
-  cleanup();
-  __resetDeviceIconStoreForTests();
-});
-async function mount(task = session) {
+afterEach(cleanup);
+async function mount(task = session, onContinueElsewhere?: (deviceId: string) => void) {
   render(
     <DropdownMenu defaultOpen>
       <DropdownMenuTrigger>More</DropdownMenuTrigger>
@@ -98,8 +95,8 @@ async function mount(task = session) {
           session={task}
           disabled={false}
           localProjects={null}
-          onMigration={h.destination}
           onBrowseRemote={h.browse}
+          onContinueElsewhere={onContinueElsewhere}
         />
       </DropdownMenuContent>
     </DropdownMenu>,
@@ -142,31 +139,34 @@ it('disables explicit membership rather than the execution directory', async () 
   expect(screen.getByRole('menuitem', { name: /another/ }).getAttribute('aria-disabled')).toBeNull();
 });
 
-it('opens the source folder picker and hides offline devices', async () => {
+it('opens the source folder picker and lists no other computers (they move through the dialog)', async () => {
   await mount();
-  expect(screen.queryByRole('menuitem', { name: 'A' })).toBeNull();
-  expect(screen.queryByRole('menuitem', { name: /offline/ })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: 'B' })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: 'localsettings.devices.thisDevice' })).toBeNull();
   fireEvent.click(
     screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.browseProjectFolder' }),
   );
   expect(h.browse).toHaveBeenCalledOnce();
   expect(h.request).not.toHaveBeenCalled();
 });
-it('selects a computer project directly and supports moving back to the controller', async () => {
-  await mount();
-  fireEvent.keyDown(screen.getByRole('menuitem', { name: 'localsettings.devices.thisDevice' }), {
-    key: 'ArrowRight',
-  });
-  fireEvent.click(await screen.findByRole('menuitem', { name: /project\/destination\/project/ }));
-  expect(h.request).toHaveBeenCalledWith(null, { action: 'caps' });
-  expect(h.destination).toHaveBeenCalledWith({
-    deviceId: 'local',
-    deviceName: 'local',
-    isSelf: true,
-    project: '/destination/project',
-  });
-  expect(h.request.mock.calls.some(([, command]) => command.action === 'start')).toBe(false);
+it('lists the other computers under Move and opens the move dialog for the one picked', async () => {
+  await mount(session, h.elsewhere);
+  // The task is on A: the other computers, this one included; offline ones say so.
+  await screen.findByRole('menuitem', { name: /to:B/ });
+  expect(screen.queryByRole('menuitem', { name: /to:A/ })).toBeNull();
+  expect(screen.getByText('taskMove.otherComputers')).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: /to:local/ }).textContent).toContain(
+    'settings.devices.thisDevice',
+  );
+  const offline = screen.getByRole('menuitem', { name: /to:offline/ });
+  expect(offline.getAttribute('aria-disabled')).toBe('true');
+  expect(offline.textContent).toContain('taskMove.offline');
+  fireEvent.click(screen.getByRole('menuitem', { name: /to:B/ }));
+  expect(h.elsewhere).toHaveBeenCalledExactlyOnceWith('B');
+  // Picking a computer only opens the dialog; nothing moves yet.
+  expect(h.request).not.toHaveBeenCalledWith('A', expect.objectContaining({ action: 'start' }));
 });
+
 it('does not merge a move response into a different account', async () => {
   h.request.mockImplementationOnce(async () => {
     setDataOwnerGeneration('different-owner');
@@ -175,143 +175,4 @@ it('does not merge a move response into a different account', async () => {
   await moveRemoteTaskProject(session, null);
   expect(h.invoke).not.toHaveBeenCalled();
   expect(h.merge).not.toHaveBeenCalled();
-});
-
-it.each(['bot'] as const)(
-  'hides cross-computer migration for a %s task',
-  async (source) => {
-    await mount({ ...session, source });
-    expect(screen.queryByText('taskMove.otherComputers')).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: 'B' })).toBeNull();
-    expect(h.destination).not.toHaveBeenCalled();
-  },
-);
-
-it('keeps project moves but hides cross-computer copies when the agent runs on another computer', async () => {
-  await mount({ ...session, agentDeviceId: 'C' });
-  expect(screen.getByRole('menuitem', { name: /another/ })).toBeTruthy();
-  expect(screen.queryByText('taskMove.otherComputers')).toBeNull();
-  expect(screen.queryByRole('menuitem', { name: 'B' })).toBeNull();
-});
-
-it.each(['desktop', 'shared', 'feishu'] as const)(
-  'keeps cross-computer migration for a %s task',
-  async (source) => {
-    await mount({ ...session, source });
-    expect(screen.getByRole('menuitem', { name: 'B' })).toBeTruthy();
-  },
-);
-
-it('explains missing migration support without offering a misleading load retry', async () => {
-  h.request.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] MIGRATION_UNSUPPORTED'));
-  await mount();
-  fireEvent.keyDown(screen.getByRole('menuitem', { name: 'B' }), { key: 'ArrowRight' });
-  expect(await screen.findByText('taskMove.upgradeComputer')).toBeTruthy();
-  expect(screen.queryByRole('menuitem', { name: 'taskMove.retry' })).toBeNull();
-  expect(screen.queryByRole('menuitem', { name: 'taskMigration.newProject' })).toBeNull();
-});
-it('keeps transient connection failures retryable without claiming an old version', async () => {
-  h.request.mockRejectedValueOnce(new Error('MIGRATION_FAILED'));
-  await mount();
-  fireEvent.keyDown(screen.getByRole('menuitem', { name: 'B' }), { key: 'ArrowRight' });
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'taskMove.retry' }));
-  expect(await screen.findByRole('menuitem', { name: 'taskMigration.newProject' })).toBeTruthy();
-  expect(screen.queryByText('taskMove.upgradeComputer')).toBeNull();
-});
-
-it.each([false, true])(
-  'shows other computers for a lead and requires team migration support: %s',
-  async (supported) => {
-    h.request.mockResolvedValue({
-      supported: true,
-      deviceId: 'B',
-      projects: [],
-      ...(supported ? { teamMigration: true } : {}),
-    });
-    await mount({ ...session, orcaRole: 'lead' });
-    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'B' }), { key: 'ArrowRight' });
-    if (supported)
-      expect(
-        await screen.findByRole('menuitem', { name: 'taskMigration.newProject' }),
-      ).toBeTruthy();
-    else expect(await screen.findByText('taskMove.upgradeComputer')).toBeTruthy();
-  },
-);
-
-it.each([
-  ['dialogue', 'taskMigration.dialogue'],
-  ['project', 'taskMigration.newProject'],
-] as const)('labels the no-project copy of a %s task as %s', async (workspaceKind, label) => {
-  await mount({ ...session, workspaceKind });
-  fireEvent.keyDown(screen.getByRole('menuitem', { name: 'B' }), { key: 'ArrowRight' });
-  fireEvent.click(await screen.findByRole('menuitem', { name: label }));
-  expect(h.destination).toHaveBeenCalledWith({
-    deviceId: 'B',
-    deviceName: 'B',
-    isSelf: false,
-    project: null,
-  });
-});
-
-it('renders each target computer with its own device icon instead of a generic Monitor icon', async () => {
-  h.list.mockResolvedValue({
-    devices: [
-      {
-        deviceId: 'A',
-        name: 'Source Mac',
-        online: true,
-        isSelf: false,
-        controlEnabled: true,
-        remoteControlEnabled: true,
-        platform: 'darwin',
-      },
-      {
-        deviceId: 'studio',
-        name: 'Dash的Mac Studio',
-        online: true,
-        isSelf: false,
-        controlEnabled: true,
-        remoteControlEnabled: true,
-        platform: 'darwin',
-        deviceInfo: { modelLabel: 'Mac Studio (M2 Ultra)' },
-      },
-      {
-        deviceId: 'cloud-host',
-        name: '硅谷 Host',
-        online: true,
-        isSelf: false,
-        controlEnabled: true,
-        remoteControlEnabled: true,
-        platform: 'linux',
-        app: 'cindy-host',
-      },
-      {
-        deviceId: 'custom-mac',
-        name: 'MacBook 16',
-        online: true,
-        isSelf: false,
-        controlEnabled: true,
-        remoteControlEnabled: true,
-        platform: 'darwin',
-      },
-    ],
-  });
-  recordKnownCloudDeviceIds(['cloud-host']);
-  setDeviceCustomIcon('custom-mac', 'rocket');
-
-  await mount();
-
-  const studioRow = screen.getByRole('menuitem', { name: 'Dash的Mac Studio' });
-  expect(studioRow.querySelector('[data-task-move-device-icon="true"] .lucide-monitor')).toBeNull();
-  expect(studioRow.querySelector('[data-task-move-device-icon="true"] svg')).not.toBeNull();
-
-  const cloudRow = screen.getByRole('menuitem', { name: '硅谷 Host' });
-  expect(
-    cloudRow.querySelectorAll('[data-task-move-device-icon="true"] svg path').length,
-  ).toBeGreaterThanOrEqual(2);
-
-  const customRow = screen.getByRole('menuitem', { name: 'MacBook 16' });
-  expect(
-    customRow.querySelector('[data-task-move-device-icon="true"] .lucide-rocket'),
-  ).not.toBeNull();
 });

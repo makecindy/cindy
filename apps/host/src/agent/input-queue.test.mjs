@@ -676,6 +676,31 @@ test('scheduler cleanup distinguishes restore-pending from accepted input', asyn
   assert.equal(bridge.hasPendingInput('empty'), false);
 });
 
+test('a task a desktop moved to another computer takes no input and starts no turn on the Host', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  // Input queued before the move, behind a running turn.
+  await enqueue(h, 'moved-input', { clientId: 'running', text: 'before the move' });
+  await h.queue.enqueue('moved-input', { clientId: 'queued', text: 'queued before the move' });
+  const record = ownerScopedPath('task-copies', 'records', 'moved-input.json');
+  mkdirSync(path.dirname(record), { recursive: true });
+  writeFileSync(record, JSON.stringify({ kind: 'outgoing', id: 'move-1', sessionId: 'moved-input',
+    targetDeviceId: 'other-computer', targetSessionId: 'move-1', stage: 'complete', move: true, workingDir: '/tmp' }));
+  t.after(() => rmSync(record, { force: true }));
+  const moved = /TASK_MOVED: .*other-computer::move-1/;
+  // New input is refused before it is stored or acknowledged.
+  await assert.rejects(h.queue.enqueue('moved-input', { clientId: 'new', text: 'still here?' }), moved);
+  await assert.rejects(h.queue.steer('moved-input', { clientId: 'steer', text: 'and this?' }), moved);
+  assert.equal(h.persisted.some(row => row.clientId === 'new' || row.clientId === 'steer'), false);
+  // Input queued before the move never reaches the engine.
+  h.maker.getSession('moved-input').emit({ type: 'done' });
+  await waitFor(() => h.queue.projection('moved-input')?.error || h.maker.getSession('moved-input').sent.length > 1);
+  assert.deepEqual(h.maker.getSession('moved-input').sent, ['before the move']);
+  assert.match(h.queue.projection('moved-input').error, moved);
+  // IM and Goal turns start through this admission and then send to the Session directly.
+  await assert.rejects(h.queue.beginHostTurn('moved-input'), moved);
+});
+
 test('scheduled input waits behind user input, deduplicates and retains its origin through dispatch', async t => {
   t = lifoCleanup(t);
   const h = createHarness(); t.after(() => h.queue.dispose());
@@ -4869,7 +4894,7 @@ test('route admission: a plugin page restore is refused on a disabled copy, or s
 
 // Rule (restoreSession: the caller's async guard, a plugin page grant or a remote compact's
 // beforeMutation, settles before the start's provider reaches the task row): a restore revoked while
-// its runtime starts rejects and leaves the task row's provider unchanged.
+// its runtime starts rejects, leaves the task row's provider unchanged, and closes that runtime.
 test('route admission: a restore revoked while its runtime starts saves no provider', { timeout: 30_000 }, async t => {
   const r = await modelChangeRuntime(t);
   r.views.current = nativeDefaultDisabledViews('claude-code');
@@ -4882,6 +4907,7 @@ test('route admission: a restore revoked while its runtime starts saves no provi
     if (revoked) throw new Error('page grant revoked');
   }), /page grant revoked/);
   assert.equal(r.row('restore-revoked').provider_id, null);
+  assert.equal(r.h.maker.getSession('restore-revoked'), null, 'no live runtime remains for a later restore to reuse');
 });
 
 // Rule (the desktop's maker:create-session starts the runtime through bootstrapSession, whose admission
@@ -6447,11 +6473,11 @@ test('a retried turn hides the user row and error row it replaces', { timeout: 3
 });
 
 // Unit, over a migrated profile database: session references from the composer
-// (resolveSessionReferences, sessionReferenceResolverCore.ts). Rule: a referenced task's messages
-// reach the Agent with the input; another device's task needs Device Link, which the Host lacks, so
-// it is unavailable as on a desktop with no link, and the message goes without it. Gap: the Host
-// dropped every reference.
-test('a send carries a referenced task\'s messages; another device\'s task is left out', { timeout: 30_000 }, async t => {
+// (resolveSessionReferences, sessionReferenceResolverCore.ts). Rule: plain session refs pass
+// only the session ID without pre-injecting history; a raw `?message=` anchor carries only that
+// targeted local message; another device's task needs Device Link, which the Host lacks, so it
+// is left out and the message goes without it.
+test('a send skips plain session history, carries a raw anchor message, and leaves out remote tasks', { timeout: 30_000 }, async t => {
   t = lifoCleanup(t); // close the queue before the database it is owned by
   const db = await recoveryDatabase(t);
   const h = createHarness({ persistMessage: db.persistMessage, getOwner: getCurrentDbClientSnapshot,
@@ -6465,15 +6491,32 @@ test('a send carries a referenced task\'s messages; another device\'s task is le
   await db.createTask('quoted');
   await db.persistMessage('quoted', { clientId: 'q-user', role: 'user', content: 'the quoted question' });
   await db.persistMessage('quoted', { clientId: 'q-reply', role: 'assistant', content: 'the quoted answer' });
+
+  await db.createTask('plain-quoting');
+  await enqueue(h, 'plain-quoting', { clientId: 'plain-ref', text: 'check cindy://session/quoted', sessionRefs: [{ sessionId: 'quoted' }] });
+  const plainWire = JSON.stringify(h.maker.getSession('plain-quoting').sent[0]);
+  assert.match(plainWire, /check cindy:\/\/session\/quoted/);
+  assert.match(plainWire, /\[Session links note\]/);
+  assert.match(plainWire, /get_chat_history/);
+  assert.match(plainWire, /limit=20/);
+  assert.doesNotMatch(plainWire, /get_task_digest/);
+  assert.doesNotMatch(plainWire, /send_to_session/);
+  assert.doesNotMatch(plainWire, /the quoted question|the quoted answer/);
+
   await db.createTask('quoting');
-  await enqueue(h, 'quoting', { clientId: 'with-ref', text: 'look at this', sessionRefs: [{ sessionId: 'quoted' }] });
+  await enqueue(h, 'quoting', { clientId: 'with-ref', text: 'look at this', sessionRefs: [{ sessionId: 'quoted', messageClientId: 'q-reply' }] });
   const wire = JSON.stringify(h.maker.getSession('quoting').sent[0]);
   assert.match(wire, /the quoted answer/);
+  assert.doesNotMatch(wire, /the quoted question/);
 
   // Unavailable references are an optional enrichment on the desktop: the message is still sent,
   // without quoted history (agent-input-coordinator.ts resolveReferenceContexts).
   await db.createTask('remote-quoting');
-  await enqueue(h, 'remote-quoting', { clientId: 'remote-ref', text: 'and this', sessionRefs: [{ sessionId: 'elsewhere', deviceId: 'other-device' }] });
+  await enqueue(h, 'remote-quoting', {
+    clientId: 'remote-ref',
+    text: 'and this',
+    sessionRefs: [{ sessionId: 'elsewhere', deviceId: 'other-device', messageClientId: 'm-1' }],
+  });
   assert.equal(JSON.stringify(h.maker.getSession('remote-quoting').sent[0]), JSON.stringify('and this'));
 });
 

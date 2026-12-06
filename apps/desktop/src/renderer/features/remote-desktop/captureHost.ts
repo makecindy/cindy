@@ -22,6 +22,92 @@ function channelRequestId(message: unknown): string | null {
 }
 import { DESKTOP_AUDIO_RETRY_MS, type DesktopCaptureApi } from '../../../shared/remoteDesktop';
 import {
+  DESKTOP_ROUTE_CANDIDATE_TYPES,
+  DESKTOP_ROUTE_NETWORK_TYPES,
+  DESKTOP_ROUTE_PROTOCOLS,
+  type DesktopHostCandidateCounts,
+  type DesktopHostConnectionState,
+  type DesktopHostDiagnostic,
+  type DesktopHostIceConnectionState,
+  type DesktopHostIceGatheringState,
+  type DesktopRouteCandidateType,
+  type DesktopRouteNetworkType,
+  type DesktopRouteProtocol,
+} from '../../../shared/remoteDesktopDiagnostics';
+
+const ROUTE_CANDIDATE_TYPE_SET = new Set<string>(DESKTOP_ROUTE_CANDIDATE_TYPES);
+const ROUTE_NETWORK_TYPE_SET = new Set<string>(DESKTOP_ROUTE_NETWORK_TYPES);
+const ROUTE_PROTOCOL_SET = new Set<string>(DESKTOP_ROUTE_PROTOCOLS);
+const HOST_ICE_CONNECTION_STATES = new Set<string>([
+  'new',
+  'checking',
+  'connected',
+  'completed',
+  'disconnected',
+  'failed',
+  'closed',
+]);
+const HOST_ICE_GATHERING_STATES = new Set<string>(['new', 'gathering', 'complete']);
+
+function pickAllowed<T extends string>(value: unknown, allowed: ReadonlySet<string>): T | null {
+  return typeof value === 'string' && allowed.has(value) ? (value as T) : null;
+}
+
+function emptyCandidateCounts(): DesktopHostCandidateCounts {
+  return {
+    localHost: 0,
+    localSrflx: 0,
+    localPrflx: 0,
+    localRelay: 0,
+    localLinkLocalSkipped: 0,
+    localCapped: 0,
+    remoteHost: 0,
+    remoteSrflx: 0,
+    remotePrflx: 0,
+    remoteRelay: 0,
+  };
+}
+
+function candidateKind(sdp: string): DesktopRouteCandidateType | null {
+  const parts = sdp.trim().split(/\s+/);
+  const index = parts.indexOf('typ');
+  const kind = index >= 0 ? parts[index + 1] : undefined;
+  return pickAllowed<DesktopRouteCandidateType>(kind, ROUTE_CANDIDATE_TYPE_SET);
+}
+
+function recordCandidateKind(
+  counts: DesktopHostCandidateCounts,
+  side: 'local' | 'remote',
+  sdp: string,
+): void {
+  const kind = candidateKind(sdp);
+  if (side === 'local') {
+    if (kind === 'host') counts.localHost++;
+    else if (kind === 'srflx') counts.localSrflx++;
+    else if (kind === 'prflx') counts.localPrflx++;
+    else if (kind === 'relay') counts.localRelay++;
+  } else {
+    if (kind === 'host') counts.remoteHost++;
+    else if (kind === 'srflx') counts.remoteSrflx++;
+    else if (kind === 'prflx') counts.remotePrflx++;
+    else if (kind === 'relay') counts.remoteRelay++;
+  }
+}
+
+function recordRemoteCandidate(
+  counts: DesktopHostCandidateCounts,
+  counted: Set<string>,
+  candidate: string,
+): void {
+  const fields = candidate.trim().split(/\s+/, 8);
+  if (fields.length !== 8 || !fields[0].startsWith('candidate:') || fields[6] !== 'typ') return;
+  fields[2] = fields[2].toLowerCase();
+  const key = fields.join(' ');
+  if (counted.has(key)) return;
+  counted.add(key);
+  recordCandidateKind(counts, 'remote', key);
+}
+import {
   desktopEncoderLimits,
   desktopVideoFramerate,
   desktopVideoProfile,
@@ -105,6 +191,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let attemptId: string | undefined;
   let localCandidates: RemoteDesktopIceCandidate[] = [];
   let remoteCandidates = new Set<string>();
+  let countedRemoteCandidates = new Set<string>();
+  let candidateCounts = emptyCandidateCounts();
   let disconnectedTimer: ReturnType<typeof setTimeout> | undefined;
   let gatheringTimer: ReturnType<typeof setTimeout> | undefined;
   let finishGathering: (() => void) | undefined;
@@ -161,6 +249,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     attemptId = undefined;
     localCandidates = [];
     remoteCandidates = new Set();
+    countedRemoteCandidates = new Set();
+    candidateCounts = emptyCandidateCounts();
     latestCursor = undefined;
     if (cursorTimer) clearInterval(cursorTimer);
     cursorTimer = null;
@@ -215,6 +305,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       }
       exchanging = true;
       const seen = remoteCandidates;
+      const counted = countedRemoteCandidates;
+      const counts = candidateCounts;
       void (async () => {
         if (
           !rtc ||
@@ -234,6 +326,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
           await rtc.addIceCandidate(candidate);
           seen.add(key);
+          recordRemoteCandidate(counts, counted, candidate.candidate);
         }
         if (current !== generation) throw new Error('DESKTOP_VIDEO_STOPPED');
         const candidates = localCandidates.slice(
@@ -471,20 +564,186 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           bundlePolicy: 'max-bundle',
         });
         peer = rtc;
+        const counts = candidateCounts;
+        const counted = countedRemoteCandidates;
+        const reportDiagnostic = (entry: DesktopHostDiagnostic) => {
+          if (current !== generation || !api.diagnostic) return;
+          void api.diagnostic(lease, entry).catch(() => {});
+        };
+        const seenIceErrors = new Set<string>();
+        rtc.onicecandidateerror = (event) => {
+          if (current !== generation || seenIceErrors.size >= 16) return;
+          const url = typeof event.url === 'string' ? event.url : '';
+          const serverKind = url.startsWith('turns:')
+            ? 'turns'
+            : url.startsWith('turn:')
+              ? 'turn'
+              : 'stun';
+          const transportKind = url.startsWith('turns:')
+            ? 'tls'
+            : url.includes('transport=tcp')
+              ? 'tcp'
+              : 'udp';
+          const errorCode =
+            typeof event.errorCode === 'number' &&
+            Number.isSafeInteger(event.errorCode) &&
+            event.errorCode >= 0 &&
+            event.errorCode <= 999
+              ? event.errorCode
+              : 0;
+          const key = `${errorCode}:${serverKind}:${transportKind}`;
+          if (seenIceErrors.has(key)) return;
+          seenIceErrors.add(key);
+          reportDiagnostic({
+            event: 'ice-error',
+            ...(command.attemptId ? { attemptId: command.attemptId } : {}),
+            errorCode,
+            serverKind,
+            transportKind,
+          });
+        };
         rtc.onicecandidate = ({ candidate }) => {
-          if (
-            !command.attemptId ||
-            current !== generation ||
-            !candidate?.candidate ||
-            isLinkLocalHostIceCandidate(candidate.candidate) ||
-            localCandidates.length >= REMOTE_DESKTOP_NETWORK.maxCandidates
-          )
+          if (current !== generation || !candidate?.candidate) return;
+          if (isLinkLocalHostIceCandidate(candidate.candidate)) {
+            counts.localLinkLocalSkipped++;
             return;
+          }
+          recordCandidateKind(counts, 'local', candidate.candidate);
+          if (!command.attemptId) return;
+          if (localCandidates.length >= REMOTE_DESKTOP_NETWORK.maxCandidates) {
+            counts.localCapped++;
+            return;
+          }
           localCandidates.push({
             candidate: candidate.candidate,
             sdpMid: candidate.sdpMid,
             sdpMLineIndex: candidate.sdpMLineIndex,
             ...(candidate.usernameFragment ? { usernameFragment: candidate.usernameFragment } : {}),
+          });
+        };
+        let readingRoute = false;
+        let lastRouteSignature = '';
+        const sampleHostRoute = async () => {
+          if (
+            readingRoute ||
+            current !== generation ||
+            rtc.connectionState !== 'connected' ||
+            typeof rtc.getStats !== 'function'
+          )
+            return;
+          readingRoute = true;
+          try {
+            const stats = await rtc.getStats();
+            if (current !== generation || rtc.connectionState !== 'connected') return;
+            const rows = [...stats.values()] as Array<Record<string, unknown>>;
+            const video = rows.find(
+              (row) =>
+                row.type === 'outbound-rtp' &&
+                (row.kind === 'video' || row.mediaType === 'video'),
+            );
+            const transportStat =
+              typeof video?.transportId === 'string'
+                ? (stats.get(video.transportId) as Record<string, unknown> | undefined)
+                : rows.find(
+                    (row) =>
+                      row.type === 'transport' && typeof row.selectedCandidatePairId === 'string',
+                  );
+            const selectedPairId =
+              typeof transportStat?.selectedCandidatePairId === 'string'
+                ? transportStat.selectedCandidatePairId
+                : undefined;
+            const pair =
+              selectedPairId !== undefined
+                ? (stats.get(selectedPairId) as Record<string, unknown> | undefined)
+                : rows.find(
+                    (row) =>
+                      row.type === 'candidate-pair' &&
+                      row.state === 'succeeded' &&
+                      row.nominated === true,
+                  );
+            const local =
+              typeof pair?.localCandidateId === 'string'
+                ? (stats.get(pair.localCandidateId) as Record<string, unknown> | undefined)
+                : undefined;
+            const remote =
+              typeof pair?.remoteCandidateId === 'string'
+                ? (stats.get(pair.remoteCandidateId) as Record<string, unknown> | undefined)
+                : undefined;
+            const localType = pickAllowed<DesktopRouteCandidateType>(
+              local?.candidateType,
+              ROUTE_CANDIDATE_TYPE_SET,
+            );
+            const remoteType = pickAllowed<DesktopRouteCandidateType>(
+              remote?.candidateType,
+              ROUTE_CANDIDATE_TYPE_SET,
+            );
+            const localNetwork = pickAllowed<DesktopRouteNetworkType>(
+              local?.networkType,
+              ROUTE_NETWORK_TYPE_SET,
+            );
+            const protocol = pickAllowed<DesktopRouteProtocol>(local?.protocol, ROUTE_PROTOCOL_SET);
+            const relayProtocol = pickAllowed<DesktopRouteProtocol>(
+              local?.relayProtocol,
+              ROUTE_PROTOCOL_SET,
+            );
+            const transport: 'direct' | 'relay' | 'video' =
+              localType === 'relay' || remoteType === 'relay'
+                ? 'relay'
+                : localType !== null && remoteType !== null
+                  ? 'direct'
+                  : 'video';
+            if (transport === 'video' && !localType && !remoteType) return;
+            const signature = [
+              selectedPairId ?? (typeof pair?.id === 'string' ? pair.id : ''),
+              transport,
+              localType ?? '',
+              remoteType ?? '',
+              localNetwork ?? '',
+              protocol ?? '',
+              relayProtocol ?? '',
+            ].join(':');
+            if (signature === lastRouteSignature) return;
+            lastRouteSignature = signature;
+            const rtt = pair?.currentRoundTripTime;
+            const latencyMs =
+              typeof rtt === 'number' && Number.isFinite(rtt) && rtt >= 0
+                ? Math.round(rtt * 1000)
+                : null;
+            reportDiagnostic({
+              event: 'route',
+              ...(command.attemptId ? { attemptId: command.attemptId } : {}),
+              transport,
+              localType,
+              remoteType,
+              localNetwork,
+              protocol,
+              relayProtocol,
+              latencyMs,
+              candidates: { ...counts },
+            });
+          } catch {
+            // Diagnostics must never affect active media.
+          } finally {
+            readingRoute = false;
+          }
+        };
+        let lastConnectionState: DesktopHostConnectionState | null = null;
+        const reportConnectionState = (state: DesktopHostConnectionState) => {
+          if (state === lastConnectionState) return;
+          lastConnectionState = state;
+          reportDiagnostic({
+            event: 'state',
+            ...(command.attemptId ? { attemptId: command.attemptId } : {}),
+            connectionState: state,
+            iceConnectionState: pickAllowed<DesktopHostIceConnectionState>(
+              rtc.iceConnectionState,
+              HOST_ICE_CONNECTION_STATES,
+            ),
+            iceGatheringState: pickAllowed<DesktopHostIceGatheringState>(
+              rtc.iceGatheringState,
+              HOST_ICE_GATHERING_STATES,
+            ),
+            candidates: { ...counts },
           });
         };
         let recovering = false;
@@ -513,12 +772,19 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         });
         rtc.onconnectionstatechange = () => {
           if (current !== generation) return;
-          if (['failed', 'closed'].includes(rtc.connectionState)) {
+          if (rtc.connectionState === 'failed' || rtc.connectionState === 'closed') {
+            reportConnectionState(rtc.connectionState);
             stop();
             return;
           }
-          if (rtc.connectionState === 'connected') native?.refresh();
+          if (rtc.connectionState === 'connected') {
+            reportConnectionState('connected');
+            native?.refresh();
+            void sampleHostRoute();
+          }
           if (rtc.connectionState === 'disconnected') {
+            lastRouteSignature = '';
+            reportConnectionState('disconnected');
             if (!disconnectedTimer)
               disconnectedTimer = setTimeout(() => {
                 if (current === generation && rtc.connectionState === 'disconnected') stop();
@@ -587,6 +853,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             if (current === generation) {
               void applyEncoder?.();
               void refreshForReceiver();
+              void sampleHostRoute();
             }
             // Keep one outstanding challenge until its reply arrives. The host
             // lease bounds silence; replacing it here rejects valid slow pongs.
@@ -707,6 +974,9 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               ? withDesktopBitrateHints(command.sdp, profile)
               : command.sdp,
         });
+        for (const line of command.sdp?.split(/\r?\n/) ?? []) {
+          if (line.startsWith('a=candidate:')) recordRemoteCandidate(counts, counted, line.slice(2));
+        }
         const preferred = command.settings
           ? await preferHardwareH264(
               rtc,

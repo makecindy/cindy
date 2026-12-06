@@ -13,6 +13,7 @@ import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-ho
 import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
 import { assertHostTaskExecutionSupported as assertSupported, isScheduledDeviceAgentTask, prepareHostUserMessage } from './send-preflight.ts';
 import { createHostLearnInvocationCapture } from './learn-capture.ts';
@@ -31,6 +32,7 @@ import { sessionListPreviewPatch } from '../../../desktop/src/main/sessionTaskSu
 import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { persistAndHydrateSessionProvider } from '../../../desktop/src/main/maker-ipc/sessionProviderBootstrap.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
+import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { eq } from 'drizzle-orm';
 import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
@@ -935,8 +937,13 @@ export function createTurnExecutor(deps) {
   // start's provider (a route the start admission rerouted or pinned included), and a failed write
   // refuses the start. A start on an accepted runtime override keeps the saved provider baseline, as the
   // desktop's `providerId: runtimeOverride ? undefined : o.providerId`.
-  async function persistStartedSessionProvider(session, opts, assertAccess, runtimeOverride = null) {
+  // An async caller guard (restoreSession's) settles first; its refusal closes the start the same way
+  // and keeps its own error.
+  async function persistStartedSessionProvider(session, opts, assertAccess, runtimeOverride = null, settleAccess) {
+    let accessSettled = false;
     try {
+      await settleAccess?.();
+      accessSettled = true;
       const db = getDbClient().drizzle;
       await persistAndHydrateSessionProvider({
         sessionId: session.id,
@@ -968,6 +975,7 @@ export function createTurnExecutor(deps) {
           sessionId: session.id, error: String(closeError),
         });
       });
+      if (!accessSettled) throw err;
       throwIpcError('PRECONDITION_FAILED', 'Could not save the selected model provider. Retry the task.');
     }
   }
@@ -1137,6 +1145,17 @@ export function createTurnExecutor(deps) {
         }
         turn?.check();
         rememberLiveSessionSettings(session, opts);
+        Object.assign(session, {
+          sessionReadHint: resolveAgentSessionReadHint({
+            agentKind: session.agentKind,
+            remoteHostId: session.remoteHostId,
+            supportsRemote: false,
+            supportsTaskDigest: false,
+            hasHelperMcp: session.agentKind === 'acp'
+              ? session.hasAcceptedMcpServer?.('cindy_helper') === true
+              : undefined,
+          }),
+        });
         setSessionProvider(opts.id, opts.providerId ?? null);
         wireNotes.reset(opts.id);
         if (turn) bindTurnSession(opts.id, session);
@@ -1185,6 +1204,9 @@ export function createTurnExecutor(deps) {
     },
     assertScheduledDispatchRoute: async id => { await readExecutionSession(id); },
     beforeProviderStart: async id => {
+      // As the desktop's provider start (sessionTurnObserver.ts): a task a desktop moved to another
+      // computer, or is moving now, never starts a turn here.
+      assertTaskAcceptsInput(id);
       deps.getTaskRuntimePlugins?.()?.assertTaskPromptCurrent(id);
       const turn = turns.get(id);
       turn.check();
@@ -1197,6 +1219,8 @@ export function createTurnExecutor(deps) {
       turn.check();
     },
     assertBeforeVendorDispatch: id => {
+      // Again at the provider call: a move may have begun while the turn prepared.
+      assertTaskAcceptsInput(id);
       const turn = turns.get(id);
       turn.check();
       assertLocalProvider(id, turn.createOpts);
@@ -1572,6 +1596,8 @@ export function createTurnExecutor(deps) {
     },
     async beginHostTurn(id, assertAdmission, assertMarkerCurrent) {
       deps.assertCurrent();
+      // IM and Goal turns send to the Session directly, past the send transaction's provider start.
+      assertTaskAcceptsInput(id);
       const session = deps.getMaker()?.getSession(id);
       if (!session) throw new Error('Host Session is unavailable');
       // Both IM and the Goal path arrive with the task's route lock held.
@@ -1663,10 +1689,21 @@ export function createTurnExecutor(deps) {
         await settling;
         session = await maker.createSession({ ...start });
         // The provider write runs its guard synchronously. A sync guard (the Goal's) stays at the write;
-        // an async one (a plugin page grant, a remote compact) settles here, and the write keeps the owner check.
-        if (settling) await assertCurrent();
-        await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride);
+        // an async one (a plugin page grant, a remote compact) settles before it, and the write keeps the owner check.
+        await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride,
+          settling ? assertCurrent : undefined);
         rememberLiveSessionSettings(session, start);
+        Object.assign(session, {
+          sessionReadHint: resolveAgentSessionReadHint({
+            agentKind: session.agentKind,
+            remoteHostId: session.remoteHostId,
+            supportsRemote: false,
+            supportsTaskDigest: false,
+            hasHelperMcp: session.agentKind === 'acp'
+              ? session.hasAcceptedMcpServer?.('cindy_helper') === true
+              : undefined,
+          }),
+        });
       }
       deps.assertCurrent(); await assertCurrent();
       listen(id, session);

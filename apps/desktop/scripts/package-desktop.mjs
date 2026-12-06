@@ -67,6 +67,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureBinary } from '../../../scripts/ensure-agent-binaries.mjs';
 import { openPinPullRequest, updateVendors, verifyPinnedVendors } from '../../../scripts/vendor-update.mjs';
+import { installPinnedPlatform as installPinnedRipgrep } from '../../../tools/ripgrep/update.mjs';
 import { desktopClientBuildEnv } from '../../../scripts/shared/client-endpoint-build-env.mjs';
 import { desktopLogUploadBuildEnv } from '../../../scripts/shared/log-upload-build-env.mjs';
 import {
@@ -569,6 +570,9 @@ async function main() {
     console.log('==> Agent runtimes: pinned — verifying upstream SHA-256, not executing');
     const { verified, components } = await verifyPinnedVendors({ platforms: archs.map((a) => `${platform}-${a}`) });
     vendors = { mode: 'pinned', changes: [], gate: [], verified, components };
+    // ripgrep 是唯一进包的 agent 二进制:从按 pin 校验过的归档重新落地,
+    // 不信任只凭 .version 标记放行的本地缓存;forge stageRipgrep 随后复制这份。
+    for (const platformKey of archs.map((a) => `${platform}-${a}`)) await installPinnedRipgrep(platformKey);
   } else if (vendorsMode) {
     const target = vendorsMode === 'latest'
       ? vendorsMode

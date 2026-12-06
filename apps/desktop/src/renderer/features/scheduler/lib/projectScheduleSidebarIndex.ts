@@ -25,6 +25,7 @@ export function projectScheduleSidebarIndex(
     if (activeFailures.has(run.runId)) {
       const candidate = {
         runId: run.runId, firedAt: run.firedAt ?? 0, scheduleId: run.scheduleId,
+        ...(run.scheduleStatus ? { scheduleStatus: run.scheduleStatus } : {}),
         finishedAt: run.finishedAt,
         nextFireAt: run.scheduleStatus === 'active' ? run.nextFireAt : undefined,
         failureKind: run.failureKind,
@@ -49,7 +50,6 @@ export function projectScheduleSidebarIndex(
       scheduleId: run.scheduleId,
       scheduleName: run.scheduleName,
       scheduleStatus: run.scheduleStatus,
-      latestRunAt: Math.max(existing?.latestRunAt ?? 0, run.firedAt ?? 0),
       scheduleSource: run.scheduleSource,
       nextFireAt: run.nextFireAt,
       workingDir: run.workingDir,

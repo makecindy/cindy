@@ -151,9 +151,7 @@ export function coerceCachedSession(
         ? truncateCachedText(value)
         : value;
   }
-  // Offline rows use these same source fields for the live list's hide filters.
-  const automationOrigin = input.lastUserTurnFromAutomation;
-  if (typeof automationOrigin === 'boolean') out.lastUserTurnFromAutomation = automationOrigin;
+  // Offline rows use this same source field for the live list's Hide -> IM filter.
   const imChannel = input.imChannel;
   if (imChannel === null || (typeof imChannel === 'string' && imChannel.length <= MAX_CACHED_TEXT_CHARS)) {
     out.imChannel = imChannel;

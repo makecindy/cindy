@@ -5,6 +5,7 @@ import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import {
   computeWeightedQuotaPool,
   extractAccountQuotaState,
+  memberRecoveryTargetPercent,
   poolRecoveryTargetPercent,
   projectPoolPercentAt,
   summarizePoolExpiring,
@@ -2666,9 +2667,12 @@ export function UnifiedModelPickerSheet(
     // What each row shows: usable now, or the cycle while another account can still run.
     const shownRemaining = quota.members.map((member, index) => {
       const ext = extractedMembers[index];
-      return ext !== null
-        ? Math.round(weightedPool.shortThrottled ? ext.usableNowPercent : ext.cycleRemainingPercent)
-        : member.remaining ?? null;
+      if (ext !== null) {
+        return Math.round(weightedPool.shortThrottled ? ext.usableNowPercent : ext.cycleRemainingPercent);
+      }
+      return weightedPool.shortThrottled
+        ? (member.remaining ?? null)
+        : (member.cycleRemaining ?? member.remaining ?? null);
     });
     // "Use freely" reads the cycle: its remaining and its own reset, never the 5h countdown.
     const overviewInputs = quota.members.map((member, index) => {
@@ -2699,10 +2703,11 @@ export function UnifiedModelPickerSheet(
       const resetSoon = overview.members[index].resetSoon;
       const cycleResetsAt = overviewInputs[index]!.resetsAt;
       const memberRemaining = overview.members[index].remaining === null ? null : shownRemaining[index]!;
-      const memberCycle =
-        ext !== null && memberRemaining !== null && Math.round(ext.cycleRemainingPercent) > memberRemaining + 1
-          ? Math.round(ext.cycleRemainingPercent)
-          : member.shortThrottled && member.cycleRemaining !== undefined
+      const memberCycle = !weightedPool.shortThrottled || memberRemaining !== 0
+        ? undefined
+        : wm
+          ? (memberRecoveryTargetPercent(wm, now) ?? undefined)
+          : member.shortThrottled && member.cycleRemaining !== undefined && member.cycleRemaining > 1
             ? member.cycleRemaining
             : undefined;
       const share =
@@ -2834,6 +2839,7 @@ export function UnifiedModelPickerSheet(
           return quota
             ? {
                 ...(quota.remaining !== undefined ? { remaining: quota.remaining } : {}),
+                ...(quota.cycleRemaining !== undefined ? { cycleRemaining: quota.cycleRemaining } : {}),
                 label: quota.sourceLabel ?? quota.summary,
               }
             : undefined;

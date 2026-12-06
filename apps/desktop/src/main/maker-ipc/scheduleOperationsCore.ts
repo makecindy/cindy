@@ -164,14 +164,43 @@ export function createScheduleGroupDeliveryWindowOperations(options: {
   };
 }
 
-export function createScheduleOperations(options: ScheduleOperationEvents & {
+interface ScheduleCreateContext {
   withScheduler: WithScheduler;
   isRemoteInvoke(): boolean;
   captureRequestGuard?(): () => void;
   onGroupDeliverySaved?(schedule: Schedule): Promise<void>;
   hookPathDeps: Parameters<typeof stabilizePreRunHookForCreate>[1];
-}) {
-  const { withScheduler, isRemoteInvoke, captureRequestGuard, hookPathDeps, ...events } = options;
+}
+
+export async function createSchedule(
+  { withScheduler, isRemoteInvoke, captureRequestGuard, onGroupDeliverySaved, hookPathDeps }: ScheduleCreateContext,
+  input: unknown,
+  move?: Parameters<Scheduler['restoreMovedSchedule']>[1],
+): Promise<Schedule> {
+  requireObject(input, 'input');
+  const assertCurrent = captureRequestGuard?.();
+  if (isRemoteInvoke()) {
+    const workingDirError = await remoteCreateWorkingDirError((input as { workingDir?: unknown }).workingDir);
+    assertCurrent?.();
+    if (workingDirError) throwIpcError('INVALID_PARAMS', workingDirError);
+  }
+  return withScheduler(async ({ scheduler }) => {
+    const normalized = await stabilizePreRunHookForCreate(
+      normalizeNullableIntervalMs(input as CreateScheduleInput & { intervalMs?: number | null }),
+      hookPathDeps,
+    );
+    if (move) {
+      assertCurrent?.();
+      return scheduler.restoreMovedSchedule(normalized, move);
+    }
+    const saved = await scheduler.create(normalized);
+    if (saved.groupDelivery || saved.targetSessionId) await onGroupDeliverySaved?.(saved);
+    return saved;
+  });
+}
+
+export function createScheduleOperations(options: ScheduleOperationEvents & ScheduleCreateContext) {
+  const { withScheduler, isRemoteInvoke, hookPathDeps, ...events } = options;
   return {
     [MAKER_INVOKE.SCHEDULE_LIST]: async (filter: unknown) =>
       withScheduler(({ scheduler }) =>
@@ -183,24 +212,7 @@ export function createScheduleOperations(options: ScheduleOperationEvents & {
       return withScheduler(({ scheduler }) => scheduler.get(scheduleId));
     },
 
-    [MAKER_INVOKE.SCHEDULE_CREATE]: async (input: unknown) => {
-      requireObject(input, 'input');
-      const assertCurrent = captureRequestGuard?.();
-      if (isRemoteInvoke()) {
-        const workingDirError = await remoteCreateWorkingDirError((input as { workingDir?: unknown }).workingDir);
-        assertCurrent?.();
-        if (workingDirError) throwIpcError('INVALID_PARAMS', workingDirError);
-      }
-      return withScheduler(async ({ scheduler }) => {
-        const normalized = await stabilizePreRunHookForCreate(
-          normalizeNullableIntervalMs(input as CreateScheduleInput & { intervalMs?: number | null }),
-          hookPathDeps,
-        );
-        const saved = await scheduler.create(normalized);
-        if (saved.groupDelivery || saved.targetSessionId) await options.onGroupDeliverySaved?.(saved);
-        return saved;
-      });
-    },
+    [MAKER_INVOKE.SCHEDULE_CREATE]: (input: unknown) => createSchedule(options, input),
 
     [MAKER_INVOKE.SCHEDULE_UPDATE]: async (id: unknown, patch: unknown, expectedRaw?: unknown) => {
       const scheduleId = requireString(id, 'id');

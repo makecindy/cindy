@@ -93,6 +93,12 @@ function stripDisplayOnlyGroupFields(gd: ScheduleGroupDelivery | undefined): Omi
   return rest;
 }
 
+/** Same delivery target, ignoring display-only fields such as the group name. */
+export function sameGroupDelivery(a: ScheduleGroupDelivery | undefined, b: ScheduleGroupDelivery | undefined): boolean {
+  return JSON.stringify(canonical(stripDisplayOnlyGroupFields(a) ?? null))
+    === JSON.stringify(canonical(stripDisplayOnlyGroupFields(b) ?? null));
+}
+
 export function groupDeliveryFingerprint(schedule: Schedule, route: CanonicalGroupDeliveryRoute): string {
   const { lastFiredAt, lastFinishedAt, nextFireAt, updatedAt, scheduleRevision, status, groupDelivery, ...definition } =
     schedule;
