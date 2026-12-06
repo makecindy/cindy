@@ -1595,13 +1595,13 @@ export function createTurnExecutor(deps) {
     readExecutionSession,
     readAutoReviewHistory,
     assertPiSkillPreparationReady,
-    async preparePiSkillRuntime(id, dir, assertStartupCurrent) {
+    async preparePiSkillRuntime(id, dir, preferences, assertStartupCurrent) {
       await assertPiSkillPreparationReady(id, dir, assertStartupCurrent);
       assertStartupCurrent();
       const maker = deps.getMaker();
       const initial = maker.getSession(id);
       try {
-        await transaction.preparePiSkillRuntime(id, dir, {}, assertStartupCurrent);
+        await transaction.preparePiSkillRuntime(id, dir, preferences, assertStartupCurrent);
         assertStartupCurrent();
       } catch (error) {
         try { assertStartupCurrent(); }

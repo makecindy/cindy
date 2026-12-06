@@ -224,6 +224,8 @@ import { createHostIpcRoute } from './ipc-route.mjs';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
+import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
+import { resolveModelCompactionPct } from '../../desktop/src/main/maker-host/model-context-limit-store.js';
 import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
 import { readImProjectionProviders as readImProviders } from './ipc-bindings/im-projection-providers.js';
 import { createHostImDefaultSettingsPrepare } from './ipc-bindings/bot-im-settings.js';
@@ -358,6 +360,7 @@ import { botProfiles, messages as messageTable, projectAliases as projectAliasTa
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
+import { createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
 import { createHostAutoTitle } from './agent/auto-title.ts';
 import { createHostModelGroups } from './agent/model-groups.ts';
 import { installTaskTitleWriter } from '../../desktop/src/main/maker-ipc/createdTaskTitles.js';
@@ -2625,6 +2628,20 @@ const hostSessionControl = createHostSessionControl({
   isSelfDeviceId: id => id === currentDeviceId,
   getKnownDeviceName: id => deviceLink?.getKnownDeviceName(id) ?? null,
   readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),
+  readSessionContextWindow: async id => {
+    if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Host agent runtime is not ready');
+    const graph = agentGraph;
+    const route = await readHostSessionContextWindowRoute(id, null, input => graph.modelWindow.resolveSessionContextWindowBounds(input));
+    if (!route) return null;
+    return { ...route, compactionPercent: resolveModelCompactionPct(getActiveCatalog(), route.agent, route.providerId, route.modelId) };
+  },
+  commitSessionContextWindowBudget: async ({ sessionId, budget, beforeMutation }) => {
+    await runtimeSelection.assertReviewSettingsUnlocked(sessionId);
+    await beforeMutation();
+    await serverDeps.updateSession(sessionId, { contextWindowBudget: budget });
+  },
+  detachSessionModelGroup: async (id, beforeMutation) =>
+    (await hostModelGroups.handlers.unbindSession({ sessionId: id }, undefined, beforeMutation)).unbound,
   assertLocalOrcaExecution: async (id, row) => {
     if (!orca) throw new Error('Collaboration runtime is unavailable');
     await orca.assertLocalExecution(id, row);
@@ -2736,11 +2753,30 @@ const assertHostIpcWritable = () => {
   const held = inputQueue.profileHoldReason();
   if (held) throw holdError(held);
 };
+const taskWriteAdmission = {
+  readOwnerStamp: getActiveDataOwnerPushStamp,
+  isOwnerBoundaryPending: isAppSessionBoundaryPending,
+  profileHoldGeneration: inputQueue.profileHoldGeneration,
+  assertWritable: assertHostIpcWritable,
+};
+const commitClientProvisionalSession = createHostProvisionalSessionCommit({
+  ...taskWriteAdmission,
+  drafts: sessionDraftPorts,
+});
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createHostIpcRoute({
   instanceId,
   bindings: createHostIpcBindings({
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
+    taskProjections: {
+      ...taskWriteAdmission,
+      commitProvisional: commitClientProvisionalSession,
+      runAutoTitle: hostAutoTitle.runAutoTitle,
+      isTurnRunning: inputQueue.isTurnRunning,
+      isLiveTurnRunning: inputQueue.isLiveTurnRunning,
+      capturePiSkillPreparation: inputQueue.capturePiSkillPreparation,
+      preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
+    },
     goal: hostGoal,
     skillhub: {
       getMaker: () => {
@@ -3453,9 +3489,7 @@ const serverDeps = {
     const discarded = await discardProvisionalSessionRow(sessionId, sessionDraftPorts);
     return { discarded, remaining: Boolean(await sessionStorage?.get(sessionId)) };
   }),
-  commitProvisionalSession: async (sessionId: string) => ({
-    committed: await commitProvisionalSession(sessionId, sessionDraftPorts),
-  }),
+  commitProvisionalSession: commitClientProvisionalSession,
   createSession: async (input: Record<string, unknown>) => {
     if (agentGraph && agentGraph.maker.listAvailableAgents().length === 0 && !agentGraph.hasEngine('acp')
       && sessionStorage && runtime.state === 'ready') throwHostEngineUnavailable(harnessBinaries.isPiSelectionInvalid());

@@ -190,6 +190,10 @@
     "picker": {
       "switched": "「{{name}}」把這個任務換成了 {{model}}",
       "switchUnavailable": "「{{name}}」裡現在沒有能給這個任務用的來源，模型沒換。",
+      "switchUnavailableWhy": "「{{name}}」裡現在沒有能給這個任務用的來源，模型沒換。{{reasons}}。",
+      "skippedSource": "{{source}}：{{reason}}",
+      "switchFailedWhy": "沒能換到「{{name}}」：{{reason}}",
+      "taskGone": "找不到這個任務，它可能已被刪除或歸檔。",
       "selectedRouteUnavailable": "所選路由暫時沒有可用來源，訊息未傳送。",
       "chooseUnavailable": "「{{name}}」裡現在沒有能用的來源，沒有選它。",
       "managedBy": "目前由「{{name}}」持續託管",
