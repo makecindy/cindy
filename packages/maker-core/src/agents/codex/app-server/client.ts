@@ -50,6 +50,13 @@ const MAX_STDERR_LOG_CHARS = 2_000;
 const SSH_RECONNECT_WAIT_TIMEOUT_MS = 150_000;
 const SSH_TURN_RESTORE_TIMEOUT_MS = 12_000;
 const MAX_RECOVERY_THREADS = 16;
+// Fresh task startup (including pre-thread discovery) and cleanup share one
+// dispatch gate. Requests already sent on the old transport are never reissued.
+const SSH_RECOVERY_DEFERRED_METHODS: ReadonlySet<string> = new Set([
+  Method.SkillsList, Method.ConfigRead,
+  Method.ThreadStart, Method.ThreadResume, Method.ThreadFork, Method.TurnStart,
+  Method.ThreadUnsubscribe,
+]);
 
 type RecoveredItem = { id: string; type: string; status?: string; text?: string };
 type RecoveredTurn = { id: string; status: string; items: RecoveredItem[] };
@@ -760,10 +767,7 @@ export class AppServerClient {
     const recovery = this.recovery;
     if (!recovery) return this.sendRequest<R>(method, params, opts);
 
-    const waitsForRecovery = method === Method.ThreadStart || method === Method.ThreadResume ||
-      method === Method.ThreadFork || method === Method.ThreadUnsubscribe || method === Method.TurnStart ||
-      method === Method.ConfigRead;
-    if (waitsForRecovery) return this.requestAfterRecovery<R>(method, params, opts);
+    if (SSH_RECOVERY_DEFERRED_METHODS.has(method)) return this.requestAfterRecovery<R>(method, params, opts);
     if (recovery.replaying) return this.sendRequest<R>(method, params, opts);
 
     // Stop is a new user intent, not a replay of an uncertain write. Keep it
@@ -1238,10 +1242,9 @@ export class AppServerClient {
         if (thread.id !== threadId || !['active', 'idle'].includes(thread.status.type)) {
           throw new Error('SSH recovery could not prove thread identity');
         }
-        if (thread.status.activeFlags?.length) {
-          interactiveThreads.add(threadId);
-          if (!recovery.interrupts.has(threadId)) continue;
-        }
+        // Capture every observed turn before deciding whether an interaction
+        // blocks recovery. Its Stop may arrive while looking up another thread.
+        if (thread.status.activeFlags?.length) interactiveThreads.add(threadId);
         if (!observed) continue;
         const { data } = await request<{ data: RecoveredTurn[] }>(Method.ThreadTurnsList, {
           threadId, limit: 1, sortDirection: 'desc', itemsView: 'full',
@@ -1263,11 +1266,11 @@ export class AppServerClient {
     // snapshots eligible for delivery, even when the live transport cannot resume.
     const settledStops = new Map<string, string>();
     for (const { params, result } of recovery.interrupts.values()) {
-      if (recoveryFailure || signal.aborted) break;
+      if (signal.aborted) break;
       const snapshot = snapshots.find(({ threadId }) => threadId === params.threadId);
       if (snapshot?.turn.id !== params.turnId) {
-        recoveryFailure = new Error('SSH recovery could not confirm the turn to stop');
-        break;
+        recoveryFailure ??= new Error('SSH recovery could not confirm the turn to stop');
+        continue;
       }
       const alreadyCompleted = () => recovery.messages.some(({ message }) => {
         if (message.method !== 'turn/completed') return false;
@@ -1281,8 +1284,8 @@ export class AppServerClient {
           result.resolve(await request(Method.TurnInterrupt, params));
         } catch (error) {
           if (!alreadyCompleted()) {
-            recoveryFailure = error instanceof Error ? error : new Error(String(error));
-            break;
+            recoveryFailure ??= error instanceof Error ? error : new Error(String(error));
+            continue;
           }
           result.resolve({});
         }

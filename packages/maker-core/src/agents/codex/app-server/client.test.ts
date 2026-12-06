@@ -870,7 +870,7 @@ describe('AppServerClient SSH recovery', () => {
     snapshotStatus: 'inProgress' | 'completed',
     { waitingOnApproval = false, withChild = false, withSecondRoot = false, missingSecondTurn = false,
       idleSecondRoot = false, secondStatus = snapshotStatus, items = [item] }: {
-      waitingOnApproval?: boolean | 'second-root'; withChild?: boolean; withSecondRoot?: boolean;
+      waitingOnApproval?: boolean | typeof threadId | 'second-root'; withChild?: boolean; withSecondRoot?: boolean;
       idleSecondRoot?: boolean; secondStatus?: 'inProgress' | 'completed';
       missingSecondTurn?: boolean; items?: Array<{ id: string; type: string; text?: string; server?: string; tool?: string }>;
     } = {},
@@ -892,6 +892,7 @@ describe('AppServerClient SSH recovery', () => {
       [Method.TurnInterrupt]: {},
       [Method.ThreadUnsubscribe]: { status: 'unsubscribed' },
       [Method.ConfigRead]: { config: {} },
+      [Method.SkillsList]: { data: [] },
     });
     const transport = Object.assign(
       new RespondingTransport({ [Method.Initialize]: initialize, [Method.TurnStart]: { turn: { id: turnId } } }),
@@ -1058,6 +1059,7 @@ describe('AppServerClient SSH recovery', () => {
       withSecondRoot: true,
       missingSecondTurn: failure === 'unconfirmed',
       waitingOnApproval: failure === 'interactive' ? 'second-root' : false,
+      secondStatus: failure === 'interactive' ? 'inProgress' : 'completed',
     });
     fail.mockImplementation(() => { received.push('failure'); });
     try {
@@ -1070,20 +1072,21 @@ describe('AppServerClient SSH recovery', () => {
     }
   });
 
-  it('dispatches configuration reads and unsubscribes only after SSH recovery', async () => {
+  it('dispatches startup discovery and unsubscribes only after SSH recovery', async () => {
     const { client, transport, replacement, fail } = await startCase('completed', { withSecondRoot: true });
     try {
       transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
       const params = { threadId };
       const config = client.request(Method.ConfigRead, { includeLayers: false });
+      const skills = client.request(Method.SkillsList, { cwds: ['/workspace'] });
       const unsubscribe = client.request(Method.ThreadUnsubscribe, params);
-      await expect(Promise.all([config, unsubscribe])).resolves.toEqual([
-        { config: {} }, { status: 'unsubscribed' },
+      await expect(Promise.all([config, skills, unsubscribe])).resolves.toEqual([
+        { config: {} }, { data: [] }, { status: 'unsubscribed' },
       ]);
-      expect(transport.lines.map(line => JSON.parse(line).method)).not.toContain(Method.ThreadUnsubscribe);
-      expect(transport.lines.map(line => JSON.parse(line).method)).not.toContain(Method.ConfigRead);
-      expect(replacement.lines.slice(-2).map(line => JSON.parse(line))).toMatchObject([
+      expect(transport.lines.map(line => JSON.parse(line).method)).toEqual([Method.Initialize, Method.TurnStart]);
+      expect(replacement.lines.slice(-3).map(line => JSON.parse(line))).toMatchObject([
         { method: Method.ConfigRead, params: { includeLayers: false } },
+        { method: Method.SkillsList, params: { cwds: ['/workspace'] } },
         { method: Method.ThreadUnsubscribe, params },
       ]);
       expect(fail).not.toHaveBeenCalled();
@@ -1141,7 +1144,8 @@ describe('AppServerClient SSH recovery', () => {
       transport.emitClose({ reason: 'proxy channel closed (exit code=null)', reconnectable: true });
       await vi.waitFor(() => expect(fail).toHaveBeenCalledTimes(1));
       expect(received).toEqual([]);
-      expect(replacement.lines.map((line) => JSON.parse(line).method)).toEqual([Method.Initialize, Method.ThreadResume]);
+      expect(replacement.lines.map((line) => JSON.parse(line).method))
+        .toEqual([Method.Initialize, Method.ThreadResume, Method.ThreadTurnsList]);
     } finally {
       await client.close();
     }
@@ -1207,6 +1211,40 @@ describe('AppServerClient SSH recovery', () => {
     }
   });
 
+  it.each([false, true])('honors Stop arriving during sibling recovery (sibling lookup fails: %s)', async (missingSecondTurn) => {
+    const { client, transport, replacement, fail } = await startCase('inProgress', {
+      withSecondRoot: true, waitingOnApproval: threadId, missingSecondTurn,
+    });
+    let stop: Promise<unknown> | undefined;
+    const write = replacement.writeLine.bind(replacement);
+    replacement.writeLine = async line => {
+      const { method, params } = JSON.parse(line);
+      if (method === Method.ThreadResume && params.threadId === 'second-root') {
+        stop = client.request(Method.TurnInterrupt, { threadId, turnId });
+        void stop.catch(() => {});
+      }
+      await write(line);
+    };
+    try {
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      const config = client.request(Method.ConfigRead, { includeLayers: false });
+      if (missingSecondTurn) {
+        await expect(config).rejects.toThrow('transport failure');
+        expect(fail).toHaveBeenCalledTimes(1);
+      } else {
+        await expect(config).resolves.toEqual({ config: {} });
+        expect(fail).not.toHaveBeenCalled();
+      }
+      expect(stop).toBeDefined();
+      await expect(stop).resolves.toEqual({});
+      const interrupts = replacement.lines.map(line => JSON.parse(line))
+        .filter(({ method }) => method === Method.TurnInterrupt);
+      expect(interrupts).toEqual([expect.objectContaining({ params: { threadId, turnId } })]);
+    } finally {
+      await client.close();
+    }
+  });
+
   it('ends recovery without acknowledging Stop when the host exhausts its retries', async () => {
     const { client, transport, replacement, fail, completedThreads } = await startCase('inProgress');
     const sshError = Object.assign(new Error('SSH agent is unavailable'), { code: 'SSH_AGENT_UNAVAILABLE' });
@@ -1239,7 +1277,7 @@ describe('AppServerClient SSH recovery', () => {
       expect(fail).toHaveBeenCalledTimes(1);
       expect(beforeDispatch).not.toHaveBeenCalled();
       expect(replacement.lines.map((line) => JSON.parse(line).method))
-        .toEqual([Method.Initialize, Method.ThreadResume]);
+        .toEqual([Method.Initialize, Method.ThreadResume, Method.ThreadTurnsList]);
     } finally {
       await client.close();
     }
