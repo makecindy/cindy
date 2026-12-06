@@ -6218,7 +6218,8 @@
         "options": {
           "sparkle": "闪光",
           "orb": "光球",
-          "cat": "像素猫"
+          "cat": "像素猫",
+          "matrix": "点阵"
         }
       },
       "sparkleColor": {
@@ -6240,6 +6241,17 @@
           "ocean": "海洋",
           "sunset": "日落",
           "mint": "薄荷",
+          "silver": "银白"
+        }
+      },
+      "matrixColor": {
+        "label": "点阵颜色",
+        "presets": {
+          "orange": "暖橙",
+          "green": "荧绿",
+          "crimson": "绯红",
+          "ocean": "海洋",
+          "violet": "紫罗兰",
           "silver": "银白"
         }
       },

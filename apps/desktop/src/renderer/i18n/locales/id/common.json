@@ -6300,7 +6300,8 @@
         "options": {
           "sparkle": "Kilau",
           "orb": "Bola cahaya",
-          "cat": "Kucing piksel"
+          "cat": "Kucing piksel",
+          "matrix": "Matriks titik"
         }
       },
       "sparkleColor": {
@@ -6322,6 +6323,17 @@
           "ocean": "Samudra",
           "sunset": "Senja",
           "mint": "Mint",
+          "silver": "Perak"
+        }
+      },
+      "matrixColor": {
+        "label": "Warna matriks titik",
+        "presets": {
+          "orange": "Oranye hangat",
+          "green": "Hijau fosfor",
+          "crimson": "Merah tua",
+          "ocean": "Samudra",
+          "violet": "Ungu",
           "silver": "Perak"
         }
       },

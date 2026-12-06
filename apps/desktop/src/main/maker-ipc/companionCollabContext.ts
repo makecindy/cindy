@@ -16,16 +16,17 @@ const MAX_TURN_CHARS = 700;
 const MAX_TOTAL_EXCERPT_CHARS = 4500;
 const MAX_SOURCE_LINK_ENTRIES = 200;
 
-const collabLeadSourceSessions = new Map<string, string>();
+const collabLeadSourceSessions = new Map<string, { sessionId: string; untilMs: number }>();
 
-export function rememberCollabLeadSourceSession(leadSessionId: string, sourceSessionId: string): void {
+/** `untilMs` is when the user launched the collaboration: later messages in the source chat stay out. */
+export function rememberCollabLeadSourceSession(leadSessionId: string, sourceSessionId: string, untilMs: number): void {
   const lead = leadSessionId.trim();
   const source = sourceSessionId.trim();
   if (!lead || !source || lead === source) return;
   if (collabLeadSourceSessions.has(lead)) {
     collabLeadSourceSessions.delete(lead);
   }
-  collabLeadSourceSessions.set(lead, source);
+  collabLeadSourceSessions.set(lead, { sessionId: source, untilMs });
   while (collabLeadSourceSessions.size > MAX_SOURCE_LINK_ENTRIES) {
     const oldest = collabLeadSourceSessions.keys().next().value;
     if (!oldest) break;
@@ -33,8 +34,20 @@ export function rememberCollabLeadSourceSession(leadSessionId: string, sourceSes
   }
 }
 
-export function getCollabLeadSourceSession(leadSessionId: string): string | undefined {
-  return collabLeadSourceSessions.get(leadSessionId);
+/**
+ * What a Worker reads as Lead history before the Lead has any: the source chat as the user shared
+ * it at launch, the most recent turns only, in the order the Worker asked for.
+ */
+export async function readCollabLeadSourceExcerpt<T>(
+  leadSessionId: string,
+  limit: number | undefined,
+  order: 'asc' | 'desc' | undefined,
+  readNewestFirst: (query: { sessionId: string; toMs: number; limit: number }) => Promise<T[]>,
+): Promise<T[] | undefined> {
+  const source = collabLeadSourceSessions.get(leadSessionId);
+  if (!source) return undefined;
+  const items = await readNewestFirst({ sessionId: source.sessionId, toMs: source.untilMs, limit: Math.min(limit ?? 8, 12) });
+  return order === 'asc' ? [...items].reverse() : items;
 }
 
 export function forgetCollabLeadSourceSession(leadSessionId: string): void {

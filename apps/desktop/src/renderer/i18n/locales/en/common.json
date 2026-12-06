@@ -6314,7 +6314,8 @@
         "options": {
           "sparkle": "Sparkle",
           "orb": "Orb",
-          "cat": "Pixel Cat"
+          "cat": "Pixel Cat",
+          "matrix": "Dot Matrix"
         }
       },
       "sparkleColor": {
@@ -6336,6 +6337,17 @@
           "ocean": "Ocean",
           "sunset": "Sunset",
           "mint": "Mint",
+          "silver": "Silver"
+        }
+      },
+      "matrixColor": {
+        "label": "Dot matrix color",
+        "presets": {
+          "orange": "Warm orange",
+          "green": "Phosphor",
+          "crimson": "Crimson",
+          "ocean": "Ocean",
+          "violet": "Violet",
           "silver": "Silver"
         }
       },

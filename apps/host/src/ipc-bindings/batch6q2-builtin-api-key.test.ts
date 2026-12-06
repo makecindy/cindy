@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -58,6 +59,16 @@ const fingerprint = (profile: string) => fs.readdirSync(profile, { recursive: tr
   return [file, stat.isFile() ? createHash('sha256').update(fs.readFileSync(full)).digest('hex') : null];
 });
 
+function pausePoint() {
+  const reached = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  return {
+    reached: reached.promise,
+    resume: () => resume.resolve(),
+    pause: () => { reached.resolve(); return resume.promise; },
+  };
+}
+
 async function fixture(t: TestContext) {
   const cleanup = lifoCleanup(t);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-api-key-write-'));
@@ -101,6 +112,7 @@ async function fixture(t: TestContext) {
     assertWritable() { if (held) throw holdError('Fixture hold'); },
   };
   const routeLogs: unknown[] = [];
+  let pauseReply: (() => Promise<void>) | undefined;
   const instanceId = 'fixture-credential-write';
   const token = 'fixture-loopback-token';
   const route = createHostIpcRoute({
@@ -117,7 +129,17 @@ async function fixture(t: TestContext) {
     log: event => routeLogs.push(event),
   });
   const server = createHostServer({
-    token, instanceId, ipcRoute: route, isOwnerReady: () => true, probe: () => ({}),
+    token, instanceId, isOwnerReady: () => true, probe: () => ({}),
+    ipcRoute: {
+      ...route,
+      async handle(request: Parameters<typeof route.handle>[0]) {
+        const result = await route.handle(request);
+        const pause = pauseReply;
+        pauseReply = undefined;
+        if (pause) await pause();
+        return result;
+      },
+    },
     webAuth: createWebAuth(), events: createEventHub(), getAuthState: auth,
   });
   server.listen(0, '127.0.0.1');
@@ -141,6 +163,11 @@ async function fixture(t: TestContext) {
     replaceDb() { setCurrentDbClient(client, ownerA); },
     beforeEncrypt(fn: () => void) { onEncrypt = fn; },
     beforeRemove(fn: () => void) { onRemove = fn; },
+    pauseNextReply() {
+      const point = pausePoint();
+      pauseReply = point.pause;
+      return point;
+    },
   };
 }
 
@@ -235,6 +262,54 @@ test('remove checks owner again after unlink before reporting a change', async t
   assert.deepEqual(f.events, []);
   assert.equal(fs.existsSync(ownerScopedPath(f.profile, ownerB, 'local-codex-provider-prefs.json')), false);
 });
+
+for (const channel of [store, remove]) {
+  test(`${channel} rejects a committed write when hold changes during the presentation lock`, async t => {
+    const fixtureState = await fixture(t);
+    if (channel === remove) fixtureState.credentials.write(slot(ownerA), synthetic);
+    const presentation = ownerScopedPath(fixtureState.profile, ownerA, 'local-codex-provider-prefs.json');
+    const point = pausePoint();
+    const open = fsp.open;
+    t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
+      if (args[0] === `${presentation}.lock` && args[1] === 'wx') await point.pause();
+      return open(...args);
+    });
+    const input = channel === store ? ['gemini', synthetic] : ['gemini'];
+    const result = fixtureState.call(channel, ...input);
+    const rejected = assert.rejects(result, { code: 'PRECONDITION_FAILED' });
+    try {
+      await Promise.race([point.reached, rejected.then(() => assert.fail('write rejected before reaching the presentation lock'))]);
+      assert.equal(fixtureState.credentials.read(slot(ownerA)) !== null, channel === store);
+      fixtureState.hold(true);
+      if (channel === store) fixtureState.hold(false);
+    } finally {
+      point.resume();
+      await rejected;
+    }
+    assert.deepEqual(fixtureState.events, []);
+    assert.equal(fs.existsSync(presentation), false);
+    assert.equal(fs.existsSync(`${presentation}.lock`), false);
+  });
+
+  test(`${channel} discards confirmation when hold changes before HTTP sends the reply`, async t => {
+    const fixtureState = await fixture(t);
+    if (channel === remove) fixtureState.credentials.write(slot(ownerA), synthetic);
+    const point = fixtureState.pauseNextReply();
+    const input = channel === store ? ['gemini', synthetic] : ['gemini'];
+    const rejected = assert.rejects(fixtureState.call(channel, ...input), { code: 'OWNER_CHANGED' });
+    try {
+      await Promise.race([point.reached, rejected.then(() => assert.fail('write rejected before reaching HTTP reply'))]);
+      assert.equal(fixtureState.credentials.read(slot(ownerA)) !== null, channel === store);
+      fixtureState.hold(true);
+      fixtureState.hold(false);
+    } finally {
+      point.resume();
+      await rejected;
+    }
+    assert.equal(fixtureState.replies.at(-1)?.[1].error.code, 'owner_scope_changed');
+    assert.deepEqual(fixtureState.routeLogs, []);
+  });
+}
 
 test('credential storage failures never disclose their contents through IPC or route logs', async t => {
   const f = await fixture(t);

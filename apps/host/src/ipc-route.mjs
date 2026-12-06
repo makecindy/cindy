@@ -32,6 +32,7 @@ import {
   HOST_IPC_REJECTION,
   checkHostIpcArgs,
   checkHostIpcValue,
+  hostIpcAccessForArgs,
   hostIpcFingerprint,
   isHostIpcOwnerStamp,
 } from '@cindy/maker-shared/host-ipc-registry';
@@ -138,7 +139,7 @@ export function createHostIpcRoute(deps) {
     let result;
     let isReplyCurrent;
     try {
-      if (entry.access !== 'read') deps.assertWritable();
+      if (hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
       isReplyCurrent = deps.captureReplyScope?.(channel);
       result = await deps.bindings[channel](body.args, ctx);
     } catch (error) {

@@ -13,7 +13,7 @@ export const BUILTIN_API_KEY_SILENT_CHANNELS = ['builtin-api-key-has', 'builtin-
 export function captureBuiltinApiKeyReplyScope(
   channel: string, profileHoldGeneration: HostTaskWriteAdmissionDeps['profileHoldGeneration'],
 ): (() => boolean) | undefined {
-  if (channel !== 'builtin-api-key-has') return undefined;
+  if (!BUILTIN_API_KEY_SILENT_CHANNELS.some(credentialChannel => credentialChannel === channel)) return undefined;
   const database = getCurrentDbClientSnapshot();
   const holdGeneration = profileHoldGeneration();
   return () => database === getCurrentDbClientSnapshot() && holdGeneration === profileHoldGeneration();
@@ -56,12 +56,6 @@ export function builtinApiKeyWriteBindings(deps: BuiltinApiKeyWriteDeps): Record
     const writer = deps.getBuiltinApiKeyWriter(ownerId);
     if (!writer) throwIpcError('PRECONDITION_FAILED', 'Provider settings are not ready');
 
-    const assertOwner = () => {
-      if (deps.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(ctx.owner, deps.readOwnerStamp())) {
-        throwIpcError('OWNER_CHANGED', 'Active account changed');
-      }
-      writer.assertCurrent();
-    };
     const assertCommit = () => { assertAdmission(); writer.assertCurrent(); };
     assertCommit();
     try {
@@ -70,13 +64,13 @@ export function builtinApiKeyWriteBindings(deps: BuiltinApiKeyWriteDeps): Record
       assertCommit();
       throwIpcError('INTERNAL', 'Failed to update builtin provider credential');
     }
-    assertOwner();
+    assertCommit();
     // The credential is already committed. Display preferences are best-effort
     // and use the same admission at their separate lock and commit boundary.
     try {
       await setProviderPresentation(builtinApiKeyPresentationId(id), { removed: false }, { assertWritable: assertCommit });
     } catch { /* A presentation failure cannot undo the credential mutation. */ }
-    assertOwner();
+    assertCommit();
     deps.onBuiltinApiKeyChanged(ctx.owner);
   }
 
