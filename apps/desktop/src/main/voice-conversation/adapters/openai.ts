@@ -5,7 +5,14 @@ import { openRouterSpeechRequiresMp3 } from '../openrouter.js';
 export const openaiSpeechAdapter: SpeechAdapter = {
   contentTypes: ['audio/pcm', 'audio/x-pcm', 'application/octet-stream'],
   declaredSampleRate(contentType) {
-    const { params } = new MIMEType(contentType);
+    let mime: MIMEType;
+    try {
+      mime = new MIMEType(contentType);
+    } catch {
+      // The transport already accepted the trimmed media type. Keep the PCM readable.
+      return undefined;
+    }
+    const { params } = mime;
     const rate = params.get('rate') ?? params.get('sample_rate') ?? params.get('sample-rate');
     if (!rate || !/^\d+$/.test(rate)) return undefined;
     const hz = Number(rate);

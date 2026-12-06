@@ -124,6 +124,9 @@ describe('speech transport', () => {
     ['audio/pcm;rate=44100;channels=1', 44_100],
     ['audio/x-pcm; SAMPLE_RATE="48000"', 48_000],
     ['application/octet-stream; sample-rate=8000', 8_000],
+    ['audio/pcm\u00a0;rate=44100', 24_000],
+    ['audio/pcm;rate=', 24_000],
+    ['audio/pcm;rate=44100;', 44_100],
     ['audio/pcm;rate=96000', 96_000],
     ['audio/pcm;rate=96001', 24_000],
     ['audio/pcm;rate=7999', 24_000],
@@ -136,7 +139,7 @@ describe('speech transport', () => {
     }));
     expect(await speech.start(input)).toEqual({ sampleRate });
     expect(diagnostic).toHaveBeenCalledWith(expect.objectContaining({ stage: 'headers', sampleRate }));
-    expect((await speech.read('one')).pcm.byteLength).toBe(2);
+    expect(new Uint8Array((await speech.read('one')).pcm)).toEqual(new Uint8Array([1, 2]));
     expect((await speech.read('one')).done).toBe(true);
   });
 
