@@ -1676,7 +1676,9 @@ function GenericOAuthHeader({
           ownerId: ownedLogin.ownerId,
           ...(xaiDeviceFlow ? { method } : {}),
         });
-        if (attempt !== loginAttempt.current) return false;
+        // A stale UI attempt suppresses UI effects, not a commit already reported
+        // by Main. Keep the page's write guard through that commit's readback.
+        if (attempt !== loginAttempt.current) return r.ok;
         if (r.ok) {
           toast.success(t('settings.providers.genericOAuth.toast.loggedIn', { name: provider.name }));
           // The login is committed; only the settings write guard waits for the

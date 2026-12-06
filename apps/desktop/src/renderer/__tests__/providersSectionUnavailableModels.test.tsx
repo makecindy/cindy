@@ -329,7 +329,12 @@ describe('ProvidersSection — 双栏管理', () => {
   // onDone. Minimal gap: commit an in-place import, cancel its pending authorization,
   // then save an alias before a superseded readback publishes. Real page/dialog,
   // simulated IPC only; no credentials or OAuth implementation changes.
-  it.each(['rename', 'import', 'owner-changed', 'disconnect', 'oauth-disconnect', 'oauth-login', 'oauth-cancel', 'import-oauth-cancel'] as const)('locks aliases through the %s mutation and superseded readback', async source => {
+  // PRRT_kwDOTgdRUs7AWzHe, component/unit: real generic login/Cancel and alias
+  // controls. Existing cancelled-result case did not invalidate the UI attempt.
+  // Minimum gap: Cancel before a pending IPC returns committed success or no
+  // commit, then a false catalog readback. Explicit gates, synthetic data only.
+  it.each(['rename', 'import', 'owner-changed', 'disconnect', 'oauth-disconnect', 'oauth-login', 'oauth-cancel', 'import-oauth-cancel', 'oauth-late-success', 'oauth-late-cancel'] as const)('locks aliases through the %s mutation and superseded readback', async source => {
+    const lateLogin = source.startsWith('oauth-late-');
     const isImport = source.startsWith('import');
     let finishAuthorization!: () => void;
     const authorization = new Promise<void>(resolve => { finishAuthorization = resolve; });
@@ -347,7 +352,7 @@ describe('ProvidersSection — 双栏管理', () => {
         authorizeUrl: 'https://old.example.invalid/authorize',
       } };
     }
-    providerSnapshotState.customOverride = { ...buildUserProvider(stored), connected: !['oauth-login', 'oauth-cancel'].includes(source) };
+    providerSnapshotState.customOverride = { ...buildUserProvider(stored), connected: !['oauth-login', 'oauth-cancel', 'oauth-late-success', 'oauth-late-cancel'].includes(source) };
     providerSnapshotState.order = [stored.id];
     let finishMutation!: () => void;
     const mutation = new Promise<void>(resolve => { finishMutation = resolve; });
@@ -364,8 +369,9 @@ describe('ProvidersSection — 双栏管理', () => {
     const login = vi.fn(async () => {
       await mutation;
       if (source === 'import-oauth-cancel') await authorization;
-      if (source === 'oauth-cancel') return { ok: false as const, reason: 'login_cancelled' as const };
+      if (source === 'oauth-cancel' || source === 'oauth-late-cancel') return { ok: false as const, reason: 'login_cancelled' as const };
       delete stored.runtimes.codex!.models[0]!.discoveredSource;
+      if (source === 'oauth-late-success') stored.runtimes.codex!.models.push({ id: 'after-login', name: 'After login' });
       return { ok: true as const };
     });
     const confirmImport = vi.fn(async (_id: string, target?: string) => {
@@ -392,7 +398,7 @@ describe('ProvidersSection — 双栏管理', () => {
     const page = () => <MemoryRouter initialEntries={[isImport ? '/?import=draft-existing' : '/']}><ProvidersSection /></MemoryRouter>;
     const view = render(page());
     try {
-      if (source === 'oauth-login' || source === 'oauth-cancel') {
+      if (source === 'oauth-login' || source === 'oauth-cancel' || lateLogin) {
         fireEvent.click(screen.getByRole('button', { name: 'settings.providers.button.authorize' }));
         await waitFor(() => expect(login).toHaveBeenCalledOnce());
       } else if (source.endsWith('disconnect')) {
@@ -411,6 +417,10 @@ describe('ProvidersSection — 双栏管理', () => {
         fireEvent.click(await screen.findByRole('button', { name: source === 'import-oauth-cancel' ? 'settings.providers.import.addAndAuthorize' : 'settings.providers.import.replaceKey' }));
         await waitFor(() => expect(confirmImport).toHaveBeenCalledOnce());
       }
+      if (lateLogin) {
+        fireEvent.click(screen.getByRole('button', { name: 'settings.providers.button.cancel' }));
+        expect(window.electronAPI.maker.providerOAuthCancel).toHaveBeenCalledOnce();
+      }
       if (source === 'rename' || source === 'owner-changed') {
         expect((screen.getByRole('button', { name: 'settings.providers.custom.save' }) as HTMLButtonElement).disabled).toBe(true);
         expect(persist).not.toHaveBeenCalled();
@@ -428,7 +438,7 @@ describe('ProvidersSection — 双栏管理', () => {
         expect(persist).not.toHaveBeenCalled();
         return;
       }
-      if (source === 'oauth-cancel') {
+      if (source === 'oauth-cancel' || source === 'oauth-late-cancel') {
         expect(refetchProvidersSpy).not.toHaveBeenCalled();
         expect(toast.error).not.toHaveBeenCalled();
         expect((screen.getByRole('button', { name: 'settings.providers.models.advanced.saveName' }) as HTMLButtonElement).disabled).toBe(false);
@@ -440,9 +450,10 @@ describe('ProvidersSection — 双栏管理', () => {
       }
       await waitFor(() => expect(refetchProvidersSpy).toHaveBeenCalledOnce());
       const committed = structuredClone(stored);
-      if (source === 'oauth-login') {
+      if (source === 'oauth-login' || lateLogin) {
         expect(screen.queryByRole('button', { name: 'settings.providers.button.cancel' })).toBeNull();
-        expect(window.electronAPI.maker.providerOAuthCancel).not.toHaveBeenCalled();
+        expect(window.electronAPI.maker.providerOAuthCancel).toHaveBeenCalledTimes(lateLogin ? 1 : 0);
+        if (lateLogin) expect(toast.success).not.toHaveBeenCalled();
       }
       expect(committed.name).toBe(source === 'rename' ? 'New provider' : 'Old provider');
       if (source.endsWith('disconnect') || source === 'oauth-login') expect(committed.runtimes.codex!.models[0]).not.toHaveProperty('discoveredSource');
