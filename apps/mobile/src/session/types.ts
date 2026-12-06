@@ -185,6 +185,8 @@ export interface RemoteSessionModelGroupBinding {
   taskEffortLevel?: string;
   /** 路由处于 pendingSwitch 延迟选源态时用户已选的思考强度。 */
   deferredEffort?: string;
+  /** 路由处于 pendingSwitch 延迟选源态时用户已选的速度档位。 */
+  deferredFastMode?: boolean | 'ultrafast';
 }
 
 export interface RemoteSessionRuntimeProfile {
