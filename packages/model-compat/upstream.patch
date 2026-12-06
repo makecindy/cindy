@@ -1959,3 +1959,62 @@
 -} from "./types/accounts";
 +export * from "./types/tools";
 +export type * from "./types/provider";
+--- a/src/responses/code-mode-helper-compat.ts
++++ b/src/responses/code-mode-helper-compat.ts
+@@ -44,7 +44,7 @@
+   const args: unknown = isPlainObject(parsed) ? { ...parsed } : parsed;
+   if (
+-    toolName === "shell_command"
++    (toolName === "shell_command" || toolName === "exec_command")
+     && isPlainObject(args)
+     && typeof args.command === "string"
+     && args.cmd === undefined
+   ) {
+--- a/tests/responses/custom-tool-compat.test.ts
++++ b/tests/responses/custom-tool-compat.test.ts
+@@ -1,2 +1,2 @@
+ import { describe, expect, test } from "bun:test";
+-import { rewriteRoutedCustomToolsForUpstream } from "../../src/responses/custom-tool-compat";
++import { restoreRoutedCustomCalls, rewriteRoutedCustomToolsForUpstream } from "../../src/responses/custom-tool-compat";
+--- a/tests/responses/custom-tool-compat.test.ts
++++ b/tests/responses/custom-tool-compat.test.ts
+@@ -153,2 +153,23 @@
+   });
++  test("repairs a top-level exec_command alias and legacy command argument", () => {
++    const rewritten = rewriteRoutedCustomToolsForUpstream({
++      tools: [{ type: "custom", name: "exec", description: "Run a command", format: { type: "text" } }],
++    });
++    const restored = restoreRoutedCustomCalls({
++      output: [{
++        type: "function_call",
++        id: "fc_exec",
++        call_id: "call_exec",
++        name: "exec_command",
++        arguments: JSON.stringify({ command: "pwd", workdir: "/tmp" }),
++      }],
++    }, rewritten.names, rewritten.repairNames, new Set(["exec"]));
++    expect(restored.changed).toBe(true);
++    expect(restored.value.output[0]).toMatchObject({
++      type: "custom_tool_call",
++      name: "exec",
++      call_id: "call_exec",
++      input: 'const result = await tools.exec_command({"workdir":"/tmp","cmd":"pwd"});\ntext(result);',
++    });
++  });
+ });
+--- a/tests/responses/legacy-shell-compat.test.ts
++++ b/tests/responses/legacy-shell-compat.test.ts
+@@ -115,1 +115,13 @@
++  test("exec_command maps the legacy command field to cmd", async () => {
++    const source = compileCodeModeHelperInput(JSON.stringify({ command: "pwd", workdir: "/tmp" }), "exec_command");
++    let received: unknown;
++    const run = new AsyncFunction("tools", "text", source);
++    await run({
++      exec_command: async (args: unknown) => {
++        received = args;
++        return "ok";
++      },
++    }, () => {});
++    expect(received).toEqual({ workdir: "/tmp", cmd: "pwd" });
++  });
+ });

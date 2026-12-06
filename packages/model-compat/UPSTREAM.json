@@ -66,7 +66,7 @@
       "source": "src/responses/code-mode-helper-compat.ts",
       "target": "src/upstream/responses/code-mode-helper-compat.ts",
       "upstreamSha256": "efa332720f717230c9feb1ef5132f0f658af21604044649ceff4577299f59f8b",
-      "portedSha256": "efa332720f717230c9feb1ef5132f0f658af21604044649ceff4577299f59f8b"
+      "portedSha256": "2b17314fc926b4660a5c35537db5dc5eb9c32442099ccb2e46a345b1d692d1d5"
     },
     {
       "source": "src/responses/compaction.ts",
@@ -300,14 +300,14 @@
       "source": "tests/responses/custom-tool-compat.test.ts",
       "target": "src/__tests__/upstream/responses/custom-tool-compat.test.js",
       "upstreamSha256": "7da2732da9dd886646bca288d065034903455842cbb8d06e63c3732520b55bad",
-      "portedSha256": "892b9c804f98bcf0683c6296d9d52731382315856a5ea315afbb0a57c7e621bb",
+      "portedSha256": "e8d2c95c244be726be595d8b767432a741d07282146370dfd3c554b68ff43a5a",
       "adaptation": "Bun test imports to Vitest; TypeScript transpile to ES2022 (assertions unchanged)"
     },
     {
       "source": "tests/responses/legacy-shell-compat.test.ts",
       "target": "src/__tests__/upstream/responses/legacy-shell-compat.test.js",
       "upstreamSha256": "76c49010d3b1f7afc9bfe9411d3fdebcbc4af777b1de2ea0f24f06700c65ebf3",
-      "portedSha256": "e7e06a465f953bb6b252a764bde8013a7d75c997d8b31f189cba2d1fe2f52540",
+      "portedSha256": "4460786b2c922499c7026ecfe12587d6904193e7ea9396fde767aa98da4c3cc8",
       "adaptation": "Bun test imports to Vitest; TypeScript transpile to ES2022 (assertions unchanged)"
     },
     {
