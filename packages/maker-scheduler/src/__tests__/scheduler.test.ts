@@ -13788,4 +13788,61 @@ describe('resident lifecycle (持续运行)', () => {
     // 替代者只能在旧放掉落定之后才被拉起。
     expect(order.indexOf('ensure')).toBeGreaterThan(order.indexOf('release-end'));
   });
+
+  it('r32 守卫：过期收口不得抢走手动强投正在使用的执行体', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let fireEntered!: () => void;
+    const fireEnteredPromise = new Promise<void>((resolve) => {
+      fireEntered = resolve;
+    });
+    let finishFire!: () => void;
+    const fireGate = new Promise<void>((resolve) => {
+      finishFire = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        order.push('ensure');
+      },
+      releaseResidentExecutor: async () => {
+        order.push('release');
+      },
+      runnerImpl: async () => {
+        order.push('fire-start');
+        fireEntered();
+        await fireGate;
+        order.push('fire-end');
+        return { sessionId: 'sess-r32' };
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create({
+      ...residentInput,
+      recurring: true,
+      expireAt: clock.now() + 10_000,
+    });
+    // 先用另一个 schedule 的钩子把这条任务的 mutation lane 占住：到期收口的终止段
+    // 会排在 lane 外，手动强投因此能在「收口已判定、执行体还没放」这个真实窗口里
+    // 进来。只等 0ms 宏任务排空不足以保证收口已走到 release，守卫会变成空断言。
+    let openLane!: () => void;
+    const laneGate = new Promise<void>((resolve) => {
+      openLane = resolve;
+    });
+    type LaneHost = { serializeScheduleMutation<T>(id: string, fn: () => Promise<T>): Promise<T> };
+    const laneBusy = (h.scheduler as unknown as LaneHost).serializeScheduleMutation(s.id, async () => {
+      await laneGate;
+    });
+    await tickOnce(h, clock);
+    // 收口已摘下缓存行并完成 abort，正排在 lane 外；此刻手动强投拿到执行体。
+    const pendingRun = h.scheduler.runNow(s.id);
+    await fireEnteredPromise;
+    openLane();
+    await laneBusy;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(order).not.toContain('release');
+    finishFire();
+    await pendingRun;
+    expect(order).toContain('fire-end');
+  });
 });

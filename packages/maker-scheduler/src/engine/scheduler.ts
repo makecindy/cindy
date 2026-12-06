@@ -1391,6 +1391,11 @@ export class Scheduler extends EventEmitter {
         // 正常过期误判成复活（用尽放掉回归）。
         const current = this.activeSchedules.get(row.id);
         if (current && current.status !== 'expired') return;
+        // 手动强投正在用这个执行体时不许放掉（review r32 Codex P2）：expired 行早
+        // 在收口前就离册，上面的复查看不到它；abortInflightAndWait 又刻意跳过
+        // run-now 源，于是「用户点了立即运行、事件还在跑」和「收口放掉执行体」
+        // 能同时发生。放过之后由手动结算的 releaseUnownedPausedHolderFor 兜底。
+        if (this.hasInflightManualUse(row.id)) return;
         await this.releaseResidentExecutorQuiet(row);
       });
     });
@@ -3269,6 +3274,23 @@ export class Scheduler extends EventEmitter {
     for (const attempt of this.inflightAttempts.values()) {
       if (attempt.scheduleId !== scheduleId) continue;
       if (attempt.runId !== exceptRunId) return true;
+    }
+    return false;
+  }
+
+  /** 过期收口放掉执行体前的手动使用者判据（review r32 Codex P2）：`runNow` 对
+   * expired 行是受支持的流程（列表显式提供「立即运行」，`runNowInner` 不做状态
+   * 门控），而它的整个生命周期都登记在 inflightAttempts 里。但
+   * abortInflightAndWait 只扫 automatic 源、刻意跳过 run-now（见该函数注释），
+   * 收口因此看不见正握着执行体的手动 run。
+   *
+   * 只认 run-now 源：automatic 源的 run 由 abortInflightAndWait 中止并等待，超时
+   * 也该放掉（否则执行体永久悬挂）；run-now 不被收口中止，放掉会打断调用方自己
+   * 的事件（spec「触发是投递」）。手动结算路径自带 releaseUnownedPausedHolderFor
+   * 兜底放掉，所以这里放过不会留下孤儿。 */
+  private hasInflightManualUse(scheduleId: string): boolean {
+    for (const attempt of this.inflightAttempts.values()) {
+      if (attempt.scheduleId === scheduleId && attempt.source === 'run-now') return true;
     }
     return false;
   }
