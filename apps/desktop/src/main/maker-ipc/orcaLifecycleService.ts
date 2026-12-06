@@ -1,3 +1,4 @@
+import { createId } from '@paralleldrive/cuid2';
 import type { OrcaWorkerCreateRequest } from './orcaWorkerDefaults';
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 
@@ -131,6 +132,7 @@ export interface OrcaLifecycleDeps {
   dispatchWorkerTask(params: {
     targetSessionId: string;
     message: string;
+    initialTaskClientId?: string;
     imagePaths?: string[];
     dispatchMeta: {
       source: string;
@@ -276,6 +278,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
   async function dispatchInitialTask(params: {
     workerSessionId: string;
     message: string | undefined;
+    initialTaskClientId?: string;
     imagePaths?: string[];
     context: string;
   }, assertCurrent?: () => Promise<void>): Promise<DispatchWorkerTaskResult | undefined> {
@@ -296,6 +299,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       const result = await deps.dispatchWorkerTask({
         targetSessionId: params.workerSessionId,
         message: params.message,
+        ...(params.initialTaskClientId ? { initialTaskClientId: params.initialTaskClientId } : {}),
         ...(params.imagePaths ? { imagePaths: params.imagePaths } : {}),
         dispatchMeta: {
           source: dispatchSource,
@@ -359,6 +363,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
         const task = {
           workerSessionId: created.workerSessionId,
           message: initialTask,
+          ...(params.retryRejectedInitialTask ? { initialTaskClientId: createId() } : {}),
           ...(params.initialTaskImages ? { imagePaths: params.initialTaskImages } : {}),
           context: `create_worker/${created.workerSessionId}/initial_task`,
         };
@@ -372,7 +377,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
         // SEND_FAILED is also used for exceptions after handing input to an
         // adapter. A missing acknowledgement cannot prove the worker is idle.
         if (params.retryRejectedInitialTask && dispatchResult?.dispatchOutcome.kind === 'host-send'
-          && dispatchResult.dispatchOutcome.code === 'SEND_FAILED') {
+          && dispatchResult.dispatchOutcome.code === 'SEND_FAILED' && !dispatchResult.dispatchOutcome.rejectedBeforeDispatch) {
           dispatchResult = { dispatched: false, dispatchOutcome: {
             ...dispatchResult.dispatchOutcome, code: 'DELIVERY_UNKNOWN',
             message: 'Initial task delivery could not be confirmed.',
