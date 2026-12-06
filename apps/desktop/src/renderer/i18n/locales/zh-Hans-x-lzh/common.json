@@ -19609,6 +19609,12 @@
         "collapse": "收此设备",
         "expand": "展此设备"
       },
+      "deviceView": {
+        "label": "陈列之式",
+        "list": "合为一列",
+        "devices": "分机而观",
+        "moreDevices": "余机"
+      },
       "foldAll": {
         "collapseGroups": "尽收诸组",
         "collapseProjects": "收案之分组",
@@ -26610,6 +26616,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "操作之果尚未确认。请先察云电脑状态，再试。",
     "badge": "云主机",
     "defaultNameWithPlace": "云主机 · {{place}}",
     "specs": {

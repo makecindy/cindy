@@ -19609,6 +19609,12 @@
         "collapse": "이 기기 접기",
         "expand": "이 기기 펼치기"
       },
+      "deviceView": {
+        "label": "리스트 표시 방식",
+        "list": "하나의 리스트",
+        "devices": "기기별로 보기",
+        "moreDevices": "기기 더 보기"
+      },
       "foldAll": {
         "collapseGroups": "모든 그룹 접기",
         "collapseProjects": "프로젝트 그룹 접기",
@@ -26610,6 +26616,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "결과를 확인할 수 없습니다. 다시 시도하기 전에 클라우드 컴퓨터 상태를 확인하세요.",
     "badge": "클라우드 호스트",
     "defaultNameWithPlace": "클라우드 호스트 · {{place}}",
     "specs": {
