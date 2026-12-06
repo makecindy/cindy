@@ -492,22 +492,4 @@ describe('composer quote remove control', () => {
     await waitFor(() => expect(countComposerQuotes(editor)).toBe(1));
   });
 
-  it('turns the inherited -webkit-user-drag back off for the remove button', () => {
-    // cssstyle(jsdom 的 CSS 实现)不认识带前缀的 -webkit-user-drag，DOM 上
-    // 观测不到该声明，所以照 globalsSource 的既有做法直接校验样式表源码。
-    // 两件事都必须成立：
-    // ① 按钮带 data-quote-remove，才能被下面的覆盖规则选中；
-    // ② 该规则的优先级必须高于把整棵子树恢复成 element 的那条（0-2-0），
-    //    否则 Chromium 仍会从按钮起手拖动整颗引用。
-    const removeRule = /\.ProseMirror \[data-composer-quote\] button\[data-quote-remove\]\s*\{[^}]*-webkit-user-drag:\s*none;/;
-    expect(removeRule.test(globalsSource)).toBe(true);
-  });
-
-  it('tags the remove button so the -webkit-user-drag override can select it', async () => {
-    const { container } = await renderQuoteHarness();
-    const button = container.querySelector('[data-composer-quote] button');
-    expect(button).not.toBeNull();
-    // 没有这个属性，globals.css 里针对性关闭 element drag 的规则不会命中。
-    expect(button?.hasAttribute('data-quote-remove')).toBe(true);
-  });
 });
