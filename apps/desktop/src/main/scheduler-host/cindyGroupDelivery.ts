@@ -37,7 +37,8 @@ export function projectCindyGroupDeliveryTargets(
   const targets: ScheduleGroupDeliveryTarget[] = [];
   for (const group of rooms) {
     if (group.archived || group.dissolvedAt || group.conversationKind === 'direct') continue;
-    const assistantEnabled = group.assistantEnabled !== false;
+    const assistantEnabled = group.supportsGroupAssistant !== false && group.assistantEnabled !== false &&
+      (group.assistantEnabled === true || group.supportsGroupAssistant === true);
     const eligibleBuddies = (group.members ?? []).filter(member => member.actorKind === 'bot' && !member.assistant
       && member.status === 'active' && !!member.actorId && service.canPostAsGroupBuddy?.(member.actorId, member.botId))
       .map(member => ({ botId: member.botId, name: member.name }));
@@ -397,7 +398,16 @@ export async function beginScheduledCindyGroupDelivery(
     }
   }
 
-  async function check(): Promise<ResolvedScheduledGroupRoute> {
+  function assertConsentCurrent(): void {
+    owner();
+    const currentGrant = readGroupScheduleGrant(schedule.id);
+    if (signal.aborted || !grant || !currentGrant || currentGrant.generation !== grant.generation
+      || currentGrant.fingerprint !== expectedFingerprint) {
+      throw new Error('GROUP_SCHEDULE_NEEDS_CONFIRMATION');
+    }
+  }
+
+  async function checkRoute(): Promise<ResolvedScheduledGroupRoute> {
     if (prepareError) throw prepareError;
     owner();
     if (signal.aborted) throw new Error('GROUP_ROUTE_CHANGED');
@@ -410,12 +420,15 @@ export async function beginScheduledCindyGroupDelivery(
         revision: schedules.scheduleRevision,
         updatedAt: schedules.updatedAt,
         target: schedules.targetSessionId,
+        status: schedules.status,
       })
       .from(schedules)
       .where(eq(schedules.id, schedule.id))
       .limit(1);
     owner();
-    if (signal.aborted || !currentRow) throw new Error('GROUP_ROUTE_CHANGED');
+    if (signal.aborted || !currentRow || (currentRow.status === 'paused' && schedule.status !== 'paused')) {
+      throw new Error('GROUP_ROUTE_CHANGED');
+    }
     if (
       currentRow.revision !== schedule.scheduleRevision ||
       currentRow.updatedAt !== schedule.updatedAt ||
@@ -429,10 +442,6 @@ export async function beginScheduledCindyGroupDelivery(
       if (!latestRoute || groupDeliveryFingerprint(latest, toCanonicalRoute(latestRoute)) !== expectedFingerprint) {
         throw new Error('GROUP_SCHEDULE_NEEDS_CONFIRMATION');
       }
-    }
-    const currentGrant = readGroupScheduleGrant(schedule.id);
-    if (signal.aborted || currentGrant?.generation !== grant.generation || currentGrant.fingerprint !== expectedFingerprint) {
-      throw new Error('GROUP_SCHEDULE_NEEDS_CONFIRMATION');
     }
     return route;
   }
@@ -469,7 +478,8 @@ export async function beginScheduledCindyGroupDelivery(
       }
       if (report.text !== 'sent' && report.text !== 'UNKNOWN') {
         try {
-          const verifiedRoute = await check();
+          const verifiedRoute = await checkRoute();
+          assertConsentCurrent();
           const service = getService();
           if (!service) throw new Error('CONNECTION');
           const resolved = await service.resolveGroupActorTarget({
@@ -489,9 +499,8 @@ export async function beginScheduledCindyGroupDelivery(
             ...(resolved.botId ? { botId: resolved.botId } : {}),
             text,
             operationId: 'schedule-group:' + runId,
-            beforeWrite: async () => {
-              await check();
-            },
+            beforeWrite: async () => { await checkRoute(); },
+            assertWriteCurrent: assertConsentCurrent,
           });
           report.text = 'sent';
         } catch (err) {

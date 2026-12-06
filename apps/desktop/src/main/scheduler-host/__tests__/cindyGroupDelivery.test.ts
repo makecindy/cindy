@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { Schedule } from '@cindy/maker-scheduler';
+import type { BotGroupSummary } from '@cindy/maker-shared/botGroupChat';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMainI18n } from '../../i18n';
 import { configureImText } from '../../im/shared/imText';
@@ -13,6 +14,7 @@ import {
   cindyGroupDeliveryPreview,
   confirmCindyGroupDelivery,
   parseBotGroupRouteKey,
+  projectCindyGroupDeliveryTargets,
   resolveScheduledCindyGroupRoute,
   scheduledCindyGroupTarget,
 } from '../cindyGroupDelivery';
@@ -27,7 +29,7 @@ const BOT_PROFILE_ID = 'bot_1796472922529_askcindy';
 let dir: string;
 let ownerEpoch = 1;
 let boundaryPending = false;
-let planRow: { revision: number; updatedAt: number; target: string | null } = {
+let planRow: { revision: number; updatedAt: number; target: string | null; status?: Schedule['status'] } = {
   revision: 1,
   updatedAt: 100,
   target: 'group-session',
@@ -159,6 +161,30 @@ describe('parseBotGroupRouteKey', () => {
     expect(parseBotGroupRouteKey(`group:${GROUP_ID}:access:owner:1:personal-digest`)).toBeNull();
     expect(parseBotGroupRouteKey('im:feishu:123')).toBeNull();
   });
+});
+
+it('offers only groups with an advertised Cindy sender or a locally eligible companion', () => {
+  const service = mockService();
+  service.canPostAsGroupBuddy = actor => actor === BOT_ACTOR_ID;
+  const group = (id: string, fields: Partial<BotGroupSummary> = {}) => ({ id, name: id, ...fields }) as BotGroupSummary;
+  const buddy = { actorKind: 'bot', actorId: BOT_ACTOR_ID, botId: BOT_PROFILE_ID, status: 'active', name: 'Ask Cindy' };
+  const members = [buddy] as BotGroupSummary['members'];
+
+  expect(projectCindyGroupDeliveryTargets([
+    group('old-server'),
+    group('old-server-with-buddy', { members }),
+    group('advertised', { supportsGroupAssistant: true }),
+    group('enabled', { assistantEnabled: true }),
+    group('disabled', { supportsGroupAssistant: true, assistantEnabled: false }),
+    group('disabled-with-buddy', { supportsGroupAssistant: true, assistantEnabled: false, members }),
+    group('not-homed-here', { members: [{ ...buddy, actorId: ASSISTANT_ACTOR_ID }] as BotGroupSummary['members'] }),
+    group('direct', { conversationKind: 'direct', supportsGroupAssistant: true, members }),
+  ], service)).toEqual([
+    { id: 'old-server-with-buddy', name: 'old-server-with-buddy', assistantEnabled: false, eligibleBuddies: [{ botId: BOT_PROFILE_ID, name: 'Ask Cindy' }] },
+    { id: 'advertised', name: 'advertised', assistantEnabled: true, eligibleBuddies: [] },
+    { id: 'enabled', name: 'enabled', assistantEnabled: true, eligibleBuddies: [] },
+    { id: 'disabled-with-buddy', name: 'disabled-with-buddy', assistantEnabled: false, eligibleBuddies: [{ botId: BOT_PROFILE_ID, name: 'Ask Cindy' }] },
+  ]);
 });
 
 describe('scheduled Cindy group delivery', () => {
@@ -357,6 +383,40 @@ describe('scheduled Cindy group delivery', () => {
     await delivery.finish('不应发出的消息');
     expect(postScheduledGroupMessage).not.toHaveBeenCalled();
     expect(readGroupRunDeliveries()('run-tampered')).toEqual({ text: 'CONFIRM' });
+  });
+
+  it.each(['cleared', 'paused', 'aborted'] as const)('denies the next transport attempt when delivery was %s', async action => {
+    const schedule = baseSchedule({ groupDelivery: { groupId: GROUP_ID, sender: 'assistant' } });
+    const service = mockService();
+    const controller = new AbortController();
+    let current = schedule;
+    let attempts = 0;
+    await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
+    postScheduledGroupMessage.mockImplementationOnce(async input => {
+      const beforeAttempt = async () => {
+        await input.beforeWrite?.();
+        input.assertWriteCurrent?.();
+        attempts++;
+      };
+      await beforeAttempt();
+      // The first POST did not commit, and the user changed the schedule before retry.
+      if (action === 'cleared') {
+        current = { ...schedule, groupDelivery: undefined, scheduleRevision: 2 };
+        planRow = { ...planRow, revision: 2 };
+      } else if (action === 'paused') {
+        planRow = { ...planRow, status: 'paused', updatedAt: 101 };
+      } else {
+        controller.abort();
+      }
+      await beforeAttempt();
+      return { messageId: 'unexpected-retry' };
+    });
+    const run = await beginScheduledCindyGroupDelivery(
+      schedule, 'late-retry', controller.signal, async () => current, () => service,
+    );
+    await run.finish('每日汇总');
+    expect(attempts).toBe(1);
+    expect(readGroupRunDeliveries()('late-retry')).toEqual({ text: 'CONFIRM' });
   });
 
   it.each([false, true])('preserves an explicit grant only for the host-created binding (edited: %s)', async edited => {

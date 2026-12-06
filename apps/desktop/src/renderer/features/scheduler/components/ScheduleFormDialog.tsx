@@ -2336,6 +2336,7 @@ export function ScheduleFormDialog({
                             <PopoverTrigger asChild>
                               <button
                                 type="button"
+                                disabled={!selectedCindyGroup}
                                 className={cn(
                                   'inline-flex h-[32px] max-w-[200px] items-center gap-1.5 rounded-full border border-[var(--border-default)] px-3',
                                   'text-13 leading-none text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)]',
@@ -2347,7 +2348,7 @@ export function ScheduleFormDialog({
                             </PopoverTrigger>
                             <PopoverContent align="start" sideOffset={6} className="w-[220px] p-1">
                               <div className="max-h-[200px] overflow-y-auto">
-                                {(!selectedCindyGroup || selectedCindyGroup.assistantEnabled) && (
+                                {selectedCindyGroup?.assistantEnabled === true && (
                                   <button
                                     type="button"
                                     onClick={() => {

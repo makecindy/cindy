@@ -8365,6 +8365,54 @@ describe('Chat Server directed sends', () => {
     }
   });
 
+  it.each([
+    ['assistant', true], ['bot', true], ['assistant', false], ['bot', false],
+  ] as const)('rechecks %s automation consent on an auth retry (withdrawn=%s)', async (sender, withdrawn) => {
+    let authorized = true;
+    fixture.token = 'isolated-test-token';
+    const response = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me') return { body: {
+        actor: { id: selfId }, capabilities: { groupAssistant: 1 }, groupAssistantActorId: humanId,
+      } };
+      if (route.endsWith('/snapshot')) {
+        const snapshot = response(route, method, body);
+        return { body: {
+          ...snapshot.body,
+          room: { ...snapshot.body.room, state: 'joined' },
+          members: members.map((member, index) => ({ ...member, name: `Member ${index}`, displayName: `Member ${index}` })),
+        } };
+      }
+      return route === `/conversations/${roomId}/messages` && method === 'POST' && fixture.token === 'isolated-test-token'
+        ? { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } }
+        : response(route, method, body);
+    });
+    fixture.refresh.mockImplementation(async () => {
+      if (withdrawn) authorized = false;
+      fixture.token = 'renewed-test-token';
+      return true;
+    });
+    const beforeWrite = vi.fn(async () => {
+      await Promise.resolve();
+      if (!authorized) throw new Error('GROUP_SCHEDULE_NEEDS_CONFIRMATION');
+    });
+    try {
+      const result = service.agentTools!.postScheduledGroupMessage({
+        groupId: roomId, actorId: sender === 'bot' ? botId : humanId,
+        ...(sender === 'bot' ? { botId: 'local-bot' } : {}),
+        text: 'scheduled result', operationId: 'schedule-auth-retry', beforeWrite,
+      });
+      if (withdrawn) await expect(result).rejects.toThrow('GROUP_SCHEDULE_NEEDS_CONFIRMATION');
+      else await expect(result).resolves.toMatchObject({ messageId: 'posted-message' });
+      expect(fixture.refresh).toHaveBeenCalledOnce();
+      expect(beforeWrite).toHaveBeenCalledTimes(2);
+      expect(posts()).toHaveLength(withdrawn ? 1 : 2);
+    } finally {
+      fixture.token = 'isolated-test-token';
+      fixture.refresh.mockReset().mockResolvedValue(true);
+    }
+  });
+
   it('maps each owned Chat Server actor back to its local teammate for entry points outside group settings', async () => {
     const result = await service.chatServer!.ownedBots();
     expect(result).toMatchObject({ ok: true });

@@ -84,7 +84,7 @@ import { groupRepositoryKey, groupRepositoryLabel, parseGroupRepository, readGro
 import { createChatExecutionCore, type Execution, type ServerPlan } from './chatExecutionCore.js';
 import { isPermanentMediaDownloadFailure } from './chatServerMediaCore.js';
 import { desktopChatExecutionPorts } from './chatExecution.desktop.js';
-import { createChatServerAgentTools } from './chatServerAgentTools.js';
+import { createChatServerAgentTools, type GroupMessageWriteGuard } from './chatServerAgentTools.js';
 import { discussionSource } from './chatExecutionPlans.js';
 import { ordinaryExecution } from './chatExecutionRequests.js';
 
@@ -706,9 +706,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (subscribed) pendingSnapshots.set(key, read);
     return read;
   }
-  function request<T>(route: string, method: string, data?: unknown, actorId?: string, retried = false, successStatus?: number, gate?: typeof workGate, transportRetried = false, beforeHop?: () => void): Promise<T> {
-    if (!current()) return Promise.reject(new Error('OWNER_CHANGED'));
-    try { gate?.check(); beforeHop?.(); } catch (error) { return Promise.reject(error); }
+  async function request<T>(route: string, method: string, data?: unknown, actorId?: string, retried = false, successStatus?: number, gate?: typeof workGate, transportRetried = false, guard?: GroupMessageWriteGuard): Promise<T> {
+    if (!current()) throw new Error('OWNER_CHANGED');
+    if (guard?.prepare) {
+      await guard.prepare();
+      if (!current()) throw new Error('OWNER_CHANGED');
+    }
+    gate?.check();
+    guard?.check?.();
     if (!config.baseUrl) return Promise.reject(new Error('CHAT_ENDPOINT_UNAVAILABLE'));
     const url = new URL(`${config.baseUrl}/v1${route}`);
     if (url.protocol !== 'https:' && (app.isPackaged || url.origin !== 'http://127.0.0.1:3018')) return Promise.reject(new Error('INVALID_CHAT_ENDPOINT'));
@@ -742,7 +747,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const code = typeof value?.error?.code === 'string' ? value.error.code : 'REQUEST_FAILED';
       if (status === 401 && !retried && CHAT_REFRESHABLE_ERROR_CODES.has(code)) {
         if (await refreshRejectedToken(token, !!gate) && current()) {
-          return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried, beforeHop);
+          return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried, guard);
         }
       }
       if (status >= 400) throw new ChatResponseError(code, status, retryAt, value?.error?.details, serviceRetryAt);
@@ -751,7 +756,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }).catch(error => {
       // Idempotent GETs recover transparently from one idle/mid-flight socket or HTTP/2 stream reset.
       if (method === 'GET' && !transportRetried && current() && isTransientGetTransportReset(error)) {
-        return request<T>(route, method, data, actorId, retried, successStatus, gate, true, beforeHop);
+        return request<T>(route, method, data, actorId, retried, successStatus, gate, true, guard);
       }
       gate?.observe(error);
       // Any account-wide HTTP 429 must immediately pause background refreshes (listGroups,
@@ -3261,8 +3266,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       supportsPersonalMentionHistory,
     }),
     api: (...args) => api(...args),
-    postMessage: (roomId, body, actorId, beforeHop) =>
-      request(`/conversations/${roomId}/messages`, 'POST', body, actorId, false, undefined, undefined, false, beforeHop),
+    postMessage: (roomId, body, actorId, guard) =>
+      request(`/conversations/${roomId}/messages`, 'POST', body, actorId, false, undefined, undefined, false, guard),
     changed,
     isHiddenRoom: roomId => personalList.hidden(roomId),
     resolveGroup,

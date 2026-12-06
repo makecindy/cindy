@@ -15,7 +15,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { isShareableThreadReply } from '../../../desktop/src/main/maker-ipc/chatServerThreads.js';
 import { createChatGroupQuote } from '../../../desktop/src/main/maker-ipc/chatGroupQuote.js';
-import { createChatServerAgentTools } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
+import { createChatServerAgentTools, type GroupMessageWriteGuard } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import { CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFailure, rateLimitDeadline, retryableResponse } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { chatWorkBackoffMs } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import type { BotGroupLaneTerminal } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
@@ -75,7 +75,7 @@ type DesktopGroupList = { self: string; rooms: DesktopGroupRead[] };
 
 export interface HostGroupEntryPorts {
   request<T>(route: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string,
-    beforeHop?: () => void, readOnly?: boolean): Promise<T>;
+    beforeHop?: () => void, readOnly?: boolean, prepareHop?: () => Promise<void> | void): Promise<T>;
   captureAccess(peer: string, write: boolean): () => void;
   hasViewer?(groupId?: string): boolean;
   hasDesktopViewer?(): boolean;
@@ -721,7 +721,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     }),
   };
   const agentRequest = async <T>(
-    route: string, method = 'GET', body?: unknown, actorId?: string, beforeHop?: () => void,
+    route: string, method = 'GET', body?: unknown, actorId?: string, guard?: GroupMessageWriteGuard,
   ): Promise<T> => {
     const current = captureScope();
     const assertCurrent = () => {
@@ -730,8 +730,11 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     assertCurrent();
     const result = await ports.request<T>(route, new AbortController().signal, method, body, actorId, () => {
       assertCurrent();
-      beforeHop?.();
-    });
+      guard?.check?.();
+    }, undefined, guard?.prepare ? () => {
+      assertCurrent();
+      return guard.prepare?.();
+    } : undefined);
     assertCurrent();
     return result;
   };
@@ -766,8 +769,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       };
     },
     api: agentRequest,
-    postMessage: (roomId, body, actorId, beforeHop) =>
-      agentRequest(`/conversations/${roomId}/messages`, 'POST', body, actorId, beforeHop),
+    postMessage: (roomId, body, actorId, guard) =>
+      agentRequest(`/conversations/${roomId}/messages`, 'POST', body, actorId, guard),
     changed: emitChanged,
     isHiddenRoom: roomId => personalList.hidden(roomId),
     recentSnapshot: id => validatedSnapshot(agentRequest, id),

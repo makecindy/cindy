@@ -427,8 +427,9 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         supportsPersonalMentionHistory: true,
       }),
       api,
-      async postMessage(roomId, body, actorId, beforeHop) {
-        beforeHop?.();
+      async postMessage(roomId, body, actorId, guard) {
+        if (guard?.prepare) await guard.prepare();
+        guard?.check?.();
         return api(`/conversations/${roomId}/messages`, 'POST', body, actorId);
       },
       changed,
