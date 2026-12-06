@@ -1310,14 +1310,14 @@ describe('MakerScheduleRunner model selection', () => {
       const schedule = baseSchedule({ agentKind: 'codex', modelAgentKind: 'pi', model: 'shared-model',
         targetSessionId: h.session.id, persistentSession: true, effort: 'ultra', fastMode: true });
       let row = scheduleCreateToRow(schedule) as Parameters<typeof scheduleToCamel>[0];
+      const updateRow = vi.fn(async (_id: string, patch: Partial<Schedule>) => {
+        row = { ...row, ...schedulePatchToRow(patch) };
+        return scheduleToCamel(row);
+      });
       const scheduler = new Scheduler({ runner: harness.runner, storage: {
         get: async () => scheduleToCamel(row),
-        update: async (_id: string, patch: Partial<Schedule>) => {
-          row = { ...row, ...schedulePatchToRow(patch) };
-          return scheduleToCamel(row);
-        },
+        update: updateRow,
       } as unknown as ScheduleStorage });
-      const update = vi.spyOn(scheduler, 'update');
       harness.runner.attachScheduler(scheduler);
       const saved = structuredClone(schedule);
       const opts = await fireToCompletion(harness, h, schedule);
@@ -1330,9 +1330,14 @@ describe('MakerScheduleRunner model selection', () => {
       expect(h.setEffort.mock.calls.flat()).not.toContain('low');
       expect(schedule).toEqual(saved);
       expect(release).toHaveBeenCalledTimes(1);
+      const bindingWrites = updateRow.mock.calls
+        .filter(([, patch]) => Object.hasOwn(patch, 'targetSessionId'))
+        .map(([id, patch]) => [id, patch.targetSessionId]);
+      expect(bindingWrites).toEqual(status === 'active' ? [] : [
+        [schedule.id, undefined], [schedule.id, h.session.id],
+      ]);
+      expect((await scheduler.get(schedule.id))?.targetSessionId).toBe(h.session.id);
       if (status !== 'active') {
-        expect(update).toHaveBeenCalledWith(schedule.id, { targetSessionId: undefined });
-        expect((await scheduler.get(schedule.id))?.targetSessionId).toBe(h.session.id);
         expect(harness.createSession.mock.calls[0][0].id).not.toBe(schedule.targetSessionId);
       }
     });
