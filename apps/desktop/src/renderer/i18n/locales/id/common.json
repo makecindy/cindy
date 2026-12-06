@@ -26723,6 +26723,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "Hasil belum dapat dikonfirmasi. Periksa status komputer cloud sebelum mencoba lagi.",
     "badge": "Komputer cloud",
     "defaultNameWithPlace": "Komputer cloud · {{place}}",
     "specs": {

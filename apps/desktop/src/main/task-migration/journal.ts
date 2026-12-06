@@ -18,6 +18,8 @@ export interface IncomingMigration {
   stage: 'receiving' | 'active' | 'cancelled';
   receiveFailed?: true;
   commitPending?: boolean;
+  /** The process that set `commitPending`; the marker can be cleared once it is gone. */
+  commitWriter?: { pid: number; nonce: string };
   workingDir: string;
   workers?: Array<{ sessionId: string; sourceSessionId: string; workingDir: string; sourceWorkingDir?: string }>;
   /** Retained failed attempts; never delete or overwrite files a user may have opened. */
