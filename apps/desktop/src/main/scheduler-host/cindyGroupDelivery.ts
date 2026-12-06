@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { Schedule } from '@cindy/maker-scheduler';
-import { isBotGroupNoReplyText } from '../../shared/botGroupChat.js';
+import { isBotGroupNoReplyText, parseBotGroupThreadRouteKey } from '../../shared/botGroupChat.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { imText } from '../im/shared/imText.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
@@ -9,6 +9,7 @@ import { botProfiles, botSessionLinks, schedules, sessions } from '../localDb/sc
 import { createLogger } from '../logger.js';
 import type { GroupChatAgentService } from '../maker-ipc/chatServerAgentTools.js';
 import {
+  advanceGroupGrantFingerprint,
   groupDeliveryFingerprint,
   groupDeliveryReasonOf,
   groupDeliverySummary,
@@ -65,23 +66,13 @@ function confirmationToken(fingerprint: string): string {
     .digest('hex');
 }
 
-/**
- * Parses a companion group lane routeKey (`group:<groupId>`, `group:<groupId>:thread:<threadRootId>`,
- * optionally followed by `:access:<mode>`). Ignores ephemeral plan/talk lanes.
- */
+/** Persistent group and thread lanes are delivery targets. Plan, talk and digest lanes are not. */
 export function parseBotGroupRouteKey(routeKey: string | null | undefined): { groupId: string; threadRootId: string | null } | null {
   if (!routeKey) return null;
-  const parts = routeKey.split(':');
-  if (parts[0] !== 'group' || !parts[1] || !UUID_RE.test(parts[1])) return null;
-  const groupId = parts[1];
-  if (parts.length === 2) return { groupId, threadRootId: null };
-  if (parts[2] === 'access') return { groupId, threadRootId: null };
-  if (parts[2] === 'thread' && parts[3] && UUID_RE.test(parts[3])) {
-    if (parts.length === 4 || parts[4] === 'access') {
-      return { groupId, threadRootId: parts[3] };
-    }
-  }
-  return null;
+  const thread = parseBotGroupThreadRouteKey(routeKey);
+  if (thread && UUID_RE.test(thread.groupId) && UUID_RE.test(thread.threadRootId)) return thread;
+  const match = /^group:([^:]+)(?::access:(?:owner|tools|chat):[1-9][0-9]*(?::mask:[^:]+|:policy:(?:ro|auto|full))?)?$/.exec(routeKey);
+  return match && UUID_RE.test(match[1]!) ? { groupId: match[1]!, threadRootId: null } : null;
 }
 
 /**
@@ -361,8 +352,9 @@ export async function beginScheduledCindyGroupDelivery(
   }
   const canonicalRoute = route ? toCanonicalRoute(route) : undefined;
   const grant = canonicalRoute && snapshot ? groupGrantForSchedule(schedule, canonicalRoute) : undefined;
-  const expectedFingerprint = canonicalRoute ? groupDeliveryFingerprint(schedule, canonicalRoute) : undefined;
+  let expectedFingerprint = canonicalRoute ? groupDeliveryFingerprint(schedule, canonicalRoute) : undefined;
   const approved = Boolean(grant && expectedFingerprint && grant.fingerprint === expectedFingerprint);
+  let persistedTarget = schedule.targetSessionId;
   const report: GroupRunDelivery = snapshot ? { ...readGroupRunDeliveries()(runId) } : {};
 
   async function record() {
@@ -378,7 +370,7 @@ export async function beginScheduledCindyGroupDelivery(
     owner();
     if (signal.aborted) throw new Error('GROUP_ROUTE_CHANGED');
     if (!route || !canonicalRoute) throw new Error('GROUP_ROUTE_CHANGED');
-    if (!approved || !grant || readGroupScheduleGrant(schedule.id)?.generation !== grant.generation) {
+    if (!approved || !grant) {
       throw new Error('GROUP_SCHEDULE_NEEDS_CONFIRMATION');
     }
     const [currentRow] = await snapshot!.client.drizzle
@@ -395,21 +387,41 @@ export async function beginScheduledCindyGroupDelivery(
     if (
       currentRow.revision !== schedule.scheduleRevision ||
       currentRow.updatedAt !== schedule.updatedAt ||
-      (currentRow.target ?? undefined) !== schedule.targetSessionId
+      (currentRow.target ?? undefined) !== persistedTarget || route.implicit
     ) {
       const latest = await load();
       owner();
       if (!latest) throw new Error('GROUP_ROUTE_CHANGED');
       const latestRoute = await resolveScheduledCindyGroupRoute(latest, getService);
+      owner();
       if (!latestRoute || groupDeliveryFingerprint(latest, toCanonicalRoute(latestRoute)) !== expectedFingerprint) {
         throw new Error('GROUP_SCHEDULE_NEEDS_CONFIRMATION');
       }
+    }
+    const currentGrant = readGroupScheduleGrant(schedule.id);
+    if (signal.aborted || currentGrant?.generation !== grant.generation || currentGrant.fingerprint !== expectedFingerprint) {
+      throw new Error('GROUP_SCHEDULE_NEEDS_CONFIRMATION');
     }
     return route;
   }
 
   return {
     targetRoute: route,
+    async advancePersistentBinding(previous: Schedule, next: Schedule): Promise<void> {
+      if (!approved || !grant || !canonicalRoute || !expectedFingerprint
+        || !previous.persistentSession || !previous.groupDelivery
+        || previous.id !== schedule.id || next.id !== schedule.id
+        || previous.targetSessionId === next.targetSessionId
+        || groupDeliveryFingerprint(previous, canonicalRoute) !== expectedFingerprint
+        || groupDeliveryFingerprint({ ...next, targetSessionId: previous.targetSessionId }, canonicalRoute) !== expectedFingerprint) {
+        return;
+      }
+      const fingerprint = groupDeliveryFingerprint(next, canonicalRoute);
+      if (await advanceGroupGrantFingerprint(schedule.id, { ...grant, fingerprint: expectedFingerprint }, fingerprint, owner)) {
+        expectedFingerprint = fingerprint;
+        persistedTarget = next.targetSessionId;
+      }
+    },
     async finish(text: string, silent = false): Promise<string | undefined> {
       if (!route && !prepareError) return undefined;
       if (silent || isBotGroupNoReplyText(text)) {
@@ -442,6 +454,7 @@ export async function beginScheduledCindyGroupDelivery(
             groupId: resolved.groupId,
             ...(resolved.threadRootId ? { threadRootId: resolved.threadRootId } : {}),
             actorId: resolved.actorId,
+            ...(resolved.botId ? { botId: resolved.botId } : {}),
             text,
             operationId: 'schedule-group:' + runId,
             beforeWrite: async () => {

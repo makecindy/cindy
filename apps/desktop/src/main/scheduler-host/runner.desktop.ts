@@ -29,7 +29,11 @@ export class MakerScheduleRunner extends SharedScheduleRunner {
           reload,
           () => tryGetBotGroupChatService()?.agentTools,
         );
-        return { hasTarget: delivery.targetRoute !== null, finish: delivery.finish };
+        return {
+          hasTarget: delivery.targetRoute !== null,
+          finish: delivery.finish,
+          advancePersistentBinding: delivery.advancePersistentBinding,
+        };
       },
       terminalErrorText: data => terminalErrorText(data),
       billingWaitMessage: () => t('scheduler.billingWait'),

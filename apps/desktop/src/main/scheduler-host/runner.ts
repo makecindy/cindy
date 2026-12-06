@@ -679,7 +679,11 @@ export interface SchedulerRunnerRuntime {
   cindyGroupDeliveryUnavailable?(): string;
   scheduledCindyGroupTarget?(schedule: Schedule): Promise<boolean>;
   beginCindyGroupDelivery?(schedule: Schedule, runId: string, signal: AbortSignal, reload: () => Promise<Schedule | null>):
-    Promise<{ hasTarget: boolean; finish(text: string, silent?: boolean): Promise<string | undefined> } | undefined>;
+    Promise<{
+      hasTarget: boolean;
+      finish(text: string, silent?: boolean): Promise<string | undefined>;
+      advancePersistentBinding?(previous: Schedule, next: Schedule): Promise<void>;
+    } | undefined>;
   remotePiNotFoundHint(): string;
   billingWaitMessage?(): string;
   terminalErrorText(data: unknown): string;
@@ -1783,7 +1787,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             `[runner] persistent session ${sessionId} unavailable; auto-rebinding`,
           );
           try {
-            await this.scheduler.update(schedule.id, { targetSessionId: undefined });
+            await this.updatePersistentBinding(schedule.id, holder, sessionId, undefined);
           } catch (err) {
             this.deps.logger.warn?.('[runner] persistent rebind clear failed', err);
           }
@@ -2903,13 +2907,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     // 失败仅 warn,不影响本次 fire；下次 fire 会再尝试绑定。
     if (!isHeartbeat && schedule.persistentSession && this.scheduler) {
       try {
-        await this.scheduler.updateFromCurrent(schedule.id, async (current) => {
-          // Session creation may yield to an edit. Check under the mutation lock
-          // so a late first run cannot restore a cleared/replaced binding.
-          return current.persistentSession && !current.targetSessionId
-            ? { targetSessionId: session.id }
-            : {};
-        });
+        await this.updatePersistentBinding(schedule.id, holder, undefined, session.id);
       } catch (err) {
         this.deps.logger.warn?.('[runner] persistentSession bind failed (non-fatal)', err);
       }
@@ -4876,6 +4874,22 @@ export class MakerScheduleRunner implements ScheduleRunner {
    * run 收尾共用段(直发 / 排队派发两路径共用):组装 finalRun、静默判定、
    * notifier 通知,失败以 throw 上抛给引擎标记 failed/aborted。
    */
+  private async updatePersistentBinding(
+    scheduleId: string,
+    holder: EphemeralSessionHolder,
+    oldTarget: string | undefined,
+    newTarget: string | undefined,
+  ): Promise<void> {
+    let previous: Schedule | undefined;
+    const next = await this.scheduler!.updateFromCurrent(scheduleId, async current => {
+      // Never restore a target that the user changed during session creation.
+      if (!current.persistentSession || current.targetSessionId !== oldTarget) return {};
+      previous = current;
+      return { targetSessionId: newTarget };
+    });
+    if (previous) await holder.cindyGroupDelivery?.advancePersistentBinding?.(previous, next);
+  }
+
   private async finalizeRun(
     schedule: Schedule,
     ctx: FireContext,
@@ -4886,14 +4900,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
     holder: EphemeralSessionHolder,
     silentCompletion = false,
   ): Promise<FireResult> {
+    const silent = !runError && (silentCompletion || !!this.scheduler?.isRunSilenced(ctx.runId));
+    const deliveryText = runError || silent ? '' : assistantText;
     if (!ctx.signal.aborted && !this.scheduler?.isRunAbandoned?.(ctx.runId) && sessionId === schedule.targetSessionId && holder.feishuDelivery) {
-      const silent = !runError && (silentCompletion || !!this.scheduler?.isRunSilenced(ctx.runId));
-      const deliveryError = await holder.feishuDelivery.finish(runError || silent ? '' : assistantText, silent);
+      const deliveryError = await holder.feishuDelivery.finish(deliveryText, silent);
       if (deliveryError) runError = [runError, deliveryError].filter(Boolean).join('\n');
     }
     if (!ctx.signal.aborted && !this.scheduler?.isRunAbandoned?.(ctx.runId) && holder.cindyGroupDelivery) {
-      const silent = !runError && (silentCompletion || !!this.scheduler?.isRunSilenced(ctx.runId));
-      const deliveryError = await holder.cindyGroupDelivery.finish(runError || silent ? '' : assistantText, silent);
+      const deliveryError = await holder.cindyGroupDelivery.finish(deliveryText, silent);
       if (deliveryError) runError = [runError, deliveryError].filter(Boolean).join('\n');
     }
     const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);

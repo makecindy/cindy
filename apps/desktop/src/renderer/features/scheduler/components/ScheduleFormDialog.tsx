@@ -1057,6 +1057,15 @@ export function ScheduleFormDialog({
       return;
     }
     let input = toInput(promptOverride);
+    const originalDelivery = initial?.groupDelivery;
+    const delivery = input.groupDelivery;
+    if (initial && delivery?.groupId === originalDelivery?.groupId
+      && delivery?.sender === originalDelivery?.sender && delivery?.botId === originalDelivery?.botId
+      && delivery?.threadRootId === originalDelivery?.threadRootId) {
+      // Editing the prompt isn't consent to send the new output to an existing destination.
+      const { groupDelivery: _unchanged, ...withoutDelivery } = input;
+      input = withoutDelivery;
+    }
     if (selectedTemplate && !promptDirty && !voiceChangedPrompt) {
       const missingLabel = missingRequiredTemplateParamLabel(selectedTemplate, paramValues);
       if (missingLabel) {

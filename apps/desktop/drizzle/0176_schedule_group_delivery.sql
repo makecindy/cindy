@@ -1,1 +1,1 @@
-ALTER TABLE `schedules` ADD `group_delivery` text;
+SELECT 1;

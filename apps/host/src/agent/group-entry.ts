@@ -57,6 +57,7 @@ export interface HostGroupEntryPorts {
   subscribeAuth?(listener: () => void): () => void;
   execution?: {
     deviceId(): string | null;
+    companionCanClaim?(botId: string): boolean;
     bind(scope: HostGroupExecutionScope): HostGroupExecutionBindings;
     log(error: ReturnType<typeof chatErrorDiagnostic>): void;
   };
@@ -632,8 +633,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (!actor || actor.kind !== 'bot' || actor.disabled) return false;
       const profile = latestIdentity?.executionDirectory.localBot(actorId);
       if (!profile || profile.status !== 'active') return false;
-      if (actor.homeDeviceId && latestIdentity?.selfDeviceId && actor.homeDeviceId !== latestIdentity.selfDeviceId) return false;
-      return true;
+      const deviceId = ports.execution?.deviceId();
+      return !!deviceId && actor.homeDeviceId === deviceId
+        && ports.execution?.companionCanClaim?.(profile.id) === true;
     },
     assistantSessions: () => (execution?.current() ? execution.assistantSessions() : {}),
     taskCards: () => ({}),

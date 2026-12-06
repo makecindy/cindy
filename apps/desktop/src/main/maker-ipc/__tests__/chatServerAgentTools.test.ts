@@ -1214,15 +1214,20 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     const scheduledBot = await h.service.postScheduledGroupMessage({
       groupId: ROOM_ALPHA,
       actorId: botTarget.ok ? botTarget.actorId : '',
-      text: '伙伴定时播报',
+      botId: 'bot-nova',
+      text: '内容'.repeat(9_000),
       operationId: 'sched-run-2',
     });
     expect(scheduledBot).toMatchObject({
       messageId: expect.any(String),
       seq: expect.any(String),
     });
-    expect(h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1)?.actorId).toBe(
-      BOT_ACTOR_ID,
-    );
+    const scheduledPost = h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1);
+    expect(scheduledPost?.actorId).toBe(BOT_ACTOR_ID);
+    expect(scheduledPost?.body).toMatchObject({
+      mentions: [SELF_ID],
+      independentReplies: true,
+      content: [{ type: 'text', text: '内容'.repeat(8_000) }],
+    });
   });
 });

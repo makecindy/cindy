@@ -136,6 +136,7 @@ export interface GroupChatAgentService {
     groupId: string;
     threadRootId?: string;
     actorId: string;
+    botId?: string;
     text: string;
     operationId: string;
     beforeWrite?: () => Promise<void> | void;
@@ -698,10 +699,16 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       if (!isGroupRoom(s.room) || s.room.state !== 'joined' || s.room.archived || s.room.dissolved_at) {
         throw new Error('GROUP_UNAVAILABLE');
       }
-      const text = z.string().trim().min(1).max(16000).parse(input.text);
+      const text = z.string().trim().min(1).parse(input.text).slice(0, 16_000);
       const threadRootId = input.threadRootId ? chatId.parse(input.threadRootId) : undefined;
-      const mentions = resolveHumanMentionIdsFromText(s, text, input.actorId);
-      await assertBeforeWrite(input.beforeWrite);
+      const humanIds = resolveHumanMentionIdsFromText(s, text, input.actorId);
+      const { recipients, mentionAudience } = resolveHumanWriteMentions(s, humanIds, false);
+      await input.beforeWrite?.();
+      if (input.botId) {
+        const bot = resolveBotActorInSnapshot(s, input.botId);
+        if ('reason' in bot) throw new Error(bot.reason);
+        if (bot.actorId !== input.actorId) throw new Error('BOT_UNAVAILABLE');
+      }
       const posted = await ports.api<{ id: string; seq?: string }>(
         `/conversations/${roomId}/messages`,
         'POST',
@@ -709,7 +716,9 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           operationId: input.operationId,
           ...(threadRootId ? { threadRootId } : {}),
           content: [{ type: 'text', text }],
-          mentions,
+          mentions: recipients,
+          ...(mentionAudience ? { mentionAudience } : {}),
+          ...(ports.caps().independentReplies ? { independentReplies: true } : {}),
         },
         input.actorId,
       );

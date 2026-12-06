@@ -91,7 +91,7 @@ const DEFAULT_FORM: ScheduleFormState = {
   notifyDesktop: true,
   notifyFeishu: false,
   notifyWecomGroup: false,
-  groupDelivery: null,
+  groupDelivery: undefined,
 };
 
 const SCHEDULE_FORM_PREFS_KEY = 'xdt:scheduleFormPrefs:v1';
@@ -338,7 +338,7 @@ export function makeFormFromSchedule(s: Schedule | null): ScheduleFormState {
     notifyDesktop: s.notify.desktop,
     notifyFeishu: s.notify.feishu,
     notifyWecomGroup: s.notify.wecomGroup === true,
-    groupDelivery: s.groupDelivery ?? null,
+    groupDelivery: s.groupDelivery,
   };
 }
 

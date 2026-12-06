@@ -395,7 +395,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
               () => ports.getGroupChatService?.(),
               assertFireWritable,
             );
-            return { hasTarget: delivery.targetRoute !== null, finish: delivery.finish };
+            return {
+              hasTarget: delivery.targetRoute !== null,
+              finish: delivery.finish,
+              advancePersistentBinding: delivery.advancePersistentBinding,
+            };
           },
           terminalErrorText,
           billingWaitMessage: () => i18n.t('scheduler.billingWait'),

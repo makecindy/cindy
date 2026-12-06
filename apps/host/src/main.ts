@@ -4797,6 +4797,7 @@ function startDeviceLink(): void {
     broadcastCreated: sessionDraftPorts.emitSessionCreated,
   });
   groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
+  const hostCompanionCanClaim = (botId: string) => companionAssembly?.runtime()?.canRun(botId) === true;
   deviceLink = createHostDeviceLink({
     companionEntry,
     groupEntry: (captureAccess, hasViewer) => (groupEntry = createHostGroupEntry({
@@ -4821,13 +4822,14 @@ function startDeviceLink(): void {
       execution: {
         deviceId: () => remoteIdentityReady && account.authenticated && !authClosed && agentGraph && runtime.state === 'ready'
           ? currentDeviceId : null,
+        companionCanClaim: hostCompanionCanClaim,
         log: error => groupLog.warn('Host group executor unavailable', error),
         bind: scope => bindHostGroupExecutionRuntime(scope, {
           input: {
             dispatchGroup: inputQueue.dispatchGroup, isGroupInputLive: inputQueue.isGroupInputLive,
             stopGroupInput: inputQueue.stopGroupInput, closeRuntime: inputQueue.closeRuntime,
           }, maker: () => agentGraph?.maker ?? null, worktree, decidePlan,
-          companionCanClaim: botId => companionAssembly?.runtime()?.canRun(botId) === true,
+          companionCanClaim: hostCompanionCanClaim,
           readPrimaryRoute: botModelChainStore.readEffectiveBotPrimaryRoute,
           authority: hostGroupTools, translate: groupI18n.t, log: groupLog,
           sessionCreated: sessionDraftPorts.emitSessionCreated,

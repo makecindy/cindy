@@ -16,7 +16,7 @@
 import { z } from 'zod';
 
 import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
-import { assertCronAndTimezoneValid, buildJsonResult, withScheduler } from './_shared.js';
+import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler } from './_shared.js';
 import { classifySchedulerError } from './errors.js';
 import { isLocalDevice, runOnDevice } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
@@ -282,6 +282,13 @@ export function registerScheduleCreateTool(
         };
         device?: string;
       };
+      if (rest.groupDelivery) {
+        try {
+          rest.groupDelivery = await resolveGroupDeliveryInput(rest.groupDelivery, deps, getSessionContext?.());
+        } catch (err) {
+          return buildJsonResult({ ok: false, ...classifySchedulerError(err) }, true);
+        }
+      }
       if (!isLocalDevice(device)) {
         try {
         if (bindToCurrentSession) {
@@ -454,37 +461,6 @@ export function registerScheduleCreateTool(
           });
           const { workingDir: _ignoredDir, ...withoutDir } = input;
           input = { ...withoutDir, useWorktree: false, targetSessionId: provisioned.sessionId };
-        }
-        const rawGroupDelivery = (input as {
-          groupDelivery?: {
-            groupId: string;
-            threadRootId?: string;
-            sender?: 'assistant' | 'bot';
-            botId?: string;
-            groupName?: string;
-          } | null;
-        }).groupDelivery;
-        if (rawGroupDelivery) {
-          const callerSessionId = getSessionContext?.().sessionId;
-          const callerBotId =
-            callerSessionId && (!rawGroupDelivery.sender || (rawGroupDelivery.sender === 'bot' && !rawGroupDelivery.botId))
-              ? await deps.resolveCallerCompanionBotId?.(callerSessionId)
-              : undefined;
-          const sender = rawGroupDelivery.sender ?? (callerBotId ? 'bot' : 'assistant');
-          const botId = sender === 'bot' ? (rawGroupDelivery.botId ?? callerBotId) : undefined;
-          if (sender === 'bot' && !botId) {
-            throw new Error('invalid request: groupDelivery.sender="bot" 需要指定 botId（或在伙伴会话中省略由宿主自动填充）');
-          }
-          input = {
-            ...input,
-            groupDelivery: {
-              groupId: rawGroupDelivery.groupId,
-              ...(rawGroupDelivery.threadRootId ? { threadRootId: rawGroupDelivery.threadRootId } : {}),
-              sender,
-              ...(botId ? { botId } : {}),
-              ...(rawGroupDelivery.groupName ? { groupName: rawGroupDelivery.groupName } : {}),
-            },
-          };
         }
         const authorizeDelivery = getSessionContext ? deps.captureFeishuDeliveryOwner?.(getSessionContext()) : undefined;
         const authorizeGroupDelivery = getSessionContext

@@ -218,8 +218,8 @@ async function createBatch5aHarness(t) {
     fires,
     baseUrl,
     invoke: (channel, ...args) => proxy.invoke(findHostIpcEntry(channel, MAKER_SCHEDULE_IPC), args),
-    rawList: async owner => {
-      const entry = findHostIpcEntry('maker:schedule:list', MAKER_SCHEDULE_IPC);
+    invokeRaw: async (channel, args, owner = routeOwner) => {
+      const entry = findHostIpcEntry(channel, MAKER_SCHEDULE_IPC);
       const response = await fetch(baseUrl + '/api/ipc/' + encodeURIComponent(entry.channel), {
         method: 'POST',
         headers: {
@@ -228,7 +228,7 @@ async function createBatch5aHarness(t) {
           [HOST_INSTANCE_HEADER]: 'host-batch5a',
           [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
         },
-        body: JSON.stringify({ args: [], owner }),
+        body: JSON.stringify({ args, owner }),
       });
       return { status: response.status, body: await response.json() };
     },
@@ -473,6 +473,18 @@ test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread chan
   const updated = await h.invoke('maker:schedule:update', created.id, { name: 'Morning report' });
   assert.equal(updated.name, 'Morning report');
 
+  const groupDelivery = { groupId: '20000000-0000-4000-8000-000000000100', sender: 'assistant' };
+  assert.deepEqual((await h.invoke('maker:schedule:update:v2', created.id, { groupDelivery })).groupDelivery, groupDelivery);
+  const legacyGet = await h.invokeRaw('maker:schedule:get', [created.id]);
+  assert.equal(legacyGet.status, 200);
+  assert.equal(Object.hasOwn(legacyGet.body.result, 'groupDelivery'), false);
+  assert.deepEqual((await h.invoke('maker:schedule:list:v2'))[0].groupDelivery, groupDelivery);
+  assert.equal(Object.hasOwn(await h.invoke('maker:schedule:pause', created.id), 'groupDelivery'), false);
+  await h.invoke('maker:schedule:resume', created.id);
+  assert.deepEqual((await h.invoke('maker:schedule:get:v2', created.id)).groupDelivery, groupDelivery);
+  await h.invoke('maker:schedule:update:v2', created.id, { groupDelivery: null });
+  assert.equal((await h.invoke('maker:schedule:get:v2', created.id)).groupDelivery, undefined);
+
   const ran = await h.invoke('maker:schedule:run-now', created.id);
   assert.match(ran.runId, /^id-/);
   assert.equal(h.fires.length, 1);
@@ -592,7 +604,7 @@ test('maker-schedule: owner switch and account boundary return stable typed erro
   h.setBoundaryPending(false);
 
   // A stale ingress stamp is rejected by the route before any handler runs.
-  const stale = await h.rawList({ dataOwnerId: 'someone-else', ownerGeneration: 1 });
+  const stale = await h.invokeRaw('maker:schedule:list', [], { dataOwnerId: 'someone-else', ownerGeneration: 1 });
   assert.equal(stale.status, 409);
   assert.equal(stale.body.error.code, 'owner_scope_changed');
 

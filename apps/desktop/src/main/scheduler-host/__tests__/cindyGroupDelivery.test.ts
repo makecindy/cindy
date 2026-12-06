@@ -141,17 +141,20 @@ afterEach(async () => {
 describe('parseBotGroupRouteKey', () => {
   it('parses main group, thread, and access lane keys while ignoring plan/talk lanes', () => {
     expect(parseBotGroupRouteKey(`group:${GROUP_ID}`)).toEqual({ groupId: GROUP_ID, threadRootId: null });
-    expect(parseBotGroupRouteKey(`group:${GROUP_ID}:access:owner`)).toEqual({ groupId: GROUP_ID, threadRootId: null });
-    expect(parseBotGroupRouteKey(`group:${GROUP_ID}:thread:${THREAD_ID}`)).toEqual({
+    expect(parseBotGroupRouteKey(`group:${GROUP_ID}:access:owner:1`)).toEqual({ groupId: GROUP_ID, threadRootId: null });
+    expect(parseBotGroupRouteKey(`group:${GROUP_ID}:access:owner:1:thread:${THREAD_ID}`)).toEqual({
       groupId: GROUP_ID,
       threadRootId: THREAD_ID,
     });
-    expect(parseBotGroupRouteKey(`group:${GROUP_ID}:thread:${THREAD_ID}:access:tools`)).toEqual({
+    expect(parseBotGroupRouteKey(`group:${GROUP_ID}:access:tools:2:policy:ro:thread:${THREAD_ID}`)).toEqual({
       groupId: GROUP_ID,
       threadRootId: THREAD_ID,
     });
     expect(parseBotGroupRouteKey(`group:${GROUP_ID}:plan:abc`)).toBeNull();
     expect(parseBotGroupRouteKey(`group:${GROUP_ID}:talk:abc`)).toBeNull();
+    expect(parseBotGroupRouteKey(`group:${GROUP_ID}:access:owner:1:plan:abc`)).toBeNull();
+    expect(parseBotGroupRouteKey(`group:${GROUP_ID}:access:tools:1:policy:ro:talk:abc`)).toBeNull();
+    expect(parseBotGroupRouteKey(`group:${GROUP_ID}:access:owner:1:personal-digest`)).toBeNull();
     expect(parseBotGroupRouteKey('im:feishu:123')).toBeNull();
   });
 });
@@ -205,7 +208,7 @@ describe('scheduled Cindy group delivery', () => {
     botLinkRow = {
       botId: BOT_PROFILE_ID,
       role: 'group',
-      routeKey: `group:${GROUP_ID}:thread:${THREAD_ID}:access:owner`,
+      routeKey: `group:${GROUP_ID}:access:owner:1:thread:${THREAD_ID}`,
       botStatus: 'active',
       sessionStatus: 'active',
     };
@@ -315,6 +318,31 @@ describe('scheduled Cindy group delivery', () => {
     await delivery.finish('不应发出的消息');
     expect(postScheduledGroupMessage).not.toHaveBeenCalled();
     expect(readGroupRunDeliveries()('run-tampered')).toEqual({ text: 'CONFIRM' });
+  });
+
+  it.each([false, true])('preserves an explicit grant only for the host-created binding (edited: %s)', async edited => {
+    const schedule = baseSchedule({
+      targetSessionId: undefined,
+      persistentSession: true,
+      groupDelivery: { groupId: GROUP_ID, sender: 'assistant' },
+    });
+    const next = { ...schedule, targetSessionId: 'new-task', scheduleRevision: 2, updatedAt: 101,
+      prompt: edited ? 'Unapproved new prompt' : schedule.prompt };
+    const service = mockService();
+    await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
+    const delivery = await beginScheduledCindyGroupDelivery(
+      schedule, 'first', new AbortController().signal, async () => next, () => service,
+    );
+    planRow = { revision: 2, updatedAt: 101, target: 'new-task' };
+    await delivery.advancePersistentBinding(schedule, next);
+    await delivery.finish('first result');
+    const later = await beginScheduledCindyGroupDelivery(
+      next, 'second', new AbortController().signal, async () => next, () => service,
+    );
+    await later.finish('second result');
+    expect(readGroupRunDeliveries()('first')).toEqual({ text: edited ? 'CONFIRM' : 'sent' });
+    expect(readGroupRunDeliveries()('second')).toEqual({ text: edited ? 'CONFIRM' : 'sent' });
+    expect(postScheduledGroupMessage).toHaveBeenCalledTimes(edited ? 0 : 2);
   });
 
   it('skips posting on silent runs and NO_REPLY responses', async () => {

@@ -3054,4 +3054,27 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
       await h.cleanup();
     }
   });
+  it('resolves group delivery defaults and forwards clears across computers', async () => {
+    const invoke = vi.fn(async (_deviceId: string, _op: string, _args: unknown[]) =>
+      ({ ok: true as const, data: { id: 'remote-plan' } }));
+    const registry = new SchedulerToolRegistry();
+    const deps = {
+      getScheduler: () => { throw new Error('must use the remote scheduler'); },
+      resolveCallerCompanionBotId: async () => 'my-bot',
+      remote: { invoke, listDevices: async () => [] },
+    };
+    const context = () => ({ sessionId: 'companion-dm' });
+    registerScheduleCreateTool(registry, deps, context);
+    registerScheduleUpdateTool(registry, deps, context);
+    const groupId = '20000000-0000-4000-8000-000000000100';
+    const device = 'mac-b';
+    const groupDelivery = { groupId, sender: 'bot', botId: 'my-bot' };
+    await registry.call('schedule_create', { ...baseCreate, device, groupDelivery: { groupId } });
+    expect(invoke).toHaveBeenLastCalledWith(device, 'create', [expect.objectContaining({ groupDelivery })]);
+    await registry.call('schedule_update', { id: 'remote-plan', device, groupDelivery: { groupId, sender: 'bot' } });
+    expect(invoke).toHaveBeenLastCalledWith(device, 'update', ['remote-plan', { groupDelivery }]);
+    await registry.call('schedule_update', { id: 'remote-plan', device, groupDelivery: null });
+    expect(invoke).toHaveBeenLastCalledWith(device, 'update', ['remote-plan', { groupDelivery: null }]);
+  });
+
 });

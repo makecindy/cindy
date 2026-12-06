@@ -72,8 +72,8 @@ import {
   authorizeSavedCindyGroupSchedule,
   cindyGroupDeliveryPreview,
   confirmCindyGroupDelivery,
+  type GroupServiceGetter,
 } from '../scheduler-host/cindyGroupDelivery.js';
-import { tryGetBotGroupChatService } from './register.js';
 import { resolveScriptCapabilityStatuses } from '../scheduler-host/script-capability-status.js';
 import { getActiveOwnerPluginSkillProjection, getGhostManager } from '../cindy-brain/index.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
@@ -378,7 +378,10 @@ function buildCreateScheduleInput(
  * 调用,因此需要每次先 removeHandler;新 API handler 不依赖 scheduler 实例闭包,
  * scheduler 切换通过 setSchedulerReady 喂入,handler 本身永远不需要重注册。
  */
-export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
+export function registerScheduleHandlers(
+  getMaker?: () => Maker | null,
+  getGroupService: GroupServiceGetter = () => null,
+): void {
   log.info('registering maker:schedule:* IPC handlers (boot-eager, awaiting readiness)');
 
   const resolveSessionWorkDir = async (sessionId: string): Promise<string | undefined> => {
@@ -408,7 +411,6 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
   }))) {
     ipcMain.handle(channel, async (_event, ...args: unknown[]) => {
       const run = () => Reflect.apply(handler, undefined, args);
-      const getGroupService = () => tryGetBotGroupChatService()?.agentTools;
       if (channel === MAKER_INVOKE.SCHEDULE_CREATE && !isDeviceLinkInvoke() && isTrustedAppRendererEvent(_event)) {
         const owner = captureDataOwnerBroadcastScope();
         const saved = await run() as Schedule;
@@ -454,7 +456,6 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_GROUP_DELIVERY, async (_event, id: unknown, token?: unknown) => {
     if (isDeviceLinkInvoke() || !isTrustedAppRendererEvent(_event)) throwIpcError('INVALID_PARAMS', 'Confirm delivery on the automation host.');
     const owner = captureDataOwnerBroadcastScope();
-    const getGroupService = () => tryGetBotGroupChatService()?.agentTools;
     return withScheduler(async ({ scheduler }) => {
       const schedule = await scheduler.get(requireString(id, 'id'));
       if (!schedule) throwIpcError('NOT_FOUND', 'Schedule not found');

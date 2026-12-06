@@ -250,6 +250,27 @@ export async function writeGroupScheduleGrant(
   cachedGrants = null;
 }
 
+/** Transfer the same grant only if it has not been changed or revoked. */
+export async function advanceGroupGrantFingerprint(
+  id: string,
+  expected: GroupScheduleGrant,
+  fingerprint: string,
+  check: () => void,
+): Promise<boolean> {
+  const key = digest(id);
+  let applied = false;
+  await grants.commitAtomic(({ value }) => {
+    const current = value.entries.find(entry => entry.key === key)?.value;
+    applied = current?.generation === expected.generation && current.fingerprint === expected.fingerprint;
+    return applied
+      ? { set: { entries: value.entries.map(entry => entry.key === key
+        ? { ...entry, value: { ...entry.value, fingerprint } } : entry) } }
+      : {};
+  }, { assertCurrent: check, assertWritable: check });
+  cachedGrants = null;
+  return applied;
+}
+
 export interface OrphanGroupGrantSweep {
   pruned: number;
   settled: boolean;
