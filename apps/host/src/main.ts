@@ -304,6 +304,7 @@ import {
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostSshPool } from './ssh/pool.js';
+import { createHostSshCodex } from './ssh/codex.js';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
 import { createSnapshotProcess } from './snapshot-process.mjs';
 import { configureGhostSnapshotProcess, stopGuardedGhostSnapshotWrites } from '../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -1187,6 +1188,7 @@ const listProviders = createProviderCatalog({
 });
 let stopPluginAuthorization: (() => void) | null = null;
 let hostSshPool: ReturnType<typeof createHostSshPool> | null = null;
+let hostSshCodex: ReturnType<typeof createHostSshCodex> | null = null;
 let platformClient: ReturnType<typeof createPlatformClientBridge> | null = null;
 let platformTools: ReturnType<typeof createHostPlatformTools> | null = null;
 let plugins: Awaited<ReturnType<typeof createHostPluginRuntime>> | null = null;
@@ -1734,6 +1736,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     requestWindow: platformClient.requestSshWindow,
     logger: hostLog,
   });
+  hostSshCodex = createHostSshCodex(hostSshPool);
   platformTools = createHostPlatformTools({ profileDir: dataDir, client: platformClient,
     assertCurrent: plugins.assertCurrent,
     secretIo: providerConfig.recipeSecretIo,
@@ -1771,6 +1774,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     if (codexBinary) {
       activeCodexBinaryPath = codexBinary;
       codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: codexBinary,
+      sshCodex: hostSshCodex,
       config: providerConfig, modelAccess: modelAccess!, availabilityPolicy: availabilityPolicy!, mcp: mcpRuntime,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
       // Coexistence plan A: the subscription bridge neither reconciles nor renews (agent/codex-runtime.ts).
@@ -1808,6 +1812,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       },
       toolLifecycleControl: taskPlugins.ghostToolLifecycleControl,
       codexRuntime,
+      sshCodex: hostSshCodex,
       claudeProxy,
       providerConfig,
       mcpRuntime,
@@ -2647,6 +2652,7 @@ const runtimeSelection = createHostRuntimeSelection({
   createDbMessage: (sessionId, body) => insertSessionMessage(sessionId, body),
   pendingHandoff,
   listProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+  listSshCodexProviders: id => hostSshCodex?.listProviders(id) ?? Promise.reject(holdError('Host SSH runtime is not ready')),
   userDataDir: profileDir,
   resolveConfiguredContextWindow: (...args) => {
     if (!agentGraph) throw new Error('agent runtime is not ready');
@@ -2891,6 +2897,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       manifestBaseUrl: () => process.env.XDT_CDN_BASE_URL?.trim() || readAuthEndpoints(resolveHostRegion()).cdnBaseUrl,
     }),
     getSshPool: () => hostSshPool,
+    getSshCodex: () => hostSshCodex,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],
     taskProjections: {
@@ -3116,7 +3123,12 @@ const ipcRoute = createSkillhubHostIpcRoute({
   allowOwnerDrainSettlement: () => nativeSkillDraining?.('owner') ?? false,
   assertWritable: assertHostIpcWritable,
   // Every window call passes here: successes at debug, anything else stays visible.
-  log: event => (event.outcome === 'ok' ? ipcLog.debug('ipc call', event) : ipcLog.warn('ipc call', event)),
+  log: event => {
+    // The SSH catalog promises no profile writes, including its usual IPC log line.
+    if (event.channel === 'maker:remote-ssh:list-codex-models') return;
+    if (event.outcome === 'ok') ipcLog.debug('ipc call', event);
+    else ipcLog.warn('ipc call', event);
+  },
 });
 
 setClaudeBackgroundActivityBroadcaster((payload) => {
@@ -3976,7 +3988,7 @@ async function disposeOwnerRuntime(): Promise<void> {
     // Client-owned OS sessions are released by its authenticated socket teardown.
     platformClient?.close();
     await attempt(() => hostSshPool?.close());
-    hostSshPool = null;
+    hostSshPool = null; hostSshCodex = null;
     await attempt(() => drainingOrca);
     await attempt(() => inputQueue.dispose());
     await attempt(() => (agentGraph?.maker as { shutdown?: () => Promise<void> } | undefined)?.shutdown?.());

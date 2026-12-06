@@ -1,10 +1,12 @@
 import type { HostSnapshot } from '@cindy/maker-remote-ssh';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import type { createHostSshCodex } from '../ssh/codex.js';
 import type { createHostSshPool } from '../ssh/pool.js';
 import type { HostIpcBinding, HostIpcResultFields } from './index.js';
 
 export interface RemoteSshDeps {
   getSshPool(): ReturnType<typeof createHostSshPool> | null;
+  getSshCodex(): ReturnType<typeof createHostSshCodex> | null;
 }
 
 const RESULT_FIELDS = {
@@ -41,6 +43,11 @@ export function remoteSshIpcBindings(deps: RemoteSshDeps): Record<string, HostIp
     'maker:remote-ssh:disconnect': async ([arg], ctx) => {
       ctx.signal?.throwIfAborted();
       return project(await pool().disconnect((arg as { id: string }).id));
+    },
+    'maker:remote-ssh:list-codex-models': ([arg], ctx) => {
+      const codex = deps.getSshCodex();
+      if (!codex) throw createIpcError('PRECONDITION_FAILED', 'Host SSH runtime is not ready');
+      return codex.listProviders((arg as { id: string }).id, ctx.signal);
     },
   };
 }

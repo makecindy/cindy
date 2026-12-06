@@ -7,6 +7,7 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import { deriveModelsFromProviders, filterChatBridgedCodexProviders } from '@/lib/providerModels';
+import { extractIpcError } from '@/utils/ipcError';
 import type { Effort } from '@/lib/userPreferences.types';
 import { isSubscriptionDirectModel } from '../../../shared/subscriptionModels';
 import { resolveNewMakerDraftEffort } from './newMakerDraftModelPrefs';
@@ -14,6 +15,12 @@ import { resolveNewMakerDraftEffort } from './newMakerDraftModelPrefs';
 export const sshModelSelectionErrorKeys = {
   'catalog-loading': 'settings.remote.startSession.modelCatalogLoading',
   'catalog-error': 'settings.remote.startSession.modelCatalogFailed',
+  'codex-not-installed': 'settings.remote.startSession.codexNotInstalled',
+  'codex-incompatible': 'settings.remote.startSession.codexIncompatible',
+  'codex-not-signed-in': 'settings.remote.startSession.codexNotSignedIn',
+  'codex-daemon-unavailable': 'settings.remote.startSession.codexDaemonUnavailable',
+  'ssh-trust-required': 'settings.remote.startSession.sshTrustRequired',
+  'ssh-passphrase-required': 'settings.remote.startSession.sshPassphraseRequired',
   'no-route': 'settings.remote.startSession.noCompatibleModel',
   'unsupported-codex-source': 'settings.remote.startSession.unsupportedCodexSource',
 } as const;
@@ -42,8 +49,19 @@ export async function loadSshSessionModelSelection(
       preferred: undefined,
       getPresetEffort: undefined, getPresetFast: undefined,
     });
-  } catch {
-    return { ok: false, reason: 'catalog-error' };
+  } catch (error) {
+    const code = extractIpcError(error)?.code;
+    switch (code) {
+      case 'REMOTE_CODEX_NOT_INSTALLED': return { ok: false, reason: 'codex-not-installed' };
+      case 'REMOTE_CODEX_INCOMPATIBLE': return { ok: false, reason: 'codex-incompatible' };
+      case 'REMOTE_CODEX_NOT_SIGNED_IN': return { ok: false, reason: 'codex-not-signed-in' };
+      case 'REMOTE_CODEX_DAEMON_UNAVAILABLE': return { ok: false, reason: 'codex-daemon-unavailable' };
+      case 'SSH_HOST_UNVERIFIED':
+      case 'SSH_HOST_KEY_MISMATCH': return { ok: false, reason: 'ssh-trust-required' };
+      case 'SSH_PASSPHRASE_REQUIRED': return { ok: false, reason: 'ssh-passphrase-required' };
+      case 'PRECONDITION_FAILED': return { ok: false, reason: 'catalog-loading' };
+      default: return { ok: false, reason: 'catalog-error' };
+    }
   }
 }
 

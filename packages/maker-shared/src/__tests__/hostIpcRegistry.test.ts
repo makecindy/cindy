@@ -114,6 +114,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:provider:run-location:set': '52420ad15034556f',
   'maker:remote-ssh:connect': 'a4450a4ba138d3e4',
   'maker:remote-ssh:disconnect': '13b6980eaef9a2d8',
+  'maker:remote-ssh:list-codex-models': '82990b2c6883c1c6',
   'maker:schedule:create': '9bf501c03524f210',
   'maker:schedule:create:v2': '085f2245eac16a6e',
   'maker:schedule:delete': '24b20d52f7849809',
