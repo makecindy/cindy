@@ -200,6 +200,8 @@ export interface LegacyReviewScheduleRow {
   workingDir: string | null;
   targetSessionId: string | null;
   projectConfigId: string | null;
+  /** Saved declaration fields, excluding the resolved (not necessarily explicitly chosen) engine. */
+  savedDefinition?: Partial<ProjectScheduleConfig>;
 }
 
 export interface LegacyReviewRetirementDeps {
@@ -320,6 +322,15 @@ export async function retireLegacyTeammateMemoryReviews(
         summary.preservedCustom += 1;
       }
     } else if (checkContent !== null && !isBundledMemoryReviewCheckScript(checkContent)) {
+      customPreserved = true;
+      summary.preservedCustom += 1;
+    } else if (matchingDbRows.some((row) => row.savedDefinition
+      && !isUntouchedBundledMemoryReview(
+        { ...row.savedDefinition, id: LEGACY_REVIEW_CONFIG_ID },
+        checkContent,
+        { localTimezone: deps.localTimezone },
+      ))) {
+      // Missing project files do not erase customization already saved in the DB.
       customPreserved = true;
       summary.preservedCustom += 1;
     }
