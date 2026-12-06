@@ -2783,6 +2783,7 @@ const ipcRoute = createHostIpcRoute({
   bindings: createHostIpcBindings({
     readDesktopGroups: () => groupEntry?.listDesktopGroups(),
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
+    listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],
     taskProjections: {
       ...taskWriteAdmission,
       commitProvisional: commitClientProvisionalSession,

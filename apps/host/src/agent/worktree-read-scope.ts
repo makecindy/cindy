@@ -174,13 +174,13 @@ export function projectWorktreeRegistry(
   scope: OwnerWorktreeScope,
   currentOwner: OwnerStampLike,
 ): HostWorktreeMeta[] {
-  const ownerId = currentOwner.dataOwnerId;
-  if (!ownerId) return [];
-  return entries.filter((meta) => {
-    if (!meta || typeof meta !== 'object') return false;
-    if (typeof meta.sessionId !== 'string' || typeof meta.path !== 'string') return false;
-    const stamp = (meta as { ownerStamp?: OwnerStampLike }).ownerStamp;
-    if (stamp !== undefined) return stamp?.dataOwnerId === ownerId;
-    return scope.sessions.has(meta.sessionId);
-  }).map(wireWorktreeMeta);
+  return entries.filter(meta => ownsWorktreeMeta(meta, scope, currentOwner)).map(wireWorktreeMeta);
+}
+
+export function ownsWorktreeMeta(meta: WorktreeMeta, scope: OwnerWorktreeScope, owner: OwnerStampLike): boolean {
+  const ownerId = owner.dataOwnerId;
+  if (!ownerId || !meta || typeof meta !== 'object') return false;
+  if (typeof meta.sessionId !== 'string' || typeof meta.path !== 'string') return false;
+  const stamp = meta.ownerStamp;
+  return stamp !== undefined ? stamp?.dataOwnerId === ownerId : scope.sessions.has(meta.sessionId);
 }

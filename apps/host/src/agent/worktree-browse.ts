@@ -1,0 +1,166 @@
+import path from 'node:path';
+import { inspectRemovalPreview, listBranches, suggestName } from '../../../desktop/src/main/worktree/WorktreeManager.js';
+import { readOriginDefaultBranch } from '../../../desktop/src/main/worktree/branchSync.js';
+import { inspectGitOperationStateInDir } from '../../../desktop/src/main/worktree/conflictSnapshot.js';
+import { type gitExec } from '../../../desktop/src/main/worktree/gitExec.js';
+import {
+  estimateDirectoryDiskBytes,
+  listWorktreeCleanupCandidates,
+  listWorktreeStorageOverview,
+  type IdleCleanupDeps,
+} from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
+import { assertReadOnlyGitReady, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
+import { listRecycleRecords } from '../../../desktop/src/main/worktree/recycleJournal.js';
+import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
+import { readWorkspaceClutterSummary } from '../../../desktop/src/main/worktree/workspaceClutter.js';
+import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
+
+import { isWithinPhysicalRoot, ownsWorktreeMeta, projectWorktreeRegistry, resolveOwnedDirectory, type OwnerStampLike, type OwnerWorktreeScope } from './worktree-read-scope.js';
+import { readOnlyWorktreeStatusArgs } from './worktree-status-read.js';
+
+export interface WorktreeBrowseRepository {
+  physical: string;
+  gitDir: string;
+  commonDir: string;
+  root: string;
+}
+
+interface BrowseScope {
+  owner: OwnerStampLike;
+  scope: OwnerWorktreeScope;
+}
+
+interface BrowseRepositoryScope extends BrowseScope {
+  budget: ReadOnlyGitBudget;
+  resolveCheckout(path: string): Promise<WorktreeBrowseRepository | null>;
+}
+
+function boundedGit(budget: ReadOnlyGitBudget): typeof gitExec {
+  return (args, cwd, opts) => readOnlyGitExec(args, cwd, budget, {
+    maxBuffer: Math.min(opts?.maxBuffer ?? Infinity, 4 * 1024 * 1024),
+    timeoutMs: Math.min(opts?.timeoutMs ?? Infinity, budget.timeoutMs ?? 10_000),
+  });
+}
+
+function boundedStatusGit(budget: ReadOnlyGitBudget, checkoutFor: (dir: string) => WorktreeBrowseRepository | undefined): typeof gitExec {
+  const exec = boundedGit(budget);
+  return async (args, cwd, opts) => {
+    if (args[0] !== 'status' || !cwd) return exec(args, cwd, opts);
+    const checkout = checkoutFor(cwd);
+    if (!checkout) throw new Error('Worktree status requires an admitted checkout');
+    const status = await readOnlyWorktreeStatusArgs(checkout, budget);
+    // Cleanup requests submodule recursion on Desktop. Keep the shared Host policy instead.
+    const flags = args.slice(1).filter(arg => !arg.startsWith('--ignore-submodules'));
+    return exec([...status, ...flags], cwd, opts);
+  };
+}
+
+export function createWorktreeBrowseReads(profileDir: string) {
+  function registry({ scope, owner }: BrowseScope) {
+    return projectWorktreeRegistry(readWorktreesForRead(profileDir), scope, owner);
+  }
+
+  async function recycleRecords({ scope, owner }: BrowseScope) {
+    return (await listRecycleRecords()).filter(record => ownsWorktreeMeta(record.meta, scope, owner));
+  }
+
+  function scanOptions(input: BrowseRepositoryScope): IdleCleanupDeps {
+    const { scope, budget } = input;
+    const active: Array<{ path: string; running: boolean }> = [];
+    for (const row of scope.sessions.values()) {
+      if (row.status === 'archived' || row.status === 'deleted') continue;
+      for (const dir of [row.worktreePath, row.workingDir]) {
+        if (dir && path.isAbsolute(dir)) active.push({ path: dir, running: row.status === 'running' });
+      }
+    }
+    let records: ReturnType<typeof recycleRecords> | undefined;
+    const readRecords = () => records ??= recycleRecords(input).catch(() => []);
+    const checkouts = new Map<string, WorktreeBrowseRepository>();
+    return {
+      gitExec: boundedStatusGit(budget, cwd => checkouts.get(cwd)),
+      primaryRepoResolved: true,
+      protectUninspectable: true,
+      resolveCheckout: async (candidate) => {
+        const checkout = await input.resolveCheckout(candidate);
+        if (!checkout) return null;
+        checkouts.set(checkout.physical, checkout);
+        return checkout.physical;
+      },
+      readActiveSessionPaths: async () => active,
+      listFailedRecyclePaths: async () => (await readRecords()).filter(record =>
+        !['removed', 'restoring', 'restored'].includes(record.phase) && !record.meta.ephemeral
+        && record.retryPolicy?.state !== 'kept' && (record.attempts > 0 || Boolean(record.reason)))
+        .map(record => record.meta.path),
+      listKeptRecyclePaths: async () => (await readRecords()).filter(record =>
+        record.retryPolicy?.state === 'kept' || record.phase === 'restoring')
+        .map(record => record.meta.path),
+      readDefaultRef: (repo) => readOriginDefaultBranch(repo, { ...budget, readOnly: true }),
+      hasActiveGitOperation: async (cwd) => {
+        const checkout = checkouts.get(cwd);
+        return !checkout || (await inspectGitOperationStateInDir(checkout.gitDir)) === 'active';
+      },
+    };
+  }
+
+  async function cleanupCandidates(repo: string, input: BrowseRepositoryScope) {
+    await assertReadOnlyGitReady(repo, input.budget);
+    return listWorktreeCleanupCandidates(repo, scanOptions(input));
+  }
+
+  return {
+    checkoutAdmission({ scope, owner }: BrowseScope) {
+      let blockedRoots: Promise<(string | null)[]> | undefined;
+      return async (physical: string) => {
+        blockedRoots ??= Promise.all(readWorktreesForRead(profileDir)
+          .filter(meta => !ownsWorktreeMeta(meta, scope, owner))
+          .flatMap(meta => [meta?.path, meta?.quarantinePath])
+          .filter((candidate): candidate is string => typeof candidate === 'string' && path.isAbsolute(candidate))
+          .map(candidate => resolveOwnedDirectory(candidate, scope)));
+        return !(await blockedRoots).some(root => root !== null && isWithinPhysicalRoot(physical, root));
+      };
+    },
+    async listBranches(repo: string, budget: ReadOnlyGitBudget) {
+      const branches = await listBranches(repo, boundedGit(budget));
+      await assertReadOnlyGitReady(repo, budget);
+      const remoteDefaultBranch = await readOriginDefaultBranch(repo, { ...budget, readOnly: true });
+      return { ...branches, remoteDefaultBranch };
+    },
+    suggestName(repo: string, input: BrowseScope, budget: ReadOnlyGitBudget) {
+      return suggestName(repo, {
+        exec: boundedGit(budget),
+        entries: registry(input),
+        recycleRecords: () => recycleRecords(input),
+      });
+    },
+    async removalPreview(sessionId: string, input: BrowseRepositoryScope) {
+      const entry = registry(input).find(meta => meta.sessionId === sessionId);
+      if (!entry || entry.ephemeral) return { hasWorktree: false, dirty: false };
+      const checkout = await input.resolveCheckout(entry.quarantinePath ?? entry.path);
+      if (!checkout) return { hasWorktree: false, dirty: false };
+      await assertReadOnlyGitReady(checkout.physical, input.budget);
+      const meta: WorktreeMeta = { ...entry, path: checkout.physical, quarantinePath: undefined };
+      const { canDiscardChanges: _discard, ...preview } = await inspectRemovalPreview(meta, {
+        exec: boundedStatusGit(input.budget, cwd => cwd === checkout.physical ? checkout : undefined),
+        gitDir: checkout.gitDir,
+      });
+      return preview;
+    },
+    cleanupCandidates,
+    storageOverview(repos: ReadonlyMap<string, BrowseRepositoryScope>) {
+      return listWorktreeStorageOverview(undefined, {
+        roots: [...repos.keys()],
+        listCandidates: (root) => cleanupCandidates(root, repos.get(root)!),
+      });
+    },
+    workspaceClutterSummary(repo: string, input: BrowseRepositoryScope) {
+      const deps = scanOptions(input);
+      return readWorkspaceClutterSummary(repo, {
+        gitExec: deps.gitExec,
+        resolveCheckout: deps.resolveCheckout,
+        listFailedRecyclePaths: deps.listFailedRecyclePaths,
+        estimateDiskBytes: estimateDirectoryDiskBytes,
+        readActiveWorktreePaths: async () => (await deps.readActiveSessionPaths!()).map(entry => entry.path),
+      });
+    },
+  };
+}

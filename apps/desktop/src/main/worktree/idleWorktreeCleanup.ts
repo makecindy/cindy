@@ -16,9 +16,8 @@
  */
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import originalFs from 'original-fs';
+import nodeFs from 'node:fs/promises';
 import path from 'node:path';
-import Store from 'electron-store';
 
 import { MANAGED_WORKTREE_DIR_NAMES } from '../../shared/managedWorktreePaths';
 import {
@@ -38,11 +37,11 @@ import {
 import { getDbClient } from '../localDb/client/current';
 import { createLogger } from '../logger';
 import { readOriginDefaultBranch } from './branchSync';
+import { getWorktreeAutoCleanupPolicy } from './autoCleanupPolicyCore';
 import { hasActiveGitOperation } from './conflictSnapshot';
 import { captureWorktreeContent, hasTrackedPathsMaskedByIndex } from './contentSnapshot';
 import { gitExec } from './gitExec';
 import { runWithLowPriorityGit } from './gitPriority';
-import { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
 import {
   hasLiveSessionReference,
   loadLiveSessionPathKeys,
@@ -54,7 +53,21 @@ import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { hasKeepSentinel } from './safety';
 import * as store from './worktreeStore';
 
-const fs = originalFs.promises;
+/**
+ * The Desktop binds `original-fs` so asar interception never hides a real disk entry; the Node
+ * Host keeps node:fs/promises. Bound at launcher startup, read at call time.
+ */
+let fs: typeof nodeFs = nodeFs;
+export function configureWorktreeCleanupFs(next: typeof nodeFs): void { fs = next; }
+
+/**
+ * The Desktop holds the legacy Windows Chromium startup barrier while recycling. That barrier is
+ * an Electron/packaged-instance concern, so it arrives as a port. Without a launcher binding,
+ * the cleanup guard remains unheld.
+ */
+type RuntimeGuard = <T>(task: (isHeld: () => boolean) => Promise<T>) => Promise<T>;
+let runtimeGuard: RuntimeGuard = (task) => task(() => false);
+export function configureWorktreeCleanupRuntimeGuard(next: RuntimeGuard): void { runtimeGuard = next; }
 const log = createLogger('idleWorktreeCleanup');
 
 const CINDY_BRANCH_PATTERN = /^(?:cindy|xdt)\//;
@@ -135,7 +148,8 @@ export function parsePorcelainWorktrees(
     let prunable = false;
     for (const line of lines) {
       if (line.startsWith('worktree ')) {
-        wtPath = line.slice('worktree '.length).trim();
+        const rawPath = line.slice('worktree '.length);
+      wtPath = isNul ? rawPath : rawPath.trim();
       } else if (line.startsWith('branch refs/heads/')) {
         branch = line.slice('branch refs/heads/'.length).trim();
       } else if (line === 'locked' || line.startsWith('locked ')) {
@@ -323,6 +337,11 @@ export function invalidateWorktreeSizeCache(dirPath?: string): void {
 export interface IdleCleanupDeps {
   gitExec?: typeof gitExec;
   realpath?: (p: string) => Promise<string>;
+  resolveCheckout?: (p: string) => Promise<string | null>;
+  /** The Host already validated the primary repository root. */
+  primaryRepoResolved?: boolean;
+  /** Report a failed status or index check separately from a confirmed edit. */
+  protectUninspectable?: boolean;
   readActiveSessionPaths?: () => Promise<Array<{ path: string; running: boolean }>>;
   loadLiveSessionKeys?: (contextPath?: string) => Promise<LiveSessionPathKeys>;
   listFailedRecyclePaths?: () => Promise<string[]>;
@@ -448,7 +467,8 @@ async function readCleanupDirtyFiles(
   exec: typeof gitExec,
   checkActiveGitOp: (worktreePath: string) => Promise<boolean>,
   managed: boolean,
-): Promise<number> {
+  protectUninspectable = false,
+): Promise<number | null> {
   try {
     const statusRes = await exec(
       ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignore-submodules=none'],
@@ -463,7 +483,7 @@ async function readCleanupDirtyFiles(
     }, exec)) return 1;
     return 0;
   } catch {
-    return 1;
+    return protectUninspectable ? null : 1;
   }
 }
 
@@ -473,7 +493,7 @@ export async function listWorktreeCleanupCandidates(
 ): Promise<WorktreeCleanupCandidatesResponse> {
   const exec = deps?.gitExec ?? gitExec;
   const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
-  const physicalRepo = await resolveMainRepoRoot(baseRepo, exec, realpathFn);
+  const physicalRepo = deps?.primaryRepoResolved ? baseRepo : await resolveMainRepoRoot(baseRepo, exec, realpathFn);
   return inspectCleanupCandidates(physicalRepo, deps);
 }
 
@@ -515,7 +535,9 @@ async function inspectCleanupCandidates(
   const deduped: Array<{ physical: string; key: string; branch?: string; locked: boolean }> = [];
   const seenKeys = new Set<string>([repoRootKey]);
   for (const item of parsed) {
-    const physical = await safeRealpath(item.path, realpathFn);
+    const physical = deps?.resolveCheckout
+      ? await deps.resolveCheckout(item.path) : await safeRealpath(item.path, realpathFn);
+    if (physical === null) continue;
     const key = normalizePathKey(physical);
     if (targetKey !== undefined && key !== targetKey) continue;
     if (seenKeys.has(key)) continue;
@@ -560,11 +582,11 @@ async function inspectCleanupCandidates(
     const hasActiveSession = matchingActive.length > 0 || referencedByLiveAuthority;
     const failedRecycle = failedKeySet.has(entry.key);
 
-    let dirtyFiles = 0;
+    let dirtyFiles: number | null = 0;
     let merged = false;
     let unpushedCommits = 0;
     if (dirExists) {
-      dirtyFiles = await readCleanupDirtyFiles(entry.physical, exec, checkActiveGitOp, managed);
+      dirtyFiles = await readCleanupDirtyFiles(entry.physical, exec, checkActiveGitOp, managed, deps?.protectUninspectable);
 
       if (defaultRef) {
         try {
@@ -618,7 +640,10 @@ async function inspectCleanupCandidates(
 
     let category: WorktreeCleanupCandidate['category'];
     let protectedReason: WorktreeCleanupCandidate['protectedReason'];
-    if (hasActiveSession) {
+    if (dirtyFiles === null) {
+      category = 'protected';
+      protectedReason = 'check-unavailable';
+    } else if (hasActiveSession) {
       category = 'protected';
       protectedReason = hasRunningSession ? 'running-session' : 'active-session';
     } else if (entry.locked) {
@@ -627,7 +652,7 @@ async function inspectCleanupCandidates(
     } else if (keepSentinel) {
       category = 'protected';
       protectedReason = 'keep-sentinel';
-    } else if (managed && dirtyFiles === 0 && (merged || unpushedCommits === 0)) {
+    } else if (dirExists && managed && dirtyFiles === 0 && (merged || unpushedCommits === 0)) {
       category = 'safe';
     } else {
       category = 'caution';
@@ -640,7 +665,7 @@ async function inspectCleanupCandidates(
       managed,
       category,
       ...(sizeEst ? { sizeBytes: sizeEst.bytes, sizeApproximate: sizeEst.approximate } : {}),
-      dirtyFiles,
+      dirtyFiles: dirtyFiles ?? 0,
       unpushedCommits,
       merged,
       hasKeepSentinel: keepSentinel,
@@ -696,7 +721,7 @@ async function cleanupWorktrees(
   const withLock = deps?.withLock ?? withWorktreeResourceLock;
   const withLegacyGuard =
     deps?.withLegacyGuard ??
-    (deps?.gitExec ? <T>(fn: (isHeld: () => boolean) => Promise<T>) => fn(() => true) : withLegacyWorktreeRuntimeGuard);
+    (deps?.gitExec ? <T>(fn: (isHeld: () => boolean) => Promise<T>) => fn(() => true) : runtimeGuard);
   const checkActiveGitOp =
     deps?.hasActiveGitOperation ??
     (deps?.gitExec ? async () => false : hasActiveGitOperation);
@@ -927,69 +952,10 @@ async function cleanupWorktrees(
  * Optional Auto-Cleanup Policy Store (override-only persistence)
  * ========================================================================== */
 
-interface AutoCleanupPolicyStoreShape {
-  overrides: WorktreeAutoCleanupPolicyPatch;
-}
-
-let policyStore: Store<AutoCleanupPolicyStoreShape> | null = null;
-
-function getPolicyStore(): Store<AutoCleanupPolicyStoreShape> {
-  if (policyStore) return policyStore;
-  policyStore = new Store<AutoCleanupPolicyStoreShape>({
-    name: 'worktree-cleanup-policy',
-    defaults: { overrides: {} },
-    schema: {
-      overrides: { type: 'object' },
-    },
-    clearInvalidConfig: true,
-  });
-  return policyStore;
-}
-
-export function _setWorktreeAutoCleanupPolicyStoreForTest(
-  mockStore: Store<AutoCleanupPolicyStoreShape> | null,
-): void {
-  policyStore = mockStore;
-}
-
-function isValidIdleDays(value: unknown): value is WorktreeAutoCleanupDays {
-  return typeof value === 'number' && (WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS as readonly number[]).includes(value);
-}
-
-export function getWorktreeAutoCleanupPolicy(): WorktreeAutoCleanupPolicy {
-  const raw = getPolicyStore().get('overrides', {});
-  const overrides = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const enabled = typeof overrides.enabled === 'boolean'
-    ? overrides.enabled
-    : DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY.enabled;
-  const idleDays = isValidIdleDays(overrides.idleDays)
-    ? overrides.idleDays
-    : DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY.idleDays;
-  const deleteMergedBranches = typeof overrides.deleteMergedBranches === 'boolean'
-    ? overrides.deleteMergedBranches
-    : DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY.deleteMergedBranches;
-  const customized =
-    typeof overrides.enabled === 'boolean' ||
-    isValidIdleDays(overrides.idleDays) ||
-    typeof overrides.deleteMergedBranches === 'boolean';
-  return { enabled, idleDays, deleteMergedBranches, customized };
-}
-
-export function setWorktreeAutoCleanupPolicy(
-  patch: WorktreeAutoCleanupPolicyPatch,
-): WorktreeAutoCleanupPolicy {
-  const currentRaw = getPolicyStore().get('overrides', {});
-  const next: WorktreeAutoCleanupPolicyPatch = {
-    ...(currentRaw && typeof currentRaw === 'object' && !Array.isArray(currentRaw) ? currentRaw : {}),
-  };
-  if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
-  if (isValidIdleDays(patch.idleDays)) next.idleDays = patch.idleDays;
-  if (typeof patch.deleteMergedBranches === 'boolean') {
-    next.deleteMergedBranches = patch.deleteMergedBranches;
-  }
-  getPolicyStore().set('overrides', next);
-  return getWorktreeAutoCleanupPolicy();
-}
+// The policy math and its store boundary live in a zero-Electron core so the Node Host can read
+// the same overrides without loading electron-store; the Desktop binds that store at startup.
+export { getWorktreeAutoCleanupPolicy, setWorktreeAutoCleanupPolicy } from './autoCleanupPolicyCore.js';
+export { configureWorktreeAutoCleanupPolicyStore as _setWorktreeAutoCleanupPolicyStoreForTest } from './autoCleanupPolicyCore.js';
 
 /* ============================================================================
  * Cross-Repo Storage Overview & Background Auto-Cleanup Sweep
@@ -1036,16 +1002,20 @@ async function defaultListKnownBaseRepos(): Promise<string[]> {
 
 export async function listWorktreeStorageOverview(
   deps?: IdleCleanupDeps,
+  admittedRepos?: {
+    roots: readonly string[];
+    listCandidates: (root: string) => Promise<WorktreeCleanupCandidatesResponse>;
+  },
 ): Promise<WorktreeStorageOverviewResponse> {
   const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
   const exec = deps?.gitExec ?? gitExec;
-  const rawRepos = await (deps?.listKnownBaseRepos ?? defaultListKnownBaseRepos)();
+  const rawRepos = admittedRepos?.roots ?? await (deps?.listKnownBaseRepos ?? defaultListKnownBaseRepos)();
 
   const uniqueRoots: string[] = [];
   const seenKeys = new Set<string>();
   for (const raw of rawRepos) {
     try {
-      const repoRoot = await resolveMainRepoRoot(raw, exec, realpathFn);
+      const repoRoot = admittedRepos ? raw : await resolveMainRepoRoot(raw, exec, realpathFn);
       const key = normalizePathKey(repoRoot);
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
@@ -1058,23 +1028,29 @@ export async function listWorktreeStorageOverview(
   const perRepo = await mapBounded(
     uniqueRoots,
     OVERVIEW_REPO_CONCURRENCY,
-    async (repoRoot): Promise<WorktreeRepoStorageOverview | null> => {
+    async (repoRoot): Promise<{ repo?: WorktreeRepoStorageOverview; unavailableCount: number } | null> => {
       try {
-        const listing = await listWorktreeCleanupCandidates(repoRoot, deps);
+        const listing = admittedRepos
+          ? await admittedRepos.listCandidates(repoRoot)
+          : await listWorktreeCleanupCandidates(repoRoot, deps);
         const safeItems = listing.items.filter((i) => i.category === 'safe');
         const idleItems = listing.items.filter((i) => i.category !== 'protected');
+        const unavailableCount = listing.items.filter((i) => i.protectedReason === 'check-unavailable').length;
         // Exclude repos with no idle worktrees so the Settings overview never contradicts "No idle worktrees".
-        if (idleItems.length === 0) return null;
+        if (idleItems.length === 0) return { unavailableCount };
         const activeCount = listing.items.length - idleItems.length;
         return {
-          baseRepo: listing.baseRepo,
-          name: path.basename(listing.baseRepo),
-          idleCount: idleItems.length,
-          safeCount: safeItems.length,
-          activeCount,
-          totalIdleBytes: listing.totalIdleBytes,
-          safeReclaimableBytes: listing.safeReclaimableBytes,
-          safePaths: safeItems.map((i) => i.path),
+          unavailableCount,
+          repo: {
+            baseRepo: listing.baseRepo,
+            name: path.basename(listing.baseRepo),
+            idleCount: idleItems.length,
+            safeCount: safeItems.length,
+            activeCount,
+            totalIdleBytes: listing.totalIdleBytes,
+            safeReclaimableBytes: listing.safeReclaimableBytes,
+            safePaths: safeItems.map((i) => i.path),
+          },
         };
       } catch {
         return null;
@@ -1083,16 +1059,18 @@ export async function listWorktreeStorageOverview(
   );
 
   const repos = perRepo
-    .filter((item): item is WorktreeRepoStorageOverview => item !== null)
+    .flatMap(item => item?.repo ? [item.repo] : [])
     .sort((a, b) => b.totalIdleBytes - a.totalIdleBytes);
 
   const totalIdleBytes = repos.reduce((sum, r) => sum + r.totalIdleBytes, 0);
   const safeReclaimableBytes = repos.reduce((sum, r) => sum + r.safeReclaimableBytes, 0);
+  const unavailableCount = perRepo.reduce((sum, item) => sum + (item?.unavailableCount ?? 0), 0);
 
   return {
     repos,
     totalIdleBytes,
     safeReclaimableBytes,
+    ...(unavailableCount > 0 ? { unavailableCount } : {}),
     isMacOs: deps?.isMacOs ?? process.platform === 'darwin',
   };
 }

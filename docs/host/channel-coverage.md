@@ -1,7 +1,7 @@
 # Host 通道覆盖清单（脚本生成）
 
 > 由 `node scripts/host-channel-coverage.mjs` 生成，不要手工修改；行号只在 `--json` 输出里。
-> 生成时的源码提交：`0df19cd51e`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
+> 生成时的源码提交：`eb476537e8`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
 
 统计对象是桌面主进程（`apps/desktop/src/main`，不含测试）里所有 `ipcMain.handle/on`
 及其包装函数注册的通道；注册、调用次数和排行均按 `(kind, channel)` 区分。
@@ -10,14 +10,14 @@
 
 ## 总口径
 
-**真正要 Host 做的 = A + C-后台 + C-两段式 = 917 + 33 + 57 = 1007**；巡检实际调用到 **82** 个（352 次，其中 A 79）。
+**真正要 Host 做的 = A + C-后台 + C-两段式 = 909 + 33 + 57 = 999**；巡检实际调用到 **82** 个（352 次，其中 A 79）。
 同步通道（S）与回执通道（R）已单列，不在 A 里；C-窗口本地与 C-专项设计不计入。
 
 | 分类 | 含义 | 通道数 |
 |---|---|---:|
-| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 273（巡检调用 85） |
+| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 281（巡检调用 85） |
 | client | 客户端模式自己的通道（连接状态、重连） | 2（巡检调用 1） |
-| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 917（巡检调用 77） |
+| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 909（巡检调用 77） |
 | **B** | 永久留在窗口：只能在 Electron／图形界面里做 | 395（巡检调用 69） |
 | **W** | 窗口本地设置：窗口直接读写同一份 profile，不经 Host | 7（巡检调用 2） |
 | **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host | 14（巡检调用 10） |
@@ -34,7 +34,7 @@
 **窗口类**（B + W + S·本地 + C-窗口本地）在客户端模式下：
 已注册 **373**（其中 12 个只有源码判定，客户端快照里还没有）、未注册 **0**（今天被拒或无人监听，见下文）、快照无法判断 48。
 
-判定依据：A:default 183、A:rule 734、B:rule 395、C:dependency 32、C:rule 73、R:rule 6、S:dependency 14、W:rule 7（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
+判定依据：A:default 183、A:rule 726、B:rule 395、C:dependency 32、C:rule 73、R:rule 6、S:dependency 14、W:rule 7（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
 
 合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。
 
@@ -101,7 +101,7 @@
 | 4 | 未登记前缀 | 189 | 16 | 25 | maker-ipc 55、cloud-settings-client 29、billing 28 |
 | 5 | 供应商与模型 | 57 | 6 | 24 | maker-ipc 30、local-model-runtime 19、device-link 5 |
 | 6 | 记忆、学习与钩子 | 45 | 3 | 21 | hook-control 28、maker-ipc 8、learn-host 6 |
-| 7 | git 与工作树 | 65 | 2 | 16 | git-review 21、git-context 19、worktree 18 |
+| 7 | git 与工作树 | 57 | 2 | 16 | git-review 21、git-context 19、worktree 10 |
 | 8 | 账号与凭据 | 39 | 3 | 9 | bootstrap-electron 31、device-link 7、subscription-accounts 1 |
 | 9 | 设置与偏好 | 35 | 6 | 9 | maker-ipc 10、appearance-settings-ipc 9、analyticsSettingsService 5 |
 | 10 | 任务、消息与输入队列 | 83 | 6 | 7 | maker-ipc 48、localDb 25、bootstrap-electron 5 |
@@ -383,10 +383,10 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | git-review | 0 | 20 | 0 | 0 | 0 | 0 | 1 | 21 |
 | git-context | 5 | 19 | 0 | 0 | 0 | 0 | 0 | 24 |
 | local-model-runtime | 0 | 19 | 0 | 0 | 0 | 0 | 0 | 19 |
-| worktree | 3 | 18 | 0 | 0 | 0 | 0 | 1 | 22 |
 | plugin-author | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
 | plugin-contributions | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
 | skillhub | 28 | 12 | 0 | 0 | 0 | 0 | 2 | 42 |
+| worktree | 11 | 10 | 0 | 0 | 0 | 0 | 1 | 22 |
 | appearance-settings-ipc | 2 | 9 | 0 | 0 | 2 | 0 | 6 | 19 |
 | device-terminal-window | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 7 |
 | setup-migration | 0 | 7 | 0 | 0 | 0 | 2 | 0 | 9 |
@@ -2570,26 +2570,26 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 |---|---|---|---:|---|
 | `worktree:branch-sync-status` | invoke | contract | 0 | `worktree/index.ts` |
 | `worktree:checkout` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
-| `worktree:cleanup-candidates` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
+| `worktree:cleanup-candidates` | invoke | contract | 0 | `worktree/index.ts` |
 | `worktree:cleanup-idle` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
 | `worktree:create` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
-| `worktree:detect-cwd` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
+| `worktree:detect-cwd` | invoke | contract | 0 | `worktree/index.ts` |
 | `worktree:generate-name` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
 | `worktree:get-auto-cleanup-policy` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
 | `worktree:get-for-session` | invoke | contract | 2 | `worktree/index.ts` |
 | `worktree:list-all` | invoke | contract | 1 | `worktree/index.ts` |
-| `worktree:list-branches` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
-| `worktree:provisioning:list` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
+| `worktree:list-branches` | invoke | contract | 0 | `worktree/index.ts` |
+| `worktree:provisioning:list` | invoke | contract | 0 | `worktree/index.ts` |
 | `worktree:provisioning:retry` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
-| `worktree:removal-preview` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
+| `worktree:removal-preview` | invoke | contract | 0 | `worktree/index.ts` |
 | `worktree:restore-for-session` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
 | `worktree:restore-status` | invoke | A（git 与工作树） | 15 | `worktree/index.ts` |
 | `worktree:reveal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | 0 | `worktree/index.ts` |
 | `worktree:set-auto-cleanup-policy` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
-| `worktree:storage-overview` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
-| `worktree:suggest-name` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
+| `worktree:storage-overview` | invoke | contract | 0 | `worktree/index.ts` |
+| `worktree:suggest-name` | invoke | contract | 0 | `worktree/index.ts` |
 | `worktree:sync-branch` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
-| `worktree:workspace-clutter-summary` | invoke | A（git 与工作树） | 0 | `worktree/index.ts` |
+| `worktree:workspace-clutter-summary` | invoke | contract | 0 | `worktree/index.ts` |
 
 ### xbox-gamepad
 
