@@ -488,6 +488,8 @@ async function readProfile(
   owner.assertCurrent();
   return readBotProfileProjection({ ...owner, client }, profile, canonicalSessionId, lastReadAt, {
     isTurnRunning: isBotTurnRunning,
+    // 设置页回读伙伴级默认预算只走 Desktop 自己的列表面（Host 锁定契约不带此字段）。
+    includeContextWindowBudget: true,
     readModelChain(config) {
       setBotProjectSkillsDir(owner.userDataDir, botId, readBotProjectMode(config));
       return readEffectiveBotModelChain(config);

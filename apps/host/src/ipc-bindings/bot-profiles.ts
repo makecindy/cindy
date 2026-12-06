@@ -60,7 +60,7 @@ export const BOT_PROFILES_RESULT_FIELDS = {
       fastMode: 'required', harness: 'required', modelChain: 'required', modelChainOverride: 'required',
       skillMode: 'required', skillsExcluded: 'required', toolsetMode: 'required', toolsets: 'required',
       mcpMode: 'required', mcpServers: 'required', mcpServerNames: 'optional', memory: 'required',
-      permissions: 'required', contextWindowBudget: 'optional', inputHandoff: 'optional', allowSchedulerFollow: 'optional', projectMode: 'optional',
+      permissions: 'required', inputHandoff: 'optional', allowSchedulerFollow: 'optional', projectMode: 'optional',
     } satisfies WireFields<Profile['capabilities']>,
     'result[].capabilities.modelOverride': {
       model: 'required', providerId: 'required', effort: 'required', fastMode: 'required',
