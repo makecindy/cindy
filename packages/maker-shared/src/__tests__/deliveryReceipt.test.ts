@@ -269,6 +269,30 @@ describe('buildDeliveryReceipt', () => {
       ],
     });
     expect(receipt.changes.items.map((file) => file.path)).toEqual([unc]);
+    const folded = buildDeliveryReceipt({
+      title: 'Report',
+      workingDir: 'C:\\repo',
+      changedFiles: [
+        { path: 'out/report.csv', status: 'added', cwd: 'C:\\repo' },
+        { path: 'out/REPORT.csv', status: 'deleted', cwd: 'C:\\repo' },
+      ],
+    });
+    expect(folded.outputs.shown).toBe(false);
+    expect(folded.changes.items).toEqual([
+      { path: 'C:\\repo\\out\\REPORT.csv', openable: false },
+    ]);
+    const distinct = buildDeliveryReceipt({
+      title: 'Report',
+      workingDir: '/repo',
+      changedFiles: [
+        { path: '/repo/out/report.csv', status: 'added' },
+        { path: '/repo/out/REPORT.csv', status: 'added' },
+      ],
+    });
+    expect(distinct.outputs.items.map((file) => file.path)).toEqual([
+      '/repo/out/report.csv',
+      '/repo/out/REPORT.csv',
+    ]);
     expect(receipt.verification.items).toEqual([
       { command: 'print-report', outcome: '', failed: false },
     ]);

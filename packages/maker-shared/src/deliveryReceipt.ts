@@ -188,6 +188,12 @@ function isWindowsShaped(filePath: string): boolean {
   return filePath.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(filePath);
 }
 
+/** Windows 工作区不区分大小写。展示仍用记录里的原写法。 */
+function fileIdentity(filePath: string): string {
+  if (!isWindowsShaped(filePath)) return filePath;
+  return filePath.replace(/\//g, '\\').toLowerCase();
+}
+
 /**
  * 绝对路径保持原样，重复调用不改变结果。相对路径按记录自己的工作目录拼接。
  * 不使用 node:path：这份投影会进 Renderer。
@@ -443,8 +449,8 @@ export function buildDeliveryReceipt(input: DeliveryReceiptInput): DeliveryRecei
   const changed = input.changedFiles ?? [];
   const order: string[] = [];
   const byPath = new Map<string, DeliveryReceiptFileInput & { created: boolean; removed: boolean }>();
-  const remember = (path: string) => {
-    if (!byPath.has(path)) order.push(path);
+  const remember = (key: string) => {
+    if (!byPath.has(key)) order.push(key);
   };
   for (let file of changed) {
     if (!file.path || file.applied === false) continue;
@@ -455,35 +461,37 @@ export function buildDeliveryReceipt(input: DeliveryReceiptInput): DeliveryRecei
       oldPath: file.oldPath ? resolveDeliveryReceiptPath(file.oldPath, base) : file.oldPath,
     };
     file = resolved;
-    if (file.status === 'renamed' && file.oldPath && file.oldPath !== file.path) {
-      const previous = byPath.get(file.oldPath);
+    const key = fileIdentity(file.path);
+    const oldKey = file.oldPath ? fileIdentity(file.oldPath) : '';
+    if (file.status === 'renamed' && oldKey && oldKey !== key) {
+      const previous = byPath.get(oldKey);
       if (previous) previous.removed = true;
-      const current = byPath.get(file.path);
-      remember(file.path);
+      const current = byPath.get(key);
+      remember(key);
       const stillThere = current != null && !current.removed && current.created;
-      byPath.set(file.path, {
+      byPath.set(key, {
         ...file,
         created: previous?.created === true || stillThere,
         removed: false,
       });
       continue;
     }
-    const previous = byPath.get(file.path);
-    remember(file.path);
+    const previous = byPath.get(key);
+    remember(key);
     const created = file.status && NEW_FILE_STATUSES.has(file.status)
       ? true
       : file.status === 'deleted'
         ? false
         : previous?.created ?? false;
-    byPath.set(file.path, {
+    byPath.set(key, {
       ...file,
       created,
       removed: file.status === 'deleted',
     });
   }
-  const changeItems = order.map((path) => {
-    const file = byPath.get(path)!;
-    return { path, openable: !file.removed };
+  const changeItems = order.map((key) => {
+    const file = byPath.get(key)!;
+    return { path: file.path, openable: !file.removed };
   });
   const outputFiles: Array<BotDeliverableFile & { cwd?: string | null }> = [];
   for (const path of order) {
