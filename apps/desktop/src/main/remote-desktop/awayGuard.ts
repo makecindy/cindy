@@ -209,6 +209,9 @@ export class AwayGuardController {
   /** The system verified the owner on the cover: uncover, never lock
    * (docs/product-rules/privacy-screen.md, user decision 2026-11-17). */
   ownerPresent(): void {
+    // 远程退出的常驻遮罩到这里也算结束：否则之后 Settings 的「试一次」会命中
+    // `if (this.persistent) return true`，不设 previewUntil，遮罩永不自动撤下（审查 P2）。
+    this.persistent = false;
     this.previewUntil = 0;
     this.ownerInputAt = this.deps.now();
     if (this.mask !== 'none') {
