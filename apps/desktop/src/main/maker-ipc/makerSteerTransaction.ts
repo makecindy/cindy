@@ -6,7 +6,7 @@ import { TurnDispatchRejectedError, type MainOwnedSendContext } from '@cindy/mak
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { noteInteractionRouteSteer } from './interactionRouter.js';
 import { noteAppSteer } from './channelTurnSignal.js';
-import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
+import { isOwnerManualInput, isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { prependPrivateChatContext } from './privateChatContext.js';
 import { prependNoteToWireUserMessage, type HandoffWireMessage } from './agentHandoff.js';
 import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
@@ -161,7 +161,14 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     // Same `[引用说明]` as an ordinary send (steer does not go through the send transaction).
     // 行首命令(含只在命令清单里的自定义 Skill)必须仍由命令本体开头;清单取自会话
     // 引擎自己的命令来源,命令名之外的输入保持原行为。
-    const sessionCommandNames = await readSessionCommandNamesForInput(sess, normalized);
+    // 清单只对用户本人的输入生效:来源方(任务 / 调度 / 插件)写下的 `/name` 仍加说明,
+    // 留在普通文本里,不能借豁免调起 explicit-only 的 Skill。
+    const sessionCommandNames = isOwnerManualInput({
+      origin: so.sourceOrigin,
+      sourcePlugin: so.sourcePlugin,
+      sharedTaskAuthor: so.sharedTaskAuthor,
+      appMessageGuard: so[MCP_APP_MESSAGE_GUARD],
+    }) ? await readSessionCommandNamesForInput(sess, normalized) : undefined;
     const steerReplyQuoteNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames)
       ? ((await readReplyQuoteNote(sessionId, so[REPLY_QUOTE_SOURCE_CONTENT]).catch(() => null)) ?? null)
       : null;

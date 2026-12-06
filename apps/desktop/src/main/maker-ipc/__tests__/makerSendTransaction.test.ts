@@ -5218,6 +5218,36 @@ describe('message source notes', () => {
     expect(stampTrustedDeviceLinkQueuedOrigin(forged, true, phone).sourceDevice).toEqual(phone);
     expect(forged.sourceDevice).toEqual({ deviceId: 'forged', platform: 'mobile' });
   });
+  // Issue 11637 review (Codex P1): 命令豁免只给用户本人的输入。另一个任务 / 插件写下的
+  // `/name` 不是用户点的，仍要加来源说明、留在普通文本里 —— 否则模型或插件能借它调起
+  // `disable-model-invocation` 的 Skill。
+  it('keeps a source-authored catalog command as ordinary text', async () => {
+    const readSessionCommandNames = vi.fn(async () => ['subtask-fork']);
+    const session = createSession({ agentKind: 'claude-code', readSessionCommandNames });
+    const { deps } = createDeps({ getSession: () => session });
+    const transaction = createMakerSendTransaction(deps);
+    await transaction.sendToAgentAccepted('session-1', '/subtask-fork ping', undefined, {
+      persistUserMessage: {
+        clientId: 'relayed',
+        content: '/subtask-fork ping',
+        origin: { kind: 'session', senderSessionId: 'sender-1', senderSessionTitle: '周报', displayText: 'hello' },
+      },
+    });
+    const sent = vi.mocked(session.send).mock.calls[0][0] as string;
+    expect(sent).toContain('[消息来源]');
+    expect(sent.endsWith('/subtask-fork ping')).toBe(true);
+    expect(readSessionCommandNames).not.toHaveBeenCalled();
+
+    // 插件写下的同样照此处理。
+    const plugin = createSession({ agentKind: 'claude-code', readSessionCommandNames: vi.fn(async () => ['subtask-fork']) });
+    const { deps: pluginDeps } = createDeps({ getSession: () => plugin });
+    await createMakerSendTransaction(pluginDeps).sendToAgentAccepted('session-1', '/subtask-fork ping', undefined, {
+      persistUserMessage: { clientId: 'plugin', content: '/subtask-fork ping', sourcePlugin: { pluginId: 'p-1', name: 'Reviewer' } },
+    });
+    const pluginSent = vi.mocked(plugin.send).mock.calls[0][0] as string;
+    expect(pluginSent).toContain('[消息来源]');
+    expect(pluginSent.endsWith('/subtask-fork ping')).toBe(true);
+  });
 });
 
 describe('Cindy Make task note', () => {

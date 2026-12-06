@@ -386,8 +386,9 @@ export function withReplaySourceNotes(
 
 /**
  * 没有来源说明时沿用原有的 agentFacingWireContent（行为不变），有则交带说明的 wire。
- * 命令轮是例外：落库的 agentFacingWireContent 本身就带着上一轮派发的说明，沿用它命令
- * 仍会被顶开 —— 这时只交原始输入。
+ * 命令轮是例外：说明不能前置，交回旧会话确认过的那份 payload 原样重放 —— 命令本来就在
+ * 第一块，它后面的会话引用 / 仅模型上下文 / 附件都还在，不按信封重装（那会丢掉引用，
+ * 还会把一次普通消息改判成原生命令）。
  */
 function replayWireWithSourceNotes(
   sourceWire: OverflowReplayWireMessage,
@@ -395,12 +396,9 @@ function replayWireWithSourceNotes(
   sendToSession?: AgentSendToSessionHint,
   sessionCommandNames?: readonly string[],
 ): unknown {
-  // 判据取原始输入：sourceWire 可能已经带了说明，行首就不是斜杠了。
-  // 落库的原始输入是 `{text, images, files}` 信封，先转成 wire 再判形态；
-  // 形态判定与派发侧共用：带图片 / 文件的消息不是命令轮，重放要照常补来源说明。
-  if (isSessionCommandMessage(persistedUserContentToWireMessage(plan.sourceUserContent), sessionCommandNames)) {
-    return persistedUserContentToWireMessage(plan.sourceUserContent);
-  }
+  // 形态判定与派发侧共用（`singleTextContent` + 命令清单）：带图片 / 文件或正文之外还有
+  // 文本块的消息不是命令轮，重放照常补来源说明，与首次派发一致。
+  if (isSessionCommandMessage(sourceWire, sessionCommandNames)) return sourceWire;
   const withNotes = withReplaySourceNotes(sourceWire, plan.sourceUserAgentMeta, sendToSession);
   return withNotes === sourceWire ? plan.sourceUserAgentFacingWireContent : withNotes;
 }

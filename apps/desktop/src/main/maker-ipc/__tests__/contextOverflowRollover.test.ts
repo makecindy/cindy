@@ -2577,10 +2577,10 @@ describe('createContextOverflowRollover', () => {
   // 不再位于开头，CLI 只当普通文本 —— 这一轮重放等于没发生，用户看到的是命令被吞掉。
   it('replays a catalog command without the rebuilt source notes', async () => {
     const command = msg('user', '/subtask-fork ping', 'u1');
-    // 落库的 agentFacingWireContent 是派发时那份带说明的 wire —— 沿用它命令照样被顶开。
+    // 落库的是派发前的 agent-facing wire（说明在派发那一刻才前置，不进落库副本）。
     command.agentMeta = {
       sourceDevice: { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' },
-      agentFacingWireContent: { type: 'user', content: '[客户端说明] 上一轮的环境说明\n\n/subtask-fork ping' },
+      agentFacingWireContent: { type: 'user', content: '/subtask-fork ping' },
     };
     const deps = makeDeps([command]);
     deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()), agentKind: 'codex' });
@@ -2593,14 +2593,38 @@ describe('createContextOverflowRollover', () => {
     rollover.claim('s1');
     await expect(rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).resolves.toBe(true);
     expect(readSessionCommandNames).toHaveBeenCalledOnce();
-    // 交回去的是没有说明的原始 wire；带说明的 agentFacingWireContent 不能沿用。
-    // 交回去的是原始输入，不是那份带着 [客户端说明] 的 wire。
-    expect(deps.replayUserMessage.mock.calls[0]?.[2]).toBe('/subtask-fork ping');
+    // 命令仍在开头，重放照旧交那份 payload，不另加 [客户端说明]。
+    expect(deps.replayUserMessage.mock.calls[0]?.[2]).toEqual({ type: 'user', content: '/subtask-fork ping' });
     // Review (Codex P1): 重建后的 Claude 新运行时可能还没初始化完，清单再读一次会拿到
     // undefined —— 那就会重新前置交接段把命令顶开。旧会话已经确认过的清单必须传下去。
     expect(deps.replayUserMessage.mock.calls[0]?.[3]).toEqual(
       expect.objectContaining({ sessionCommandNames: ['subtask-fork'] }),
     );
+  });
+
+  // Review (Codex P2): 命令消息也可能带着一份会话引用（`SESSION_REFERENCE_DATA_V1` 块）。
+  // 按信封重装只剩一行正文，引用就丢了；重放必须交回派发时那份 payload。
+  it('replays a catalog command with its session reference block intact', async () => {
+    const command = msg('user', '/subtask-fork ping', 'u1');
+    command.agentMeta = {
+      agentFacingWireContent: {
+        type: 'user',
+        content: [
+          { type: 'text', text: '/subtask-fork ping' },
+          { type: 'text', text: 'SESSION_REFERENCE_DATA_V1\njson_utf16_length=2\n{}\nEND_SESSION_REFERENCE_DATA_V1' },
+        ],
+      },
+    };
+    const deps = makeDeps([command]);
+    deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()), agentKind: 'codex' });
+    deps.getLiveSession.mockReturnValue({
+      isTurnRunning: () => false,
+      readSessionCommandNames: async () => ['subtask-fork'],
+    } as never);
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).resolves.toBe(true);
+    expect(JSON.stringify(deps.replayUserMessage.mock.calls[0]?.[2])).toContain('SESSION_REFERENCE_DATA_V1');
   });
 
   // Review (Codex P1): 真实落库的原始输入是 `stringifyUserContent` 的

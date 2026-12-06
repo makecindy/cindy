@@ -256,6 +256,26 @@ describe('steer keeps a session command at the head of the wire input', () => {
     await transaction('session-1', '/subtask-fork ping', { sourceDevice: phone });
     expect(vi.mocked(steer).mock.calls[0][0]).toContain('[客户端说明]');
   });
+
+  // Issue 11637 review (Codex P1): 命令豁免只给用户本人的输入。另一个任务 / 插件插话写下的
+  // `/name` 不是用户点的，仍要加来源说明、留在普通文本里。
+  it('keeps a source-authored catalog command as ordinary text', async () => {
+    const { steer, transaction } = steerWith(['subtask-fork']);
+    await transaction('session-1', '/subtask-fork ping', {
+      sourceOrigin: { kind: 'session', senderSessionId: 'sender-1', senderSessionTitle: '周报', displayText: 'hello' },
+    });
+    const sent = vi.mocked(steer).mock.calls[0][0] as string;
+    expect(sent).toContain('[消息来源]');
+    expect(sent.endsWith('/subtask-fork ping')).toBe(true);
+
+    const plugin = steerWith(['subtask-fork']);
+    await plugin.transaction('session-1', '/subtask-fork ping', {
+      sourcePlugin: { pluginId: 'p-1', name: 'Reviewer' },
+    });
+    const pluginSent = vi.mocked(plugin.steer).mock.calls[0][0] as string;
+    expect(pluginSent).toContain('[消息来源]');
+    expect(pluginSent.endsWith('/subtask-fork ping')).toBe(true);
+  });
 });
 
 describe('delivery-path wiring (source contract)', () => {
@@ -290,6 +310,8 @@ describe('delivery-path wiring (source contract)', () => {
       'async function sendUserMessageWithAwaitedGitBaseline',
       'async function readSenderIdentity',
     );
+    // Issue 11637 review (Codex P1): 命令清单只对用户本人输入的轮次生效。
+    expect(direct).toContain('const ownerManualInput = isOwnerManualInput({ origin: source?.origin, sourcePlugin: source?.sourcePlugin });');
     expect(direct).toContain('const allowsWireNotes = shouldPrependMobileClientPromptNote(message, session.agentKind, sessionCommandNames)');
     // 命令轮里交接同样让开,留到下一条普通消息。
     expect(direct).toContain('const pendingHandoff = allowsWireNotes ? await agentHandoffPending.peek(session.id) : null;');

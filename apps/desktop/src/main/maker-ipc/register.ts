@@ -1448,7 +1448,7 @@ import { closeInputHandoffAskpass, initInputHandoffAskpass } from '../input-hand
 import { resolveGithubAuthRecovery } from '../input-handoff/askpass/githubRecoveryHost.js';
 import { onQuit } from '../lifecycle.js';
 import { isInputHandoffDisabledForSession } from '../input-handoff/botPolicy.js';
-import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
+import { isOwnerManualInput, isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { createMacHandoffDriver, readPictureQr } from '../input-handoff/macDriver.js';
 import { supportsRemotePluginOauth } from '../plugin-oauth/runtime.js';
 import {
@@ -14996,7 +14996,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       let revokeRecovery: DirectInputRecoveryReceipt | undefined;
       // 原生命令必须留在消息开头,交接段同样会让开(与 send 事务同一规则);交接留到
       // 下一条普通消息,不在命令轮被消费掉。
-      const sessionCommandNames = await readSessionCommandNamesForInput(session, message);
+      // 命令清单只对用户本人在此输入的轮次生效:来源方(任务 / 调度 / 插件)写下的
+      // `/name` 不是用户点的,留在普通文本里,不能借清单豁免调起 explicit-only 的 Skill。
+      const ownerManualInput = isOwnerManualInput({ origin: source?.origin, sourcePlugin: source?.sourcePlugin });
+      const sessionCommandNames = ownerManualInput ? await readSessionCommandNamesForInput(session, message) : undefined;
       const allowsWireNotes = shouldPrependMobileClientPromptNote(message, session.agentKind, sessionCommandNames);
       const pendingHandoff = allowsWireNotes ? await agentHandoffPending.peek(session.id) : null;
       const withHandoff: UserMessage = pendingHandoff

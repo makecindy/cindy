@@ -74,6 +74,7 @@ import {
   startsWithSessionCommand,
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice, readWireSourcePlugin } from './messageSourceNote.js';
+import { isOwnerManualInput } from '../input-handoff/ownerMessage.js';
 import { buildCindyMakeTaskNote } from '../cindy-make/taskNote.js';
 import { SIDE_CHAT_CONTEXT } from './sideChatContext.js';
 import type { ClassicalReplyStyleId } from '@cindy/maker-shared/classical-reply';
@@ -1758,8 +1759,18 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       // 落库/显示内容(persistUserMessage.content)不含交接段——display 与 sent 分离。
       // 行首命令(含只在命令清单里的自定义 Skill)必须仍由命令本体开头,说明一律不加;
       // 清单取自本会话引擎自己的命令来源,命令名之外的输入保持原行为。
-      const sessionCommandNames = replayedCommandNames(requestedSendOpts)
-        ?? await readSessionCommandNamesForInput(sess, normalized);
+      // 清单只对用户本人的输入生效:来源方(任务 / 调度 / 插件)写下的 `/name` 仍加说明,
+      // 留在普通文本里,不能借豁免调起 explicit-only 的 Skill。
+      const sendOptsForNotes = (outgoingSendOpts ?? {}) as MakerSendOptions;
+      const persistSource = sendOptsForNotes.persistUserMessage;
+      const ownerManualInput = isOwnerManualInput({
+        origin: persistSource?.origin,
+        sourcePlugin: persistSource?.sourcePlugin,
+        sharedTaskAuthor: persistSource?.sharedTaskAuthor,
+        botTaskCoordination: persistSource?.botTaskCoordination,
+      });
+      const sessionCommandNames = !ownerManualInput ? undefined
+        : replayedCommandNames(requestedSendOpts) ?? await readSessionCommandNamesForInput(sess, normalized);
       const workdirRecoveryNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sessionCommandNames)
         ? deps.peekWorkingDirectoryRecoveryNote?.(sessionId, sess.workDir) ?? null
         : null;
