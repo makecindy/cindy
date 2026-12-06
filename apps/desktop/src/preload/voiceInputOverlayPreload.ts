@@ -21,8 +21,10 @@ import {
   readVoiceOverlayAuthPersistedHintFromArgv,
   readVoiceOverlayOsReleaseFromArgv,
   readVoiceOverlayPreferredLocaleFromArgv,
+  type VoiceInputDictionaryLearningEvidence,
   type VoiceInputHistoryEntry,
 } from '../shared/voiceInputData';
+import { VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL } from '../shared/voiceInputDictionaryLearning';
 import { VOICE_INPUT_POWER_STATE_CHANNEL } from '../shared/voiceInputPowerIpc';
 import {
   isWindowsBackdropMaterial,
@@ -325,8 +327,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       onPayload('voice-input:global-overlay-command', cb),
     adviseDictionaryLearning: (payload: unknown): Promise<unknown> =>
       ipcRenderer.invoke('voice-input:dictionary-learning:advise', payload),
-    onDictionaryLearningEvidence: (cb: (payload: unknown) => void): (() => void) =>
-      onPayload('voice-input:dictionary-learning:evidence', cb),
+    onDictionaryLearningEvidence: (
+      cb: (payload: { evidence: VoiceInputDictionaryLearningEvidence }) => void,
+    ): (() => void) => onPayload(VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL, cb),
     onPowerStateChange: (cb: (payload: unknown) => void): (() => void) =>
       onPayload(VOICE_INPUT_POWER_STATE_CHANNEL, cb),
     notifyGlobalOverlayReady: (): void => ipcRenderer.send('voice-input:global-overlay-ready'),

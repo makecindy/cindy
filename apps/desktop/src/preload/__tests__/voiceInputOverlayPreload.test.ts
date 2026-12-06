@@ -146,6 +146,21 @@ describe('voiceInputOverlayPreload', () => {
       expect(await api.voiceInput.getOverlayStartChecks()).toMatchObject({ accessibility: denied });
       expect(api.voiceInput.getReadinessCached()?.provider).toBe('elevenlabs-scribe-v2');
 
+      // External edits arrive on the existing Main-to-renderer wire channel.
+      const evidence = { source: 'external_overlay', beforeText: 'cindy', afterText: 'Cindy' };
+      const onEvidence = vi.fn();
+      const unsubscribeEvidence = api.voiceInput.onDictionaryLearningEvidence(onEvidence);
+      const emitEvidence = () => {
+        for (const listener of mocks.listeners.get('voice-input:dictionary-learning-evidence') ?? []) {
+          listener({}, { evidence });
+        }
+      };
+      emitEvidence();
+      expect(onEvidence).toHaveBeenCalledExactlyOnceWith({ evidence });
+      unsubscribeEvidence();
+      emitEvidence();
+      expect(onEvidence).toHaveBeenCalledOnce();
+
       // Only the 3 shared snapshot helpers call sendSync; no extra main-preload sync IPCs run.
       const syncChannels = mocks.sendSync.mock.calls.map(([ch]) => ch);
       expect(syncChannels).toEqual([

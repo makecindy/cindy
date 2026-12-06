@@ -38,6 +38,7 @@ import {
   prewarmVoiceInputProvider,
 } from './index.js';
 import {
+  VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL,
   VOICE_INPUT_DICTIONARY_LEARNING_TRACK_TIMEOUT_MS,
 } from '../../shared/voiceInputDictionaryLearning.js';
 import {
@@ -3963,7 +3964,7 @@ function publishExternalDictionaryLearningEvidence(
       pendingDictionaryToastAnchors.shift();
     }
   }
-  window.webContents.send('voice-input:dictionary-learning-evidence', { evidence });
+  window.webContents.send(VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL, { evidence });
 }
 
 /** 拍下「当前这次浮窗现场」，供之后给它的词典 toast 定位。 */
