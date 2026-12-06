@@ -127,8 +127,8 @@ export async function runLegacyTeammateMemoryReviewCleanup(
             useWorktree: saved.useWorktree,
             persistentSession: saved.persistentSession,
             silentWhenIdle: saved.silentWhenIdle,
-            // Desktop notification is defaulted by the loader/capability, not proof of an edit.
-            notify: { feishu: saved.notify.feishu, wecomGroup: saved.notify.wecomGroup },
+            notify: saved.notify,
+            agentKind: saved.agentKind,
             modelAgentKind: saved.modelAgentKind,
             modelAgentDeviceId: saved.modelAgentDeviceId,
             model: saved.model,
@@ -138,7 +138,6 @@ export async function runLegacyTeammateMemoryReviewCleanup(
             fastMode: saved.fastMode,
             modelGroup: saved.modelGroup,
             preRunHook: saved.preRunHook,
-            // agentKind is resolved by the loader even without an explicit override.
           },
         };
       });

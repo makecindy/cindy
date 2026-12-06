@@ -69,6 +69,9 @@ it('preserves customized orphan definitions through startup while retiring produ
       title: { name: 'My custom review' },
       timing: { cronExpr: '0 9 * * *' },
       notification: { notify: { feishu: true } },
+      'desktop-opt-out': { notify: { desktop: false } },
+      'engine-codex': { agentKind: 'codex' },
+      'engine-pi': { agentKind: 'pi' },
       session: { persistentSession: false },
       hook: { preRunHook: { command: 'node custom-review.cjs' } },
       model: { model: 'test-model', modelAgentKind: 'codex' },
@@ -100,11 +103,15 @@ it('preserves customized orphan definitions through startup while retiring produ
     }
     // The resolved engine exists even on untouched production-created defaults.
     expect(rows.get('default-orphan')?.agentKind).toBe('claude-code');
+    expect(rows.get('default-orphan')?.notifyDesktop).toBe(true);
+    expect(rows.get('desktop-opt-out')?.notifyDesktop).toBe(false);
+    expect(rows.get('engine-codex')?.agentKind).toBe('codex');
+    expect(rows.get('engine-pi')?.agentKind).toBe('pi');
     const historyBefore = db.select().from(schema.messages).all();
     runtime.loader = newLoader();
     const summary = await runLegacyTeammateMemoryReviewCleanup(root, () => {});
     expect(logger.warn).not.toHaveBeenCalled();
-    expect(summary).toMatchObject({ skipped: false, schedulesRemoved: 2, preservedCustom: 11, sessionsArchived: 1 });
+    expect(summary).toMatchObject({ skipped: false, schedulesRemoved: 2, preservedCustom: 14, sessionsArchived: 1 });
     for (const [key, before] of rows) {
       const after = db.select().from(schema.schedules).where(eq(schema.schedules.id, before.id)).get();
       if (key.startsWith('default-')) expect(after).toBeUndefined();
