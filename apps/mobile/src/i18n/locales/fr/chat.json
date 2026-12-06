@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "Nouvelle tentative en cours",
+    "retryCurrentSource": "Nouvelle tentative avec la source actuelle",
+    "sourceSwitched": "Passage à une autre source effectué",
+    "tryAnotherSource": "Essai avec une autre source…",
+    "retryRecord": "Nouvelle tentative automatique",
+    "retrySucceeded": "Nouvelle tentative automatique réussie",
+    "retryFailed": "Échec de la nouvelle tentative automatique"
+  },
   "imageDelivery": {
     "stored": "Image transmise",
     "failed": "Échec de la transmission de l'image. Réessayez de transférer l'image existante.",

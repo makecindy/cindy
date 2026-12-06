@@ -24,7 +24,7 @@ import {
   isProjectImage,
   isProjectImageDraft,
   PROJECT_EMOJIS,
-  PROJECT_SYMBOLS,
+  hostProjectSymbols,
   PROJECT_ICON_COLORS,
   parseProjectSymbol,
   parseProjectLetters,
@@ -550,7 +550,7 @@ export function ProjectSettingsSheet({
     (mode === "emoji" &&
       !!customEmoji &&
       (!validProjectIcon(customEmoji) || customEmoji.includes(":")));
-  const symbols = PROJECT_SYMBOLS.filter((item) =>
+  const symbols = hostProjectSymbols(snapshot?.settingsVersion).filter((item) =>
     `${item.name} ${item.keywords}`
       .toLowerCase()
       .includes(query.toLowerCase().trim()),

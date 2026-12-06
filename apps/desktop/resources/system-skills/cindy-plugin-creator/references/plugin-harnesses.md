@@ -225,6 +225,8 @@ Agent 自带的读写文件、执行命令的工具只能碰到 Agent 所在的�
 - 同账号远程任务启动时，入口进程的 `process.argv` 会收到固定参数 `--cindy-remote-workspace`；
 - 跨账号分享受邀者任务启动时，入口进程的 `process.argv` 会收到 `--cindy-remote-workspace` 和 `--cindy-guest-workspace`。
 
+同账号本机应用可使用[工具限制模式（§4.6.4.1）](#4641-同账号本机应用的工具限制模式)。
+
 看到 `--cindy-remote-workspace` 时入口必须做到：
 
 - **只对这一次启动关掉 Agent 自带的文件与命令工具**，包括读写与搜索文件、执行命令、后台任务、切换目录，
@@ -243,7 +245,7 @@ Agent 自带的读写文件、执行命令的工具只能碰到 Agent 所在的�
 - **关掉 Agent 在分享者本机直接发起网页抓取的工具**（如 `WebFetch` / `tool-web`），防止受邀者借分享者网络访问内网地址；
   Cindy 会在受邀者自己的电脑上通过 `cindy_exec` 提供 `WebFetch`。
 
-Cindy 在 `session/new` 的 `mcpServers` 里交给 Agent 的全部是任务所在电脑的工具(HTTP 传输，
+普通远程工作区中，Cindy 在 `session/new` 的 `mcpServers` 里交给 Agent 的全部是任务所在电脑的工具(HTTP 传输，
 带 `Authorization` 头)。其中 `cindy_exec` 提供 `Bash`、`BashOutput`、`KillShell`、`Read`、`Write`、`Edit`、
 `NotebookEdit`(受邀者任务还包含在受邀者本机执行的 `WebFetch`)，在任务所在电脑上执行。Agent 握手时没有声明 `mcpCapabilities.http` 的，这类任务会被拒绝；
 Agent 实际能连 HTTP 的 MCP 服务却没有声明时，由入口在转发 `initialize` 的回包时补上。
@@ -372,3 +374,11 @@ Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引�
 `subagent_update`（`update.sessionId` 是子会话 ID），随后在子会话的
 `session/update` 中上报公开消息、工具调用和结果。Cindy 按父任务保存这些记录。
 同一个子会话可以继续工作；发布新的 `state` 即可。仅当客户端声明该能力时发送这些通知。
+
+## 4.6.4.1 同账号本机应用的工具限制模式
+
+引擎能完全关闭自带工具时，可在 `PUT /harnesses` 的可用条目里同时发布 `remoteWorkspace: true` 和 `hostToolsOnly: true`。Cindy 对这类应用任务同时传入 `--cindy-remote-workspace` 与 `--cindy-host-tools-only`。
+
+- 在该进程中禁用自带读写、命令、联网、子代理、用户配置中声明的 MCP 及其他工具。只注册 ACP 会话请求 `mcpServers` 提供的唯一 HTTP MCP。使用本次进程自己的配置，保留模型登录。若无法满足，请拒绝启动或拒绝会话请求。
+- 在 `session/new`、`session/resume` 或 `session/load`，接收 `_meta.cindy.hostToolsOnly: true` 及 `_meta.cindy.storageDirectory`。把应用会话历史放在这个宿主分配的目录，拒绝恢复目录之外的会话。只有应用限制生效、MCP 初始化完成后，才在会话结果返回 `_meta.cindy.hostToolsOnly: true`。未确认时 Cindy 会结束进程。
+- 在工具调用通知及权限请求中，用 `name: "mcp:<server>:<tool>"` 标识应用工具。后续 `tool_call_update` 可以用已报告的 `toolCallId` 关联。Cindy 拒绝其他工具的权限请求，收到越界调用报告时结束会话。插件入口本身负责在工具执行前禁用这些能力。

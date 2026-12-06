@@ -52,8 +52,10 @@ export interface MobileUsageWidgetSource {
   unit: string | null;
   label: string | null;
   level: 'normal' | 'warn' | 'error';
-  /** Liquid height 0...1. */
+  /** Liquid height 0...1 (immediately usable remaining). */
   fill: number;
+  /** Optional cycle (e.g. weekly) remaining height 0...1 shown behind `fill` when 5h throttles below cycle. */
+  cycleFill?: number | null;
   reserve: boolean;
   emphasized: boolean;
   /** Text under the tube at build time ("5天9时", "约20天"). */

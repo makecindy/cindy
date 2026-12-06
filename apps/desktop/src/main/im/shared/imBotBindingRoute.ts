@@ -60,3 +60,23 @@ export function companionLaneRouteKey(
   if (lane.kind === 'guest-dm') return `${prefix}dm:${lane.userId}`;
   return lane.threadId ? `${prefix}g:${lane.chatId}:t:${lane.threadId}` : `${prefix}g:${lane.chatId}`;
 }
+
+type ParsedLane = { kind: 'guest-dm' | 'group' | 'topic'; chatId: string; threadId: string | null };
+
+/** 拆专线 route key 的尾段(`g:<chatId>[:t:<threadId>]` / `dm:<userId>`); 认不出返回 null。 */
+export function parseLaneRouteKey(prefix: string, routeKey: string | null): ParsedLane | null {
+  if (!routeKey || !routeKey.startsWith(prefix)) return null;
+  const rest = routeKey.slice(prefix.length);
+  if (rest.startsWith('dm:')) {
+    const userId = rest.slice(3);
+    return userId ? { kind: 'guest-dm', chatId: userId, threadId: null } : null;
+  }
+  if (!rest.startsWith('g:')) return null;
+  const group = rest.slice(2);
+  const marker = group.indexOf(':t:');
+  if (marker < 0) return group ? { kind: 'group', chatId: group, threadId: null } : null;
+  const chatId = group.slice(0, marker);
+  const threadId = group.slice(marker + 3);
+  if (!chatId) return null;
+  return threadId ? { kind: 'topic', chatId, threadId } : { kind: 'group', chatId, threadId: null };
+}

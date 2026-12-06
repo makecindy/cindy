@@ -6,6 +6,7 @@ import {
   invalidateKimiAccountUsage,
   setAccountUsageOAuthReader,
   readKimiCodingAccountUsage,
+  readMimoTokenPlanAccountUsage,
   readOpenCodeGoAccountUsage,
   readZhipuCodingPlanAccountUsage,
   isZhipuCodingPlanProvider,
@@ -21,6 +22,11 @@ import {
   setAccountUsageOwnerStampReader,
   setAccountUsageProviderReader,
 } from '../provider-account-usage.js';
+import {
+  mimoTokenPlanUsageEndpoint,
+  parseMimoTokenPlanUsage,
+  parseMimoUtcDateTime,
+} from '../../../shared/mimoTokenPlanUsage.js';
 
 const OPENCODE_GO_USAGE = {
   usage: {
@@ -1287,5 +1293,177 @@ describe('Command Code subscription quota', () => {
     current.routing['claude-code']!.upstream = 'https://proxy.example/provider';
     current.routing.codex!.upstream = 'https://proxy.example/provider/v1';
     expect(await readProviderAccountUsage({ providerId: 'command-code' })).toEqual({ status: 'unsupported' });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：mimoTokenPlanUsageEndpoint / parseMimoTokenPlanUsage / readProviderAccountUsage /
+  //   readMimoTokenPlanAccountUsage 对官方三区端点按 Bearer 鉴权解析 UTC 周期与 credits，拒绝非官方/代理端点、
+  //   远端跨版本读取（allowLocalOnly=false），跨引擎共享缓存并在越过 resetsAt 或 401 时刷新/清缓存。
+  // - 需求依据：小米 MiMo Token Plan 个人版套餐余量与恢复时间接入。
+  // - 现有覆盖缺口：此前无 MiMo Token Plan 端点认领、UTC 无后缀日期解析及重置边界刷新单测。
+  // - 最小失败输入与 tier：官方 cn/sgp/ams 与伪造/按量端点、UTC 字符串、mixed route、401 与重置边界；unit。
+  it('parses MiMo Token Plan UTC timestamps and quota edge cases strictly', () => {
+    expect(mimoTokenPlanUsageEndpoint('https://token-plan-cn.xiaomimimo.com/v1')).toBe('https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan');
+    expect(mimoTokenPlanUsageEndpoint('https://token-plan-sgp.xiaomimimo.com/anthropic/')).toBe('https://token-plan-sgp.xiaomimimo.com/v1/platform/token_plan');
+    expect(mimoTokenPlanUsageEndpoint('https://token-plan-ams.xiaomimimo.com/v1')).toBe('https://token-plan-ams.xiaomimimo.com/v1/platform/token_plan');
+    for (const rejected of [
+      'https://api.xiaomimimo.com/v1',
+      'http://token-plan-cn.xiaomimimo.com/v1',
+      'https://token-plan-cn.xiaomimimo.com:8443/v1',
+      'https://token-plan-cn.xiaomimimo.com/v2',
+      'https://token-plan-cn.xiaomimimo.com/v1?foo=1',
+      'https://evil.example/v1',
+    ]) {
+      expect(mimoTokenPlanUsageEndpoint(rejected), rejected).toBeNull();
+    }
+
+    expect(parseMimoUtcDateTime('2026-09-21 23:59:59')).toBe(Date.UTC(2026, 8, 21, 23, 59, 59));
+    expect(parseMimoUtcDateTime('2026-02-30 12:00:00')).toBeNull();
+
+    const parsed = parseMimoTokenPlanUsage({
+      object: 'token_plan',
+      plan_code: 'pro',
+      period: { start_at: '2026-09-21 23:59:59', end_at: '2027-09-21 23:59:59' },
+      quota: { total_credits: 10_000_000, used_credits: 1_500_000, remaining_credits: 8_500_000 },
+      auto_renew: false,
+      claw_enabled: false,
+    }, 1234);
+    expect(parsed).toEqual({
+      kind: 'mimo-token-plan-quota',
+      planCode: 'pro',
+      periodStartAt: Date.UTC(2026, 8, 21, 23, 59, 59),
+      resetsAt: Date.UTC(2027, 8, 21, 23, 59, 59),
+      totalCredits: 10_000_000,
+      usedCredits: 1_500_000,
+      remainingCredits: 8_500_000,
+      usedPercent: 15,
+      autoRenew: false,
+      fetchedAt: 1234,
+    });
+
+    expect(parseMimoTokenPlanUsage({
+      object: 'token_plan',
+      quota: { total_credits: 0, used_credits: 0, remaining_credits: 0 },
+    }, 1234).usedPercent).toBe(100);
+
+    expect(() => parseMimoTokenPlanUsage({ object: 'other', quota: {} }, 1234)).toThrow();
+  });
+
+  it('reads MiMo Token Plan only on official endpoints, shares cache across engines, refreshes after resetsAt, and clears on 401', async () => {
+    const route = (upstream: string) => ({ upstream, authStrategy: 'api-key-header' as const });
+    nowMs = Date.UTC(2026, 8, 21, 12, 0, 0);
+    setAccountUsageProviderReader((id) => {
+      if (id === 'mimo-payg') {
+        return mkProvider({ id, routing: { codex: route('https://api.xiaomimimo.com/v1') } });
+      }
+      if (id === 'mimo-proxy') {
+        return mkProvider({ id, routing: { codex: route('https://proxy.example/v1') } });
+      }
+      if (id === 'mimo-mixed') {
+        return mkProvider({
+          id,
+          routing: {
+            'claude-code': route('https://api.deepseek.com/anthropic'),
+            codex: route('https://token-plan-sgp.xiaomimimo.com/v1'),
+          },
+        });
+      }
+      if (id === 'mimo-bailian-mixed') {
+        return mkProvider({
+          id,
+          source: 'user',
+          routing: {
+            'claude-code': {
+              upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+              catalogPresetId: 'aliyun-bailian-token-plan-cn',
+              usagePresetId: 'aliyun-bailian-token-plan-cn',
+              authStrategy: 'api-key-header' as const,
+            },
+            codex: route('https://token-plan-cn.xiaomimimo.com/v1'),
+          },
+        });
+      }
+      return mkProvider({
+        id,
+        routing: {
+          'claude-code': route('https://token-plan-cn.xiaomimimo.com/anthropic'),
+          codex: route('https://token-plan-cn.xiaomimimo.com/v1'),
+          pi: route('https://token-plan-cn.xiaomimimo.com/v1'),
+        },
+      });
+    });
+    setAccountUsageKeyReader(() => 'tp-personal-secret-key');
+
+    const payload1 = {
+      object: 'token_plan',
+      plan_code: 'pro',
+      period: { start_at: '2026-08-21 12:00:00', end_at: '2026-09-21 12:01:00' },
+      quota: { total_credits: 10_000_000, used_credits: 1_500_000, remaining_credits: 8_500_000 },
+      auto_renew: true,
+    };
+    const payload2 = {
+      object: 'token_plan',
+      plan_code: 'pro',
+      period: { start_at: '2026-09-21 12:01:00', end_at: '2026-10-21 12:01:00' },
+      quota: { total_credits: 10_000_000, used_credits: 0, remaining_credits: 10_000_000 },
+      auto_renew: true,
+    };
+    const fetcher = vi.fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(async () => jsonRes(payload1))
+      .mockImplementationOnce(async () => jsonRes(payload2))
+      .mockImplementationOnce(async () => jsonRes({}, 401));
+    setAccountUsageFetch(fetcher);
+
+    expect(await readProviderAccountUsage({ providerId: 'mimo-payg' })).toEqual({ status: 'unsupported' });
+    expect(await readProviderAccountUsage({ providerId: 'mimo-proxy' })).toEqual({ status: 'unsupported' });
+    // Remote cross-version guard: disallow reading new snapshot kind over untrusted remote channel.
+    expect(await readProviderAccountUsage({ providerId: 'mimo-cn' }, undefined, false)).toEqual({ status: 'unsupported' });
+    // Mixed-route provider prioritizes MiMo when agent omitted, and respects explicit agent pinning.
+    expect(resolveProviderAccountUsage('mimo-mixed')?.integrationId).toBe('mimo-token-plan-quota-v1');
+    expect(resolveProviderAccountUsage('mimo-mixed', 'claude-code')?.integrationId).toBe('deepseek-balance-v1');
+    // Unpinned reads fall through to the MiMo runtime that actually has a stored key (review #4811357331).
+    setAccountUsageKeyReader((_id, agent) => (agent === 'codex' ? 'tp-codex-only-key' : null));
+    expect(resolveProviderAccountUsage('mimo-cn')).toMatchObject({
+      integrationId: 'mimo-token-plan-quota-v1',
+      agent: 'codex',
+      key: 'tp-codex-only-key',
+    });
+    setAccountUsageKeyReader(() => 'tp-personal-secret-key');
+
+    const [cc, codex] = await Promise.all([
+      readProviderAccountUsage({ providerId: 'mimo-cn', agent: 'claude-code' }),
+      readMimoTokenPlanAccountUsage({ providerId: 'mimo-cn', agent: 'codex' }),
+    ]);
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      'https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan',
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer tp-personal-secret-key', Accept: 'application/json' },
+        redirect: 'error',
+      }),
+    );
+    expect(cc).toMatchObject({
+      status: 'ready',
+      stale: false,
+      snapshot: { kind: 'mimo-token-plan-quota', planCode: 'pro', usedPercent: 15, remainingCredits: 8_500_000 },
+    });
+    expect(codex).toMatchObject({ status: 'ready', stale: false, snapshot: { usedPercent: 15 } });
+    // Mixed Bailian + MiMo provider pinned to codex reads MiMo instead of falling into Bailian.
+    expect(await readProviderAccountUsage({ providerId: 'mimo-bailian-mixed', agent: 'codex' })).toMatchObject({
+      status: 'ready',
+      agent: 'codex',
+      snapshot: { kind: 'mimo-token-plan-quota', usedPercent: 15 },
+    });
+
+    // Crossing resetsAt refreshes immediately without manual forceRefresh.
+    nowMs = Date.UTC(2026, 8, 21, 12, 1, 1);
+    const refreshed = await readProviderAccountUsage({ providerId: 'mimo-cn', agent: 'pi' });
+    expect(refreshed).toMatchObject({ status: 'ready', snapshot: { usedPercent: 0, remainingCredits: 10_000_000 } });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    // 401 clears cached snapshot instead of serving stale data.
+    nowMs += 20_000;
+    const rejected = await readProviderAccountUsage({ providerId: 'mimo-cn', forceRefresh: true });
+    expect(rejected).toMatchObject({ status: 'unavailable', error: 'auth' });
+    expect(await readProviderAccountUsage({ providerId: 'mimo-cn' })).toMatchObject({ status: 'unavailable', error: 'auth' });
   });
 });

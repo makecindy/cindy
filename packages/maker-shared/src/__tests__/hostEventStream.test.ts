@@ -59,11 +59,12 @@ describe('Host event transport', () => {
     h.streams[0].close(); await tick();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(h.open.mock.calls[1][0]).toBe('?protocol=2&since=5&runtime=run-a');
-    h.control('run-a', 6, null);
+    h.control('run-a', 7, null);
     h.frame({ seq: 5, type: 'message', text: 'duplicate' });
-    h.frame({ seq: 6, type: 'done' }); h.ready('run-a', 6, null);
+    h.frame({ seq: 6, type: 'host_event_hidden' });
+    h.frame({ seq: 7, type: 'done' }); h.ready('run-a', 7, null);
     await tick();
-    expect(h.events.map(e => e.seq)).toEqual([5, 6]);
+    expect(h.events.map(e => e.seq)).toEqual([5, 7]);
     expect(h.states.at(-1)).toMatchObject({ status: 'connected', recovery: 1 });
   });
 

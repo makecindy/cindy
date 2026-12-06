@@ -275,6 +275,9 @@ import {
 } from '@/lib/usageLimitRecovery';
 import { hasProviderErrorDetails } from '@/utils/streamInterruptError';
 import { parseReconnectAttemptMessage } from '@/utils/networkError';
+import { isOverloadErrorMessage, matchesOverloadRetryError, parseOverloadRetryProgress } from '@/utils/overloadError';
+import { parseTerminalRateLimitRetryProgress, TERMINAL_RATE_LIMIT_RETRY_REASON } from '@/utils/rateLimitRetry';
+import { modelRetryCounts, readModelRecoveryAction, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 
 import {
   isAnnotationBurnInError,
@@ -5571,8 +5574,7 @@ function shallowEqualRecord(
 }
 
 const AUTO_RESUME_PENDING_CLIENT_ID = '__auto_resume_pending__';
-/** Codex app-server 自带的 Reconnecting N/M 进行态行。与 Cindy 接管行分开，避免
- * 无关的 input projection 把仍在进行中的原生重连误删。 */
+/** Stable ID for engine retry progress, including older Codex reconnect rows. */
 const CODEX_RECONNECT_PENDING_CLIENT_ID = '__codex_reconnect_pending__';
 
 function removeCodexReconnectPendingCard(messages: ChatMessage[]): ChatMessage[] {
@@ -5659,6 +5661,7 @@ function isCodexUserActionableRetryError(data: unknown): boolean {
  * `isSubstantiveProgressEvent` 对齐。文本仍共用可见文本判据，避免空白 delta 误报恢复。
  */
 function isCodexReconnectRecoveryOutput(event: CCAgentStreamEvent): boolean {
+  if (event.turnScope === 'background') return false;
   if (event.type === 'text') {
     const text = (event.data as { text?: unknown } | null | undefined)?.text;
     return hasUserVisibleText(text);
@@ -5681,9 +5684,7 @@ function isCodexReconnectVisibleThinkingProgress(
   event: CCAgentStreamEvent,
 ): boolean {
   if (
-    event.type !== 'thinking' ||
-    event.turnScope === 'background' ||
-    (event.source !== 'codex' && event.source !== 'pi')
+    event.type !== 'thinking' || event.turnScope === 'background'
   ) {
     return false;
   }
@@ -5725,12 +5726,12 @@ function hasMatchingAutoResumePendingError(messages: ChatMessage[], data: unknow
   );
 }
 
-/** 进行中行是「供应商组正在换电脑」：这次失败先不呈现，不论哪种 Agent(provider-groups.md §6.1)。 */
-function hasProviderGroupSwitchPendingCard(messages: ChatMessage[]): boolean {
+/** The host owns this failure while a computer group or smart route is recovering it. */
+function hasRoutedRecoveryPendingCard(messages: ChatMessage[]): boolean {
   return messages.some(
     (item) =>
       item.clientId === AUTO_RESUME_PENDING_CLIENT_ID &&
-      Boolean(item.systemCardData?.groupSwitchPending),
+      Boolean(item.systemCardData?.groupSwitchPending || readModelRecoveryAction(item.systemCardData?.recoveryAction)),
   );
 }
 
@@ -5967,6 +5968,13 @@ function applyInputProjection(
     // 接管结束(补发已发出 / 放弃 / 用户自己接手)由同一处撤掉。红横幅只留给最终失败,
     // 所以这几秒里 projection.error 是 null,用户看到的就只有这条低调提示。
     const autoResumePending = !!projection.autoResumePending;
+    const nativeRetryTakenOver = !!s.recoverableError
+      && ((readModelRecoveryAction(projection.autoResumePending?.recoveryAction)
+          && (isOverloadErrorMessage(s.recoverableError, undefined, s.errorReason)
+            || parseTerminalRateLimitRetryProgress(s.recoverableError, s.errorReason)))
+        || matchesOverloadRetryError(s.recoverableError, s.errorReason, projection.autoResumePending?.error));
+    const recoverableError = projection.error || projection.credentialSwitchWait || nativeRetryTakenOver
+      ? null : s.recoverableError;
     const hasPendingCard = messagesBeforeAutoResume.some(
       (m) => m.clientId === AUTO_RESUME_PENDING_CLIENT_ID,
     );
@@ -6038,15 +6046,14 @@ function applyInputProjection(
       // projection 覆盖 error(dispatch 失败等,无 reason 语义)→ reason 一并清,
       // 避免 silent-stop 的「继续」按钮挂在一条不相干的错误上。结构化字段同样
       // 只在 error 仍存在时保留，并经过 parser 进行远端边界校验。
-      errorReason: projectionErrorReason,
+      errorReason: recoverableError ? s.errorReason : projectionErrorReason,
       reconnectHandoff: parseReconnectHandoff(projectionErrorReason, projection.reconnectHandoff),
       toolLoop: projectionToolLoop,
       outputLimit: projectionOutputLimit,
       // 进入凭证切换等待态时同步清 stale recoverableError:等待中的消息永不 dispatch,
       // 没有 stream/turn-done 事件替它清 —— 残留会让视图的 error(=recoverableError
       // 回落)遮住等待横幅,复现"静默排队"(review P2 2026-07-04)。
-      recoverableError:
-        projection.error || projection.credentialSwitchWait ? null : s.recoverableError,
+      recoverableError,
       errorRetryText: projection.errorRetryText,
       errorCanContinue: projection.errorCanContinue === true,
       // Snapshot-only restore does not replay the terminal event that originally
@@ -6837,31 +6844,38 @@ function isRetiredVisionNotice(event: { type: string; source?: unknown; data?: u
     (event.data as { isTerminal?: unknown } | null)?.isTerminal === false;
 }
 
+function isBackgroundErrorNotice(event: { type: string; turnScope?: string; data?: unknown }): boolean {
+  return event.type === 'error' && event.turnScope === 'background' && !isTerminalErrorData(event.data);
+}
+
 export function handleStreamEvent(
   inputState: SessionChatState,
   event: CCAgentStreamEvent,
 ): SessionChatState {
-  if (isRetiredVisionNotice(event)) return inputState;
-  const reconnectAttempt =
-    event.type === 'error'
-      ? parseReconnectAttemptMessage(
-          typeof (event.data as { message?: unknown } | null | undefined)?.message === 'string'
-            ? (event.data as { message: string }).message
-            : '',
-        )
-      : null;
-  const isCodexReconnectProgress =
-    event.type === 'error' &&
-    (event.source === 'codex' || event.source === 'pi') &&
-    !isTerminalErrorData(event.data) &&
-    reconnectAttempt !== null &&
-    !isCodexUserActionableRetryError(event.data);
+  if (isRetiredVisionNotice(event) || isBackgroundErrorNotice(event)) return inputState;
+  const errorData = event.type === 'error' ? event.data as Record<string, unknown> | null : null;
+  const retryMessage = typeof errorData?.message === 'string' ? errorData.message : '';
+  const retryReason = typeof errorData?.reason === 'string' ? errorData.reason : undefined;
+  const nativeRetry = readModelRequestRetry(errorData);
+  const legacyReconnect = errorData && !isTerminalErrorData(errorData) ? parseReconnectAttemptMessage(retryMessage) : null;
+  const actionableReconnect = !!legacyReconnect && isCodexUserActionableRetryError(errorData);
+  const reconnectAttempt = legacyReconnect
+    && (nativeRetry || event.source === 'codex' || event.source === 'pi')
+    && !actionableReconnect ? legacyReconnect : null;
+  // Capacity and bounded rate-limit retries have their own localized provider status banner.
+  const status = typeof errorData?.errorStatus === 'number' ? errorData.errorStatus : undefined;
+  const counts = modelRetryCounts(nativeRetry?.attempt, nativeRetry?.maxAttempts);
+  const legacyRateLimit = parseTerminalRateLimitRetryProgress(retryMessage, retryReason);
+  const rateLimitRetry = nativeRetry && (legacyRateLimit || (retryReason === TERMINAL_RATE_LIMIT_RETRY_REASON && counts));
+  const overloadRetry = nativeRetry && isOverloadErrorMessage(retryMessage, status, retryReason);
+  const genericRetry = nativeRetry && !overloadRetry && !rateLimitRetry && !actionableReconnect;
+  const nativeRetryCard = reconnectAttempt ?? (genericRetry ? { recoveryAction: 'retry', ...nativeRetry } : null);
   const hasCodexReconnectRecoveryOutput = isCodexReconnectRecoveryOutput(event);
   const hasCodexReconnectVisibleProgress =
     hasCodexReconnectRecoveryOutput ||
     isCodexReconnectVisibleThinkingProgress(inputState.messages, event);
   const shouldClearCodexReconnectPendingCard =
-    event.type === 'error' ? !isCodexReconnectProgress : hasCodexReconnectVisibleProgress;
+    event.type === 'error' ? !nativeRetryCard : hasCodexReconnectVisibleProgress;
   const stateBeforeReconnectCleanup =
     !hasCodexReconnectRecoveryOutput || inputState.recoverableError == null
       ? inputState
@@ -7645,31 +7659,15 @@ export function handleStreamEvent(
       const errMsg = liveErrorBannerText(safeErrMsg, reason);
       const isTerminalError = isTerminalErrorData(event.data);
       if (!isTerminalError) {
-        // Codex app-server 的有限重连进度是进行态，不是用户需要处理的错误。
-        // 复用 Cindy 自动接管活动行的视觉通道，固定 clientId 原地更新 N/M；
-        // host 接管成功后 projection 会先撤掉这条原生行并交棒给自己的 pending 行。
-        if (isCodexReconnectProgress) {
-          const hasAutoResumePendingCard = state.messages.some(
-            (message) => message.clientId === AUTO_RESUME_PENDING_CLIENT_ID,
-          );
-          // 终态错误之后跨 channel 到达的迟到 Reconnecting 不能复活运行态。
-          // 正常首个重连事件没有 error/retry token,仍按进行中的 turn 点亮 spinner；
-          // 已有 Cindy 接管卡时则保留当前 running 快照，交给 projection 的权威状态。
-          const terminalized = state.error !== null || state.errorRetryText !== null;
-          if (terminalized && !hasAutoResumePendingCard) {
-            return {
-              ...state,
-              messages: removeCodexReconnectPendingCard(state.messages),
-            };
-          }
+        // The host takes ownership during recovery and at final failure. A late native
+        // retry must not replace either state, even when its diagnostic wording differs.
+        const hostRecovering = state.messages.some(item => item.clientId === AUTO_RESUME_PENDING_CLIENT_ID);
+        const settled = state.turnStoppedByUser || state.error !== null || state.errorRetryText !== null;
+        if ((errorData?.willRetry === true || nativeRetryCard) && (hostRecovering || settled)) return state;
+        if (nativeRetryCard) {
           return {
             ...state,
-            messages: hasAutoResumePendingCard
-              ? state.messages
-              : upsertCodexReconnectPendingCard(state.messages, {
-                  attempt: reconnectAttempt.attempt,
-                  maxAttempts: reconnectAttempt.maxAttempts,
-                }),
+            messages: upsertCodexReconnectPendingCard(state.messages, { ...nativeRetryCard }),
             error: null,
             usageLimitRecovery: null,
             errorReason: null,
@@ -7679,18 +7677,17 @@ export function handleStreamEvent(
             recoverableError: null,
             errorRetryText: null,
             errorPersistId: null,
-            isStreaming: hasAutoResumePendingCard ? state.isStreaming : true,
+            isStreaming: true,
             agentStatus: {
-              ...(hasAutoResumePendingCard
-                ? state.agentStatus
-                : {
-                    ...state.agentStatus,
-                    isRunning: true,
-                    ...turnClockForRunning(state.agentStatus),
-                  }),
+              ...state.agentStatus,
+              isRunning: true,
+              ...turnClockForRunning(state.agentStatus),
             },
           };
         }
+        // Keep the specialized banners and their existing error identity matching.
+        const marker = rateLimitRetry && !legacyRateLimit ? 'rate-limit-retry'
+          : overloadRetry && !parseOverloadRetryProgress(errMsg) ? 'auto-retry' : null;
         return {
           ...state,
           error: null,
@@ -7703,7 +7700,7 @@ export function handleStreamEvent(
           reconnectHandoff: undefined,
           toolLoop: null,
           outputLimit: null,
-          recoverableError: errMsg,
+          recoverableError: marker && counts ? `${errMsg} (${marker} ${counts.attempt}/${counts.maxAttempts})` : errMsg,
           errorRetryText: null,
           errorPersistId: null,
           isStreaming: true,
@@ -7718,7 +7715,7 @@ export function handleStreamEvent(
       const derivedRetryText = deriveErrorRetryText(finalized);
       const suppressAutoResumeBroadcastError =
         ((event.source === 'codex' && !isCodexUserActionableRetryError(event.data)) ||
-          hasProviderGroupSwitchPendingCard(finalized.messages)) &&
+          hasRoutedRecoveryPendingCard(finalized.messages)) &&
         hasMatchingAutoResumePendingError(finalized.messages, event.data);
       // main coordinator 在终止型 error 时**先**同步 emit projection(errorRetryText
       // = projectionRetryText 的权威 retry token,active-turn 恢复恒非空)再 broadcast
@@ -9506,7 +9503,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     const payload = raw as MakerEventPayload;
     if (!payload?.sessionId || !payload.event) return;
     const { sessionId, event } = payload;
-    if (isRetiredVisionNotice(event)) return;
+    if (isRetiredVisionNotice(event) || isBackgroundErrorNotice(event)) return;
     const persistId = payload.persistId;
     const resolvedContent = payload.resolvedContent;
 

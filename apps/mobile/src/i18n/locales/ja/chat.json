@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "自動で再試行中",
+    "retryCurrentSource": "現在のソースで再試行中",
+    "sourceSwitched": "別のソースに切り替えました",
+    "tryAnotherSource": "別のソースを試しています…",
+    "retryRecord": "自動再試行",
+    "retrySucceeded": "自動再試行に成功しました",
+    "retryFailed": "自動再試行に失敗しました"
+  },
   "teammateProcess": {
     "retry": "再試行",
     "empty": "この返信には表示できる処理記録がありません",

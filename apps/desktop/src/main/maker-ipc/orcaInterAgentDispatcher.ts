@@ -188,7 +188,12 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     accepted: () => void | Promise<void>;
     rollback: () => void | Promise<void>;
   } | undefined;
-  onDirectInputDispatched?: (sessionId: string) => void | Promise<void>;
+  /**
+   * Idle live direct sends bypass the ordinary send transaction. `interruptedAckAt`
+   * is captured just before vendor code, strictly earlier than the new turn's
+   * started marker, so the host can acknowledge the replaced interruption.
+   */
+  onDirectInputDispatched?: (sessionId: string, interruptedAckAt: number) => void | Promise<void>;
   readAutoReviewHistory?: (sessionId: string) => Promise<AutoReviewHistory>;
   createId: () => string;
   getSessionMeta: (sessionId: string) => Promise<TSessionMeta | null>;
@@ -1087,6 +1092,8 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
   // Stop can occur during either preparation read. No await remains between
   // this guard and the actual send; a deferred report has not been handed off.
   if (params.shouldDefer?.()) return null;
+  // Strictly earlier than the new turn's started marker (see onDirectInputDispatched).
+  const interruptedAckAt = Math.max(0, Date.now() - 1);
   const result = await resolveCollabDispatchResult(
     async () => {
       params.onSendAttempt();
@@ -1113,7 +1120,7 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
       // Keep the handoff for retries until the target actually accepts it. It is
       // model-only context: dbContent and any requeued message stay unchanged.
       if (pendingHandoff && sendResult.accepted) deps.consumePendingHandoff?.(session.id);
-      if (sendResult.accepted) await deps.onDirectInputDispatched?.(session.id);
+      if (sendResult.accepted) await deps.onDirectInputDispatched?.(session.id, interruptedAckAt);
       return sendResult;
     },
     { source, context },

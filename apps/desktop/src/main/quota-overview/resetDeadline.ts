@@ -33,7 +33,7 @@ export function quotaResetReads(sources: readonly MenubarSourceInput[], firstRes
 }
 
 /**
- * Earliest future reset timestamp across non-shared subscription windows and period quotas
+ * Earliest future reset or display expiry across non-shared subscriptions and period quotas
  * (received shares manage their own expiry timer inside `SharedQuotaReader`).
  */
 export function nextResetDeadlineMs(sources: readonly MenubarSourceInput[], nowMs: number): number | null {
@@ -42,6 +42,12 @@ export function nextResetDeadlineMs(sources: readonly MenubarSourceInput[], nowM
     if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= nowMs) return;
     if (earliest === null || ms < earliest) earliest = ms;
   };
-  for (const source of sources) for (const atMs of resetTimes(source)) consider(atMs);
+  for (const source of sources) {
+    if (source.kind === 'subscription' && !source.shared) {
+      for (const window of source.windows) consider(window.resetsAtMs ?? window.expiresAtMs);
+    } else {
+      for (const atMs of resetTimes(source)) consider(atMs);
+    }
+  }
   return earliest;
 }
