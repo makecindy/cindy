@@ -421,6 +421,23 @@ describe('feishu outbound lane routing', () => {
     );
   });
 
+  // #14337: the card strips unequal backtick runs even when the AST leaves them literal.
+  it.each(['create', 'reply', 'finalize'])('preserves addresses joined by unequal backticks on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const input = 'mail``to`:team@example.test?subject=(@Alex) / @Alex';
+    if (route === 'create') {
+      const im = new FeishuIM({} as IMHost, { ipc: false });
+      runInScope(im.scope, () => outbound.bindClient(creds));
+      await im.sendMarkdownText('g/oc_here', input);
+    } else if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'create' ? larkMocks.create : route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const card = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
+    expect(route === 'create' ? card.elements[0].text.content : card.body.elements[0].content).toBe(
+      'mailto:team@example.test?subject=(@Alex) / <at id="ou_a"></at>',
+    );
+  });
+
   // #14337: punctuation in a dot-atom can look like a mention delimiter.
   it.each(['send', 'text reply', 'markdown reply', 'finalize'])('preserves unquoted mailboxes on %s', async route => {
     larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex.dev' }], has_more: false } });

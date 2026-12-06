@@ -3,6 +3,7 @@ import { gfmTableFromMarkdown } from 'mdast-util-gfm-table';
 import { cjkFriendlyExtension } from 'micromark-extension-cjk-friendly';
 import { gfmTable } from 'micromark-extension-gfm-table';
 import { decodeString } from 'micromark-util-decode-string';
+import { cardBacktickDelimiters } from './cards.js';
 import type { FeishuChatMembersPage } from './outbound.js';
 
 export const MEMBER_PAGE_SIZE = 100;
@@ -165,6 +166,7 @@ function renderedAddressSpans(
   let visible = '';
   const offsets: number[] = [];
   let previousEnd = 0;
+  const removed = new Map(cardBacktickDelimiters(text));
   for (let index = syntax.textSpans.length - 1; index >= 0; index--) {
     const { start, end } = syntax.textSpans[index];
     if (skipHiddenMarkdown(previousEnd, syntax.hiddenMarkdown) !== start) {
@@ -172,7 +174,13 @@ function renderedAddressSpans(
       offsets.push(previousEnd);
     }
     for (let i = start; i < end;) {
-      const escape = escapes.get(i);
+      const delimiterEnd = removed.get(i);
+      if (delimiterEnd !== undefined) {
+        i = delimiterEnd;
+        continue;
+      }
+      // A backslash preceding a removed backtick survives in the card.
+      const escape = removed.has(i + 1) && text[i] === '\\' ? undefined : escapes.get(i);
       const value = escape?.value ?? text[i];
       visible += value;
       for (let j = 0; j < value.length; j++) offsets.push(i);
