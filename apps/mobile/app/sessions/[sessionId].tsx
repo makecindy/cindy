@@ -12513,7 +12513,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             messageOnly={sessionManagedByHost}
             myQuestions={{
               questions: myQuestions,
-              current: () => currentMyQuestion(myQuestions, timelineItems,
+              current: questions => currentMyQuestion(questions, timelineItems,
                 messageReadingPosition(deviceId, sessionId).read()),
               hasOlder: canLoadEarlierHistory,
               loadingEarlier: historyView.snapshot.ready ? historyView.view.isLoadingOlder() : loadingEarlier,

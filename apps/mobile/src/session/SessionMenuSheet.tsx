@@ -107,6 +107,7 @@ import {
 } from '@/session/sessionMenu';
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
+import { useQuestionFilterPreference, setQuestionFilterPreference } from "./questionFilterPreference";
 import { MyQuestionsList, MyQuestionsCount, type MyQuestionsMenu } from "./MyQuestionsList";
 import { SessionDetailsNative, SessionDetailsNativeActions } from './SessionDetailsNative';
 import type { RemoteSession } from '@/session/types';
@@ -301,7 +302,8 @@ export function SessionMenuSheet({
   const insets = useSafeAreaInsets();
 
   // 'rename' 只是打开位置(落在一级菜单的重命名编辑态),视图本身仍是 menu / info 两级。
-  const [currentQuestionId, setCurrentQuestionId] = useState<string>();
+  const [currentQuestionIds, setCurrentQuestionIds] = useState<{ all?: string; mine?: string }>({});
+  const preferMine = useQuestionFilterPreference();
   const [view, setView] = useState<SessionMenuView>(initialView === 'info' ? 'info' : 'menu');
   const [opening, setOpening] = useState({ visible, initialView });
   // Reset before effects: reopening the primary menu must not inspect the old info view.
@@ -707,11 +709,15 @@ export function SessionMenuSheet({
   }, [codexRateLimits, codexResetBusy, onResetCodexRateLimits, resetSummary, t]);
 
   const tagsSheet = useTaskTagsSheet(visible, handleClosed);
-  const questionsVisible = !!myQuestions?.questions.length && session.orcaRole !== 'worker';
+  const ownQuestions = useMemo(() => myQuestions?.questions.filter(question => question.isOwn) ?? [], [myQuestions?.questions]);
+  const questionsVisible = ownQuestions.length > 0 && session.orcaRole !== 'worker';
+  const mixedQuestions = questionsVisible && ownQuestions.length !== myQuestions?.questions.length;
+  const filteredQuestions = mixedQuestions && preferMine;
+  const visibleQuestions = filteredQuestions ? ownQuestions : myQuestions?.questions ?? [];
   const showingQuestions = view === 'questions' && !!myQuestions;
-  const questionTitle = t('session.myQuestions.title');
-  const questionHeader = showingQuestions ? <MyQuestionsCount count={myQuestions!.questions.length} /> : undefined;
-  const questionList = showingQuestions ? (scrollProps: Parameters<typeof MyQuestionsList>[0]['scrollProps']) => <MyQuestionsList model={myQuestions!} currentId={currentQuestionId} scrollProps={scrollProps} /> : undefined;
+  const questionTitle = t('session.questions.title');
+  const questionHeader = showingQuestions ? <MyQuestionsCount count={visibleQuestions.length} mixed={mixedQuestions} filtered={filteredQuestions} onChange={setQuestionFilterPreference} /> : undefined;
+  const questionList = showingQuestions ? (scrollProps: Parameters<typeof MyQuestionsList>[0]['scrollProps']) => <MyQuestionsList key={filteredQuestions ? "mine" : "all"} model={{ ...myQuestions!, questions: visibleQuestions }} currentId={filteredQuestions ? currentQuestionIds.mine : currentQuestionIds.all} scrollProps={scrollProps} /> : undefined;
   const menuContent = (
     <View style={styles.menuBody} testID="session.menuSheetBody">
       {renaming ? (
@@ -792,12 +798,12 @@ export function SessionMenuSheet({
             <View style={styles.topActions}>
               {questionsVisible ? (
                 <Pressable accessibilityRole="button"
-                  accessibilityLabel={questionTitle + ' · ' + t('session.myQuestions.count', { count: myQuestions!.questions.length })}
-                  onPress={() => { setCurrentQuestionId(myQuestions!.current()); setView('questions'); }}
+                  accessibilityLabel={questionTitle + ' · ' + t('session.questions.count', { count: myQuestions!.questions.length })}
+                  onPress={() => { setCurrentQuestionIds({ all: myQuestions!.current(myQuestions!.questions), mine: myQuestions!.current(ownQuestions) }); setView('questions'); }}
                   testID="session.myQuestions.entry" style={({ pressed }) => [styles.topAction, pressed && styles.topActionPressed]}>
                   <List size={iconSize.xl} color={colors.textPrimary} />
                   <Text style={styles.topActionText}>{questionTitle}</Text>
-                  <Text style={styles.topActionCount}>{t('session.myQuestions.count', { count: myQuestions!.questions.length })}</Text>
+                  <Text style={styles.topActionCount}>{t('session.questions.count', { count: myQuestions!.questions.length })}</Text>
                 </Pressable>
               ) : null}
               {onOpenSearch && !workerMode ? (

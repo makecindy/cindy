@@ -18,6 +18,16 @@ import {
   type MessageSourcePlugin,
 } from "@cindy/maker-shared/message-source";
 import { i18n } from "@/i18n";
+import type { TFunction } from "i18next";
+import type { MessageSender } from "@cindy/maker-shared/message-sender";
+
+export function agentSenderName(sender: MessageSender, t: TFunction): string {
+  if (sender.kind === 'lead') return t('interaction.collab.sender.lead');
+  if (sender.kind === 'worker') return sender.role ?? t('interaction.collab.sender.worker');
+  if (sender.kind === 'workers') return t('interaction.collab.sender.workers', { count: sender.count });
+  return [sender.buddyName, sender.title].filter(Boolean).join(' · ') || t('interaction.collab.sender.task');
+}
+
 
 /** 系统合批只按数量命名；身份与状态保留在原始正文，不归到首个 Worker。 */
 export function orcaAutoBridgeBatchCount(origin: unknown): number | undefined {

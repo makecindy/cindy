@@ -1,6 +1,6 @@
 {
-  "myQuestions": {
-    "title": "Mis preguntas",
+  "questions": {
+    "title": "Preguntas",
     "current": "Viendo",
     "loadEarlier": "Cargar preguntas anteriores",
     "loading": "Cargando…",
@@ -9,7 +9,11 @@
     "attachments_one": "{{count}} archivo adjunto",
     "attachments_other": "{{count}} archivos adjuntos",
     "count_many": "{{count}} preguntas",
-    "attachments_many": "{{count}} archivos adjuntos"
+    "attachments_many": "{{count}} archivos adjuntos",
+    "all": "Todas",
+    "mine": "Mías",
+    "showAll": "Mostrar todas las preguntas",
+    "onlyMine": "Mostrar solo mis preguntas"
   },
   "githubPrs": {
     "status": {

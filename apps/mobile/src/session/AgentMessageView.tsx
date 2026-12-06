@@ -9,7 +9,6 @@ import { useCallback, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Bot, ChevronDown, Crown, Forward, TriangleAlert, Zap } from 'lucide-react-native';
-import type { TFunction } from 'i18next';
 import type { MessageSender, MessageSenderDisplay } from '@cindy/maker-shared/message-sender';
 
 import { Text } from '@/components/AppText';
@@ -20,6 +19,8 @@ import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
 import { useRowStateHook } from '@/session/listRowState';
+import { agentSenderName } from './messageSourceLabels';
+export { agentSenderName } from './messageSourceLabels';
 
 /** Lines of reply text a folded body keeps. */
 export const AGENT_MESSAGE_FOLDED_LINES = 5;
@@ -27,13 +28,6 @@ const ROW_HEIGHT = 24;
 /** 44pt touch target around the 24pt sender row, without making the row taller. */
 const ROW_HIT_SLOP = { top: 10, bottom: 10, left: 4, right: 4 } as const;
 const GLYPH_BOX = 16;
-
-export function agentSenderName(sender: MessageSender, t: TFunction): string {
-  if (sender.kind === 'lead') return t('interaction.collab.sender.lead');
-  if (sender.kind === 'worker') return sender.role ?? t('interaction.collab.sender.worker');
-  if (sender.kind === 'workers') return t('interaction.collab.sender.workers', { count: sender.count });
-  return [sender.buddyName, sender.title].filter(Boolean).join(' · ') || t('interaction.collab.sender.task');
-}
 
 export function AgentMessageView({
   sender,

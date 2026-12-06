@@ -1,13 +1,17 @@
 {
-  "myQuestions": {
-    "title": "My questions",
+  "questions": {
+    "title": "Questions",
     "current": "Watching",
     "loadEarlier": "Load earlier questions",
     "loading": "Loading…",
     "count_one": "{{count}} question",
     "count_other": "{{count}} questions",
     "attachments_one": "{{count}} attachment",
-    "attachments_other": "{{count}} attachments"
+    "attachments_other": "{{count}} attachments",
+    "all": "All",
+    "mine": "Mine",
+    "showAll": "Show all questions",
+    "onlyMine": "Show only my questions"
   },
   "githubPrs": {
     "status": {

@@ -23,6 +23,7 @@ import {
   type SessionMenuSheetProps,
 } from "@/session/SessionMenuSheet";
 import { i18n } from "@/i18n";
+import { setQuestionFilterPreference } from "@/session/questionFilterPreference";
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
 vi.mock("react-native", async () => {
@@ -62,6 +63,9 @@ vi.mock("react-native", async () => {
     useWindowDimensions: () => ({ height: 800, width: 400 }),
   };
 });
+vi.mock('@/session/FileBrowserSegmentedControl', () => ({
+  FileBrowserSegmentedControl: ({ options, onChange }: any) => <>{options.map((option: any) => <button key={option.value} data-testid={`test.filter.${option.value}`} onClick={() => onChange(option.value)}>{option.label}</button>)}</>,
+}));
 vi.mock('@legendapp/list/react-native', async () => ({ LegendList: (await import('react-native')).FlatList }));
 vi.mock("@/components/AppText", async () => {
   const rn = await import("react-native");
@@ -77,6 +81,7 @@ vi.mock("lucide-react-native", () =>
       "Folder",
       "File",
       "FileImage",
+      "Bot", "Crown", "Forward", "Ghost", "MessageSquare", "Send", "Timer",
       "GitBranch",
       "Link2",
       "List",
@@ -335,11 +340,11 @@ it('opens project moving from task details after the menu closes', async () => {
 // These menu tests exercise the entry only; the project form owns native media dependencies.
 vi.mock('../session/ProjectSettingsSheet', () => ({ ProjectSettingsSheet: () => null }));
 
-// Unit / ios-native-design.md §4: existing rename/worker tests don't cover the new same-sheet
+// Unit / DESIGN.md 提问导航: existing rename/worker tests don't cover the new same-sheet
 // question view. Minimal input: one own question with a valid jump target.
 it('opens my questions within the task sheet, returns to the menu and hides entry in Worker tasks', async () => {
   const model = {
-    questions: [{ clientId: 'u1', rowKey: 'message-u1', preview: 'question preview' }],
+    questions: [{ clientId: 'u1', rowKey: 'message-u1', preview: 'question preview', isOwn: true }],
     current: vi.fn(() => 'u1'),
     hasOlder: false,
     loadingEarlier: false,
@@ -350,7 +355,7 @@ it('opens my questions within the task sheet, returns to the menu and hides entr
   const { host, root, click } = await renderSheet(props);
   try {
     await click('session.myQuestions.entry');
-    expect(model.current).toHaveBeenCalledOnce();
+    expect(model.current).toHaveBeenCalledWith(model.questions);
     expect(host.textContent).toContain('question preview');
     await click('session.myQuestions.row.u1');
     expect(model.onJump).toHaveBeenCalledWith('u1');
@@ -363,5 +368,33 @@ it('opens my questions within the task sheet, returns to the menu and hides entr
     expect(host.querySelector('[data-testid="session.myQuestions.entry"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+// Unit: mixed-source directory must keep its filter across task switches, while
+// a single-source task cannot clear it. Use the existing sheet and real preference.
+it('filters mixed questions and restores the selection after a single-source task', async () => {
+  const own = { clientId: 'own', rowKey: 'message-own', preview: 'own question', isOwn: true };
+  const other = { clientId: 'other', rowKey: 'message-other', preview: 'worker question', isOwn: false };
+  const model = { questions: [own, other], current: () => 'own', hasOlder: false,
+    loadingEarlier: false, onLoadEarlier: vi.fn(), onJump: vi.fn() };
+  setQuestionFilterPreference(false);
+  const props = baseProps({ initialView: 'menu', myQuestions: model });
+  const { host, root, click } = await renderSheet(props);
+  try {
+    await click('session.myQuestions.entry');
+    expect(host.querySelector('[data-testid="session.myQuestions.row.other"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="session.myQuestions.row.other"] [data-testid="session.questions.ownBubble"]')).toBeNull();
+    expect(host.querySelector('[data-testid="session.myQuestions.row.own"] [data-testid="session.questions.ownBubble"]')).not.toBeNull();
+    await click("test.filter.mine");
+    expect(host.querySelector('[data-testid="session.myQuestions.row.other"]')).toBeNull();
+    expect(host.querySelector('[data-testid="session.myQuestions.row.own"]')).not.toBeNull();
+    await act(async () => root.render(<SessionMenuSheet {...props} myQuestions={{ ...model, questions: [own] }} />));
+    expect(host.querySelector('[data-testid="session.myQuestions.row.own"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="test.filter.mine"]')).toBeNull();
+    await act(async () => root.render(<SessionMenuSheet {...props} myQuestions={model} />));
+    expect(host.querySelector('[data-testid="session.myQuestions.row.other"]')).toBeNull();
+  } finally {
+    await act(async () => { setQuestionFilterPreference(false); root.unmount(); });
   }
 });

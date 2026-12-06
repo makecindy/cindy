@@ -1,13 +1,17 @@
 {
-  "myQuestions": {
-    "title": "Pertanyaan saya",
+  "questions": {
+    "title": "Pertanyaan",
     "current": "Sedang dilihat",
     "loadEarlier": "Muat pertanyaan sebelumnya",
     "loading": "Memuat…",
     "count_one": "{{count}} pertanyaan",
     "count_other": "{{count}} pertanyaan",
     "attachments_one": "{{count}} lampiran",
-    "attachments_other": "{{count}} lampiran"
+    "attachments_other": "{{count}} lampiran",
+    "all": "Semua",
+    "mine": "Saya",
+    "showAll": "Tampilkan semua pertanyaan",
+    "onlyMine": "Tampilkan hanya pertanyaan saya"
   },
   "githubPrs": {
     "status": {

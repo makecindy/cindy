@@ -207,6 +207,8 @@ export const UI_MOCK_TASKS: readonly UiMockTask[] = [
       { role: 'assistant', text: '输入框在小屏设备上需要再检查一次。' },
       { role: 'user', text: '', content: { text: '', files: [], images: [{ originalName: '白屏截图.png', url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+tm4YAAAAASUVORK5CYII=', mimeType: 'image/png' }] } },
       { role: 'assistant', text: '收到截图。' },
+      { role: 'user', text: '定时检查登录页稳定性。', agentMeta: { origin: { kind: 'scheduler', scheduleId: 'mock-login-check', scheduleName: '登录页巡检' } } },
+      { role: 'assistant', text: '巡检已完成。' },
       { role: 'user', text: '插件来信：这条不是本人提问。',
         agentMeta: { sourcePlugin: { pluginId: 'demo-review', name: 'Demo Review' } } },
       { role: 'assistant', text: '已收到插件结果。' },
@@ -220,6 +222,28 @@ export const UI_MOCK_TASKS: readonly UiMockTask[] = [
         { role: 'user', text },
         { role: 'assistant', text: '收到。已经整理好复现条件与验证结果，保留原有功能。' },
       ]),
+    ],
+  },
+  {
+    id: 'ui-mock-questions-mixed', title: '另一个混合提问任务', project: 'cindy-demo',
+    agentKind: 'codex', model: 'gpt-6-astra', effort: 'medium', status: 'active', source: 'desktop', minutesAgo: 1,
+    messages: [
+      { role: 'user', text: '检查首页布局。' },
+      { role: 'assistant', text: '已检查。' },
+      { role: 'user', text: '插件报告首页加载正常。', agentMeta: { sourcePlugin: { pluginId: 'demo-review', name: 'Demo Review' } } },
+      { role: 'assistant', text: '收到。' },
+      { role: 'user', text: '汇总一下。' },
+      { role: 'assistant', text: '已汇总。' },
+    ],
+  },
+  {
+    id: 'ui-mock-questions-own', title: '只有本人提问的任务', project: 'cindy-demo',
+    agentKind: 'codex', model: 'gpt-6-astra', effort: 'medium', status: 'active', source: 'desktop', minutesAgo: 2,
+    messages: [
+      { role: 'user', text: '看一下登录页。' },
+      { role: 'assistant', text: '已检查。' },
+      { role: 'user', text: '把结果整理成清单。' },
+      { role: 'assistant', text: '已整理。' },
     ],
   },
   {

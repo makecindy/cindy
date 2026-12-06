@@ -1,28 +1,38 @@
 import { useRef } from 'react';
 import { Pressable, StyleSheet, View, type ScrollViewProps } from 'react-native';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
-import { File, FileImage } from 'lucide-react-native';
+import { Bot, Crown, File, FileImage, Forward, Ghost, MessageSquare, Send, Timer } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { messageBubbleBase, userMessageBubble } from './messageBubbleStyles';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
+import { FileBrowserSegmentedControl } from './FileBrowserSegmentedControl';
+import { agentSenderName, automationOriginLabel, imSourceHeaderTitle, sessionOriginLabel, sourcePluginLabel } from './messageSourceLabels';
 import type { MyQuestion } from './myQuestions';
 
 export interface MyQuestionsMenu {
   questions: readonly MyQuestion[];
-  current(): string | undefined;
+  current(questions: readonly MyQuestion[]): string | undefined;
   hasOlder: boolean;
   loadingEarlier: boolean;
   onLoadEarlier(): void;
   onJump(clientId: string): void;
 }
 
-export function MyQuestionsCount({ count }: { count: number }) {
+export function MyQuestionsCount({ count, mixed, filtered, onChange }: { count: number; mixed: boolean; filtered: boolean; onChange(value: boolean): void }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
-  return <Text style={styles.count}>{t('session.myQuestions.count', { count })}</Text>;
+  return <View>
+    {mixed ? <FileBrowserSegmentedControl value={filtered ? 'mine' : 'all'} onChange={value => onChange(value === 'mine')}
+      accessibilityLabel={t(filtered ? 'session.questions.onlyMine' : 'session.questions.showAll')}
+      options={[
+        { value: 'all', label: t('session.questions.all'), accessibilityLabel: t('session.questions.showAll') },
+        { value: 'mine', label: t('session.questions.mine'), accessibilityLabel: t('session.questions.onlyMine') },
+      ]} style={styles.filter} testID="session.myQuestions.filter" /> : null}
+    <Text style={styles.count}>{t('session.questions.count', { count })}</Text>
+  </View>;
 }
 
 type Row = MyQuestion | { earlier: true };
@@ -64,24 +74,49 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
         <Pressable style={styles.earlier} accessibilityRole="button"
           disabled={model.loadingEarlier} accessibilityState={{ disabled: model.loadingEarlier, busy: model.loadingEarlier }}
           onPress={() => { hasInteracted.current = true; model.onLoadEarlier(); }}>
-          <Text style={styles.actionText}>{t(model.loadingEarlier ? 'session.myQuestions.loading' : 'session.myQuestions.loadEarlier')}</Text>
+          <Text style={styles.actionText}>{t(model.loadingEarlier ? 'session.questions.loading' : 'session.questions.loadEarlier')}</Text>
         </Pressable>
       );
       const current = item.clientId === currentId;
-      const preview = item.preview || t('session.myQuestions.attachments', { count: item.attachmentsOnly ?? 0 });
+      const preview = item.preview || t('session.questions.attachments', { count: item.attachmentsOnly ?? 0 });
       const AttachmentIcon = item.attachmentKind === 'image' ? FileImage : File;
+      const source = item.source;
+      const sender = source?.agentSender;
+      const headings = sender ? [{
+        label: agentSenderName(sender, t),
+        Icon: sender.kind === 'lead' ? Crown : sender.kind === 'task' ? Forward : Bot,
+      }] : source?.orcaCard ? [{ label: source.orcaCard.title, Icon: Bot }] : [
+        ...(source?.sharedAuthorName ? [{ label: source.sharedAuthorName, Icon: undefined }] : []),
+        ...(source?.sourcePlugin ? [{ label: sourcePluginLabel(source.sourcePlugin), Icon: Ghost }]
+          : source?.automationOrigin ? [{ label: automationOriginLabel(source.automationOrigin), Icon: Timer }]
+          : source?.sessionOrigin ? [{ label: sessionOriginLabel(source.sessionOrigin),
+            Icon: source.sessionOrigin.groupRequest || source.sessionOrigin.groupThread ? MessageSquare : Send }] : []),
+        ...(source?.hookSource ? [{
+          label: [item.imSenderName, imSourceHeaderTitle(source.hookSource.im), source.hookSource.channelName].filter(Boolean).join(' · '),
+          Icon: source.hookSource.im === 'telegram' ? Send : MessageSquare,
+        }] : []),
+      ];
       return (
         <Pressable style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surfaceElevated }]}
-          accessibilityRole="button" accessibilityLabel={preview}
+          accessibilityRole="button" accessibilityLabel={[...headings.map(heading => heading.label), preview].join(" · ")}
           accessibilityState={{ selected: current }}
-          accessibilityHint={current ? t('session.myQuestions.current') : undefined}
+          accessibilityHint={current ? t('session.questions.current') : undefined}
           testID={`session.myQuestions.row.${item.clientId}`} onPress={() => model.onJump(item.clientId)}>
           <View style={[styles.marker, current && { backgroundColor: colors.textPrimary }]} />
-          <View style={[styles.bubble, bubble && { backgroundColor: bubble.background, borderColor: bubble.border }]}>
+          {/* Only own questions have the user-bubble frame (DESIGN.md: 提问导航). */}
+          <View testID={item.isOwn ? "session.questions.ownBubble" : undefined} style={item.isOwn ? [styles.bubble, bubble && { backgroundColor: bubble.background, borderColor: bubble.border }] : styles.other}>
+            {!item.isOwn && headings.length ? <View style={styles.source}>
+              {headings.map(({ label, Icon }, index) => <View key={index} style={styles.source}>
+                {Icon ? <Icon color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.thin} accessible={false} /> : null}
+                <Text numberOfLines={1} style={styles.sourceText}>{label}</Text>
+              </View>)}
+            </View> : null}
+            <View style={styles.previewRow}>
             {item.attachmentKind ? <AttachmentIcon size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} accessible={false} /> : null}
-            <Text numberOfLines={2} style={styles.preview}>{preview}</Text>
+            <Text numberOfLines={item.isOwn ? 2 : 1} style={styles.preview}>{preview}</Text>
+            </View>
           </View>
-          {current ? <Text style={styles.status}>{t('session.myQuestions.current')}</Text> : null}
+          {current ? <Text style={styles.status}>{t('session.questions.current')}</Text> : null}
         </Pressable>
       );
     }}
@@ -89,6 +124,11 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
+  filter: { marginHorizontal: spacing.lg, marginBottom: spacing.sm },
+  other: { flex: 1, minWidth: 0, gap: spacing.xs, paddingVertical: spacing.xs },
+  source: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, flexShrink: 1, minWidth: 0 },
+  sourceText: { flexShrink: 1, fontSize: typeScale.caption, lineHeight: lineHeight.caption, color: colors.textTertiary },
+  previewRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, flexShrink: 1, minWidth: 0 },
   count: { textAlign: 'center', fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: colors.textTertiary, paddingBottom: spacing.sm },
   earlier: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   actionText: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium, color: colors.textPrimary },

@@ -1,5 +1,7 @@
 import { isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, parseOrcaCommunicationContent, promptPreviewLine, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
 import { sharedTaskAuthorName } from '@cindy/maker-shared';
+import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
+import type { NormalizedRemoteMessage } from './messageNormalize';
 import type { MobileMessageRenderItem } from './messageRenderModel';
 import type { MessageReadingPosition } from './messageReadingPosition';
 import { mobileMessageHistoryRowKeyByIdentity } from './messageHistoryAnchorIdentity';
@@ -8,6 +10,9 @@ export interface MyQuestion {
   clientId: string;
   rowKey: string;
   preview: string;
+  isOwn: boolean;
+  source?: Pick<NormalizedRemoteMessage, 'agentSender' | 'orcaCard' | 'sourcePlugin' | 'automationOrigin' | 'sessionOrigin' | 'sharedAuthorName' | 'hookSource'>;
+  imSenderName?: string;
   attachmentsOnly?: number;
   attachmentKind?: 'image' | 'file';
 }
@@ -23,7 +28,7 @@ export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): My
     const m = item.message;
     const meta = m.source.agentMeta;
     if (m.role !== 'user' || m.kind !== 'user' || m.isSyntheticTrigger || m.systemCardType
-      || meta?.delivery === 'steer' || m.orcaCard) continue;
+      || meta?.delivery === 'steer') continue;
     const rawHook = record(meta?.imSource) ?? record(meta?.hookSource);
     const rawSender = record(record(rawHook?.origin)?.sender);
     // Normalized mobile cards intentionally omit sender identity. Read the existing host
@@ -35,10 +40,12 @@ export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): My
     } : undefined;
     const rawOrigin = record(meta?.origin);
     const automationOrigin = ['scheduler', 'session', 'orca'].includes(String(rawOrigin?.kind)) ? rawOrigin : undefined;
-    const orca = parseOrcaCommunicationContent(m.body);
-    if (!isOwnQuestion({ sourcePlugin: m.sourcePlugin, sharedAuthorName: sharedTaskAuthorName(meta),
-      automationOrigin, hookSource }, orca)) continue;
-    let preview = promptPreviewLine(resolveUserDisplayText({ content: m.body, hookSource }, orca), true);
+    const rawContent = typeof m.source.content === 'string' ? m.source.content : m.orcaCard ? JSON.stringify(m.source.content) : '';
+    const orca = parseOrcaCommunicationContent(rawContent ?? '');
+    const isOwn = isOwnQuestion({ sourcePlugin: m.sourcePlugin, sharedAuthorName: sharedTaskAuthorName(meta),
+      automationOrigin, hookSource }, orca);
+    let preview = promptPreviewLine(resolveUserDisplayText({ content: m.body, hookSource,
+      automationOrigin: rawOrigin && typeof rawOrigin.kind === 'string' ? { kind: rawOrigin.kind } : undefined }, orca), isOwn);
     // Only attachment-only questions get a glyph; mixed attachments use a generic file.
     const attachmentKind = !preview && m.attachments?.length
       ? (m.attachments.every(a => a.kind === 'image') ? 'image' : 'file') : undefined;
@@ -46,7 +53,11 @@ export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): My
     preview = preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
     const attachments = m.attachments?.length ?? 0;
     if (!preview && !attachments) continue;
-    questions.push({ clientId: m.source.clientId, rowKey: item.key, preview,
+    questions.push({ clientId: m.source.clientId, rowKey: item.key, preview, isOwn,
+      ...(!isOwn && { source: { agentSender: m.agentSender, orcaCard: m.orcaCard,
+        sourcePlugin: m.sourcePlugin, automationOrigin: m.automationOrigin, sessionOrigin: m.sessionOrigin,
+        sharedAuthorName: m.sharedAuthorName, hookSource: m.hookSource },
+        imSenderName: sanitizeSourceName(rawSender?.name) ?? sanitizeSourceName(rawSender?.id) }),
       ...(attachmentKind && { attachmentKind }), ...(!preview && { attachmentsOnly: attachments }) });
   }
   return questions;

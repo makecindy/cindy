@@ -40,7 +40,7 @@ function toolUse(id: string, toolName: string, input: unknown, seconds: number):
 }
 
 describe('my questions', () => {
-  // Unit / ios-native-design.md §4: actual durable render projection, not role=user alone.
+  // Unit / DESIGN.md 提问导航: actual durable render projection, not role=user alone.
   // Existing rendering tests don't check source ownership or the viewport's earlier question.
   it('includes only own questions and finds the previous own question at the reading anchor', () => {
     const user = (id: string, idx: number, agentMeta: RemoteMessage['agentMeta'] = null, content: unknown = id) =>
@@ -57,7 +57,10 @@ describe('my questions', () => {
       user('legacy', 8, { hookSource: { im: 'feishu', userText: 'legacy' }, origin: { kind: 'scheduler', scheduleId: 'hook:feishu' } }),
       user('phone', 9, { sourceDevice: { deviceId: 'phone', platform: 'mobile' } }),
     ]);
-    const questions = deriveMyQuestions(items);
+    const all = deriveMyQuestions(items);
+    const questions = all.filter(q => q.isOwn);
+    expect(all.filter(q => !q.isOwn).map(q => q.clientId)).toEqual(['worker','task','timer','plugin','shared','guest']);
+    expect(currentMyQuestion(all, items, { atEnd: false, anchor: { key: 'message-guest', viewportOffset: -20 } })).toBe('guest');
     expect(questions.map(q => [q.clientId, q.preview])).toEqual([
       ['first', 'first second'], ['owner', 'Owner'], ['legacy', 'legacy'], ['phone', 'phone'],
     ]);
