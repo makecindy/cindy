@@ -673,3 +673,24 @@ describe('ProvidersSection — Cindy AI 账户资产模块', () => {
     expect(screen.getByText('settings.providers.menu.disableProvider')).toBeTruthy();
   });
 });
+
+// Production entry: the local supplier detail shows the authoritative snapshot, not a token estimate.
+it('shows MiniMax quota in local provider details with no invented current window', async () => {
+  const fetchProviderAccountUsage = vi.fn(async () => ({
+    status: 'ready', stale: false,
+    snapshot: { kind: 'minimax-plan-quota', fetchedAt: Date.now(), windows: [
+      { id: 'weekly', remainingPercent: 46, resetsAt: null, durationMs: null },
+    ] },
+  }));
+  (window as unknown as { electronAPI: unknown }).electronAPI = { maker: {
+    fetchProviderAccountUsage, onProvidersChanged: vi.fn(() => () => undefined),
+  } };
+  const provider = {
+    id: 'mini-test', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { pi: { upstream: 'https://api.minimaxi.com/v1', authStrategy: 'api-key-header' } },
+  } as ProviderView;
+  render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('46%')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.kimi.limit_7d')).toBeTruthy();
+  expect(screen.queryByText('providerAccountUsage.kimi.limit_5h')).toBeNull();
+});

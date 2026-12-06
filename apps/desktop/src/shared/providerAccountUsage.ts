@@ -1,3 +1,4 @@
+import type { MiniMaxPlanUsageSnapshot } from './minimaxPlanUsage';
 import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
 import type { QianfanPersonalUsageSnapshot } from './qianfanPersonalUsage';
 import type { BailianCodingUsageSnapshot } from './bailianCodingUsage';
@@ -77,7 +78,8 @@ export type ProviderAccountUsageSnapshot =
   | BailianPersonalUsageSnapshot
   | QianfanPersonalUsageSnapshot
   | BailianCodingUsageSnapshot
-  | MimoTokenPlanUsageSnapshot;
+  | MimoTokenPlanUsageSnapshot
+  | MiniMaxPlanUsageSnapshot;
 
 /** 智谱 GLM Coding Plan 一个计费窗口的已用比例与重置时间。 */
 export interface ZhipuCodingPlanWindow {

@@ -56,6 +56,7 @@ import {
   mimoTokenPlanUsageEndpoint,
   parseMimoTokenPlanUsage,
 } from '../../shared/mimoTokenPlanUsage.js';
+import { MINIMAX_PLAN_ORIGINS, isMiniMaxPlanProvider, minimaxPlanUsageEndpoint, parseMiniMaxPlanUsage } from '../../shared/minimaxPlanUsage.js';
 import { isOpenCodeGoProvider, parseOpenCodeGoUsage } from '../../shared/opencodeGoUsage.js';
 import { STEP_FUN_ORIGIN, STEP_FUN_PLAN_USAGE_ENDPOINT, isStepFunPlanProvider, parseStepFunPlanUsage, stepFunPlanUsageEndpoint } from '../../shared/stepFunPlanUsage.js';
 import { ADAPTIVE_QUOTA_TIERS, shouldRefreshAdaptiveQuota } from '../usage/adaptiveQuotaRefresh.js';
@@ -72,6 +73,7 @@ const MAX_ACTIVITY_ENTRIES = 128;
 
 /** 官方账户接口清单。端点是唯一事实源，不从目录 / 用户配置推导。 */
 const INTEGRATIONS = {
+  'minimax-plan-quota-v1': { origins: MINIMAX_PLAN_ORIGINS },
   'kimi-coding-quota-v1': { origins: ['https://api.kimi.com', 'https://api.kimi.ai'], pathPrefixes: ['/coding'], endpointFor: (origin: string) => `${origin}/coding/v1/usages` },
   'opencode-go-quota-v1': {
     origins: ['https://opencode.ai'],
@@ -529,6 +531,7 @@ export function resolveProviderAccountUsage(
   // 会话查询必须对准当前会话实际路由的账户。
   const onlyStepFun = isStepFunPlanProvider(provider, agent);
   const onlyMimo = !onlyStepFun && hasMimoTokenPlanRoute(provider, agent);
+  const onlyMiniMax = !onlyStepFun && !onlyMimo && isMiniMaxPlanProvider(provider, agent);
   const agents = agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS;
   for (const agent of agents) {
     const upstream = provider.routing[agent]?.upstream;
@@ -546,6 +549,9 @@ export function resolveProviderAccountUsage(
       IntegrationView,
     ][]) {
       if ((onlyStepFun && integrationId !== 'stepfun-plan-quota-v1') || (onlyMimo && integrationId !== 'mimo-token-plan-quota-v1') || !integration.origins.includes(origin)) continue;
+      if (onlyMiniMax && integrationId !== 'minimax-plan-quota-v1') continue;
+      const minimaxEndpoint = integrationId === 'minimax-plan-quota-v1' ? minimaxPlanUsageEndpoint(upstream) : null;
+      if (integrationId === 'minimax-plan-quota-v1' && (!onlyMiniMax || !minimaxEndpoint)) continue;
       if (integrationId === 'stepfun-plan-quota-v1' && !stepFunPlanUsageEndpoint(upstream)) continue;
       if (integrationId === 'kimi-coding-quota-v1' && !kimiCodingUsageEndpoint(upstream)) continue;
       if (integrationId === 'command-code-quota-v1' && !commandCodeUsageEndpoint(upstream)) continue;
@@ -559,10 +565,10 @@ export function resolveProviderAccountUsage(
         continue;
       }
       const key = (provider.auth.method === 'oauth' ? oauthReader : keyReader)(providerId, agent)?.trim();
-      if (!key) continue;
-      const endpoint = integration.endpointFor
+      if (!key || (minimaxEndpoint && key.startsWith('sk-api-'))) continue;
+      const endpoint = minimaxEndpoint ?? (integration.endpointFor
         ? integration.endpointFor(origin)
-        : integration.endpoint!;
+        : integration.endpoint!);
       return { integrationId, endpoint, agent, key };
     }
   }
@@ -592,6 +598,7 @@ function matchesAnyIntegration(upstream: string): boolean {
   return Object.values(INTEGRATIONS).some((integration) => {
     const view = integration as IntegrationView;
     if (!view.origins.includes(url.origin)) return false;
+    if (view.origins.includes(MINIMAX_PLAN_ORIGINS[0])) return minimaxPlanUsageEndpoint(upstream) !== null;
     if (view.origins.includes(STEP_FUN_ORIGIN)) return stepFunPlanUsageEndpoint(upstream) !== null;
     if (view.origins.includes('https://api.kimi.com')) return kimiCodingUsageEndpoint(upstream) !== null;
     if (view.origins.includes(COMMAND_CODE_API_ORIGIN)) return commandCodeUsageEndpoint(upstream) !== null;
@@ -759,6 +766,7 @@ async function fetchAccountJson<T>(
     ) {
       headers.Accept = 'application/json';
     }
+    if (resolution.integrationId === 'minimax-plan-quota-v1') headers['Content-Type'] = 'application/json';
     if (resolution.integrationId === 'zhipu-coding-plan-quota-v1') {
       // 与社区工具（cc-switch）实测口径一致：要求 JSON + 英文文案，响应 msg 语言稳定。
       headers['Content-Type'] = 'application/json';
@@ -847,12 +855,14 @@ export async function readProviderAccountUsage(
   const resolution = resolveProviderAccountUsage(request.providerId, request.agent);
   if (!resolution) {
     if (hasKimiRoute) kimiIdentities.delete(scope);
+    if (isMiniMaxPlanProvider(provider, request.agent)) return { status: 'unsupported' };
     // 区分没有额度接口和有接口但还没配密钥。
     return providerAccountUsageSupported(request.providerId)
       ? { status: 'unavailable', error: 'no-credentials' }
       : { status: 'unsupported' };
   }
   const { integrationId, endpoint, key } = resolution;
+  if (integrationId === 'minimax-plan-quota-v1' && (!allowLocalOnly || reason === 'after-limit')) return { status: 'unsupported' };
   const kimi = integrationId === 'kimi-coding-quota-v1';
   const afterGoLimit = integrationId === 'opencode-go-quota-v1' && reason === 'after-limit';
   const shareRead = integrationId !== 'deepseek-balance-v1';
@@ -932,7 +942,8 @@ async function readResolvedAccountUsage(
     || resolution.integrationId === 'opencode-go-quota-v1'
     || resolution.integrationId === 'command-code-quota-v1'
     || resolution.integrationId === 'stepfun-plan-quota-v1'
-    || resolution.integrationId === 'mimo-token-plan-quota-v1';
+    || resolution.integrationId === 'mimo-token-plan-quota-v1'
+    || resolution.integrationId === 'minimax-plan-quota-v1';
   const zhipu = resolution.integrationId === 'zhipu-coding-plan-quota-v1';
   if (record?.lastError && (structuredQuota || (zhipu && record.retryAt <= now))
     && now - record.lastAttemptAt < MIN_MANUAL_REFRESH_INTERVAL_MS) {
@@ -985,10 +996,12 @@ async function readResolvedAccountUsage(
         ? await fetchZhipuCodingPlanQuota(resolution)
         : resolution.integrationId === 'mimo-token-plan-quota-v1'
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseMimoTokenPlanUsage)
+        : resolution.integrationId === 'minimax-plan-quota-v1'
+        ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseMiniMaxPlanUsage)
         : await fetchDeepSeekBalance(resolution);
     if (!current()) return { status: 'unavailable', error: 'updating' };
     const fetchedAt = accountUsageNow();
-    const resetTimes = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota'
+    const resetTimes = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota' || snapshot.kind === 'minimax-plan-quota'
       ? snapshot.windows.map(window => window.resetsAt)
       : snapshot.kind === 'stepfun-plan-quota'
         ? snapshot.buckets.flatMap(bucket => [bucket.resetsAt, bucket.expiresAt]).filter(time => time === null || time > fetchedAt)

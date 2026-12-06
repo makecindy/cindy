@@ -1,3 +1,4 @@
+import type { MiniMaxPlanUsageSnapshot, MiniMaxPlanWindow } from '../../../shared/minimaxPlanUsage';
 import { currentStepFunPlanBuckets, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
 import type { QianfanPersonalUsageSnapshot } from '../../../shared/qianfanPersonalUsage';
 import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
@@ -434,6 +435,28 @@ export function buildXaiUsageCard(
 }
 
 /** All returned Kimi windows retain their own period; never call a monthly window weekly. */
+
+export function miniMaxPlanWindowTitle(window: MiniMaxPlanWindow, t: TFunction): string {
+  return t(window.id === 'weekly' ? 'providerAccountUsage.kimi.limit_7d'
+    : window.durationMs === 5 * 60 * 60_000 ? 'providerAccountUsage.kimi.limit_5h'
+    : 'providerAccountUsage.minimax.currentWindow');
+}
+
+export function buildMiniMaxPlanUsageCard(snapshot: MiniMaxPlanUsageSnapshot | null, t: TFunction, nowMs: number): UsageCardAccount {
+  const windows = snapshot?.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs) ?? [];
+  return {
+    title: t('providerAccountUsage.minimax.title'),
+    windows: windows.map(window => ({
+      key: `minimax-${window.id}`,
+      title: miniMaxPlanWindowTitle(window, t),
+      showRemaining: true,
+      window: { utilization: 100 - window.remainingPercent, resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
+    })),
+    updatedAt: snapshot?.fetchedAt,
+    emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
 export function buildKimiUsageCard(snapshot: KimiCodingUsageSnapshot | null, t: TFunction): UsageCardAccount {
   return {
     title: 'Kimi Code',

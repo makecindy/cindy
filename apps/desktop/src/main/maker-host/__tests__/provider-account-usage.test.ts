@@ -1685,3 +1685,64 @@ describe('Command Code subscription quota', () => {
     expect(await readProviderAccountUsage({ providerId: 'mimo-cn' })).toMatchObject({ status: 'unavailable', error: 'auth' });
   });
 });
+
+// Production entry: readProviderAccountUsage, with synthetic regional routes and a mocked fetch.
+describe('MiniMax plan usage', () => {
+  const start = 1796660400000;
+  const end = start + 5 * 60 * 60_000;
+  const weekEnd = start + 3 * 86_400_000;
+  const payload = {
+    base_resp: { status_code: 0 },
+    model_remains: [
+      { model_name: 'video', current_interval_remaining_percent: 100 },
+      { model_name: 'general', start_time: start, end_time: end, weekly_end_time: weekEnd,
+        current_interval_usage_count: 88, current_interval_remaining_percent: 27,
+        current_weekly_status: 2, current_weekly_remaining_percent: 0 },
+    ],
+  };
+  const fetcher = vi.fn<typeof fetch>();
+  beforeEach(() => {
+    setAccountUsageNow(() => start + 600);
+    setAccountUsageProviderReader(() => mkProvider({ id: 'minimax', routing: {
+      'claude-code': { upstream: 'https://api.minimax.io/anthropic', authStrategy: 'api-key-header' },
+      codex: { upstream: 'https://api.minimaxi.com/v1', authStrategy: 'api-key-header' },
+      pi: { upstream: 'https://api.minimax.io.proxy.example/v1', authStrategy: 'api-key-header' },
+    } }));
+    setAccountUsageKeyReader((_id, agent) => agent === 'codex' ? 'fixture-cn' : 'fixture-global');
+    fetcher.mockReset().mockImplementation(async () => jsonRes(payload));
+    setAccountUsageFetch(fetcher);
+  });
+  afterEach(resetProviderAccountUsageForTest);
+
+  it('pins requests to the regional plan endpoint and the selected runtime key without following redirects', async () => {
+    for (const [agent, domain, key] of [
+      ['claude-code', 'www.minimax.io', 'fixture-global'],
+      ['codex', 'www.minimaxi.com', 'fixture-cn'],
+    ] as const) {
+      const input = { providerId: 'minimax', agent };
+      const expected = { status: 'ready', stale: false, agent, snapshot: { kind: 'minimax-plan-quota',
+        windows: [{ id: 'current', remainingPercent: 27, resetsAt: end, durationMs: end - start },
+          { id: 'weekly', remainingPercent: 0, resetsAt: weekEnd, durationMs: null }] } };
+      expect(await readProviderAccountUsage(input)).toMatchObject(expected);
+      expect(await readProviderAccountUsage(input)).toMatchObject(expected);
+      expect(fetcher).toHaveBeenLastCalledWith(`https://${domain}/v1/token_plan/remains`, expect.objectContaining({
+        redirect: 'error', headers: expect.objectContaining({ Authorization: `Bearer ${key}` }),
+      }));
+    }
+    await readProviderAccountUsage({ providerId: 'minimax', agent: 'pi' });
+    await readProviderAccountUsage({ providerId: 'minimax', agent: 'codex' }, undefined, false);
+    setAccountUsageKeyReader(() => 'sk-api-fixture');
+    expect(await readProviderAccountUsage({ providerId: 'minimax', agent: 'codex' })).toEqual({ status: 'unsupported' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not infer missing percentages, display unlimited as full, or substitute other model buckets', async () => {
+    fetcher.mockResolvedValueOnce(jsonRes({ ...payload, model_remains: [payload.model_remains[0],
+      { model_name: 'MiniMax-M*', current_interval_total_count: 100, current_interval_usage_count: 90,
+        current_weekly_status: 3, current_weekly_remaining_percent: 100 },
+    ] }));
+    expect(await readProviderAccountUsage({ providerId: 'minimax', agent: 'codex' })).toMatchObject({
+      status: 'ready', snapshot: { windows: [] },
+    });
+  });
+});

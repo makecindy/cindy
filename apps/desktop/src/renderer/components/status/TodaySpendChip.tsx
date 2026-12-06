@@ -1,3 +1,4 @@
+import { isMiniMaxPlanProvider } from '../../../shared/minimaxPlanUsage';
 import { isKimiCodingProviderView, kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { limitingBailianCodingWindow } from '../../../shared/bailianCodingUsage';
 import { isSourceRouteProviderId } from '../../../shared/modelGroups';
@@ -153,6 +154,8 @@ import {
   buildKimiUsageCard,
   buildOpenCodeGoUsageCard,
   buildStepFunPlanUsageCard,
+  buildMiniMaxPlanUsageCard,
+  miniMaxPlanWindowTitle,
   buildMimoTokenPlanUsageCard,
   buildBailianPersonalUsageCard,
   buildQianfanPersonalUsageCard,
@@ -1172,8 +1175,10 @@ export function TodaySpendChip({
   const usesBailianPersonalForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesBailianCodingForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianCodingProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesMimoTokenPlanForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && Boolean(isMimoTokenPlanProviderView(selectedQuotaProvider, providerAccountAgent));
+  const usesMiniMaxPlanForm = !isAnyRemoteSession && !!providerAccountAgent
+    && isMiniMaxPlanProvider(selectedQuotaProvider, providerAccountAgent);
   const usesQianfanPersonalForm = !isAnyRemoteSession && !!providerAccountAgent && isQianfanPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
-  const usesExistingProviderAccountForm = usesQianfanPersonalForm || usesStepFunPlanForm || usesBailianPersonalForm || usesBailianCodingForm || usesMimoTokenPlanForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
+  const usesExistingProviderAccountForm = usesQianfanPersonalForm || usesMiniMaxPlanForm || usesStepFunPlanForm || usesBailianPersonalForm || usesBailianCodingForm || usesMimoTokenPlanForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
   const usesProviderAccountUsageForm = usesExistingProviderAccountForm || usesCommandCodeForm;
   const providerAccountUsage = useProviderAccountUsage(
     usesProviderAccountUsageForm && providerAccountAgent ? selectedQuotaProvider : undefined,
@@ -1707,8 +1712,8 @@ export function TodaySpendChip({
               : null;
   const [windowLabelNowMs, setWindowLabelNowMs] = React.useState(() => Date.now());
   React.useLayoutEffect(() => {
-    if (usesStepFunPlanForm) setWindowLabelNowMs(Date.now());
-  }, [usesStepFunPlanForm, providerId]);
+    if (usesStepFunPlanForm || usesMiniMaxPlanForm) setWindowLabelNowMs(Date.now());
+  }, [usesStepFunPlanForm, usesMiniMaxPlanForm, providerId]);
   const codexResetSummary = React.useMemo(
     () => summarizeCodexRateLimitReset(codexRateLimits, windowLabelNowMs),
     [codexRateLimits, windowLabelNowMs],
@@ -1741,7 +1746,21 @@ export function TodaySpendChip({
     : undefined;
   const codingPercent = codingChipWindow ? 100 * codingChipWindow.remaining / codingChipWindow.total : 0;
   const commandCodeSnapshot = providerAccountSnapshot?.kind === 'command-code-quota' ? providerAccountSnapshot : null;
-  const chipWindows: ChipWindowSegment[] = usesQianfanPersonalForm && qianfanUsed !== null
+  const miniMaxSnapshot = providerAccountSnapshot?.kind === 'minimax-plan-quota' ? providerAccountSnapshot : null;
+  const chipWindows: ChipWindowSegment[] = usesMiniMaxPlanForm
+    ? (providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
+      ? (miniMaxSnapshot?.windows ?? []).filter(window => window.resetsAt === null
+          || window.resetsAt > windowLabelNowMs || isResetPending(window.resetsAt, windowLabelNowMs)).map(window => ({
+          key: `minimax-${window.id}`,
+          label: formatCompactTimeUntilReset(window.resetsAt === null ? null : window.resetsAt / 1000, windowLabelNowMs, t)
+            ?? miniMaxPlanWindowTitle(window, t),
+          remainingPercent: window.remainingPercent,
+          resetsAtMs: window.resetsAt,
+          resetPending: isResetPending(window.resetsAt, windowLabelNowMs),
+          level: quotaLevelFromUsed(100 - window.remainingPercent),
+        }))
+      : [])
+    : usesQianfanPersonalForm && qianfanUsed !== null
     ? [{ key: 'qianfan-personal', label: t('providerAccountUsage.kimi.limit_month_total'),
         remainingPercent: 100 - qianfanUsed, resetsAtMs: null, resetPending: false, level: quotaLevelFromUsed(qianfanUsed) }]
     : usesCommandCodeForm
@@ -1938,6 +1957,7 @@ export function TodaySpendChip({
       && !usesXaiQuotaForm
       && !isClaudeSubscription
       && !usesZhipuCodingPlanForm
+      && !usesMiniMaxPlanForm
       && !usesMimoTokenPlanForm
       && !usesCommandCodeForm
       && !usesKimiCodingForm
@@ -1960,6 +1980,7 @@ export function TodaySpendChip({
     usesXaiQuotaForm,
     isClaudeSubscription,
     usesZhipuCodingPlanForm,
+    usesMiniMaxPlanForm,
     usesMimoTokenPlanForm,
     usesCommandCodeForm,
     usesKimiCodingForm,
@@ -2126,6 +2147,8 @@ export function TodaySpendChip({
         ? buildBailianCodingUsageCard(codingSnapshot, t, i18n.resolvedLanguage ?? i18n.language, windowLabelNowMs)
         : usesBailianPersonalForm
         ? buildBailianPersonalUsageCard(bailianWindow, t)
+        : usesMiniMaxPlanForm
+        ? buildMiniMaxPlanUsageCard(miniMaxSnapshot, t, windowLabelNowMs)
         : usesMimoTokenPlanForm
         ? buildMimoTokenPlanUsageCard(
             providerAccountSnapshot?.kind === 'mimo-token-plan-quota' ? providerAccountSnapshot : null,
@@ -2163,7 +2186,8 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesBailianCodingForm || usesBailianPersonalForm || usesMimoTokenPlanForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if ((usesBailianCodingForm || usesBailianPersonalForm || usesMiniMaxPlanForm || usesMimoTokenPlanForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if (usesMiniMaxPlanForm && providerAccountUsage.result?.status === 'unsupported') account.emptyText = t('quotaCard.noWindows');
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
         const error = providerAccountUsage.result.error;
         account.emptyText = usesQianfanPersonalForm && (error === 'auth' || error === 'no-credentials' || error === 'updating')

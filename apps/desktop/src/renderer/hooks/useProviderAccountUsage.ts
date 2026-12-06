@@ -12,6 +12,7 @@
  * 可取消的恢复补读；组实时卡每 15s 读取，默认调用保持一分钟与取消语义。
  */
 
+import { isMiniMaxPlanProvider } from '../../shared/minimaxPlanUsage';
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
 import { isCommandCodeProviderView } from '../../shared/commandCodeUsage';
@@ -135,12 +136,13 @@ export function useProviderAccountUsage(
   const structuredQuota = kimi || opencodeGo;
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
   const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
-  const watchProviderChanges = structuredQuota || stepFun || mimo || bailian || qianfan || (commandCode && !deviceId);
+  const minimax = !reader && !deviceId && isMiniMaxPlanProvider(provider, agent);
+  const watchProviderChanges = minimax || structuredQuota || stepFun || mimo || bailian || qianfan || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
     (structuredQuota
-      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
+      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || minimax || hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,
     deviceId,
