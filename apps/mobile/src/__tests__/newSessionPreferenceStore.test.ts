@@ -377,4 +377,48 @@ describe('newSessionPreferenceStore', () => {
     expect(await readNewSessionPreferences()).toMatchObject({ workspaceKind: null });
     expect(store.size).toBe(0);
   });
+
+  it('applies in-page remote model and plugin engine patches to the loaded snapshot without touching other devices', async () => {
+    const { applyNewSessionModelPreferencePatch, readNewSessionPreferences, saveNewSessionPreferences } =
+      await import('@/session/newSessionPreferenceStore');
+    const remotePickA = {
+      deviceId: 'studio',
+      agentKind: 'codex' as const,
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: false,
+    };
+    const pluginSelectionA = { providerId: 'acp-plugin:dsh:a', modelId: 'm-a', effort: 'high' as const };
+    const pluginSelectionB = { providerId: 'acp-plugin:dsh:b', modelId: 'm-b', effort: 'medium' as const };
+    await saveNewSessionPreferences({
+      remoteAgentForDevice: { deviceId: 'pc-a', agentKind: 'codex', pick: remotePickA },
+      pluginEngineForDevice: { deviceId: 'pc-a', selection: pluginSelectionA },
+    });
+    await saveNewSessionPreferences({
+      pluginEngineForDevice: { deviceId: 'pc-b', selection: pluginSelectionB },
+    });
+    const loaded = await readNewSessionPreferences();
+    expect(loaded.remoteAgentByDevice['pc-a']?.codex).toEqual(remotePickA);
+    expect(loaded.pluginEngineByDevice?.['pc-a']).toEqual(pluginSelectionA);
+    expect(loaded.pluginEngineByDevice?.['pc-b']).toEqual(pluginSelectionB);
+
+    // Switching back to a local model on pc-a clears pc-a's remote & plugin memory in the in-page snapshot,
+    // so an A -> B -> A switch does not resurrect the cancelled choice while leaving pc-b intact.
+    const clearedA = applyNewSessionModelPreferencePatch(loaded, {
+      remoteAgentForDevice: { deviceId: 'pc-a', agentKind: 'codex', pick: null },
+      pluginEngineForDevice: { deviceId: 'pc-a', selection: null },
+    });
+    expect(clearedA.remoteAgentByDevice['pc-a']).toBeUndefined();
+    expect(clearedA.pluginEngineByDevice?.['pc-a']).toBeUndefined();
+    expect(clearedA.pluginEngineByDevice?.['pc-b']).toEqual(pluginSelectionB);
+
+    // Selecting a new plugin engine on pc-a updates the in-page snapshot for subsequent A -> B -> A switches.
+    const nextPluginA = { providerId: 'acp-plugin:dsh:c', modelId: 'm-c', effort: 'medium' as const };
+    const updatedA = applyNewSessionModelPreferencePatch(clearedA, {
+      pluginEngineForDevice: { deviceId: 'pc-a', selection: nextPluginA },
+    });
+    expect(updatedA.pluginEngineByDevice?.['pc-a']).toEqual(nextPluginA);
+    expect(updatedA.pluginEngineByDevice?.['pc-b']).toEqual(pluginSelectionB);
+  });
 });

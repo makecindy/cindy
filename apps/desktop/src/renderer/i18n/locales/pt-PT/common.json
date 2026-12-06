@@ -2483,6 +2483,8 @@
         "failed": "Falha ao instalar {{agent}} em {{hostId}}: {{message}}. Abra Definições → Máquinas remotas → expanda {{hostId}} para ver o registo completo."
       },
       "hostKey": {
+        "firstCheck": "Antes de ligar, confirme esta impressão digital com o administrador do servidor ou outra fonte de confiança.",
+        "trustFingerprint": "Confiar na impressão digital",
         "title": "Chave do anfitrião SSH alterada",
         "review": "Rever chave do anfitrião",
         "explanation": "A chave de identidade de {{host}} já não corresponde à chave guardada pelo Cindy. Confirme a nova impressão digital com o administrador do servidor antes de atualizar a confiança.",
@@ -19916,6 +19918,12 @@
         "offline": "Offline",
         "collapse": "Recolher este dispositivo",
         "expand": "Expandir este dispositivo"
+      },
+      "deviceView": {
+        "label": "Vista da lista",
+        "list": "Uma única lista",
+        "devices": "Por dispositivo",
+        "moreDevices": "Mais dispositivos"
       },
       "foldAll": {
         "collapseGroups": "Recolher todos os grupos",

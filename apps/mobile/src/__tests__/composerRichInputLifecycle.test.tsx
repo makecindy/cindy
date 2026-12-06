@@ -841,6 +841,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     parseMobileDesktopCommand: () => null,
     pendingSkillSelectionRef: { current: null },
     hasPastePlaceholders: () => false,
+    canConfigureSessionModel: true,
     blockedSessionModelAtSend: () => null,
     composerDeviceProviders: { retainedCatalog: null, pendingCatalog: null },
     remoteRetainedCatalog: null,

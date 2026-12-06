@@ -125,11 +125,11 @@ export class FileHostKeyStore implements HostKeyStore {
   }
 
   /**
-   * For verified device announcements only. The caller's observed fingerprint
-   * allows a verified rotation without overwriting a concurrent pin.
+   * For an independently verified or explicitly approved fingerprint. The
+   * observed value allows rotation without overwriting a concurrent pin.
    */
-  async pin(key: string, fingerprint: string, expected: string | null): Promise<boolean> {
-    return this.commit(key, expected, fingerprint);
+  async pin(key: string, fingerprint: string, expected: string | null, isCurrent?: () => boolean): Promise<boolean> {
+    return this.commit(key, expected, fingerprint, isCurrent);
   }
 
   /** Replace only the fingerprint the user reviewed; never reset trust to first-use. */

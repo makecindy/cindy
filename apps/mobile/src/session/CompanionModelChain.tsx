@@ -107,7 +107,7 @@ export function CompanionModelChain({ deviceId, values, onChange, onPick, disabl
       const routeProviders = route.agentDeviceId ? remote?.providers ?? [] : providers;
       const providerId = route.providerId ?? buildMobileModelSections({ providers: routeProviders, agentKind: agent,
         selectedModelId: route.model, selectedProviderId: null, existingSessionRoute: true,
-        visibilityOverrides: catalog.modelVisibilityOverrides }).activeSourceId;
+        visibilityOverrides: route.agentDeviceId ? remote?.modelVisibilityOverrides : catalog.modelVisibilityOverrides }).activeSourceId;
       const provider = routeProviders.find(item => item.id === providerId);
       title = (provider && findCatalogModel(provider, route.model, agent)?.name) ?? route.model;
       detail = [provider ? mobileProviderAccountTitle(provider) : route.providerId, remote?.name,

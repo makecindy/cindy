@@ -95,6 +95,7 @@ export function AnchoredPullDownMenu({
   accessibilityLabel,
   actions,
   children,
+  disabled = false,
   longPress = false,
   onAction,
   onPress,
@@ -106,6 +107,7 @@ export function AnchoredPullDownMenu({
   accessibilityLabel?: string;
   actions: readonly NativePullDownAction[];
   children: ReactNode;
+  disabled?: boolean;
   longPress?: boolean;
   onAction(id: string): void;
   /** longPress 时的短按动作：触发器接管整块触摸，子元素自己的点按收不到，由这里转发。 */
@@ -128,13 +130,14 @@ export function AnchoredPullDownMenu({
   const controlled = controlledOpen !== undefined;
 
   const show = useCallback(() => {
+    if (disabled) return;
     const node = anchorRef.current;
     if (!node) return;
     node.measureInWindow((x, y, width, height) => {
       setPath([]);
       setAnchor({ x, y, width, height });
     });
-  }, []);
+  }, [disabled]);
   const close = useCallback(() => {
     setAnchor(null);
     onOpenChange?.(false);
@@ -156,9 +159,10 @@ export function AnchoredPullDownMenu({
         accessibilityHint={child.accessibilityHint}
         accessibilityLabel={accessibilityLabel ?? child.accessibilityLabel}
         accessibilityRole="button"
-        accessibilityState={{ ...child.accessibilityState, expanded: open }}
+        accessibilityState={{ ...child.accessibilityState, ...(disabled ? { disabled: true } : {}), expanded: open }}
         accessibilityValue={child.accessibilityValue}
         collapsable={false}
+        disabled={disabled}
         onLongPress={longPress ? show : undefined}
         onPress={longPress ? onPress : show}
         style={({ pressed }) => [style, pressed && styles.triggerPressed]}
@@ -178,6 +182,7 @@ export function AnchoredPullDownMenu({
         <AnchoredMenuOverlay
           actions={actions}
           anchor={anchor}
+          disabled={disabled}
           onAction={onAction}
           onBack={() => setPath((current) => current.slice(0, -1))}
           onClose={close}
@@ -193,6 +198,7 @@ export function AnchoredPullDownMenu({
 function AnchoredMenuOverlay({
   actions,
   anchor,
+  disabled = false,
   onAction,
   onBack,
   onClose,
@@ -202,6 +208,7 @@ function AnchoredMenuOverlay({
 }: {
   actions: readonly NativePullDownAction[];
   anchor: Anchor;
+  disabled?: boolean;
   onAction(id: string): void;
   onBack(): void;
   onClose(): void;
@@ -265,7 +272,7 @@ function AnchoredMenuOverlay({
     : { bottom: window.height - anchor.y + MENU_GAP };
 
   const choose = (action: NativePullDownAction) => {
-    if (action.disabled) return;
+    if (disabled || action.disabled) return;
     if (action.subactions?.length && !action.displayInline) {
       onEnter(action.id);
       return;

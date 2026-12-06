@@ -1,3 +1,4 @@
+import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
 /**
  * Registry of desktop IPC channels that a Host serves through one generic route
  * (`POST /api/ipc/<channel>`).
@@ -30,6 +31,7 @@
 
 import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
 import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
+import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
 import { CLOUD_COMPUTER_IPC } from './hostIpcEntries/cloudComputer.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
@@ -213,6 +215,7 @@ export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.
 export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
   'bot-directory': BOT_DIRECTORY_IPC,
   'bot-im-settings': BOT_IM_SETTINGS_IPC,
+  'bot-profiles': BOT_PROFILES_IPC,
   'cloud-computer': CLOUD_COMPUTER_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
   'ghosts': GHOSTS_IPC,
@@ -241,6 +244,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-usage': MAKER_USAGE_IPC,
   'plugin-author': PLUGIN_AUTHOR_IPC,
   'plugin-market': PLUGIN_MARKET_IPC,
+  'remote-ssh': REMOTE_SSH_IPC,
   skillhub: SKILLHUB_IPC,
 };
 
