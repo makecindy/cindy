@@ -99,16 +99,6 @@ const GROUP_SCHEDULE_CHANNELS = new Set([
 
 const HOST_STOPPING = 'host_stopping';
 
-function neverOpened(error: unknown): boolean {
-  const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
-  return code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN'
-    || code === 'EHOSTUNREACH' || code === 'ENETUNREACH' || code === 'UND_ERR_CONNECT_TIMEOUT';
-}
-
-function resultUnknown() {
-  return createIpcError('RESULT_UNKNOWN', 'The Host may have completed this request. Refresh to check its result.');
-}
-
 export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   const doFetch = deps.fetch ?? fetch;
   const pinned = deps.instanceId ?? null;

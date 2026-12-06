@@ -472,6 +472,21 @@ export function createHostServer(input) {
           && isTrustedNativeClient() ? deps.events.subscribeNativeProgress?.(event => {
             if (response.writableEnded || response.destroyed || response.writableLength > HOST_PROMPT_BUFFER_BYTES
               || !isTrustedNativeClient()) return;
+            // Only installation progress belongs on this subscription; other native events never
+            // ride it into a window.
+            if (!event?.progress || typeof event.progress !== 'object') return;
+            // Installation progress carries the initiating owner and is written here, not in the
+            // replayable stream. Compare it with the Host's authoritative owner on every frame: a
+            // switch or hold must not hand the previous account's skill names and paths to a new
+            // owner's connection, and a connection that subscribed for another owner gets nothing.
+            // A connection without an owner subscription has no claim to the event either.
+            const current = deps.readSessionOwnerStamp?.();
+            const stamp = event.ownerStamp;
+            if (!current?.dataOwnerId || typeof requestedOwner !== 'string'
+              || stamp?.dataOwnerId !== current.dataOwnerId
+              || stamp.ownerGeneration !== current.ownerGeneration
+              || requestedOwner !== current.dataOwnerId
+              || requestedGeneration !== current.ownerGeneration) return;
             response.write('data: ' + JSON.stringify({ ...event, type: 'host_skill_progress' }) + '\n\n');
             response.flush?.();
           }) : undefined;

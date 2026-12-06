@@ -165,8 +165,12 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
     }
     try {
       await projectInstalledSkill(target, () => { publishedCheck?.(); checkTarget(); });
-    } catch {
+    } catch (error) {
       log.warn('Skill installed; discovery link refresh incomplete');
+      // During cold recovery keep the receipt when the link is only temporarily busy: marking the
+      // install done here would clear the only record of the missing link. A live install keeps
+      // its existing best-effort result instead of reporting a committed Skill as failed.
+      if (recovering && (error as NodeJS.ErrnoException)?.code === 'EBUSY') throw error;
     }
     checkTarget();
     if (atBackup && installIdentity(backup, true) !== atBackup) throw new Error('Previous Skill changed');

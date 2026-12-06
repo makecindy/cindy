@@ -57,6 +57,80 @@ test('owner event stream synchronizes before opening, hides payloads, and reconn
   assert.deepEqual(observed, ['first', 'second']);
 });
 
+test('native Skill progress is fenced to the subscribed owner and generation at the Host exit', { timeout: 5000 }, async t => {
+  const events = createEventHub();
+  let authoritative = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  let ownerReads = 0;
+  const token = 'fixture-bearer';
+  const instanceId = 'fixture-host';
+  const server = createHostServer({
+    token, instanceId, events,
+    readSessionOwnerStamp: () => { ownerReads++; return { ...authoritative }; },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const headers = {
+    authorization: 'Bearer ' + token,
+    'x-cindy-host-instance': instanceId,
+    'x-cindy-host-owner': 'owner-a',
+    'x-cindy-host-owner-generation': '1',
+  };
+  const response = await fetch('http://127.0.0.1:' + server.address().port + '/events?protocol=2&nativeSkillProgress=1',
+    { headers, signal: AbortSignal.timeout(4_000) });
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const frames = [];
+  let buffer = '';
+  const through = async (predicate) => {
+    for (;;) {
+      const boundary = buffer.indexOf('\n\n');
+      if (boundary < 0) {
+        const chunk = await reader.read();
+        assert.equal(chunk.done, false, 'SSE closed before the expected frame');
+        buffer += decoder.decode(chunk.value, { stream: true });
+        continue;
+      }
+      const lines = buffer.slice(0, boundary).split('\n');
+      buffer = buffer.slice(boundary + 2);
+      const data = lines.find(line => line.startsWith('data: '));
+      if (!data) continue;
+      const frame = JSON.parse(data.slice(6));
+      frames.push(frame);
+      if (predicate(frame)) return frame;
+    }
+  };
+  t.after(() => reader.cancel());
+  await through(frame => frame.type === 'host_stream' && frame.phase === 'ready');
+
+  const progress = (owner, phase) => events.publishNativeProgress({
+    document: 'window-a', ownerStamp: owner, progress: { phase, name: 'fixture-skill' },
+  });
+  const firstOwner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  progress(firstOwner, 'downloading');
+  progress(firstOwner, 'registering');
+  progress(firstOwner, 'done');
+  await through(frame => frame.type === 'host_skill_progress' && frame.progress?.phase === 'done');
+  const delivered = frames.filter(frame => frame.type === 'host_skill_progress');
+  assert.deepEqual(delivered.map(frame => frame.progress.phase), ['downloading', 'registering', 'done']);
+  assert.ok(ownerReads >= 3, 'the Host must read the authoritative account for every progress frame');
+
+  // After a switch the same connection must receive neither the old account's late frame nor a
+  // frame for the account it has not re-subscribed to. A newer generation with the old owner id
+  // is also stale. The public fence proves the stream itself is still open.
+  const readsBeforeSwitch = ownerReads;
+  authoritative = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
+  progress(firstOwner, 'late-old-owner');
+  progress(authoritative, 'new-owner-on-old-subscription');
+  progress({ dataOwnerId: 'owner-a', ownerGeneration: 3 }, 'stale-generation');
+  events.publish({ type: 'fixture_fence' });
+  await through(frame => frame.type === 'fixture_fence');
+  const leaked = frames.filter(frame => ['late-old-owner', 'new-owner-on-old-subscription', 'stale-generation']
+    .includes(frame.progress?.phase));
+  assert.deepEqual(leaked, []);
+  assert.ok(ownerReads - readsBeforeSwitch >= 3, 'the Host must re-check every frame it drops');
+});
+
 test('rechecks the owner after subscribing and before reporting ready', { timeout: 5000 }, async t => {
   const events = createEventHub();
   let authoritative = { dataOwnerId: 'previous', ownerGeneration: 1 };

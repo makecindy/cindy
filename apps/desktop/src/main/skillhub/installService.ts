@@ -1124,6 +1124,7 @@ export async function uninstall(
     path.basename(absolutePath),
     path.basename(target?.operationPath ?? absolutePath),
     ...(target?.aliases ?? []).map((alias) => path.basename(alias)),
+    ...(target?.pendingAliases ?? []).map((alias) => path.basename(alias)),
   ]);
   // An imported discovery link can have a different name from its source. Install
   // replaces that entry under its discovery name, so hold both locks through trash.
@@ -1283,6 +1284,7 @@ async function uninstallLocked(
     recordIgnore && (await ports.listIgnoredAutoSyncSkills(cloudUserId ?? undefined, Boolean(nativeTrash))).has(skillName);
   const knownEntries = [
     ...(target?.aliases ?? []),
+    ...(target?.pendingAliases ?? []),
     absolutePath,
     resolved,
     ...(registryMatch ? [registryMatch.installPath] : []),
@@ -1297,7 +1299,7 @@ async function uninstallLocked(
     );
   });
   const candidates = target?.linkOnly
-    ? [...new Set([...target.aliases, target.operationPath])]
+    ? [...new Set([...target.aliases, ...(target.pendingAliases ?? []), target.operationPath])]
     : [
         ...new Set([
           ...knownEntries,

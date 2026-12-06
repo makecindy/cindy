@@ -100,6 +100,7 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   const downloader = createDownloader();
   const hub = createEventHub();
   let recover, drainInstalls, handoff, isDraining;
+  const handoffKinds = [];
   const { reason, assertWritable } = createHostWriteAdmission(
     () => held ? 'Fixture profile held' : null, () => isDraining?.() ?? false,
   );
@@ -107,7 +108,7 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   function startHandoff(desktopHold) {
     const entered = Promise.withResolvers();
     const release = Promise.withResolvers();
-    const run = transition => handoff('owner', transition, async () => {
+    const run = transition => handoff(desktopHold ? 'profile' : 'owner', transition, async () => {
       const draining = drainInstalls();
       entered.resolve();
       await Promise.all([draining, release.promise]);
@@ -140,7 +141,13 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
     onUsageRefreshed: () => {}, onUninstallRecoveryError: error => errors.push(error),
     getProjectSkillMaker: () => ({ listAgentSkills: async (_agent, options) => { refreshed.push({ project: options.workingDir }); return []; } }),
     registerInstallRecovery: (callback, drain) => { recover = callback; drainInstalls = drain; },
-    registerUninstallHandoff: (callback, draining) => { handoff = callback; isDraining = draining; },
+    registerUninstallHandoff: (callback, draining) => {
+      handoff = (kind, transition, stopWriters) => {
+        handoffKinds.push(kind);
+        return callback(kind, transition, stopWriters);
+      };
+      isDraining = draining;
+    },
     installProgress: ({ owner, document }, progress) => hub.publishNativeProgress({ document, ownerStamp: owner, progress }),
     fetch: () => async (route, options) => {
       const response = await fetch(broker + route, { ...options, body: options?.body ? JSON.stringify(options.body) : undefined });
@@ -160,9 +167,11 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   const bindings = buildBindings();
   const entries = ['scan', 'install', 'cancel-install', 'pick-local', 'import-local'].map(name => findHostIpcEntry(prefix + name));
   const route = createSkillhubHostIpcRoute({ instanceId, entries, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
+    allowOwnerDrainSettlement: () => isDraining?.('owner') ?? false,
     bindings: Object.fromEntries(entries.map(entry => [entry.channel, bindings[entry.channel]])),
     log(event) { assert.notEqual(event.outcome, 'result_mismatch', event.detail); } });
   const host = await listen(createHostServer({ token, instanceId, ipcRoute: route, events: hub, profileHold: reason,
+    readSessionOwnerStamp: getActiveDataOwnerPushStamp,
     webAuth: { accepts: cookie => cookie === 'fixture-web', onRevoke: () => () => {} }, probe: () => ({}), isOwnerReady: () => true }), t);
   const proxy = createHostIpcProxy({ baseUrl: host, token, instanceId,
     fetch: async (url, options) => {
@@ -197,7 +206,9 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   const web = [];
   const owner = getActiveDataOwnerPushStamp();
   for (const [headers, captured, signal] of [
-    [{ authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId }, seen, ready],
+    [{ authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId,
+      'x-cindy-host-owner': owner.dataOwnerId ?? '',
+      'x-cindy-host-owner-generation': String(owner.ownerGeneration) }, seen, ready],
     [{ cookie: 'fixture-web' }, web, webReady],
   ]) {
     const stream = startHostEventStream({ nativeSkillProgress: true,
@@ -293,6 +304,7 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
     }
   }
   assert.deepEqual(heldDownloads, [{ desktopHold: false, count: 0 }, { desktopHold: true, count: 0 }]);
+  assert.deepEqual([...new Set(handoffKinds)].sort(), ['owner', 'profile']);
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
   archiveHook = async () => { started.resolve(); await release.promise; };
@@ -376,14 +388,20 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   generation++;
   const appData = path.join(root, 'app-data');
   const source = (relative) => JSON.stringify(new URL(relative, import.meta.url).href);
-  const coldRecover = () => promisify(execFile)(process.execPath, [
+  const coldRecover = (busyLink = false) => promisify(execFile)(process.execPath, [
     '--import', new URL('../loaders/test-region.mjs', import.meta.url).href, '--import', 'tsx',
     '--import', new URL('../loaders/register-raw.mjs', import.meta.url).href,
     '--input-type=module', '--eval', [
+      'import fs from "node:fs";',
       'import { recoverSkillInstalls } from ' + source('../../../desktop/src/main/skillhub/installTransaction.ts') + ';',
       'import { configureUserDataDir, configureAppDataDir } from ' + source('../../../desktop/src/main/userDataPath.ts') + ';',
       'configureUserDataDir(' + JSON.stringify(profile) + ');',
       'configureAppDataDir(' + JSON.stringify(appData) + ');',
+      ...(busyLink ? ['const link = fs.symlinkSync; let busy = false;',
+        'fs.symlinkSync = (...args) => {',
+        'if (!busy && String(args[1]) === ' + JSON.stringify(discoveryLink) + ') {',
+        'busy = true; throw Object.assign(new Error("fixture read contention"), { code: "EBUSY" });',
+        '} return link(...args); };'] : []),
       'await recoverSkillInstalls("fixture-owner", () => {}, error => { throw error; });',
     ].join(' '),
   ], { timeout: 8_000 });
@@ -405,6 +423,13 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   held = false;
   generation++;
   const downloaded = archiveRequests;
+  await assert.rejects(coldRecover(true), error => {
+    assert.match(String(error.stderr), /EBUSY/);
+    return true;
+  });
+  assert.equal(fs.existsSync(discoveryLink), false);
+  assert.equal(fs.readdirSync(journals).length, 1);
+  assert.equal((await registryService.getInstall('example', target('example'))).version, '2');
   await coldRecover();
   assert.equal(archiveRequests, downloaded);
   assert.equal(fs.realpathSync.native(discoveryLink), target('example'));
