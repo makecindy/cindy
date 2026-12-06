@@ -46,12 +46,12 @@ export function useTeammateSearchMatches(
   const { dataOwnerId } = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const allBots = useBotProfiles();
   const rosterRemoteBots = useRemoteBots();
-  const { organization, buddyOrganizationKey } = useTeammateOrganization(
-    dataOwnerId, hasLoadedBotProfiles() ? singletonCindyKey(allBots, rosterRemoteBots) : undefined,
-  );
   // 与伙伴段同一份名册:隐藏已交给别的电脑的本机副本,每个云端伙伴只在主力电脑上列一行。
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
   const remoteBots = useMemo(() => cloudRemoteBots(cloud, rosterRemoteBots), [rosterRemoteBots, cloud]);
+  const { organization, buddyOrganizationKey } = useTeammateOrganization(
+    dataOwnerId, hasLoadedBotProfiles() ? singletonCindyKey(allBots, [...rosterRemoteBots, ...remoteBots]) : undefined,
+  );
   const { groups } = useBotGroupList();
   const { t } = useTranslation();
   return useMemo(() => {

@@ -3,7 +3,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { EMPTY_COMPANION_CLOUD_SNAPSHOT } from '../../../../shared/companionCloud';
-import { parseTeammateOrganization, reduceTeammateOrganization, teammateCloudOrganizationAliases, teammateFolderPath, teammateOrganizationKey, teammatePinnedKeys } from '../teammateOrganization';
+import { parseTeammateOrganization, reduceTeammateOrganization, teammateCloudOrganizationAliases, teammateFolderPath, teammatePinnedKeys } from '../teammateOrganization';
+import { taskBotKey } from '../remoteBotRoster';
 import { updateTeammateOrganization } from '../useTeammateOrganization';
 import { readSidebarOwnerStorage } from '@/lib/sidebarOwnerStorage';
 
@@ -160,13 +161,14 @@ describe('teammate sidebar organization', () => {
       { id: 'actor', externalId: 'same', homeDeviceId: 'here', name: 'Same', avatar: null },
     ] };
     const moved = { ...cloud, actors: [{ ...cloud.actors[0]!, homeDeviceId: 'peer' }] };
-    const stable = teammateOrganizationKey(local, cloud);
-    expect(teammateOrganizationKey(peer, moved)).toBe(stable);
-    expect(teammateOrganizationKey(peer, cloud)).not.toBe(stable);
-    expect(teammateOrganizationKey({ ...peer, deviceId: 'other' }, cloud)).not.toBe(teammateOrganizationKey(peer, cloud));
+    const stable = teammateCloudOrganizationAliases(cloud).get(taskBotKey(local))!;
+    const movedAliases = teammateCloudOrganizationAliases(moved);
+    expect(movedAliases.get(taskBotKey(peer))).toBe(stable);
+    expect(teammateCloudOrganizationAliases(cloud).has(taskBotKey(peer))).toBe(false);
+    expect(movedAliases.has(taskBotKey({ ...peer, deviceId: 'other' }))).toBe(false);
     const state = reduceTeammateOrganization(load('owner-a'), add('work'));
     const grouped = reduceTeammateOrganization(state, { type: 'move-buddy', key: stable, folderId: 'work' });
-    expect(grouped.membership[teammateOrganizationKey(peer, moved)]).toBe('work');
+    expect(grouped.membership[movedAliases.get(taskBotKey(peer))!]).toBe('work');
   });
 
   it.each([false, true])('retains newer device folder and pin edits over unversioned cloud choices (clear: %s)', clear => {

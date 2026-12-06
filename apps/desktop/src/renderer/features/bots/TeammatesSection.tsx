@@ -107,7 +107,7 @@ import {
 } from './teammatesSectionPrefs';
 import { toast } from '@/lib/toast';
 import { TeammateFolderDialog, TeammateFolderList, type TeammateFolderDialogRequest } from './TeammateFolders';
-import { singletonCindyKey, teammateFolderPath, teammatePinnedKeys, type TeammateOrganizationAction } from './teammateOrganization';
+import { LEGACY_CINDY_ORGANIZATION_KEY, singletonCindyKey, teammateFolderPath, teammatePinnedKeys, type TeammateOrganizationAction } from './teammateOrganization';
 import { useTeammateOrganization } from './useTeammateOrganization';
 import {
   BotModelSelectionRequiredError,
@@ -271,7 +271,7 @@ export function TeammatesSection() {
   const profileLoadState = useBotProfilesLoadState();
   const profilesLoaded = hasLoadedBotProfiles();
   const { organization, update: updateOrganization, buddyOrganizationKey, resolveBuddyKey } = useTeammateOrganization(
-    dataOwnerId, profilesLoaded ? singletonCindyKey(allBots, rosterRemoteBots) : undefined,
+    dataOwnerId, profilesLoaded ? singletonCindyKey(allBots, [...rosterRemoteBots, ...remoteBots]) : undefined,
   );
   // A demoted local copy runs on its main computer now; it is listed there, not here.
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
@@ -456,6 +456,8 @@ export function TeammatesSection() {
   // Follow the open Cindy chat; otherwise the local-first roster is the default.
   const currentCindy = routeCindy ?? cindyOptions[0];
   const showCindy = hasMultipleCindys && Boolean(currentCindy);
+  const rowOrganizationKey = (bot: (typeof bots)[number] | (typeof remoteBots)[number]) =>
+    showCindy && cindyOptions.some(option => option.bot === bot) ? LEGACY_CINDY_ORGANIZATION_KEY : buddyOrganizationKey(bot);
   const visibleBots = [
     ...roster.visible.filter(bot => !hasMultipleCindys || !cindyOptions.some(option => option.bot === bot)),
     ...visibleRemoteBots.filter(bot => !hasMultipleCindys || !cindyOptions.some(option => option.bot === bot)),
@@ -546,7 +548,7 @@ export function TeammatesSection() {
 
   const organizationKeys = new Map(visibleChats.map(entry => [entry, entry.kind === 'group'
     ? groupOrganizationKey(entry.group.id)
-    : entry.kind === 'cindy' ? JSON.stringify(['cindy']) : buddyOrganizationKey(entry.bot)]));
+    : entry.kind === 'cindy' ? LEGACY_CINDY_ORGANIZATION_KEY : buddyOrganizationKey(entry.bot)]));
   const organizationKey = (entry: (typeof visibleChats)[number]) => organizationKeys.get(entry)!;
   const legacyPinnedChats = visibleChats.filter(entry => entry.legacyPinnedAt > 0)
     .sort((a, b) => b.legacyPinnedAt - a.legacyPinnedAt || organizationKey(a).localeCompare(organizationKey(b)));
@@ -721,7 +723,7 @@ export function TeammatesSection() {
   const newWindowShortcut = t(getSidebarNewWindowShortcutKey());
 
   const renderBotContextMenu = (bot: BotProfile, selected: boolean) => renderContextMenu('bot', bot.id, <>
-        {organizationMenuItems(buddyOrganizationKey(bot), bot.name)}
+        {organizationMenuItems(rowOrganizationKey(bot), bot.name)}
         <DropdownMenuItem onSelect={() => void openTargetInNewWindow(`/bots/${encodeURIComponent(bot.id)}`)}>
           <AppWindow size={14} className="mr-2" />
           {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}
@@ -1069,7 +1071,7 @@ export function TeammatesSection() {
         const selected = menuRemoteBot.id === botId && menuRemoteBot.deviceId === deviceId;
         return (
           <>
-            {organizationMenuItems(buddyOrganizationKey(menuRemoteBot), menuRemoteBot.name)}
+            {organizationMenuItems(rowOrganizationKey(menuRemoteBot), menuRemoteBot.name)}
             <DropdownMenuItem onSelect={() => void openTargetInNewWindow(route)}>
               <AppWindow size={14} className="mr-2" />
               {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}

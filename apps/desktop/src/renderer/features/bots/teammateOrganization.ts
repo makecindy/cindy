@@ -1,5 +1,4 @@
 import type { CompanionCloudSnapshot } from '../../../shared/companionCloud';
-import { cloudCompanionAt } from './companionCloudPresentation';
 import { isCindyDeviceBot } from './cindyDeviceRoster';
 import { taskBotKey } from './remoteBotRoster';
 
@@ -46,16 +45,6 @@ export const LEGACY_CINDY_ORGANIZATION_KEY = JSON.stringify(['cindy']);
 export function singletonCindyKey(local: readonly OrganizationBuddy[], remote: readonly OrganizationBuddy[]): string | undefined {
   const candidates = new Set([...local, ...remote].filter(isCindyDeviceBot).map(taskBotKey));
   return candidates.size === 1 ? candidates.values().next().value : undefined;
-}
-
-export function teammateOrganizationKey(
-  bot: OrganizationBuddy,
-  cloud: CompanionCloudSnapshot,
-): string {
-  const actor = cloudCompanionAt(cloud, bot.deviceId ?? cloud.selfDeviceId ?? undefined, bot.id);
-  if (actor) return JSON.stringify(['cloud', actor.id, null]);
-  if (isCindyDeviceBot(bot)) return LEGACY_CINDY_ORGANIZATION_KEY;
-  return taskBotKey(bot);
 }
 
 /** Only the verified home and the exact roster ID can claim a device-scoped record. */

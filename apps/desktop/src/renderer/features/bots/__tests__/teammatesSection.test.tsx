@@ -248,6 +248,39 @@ describe('one Cindy entry across devices', () => {
     description: '', preview: `${deviceName} preview`, activityAt: 1, sessionId: `${deviceId}-chat`, online: true, ...extra,
   });
 
+  it('keeps independently displayed cached and legacy Cindys on different organization keys', async () => {
+    const storageKey = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const remoteKey = '["peer","cindy-default"]';
+    const localKey = '[null,"legacy-local"]';
+    const canonicalKey = '["cloud","actor-cindy",null]';
+    mocks.profiles = [{ ...bot({ id: 'legacy-local', name: 'Legacy Cindy' }), templateId: 'cindy' }];
+    mocks.remoteBots = [remote('peer', 'Peer', { name: 'Cloud Cindy' })];
+    mocks.verifiedCloud = mocks.cloud;
+    mocks.cloud = { ...mocks.cloud, enabled: true, selfDeviceId: 'desk', actors: [
+      { id: 'actor-cindy', externalId: 'cindy-default', name: 'Cloud Cindy', avatar: null, homeDeviceId: 'peer' },
+    ] };
+    try {
+      const view = await renderSidebar();
+      const row = (name: string) => screen.getByText(name).closest('button')!;
+      const key = (name: string) => row(name).closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key');
+      expect.soft(key('Cloud Cindy')).toBe(remoteKey);
+      expect.soft(key('Legacy Cindy')).toBe(localKey);
+      fireEvent.contextMenu(row('Cloud Cindy'));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+      const pins = () => screen.getByRole('region', { name: 'bots.folders.pinned' });
+      expect.soft(pins().textContent).not.toContain('Legacy Cindy');
+      const readPins = () => JSON.parse(localStorage.getItem(storageKey)!).pins;
+      expect.soft(readPins()).toEqual([remoteKey]);
+      mocks.verifiedCloud = mocks.cloud;
+      view.rerender(<TeammatesSection />);
+      expect(readPins()).toEqual([canonicalKey]);
+      expect(pins().textContent).toContain('Cloud Cindy');
+      expect(pins().textContent).not.toContain('Legacy Cindy');
+    } finally {
+      mocks.verifiedCloud = null;
+    }
+  });
+
   it.each([false, true])('claims a newly pinned default Cindy only when its device is unambiguous (%s)', async multiple => {
     const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
     mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy' })];
@@ -257,7 +290,7 @@ describe('one Cindy entry across devices', () => {
     fireEvent.contextMenu(row);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
     const read = () => JSON.parse(localStorage.getItem(key)!);
-    expect(read().pins).toEqual(['["cindy"]']);
+    expect(read().pins).toEqual(multiple ? ['["cindy"]'] : ['[null,"cindy-default"]']);
     mocks.cloud = { ...mocks.cloud, enabled: true, selfDeviceId: 'desk', actors: [
       { id: 'actor-cindy', externalId: 'cindy-default', name: 'Cindy', avatar: null, homeDeviceId: 'desk' },
     ] };

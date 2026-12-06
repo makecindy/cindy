@@ -2,10 +2,9 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sidebarOwnerStorageKey, writeSidebarOwnerStorage } from '@/lib/sidebarOwnerStorage';
 import { useCompanionCloud } from './companionCloudStore';
-import { EMPTY_COMPANION_CLOUD_SNAPSHOT } from '../../../shared/companionCloud';
 import { taskBotKey } from './remoteBotRoster';
 import { emptyTeammateOrganization, LEGACY_CINDY_ORGANIZATION_KEY, migrateTeammateOrganizationKeys,
-  parseTeammateOrganization, reduceTeammateOrganization, teammateCloudOrganizationAliases, teammateOrganizationKey,
+  parseTeammateOrganization, reduceTeammateOrganization, teammateCloudOrganizationAliases,
   type TeammateOrganization, type TeammateOrganizationAction } from './teammateOrganization';
 
 const key = 'sidebar.teammateOrganization.v1';
@@ -15,9 +14,12 @@ function readOrganization(ownerId: string): string | null {
   return localStorage.getItem(sidebarOwnerStorageKey(key, ownerId));
 }
 
-function aliasesForOrganization(state: TeammateOrganization, aliases: ReadonlyMap<string, string>, singleton?: string): ReadonlyMap<string, string> {
-  const verified = singleton && state.singletonCindyDeviceKey === singleton ? aliases.get(singleton) : undefined;
-  return verified ? new Map([...aliases, [LEGACY_CINDY_ORGANIZATION_KEY, verified]]) : aliases;
+function aliasesForOrganization(
+  state: TeammateOrganization, aliases: ReadonlyMap<string, string>, singleton?: string, allowDeviceKey = false,
+): ReadonlyMap<string, string> {
+  if (!singleton || state.singletonCindyDeviceKey !== singleton) return aliases;
+  const target = aliases.get(singleton) ?? (allowDeviceKey ? singleton : undefined);
+  return target ? new Map([...aliases, [LEGACY_CINDY_ORGANIZATION_KEY, target]]) : aliases;
 }
 
 function hasLegacyCindyOrganization(state: TeammateOrganization): boolean {
@@ -38,7 +40,9 @@ export function updateTeammateOrganization(
   try { previous = parseTeammateOrganization(readOrganization(owner.dataOwnerId)); }
   catch { return false; }
   if (!previous) return false;
-  const migrationAliases = aliasesForOrganization(previous, aliases, singletonCindyDeviceKey);
+  const editsDeviceKey = Boolean(action && 'key' in action && action.key !== LEGACY_CINDY_ORGANIZATION_KEY &&
+    (action.type !== 'reorder' || action.adjacent !== LEGACY_CINDY_ORGANIZATION_KEY));
+  const migrationAliases = aliasesForOrganization(previous, aliases, singletonCindyDeviceKey, editsDeviceKey);
   const migrated = migrateTeammateOrganizationKeys(previous, migrationAliases);
   const resolve = (key: string) => migrationAliases.get(key) ?? key;
   const mapped = action?.type === 'reorder' ? { ...action, key: resolve(action.key), adjacent: resolve(action.adjacent), legacy: action.legacy.map(resolve) }
@@ -106,23 +110,23 @@ export function useTeammateOrganization(ownerId: string | null, singletonCindyDe
   const raw = useSyncExternalStore(subscribe, getSnapshot, () => null);
   const saved = useMemo(() => parseTeammateOrganization(raw) ?? emptyTeammateOrganization, [raw]);
   const migrationAliases = useMemo(() => aliasesForOrganization(saved, aliases, singletonCindyDeviceKey), [saved, aliases, singletonCindyDeviceKey]);
-  const organization = useMemo(() => migrateTeammateOrganizationKeys(saved, migrationAliases), [saved, migrationAliases]);
+  const migrated = useMemo(() => migrateTeammateOrganizationKeys(saved, migrationAliases), [saved, migrationAliases]);
+  const displayAliases = useMemo(() => aliasesForOrganization(saved, aliases, singletonCindyDeviceKey, true), [saved, aliases, singletonCindyDeviceKey]);
+  const organization = useMemo(() => migrateTeammateOrganizationKeys(saved, displayAliases), [saved, displayAliases]);
   useEffect(() => {
     if (raw !== null && owner.dataOwnerId === ownerId && hasLiveIdentity &&
-        (organization !== saved || !sameVerifiedAliases(saved.verifiedAliases, aliases))) {
+        (migrated !== saved || !sameVerifiedAliases(saved.verifiedAliases, aliases))) {
       updateTeammateOrganization(owner, null, aliases, true, singletonCindyDeviceKey);
     }
-  }, [raw, owner, ownerId, organization, saved, aliases, hasLiveIdentity, singletonCindyDeviceKey]);
+  }, [raw, owner, ownerId, migrated, saved, aliases, hasLiveIdentity, singletonCindyDeviceKey]);
   const update = useCallback((action: TeammateOrganizationAction, expectedOwner = owner) => {
     return expectedOwner.dataOwnerId === ownerId && updateTeammateOrganization(expectedOwner, action, aliases, hasLiveIdentity, singletonCindyDeviceKey);
   }, [owner, ownerId, aliases, hasLiveIdentity, singletonCindyDeviceKey]);
   const resolveBuddyKey = useCallback((key: string) => {
-    return (hasLiveIdentity ? migrationAliases.get(key) : saved.verifiedAliases?.[key]) ?? key;
-  }, [migrationAliases, hasLiveIdentity, saved.verifiedAliases]);
-  const buddyOrganizationKey = useCallback((bot: Parameters<typeof teammateOrganizationKey>[0]) => {
-    const deviceKey = taskBotKey(bot);
-    const resolved = resolveBuddyKey(deviceKey);
-    return resolved === deviceKey ? teammateOrganizationKey(bot, EMPTY_COMPANION_CLOUD_SNAPSHOT) : resolved;
-  }, [resolveBuddyKey]);
+    const resolved = displayAliases.get(key) ?? key;
+    return hasLiveIdentity ? resolved : saved.verifiedAliases?.[resolved] ?? resolved;
+  }, [displayAliases, hasLiveIdentity, saved.verifiedAliases]);
+  const buddyOrganizationKey = useCallback((bot: Parameters<typeof taskBotKey>[0]) =>
+    resolveBuddyKey(taskBotKey(bot)), [resolveBuddyKey]);
   return { organization, update, buddyOrganizationKey, resolveBuddyKey };
 }
