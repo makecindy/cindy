@@ -133,7 +133,7 @@ function enginePermissionModes(harness: PluginHarness): Pick<PluginEngineView, '
  * (and Electron) in with it. Until it is supplied, no engine reads as opened.
  */
 export interface PluginEngineRemoteUseAccess {
-  read(harness: Pick<PluginHarness, 'key' | 'remoteWorkspace' | 'guestWorkspace'>): NonNullable<PluginEngineView['remoteUse']>;
+  read(harness: PluginHarness): NonNullable<PluginEngineView['remoteUse']>;
   set(key: string, enabled: boolean): Promise<NonNullable<PluginEngineView['remoteUse']>>;
   onChange(listener: () => void): () => void;
 }
