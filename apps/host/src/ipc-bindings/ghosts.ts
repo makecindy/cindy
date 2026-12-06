@@ -200,8 +200,8 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
       service().setFileOpener(ghostId as string, enabled as boolean, ctx.owner),
     'ghosts:mark-used': async ([id], ctx) =>
       service().markUsed(id as string, ctx.owner),
-    'ghosts:models:list': async () =>
-      service().listPickerModels(),
+    'ghosts:models:list': async (_args, ctx) =>
+      service().listPickerModels(ctx.uiLocale),
     'ghosts:readme': async ([id, locale]) =>
       service().readReadme(id as string, locale as string | null | undefined),
     'ghosts:reload': async ([id], ctx) =>

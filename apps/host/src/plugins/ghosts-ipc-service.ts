@@ -612,12 +612,12 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       }
     },
 
-    listPickerModels(): GhostPickerModel[] {
+    listPickerModels(locale?: SupportedLocale): GhostPickerModel[] {
       const runtime = requireRuntime();
       return listGhostPickerModels(
-        runtime.availableGhostsReadOnly(),
+        runtime.availableGhostsReadOnly({ locale }),
         runtime.readPublishedModels,
-        uiLocaleOf(runtime),
+        locale ?? uiLocaleOf(runtime),
       );
     },
 

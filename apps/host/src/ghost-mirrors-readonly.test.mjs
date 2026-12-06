@@ -25,6 +25,7 @@ import {
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { configureGhostSnapshotProcess } from '../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
+import { createGhostKvStore } from '../../desktop/src/main/cindy-brain/ghostKvStore.ts';
 import { installedGhostStoragePart } from '../../desktop/src/shared/pluginIdentity.ts';
 import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
 import { createHostGhostManager } from './plugins-installed.ts';
@@ -92,6 +93,7 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
     name: 'Mirror fixture', kind: 'chip', version: '1.0.0', entry: 'main.js',
     locales: { en: 'locales/en.json', 'zh-CN': 'locales/zh-CN.json' },
     subscribe: { hooks: ['will-start-task'] },
+    models: { types: ['route'] },
     routineEvents: { events: [{ type: 'issue.created', name: 'Issue Created', fields: ['id'] }] },
     tools: [{ name: 'echo', description: 'synthetic tool', parameters: { type: 'object' } }],
     mcpApps: { ui: {
@@ -124,6 +126,15 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
     publish: () => {},
   });
   cleanup.after(() => runtime.close());
+  createGhostKvStore({ getRootDir: () => runtime.root('ghost-published-models'), log: log() }).write(instanceKey, {
+    models: [{
+      id: 'fixture-model',
+      name: 'Fixture model',
+      description: 'Fixture description',
+      locales: { 'zh-CN': { name: '合成模型', description: '合成模型描述' } },
+      target: { type: 'route' },
+    }],
+  });
   held = true;
   runtime.pauseForDesktop(holdMessage);
 
@@ -229,6 +240,21 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
       }
       assert.deepEqual(await tree(profile), bytes, `${state} ${channel} localization changed held profile`);
     }
+    scan.mock.resetCalls();
+    const modelEntry = findHostIpcEntry('ghosts:models:list');
+    assert.deepEqual(await proxy.invoke(modelEntry, []), [{
+      pluginId: instanceKey, pluginName: '插件名称', id: 'fixture-model', name: '合成模型', description: '合成模型描述',
+    }]);
+    assert.equal(scan.mock.callCount(), 1);
+    for (const headers of [{}, { 'accept-language': 'zh-CN', origin: baseUrl }]) {
+      const response = await call(modelEntry.channel, [], headers);
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json()).result, [{
+        pluginId: instanceKey, pluginName: 'Mirror fixture', id: 'fixture-model',
+        name: 'Fixture model', description: 'Fixture description',
+      }]);
+    }
+    assert.deepEqual(await tree(profile), bytes);
   }
 
   await fs.rm(registryFile, { force: true });
