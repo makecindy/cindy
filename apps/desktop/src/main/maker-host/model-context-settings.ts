@@ -1,18 +1,14 @@
 import { getActiveCatalog } from './active-catalog.js';
 import { readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import { createModelContextProviderResolver } from './modelContextProvider.js';
-import { isCodexGatewayWireModel, type AgentKind, type Catalog, type Effort } from '@cindy/model-providers';
+import type { AgentKind, Catalog, Effort } from '@cindy/model-providers';
 
 import { desktopMakerLogger } from './logger-adapter.js';
 import { readSessionContextWindowBudget } from './session-context-budget-store.js';
 import { createSessionContextBudget, type SessionContextBudgetOpts } from './sessionContextBudgetCore.js';
 import { desktopCodexAuthAdapter, readClaudeApiKey } from './auth-adapters.js';
 import { hasClaudeNativeLogin } from './claude-native-auth.js';
-import { gatewayDefaultRouteDecision } from './provider-route.js';
-import { resolveModelContextProviderId, resolveVerifiedContextWindow } from './catalog-to-descriptors.js';
-import { readModelContextLimit } from './model-context-limit-store.js';
 import { resolveRouteModelEfforts } from './routeModelEfforts.js';
-import { resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow.js';
 import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
 
 /** Shared settings identity for startup, refresh and history protection of implicit routes. */

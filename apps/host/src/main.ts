@@ -192,6 +192,7 @@ import { createProviderGroupStore } from '../../desktop/src/main/provider-group/
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
 import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, resolveHarnessBinaryPath } from './agent/harness-binary.js';
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
+import { reconcileStrandedOrcaLeads } from '../../desktop/src/main/localDb/orcaStrandedLeadReconcile.js';
 import { discoverHostOwner, ownerDatabasePath, resolveHostDataDir, resolveHostRegion, resolveHostAppDataDir } from './profile-path.mjs';
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
 import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHostRemote } from './control.mjs';
@@ -360,6 +361,7 @@ import { createHostMessageStore, createHostMessageRecovery } from './message-sto
 import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
+import { createForkOrchestration } from '../../desktop/src/main/maker-orchestration/forkCore.js';
 import { configureUserDataDir, configureAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
 import { botProfiles, messages as messageTable, projectAliases as projectAliasTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
@@ -1291,6 +1293,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim()
       || layout.sqliteVecPath,
   });
+  // Writable startup under runtimeLease with no Desktop running: finish any interrupted
+  // linked side-chat archive (sideChatClosePending) or stranded Orca lead/worker teardown.
+  reconcileStrandedOrcaLeads(opened.db);
   const client = createDbClientForHandle({
     db: opened.db,
     drizzle: opened.drizzle,
@@ -4831,7 +4836,45 @@ function startDeviceLink(): void {
     broadcastCreated: sessionDraftPorts.emitSessionCreated,
   });
   groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
+  const hostFork = createForkOrchestration({
+    forkLocalSdkSession: (agentKind, opts) => {
+      if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is unavailable');
+      return agentGraph.maker.forkSdkSession(agentKind, opts);
+    },
+    resolveHandoffWindow: async (sessionId, route) => {
+      if (!agentGraph || !route.model || route.remoteHostId || route.agentKind === 'acp') return null;
+      return agentGraph.contextRecovery.resolveHandoffWindow(sessionId, {
+        agentKind: route.agentKind,
+        model: route.model,
+        providerId: route.providerId,
+        agentDeviceId: route.agentDeviceId,
+      });
+    },
+  });
   deviceLink = createHostDeviceLink({
+    makerObservability: {
+      getLiveSession: id => agentGraph?.maker.getSession(id),
+      listActiveSessions: () => agentGraph?.maker.listActiveSessions() ?? [],
+      restoreClaudeSessionForContextUsage: (id, check) => inputQueue.restoreSession(id, check),
+      getAgentMemoryStatus: agentKind => {
+        if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is unavailable');
+        return agentGraph.maker.getAgentMemoryStatus(agentKind);
+      },
+      resolveSessionContextWindowBounds: input => agentGraph?.modelWindow.resolveSessionContextWindowBounds(input) ?? null,
+      compactSession: (id, instructions, beforeMutation, beforeDelivery) =>
+        inputQueue.compactControl(id, instructions, beforeMutation, beforeDelivery),
+      compactInput: (id, createOpts, opts, beforeMutation) =>
+        inputQueue.compact(id, createOpts, opts, beforeMutation),
+      assertReviewSettingsUnlocked: id => runtimeSelection.assertReviewSettingsUnlocked(id),
+      createSideChat: (sourceSessionId, childId, options) => hostFork.createSideChat(sourceSessionId, childId, options),
+      finishSideChatArchive: async (sessionId, assertCurrent) => {
+        await agentGraph?.maker.closeSession(sessionId);
+        interactions.detach(sessionId, 'session_closed');
+        await assertCurrent();
+        if (orca) await orca.endTeam(sessionId, { persistRole: false });
+        eventHub.publish({ type: 'orca_worker_changed', sessionId, leadSessionId: sessionId });
+      },
+    },
     companionEntry,
     groupEntry: (captureAccess, hasViewer) => (groupEntry = createHostGroupEntry({
       captureAccess,

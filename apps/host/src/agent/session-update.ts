@@ -244,6 +244,7 @@ export function createHostSessionUpdate(deps: {
     if (hasBudget) {
       // A mixed update keeps its other fields when the budget cannot be saved (updateSessionInDb).
       try {
+        assertWriteAllowed();
         await deps.persistSessionFields(sessionId, { contextWindowBudget: budget });
       } catch (error) {
         console.warn('[sessions] write context window budget failed; row update already applied', {
@@ -276,7 +277,9 @@ export function createHostSessionUpdate(deps: {
     }
     const deletedIds: string[] = [];
     const owner = getCurrentDbClientSnapshot();
-    const assertDeleteAccess = getDeviceLinkInvokeContext()?.assertSessionDeleteAccess;
+    const invokeCtx = getDeviceLinkInvokeContext();
+    const assertDeleteAccess = invokeCtx?.assertSessionDeleteAccess;
+    const assertSessionWriteAccess = invokeCtx?.assertSessionWriteAccess;
     const assertOwnerCurrent = () => {
       if (getCurrentDbClientSnapshot() !== owner) throwIpcError('NOT_FOUND', 'Host account changed');
     };
@@ -284,6 +287,7 @@ export function createHostSessionUpdate(deps: {
       assertOwnerCurrent();
       assertWriteAllowed?.();
       assertDeleteAccess?.();
+      assertSessionWriteAccess?.();
     };
     try {
       return await withSendToSessionLock(sessionId, () => {

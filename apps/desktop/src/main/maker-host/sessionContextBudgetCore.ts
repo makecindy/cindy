@@ -176,6 +176,10 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
     return before !== after;
   }
 
+  /**
+   * 会话级窗口边界：路由默认、路由物理上限、该路由的模型级上限。
+   * 与运行期收敛同源（同一批事实：目录路由唯一候选 + 该路由的模型级上限）。
+   */
   function resolveSessionContextWindowBounds(input: {
     catalog: Pick<Catalog, 'providers'>;
     agent: AgentKind;
