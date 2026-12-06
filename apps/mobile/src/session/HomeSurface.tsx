@@ -681,6 +681,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // 首页列表持久缓存按账号键控(401 掉线换号不串数据);首页仅登录后可达,user 理应非空。
   const homeCacheUserId = user?.id ?? '';
   const {
+    availabilityVersion,
     connectionEpoch,
     connectionIssue,
     getConnectionState,
@@ -696,6 +697,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     subscribe,
     unsubscribe,
   } = useDeviceLink();
+  const availabilityPresenceVersion = availabilityVersion ?? presenceVersion;
   const revokedDevices = useRevokedDevices();
   const sessions = useRemoteHomeSessions();
   const projectAliases = useRemoteProjectAliases();
@@ -2995,9 +2997,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     () => buildHomeProjectMachineIdentities(home, {
       getPresenceAvailability, unresponsiveDevices, revokedDevices,
     }, groupByDevice),
-    // Presence is read through a stable getter; its version/connection epoch must
-    // refresh icons even when the page-local device list has not changed.
-    [home, groupByDevice, getPresenceAvailability, presenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices],
+    // Presence is read through a stable getter; availability version / connection epoch must
+    // refresh icons without rebuilding on relay/direct route-only presenceVersion ticks.
+    [home, groupByDevice, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices],
   );
   const disconnectedDeviceIds = useMemo(() => {
     const ids = new Set<string>();
@@ -3014,7 +3016,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       }
     }
     return ids;
-  }, [visibleDevices, getPresenceAvailability, presenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices]);
+  }, [visibleDevices, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices]);
   const runningSessionIdsRaw = useMemo(() => {
     const ids = new Set<string>();
     for (const session of homeSessions) {
@@ -4437,12 +4439,18 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     lastInboxPendingCountRef.current = inboxPendingCount;
   }, [inboxPendingCount]);
-  const pluginCatalogTargets = useMemo(() => [...new Map(homeSessions.flatMap(session => {
+  const pluginCatalogTargetsRaw = useMemo(() => [...new Map(homeSessions.flatMap(session => {
     const deviceId = session.deviceLinkDeviceId;
     return session.source === 'plugin-page' && deviceId && !isSharedTaskPeer(deviceId) &&
       (!selectedDeviceId || selectedDeviceId === deviceId)
       ? [[deviceId, { deviceId, deviceName: deviceDisplayName(deviceId, session.deviceLinkDeviceName) }] as const] : [];
   })).values()].sort((a, b) => a.deviceId.localeCompare(b.deviceId)), [homeSessions, selectedDeviceId]);
+  const pluginCatalogTargets = useStableValue(
+    pluginCatalogTargetsRaw,
+    (before, after) => before.length === after.length
+      && before.every((item, index) => item.deviceId === after[index]?.deviceId
+        && item.deviceName === after[index]?.deviceName),
+  );
   const homeListContent = (
     <HomeRowDisplayContext.Provider value={rowDisplay}>
     <HomeListViewportContext.Provider value={childViewport}>
