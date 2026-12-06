@@ -1595,7 +1595,9 @@ export function createTurnExecutor(deps) {
         if (!assertMarkerCurrent && live && live !== session) return;
         if (assertMarkerCurrent) settleGitBaseline(id, turn, 'discard');
         if (!turn.running || turn.terminal) return;
-        try { assertAdmission?.(); }
+        // A Goal's admission includes its caller's request signal. A disconnect leaves
+        // the Host owning the marker it started, so only marker ownership withdraws its end.
+        try { (assertMarkerCurrent ?? assertAdmission)?.(); }
         catch {
           turn.withdrawnOnBoundary = true;
           if (pendingGoalTurns.get(id) === turn) pendingGoalTurns.delete(id);

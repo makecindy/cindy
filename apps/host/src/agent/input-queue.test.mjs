@@ -577,6 +577,27 @@ test('stopping a direct Host turn drains its pending start marker', async () => 
   await executor.close('scheduled');
 });
 
+// Unit regression: the Goal caller's request signal is part of its admission
+// check. A disconnect after the start marker commits must not withdraw the end
+// marker the Host still owns, or recovery reports an interruption.
+test('an undispatched Goal turn settles its start marker after the caller disconnects', async () => {
+  const maker = createFakeMaker();
+  await maker.createSession({ id: 'goal', agentKind: 'claude-code' });
+  const markers = [];
+  ensureUnitOwner();
+  const executor = createTurnExecutor({ getMaker: () => maker, assertCurrent() {}, isCurrent: () => true,
+    isStoppingRuntime: () => false, hub: { publish() {} }, persistMessage: async () => {},
+    onPersistenceError: error => { throw error; }, onTerminal() {},
+    markStarted: async () => { markers.push('started'); },
+    markEnded: async (_id, _endedAt, assertMarker) => { assertMarker(); markers.push('ended'); } });
+  const caller = new AbortController();
+  const abandon = await executor.beginHostTurn('goal', () => caller.signal.throwIfAborted(), () => {});
+  caller.abort();
+  await abandon();
+  assert.deepEqual(markers, ['started', 'ended']);
+  await executor.close('goal');
+});
+
 // Unit regression: main's unused direct-turn adapter has no accepted input/start hook.
 // Its terminal must not consume a user turn's baseline or leak raw event fields.
 // Existing direct-turn cases only assert persistence/queue ordering, not these boundaries.
