@@ -72,6 +72,8 @@ it('keeps packaged embedded startup on the local engine path when engines are mi
   expect(installCachedArchive).toHaveBeenCalledTimes(3);
   expect(ports.createPiRecovery).toHaveBeenCalledOnce();
   expect(markUnavailable).toHaveBeenCalledExactlyOnceWith('manifest_failed');
+  expect(markUnavailable).toHaveBeenCalledBefore(ports.onStartupReady);
+  expect(ports.canRegisterPi).not.toHaveBeenCalled();
   expect(subscribeToManifest).toHaveBeenCalledOnce();
   expect(prefetch).toHaveBeenCalledOnce();
   expect(ports.registerLocalServices).toHaveBeenCalledOnce();
