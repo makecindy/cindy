@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { XdtHelperToolResult } from '../lizi_xdtHelperToolRegistry.js';
 import { registerListWorkersTool } from '../xdt-helper/list_workers.js';
-import { registerCreateWorkersTool, readWorkerCreationBatches } from '../xdt-helper/create_workers.js';
+import { registerCreateWorkersTool, createWorkerBatchStore } from '../xdt-helper/create_workers.js';
 import type { CreateWorkerDeps, CreateWorkerSpec } from '../xdt-helper/create_worker.js';
 
 function parse(result: XdtHelperToolResult) {
@@ -23,9 +23,9 @@ function worker(index: number): CreateWorkerSpec {
   };
 }
 
-function setup(createWorker: CreateWorkerDeps['createWorker']) {
+function setup(createWorker: CreateWorkerDeps['createWorker'], getWorkerBatchStore?: ReturnType<typeof createWorkerBatchStore>) {
   const registry = new XdtHelperToolRegistry();
-  registerCreateWorkersTool(registry, { sessionId: 'lead-1', createWorker });
+  registerCreateWorkersTool(registry, { sessionId: 'lead-1', createWorker, getWorkerBatchStore });
   return registry;
 }
 
@@ -66,8 +66,9 @@ describe('create_workers tool', () => {
         await new Promise(resolve => setTimeout(resolve, 20_000));
         return { ...created(Number(label.slice(7)), 16), dispatched: true };
       });
-      const registry = setup(createWorker);
-      registerListWorkersTool(registry, { readCreationBatches: lead => readWorkerCreationBatches(createWorker, lead), sessionId: 'lead-1', listWorkers: async () => ({ ok: true, workers: [] }) });
+      const getWorkerBatchStore = createWorkerBatchStore(() => createWorker);
+      const registry = setup(createWorker, getWorkerBatchStore);
+      registerListWorkersTool(registry, { getWorkerBatchStore, sessionId: 'lead-1', listWorkers: async () => ({ ok: true, workers: [] }) });
       const call = registry.call('create_workers', { workers: specs });
       // Simulate a caller losing its transport before the receipt reaches it.
       const caller = Promise.race([call, new Promise(resolve => setTimeout(() => resolve('timeout'), 100))]);

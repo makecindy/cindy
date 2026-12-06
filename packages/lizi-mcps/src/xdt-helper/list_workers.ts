@@ -6,6 +6,7 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult, ControlWorkerEngine } from '../lizi_xdtHelperMcpServer.js';
+import { readWorkerCreationBatches, type WorkerBatchContext } from './create_workers.js';
 import { okPayload, errorPayload } from './_payload.js';
 
 export interface WorkerSummary {
@@ -22,9 +23,8 @@ export interface WorkerSummary {
   idleSince: string | null;
 }
 
-export interface ListWorkersDeps {
+export interface ListWorkersDeps extends Pick<WorkerBatchContext, 'getWorkerBatchStore'> {
   sessionId: string | undefined;
-  readCreationBatches?: (leadSessionId: string) => object[];
   getSessionContext?: () => {
     sessionId?: string;
   };
@@ -50,6 +50,7 @@ export function registerListWorkersTool(
       if (!ctx.sessionId) {
         return errorPayload('LEAD_NOT_SUPPORTED', '当前 session 类型不支持作为 Lead。');
       }
+      const store = deps.getWorkerBatchStore?.();
       const result = await deps.listWorkers({ leadSessionId: ctx.sessionId });
       if (!result.ok) {
         if (result.errorCode === 'HOST_NOT_READY') {
@@ -57,7 +58,7 @@ export function registerListWorkersTool(
         }
         return errorPayload('INTERNAL', result.message);
       }
-      const batches = deps.readCreationBatches?.(ctx.sessionId) ?? [];
+      const batches = store === deps.getWorkerBatchStore?.() ? readWorkerCreationBatches(store, ctx.sessionId) : [];
       return okPayload({
         ...(batches.length ? { creation_batches: batches } : {}),
         workers: result.workers,

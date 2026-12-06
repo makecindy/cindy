@@ -1,7 +1,7 @@
 /**
  * xdt-helper/create_workers.ts —— 确定性批量创建 Orca workers。
  *
- * 批次按序执行，慢调用先返回可查询的回执，最终汇总逐项结果，并在首次命中
+ * 批次按序执行，慢调用提供可查询的进度，最终汇总逐项结果，并在首次命中
  * hard limit 后停止调用 host，避免同批剩余项继续产生无效重试。
  */
 
@@ -49,7 +49,7 @@ const workersSchema = z
 const DESCRIPTION = [
   '在当前 workflow 内批量创建 2-32 个 Orca worker session。',
   '用户一次要求创建多个 Worker 时必须使用本工具，不要并行或连续多次调用 create_worker。',
-  '慢批次先返回 status=in_progress 和 batch_id，宿主继续按序创建。调用超时或返回 in_progress 时，用 list_workers 的 creation_batches 查看每项创建和首单回执，切勿重新创建或派发。',
+  '慢批次可返回 status=in_progress 和 batch_id，宿主继续按序创建；授权绑定当前回合时，调用保持至结算，期间仍可查询进度。调用超时或返回 in_progress 时，用 list_workers 的 creation_batches 查看每项创建和首单回执，切勿重新创建或派发。',
   '本工具按 workers 顺序创建并返回真实逐项终态；首次命中 WORKER_LIMIT_HARD_EXCEEDED 后立即停止，剩余项标记 skipped，不再调用 host。',
   '结果包含 request_count / attempted_count / success_count / failure_count / skipped_count / not_created_count、hard limit 快照、确定生成的 user_report，以及每个 label 对应的 worker/session 或失败原因。创建回执不明的项目单列 unknown_count，请勿重建。',
   '每个 initial_task 的正文要自包含：目标、背景、边界与交付要求写进正文，文件只作补充并给绝对路径。逐项结果的 file_access 说明该 Worker 能看到什么（lead_working_directory / own_worktree / explicit_directory / other_computer），initial_task_state 说明首条任务的真实状态（delivered 已送达 / queued 已排队 / unknown 送达未确认，请勿重派 / not_delivered 未送到 / none 未附任务）；创建成功不等于任务已完成。',
@@ -153,19 +153,30 @@ function buildUserReport(params: {
 type BatchReceipt = { batch_id: string; status: string; results: object[]; user_report: string };
 type StoredReceipt = BatchReceipt | (() => BatchReceipt);
 type BatchStore = Map<string, Map<string, StoredReceipt>>;
-const hostStores = new WeakMap<CreateWorkerDeps['createWorker'], BatchStore>();
-
-function workerBatchStore(host: CreateWorkerDeps['createWorker']): BatchStore {
-  let store = hostStores.get(host);
-  if (!store) {
-    store = new Map();
-    hostStores.set(host, store);
-  }
-  return store;
+/** Construct once at host composition and share across MCP engines. A database
+ * owner generation identifies the receipt scope even when session IDs coincide. */
+export function createWorkerBatchStore(currentOwner: () => object | null) {
+  const owners = new WeakMap<object, BatchStore>();
+  return () => {
+    const owner = currentOwner();
+    if (!owner) return undefined;
+    let store = owners.get(owner);
+    if (!store) {
+      store = new Map();
+      owners.set(owner, store);
+    }
+    return store;
+  };
 }
 
-export function readWorkerCreationBatches(host: CreateWorkerDeps['createWorker'], lead: string) {
-  return Array.from(hostStores.get(host)?.get(lead)?.values() ?? [], receipt => typeof receipt === 'function' ? receipt() : receipt);
+export interface WorkerBatchContext {
+  getWorkerBatchStore?: ReturnType<typeof createWorkerBatchStore>;
+  /** A mutation admitted for the current turn must finish before reporting back to it. */
+  requiresActiveBatchTurn?: () => boolean;
+}
+
+export function readWorkerCreationBatches(store: BatchStore | undefined, lead: string) {
+  return Array.from(store?.get(lead)?.values() ?? [], receipt => typeof receipt === 'function' ? receipt() : receipt);
 }
 
 async function runBatch(
@@ -305,7 +316,7 @@ async function runBatch(
 
 export function registerCreateWorkersTool(
   registry: XdtHelperToolRegistry,
-  deps: CreateWorkerDeps,
+  deps: CreateWorkerDeps & WorkerBatchContext,
 ): void {
   registry.register({
     name: 'create_workers',
@@ -327,7 +338,8 @@ export function registerCreateWorkersTool(
       }
 
       const lead = ctx.sessionId;
-      const slowBatches = workerBatchStore(deps.createWorker);
+      const slowBatches = deps.getWorkerBatchStore?.();
+      const holdCall = deps.requiresActiveBatchTurn?.();
       const results: BatchWorkerResult[] = [];
       const batchId = randomUUID();
       const progress = (interrupted = false): BatchReceipt => ({
@@ -351,11 +363,12 @@ export function registerCreateWorkersTool(
       let receipts: Map<string, StoredReceipt> | undefined;
       const slow = new Promise<ToolPayloadResult>(resolve => {
         timer = setTimeout(() => {
+          if (!slowBatches) return;
           receipts = slowBatches.get(lead) ?? new Map();
           slowBatches.set(lead, receipts);
           const snapshot = progress();
           receipts.set(batchId, progress);
-          resolve(okPayload({ ...snapshot }));
+          if (!holdCall) resolve(okPayload({ ...snapshot }));
         }, 15_000);
       });
       const completion = runBatch(deps, lead, workers, results).then(payload => {
@@ -374,7 +387,7 @@ export function registerCreateWorkersTool(
           const retained = receipts;
           setTimeout(() => {
             retained.delete(batchId);
-            if (!retained.size) slowBatches.delete(lead);
+            if (!retained.size) slowBatches?.delete(lead);
           }, 60 * 60_000).unref();
         }
       });

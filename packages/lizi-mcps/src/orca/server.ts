@@ -73,7 +73,7 @@ import {
 } from '../xdt-helper/index.js';
 import type { ControlResult, ControlWorkerAgent, ControlWorkerEngine } from '../types.js';
 import { resolveLiziMcpSessionContext } from '../session-context.js';
-import { readWorkerCreationBatches } from '../xdt-helper/create_workers.js';
+import type { WorkerBatchContext } from '../xdt-helper/create_workers.js';
 import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
 
 // ── Host deps ──────────────────────────────────────────────────────────────
@@ -88,7 +88,7 @@ import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
  *
  * (从原 lizi_xdtHelperMcpServer.ts 拆出, 随 team 工具一起独立成 cindy_orca server。)
  */
-export interface OrcaMcpDeps {
+export interface OrcaMcpDeps extends WorkerBatchContext {
   authorizeCall?: ToolCallAuthorizer;
   logger?: import('../types.js').LiziMcpLogger;
   /** 启动 multi-worker workflow (只建 team, 不含 worker / initial_task)。 */
@@ -568,6 +568,8 @@ export function createOrcaMcpServer(
     createWorker: deps.createWorker,
   });
   registerCreateWorkersTool(sink, {
+    getWorkerBatchStore: deps.getWorkerBatchStore,
+    requiresActiveBatchTurn: deps.requiresActiveBatchTurn,
     sessionId: ctx.sessionId,
     getSessionContext,
     createWorker: deps.createWorker,
@@ -576,7 +578,7 @@ export function createOrcaMcpServer(
     sessionId: ctx.sessionId,
     getSessionContext,
     listWorkers: deps.listWorkers,
-    readCreationBatches: lead => readWorkerCreationBatches(deps.createWorker, lead),
+    getWorkerBatchStore: deps.getWorkerBatchStore,
   });
   registerSwitchFocusTool(sink, {
     sessionId: ctx.sessionId,

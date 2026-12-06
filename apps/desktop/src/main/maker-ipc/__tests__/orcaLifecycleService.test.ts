@@ -479,7 +479,7 @@ describe('OrcaLifecycleService', () => {
   it('finishes twelve slow creations after MCP timeout and retries only a confirmed first-task rejection', async () => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
-    const { createOrcaMcpServer } = await import('../../../../../../packages/lizi-mcps/src/orca/server.js');
+    const { createOrcaMcpServer, createWorkerBatchStore } = await import('../../../../../../packages/lizi-mcps/src/orca/index.js');
     const { deps, service } = createDeps({ getActiveTeamByLead: async () => activeTeam() });
     const labels = Array.from({ length: 12 }, (_, index) => `worker-${index}`);
     vi.useFakeTimers();
@@ -508,10 +508,14 @@ describe('OrcaLifecycleService', () => {
       }
       return deliver(params, guard);
     };
-    const host = { createWorker: service.createWorker, listWorkers: async () => ({ ok: true, workers: [] }) };
-    async function connect(lead: string, loseToolReply = false) {
+    const owner = {};
+    let currentOwner = owner;
+    const getWorkerBatchStore = createWorkerBatchStore(() => currentOwner);
+    async function connect(lead: string, agentKind: 'codex' | 'claude-code' | 'pi', loseToolReply = false) {
+      // Each desktop engine wraps the same lifecycle in a different callback.
+      const host = { getWorkerBatchStore, createWorker: service.createWorker.bind(service), listWorkers: async () => ({ ok: true, workers: [] }) };
       const server = createOrcaMcpServer(host as unknown as Parameters<typeof createOrcaMcpServer>[0],
-        { sessionId: lead, agentKind: 'codex', workingDir: '/fixture' });
+        { sessionId: lead, agentKind, workingDir: '/fixture' });
       const client = new Client({ name: 'fixture', version: '1' });
       const [left, right] = InMemoryTransport.createLinkedPair();
       await Promise.all([server.connect(left), client.connect(right)]);
@@ -525,9 +529,10 @@ describe('OrcaLifecycleService', () => {
       }
       return client;
     }
-    const client = await connect('lead-1', true);
-    const inspector = await connect('lead-1');
-    const other = await connect('other-lead');
+    const client = await connect('lead-1', 'codex', true);
+    const inspector = await connect('lead-1', 'claude-code');
+    const finalReader = await connect('lead-1', 'pi');
+    const other = await connect('other-lead', 'claude-code');
     const list = async (connection: typeof client) => {
       const reply = await connection.callTool({ name: 'list_workers', arguments: {} });
       return JSON.parse((reply.content as { text: string }[])[0]!.text).creation_batches;
@@ -541,18 +546,21 @@ describe('OrcaLifecycleService', () => {
       await lost;
       await client.close();
       expect(await list(other)).toBeUndefined();
+      currentOwner = {};
+      expect(await list(inspector)).toBeUndefined();
+      currentOwner = owner;
       expect((await list(inspector))[0].results.slice(9)).toMatchObject([
         { status: 'creating' }, { status: 'pending' }, { status: 'pending' },
       ]);
       await vi.advanceTimersByTimeAsync(60_000);
-      expect((await list(inspector))[0]).toMatchObject({ status: 'completed', success_count: 12,
+      expect((await list(finalReader))[0]).toMatchObject({ status: 'completed', success_count: 12,
         results: labels.map((label, i) => ({ label, status: 'created', worker_id: label,
           initial_task_state: i === 1 ? 'queued' : (i === 2 || i === 3) ? 'unknown' : 'delivered' })) });
       expect(admission).toEqual(labels);
       expect(labels.map(id => attempts.get(id))).toEqual([2, ...Array(11).fill(1)]);
     } finally {
       vi.useRealTimers();
-      await Promise.all([client.close(), inspector.close(), other.close()]);
+      await Promise.all([client.close(), inspector.close(), finalReader.close(), other.close()]);
     }
   });
 
