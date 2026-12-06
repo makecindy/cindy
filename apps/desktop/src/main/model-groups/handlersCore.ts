@@ -88,7 +88,8 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
   const detachSession = (sessionId: string) => withSelectionLock(sessionId, async (assertCurrent) => {
     const canceled = await ports.cancelDeferredRouteChoice?.(sessionId);
     assertCurrent();
-    return { ok: true, unbound: unbindModelGroupSession(sessionId) || canceled === true };
+    const unbound = unbindModelGroupSession(sessionId, undefined, { pendingChoiceChanged: canceled === true });
+    return { ok: true, unbound: unbound || canceled === true };
   });
 
   return {

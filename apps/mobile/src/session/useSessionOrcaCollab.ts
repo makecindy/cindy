@@ -351,7 +351,7 @@ export function orcaLeadModelDefaultFromSession(
     : 'claude-code';
   const model = typeof session.model === 'string' ? session.model.trim() : '';
   const binding = session.modelGroupBinding;
-  const modelGroup = binding?.selection?.type === 'route' && binding.selection.id.trim()
+  const modelGroup = binding?.selection?.type === 'route' && !binding.selection.deviceId && binding.selection.id.trim()
     ? {
         id: binding.selection.id.trim(),
         name: binding.routeName?.trim() || binding.selection.id.trim(),

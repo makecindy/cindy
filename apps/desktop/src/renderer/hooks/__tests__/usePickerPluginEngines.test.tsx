@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   selectableDevices: [
     { deviceId: 'remote-host', name: 'Studio Mac', online: true },
   ] as Array<{ deviceId: string; name: string; online: boolean }>,
+  selectableDevicesLoaded: true,
   hostLocations: undefined as
     | Array<{ agentDeviceId: string; name: string; favoriteSource?: { providerId: string } }>
     | undefined,
@@ -34,7 +35,7 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => mocks.allDevices,
 }));
 vi.mock('@/hooks/useControllableDevices', () => ({
-  useSelectableDevices: () => ({ devices: mocks.selectableDevices }),
+  useSelectableDevices: () => ({ devices: mocks.selectableDevices, loaded: mocks.selectableDevicesLoaded }),
 }));
 vi.mock('@/hooks/useControlledModelLocations', () => ({
   useControlledModelLocations: (host: string | null | undefined, self?: string | null) => {
@@ -83,6 +84,8 @@ import { usePickerPluginEngines } from '../usePickerPluginEngines';
 
 describe('usePickerPluginEngines', () => {
   beforeEach(() => {
+    mocks.selectableDevices = [{ deviceId: 'remote-host', name: 'Studio Mac', online: true }];
+    mocks.selectableDevicesLoaded = true;
     mocks.shareCalls = [];
     mocks.locationCalls = [];
     mocks.hostLocations = undefined;
@@ -113,6 +116,24 @@ describe('usePickerPluginEngines', () => {
     expect(mocks.deviceCatalogueKeys).toEqual([]);
     expect(mocks.localSettledCalls).toEqual([false]);
     expect(mocks.readRemoteCatalogues).not.toHaveBeenCalled();
+  });
+
+  it('waits for a remembered remote engine through peer discovery and catalogue loading', () => {
+    mocks.selectableDevices = [];
+    mocks.selectableDevicesLoaded = false;
+    const { result, rerender } = renderHook(() => usePickerPluginEngines({ rememberedDeviceIds: ['peer-mac'] }));
+    expect(result.current.isDeviceSettled?.('peer-mac')).toBe(false);
+
+    mocks.selectableDevices = [{ deviceId: 'peer-mac', name: 'Peer Mac', online: true }];
+    mocks.selectableDevicesLoaded = true;
+    rerender();
+    expect(mocks.readRemoteCatalogues).toHaveBeenCalledWith('peer-mac');
+    expect(result.current.isDeviceSettled?.('peer-mac')).toBe(false);
+
+    mocks.deviceCatalogues = new Map([['peer-mac', []]]);
+    rerender();
+    expect(result.current.isDeviceSettled?.('peer-mac')).toBe(true);
+    expect(result.current.isDeviceSettled?.('removed-peer')).toBe(true);
   });
 
   it('discovers controlled host peer/share plugin sources and reads catalogues via modelCatalogKey', () => {

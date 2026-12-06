@@ -3807,7 +3807,7 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     expect(screen.getByTestId('model-selector').textContent).toBe('gpt-5.4');
   });
 
-  it('remembers a submitted plugin engine (including merged source route) and blocks silently falling back when removed', async () => {
+  it.each(['engine removed', 'model removed'])('remembers a submitted plugin engine with merged source and blocks fallback: %s', async (removed) => {
     const onCreate = vi.fn();
     const user = userEvent.setup();
     const first = render(
@@ -3846,8 +3846,11 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     expect(screen.getByTestId('model-selector').dataset.modelGroup).toBe('src:merged-dsh:dsh-pro');
     second.unmount();
 
-    // When the remembered plugin engine disappears after loading settles, surface savedModelUnavailable.
-    mocks.pluginEngines = [];
+    mocks.pluginEngines = removed === 'engine removed' ? [] : [{
+      key: 'dsh-acp:dsh', providerId: 'acp-plugin:dsh-acp:dsh', ghostId: 'dsh-acp', harnessId: 'dsh', name: 'DSH',
+      availability: { state: 'available' }, models: [{ id: 'dsh-basic', displayName: 'DSH Basic' }],
+      permissionModes: [{ id: 'ask' }], defaultPermissionMode: 'ask',
+    }];
     const unavailable = render(
       <CreateWorkerPopover
         open
@@ -3863,6 +3866,12 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
 
     // By contrast, an unavailable Lead ACP engine (even with attached src: route) falls back cleanly to a usable built-in model.
     window.localStorage.clear();
+    writeWorkerCreationPrefs({
+      ...DEFAULT_WORKER_CREATION_PREFS,
+      lastAgent: 'codex',
+      codex: { model: 'xai/grok-4.7', effort: 'high', fast: false, providerId: 'xai' },
+      modelSelectionByHost: {},
+    });
     render(
       <CreateWorkerPopover
         open

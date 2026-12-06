@@ -461,8 +461,13 @@ export function CreateWorkerPopover({
     [agentLocationSelectable, hostPluginEnginesAllowed, pickerPluginEngines.engines, pluginEngine],
   );
   const activePluginEngine = useMemo(
-    () => (pluginEnginesAllowed ? resolveActivePluginEngine(visiblePluginEngines, pluginEngine) : null),
-    [pluginEnginesAllowed, visiblePluginEngines, pluginEngine],
+    () => {
+      if (!pluginEnginesAllowed) return null;
+      const resolved = resolveActivePluginEngine(visiblePluginEngines, pluginEngine);
+      if (pluginEngineOrigin !== 'picked' && resolved?.modelId !== pluginEngine?.modelId) return null;
+      return resolved;
+    },
+    [pluginEnginesAllowed, visiblePluginEngines, pluginEngine, pluginEngineOrigin],
   );
   const pluginEnginePicker = useMemo(
     () => pluginEnginesAllowed && (visiblePluginEngines.length > 0 || (agentLocationSelectable && pickerPluginEngines.hasSources) || !!activePluginEngine)
@@ -710,10 +715,6 @@ export function CreateWorkerPopover({
     : null;
   const leadModelKeyRef = useRef<string | null>(leadModelKey);
   leadModelKeyRef.current = leadModelKey;
-  const prefsRef = useRef(prefs);
-  prefsRef.current = prefs;
-  const remoteRolesRef = useRef(remoteRoles);
-  remoteRolesRef.current = remoteRoles;
   const modelSelectionChosenRef = useRef(false);
   const restoredModelSelectionRef = useRef(false);
   const appliedLeadModelKeyRef = useRef<string | null>(null);
@@ -760,8 +761,6 @@ export function CreateWorkerPopover({
   const applyLeadModelDefault = (
     lead: WorkerLeadModelDefault,
     leadLocation: string | null,
-    stored: WorkerCreationPrefs,
-    prefsFromHost: boolean,
   ): void => {
     modelSelectionChosenRef.current = false;
     restoredModelSelectionRef.current = false;
@@ -773,17 +772,16 @@ export function CreateWorkerPopover({
     // 防止插件引擎或智能路由不可用回退时读到上次打开弹窗残留的旧模型。
     if (lead.agent !== 'acp') {
       setAgent(lead.agent);
-      setModel(lead.model || stored[lead.agent].model);
+      setModel(lead.model);
       setEffort((lead.effort ?? '') as Effort);
       setFast(lead.fast ?? false);
       setProviderSource(lead.providerId ?? null);
     } else {
-      const fallbackPrefs = stored[stored.lastAgent];
-      setAgent(stored.lastAgent);
-      setModel(fallbackPrefs.model);
-      setEffort(fallbackPrefs.effort);
-      setFast(fallbackPrefs.fast);
-      setProviderSource((leadDeviceId && !prefsFromHost) || leadLocation ? null : fallbackPrefs.providerId);
+      setAgent(DEFAULT_WORKER_CREATION_PREFS.lastAgent);
+      setModel('');
+      setEffort('');
+      setFast(false);
+      setProviderSource(null);
     }
     if (leadCustomRoute && canUseLeadModelGroup) {
       setAgentDeviceId(null);
@@ -842,7 +840,7 @@ export function CreateWorkerPopover({
     if (selection) {
       applySavedModelRoute(selection);
     } else if (currentLeadModel) {
-      applyLeadModelDefault(currentLeadModel, leadLocation, stored, prefsFromHost);
+      applyLeadModelDefault(currentLeadModel, leadLocation);
       appliedLeadModelKeyRef.current = leadModelKeyRef.current;
     } else {
       const rememberedAgent = stored.lastAgent;
@@ -911,13 +909,8 @@ export function CreateWorkerPopover({
     const currentLead = leadModelRef.current;
     if (!currentLead) return;
     appliedLeadModelKeyRef.current = leadModelKey;
-    applyLeadModelDefaultRef.current(
-      currentLead,
-      leadAgentDeviceIdRef.current,
-      prefsRef.current,
-      !leadDeviceId || (remoteRolesRef.current?.deviceId === leadDeviceId && remoteRolesRef.current.memory === 'host'),
-    );
-  }, [executionDeviceId, leadDeviceId, leadModelKey, open, prefsRestored]);
+    applyLeadModelDefaultRef.current(currentLead, leadAgentDeviceIdRef.current);
+  }, [executionDeviceId, leadModelKey, open, prefsRestored]);
 
   const permissionRequest = useCallback(async (request?: { kind: 'reset'; confirmedFullAccess: boolean }) => {
     const api = window.electronAPI;

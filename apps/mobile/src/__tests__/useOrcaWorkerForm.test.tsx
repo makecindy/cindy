@@ -7,6 +7,7 @@ import type { RemoteSession } from '@/session/types';
 import { Alert } from 'react-native';
 import { i18n } from '@/i18n';
 import { buildOrcaEnableOptions } from '@/session/orcaTeam';
+import { parseHostModelGroupSessionBinding } from '@/session/hostModelGroups';
 
 const storage = new Map<string, string>();
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -23,12 +24,27 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 }));
 vi.mock('@/session/ContextSheetCollabView', () => ({ canSubmitOrcaWorkerForm: () => true }));
 
-const { useOrcaWorkerForm } = await import('@/session/useSessionOrcaCollab');
+const { orcaLeadModelDefaultFromSession, useOrcaWorkerForm } = await import('@/session/useSessionOrcaCollab');
 const { resetOrcaWorkerCreationPrefsMemory, saveOrcaWorkerCreationPrefs, defaultOrcaWorkerCreationPrefs, readOrcaWorkerCreationPrefs } =
   await import('@/session/orcaWorkerPrefs');
 
 let root: Root;
 let latest: ReturnType<typeof useOrcaWorkerForm> | null = null;
+
+it('inherits the Lead route only when it belongs to the task host', () => {
+  const lead = { agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai' } as RemoteSession;
+  const selection = { type: 'route' as const, id: 'lead-route' };
+  const binding = { selection, routeName: 'Lead route', autoSwitch: true };
+  expect(orcaLeadModelDefaultFromSession({ ...lead, modelGroupBinding: binding }))
+    .toMatchObject({ model: 'gpt-5.4', providerId: 'openai', modelGroup: { id: 'lead-route' } });
+  const remoteBinding = parseHostModelGroupSessionBinding({
+    ...binding, selection: { ...selection, deviceId: 'peer-mac' },
+  });
+  expect(remoteBinding?.selection.deviceId).toBe('peer-mac');
+  const workerDefault = orcaLeadModelDefaultFromSession({ ...lead, modelGroupBinding: remoteBinding });
+  expect(workerDefault).toMatchObject({ model: 'gpt-5.4', providerId: 'openai' });
+  expect(workerDefault).not.toHaveProperty('modelGroup');
+});
 
 function Probe({ maker }: { maker: MobileMakerTransport }) {
   latest = useOrcaWorkerForm({ maker, prefsScope: 'user-1', active: false, setSheetOpen: () => undefined });

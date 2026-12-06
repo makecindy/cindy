@@ -76,7 +76,7 @@ export function usePickerPluginEngines(
     () => allDevices?.find((device) => device.isSelf)?.deviceId ?? null,
     [allDevices],
   );
-  const { devices: selectableDevices } = useSelectableDevices();
+  const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
 
   const rememberedKey = JSON.stringify(
     Array.from(
@@ -269,14 +269,14 @@ export function usePickerPluginEngines(
         return hostDeviceId ? (remoteHostSettled ?? remoteHostEngines !== null) : localSettled;
       }
       const source = remoteSources.find((item) => item.deviceId === target);
-      if (!source) return true;
+      if (!source) return !!hostDeviceId || selectableDevicesLoaded || isSharedTaskPeer(target);
       const key = source.catalogueKey ?? source.deviceId;
       if (remoteSettled?.get(key) === true) return true;
       if (remoteCatalogues.get(key) !== null && remoteCatalogues.get(key) !== undefined) return true;
       const peer = selectableDevices.find((device) => device.deviceId === target);
       return peer !== undefined && !peer.online;
     },
-    [enabled, hostDeviceId, localSettled, remoteCatalogues, remoteHostEngines, remoteHostSettled, remoteSettled, remoteSources, selectableDevices],
+    [enabled, hostDeviceId, localSettled, remoteCatalogues, remoteHostEngines, remoteHostSettled, remoteSettled, remoteSources, selectableDevices, selectableDevicesLoaded],
   );
 
   return {
