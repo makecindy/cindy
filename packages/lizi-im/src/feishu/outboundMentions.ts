@@ -152,17 +152,36 @@ function mailboxComments(text: string) {
 function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
   const spans: Array<{ start: number; end: number }> = [];
   const { after, before } = mailboxComments(text);
+  const wordStarts = new Map<number, number>();
+  for (const atom of text.matchAll(/[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*/gi)) {
+    wordStarts.set(atom.index + atom[0].length, atom.index);
+  }
   function recordLocal(start: number, end: number, quoted: boolean): boolean {
     const at = skipAdjacentRanges(end, after);
     if (text[at] !== '@') return false;
     domain.lastIndex = skipAdjacentRanges(at + 1, after);
     const host = domain.exec(text);
     if (!host) return false;
+    // A dot can connect complete words across comments on either side.
+    let first = before.get(start) ?? start;
+    while (text[first - 1] === '.') {
+      const dot = first - 1;
+      const previous = wordStarts.get(before.get(dot) ?? dot);
+      if (previous === undefined) break;
+      first = before.get(previous) ?? previous;
+    }
+    const hostEnd = domain.lastIndex;
+    let qualified = host[0].includes('.') || host[0].startsWith('[');
+    let last = skipAdjacentRanges(hostEnd, after);
+    while (!host[0].startsWith('[') && text[last] === '.') {
+      domain.lastIndex = skipAdjacentRanges(last + 1, after);
+      if (text[domain.lastIndex] === '[' || !domain.test(text)) break;
+      qualified = true;
+      last = skipAdjacentRanges(domain.lastIndex, after);
+    }
     // After whitespace, an unqualified @name is also a standalone recipient.
-    if (at > end && /[ \t]/.test(text[at - 1]) && !host[0].includes('.') && !host[0].startsWith('[')) return false;
-    const first = before.get(start) ?? start;
-    const last = skipAdjacentRanges(domain.lastIndex, after);
-    if (quoted || first < start || at > end || after.has(at + 1) || last > domain.lastIndex) {
+    if (at > end && /[ \t]/.test(text[at - 1]) && !qualified) return false;
+    if (quoted || first < start || at > end || after.has(at + 1) || last > hostEnd) {
       spans.push({ start: first, end: last });
     } else if (includeBare) spans.push({ start: at, end: last });
     return true;
@@ -174,10 +193,13 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
     if (text.startsWith('\r\n', i) && (text[i + 2] === ' ' || text[i + 2] === '\t')) i++;
     else if (text[i] === '\r' || text[i] === '\n') open = -1;
     else if (open >= 0 && text[i] === '\\' && text[i + 1] !== '\r' && text[i + 1] !== '\n') i++;
-    else if (text[i] === '"') open = open >= 0 && recordLocal(open, i + 1, true) ? -1 : i;
+    else if (text[i] === '"') {
+      if (open >= 0) wordStarts.set(i + 1, open);
+      open = open >= 0 && recordLocal(open, i + 1, true) ? -1 : i;
+    }
   }
-  for (const atom of text.matchAll(/[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*/gi)) {
-    recordLocal(atom.index, atom.index + atom[0].length, false);
+  for (const [end, start] of wordStarts) {
+    if (text[start] !== '"') recordLocal(start, end, false);
   }
   return spans;
 }
