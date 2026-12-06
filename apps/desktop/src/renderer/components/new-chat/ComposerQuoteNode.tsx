@@ -99,7 +99,7 @@ function ComposerQuoteNodeView({ node, selected, editor, getPos }: NodeViewProps
             // 有 24px 目标却有一半落空。改成只向内/向下扩后，命中框顶边与
             // 可见圆顶边齐平，永远不会越过裁剪边界；可见几何仍是右上角
             // 14px 圆 + 10px 图标，未受影响。
-            'after:absolute after:-inset-x-[5px] after:top-0 after:bottom-[-10px]',
+            'after:absolute after:left-[-10px] after:right-0 after:top-0 after:bottom-[-10px]',
             'after:rounded-full after:content-[""]',
           )}
           onClick={(e) => {

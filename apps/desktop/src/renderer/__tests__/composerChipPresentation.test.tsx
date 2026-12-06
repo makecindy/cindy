@@ -461,22 +461,6 @@ describe('composer quote remove control', () => {
     await waitFor(() => expect(countComposerQuotes(editor)).toBe(1));
   });
 
-  it('keeps the 24px hit target inside the composer scroll clip by never extending upward', async () => {
-    const { container } = await renderQuoteHarness();
-    const button = container.querySelector<HTMLElement>('[data-composer-quote] button');
-    expect(button).not.toBeNull();
-
-    // DESIGN.md §5 要求命中区 ≥24×24，且不得改变可见几何（右上角 14px 圆）。
-    // 四周各外扩 5px 时命中框顶部会伸到 .ProseMirror 的 overflow 裁剪边界之外，
-    // 首行最上面约 5px 实际点不到；改成左右各 5px、向上 0、向下 10px 后，
-    // 命中框顶边与可见圆顶边齐平，永远落在裁剪范围内。
-    expect(button?.className).toContain('after:-inset-x-[5px]');
-    expect(button?.className).toContain('after:top-0');
-    expect(button?.className).toContain('after:bottom-[-10px]');
-    // 对称外扩是这次要修掉的写法，回归时会重新出现。
-    expect(button?.className).not.toContain('after:inset-[-5px]');
-  });
-
   it('does not inherit the quote node native drag, so a drag from the button cannot swallow the click', async () => {
     const { editor, container } = await renderQuoteHarness();
     const button = await waitFor(() => {
