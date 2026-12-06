@@ -509,6 +509,7 @@ export interface OrcaTeamServiceDeps {
   /** send_to_session 的恢复/直发锁覆盖 bootstrap 到 Session.send reservation 的窗口。 */
   hasSendToSessionLock(sessionId: string): boolean;
   withSessionSendLock<T>(sessionId: string, operation: () => Promise<T>): Promise<T>;
+  isRemoteWorkerSession?(sessionId: string): Promise<boolean>;
   archiveWorkerSession(sessionId: string, beforeMutation?: () => Promise<void>): Promise<void>;
   getManualInterrupt(sessionId: string): OrcaManualInterruptSnapshot | null;
   clearManualInterrupt(sessionId: string): void;
@@ -1909,17 +1910,31 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       if ((activeWorkerDispatches.get(worker.id) ?? 0)>0 || await deps.hasPendingWorkerInput(worker.sessionId) || !await closeWorkerSessionIfIdleBestEffort(worker.sessionId,'releaseWorker',true,params.beforeArchive,{ intent: 'explicit-release' })) return {ok:false,errorCode:'WORKER_STATE_CHANGED',message:'Worker has active or queued input'};
       if (await deps.hasPendingWorkerInput(worker.sessionId)) return {ok:false,errorCode:'WORKER_STATE_CHANGED',message:'Worker has queued input'};
     }
+    const clearArchiveState = () => {
+      clearRuntimeState(worker.sessionId);
+      deps.forgetWorkerSession?.(worker.sessionId);
+      deferredDoneAcknowledgements.delete(worker.id);
+      deps.cancelWorkerResume?.(worker.sessionId);
+    };
+    const remote = await deps.isRemoteWorkerSession?.(worker.sessionId);
     await params.beforeArchive?.();
-    clearRuntimeState(worker.sessionId);
-    deps.forgetWorkerSession?.(worker.sessionId);
-    deferredDoneAcknowledgements.delete(worker.id);
-    // 归档会释放 runtime；先取消未落地的后台预热，避免归档后被重新拉起（review P1）。
-    deps.cancelWorkerResume?.(worker.sessionId);
+    if (!remote) {
+      // A local abort can publish a terminal event synchronously.
+      clearArchiveState();
+      await params.beforeArchive?.();
+      await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);
+      await params.beforeArchive?.();
+    }
+    try {
+      await deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);
+    } catch (error) {
+      const failure = /^\[(UNSUPPORTED_CAPABILITY|WORKER_STATE_CHANGED)\] (.+)$/s.exec(error instanceof Error ? error.message : '');
+      if (failure) return { ok: false, errorCode: failure[1], message: failure[2] };
+      throw error;
+    }
     await params.beforeArchive?.();
-    await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);
-    await params.beforeArchive?.();
-    await deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);
-    await params.beforeArchive?.();
+    // Keep the pending report and manual-interrupt owner until remote stop is confirmed.
+    if (remote) clearArchiveState();
     await deps.updateWorkerStatus(worker.id, 'done');
     deps.broadcastOrcaWorkerChanged(link.leadSessionId);
     const withdrawn = await withdrawQueuedFailureNotices(link.leadSessionId, worker.sessionId);

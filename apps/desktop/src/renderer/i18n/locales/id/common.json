@@ -53,6 +53,18 @@
       "disconnect": "Putuskan kuota Qianfan",
       "tokensLine": "Tersisa {{remaining}} dari {{total}} token"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "permintaan premium",
+      "chatRequests": "permintaan chat",
+      "completions": "pelengkapan",
+      "used": "Terpakai {{value}} {{unit}}",
+      "remaining": "Tersisa {{value}} {{unit}}",
+      "shared": "Kuota bersama organisasi",
+      "sharedExhausted": "Kuota bersama tidak tersedia",
+      "unlimited": "Tanpa batas"
+    },
     "bailianCodingConfirm": "Konfirmasi penautan akun",
     "bailianCodingNote": "Pastikan koneksi ini menggunakan Coding Plan dari akun Bailian yang baru saja digunakan untuk masuk. Kuota berasal dari akun yang ditautkan selama sesi ini.",
     "stepFunPlan": {

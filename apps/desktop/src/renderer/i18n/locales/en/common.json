@@ -53,6 +53,18 @@
       "disconnect": "Disconnect Qianfan quota",
       "tokensLine": "{{remaining}} / {{total}} tokens left"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "premium requests",
+      "chatRequests": "chat requests",
+      "completions": "completions",
+      "used": "Used {{value}} {{unit}}",
+      "remaining": "Remaining {{value}} {{unit}}",
+      "shared": "Organization shared quota",
+      "sharedExhausted": "Organization shared quota unavailable",
+      "unlimited": "Unlimited"
+    },
     "bailianCodingConfirm": "Confirm account binding",
     "bailianCodingNote": "Confirm that the Coding Plan under the Bailian account you signed into is the one used by this connection. Quota comes from the account you bind for this app session.",
     "stepFunPlan": {

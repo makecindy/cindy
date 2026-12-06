@@ -14,6 +14,8 @@ import {
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   ORCA_REMOTE_WORKER_VERSION,
   parseOrcaRemoteWorkerOpenRequest,
+  parseOrcaArchiveTarget,
+  type OrcaArchiveTarget,
   parseOrcaRemoteWorkerModelsRequest,
   parseOrcaRemoteWorkerReleaseRequest,
   type OrcaRemoteWorkerCaps,
@@ -207,6 +209,7 @@ export interface OrcaRemoteWorkerCaller {
 export interface OrcaRemoteWorkerExistingSession {
   status: 'active' | 'archived' | 'deleted';
   orcaRemoteLead: OrcaRemoteLead | null;
+  rawRemoteLead?: string;
   workingDir: string | null;
   model: string;
   agentKind: OrcaRemoteWorkerOpenResult['agentKind'];
@@ -244,9 +247,12 @@ export interface OrcaRemoteWorkerHostDeps {
   }>;
   /** null = live local handle; undefined = consult the persisted execution route. */
   liveAgentDeviceId?(sessionId: string): string | null | undefined;
-  closeRuntime?(sessionId: string): Promise<void>;
+  localRuntimeInstanceId?(sessionId: string): string | null;
+  previousProviderReceipt?(deviceId: string, sessionId: string): Promise<unknown>;
+  providerArchive?(deviceId: string, sessionId: string, runId?: string): Promise<unknown>;
+  closeRuntime?(sessionId: string, providerRun?: string): Promise<void>;
   captureOwner?(): () => void;
-  writeRemoteLead(sessionId: string, lead: OrcaRemoteLead): Promise<void>;
+  writeRemoteLead(sessionId: string, lead: OrcaRemoteLead, expected?: { origin: string; deviceId: string | null }): Promise<void>;
   /** 同一任务 id 的 open / release 串行。 */
   withSessionLock<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
   onMutationStarted?(): void;
@@ -345,10 +351,12 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
       });
     },
 
-    async archive(raw: unknown): Promise<{ runtimeClosed: true }> {
+    async archive(raw: unknown): Promise<{ runtimeClosed: true } | { sessionId: string; target: OrcaArchiveTarget }> {
       const caller = requireCaller(deps.getCaller());
       const assertOwner = deps.captureOwner?.();
       const { sessionId } = parseOrcaRemoteWorkerReleaseRequest(raw);
+      const prepare = !!raw && typeof raw === 'object' && 'prepare' in raw && raw.prepare === true;
+      const target = raw && typeof raw === 'object' && 'target' in raw ? parseOrcaArchiveTarget(raw.target) : undefined;
       return deps.withSessionLock(sessionId, async () => {
         assertOwner?.();
         const session = await deps.readSession(sessionId);
@@ -364,14 +372,51 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
         }
         const liveDevice = deps.liveAgentDeviceId?.(sessionId);
         const agentDevice = liveDevice === undefined ? session.agentDeviceId : liveDevice;
-        if (agentDevice) {
-          fail('UNSUPPORTED_CAPABILITY', 'Worker 使用另一台电脑上的 Agent，当前无法确认该电脑已停止 Agent。Worker 已保留，稍后可重试归档。');
+        if (prepare && !agentDevice && deps.localRuntimeInstanceId) {
+          return { sessionId, target: { deviceId: null, runId: deps.localRuntimeInstanceId(sessionId) } };
+        }
+        if (prepare && agentDevice) {
+          if (!deps.providerArchive) fail('UNSUPPORTED_CAPABILITY', '无法确认供应电脑上的 Worker 已停止。');
+          const snapshot = await deps.providerArchive(agentDevice, sessionId);
+          assertOwner?.();
+          if (!snapshot || typeof snapshot !== 'object' || !('sessionId' in snapshot) || snapshot.sessionId !== sessionId
+            || !('runId' in snapshot)) fail('PRECONDITION_FAILED', 'Worker provider run unavailable');
+          return { sessionId, target: parseOrcaArchiveTarget({ deviceId: agentDevice, runId: snapshot.runId }) };
+        }
+        if (target !== undefined && target.deviceId !== (agentDevice ?? null)) {
+          fail('WORKER_STATE_CHANGED', 'Worker provider changed');
+        }
+        for (const previous of lead.previousProviderDevices ?? []) {
+          if (previous === agentDevice) continue;
+          const receipt = await deps.previousProviderReceipt?.(previous, sessionId);
+          assertOwner?.();
+          if (!receipt || typeof receipt !== 'object' || !('sessionId' in receipt) || receipt.sessionId !== sessionId
+            || !('runId' in receipt) || typeof receipt.runId !== 'string' || !receipt.runId
+            || !(('runtimeClosed' in receipt && receipt.runtimeClosed === true) || ('startupEnded' in receipt && receipt.startupEnded === true))) {
+            fail('UNSUPPORTED_CAPABILITY', '先前供应电脑尚未确认此 Worker 已停止。');
+          }
         }
         if (!deps.closeRuntime) fail('UNSUPPORTED_CAPABILITY', 'Worker archive unavailable');
-        deps.onMutationStarted?.();
-        await deps.closeRuntime(sessionId);
+        if (agentDevice) {
+          if (!target?.deviceId || !deps.providerArchive) fail('UNSUPPORTED_CAPABILITY', '无法确认供应电脑上的 Worker 已停止。');
+          deps.onMutationStarted?.();
+          const receipt = await deps.providerArchive(agentDevice, sessionId, target.runId);
+          assertOwner?.();
+          if (!receipt || typeof receipt !== 'object' || !('sessionId' in receipt) || receipt.sessionId !== sessionId
+            || !('runId' in receipt) || receipt.runId !== target.runId || !('runtimeClosed' in receipt) || receipt.runtimeClosed !== true) {
+            fail('PRECONDITION_FAILED', 'Worker provider stop is unconfirmed');
+          }
+          await deps.closeRuntime(sessionId, target.runId);
+        } else {
+          if (target && target.runId !== deps.localRuntimeInstanceId?.(sessionId)) {
+            fail('WORKER_STATE_CHANGED', 'Worker runtime changed');
+          }
+          deps.onMutationStarted?.();
+          await deps.closeRuntime(sessionId);
+        }
         assertOwner?.();
-        await deps.writeRemoteLead(sessionId, { ...lead, releasedAt: deps.now(), runtimeClosed: true });
+        await deps.writeRemoteLead(sessionId, { ...lead, releasedAt: deps.now(), runtimeClosed: true },
+          session.rawRemoteLead === undefined ? undefined : { origin: session.rawRemoteLead, deviceId: session.agentDeviceId ?? null });
         return { runtimeClosed: true };
       });
     },

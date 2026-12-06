@@ -357,6 +357,19 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
   };
 }
 
+/** The first archive call discovers the target; only a matching confirmation may stop a remote run. */
+export type OrcaArchiveTarget = { deviceId: string; runId: string } | { deviceId: null; runId: string | null };
+
+export function parseOrcaArchiveTarget(value: unknown): OrcaArchiveTarget {
+  if (isRecord(value) && value.deviceId === null && (value.runId === null || isOrcaRemoteWorkerSessionId(value.runId))) {
+    return { deviceId: null, runId: value.runId };
+  }
+  if (!isRecord(value) || !isOrcaRemoteWorkerSessionId(value.deviceId) || !isOrcaRemoteWorkerSessionId(value.runId)) {
+    throw new Error('[INVALID_PARAMS] invalid Worker archive target');
+  }
+  return { deviceId: value.deviceId, runId: value.runId };
+}
+
 export function parseOrcaRemoteWorkerReleaseRequest(raw: unknown): OrcaRemoteWorkerReleaseRequest {
   if (!isRecord(raw) || !isOrcaRemoteWorkerSessionId(raw.sessionId)) {
     throw new Error('[INVALID_PARAMS] sessionId must be a safe id');

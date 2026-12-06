@@ -53,6 +53,18 @@
       "disconnect": "Qianfan-Kontingent trennen",
       "tokensLine": "{{remaining}} von {{total}} Token übrig"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "Premiumanfragen",
+      "chatRequests": "Chatanfragen",
+      "completions": "Vervollständigungen",
+      "used": "Verbraucht: {{value}} {{unit}}",
+      "remaining": "Verbleibend: {{value}} {{unit}}",
+      "shared": "Geteiltes Organisationskontingent",
+      "sharedExhausted": "Geteiltes Kontingent nicht verfügbar",
+      "unlimited": "Unbegrenzt"
+    },
     "bailianCodingConfirm": "Kontoverknüpfung bestätigen",
     "bailianCodingNote": "Bestätige, dass diese Verbindung den Coding Plan des angemeldeten Bailian-Kontos nutzt. Das Kontingent stammt aus dem für diese Sitzung verknüpften Konto.",
     "stepFunPlan": {

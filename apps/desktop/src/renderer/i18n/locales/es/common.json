@@ -53,6 +53,18 @@
       "disconnect": "Desconectar cuota de Qianfan",
       "tokensLine": "Quedan {{remaining}} de {{total}} tokens"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "solicitudes premium",
+      "chatRequests": "solicitudes de chat",
+      "completions": "autocompletados",
+      "used": "Usado: {{value}} {{unit}}",
+      "remaining": "Restante: {{value}} {{unit}}",
+      "shared": "Cuota compartida de la organización",
+      "sharedExhausted": "Cuota compartida no disponible",
+      "unlimited": "Ilimitado"
+    },
     "bailianCodingConfirm": "Confirmar vínculo de la cuenta",
     "bailianCodingNote": "Confirma que esta conexión usa el Coding Plan de la cuenta de Bailian en la que iniciaste sesión. La cuota procede de la cuenta vinculada durante esta sesión.",
     "stepFunPlan": {

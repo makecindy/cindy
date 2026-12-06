@@ -53,6 +53,18 @@
       "disconnect": "斷開千帆用量",
       "tokensLine": "餘 {{remaining}} / {{total}} Token"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "進階請求",
+      "chatRequests": "對談請求",
+      "completions": "程式碼補全",
+      "used": "已用 {{value}} {{unit}}",
+      "remaining": "餘 {{value}} {{unit}}",
+      "shared": "組織共享額度",
+      "sharedExhausted": "組織共享額度不可用",
+      "unlimited": "不限額度"
+    },
     "bailianCodingConfirm": "確認繫屬帳號",
     "bailianCodingNote": "請核所登百鍊帳號之 Coding Plan 為此連線所用。餘量取自此次啟用應用所繫帳號。",
     "stepFunPlan": {

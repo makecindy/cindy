@@ -53,6 +53,18 @@
       "disconnect": "千帆の使用枠を切断",
       "tokensLine": "残り {{remaining}} / {{total}} トークン"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "プレミアムリクエスト",
+      "chatRequests": "チャットリクエスト",
+      "completions": "コード補完",
+      "used": "使用済み {{value}} {{unit}}",
+      "remaining": "残り {{value}} {{unit}}",
+      "shared": "組織の共有クォータ",
+      "sharedExhausted": "組織の共有クォータを利用できません",
+      "unlimited": "無制限"
+    },
     "bailianCodingConfirm": "アカウントの紐付けを確認",
     "bailianCodingNote": "この接続で、ログインした Bailian アカウントの Coding Plan を使用していることを確認してください。クォータは、このセッションで紐付けたアカウントのものです。",
     "stepFunPlan": {
