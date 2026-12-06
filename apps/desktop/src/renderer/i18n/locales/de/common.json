@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "Kontoverknüpfung bestätigen",
+    "bailianCodingNote": "Bestätige, dass diese Verbindung den Coding Plan des angemeldeten Bailian-Kontos nutzt. Das Kontingent stammt aus dem für diese Sitzung verknüpften Konto.",
     "stepFunPlan": {
       "allowance": "Tarifkontingent",
       "resetsAt": "Zurücksetzung {{at}}",
@@ -110,6 +112,9 @@
       "invalid-response": "Der Anbieter hat unlesbare Guthabendaten zurückgegeben. Versuche es später erneut.",
       "throttled": "Das Guthaben wurde gerade aktualisiert. Versuche es etwas später erneut.",
       "unknown": "Cindy kann das Guthaben beim Anbieter nicht laden. Versuche es später erneut."
+    },
+    "commandCode": {
+      "creditsLine": "{{remaining}} / {{total}} Credits übrig"
     },
     "mimo": {
       "usage": "MiMo Token Plan-Nutzung anzeigen",
@@ -856,6 +861,10 @@
         "clear": "Alle anzeigen",
         "only": "Nur {{name}} anzeigen"
       },
+      "col": {
+        "unitPrice": "Mischpreis/MTok",
+        "unitPriceTooltip": "Nur Nutzung mit geschätztem Betrag: geschätzter Betrag ÷ Tokens (inkl. Cache-Lese- und -Schreibvorgänge), pro Million Tokens. Eine höhere Cache-Trefferquote senkt ihn meist."
+      },
       "byParty": {
         "title": "Nach Person",
         "col": {
@@ -1440,7 +1449,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Bei dieser SSH-Aufgabe lässt sich der Harness nicht wechseln. Wähle ein Modell im aktuellen Harness oder erstelle eine neue SSH-Aufgabe mit dem benötigten Harness.",
     "MODEL_SELECTION_UNAVAILABLE": "Das ausgewählte Modell ist bei seinem Anbieter nicht mehr verfügbar. Prüfe die Verbindung in den Einstellungen oder wähle ein anderes verfügbares Modell.",
     "MODEL_CATALOG_UNCONFIRMED": "Die Modellliste konnte nicht bestätigt werden. Das ausgewählte Modell wurde beibehalten. Aktualisiere die Modellliste und versuche es erneut.",
-    "HARNESS_SWITCH_NOT_READY": "Der Harness-Wechsel ist noch nicht bereit. Prüfe die Fehlerdetails und versuche es erneut, sobald der Harness bereit ist.",
+    "HARNESS_SWITCH_NOT_READY": "Der Harness-Wechsel ist noch nicht bereit. Versuche es gleich noch einmal.",
     "DEVICE_LINK_BUSY": "Der Remotecomputer ist ausgelastet. Versuche es in Kürze erneut.",
     "INVALID_PARAMS": "Ungültige Eingabe. Überprüfe sie und versuch es erneut.",
     "PRECONDITION_FAILED": "Diese Aktion ist im aktuellen Zustand nicht verfügbar. Versuch es erneut.",
@@ -1676,6 +1685,7 @@
     "routing": {
       "scopeMerged": "Anbieter",
       "scopeRoutes": "Smartes Routing",
+      "scopeAll": "Alle Modelle",
       "left": "{{name}} hat noch {{n}} %.",
       "unread": "{{name}} wurde noch nicht gelesen.",
       "expiring_one": "{{count}} Kontingent füllt sich bald wieder auf – jetzt frei nutzen",
@@ -1692,6 +1702,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "Nicht lesbar",
       "a11y": "{{name}}, noch {{n}} %, {{detail}}"
+    },
+    "verdict": {
+      "none": "Alles ist aufgebraucht",
+      "unread": "Kontingent noch nicht abgerufen",
+      "empty": "Noch nichts mit Kontingent vorhanden",
+      "low": "{{n}} Konten gehen zur Neige",
+      "usedOne": "{{name}} ist aufgebraucht",
+      "usedMany": "{{n}} Konten sind aufgebraucht",
+      "fineOne": "{{name}} hat genug übrig",
+      "fineBoth": "Beide Konten haben genug übrig",
+      "fineAll": "Alle {{n}} Konten haben genug übrig",
+      "count": "{{n}} Konten"
+    },
+    "pool": {
+      "lowAll": "Alle gehen zur Neige",
+      "low": "{{n}} gehen zur Neige",
+      "usedAll": "Alle aufgebraucht",
+      "used": "{{n}} aufgebraucht",
+      "nextReset": "erste Zurücksetzung"
     },
     "alert": {
       "none": "Alles ist aufgebraucht",
@@ -11667,6 +11696,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "Der Anmeldedienst ist vorübergehend nicht verfügbar.",
       "AUTH_REQUEST_FAILED": "Die Anmeldeanfrage ist fehlgeschlagen. Versuche es erneut.",
       "CREDENTIAL_STORE_UNAVAILABLE": "Der Anmeldespeicher ist nicht verfügbar. Lösungen anzeigen.",
+      "SUBAGENT_BOUNDARY_BLOCKED": "Status der Hintergrund-Unteraufgabe konnte nicht bestätigt werden. Lösungen anzeigen.",
       "BROWSER_OPEN_FAILED": "Der Browser konnte nicht geöffnet werden. Versuche es erneut.",
       "BROWSER_OPEN_TIMEOUT": "Der Browser wurde nicht rechtzeitig gestartet. Versuche es erneut.",
       "NETWORK_ERROR": "Die Verbindung konnte nicht hergestellt werden. Prüfe deine Netzwerkverbindung und versuche es erneut.",
@@ -11700,6 +11730,17 @@
       "intro": "Der Anmeldedienst begrenzt vorübergehend die Anfragen. Dies ist unabhängig von einem lokalen Fehler beim Speichern der Zugangsdaten.",
       "guidance": "Warte, bevor du einen weiteren Code anforderst. Ein Neustart, eine Neuinstallation oder ein Netzwerkwechsel garantiert nicht, dass die Begrenzung aufgehoben wird.",
       "support": "Wenn das Problem nach dem Warten weiterhin besteht, sende die Protokolle vertraulich an feedback@cindy.app und gib dein Betriebssystem, die Cindy-Version, den Fehlerzeitpunkt und den unten stehenden Code an. Veröffentliche die Protokolle nicht."
+    },
+    "subagentBoundary": {
+      "title": "Hintergrund-Unteraufgabe prüfen",
+      "subtitle": "Cindy hat den Kontowechsel pausiert, da möglicherweise noch eine Unteraufgabe läuft oder ihre Statusdatei beschädigt ist.",
+      "intro": "Zum Schutz deiner Daten und Zugangsdaten prüft Cindy vor dem Anmelden oder Wechsel in den lokalen Modus, dass lokale Hintergrund-Unteraufgaben beendet sind.",
+      "stepRetry": "Warte kurz, bis aktive Hintergrund-Unteraufgaben abgeschlossen sind, oder starte Cindy neu und versuche es erneut.",
+      "stepBackup": "Wenn dies nach einem Absturz oder Stromausfall auftrat, öffne den Unteraufgaben-Ordner, sichere beschädigte Ausführungsordner an einem anderen Ort und verschiebe sie heraus.",
+      "stepSupport": "Falls das Problem bestehen bleibt, sende die Protokolle privat mit Betriebssystem, Cindy-Version, Zeitpunkt und dem Code unten an feedback@cindy.app.",
+      "preserveData": "Lösche keine Ordner ohne vorherige Sicherung. Deine Aufgaben und Verläufe bleiben erhalten.",
+      "openDir": "Unteraufgaben-Ordner öffnen",
+      "openDirFailed": "Der Ordner für Hintergrund-Unteraufgaben konnte nicht geöffnet werden."
     },
     "signup": {
       "title": "Noch kein Cindy-Konto",
@@ -13573,7 +13614,7 @@
       },
       "migrationPending": "Ein Teil des bisherigen Verlaufs wird noch hochgeladen. Der Upload wird automatisch erneut versucht; dieser Chat bleibt verfügbar.",
       "memberSeparator": ", ",
-      "ownerOf": "Besitzer von {{name}}",
+      "ownerOf": "Mit {{name}}",
       "elapsed": {
         "seconds": "{{count}} Sek.",
         "minutes": "{{count}} Min.",
@@ -16904,6 +16945,7 @@
       "regionAria": "Warteschlange ausstehender Nachrichten",
       "listAria": "Nachrichten in der Warteschlange",
       "pausedFooter": "Aufgabe gestoppt, Warteschlange pausiert",
+      "executionPausedFooter": "Aufgabe pausiert, Warteschlange pausiert",
       "steerUnsupportedNotice": "Diese Engine unterstützt kein Einbringen. Nachrichten in der Warteschlange werden nach der aktuellen Runde gesendet.",
       "resumeAction": "Senden fortsetzen",
       "resumeAria": "Nachrichten aus der Warteschlange weiter senden",
@@ -18274,6 +18316,7 @@
         "searched": "Durchsucht",
         "fetched": "Abgerufen",
         "used": "Verwendet",
+        "waited": "Gewartet",
         "listed": "Aufgelistet",
         "inspect": "Inhalt prüfen",
         "inspectRepository": "Repository prüfen",
@@ -20250,6 +20293,10 @@
           "install": {
             "hint": "Klicken, um GitHub zu verbinden",
             "aria": "Status von PR #{{number}} nicht verfügbar: GitHub verbinden"
+          },
+          "refresh": {
+            "hint": "Klicken, um die GitHub-Organisationsautorisierung zu aktualisieren",
+            "aria": "PR #{{number}} erfordert SAML-SSO-Autorisierung: GitHub-Autorisierung aktualisieren"
           }
         },
         "setup": {
@@ -20258,7 +20305,7 @@
           "cancel": "Abbrechen",
           "retry": "Erneut versuchen",
           "done": "Fertig",
-          "openBrowser": "GitHub zur Autorisierung öffnen",
+          "openBrowser": "Code kopieren und GitHub öffnen",
           "deviceCode": "Gerätecode",
           "copyCode": "Code kopieren",
           "copied": "Kopiert",
@@ -20307,6 +20354,11 @@
             },
             "error": {
               "title": "Verbindung nicht abgeschlossen"
+            },
+            "refresh": {
+              "title": "GitHub-Autorisierung aktualisieren",
+              "description": "GitHub CLI neu autorisieren, um SAML-SSO-Organisationszugriff oder Berechtigungen zu aktualisieren; die bestehende Git-Konfiguration bleibt erhalten.",
+              "descriptionOrg": "GitHub CLI für {{org}} (SAML SSO) neu autorisieren; die bestehende Git-Konfiguration bleibt erhalten."
             }
           },
           "errors": {
@@ -20388,7 +20440,10 @@
             "cliDescription": "Die lokale Anmeldung bleibt nutzbar. Persönliche Benachrichtigungen und andere von GitHub Apps nicht unterstützte Funktionen benötigen sie weiterhin.",
             "disconnect": "GitHub App trennen",
             "repositories": "Beobachtete Repositorys: {{count}}"
-          }
+          },
+          "refresh": "Autorisierung aktualisieren",
+          "ssoHint": "Klicke bei Organisationen mit SAML SSO auf der GitHub-Autorisierungsseite auch auf Authorize neben der Organisation.",
+          "ssoHintOrg": "Klicke auf der GitHub-Autorisierungsseite auf Authorize neben {{org}} (SAML SSO) und bestätige dann GitHub CLI."
         },
         "unresolved": "Ungelöste Review-Threads: {{count}}",
         "checksFailed": "Fehlgeschlagene Prüfungen: {{count}}",
@@ -20396,6 +20451,16 @@
         "unresolvedLabel": "Ungelöste Review-Threads",
         "checks": "Prüfungen",
         "following": "Wird verfolgt",
+        "comments": "Kommentare",
+        "unresolvedCount": "{{count}} ungeklärt",
+        "approvals": "Freigaben",
+        "running": "Läuft",
+        "queued": "In der Warteschlange",
+        "review": {
+          "approved": "Genehmigt",
+          "changesRequested": "Änderungen angefordert",
+          "reviewRequired": "Review erforderlich"
+        },
         "checksTotal": "Insgesamt {{count}}",
         "failed": "Fehlgeschlagen",
         "passed": "Bestanden",
@@ -20437,7 +20502,8 @@
           "notFound": "MR nicht gefunden oder für das aktuelle Konto nicht sichtbar"
         },
         "merge": "Zusammenführung",
-        "conflicts": "Konflikte"
+        "conflicts": "Konflikte",
+        "ghSsoRequired": "Diese Organisation erzwingt GitHub SAML SSO; der PR-Status ist erst nach der Autorisierung verfügbar"
       }
     },
     "schedule": {
@@ -21069,7 +21135,10 @@
         "finishSendToFeishu": "Ergebnis an FeishuBot senden",
         "finishSendToWecomGroup": "Ergebnis an WeCom-Gruppe senden",
         "configWecomGroup": "WeCom-Gruppenbenachrichtigungen konfigurieren",
-        "configFeishu": "FeishuBot konfigurieren"
+        "configFeishu": "FeishuBot konfigurieren",
+        "finishSendToGroup": "An Cindy-Gruppe senden",
+        "groupPickerPlaceholder": "Gruppe auswählen",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "Ausführungssitzung",
@@ -21706,6 +21775,26 @@
       "singlePrompt": "Untersuche diese blockierte Automatisierung, ermittle die Ursache und verfügbare Lösungen:\n\nAutomatisierung: {{name}}\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder die Automatisierung neu startest.",
       "multiPrompt_one": "Untersuche diese blockierte Automatisierung, ermittle die Ursache und verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder die Automatisierung neu startest.",
       "multiPrompt_other": "Untersuche diese {{count}} blockierten Automatisierungen, fasse gemeinsame sowie einzelne Ursachen zusammen und ermittle verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder sie neu startest."
+    },
+    "groupConfirm": "Künftige Ergebnisse an {{name}} senden",
+    "groupUnavailable": "Die Ergebnisse bleiben auf diesem Computer. Prüfe die Gruppenverbindung und den Mitgliederzugriff.",
+    "groupConfirmChanged": "Die Automatisierung oder ihre Gruppenverknüpfung wurde geändert. Öffne die Details erneut, um sie zu bestätigen.",
+    "groupDeliveryBadge": "Sendet als {{sender}} an {{name}}",
+    "groupDelivery": {
+      "SILENT": "Stiller Lauf, nicht an die Gruppe gesendet",
+      "boundGroup": "die mit {{name}} verknüpfte Cindy-Gruppe",
+      "sent": "An Cindy-Gruppe gesendet",
+      "failed": "Nicht an Cindy-Gruppe gesendet. {{reason}}",
+      "unknown": "Zustellung unbekannt. Prüfe die Gruppe.",
+      "CONFIRM": "Nicht freigegeben oder Gruppenverknüpfung geändert. Bestätige den Versand in den Details.",
+      "CONNECTION": "Die Verbindung zur Cindy-Gruppe ist nicht verfügbar.",
+      "GROUP_UNAVAILABLE": "Die Zielgruppe ist archiviert, aufgelöst oder nicht verfügbar.",
+      "NOT_GROUP_MEMBER": "Der ausgewählte Freund ist nicht Mitglied dieser Gruppe.",
+      "ASSISTANT_DISABLED": "@Cindy ist in dieser Gruppe deaktiviert.",
+      "BOT_UNAVAILABLE": "Der ausgewählte Freund kann von diesem Computer aus nicht senden.",
+      "RATE_LIMITED": "Zu viele Nachrichten in kurzer Zeit.",
+      "UNKNOWN": "Die Zustellung konnte nicht bestätigt werden.",
+      "FAILED": "Der Gruppendienst hat die Nachricht abgelehnt."
     }
   },
   "issueTracker": {
@@ -25033,6 +25122,10 @@
     "autoMessage": "„{{name}}“ die automatische Genehmigung erlauben?",
     "autoDetail": "Cindy prüft Aktionen des Koordinators und der Worker automatisch. Aktionen, die eine Bestätigung erfordern oder abgelehnt werden, pausieren weiterhin. Das ist kein Vollzugriff. Die Auswahl wird in den KI-Einstellungen des Plugins gespeichert, ohne globale Berechtigungen für andere Aufgaben zu ändern.",
     "autoTaskDetail": "Cindy prüft Aktionen des Koordinators und der Worker automatisch. Aktionen, die eine Bestätigung erfordern oder abgelehnt werden, pausieren weiterhin. Das ist kein Vollzugriff. Nur die Berechtigung dieser Sitzung ändert sich; die Plugin-Standardeinstellungen bleiben unverändert.",
+    "fullTitle": "Vollzugriff aktivieren",
+    "fullMessage": "„{{name}}“ mit Vollzugriff ausführen?",
+    "fullDetail": "Befehle, Dateiänderungen außerhalb des Arbeitsbereichs und Netzwerkzugriffe von Koordinator und Workern werden nicht mehr zur Genehmigung vorgelegt. Integrierte Hochrisiko-Vorgänge erfordern weiterhin eine Bestätigung. Nur aktivieren, wenn du diesem Plugin vertraust. Die Auswahl wird in den KI-Einstellungen des Plugins gespeichert, ohne globale Berechtigungen für andere Aufgaben zu ändern.",
+    "fullTaskDetail": "Befehle, Dateiänderungen außerhalb des Arbeitsbereichs und Netzwerkzugriffe von Koordinator und Workern werden nicht mehr zur Genehmigung vorgelegt. Integrierte Hochrisiko-Vorgänge erfordern weiterhin eine Bestätigung. Nur aktivieren, wenn du diesem Plugin vertraust. Nur die Berechtigung dieser Sitzung ändert sich; die Plugin-Standards bleiben unverändert.",
     "title": "Der KI dieses Plugins erlauben, Dateien zu bearbeiten?",
     "message": "Der KI in „{{name}}“ erlauben, Dateien zu bearbeiten und fortzufahren?",
     "detail": "Damit wird die KI-Berechtigung des Plugins auch für künftige Aufgaben auf „Bearbeitungen erlauben“ gesetzt. Ein separates Arbeitsverzeichnis ist keine System-Sandbox; Befehle unterliegen weiterhin den Berechtigungsprüfungen von Cindy. Du kannst in den KI-Einstellungen des Plugins wieder auf schreibgeschützt umstellen.",
@@ -25881,6 +25974,7 @@
     "refresh": "Kontingent aktualisieren"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "Abonnementkonten können in diesem Fenster nicht verwaltet werden.",
     "pluginLoginTimeout": "Die Anmeldung hat zu lange gedauert. Melde dich erneut an.",
     "pluginLoginBusy": "Eine Anmeldung läuft bereits. Warte, bis sie abgeschlossen ist.",
     "pluginLoginUnsupported": "Das Plugin unterstützt diese Anmeldemethode nicht.",
@@ -25981,6 +26075,7 @@
     "ready": "Verbunden",
     "signedOut": "Anmeldung erforderlich",
     "unavailable": "Status nicht verfügbar",
+    "statusUnconfirmed": "Status unbestätigt",
     "limited": "Kontingent ausgeschöpft",
     "remove": "Konto entfernen",
     "removeTitle": "{{name}} entfernen?",
@@ -26105,6 +26200,10 @@
       "deviceTitle": "Smartes Routing · {{device}}",
       "switched": "„{{name}}“ hat diese Aufgabe auf {{model}} umgestellt",
       "switchUnavailable": "„{{name}}“ hat gerade keine Quelle, die diese Aufgabe nutzen kann. Das Modell wurde nicht geändert.",
+      "switchUnavailableWhy": "„{{name}}“ hat gerade keine Quelle, die diese Aufgabe nutzen kann. Das Modell wurde nicht geändert. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "Wechsel zu „{{name}}“ nicht möglich: {{reason}}",
+      "taskGone": "Diese Aufgabe wurde nicht gefunden. Sie wurde möglicherweise gelöscht oder archiviert.",
       "selectedRouteUnavailable": "Die ausgewählte Route hat derzeit keine verfügbaren Quellen. Die Nachricht wurde nicht gesendet.",
       "chooseUnavailable": "„{{name}}“ hat gerade keine nutzbare Quelle und wurde nicht ausgewählt.",
       "mergedLabel_one": "{{name}} · Route ({{count}} Quelle)",

@@ -15,6 +15,7 @@ export default {
     'Real browser sign-in, credentials, native CLI processes or transport; fixture supplies account metadata only',
   cases: {
     'plugin-engine-retry': { about: 'An identity-only plugin remains unavailable on the first retry and recovers on the second' },
+    'plugin-engine-read-only': { about: 'A cached plugin account with unconfirmed status and no active retry' },
     'existing-login': { about: 'Add-account split action and a verified login on the executing computer' },
     'existing-login-narrow': { about: 'Review an existing login at phone width', viewport: { width: 320, height: 650 } },
     'official-plan-name': { about: 'The account row displays official Ultra while its machine plan remains pro' },
@@ -63,6 +64,12 @@ export default {
       return;
     }
     await page.getByTestId('subscription-accounts').waitFor();
+    if (ui.case === 'plugin-engine-read-only') {
+      const row = page.getByTestId('subscription-account');
+      await row.getByText(await ui.t('subscriptionAccounts.statusUnconfirmed'), { exact: true }).waitFor();
+      assert.equal(await row.getByRole('button', { name: await ui.t('commonUi.retry') }).count(), 0);
+      return;
+    }
     if (ui.case === 'reorder') {
       // 2026-11-28 user decision: several accounts open by default and are ordered right here, by a drag handle on
       // each row. Failing input: the accounts stay folded, a row has no handle, or dragging does not reorder.

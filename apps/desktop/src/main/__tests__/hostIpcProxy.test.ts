@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({ fromWebContents: vi.fn() }));
 vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: mocks.fromWebContents } }));
 
 import {
-  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_TIMEOUT_MS, findHostIpcEntry, hostIpcFingerprint, type HostIpcEntry,
+  HOST_IPC_CONTRACT_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_TIMEOUT_MS, findHostIpcEntry, hostIpcFingerprint, type HostIpcEntry,
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcOwnerView } from '../host-ipc-proxy';
@@ -181,6 +181,23 @@ describe('host IPC proxy', () => {
       args: [{ cleared: null, value: 'x' }],
       owner: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
     });
+  });
+
+  it('negotiates group delivery before sending a schedule write and never drops the field on an old Host', async () => {
+    const legacy = findHostIpcEntry('maker:schedule:update')!;
+    const extended = findHostIpcEntry('maker:schedule:update:v2')!;
+    const args = ['saved', { groupDelivery: null }];
+    const old = fakeHost();
+    old.host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    await expect(old.proxy().invoke(legacy, args)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(old.host.ipc).toHaveLength(0);
+
+    const current = fakeHost();
+    current.host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    current.host.offered.set(extended.channel, hostIpcFingerprint(extended));
+    await current.proxy().invoke(legacy, args);
+    expect(current.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(extended));
+    expect(current.host.ipc[0]?.body.args).toEqual(args);
   });
 
   it('sends the real edit form as clear keys on update and drops them on create', async () => {

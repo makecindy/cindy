@@ -39,13 +39,13 @@ import { createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import { detectHostWorktreeForRead, type HostBranchSyncReadOptions } from '../agent/worktree-lifecycle.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
-import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 import type { BranchSyncRequest, BranchSyncStatus } from '../../../desktop/src/shared/worktreeBranchSync.js';
 import { branchSyncFailureMessage, parseBranchSyncRequest } from '../../../desktop/src/main/worktree/branchSyncHandlers.js';
 import {
   readOwnerWorktreeScope,
   resolveOwnedDirectory,
   scopeAuthorizesDirectory,
+  type HostWorktreeMeta,
   type OwnerStampLike,
 } from '../agent/worktree-read-scope.js';
 
@@ -55,8 +55,8 @@ export interface GitWorktreeLifecycleReads {
     sessionId: string,
     owner: OwnerStampLike,
     client?: CurrentDbClientSnapshot | null,
-  ): Promise<WorktreeMeta | null>;
-  listAll(owner: OwnerStampLike, client?: CurrentDbClientSnapshot | null): Promise<WorktreeMeta[]>;
+  ): Promise<HostWorktreeMeta | null>;
+  listAll(owner: OwnerStampLike, client?: CurrentDbClientSnapshot | null): Promise<HostWorktreeMeta[]>;
   branchSyncStatus(request: BranchSyncRequest, options: HostBranchSyncReadOptions): Promise<BranchSyncStatus>;
 }
 
@@ -119,7 +119,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional',
       multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
       ownerStamp: 'optional',
-    } satisfies ResultFields<WorktreeMeta>,
+    } satisfies ResultFields<HostWorktreeMeta>,
     'result.pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
     'result.ownerStamp': { dataOwnerId: 'required' },
   },
@@ -130,7 +130,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional',
       multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
       ownerStamp: 'optional',
-    } satisfies ResultFields<WorktreeMeta>,
+    } satisfies ResultFields<HostWorktreeMeta>,
     'result[].pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
     'result[].ownerStamp': { dataOwnerId: 'required' },
   },

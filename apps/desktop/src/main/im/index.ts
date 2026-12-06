@@ -374,7 +374,7 @@ export function startImOrchestrators(): void {
 
   // 把设置页那份个人 bot 移给伙伴: 停 = 与登出同一个 dispose(静默、凭证保留),
   // 恢复 = init(按安全存储里的凭证重连); 凭证删掉之后再 init / clearCredentials 让设置页
-  // 随各渠道的状态广播回到「未配置」。Telegram / Discord 不走 disconnect: 它会给主人发
+  // 随各渠道的状态广播回到「未配置」。Telegram / Discord 不走 disconnect: 它会给用户发
   // 「已断开」并删命令菜单, 而同一个 bot 已经由伙伴接着用。
   configureBotImPersonalAdoption({
     isReady: () => connectionLifecycle.isStarted(),

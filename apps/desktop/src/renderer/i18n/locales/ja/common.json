@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "アカウントの紐付けを確認",
+    "bailianCodingNote": "この接続で、ログインした Bailian アカウントの Coding Plan を使用していることを確認してください。クォータは、このセッションで紐付けたアカウントのものです。",
     "stepFunPlan": {
       "allowance": "プランの利用枠",
       "resetsAt": "リセット時刻 {{at}}",
@@ -110,6 +112,9 @@
       "invalid-response": "プロバイダーが認識できない残高データを返しました。後でもう一度お試しください。",
       "throttled": "残高は更新されたばかりです。少し待ってから再試行してください。",
       "unknown": "プロバイダーの残高を読み込めませんでした。後でもう一度お試しください。"
+    },
+    "commandCode": {
+      "creditsLine": "残り {{remaining}} / {{total}} credits"
     },
     "mimo": {
       "usage": "MiMo Token Plan の使用量を表示",
@@ -851,6 +856,10 @@
         "clear": "すべて表示",
         "only": "{{name}} だけ表示"
       },
+      "col": {
+        "unitPrice": "平均単価/MTok",
+        "unitPriceTooltip": "推定金額があるご利用のみ：推定金額 ÷ トークン（キャッシュの読み取り・書き込みを含む）、100 万トークンあたり。キャッシュヒット率が高いほど通常は下がります。"
+      },
       "byParty": {
         "title": "利用者別",
         "col": {
@@ -1427,7 +1436,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "この SSH タスクでは Harness を切り替えられません。現在の Harness のモデルを選ぶか、必要な Harness で新しい SSH タスクを作成してください。",
     "MODEL_SELECTION_UNAVAILABLE": "選択したモデルは、そのプロバイダーで利用できなくなりました。設定で接続を確認するか、利用可能なモデルを選び直してください。",
     "MODEL_CATALOG_UNCONFIRMED": "モデル一覧を確認できませんでした。選択したモデルは保持されています。モデル一覧を更新して再試行してください。",
-    "HARNESS_SWITCH_NOT_READY": "Harness の切り替えが完了していません。エラーの詳細を確認し、Harness の準備ができてから再試行してください。",
+    "HARNESS_SWITCH_NOT_READY": "Harness の切り替えがまだ完了していません。少し待ってから再試行してください。",
     "DEVICE_LINK_BUSY": "接続先のコンピュータが混み合っています。しばらくしてから再試行してください。",
     "INVALID_PARAMS": "入力内容が無効です。確認して再試行してください。",
     "PRECONDITION_FAILED": "現在の状態ではこの操作を実行できません。しばらくしてから再試行してください。",
@@ -1657,6 +1666,7 @@
     "routing": {
       "scopeMerged": "プロバイダー",
       "scopeRoutes": "スマートルーティング",
+      "scopeAll": "すべてのモデル",
       "left": "{{name}} は残り {{n}}% です。",
       "unread": "{{name}} はまだ取得できていません。",
       "expiring_other": "{{count}} 件の枠がまもなく満タンに戻ります。思いきり使えます",
@@ -1668,6 +1678,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "未取得",
       "a11y": "{{name}}、残り {{n}}%、{{detail}}"
+    },
+    "verdict": {
+      "none": "すべて使い切りました",
+      "unread": "残りをまだ取得できていません",
+      "empty": "残りを表示できるアカウントがまだありません",
+      "low": "{{n}} 件のアカウントがまもなく上限",
+      "usedOne": "{{name}} は使い切りました",
+      "usedMany": "{{n}} 件のアカウントを使い切りました",
+      "fineOne": "{{name}} は余裕があります",
+      "fineBoth": "どちらのアカウントも余裕があります",
+      "fineAll": "{{n}} 件すべてのアカウントに余裕があります",
+      "count": "{{n}} アカウント"
+    },
+    "pool": {
+      "lowAll": "すべてまもなく上限",
+      "low": "{{n}} 件がまもなく上限",
+      "usedAll": "すべて使い切り",
+      "used": "{{n}} 件使い切り",
+      "nextReset": "最初のリセット"
     },
     "alert": {
       "none": "すべて使い切りました",
@@ -11604,6 +11633,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "ログインサービスは一時的に利用できません。",
       "AUTH_REQUEST_FAILED": "ログインリクエストに失敗しました。再試行してください。",
       "CREDENTIAL_STORE_UNAVAILABLE": "ログイン情報を読み書きできません。解決方法をご確認ください。",
+      "SUBAGENT_BOUNDARY_BLOCKED": "バックグラウンドサブタスクの状態を確認できません。解決方法をご確認ください。",
       "BROWSER_OPEN_FAILED": "ブラウザを開けませんでした。再試行してください。",
       "BROWSER_OPEN_TIMEOUT": "ブラウザの起動がタイムアウトしました。再試行してください。",
       "NETWORK_ERROR": "接続できませんでした。ネットワークを確認して再試行してください。",
@@ -11637,6 +11667,17 @@
       "intro": "ログインサービスがリクエストを一時的に制限しています。パソコンの認証情報ストレージの問題とは異なります。",
       "guidance": "しばらく待ってから認証コードを取得してください。再起動、再インストール、ネットワークの変更で制限が解除されるとは限りません。",
       "support": "待ってもログインできない場合は、OS、Cindy のバージョン、発生時刻、下のエラーコードとログを feedback@cindy.app に非公開で送ってください。ログを公開しないでください。"
+    },
+    "subagentBoundary": {
+      "title": "バックグラウンドサブタスクの確認が必要です",
+      "subtitle": "実行中のサブタスクが残っているか状態ファイルが破損しているため、アカウント切り替えを一時停止しました。",
+      "intro": "データと認証情報を保護するため、Cindy はサインインやローカルモード切り替え前にローカルのバックグラウンドサブタスクが停止していることを確認します。",
+      "stepRetry": "実行中のサブタスクが終わるまで少し待つか、Cindy を再起動してもう一度お試しください。",
+      "stepBackup": "PC のクラッシュや電源断の後に発生した場合は、下のボタンからサブタスクフォルダを開き、破損した実行フォルダを別の場所へバックアップしてから移動して再試行してください。",
+      "stepSupport": "解消しない場合は、OS、Cindy のバージョン、発生時刻、下記のエラーコードを添えてログを feedback@cindy.app へ非公開でお送りください。",
+      "preserveData": "バックアップ前にフォルダを削除しないでください。タスク履歴はローカルに保持されます。",
+      "openDir": "サブタスクフォルダを開く",
+      "openDirFailed": "バックグラウンドサブタスクフォルダを開けませんでした。"
     },
     "signup": {
       "title": "Cindy アカウントがありません",
@@ -13504,7 +13545,7 @@
       },
       "migrationPending": "過去の履歴の一部をアップロード中です。自動的に再試行します。このチャットは引き続き利用できます。",
       "memberSeparator": "、",
-      "ownerOf": "{{name}} のオーナー",
+      "ownerOf": "{{name}} と参加",
       "elapsed": {
         "seconds": "{{count}} 秒",
         "minutes": "{{count}} 分",
@@ -16826,6 +16867,7 @@
       "regionAria": "送信待ちメッセージのキュー",
       "listAria": "キュー内のメッセージ",
       "pausedFooter": "タスク停止、キューは一時停止中",
+      "executionPausedFooter": "タスク一時停止、キューも一時停止中",
       "steerUnsupportedNotice": "このエンジンは割り込みに対応していません。キュー内のメッセージは現在のターンが終わってから送信されます。",
       "resumeAction": "送信を続ける",
       "resumeAria": "キューの送信を続ける",
@@ -18217,6 +18259,7 @@
         "searched": "検索",
         "fetched": "取得",
         "used": "使用",
+        "waited": "待機",
         "listed": "一覧表示",
         "inspect": "内容を確認",
         "inspectRepository": "リポジトリを確認",
@@ -20122,6 +20165,10 @@
           "install": {
             "hint": "クリックして GitHub に接続",
             "aria": "PR #{{number}} の状態を取得できません：GitHub に接続"
+          },
+          "refresh": {
+            "hint": "クリックして GitHub の組織認可を更新",
+            "aria": "PR #{{number}} には SAML SSO 認可が必要です: GitHub の認可を更新"
           }
         },
         "setup": {
@@ -20130,7 +20177,7 @@
           "cancel": "キャンセル",
           "retry": "再試行",
           "done": "完了",
-          "openBrowser": "GitHub を開いて認可",
+          "openBrowser": "コードをコピーして GitHub を開く",
           "deviceCode": "ワンタイムデバイスコード",
           "copyCode": "コードをコピー",
           "copied": "コピーしました",
@@ -20179,6 +20226,11 @@
             },
             "error": {
               "title": "接続が完了していません"
+            },
+            "refresh": {
+              "title": "GitHub の認可を更新",
+              "description": "既存の Git 設定を保ったまま GitHub CLI を再認可し、SAML SSO 組織アクセスや権限を更新します。",
+              "descriptionOrg": "既存の Git 設定を保ったまま、{{org}}（SAML SSO）向けに GitHub CLI を再認可します。"
             }
           },
           "errors": {
@@ -20260,7 +20312,10 @@
             "cliDescription": "既存のログインを引き続き使えます。個人通知など GitHub App 非対応の機能には、この方法が必要です。",
             "disconnect": "GitHub App の接続を解除",
             "repositories": "通知を受け取るリポジトリ：{{count}}"
-          }
+          },
+          "refresh": "認可を更新",
+          "ssoHint": "SAML SSO が必須の組織にアクセスする場合は、GitHub の認可画面でその組織の横にある Authorize もクリックしてください。",
+          "ssoHintOrg": "GitHub の認可画面で {{org}} の横にある Authorize をクリックしてから GitHub CLI を承認してください。"
         },
         "unresolved": "未解決のレビューコメント: {{count}} 件",
         "checksFailed": "失敗したチェック: {{count}} 件",
@@ -20268,6 +20323,16 @@
         "unresolvedLabel": "未解決のレビューコメント",
         "checks": "チェック",
         "following": "フォロー中",
+        "comments": "コメント",
+        "unresolvedCount": "未解決 {{count}} 件",
+        "approvals": "レビュー",
+        "running": "実行中",
+        "queued": "待機中",
+        "review": {
+          "approved": "承認済み",
+          "changesRequested": "変更をリクエスト",
+          "reviewRequired": "レビューが必要"
+        },
         "checksTotal": "全 {{count}} 件",
         "failed": "失敗",
         "passed": "成功",
@@ -20309,7 +20374,8 @@
           "notFound": "MR が存在しないか、現在のアカウントでは閲覧できません"
         },
         "merge": "マージ",
-        "conflicts": "コンフリクトあり"
+        "conflicts": "コンフリクトあり",
+        "ghSsoRequired": "この組織は GitHub SAML SSO を必須としているため、認可されるまで PR の状態を表示できません"
       }
     },
     "schedule": {
@@ -20941,7 +21007,10 @@
         "finishSendToFeishu": "完了時に Feishu Bot に送信",
         "finishSendToWecomGroup": "完了時に WeCom グループへ送信",
         "configWecomGroup": "WeCom グループ通知を設定",
-        "configFeishu": "Feishu Bot を設定"
+        "configFeishu": "Feishu Bot を設定",
+        "finishSendToGroup": "グループに送信",
+        "groupPickerPlaceholder": "グループを選択",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "実行セッション",
@@ -21577,6 +21646,26 @@
     "aiResolve": {
       "singlePrompt": "次の停止している自動化を調査し、根本原因と利用可能な解決策を特定してください。\n\n自動化: {{name}}\n{{details}}\n\nまず利用可能な自動化・サブスクリプション利用量・プロバイダー・ログのツールで現状と代替案を確認してください。設定変更・モデル切替・再実行は行わず、原因と推奨案を簡潔な選択肢で提示し、私が確認してから実行してください。",
       "multiPrompt_other": "次の {{count}} 件の停止している自動化を調査し、共通原因と個別の状態、利用可能な解決策をまとめてください。\n\n{{details}}\n\nまず利用可能な自動化・サブスクリプション利用量・プロバイダー・ログのツールで現状と代替案を確認してください。設定変更・モデル切替・再実行は行わず、原因と推奨案を簡潔な選択肢で提示し、私が確認してから実行してください。"
+    },
+    "groupConfirm": "確認して今後の結果をグループ「{{name}}」へ送信",
+    "groupUnavailable": "結果はこの端末に保存されました。グループ接続とメンバー権限を確認してください。",
+    "groupConfirmChanged": "スケジュールまたはグループ設定が変更されました。詳細を開き直して確認してください。",
+    "groupDeliveryBadge": "グループ「{{name}}」へ送信 · {{sender}}",
+    "groupDelivery": {
+      "SILENT": "サイレント実行のためグループ未送信",
+      "boundGroup": "{{name}}に紐づくグループ",
+      "sent": "グループに送信しました",
+      "failed": "グループへの送信に失敗しました。{{reason}}",
+      "unknown": "グループへの送信状態が不明です。グループを確認してください。",
+      "CONFIRM": "未承認、またはスケジュール/グループ設定が変更されました。詳細で確認してください。",
+      "CONNECTION": "グループサービスに接続できません。",
+      "GROUP_UNAVAILABLE": "対象グループはアーカイブ・解散済みか利用できません。",
+      "NOT_GROUP_MEMBER": "選択した仲間はこのグループのメンバーではありません。",
+      "ASSISTANT_DISABLED": "このグループでは @Cindy が無効です。",
+      "BOT_UNAVAILABLE": "この端末からは選択した仲間として投稿できません。",
+      "RATE_LIMITED": "送信頻度が高すぎます。",
+      "UNKNOWN": "送信完了を確認できませんでした。",
+      "FAILED": "グループサービスが送信を拒否しました。"
     }
   },
   "issueTracker": {
@@ -24896,7 +24985,11 @@
     "autoTitle": "Auto 自動承認を有効化",
     "autoMessage": "「{{name}}」で Auto 自動承認を使用しますか？",
     "autoDetail": "主タスクと Worker の操作を Cindy が自動審査します。確認が必要な操作や拒否された操作は停止します。完全アクセスではありません。この選択はプラグインの AI 設定に保存され、他のタスクの全体権限は変更しません。",
-    "autoTaskDetail": "主タスクと Worker の操作を Cindy が自動審査します。確認が必要な操作や拒否された操作は停止します。完全アクセスではありません。現在のセッションの権限のみを変更し、プラグインの既定設定は変更しません。"
+    "autoTaskDetail": "主タスクと Worker の操作を Cindy が自動審査します。確認が必要な操作や拒否された操作は停止します。完全アクセスではありません。現在のセッションの権限のみを変更し、プラグインの既定設定は変更しません。",
+    "fullTitle": "フルアクセスを有効にする",
+    "fullMessage": "「{{name}}」をフルアクセスで実行しますか？",
+    "fullDetail": "主タスクと Worker のコマンド実行、ワークスペース外のファイル変更、ネットワークアクセスは承認なしで行われます。組み込みの高リスク操作では引き続き確認が必要です。このプラグインを信頼できる場合のみ有効にしてください。この選択はプラグインの AI 設定に保存され、ほかのタスクのグローバル権限は変わりません。",
+    "fullTaskDetail": "主タスクと Worker のコマンド実行、ワークスペース外のファイル変更、ネットワークアクセスは承認なしで行われます。組み込みの高リスク操作では引き続き確認が必要です。このプラグインを信頼できる場合のみ有効にしてください。このセッションの権限だけが変わり、プラグインのデフォルト設定は変わりません。"
   },
   "pluginCompanionAnswer": {
     "title": "許可の確認",
@@ -25734,6 +25827,7 @@
     "refresh": "利用枠を更新"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "このウィンドウではサブスクリプションアカウントを管理できません。",
     "pluginLoginTimeout": "ログインがタイムアウトしました。もう一度ログインしてください。",
     "pluginLoginBusy": "ログイン中です。完了するまでお待ちください。",
     "pluginLoginUnsupported": "プラグインはこのログイン方法に対応していません。",
@@ -25834,6 +25928,7 @@
     "ready": "接続済み",
     "signedOut": "ログインが必要",
     "unavailable": "状態を取得できません",
+    "statusUnconfirmed": "ステータス未確認",
     "limited": "クォータ上限に到達",
     "remove": "アカウントを外す",
     "removeTitle": "{{name}} を外しますか？",
@@ -25958,6 +26053,10 @@
       "deviceTitle": "スマートルーティング · {{device}}",
       "switched": "「{{name}}」がこのタスクを {{model}} に切り替えました",
       "switchUnavailable": "「{{name}}」には、今このタスクで使えるソースがありません。モデルは変更していません。",
+      "switchUnavailableWhy": "「{{name}}」には、今このタスクで使えるソースがありません。モデルは変更していません。{{reasons}}。",
+      "skippedSource": "{{source}}：{{reason}}",
+      "switchFailedWhy": "「{{name}}」に切り替えられませんでした：{{reason}}",
+      "taskGone": "このタスクが見つかりません。削除またはアーカイブされた可能性があります。",
       "selectedRouteUnavailable": "選択したルートには現在利用できるソースがないため、メッセージは送信されていません。",
       "chooseUnavailable": "「{{name}}」には今使えるソースがないため、選択しませんでした。",
       "mergedLabel_other": "{{name}} · ルート（ソース {{count}} 件）",

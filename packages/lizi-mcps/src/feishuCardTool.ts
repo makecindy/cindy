@@ -25,7 +25,7 @@ function cardErrorMessage(code: string) {
   let notice: string;
   switch (code) {
     case 'CARD_SCHEDULE_NEEDS_CONFIRMATION':
-      return '这项计划的飞书投递需要主人在计划详情确认。本次结果保留在任务内。';
+      return '这项计划的飞书投递需要用户在计划详情确认。本次结果保留在任务内。';
     case 'CARD_SCHEDULE_UNSUPPORTED':
       return '当前服务端还不支持定时任务新建飞书卡片，请改用文字回复。';
     case 'CARD_SCOPE_UNAVAILABLE':

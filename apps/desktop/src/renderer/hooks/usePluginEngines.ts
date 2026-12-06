@@ -183,9 +183,14 @@ function unsettledSnapshot(): boolean {
 /**
  * Whether `usePluginEngines()` already shows this computer's current engines. False while it still
  * shows the list of an earlier visit: wait for it before concluding that an engine does not exist.
+ * Pass `enabled = false` when the caller does not read local engines, avoiding an active subscription.
  */
-export function usePluginEnginesSettled(): boolean {
-  return useSyncExternalStore(subscribe, settledSnapshot, unsettledSnapshot);
+export function usePluginEnginesSettled(enabled = true): boolean {
+  return useSyncExternalStore(
+    enabled ? subscribe : subscribeDisabled,
+    enabled ? settledSnapshot : unsettledSnapshot,
+    unsettledSnapshot,
+  );
 }
 
 /** The engines this computer offers; empty when `enabled` is false or no plugin declares one. */
@@ -212,6 +217,7 @@ interface DeviceCatalogue {
   hasActivePushDemand(): boolean;
   subscribe(listener: () => void, prefetchOnReconnect?: boolean, activeDemand?: boolean): () => void;
   snapshot(): readonly PluginEngineView[] | null;
+  isSettled(): boolean;
 }
 
 let deviceCatalogues = new WeakMap<DataOwnerGeneration, Map<string, DeviceCatalogue>>();
@@ -449,7 +455,15 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
           ? invokeModelCatalog(link, deviceId, PLUGIN_ENGINES_INVOKE.LIST, [])
           : undefined)
         .then((reply) => {
-          if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration || !Array.isArray(reply)) {
+          if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration) {
+            return;
+          }
+          if (!Array.isArray(reply)) {
+            const wasSettled = current !== null || unsupported || lastFailedAt > 0;
+            lastFailedAt = Date.now();
+            if (!wasSettled) {
+              for (const subscriber of subscribers.keys()) subscriber();
+            }
             return;
           }
           const next = sanitize(reply);
@@ -469,8 +483,12 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
         // Old or unreachable hosts leave the catalogue unknown or retain their last result.
         .catch((error: unknown) => {
           if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration) return;
+          const wasSettled = current !== null || unsupported || lastFailedAt > 0;
           if (isUnsupportedRemoteListError(error, deviceId)) unsupported = true;
           else lastFailedAt = Date.now();
+          if (!wasSettled) {
+            for (const subscriber of subscribers.keys()) subscriber();
+          }
         })
         .finally(() => {
           if (pending === run) {
@@ -646,6 +664,9 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
     snapshot() {
       return isDataOwnerGenerationCurrent(owner) ? current : null;
     },
+    isSettled() {
+      return isDataOwnerGenerationCurrent(owner) && (isSharedTaskPeer(deviceId) || current !== null || unsupported || lastFailedAt > 0);
+    },
   };
   devices.set(deviceId, catalogue);
   return catalogue;
@@ -739,6 +760,7 @@ export function useRemotePluginEngines(
   active = true,
 ): {
   engines: readonly PluginEngineView[] | null;
+  settled: boolean;
   read: () => void;
   refresh: () => void;
 } {
@@ -767,7 +789,12 @@ export function useRemotePluginEngines(
     catalogue?.snapshot ?? unreadSnapshot,
     unreadSnapshot,
   );
-  return { engines: remoteEngines, read, refresh };
+  const remoteSettled = useSyncExternalStore(
+    subscribeCatalogue,
+    catalogue?.isSettled ?? unsettledSnapshot,
+    unsettledSnapshot,
+  );
+  return { engines: remoteEngines, settled: remoteSettled, read, refresh };
 }
 
 /**
@@ -786,6 +813,7 @@ const pickerReadAt = new WeakMap<DeviceCatalogue, number>();
  */
 export function useDevicesPluginEngines(deviceIds: readonly string[], prefetchOnReconnect = false): {
   catalogues: ReadonlyMap<string, readonly PluginEngineView[] | null>;
+  settled: ReadonlyMap<string, boolean>;
   read: (deviceId?: string) => void;
 } {
   const owner = getDataOwnerGeneration();
@@ -828,8 +856,24 @@ export function useDevicesPluginEngines(deviceIds: readonly string[], prefetchOn
     cache.current = { sources, parts, map };
     return map;
   }, [sources]);
+  const settledCache = useRef<{
+    sources: typeof sources;
+    parts: boolean[];
+    map: ReadonlyMap<string, boolean>;
+  } | null>(null);
+  const settledMapSnapshot = useCallback(() => {
+    const parts = sources.map((source) => source.catalogue.isSettled());
+    const previous = settledCache.current;
+    if (previous && previous.sources === sources && previous.parts.every((part, index) => part === parts[index])) {
+      return previous.map;
+    }
+    const map = new Map(sources.map((source, index) => [source.deviceId, parts[index]] as const));
+    settledCache.current = { sources, parts, map };
+    return map;
+  }, [sources]);
   const catalogues = useSyncExternalStore(subscribe, snapshot, snapshot);
-  return { catalogues, read };
+  const settled = useSyncExternalStore(subscribe, settledMapSnapshot, settledMapSnapshot);
+  return { catalogues, settled, read };
 }
 
 /** Engine behind a task's `providerId` (`acp-plugin:<ghostId>:<harnessId>`), or null when it is gone. */

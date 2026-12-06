@@ -66,6 +66,8 @@ export interface DeviceTerminalWindowsOptions {
   /** Tests inject the binary lookup. */
   program?: (alias: string) => SshProgram | null;
   platform?: NodeJS.Platform;
+  /** Keep a hidden unbound spare window ready while SSH hosts exist. Default true; desktop disables to avoid idle renderer memory. */
+  enableSpareReplenish?: boolean;
 }
 
 const available = (): boolean => getAppCapabilities().canUseDeviceLink && !isAppSessionBoundaryPending();
@@ -86,6 +88,7 @@ export class DeviceTerminalWindows {
   private readonly ptys: PtyManager<WebContents>;
   private readonly program: (alias: string) => SshProgram | null;
   private readonly platform: NodeJS.Platform;
+  private readonly enableSpareReplenish: boolean;
   private locale: SupportedLocale | null = null;
   /** Shared across windows, so a generation names one binding of one window. */
   private generation = 0;
@@ -100,6 +103,7 @@ export class DeviceTerminalWindows {
   ) {
     this.program = options.program ?? ((alias) => resolveSshProgram(alias));
     this.platform = options.platform ?? process.platform;
+    this.enableSpareReplenish = options.enableSpareReplenish ?? true;
     this.ptys = new PtyManager<WebContents>({
       spawn: options.spawn,
       sink: {
@@ -118,6 +122,13 @@ export class DeviceTerminalWindows {
   /** Keeps one hidden, unbound window ready while some device can be reached over SSH, and none otherwise. */
   async syncSpare(): Promise<void> {
     if (!available()) return;
+    if (!this.enableSpareReplenish) {
+      for (const spare of [...this.entries].filter((e) => !e.target)) {
+        this.entries.delete(spare);
+        spare.controller.dispose();
+      }
+      return;
+    }
     const epoch = this.epoch;
     const check = ++this.spareCheck;
     const reachable = await hasReadyDeviceSshAlias();
@@ -154,7 +165,7 @@ export class DeviceTerminalWindows {
       this.bind(entry, { ...target, alias });
     }
     entry.controller.open(sender);
-    void this.syncSpare();
+    if (this.enableSpareReplenish) void this.syncSpare();
   }
 
   setLocale(locale: SupportedLocale): void {
@@ -290,7 +301,7 @@ export class DeviceTerminalWindows {
    */
   private close(entry: Entry, win: BrowserWindow): void {
     if (win.isDestroyed()) return;
-    if ([...this.entries].some((other) => other !== entry && !other.target)) {
+    if (!this.enableSpareReplenish || [...this.entries].some((other) => other !== entry && !other.target)) {
       this.endSession(entry);
       this.entries.delete(entry);
       entry.controller.dispose();
