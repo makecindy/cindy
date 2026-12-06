@@ -18,6 +18,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { capacityGroupPoolKey, capacityShortPoolKey } from '@cindy/maker-shared/subscription-capacity';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../../shared/pluginEngines';
 import { usdMoney } from '../../../../shared/regionalMoney';
 import { PluginEngineUsageChip } from '../PluginEngineUsageChip';
 import { pluginEngineUsageAccount } from '../pluginEngineUsageAccount';
@@ -59,6 +60,7 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
       en: {
         translation: {
           'todaySpend.claude.windowSegment': '{{label}} {{remaining}} left',
+          'todaySpend.tooltip.sessionUsed': 'Task cost {{cost}}',
           'todaySpend.resetPendingSegment': '{{label}} resetting',
           'quotaCard.usageTitle': 'Usage',
           'quotaCard.resetPending': 'Resetting',
@@ -253,10 +255,16 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     { route: 'host-routed', providerId: 'acp-plugin:usage-routing:acp@xai' },
     { route: 'direct', providerId: 'acp-plugin:usage-routing:acp' },
     { route: 'engine key only', providerId: undefined },
-  ])('attributes ACP receipts to the current source ($route)', async ({ providerId }) => {
+    { route: 'delegated model', providerId: 'acp-plugin:usage-routing:acp@xai', modelId: PLUGIN_ENGINE_DEFAULT_MODEL },
+    { route: 'delegated model after a provider switch', providerId: 'acp-plugin:usage-routing:acp@xai',
+      modelId: PLUGIN_ENGINE_DEFAULT_MODEL, multiProvider: true },
+  ])('attributes ACP receipts to the current source ($route)', async ({
+    route, providerId, modelId = 'grok-4', multiProvider = modelId !== PLUGIN_ENGINE_DEFAULT_MODEL,
+  }) => {
     const engineKey = 'usage-routing:acp';
+    const receiptProviderId = providerId ?? `acp-plugin:${engineKey}`;
     const now = Date.now();
-    setDataOwnerGeneration(`usage-routing-${providerId ?? 'engine'}`);
+    setDataOwnerGeneration(`usage-routing-${route}`);
     vi.stubGlobal('electronAPI', {
       maker: { getPluginEngineUsage: vi.fn(async () => ({
         updatedAt: now,
@@ -266,8 +274,8 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
         messages: { estimatedSessionValue: async () => ({
           entries: [],
           costBreakdown: [
-            { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usdMoney(1) },
-            { category: 'conversation', providerId: providerId ?? `acp-plugin:${engineKey}`, model: 'grok-4', money: usdMoney(2) },
+            { category: 'conversation', providerId: multiProvider ? 'openai' : receiptProviderId, model: 'gpt-5', money: usdMoney(1) },
+            { category: 'conversation', providerId: receiptProviderId, model: 'grok-4', money: usdMoney(2) },
           ],
         }) },
         sessions: { get: async () => ({ totalMoney: usdMoney(3) }) },
@@ -279,15 +287,25 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     render(
       <I18nextProvider i18n={i18n}>
         <PluginEngineUsageChip engineKey={engineKey} providerId={providerId} name="ACP Engine" deviceId={null}
-          modelId="grok-4" taskSessionId="task-usage-routing" running={false} />
+          modelId={modelId} taskSessionId="task-usage-routing" running={false} />
       </I18nextProvider>,
     );
     await act(async () => {});
     await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
 
-    const breakdown = screen.getByTestId('quota-provider-breakdown');
-    expect(breakdown.querySelector('[data-segment-role="current"]')?.textContent).toContain('$2.00');
-    expect(breakdown.querySelector('[data-segment-role="previous"]')?.textContent).toContain('$1.00');
+    const breakdown = screen.queryByTestId('quota-provider-breakdown');
+    if (!multiProvider) {
+      expect(breakdown).toBeNull();
+      expect(screen.getByTestId('quota-session-usage').textContent).toContain('$3.00');
+      const details = screen.getByTestId('quota-cost-details-toggle');
+      fireEvent.click(details);
+      expect(details.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByTestId('quota-hover-card').textContent).toContain('$2.00');
+      return;
+    }
+    expect(breakdown).not.toBeNull();
+    expect(breakdown?.querySelector('[data-segment-role="current"]')?.textContent).toContain('$2.00');
+    expect(breakdown?.querySelector('[data-segment-role="previous"]')?.textContent).toContain('$1.00');
   });
 
   it('keeps reset-pending windows visible with pulse ellipsis instead of showing stale percentages', async () => {

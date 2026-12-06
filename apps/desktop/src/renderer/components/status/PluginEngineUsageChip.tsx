@@ -697,7 +697,7 @@ export function PluginEngineUsageChip({
             }
             sections={mixed ? mixedBalanceSections(mixed, t) : undefined}
           >
-            {taskSessionId && consumptionSummary && costDetails?.length ? (
+            {taskSessionId && costDetails?.length ? (
               <CollapsibleUsageCostDetails rows={costDetails} />
             ) : null}
           </QuotaHoverCard>

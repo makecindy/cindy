@@ -514,6 +514,34 @@ describe('sessionQuotaRouting projections', () => {
     }
   });
 
+  it('includes the selected connection before its first receipt in a reopened task', () => {
+    const fromModel = 'claude-sonnet-4-6';
+    const toModel = 'claude-opus-4-6';
+    const connections = [{ id: 'account-a', name: 'Claude' }, { id: 'account-b', name: 'Claude' }];
+    const savedBoundary: ChatMessage = {
+      clientId: 'saved-model-change', content: '', role: 'assistant', systemCardType: 'agent-switch',
+      createdAt: '2026-12-06T03:00:00Z', systemCardData: { fromModel, toModel, modelOnly: true },
+    };
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerId: 'account-a', model: fromModel, money: usd(1) },
+      { category: 'conversation', providerId: 'account-a', model: toModel, money: usd(2) },
+    ];
+    const input = {
+      messages: [savedBoundary], costDetails, currentModelId: toModel,
+      providers: connections, sessionUsage: taskOverview(usd(3)), t: mockT,
+    };
+    expect(buildProviderConsumptionSummary({ ...input, currentProviderId: 'account-a' })?.segments)
+      .toMatchObject([
+        { role: 'current', scope: 'model', costText: '$2.00' },
+        { role: 'previous', scope: 'model', costText: '$1.00' },
+      ]);
+    expect(buildProviderConsumptionSummary({ ...input, currentProviderId: 'account-b' })?.segments)
+      .toMatchObject([
+        { key: 'p:id:account-b', role: 'current', scope: 'provider', pending: true, costText: null },
+        { key: 'p:id:account-a', role: 'previous', scope: 'provider', costText: '$3.00' },
+      ]);
+  });
+
   it('uses token shares without summing incompatible currencies across providers', () => {
     const costDetails: UsageCostRow[] = [
       {

@@ -27,7 +27,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSessionBindingView,
 } from '../../../shared/modelGroups';
-import { pluginEngineKeyFromProviderId, pluginEngineProviderId } from '../../../shared/pluginEngines';
+import { PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineKeyFromProviderId, pluginEngineProviderId } from '../../../shared/pluginEngines';
 import type { RegionalMoney } from '../../../shared/regionalMoney';
 import { usageModelIdentity } from '../../../shared/usageModelLabel';
 
@@ -564,6 +564,62 @@ function modelBucketKey(model: string | null | undefined): string | null {
   return identity ? `m:${identity}` : null;
 }
 
+function selectUsageGroups(
+  facts: readonly UsageFact[],
+  selected: { provider: UsageFact['source'] | null; modelId?: string | null; modelName?: string | null },
+  transition: QuotaRouteChange | null,
+  resolveProvider: (source: QuotaSwitchEndpoint) => UsageFact['source'] | null,
+  t: TFunction,
+) {
+  const providerKey = selected.provider?.key;
+  const transitionProviderKey = transition ? resolveProvider(transition.to)?.key : undefined;
+  const providerDestinationMatches = Boolean(transitionProviderKey && transitionProviderKey === providerKey);
+  const previousProviderKey = transition && !transition.modelOnly && providerDestinationMatches
+    ? resolveProvider(transition.from)?.key
+    : undefined;
+  const modelProviderMatches = !transitionProviderKey || providerDestinationMatches;
+  // The delegated model selector does not identify a serving model.
+  const model = selected.modelId === PLUGIN_ENGINE_DEFAULT_MODEL
+    ? null
+    : selected.modelId ?? selected.modelName ?? (modelProviderMatches ? transition?.to.model : null);
+  const modelLabel = model ? selected.modelName?.trim() || formatItemizedUsageModelLabel(model) : null;
+  const providerGroups = projectUsageBuckets(facts, 'provider', t);
+  const comparedProviderKey = previousProviderKey ?? transitionProviderKey;
+  const differentRecordedConnection = providerKey?.startsWith('p:id:') && [...providerGroups.keys()].some(
+    (key) => key.startsWith('p:id:') && key !== providerKey,
+  );
+  const differentRouteProvider = providerKey && comparedProviderKey && comparedProviderKey !== providerKey;
+  if (providerGroups.size >= 2 || differentRecordedConnection || differentRouteProvider) {
+    if (!selected.provider) return null;
+    return {
+      scope: 'provider' as const,
+      groups: providerGroups,
+      current: selected.provider,
+      previousKey: previousProviderKey,
+      modelLabel,
+    };
+  }
+
+  const modelKey = modelBucketKey(model);
+  if (!modelKey) return null;
+  const transitionModelKey = modelBucketKey(transition?.to.model);
+  const previousModelKey = modelProviderMatches && modelKey === transitionModelKey
+    ? modelBucketKey(transition?.from.model)
+    : null;
+  const comparedModelKey = previousModelKey ?? transitionModelKey;
+  const modelChanged = modelProviderMatches && comparedModelKey && comparedModelKey !== modelKey;
+  const modelGroups = projectUsageBuckets(facts, 'model', t);
+  const hasMultipleModels = [...modelGroups.keys()].filter((key) => key.startsWith('m:')).length >= 2;
+  if (!modelChanged && !hasMultipleModels) return null;
+  return {
+    scope: 'model' as const,
+    groups: modelGroups,
+    current: { key: modelKey, label: modelLabel },
+    previousKey: previousModelKey,
+    modelLabel,
+  };
+}
+
 export function buildProviderConsumptionSummary(input: {
   messages?: readonly ChatMessage[];
   historyComplete?: boolean;
@@ -621,22 +677,6 @@ export function buildProviderConsumptionSummary(input: {
     providerId: currentProviderId ?? undefined,
     providerName: currentProviderName ?? undefined,
   });
-  const latestChange = latestQuotaRouteChange(lastRouteChange, messages);
-  const transitionProviderKey = latestChange ? providerFor(latestChange.to)?.key : undefined;
-  const providerDestinationMatches = Boolean(transitionProviderKey && transitionProviderKey === currentProvider?.key);
-  const modelProviderMatches = !transitionProviderKey || providerDestinationMatches;
-  const currentModel = currentModelId ?? currentModelName ?? (modelProviderMatches ? latestChange?.to.model : null);
-  const currentResolvedModel =
-    currentModelName?.trim() || (currentModel ? formatItemizedUsageModelLabel(currentModel) : null);
-  const currentModelKey = modelBucketKey(currentModel);
-  const transitionModelKey = modelBucketKey(latestChange?.to.model);
-  const previousProviderHint = latestChange && !latestChange.modelOnly && providerDestinationMatches
-    ? providerFor(latestChange.from)?.key
-    : undefined;
-  const previousModelHint = modelProviderMatches && currentModelKey === transitionModelKey
-    ? modelBucketKey(latestChange?.from.model)
-    : null;
-
   const facts: UsageFact[] = [];
   // A partial transcript cannot replace the task ledger.
   const hasPersistedCostDetails = Array.isArray(costDetails) && costDetails.length > 0;
@@ -705,43 +745,25 @@ export function buildProviderConsumptionSummary(input: {
   if (!equalAmountsByCurrency(projectedCosts.actual, overviewCosts.actual) ||
       !equalAmountsByCurrency(projectedCosts.estimated, overviewCosts.estimated)) return null;
 
-  // A completed switch supplies its origin only when it led to the selected source.
-  // With a new selection, its destination still identifies the source being left.
-  const comparedProviderKey = previousProviderHint ?? transitionProviderKey;
-  const comparedModelKey = previousModelHint ?? transitionModelKey;
-  const providerSwitchHappened = Boolean(
-    comparedProviderKey && currentProvider && comparedProviderKey !== currentProvider.key,
+  const selection = selectUsageGroups(
+    facts, { provider: currentProvider, modelId: currentModelId, modelName: currentModelName },
+    latestQuotaRouteChange(lastRouteChange, messages), providerFor, t,
   );
-  const modelSwitchHappened = Boolean(
-    !providerSwitchHappened && modelProviderMatches && comparedModelKey && currentModelKey && comparedModelKey !== currentModelKey,
-  );
-
-  const providerBuckets = projectUsageBuckets(facts, 'provider', t);
-  const useProviderScope = providerBuckets.size >= 2 || providerSwitchHappened;
-  const scope = useProviderScope ? 'provider' : 'model';
-  const sourceMap = useProviderScope ? providerBuckets : projectUsageBuckets(facts, 'model', t);
-  if (!useProviderScope && !modelSwitchHappened &&
-      [...sourceMap.keys()].filter((key) => key !== 'additional-costs' && key !== 'unrecorded-model').length < 2) {
-    return null;
-  }
-
-  const currentLabel = useProviderScope ? currentProvider?.label : currentResolvedModel;
-  const currentKey = useProviderScope ? currentProvider?.key : currentModelKey;
-  if (!currentKey) return null;
-  const previousHintKey = useProviderScope ? previousProviderHint : previousModelHint;
+  if (!selection) return null;
+  const { scope, groups: sourceMap, current: { key: currentKey, label: currentLabel }, previousKey, modelLabel } = selection;
 
   // A newly selected source can be current before its first receipt.
   const recordedCurrent = sourceMap.get(currentKey);
   const currentIsPending = !recordedCurrent;
   const currentBucket = recordedCurrent ?? createBucket(currentKey, currentLabel ?? unknownSource.label);
-  if (currentIsPending && currentResolvedModel && useProviderScope) currentBucket.models.add(currentResolvedModel);
+  if (currentIsPending && modelLabel && scope === 'provider') currentBucket.models.add(modelLabel);
 
   const otherBuckets = [...sourceMap.values()]
     .filter((b) => b.key !== currentKey)
     .sort((a, b) => {
-      if (previousHintKey) {
-        if (a.key === previousHintKey) return -1;
-        if (b.key === previousHintKey) return 1;
+      if (previousKey) {
+        if (a.key === previousKey) return -1;
+        if (b.key === previousKey) return 1;
       }
       return b.lastConversationOrder - a.lastConversationOrder;
     });
