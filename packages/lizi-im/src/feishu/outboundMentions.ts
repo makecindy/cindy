@@ -90,7 +90,7 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
 }
 
 // Follow adjacent invisible source ranges to the next rendered character.
-function skipHiddenMarkdown(offset: number, delimiters?: Map<number, number>): number {
+function skipAdjacentRanges(offset: number, delimiters?: Map<number, number>): number {
   let next = delimiters?.get(offset);
   while (next !== undefined && next > offset) {
     offset = next;
@@ -142,9 +142,44 @@ function quotedMailboxSpans(text: string, domain: RegExp) {
   return spans;
 }
 
+// Comments can surround either side of a mailbox and may nest or quote a
+// parenthesis with a backslash. Only protect them after finding a local part,
+// an address separator and a domain, so parenthesized prose stays eligible.
+function commentedMailboxSpans(text: string, domain: RegExp) {
+  const spans: Array<{ start: number; end: number }> = [];
+  if (!text.includes('(') || !text.includes(')')) return spans;
+  const stack: number[] = [];
+  const after = new Map<number, number>();
+  const before = new Map<number, number>();
+  for (const marker of text.matchAll(/\\[^\r\n]|[()]/g)) {
+    if (marker[0] === '(') stack.push(marker.index);
+    else if (marker[0] === ')') {
+      const start = stack.pop();
+      if (start === undefined) continue;
+      const end = marker.index + 1;
+      after.set(start, end);
+      before.set(end, before.get(start) ?? start);
+    }
+  }
+  const localParts = /"(?:\\[^\r\n]|[^"\\\r\n])*"|[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*/gi;
+  for (const local of text.matchAll(localParts)) {
+    const localEnd = local.index + local[0].length;
+    const at = skipAdjacentRanges(localEnd, after);
+    if (text[at] !== '@') continue;
+    const domainStart = skipAdjacentRanges(at + 1, after);
+    domain.lastIndex = domainStart;
+    if (!domain.test(text)) continue;
+    const start = before.get(local.index) ?? local.index;
+    const end = skipAdjacentRanges(domain.lastIndex, after);
+    if (start < local.index || localEnd < at || at + 1 < domainStart || domain.lastIndex < end) spans.push({ start, end });
+  }
+  return spans;
+}
+
 // A URI protects its whole non-whitespace target, including any apparent names.
 function addressSpans(text: string, domain: RegExp) {
   const spans = quotedMailboxSpans(text, domain);
+  for (const span of commentedMailboxSpans(text, domain)) spans.push(span);
   // A dot-atom ends in an atext character. Check the domain in the same
   // representation as that character, before mapping ranges back to source.
   for (const at of text.matchAll(/@/g)) {
@@ -169,7 +204,7 @@ function renderedAddressSpans(
   const removed = new Map(cardBacktickDelimiters(text));
   for (let index = syntax.textSpans.length - 1; index >= 0; index--) {
     const { start, end } = syntax.textSpans[index];
-    if (skipHiddenMarkdown(previousEnd, syntax.hiddenMarkdown) !== start) {
+    if (skipAdjacentRanges(previousEnd, syntax.hiddenMarkdown) !== start) {
       visible += '\n';
       offsets.push(previousEnd);
     }
@@ -230,9 +265,10 @@ function mentionCandidates(text: string, format: 'text' | 'markdown', escapes?: 
   const addresses = syntax && escapes
     ? renderedAddressSpans(text, syntax, escapes, domain)
     : addressSpans(text, domain);
-  // Preserve literal quoted mailboxes even when Markdown consumes a backslash.
-  if (syntax && escapes) {
+  // Preserve literal mailbox escapes even when Markdown consumes a backslash.
+  if (syntax && escapes?.size) {
     for (const span of quotedMailboxSpans(text, domain)) addresses.push(span);
+    for (const span of commentedMailboxSpans(text, domain)) addresses.push(span);
   }
   addresses.sort((a, b) => a.start - b.start);
   let addressIndex = 0;
@@ -419,7 +455,7 @@ export async function resolveOutboundMentions(
     let end = start;
     const scanLimit = continuation ? text.length : limit;
     while (node?.children) {
-      end = skipHiddenMarkdown(end, continuation);
+      end = skipAdjacentRanges(end, continuation);
       if (end >= scanLimit) break;
       const escape = escapes?.get(end);
       const value = escape?.value ?? text[end];
@@ -430,13 +466,13 @@ export async function resolveOutboundMentions(
         name = undefined;
         break;
       }
-      const after = skipHiddenMarkdown(end, delimiters);
+      const after = skipAdjacentRanges(end, delimiters);
       // The card can strip even unequal backtick runs that CommonMark treats
       // as text. A remaining raw backtick cannot prove this alias ends here.
       if (format === 'markdown' && text[after] === '`') continue;
       const next = escapes?.get(after);
       const first = next?.value ?? text.slice(after, after + 1);
-      const second = skipHiddenMarkdown(next?.end ?? after + 1, delimiters);
+      const second = skipAdjacentRanges(next?.end ?? after + 1, delimiters);
       const suffix = first + (escapes?.get(second)?.value ?? text.slice(second, second + 2));
       if (/^(?:[\p{L}\p{M}\p{N}\p{Emoji_Modifier}_\u200d-]|\.[\p{L}\p{N}])/u.test(suffix)) continue;
       name = node.alias;
