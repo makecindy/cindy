@@ -11629,6 +11629,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "登入之服暫不可用",
       "AUTH_REQUEST_FAILED": "登入請求未成，請再試",
       "CREDENTIAL_STORE_UNAVAILABLE": "登入儲存不可用，請觀解決之法",
+      "SUBAGENT_BOUNDARY_BLOCKED": "後台子役之態未明，請觀解決之法",
       "BROWSER_OPEN_FAILED": "瀏覽器無從開啟，請再試",
       "BROWSER_OPEN_TIMEOUT": "瀏覽器未及時啟動，請再試",
       "NETWORK_ERROR": "網路連線未成，請檢查網路",
@@ -11662,6 +11663,17 @@
       "intro": "登入服務暫限請求次數。此與本機憑證儲存之異，乃兩事也。",
       "guidance": "請稍待再取驗證碼。重新啟動、重新安裝或切換網路，皆不保解除限制。",
       "support": "稍待之後仍無法登入，請將記錄私下寄予 feedback@cindy.app，並附作業系統、Cindy 版本、出錯時間及下方錯誤碼。請勿公開發布記錄。"
+    },
+    "subagentBoundary": {
+      "title": "後台子役狀態有異",
+      "subtitle": "恐有子役尚在奔走，或其狀籍已損，Cindy 暫止易號。",
+      "intro": "為護汝之卷帙與符信，Cindy 凡登入或略過登入之先，必核本機後台子役悉已止息。",
+      "stepRetry": "少候在役者畢功，或重啟 Cindy 再試。",
+      "stepBackup": "若起於驟宕斷電之後，可啟下方子役目錄，先將損毀之子役目錄另存遷出，而後復試。",
+      "stepSupport": "若猶見阻，請以日誌私寄 feedback@cindy.app，並具系統、Cindy 版本、事發之時與下述誤碼。",
+      "preserveData": "遷出之前務必另存為備，切勿徑刪；舊卷仍全於本機。",
+      "openDir": "啟子役目錄",
+      "openDirFailed": "未能啟後台子役目錄。"
     },
     "signup": {
       "title": "尚無 Cindy 名籍",
@@ -20991,7 +21003,10 @@
         "finishSendToFeishu": "畢則遣至飛書機器人",
         "finishSendToWecomGroup": "畢則遣至企業微信群",
         "configWecomGroup": "設企微群之告",
-        "configFeishu": "設飛書機器人"
+        "configFeishu": "設飛書機器人",
+        "finishSendToGroup": "發到群組",
+        "groupPickerPlaceholder": "選擇群組",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "行之差事",
@@ -21627,6 +21642,26 @@
     "aiResolve": {
       "singlePrompt": "請為我查察下述受阻之自動差事，明其緣由與今可用之解法：\n\n自動差事：{{name}}\n{{details}}\n\n請先以自動差事、訂閱用量、供方與日誌諸具核查實況及尚有餘裕之替選；先陳明斷語與建議，列簡目待我一覆確認後，再易設定、換模型之源或重行。",
       "multiPrompt_other": "請為我查察下述 {{count}} 樁受阻之自動差事，綜其共因與各況，並明今可用之解法：\n\n{{details}}\n\n請先以自動差事、訂閱用量、供方與日誌諸具核查實況及尚有餘裕之替選；先陳明斷語與建議，列簡目待我一覆確認後，再易設定、換模型之源或重行。"
+    },
+    "groupConfirm": "確認後，將此計畫的結果發到群組「{{name}}」",
+    "groupUnavailable": "結果保留在這台電腦。請檢查群組連線、群內身分與成員狀態。",
+    "groupConfirmChanged": "計畫或群組綁定已變更，請重新開啟詳情確認。",
+    "groupDeliveryBadge": "發到群組「{{name}}」· {{sender}}",
+    "groupDelivery": {
+      "SILENT": "靜默，未發到群組",
+      "boundGroup": "{{name}}綁定的群組",
+      "sent": "已發送到群組",
+      "failed": "未能發送到群組。{{reason}}",
+      "unknown": "群組發送狀態未知，請查看原群組。",
+      "CONFIRM": "尚未授權，或計畫與群組綁定已變更。請在計畫詳情確認。",
+      "CONNECTION": "群組服務暫不可用。",
+      "GROUP_UNAVAILABLE": "目標群組已封存、解散或無法存取。",
+      "NOT_GROUP_MEMBER": "所選夥伴尚未加入該群組。",
+      "ASSISTANT_DISABLED": "該群組已關閉 @Cindy。",
+      "BOT_UNAVAILABLE": "目前電腦無法代表所選夥伴發言（未啟用或宿主在另一台電腦）。",
+      "RATE_LIMITED": "發送過於頻繁。",
+      "UNKNOWN": "未能確認是否已送達群組。",
+      "FAILED": "群組服務未接受本次發送。"
     }
   },
   "issueTracker": {
