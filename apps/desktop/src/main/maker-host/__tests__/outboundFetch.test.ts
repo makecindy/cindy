@@ -599,6 +599,19 @@ describe('outboundFetch', () => {
     expect(resolverState.resolve).toHaveBeenCalledWith('https://api.anthropic.com/v1/models');
   });
 
+  it('starts a proxied media PUT before reading the file to the end', async () => {
+    resolverState.resolve.mockResolvedValue('http://127.0.0.1:7890');
+    // Unit: an unread body models a file whose remaining bytes are not ready.
+    // Reading it before dispatch would buffer the whole file on the Host.
+    const body = new ReadableStream<Uint8Array>({
+      pull() { throw new Error('body read before dispatch'); },
+    }, { highWaterMark: 0 });
+    const init = { method: 'PUT', body, duplex: 'half', redirect: 'error' } as const;
+    await outboundFetch('https://media.example.test/blob', init);
+    expect(undiciState.fetch).toHaveBeenCalledWith('https://media.example.test/blob',
+      expect.objectContaining({ body, dispatcher: expect.anything(), redirect: 'error' }));
+  });
+
   it('normalizes global FormData bodies for the npm-undici proxy path', async () => {
     // 全局 FormData 来自 Node 内置 undici;npm undici 的 instanceof 认不出来,不归一化
     // 就会被序列化成 [object FormData](review 2026-07-27 P1)。

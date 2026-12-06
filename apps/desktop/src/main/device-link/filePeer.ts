@@ -36,7 +36,7 @@ import { FILE_PEER_LOCAL, type FilePeerCommand } from '../../shared/filePeer';
 import { registerRtcTraffic } from './linkTraffic.desktop';
 import { DesktopCaptureWindow } from '../remote-desktop/captureWindow';
 import { loadDesktopIceServers } from '../remote-desktop/iceConfig';
-import { resolveAuthorizedMedia } from './mediaFetch';
+import { resolveAuthorizedMedia } from './mediaFetch.desktop';
 import { mimeOf } from './mediaMime';
 import { readDeviceLinkSettings } from './settings-store.desktop';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from './broadcast-tap';
