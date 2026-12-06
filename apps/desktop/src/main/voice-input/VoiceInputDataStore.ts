@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -20,9 +20,9 @@ import {
 } from '@cindy/voice-input-core';
 
 import { createLogger } from '../logger.js';
-import { ownerScopedUserDataPath, getActiveAppSession } from '../appSessionState.js';
-import { throwIpcError } from '../utils/ipcValidate.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { ownerScopedUserDataPath, getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { requireNonNegativeInt, requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
+import { assertTrustedAppRendererEvent, isTrustedTopLevelCindyRendererEvent } from '../security/trustedAppRenderer.js';
 import { voiceDictionarySyncStore } from './VoiceDictionarySyncStore.js';
 import {
   DEFAULT_DICTIONARY_SYNC_ENABLED,
@@ -40,6 +40,7 @@ import {
   type VoiceInputDataSnapshot,
   type VoiceInputDictionaryEntry,
   type VoiceInputHistoryEntry,
+  type VoiceInputHistoryWriteReceipt,
   type VoiceInputNormalizationOptions,
   type VoiceInputSettings,
   type VoiceInputSyncErrorResult,
@@ -509,13 +510,13 @@ export class VoiceInputDataStore {
     return nextSettings;
   }
 
-  recordHistory(text: string, explicitId?: string): string | null {
+  recordHistory(text: string): string | null {
     const normalizedText = text.trim();
     if (!normalizedText) return null;
     const current = this.load();
     const duplicate = current.history.find((entry) => entry.text === normalizedText);
     if (duplicate) return duplicate.id;
-    const entry = createVoiceInputHistoryEntry(normalizedText, Date.now(), undefined, explicitId);
+    const entry = createVoiceInputHistoryEntry(normalizedText);
     if (!entry) return null;
     const history = compactVoiceInputHistoryIfNeeded([entry, ...current.history]);
     this.replaceState({
@@ -980,7 +981,7 @@ export function sanitizeDictionaryLearningActions(input: unknown): DictationDict
   return actions;
 }
 
-export function registerVoiceInputDataStoreIpc(): void {
+export function registerVoiceInputDataStoreIpc(isOverlaySender: (sender: WebContents) => boolean): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
 
@@ -1171,37 +1172,38 @@ export function registerVoiceInputDataStoreIpc(): void {
     }
   });
 
-  ipcMain.handle('voice-input:history:record-async', (_event, payload: { id?: string; text?: string }) => {
+  function requireOverlayHistoryOwner(event: IpcMainInvokeEvent): number {
+    if (!isOverlaySender(event.sender) || !isTrustedTopLevelCindyRendererEvent(event)
+      || isAppSessionBoundaryPending()) {
+      throwIpcError('PERMISSION_DENIED', 'Voice history writes require the trusted voice overlay and an active account scope');
+    }
+    return getActiveAppSession().generation;
+  }
+
+  ipcMain.handle('voice-input:history:record-async', (event, text: unknown): VoiceInputHistoryWriteReceipt | null => {
+    const ownerGeneration = requireOverlayHistoryOwner(event);
+    if (typeof text !== 'string') throwIpcError('INVALID_PARAMS', 'text must be a string');
     try {
-      if (typeof payload?.text !== 'string') return null;
-      const explicitId = typeof payload.id === 'string' ? payload.id : undefined;
-      return voiceInputDataStore.recordHistory(payload.text, explicitId);
+      const id = voiceInputDataStore.recordHistory(text);
+      return id ? { id, ownerGeneration } : null;
     } catch (error) {
       throwVoiceInputDataStoreIpcError(error);
     }
   });
 
-  ipcMain.handle('voice-input:history:update-async', (_event, payload: { id?: string; text?: string; rawText?: string }) => {
-    try {
-      if (typeof payload?.id === 'string' && typeof payload.text === 'string') {
-        voiceInputDataStore.updateHistoryEntry(
-          payload.id,
-          payload.text,
-          typeof payload.rawText === 'string' ? payload.rawText : undefined,
-        );
-      }
-      return true;
-    } catch (error) {
-      throwVoiceInputDataStoreIpcError(error);
+  ipcMain.handle('voice-input:history:update-async', (event, input: unknown): void => {
+    const ownerGeneration = requireOverlayHistoryOwner(event);
+    const { id, ownerGeneration: recordedGeneration, text, rawText } = requireObject(input);
+    if (requireNonNegativeInt(recordedGeneration, 'ownerGeneration') !== ownerGeneration) {
+      throwIpcError('PERMISSION_DENIED', 'Voice history owner changed before refinement');
     }
-  });
-
-  ipcMain.handle('voice-input:history:delete-async', (_event, id: string) => {
+    const entryId = requireString(id, 'id');
+    const refinedText = requireString(text, 'text');
+    if (rawText !== undefined && typeof rawText !== 'string') {
+      throwIpcError('INVALID_PARAMS', 'rawText must be a string');
+    }
     try {
-      if (typeof id === 'string') {
-        voiceInputDataStore.deleteHistoryEntry(id);
-      }
-      return true;
+      voiceInputDataStore.updateHistoryEntry(entryId, refinedText, rawText);
     } catch (error) {
       throwVoiceInputDataStoreIpcError(error);
     }

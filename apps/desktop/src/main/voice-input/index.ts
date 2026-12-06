@@ -2423,7 +2423,7 @@ export async function transcribeVoiceInputAudioFile(
  * state transitions, and timeline logging.
  */
 export function registerVoiceInputIpc(): void {
-  registerVoiceInputDataStoreIpc();
+  registerVoiceInputDataStoreIpc(isGlobalVoiceInputOverlaySender);
   registerVoiceSpeakerFilterIpc();
   registerVoiceLocalAsrIpc(() => {
     void refreshVoiceInputReadinessCache('local-asr-model-changed');

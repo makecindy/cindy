@@ -131,16 +131,17 @@ describe('voiceInputOverlayPreload', () => {
 
       // History reads from live snapshot and writes asynchronously without sendSync.
       expect(api.voiceInput.getHistoryForRefinement()).toHaveLength(1);
-      expect(api.voiceInput.recordHistory('hello world')).toBe('hist-1');
-      const newId = api.voiceInput.recordHistory('new phrase');
-      expect(typeof newId).toBe('string');
-      expect(mocks.invoke).toHaveBeenCalledWith('voice-input:history:record-async', {
-        id: newId,
-        text: 'new phrase',
+      const receipt = { id: 'existing-main-id', ownerGeneration: 11 };
+      mocks.invoke.mockResolvedValueOnce(receipt);
+      expect(await api.voiceInput.recordOverlayHistory('new phrase')).toEqual(receipt);
+      expect(mocks.invoke).toHaveBeenCalledWith('voice-input:history:record-async', 'new phrase');
+      await api.voiceInput.updateOverlayHistory(receipt, 'refined phrase', 'new phrase');
+      expect(mocks.invoke).toHaveBeenCalledWith('voice-input:history:update-async', {
+        ...receipt, text: 'refined phrase', rawText: 'new phrase',
       });
 
       for (const listener of mocks.listeners.get('voice-input:data-changed') ?? []) {
-        listener({}, { settings: {}, history: [{ id: newId, text: 'new phrase', createdAt: Date.now() }] });
+        listener({}, { settings: {}, history: [{ id: receipt.id, text: 'new phrase', createdAt: Date.now() }] });
       }
       await Promise.resolve();
       expect(mocks.invoke.mock.calls.filter(([channel]) =>

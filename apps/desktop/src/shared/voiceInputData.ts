@@ -205,6 +205,11 @@ export interface VoiceInputHistoryEntry {
   createdAt: number;
 }
 
+export interface VoiceInputHistoryWriteReceipt {
+  id: string;
+  ownerGeneration: number;
+}
+
 export interface VoiceInputDataSnapshot {
   settings: VoiceInputSettings;
   history: VoiceInputHistoryEntry[];
@@ -1172,14 +1177,12 @@ export function createVoiceInputHistoryEntry(
   text: string,
   timestamp = Date.now(),
   rawText?: string,
-  explicitId?: string,
 ): VoiceInputHistoryEntry | null {
   const normalizedText = text.trim();
   if (!normalizedText) return null;
   const normalizedRaw = typeof rawText === 'string' ? rawText.trim() : '';
-  const normalizedId = typeof explicitId === 'string' ? explicitId.trim() : '';
   return {
-    id: normalizedId || createId('voice', timestamp),
+    id: createId('voice', timestamp),
     text: normalizedText,
     ...(normalizedRaw && normalizedRaw !== normalizedText ? { rawText: normalizedRaw } : {}),
     createdAt: timestamp,

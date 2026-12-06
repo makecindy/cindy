@@ -16,13 +16,13 @@ import {
 import { macPermissionAppPath } from '../shared/macControlPermission';
 import {
   compactVoiceInputHistoryIfNeeded,
-  createVoiceInputHistoryEntry,
   readVoiceGlobalShortcutSupportedFromArgv,
   readVoiceOverlayAuthPersistedHintFromArgv,
   readVoiceOverlayOsReleaseFromArgv,
   readVoiceOverlayPreferredLocaleFromArgv,
   type VoiceInputDictionaryLearningEvidence,
   type VoiceInputHistoryEntry,
+  type VoiceInputHistoryWriteReceipt,
 } from '../shared/voiceInputData';
 import { VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL } from '../shared/voiceInputDictionaryLearning';
 import { VOICE_INPUT_POWER_STATE_CHANNEL } from '../shared/voiceInputPowerIpc';
@@ -300,26 +300,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     getHistoryForRefinement: (): VoiceInputHistoryEntry[] =>
       compactVoiceInputHistoryIfNeeded(readCachedHistory()).map((entry) => ({ ...entry })),
-    recordHistory: (text: string): string | null => {
-      const normalizedText = text.trim();
-      if (!normalizedText) return null;
-      const duplicate = readCachedHistory().find((entry) => entry.text === normalizedText);
-      if (duplicate) return duplicate.id;
-      const entry = createVoiceInputHistoryEntry(normalizedText);
-      if (!entry) return null;
-      void ipcRenderer
-        .invoke('voice-input:history:record-async', { id: entry.id, text: normalizedText })
-        .catch(() => undefined);
-      return entry.id;
-    },
-    updateHistoryEntry: (id: string, text: string, rawText?: string): void => {
-      void ipcRenderer
-        .invoke('voice-input:history:update-async', { id, text, rawText })
-        .catch(() => undefined);
-    },
-    deleteHistoryEntry: (id: string): void => {
-      void ipcRenderer.invoke('voice-input:history:delete-async', id).catch(() => undefined);
-    },
+    recordOverlayHistory: (text: string): Promise<VoiceInputHistoryWriteReceipt | null> =>
+      ipcRenderer.invoke('voice-input:history:record-async', text),
+    updateOverlayHistory: (receipt: VoiceInputHistoryWriteReceipt, text: string, rawText?: string): Promise<void> =>
+      ipcRenderer.invoke('voice-input:history:update-async', { ...receipt, text, rawText }),
     onDataChanged: (cb: (snapshot: unknown) => void): (() => void) =>
       onPayload('voice-input:data-changed', cb),
     setGlobalShortcut: (shortcut: unknown, options?: { suspend?: true }): Promise<unknown> =>
