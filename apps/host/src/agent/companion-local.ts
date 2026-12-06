@@ -28,7 +28,7 @@ import { restoreCloudAvatar } from '../../../desktop/src/main/companion-cloud/av
 import { readExplicitBotModelChain } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
 import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js';
 import type { BotGroupAttachment } from '../../../desktop/src/shared/botGroupChat.js';
-import type { createHostMemoryManager } from './memory.mjs';
+import type { createHostMemoryManager } from './memory.ts';
 import { hostBlobStore, hostChatAttachments } from '../media-store.js';
 import type { HostCompanionHome } from './companion-entry.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../../../desktop/src/main/companion-cloud/actorProfile.js';

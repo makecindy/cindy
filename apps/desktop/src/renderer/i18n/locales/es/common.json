@@ -6018,6 +6018,7 @@
       "aria": "Cerrar sesión"
     },
     "memory": {
+      "migrationPending": "Los ajustes de memoria están pendientes de migración.",
       "title": "Memoria",
       "description": "Proporciona memoria para el directorio de trabajo. Los cambios suelen requerir una nueva sesión de Agent para aplicarse. Si la memoria falla, selecciona Restablecer o desactívala.",
       "maker": {

@@ -6018,6 +6018,7 @@
       "aria": "Sair"
     },
     "memory": {
+      "migrationPending": "As configurações de memória estão aguardando a migração.",
       "title": "Memória",
       "description": "Fornece memória por espaço de trabalho. Após alterar as configurações, geralmente é preciso iniciar uma nova sessão do Agent para que elas tenham efeito. Se a memória apresentar problemas, clique em Redefinir ou desative-a.",
       "maker": {

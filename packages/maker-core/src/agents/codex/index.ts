@@ -2178,6 +2178,7 @@ export class CodexAgent extends BaseAgent {
    *  - setMemory 后立即 RPC 同步所有 live host; 无 live host 时在下一次 startSession ensure 时补齐
    */
   private memoryOverridePushedByHost = new Map<string, { enabled: boolean; process: object }>();
+  private guardedMemoryDispatches = new WeakMap<AppServerHost, object>();
   constructor(deps: AgentDeps) {
     super(deps);
     this.capabilities = this.buildCapabilities(CAPABILITIES);
@@ -17856,7 +17857,10 @@ assertRouteCurrent();
     }
   }
 
-  async setMemory(enabled: boolean): Promise<MemorySetResult> {
+  async setMemory(enabled: boolean, options?: {
+    changedHostsOnly?: boolean;
+    beforeDispatch?: () => void;
+  }): Promise<MemorySetResult> {
     const log = this.deps.logger.child('codex/setMemory');
     log.info('setMemory ▶', { from: this.memoryOverride, to: enabled });
     this.memoryOverride = enabled;
@@ -17864,7 +17868,12 @@ assertRouteCurrent();
     if (this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)) return { effective: 'next-session' };
     // 立即 push, 让所有 live thread 通过 server 端 reload_user_config 拿到新值
     try {
-      const localSessionHosts = Array.from(this.hosts.entries()).filter(([key]) => isLocalMemorySessionHostKey(key));
+      const localSessionHosts = Array.from(this.hosts.entries()).filter(([key, host]) => {
+        if (!isLocalMemorySessionHostKey(key)) return false;
+        if (!options?.changedHostsOnly) return true;
+        const applied = this.memoryOverridePushedByHost.get(key);
+        return applied?.enabled !== enabled || applied.process !== host.writerCandidate;
+      });
       if (localSessionHosts.length === 0) {
         log.info('setMemory ◀ no live app-server, will apply on next session');
         return { effective: 'next-session' };
@@ -17874,12 +17883,28 @@ assertRouteCurrent();
         // their native setting; model-list control-plane hosts have no live threads.
         const generation = this.hostGenerations.get(key);
         const release = this.acquireHostSessionBindingLease(key);
+        const ticket = {};
         try {
+          let dispatchedProcess: object | undefined;
+          const beforeDispatch = options?.beforeDispatch && ((process: object) => {
+            options.beforeDispatch?.();
+            if (this.hosts.get(key) !== host || this.hostGenerations.get(key) !== generation) {
+              throw new Error('Codex memory target changed before dispatch');
+            }
+            dispatchedProcess = process;
+            this.guardedMemoryDispatches.set(host, ticket);
+            this.memoryOverridePushedByHost.delete(key);
+          });
           await host.request(Method.ExperimentalFeatureEnablementSet, {
             enablement: { memories: enabled },
-          });
+          }, beforeDispatch ? { beforeDispatch } : undefined);
           const process = host.writerCandidate;
-          if (process) this.memoryOverridePushedByHost.set(key, { enabled, process });
+          // Initialization may replace the writer again while the RPC acknowledgement is in flight.
+          if (process && (!beforeDispatch || (process === dispatchedProcess
+              && this.guardedMemoryDispatches.get(host) === ticket
+              && this.hosts.get(key) === host && this.hostGenerations.get(key) === generation))) {
+            this.memoryOverridePushedByHost.set(key, { enabled, process });
+          }
           return key;
         } finally {
           if (this.hostGenerations.get(key) === generation) release();
@@ -17891,11 +17916,11 @@ assertRouteCurrent();
       if (err instanceof AgentNotAuthenticatedError) {
         // 未授权 → host 起不来, 但 memoryOverride 已记下, 等下次 ensure (startSession 触发) 再 push
         log.warn('setMemory: not authenticated, deferring push to next session');
-        this.memoryOverridePushedByHost.clear();
+        if (!options?.beforeDispatch) this.memoryOverridePushedByHost.clear();
         return { effective: 'next-session' };
       }
       // server 端 RPC 失败 → 把 push flag 重置, 下次 ensure 再试
-      this.memoryOverridePushedByHost.clear();
+      if (!options?.beforeDispatch) this.memoryOverridePushedByHost.clear();
       throw err;
     }
   }

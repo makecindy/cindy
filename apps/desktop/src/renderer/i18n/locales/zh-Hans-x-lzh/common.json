@@ -5879,6 +5879,7 @@
       "aria": "辞出"
     },
     "memory": {
+      "migrationPending": "记忆之设，待迁。",
       "title": "记忆",
       "description": "助君成依工作区之记忆。更其设后，理当新开 Agent 会话方生效；若觉记忆有异，可点 Reset 或阖之。",
       "maker": {

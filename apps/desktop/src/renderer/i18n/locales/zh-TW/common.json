@@ -5879,6 +5879,7 @@
       "aria": "登出"
     },
     "memory": {
+      "migrationPending": "記憶設定等待移轉。",
       "title": "記憶",
       "description": "用於幫助使用者實現基於工作區的記憶，改變設定之後理論上需要新建 Agent 會話才會生效，如果覺得記憶系統出現問題可以點選 Reset 或者關閉。",
       "maker": {

@@ -6018,6 +6018,7 @@
       "aria": "Se déconnecter"
     },
     "memory": {
+      "migrationPending": "Les paramètres de mémoire sont en attente de migration.",
       "title": "Mémoire",
       "description": "Gère la mémoire propre à chaque espace de travail. Après une modification des paramètres, il faut généralement démarrer une nouvelle session Agent pour qu'elle prenne effet. Si la mémoire se comporte mal, cliquez sur Réinitialiser ou désactivez-la.",
       "maker": {
