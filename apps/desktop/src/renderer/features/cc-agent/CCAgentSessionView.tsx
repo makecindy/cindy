@@ -224,6 +224,7 @@ import {
   useShareSelectionActive,
 } from '@/components/chat/shareSelectionStore';
 import { ErrorBanner } from '@/components/chat/ErrorBanner';
+import { registerForegroundSession } from '@/lib/providerUpstreamErrorToast';
 import { useSharedTaskRecovery } from '@/hooks/useSharedTaskRecovery';
 import {
   ErrorTailErrorBanner,
@@ -1312,6 +1313,11 @@ function CCAgentSessionContent({
   } = useProportionalWidth(STANDARD_CHAT_MESSAGE_WIDTH, {
     compact: isCompactRail,
   });
+  useLayoutEffect(() => {
+    const element = containerRef.current;
+    if (!viewVisible || !sessionId || !element) return;
+    return registerForegroundSession(sessionId, element);
+  }, [containerRef, sessionId, viewVisible]);
   const localSessionFromList = useCCSessionById(sessionId);
   const { refreshSessions, patchLocal: patchLocalSession } = useCCSessionActions();
   // /ctr 接管态: attached=true 时把 ChatInput 替换为 TakeoverMask, 防止 desktop
