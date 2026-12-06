@@ -59,6 +59,7 @@ export interface GitWorktreeLifecycleReads {
   ): Promise<HostWorktreeMeta | null>;
   listAll(owner: OwnerStampLike, client?: CurrentDbClientSnapshot | null): Promise<HostWorktreeMeta[]>;
   browse: HostWorktreeLifecycle['browse'];
+  restoreStatus: HostWorktreeLifecycle['restoreStatus'];
   branchSyncStatus(request: BranchSyncRequest, options: HostBranchSyncReadOptions): Promise<BranchSyncStatus>;
 }
 
@@ -153,6 +154,12 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       hasWorktree: 'required', dirty: 'required', state: 'optional', orphanRebaseHead: 'optional',
       unmerged: 'optional',
     } satisfies ResultFields<Omit<WorktreeRemovalPreview, 'canDiscardChanges'>>,
+  },
+  'worktree:restore-status': {
+    'result|0': { state: 'required' },
+    'result|1': { state: 'required', worktreePath: 'required', hasSnapshot: 'optional' },
+    'result|2': { state: 'required', worktreePath: 'required', hasSnapshot: 'required' },
+    'result|3': { state: 'required', worktreePath: 'required' },
   },
   'worktree:storage-overview': {
     result: {
@@ -563,6 +570,15 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
       const scan = await scanPrimaryRepo(repo, input);
       if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
       return deps.getWorktree().browse.workspaceClutterSummary(scan.root, scan.input);
+    }),
+    'worktree:restore-status': (args, ctx) => read(ctx, async (admission) => {
+      const sessionId = requireSessionId(args[0]);
+      const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
+      const worktree = deps.getWorktree();
+      return worktree.restoreStatus(sessionId, {
+        scope, owner: admission.owner, budget: budgetFor(ctx),
+        checkoutAdmission: registry => worktree.browse.checkoutAdmission({ scope, owner: admission.owner }, registry),
+      });
     }),
     'worktree:storage-overview': (_args, ctx) => read(ctx, async (admission) => {
       const input = await browseScope(ctx, admission);

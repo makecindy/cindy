@@ -193,18 +193,28 @@ export async function readRecycleRecordById(id: string): Promise<WorktreeRecycle
 
 export async function readRecycleRecord(value: string, sessionId?: string): Promise<WorktreeRecycleRecord | null> {
   const id = worktreeResourceId(await physicalWorktreeKey(value));
+  return readRecycleRecordFrom(id, sessionId, {
+    read: name => fs.readFile(path.join(recycleJournalRoot(), name), 'utf8'),
+    history: () => fs.readdir(path.join(recycleJournalRoot(), 'history')),
+  });
+}
+
+export async function readRecycleRecordFrom(
+  id: string,
+  sessionId: string | undefined,
+  reads: { read(name: string): Promise<string>; history(): Promise<string[]> },
+): Promise<WorktreeRecycleRecord | null> {
   try {
-    const record = parseRecord(await fs.readFile(path.join(recycleJournalRoot(), `${id}.json`), 'utf8'), id);
+    const record = parseRecord(await reads.read(`${id}.json`), id);
     if (!sessionId || record.meta.sessionId === sessionId) return record;
-    const history = path.join(recycleJournalRoot(), 'history');
     let names: string[];
-    try { names = await fs.readdir(history); } catch (error) {
+    try { names = await reads.history(); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw error;
     }
     const matches: WorktreeRecycleRecord[] = [];
     for (const name of names.filter((name) => name.startsWith(`${id}-`) && name.endsWith('.json'))) {
-      const candidate = parseRecord(await fs.readFile(path.join(history, name), 'utf8'), id);
+      const candidate = parseRecord(await reads.read(path.join('history', name)), id);
       if (candidate.meta.sessionId === sessionId) matches.push(candidate);
     }
     return matches.sort((a, b) => b.requestedAt.localeCompare(a.requestedAt))[0] ?? null;
