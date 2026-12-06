@@ -7,7 +7,7 @@ let blockedProfileDir;
 
 /**
  * A profile path under a regular file: any write through it, `mkdirSync(..., { recursive: true })`
- * included, fails with ENOTDIR whatever the permissions of the directories above.
+ * included, fails whatever the permissions of the directories above.
  */
 function unwritableProfileDir() {
   if (blockedProfileDir) return blockedProfileDir;

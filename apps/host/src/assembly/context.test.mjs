@@ -48,7 +48,12 @@ test('building the assembly context reads no source; each port forwards when cal
 test('the test assembly context refuses writes through ports a test did not pass', () => {
   const ctx = testAssemblyContext();
   assert.throws(() => fs.mkdirSync(ctx.profileDir, { recursive: true }), { code: 'ENOTDIR' });
-  assert.throws(() => fs.writeFileSync(path.join(ctx.profileDir, 'x.json'), '{}'), { code: 'ENOTDIR' });
+  const profileFile = path.join(ctx.profileDir, 'x.json');
+  assert.throws(() => fs.writeFileSync(profileFile, '{}'), {
+    code: process.platform === 'win32' ? 'ENOENT' : 'ENOTDIR',
+    path: profileFile,
+    syscall: 'open',
+  });
   assert.throws(() => ctx.assertWritable(), /pass the admission the route uses/);
   let held = false;
   const passed = testAssemblyContext({ profileDir: '/private-profile', assertWritable: () => { if (held) throw new Error('held'); } });
