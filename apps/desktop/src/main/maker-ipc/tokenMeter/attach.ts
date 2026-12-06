@@ -89,6 +89,14 @@ async function warmRetainedCount(
   local: Map<string, FeatureCounts>,
 ): Promise<void> {
   if (local.has(token)) return;
+  const meta = retention.meta(token);
+  if (!meta) {
+    // 保留条目已剪除（selection 更替/回收）：桥接侧只还原当前请求 keptTexts 里的
+    // token，这个占位符会以字面量形式发给模型——预热不读它，resolver 也不给它
+    // 计数（Codex round-26）。存活判定必须先于缓存：剪除条目的旧缓存计数会被
+    // 误当有效值，拿陈旧特征去配对真实用量。
+    return;
+  }
   const cacheKey = retainedCacheKey(ownerId, token);
   const cached = retainedCountsCache.get(cacheKey);
   if (cached) {
@@ -98,8 +106,6 @@ async function warmRetainedCount(
     local.set(token, cached);
     return;
   }
-  const meta = retention.meta(token);
-  if (!meta) return; // 读不到的保持未预热 → 正式走查按 unfilled 丢弃样本
   const owner = ownerId ?? meta.ownerId;
   const counts = emptyFeatureCounts();
   let ok: boolean;
@@ -219,10 +225,19 @@ export async function measureRetained(
     if (!isRetainedPlaceholder(value)) return undefined;
     const token = value.slice(RETAINED_PREFIX.length);
     // 本地表优先（本请求预热产物，逐出伤不到），全局缓存兑底（跨请求复用）。
-    const resolved = local.get(token) ?? retainedCountsCache.get(retainedCacheKey(ownerId, token));
+    const resolved = local.get(token);
     if (!resolved) {
-      // 还原不全返回 null（区分于普通字符串的 undefined）：该样本按 unfilled 丢弃，
-      // 35 字符的错计不会外流。
+      // 只认本请求预热产物（Codex round-26）：不再回退全局缓存——缓存可能来自更早
+      // 的请求，其内容与当前线上文本无关（条目剪除后线上是字面量，条目存活的正文
+      // 也可能已被替换）。
+      if (!retention.meta(token)) {
+        // 条目已剪除：桥接侧不会还原，线上就是字面占位符文本 → 返回 undefined，
+        // 走查按字面量计数，与线上形态一致；一个陈旧回声不再 fail-closed 整轮样本。
+        return undefined;
+      }
+      // 条目仍存活但预热没拿到（读失败/流中断）：线上是还原后的原文，字面计数会
+      // 失真 → 还原不全返回 null（区分于普通字符串的 undefined）：样本按 unfilled
+      // 丢弃，35 字符的错计不会外流（round-20 语义按条目活性收窄后的存活分支）。
       unfilled += 1;
       return null;
     }

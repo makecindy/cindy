@@ -334,9 +334,15 @@ function prepareUnknownValue(
   if (typeof value === 'string') {
     if (!RETAINED_TOKEN_RE.test(value)) return { value, unresolved: false };
     const resolved = resolve(value);
-    if (!resolved) return { value, unresolved: true };
-    addFeatureCounts(counts, resolved);
-    return { value: '', unresolved: false };
+    // undefined（非占位符或已剪除条目，按字面量计入）与 null（还原不全，样本
+    // fail-closed）是两种不同的失败语义（Codex round-26）：一律当成 unresolved
+    // 会把一个陈旧回声毒死成整轮 unfilled。
+    if (resolved === null) return { value, unresolved: true };
+    if (resolved) {
+      addFeatureCounts(counts, resolved);
+      return { value: '', unresolved: false };
+    }
+    return { value, unresolved: false };
   }
   if (Array.isArray(value)) {
     let copy: unknown[] | null = null;
@@ -355,6 +361,10 @@ function prepareUnknownValue(
     let copy: Record<string, unknown> | null = null;
     let unresolved = false;
     for (const [key, item] of Object.entries(value)) {
+      // SKIP_KEYS 与序列化/预热/走查同口径（Codex round-26）：排除键里的占位符
+      // 不解析、不置空——序列化时 SKIP_REPLACER 会丢弃它们。否则一个本应排除的
+      // signature 字段会让整块 unresolved、fail-closed 丢掉整轮计量。
+      if (SKIP_KEYS.has(key)) continue;
       const prepared = prepareUnknownValue(counts, item, resolve);
       unresolved ||= prepared.unresolved;
       if (prepared.value !== item && copy === null) {

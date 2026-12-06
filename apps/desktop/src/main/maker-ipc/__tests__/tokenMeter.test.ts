@@ -5,6 +5,7 @@ import {
   meterRouteFor,
   scheduleTokenMeterRecord,
   shouldMeterRequest,
+  warmRetainedCounts,
 } from '../tokenMeter/attach.js';
 import { tokenMeterTurnUsageOf } from '../tokenMeter/collect.js';
 import { rehydrateModelRequestPayload } from '@cindy/maker-core/tool-lifecycle';
@@ -111,10 +112,9 @@ describe('token meter features', () => {
       ],
     };
     const retention = {
-      meta: (token: string) =>
-        token === '0123456789abcdef'
-          ? ({ token, ownerId: 'owner-1', sessionId: 'session-1' } as never)
-          : undefined,
+      // 第 26 轮语义：unfilled 只来自「条目存活但读失败」——meta 必须在场；
+      // 条目剪除的占位符按字面量计数（见 stale-echo 用例），不再算 unfilled。
+      meta: (token: string) => ({ token, ownerId: 'owner-1', sessionId: 'session-1' }) as never,
       readFull: (token: string) =>
         token === '0123456789abcdef'
           ? ' detained tool output, ascii words plus 12345 digits! '
@@ -198,8 +198,10 @@ describe('token meter features', () => {
       readFull: () => undefined,
     } as unknown as ToolResultRetention;
     const second = await measureRetained(body as Record<string, unknown>, closedStore, undefined);
+    // Codex 第 26 轮语义：条目全部剪除 → 桥接侧不会还原，线上是字面占位符文本。
+    // 计数按字面量进行（不再回退全局缓存拿旧请求的计数），也不 fail-closed。
     expect(second.unfilled).toBe(0);
-    expect(second.counts).toEqual(first.counts);
+    expect(second.counts).toEqual(featureCountsOfRequestBody(body as Record<string, unknown>));
   });
 
   it('prefers the async retention read when the store provides one', async () => {
@@ -381,6 +383,162 @@ describe('token meter features', () => {
     expect(first.counts.han).toBe(4); // 普通文本 token 的汉字
   });
 
+  it('counts a stale echoed token as its literal text instead of failing the sample', async () => {
+    // Codex 第 26 轮：同 owner 的有状态插件把上一请求的 token 回声进新请求，
+    // 旧保留条目已剪除、桥接侧不会还原——线上是 35 字符的字面占位符文本。
+    // 旧形态：全局缓存回退把上一请求的旧计数塞进来（配对上从未发出的特征）；
+    // 新形态：存活判定前置，剪除条目不读、不命中缓存，按字面量计数，样本存活。
+    let prune = false;
+    const reads: string[] = [];
+    const retention = {
+      meta: (t: string) =>
+        prune && t === 'aaaa111122223333'
+          ? undefined
+          : ({ token: t, ownerId: 'owner-1', sessionId: 'session-1' } as never),
+      readFull: (t: string) => {
+        reads.push(t);
+        if (prune && t === 'aaaa111122223333') throw new Error('pruned entry must not be read');
+        return ` 保留正文 ${t} 汉字 `;
+      },
+    } as unknown as ToolResultRetention;
+    const firstBody = {
+      messages: [{ role: 'tool', content: '__cindy_retained__:aaaa111122223333' }],
+    };
+    // 第一跑：条目存活，预热并写全局缓存（模拟上一请求留下的缓存）。
+    const first = await measureRetained(firstBody as Record<string, unknown>, retention, 'owner-1');
+    expect(first.unfilled).toBe(0);
+    expect(reads).toEqual(['aaaa111122223333']);
+
+    // 第二跑：条目已剪除 + 同 owner 回声进新请求，旁边有正常存活的 token。
+    prune = true;
+    const secondBody = {
+      messages: [
+        { role: 'user', content: '__cindy_retained__:aaaa111122223333' },
+        { role: 'tool', content: '__cindy_retained__:bbbb222233334444' },
+      ],
+    };
+    const second = await measureRetained(
+      secondBody as Record<string, unknown>,
+      retention,
+      'owner-1',
+    );
+    expect(second.unfilled).toBe(0); // 剪除条目按字面量计数，样本不弃
+    expect(reads).toEqual(['aaaa111122223333', 'bbbb222233334444']); // 剪除 token 从未被读
+    // 对照体 = 桥接侧的真实线上形态：存活 token 还原原文，剪除 token 保持字面量。
+    const literal = featureCountsOfRequestBody({
+      messages: [
+        { role: 'user', content: '__cindy_retained__:aaaa111122223333' },
+        { role: 'tool', content: ' 保留正文 bbbb222233334444 汉字 ' },
+      ],
+    } as Record<string, unknown>);
+    expect(second.counts).toEqual(literal);
+  });
+
+  it('keeps unknown blocks alive when an excluded key holds a placeholder', async () => {
+    // Codex 第 26 轮：unknown 块（Gemini functionResponse）的预处理递归此前
+    // 不跳 SKIP_KEYS——signature 下的占位符被解析、未预热即 unfilled，整块
+    // 被 fail-closed 丢弃，而该字段本来就排除在计数外。同口径跳过后块存活。
+    const retention = {
+      meta: (t: string) =>
+        t === 'cccc333344445555'
+          ? ({ token: t, ownerId: 'owner-1', sessionId: 'session-1' } as never)
+          : undefined,
+      readFull: (t: string) => (t === 'cccc333344445555' ? ' 工具结果 汉字 ' : undefined),
+    } as unknown as ToolResultRetention;
+    const body = {
+      messages: [
+        {
+          role: 'tool',
+          content: [
+            {
+              functionResponse: {
+                name: 'search',
+                response: {
+                  signature: '__cindy_retained__:dddd444455556666', // 排除键 + 从未预热
+                  result: '__cindy_retained__:cccc333344445555', // unknown 块内的正常占位符
+                },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const result = await measureRetained(body as Record<string, unknown>, retention, 'owner-1');
+    expect(result.unfilled).toBe(0); // 排除键不再毒化整块；正常占位符已还原
+    expect(result.counts.han).toBe(6); // 工具结果(4) + 还原的 汉字(2)
+  });
+
+  it('resolves exactly the tokens the estimator walk can reach (mirror parity)', async () => {
+    // 失败族收口（rounds 22–26 全部源自遍历镜像漂移）：同一探针体埋满各类位置，
+    // 预热收集的 token 集合必须与计量走查实际询问的集合完全一致。任何一侧
+    // 新增/漏掉一个可达性分支，这条测试即红——镜像不再靠人工维护。
+    const PH = (hex: string): string => `__cindy_retained__:${hex}`;
+    const retention = {
+      meta: (t: string) => ({ token: t, ownerId: 'owner-1', sessionId: 'session-1' }) as never,
+      readFull: (t: string) => ` 正文 ${t} `,
+    } as unknown as ToolResultRetention;
+    const body = {
+      messages: [
+        { role: 'user', content: PH('e111111111111111') }, // 纯文本整串
+        {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: PH('e222222222222222') }, // TEXT 块
+            {
+              type: 'tool_use',
+              name: 'f',
+              input: { q: PH('e333333333333333') }, // CALL 参数叶子
+            },
+            { type: 'tool_result', content: PH('e444444444444444') }, // RESULT 内容
+            { type: 'input_image', image_url: { url: PH('a666666666666666') } }, // 媒体块：不可达
+            { signature: PH('a777777777777777') }, // SKIP_KEYS：不可达
+          ],
+        },
+      ],
+    };
+    // unknown 块只有 Gemini contents 形态会走到 countUnknown，且消息系互斥分流
+    // ——探针拆成独立体，两体合并集合。
+    const geminiBody = {
+      contents: [
+        {
+          role: 'tool',
+          parts: [
+            {
+              functionResponse: {
+                name: 'g',
+                response: { args: [PH('e555555555555555')] }, // unknown 块数组叶子
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const local = await warmRetainedCounts(body as Record<string, unknown>, retention, 'owner-1');
+    const geminiLocal = await warmRetainedCounts(
+      geminiBody as Record<string, unknown>,
+      retention,
+      'owner-1',
+    );
+    const fired = new Set<string>();
+    const record = (value: unknown): undefined => {
+      if (typeof value === 'string' && value.startsWith('__cindy_retained__:')) {
+        fired.add(value.slice('__cindy_retained__:'.length));
+      }
+      return undefined;
+    };
+    await featureCountsOfRequestBodyAsync(body as Record<string, unknown>, record);
+    await featureCountsOfRequestBodyAsync(geminiBody as Record<string, unknown>, record);
+    const allLocal = [...local.keys(), ...geminiLocal.keys()].sort();
+    expect(allLocal).toEqual([...fired].sort());
+    expect([...fired].sort()).toEqual([
+      'e111111111111111',
+      'e222222222222222',
+      'e333333333333333',
+      'e444444444444444',
+      'e555555555555555',
+    ]);
+  });
+
   it('meters companion-only hooks the same as payload hooks', () => {
     // Codex 第 23 轮：companionPayloadTargets 是唯一挂载来源时，runtimeControl
     // 会把 payload 域 companion 改写回写主请求，折叠真实发生，必须计量。
@@ -428,8 +586,11 @@ describe('token meter features', () => {
     const body = {
       contents: [{ parts: [{ functionResponse: { response: { output: token } } }] }],
     };
+    // 第 26 轮活性语义：fail-closed 只属于「条目存活但读失败」——meta 在场、
+    // 读不出原文，线上是还原后的原文，字面计数会失真 → unfilled 弃样。
+    // 条目剪除的占位符按字面量计数（见 stale-echo 用例），不算 unfilled。
     const retention = {
-      meta: () => undefined,
+      meta: (t: string) => ({ token: t, ownerId: 'owner-1', sessionId: 'session-1' }) as never,
       readFull: () => undefined,
     } as unknown as ToolResultRetention;
     const result = await measureRetained(body as Record<string, unknown>, retention, undefined);
