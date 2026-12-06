@@ -489,6 +489,14 @@ export function worktreeNameFor(headRef: string | null): string {
   return validateWorktreeName(name) ? '' : name;
 }
 
+/**
+ * Deletes the branch of a move's worktree that was removed unused. Its commits are still on the source
+ * computer. Git refuses while any worktree still has the branch checked out.
+ */
+export async function deleteMoveBranch(root: string, branch: string): Promise<void> {
+  await gitExec(['branch', '-D', branch], root);
+}
+
 export interface ExistingRepositoryPlacement {
   root: string;
   remote: string;

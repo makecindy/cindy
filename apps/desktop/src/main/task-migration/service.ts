@@ -24,6 +24,7 @@ import {
 } from '@cindy/device-link';
 import { fastModeFromStorage } from '@cindy/maker-shared';
 import { getDbClient, tryGetDbClient } from '../localDb/client/current';
+import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport';
 import { isOrcaReportStopSnapshotMarker } from '../localDb/agentInputQueueSnapshots';
 import { dialogueWorkspaceDayKey } from '../localDb/dialogueWorkspace';
 import { upsertRecentWorkdir } from '../localDb/ipc/recentWorkdirs';
@@ -88,6 +89,7 @@ import {
 } from './workspace';
 import {
   assertGitMove,
+  deleteMoveBranch,
   findMoveRepository,
   restoreByCloning,
   restoreIntoRepository,
@@ -1576,8 +1578,7 @@ async function receive(
           await receiveFile(scope, request.files.workspace, path.join(dir, workspace.archive.file));
           await receiveFile(scope, request.files.repository!, path.join(dir, 'repository.bundle'));
           // An earlier attempt that never became a task may have left its worktree.
-          if (getWorktreeForSession(request.id))
-            await removeWorktreeForSession(request.id, { canRemove: noTaskRow(scope, request.id) });
+          await discardUnusedWorktree(scope, request.id);
           scope.assertCurrent();
           await restoreIntoRepository(
             workspace,
@@ -1853,11 +1854,10 @@ async function receive(
           cancelShareDraft(inspected.draftId);
         }
       } catch (error) {
-        // Nothing has used the new worktree yet; a later import may have, so it stays then.
-        if (placed.worktree && !importing)
-          await removeWorktreeForSession(request.id, {
-            canRemove: noTaskRow(scope, request.id),
-          }).catch((cleanup: unknown) =>
+        // Only a task row uses the new worktree. While the import's database outcome is unknown the row
+        // may still be committed, so it stays; otherwise it goes unless the row is already there.
+        if (placed.worktree && !(importing && isDbTransportOutcomeUnknown(error)))
+          await discardUnusedWorktree(scope, request.id).catch((cleanup: unknown) =>
             log.warn('task move left an unused worktree', {
               moveId: request.id,
               error: cleanup instanceof Error ? cleanup.message : String(cleanup),
@@ -1877,6 +1877,14 @@ async function receive(
 /** Lets a failed receive remove only a worktree that no task has taken. */
 const noTaskRow = (scope: Scope, sessionId: string) => async () =>
   !(await scope.db.queryOne('SELECT id FROM sessions WHERE id = ?', [sessionId]));
+
+/** Removes a move's worktree that no task has taken, then the branch it was made with. */
+async function discardUnusedWorktree(scope: Scope, sessionId: string): Promise<void> {
+  const worktree = getWorktreeForSession(sessionId);
+  if (!worktree) return;
+  await removeWorktreeForSession(sessionId, { canRemove: noTaskRow(scope, sessionId) });
+  if (!getWorktreeForSession(sessionId)) await deleteMoveBranch(worktree.baseRepo, worktree.branch);
+}
 
 /** The branch a changes-only move landed on, and where to push when its name differs. */
 function changesOnlyNote(

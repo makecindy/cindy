@@ -35,6 +35,8 @@ const state = vi.hoisted(() => ({
   stallUpload: undefined as undefined | (() => void),
   loseReply: '' as string,
   importsFail: false,
+  /** Error code the import stops with before it creates the task. */
+  importRejects: null as string | null,
   siblingRunning: false,
   noSpace: false,
   restoresFail: false,
@@ -85,9 +87,10 @@ const state = vi.hoisted(() => ({
   overlayFails: false,
   /** Target without the `gitMove` capability. */
   noGitMoveTarget: false,
-  worktrees: new Map<string, string>(),
+  worktrees: new Map<string, { path: string; baseRepo: string; branch: string }>(),
   createdWorktree: vi.fn(),
   removedWorktree: vi.fn(),
+  deletedBranch: vi.fn(),
 }));
 vi.mock('../../logger', async (original) => {
   const actual = await original<typeof import('../../logger')>();
@@ -349,6 +352,11 @@ vi.mock('../../session-share/sessionShareImport', () => ({
     },
   ) => {
     state.imports();
+    if (state.importRejects) {
+      const code = state.importRejects;
+      state.importRejects = null;
+      throw Object.assign(new Error('import stopped'), { code });
+    }
     for (const [transcriptPath, file] of scope.migration.externalTranscripts ?? [])
       state.importedTranscripts.push({
         path: transcriptPath,
@@ -449,6 +457,7 @@ vi.mock('../gitMove', () => ({
     };
   },
   findMoveRepository: async () => state.gitMoveRepository,
+  deleteMoveBranch: async (root: string, branch: string) => state.deletedBranch(root, branch),
   restoreIntoRepository: async (
     _snapshot: unknown,
     directory: string,
@@ -474,15 +483,16 @@ vi.mock('../../worktree/WorktreeManager', () => ({
     state.createdWorktree(request);
     const dir = path.join(request.baseRepo, '.cindy-worktrees', request.name);
     await fs.mkdir(dir, { recursive: true });
-    state.worktrees.set(request.sessionId, dir);
-    return { ok: true, meta: { path: dir, branch: `cindy/${request.name}` } };
+    const meta = { path: dir, baseRepo: request.baseRepo, branch: `cindy/${request.name}` };
+    state.worktrees.set(request.sessionId, meta);
+    return { ok: true, meta };
   },
-  getForSession: (id: string) => (state.worktrees.has(id) ? { path: state.worktrees.get(id) } : null),
+  getForSession: (id: string) => state.worktrees.get(id) ?? null,
   removeWorktreeForSession: async (id: string, options: { canRemove(): Promise<boolean> }) => {
     const allowed = await options.canRemove();
     state.removedWorktree(id, allowed);
     if (allowed) {
-      await fs.rm(state.worktrees.get(id)!, { recursive: true, force: true });
+      await fs.rm(state.worktrees.get(id)!.path, { recursive: true, force: true });
       state.worktrees.delete(id);
     }
   },
@@ -535,6 +545,7 @@ describe('resumable cross-computer copy', () => {
     state.remove.mockReset();
     state.loseReply = '';
     state.importsFail = false;
+    state.importRejects = null;
     state.siblingRunning = false;
     state.noSpace = false;
     state.restoresFail = false;
@@ -564,6 +575,7 @@ describe('resumable cross-computer copy', () => {
     state.worktrees.clear();
     state.createdWorktree.mockClear();
     state.removedWorktree.mockClear();
+    state.deletedBranch.mockClear();
     state.migrationWarn.mockClear();
     const cwd = path.join(state.root, 'shared');
     await fs.mkdir(cwd);
@@ -1986,6 +1998,8 @@ describe('resumable cross-computer copy', () => {
         const target = failed.targetSessionId!;
         expect(state.removedWorktree).toHaveBeenCalledExactlyOnceWith(target, true);
         expect(state.worktrees.size).toBe(0);
+        // Nothing used its branch, and the commits are still on the source computer.
+        expect(state.deletedBranch).toHaveBeenCalledExactlyOnceWith(repo(), 'cindy/fix-login-2');
         expect(state.imports).not.toHaveBeenCalled();
         // Trying again builds it afresh.
         await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
@@ -1995,12 +2009,38 @@ describe('resumable cross-computer copy', () => {
         });
       });
 
-      it('keeps a worktree the import may already have used', async () => {
+      it('keeps the worktree once the import has created its task', async () => {
         state.importsFail = true;
+        await startMove({ autoContinue: true });
+        const failed = await settled();
+        expect(failed).toMatchObject({ confirming: true });
+        expect(state.removedWorktree).toHaveBeenCalledExactlyOnceWith(failed.targetSessionId, false);
+        expect(state.worktrees.size).toBe(1);
+        expect(state.deletedBranch).not.toHaveBeenCalled();
+      });
+
+      it('keeps the worktree while the database may still commit the import', async () => {
+        state.importRejects = 'DB_TRANSPORT_OUTCOME_UNKNOWN';
         await startMove({ autoContinue: true });
         expect(await settled()).toMatchObject({ confirming: true });
         expect(state.removedWorktree).not.toHaveBeenCalled();
         expect(state.worktrees.size).toBe(1);
+        expect(state.deletedBranch).not.toHaveBeenCalled();
+      });
+
+      it('removes the worktree when the import is refused before it creates the task', async () => {
+        state.importRejects = 'SHARE_IMPORT_FAILED';
+        await startMove({ autoContinue: true });
+        const failed = await settled();
+        expect(failed).toMatchObject({ confirming: true });
+        expect(state.removedWorktree).toHaveBeenCalledExactlyOnceWith(failed.targetSessionId, true);
+        expect(state.worktrees.size).toBe(0);
+        expect(state.deletedBranch).toHaveBeenCalledExactlyOnceWith(repo(), 'cindy/fix-login-2');
+        await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+        await moved();
+        expect(state.rows.get('B')!.get(failed.targetSessionId!)).toMatchObject({
+          worktreePath: path.join(repo(), '.cindy-worktrees', 'fix-login-2'),
+        });
       });
 
       it('moves a chat task whole, so it stays a chat there', async () => {

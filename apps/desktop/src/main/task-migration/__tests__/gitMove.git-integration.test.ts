@@ -31,6 +31,7 @@ vi.mock('../../worktree/gitExec', async (original) => {
 });
 import {
   bundlePrerequisites,
+  deleteMoveBranch,
   findMoveRepository,
   portableRemoteUrl,
   remoteIdentity,
@@ -252,6 +253,15 @@ describe('moving only the changes of a repository', () => {
     const plain = path.join(state.root, 'plain');
     await fs.mkdir(plain);
     expect(await snapshotGitMove(plain, artifacts, randomUUID())).toBeNull();
+  });
+
+  it('deletes the branch of an unused move worktree only once no worktree has it', async () => {
+    const dir = path.join(source, '.cindy-worktrees', 'swift-otter');
+    await git(source, 'worktree', 'add', '-b', 'cindy/swift-otter', dir);
+    await expect(deleteMoveBranch(source, 'cindy/swift-otter')).rejects.toThrow();
+    await git(source, 'worktree', 'remove', dir);
+    await deleteMoveBranch(source, 'cindy/swift-otter');
+    expect(await git(source, 'branch', '--list', 'cindy/swift-otter')).toBe('');
   });
 });
 
