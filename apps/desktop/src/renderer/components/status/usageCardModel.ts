@@ -574,11 +574,11 @@ function formatMimoPeriodEndAt(
 export function buildCopilotUsageCard(snapshot: CopilotUsageSnapshot | null, t: TFunction, now: number, locale?: string): UsageCardAccount {
   const active = currentCopilotUsage(snapshot, now);
   const details: string[] = [];
-  if (active?.unit && active.used !== null && active.remaining !== null) {
+  if (active?.unit && (active.used !== null || active.remaining !== null)) {
     const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 3 });
     const unit = t(`providerAccountUsage.copilot.${active.unit}`);
-    details.push(t('providerAccountUsage.copilot.used', { value: number.format(active.used), unit }));
-    details.push(t('providerAccountUsage.copilot.remaining', { value: number.format(active.remaining), unit }));
+    if (active.used !== null) details.push(t('providerAccountUsage.copilot.used', { value: number.format(active.used), unit }));
+    if (active.remaining !== null) details.push(t('providerAccountUsage.copilot.remaining', { value: number.format(active.remaining), unit }));
   } else if (active?.state === 'shared') {
     details.push(t(active.hasQuota === false ? 'providerAccountUsage.copilot.sharedExhausted' : 'providerAccountUsage.copilot.shared'));
   } else if (active?.state === 'unlimited') {

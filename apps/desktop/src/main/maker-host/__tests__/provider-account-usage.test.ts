@@ -1511,6 +1511,21 @@ describe('Copilot local account quota', () => {
     } }, now)).toMatchObject({ unit: 'chatRequests', used: 20, remaining: 30, percentRemaining: null });
   });
 
+  it('reads the current entitlement fields and prefers authoritative per-quota reset and usage', () => {
+    expect(parseCopilotUsage({ ...personal, quota_reset_date_utc: '2027-01-02T00:00:00Z', quota_snapshots: {
+      premium_interactions: { entitlement: '1000', credits_used: '32.5', quota_remaining: 870.25,
+        quota_reset_at: Date.parse(reset) / 1000, percent_remaining: 87, unlimited: false, has_quota: false },
+    } }, now)).toMatchObject({ state: 'personal', used: 32.5, remaining: 870.25, resetsAt: Date.parse(reset) });
+  });
+
+  it('skips unallocated premium quota and does not guess a missing organization pool', () => {
+    expect(parseCopilotUsage({ copilot_plan: 'free', quota_snapshots: {
+      premium_interactions: { entitlement: '0', unlimited: false, remaining: 0 },
+      chat: { entitlement: 50, remaining: 30, unlimited: false },
+    } }, now)).toMatchObject({ unit: 'chatRequests', state: 'personal', used: 20, remaining: 30 });
+    expect(parseCopilotUsage({ ...personal, quota_snapshots: {} }, now)).toMatchObject({ state: 'unknown', percentRemaining: null });
+  });
+
   it('keeps shared-pool status without inventing personal numbers', () => {
     expect(parseCopilotUsage({ ...personal, quota_snapshots: {
       premium_interactions: { unlimited: true, entitlement: -1, remaining: 0, percent_remaining: 100, has_quota: false },
