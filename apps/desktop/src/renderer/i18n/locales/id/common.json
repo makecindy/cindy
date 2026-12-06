@@ -2432,6 +2432,8 @@
         "failed": "Gagal memasang {{agent}} di {{hostId}}: {{message}}. Buka Pengaturan → Komputer jarak jauh → bentangkan {{hostId}} untuk melihat log lengkap."
       },
       "hostKey": {
+        "firstCheck": "Sebelum terhubung, cocokkan sidik jari ini dengan administrator server atau sumber tepercaya lainnya.",
+        "trustFingerprint": "Percayai sidik jari",
         "title": "Kunci host SSH berubah",
         "review": "Periksa kunci host",
         "explanation": "Kunci identitas {{host}} tidak lagi cocok dengan catatan yang disimpan Cindy. Verifikasi fingerprint baru dengan admin server sebelum memperbarui catatan kepercayaan.",

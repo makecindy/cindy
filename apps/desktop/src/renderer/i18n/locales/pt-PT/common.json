@@ -2483,6 +2483,8 @@
         "failed": "Falha ao instalar {{agent}} em {{hostId}}: {{message}}. Abra Definições → Máquinas remotas → expanda {{hostId}} para ver o registo completo."
       },
       "hostKey": {
+        "firstCheck": "Antes de ligar, confirme esta impressão digital com o administrador do servidor ou outra fonte de confiança.",
+        "trustFingerprint": "Confiar na impressão digital",
         "title": "Chave do anfitrião SSH alterada",
         "review": "Rever chave do anfitrião",
         "explanation": "A chave de identidade de {{host}} já não corresponde à chave guardada pelo Cindy. Confirme a nova impressão digital com o administrador do servidor antes de atualizar a confiança.",
