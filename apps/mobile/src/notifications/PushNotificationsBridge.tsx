@@ -14,6 +14,7 @@ import { isNotificationRouteVisible } from './notificationBadge';
 import { notificationRecoveryRoute, parseNotificationResponseDeepLink } from './pushRegistrationModel';
 import { handleNotificationActionResponse } from './notificationActionRunner';
 import {
+  captureActivePushTokenRead,
   configureForegroundNotificationBehavior,
   registerNotificationActionCategories,
   isPushSupported,
@@ -119,7 +120,7 @@ export function PushNotificationsBridge() {
     const unsubscribeScope = subscribeMobileAgentNetPushScope(() => {
       if (cancelled || !mobileAgentNetPushScope()) return;
       void reconcile(true);
-    });
+    }, { reconcilesRegistration: true });
     const foreground = AppState.addEventListener('change', state => {
       if (state !== 'active') return;
       profileRetryAvailable = true;
@@ -148,6 +149,7 @@ export function PushNotificationsBridge() {
     let lastToken: string | undefined;
     let cancelled = false;
     const sub = Notifications.addPushTokenListener((deviceToken) => {
+      const tokenRead = captureActivePushTokenRead();
       if (typeof deviceToken.data !== 'string' || !deviceToken.data.trim()) return;
       const token = `${deviceToken.type}:${deviceToken.data}`;
       if (lastToken === token) return;
@@ -156,7 +158,13 @@ export function PushNotificationsBridge() {
         const enabled = await readPushEnabled();
         if (cancelled) return;
         if (!enabled) { if (lastToken === token) lastToken = undefined; return; }
-        const result = await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, deviceToken });
+        // Mirror reconcile(): when encrypted Agent-Net push is selected, wait for the trust
+        // scope to finish booting instead of firing a doomed AGENT_NET_NOT_READY registration.
+        if (mobileAgentNetPushSelected() && !mobileAgentNetPushScope()) {
+          if (lastToken === token) lastToken = undefined;
+          return;
+        }
+        const result = await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, deviceToken, tokenRead });
         if (result !== 'registered' && lastToken === token) lastToken = undefined;
       })().catch(() => { if (lastToken === token) lastToken = undefined; });
     });

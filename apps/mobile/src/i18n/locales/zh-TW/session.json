@@ -345,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "此任務已移到 {{name}} 繼續，這裡唯讀。",
+    "taskMoving": "正在移到 {{name}}…移動結束前不接收新訊息。",
     "thinking": "思考中…",
     "replyStreaming": "正在生成…",
     "tokenCount": "{{tokens}} tok",
