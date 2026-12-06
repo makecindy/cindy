@@ -5,6 +5,7 @@ import type {
   ConsumeAccountRateLimitResetCreditResponse,
   SessionMeta,
 } from '@cindy/maker-core';
+import type { Provider } from '@cindy/model-providers';
 import {
   isProviderSharePeer,
   isScopedPeer,
@@ -428,17 +429,12 @@ export async function readDefaultSubscriptionPoolView(
       & { agentKind: SessionMeta['agentKind'] | 'cc' }) | null | undefined> | undefined;
   } = {},
 ): Promise<SubscriptionPoolView> {
+  const assertCurrent = captureSubscriptionReadOwner();
   const ref = resolveSubscriptionPoolProvider(providerId);
   if (!ref) throw new Error('Unknown subscription provider');
   const pool = readPool(ref.kind);
   const effectivePool = pool ?? defaultPool();
   const providerMembers = providerAccounts(ref.kind, effectivePool.accounts, ref.providerId);
-  const owner = activeOwnerScopeKey();
-  const assertCurrent = () => {
-    if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) {
-      throwIpcError('OWNER_CHANGED', 'The active account changed; try again');
-    }
-  };
   let binding = taskId ? readAccountBinding(`task:${taskId}`, ref.kind) : undefined;
   let canAssign = true;
   if (!binding && taskId && readTask) {
@@ -459,14 +455,16 @@ export async function readDefaultSubscriptionPoolView(
     || (boundApiKey?.providerId ?? accountProviderId(ref.kind, binding.accountId)) === ref.providerId)
     ? binding.accountId : taskId && canAssign && !binding ? null : undefined;
   const defaultAccount = effectivePool.accounts.find(account => account.id === 'default');
+  const defaultProvider = accountProviderId(ref.kind, 'default');
+  const ownsDefault = defaultProvider === ref.providerId;
   const boundNative = readTask && boundAccountId ? effectivePool.accounts.find(account => account.id === boundAccountId) : undefined;
   const members = [...providerMembers];
   if (boundNative && !members.includes(boundNative)) members.push(boundNative);
-  if (previewDefault && !members.some(account => account.id === 'default')) {
+  if (previewDefault && ownsDefault && !members.some(account => account.id === 'default')) {
     members.unshift(defaultAccount ?? defaultPool().accounts[0]!);
   }
   const isBuiltInDisconnected = Boolean(effectivePool.disconnected && ref.providerId === ref.kind);
-  const defaultDisconnected = effectivePool.disconnected && accountProviderId(ref.kind, 'default') === ref.kind;
+  const defaultDisconnected = effectivePool.disconnected && defaultProvider === ref.kind;
   const nativeBound = isNativeProviderAuthBound(ref.kind, { repair: false });
   const sharedCodex = previewDefault && ref.kind === 'openai' && nativeBound
     && isNativeProviderAuthSharedSystemCredential('openai', { repair: false });
@@ -477,7 +475,7 @@ export async function readDefaultSubscriptionPoolView(
   assertCurrent();
   const previewIdentity = previewDefault && ref.kind === 'anthropic' && nativeBound
     ? defaultAccount?.lastConfirmedIdentity?.trim().toLowerCase() : undefined;
-  const defaultAdded = (pool === null || !!defaultAccount) && !defaultDisconnected && nativeBound
+  const defaultAdded = ownsDefault && (pool === null || !!defaultAccount) && !defaultDisconnected && nativeBound
     && (ref.kind === 'anthropic' || legacyCodex || sharedCodex);
   const duplicateLogin = previewDefault && effectivePool.accounts.some(account => account.id !== 'default'
     && !(effectivePool.disconnected && accountProviderId(ref.kind, account.id) === ref.kind)
@@ -487,13 +485,8 @@ export async function readDefaultSubscriptionPoolView(
         .some(identity => identity?.trim().toLowerCase() === previewIdentity)));
   const accounts: SubscriptionAccountView[] = await Promise.all(members.map(async (account) => {
     const label = readSubscriptionAccountName(ref.kind, account.id);
-    const legacyKeys = account.id === 'default'
-      ? [ref.kind === 'anthropic' ? 'claude-code' : 'codex']
-      : [];
-    const stored = (await readStoredAccountUsage(ref.kind, account.id, legacyKeys).catch(() => null))
-      ?? (account.id === 'default'
-        ? await readStoredLegacyAccountUsage(ref.kind, account.id, legacyKeys).catch(() => null)
-        : null);
+    const stored = await readSubscriptionUsageSnapshot(ref.kind, account.id, assertCurrent);
+    assertCurrent();
     const usage = storedUsageToAccountUsage(ref.kind, stored);
     const accountDisconnected = Boolean(effectivePool.disconnected && accountProviderId(ref.kind, account.id) === ref.kind);
     const preview = previewDefault && account.id === 'default';
@@ -534,12 +527,10 @@ export async function readDefaultSubscriptionPoolView(
     const providers = getActiveCatalog().providers;
     for (const member of apiKeyMembers) {
       const connection = providers.find(provider => provider.id === member.connectionId);
-      const checks = connection ? readOpenAiGroupAccountSnapshot(connection) : [];
       accounts.push({
         id: member.id, paused: member.paused, limit: member.limit, limitSet: member.limitSet,
         weight: member.weight, identity: connection?.name ?? member.connectionId,
-        directory: '', apiKey: { connectionId: member.connectionId, checks },
-        status: checks.some(check => !check.blocked) ? 'ready' : 'unavailable', running: 0,
+        directory: '', ...projectSubscriptionApiKey(member.connectionId, connection), running: 0,
       });
     }
   }
@@ -556,7 +547,36 @@ export async function readDefaultSubscriptionPoolView(
   };
 }
 
+function projectSubscriptionApiKey(connectionId: string, connection: Provider | undefined) {
+  const checks = connection ? readOpenAiGroupAccountSnapshot(connection) : [];
+  const status = checks.some(check => !check.blocked) ? 'ready' as const : 'unavailable' as const;
+  return { apiKey: { connectionId, checks }, status };
+}
+
+function captureSubscriptionReadOwner(): () => void {
+  const owner = activeOwnerScopeKey();
+  const assertCurrent = () => {
+    if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) {
+      throwIpcError('OWNER_CHANGED', 'The active account changed; try again');
+    }
+  };
+  assertCurrent();
+  return assertCurrent;
+}
+
+async function readSubscriptionUsageSnapshot(provider: SubscriptionProvider, accountId: string, assertCurrent: () => void) {
+  assertCurrent();
+  const legacyKeys = accountId === 'default' ? [provider === 'anthropic' ? 'claude-code' : 'codex'] : [];
+  const stored = await readStoredAccountUsage(provider, accountId, legacyKeys).catch(() => null);
+  assertCurrent();
+  if (stored || accountId !== 'default') return stored;
+  const legacy = await readStoredLegacyAccountUsage(provider, accountId, legacyKeys).catch(() => null);
+  assertCurrent();
+  return legacy;
+}
+
 export async function readDefaultSubscriptionUsage(providerId?: string): Promise<{ scope: 'local'; accounts: unknown[] }> {
+  const assertCurrent = captureSubscriptionReadOwner();
   const now = Date.now();
   const accounts: unknown[] = [];
   for (const provider of ['anthropic', 'openai'] as const) {
@@ -568,13 +588,8 @@ export async function readDefaultSubscriptionUsage(providerId?: string): Promise
       if (pool.disconnected && targetProviderId === provider) continue;
       if (providerId && targetProviderId !== providerId) continue;
       if (account.id === 'default' && !isNativeProviderAuthBound(provider, { repair: false })) continue;
-      const legacyKeys = account.id === 'default'
-        ? [provider === 'anthropic' ? 'claude-code' : 'codex']
-        : [];
-      const stored = (await readStoredAccountUsage(provider, account.id, legacyKeys).catch(() => null))
-        ?? (account.id === 'default'
-          ? await readStoredLegacyAccountUsage(provider, account.id, legacyKeys).catch(() => null)
-          : null);
+      const stored = await readSubscriptionUsageSnapshot(provider, account.id, assertCurrent);
+      assertCurrent();
       const usage = storedUsageToAccountUsage(provider, stored);
       const authenticated = account.id === 'default'
         ? isNativeProviderAuthBound(provider, { repair: false })
@@ -598,9 +613,11 @@ export async function readDefaultSubscriptionUsage(providerId?: string): Promise
 export async function readDefaultSubscriptionSessionAccount(
   provider: SubscriptionProvider,
   keys: SubscriptionSessionAccountQuery,
+  { includeApiKeyMembers = false }: { includeApiKeyMembers?: boolean } = {},
 ): Promise<SubscriptionSessionAccountView> {
+  const assertCurrent = captureSubscriptionReadOwner();
   const pool = readPool(provider);
-  if (!pool) return { providerId: provider, state: 'legacy' };
+  if (!pool && !includeApiKeyMembers) return { providerId: provider, state: 'legacy' };
   const requestedRoute = keys.routeProviderId ?? keys.legacyProviderId ?? provider;
   const requestedRef = resolveSubscriptionPoolProvider(requestedRoute);
   if (!requestedRef || requestedRef.kind !== provider) return { providerId: provider, state: 'unavailable' };
@@ -618,6 +635,22 @@ export async function readDefaultSubscriptionSessionAccount(
     ?? ((requestedRef.providerId !== provider || keys.nativeSessionId) && pinnedOwnAccount(requestedRef)
       ? { accountId: pinnedOwnAccount(requestedRef)! }
       : undefined);
+  if (provider === 'openai' && includeApiKeyMembers && binding) {
+    const api = apiKeyPoolMember(binding.accountId);
+    if (api) {
+      const via = ('via' in binding ? binding.via : undefined) ?? provider;
+      if ((keys.routeProviderId || keys.legacyProviderId) && requestedRef.providerId !== via && requestedRef.providerId !== api.providerId) {
+        return { providerId: provider, ...routeEcho, state: 'unavailable' };
+      }
+      const connection = getActiveCatalog().providers.find(row => row.id === api.connectionId);
+      const { status } = projectSubscriptionApiKey(api.connectionId, connection);
+      const nativeCount = providerAccounts(provider, pool?.accounts ?? [], api.providerId).length;
+      const number = nativeCount + apiKeyPoolMembers(api.providerId).findIndex(member => member.id === api.id) + 1;
+      return { providerId: provider, ...routeEcho, state: 'bound',
+        account: { kind: 'apiKey', isDefault: false, number, paused: api.paused, status } };
+    }
+  }
+  if (!pool) return { providerId: provider, ...routeEcho, state: binding ? 'unavailable' : 'legacy' };
   const members = providerAccounts(provider, pool.accounts, requestedRoute);
   const requestedDisconnected = Boolean(pool.disconnected && requestedRef.providerId === provider);
   const onlyDefault = !requestedDisconnected && members.length === 1 && members[0].id === 'default' && !members[0].paused;
@@ -634,11 +667,8 @@ export async function readDefaultSubscriptionSessionAccount(
   if (!member || memberDisconnected) {
     return { providerId: provider, ...routeEcho, state: 'unavailable' };
   }
-  const legacyKeys = member.id === 'default' ? [provider === 'anthropic' ? 'claude-code' : 'codex'] : [];
-  const stored = (await readStoredAccountUsage(provider, member.id, legacyKeys).catch(() => null))
-    ?? (member.id === 'default'
-      ? await readStoredLegacyAccountUsage(provider, member.id, legacyKeys).catch(() => null)
-      : null);
+  const stored = await readSubscriptionUsageSnapshot(provider, member.id, assertCurrent);
+  assertCurrent();
   const usage = storedUsageToAccountUsage(provider, stored);
   const authenticated = member.id === 'default'
     ? isNativeProviderAuthBound(provider, { repair: false })

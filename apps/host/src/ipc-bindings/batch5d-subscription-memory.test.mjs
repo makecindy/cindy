@@ -36,6 +36,7 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { activeOwnerScopeKey, beginAppSessionBoundary, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { setCustomProviders } from '../../../desktop/src/main/maker-host/active-catalog.ts';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
 import { apiKeyPoolMembers, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
 import {
@@ -45,7 +46,7 @@ import {
   updatePool,
   writeAccountBindings,
 } from '../../../desktop/src/main/subscription-accounts/store.ts';
-import { writeSubscriptionAccountName } from '../../../desktop/src/main/subscription-accounts/placement.ts';
+import { createSubscriptionProvider, writeSubscriptionAccountName } from '../../../desktop/src/main/subscription-accounts/placement.ts';
 import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { readPluginEnginePoolSnapshot, readPluginEnginePoolView, readPluginEngineSessionAccountSnapshot } from '../../../desktop/src/main/plugin-engine-accounts/runtime.ts';
 import { configurePluginHarnessRegistry, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.ts';
@@ -129,7 +130,7 @@ async function createHarness(t) {
       }),
     }),
     'maker-subscription-accounts': makerSubscriptionAccountsIpcBindings({
-      readSession: (provider, query) => readDefaultSubscriptionSessionAccount(provider, query),
+      readSession: (provider, query) => readDefaultSubscriptionSessionAccount(provider, query, { includeApiKeyMembers: true }),
       readPluginEngineSession: readPluginEngineSessionAccountSnapshot,
       readUsage: readDefaultSubscriptionUsage,
       readPool: async (providerId, options) => {
@@ -495,7 +496,9 @@ test('Host pool reads preserve saved API-key members, mixed order and API-only p
     [`${standalone.connectionId}:codex`]: { code: 'AUTH_INVALID' },
   } }));
   const [saved] = apiKeyPoolMembers('openai');
+  const [savedStandalone] = apiKeyPoolMembers(standalone.connectionId);
   await writeAccountBindings(['task:fixture-api-task'], 'openai', saved.id);
+  await writeAccountBindings(['native:fixture-api-native'], 'openai', savedStandalone.id, standalone.connectionId);
   h.holdForDesktop();
   const before = h.fingerprint();
   const mixed = await h.invokeSubscription({ action: 'read', providerId: 'openai', taskId: 'fixture-api-task' });
@@ -511,6 +514,19 @@ test('Host pool reads preserve saved API-key members, mixed order and API-only p
   assert.deepEqual(apiOnly.accounts.map(account => account.apiKey?.connectionId), [standalone.connectionId]);
   assert.equal(apiOnly.accounts[0].status, 'unavailable');
   assert.deepEqual(apiOnly.accounts[0].apiKey.checks, [{ agent: 'codex', blocked: true, result: { ok: false, code: 'AUTH_INVALID' } }]);
+  const session = await h.invokeSubscription({ action: 'session', providerId: 'openai', sessionId: 'fixture-api-task' });
+  assert.equal(session.state, 'bound');
+  assert.deepEqual(session.account, { kind: 'apiKey', isDefault: false, number: 2, paused: true, status: 'ready' });
+  const standaloneSession = await h.invokeSubscription({
+    action: 'session', providerId: 'openai', routeProviderId: standalone.connectionId, nativeSessionId: 'fixture-api-native',
+  });
+  assert.equal(standaloneSession.state, 'bound');
+  assert.deepEqual(standaloneSession.account, { kind: 'apiKey', isDefault: false, number: 1, paused: false, status: 'unavailable' });
+  const otherRoute = await h.invokeSubscription({
+    action: 'session', providerId: 'openai', routeProviderId: 'openai', nativeSessionId: 'fixture-api-native',
+  });
+  assert.equal(otherRoute.state, 'unavailable');
+  assert.equal(otherRoute.account, undefined);
   const preview = await h.invokeSubscription({ action: 'preview', providerId: 'openai' });
   assert.deepEqual(preview.accounts.map(account => account.id), ['default']);
   assert.deepEqual(h.fingerprint(), before);
@@ -570,6 +586,40 @@ test('Codex preview only suppresses the shortcut for the same workspace or an al
   }
   await updatePool('openai', pool => ({ ...pool, legacyCodexDefault: true, accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] }));
   assert.equal((await preview()).defaultAdded, true);
+  const moved = await createSubscriptionProvider('openai', 'default', 'Fixture pool', () => '12345678');
+  const before = h.fingerprint();
+  const builtIn = await preview();
+  assert.deepEqual(builtIn.accounts, []);
+  assert.equal(builtIn.defaultAdded, false);
+  const destination = await readDefaultSubscriptionPoolView(moved, { previewDefault: true });
+  assert.deepEqual(destination.accounts.map(account => account.id), ['default']);
+  assert.equal(destination.defaultAdded, true);
+  assert.deepEqual(h.fingerprint(), before);
+});
+
+test('all subscription projections stop at the first usage read after an owner switch', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  await seedSubscriptionStore(h.profileDir);
+  for (const read of [
+    () => readDefaultSubscriptionPoolView('anthropic'),
+    () => readDefaultSubscriptionUsage('anthropic'),
+    () => readDefaultSubscriptionSessionAccount('anthropic', { sessionId: 'sess-5d' }),
+  ]) {
+    let queryCount = 0;
+    const db = { queryOne: async () => {
+      queryCount += 1;
+      if (queryCount === 1) configureHostOwner({ userDataDir: h.profileDir, ownerId: OWNER_B });
+      return null;
+    } };
+    setCurrentDbClient(db, OWNER);
+    try {
+      await assert.rejects(read(), { code: 'OWNER_CHANGED' });
+      assert.equal(queryCount, 1);
+    } finally {
+      clearCurrentDbClient(db);
+      configureHostOwner({ userDataDir: h.profileDir, ownerId: OWNER });
+    }
+  }
 });
 
 test('owner switch during a read returns 409 owner_scope_changed', { timeout: TEST_TIMEOUT_MS }, async t => {
