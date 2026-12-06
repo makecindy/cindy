@@ -71,6 +71,20 @@ describe('deliverHostPluginPush', () => {
     expect(windows[0].webContents.send).not.toHaveBeenCalled();
   });
 
+  it('keeps group roster changes in the matching trusted window owner scope', () => {
+    const trusted = windowFixture(true);
+    const untrusted = windowFixture(false);
+    const windows = [trusted, untrusted];
+    const group = { channel: 'maker:bot-group:changed', payload: { groupId: 'group-fixture', change: 'updated' } };
+
+    expect(deliver(windows, { ...group, ownerStamp: undefined })).toBe(0);
+    expect(deliver(windows, { ...group, ownerStamp: { ...activeOwner, ownerGeneration: 6 } })).toBe(0);
+    expect(deliver(windows, { ...group, boundaryPending: true })).toBe(0);
+    expect(deliver(windows, group)).toBe(1);
+    expect(trusted.webContents.send).toHaveBeenCalledExactlyOnceWith(group.channel, group.payload, activeOwner);
+    expect(untrusted.webContents.send).not.toHaveBeenCalled();
+  });
+
   it('keeps delivering the other Host pushes, stamped or not', () => {
     const windows = [windowFixture(true), windowFixture(true)];
 

@@ -23,7 +23,7 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
   activeOwner: HostIpcOwnerStamp;
   boundaryPending: boolean;
 }): number {
-  if (input.channel.startsWith('ghosts:')
+  if ((input.channel.startsWith('ghosts:') || input.channel === 'maker:bot-group:changed')
     && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   let delivered = 0;
   for (const window of input.windows) {

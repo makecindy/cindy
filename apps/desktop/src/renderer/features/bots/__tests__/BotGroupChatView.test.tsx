@@ -492,6 +492,21 @@ describe('BotGroupChatView', () => {
     } finally { get.mockRestore(); mocks.ownerGeneration = initial; }
   });
 
+  it('reads a known local group once without a redundant cacheOnly read', async () => {
+    const localGroup = detail({ messages: [msg({ content: 'Local SQLite group message' })] });
+    delete (localGroup as { serverBacked?: boolean }).serverBacked;
+    window.electronAPI.maker.listBotGroups = vi.fn(async () => ({ ok: true as const, groups: [localGroup] }));
+    refreshBotGroups();
+    await waitFor(() => expect(getBotGroupListSnapshot().groups.some(g => g.id === localGroup.id)).toBe(true));
+
+    const get = vi.spyOn(window.electronAPI.maker, 'getBotGroup').mockResolvedValue({ ok: true, group: localGroup });
+    try {
+      renderView();
+      expect(await screen.findByText('Local SQLite group message')).toBeTruthy();
+      expect(get.mock.calls).toEqual([[localGroup.id, undefined]]);
+    } finally { get.mockRestore(); }
+  });
+
   // Review 4362888100: main group and thread timelines own separate scroll roots.
   it.each(['group', 'thread'])('sanitizes selection copy in the real %s timeline', async (timeline) => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -6519,12 +6534,12 @@ it('waits for readable completed process before explaining final-only history', 
 it('keeps inspected tool details open when group work becomes history', async () => {
   const process = { groupId: 'g1', executionId: 'inspected', sessionId: 'inspected-lane', clientId: 'source', deviceId: 'original-mac' };
   const original = makerChatStore.getSnapshot(process.sessionId);
-  const snapshot = { ...original, messages: [{ clientId: 'tool', role: 'tool_use' as const,
-    content: '', toolName: 'Read', toolInput: { file_path: '/repo/notes.md' }, botPrivateReply: true,
+  const snapshot: typeof original = { ...original, messages: [{ clientId: 'tool', role: 'tool_use',
+    content: '', toolName: 'Change file', payloadCompacted: true, acp: { kind: 'edit', path: '/repo/notes.md' }, botPrivateReply: true,
     replyToClientId: 'bot-group:g1:inspected:bot', createdAt: new Date(1000).toISOString() }] };
   const read = vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue(snapshot);
   mocks.remoteInvoke.mockResolvedValue([{ clientId: 'source', role: 'user', content: 'Request' },
-    { clientId: 'tool', role: 'tool_use', content: { toolName: 'Read', input: { file_path: '/repo/notes.md' } } },
+    { clientId: 'tool', role: 'tool_use', content: { toolName: 'Change file', acpKind: 'edit', acpLocations: [{ path: '/repo/notes.md' }], input: {} } },
     { clientId: 'final', role: 'assistant', content: 'Answer', agentMeta: { turnCompleted: true } }]);
   try {
     const view = render(<Tooltip.Provider><WorkGroupBlock pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} journal isStreaming blockId={`group-process:${process.executionId}`}
@@ -6533,9 +6548,11 @@ it('keeps inspected tool details open when group work becomes history', async ()
     const segment = () => view.container.querySelector('[data-teammate-segment] > button');
     fireEvent.click(segment()!);
     expect(segment()?.getAttribute('aria-expanded')).toBe('true');
+    expect(view.container.querySelector('[data-agent-action-file-chip]')?.textContent).toContain('notes.md');
     view.rerender(<Tooltip.Provider><BotGroupProcess process={process}
       member={{ ...detail().members[0]!, isOwned: true, homeDeviceId: 'original-mac' }} /></Tooltip.Provider>);
     await waitFor(() => expect(segment()?.getAttribute('aria-expanded')).toBe('true'));
+    expect(view.container.querySelector('[data-agent-action-file-chip]')?.textContent).toContain('notes.md');
   } finally { read.mockRestore(); }
 });
 

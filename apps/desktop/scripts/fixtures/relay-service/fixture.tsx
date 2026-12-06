@@ -29,7 +29,7 @@ const accountRelay = {
   name: 'Home relay', baseUrl: 'https://198.51.100.40', kind: 'server' as const,
 };
 
-/** pending:手机用分享链接申请加入,等主人处理。 */
+/** pending:手机用分享链接申请加入,等用户处理。 */
 const pendingRequest = {
   requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', deviceName: 'Pixel 9', platform: 'android',
   verifyCode: '5461', replacesExisting: false, verified: true,

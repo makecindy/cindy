@@ -1,3 +1,4 @@
+import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
 import { isMobileOverloadError } from './chatErrorExplain';
@@ -2467,11 +2468,29 @@ function preferCompleteMessage(existing: RemoteMessage | undefined, incoming: Re
   if (!existing) return incoming;
   const incomingTruncated = incoming.agentMeta?.remoteContentTruncated === true;
   const existingTruncated = existing.agentMeta?.remoteContentTruncated === true;
-  if (!incomingTruncated || existingTruncated) return incoming;
+  if (!incomingTruncated) return incoming;
+  const winner = existingTruncated ? incoming : existing;
+  const other = existingTruncated ? existing : incoming;
+  let content = winner.content;
+  if (winner.role === 'tool_use' && other.role === 'tool_use' && isRecord(content) && isRecord(other.content)) {
+    const primary = { acp: readAcpToolPresentation(content), mcpToolName: readString(content, 'mcpToolName') ?? undefined };
+    const secondary = { acp: readAcpToolPresentation(other.content), mcpToolName: readString(other.content, 'mcpToolName') ?? undefined };
+    const merged = mergeTruncatedToolPresentation(primary, secondary);
+    if (merged.mcpToolName && !primary.mcpToolName) content = { ...content, mcpToolName: merged.mcpToolName };
+    else if (merged.acp && merged.acp !== primary.acp) {
+      content = {
+        ...content,
+        ...(merged.acp.kind ? { acpKind: merged.acp.kind } : {}),
+        ...(merged.acp.path !== primary.acp?.path ? { acpLocations: other.content.acpLocations } : {}),
+      };
+    }
+  }
+  if (existingTruncated) return content === incoming.content ? incoming : { ...incoming, content };
   // Keep the complete payload, but do not throw away newer authoritative metadata
   // (for example an Agent/Task terminal state patched after the original push).
   return {
     ...existing,
+    content,
     createdAt: incoming.createdAt,
     agentMeta: {
       ...(existing.agentMeta ?? {}),

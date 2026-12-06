@@ -1016,6 +1016,21 @@ test('maker-schedule: create accepts a new local task whose own modelAgentDevice
   h.assertNoResultMismatch();
 });
 
+test('maker-schedule: production local create saves the Desktop form default this Host can run', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  // The exact JSON buildScheduleInput sends for a new automation from
+  // useScheduleForm's defaults. The form has no desktop-notification control.
+  const created = await production.runtime.localWriteOperations['maker:schedule:create']({
+    name: 'Desktop form default', prompt: 'Test only', executionMode: 'agent', kind: 'cron',
+    cronExpr: '0 9 * * *', timezone: 'Asia/Shanghai', expireAt: null, recurring: true, manual: false,
+    agentKind: 'claude-code', workspaceKind: 'dialogue', useWorktree: false, persistentSession: false,
+    silentWhenIdle: false, preRunPlugin: null, webhookTrigger: null,
+    notify: { desktop: true, feishu: false, wecomGroup: false },
+  });
+  assert.equal(created.notify.desktop, false);
+  assert.equal(production.countSchedules(), 1);
+});
+
 test('maker-schedule: update restores opted-in clears and keeps prTrigger three-state', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createBatch5aHarness(t);
   const created = await h.invoke('maker:schedule:create', CREATE_INPUT);

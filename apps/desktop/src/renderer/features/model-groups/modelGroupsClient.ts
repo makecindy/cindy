@@ -46,7 +46,7 @@ import {
   type ModelGroupSwitchOffer,
   type ModelGroupTraceEntry,
 } from '../../../shared/modelGroups';
-import { getDeviceModelGroupSwitchOffer } from './remoteModelGroups';
+import { getDeviceModelGroupSwitchOffer, type ModelGroupStageOutcome } from './remoteModelGroups';
 
 const log = createLogger('model-groups');
 
@@ -312,7 +312,8 @@ export async function resolveModelGroup(
   context?: ModelGroupResolveRequest['context'],
   /** 显式指定位置过滤；省略则按路由自身候选(含跨位置)。 */
   location?: ModelGroupResolveRequest['location'],
-  options?: { sshHostId?: string; existingSession?: true },
+  /** throwOnError: the caller tells the user why routing failed instead of treating it as "no source". */
+  options?: { sshHostId?: string; existingSession?: true; throwOnError?: true },
 ): Promise<ModelGroupResolveResult | null> {
   try {
     return await window.electronAPI.modelGroups.resolve({
@@ -324,6 +325,7 @@ export async function resolveModelGroup(
     });
   } catch (err) {
     log.warn('model group resolve failed', err);
+    if (options?.throwOnError) throw err;
     return null;
   }
 }
@@ -385,14 +387,15 @@ export async function stageSessionModelGroup(
   sessionId: string,
   selection: ModelGroupSelection,
   deferSelection: ModelGroupDeferredChoice,
-): Promise<boolean> {
+): Promise<ModelGroupStageOutcome> {
   try {
     const response = await window.electronAPI.modelGroups.bindSession({
       sessionId, selection, deferSelection,
     });
-    return response?.deferred === true;
-  } catch {
-    return false;
+    return response?.deferred === true ? { staged: true } : { staged: false };
+  } catch (error) {
+    log.warn('model group session stage failed', { sessionId, error });
+    return { staged: false, error };
   }
 }
 

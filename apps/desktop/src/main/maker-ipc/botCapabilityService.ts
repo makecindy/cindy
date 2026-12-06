@@ -1,10 +1,8 @@
 import { assertTaskActionCurrent, captureTaskActionSyncGuard, hasTaskActionAuthorization } from './taskActionAuthorization.js';
 import {
-  APP_DEFAULT_MODEL_GROUP_ID_PREFIX,
   inspectTeammateModelChoices,
   changeAppDefaultModel,
-  parseAppDefaultModelChoiceId,
-  savedModelChoiceEffortError,
+  resolveTeammateModelSelections,
 } from './appDefaultModelControl.js';
 import { findModelGroupRoute } from '../../shared/modelGroups.js';
 import { readModelGroupsConfigForSelected } from '../model-groups/store.js';
@@ -66,7 +64,7 @@ const fields: Record<Kind, { list: string; mode: string }> = {
 };
 /** `kind=feature`: this teammate's own switches (only memory; the V1 system Skills were removed). */
 const FEATURES: { id: 'memory'; name: string; description: string }[] = [
-  { id: 'memory', name: '记忆', description: '记住主人的偏好与背景；关闭后不读也不存记忆。' },
+  { id: 'memory', name: '记忆', description: '记住用户的偏好与背景；关闭后不读也不存记忆。' },
 ];
 function featureEntries(config: Record<string, unknown>): Entry[] {
   return FEATURES.map((item) => ({ ...item, available: true, joined: config.memory !== false }));
@@ -561,46 +559,17 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
         if (input.modelChain === null) modelChain = null;
         else if (input.modelChain !== undefined) {
           if (!input.modelChain.length || input.modelChain.length > 5) throw new Error('Invalid model chain');
-          const locationIds = new Set<string | null>();
-          for (const selection of input.modelChain) {
-            if (selection.id.startsWith(APP_DEFAULT_MODEL_GROUP_ID_PREFIX)) {
-              locationIds.add(null);
-              continue;
-            }
-            const parsed = parseAppDefaultModelChoiceId(selection.id);
-            if (!parsed) throw new Error('Model route or settings are unavailable');
-            locationIds.add(parsed.agentDeviceId);
-          }
-          const catalogByLocation = new Map<string | null, Awaited<ReturnType<typeof inspectTeammateModelChoices>>['available']>();
           const actionGuard = captureTaskActionSyncGuard();
-          const preSend = () => {
-            ctx.assertOwner();
-            actionGuard?.();
-          };
-          for (const agentDeviceId of locationIds) {
-            const { available } = await inspectTeammateModelChoices({ agentDeviceId, live: Boolean(agentDeviceId), preSend });
-            ctx.assertOwner();
-            catalogByLocation.set(agentDeviceId, available);
+          const resolved = await resolveTeammateModelSelections(input.modelChain, {
+            assertOwner: () => ctx.assertOwner(),
+            preSend: () => actionGuard?.(),
+            inspect: inspectTeammateModelChoices,
+          });
+          if (!resolved.ok) {
+            if (resolved.reason === 'effort') return { ok: false as const, errorCode: 'BOT_PROFILE_UPDATE_FAILED', message: resolved.message };
+            throw new Error(resolved.message);
           }
-          const seen = new Set<string>();
-          const selectedRoutes: BotModelRoute[] = [];
-          for (const selection of input.modelChain) {
-            const targetLocation = selection.id.startsWith(APP_DEFAULT_MODEL_GROUP_ID_PREFIX)
-              ? null
-              : parseAppDefaultModelChoiceId(selection.id)!.agentDeviceId;
-            const choice = catalogByLocation.get(targetLocation)?.find(item => item.id === selection.id);
-            if (!choice || seen.has(selection.id)
-              || (selection.fastMode && (!choice.supportsFastMode || (selection.fastMode === 'ultrafast' && !choice.supportsUltrafastMode)))) {
-              throw new Error('Model route or settings are unavailable');
-            }
-            const effortError = savedModelChoiceEffortError(choice, selection.effort);
-            if (effortError) return { ok: false as const, errorCode: 'BOT_PROFILE_UPDATE_FAILED', message: effortError };
-            seen.add(selection.id);
-            selectedRoutes.push({ ...choice.route,
-              ...(selection.effort !== undefined ? { effort: selection.effort } : {}),
-              ...(selection.fastMode !== undefined ? { fastMode: choice.route.harness === 'acp' ? false : selection.fastMode } : {}),
-            });
-          }
+          const selectedRoutes = resolved.routes;
           modelChain = parseRemoteBotModelChain(selectedRoutes);
           if (!modelChain) throw new Error('Invalid model chain');
         }

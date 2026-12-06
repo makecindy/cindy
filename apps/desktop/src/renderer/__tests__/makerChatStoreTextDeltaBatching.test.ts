@@ -7,6 +7,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleInvoke, type DeviceLinkIpcDeps } from '../../main/device-link/ipc';
+import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import { extractIpcError } from '../../shared/ipcError';
 import { GHOST_SETUP_MAX_INTERACTION_STEPS, GHOST_SETUP_MAX_STEPS } from '../../shared/ghost';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
@@ -9108,6 +9109,71 @@ describe('makerChatStore text delta batching', () => {
       }),
     );
     expect(hydrated.remoteContentTruncated).toBeUndefined();
+  });
+
+  // #15873: an old controller fallback may omit ACP locations. Select the same
+  // authoritative row for input and presentation on duplicate or out-of-order pages.
+  it('keeps ACP locations with retained full input and accepts later full corrections', () => {
+    const map = (path: string | null | undefined, truncated: boolean, kind: string | null = 'read') => makerChatStore.__mapServerMessagesForTest([{
+      id: 'm', clientId: 'c', sessionId: SESSION_ID, role: 'tool_use', toolUseId: 'r',
+      content: { toolName: 'File', ...(kind ? { acpKind: kind } : {}), ...(path === undefined ? {} : { acpLocations: path === null ? [] : [{ path }] }),
+        input: { path: '/repo/wrong.js' } },
+      agentMeta: truncated ? { remoteContentTruncated: true } : null, createdAt: '2026-06-15T00:00:00Z',
+    }])[0];
+    const merge = makerChatStore.__hydratePersistedMessageForTest;
+    const oldPage = map(undefined, true);
+    const exact = '/repo/' + 'a'.repeat(1032) + '.js';
+    const withLateKind = merge(map(exact, false, null), oldPage);
+    const withLatePath = merge(map(undefined, false), map('/late.js', true, null));
+    for (const [merged, path] of [[withLateKind, exact], [withLatePath, '/late.js']] as const) {
+      expect(describeToolUse('File', merged.toolInput, merged)).toMatchObject({ kind: 'file', filePath: path });
+    }
+    expect(merge(map(null, false, null), map('/stale.js', true)).acp).toEqual({ kind: 'read', path: null });
+    let row = map('/repo/first.js', false);
+    for (const incoming of [oldPage, oldPage]) {
+      row = merge(row, incoming);
+      expect(row.acp?.path).toBe('/repo/first.js');
+    }
+    const late = map('/repo/late.js', true);
+    for (const cached of [{ ...row, acp: undefined }, map(undefined, false)]) {
+      const filled = merge(cached, late);
+      expect(filled.acp).toEqual(late.acp);
+      expect(filled.toolInput).toBe(cached.toolInput);
+      expect(merge(filled, late).acp).toEqual(late.acp);
+    }
+    const edit = { ...row, acp: { kind: 'edit' } };
+    expect(merge(edit, late).acp).toEqual(edit.acp);
+    const mcp = { ...row, acp: undefined, mcpToolName: 'mcp:server:original' };
+    expect(merge(mcp, late).acp).toBeUndefined();
+    expect(merge(mcp, { ...late, mcpToolName: 'mcp:server:stale' }).mcpToolName).toBe(mcp.mcpToolName);
+    const excerpt = { ...late, toolInput: { argument: 'x'.repeat(4096) } };
+    const updated = { ...excerpt, acp: { kind: 'edit', path: '/current.js' } };
+    for (const prior of [oldPage, late]) {
+      const accepted = merge(prior, updated);
+      expect(accepted.toolInput).toBe(updated.toolInput);
+      expect(accepted.acp).toEqual(updated.acp);
+      expect(merge(accepted, late).acp).toEqual(updated.acp);
+    }
+    expect(merge(late, { ...excerpt, acp: { kind: 'read', path: null } }).acp?.path).toBeNull();
+    const detail = merge({ ...mcp, payloadCompacted: true }, excerpt, { explicitDetail: true });
+    expect(detail.mcpToolName).toBe(mcp.mcpToolName);
+    expect(detail.toolInput).toBe(excerpt.toolInput);
+    expect(detail.payloadCompacted).toBeUndefined();
+    expect(merge(mcp, map(undefined, false)).mcpToolName).toBeUndefined();
+    const slim = merge({ ...row, payloadCompacted: true }, oldPage);
+    expect(slim.payloadCompacted).toBe(true);
+    expect(slim.acp?.path).toBe('/repo/first.js');
+    row = merge(slim, map('/repo/new.js', false));
+    expect(row.payloadCompacted).toBeUndefined();
+    expect(merge(row, map('/repo/first.js', true)).acp?.path).toBe('/repo/new.js');
+    expect(merge(row, map(undefined, false)).acp?.path).toBeUndefined();
+    row = merge(row, map(null, false));
+    for (const incoming of [late, late]) {
+      row = merge(row, incoming);
+      expect(describeToolUse('File', row.toolInput, { acp: row.acp })).toMatchObject({ filePath: '/repo/wrong.js' });
+      expect(describeToolUse('File', {}, { acp: row.acp })).toMatchObject({ filePath: '' });
+    }
+    expect(merge(row, map('/repo/replacement.js', false)).acp?.path).toBe('/repo/replacement.js');
   });
 
   it('allows richer truncated tool_use input to replace forced compact history', () => {

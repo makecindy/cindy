@@ -46,8 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "Confirmar vínculo de la cuenta",
+    "bailianCodingNote": "Confirma que esta conexión usa el Coding Plan de la cuenta de Bailian en la que iniciaste sesión. La cuota procede de la cuenta vinculada durante esta sesión.",
     "stepFunPlan": {
-      "allowance": "Cuota del plan"
+      "allowance": "Cuota del plan",
+      "resetsAt": "Se restablece {{at}}",
+      "expiresAt": "Caduca {{at}}",
+      "expiresIn": "Caduca en {{time}}"
     },
     "bailian": {
       "dashboard": "Abrir el panel de uso de Bailian",
@@ -107,6 +112,9 @@
       "invalid-response": "El proveedor devolvió datos de saldo ilegibles. Vuelve a intentarlo más tarde.",
       "throttled": "El saldo acaba de actualizarse. Vuelve a intentarlo un poco más tarde.",
       "unknown": "Cindy no puede cargar el saldo del proveedor. Vuelve a intentarlo más tarde."
+    },
+    "commandCode": {
+      "creditsLine": "Quedan {{remaining}} / {{total}} créditos"
     },
     "mimo": {
       "usage": "Ver el uso de MiMo Token Plan",
@@ -862,6 +870,10 @@
         "clear": "Mostrar todo",
         "only": "Mostrar solo {{name}}"
       },
+      "col": {
+        "unitPrice": "Precio combinado/MTok",
+        "unitPriceTooltip": "Solo el uso con importe estimado: importe estimado ÷ tokens (incluidas lecturas y escrituras de caché), por millón de tokens. Una mayor tasa de aciertos de caché suele reducirlo."
+      },
       "byParty": {
         "title": "Por persona",
         "col": {
@@ -1470,7 +1482,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarea SSH no permite cambiar de Harness. Elige un modelo en su Harness actual o crea otra tarea SSH con el Harness que necesitas.",
     "MODEL_SELECTION_UNAVAILABLE": "El modelo seleccionado ya no está disponible en su proveedor. Comprueba la conexión en Ajustes o elige otro modelo disponible.",
     "MODEL_CATALOG_UNCONFIRMED": "No se ha podido confirmar la lista de modelos. Se ha conservado el modelo seleccionado. Actualiza la lista de modelos y vuelve a intentarlo.",
-    "HARNESS_SWITCH_NOT_READY": "El cambio de Harness aún no está listo. Revisa los detalles del error y vuelve a intentarlo cuando el Harness esté listo.",
+    "HARNESS_SWITCH_NOT_READY": "El cambio de Harness aún no está listo. Vuelve a intentarlo en un momento.",
     "DEVICE_LINK_BUSY": "La computadora remota está ocupada. Inténtalo de nuevo en breve.",
     "INVALID_PARAMS": "Entrada no válida. Revísala e inténtalo de nuevo.",
     "PRECONDITION_FAILED": "Esta acción no está disponible en el estado actual. Inténtalo de nuevo.",
@@ -1715,6 +1727,7 @@
     "routing": {
       "scopeMerged": "Proveedores",
       "scopeRoutes": "Enrutamiento inteligente",
+      "scopeAll": "Todos los modelos",
       "left": "A {{name}} le queda un {{n}}%.",
       "unread": "Aún no hay datos de {{name}}.",
       "expiring_one": "{{count}} cuota se recarga pronto: úsala con libertad",
@@ -1737,6 +1750,25 @@
       "unreadable": "Sin datos",
       "a11y": "{{name}}, {{n}}% restante, {{detail}}"
     },
+    "verdict": {
+      "none": "Todo está agotado",
+      "unread": "Aún no se ha leído la cuota",
+      "empty": "Nada con cuota todavía",
+      "low": "{{n}} cuentas se están agotando",
+      "usedOne": "{{name}} se ha agotado",
+      "usedMany": "{{n}} cuentas se han agotado",
+      "fineOne": "{{name}} tiene margen",
+      "fineBoth": "Ambas cuentas tienen margen",
+      "fineAll": "Las {{n}} cuentas tienen margen",
+      "count": "{{n}} cuentas"
+    },
+    "pool": {
+      "lowAll": "Todas se están agotando",
+      "low": "{{n}} se están agotando",
+      "usedAll": "Todas agotadas",
+      "used": "{{n}} agotadas",
+      "nextReset": "primer reinicio"
+    },
     "alert": {
       "none": "Todo está agotado",
       "used": "{{n}} agotadas",
@@ -1751,6 +1783,7 @@
       "lastsDays": "Quedan ~{{n}} d",
       "lastsDaysShort": "{{n}}d",
       "resetsIn": "Se reinicia en {{duration}}",
+      "expiresAt": "Vence {{date}}",
       "credits": "créditos"
     },
     "a11y": {
@@ -11775,6 +11808,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "El servicio de inicio de sesión no está disponible temporalmente.",
       "AUTH_REQUEST_FAILED": "Falló la solicitud de inicio de sesión. Inténtalo de nuevo.",
       "CREDENTIAL_STORE_UNAVAILABLE": "El almacenamiento de inicio de sesión no está disponible. Consulta las soluciones.",
+      "SUBAGENT_BOUNDARY_BLOCKED": "No se pudo confirmar el estado de la subtarea en segundo plano. Consulta las soluciones.",
       "BROWSER_OPEN_FAILED": "No se pudo abrir el navegador. Inténtalo de nuevo.",
       "BROWSER_OPEN_TIMEOUT": "El navegador no se inició a tiempo. Inténtalo de nuevo.",
       "NETWORK_ERROR": "No se pudo conectar. Revisa tu conexión de red e inténtalo de nuevo.",
@@ -11808,6 +11842,17 @@
       "intro": "El servicio de inicio de sesión está limitando temporalmente las solicitudes. Esto es independiente de un error local de almacenamiento de credenciales.",
       "guidance": "Espera antes de solicitar otro código. Reiniciar, reinstalar o cambiar de red no garantiza que se elimine el límite.",
       "support": "Si esto continúa después de esperar, envía los registros de forma privada a feedback@cindy.app e incluye tu sistema operativo, la versión de Cindy, la hora del error y el código que aparece abajo. No publiques los registros."
+    },
+    "subagentBoundary": {
+      "title": "Se requiere atención en una subtarea",
+      "subtitle": "Cindy pausó el cambio de cuenta porque una subtarea en segundo plano podría seguir ejecutándose o su archivo de estado está dañado.",
+      "intro": "Para proteger tus datos y credenciales, Cindy confirma que las subtareas locales en segundo plano se hayan detenido antes de iniciar sesión o entrar en modo local.",
+      "stepRetry": "Espera un momento a que finalicen las subtareas activas o reinicia Cindy e inténtalo de nuevo.",
+      "stepBackup": "Si ocurrió tras un bloqueo o corte de energía, abre la carpeta de subtareas, haz una copia de seguridad de la carpeta dañada en otra ubicación y muévela fuera antes de reintentar.",
+      "stepSupport": "Si el problema persiste, envía los registros en privado a feedback@cindy.app indicando tu sistema operativo, versión de Cindy, hora del error y el código siguiente.",
+      "preserveData": "No elimines carpetas antes de respaldarlas. Tus tareas e historiales se conservan en el disco.",
+      "openDir": "Abrir carpeta de subtareas",
+      "openDirFailed": "No se pudo abrir la carpeta de subtareas en segundo plano."
     },
     "signup": {
       "title": "Aún no tienes cuenta de Cindy",
@@ -13700,7 +13745,7 @@
       },
       "migrationPending": "Parte del historial anterior aún se está subiendo. Se reintentará automáticamente; este chat sigue disponible.",
       "memberSeparator": ", ",
-      "ownerOf": "Propietario de {{name}}",
+      "ownerOf": "Con {{name}}",
       "elapsed": {
         "seconds": "{{count}} s",
         "minutes": "{{count}} min",
@@ -17060,6 +17105,7 @@
       "regionAria": "Cola de mensajes pendientes",
       "listAria": "Mensajes en cola",
       "pausedFooter": "Tarea detenida, cola en pausa",
+      "executionPausedFooter": "Tarea en pausa, cola en pausa",
       "steerUnsupportedNotice": "Este motor no admite incorporar mensajes. Los mensajes en cola se enviarán cuando termine el turno actual.",
       "resumeAction": "Continuar enviando",
       "resumeAria": "Continuar enviando mensajes en cola",
@@ -18464,6 +18510,7 @@
         "searched": "Buscado",
         "fetched": "Obtenido",
         "used": "Usado",
+        "waited": "Esperado",
         "listed": "Enumerado",
         "inspect": "Inspeccionar contenido",
         "inspectRepository": "Inspeccionar repositorio",
@@ -20496,6 +20543,10 @@
           "install": {
             "hint": "Haz clic para conectar GitHub",
             "aria": "Estado del PR #{{number}} no disponible: conecta GitHub"
+          },
+          "refresh": {
+            "hint": "Haz clic para renovar la autorización de la organización en GitHub",
+            "aria": "El PR #{{number}} requiere autorización SAML SSO: renovar autorización de GitHub"
           }
         },
         "setup": {
@@ -20504,7 +20555,7 @@
           "cancel": "Cancelar",
           "retry": "Reintentar",
           "done": "Listo",
-          "openBrowser": "Abrir GitHub para autorizar",
+          "openBrowser": "Copiar código y abrir GitHub",
           "deviceCode": "Código del dispositivo",
           "copyCode": "Copiar código",
           "copied": "Copiado",
@@ -20553,6 +20604,11 @@
             },
             "error": {
               "title": "Conexión no completada"
+            },
+            "refresh": {
+              "title": "Renovar autorización de GitHub",
+              "description": "Vuelve a autorizar GitHub CLI para otorgar acceso SAML SSO a la organización o actualizar permisos sin cambiar tu configuración actual de Git.",
+              "descriptionOrg": "Vuelve a autorizar GitHub CLI para {{org}} (SAML SSO) sin cambiar tu configuración actual de Git."
             }
           },
           "errors": {
@@ -20634,7 +20690,10 @@
             "cliDescription": "Puedes seguir usando tu sesión local. Las notificaciones personales y otras funciones no compatibles con GitHub Apps aún la necesitan.",
             "disconnect": "Desconectar GitHub App",
             "repositories": "Repositorios seguidos: {{count}}"
-          }
+          },
+          "refresh": "Renovar autorización",
+          "ssoHint": "En organizaciones con SAML SSO, haz clic en Authorize junto a la organización en la página de autorización de GitHub.",
+          "ssoHintOrg": "En la página de autorización de GitHub, haz clic en Authorize junto a {{org}} (SAML SSO) y aprueba GitHub CLI."
         },
         "unresolved": "Hilos de revisión sin resolver: {{count}}",
         "checksFailed": "Verificaciones con errores: {{count}}",
@@ -20642,6 +20701,16 @@
         "unresolvedLabel": "Hilos de revisión sin resolver",
         "checks": "Verificaciones",
         "following": "En seguimiento",
+        "comments": "Comentarios",
+        "unresolvedCount": "{{count}} sin resolver",
+        "approvals": "Aprobaciones",
+        "running": "En curso",
+        "queued": "En cola",
+        "review": {
+          "approved": "Aprobado",
+          "changesRequested": "Cambios solicitados",
+          "reviewRequired": "Revisión necesaria"
+        },
         "checksTotal": "{{count}} en total",
         "failed": "Con errores",
         "passed": "Con éxito",
@@ -20683,7 +20752,8 @@
           "notFound": "No se encontró la MR o la cuenta actual no tiene permiso para verla"
         },
         "merge": "Fusión",
-        "conflicts": "Con conflictos"
+        "conflicts": "Con conflictos",
+        "ghSsoRequired": "Esta organización exige SAML SSO de GitHub; el estado del PR no estará disponible hasta autorizarlo"
       }
     },
     "schedule": {
@@ -25315,6 +25385,10 @@
     "autoMessage": "¿Permitir que «{{name}}» use la aprobación automática?",
     "autoDetail": "Cindy revisará automáticamente las acciones del coordinador y de Worker. Las acciones que requieran confirmación o se denieguen seguirán pausándose. Esto no es acceso completo. La elección se guarda en la configuración de IA del complemento sin cambiar los permisos globales de otras tareas.",
     "autoTaskDetail": "Cindy revisará automáticamente las acciones del coordinador y de Worker. Las acciones que requieran confirmación o se denieguen seguirán pausándose. Esto no es acceso completo. Solo cambia el permiso de esta sesión; los valores predeterminados del complemento no cambian.",
+    "fullTitle": "Activar acceso completo",
+    "fullMessage": "¿Permitir que «{{name}}» se ejecute con acceso completo?",
+    "fullDetail": "Los comandos, los cambios de archivos fuera del espacio de trabajo y el acceso a la red del coordinador y de Worker dejarán de pedir aprobación. Las operaciones integradas de alto riesgo seguirán requiriendo confirmación. Actívalo solo si confías en este complemento. La elección se guarda en la configuración de IA del complemento sin cambiar los permisos globales de otras tareas.",
+    "fullTaskDetail": "Los comandos, los cambios de archivos fuera del espacio de trabajo y el acceso a la red del coordinador y de Worker dejarán de pedir aprobación. Las operaciones integradas de alto riesgo seguirán requiriendo confirmación. Actívalo solo si confías en este complemento. Solo cambia el permiso de esta sesión; los valores predeterminados del complemento no cambian.",
     "title": "¿Permitir que la IA de este complemento edite archivos?",
     "message": "¿Permitir que la IA de «{{name}}» edite archivos y continúe?",
     "detail": "Esto establece el permiso de IA del complemento en Permitir ediciones también para futuras tareas. Un directorio de trabajo separado no es un entorno aislado del sistema; los comandos siguen sujetos a las comprobaciones de permisos de Cindy. Puedes volver al modo de solo lectura en la configuración de IA del complemento.",
@@ -26190,6 +26264,7 @@
     "refresh": "Actualizar cuota"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "Las cuentas de suscripción no se pueden gestionar en esta ventana.",
     "pluginLoginTimeout": "Se agotó el tiempo de inicio de sesión. Vuelve a intentarlo.",
     "pluginLoginBusy": "Ya hay un inicio de sesión en curso. Espera a que termine.",
     "pluginLoginUnsupported": "El complemento no admite este método de inicio de sesión.",
@@ -26290,6 +26365,7 @@
     "ready": "Conectada",
     "signedOut": "Requiere iniciar sesión",
     "unavailable": "Estado no disponible",
+    "statusUnconfirmed": "Estado sin confirmar",
     "limited": "Cuota agotada",
     "remove": "Quitar cuenta",
     "removeTitle": "¿Quitar {{name}}?",
@@ -26415,6 +26491,10 @@
       "deviceTitle": "Enrutamiento inteligente · {{device}}",
       "switched": "«{{name}}» cambió esta tarea a {{model}}",
       "switchUnavailable": "«{{name}}» no tiene ahora ninguna fuente que esta tarea pueda usar. No se cambió el modelo.",
+      "switchUnavailableWhy": "«{{name}}» no tiene ahora ninguna fuente que esta tarea pueda usar. No se cambió el modelo. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "No se pudo cambiar a «{{name}}»: {{reason}}",
+      "taskGone": "No se encuentra esta tarea. Puede que se haya eliminado o archivado.",
       "selectedRouteUnavailable": "La ruta seleccionada no tiene fuentes disponibles por ahora. No se ha enviado el mensaje.",
       "chooseUnavailable": "«{{name}}» no tiene ahora ninguna fuente utilizable, así que no se seleccionó.",
       "mergedLabel_many": "{{name}} · ruta ({{count}} fuentes)",

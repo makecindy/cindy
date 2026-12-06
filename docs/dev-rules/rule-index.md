@@ -14,7 +14,7 @@
 | 规则 | 读取时机 | 判定 |
 | --- | --- | --- |
 | [Cindy Design System（不可约简视觉裁决）](../design-rules/DESIGN.md) | 新增或修改任何 Desktop/Mobile UI 组件、样式、布局、动效或文案之前 | 路径 |
-| [菜单栏与托盘的设备页及用量页](../design-rules/macos-menu-bar-quota.md) | 修改 macOS 菜单栏或 Windows 托盘额度面板的设备入口、设备列表、远程控制状态或用量页之前 | 路径 |
+| [菜单栏与托盘的设备页及用量页](../design-rules/macos-menu-bar-quota.md) | 修改 macOS 菜单栏或 Windows 托盘额度面板的额度页签、设备入口、设备列表、远程控制状态或用量页之前 | 路径 |
 | [ACP 插件执行引擎与插件模型不可约简契约](acp-plugin-harness.md) | 修改 `EngineKind` 分发、ACP 引擎、插件引擎准入/切换/收藏/账号池或插件路由模型之前 | 路径 |
 | [架构原则与不变量](architecture-invariants.md) | 修改主界面布局树、双启动器端口装配、Orca 注意力状态或回报派发、跨端 Inbox 分组或自定义 `React.memo` 比较器之前 | 路径 |
 | [cindy-updater 高风险模块（红线）](cindy-updater.md) | 修改自动更新服务或统一下载器传输/重试/超时逻辑之前 | 路径 |
@@ -29,6 +29,7 @@
 | [客户端日志上报与脱敏（红线）](log-upload-and-redaction.md) | 修改客户端日志采集、脱敏、上报、崩溃补传或手机诊断卡之前 | 路径 |
 | [maker-core 与 Agent 行为边界](maker-core-and-agent-behavior.md) | 修改 `packages/maker-core/**` 或进入模型 system 段的提示词之前 | 路径 |
 | [Mobile 开发与冷更边界](mobile-development.md) | 开发/调试 `apps/mobile` 或修改原生配置/插件/模块之前 | 路径 |
+| [Orca 协同不可约简契约](orca-collaboration.md) | 修改 Orca 的派单、调用者身份、协同队列、回报结算或 Worker 运行态之前 | 路径 |
 | [Pi Harness 集成红线](pi-harness.md) | 修改 Pi harness 集成、权限/配置/system prompt 桥接之前 | 路径 |
 | [插件运行时安全与存量兼容（红线）](plugin-security-and-authoring.md) | 修改 `.cindy` 插件运行时、沙箱、权限、receipt、manifest 或安装布局之前 | 路径 |
 | [跨端协议兼容](protocol-compatibility.md) | 修改 `packages/{device-link*,*-protocol}/**` 或跨端 wire payload / allowlist 之前 | 路径 |
@@ -61,6 +62,7 @@
 | [客户端日志上报与脱敏（红线）](log-upload-and-redaction.md) | `apps/desktop/src/main/log-upload/**`<br>`apps/desktop/src/main/{logger,lifecycle}.ts`<br>`apps/desktop/src/shared/{mainLogRecordFormat,logUpload,logRetention}.ts`<br>`apps/mobile/src/debug/{mobileDebugLog,mobileDebugRecord,mobileDebugFiles,diagnosticEvents}*`<br>`apps/mobile/src/session/PhoneDiagnosticCard.tsx` |
 | [maker-core 与 Agent 行为边界](maker-core-and-agent-behavior.md) | `packages/maker-core/**`<br>`apps/desktop/src/main/maker-host/*prompt*.md` |
 | [Mobile 开发与冷更边界](mobile-development.md) | `apps/mobile/**` |
+| [Orca 协同不可约简契约](orca-collaboration.md) | `packages/orca-workflow/**`<br>`packages/lizi-mcps/src/orca/**`<br>`packages/lizi-mcps/src/xdt-helper/{*worker*,*_queued_message*,start_team,end_team}.ts`<br>`packages/{device-link,maker-shared}/src/orca*.ts`<br>`packages/maker-core/src/agents/shared/orca-report-policy.ts`<br>`apps/desktop/src/main/maker-ipc/{orca*,agent-input-coordinator,queuedAcceptedCallbacks}.ts`<br>`apps/desktop/src/main/localDb/**/orca*.ts`<br>`apps/desktop/src/main/maker-host/orca*.ts`<br>`apps/desktop/src/main/device-link/orca*.ts`<br>`apps/desktop/src/shared/orca*.ts`<br>`apps/desktop/src/main/mcp-integrations/{codexHttpBridge,codexMcpThreadContextStore,codexEnvironment,piEnvironment}*.ts`<br>`apps/host/src/agent/orca*.ts`<br>`apps/mobile/src/session/orca*.ts` |
 | [Pi Harness 集成红线](pi-harness.md) | `packages/maker-core/src/agents/pi/**`<br>`packages/maker-pi-manager/**`<br>`apps/desktop/src/main/maker-host/**/pi*` |
 | [插件运行时安全与存量兼容（红线）](plugin-security-and-authoring.md) | `apps/desktop/src/main/cindy-brain/**`<br>`apps/desktop/src/main/plugin-*/**`<br>`packages/plugin-protocol/**` |
 | [跨端协议兼容](protocol-compatibility.md) | `packages/{device-link*,*-protocol}/**`<br>`apps/{desktop/src/main,mobile/src}/device-link/**` |

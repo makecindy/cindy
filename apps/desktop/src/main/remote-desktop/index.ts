@@ -23,6 +23,7 @@ import { promisify } from 'node:util';
 import { readdirSync } from 'node:fs';
 import { release as osRelease } from 'node:os';
 import { createLogger } from '../logger';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { loadDesktopVideoIceConfig } from './iceConfig';
 import { remoteCredentialHost } from './credentialHost';
 import {
@@ -1719,6 +1720,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
   },
 });
 
+let disposeRemoteDesktopPowerListeners: (() => void) | null = null;
+
 export function registerRemoteDesktopIpc(
   isVoiceInputOwner?: Parameters<typeof denyAppDesktopCapture>[1],
   controllers?: RemoteDesktopControllerDirectory,
@@ -1736,6 +1739,8 @@ export function registerRemoteDesktopIpc(
   onQuit('remote-desktop-clipboard', stopLinuxClipboardWriter);
   onQuit('remote-desktop-stop', () => {
     clearInterval(timer);
+    disposeRemoteDesktopPowerListeners?.();
+    disposeRemoteDesktopPowerListeners = null;
     permissions.dismiss();
     remoteDesktop.stop(undefined, undefined, 'shutdown');
     flushPendingCaptureDestroys();
@@ -1901,11 +1906,16 @@ export function registerRemoteDesktopIpc(
         .catch(() => {});
     }
   };
-  powerMonitor.on('lock-screen', () => sessionChanged());
-  powerMonitor.on('unlock-screen', () => {
+  disposeRemoteDesktopPowerListeners?.();
+  const stopLockScreen = onPowerMonitorEvent('lock-screen', () => sessionChanged());
+  const stopUnlockScreen = onPowerMonitorEvent('unlock-screen', () => {
     sessionChanged(true);
     void linuxWindows.unlock().catch(() => {});
   });
+  disposeRemoteDesktopPowerListeners = () => {
+    stopLockScreen();
+    stopUnlockScreen();
+  };
   ipcMain.handle(DESKTOP_LOCAL.NATIVE_FRAME, async (event, lease: unknown, keyframe: unknown) => {
     captureWindow.assertSender(event);
     if (

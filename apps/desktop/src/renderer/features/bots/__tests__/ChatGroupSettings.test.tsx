@@ -73,6 +73,7 @@ const mocks = vi.hoisted(() => ({
   deviceList: null as Array<{ deviceId: string; name: string; online?: boolean; isSelf?: boolean }> | null,
   registeredDeviceIds: null as ReadonlySet<string> | null,
   directoryAuthoritative: false,
+  ownerGeneration: 1,
 }));
 const profiles = vi.hoisted(() => ({
   list: [{ id: 'bot', name: 'Partner', status: 'active', sessions: [] as Array<{ id: string }>, capabilities: {}, skills: [] as string[] }],
@@ -121,7 +122,10 @@ vi.mock('@/components/settings/ProfileEditDialog', () => ({ ProfileEditDialog: (
 vi.mock('../botStore', () => ({ useBotProfiles: () => profiles.list }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => null }));
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }), isDataOwnerGenerationCurrent: () => true }));
+vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
+  isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
+}));
 const key = (name: string) => `bots.groupChat.server.settings.${name}`;
 const LEAVE = 'bots.groupChat.lifecycle.leave';
 /** A settings row's accessible name is its title followed by its one-line hint. */
@@ -510,6 +514,7 @@ beforeEach(() => {
   profiles.list = [activeProfile('bot', 'Partner')];
   vi.clearAllMocks(); mocks.manage.mockResolvedValue({ ok: true }); mocks.ownedBots.mockResolvedValue({ ok: true, bots: [] });
   mocks.confirm.mockResolvedValue(true);
+  mocks.ownerGeneration = 1;
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
@@ -986,4 +991,28 @@ it('renders full per-group companion controls and persists prompt, read-only pro
     botId: 'bot',
     patch: { guestPermission: 'read-only-project' },
   }));
+});
+
+// The confirmation dialog lives outside the account boundary: confirming it after an account
+// switch must not write the previous account's group permission under the next account.
+it('drops a guest permission confirmed after the account changed', async () => {
+  const bc = (sub: string) => `bots.groupChat.server.settings.botControls.${sub}`;
+  let answer!: (confirmed: boolean) => void;
+  mocks.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve; }));
+  const data: BotGroupSummary = {
+    ...group(true),
+    members: [
+      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, name: 'Owner', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'bot-actor', botId: 'bot', actorKind: 'bot', isOwned: true, name: 'Partner', role: 'member', status: 'active', avatar: '', avatarColor: '', guestAccess: 'chat', accessRevision: 2 },
+    ],
+  };
+  renderAt(data, 'companion:bot-actor');
+  const radio = await screen.findByRole('radio', { name: new RegExp(bc('guestPerm.sameAsOwnerTitle')) }) as HTMLInputElement;
+  await waitFor(() => expect(radio.disabled).toBe(false));
+  fireEvent.click(radio);
+  await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+  mocks.ownerGeneration = 2;
+  await act(async () => { answer(true); });
+  expect(mocks.groupBotSettingsSet).not.toHaveBeenCalled();
+  expect(mocks.manage).not.toHaveBeenCalled();
 });

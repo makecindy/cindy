@@ -21,7 +21,9 @@ import {
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
 } from '../../shared/modelGroups.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { readModelGroupDecisions } from './decisionLog.js';
 import { assertModelGroupsCallerCore } from './remoteAccessCore.js';
@@ -49,11 +51,13 @@ export interface ModelGroupHandlersPorts {
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
   readSessionModelChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   saveDeferredRouteChoice?(sessionId: string, selection: ModelGroupSelection, options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>): Promise<void>;
-  cancelDeferredRouteChoice?(sessionId: string): Promise<boolean>;
+  cancelDeferredRouteChoice?(sessionId: string, beforeMutation?: () => Promise<void>): Promise<boolean>;
   /** 绑定本机来源时固定到选中的账号槽位，并解除同供应商的旧电脑组二次选路。 */
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   routeNotePorts: ModelGroupRouteNotePorts;
 }
+
+const log = createLogger('model-groups:handlers');
 
 function sessionIdOf(value: Record<string, unknown>): string {
   const sessionId = value.sessionId;
@@ -85,10 +89,18 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
 
   const withSelectionLock = <T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>) =>
     ports.withSelectionLock ? ports.withSelectionLock(sessionId, work) : work(() => {});
-  const detachSession = (sessionId: string) => withSelectionLock(sessionId, async (assertCurrent) => {
-    const canceled = await ports.cancelDeferredRouteChoice?.(sessionId);
+  const detachSession = (sessionId: string, beforeMutation?: () => Promise<void>) => withSelectionLock(sessionId, async (assertCurrent) => {
+    const guard = async () => {
+      assertCurrent();
+      await beforeMutation?.();
+      assertCurrent();
+    };
+    const canceled = ports.cancelDeferredRouteChoice
+      ? await ports.cancelDeferredRouteChoice(sessionId, guard)
+      : await guard();
     assertCurrent();
-    return { ok: true, unbound: unbindModelGroupSession(sessionId) || canceled === true };
+    const unbound = unbindModelGroupSession(sessionId, undefined, { pendingChoiceChanged: canceled === true });
+    return { ok: true, unbound: unbound || canceled === true };
   });
 
   return {
@@ -180,8 +192,9 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         return withSelectionLock(sessionId, async (assertCurrent) => {
           const current = await ports.readSessionTarget(sessionId);
           assertCurrent();
-          if (!current || current.status === 'deleted' || current.status === 'archived') {
-            throwIpcError('NOT_FOUND', 'Active task not found');
+          // An archived task keeps the route for its next send, which restores the task first.
+          if (!current || current.status === 'deleted') {
+            throwIpcError('NOT_FOUND', 'Task not found');
           }
           if (!findModelGroupRoute(readModelGroupsConfigForSelected(), selection)) {
             await ports.runtime().refreshAutoModelGroupRoutes({ waitRemote: true });
@@ -192,6 +205,10 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           }
           await ports.saveDeferredRouteChoice!(sessionId, selection, deferredChoice);
           return { deferred: true as const };
+        }).catch((err: unknown) => {
+          // Electron's own handler error line names no task; this one ties the refusal to it.
+          log.warn('deferred route choice refused', { sessionId, code: isIpcError(err) ? err.code : undefined });
+          throw err;
         });
       }
       const route = value.route && typeof value.route === 'object' ? value.route as Record<string, unknown> : {};
@@ -243,10 +260,10 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       });
     },
 
-    unbindSession(raw: unknown, assertLocal?: () => void) {
+    unbindSession(raw: unknown, assertLocal?: () => void, beforeMutation?: () => Promise<void>) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-      return detachSession(sessionIdOf(value));
+      return detachSession(sessionIdOf(value), beforeMutation);
     },
 
     async getSessionBinding(raw: unknown, assertLocal?: () => void): Promise<ModelGroupSessionBindingView | null> {
@@ -265,6 +282,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         binding: applied ? { ...applied, at: 0 } : entry,
         deferredRoute: saved?.choice.kind === 'route' ? saved.choice.selection : undefined,
         deferredEffort: saved?.choice.kind === 'route' ? saved.choice.options.effort : undefined,
+        deferredFastMode: saved?.choice.kind === 'route' ? saved.choice.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current,
         pending,

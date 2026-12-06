@@ -2,7 +2,7 @@
  * 测试价值
  * - 生产入口与可观察结果：注册后的 self-hosted-relay:command IPC；部署完成只保存记录、不切换线路，
  *   多台服务器各留一条记录，改名只改本机记录；账号切换后的迟到部署/退出响应不能改写新账号配置或覆盖新部署进度；
- *   同账号设备经账号记录申请时，主人电脑只自动放行登记过的设备与公钥；分享给其他账号时只同意配对证明
+ *   同账号设备经账号记录申请时，所有者电脑只自动放行登记过的设备与公钥；分享给其他账号时只同意配对证明
  *   对得上自己链接的申请，对方账号在中转上建自己的网络、被拒时删掉本机为它生成的秘密。
  * - Bug/规则依据：appSessionState.activeOwnerScopeKey 的异步账号边界；原部署回调跨 await 读取当前账号，
  *   会将旧账号的部署记录写入新账号，切换中转在等待退出旧中转时也有同样问题；
@@ -10,7 +10,7 @@
  * - 现有覆盖缺口：部署器测试只验证 SSH 步骤，没有经过运行时 IPC 与账号切换，故单独覆盖该模块；
  *   中转内核的租户接口由 agent-net-relay 集成测试覆盖，这里只看运行时怎么用它们。
  * - 最小失败输入：挂起一次部署或退出请求，换账号，再让原请求完成；同一设备另起一把公钥来申请；
- *   同一邀请码下一真一假两条其他账号的申请；对方先拒绝再同意；主人电脑不回话 / 回过「收到」的两次同账号加入。
+ *   同一邀请码下一真一假两条其他账号的申请；对方先拒绝再同意；所有者电脑不回话 / 回过「收到」的两次同账号加入。
  * - tier：unit；SSH、存储、账号记录、中转 V2 接口和 Electron 为进程内 fake，无网络、磁盘或真实等待。
  * - 单文件实测：2.88 秒（29 例，测试体 61ms，Windows，含命令启动与转译）。
  */
@@ -601,7 +601,7 @@ it('keeps an unfinished deployment when deploying to another server', async () =
   expect(deploymentOf('account-a', 'other-server')).toMatchObject({ complete: true });
 });
 
-// Bug：重启后进度对象不存在，持久部署记录仍须能继续，并保留已写入服务器的主人身份。tier: unit。
+// Bug：重启后进度对象不存在，持久部署记录仍须能继续，并保留已写入服务器的用户身份。tier: unit。
 it('resumes an incomplete persisted deployment with the same relay identity', async () => {
   h.deploy.mockImplementationOnce(failAfterServerChange);
   await command(deployCommand);
@@ -766,8 +766,8 @@ it('does not remove another account’s deployment after a delayed uninstall', a
   expect(getState().deployJob).toBeNull();
 });
 
-// 用户 2026-11-09:同账号设备不用链接、主人电脑自动放行——但只放行登记在账号里的那台设备、那把公钥。
-// 最小失败输入:中转上同时有登记过的申请和同一设备换了公钥的申请,后者必须留给主人处理。
+// 用户 2026-11-09:同账号设备不用链接、所有者电脑自动放行——但只放行登记在账号里的那台设备、那把公钥。
+// 最小失败输入:中转上同时有登记过的申请和同一设备换了公钥的申请,后者必须留给用户处理。
 it('auto-approves only the device and key registered in the account and leaves others for the owner', async () => {
   const relayId = '55555555-5555-4555-8555-555555555555';
   const ownerPublicKey = relayPublicKeyOf(nodeRelayAuthCrypto, 'A'.repeat(43))!;
@@ -820,7 +820,7 @@ it('auto-approves only the device and key registered in the account and leaves o
 });
 
 // 用户 2026-11-09:中转可以分享给其他账号。中转替对方转交申请,可能把对方的根公钥换成自己的:
-// 主人电脑只同意配对证明对得上自己给出的那条链接的申请。最小失败输入:同一邀请码下一真一假两条申请。
+// 所有者电脑只同意配对证明对得上自己给出的那条链接的申请。最小失败输入:同一邀请码下一真一假两条申请。
 it('shares the relay with another account only for a request proven to come from its own link, and can stop sharing', async () => {
   const relayId = '55555555-5555-4555-8555-555555555555';
   h.config.get('account-a')!.active = {
@@ -944,7 +944,7 @@ it('joins a relay shared by another account as its own network only after approv
   expect(h.forgetSharingRelay).toHaveBeenCalledWith(networkId);
 });
 
-// 用户 2026-11-09:主人电脑不在线时尽早提示,不用等 45 秒。在线的主人电脑读到申请先回一声「收到」;
+// 用户 2026-11-09:所有者电脑不在线时尽早提示,不用等 45 秒。在线的所有者电脑读到申请先回一声「收到」;
 // 最小输入:没人回话的一次加入(约 12 秒内报错),和回过「收到」、还在准备链接的一次(超过 12 秒仍在等)。
 it('reports an offline owner computer within seconds, but keeps waiting once that computer has acknowledged', async () => {
   const relayId = '55555555-5555-4555-8555-555555555555';

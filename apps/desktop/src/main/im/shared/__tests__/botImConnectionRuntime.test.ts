@@ -1138,7 +1138,7 @@ describe('bot im connection runtime', () => {
       expect(listBotImConnections()).toEqual([]);
     });
 
-    // 回归(PR #6289 review): 安全存储按当前数据主人现取, 建连期间切了账号的话, 成功分支会删掉
+    // 回归(PR #6289 review): 安全存储按当前数据所有者现取, 建连期间切了账号的话, 成功分支会删掉
     // 新账号的个人 bot 凭证, 失败分支会把旧账号的快照写进新账号。
     it('leaves the personal bot alone when the account changes while the teammate connection is being added', async () => {
       for (const connect of [true, false]) {

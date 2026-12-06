@@ -2816,15 +2816,24 @@ export function getMaker(): Maker {
           }
           const localAcpDiscovery = isLocalAcpOrcaDiscoveryStartup(opts) &&
             (!opts.resumeSessionId || acpOrcaDiscoveryHandoff.hasPending(sessionId));
-          if (builtinDiscovery || localAcpDiscovery) {
+          const startupToolsEligible =
+            ['claude-code', 'codex', 'pi', 'acp'].includes(opts.agentKind) &&
+            !opts.reviewMode &&
+            !opts.vendorOptions?.orcaRole &&
+            !opts.remoteHostId &&
+            !opts.agentDeviceId &&
+            !opts.deviceHosted;
+          if (builtinDiscovery || localAcpDiscovery || startupToolsEligible) {
             const owner = activeOwnerScopeKey();
             const row = await getSessionRowSnapshotStrict(sessionId).catch(error => {
               desktopMakerLogger.warn('Session startup source lookup failed', { sessionId, error: String(error) });
               return undefined;
             });
             if (owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
-              appendOrcaDiscoveryPrompt(opts, row, (id, dir) => getPluginRegistry().isEnabled(id, dir), isManagedDialogueWorkspace, sessionId);
-              if (builtinDiscovery && !opts.remoteHostId && !opts.agentDeviceId && row?.source === 'desktop') {
+              if (builtinDiscovery || localAcpDiscovery) {
+                appendOrcaDiscoveryPrompt(opts, row, (id, dir) => getPluginRegistry().isEnabled(id, dir), isManagedDialogueWorkspace, sessionId);
+              }
+              if (startupToolsEligible && row?.source === 'desktop') {
                 opts.vendorOptions = { ...opts.vendorOptions, [STARTUP_GHOST_TOOLS_OWNER_KEY]: owner };
               }
             }

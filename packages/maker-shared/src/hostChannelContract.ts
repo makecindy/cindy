@@ -430,7 +430,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:resume',
     webPath: 'maker.input.resume',
     hostPath: '/api/input/resume',
-    body: ([sessionId]) => ({ sessionId }),
+    body: ([sessionId, options]) => ({ sessionId, ...(options === undefined ? {} : { options }) }),
   },
   {
     desktopChannel: 'maker:input:remove',

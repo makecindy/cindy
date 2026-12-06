@@ -133,8 +133,8 @@ export function isContinuationMessage(message: {
 
 /**
  * 代输入结束时给 Agent 的隐藏续接(桌面 input-handoff/service.ts 产出)。它只有
- * 事实没有主人输入的值;两端从同一行派生任务记录里那条可见留痕
- * 「主人在 iPhone 完成了 3 步输入 · <域名> · 时间」。
+ * 事实没有用户输入的值;两端从同一行派生任务记录里那条可见留痕
+ * 「用户在 iPhone 完成了 3 步输入 · <域名> · 时间」。
  */
 export const INPUT_HANDOFF_ENDED_PREFIX = '[Input handoff ended]';
 

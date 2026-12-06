@@ -159,14 +159,14 @@ export interface FeishuBotLaneScope {
   /** 话题 id;非话题为空串。 */
   threadId: string;
   chatKind: 'direct' | 'group';
-  /** 触发本轮的是不是主人(Main 校验过的身份)。 */
+  /** 触发本轮的是不是用户(Main 校验过的身份)。 */
   requesterIsOwner: boolean;
   /** 触发消息的 message_id(回复 / 表情的默认目标)。 */
   triggerMessageId: string;
   /** 伙伴自有连接(true)还是设置页个人 bot(false)。 */
   companion: boolean;
   /**
-   * 当前任务工作目录(来自本次 tool-call 的 session ctx,不来自模型参数);非主人触发的
+   * 当前任务工作目录(来自本次 tool-call 的 session ctx,不来自模型参数);非本人触发的
    * 轮次 send_file 只能发这里面的文件,缺省时一律拒绝。
    */
   workingDir?: string;
