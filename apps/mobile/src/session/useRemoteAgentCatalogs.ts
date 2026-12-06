@@ -18,6 +18,7 @@ import {
 } from '@cindy/device-link';
 
 import { useAuth } from '@/auth/AuthContext';
+import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import {
   fetchDeviceProviders,
@@ -34,6 +35,7 @@ import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { useRetainedProviderModel } from '@/device-link/useDeviceProviders';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import {
+  clearAllProviderShareCatalogs,
   getCachedProviderShareCatalogs,
   evictProviderShareCatalogs,
   isProviderShareCatalogComplete,
@@ -42,6 +44,7 @@ import {
   type ProviderShareCatalogEntry,
 } from '@/device-link/providerShareCatalogCache';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
+import { subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 
 import {
   isProviderShareAgentDeviceId,
@@ -62,6 +65,8 @@ type ShareState = {
 };
 
 const NO_CATALOGS: RemoteAgentCatalog[] = [];
+subscribeMobileAuthOwner(() => clearAllProviderShareCatalogs());
+subscribeSelfHostedRelayRoute(() => clearAllProviderShareCatalogs());
 /**
  * 被控电脑报了分享清单变化后，屏幕上已有的分享行最多留这么久等实时重读(被控电脑逐个读分享目录
  * 最多 10 秒)。缓存照旧立即作废；重读失败或超时就退回作废后的状态，不留无界的旧清单。

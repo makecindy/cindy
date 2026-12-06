@@ -9,8 +9,14 @@ import {
 } from '@cindy/device-link';
 
 import { i18n } from '@/i18n';
+import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearAllDeviceProviders } from '@/device-link/deviceProvidersCache';
-import { clearAllProviderShareCatalogs } from '@/device-link/providerShareCatalogCache';
+import {
+  clearAllProviderShareCatalogs,
+  getCachedProviderShareCatalogs,
+  subscribeProviderShareCatalogs,
+} from '@/device-link/providerShareCatalogCache';
+import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import type { RemoteAgentCatalog } from '@/session/remoteAgentCatalogs';
 import { useRemoteAgentCatalogsWithStatus } from '@/session/useRemoteAgentCatalogs';
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
@@ -402,5 +408,46 @@ describe('remote Agent catalogs with provider shares', () => {
       await Promise.resolve();
     });
     expect(latestSettled).toBe(true);
+  });
+
+  it('clears cached shares and broadcasts [] on auth owner or self-hosted relay switch', async () => {
+    const events = vi.fn();
+    const off = subscribeProviderShareCatalogs('controlled', events);
+    try {
+      setMobileAuthOwner('account-a', 'global');
+      await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: [] });
+      expect(getCachedProviderShareCatalogs('controlled')).toHaveLength(1);
+      events.mockClear();
+
+      await act(async () => {
+        setMobileAuthOwner('account-b', 'global');
+      });
+      expect(events).toHaveBeenCalledWith([]);
+      expect(getCachedProviderShareCatalogs('controlled')).toBeUndefined();
+
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      await render({ enabled: true, controlledDeviceId: 'controlled', keepDeviceIds: [] });
+      expect(getCachedProviderShareCatalogs('controlled')).toHaveLength(1);
+      events.mockClear();
+
+      await act(async () => {
+        setActiveSelfHostedRelay({
+          relayId: 'r1',
+          name: 'Custom',
+          baseUrl: 'https://relay.example.test',
+          credential: 'cred',
+          signing: null,
+        });
+      });
+      expect(events).toHaveBeenCalledWith([]);
+      expect(getCachedProviderShareCatalogs('controlled')).toBeUndefined();
+    } finally {
+      off();
+      await act(async () => {
+        setActiveSelfHostedRelay(null);
+        authOwnerTesting.reset();
+      });
+    }
   });
 });

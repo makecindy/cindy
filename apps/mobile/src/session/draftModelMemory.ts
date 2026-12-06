@@ -207,7 +207,7 @@ function publish(account: string, next: MemoryMap): void {
 
 async function ensureHydrated(account: string, ticket: number): Promise<void> {
   const bucket = bucketFor(account);
-  if (bucket.hydrated && bucket.tombstones.size === 0) return;
+  if (bucket.hydrated) return;
   const disk = await readDisk(account);
   if (ticket !== epoch) return;
   const current = bucketFor(account);
@@ -290,10 +290,10 @@ function clearField(
   const value = getSlot(place.bucket, deviceId, agent, providerId, false);
   const record = field === 'effort' ? value?.effortByModel : value?.fastByModel;
   const had = record?.[modelId] !== undefined;
-  if (!had && place.bucket.hydrated && !place.bucket.tombstones.has(id)) return;
+  if (!had && place.bucket.hydrated) return;
   if (record) delete record[modelId];
   if (value) dropEmpty(place.bucket, deviceId, agent, providerId, value);
-  place.bucket.tombstones.add(id);
+  if (!place.bucket.hydrated) place.bucket.tombstones.add(id);
   emit();
   persist(place.account);
 }

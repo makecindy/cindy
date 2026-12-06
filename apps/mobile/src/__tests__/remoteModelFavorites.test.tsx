@@ -6,7 +6,6 @@ const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   push: null as null | ((device: string) => void),
   view: null as any,
-  unresponsive: new Set<string>(),
   lastLinkDeviceId: undefined as string | undefined,
   statusByDevice: new Map<string, string>(),
   context: {
@@ -16,9 +15,6 @@ const h = vi.hoisted(() => ({
     subscribe: vi.fn(async () => {}),
     unsubscribe: vi.fn(async () => {}),
   },
-}));
-vi.mock("@/device-link/unresponsiveDevicesStore", () => ({
-  useUnresponsiveDevices: () => h.unresponsive,
 }));
 vi.mock("react-native", () => ({
   AppState: { addEventListener: () => ({ remove: vi.fn() }) },
@@ -39,6 +35,7 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
     };
   },
 }));
+import { unresponsiveDevicesStore } from "@/device-link/unresponsiveDevicesStore";
 import {
   useRemoteMobileFavorites,
   mobileFavorite,
@@ -64,7 +61,7 @@ beforeEach(() => {
   h.context.recoveringDeviceIds.clear();
   h.statusByDevice.clear();
   h.lastLinkDeviceId = undefined;
-  h.unresponsive.clear();
+  unresponsiveDevicesStore.clearAll();
   __resetRemoteMobileFavoritesCacheForTest();
   root = createRoot(document.createElement("div"));
 });
@@ -75,13 +72,20 @@ it.each(['peer', 'unresponsive'])('retains favorites and refreshes after %s reco
   await act(async () => h.push?.('a'));
   expect(h.view.ready).toBe(true);
   expect(h.view.items).toEqual([mobileFavorite(item)]);
-  const devices = kind === 'peer' ? h.context.recoveringDeviceIds : h.unresponsive;
-  devices.add('a');
-  await act(async () => root.render(createElement(Probe, {})));
+  if (kind === 'peer') {
+    h.context.recoveringDeviceIds.add('a');
+    await act(async () => root.render(createElement(Probe, {})));
+  } else {
+    await act(async () => unresponsiveDevicesStore.markUnresponsive('a'));
+  }
   const calls = h.invoke.mock.calls.length;
-  devices.delete('a');
   h.invoke.mockResolvedValue([{ ...item, effort: 'low' }]);
-  await act(async () => root.render(createElement(Probe, {})));
+  if (kind === 'peer') {
+    h.context.recoveringDeviceIds.delete('a');
+    await act(async () => root.render(createElement(Probe, {})));
+  } else {
+    await act(async () => unresponsiveDevicesStore.clearUnresponsive('a'));
+  }
   expect(h.invoke).toHaveBeenCalledTimes(calls + 1);
   expect(h.view.items[0].effort).toBe('low');
   expect(h.view.error).toBeNull();
@@ -234,4 +238,50 @@ it("commits apply result when follow-up refresh fails, rejects if apply omits sn
     root.render(createElement(Probe, { device: "b" }));
   });
   expect(h.view.error).toBeNull();
+});
+
+it("keeps hook order stable across empty, valid, and malformed scope transitions on the same mounted component", async () => {
+  function ScopeProbe({ scope }: { scope: string }) {
+    h.view = useRemoteMobileFavorites(scope, true);
+    return null;
+  }
+
+  // Empty deviceId: no RPC, not ready.
+  await act(async () => {
+    root.render(createElement(ScopeProbe, { scope: JSON.stringify(["user", ""]) }));
+  });
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(h.view.ready).toBe(false);
+  expect(h.view.items).toEqual([]);
+
+  // Same mounted component transitions to a valid deviceId: real useUnresponsiveDevices hook order stays stable.
+  await act(async () => {
+    root.render(createElement(ScopeProbe, { scope: JSON.stringify(["user", "a"]) }));
+  });
+  expect(h.invoke).toHaveBeenCalledExactlyOnceWith("a", "maker:model-favorites:get", []);
+  expect(h.view.ready).toBe(true);
+  expect(h.view.items).toEqual([mobileFavorite(item)]);
+
+  // Transition back to empty deviceId: no hook mismatch error, no extra RPC.
+  await act(async () => {
+    root.render(createElement(ScopeProbe, { scope: JSON.stringify(["user", ""]) }));
+  });
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  expect(h.view.ready).toBe(false);
+  expect(h.view.items).toEqual([]);
+
+  // Transition to malformed scope and back to valid deviceId on the same mount.
+  await act(async () => {
+    root.render(createElement(ScopeProbe, { scope: "{bad-json" }));
+  });
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  expect(h.view.ready).toBe(false);
+  expect(h.view.items).toEqual([]);
+
+  await act(async () => {
+    root.render(createElement(ScopeProbe, { scope: JSON.stringify(["user", "a"]) }));
+  });
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(h.view.ready).toBe(true);
+  expect(h.view.items).toEqual([mobileFavorite(item)]);
 });

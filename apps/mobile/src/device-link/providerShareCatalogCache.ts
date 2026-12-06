@@ -15,14 +15,11 @@ import { isProviderAccessDeniedError, parseProviderShareReceivedCatalogs, scrubS
   type ProviderShareFavoriteSource } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 
-import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
-
 import {
   isDeviceProvidersUnsupportedError,
   orderDeviceProviders,
   type DeviceProvidersPayload,
 } from './deviceProvidersCache';
-import { subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
 
 /**
  * 一个别人分享给被控电脑的供应商(只含展示用字段,身份只有昵称)。不带分享者的电脑名:
@@ -481,6 +478,3 @@ export function clearAllProviderShareCatalogs(): void {
     for (const listener of [...bucket]) listener([]);
   }
 }
-
-subscribeMobileAuthOwner(() => clearAllProviderShareCatalogs());
-subscribeSelfHostedRelayRoute(() => clearAllProviderShareCatalogs());

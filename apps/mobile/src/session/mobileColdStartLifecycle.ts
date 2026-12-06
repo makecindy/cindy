@@ -48,8 +48,16 @@ function sync() {
     if (generation === mine) return activateColdStartScope(accountKey, coldStartRelayKey(getActiveSelfHostedRelay()));
   });
 }
-subscribeMobileAuthOwner(sync);
-subscribeSelfHostedRelayRoute(sync);
+subscribeMobileAuthOwner(() => {
+  clearAllProviderShareCatalogs();
+  clearAllDeviceModelMeta();
+  sync();
+});
+subscribeSelfHostedRelayRoute(() => {
+  clearAllProviderShareCatalogs();
+  clearAllDeviceModelMeta();
+  sync();
+});
 sync();
 AppState.addEventListener('change', state => {
   if (state !== 'active') {

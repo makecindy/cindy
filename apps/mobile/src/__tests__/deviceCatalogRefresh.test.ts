@@ -263,6 +263,47 @@ describe('catalog invalidation under a slow device link', () => {
     }
   });
 
+  it('suspend drops deferred catalog work on wake if all consumers unsubscribed while offline', async () => {
+    const { createDeviceCatalogRefresh } = await import('@/device-link/deviceCatalogRefresh');
+    const cache = await import('@/device-link/deviceProvidersCache');
+    let available = true;
+    const inFlight = deferred<ReturnType<typeof catalog>>();
+    const readProviders = vi.fn()
+      .mockImplementationOnce(() => inFlight.promise)
+      .mockResolvedValueOnce(catalog('should-not-read'));
+    const readCapabilities = vi.fn(async () => null);
+    const offConsumer = cache.subscribeDeviceProviders('a', () => undefined);
+    const refresh = createDeviceCatalogRefresh({
+      readProviders,
+      readCapabilities,
+      connectionEpoch: () => 1,
+      canRead: () => available,
+    });
+    try {
+      refresh.notify('a', 'catalog');
+      await flush();
+      expect(readProviders).toHaveBeenCalledTimes(1);
+      const capCallsBeforeSuspend = readCapabilities.mock.calls.length;
+
+      available = false;
+      refresh.suspend('a');
+      // User leaves the screen while disconnected.
+      offConsumer();
+      inFlight.resolve(catalog('stale-reply'));
+      await flush();
+
+      available = true;
+      refresh.wake('a');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(readProviders).toHaveBeenCalledTimes(1);
+      expect(readCapabilities).toHaveBeenCalledTimes(capCallsBeforeSuspend);
+      expect(refresh.deviceIds()).toEqual([]);
+    } finally {
+      offConsumer();
+      refresh.dispose();
+    }
+  });
+
   it('does not broadcast internal Catalog refresh superseded cancellations to error listeners', async () => {
     const { createDeviceCatalogRefresh } = await import('@/device-link/deviceCatalogRefresh');
     const cache = await import('@/device-link/deviceProvidersCache');

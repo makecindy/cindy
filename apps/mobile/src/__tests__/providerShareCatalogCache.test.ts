@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import {
   clearAllProviderShareCatalogs,
   evictProviderShareCatalogs,
@@ -374,39 +372,18 @@ describe('provider share catalog cache', () => {
     expect(getCachedProviderShareCatalogs('controlled')).toBeUndefined();
   });
 
-  it('broadcasts [] to listeners on clearAll and clears automatically on auth owner or self-hosted relay switch', async () => {
+  it('broadcasts [] to listeners on clearAll', async () => {
     const events = vi.fn();
     const off = subscribeProviderShareCatalogs('controlled', events);
     try {
-      setMobileAuthOwner('account-a', 'global');
       await refreshProviderShareCatalogs('controlled', async () => ({ shares: [rawShare()] }));
       events.mockClear();
 
       clearAllProviderShareCatalogs();
       expect(events).toHaveBeenCalledWith([]);
       expect(getCachedProviderShareCatalogs('controlled')).toBeUndefined();
-
-      await refreshProviderShareCatalogs('controlled', async () => ({ shares: [rawShare()] }));
-      events.mockClear();
-      setMobileAuthOwner('account-b', 'global');
-      expect(events).toHaveBeenCalledWith([]);
-      expect(getCachedProviderShareCatalogs('controlled')).toBeUndefined();
-
-      await refreshProviderShareCatalogs('controlled', async () => ({ shares: [rawShare()] }));
-      events.mockClear();
-      setActiveSelfHostedRelay({
-        relayId: 'r1',
-        name: 'Custom',
-        baseUrl: 'https://relay.example.test',
-        credential: 'cred',
-        signing: null,
-      });
-      expect(events).toHaveBeenCalledWith([]);
-      expect(getCachedProviderShareCatalogs('controlled')).toBeUndefined();
     } finally {
       off();
-      setActiveSelfHostedRelay(null);
-      authOwnerTesting.reset();
     }
   });
 });

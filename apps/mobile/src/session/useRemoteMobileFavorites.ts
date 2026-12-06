@@ -89,8 +89,9 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
   const { accountId, deviceId } = parseScopeIdentity(scope);
   const { invoke, connectionEpoch, status, subscribe, unsubscribe, recoveringDeviceIds } =
     useDeviceLink(deviceId || undefined);
+  const unresponsiveDevices = useUnresponsiveDevices();
   const cacheKey = JSON.stringify([accountId, deviceId]);
-  const unavailable = !!deviceId && (useUnresponsiveDevices().has(deviceId) || recoveringDeviceIds.has(deviceId));
+  const unavailable = !!deviceId && (unresponsiveDevices.has(deviceId) || recoveringDeviceIds.has(deviceId));
   const binding = JSON.stringify([scope, connectionEpoch, status, visible]);
   const current = useRef(binding);
   current.current = binding;

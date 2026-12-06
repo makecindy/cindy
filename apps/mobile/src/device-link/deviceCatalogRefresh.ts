@@ -48,6 +48,12 @@ export function createDeviceCatalogRefresh(options: {
     discardWork(id);
     evictHostModelGroups(id);
   };
+  const hasConsumersForWork = (id: string, work: CatalogFlags) => {
+    const readGroups = (work.groups || work.reconnectGroups) && hasHostModelGroupsConsumers(id);
+    const providers = work.catalog || ((work.groups || work.observed) && hasDeviceProvidersConsumers(id));
+    const hasAgents = work.catalog || (work.observed && catalogAgents.some(agent => hasAgentCapabilitiesConsumers(id, agent)));
+    return providers || readGroups || hasAgents;
+  };
   const scheduler = new PeerRecoveryScheduler(async (id) => {
     const work = devices.get(id);
     if (disposed || !work) return { retry: false };
@@ -57,6 +63,7 @@ export function createDeviceCatalogRefresh(options: {
     const agents = catalog ? catalogAgents : observed ? catalogAgents.filter(agent => hasAgentCapabilitiesConsumers(id, agent)) : [];
     if (!providers && !readGroups && !agents.length) {
       work.observed = work.groups = work.reconnectGroups = false;
+      if (!work.catalog && !work.running) devices.delete(id);
       return { retry: false };
     }
     // Keep the invalidation pending without putting requests on an unreadable
@@ -101,11 +108,17 @@ export function createDeviceCatalogRefresh(options: {
     deviceIds(): readonly string[] { return [...devices.keys()]; },
     wake(deviceId?: string) {
       if (disposed) return;
-      for (const id of deviceId ? [deviceId] : devices.keys()) {
+      for (const id of deviceId ? [deviceId] : [...devices.keys()]) {
         const work = devices.get(id);
-        if (work && options.canRead?.(id) !== false && !queued.has(id)
+        if (!work) continue;
+        const idle = scheduler.getSnapshot(id).phase === 'idle';
+        if (!hasConsumersForWork(id, work)) {
+          if (idle && !work.running) devices.delete(id);
+          continue;
+        }
+        if (options.canRead?.(id) !== false && !queued.has(id)
           && (work.catalog || work.observed || work.groups || work.reconnectGroups
-            || scheduler.getSnapshot(id).phase !== 'idle')) scheduler.request(id);
+            || !idle)) scheduler.request(id);
       }
     },
     notify(id: string, kind: CatalogChange = 'catalog') {
@@ -154,8 +167,10 @@ export function createDeviceCatalogRefresh(options: {
       markHostModelGroupsStale(id);
       if (resumeCatalog || resumeObserved || resumeGroups || resumeReconnectGroups) {
         devices.set(id, {
-          catalog: resumeCatalog,
-          observed: resumeObserved,
+          // Resumed work after disconnect must re-check active consumers at wake/run
+          // time instead of forcing unconditional catalog reads after leaving the screen.
+          catalog: false,
+          observed: resumeCatalog || resumeObserved,
           groups: resumeGroups,
           reconnectGroups: resumeReconnectGroups,
           touchedCapabilities: !!prev?.touchedCapabilities,
