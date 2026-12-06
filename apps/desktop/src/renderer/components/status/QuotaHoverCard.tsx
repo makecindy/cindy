@@ -544,15 +544,17 @@ function SessionUsageSection({
     );
     const totalCostText = consumptionSummary.totalCostText ?? sessionUsage?.costText ?? null;
     const totalTokensText = consumptionSummary.totalTokensText ?? sessionUsage?.tokensText ?? null;
-    const totalHeading = t('quotaCard.sessionTotalConsumption');
+    const totalCostIsEstimate = consumptionSummary.totalCostText
+      ? consumptionSummary.totalCostIsEstimate
+      : sessionUsage?.costIsEstimate;
 
     return (
       <section data-testid="quota-session-usage" className="w-0 min-w-full px-4 pb-1.5 pt-2 tabular-nums">
         <div className="flex items-baseline justify-between gap-3 text-13">
           <span className="shrink-0 font-medium text-[var(--text-primary)]">
-            {totalHeading}
+            {t('quotaCard.sessionTotalConsumption')}
           </span>
-          <span className="min-w-0 truncate text-right">
+          <span className="min-w-0 break-words text-right">
             {totalCostText ? (
               <span className="font-medium text-[var(--text-primary)]">
                 {totalCostText}
@@ -570,6 +572,11 @@ function SessionUsageSection({
                 }
               >
                 {t('quotaCard.tokensCountShort', { tokens: totalTokensText })}
+              </span>
+            ) : null}
+            {totalCostText && totalCostIsEstimate ? (
+              <span className="block text-12 leading-[1.4] text-[var(--text-secondary)]">
+                {t('usageCost.estimate')}
               </span>
             ) : null}
           </span>
@@ -638,7 +645,7 @@ function SessionUsageSection({
                     ) : null}
                   </div>
                 </div>
-                <div className="shrink-0 text-right text-12 tabular-nums">
+                <div className="min-w-0 max-w-[55%] shrink-0 break-words text-right text-12 tabular-nums">
                   {segment.pending ? (
                     <span className="text-[var(--text-tertiary)]">
                       {t('quotaCard.segmentNoUsageYet')}
@@ -670,6 +677,11 @@ function SessionUsageSection({
                           }
                         >
                           {segment.tokensText}
+                        </span>
+                      ) : null}
+                      {segment.costText && segment.costIsEstimate ? (
+                        <span className="block text-[var(--text-secondary)]">
+                          {t('usageCost.estimate')}
                         </span>
                       ) : null}
                     </>

@@ -392,13 +392,14 @@ export function PluginEngineUsageChip({
     enabled: popoverOpen && !deviceId && !hosted && !mixed,
   });
 
+  const visibleTaskSessionId = popoverOpen ? taskSessionId : undefined;
   const sessionUsage = useSessionUsageMoney(
-    taskSessionId,
+    visibleTaskSessionId,
     sessionInitialMoney,
     sessionInitialCostUsd,
     sessionInitialUsdApproximate,
   );
-  const sessionTokens = useSessionTokens(taskSessionId, sessionInitialTokens);
+  const sessionTokens = useSessionTokens(visibleTaskSessionId, sessionInitialTokens);
   const costDetails = useUsageCostDetails(taskSessionId, popoverOpen);
   const { routingInfo, switchNotice, consumptionSummary, latestTurnUsage } = useSessionQuotaInsights({
     sessionId: taskSessionId,

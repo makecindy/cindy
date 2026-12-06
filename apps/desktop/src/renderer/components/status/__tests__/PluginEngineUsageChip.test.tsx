@@ -12,7 +12,7 @@
  * - 最小失败输入与 tier：unit(jsdom)；Gemini 任务显示 Claude and GPT 组、仅显示单窗口、整段文字被染红、
  *   或 reset-pending 窗口被直接隐藏。
  */
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -213,6 +213,39 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(within(recovery).getByText(expected)).toBeTruthy();
     expect(recovery.textContent).toContain('+70%');
     expect(within(recovery).getByText(calibrated ? '~0 tokens · Refill' : 'Refill')).toBeTruthy();
+  });
+
+  it('reads task-wide estimates only while the usage popover is open', async () => {
+    const now = Date.now();
+    setDataOwnerGeneration('plugin-usage-estimates');
+    const estimatedSessionValue = vi.fn(async (_id: string, _options?: { includeBreakdown?: boolean }) => ({ entries: [], costBreakdown: [] }));
+    vi.stubGlobal('electronAPI', {
+      maker: { getPluginEngineUsage: vi.fn(async () => ({
+        updatedAt: now,
+        windows: [{ label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 }],
+      })) },
+      localDb: { messages: { estimatedSessionValue }, sessions: { get: async () => null } },
+      onUsageSessionSpendChanged: () => () => {},
+    });
+    const i18n = await makeI18n('en');
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip engineKey="estimate-gating:agy" name="Antigravity" deviceId={null}
+          modelId="gemini-4-neon" taskSessionId="task-estimate-gating" running={false} />
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+    expect(estimatedSessionValue).not.toHaveBeenCalled();
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    await act(async () => { trigger.focus(); });
+    expect(estimatedSessionValue).toHaveBeenCalledWith('task-estimate-gating');
+    expect(estimatedSessionValue).toHaveBeenCalledWith('task-estimate-gating', { includeBreakdown: true });
+
+    fireEvent.keyDown(trigger, { key: 'Escape' });
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+    expect(estimatedSessionValue).toHaveBeenCalledTimes(2);
   });
 
   it('keeps reset-pending windows visible with pulse ellipsis instead of showing stale percentages', async () => {

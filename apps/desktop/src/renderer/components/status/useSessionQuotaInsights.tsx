@@ -5,13 +5,12 @@
  * 仅在悬浮卡片展开（enabled = true）时订阅消息流与计算统计，收起时零开销。
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
 import type { ProviderView } from '@cindy/model-providers';
-import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
-import { useChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
+import { makerChatStore } from '@/lib/makerChatStore';
 import type { Session } from '@/lib/ccAgent.types';
 import type { SessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import { cn } from '@/lib/utils';
@@ -38,32 +37,19 @@ export interface SessionQuotaRoutingContext {
   pluginEngines?: readonly NamedPluginEngineRef[];
 }
 
-const EMPTY_MESSAGES: readonly ChatMessage[] = [];
+const EMPTY_MESSAGES = [] as const;
+const NOOP_UNSUBSCRIBE = () => {};
 
-export function useSessionMessagesWhenOpen(
-  sessionId: string | undefined,
-  enabled: boolean,
-): readonly ChatMessage[] {
-  const displaySnapshot = useChatDisplaySnapshot(enabled ? sessionId : undefined);
-  const [storeMessages, setStoreMessages] = useState<readonly ChatMessage[]>(() => {
-    if (!enabled || !sessionId) return EMPTY_MESSAGES;
-    return makerChatStore.getSnapshot(sessionId).messages;
-  });
-
-  useEffect(() => {
-    if (!enabled || !sessionId || displaySnapshot) {
-      if (!enabled || !sessionId) setStoreMessages(EMPTY_MESSAGES);
-      return undefined;
-    }
-    const sync = () => {
-      setStoreMessages(makerChatStore.getSnapshot(sessionId).messages);
-    };
-    sync();
-    return makerChatStore.subscribe(sessionId, sync);
-  }, [displaySnapshot, enabled, sessionId]);
-
-  if (!enabled || !sessionId) return EMPTY_MESSAGES;
-  return displaySnapshot ? displaySnapshot.messages : storeMessages;
+function useSessionUsageSnapshot(sessionId: string | undefined) {
+  const subscribe = useCallback(
+    (listener: () => void) => sessionId ? makerChatStore.subscribe(sessionId, listener) : NOOP_UNSUBSCRIBE,
+    [sessionId],
+  );
+  const getSnapshot = useCallback(
+    () => sessionId ? makerChatStore.getSnapshot(sessionId) : null,
+    [sessionId],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot);
 }
 
 export function useSessionQuotaInsights(input: {
@@ -97,7 +83,11 @@ export function useSessionQuotaInsights(input: {
     sessionTokens,
   } = input;
 
-  const messages = useSessionMessagesWhenOpen(sessionId, enabled);
+  const snapshot = useSessionUsageSnapshot(enabled ? sessionId : undefined);
+  const messages = snapshot?.messages ?? EMPTY_MESSAGES;
+  const historyComplete = Boolean(
+    snapshot?.historyLoaded && !snapshot.hasMoreMessages && (snapshot.historyWindowIslands?.length ?? 0) === 0,
+  );
 
   const resolvedProviderName = useMemo(
     () =>
@@ -152,6 +142,7 @@ export function useSessionQuotaInsights(input: {
       enabled
         ? buildProviderConsumptionSummary({
             messages,
+            historyComplete,
             costDetails,
             lastRouteChange: routingContext?.lastRouteChange,
             currentProviderId,
@@ -168,6 +159,7 @@ export function useSessionQuotaInsights(input: {
     [
       enabled,
       messages,
+      historyComplete,
       costDetails,
       routingContext?.lastRouteChange,
       routingContext?.providers,

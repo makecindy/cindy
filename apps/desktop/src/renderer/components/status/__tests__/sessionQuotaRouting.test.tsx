@@ -342,6 +342,59 @@ describe('sessionQuotaRouting projections', () => {
     expect(summary!.segments[1].sharePercent).toBe(75);
   });
 
+  it('matches the current catalog name to ledger rows by model identity', () => {
+    const result = buildProviderConsumptionSummary({
+      currentProviderId: 'openai',
+      currentModelId: 'gpt-5.3-codex',
+      currentModelName: 'GPT-5.3 Codex',
+      costDetails: ['gpt-5.2-codex', 'gpt-5.3-codex'].map((model) => ({
+        category: 'conversation',
+        providerId: 'openai',
+        model,
+        money: usd(1),
+      })),
+      t: mockT,
+    });
+
+    expect(result?.segments.map(({ role, label, costText, pending }) => ({ role, label, costText, pending }))).toEqual([
+      { role: 'current', label: 'GPT-5.3 Codex', costText: '$1.00', pending: false },
+      { role: 'previous', label: 'GPT-5.2-CODEX', costText: '$1.00', pending: false },
+    ]);
+  });
+
+  it('attributes a multi-source receipt exactly and hides per-source token counts for partial history', () => {
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(1) },
+      { category: 'conversation', providerId: 'deepseek', model: 'deepseek-r1', money: cny(1) },
+    ];
+    const counts = { inputTokens: 8_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 };
+    const messages = [{
+      role: 'assistant',
+      turnUsageDetails: {
+        ...counts,
+        cacheHitRate: null,
+        totalTokens: 10_000,
+        providerId: 'openai',
+        perModelTokens: [
+          { ...counts, inputTokens: 1_000, providerId: 'openai', model: 'gpt-5' },
+          { ...counts, cacheReadTokens: 1_000, providerId: 'deepseek', model: 'deepseek-r1' },
+        ],
+      },
+    }] as ChatMessage[];
+    const input = { costDetails, messages, sessionTokens: 10_000, currentProviderId: 'openai', t: mockT };
+
+    expect(buildProviderConsumptionSummary(input)?.segments).toMatchObject([
+      { role: 'current', costText: '$1.00', tokensText: '1.0k', sharePercent: 10 },
+      { role: 'previous', costText: '¥1.00', tokensText: '9.0k', sharePercent: 90 },
+    ]);
+    const partial = buildProviderConsumptionSummary({ ...input, historyComplete: false, sessionTokens: 15_000 });
+    expect(partial?.totalTokensText).toBe('15.0k');
+    expect(partial?.segments).toMatchObject([
+      { costText: '$1.00', tokensText: null, sharePercent: null },
+      { costText: '¥1.00', tokensText: null, sharePercent: null },
+    ]);
+  });
+
   it('folds 4+ providers into current, previous, and earlier folded count', () => {
     const costDetails: UsageCostRow[] = [
       { category: 'conversation', providerName: 'OpenAI', model: 'gpt-5', money: usd(0.5) },
@@ -544,6 +597,7 @@ describe('QuotaHoverCard smart routing, switch notice & consumption rendering', 
         }}
         consumptionSummary={{
           totalCostText: '$2.60',
+          totalCostIsEstimate: true,
           totalTokensText: '440K',
           segments: [
             {
@@ -553,6 +607,7 @@ describe('QuotaHoverCard smart routing, switch notice & consumption rendering', 
               label: 'Google Gemini',
               sublabel: 'Gemini 3.1 Pro',
               costText: '$0.42',
+              costIsEstimate: true,
               tokensText: '128K',
               sharePercent: 16,
             },
@@ -584,6 +639,7 @@ describe('QuotaHoverCard smart routing, switch notice & consumption rendering', 
     expect(within(consumption).getByTestId('quota-consumption-bar')).toBeTruthy();
     expect(consumption.textContent).toContain('本任务总消耗');
     expect(consumption.textContent).toContain('$2.60');
+    expect(within(consumption).getAllByText(mockT('usageCost.estimate'))).toHaveLength(2);
     expect(consumption.textContent).toContain('Google Gemini');
     expect(consumption.textContent).toContain('Anthropic');
     expect(consumption.textContent).toContain('$0.42');
