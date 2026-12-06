@@ -1481,6 +1481,20 @@ function ModelSelectorContentView({
       const current = ++epoch;
       setAnthropicPoolAttributionState({ scope: poolAttributionScope, value: 'pending' });
       try {
+        const config = await api.command({ action: 'read-config', providerId: 'anthropic' });
+        if (!active || current !== epoch) return;
+        if (!config.configured) {
+          setAnthropicPoolAttributionState((state) =>
+            state.scope === poolAttributionScope && state.value === 'legacy'
+              ? state
+              : { scope: poolAttributionScope, value: 'legacy' },
+          );
+          return;
+        }
+        if (config.disconnected) {
+          setAnthropicPoolAttributionState({ scope: poolAttributionScope, value: 'unavailable' });
+          return;
+        }
         const pool = await api.command({ action: 'read', providerId: 'anthropic' });
         if (!active || current !== epoch) return;
         const activeAccounts = pool.accounts.filter(
@@ -1488,7 +1502,7 @@ function ModelSelectorContentView({
         );
         if (pool.disconnected) {
           setAnthropicPoolAttributionState({ scope: poolAttributionScope, value: 'unavailable' });
-        } else if (!pool.configured || (activeAccounts.length === 1 && activeAccounts[0]?.id === 'default')) {
+        } else if (activeAccounts.length === 1 && activeAccounts[0]?.id === 'default') {
           setAnthropicPoolAttributionState((current) =>
           current.scope === poolAttributionScope && current.value === 'legacy'
             ? current
@@ -1497,7 +1511,9 @@ function ModelSelectorContentView({
         } else if (activeAccounts.length === 0) {
           setAnthropicPoolAttributionState({
             scope: poolAttributionScope,
-            value: pool.accounts.length > 0 ? 'paused' : 'unavailable',
+            value: pool.accounts.length > 0 && pool.accounts.every((account) => account.paused)
+              ? 'paused'
+              : 'unavailable',
           });
         } else if (activeAccounts.length === 1) {
           setAnthropicPoolAttributionState({ scope: poolAttributionScope, value: 'single' });
