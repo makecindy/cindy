@@ -78,11 +78,16 @@ export default function CompanionDirectMessages() {
       {messages.map((message) => {
         const ownSide = message.senderBotId === botId;
         const sender = participant(message.senderBotId, message.senderBotName);
+        const deliveryLabel = message.deliveryStatus === 'queued'
+          ? t('devices.companions.status.queued')
+          : message.deliveryStatus === 'failed'
+            ? t('devices.companions.status.failed')
+            : null;
         const avatar = <RemoteCompanionAvatar avatar={sender.avatar} deviceId={deviceId} name={sender.name} online={online} size={AVATAR_SIZE} framed />;
         return <View key={message.id} style={[styles.row, ownSide ? styles.rowOwn : styles.rowPeer]} testID={`companion.directMessage.${ownSide ? 'own' : 'peer'}`}>
           {!ownSide ? avatar : null}
           <View style={[styles.column, ownSide ? styles.columnOwn : styles.columnPeer]}>
-            <Text style={styles.meta}>{`${sender.name} · ${formatBotMessageGroupTime(message.createdAt, i18n.language)}`}</Text>
+            <Text style={styles.meta}>{`${sender.name} · ${formatBotMessageGroupTime(message.createdAt, i18n.language)}${deliveryLabel ? ` · ${deliveryLabel}` : ''}`}</Text>
             <Text selectable style={[styles.bubble, ownSide ? styles.bubbleOwn : styles.bubblePeer]}>{forwardedRequestDisplayText(message.content)}</Text>
           </View>
           {ownSide ? avatar : null}

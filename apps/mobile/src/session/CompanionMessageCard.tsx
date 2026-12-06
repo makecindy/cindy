@@ -161,6 +161,8 @@ function CompanionPrivateTrace({ deviceId, meta }: { deviceId: string; meta: Bot
               online={status === 'online' && getPresenceAvailability(deviceId) !== false} size={TRACE_AVATAR_SIZE} framed /> : null}
             <Text numberOfLines={1} style={[styles.note, styles.traceLabel]}>
               {t(meta.direction === 'sent' ? 'devices.companions.sentTo' : 'devices.companions.receivedFrom', { name: peerName })}
+              {meta.deliveryStatus === 'queued' ? ` · ${t('devices.companions.status.queued')}` : null}
+              {meta.deliveryStatus === 'failed' ? ` · ${t('devices.companions.status.failed')}` : null}
             </Text>
             <ChevronRight size={iconSize.sm} color={colors.textTertiary} />
           </View>
