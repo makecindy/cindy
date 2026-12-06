@@ -4,8 +4,9 @@
 // Basis: plugin-security-and-authoring §4 and the enterprise BYOK model relay author contract.
 // Tier: integration, real loopback socket and controllable upstream transport.
 import { EventEmitter, once } from 'node:events';
-import { createServer, request as httpRequest, type IncomingHttpHeaders } from 'node:http';
-import { gzipSync } from 'node:zlib';
+import { createServer, request as httpRequest, type IncomingHttpHeaders, type ServerResponse } from 'node:http';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
+import { fetch as undiciFetch } from 'undici';
 import { PassThrough } from 'node:stream';
 import { AcpConnectionClosedError, AgentStartupStoppedError, type AgentEvent, type Logger } from '@cindy/maker-core';
 import { modelGroupFailureScope } from '../../maker-ipc/botCandidateRecovery.js';
@@ -68,6 +69,45 @@ function rawRequest(proxy: Handle, headers: FixtureHeaders, body = JSON.stringif
     req.end(body);
   });
 }
+
+// The fake gateway sends real HTTP bytes. The pinned Undici Fetch is
+// intentional: malformed Content-Encoding handling happens in this transport.
+async function withGateway(
+  reply: (res: ServerResponse) => void | Promise<void>,
+  check: (proxy: Handle) => Promise<void>,
+  observeFirstChunk?: (chunk: Uint8Array | undefined) => void,
+) {
+  const upstream = createServer((req, res) => {
+    req.resume();
+    void reply(res);
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const address = upstream.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+  let proxy: Handle | undefined;
+  try {
+    proxy = await fixture(async (url, init, beforeDispatch) => {
+      beforeDispatch();
+      const response = await undiciFetch(url, init as Parameters<typeof undiciFetch>[1]);
+      if (observeFirstChunk) {
+        const reader = response.clone().body!.getReader();
+        const first = await reader.read();
+        observeFirstChunk(first.value);
+        void reader.cancel();
+      }
+      return response as unknown as Response;
+    }, false, 'http://127.0.0.1:' + address.port + '/v1/messages').open();
+    await check(proxy);
+  } finally {
+    await proxy?.close();
+    await new Promise<void>((resolve, reject) => upstream.close(error => error ? reject(error) : resolve()));
+  }
+}
+
+const genericUpstreamError = { type: 'error', error: {
+  type: 'invalid_request_error', message: 'The enterprise BYOK model supplier rejected the request.',
+} };
 
 describe('BYOK Messages relay over loopback', () => {
   // Production loopback on both sides: Node HTTP lets the fixture set Connection
@@ -147,6 +187,100 @@ describe('BYOK Messages relay over loopback', () => {
       await proxy?.close();
       await new Promise<void>((resolve, reject) => upstream.close(error => error ? reject(error) : resolve()));
     }
+  });
+
+  // Production loopback + Fetch: only inspectable error bytes may retain the
+  // upstream content. These cases distinguish character encoding from compression.
+  it('uses a generic HTTP error for a UTF-16 gateway error', async () => {
+    await withGateway(res => {
+      res.writeHead(404, { 'content-type': 'application/json; charset="UTF-16LE"' });
+      res.end(Buffer.from(JSON.stringify({ error: upstreamKey }), 'utf16le'));
+    }, async proxy => {
+      const response = await request(proxy);
+      expect(response.status).toBe(404);
+      expect(response.headers.get('content-type')).toBe('application/json');
+      expect(await response.json()).toEqual(genericUpstreamError);
+    });
+  });
+
+  it.each([false, true])('passes a UTF-8 gateway error with a redacted key (split=%s)', async split => {
+    const prefix = 'fixture detail: ' + upstreamKey.slice(0, 8);
+    const tail = upstreamKey.slice(8) + ' / 你好';
+    const firstChunk = Promise.withResolvers<void>();
+    let observed: Uint8Array | undefined;
+    await withGateway(async res => {
+      res.writeHead(404, { 'content-type': 'text/plain; Charset="UTF-8"' });
+      if (!split) { res.end(prefix + tail); return; }
+      res.write(prefix);
+      await firstChunk.promise;
+      res.end(tail);
+    }, async proxy => {
+      const response = await request(proxy);
+      expect(response.status).toBe(404);
+      expect(response.headers.get('content-type')).toBe('text/plain; Charset="UTF-8"');
+      expect(await response.text()).toBe('fixture detail: [REDACTED] / 你好');
+      if (split) expect(Buffer.from(observed!).toString()).toBe(prefix);
+    }, split ? chunk => { observed = chunk; firstChunk.resolve(); } : undefined);
+  });
+
+  // The unreserved bytes are deliberately also escaped, unlike the output
+  // of either URL serializer used by the exact-replacement pass.
+  const escapedByte = (byte: number) => '%' + byte.toString(16).padStart(2, '0');
+  const allPercent = Array.from(Buffer.from(upstreamKey), (byte, i) =>
+    i % 2 ? escapedByte(byte).toUpperCase() : escapedByte(byte)).join('');
+  const partialPercent = '%69' + encodeURIComponent(upstreamKey.slice(1));
+
+  it.each([['all bytes', allPercent], ['partial', partialPercent], [
+    'JSON and percent escapes', '%5Cu0069' + encodeURIComponent(upstreamKey.slice(1)),
+  ]])('drops an HTTP error and Location when a %s encoding leaves a recoverable key', async (_variant, key) => {
+    await withGateway(res => {
+      res.writeHead(404, { 'content-type': 'application/json', location: '/fixture?arg=' + key, 'request-id': 'keep' });
+      res.end(JSON.stringify({ type: 'error', error: { message: 'fixture detail ' + key } }));
+    }, async proxy => {
+      const response = await request(proxy);
+      expect(response.status).toBe(404);
+      expect(response.headers.get('location')).toBeNull();
+      expect(response.headers.get('request-id')).toBe('keep');
+      expect(await response.json()).toEqual(genericUpstreamError);
+    });
+  });
+
+  it.each(['gzip', 'br', 'gzip, x-fixture', 'gzip, , br'])('does not relay a non-identity HTTP error (%s)', async encoding => {
+    await withGateway(res => {
+      const error = JSON.stringify({ type: 'error', error: { message: 'fixture detail ' + upstreamKey } });
+      res.writeHead(404, { 'content-type': 'application/json', 'content-encoding': encoding });
+      res.end(encoding === 'br' ? brotliCompressSync(error) : gzipSync(error));
+    }, async proxy => {
+      const response = await request(proxy);
+      expect(response.status).toBe(404);
+      expect(response.headers.get('content-encoding')).toBeNull();
+      expect(await response.json()).toEqual(genericUpstreamError);
+    });
+  });
+
+  it.each(['gzip', 'gzip, , br'])('does not stream an SSE response we cannot inspect (%s)', async encoding => {
+    await withGateway(res => {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': encoding });
+      res.end(gzipSync('event: error\ndata: ' + JSON.stringify({ type: 'error', error: { message: upstreamKey } }) + '\n\n'));
+    }, async proxy => {
+      const response = await request(proxy);
+      expect(response.status).toBe(502);
+      expect(await response.json()).toMatchObject({ type: 'error', error: { type: 'api_error' } });
+    });
+  });
+
+  it('uses a generic SSE error when an encoded key is still recoverable', async () => {
+    await withGateway(res => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(': normal\n\nevent: error\ndata: ' + JSON.stringify({ type: 'error', error: { message: allPercent } }) + '\n\n');
+    }, async proxy => {
+      const response = await request(proxy);
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      expect(text).toMatch(/^: normal\n\nevent: error\ndata: /);
+      expect(text).not.toContain('%');
+      expect(text).toContain('"type":"api_error"');
+    });
   });
 
   it('forwards the original Messages query without allowing any other target path', async () => {
