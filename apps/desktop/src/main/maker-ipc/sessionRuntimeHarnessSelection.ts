@@ -79,12 +79,12 @@ export function workerModelGroupRouteAxes(
   };
 }
 
-export interface HarnessRuntimeSelectionDeps {
+export interface HarnessRuntimeSelectionDeps<Kind extends EngineKind = EngineKind> {
   withSessionLock<T>(sessionId: string, run: () => Promise<T>): Promise<T>;
   ownerEpoch(): string;
   generation(sessionId: string): number;
   pendingRevision(sessionId: string): number;
-  read(sessionId: string): Promise<ToolRuntimeProfile<EngineKind> | null>;
+  read(sessionId: string): Promise<ToolRuntimeProfile<Kind> | null>;
   resolve(
     profile: SessionRuntimeProfile,
     explicit: { effort: boolean; fast: boolean },
@@ -105,8 +105,8 @@ export interface HarnessRuntimeSelectionDeps {
  * choosing again in the picker: omitted fields keep the staged values. The turn-end queue
  * cannot run ahead of a staged selection, so this is the only way to change it.
  */
-export async function setSessionRuntimeHarness(
-  deps: HarnessRuntimeSelectionDeps,
+export async function setSessionRuntimeHarness<Kind extends EngineKind>(
+  deps: HarnessRuntimeSelectionDeps<Kind>,
   params: {
     targetSessionId: string;
     expectedGeneration?: number;
@@ -120,7 +120,7 @@ export async function setSessionRuntimeHarness(
       fastMode?: boolean | 'ultrafast';
     };
   },
-): Promise<SessionRuntimeSetResult<EngineKind>> {
+): Promise<SessionRuntimeSetResult<Kind>> {
   const { targetSessionId: id, expectedGeneration, patch } = params;
   const explicitHarness = patch.harness !== undefined;
   const changingDevice = patch.agentDeviceId !== undefined;

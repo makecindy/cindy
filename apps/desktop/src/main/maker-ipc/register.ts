@@ -22951,7 +22951,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (!sessionRuntimeGenerationMatches(found.sessionId, generation)) throw generationConflict;
         };
         const setBuiltinWorkerRuntime = async (params: Parameters<typeof sessionControlService.setSessionRuntime>[0]) => {
-          const result = await sessionControlService.setSessionRuntime(params);
+          const result = await sessionControlService.setSessionRuntime({ ...params, builtinSourceOnly: true });
           if (!result.ok) return result;
           const agentKind = builtinAgentKindOrNull(result.effectiveProfile.agentKind);
           return agentKind

@@ -189,6 +189,7 @@ export interface SessionControlServiceDeps {
     beforeMutation?: () => Promise<void>;
     /** Host-only: keep/replace model-group binding when switching via a model group. */
     preserveModelGroupBinding?: boolean;
+    builtinSourceOnly?: true;
     patch: {
       harness?: AgentKind;
       agentDeviceId?: string | null;
@@ -671,6 +672,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       expectedGeneration?: number;
       beforeMutation?: () => Promise<void>;
       preserveModelGroupBinding?: boolean;
+      builtinSourceOnly?: true;
       patch: {
         harness?: AgentKind;
         agentDeviceId?: string | null;
@@ -712,7 +714,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       }
       // Plugin-engine tasks have no catalog runtime profile for in-place model/axis/permission changes (#14179),
       // but switching off the plugin engine onto an explicit built-in harness or custom route (model_group) is supported.
-      const switchesOffPluginEngine = params.patch.permissionMode === undefined
+      const switchesOffPluginEngine = !params.builtinSourceOnly && params.patch.permissionMode === undefined
         && (params.patch.harness !== undefined || (typeof params.patch.modelGroup === 'string' && params.patch.modelGroup.trim().length > 0));
       if (!switchesOffPluginEngine && await deps.isPluginEngineTask(params.targetSessionId)) {
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',

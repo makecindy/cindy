@@ -227,16 +227,8 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
               ? { taskEffort: true, ...(typeof patch.effort === 'string' ? { taskEffortLevel: patch.effort } : {}) }
               : {},
           );
-          if (result.effectiveProfile.agentKind === 'acp') {
-            return {
-              ok: false as const,
-              errorCode: 'UNSUPPORTED_CAPABILITY' as const,
-              message: 'Plugin engine Workers cannot be controlled via set_worker_runtime.',
-            };
-          }
           return {
             ...result,
-            effectiveProfile: { ...result.effectiveProfile, agentKind: result.effectiveProfile.agentKind },
             workerId: found.workerId,
             sessionId: found.sessionId,
             modelGroup: requestedModelGroup,
@@ -250,16 +242,8 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
           patch: { ...patch, ...(patch.agentDeviceId !== undefined ? { agentDeviceId: null } : {}) },
         }, check);
         if (!result.ok) return result;
-        if (result.effectiveProfile.agentKind === 'acp') {
-          return {
-            ok: false as const,
-            errorCode: 'UNSUPPORTED_CAPABILITY' as const,
-            message: 'Plugin engine Workers cannot be controlled via set_worker_runtime.',
-          };
-        }
         return {
           ...result,
-          effectiveProfile: { ...result.effectiveProfile, agentKind: result.effectiveProfile.agentKind },
           workerId: found.workerId,
           sessionId: found.sessionId,
         };

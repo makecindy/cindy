@@ -1040,6 +1040,9 @@ describe('session control domain service', () => {
     ['a custom route modelGroup switch', { modelGroup: 'route-expert' }],
   ])('allows switching a plugin-engine task off ACP via %s', async (_label, patch) => {
     const { deps, service } = setup({ pluginEngine: true });
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, builtinSourceOnly: true, patch }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
     await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, patch }))
       .resolves.toMatchObject({ ok: true, status: 'applied' });
     expect(deps.setSessionRuntime).toHaveBeenCalledWith(expect.objectContaining({

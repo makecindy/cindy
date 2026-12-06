@@ -1584,3 +1584,22 @@ test('Host can recover an ACP companion task to a built-in engine without enabli
   assert.equal(row.model, 'big');
   assert.equal(row.agentDeviceId, null);
 });
+
+test('Host Worker runtime writes cannot stage a switch from an ACP source observed after admission', { timeout: 30_000 }, async t => {
+  const id = 'worker-source-changed';
+  const f = await fixture(t);
+  await f.task(id, { agentKind: 'acp', model: 'offline-model' });
+  await f.database.drizzle.update(sessions).set({ providerId: 'acp-plugin:fixture:offline' }).where(eq(sessions.id, id));
+  const input = { targetSessionId: id, expectedGeneration: 0,
+    patch: { harness: 'claude-code', agentDeviceId: null, model: 'big', providerId: 'prov-a' } };
+
+  const rejected = await f.selection.setOrcaWorkerRuntime(input, () => {});
+  assert.equal(rejected.ok, false);
+  assert.equal(f.selection.pendingSwitches.get(id), undefined);
+  assert.equal((await f.row(id)).model, 'offline-model');
+
+  const accepted = await f.selection.setSessionRuntimeForControl(input, () => {});
+  assert.equal(accepted.ok, true, JSON.stringify(accepted));
+  assert.equal(accepted.effectiveProfile.agentKind, 'acp');
+  assert.equal(accepted.pendingMutation?.profile.agentKind, 'claude-code');
+});

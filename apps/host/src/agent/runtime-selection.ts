@@ -1,4 +1,4 @@
-import type { AgentKind, Effort, Maker, Session } from '@cindy/maker-core';
+import type { AgentKind, Effort, EngineKind, Maker, Session } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { captureMessageDispatchRoute } from '@cindy/maker-shared/message-source';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
@@ -1103,19 +1103,20 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     updateScheduledPreference,
     onExplicitRouteSelected: sessionId => deps.inputQueue.cancelUsageLimitWait(sessionId),
   });
-  function writeTaskRuntime(
+  function writeTaskRuntime<Kind extends EngineKind = AgentKind>(
     input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0],
     sameOwner: () => boolean,
     check: () => void,
+    readAcpProfile?: Parameters<typeof createSessionControlRuntimeWriter<Kind>>[0]['readAcpSessionRuntimeProfiles'],
   ) {
     return recoverRejectedRoute(input.targetSessionId, sameOwner, check, async bindRehydrated => {
         const applyRuntimeModel = createHandleSetModel(() => ({
           ...ports(), rehydrateColdPiRuntimeForWindowVerification: bindColdPiRehydration(bindRehydrated),
         }));
-        const write = createSessionControlRuntimeWriter(explicitPorts<Parameters<typeof createSessionControlRuntimeWriter>[0]>({
+        const write = createSessionControlRuntimeWriter<Kind>(explicitPorts<Parameters<typeof createSessionControlRuntimeWriter<Kind>>[0]>({
           agentSwitchPending: pendingSwitches, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService: providerService,
           keepSessionTaskChoice, readSessionRuntimeProfiles,
-          readAcpSessionRuntimeProfiles: id => readAcpSessionRuntimeProfiles(id, sid => maker().getSession(sid)),
+          readAcpSessionRuntimeProfiles: readAcpProfile,
           readUsableAgentDeviceProviders, shouldApplyExclusiveProviderRerouteLive,
           applySessionRuntimeSelection: async (sessionId, model, provider, selection, options) => {
             const result = await applyRuntimeModel(sessionId, model, provider, undefined, selection, { ...options, assertSelectionCurrent: check });
@@ -1278,7 +1279,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     readSessionRuntimeProfiles,
     readSessionRuntimeFallbackSettings: () => fallbackSettings.read(),
     setSessionRuntimeForControl(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
-      return writeTaskRuntime(input, captureRouteOwner(), check);
+      return writeTaskRuntime(input, captureRouteOwner(), check,
+        id => readAcpSessionRuntimeProfiles(id, sid => maker().getSession(sid)));
     },
     commitSessionPermissionModeForControl: (sessionId: string, mode: string, beforeMutation?: () => Promise<void>) =>
       commitSessionPermissionMode(sessionId, mode, false, beforeMutation),

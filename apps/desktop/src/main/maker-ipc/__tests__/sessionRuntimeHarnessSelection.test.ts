@@ -784,6 +784,14 @@ describe('runtime harness selection', () => {
       patch: { agentDeviceId: 'self-mac' },
     })).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
 
+    expect(await writer({
+      targetSessionId: 'acp-s1',
+      expectedGeneration: 0,
+      builtinSourceOnly: true,
+      patch: { harness: 'codex', model: 'gpt-6-astra', agentDeviceId: null },
+    })).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+    expect(pending.get('acp-s1')).toBeUndefined();
+
     // Explicit built-in harness switch succeeds, drops ACP-only effort/provider, and targets local.
     const switched = await writer({
       targetSessionId: 'acp-s1',
