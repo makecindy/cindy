@@ -1864,7 +1864,6 @@ const SESSION_METADATA_FIELDS = new Set([
   'inboxHandledAt',
   'imAttached',
   'imChannel',
-  'lastUserTurnFromAutomation',
   'tags',
   'hasDraft',
   'hasPausedQueue',
