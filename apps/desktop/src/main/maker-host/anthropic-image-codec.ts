@@ -5,7 +5,7 @@ import type {
   AnthropicImageCodecOutput,
 } from '@cindy/responses-anthropic-bridge';
 import { Buffer } from 'node:buffer';
-import sharp from 'sharp';
+import { getSharp } from '../utils/lazySharp.js';
 
 const MAX_INPUT_PIXELS = 100_000_000;
 const PASSTHROUGH_MEDIA_TYPES = new Set([
@@ -44,7 +44,7 @@ class DesktopAnthropicImageCodec implements AnthropicImageCodec {
     const bytes = strictBase64Bytes(input.data);
     if (!bytes) return null;
     try {
-      const source = sharp(bytes, {
+      const source = getSharp()(bytes, {
         failOn: 'error',
         limitInputPixels: MAX_INPUT_PIXELS,
         animated: false,
