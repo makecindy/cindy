@@ -467,6 +467,38 @@ describe('plugin engine turn tracking', () => {
   // - 现有覆盖缺口：此前 acpHostCore.test 只测回合跟踪与水印持久化,未覆盖进程登记生命周期。
   // - 最小失败输入：connect 产出一个带 pid 的活体 NodeWorkerProcess,随后触发 exit。
   // - tier：unit(内存假进程)。
+  it('keeps a harness that only pairs with Cindy providers local, even with remote use saved on', async () => {
+    const harness = {
+      key: 'grok-acp:grok',
+      availability: { state: 'available' },
+      remoteWorkspace: true,
+      guestWorkspace: true,
+      hostModelRouting: { protocols: ['openai-responses'] },
+    };
+    const listSpy = vi.spyOn(getPluginHarnessRegistry(), 'list').mockReturnValue([harness as never]);
+    const saved = vi.fn(async () => {});
+    try {
+      const remoteUse = createPluginEngineRemoteUse({
+        isRemoteProviderInvocationAllowed: () => true,
+        setRemoteProviderInvocationEnabled: saved,
+      });
+      expect(remoteUse.pluginEngineRemoteUse(harness as never)).toEqual({ supported: false, enabled: false, shareSupported: false });
+      expect(remoteUse.isPluginEngineOfferedRemotely('acp-plugin:grok-acp:grok')).toBe(false);
+      expect(remoteUse.isPluginEngineOfferedToGuests('acp-plugin:grok-acp:grok')).toBe(false);
+      expect(remoteUse.hasPluginEngineOfferedRemotely()).toBe(false);
+      await expect(remoteUse.setPluginEngineRemoteUse('grok-acp:grok', true)).rejects.toThrow('PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED');
+      await remoteUse.setPluginEngineRemoteUse('grok-acp:grok', false);
+      expect(saved).toHaveBeenCalledExactlyOnceWith('acp-plugin:grok-acp:grok', false);
+
+      // An engine with its own models stays open to remote use.
+      listSpy.mockReturnValue([{ ...harness, models: [{ id: 'grok-4.6', name: 'Grok 4.6' }] } as never]);
+      expect(remoteUse.isPluginEngineOfferedRemotely('acp-plugin:grok-acp:grok')).toBe(true);
+      expect(remoteUse.isPluginEngineOfferedToGuests('acp-plugin:grok-acp:grok')).toBe(true);
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
   it('registers spawned ACP harness PIDs with display name and sessionId and unregisters on exit', async () => {
     const fakeProc = Object.assign(new EventEmitter(), {
       pid: 7788,
