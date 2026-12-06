@@ -1,7 +1,11 @@
-import type { ProviderView } from '@cindy/model-providers';
+import type { Provider, ProviderView } from '@cindy/model-providers';
 import { providerShareHostPeer } from '@cindy/device-link';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity';
+import {
+  readProviderAccountUsage, resetProviderAccountUsageForTest, setAccountUsageOwnerStampReader,
+  setAccountUsageProviderReader, setBailianPersonalUsageAdapter, setQianfanPersonalUsageAdapter,
+} from '../../maker-host/provider-account-usage';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
 const disabled = vi.hoisted(() => ({ providers: {} as Record<string, boolean> }));
@@ -212,13 +216,13 @@ describe('collectMenubarInputs', () => {
     pi: { upstream: 'https://api.z.ai/api/coding/paas/v4', authStrategy: 'api-key-header' },
   } });
 
-  async function panel(collectDeps: MenubarCollectDeps) {
-    const raw = (key: string) => rawMainString(key, 'en');
+  async function panel(collectDeps: MenubarCollectDeps, locale: 'en' | 'fr' = 'en') {
+    const raw = (key: string) => rawMainString(key, locale);
     return buildMenubarView({
       ...await collectMenubarInputs(collectDeps),
-      nowMs: NOW, locale: 'en', moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
-      harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
-      t: createMenubarTranslate('en', raw),
+      nowMs: NOW, locale, moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
+      harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, locale),
+      t: createMenubarTranslate(locale, raw),
     });
   }
 
@@ -616,7 +620,7 @@ describe('collectMenubarInputs', () => {
       activities: () => [{ sessionId: 'bailian-task', phase: 'running', startedAtMs: NOW - 1000 } as never],
       sessionRow: async () => ({ title: 'Bailian task', model: 'qwen3', agentKind: 'pi', providerId: 'personal' }),
     }));
-    expect(read.mock.calls).toEqual([['personal']]);
+    expect(read.mock.calls).toEqual([['personal', 'pi']]);
     expect(view.sources.find(s => s.id === 'personal')).toMatchObject({ value: '80', resetsAtMs: resetsAt, active: false });
     expect(view.sources.some(s => s.id === 'alias')).toBe(false);
     expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources).toEqual([
@@ -644,9 +648,73 @@ describe('collectMenubarInputs', () => {
       expect.objectContaining({ id: personal.id, value: '75', resetsAtMs: null, detail: expect.objectContaining({ bigCaption: '75 / 100 credits' }) }),
     );
     expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources.some(source => source.id === personal.id)).toBe(false);
+    const french = await panel(inputs, 'fr');
+    expect(french.details[personal.id]).toMatchObject({
+      bigCaption: '75 / 100 crédits', facts: expect.arrayContaining([expect.objectContaining({ value: '75 / 100 crédits' })]),
+    });
     expiresAt = NOW;
     const expired = await panel(inputs);
     expect(buildUsageWidgetSnapshot(expired, NOW, () => null, undefined, 'desktop')?.sources.some(source => source.id === personal.id)).toBe(false);
+  });
+
+  it('preserves MiMo on both widgets when Qianfan shares the connection', async () => {
+    const mixed = provider({ id: 'mixed-qianfan-mimo', source: 'user', auth: { method: 'apiKey' }, routing: {
+      codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' },
+      pi: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' },
+    } });
+    const inputs = deps({
+      listProviders: async () => [mixed],
+      readQianfanPersonal: async () => ({ status: 'ready', stale: false,
+        snapshot: { kind: 'qianfan-personal-quota', unit: 'tokens', used: 50, total: 100, fetchedAt: NOW, expiresAt: NOW + 60_000 } }),
+      readPlanUsage: async () => ({ status: 'ready', stale: false,
+        snapshot: { kind: 'mimo-token-plan-quota', usedPercent: 20, planCode: 'pro', resetsAt: NOW + 60_000, fetchedAt: NOW,
+          periodStartAt: NOW - 60_000, totalCredits: 100, usedCredits: 20, remainingCredits: 80, autoRenew: false } }),
+    });
+    const qianfanId = `qianfan-personal:${mixed.id}`;
+    const view = await panel(inputs);
+    expect(view.sources.map(source => source.id).sort()).toEqual([mixed.id, qianfanId].sort());
+    expect(view.details[qianfanId]?.bigCaption).toBe('50 / 100 tokens');
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'desktop')?.sources.map(source => source.id).sort())
+      .toEqual([mixed.id, qianfanId].sort());
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources.map(source => source.id)).toEqual([mixed.id]);
+    expect((await collectMenubarInputs(inputs)).routing?.subscriptions.map(source => source.family)).toEqual(['mimo-token-plan']);
+  });
+
+  it('reads Qianfan and Bailian Personal separately through the host dispatcher on a shared connection', async () => {
+    const routing: Provider['routing'] = {
+      codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' },
+      pi: { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', authStrategy: 'api-key-header',
+        catalogPresetId: 'aliyun-bailian-token-plan-cn' },
+    };
+    const mixed: Provider = {
+      id: 'mixed-qianfan-bailian', name: 'Mixed', source: 'user', agents: ['codex', 'pi'],
+      auth: { method: 'apiKey' }, routing, models: {},
+    };
+    const qianfan: ProviderAccountUsageResult = { status: 'ready', stale: false,
+      snapshot: { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: NOW, expiresAt: NOW + 60_000 } };
+    const bailian: ProviderAccountUsageResult = { status: 'ready', stale: false,
+      snapshot: { kind: 'bailian-personal-quota', usedPercent: 20, resetsAt: NOW + 50_000, fetchedAt: NOW } };
+    const readQianfan = vi.fn(async () => qianfan);
+    const readBailian = vi.fn(async () => bailian);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'quota-test', generation: 1 }));
+    setAccountUsageProviderReader(id => id === mixed.id ? mixed : undefined);
+    setQianfanPersonalUsageAdapter({ read: readQianfan, connect: readQianfan, disconnect: readQianfan });
+    setBailianPersonalUsageAdapter({ read: readBailian, connect: readBailian, disconnect: readBailian });
+    try {
+      const view = await panel(deps({
+        listProviders: async () => [provider({ id: mixed.id, source: mixed.source, auth: mixed.auth, routing })],
+        readQianfanPersonal: providerId => readProviderAccountUsage({ providerId }),
+        readBailianPersonal: (providerId, agent) => readProviderAccountUsage({ providerId, agent }),
+      }));
+      expect(readQianfan).toHaveBeenCalledTimes(1);
+      expect(readBailian).toHaveBeenCalledTimes(1);
+      expect(view.sources).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: mixed.id, value: '80' }),
+        expect.objectContaining({ id: `qianfan-personal:${mixed.id}`, value: '75' }),
+      ]));
+    } finally {
+      resetProviderAccountUsageForTest();
+    }
   });
 
   it('shows bound Coding Plan in the panel and widget without putting it in routing or marking it active', async () => {

@@ -1774,6 +1774,8 @@
     },
     "detail": {
       "balanceCaption": "잔액",
+      "allowanceCredits": "{{remaining}} / {{total}} 크레딧",
+      "allowanceTokens": "{{remaining}} / {{total}} 토큰",
       "quotaCaption": "남은 할당량",
       "apiKey": "API Key",
       "subscription": "구독",

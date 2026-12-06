@@ -1831,6 +1831,8 @@
     },
     "detail": {
       "balanceCaption": "Saldo",
+      "allowanceCredits": "{{remaining}} / {{total}} créditos",
+      "allowanceTokens": "{{remaining}} / {{total}} tokens",
       "quotaCaption": "Cuota restante",
       "apiKey": "Clave API",
       "subscription": "Suscripción",

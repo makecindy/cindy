@@ -1798,6 +1798,8 @@
     },
     "detail": {
       "balanceCaption": "Saldo",
+      "allowanceCredits": "{{remaining}} / {{total}} kredit",
+      "allowanceTokens": "{{remaining}} / {{total}} token",
       "quotaCaption": "Sisa kuota periode ini",
       "apiKey": "API key",
       "subscription": "Langganan",

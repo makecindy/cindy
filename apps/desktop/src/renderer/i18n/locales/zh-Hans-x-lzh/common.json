@@ -1774,6 +1774,8 @@
     },
     "detail": {
       "balanceCaption": "余资",
+      "allowanceCredits": "{{remaining}} / {{total}} 积分",
+      "allowanceTokens": "{{remaining}} / {{total}} Token",
       "quotaCaption": "本期限额所余",
       "apiKey": "API Key",
       "subscription": "订阅",

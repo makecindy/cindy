@@ -105,7 +105,7 @@ export interface MenubarCollectDeps {
   /** Null means the provider still uses the original single-account reader. */
   readSubscriptionPool?(providerId: string): Promise<SubscriptionPoolView | null>;
   readQianfanPersonal?(providerId: string): Promise<ProviderAccountUsageResult>;
-  readBailianPersonal?(providerId: string): Promise<ProviderAccountUsageResult>;
+  readBailianPersonal?(providerId: string, agent: AgentKind): Promise<ProviderAccountUsageResult>;
   readBailianCoding?(providerId: string): Promise<ProviderAccountUsageResult>;
   readKimi?(providerId: string, agent: AgentKind): Promise<ProviderAccountUsageResult>;
   readPlanUsage?(providerId: string, agent: AgentKind): Promise<ProviderAccountUsageResult>;
@@ -219,27 +219,30 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     ));
     localPlanReadings.push(...plans);
     const displayedPlan = plans.find(source => source.windows.length > 0) ?? plans[0];
-    if (displayedPlan?.family === 'stepfun-plan') return displayedPlan;
+    const canReadQianfan = deps.readQianfanPersonal && provider.source === 'user' && provider.auth.method === 'apiKey'
+      && Object.values(provider.routing).some(isQianfanPersonalUsageRoute);
+    const qianfan = canReadQianfan
+      ? qianfanPersonalSource(provider, await safe(`qianfan-personal:${provider.id}`, () => deps.readQianfanPersonal!(provider.id), null), deps.nowMs)
+      : null;
+    const withQianfan = (source: MenubarSubscriptionInput | null) =>
+      source && qianfan ? [source, { ...qianfan, id: `qianfan-personal:${provider.id}` }] : source ?? qianfan;
+    if (displayedPlan?.family === 'stepfun-plan') return withQianfan(displayedPlan);
     if (deps.readBailianCoding && provider.source === 'user' && provider.auth.method === 'apiKey'
       && isDedicatedBailianCodingUsageConnection(Object.values(provider.routing))) {
       const result = await safe(`bailian-coding:${provider.id}`, () => deps.readBailianCoding!(provider.id), null);
       const source = bailianCodingSource(provider, result, deps.nowMs);
-      if (source) return source;
+      if (source) return withQianfan(source);
     }
-    if (deps.readBailianPersonal && provider.source === 'user' && provider.auth.method === 'apiKey'
-      && Object.values(provider.routing).some(isBailianPersonalUsageRoute)) {
-      if (hasBailianPersonalSource) return displayedPlan ?? null;
+    const bailianPersonalAgent = deps.readBailianPersonal && provider.source === 'user' && provider.auth.method === 'apiKey'
+      ? PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => isBailianPersonalUsageRoute(provider.routing?.[agent]))
+      : undefined;
+    if (bailianPersonalAgent) {
+      if (hasBailianPersonalSource) return withQianfan(displayedPlan ?? null);
       hasBailianPersonalSource = true;
-      const result = await safe('bailian-personal', () => deps.readBailianPersonal!(provider.id), null);
-      return bailianPersonalSource(provider, result, deps.nowMs) ?? displayedPlan ?? null;
+      const result = await safe('bailian-personal', () => deps.readBailianPersonal!(provider.id, bailianPersonalAgent), null);
+      return withQianfan(bailianPersonalSource(provider, result, deps.nowMs) ?? displayedPlan ?? null);
     }
-    if (deps.readQianfanPersonal && provider.source === 'user' && provider.auth.method === 'apiKey'
-      && Object.values(provider.routing).some(isQianfanPersonalUsageRoute)) {
-      const result = await safe(`qianfan-personal:${provider.id}`, () => deps.readQianfanPersonal!(provider.id), null);
-      const source = qianfanPersonalSource(provider, result, deps.nowMs);
-      if (source) return source;
-    }
-    if (displayedPlan) return displayedPlan;
+    if (displayedPlan || qianfan) return withQianfan(displayedPlan ?? null);
     const kind = providerUsageReaderSource(provider);
     // A Codex account waiting to be reconnected stays in the list without numbers instead
     // of falling into the hidden pay-as-you-go group.

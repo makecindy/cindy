@@ -356,26 +356,26 @@ export function useProviderUsageSnapshots(
     const route = provider.routing[agent];
     return route && !route.disabled && !commandCodeAgents.includes(agent);
   });
-  const mixedPlanAgent = qianfanAgent && source
-    ? PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => {
+  const mixedPlanAgents = useMemo(() => qianfanAgent && source
+    ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => {
         if (isQianfanPersonalProviderView(provider, agent)) return false;
         if (isRoutingQuotaPlan(source)) return routingPlanReaders[source](provider, agent);
         if (source === 'bailian-personal') return isBailianPersonalProviderView(provider, agent);
         if (source === 'bailian-coding') return isBailianCodingProviderView(provider, agent);
         return false;
       })
-    : undefined;
+    : [], [provider, qianfanAgent, source]);
   const accountUsage = useProviderAccountUsage(
     source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' ||
       source === 'bailian-personal' || source === 'bailian-coding' || source === 'command-code' || readZhipuQuota ? provider : undefined,
-    mixedPlanAgent ?? mimoAgent ?? (pinCommandCode ? commandCodeAgents[0] : undefined),
+    mixedPlanAgents[0] ?? mimoAgent ?? (pinCommandCode ? commandCodeAgents[0] : undefined),
     remoteDeviceId,
-    undefined,
+    { credentialFallbackAgents: mixedPlanAgents },
     readZhipuQuota,
   );
   // The mixed-route case leaves room for at most two Command Code runtimes.
   // Only a missing key permits fallback, not an authenticated account failure.
-  const fallbackAgent = pinCommandCode && accountUsage.result?.status === 'unavailable'
+  const fallbackAgent = mixedPlanAgents.length === 0 && pinCommandCode && accountUsage.result?.status === 'unavailable'
     && accountUsage.result.error === 'no-credentials' ? commandCodeAgents[1] : undefined;
   const fallbackUsage = useProviderAccountUsage(fallbackAgent ? provider : undefined, fallbackAgent);
   const commandCodeResult = fallbackAgent ? fallbackUsage.result : accountUsage.result;

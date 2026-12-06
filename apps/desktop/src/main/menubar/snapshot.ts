@@ -2007,7 +2007,9 @@ class Builder {
     const allowance = limit.window.allowance;
     const format = new Intl.NumberFormat(this.input.locale, { maximumFractionDigits: 2 });
     const allowanceCaption = allowance
-      ? `${format.format(allowance.remaining)} / ${format.format(allowance.total)} ${allowance.unit === 'credits' ? 'credits' : 'Token'}`
+      ? this.t(allowance.unit === 'credits' ? 'detail.allowanceCredits' : 'detail.allowanceTokens', {
+          remaining: format.format(allowance.remaining), total: format.format(allowance.total),
+        })
       : null;
     if (allowanceCaption) facts.push({ label: this.t('detail.quotaCaption'), value: allowanceCaption, sub: '' });
     const recoveryFact = this.recoveryFact(source, limits);

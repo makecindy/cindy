@@ -1798,6 +1798,8 @@
     },
     "detail": {
       "balanceCaption": "Guthaben",
+      "allowanceCredits": "{{remaining}} / {{total}} Credits",
+      "allowanceTokens": "{{remaining}} / {{total}} Token",
       "quotaCaption": "Verbleibendes Kontingent",
       "apiKey": "API-Schlüssel",
       "subscription": "Abo",

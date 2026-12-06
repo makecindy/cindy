@@ -552,6 +552,42 @@ describe('model source second line', () => {
     }
   });
 
+  it.each(['no-credentials', 'invalid-response'] as const)('only falls back to the second MiMo route for missing credentials (%s)', async (error) => {
+    const mixed: ProviderView = {
+      ...provider('mixed-qianfan-mimo'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      agents: ['claude-code', 'codex', 'pi'], routing: {
+        'claude-code': { upstream: 'https://token-plan-cn.xiaomimimo.com/anthropic', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => {
+      if (agent === 'claude-code') return { status: 'unavailable', error };
+      return { status: 'ready', stale: false, snapshot: agent === 'codex'
+        ? { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: now, expiresAt: now + 60_000 }
+        : { kind: 'mimo-token-plan-quota', usedPercent: 10, planCode: 'pro', resetsAt: now + 60_000, fetchedAt: now } };
+    });
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
+    try {
+      const view = render(<ModelSourceUsageProvider providers={[mixed]} scope={local}>
+        <ModelSourceDetails providerId={mixed.id} label="MiMo" modelId="mimo-v2-pro" agent="pi" />
+      </ModelSourceUsageProvider>);
+      await act(async () => {});
+      const calls = fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent).sort();
+      if (error === 'no-credentials') {
+        expect(calls).toEqual(['claude-code', 'codex', 'pi']);
+        expect(view.container.textContent).toContain('90%');
+      } else {
+        expect(calls).toEqual(['claude-code', 'codex']);
+        expect(view.container.textContent).not.toContain('90%');
+      }
+      expect(view.container.textContent).not.toContain('75%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   // Uses the real model-source context: a hook-only test misses both reader admission and propagation.
   it('renders bound Coding Plan quota in local model details and never reads it for a remote directory', async () => {
     const coding: ProviderView = {
