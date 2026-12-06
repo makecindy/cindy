@@ -5888,6 +5888,7 @@
       "aria": "登出"
     },
     "memory": {
+      "migrationPending": "記憶設定等待移轉。",
       "title": "記憶",
       "description": "用於幫助使用者實現基於工作區的記憶，改變設定之後理論上需要新建 Agent 會話才會生效，如果覺得記憶系統出現問題可以點選 Reset 或者關閉。",
       "maker": {
@@ -23153,7 +23154,21 @@
         "deviceOutdated": "{{device}} 的 Cindy 版本過舊，更新後才能執行 Worker。",
         "dirRejected": "{{device}} 上找不到這個目錄或不允許使用。Worker 沒有建立。",
         "dirUnavailable": "{{device}} 上的目錄暫時無法存取。請檢查連線或網路磁碟後重試。Worker 沒有建立。"
-      }
+      },
+      "memberLabel": "成員",
+      "temporaryWorker": "臨時 Worker",
+      "companionHint": "沿用該夥伴的模型設定、記憶、技能與能力。",
+      "enableBotCollabTitle": "由 {{name}} 發起協同",
+      "enableBotCollabDescription": "開啟一條由 {{name}} 統籌的獨立協同任務，並選一位夥伴或臨時 Worker 加入。",
+      "companionLeadDefaultTitle": "{{name}} · 協同",
+      "companionGoalLabel": "這次協同要做什麼",
+      "carrySourceContext": "帶上與 {{name}} 最近的對話上下文（{{count}} 則）",
+      "companionGoalPlaceholderWithContext": "說明本次目標或分工（留空則沿用與 {{name}} 最近的對話繼續）",
+      "companionGoalPlaceholderNoContext": "描述這次想一起完成的任務或交給對方做的事…",
+      "companionDefaultContinueTask": "請結合上面與 {{name}} 最近的對話上下文，給出你的專業建議或下一步方案，並向 {{name}} 回報。",
+      "companionNeedsUpdate": "需更新",
+      "companionNeedsUpdateTip": "請先更新「{{device}}」上的 Cindy，再拉取這台電腦上的夥伴參與協同。",
+      "remoteCompanionHint": "將在「{{device}}」上以該夥伴身份執行，沿用那台電腦上的記憶、Skill 與模型設定。"
     },
     "rolePill": {
       "unread": "未讀更新",
@@ -23204,7 +23219,11 @@
       "viewWorkerInMainWindow": "在主視窗查看",
       "remoteWorkerLoading": "正在讀取 {{device}} 上的任務…",
       "remoteWorkerUnreachable": "{{device}} 目前無法連線，恢復後會自動顯示這個 Worker 的任務。",
-      "closeAria": "關閉"
+      "closeAria": "關閉",
+      "leadCompanionLabel": "主夥伴 · {{name}}",
+      "expandSplitWorkers": "並排顯示兩個協同視窗",
+      "collapseSplitWorkers": "切回單個協同視窗",
+      "carriedSourceContextBadge": "已帶入最近對話"
     },
     "workerProject": {
       "missingDirectory": "目錄已不存在，請重新選擇。",

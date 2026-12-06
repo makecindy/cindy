@@ -1,4 +1,6 @@
 import { personalizationDetailsSettings } from './PersonalizationDetails.settings-search';
+import { bootstrapMemorySettingsFromMain, writeMakerMemorySettings } from '@/lib/memorySettingsStore';
+import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 import { useAppSettingsRevision } from '@/hooks/useAppSettingsRevision';
 /**
  * MemorySection — Settings → Personalization 下的 Memory 控制面板。
@@ -82,14 +84,21 @@ interface MemoryTidyControl {
 }
 
 export function MemorySection() {
+  const ownerGeneration = useOptionalDataOwnerGeneration();
+  return <MemorySectionForOwner key={ownerGeneration} />;
+}
+
+function MemorySectionForOwner() {
   const settingsRevision = useAppSettingsRevision('memory');
   const { confirm } = useConfirmDialog();
   const { t } = useTranslation();
   // Maker Memory 启用时，下方 Claude Code / Codex 运行时的原生 toggle 强制 disable + 视觉变灰。
   // (manager.enable() 在 maker-core 层会自动调 setMemory(false), 这里 UI 防止用户
   // 在状态不同步的窗口里点击 toggle 引发误解)。
-  const { makerEnabled, setMakerEnabled } = useMemorySettings();
+  const { makerEnabled } = useMemorySettings();
   const [settingsCustomized, setSettingsCustomized] = useState(false);
+  const [settingsRead, setSettingsRead] = useState<'loading' | 'ready' | 'pending' | 'failed'>('loading');
+  const [settingsRetry, setSettingsRetry] = useState(0);
   const [tidyCadence, setTidyCadence] = useState<MemoryTidyCadence>('weekly');
   const [tidyCustomized, setTidyCustomized] = useState(false);
   const [tidyCadencePending, setTidyCadencePending] = useState(false);
@@ -135,9 +144,6 @@ export function MemorySection() {
 
   useEffect(() => {
     void reloadSlots();
-    void window.electronAPI.maker.memoryGetSettingsState()
-      .then((settings) => setSettingsCustomized(settings.isCustomized))
-      .catch(() => undefined);
     void window.electronAPI.maker.memoryTidyStatus?.()
       .then((status) => {
         setTidyCadence(status.cadence);
@@ -151,6 +157,18 @@ export function MemorySection() {
       window.removeEventListener('focus', onFocus);
     };
   }, [reloadSlots, settingsRevision]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void window.electronAPI.maker.memoryGetSettingsState().then(settings => {
+      if (cancelled) return;
+      setSettingsCustomized(settings.isCustomized);
+      setSettingsRead(settings.legacyMigrationPending ? 'pending' : 'ready');
+    }).catch(() => {
+      if (!cancelled) setSettingsRead('failed');
+    });
+    return () => { cancelled = true; };
+  }, [settingsRevision, settingsRetry]);
 
   // If a background tidy was already running when Settings opened, poll status until it finishes
   // (or the component unmounts) so the cadence selector and button re-enable promptly.
@@ -214,8 +232,9 @@ export function MemorySection() {
   const handleResetSettings = useCallback(async () => {
     setMakerTogglePending(true);
     try {
-      const settings = await window.electronAPI.maker.memoryResetSettings();
-      setMakerEnabled(settings.maker);
+      const settings = await writeMakerMemorySettings(
+        () => window.electronAPI.maker.memoryResetSettings(), result => result.maker,
+      );
       setSettingsCustomized(settings.isCustomized);
       if (window.electronAPI.maker.memoryTidySetCadence) {
         const tidyStatus = await window.electronAPI.maker.memoryTidySetCadence(null);
@@ -235,7 +254,7 @@ export function MemorySection() {
     } finally {
       setMakerTogglePending(false);
     }
-  }, [reloadSlots, setMakerEnabled, t]);
+  }, [reloadSlots, t]);
 
   const handleToggle = useCallback(
     async (kind: AgentKind, next: boolean, label: string) => {
@@ -269,11 +288,11 @@ export function MemorySection() {
   const handleMakerToggle = useCallback(
     async (next: boolean) => {
       // 乐观更新: 立即翻 toggle 视觉, 让用户感觉跟手 (IPC 内部调用几乎不会失败)
-      const prev = makerEnabled;
-      setMakerEnabled(next);
       setMakerTogglePending(true);
       try {
-        const result = await window.electronAPI.maker.makerMemorySetEnabled(next);
+        const result = await writeMakerMemorySettings(
+          () => window.electronAPI.maker.makerMemorySetEnabled(next), () => next, next,
+        );
         setSettingsCustomized(result.isCustomized);
         // enable 时联动调过 setMemory(false) → 下方 slots 真实 state 已变, 必须 reload
         // disable 不动 native, 但仍 reload 一次保证 UI 跟实际对齐 (零成本兜底)
@@ -291,12 +310,11 @@ export function MemorySection() {
         toast.error(
           err instanceof Error ? err.message : t('settings.memory.maker.toast.toggleFailed'),
         );
-        setMakerEnabled(prev); // 回滚乐观值
       } finally {
         setMakerTogglePending(false);
       }
     },
-    [makerEnabled, setMakerEnabled, reloadSlots, t],
+    [reloadSlots, t],
   );
 
   // Maker Memory 整库重置 — 删 <userData>/maker-memory/ 全部 workdir 目录,
@@ -360,6 +378,22 @@ export function MemorySection() {
     [confirm, t],
   );
 
+  if (settingsRead !== 'ready') {
+    return (
+      <SettingsSection title={t('settings.memory.title')}>
+        <SettingsCard>
+          <SettingsRow
+            title={settingsRead === 'failed' ? t('cloudSettings.readFailed')
+              : settingsRead === 'pending' ? t('settings.memory.migrationPending') : t('cloudSettings.loading')}
+            trailing={settingsRead !== 'loading' && <Button size="sm" data-settings-search-action="retry loading memory settings" onClick={() => {
+              setSettingsRead('loading');
+              void bootstrapMemorySettingsFromMain().then(() => setSettingsRetry(value => value + 1));
+            }}>{t('commonUi.retry')}</Button>}
+          />
+        </SettingsCard>
+      </SettingsSection>
+    );
+  }
   return (
     <MemorySectionView
       settingsCustomized={settingsCustomized || tidyCustomized}

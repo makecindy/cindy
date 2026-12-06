@@ -306,6 +306,8 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const messagePost = (route, method) => method === 'POST' && route.endsWith('/messages');
   if (loopback) {
     chatServer = createServer(async (req, res) => {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       try {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
@@ -320,11 +322,10 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
             return;
           }
         }
-        res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify(result));
       } catch (error) {
         res.writeHead(error instanceof ChatResponseError ? error.status : 500);
-        res.end(JSON.stringify({ code: error.message }));
+        res.end('{"code":"FIXTURE_REQUEST_FAILED"}');
       }
     });
     await new Promise(resolve => chatServer.listen(0, '127.0.0.1', resolve));
@@ -486,7 +487,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       await advance();
     }
   } else await get();
-  return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting,
+  return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting, chatEndpoint: endpoint,
     get, act, send, say, enqueue, notice, push, advance, tools, launch,
     listScheduleGroupRooms: () => bound.listScheduleGroupRooms(),
     listReadOnlyGroups: () => bound.list(context, { client: client(false), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }),
@@ -683,6 +684,15 @@ test('outbox dispatch uses the real group service and fences the last hop', asyn
       }
     });
   }
+});
+
+test('outbox Chat Server fixture returns a fixed JSON error for unknown routes', async t => {
+  const { f } = await outboxFixture(t);
+  const response = await fetch(new URL('/api/unknown-fixture-route', f.chatEndpoint));
+  assert.equal(response.status, 500);
+  assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8');
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(await response.json(), { code: 'FIXTURE_REQUEST_FAILED' });
 });
 
 test('outbox sends to a direct room only with the direct conversation kind', async t => {

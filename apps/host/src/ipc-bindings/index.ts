@@ -65,6 +65,7 @@ import {
   makerMemoryIpcBindings,
   type MakerMemoryDeps,
 } from './maker-memory.js';
+import { MAKER_MEMORY_SETTINGS_RESULT_FIELDS, makerMemorySettingsIpcBindings, type MakerMemorySettingsDeps } from './maker-memory-settings.js';
 import {
   MAKER_MODEL_FAVORITES_RESULT_FIELDS,
   makerModelFavoritesIpcBindings,
@@ -166,6 +167,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_GOAL_RESULT_FIELDS,
   ...MAKER_MCP_RESULT_FIELDS,
   ...MAKER_MEMORY_RESULT_FIELDS,
+  ...MAKER_MEMORY_SETTINGS_RESULT_FIELDS,
   ...MAKER_MODEL_FAVORITES_RESULT_FIELDS,
   ...MAKER_MODEL_SETTINGS_RESULT_FIELDS,
   ...MAKER_PI_PACKAGES_RESULT_FIELDS,
@@ -202,6 +204,7 @@ export type HostIpcBindingsDeps =
   & MakerGoalDeps
   & MakerMcpDeps
   & MakerMemoryDeps
+  & MakerMemorySettingsDeps
   & MakerModelFavoritesDeps
   & MakerModelSettingsDeps
   & MakerPiPackagesDeps
@@ -237,6 +240,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-goal': makerGoalIpcBindings(deps),
     'maker-mcp': makerMcpIpcBindings(deps),
     'maker-memory': makerMemoryIpcBindings(deps),
+    'maker-memory-settings': makerMemorySettingsIpcBindings(deps),
     'maker-model-favorites': makerModelFavoritesIpcBindings(deps),
     'maker-model-settings': makerModelSettingsIpcBindings(deps),
     'maker-pi-packages': makerPiPackagesIpcBindings(deps),
