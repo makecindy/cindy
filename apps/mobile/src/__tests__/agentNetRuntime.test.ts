@@ -504,6 +504,8 @@ it('starts the official device-list check in parallel with identity setup and sc
     const second = await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'token-1' });
     expect(openedOptions[1]?.deferRelay).toBe(true);
     expect(openedOptions[1]?.initialCandidates?.get('desktop-lan')).toEqual({ address: '192.168.1.10', port: 41000 });
+    // Public direct candidates remembered on Wi-Fi must also clear when the local route IP changes (e.g. Wi-Fi -> 5G).
+    openedOptions[1]?.onDirectAddress?.('desktop-lan', { address: '203.0.113.10', port: 41000 });
     second?.close();
 
     vi.mocked(Network.getIpAddressAsync).mockResolvedValue('192.168.2.88');
@@ -770,5 +772,90 @@ it('enumerates multi-interface local candidates with OTA fallback and wires Fake
     expect(captured.options?.webrtcRuntime).toBeUndefined();
   } finally {
     stopMobileAgentNetRuntime();
+  }
+});
+
+// Regression: slow /api/device-link/devices must not stall Agent-Net socket open for 3 full seconds;
+// bounding pre-open wait to 1s still enforces peer restrictions and mid-open self-removal if the list arrives later.
+it('bounds pre-open device-list wait to 1s while still enforcing a late removal response', async () => {
+  vi.useFakeTimers();
+  fake.enabled = true;
+  fake.onlyEncrypted = true;
+  const mockIdentity = {
+    api: {
+      base: 'https://agent-net.example.test',
+      identity: { deviceId: 'phone' },
+      certificate: { deviceId: 'phone', networkId: 'account:mobile', expiresAt: Date.now() + 48 * 60 * 60_000 },
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn() }),
+  };
+  fake.identity.mockResolvedValue(mockIdentity);
+
+  // Case 1: device list arrives AFTER socket finishes opening -> 1s bound triggers open, late list restricts peers.
+  let resolveDevices!: (value: { devices: { deviceId: string }[] }) => void;
+  fake.rawFetch.mockImplementationOnce(() => new Promise<{ devices: { deviceId: string }[] }>((resolve) => {
+    resolveDevices = resolve;
+  }));
+  const socket1 = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    useSessions: vi.fn(),
+    restrictPeers: vi.fn(),
+    knowsPeer: () => false,
+    supports: () => false,
+  });
+  fake.open.mockResolvedValueOnce(socket1);
+  try {
+    const opening = openMobileAgentNetSocket({
+      deviceId: 'phone',
+      deviceName: 'Phone',
+      getAccessToken: async () => 'unit-only',
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fake.open).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(opening).resolves.toBe(socket1);
+    expect(fake.open).toHaveBeenCalledTimes(1);
+
+    resolveDevices({ devices: [{ deviceId: 'phone' }, { deviceId: 'mac-studio' }] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket1.restrictPeers).toHaveBeenLastCalledWith(expect.objectContaining({
+      allowed: ['phone', 'mac-studio'],
+    }));
+  } finally {
+    stopMobileAgentNetRuntime();
+  }
+
+  // Case 2: device list arrives WHILE openWithBindings is in flight and omits this phone -> post-open check closes with 4410.
+  let resolveDevices2!: (value: { devices: { deviceId: string }[] }) => void;
+  let resolveOpen2!: (value: unknown) => void;
+  fake.rawFetch.mockImplementationOnce(() => new Promise<{ devices: { deviceId: string }[] }>((resolve) => {
+    resolveDevices2 = resolve;
+  }));
+  const socket2 = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    useSessions: vi.fn(),
+    restrictPeers: vi.fn(),
+    knowsPeer: () => false,
+    supports: () => false,
+  });
+  fake.open.mockImplementationOnce(() => new Promise((resolve) => { resolveOpen2 = resolve; }));
+  try {
+    const opening2 = openMobileAgentNetSocket({
+      deviceId: 'phone',
+      deviceName: 'Phone',
+      getAccessToken: async () => 'unit-only',
+    });
+    const outcome2 = opening2.catch((error) => error);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fake.open).toHaveBeenCalledTimes(2);
+    resolveDevices2({ devices: [{ deviceId: 'mac-studio' }] });
+    await vi.advanceTimersByTimeAsync(0);
+    resolveOpen2(socket2);
+    expect(await outcome2).toBeInstanceOf(DeviceLinkRegistrationRemovedError);
+    expect(socket2.close).toHaveBeenCalledWith(4410);
+  } finally {
+    stopMobileAgentNetRuntime();
+    vi.useRealTimers();
   }
 });

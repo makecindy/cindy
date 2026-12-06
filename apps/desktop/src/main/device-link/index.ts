@@ -2473,6 +2473,11 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     const sharePeer = parseProviderSharePeer(env.src);
     const activeShareHost = sharePeer?.role === 'host' && getReceivedShares().some(share => share.shareId === sharePeer.shareId
       && share.hostDeviceId === sharePeer.deviceId && share.status === 'active');
+    const activeSameRegionCatalogPush = activeShareHost && p?.channel === 'maker:provider:changed';
+    if (activeSameRegionCatalogPush) {
+      // Clear standby catalog backoff before tapping/broadcasting so immediate re-reads see fresh state.
+      notifyReceivedShareCatalogChanged(`share:${sharePeer.shareId}`);
+    }
     // An active same-region share's catalog change reaches controllers that read it
     // through this computer, like an ordinary source; the minute-by-minute received
     // poll no longer stands in for it.
@@ -2482,7 +2487,6 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       if (!activeShareHost) return;
       const shareDeviceId = `share:${sharePeer.shareId}`;
       broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId: shareDeviceId, channel: p.channel, payload: {} });
-      notifyReceivedShareCatalogChanged(shareDeviceId);
       return;
     }
     const sourceEpoch = sharedHostStreams.get(env.src)?.epoch;

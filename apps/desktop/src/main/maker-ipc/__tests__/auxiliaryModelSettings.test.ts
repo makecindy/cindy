@@ -15,7 +15,6 @@ import { hasOneshotProviderCredential } from '../../utility-model/oneshotProvide
 import { MAKER_INVOKE } from '../channels.js';
 
 vi.mock('../../app-settings/changes.js', () => ({ notifyAppSettingsChanged: vi.fn() }));
-vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopSelectableCatalog: vi.fn(() => ({ providers: [] })),
 }));
@@ -134,7 +133,7 @@ function builtinCodexCatalog() {
 }
 
 // 测试价值：设置 IPC 保存远程模型时按设备能力验证并持久化；依据远程辅助模型身份隔离契约；
-// 原 helper 测试没有保存 IPC 和远端能力；最小输入为可用和不在能力列表中的远程路由。
+// 原 helper 测试没有覆盖远端保存 IPC；最小输入为获准、未获准和能力读取期间切换账号的远程路由。
 // tier: unit（内存配置和 RPC fake）；单文件实测墙钟 2.010s。
 describe('remote auxiliary settings save', () => {
   const route = { deviceId: 'device-b', providerId: 'provider', agentKind: 'codex' as const, model: 'model' };
@@ -168,6 +167,22 @@ describe('remote auxiliary settings save', () => {
     remoteMocks.caps.mockResolvedValue({ allowedRoutes: [] });
     await expect(setHandler()({}, { models: [ref] })).rejects.toThrow(/not currently routable/);
     expect(remoteMocks.write).not.toHaveBeenCalled();
+  });
+
+  // Unit, owner isolation: a capability response arriving after an owner switch must
+  // not let the old settings request test a route or save it under the new owner.
+  it('drops a save when the owner changes during the remote capability read', async () => {
+    remoteMocks.caps.mockImplementationOnce(async () => {
+      remoteMocks.owner.mockReturnValue('next-owner');
+      return { allowedRoutes: [route] };
+    });
+    try {
+      await expect(setHandler()({}, { models: [ref] })).rejects.toThrow(/Session changed/);
+      expect(requestUtilityText).not.toHaveBeenCalled();
+      expect(remoteMocks.write).not.toHaveBeenCalled();
+    } finally {
+      remoteMocks.owner.mockReturnValue('owner');
+    }
   });
 });
 

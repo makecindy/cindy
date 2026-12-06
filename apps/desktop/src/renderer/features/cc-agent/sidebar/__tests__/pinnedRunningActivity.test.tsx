@@ -19,10 +19,14 @@ import {
   type PinnedSectionProps,
   type PinnedSidebarEntry,
 } from '../sections/PinnedSection';
+import { consumePendingProjectFocus, requestProjectFocus } from '@/state/pendingProjectFocus';
 
 const view = vi.hoisted(() => ({ mode: 'text' }));
 const renderedRowFlags = vi.hoisted(() => [] as Array<{ component: string; id: string; inboxMode?: boolean; hideInboxActions?: boolean }>);
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => {} },
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => false }));
 vi.mock('@/hooks/useSidebarCardMode', () => ({
   useSidebarCardMode: () => ({ mode: view.mode, setMode: vi.fn() }),
@@ -216,4 +220,55 @@ it.each([
     inboxMode: false,
     hideInboxActions: false,
   });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：命令面板打开置顶任务 / 定位置顶项目时，requestProjectFocus 发出的
+//   定位请求让收起的置顶区展开，目标行渲染出来；这次展开不播高度动画，展开写入收起偏好，
+//   用户再收起不会被同一请求弹开。
+// - Bug／规则依据：置顶项目与置顶任务不在主列表里，置顶区收起后定位找不到节点（2026-12 用户反馈）。
+// - 现有覆盖缺口：既有用例只用段头按钮切换置顶区，没有覆盖定位请求。
+// - 最小失败输入：收起的置顶区 + 一条置顶任务的打开请求。
+// - tier：unit（假时钟走完收起动画，与本文件已有 PinnedSection 组件测试共用环境）。
+it('reveals a collapsed pinned section for a locate request', () => {
+  vi.useFakeTimers();
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: { platform: 'darwin' } as unknown as Window['electronAPI'],
+  });
+  const task = session('pinned-task');
+  const entries: PinnedSidebarEntry[] = [
+    entry(task),
+    { kind: 'project', id: 'project', project: { projectKey: 'local:/demo', sessions: [] }, displaySessions: [] } as unknown as PinnedSidebarEntry,
+  ];
+  render(
+    <PinnedSection
+      {...props(entries)}
+      renderProject={(project) => <div data-project-workingdir={project.projectKey} />}
+    />,
+  );
+  const toggle = () => screen.getByRole('button', { name: 'ccAgent.sidebar.pinned' });
+  const collapse = () => {
+    fireEvent.click(toggle());
+    act(() => { vi.runAllTimers(); });
+    expect(screen.queryByText('pinned-task')).toBeNull();
+  };
+  const sectionGrid = () => screen.getByText('pinned-task').closest('.grid')!;
+  try {
+    collapse();
+    expect(localStorage.getItem('cc-agent.sidebar.pinnedSectionCollapsed')).toBe('true');
+    act(() => requestProjectFocus('local:/elsewhere', { sessionId: 'pinned-task' }));
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(sectionGrid().classList.contains('duration-0')).toBe(true);
+    expect(localStorage.getItem('cc-agent.sidebar.pinnedSectionCollapsed')).toBeNull();
+
+    collapse();
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+
+    act(() => requestProjectFocus('local:/demo'));
+    expect(document.querySelector('[data-project-workingdir="local:/demo"]')).toBeTruthy();
+  } finally {
+    act(() => consumePendingProjectFocus());
+    vi.useRealTimers();
+  }
 });

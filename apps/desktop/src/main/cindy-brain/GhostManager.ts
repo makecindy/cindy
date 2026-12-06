@@ -84,6 +84,7 @@ import {
   type GhostDirEntryKind,
 } from './ghostContentTree.js';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+import { buildCompactIconDataUrl, compactIconDataUrlForRemote } from './ghostIconCompaction.js';
 import { checkSkillMdConsistency } from './skillSlot.js';
 import {
   createPluginInstanceRegistryStore,
@@ -730,6 +731,8 @@ export async function readLegacyGhostApprovalProjection(
     localeResources: readLegacyLocaleResourcesForApproval(dir, realDir, validated.manifest),
     skillContentSha256: await hashApprovedSkillContent(validated.manifest, dir),
   };
+  // The v1 recovery checkpoint already includes the original data URL.
+  // Keep that identity stable and compact only when serving remote displays.
   const iconDataUrl = readLegacyIconDataUrlForApproval(dir, realDir, validated.manifest);
   if (iconDataUrl !== undefined) projection.iconDataUrl = iconDataUrl;
   assertStableLegacyApprovalDirectory(dir, dirStats, realDir);
@@ -1188,15 +1191,15 @@ export class GhostManager {
 
 
   private instanceProjection(relId: string, ghostId: string, approval: GhostInstallReceiptReadResult,
-    sources = this.options.sourcesForInstance): {
+    sources = this.options.sourcesForInstance,
+    registry = this.instanceRegistryService.isBlocked() ? null : this.instanceRegistryService.current()): {
     instanceKey?: string;
     publishingSource?: InstalledGhost['publishingSource'];
     installationSource?: InstalledGhost['installationSource'];
     namespace?: string | null;
     namespaceState?: PluginInstanceRecord['namespaceState'];
   } {
-    const registry = this.instanceRegistryService.current();
-    if (this.instanceRegistryService.isBlocked() || !registry) return {};
+    if (!registry) return {};
     const record = findInstanceByContentRelId(registry, relId);
     if (!record || record.ghostId !== ghostId) return {};
     const fact = this.receiptFact(relId, approval);
@@ -3161,6 +3164,17 @@ export class GhostManager {
   }
 
   /**
+   * Synchronous roster read for a held profile: the same receipts, approval,
+   * enable and retirement rules as `list()`, but the instance registry is
+   * projected in memory only. No registry repair, census or retirement record
+   * is written, so the two hold-readable mirror routes cannot rebuild
+   * `plugin-instances.v2.json` while the desktop owns the profile.
+   */
+  listReadOnly(): InstalledGhost[] {
+    return this.scanInstalled(true).ghosts;
+  }
+
+  /**
    * Background discovery only. Fresh receipt IO runs off the main thread, with
    * at most four reads in flight. Projection yields between plugins; it shares
    * the sync list's approval/isolation rules, never a completed approval cache.
@@ -3378,7 +3392,11 @@ export class GhostManager {
     return listed;
   }
 
-  private scanInstalled(): { ghosts: InstalledGhost[]; registry: PluginInstanceRegistry } {
+  /**
+   * One directory scan. `readOnly` projects the instance registry in memory and
+   * never publishes, writes or quarantines it (held profiles, see listReadOnly).
+   */
+  private scanInstalled(readOnly = false): { ghosts: InstalledGhost[]; registry: PluginInstanceRegistry } {
     return this.withResolvedReadRootsSync(() => {
       const entries = this.listContentEntries();
       const receipts = new Map<string, GhostInstallReceiptReadResult>();
@@ -3396,10 +3414,10 @@ export class GhostManager {
         listContentEntries: () => entries,
         receiptFact: (relId) => this.receiptFact(relId, readReceipt(relId)),
         isPresenceUnknown: (relId) => this.isContentPresenceUnknown(relId),
-      });
+      }, { readOnly });
       const isTrustedBundledId = this.options.prepareTrustedBundledIds?.() ?? this.options.isTrustedBundledId;
       const result = this.projectListedEntries(entries, readReceipt, undefined,
-        this.createListingSources()?.project, isTrustedBundledId);
+        this.createListingSources()?.project, isTrustedBundledId, readOnly ? registry : undefined);
       result.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
       return { ghosts: result, registry };
     });
@@ -3563,7 +3581,9 @@ export class GhostManager {
     disabledMarkers?: ReadonlyMap<string, boolean>,
     sources = this.options.sourcesForInstance,
     isTrustedBundledId = this.options.isTrustedBundledId,
+    registry?: PluginInstanceRegistry | null,
   ): InstalledGhost[] {
+    const readOnly = registry !== undefined;
     const result: InstalledGhost[] = [];
     for (const listed of listedDirs) {
       const { relId, dir } = listed;
@@ -3580,11 +3600,13 @@ export class GhostManager {
         let retirement: InstalledGhost['retirement'];
         if (retired) {
           try {
-            retirement = this.retirements.observe(
-              retired.id,
-              pluginInstallStoragePart(relId),
-              enabled,
-            );
+            retirement = readOnly
+              ? this.retirements.observeReadOnly(retired.id, pluginInstallStoragePart(relId), enabled)
+              : this.retirements.observe(
+                retired.id,
+                pluginInstallStoragePart(relId),
+                enabled,
+              );
           } catch (error) {
             // Do not consume the observation on failed IO. The original receipt
             // remains intact and the next scan retries, while execution stays off.
@@ -3602,7 +3624,7 @@ export class GhostManager {
         result.push({
           manifest: localizedManifest,
           dir,
-          ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources),
+          ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources, registry),
           enabled: !retired && enabled,
           ...(retirement ? { retirement } : {}),
           approval: { state: 'approved', revision: receipt.revision },
@@ -3900,7 +3922,7 @@ export class GhostManager {
   ): Promise<{ ok: true } | { rejection: UninstallRejection }> {
     return this.runExclusiveMutation(async () => {
       assertCurrent?.();
-      const result = await this.setEnabledUnlocked(id, enabled, expectedInstalledApproval);
+      const result = await this.setEnabledUnlocked(id, enabled, expectedInstalledApproval, assertCurrent);
       if (!enabled && 'ok' in result) await afterDisabled?.();
       return result;
     });
@@ -3910,6 +3932,7 @@ export class GhostManager {
     id: string,
     enabled: boolean,
     expectedInstalledApproval?: string,
+    assertCurrent?: () => void,
   ): Promise<{ ok: true } | { rejection: UninstallRejection }> {
     const identity = parsePluginInstallRelId(id);
     if (!identity) {
@@ -3969,6 +3992,7 @@ export class GhostManager {
     // 把它报成"已停用"是谎报:重启后按 receipt.enabled=true 原样复活,而用户
     // 以为已经关掉了。停用方向的"必须永远能成功"指的是不被环境卡死在"既不能用
     // 也不能关",不是"任何失败都谎称成功"。
+    assertCurrent?.();
     try {
       if (enabled) {
         try {
@@ -4004,7 +4028,7 @@ export class GhostManager {
         // 不等待快照子进程；由技能对账撤掉落链，下次启用再验证／重建。
         await this.receiptStore.write(
           { ...receiptResult.receipt, enabled },
-          { skillSourceDir: dir, requireSkillSnapshot: enabled, relId },
+          { skillSourceDir: dir, requireSkillSnapshot: enabled, relId, assertCurrent },
         );
       } catch (err) {
         if (!enabled) {
@@ -4035,6 +4059,9 @@ export class GhostManager {
             );
           });
         }
+        // 快照途中准入被撤(账号交接排空或桌面 hold)时,失败只是准入的结果:
+        // 镜像已放回,抛出当前具名准入错误,调用方按 hold 拒绝,不笼统报 io。
+        assertCurrent?.();
         return {
           rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) },
         };
@@ -4430,7 +4457,7 @@ export class GhostManager {
           },
         };
       }
-      iconDataUrl = buildIconDataUrl(v.manifest.icon, iconData) ?? undefined;
+      iconDataUrl = (await buildCompactIconDataUrl(v.manifest.icon, iconData)) ?? undefined;
     }
 
     // 5) skill 能力:声明的每个技能目录必须真有 SKILL.md,且 frontmatter 与清单
@@ -5689,7 +5716,9 @@ export class GhostManager {
     const transportError = ghostDeclaredNetworkTransportRejection(approvedManifest);
     if (transportError) throw Object.assign(new Error(transportError), { code: 'NETWORK_INSECURE_ORIGIN' });
     const localeResources = this.readApprovedLocaleResources(sourceDir, approvedManifest);
-    const iconDataUrl = this.readInstalledIconDataUrl(sourceDir, approvedManifest) ?? undefined;
+    const iconDataUrl = await compactIconDataUrlForRemote(
+      this.readInstalledIconDataUrl(sourceDir, approvedManifest) ?? undefined,
+    );
     const packageSha256 = await hashApprovedDirectory(sourceDir);
     const skillContentSha256 = await hashApprovedSkillContent(approvedManifest, sourceDir);
     const pendingPublish = this.receiptStore.readPendingMutationSync(relId);

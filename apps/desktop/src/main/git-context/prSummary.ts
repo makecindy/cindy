@@ -1,5 +1,6 @@
 import type { GithubClient } from '@cindy/github-client';
 import { supersededPrCheckRuns, type PrCheckRunIdentity, type PrChecksSummary } from '@cindy/maker-shared';
+import { isGraphqlSamlSsoErrorEntry } from './githubSso.js';
 import type { PrRemoteState, PrStatusQuery } from './prStatusService';
 
 interface StateCount {
@@ -419,7 +420,8 @@ export async function fetchPrRemoteWithFallback(
     return await fetchPrRemoteGraphql(client, q);
   } catch (err) {
     const status = (err as { status?: unknown })?.status;
-    if (status === 401 || status === 404) throw err;
+    const code = (err as { code?: unknown })?.code;
+    if (status === 401 || status === 404 || code === 'GITHUB_SAML_SSO_REQUIRED') throw err;
     options.log?.debug?.('PR GraphQL remote fetch failed, falling back to REST', {
       key: `${q.owner}/${q.repo}#${q.prNumber}`,
       err: String(err),
@@ -552,6 +554,10 @@ export async function fetchPrRemoteBatchWithFallback(
         }
         return results;
       }
+      if ((err as { code?: unknown })?.code === 'GITHUB_SAML_SSO_REQUIRED') {
+        for (const { index } of chunk) results[index] = { ok: false, error: err };
+        continue;
+      }
       deps.log?.debug?.('PR GraphQL batch failed, falling back to REST per PR', {
         count: chunk.length,
         err: String(err),
@@ -621,6 +627,18 @@ export async function fetchPrRemoteBatchWithFallback(
         results[entry.index] = {
           ok: true,
           remote: mapGraphqlPrToRemoteState(prNode as GraphqlPrRemoteNode, entry.q),
+        };
+      } else if (
+        (prNode === null || repoNode === null) &&
+        globalErrors.length === 0 &&
+        itemErrors.some(isGraphqlSamlSsoErrorEntry)
+      ) {
+        results[entry.index] = {
+          ok: false,
+          error: Object.assign(new Error('GITHUB_SAML_SSO_REQUIRED'), {
+            status: 403,
+            code: 'GITHUB_SAML_SSO_REQUIRED',
+          }),
         };
       } else if (
         (prNode === null || repoNode === null) &&

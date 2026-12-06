@@ -3,12 +3,13 @@
  *
  * Single source of truth shared across Desktop (Smart Routing, Model Selector, Task Chip,
  * Menubar / Tray) and Mobile (Model Picker, Session Menu, Widgets):
- *   1. Single-account dual-layer model (2026-12-05 owner decision 1A):
- *      - `usableNowPercent`: immediately usable percentage constrained by short (5h) AND cycle
- *        (7d/monthly/scoped) windows (`min(cycleRemaining, shortRemaining)`).
- *      - `cycleRemainingPercent`: full-cycle remaining percentage (upper translucent bar layer).
- *      - `lockedByShortPercent`: `max(0, cycleRemaining - usableNow)` — cycle quota temporarily
- *        held behind a 5h rate limit that unlocks automatically at the 5h reset.
+ *   1. Single-account dual-layer model (2026-12-06 owner decision):
+ *      - `cycleRemainingPercent`: full-cycle remaining percentage (displayed directly while healthy).
+ *      - `usableNowPercent`: equals `cycleRemainingPercent` while any short (5h) window still has
+ *        remaining quota (>0%), and drops to `0` only when a paired short window is exhausted (0%)
+ *        while cycle quota remains (`lockedByShortPercent = cycleRemaining`).
+ *      - `lockedByShortPercent`: `max(0, cycleRemaining - usableNow)` — cycle quota held behind
+ *        an exhausted (0%) 5h rate limit that unlocks automatically at the 5h reset.
  *   2. Capacity-weighted pool aggregation (2026-12-05 owner decision 2A):
  *      - Flattens and deduplicates accounts by verified identity (`dedupeKey`) before aggregating.
  *      - Weights each account by its comparable API-equivalent capacity (`fullUsd`, falling back to
@@ -50,7 +51,7 @@ const SHORT_WINDOW_MAX_MINUTES = 6 * 60;
 const WEEK_MINUTES = 10_080;
 /** Events within 30 minutes are merged into one user-facing recovery wave. */
 export const QUOTA_RECOVERY_CLUSTER_MS = 30 * MINUTE_MS;
-/** Only show the tube/bar recovery waterline when the next recovery arrives within 5 hours (owner decision 2026-12-05). */
+/** Horizon (5 hours) for surfacing the text "Next recovery" block in cards/settings when a pool is healthy. */
 export const QUOTA_RECOVERY_PREVIEW_WINDOW_MS = 5 * 60 * MINUTE_MS;
 /** Staggered cycle resets more than 6 hours apart count as distinct cadence waves. */
 export const QUOTA_CADENCE_STAGGER_GAP_MS = 6 * 60 * MINUTE_MS;
@@ -148,11 +149,11 @@ export interface QuotaLevelWindow {
 }
 
 export interface ExtractedAccountQuotaState {
-  /** Immediately usable remaining % (0..100), constrained by both 5h and cycle windows. */
+  /** Displayed remaining % (0..100): cycle while healthy, 0% when a paired short window is exhausted (<=0%). */
   usableNowPercent: number;
-  /** Full-cycle remaining % (0..100), ignoring temporary 5h throttle. */
+  /** Full-cycle remaining % (0..100), ignoring temporary 5h exhaustion. */
   cycleRemainingPercent: number;
-  /** Cycle quota % currently locked behind the 5h window (`cycle - usableNow`). */
+  /** Cycle quota % currently locked behind an exhausted 5h window (`cycle - usableNow`). */
   lockedByShortPercent: number;
   /** Primary cycle window (7d/monthly, or tightest when no long window exists). */
   mainWindow: QuotaPoolWindow | null;
@@ -281,17 +282,15 @@ export interface WeightedQuotaMemberResult {
 export type PoolCalibrationCoverage = 'full' | 'partial' | 'none';
 
 export interface WeightedQuotaPoolResult {
-  /** Primary unified percentage (0..100): capacity-weighted immediately usable quota (Decision 1A). */
+  /** Primary unified percentage (0..100): capacity-weighted cycle quota while runnable, 0% when all members are 5h-blocked. */
   usableNowPercent: number | null;
   /** Upper dual-layer percentage (0..100): capacity-weighted full-cycle remaining quota. */
   cycleRemainingPercent: number | null;
   /** Percentage points currently held behind 5h windows (`cycle - usableNow`). Non-zero only when `shortThrottled` is true. */
   lockedByShortPercent: number;
   /**
-   * True when this pool is genuinely constrained by 5h rate-limits:
-   * - Single-account pool (`measuredMemberCount === 1`): its 5h window is tighter than its cycle window.
-   * - Multi-account pool (`measuredMemberCount >= 2`): EVERY active account is currently at 0% usable
-   *   while at least one account still has cycle quota locked behind 5h (no runnable account left to route to).
+   * True when every active account in this pool (single- or multi-account) is genuinely blocked
+   * at 0% by an exhausted short (<=6h) window while cycle quota remains (`> 0%`).
    */
   shortThrottled: boolean;
   /** True when member weights are non-uniform (calibrated or plan-tier prior). */
@@ -480,7 +479,8 @@ function selectAccountCapacityPair(
 
 /**
  * Decomposes one account's live windows into unified dual-layer state:
- * `usableNowPercent` (constrained by 5h + cycle) and `cycleRemainingPercent` (long cycle).
+ * `usableNowPercent` (cycle while healthy, 0% only when a paired short window is exhausted at <=0%)
+ * and `cycleRemainingPercent` (long cycle).
  */
 export function extractAccountQuotaState(
   input: Pick<QuotaPoolMemberInput, 'usage' | 'windows' | 'remainingPercent' | 'resetsAtMs' | 'windowMinutes' | 'capacity' | 'capacityGroupName' | 'quotaGroupKey' | 'model'>,
@@ -556,15 +556,20 @@ export function extractAccountQuotaState(
     }
     const gShortPaired = gLong.length > 0 ? tightest(gShort) : null;
     const gCycle = clampPercent(gMain.remainingPercent);
-    const gUsable = gShortPaired
-      ? Math.min(gCycle, clampPercent(gShortPaired.remainingPercent))
-      : gCycle;
+    const gShortBlocked = gShortPaired !== null
+      && gShortPaired.remainingPercent <= 0
+      && roundPercent(gCycle) > 0;
+    const gUsable = gShortBlocked ? 0 : gCycle;
 
     if (!mainWindow || gCycle < cycleRemainingPercent) {
       mainWindow = gMain;
       cycleRemainingPercent = gCycle;
     }
-    if (gUsable < usableNowPercent || (gUsable === usableNowPercent && gShortPaired && !shortWindow)) {
+    if (
+      gUsable < usableNowPercent
+      || (gUsable === usableNowPercent && gShortBlocked && (!shortWindow || shortWindow.remainingPercent > 0))
+      || (gUsable === usableNowPercent && gShortPaired && !shortWindow)
+    ) {
       usableNowPercent = gUsable;
       shortWindow = gShortPaired;
     }
@@ -648,14 +653,15 @@ function quotaQuantityAt(
 ): number | null {
   const cycleQuantity = full === null ? null : full * (limits.cycle / 100);
   if (!useShortCapacity || limits.short === null) return cycleQuantity;
-  if (limits.cycle === 0 || limits.short === 0) return 0;
+  if (limits.cycle <= 0 || limits.short <= 0) return 0;
   if (cycleQuantity === null || shortFull === null) return null;
   return Math.min(cycleQuantity, shortFull * (limits.short / 100));
 }
 
 function quotaLevelAtCutoff(windows: readonly QuotaLevelWindow[], cutoff: number, nowMs: number): MemberLevel {
   const { cycle, short } = quotaLimitsAt(windows, nowMs, cutoff);
-  return { cycle, usable: Math.min(cycle, short ?? 100) };
+  const shortBlocked = short !== null && short <= 0 && roundPercent(cycle) > 0;
+  return { cycle, usable: shortBlocked ? 0 : cycle };
 }
 
 /**
@@ -695,7 +701,7 @@ function poolLevelOf(
     if (roundPercent(level.usable) > 0) anyRunnable = true;
     if (roundPercent(level.cycle - level.usable) > 0) anyLockedByShort = true;
   });
-  const throttled = members.length === 1 ? anyLockedByShort : !anyRunnable && anyLockedByShort;
+  const throttled = !anyRunnable && anyLockedByShort;
   const cycle = roundPercent(cycleWeighted);
   return {
     cycle,
@@ -1166,11 +1172,11 @@ export function shouldShowRecoveryPreview(
 }
 
 /**
- * Returns the upper recovery waterline percentage (0..100) for a single member bar or segment,
- * honoring the 5-hour recovery preview horizon: the level right after the first reset inside the
- * horizon that raises it (`memberLevelAt`: a 5h unlock opens up to the cycle level, a cycle reset
- * up to 100% or to what the 5h window still allows). A 5h window without a reset time yet is
- * treated as about to open. Otherwise null (distant resets stay clean without a dashed waterline).
+ * Returns the upper recovery waterline percentage (0..100) for a single member bar or segment.
+ * Shown only when the member is truly blocked by a short (5h) window at 0% while cycle quota
+ * remains: projects the usable level after all exhausted short windows reset, or falls back to the
+ * cycle level when no exhausted short window has a reset time. Healthy members and non-throttled cycle
+ * resets return null (no dashed waterline).
  */
 export function memberRecoveryTargetPercent(
   member: LevelMember | null | undefined,
@@ -1178,37 +1184,36 @@ export function memberRecoveryTargetPercent(
 ): number | null {
   if (!member) return null;
   const current = clampPercent(member.usableNowPercent);
-  const imminent = levelWindowsOf(member)
-    .map((window) => window.resetsAtMs)
-    .filter((atMs): atMs is number => isImminentRecoveryWindow(atMs, nowMs))
-    .sort((a, b) => a - b);
-  for (const atMs of imminent) {
-    const next = clampPercent(memberLevelAtCutoff(member, atMs + QUOTA_RECOVERY_CLUSTER_MS, nowMs).usable);
-    if (next > current + 1) return next;
-  }
   const cycle = clampPercent(member.cycleRemainingPercent);
-  if (!member.shortWindow?.resetsAtMs && cycle > current + 1) {
-    return cycle;
+  if (roundPercent(current) > 0 || roundPercent(cycle) <= 0) return null;
+  const exhausted = levelWindowsOf(member).filter((window) => !window.cycle && window.remainingPercent <= 0);
+  if (exhausted.length === 0) return null;
+  const futureResets = exhausted.flatMap(({ resetsAtMs }) => resetsAtMs !== null && resetsAtMs > nowMs ? [resetsAtMs] : []);
+  if (futureResets.length > 0) {
+    const next = clampPercent(memberLevelAtCutoff(member, Math.max(...futureResets) + QUOTA_RECOVERY_CLUSTER_MS, nowMs).usable);
+    return next > current + 1 ? next : null;
   }
-  return null;
+  return cycle > current + 1 ? cycle : null;
 }
 
 /**
- * Returns the upper recovery waterline percentage (0..100) for a pool-level bar, honoring the
- * 5-hour recovery preview horizon (matching Mac Menubar `TubeView` and `projectPoolPercentAt`).
+ * Returns the upper recovery waterline percentage (0..100) for a pool-level bar.
+ * Shown only when the pool is truly blocked by short (5h) rate limits (`shortThrottled` at 0%
+ * while cycle quota remains), matching Mac Menubar `TubeView` and `projectPoolPercentAt`.
  */
 export function poolRecoveryTargetPercent(
   pool: Pick<WeightedQuotaPoolResult, 'usableNowPercent' | 'cycleRemainingPercent' | 'shortThrottled' | 'members' | 'recovery'> | null | undefined,
   nowMs: number,
 ): number | null {
-  if (!pool || pool.usableNowPercent === null) return null;
+  if (!pool || !pool.shortThrottled || pool.usableNowPercent === null) return null;
   const current = clampPercent(pool.usableNowPercent);
+  if (roundPercent(current) > 0) return null;
   const nextWaveAt = pool.recovery.nextWave?.atMs ?? null;
-  if (nextWaveAt !== null && isImminentRecoveryWindow(nextWaveAt, nowMs)) {
+  if (nextWaveAt !== null && nextWaveAt > nowMs) {
     const projected = projectPoolPercentAt(pool, nextWaveAt, nowMs);
     if (projected !== null && projected > current + 1) return projected;
   }
-  if (pool.shortThrottled && pool.cycleRemainingPercent !== null && pool.cycleRemainingPercent > current + 1) {
+  if (pool.cycleRemainingPercent !== null && pool.cycleRemainingPercent > current + 1) {
     return clampPercent(pool.cycleRemainingPercent);
   }
   return null;

@@ -25,7 +25,7 @@ import {
 import { BotRouteWaitingForIdleError } from './modelSelectionBusyError.js';
 import { BotCapabilityRefreshDeferredError } from './botCompactRuntimeRefresh.js';
 import { RemoteAccountReadUnavailable } from '../subscription-accounts/remotePreflight.js';
-import { SchedulerQueuedPreparationError } from './schedulerQueuedPreparation.js';
+import { SchedulerQueuedPreparationError, taskMoveBlockFromRejection } from './schedulerQueuedPreparation.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
@@ -133,7 +133,10 @@ import {
 import { CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
 import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { attachSessionReferenceMetadata } from '../../shared/sessionReferenceMetadata.js';
-import type { AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import type {
+  AgentSendToSessionHint,
+  AgentSessionReadHint,
+} from '@cindy/maker-shared/agent-input-projection';
 import { collectInlineMessageReferenceKeys } from '@cindy/maker-shared/agent-input-projection';
 import {
   appendRecoveryCheckpointPrompt,
@@ -416,6 +419,8 @@ export interface AgentInputCoordinatorDeps {
    * Undefined when that runtime's identity is not known.
    */
   sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined;
+  /** Host-verified on-demand session-reading capability (`cindy_helper`) of the receiving runtime. */
+  sessionReadHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSessionReadHint | undefined;
   /** The run owner can stop admitting new turns while existing work settles. */
   mayStartQueuedDispatch?: (sessionId: string) => boolean;
   /** Recheck a restored Orca assignment at the same gate as other host-owned inputs. */
@@ -2132,7 +2137,8 @@ export class AgentInputCoordinator {
 
   /** Read the canonical pause bit without creating state or restoring a snapshot. */
   getQueuePausedIfRestored(sessionId: string): boolean | undefined {
-    return this.isQueueRestored(sessionId) ? this.states.get(sessionId)?.queuePaused : undefined;
+    const state = this.isQueueRestored(sessionId) ? this.states.get(sessionId) : undefined;
+    return state ? state.queuePaused || state.queueInteractionLocks.includes('execution-pause') : undefined;
   }
 
   /** Cold sessions return null for SQLite counting; live-but-unrestored sessions stay unknown. */
@@ -3723,6 +3729,7 @@ export class AgentInputCoordinator {
       }
       await this.deps.steerToAgent(sessionId, buildMakerUserMessage(item, referenceContexts, {
         sendToSession: this.deps.sendToSessionHint?.(sessionId, 'live'),
+        sessionRead: this.deps.sessionReadHint?.(sessionId, 'live'),
       }), {
         ...(opts?.beforeMutation ? { beforeProviderStart: async () => {
           try { await opts.beforeMutation!(); }
@@ -3746,6 +3753,7 @@ export class AgentInputCoordinator {
         ...(typeof item.persistedContent === 'string' ? { [REPLY_QUOTE_SOURCE_CONTENT]: item.persistedContent } : {}),
         messageUuid,
         userName: item.userName,
+        ...(item.toolsDisabled === true ? { toolsDisabled: true } : {}),
         signal: AbortSignal.any([inputBoundarySignal, steerAbort.signal]),
         expectedClearBoundaryMs: steerClearBoundaryMs,
         expectedInputGeneration: steerGeneration,
@@ -5282,6 +5290,7 @@ export class AgentInputCoordinator {
     trustedSessionReferenceContexts?: AgentInputSessionReferenceContext[],
     requireTrustedSnapshot = false,
     finalizeUpdatedMessage?: (updated: AgentInputQueuedMessage) => AgentInputQueuedMessage,
+    sessionRefDevices?: AgentInputQueuedMessage['sessionRefDevices'],
   ): AgentInputProjection {
     const trimmed = newText.trim();
     if (!trimmed) return this.getProjection(sessionId);
@@ -5295,7 +5304,7 @@ export class AgentInputCoordinator {
       // as "no refs" is fail-closed; otherwise updateQueuedMessageText would
       // re-parse remote text and resolve links in the target device's DB.
       const refsForUpdate = requireTrustedSnapshot && sessionRefs === undefined ? [] : sessionRefs;
-      const updated = updateQueuedMessageText(entry, newText, refsForUpdate);
+      const updated = updateQueuedMessageText(entry, newText, refsForUpdate, sessionRefDevices);
       if (requireTrustedSnapshot && updated.sessionRefs && updated.sessionRefs.length > 0) {
         updated.sessionReferencesRequireTrustedSnapshot = true;
         if (trustedSessionReferenceContexts) {
@@ -7625,6 +7634,7 @@ export class AgentInputCoordinator {
         item.persistedContent = attachSessionReferenceMetadata(item.persistedContent, referenceContexts);
         const message = buildMakerUserMessage(item, referenceContexts, {
           sendToSession: this.deps.sendToSessionHint?.(sessionId, 'send'),
+          sessionRead: this.deps.sessionReadHint?.(sessionId, 'send'),
         });
         makerMessages.set(item, this.restoredUnconfirmedBatch.has(item)
           ? appendNoteToMakerUserMessage(message, orcaDuplicateNotice(item)) : message);
@@ -8034,12 +8044,14 @@ export class AgentInputCoordinator {
         return;
       }
       if (!active.persisted) {
-        if (head.origin?.kind === 'scheduler' && err instanceof SchedulerQueuedPreparationError) {
+        const moveBlock = !deliveryUncertain && !head.autoResume && taskMoveBlockFromRejection(errorMessage(err));
+        if (head.origin?.kind === 'scheduler' && (err instanceof SchedulerQueuedPreparationError || moveBlock)) {
           // The scheduler already settled this run as failed. Do not restore its
           // prompt without the one-shot route/window preparation it required.
           latest.activeTurn = null;
           this.clearCredentialSwitchWait(latest);
           this.notifyRejectedUserTurn(sessionId, head);
+          if (moveBlock) this.notifyPersistedSendRejected(sessionId, moveBlock.message, head);
           this.deps.onDiscardedQueuedMessage?.(sessionId, head);
           this.emit(sessionId);
           this.scheduleDrain(sessionId, 'scheduler-preparation-failed');
@@ -10276,7 +10288,7 @@ export class AgentInputCoordinator {
    * turn 的失败必须照常落库，不能被上一次的接管标记连带压住。
    */
   isAutoResumePending(sessionId: string): boolean {
-    return this.getState(sessionId).autoResumePending !== null;
+    return (this.states.get(sessionId)?.autoResumePending ?? null) !== null;
   }
 
   markSharedReconnectPending(sessionId: string, clientId: string): void {
@@ -10372,7 +10384,7 @@ export class AgentInputCoordinator {
    * 而且已经落库的那条压不回去了（codex P1）。
    */
   isAutoResumeDeferred(sessionId: string): boolean {
-    const pending = this.getState(sessionId).activeTurn?.pendingTerminalEvent;
+    const pending = this.states.get(sessionId)?.activeTurn?.pendingTerminalEvent;
     return pending?.type === 'error' && pending.resumableCandidate === true;
   }
 

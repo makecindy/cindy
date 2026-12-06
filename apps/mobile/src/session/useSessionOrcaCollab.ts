@@ -91,7 +91,12 @@ import {
 import { writeGuardFields } from '@/session/swipeRowRegistry';
 import { i18n } from '@/i18n';
 import { useTranslation } from 'react-i18next';
-import { useHostModelGroupPickerOptions, useHostModelGroupsState } from '@/session/hostModelGroups';
+import {
+  buildDraftModelGroupQuickEffort,
+  hostModelGroupRowEffort,
+  useHostModelGroupPickerOptions,
+  useHostModelGroupsState,
+} from '@/session/hostModelGroups';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
@@ -1296,7 +1301,7 @@ export function useOrcaWorkerForm(params: {
     if (matched) {
       if (matched.name && matched.name !== activeGroup.name) {
         setForm((current) => (current.modelGroup?.id === activeGroup.id
-          ? { ...current, modelGroup: { id: activeGroup.id, name: matched.name } }
+          ? { ...current, modelGroup: { ...current.modelGroup, name: matched.name } }
           : current));
       }
       return;
@@ -1380,7 +1385,7 @@ export function useOrcaWorkerForm(params: {
     if (!becameEnabled || !active || touchedRef.current) return;
     applyPrefs(currentPrefs());
   }, [active, applyPrefs, currentPrefs, params.modelGroupSelectable]);
-  const selectGroup = useCallback((id: string) => {
+  const selectGroup = useCallback((id: string, effort?: string) => {
     const group = hostGroups?.find((item) => item.id === id);
     if (!group) return false;
     touchedRef.current = true;
@@ -1393,7 +1398,7 @@ export function useOrcaWorkerForm(params: {
       agent: current.agent === 'acp' ? (agentsRef.current[0] ?? 'claude-code') : current.agent,
       model: null,
       modelSelectionExplicit: true,
-      modelGroup: { id, name: group.name },
+      modelGroup: { id, name: group.name, ...(effort ? { effort } : {}) },
     }));
     return true;
   }, [hostGroups]);
@@ -1412,17 +1417,39 @@ export function useOrcaWorkerForm(params: {
       modelGroup: { id: routeId, name: expanded?.name ?? routeId },
     }));
   }, [hostGroupsPayload]);
-  const activeCustomModelGroupId = form.modelGroup && hostGroups?.some((item) => item.id === form.modelGroup!.id)
-    ? form.modelGroup.id
-    : null;
+  const activeCustomModelGroup = useMemo(
+    () => (form.modelGroup ? (hostGroups?.find((item) => item.id === form.modelGroup!.id) ?? null) : null),
+    [form.modelGroup, hostGroups],
+  );
+  const activeCustomModelGroupId = activeCustomModelGroup?.id ?? null;
+  // 与新任务同一口径：胶囊写给 Worker 定的档，否则路由默认档；不写「自定义」。
+  const workerModelGroupQuickEffort = useMemo(() => {
+    if (!activeCustomModelGroup) return null;
+    return buildDraftModelGroupQuickEffort(activeCustomModelGroup, form.modelGroup?.effort ?? null, t, (effort) => {
+      touchedRef.current = true;
+      convergeGenRef.current += 1;
+      setForm((current) => (
+        current.modelGroup
+          ? { ...current, modelGroup: { id: current.modelGroup.id, name: current.modelGroup.name, ...(effort ? { effort } : {}) } }
+          : current
+      ));
+    });
+  }, [activeCustomModelGroup, form.modelGroup?.effort, t]);
+  const workerModelGroupRowEffort = useMemo(
+    () => hostModelGroupRowEffort(hostGroups, t('models.modelGroups.picker.draftEffortHint'), (id, effort) => selectGroup(id, effort)),
+    [hostGroups, selectGroup, t],
+  );
   const modelGroupsExtra = useMemo(() => (modelGroupsAllowed
     ? {
+        quickEffort: workerModelGroupQuickEffort,
+        rowEffort: workerModelGroupRowEffort,
         sourceRoutesPayload: hostGroupsPayload,
         unsupported: hostGroupsUnsupported,
         activeRouteId: form.modelGroup?.id ?? null,
+        memberPinned: !form.modelGroup,
         onAttach: attachSourceRoute,
       }
-    : undefined), [attachSourceRoute, form.modelGroup?.id, hostGroupsPayload, hostGroupsUnsupported, modelGroupsAllowed]);
+    : undefined), [attachSourceRoute, form.modelGroup, hostGroupsPayload, hostGroupsUnsupported, modelGroupsAllowed, workerModelGroupQuickEffort, workerModelGroupRowEffort]);
   const modelGroups = useHostModelGroupPickerOptions(
     hostGroups,
     activeCustomModelGroupId,
@@ -1473,6 +1500,10 @@ export function useOrcaWorkerForm(params: {
     }));
     return true;
   }, [sshRemote]);
+  const refreshPluginEngines = useCallback(() => {
+    localPluginEngines.refresh();
+    remotePluginEngines.refresh();
+  }, [localPluginEngines.refresh, remotePluginEngines.refresh]);
   const pickerPluginEngines = useMemo(() => (
     pluginEnginesAllowed && engines.length > 0
       ? {
@@ -1486,10 +1517,10 @@ export function useOrcaWorkerForm(params: {
               }
             : null,
           onSelect: selectPluginEngine,
-          onOpen: localPluginEngines.refresh,
+          onOpen: refreshPluginEngines,
         }
       : undefined
-  ), [engines, form.agent, form.model, localPluginEngines.refresh, pluginEnginesAllowed, selectedDeviceId, selectPluginEngine]);
+  ), [engines, form.agent, form.model, pluginEnginesAllowed, refreshPluginEngines, selectedDeviceId, selectPluginEngine]);
   const pickerAgents = useMemo<AgentKind[]>(() => [...agents], [agents]);
   const roles = useMemo(
     () => listedOrcaRoles(roleEntries ?? BUILTIN_ORCA_ROLE_ENTRIES, customRoleMode ? null : form.role),
