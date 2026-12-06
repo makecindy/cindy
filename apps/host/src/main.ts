@@ -2759,6 +2759,7 @@ const ipcRoute = createHostIpcRoute({
       commitProvisional: commitClientProvisionalSession,
       runAutoTitle: hostAutoTitle.runAutoTitle,
       isTurnRunning: inputQueue.isTurnRunning,
+      isTurnContinuationPending: inputQueue.isTurnContinuationPending,
       isLiveTurnRunning: inputQueue.isLiveTurnRunning,
       capturePiSkillPreparation: inputQueue.capturePiSkillPreparation,
       preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
