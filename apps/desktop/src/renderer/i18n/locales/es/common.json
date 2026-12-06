@@ -26590,7 +26590,7 @@
     "title": "Enrutamiento inteligente",
     "description": "Combina fuentes que ya tienes en Proveedores de modelos en una sola opción. Elígela en «Enrutamiento inteligente» del selector de modelos y Cindy decide qué fuente usar.",
     "routes": "Rutas",
-    "routesDescription": "Combina varias fuentes en una sola opción. Una ruta personalizada reúne varios modelos concretos y elige uno para usar. Un proveedor combinado une varias cuentas o equipos del mismo proveedor: elige un modelo como siempre y la ruta decide cuál lo ejecuta. Los proveedores de la misma marca se combinan automáticamente.",
+    "routesDescription": "Combina varias fuentes en una sola opción. Un modelo inteligente reúne varios modelos concretos y elige uno para usar. Un proveedor inteligente une varias cuentas o equipos del mismo proveedor: elige un modelo como siempre y la ruta decide cuál lo ejecuta. Los proveedores de la misma marca se combinan automáticamente.",
     "sourceCount_one": "{{count}} fuente",
     "sourceCount_many": "{{count}} fuentes",
     "sourceCount_other": "{{count}} fuentes",
@@ -26644,7 +26644,7 @@
       "managedBy": "Gestionado por «{{name}}»",
       "detach": "Desvincular",
       "detached": "Desvinculado del enrutamiento inteligente. Se mantiene el modelo actual.",
-      "autoTab": "Auto",
+      "autoTab": "Modelos inteligentes",
       "routeDefault": "Predet. de ruta",
       "taskEffortHint": "Solo esta tarea",
       "draftEffortHint": "Solo esta tarea",
@@ -26708,8 +26708,8 @@
       "noteHint": "Explica cuándo usar esta ruta para que la IA pueda elegirla mejor.",
       "notePlaceholder": "p. ej., arquitectura compleja, depuración difícil o tareas ligeras",
       "routeType": "Tipo de ruta",
-      "routeTypeModel": "Ruta personalizada",
-      "routeTypeProvider": "Proveedor combinado",
+      "routeTypeModel": "Modelo inteligente",
+      "routeTypeProvider": "Proveedor inteligente",
       "switchTypeConfirmTitle": "¿Cambiar el tipo de ruta?",
       "switchTypeConfirmDescription": "Se quitarán las fuentes ya añadidas. Se conservan el nombre, la regla de selección y las excepciones.",
       "switchTypeConfirmTargetWarning": "También se quitarán las excepciones horarias de otras rutas que apuntan a esta ruta.",
@@ -26734,8 +26734,8 @@
       "chooseModel": "Elegir un modelo",
       "editSource": "Editar origen",
       "duplicateSource": "Esta ruta ya contiene esta combinación de origen, modelo y motor.",
-      "mergedUnavailable": "Proveedor combinado no disponible",
-      "coveredByMerged": "Ya forma parte de {{name}} combinado; cuenta una sola vez",
+      "mergedUnavailable": "Proveedor inteligente no disponible",
+      "coveredByMerged": "Ya forma parte del proveedor inteligente {{name}}; cuenta una sola vez",
       "notConnected": "Sin conexión",
       "remove": "Quitar de esta ruta",
       "useSource": "Permitir que esta ruta use {{name}}",
@@ -26860,8 +26860,8 @@
       "sameModelsCount_other": "Solo {{count}} modelos coincidentes"
     },
     "kinds": {
-      "byModel": "Rutas personalizadas",
-      "byProvider": "Proveedores combinados"
+      "byModel": "Modelos inteligentes",
+      "byProvider": "Proveedores inteligentes"
     },
     "buddies": {
       "title": "Modelos de los amigos",
