@@ -1676,6 +1676,7 @@
     "routing": {
       "scopeMerged": "Anbieter",
       "scopeRoutes": "Smartes Routing",
+      "scopeAll": "Alle Modelle",
       "left": "{{name}} hat noch {{n}} %.",
       "unread": "{{name}} wurde noch nicht gelesen.",
       "expiring_one": "{{count}} Kontingent füllt sich bald wieder auf – jetzt frei nutzen",
@@ -1692,6 +1693,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "Nicht lesbar",
       "a11y": "{{name}}, noch {{n}} %, {{detail}}"
+    },
+    "verdict": {
+      "none": "Alles ist aufgebraucht",
+      "unread": "Kontingent noch nicht abgerufen",
+      "empty": "Noch nichts mit Kontingent vorhanden",
+      "low": "{{n}} Konten gehen zur Neige",
+      "usedOne": "{{name}} ist aufgebraucht",
+      "usedMany": "{{n}} Konten sind aufgebraucht",
+      "fineOne": "{{name}} hat genug übrig",
+      "fineBoth": "Beide Konten haben genug übrig",
+      "fineAll": "Alle {{n}} Konten haben genug übrig",
+      "count": "{{n}} Konten"
+    },
+    "pool": {
+      "lowAll": "Alle gehen zur Neige",
+      "low": "{{n}} gehen zur Neige",
+      "usedAll": "Alle aufgebraucht",
+      "used": "{{n}} aufgebraucht",
+      "nextReset": "erste Zurücksetzung"
     },
     "alert": {
       "none": "Alles ist aufgebraucht",

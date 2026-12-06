@@ -1657,6 +1657,7 @@
     "routing": {
       "scopeMerged": "제공자",
       "scopeRoutes": "스마트 라우팅",
+      "scopeAll": "모든 모델",
       "left": "{{name}}에 {{n}}% 남았어요.",
       "unread": "{{name}}의 남은 양을 아직 읽지 못했어요.",
       "expiring_other": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
@@ -1668,6 +1669,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "읽지 못함",
       "a11y": "{{name}}, {{n}}% 남음, {{detail}}"
+    },
+    "verdict": {
+      "none": "모두 다 썼어요",
+      "unread": "남은 양을 아직 읽지 못했어요",
+      "empty": "남은 양을 보여 줄 계정이 아직 없어요",
+      "low": "계정 {{n}}개 곧 소진",
+      "usedOne": "{{name}} 다 썼어요",
+      "usedMany": "계정 {{n}}개 다 썼어요",
+      "fineOne": "{{name}} 여유 있어요",
+      "fineBoth": "두 계정 모두 여유 있어요",
+      "fineAll": "계정 {{n}}개 모두 여유 있어요",
+      "count": "계정 {{n}}개"
+    },
+    "pool": {
+      "lowAll": "모두 곧 소진",
+      "low": "{{n}}개 곧 소진",
+      "usedAll": "모두 다 씀",
+      "used": "{{n}}개 다 씀",
+      "nextReset": "가장 빠른 초기화"
     },
     "alert": {
       "none": "모두 다 썼어요",

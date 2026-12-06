@@ -1676,6 +1676,7 @@
     "routing": {
       "scopeMerged": "Providers",
       "scopeRoutes": "Smart routing",
+      "scopeAll": "All models",
       "left": "{{name}} has {{n}}% left.",
       "unread": "{{name}} has no reading yet.",
       "expiring_one": "{{count}} quota refills soon, so use it freely",
@@ -1692,6 +1693,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "No reading",
       "a11y": "{{name}}, {{n}}% left, {{detail}}"
+    },
+    "verdict": {
+      "none": "Everything is used up",
+      "unread": "Quota not read yet",
+      "empty": "Nothing with a quota yet",
+      "low": "{{n}} accounts are low on quota",
+      "usedOne": "{{name}} is used up",
+      "usedMany": "{{n}} accounts are used up",
+      "fineOne": "{{name}} has room",
+      "fineBoth": "Both accounts have room",
+      "fineAll": "All {{n}} accounts have room",
+      "count": "{{n}} accounts"
+    },
+    "pool": {
+      "lowAll": "All low on quota",
+      "low": "{{n}} low on quota",
+      "usedAll": "All used up",
+      "used": "{{n}} used up",
+      "nextReset": "first reset"
     },
     "alert": {
       "none": "Everything is used up",

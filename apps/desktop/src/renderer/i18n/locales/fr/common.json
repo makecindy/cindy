@@ -1703,6 +1703,7 @@
     "routing": {
       "scopeMerged": "Fournisseurs",
       "scopeRoutes": "Routage intelligent",
+      "scopeAll": "Tous les modèles",
       "left": "Il reste {{n}} % sur {{name}}.",
       "unread": "{{name}} n'a pas encore été lu.",
       "expiring_one": "{{count}} quota bientôt rechargé, profitez-en",
@@ -1724,6 +1725,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "Illisible",
       "a11y": "{{name}}, {{n}} % restants, {{detail}}"
+    },
+    "verdict": {
+      "none": "Tout est épuisé",
+      "unread": "Quota pas encore lu",
+      "empty": "Aucune source avec quota pour l'instant",
+      "low": "{{n}} comptes sont presque épuisés",
+      "usedOne": "{{name}} est épuisé",
+      "usedMany": "{{n}} comptes sont épuisés",
+      "fineOne": "{{name}} a de la marge",
+      "fineBoth": "Les deux comptes ont de la marge",
+      "fineAll": "Les {{n}} comptes ont de la marge",
+      "count": "{{n}} comptes"
+    },
+    "pool": {
+      "lowAll": "Tous presque épuisés",
+      "low": "{{n}} presque épuisés",
+      "usedAll": "Tous épuisés",
+      "used": "{{n}} épuisés",
+      "nextReset": "première réinitialisation"
     },
     "alert": {
       "none": "Tout est épuisé",
