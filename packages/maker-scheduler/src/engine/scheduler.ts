@@ -3309,18 +3309,24 @@ export class Scheduler extends EventEmitter {
       });
       throw new Error(`scheduler stopped while starting runNow (scheduleId=${schedule.id})`);
     }
-    // 拆除复查（review r5 A1）：storage.update(lastFiredAt) 的 await 窗口内
-    // pause/delete 可整体完成——栅栏已随拆除结束退场，仅重查栅栏不够。以
-    // 入窗快照判定「在册→离册」：离册且无自动派发轮在途即拆除已完成，不再
-    // 以旧配置拉起执行体/投递。tick 自摘行有 automaticDispatchSchedules
-    // 在途记录，不会误判。
+    // 拆除/定义复查（review r5 A1 + r25 Greptile P1）：storage.update(lastFiredAt)
+    // 的 await 窗口内可能发生两件事——① pause/delete 整体完成（栅栏已退场，仅
+    // 重查栅栏不够）：以入窗快照判定「在册→离册」，离册且无自动派发轮在途即
+    // 拆除已完成；② 一次改命令/能力清单/工作目录/阈值的编辑整体完成：任务被
+    // 重新入册（故「仍在册」为真）、旧执行体已被拆除释放，此时若拿旧快照拉起
+    // 并投递，就会在旧配置已停用后再按旧身份拉起执行体。判定源用 update 已
+    // 返回的整行（无额外存储读，符合派发链不读存储的约束）；比较只限执行体
+    // 身份字段，lastFiredAt/updatedAt/scheduleRevision 等本次写自身推进的易
+    // 变字段不参与。
     if (!recovery && schedule.lifecycle === 'resident') {
       const fenceHeld = this.residentTeardownFences.has(schedule.id);
       const leftRegistry = dispatchableAtEntry && !this.isScheduleDispatchableInMemory(schedule.id);
       // update 返回 null = 行已在窗口内被删（review r9 Codex P1 的「删除先于
       // 恢复」变体：删除整体完成后 fence 已退场，栅栏/离册复查都拦不住）。
       const deletedMidWindow = updatedSchedule === null;
-      if (fenceHeld || leftRegistry || deletedMidWindow) {
+      const definitionChanged =
+        updatedSchedule !== null && !residentExecutorIdentityEquals(schedule, updatedSchedule);
+      if (fenceHeld || leftRegistry || deletedMidWindow || definitionChanged) {
         try {
           await this.storage.updateRun(runId, {
             status: 'aborted', finishedAt: this.clock.now(), readAt: this.clock.now(),
@@ -3328,7 +3334,9 @@ export class Scheduler extends EventEmitter {
               ? 'schedule torn down before dispatch'
               : deletedMidWindow
                 ? 'schedule deleted before dispatch'
-                : 'schedule no longer active before dispatch',
+                : definitionChanged
+                  ? 'schedule changed before dispatch'
+                  : 'schedule no longer active before dispatch',
           });
         } catch (err) {
           this.logger?.warn?.('scheduler: failed to mark runNow dropped after teardown window', {
@@ -3340,6 +3348,7 @@ export class Scheduler extends EventEmitter {
           runId,
           fenceHeld,
           deletedMidWindow,
+          definitionChanged,
         });
         return { runId };
       }
@@ -4052,15 +4061,7 @@ export class Scheduler extends EventEmitter {
     // 放掉失败不阻断保存，残留执行体由监督器心跳超时兜底（变更 3）。
     const residentImpacted =
       existing.lifecycle === 'resident' &&
-      (nextSchedule.lifecycle !== 'resident' ||
-        nextSchedule.executionMode !== existing.executionMode ||
-        (nextSchedule.scriptConfig?.command ?? '') !== (existing.scriptConfig?.command ?? '') ||
-        !scriptCapabilitiesEquals(nextSchedule.scriptConfig?.capabilities, existing.scriptConfig?.capabilities) ||
-        (nextSchedule.workingDir ?? '') !== (existing.workingDir ?? '') ||
-        !residentConfigEquals(
-          resolveResidentConfig(nextSchedule.residentConfig),
-          resolveResidentConfig(existing.residentConfig),
-        ));
+      !residentExecutorIdentityEquals(existing, nextSchedule);
     if (residentImpacted) {
       // 摘出调度表必须最先做：abortInflightAndWait 最长等 5s，摘出晚了 tick 的
       // claimDueFire 仍能用旧快照认领并放行（review r2 P2-2）。
@@ -6445,6 +6446,29 @@ function normalizeExpireAt(value: number | null | undefined): number | undefined
     throw new Error('expireAt must be a valid Unix millisecond timestamp');
   }
   return value;
+}
+
+/**
+ * 持续运行的「执行体身份」：决定保活成哪一个执行体的定义字段——运行方式、执行
+ * 模式、命令、能力清单、工作目录与阈值配置。修改路径据此拆除旧执行体（身份一
+ * 变即换代，见 updateUnlocked）；投递路径据此判断等待窗口内身份是否已换代
+ * （review r25 Greptile P1：只查「是否仍在册」会漏掉一次编辑整体完成——栅栏已
+ * 退场、行按新配置重新入册——之后仍拿旧快照投递的窗口）。
+ * 身份不含排期与易变字段（lastFiredAt / nextFireAt / updatedAt /
+ * scheduleRevision / lastFinishedAt），投递前的 lastFiredAt 落库本身会推进后两者。
+ */
+function residentExecutorIdentityEquals(
+  a: Pick<Schedule, 'lifecycle' | 'executionMode' | 'scriptConfig' | 'workingDir' | 'residentConfig'>,
+  b: Pick<Schedule, 'lifecycle' | 'executionMode' | 'scriptConfig' | 'workingDir' | 'residentConfig'>,
+): boolean {
+  return (
+    a.lifecycle === b.lifecycle &&
+    a.executionMode === b.executionMode &&
+    (a.scriptConfig?.command ?? '') === (b.scriptConfig?.command ?? '') &&
+    scriptCapabilitiesEquals(a.scriptConfig?.capabilities, b.scriptConfig?.capabilities) &&
+    (a.workingDir ?? '') === (b.workingDir ?? '') &&
+    residentConfigEquals(resolveResidentConfig(a.residentConfig), resolveResidentConfig(b.residentConfig))
+  );
 }
 
 /** 能力清单按集合比较（顺序无关）；单边缺失视为不同。 */

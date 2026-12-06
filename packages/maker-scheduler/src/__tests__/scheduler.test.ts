@@ -11732,6 +11732,68 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.stop();
   });
 
+  it('r25 守卫：lastFiredAt 落库窗口内改命令，迟到手动管线按定义变更丢弃', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await tickOnce(h, clock); // 首拍结算
+    ensureCalls = 0;
+    // 手动管线在 lastFiredAt 落库处挂起，手里的 schedule 快照仍是旧命令。窗口内
+    // 一次「改命令」的编辑整体结束：旧执行体被放掉、栅栏退场、行按新配置重新
+    // 入册（所以「仍在册」为真）。只查在册的复查会放行，随后按旧命令拉起执行体
+    // 并投递；必须按执行体身份复查，确认已换代就丢弃这笔。
+    let releaseUpdate!: () => void;
+    let updateEntered = false;
+    const updateGate = new Promise<void>((r) => {
+      releaseUpdate = r;
+    });
+    const origUpdate = h.storage.update.bind(h.storage);
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, ...rest) => {
+      if (id === s.id && patch && typeof patch === 'object' && 'lastFiredAt' in (patch as object)) {
+        updateEntered = true;
+        await updateGate;
+      }
+      return origUpdate(id, patch, ...rest);
+    });
+    const running = h.scheduler.runNow(s.id);
+    await yieldUntil(() => updateEntered); // 管线停在 lastFiredAt 落库
+    const edited = await h.scheduler.update(s.id, {
+      scriptConfig: { command: 'node watch2.js', capabilities: [] },
+    });
+    expect(edited.scriptConfig?.command).toBe('node watch2.js');
+    expect(ensureCalls).toBe(1); // 编辑自身按新配置重新拉起一次
+    releaseUpdate();
+    await running;
+    // 复查早于 ensure/投递：不为旧快照拉执行体、不投递。
+    expect(ensureCalls).toBe(1);
+    expect(h.fireCalls).toHaveLength(1); // 只有首拍那一次
+    const runs = await h.storage.listRuns(s.id);
+    expect(runs).toHaveLength(2); // 首拍成功 + 迟到管线被丢弃的 aborted 行
+    expect(runs[runs.length - 1]).toEqual(
+      expect.objectContaining({ status: 'aborted', errorMsg: 'schedule changed before dispatch' }),
+    );
+    // 编辑本身照常落地：任务按新命令继续活着。
+    expect((await h.scheduler.get(s.id))?.scriptConfig?.command).toBe('node watch2.js');
+    // 反向：定义未变的普通手动运行不得被自己那次 lastFiredAt 写入误杀（它自身会
+    // 推进 lastFiredAt / updatedAt / scheduleRevision，比较口径必须排除这些易变
+    // 字段）。时钟必须前移，否则两次 firedAt 洞合、易变字段差异被掩盖，守卫
+    // 就卡不住「过度比较」类变异。这条同时是「过度比较」类变异的守卫。
+    clock.advance(1_000);
+    const second = await h.scheduler.runNow(s.id);
+    expect(second.runId).toBeTruthy();
+    expect(ensureCalls).toBe(2);
+    expect(h.fireCalls).toHaveLength(2);
+    expect(h.fireCalls[1]?.schedule.scriptConfig?.command).toBe('node watch2.js');
+    await h.scheduler.stop();
+  });
+
   it('r5 守卫：暂停行强投的执行体持有在停机时被释放', async () => {
     const clock = new FakeClock();
     let ensureCalls = 0;
