@@ -395,7 +395,10 @@ export function createHostServer(input) {
             request.off('aborted', onAborted);
             response.off('close', onClose);
           }
-          if (!response.writableEnded && !response.destroyed) send(response, routed.status, routed.body);
+          if (!response.writableEnded && !response.destroyed) {
+            const result = routed.finalizeReply?.() ?? routed;
+            send(response, result.status, result.body);
+          }
           return;
         }
         const trustedNativeClient = isTrustedNativeClient();
