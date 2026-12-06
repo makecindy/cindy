@@ -342,14 +342,20 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       if (!row || row.entryRevision !== settlement.entryRevision) continue;
       const { result } = settlement;
       let settled: BotGroupOutboxStoredEntry;
+      const rateLimitRetryAt = result.ok || result.errorCode === 'AUTH_REQUIRED' ? undefined : result.retryAt;
       if (result.ok) {
         settled = { ...row, status: 'sent', messageId: result.messageId, baseline: undefined, retryAt: undefined, postRateLimited: undefined };
-      } else if (result.retryAt !== undefined && (row.retryAt === undefined || result.postRateLimited && !row.postRateLimited)) {
+      } else if (rateLimitRetryAt !== undefined && (row.retryAt === undefined || result.postRateLimited && !row.postRateLimited)) {
         // A throttled preflight read does not consume the retry for the first actual POST.
-        settled = { ...row, status: 'sending', retryAt: result.retryAt, postRateLimited: result.postRateLimited,
+        settled = { ...row, status: 'sending', retryAt: rateLimitRetryAt, postRateLimited: result.postRateLimited,
           baseline: undefined, errorKey: undefined };
       } else {
-        settled = { ...row, status: 'failed', retryable: !permanent.has(result.errorCode), retryAt: result.retryAt ?? row.retryAt,
+        // Only a rate-limit retryAt from this attempt locks automatic retries behind manual retry;
+        // once an earlier cooldown expired and the retry failed for a non-429 reason (e.g. AUTH_REQUIRED),
+        // drop the stale retryAt so auth/network recovery does not wedge the room's FIFO queue.
+        settled = { ...row, status: 'failed', retryable: !permanent.has(result.errorCode),
+          retryAt: rateLimitRetryAt,
+          postRateLimited: rateLimitRetryAt !== undefined ? (result.postRateLimited ?? row.postRateLimited) : undefined,
           quote: result.errorCode === 'QUOTE_UNAVAILABLE' ? null : row.quote,
           errorKey: result.errorCode === 'INVALID_PARAMS' && (row.prepared as unknown[] | undefined)?.length
             ? 'bots.groupChat.composer.attachmentsFailed'

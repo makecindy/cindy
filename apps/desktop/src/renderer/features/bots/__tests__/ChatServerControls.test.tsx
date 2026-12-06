@@ -37,6 +37,7 @@ vi.mock('../useBotGroupVoiceInput', () => {
 const mocks = vi.hoisted(() => ({
   status: vi.fn(), react: vi.fn(), reactors: vi.fn(), thread: vi.fn(), followThread: vi.fn(), reply: vi.fn(), createInvite: vi.fn(), previewInvite: vi.fn(), acceptInvite: vi.fn(),
   mask: vi.fn(), mentions: vi.fn(), refresh: vi.fn(), shareToMain: vi.fn(), ownerCurrent: true,
+  owner: { dataOwnerId: 'account-a' as string | null, generation: 1 },
   materialize: vi.fn(async (files: readonly AttachedFile[]) => [...files]),
 }));
 vi.mock('@/lib/annotationBurnIn', async (original) => ({
@@ -54,7 +55,7 @@ vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/contexts/dataOwnerGeneration', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/contexts/dataOwnerGeneration')>(),
-  getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => mocks.ownerCurrent, isDataOwnerPushCurrent: () => true,
+  getDataOwnerGeneration: () => mocks.owner, isDataOwnerGenerationCurrent: () => mocks.ownerCurrent, isDataOwnerPushCurrent: () => true,
 }));
 const k = (name: string) => `bots.groupChat.server.${name}`;
 const message = { id: 'root', kind: 'message', authorKind: 'user', isSelf: false, authorName: 'Human', content: 'Root message', reactions: [{ emoji: '👍', count: 2, me: true }], attachments: [] } as unknown as BotGroupMessageView;
@@ -62,6 +63,7 @@ const group = { id: 'room', members: [], messages: [message] } as unknown as Bot
 const render = (ui: ReactNode) => renderUI(<Tooltip.Provider>{ui}</Tooltip.Provider>);
 beforeEach(() => {
   vi.clearAllMocks(); mocks.ownerCurrent = true;
+  mocks.owner = { dataOwnerId: 'account-a', generation: 1 };
   mocks.reply.mockReset();
   window.localStorage.clear();
   shareSelectionStore.reset();
@@ -279,14 +281,15 @@ describe('chat interaction controls', () => {
     expect(mocks.mentions).toHaveBeenCalledTimes(3);
   });
   // Regression (b825d1c99ec70c39 sibling): GroupMaskProvider's 15s interval must stop polling when
-  // mention/mask reads fail with non-retryable AUTH_REQUIRED or PERMISSION_DENIED, and resume on recovery.
+  // mention/mask reads fail with non-retryable AUTH_REQUIRED or PERMISSION_DENIED, ignore mismatched
+  // owner/generation auth events, and resume cleanly on same-owner auth recovery or authorized push.
   it.each(['AUTH_REQUIRED', 'PERMISSION_DENIED'] as const)(
     'pauses 15s mention polling on %s and resumes on recovery',
     async errorCode => {
-      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      vi.useFakeTimers();
       onTestFinished(() => { vi.useRealTimers(); });
       let pushChanged: ((event: { groupId?: string; change?: string }, stamp?: unknown) => void) | undefined;
-      let authChanged: ((state: { isAuthenticated: boolean }) => void) | undefined;
+      let authChanged: ((state: { isAuthenticated: boolean; dataOwnerId?: string | null; ownerGeneration?: number }) => void) | undefined;
       Object.defineProperty(window, 'electronAPI', {
         configurable: true,
         value: {
@@ -305,36 +308,55 @@ describe('chat interaction controls', () => {
       });
       mocks.mentions.mockResolvedValue({ ok: false, errorCode });
       render(<GroupMaskProvider groupId="room"><MaskProbe /></GroupMaskProvider>);
-      await waitFor(() => expect(mocks.mentions).toHaveBeenCalledTimes(1));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(mocks.mentions).toHaveBeenCalledTimes(1);
 
-      await act(async () => { vi.advanceTimersByTime(60_000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(mocks.mentions).toHaveBeenCalledTimes(1);
+
+      // Mismatched owner or generation auth pushes must never trigger recovery.
+      await act(async () => {
+        authChanged?.({ isAuthenticated: true, dataOwnerId: 'other-account', ownerGeneration: 1 });
+        authChanged?.({ isAuthenticated: true, dataOwnerId: 'account-a', ownerGeneration: 2 });
+        authChanged?.({ isAuthenticated: false, dataOwnerId: 'account-a', ownerGeneration: 1 });
+        await vi.advanceTimersByTimeAsync(0);
+      });
       expect(mocks.mentions).toHaveBeenCalledTimes(1);
 
       if (errorCode === 'AUTH_REQUIRED') {
         mocks.mentions.mockResolvedValue({ ok: true, mentions: [], hasMore: false });
-        await act(async () => { authChanged?.({ isAuthenticated: true }); });
-        await waitFor(() => expect(mocks.mentions).toHaveBeenCalledTimes(2));
+        await act(async () => {
+          authChanged?.({ isAuthenticated: true, dataOwnerId: 'account-a', ownerGeneration: 1 });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(mocks.mentions).toHaveBeenCalledTimes(2);
       } else {
         // PERMISSION_DENIED ignores routine auth notifications, but recovers on an authorized push.
-        await act(async () => { authChanged?.({ isAuthenticated: true }); });
-        await act(async () => { vi.advanceTimersByTime(30_000); });
+        await act(async () => {
+          authChanged?.({ isAuthenticated: true, dataOwnerId: 'account-a', ownerGeneration: 1 });
+          await vi.advanceTimersByTimeAsync(30_000);
+        });
         expect(mocks.mentions).toHaveBeenCalledTimes(1);
         mocks.mentions.mockResolvedValue({ ok: true, mentions: [], hasMore: false });
-        await act(async () => { pushChanged?.({ groupId: 'room', change: 'updated' }); });
-        await waitFor(() => expect(mocks.mentions).toHaveBeenCalledTimes(2));
+        await act(async () => {
+          pushChanged?.({ groupId: 'room', change: 'updated' });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(mocks.mentions).toHaveBeenCalledTimes(2);
       }
 
       // Polling resumes after a successful read.
-      await act(async () => { vi.advanceTimersByTime(15_000); });
-      await waitFor(() => expect(mocks.mentions).toHaveBeenCalledTimes(3));
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(mocks.mentions).toHaveBeenCalledTimes(3);
     },
   );
-  // Regression (Critic P1): if the first mention read after auth recovery hits a transient failure
-  // (e.g. 503/timeout), 15s polling must still resume so mentions self-heal without another push.
-  it('resumes 15s mention polling when the first read after auth recovery fails transiently', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  // Regression (Critic P1 + Gatekeeper microtask race): if the first mention read after auth
+  // recovery hits a transient failure, 15s polling resumes; and when auth recovers while a read is
+  // in flight with multiple subscribers, the follow-up refresh runs only after inFlight clears.
+  it('resumes 15s mention polling on transient post-recovery failure and retries in-flight auth race cleanly', async () => {
+    vi.useFakeTimers();
     onTestFinished(() => { vi.useRealTimers(); });
-    let authChanged: ((state: { isAuthenticated: boolean }) => void) | undefined;
+    let authChanged: ((state: { isAuthenticated: boolean; dataOwnerId?: string | null; ownerGeneration?: number }) => void) | undefined;
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
@@ -345,29 +367,38 @@ describe('chat interaction controls', () => {
         maker: { chatServer: mocks, onBotGroupChanged: () => () => {} },
       },
     });
+    let settleFirst!: (value: unknown) => void;
     mocks.mentions
-      .mockResolvedValueOnce({ ok: false, errorCode: 'AUTH_REQUIRED' })
+      .mockImplementationOnce(() => new Promise(resolve => { settleFirst = resolve; }))
       .mockRejectedValueOnce(new Error('503 Service Unavailable'))
-      .mockResolvedValue({ ok: true, mentions: [{ messageId: 'recovered', sequence: '2' }], hasMore: false });
-    render(<GroupMaskProvider groupId="room"><MaskProbe /></GroupMaskProvider>);
-    await waitFor(() => expect(mocks.mentions).toHaveBeenCalledTimes(1));
+      .mockResolvedValueOnce({ ok: true, mentions: [{ messageId: 'recovered', sequence: '2' }], hasMore: false })
+      .mockResolvedValue({ ok: false, errorCode: 'AUTH_REQUIRED' });
 
-    await act(async () => { vi.advanceTimersByTime(45_000); });
+    // Mount two shared subscribers for the same room to exercise the in-flight settlement race.
+    render(<>
+      <GroupMaskProvider groupId="room"><MaskProbe /></GroupMaskProvider>
+      <GroupMaskProvider groupId="room"><MaskProbe /></GroupMaskProvider>
+    </>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(mocks.mentions).toHaveBeenCalledTimes(1);
 
-    // Auth recovers, but the immediate retry hits a transient error.
-    await act(async () => { authChanged?.({ isAuthenticated: true }); });
-    await waitFor(() => expect(mocks.mentions).toHaveBeenCalledTimes(2));
+    // Same-owner auth recovers while the first read is still in flight, then first read returns AUTH_REQUIRED.
+    await act(async () => {
+      authChanged?.({ isAuthenticated: true, dataOwnerId: 'account-a', ownerGeneration: 1 });
+      settleFirst({ ok: false, errorCode: 'AUTH_REQUIRED' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    // Immediate follow-up read ran after inFlight cleared (hit transient 503).
+    expect(mocks.mentions).toHaveBeenCalledTimes(2);
 
     // Polling must be active again so the next 15s tick self-heals without another push.
-    await act(async () => { vi.advanceTimersByTime(15_000); });
-    await waitFor(() => expect(mocks.mentions).toHaveBeenCalledTimes(3));
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(mocks.mentions).toHaveBeenCalledTimes(3);
 
     // A subsequent AUTH_REQUIRED must still pause polling again cleanly.
-    mocks.mentions.mockResolvedValue({ ok: false, errorCode: 'AUTH_REQUIRED' });
-    await act(async () => { vi.advanceTimersByTime(15_000); });
-    await waitFor(() => expect(mocks.mentions).toHaveBeenCalledTimes(4));
-    await act(async () => { vi.advanceTimersByTime(45_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(mocks.mentions).toHaveBeenCalledTimes(4);
+    await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
     expect(mocks.mentions).toHaveBeenCalledTimes(4);
   });
   it('keeps group settings available when mention history fails to load', async () => {

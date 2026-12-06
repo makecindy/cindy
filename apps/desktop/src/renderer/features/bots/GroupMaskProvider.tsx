@@ -21,6 +21,7 @@ function createGroupMaskReader(groupId: string, owner: ReturnType<typeof getData
   const listeners = new Set<() => void>();
   type Snapshot = { state?: ChatMaskState } & ({ mentions: ChatMaskMention[] } | { mentionError: unknown });
   let inFlight: Promise<Snapshot | null> | undefined;
+  let retryAfterInFlight = false;
   let stop: (() => void) | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let haltedAuthCode: string | null = null;
@@ -50,7 +51,7 @@ function createGroupMaskReader(groupId: string, owner: ReturnType<typeof getData
     pausePolling();
     if (authCode && isRecoverableOnAuthStateChange(authCode) && authRecoveryEpoch !== requestAuthRecovery) {
       haltedAuthCode = null;
-      queueMicrotask(() => { if (current()) refresh(); });
+      retryAfterInFlight = true;
     } else {
       haltedAuthCode = authCode ?? null;
     }
@@ -100,9 +101,16 @@ function createGroupMaskReader(groupId: string, owner: ReturnType<typeof getData
     read: () => {
       if (inFlight) return inFlight;
       const requestAuthRecovery = authRecoveryEpoch;
+      retryAfterInFlight = false;
       const next = fetchSnapshot(requestAuthRecovery).finally(() => {
         if (inFlight === next) inFlight = undefined;
-        if (!listeners.size) remove();
+        const shouldRetry = retryAfterInFlight;
+        retryAfterInFlight = false;
+        if (!listeners.size) {
+          remove();
+        } else if (shouldRetry && current()) {
+          queueMicrotask(() => { if (current()) refresh(); });
+        }
       });
       inFlight = next;
       return next;

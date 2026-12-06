@@ -659,8 +659,9 @@ async function submit(
   } finally {
     submitting.delete(key);
     const current = group.entries.find(row => row.input.clientId === clientId);
-    if (retryAfterAuthRecovery || (current?.status === 'sending' && current.retryAt !== undefined && current.retryAt > Date.now())) {
-      wakeCoordinator?.();
+    const hasQueuedFollower = current?.status === 'sent' && group.entries.some(row => row.status !== 'sent' && !row.editHold);
+    if (retryAfterAuthRecovery || hasQueuedFollower || (current?.status === 'sending' && current.retryAt !== undefined && current.retryAt > Date.now())) {
+      wakeCoordinator();
     }
   }
 }

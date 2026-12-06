@@ -80,6 +80,7 @@ const mocks = vi.hoisted(() => ({
   editBotGroupPlanStep: vi.fn(),
   openPath: vi.fn(),
   pushes: [] as Array<(payload: BotGroupChangedPayload, stamp?: unknown) => void>,
+  authListeners: [] as Array<(state: { isAuthenticated: boolean; dataOwnerId?: string | null; ownerGeneration?: number }) => void>,
   toastError: vi.fn(),
   toastWarning: vi.fn(),
   toastInfo: vi.fn(),
@@ -398,6 +399,8 @@ beforeEach(() => {
   mocks.toastError.mockReset();
   mocks.toastInfo.mockReset();
   mocks.pushes = [];
+  mocks.authListeners = [];
+  mocks.ownerGeneration = { dataOwnerId: 'account-a', generation: 1 };
   mocks.cachedGroup = null;
   mocks.getBotGroup.mockReset().mockResolvedValue({ ok: true, group: detail() });
   mocks.sendBotGroupMessage.mockReset().mockResolvedValue({ ok: true, messageId: 'u2' });
@@ -421,6 +424,12 @@ beforeEach(() => {
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
+      onAuthStateChange: (cb: (state: { isAuthenticated: boolean; dataOwnerId?: string | null; ownerGeneration?: number }) => void) => {
+        mocks.authListeners.push(cb);
+        return () => {
+          mocks.authListeners = mocks.authListeners.filter((entry) => entry !== cb);
+        };
+      },
       deviceLink: {
         invoke: mocks.remoteInvoke,
         subscribe: vi.fn(async () => ({ ok: true })),
@@ -864,6 +873,74 @@ describe('BotGroupChatView', () => {
       vi.useRealTimers();
     }
   });
+
+  // Regression (Gatekeeper P1): when a ready timeline refresh fails with a non-retryable auth
+  // rejection or AUTH_REQUIRED response, timed retries stop without stranding the view; restoring
+  // same-owner auth refreshes the timeline automatically without needing a group push.
+  it.each(['AUTH_REQUIRED', 'ACCOUNT_REAUTH_REQUIRED'] as const)(
+    'stops timed retries on %s refresh failure and refreshes automatically on same-owner auth recovery',
+    async failureKind => {
+      const initial = detail({ serverBacked: true, historyRevision: 'live', messages: [msg({ id: 'm1', sequence: 1, content: 'Before auth drop' })] });
+      const refreshed = detail({
+        serverBacked: true,
+        historyRevision: 'live',
+        messages: [
+          msg({ id: 'm1', sequence: 1, content: 'Before auth drop' }),
+          msg({ id: 'm2', sequence: 2, content: 'Arrived after auth recovery' }),
+        ],
+      });
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: initial });
+      renderView();
+      await screen.findByText('Before auth drop');
+      vi.useFakeTimers();
+      try {
+        if (failureKind === 'AUTH_REQUIRED') {
+          mocks.getBotGroup.mockResolvedValue({ ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' });
+        } else {
+          mocks.getBotGroup.mockRejectedValue(new Error("Error invoking remote method 'maker:bot-group:get': Error: [ACCOUNT_REAUTH_REQUIRED] reauth"));
+        }
+        const beforePush = mocks.getBotGroup.mock.calls.length;
+        await act(async () => {
+          mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'updated' }));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(mocks.getBotGroup).toHaveBeenCalledTimes(beforePush + 1);
+
+        // No timed retries while auth remains invalid.
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(mocks.getBotGroup).toHaveBeenCalledTimes(beforePush + 1);
+
+        // Mismatched owner or generation auth pushes must not trigger a read.
+        await act(async () => {
+          mocks.authListeners.forEach(cb => cb({ isAuthenticated: true, dataOwnerId: 'other-account', ownerGeneration: 1 }));
+          mocks.authListeners.forEach(cb => cb({ isAuthenticated: true, dataOwnerId: 'account-a', ownerGeneration: 2 }));
+          mocks.authListeners.forEach(cb => cb({ isAuthenticated: false, dataOwnerId: 'account-a', ownerGeneration: 1 }));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(mocks.getBotGroup).toHaveBeenCalledTimes(beforePush + 1);
+
+        // Same-owner auth recovery refreshes the ready timeline without any group push.
+        mocks.getBotGroup.mockResolvedValue({ ok: true, group: refreshed });
+        await act(async () => {
+          mocks.authListeners.forEach(cb => cb({ isAuthenticated: true, dataOwnerId: 'account-a', ownerGeneration: 1 }));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(mocks.getBotGroup).toHaveBeenCalledTimes(beforePush + 2);
+        expect(screen.getByText('Arrived after auth recovery')).toBeTruthy();
+
+        // Routine auth updates after recovery must not emit redundant reads.
+        await act(async () => {
+          mocks.authListeners.forEach(cb => cb({ isAuthenticated: true, dataOwnerId: 'account-a', ownerGeneration: 1 }));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(mocks.getBotGroup).toHaveBeenCalledTimes(beforePush + 2);
+      } finally {
+        cleanup();
+        vi.useRealTimers();
+      }
+      expect(mocks.authListeners).toEqual([]);
+    },
+  );
 
   // Regression: returning to a group must not replay its consumed creation intent.
   it('does not reopen a created invitation or regenerate its link after leaving and returning', async () => {
