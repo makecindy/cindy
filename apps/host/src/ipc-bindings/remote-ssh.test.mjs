@@ -11,6 +11,7 @@ import Database from 'better-sqlite3';
 import ssh2 from 'ssh2';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
+import { PINNED_CODEX_RELEASE_VERSION } from '@cindy/maker-remote-ssh';
 import { REMOTE_SSH_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/remoteSsh.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { createHostSshRuntime } from '../ssh/runtime.ts';
@@ -20,7 +21,7 @@ import { createInputQueue } from '../agent/input-queue.mjs';
 import { holdError } from '../agent/profile-hold.ts';
 import { createHostRuntimeSession } from '../agent/create-runtime-session.ts';
 import { createHostServer } from '../server.mjs';
-import { createHostIpcLogger, remoteSshIpcBindings } from './remote-ssh.ts';
+import { captureRemoteSshReplyScope, createHostIpcLogger, remoteSshIpcBindings } from './remote-ssh.ts';
 
 const TOKEN = 'synthetic-host-token';
 const INSTANCE = 'fixture-host';
@@ -30,6 +31,8 @@ const OWNER = { dataOwnerId: 'fixture-owner', ownerGeneration: 1, canEnterApp: t
 const HOST_KEY = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
 const CLIENT_KEY = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
 const FIXTURE_PASSPHRASE = 'test-only-private-key-passphrase';
+const sshEntry = name => REMOTE_SSH_IPC.find(entry => entry.channel === `maker:remote-ssh:${name}`);
+const INSTALL_ENTRY = sshEntry('install-agent');
 
 async function profileFingerprint(dir) {
   const files = await fs.readdir(dir, { recursive: true, withFileTypes: true });
@@ -41,7 +44,7 @@ async function profileFingerprint(dir) {
   return records.sort();
 }
 
-async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = false } = {}) {
+async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, afterRoute, ipcDiagnostics = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-pool-'));
   const profileDir = path.join(root, 'profile');
   await fs.mkdir(profileDir);
@@ -91,7 +94,14 @@ async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = fa
       ctx.accept();
     });
     client.on('session', accept => accept().on('exec', (allow, _deny, info) => {
-      if (info.command !== 'fixture-action' && onRemoteExec) return onRemoteExec(allow(), info.command);
+      if (info.command !== 'fixture-action' && onRemoteExec) {
+        if (!beforeRemoteExec) return onRemoteExec(allow(), info.command);
+        void beforeRemoteExec(info.command).then(() => {
+          const channel = allow();
+          if (channel) onRemoteExec(channel, info.command);
+        });
+        return;
+      }
       assert.equal(info.command, 'fixture-action');
       running = allow();
       inCommand.resolve();
@@ -138,6 +148,7 @@ async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = fa
     bindings: remoteSshIpcBindings({ getSshRuntime: () => { runtimeRequests++; return sshRuntime; } }),
     readOwnerStamp: () => owner,
     assertWritable,
+    captureReplyScope: channel => captureRemoteSshReplyScope(channel, () => sshRuntime),
     log: entry => {
       logs.push(entry);
       ipcLog(entry);
@@ -145,7 +156,13 @@ async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = fa
   });
   const server = createHostServer({
     token: TOKEN, instanceId: INSTANCE, probe: () => ({ runtime: { state: 'ready' } }),
-    isOwnerReady: () => true, ipcRoute, platformClient: () => bridge, events: hub,
+    isOwnerReady: () => true,
+    ipcRoute: afterRoute ? { ...ipcRoute, async handle(request) {
+      const reply = await ipcRoute.handle(request);
+      await afterRoute(request.channel, reply);
+      return reply;
+    } } : ipcRoute,
+    platformClient: () => bridge, events: hub,
   });
   let rpc;
   let windowSocket;
@@ -175,13 +192,14 @@ async function fixture(t, { encrypted = false, onRemoteExec, ipcDiagnostics = fa
     releaseHold: queue.releaseDesktopHold,
     switchOwner(id = 'other') { owner = { ...OWNER, dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1 }; },
     get runtimeRequests() { return runtimeRequests; },
-    listCodexModels: (id = 'fixture') => proxy.invoke(REMOTE_SSH_IPC[2], [{ id }]),
+    listCodexModels: (id = 'fixture') => proxy.invoke(sshEntry('list-codex-models'), [{ id }]),
+    installCodex: (id = 'fixture', agentKind = 'codex', document) => proxy.invoke(INSTALL_ENTRY, [{ id, agentKind }], document),
     async pinHost() {
       await fs.mkdir(path.dirname(knownHosts), { recursive: true });
       await fs.writeFile(knownHosts, JSON.stringify({ [pin]: fingerprint }));
     },
-    connect: () => proxy.invoke(REMOTE_SSH_IPC[0], [{ id: 'fixture' }]),
-    disconnect: () => proxy.invoke(REMOTE_SSH_IPC[1], [{ id: 'fixture' }]),
+    connect: () => proxy.invoke(sshEntry('connect'), [{ id: 'fixture' }]),
+    disconnect: () => proxy.invoke(sshEntry('disconnect'), [{ id: 'fixture' }]),
     async attachWindow(answer, { registered = true, replyScope = value => value, supportsConfirmation = true } = {}) {
       const registrationId = 'fixture-desktop-registration';
       if (registered) {
@@ -758,7 +776,7 @@ test('SSH catalog diagnostics leave the profile unchanged while connect remains 
   await f.connect();
   const logPath = path.join(f.profileDir, 'ipc-diagnostics.log');
   const before = await fs.readFile(logPath, 'utf8');
-  assert.equal(before, REMOTE_SSH_IPC[0].channel + '\n');
+  assert.equal(before, sshEntry('connect').channel + '\n');
   await f.listCodexModels();
   remote.setState('daemon-down');
   await assert.rejects(f.listCodexModels(), /REMOTE_CODEX_DAEMON_UNAVAILABLE/);
@@ -837,4 +855,214 @@ test('late SSH model pages after A→B→A are rejected on the production HTTP r
   await rejected;
   assert.ok(f.logs.some(event => event.outcome === 'owner_scope_changed'));
   assert.equal(remote.calls.filter(call => call.method === 'model/list').length, 1);
+});
+
+// Explicit install shares the real Host HTTP/SSH path. The remote fixture
+// receives the actual streamed script and returns controlled receipts.
+function remoteInstaller(state = 'missing') {
+  const calls = [];
+  let onProbe;
+  let onInstall;
+  return {
+    calls,
+    get installs() { return calls.filter(call => call.phase === 'install'); },
+    pauseProbe(action) { onProbe = action; },
+    afterInstall(action) { onInstall = action; },
+    exec(channel, command) {
+      const chunks = [];
+      channel.on('data', chunk => chunks.push(chunk));
+      channel.on('end', () => {
+        const input = Buffer.concat(chunks).toString();
+        if (!input) return;
+        const phase = command.split(' ').length === 8 ? 'probe' : 'install';
+        calls.push({ phase, command, input });
+        void (async () => {
+          if (phase === 'probe') {
+            await onProbe?.();
+            switch (state) {
+              case 'ready': channel.exit(0); return channel.end(`READY ${PINNED_CODEX_RELEASE_VERSION}\n`);
+              case 'incompatible': channel.exit(11); return channel.end('CODEX_INSTALL_INCOMPATIBLE\n');
+              case 'missing': channel.exit(0); return channel.end('NOT_INSTALLED\n');
+              default: channel.exit(0); return channel.end('unexpected output\n');
+            }
+          }
+          if (onInstall && await onInstall(channel)) return;
+          channel.exit(0);
+          return channel.end(`INSTALL_DIR /synthetic/private/path\nINSTALL_LOG fixture-secret\nREADY codex-cli ${PINNED_CODEX_RELEASE_VERSION}\n`);
+        })().catch(error => channel.destroy(error));
+      });
+    },
+  };
+}
+
+/*
+ * Test value: a single explicit IPC action through the production proxy,
+ * HTTP router, SSH family and window confirmation. Minimal inputs are
+ * duplicate requests, a paused reply or exec acknowledgement, and a lost
+ * receipt. The remote endpoint is a loopback ssh2 server, with no downloader.
+ */
+test('Host explicit Codex install merges two requests and returns only display data', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  const prompts = [];
+  await f.attachWindow(request => { prompts.push(request.method); return true; });
+  const dispatched = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  remote.afterInstall(async () => { dispatched.resolve(); await release.promise; });
+  const first = f.installCodex();
+  await dispatched.promise;
+  const borrowed = Promise.withResolvers();
+  const connect = f.pool.connectForInstall;
+  t.mock.method(f.pool, 'connectForInstall', async (...args) => {
+    const host = await connect(...args);
+    borrowed.resolve();
+    return host;
+  });
+  const second = f.installCodex();
+  await borrowed.promise;
+  release.resolve();
+  const [a, b] = await Promise.all([first, second]);
+  assert.deepEqual(a, b);
+  assert.deepEqual(a, { ok: true, result: { agentKind: 'codex', installed: true, ready: true,
+    installedVersion: PINNED_CODEX_RELEASE_VERSION, nodeReady: false, nodeVersion: null,
+    installDir: '', binaryPath: null, error: null } });
+  assert.deepEqual(remote.calls.map(call => call.phase), ['probe', 'install']);
+  assert.deepEqual(prompts, ['ssh.hostKey']);
+  assert.deepEqual(JSON.parse(await fs.readFile(f.knownHosts, 'utf8')), { [f.pin]: f.fingerprint });
+  assert.match(remote.installs[0].command, /'0' '1'$/);
+  assert.ok(remote.installs[0].input.includes('COPY_CODEX_LOGIN'));
+});
+
+for (const state of ['ready', 'incompatible', 'ambiguous']) {
+  test(`Host explicit Codex install only acts on a confirmed missing installation (${state})`, { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller(state);
+    const f = await fixture(t, { onRemoteExec: remote.exec });
+    await f.pinHost();
+    if (state === 'ready') {
+      assert.equal((await f.installCodex()).result.installedVersion, PINNED_CODEX_RELEASE_VERSION);
+    } else {
+      await assert.rejects(f.installCodex(), { code: state === 'incompatible' ? 'REMOTE_CODEX_INCOMPATIBLE' : 'SSH_INSTALL_FAILED' });
+    }
+    assert.deepEqual(remote.calls.map(call => call.phase), ['probe']);
+  });
+}
+
+test('Host explicit Codex install requires the Codex branch and makes no writes or dial in hold', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec, ipcDiagnostics: true });
+  const before = await profileFingerprint(f.profileDir);
+  await assert.rejects(f.installCodex('fixture', 'claude-code'), { code: 'INVALID_PARAMS' });
+  f.hold();
+  await assert.rejects(f.installCodex(), { code: 'PRECONDITION_FAILED' });
+  assert.equal(f.runtimeRequests, 0);
+  assert.equal(f.connects.length, 0);
+  assert.equal(remote.calls.length, 0);
+  assert.deepEqual(await profileFingerprint(f.profileDir), before);
+});
+
+test('Host explicit Codex install never sends a command after declining the native fingerprint', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  const requests = [];
+  await f.attachWindow(request => { requests.push(request.method); return false; });
+  await assert.rejects(f.installCodex(), { code: 'SSH_HOST_UNVERIFIED' });
+  assert.deepEqual(requests, ['ssh.hostKey']);
+  assert.equal(remote.calls.length, 0);
+  await assert.rejects(fs.access(f.knownHosts), { code: 'ENOENT' });
+});
+
+for (const boundary of ['owner A→B→A', 'hold generation', 'target changed']) {
+  test(`Host explicit Codex install sends no script after ${boundary} while the SSH acknowledgement is pending`, { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller();
+    const received = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    t.after(() => release.resolve());
+    const f = await fixture(t, {
+      onRemoteExec: remote.exec,
+      async beforeRemoteExec(command) {
+        if (!command.endsWith("'0' '1'")) return;
+        received.resolve();
+        await release.promise;
+      },
+    });
+    await f.pinHost();
+    const outcome = f.installCodex().then(() => 'unexpected success', error => error.code);
+    await received.promise;
+    if (boundary === 'owner A→B→A') {
+      f.switchOwner();
+      f.switchOwner(OWNER.dataOwnerId);
+    } else if (boundary === 'hold generation') {
+      f.hold();
+      f.releaseHold();
+    } else {
+      await fs.writeFile(f.config, (await fs.readFile(f.config, 'utf8')).replace('User fixture', 'User changed'));
+    }
+    release.resolve();
+    const code = await outcome;
+    assert.equal(remote.installs.length, 0);
+    assert.equal(code, boundary === 'owner A→B→A' ? 'OWNER_CHANGED' : 'PRECONDITION_FAILED');
+    if (boundary === 'owner A→B→A') assert.ok(f.logs.some(event => event.outcome === 'owner_scope_changed'));
+  });
+}
+
+test('Host explicit Codex install never replays a dispatched script after losing the exit receipt', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  remote.afterInstall(channel => { channel.close(); return true; });
+  await assert.rejects(f.installCodex(), { code: 'RESULT_UNKNOWN' });
+  assert.deepEqual(remote.calls.map(call => call.phase), ['probe', 'install']);
+});
+
+test('Host explicit Codex install cancels before sending a script when the document closes', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const received = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const routed = Promise.withResolvers();
+  t.after(() => release.resolve());
+  const f = await fixture(t, {
+    onRemoteExec: remote.exec,
+    async beforeRemoteExec(command) {
+      if (!command.endsWith("'0' '1'")) return;
+      received.resolve();
+      await release.promise;
+    },
+    afterRoute(channel, reply) {
+      if (channel === INSTALL_ENTRY.channel) routed.resolve(reply);
+    },
+  });
+  await f.pinHost();
+  const document = new AbortController();
+  const rejected = assert.rejects(f.installCodex('fixture', 'codex', { id: 'fixture-doc', signal: document.signal }),
+    { code: 'RESULT_UNKNOWN' });
+  await received.promise;
+  document.abort();
+  await rejected;
+  assert.equal((await routed.promise).status, 499);
+  release.resolve();
+  assert.equal(remote.installs.length, 0);
+});
+
+test('Host explicit Codex install drops a late success at the HTTP reply boundary', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const received = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  const f = await fixture(t, {
+    onRemoteExec: remote.exec,
+    async afterRoute(channel, reply) {
+      if (channel !== INSTALL_ENTRY.channel) return;
+      received.resolve(reply.body);
+      await release.promise;
+    },
+  });
+  await f.pinHost();
+  const rejected = assert.rejects(f.installCodex(), { code: 'OWNER_CHANGED' });
+  assert.equal((await received.promise).ok, true);
+  f.hold();
+  f.releaseHold();
+  release.resolve();
+  await rejected;
+  assert.equal(remote.installs.length, 1);
 });

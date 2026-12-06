@@ -313,7 +313,7 @@ import {
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostSshRuntime } from './ssh/runtime.js';
-import { createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
+import { captureRemoteSshReplyScope, createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
 import { createSnapshotProcess } from './snapshot-process.mjs';
 import { configureGhostSnapshotProcess, stopGuardedGhostSnapshotWrites } from '../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -2937,7 +2937,8 @@ const hostAssemblyContext = createHostAssemblyContext({ profileDir, runtime, eve
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
   silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
-  captureReplyScope: channel => captureBuiltinApiKeyReplyScope(channel, taskWriteAdmission.profileHoldGeneration),
+  captureReplyScope: channel => captureBuiltinApiKeyReplyScope(channel, taskWriteAdmission.profileHoldGeneration)
+    ?? captureRemoteSshReplyScope(channel, () => hostSsh),
   bindings: createHostIpcBindings({
     getBuiltinApiKeyPresence: () => providerConfig?.hasBuiltinApiKey,
     builtinApiKeyWrites: {

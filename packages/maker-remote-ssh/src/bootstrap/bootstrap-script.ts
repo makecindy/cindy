@@ -179,6 +179,21 @@ export const VERIFY_CODEX_LAYOUT_SH = String.raw`verify_codex_layout() {
 }
 `;
 
+// Existing packages, including broken links and incomplete layouts, require a
+// separate upgrade. The probe and the create-only installer use the same check.
+export const CHECK_EXISTING_CODEX_SH = String.raw`if [ -e "$SENTINEL" ] || [ -L "$SENTINEL" ] ||
+   [ -e "$CODEX_HOME_DIR/packages/standalone" ] || [ -L "$CODEX_HOME_DIR/packages/standalone" ]; then
+  if [ -f "$SENTINEL" ] && [ -x "$BIN_PATH" ] && verify_codex_layout; then
+    V="$("$BIN_PATH" --version 2>/dev/null | head -1 || true)"
+    if [ "${'$'}{V##* }" = "$CODEX_RELEASE" ]; then
+      emit "READY $CODEX_RELEASE"
+      exit 0
+    fi
+  fi
+  emit "CODEX_INSTALL_INCOMPATIBLE"
+  exit 11
+fi`;
+
 /**
  * Bash script. Args:
  *   $1 = agentKind (claude-code | codex)
@@ -187,6 +202,8 @@ export const VERIFY_CODEX_LAYOUT_SH = String.raw`verify_codex_layout() {
  *   $4 = node dist base URL (NODE_DIST_BASE_URL_DEFAULT)
  *   $5 = codex release version (tools/codex-package/latest.json pin; codex only)
  *   $6 = Claude Code version (tools/claude/latest.json pin; claude-code only)
+ *   $7 = copy existing Codex login (default 1)
+ *   $8 = require a missing managed Codex installation (default 0)
  *
  * The version + URL are passed as args (not hardcoded) so a host-side
  * config knob can later override them without changing this file.
@@ -201,6 +218,8 @@ NODE_VER="${'$'}{3:-22.13.0}"
 NODE_BASE_URL="${'$'}{4:-https://nodejs.org/dist}"
 CODEX_RELEASE="${'$'}{5:-}"
 CLAUDE_RELEASE="${'$'}{6:-}"
+COPY_CODEX_LOGIN="${'$'}{7:-1}"
+MISSING_CODEX_ONLY="${'$'}{8:-0}"
 
 emit() { printf '%s\n' "$*"; }
 
@@ -242,7 +261,21 @@ if [ "$AGENT_KIND" = "codex" ]; then
 else
   BIN_PATH="$INSTALL_DIR/node_modules/.bin/$BIN_NAME"
 fi
-mkdir -p "$INSTALL_DIR"
+${VERIFY_CODEX_LAYOUT_SH}
+if [ "$AGENT_KIND" = "codex" ] && [ "$MISSING_CODEX_ONLY" = "1" ]; then
+  ${CHECK_EXISTING_CODEX_SH}
+  mkdir -p "$INSTALL_DIR" || { emit "ERROR cannot prepare install directory"; exit 4; }
+  INSTALL_LOCK="$INSTALL_DIR/.codex-install-lock"
+  if ! mkdir "$INSTALL_LOCK" 2>/dev/null; then
+    emit "CODEX_INSTALL_BUSY"
+    exit 12
+  fi
+  trap 'rmdir "$INSTALL_LOCK" 2>/dev/null || true' EXIT
+  # Another installer may have completed while this caller acquired the lock.
+  ${CHECK_EXISTING_CODEX_SH}
+else
+  mkdir -p "$INSTALL_DIR"
+fi
 emit "INSTALL_DIR $INSTALL_DIR"
 
 # ── ensure bundled Node ────────────────────────────────────────────────────
@@ -344,7 +377,6 @@ ensure_node() {
 # chmod +x real target 兜底 — npm 装 native binary 偶尔丢 +x mode。
 # 失败时把 stderr + ls / file / head 几行 emit 到 INSTALL_LOG (silent install
 # pipeline 透传到 desktop main log), 不用 ssh 进远端调试。
-${VERIFY_CODEX_LAYOUT_SH}
 verify_binary() {
   if [ ! -L "$BIN_PATH" ] && [ ! -x "$BIN_PATH" ] && [ ! -f "$BIN_PATH" ]; then return 1; fi
   if [ "$AGENT_KIND" = "codex" ] && ! verify_codex_layout; then
@@ -507,7 +539,7 @@ elif [ "$AGENT_KIND" = "codex" ]; then
   # One-time auth mirror: if user already has ~/.codex/auth.json, copy it
   # into our isolated CODEX_HOME (cp -n = never clobber). We never touch
   # user's ~/.codex/. Subsequent re-installs skip (file exists).
-  if [ -f "$HOME/.codex/auth.json" ] && [ ! -f "$CODEX_HOME_DIR/auth.json" ]; then
+  if [ "$COPY_CODEX_LOGIN" = "1" ] && [ -f "$HOME/.codex/auth.json" ] && [ ! -f "$CODEX_HOME_DIR/auth.json" ]; then
     cp -n "$HOME/.codex/auth.json" "$CODEX_HOME_DIR/auth.json" 2>/dev/null \
       && emit "INSTALL_LOG mirrored existing $HOME/.codex/auth.json -> $CODEX_HOME_DIR/auth.json"
   fi
