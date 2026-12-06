@@ -621,7 +621,7 @@ export function PluginEngineUsageChip({
   );
 
   return (
-    <div ref={chipRef} className={cn('inline-flex items-center gap-3', collapsed ? 'h-5 shrink-0' : 'min-h-7 min-w-0 max-w-full')}>
+    <div ref={chipRef} className={cn('inline-flex items-center gap-3', collapsed ? 'h-5 min-w-0 max-w-full' : 'min-h-7 min-w-0 max-w-full')}>
       <Popover
         open={popoverOpen}
         onOpenChange={(open) => {

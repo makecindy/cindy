@@ -529,6 +529,25 @@ it('Claude 收起态保持紧凑行高', () => {
   expect(rowClasses).not.toContain('min-h-7');
 });
 
+// #14774 Codex follow-up / unit: in the real session footer the collapsed chip
+// shares one shrinkable flex row with the context ring; a shrink-0 row keeps its
+// content width and pushes the sibling control out of the viewport instead of
+// ellipsizing its own summary. jsdom computes no flex layout, so the observable
+// contract is the row's class set: it must yield width (min-w-0), never lock it.
+it('收起态额度行让出宽度给同行控件', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 20 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  const rowClasses = trigger.parentElement?.className.split(/\s+/) ?? [];
+  expect(rowClasses).toContain('min-w-0');
+  expect(rowClasses).not.toContain('shrink-0');
+});
+
 // Unit regression #15000: a collapsed chip must stay keyboard-reachable. Moving
 // focus into the card on focus leaves Enter/Space with no way to persist the
 // expansion, because the collapsed trigger is the only control that expands it.

@@ -570,6 +570,37 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(trigger.textContent).not.toContain('重置中');
   });
 
+  // #14774 Codex follow-up / unit: the plugin chip shares the footer flex row with
+  // the context ring; a collapsed shrink-0 row keeps its content width and pushes
+  // the sibling out of the viewport instead of ellipsizing its own summary. jsdom
+  // computes no flex layout, so the observable contract is the row's class set.
+  it('收起态额度行让出宽度给同行控件', async () => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    vi.useFakeTimers();
+    const now = new Date('2026-11-27T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('parity-chip-collapsed-yield');
+    const snapshot = {
+      updatedAt: now,
+      windows: [
+        { label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => snapshot) } });
+    const i18n = await makeI18n('zh-CN');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip engineKey="agy-parity-collapsed-yield:agy" name="Antigravity"
+          deviceId={null} modelId="gemini-4-neon" running={false} />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    const rowClasses = trigger.parentElement?.className.split(/\s+/) ?? [];
+    expect(rowClasses).toContain('min-w-0');
+    expect(rowClasses).not.toContain('shrink-0');
+  });
+
   // #14774 复审 / unit: 展开态 trigger 必须接受同一 flex 行的剩余宽度并让额度分段换行，
   // 否则多窗口 + 窄输入框（或长语言）时行溢出到上下文指示器或视口外。
   // 最小失败输入：展开偏好 + 两个额度窗口 + 同行带折叠按钮的窄容器。
