@@ -2472,15 +2472,16 @@ export function MainLayout() {
                   // mac:远程桌面入口落在顶栏右端,紧挨窗口右上角的右栏开关(右栏展开时
                   // 仍在聊天区顶栏右端)。Windows 走下方内容区 chip 栈。
                   trailing={
-                    pluginTitlebarEntries.length > 0 ||
+                    (!isSettingsRoute && pluginTitlebarEntries.length > 0) ||
                     (isMac && remoteDesktopDeviceId) ||
                     (!isSettingsRoute && isSidebarCollapsed) ? (
                       <>
-                        {pluginTitlebarEntries.length > 0 && (
+                        {!isSettingsRoute && pluginTitlebarEntries.length > 0 && (
                           <PluginUiSlotControls
                             entries={pluginTitlebarEntries}
                             sessionId={taskRightSidebarSessionId}
                             appearance="titlebar"
+                            className={rightSidebarAvailable ? 'mr-1' : 'mr-2'}
                           />
                         )}
                         {!isSettingsRoute && isSidebarCollapsed && (

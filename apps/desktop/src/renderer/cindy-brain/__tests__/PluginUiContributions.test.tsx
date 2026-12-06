@@ -727,6 +727,47 @@ it('runs an approved titlebar action and restores the original chrome after revo
   expect(screen.getByText('Original chrome')).toBeTruthy();
 });
 
+it('hides task-scoped titlebar buttons without a session and renders document icons at 15px', () => {
+  const Chrome = ({ sessionId }: { sessionId: string | null }) => {
+    const entries = readPluginUiEntries('window.titlebar');
+    return <header>{entries.length > 0 && <PluginUiSlotControls entries={entries} sessionId={sessionId} appearance="titlebar" />}</header>;
+  };
+  installed.ghosts = [{
+    enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+    manifest: {
+      schemaVersion: 3, id: 'editor', name: 'Editor', kind: 'chip', entry: 'main.js', version: '1', tools: [],
+      mcpApps: {
+        ui: { resources: [{ uri: 'ui://editor/v1', file: 'ui.html' }], tools: {} },
+        host: {
+          views: [
+            { id: 'doc', title: 'Edit Doc', resourceUri: 'ui://editor/v1', scope: 'task' },
+            { id: 'hub', title: 'Doc Hub', resourceUri: 'ui://editor/v1', scope: 'global' },
+          ],
+          contributions: [
+            { id: 'task-edit', title: 'Edit Doc', position: 'window.titlebar', view: 'doc', icon: 'file-pen-line' },
+            { id: 'global-hub', title: 'Doc Hub', position: 'window.titlebar', view: 'hub', icon: 'square-pen' },
+          ],
+        },
+      },
+    },
+  }];
+
+  const view = render(<PluginUiProvider><Chrome sessionId={null} /></PluginUiProvider>);
+  expect(screen.queryByRole('button', { name: 'Edit Doc · Editor' })).toBeNull();
+  const hubBtn = screen.getByRole('button', { name: 'Doc Hub · Editor' });
+  const hubSvg = hubBtn.querySelector('svg');
+  expect(hubSvg?.getAttribute('width')).toBe('15');
+  expect(hubSvg?.getAttribute('height')).toBe('15');
+  expect(hubSvg?.classList.contains('lucide-square-pen')).toBe(true);
+
+  view.rerender(<PluginUiProvider><Chrome sessionId="task-1" /></PluginUiProvider>);
+  const taskBtn = screen.getByRole('button', { name: 'Edit Doc · Editor' });
+  const taskSvg = taskBtn.querySelector('svg');
+  expect(taskSvg?.getAttribute('width')).toBe('15');
+  expect(taskSvg?.getAttribute('height')).toBe('15');
+  expect(taskSvg?.classList.contains('lucide-file-pen-line')).toBe(true);
+});
+
 it('mounts the window host only for enabled and approved host declarations', () => {
   const view = render(<PluginUiProvider host={<span>Window host</span>}>Chat</PluginUiProvider>);
   expect(screen.queryByText('Window host')).toBeNull();
