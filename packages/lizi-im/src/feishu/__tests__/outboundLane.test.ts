@@ -415,6 +415,35 @@ describe('feishu outbound lane routing', () => {
     }));
   });
 
+  // #14337 (unit): expansion fills the middle continuation; measure the entire
+  // SDK body and reconstruct the answer so failed or truncated sends are visible.
+  it.each(['create', 'reply'])('fits expanded final cards in the routed %s body', async route => {
+    const id = 'ou_' + 'a'.repeat(32);
+    const chat = 'oc_' + 'c'.repeat(32);
+    const lane = route === 'create' ? 'g/' + chat : 'g/' + chat + '/omt_test';
+    if (route === 'reply') {
+      outbound.pushReplyAnchor(lane, 'om_opener');
+      outbound.pushPatchableOpener(lane, 'om_opener', 'om_trigger');
+      expect(outbound.claimPatchableOpener(lane)).toBe('om_opener');
+      expect(outbound.rearmAnchorToTrigger(lane, 'om_opener')).toBe(true);
+    }
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: id, name: 'A' }], has_more: false } });
+    const handle = await start(lane);
+    await handle.finalize(' @A'.repeat(1500));
+    const sdk = route === 'create' ? larkMocks.create : larkMocks.reply;
+    const continuations = sdk.mock.calls.slice(1).map(([request]) => request.data as { content: string });
+    expect(continuations.length).toBeGreaterThanOrEqual(2);
+    for (const body of continuations) {
+      expect(body).toMatchObject(route === 'create' ? { receive_id: chat } : { reply_in_thread: true });
+    }
+    const bodies = [larkMocks.patch.mock.lastCall![0].data, ...continuations];
+    const text = bodies.map(body => {
+      expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThanOrEqual(FEISHU_CARD_REQUEST_MAX_BYTES);
+      return JSON.parse(body.content).body.elements[0].content;
+    }).join('');
+    expect(text.trim()).toBe((' <at id="' + id + '"></at>').repeat(1500).trim());
+  });
+
   // #14337: real finalizer + synthetic member at the serialized 30 KB cut.
   it('keeps a generated mention whole when splitting a long single-line final card', async () => {
     const envelope = buildReplyCardV2({ text: 'x', imageMap: null, partNote: messages.streaming.partNote(98, 99) });
