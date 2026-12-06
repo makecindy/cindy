@@ -139,10 +139,18 @@ function quotedMailboxSpans(text: string, domain: RegExp) {
   return spans;
 }
 
-// Match quoted addresses in visible Markdown text and translate their bounds
+// A URI protects its whole non-whitespace target, including any apparent names.
+function addressSpans(text: string, domain: RegExp) {
+  const spans = quotedMailboxSpans(text, domain);
+  const uri = /(?:(?<![a-z\d+.\-])[a-z][a-z\d+.\-]*:|\/\/(?=[^\s/<>])|www\.)[^\s<>]+/giu;
+  for (const match of text.matchAll(uri)) spans.push({ start: match.index, end: match.index + match[0].length });
+  return spans;
+}
+
+// Match addresses in visible Markdown text and translate their bounds
 // back to the original source. An opaque gap ends the run; adjacent emphasis
 // and link delimiters can be skipped without joining unrelated blocks.
-function renderedMailboxSpans(
+function renderedAddressSpans(
   text: string, syntax: NonNullable<ReturnType<typeof markdownSyntax>>, escapes: MarkdownEscapes, domain: RegExp,
 ) {
   let visible = '';
@@ -163,7 +171,7 @@ function renderedMailboxSpans(
     }
     previousEnd = end;
   }
-  return quotedMailboxSpans(visible, domain).map(({ start, end }) => {
+  return addressSpans(visible, domain).map(({ start, end }) => {
     const last = offsets[end - 1];
     return { start: offsets[start], end: escapes.get(last)?.end ?? last + 1 };
   });
@@ -202,12 +210,15 @@ function mentionCandidates(text: string, format: 'text' | 'markdown', escapes?: 
   const blocks = parsed?.protectedSpans ?? [];
   const paragraphs = parsed?.paragraphs ?? [];
   const domain = /(?:\[[^\[\]\\\r\n]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)/uy;
-  const mailboxes = quotedMailboxSpans(text, domain);
-  if (syntax && escapes && (text.includes('"') || [...escapes.values()].some(escape => escape.value === '"'))) {
-    for (const span of renderedMailboxSpans(text, syntax, escapes, domain)) mailboxes.push(span);
-    mailboxes.sort((a, b) => a.start - b.start);
+  const addresses = syntax && escapes
+    ? renderedAddressSpans(text, syntax, escapes, domain)
+    : addressSpans(text, domain);
+  // Preserve literal quoted mailboxes even when Markdown consumes a backslash.
+  if (syntax && escapes) {
+    for (const span of quotedMailboxSpans(text, domain)) addresses.push(span);
   }
-  let mailboxIndex = 0;
+  addresses.sort((a, b) => a.start - b.start);
+  let addressIndex = 0;
   const cells = syntax?.cells ?? [];
   const textSpans = syntax?.textSpans ?? [];
   const hiddenBefore = new Map<number, number>();
@@ -218,21 +229,19 @@ function mentionCandidates(text: string, format: 'text' | 'markdown', escapes?: 
   let tagEnds: Map<number, number> | undefined;
   const lastTagEnd = text.lastIndexOf('>');
   const lineEnd = /[ \t]*\r?\n/y;
-  const tokens = /(`{3,}|~{3,})|<at\b|(?:(?<![a-z\d+.\-])[a-z][a-z\d+.\-]*:|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(\*{1,3}|_{1,3})?@(?=\S)/gimu;
+  const tokens = /(`{3,}|~{3,})|<at\b|\]\(|(\*{1,3}|_{1,3})?@(?=\S)/gimu;
   const boundary = /^$|[\s([{（【,，。！？、：;；>|]/u;
   const candidates: Array<{ start: number; limit: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
-    while (mailboxIndex < mailboxes.length && mailboxes[mailboxIndex].end <= match.index) mailboxIndex++;
-    const mailbox = mailboxes[mailboxIndex];
-    if (mailbox && mailbox.start <= match.index) {
-      tokens.lastIndex = mailbox.end;
+    while (addressIndex < addresses.length && addresses[addressIndex].end <= match.index) addressIndex++;
+    const address = addresses[addressIndex];
+    if (address && address.start <= match.index) {
+      tokens.lastIndex = address.end;
       continue;
     }
     while (cells.length && cells[cells.length - 1].end <= match.index) cells.pop();
     const cell = cells.at(-1);
-    // A bare URL in one cell ends at its delimiter, even without whitespace.
-    if (cell && cell.start <= match.index) tokens.lastIndex = Math.min(tokens.lastIndex, cell.end);
     while (blocks.length && blocks[blocks.length - 1].end <= match.index) blocks.pop();
     const block = blocks.at(-1);
     if (block && block.start <= match.index) {
