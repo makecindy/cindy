@@ -25,17 +25,19 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
     mdastExtensions: table ? [gfmTableFromMarkdown()] : [],
   }).children.slice();
   // micromark discards a leading BOM before assigning offsets.
-  const offset = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const bomLength = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const startOf = (node: (typeof pending)[number]) => bomLength + node.position!.start.offset!;
+  const endOf = (node: (typeof pending)[number]) => bomLength + node.position!.end.offset!;
   // Visit right-to-left so the next source range is at the end of the stack.
   while (pending.length) {
     const node = pending.pop()!;
-    const start = node.position!.start.offset!;
-    const end = node.position!.end.offset!;
+    const start = startOf(node);
+    const end = endOf(node);
     if (plain) {
       // Plain sends keep Markdown punctuation visible but share its block and
       // inline code boundaries. Keep paragraphs for the legacy inline fence below.
-      if (node.type === 'code' || node.type === 'inlineCode') protectedSpans.push({ start: start + offset, end: end + offset });
-      if (node.type === 'paragraph') paragraphs.push({ start: start + offset, end: end + offset });
+      if (node.type === 'code' || node.type === 'inlineCode') protectedSpans.push({ start, end });
+      if (node.type === 'paragraph') paragraphs.push({ start, end });
       if ('children' in node) {
         for (const child of node.children) pending.push(child);
       }
@@ -59,18 +61,18 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
       continue;
     }
     if ('children' in node) {
+      const first = node.children[0];
+      const last = node.children.at(-1);
       if (node.type === 'strong' || node.type === 'emphasis') {
-        const first = node.children[0];
-        const last = node.children.at(-1);
         if (first && last) {
-          hiddenMarkdown.set(start, first.position!.start.offset!);
-          hiddenMarkdown.set(last.position!.end.offset!, end);
+          hiddenMarkdown.set(start, startOf(first));
+          hiddenMarkdown.set(endOf(last), end);
         }
       } else if (node.type === 'link' || node.type === 'linkReference') {
         // Keep the visible label eligible, and the whole destination (including
         // balanced parentheses, title or reference identifier) byte-for-byte.
-        const labelStart = node.children[0]?.position?.start.offset ?? end;
-        const labelEnd = node.children.at(-1)?.position?.end.offset ?? start;
+        const labelStart = first ? startOf(first) : end;
+        const labelEnd = last ? endOf(last) : start;
         hiddenMarkdown.set(start, labelStart);
         hiddenMarkdown.set(labelEnd, end);
         // A collapsed or shortcut reference uses its visible label as its key.
@@ -80,7 +82,7 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
         }
         protectedSpans.push({ start: labelEnd, end });
       } else if (node.type === 'tableCell') {
-        const contentStart = node.children[0]?.position?.start.offset;
+        const contentStart = first ? startOf(first) : undefined;
         cells.push({ start, end, contentStart });
       }
       for (const child of node.children) pending.push(child);

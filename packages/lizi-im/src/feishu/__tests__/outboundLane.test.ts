@@ -221,6 +221,22 @@ describe('feishu outbound lane routing', () => {
     expect(JSON.parse(payload.content).body.elements[0].content).toBe(linked + ' / <at id="ou_short"></at>');
   });
 
+  // #14337: AST positions omit a leading BOM, but SDK replacement ranges use the original text.
+  it.each(['reply', 'finalize'])('matches original Markdown positions after a BOM on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_short', name: 'Alex' }, { member_id: 'ou_long', name: 'Alexander' },
+    ], has_more: false } });
+    const prefix = '\uFEFF@Alexa**nder** / @Alex[ander](https://example.test)';
+    const input = prefix + ' / `@Alex` / **@Alex** / @Alexander';
+    if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const data = sdk.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(data.content).body.elements[0].content).toBe(
+      prefix + ' / @Alex / **<at id="ou_short"></at>** / <at id="ou_long"></at>',
+    );
+  });
+
   // #14337 (unit): card rendering removes inline backticks. Inspect the SDK
   // body so a name continued by code cannot silently notify the shorter alias.
   it.each(['reply', 'finalize'])('checks inline code at the visible mention boundary on %s', async route => {
