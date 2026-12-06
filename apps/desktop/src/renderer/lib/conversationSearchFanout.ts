@@ -336,7 +336,14 @@ export function searchCachedSessionsByTitle(
       return;
     }
     if (activityCutoff !== null && sessionActivityMs(session) < activityCutoff) return;
-    const title = conversationSearchTitle(session.title, request.unnamedLabel);
+    const builtinFollowUpRoutine = session.companion?.role === 'routine'
+      && session.companion.routineId?.startsWith('builtin-follow-up-') === true;
+    const title = conversationSearchTitle(
+      session.title,
+      request.unnamedLabel,
+      request.builtinFollowUpLabel,
+      builtinFollowUpRoutine,
+    );
     const match = fuzzyMatch(title, query);
     if (!match) return;
     titleMatches.push({
@@ -490,6 +497,8 @@ export function sessionToSearchSummary(session: Session): ConversationSearchSess
   return {
     id: session.id,
     title: session.title,
+    builtinFollowUpRoutine: session.companion?.role === 'routine'
+      && session.companion.routineId?.startsWith('builtin-follow-up-') === true,
     workingDir: session.workingDir,
     projectDir: session.projectDir,
     workspaceKind: session.workspaceKind,

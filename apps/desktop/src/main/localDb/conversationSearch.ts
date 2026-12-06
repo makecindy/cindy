@@ -14,6 +14,10 @@ import type {
   ConversationSearchStatusFilter,
 } from '../../shared/conversationSearch.js';
 import { conversationSearchTitle } from '../../shared/conversationSearch.js';
+import {
+  BUILTIN_FOLLOW_UP_ROUTINE_DEFAULT_TITLE,
+  BUILTIN_FOLLOW_UP_ROUTINE_PREFIX,
+} from '../../shared/botAutonomy.js';
 import type { SessionSource } from '../../shared/sessionSource.js';
 import { normalizeWorkingDirForComparison, normalizeWorkingDirForGrouping } from '../../shared/workingDir.js';
 import { getDbClient } from './client/current.js';
@@ -57,6 +61,7 @@ type SessionRow = Pick<typeof sessions.$inferSelect,
   companionName: string | null;
   companionStatus: string | null;
   companionRole: typeof botSessionLinks.$inferSelect.role | null;
+  companionRouteKey: string | null;
 };
 
 export interface ConversationSearchHostScope {
@@ -137,7 +142,14 @@ export async function searchConversations(
       // 文案,拿原始哨兵匹配会两头错位 —— 搜可见文案一条都搜不到,搜 "New Maker" 反而
       // 命中一堆不显示这个词的行,高亮下标也会落在别的字上(PR #1031 review P1)。
       // renderer 渲染时调同一个 conversationSearchTitle,两端逐字一致。
-      let match = fuzzyTitleMatch(conversationSearchTitle(row.title, request.unnamedLabel), query);
+      const builtinFollowUpRoutine = row.companionRole === 'routine'
+        && row.companionRouteKey?.startsWith(`routine:${BUILTIN_FOLLOW_UP_ROUTINE_PREFIX}`) === true;
+      let match = fuzzyTitleMatch(conversationSearchTitle(
+        row.title,
+        request.unnamedLabel,
+        request.builtinFollowUpLabel,
+        builtinFollowUpRoutine && row.title === BUILTIN_FOLLOW_UP_ROUTINE_DEFAULT_TITLE,
+      ), query);
       if (!match && row.workspaceKind === 'project' && !row.remoteHostId && row.workingDir
         && aliasesByPath.get(normalizeProjectOrderPath(row.projectDir ?? row.workingDir))?.includes(query.toLowerCase())) {
         // Alias-only hits have no highlight positions in the task's title.
@@ -384,6 +396,7 @@ async function listSearchableSessions(
       companionName: botProfiles.displayName,
       companionStatus: botProfiles.status,
       companionRole: botSessionLinks.role,
+      companionRouteKey: botSessionLinks.routeKey,
     })
     .from(sessions)
     .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
@@ -448,6 +461,8 @@ function sessionSummaryFromRow(
   return {
     id: row.id,
     title: row.title,
+    builtinFollowUpRoutine: row.companionRole === 'routine'
+      && row.companionRouteKey?.startsWith(`routine:${BUILTIN_FOLLOW_UP_ROUTINE_PREFIX}`) === true,
     workingDir: row.workingDir,
     projectDir: row.projectDir,
     workspaceKind: row.workspaceKind,

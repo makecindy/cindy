@@ -2,6 +2,10 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { Schedule } from '@cindy/maker-scheduler';
 import type { FailedScheduleRunSnapshot } from '../../scheduler/lib/failedScheduleDismissal';
 import { getSessionDisplayTitle } from './sessionDisplayTitle';
+import {
+  BUILTIN_FOLLOW_UP_ROUTINE_DEFAULT_TITLE,
+  BUILTIN_FOLLOW_UP_ROUTINE_PREFIX,
+} from '../../../../shared/botAutonomy';
 
 import {
   getAutomationSessionDisplayTitle,
@@ -77,7 +81,12 @@ export function getAutomationSidebarGroupDisplayTitle(
   unnamedLabel: string,
   translate?: (key: string) => string,
 ): string {
-  if (!group.teammateRoutine || !translate) return group.title;
+  if (
+    !group.teammateRoutine ||
+    !group.teammateRoutine.routineId.startsWith(BUILTIN_FOLLOW_UP_ROUTINE_PREFIX) ||
+    group.title !== BUILTIN_FOLLOW_UP_ROUTINE_DEFAULT_TITLE ||
+    !translate
+  ) return group.title;
   const session = group.sessions[0];
   return session
     ? getSessionDisplayTitle({ ...session, title: group.title }, unnamedLabel, translate)

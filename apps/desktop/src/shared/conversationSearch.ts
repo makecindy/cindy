@@ -26,6 +26,8 @@ export interface ConversationSearchRequest {
    * 不传则退回按原始哨兵匹配(旧 renderer 构建)。
    */
   unnamedLabel?: string;
+  /** Localized default title for built-in follow-up routine sessions. */
+  builtinFollowUpLabel?: string;
 }
 
 export type ConversationSearchSortBy = 'relevance' | 'activityDesc' | 'activityAsc';
@@ -55,6 +57,8 @@ export type ConversationSearchMatchKind = 'title' | 'content' | 'both';
 export interface ConversationSearchSessionSummary {
   id: string;
   title: string;
+  /** True when this is a run of the built-in follow-up routine. */
+  builtinFollowUpRoutine?: boolean;
   workingDir: string | null;
   projectDir?: string | null;
   workspaceKind: ConversationSearchWorkspaceKind;
@@ -113,7 +117,15 @@ export interface ConversationSearchResultItem {
  * 注意投影只发生在「匹配 / 渲染」这一刻:`ConversationSearchSessionSummary.title` 仍是
  * 原始存储值,不把某次请求时的 locale 固化进返回数据。
  */
-export function conversationSearchTitle(title: string, unnamedLabel?: string | null): string {
+export function conversationSearchTitle(
+  title: string,
+  unnamedLabel?: string | null,
+  builtinFollowUpLabel?: string | null,
+  builtinFollowUpRoutine = false,
+): string {
+  if (builtinFollowUpRoutine && title === '跟进任务' && builtinFollowUpLabel) {
+    return builtinFollowUpLabel;
+  }
   return projectDraftSessionTitle(title, unnamedLabel);
 }
 

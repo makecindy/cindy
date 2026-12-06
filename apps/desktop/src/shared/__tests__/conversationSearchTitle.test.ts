@@ -20,6 +20,15 @@ describe('conversationSearchTitle', () => {
     expect(conversationSearchTitle('修 Orca 心跳', '未命名任务')).toBe('修 Orca 心跳');
   });
 
+  it('only projects the built-in follow-up default when its identity is known', () => {
+    expect(conversationSearchTitle('跟进任务', undefined, 'Follow assigned sessions', true))
+      .toBe('Follow assigned sessions');
+    expect(conversationSearchTitle('跟进任务', undefined, 'Follow assigned sessions', false))
+      .toBe('跟进任务');
+    expect(conversationSearchTitle('[Schedule] nightly', undefined, 'Follow assigned sessions', true))
+      .toBe('[Schedule] nightly');
+  });
+
   it('没传 label(旧 renderer 构建)时退回原始标题,不静默变成空串', () => {
     expect(conversationSearchTitle(DEFAULT_DRAFT_SESSION_TITLE)).toBe(DEFAULT_DRAFT_SESSION_TITLE);
     expect(conversationSearchTitle(DEFAULT_DRAFT_SESSION_TITLE, null)).toBe(DEFAULT_DRAFT_SESSION_TITLE);

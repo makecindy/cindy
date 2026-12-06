@@ -499,14 +499,14 @@ describe('automation-generated sessions', () => {
     )).toBe('Follow assigned sessions (built-in)');
     expect(session.title).toBe('跟进任务');
 
-    const custom = { ...session, title: 'My follow-up name' };
+    const custom = { ...session, title: '[Schedule] nightly' };
     const [customEntry] = groupAutomationSidebarEntries(
       [custom, { ...custom, id: 'custom-follow-up-peer' }],
       { notifications: new Set() },
     );
     if (customEntry.kind !== 'automation-group') throw new Error('expected routine group');
     expect(getAutomationSidebarGroupDisplayTitle(customEntry.group, '', () => 'Translated'))
-      .toBe('My follow-up name');
+      .toBe('[Schedule] nightly');
   });
 
   it('keeps the task represented by the header in expanded children', () => {
