@@ -891,6 +891,7 @@ describe('AppServerClient SSH recovery', () => {
       }),
       [Method.TurnInterrupt]: {},
       [Method.ThreadUnsubscribe]: { status: 'unsubscribed' },
+      [Method.ConfigRead]: { config: {} },
     });
     const transport = Object.assign(
       new RespondingTransport({ [Method.Initialize]: initialize, [Method.TurnStart]: { turn: { id: turnId } } }),
@@ -1069,14 +1070,65 @@ describe('AppServerClient SSH recovery', () => {
     }
   });
 
-  it('dispatches a new unsubscribe only after SSH recovery', async () => {
+  it('dispatches configuration reads and unsubscribes only after SSH recovery', async () => {
     const { client, transport, replacement, fail } = await startCase('completed', { withSecondRoot: true });
     try {
       transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
       const params = { threadId };
-      await expect(client.request(Method.ThreadUnsubscribe, params)).resolves.toEqual({ status: 'unsubscribed' });
+      const config = client.request(Method.ConfigRead, { includeLayers: false });
+      const unsubscribe = client.request(Method.ThreadUnsubscribe, params);
+      await expect(Promise.all([config, unsubscribe])).resolves.toEqual([
+        { config: {} }, { status: 'unsubscribed' },
+      ]);
       expect(transport.lines.map(line => JSON.parse(line).method)).not.toContain(Method.ThreadUnsubscribe);
-      expect(JSON.parse(replacement.lines.at(-1)!)).toMatchObject({ method: Method.ThreadUnsubscribe, params });
+      expect(transport.lines.map(line => JSON.parse(line).method)).not.toContain(Method.ConfigRead);
+      expect(replacement.lines.slice(-2).map(line => JSON.parse(line))).toMatchObject([
+        { method: Method.ConfigRead, params: { includeLayers: false } },
+        { method: Method.ThreadUnsubscribe, params },
+      ]);
+      expect(fail).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('delivers buffered items and terminal evidence for the verified turn when its sibling fails lookup', async () => {
+    const { client, transport, replacement, fail, completedThreads, received } = await startCase('inProgress', {
+      withSecondRoot: true, missingSecondTurn: true, items: [],
+    });
+    const write = replacement.writeLine.bind(replacement);
+    replacement.writeLine = async line => {
+      const { method, params } = JSON.parse(line);
+      if (method === Method.ThreadTurnsList && params.threadId === 'second-root') {
+        replacement.emitLine({ method: 'item/completed', params: { threadId, turnId, item } });
+        replacement.emitLine({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', items: [] } } });
+        replacement.emitLine({ method: 'turn/completed', params: { threadId: 'second-root', turn: { id: 'foreign', status: 'completed', items: [] } } });
+      }
+      await write(line);
+    };
+    fail.mockImplementation(() => { received.push('failure'); });
+    try {
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      await vi.waitFor(() => expect(fail).toHaveBeenCalledTimes(1));
+      expect(received).toEqual(['item', 'turn', 'failure']);
+      expect(completedThreads).toEqual([threadId]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('restores one MCP start without suppressing a later completion', async () => {
+    const mcp = { id: 'mcp-during-gap', type: 'mcpToolCall', status: 'inProgress', server: 'fixture', tool: 'test' };
+    const { client, transport, replacement, fail } = await startCase('inProgress', { items: [mcp] });
+    const events: string[] = [];
+    client.onNotification('item/started', () => { events.push('start'); });
+    client.onNotification('item/completed', () => { events.push('complete'); });
+    try {
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      await client.request(Method.ConfigRead);
+      replacement.emitLine({ method: 'item/started', params: { threadId, turnId, item: mcp } });
+      replacement.emitLine({ method: 'item/completed', params: { threadId, turnId, item: { ...mcp, status: 'completed' } } });
+      expect(events).toEqual(['start', 'complete']);
       expect(fail).not.toHaveBeenCalled();
     } finally {
       await client.close();
@@ -1096,11 +1148,19 @@ describe('AppServerClient SSH recovery', () => {
   });
 
   it.each(['inProgress', 'completed'] as const)('settles the user Stop for the original %s turn', async (status) => {
-    const { client, transport, replacement, fail, received } = await startCase(status);
+    const { client, transport, replacement, fail, received } = await startCase(status, {
+      waitingOnApproval: status === 'inProgress',
+    });
     const deliveryOrder: string[] = [];
     const write = replacement.writeLine.bind(replacement);
     replacement.writeLine = async (line) => {
-      if (JSON.parse(line).method === Method.TurnInterrupt) deliveryOrder.push('interrupt sent');
+      if (JSON.parse(line).method === Method.TurnInterrupt) {
+        deliveryOrder.push('interrupt sent');
+        replacement.emitLine({
+          method: 'thread/status/changed',
+          params: { threadId, status: { type: 'active', activeFlags: ['waitingOnApproval'] } },
+        });
+      }
       await write(line);
     };
     client.onNotification('item/completed', () => { deliveryOrder.push('item delivered'); });
@@ -1109,6 +1169,7 @@ describe('AppServerClient SSH recovery', () => {
       const stop = client.request(Method.TurnInterrupt, { threadId, turnId });
       const duplicateStop = client.request(Method.TurnInterrupt, { threadId, turnId });
       await Promise.all([stop, duplicateStop]);
+      await expect(client.request(Method.ConfigRead)).resolves.toEqual({ config: {} });
       expect(stop).toBe(duplicateStop);
       const writes = replacement.lines
         .map((line) => JSON.parse(line))

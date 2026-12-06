@@ -760,9 +760,10 @@ export class AppServerClient {
     const recovery = this.recovery;
     if (!recovery) return this.sendRequest<R>(method, params, opts);
 
-    const changesSubscriptionOrStartsTurn = method === Method.ThreadStart || method === Method.ThreadResume ||
-      method === Method.ThreadFork || method === Method.ThreadUnsubscribe || method === Method.TurnStart;
-    if (changesSubscriptionOrStartsTurn) return this.requestAfterRecovery<R>(method, params, opts);
+    const waitsForRecovery = method === Method.ThreadStart || method === Method.ThreadResume ||
+      method === Method.ThreadFork || method === Method.ThreadUnsubscribe || method === Method.TurnStart ||
+      method === Method.ConfigRead;
+    if (waitsForRecovery) return this.requestAfterRecovery<R>(method, params, opts);
     if (recovery.replaying) return this.sendRequest<R>(method, params, opts);
 
     // Stop is a new user intent, not a replay of an uncertain write. Keep it
@@ -1182,6 +1183,7 @@ export class AppServerClient {
       const id = item?.id ?? itemId;
       if (id && active.restoredItems.has(id)) return true;
       if ((method === 'item/started' || method === 'item/updated') && item?.type === 'mcpToolCall') {
+        if (method === 'item/started' && active.startedMcpCalls.has(item.id)) return true;
         active.startedMcpCalls.add(item.id);
       }
       if (method === 'item/completed' && id) {
@@ -1225,7 +1227,7 @@ export class AppServerClient {
     await request(Method.Initialize, init);
     const snapshots: Array<{ threadId: string; turn: RecoveredTurn; observed: ObservedTurn }> = [];
     let recoveryFailure: Error | undefined;
-    let outstandingInteraction = false;
+    const interactiveThreads = new Set<string>();
     for (const threadId of recovery.ownedThreads) {
       if (signal.aborted) break;
       const observed = this.activeTurns.get(threadId);
@@ -1237,7 +1239,7 @@ export class AppServerClient {
           throw new Error('SSH recovery could not prove thread identity');
         }
         if (thread.status.activeFlags?.length) {
-          outstandingInteraction = true;
+          interactiveThreads.add(threadId);
           if (!recovery.interrupts.has(threadId)) continue;
         }
         if (!observed) continue;
@@ -1259,6 +1261,7 @@ export class AppServerClient {
     }
     // A failed lookup or Stop must leave any independently verified terminal
     // snapshots eligible for delivery, even when the live transport cannot resume.
+    const settledStops = new Map<string, string>();
     for (const { params, result } of recovery.interrupts.values()) {
       if (recoveryFailure || signal.aborted) break;
       const snapshot = snapshots.find(({ threadId }) => threadId === params.threadId);
@@ -1273,35 +1276,57 @@ export class AppServerClient {
       });
       if (snapshot.turn.status !== 'inProgress' || alreadyCompleted()) {
         result.resolve({});
-        continue;
+      } else {
+        try {
+          result.resolve(await request(Method.TurnInterrupt, params));
+        } catch (error) {
+          if (!alreadyCompleted()) {
+            recoveryFailure = error instanceof Error ? error : new Error(String(error));
+            break;
+          }
+          result.resolve({});
+        }
       }
-      try {
-        result.resolve(await request(Method.TurnInterrupt, params));
-      } catch (error) {
-        if (alreadyCompleted()) result.resolve({});
-        else recoveryFailure = error instanceof Error ? error : new Error(String(error));
-      }
+      settledStops.set(params.threadId, params.turnId);
+      interactiveThreads.delete(params.threadId);
     }
     recovery.controller.signal.throwIfAborted();
     if (signal.aborted) recoveryFailure ??= new Error('SSH turn recovery timed out', { cause: signal.reason });
-    const receivedInteraction = recovery.messages.some(({ message }) => {
-      if ('id' in message) return true;
-      if (message.method !== 'thread/status/changed') return false;
-      const params = message.params as { status?: { activeFlags?: string[] } } | undefined;
-      return Boolean(params?.status?.activeFlags?.length);
+    const replayableMessages = recovery.messages.filter(({ message }) => {
+      const params = message.params as { threadId?: string; turnId?: string; status?: { activeFlags?: string[] } } | undefined;
+      const isInteraction = 'id' in message ||
+        (message.method === 'thread/status/changed' && Boolean(params?.status?.activeFlags?.length));
+      if (!isInteraction) return true;
+      const stoppedTurn = params?.threadId && settledStops.get(params.threadId);
+      if (!stoppedTurn || (params?.turnId && params.turnId !== stoppedTurn)) {
+        recoveryFailure ??= new Error('SSH recovery received an interactive server request');
+      }
+      return false;
     });
-    if (outstandingInteraction || receivedInteraction) {
+    if (interactiveThreads.size) {
       recoveryFailure ??= new Error('SSH recovery received an interactive server request');
     }
-    const liveTurns = new Set<string>();
-    for (const { message } of recoveryFailure ? [] : recovery.messages) {
-      const params = message.params as { threadId?: string; turn?: { id: string } } | undefined;
-      if (message.method === 'turn/completed' && params?.turn) {
-        liveTurns.add(JSON.stringify([params.threadId, params.turn.id]));
+    const liveTerminals = new Map<string, string>();
+    for (const { message } of replayableMessages) {
+      const params = message.params as { threadId?: string; turn?: { id: string; status: string } } | undefined;
+      if (message.method === 'turn/completed' && params?.threadId && params.turn &&
+          this.activeTurns.get(params.threadId)?.id === params.turn.id &&
+          recovery.ownedThreads.has(params.threadId) &&
+          ['completed', 'interrupted', 'failed'].includes(params.turn.status)) {
+        liveTerminals.set(params.threadId, params.turn.id);
       }
     }
-    // A verified terminal snapshot needs no further use of the shared transport.
-    const deliverable = recoveryFailure ? snapshots.filter(({ turn }) => turn.status !== 'inProgress') : snapshots;
+    // Persisted and buffered terminal evidence both survive a sibling failure.
+    const deliverable = recoveryFailure ? snapshots.filter(({ threadId, turn }) =>
+      turn.status !== 'inProgress' || liveTerminals.get(threadId) === turn.id) : snapshots;
+    const replayMessages = recoveryFailure ? replayableMessages.filter(({ message }) => {
+      const params = message.params as { threadId?: string; turnId?: string; turn?: { id: string } } | undefined;
+      if (!params?.threadId) return false;
+      const turnId = liveTerminals.get(params.threadId);
+      return turnId !== undefined && (message.method === 'turn/completed'
+        ? params.turn?.id === turnId
+        : message.method.startsWith('item/') && params.turnId === turnId);
+    }) : replayableMessages;
     const restoredStarts = recovery.acknowledgedStarts.flatMap(({ request, threadId, turnId }) => {
       const snapshot = deliverable.find(({ threadId: id, turn }) => id === threadId && turn.id === turnId);
       if (snapshot) return [{ request, turn: snapshot.turn }];
@@ -1329,7 +1354,7 @@ export class AppServerClient {
       // The replacement stream can start after a gap. A buffered completion
       // only matches a reconstructed ID when it has one possible position.
       const seen = new Set(observed.completedItems.keys());
-      for (const { message } of recoveryFailure ? [] : recovery.messages) {
+      for (const { message } of replayMessages) {
         if (message.method !== 'item/completed') continue;
         const event = message.params as { threadId?: string; turnId?: string; item?: RecoveredItem } | undefined;
         if (event?.threadId !== threadId || event.turnId !== turn.id || event.item?.type !== 'agentMessage') continue;
@@ -1359,24 +1384,23 @@ export class AppServerClient {
       // Persisted order includes items also seen live. Restoring them here
       // suppresses their buffered copies without moving earlier items to the end.
       for (const item of turn.items) {
-        if (item.type === 'userMessage' || item.status === 'inProgress') continue;
+        if (item.type === 'userMessage') continue;
         const id = itemAliases[index].get(item.id) ?? item.id;
         if (!observed.completedItems.has(id)) {
           const params = { threadId, turnId: turn.id, item: { ...item, id } };
           if (item.type === 'mcpToolCall' && !observed.startedMcpCalls.has(id)) {
             this.handleLine(JSON.stringify({ method: 'item/started', params }), true);
           }
+          if (item.status === 'inProgress') continue;
           this.handleLine(JSON.stringify({ method: 'item/completed', params }), true);
         }
         observed.restoredItems.add(id);
         observed.restoredItems.add(item.id);
       }
     }
-    if (!recoveryFailure) {
-      for (const { line } of recovery.messages) this.handleLine(line, true);
-    }
+    for (const { line } of replayMessages) this.handleLine(line, true);
     for (const { threadId, turn } of deliverable) {
-      if (turn.status !== 'inProgress' && !liveTurns.has(JSON.stringify([threadId, turn.id]))) {
+      if (turn.status !== 'inProgress' && liveTerminals.get(threadId) !== turn.id) {
         this.handleLine(JSON.stringify({ method: 'turn/completed', params: { threadId, turn } }), true);
         if (this.restoredTerminals.size >= MAX_RECOVERY_THREADS) {
           const oldest = this.restoredTerminals.keys().next().value;
