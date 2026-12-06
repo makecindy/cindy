@@ -1,5 +1,6 @@
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmTableFromMarkdown } from 'mdast-util-gfm-table';
+import { cjkFriendlyExtension } from 'micromark-extension-cjk-friendly';
 import { gfmTable } from 'micromark-extension-gfm-table';
 import { decodeString } from 'micromark-util-decode-string';
 import type { FeishuChatMembersPage } from './outbound.js';
@@ -16,11 +17,11 @@ function markdownSyntax(text: string) {
   const hiddenMarkdown = new Map<number, number>();
   const syntax = { protectedSpans, cells, textSpans, hiddenMarkdown };
   if (!/ {4}|\t|[`[|*_<>]|~{3}/.test(text)) return undefined;
-  let options;
-  if (text.includes('|')) {
-    options = { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] };
-  }
-  const pending = fromMarkdown(text, options).children.slice();
+  const table = text.includes('|');
+  const pending = fromMarkdown(text, {
+    extensions: table ? [cjkFriendlyExtension(), gfmTable()] : [cjkFriendlyExtension()],
+    mdastExtensions: table ? [gfmTableFromMarkdown()] : [],
+  }).children.slice();
   // Visit right-to-left so the next source range is at the end of the stack.
   while (pending.length) {
     const node = pending.pop()!;
@@ -58,6 +59,11 @@ function markdownSyntax(text: string) {
         const labelEnd = node.children.at(-1)?.position?.end.offset ?? start;
         hiddenMarkdown.set(start, labelStart);
         hiddenMarkdown.set(labelEnd, end);
+        // A collapsed or shortcut reference uses its visible label as its key.
+        if (node.type === 'linkReference' && node.referenceType !== 'full') {
+          protectedSpans.push({ start, end });
+          continue;
+        }
         protectedSpans.push({ start: labelEnd, end });
       } else if (node.type === 'tableCell') {
         const contentStart = node.children[0]?.position?.start.offset;

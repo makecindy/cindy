@@ -189,6 +189,23 @@ describe('feishu outbound lane routing', () => {
     expect(larkMocks.request).toHaveBeenCalledTimes(2);
   });
 
+  // #14337 (unit): an implicit reference label doubles as its lookup key.
+  // Inspect the SDK card after mention resolution and CJK emphasis rendering.
+  it.each(['reply', 'finalize'])('preserves reference keys and mentions CJK addresses on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const references = '[@Alex][] / [@Alex]';
+    const definitions = '\n\n[@Alex]: https://example.test/implicit\n[target]: https://example.test/full';
+    const input = references + ' / [@Alex][target] / **@Alex：**请处理' + definitions;
+    if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const payload = sdk.mock.lastCall![0].data as { content: string };
+    const mention = '<at id="ou_a"></at>';
+    expect(JSON.parse(payload.content).body.elements[0].content).toBe(
+      references + ' / [' + mention + '][target] / **' + mention + '：** 请处理' + definitions,
+    );
+  });
+
   // #14337 (unit): a linked suffix can continue a visible name. Verify both
   // production card paths preserve the whole link and still mention plain text.
   it.each(['reply', 'finalize'])('keeps linked name continuations intact on %s', async route => {
