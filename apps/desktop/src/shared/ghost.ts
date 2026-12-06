@@ -9661,6 +9661,17 @@ export interface GhostEventTurnStartData {
   model?: string;
 }
 
+/** 逐请求 Token 计量(宿主 TokenMeter 产出)。`scope:'body-only'` 表示只覆盖
+ *  本次请求体而不含服务端保留的上下文;`errorPct` 是该路由近期留出残差中位数,
+ *  null 表示未达门控——此时 orig/sent 仅供参考,不得当作精确值展示。 */
+export interface GhostTurnRequestMeasurement {
+  origTokens: number;
+  sentTokens: number;
+  savedTokens: number;
+  errorPct: number | null;
+  scope: 'full' | 'body-only';
+}
+
 /** did-turn-end 载荷。usage 各字段**可选**:cc/codex 上报丰富度不同
  *  (cache 指标 claude 更全),意识作者不要假设字段必在。 */
 export interface GhostEventTurnEndData extends GhostEventTurnStartData {
@@ -9671,6 +9682,8 @@ export interface GhostEventTurnEndData extends GhostEventTurnStartData {
     outputTokens?: number;
     cacheReadTokens?: number;
     cacheCreationTokens?: number;
+    /** 本回合已与真实用量配对的逐请求计量(按请求顺序)。 */
+    requests?: GhostTurnRequestMeasurement[];
   };
 }
 

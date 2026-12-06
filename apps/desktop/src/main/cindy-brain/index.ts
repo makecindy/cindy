@@ -123,6 +123,7 @@ import {
 } from './ghostAgentModels.js';
 import { createGhostModelPreferencesProvider } from './ghostModelPreferences.js';
 import { applyHostModelFavorite, readHostModelPreferences } from '../maker-ipc/modelFavoritesSync.js';
+import { tokenMeter, tokenMeterTurnUsageOf } from '../maker-ipc/tokenMeter/index.js';
 import { modelDescriptionKey } from '../../shared/modelDescriptionKey.js';
 import {
   GhostModelPicker,
@@ -3659,6 +3660,33 @@ type PendingActivityRequest = {
 };
 
 /**
+ * 真实用量到达时把逐请求输入 Token 交给 TokenMeter。
+ *
+ * 用量行跨续跑边界按身份键合并，回合末尾（takeSettlements）一次性配对；
+ * 数量不等就整回合弃样：宁可少一个样本，也不能把别的轮次（如子代理、断点
+ * 续跑）的用量算到本回合的请求上。
+ */
+function noteTokenMeterTurnUsage(sessionId: string, ev: MinimalAgentEvent): void {
+  if (ev.type === 'error') {
+    // 非终态错误（Claude Code 的重试进度）不代表回合结束：请求照原样发出去，
+    // 重试成功后用量还会回来，丢掉就白丢一次配对。
+    const data = (ev.data ?? {}) as { isTerminal?: unknown; willRetry?: unknown };
+    if (data.isTerminal === false || (data.isTerminal === undefined && data.willRetry === true)) {
+      return;
+    }
+    // 终态出错不会有用量回来，排队等待的请求必须当场丢弃：留着会与下一回合的
+    // 请求混在一起，导致整轮配对失败、连续弃样。
+    tokenMeter().discardTurn(sessionId);
+    return;
+  }
+  if (ev.type !== 'done') return;
+  // 边界 done 不带用量属正常（Claude Code 逐边界只报增量，有的边界没有用量），
+  // 不能在这里弃样；回合边界的 takeSettlements/discardTurn 兜底清理。
+  const usage = tokenMeterTurnUsageOf(ev);
+  if (usage) tokenMeter().noteTurnUsage(sessionId, usage);
+}
+
+/**
  * 会话事件 tap 工厂(register.ts wireSessionToIpc 对每个新会话叠加一个
  * onEvent 监听):把 AgentEvent 折叠成 did-turn-* 发进网关。
  * - 只投用户主会话(desktop、非 orca;资格 DB 现查,判定期事件小缓冲回放);
@@ -3794,7 +3822,11 @@ export function createGhostSessionTap(sessionId: string): {
           },
           turnEnd: (d) => {
             activity?.finishTurn();
-            gw.publish('turn', 'did-turn-end', d);
+            // TokenMeter 的配对结果只在真实用量到达后才产生,回合末尾一次性送出。
+            const requests = tokenMeter().takeSettlements(sessionId);
+            // 本回合没有用量(中断、截断、出错)时排队请求仍留着,回合边界一律清空。
+            tokenMeter().discardTurn(sessionId);
+            gw.publish('turn', 'did-turn-end', requests.length > 0 ? { ...d, usage: { ...d.usage, requests } } : d);
           },
         },
       });
@@ -3810,6 +3842,7 @@ export function createGhostSessionTap(sessionId: string): {
       for (const item of replay) {
         if (item.type === 'event') {
           activity.handleEvent(item.event);
+          noteTokenMeterTurnUsage(sessionId, item.event);
           translator.handleEvent(item.event);
         } else {
           applyActivity(item.phase, item.request);
@@ -3832,11 +3865,18 @@ export function createGhostSessionTap(sessionId: string): {
       origin.noteEvent(ev);
       const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user';
       const isPrTurn = isPrPublishFallbackTurnOrigin(ev.turnOrigin?.kind);
+      if (!isUserTurn) {
+        // 自动化/PR 轮次不进计量账本（用量消费只在用户回合），但请求侧照样记录——
+        // 记录点不知道轮次来源。回合边界当场清空，防 pending 混进下一个用户回合
+        // 的配对导致整轮弃样。
+        if (ev.type === 'done' || ev.type === 'error') tokenMeter().discardTurn(sessionId);
+      }
       if (!isUserTurn && !isPrTurn) return;
       if (state === 'ineligible') return;
       if (state === 'eligible') {
         if (isUserTurn) {
           activity?.handleEvent(ev);
+          noteTokenMeterTurnUsage(sessionId, ev);
           translator?.handleEvent(ev);
         }
         if (isPrTurn) dispatchPrPublishEvent(ev);

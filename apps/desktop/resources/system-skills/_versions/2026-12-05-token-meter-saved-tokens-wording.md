@@ -1,0 +1,1 @@
+Clarified the did-turn-end usage.requests[] savedTokens definition: the field only reports savings (negative differences clamp to zero) and plugins compute net token change from origTokens and sentTokens themselves.
