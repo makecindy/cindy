@@ -532,12 +532,14 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             <ModelQuotaBar
               label={item.quota.label}
               remaining={item.quota.remaining}
+              cycleRemaining={item.quota.cycleRemaining ?? item.quota.mixed?.cycleRemaining}
               expiringLeft={item.quota.mixed?.expiringLeft}
               testID={`${p.testID}.source.${item.id}.quota`}
             />
           ) : null}
           {item.quota?.members?.map((member, index) => typeof member.remaining === 'number' ?
             <ModelQuotaBar key={index} label={member.label} remaining={member.remaining}
+              cycleRemaining={member.cycleRemaining}
               testID={`${p.testID}.source.${item.id}.quota.${index}`} /> : null)}
         </View>
       }
@@ -1426,7 +1428,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
         {group.quota.reset && <View style={{flexDirection:'row',flexWrap:'wrap',alignItems:'center',gap:4}}>
           <Text style={styles.quotaText}>· {group.quota.reset.remaining}%</Text>
           {!!group.quota.resetParts?.[0] && <Text style={styles.quotaText}>{group.quota.resetParts[0]}</Text>}
-          <Text style={[styles.quotaText,group.quota.reset.level === 'crit' ? styles.quotaResetCrit : group.quota.reset.level === 'warn' ? styles.quotaResetWarn : null]}>{group.quota.reset.time}</Text>
+          <Text style={[styles.quotaText,group.quota.reset.level !== 'normal' ? styles.quotaResetSpare : null]}>{group.quota.reset.time}</Text>
           {!!group.quota.resetParts?.[1] && <Text style={styles.quotaText}>{group.quota.resetParts[1]}</Text>}
         </View>}
       </Pressable>}
@@ -1493,6 +1495,9 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                 ? `${group.quota.remaining}%`
                 : group.quota.summary}
           </Text>
+          {group.quota.expiringLeft !== undefined && (
+            <QuotaLeftPie percent={group.quota.expiringLeft} testID={`${p.testID}.group.${group.key}.quota.expiring`} />
+          )}
           {!group.quota.statusText && group.quota.reset ? (
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
               <Text style={styles.quotaText}>· {group.quota.reset.remaining}%</Text>
@@ -1502,11 +1507,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               <Text
                 style={[
                   styles.quotaText,
-                  group.quota.reset.level === "crit"
-                    ? styles.quotaResetCrit
-                    : group.quota.reset.level === "warn"
-                      ? styles.quotaResetWarn
-                      : null,
+                  group.quota.reset.level !== "normal" ? styles.quotaResetSpare : null,
                 ]}
               >
                 {group.quota.reset.time}
@@ -1915,6 +1916,8 @@ function makeStyles(colors: ThemeColors) {
     },
     quotaResetWarn: { color: colors.quotaBarWarn },
     quotaResetCrit: { color: colors.quotaBarCrit },
+    // 到重置时用不完：「尽情用」的邀请色，不随离重置的远近变色。
+    quotaResetSpare: { color: colors.quotaBarSpare },
     quotaText: {
       color: colors.textTertiary,
       fontSize: typeScale.caption,

@@ -468,6 +468,9 @@ export function AuxiliaryModelSectionView({
                   {t('settings.auxiliaryModels.signInHint')}
                 </span>
               ) : null}
+              <span className="mb-1 block">
+                {t('settings.auxiliaryModels.claudeSubscriptionHint')}
+              </span>
               {t('settings.auxiliaryModels.customHint')}
               <span className="mt-1 block">{t('settings.auxiliaryModels.remoteHint')}</span>
               {(remote?.statuses ?? []).map(({ deviceId, name, status }) => (

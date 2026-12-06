@@ -291,7 +291,7 @@ export interface RemoteAgentOpenPayload {
   relayModelAccess?: boolean;
   /**
    * 供应商组转分享：组所在电脑把受邀者的任务转给分享来的组内电脑时，带上这个受邀者(按账号)的转分享键，
-   * 与组所在电脑经 op `reshare` 报上去的键相同。那台的主人同意过这个人才运行；没同意或没带时拒绝。
+   * 与组所在电脑经 op `reshare` 报上去的键相同。那台电脑的拥有者同意过这个人才运行；没同意或没带时拒绝。
    * 只发给分享来的组内电脑；旧版本解码时丢弃。
    */
   reshareKey?: string;

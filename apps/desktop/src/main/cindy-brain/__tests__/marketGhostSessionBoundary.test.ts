@@ -183,7 +183,9 @@ describe('market Ghost session boundary', () => {
     expect(resolverBody).toContain(
       "return resolved.status === 'unique' ? resolved.ghost : null;",
     );
-    expect(source).toContain('availableByInstanceId.get(entry.ghostId)');
+    const projectionSource = readFileSync(resolve(process.cwd(), 'src/main/cindy-brain/ghostUnreadProjection.ts'), 'utf8');
+    expect(source).toContain('projectVisibleGhostUnread(entries, availableGhosts())');
+    expect(projectionSource).toContain('availableByInstanceId.get(entry.ghostId)');
     expect(source).toContain('hasCardSlot: (ghostId) => {');
     expect(source).toContain('const g = findGhostForPhysicalStoragePart(ghostId);');
     expect(source).toContain(

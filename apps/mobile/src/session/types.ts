@@ -122,6 +122,7 @@ export interface RemoteSession {
   createdBySession?: {
     kind: 'session';
     sessionId: string;
+    messageClientId?: string;
     title?: string;
     deviceId?: string;
     deviceName?: string;
@@ -171,7 +172,7 @@ export interface RemoteSession {
 }
 
 export interface RemoteSessionModelGroupBinding {
-  selection: { type: 'route'; id: string };
+  selection: { type: 'route'; id: string; deviceId?: string };
   routeName: string;
   parentId?: string;
   parentName?: string;

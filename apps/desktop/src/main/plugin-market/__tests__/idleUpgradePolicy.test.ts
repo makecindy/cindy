@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getPluginIdleUpgradeBlockReason,
   isStatefulPluginForIdleUpdate,
+  PLUGIN_IDLE_UPDATE_AUTONOMOUS_GRACE_MS,
   PLUGIN_IDLE_UPDATE_POLL_INTERVAL_MS,
   PLUGIN_IDLE_UPDATE_QUIET_PERIOD_MS,
   PLUGIN_IDLE_UPDATE_RECENT_USE_COOLDOWN_MS,
@@ -40,7 +41,9 @@ describe('isStatefulPluginForIdleUpdate', () => {
     ['resident node worker', { node: { entry: 'worker.mjs', lifecycle: 'resident' as const } }, true],
     ['liveScreen provider', { liveScreen: true as const }, true],
     ['browser extension bridge', { browserExtension: { extensionIds: ['ext-1'] } }, true],
-    ['execution harness plugin', { harnesses: [{ id: 'h1', name: 'H1', entry: 'h.mjs' }] }, true],
+    ['pure execution harness plugin', { harnesses: [{ id: 'h1', name: 'H1', entry: 'h.mjs' }] }, false],
+    ['resident-logic execution harness plugin without visible bridge', { launch: 'resident' as const, harnesses: [{ id: 'h1', name: 'H1', entry: 'h.mjs' }] }, false],
+    ['execution harness plugin with resident node worker', { node: { entry: 'worker.mjs', lifecycle: 'resident' as const }, harnesses: [{ id: 'h1', name: 'H1', entry: 'h.mjs' }] }, true],
     ['IM entrance plugin', { imEntrance: true }, true],
     ['event subscriber plugin', { subscribe: { hooks: ['turn.completed'] } }, true],
   ])('classifies %s -> %s', (_label, manifest, expected) => {
@@ -113,21 +116,38 @@ describe('getPluginIdleUpgradeBlockReason', () => {
       null,
     ],
     [
-      'allows stateful plugin when screen is locked for threshold seconds',
+      'allows stateful plugin immediately when screen is locked (idleTimeSeconds = 0)',
       {
         statefulPlugin: true,
         idleState: 'locked' as const,
-        idleTimeSeconds: PLUGIN_IDLE_UPDATE_STATEFUL_SYSTEM_IDLE_SECONDS,
+        idleTimeSeconds: 0,
       },
       null,
     ],
     [
-      'allows cold owner-ready upgrade for stateful plugin when no tasks or recent use exist',
+      'allows cold owner-ready upgrade for stateful plugin even when startup recorded recent activity',
       {
         trigger: 'owner-ready' as const,
         statefulPlugin: true,
         idleState: 'active' as const,
         idleTimeSeconds: 0,
+        lastPluginActivityAtMs: 999_500,
+      },
+      null,
+    ],
+    [
+      'blocks during autonomous burst grace window',
+      {
+        nowMs: 1_000_000,
+        lastPluginAutonomousActivityAtMs: 1_000_000 - PLUGIN_IDLE_UPDATE_AUTONOMOUS_GRACE_MS + 1,
+      },
+      'plugin-recently-used',
+    ],
+    [
+      'allows once autonomous burst grace expires even within interactive cooldown window',
+      {
+        nowMs: 1_000_000,
+        lastPluginAutonomousActivityAtMs: 1_000_000 - PLUGIN_IDLE_UPDATE_AUTONOMOUS_GRACE_MS,
       },
       null,
     ],
@@ -307,12 +327,42 @@ describe('PluginIdleUpgradeCoordinator', () => {
     expect(drained.flat().map((e) => e.key)).toEqual(['k-ready', 'k-recent']);
     expect(coordinator.pendingCount()).toBe(1);
 
-    // Machine locks for threshold -> p-stateful drains and timer disarms.
+    // Machine locks -> p-stateful drains immediately on lock-screen without waiting an extra idle window.
     idleState = 'locked';
-    idleTimeSeconds = PLUGIN_IDLE_UPDATE_STATEFUL_SYSTEM_IDLE_SECONDS;
-    await vi.advanceTimersByTimeAsync(PLUGIN_IDLE_UPDATE_POLL_INTERVAL_MS);
+    idleTimeSeconds = 0;
+    coordinator.notifyScreenLocked();
+    await vi.waitFor(() => expect(coordinator.pendingCount()).toBe(0));
     expect(drained.flat().map((e) => e.key)).toEqual(['k-ready', 'k-recent', 'k-stateful']);
-    expect(coordinator.pendingCount()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('logs throttled info only when the block reason for a pending entry changes', async () => {
+    let busy = true;
+    const info = vi.fn();
+    const coordinator = new PluginIdleUpgradeCoordinator<TestPendingEntry>({
+      readSyncGlobalBusy: () => false,
+      readAsyncGlobalBusy: async () => false,
+      readPluginBusy: () => busy,
+      readPluginLastActivityAt: () => null,
+      readSystemIdle: () => ({ idleState: 'active', idleTimeSeconds: 0 }),
+      currentOwnerKey: () => 'owner-1',
+      drainReady: async () => {},
+      log: { info },
+    });
+
+    coordinator.defer(
+      { key: 'k-log', ownerKey: 'owner-1', runtimeId: 'p-log', statefulPlugin: true, label: 'log' },
+      'plugin-busy',
+    );
+    await coordinator.tick();
+    await coordinator.tick();
+    expect(info.mock.calls.filter(([msg]) => msg === 'idle plugin upgrade waiting')).toHaveLength(1);
+
+    busy = false;
+    await coordinator.tick();
+    const waitingLogs = info.mock.calls.filter(([msg]) => msg === 'idle plugin upgrade waiting');
+    expect(waitingLogs).toHaveLength(2);
+    expect(waitingLogs[1]?.[1]).toMatchObject({ key: 'k-log', reason: 'stateful-user-active' });
+    coordinator.dispose();
   });
 });

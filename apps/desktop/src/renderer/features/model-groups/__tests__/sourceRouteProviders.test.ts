@@ -1202,4 +1202,28 @@ describe('modelGroupsClient refresh/save race', () => {
       else Object.assign(globalThis, { window: prevWindow });
     }
   });
+
+  // Regression (unit): synthetic sroute: entries spread from a created subscription provider
+  // must strip subscriptionPool alongside subscriptionAccountPool so downstream readers do not
+  // treat the virtual route as an independent account pool.
+  it('strips member subscriptionPool from synthetic source-route provider views', () => {
+    const createdSub = {
+      ...provider('openai-sub-a1b2c3d4', ['gpt-6-luna']),
+      auth: { method: 'oauth' },
+      subscriptionPool: 'openai',
+      subscriptionAccountPool: 'openai',
+    } as unknown as ProviderView;
+    const listed = withSourceRouteProviders([createdSub], {
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: [{ providerId: createdSub.id }] }],
+      routes: [{
+        id: 'src:luna', name: 'GPT-6-LUNA', strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [{ agentKind: 'codex', providerId: createdSub.id, model: 'gpt-6-luna' }],
+      }],
+    });
+    const virtual = listed.providers.find((entry) => entry.id === 'sroute:auto:openai');
+    expect(virtual).toBeDefined();
+    expect(virtual?.subscriptionPool).toBeUndefined();
+    expect(virtual?.subscriptionAccountPool).toBeUndefined();
+  });
 });

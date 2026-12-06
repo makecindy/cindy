@@ -39,7 +39,7 @@ function fixture(t, options = {}) {
   return { sockets, pushes, changes, tick: ms => t.mock.timers.tick(ms) };
 }
 
-test('list interest uses only actor scope and expires without more controller reads', async t => {
+test('a Device Link list uses only actor scope and expires without more controller reads', async t => {
   const { sockets, pushes, changes, tick } = fixture(t);
   changes.watchList(actorId, [groupId]);
   await next();
@@ -61,6 +61,41 @@ test('list interest uses only actor scope and expires without more controller re
   accepted(sockets[1]);
   assert.deepEqual(scoped(sockets[1]), [{ type: 'subscribe', scope: actorScope, after: '2' }],
     'the same account resumes its last actor cursor without replaying idle history');
+});
+
+test('desktop roster scopes share the connection budget and use notices outside those slots', async t => {
+  const { sockets, pushes, changes, tick } = fixture(t);
+  const desktop = Array.from({ length: 17 }, (_, index) => `44444444-4444-4444-8444-${String(index).padStart(12, '0')}`);
+  const archived = '55555555-5555-4555-8555-555555555555';
+  const execution = [];
+  changes.watchDesktopList(actorId, new Map([[archived, null], ...desktop.map(id => [id, '8'])]));
+  changes.watchExecutor(actorId, { changes: (...args) => execution.push(args), reconcile() {} });
+  assert.ok(changes.watchExecutionRoom(groupId, '9'));
+  await next();
+  const socket = sockets[0];
+  accepted(socket);
+  for (let count = 0; count < 18; count++) tick(roomSpacing);
+  assert.equal(scoped(socket).length, 16);
+  assert.deepEqual(scoped(socket)[1], { type: 'subscribe', scope: roomScope(groupId), after: '9' });
+  assert.deepEqual(scoped(socket).slice(2).map(row => row.scope), desktop.slice(0, 14).map(roomScope));
+  frame(socket, { type: 'changes', scope: roomScope(desktop[0]), cursor: '9',
+    changes: [{ type: 'message.created' }] });
+  frame(socket, { type: 'changes', scope: actorScope, cursor: '1', changes: [
+    { type: 'notice.created', data: { conversationId: desktop[16] } },
+    { type: 'notice.created', data: { conversationId: archived } },
+  ] });
+  tick(150);
+  assert.deepEqual(pushes, [desktop[0], desktop[16]]);
+  assert.deepEqual(execution.map(([roomId]) => roomId), [null], 'the executor sees its actor feed but no list-only room');
+  frame(socket, { type: 'changes', scope: actorScope, cursor: '2',
+    changes: [{ type: 'actor.changed' }] });
+  tick(150);
+  assert.deepEqual(pushes, [desktop[0], desktop[16], ''], 'actor updates invalidate the full desktop roster');
+  changes.ownerChanged();
+  assert.equal(socket.readyState, 3);
+  frame(socket, { type: 'changes', scope: roomScope(desktop[0]), cursor: '10', changes: [{ type: 'message.created' }] });
+  tick(150);
+  assert.deepEqual(pushes, [desktop[0], desktop[16], ''], 'old-owner frames no longer invalidate the view');
 });
 
 test('identity mismatch stops reconnecting until owner credentials change', async t => {

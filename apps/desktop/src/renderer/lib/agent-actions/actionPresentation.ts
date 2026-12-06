@@ -47,12 +47,14 @@ export function extractDisplayParam(
         };
       }
       if (intent) return null;
-      if (!descriptor.command) return null;
+      if (!descriptor.command) return { text: descriptor.toolName };
       if (options.hideRawCommandFallback) return null;
       return { text: truncateToolText(descriptor.command, 60), fullTitle: descriptor.command };
     }
     case 'file':
-      return { text: descriptor.fileName, fullTitle: descriptor.filePath };
+      return descriptor.filePath
+        ? { text: descriptor.fileName, fullTitle: descriptor.filePath }
+        : { text: descriptor.toolName };
     case 'fileChange': {
       const change = descriptor.changes.length === 1 ? descriptor.changes[0] : null;
       if (!change) return null;
@@ -65,7 +67,7 @@ export function extractDisplayParam(
       return { text: change.fileName, fullTitle: change.path };
     }
     case 'search':
-      return { text: descriptor.pattern };
+      return { text: descriptor.pattern || descriptor.toolName };
     case 'web':
       return { text: descriptor.target };
     case 'todo':

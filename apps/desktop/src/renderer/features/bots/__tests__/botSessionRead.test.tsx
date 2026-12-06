@@ -8,16 +8,21 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-const mocks = vi.hoisted(() => ({
-  navigate: vi.fn(),
-  read: undefined as undefined | ((at: number) => void),
-  params: { botId: 'bot-1', sessionId: 'session-1' } as Record<string, string | undefined>,
-  demoted: [] as string[],
-  cached: [] as unknown[],
-  unread: {} as Record<string, number>,
-  locationState: null as unknown,
-  redirectTo: [] as string[],
-}));
+const mocks = vi.hoisted(() => {
+  const defaultCloud = { enabled: false, selfDeviceId: null, humanActorId: null, actors: [] as unknown[], demotedBotIds: [] as string[] };
+  return {
+    navigate: vi.fn(),
+    read: undefined as undefined | ((at: number) => void),
+    params: { botId: 'bot-1', sessionId: 'session-1' } as Record<string, string | undefined>,
+    demoted: [] as string[],
+    cloudCache: defaultCloud,
+    cached: [] as unknown[],
+    unread: {} as Record<string, number>,
+    locationState: null as unknown,
+    redirectTo: [] as string[],
+    receivedMentions: [] as unknown[],
+  };
+});
 vi.mock('../botStore', () => ({
   useBotProfiles: () => mocks.cached,
   getBotProfiles: () => mocks.cached,
@@ -26,7 +31,14 @@ vi.mock('../botStore', () => ({
   hasLoadedBotProfiles: () => true,
   getBotUnreadCounts: () => mocks.unread,
 }));
-vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => ({ enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: mocks.demoted }) }));
+vi.mock('../companionCloudStore', () => ({
+  useCompanionCloud: () => {
+    if (mocks.cloudCache.demotedBotIds !== mocks.demoted) {
+      mocks.cloudCache = { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: mocks.demoted };
+    }
+    return mocks.cloudCache;
+  },
+}));
 vi.mock('../CompanionShadowBanner', () => ({ CompanionShadowBanner: ({ botId }: { botId: string }) => <div data-testid="shadow-banner">{botId}</div> }));
 
 vi.mock('react-router-dom', () => ({
@@ -38,8 +50,9 @@ vi.mock('react-router-dom', () => ({
 // The private-chat topic host belongs to the chat surface these tests isolate.
 vi.mock('../BotDmThreadHost', () => ({ BotDmThreadHost: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: ({ botUnreadBoundaryAt, onBotReadThrough, readOnly, botIdentity }: { botUnreadBoundaryAt?: number | null; onBotReadThrough?: (at: number) => void; readOnly?: boolean; botIdentity?: { canonicalChat?: boolean } }) => {
+  CCAgentSessionView: ({ botUnreadBoundaryAt, onBotReadThrough, readOnly, botIdentity, botMentions }: { botUnreadBoundaryAt?: number | null; onBotReadThrough?: (at: number) => void; readOnly?: boolean; botIdentity?: { canonicalChat?: boolean }; botMentions?: unknown }) => {
     mocks.read = onBotReadThrough;
+    mocks.receivedMentions.push(botMentions);
     return <div data-testid="chat" data-unread-boundary={botUnreadBoundaryAt ?? ''} data-readonly={readOnly ? 'yes' : 'no'} data-canonical-chat={String(botIdentity?.canonicalChat)} />;
   },
 }));
@@ -100,6 +113,7 @@ beforeEach(() => {
   mocks.unread = {};
   mocks.locationState = null;
   mocks.redirectTo = [];
+  mocks.receivedMentions = [];
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(10_000);
   installElectronApi(readyBot);
@@ -183,6 +197,20 @@ describe('Bot conversation read position', () => {
 
     await waitFor(() => expect(messageListeners.length).toBe(0));
     expect(getBotLastReadAt('bot-1')).toBeNull();
+  });
+
+  // localDb.bots.get 返回未变更的伙伴元数据时，BotSessionView 应复用 mentions 数组引用，
+  // 避免首帧后对 CCAgentSessionView / MessageStream 造成无意义重渲染。
+  it('reuses mentions reference when bots.get confirms unchanged metadata', async () => {
+    const secondBot = { ...readyBot, id: 'bot-2', name: 'Review mate', sessions: [] };
+    mocks.cached = [readyBot, secondBot];
+    let resolve!: (value: unknown) => void;
+    vi.mocked(window.electronAPI.localDb.bots.get).mockImplementation(() => new Promise(r => { resolve = r; }) as any);
+    render(<BotSessionView />);
+    const initialMentions = mocks.receivedMentions.at(-1);
+    expect(initialMentions).toEqual([{ id: 'bot-2', name: 'Review mate', description: undefined }]);
+    await act(async () => resolve({ ...readyBot }));
+    expect(mocks.receivedMentions.at(-1)).toBe(initialMentions);
   });
 });
 

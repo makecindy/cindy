@@ -532,7 +532,7 @@ function MemberRow({
                     </span>
                   </>
                 )}
-                {/* 分享来的电脑：它的主人是否同意给本机分享的人用(provider-sharing.md §4.3)，展开看每个人。 */}
+                {/* 分享来的电脑：其拥有者是否同意给本机分享的人用(provider-sharing.md §4.3)，展开看每个人。 */}
                 {reshare && (
                   <>
                     <span aria-hidden="true">·</span>

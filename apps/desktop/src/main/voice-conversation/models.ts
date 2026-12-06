@@ -26,12 +26,16 @@ import { gatewayReferenceSpeechVoices, referenceSpeechVoices } from '../../share
 import type { SpeechConnection } from './speech.js';
 import { openRouterSpeechBaseUrl, openRouterSpeechRequiresMp3 } from './openrouter.js';
 import { withProviderAppAttribution } from '../maker-host/provider-app-attribution.js';
+import type { RealtimeVoiceDefaults } from '@cindy/model-providers';
 import type { XdGatewayModelInfo } from '../maker-host/active-catalog.js';
 
 export type SpeechCatalogDeps = {
   catalog: Catalog;
-  /** Optional raw Gateway `/models` snapshot for live per-minute realtime pricing. */
+  realtimeGuide?(modelId: string): import('../../shared/realtimeVoice.js').RealtimeVoiceGuide | undefined;
+  /** The current account’s V5 catalog is the source of Cindy AI voice routes. */
   gatewayModels?: readonly XdGatewayModelInfo[];
+  /** Server-recommended 2-tier realtime defaults (`standard` / `pro`) from V5 `/models`. */
+  realtimeVoiceDefaults?: RealtimeVoiceDefaults | null;
   gatewayAllowed: boolean;
   disabled(providerId: string, modelId: string): boolean;
   visibilityOverride?(agent: AgentKind, providerId: string, modelId: string): boolean | undefined;

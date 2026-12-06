@@ -4,10 +4,13 @@ import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
 import {
   companionVoicePreference,
   globalVoicePreference,
+  reconcileRealtimeTierVoicePreference,
   resolveEffectiveVoiceCallConfig,
   updateCompanionVoiceOverride,
   updateCompanionVoicePreference,
   updateGlobalOpeningGreeting,
+  updateGlobalRealtimePreference,
+  updateGlobalRealtimeTierPreference,
   updateGlobalVoiceMode,
   updateRealtimeVoicePreference,
   updateSentencePlaybackPreference,
@@ -221,7 +224,7 @@ it.each(['qwen-tts', 'dashscope-tts'] as const)(
   },
 );
 
-it('defaults global mode to realtime, auto-falls back to speech only when unpinned, and enforces companion voice compatibility', () => {
+it('defaults global mode to realtime, falls back to speech without realtime routes, and enforces companion voice compatibility', () => {
   const rtOpenAi: RealtimeVoiceModel = {
     id: 'cindy/realtime',
     name: 'Cindy Realtime',
@@ -230,6 +233,10 @@ it('defaults global mode to realtime, auto-falls back to speech only when unpinn
     protocol: 'openai-realtime',
     protocolLocked: true,
     pickerVisible: true,
+    realtimeVoice: {
+      voices: [{ id: 'marin', name: 'Marin' }, { id: 'coral', name: 'Coral' }],
+      defaultVoiceId: 'marin', tools: { supported: true }, inputTranscription: { supported: false },
+    },
   };
   const rtGlm: RealtimeVoiceModel = {
     id: 'glm-realtime-flash',
@@ -269,7 +276,7 @@ it('defaults global mode to realtime, auto-falls back to speech only when unpinn
   expect(fallbackSpeech.mode).toBe('speech');
   expect(fallbackSpeech.selection).toMatchObject({ modelId: 'gpt-4o-mini-tts', voice: 'alloy' });
 
-  // Explicitly pinned realtime stays realtime even when realtime catalog is empty.
+  // An empty directory temporarily falls back without rewriting the explicit preference.
   const pinnedRt = normalizeVoiceInputSettings({
     ...fresh,
     ...updateGlobalVoiceMode('realtime'),
@@ -279,8 +286,8 @@ it('defaults global mode to realtime, auto-falls back to speech only when unpinn
     realtimeModels: [],
     speechModels: [speechModel],
   });
-  expect(pinnedResult.mode).toBe('realtime');
-  expect(pinnedResult.selection).toBeNull();
+  expect(pinnedResult).toMatchObject({ mode: 'speech', modeAutoFallback: true });
+  expect(pinnedRt.voiceCallMode).toBe('realtime');
 
   const legacySpeech = normalizeVoiceInputSettings({
     ...pinnedRt,
@@ -411,5 +418,457 @@ it('defaults openingGreeting on, stores explicit overrides only, and restores de
     openingGreeting: true,
     openingGreetingCustomized: false,
     customized: false,
+  });
+});
+
+// Unit: an old cloud route must not keep an unavailable realtime mode selected.
+it('falls back to speech when the directory withdraws a saved Gateway model', () => {
+  const settings = normalizeVoiceInputSettings({
+    voiceCallMode: 'realtime',
+    defaultRealtimeSelection: {
+      mode: 'realtime', providerId: 'xd', modelId: 'cindy/realtime', protocol: 'openai-realtime', voice: 'marin',
+    },
+  });
+  expect(resolveEffectiveVoiceCallConfig({ settings, realtimeModels: [], speechModels: [] }))
+    .toMatchObject({ mode: 'speech', realtimeSelection: null, modeAutoFallback: true });
+  expect(settings.defaultRealtimeSelection?.modelId).toBe('cindy/realtime');
+});
+
+// Unit: round-trip the persisted global route and companion key without
+// conflating two variants of the same model prefix.
+it('preserves colon-qualified global selections and companion overrides after reload', () => {
+  const modelId = 'example/realtime:two';
+  const selection = { mode: 'realtime', providerId: 'xd', modelId, protocol: 'openai-realtime', voice: 'elm', speed: 1.4 } as const;
+  const override = { realtimeVoice: 'oak', realtimeProtocol: selection.protocol, realtimeModelKey: voiceModelKey(selection) };
+  let settings = normalizeVoiceInputSettings({});
+  settings = normalizeVoiceInputSettings({ ...settings, ...updateGlobalRealtimePreference(settings, selection) });
+  settings = normalizeVoiceInputSettings(JSON.parse(JSON.stringify({
+    ...settings, ...updateCompanionVoiceOverride(settings, 'buddy', override),
+  })));
+  expect(globalVoicePreference(settings).realtimeSelection).toEqual(selection);
+  expect(companionVoicePreference(settings, 'buddy').companionOverride).toEqual(override);
+  const voices = [{ id: 'elm', name: 'Elm' }, { id: 'oak', name: 'Oak' }];
+  const model: RealtimeVoiceModel = {
+    id: modelId, name: 'Variant two', providerId: 'xd', providerName: 'Cindy AI', protocol: selection.protocol, protocolLocked: true,
+    systemVoices: voices,
+    realtimeVoice: {
+      voices,
+      defaultVoiceId: 'elm', speed: { min: 0.5, max: 2, default: 1 },
+      tools: { supported: true }, inputTranscription: { supported: false },
+    },
+  };
+  const config = { settings, realtimeModels: [{ ...model, id: 'example/realtime:one' }, model], speechModels: [] };
+  expect(resolveEffectiveVoiceCallConfig(config).selection).toEqual(selection);
+  expect(resolveEffectiveVoiceCallConfig({
+    ...config,
+    settings: normalizeVoiceInputSettings({}),
+  }).selection).toMatchObject({ modelId: 'example/realtime:one' });
+  expect(resolveEffectiveVoiceCallConfig({ ...config, botId: 'buddy' }).selection)
+    .toEqual({ ...selection, voice: 'oak' });
+});
+
+it('persists server-switchable realtime tiers without snapshotting modelId and degrades voices safely across vendor upgrades', () => {
+  const qwenGuide = {
+    voices: [
+      { id: 'longanqian_v3.1', name: 'longanqian_v3.1' },
+      { id: 'Cherry', name: 'Cherry' },
+    ],
+    defaultVoiceId: 'longanqian_v3.1',
+    tools: { supported: true },
+    inputTranscription: { supported: false },
+  };
+  const openaiGuide = {
+    voices: [
+      { id: 'marin', name: 'marin' },
+      { id: 'cedar', name: 'cedar' },
+    ],
+    defaultVoiceId: 'marin',
+    speed: { min: 0.25, max: 1.5, default: 1.1 },
+    tools: { supported: true },
+    inputTranscription: { supported: false },
+  };
+  const qwenFlash: RealtimeVoiceModel = {
+    id: 'qwen-audio-3.1-realtime-flash',
+    name: 'Qwen 3.1 Flash',
+    providerId: 'xd',
+    providerName: 'Cindy AI',
+    protocol: 'openai-realtime',
+    protocolLocked: true,
+    recommendedTier: 'standard',
+    realtimeVoice: qwenGuide,
+  };
+  const qwenPlus: RealtimeVoiceModel = {
+    id: 'qwen-audio-3.1-realtime-plus',
+    name: 'Qwen 3.1 Plus',
+    providerId: 'xd',
+    providerName: 'Cindy AI',
+    protocol: 'openai-realtime',
+    protocolLocked: true,
+    recommendedTier: 'pro',
+    realtimeVoice: qwenGuide,
+  };
+  const qwenNextPlus: RealtimeVoiceModel = {
+    ...qwenPlus,
+    id: 'qwen-audio-3.2-realtime-plus',
+    name: 'Qwen 3.2 Plus',
+  };
+  const gptPro: RealtimeVoiceModel = {
+    id: 'gpt-realtime-2.1',
+    name: 'GPT Realtime 2.1',
+    providerId: 'xd',
+    providerName: 'Cindy AI',
+    protocol: 'openai-realtime',
+    protocolLocked: true,
+    recommendedTier: 'pro',
+    realtimeVoice: openaiGuide,
+  };
+
+  // Selecting Pro + a custom voice stores ONLY tier pointer & per-tier voice (never modelId).
+  let settings = normalizeVoiceInputSettings({});
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimeTierPreference(settings, 'pro', { voice: 'Cherry' }),
+  });
+  expect(settings.defaultRealtimeTier).toBe('pro');
+  expect(settings.defaultRealtimeSelection).toBeUndefined();
+  expect(settings.realtimeTierVoicePreferences).toEqual({ pro: { voice: 'Cherry' } });
+
+  // Resolves to current Pro model with preferred voice.
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings,
+      realtimeModels: [qwenFlash, qwenPlus],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: 'qwen-audio-3.1-realtime-plus', voice: 'Cherry' });
+
+  // Same-vendor server upgrade automatically reaches user and preserves chosen voice.
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings,
+      realtimeModels: [qwenFlash, qwenNextPlus],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: 'qwen-audio-3.2-realtime-plus', voice: 'Cherry' });
+
+  // Cross-vendor server upgrade falls back safely to the new model's defaultVoiceId & default speed.
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings,
+      realtimeModels: [qwenFlash, gptPro],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: 'gpt-realtime-2.1', voice: 'marin', speed: 1.1 });
+
+  // Switching back to Standard clears defaultRealtimeTier override (standard IS the default).
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimeTierPreference(settings, 'standard'),
+  });
+  expect(settings.defaultRealtimeTier).toBeUndefined();
+  expect(globalVoicePreference(settings)).toMatchObject({
+    realtimeTier: 'standard',
+    realtimeTierCustomized: false,
+    realtimeSelection: null,
+  });
+
+  // Legacy cindy/realtime-pro selection seamlessly maps onto Pro tier without failing when alias retires.
+  const legacySettings = normalizeVoiceInputSettings({
+    defaultRealtimeSelection: {
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime-pro',
+      protocol: 'openai-realtime',
+      voice: 'Cherry',
+    },
+  });
+  expect(globalVoicePreference(legacySettings)).toMatchObject({
+    realtimeTier: 'pro',
+    realtimeTierCustomized: true,
+    realtimeSelection: null,
+    realtimeTierVoicePreferences: { pro: { voice: 'Cherry' } },
+  });
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings: legacySettings,
+      realtimeModels: [qwenFlash, qwenPlus],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: 'qwen-audio-3.1-realtime-plus', voice: 'Cherry' });
+
+  // Cross-vendor switch also drops the old model's speed instead of clamping it onto the new voice.
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimeTierPreference(settings, 'pro', { voice: 'Cherry', speed: 1.4 }),
+  });
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings,
+      realtimeModels: [qwenFlash, gptPro],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: 'gpt-realtime-2.1', voice: 'marin', speed: 1.1 });
+
+  // Speed-only customization (voice left at default) must still apply; an
+  // empty voice means "not customized", not "old voice no longer supported".
+  let speedOnlySettings = normalizeVoiceInputSettings({});
+  speedOnlySettings = normalizeVoiceInputSettings({
+    ...speedOnlySettings,
+    ...updateGlobalRealtimeTierPreference(speedOnlySettings, 'pro', { speed: 0.9 }),
+  });
+  expect(speedOnlySettings.realtimeTierVoicePreferences).toEqual({ pro: { speed: 0.9 } });
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings: speedOnlySettings,
+      realtimeModels: [qwenFlash, gptPro],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: 'gpt-realtime-2.1', voice: 'marin', speed: 0.9 });
+
+  // Same-vendor upgrade that still supports the chosen voice keeps the user's speed.
+  const gptNext: RealtimeVoiceModel = { ...gptPro, id: 'gpt-realtime-2.2', name: 'GPT Realtime 2.2' };
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimeTierPreference(settings, 'pro', { voice: 'cedar', speed: 1.4 }),
+  });
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings,
+      realtimeModels: [qwenFlash, gptNext],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: 'gpt-realtime-2.2', voice: 'cedar', speed: 1.4 });
+});
+
+it('uses only the effective tier preference when Pro falls back to Standard', () => {
+  const guide = {
+    voices: [{ id: 'longanqian', name: 'longanqian' }],
+    defaultVoiceId: 'longanqian',
+    speed: { min: 0.25, max: 1.5, default: 1.1 },
+    tools: { supported: true },
+    inputTranscription: { supported: false },
+  };
+  const makeModel = (id: string, recommendedTier: 'standard' | 'pro'): RealtimeVoiceModel => ({
+    id,
+    name: id,
+    providerId: 'xd',
+    providerName: 'Cindy AI',
+    protocol: 'openai-realtime',
+    protocolLocked: true,
+    recommendedTier,
+    realtimeVoice: guide,
+  });
+  const standard = makeModel('qwen-audio-3.1-realtime-flash', 'standard');
+  const pro = makeModel('qwen-audio-3.1-realtime-plus', 'pro');
+
+  let settings = normalizeVoiceInputSettings({});
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimeTierPreference(settings, 'pro', { speed: 1.4 }),
+  });
+
+  // The directory temporarily lacks Pro, so the call falls back to Standard's
+  // model and its default preference instead of leaking Pro's speed.
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings,
+      realtimeModels: [standard],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: standard.id, voice: 'longanqian', speed: 1.1 });
+
+  // The Pro preference remains stored and applies once Pro returns.
+  expect(globalVoicePreference(settings).realtimeTierVoicePreferences).toEqual({ pro: { speed: 1.4 } });
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings,
+      realtimeModels: [standard, pro],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: pro.id, voice: 'longanqian', speed: 1.4 });
+});
+
+it('replaces a stale cross-vendor tier voice when only the new speed is saved', () => {
+  const makeGuide = (
+    voices: string[],
+    defaultVoiceId: string,
+  ): NonNullable<RealtimeVoiceModel['realtimeVoice']> => ({
+    voices: voices.map((id) => ({ id, name: id })),
+    defaultVoiceId,
+    speed: { min: 0.25, max: 1.5, default: 1.1 },
+    tools: { supported: true },
+    inputTranscription: { supported: false },
+  });
+  const makeModel = (
+    id: string,
+    realtimeVoice: NonNullable<RealtimeVoiceModel['realtimeVoice']>,
+  ): RealtimeVoiceModel => ({
+    id,
+    name: id,
+    providerId: 'xd',
+    providerName: 'Cindy AI',
+    protocol: 'openai-realtime',
+    protocolLocked: true,
+    recommendedTier: 'pro',
+    realtimeVoice,
+  });
+  const qwen = makeModel('qwen-audio-3.1-realtime-plus', makeGuide(['Cherry', 'longanqian'], 'longanqian'));
+  const openai = makeModel('gpt-realtime-2.1', makeGuide(['marin', 'cedar'], 'marin'));
+
+  let settings = normalizeVoiceInputSettings({});
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimeTierPreference(settings, 'pro', { voice: 'Cherry', speed: 1.4 }),
+  });
+  // The server moved Pro to OpenAI: the view already shows marin and default speed.
+  expect(
+    resolveEffectiveVoiceCallConfig({ settings, realtimeModels: [openai], speechModels: [] })
+      .realtimeSelection,
+  ).toMatchObject({ modelId: 'gpt-realtime-2.1', voice: 'marin', speed: 1.1 });
+
+  // A speed-only save rewrites the unsupported voice, so the new speed applies.
+  const reconciled = normalizeVoiceInputSettings({
+    ...settings,
+    ...reconcileRealtimeTierVoicePreference(settings, 'pro', { speed: 0.8 }, [openai]),
+  });
+  expect(reconciled.realtimeTierVoicePreferences).toEqual({ pro: { voice: 'marin', speed: 0.8 } });
+  expect(
+    resolveEffectiveVoiceCallConfig({ settings: reconciled, realtimeModels: [openai], speechModels: [] })
+      .realtimeSelection,
+  ).toMatchObject({ modelId: 'gpt-realtime-2.1', voice: 'marin', speed: 0.8 });
+
+  // Changing only the voice also drops the old vendor's speed.
+  const voiceOnly = normalizeVoiceInputSettings({
+    ...settings,
+    ...reconcileRealtimeTierVoicePreference(settings, 'pro', { voice: 'cedar' }, [openai]),
+  });
+  expect(voiceOnly.realtimeTierVoicePreferences).toEqual({ pro: { voice: 'cedar', speed: 1.1 } });
+  expect(
+    resolveEffectiveVoiceCallConfig({ settings: voiceOnly, realtimeModels: [openai], speechModels: [] })
+      .realtimeSelection,
+  ).toMatchObject({ modelId: 'gpt-realtime-2.1', voice: 'cedar', speed: 1.1 });
+
+  // An explicit voice and speed from this save both win.
+  const both = normalizeVoiceInputSettings({
+    ...settings,
+    ...reconcileRealtimeTierVoicePreference(settings, 'pro', { voice: 'cedar', speed: 1.3 }, [openai]),
+  });
+  expect(both.realtimeTierVoicePreferences).toEqual({ pro: { voice: 'cedar', speed: 1.3 } });
+
+  // Re-selecting the tier without a voice edit resets voice and speed to the guide.
+  const tierOnly = normalizeVoiceInputSettings({
+    ...settings,
+    ...reconcileRealtimeTierVoicePreference(settings, 'pro', undefined, [openai]),
+  });
+  expect(tierOnly.realtimeTierVoicePreferences).toEqual({ pro: { voice: 'marin', speed: 1.1 } });
+
+  // A still-supported saved voice is preserved when only the speed changes.
+  const kept = normalizeVoiceInputSettings({
+    ...settings,
+    ...reconcileRealtimeTierVoicePreference(settings, 'pro', { speed: 0.8 }, [qwen]),
+  });
+  expect(kept.realtimeTierVoicePreferences).toEqual({ pro: { voice: 'Cherry', speed: 0.8 } });
+});
+
+it('routes legacy alias selections from older clients into the tier preference', () => {
+  const guide = {
+    voices: [{ id: 'Cherry', name: 'Cherry' }, { id: 'longanqian', name: 'longanqian' }],
+    defaultVoiceId: 'longanqian',
+    speed: { min: 0.25, max: 1.5, default: 1.1 },
+    tools: { supported: true },
+    inputTranscription: { supported: false },
+  };
+  const makeModel = (id: string, recommendedTier: 'standard' | 'pro'): RealtimeVoiceModel => ({
+    id,
+    name: id,
+    providerId: 'xd',
+    providerName: 'Cindy AI',
+    protocol: 'openai-realtime',
+    protocolLocked: true,
+    recommendedTier,
+    realtimeVoice: guide,
+  });
+  const qwenFlash = makeModel('qwen-audio-3.1-realtime-flash', 'standard');
+  const qwenPlus = makeModel('qwen-audio-3.1-realtime-plus', 'pro');
+
+  let settings = normalizeVoiceInputSettings({});
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimeTierPreference(settings, 'standard', { voice: 'longanqian', speed: 1.2 }),
+  });
+
+  // v2 mobile still saves the transitional alias as a complete selection.
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimePreference(settings, {
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime',
+      voice: 'Cherry',
+      speed: 1.4,
+    }),
+  });
+  expect(settings.defaultRealtimeSelection).toBeUndefined();
+  expect(settings.realtimeTierVoicePreferences).toEqual({ standard: { voice: 'Cherry', speed: 1.4 } });
+  expect(
+    resolveEffectiveVoiceCallConfig({ settings, realtimeModels: [qwenFlash, qwenPlus], speechModels: [] })
+      .realtimeSelection,
+  ).toMatchObject({ modelId: 'qwen-audio-3.1-realtime-flash', voice: 'Cherry', speed: 1.4 });
+
+  // The Pro alias writes the Pro tier preference.
+  const proWrite = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimePreference(settings, {
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime-pro',
+      protocol: 'openai-realtime',
+      voice: 'Cherry',
+      speed: 1.3,
+    }),
+  });
+  expect(proWrite.defaultRealtimeTier).toBe('pro');
+  expect(proWrite.defaultRealtimeSelection).toBeUndefined();
+  expect(proWrite.realtimeTierVoicePreferences).toEqual({
+    standard: { voice: 'Cherry', speed: 1.4 },
+    pro: { voice: 'Cherry', speed: 1.3 },
+  });
+  expect(globalVoicePreference(proWrite)).toMatchObject({ realtimeTier: 'pro', realtimeSelection: null });
+});
+
+it('keeps a migrated legacy alias voice and speed when a tier preference is first saved', () => {
+  const legacySettings = normalizeVoiceInputSettings({
+    defaultRealtimeSelection: {
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime',
+      voice: 'cedar',
+      speed: 1.4,
+    },
+  });
+  expect(globalVoicePreference(legacySettings)).toMatchObject({
+    realtimeTier: 'standard',
+    realtimeTierVoicePreferences: { standard: { voice: 'cedar', speed: 1.4 } },
+  });
+
+  // Changing only the voice keeps the migrated speed and clears the legacy selection.
+  const voiceOnly = normalizeVoiceInputSettings({
+    ...legacySettings,
+    ...updateGlobalRealtimeTierPreference(legacySettings, 'standard', { voice: 'marin' }),
+  });
+  expect(voiceOnly.defaultRealtimeSelection).toBeUndefined();
+  expect(voiceOnly.realtimeTierVoicePreferences).toEqual({
+    standard: { voice: 'marin', speed: 1.4 },
+  });
+
+  // Changing only the speed keeps the migrated voice.
+  const speedOnly = normalizeVoiceInputSettings({
+    ...legacySettings,
+    ...updateGlobalRealtimeTierPreference(legacySettings, 'standard', { speed: 1.2 }),
+  });
+  expect(speedOnly.realtimeTierVoicePreferences).toEqual({
+    standard: { voice: 'cedar', speed: 1.2 },
   });
 });

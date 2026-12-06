@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "Automatischer Wiederholungsversuch",
+    "retryCurrentSource": "Erneuter Versuch mit der aktuellen Quelle",
+    "sourceSwitched": "Quelle gewechselt",
+    "tryAnotherSource": "Eine andere Quelle wird versucht…",
+    "retryRecord": "Automatischer Neuversuch",
+    "retrySucceeded": "Automatischer Wiederholungsversuch erfolgreich",
+    "retryFailed": "Automatischer Wiederholungsversuch fehlgeschlagen"
+  },
   "imageDelivery": {
     "stored": "Bild übertragen",
     "failed": "Bildübertragung fehlgeschlagen. Versuche erneut, das vorhandene Bild zu übertragen.",

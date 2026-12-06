@@ -647,6 +647,58 @@ export async function inspectTeammateModelChoices(options: {
   };
 }
 
+/**
+ * 把伙伴模型选择（get_app_default_model 的 route id + 可选推理强度 / Fast）解析成要保存的伙伴路由。
+ * 伙伴单独设置（update_teammate_profile）与伙伴默认模型（设置分类 teammate-default-model）共用，
+ * 与界面同一份可选目录与校验：不在可选目录、重复、Fast 不支持或推理强度不合法都整份拒绝。
+ */
+export async function resolveTeammateModelSelections(
+  selections: readonly TaskModelSelection[],
+  guards: { assertOwner: () => void; preSend?: () => void; inspect?: typeof inspectTeammateModelChoices },
+): Promise<{ ok: true; routes: BotModelRoute[] } | { ok: false; reason: 'unavailable' | 'effort'; message: string }> {
+  if (!selections.length || selections.length > 5) return { ok: false, reason: 'unavailable', message: 'Invalid model chain' };
+  const locationIds = new Set<string | null>();
+  for (const selection of selections) {
+    if (selection.id.startsWith(APP_DEFAULT_MODEL_GROUP_ID_PREFIX)) {
+      locationIds.add(null);
+      continue;
+    }
+    const parsed = parseAppDefaultModelChoiceId(selection.id);
+    if (!parsed) return { ok: false, reason: 'unavailable', message: 'Model route or settings are unavailable' };
+    locationIds.add(parsed.agentDeviceId);
+  }
+  const catalogByLocation = new Map<string | null, AppDefaultModelInspection['available']>();
+  const preSend = () => {
+    guards.assertOwner();
+    guards.preSend?.();
+  };
+  for (const agentDeviceId of locationIds) {
+    const { available } = await (guards.inspect ?? inspectTeammateModelChoices)({ agentDeviceId, live: Boolean(agentDeviceId), preSend });
+    guards.assertOwner();
+    catalogByLocation.set(agentDeviceId, available);
+  }
+  const seen = new Set<string>();
+  const routes: BotModelRoute[] = [];
+  for (const selection of selections) {
+    const targetLocation = selection.id.startsWith(APP_DEFAULT_MODEL_GROUP_ID_PREFIX)
+      ? null
+      : parseAppDefaultModelChoiceId(selection.id)!.agentDeviceId;
+    const choice = catalogByLocation.get(targetLocation)?.find(item => item.id === selection.id);
+    if (!choice || seen.has(selection.id)
+      || (selection.fastMode && (!choice.supportsFastMode || (selection.fastMode === 'ultrafast' && !choice.supportsUltrafastMode)))) {
+      return { ok: false, reason: 'unavailable', message: 'Model route or settings are unavailable' };
+    }
+    const effortError = savedModelChoiceEffortError(choice, selection.effort);
+    if (effortError) return { ok: false, reason: 'effort', message: effortError };
+    seen.add(selection.id);
+    routes.push({ ...choice.route,
+      ...(selection.effort !== undefined ? { effort: selection.effort } : {}),
+      ...(selection.fastMode !== undefined ? { fastMode: choice.route.harness === 'acp' ? false : selection.fastMode } : {}),
+    });
+  }
+  return { ok: true, routes };
+}
+
 export interface TaskModelSelection {
   id: string;
   effort?: string;

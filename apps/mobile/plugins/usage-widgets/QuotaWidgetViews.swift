@@ -16,6 +16,8 @@ struct TubeView: View {
     let wellHeight = height - inset * 2
     let fraction = max(0, min(1, source.fill))
     let liquid = fraction > 0 ? max(3, fraction * wellHeight) : 0
+    let cycleFraction = max(0, min(1, source.cycleFill ?? 0))
+    let cycleHeight = cycleFraction > fraction + 0.01 ? max(liquid + 2, cycleFraction * wellHeight) : 0
     let accented = renderingMode == .accented
     let tint = accented ? nil : WidgetPalette.level(source.level)
     ZStack {
@@ -27,6 +29,32 @@ struct TubeView: View {
           .stroke(WidgetPalette.ink4, lineWidth: 2)
           .clipShape(RoundedRectangle(cornerRadius: radius - inset, style: .circular))
           .padding(inset)
+      }
+      if !source.reserve && cycleHeight > 0 {
+        let partialCap = cycleFraction < 0.985
+        VStack(spacing: 0) {
+          Spacer(minLength: 0)
+          ZStack(alignment: .top) {
+            Rectangle().fill(WidgetPalette.ink4.opacity(0.28))
+            HatchPattern().stroke(WidgetPalette.ink3.opacity(0.45), lineWidth: 1)
+            if partialCap {
+              Path { path in
+                path.move(to: CGPoint(x: 0, y: 0.5))
+                path.addLine(to: CGPoint(x: width, y: 0.5))
+              }
+              .stroke(WidgetPalette.ink3.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [3, 2.5]))
+              .frame(height: 1)
+            }
+          }
+          .frame(height: cycleHeight)
+          .clipShape(UnevenRoundedRectangle(
+            topLeadingRadius: partialCap ? 4 : 0,
+            topTrailingRadius: partialCap ? 4 : 0,
+            style: .circular
+          ))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: radius - inset, style: .circular))
+        .padding(inset)
       }
       VStack(spacing: 0) {
         Spacer(minLength: 0)
@@ -110,8 +138,8 @@ struct SourceValue: View {
   }
 }
 
-/// Reset time under a tube. It colors only when quota will go unused at the reset
-/// (`WidgetFormat.resetLevel`); tinted screens lose the color, so a dot marks it there.
+/// Reset time under a tube. It turns the "use freely" teal only when quota will still be left
+/// at the reset (`WidgetFormat.resetLevel`); tinted screens lose the color, so a dot marks it there.
 struct SourceWhen: View {
   let text: String
   let level: String
@@ -130,7 +158,7 @@ struct SourceWhen: View {
         .lineLimit(1)
         .truncationMode(.tail)
     }
-    .foregroundStyle((accented ? nil : WidgetPalette.level(level)) ?? WidgetPalette.ink2)
+    .foregroundStyle((accented ? nil : WidgetPalette.when(level)) ?? WidgetPalette.ink2)
   }
 }
 

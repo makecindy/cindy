@@ -2,8 +2,8 @@
  * 读写 Chat Server 账号私有的 preferences(同账号中转目录,格式见 `@cindy/device-link` 的
  * relayAccountDirectory.ts)。不带 `X-Chat-Actor`,读写的就是这个账号本人的记录,别的账号读不到。
  *
- * 只在需要时请求:主人电脑在正在用的中转变化时写一次、收到变更通知时读一次;加入方在打开中转页
- * 与等待主人回写链接时读。写入带 revision,与其他设备同时写时重读后重试。
+ * 只在需要时请求:所有者电脑在正在用的中转变化时写一次、收到变更通知时读一次;加入方在打开中转页
+ * 与等待用户回写链接时读。写入带 revision,与其他设备同时写时重读后重试。
  */
 import { randomUUID } from 'node:crypto';
 import { getAccessToken, refresh } from '../authManager.js';

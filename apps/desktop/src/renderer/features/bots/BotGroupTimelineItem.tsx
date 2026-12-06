@@ -308,7 +308,7 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
 
 // ---- Pieces ----------------------------------------------------------------------------
 
-/** Quiet pill after an author name (负责人, 第 k 步, 某某的主人, 部门). */
+/** Quiet pill after an author name (负责人, 第 k 步, 带了某某, 部门). */
 export function BotGroupNameTag({ children, title }: { children: ReactNode; title?: string }) {
   return (
     <Badge title={title} className="max-w-[12rem] truncate">
@@ -362,11 +362,11 @@ export interface BotGroupTimelineItemProps {
   /** Fold compact date + clock into this row's timestamp instead of a centered date divider. */
   inlineDate?: boolean;
   timelineDay?: number;
-  /** Author name as this reader sees it (`伙伴名 (主人昵称)` where it applies). */
+  /** Author name as this reader sees it (`伙伴名 (所属用户昵称)` where it applies). */
   authorName: string;
   /** Avatar identity of the author (the organizer on a 安排卡). */
   avatar?: { name: string; avatar: string | null; avatarUrl?: string | null; avatarColor: string | null };
-  /** Bots a human author brought into the group: 「某某的主人」. */
+  /** Bots a human author brought into the group: 「带了某某」. */
   ownerOf?: string;
   /** Same-organization colleague leaf department (strictly same-org viewers only). */
   department?: string;

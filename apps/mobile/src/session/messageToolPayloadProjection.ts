@@ -2,7 +2,8 @@ import { isAgentTaskToolName } from '@cindy/maker-shared/agent-task';
 import {
   isAgentPlanToolName,
 } from '@cindy/maker-shared/message-render';
-import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { compactMobileToolInput } from '@cindy/maker-shared/tool-use-descriptor';
+import { parseMessageToolUse, projectAcpLocations } from '@cindy/maker-shared/message-normalize';
 import {
   buildPayloadToolDiff,
   formatPayloadToolUseSummary,
@@ -85,14 +86,16 @@ export function projectLargeSettledToolInputs(
       toolUseMessageId: message.id,
       version: 1,
     };
+    const raw = message.content as Record<string, unknown> | null;
+    const acp = tool.acp;
+    const machineName = typeof raw?.mcpToolName === 'string' ? raw.mcpToolName : undefined;
     return {
       ...message,
       content: {
-        input: /(?:^|:|__)ghost_call$/.test(tool.toolName) && tool.input && typeof tool.input === 'object'
-          ? Object.fromEntries(['ghost_id', 'namespace', 'tool', 'grant_only'].flatMap((key) => {
-            const value = (tool.input as Record<string, unknown>)[key];
-            return (key === 'namespace' && value === null) || typeof value === 'boolean' || (typeof value === 'string' && value.length <= 256) ? [[key, value]] : [];
-          })) : null,
+        ...(acp ? { acpKind: acp.kind } : {}),
+        ...projectAcpLocations(acp?.path, path => path.length <= 4096),
+        ...(machineName ? { mcpToolName: machineName } : {}),
+        input: compactMobileToolInput(tool.toolName, tool.input, raw),
         mobilePayloadProjected: true,
         toolName: tool.toolName,
         toolUseId: tool.toolUseId,

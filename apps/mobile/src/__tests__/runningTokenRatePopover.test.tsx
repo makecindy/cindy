@@ -18,6 +18,7 @@ import {
 } from "@cindy/maker-shared/usage-format";
 import { useRunningTokenRateHistory } from "../session/useRunningTokenRateHistory";
 import { RunningTokenRatePopover } from "@/session/RunningTokenRatePopover";
+import { remoteRetryLabelKey } from "@/session/autoResumePresentation";
 import {
   keyboardControlRegion,
   type ReservedRegion,
@@ -195,6 +196,7 @@ const bindings = {
   iconSize: {},
   iconStroke: {},
   RunningTokenRatePopover,
+  remoteRetryLabelKey,
   useRunningTokenRateHistory,
   formatComposerActivityElapsed: () => "1s",
   formatComposerActivityTokenCount: () => "100",

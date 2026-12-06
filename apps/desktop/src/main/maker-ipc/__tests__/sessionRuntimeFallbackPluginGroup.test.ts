@@ -720,7 +720,7 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
         accountUnavailable: true,
         hasImages: false,
       });
-      expect(result).toEqual({ session: null, outcome: 'switched' });
+      expect(result).toEqual({ session: null, outcome: 'switched', sourceSwitch: { from: 'group-a', to: 'bot-backup' } });
       expect(apply).toHaveBeenLastCalledWith(
         id,
         'bot-backup',
@@ -766,7 +766,7 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     });
 
     const result = await fallback(id, 1, 1, true, () => true, undefined, 'auth', 'bot-replay-1');
-    expect(result).toEqual({ session: null, outcome: 'switched' });
+    expect(result).toEqual({ session: null, outcome: 'switched', sourceSwitch: { from: 'claude-sonnet', to: 'gpt-5.4' } });
     expect(performSwitch).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
