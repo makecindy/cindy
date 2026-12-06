@@ -12,10 +12,10 @@
  * - 最小失败输入与 tier：unit(jsdom)；Gemini 任务显示 Claude and GPT 组、仅显示单窗口、整段文字被染红、
  *   或 reset-pending 窗口被直接隐藏。
  */
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { capacityGroupPoolKey, capacityShortPoolKey } from '@cindy/maker-shared/subscription-capacity';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { PluginEngineUsageChip } from '../PluginEngineUsageChip';
@@ -23,9 +23,15 @@ import { pluginEngineUsageAccount } from '../pluginEngineUsageAccount';
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   setDataOwnerGeneration(null);
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+beforeEach(() => {
+  // Existing label-parity cases assert the expanded view.
+  localStorage.setItem('usageChip.collapsed', 'false');
 });
 
 async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
@@ -38,6 +44,8 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
           'todaySpend.claude.windowSegment': '{{label}} 剩余 {{remaining}}',
           'todaySpend.resetPendingSegment': '{{label}} 重置中',
           'quotaCard.usageTitle': '用量',
+          'quotaCard.expandDetails': '展开用量明细',
+          'quotaCard.collapseDetails': '收起用量明细',
           'quotaCard.resetPending': '重置中',
           'quotaCard.fiveHourLabel': '5 小时限额',
           'quotaCard.weeklyLabel': '每周限额',
@@ -60,6 +68,8 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
           'todaySpend.claude.windowSegment': '{{label}} {{remaining}} left',
           'todaySpend.resetPendingSegment': '{{label}} resetting',
           'quotaCard.usageTitle': 'Usage',
+          'quotaCard.expandDetails': 'Expand usage details',
+          'quotaCard.collapseDetails': 'Collapse usage details',
           'quotaCard.resetPending': 'Resetting',
           'quotaCard.fiveHourLabel': '5-hour limit',
           'quotaCard.weeklyLabel': 'Weekly limit',
@@ -247,5 +257,191 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(trigger.textContent).toContain('5h resetting…');
     expect(trigger.textContent).toContain('5d 72% left');
     expect(trigger.textContent).not.toContain('0%');
+  });
+
+  // #14690 / unit: the real plugin chip must honor the same compact preference and
+  // expose every window on hover without persisting an expansion. Existing parity
+  // cases covered expanded labels only, so they could not catch a collapsed popover.
+  it('shows all quota windows on hover while the shared chip preference stays collapsed', async () => {
+    localStorage.clear();
+    vi.useFakeTimers();
+    const now = new Date('2026-11-27T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('parity-chip-collapsed');
+    const snapshot = {
+      updatedAt: now,
+      windows: [
+        { label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 },
+        { label: 'weekly', windowMinutes: 10080, remainingPercent: 95, resetsAt: now + 86_400_000 },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => snapshot) } });
+    const i18n = await makeI18n('zh-CN');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip
+          engineKey="agy-parity-collapsed:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('剩余 80%');
+    expect(trigger.textContent).not.toContain('剩余 95%');
+    fireEvent.mouseEnter(trigger);
+    act(() => vi.advanceTimersByTime(300));
+    const card = screen.getByTestId('quota-hover-card');
+    expect(card.textContent).toContain('5 小时限额');
+    expect(card.textContent).toContain('每周限额');
+    expect(trigger.textContent).not.toContain('剩余 95%');
+    expect(localStorage.getItem('usageChip.collapsed')).toBeNull();
+  });
+
+  // #15000 / unit: the compact plugin chip summary follows the same rule as the task
+  // chip — an alarming window must be readable before hover, not only inside the card.
+  it('收起时优先显示告警窗口而不是最近的一段', async () => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    vi.useFakeTimers();
+    const now = new Date('2026-11-27T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('parity-chip-collapsed-alert');
+    const snapshot = {
+      updatedAt: now,
+      windows: [
+        { label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 },
+        { label: 'weekly', windowMinutes: 10080, remainingPercent: 20, resetsAt: now + 86_400_000 },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => snapshot) } });
+    const i18n = await makeI18n('zh-CN');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip
+          engineKey="agy-parity-collapsed-alert:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('剩余 20%');
+    expect(trigger.textContent).not.toContain('剩余 80%');
+  });
+
+  // #14774 Codex follow-up / unit: reset-pending suppresses a stale exhausted
+  // percentage, so that old level must also be excluded from collapsed alert ranking.
+  // Smallest failing input: pending 5h window at 0% + active weekly window at 20%.
+  it('收起态告警排序忽略重置中的旧短周期水位', async () => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    vi.useFakeTimers();
+    const now = new Date('2026-11-27T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('parity-chip-pending-alert');
+    const snapshot = {
+      updatedAt: now,
+      windows: [
+        { label: '5h', windowMinutes: 300, remainingPercent: 0, resetsAt: now - 30_000 },
+        { label: 'weekly', windowMinutes: 10080, remainingPercent: 20, resetsAt: now + 5 * 24 * 3_600_000 },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => snapshot) } });
+    const i18n = await makeI18n('zh-CN');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip engineKey="agy-parity-pending-alert:agy" name="Antigravity"
+          deviceId={null} modelId="gemini-4-neon" running={false} />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('5天 剩余 20%');
+    expect(trigger.textContent).not.toContain('重置中');
+  });
+
+  // #14774 Codex follow-up / unit: the plugin chip shares the footer flex row with
+  // the context ring; a collapsed shrink-0 row keeps its content width and pushes
+  // the sibling out of the viewport instead of ellipsizing its own summary. jsdom
+  // computes no flex layout, so the observable contract is the row's class set.
+  it('收起态额度行让出宽度给同行控件', async () => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    vi.useFakeTimers();
+    const now = new Date('2026-11-27T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('parity-chip-collapsed-yield');
+    const snapshot = {
+      updatedAt: now,
+      windows: [
+        { label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => snapshot) } });
+    const i18n = await makeI18n('zh-CN');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip engineKey="agy-parity-collapsed-yield:agy" name="Antigravity"
+          deviceId={null} modelId="gemini-4-neon" running={false} />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    const rowClasses = trigger.parentElement?.className.split(/\s+/) ?? [];
+    expect(rowClasses).toContain('min-w-0');
+    expect(rowClasses).not.toContain('shrink-0');
+  });
+
+  // #14774 复审 / unit: 展开态 trigger 必须接受同一 flex 行的剩余宽度并让额度分段换行，
+  // 否则多窗口 + 窄输入框（或长语言）时行溢出到上下文指示器或视口外。
+  // 最小失败输入：展开偏好 + 两个额度窗口 + 同行带折叠按钮的窄容器。
+  // jsdom 不计算 flex 布局，宽度约束以类名为可观察契约（与 TodaySpendChip 的 Claude
+  // 展开分支同一套 min-w-0 / max-w-full / flex-wrap 约定）。
+  it('展开态 trigger 接受剩余宽度并允许额度分段换行', async () => {
+    localStorage.setItem('usageChip.collapsed', 'false');
+    vi.useFakeTimers();
+    const now = new Date('2026-11-27T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('parity-chip-expanded-shrink');
+    const snapshot = {
+      updatedAt: now,
+      windows: [
+        { label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 },
+        { label: 'weekly', windowMinutes: 10080, remainingPercent: 20, resetsAt: now + 86_400_000 },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => snapshot) } });
+    const i18n = await makeI18n('zh-CN');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip
+          engineKey="agy-parity-expanded-shrink:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    const classes = trigger.className.split(/\s+/);
+    expect(classes).toContain('min-w-0');
+    expect(classes).toContain('max-w-full');
+    expect(classes).toContain('flex-wrap');
+    expect(classes).not.toContain('shrink-0');
+    // 外层行同样不能是固定高度，换行后的第二段要可见。
+    const row = trigger.closest('div');
+    const rowClasses = row?.className.split(/\s+/) ?? [];
+    expect(rowClasses).toContain('min-w-0');
+    expect(rowClasses).toContain('min-h-7');
+    expect(rowClasses).not.toContain('h-7');
   });
 });

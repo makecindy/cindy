@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { useState } from 'react';
 import { act, cleanup, fireEvent, render as renderUI, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -54,6 +55,8 @@ vi.mock('react-i18next', () => ({
     t: (key: string, options: Record<string, string | number> = {}) => {
       const templates: Record<string, string> = {
         'quotaCard.usageTitle': '用量明细',
+        'quotaCard.expandDetails': '展开用量明细',
+        'quotaCard.collapseDetails': '收起用量明细',
         'quotaCard.staleData': '数据更新于 {{minutes}} 分钟前',
         'todaySpend.openXaiUsage': '打开 Grok 用量页面',
         'todaySpend.codex.sessionTokensLine': '本任务 Token {{tokens}}',
@@ -206,7 +209,9 @@ vi.mock('@/lib/makerChatStore', () => ({
 }));
 
 import { TodaySpendChip } from '../TodaySpendChip';
+import { PluginEngineUsageChip } from '../PluginEngineUsageChip';
 import { QuotaFullCelebrations, quotaFullCelebrations } from '../quotaFullCelebrations';
+import { __resetUsageChipCollapsedForTests } from '@/hooks/useUsageChipCollapsed';
 
 const CLAUDE_USAGE_URL = 'https://claude.ai/settings/usage';
 const TURN_USAGE_DETAILS = {
@@ -264,6 +269,9 @@ function openCardFromHover() {
 }
 
 beforeEach(() => {
+  __resetUsageChipCollapsedForTests();
+  // Existing detail-card cases keep the expanded view; the compact default has its own case.
+  localStorage.setItem('usageChip.collapsed', 'false');
   const history = new QuotaFullCelebrations();
   vi.spyOn(quotaFullCelebrations, 'observe').mockImplementation(history.observe.bind(history));
   vi.useFakeTimers();
@@ -306,6 +314,318 @@ afterEach(async () => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.clearAllMocks();
+});
+
+// #14690 / unit: the production chip must default to a compact label, persist explicit
+// expansion, and show details on hover without changing the saved collapse preference.
+// Existing coverage asserted expanded labels only; it did not exercise collapse state.
+it('collapses usage by default and persists only an explicit display choice', () => {
+  localStorage.clear();
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  mocks.sessionUsage = {
+    actualMoney: null,
+    estimatedValueMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: true, kind: 'value-estimate' },
+    totalMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: false, kind: 'actual-cost' },
+  };
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('5h 剩余 84%');
+  expect(trigger.textContent).not.toContain('本任务');
+  expect(trigger.getAttribute('aria-label')).toBeNull();
+  expect(trigger.textContent).toContain('展开用量明细');
+  expect(localStorage.getItem('usageChip.collapsed')).toBeNull();
+
+  fireEvent.click(trigger);
+  expect(trigger.textContent).toContain('本任务');
+  expect(localStorage.getItem('usageChip.collapsed')).toBe('false');
+  view.unmount();
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('本任务');
+  fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
+  act(() => vi.advanceTimersByTime(300));
+  expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
+  fireEvent.mouseLeave(screen.getByTestId('task-usage-trigger'));
+  act(() => vi.advanceTimersByTime(300));
+  act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('本任务');
+  expect(localStorage.getItem('usageChip.collapsed')).toBe('true');
+
+  fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
+  act(() => vi.advanceTimersByTime(300));
+  expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
+  expect(localStorage.getItem('usageChip.collapsed')).toBe('true');
+});
+
+// #14774 Codex follow-up / unit: a renderer-local failed write must not mask a
+// later successful preference write from another window. The smallest failing
+// sequence is local setItem failure, external value change, then a storage event;
+// assert the production chip syncs and that the adopted value survives remount.
+it('storage event replaces a failed-write fallback with the shared preference', () => {
+  localStorage.clear();
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  fireEvent.click(screen.getByTestId('task-usage-trigger'));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+  });
+
+  act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(setItem).toHaveBeenCalled();
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+
+  setItem.mockRestore();
+  localStorage.setItem('usageChip.collapsed', 'false');
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'false' }));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+
+  view.unmount();
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+});
+
+// #14774 Codex follow-up / unit: the storage adoption must not depend on a mounted
+// chip. Smallest failing sequence: a renderer-local write fails, every chip unmounts
+// (session view left), another window persists a new value while no hook effect is
+// listening, then a chip remounts — the initializer must consult the shared value,
+// not the stale failed-write fallback.
+it('remounted chip adopts a preference written while unmounted', () => {
+  localStorage.clear();
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  fireEvent.click(screen.getByTestId('task-usage-trigger'));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+  });
+  act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(setItem).toHaveBeenCalled();
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+  view.unmount();
+
+  setItem.mockRestore();
+  localStorage.setItem('usageChip.collapsed', 'false');
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'false' }));
+
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+});
+
+// Unit regression #14774: keyboard collapse must leave focus on the surviving trigger.
+it('restores keyboard focus to the trigger when collapsing', async () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  trigger.focus();
+  await act(async () => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(document.activeElement).toBe(trigger);
+});
+
+// #14774 复审 / unit：收起按钮把焦点显式交还触发器后不得留下悬空的 focus 所有权
+// 标志——浮层已关，没有内容卸载路径再去清它；用户随后点进非可聚焦的空白处（焦点
+// 掉到 body），失焦宽限定时器会误判「卡片失去已接管焦点」并把焦点抢回 chip。
+// 最小失败输入：展开态 → 焦点在触发器 → 点收起 → 触发器失焦掉到 body → 推进宽限时间。
+it('收起后失焦到 body 不再把焦点抢回 chip', async () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  trigger.focus();
+  await act(async () => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(document.activeElement).toBe(trigger);
+  act(() => { trigger.blur(); });
+  await act(async () => { vi.advanceTimersByTime(1_000); });
+  expect(document.activeElement).not.toBe(trigger);
+});
+
+// Unit regression #15000: the compact summary must keep the quota warning visible.
+// Collapsing compresses the label, it must not hide the total-week alarm behind a
+// healthy short-window number that only the hover card reveals.
+it('收起时优先显示额度告警窗口，而不是健康的短周期数字', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 76, severity: 'warning' },
+    scoped: [{ modelDisplayName: 'Fable', utilization: 10, severity: 'normal' }],
+  };
+  render(
+    <TodaySpendChip
+      vendorKey="cc"
+      providerId="anthropic"
+      modelId="claude-fable-5-2"
+      sessionId="session-1"
+    />,
+  );
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('总周 剩余 24%');
+  expect(trigger.textContent).not.toContain('75%');
+});
+
+// Unit regression #15000: a rejected request keeps its own status in the compact
+// summary, next to the quota window that still needs attention.
+it('收起时请求被拒仍显示暂时受限与告警窗口', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'unified-headers',
+    rateLimitStatus: 'rejected',
+    representativeClaim: 'five_hour',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 76 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('暂时受限');
+  expect(trigger.textContent).toContain('周限 剩余 24%');
+  expect(trigger.querySelector('[class*="error-fg"]')?.textContent).toBe('暂时受限');
+});
+
+// Unit regression #15000: without an alarm the compact summary stays the short
+// nearest window, so the normal state does not crowd the composer.
+it('收起且没有告警时只留最近的一段短摘要', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 20 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('5h 剩余 75%');
+  expect(trigger.textContent).not.toContain('周限');
+});
+
+// #14774 Codex follow-up / unit: a just-expired short window may retain a stale
+// crit/warn level during reset-pending, but its percentage is hidden as “resetting”.
+// The collapsed summary must rank only live windows so it cannot hide the longer alarm.
+// Smallest failing input: 5h at 0% reset 30s ago + weekly at 15% remaining.
+it('收起态告警排序忽略重置中的旧短周期水位', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  vi.useFakeTimers();
+  const now = new Date('2026-12-06T00:00:00.000Z').getTime();
+  vi.setSystemTime(now);
+  mocks.codexAuthInjection = 'oauth-bearer';
+  mocks.codexSnapshot = {
+    primary: { usedPercent: 100, windowMinutes: 300, resetsAt: now / 1000 - 30 },
+    secondary: { usedPercent: 85, windowMinutes: 10_080, resetsAt: now / 1000 + 5 * 24 * 3600 },
+  };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('5天 剩余 15%');
+  expect(trigger.textContent).not.toContain('重置中');
+});
+
+// #14774 Codex follow-up / unit: collapsed Claude status must retain the compact
+// 20px row contract; only the expanded wrapping label is allowed to grow to 28px.
+it('Claude 收起态保持紧凑行高', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 20 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  const rowClasses = trigger.parentElement?.className.split(/\s+/) ?? [];
+  expect(rowClasses).toContain('h-5');
+  expect(rowClasses).not.toContain('min-h-7');
+});
+
+// #14774 Codex follow-up / unit: in the real session footer the collapsed chip
+// shares one shrinkable flex row with the context ring; a shrink-0 row keeps its
+// content width and pushes the sibling control out of the viewport instead of
+// ellipsizing its own summary. jsdom computes no flex layout, so the observable
+// contract is the row's class set: it must yield width (min-w-0), never lock it.
+it('收起态额度行让出宽度给同行控件', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 20 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  const rowClasses = trigger.parentElement?.className.split(/\s+/) ?? [];
+  expect(rowClasses).toContain('min-w-0');
+  expect(rowClasses).not.toContain('shrink-0');
+});
+
+// Unit regression #15000: a collapsed chip must stay keyboard-reachable. Moving
+// focus into the card on focus leaves Enter/Space with no way to persist the
+// expansion, because the collapsed trigger is the only control that expands it.
+it('收起态键盘聚焦时焦点留在触发器上，点击可展开并记住偏好', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 20 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  act(() => trigger.focus());
+  expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
+  expect(document.activeElement).toBe(trigger);
+  fireEvent.click(trigger);
+  expect(localStorage.getItem('usageChip.collapsed')).toBe('false');
+  expect(trigger.textContent).toContain('周限');
+});
+
+// Unit regression #14774: the collapsed summary keeps the quota/balance-first choice
+// even when the same provider also shows an API Key segment.
+it('summarizes the account balance instead of the API Key segment when collapsed', async () => {
+  localStorage.clear();
+  mocks.providers = [{
+    id: 'deepseek',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: {
+      pi: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+      codex: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+    },
+  } as unknown as ProviderView];
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready',
+    snapshot: {
+      kind: 'deepseek-balance',
+      isAvailable: true,
+      balances: [{ currency: 'USD', totalBalance: '12.5', grantedBalance: '12.5', toppedUpBalance: '0' }],
+      fetchedAt: 1_700_000_000_000,
+    },
+  });
+  render(<TodaySpendChip vendorKey="codex" providerId="deepseek" sessionId="session-1" />);
+  await act(async () => {});
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('providerAccountUsage.deepSeek.chipBalance');
+  expect(trigger.textContent).not.toContain('menubar.detail.apiKey');
+  fireEvent.click(trigger);
+  expect(trigger.textContent).toContain('menubar.detail.apiKey');
+});
+
+// Unit regression for #14774: storage failure must not discard the in-memory
+// choice and remount a stale reader; both chips share the custom event.
+function UnavailableStorageChip() {
+  const [retry, setRetry] = useState(0);
+  return <>
+    <button onClick={() => setRetry((value) => value + 1)}>切换账号</button>
+    <TodaySpendChip vendorKey="codex" providerId="openai" key={retry} />
+    <PluginEngineUsageChip engineKey="parity" deviceId={null} running={false} />
+  </>;
+}
+it('keeps a storage-unavailable expansion across chip remounts', async () => {
+  localStorage.clear();
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+  try {
+    render(<UnavailableStorageChip />);
+    const trigger = () => screen.getAllByTestId('task-usage-trigger')[0];
+    expect(trigger().textContent).toContain('展开用量明细');
+    fireEvent.click(trigger());
+    expect(trigger().textContent).not.toContain('展开用量明细');
+    fireEvent.click(screen.getByRole('button', { name: '切换账号' }));
+    // 重挂载后仍读得到本会话的选择：写不进 localStorage 时不能退回默认收起。
+    expect(trigger().textContent).not.toContain('展开用量明细');
+  } finally {
+    setItem.mockRestore();
+    __resetUsageChipCollapsedForTests();
+  }
 });
 
 // PR #7031: replace the brittle three-route source regex with actual navigation.
@@ -1817,7 +2137,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
       },
     ];
     render(<TodaySpendChip vendorKey={vendorKey} modelId={modelId} />);
-    fireEvent.mouseEnter(screen.getByRole('button'));
+    fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
     act(() => vi.advanceTimersByTime(300));
     expect(screen.getByText(`${id}@example.com`)).toBeTruthy();
   });
@@ -1970,8 +2290,18 @@ describe('TodaySpendChip mixed balance', () => {
     expect(members.textContent).toContain('4%');
   });
 
-  it('keeps the account view when there is no mix to state', () => {
-    mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 12 }, sevenDay: { utilization: 25 } };
+  // #15000 同类：收起态也要保留路由级「快过期」提示，不能只剩一个百分比。
+  it('收起态保留路由的快过期提示', () => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    mocks.claudeSnapshot = exhausted;
+    render(<TodaySpendChip {...props} mixedBalance={balance} />);
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(within(trigger).getByTestId('task-usage-mixed').textContent).toBe('剩余 42%');
+    expect(within(trigger).getByTestId('task-usage-expiring')).toBeTruthy();
+  });
+
+  it('keeps the account view when there is no mix to state', () => {    mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 12 }, sevenDay: { utilization: 25 } };
     const view = render(<TodaySpendChip {...props} />);
     expect(screen.getByTestId('task-usage-trigger').textContent).toContain('5h 剩余 88%');
     // 读不到数的混合余额不算：照旧写这个账号的窗口。

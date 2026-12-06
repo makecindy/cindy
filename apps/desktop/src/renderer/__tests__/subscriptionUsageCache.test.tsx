@@ -108,6 +108,9 @@ it('shows the pending balance after models change in the local catalogue', async
   } });
   const i18n = createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: { providerAccountUsage: { deepSeek: { chipBalance: '{{balance}}' } } } } } });
+  // 收起态没有 aria-label，这条用例要按名字找按钮，必须显式写明偏好，
+  // 不能依赖前一条用例顺手留下的 localStorage(#15000 Codex 复评)。
+  localStorage.setItem('usageChip.collapsed', 'false');
   try {
     const catalogue = renderHook(() => usePluginEngines());
     await waitFor(() => expect(catalogue.result.current[0]?.key).toBe(engine.key));
@@ -117,11 +120,12 @@ it('shows the pending balance after models change in the local catalogue', async
     await waitFor(() => expect(getPluginEngineUsage).toHaveBeenCalledTimes(1));
     await act(async () => { push([{ ...engine, models: [{ id: 'new-model' }] }]); });
     await act(async () => finish({ updatedAt: 1234, balances: [{ currency: 'USD', amount: '0' }] }));
-    expect(chip.getByRole('button').textContent).toContain('USD');
+    expect(chip.getByRole('button', { name: 'quotaCard.usageTitle' }).textContent).toContain('USD');
     expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
   } finally {
     cleanup();
     resetPluginEnginesStoreForTests();
+    localStorage.removeItem('usageChip.collapsed');
   }
 });
 
