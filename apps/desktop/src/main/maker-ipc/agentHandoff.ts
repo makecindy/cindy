@@ -679,10 +679,13 @@ function visibleProgressRecord(msg: HandoffSourceMessage): ReplayRecord | undefi
     const questions = normalizeAskQuestions(card.questions);
     const answers = Object.fromEntries(Object.entries(asRecord(card.answers) ?? {}).filter(
       (entry): entry is [string, string] => typeof entry[1] === 'string'));
-    const text = questions.length ? formatAsyncQuestionReplyDisplay(questions, answers)
-      : typeof card.question === 'string' && typeof card.reply === 'string' && card.reply.trim()
-        ? formatAsyncQuestionReplyDisplay([{ question: card.question }], { [card.question]: card.reply }) : '';
-    return text ? { label: '[Answered question]', text } : undefined;
+    const marker = userAttachmentMarker({ images: card.images });
+    const displayQuestions = questions.length ? questions
+      : typeof card.question === 'string' ? [{ question: card.question }] : [];
+    const displayAnswers = !questions.length && typeof card.question === 'string' && typeof card.reply === 'string'
+      ? { [card.question]: card.reply } : answers;
+    const text = formatAsyncQuestionReplyDisplay(displayQuestions, displayAnswers, { hasAttachments: Boolean(marker) });
+    return text || marker ? { label: '[Answered question]', text, marker } : undefined;
   }
   if (msg.role === 'error') {
     return { label: '[Error]', text: 'The earlier turn stopped. This record does not request a retry.' };
@@ -1058,7 +1061,9 @@ export function buildHandoff(
       record.text = 'Original text (JSON string): ' + JSON.stringify(record.text).replace(/@/g, '\\u0040');
     }
     if (record || (message.role === 'tool_result' && opts.includeToolResults === false)) {
-      entries.push({ role: message.role, record });
+      // The resolved card represents the human answer in the visible timeline.
+      const role = opts.visibleProgressOnly && message.role === 'ask_user' ? 'user' : message.role;
+      entries.push({ role, record });
     }
   }
 

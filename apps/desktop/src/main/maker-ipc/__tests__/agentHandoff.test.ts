@@ -35,6 +35,30 @@ describe('visible handoff decisions and inputs', () => {
     expect(text.match(/Ascending/g)).toHaveLength(1);
     expect(text).not.toContain('private');
   });
+  // PR #16191: the card owns the displayed image; the hidden delivery row
+  // carries neither the authoritative text nor an additional attachment.
+  it.each(['', 'Use this layout'])('retains a managed answer image with optional text (%s)', answer => {
+    const pictured = msg('ask_user', { status: 'answered', requestId: 'q1', questions: [{ question: 'Which layout?' }],
+      answers: answer ? { 'Which layout?': answer } : {}, images: [{ mimeType: 'image/png', name: 'layout.png',
+        url: 'cindy-media://blobs/layout.png', path: '/private/layout.png', base64: 'private-bytes' }] });
+    const full = [pictured, reply];
+    for (const result of [buildHandoffText(full, opts), buildHandoffText([reply], { ...opts, mode: 'delta', workStateMessages: full })]) {
+      expect(result).toContain('Which layout?');
+      if (answer) expect(result).toContain(answer);
+      expect(result.match(/cindy-media:\/\/blobs\/layout.png/g)).toHaveLength(1);
+      expect(result).not.toContain('private');
+    }
+    const closed = buildHandoffText([...full, msg('error', { reason: 'provider-safety-refusal' })], opts);
+    expect(closed).toContain('provider refused');
+    expect(closed).not.toContain('layout.png');
+  });
+  it('budgets the human answer ahead of earlier assistant progress', () => {
+    const history = Array.from({ length: 102 }, (_, i) => msg('assistant', 'Working on the example '.repeat(9) + i));
+    const text = buildHandoffText([...history, card, reply], opts);
+    expect(text).toContain('Some records omitted');
+    expect(text).toContain('Ascending');
+    expect(text.length).toBeLessThanOrEqual(16_000);
+  });
   it('does not resurrect an earlier decision via a late reply after a refusal', () => {
     const full = [card, msg('error', { reason: 'provider-safety-refusal' }), reply];
     const text = buildHandoffText([reply], { ...opts, mode: 'delta', workStateMessages: full });
