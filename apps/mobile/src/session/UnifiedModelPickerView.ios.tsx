@@ -64,7 +64,7 @@ import {
   id,
 } from "@expo/ui/swift-ui/modifiers";
 import type { ReactNode } from "react";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Keyboard, View } from "react-native";
 import { iconSize, iconStroke, radius, useTheme } from "@/theme";
@@ -277,8 +277,15 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
   const displayedFast = config ? (pendingFast ?? config.fast) : false;
   const searching = !!p.query.trim();
   const rootActive = !options && !pluginOptions && !page;
+  const wasVisibleRef = useRef(p.visible);
   useEffect(() => {
-    if (!rootActive || !p.visible) Keyboard.dismiss();
+    const wasVisible = wasVisibleRef.current;
+    wasVisibleRef.current = p.visible;
+    // 仅在面板可见且进入详情页，或从可见切回隐藏时收起键盘；
+    // 隐藏态挂载（如异步能力就绪后挂载的 worker picker）不得误收起输入区键盘。
+    if ((p.visible && !rootActive) || (wasVisible && !p.visible)) {
+      Keyboard.dismiss();
+    }
   }, [rootActive, p.visible]);
   const favoritesGroup = p.groups.find((group) => group.key === "favorites");
   const otherGroups = p.groups.filter((group) => group.key !== "favorites");

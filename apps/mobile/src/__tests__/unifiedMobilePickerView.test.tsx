@@ -1340,5 +1340,47 @@ it('traverses otherModels in iOS initialScrollTargetId, dismisses keyboard on de
     },
     onBack: vi.fn(),
   } as any)));
-  expect(Keyboard.dismiss).toHaveBeenCalled();
+  expect(Keyboard.dismiss).toHaveBeenCalledTimes(1);
+
+  // Closing a visible picker dismisses keyboard once more.
+  await act(async () => root.render(createElement(IosModelPickerView, {
+    ...baseProps,
+    visible: false,
+  } as any)));
+  expect(Keyboard.dismiss).toHaveBeenCalledTimes(2);
+});
+
+it('does not dismiss the keyboard when iOS picker mounts hidden', async () => {
+  const { Keyboard } = await import('react-native');
+  (Keyboard.dismiss as any).mockClear();
+  const hiddenProps = {
+    visible: false,
+    testID: 'worker-picker',
+    title: 'Models',
+    query: '',
+    filter: 'all',
+    filters: [{ id: 'all', label: 'All' }],
+    groups: [],
+    onClose: vi.fn(),
+    onQuery: vi.fn(),
+    onFilter: vi.fn(),
+  };
+  await act(async () => root.render(createElement(IosModelPickerView, hiddenProps as any)));
+  expect(Keyboard.dismiss).not.toHaveBeenCalled();
+
+  // Staying hidden across subsequent renders (even with detail options present) still never dismisses keyboard.
+  await act(async () => root.render(createElement(IosModelPickerView, {
+    ...hiddenProps,
+    options: {
+      row: {
+        key: 'm-0', selected: true,
+        entry: { displayName: 'Model 0', capabilities: { codex: { wireModelId: 'm-0', efforts: [] } } },
+        config: { agent: 'codex', providerId: 'openai', modelId: 'm-0', effort: '', fast: false },
+        subtitle: 'OpenAI', providerMark: {},
+      },
+      agents: ['codex'], fastCapable: false, isFavorite: false, canReset: false,
+      onChange: vi.fn(), onFavorite: vi.fn(), onReset: vi.fn(),
+    },
+  } as any)));
+  expect(Keyboard.dismiss).not.toHaveBeenCalled();
 });
