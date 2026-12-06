@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "5cb7bfd9-3d4c-4beb-81c5-e4dbb6850d88",
+  "id": "5c691448-11b2-4fe0-a043-adbf9d5b79dc",
   "prevId": "23693b92-789c-4564-a74d-4d2306aa2cf2",
   "tables": {
     "account_usage_snapshots": {
@@ -5431,6 +5431,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "group_delivery": {
+          "name": "group_delivery",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "skip_log_session_id": {
           "name": "skip_log_session_id",
           "type": "text",
@@ -5461,13 +5468,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": false
-        },
-        "notify_cindy": {
-          "name": "notify_cindy",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         },
         "status": {
           "name": "status",

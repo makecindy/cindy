@@ -19,6 +19,7 @@ import type {
   ScheduleCindyNotifyMode,
   CreateScheduleInput,
   PreRunPluginFailureAction,
+  ScheduleGroupDelivery,
   ScheduleTemplate,
   ScheduleWorkspaceKind,
   ScriptCapability,
@@ -287,6 +288,8 @@ export interface ScheduleFormState {
   notifyWecomGroup?: boolean;
   /** Cindy 端内完成提醒覆盖：inherit 跟随全局 / on 开启 / off 关闭。 */
   notifyCindy?: ScheduleCindyNotifyMode;
+  /** 显式配置的 Cindy 群聊投递目标；null 表示关闭/清除，undefined 表示表单未触碰。 */
+  groupDelivery?: ScheduleGroupDelivery | null;
 }
 
 /** bound 态"已选绑定但尚未挑会话"的占位 id;validate 用 selectThread 拦截。 */
@@ -910,6 +913,7 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
           }
         : null,
     }),
+    ...(form.groupDelivery === undefined ? {} : { groupDelivery: form.groupDelivery }),
     notify: {
       desktop: form.notifyDesktop,
       feishu: form.notifyFeishu,

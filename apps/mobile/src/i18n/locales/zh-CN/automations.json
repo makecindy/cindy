@@ -52,7 +52,10 @@
     "expandPrompt": "展开全部",
     "collapsePrompt": "收起",
     "loadMoreRuns": "加载更多运行记录",
-    "loadConfigError": "未能加载完整配置，请重试。"
+    "loadConfigError": "未能加载完整配置，请重试。",
+    "groupDelivery": "发到群聊",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "伙伴"
   },
   "form": {
     "createTitle": "新建自动化",

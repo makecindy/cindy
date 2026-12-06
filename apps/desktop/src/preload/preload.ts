@@ -5182,6 +5182,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openLogsDir: (): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke('app:open-logs-dir'),
 
+  // Open <userData>/pi-agent-home/runtime/pi-subagent-runs in the OS file manager (login recovery).
+  openSubagentRunsDir: (): Promise<{ success: boolean }> =>
+    ipcRenderer.invoke('app:open-subagent-runs-dir'),
+
   // Open <userData>/cindy-make/tools in the OS file manager (Settings → Cindy Make).
   openCindyMakeToolsDir: (): Promise<{ success: boolean }> =>
     ipcRenderer.invoke('app:open-cindy-make-tools-dir'),
@@ -6618,8 +6622,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('git-context:github-setup:connection'),
     githubSetupStatus: (): Promise<import('../shared/githubSetup').GithubSetupState> =>
       ipcRenderer.invoke('git-context:github-setup:status'),
-    startGithubSetup: (): Promise<import('../shared/githubSetup').GithubSetupState> =>
-      ipcRenderer.invoke('git-context:github-setup:start'),
+    startGithubSetup: (
+      options?: import('../shared/githubSetup').GithubSetupStartOptions,
+    ): Promise<import('../shared/githubSetup').GithubSetupState> =>
+      options === undefined
+        ? ipcRenderer.invoke('git-context:github-setup:start')
+        : ipcRenderer.invoke('git-context:github-setup:start', options),
     cancelGithubSetup: (): Promise<import('../shared/githubSetup').GithubSetupState> =>
       ipcRenderer.invoke('git-context:github-setup:cancel'),
     onGithubConnected: fanOutGithubConnected,
@@ -9882,6 +9890,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       > => ipcRenderer.invoke('maker:schedule:generate-pre-run-hook', params),
       feishuDelivery: (id: string, token?: string) =>
         ipcRenderer.invoke('maker:schedule:feishu-delivery', id, token),
+      groupDeliveryTargets: () => ipcRenderer.invoke('maker:schedule:group-delivery-targets'),
+      groupDelivery: (id: string, token?: string) =>
+        ipcRenderer.invoke('maker:schedule:group-delivery', id, token),
       listRuns: (id: string, limit?: number): Promise<unknown[]> =>
         ipcRenderer.invoke('maker:schedule:list-runs', id, limit),
       // 回传 { runs, inflightRunIds, inflightPolicies }:inflightRunIds 是引擎内存里的

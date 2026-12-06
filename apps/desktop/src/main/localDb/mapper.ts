@@ -63,6 +63,7 @@ import type {
   ScriptCapability,
   PreRunHookRunResult,
   PreRunPluginFailureAction,
+  ScheduleGroupDelivery,
 } from '@cindy/maker-scheduler';
 // 子路径只加载这一份无依赖的格式校验，不引入引擎。
 import { normalizeScheduleWebhookSource, type ScheduleWebhookSource } from '@cindy/maker-scheduler/webhook-formats';
@@ -855,6 +856,30 @@ function parsePrTrigger(raw: string): Schedule['prTrigger'] {
   }
 }
 
+function parseGroupDelivery(raw: string | null): ScheduleGroupDelivery | undefined {
+  if (!raw) return undefined;
+  try {
+    const value = JSON.parse(raw) as Record<string, unknown>;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    const groupId = typeof value.groupId === 'string' ? value.groupId.trim() : '';
+    const sender = value.sender === 'assistant' || value.sender === 'bot' ? value.sender : null;
+    if (!groupId || !sender) return undefined;
+    const botId = sender === 'bot' && typeof value.botId === 'string' ? value.botId.trim() : undefined;
+    if (sender === 'bot' && !botId) return undefined;
+    const threadRootId = typeof value.threadRootId === 'string' && value.threadRootId.trim() ? value.threadRootId.trim() : undefined;
+    const groupName = typeof value.groupName === 'string' && value.groupName.trim() ? value.groupName.trim().slice(0, 128) : undefined;
+    return {
+      groupId,
+      ...(threadRootId ? { threadRootId } : {}),
+      sender,
+      ...(botId ? { botId } : {}),
+      ...(groupName ? { groupName } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 function parseWebhookTrigger(raw: string | null): ScheduleWebhookTrigger | undefined {
   if (!raw) return undefined;
   try {
@@ -931,6 +956,7 @@ export function scheduleToCamel(row: ScheduleRow): Schedule {
           onFailure: isPreRunPluginFailureAction(row.preRunPluginOnFailure) ? row.preRunPluginOnFailure : 'block',
         }
       : undefined,
+    groupDelivery: parseGroupDelivery(row.groupDelivery),
     notify: {
       desktop: !!row.notifyDesktop,
       feishu: !!row.notifyFeishu,
@@ -991,6 +1017,7 @@ export function scheduleCreateToRow(s: Schedule): ScheduleInsert {
     primaryHostKey: s.primaryHostKey ?? null,
     preRunPluginId: s.preRunPlugin?.pluginId ?? null,
     preRunPluginOnFailure: s.preRunPlugin?.onFailure ?? null,
+    groupDelivery: s.groupDelivery ? JSON.stringify(s.groupDelivery) : null,
     notifyDesktop: s.notify.desktop,
     notifyFeishu: s.notify.feishu,
     notifyWecomGroup: s.notify.wecomGroup === true,
@@ -1062,6 +1089,9 @@ export function schedulePatchToRow(patch: Partial<Schedule>): Partial<ScheduleIn
   if (hasKey(patch, 'preRunPlugin')) {
     out.preRunPluginId = patch.preRunPlugin?.pluginId ?? null;
     out.preRunPluginOnFailure = patch.preRunPlugin?.onFailure ?? null;
+  }
+  if (hasKey(patch, 'groupDelivery')) {
+    out.groupDelivery = patch.groupDelivery ? JSON.stringify(patch.groupDelivery) : null;
   }
   if (hasKey(patch, 'notify')) {
     const n = patch.notify;

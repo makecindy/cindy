@@ -577,6 +577,27 @@ test('stopping a direct Host turn drains its pending start marker', async () => 
   await executor.close('scheduled');
 });
 
+// Unit regression: the Goal caller's request signal is part of its admission
+// check. A disconnect after the start marker commits must not withdraw the end
+// marker the Host still owns, or recovery reports an interruption.
+test('an undispatched Goal turn settles its start marker after the caller disconnects', async () => {
+  const maker = createFakeMaker();
+  await maker.createSession({ id: 'goal', agentKind: 'claude-code' });
+  const markers = [];
+  ensureUnitOwner();
+  const executor = createTurnExecutor({ getMaker: () => maker, assertCurrent() {}, isCurrent: () => true,
+    isStoppingRuntime: () => false, hub: { publish() {} }, persistMessage: async () => {},
+    onPersistenceError: error => { throw error; }, onTerminal() {},
+    markStarted: async () => { markers.push('started'); },
+    markEnded: async (_id, _endedAt, assertMarker) => { assertMarker(); markers.push('ended'); } });
+  const caller = new AbortController();
+  const abandon = await executor.beginHostTurn('goal', () => caller.signal.throwIfAborted(), () => {});
+  caller.abort();
+  await abandon();
+  assert.deepEqual(markers, ['started', 'ended']);
+  await executor.close('goal');
+});
+
 // Unit regression: main's unused direct-turn adapter has no accepted input/start hook.
 // Its terminal must not consume a user turn's baseline or leak raw event fields.
 // Existing direct-turn cases only assert persistence/queue ordering, not these boundaries.
@@ -4844,6 +4865,23 @@ test('route admission: a plugin page restore is refused on a disabled copy, or s
   const restored = await r.h.queue.restoreSession('restore-reroute', async () => {});
   assert.equal(restored.options.providerId, 'prov-a');
   assert.equal(r.row('restore-reroute').provider_id, 'prov-a');
+});
+
+// Rule (restoreSession: the caller's async guard, a plugin page grant or a remote compact's
+// beforeMutation, settles before the start's provider reaches the task row): a restore revoked while
+// its runtime starts rejects and leaves the task row's provider unchanged.
+test('route admission: a restore revoked while its runtime starts saves no provider', { timeout: 30_000 }, async t => {
+  const r = await modelChangeRuntime(t);
+  r.views.current = nativeDefaultDisabledViews('claude-code');
+  await createTaskOn('restore-revoked', null);
+  let revoked = false;
+  const create = r.h.maker.createSession;
+  r.h.maker.createSession = async (...args) => { const session = await create(...args); revoked = true; return session; };
+  await assert.rejects(r.h.queue.restoreSession('restore-revoked', async () => {
+    await Promise.resolve();
+    if (revoked) throw new Error('page grant revoked');
+  }), /page grant revoked/);
+  assert.equal(r.row('restore-revoked').provider_id, null);
 });
 
 // Rule (the desktop's maker:create-session starts the runtime through bootstrapSession, whose admission

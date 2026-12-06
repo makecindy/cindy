@@ -52,7 +52,10 @@
     "expandPrompt": "展開全部",
     "collapsePrompt": "收合",
     "loadMoreRuns": "載入更多執行紀錄",
-    "loadConfigError": "無法載入完整設定，請重試。"
+    "loadConfigError": "無法載入完整設定，請重試。",
+    "groupDelivery": "發送到群組",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "夥伴"
   },
   "form": {
     "createTitle": "新增自動化",

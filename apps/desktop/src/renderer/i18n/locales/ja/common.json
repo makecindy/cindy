@@ -11637,6 +11637,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "ログインサービスは一時的に利用できません。",
       "AUTH_REQUEST_FAILED": "ログインリクエストに失敗しました。再試行してください。",
       "CREDENTIAL_STORE_UNAVAILABLE": "ログイン情報を読み書きできません。解決方法をご確認ください。",
+      "SUBAGENT_BOUNDARY_BLOCKED": "バックグラウンドサブタスクの状態を確認できません。解決方法をご確認ください。",
       "BROWSER_OPEN_FAILED": "ブラウザを開けませんでした。再試行してください。",
       "BROWSER_OPEN_TIMEOUT": "ブラウザの起動がタイムアウトしました。再試行してください。",
       "NETWORK_ERROR": "接続できませんでした。ネットワークを確認して再試行してください。",
@@ -11670,6 +11671,17 @@
       "intro": "ログインサービスがリクエストを一時的に制限しています。パソコンの認証情報ストレージの問題とは異なります。",
       "guidance": "しばらく待ってから認証コードを取得してください。再起動、再インストール、ネットワークの変更で制限が解除されるとは限りません。",
       "support": "待ってもログインできない場合は、OS、Cindy のバージョン、発生時刻、下のエラーコードとログを feedback@cindy.app に非公開で送ってください。ログを公開しないでください。"
+    },
+    "subagentBoundary": {
+      "title": "バックグラウンドサブタスクの確認が必要です",
+      "subtitle": "実行中のサブタスクが残っているか状態ファイルが破損しているため、アカウント切り替えを一時停止しました。",
+      "intro": "データと認証情報を保護するため、Cindy はサインインやローカルモード切り替え前にローカルのバックグラウンドサブタスクが停止していることを確認します。",
+      "stepRetry": "実行中のサブタスクが終わるまで少し待つか、Cindy を再起動してもう一度お試しください。",
+      "stepBackup": "PC のクラッシュや電源断の後に発生した場合は、下のボタンからサブタスクフォルダを開き、破損した実行フォルダを別の場所へバックアップしてから移動して再試行してください。",
+      "stepSupport": "解消しない場合は、OS、Cindy のバージョン、発生時刻、下記のエラーコードを添えてログを feedback@cindy.app へ非公開でお送りください。",
+      "preserveData": "バックアップ前にフォルダを削除しないでください。タスク履歴はローカルに保持されます。",
+      "openDir": "サブタスクフォルダを開く",
+      "openDirFailed": "バックグラウンドサブタスクフォルダを開けませんでした。"
     },
     "signup": {
       "title": "Cindy アカウントがありません",
@@ -20157,6 +20169,10 @@
           "install": {
             "hint": "クリックして GitHub に接続",
             "aria": "PR #{{number}} の状態を取得できません：GitHub に接続"
+          },
+          "refresh": {
+            "hint": "クリックして GitHub の組織認可を更新",
+            "aria": "PR #{{number}} には SAML SSO 認可が必要です: GitHub の認可を更新"
           }
         },
         "setup": {
@@ -20165,7 +20181,7 @@
           "cancel": "キャンセル",
           "retry": "再試行",
           "done": "完了",
-          "openBrowser": "GitHub を開いて認可",
+          "openBrowser": "コードをコピーして GitHub を開く",
           "deviceCode": "ワンタイムデバイスコード",
           "copyCode": "コードをコピー",
           "copied": "コピーしました",
@@ -20214,6 +20230,11 @@
             },
             "error": {
               "title": "接続が完了していません"
+            },
+            "refresh": {
+              "title": "GitHub の認可を更新",
+              "description": "既存の Git 設定を保ったまま GitHub CLI を再認可し、SAML SSO 組織アクセスや権限を更新します。",
+              "descriptionOrg": "既存の Git 設定を保ったまま、{{org}}（SAML SSO）向けに GitHub CLI を再認可します。"
             }
           },
           "errors": {
@@ -20295,7 +20316,10 @@
             "cliDescription": "既存のログインを引き続き使えます。個人通知など GitHub App 非対応の機能には、この方法が必要です。",
             "disconnect": "GitHub App の接続を解除",
             "repositories": "通知を受け取るリポジトリ：{{count}}"
-          }
+          },
+          "refresh": "認可を更新",
+          "ssoHint": "SAML SSO が必須の組織にアクセスする場合は、GitHub の認可画面でその組織の横にある Authorize もクリックしてください。",
+          "ssoHintOrg": "GitHub の認可画面で {{org}} の横にある Authorize をクリックしてから GitHub CLI を承認してください。"
         },
         "unresolved": "未解決のレビューコメント: {{count}} 件",
         "checksFailed": "失敗したチェック: {{count}} 件",
@@ -20354,7 +20378,8 @@
           "notFound": "MR が存在しないか、現在のアカウントでは閲覧できません"
         },
         "merge": "マージ",
-        "conflicts": "コンフリクトあり"
+        "conflicts": "コンフリクトあり",
+        "ghSsoRequired": "この組織は GitHub SAML SSO を必須としているため、認可されるまで PR の状態を表示できません"
       }
     },
     "schedule": {
@@ -20989,6 +21014,9 @@
         "finishSendToWecomGroup": "完了時に WeCom グループへ送信",
         "configWecomGroup": "WeCom グループ通知を設定",
         "configFeishu": "Feishu Bot を設定",
+        "finishSendToGroup": "グループに送信",
+        "groupPickerPlaceholder": "グループを選択",
+        "groupSenderAssistant": "@Cindy",
         "reportTiming": "報告タイミング",
         "reportTimingAlways": "毎回完了時",
         "reportTimingOnNeed": "確認が必要なときのみ",
@@ -21640,6 +21668,26 @@
     "aiResolve": {
       "singlePrompt": "次の停止している自動化を調査し、根本原因と利用可能な解決策を特定してください。\n\n自動化: {{name}}\n{{details}}\n\nまず利用可能な自動化・サブスクリプション利用量・プロバイダー・ログのツールで現状と代替案を確認してください。設定変更・モデル切替・再実行は行わず、原因と推奨案を簡潔な選択肢で提示し、私が確認してから実行してください。",
       "multiPrompt_other": "次の {{count}} 件の停止している自動化を調査し、共通原因と個別の状態、利用可能な解決策をまとめてください。\n\n{{details}}\n\nまず利用可能な自動化・サブスクリプション利用量・プロバイダー・ログのツールで現状と代替案を確認してください。設定変更・モデル切替・再実行は行わず、原因と推奨案を簡潔な選択肢で提示し、私が確認してから実行してください。"
+    },
+    "groupConfirm": "確認して今後の結果をグループ「{{name}}」へ送信",
+    "groupUnavailable": "結果はこの端末に保存されました。グループ接続とメンバー権限を確認してください。",
+    "groupConfirmChanged": "スケジュールまたはグループ設定が変更されました。詳細を開き直して確認してください。",
+    "groupDeliveryBadge": "グループ「{{name}}」へ送信 · {{sender}}",
+    "groupDelivery": {
+      "SILENT": "サイレント実行のためグループ未送信",
+      "boundGroup": "{{name}}に紐づくグループ",
+      "sent": "グループに送信しました",
+      "failed": "グループへの送信に失敗しました。{{reason}}",
+      "unknown": "グループへの送信状態が不明です。グループを確認してください。",
+      "CONFIRM": "未承認、またはスケジュール/グループ設定が変更されました。詳細で確認してください。",
+      "CONNECTION": "グループサービスに接続できません。",
+      "GROUP_UNAVAILABLE": "対象グループはアーカイブ・解散済みか利用できません。",
+      "NOT_GROUP_MEMBER": "選択した仲間はこのグループのメンバーではありません。",
+      "ASSISTANT_DISABLED": "このグループでは @Cindy が無効です。",
+      "BOT_UNAVAILABLE": "この端末からは選択した仲間として投稿できません。",
+      "RATE_LIMITED": "送信頻度が高すぎます。",
+      "UNKNOWN": "送信完了を確認できませんでした。",
+      "FAILED": "グループサービスが送信を拒否しました。"
     }
   },
   "issueTracker": {

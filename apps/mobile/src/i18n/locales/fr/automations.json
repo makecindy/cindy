@@ -52,7 +52,10 @@
     "expandPrompt": "Tout afficher",
     "collapsePrompt": "Réduire",
     "loadMoreRuns": "Charger plus d’exécutions",
-    "loadConfigError": "Impossible de charger la configuration complète. Veuillez réessayer."
+    "loadConfigError": "Impossible de charger la configuration complète. Veuillez réessayer.",
+    "groupDelivery": "Envoyer au groupe",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "Ami"
   },
   "form": {
     "createTitle": "Nouvelle automatisation",

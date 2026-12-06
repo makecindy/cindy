@@ -1599,7 +1599,9 @@ export function createTurnExecutor(deps) {
         if (!assertMarkerCurrent && live && live !== session) return;
         if (assertMarkerCurrent) settleGitBaseline(id, turn, 'discard');
         if (!turn.running || turn.terminal) return;
-        try { assertAdmission?.(); }
+        // A Goal's admission includes its caller's request signal. A disconnect leaves
+        // the Host owning the marker it started, so only marker ownership withdraws its end.
+        try { (assertMarkerCurrent ?? assertAdmission)?.(); }
         catch {
           turn.withdrawnOnBoundary = true;
           if (pendingGoalTurns.get(id) === turn) pendingGoalTurns.delete(id);
@@ -1660,9 +1662,14 @@ export function createTurnExecutor(deps) {
         // As the bootstrap above (the desktop restores through bootstrapSession too).
         const runtimeOverride = applySessionRuntimeOverrideForStart(start, false);
         if (!start.agentDeviceId) await deps.admitLocalRoute(start);
-        deps.assertCurrent(); await assertCurrent();
+        deps.assertCurrent();
+        const settling = assertCurrent();
+        await settling;
         session = await maker.createSession({ ...start });
-        await persistStartedSessionProvider(session, start, assertCurrent, runtimeOverride);
+        // The provider write runs its guard synchronously. A sync guard (the Goal's) stays at the write;
+        // an async one (a plugin page grant, a remote compact) settles here, and the write keeps the owner check.
+        if (settling) await assertCurrent();
+        await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride);
         rememberLiveSessionSettings(session, start);
       }
       deps.assertCurrent(); await assertCurrent();

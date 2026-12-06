@@ -28,6 +28,7 @@ import {
   effectiveScheduleCindyNotifyMode,
   normalizePreRunPlugin,
   normalizeScheduleCindyNotifyMode,
+  normalizeScheduleGroupDelivery,
   SCRIPT_CAPABILITIES,
   shouldNotifyCindyOnSuccess,
 } from '../types.js';
@@ -3124,6 +3125,7 @@ export class Scheduler extends EventEmitter {
       // null(JSON 边界的"清空"表达)归一成 undefined,Schedule 内存形态只有两态
       preRunHook: input.preRunHook ?? undefined,
       preRunPlugin: this.resolveNewPreRunPlugin(normalizePreRunPlugin(input.preRunPlugin) ?? undefined),
+      groupDelivery: normalizeScheduleGroupDelivery(input.groupDelivery) ?? undefined,
       agentDeviceId: input.agentDeviceId ?? undefined,
       modelGroup: normalizeScheduleModelGroup(input.modelGroup),
       executionMode: input.executionMode ?? 'agent',
@@ -3224,6 +3226,9 @@ export class Scheduler extends EventEmitter {
       updates.preRunPlugin = next && next.pluginId !== existing.preRunPlugin?.pluginId
         ? this.resolveNewPreRunPlugin(next)
         : next;
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'groupDelivery')) {
+      updates.groupDelivery = normalizeScheduleGroupDelivery(patch.groupDelivery) ?? undefined;
     }
     assertScheduleMutationGuard(expected, existing);
     // Old clients can rename an automation without losing its route. A model edit,

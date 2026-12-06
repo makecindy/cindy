@@ -97,6 +97,7 @@ const DEFAULT_FORM: ScheduleFormState = {
   notifyFeishu: false,
   notifyWecomGroup: false,
   notifyCindy: 'inherit',
+  groupDelivery: undefined,
 };
 
 const SCHEDULE_FORM_PREFS_KEY = 'xdt:scheduleFormPrefs:v1';
@@ -346,6 +347,7 @@ export function makeFormFromSchedule(s: Schedule | null): ScheduleFormState {
     // Preserve undefined on legacy schedules without notify.cindy so unrelated edits
     // (such as renaming) do not silently drop a legacy desktop=false opt-out.
     notifyCindy: s.notify.cindy,
+    groupDelivery: s.groupDelivery,
   };
 }
 
