@@ -80,6 +80,17 @@ export type SessionHandoffSendResult =
     } & Partial<Omit<RemoteSessionCreated, 'agentKind'>>)
   | { ok: false; errorCode: string; message: string };
 
+/**
+ * The task moved to (or is moving to) another computer. A sender that understands it sends again to
+ * `movedTo`; an older one shows the message, which names the new address too.
+ */
+export type SessionHandoffMovedRejection = {
+  ok: false;
+  errorCode: 'TASK_MOVED' | 'TASK_MOVING';
+  message: string;
+  movedTo?: { deviceId: string; sessionId: string; deviceName?: string };
+};
+
 type SessionHandoffHostFailure = {
   ok: false;
   errorCode: 'HOST_NOT_READY' | 'INTERNAL';
@@ -278,6 +289,8 @@ export function createSessionHandoffHandler(deps: {
   hostDiagnostics?: SessionHandoffHostDiagnosticsDeps;
   captureAccess?(controllerDeviceId: string, write?: boolean): () => void;
   validate?(controllerDeviceId: string, input: { receiptId: string; sessionId?: string; pluginId?: string; targetSessionId: string; message: string; release?: boolean; operation?: string }, assertAccess?: () => void, explainSourceControlDisabled?: boolean): Promise<boolean>;
+  /** A task here that moved to another computer: where it continues now. Null for any other task. */
+  movedTask?(sessionId: string): SessionHandoffMovedRejection | null;
 }, sharedClaimed?: Map<string, number>) {
   // Claim before the first await. The sender receipt expires after one hour; retain
   // claims longer so transport replay cannot enqueue a second copy in that lifetime.
@@ -311,6 +324,14 @@ export function createSessionHandoffHandler(deps: {
       parseHandoffSender(request.sender, request.requestSource !== undefined);
     if (typeof request.taskActionReceipt !== 'string' || !deps.validate) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization is required; update the sending computer.' };
+    }
+    if (!creation) {
+      const moved = deps.movedTask?.(targetSessionId);
+      if (moved) {
+        // Same control check as a delivery: only an authorized computer learns the new address.
+        deps.captureAccess?.(controllerDeviceId);
+        return moved;
+      }
     }
     const receiptId = boundedString(request.taskActionReceipt, 'taskActionReceipt', 128);
     for (const [key, expires] of claimed) if (expires <= Date.now()) claimed.delete(key);
@@ -438,7 +459,7 @@ export function createSessionHandoffHandler(deps: {
  * 目标任务 ID 必须位于顶层 `request.sessionId`，由 dispatch 层的隐藏伙伴边界统一拦截。
  */
 async function handleRemoteSessionControlAction(
-  deps: Pick<Parameters<typeof createSessionHandoffHandler>[0], 'sessionControl' | 'captureAccess' | 'validate'>,
+  deps: Pick<Parameters<typeof createSessionHandoffHandler>[0], 'sessionControl' | 'captureAccess' | 'validate' | 'movedTask'>,
   claimed: Map<string, number>,
   controllerDeviceId: string,
   request: Record<string, unknown>,
@@ -450,11 +471,18 @@ async function handleRemoteSessionControlAction(
   if (targetSessionId.includes('::')) {
     throwIpcError('INVALID_PARAMS', 'Session control cannot forward to another device');
   }
+  const isReadOnly = action === 'get-runtime' || action === 'list-queue' || action === 'get-context-window';
   let assertAccess: (() => void) | undefined;
   try {
-    assertAccess = deps.captureAccess?.(controllerDeviceId, action !== 'get-runtime' && action !== 'list-queue' && action !== 'get-context-window');
+    assertAccess = deps.captureAccess?.(controllerDeviceId, !isReadOnly);
   } catch {
     return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
+  }
+  // Reads still describe the copy left here; anything that would act on the task goes to where it
+  // continues now (the sender follows `movedTo` for a steer).
+  if (!isReadOnly) {
+    const moved = deps.movedTask?.(targetSessionId);
+    if (moved) return moved;
   }
   const beforeMutation = async () => {
     assertAccess?.();

@@ -145,6 +145,8 @@ export interface FireContext {
   onProgress?: () => void;
 }
 
+export const TASK_MOVING_DEFER_REASON = 'task-moving';
+
 export interface FireResult {
   sessionId: string;
   /**

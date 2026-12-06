@@ -345,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "此差事已移至 {{name}} 续行，此处唯可阅之。",
+    "taskMoving": "方移至 {{name}}…移毕之前，不受新讯。",
     "thinking": "容吾思之…",
     "replyStreaming": "方生成…",
     "tokenCount": "{{tokens}} tok",
