@@ -317,6 +317,24 @@ test('owner teardown closes an already accepted connection and leaves no old poo
   assert.equal(f.clients.size, 0);
 });
 
+test('a pinned encrypted key asks the current window again on reconnect', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  await f.attachWindow(operation => operation.method === 'ssh.passphrase' ? FIXTURE_PASSPHRASE : true);
+  assert.equal((await f.connect()).host.status, 'ready');
+  await f.closeWindow();
+  const methods = [];
+  await f.attachWindow(operation => { methods.push(operation.method); return FIXTURE_PASSPHRASE; });
+  const host = f.pool.get('fixture');
+  const done = Promise.withResolvers();
+  t.after(host.onStatus(({ status }) => {
+    if (status === 'ready' || status === 'failed') done.resolve(status);
+  }));
+  f.connects[0].end();
+  assert.equal(await done.promise, 'ready');
+  assert.equal(f.connects.length, 2);
+  assert.deepEqual(methods, ['ssh.passphrase']);
+});
+
 for (const boundary of ['hold', 'owner']) {
   test(`pending fingerprint is refused when ${boundary} changes and a held profile cannot dial`, { timeout: 20_000 }, async t => {
     const f = await fixture(t);
@@ -467,6 +485,27 @@ test('disconnect cancels a pending passphrase request on the window socket', { t
   const outcome = await observed;
   assert.equal(cancelled, true);
   assert.equal(outcome.code, 'CONNECTION_CANCELLED');
+  assert.equal(f.connects.length, 0);
+});
+
+test('disconnect still cancels an admitted prompt when the profile gate is now held', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  const requested = Promise.withResolvers();
+  const cancelled = Promise.withResolvers();
+  await f.attachWindow((operation, signal) => {
+    requested.resolve(operation.method);
+    return new Promise(resolve => signal.addEventListener('abort', () => {
+      cancelled.resolve();
+      resolve(null);
+    }, { once: true }));
+  });
+  const connecting = assert.rejects(f.connect(), { code: 'PRECONDITION_FAILED' });
+  assert.equal(await requested.promise, 'ssh.passphrase');
+  f.hold();
+  await assert.rejects(f.pool.disconnect('fixture'), { code: 'PRECONDITION_FAILED' });
+  await cancelled.promise;
+  await connecting;
+  assert.equal(f.pool.get('fixture').snapshot().status, 'disconnected');
   assert.equal(f.connects.length, 0);
 });
 

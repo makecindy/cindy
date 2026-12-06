@@ -22,7 +22,18 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     return () => { lifetime.signal.throwIfAborted(); assertAdmitted(); };
   };
   const trust = createHostSshTrustStore(ports);
-  const pool = new ConnectionPool({ logger: ports.logger, hostKeys: trust, captureDialAdmission });
+  const pool = new ConnectionPool({
+    logger: ports.logger, hostKeys: trust, captureDialAdmission,
+    async requestPassphrase(config, signal) {
+      const promptSignal = AbortSignal.any([signal, AbortSignal.timeout(110_000)]);
+      const { answer, assertCurrent } = await ports.requestWindow({
+        method: 'ssh.passphrase', host: config.hostname, port: config.port,
+      }, promptSignal);
+      promptSignal.throwIfAborted();
+      assertCurrent();
+      return typeof answer === 'string' && answer.length <= 4096 ? answer : null;
+    },
+  });
   let hydrateTail = Promise.resolve();
   // An alias's in-flight callers share a generation. Disconnect aborts that
   // generation before touching the pool, including callers still reading config.
@@ -70,11 +81,6 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
           await trust.pin(candidate.key, candidate.fingerprint, candidate.expected, canCommit);
           return canCommit();
         },
-        async requestPassphrase() {
-          const { answer, assertCurrent } = await ask({ method: 'ssh.passphrase', ...target });
-          assertCurrent();
-          return typeof answer === 'string' && answer.length <= 4096 ? answer : null;
-        },
       });
       check();
       return host.snapshot();
@@ -104,11 +110,14 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       }
     },
     async disconnect(id: string) {
-      captureDialAdmission()();
-      const previous = connecting.get(id);
-      connecting.delete(id);
-      previous?.abort.abort(createIpcError('CONNECTION_CANCELLED', 'SSH connection cancelled by disconnect'));
-      await pool.disconnect(id);
+      try {
+        captureDialAdmission()();
+      } finally {
+        const previous = connecting.get(id);
+        connecting.delete(id);
+        previous?.abort.abort(createIpcError('CONNECTION_CANCELLED', 'SSH connection cancelled by disconnect'));
+        await pool.disconnect(id);
+      }
       return pool.get(id)?.snapshot() ?? null;
     },
     async close() {

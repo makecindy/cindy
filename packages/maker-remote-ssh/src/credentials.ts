@@ -202,7 +202,9 @@ export async function resolveAuth(host: HostConfig, readPassphrase?: () => Promi
       const parsed = ssh2.utils.parseKey(privateKey);
       if (parsed instanceof Error && /encrypted.*passphrase/i.test(parsed.message)) {
         passphrase = await readPassphrase() ?? undefined;
-        if (!passphrase) throw new Error('SSH private key passphrase was not supplied');
+        if (!passphrase) {
+          throw Object.assign(new Error('SSH private key passphrase was not supplied'), { code: 'SSH_PASSPHRASE_REQUIRED' });
+        }
       }
     }
     return {

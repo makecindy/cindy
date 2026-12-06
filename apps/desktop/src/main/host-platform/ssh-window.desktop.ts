@@ -3,72 +3,162 @@ import { randomUUID } from 'node:crypto';
 import { isSshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
 import { t } from '../i18n.desktop.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
+import { ResourceUsageWindowController } from '../resource-usage-window/controller.js';
 
-const PASS_INPUT = `new Promise(resolve => {
-  const form = document.querySelector('form');
-  const input = form.querySelector('input');
-  input.focus();
-  form.addEventListener('submit', event => {
-    event.preventDefault();
-    const value = input.value;
-    input.value = '';
-    resolve(value);
-  }, { once: true });
-  form.querySelector('[type=button]').addEventListener('click', () => resolve(null), { once: true });
-})`;
+const promptWorld = 1004;
+const promptDocument = `<!doctype html><meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+  <style>body{font-family:system-ui,sans-serif;font-size:14px;margin:24px}form,input{box-sizing:border-box;width:100%}
+  input{height:36px;margin:8px 0 16px}.actions{display:flex;justify-content:end;gap:8px}
+  button{min-height:32px}p{overflow-wrap:anywhere}</style>
+  <p></p><form autocomplete="off"><label><span></span>
+  <input type="password" autocomplete="off" maxlength="4096" required></label><div class="actions">
+  <button type="button"></button><button type="submit"></button></div></form>`;
 
-function escapeHtml(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+interface PassphrasePresentation {
+  id: string;
+  target: string;
+  window?: BrowserWindow;
+  finish(answer: string | null): void;
 }
 
-/** The password field lives in a short-lived, isolated modal owned by Main. The
- * app renderer and its preload have no access to the value. */
-async function requestPassphrase(parent: BrowserWindow, target: string, signal: AbortSignal) {
-  const label = t('settings.remote.keys.passLabel');
-  const win = new BrowserWindow({
-    parent, modal: true, show: false, width: 420, height: 230, resizable: false,
-    minimizable: false, maximizable: false, autoHideMenuBar: true, title: label,
-    webPreferences: {
-      sandbox: true, contextIsolation: true, nodeIntegration: false,
-      nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false, webSecurity: true,
-      allowRunningInsecureContent: false, experimentalFeatures: false, plugins: false,
-      spellcheck: false, devTools: false, navigateOnDragDrop: false,
-      partition: `ssh-confirm-${randomUUID()}`,
+const passphraseWindows = new WeakMap<BrowserWindow, ResourceUsageWindowController>();
+const activePrompts = new WeakMap<BrowserWindow, PassphrasePresentation>();
+
+function runInPrompt(window: BrowserWindow, code: string): Promise<unknown> {
+  return window.webContents.executeJavaScriptInIsolatedWorld(promptWorld, [{ code }]);
+}
+
+function preparePrompt(window: BrowserWindow, prompt: PassphrasePresentation) {
+  const labels = [prompt.target, t('settings.remote.keys.passLabel'), t('settings.remote.add.cancel'),
+    t('settings.remote.keys.unlockSubmit')];
+  return runInPrompt(window, `(() => {
+    globalThis.sshPrompt?.reset();
+    const [target, label, cancelLabel, submitLabel] = ${JSON.stringify(labels)};
+    const heading = document.querySelector('p');
+    const form = document.querySelector('form');
+    const input = form.querySelector('input');
+    const cancel = form.querySelector('[type=button]');
+    const handlers = new AbortController();
+    const options = { signal: handlers.signal };
+    let settle;
+    const answer = new Promise(resolve => { settle = resolve; });
+    const finish = value => {
+      handlers.abort();
+      input.value = '';
+      heading.textContent = '';
+      delete globalThis.sshPrompt;
+      settle(value);
+    };
+    globalThis.sshPrompt = { id: ${JSON.stringify(prompt.id)}, answer, reset: () => finish(null) };
+    heading.textContent = target;
+    form.querySelector('span').textContent = label;
+    cancel.textContent = cancelLabel;
+    form.querySelector('[type=submit]').textContent = submitLabel;
+    input.value = '';
+    form.addEventListener('submit', event => { event.preventDefault(); finish(input.value); }, options);
+    cancel.addEventListener('click', () => finish(null), options);
+    input.focus();
+    return true;
+  })()`);
+}
+
+function passphraseController(parent: BrowserWindow): ResourceUsageWindowController {
+  const cached = passphraseWindows.get(parent);
+  if (cached) return cached;
+  const ready = new WeakMap<BrowserWindow, Promise<void>>();
+  const controller = new ResourceUsageWindowController({
+    activityChannel: null,
+    prewarmWork: false,
+    requirePresentationReady: true,
+    resolveNativeTitle: () => t('settings.remote.keys.passLabel'),
+    isOpenSender: sender => sender === parent.webContents && isTrustedAppRendererWindow(parent) && parent.isVisible(),
+    onCloseRequested: () => activePrompts.get(parent)?.finish(null),
+    onUnavailable: () => activePrompts.get(parent)?.finish(null),
+    recoverHiddenWindow: () => controller.prewarm(),
+    createWindow() {
+      const window = new BrowserWindow({
+        parent, modal: true, show: false, width: 420, height: 230, resizable: false,
+        minimizable: false, maximizable: false, autoHideMenuBar: true,
+        webPreferences: {
+          sandbox: true, contextIsolation: true, nodeIntegration: false,
+          nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false, webSecurity: true,
+          allowRunningInsecureContent: false, experimentalFeatures: false, plugins: false,
+          spellcheck: false, devTools: false, navigateOnDragDrop: false,
+          partition: `ssh-confirm-${randomUUID()}`,
+        },
+      });
+      const contents = window.webContents;
+      contents.session.setPermissionCheckHandler(() => false);
+      contents.session.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
+      contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      contents.on('will-frame-navigate', event => event.preventDefault());
+      contents.on('before-input-event', (_event, input) => {
+        if (input.key === 'Escape') activePrompts.get(parent)?.finish(null);
+      });
+      const cancel = () => {
+        const prompt = activePrompts.get(parent);
+        if (prompt?.window === window) prompt.finish(null);
+      };
+      window.once('closed', cancel);
+      window.on('hide', cancel);
+      const mounted = Promise.resolve().then(async () => {
+        if (window.isDestroyed()) return;
+        await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(promptDocument)}`);
+        if (!window.isDestroyed()) controller.markRendererReady(contents);
+      });
+      ready.set(window, mounted);
+      void mounted.catch(() => { if (!window.isDestroyed()) controller.rendererFailed(contents); });
+      return window;
+    },
+    onActivityChanged(window, active) {
+      const prompt = activePrompts.get(parent);
+      if (!active || !prompt || prompt.window) return;
+      prompt.window = window;
+      void (async () => {
+        await ready.get(window);
+        if (activePrompts.get(parent) !== prompt || window.isDestroyed()) return;
+        if (await preparePrompt(window, prompt) !== true) { prompt.finish(null); return; }
+        if (activePrompts.get(parent) !== prompt || window.isDestroyed()) return;
+        const answer = runInPrompt(window, 'globalThis.sshPrompt?.answer ?? null');
+        controller.markPresentationReady(window.webContents);
+        const value = await answer;
+        prompt.finish(typeof value === 'string' && value.length <= 4096 ? value : null);
+      })().catch(() => prompt.finish(null));
     },
   });
-  const close = () => { if (!win.isDestroyed()) win.destroy(); };
-  signal.addEventListener('abort', close, { once: true });
-  win.webContents.session.setPermissionCheckHandler(() => false);
-  win.webContents.session.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-frame-navigate', event => event.preventDefault());
-  win.webContents.on('before-input-event', (_event, input) => { if (input.key === 'Escape') close(); });
+  parent.once('closed', () => controller.dispose());
+  passphraseWindows.set(parent, controller);
+  return controller;
+}
+
+export function prewarmSshPassphraseWindow(parent: BrowserWindow): void {
+  if (isTrustedAppRendererWindow(parent) && parent.isVisible()) passphraseController(parent).prewarm();
+}
+
+async function requestPassphrase(parent: BrowserWindow, target: string, signal: AbortSignal) {
+  if (activePrompts.has(parent)) return null;
+  const controller = passphraseController(parent);
+  const { promise, resolve } = Promise.withResolvers<string | null>();
+  const prompt: PassphrasePresentation = { id: randomUUID(), target, finish: resolve };
+  const abort = () => resolve(null);
+  signal.throwIfAborted();
+  signal.addEventListener('abort', abort, { once: true });
+  activePrompts.set(parent, prompt);
   try {
-    const document = `<!doctype html><meta charset="utf-8">
-      <meta name="color-scheme" content="light dark">
-      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
-      <style>body{font:message-box;margin:24px}form,input{box-sizing:border-box;width:100%}
-      input{height:36px;margin:8px 0 16px}.actions{display:flex;justify-content:end;gap:8px}
-      button{min-height:32px}p{overflow-wrap:anywhere}</style>
-      <p>${escapeHtml(target)}</p><form autocomplete="off"><label>${escapeHtml(label)}
-      <input type="password" autocomplete="off" maxlength="4096" required></label><div class="actions">
-      <button type="button">${escapeHtml(t('settings.remote.add.cancel'))}</button>
-      <button type="submit">${escapeHtml(t('settings.remote.keys.unlockSubmit'))}</button></div></form>`;
-    signal.throwIfAborted();
-    await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(document)}`);
-    signal.throwIfAborted();
-    const result = new Promise<string | null>((resolve) => {
-      win.once('closed', () => resolve(null));
-      void win.webContents.executeJavaScriptInIsolatedWorld(1004, [{ code: PASS_INPUT }]).then(
-        answer => resolve(typeof answer === 'string' && answer.length <= 4096 ? answer : null),
-        () => resolve(null),
-      );
-    });
-    win.show();
-    return await result;
+    controller.resetPresentation();
+    if (!controller.open(parent.webContents)) return null;
+    return await promise;
   } finally {
-    signal.removeEventListener('abort', close);
-    close();
+    signal.removeEventListener('abort', abort);
+    activePrompts.delete(parent);
+    controller.hideWithOwner();
+    const window = prompt.window;
+    if (window && !window.isDestroyed()) {
+      void runInPrompt(window, `if (globalThis.sshPrompt?.id === ${JSON.stringify(prompt.id)}) globalThis.sshPrompt.reset()`)
+        .catch(() => { if (!window.isDestroyed() && !activePrompts.has(parent)) controller.rendererFailed(window.webContents); });
+    }
   }
 }
 

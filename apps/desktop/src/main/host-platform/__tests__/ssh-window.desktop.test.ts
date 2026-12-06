@@ -7,31 +7,49 @@ const native = vi.hoisted(() => ({
   password: vi.fn(),
   shown: vi.fn(),
   destroyed: vi.fn(),
+  hidden: vi.fn(),
+  ready: vi.fn(),
+  reset: vi.fn(),
+  constructed: vi.fn(),
 }));
 vi.mock('electron', () => ({
   dialog: { showMessageBox: native.dialog },
   BrowserWindow: class extends EventEmitter {
     constructor(options: unknown) {
       super();
-      native.shown(options);
+      native.constructed(options);
     }
+    visible = false;
+    destroyed = false;
     webContents = Object.assign(new EventEmitter(), {
       session: { setPermissionCheckHandler() {}, setPermissionRequestHandler() {} },
       setWindowOpenHandler() {},
-      executeJavaScriptInIsolatedWorld: native.password,
+      isDestroyed: () => this.destroyed,
+      executeJavaScriptInIsolatedWorld: (_world: number, [{ code }]: { code: string }[]) => {
+        if (code === 'globalThis.sshPrompt?.answer ?? null') return native.password();
+        if (code.startsWith('if (globalThis.sshPrompt?.id')) return native.reset();
+        return native.ready();
+      },
     });
     async loadURL() {}
-    isDestroyed() { return false; }
-    show() {}
-    destroy() { native.destroyed(); this.emit('closed'); }
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+    isMinimized() { return false; }
+    isFullScreen() { return false; }
+    setTitle() {}
+    focus() {}
+    show() { this.visible = true; native.shown(); this.emit('show'); }
+    hide() { this.visible = false; native.hidden(); this.emit('hide'); }
+    destroy() { this.destroyed = true; native.destroyed(); this.emit('closed'); }
   },
 }));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), error: vi.fn() }) }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   isTrustedAppRendererWindow: (window: { trusted: boolean } | null) => window?.trusted === true,
 }));
 
-import { runSshWindowRequest } from '../ssh-window.desktop.js';
+import { prewarmSshPassphraseWindow, runSshWindowRequest } from '../ssh-window.desktop.js';
 
 const first = {
   method: 'ssh.hostKey',
@@ -44,7 +62,8 @@ const phrase = { method: 'ssh.passphrase', host: '127.0.0.1', port: 22 };
 
 function windowFixture() {
   const contents = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
-  const source = Object.assign(new EventEmitter(), { trusted: true, isVisible: () => true, webContents: contents });
+  const source = Object.assign(new EventEmitter(), { trusted: true, isVisible: () => true,
+    isDestroyed: () => false, isMinimized: () => false, webContents: contents });
   return { source, window: source as unknown as BrowserWindow };
 }
 
@@ -78,30 +97,47 @@ describe('Host SSH window authorization', () => {
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 
-  it('takes a passphrase in an isolated modal and discards a reply when the window is closed', async () => {
+  it('prewarms, waits for each presentation, and reuses the isolated modal without accepting a stale reply', async () => {
     const { source, window } = windowFixture();
     const signal = new AbortController().signal;
+    native.constructed.mockClear();
+    native.shown.mockClear();
+    native.reset.mockResolvedValue(undefined);
+    const ready = Promise.withResolvers<boolean>();
+    const preparing = Promise.withResolvers<void>();
+    native.ready.mockImplementationOnce(() => { preparing.resolve(); return ready.promise; });
+    prewarmSshPassphraseWindow(window);
     native.password.mockResolvedValueOnce('synthetic-passphrase');
-    await expect(runSshWindowRequest(window, phrase, signal)).resolves.toBe('synthetic-passphrase');
-    expect(native.shown).toHaveBeenLastCalledWith(expect.objectContaining({
+    const first = runSshWindowRequest(window, phrase, signal);
+    await preparing.promise;
+    expect(native.shown).not.toHaveBeenCalled();
+    ready.resolve(true);
+    await expect(first).resolves.toBe('synthetic-passphrase');
+    expect(native.constructed).toHaveBeenLastCalledWith(expect.objectContaining({
       parent: window, modal: true, show: false,
       webPreferences: expect.objectContaining({ sandbox: true, nodeIntegration: false, devTools: false }),
     }));
-    expect(native.destroyed).toHaveBeenCalled();
-    let reply!: (answer: string) => void;
-    native.password.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+    expect(native.hidden).toHaveBeenCalled();
+    const started = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<string>();
+    native.ready.mockResolvedValueOnce(true);
+    native.password.mockImplementationOnce(() => { started.resolve(); return reply.promise; });
     const pending = runSshWindowRequest(window, phrase, signal);
-    await Promise.resolve();
+    await started.promise;
+    expect(native.constructed).toHaveBeenCalledTimes(1);
     source.emit('closed');
-    reply('late-fixture-passphrase');
+    reply.resolve('late-fixture-passphrase');
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 
-  it('destroys the passphrase modal when the platform request is cancelled', async () => {
+  it('hides and resets the passphrase modal when the platform request is cancelled', async () => {
     const { window } = windowFixture();
     const controller = new AbortController();
     const started = Promise.withResolvers<void>();
     native.destroyed.mockClear();
+    native.hidden.mockClear();
+    native.reset.mockClear().mockResolvedValue(undefined);
+    native.ready.mockResolvedValueOnce(true);
     native.password.mockImplementationOnce(() => {
       started.resolve();
       return new Promise(() => undefined);
@@ -110,6 +146,8 @@ describe('Host SSH window authorization', () => {
     await started.promise;
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-    expect(native.destroyed).toHaveBeenCalled();
+    expect(native.hidden).toHaveBeenCalled();
+    expect(native.reset).toHaveBeenCalled();
+    expect(native.destroyed).not.toHaveBeenCalled();
   });
 });

@@ -42,6 +42,7 @@ export interface RemoteHostDeps {
   hostKeys?: HostKeyStore;
   /** Host runtime policy, checked for every new connection including retries. */
   captureDialAdmission?: () => () => void;
+  requestPassphrase?: (config: HostConfig, signal: AbortSignal) => Promise<string | null>;
   /** Localized host-key diagnostics; the standalone package defaults to English. */
   formatHostKeyError?: (details: HostKeyErrorDetails) => string;
   /** Local SSH key-agent diagnostics, shared by status rows and connect errors. */
@@ -88,7 +89,6 @@ type HostKeyCandidate = { key: string; expected: string | null; fingerprint: str
 export interface ConnectOpts {
   allowFirstTrust?: boolean;
   signal?: AbortSignal;
-  requestPassphrase?: () => Promise<string | null>;
   confirmHostKey?: (candidate: HostKeyCandidate, isCurrent: () => boolean, signal: AbortSignal) => Promise<boolean>;
 }
 
@@ -621,6 +621,7 @@ export class RemoteHost {
   private connectionEpoch = 0;
   /** The currently running connect attempt, including reconnect attempts. */
   private inFlightConnect: Promise<void> | null = null;
+  private attemptAbort: AbortController | null = null;
   /** Shared trust re-check for concurrent connect() calls on a ready host. */
   private inFlightReadyCheck: {
     epoch: number;
@@ -669,6 +670,7 @@ export class RemoteHost {
   private forwardListenerClient: Client | null = null;
 
   private readonly captureDialAdmission?: RemoteHostDeps['captureDialAdmission'];
+  private readonly requestPassphrase?: RemoteHostDeps['requestPassphrase'];
 
   constructor(config: HostConfig, deps: RemoteHostDeps) {
     this.id = config.id;
@@ -676,6 +678,7 @@ export class RemoteHost {
     this.log = deps.logger;
     this.hostKeys = deps.hostKeys;
     this.captureDialAdmission = deps.captureDialAdmission;
+    this.requestPassphrase = deps.requestPassphrase;
     this.formatHostKeyError = deps.formatHostKeyError;
     this.formatAgentUnavailableError = deps.formatAgentUnavailableError;
   }
@@ -812,6 +815,7 @@ export class RemoteHost {
     this.userDisconnected = true;
     this.networkRecoveryArmed = false;
     this.connectionEpoch += 1;
+    this.attemptAbort?.abort(cancelledError());
     this.verifiedHostKey = null;
     this.clearReconnectTimer();
     this.markForwardsDisarmed();
@@ -1663,9 +1667,9 @@ export class RemoteHost {
       `Connection refused.${recovery}`;
   }
 
-  private async doConnect(options?: ConnectOpts): Promise<void> {
+  private async doConnect(options: ConnectOpts, signal: AbortSignal): Promise<void> {
     const assertDial = this.captureDialAdmission?.();
-    const assertAdmitted = () => { options?.signal?.throwIfAborted(); assertDial?.(); };
+    const assertAdmitted = () => { signal.throwIfAborted(); assertDial?.(); };
     assertAdmitted();
     const trust = this.connectionTrust;
     const attemptEpoch = ++this.connectionEpoch;
@@ -1701,7 +1705,7 @@ export class RemoteHost {
     try {
       auth = await resolveAuth(attemptConfig, assertDial ? async () => {
         assertAdmitted();
-        const passphrase = await options?.requestPassphrase?.();
+        const passphrase = await this.requestPassphrase?.(attemptConfig, signal);
         assertAdmitted();
         if (!isCurrentAttempt()) throw cancelledError();
         return passphrase ?? null;
@@ -1903,8 +1907,8 @@ export class RemoteHost {
       client.on('ready', onReady);
       client.on('error', onError);
       client.on('close', onClose);
-      options?.signal?.addEventListener('abort', onAbort, { once: true });
-      detachAbort = () => options?.signal?.removeEventListener('abort', onAbort);
+      signal.addEventListener('abort', onAbort, { once: true });
+      detachAbort = () => signal.removeEventListener('abort', onAbort);
 
       try {
         assertAdmitted();
@@ -1923,16 +1927,16 @@ export class RemoteHost {
     const allowFirstTrust = !this.captureDialAdmission
       && (options ? options.allowFirstTrust !== false : this.connectionTrust.allowFirstTrust);
     this.connectionTrust = { allowFirstTrust, trustedOnFirstUse: false };
-    const attempt = this.doConnect(options);
+    const abort = new AbortController();
+    this.attemptAbort = abort;
+    const signal = options?.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal;
+    const attempt = this.doConnect(options ?? {}, signal);
     this.inFlightConnect = attempt;
-    void attempt.then(
-      () => {
-        if (this.inFlightConnect === attempt) this.inFlightConnect = null;
-      },
-      () => {
-        if (this.inFlightConnect === attempt) this.inFlightConnect = null;
-      },
-    );
+    const clear = () => {
+      if (this.inFlightConnect === attempt) this.inFlightConnect = null;
+      if (this.attemptAbort === abort) this.attemptAbort = null;
+    };
+    void attempt.then(clear, clear);
     return attempt;
   }
 
@@ -1997,7 +2001,8 @@ export class RemoteHost {
         // If we still have attempts left, schedule again.
         if (this.userDisconnected || this.hostKeyError) return;
         const code = (err as { code?: unknown } | null)?.code;
-        if (this.captureDialAdmission && (code === 'PRECONDITION_FAILED' || code === 'OWNER_CHANGED')) {
+        if (this.captureDialAdmission && (code === 'PRECONDITION_FAILED' || code === 'OWNER_CHANGED'
+          || code === 'SSH_PASSPHRASE_REQUIRED')) {
           this.setStatus('failed');
           return;
         }
