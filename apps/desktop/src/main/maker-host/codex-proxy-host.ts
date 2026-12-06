@@ -35,7 +35,7 @@ import {
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
-import { normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesReasoning, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
+import { normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
 import {
@@ -2945,7 +2945,7 @@ function isMiniMaxResponsesSession(ctx: RequestTransformCtx, requestModel: strin
   return upstream !== undefined && MINIMAX_RESPONSES_UPSTREAMS.has(upstream);
 }
 
-/** MiniMax Responses 不接受 xhigh 或 reasoning summary，路由前收敛到官方支持字段。 */
+/** Normalize MiniMax reasoning and replayed incremental tool declarations at its Responses boundary. */
 function createMiniMaxResponsesCompatTransform(): RequestTransform {
   return (body, ctx) => {
     if (
@@ -2953,7 +2953,7 @@ function createMiniMaxResponsesCompatTransform(): RequestTransform {
       || typeof body.model !== 'string'
       || !isMiniMaxResponsesSession(ctx, body.model)
     ) return null;
-    return normalizeMiniMaxResponsesReasoning(body);
+    return normalizeMiniMaxResponsesRequest(body);
   };
 }
 
